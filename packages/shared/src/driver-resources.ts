@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ChildProcess } from 'node:child_process';
 import type { DriverTurnRecovery } from './driver.js';
-import type { AcceptedTaskInputV2, ExecutionActor, ExecutionController, JsonValue, ResourceIdentity, ResourceRef, SessionFence, SubmissionReceipt } from './task-execution.js';
+import type { AcceptedTaskInputV2, ExecutionActor, ExecutionController, JsonValue, ResourceRef, SessionFence, SubmissionReceipt } from './task-execution.js';
 
 const id = z.string().min(1);
 export const nativeContextRefSchema = z.object({ resourceId: id, identityId: id, originRunId: id }).strict();

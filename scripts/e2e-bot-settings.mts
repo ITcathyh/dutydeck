@@ -33,7 +33,7 @@ const appId = 'cli_one';
 
 async function cleanup(failed: boolean) {
   cleanupPromise ??= (async () => {
-    try { await captureBrowserArtifacts(browser, context, artifactDir, { isFailure: failed }); }
+    try { await captureBrowserArtifacts(context, artifactDir, { isFailure: failed }); }
     finally {
       try { await browser?.close(); }
       finally { await harness?.close(); await rm(probeHome, { recursive: true, force: true }); await logger.flush(); }

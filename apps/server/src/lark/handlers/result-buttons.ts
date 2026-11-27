@@ -7,7 +7,7 @@ import { parseOptionalCardTask } from '../persisted-card-task.js';
 import { larkCardChannel, sendTaskCard } from '../coordinator-core.js';
 import type { CallbackHandler } from './button-context.js';
 
-export const exportTrace: CallbackHandler = async (ctx, { workflow, operatorOpenId, context, key }) => {
+export const exportTrace: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {
   if (!operatorOpenId || !context?.messageId || !context.chatId || !ctx.reconcileConfig || !ctx.runtime.getEvents) {
     return { type: 'error', content: '记录入口已失效，请在原任务卡上操作。' };
   }

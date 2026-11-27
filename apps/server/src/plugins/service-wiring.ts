@@ -2,7 +2,7 @@ import { PluginCommandQueryService } from './command-query.js';
 import { PluginToolGrants } from './tool-grants.js';
 import { dirname } from 'node:path';
 import { resolveDatabaseUrl } from '@dutydeck/config';
-import { installationOwnerTaskActor, isTerminalTaskStatus, type ConfigRepository, type WorkItem, type CiWebhookRepository, type ExecutionRepository, type PublicTaskRecord, type Session } from '@dutydeck/shared';
+import { installationOwnerTaskActor, isTerminalTaskStatus, type ConfigRepository, type CiWebhookRepository, type ExecutionRepository, type PublicTaskRecord, type Session } from '@dutydeck/shared';
 import type { DutydeckRuntime, RuntimeEvent } from '@dutydeck/runtime';
 import { readTaskAttemptResult } from '../task-results.js';
 import { setPluginSkillRoots } from '../skill-catalog.js';

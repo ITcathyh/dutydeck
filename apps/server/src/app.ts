@@ -525,13 +525,18 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     const listed = await runtime.listSessions();
     const sessions = await filterViewable(request, listed, session => session.id);
     const summaries = await Promise.all(sessions.map(async session => {
-      const tasks = (await runtime.getTasks(session.id))
-        .filter((task: any) => typeof task.prompt === 'string' && task.prompt.trim() && task.status !== 'cancelled')
-        .sort((left: any, right: any) => left.createdAt.localeCompare(right.createdAt));
-      const first = tasks[0];
+      let first: any;
+      let latest: any;
+      let queuedCount = 0;
+      for (const task of await runtime.getTasks(session.id)) {
+        if (typeof task.prompt !== 'string' || !task.prompt.trim() || task.status === 'cancelled') continue;
+        if (!first || task.createdAt.localeCompare(first.createdAt) < 0) first = task;
+        const taskUpdatedAt = task.updatedAt || task.createdAt;
+        if (!latest || taskUpdatedAt.localeCompare(latest.updatedAt || latest.createdAt) > 0) latest = task;
+        if (task.status === 'queued') queuedCount++;
+      }
       if (!first) return undefined;
-      const latest = [...tasks].sort((left: any, right: any) => (right.updatedAt || right.createdAt).localeCompare(left.updatedAt || left.createdAt))[0] ?? first;
-      return { sessionId: session.id, taskId: first.id, prompt: first.prompt.trim(), status: first.status, queuedCount: tasks.filter((task: any) => task.status === 'queued').length, updatedAt: latest.updatedAt || latest.createdAt };
+      return { sessionId: session.id, taskId: first.id, prompt: first.prompt.trim(), status: first.status, queuedCount, updatedAt: latest.updatedAt || latest.createdAt };
     }));
     return respond(summaries.filter(Boolean));
   });

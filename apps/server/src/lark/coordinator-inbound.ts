@@ -400,18 +400,17 @@ export class LarkCoordinatorInbound {
   }
 
   private async taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number) {
-    const { entries, sessions } = await this.taskDashboardData(event, config);
-    return buildLarkTaskDashboard(entries, page, undefined, event.chatId, await this.taskDashboardDecisions(event, config, sessions)).elements;
+    const { entries, sessions, interactions } = await this.taskDashboardData(event, config);
+    return buildLarkTaskDashboard(entries, page, undefined, event.chatId, await this.taskDashboardDecisions(event, sessions, interactions)).elements;
   }
 
   /**
    * 任务看板之外等人决定的对象：与 Web 总览「待你决定」同一套汇总，只取看板上没有行的类型，
    * 且只看 /tasks 已经按发送人权限筛出来的那些会话。这些对象的按钮绑在各自的原卡上，所以只给跳转。
    */
-  private async taskDashboardDecisions(event: LarkMessageEvent, config: StoredLarkConfig, sessions: Map<string, { session: Session; url: string }>): Promise<LarkTaskDashboardDecision[]> {
+  private async taskDashboardDecisions(event: LarkMessageEvent, sessions: Map<string, { session: Session; url: string }>, interactions: LarkInteraction[]): Promise<LarkTaskDashboardDecision[]> {
     if (!event.senderOpenId) return [];
     const actorId = event.senderOpenId;
-    const interactions = await this.parts.core.workflows.list(config.appId).catch(() => []);
     const items = await collectInbox({
       runtime: {
         getTasks: id => this.state.runtime.getTasks?.(id) ?? Promise.resolve([]),
@@ -488,7 +487,7 @@ export class LarkCoordinatorInbound {
           : {}),
         ...(result && ['pending', 'accepted', 'needs_changes'].includes(result.state) ? { feedback: result.state as 'pending' | 'accepted' | 'needs_changes' } : {}) });
     }
-    return { entries, sessions };
+    return { entries, sessions, interactions };
   }
 
   private workflowDependencies(workflows: NonNullable<typeof this.parts.core.workflows>): WorkflowServices {
@@ -1993,9 +1992,9 @@ export class LarkCoordinatorInbound {
     const command = { status: '/status', agents: '/agents', tasks: '/tasks', queue: '/queue', schedules: '/schedule', ci: '/ci' }[request.view];
     const event = this.agentCommandEvent(config, { ...place, messageId: requested.messageId }, request.actorId, command, []);
     if (request.view === 'tasks') {
-      const { entries, sessions } = await this.taskDashboardData(event, config);
+      const { entries, sessions, interactions } = await this.taskDashboardData(event, config);
       const { page, totalPages, entries: items } = pageLarkTaskDashboard(entries, request.page ?? 1);
-      const decisions = await this.taskDashboardDecisions(event, config, sessions);
+      const decisions = await this.taskDashboardDecisions(event, sessions, interactions);
       return { page, totalPages, total: entries.length, decisions: decisions.map(({ kind, title, session, waitingMs, url }) => ({ kind, title, ...(session ? { session } : {}), waitingMs, ...(url ? { url } : {}) })), tasks: items.map(entry => ({ taskId: entry.taskId, title: entry.title, status: entry.status, agent: entry.agent, workspace: entry.workspace,
         updatedAt: entry.updatedAt, ...(entry.taskReport ? { taskReport: entry.taskReport } : {}), ...(entry.url ? { url: entry.url } : {}), ...(entry.detail ? { detail: entry.detail } : {}), ...(entry.feedback ? { feedback: entry.feedback } : {}),
         ...(entry.pendingApproval ? { pendingApproval: entry.pendingApproval.commandSummary } : {}) })) };

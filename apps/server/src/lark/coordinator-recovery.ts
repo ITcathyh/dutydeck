@@ -322,7 +322,7 @@ export class LarkCoordinatorRecovery {
    * 「在新会话中执行 / 重新执行」的前置能力，渲染端（进度卡、对账）与回调端共用。
    * 只执行一次靠持久化认领与卡片映射 CAS，重放原请求靠入站记录；排队任务另需能取消。
    */
-  private relaunchSupported(status: string) {
+  private relaunchSupported() {
     return Boolean(this.state.workflowOptions.store.compareAndSet && typeof this.state.cardMappings.compareAndSetExtra === 'function');
   }
 
@@ -343,8 +343,8 @@ export class LarkCoordinatorRecovery {
   }
 
   /** 渲染端：这张卡此刻能不能画转交按钮。读不到就不画，不因此打断心跳或对账。 */
-  async relaunchReady(appId: string, taskId: string, status: string, turn: number) {
-    return this.relaunchSupported(status) && Boolean(await this.relaunchSource(appId, taskId, turn).catch(() => undefined));
+  async relaunchReady(appId: string, taskId: string, _status: string, turn: number) {
+    return this.relaunchSupported() && Boolean(await this.relaunchSource(appId, taskId, turn).catch(() => undefined));
   }
 
   /**
@@ -406,7 +406,7 @@ export class LarkCoordinatorRecovery {
       if (!alreadyCancelled) {
         // 与渲染端同一个判断：状态、阻塞与能力都按账本现读，卡上不会画的按钮，这里也不接受。
         const recovery = await describeLarkTaskRecovery(this.state.runtime, mapping.sessionId, oldTask.id, oldTask.status, undefined,
-          { relaunch: this.relaunchSupported(oldTask.status) });
+          { relaunch: this.relaunchSupported() });
         if (!isLarkCardActionAvailable(action, { state: oldTask.status as LarkCardActionState, taskId, turn: saved.turn ?? 0,
           capabilities: { canCancelQueued: false, canInterrupt: false, canRetry: false, canRefresh: false, canRelaunch: recovery.relaunch } })) {
           return { type: 'warning', content: '这条任务现在不需要转到新会话，请发送 /status 查看最新状态' };

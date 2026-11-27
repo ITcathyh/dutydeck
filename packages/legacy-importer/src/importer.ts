@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
-import { lstat, open, readdir, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { lstat, open, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { writePrivateArchive, type ArchiveSourceFile } from './archive.js';
 import { hmacSha256, opaqueRef, stableFingerprint, stableJson } from './fingerprint.js';
 import {

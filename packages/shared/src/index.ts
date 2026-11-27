@@ -11,7 +11,6 @@ import { z } from 'zod';
 import {
   channelBotBrands,
   permissionModes,
-  type ChannelBotBrand,
   type PermissionMode
 } from './configuration-primitives.js';
 import { supportsAgentModelService } from './agent-model-service.js';

@@ -40,7 +40,7 @@ export async function getAvailablePort(): Promise<number> {
   });
 }
 
-export function writeMockCli(binDir: string, claudeDataDir: string): string {
+export function writeMockCli(binDir: string): string {
   const path = join(binDir, 'mock-claude');
   writeFileSync(
     path,
@@ -268,7 +268,7 @@ export async function launchIsolatedTestServer(
     writeFileSync(join(binDir, 'tmux'), `#!/bin/sh\nexec ${quote(tmuxBin)} -S ${quote(socket)} "$@"\n`, { mode: 0o755 });
 
     // 生成 mock CLI
-    const mockCliPath = writeMockCli(binDir, claudeDataDir);
+    const mockCliPath = writeMockCli(binDir);
 
     const serverEnv = withoutGitEnv(process.env);
     for (const k of POLLUTING_ENV) delete serverEnv[k];

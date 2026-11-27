@@ -9,6 +9,7 @@ import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   LarkMemoryError,
+  formatTime,
   larkMemoryLimits,
   type LarkMemoryEntry,
   type LarkMemoryScope,
@@ -101,9 +102,7 @@ export function renderMemoryIndex(
     return { ...renderSharedMemorySection(sharedEntries, budget), omitted: 0, ids: [] };
   }
 
-  const lastConsolidation = state.lastConsolidationAt
-    ? state.lastConsolidationAt.slice(0, 16).replace('T', ' ')
-    : '尚未整理';
+  const lastConsolidation = state.lastConsolidationAt ? formatTime(state.lastConsolidationAt) : '尚未整理';
 
   // 1. 按主题分组（主题按首次出现顺序）
   const topicMap = new Map<string, LarkMemoryEntry[]>();

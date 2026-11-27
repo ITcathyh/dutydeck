@@ -59,7 +59,7 @@ test.describe('Calm Workbench browser acceptance', () => {
       writeFileSync(acp, fixture);
       return { agents: [
         { id: 'calm-acp', name: 'Calm ACP fixture', command: process.execPath, args: [acp], protocol: 'acp', cwd: sourceRepo, permissionMode: 'ask', timeout: 60, builtin: false },
-        { id: 'claude-code', name: 'Calm PTY fixture', command: writeMockCli(binDir, claudeDataDir), args: [], protocol: 'pty-cli', cwd: sourceRepo,
+        { id: 'claude-code', name: 'Calm PTY fixture', command: writeMockCli(binDir), args: [], protocol: 'pty-cli', cwd: sourceRepo,
           permissionMode: 'full-trust', timeout: 60, builtin: false, env: { CLAUDE_CONFIG_DIR: claudeDataDir, MOCK_CLAUDE_DATA_DIR: claudeDataDir } }
       ] };
     } });

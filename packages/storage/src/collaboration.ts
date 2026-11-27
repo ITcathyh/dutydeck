@@ -1,4 +1,4 @@
-import { actionTransition } from '@dutydeck/shared';
+import { actionTransition, makeId } from '@dutydeck/shared';
 import { cachedStatement } from './statement-cache.js';
 import type Database from 'better-sqlite3';
 import {
@@ -20,7 +20,6 @@ import {
   beginActionInputSchema,
   createFollowupInputSchema,
   createMandateInputSchema,
-  createFeedbackInputSchema,
   listObservationsOptionsSchema,
   observeCollaborationInputSchema,
   updateActionInputSchema,
@@ -46,7 +45,6 @@ import {
   type CollaborationSnapshot,
   type CreateFollowupInput,
   type CreateMandateInput,
-  type CreateFeedbackInput,
   type ListedItems,
   type ListObservationsOptions,
   type ObserveCollaborationInput,
@@ -70,10 +68,6 @@ import { fromLegacyDecision, legacyScenarioGate, retireLegacyDutyColumns, withLe
 const DEFAULT_SETTINGS_UPDATED_AT = '1970-01-01T00:00:00.000Z';
 const DEFAULT_OBSERVATION_WINDOW = 30;
 
-
-function makeId(prefix: string): string {
-  return `${prefix}_${crypto.randomUUID()}`;
-}
 
 const ACTIVITY_SUMMARY_MAX = 1000;
 

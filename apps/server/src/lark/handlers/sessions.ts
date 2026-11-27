@@ -194,7 +194,7 @@ export const handleResume: ChatCommandHandler = async (ctx) => {
 };
 
 export const handleFork: ChatCommandHandler = async (ctx) => {
-  const { event, config, scopeId, group, sessionId, replyCard, route } = ctx;
+  const { event, config, sessionId, replyCard, route } = ctx;
   if (route.args.length === 1 && route.args[0] === 'list') {
     await ctx.replyForkList(config, event, sessionId, replyCard);
     return 'handled';

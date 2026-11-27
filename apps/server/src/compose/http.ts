@@ -70,6 +70,15 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
   const { automation, automationIntegration, ciWebhook } = schedules;
   const { larkResultDeliveryIssues, readLarkConfigs, larkAgentSessionBinding, larkMemoryScope, requestLarkTurnDiffReview } = channel;
   const { authorizeSessionRequest, authorizeSessionRequests } = sessionAuthorization(runtime, workItems, groupManager, auth);
+  type HttpRequest = import('fastify').FastifyRequest;
+  const hasInstallationPrincipal = async (request: HttpRequest) => Boolean(await resolveInstallationPrincipal(request));
+  const authorizeSessionResult = async (request: HttpRequest, sessionId: string) =>
+    await authorizeInstallationManagement(request) && (await authorizeSessionRequest(request, sessionId, 'session', 'task.view_result')).allowed;
+  const authorizeOwnerSession = async (request: HttpRequest, sessionId: string, action: Parameters<typeof groupManager.authorizeSession>[1]) => {
+    if (!await resolveInstallationPrincipal(request)) return false;
+    const decision = await groupManager.authorizeSession(sessionId, action, true) ?? await foundationExecution.authorizeSessionId(sessionId, { boundary: 'session', action, request });
+    return { ...decision, actorId: installationOwnerTaskActor };
+  };
   // Reattach surviving idle terminals after a daemon restart, without starting a task.
   const terminalProvider: TerminalStreamProvider = {
     async lookupTerminalStream(sessionId) {
@@ -98,33 +107,29 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
   const app = await buildApp(runtime, {
     loggerInstance: log,
     matters: repos.matters,
-    artifactSnapshots: { service: new ArtifactSnapshots(repos, config.databaseUrl), authorize: async (request, sessionId) => {
-      return await authorizeInstallationManagement(request) && (await authorizeSessionRequest(request, sessionId, 'session', 'task.view_result')).allowed;
-    } },
+    artifactSnapshots: { service: new ArtifactSnapshots(repos, config.databaseUrl), authorize: authorizeSessionResult },
     pluginBindings: { host: pluginHost ?? PluginHost.empty(dirname(config.databaseUrl)), authorize: authorizeInstallationManagement },
     terminalSettings,
-    configurationExplanation: { repositories: repos, groups: groupManager, host: pluginHost, authorize: async (request, sessionId) => {
-      return await authorizeInstallationManagement(request) && (await authorizeSessionRequest(request, sessionId, 'session', 'task.view_result')).allowed;
-    } },
+    configurationExplanation: { repositories: repos, groups: groupManager, host: pluginHost, authorize: authorizeSessionResult },
     agentModelSettings,
     sessionAgentConfig,
     ...(insightService
-      ? { insight: { service: insightService, authorize: async request => Boolean(await resolveInstallationPrincipal(request)) } }
+      ? { insight: { service: insightService, authorize: hasInstallationPrincipal } }
       : {}),
-    recovery: { authorize: async request => Boolean(await resolveInstallationPrincipal(request)),
+    recovery: { authorize: hasInstallationPrincipal,
       larkResultDeliveries: async sessionId => larkResultDeliveryIssues((await Promise.all((await readLarkConfigs(repos.config))
         .map(bot => repos.channelMappings.list(`lark-card:${bot.appId}`)))).flat().filter(mapping => mapping.sessionId === sessionId)) },
     workspaceGroups: {
       service: workspaceOrganizationService,
-      authorize: async request => Boolean(await resolveInstallationPrincipal(request)),
+      authorize: hasInstallationPrincipal,
     },
     sessionNames: {
-      authorize: async request => Boolean(await resolveInstallationPrincipal(request)),
+      authorize: hasInstallationPrincipal,
     },
     plan: { store: repos.config },
     webRoot,
-    usage: { ledger: usageLedger, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), contexts: createSessionContexts(repos), authorize: async request => Boolean(await resolveInstallationPrincipal(request)) },
-    ...(workspaceApprovals ? { workspaceApprovals: { service: workspaceApprovals, authorize: async (request: import('fastify').FastifyRequest) => Boolean(await resolveInstallationPrincipal(request)) } } : {}),
+    usage: { ledger: usageLedger, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), contexts: createSessionContexts(repos), authorize: hasInstallationPrincipal },
+    ...(workspaceApprovals ? { workspaceApprovals: { service: workspaceApprovals, authorize: hasInstallationPrincipal } } : {}),
     collaboration: { service: collaboration.service, runtime, tools: agentTools, evaluation: collaboration.evaluation, extensions: collaboration.extensions,
       authorizeManagement: async request => await resolveInstallationPrincipal(request) ? installationOwnerTaskActor : undefined,
       bootstrap: scope => collaboration.participation.bootstrap(scope), prepareSettings: (scope, patch) => collaboration.prepareSettings(scope, patch), onChange: scope => collaboration.onChange(scope),
@@ -205,19 +210,10 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
     },
     ...(businessTools ? { pluginBusinessTools: { service: businessTools, grants: businessToolGrants, origin: new URL(localLoopbackUrl(config.host, config.port)).origin, authorize: authorizeInstallationManagement } } : {}),
     pluginResults: { service: pluginResultService, viewer: { repository: repos.pluginResults, identity: pluginResultIdentity, authorize: async delivery => { if (!pluginResultRegistry.get(`${delivery.plugin}/${delivery.tool}`, { botAppId: delivery.requester.tenant, cwd: String(delivery.target.cwd ?? '') })) throw new PluginResultError('RESULT_TOOL_UNAVAILABLE'); await pluginResultAdapter.assertDeliveryAuthorized(delivery); } } },
-    workItems: { service: workItems, interactions: workInteractions, authorize: async (request, sessionId, action) => {
-      if (!await resolveInstallationPrincipal(request)) return false;
-      const decision = await groupManager.authorizeSession(sessionId, action, true) ?? await foundationExecution.authorizeSessionId(sessionId, { boundary: 'session', action, request });
-      return { ...decision, actorId: installationOwnerTaskActor };
-    } },
+    workItems: { service: workItems, interactions: workInteractions, authorize: authorizeOwnerSession },
     ciHooks: { ...(ciWebhook ? { service: ciWebhook } : {}) },
     ...(pluginWiring ? { plugins: pluginWiring.routes } : {}),
-    automation: { service: automation, authorize: async (request, sessionId, action) => {
-      const principal = await resolveInstallationPrincipal(request);
-      if (!principal) return false;
-      const decision = await groupManager.authorizeSession(sessionId, action, true) ?? await foundationExecution.authorizeSessionId(sessionId, { boundary: 'session', action, request });
-      return { ...decision, actorId: installationOwnerTaskActor };
-    } },
+    automation: { service: automation, authorize: authorizeOwnerSession },
     executionPolicy: {
       authorize: (request, sessionId, boundary, action) => authorizeSessionRequest(request, sessionId, boundary, action),
       authorizeMany: (request, sessionIds, boundary, action, sessions) => authorizeSessionRequests(request, sessionIds, boundary, action, sessions),
