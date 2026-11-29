@@ -132,7 +132,7 @@ function validProcessIdentity(identity: PhysicalProcessIdentity): boolean {
     && typeof identity.start === 'string' && /^\d+$/.test(identity.start);
 }
 /** A matching Linux Z/X entry proves this owned process exited, never that a reused PID did. */
-function observeOwnedProcess(identity: PhysicalProcessIdentity, probe: ProcessProbe): ReturnType<ProcessProbe['observe']> {
+export function observeOwnedProcess(identity: PhysicalProcessIdentity, probe: ProcessProbe): ReturnType<ProcessProbe['observe']> {
   let observed: ReturnType<ProcessProbe['observe']>;
   try { observed = probe.observe(identity); } catch { return 'unknown'; }
   if (observed !== 'alive' || process.platform !== 'linux') return observed;
