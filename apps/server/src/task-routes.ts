@@ -73,7 +73,7 @@ export function taskConversation(events: TaskConversationEvent[], tasks: PublicT
       }
     } else if (event.type === 'completed') {
       const text = completionText(d);
-      if (text !== undefined && !finals.has(`${event.taskId ?? ''}\0${text}`)) items.push({ role: 'assistant', text, at: event.timestamp });
+      if (text !== undefined && (!finals.size || !finals.has(`${event.taskId ?? ''}\0${text}`))) items.push({ role: 'assistant', text, at: event.timestamp });
     } else if (event.type === 'tool_call' || event.type === 'tool_result') {
       const id = `${event.taskId ?? ''}:${d.id ?? d.toolCallId ?? event.id}`;
       const old = tools.get(id);
