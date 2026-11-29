@@ -3,9 +3,9 @@ import Database from 'better-sqlite3';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { createRepositories, restoreQuarantinePath, withOfflineDatabase } from '@dutydeck/storage';
 import { createBackup, inspectBackup, restoreBackup } from './backup.js';
@@ -13,6 +13,11 @@ import { PluginBindings } from './plugins/bindings.js';
 import { PluginStore, treeDigest } from './plugins/store.js';
 import { AUTH_TOKEN_CONFIG_KEY, SHARE_LINK_SECRET_CONFIG_KEY, loadOrCreateAuthToken, loadOrCreateShareLinkSecret } from './auth/auth.js';
 import { startLocalServer } from './service.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  return { ...original, readFileSync: vi.fn(original.readFileSync), readdirSync: vi.fn(original.readdirSync) };
+});
 
 const roots: string[] = [];
 const sharedRoots: string[] = [];
@@ -193,7 +198,9 @@ describe('offline portable backup', () => {
 
   it('preserves immutable artifact identity and excludes secret files', async () => {
     const f = fixture(), plugin = join(f.dataDir, 'plugins'), source = join(plugin, 'package'); mkdirSync(source, { recursive: true });
-    writeFileSync(join(source, 'run.mjs'), 'export {}'); chmodSync(join(source, 'run.mjs'), 0o755);
+    const componentText = `export {}\n// ${'a'.repeat(256 * 1024 + 11)}`;
+    writeFileSync(join(source, 'run.mjs'), componentText); chmodSync(join(source, 'run.mjs'), 0o755);
+    writeFileSync(join(source, 'small.mjs'), 'export {}');
     const id = await treeDigest(source), artifacts = join(plugin, '.artifacts/test'); mkdirSync(artifacts, { recursive: true });
     const { renameSync } = await import('node:fs'); renameSync(source, join(artifacts, id));
     writeFileSync(join(plugin, 'plugins.lock.json'), JSON.stringify({ version: 1, plugins: { test: { active: { id } } } }));
@@ -226,13 +233,22 @@ describe('offline portable backup', () => {
     expect(existsSync(join(f.output, 'artifact-snapshots/.tmp-pending'))).toBe(false);
     const result = restoreBackup({ archive: f.output, target: join(f.root, 'restored') });
     expect(readFileSync(join(result.target, 'artifact-snapshots', `${id}.bin`))).toEqual(bytes);
+    const archive = realpathSync(f.output), archiveFile = join(archive, 'artifact-snapshots', `${id}.bin`);
+    const list = vi.mocked(readdirSync), original = list.getMockImplementation()!;
+    list.mockImplementation(((path, options) => {
+      // Directory traversal follows the manifest digest check and precedes the snapshot check.
+      if (path === archive) writeFileSync(archiveFile, Buffer.alloc(bytes.length));
+      return original(path, options);
+    }) as typeof readdirSync);
+    try { expect(() => inspectBackup(archive)).toThrow(/snapshot size or hash mismatch/); }
+    finally { list.mockImplementation(original); }
+
     writeFileSync(file, 'new generation');
     await expect(createBackup({ ...f, output: join(f.root, 'bad-generation') })).rejects.toThrow(/snapshot size or hash mismatch/);
     rmSync(file);
     await expect(createBackup({ ...f, output: join(f.root, 'missing') })).rejects.toThrow(/snapshot is missing/);
     const linkedSource = join(f.dataDir, 'linked-source'); writeFileSync(linkedSource, bytes); symlinkSync(linkedSource, file);
     await expect(createBackup({ ...f, output: join(f.root, 'linked-snapshot') })).rejects.toThrow(/Symbolic links/);
-    const archiveFile = join(f.output, 'artifact-snapshots', `${id}.bin`);
     writeFileSync(archiveFile, 'changed');
     editManifest(f.output, manifest => { manifest.entries.find((entry: any) => entry.path === `artifact-snapshots/${id}.bin`).sha256 = createHash('sha256').update('changed').digest('hex'); });
     expect(() => inspectBackup(f.output)).toThrow(/snapshot size or hash mismatch/);
@@ -273,6 +289,42 @@ describe('offline portable backup', () => {
     expect(message).toContain('backup_other 1');
     expect(message).not.toContain('integrity_check');
     expect(message).not.toMatch(/9917|9918|9919|row-secret-content/);
+  });
+
+  it('inspects a read-only archive without sidecar files and refuses WAL headers', async () => {
+    const f = fixture();
+    const output = join(f.root, 'archive # %25 中文');
+    await createBackup({ ...f, output });
+    const files = readdirSync(output).sort();
+    const before = readFileSync(join(output, 'dutydeck.db'));
+    chmodSync(output, 0o500);
+    try {
+      expect(inspectBackup(output).status).toBe('quarantined');
+      expect(readdirSync(output).sort()).toEqual(files);
+      expect(readFileSync(join(output, 'dutydeck.db')).equals(before)).toBe(true);
+    } finally { chmodSync(output, 0o700); }
+
+    const db = new Database(join(output, 'dutydeck.db'));
+    try { expect(db.pragma('journal_mode=WAL', { simple: true })).toBe('wal'); }
+    finally { db.close(); }
+    rehashDatabase(output);
+    expect(() => inspectBackup(output)).toThrow(/unable to open database file/);
+    expect(readdirSync(output).sort()).toEqual(files);
+  });
+
+  it('cleans up and refuses publication when archive preflight cannot read the generated database', async () => {
+    const f = fixture(), root = realpathSync(f.root);
+    const failure = Object.assign(new RangeError('File is greater than 2 GiB'), { code: 'ERR_FS_FILE_TOO_LARGE' });
+    const read = vi.mocked(readFileSync), original = read.getMockImplementation()!;
+    read.mockImplementation(((path, options) => {
+      if (typeof path === 'string' && basename(path) === 'dutydeck.db'
+        && dirname(dirname(path)) === root && basename(dirname(path)).startsWith('.dutydeck-backup-')) throw failure;
+      return original(path, options);
+    }) as typeof readFileSync);
+    try {
+      await expect(createBackup(f)).rejects.toBe(failure);
+      expect(readdirSync(root)).toEqual(['source']);
+    } finally { read.mockImplementation(original); }
   });
 
   it('refuses existing targets and source symlinks', async () => {

@@ -540,7 +540,9 @@ describe('HTTP API boundary', () => {
   });
 
   it('pages long SSE reconnect gaps in bounded batches', async () => {
-    const event = (sequence: number) => ({ id: `e${sequence}`, sessionId: 's1', sequence, type: 'text', timestamp: '2026-01-01T00:00:00.000Z', data: { text: String(sequence) } });
+    const event = (sequence: number) => ({ id: `e${sequence}`, sessionId: 's1', sequence, type: 'text', timestamp: '2026-01-01T00:00:00.000Z', data: {
+      text: sequence === 500 ? '长输出🧪\n'.repeat(16_384) : String(sequence)
+    } });
     const runtime: any = {
       getEventWindow: vi.fn(async (_id: string, options: any) => {
         if (options.afterSequence === 1) return Array.from({ length: 1_000 }, (_, index) => event(index + 2));
@@ -554,9 +556,17 @@ describe('HTTP API boundary', () => {
     const controller = new AbortController();
     const response = await fetch(`http://127.0.0.1:${address.port}/api/sessions/s1/stream?after=1`, { signal: controller.signal });
     const reader = response.body!.getReader(); const decoder = new TextDecoder(); let chunk = '';
-    while (!chunk.includes('id: 1002')) { const next = await reader.read(); if (next.done) break; chunk += decoder.decode(next.value); }
-    controller.abort();
-    expect(chunk).toContain('id: 1002');
+    const events = Array.from({ length: 1_001 }, (_, index) => event(index + 2));
+    const frame = (item: ReturnType<typeof event>) => `id: ${item.sequence}\nevent: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`;
+    try {
+      const last = frame(events.at(-1)!);
+      while (!chunk.endsWith(last)) {
+        const next = await reader.read();
+        if (next.done) break;
+        chunk += decoder.decode(next.value, { stream: true });
+      }
+      expect(chunk).toBe(`: connected\n\n${events.map(frame).join('')}`);
+    } finally { controller.abort(); }
     expect(runtime.getEventWindow).toHaveBeenNthCalledWith(1, 's1', { afterSequence: 1, direction: 'forward', limit: 1_000 });
     expect(runtime.getEventWindow).toHaveBeenNthCalledWith(2, 's1', { afterSequence: 1_001, direction: 'forward', limit: 1_000 });
   });

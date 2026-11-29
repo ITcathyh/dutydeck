@@ -10,18 +10,20 @@ function runtimeFor(repos: RepositoryBundle, warn = vi.fn()) {
   return Object.assign(Object.create(DutydeckRuntime.prototype), { repos, options: { log: { warn } } }) as DutydeckRuntime;
 }
 
-it('reads reports from latest references with wanted deduplication and stable Map order', async () => {
+it.each(['scoped', 'unscoped'] as const)('reads reports from %s latest references with wanted deduplication and stable Map order', async mode => {
   const repos = createRepositories(':memory:'), warn = vi.fn();
   try {
     const old = task('old', 's1'), one = task('one', 's1'), two = task('two', 's2'), other = task('other', 'other');
     for (const value of [old, one, two, other]) await repos.tasks.save(value);
     for (const value of [one, two, other]) await writeTaskReport(repos.config, report(value));
+    const listLatest = repos.tasks.listLatestPerSession!;
     const latest = vi.spyOn(repos.tasks, 'listLatestPerSession'), recent = vi.spyOn(repos.tasks, 'listRecentBySession');
+    if (mode === 'unscoped') latest.mockImplementation(() => listLatest());
     const runtime = runtimeFor(repos, warn);
     await expect(runtime.getSessionTaskReports(['s2', 's1', 's2', 'empty'])).resolves.toEqual(new Map([
       ['s2', report(two)], ['s1', report(one)]
     ]));
-    expect(latest).toHaveBeenCalledOnce();
+    expect(latest).toHaveBeenCalledExactlyOnceWith(['s2', 's1', 'empty']);
     expect(recent).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     await expect(runtime.getSessionTaskReports([])).resolves.toEqual(new Map());

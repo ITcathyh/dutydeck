@@ -740,8 +740,8 @@ const historyGroupPanel = (
   keepScreenFallback = false,
   compact = false
 ): LarkCardElement => {
-  const records = stageRecords(group.actions, keepScreenFallback);
-  const tools = records.flatMap(record => record.kind === 'tool' ? [record.entry] : []);
+  const records = compact ? [] : stageRecords(group.actions, keepScreenFallback);
+  const tools = compact ? groupToolEntries(group) : records.flatMap(record => record.kind === 'tool' ? [record.entry] : []);
   const statuses = tools.map(entry => toolPresentation(entry));
   const { failed: failedCount, succeeded: succeededCount, running: runningCount, ...status } = stageStatus(statuses);
   const hasFailed = failedCount > 0;
@@ -760,7 +760,7 @@ const historyGroupPanel = (
   // 第一条命令原文说不清整组在做什么；只有一步时才用那一步自己的标题。
   const mainTitle = narrativeText
     || (statuses.length > 1 ? dominantKindCount(statuses) : primaryTool ? toolHeadline(primaryTool) : '')
-    || (records.some(record => record.kind === 'terminal') ? '终端输出' : '')
+    || ((compact ? stageRecords(group.actions, keepScreenFallback) : records).some(record => record.kind === 'terminal') ? '终端输出' : '')
     || (group.narratives.some(e => e.type === 'thinking') ? '分析与规划' : '执行过程');
 
   const first = group.narratives[0] ?? group.actions[0];
@@ -844,20 +844,15 @@ const historyGroupPanel = (
     { expanded, verticalSpacing: '2px', padding: '2px 0px 0px 0px' });
 };
 
-const shanghaiClock = (at: string | number | Date): string | undefined => {
+const shanghaiClockFormat = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const shanghaiClock = (at: string): string | undefined => {
   const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return undefined;
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Shanghai',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23'
-  }).format(date);
+  return Number.isNaN(date.getTime()) ? undefined : shanghaiClockFormat.format(date);
 };
 
 const currentRunningStagePanel = (group: TraceGroup, index: number, showFallbackTitle = true, compact = false, lastActivityAt?: string): LarkCardElement => {
-  const records = stageRecords(group.actions);
-  const tools = records.flatMap(record => record.kind === 'tool' ? [record.entry] : []);
+  const records = compact ? [] : stageRecords(group.actions);
+  const tools = compact ? groupToolEntries(group) : records.flatMap(record => record.kind === 'tool' ? [record.entry] : []);
   const assistantNarrative = [...group.narratives].reverse().find(entry => entry.type === 'text');
   const narrativeText = assistantNarrative?.data.text ? redactTraceText(String(assistantNarrative.data.text)).trim() : '';
 
@@ -1255,17 +1250,19 @@ export function renderLarkCardElements(
   if (contextHint) elements.push(contextHint);
 
   // 最后一个没有恢复的失败步骤（同一阶段里之后有同类调用成功的，不算）。
-  const lastUnresolvedFailure = (() => {
-    for (const group of [...allGroups].reverse()) {
+  const showUnresolvedFailure = view === 'result' ? resultOptions.state === 'failed' : completed;
+  const lastUnresolvedFailure = showUnresolvedFailure ? (() => {
+    for (let groupIndex = allGroups.length - 1; groupIndex >= 0; groupIndex--) {
+      const group = allGroups[groupIndex]!;
       const tools = groupToolEntries(group);
       const flags = unresolvedFailureFlags(tools.map(toolPresentation));
       const index = flags.lastIndexOf(true);
       if (index >= 0) return tools[index];
     }
     return undefined;
-  })();
+  })() : undefined;
   if (view === 'result') {
-    if (resultOptions.state === 'failed' && lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
+    if (lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
     return elements;
   }
 
@@ -1281,7 +1278,7 @@ export function renderLarkCardElements(
     const unresolved = unresolvedFailureCount(allGroups);
     elements.push({ tag: 'markdown', element_id: 'trace_summary', content: unresolved ? `${narration} · 有 ${unresolved} 步没成功` : narration, text_size: 'notation', margin: '0px' });
   }
-  if (completed && lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
+  if (lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
 
   if (groups.length) {
     if (completed) {

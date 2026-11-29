@@ -420,17 +420,27 @@ export class JsonlTailer implements TranscriptEventSource {
           const end = newline >= 0 && newline < bytesRead ? newline : bytesRead;
           if (this.pendingBytes === 0) this.pendingPosition = { path, offset: this.pendingStartOffset, dev, ino, epoch: this.fileEpoch };
           else if (this.pendingPosition?.dev !== dev || this.pendingPosition?.ino !== ino) this.pendingPosition = undefined;
-          this.appendSegment(buf.subarray(start, end));
-          this.offset += end - start;
-          if (end < bytesRead) {
-            const lineOffset = this.pendingStartOffset;
-            const position = this.pendingPosition;
-            const raw = Buffer.concat(this.pending, this.pendingBytes).toString('utf8');
-            this.offset++;
-            this.pending = []; this.pendingBytes = 0; this.pendingPosition = undefined;
-            this.completedOffset = this.pendingStartOffset = this.offset;
-            this.handleLine(raw, lineOffset, baseline, position);
+          if (end === bytesRead) {
+            this.appendSegment(buf.subarray(start, end));
+            this.offset += end - start;
+            break;
           }
+          const lineOffset = this.pendingStartOffset;
+          const position = this.pendingPosition;
+          // Only a record split across reads needs a joined buffer.
+          let raw: string;
+          if (this.pendingBytes) {
+            this.appendSegment(buf.subarray(start, end));
+            raw = Buffer.concat(this.pending, this.pendingBytes).toString('utf8');
+            this.pending = [];
+            this.pendingBytes = 0;
+          } else {
+            raw = buf.toString('utf8', start, end);
+          }
+          this.pendingPosition = undefined;
+          this.offset += end - start + 1;
+          this.completedOffset = this.pendingStartOffset = this.offset;
+          this.handleLine(raw, lineOffset, baseline, position);
           start = end + 1;
         }
         budget += bytesRead;
@@ -550,7 +560,7 @@ export class JsonlTailer implements TranscriptEventSource {
           this.pendingStartOffset = Math.max(0, size - total);
           this.failRecord();
         }
-        chunks.push(suffix);
+        if (suffix.length) chunks.push(suffix);
         if (newline >= 0) return { offset: start + newline + 1, bytes: chunks.reverse() };
         end = start;
         budget += bytesRead;

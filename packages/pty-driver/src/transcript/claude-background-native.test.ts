@@ -81,8 +81,13 @@ it('handles successful TaskStop without a notice and does not finish a Monitor o
   tracker.observe({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification><task-id>monitor</task-id><summary>changed</summary></task-notification>' }); expect(tracker.snapshot().count).toBe(1);
   call('stop', 'TaskStop'); result('stop', { task_id: 'monitor', task_type: 'monitor' }); expect(tracker.snapshot().count).toBe(0);
   call('expiring', 'Monitor'); result('expiring', { taskId: 'expired', persistent: false, timeoutMs: 1 });
-  const clock = Date.now; Date.now = () => Date.parse(at) + 2;
-  try { expect(tracker.snapshot().tasks.find(task => task.id === 'expired')?.state).toBe('expired'); } finally { Date.now = clock; }
+  const clock = Date.now;
+  let now = Date.parse(at);
+  Date.now = () => now++;
+  try {
+    expect(tracker.observe({ type: 'system' })).toBe(true);
+    expect(tracker.snapshot().tasks.find(task => task.id === 'expired')?.state).toBe('expired');
+  } finally { Date.now = clock; }
 });
 it('allows a necessary same-input child result to contribute before the main turn has answered', () => {
   const tracker = new ClaudeBackgroundTasks();

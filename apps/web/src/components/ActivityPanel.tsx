@@ -53,7 +53,11 @@ export function ActivityPanel({
     const next = new Map<string, string>();
     const used = new Set<string>();
     const keys = groups.map(group => {
-      const key = group.events.map(event => previousGroups.current.get(event.id)).find(key => key && !used.has(key)) ?? group.id;
+      let key = group.id;
+      for (const event of group.events) {
+        const previousKey = previousGroups.current.get(event.id);
+        if (previousKey && !used.has(previousKey)) { key = previousKey; break; }
+      }
       used.add(key);
       for (const event of group.events) next.set(event.id, key);
       return key;
@@ -74,7 +78,8 @@ export function ActivityPanel({
   const missingFinalText = interrupted ? '任务已中断，未产生最终输出。' : failed ? '任务执行失败，未产生最终输出。' : unknown ? '这一轮的执行结果未确认。' : 'Agent 未返回最终输出。';
 
   const metaLabel = stepText ? `${stepText} · ${totalOps} 次操作` : `${groups.length} 个阶段 · ${totalOps} 次操作`;
-  const visibleGroups = density === 'detail' || showAllGroups || groups.length <= 3 ? groups : groups.slice(-2);
+  const firstVisibleGroup = density === 'detail' || showAllGroups || groups.length <= 3 ? 0 : groups.length - 2;
+  const visibleGroups = firstVisibleGroup ? groups.slice(firstVisibleGroup) : groups;
 
   return <>
   <details open={open} onToggle={event => setOpen(event.currentTarget.open)} aria-live={ongoing ? 'polite' : undefined} aria-label={`${modelLabel} 执行过程`} className="reasoning ui-timeline-item group/turn my-3 border-b border-default text-body text-subtle">
@@ -94,8 +99,8 @@ export function ActivityPanel({
           {showAllGroups ? '只看最近' : '显示全部阶段'}
         </Button>
       </div>}
-      {groups.length ? visibleGroups.map((group) => {
-        const index = groups.indexOf(group);
+      {groups.length ? visibleGroups.map((group, offset) => {
+        const index = firstVisibleGroup + offset;
         return <ActivityGroupPanel key={groupKeys[index]} group={group} ongoing={ongoing && index === groups.length - 1}/>;
       }) : <div className="flex items-center gap-2 py-2 text-caption text-subtle"><Spinner/>等待模型输出</div>}
     </div>}

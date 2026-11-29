@@ -17,10 +17,9 @@ import { PlanPanel } from './components/PlanPanel';
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, CalendarClock, ChevronRight, Coins, MessagesSquare, PanelRightClose, Settings2, Terminal, Users, X } from 'lucide-react';
-import { api, type RunSummary, type Session } from './api';
+import { api, type DockEvent, type RunSummary, type Session } from './api';
 import { useDockStore } from './store';
 import { createTimelineProjector, hasAnswerSince, pendingPermissionId } from './timeline';
-import { createRawLogProjector, hasRawText } from './raw-log';
 import { Composer } from './components/Composer';
 import { busyStates, createTaskAffordance, effectiveStatus } from './components/ui';
 import { Banner, Button, Card, Dialog, IconButton, Spinner } from './components/primitives';
@@ -37,10 +36,10 @@ import { InboxPanel } from './components/InboxPanel';
 import { RunHeader } from './components/RunHeader';
 import { AutomationOverview, OverlayHost } from './OverlayHost';
 import { useSessionStream } from './useSessionStream';
-import { commandsFromEvent, currentContextStats, findLatestCommandsEvent } from './composer-utils';
-import { useEventHistory } from './useEventHistory';
+import { commandsFromEvent, createComposerEventProjector, currentContextStats } from './composer-utils';
+import { useEventHistory, useRawHistoryView } from './useEventHistory';
 import { LazyTimelineView as TimelineView } from './timeline-view-loader';
-import { createCompleteHistoryProjector, HISTORY_TURN_PAGE_SIZE } from './event-history';
+import { HISTORY_TURN_PAGE_SIZE } from './event-history';
 import { summaryFromTasks } from './run-summary';
 import { nextActionForState, sessionWorkspaceName, type WorkbenchView } from './workspace-model';
 import { useAppLocation } from './app-location';
@@ -65,6 +64,8 @@ const TerminalView = lazy(() => import('./components/TerminalView').then(module 
 const BotManagement = lazy(() => import('./components/BotManagement').then(module => ({ default: module.BotManagement })));
 const GroupManagement = lazy(() => import('./components/GroupManagement').then(module => ({ default: module.GroupManagement })));
 const SessionChangesPanel = lazy(() => import('./components/SessionChangesPanel').then(module => ({ default: module.SessionChangesPanel })));
+
+const noEvents: DockEvent[] = [];
 
 type DetailTab = 'timeline' | 'changes' | 'terminal';
 
@@ -223,7 +224,8 @@ export default function App() {
   // A session link starts reading its history outline alongside the session list; events
   // and tasks still wait until the list confirms the session.
   useEffect(() => { if (activeSessionId && sessions.isPending) void qc.prefetchQuery(historyOutlineQuery(activeSessionId, HISTORY_TURN_PAGE_SIZE)); }, [activeSessionId, sessions.isPending, qc]);
-  const events = useEventHistory(activeSessionId, Boolean(active), HISTORY_TURN_PAGE_SIZE);
+  // Keep complete history out of the query object captured by workbench callbacks.
+  const { rawEvents, loadingRaw, rawError, loadAll, releaseRaw, ...events } = useEventHistory(activeSessionId, Boolean(active), HISTORY_TURN_PAGE_SIZE);
   const tasks = useQuery({ ...tasksQuery(activeSessionId), enabled: Boolean(active) });
   const sessionUsage = useQuery({ ...sessionUsageQuery(activeSessionId), enabled: Boolean(active) });
   const missingActiveSession = Boolean(route.kind === 'session' && sessions.isSuccess && !active);
@@ -240,10 +242,11 @@ export default function App() {
   const skillCatalog = useQuery({ ...skillsQuery(active), enabled: Boolean(active && !active.archivedAt) });
   const skills = { ...skillCatalog, data: skillCatalog.data?.skills };
   const pluginCommands = useQuery({ ...pluginCommandsQuery(active?.cwd), enabled: Boolean(active && !active.archivedAt) });
-  const eventList = events.data?.events ?? [];
-  const taskContext = useMemo(() => currentContextStats(eventList, sessionUsage.data?.snapshot?.context), [eventList, sessionUsage.data?.snapshot?.context]);
+  const eventList = events.data?.events ?? noEvents;
+  const projectComposerEvents = useMemo(() => createComposerEventProjector(), [activeSessionId]);
+  const { context, latestCommandsEvent } = useMemo(() => projectComposerEvents(events.data), [projectComposerEvents, events.data]);
+  const taskContext = useMemo(() => currentContextStats(context, sessionUsage.data?.snapshot?.context), [context, sessionUsage.data?.snapshot?.context]);
   const commandCatalog = events.data?.outline?.commandCatalog;
-  const latestCommandsEvent = useMemo(() => findLatestCommandsEvent(eventList), [eventList]);
   // 依赖找到的那条事件而不是整个列表：新到的其他事件不会生成新的命令数组。
   const eventCommands = useMemo(() => {
     const live = commandsFromEvent(latestCommandsEvent);
@@ -255,16 +258,9 @@ export default function App() {
   const historyPlaces = events.data?.outline?.places;
   const visibleTasks = useMemo(() => { const summarized = new Set(historyPlaces ? historyPlaces.map(place => place[3] ?? undefined) : historyTurns?.map(turn => turn.taskId)); return tasks.data?.filter(task => !summarized.has(task.id)); }, [tasks.data, historyTurns, historyPlaces]);
   const { timeline, timelineSections } = useMemo(() => projectTimeline(eventList, visibleTasks, events.data?.hasOlder, events.data), [projectTimeline, eventList, visibleTasks, events.data?.hasOlder]);
-  const projectRaw = useMemo(() => createRawLogProjector(), [activeSessionId]);
-  const projectCompleteHistory = useMemo(() => createCompleteHistoryProjector(), [activeSessionId]);
-  const completeHistory = useMemo(() => projectCompleteHistory(events.rawEvents, events.data), [projectCompleteHistory, events.rawEvents, events.data]);
-  const completeRawEvents = completeHistory?.events;
-  const rawSource = completeHistory ?? events.data;
-  // 原始日志面板打开时才拼接全文；关着只需知道有没有原始输出。
-  const raw = useMemo(() => rawVisible ? projectRaw(rawSource?.events ?? [], rawSource) : '', [rawVisible, projectRaw, rawSource]);
-  const rawAvailable = useMemo(() => Boolean(events.data?.highWaterMark) || (rawVisible ? Boolean(raw) : hasRawText(rawSource?.events ?? [])), [events.data?.highWaterMark, rawVisible, raw, rawSource]);
+  const { completeRawEvents, raw, rawAvailable } = useRawHistoryView(activeSessionId, rawVisible, rawEvents, events.data);
   const fullHistoryNeeded = rawVisible || traceOpen;
-  useEffect(() => { if (fullHistoryNeeded) void events.loadAll(); else events.releaseRaw(); }, [fullHistoryNeeded, activeSessionId, events.loadAll, events.releaseRaw]);
+  useEffect(() => { if (fullHistoryNeeded) void loadAll(); else releaseRaw(); }, [fullHistoryNeeded, activeSessionId, loadAll, releaseRaw]);
   useEffect(() => {
     const showSource = () => { setDetailTab('timeline'); if (inspectorOpen) closeInspector(); };
     window.addEventListener('dutydeck:show-history-turn', showSource);
@@ -483,8 +479,8 @@ export default function App() {
           {inspectorOpen && inspectorSideBySide && <aside aria-label="结果检视" className="ui-side-panel flex w-96 shrink-0 flex-col border-l border-default bg-surface"><div className="flex h-12 shrink-0 items-center border-b border-default px-4"><h2 className="text-body font-semibold">结果检视</h2><span className="ml-auto"><IconButton label="关闭结果检视" onClick={closeInspector}><X size={16}/></IconButton></span></div><div className="min-h-0 flex-1 overflow-y-auto p-4">{inspectorBody(active)}</div></aside>}
           {inspectorOpen && !inspectorSideBySide && <Dialog open onClose={closeInspector} label="结果检视" size="lg" variant={mobile ? 'sheet' : 'modal'}><Dialog.Header><h2 className="text-title font-semibold">结果检视</h2><span className="ml-auto"><IconButton label="关闭结果检视" onClick={closeInspector}><X size={16}/></IconButton></span></Dialog.Header><Dialog.Body>{inspectorBody(active)}</Dialog.Body></Dialog>}
           {rawVisible && (rawSideBySide
-            ? <aside aria-label="原始日志" className="ui-side-panel flex w-[420px] shrink-0 flex-col border-l border-code-border bg-code-surface text-code-header-text"><div className="flex h-11 items-center border-b border-code-border px-3 text-caption font-medium"><Terminal size={13} className="mr-2"/>原始日志<span className="ml-auto"><IconButton label="关闭原始日志" onClick={toggleRawPanel}><PanelRightClose size={14}/></IconButton></span></div><RawHistoryContent sessionId={active.id} text={raw} events={completeRawEvents} readComplete={events.loadAll} loading={events.loadingRaw} error={events.rawError} retry={() => void events.loadAll()}/></aside>
-            : <Dialog open onClose={toggleRawPanel} label="原始日志" size="lg"><Dialog.Header><Terminal size={16}/><h2 className="text-title font-semibold">原始日志</h2><span className="ml-auto"><IconButton label="关闭原始日志" onClick={toggleRawPanel}><PanelRightClose size={16}/></IconButton></span></Dialog.Header><Dialog.Body className="bg-code-surface"><RawHistoryContent sessionId={active.id} text={raw} events={completeRawEvents} readComplete={events.loadAll} loading={events.loadingRaw} error={events.rawError} retry={() => void events.loadAll()}/></Dialog.Body></Dialog>)}
+            ? <aside aria-label="原始日志" className="ui-side-panel flex w-[420px] shrink-0 flex-col border-l border-code-border bg-code-surface text-code-header-text"><div className="flex h-11 items-center border-b border-code-border px-3 text-caption font-medium"><Terminal size={13} className="mr-2"/>原始日志<span className="ml-auto"><IconButton label="关闭原始日志" onClick={toggleRawPanel}><PanelRightClose size={14}/></IconButton></span></div><RawHistoryContent sessionId={active.id} text={raw} events={completeRawEvents} readComplete={loadAll} loading={loadingRaw} error={rawError} retry={() => void loadAll()}/></aside>
+            : <Dialog open onClose={toggleRawPanel} label="原始日志" size="lg"><Dialog.Header><Terminal size={16}/><h2 className="text-title font-semibold">原始日志</h2><span className="ml-auto"><IconButton label="关闭原始日志" onClick={toggleRawPanel}><PanelRightClose size={16}/></IconButton></span></Dialog.Header><Dialog.Body className="bg-code-surface"><RawHistoryContent sessionId={active.id} text={raw} events={completeRawEvents} readComplete={loadAll} loading={loadingRaw} error={rawError} retry={() => void loadAll()}/></Dialog.Body></Dialog>)}
         </div>
       : <WorkspaceOverview homeComposer={<HomeTaskComposer creation={taskCreation} onOpenSettings={openCreateTask}/>} mode={primaryNav === 'tasks' ? 'tasks' : 'home'} filters={primaryNav === 'home' ? { query: '', project: '' } : { query: taskFilters.query, project: taskFilters.project }} onFiltersChange={filters => updateTaskFilters(filters)} inbox={{ items: inbox.data?.items ?? [], loading: inbox.isLoading, failed: inbox.isError, onRetry: () => void inbox.refetch(), call: api.inboxAction, onSettled: () => { void qc.invalidateQueries({ queryKey: queryKeys.inbox() }); void qc.invalidateQueries({ queryKey: queryKeys.sessions() }); void qc.invalidateQueries({ queryKey: queryKeys.runSummaries() }); } }} onSelectAttention={handleSelectAttention} onOpenChanges={(id: string) => { selectSession(id); setTaskViews(current => ({ ...current, [id]: { ...current[id], tab: 'changes', changesVisited: true, inspector: false, inspectorChosen: true } })); }} sessions={visibleSessions} summaries={runSummaries} agents={agents.data ?? []} loading={sessions.isLoading} agentsLoading={agents.isLoading} larkBots={larkConfig.data?.bots ?? []} larkBotsLoading={larkConfig.isLoading} larkListeningDisabled={larkConfig.data?.listeningDisabled ?? false} larkBotsFailed={larkConfig.isError} larkBotsRetrying={larkConfig.isFetching} onRetryLarkBots={() => void larkConfig.refetch()} view={primaryNav === 'home' ? 'all' : workbenchView} onViewChange={view => { setWorkbenchView(view); setPrimaryNav('tasks'); }} onSelect={selectSession} onBulkArchive={ids => { captureDialogOpener(); bulkArchive.reset(); setBulkArchiveIds(ids); }} onCreate={openCreateTask} onOpenAgentSetup={() => openSettings('agents')} onOpenLarkSetup={() => openLarkSetup('new')} onManageBots={() => setPrimaryNav('bots')}/>}
     </main>
@@ -496,8 +492,8 @@ export default function App() {
       visibleSessions={visibleSessions} runSummaries={runSummaries}
       applySessionSelection={applySessionSelection} openCreateTaskForAgent={openCreateTaskForAgent}
       trace={traceOpen && active ? { session: active, agent: activeAgent, events: completeRawEvents ?? eventList,
-        loading: events.loadingRaw || events.isPending, error: events.rawError ?? (events.error instanceof Error ? events.error.message : undefined),
-        historyLoaded: Boolean(completeRawEvents), streamStatus, onRetry: () => void events.loadAll() } : undefined}
+        loading: loadingRaw || events.isPending, error: rawError ?? (events.error instanceof Error ? events.error.message : undefined),
+        historyLoaded: Boolean(completeRawEvents), streamStatus, onRetry: () => void loadAll() } : undefined}
       workspaceGroupsOpen={workspaceGroupsOpen} closeWorkspaceGroups={() => setWorkspaceGroupsOpen(false)} workspaceGroups={workspaceGroups}/>
     <ConfirmDialog open={archiveConfirm} tone="danger" title="归档此任务？" description="归档后任务将变为只读且无法恢复，历史指令和执行记录会继续保留。" confirmLabel="确认归档" busy={archive.isPending} error={archive.error?.message} onCancel={() => { if (!archive.isPending) setArchiveConfirm(false); }} onConfirm={() => { if (active) archive.mutate(active.id); }}/>
     <ConfirmDialog open={bulkArchiveIds.length > 0} tone="danger" title={`清理所选的 ${bulkArchiveIds.length} 个任务？`} description="所选任务将归档为只读且无法恢复；正在执行的任务会停止，排队指令会取消。历史指令和执行记录会保留，可在「已归档」中查看。" confirmLabel={bulkArchive.data?.failures.length ? '重试失败项' : '确认清理'} busy={bulkArchive.isPending} error={bulkArchive.data?.failures.length ? `${bulkArchive.data.failures.length} 个任务未清理。首个错误：${bulkArchive.data.failures[0].message}` : undefined} onCancel={() => { if (!bulkArchive.isPending) setBulkArchiveIds([]); }} onConfirm={() => { if (bulkArchiveIds.length && !bulkArchive.isPending) bulkArchive.mutate(bulkArchiveIds); }}/>

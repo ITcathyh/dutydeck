@@ -227,7 +227,8 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     const container = timelineScroll.containerRef.current;
     if (!container || !isVisible) return;
     const offset = listOffset();
-    setViewport({ top: container.scrollTop - offset, height: container.clientHeight || 960 });
+    const top = container.scrollTop - offset, height = container.clientHeight || 960;
+    setViewport(current => current.top === top && current.height === height ? current : { top, height });
     if (!captureAnchor) return;
     const containerTop = container.getBoundingClientRect().top;
     // A scroll can precede mounting its new virtual window. Do not capture

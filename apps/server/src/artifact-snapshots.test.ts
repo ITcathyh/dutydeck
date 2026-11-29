@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, stat, readdir, appendFile, rename } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, stat, readdir, appendFile, rename, truncate } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -53,7 +53,9 @@ it('captures current bytes with stable identity, restrictive permissions and has
   expect((await stat(join(f.snapshots.directory, `${one.id}.bin`))).mode & 0o777).toBe(0o600);
   expect(await readdir(f.snapshots.directory)).toEqual([`${one.id}.bin`]);
   await writeFile(source, 'new file content');
-  expect((await f.snapshots.read('s', one.id)).data.toString()).toBe('<script>window.pwned=true</script>');
+  const { data } = await f.snapshots.read('s', one.id);
+  expect(data.toString()).toBe('<script>window.pwned=true</script>');
+  expect(data.buffer.byteLength).toBeLessThanOrEqual(artifactPreviewLimit);
   const changed = await f.snapshots.capture('s', ref); expect(changed.id).not.toBe(one.id);
   expect((await f.snapshots.list('s')).length).toBe(2);
   expect((await f.snapshots.read('s', changed.id)).data.toString()).toBe('new file content');
@@ -95,6 +97,21 @@ it('detects source writes and ancestor moves during reading and fails closed on 
   await expect(f.snapshots.capture('s', moving)).rejects.toMatchObject({ code: 'ARTIFACT_CHANGED' });
   vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
   await expect(f.snapshots.capture('s', ref)).rejects.toMatchObject({ code: 'ARTIFACT_PLATFORM_UNSUPPORTED' });
+});
+
+it('allows the exact size limit and distinguishes growth past the limit from other source changes', async () => {
+  const f = await fixture(); const source = join(f.cwd, 'report.txt'); await writeFile(source, 'before');
+  const ref = await f.reference(source);
+  const read = bounded.readBoundedBytes;
+  const spy = vi.spyOn(bounded, 'readBoundedBytes');
+  spy.mockImplementationOnce(async (...args) => { await appendFile(source, 'after'); return read(...args); });
+  await expect(f.snapshots.capture('s', ref)).rejects.toMatchObject({ code: 'ARTIFACT_CHANGED', statusCode: 409 });
+  spy.mockImplementationOnce(async (...args) => { await truncate(source, artifactSnapshotLimit + 1); return read(...args); });
+  await expect(f.snapshots.capture('s', ref)).rejects.toMatchObject({ code: 'ARTIFACT_TOO_LARGE', statusCode: 413 });
+  expect(await f.snapshots.list('s')).toEqual([]);
+  await truncate(source, artifactSnapshotLimit);
+  const snapshot = await f.snapshots.capture('s', ref);
+  expect(snapshot.size).toBe(artifactSnapshotLimit);
 });
 
 it('verifies every stored blob, fails closed for corrupt/missing manifests and files, and bounds previews including empty and binary files', async () => {

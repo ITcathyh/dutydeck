@@ -1,4 +1,5 @@
 import type { DockEvent } from './api';
+import type { EventWindow } from './event-history';
 
 export type ComposerReference = { id: string; kind: 'file' | 'skill'; label: string; value: string };
 export type ContextStats = { used?: number; size?: number; compacted?: number; percentage?: number; observedAt?: string; source?: import('@dutydeck/shared').ContextUsage['source'] };
@@ -48,12 +49,10 @@ export function replaceSlashQuery(value: string, replacement: string, caret = va
   return `${beforeCaret.slice(0, match.index)}${leadingWhitespace}${replacement}${value.slice(caret)}`;
 }
 
-export function contextStatsFromEvents(events: DockEvent[] = []): ContextStats {
-  let used: number | undefined;
-  let size: number | undefined;
-  let compacted = 0;
+export function contextStatsFromEvents(events: DockEvent[] = [], previous?: ContextStats): ContextStats {
+  let { used, size, observedAt } = previous ?? {};
+  let compacted = previous?.compacted ?? 0;
   let hasUsage = false;
-  let observedAt: string | undefined;
   for (const event of events) {
     if (event.type !== 'status' || event.data?.state !== 'usage') continue;
     hasUsage = true;
@@ -62,6 +61,7 @@ export function contextStatsFromEvents(events: DockEvent[] = []): ContextStats {
     if (used !== undefined && nextUsed !== undefined && nextUsed < used) compacted += used - nextUsed;
     if (nextUsed !== undefined) { used = nextUsed; size = nextSize; observedAt = event.timestamp; }
   }
+  if (!hasUsage && previous) return previous;
   return { used, size, ...(observedAt ? { observedAt } : {}), ...(hasUsage ? { compacted } : {}), ...(used !== undefined && size ? { percentage: Math.min(100, used / size * 100) } : {}) };
 }
 
@@ -80,8 +80,29 @@ export function commandsFromEvent(event: CommandsEvent | undefined) {
     : []) ?? [];
 }
 
-export function currentContextStats(events: DockEvent[], snapshot?: import('@dutydeck/shared').ContextUsage): ContextStats {
-  const live = contextStatsFromEvents(events);
+/** Appends cannot change earlier usage totals or replace an earlier command catalog. */
+export function createComposerEventProjector() {
+  let previous: DockEvent[] | undefined;
+  let context = contextStatsFromEvents();
+  let latestCommandsEvent: CommandsEvent | undefined;
+  return (window?: EventWindow) => {
+    const events = window?.events, changes = window?.changes;
+    if (events !== previous) {
+      if (previous && window?.previousEvents === previous && changes?.length
+        && changes[0]!.sequence > (previous.at(-1)?.sequence ?? -Infinity)) {
+        context = contextStatsFromEvents(changes, context);
+        latestCommandsEvent = findLatestCommandsEvent(changes) ?? latestCommandsEvent;
+      } else {
+        context = contextStatsFromEvents(events);
+        latestCommandsEvent = events && findLatestCommandsEvent(events);
+      }
+      previous = events;
+    }
+    return { context, latestCommandsEvent };
+  };
+}
+
+export function currentContextStats(live: ContextStats, snapshot?: import('@dutydeck/shared').ContextUsage): ContextStats {
   if (!snapshot || live.used !== undefined && live.observedAt && Date.parse(live.observedAt) >= Date.parse(snapshot.observedAt)) return live;
   return { ...snapshot, ...(snapshot.size ? { percentage: Math.min(100, snapshot.used / snapshot.size * 100) } : {}) };
 }

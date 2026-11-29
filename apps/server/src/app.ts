@@ -27,7 +27,7 @@ import Fastify, { type FastifyBaseLogger, type FastifyRequest } from 'fastify';
 import { open, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { extname, resolve, sep } from 'node:path';
-import { installationOwnerTaskActor, permissionModes, supportsCodexProfiles, RuntimeError, toPublicAgent, type ExecutionActor, type PermissionMode, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
+import { installationOwnerTaskActor, permissionModes, supportsCodexProfiles, RuntimeError, toPublicAgent, type AgentEvent, type ExecutionActor, type PermissionMode, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkRouteServices, mountLarkRoutes, type LarkRoutesOptions } from './lark/routes.js';
 import { discoverAgentModels } from './agent-models.js';
@@ -80,6 +80,7 @@ const webContentSecurityPolicy = "img-src 'self' data: blob:";
 // Web 构建为文本资源生成的预压缩副本。按 Accept-Encoding 的权重选，同权重优先 br；未声明或 q=0 的编码不用。
 const precompressedEncodings = [{ name: 'br', suffix: '.br' }, { name: 'gzip', suffix: '.gz' }] as const;
 const SESSION_STREAM_ACCESS_RECHECK_MS = 5_000;
+const SESSION_STREAM_REPLAY_CHUNK_CHARS = 16 * 1_024;
 /** Same extensions apps/web/vite-precompress.ts writes .br/.gz copies for; other files are served as is. */
 const PRECOMPRESSED_FILE = /\.(?:css|html|js|json|map|svg)$/;
 function acceptedPrecompressedEncodings(header: string | string[] | undefined) {
@@ -783,7 +784,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     let replaying = true;
     let unsubscribe = () => {};
     let livePump: Promise<void> | undefined;
-    const pendingLive: any[] = [];
+    const pendingLive: AgentEvent[] = [];
     const drainClosers = new Set<() => void>();
     const maxPendingLive = 1_000;
     const cleanup = () => {
@@ -854,14 +855,30 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       const drained = reply.raw.write(chunk) || await waitForDrain();
       return drained && !closed && !reply.raw.destroyed;
     };
-    const writeEvent = (event: any) => writeChunk(`id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const frameEvent = (event: AgentEvent) => `id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+    const writeReplay = async (events: AgentEvent[]) => {
+      let chunk = '';
+      let sequence = delivered;
+      for (let index = 0; index < events.length; index++) {
+        const event = events[index]!;
+        chunk += frameEvent(event);
+        sequence = Math.max(sequence, event.sequence);
+        // Write the first frame immediately, then combine history already in
+        // memory in bounded chunks. Keep frames separate while rechecking access.
+        if (!shared && !accessChecking && index > 0 && chunk.length < SESSION_STREAM_REPLAY_CHUNK_CHARS && index + 1 < events.length) continue;
+        if (!await writeChunk(chunk)) return false;
+        delivered = sequence;
+        chunk = '';
+      }
+      return true;
+    };
     const pumpLive = () => {
       if (livePump || closed || replaying) return;
       livePump = (async () => {
         while (!closed && pendingLive.length > 0) {
           const event = pendingLive.shift()!;
           if (event.sequence <= delivered) continue;
-          if (!await writeEvent(event)) return;
+          if (!await writeChunk(frameEvent(event))) return;
           delivered = event.sequence;
         }
       })().catch(disconnect).finally(() => {
@@ -869,7 +886,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
         if (!closed && pendingLive.length > 0) pumpLive();
       });
     };
-    const enqueueLive = (event: any) => {
+    const enqueueLive = (event: AgentEvent) => {
       if (closed || event.sequence <= delivered) return;
       if (pendingLive.length >= maxPendingLive) return disconnect();
       pendingLive.push(event);
@@ -901,20 +918,12 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       // socket buffer when a reconnecting client reads slowly.
       if (after === 0) {
         const replay = await runtime.getEventWindow(request.params.id, { direction: 'backward', limit: 200 });
-        if (closed) return;
-        for (const event of replay) {
-          if (!await writeEvent(event)) return;
-          delivered = Math.max(delivered, event.sequence);
-        }
+        if (closed || !await writeReplay(replay)) return;
       } else {
         while (!closed) {
           const cursor = delivered;
           const replay = await runtime.getEventWindow(request.params.id, { afterSequence: cursor, direction: 'forward', limit: 1_000 });
-          if (closed) return;
-          for (const event of replay) {
-            if (!await writeEvent(event)) return;
-            delivered = Math.max(delivered, event.sequence);
-          }
+          if (closed || !await writeReplay(replay)) return;
           if (replay.length < 1_000) break;
           if (delivered <= cursor) break;
         }
