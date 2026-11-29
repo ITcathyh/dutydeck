@@ -69,7 +69,9 @@ export async function createService(config, deps = {}) {
       // restart could bind the same port and recover shared state mid-drain.
       handlerDeps.stopping = true;
       stopPromise = (async () => {
-        await drainHttpRequests(server);
+        // Clients can reuse idle keep-alive sockets to receive that 503 while
+        // the port remains bound. Reap them only when the listener closes.
+        await server.drainInflight();
         // Stop polling and wait for all in-flight worker chains to persist
         // their final state before the store write chain is closed.
         await worker.stop();
@@ -91,17 +93,6 @@ export async function createService(config, deps = {}) {
     if (store && ownsStore) await store.close().catch(() => {});
     throw error;
   }
-}
-
-/**
- * Reap idle keep-alive sockets and wait until every request accepted before
- * shutdown was marked has fully delivered its response. The listening handle
- * stays open here on purpose; the fixed port is released only after worker and
- * store drain in closeListeningServer().
- */
-async function drainHttpRequests(server) {
-  server.closeIdleConnections?.();
-  await server.drainInflight?.();
 }
 
 /** Release the listening socket once all business/worker/store work is done. */
