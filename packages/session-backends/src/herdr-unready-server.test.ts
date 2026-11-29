@@ -92,12 +92,19 @@ describe.skipIf(process.platform !== 'linux')('Herdr dedicated server that never
   it('proves a recorded unready server has stopped while its launcher still holds a zombie', async () => {
     const f = fixture();
     vi.spyOn(HerdrBackend.prototype as any, 'ownedProcesses').mockReturnValue([]);
-    // Keep the parent blocked on read so it cannot reap its exited child.
-    const launcher = spawn('/bin/sh', ['-c', 'sleep 0.01 & echo $!; read release'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    // Keep the parent event loop blocked until stdin closes, delaying reaping.
+    const launcher = spawn(process.execPath, ['-e', `
+      const { spawn } = require('node:child_process');
+      const { readSync, writeSync } = require('node:fs');
+      const server = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+      writeSync(1, String(server.pid));
+      readSync(0, Buffer.alloc(1));
+    `], { stdio: ['pipe', 'pipe', 'ignore'] });
     const launcherExit = once(launcher, 'exit');
+    let identity: ReturnType<typeof childProcessIdentity>;
     try {
       const [data] = await once(launcher.stdout, 'data');
-      const identity = childProcessIdentity(Number(String(data).trim()));
+      identity = childProcessIdentity(Number(String(data)));
       await vi.waitFor(() => expect(procStatExited(parseProcStat(readFileSync(`/proc/${identity.pid}/stat`, 'utf8')))).toBe(true));
       expect(observeProcess(identity)).toBe('alive');
       recordUnreadyServer(f.stateFile, identity);
@@ -108,8 +115,10 @@ describe.skipIf(process.platform !== 'linux')('Herdr dedicated server that never
       expect(observeProcess(identity)).toBe('alive');
       expect(kill).not.toHaveBeenCalled();
     } finally {
-      launcher.stdin.end('release\n');
+      launcher.stdin.end();
       await launcherExit;
     }
+    expect(launcher.exitCode).toBe(0);
+    expect(observeProcess(identity)).toBe('dead');
   }, 30_000);
 });
