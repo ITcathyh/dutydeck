@@ -25,7 +25,7 @@ export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvid
         operations: ['compact', 'checkpoint', 'canRecoverTurn', 'recover', 'isIdle', 'quiescence', 'hasBackgroundWork', 'backgroundWorkCleared',
           'confirmTranscriptSource', 'idleCpuProof', 'beginIdleCpuRetirement', 'prepareForIdleRetirement',
           'prepareForDaemonShutdown', 'drainExitedOutput', 'canDiscardUnacquiredStart', 'isDetachedForShutdown', 'processIds', 'isStopped',
-          'subscribeTranscriptSource', 'createTerminalStream', 'persistentTerminalIdentity', 'attachTerminal',
+          'subscribeTranscriptSource', 'createTerminalStream', 'persistentTerminalIdentity', 'attachTerminal', 'systemPromptOutdated',
           ...(remoteApproval ? ['requestPermission', 'resolvePermission', 'setPermissionMode'] as const : [])] };
     },
     create({ agent, session, context, onEvent, onExit, log, awaitingAnswer }) {

@@ -220,6 +220,11 @@ export interface AgentDriver {
   setRiskPolicy?(policy?: ToolRiskPolicy): void;
   /** 切换权限模式。 */
   setPermissionMode?(mode: PermissionMode): void;
+  /**
+   * 可选：进程启动后还没收过任何输入，而按当前任务算出的会话固定说明里有启动时没作为系统提示交付的块。
+   * 会话往往先于首个任务启动（如飞书新会话），那时还没有任务上下文；Runtime 据此在首轮提交前换一个进程。
+   */
+  systemPromptOutdated?(): Promise<boolean>;
   /** 可选：受管进程树的根进程号，运行时据此尽力判断这一轮是否还在占用 CPU。拿不到时返回空数组。 */
   processIds?(): number[];
   /**

@@ -152,6 +152,30 @@ it('launches without a system prompt when the host source fails', async () => {
     .toBe(`${buildDutydeckRoutingBlock(undefined, { CLAUDE_CONFIG_DIR: directory })}\n${buildSessionMarker(sessionId)}\n${prompt}`);
 });
 
+it('reports a launch that lacks blocks the current task adds only while its conversation is still empty', async () => {
+  const roleBlock = fixed('role', role), preInjectBlock = fixed('pre_inject', preInject);
+  const source = { blocks: [roleBlock] };
+  const driver = create(source);
+  await driver.start();
+  expect(await driver.systemPromptOutdated()).toBe(false);
+  // The task registered after launch contributes a block the process never received.
+  source.blocks = [roleBlock, preInjectBlock];
+  expect(await driver.systemPromptOutdated()).toBe(true);
+  expect(logs.find(([, message]) => message === '启动时的系统提示缺少本轮固定说明，首轮提交前重新启动进程')?.[0])
+    .toMatchObject({ sessionId, missing: [{ kind: 'pre_inject', chars: preInject.length }] });
+  // Once any input reached the process, relaunching could drop it.
+  await typed(driver, `${head}\n\n[用户请求]\n你是谁`);
+  expect(await driver.systemPromptOutdated()).toBe(false);
+
+  const fork = create({ blocks: [roleBlock, preInjectBlock], nativeForkSessionId: randomUUID() });
+  await fork.start();
+  (fork as unknown as { systemPromptSource: () => Promise<SessionPromptBlock[]> }).systemPromptSource = async () => [fixed('role', '[Dutydeck 角色]\n改了')];
+  expect(await fork.systemPromptOutdated()).toBe(false);
+  const unsupported = create({ systemPromptArgs: null, blocks: [roleBlock] });
+  await unsupported.start();
+  expect(await unsupported.systemPromptOutdated()).toBe(false);
+});
+
 it('asks for a continued-conversation system prompt on a fork launch', async () => {
   const calls: boolean[] = [];
   const driver = create({ blocks: [fixed('role', role)], nativeForkSessionId: randomUUID(),

@@ -301,6 +301,13 @@ export class TurnRunner {
     if (!existing) return this.deps.supervisor.reconnect(session, true, options);
     const owned=this.deps.localResources.get(existing);
     if(owned?.controlled&&owned.options.permissionMode!==options.permissionMode){await this.deps.supervisor.stopDriver(session.id,existing);this.mutations.check();return this.deps.supervisor.reconnect(session,true,options);}
+    // The terminal started before this task was registered and its conversation is still empty:
+    // relaunch so the task's session-fixed prompt rides in the system prompt instead of being typed.
+    if (await this.deps.registry.method(existing, 'systemPromptOutdated')?.()) {
+      this.mutations.check();
+      await this.deps.supervisor.stopDriver(session.id, existing); this.mutations.check();
+      return this.deps.supervisor.reconnect(session, true, options);
+    }
     await this.deps.events.flushDriverEvents(session.id);
     await this.changeDriverConfiguration(session, existing, () => options);
     return existing;

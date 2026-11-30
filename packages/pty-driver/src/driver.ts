@@ -200,6 +200,8 @@ export class PtyCliDriver implements AgentDriver {
   private turnActive = false;
   private interruptPending = false;
   private firstPromptSent = false;
+  /** 本驱动全新启动（非续接、非复制）进程后的输入序号；之后有任何输入，序号就对不上了。 */
+  private freshLaunchInput?: number;
   /** A new CLI process may need startup preparation even when it resumed an
    * existing conversation and therefore must not receive first-prompt context. */
   private inputPrepared = false;
@@ -535,6 +537,26 @@ export class PtyCliDriver implements AgentDriver {
     check();
     this.recordTranscriptLaunch(spawnEnv);
     (await this.wire(this.backend));
+    if (!this.optsNativeForkSessionId) this.freshLaunchInput = this.inputRevision;
+  }
+
+  /**
+   * 进程全新启动后还没收过任何输入（对话为空），而现在算出的会话固定说明里有启动时没交付的块。
+   * 会话常在首个任务登记之前启动，那时宿主拿不到任务上下文，只交付了与任务无关的部分。
+   */
+  async systemPromptOutdated(): Promise<boolean> {
+    const delivered = this.claudeSettings?.launchGuardWiring()?.systemPrompt;
+    if (this.stopped || this.firstPromptSent || this.freshLaunchInput !== this.inputRevision || !delivered || !this.systemPromptSource) return false;
+    try {
+      const missing = (await this.systemPromptSource() ?? []).filter(block => !delivered.some(entry => entry.digest === block.digest));
+      if (!missing.length || this.freshLaunchInput !== this.inputRevision) return false;
+      this.log?.info?.({ sessionId: this.sessionId, adapter: this.adapter.id, missing: missing.map(({ kind, content }) => ({ kind, chars: content.length })) },
+        '启动时的系统提示缺少本轮固定说明，首轮提交前重新启动进程');
+      return true;
+    } catch (error) {
+      this.warnCaught('systemPromptOutdated', error);
+      return false;
+    }
   }
 
   /**
