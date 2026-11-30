@@ -131,6 +131,28 @@ export class LocalDriverLedger {
     bound.creationFinished(record.fence, parent.resourceId, parent.revision, 'not_created');
     return true;
   }
+  /**
+   * registry.create 同步抛错的第二叉：begin() 已建无身份双 pending 行，但 returned() 未执行、
+   * records Map 没有条目。调用方持有外层事务；这里校验无身份双 pending 形状后把父子各翻 not_created。
+   * 任一形状不符返回 false，由 supervisor 记 warn 并保留行（fail-closed）。
+   */
+  finishCreateRejected(record: OwnedDriver): boolean {
+    const rows = this.repository.getResources(record.fence.sessionId);
+    if (rows.some(row => row.purpose === 'acp_native_context' && !row.nativeReplacement)) return false;
+    const parent = rows.find(row => row.resourceId === record.operationId);
+    const children = rows.filter(row => row.parentResourceId === record.operationId);
+    const child = children[0];
+    if (parent?.kind !== 'operation' || parent.stage !== 'pending' || parent.identity || parent.observations.length
+      || parent.runId !== record.fence.runId
+      || children.length !== 1 || child?.resourceId !== record.resourceId || child.kind !== 'local_only'
+      || child.stage !== 'pending' || child.observations.length || child.purpose || child.identity
+      || child.runId !== record.fence.runId) return false;
+    const bound = this.execution();
+    // 无身份子行走 creationFinished 的合法分支（not_created 不要求 identity）。
+    bound.creationFinished(record.fence, parent.resourceId, parent.revision, 'not_created');
+    bound.creationFinished(record.fence, child.resourceId, child.revision, 'not_created');
+    return true;
+  }
   /** Retire only after physical stop and durable gone evidence have both been confirmed. */
   retire(driver: AgentDriver) {
     const record = this.records.get(driver);

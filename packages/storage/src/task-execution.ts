@@ -1733,6 +1733,48 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
             r.observations.push(observation);r.revision++;saveResource(r);return r;
           });
         }); },
+        closeUnbornLocalPair(rawFence, rawInput) { return write(owner => {
+          const f = readFence(rawFence);
+          const input = rawInput;
+          id.parse(input.childResourceId); id.parse(input.parentResourceId);
+          revision.parse(input.expectedChildRevision); revision.parse(input.expectedParentRevision);
+          const observation = parse(observationSchema, input.observation);
+          // 与 packages/agent-runtime/src/ledger.ts 的 localDriverLocator 同形；storage 不 import agent-runtime。
+          const syntheticLocator = { owner: 'runtime-adapter' };
+          return command(`close_unborn_pair:${observation.observationId}`, { ...f, input }, () => {
+            const child = resource(input.childResourceId);
+            const parent = resource(input.parentResourceId);
+            if (!child || !parent) fail('RESOURCE_SCOPE_CONFLICT');
+            if (child.sessionId !== f.sessionId || child.runId !== f.runId
+              || parent.sessionId !== f.sessionId || parent.runId !== f.runId) fail('RESOURCE_SCOPE_CONFLICT');
+            if (child.kind !== 'local_only' || child.parentResourceId !== input.parentResourceId || parent.kind !== 'operation') fail('RESOURCE_SCOPE_CONFLICT');
+            if (child.stage !== 'pending' || parent.stage !== 'pending') fail('RESOURCE_SCOPE_CONFLICT');
+            if (child.observations.length !== 0 || parent.observations.length !== 0) fail('RESOURCE_SCOPE_CONFLICT');
+            if (child.revision !== input.expectedChildRevision) fail('RESOURCE_REVISION_CONFLICT');
+            if (parent.revision !== input.expectedParentRevision) fail('RESOURCE_REVISION_CONFLICT');
+            if (!child.identity || !child.identity.identityId || parent.identity) fail('RESOURCE_SCOPE_CONFLICT');
+            if (!same(child.identity.locator, syntheticLocator)) fail('RESOURCE_SCOPE_CONFLICT');
+            if (observation.state !== 'gone' || observation.identityId !== child.identity.identityId) fail('RESOURCE_OBSERVATION_CONFLICT');
+            // 父行 creationClosure 的自洽性由 resource() 的读校验强制，不自洽时这里抛 RESOURCE_CREATION_CLOSURE_INVALID。
+            const holder = child.holder ?? child.controller;
+            // 访问记录只在进程正常关闭或被观测到已退出时删除；旧运行时的 access 行已修剪即证明所有者退出。
+            const registered = holder.accessId !== owner.accessId && Boolean(cached("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='dutydeck_access'").get())
+              && Boolean(cached('SELECT 1 FROM dutydeck_access WHERE id=?').get(holder.accessId));
+            if (sameController(holder, owner) || registered) fail('RESOURCE_OWNER_NOT_PROVEN_EXITED');
+            // 父行翻 not_created 时原子删除 closure（provenance 可保留），否则读校验会永久拒绝该行。
+            delete parent.creationClosure;
+            parent.stage = 'not_created';
+            parent.revision += 1;
+            // 子行等价 creationFinished('created') 后追加 gone 观察：两次各 +1，终态 revision = expected + 2。
+            child.stage = 'created';
+            child.revision += 1;
+            child.observations.push(observation);
+            child.revision += 1;
+            saveResource(parent);
+            saveResource(child);
+            return { child, parent };
+          });
+        }); },
         observed(rawFence,resourceId,expectedRevision,rawObservation) { return write(() => {
           const f=readFence(rawFence);const observation=parse(observationSchema,rawObservation);
           return command(`observation:${observation.observationId}`,{...f,resourceId,observation},()=>{
