@@ -165,6 +165,7 @@ export class DriverSupervisor {
     }
     this.connectedDrivers.set(session.id, driver); this.missingTerminals.delete(session.id);
     let startBegan = false;
+    let startRejected = false;
     try {
       this.deps.localResources.returned(resource, driver);
       // start() 前订阅来源观察。driverInstanceId 必须与 T2 anchor 严格一致：
@@ -180,7 +181,7 @@ export class DriverSupervisor {
           await this.mutations.run(undefined, () => this.mutations.write(session.id, async () => { this.deps.localResources.ready(driver); await this.deps.persistTerminalReceipt(session, driver); }));
           // 资源 created 事务提交后，flush 启动期 pending 的 launch/native 观察。
           this.deps.flushInsightSources(driver);
-        }, error => { this.deps.localResources.settled(driver); throw error; });
+        }, error => { startRejected = true; this.deps.localResources.settled(driver); throw error; });
         await this.driverOperation(driver, () => settled);
       } else this.deps.localResources.settled(driver);
       if(resource.controlled&&start&&!repairConfiguration) {
@@ -191,6 +192,17 @@ export class DriverSupervisor {
       this.mutations.check(); this.touch(session.id); return driver;
     } catch (error) {
       if (!startBegan) this.deps.localResources.settled(driver);
+      if (startRejected && this.mutations.valid() && this.drivers.get(session.id) === driver && !this.driverOperations.has(driver)
+        && !this.stopRuns.has(session.id) && !this.stops.driver(session.id) && this.finishUnacquiredStart(session.id, driver)) {
+        this.nextSessionGeneration(session.id);
+        this.deps.unsubscribeInsightSources(driver);
+        this.deps.localResources.retire(driver);
+        this.deps.releaseSteeringDriver(driver);
+        this.connectedDrivers.delete(session.id);
+        try { await driver.stop({ unacquiredStart: true }); } catch (failure) { this.deps.warnCaught('reconnect.disposeUnacquiredStart', session.id, failure); }
+        this.deps.wakeResourceQueues();
+        throw error;
+      }
       if (this.mutations.valid()) {
         const reason = 'Driver startup is unresolved; original resource cleanup must finish before replacement';
         this.stops.setDriver(session.id, { driver, reason }); await this.retainStopBlock(session.id, reason);
@@ -203,6 +215,15 @@ export class DriverSupervisor {
         if(!revoked&&!this.deps.shuttingDown()&&this.stops.driver(session.id)?.driver===driver&&!this.stops.recheck(session.id))this.scheduleStopRecheck(session.id,driver,STOP_RECHECK_MS,new Date().toISOString(),'startup');
       });
       throw error;
+    }
+  }
+  private finishUnacquiredStart(id: string, driver: AgentDriver): boolean {
+    try {
+      return this.deps.registry.method(driver, 'canDiscardUnacquiredStart')?.() === true
+        && this.deps.repos.transaction(() => this.deps.localResources.finishUnacquiredStart(driver));
+    } catch (failure) {
+      this.deps.warnCaught('reconnect.finishUnacquiredStart', id, failure);
+      return false;
     }
   }
   async driverOperation<T>(driver: AgentDriver, operation: () => Promise<T>) {

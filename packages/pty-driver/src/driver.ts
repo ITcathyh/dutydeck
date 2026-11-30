@@ -146,6 +146,7 @@ export class PtyCliDriver implements AgentDriver {
   private planGuardActive: boolean;
 
   private started = false;
+  private backendAcquisitionPossible = false;
   private stopped = false;
   private stopping?: Promise<void>;
   private wiringGeneration = 0;
@@ -422,6 +423,8 @@ export class PtyCliDriver implements AgentDriver {
     }
   }
 
+  canDiscardUnacquiredStart(): boolean { return !this.backendAcquisitionPossible; }
+
   async start(): Promise<void> {
     if (this.stopped) throw new Error('Driver stopped');
     if (this.started) return;
@@ -434,7 +437,11 @@ export class PtyCliDriver implements AgentDriver {
     // backend therefore has to attach here when its owned pane survived the
     // daemon, otherwise spawn() would collide with the live session.
     const persistent = this.persistentBackend();
-    if (persistent && await persistent.canAttach('start', check)) {
+    if (persistent && await persistent.canAttach('start', check).catch(error => {
+      // An inconclusive probe can conceal a surviving terminal.
+      this.backendAcquisitionPossible = true;
+      throw error;
+    })) {
       await this.reattach(persistent, false);
       await this.markReattached();
       return;
@@ -453,9 +460,7 @@ export class PtyCliDriver implements AgentDriver {
       this.cliSessionId = nativeSessionId;
       this.lastArgs = this.launchArgs(this.buildResumeArgs(nativeSessionId, resumeFragment));
       const spawnEnv = this.spawnEnv();
-      await this.backend.spawn(this.agent.command, this.lastArgs, {
-        cwd: this.cwd, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, env: spawnEnv, programStatus: this.usesProgramStatus,
-      });
+      await this.spawnBackend(this.backend, spawnEnv);
       this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
       check();
       this.recordTranscriptLaunch(spawnEnv);
@@ -478,13 +483,7 @@ export class PtyCliDriver implements AgentDriver {
     }));
     this.started = true;
     const spawnEnv = this.spawnEnv();
-    await this.backend.spawn(this.agent.command, this.lastArgs, {
-      cwd: this.cwd,
-      cols: DEFAULT_COLS,
-      rows: DEFAULT_ROWS,
-      env: spawnEnv,
-      programStatus: this.usesProgramStatus,
-    });
+    await this.spawnBackend(this.backend, spawnEnv);
     this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
     check();
     this.recordTranscriptLaunch(spawnEnv);
@@ -1564,7 +1563,7 @@ export class PtyCliDriver implements AgentDriver {
   /** The current backend's complete exit tail, retained after settlement so Runtime can flush its event queue before revocation. */
   drainExitedOutput(): Promise<void> | undefined { return this.exitDrain; }
 
-  stop(options: { discardSession?: boolean } = {}): Promise<void> {
+  stop(options: { discardSession?: boolean; unacquiredStart?: boolean } = {}): Promise<void> {
     if (this.stopping) return this.stopping;
     if (this.idleCpuFence && !this.stopped) {
       const current = this.idleCpuProof();
@@ -1590,7 +1589,12 @@ export class PtyCliDriver implements AgentDriver {
     return run;
   }
 
-  private async stopOnce(options: { discardSession?: boolean }, alreadyStopped: boolean): Promise<void> {
+  private async stopOnce(options: { discardSession?: boolean; unacquiredStart?: boolean }, alreadyStopped: boolean): Promise<void> {
+    if (options.unacquiredStart && this.canDiscardUnacquiredStart()) {
+      this.terminalSubscribers.clear();
+      if (!alreadyStopped) this.stoppedCallback?.();
+      return;
+    }
     if (this.detachedForShutdown || alreadyStopped && await this.isStopped()) return;
     this.rejectHookPermissions('会话已停止，这次操作没有执行。');
     if (this.backend instanceof PtyBackend) this.stoppedPid ??= this.backend.getPid() ?? undefined;
@@ -2529,6 +2533,7 @@ export class PtyCliDriver implements AgentDriver {
   private persistentBackend(): PersistentSessionBackend | undefined { return this.backend.persistent; }
 
   private async reattach(original: PersistentSessionBackend, detachCurrent: boolean, restoreTranscript?: DriverTurnRecovery['transcript']) {
+    this.backendAcquisitionPossible = true;
     this.teardownWiring();
     const backend = original.attachmentTarget(this.log);
     if (backend !== original && detachCurrent) await original.detach();
@@ -2746,6 +2751,13 @@ export class PtyCliDriver implements AgentDriver {
     return new DriverRecoveryError(message);
   }
 
+  private spawnBackend(backend: SessionBackend, env: Record<string, string>) {
+    this.backendAcquisitionPossible = true;
+    return backend.spawn(this.agent.command, this.lastArgs, {
+      cwd: this.cwd, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, env, programStatus: this.usesProgramStatus,
+    });
+  }
+
   private async respawn(args: string[]): Promise<void> {
     const launchArgs = this.launchArgs(args);
     this.transcriptVerification?.controller.abort();
@@ -2765,13 +2777,7 @@ export class PtyCliDriver implements AgentDriver {
     this.lastArgs = launchArgs;
     const respawnEnv = this.spawnEnv();
     try {
-      await backend.spawn(this.agent.command, this.lastArgs, {
-        cwd: this.cwd,
-        cols: DEFAULT_COLS,
-        rows: DEFAULT_ROWS,
-        env: respawnEnv,
-        programStatus: this.usesProgramStatus,
-      });
+      await this.spawnBackend(backend, respawnEnv);
       this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
       if (this.superseded(backend, generation)) throw new Error('PTY respawn cancelled by lifecycle change');
     } catch (error) {

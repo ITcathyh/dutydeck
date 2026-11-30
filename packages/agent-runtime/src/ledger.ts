@@ -3,6 +3,8 @@ import type { AcceptedTaskInputV2, AgentDriver, BoundExecutionRepository, Driver
 import { runtimeStateKeys, canonicalExecutionJson, makeId, now, RuntimeError } from '@dutydeck/shared';
 import { digest } from './digest.js';
 
+const localDriverLocator = { owner: 'runtime-adapter' };
+
 export type ExecutionOptions = AcceptedTaskInputV2['executionOptions'];
 export { digest };
 
@@ -83,7 +85,7 @@ export class LocalDriverLedger {
   }
   private identify(record: OwnedDriver) {
     const row = this.row(record, record.resourceId);
-    if (!row.identity) this.execution().spawned(record.fence, row.resourceId, row.revision, { identityId: record.identityId, kind: 'local_only', locator: { owner: 'runtime-adapter' } });
+    if (!row.identity) this.execution().spawned(record.fence, row.resourceId, row.revision, { identityId: record.identityId, kind: 'local_only', locator: localDriverLocator });
   }
   private finish(record: OwnedDriver, state: 'live' | 'gone', evidenceRef: string) {
     this.identify(record);
@@ -105,6 +107,29 @@ export class LocalDriverLedger {
     if (!record || !record.creationSettled) throw new RuntimeError('DRIVER_CREATION_PENDING', 'Driver creation has not finished', 409);
     if (record.controlled) { record.controlled.ready(); record.controlled.stopped(); return; }
     this.finish(record, 'gone', evidenceRef);
+  }
+  /** The caller holds the repository write transaction and the original driver's startup proof. */
+  finishUnacquiredStart(driver: AgentDriver): boolean {
+    const record = this.records.get(driver);
+    if (!record?.creationSettled || record.controlled) return false;
+    const rows = this.repository.getResources(record.fence.sessionId);
+    if (rows.some(row => row.purpose === 'acp_native_context' && !row.nativeReplacement)) return false;
+    const parent = rows.find(row => row.resourceId === record.operationId);
+    const children = rows.filter(row => row.parentResourceId === record.operationId);
+    const child = children[0];
+    if (parent?.kind !== 'operation' || parent.stage !== 'pending' || parent.identity || parent.observations.length
+      || children.length !== 1 || child?.resourceId !== record.resourceId || child.kind !== 'local_only'
+      || child.stage !== 'pending' || child.observations.length || child.purpose
+      || child.identity?.identityId !== record.identityId || canonicalExecutionJson(child.identity.locator) !== canonicalExecutionJson(localDriverLocator)) return false;
+
+    // Submission requires a safe resource (created + live, or already gone). These pending
+    // rows have never been eligible for a submission reference.
+    const bound = this.execution();
+    const created = bound.creationFinished(record.fence, child.resourceId, child.revision, 'created');
+    bound.observed(record.fence, child.resourceId, created.revision, { observationId: makeId('observation'), identityId: record.identityId,
+      state: 'gone', evidenceRef: 'driver-start-rejected-before-acquisition', observedAt: now() });
+    bound.creationFinished(record.fence, parent.resourceId, parent.revision, 'not_created');
+    return true;
   }
   /** Retire only after physical stop and durable gone evidence have both been confirmed. */
   retire(driver: AgentDriver) {

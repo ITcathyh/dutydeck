@@ -71,7 +71,10 @@ describe.skipIf(process.platform !== 'linux')('Claude native process integration
       const refused = async (dataRoot: string, message: string) => {
         const driver = new PtyCliDriver({ agent: agent(cwd), adapter: adapter(), backend: new TmuxBackend('scope-check'),
           sessionId: session.id, onEvent() {}, onExit() {}, claudeResumeSource: { ...source, dataRoot } });
-        try { await expect(driver.start()).rejects.toThrow(message); }
+        try {
+          await expect(driver.start()).rejects.toThrow(message);
+          expect(driver.canDiscardUnacquiredStart()).toBe(true);
+        }
         finally { await driver.stop(); }
       };
       await refused(join(cwd, 'different-root'), 'no verified resumable conversation');

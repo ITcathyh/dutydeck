@@ -22,7 +22,7 @@ export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvid
       return { persistentTerminal: true, permissionPosture: true, nativeFork: !!agent && supportsNativeFork(agent), remoteApproval,
         operations: ['compact', 'checkpoint', 'canRecoverTurn', 'recover', 'isIdle', 'quiescence', 'hasBackgroundWork', 'backgroundWorkCleared',
           'confirmTranscriptSource', 'idleCpuProof', 'beginIdleCpuRetirement', 'prepareForIdleRetirement',
-          'prepareForDaemonShutdown', 'drainExitedOutput', 'isDetachedForShutdown', 'processIds', 'isStopped',
+          'prepareForDaemonShutdown', 'drainExitedOutput', 'canDiscardUnacquiredStart', 'isDetachedForShutdown', 'processIds', 'isStopped',
           'subscribeTranscriptSource', 'createTerminalStream', 'persistentTerminalIdentity', 'attachTerminal',
           ...(remoteApproval ? ['requestPermission', 'resolvePermission', 'setPermissionMode'] as const : [])] };
     },

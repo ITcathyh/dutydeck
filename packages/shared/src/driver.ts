@@ -145,6 +145,8 @@ export interface AgentDriver {
   prepareForDaemonShutdown?(preserveSession: boolean): void | Promise<void>;
   /** 启动/确保会话就绪（ACP ensureSession / PTY spawn CLI）。失败必须抛错。 */
   start(): Promise<void>;
+  /** After start rejects, true proves this driver never attempted to spawn or attach and can be stopped locally. */
+  canDiscardUnacquiredStart?(): boolean;
   /**
    * 发送一轮 prompt 并等待该轮次结束。
    * 实现必须在确认该轮提交成功且收到明确归一化的 completed 事件后才完成 Promise，
@@ -188,8 +190,8 @@ export interface AgentDriver {
   isDetachedForShutdown?(): boolean;
   /** Already accepted output for the current backend's exit, including its final event emission. Undefined when no exit was observed. */
   drainExitedOutput?(): Promise<void> | undefined;
-  /** 停止驱动并清理子进程。discardSession=true 时同时清除持久化会话状态。 */
-  stop(options?: { discardSession?: boolean }): Promise<void>;
+  /** 停止驱动并清理子进程。discardSession 同时清除持久化状态；unacquiredStart 仅在确认启动未取得后端后释放本地状态。 */
+  stop(options?: { discardSession?: boolean; unacquiredStart?: boolean }): Promise<void>;
   /** Authoritative post-stop resource probe. True means this driver's owned
    * execution resource is gone; a resolved stop(), detach, or rejected adoption
    * alone is not proof. Unsupported drivers must omit this or return false. */

@@ -46,6 +46,31 @@ describe('driver local resource ownership', () => {
     fault.mockRestore(); local.settled(original); local.gone(original);
     expect(local.reusableIds(fence.sessionId).size).toBe(0);
   });
+  it.each(['sibling', 'observation'] as const)('preserves startup rows when there is a %s', evidence => {
+    const { bound, repos, local, fence } = ledger();
+    const record = local.begin(fence, { permissionMode: 'ask' }), original = driver();
+    local.returned(record, original);
+    local.settled(original);
+    if (evidence === 'sibling') {
+      bound.beforeCreate(fence, { resourceId: 'other-process', kind: 'process', parentResourceId: record.operationId });
+    } else {
+      const child = repos.execution.getResources(fence.sessionId).find(row => row.resourceId === record.resourceId)!;
+      bound.observed(fence, child.resourceId, child.revision, { observationId: 'seen', identityId: record.identityId,
+        state: 'live', evidenceRef: 'process-observed', observedAt: new Date().toISOString() });
+    }
+    const before = repos.execution.getResources(fence.sessionId);
+    expect(repos.transaction(() => local.finishUnacquiredStart(original))).toBe(false);
+    expect(repos.execution.getResources(fence.sessionId)).toEqual(before);
+  });
+  it('rolls back both startup rows when recording the observation fails', () => {
+    const { bound, repos, local, fence } = ledger(), original = driver();
+    local.returned(local.begin(fence, { permissionMode: 'ask' }), original);
+    local.settled(original);
+    const before = repos.execution.getResources(fence.sessionId);
+    vi.spyOn(bound, 'observed').mockImplementationOnce(() => { throw new Error('write failed'); });
+    expect(() => repos.transaction(() => local.finishUnacquiredStart(original))).toThrow('write failed');
+    expect(repos.execution.getResources(fence.sessionId)).toEqual(before);
+  });
   it('retires in-memory handle only after durable gone evidence', () => {
     const { repos, local, fence } = ledger(); const original = driver();
     local.returned(local.begin(fence, { permissionMode: 'ask' }), original); local.settled(original); local.ready(original); local.gone(original);
