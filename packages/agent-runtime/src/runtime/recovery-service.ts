@@ -78,23 +78,6 @@ interface RecoveryDependencies {
   warnCaught(location: string, sessionId: string, error: unknown): void;
 }
 
-/**
- * 人工 retire-pty 接受的「启动在取得终端前被拒、留下的 pending 合成资源对」形状。
- * 与 storage `closeUnbornLocalPair` 的前置形状一致；合成 locator 与 ledger.ts 的
- * localDriverLocator 同形（storage 窄命令内联同一字面量）。父行允许带自洽 creationClosure，
- * 其一致性由存储读校验/窄命令强制。
- */
-const syntheticLocalLocator = { owner: 'runtime-adapter' } as const;
-function pendingSyntheticPair(resources: DriverResource[], resourceId: string): { child: DriverResource; parent: DriverResource } | undefined {
-  const child = resources.find(resource => resource.resourceId === resourceId);
-  if (!child || child.kind !== 'local_only' || child.stage !== 'pending' || child.observations.length !== 0 || !child.identity) return undefined;
-  if (canonicalExecutionJson(child.identity.locator) !== canonicalExecutionJson(syntheticLocalLocator)) return undefined;
-  if (!child.parentResourceId) return undefined;
-  const parent = resources.find(resource => resource.resourceId === child.parentResourceId);
-  if (!parent || parent.kind !== 'operation' || parent.stage !== 'pending' || parent.identity || parent.observations.length !== 0) return undefined;
-  return { child, parent };
-}
-
 export class RecoveryService {
   private readonly ptyRetirements = new Set<string>();
 
@@ -366,10 +349,9 @@ export class RecoveryService {
       if (session.runId !== input.runId) throw new RuntimeError('SESSION_RUN_CONFLICT', 'Session run changed', 409);
       const key = runtimeStateKeys.ptyRetirement.key(id, input.decisionId);
       const observationId = `pty_retirement_${digest({ sessionId: id, ...input })}`;
-      type Receipt = { input: PtyRetirementRecovery; actor: ExecutionActor; identity: unknown; snapshot: unknown; absent?: true; pairClosed?: true };
+      type Receipt = { input: PtyRetirementRecovery; actor: ExecutionActor; identity: unknown; snapshot: unknown; absent?: true };
       let receipt: Receipt | undefined;
       let replayed = false, reserved = false;
-      let pendingPair: ReturnType<typeof pendingSyntheticPair> | undefined;
       const checkScope = async () => {
         const current = await this.deps.repos.sessions.get(id); this.mutations.check();
         if (current?.runId !== input.runId) throw new RuntimeError('SESSION_RUN_CONFLICT', 'Session run changed', 409);
@@ -380,13 +362,7 @@ export class RecoveryService {
         if (!resource || resource.runId !== input.runId || resource.kind !== 'local_only' || !resource.identity || resource.identity.locator === null) throw new RuntimeError('RESOURCE_SCOPE_CONFLICT', 'The exact local PTY resource is required', 409);
         if (receipt && canonicalExecutionJson(resource.identity) !== canonicalExecutionJson(receipt.identity)) throw new RuntimeError('RESOURCE_IDENTITY_CONFLICT', 'Original resource identity changed', 409);
         const observed = resource.observations.find(item => item.observationId === observationId);
-        // created 路径收尾只追加一条 gone（revision = expected+1）；pending 对经 closeUnbornLocalPair
-        // 先翻 created 再追加 gone（revision = expected+2）。回放以本次 retirement 观察与回执证据为准。
-        if (receipt && observed?.state === 'gone'
-          && observed.evidenceRef === `pty-retirement:${digest(receipt)}`
-          && (resource.revision === input.expectedRevision + 1 || resource.revision === input.expectedRevision + 2)) {
-          return { resource, recorded: true };
-        }
+        if (receipt && observed && observed.state === 'gone' && resource.revision === input.expectedRevision + 1 && observed.evidenceRef === `pty-retirement:${digest(receipt)}`) return { resource, recorded: true };
         if (resource.revision !== input.expectedRevision) throw new RuntimeError('RESOURCE_REVISION_CONFLICT', 'Resource revision changed', 409);
         return { resource, recorded: false };
       };
@@ -400,14 +376,10 @@ export class RecoveryService {
         const checked = checkResource(); replayed = checked.recorded;
         if (replayed) return;
         if (this.deps.recoveryInFlight(id)) throw new RuntimeError('RECOVERY_EXECUTION_ACTIVE', 'Original execution or queue drain still has an in-flight owner', 409);
+        if (checked.resource.stage !== 'created' || checked.resource.observations.at(-1)?.state === 'gone') throw new RuntimeError('PTY_RETIREMENT_RESOURCE_UNSAFE', 'Only the original live or unverified created PTY resource can be retired', 409);
         const resources = this.deps.repos.execution.getResources(id);
-        pendingPair = pendingSyntheticPair(resources, input.resourceId);
-        if (!pendingPair && (checked.resource.stage !== 'created' || checked.resource.observations.at(-1)?.state === 'gone')) throw new RuntimeError('PTY_RETIREMENT_RESOURCE_UNSAFE', 'Only the original live or unverified created PTY resource can be retired', 409);
-        // 歧义检查只豁免目标子行经 parentResourceId 关联、且形状匹配的那个 pending 配对父行；
-        // 其他未终态 local_only 与其他未决 operation 仍一律拒绝。
-        const pendingPairParentId = pendingPair?.parent.resourceId;
         if (resources.some(resource => resource.kind === 'local_only' && resource.resourceId !== input.resourceId && resource.stage !== 'not_created' && resource.observations.at(-1)?.state !== 'gone')
-          || resources.some(resource => resource.kind === 'operation' && ['pending', 'unknown'].includes(resource.stage) && !resource.creationClosure && resource.resourceId !== pendingPairParentId)) throw new RuntimeError('PTY_RETIREMENT_RESOURCE_AMBIGUOUS', 'Another PTY resource or unfinished creation prevents unambiguous retirement', 409);
+          || resources.some(resource => resource.kind === 'operation' && ['pending', 'unknown'].includes(resource.stage) && !resource.creationClosure)) throw new RuntimeError('PTY_RETIREMENT_RESOURCE_AMBIGUOUS', 'Another PTY resource or unfinished creation prevents unambiguous retirement', 409);
         this.reservePtyRetirement(id); reserved = true;
         if (!await this.deps.repos.config.get(runtimeStateKeys.driverStopBlock.key(id))) await this.deps.retainStopBlock(id, 'Explicit PTY retirement requires verified physical exit');
       }).catch(error => { if (reserved) this.ptyRetirements.delete(id); throw error; });
@@ -416,17 +388,11 @@ export class RecoveryService {
         if (!receipt) {
           // 原终端已不存在时改用不存在证明；它只在所有者运行时已退出时才被账本接受（observeDetachedLocalResource）。
           const absence = control.captureAbsence ? await this.mutations.wait(() => control.captureAbsence!(session)) : undefined;
-          if (pendingPair && absence === undefined) {
-            // pending 合成对从未取得终端，capture() 的身份抓取必然失败且语义错误；herdr/无 control 给不出缺席证明时明确拒绝。
-            throw new RuntimeError('PTY_RETIREMENT_IDENTITY_UNAVAILABLE', 'A pending unborn resource requires a verified absence proof; the capture() fallback is unsafe for this shape', 409);
-          }
           const snapshot = absence ?? await this.mutations.wait(() => Promise.resolve(control.capture(session)));
           canonicalExecutionJson(snapshot);
           await this.mutations.write(id, async () => {
             await checkScope(); const { resource } = checkResource();
-            receipt = { input, actor, identity: resource.identity!, snapshot,
-              ...(absence !== undefined ? { absent: true as const } : {}),
-              ...(pendingPair ? { pairClosed: true as const } : {}) };
+            receipt = { input, actor, identity: resource.identity!, snapshot, ...(absence !== undefined ? { absent: true as const } : {}) };
             await this.deps.repos.config.set(key, canonicalExecutionJson(receipt));
           });
         }
@@ -444,20 +410,8 @@ export class RecoveryService {
           await checkScope(); const { resource } = checkResource();
           if (!await this.mutations.wait(() => Promise.resolve(control.verify(session, receipt!.snapshot)))) throw new RuntimeError('PTY_EXIT_UNVERIFIED', 'Original PTY processes have not all been proven gone', 409);
           const observation = { observationId, state: 'gone' as const, identityId: resource.identity!.identityId, observedAt: now(), evidenceRef: `pty-retirement:${digest(receipt)}` };
-          const pair = pendingSyntheticPair(this.deps.repos.execution.getResources(id), resource.resourceId);
-          if (pair) {
-            this.deps.bound().closeUnbornLocalPair(this.deps.fence(session), {
-              childResourceId: resource.resourceId,
-              expectedChildRevision: input.expectedRevision,
-              parentResourceId: pair.parent.resourceId,
-              expectedParentRevision: pair.parent.revision,
-              observation,
-            });
-          } else if (receipt!.absent) {
-            this.deps.bound().observeDetachedLocalResource(this.deps.fence(session), resource.resourceId, input.expectedRevision, observation);
-          } else {
-            this.deps.bound().observed(this.deps.fence(session), resource.resourceId, input.expectedRevision, observation);
-          }
+          if (receipt!.absent) this.deps.bound().observeDetachedLocalResource(this.deps.fence(session), resource.resourceId, input.expectedRevision, observation);
+          else this.deps.bound().observed(this.deps.fence(session), resource.resourceId, input.expectedRevision, observation);
         });
       } finally { this.ptyRetirements.delete(id); }
       await this.clearVerifiedStopBlock(session);

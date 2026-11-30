@@ -7,7 +7,6 @@ import { busyStates } from './components/ui';
 import { buildPrompt, getModelReadiness, splitPromptFileReferences } from './composer-utils';
 import { acknowledgeComposerDraft, readComposerDraft, updateComposerDraft, useComposerDraft } from './composer-draft';
 import type { EventWindow } from './event-history';
-import { classifyInboxFailure } from './inbox-model';
 import { currentInstance } from './instance';
 import { loadAgentModels } from './model-cache';
 import { requestId } from './request-id';
@@ -178,19 +177,7 @@ export function useSessionActions(activeSessionId: string | undefined, {
     }
   });
   const restart = useMutation({ mutationFn: api.restart, onSuccess: result => { setActionError(undefined); qc.setQueryData<Session[]>(queryKeys.sessions(), current => current?.map(session => session.id === result.id ? result : session)); void qc.invalidateQueries({ queryKey: queryKeys.sessions() }); void qc.invalidateQueries({ queryKey: queryKeys.events(activeSessionId) }); void qc.invalidateQueries({ queryKey: queryKeys.tasks(activeSessionId) }); toastStore.push({ kind: 'success', key: 'restart', title: '任务已重新启动', description: '这是一个全新的 Agent 进程，会从空白上下文开始；之前的对话不会带过来。' }); }, onError: error => { setActionError(error.message); toastStore.push({ kind: 'error', key: 'restart', title: '重新启动失败', description: error.message }); } });
-  const resolvePermission = useMutation({ mutationFn: ({ sessionId, permissionId, approved, reason }: { sessionId: string; permissionId: string; approved: boolean; reason?: string }) => reason ? api.permission(sessionId, permissionId, approved, reason) : api.permission(sessionId, permissionId, approved), onSuccess: (_result, variables) => { qc.setQueryData<EventWindow>(queryKeys.events(variables.sessionId), current => { if (!current) return current; const next = current.events.map(event => event.type === 'permission_request' && (event.data.id === variables.permissionId || event.id === variables.permissionId) ? { ...event, data: { ...event.data, status: variables.approved ? 'approved' : 'rejected', ...(variables.reason ? { reason: variables.reason } : {}) } } : event); return { ...current, events: next, previousEvents: undefined, changes: undefined }; }); }, onError: (error, variables) => {
-      // 权限已被处理/过期/正在结算属于「决定时对象已变化」，与收件箱同一套 stale 语义：
-      // 清掉旧红色 Banner，改推中性 warning；其余错误仍走会话级红色 Banner。
-      const classified = classifyInboxFailure(error);
-      if (classified.state === 'stale') {
-        setActionError(undefined);
-        toastStore.push({ kind: 'warning', key: `permission-stale-${variables.permissionId}`, title: '审批已失效', description: `已失效：${classified.message}` });
-      } else {
-        setActionError(error.message);
-      }
-      void qc.invalidateQueries({ queryKey: queryKeys.events(variables.sessionId) });
-      void qc.invalidateQueries({ queryKey: queryKeys.sessions() });
-    } });
+  const resolvePermission = useMutation({ mutationFn: ({ sessionId, permissionId, approved, reason }: { sessionId: string; permissionId: string; approved: boolean; reason?: string }) => reason ? api.permission(sessionId, permissionId, approved, reason) : api.permission(sessionId, permissionId, approved), onSuccess: (_result, variables) => { qc.setQueryData<EventWindow>(queryKeys.events(variables.sessionId), current => { if (!current) return current; const next = current.events.map(event => event.type === 'permission_request' && (event.data.id === variables.permissionId || event.id === variables.permissionId) ? { ...event, data: { ...event.data, status: variables.approved ? 'approved' : 'rejected', ...(variables.reason ? { reason: variables.reason } : {}) } } : event); return { ...current, events: next, previousEvents: undefined, changes: undefined }; }); }, onError: (error, variables) => { setActionError(error.message); void qc.invalidateQueries({ queryKey: queryKeys.events(variables.sessionId) }); void qc.invalidateQueries({ queryKey: queryKeys.sessions() }); } });
   const resolveActivePermission = useCallback((permissionId: string, approved: boolean, reason?: string) => resolvePermission.mutateAsync({ sessionId: active!.id, permissionId, approved, reason }), [active?.id, resolvePermission.mutateAsync]);
   const pickComposerFile = useMutation({ mutationFn: api.selectFile, onError: error => setActionError(error.message) });
   const refreshModels = useMutation({ mutationFn: ({ agentId: targetAgentId, currentModel }: { agentId: string; currentModel?: string }) => loadAgentModels(targetAgentId, currentModel, true), onSuccess: (result, variables) => { setActionError(undefined); qc.setQueryData(agentModelsQueryKey(variables.agentId, variables.currentModel), result); }, onError: error => setActionError(error.message) });

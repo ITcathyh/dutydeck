@@ -29,16 +29,8 @@ export function normalizeCardCallback(raw: any) {
   const event = raw?.event && typeof raw.event === 'object' ? raw.event : raw ?? {};
   const action = event.action && typeof event.action === 'object' ? event.action : {};
   // An explicitly malformed value must not select a different behavior instead.
-  // 显式 value 键存在即终态：键在 action.value 或 behaviors[].value 上时，无论解析成功
-  // 还是坏 JSON/null（parsed 为 undefined），都不再回退顶层扁平 action_value（compat I-5）。
-  const explicitBehavior = action.behaviors?.find((item: any) => item && Object.hasOwn(item, 'value'));
-  const hasExplicitValue = Object.hasOwn(action, 'value') || explicitBehavior !== undefined;
-  const explicitSource = Object.hasOwn(action, 'value') ? action.value : explicitBehavior?.value;
-  // 旧版 Card 1.0 扁平信封把动作值放在顶层 action_value：event 可能就是 raw（无 event 包装），
-  // 也可能是 raw.event；两处依次尝试，parseCardActionValue 对坏 JSON 返回 undefined 且不抛。
-  const parsed = hasExplicitValue
-    ? parseCardActionValue(explicitSource)
-    : parseCardActionValue(event.action_value) ?? parseCardActionValue(raw?.action_value);
+  const source = Object.hasOwn(action, 'value') ? action.value : action.behaviors?.find((item: any) => item && Object.hasOwn(item, 'value'))?.value;
+  const parsed = parseCardActionValue(source);
   const form = parseCardActionValue(action.form_value);
   return { ...event, event_id: event.event_id ?? raw?.header?.event_id,
     action: { ...action, value: parsed ? { ...parsed, ...(form ? { form_value: form } : {}) } : undefined } };

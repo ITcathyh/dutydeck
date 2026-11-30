@@ -432,8 +432,8 @@ export class LarkLongConnectionListener implements LarkListener {
           const operatorOpenId = event.operator?.open_id;
           const value = event.action.value;
           const result = await coordinator?.handleAction(value, operatorOpenId, {
-            messageId: event.context?.open_message_id ?? event.open_message_id ?? event.message_id,
-            chatId: event.context?.open_chat_id ?? event.open_chat_id ?? event.chat_id,
+            messageId: event.context?.open_message_id ?? event.open_message_id,
+            chatId: event.context?.open_chat_id ?? event.open_chat_id,
             // overflow 菜单：behaviors.value 全组共用，被点选项只在 action.option。
             // 传给主控做白名单门（目前只放行 'reject'），防 multi_url 等未证实项误触发回调。
             ...(event.action?.tag === 'overflow' ? { actionTag: 'overflow', option: event.action.option } : {})

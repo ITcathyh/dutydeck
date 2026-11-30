@@ -87,7 +87,7 @@ describe('inbox 批量', () => {
 
 describe('inbox 失效判定', () => {
   it('各对象现有接口拒绝旧决定的错误码按「已失效」显示，其余按失败', () => {
-    for (const code of ['PERMISSION_NOT_FOUND', 'PERMISSION_EXPIRED', 'PERMISSION_RESOLVING', 'PLAN_STALE', 'PLAN_ALREADY_DECIDED', 'PLAN_EXPIRED', 'WORK_ITEM_CONFLICT', 'WORK_ITEM_NOT_AWAITING_CONFIRMATION', 'WORK_ITEM_REQUEST_EXPIRED', 'PR_NOT_FOUND']) {
+    for (const code of ['PERMISSION_NOT_FOUND', 'PERMISSION_EXPIRED', 'PLAN_STALE', 'PLAN_ALREADY_DECIDED', 'PLAN_EXPIRED', 'WORK_ITEM_CONFLICT', 'WORK_ITEM_NOT_AWAITING_CONFIRMATION', 'WORK_ITEM_REQUEST_EXPIRED', 'PR_NOT_FOUND']) {
       expect(classifyInboxFailure(new ApiError('x', code, 409)).state, code).toBe('stale');
     }
     expect(classifyInboxFailure(new ApiError('无权', 'POLICY_DENIED', 403))).toEqual({ state: 'failed', message: '无权' });

@@ -8,9 +8,6 @@ import { RiskText } from './RiskText';
 
 const resolvedLabels: Record<string, string> = { approved: '已允许', rejected: '已拒绝', cancelled: '已取消', expired: '已失效' };
 
-// 带结构化命令事实的来源共用同一套详情块（脱敏命令、风险高亮与核对门禁）。
-const DETAIL_SOURCES = new Set(['acp_tool_call', 'claude_permission_hook'] as const);
-
 export function PermissionCard({ event, resolving = false, onResolve }: { event: TimelineEvent; resolving?: boolean; onResolve?(permissionId: string, approved: boolean, reason?: string): void | Promise<unknown> }) {
   const permissionId = String(event.data.id ?? event.id);
   const pending = event.data.status === 'pending';
@@ -39,8 +36,7 @@ export function PermissionCard({ event, resolving = false, onResolve }: { event:
   };
   const processing = resolving || submitting;
   const operation = (event.data as PermissionRequestData).operation;
-  const detail = operation && DETAIL_SOURCES.has(operation.source) ? operation : undefined;
-  const command = detail?.command ? permissionDisplayText(detail.command) : '';
+  const command = operation?.source === 'acp_tool_call' && operation.command ? permissionDisplayText(operation.command) : '';
   const segments = useMemo(() => riskSegments(command), [command]);
   const risky = hasRisk(segments);
   const [riskAcknowledged, setRiskAcknowledged] = useState(false);
@@ -54,11 +50,11 @@ export function PermissionCard({ event, resolving = false, onResolve }: { event:
     <div className={`flex min-h-9 items-center gap-2 px-4 text-caption font-semibold ${pending ? 'bg-warning-soft text-warning' : 'bg-muted text-secondary'}`}><ShieldAlert size={14} aria-hidden="true"/><span>需要操作授权</span></div>
     <div className="px-4 pb-3.5 pt-3">
       <p className="text-body font-medium leading-6 text-primary">{permissionDisplayText(event.data.title) || 'Agent 请求执行受控操作'}</p>
-      {detail ? <>
+      {operation?.source === 'acp_tool_call' ? <>
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-caption text-secondary">
-          <p>{detail.source === 'claude_permission_hook' ? '来源：Claude Code 权限钩子' : '来源：执行端工具请求'}</p>
-          {detail.cwd && <p className="break-all">目录：{permissionDisplayText(detail.cwd)}</p>}
-          {detail.resource && <p className="break-all">资源：{permissionDisplayText(detail.resource)}</p>}
+          <p>来源：执行端工具请求</p>
+          {operation.cwd && <p className="break-all">目录：{permissionDisplayText(operation.cwd)}</p>}
+          {operation.resource && <p className="break-all">资源：{permissionDisplayText(operation.resource)}</p>}
         </div>
         {command && <figure className="mt-2.5 overflow-hidden rounded-md border border-subtle bg-muted">
           <figcaption className="px-3 pt-2 text-meta text-subtle">命令（已脱敏）</figcaption>

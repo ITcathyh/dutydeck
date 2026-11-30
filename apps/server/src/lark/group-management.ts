@@ -630,21 +630,6 @@ export class LarkGroupManager {
       const started: RiskApproval = { ...record, status: 'started', waiting: false, startedAttempt: active.attemptId };
       if (!await this.repos.config.compareAndSet!(key, raw, JSON.stringify(started))) return this.riskPolicy(sessionId, fallback, active);
     } else if (record.status !== 'started' || record.startedAttempt !== active.attemptId) return policy;
-    const attempt = task.currentAttempt;
-    // A started approval whose attempt never recorded a submission and whose window elapsed
-    // across a restart must not mint a continuation grant. Flip the record to the existing
-    // expired state via CAS; a lost race re-enters riskPolicy and reruns every guard.
-    if (record.status === 'started' && record.startedAttempt === active.attemptId
-      && attempt.state === 'preparing' && attempt.submissionState === 'not_submitted'
-      && record.expiresAt <= Date.now()) {
-      const expired: RiskApproval = { ...record, status: 'expired' };
-      if (!await this.repos.config.compareAndSet!(key, raw, JSON.stringify(expired))) return this.riskPolicy(sessionId, fallback, active);
-      return policy;
-    }
-    // Abnormal shape: an active attempt that still has no submission is fail-closed (no grant),
-    // but it is not the stale pre-submission restart shape, so do not forge an expired record.
-    if (record.status === 'started' && record.startedAttempt === active.attemptId
-      && attempt.state === 'active' && attempt.submissionState === 'not_submitted') return policy;
     return { ...policy, authorized: false, approvedAttempt: active.token, approvalCheckUrl: active.url + '/risk/status' };
   }
 

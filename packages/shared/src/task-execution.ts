@@ -270,23 +270,6 @@ export interface BoundExecutionRepository {
    * （不是当前认领者，且同进程的旧实例已释放、或其他进程的访问记录已因退出被清除）。所有者仍在时拒绝。
    */
   observeDetachedLocalResource(f: SessionFence, resourceId: string, expectedRevision: number, observation: ResourceObservation): DriverResource;
-  /**
-   * 人工受控收尾一对「从未出生」的本地资源（retire-pty 的 pending 合成对路径）：
-   * 子 local_only（pending + runtime-adapter 合成身份 + 零观察）在单个事务内翻 created 并追加 gone 观察
-   * （revision 相对 expectedChildRevision 共 +2）；父 operation（pending 无身份）翻 not_created（+1），
-   * 父行若带自洽 creationClosure 则在同一事务原子删除。所有者退出闸门与 observeDetachedLocalResource 相同，
-   * 因此可由已退出旧运行时留下的行、经新 claim 调用。任一前置/CAS/闸门不满足抛既有错误码且两行保持原样。
-   */
-  closeUnbornLocalPair(
-    f: SessionFence,
-    input: {
-      childResourceId: string;
-      expectedChildRevision: number;
-      parentResourceId: string;
-      expectedParentRevision: number;
-      observation: ResourceObservation;
-    },
-  ): { child: DriverResource; parent: DriverResource };
 }
 export interface ExecutionUpgradeCounts {
   tasks: number;
