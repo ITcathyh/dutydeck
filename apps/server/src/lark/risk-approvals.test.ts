@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { recordRiskDenial } from '@dutydeck/shared/secret-guard';
-import { LarkRiskApprovals, readRiskApproval, riskApprovalKey, riskContinuationText } from './risk-approvals.js';
+import { LarkRiskApprovals, readRiskApproval, riskApprovalKey, riskContinuationText, type RiskApproval } from './risk-approvals.js';
 import { LarkGroupManager } from './group-management.js';
 import { larkBotsConfigKey } from './config.js';
 import type { StoredLarkConfig } from './config.js';
 import type { CoordinatorState } from './coordinator-state.js';
 
 const cleanup: Array<() => Promise<void>> = [];
-afterEach(async () => { vi.useRealTimers(); for (const close of cleanup.splice(0)) await close(); });
+afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); for (const close of cleanup.splice(0)) await close(); });
 async function fixture() {
   const cwd = await mkdtemp(join(tmpdir(), 'risk-approval-'));
   const db = join(cwd, 'tasks.db');
@@ -135,7 +135,7 @@ it('binds the persisted grant to the original continuation attempt across reopen
   const manager = async () => {
     await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, appSecret: 'fixture' }]));
     return new LarkGroupManager({ ...h.repos, sessions: { get: async () => h.session, list: async () => [h.session] }, execution: {
-      getAcceptedTask: () => accepted, getTaskExecution: () => ({ task, currentAttempt: { attemptId: active.attemptId, state: 'active', number: 1 } })
+      getAcceptedTask: () => accepted, getTaskExecution: () => ({ task, currentAttempt: { attemptId: active.attemptId, state: 'active', submissionState: 'intent_recorded', number: 1 } })
     } } as any);
   };
   let group = await manager();
@@ -206,4 +206,160 @@ it('finishes failed delivery after reopening between the last recipient save and
   await expect(h.create()).rejects.toThrow('没有可送达的管理员');
   expect(h.service.callOpenApi).toHaveBeenCalledTimes(2);
   expect(h.resume).not.toHaveBeenCalled();
+});
+
+type U2AttemptShape = { state: 'preparing' | 'active'; submissionState: 'not_submitted' | 'intent_recorded' | 'acknowledged' | 'legacy_unknown' };
+
+/**
+ * create + click leaves the record approved; the harness then persists the exact
+ * post-started shape (the approved→started CAS in riskPolicy runs at turn-runner.ts:102,
+ * before markSubmissionPending) with a controllable current Attempt projection.
+ */
+async function u2Harness(attempt: U2AttemptShape) {
+  const h = await fixture();
+  await h.create();
+  await h.click();
+  const record = (await h.record())!;
+  const base = { enabled: true, authorized: false, pattern: 'publish', approvalRequestId: record.taskId };
+  const active = { taskId: record.continuationTaskId, attemptId: 'attempt_example', actorId: record.actorId,
+    token: 'example-turn', command: 'dutydeck', url: 'http://localhost/example' };
+  const task = { sessionId: record.sessionId, status: 'running' };
+  const currentAttempt = { attemptId: active.attemptId, number: 1, ...attempt };
+  const accepted = { task, request: { actor: { kind: 'channel', id: active.actorId, appId: record.appId },
+    key: 'lark:example', prompt: riskContinuationText(record) }, input: { executionContext: { riskPolicy: base } } };
+  await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, appSecret: 'fixture' }]));
+  const group = new LarkGroupManager({ ...h.repos, sessions: { get: async () => h.session, list: async () => [h.session] },
+    execution: { getAcceptedTask: () => accepted, getTaskExecution: () => ({ task, currentAttempt }) } } as any);
+  const key = riskApprovalKey(h.config.appId, record.taskId);
+  const rewrite = async (patch: Partial<RiskApproval> | ((r: RiskApproval) => RiskApproval)) => {
+    const current = (await h.record())!;
+    const next = typeof patch === 'function' ? patch(current) : { ...current, ...patch };
+    await h.repos.config.set(key, JSON.stringify(next));
+    return next;
+  };
+  await rewrite(r => ({ ...r, status: 'started', waiting: false, startedAttempt: active.attemptId }));
+  return { h, group, active, base, rewrite, record: () => h.record() };
+}
+
+const u2Matrix = [
+  { id: '1', title: 'preparing/not_submitted 且已过期：started→expired CAS，policy 无 approvedAttempt',
+    attempt: { state: 'preparing', submissionState: 'not_submitted' }, expired: true, kind: 'expire' },
+  { id: '2', title: 'preparing/not_submitted 未过期：同形状正常签发 grant',
+    attempt: { state: 'preparing', submissionState: 'not_submitted' }, expired: false, kind: 'grant' },
+  { id: '3', title: 'active/intent_recorded 已过期：已提交，放行',
+    attempt: { state: 'active', submissionState: 'intent_recorded' }, expired: true, kind: 'grant' },
+  { id: '4a', title: 'active/acknowledged 已过期：结果未知语义，放行',
+    attempt: { state: 'active', submissionState: 'acknowledged' }, expired: true, kind: 'grant' },
+  { id: '4b', title: 'active/legacy_unknown 已过期：结果未知语义，放行',
+    attempt: { state: 'active', submissionState: 'legacy_unknown' }, expired: true, kind: 'grant' },
+  { id: '5', title: 'preparing/intent_recorded 已过期：提交意图已记录，不撤',
+    attempt: { state: 'preparing', submissionState: 'intent_recorded' }, expired: true, kind: 'grant' },
+  { id: '6', title: 'active/not_submitted 异常形状：拒发 grant 但不写 expired',
+    attempt: { state: 'active', submissionState: 'not_submitted' }, expired: true, kind: 'reject' },
+  { id: '7', title: 'started→expired CAS 首次竞争失败：递归重读重判并保留并发新状态',
+    attempt: { state: 'preparing', submissionState: 'not_submitted' }, expired: true, kind: 'race' },
+  { id: '8', title: '重复 riskPolicy 与重复批准回调幂等：expired 后不再 grant、记录不回退',
+    attempt: { state: 'preparing', submissionState: 'not_submitted' }, expired: true, kind: 'repeat' },
+  { id: '9', title: '撤权后 h.reconcile() 把 rendered=started 的卡 PATCH 为 expired 文案',
+    attempt: { state: 'preparing', submissionState: 'not_submitted' }, expired: true, kind: 'reconcile' }
+] as const;
+
+it.each(u2Matrix)('U2 九行矩阵行 $id — $title', async row => {
+  const ctx = await u2Harness(row.attempt as U2AttemptShape);
+  const { h, group, active, base } = ctx;
+  await ctx.rewrite(r => ({ ...r, expiresAt: row.expired ? Date.now() - 10_000 : Date.now() + 86_400_000 }));
+
+  if (row.kind === 'grant') {
+    const policy = await group.riskPolicy(h.session.id, base, active);
+    expect(policy).toMatchObject({ authorized: false, approvedAttempt: active.token });
+    expect(await ctx.record()).toMatchObject({ status: 'started', startedAttempt: active.attemptId });
+    return;
+  }
+  if (row.kind === 'expire') {
+    const policy = await group.riskPolicy(h.session.id, base, active);
+    expect(policy?.approvedAttempt).toBeUndefined();
+    expect(await ctx.record()).toMatchObject({ status: 'expired', startedAttempt: active.attemptId });
+    return;
+  }
+  if (row.kind === 'reject') {
+    const policy = await group.riskPolicy(h.session.id, base, active);
+    expect(policy?.approvedAttempt).toBeUndefined();
+    expect(await ctx.record()).toMatchObject({ status: 'started', startedAttempt: active.attemptId });
+    return;
+  }
+  if (row.kind === 'race') {
+    const store = h.repos.config;
+    const realCas = store.compareAndSet!.bind(store);
+    let firstExpiredCas = true;
+    const casSpy = vi.spyOn(store, 'compareAndSet').mockImplementation(async (key, expected, next) => {
+      const nextRecord = JSON.parse(next) as RiskApproval;
+      if (nextRecord.status === 'expired' && firstExpiredCas) {
+        firstExpiredCas = false;
+        // The concurrent reconcile save (risk-approvals.ts:199) advances recipients[].rendered first.
+        const raced = JSON.parse(expected!) as RiskApproval;
+        const updated = { ...raced, recipients: raced.recipients.map(user => ({ ...user, rendered: 'started' })) };
+        await realCas(key, expected, JSON.stringify(updated));
+        return false; // our started→expired CAS loses the race
+      }
+      return realCas(key, expected, next);
+    });
+    const policy = await group.riskPolicy(h.session.id, base, active);
+    expect(policy?.approvedAttempt).toBeUndefined();
+    const persisted = await ctx.record();
+    expect(persisted?.status).toBe('expired');
+    expect(persisted?.recipients.map(user => user.rendered)).toEqual(['started', 'started']);
+    const expiredCasCalls = casSpy.mock.calls.filter(call => (JSON.parse(call[2]) as RiskApproval).status === 'expired');
+    expect(expiredCasCalls).toHaveLength(2);
+    return;
+  }
+  if (row.kind === 'repeat') {
+    const firstPolicy = await group.riskPolicy(h.session.id, base, active);
+    expect(firstPolicy?.approvedAttempt).toBeUndefined();
+    expect(await ctx.record()).toMatchObject({ status: 'expired' });
+    const secondPolicy = await group.riskPolicy(h.session.id, base, active);
+    expect(secondPolicy?.approvedAttempt).toBeUndefined();
+    const clickAgain = await h.click();
+    expect(clickAgain).toMatchObject({ type: 'info', content: '已过期，请重新发起' });
+    expect(await ctx.record()).toMatchObject({ status: 'expired', startedAttempt: active.attemptId });
+    return;
+  }
+  // row 9: reconcile drives the card PATCH to the existing expired copy.
+  await ctx.rewrite(r => ({ ...r, recipients: r.recipients.map(user => ({ ...user, rendered: 'started' })) }));
+  const policy = await group.riskPolicy(h.session.id, base, active);
+  expect(policy?.approvedAttempt).toBeUndefined();
+  expect(await ctx.record()).toMatchObject({ status: 'expired' });
+  const patchesBefore = h.service.callOpenApi.mock.calls.filter(([, init]) => init.method === 'PATCH').length;
+  expect(await h.reconcile()).toBe(0);
+  const expiredPatches = h.service.callOpenApi.mock.calls.slice(patchesBefore)
+    .filter(([, init]) => init.method === 'PATCH' && init.body.content.includes('已过期，请重新发起'));
+  expect(expiredPatches).toHaveLength(2);
+  for (const [path, init] of expiredPatches) {
+    expect(path).toContain('/open-apis/im/v1/messages/om_card_');
+    expect(JSON.parse(init.body.content).header.title.content).toBe('已过期，请重新发起');
+  }
+});
+
+it('treats expiresAt exactly equal to Date.now() as expired (inclusive <=)', async () => {
+  const ctx = await u2Harness({ state: 'preparing', submissionState: 'not_submitted' });
+  const fixedNow = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+  await ctx.rewrite(r => ({ ...r, expiresAt: fixedNow }));
+  const policy = await ctx.group.riskPolicy(ctx.h.session.id, ctx.base, ctx.active);
+  expect(policy?.approvedAttempt).toBeUndefined();
+  expect(await ctx.record()).toMatchObject({ status: 'expired' });
+});
+
+it('does not change another approval when task/run/actor/session identity differs', async () => {
+  const ctx = await u2Harness({ state: 'preparing', submissionState: 'not_submitted' });
+  const { h, group, active, base } = ctx;
+  await ctx.rewrite(r => ({ ...r, runId: 'run_owner', expiresAt: Date.now() - 10_000 }));
+  h.session.runId = 'run_other';
+  expect((await group.riskPolicy(h.session.id, base, { ...active, taskId: 'task_other' }))?.approvedAttempt).toBeUndefined();
+  expect((await group.riskPolicy(h.session.id, base, active))?.approvedAttempt).toBeUndefined();
+  expect((await group.riskPolicy(h.session.id, base, { ...active, actorId: 'ou_other' }))?.approvedAttempt).toBeUndefined();
+  expect((await group.riskPolicy('ses_other', base, active))?.approvedAttempt).toBeUndefined();
+  expect(await ctx.record()).toMatchObject({
+    status: 'started', runId: 'run_owner', startedAttempt: active.attemptId,
+    actorId: active.actorId, sessionId: h.session.id
+  });
 });

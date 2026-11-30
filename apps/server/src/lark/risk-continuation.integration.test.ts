@@ -11,24 +11,42 @@ import { defaultDriverProviders } from '../driver-providers.js';
 import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import { LarkGroupManager } from './group-management.js';
+import { readRiskApproval, riskApprovalKey, type RiskApproval } from './risk-approvals.js';
 import { capturedRiskPolicy, workItemRiskPolicy } from '../work-item-policy.js';
 import { resolveExplicitFinalContext } from './explicit-final.js';
 import { installLarkHook } from './security-hooks.js';
 import type { LarkMessageEvent } from './listener.js';
 
-async function approvedTurn(options: { structured?: boolean; durable?: boolean } = {}) {
+async function approvedTurn(options: { structured?: boolean; durable?: boolean; staleExpired?: boolean } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'lark-approved-turn-'));
   const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
   const group = new LarkGroupManager(repos);
   const prompts: string[] = [];
   let finish: (() => void) | undefined;
   let background: boolean | undefined;
+  let staleAttemptId: string | undefined;
   const steer = vi.fn();
+  const runtimeLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const runtime: DutydeckRuntime = new DutydeckRuntime(repos, {
     providers: defaultDriverProviders(),
     probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
-    resolveRiskPolicy: (id, fallback) => {
+    log: runtimeLog,
+    resolveRiskPolicy: async (id, fallback) => {
       const active = runtime.getActiveTaskContext(id);
+      if (options.staleExpired && active?.attemptId && fallback?.approvalRequestId) {
+        const key = riskApprovalKey(appId, fallback.approvalRequestId);
+        const raw = await repos.config.get(key);
+        const current = raw ? JSON.parse(raw) as RiskApproval : undefined;
+        // Simulate death after the in-turn approved→started CAS (turn-runner.ts:102)
+        // and before markSubmissionPending (:157): restart recovery returns the same
+        // attempt to preparing/not_submitted and the approval window has elapsed.
+        if (current?.status === 'approved') {
+          staleAttemptId = active.attemptId;
+          const stale: RiskApproval = { ...current, status: 'started', waiting: false,
+            startedAttempt: active.attemptId, expiresAt: Date.now() - 10_000 };
+          await repos.config.set(key, JSON.stringify(stale));
+        }
+      }
       return group.riskPolicy(id, fallback, active?.attemptId ? { ...active, token: active.attemptId, command: 'dutydeck', url: 'http://localhost/example' } : undefined);
     },
     driverFactory: (_agent, _protocol, emit) => ({
@@ -73,6 +91,10 @@ async function approvedTurn(options: { structured?: boolean; durable?: boolean }
   const wait = async (count: number) => vi.waitFor(() => expect(prompts.length).toBe(count), { timeout: 5000 });
   await wait(1);
   const [session] = await repos.sessions.list();
+  const errorMessages: string[] = [];
+  runtime.subscribe(session!.id, event => {
+    if (event.type === 'error') errorMessages.push(String((event.data as { message?: string } | undefined)?.message ?? ''));
+  });
   const policy = async () => JSON.parse(await readFile(join(session!.cwd, '.dutydeck/security/sessions', session!.id + '.json'), 'utf8'));
   const origin = runtime.getActiveTaskContext(session!.id)!;
   const command = 'publish example';
@@ -89,6 +111,23 @@ async function approvedTurn(options: { structured?: boolean; durable?: boolean }
   expect(prompts).toHaveLength(1);
   background = false;
   await vi.waitFor(async () => expect(await runtime.riskContinuationReady(session!.id)).toBe(true));
+  if (options.staleExpired) {
+    await coordinator.reconcile(config);
+    await vi.waitFor(() => expect(errorMessages.some(message => message.includes('高危审批已失效，无法启动续跑。'))).toBe(true),
+      { timeout: 10_000 });
+    await vi.waitFor(async () => {
+      const tasks = await runtime.getTasks(session!.id);
+      expect(tasks.find(task => task.prompt.includes('管理员 Admin 已批准'))?.status).toBe('failed');
+    }, { timeout: 10_000 });
+    expect(prompts).toHaveLength(1);
+    expect(await policy()).not.toHaveProperty('approvedAttempt');
+    expect(runtimeLog.warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'RISK_APPROVAL_UNAVAILABLE' }), expect.any(String));
+    const expiredRecord = await readRiskApproval(repos.config, appId, origin.taskId);
+    expect(expiredRecord).toMatchObject({ status: 'expired', startedAttempt: staleAttemptId });
+    await coordinator.reconcile(config);
+    return { session: session!, actor, original, appId, config, runtime, coordinator, service, broker, repos, prompts, steer, wait, policy,
+      errorMessages, runtimeLog, approvalTaskId: origin.taskId, staleAttemptId, finish: () => finish!() };
+  }
   await coordinator.reconcile(config);
   await wait(2);
   const continuationInbox = (await repos.config.list!('lark.inbox.' + appId + '.risk_approval_')).map(row => JSON.parse(row.value));
@@ -98,6 +137,18 @@ async function approvedTurn(options: { structured?: boolean; durable?: boolean }
   return { session: session!, approved, actor, original, appId, config, runtime, coordinator, service, broker, repos, prompts, steer, wait, policy,
     finish: () => finish!() };
 }
+
+it('revokes a stale started approval whose recovered attempt is preparing/not_submitted and past expiresAt', async () => {
+  const h = await approvedTurn({ staleExpired: true });
+  expect(h.prompts).toHaveLength(1);
+  expect(h.errorMessages.join('\n')).toContain('高危审批已失效，无法启动续跑。');
+  expect(h.runtimeLog.warn).toHaveBeenCalledWith(expect.objectContaining({ code: 'RISK_APPROVAL_UNAVAILABLE' }), expect.any(String));
+  expect(await h.policy()).not.toHaveProperty('approvedAttempt');
+  const record = await readRiskApproval(h.repos.config, h.appId, h.approvalTaskId);
+  expect(record).toMatchObject({ status: 'expired', startedAttempt: h.staleAttemptId });
+  expect(h.service.callOpenApi.mock.calls.some(([, init]) => init.method === 'PATCH'
+    && String(init.body.content).includes('已过期，请重新发起'))).toBe(true);
+}, 30_000);
 
 it('queues other input around an exclusive approved attempt and replaces the workspace policy on settlement', async () => {
   const { session, approved, actor, original, appId, config, runtime, coordinator, broker, prompts, steer, wait, policy, finish } = await approvedTurn();
