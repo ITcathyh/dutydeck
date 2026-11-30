@@ -4,9 +4,7 @@ import {
   attemptResultV1Schema,
   executionActorSchema,
   taskAdmissionV1Schema,
-  type AttemptResultV1,
   type ExecutionActor,
-  type TaskAdmissionV1
 } from './task-execution.js';
 
 const observedRunAttempts = z.array(z.object({ id: z.number().int().nonnegative(), attempt: z.number().int().positive() }).strict()).max(100);

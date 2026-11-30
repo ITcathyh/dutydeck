@@ -18,8 +18,8 @@ import { and, asc, desc, eq, gt, lt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import type { AgentConfig, AgentEvent, BotProjectionTransaction, RepositoryBundle, RepositoryOpenOptions, Session, TaskConversationEvent, TaskRecord } from '@dutydeck/shared';
-import { agentConfigs, channelMappings, errors, events, machines, permissionRequests, projects, sessions, tasks, toolCalls } from './schema.js';
+import type { AgentEvent, BotProjectionTransaction, RepositoryBundle, RepositoryOpenOptions, Session, TaskConversationEvent, TaskRecord } from '@dutydeck/shared';
+import { agentConfigs, channelMappings, errors, events, machines, permissionRequests, projects, sessions, tasks } from './schema.js';
 import { deferredConfirmationId, RuntimeError, watchFindingSchema } from '@dutydeck/shared';
 import { createTaskExecutionRepository } from './task-execution.js';
 import { needsMigration, runMigrations, withMigrationTransaction } from './migrations.js';
@@ -319,11 +319,14 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       async listRecentBySession(sessionId) {
         return (cachedStatement(sqlite, 'SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 2').all(sessionId) as TaskRowLike[]).map(decodeTask).reverse();
       },
-      async listLatestPerSession() {
-        return (cachedStatement(sqlite, `WITH ids AS (SELECT DISTINCT session_id FROM tasks)
+      async listLatestPerSession(sessionIds) {
+        if (sessionIds?.length === 0) return [];
+        const ids = sessionIds === undefined ? 'SELECT DISTINCT session_id FROM tasks' : 'SELECT value AS session_id FROM json_each(?)';
+        const query = cachedStatement(sqlite, `WITH ids AS (${ids})
           SELECT t.id,t.session_id AS sessionId,t.created_at AS createdAt FROM ids JOIN tasks t ON t.rowid = (
             SELECT rowid FROM tasks WHERE session_id=ids.session_id ORDER BY created_at DESC,rowid DESC LIMIT 1
-          )`).all() as Array<Pick<TaskRecord, 'id' | 'sessionId' | 'createdAt'>>);
+          )`);
+        return (sessionIds === undefined ? query.all() : query.all(JSON.stringify([...new Set(sessionIds)]))) as Array<Pick<TaskRecord, 'id' | 'sessionId' | 'createdAt'>>;
       },
       async enqueue(task, position) {
         if (task.status !== 'queued') {

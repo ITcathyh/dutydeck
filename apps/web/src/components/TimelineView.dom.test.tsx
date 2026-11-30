@@ -44,6 +44,23 @@ describe('TimelineView complete history', () => {
     expect(container.scrollTop).toBe(1500);
   });
 
+  it('does not render twice for a live update inside an unchanged viewport', () => {
+    const renderProgress = vi.fn(() => null);
+    const props = { activeSessionId: 'unchanged-viewport', eventsLoading: false, awaitingAnswer: false, hasOngoingActivity: false, latestUserIndex: -1, activeOutputLabel: 'Codex', renderProgress };
+    const view = render(<TimelineView {...props} timeline={[event]} timelineSections={sections}/>);
+    const container = view.container.querySelector('[data-timeline-scroll]') as HTMLElement;
+    Object.defineProperties(container, { scrollHeight: { value: 1200 }, clientHeight: { value: 500 } });
+    container.scrollTop = 1200;
+    fireEvent.scroll(container);
+    renderProgress.mockClear();
+
+    const updated: TimelineEvent = { ...event, sequence: 2, data: { text: '流式更新' } };
+    view.rerender(<TimelineView {...props} timeline={[updated]} timelineSections={[{ kind: 'event', event: updated, final: true }]}/>);
+    expect(screen.getByText('流式更新')).toBeTruthy();
+    expect(container.scrollTop).toBe(1200);
+    expect(renderProgress).toHaveBeenCalledTimes(1);
+  });
+
   it('follows sibling-driven viewport resizes only while visible and following', () => {
     const observers: Array<{ callback: () => void; active: boolean; observed?: Element }> = [];
     vi.stubGlobal('ResizeObserver', class {

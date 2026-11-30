@@ -20,6 +20,7 @@ export function MemoryManagementPanel({ session }: { session: Session }) {
   const projects = useQuery({ ...projectMemoriesQuery(), enabled: open && web });
   const binding = useQuery({ ...projectMemoryBindingQuery(session.id), enabled: open && web });
   const selected = projectId || binding.data?.projectId || '';
+  const selectedProject = projects.data?.projects.find(project => project.id === selected);
   const pool = useQuery({ ...managedMemoryQuery(session.id, selected, query, isLark), enabled: open && (isLark || Boolean(selected)) });
   const refresh = async () => { await Promise.all([qc.invalidateQueries({ queryKey: queryKeys.allManagedMemory() }), qc.invalidateQueries({ queryKey: queryKeys.projectMemories() }), qc.invalidateQueries({ queryKey: queryKeys.projectMemoryBinding(session.id) }), qc.invalidateQueries({ queryKey: queryKeys.sessionMemory(session.id) })]); };
   const action = useMutation({ mutationFn: (run: () => Promise<unknown>) => run(), onSuccess: refresh });
@@ -54,7 +55,7 @@ export function MemoryManagementPanel({ session }: { session: Session }) {
         <Button size="sm" disabled={!selected || action.isPending} onClick={() => action.mutate(() => api.bindProjectMemory(session.id, selected))}>绑定所选项目</Button>{' '}
         <Button size="sm" disabled={!binding.data?.projectId || action.isPending} onClick={() => action.mutate(() => api.bindProjectMemory(session.id, null))}>解除绑定</Button>
         <form onSubmit={event => { event.preventDefault(); action.mutate(async () => { const result = await api.createProjectMemory(name); setProjectId(result.project.id); setName(''); }); }} className="flex gap-2"><input aria-label="新项目记忆名称" placeholder="新项目记忆名称" value={name} maxLength={100} onChange={event => setName(event.target.value)} className="rounded border border-default bg-surface p-1"/><Button type="submit" size="sm" disabled={!name.trim() || action.isPending}>创建项目记忆</Button></form>
-        {selected && <Button size="sm" disabled={action.isPending} onClick={() => action.mutate(() => api.setProjectMemoryEnabled(selected, !projects.data?.projects.find(project => project.id === selected)?.enabled))}>{projects.data?.projects.find(project => project.id === selected)?.enabled ? '关闭项目记忆' : '开启项目记忆'}</Button>}
+        {selected && <Button size="sm" disabled={action.isPending} onClick={() => action.mutate(() => api.setProjectMemoryEnabled(selected, !selectedProject?.enabled))}>{selectedProject?.enabled ? '关闭项目记忆' : '开启项目记忆'}</Button>}
         <p>绑定、解绑和开关从下一轮开始生效；已发给 Agent 的上下文无法撤回。</p>
       </>}
       {(isLark || selected) && <>

@@ -599,13 +599,15 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         }
         if (baseline) { decorateMemory(mapClaudeEntry(entry)); return undefined; }
         this.tallyUsage(entry);
-        const backgroundEvent: NormalizedDriverEvent = { type: 'status', data: this.backgroundTasks.snapshot() };
-        if (backgroundChanged) this.backgroundSnapshot = JSON.stringify(backgroundEvent.data);
+        const backgroundEvent: NormalizedDriverEvent | undefined = backgroundChanged
+          ? { type: 'status', data: this.backgroundTasks.snapshot() }
+          : undefined;
+        if (backgroundEvent) this.backgroundSnapshot = JSON.stringify(backgroundEvent.data);
         // Native background follow-ups belong to their launch, never to the
         // business input that happens to be active when the notice arrives.
         // Their answers surface as run-level events outside every turn result.
         if (this.backgroundTasks.isNotificationContinuation() && this.backgroundWork === 0 && (!this.terminalScope || !!this.inputUuid)) {
-          const events = [...(backgroundChanged ? [backgroundEvent] : []), ...backgroundFollowupText(entry)];
+          const events = [...(backgroundEvent ? [backgroundEvent] : []), ...backgroundFollowupText(entry)];
           return events.length > 0 ? events : undefined;
         }
         // A recovery cursor is captured before submission. Its first fresh
@@ -620,7 +622,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         // input's answer or failure to that original Attempt.
         if (this.receiptEntry && !this.terminalScope) {
           this.inputEntries.clear();
-          return backgroundChanged ? [backgroundEvent] : undefined;
+          return backgroundEvent ? [backgroundEvent] : undefined;
         }
         if (this.inputUuid && entry.isSidechain !== true && typeof entry.uuid === 'string'
           && (this.inputEntries.has(entry.parentUuid)
@@ -678,7 +680,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
           this.turnError = undefined; this.inputError = undefined;
           this.lastActivity = activity.type;
         }
-        return backgroundChanged ? [...events ?? [], backgroundEvent] : events;
+        return backgroundEvent ? [...events ?? [], backgroundEvent] : events;
       },
       observeEntry: (entry, baseline, position) => { this.observeCompaction(entry, baseline, position); },
       inputText: claudeInputText,

@@ -63,6 +63,39 @@ describe('open task projections', () => {
     const events = [event('task', { task: { id: 't', status: 'running' } }, 1), event('text', { role: 'user', text: task.prompt, taskId: 't' }, 2), event('text', { text: 'Hello ' }, 3), event('text', { text: 'world' }, 4), event('completed', { text: 'Hello world' }, 5)];
     expect(taskConversation(events, [task], 40)).toEqual({ items: [{ role: 'user', text: task.prompt, at }, { role: 'assistant', text: 'Hello world', at }], truncated: false });
   });
+  it('suppresses completion text that matched any earlier prefix of the same task', () => {
+    const event = (n: number, type: AgentEvent['type'], data: unknown, taskId: string): AgentEvent => ({ id: `e${n}`, sessionId: 's', taskId, sequence: n, timestamp: at, type, data });
+    const events = [
+      event(1, 'completed', { text: 'first' }, 't'),
+      event(2, 'status', {}, 'other'),
+      event(3, 'text', { text: 'first' }, 't'),
+      event(4, 'text', { text: ' and second' }, 't'),
+      event(5, 'completed', { result: 'first' }, 't'),
+      event(6, 'completed', { response: 'first and second' }, 't'),
+      event(7, 'completed', { result: 'first' }, 'other')
+    ];
+    expect(taskConversation(events.reverse(), [], 40).items.map(item => item.text)).toEqual(['first', 'first and second', 'first']);
+  });
+  it('uses the same completion keys for prompts, relays, empty text and missing task IDs', () => {
+    const event = (n: number, type: AgentEvent['type'], data: unknown, taskId?: string): AgentEvent => ({ id: `e${n}`, sessionId: 's', taskId, sequence: n, timestamp: at, type, data });
+    const events = [
+      event(1, 'text', { role: 'user', text: 'prompt' }, 't'),
+      event(2, 'text', { role: 'user', text: 'discarded prompt' }, 't'),
+      event(3, 'text', { relay: 'answer', text: 'relay answer' }, 't'),
+      event(4, 'text', { text: 'audited', audit: true }, 't'),
+      event(5, 'text', { text: '', taskId: 'payload-task' }),
+      event(6, 'text', { text: '\0suffix' }, 't'),
+      event(7, 'completed', { text: 'prompt' }, 't'),
+      event(8, 'completed', { text: 'discarded prompt' }, 't'),
+      event(9, 'completed', { text: 'relay answer' }, 't'),
+      event(10, 'completed', { text: 'audited' }, 't'),
+      event(11, 'completed', { text: '', result: 'ignored result' }, ''),
+      event(12, 'completed', { text: 'suffix' }, 't\0')
+    ];
+    expect(taskConversation(events, [], 40).items.map(({ role, text }) => [role, text])).toEqual([
+      ['user', 'prompt'], ['user', 'relay answer'], ['assistant', ''], ['assistant', '\0suffix'], ['assistant', 'discarded prompt'], ['assistant', 'audited']
+    ]);
+  });
 
   it('uses the existing visibility filter and action policy', async () => {
     const r = runtime(); r.listSessions.mockResolvedValue([session, { ...session, id: 'hidden', updatedAt: '2026-11-12T00:00:00.000Z' }]);

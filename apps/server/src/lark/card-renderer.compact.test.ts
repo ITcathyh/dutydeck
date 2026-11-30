@@ -105,6 +105,18 @@ describe('compactTrace 精简过程卡', () => {
     expect(card.config.summary.content).toBe('进行中 · 运行命令：pnpm build');
   });
 
+  it('uses the terminal label when a compact history stage has no narrative or tool', () => {
+    const elements = renderLarkProcessElements([
+      event(1, 'raw_terminal', t0, { text: '$ pnpm test\n1 test passed' }),
+      event(2, 'text', t1, { role: 'assistant', text: '继续检查。' }),
+      event(3, 'raw_terminal', t2, { text: '$ pnpm build\nbuilding' })
+    ], compactConfig);
+    const history = components(elements.find(element => element.element_id === 'trace_group_0'));
+    expect(history).toContainEqual(expect.objectContaining({ content: '终端输出' }));
+    expect(components(elements).find(element => element.element_id === 'current_title').content).toBe('**继续检查。**');
+    expect(JSON.stringify(elements)).not.toMatch(/pnpm|test passed|building/);
+  });
+
   it('完成态：每个阶段一行并带耗时，无工具条目', () => {
     const elements = renderLarkProcessElements(multiStageEvents, compactConfig, true);
     const groups = elements.filter(element => String(element.element_id ?? '').startsWith('trace_group_'));
@@ -194,6 +206,21 @@ describe('proactive compaction outcome hints', () => {
   });
 });
 
+
+it.each([
+  ['result', false, 'failed', true],
+  ['result', true, 'completed', false],
+  ['process', false, 'failed', false],
+  ['process', true, undefined, true],
+  ['combined', false, 'failed', false],
+  ['combined', true, undefined, true]
+] as const)('shows the unrecovered failure for %s, completed=%s, state=%s as appropriate', (view, completed, state, visible) => {
+  const events = [event(1, 'tool_result', t0, { id: 'tool-1', name: 'Bash', status: 'failed', output: 'ERROR: build failed' })];
+  const elements = renderLarkCardElements(events, {}, completed, view, { state });
+  const failure = elements.find(element => element.element_id === 'failure_step');
+  expect(Boolean(failure)).toBe(visible);
+  if (failure) expect(JSON.stringify(failure)).toContain('ERROR: build failed');
+});
 
 it('summarizes busy progress from the same visible stage and latest tool as process cards', () => {
   const events = [...multiStageEvents,

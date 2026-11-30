@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,5 +45,33 @@ describe('resource retention', () => {
     expect(await pruneLarkResourceDirectories(root, { now, ttlMs: 1_000, readProtectedDirectories: async () => new Set() })).toBe(1);
     expect(() => statSync(join(old, 'attachment.txt'))).toThrow();
     expect(readFileSync(join(recent, 'attachment.txt'), 'utf8')).toBe('recent');
+  });
+
+  it('skips protection reads if the bucket is missing or contains only fresh directories', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'dutydeck-resource-retention-')); roots.push(parent);
+    const root = join(parent, 'bucket');
+    const readProtectedDirectories = vi.fn(async () => new Set<string>());
+    const options = { readProtectedDirectories };
+    expect(await pruneLarkResourceDirectories(root, options)).toBe(0);
+    await mkdir(join(root, 'recent'), { recursive: true });
+    expect(await pruneLarkResourceDirectories(root, options)).toBe(0);
+    expect(readProtectedDirectories).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the first expired directory after reading protections', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dutydeck-resource-retention-')); roots.push(root);
+    const candidate = join(root, 'candidate');
+    await mkdir(candidate);
+    const now = Date.now();
+    const old = new Date(now - 10_000);
+    await utimes(candidate, old, old);
+    const readProtectedDirectories = vi.fn(async () => {
+      await writeFile(join(candidate, 'new-file'), 'new');
+      await utimes(candidate, new Date(now), new Date(now));
+      return new Set<string>();
+    });
+    expect(await pruneLarkResourceDirectories(root, { now, ttlMs: 1_000, readProtectedDirectories })).toBe(0);
+    expect(readProtectedDirectories).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(candidate, 'new-file'), 'utf8')).toBe('new');
   });
 });

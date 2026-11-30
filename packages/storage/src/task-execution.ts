@@ -1541,7 +1541,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           if(configuration?.value)fail('DRIVER_CONFIGURATION_UNKNOWN');
         });},
         authorizeNativeContextControl(rawFence,actor) { return write(()=>{validateNativeActor(readFence(rawFence),actor);}); },
-        confirmRecoveredNativeContext(rawFence,resourceId,expectedRevision,rawIdentity) { return write(owner=>{
+        confirmRecoveredNativeContext(rawFence,resourceId,expectedRevision,rawIdentity) { return write(()=>{
           const f=readFence(rawFence),identity=parse(taskExecutionSchemas.nativeIdentitySchema,rawIdentity);id.parse(resourceId);revision.parse(expectedRevision);
           return command(`native_recovered:${resourceId}`,{...f,resourceId,identity},()=>{
             const r=resource(resourceId),parent=r?.parentResourceId?resource(r.parentResourceId):undefined;

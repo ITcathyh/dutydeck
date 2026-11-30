@@ -945,7 +945,6 @@ export class LarkCoordinatorCards {
    * 不贴进群里。缺持久化存储、回复接口或能续聊的发起人时不返修，返回 false。
    */
   private async submitVerificationRepair(task: LarkTask, record: VerificationResponse, round: number): Promise<boolean> {
-    const store = this.state.workflowOptions.store;
     const requester = task.event.senderOpenId;
     if (typeof this.state.service.replyText !== 'function' || !requester || !larkScopeContinuesFor(task.scopeId, requester)) return false;
     const notice = larkVerificationRepairNotice(round);

@@ -8,7 +8,7 @@ import { Badge, Banner, Button, IconButton, Tabs } from './primitives';
 import { MenuButton, type MenuEntry } from './MenuButton';
 import { effectiveStatus, stateTone } from './ui';
 import { count, usd } from './usageFormat';
-import { elapsedMilliseconds, formatElapsed } from '../tool-presentation';
+import { formatElapsed } from '../tool-presentation';
 import type { TimelineDensity } from '../view-preferences';
 
 export function connectionLabel(status: SessionSyncState) {

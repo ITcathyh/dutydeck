@@ -1462,14 +1462,17 @@ export class DutydeckRuntime {
   /** 批量版 getSessionTaskReport：一次查出各会话最新一条任务引用再读收尾报告，结果与逐个调用相同；没有报告的会话不在结果里。 */
   async getSessionTaskReports(sessionIds: string[]): Promise<Map<string, TaskReport>> {
     const wanted = new Set(sessionIds);
+    const ids = [...wanted];
     let latest: Map<string, Pick<TaskRecord, 'id' | 'sessionId' | 'createdAt'>> | undefined;
     if (wanted.size && this.repos.tasks.listLatestPerSession) {
       try {
-        latest = new Map((await this.repos.tasks.listLatestPerSession()).filter(task => wanted.has(task.sessionId)).map(task => [task.sessionId, task]));
+        const refs = await this.repos.tasks.listLatestPerSession(ids);
+        latest = new Map();
+        for (const task of refs) if (wanted.has(task.sessionId)) latest.set(task.sessionId, task);
       } catch { latest = undefined; } // 批量查询失败时退回逐会话读取，告警语义不变。
     }
     const reports = new Map<string, TaskReport>();
-    await Promise.all([...wanted].map(async sessionId => {
+    await Promise.all(ids.map(async sessionId => {
       const task = latest?.get(sessionId);
       const report = await this.getSessionTaskReport(sessionId, latest ? (task ? [task] : []) : undefined);
       if (report) reports.set(sessionId, report);

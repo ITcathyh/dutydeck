@@ -154,7 +154,7 @@ const interrupt: TaskButtonHandler = async (ctx, input) => {
 };
 
 const retry: TaskButtonHandler = async (ctx, input) => {
-  const { task, taskId, actionStale, effectiveConfig, operatorOpenId } = input;
+  const { task, actionStale, effectiveConfig, operatorOpenId } = input;
   // 检查与 task.state = 'queued' 之间隔着 await：同步占位，第一次点击挂上 runTurn 或放弃之前，同一任务的其他点击一律拒绝。
   if (ctx.retryInFlight.has(task.id)) return { type: 'warning', content: '正在重试，请勿重复点击' };
   ctx.retryInFlight.add(task.id);

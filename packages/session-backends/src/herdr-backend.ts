@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import type { PersistentSessionBackend, TerminalMetadataKey, SpawnOptions } from './types.js';
-import { exitedWithin, type PhysicalProcessIdentity, type ProcessProbe } from './owned-tmux.js';
+import { exitedWithin, observeOwnedProcess, type PhysicalProcessIdentity, type ProcessProbe } from './owned-tmux.js';
 import { parseProcStat, procStatExited, warnCaught, type DiagnosticLog, type ProcStat } from '@dutydeck/shared';
 
 type Pane = { pane_id: string; terminal_id: string };
@@ -691,6 +691,11 @@ export class HerdrBackend implements PersistentSessionBackend {
         if (natural.identities.some(item => !snapshot.identities.some(prior => isDeepStrictEqual(prior, item)))) return false;
       }
       if (!this.ownedProcesses().every(identity => this.options.processProbe.observe(identity) === 'dead')) return false;
+      if (state.launching && !state.socket) {
+        // This reservation has no pane or socket. Prove exit the same way as
+        // retirement, including a matching zombie that has not been reaped.
+        return [snapshot.server, ...snapshot.identities].every(identity => observeOwnedProcess(identity, this.options.processProbe) === 'dead');
+      }
       if (!snapshot.identities.every(identity => this.options.processProbe.observe(identity) === 'dead')) return false;
       try {
         const stat = this.socketStat(snapshot.socket);
@@ -709,7 +714,9 @@ export class HerdrBackend implements PersistentSessionBackend {
     const state = this.state!, probe = this.options.processProbe;
     state.close_intent = true; this.persist();
     for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
-      if (probe.observe(state.server) === 'alive') {
+      const observation = observeOwnedProcess(state.server, probe);
+      if (observation === 'dead') return true;
+      if (observation === 'alive') {
         try { process.kill(state.server.pid, signal); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
       }
       if (await exitedWithin([state.server], probe, 5000, 25)) return true;

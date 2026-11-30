@@ -1,8 +1,9 @@
 import { eventsQuery } from './queries';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type DockEvent } from './api';
-import { loadHistoryRange } from './event-history';
+import { createCompleteHistoryProjector, loadHistoryRange, type EventWindow } from './event-history';
+import { createRawLogProjector, hasRawText } from './raw-log';
 
 /** `tail` reads summaries of only the newest completed turns plus every turn's place; earlier summaries load per page. */
 export function useEventHistory(sessionId: string | undefined, enabled: boolean, tail?: number) {
@@ -33,4 +34,18 @@ export function useEventHistory(sessionId: string | undefined, enabled: boolean,
   // Earlier turns are already represented by complete outline boundaries. They
   // are fetched as raw events only by an explicit expansion or full-log action.
   return { ...query, loadAll, releaseRaw, rawEvents, loadingRaw, rawError };
+}
+
+const noEvents: DockEvent[] = [];
+
+export function useRawHistoryView(sessionId: string | undefined, visible: boolean, rawEvents: DockEvent[] | undefined, live: EventWindow | undefined) {
+  const projectCompleteHistory = useMemo(() => createCompleteHistoryProjector(), [sessionId]);
+  const complete = useMemo(() => projectCompleteHistory(rawEvents, live), [projectCompleteHistory, rawEvents, live]);
+  const projectRaw = useMemo(() => createRawLogProjector(), [sessionId]);
+  const source = complete ?? live;
+  // Clear the projection when closed, including when the separate trace view is still open.
+  const rawInput = visible ? source : undefined;
+  const raw = useMemo(() => projectRaw(rawInput?.events ?? noEvents, rawInput), [projectRaw, rawInput]);
+  const rawAvailable = useMemo(() => Boolean(live?.highWaterMark) || (visible ? Boolean(raw) : hasRawText(source?.events ?? noEvents)), [live?.highWaterMark, visible, raw, source]);
+  return { completeRawEvents: complete?.events, raw, rawAvailable };
 }

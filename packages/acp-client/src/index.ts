@@ -35,6 +35,13 @@ function offersValue(option: Record<string, any> | undefined, value: string): bo
 const unofferedMessage = (key: 'model' | 'reasoningEffort', value: string, agentId: string, model: string | undefined) =>
   key === 'model' ? `Model ${value} is not supported by Agent ${agentId}` : `Reasoning effort ${value} is not supported by model ${model ?? '(default)'}`;
 
+function sensitiveEnvironmentValues(agentEnv: Record<string, string>): string[] {
+  return Object.entries({ ...process.env, ...agentEnv })
+    .filter(([key]) => /token|secret|password|api[_-]?key|authorization|cookie/i.test(key))
+    .map(([, value]) => value)
+    .filter((value): value is string => Boolean(value));
+}
+
 // 归一化事件类型统一从 @dutydeck/shared re-export，保证 ACP driver 与 PTY driver 用同一类型。
 export type { NormalizedDriverEvent };
 // 服务端判定用户配置的高危正则时复用同一个带硬超时的隔离匹配，不在主线程上跑。
@@ -446,7 +453,7 @@ export class AcpxAdapter implements AgentDriver {
     const active = () => this.permissionActive(turn, interruptVersion);
     if (!active()) return { outcome: 'reject_once' };
     const raw = request.raw as any; const id = raw.toolCall?.toolCallId ?? `permission-${Date.now()}`;
-    const secrets = Object.entries({ ...process.env, ...this.agent.env }).filter(([key]) => /token|secret|password|api[_-]?key|authorization|cookie/i.test(key)).map(([, value]) => value).filter((value): value is string => Boolean(value));
+    const secrets = sensitiveEnvironmentValues(this.agent.env);
     const facts = permissionFacts(raw.toolCall, secrets);
     const candidate = flattenRiskText({ title: raw.toolCall?.title, input: raw.toolCall?.rawInput ?? raw.toolCall?.input ?? raw });
     let riskPolicy = this.riskPolicy;
@@ -950,7 +957,7 @@ export class AcpxAdapter implements AgentDriver {
             // This code is reserved by our ACPX patch for typed metadata on the
             // current prompt response, not a transport error or assistant text.
             if (!maintenance && !this.stopped && !cancellationExpired && outcome.error.code === 'ACP_PROVIDER_TERMINAL_ERROR') {
-              const secrets = Object.entries({ ...process.env, ...this.agent.env }).filter(([key]) => /token|secret|password|api[_-]?key|authorization|cookie/i.test(key)).map(([, value]) => value).filter((value): value is string => Boolean(value));
+              const secrets = sensitiveEnvironmentValues(this.agent.env);
               this.options.onEvent({ type: 'error', data: { message: permissionDisplayText(outcome.error.message, secrets), code: outcome.error.code, detailCode: outcome.error.detailCode } });
               this.options.onEvent({ type: 'completed', data: { stopReason: 'end_turn' } });
               return;

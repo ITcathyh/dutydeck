@@ -28,12 +28,27 @@ export function taskStatus(session: Session, tasks: PublicTaskRecord[], waiting:
   const latest = tasks.at(-1)?.status ?? session.state;
   return ({ completed: 'done', failed: 'failed', interrupted: 'stopped', cancelled: 'stopped', stopped: 'stopped' } as Record<string, string>)[latest] ?? 'unknown';
 }
+function completionText(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return;
+  const payload = data as Record<string, unknown>;
+  const text = payload.text ?? payload.result ?? payload.response;
+  return typeof text === 'string' ? text : undefined;
+}
 export function taskConversation(events: TaskConversationEvent[], tasks: PublicTaskRecord[], limit: number) {
   const items: Array<{ role: string; text: string; at: string }> = [];
   const prompts = new Set<string>();
   const tools = new Map<string, { role: string; text: string; at: string }>();
   const finals = new Set<string>();
+  const completionLengths = new Set<number>();
   const ordered = [...events].sort((a, b) => a.sequence - b.sequence);
+  // A completed event can only match a text prefix with the same key length.
+  // Avoid constructing and hashing the prefixes that cannot be queried later.
+  for (const event of ordered) {
+    if (event.type !== 'completed') continue;
+    const text = completionText(event.data);
+    if (text === undefined) continue;
+    completionLengths.add(`${event.taskId ?? ''}\0`.length + text.length);
+  }
   for (const [index, event] of ordered.entries()) {
     const d = event.data as Record<string, any>;
     if (!d || typeof d !== 'object') continue;
@@ -51,10 +66,14 @@ export function taskConversation(events: TaskConversationEvent[], tasks: PublicT
       const previousTaskId = 'previousTaskId' in event ? event.previousTaskId : ordered[index - 1]?.taskId;
       if (role === 'assistant' && !d.relay && previous?.role === 'assistant' && previousTaskId === event.taskId) previous.text += d.text;
       else items.push({ role, text: d.text, at: event.timestamp });
-      finals.add(`${event.taskId ?? ''}\0${items.at(-1)!.text}`);
+      if (completionLengths.size) {
+        const prefix = `${event.taskId ?? ''}\0`;
+        const text = items.at(-1)!.text;
+        if (completionLengths.has(prefix.length + text.length)) finals.add(prefix + text);
+      }
     } else if (event.type === 'completed') {
-      const text = d.text ?? d.result ?? d.response;
-      if (typeof text === 'string' && !finals.has(`${event.taskId ?? ''}\0${text}`)) items.push({ role: 'assistant', text, at: event.timestamp });
+      const text = completionText(d);
+      if (text !== undefined && (!finals.size || !finals.has(`${event.taskId ?? ''}\0${text}`))) items.push({ role: 'assistant', text, at: event.timestamp });
     } else if (event.type === 'tool_call' || event.type === 'tool_result') {
       const id = `${event.taskId ?? ''}:${d.id ?? d.toolCallId ?? event.id}`;
       const old = tools.get(id);

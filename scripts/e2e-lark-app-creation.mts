@@ -42,7 +42,7 @@ let page: Page | undefined;
 let extraResults: Record<string, unknown> = {};
 
 const doCleanup = createCleanup(async (isFailure, step) => {
-  await step('captureBrowserArtifacts', () => captureBrowserArtifacts(browser, context, artifactDir, { isFailure }));
+  await step('captureBrowserArtifacts', () => captureBrowserArtifacts(context, artifactDir, { isFailure }));
   await step('page.close', () => page && !page.isClosed() ? page.close() : undefined, 5_000);
   await step('context.close', () => context?.close(), 5_000);
   await step('browser.close', () => browser?.close(), 5_000);

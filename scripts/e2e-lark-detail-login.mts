@@ -34,7 +34,7 @@ let coordinator: LarkMessageCoordinator | undefined;
 let browser: import('@playwright/test').Browser | undefined;
 let context: import('@playwright/test').BrowserContext | undefined;
 const doCleanup = createCleanup(async (isFailure, step) => {
-  await step('captureBrowserArtifacts', () => captureBrowserArtifacts(browser, context, artifactDir, { isFailure }));
+  await step('captureBrowserArtifacts', () => captureBrowserArtifacts(context, artifactDir, { isFailure }));
   await step('browser.close', () => browser?.close());
   await step('coordinator.stop', () => coordinator?.stop());
   await step('app.close', () => app?.close());

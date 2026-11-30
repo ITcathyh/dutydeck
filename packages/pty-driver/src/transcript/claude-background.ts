@@ -77,6 +77,7 @@ export class ClaudeBackgroundTasks {
   private readonly notificationEntries = new Set<string>();
   private notification = false;
   private ended = false;
+  private snapshotSignature?: string;
 
   observe(entry: any, position?: TranscriptPosition): boolean {
     return this.observeEntry(entry, position, false);
@@ -108,7 +109,7 @@ export class ClaudeBackgroundTasks {
     }
     const parsedAt = Date.parse(entry.timestamp);
     const atMs = Number.isFinite(parsedAt) ? parsedAt : undefined;
-    const before = JSON.stringify(this.snapshot());
+    const before = this.signature();
     const content = entry.message?.content;
     // A late notification can interleave with an already accepted input.
     // Parent ancestry takes precedence over the last no-parent legacy record.
@@ -145,7 +146,7 @@ export class ClaudeBackgroundTasks {
         }
       }
     } else if (!lifecycleOnly && claudeInputText(entry) !== undefined && !entry.isMeta) {
-      this.inputId = entry.uuid; this.notification = false; this.ended = false;
+      this.inputId = entry.uuid; this.notification = false; this.setEnded(false);
       this.inputEntries.clear();
     }
     if (!lifecycleOnly && typeof entry.uuid === 'string') {
@@ -161,7 +162,7 @@ export class ClaudeBackgroundTasks {
         }
         if (!this.notification) this.calls.set(block.id, { name: block.name, originInputId: this.inputId });
       }
-      if (!this.notification && entry.message?.stop_reason === 'end_turn' && content.some((block: any) => block.type === 'text' && block.text?.trim())) this.ended = true;
+      if (!this.notification && entry.message?.stop_reason === 'end_turn' && content.some((block: any) => block.type === 'text' && block.text?.trim())) this.setEnded(true);
     }
     if (!lifecycleOnly && entry.type === 'user' && Array.isArray(content)) {
       const result = entry.toolUseResult;
@@ -202,7 +203,7 @@ export class ClaudeBackgroundTasks {
               && (run.endedAtMs === undefined || atMs > run.endedAtMs)
               && (existing?.state === 'running' || !existing || run.endedAtMs !== undefined)) {
               this.unconfirmedLaunches.delete(block.tool_use_id);
-              this.tasks.set(task.id, {
+              this.setTask({
                 ...task, toolUseId: existing ? existing.toolUseId : block.tool_use_id,
                 originInputId: call.originInputId, state: 'running',
               });
@@ -210,7 +211,7 @@ export class ClaudeBackgroundTasks {
             }
           } else {
             this.unconfirmedLaunches.delete(block.tool_use_id);
-            this.tasks.set(task.id, { ...task, toolUseId: block.tool_use_id, originInputId: call.originInputId, state: 'running' });
+            this.setTask({ ...task, toolUseId: block.tool_use_id, originInputId: call.originInputId, state: 'running' });
             this.runs.set(task.id, { ...run, sinceMs: atMs, active: [{ sinceMs: atMs, resumed: false }] });
           }
         }
@@ -219,12 +220,39 @@ export class ClaudeBackgroundTasks {
     }
     // Metadata is bounded independently of session length; retain live tasks.
     if (this.tasks.size > 1000) for (const [id, task] of this.tasks) {
-      if (task.state !== 'running') { this.tasks.delete(id); this.runs.delete(id); }
+      if (task.state !== 'running') {
+        this.tasks.delete(id);
+        this.runs.delete(id);
+        this.snapshotSignature = undefined;
+      }
       if (this.tasks.size <= 1000) break;
     }
     while (this.calls.size > 1000) this.calls.delete(this.calls.keys().next().value!);
     while (this.notificationEntries.size > 20_000) this.notificationEntries.delete(this.notificationEntries.values().next().value!);
-    return this.tasks.size > 0 && before !== JSON.stringify(this.snapshot());
+    return this.tasks.size > 0 && before !== this.signature();
+  }
+
+  private setTask(task: Task): void {
+    this.tasks.set(task.id, task);
+    this.snapshotSignature = undefined;
+  }
+
+  private setEnded(ended: boolean): void {
+    if (this.ended === ended) return;
+    this.ended = ended;
+    this.snapshotSignature = undefined;
+  }
+
+  private signature(): string {
+    if (this.snapshotSignature !== undefined) return this.snapshotSignature;
+    const signature = JSON.stringify(this.snapshot());
+    // Timed monitors can change the snapshot as the clock moves, including
+    // between the two reads for an observation.
+    for (const task of this.tasks.values()) {
+      if (task.state === 'running' && task.expiresAt !== undefined) return signature;
+    }
+    this.snapshotSignature = signature;
+    return signature;
   }
 
   private observeNotice(index: NoticeIndex, key: string, observation: string, shape: NoticeShape, nativeKey: string,
@@ -309,7 +337,11 @@ export class ClaudeBackgroundTasks {
       run.endedAtMs = atMs;
       run.endPosition = position;
     }
-    task.state = run.active.length > 0 ? 'running' : state;
+    const nextState = run.active.length > 0 ? 'running' : state;
+    if (task.state !== nextState) {
+      task.state = nextState;
+      this.snapshotSignature = undefined;
+    }
     return settled;
   }
 

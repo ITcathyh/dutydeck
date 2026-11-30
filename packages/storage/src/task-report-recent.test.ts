@@ -83,3 +83,29 @@ it('keeps latest receipt edge cases and external commits without a global window
     } finally { prepare.mockRestore(); verifier.close(); }
   } finally { reader.close(); writer.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+it('seeks only requested session IDs using the existing index', async () => {
+  const repos = createRepositories(':memory:');
+  const prepare = vi.spyOn(Database.prototype, 'prepare');
+  const sessionId = '中文🌱"\u0000quoted';
+  try {
+    for (const [id, sid] of [['first-tie', sessionId], ['second-tie', sessionId], ['not-requested', 'other'], ['empty-id', '']] as const) {
+      await repos.tasks.save({ id, sessionId: sid, prompt: id, status: 'completed', createdAt: '1', updatedAt: '1' });
+    }
+    prepare.mockClear();
+    expect(await repos.tasks.listLatestPerSession!([])).toEqual([]);
+    expect(prepare).not.toHaveBeenCalled();
+    const ids = [sessionId, '', sessionId, 'missing'];
+    const rows = await repos.tasks.listLatestPerSession!(ids);
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(expect.arrayContaining([
+      { id: 'second-tie', sessionId, createdAt: '1' }, { id: 'empty-id', sessionId: '', createdAt: '1' }
+    ]));
+    const index = prepare.mock.calls.findIndex(([query]) => String(query).includes('WITH ids AS'));
+    const query = String(prepare.mock.calls[index]?.[0]);
+    const database = prepare.mock.contexts[index] as Database.Database;
+    const plan = database.prepare('EXPLAIN QUERY PLAN ' + query).all(JSON.stringify(ids)) as Array<{ detail: string }>;
+    expect(plan.map(row => row.detail).join(' ')).toContain('SEARCH tasks USING COVERING INDEX tasks_session_created');
+    expect(plan.map(row => row.detail).join(' ')).not.toMatch(/SCAN tasks|TEMP B-TREE/);
+  } finally { prepare.mockRestore(); repos.close(); }
+});

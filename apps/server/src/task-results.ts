@@ -185,7 +185,7 @@ export function observeAdmittedTask(execution: TaskResultRepositories['execution
 export function readTaskOutput(repositories: TaskResultRepositories, sessionId: string, taskId: string): string | undefined {
   try {
     const execution = repositories.execution;
-    const first = (execution.getTaskExecutionState ? execution.getTaskExecutionState(taskId) : execution.getTaskExecution(taskId))?.attempts.find(attempt => attempt.number === 1);
+    const first = taskState(execution, taskId)?.attempts.find(attempt => attempt.number === 1);
     if (!first) return undefined;
     const read = readTaskAttemptResult(repositories, sessionId, taskId, first.attemptId);
     return read.status === 'settled' ? read.result.output.text : undefined;

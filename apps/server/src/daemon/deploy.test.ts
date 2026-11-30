@@ -261,6 +261,10 @@ describe('生产依赖资产过滤', () => {
     ['@larksuiteoapi/node-sdk', 'esque/index.js', true],
     ['dep-a', 'es/index.js', true],
     ['dep-a', 'types/runtime.js', true],
+    ['better-sqlite3', 'deps/sqlite3/sqlite3.c', false],
+    ['better-sqlite3', 'deps/sqlite3/sqlite3.h', true],
+    ['better-sqlite3', 'build/Release/better_sqlite3.node', true],
+    ['dep-a', 'deps/sqlite3/sqlite3.c', true],
     ['dep-a', 'prebuilds/win32-x64/pty.node', true],
     ['dep-a', 'third_party/conpty/conpty.dll', true]
   ] as const)('%s 的 %s', (packageName, path, kept) => {
@@ -391,12 +395,12 @@ describe('dutydeck deploy', () => {
     expect(existsSync(join(result.release!, 'node_modules/drizzle-orm'))).toBe(false);
   });
 
-  it('生产依赖只裁声明、Lark 非运行入口和非当前 node-pty 资产，其余内容及元数据不变', async () => {
+  it('生产依赖只裁已知的非运行时资产，保留其余内容及元数据', async () => {
     const store = join(source, 'node_modules', '.pnpm');
     const serverModules = join(source, 'apps', 'server', 'node_modules');
     const manifestPath = join(source, 'apps', 'server', 'package.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    Object.assign(manifest.dependencies, { '@larksuiteoapi/node-sdk': '1.0.0', 'node-pty': '1.0.0' });
+    Object.assign(manifest.dependencies, { '@larksuiteoapi/node-sdk': '1.0.0', 'better-sqlite3': '1.0.0', 'node-pty': '1.0.0' });
     writeFileSync(manifestPath, JSON.stringify(manifest));
     const addPackage = (id: string, name: string, files: Record<string, string>) => {
       const root = join(store, id, 'node_modules', name);
@@ -407,6 +411,7 @@ describe('dutydeck deploy', () => {
     };
     const depA = 'dep-a@1.0.0', depB = 'dep-b@1.0.0';
     const lark = '@larksuiteoapi+node-sdk@1.0.0', larkName = '@larksuiteoapi/node-sdk';
+    const sqlite = 'better-sqlite3@1.0.0', sqliteName = 'better-sqlite3';
     const pty = 'node-pty@1.0.0', ptyName = 'node-pty';
     const current = `${process.platform}-${process.arch}`, other = current === 'linux-x64' ? 'win32-x64' : 'linux-x64';
     const depARoot = join(store, depA, 'node_modules', 'dep-a');
@@ -427,6 +432,14 @@ describe('dutydeck deploy', () => {
       'nested/es/keep.js': 'export const kept = true;',
       'LICENSE': 'license'
     });
+    addPackage(sqlite, sqliteName, {
+      'lib/index.js': 'module.exports = {};',
+      'deps/sqlite3/sqlite3.c': 'compilation input',
+      'deps/sqlite3/sqlite3.h': 'header',
+      'deps/sqlite3/sqlite3ext.h': 'extension header',
+      'build/Release/better_sqlite3.node': 'release-native',
+      'LICENSE': 'license'
+    });
     addPackage(pty, ptyName, {
       'lib/index.js': 'module.exports = {};',
       'lib/index.js.map': '{"version":3}',
@@ -443,7 +456,7 @@ describe('dutydeck deploy', () => {
     });
     chmodSync(join(store, pty, 'node_modules', ptyName, `prebuilds/${current}/spawn-helper`), 0o755);
 
-    const ids = [depA, depB, lark, pty];
+    const ids = [depA, depB, lark, sqlite, pty];
     const inventory = (root: string) => Object.assign({}, ...ids.map(id => Object.fromEntries(
       Object.entries(assetManifest(join(root, id))).map(([path, value]) => [`${id}/${path}`, value])
     ))) as Record<string, AssetEntry>;
@@ -453,6 +466,7 @@ describe('dutydeck deploy', () => {
       ...['index.d.ts', 'index.d.cts', 'index.d.mts', 'nested/index.d.ts'].map(path => key(depA, 'dep-a', path)),
       key(depB, 'dep-b', 'index.d.ts'),
       ...['lib/index.d.ts', 'es/index.js', 'types/runtime.js', 'types/index.d.ts'].map(path => key(lark, larkName, path)),
+      key(sqlite, sqliteName, 'deps/sqlite3/sqlite3.c'),
       key(pty, ptyName, `prebuilds/${other}/pty.node`),
       key(pty, ptyName, `prebuilds/${other}/conpty/conpty.dll`),
       key(pty, ptyName, 'typings/node-pty.d.ts'),

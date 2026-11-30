@@ -50,7 +50,6 @@ import {
 
 type Wp1aEntity = ChannelBotGroupPolicy | GroupBinding | RemoteChatFact | RoleAssignment;
 type Wp1aEntityKind = 'channel_bot_policy' | 'group_binding' | 'remote_chat_fact' | 'role_assignment';
-type EntityKind = Wp1aEntityKind | 'remote_identity_fact';
 
 interface ChannelBotPolicyRow {
   id: string; schema_version: number; revision: number; channel_bot_id: string;

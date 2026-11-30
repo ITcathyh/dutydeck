@@ -1148,7 +1148,7 @@ const memoryErrorLabels: Record<string, string> = {
   MEMORY_STORE_CORRUPT: '记忆记录损坏'
 };
 
-const formatTime = (iso: string) => iso.slice(0, 16).replace('T', ' ');
+export const formatTime = (iso: string) => iso.slice(0, 16).replace('T', ' ');
 
 function memoryErrorText(code: string): string | undefined {
   return memoryErrorLabels[code];
@@ -1286,9 +1286,7 @@ export function renderLarkMemoryList(
   const page = Math.max(1, Math.min(options?.page ?? 1, totalPages));
   const targetPage = pages[page - 1] ?? { blocks: [], entryCount: 0 };
 
-  const lastConsolidation = state.lastConsolidationAt
-    ? state.lastConsolidationAt.slice(0, 16).replace('T', ' ')
-    : '尚未整理';
+  const lastConsolidation = state.lastConsolidationAt ? formatTime(state.lastConsolidationAt) : '尚未整理';
 
   const topicBlocks: string[] = [];
   for (const block of targetPage.blocks) {

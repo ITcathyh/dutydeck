@@ -59,8 +59,13 @@ async function stableBytes(file: FileHandle): Promise<Buffer> {
   const before = await file.stat({ bigint: true });
   if (!before.isFile()) fail('ARTIFACT_NOT_REGULAR', '只能读取普通文件。');
   if (before.size > BigInt(artifactSnapshotLimit)) fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
-  const data = await readBoundedBytes(file, artifactSnapshotLimit + 1);
-  if (data.length > artifactSnapshotLimit) fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
+  const size = Number(before.size);
+  const data = await readBoundedBytes(file, size + 1);
+  // When the file grows during the read, check the limit without allocating a second buffer for its contents.
+  if (data.length > artifactSnapshotLimit ||
+      (data.length > size && (await file.read(Buffer.alloc(1), 0, 1, artifactSnapshotLimit)).bytesRead > 0)) {
+    fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
+  }
   const after = await file.stat({ bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || BigInt(data.length) !== after.size) fail('ARTIFACT_CHANGED', '读取期间文件发生变化，请重试。', 409);
   return data;

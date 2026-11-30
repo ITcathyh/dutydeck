@@ -11,7 +11,6 @@ import { z } from 'zod';
 import {
   channelBotBrands,
   permissionModes,
-  type ChannelBotBrand,
   type PermissionMode
 } from './configuration-primitives.js';
 import { supportsAgentModelService } from './agent-model-service.js';
@@ -432,8 +431,8 @@ export interface TaskRepository {
   getInboxTasks?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>>;
   /** Last two receipts, oldest first; same-time receipts retain storage insertion order. */
   listRecentBySession?(sessionId: string): Promise<TaskRecord[]>;
-  /** Each session's last receipt reference, ordered like the final entry of listRecentBySession. */
-  listLatestPerSession?(): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'createdAt'>>>;
+  /** Last receipt references for the requested sessions, or for every session if omitted. */
+  listLatestPerSession?(sessionIds?: readonly string[]): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'createdAt'>>>;
   get?(id: string): Promise<TaskRecord | undefined>;
   create?(task: TaskRecord): Promise<boolean>;
   enqueue?(task: TaskRecord, position: 'front' | 'back'): Promise<{ task: TaskRecord; created: boolean }>;

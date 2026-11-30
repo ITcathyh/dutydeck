@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { Browser, BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 const pExecFile = promisify(execFile);
 
@@ -125,7 +125,6 @@ export class ArtifactLogger {
 }
 
 export async function captureBrowserArtifacts(
-  browser: Browser | undefined,
   context: BrowserContext | undefined,
   artifactDir: string,
   options: { isFailure?: boolean } = {}

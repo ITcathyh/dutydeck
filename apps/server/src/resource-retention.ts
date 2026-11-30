@@ -29,20 +29,26 @@ export interface ResourcePruneOptions {
 /** A partial protection snapshot must never authorize deletion. */
 export async function pruneLarkResourceDirectories(root: string, options: ResourcePruneOptions): Promise<number> {
   const cutoff = (options.now ?? Date.now()) - (options.ttlMs ?? DEFAULT_RESOURCE_TTL_MS);
-  let protectedDirectories: ReadonlySet<string>;
   let entries;
   try {
-    protectedDirectories = await options.readProtectedDirectories();
     if (await realpath(root) !== resolve(root) || !(await lstat(root)).isDirectory()) return 0;
     entries = await readdir(root, { withFileTypes: true });
   } catch { return 0; }
+  let protectedDirectories: ReadonlySet<string> | undefined;
   let removed = 0;
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const directory = resolve(root, entry.name);
     try {
       const metadata = await lstat(directory);
-      if (!metadata.isDirectory() || metadata.mtimeMs >= cutoff || protectedDirectories.has(directory) || downloadingDirectories.has(directory)) continue;
+      if (!metadata.isDirectory() || metadata.mtimeMs >= cutoff || downloadingDirectories.has(directory)) continue;
+      if (!protectedDirectories) {
+        // A sweep with no expired candidates needs no inbox, task or interaction reads.
+        try { protectedDirectories = await options.readProtectedDirectories(); } catch { return 0; }
+        const current = await lstat(directory);
+        if (!current.isDirectory() || current.mtimeMs >= cutoff) continue;
+      }
+      if (protectedDirectories.has(directory)) continue;
       // rm does not follow a final symlink. Refuse changed/symlinked roots too.
       if (await realpath(root) !== resolve(root) || downloadingDirectories.has(directory)) continue;
       await rm(directory, { recursive: true, force: true });
