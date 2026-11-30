@@ -162,6 +162,31 @@ describe('persistent Lark workflow interactions', () => {
     } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
   });
 
+  it('超长命令权限卡仍带引用回落脚注，组装后的整卡不超 180 元素 / 24KiB 安全预算', async () => {
+    const { directory, repositories } = await openDatabase();
+    try {
+      const permissions: PermissionRequestData[] = [{ id: 'perm_long_hint', title: '执行受控命令', status: 'pending',
+        operation: { source: 'acp_tool_call', command: `${'echo x;'.repeat(2000)} --token=synthetic-secret` } }];
+      const { runtime } = makeRuntime([runningTask()], permissions);
+      const { service, reply } = makeService();
+      const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
+      await workflow.observe(context(), agentEvent('permission_request', permissions[0]));
+      expect(JSON.stringify(reply.mock.calls)).not.toContain('synthetic-secret');
+      expect(service.uploadFile).not.toHaveBeenCalled();
+      expect(service.replyFile).not.toHaveBeenCalled();
+      const cardInput = reply.mock.calls[0]![0] as any;
+      const elementsJson = JSON.stringify(cardInput.elements);
+      expect(elementsJson).toContain('按钮无响应时');
+      expect(elementsJson).toContain('/approve');
+      expect(elementsJson).toContain('/reject');
+      // 与 service.ts 的 LARK_CARD_BUDGET_EXCEEDED 闸门同口径：buildLarkCard 后按信封 + 二次序列化计字节。
+      const card = buildLarkCard(cardInput);
+      const requestBytes = Buffer.byteLength(JSON.stringify({ msg_type: 'interactive', content: JSON.stringify(card) }), 'utf8');
+      expect(requestBytes).toBeLessThanOrEqual(larkCardSafeLimits.bytes);
+      expect(countCardComponents(card)).toBeLessThanOrEqual(larkCardSafeLimits.components);
+    } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('审批卡顶部写一句要做什么，ACP 与终端模式 hook 来源都展示工具事实，关闭卡也保留', async () => {
     const { directory, repositories } = await openDatabase();
     try {
@@ -1528,6 +1553,28 @@ describe('权限卡截止时间与自动拒绝', () => {
     return { permissions, ...makeRuntime([runningTask()], permissions, resolvePermission as any) };
   };
   const replies = (reply: ReturnType<typeof makeService>['reply']) => reply.mock.calls.map(call => (call as unknown as [Record<string, any>])[0]);
+
+  it('权限卡末尾用 notation 脚注提示按钮无响应时可引用本卡回复 /approve 或 /reject', async () => {
+    const { directory, repositories } = await openDatabase();
+    try {
+      const { permissions, runtime } = livePermissions('perm_fallback_hint');
+      const { service, reply } = makeService();
+      const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
+      await workflow.observe(context(), agentEvent('permission_request', permissions[0]));
+      const card = replies(reply)[0]!;
+      const hintIndex = card.elements.findIndex((element: any) => typeof element.content === 'string' && element.content.includes('按钮无响应时'));
+      expect(hintIndex).toBeGreaterThanOrEqual(0);
+      const hint = card.elements[hintIndex] as Record<string, any>;
+      expect(hint).toMatchObject({ tag: 'markdown', text_size: 'notation' });
+      // 兜底行只是静态说明：不注册 element_id，不参与回调与元素顺序断言。
+      expect(hint.element_id).toBeUndefined();
+      expect(hint.content).toContain('/approve');
+      expect(hint.content).toContain('/reject');
+      const deadlineIndex = card.elements.findIndex((element: any) => element.element_id === 'workflow_deadline');
+      expect(deadlineIndex).toBeGreaterThanOrEqual(0);
+      expect(hintIndex).toBe(deadlineIndex + 1);
+    } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
+  });
 
   it('写入 24 小时上限，满 30 分钟提醒一次且继续等待，到 24 小时才带原因经 runtime 拒绝并把原卡改成已过期，不另发消息', async () => {
     const { directory, repositories } = await openDatabase();
