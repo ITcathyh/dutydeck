@@ -3,7 +3,7 @@
   "promptParts": [
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_golden:oc_group:injection:0",
+      "sourceId": "lark:cli_golden:oc_group:fixed:identity",
       "digest": "23e74225512a25e81f180182c54f128cdfd18b0f1a040375acd49c1b13bb43f5",
       "trustScope": "host",
       "content": "[Dutydeck 机器人身份]\n- 机器人名称：cli_golden\n- App ID：cli_golden\n- 工作区：/tmp",
@@ -17,7 +17,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_golden:oc_group:injection:2",
+      "sourceId": "lark:cli_golden:oc_group:fixed:group_instructions",
       "digest": "e11a400d45ddd3eae3831c1f7ce7bfb6bfdaa28d5f09b367043f3911ba254f11",
       "trustScope": "host",
       "content": "[Dutydeck 群长期指令 · 管理者配置]\n先说明依据。",
@@ -25,7 +25,7 @@
     },
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_golden:oc_group:injection:3",
+      "sourceId": "lark:cli_golden:oc_group:fixed:result_guidance",
       "digest": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
       "trustScope": "host",
       "content": "[飞书结果说明] 读者多在手机上看。第一句给结论或需要读者执行的动作：做事类写做成了什么、还差什么，排查类写根因或判断；数字、时间范围和明细放到后面，不用开场白或过程话开头。开始动手前发一句进展说明这一轮打算怎么做，只说这一次，不写进最终答复；直接回答时不写。之后按需给证据、影响、下一步和交付入口。等待用户操作或外部批准时写明尚未完成，不把本轮结束写成目标完成。需要用户操作时单独写一行「需要你：…」。用户要求转述或结果需要协同时，再附一段可直接转发的短文。不要在结果里给本机路径链接（手机上点不开）。用户明确指定的格式优先。",
@@ -70,7 +70,7 @@
         "kind": "dynamic_context",
         "chars": 66,
         "sha256": "23e74225512a25e81f180182c54f128cdfd18b0f1a040375acd49c1b13bb43f5",
-        "sourceIdDigest": "862f401bb1b520618cc5ce5a8e2d36b3c813179f8d8ac611547bba79501e49cd",
+        "sourceIdDigest": "690fd53bf1047c1d602f46455a6b13b2888a557d47c39f9c3eec5e3c3c709d33",
         "complete": false
       },
       {
@@ -83,14 +83,14 @@
         "kind": "host_rules",
         "chars": 31,
         "sha256": "e11a400d45ddd3eae3831c1f7ce7bfb6bfdaa28d5f09b367043f3911ba254f11",
-        "sourceIdDigest": "2c2e490102279077deac71b4b3986a7714d0105eefa0bf1c44d9db85cbff8ff4",
+        "sourceIdDigest": "5cdfe0f65d518d09a329ac3549ea202d3c9755329665440f71c325ff2ab1fbdd",
         "complete": false
       },
       {
         "kind": "dynamic_context",
         "chars": 264,
         "sha256": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
-        "sourceIdDigest": "6995e710d7b5761a7cb36d0f7621878e5ffa4183219d7caebd79b388467cd292",
+        "sourceIdDigest": "2ee132fc85d878e69a4b090e27be9fe92bd9b8e2f9664c47d2f437899e1c194e",
         "complete": false
       },
       {

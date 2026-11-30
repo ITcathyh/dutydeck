@@ -8,9 +8,14 @@
  *  - 不实现 `injectSessionContext` 的适配器（codex / gemini / opencode /
  *    cursor / kimi / traex）：driver 用 `prependRoutingBlock` 把路由块拼进
  *    首轮 prompt 前。
- *  - 实现 `injectSessionContext` 的适配器（claude-code / grok）：适配器返回
- *    上下文块，driver 同样拼进首轮 prompt 前。契约统一走 prompt 前缀，
- *    不走 `--append-system-prompt` / `--rules` 等 CLI 专用 flag。
+ *  - 实现 `injectSessionContext` 的适配器（grok 等）：适配器返回上下文块，
+ *    driver 同样拼进首轮 prompt 前。
+ *
+ * 契约默认走 prompt 前缀。唯一例外是适配器实现了 `systemPromptArgs` 且本次启动
+ * 探测通过（目前只有官方 Claude Code 2.1.201 起，用 `--append-system-prompt-file`）：
+ * driver 在启动进程时把路由块和宿主给的会话固定说明写进会话私有目录、作为系统
+ * 提示交给 CLI，之后内容没变的块不再键入；会话指纹、含本轮凭证的命令和其余
+ * 每轮内容照旧键入。探测失败、其他适配器或接管的旧进程都按 prompt 前缀处理。
  *
  * ## 为什么回传命令这几行要「运行期算」
  *

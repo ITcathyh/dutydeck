@@ -6,6 +6,7 @@ import { shellQuote as quote } from '@dutydeck/shared';
 import { secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { claudePlanGuardMatcher } from './claude-family.js';
 import { planGuardScript } from './plan-guard.js';
+import type { LaunchSystemPrompt } from '../profile.js';
 
 const planGuardFile = 'plan-guard.mjs';
 const planGuardActiveFile = 'plan-guard-active';
@@ -16,6 +17,15 @@ interface LaunchGuardWiring {
   failureBlock: boolean;
   planGuard: boolean;
   secretGuard: boolean;
+  /** 本次启动作为系统提示交付的固定块；接管存活进程时据此决定哪些块不再键入。 */
+  systemPrompt?: LaunchSystemPrompt;
+}
+
+/** 旧版本写的记录没有此字段；字段损坏时按没交付处理，不影响守卫记录本身。 */
+function parseLaunchSystemPrompt(value: unknown): LaunchSystemPrompt | undefined {
+  if (!Array.isArray(value) || !value.every(block => object(block) && typeof block.kind === 'string'
+    && typeof block.digest === 'string' && /^[0-9a-f]{64}$/.test(block.digest) && Number.isSafeInteger(block.chars))) return undefined;
+  return value.map(block => ({ kind: block.kind, digest: block.digest, chars: block.chars }));
 }
 
 type LaunchGuardRecord =
@@ -158,8 +168,16 @@ export class ClaudeSettings {
     this.files.add(activePath);
   }
 
+  writeSystemPrompt(content: string): string {
+    this.ensurePrivateDirectory();
+    const path = join(this.directory, `system-prompt-${randomUUID()}.md`);
+    writeFileSync(path, content, { mode: 0o600, flag: 'wx' });
+    this.files.add(path);
+    return path;
+  }
+
   /** 真实 spawn/respawn 后记录本次进程实际加载的设置与启动探测结果；之后的轮次不再探测磁盘 CLI。 */
-  recordLaunch(launchArgs: string[], cwd: string, failureBlock: boolean): void {
+  recordLaunch(launchArgs: string[], cwd: string, failureBlock: boolean, systemPrompt?: LaunchSystemPrompt): void {
     if (!this.enabled) return;
     const { value } = settingsArgs(launchArgs);
     const settings = value === undefined ? undefined : readSettings(value, cwd);
@@ -169,6 +187,7 @@ export class ClaudeSettings {
       failureBlock,
       planGuard: wired(claudePlanGuardMatcher, [join(this.directory, planGuardFile)]),
       secretGuard: wired(secretGuardToolMatcher, ['secret-guard.mjs', 'DUTYDECK_POLICY_ROOT=', quote(cwd)]),
+      ...(systemPrompt?.length ? { systemPrompt } : {}),
     };
     this.ensurePrivateDirectory();
     writeFileSync(join(this.directory, launchGuardFile), JSON.stringify(this.launchGuard), { mode: 0o600 });
@@ -227,7 +246,8 @@ export class ClaudeSettings {
       const parsed: unknown = JSON.parse(value);
       if (!object(parsed) || typeof parsed.id !== 'string' || !parsed.id
         || typeof parsed.failureBlock !== 'boolean' || typeof parsed.planGuard !== 'boolean' || typeof parsed.secretGuard !== 'boolean') return { state: 'invalid' };
-      return { state: 'valid', wiring: { id: parsed.id, failureBlock: parsed.failureBlock, planGuard: parsed.planGuard, secretGuard: parsed.secretGuard } };
+      const systemPrompt = parseLaunchSystemPrompt(parsed.systemPrompt);
+      return { state: 'valid', wiring: { id: parsed.id, failureBlock: parsed.failureBlock, planGuard: parsed.planGuard, secretGuard: parsed.secretGuard, ...(systemPrompt ? { systemPrompt } : {}) } };
     } catch { return { state: 'invalid' }; }
   }
 

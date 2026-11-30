@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import type { PromptPart, Session, TaskExecutionContext } from '@dutydeck/shared';
+import type { StoredLarkConfig } from '../lark/config.js';
+import type { LarkMessageEvent } from '../lark/listener.js';
+import { composeLarkDispatchPrompt } from '../lark/prompt-contributors.js';
+import { larkToolPromptParts } from '../lark/tool-prompt-contributors.js';
+import { sessionFixedKind } from '../prompt-context.js';
+import { createSessionPrompt, createSessionSystemPrompt } from './session.js';
+
+const command = "'/usr/bin/node' '/opt/dutydeck/internal-agent-cli.js'";
+const session = { id: 'ses_fixture', agentId: 'claude-code', source: 'lark', sourceId: 'cli_fixture:oc_group:group', cwd: '/srv/workspace', permissionMode: 'ask' } as unknown as Session;
+const config = {
+  appId: 'cli_fixture', name: '值班助手', roleTitle: '值班助手', roleScope: '只处理告警', preInjectPrompt: '先读手册再回答。',
+  adhdMode: true, riskControlMode: 'guidance', groupToolsEnabled: true, groupToolsAllowSend: true, silentProgress: true,
+} as unknown as StoredLarkConfig;
+const event = { messageId: 'om_fixture', chatId: 'oc_group', chatType: 'group', messageType: 'text', content: '{}', senderOpenId: 'ou_user', mentions: [] } as LarkMessageEvent;
+const active = { taskId: 'task_1', attemptId: 'attempt_1', actorId: 'ou_user' };
+const token = (attemptId: string) => `turn-credential-${attemptId}`;
+
+const sources = {
+  channelTools: (current: Session, turn?: { attemptId?: string }) => ({ stage: 'capability' as const, order: 10, sessions: 'host-enabled' as const,
+    contribute: () => larkToolPromptParts(current, { command, turn: turn?.attemptId && token(turn.attemptId), config, collaborationSession: false, memory: false,
+      read: true, discover: true, send: true, finalDelivery: true, handoff: true, work: false, collaboration: false, schedule: true, commands: true, stopSelf: false }) }),
+  plugins: { resultTools: { list: () => [] }, businessTools: { list: () => [{ id: 'search' }] } } as never,
+  tokens: { finalTurnToken: (_s: string, _t: string, attemptId: string) => token(attemptId), workbenchTurnToken: (_s: string, _t: string, attemptId: string) => token(attemptId) },
+  isAutomatedTask: () => false, command,
+  projectMemory: { prompt: async () => '[项目记忆] 本周发布冻结。' },
+  scheduleResult: async () => undefined,
+  herdr: { prompt: () => 'Herdr 侧边子任务：先看 dutydeck session herdr --help 再用。' },
+};
+
+async function turn(overrides: Partial<Parameters<typeof composeLarkDispatchPrompt>[0]> = {}, version: TaskExecutionContext['promptPolicyVersion'] = 'legacy-v1') {
+  const lark = await composeLarkDispatchPrompt({ session, config, event, groupInstructions: '只在工作时间回复。', silentProgress: true,
+    highRiskPattern: 'rm\\s+-rf', plan: false, materialPrompt: '你是谁，能做什么？', ...overrides });
+  const context: TaskExecutionContext = { agentPrompt: lark.agentPrompt, promptParts: lark.promptParts, promptPolicyVersion: version };
+  const result = await createSessionPrompt(sources)(session, lark.agentPrompt, context, active);
+  if (typeof result === 'string') throw new Error('expected an assembled prompt');
+  return { context, result };
+}
+
+describe('session-fixed prompt segments', () => {
+  it('slices the prompt exactly and keeps credentials, sender policy, memory and the request out of fixed blocks', async () => {
+    const { result } = await turn();
+    const segments = result.segments!;
+    expect(segments.map(segment => segment.text).join('')).toBe(result.prompt);
+    const fixed = segments.filter(segment => segment.fixed);
+    expect(fixed.map(segment => segment.fixed!.kind)).toEqual(['lark_tools', 'business_tools', 'task_report', 'herdr',
+      'identity', 'role', 'group_instructions', 'pre_inject', 'result_guidance', 'adhd_mode']);
+    for (const segment of fixed) {
+      expect(segment.text).not.toContain(token('attempt_1'));
+      for (const dynamic of ['[Dutydeck 安全策略', '[项目记忆]', '[用户请求]', 'message_id：']) expect(segment.text).not.toContain(dynamic);
+    }
+    const typed = segments.filter(segment => !segment.fixed).map(segment => segment.text).join('');
+    expect(typed).toContain(`${command} agent --turn ${token('attempt_1')}`);
+    expect(typed).toContain(`tool list --turn ${token('attempt_1')}`);
+    for (const dynamic of ['[Dutydeck 安全策略 · 自动注入]', '[项目记忆] 本周发布冻结。', 'message_id：om_fixture', '[用户请求]\n你是谁，能做什么？']) expect(typed).toContain(dynamic);
+    // The full command path appears in the typed text only for the two lines that carry this turn's credential.
+    expect(typed.split(command)).toHaveLength(3);
+  });
+
+  it('gives a terminal launched for the turn exactly the fixed blocks the turn will contain', async () => {
+    const { context, result } = await turn();
+    const blocks = await createSessionSystemPrompt(sources)(session, context, active);
+    expect(blocks.map(block => [block.kind, block.digest])).toEqual(result.segments!.filter(segment => segment.fixed).map(segment => [segment.fixed!.kind, segment.fixed!.digest]));
+    expect(blocks.some(block => block.content.includes(token('attempt_1')))).toBe(false);
+  });
+
+  it('gives a changed fixed block a new digest and keeps the unchanged ones', async () => {
+    const before = (await turn()).result.segments!.filter(segment => segment.fixed);
+    const after = (await turn({ config: { ...config, preInjectPrompt: '改为先查告警。' } as StoredLarkConfig })).result.segments!.filter(segment => segment.fixed);
+    const digests = (segments: typeof before) => Object.fromEntries(segments.map(segment => [segment.fixed!.kind, segment.fixed!.digest]));
+    expect(digests(after).pre_inject).not.toBe(digests(before).pre_inject);
+    expect({ ...digests(after), pre_inject: undefined }).toEqual({ ...digests(before), pre_inject: undefined });
+  });
+
+  it('keeps the sender-dependent safety blocks per turn', async () => {
+    for (const overrides of [{ highRiskPattern: 'rm\\s+-rf' }, { highRiskPattern: undefined, approvedContinuation: true }]) {
+      const { context } = await turn(overrides);
+      const safety = context.promptParts!.find(part => part.content.includes('不读取、不输出、不复制、不发送凭据'));
+      expect(safety).toBeDefined();
+      expect(sessionFixedKind(safety!)).toBeUndefined();
+    }
+  });
+
+  it('does not slice a prompt whose repeated material was replaced by references', async () => {
+    const body = '共享资料正文'.repeat(20);
+    const reference = (index: number): PromptPart => ({ kind: 'reference', sourceId: 'doc:1', version: '1', trustScope: 'reference:doc', complete: true, content: body, ...(index ? { prefix: '\n\n' } : {}) });
+    const parts = [reference(0), reference(1)];
+    const agentPrompt = parts.map(part => `${part.prefix ?? ''}${part.content}`).join('');
+    const result = await createSessionPrompt(sources)(session, agentPrompt, { agentPrompt, promptParts: parts, promptPolicyVersion: 'optimized-v1' }, active);
+    if (typeof result === 'string') throw new Error('expected an assembled prompt');
+    expect(result.diagnostics?.deduplicatedParts).toBe(1);
+    expect(result.segments).toBeUndefined();
+  });
+});

@@ -1,6 +1,6 @@
 import type { PromptPart, Session } from '@dutydeck/shared';
 import { composePromptParts, type PromptContributor } from '../prompt/composer.js';
-import { promptDigest } from '../prompt-context.js';
+import { larkFixedSourceId, promptDigest } from '../prompt-context.js';
 import { planInstructionBlock } from '../plan-mode.js';
 import { larkAdhdModePrompt } from './adhd-mode.js';
 import type { StoredLarkConfig } from './config.js';
@@ -53,9 +53,10 @@ export async function composeLarkDispatchPrompt(input: DispatchPromptInput) {
   // Keep the original material text independently of its annotated parts so a mismatched source can still fall back.
   const blocks: string[] = [];
   type Block = { text: string; parts?: PromptPart[] };
-  function channel(order: number, kind: PromptPart['kind'], build: (sourceId: string) => string | Block | undefined): PromptContributor {
+  // fixed names a block that stays the same for the whole session (see sessionFixedKind).
+  function channel(order: number, kind: PromptPart['kind'], build: (sourceId: string) => string | Block | undefined, fixed?: string): PromptContributor {
     return { stage: 'channel', order, sessions: 'all', contribute: () => {
-      const sourceId = `lark:${config.appId}:${event.chatId}:injection:${blocks.length}`;
+      const sourceId = fixed ? larkFixedSourceId(config.appId, event.chatId, fixed) : `lark:${config.appId}:${event.chatId}:injection:${blocks.length}`;
       const block = build(sourceId);
       if (block === undefined) return [];
       const { text, parts } = typeof block === 'string' ? { text: block, parts: undefined } : block;
@@ -68,16 +69,16 @@ export async function composeLarkDispatchPrompt(input: DispatchPromptInput) {
   const contributors = [
     channel(10, 'dynamic_context', () => `[Dutydeck 机器人身份]
 - 机器人名称：${config.name ?? config.appId}
-- App ID：${config.appId}${session.cwd ? `\n- 工作区：${session.cwd}` : ''}`),
+- App ID：${config.appId}${session.cwd ? `\n- 工作区：${session.cwd}` : ''}`, 'identity'),
     channel(20, 'dynamic_context', () => groupContext && { text: groupContext.text, parts: groupContext.promptParts }),
     channel(30, 'memory', () => memoryBlock),
     channel(40, 'dynamic_context', id => scenarioRecall && scenarioRecallInjection(scenarioRecall, id)),
     channel(50, 'dynamic_context', id => scenarioExecution && modelScenarioInjection(scenarioExecution, id)),
-    channel(60, 'host_rules', () => formatRolePrompt(config)),
-    channel(70, 'host_rules', () => groupInstructions ? `[Dutydeck 群长期指令 · 管理者配置]\n${groupInstructions}` : undefined),
-    channel(80, 'host_rules', () => config.preInjectPrompt?.trim() ? `[Dutydeck 预注入 Prompt]\n${config.preInjectPrompt.trim()}` : undefined),
-    channel(90, 'dynamic_context', () => larkResultGuidance(input.silentProgress)),
-    channel(100, 'host_rules', () => config.adhdMode ? larkAdhdModePrompt : undefined),
+    channel(60, 'host_rules', () => formatRolePrompt(config), 'role'),
+    channel(70, 'host_rules', () => groupInstructions ? `[Dutydeck 群长期指令 · 管理者配置]\n${groupInstructions}` : undefined, 'group_instructions'),
+    channel(80, 'host_rules', () => config.preInjectPrompt?.trim() ? `[Dutydeck 预注入 Prompt]\n${config.preInjectPrompt.trim()}` : undefined, 'pre_inject'),
+    channel(90, 'dynamic_context', () => larkResultGuidance(input.silentProgress), 'result_guidance'),
+    channel(100, 'host_rules', () => config.adhdMode ? larkAdhdModePrompt : undefined, 'adhd_mode'),
     channel(110, 'host_rules', () => input.approvedContinuation ? `${credentialRule}\n${implementationRule}。`
       : input.highRiskPattern === undefined ? undefined : securityPrompt(input.highRiskPattern, config.riskControlMode === 'enforced')),
     channel(120, 'dynamic_context', () => input.redispatch && larkRedispatchAgentNote(input.redispatch)),

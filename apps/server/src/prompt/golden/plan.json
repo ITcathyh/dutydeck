@@ -3,7 +3,7 @@
   "promptParts": [
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_rich:oc_plan:injection:0",
+      "sourceId": "lark:cli_rich:oc_plan:fixed:identity",
       "digest": "9eaa9e4effa8896b359c36156709c4fcbd6b7b51384836901daeaeeebca39d74",
       "trustScope": "host",
       "content": "[Dutydeck 机器人身份]\n- 机器人名称：cli_rich\n- App ID：cli_rich\n- 工作区：/tmp",
@@ -11,7 +11,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_plan:injection:1",
+      "sourceId": "lark:cli_rich:oc_plan:fixed:role",
       "digest": "55a306a5ee5b0ffbac2f0b0425b5627671d24134a60b49c7583463d8f89990e7",
       "trustScope": "host",
       "content": "[Dutydeck 角色 · 管理者配置]\n你在群里的角色是「评审员」。明确向你派发的任务即使在负责范围外也照常处理，角色不改变现有权限。",
@@ -19,7 +19,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_plan:injection:2",
+      "sourceId": "lark:cli_rich:oc_plan:fixed:pre_inject",
       "digest": "3d41ec3ae2bc81b6d37c4142a09a6d100573ef6d493973a239d7e2b280f5c5cd",
       "trustScope": "host",
       "content": "[Dutydeck 预注入 Prompt]\n保留空白边界。",
@@ -27,7 +27,7 @@
     },
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_rich:oc_plan:injection:3",
+      "sourceId": "lark:cli_rich:oc_plan:fixed:result_guidance",
       "digest": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
       "trustScope": "host",
       "content": "[飞书结果说明] 读者多在手机上看。第一句给结论或需要读者执行的动作：做事类写做成了什么、还差什么，排查类写根因或判断；数字、时间范围和明细放到后面，不用开场白或过程话开头。开始动手前发一句进展说明这一轮打算怎么做，只说这一次，不写进最终答复；直接回答时不写。之后按需给证据、影响、下一步和交付入口。等待用户操作或外部批准时写明尚未完成，不把本轮结束写成目标完成。需要用户操作时单独写一行「需要你：…」。用户要求转述或结果需要协同时，再附一段可直接转发的短文。不要在结果里给本机路径链接（手机上点不开）。用户明确指定的格式优先。",
@@ -35,7 +35,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_plan:injection:4",
+      "sourceId": "lark:cli_rich:oc_plan:fixed:adhd_mode",
       "digest": "b976c4261ab924f03db45f46439dd76e2e494f63c6e13792437bc50308c92621",
       "trustScope": "host",
       "content": "[Dutydeck 输出模式 · ADHD 友好] 本轮回复（含中途进展）按以下规则组织表达，用户明确指定的格式优先：\n1. 答案是命令、路径或代码片段时放最前。\n2. 多步操作用编号列表，每步一个动作。列表每组最多 5 项，相关项放一起；不能为了分组漏掉必要内容。\n3. 进展更新写清已完成什么、下一步是什么；完成后给出现在能用的效果和验证方法。\n4. 需要读者动手时，给出具体、可立即执行的下一步。时间用明确单位，估计值标明是估计，不编造耗时。\n5. 出错直接写位置、原因和修法；保留真实的不确定性。\n6. 用户要求解释时可以展开，用小标题方便回看；比较选项时推荐项放前并说明各项影响。\n7. 删掉无信息的开场白、客套结尾、重复总结和比喻。",
@@ -96,35 +96,35 @@
         "kind": "dynamic_context",
         "chars": 62,
         "sha256": "9eaa9e4effa8896b359c36156709c4fcbd6b7b51384836901daeaeeebca39d74",
-        "sourceIdDigest": "aa1ac5c2fb1c2ae9f49738f3eef538c52b08536f14684c486a9c40fb01ebdb03",
+        "sourceIdDigest": "8ce221f1b1ed52c4067961f4a60ccfca4e54fe526ada5a65553d6bccc1d6a961",
         "complete": false
       },
       {
         "kind": "host_rules",
         "chars": 69,
         "sha256": "55a306a5ee5b0ffbac2f0b0425b5627671d24134a60b49c7583463d8f89990e7",
-        "sourceIdDigest": "f503e44c33e3a42a59b5ac94a01fc0e04696e41083502aaf73b8c4f450dd42b0",
+        "sourceIdDigest": "3bb24356f08b916f54905514f144359e55325890fe5d63408a4f7bb0e6fda1cb",
         "complete": false
       },
       {
         "kind": "host_rules",
         "chars": 29,
         "sha256": "3d41ec3ae2bc81b6d37c4142a09a6d100573ef6d493973a239d7e2b280f5c5cd",
-        "sourceIdDigest": "cc3c28ab8f7743d0c07927c4feb65c03b8ec2d9db41d954d3eaefaea133d7368",
+        "sourceIdDigest": "1e57ff612b948dd5a831b10e69eef07da04999d26fa6ad68a43a74293cc1cda7",
         "complete": false
       },
       {
         "kind": "dynamic_context",
         "chars": 264,
         "sha256": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
-        "sourceIdDigest": "c74a48ac6e07ff81cff9a07ecf5492e208f600b67afaf39e492f4d66fca270ec",
+        "sourceIdDigest": "8fd82a6a456be756a5adc3819b0aef476a33515c15a6ad0c11274b027d89ab92",
         "complete": false
       },
       {
         "kind": "host_rules",
         "chars": 322,
         "sha256": "b976c4261ab924f03db45f46439dd76e2e494f63c6e13792437bc50308c92621",
-        "sourceIdDigest": "93e8c673b12f27ab486c4684ba1fb319b66b596d91fb23ca394587580661c71f",
+        "sourceIdDigest": "7c84bc7104d26849807051e33a23961b0f24a231eada43e1678b297cb59a8a5b",
         "complete": false
       },
       {

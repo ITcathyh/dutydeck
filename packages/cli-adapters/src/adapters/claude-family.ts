@@ -2,8 +2,9 @@ import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
 import { pinnedSessionUuid } from '../resume-id.js';
 import { relayCommandFrom, relayEnabled, relayPermissionHookTimeoutSeconds } from '@dutydeck/relay';
 import { backgroundKindFor, DriverRecoveryError, errorMessage, PromptNotWrittenError } from '@dutydeck/shared';
-import { probeClaudeHookFailureBlock, secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
+import { claudeVersionAtLeast, probeClaudeCodeVersion, probeClaudeHookFailureBlock, secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { delay, INPUT_ECHO_TIMEOUT_MS, waitForInputEcho, waitForQuietScreen } from './input-settle.js';
+import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -73,6 +74,8 @@ export function chunkTextByUtf8Bytes(text: string, maxBytes: number = CLAUDE_INP
 
 /** 已接收过首次成功写入的 CLI 进程（按 processKey，没有就按后端对象）。 */
 const firstWriteSeen = new WeakSet<object>();
+/** 进程首次写入时，开头这几次写入落在 Ink 启动渲染期，间隔放长到 80ms；之后与平常一样 30ms。 */
+const FIRST_WRITE_SETTLE_WRITES = 8;
 
 /** Claude 家族的输入时序：分块键入 + soft-newline，最后一个 Enter 才提交。 */
 export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): Promise<void> {
@@ -104,8 +107,8 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, colu
   // CLI 还在输出时键入会和它的重绘交错：先等屏幕静止，回显稳定后再提交。
   await waitForQuietScreen(backend);
   const typedAt = Date.now();
-  const throttleMs = isFirstWrite ? 80 : 30;
-  const tick = () => delay(throttleMs);
+  let writes = 0;
+  const tick = () => delay(isFirstWrite && writes <= FIRST_WRITE_SETTLE_WRITES ? 80 : 30);
   let writeAttempted = false;
   let expectedDraft = '';
   const checkComposer = async (final = false) => {
@@ -157,6 +160,7 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, colu
   const write = async (operation: () => void | boolean | Promise<void | boolean>, typed = '', final = false) => {
     await checkComposer(final);
     writeAttempted = true;
+    writes++;
     const result = await operation();
     if (result !== false) firstWriteSeen.add(processKey);
     expectedDraft += typed;
@@ -534,22 +538,57 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
   throw new Error(`Claude 启动尚未就绪（最后屏幕：${startupScreenCategory(screen)}），请打开终端处理启动确认后再发送任务。`);
 }
 
+/** 官方 Claude Code 接受隐藏参数 --append-system-prompt-file 的最低已验证版本（2.1.201、2.1.325 实测）。 */
+const CLAUDE_SYSTEM_PROMPT_FILE_MIN_VERSION = [2, 1, 201];
+export interface ClaudeSystemPromptSupport { file: boolean; snapshotFlag: boolean }
+const claudeHelpProbes = new Map<string, Promise<string | undefined>>();
+
+/**
+ * 官方 Claude Code 的系统提示能力：版本判定能否用文件交付，--help 判定有没有 --system-prompt-snapshot。
+ * 有这个参数的版本默认把对话首个请求的系统提示记下、续接时沿用旧文本（2.1.325 实测），续接或分叉时要关掉才能用上新文件；
+ * 2.1.201 没有这个参数，续接时直接用新文件（实测）。执行失败或输出不认识都按不支持处理，且不缓存。
+ */
+export async function probeClaudeSystemPrompt(options: { command: string; env: Record<string, string>; cwd?: string }): Promise<ClaudeSystemPromptSupport> {
+  const version = await probeClaudeCodeVersion(options);
+  if (!claudeVersionAtLeast(version, CLAUDE_SYSTEM_PROMPT_FILE_MIN_VERSION)) return { file: false, snapshotFlag: false };
+  const { command, env, cwd = process.cwd() } = options;
+  // The version probe already resolved this executable; an upgrade changes its version and so this key.
+  const key = JSON.stringify([command, env.PATH ?? '', cwd, version]);
+  let help = claudeHelpProbes.get(key);
+  if (!help) {
+    help = new Promise(resolve => execFile(command, ['--help'], {
+      cwd, env: { ...env, NO_COLOR: '1' }, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, windowsHide: true,
+    }, (error, stdout) => resolve(error ? undefined : stdout)));
+    claudeHelpProbes.set(key, help);
+    void help.then(text => { if (text === undefined) claudeHelpProbes.delete(key); });
+  }
+  const text = await help;
+  return text === undefined ? { file: false, snapshotFlag: false } : { file: true, snapshotFlag: /--system-prompt-snapshot\b/.test(text) };
+}
+
 /** 建一个 Claude 家族适配器；三者只有 id 不同。 */
 export function createClaudeFamilyAdapter(id: string): CliAdapter {
   let guardFailureBlock = false;
+  let systemPrompt: ClaudeSystemPromptSupport | undefined;
   return {
     id,
     capabilities: { resume: true, nativeInputReceipt: true, ...(id === 'claude-code' ? { programStatus: true } : {}) },
 
     async prepareLaunch(ctx: AdapterSessionContext, env: Record<string, string>): Promise<void> {
-      // Only upstream Claude Code has a verified onFailure contract. Seed,
-      // Relay, Genius and failed/unknown probes remain unprotected.
-      guardFailureBlock = id === 'claude-code' && await probeClaudeHookFailureBlock({
-        command: ctx.command || 'claude', env, cwd: ctx.cwd,
-      });
+      // Only upstream Claude Code has verified onFailure and system-prompt
+      // file contracts. Seed, Relay and failed/unknown probes keep neither.
+      if (id !== 'claude-code') { guardFailureBlock = false; systemPrompt = undefined; return; }
+      const probe = { command: ctx.command || 'claude', env, cwd: ctx.cwd };
+      [guardFailureBlock, systemPrompt] = await Promise.all([probeClaudeHookFailureBlock(probe), probeClaudeSystemPrompt(probe)]);
     },
 
     guardFailureBlock: () => guardFailureBlock,
+
+    systemPromptArgs(continued: boolean) {
+      if (!systemPrompt?.file) return undefined;
+      const snapshot = continued && systemPrompt.snapshotFlag ? ['--system-prompt-snapshot', 'off'] : [];
+      return file => ['--append-system-prompt-file', file, ...snapshot];
+    },
 
     buildArgs({ sessionId, resume, resumeSessionId, nativeForkSessionId, model, permissionMode, env, planGuardCommand, cwd }: AdapterSessionContext): string[] {
       // --session-id/--resume 只接受裸 UUID：dutydeck 的 "ses_<uuid>" 剥前缀，

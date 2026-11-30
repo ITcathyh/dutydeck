@@ -1202,11 +1202,12 @@ describe('Lark message coordinator', () => {
       expect(parts).toContainEqual(expect.objectContaining({ kind: 'user_request', trustScope: 'user_request', content: prompt }));
       const sourced = parts.filter(part => part.sourceId);
       expect(sourced.length).toBeGreaterThan(0);
-      expect(sourced.every(part => part.sourceId!.startsWith(`lark:${config.appId}:oc_group:injection:`) && part.trustScope === 'host')).toBe(true);
+      expect(sourced.every(part => /^lark:[^:]+:oc_group:(?:injection:\d+|fixed:[a-z_]+)$/.test(part.sourceId!) && part.sourceId!.startsWith(`lark:${config.appId}:`) && part.trustScope === 'host')).toBe(true);
+      expect(parts.find(part => part.content.startsWith('[Dutydeck 机器人身份]'))?.sourceId).toBe(`lark:${config.appId}:oc_group:fixed:identity`);
     }
     expect(dispatchRequest.mock.calls[1]?.[1]?.agentPrompt).toContain('[Dutydeck 安全策略 · 自动注入]');
     const safety = dispatchRequest.mock.calls[1]![1]!.promptParts!.find(part => part.content.startsWith('[Dutydeck 安全策略 · 自动注入]'));
-    expect(safety).toMatchObject({ kind: 'host_rules', trustScope: 'host' });
+    expect(safety).toMatchObject({ kind: 'host_rules', trustScope: 'host', sourceId: expect.stringContaining(':injection:') });
     expect(safety?.content).toContain(config.highRiskPattern);
     expect(safety?.content).toContain('禁止执行');
     expect(safety?.content).toContain('~/.codex');

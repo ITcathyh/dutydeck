@@ -544,3 +544,38 @@ describe('Claude guard failure capability', () => {
     }
   });
 });
+
+describe('Claude system prompt capability', () => {
+  const directories: string[] = [];
+  afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
+  const fakeClaude = (version: string | undefined, help: string) => {
+    const directory = mkdtempSync(join(tmpdir(), 'claude-system-prompt-'));
+    directories.push(directory);
+    const command = join(directory, 'claude');
+    writeFileSync(command, `#!${process.execPath}\nif (process.argv.includes('--version')) process.stdout.write(${JSON.stringify(version === undefined ? '' : `${version} (Claude Code)\n`)});\n`
+      + `if (process.argv.includes('--help')) process.stdout.write(${JSON.stringify(help)});\n`, { mode: 0o755 });
+    return { command, directory };
+  };
+  const launchArgs = async (id: string, version: string | undefined, help: string, continued: boolean) => {
+    const { command, directory } = fakeClaude(version, help);
+    const adapter = createClaudeFamilyAdapter(id);
+    await adapter.prepareLaunch?.({ sessionId: 'ses_system_prompt', command, cwd: directory, permissionMode: 'ask' }, { ...process.env } as Record<string, string>);
+    return adapter.systemPromptArgs?.(continued)?.('/private/system-prompt.md');
+  };
+  const snapshotHelp = '  --system-prompt-snapshot <on|off>     Record the system prompt once per conversation\n';
+
+  it.each([
+    ['2.1.325', snapshotHelp, false, ['--append-system-prompt-file', '/private/system-prompt.md']],
+    // A recorded snapshot would keep the text of the first launch; a continued conversation must render the new file.
+    ['2.1.325', snapshotHelp, true, ['--append-system-prompt-file', '/private/system-prompt.md', '--system-prompt-snapshot', 'off']],
+    ['2.1.201', '  --append-system-prompt <prompt>\n', true, ['--append-system-prompt-file', '/private/system-prompt.md']],
+    ['2.1.200', snapshotHelp, false, undefined],
+    [undefined, snapshotHelp, false, undefined],
+  ])('uses the system prompt file only for probed official Claude Code %s (continued %s)', async (version, help, continued, expected) => {
+    expect(await launchArgs('claude-code', version, help, continued)).toEqual(expected);
+  });
+
+  it.each(['seed', 'relay'])('keeps %s on typed prompts', async id => {
+    expect(await launchArgs(id, '2.1.325', snapshotHelp, false)).toBeUndefined();
+  });
+});

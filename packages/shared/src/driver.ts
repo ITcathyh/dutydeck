@@ -64,6 +64,8 @@ export interface PromptAssemblyData {
   operationId?: string;
   inputTaskId?: string;
   sources?: import('./index.js').PromptSourceDiagnostics;
+  /** pty_input only: session-fixed blocks left out of the typed text because the live process received them as its system prompt. */
+  systemPrompt?: Array<{ kind: string; chars: number; sha256: string }>;
 }
 
 export interface TranscriptCursor { path?: string; offset: number }
@@ -135,6 +137,9 @@ export function sameIdleCpuProof(a: DriverIdleCpuProof, b: DriverIdleCpuProof): 
     && a.inputRevision === b.inputRevision && a.nativeSessionId === b.nativeSessionId;
 }
 
+/** segments slice the same prompt; a driver may leave out fixed segments its live process already received at launch. */
+export interface DriverSendOptions { segments?: import('./index.js').PromptSegment[] }
+
 export interface AgentDriver {
   /** Runtime chooses whether uncertain execution must remain attached to its persistent session. */
   /** Refuse automatic idle retirement until the latest native source is durable. */
@@ -152,7 +157,7 @@ export interface AgentDriver {
    * 实现必须在确认该轮提交成功且收到明确归一化的 completed 事件后才完成 Promise，
    * 且必须先向运行时投递本轮全部事件再完成 Promise。轮次失败（提交失败/超时/异常退出）必须 reject。
    */
-  send(prompt: string | DriverSubmission): Promise<void>;
+  send(prompt: string | DriverSubmission, options?: DriverSendOptions): Promise<void>;
   /** Native advertised compaction; no user-turn completion event. Unknown execution must reject. */
   compact?(submission?: DriverSubmission): Promise<'completed' | 'failed' | 'unsupported' | 'cancelled'>;
   /** Finish all asynchronous turn preparation before the durable submission intent. */

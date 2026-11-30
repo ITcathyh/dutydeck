@@ -105,6 +105,7 @@ export class TurnRunner {
       const assembled = await this.mutations.wait(() => Promise.resolve(this.deps.options.prompts.atExecute(session, input.executionContext.agentPrompt, input.executionContext,
         { taskId: task.id, attemptId: ref.attemptId, actorId: task.executionContext?.actorId })));
       const prompt = typeof assembled === 'string' ? assembled : assembled.prompt;
+      const segments = typeof assembled === 'string' ? undefined : assembled.segments;
       await this.recordPrompt(id, input.executionContext.agentPrompt, 'accepted_input', 'send', task.id, undefined, input.executionContext.promptDiagnostics);
       await this.recordPrompt(id, prompt, 'session_context', 'send', task.id, undefined, typeof assembled === 'string' ? undefined : assembled.diagnostics);
       const compactHours = input.executionContext.idleCompactHours;
@@ -132,7 +133,7 @@ export class TurnRunner {
       };
       const submissionId = makeId('submission');
       const submissionInput=Object.freeze({taskId:ref.taskId,attemptId:ref.attemptId,submissionId,prompt,executionOptions:Object.freeze({...input.executionOptions})});
-      const submission = turnSubmission(this.deps.localResources, driver, submissionInput, key => this.deps.registry.supports(driver, key));
+      const submission = turnSubmission(this.deps.localResources, driver, submissionInput, key => this.deps.registry.supports(driver, key), segments);
       const run = (operation: () => Promise<void>) => this.deps.supervisor.driverOperation(driver, operation);
       if (submission.prepare) await submission.prepare(() => this.mutations.valid(token), run);
       await this.deps.authorize(id, task.executionContext?.actorId, true);
