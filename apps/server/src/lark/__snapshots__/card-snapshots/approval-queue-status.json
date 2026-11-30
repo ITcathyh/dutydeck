@@ -489,6 +489,11 @@
               },
               {
                 "tag": "markdown",
+                "text_size": "notation",
+                "content": "按钮无响应时，引用本卡回复 `/approve` 或 `/reject` 即可处理。"
+              },
+              {
+                "tag": "markdown",
                 "element_id": "dutydeck_brand",
                 "content": "<font color='grey'>[dutydeck](https://github.com/ITcathyh/dutydeck)</font>",
                 "text_size": "x-small",

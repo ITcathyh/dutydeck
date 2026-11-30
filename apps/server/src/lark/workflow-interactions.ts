@@ -1024,7 +1024,9 @@ export class LarkWorkflowInteractions {
       ...(kind === 'permission' ? [rejectReasonForm(record)] : []),
       ...(record.expiresAt && !(kind === 'ask' && record.adhdMode === true) ? [{ tag: 'markdown', element_id: 'workflow_deadline', text_size: 'notation', content: kind === 'permission'
         ? permissionDeadlineNotice(record.expiresAt)
-        : `回答截止时间：${deadlineText(record.expiresAt)}。超时后请发送 /status 查看任务状态。` }] : [])
+        : `回答截止时间：${deadlineText(record.expiresAt)}。超时后请发送 /status 查看任务状态。` }] : []),
+      ...(kind === 'permission' ? [{ tag: 'markdown' as const, text_size: 'notation' as const,
+        content: '按钮无响应时，引用本卡回复 `/approve` 或 `/reject` 即可处理。' }] : [])
     ];
     // 结构化问答仅在开关开启且记录本身带选项时渲染；持久记录缺 structured（升级前的卡）
     // 一律走自由文本形态，绝不让新渲染逻辑作用于旧记录。
