@@ -157,6 +157,16 @@ Claude Code / Seed / Relay / Genius 的终端默认带 `CLAUDE_CODE_DISABLE_MCP_
 
 不要在给 Dutydeck 用的 Claude 里打开 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`：Claude 恢复会话时可能自己重跑中断的那一轮，和 Dutydeck「结果未知不自动重发」冲突。
 
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` 限制 Claude Code 大多数请求的单次输出 token 上限。当前官方[环境变量参考](https://code.claude.com/docs/en/env-vars)写明：已识别模型的默认值与上限随模型而异，设置值超过模型上限时 Claude Code 会把它压到该上限；对 Claude Code 无法识别的模型 ID，默认是 32000、上限是 128000。这些数值随版本和模型变化，下面的 `64000` 只是占位示例，配置前以所用版本的官方文档为准。不同版本对「`max_tokens` 撞限后是否自动重试」的行为也有变化：2.1.329 曾移除 2.1.326 引入的撞限自动重试（同条说明建议网关模型输出更小时改用本变量），2.1.330 已回退这一移除；如果依赖撞限后的自动续跑，以所用版本的 [CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) 为准，不要按某个旧版本的行为预设。
+
+在 Dutydeck 里，这个变量要配在 Agent 对象的 `env` 中，随 `DUTYDECK_AGENTS_JSON` 的 Agent 配置分发；只在 Dutydeck 服务进程的 shell 环境（daemon 或 systemd 的环境配置）里设置，不会传到终端 Agent。终端（PTY）路径启动 Agent 时使用清洗后的子进程环境：清洗会删除服务继承环境里所有 `ANTHROPIC_*` 与 `CLAUDE_*` 变量，然后再合并该 Agent 配置的 `env`。于是服务进程继承的 `CLAUDE_CODE_MAX_OUTPUT_TOKENS` 会被剥掉，写在 Agent `env` 里的值才存活并传给 Claude。把下面的对象作为 `DUTYDECK_AGENTS_JSON` 数组中的一个 Claude Agent，或把其中的 `env` 并入已有的 Claude Agent 对象：
+
+```json
+{"id":"claude-code","name":"Claude Code","command":"claude","env":{"CLAUDE_CODE_MAX_OUTPUT_TOKENS":"64000"}}
+```
+
+示例中的 `64000` 是占位值，按所用模型或网关实际接受的输出上限填写。修改 `DUTYDECK_AGENTS_JSON` 后，按本节前面的说明重启对应的 Dutydeck 实例并新起 Claude 进程才会加载，已经运行的进程不受影响。Claude 自身的 `~/.claude/settings.json` 与项目 `.claude/settings.json` 的 `env` 也由 Claude 读取（见上文最佳实践），但 Agent `env` 能随 Agent 配置分发、按 Agent 分别设置，是 Dutydeck 下的推荐位置。ACP 路径不做这套 `CLAUDE_*`/`ANTHROPIC_*` 剥离，服务进程继承的同名变量在 ACP 下可能直接生效；仍统一推荐配在 Agent `env`，保证 PTY 与 ACP 两条路径行为一致。这与前面 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 窗口变量的片段配法，以及「要给各 Agent 分开账号，写在各自的 `env` 里，它始终生效」是同一条规则。
+
 ### 先出计划时的 Git 命令 <a id="plan-git"></a>
 
 先出计划阶段的 Git 读取须用 `env GIT_ALLOW_PROTOCOL= git` 禁用全部传输协议，并显式禁用分页器、可选写锁、文件监视器、默认签名展示和自定义默认格式；差异读取还须关闭外部 diff 与文本转换。普通 `git status`、`git diff` 等未按下例调用的命令会被拦截，请使用：
