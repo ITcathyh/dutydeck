@@ -267,7 +267,7 @@ export const codexProfileQuery = (agentId: string) => queryOptions({
 });
 
 export const skillsQuery = (active?: Session) => queryOptions({
-  queryKey: queryKeys.skills(active?.cwd, active?.sourceId),
+  queryKey: queryKeys.skills(active?.cwd, active?.sourceId, active?.workspaceSourceCwd),
   queryFn: () => fetchSkillCatalog(active?.cwd, active?.source === 'lark' || active?.source === 'plugin_trigger' ? active.sourceId?.split(':')[0] : undefined, active?.sourceId?.split(':')[1], active?.workspaceSourceCwd),
   staleTime: 60_000
 });

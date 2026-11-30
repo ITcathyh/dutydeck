@@ -300,6 +300,7 @@ export function createGithubProvider(options = {}) {
   async function postComment(repository, pullRequest, body, context) {
     if (!Number.isSafeInteger(pullRequest) || pullRequest <= 0) throw new GithubError('GITHUB_PULL_REQUEST_INVALID', 'Pull request number is invalid', 400);
     const value = await call('POST', apiUrl(`${repoPath(repository)}/issues/${pullRequest}/comments`), { body }, context?.signal);
+    if (!Number.isSafeInteger(value?.id) || value.id <= 0) throw new GithubError('GITHUB_RESPONSE_INVALID', 'GitHub did not return a valid created comment');
     // 与 listReviewComments 里普通评论的 id 同一写法，跟进时才能认出自己发的回复。
     return { id: `issue:${value?.id}`, ...(typeof value?.html_url === 'string' ? { url: value.html_url } : {}) };
   }

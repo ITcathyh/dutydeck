@@ -374,30 +374,68 @@ const loginLinkKey = (code: string) => createHash('sha256').update(code).digest(
  */
 export class LoginLinkStore {
   private readonly links = new Map<string, { sessionId: string; expiresAt: number }>();
+  private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  private clearExpiryTimer(key: string): void {
+    const timer = this.expiryTimers.get(key);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.expiryTimers.delete(key);
+  }
+
+  private scheduleExpiry(key: string, expiresAt: number): void {
+    this.clearExpiryTimer(key);
+    const timer = setTimeout(() => {
+      if (this.expiryTimers.get(key) !== timer) return;
+      this.expiryTimers.delete(key);
+      const link = this.links.get(key);
+      if (link?.expiresAt === expiresAt && link.expiresAt <= this.now()) this.links.delete(key);
+    }, Math.max(0, expiresAt - this.now()));
+    timer.unref?.();
+    this.expiryTimers.set(key, timer);
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [key, link] of this.links) {
+      if (link.expiresAt <= now) {
+        this.links.delete(key);
+        this.clearExpiryTimer(key);
+      }
+    }
+  }
 
   /** 生成绑定 sessionId 的一次性码（32 随机字节 base64url），只返回给调用方一次 */
   issue(sessionId: string): string {
     const now = this.now();
-    for (const [key, link] of this.links) if (link.expiresAt <= now) this.links.delete(key);
+    this.pruneExpired(now);
     const code = randomBytes(32).toString('base64url');
-    this.links.set(loginLinkKey(code), { sessionId, expiresAt: now + LOGIN_LINK_TTL_MS });
+    const key = loginLinkKey(code), expiresAt = now + LOGIN_LINK_TTL_MS;
+    this.links.set(key, { sessionId, expiresAt });
+    this.scheduleExpiry(key, expiresAt);
     return code;
   }
 
   /** 只查不用：打开链接时的确认页靠它判断要不要给按钮，码不作废 */
   isValid(code: string): boolean {
-    const link = this.links.get(loginLinkKey(code));
-    return Boolean(link && link.expiresAt > this.now());
+    const now = this.now();
+    const key = loginLinkKey(code);
+    const link = this.links.get(key);
+    if (!link || link.expiresAt > now) return Boolean(link);
+    this.links.delete(key);
+    this.clearExpiryTimer(key);
+    return false;
   }
 
   /** 兑换并作废；码无效、已用或已过期时返回 undefined */
   redeem(code: string): string | undefined {
+    const now = this.now();
     const key = loginLinkKey(code);
     const link = this.links.get(key);
     this.links.delete(key);
-    return link && link.expiresAt > this.now() ? link.sessionId : undefined;
+    this.clearExpiryTimer(key);
+    return link && link.expiresAt > now ? link.sessionId : undefined;
   }
 }
 
@@ -428,24 +466,57 @@ export interface AuthMiddlewareOptions {
  */
 export class LoginThrottle {
   private readonly failures = new Map<string, { count: number; until: number }>();
+  private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly now: () => number = Date.now, private readonly maxFailures = 5, private readonly lockMs = 60_000) {}
 
+  private clearExpiryTimer(key: string): void {
+    const timer = this.expiryTimers.get(key);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.expiryTimers.delete(key);
+  }
+
+  private scheduleExpiry(key: string, until: number): void {
+    this.clearExpiryTimer(key);
+    const timer = setTimeout(() => {
+      if (this.expiryTimers.get(key) !== timer) return;
+      this.expiryTimers.delete(key);
+      const entry = this.failures.get(key);
+      if (entry?.until === until && entry.until <= this.now()) this.failures.delete(key);
+    }, Math.max(0, until - this.now()));
+    timer.unref?.();
+    this.expiryTimers.set(key, timer);
+  }
+
   /** 还在锁定期内返回剩余毫秒，否则 0 */
   retryAfter(key: string): number {
+    const now = this.now();
     const entry = this.failures.get(key);
-    return entry && entry.count >= this.maxFailures ? Math.max(0, entry.until - this.now()) : 0;
+    if (entry && entry.until <= now) {
+      this.failures.delete(key);
+      this.clearExpiryTimer(key);
+      return 0;
+    }
+    return entry && entry.count >= this.maxFailures ? Math.max(0, entry.until - now) : 0;
   }
 
   fail(key: string): void {
     const now = this.now();
-    for (const [other, entry] of this.failures) if (entry.until <= now) this.failures.delete(other);
+    const previous = this.failures.get(key);
+    if (previous?.until !== undefined && previous.until <= now) {
+      this.failures.delete(key);
+      this.clearExpiryTimer(key);
+    }
     const count = (this.failures.get(key)?.count ?? 0) + 1;
-    this.failures.set(key, { count, until: now + this.lockMs });
+    const until = now + this.lockMs;
+    this.failures.set(key, { count, until });
+    this.scheduleExpiry(key, until);
   }
 
   succeed(key: string): void {
     this.failures.delete(key);
+    this.clearExpiryTimer(key);
   }
 }
 

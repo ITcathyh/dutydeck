@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AgentConfig, NormalizedDriverEvent } from '@dutydeck/shared';
 import type { CliAdapter } from '@dutydeck/cli-adapters';
 import { buildDutydeckRoutingBlock, createCliAdapter } from '@dutydeck/cli-adapters';
-import { PtyBackend } from '@dutydeck/session-backends';
+import { PtyBackend, type SessionBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
 import { PTY_AGENT_CONTRIBUTIONS } from './contributions.js';
 
@@ -281,6 +281,29 @@ describe('PTY_AGENT_CONTRIBUTIONS', () => {
 
   it('does not auto-discover the ambiguous system mtr executable as an AI Agent', () => {
     expect(PTY_AGENT_CONTRIBUTIONS.some(contribution => contribution.command === 'mtr')).toBe(false);
+  });
+
+  it('can retry after an initial spawn failure, including through send()', async () => {
+    let spawnCalls = 0;
+    const backend: SessionBackend = {
+      kind: 'pty',
+      spawn() { spawnCalls += 1; if (spawnCalls === 1) throw new Error('spawn failed'); },
+      write() { return true; },
+      resize() {},
+      kill() {},
+      onData() {},
+      onExit() {},
+    };
+    const driver = new PtyCliDriver({
+      agent: { id: 'retry-agent', name: 'Retry', command: 'unused', args: [], protocol: 'pty-cli', cwd: process.cwd(),
+        env: {}, permissionMode: 'full-trust', timeout: 600, capabilities: { pause: false, resume: false }, builtin: false },
+      adapter: { id: 'retry-adapter', capabilities: {}, buildArgs: () => [], writeInput() { throw new Error('write failed'); } },
+      backend, onEvent: () => {}, onExit: () => {}, sessionId: 'retry-start',
+    });
+    await expect(driver.start()).rejects.toThrow('spawn failed');
+    await expect(driver.send('retry')).rejects.toThrow('write failed');
+    expect(spawnCalls).toBe(2);
+    await driver.stop();
   });
 });
 

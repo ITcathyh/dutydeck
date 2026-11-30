@@ -109,7 +109,14 @@ export async function deliverLarkStatusReaction(
   const flight = deliverLarkStatusReactionOnce(service, input, log, store);
   reactionFlights.set(flightKey, flight);
   reactionFlightStates.set(flightKey, input.completed);
-  try { return await flight; } finally { if (reactionFlights.get(flightKey) === flight) reactionFlights.delete(flightKey); }
+  try {
+    return await flight;
+  } finally {
+    if (reactionFlights.get(flightKey) === flight) {
+      reactionFlights.delete(flightKey);
+      reactionFlightStates.delete(flightKey);
+    }
+  }
 }
 
 async function deliverLarkStatusReactionOnce(

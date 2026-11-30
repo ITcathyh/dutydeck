@@ -253,6 +253,16 @@ describe('GitHub provider: pull request follow-up', () => {
     expect(error.message).not.toContain('body-secret');
     await expect(provider.postComment(repo, -1, 'x')).rejects.toMatchObject({ code: 'GITHUB_PULL_REQUEST_INVALID' });
   });
+
+  it.each([undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('rejects a created comment response without a valid id: %s', async id => {
+    const provider = createGithubProvider({ token: 'test-token', fetch: vi.fn(async () => json({ id, html_url: 'https://github.com/octo/repo/issues/5#issuecomment-1' })) as typeof fetch });
+    await expect(provider.postComment(repo, 5, 'x')).rejects.toMatchObject({ code: 'GITHUB_RESPONSE_INVALID' });
+  });
+
+  it('returns a created comment with a safe integer id', async () => {
+    const provider = createGithubProvider({ token: 'test-token', fetch: vi.fn(async () => json({ id: 123, html_url: 'https://github.com/octo/repo/issues/5#issuecomment-123' })) as typeof fetch });
+    await expect(provider.postComment(repo, 5, 'x')).resolves.toEqual({ id: 'issue:123', url: 'https://github.com/octo/repo/issues/5#issuecomment-123' });
+  });
 });
 
 describe('GitHub provider: host time limits', () => {

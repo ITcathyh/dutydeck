@@ -754,6 +754,20 @@ describe('one-time login links', () => {
     expect(stored).toContain(createHash('sha256').update(code).digest('hex'));
   });
 
+  it('访问或兑换时清理已经过期的链接，不依赖下一次发码', () => {
+    let now = 1_000_000;
+    const links = new LoginLinkStore(() => now);
+    const codes = Array.from({ length: 3 }, (_, index) => links.issue(`ses_${index}`));
+    now += LOGIN_LINK_TTL_MS;
+    for (const code of codes) expect(links.isValid(code)).toBe(false);
+    expect((links as any).links.size).toBe(0);
+
+    const code = links.issue('ses_new');
+    now += LOGIN_LINK_TTL_MS;
+    expect(links.redeem(code)).toBeUndefined();
+    expect((links as any).links.size).toBe(0);
+  });
+
   it('GET 与 HEAD 只回确认页：不消耗码、不发 cookie；之后 POST 仍能兑换，兑换过再 POST 失败', async () => {
     const links = new LoginLinkStore();
     const app = buildLinkApp(links);
@@ -929,6 +943,25 @@ describe('访问密码', () => {
   });
 });
 
+describe('认证内存清理', () => {
+  it('空闲期间由 unref 定时器清理过期登录记录', () => {
+    vi.useFakeTimers();
+    try {
+      const links = new LoginLinkStore();
+      links.issue('ses_timer');
+      vi.advanceTimersByTime(LOGIN_LINK_TTL_MS);
+      expect((links as any).links.size).toBe(0);
+
+      const throttle = new LoginThrottle();
+      throttle.fail('198.51.100.7');
+      vi.advanceTimersByTime(60_000);
+      expect((throttle as any).failures.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('密码登录', () => {
   const TOKEN = 'test-token-abcdefghijklmnopqrstuvwxyz123456';
   const remote = { remoteAddress: '203.0.113.7' } as const;
@@ -1018,6 +1051,15 @@ describe('密码登录', () => {
     for (let attempt = 0; attempt < 4; attempt++) expect((await login(app, { password: 'wrong' })).statusCode).toBe(401);
     expect((await login(app, { password: 'dashboard pass' })).statusCode).toBe(200);
     await app.close();
+  });
+
+  it('任意查询会按到期顺序清理所有来源，过期来源不会永久留在限流表', () => {
+    let now = 1_000_000;
+    const throttle = new LoginThrottle(() => now, 5, 60_000);
+    for (let index = 0; index < 100; index++) throttle.fail(`198.51.100.${index}`);
+    now += 60_001;
+    for (let index = 0; index < 100; index++) expect(throttle.retryAfter(`198.51.100.${index}`)).toBe(0);
+    expect((throttle as any).failures.size).toBe(0);
   });
 });
 

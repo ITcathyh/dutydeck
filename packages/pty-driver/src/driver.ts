@@ -483,7 +483,12 @@ export class PtyCliDriver implements AgentDriver {
     }));
     this.started = true;
     const spawnEnv = this.spawnEnv();
-    await this.spawnBackend(this.backend, spawnEnv);
+    try {
+      await this.spawnBackend(this.backend, spawnEnv);
+    } catch (error) {
+      this.started = false;
+      throw error;
+    }
     this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
     check();
     this.recordTranscriptLaunch(spawnEnv);
