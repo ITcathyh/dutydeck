@@ -5,7 +5,7 @@ import { commandExists } from '@dutydeck/shared/execution';
 import { digest } from '../digest.js';
 import { IDLE_CPU_MIN_IDLE_MS, IdleCpuWindow } from '../idle-cpu.js';
 import type { RuntimeHost } from './host-ports.js';
-import { DriverConfigurationLedger, executionOptionsOf, LocalDriverLedger, type ExecutionOptions } from '../ledger.js';
+import { DriverConfigurationLedger, executionOptionsOf, LocalDriverLedger, type ExecutionOptions, type OwnedDriver } from '../ledger.js';
 import type { Owner, RevocationReason, RuntimeSessionMutations } from '../ownership.js';
 import { RevokedOperation } from '../ownership.js';
 import type { SessionGate } from '../session-gate.js';
@@ -160,6 +160,9 @@ export class DriverSupervisor {
         const release=()=>{if(this.factoryCleanups.get(session.id)===cleanup)this.factoryCleanups.delete(session.id);};
         void cleanup.then(release,release);
         try{await cleanup;}catch(failure){this.deps.warnCaught('reconnect.abortFactory',session.id,failure);}
+      } else {
+        // fork2：registry.create 同步抛错时 begin() 的无身份双 pending 行还在；在原工厂错误上抛前受控收尾。
+        this.finishCreateRejected(session.id, resource);
       }
       this.mutations.check();throw error;
     }
@@ -227,6 +230,21 @@ export class DriverSupervisor {
       return false;
     }
   }
+  /** registry.create 同步抛错的 fork2：外层事务内收尾无身份双 pending 行；守卫不符或异常只 warn，原错误照常上抛。 */
+  private finishCreateRejected(id: string, resource: OwnedDriver): boolean {
+    try {
+      const closed = this.deps.repos.transaction(() => this.deps.localResources.finishCreateRejected(resource));
+      if (!closed) {
+        // 形状守卫拒绝意味着留下的不是可自动收尾的无身份对；人工 retire 只接受 runtime-adapter
+        // 合成身份对，该残余形状在产品内只剩 /new 出口，必须留痕，不能静默残留。
+        this.deps.warnCaught('reconnect.finishCreateRejected', id, new Error('unborn pair shape guard rejected; pending rows need manual recovery'));
+      }
+      return closed;
+    } catch (failure) {
+      this.deps.warnCaught('reconnect.finishCreateRejected', id, failure);
+      return false;
+    }
+  }
   async driverOperation<T>(driver: AgentDriver, operation: () => Promise<T>) {
     this.mutations.check();
     return this.observeDriverOperation(driver, operation());
@@ -272,6 +290,9 @@ export class DriverSupervisor {
   }
   private async clearStopBlock(id: string) {
     await this.mutations.write(id, async () => {
+      // 自然停止走到这里时驱动已证明物理退出、资源已 gone；空串墓碑是既有持久化契约
+      // （workspace-ownership 等测试与重启加载路径都按 '' 识别）。严格 CAS 闸门只用于
+      // 人工 recovery 的 clearVerifiedStopBlock 编排，不在这条快路径上重复。
       if (this.stops.block(id)) await this.deps.repos.config.set(runtimeStateKeys.driverStopBlock.key(id), '');
       this.stops.setBlock(id); this.deps.wakeResourceQueues();
     });
