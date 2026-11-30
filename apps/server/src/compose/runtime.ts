@@ -13,7 +13,7 @@ import { LeaderDelegationService } from '../leader-delegation.js';
 import { createAcceptPrompt, DutydeckRuntime, RuntimeEventBus } from '@dutydeck/runtime';
 import { childProcessIdentity, observeProcess } from '@dutydeck/storage';
 import { defaultDriverProviders } from '../driver-providers.js';
-import { channelExecutionAppId, dutydeckSessionKinds, renderSessionNotice, backgroundKindFor, COLLABORATION_LIST_LIMIT, RuntimeError, type Session } from '@dutydeck/shared';
+import { channelExecutionAppId, dutydeckSessionKinds, renderSessionNotice, backgroundKindFor, COLLABORATION_LIST_LIMIT, RuntimeError, type Session, type SessionPromptBlock } from '@dutydeck/shared';
 import { dirname, join } from 'node:path';
 import { WorkItemService } from '../work-items.js';
 import { createWorkbenchFetch } from '../workbench-fetch.js';
@@ -23,7 +23,7 @@ import { CiWebhookService } from '../ci-webhook.js';
 import { PullRequestService } from '../pull-requests.js';
 import { prepareSkillPrompt, type PrepareSkillPromptResult } from '../skill-delivery.js';
 import { readTokenEfficiencyPolicy } from '../token-efficiency.js';
-import { createSessionPrompt } from '../prompt/session.js';
+import { createSessionPrompt, createSessionSystemPrompt } from '../prompt/session.js';
 import { isFrozenCollaborationSession, promptTemplateVersion } from '../prompt-context.js';
 import { TurnAuthority } from '../agent-host/turn-authority.js';
 import { createTurnDiffObserver } from '../turn-diff.js';
@@ -61,11 +61,14 @@ export function composeDrivers({ config, repos, env, log }: ComposeContext, herd
     ownerId: `dutydeck:${sessionId}`, processProbe: { identify: childProcessIdentity, observe: observeProcess }, env, log,
   });
   const terminalSettings = new TerminalSettings(repos.config, env);
+  // The prompt sources are composed with the runtime, after the provider exists.
+  let systemPrompt: ((sessionId: string) => Promise<SessionPromptBlock[] | undefined>) | undefined;
   const ptyProvider = createPtyCliProvider({
     herdrBackend: primaryHerdrBackend,
     claudeResumeSource: sessionId => claudeResumeSource(repos, sessionId),
+    systemPrompt: async sessionId => systemPrompt?.(sessionId),
   });
-  return { terminalSettings, ptyProvider };
+  return { terminalSettings, ptyProvider, bindSystemPrompt: (source: typeof systemPrompt) => { systemPrompt = source; } };
 }
 
 interface RuntimeDependencies {
@@ -95,7 +98,7 @@ interface RuntimePorts {
 export function composeRuntime({ config, repos, env, log, options, channel, lifecycle }: ComposeContext,
   deps: RuntimeDependencies, ports: RuntimePorts) {
   const { pluginHost, pluginWiring, groupManager, workbenchHttp, capabilities, relayCapabilities, herdr,
-    agentTools, agentModelSettings, isAutomatedTask, drivers: { terminalSettings, ptyProvider } } = deps;
+    agentTools, agentModelSettings, isAutomatedTask, drivers: { terminalSettings, ptyProvider, bindSystemPrompt } } = deps;
   const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice } = channel;
   // 用量账本：runtime 每轮交来读数、派发新任务前查月度上限。子步骤的根任务取自下方的工作项与 Leader 委托。
   const usageLedger = new UsageLedger({
@@ -134,6 +137,11 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
   const sessionAgentConfig = async (agent: import('@dutydeck/shared').AgentConfig, session: Session) => withClaudeAutoMemoryMarker(
     await agentModelSettings.resolveForSession(agent, session, async id => await ports.workItems().parentForSession(id) ?? await ports.delegations().parentForSession(id)),
     session, appId => readLarkConfig(repos.config, appId, { readOnly: true }));
+  const sessionPromptSources: Parameters<typeof createSessionPrompt>[0] = {
+    channelTools: (session, active) => agentTools.toolPromptContributor(session, { active }),
+    plugins: pluginHost, tokens: capabilities, isAutomatedTask, command: options.groupToolsCommand ?? 'dutydeck',
+    projectMemory, scheduleResult: session => ports.schedules().automation.resultContext(session), herdr
+  };
   const events = new RuntimeEventBus();
   const observeTurn = createTurnDiffObserver(repos.config, { log: { warn: (details, message) => log.warn(details, message) } });
   events.subscribe('host', event => {
@@ -221,11 +229,7 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
         return pluginWiring ? prepareBoundTaskPrompt(pluginHost!, pluginWiring.hooks, session, prompt, skills, context)
           : prepareSkillPrompt(session.cwd, prompt, skills, context);
       }),
-      atExecute: createSessionPrompt({
-        channelTools: (session, active) => agentTools.toolPromptContributor(session, { active }),
-        plugins: pluginHost, tokens: capabilities, isAutomatedTask, command: options.groupToolsCommand ?? 'dutydeck',
-        projectMemory, scheduleResult: session => ports.schedules().automation.resultContext(session), herdr
-      }),
+      atExecute: createSessionPrompt(sessionPromptSources),
     },
     driverIdleTimeoutMs: config.driverIdleTimeoutMs,
     driverIdleCpuAction: config.driverIdleCpuAction,
@@ -234,5 +238,14 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]), info: (data, message) => log.info(data, message) }
   });
   lifecycle.register('runtime', () => runtime.shutdown());
+  // A Claude terminal launched for a turn receives that turn's session-fixed blocks as its system prompt.
+  const sessionSystemPrompt = createSessionSystemPrompt(sessionPromptSources);
+  bindSystemPrompt(async sessionId => {
+    const session = await repos.sessions.get(sessionId);
+    if (!session) return undefined;
+    const active = runtime.getActiveTaskContext(sessionId);
+    const context = active ? repos.execution.getAcceptedTask(active.taskId)?.input?.executionContext : undefined;
+    return sessionSystemPrompt(session, context, active);
+  });
   return { runtime, sessionAgentConfig, usageLedger, workspaceApprovals, projectMemory };
 }

@@ -9,6 +9,8 @@ import { createPtyRetirementControl } from '@dutydeck/session-backends';
 export interface PtyProviderOptions {
   herdrBackend(sessionId: string): HerdrBackend;
   claudeResumeSource(sessionId: string): PtyCliDriverOptions['claudeResumeSource'];
+  /** Session-fixed prompt blocks for a launch that can take a system prompt. */
+  systemPrompt?(sessionId: string): ReturnType<NonNullable<PtyCliDriverOptions['systemPrompt']>>;
 }
 
 export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvider {
@@ -23,7 +25,7 @@ export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvid
         operations: ['compact', 'checkpoint', 'canRecoverTurn', 'recover', 'isIdle', 'quiescence', 'hasBackgroundWork', 'backgroundWorkCleared',
           'confirmTranscriptSource', 'idleCpuProof', 'beginIdleCpuRetirement', 'prepareForIdleRetirement',
           'prepareForDaemonShutdown', 'drainExitedOutput', 'canDiscardUnacquiredStart', 'isDetachedForShutdown', 'processIds', 'isStopped',
-          'subscribeTranscriptSource', 'createTerminalStream', 'persistentTerminalIdentity', 'attachTerminal',
+          'subscribeTranscriptSource', 'createTerminalStream', 'persistentTerminalIdentity', 'attachTerminal', 'systemPromptOutdated',
           ...(remoteApproval ? ['requestPermission', 'resolvePermission', 'setPermissionMode'] as const : [])] };
     },
     create({ agent, session, context, onEvent, onExit, log, awaitingAnswer }) {
@@ -34,6 +36,7 @@ export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvid
         backend: session.terminalBackend === 'herdr' ? options.herdrBackend(session.id) : createDutydeckPersistentBackend(session.id, log),
         log, processProbe, onEvent, onExit, sessionId: session.id, awaitingAnswer,
         nativeForkSessionId: context.nativeForkSessionId, claudeResumeSource: options.claudeResumeSource(session.id),
+        ...(options.systemPrompt ? { systemPrompt: () => options.systemPrompt!(session.id) } : {}),
       });
     },
   };

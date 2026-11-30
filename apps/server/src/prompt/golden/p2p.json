@@ -3,7 +3,7 @@
   "promptParts": [
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_golden:oc_p2p:injection:0",
+      "sourceId": "lark:cli_golden:oc_p2p:fixed:identity",
       "digest": "23e74225512a25e81f180182c54f128cdfd18b0f1a040375acd49c1b13bb43f5",
       "trustScope": "host",
       "content": "[Dutydeck 机器人身份]\n- 机器人名称：cli_golden\n- App ID：cli_golden\n- 工作区：/tmp",
@@ -11,7 +11,7 @@
     },
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_golden:oc_p2p:injection:1",
+      "sourceId": "lark:cli_golden:oc_p2p:fixed:result_guidance",
       "digest": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
       "trustScope": "host",
       "content": "[飞书结果说明] 读者多在手机上看。第一句给结论或需要读者执行的动作：做事类写做成了什么、还差什么，排查类写根因或判断；数字、时间范围和明细放到后面，不用开场白或过程话开头。开始动手前发一句进展说明这一轮打算怎么做，只说这一次，不写进最终答复；直接回答时不写。之后按需给证据、影响、下一步和交付入口。等待用户操作或外部批准时写明尚未完成，不把本轮结束写成目标完成。需要用户操作时单独写一行「需要你：…」。用户要求转述或结果需要协同时，再附一段可直接转发的短文。不要在结果里给本机路径链接（手机上点不开）。用户明确指定的格式优先。",
@@ -56,14 +56,14 @@
         "kind": "dynamic_context",
         "chars": 66,
         "sha256": "23e74225512a25e81f180182c54f128cdfd18b0f1a040375acd49c1b13bb43f5",
-        "sourceIdDigest": "f8095ff05db28cecd94b9e63453d5c2745f9abdfd68fb62ccbc8dec9954e772f",
+        "sourceIdDigest": "50c12c8e00572a0e5a82832c6f6a800eb101dbec803da199f43447c74d095e58",
         "complete": false
       },
       {
         "kind": "dynamic_context",
         "chars": 264,
         "sha256": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
-        "sourceIdDigest": "f333609dd58ace35d8f1edc28437453a9db1da45c1963e4db87ac0944b1cd59a",
+        "sourceIdDigest": "7f721742a6fec7e33ad1ff59ebc33cc142540c7c2d21fcf672994e3e34d50cbe",
         "complete": false
       },
       {

@@ -8,7 +8,7 @@ import { SteeringService } from './runtime/steering-service.js';
 import { sessionConfigOf, type SessionKinds, type SessionKindSpec, type NoticeFacts, runtimeStateKeys, clearTaskReportSafely, readSessionTaskReportReference, readSessionTaskReport, SESSION_NAME_CONFIG_PREFIX, taskReportInputSchema, writeTaskReport, type SessionWorkspace, type TaskReport, type TaskReportInput } from '@dutydeck/shared';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { AgentCapabilities, AgentConfig, AttemptActivity, AgentDriver, AgentEvent, DriverFactory, DriverTranscriptSourceObservation, EventType, EventWindowOptions, HistoryOutlineQuery, NormalizedDriverEvent, PermissionMode, PermissionRequestData, PromptPart, PromptSourceDiagnostics, PublicTaskRecord, RepositoryBundle, RuntimeControlClaim, Session, SkillDeliveryMetadata, StartSessionInput, TaskExecutionContext, TaskRecord, ToolRiskPolicy, TranscriptSourceObservation, VerificationCommandInput, VerificationResponse, WorkspaceCleanupBlocker, WorkspaceCleanupPreview, WorkspaceCleanupResult, WorkspaceResponse } from '@dutydeck/shared';
+import type { AgentCapabilities, AgentConfig, AttemptActivity, AgentDriver, AgentEvent, DriverFactory, DriverTranscriptSourceObservation, EventType, EventWindowOptions, HistoryOutlineQuery, NormalizedDriverEvent, PermissionMode, PermissionRequestData, PromptPart, PromptSegment, PromptSourceDiagnostics, PublicTaskRecord, RepositoryBundle, RuntimeControlClaim, Session, SkillDeliveryMetadata, StartSessionInput, TaskExecutionContext, TaskRecord, ToolRiskPolicy, TranscriptSourceObservation, VerificationCommandInput, VerificationResponse, WorkspaceCleanupBlocker, WorkspaceCleanupPreview, WorkspaceCleanupResult, WorkspaceResponse } from '@dutydeck/shared';
 import { canonicalExecutionJson, taskRequestV1Schema, makeId, now, errorMessage, RuntimeError, workspaceModes, sessionNameConfigKey, normalizeSessionName, redactCredentialText } from '@dutydeck/shared';
 import { warnCaught, type DiagnosticLog } from '@dutydeck/shared';
 import { ProcessTreeCpu, commandExists, probeAgent, executionTaskId } from '@dutydeck/shared/execution';
@@ -87,6 +87,9 @@ export interface TaskRequestMaterial {
   promptParts?: PromptPart[];
 }
 
+/** segments, when present, slice prompt exactly; drivers may leave out fixed segments their live process already has. */
+export interface AssembledSessionPrompt { prompt: string; diagnostics?: PromptSourceDiagnostics; segments?: PromptSegment[] }
+
 export interface RuntimeOptions {
   providers?: readonly DriverProvider[];
   executionPolicy?: ExecutionPolicy;
@@ -136,7 +139,7 @@ export interface RuntimeOptions {
   configureAgent?: (agent: AgentConfig, session: Session) => Promise<AgentConfig>;
   sessionEnvironment?: (session: Session) => Record<string, string>;
   selectPromptPolicy?: (session: Session, request: TaskRequestV1) => Promise<{ version: 'legacy-v1' | 'optimized-v1'; diagnosticReason?: string }>;
-  sessionPrompt?: (session: Session, prompt: string, context?: TaskExecutionContext) => string | { prompt: string; diagnostics?: PromptSourceDiagnostics } | Promise<string | { prompt: string; diagnostics?: PromptSourceDiagnostics }>;
+  sessionPrompt?: (session: Session, prompt: string, context?: TaskExecutionContext) => string | AssembledSessionPrompt | Promise<string | AssembledSessionPrompt>;
   workspaceRoot?: string;
   prepareTaskPrompt?: (session: Session, prompt: string, skillRequests?: string[], context?: Pick<TaskExecutionContext, 'promptPolicyVersion' | 'promptParts'>) => Promise<{
     agentPrompt: string;

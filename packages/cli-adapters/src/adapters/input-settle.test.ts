@@ -136,6 +136,16 @@ describe('user input waits for a quiet screen and its echo', () => {
     expect(respawned.writes[0]!.at - start).toBe(200);
   });
 
+  it('slows only the first eight writes of a new Claude process', async () => {
+    const start = Date.now();
+    const backend = new EchoingBackend(start - 60_000);
+    await run(writeClaudeFamilyInput(backend, 'x'.repeat(96 * 12)));
+    const gaps = backend.writes.slice(1).map((write, index) => write.at - backend.writes[index]!.at);
+    expect(gaps.slice(0, 8)).toEqual(Array(8).fill(80));
+    expect(gaps.slice(8, 11)).toEqual(Array(3).fill(30));
+    expect(gaps.at(-1)).toBe(30 + 500);
+  });
+
   it('Codex pastes at once on a quiet screen and presses Enter once the echo settles', async () => {
     let start = Date.now();
     const quiet = new EchoingBackend(start - INPUT_QUIET_MS);

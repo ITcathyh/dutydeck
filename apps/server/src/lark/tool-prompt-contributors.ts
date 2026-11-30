@@ -1,5 +1,5 @@
 import { workPlanConfirmationRequired, type Session } from '@dutydeck/shared';
-import { composePromptParts, type PromptContributor } from '../prompt/composer.js';
+import { composePromptParts, renderPromptParts, type PromptContributor } from '../prompt/composer.js';
 import { deliveryPrompt } from '../prompt-context.js';
 import { collaborationAgentPrompt } from '../collaboration-cli.js';
 import { layeredWorkbenchPrompt, workbenchAgentPrompt } from '../work-item-tools.js';
@@ -81,6 +81,11 @@ export async function larkToolPromptParts(session: Session, context: ToolPromptC
     entry(120, commands ? undefined : larkCapabilityPrompt(!collaboration && !schedule))
   ]);
   // The command block is always present after a Lark binding and its bot configuration were resolved.
-  parts[parts.length - 1]!.suffix = '\n\n';
-  return parts;
+  // It carries this turn's credential and delivery mode; the capability catalog after it holds neither and stays fixed for the session.
+  const [command, ...rest] = parts;
+  const catalog = renderPromptParts(rest);
+  const separator = /^\n*/.exec(catalog)![0];
+  const result = [command!, ...(catalog ? [{ kind: 'dynamic_context' as const, sourceId: 'dutydeck:lark-tools', trustScope: 'host:current_authority', prefix: separator, content: catalog.slice(separator.length) }] : [])];
+  result[result.length - 1]!.suffix = '\n\n';
+  return result;
 }

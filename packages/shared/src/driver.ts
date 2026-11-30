@@ -64,6 +64,8 @@ export interface PromptAssemblyData {
   operationId?: string;
   inputTaskId?: string;
   sources?: import('./index.js').PromptSourceDiagnostics;
+  /** pty_input only: session-fixed blocks left out of the typed text because the live process received them as its system prompt. */
+  systemPrompt?: Array<{ kind: string; chars: number; sha256: string }>;
 }
 
 export interface TranscriptCursor { path?: string; offset: number }
@@ -135,6 +137,9 @@ export function sameIdleCpuProof(a: DriverIdleCpuProof, b: DriverIdleCpuProof): 
     && a.inputRevision === b.inputRevision && a.nativeSessionId === b.nativeSessionId;
 }
 
+/** segments slice the same prompt; a driver may leave out fixed segments its live process already received at launch. */
+export interface DriverSendOptions { segments?: import('./index.js').PromptSegment[] }
+
 export interface AgentDriver {
   /** Runtime chooses whether uncertain execution must remain attached to its persistent session. */
   /** Refuse automatic idle retirement until the latest native source is durable. */
@@ -152,7 +157,7 @@ export interface AgentDriver {
    * 实现必须在确认该轮提交成功且收到明确归一化的 completed 事件后才完成 Promise，
    * 且必须先向运行时投递本轮全部事件再完成 Promise。轮次失败（提交失败/超时/异常退出）必须 reject。
    */
-  send(prompt: string | DriverSubmission): Promise<void>;
+  send(prompt: string | DriverSubmission, options?: DriverSendOptions): Promise<void>;
   /** Native advertised compaction; no user-turn completion event. Unknown execution must reject. */
   compact?(submission?: DriverSubmission): Promise<'completed' | 'failed' | 'unsupported' | 'cancelled'>;
   /** Finish all asynchronous turn preparation before the durable submission intent. */
@@ -215,6 +220,11 @@ export interface AgentDriver {
   setRiskPolicy?(policy?: ToolRiskPolicy): void;
   /** 切换权限模式。 */
   setPermissionMode?(mode: PermissionMode): void;
+  /**
+   * 可选：进程启动后还没收过任何输入，而按当前任务算出的会话固定说明里有启动时没作为系统提示交付的块。
+   * 会话往往先于首个任务启动（如飞书新会话），那时还没有任务上下文；Runtime 据此在首轮提交前换一个进程。
+   */
+  systemPromptOutdated?(): Promise<boolean>;
   /** 可选：受管进程树的根进程号，运行时据此尽力判断这一轮是否还在占用 CPU。拿不到时返回空数组。 */
   processIds?(): number[];
   /**

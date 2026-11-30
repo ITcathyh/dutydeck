@@ -20,6 +20,9 @@ import {
   type NormalizedDriverEvent,
   type PermissionRequestData,
   type PromptAssemblyData,
+  type DriverSendOptions,
+  type PromptSegment,
+  type SessionPromptBlock,
   type TerminalStream,
 } from '@dutydeck/shared';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '@dutydeck/cli-adapters';
@@ -34,7 +37,7 @@ import { buildSessionMarker, resolveCliSessionId } from './session-id/index.js';
 import { realpathSync, statSync } from 'node:fs';
 import { claudeDataDir } from './cli-paths.js';
 import { createHash, randomUUID } from 'node:crypto';
-import type { TerminalLaunchSettings, NativeSessionResolver } from '@dutydeck/cli-adapters';
+import type { TerminalLaunchSettings, LaunchSystemPrompt, NativeSessionResolver } from '@dutydeck/cli-adapters';
 export { claudeSafePrompt } from '@dutydeck/cli-adapters/claude-terminal';
 import { TranscriptSourceTracker, freezeTranscriptSource, verifyLaunchedTranscriptAsync } from './transcript-source.js';
 
@@ -63,6 +66,8 @@ export interface PtyCliDriverOptions {
   awaitingAnswer?: () => boolean;
   /** Overrides for product wait times; only tests shorten them. */
   timings?: PtyCliDriverTimings;
+  /** Session-fixed prompt blocks, asked for at each launch the adapter can give a system prompt. */
+  systemPrompt?: () => Promise<SessionPromptBlock[] | undefined>;
 }
 
 export interface PtyCliDriverTimings extends IdleTimings {
@@ -88,6 +93,37 @@ const sessionPermissionMode = (env: Record<string, string>): PermissionMode =>
  *  正文里夹带的 ESC[201~ 会提前结束括号粘贴，后面的换行就成了回车提交。 */
 const terminalSafePrompt = (text: string): string =>
   text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** 作为系统提示交付的会话固定说明。命令前缀和凭证只在每轮消息里，改过的说明会在消息里重发。 */
+function renderSystemPrompt(blocks: readonly SessionPromptBlock[]): string {
+  return ['<dutydeck_session_context>',
+    'Dutydeck 为本会话提供的固定说明，整个会话有效。命令前缀和本轮凭证见每轮消息；消息里出现同类说明的新版本时，以消息为准。',
+    ...blocks.map(block => `\n${block.content}`), '</dutydeck_session_context>'].join('\n');
+}
+
+/** 去掉进程启动时已作为系统提示交付、内容未变的固定段；拼回去对不上原文时原样键入。 */
+function omitDeliveredSegments(prompt: string, segments: readonly PromptSegment[] | undefined, delivered: LaunchSystemPrompt | undefined): { text: string; omitted: NonNullable<PromptAssemblyData['systemPrompt']> } {
+  const digests = new Set(delivered?.map(block => block.digest));
+  if (!segments || !digests.size || segments.map(segment => segment.text).join('') !== prompt) return { text: prompt, omitted: [] };
+  const omitted: NonNullable<PromptAssemblyData['systemPrompt']> = [];
+  let text = '';
+  let gap = false;
+  for (const segment of segments) {
+    if (segment.fixed && digests.has(segment.fixed.digest)) {
+      omitted.push({ kind: segment.fixed.kind, chars: delivered!.find(block => block.digest === segment.fixed!.digest)!.chars, sha256: segment.fixed.digest });
+      gap = true;
+      continue;
+    }
+    // Where a block was left out, keep exactly one blank line between its neighbours.
+    if (gap) text = text ? `${text.replace(/\n+$/, '')}\n\n${segment.text.replace(/^\n+/, '')}` : segment.text.replace(/^\n+/, '');
+    else text += segment.text;
+    gap = false;
+  }
+  if (gap) text = text.replace(/\n+$/, '');
+  return omitted.length ? { text, omitted } : { text: prompt, omitted };
+}
 
 /** 屏幕行和提示词按同一口径比较：框线当空白，连续空白折成一个。 */
 const screenText = (text: string): string =>
@@ -135,6 +171,7 @@ export class PtyCliDriver implements AgentDriver {
   private readonly cwd: string;
   private get profile() { return getCliProfile(this.adapter.id); }
   private readonly claudeSettings?: TerminalLaunchSettings;
+  private readonly systemPromptSource?: PtyCliDriverOptions['systemPrompt'];
   private launchArgs(generated: string[]): string[] {
     return this.claudeSettings?.args(this.agent.args, generated, this.cwd, this.agent.env) ?? [...this.agent.args, ...generated];
   }
@@ -163,6 +200,8 @@ export class PtyCliDriver implements AgentDriver {
   private turnActive = false;
   private interruptPending = false;
   private firstPromptSent = false;
+  /** 本驱动全新启动（非续接、非复制）进程后的输入序号；之后有任何输入，序号就对不上了。 */
+  private freshLaunchInput?: number;
   /** A new CLI process may need startup preparation even when it resumed an
    * existing conversation and therefore must not receive first-prompt context. */
   private inputPrepared = false;
@@ -321,6 +360,7 @@ export class PtyCliDriver implements AgentDriver {
     this.backend = opts.backend ?? new PtyBackend();
     this.cwd = opts.agent.cwd ?? process.cwd();
     this.claudeSettings = this.profile?.extensions?.settings?.(this.sessionId);
+    this.systemPromptSource = opts.systemPrompt;
     this.planGuardSupported = !!this.profile?.extensions?.permissions;
     this.planGuardActive = opts.agent.permissionMode === 'deny-all';
     this.spawnPermissionMode = this.planGuardActive ? sessionPermissionMode(opts.agent.env) : opts.agent.permissionMode;
@@ -458,10 +498,12 @@ export class PtyCliDriver implements AgentDriver {
     const resumeFragment = nativeSessionId && this.adapter.buildResumeCommand?.(nativeSessionId);
     if (nativeSessionId && resumeFragment) {
       this.cliSessionId = nativeSessionId;
-      this.lastArgs = this.launchArgs(this.buildResumeArgs(nativeSessionId, resumeFragment));
+      const systemPrompt = await this.prepareSystemPrompt(true);
+      check();
+      this.lastArgs = this.launchArgs([...this.buildResumeArgs(nativeSessionId, resumeFragment), ...systemPrompt?.args ?? []]);
       const spawnEnv = this.spawnEnv();
       await this.spawnBackend(this.backend, spawnEnv);
-      this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
+      this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false, systemPrompt?.blocks);
       check();
       this.recordTranscriptLaunch(spawnEnv);
       (await this.wire(this.backend));
@@ -469,7 +511,9 @@ export class PtyCliDriver implements AgentDriver {
       return;
     }
 
-    this.lastArgs = this.launchArgs(this.adapter.buildArgs({
+    const systemPrompt = await this.prepareSystemPrompt(Boolean(this.optsNativeForkSessionId));
+    check();
+    this.lastArgs = this.launchArgs([...this.adapter.buildArgs({
       sessionId: this.sessionId,
       command: this.agent.command,
       ...(this.optsNativeForkSessionId ? { nativeForkSessionId: this.optsNativeForkSessionId } : {}),
@@ -480,7 +524,7 @@ export class PtyCliDriver implements AgentDriver {
       permissionMode: this.spawnPermissionMode,
       env: this.agent.env,
       ...(this.planGuardSupported ? { planGuardCommand: this.claudeSettings?.planGuardCommand() } : {}),
-    }));
+    }), ...systemPrompt?.args ?? []]);
     this.started = true;
     const spawnEnv = this.spawnEnv();
     try {
@@ -489,10 +533,30 @@ export class PtyCliDriver implements AgentDriver {
       this.started = false;
       throw error;
     }
-    this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
+    this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false, systemPrompt?.blocks);
     check();
     this.recordTranscriptLaunch(spawnEnv);
     (await this.wire(this.backend));
+    if (!this.optsNativeForkSessionId) this.freshLaunchInput = this.inputRevision;
+  }
+
+  /**
+   * 进程全新启动后还没收过任何输入（对话为空），而现在算出的会话固定说明里有启动时没交付的块。
+   * 会话常在首个任务登记之前启动，那时宿主拿不到任务上下文，只交付了与任务无关的部分。
+   */
+  async systemPromptOutdated(): Promise<boolean> {
+    const delivered = this.claudeSettings?.launchGuardWiring()?.systemPrompt;
+    if (this.stopped || this.firstPromptSent || this.freshLaunchInput !== this.inputRevision || !delivered || !this.systemPromptSource) return false;
+    try {
+      const missing = (await this.systemPromptSource() ?? []).filter(block => !delivered.some(entry => entry.digest === block.digest));
+      if (!missing.length || this.freshLaunchInput !== this.inputRevision) return false;
+      this.log?.info?.({ sessionId: this.sessionId, adapter: this.adapter.id, missing: missing.map(({ kind, content }) => ({ kind, chars: content.length })) },
+        '启动时的系统提示缺少本轮固定说明，首轮提交前重新启动进程');
+      return true;
+    } catch (error) {
+      this.warnCaught('systemPromptOutdated', error);
+      return false;
+    }
   }
 
   /**
@@ -555,6 +619,39 @@ export class PtyCliDriver implements AgentDriver {
     }
   }
 
+  /** 首轮拼在提示前的路由块；空串表示没有。 */
+  private routingBlock(): string {
+    return this.adapter.injectSessionContext
+      ? this.adapter.injectSessionContext(this.sessionContext()) ?? ''
+      : buildDutydeckRoutingBlock(this.sessionContext().locale, this.agent.env);
+  }
+
+  /**
+   * 本次启动作为系统提示交付的会话固定说明：路由块加宿主给的固定块，写进会话私有目录，由适配器给出启动参数。
+   * 适配器或 CLI 版本不支持、宿主没给或任何一步出错时返回 undefined，进程照旧启动，所有内容照旧键入。
+   */
+  private async prepareSystemPrompt(continued: boolean): Promise<{ args: string[]; blocks: LaunchSystemPrompt } | undefined> {
+    const settings = this.claudeSettings;
+    const args = settings && this.systemPromptSource ? this.adapter.systemPromptArgs?.(continued) : undefined;
+    if (!settings || !args) return undefined;
+    try {
+      const routing = this.routingBlock();
+      const blocks: SessionPromptBlock[] = [
+        ...(routing ? [{ kind: 'dutydeck_routing', digest: sha256(routing), content: routing }] : []),
+        ...(await this.systemPromptSource!() ?? []),
+      ];
+      if (!blocks.length) return undefined;
+      const delivered = blocks.map(({ kind, digest, content }) => ({ kind, digest, chars: content.length }));
+      const file = settings.writeSystemPrompt(renderSystemPrompt(blocks));
+      this.log?.info?.({ sessionId: this.sessionId, adapter: this.adapter.id, continued, blocks: delivered.map(({ kind, chars }) => ({ kind, chars })) },
+        '会话固定说明作为系统提示交付');
+      return { args: args(file), blocks: delivered };
+    } catch (error) {
+      this.warnCaught('prepareSystemPrompt', error);
+      return undefined;
+    }
+  }
+
   /** buildArgs 之前的异步准备（如 Kimi 探测 `--auto`），用即将启动 CLI 的同一份清洗后环境；不阻塞事件循环。 */
   private async prepareLaunch(): Promise<void> {
     this.noteInput();
@@ -570,7 +667,7 @@ export class PtyCliDriver implements AgentDriver {
     return (this.lastSpawnEnv ??= mergedEnv(this.profile?.extensions?.spawnEnv?.(this.agent.env) ?? this.agent.env));
   }
 
-  async send(prompt: string): Promise<void> {
+  async send(prompt: string, options?: DriverSendOptions): Promise<void> {
     this.noteInput();
     if (this.stopped) throw new Error('PtyCliDriver: send() called after stop()');
     if (this.maintenanceActive) throw new PromptNotWrittenError(maintenancePromptNotWritten);
@@ -586,15 +683,21 @@ export class PtyCliDriver implements AgentDriver {
     const secretActive = this.secretGuardRequired();
     if (this.planGuardActive || secretActive) this.assertGuardWiring(secretActive);
 
-    let finalPrompt = terminalSafePrompt(prompt);
+    // 进程启动时已作为系统提示交付、内容没变的固定块不再键入；回执和记录都以实际键入的文本为准。
+    const delivered = this.claudeSettings?.launchGuardWiring()?.systemPrompt;
+    const typed = omitDeliveredSegments(prompt, options?.segments, delivered);
+    let finalPrompt = terminalSafePrompt(typed.text);
     let routingPrefix: string | undefined;
     const isFirstPrompt = !this.firstPromptSent;
     if (isFirstPrompt) {
       // 首轮 prompt 前注入路由块：适配器有定制 injectSessionContext 时优先使用，
       // 否则用默认 DUTYDECK_SHELL_HINTS 块——教 CLI 自己正跑在无人值守桥接会话里。
-      const block = this.adapter.injectSessionContext
-        ? this.adapter.injectSessionContext(this.sessionContext())
-        : buildDutydeckRoutingBlock(this.sessionContext().locale, this.agent.env);
+      // 启动时已交付同样内容的路由块只留会话指纹。
+      let block = this.routingBlock();
+      if (block && delivered?.some(entry => entry.digest === sha256(block))) {
+        typed.omitted.unshift({ kind: 'dutydeck_routing', chars: block.length, sha256: sha256(block) });
+        block = '';
+      }
       // 会话指纹：CLI 会把提交的 prompt 文本落盘（claude jsonl / codex
       // history.jsonl / grok prompt_history.jsonl / opencode part 表），
       // 这个标记因此成为「dutydeck 会话 ↔ CLI 原生 session id」的反查锚点。
@@ -605,7 +708,7 @@ export class PtyCliDriver implements AgentDriver {
     }
     const cleanPrompt = this.profile?.extensions?.cleanPrompt;
     if (cleanPrompt) {
-      finalPrompt = cleanPrompt(finalPrompt, prompt);
+      finalPrompt = cleanPrompt(finalPrompt, typed.text);
       if (routingPrefix !== undefined) routingPrefix = cleanPrompt(routingPrefix, '');
     }
     if (routingPrefix !== undefined) finalPrompt = `${routingPrefix}${finalPrompt}`;
@@ -613,7 +716,7 @@ export class PtyCliDriver implements AgentDriver {
     const writeCancelled = new Promise<never>((_, reject) => {
       this.turnWriteReject = rejectWrite = reject;
     });
-    const submission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean } = {};
+    const submission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean; terminalWrites?: number } = {};
     this.activeSubmission = submission;
     const inputBackend = this.backend, generation = this.wiringGeneration;
     const check = () => {
@@ -688,12 +791,18 @@ export class PtyCliDriver implements AgentDriver {
       // Register the completion waiter before writeInput: an in-memory/mock
       // backend may synchronously emit a completion marker from write().
       submission.businessInputStarted = true;
+      const writeStartedAt = Date.now();
       await Promise.race([this.adapter.writeInput(this.submissionBackend(submission), finalPrompt), writeCancelled]);
       await Promise.race([submission.pending, writeCancelled]);
       submission.submitted = true;
       check();
+      this.log?.info?.({
+        sessionId: this.sessionId, adapter: this.adapter.id, bytes: Buffer.byteLength(finalPrompt, 'utf8'), lines: finalPrompt.split('\n').length,
+        writes: submission.terminalWrites ?? 0, durationMs: Date.now() - writeStartedAt,
+        ...(typed.omitted.length ? { systemPromptBlocks: typed.omitted.length, systemPromptChars: typed.omitted.reduce((sum, block) => sum + block.chars, 0) } : {}),
+      }, '终端提示词已写入');
       if (routingPrefix !== undefined) this.recordPrompt(routingPrefix, 'pty_routing');
-      this.recordPrompt(finalPrompt, 'pty_input');
+      this.recordPrompt(finalPrompt, 'pty_input', typed.omitted);
       if (receipt) {
         receiptPending = true;
         this.emitEvent({ type: 'status', data: { state: 'input_receipt', phase: 'pending' } });
@@ -1095,12 +1204,13 @@ export class PtyCliDriver implements AgentDriver {
     await Promise.race([maintenance.terminalInterrupt, this.maintenanceExit]);
   }
 
-  private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input') {
+  private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input', systemPrompt?: PromptAssemblyData['systemPrompt']) {
     const data: PromptAssemblyData = {
       state: 'prompt_assembly', version: 1, stage,
       source: stage === 'pty_routing' ? 'pty.session_context_and_marker' : 'pty.adapter_input',
       mode: 'send', phase: 'written', chars: prompt.length, charUnit: 'utf16_code_units',
-      sha256: createHash('sha256').update(prompt, 'utf8').digest('hex')
+      sha256: createHash('sha256').update(prompt, 'utf8').digest('hex'),
+      ...(systemPrompt?.length ? { systemPrompt } : {})
     };
     // A diagnostic callback cannot turn a completed adapter write into failure.
     try { this.emitEvent({ type: 'status', data }); } catch { /* best-effort: this event is diagnostic and submission continues. */ }
@@ -1314,7 +1424,9 @@ export class PtyCliDriver implements AgentDriver {
     await this.transcript?.flush();
     if (this.superseded(backend, generation)) return;
     this.assertNoActiveTurn();
-    await this.respawn(plan.args);
+    const systemPrompt = await this.prepareSystemPrompt(plan.kind === 'resume');
+    if (this.superseded(backend, generation)) return;
+    await this.respawn([...plan.args, ...systemPrompt?.args ?? []], systemPrompt?.blocks);
     if (plan.kind === 'resume') {
       (await this.markResumed());
       return;
@@ -2648,7 +2760,7 @@ export class PtyCliDriver implements AgentDriver {
   /** Wrap the intentionally-small adapter PTY surface per submission. The
    * real Claude adapter awaits between its keyed chunks and Enter, so
    * checking only before writeInput is insufficient after daemon detach. */
-  private submissionBackend(submission: { cancelError?: Error; pending?: Promise<unknown>; writesSettled?: boolean; wiringGeneration?: number; composerWritten?: boolean; submitted?: boolean; businessInputStarted?: boolean; terminalWriteAttempted?: boolean }, owner: 'turn' | 'maintenance' | 'maintenance-cleanup' = 'turn'): PtyLike {
+  private submissionBackend(submission: { cancelError?: Error; pending?: Promise<unknown>; writesSettled?: boolean; wiringGeneration?: number; composerWritten?: boolean; submitted?: boolean; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; terminalWrites?: number }, owner: 'turn' | 'maintenance' | 'maintenance-cleanup' = 'turn'): PtyLike {
     const target = this.backend as SessionBackend & Partial<PtyLike>;
     const check = () => {
       if (owner !== 'maintenance-cleanup' && submission.cancelError) throw submission.cancelError;
@@ -2686,7 +2798,10 @@ export class PtyCliDriver implements AgentDriver {
           // terminal. Only this point authorizes a later maintenance Ctrl-C.
           maintenance.terminalWriteAttempted = true;
         }
-        if (owner === 'turn' && terminalInput && submission.businessInputStarted) submission.terminalWriteAttempted = true;
+        if (owner === 'turn' && terminalInput && submission.businessInputStarted) {
+          submission.terminalWriteAttempted = true;
+          submission.terminalWrites = (submission.terminalWrites ?? 0) + 1;
+        }
         const result = await write();
         check();
         if (result === false) throw new DriverRecoveryError('PTY backend rejected input; original process preserved', 'DRIVER_RESULT_UNKNOWN');
@@ -2763,7 +2878,7 @@ export class PtyCliDriver implements AgentDriver {
     });
   }
 
-  private async respawn(args: string[]): Promise<void> {
+  private async respawn(args: string[], systemPrompt?: LaunchSystemPrompt): Promise<void> {
     const launchArgs = this.launchArgs(args);
     this.transcriptVerification?.controller.abort();
     this.teardownWiring();
@@ -2783,7 +2898,7 @@ export class PtyCliDriver implements AgentDriver {
     const respawnEnv = this.spawnEnv();
     try {
       await this.spawnBackend(backend, respawnEnv);
-      this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false);
+      this.claudeSettings?.recordLaunch(this.lastArgs, this.cwd, this.adapter.guardFailureBlock?.() ?? false, systemPrompt);
       if (this.superseded(backend, generation)) throw new Error('PTY respawn cancelled by lifecycle change');
     } catch (error) {
       if (backend.persistent?.prepareReplacement && this.superseded(backend, generation)) {

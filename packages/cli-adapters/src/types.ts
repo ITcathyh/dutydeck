@@ -72,6 +72,11 @@ export interface CliAdapter {
   prepareLaunch?(ctx: AdapterSessionContext, env: Record<string, string>): Promise<void>;
   /** 本次 prepareLaunch 已确认的 hook 失败阻断能力；driver 只在真实启动时读取并记录。 */
   guardFailureBlock?(): boolean;
+  /**
+   * 本次启动能否把会话固定提示交给 CLI 作为系统提示：prepareLaunch 之后调用，能则返回按文件路径生成启动参数的函数。
+   * continued 表示续接或分叉已有对话。不实现或返回 undefined 时 driver 照旧把全部提示键入。
+   */
+  systemPromptArgs?(continued: boolean): ((file: string) => string[]) | undefined;
   /** 构造 spawn 参数（bin 由 driver 层的 AgentConfig.command 提供，适配器不解析 bin 路径） */
   buildArgs(ctx: AdapterSessionContext): string[];
   /** 把 prompt 写进后端（paste+Enter / 分块 stdin / runner 帧，因 CLI 而异） */

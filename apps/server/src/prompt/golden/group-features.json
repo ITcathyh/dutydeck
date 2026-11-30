@@ -3,7 +3,7 @@
   "promptParts": [
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_rich:oc_group:injection:0",
+      "sourceId": "lark:cli_rich:oc_group:fixed:identity",
       "digest": "9eaa9e4effa8896b359c36156709c4fcbd6b7b51384836901daeaeeebca39d74",
       "trustScope": "host",
       "content": "[Dutydeck 机器人身份]\n- 机器人名称：cli_rich\n- App ID：cli_rich\n- 工作区：/tmp",
@@ -25,7 +25,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_group:injection:3",
+      "sourceId": "lark:cli_rich:oc_group:fixed:role",
       "digest": "55a306a5ee5b0ffbac2f0b0425b5627671d24134a60b49c7583463d8f89990e7",
       "trustScope": "host",
       "content": "[Dutydeck 角色 · 管理者配置]\n你在群里的角色是「评审员」。明确向你派发的任务即使在负责范围外也照常处理，角色不改变现有权限。",
@@ -33,7 +33,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_group:injection:4",
+      "sourceId": "lark:cli_rich:oc_group:fixed:group_instructions",
       "digest": "e11a400d45ddd3eae3831c1f7ce7bfb6bfdaa28d5f09b367043f3911ba254f11",
       "trustScope": "host",
       "content": "[Dutydeck 群长期指令 · 管理者配置]\n先说明依据。",
@@ -41,7 +41,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_group:injection:5",
+      "sourceId": "lark:cli_rich:oc_group:fixed:pre_inject",
       "digest": "3d41ec3ae2bc81b6d37c4142a09a6d100573ef6d493973a239d7e2b280f5c5cd",
       "trustScope": "host",
       "content": "[Dutydeck 预注入 Prompt]\n保留空白边界。",
@@ -49,7 +49,7 @@
     },
     {
       "kind": "dynamic_context",
-      "sourceId": "lark:cli_rich:oc_group:injection:6",
+      "sourceId": "lark:cli_rich:oc_group:fixed:result_guidance",
       "digest": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
       "trustScope": "host",
       "content": "[飞书结果说明] 读者多在手机上看。第一句给结论或需要读者执行的动作：做事类写做成了什么、还差什么，排查类写根因或判断；数字、时间范围和明细放到后面，不用开场白或过程话开头。开始动手前发一句进展说明这一轮打算怎么做，只说这一次，不写进最终答复；直接回答时不写。之后按需给证据、影响、下一步和交付入口。等待用户操作或外部批准时写明尚未完成，不把本轮结束写成目标完成。需要用户操作时单独写一行「需要你：…」。用户要求转述或结果需要协同时，再附一段可直接转发的短文。不要在结果里给本机路径链接（手机上点不开）。用户明确指定的格式优先。",
@@ -57,7 +57,7 @@
     },
     {
       "kind": "host_rules",
-      "sourceId": "lark:cli_rich:oc_group:injection:7",
+      "sourceId": "lark:cli_rich:oc_group:fixed:adhd_mode",
       "digest": "b976c4261ab924f03db45f46439dd76e2e494f63c6e13792437bc50308c92621",
       "trustScope": "host",
       "content": "[Dutydeck 输出模式 · ADHD 友好] 本轮回复（含中途进展）按以下规则组织表达，用户明确指定的格式优先：\n1. 答案是命令、路径或代码片段时放最前。\n2. 多步操作用编号列表，每步一个动作。列表每组最多 5 项，相关项放一起；不能为了分组漏掉必要内容。\n3. 进展更新写清已完成什么、下一步是什么；完成后给出现在能用的效果和验证方法。\n4. 需要读者动手时，给出具体、可立即执行的下一步。时间用明确单位，估计值标明是估计，不编造耗时。\n5. 出错直接写位置、原因和修法；保留真实的不确定性。\n6. 用户要求解释时可以展开，用小标题方便回看；比较选项时推荐项放前并说明各项影响。\n7. 删掉无信息的开场白、客套结尾、重复总结和比喻。",
@@ -118,7 +118,7 @@
         "kind": "dynamic_context",
         "chars": 62,
         "sha256": "9eaa9e4effa8896b359c36156709c4fcbd6b7b51384836901daeaeeebca39d74",
-        "sourceIdDigest": "555578fe5a17b75d60e0a0d34c7501be71c6bd0ab90bb9c8c507ca69ced98b31",
+        "sourceIdDigest": "28c101abe87cc3cd0f1a61215a317ad7f7fa966bd72f572c9682b6a05e63216f",
         "complete": false
       },
       {
@@ -138,35 +138,35 @@
         "kind": "host_rules",
         "chars": 69,
         "sha256": "55a306a5ee5b0ffbac2f0b0425b5627671d24134a60b49c7583463d8f89990e7",
-        "sourceIdDigest": "967040135d22ca67d301e983e03642bed27c8ca525dd4ca26f860ad64d7b417a",
+        "sourceIdDigest": "5cb552739a6b4a8157feab3a781f2b891dfb21798e8da507c2b03b7fe98e6fd1",
         "complete": false
       },
       {
         "kind": "host_rules",
         "chars": 31,
         "sha256": "e11a400d45ddd3eae3831c1f7ce7bfb6bfdaa28d5f09b367043f3911ba254f11",
-        "sourceIdDigest": "194ba2988147f988aa988ae054f4a60bebbf717e53fa8df2791963077d8291c8",
+        "sourceIdDigest": "94cfa29da6a8e233eb50883e677d312fdc9fef4202283d2ef780a8143ff00aad",
         "complete": false
       },
       {
         "kind": "host_rules",
         "chars": 29,
         "sha256": "3d41ec3ae2bc81b6d37c4142a09a6d100573ef6d493973a239d7e2b280f5c5cd",
-        "sourceIdDigest": "e4a7467fe993e002b364498ebdfee58e490621310d36bb78433c58797097e6fb",
+        "sourceIdDigest": "0ffcae52e3ee612af8caea42936ce3a83c554321995046831a79fa78b41d60cb",
         "complete": false
       },
       {
         "kind": "dynamic_context",
         "chars": 264,
         "sha256": "582967cd3cb53536941529f89eb0bed71741548dd0e6ddfab5cfbfdaac58be0e",
-        "sourceIdDigest": "0ebf7edbac432a06ca711a5c8497b5527bd161d4b3eef09798b0b65b08deb60a",
+        "sourceIdDigest": "848b57263ff16f7fbdd0dcbaf3185a09188c2e325219535808dc6687f878d2dd",
         "complete": false
       },
       {
         "kind": "host_rules",
         "chars": 322,
         "sha256": "b976c4261ab924f03db45f46439dd76e2e494f63c6e13792437bc50308c92621",
-        "sourceIdDigest": "f912058f0270466bfbe0061a7f3174674d0ebcc3b20b336a5ac3389d0feda728",
+        "sourceIdDigest": "395dfa7de2701b4c8e58a2b5cbdd683fd1c9594c18775d6b5787789392e8f4f7",
         "complete": false
       },
       {

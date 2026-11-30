@@ -1,4 +1,4 @@
-import { RuntimeError, type AgentDriver, type DriverSubmission, type DriverSubmissionInput, type SubmissionIntent } from '@dutydeck/shared';
+import { RuntimeError, type AgentDriver, type DriverSubmission, type DriverSubmissionInput, type PromptSegment, type SubmissionIntent } from '@dutydeck/shared';
 import type { ControlledDriverResources } from '../driver-context.js';
 import { digest } from '../digest.js';
 import type { LocalDriverLedger } from '../ledger.js';
@@ -11,9 +11,10 @@ interface TurnSubmission {
   send(run: Run, compact: (submission?: DriverSubmission) => Promise<boolean>, accepted: DriverSubmission['onAccepted']): Promise<void>;
 }
 
-/** The ledger records the provider's resource protocol when it creates the driver. */
+/** The ledger records the provider's resource protocol when it creates the driver.
+ * segments only let a local driver leave out text its process already has; the intent digest still covers the whole prompt. */
 export function turnSubmission(ledger: LocalDriverLedger, driver: AgentDriver, input: DriverSubmissionInput,
-  supports: (key: keyof AgentDriver) => boolean): TurnSubmission {
+  supports: (key: keyof AgentDriver) => boolean, segments?: PromptSegment[]): TurnSubmission {
   const controlled = ledger.get(driver)?.controlled;
   if (controlled) return controlledSubmission(controlled, driver, input, supports);
   return {
@@ -23,7 +24,7 @@ export function turnSubmission(ledger: LocalDriverLedger, driver: AgentDriver, i
       return { submissionId: input.submissionId, inputDigest: digest({ prompt: input.prompt, executionOptions: input.executionOptions }),
         resourceRefs: ledger.refs(driver), authorizationRefs: [], ...(recovery && { recovery }) };
     },
-    send: (run, compact) => run(async () => { if (await compact()) await driver.send(input.prompt); }),
+    send: (run, compact) => run(async () => { if (await compact()) await (segments ? driver.send(input.prompt, { segments }) : driver.send(input.prompt)); }),
   };
 }
 

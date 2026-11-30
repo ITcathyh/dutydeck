@@ -21,10 +21,15 @@ export interface PtyAgentContribution {
 type TranscriptReader = new (options: CreateTranscriptTailerOptions) => TranscriptEventSource;
 type Lookup = { resolve(context: SessionIdLookupContext): string | undefined };
 
+/** 进程启动时作为系统提示交付的固定块，只记摘要和字符数。 */
+export type LaunchSystemPrompt = ReadonlyArray<{ kind: string; digest: string; chars: number }>;
+
 export interface TerminalLaunchSettings {
   args(userArgs: string[], generated: string[], cwd: string, env: Record<string, string>): string[];
-  recordLaunch(args: string[], cwd: string, failureBlock: boolean): void;
-  launchGuardWiring(): Readonly<{ planGuard: boolean; secretGuard: boolean; failureBlock: boolean }> | undefined;
+  /** 把系统提示写进会话私有目录（0600），返回文件路径；会话清理时一并删除。 */
+  writeSystemPrompt(content: string): string;
+  recordLaunch(args: string[], cwd: string, failureBlock: boolean, systemPrompt?: LaunchSystemPrompt): void;
+  launchGuardWiring(): Readonly<{ planGuard: boolean; secretGuard: boolean; failureBlock: boolean; systemPrompt?: LaunchSystemPrompt }> | undefined;
   setPlanGuard(active: boolean): void;
   planGuardCommand(): string;
   cleanup(): void;

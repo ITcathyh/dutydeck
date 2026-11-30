@@ -1,4 +1,4 @@
-import { parseLarkSourceId, type PromptPart, type PromptSourceDiagnostics, type Session } from '@dutydeck/shared';
+import { parseLarkSourceId, type PromptPart, type PromptSegment, type PromptSourceDiagnostics, type Session, type SessionPromptBlock } from '@dutydeck/shared';
 import { sha256Hex } from './hash.js';
 
 export function isFrozenCollaborationSession(session: Pick<Session, 'source' | 'sourceId' | 'permissionMode'>): boolean {
@@ -7,6 +7,33 @@ export function isFrozenCollaborationSession(session: Pick<Session, 'source' | '
 }
 
 export const promptDigest = (content: string) => sha256Hex(content);
+
+/**
+ * 会话内固定的提示来源：同一会话每轮内容相同，只在设置变化时变。终端 Agent 能在启动时把它们收作系统提示，之后内容没变就不再键入。
+ * 含本轮凭证、随发送人变化的安全策略、记忆、群上下文和用户请求都不在此列。
+ */
+const sessionFixedSources: Readonly<Record<string, string>> = {
+  'dutydeck:lark-tools': 'lark_tools', 'dutydeck:business-tools': 'business_tools', 'dutydeck:task-report': 'task_report', 'dutydeck:herdr': 'herdr',
+};
+export const larkFixedSourceId = (appId: string, chatId: string, kind: string) => `lark:${appId}:${chatId}:fixed:${kind}`;
+export function sessionFixedKind(part: Pick<PromptPart, 'sourceId'>): string | undefined {
+  if (!part.sourceId) return undefined;
+  return sessionFixedSources[part.sourceId] ?? /^lark:[^:]*:[^:]*:fixed:([a-z_]+)$/.exec(part.sourceId)?.[1];
+}
+/** 每段就是一个提示来源渲染出的原文（含它的分隔符），拼起来等于整条提示。 */
+export function promptSegments(parts: readonly PromptPart[]): PromptSegment[] {
+  return parts.map(part => {
+    const text = `${part.prefix ?? ''}${part.content}${part.suffix ?? ''}`;
+    const kind = sessionFixedKind(part);
+    return kind ? { text, fixed: { kind, digest: promptDigest(part.content) } } : { text };
+  });
+}
+export function sessionFixedBlocks(parts: readonly PromptPart[]): SessionPromptBlock[] {
+  return parts.flatMap(part => {
+    const kind = sessionFixedKind(part);
+    return kind ? [{ kind, digest: promptDigest(part.content), content: part.content }] : [];
+  });
+}
 export const promptTemplateVersion = (mode: 'legacy' | 'optimized'): 'legacy-v1' | 'optimized-v1' => mode === 'optimized' ? 'optimized-v1' : 'legacy-v1';
 /** A reference retains its own wrapper (identity, time, reason and coverage).
  * Only complete, explicitly versioned snapshots in one trust scope can share a body.

@@ -62,7 +62,7 @@ const agentDataName = /(?<![\w./-])(?:auth\.json|\.credentials\.json|sessions|ar
 export const secretGuardToolMatcher = '.*';
 
 const CLAUDE_FAILURE_BLOCK_MIN_VERSION = [2, 1, 295];
-const claudeFailureBlockProbes = new Map();
+const claudeVersionProbes = new Map();
 
 function claudeExecutableIdentity(command, env, cwd) {
   const pathValue = env.PATH ?? '';
@@ -84,16 +84,15 @@ function claudeExecutableIdentity(command, env, cwd) {
 }
 
 /**
- * Claude 2.1.295 added PreToolUse command-hook onFailure:"block". Probe the exact
- * executable with the child's environment; errors and other Claude-family forks
- * are not evidence of support. Cache recognized official Claude Code versions,
- * whether supported or not, keyed by executable identity; never cache failures.
+ * The official Claude Code version of the exact executable, probed with the child's
+ * environment. Errors and other Claude-family forks are not a version. Cache
+ * recognized versions keyed by executable identity; never keep failures.
  */
-export function probeClaudeHookFailureBlock({ command, env, cwd = process.cwd() }) {
+export function probeClaudeCodeVersion({ command, env, cwd = process.cwd() }) {
   const identity = claudeExecutableIdentity(command, env, cwd);
-  if (!identity) return Promise.resolve(false);
+  if (!identity) return Promise.resolve(undefined);
   const key = JSON.stringify([command, env.PATH ?? '', cwd, identity]);
-  const cached = claudeFailureBlockProbes.get(key);
+  const cached = claudeVersionProbes.get(key);
   if (cached) return cached;
   const probe = new Promise(resolve => {
     execFile(command, ['--version'], {
@@ -102,20 +101,30 @@ export function probeClaudeHookFailureBlock({ command, env, cwd = process.cwd() 
     }, (error, stdout, stderr) => {
       const line = `${stdout ?? ''}\n${stderr ?? ''}`.split(/\r?\n/).map(value => value.trim()).find(Boolean) ?? '';
       const match = /^(\d+)\.(\d+)\.(\d+) \(Claude Code\)$/.exec(line);
-      let supported = !error && match !== null;
-      if (match) {
-        for (let index = 0; index < CLAUDE_FAILURE_BLOCK_MIN_VERSION.length; index++) {
-          const actual = Number(match[index + 1]);
-          if (actual === CLAUDE_FAILURE_BLOCK_MIN_VERSION[index]) continue;
-          supported = supported && actual > CLAUDE_FAILURE_BLOCK_MIN_VERSION[index];
-          break;
-        }
+      if (error || !match) {
+        claudeVersionProbes.delete(key);
+        return resolve(undefined);
       }
-      if (!error && match) claudeFailureBlockProbes.set(key, probe);
-      resolve(supported);
+      resolve(match.slice(1, 4).map(Number));
     });
   });
+  // Concurrent launch probes share one execution.
+  claudeVersionProbes.set(key, probe);
   return probe;
+}
+
+/** Whether a probed version is at least the given [major, minor, patch]. */
+export function claudeVersionAtLeast(version, minimum) {
+  if (!version) return false;
+  for (let index = 0; index < minimum.length; index++) {
+    if (version[index] !== minimum[index]) return version[index] > minimum[index];
+  }
+  return true;
+}
+
+/** Claude 2.1.295 added PreToolUse command-hook onFailure:"block". */
+export async function probeClaudeHookFailureBlock(options) {
+  return claudeVersionAtLeast(await probeClaudeCodeVersion(options), CLAUDE_FAILURE_BLOCK_MIN_VERSION);
 }
 
 function homes(home) {
