@@ -8,7 +8,7 @@ import { createRepositories } from '@dutydeck/storage';
 import type * as LarkSdk from '@larksuiteoapi/node-sdk';
 import { LarkLongConnectionListener } from './listener.js';
 import { LarkMessageCoordinator } from './coordinator.js';
-import { cardActionRoute, parseCardActionForwarding } from './card-action-forwarding.js';
+import { cardActionRoute, normalizeCardCallback, parseCardActionForwarding } from './card-action-forwarding.js';
 import { readLarkConfig, saveLarkConfig, type StoredLarkConfig } from './config.js';
 import { targetGuard } from '../../../../tests/support/target-server.js';
 
@@ -146,6 +146,145 @@ describe('card forwarding via the SDK dispatcher and real HTTP', () => {
     const h = await listener(url);
     expect(await h.invoke(click(undefined, ''))).toMatchObject({ toast: { type: 'error', content: expect.stringContaining('event_id') } });
     expect(requests).toBe(0); expect(h.handleAction).not.toHaveBeenCalled();
+  });
+
+  it('routes a legacy Card 1.0 flat action_value callback to the built-in action with top-level ids', async () => {
+    // 旧版 Card 1.0 扁平信封：action_value 是 JSON 字符串，
+    // message_id/chat_id 在顶层、没有 event.context；外层按 harness 夹具包 v2 信封，
+    // 真实 SDK RequestHandle.parse 会把 header/event 平铺后再交给注册 handler。
+    const requests: any[] = [];
+    const url = await stub((_request, response, body) => {
+      requests.push(body);
+      reply(response, 202, { status: 'accepted', event_id: body.event?.event_id });
+    });
+    const h = await listener(url);
+    const flatValue = { dutydeck_workflow: 'approve', request_id: 'req_x', generation: 'g1' };
+    const flatEvent = {
+      schema: '2.0',
+      header: { event_id: 'ev_flat', event_type: 'card.action.trigger', app_id: 'cli_trusted' },
+      event: {
+        type: 'card.action.trigger',
+        action_tag: 'button',
+        action_value: JSON.stringify(flatValue),
+        operator: { open_id: 'ou_operator', user_id: 'u1', union_id: 'on1' },
+        message_id: 'om_flat',
+        chat_id: 'oc_flat'
+      }
+    };
+    const result = await h.invoke(flatEvent);
+    expect(result).toMatchObject({ toast: { type: 'success', content: '内置动作已执行。' } });
+    expect(h.handleAction).toHaveBeenCalledExactlyOnceWith(flatValue, 'ou_operator', { messageId: 'om_flat', chatId: 'oc_flat' });
+    // 内置标记命中后 pipeline 直接 continue，扁平回调不得被转发到外部接收方。
+    expect(requests).toHaveLength(0);
+  });
+});
+
+describe('normalizeCardCallback 兼容旧版 Card 1.0 扁平 action_value 信封', () => {
+  const builtinValue = { dutydeck_workflow: 'approve', request_id: 'req_x', generation: 'g1' };
+  const flatEvent = (overrides: Record<string, unknown> = {}) => ({
+    type: 'card.action.trigger',
+    event_id: 'ev_flat',
+    action_tag: 'button',
+    action_value: JSON.stringify(builtinValue),
+    operator: { open_id: 'ou_operator' },
+    message_id: 'om_flat',
+    chat_id: 'oc_flat',
+    ...overrides
+  });
+
+  it('parses a flat JSON action_value and preserves top-level message_id/chat_id for the listener fallback', () => {
+    const normalized = normalizeCardCallback(flatEvent());
+    expect(normalized.action.value).toEqual(builtinValue);
+    expect(normalized.message_id).toBe('om_flat');
+    expect(normalized.chat_id).toBe('oc_flat');
+    expect(normalized.operator).toEqual({ open_id: 'ou_operator' });
+  });
+
+  it('accepts a flat action_value that is already an object', () => {
+    const normalized = normalizeCardCallback(flatEvent({ action_value: builtinValue }));
+    expect(normalized.action.value).toEqual(builtinValue);
+  });
+
+  it('falls back to the top-level event.action_value when action exists but has no value key', () => {
+    const normalized = normalizeCardCallback({
+      event_id: 'ev_no_value',
+      action: { tag: 'button' },
+      action_value: JSON.stringify({ action: 'ack', task_id: 'task_flat' })
+    });
+    expect(normalized.action.value).toEqual({ action: 'ack', task_id: 'task_flat' });
+  });
+
+  it('prefers an explicit action.value over a legal flat action_value', () => {
+    const explicit = { dutydeck_confirm: 'confirm' };
+    const normalized = normalizeCardCallback(flatEvent({ action: { value: explicit } }));
+    expect(normalized.action.value).toEqual(explicit);
+    expect(normalized.action.value).not.toHaveProperty('dutydeck_workflow');
+  });
+
+  it('does not rescue a malformed or null explicit value with a legal flat action_value (I-5 terminal semantics)', () => {
+    for (const badExplicit of ['{bad json', null]) {
+      const normalized = normalizeCardCallback(flatEvent({ action: { value: badExplicit } }));
+      expect(normalized.action.value).toBeUndefined();
+    }
+  });
+
+  it('does not rescue a malformed behaviors[].value with a legal flat action_value belonging to another button (R3-01 symmetric I-5)', () => {
+    // 对称组合：显式终态键在 action.behaviors 中某个 item 的 value 上且是坏 JSON；
+    // 顶层 action_value 复用 flatEvent 的合法 workflow-approve 值（属于另一个按钮），
+    // 显式键存在即终态，坏 JSON 解析为 undefined，不得回退救回顶层合法值。
+    const normalized = normalizeCardCallback(flatEvent({
+      action: {
+        tag: 'button',
+        behaviors: [
+          { type: 'open_url', default_url: 'https://example.invalid/card-help' },
+          { type: 'callback', value: '{not-json' }
+        ]
+      }
+    }));
+    expect(normalized.action.value).toBeUndefined();
+    // 坏的显式值原样保留在归一化 action 上，证明终态取自 behaviors 而非顶层信封。
+    expect(normalized.action.behaviors[1]?.value).toBe('{not-json');
+    expect(normalized.action.behaviors[0]?.value).toBeUndefined();
+  });
+
+  it('returns undefined without throwing when the flat action_value itself is malformed JSON', () => {
+    const normalized = normalizeCardCallback(flatEvent({ action_value: '{not-json' }));
+    expect(normalized.action.value).toBeUndefined();
+  });
+
+  it('is deep-equal across two consecutive normalizations (listener and event-pipeline each normalize once)', () => {
+    const once = normalizeCardCallback(flatEvent());
+    const twice = normalizeCardCallback(once);
+    expect(twice).toEqual(once);
+    expect(twice.action.value).toEqual(builtinValue);
+  });
+
+  it('covers the wrapped envelope where the flat fields live inside raw.event and event_id comes from header', () => {
+    const normalized = normalizeCardCallback({
+      schema: '2.0',
+      header: { event_id: 'ev_wrapped', event_type: 'card.action.trigger' },
+      event: {
+        type: 'card.action.trigger',
+        action_tag: 'button',
+        action_value: JSON.stringify(builtinValue),
+        operator: { open_id: 'ou_operator' },
+        message_id: 'om_flat',
+        chat_id: 'oc_flat'
+      }
+    });
+    expect(normalized.event_id).toBe('ev_wrapped');
+    expect(normalized.action.value).toEqual(builtinValue);
+    expect(normalized.message_id).toBe('om_flat');
+    expect(normalized.chat_id).toBe('oc_flat');
+  });
+
+  it('tries raw.action_value when raw.event exists but carries no flat action_value', () => {
+    const normalized = normalizeCardCallback({
+      event_id: 'ev_hybrid',
+      event: { action: { tag: 'button' } },
+      action_value: JSON.stringify(builtinValue)
+    });
+    expect(normalized.action.value).toEqual(builtinValue);
   });
 });
 
