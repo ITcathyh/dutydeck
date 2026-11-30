@@ -193,7 +193,8 @@ export class DriverSupervisor {
     } catch (error) {
       if (!startBegan) this.deps.localResources.settled(driver);
       if (startRejected && this.mutations.valid() && this.drivers.get(session.id) === driver && !this.driverOperations.has(driver)
-        && !this.stopRuns.has(session.id) && !this.stops.driver(session.id) && this.finishUnacquiredStart(session.id, driver)) {
+        && !this.stopRuns.has(session.id) && !this.driverStops.has(driver) && !this.stops.driver(session.id)
+        && this.finishUnacquiredStart(session.id, driver)) {
         this.nextSessionGeneration(session.id);
         this.deps.unsubscribeInsightSources(driver);
         this.deps.localResources.retire(driver);
