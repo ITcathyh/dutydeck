@@ -32,6 +32,49 @@ describe('PermissionCard', () => {
     expect(screen.getByText('执行端未提供详细操作。')).toBeTruthy();
   });
 
+  it('shows Claude hook source facts with the hook label and redacts the command', () => {
+    const event = permission('pending');
+    event.data.operation = { source: 'claude_permission_hook', cwd: '/hook/project', resource: '/hook/project/script.sh', command: 'bash script.sh --token=synthetic-secret' };
+    const view = render(<PermissionCard event={event}/>);
+    expect(screen.getByText('来源：Claude Code 权限钩子')).toBeTruthy();
+    expect(screen.getByText('目录：/hook/project')).toBeTruthy();
+    expect(screen.getByText('资源：/hook/project/script.sh')).toBeTruthy();
+    expect(screen.getByText('命令（已脱敏）')).toBeTruthy();
+    expect(screen.getByText('bash script.sh --token=[REDACTED]')).toBeTruthy();
+    expect(view.container.textContent).toContain('[REDACTED]');
+    expect(view.container.textContent).not.toContain('synthetic-secret');
+  });
+
+  it('未知 operation.source 走兜底详情：不渲染已知来源标签与详情字段，批准/拒绝仍可提交', async () => {
+    const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
+    const event = permission('pending');
+    // 模拟未来版本新增的来源字符串，不在 DETAIL_SOURCES 联合内；夹具用双重断言绕过类型。
+    event.data.operation = {
+      source: 'future_permission_source_v9' as unknown as 'acp_tool_call',
+      cwd: '/future/project',
+      resource: '/future/project/tool.bin',
+      command: 'future-tool --run'
+    };
+    const view = render(<PermissionCard event={event} onResolve={onResolve}/>);
+    // 白名单外的来源不渲染任何 DETAIL 门控内容，只显示兜底说明。
+    expect(screen.getByText('执行端未提供详细操作。')).toBeTruthy();
+    expect(screen.queryByText('来源：Claude Code 权限钩子')).toBeNull();
+    expect(screen.queryByText('来源：执行端工具请求')).toBeNull();
+    expect(screen.queryByText('命令（已脱敏）')).toBeNull();
+    expect(screen.queryByText(/^目录：/)).toBeNull();
+    expect(screen.queryByText(/^资源：/)).toBeNull();
+    expect(view.container.textContent).not.toContain('future-tool');
+    expect(view.container.textContent).not.toContain('/future/project');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    // 决策按钮不依赖 detail 门控，未知来源下仍可点击。
+    const approve = screen.getByRole('button', { name: '允许本次' }) as HTMLButtonElement;
+    const reject = screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    expect(reject.disabled).toBe(false);
+    await user.click(approve);
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('permission-1', true);
+  });
+
   it('never offers a decision for an expired request', () => {
     render(<PermissionCard event={permission('expired')} onResolve={vi.fn()}/>);
     expect(screen.getByText('已失效')).toBeTruthy();
@@ -67,6 +110,25 @@ describe('PermissionCard', () => {
     expect(approve.disabled).toBe(true);
     expect(screen.getByText('勾选上方核对项后才能允许')).toBeTruthy();
     expect((screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(screen.getByRole('checkbox', { name: '我已核对标出的片段' }));
+    expect(screen.getByText('只授权这一次，后续高风险操作仍会询问')).toBeTruthy();
+    await user.click(approve);
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('permission-1', true);
+  });
+
+  it('Claude hook 危险命令同样高亮破坏片段，勾选核对后才能允许', async () => {
+    const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
+    const event = permission('pending');
+    event.data.operation = { source: 'claude_permission_hook', cwd: '/hook/project', resource: '/hook/project/cleanup.sh', command: 'rm -rf /tmp/hook-tmp && bash cleanup.sh --token=synthetic-secret' };
+    const view = render(<PermissionCard event={event} onResolve={onResolve}/>);
+    expect(screen.getByText('来源：Claude Code 权限钩子')).toBeTruthy();
+    expect([...view.container.querySelectorAll('mark')].map(mark => mark.textContent)).toEqual(['rm -rf']);
+    expect(view.container.querySelector('code')!.textContent).toBe('rm -rf /tmp/hook-tmp && bash cleanup.sh --token=[REDACTED]');
+    expect(view.container.textContent).not.toContain('synthetic-secret');
+    expect(screen.getByText(/可能造成破坏的片段/)).toBeTruthy();
+    const approve = screen.getByRole('button', { name: '允许本次' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(screen.getByText('勾选上方核对项后才能允许')).toBeTruthy();
     await user.click(screen.getByRole('checkbox', { name: '我已核对标出的片段' }));
     expect(screen.getByText('只授权这一次，后续高风险操作仍会询问')).toBeTruthy();
     await user.click(approve);
