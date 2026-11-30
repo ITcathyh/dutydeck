@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { buildApp } from '../app.js';
+import Fastify from 'fastify';
+import { mountLarkRoutes } from './routes.js';
 import { larkBotsConfigKey } from './config.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -10,7 +11,8 @@ it('round-trips independent models through HTTP partial updates, lists, and clea
   const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
   await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_roles', appSecret: 'fake', listening: false, riskControlMode: 'off', memoryAgentId: 'legacy', memoryModel: 'legacy-model' }]));
   const fetcher = vi.fn(async () => { throw new Error('Unexpected network'); });
-  const app = await buildApp({} as any, { lark: { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, fetcher } });
+  const app = Fastify();
+  await mountLarkRoutes(app, { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, fetcher });
   cleanups.push(() => app.close());
   const roles = { decisionAgentId: 'classifier', decisionModel: 'fast', responseAgentId: 'writer', responseModel: 'quality' };
   const saved = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_roles', ...roles } });

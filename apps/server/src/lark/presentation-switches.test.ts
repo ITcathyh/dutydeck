@@ -5,6 +5,7 @@
 // 只有飞书 service 是内存 mock。默认（两个都关）的既有行为必须逐条保持不变。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,12 @@ import type { LarkMessageEvent } from './listener.js';
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// 呈现开关的终态/表情/静默链路都跨真实 coordinator + Runtime + SQLite；fast-wait-for 只把轮询间隔降到 5ms，
+// vi.waitFor 默认 1s 上限在共享高负载下会误判，统一默认 10s；条件成立即返回，显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
@@ -36,7 +43,8 @@ type HarnessMode = 'normal' | 'unresolved' | 'permission' | 'failThenPass' | 'ha
 
 async function harness(mode: HarnessMode = 'normal', configPatch: Partial<StoredLarkConfig> = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-presentation-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 每个 harness 只有一个 RepositoryBundle，coordinator/runtime/broker 共用；无重开文件库的用例，内存库即可。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let release: (() => void) | undefined;
   const gate = new Promise<void>(done => { release = done; });
   let sends = 0;

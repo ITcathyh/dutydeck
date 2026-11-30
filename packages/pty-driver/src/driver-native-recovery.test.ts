@@ -64,7 +64,7 @@ it.each((['codex', 'traex'] as const).flatMap(adapterId =>
     const checkpoint = (await original.checkpoint())!;
     expect(checkpoint.transcript.offset).toBeGreaterThan(0); expect(checkpoint.transcript.path).toBe(path);
     const sending = original.send('new task').catch(error => error);
-    await vi.waitFor(() => expect(metadata.get('turn_id')).toBe(checkpoint.turnId));
+    await vi.waitFor(() => expect(metadata.get('turn_id')).toBe(checkpoint.turnId), { timeout: 10_000, interval: 25 });
     await original.prepareForDaemonShutdown(); await original.stop();
     expect(await sending).toBeInstanceOf(DriverDetachedError);
     if (kind === 'thinking-cancel') appendFileSync(path, line({ type: 'response_item', payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'thinking' }] } }));
@@ -75,7 +75,7 @@ it.each((['codex', 'traex'] as const).flatMap(adapterId =>
     const restored = make(events);
     let settled = false;
     const recovery = restored.recover(checkpoint, attached).then(() => { settled = true; }, error => error);
-    await vi.waitFor(() => expect(attached).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(attached).toHaveBeenCalledOnce(), { timeout: 10_000, interval: 25 });
     if (kind === 'foreign' || kind === 'old') {
       await new Promise(resolve => setTimeout(resolve, 700));
       expect(settled).toBe(false);

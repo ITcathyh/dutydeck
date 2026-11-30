@@ -237,7 +237,11 @@ describe('卡住的任务在飞书里转到新会话（真实 Runtime + SQLite�
     // 服务重启后收到重复回调：同样只回执，不新建会话、不再提交。
     const restarted = await h.start('p3');
     expect(await restarted.coordinator.handleAction(value, 'ou_alice', context)).toMatchObject({ type: 'success', content: expect.stringContaining('已转到新会话队列') });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 重复回调命中 moved 记录后只回执（最多补一次旧卡 PATCH）；等转交决策终态落定再核对会话与提交数。
+    await until(async () => {
+      const row = (await h.claims()).find(item => item.key.endsWith('.om_queued.1'));
+      return Boolean(row && JSON.parse(row.value as string).phase === 'moved');
+    });
     expect(await h.sessions()).toHaveLength(2);
     expect(h.submissions.filter(item => item.sessionId === fresh.id)).toHaveLength(0);
     expect(await h.tasks(fresh.id)).toHaveLength(1);

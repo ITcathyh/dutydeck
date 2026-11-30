@@ -7,6 +7,7 @@ import { it, expect } from 'vitest';
 import { buildApp } from '../app.js';
 import { PluginStore } from './store.js';
 import { PluginHost } from './host.js';
+import { bundleForTest } from '../../../../tests/support/bundle-for-test.js';
 
 it('sends the real Web API save/explain JSON over HTTP through Fastify parsing and returns validation feedback', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dutydeck-binding-http-'));
@@ -42,10 +43,11 @@ it('sends the real Web API save/explain JSON over HTTP through Fastify parsing a
 it('edits workspace aliases through real HTTP without resolving the server path in the CLI process', async () => {
   const { symlink } = await import('node:fs/promises');
   const { execFile } = await import('node:child_process');
-  const { createRequire } = await import('node:module');
   const { promisify } = await import('node:util');
   const root = await mkdtemp(join(tmpdir(), 'dutydeck-binding-alias-'));
   let host: PluginHost | undefined; let app: Awaited<ReturnType<typeof buildApp>> | undefined;
+  // 驱动脚本只在子进程里跑一次：先打包成 bundle 再用 node 启动，省掉 tsx 冷启动与逐文件 TS 转换。
+  let driverBundle: { path: string; cleanup: () => Promise<void> } | undefined;
   try {
     const source = join(root, 'package'); await mkdir(join(source, '.dutydeck-plugin'), { recursive: true });
     await writeFile(join(source, '.dutydeck-plugin/plugin.json'), JSON.stringify({ name: 'sample', apiVersion: 1, bindingConfig: { count: { type: 'integer', description: 'Count', required: true }, token: { type: 'secret', description: 'Credential', required: true } } }));
@@ -59,7 +61,7 @@ it('edits workspace aliases through real HTTP without resolving the server path 
     await writeFile(script, `import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import {syncBuiltinESMExports} from 'node:module';
-import {runSettingsCli} from ${JSON.stringify(pathToFileURL(resolve(import.meta.dirname, '../settings-cli.ts')).href)};
+import {runSettingsCli} from ${JSON.stringify(resolve(import.meta.dirname, '../settings-cli.ts'))};
 const [url,project,alias] = process.argv.slice(2);
 // Only the server process may canonicalize these paths, as with another runtime's filesystem.
 for (const [object,key] of [[fs,'realpathSync'],[fsp,'realpath']]) { const original=object[key]; object[key]=function(path,...args){if(String(path).startsWith(project)||String(path).startsWith(alias)) throw new Error('CLIENT_WORKSPACE_FS_FORBIDDEN'); return original.call(this,path,...args);}; }
@@ -71,7 +73,8 @@ const disabled=await run(alias,['enabled=false']);
 let stale;try{await run(alias+'/.',['enabled=true'],'1');}catch(error){stale=error.code;}
 const enabled=await run(alias+'/.',['enabled=true']);
 console.log(JSON.stringify({first,edited,disabled,enabled,stale}));`);
-    const result = await promisify(execFile)(process.execPath, ['--conditions=development', '--import', createRequire(import.meta.url).resolve('tsx'), script, address, project, alias], { cwd: root });
+    driverBundle = await bundleForTest('binding-alias-driver', script);
+    const result = await promisify(execFile)(process.execPath, [driverBundle.path, address, project, alias], { cwd: root });
     const output = JSON.parse(result.stdout);
     expect(output.first.binding).toMatchObject({ revision: 1, workspaceRoot: project });
     expect(output.edited.binding).toMatchObject({ revision: 2, config: { count: 4 }, secrets: { token: 'plugin.sample.one' } });
@@ -79,5 +82,5 @@ console.log(JSON.stringify({first,edited,disabled,enabled,stale}));`);
     expect(output.stale).toBe('PLUGIN_BINDING_CONFLICT');
     expect(output.enabled.binding).toMatchObject({ revision: 4, enabled: true, workspaceRoot: project, config: { count: 4 }, secrets: { token: 'plugin.sample.one' } });
     expect(host.bindings.list()).toHaveLength(1);
-  } finally { await app?.close(); await host?.dispose(); await rm(root, { recursive: true, force: true }); }
+  } finally { await driverBundle?.cleanup(); await app?.close(); await host?.dispose(); await rm(root, { recursive: true, force: true }); }
 }, 30_000);

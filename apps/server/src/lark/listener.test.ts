@@ -180,6 +180,16 @@ const config: StoredLarkConfig = {
 };
 const hookWorkspaces: string[] = [];
 afterEach(async () => { for (const path of hookWorkspaces.splice(0)) await rm(path, { recursive: true, force: true }); });
+
+// 本文件的条件等待跨越真实 LarkMessageCoordinator + Runtime 事件流 + 卡片/映射管线。
+// fast-wait-for 只把轮询间隔降到 5ms，vi.waitFor 默认 1000ms 上限在共享高负载下会把
+// 「条件只是晚几百毫秒成立」误判成失败。统一把默认上限放到 10s：条件成立即返回，happy path 不增加耗时；
+// 调用处显式传入的 timeout 仍然优先。waitFor 自身用 Vitest 捕获的真实定时器轮询，
+// fake timers 用例里的假时钟推进仍按各用例原有 advanceTimers 写法保持不动。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const readyHookWorkspace = async () => {
   const path = await mkdtemp(join(tmpdir(), 'dutydeck-listener-hook-'));
   hookWorkspaces.push(path);
@@ -1785,7 +1795,8 @@ describe('Lark message coordinator', () => {
       // handle 能正常返回本身就说明每条待更新都结算了：悬挂的话这里会超时。
       await coordinator.handle({ messageId: 'om_save_fail', chatId: 'oc_p2p', chatType: 'p2p', messageType: 'text', content: '{"text":"执行任务"}', mentions: [] }, config);
       await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_card', state: 'completed' })));
-      await new Promise(resolve => setTimeout(resolve, 20));
+      // 等终态结果消息送达：持久化失败被 flushUpdates 捕获后交付链继续走完（原固定 20ms 让步兼作 unhandledRejection 观察窗）。
+      await vi.waitFor(() => expect(service.send).toHaveBeenCalledTimes(2));
       coordinator.stop();
     } finally {
       process.off('unhandledRejection', onUnhandled);
@@ -1904,7 +1915,8 @@ describe('Lark message coordinator', () => {
     releaseRunning();
     await handled;
     await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ state: 'completed' })));
-    await new Promise(resolve => setTimeout(resolve, 30));
+    // 等终态结果交付与映射落库（原固定 30ms 让步），下面直接读 mapping.extra 断言终态字段。
+    await vi.waitFor(() => expect(JSON.parse(mapping.extra)).toMatchObject({ card_message_id: 'om_card', final_message_id: 'om_result', final_delivery_state: 'delivered', progress_frozen: true }));
 
     // 最后一次 PATCH 是终态，不是被心跳挤回去的 running。
     const states = service.update.mock.calls.map(([input]: any[]) => input.state);
@@ -2160,7 +2172,10 @@ describe('Lark message coordinator', () => {
 
     await vi.waitFor(() => expect(service.send).toHaveBeenCalledTimes(2), { timeout: 2_500 });
     // 过程卡不可更新不会触发补发；第二条就是独立结果消息。
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // 等结果交付后的映射落库完成（原固定 50ms 让步），再读最后一次 save 的 extra 做断言。
+    await vi.waitFor(() => expect(JSON.parse(mappings.save.mock.calls.at(-1)?.[0]?.extra ?? '{}')).toMatchObject({
+      state: 'completed', card_message_id: 'om_running', final_message_id: 'om_replacement', final_delivery_state: 'delivered'
+    }));
     expect(service.send).toHaveBeenCalledTimes(2);
     const result = service.send.mock.calls[1]?.[0];
     expect(result).toMatchObject({ chatId: 'oc_group', state: 'completed', readOnly: true, idempotencyKey: expect.stringMatching(/^result_/) });
@@ -2205,8 +2220,8 @@ describe('Lark message coordinator', () => {
     expect(JSON.stringify(patched.elements)).toContain('dutydeck_rejected_delta');
     expect(JSON.stringify(patched.elements)).not.toContain('未通过审核的最终结果');
     expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_running' }), '飞书卡片增量被拒绝，已保留上次成功内容并原地修补');
-    // 内容被拒绝只影响过程卡；结果仍独立交付。
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // 内容被拒绝只影响过程卡；结果仍独立交付：等第二条结果消息真正送达（原固定 50ms 让步在高负载下可能不够）。
+    await vi.waitFor(() => expect(service.send).toHaveBeenCalledTimes(2));
     expect(service.send).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(service.send.mock.calls[1]?.[0].elements)).toContain('未通过审核的最终结果');
   });

@@ -12,6 +12,7 @@ import { LarkMessageCoordinator } from './coordinator.js';
 import { LarkGroupParticipation } from './group-participation.js';
 import { ReadonlyParticipationDecider } from './readonly-decider.js';
 import { CollaborationDelivery } from '../collaboration-delivery.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

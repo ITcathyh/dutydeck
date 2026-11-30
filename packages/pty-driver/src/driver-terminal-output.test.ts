@@ -46,6 +46,7 @@ describe('terminal output integrity', () => {
       agent: agent(temporary()),
       adapter: { id: 'terminal-fixture', capabilities: {}, buildArgs: () => [], writeInput: target => { target.write('unused'); } },
       backend, sessionId: 'terminal-cursor-overflow', onEvent: event => events.push(event), onExit: () => {},
+      timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 },
     });
     drivers.push(driver);
     let received = '';
@@ -57,7 +58,7 @@ describe('terminal output integrity', () => {
       backend.handoff.data('BEFORE\r\n');
       backend.handoff.data(largeCursor + 'LOST-OUTPUT\r\n');
       backend.handoff.data('AFTER\r\n');
-      await vi.waitFor(() => expect(received).toContain('AFTER\r\n'));
+      await vi.waitFor(() => expect(received).toContain('AFTER\r\n'), { timeout: 10_000, interval: 25 });
       expect(received).toContain('BEFORE\r\n');
       expect(received).toContain(largeCursor + 'LOST-OUTPUT\r\n');
       expect(events.filter(event => event.type === 'error')).toEqual([]);
@@ -65,7 +66,7 @@ describe('terminal output integrity', () => {
       const detector = (driver as any).idleDetector;
       vi.spyOn(detector, 'feed').mockImplementationOnce(() => { throw new Error('synthetic detector failure'); });
       backend.handoff.data('DETECTOR-FAILURE-OUTPUT\r\n');
-      await vi.waitFor(() => expect(received).toContain('DETECTOR-FAILURE-OUTPUT\r\n'));
+      await vi.waitFor(() => expect(received).toContain('DETECTOR-FAILURE-OUTPUT\r\n'), { timeout: 10_000, interval: 25 });
       expect((driver as any).idleDetector).toBeUndefined();
       expect(events.filter(event => event.type === 'completed')).toEqual([]);
     } finally { stream.dispose(); }
@@ -91,6 +92,7 @@ describe('terminal output integrity', () => {
       agent: agent(cwd),
       adapter: { id: 'terminal-fixture', capabilities: {}, buildArgs: () => [fixture], writeInput: (target, prompt) => { target.write(prompt + '\r'); } },
       backend: new PtyBackend(), sessionId: 'terminal-final-screen', onEvent: event => events.push(event), onExit: code => exits.push(code),
+      timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 },
     });
     drivers.push(driver);
     let terminal = '';
@@ -98,7 +100,7 @@ describe('terminal output integrity', () => {
     const stream = driver.createTerminalStream();
     stream.onData(data => { terminal += data; if (terminal.includes('FINAL-OUTPUT-BEFORE-EXIT')) armRendererGate = true; });
     try {
-      await vi.waitFor(() => expect(events.some(event => event.type === 'raw_terminal' && String(event.data.text).includes('READY'))).toBe(true));
+      await vi.waitFor(() => expect(events.some(event => event.type === 'raw_terminal' && String(event.data.text).includes('READY'))).toBe(true), { timeout: 10_000, interval: 25 });
       const sending = driver.send('go');
       const rejection = expect(sending).rejects.toThrow('Agent exited with code 0');
       await rendererEntered;
@@ -106,7 +108,7 @@ describe('terminal output integrity', () => {
       expect(exits).toEqual([]);
       expect(events.some(event => event.type === 'raw_terminal' && String(event.data.text).includes('FINAL-OUTPUT-BEFORE-EXIT'))).toBe(false);
       releaseRenderer();
-      await vi.waitFor(() => expect(exits).toEqual([0]));
+      await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 10_000, interval: 25 });
       expect(terminal).toContain('FINAL-OUTPUT-BEFORE-EXIT');
       const finalScreen = events.filter(event => event.type === 'raw_terminal').at(-1);
       expect(finalScreen?.data.text).toContain('READY');

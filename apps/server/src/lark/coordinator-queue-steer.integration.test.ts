@@ -23,6 +23,12 @@ import type { LarkInteraction } from './workflow-interactions.js';
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// 排队/插话/合并恢复都跨真实 coordinator + DutydeckRuntime + SQLite 管线：fast-wait-for 只降轮询间隔，
+// vi.waitFor 默认 1s 上限在共享高负载下会误判；统一默认 10s，条件成立即返回，显式 timeout/interval 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
@@ -34,7 +40,8 @@ const named: Partial<StoredLarkConfig> = { allowedUsers: [{ openId: 'ou_alice', 
 
 async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; permissionPrompt?: string; automation?: unknown; hold?: (prompt: string) => Promise<void> | undefined } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-queue-steer-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 共享夹具每用例独立内存库（唯一连接）；restart() 只重建 coordinator 并复用同一 runtime/repos，不重开数据库文件。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let release: (() => void) | undefined;
   const gate = new Promise<void>(done => { release = done; });
   const prompts: string[] = [];
@@ -776,7 +783,8 @@ describe('合并恢复时读不到前一条的状态', () => {
       return get(key);
     });
     const recovered = await h.restart();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 重启恢复链已在 await 内走到 om_2 入站读取并命中注入失败（fail-closed 不派发）；等该次读取发生后再核对负向断言。
+    await vi.waitFor(() => expect(read.mock.calls.some(([key]) => key === `lark.inbox.${h.config.appId}.om_2`)).toBe(true));
     expect(h.prompts.some(prompt => prompt.includes('日志在 /tmp/x.log'))).toBe(false);
     expect(await h.inboxRecord('om_3')).toMatchObject({ state: 'received', mergeFrom: { messageId: 'om_2', ownPrompt: '日志在 /tmp/x.log' } });
 
@@ -801,12 +809,18 @@ describe('合并恢复时读不到前一条的状态', () => {
 
     const getTasks = h.runtime.getTasks.bind(h.runtime);
     let failRead = true;
+    let mergeReadAttempted = false;
     vi.spyOn(h.runtime, 'getTasks').mockImplementation(async (...args) => {
-      if (failRead && new Error().stack?.includes('resumeMergedInbox')) { failRead = false; throw new Error('synthetic transient storage read failure'); }
+      if (failRead && new Error().stack?.includes('resumeMergedInbox')) {
+        failRead = false;
+        mergeReadAttempted = true;
+        throw new Error('synthetic transient storage read failure');
+      }
       return getTasks(...args);
     });
     const recovered = await h.restart();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 重启恢复链已在 await 内触发 resumeMergedInbox 的那次读失败；等失败分支确实发生后再核对期间不派发。
+    await vi.waitFor(() => expect(mergeReadAttempted).toBe(true));
     expect(h.prompts.some(prompt => prompt.includes('perform second write'))).toBe(false);
     expect(h.prompts.filter(prompt => prompt.includes('perform first write'))).toHaveLength(1);
     expect(await h.inboxRecord('om_3')).toMatchObject({ state: 'received', mergeFrom: { messageId: 'om_2', ownPrompt: 'perform second write' } });

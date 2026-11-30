@@ -56,13 +56,30 @@ process.stdin.on('data', chunk => {
 });
 `;
 
+/** 本地 trust 夹具 / mock 后端专用的短检测窗口；trust 按键节奏在 cli-adapters
+ *  常量里（TRUST_KEY_RETRY_MS=1000），不受这些旋钮影响。 */
+const TEST_TIMINGS = { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } as const;
+
 function waitFor(description: string, condition: () => boolean, timeoutMs = 10_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const began = Date.now();
-    const timer = setInterval(() => {
-      if (condition()) { clearInterval(timer); resolve(); }
-      else if (Date.now() - began > timeoutMs) { clearInterval(timer); reject(new Error(`Timed out: ${description}`)); }
-    }, 25);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const check = (): boolean => {
+      if (condition()) {
+        if (timer) clearInterval(timer);
+        resolve();
+        return true;
+      }
+      if (Date.now() - began > timeoutMs) {
+        if (timer) clearInterval(timer);
+        reject(new Error(`Timed out: ${description}`));
+        return true;
+      }
+      return false;
+    };
+    // 条件可能在调用前已成立；先立即检查一次，避免白等一个轮询周期。
+    if (check()) return;
+    timer = setInterval(check, 25);
   });
 }
 
@@ -102,6 +119,7 @@ describe('PtyCliDriver Claude startup preparation', () => {
       onEvent: event => events.push(event),
       onExit: () => {},
       sessionId: 'claude-startup-session',
+      timings: TEST_TIMINGS,
     });
     try {
       await driver.start();
@@ -127,7 +145,7 @@ describe('PtyCliDriver Claude startup preparation', () => {
       writeInput: () => { writes++; },
     };
     const driver = new PtyCliDriver({
-      agent: agentConfig(fixture, dir), adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: 'stop-preparing',
+      agent: agentConfig(fixture, dir), adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: 'stop-preparing', timings: TEST_TIMINGS,
     });
     await driver.start();
     const sending = driver.send('must not be written');
@@ -156,7 +174,7 @@ describe('PtyCliDriver Claude startup preparation', () => {
       writeInput: target => { target.write('prompt'); },
     };
     const driver = new PtyCliDriver({
-      agent: agentConfig(fixture, dir), adapter, backend, onEvent: () => {}, onExit: () => {}, sessionId: 'interrupt-preparing',
+      agent: agentConfig(fixture, dir), adapter, backend, onEvent: () => {}, onExit: () => {}, sessionId: 'interrupt-preparing', timings: TEST_TIMINGS,
     });
     await driver.start();
     const sending = driver.send('must not be written');
@@ -180,7 +198,7 @@ describe('PtyCliDriver Claude startup preparation', () => {
       prepareInput: async () => { throw new Error('Codex 启动尚未就绪，请打开终端检查启动状态后再发送任务。'); },
       writeInput: target => { target.write('prompt'); },
     };
-    const driver = new PtyCliDriver({ agent: agentConfig(fixture, dir), adapter: notReady, backend: backend(), onEvent: () => {}, onExit: () => {}, sessionId: 'prepare-failed' });
+    const driver = new PtyCliDriver({ agent: agentConfig(fixture, dir), adapter: notReady, backend: backend(), onEvent: () => {}, onExit: () => {}, sessionId: 'prepare-failed', timings: TEST_TIMINGS });
     await driver.start();
     await expect(driver.send('must not be written')).rejects.toMatchObject({ code: PROMPT_NOT_WRITTEN, message: expect.stringContaining('启动尚未就绪') });
     expect(writes).toBe(0);
@@ -189,7 +207,7 @@ describe('PtyCliDriver Claude startup preparation', () => {
       id: 'writing-cli', capabilities: {}, buildArgs: () => [],
       writeInput: () => { throw new Error('write failed midway'); },
     };
-    const second = new PtyCliDriver({ agent: agentConfig(fixture, dir), adapter: writeFailed, backend: backend(), onEvent: () => {}, onExit: () => {}, sessionId: 'write-failed' });
+    const second = new PtyCliDriver({ agent: agentConfig(fixture, dir), adapter: writeFailed, backend: backend(), onEvent: () => {}, onExit: () => {}, sessionId: 'write-failed', timings: TEST_TIMINGS });
     await second.start();
     const error = await second.send('maybe written').catch(failure => failure as { code?: string; message: string });
     expect(error.message).toContain('write failed midway');
@@ -208,6 +226,7 @@ describe('PtyCliDriver Claude startup preparation', () => {
       agent: agentConfig(fixture, dir),
       adapter: { ...createClaudeCodeAdapter(), buildArgs: () => [], writeInput() { inputWrites++; } }, backend,
       onEvent: () => {}, onExit: () => {}, sessionId: 'stop-real-claude-preparing',
+      timings: TEST_TIMINGS,
     });
     await driver.start();
     const sending = driver.send('must not reach the composer');

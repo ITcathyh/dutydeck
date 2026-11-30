@@ -32,7 +32,11 @@ it('isolates a failed stream and observes failed background cleanup without anot
     try {
       await transport.start(); transport.signalGroup = () => {};
       const failure = await transport.send('hang-forever').catch(error => error.message);
-      await delay(150);
+      // 条件等待失败后的后台清理收口：turnTail 是 terminate 等待进程组真实退出的 Promise，
+      // 替代固定 150ms（高负载下固定窗口可能不够，也可能白等）。
+      if (transport.turnTail) await transport.turnTail.catch(() => {});
+      // 留一个事件循环窗口，让清理链路上的 unhandledRejection 上报落进 unhandled 数组再快照。
+      await delay(10);
       results.push({ case:'cleanup', failure, unhandled });
       if (transport.turnTail) await transport.turnTail.catch(() => {});
     } finally { transport.signalGroup = signal; await transport.stop(); }

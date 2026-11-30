@@ -14,6 +14,9 @@ import { JobStore } from '../service/store.mjs';
 import { setupHarness, makeEnvelope, waitFor, apiMessage, APP, OTHER, type Harness } from './helpers/harness';
 
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
+// 负向竞态探针窗口：确认被门禁挡住的 Promise 在窗口内没有提前结算。
+// 保留基线 250ms 余量，高负载下「被门禁 promise 提前结算」的变异也能稳定被探针抓到。
+const HOLD_WINDOW_MS = 250;
 
 let dir = '';
 let svc: any;
@@ -71,7 +74,7 @@ describe('startup readiness gate', () => {
     const responsePromise = fetch(`http://127.0.0.1:${info.port}/healthz`);
     const answeredEarly = await Promise.race([
       responsePromise.then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), 250)),
+      new Promise((resolve) => setTimeout(() => resolve(false), HOLD_WINDOW_MS)),
     ]);
     expect(answeredEarly).toBe(false);
     expect(worker.start).not.toHaveBeenCalled();
@@ -120,7 +123,7 @@ describe('graceful shutdown drains in-flight work', () => {
     // Correct ordering cannot resolve stop before the blocked worker chain.
     const early = await Promise.race([
       stopPromise.then(() => 'stopped'),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 250)),
+      new Promise((resolve) => setTimeout(() => resolve('waiting'), HOLD_WINDOW_MS)),
     ]);
     expect(early).toBe('waiting');
     expect(stopped).toBe(false);
@@ -167,7 +170,7 @@ describe('graceful shutdown drains in-flight work', () => {
     const stopPromise = h.svc.stop().then(() => { stopped = true; });
     const early = await Promise.race([
       stopPromise.then(() => 'stopped'),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 250)),
+      new Promise((resolve) => setTimeout(() => resolve('waiting'), HOLD_WINDOW_MS)),
     ]);
     expect(early).toBe('waiting');
     expect(stopped).toBe(false);

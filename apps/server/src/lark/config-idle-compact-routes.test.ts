@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
-import { buildApp } from '../app.js';
+import Fastify from 'fastify';
+import { mountLarkRoutes } from './routes.js';
 import { larkBotsConfigKey, readLarkConfig } from './config.js';
 import { larkSessionConfigKey } from './session-resolver.js';
 
@@ -18,7 +19,8 @@ it('defaults old configs and round-trips idle compaction through HTTP and a reop
   cleanups.push(() => repos.close());
   await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_idle', appSecret: 'fake', listening: false, permissionMode: 'ask', defaultAgentId: 'codex' }]));
   const fetcher = vi.fn(async () => { throw new Error('Unexpected network'); });
-  let app = await buildApp({} as any, { lark: { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, fetcher } });
+  let app = Fastify();
+  await mountLarkRoutes(app, { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, fetcher });
   cleanups.push(() => app.close());
   const current = (await app.inject({ method: 'GET', url: '/api/lark/config' })).json().bots[0];
   expect(current).toMatchObject({ idleCompactEnabled: true, idleCompactHours: 24 });
@@ -37,7 +39,8 @@ it('defaults old configs and round-trips idle compaction through HTTP and a reop
   await app.close();
   repos.close();
   repos = createRepositories(database);
-  app = await buildApp({} as any, { lark: { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, fetcher } });
+  app = Fastify();
+  await mountLarkRoutes(app, { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, fetcher });
   expect((await app.inject({ method: 'GET', url: '/api/lark/config' })).json().bots[0]).toMatchObject({ idleCompactEnabled: false, idleCompactHours: 48 });
   const unrelated = await app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_idle', preInjectPrompt: 'hello' } });
   expect(unrelated.json().bots[0]).toMatchObject({ idleCompactEnabled: false, idleCompactHours: 48 });

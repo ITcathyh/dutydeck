@@ -30,10 +30,11 @@ it('settles the real runtime digest only after a late Claude final has been publ
         writeInput(_backend, prompt) {
           append({ type: 'user', uuid: 'input', timestamp: new Date().toISOString(), message: { role: 'user', content: prompt } });
           append({ type: 'assistant', uuid: 'intermediate', parentUuid: 'input', message: { role: 'assistant', stop_reason: null, content: [{ type: 'text', text: 'intermediate' }] } });
-          timers.push(setTimeout(() => output('\x1b[2J\x1b[Hintermediate\r\n✻ Cooked for 1s\r\n❯'), 350));
-          // 900ms after screen (400ms after the old 500ms completion).
+          timers.push(setTimeout(() => output('\x1b[2J\x1b[Hintermediate\r\n✻ Cooked for 1s\r\n❯'), 150));
+          // 400ms after the intermediate screen; the transcript tail polls at
+          // 300ms and the test waits conditionally for completion (6s budget).
           // This schedule is independent of send resolving.
-          timers.push(setTimeout(() => append({ type: 'assistant', uuid: 'final', parentUuid: 'intermediate', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'actual final' }] } }), 1_250));
+          timers.push(setTimeout(() => append({ type: 'assistant', uuid: 'final', parentUuid: 'intermediate', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'actual final' }] } }), 550));
         } } });
     },
   });

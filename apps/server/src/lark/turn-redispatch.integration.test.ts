@@ -226,7 +226,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     // 再对账、再重启：这一轮已经完成，不会再发第三次。
     await h.current().coordinator.reconcile(h.config);
     await h.restart();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 第三次启动的对账已在 restart() 内 await；等第一轮重投决策链落到 moved，确认没有遗留派发尾部。
+    await until(async () => (JSON.parse(await h.current().repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'moved');
     expect(h.prompts).toHaveLength(2);
   });
 
@@ -293,7 +294,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     const cardId = saved.card_message_id!;
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
     await daemon.coordinator.reconcile(h.config);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 等「超过 1 小时」的 held 决策落库（重复对账仍停在 held），再断言没有自动重投。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(1);
     const card = h.lastUpdate(cardId);
     expect(card).toMatchObject({ state: 'reconcile_required', readOnly: false, capabilities: expect.objectContaining({ canReplay: true }) });
@@ -318,7 +320,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     const { saved } = await h.mapping();
     const cardId = saved.card_message_id!;
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 等「时间取不到」的 held 决策落库，再断言没有自动重投。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(1);
     expect(h.lastUpdate(cardId).markdown).toContain('不知道是什么时候中断的，所以没有自动继续');
     expect(h.lastUpdate(cardId).capabilities).toMatchObject({ canReplay: true });
@@ -339,7 +342,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     const { sessionId, saved } = await h.mapping();
     const cardId = saved.card_message_id!;
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 第 3 轮已重投满 2 次：等 turn=3 的 held 决策落库，再断言不会有第 4 个 prompt。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.3') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(3);
     const card = h.lastUpdate(cardId);
     expect(card).toMatchObject({ state: 'reconcile_required', readOnly: false, capabilities: expect.objectContaining({ canReplay: true }) });
@@ -365,7 +369,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     await daemon.coordinator.reconcile(h.config);
     expect(h.lastUpdate(cardId)?.statusLabel).toBe('已放弃');
     expect(await daemon.coordinator.handleAction(callbackValueOf(card, 'replay_turn'), 'ou_alice', context)).toMatchObject({ type: 'success', content: expect.stringContaining('已放弃') });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 放弃决策已落为 abandoned；对已放弃卡片的「重新执行」在门禁处直接回执，不会再派发。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.3') ?? '{}') as { phase?: string }).phase === 'abandoned');
     expect(h.prompts).toHaveLength(3);
   });
 
@@ -445,7 +450,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     const { sessionId, saved } = await h.mapping();
     const cardId = saved.card_message_id!;
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 等 git push 的 held 决策落库，再断言没有自动重投。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(1);
     const card = h.lastUpdate(cardId);
     expect(card.markdown).toContain('这一轮执行过 git push，可能已经对外生效，所以没有自动继续');
@@ -473,7 +479,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     expect(callbackButtonCount(h.lastUpdate(cardId))).toBe(0);
     expect(await h.inbox()).toMatchObject({ turn: 2, event: { senderOpenId: 'ou_bob' }, redispatch: { count: 1, auto: false } });
     expect(await daemon.coordinator.handleAction(value, 'ou_bob', context)).toMatchObject({ type: 'warning' });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 人工重投的决策链已落到 moved；重复点击在动作入口直接回执，不会产生第 3 个 prompt。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'moved');
     expect(h.prompts).toHaveLength(2);
   });
 
@@ -488,7 +495,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     const { sessionId, saved } = await h.mapping();
     const cardId = saved.card_message_id!;
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 等终端工具记录缺口的 held 决策落库，再断言没有自动重投。
+    await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(1);
     const card = h.lastUpdate(cardId);
     expect(card.markdown).toContain('这一轮的终端操作没有可核对的工具记录，可能已经对外生效，所以没有自动继续');

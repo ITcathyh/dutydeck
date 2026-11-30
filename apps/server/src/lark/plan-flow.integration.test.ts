@@ -12,9 +12,13 @@ import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import type { LarkMessageEvent } from './listener.js';
 import type { LarkInteraction } from './workflow-interactions.js';
 import { planApprovedPrompt, planInstructionBlock } from '../plan-mode.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+// 重复点击的拒绝在 await 内完成、不会再派发轮次；这里只排空回调 deferClose 的短定时器
+// （harness 把产品默认 1000ms 压到 10ms）与已排队微任务，再断言轮次数不变。
+const drainCallbackTail = () => new Promise<void>(resolve => setTimeout(resolve, 30));
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${text}` }),
@@ -64,7 +68,7 @@ async function harness(agentId = 'claude', options: { completionReactionOnly?: b
     getMessageItems: vi.fn(async () => [])
   };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const createCoordinator = () => new LarkMessageCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config });
+  const createCoordinator = () => new LarkMessageCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, deferredCloseMs: 10 });
   let current = createCoordinator();
   const coordinator = current;
   await coordinator.initializeWorkflows(config);
@@ -129,7 +133,7 @@ describe('/plan in Feishu', () => {
 
     // 重复点击只生效一次。
     expect(await h.click(record, 'plan_approve')).toMatchObject({ type: 'error' });
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await drainCallbackTail();
     expect(h.turns).toHaveLength(2);
   });
 
@@ -153,7 +157,7 @@ describe('/plan in Feishu', () => {
     await vi.waitFor(async () => expect((await h.plans()).find(item => item.id === second.record.id)?.state).toBe('rejected'));
     expect(h.cards.get(second.record.cardId!)).toMatchObject({ statusLabel: '已取消' });
     expect((await readTaskReport(h.repos.config, second.record.taskId))?.clearedAt).toBeTruthy();
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await drainCallbackTail();
     expect(h.turns).toHaveLength(2);
     expect(await h.click(second.record, 'plan_approve')).toMatchObject({ type: 'error' });
     expect(h.turns).toHaveLength(2);
@@ -224,7 +228,7 @@ describe('/plan in Feishu', () => {
     await h.settled(2);
     expect(h.turns[1]).toMatchObject({ mode: 'ask', prompt: expect.stringContaining(planApprovedPrompt) });
     expect(await h.click(record, 'plan_approve')).toMatchObject({ type: 'error' });
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await drainCallbackTail();
     expect(h.turns).toHaveLength(2);
   });
 

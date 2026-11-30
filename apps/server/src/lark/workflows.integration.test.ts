@@ -22,6 +22,12 @@ import { LarkServiceError, createLarkCardService } from './service.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+// 跨真实 coordinator/Runtime/SQLite 管线的条件等待：fast-wait-for 只降轮询间隔，
+// vi.waitFor 默认 1s 上限在共享高负载下会误判。默认上限放到 10s，条件成立即返回；显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
@@ -29,7 +35,8 @@ const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}):
 });
 async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-workflows-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 每用例独立内存库（独立连接即独立库），省掉文件库迁移复制与删目录开销；重启用例只重建 coordinator、复用同一 repos。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let broker!: RelayAskBroker;
   let release: (() => void) | undefined;
   const send = vi.fn(); const resolvePermission = vi.fn(); const resolveReasons: string[] = []; const compact = vi.fn();

@@ -59,7 +59,7 @@ const fact = { id: 'mem_01234567', content: '样例使用中文。', topic: 'gen
 let root: string;
 let repos: ReturnType<typeof createRepositories>;
 let service: Awaited<ReturnType<typeof startLocalServer>>;
-let coordinator: LarkMessageCoordinator;
+let coordinator: LarkMessageCoordinator | undefined;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'prompt-golden-'));
@@ -76,6 +76,20 @@ beforeEach(async () => {
   service = await startLocalServer({ env: { NODE_ENV: 'test', DUTYDECK_HOST: '127.0.0.1', DUTYDECK_PORT: String(await getAvailablePort()),
     DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: root, DUTYDECK_DISABLE_LARK_LISTENER: 'true', DUTYDECK_AGENTS_JSON: '[]' }, webRoot: root });
   await repos.agents.save(agent);
+});
+afterEach(async () => {
+  sent.clear();
+  coordinator?.stop();
+  coordinator = undefined;
+  await service?.close();
+  repos?.close();
+  vi.restoreAllMocks();
+  if (root) await rm(root, { recursive: true, force: true });
+});
+
+// 仅飞书 coordinator 用例需要组装 coordinator 并初始化两套机器人工作流；
+// 直连 runtime 的用例不经过 coordinator，不必每用例支付这部分 setup。
+async function setupCoordinator() {
   const card = async () => ({ messageId: 'om_card' });
   const client = { send: card, reply: card, update: card, addReaction: async () => ({ reactionId: 'reaction' }), deleteReaction: async () => {},
     getUserEmails: async () => [], listChatMessages: async () => ({ items: [], hasMore: false }), getMessageItems: async () => [] };
@@ -87,15 +101,7 @@ beforeEach(async () => {
     async () => 'group', undefined, undefined, { store: repos.config, participation, memory: { store: new LarkMemoryStore(repos.config) } });
   await coordinator.initializeWorkflows(config);
   await coordinator.initializeWorkflows(richBot);
-});
-afterEach(async () => {
-  sent.clear();
-  coordinator?.stop();
-  await service?.close();
-  repos?.close();
-  vi.restoreAllMocks();
-  if (root) await rm(root, { recursive: true, force: true });
-});
+}
 
 async function snapshot(id: string, session: Session) {
   await vi.waitFor(() => expect(sent.has(session.id)).toBe(true), { timeout: 5000 });
@@ -112,8 +118,9 @@ it.each([
   ['p2p', 'p2p', config, request], ['group', 'group', config, request],
   ['group-features', 'group', richBot, request], ['plan', 'p2p', richBot, '/plan 梳理样例']
 ] as const)('submits %s through the Lark coordinator', async (id, chatType, bot, text) => {
+  await setupCoordinator();
   const chatId = id === 'group-features' ? 'oc_group' : `oc_${id}`;
-  await coordinator.handle({ messageId: `om_${id}`, chatId, chatType, senderType: 'user', senderOpenId: 'ou_user', messageType: 'text',
+  await coordinator!.handle({ messageId: `om_${id}`, chatId, chatType, senderType: 'user', senderOpenId: 'ou_user', messageType: 'text',
     content: JSON.stringify({ text: chatType === 'group' ? '@_user_1 ' + text : text }),
     mentions: chatType === 'group' ? [{ key: '@_user_1', name: 'Bot', openId: 'ou_bot', mentionedType: 'bot' }] : [] }, bot);
   const getSession = async () => (await service.runtime.listSessions()).find(session => session.sourceId?.split(':')[1] === chatId && sent.has(session.id));

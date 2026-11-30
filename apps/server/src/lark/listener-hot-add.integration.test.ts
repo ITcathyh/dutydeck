@@ -4,6 +4,7 @@ import type { ConfigRepository } from '@dutydeck/shared';
 import { saveLarkConfig } from './config.js';
 import { mountLarkRoutes } from './routes.js';
 import { LarkLongConnectionListener, LarkLongConnectionListenerPool } from './listener.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 // Keep the real HTTP routes, configuration store and listener pool. Only the
 // external Feishu transport is replaced so connection lifetimes are observable.

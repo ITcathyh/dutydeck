@@ -1,3 +1,4 @@
+import '../../../../tests/support/fast-wait-for.js';
 import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import { readTestAcceptanceByKey } from './runtime-test-fixture.js';
 import { mkdtemp, rm } from 'node:fs/promises';

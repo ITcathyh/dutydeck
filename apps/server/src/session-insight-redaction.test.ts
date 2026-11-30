@@ -24,6 +24,10 @@ function loadGolden(): AnalyzeFilesResult {
   );
 }
 
+// 只读 golden 夹具整个文件只读取/解析一次；各用例需要可变或独立副本时 structuredClone，
+// 与原先每次 loadGolden() 得到独立对象的隔离语义一致。
+const GOLDEN_RESULT: AnalyzeFilesResult = loadGolden();
+
 describe('redactText 凭据与路径脱敏', () => {
   it('抹掉 authorization / bearer / token flag / 赋值', () => {
     expect(redactText('authorization: Bearer abc.def-secret')).not.toContain('abc.def-secret');
@@ -196,7 +200,7 @@ describe('assertSafeIdentity 结构 identity 保护', () => {
 
 describe('redactAnalyzeResult 公开投影', () => {
   it('free text 脱敏、结构 identity 保留、源对象不变', () => {
-    const golden = loadGolden();
+    const golden = GOLDEN_RESULT;
     // 深拷贝后注入敏感内容。
     const injected: AnalyzeFilesResult = structuredClone(golden);
     const file = injected.files[0]!;
@@ -237,7 +241,7 @@ describe('redactAnalyzeResult 公开投影', () => {
   });
 
   it('agent_message 与 tool_call/result/summary 中裸 API Key 和转义命令全部脱敏', () => {
-    const injected = structuredClone(loadGolden());
+    const injected = structuredClone(GOLDEN_RESULT);
     const secret = 'sk-ant-api03-sec_1792034317686_2574a9-SUPERSECRETKEY1234567890';
     const original = injected.files[0]!.trace[0]!;
     injected.files[0]!.trace = ['agent_message', 'tool_call', 'tool_result', 'tool_summary'].map((kind, index) => ({
@@ -255,14 +259,14 @@ describe('redactAnalyzeResult 公开投影', () => {
   });
 
   it('identity 含路径 canary 时拒绝发布而非静默改写', () => {
-    const golden = loadGolden();
+    const golden = GOLDEN_RESULT;
     const injected: AnalyzeFilesResult = structuredClone(golden);
     injected.files[0]!.trace[0]!.eventId = `${PRIVATE_ROOT}/evt`;
     expect(() => redactAnalyzeResult(injected, context)).toThrow(SecurityRedactionError);
   });
 
   it('warning samples 与 errorCode 同样脱敏限长，结果通过 schema', () => {
-    const golden = loadGolden();
+    const golden = GOLDEN_RESULT;
     const injected: AnalyzeFilesResult = structuredClone(golden);
     injected.warnings = [
       {
@@ -283,7 +287,7 @@ describe('redactAnalyzeResult 公开投影', () => {
   });
 
   it('metrics / pulse tokens / durationMs / aggregation 的 reasonCodes 自由串全部脱敏', () => {
-    const injected = structuredClone(loadGolden());
+    const injected = structuredClone(GOLDEN_RESULT);
     const file = injected.files[0]!;
 
     // file metrics：每个指标的 reasonCodes。
@@ -320,7 +324,7 @@ describe('redactAnalyzeResult 公开投影', () => {
   });
 
   it('coverage.omittedTraceByCategory 的键含凭据时键脱敏且计数保留', () => {
-    const injected = structuredClone(loadGolden());
+    const injected = structuredClone(GOLDEN_RESULT);
     injected.files[0]!.coverage.omittedTraceByCategory = {
       'token=CAT_CANARY': 3,
       NORMAL_CATEGORY: 2
@@ -335,21 +339,21 @@ describe('redactAnalyzeResult 公开投影', () => {
   });
 
   it('结构 identity 含凭据（非路径）时同样拒绝而非改写', () => {
-    const injected = structuredClone(loadGolden());
+    const injected = structuredClone(GOLDEN_RESULT);
     injected.files[0]!.trace[0]!.nativeEventId = 'token=IDENTITY_CANARY';
     expect(() => redactAnalyzeResult(injected, context)).toThrow(SecurityRedactionError);
 
-    const callIdCase = structuredClone(loadGolden());
+    const callIdCase = structuredClone(GOLDEN_RESULT);
     callIdCase.files[0]!.trace[0]!.callId = 'authorization: Bearer x';
     expect(() => redactAnalyzeResult(callIdCase, context)).toThrow(SecurityRedactionError);
 
-    const sourceKeyCase = structuredClone(loadGolden());
+    const sourceKeyCase = structuredClone(GOLDEN_RESULT);
     sourceKeyCase.files[0]!.sourceKey = 'https://u:pw@host.io/x';
     expect(() => redactAnalyzeResult(sourceKeyCase, context)).toThrow(SecurityRedactionError);
   });
 
   it('合法原生身份（u-main-1 / hex / UUID / sourceKey）不被误拒且原样保留', () => {
-    const projected = redactAnalyzeResult(loadGolden(), context);
+    const projected = redactAnalyzeResult(structuredClone(GOLDEN_RESULT), context);
     const file = projected.files[0]!;
     expect(file.trace[0]!.nativeEventId).toBe('u-main-1');
     expect(file.trace[1]!.nativeEventId).toBe('a-main-1');
@@ -361,7 +365,7 @@ describe('redactAnalyzeResult 公开投影', () => {
   it('真实 codex snapshot_local eventId 含 :token:0 序号标签时不误拒（回归）', () => {
     // 真实引擎对无原生 ID 的 token_sample 生成 source:hash:Ln:Bm:token:0 形式身份；
     // `:token:0` 是事件标签+序号，最窄豁免必须放行。
-    const injected = structuredClone(loadGolden());
+    const injected = structuredClone(GOLDEN_RESULT);
     injected.files[0]!.trace[0]!.eventId = 'probe:cbc896a50367:L3:B268:token:0';
     injected.files[0]!.trace[0]!.nativeEventId = null;
     injected.files[0]!.trace[0]!.isSnapshotLocalId = true;
@@ -394,15 +398,15 @@ describe('redactAnalyzeResult 公开投影', () => {
       'secret:SHH'
     ];
     for (const val of colonCases) {
-      const injected = structuredClone(loadGolden());
+      const injected = structuredClone(GOLDEN_RESULT);
       injected.files[0]!.trace[0]!.nativeEventId = val;
       expect(() => redactAnalyzeResult(injected, context)).toThrow(SecurityRedactionError);
 
-      const injectedCallId = structuredClone(loadGolden());
+      const injectedCallId = structuredClone(GOLDEN_RESULT);
       injectedCallId.files[0]!.trace[0]!.callId = val;
       expect(() => redactAnalyzeResult(injectedCallId, context)).toThrow(SecurityRedactionError);
 
-      const injectedSessionId = structuredClone(loadGolden());
+      const injectedSessionId = structuredClone(GOLDEN_RESULT);
       injectedSessionId.files[0]!.nativeSessionId = val;
       expect(() => redactAnalyzeResult(injectedSessionId, context)).toThrow(SecurityRedactionError);
     }
@@ -410,17 +414,17 @@ describe('redactAnalyzeResult 公开投影', () => {
 
   it('派生身份前缀含凭据时（即使末尾有 :token:0）也坚决拒绝', () => {
     // inbox 点名要求：token:CANARY:token:0 也应拒绝
-    const injected = structuredClone(loadGolden());
+    const injected = structuredClone(GOLDEN_RESULT);
     injected.files[0]!.trace[0]!.eventId = 'token:CANARY:token:0';
     expect(() => redactAnalyzeResult(injected, context)).toThrow(SecurityRedactionError);
 
-    const pwCase = structuredClone(loadGolden());
+    const pwCase = structuredClone(GOLDEN_RESULT);
     pwCase.files[0]!.trace[0]!.eventId = 'password:CANARY:token:1';
     expect(() => redactAnalyzeResult(pwCase, context)).toThrow(SecurityRedactionError);
   });
 
   it('primitive 数值、布尔、时间与合法枚举字段原样保留', () => {
-    const golden = loadGolden();
+    const golden = structuredClone(GOLDEN_RESULT);
     const projected = redactAnalyzeResult(golden, context);
     const gFile = golden.files[0]!;
     const pFile = projected.files[0]!;

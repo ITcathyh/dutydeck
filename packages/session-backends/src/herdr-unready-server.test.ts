@@ -67,7 +67,7 @@ describe.skipIf(process.platform !== 'linux')('Herdr dedicated server that never
     expect(state).toMatchObject({ launching: true, close_intent: true, pane: null, socket: '' });
     expect(await new HerdrBackend(name, f.options).isStopped()).toBe(true);
     expect(await backend.isStopped()).toBe(true);
-    await vi.waitFor(() => expect(observeProcess(state.server)).toBe('dead'));
+    await vi.waitFor(() => expect(observeProcess(state.server)).toBe('dead'), { timeout: 10_000, interval: 25 });
   }, 30_000);
 
   it('stops a recorded unready server left behind by a controller that died while waiting', async () => {
@@ -105,7 +105,7 @@ describe.skipIf(process.platform !== 'linux')('Herdr dedicated server that never
     try {
       const [data] = await once(launcher.stdout, 'data');
       identity = childProcessIdentity(Number(String(data)));
-      await vi.waitFor(() => expect(procStatExited(parseProcStat(readFileSync(`/proc/${identity.pid}/stat`, 'utf8')))).toBe(true));
+      await vi.waitFor(() => expect(procStatExited(parseProcStat(readFileSync(`/proc/${identity.pid}/stat`, 'utf8')))).toBe(true), { timeout: 10_000, interval: 25 });
       expect(observeProcess(identity)).toBe('alive');
       recordUnreadyServer(f.stateFile, identity);
       const backend = new HerdrBackend(name, f.options);

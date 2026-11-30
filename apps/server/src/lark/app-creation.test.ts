@@ -7,6 +7,7 @@ import { LarkAppCreationJobManager } from './app-creation.js';
 import { configureLarkOpenPlatformApp, LARK_COMMON_TENANT_SCOPES, LARK_REQUIRED_EVENTS, LarkOpenPlatformConfigurationError } from './open-platform-configurator.js';
 import { OpenPlatformRequestError, OpenPlatformSessionError, OpenPlatformSessionExpiredError, type ConnectedOpenPlatformSession, type ConnectOpenPlatformSessionOptions } from './open-platform-session.js';
 import { readLarkConfig, saveLarkConfig } from './config.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const id = 'dfe543ed-a565-46af-8f04-552fd038df58';
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };

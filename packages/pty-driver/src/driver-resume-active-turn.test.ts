@@ -42,7 +42,7 @@ describe('resume() on a live driver', () => {
   it.each([false, true])('refuses while a turn runs and keeps its deadline (tmux=%s)', async tmux => {
     const f = fixture(tmux);
     const sent = f.driver.send('work').catch((error: Error) => error);
-    await vi.waitFor(() => expect(f.internals.turnActive).toBe(true));
+    await vi.waitFor(() => expect(f.internals.turnActive).toBe(true), { timeout: 10_000, interval: 25 });
     await nextTurn();
     await expect(f.driver.resume()).rejects.toMatchObject({ code: 'TURN_IN_PROGRESS', statusCode: 409 });
     expect(f.attach).not.toHaveBeenCalled();

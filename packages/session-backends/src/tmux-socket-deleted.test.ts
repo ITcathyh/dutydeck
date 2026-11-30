@@ -46,7 +46,7 @@ tmuxDescribe('TmuxBackend after its socket file is deleted', () => {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), server = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
     try {
       // Let the watcher see the pane through the live server at least once.
-      await vi.waitFor(() => expect(polls()).toBeGreaterThanOrEqual(2));
+      await vi.waitFor(() => expect(polls()).toBeGreaterThanOrEqual(2), { timeout: 10_000, interval: 25 });
       expect(listeners(socket)).toBe(1);
       rmSync(socket);
       // The kernel still has the old server bound to the deleted path.

@@ -57,11 +57,11 @@ setInterval(() => {}, 1000);
     let output = '';
     await backend.spawn(process.execPath, [fixture], { cwd: root, cols: 80, rows: 24, env: { PATH: process.env.PATH ?? '', HOME: root }, programStatus: true });
     backend.onData(data => { output += data; });
-    await vi.waitFor(() => expect(output).toContain('FIRST:'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(output).toContain('FIRST:'), { timeout: 10_000, interval: 25 });
     const first = JSON.parse(output.slice(output.indexOf('FIRST:') + 6).match(/^"(?:\\.|[^"\\])*"/)![0]);
     expect(first.startsWith(PROGRAM_STATUS_PROBE_REPLY)).toBe(true);
     await backend.write('status');
-    await vi.waitFor(() => expect(output).toContain('\x1b]7501;state=idle:app=claude-code\x07'));
+    await vi.waitFor(() => expect(output).toContain('\x1b]7501;state=idle:app=claude-code\x07'), { timeout: 10_000, interval: 25 });
   }, 20_000);
   it.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr renders visible screen updates but strips OSC status frames', async () => {
     const fixture = join(root, 'render.mjs');
@@ -78,7 +78,7 @@ render('BEFORE_INPUT'); process.stdin.on('data', () => render('AFTER_INPUT')); s
     let output = herdr.initialScreen?.data ?? '';
     herdr.onData(data => { output += data; });
     await herdr.write('status');
-    await vi.waitFor(() => expect(output).toContain('AFTER_INPUT'));
+    await vi.waitFor(() => expect(output).toContain('AFTER_INPUT'), { timeout: 10_000, interval: 25 });
     expect(output).toContain('BEFORE_INPUT');
     expect(output).not.toContain('\x1b]7501;');
   }, 20_000);

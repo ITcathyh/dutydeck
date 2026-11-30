@@ -37,7 +37,7 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('real Herdr primary 
       const checkpoint = (await first.driver.checkpoint())!;
       expect(checkpoint).toBeDefined();
       const sent = first.driver.send('sleep 2; echo HERDR-SHELL-DONE').catch(error => error);
-      await expect.poll(async () => (await first.backend.getDutydeckMetadata('turn_id'))).toBe(checkpoint.turnId);
+      await expect.poll(async () => (await first.backend.getDutydeckMetadata('turn_id')), { timeout: 10_000, interval: 25 }).toBe(checkpoint.turnId);
       await first.driver.prepareForDaemonShutdown(); await first.driver.stop();
       expect(await sent).toBeInstanceOf(DriverDetachedError);
       expect(first.driver.isDetachedForShutdown()).toBe(true);
@@ -47,7 +47,7 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('real Herdr primary 
       await bad.driver.stop(); expect(first.backend.getPid()).toBe(pid);
       const recovered = create(), adopted = vi.fn(async () => {});
       const recovering = recovered.driver.recover(checkpoint, adopted);
-      await expect.poll(() => adopted.mock.calls.length).toBe(1);
+      await expect.poll(() => adopted.mock.calls.length, { timeout: 10_000, interval: 25 }).toBe(1);
       expect(recovered.backend.getPid()).toBe(pid);
       appendFileSync(transcript, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'HERDR_RECOVERED_RESULT' }] } }) + '\n');
       await recovering;

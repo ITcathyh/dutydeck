@@ -41,6 +41,7 @@ interface InvokeOptions {
   respond?(request: RecordedRequest, count: number): Reply;
   args(root: string): string[];
 }
+type ParityOptions = Omit<InvokeOptions, 'args'>;
 interface CliResult {
   code: number;
   stdout: string;
@@ -114,29 +115,82 @@ function defaultReply(request: RecordedRequest): Reply {
   return { body: { done: true } };
 }
 
-async function parity(args: string[] | InvokeOptions['args'], options: Omit<InvokeOptions, 'args'> = {}) {
+async function parity(args: string[] | InvokeOptions['args'], options: ParityOptions = {}) {
   const normalized: InvokeOptions = typeof args === 'function' ? { ...options, args } : { ...options, args: () => args };
-  const full = await invoke(fullCli, normalized);
-  const internal = await invoke(internalCli, normalized);
+  // Each entry gets its own HTTP stub on an ephemeral port and its own temp HOME/cwd, so the two
+  // processes (and the table rows below) can run concurrently without stub or directory cross-talk.
+  const [full, internal] = await Promise.all([invoke(fullCli, normalized), invoke(internalCli, normalized)]);
   expect(internal, `argv: ${normalized.args('<cwd>').join(' ')}`).toEqual(full);
   return full;
 }
 
-describe('internal Agent CLI black-box parity', () => {
-  it('matches every recursive Agent help page', async () => {
-    const agent = createCliProgram('test').commands.find(command => command.name() === 'agent')!;
-    const paths: string[][] = [[]];
-    const visit = (command: typeof agent, prefix: string[]) => {
-      for (const child of command.commands) {
-        const path = [...prefix, child.name()];
-        paths.push(path);
-        visit(child, path);
-      }
-    };
-    visit(agent, []);
-    expect(paths.length).toBeGreaterThan(50);
-    for (const path of paths) await parity(['agent', ...path, '--help']);
-  }, 120_000);
+// Recursive Agent help pages, discovered from the same program tree the former serial loop walked.
+const agentProgram = createCliProgram('test').commands.find(command => command.name() === 'agent')!;
+const helpPaths: string[][] = [[]];
+{
+  const visit = (command: typeof agentProgram, prefix: string[]) => {
+    for (const child of command.commands) {
+      const path = [...prefix, child.name()];
+      helpPaths.push(path);
+      visit(child, path);
+    }
+  };
+  visit(agentProgram, []);
+}
+const helpRows: Array<[string, string[]]> = helpPaths.map(path => [path.length ? path.join(' ') : '(agent root)', path]);
+
+// Every current public root option with the same representative fixture values as the former matrix.
+const rootOptionFixtures: Record<string, string[]> = {
+  '--agent-turn': ['turn-1'], '--host': ['127.0.0.1'], '--port': ['14310'], '--cwd': ['/tmp'], '--database': ['/tmp/test.db'],
+  '--bot-app-id': ['cli_fixture'], '--driver-idle-cpu-action': ['off'], '--idle-timeout-ms': ['1000'], '--cleanup-interval-ms': ['1000'],
+  '--lark-app-id': ['cli_fixture'], '--lark-app-secret': ['fixture'], '--lark-receive-id': ['oc_fixture'], '--lark-chat-id': ['oc_fixture'],
+  '--lark-receive-id-type': ['chat_id'], '--lark-agent-name': ['fixture'], '--lark-base-url': ['http://127.0.0.1']
+};
+const rootOptions = createCliProgram('test').options.map(option => ({
+  flag: option.long,
+  // Value-taking options carry a fixture; boolean/version flags are exercised without a value.
+  values: option.required ? rootOptionFixtures[option.long] : []
+}));
+const rootOptionPrefixes: Array<[string, string[]]> = [
+  ['agent status', ['agent', 'status']],
+  ['session send text', ['session', 'send', 'text']],
+  ['tool list', ['tool', 'list', '--turn', 'turn-1']],
+  ['plugin-tool list', ['plugin-tool', 'list', '--turn', 'turn-1']]
+];
+const rootOptionRows: Array<[string, string, string[], string[]]> = rootOptions.flatMap(option =>
+  rootOptionPrefixes.map(([prefixLabel, prefix]) => [
+    `${option.flag} on ${prefixLabel}`,
+    option.flag,
+    option.values,
+    prefix
+  ])
+);
+
+const nativeAskPayload = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: '继续吗？', options: [{ label: '继续' }] }] } });
+const permissionPayload = JSON.stringify({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'pnpm test' }, cwd: '/tmp' });
+const nativeHookRows: Array<[string, string[], ParityOptions]> = [
+  ['native ask', ['session', 'native-ask'], { stdin: nativeAskPayload }],
+  ['permission hook allow', ['session', 'permission-hook'], { stdin: permissionPayload }],
+  ['permission hook denied', ['session', 'permission-hook'], { stdin: permissionPayload, respond: () => ({ body: { status: 'rejected', reason: 'denied' } }) }],
+  ['permission hook invalid json', ['session', 'permission-hook'], { stdin: 'not json' }]
+];
+
+const cwdParityRows: Array<[string, string[]]> = [
+  ['session new --cwd', ['agent', '--turn', 'turn-1', 'session', 'new', '--cwd', '/tmp', '--task', 'x']],
+  ['session fork --cwd=', ['agent', '--turn', 'turn-1', 'session', 'fork', '--cwd=/tmp']],
+  ['group send -- --host', ['agent', '--turn', 'turn-1', 'group', 'send', '--', '--host']]
+];
+
+// All parity cases in this file are independent (per-call stub server and temp directory); vitest's
+// maxConcurrency queue bounds how many run at once, keeping the subprocess wave controlled.
+describe.concurrent('internal Agent CLI black-box parity', () => {
+  it('discovers more than 50 recursive Agent help pages', () => {
+    expect(helpPaths.length).toBeGreaterThan(50);
+  });
+
+  it.each(helpRows)('matches every recursive Agent help page: agent %s --help', async (_label, path) => {
+    await parity(['agent', ...path, '--help']);
+  }, 60_000);
 
   it.each([
     ['agent read', ['agent', '--turn', 'turn-1', 'group', 'messages', '--limit', '5', '--query', '发布']],
@@ -182,14 +236,9 @@ describe('internal Agent CLI black-box parity', () => {
     ['session success non-JSON', ['session', 'send', 'text'], { raw: 'not json', contentType: 'text/plain' }]
   ])('%s', async (_label, args, reply) => { await parity(args, { respond: () => reply as Reply }); });
 
-  it('matches native ask and permission-hook allow/deny output', async () => {
-    const native = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: '继续吗？', options: [{ label: '继续' }] }] } });
-    await parity(['session', 'native-ask'], { stdin: native });
-    const permission = JSON.stringify({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'pnpm test' }, cwd: '/tmp' });
-    await parity(['session', 'permission-hook'], { stdin: permission });
-    await parity(['session', 'permission-hook'], { stdin: permission, respond: () => ({ body: { status: 'rejected', reason: 'denied' } }) });
-    await parity(['session', 'permission-hook'], { stdin: 'not json' });
-  });
+  it.each(nativeHookRows)('matches native ask and permission-hook output: %s', async (_label, args, options) => {
+    await parity(args, options);
+  }, 30_000);
 
   it.each([
     ['legacy group', ['--agent-turn', 'turn-1', 'group', 'messages', '--limit', '3']],
@@ -205,35 +254,29 @@ describe('internal Agent CLI black-box parity', () => {
     ['unsupported global shape', ['--agent-turn', 'turn-1', 'agent', 'status']]
   ])('falls back to the full CLI for %s', async (_label, args) => { await parity(args); });
 
-  it('keeps Agent-owned cwd on the fast route and rejects global-option shapes before environment setup', async () => {
+  it('keeps Agent-owned cwd on the fast route and rejects global-option shapes before environment setup', () => {
     expect(internalAgentRoute(['node', 'internal', 'agent', 'session', 'new', '--cwd', '/tmp', '--task', 'x'])).toBe('agent');
     expect(internalAgentRoute(['node', 'internal', 'agent', 'session', 'fork', '--cwd=/tmp'])).toBe('agent');
     expect(internalAgentRoute(['node', 'internal', 'agent', 'group', 'send', '--', '--host'])).toBe('agent');
     expect(internalAgentRoute(['node', 'internal', 'agent', '--cwd', '/tmp', 'session', 'new'])).toBeUndefined();
     expect(internalAgentRoute(['node', 'internal', 'agent', 'session', '--cwd', '/tmp', 'new'])).toBeUndefined();
-    await parity(['agent', '--turn', 'turn-1', 'session', 'new', '--cwd', '/tmp', '--task', 'x']);
-    await parity(['agent', '--turn', 'turn-1', 'session', 'fork', '--cwd=/tmp']);
-    await parity(['agent', '--turn', 'turn-1', 'group', 'send', '--', '--host']);
-  }, 30_000);
+  });
 
-  it('falls back for every current public root option after Agent, session and tool', async () => {
-    const values: Record<string, string[]> = {
-      '--agent-turn': ['turn-1'], '--host': ['127.0.0.1'], '--port': ['14310'], '--cwd': ['/tmp'], '--database': ['/tmp/test.db'],
-      '--bot-app-id': ['cli_fixture'], '--driver-idle-cpu-action': ['off'], '--idle-timeout-ms': ['1000'], '--cleanup-interval-ms': ['1000'],
-      '--lark-app-id': ['cli_fixture'], '--lark-app-secret': ['fixture'], '--lark-receive-id': ['oc_fixture'], '--lark-chat-id': ['oc_fixture'],
-      '--lark-receive-id-type': ['chat_id'], '--lark-agent-name': ['fixture'], '--lark-base-url': ['http://127.0.0.1']
-    };
-    const options = createCliProgram('test').options.map(option => ({ flag: option.long, values: option.required ? values[option.long] : [] }));
-    expect(options).toHaveLength(22);
-    for (const { flag, values: value } of options) {
-      expect(value, flag).toBeDefined();
-      for (const prefix of [['agent', 'status'], ['session', 'send', 'text'], ['tool', 'list', '--turn', 'turn-1'], ['plugin-tool', 'list', '--turn', 'turn-1']]) {
-        expect(internalAgentRoute(['node', 'internal', ...prefix, flag, ...value!])).toBeUndefined();
-        await parity([...prefix, flag, ...value!], { credentials: false });
-      }
-    }
+  it.each(cwdParityRows)('keeps Agent-owned cwd parity: %s', async (_label, args) => { await parity(args); }, 30_000);
+
+  it('covers all 22 current public root options with fixture values', () => {
+    expect(rootOptions).toHaveLength(22);
+    for (const option of rootOptions) expect(option.values, option.flag).toBeDefined();
+  });
+
+  it.each(rootOptionRows)('falls back for root option %s', async (_label, flag, value, prefix) => {
+    expect(internalAgentRoute(['node', 'internal', ...prefix, flag, ...value])).toBeUndefined();
+    await parity([...prefix, flag, ...value], { credentials: false });
+  }, 60_000);
+
+  it('parity for agent status -V without credentials', async () => {
     await parity(['agent', 'status', '-V'], { credentials: false });
-  }, 180_000);
+  });
 
   it.each([
     ['fast route', ['agent', '--turn', 'turn-1', 'status']],
@@ -285,9 +328,8 @@ async function retryParity(entry: string) {
   }
 }
 
-it('retries ECONNREFUSED once available with the same relay request', async () => {
-  const full = await retryParity(fullCli);
-  const internal = await retryParity(internalCli);
+it.concurrent('retries ECONNREFUSED once available with the same relay request', async () => {
+  const [full, internal] = await Promise.all([retryParity(fullCli), retryParity(internalCli)]);
   expect(internal).toEqual(full);
   expect(full.code).toBe(0);
   expect(full.requests).toHaveLength(1);
@@ -323,9 +365,8 @@ async function resetParity(entry: string) {
   }
 }
 
-it('does not retry ECONNRESET', async () => {
-  const full = await resetParity(fullCli);
-  const internal = await resetParity(internalCli);
+it.concurrent('does not retry ECONNRESET', async () => {
+  const [full, internal] = await Promise.all([resetParity(fullCli), resetParity(internalCli)]);
   expect(internal).toEqual(full);
   expect(full.code).toBe(3);
   expect(full.connections).toBe(1);
@@ -376,9 +417,8 @@ async function deferredParity(entry: string) {
   }
 }
 
-it('flushes deferred output and acknowledgement without exiting early', async () => {
-  const full = await deferredParity(fullCli);
-  const internal = await deferredParity(internalCli);
+it.concurrent('flushes deferred output and acknowledgement without exiting early', async () => {
+  const [full, internal] = await Promise.all([deferredParity(fullCli), deferredParity(internalCli)]);
   expect(internal).toEqual(full);
   expect(full.requests).toEqual(['/api/relay/sessions/self/ask', '/api/relay/sessions/self/deferred-ack']);
   expect(full.stderr).toBe('requestId: stable-deferred\nwaiting for click\n');
@@ -432,9 +472,8 @@ async function permissionWaitParity(entry: string) {
   }
 }
 
-it('keeps waiting through permission pending and resumes only after the decision', async () => {
-  const full = await permissionWaitParity(fullCli);
-  const internal = await permissionWaitParity(internalCli);
+it.concurrent('keeps waiting through permission pending and resumes only after the decision', async () => {
+  const [full, internal] = await Promise.all([permissionWaitParity(fullCli), permissionWaitParity(internalCli)]);
   expect(internal).toEqual(full);
   expect(full.requests).toHaveLength(2);
   expect(JSON.parse(full.requests[1]!)).toEqual({ permissionId: 'permission-1' });

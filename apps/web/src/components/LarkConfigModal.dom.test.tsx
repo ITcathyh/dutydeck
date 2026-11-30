@@ -570,34 +570,22 @@ describe('LarkConfigModal metadata-free ACP proof', () => {
 });
 
 describe('LarkConfigModal ask permission posture', () => {
-  it('saves ask without a full-trust confirmation for an ACP Agent', async () => {
+  it.each([
+    ['ask', '飞书逐项确认'],
+    ['approve-reads', '只读自动放行']
+  ] as const)('saves %s without a full-trust confirmation for an ACP Agent', async (permissionMode, optionLabel) => {
     const user = userEvent.setup();
-    const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue(collection({ defaultAgentId: 'codex', permissionMode: 'ask', setupComplete: true }));
+    const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue(collection({ defaultAgentId: 'codex', permissionMode, setupComplete: true }));
     renderModal();
     await user.click(await screen.findByRole('button', { name: /选择 Agent 并启用/ }));
     await screen.findByText('操作确认方式');
     await user.click(screen.getByRole('button', { name: /完全信任：自动执行操作/ }));
-    await user.click(await screen.findByRole('option', { name: /飞书逐项确认/ }));
+    await user.click(await screen.findByRole('option', { name: new RegExp(optionLabel) }));
     expect(screen.queryByRole('checkbox', { name: /确认飞书任务以 full-trust 运行/ })).toBeNull();
     const submit = screen.getByRole('button', { name: '完成配置' }) as HTMLButtonElement;
     await waitFor(() => expect(submit.disabled).toBe(false));
     await user.click(submit);
-    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'ask', fullTrustConfirmed: false })));
-  });
-
-  it('saves approve-reads without a full-trust confirmation for an ACP Agent', async () => {
-    const user = userEvent.setup();
-    const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue(collection({ defaultAgentId: 'codex', permissionMode: 'approve-reads', setupComplete: true }));
-    renderModal();
-    await user.click(await screen.findByRole('button', { name: /选择 Agent 并启用/ }));
-    await screen.findByText('操作确认方式');
-    await user.click(screen.getByRole('button', { name: /完全信任：自动执行操作/ }));
-    await user.click(await screen.findByRole('option', { name: /只读自动放行/ }));
-    expect(screen.queryByRole('checkbox', { name: /确认飞书任务以 full-trust 运行/ })).toBeNull();
-    const submit = screen.getByRole('button', { name: '完成配置' }) as HTMLButtonElement;
-    await waitFor(() => expect(submit.disabled).toBe(false));
-    await user.click(submit);
-    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'approve-reads', fullTrustConfirmed: false })));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ permissionMode, fullTrustConfirmed: false })));
   });
 
   it('does not allow ask to save when the selected Agent is not ACP', async () => {
@@ -979,18 +967,20 @@ describe('LarkConfigModal S7 Web 出口健康提示', () => {
     await userEvent.setup().click(await screen.findByText('访问范围与高级设置（可选）'));
   };
 
-  it('公网 Web 地址不显示警告', async () => {
-    renderModal(collection({ setupComplete: true, webBaseUrl: 'https://dutydeck.example.com' }));
+  it.each([
+    { name: '公网 Web 地址不显示警告', webBaseUrl: 'https://dutydeck.example.com', warning: null as RegExp | null },
+    { name: '内网地址显示“手机外网打不开”警告', webBaseUrl: 'http://127.0.0.1:8080', warning: /Web 地址只在本机或内网可达/ },
+    { name: '历史存储的非 http(s) 补协议产物（第二个 ://）仍给出畸形提示', webBaseUrl: 'https://ftp://dutydeck.example.com', warning: /不是合法的 http\(s\) 链接/ },
+    { name: '参数里自带 URL 的公网地址（第二个 :// 在 query 中）不误报', webBaseUrl: 'https://dutydeck.example.com/?redirect=https://other.example.com', warning: null as RegExp | null }
+  ])('$name', async ({ webBaseUrl, warning }) => {
+    renderModal(collection({ setupComplete: true, webBaseUrl }));
     await screen.findByPlaceholderText('已保存');
     await openAdvanced();
-    expect(screen.queryByText(/没有网页出口|内网可达|合法的 http\(s\) 链接/)).toBeNull();
-  });
-
-  it('内网地址显示“手机外网打不开”警告', async () => {
-    renderModal(collection({ setupComplete: true, webBaseUrl: 'http://127.0.0.1:8080' }));
-    await screen.findByPlaceholderText('已保存');
-    await openAdvanced();
-    expect(screen.getByText(/Web 地址只在本机或内网可达/)).toBeTruthy();
+    if (warning) {
+      expect(screen.getByText(warning)).toBeTruthy();
+    } else {
+      expect(screen.queryByText(/没有网页出口|内网可达|合法的 http\(s\) 链接/)).toBeNull();
+    }
   });
 
   it('清空地址变为未配置警告，输入公网地址后警告消失', async () => {
@@ -1003,20 +993,6 @@ describe('LarkConfigModal S7 Web 出口健康提示', () => {
     expect(screen.getByText(/未配置公网 Web 地址/)).toBeTruthy();
     await typeInto(user, input, 'https://dutydeck.example.com');
     expect(screen.queryByText(/没有网页出口|内网可达/)).toBeNull();
-  });
-
-  it('历史存储的非 http(s) 补协议产物（第二个 ://）仍给出畸形提示', async () => {
-    renderModal(collection({ setupComplete: true, webBaseUrl: 'https://ftp://dutydeck.example.com' }));
-    await screen.findByPlaceholderText('已保存');
-    await openAdvanced();
-    expect(screen.getByText(/不是合法的 http\(s\) 链接/)).toBeTruthy();
-  });
-
-  it('参数里自带 URL 的公网地址（第二个 :// 在 query 中）不误报', async () => {
-    renderModal(collection({ setupComplete: true, webBaseUrl: 'https://dutydeck.example.com/?redirect=https://other.example.com' }));
-    await screen.findByPlaceholderText('已保存');
-    await openAdvanced();
-    expect(screen.queryByText(/没有网页出口|内网可达|合法的 http\(s\) 链接/)).toBeNull();
   });
 });
 

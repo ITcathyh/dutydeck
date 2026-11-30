@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,14 @@ vi.mock('@larksuiteoapi/node-sdk', async importOriginal => ({
 }));
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.restoreAllMocks(); });
+
+// 真实 SDK dispatcher + 本地 HTTP 桩的管线里有条件等待；fast-wait-for 只降轮询间隔，
+// vi.waitFor 默认 1s 上限在共享高负载下会误判，统一默认 10s；条件成立即返回，显式 timeout 优先。
+// 注意：it.each 的「共享 2 秒截止」用例断言真实计时区间，不受此默认超时影响。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const click = (value: unknown = { owner: 'sample-service', action: 'ack' }, id = 'ev_card') => ({
   schema: '2.0', header: { event_id: id, event_type: 'card.action.trigger', app_id: 'untrusted-app' },
   event: { token: 'callback-token', operator: { open_id: 'ou_operator' }, context: { open_message_id: 'om_card', open_chat_id: 'oc_chat' },

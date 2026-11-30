@@ -98,7 +98,7 @@ describe('PTY launch observations at the real spawn boundary', () => {
     });
     driver.subscribeTranscriptSource(o => observations.push(o));
     await driver.start();
-    await expect.poll(() => readJsonLines<SpawnedEnv>(envLog)).toHaveLength(1);
+    await expect.poll(() => readJsonLines<SpawnedEnv>(envLog), { timeout: 10_000, interval: 25 }).toHaveLength(1);
     const spawned = readJsonLines<SpawnedEnv>(envLog)[0]!;
     // The real child received exactly what the observation froze.
     expect(spawned.HOME).toBe(childHome);
@@ -125,10 +125,10 @@ describe('PTY launch observations at the real spawn boundary', () => {
     });
     driver.subscribeTranscriptSource(o => observations.push(o));
     await driver.start();
-    await expect.poll(() => readJsonLines<SpawnedEnv>(envLog)).toHaveLength(1);
+    await expect.poll(() => readJsonLines<SpawnedEnv>(envLog), { timeout: 10_000, interval: 25 }).toHaveLength(1);
     // A CLI-level resume kills and re-spawns the process through respawn().
     await driver.resume();
-    await expect.poll(() => readJsonLines<SpawnedEnv>(envLog)).toHaveLength(2);
+    await expect.poll(() => readJsonLines<SpawnedEnv>(envLog), { timeout: 10_000, interval: 25 }).toHaveLength(2);
     expect(readJsonLines<SpawnedEnv>(envLog).map(e => e.CODEX_HOME)).toEqual([env.CODEX_HOME, env.CODEX_HOME]);
     expect(observations).toHaveLength(2);
     for (const o of observations) {
@@ -197,7 +197,7 @@ describe('PTY launch observations at the real spawn boundary', () => {
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(observations).toHaveLength(1);
       finishKill(); await resume;
-      await expect.poll(() => observations.length).toBe(3);
+      await expect.poll(() => observations.length, { timeout: 10_000, interval: 25 }).toBe(3);
       expect(observations.map(o => o.nativeSessionId)).toEqual([null, null, nativeSessionId]);
       expect(observations[0]?.observationId).not.toBe(observations[1]?.observationId);
     } finally { finishScan(verified); finishKill(); await resume?.catch(() => {}); await driver.stop(); verify.mockRestore(); }

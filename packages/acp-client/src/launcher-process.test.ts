@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +18,6 @@ interface Harness {
   result: Promise<Result>;
   output: { stdout: string; stderr: string };
 }
-const active = new Set<Harness>();
 
 const identityHelper = `
   import { readFileSync as fixtureReadFileSync, writeFileSync } from 'node:fs';
@@ -73,7 +72,6 @@ function startLauncher(script: string, options: { ownGroup?: boolean; beforeLaun
   });
   void result.catch(() => {});
   const harness = { child, directory, ownGroup, result, output };
-  active.add(harness);
   return harness;
 }
 
@@ -104,27 +102,32 @@ function signalRecordedProcess(file: string, ownGroup: boolean, signal: (target:
   return 'signalled';
 }
 
-afterEach(() => {
+/** Clean up one harness's bootstrap and every recorded fixture process. Each concurrent case owns its harness. */
+function disposeHarness(harness: Harness): unknown[] {
   const errors: unknown[] = [];
-  for (const harness of active) {
-    if (harness.child.exitCode === null && harness.child.signalCode === null) {
-      try { harness.child.kill('SIGKILL'); } catch (error) { errors.push(error); }
-    }
-    for (const [name, ownGroup] of [['agent.pid', harness.ownGroup], ['escaped.pid', false]] as const) {
-      const file = join(harness.directory, name);
-      if (!existsSync(file)) continue;
-      try {
-        const status = signalRecordedProcess(file, ownGroup);
-        if (status === 'invalid') errors.push(new Error(`invalid process identity record: ${name}`));
-      } catch (error) { errors.push(error); }
-    }
-    rmSync(harness.directory, { recursive: true, force: true });
+  if (harness.child.exitCode === null && harness.child.signalCode === null) {
+    try { harness.child.kill('SIGKILL'); } catch (error) { errors.push(error); }
   }
-  active.clear();
-  if (errors.length) throw new AggregateError(errors, 'launcher fixture cleanup failed');
-});
+  for (const [name, ownGroup] of [['agent.pid', harness.ownGroup], ['escaped.pid', false]] as const) {
+    const file = join(harness.directory, name);
+    if (!existsSync(file)) continue;
+    try {
+      const status = signalRecordedProcess(file, ownGroup);
+      if (status === 'invalid') errors.push(new Error(`invalid process identity record: ${name}`));
+    } catch (error) { errors.push(error); }
+  }
+  rmSync(harness.directory, { recursive: true, force: true });
+  return errors;
+}
 
-it('never turns an empty, non-canonical, or unsafe PID record into a signal', () => {
+function registerHarnessCleanup(harness: Harness, onTestFinished: (handler: () => void) => void) {
+  onTestFinished(() => {
+    const errors = disposeHarness(harness);
+    if (errors.length) throw new AggregateError(errors, 'launcher fixture cleanup failed');
+  });
+}
+
+it.concurrent('never turns an empty, non-canonical, or unsafe PID record into a signal', () => {
   const directory = mkdtempSync(join(tmpdir(), 'dd-launcher-pid-record-'));
   const file = join(directory, 'agent.pid');
   const targets: number[] = [];
@@ -139,7 +142,7 @@ it('never turns an empty, non-canonical, or unsafe PID record into a signal', ()
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-it('preserves large stdout and stderr through normal EOF and the child exit code', async () => {
+it.concurrent('preserves large stdout and stderr through normal EOF and the child exit code', async ({ onTestFinished }) => {
   const stdout = 'x'.repeat(2 * 1024 * 1024);
   const stderr = 'e'.repeat(512 * 1024);
   const harness = startLauncher(`
@@ -147,13 +150,14 @@ it('preserves large stdout and stderr through normal EOF and the child exit code
     process.stderr.write('e'.repeat(${512 * 1024}));
     process.exitCode = 7;
   `);
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(7);
   expect(result.stdout).toBe(stdout);
   expect(result.stderr).toBe(stderr);
 }, 30_000);
 
-it('waits beyond five seconds for slow stdout and stderr readers without changing the exit code', async () => {
+it.concurrent('waits beyond five seconds for slow stdout and stderr readers without changing the exit code', async ({ onTestFinished }) => {
   const stdout = `start-${'x'.repeat(256 * 1024)}-end`;
   const stderr = `err-start-${'e'.repeat(128 * 1024)}-err-end`;
   const harness = startLauncher(`
@@ -168,6 +172,7 @@ it('waits beyond five seconds for slow stdout and stderr readers without changin
     writer.unref();
     process.exit(7);
   `, { pauseOutputMs: 6_200 });
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(7);
   expect(result.stdout).toBe(stdout);
@@ -175,7 +180,7 @@ it('waits beyond five seconds for slow stdout and stderr readers without changin
   expect(result.elapsed).toBeGreaterThanOrEqual(6_000);
 }, 30_000);
 
-it('bounds an inherited stdout descriptor after child exit and preserves the read tail', async () => {
+it.concurrent('bounds an inherited stdout descriptor after child exit and preserves the read tail', async ({ onTestFinished }) => {
   const harness = startLauncher(`
     import { spawn } from 'node:child_process';
     import { join } from 'node:path';
@@ -186,6 +191,7 @@ it('bounds an inherited stdout descriptor after child exit and preserves the rea
     escaped.unref();
     process.stdout.write('tail-before-undrained');
   `);
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(cleanupUnknownExitCode);
   expect(result.elapsed).toBeGreaterThanOrEqual(4_500);
@@ -193,8 +199,9 @@ it('bounds an inherited stdout descriptor after child exit and preserves the rea
   expect(result.stderr).toContain('sourcesClosed=false destinationFlushed=true groupExited=true');
 }, 30_000);
 
-it('retains the report and identifies process-group proof as the only failed cleanup state', async () => {
+it.concurrent('retains the report and identifies process-group proof as the only failed cleanup state', async ({ onTestFinished }) => {
   const harness = startLauncher('process.stdout.write("group-tail");', { ownGroup: true });
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(cleanupUnknownExitCode);
   expect(result.elapsed).toBeGreaterThanOrEqual(4_500);
@@ -206,7 +213,7 @@ it('retains the report and identifies process-group proof as the only failed cle
   expect(report).toContain('dutydeck_cleanup_unknown {"sourcesClosed":true,"destinationFlushed":true,"groupExited":false}\n');
 }, 30_000);
 
-it('bounds inherited-source and process-group delays together', async () => {
+it.concurrent('bounds inherited-source and process-group delays together', async ({ onTestFinished }) => {
   const harness = startLauncher(`
     import { spawn } from 'node:child_process';
     import { join } from 'node:path';
@@ -217,6 +224,7 @@ it('bounds inherited-source and process-group delays together', async () => {
     escaped.unref();
     process.stdout.write('combined-tail');
   `, { ownGroup: true });
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(cleanupUnknownExitCode);
   expect(result.elapsed).toBeLessThan(9_000);
@@ -225,8 +233,9 @@ it('bounds inherited-source and process-group delays together', async () => {
   expect(readdirSync(join(harness.directory, 'reports'))).toHaveLength(1);
 }, 30_000);
 
-it('does not start the drain deadline while the main child is still running', async () => {
+it.concurrent('does not start the drain deadline while the main child is still running', async ({ onTestFinished }) => {
   const harness = startLauncher('process.stdout.write("still-running"); setInterval(() => {}, 1000);');
+  registerHarnessCleanup(harness, onTestFinished);
   await sleep(5_400);
   expect(harness.child.exitCode).toBeNull();
   expect(harness.output.stderr).toBe('');
@@ -237,15 +246,16 @@ it('does not start the drain deadline while the main child is still running', as
   expect(result.stderr).not.toMatch(/timed out/);
 }, 30_000);
 
-it('preserves signal exit semantics after a normal output drain', async () => {
+it.concurrent('preserves signal exit semantics after a normal output drain', async ({ onTestFinished }) => {
   const harness = startLauncher('process.stdout.write("signal-tail"); process.kill(process.pid, "SIGTERM");');
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(143);
   expect(result.stdout).toBe('signal-tail');
   expect(result.stderr).not.toMatch(/timed out/);
 }, 30_000);
 
-it('does not report success when output forwarding fails after an Agent exit 0', async () => {
+it.concurrent('does not report success when output forwarding fails after an Agent exit 0', async ({ onTestFinished }) => {
   const harness = startLauncher(`
     import { spawn } from 'node:child_process';
     import { join } from 'node:path';
@@ -258,15 +268,17 @@ it('does not report success when output forwarding fails after an Agent exit 0',
   `, {
     beforeLaunch: 'child.once("exit", () => child.stdout.destroy(new Error("synthetic source failure")));',
   });
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).toBe(1);
   expect(result.stderr).not.toMatch(/post-exit cleanup.*timed out/);
 }, 30_000);
 
-it('keeps real source errors distinct from the expected timeout destruction', async () => {
+it.concurrent('keeps real source errors distinct from the expected timeout destruction', async ({ onTestFinished }) => {
   const harness = startLauncher('setInterval(() => {}, 1000);', {
     beforeLaunch: 'child.stdout.destroy(new Error("synthetic source failure"));',
   });
+  registerHarnessCleanup(harness, onTestFinished);
   const result = await bounded(harness);
   expect(result.code).not.toBe(0);
   expect(result.stderr).not.toMatch(/post-exit cleanup.*timed out/);

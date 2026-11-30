@@ -16,6 +16,7 @@ import type { LarkGroupParticipation } from './group-participation.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import type { LarkMessageEvent } from './listener.js';
 import type { LarkInteraction } from './workflow-interactions.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -219,10 +220,11 @@ describe('普通群：续接后的话题按话题共享处理唤醒', () => {
     const sent = h.send.mock.calls.length;
 
     // 在 A 的话题里叫 B 一起查：B 接，A 不接也不回卡。
+    // handle 已在唤醒过滤处走完忽略分支并落 disposition（coordinator-inbound 的 decideWake 不唤醒即 return），
+    // 该消息不会入队轮次，无需固定等待。
     await h.coordinator.handle(inThread('om_peer', '你也一起查', 'om_task', {
       mentions: [{ key: '@_user_1', name: 'Peer', openId: 'ou_peer_bot' }]
     }), h.config);
-    await new Promise(resolve => setTimeout(resolve, 50));
     expect(h.send.mock.calls.length).toBe(sent);
     expect(h.service.reply.mock.calls.some(([input]) => (input as any).taskId === 'om_peer')).toBe(false);
 

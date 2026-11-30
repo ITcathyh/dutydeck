@@ -307,7 +307,8 @@ describe('SessionInsightService queue / merge', () => {
     }));
 
     const first = await h.service.refresh('s1');
-    await new Promise(r => setTimeout(r, 10));
+    // 等首个作业被调度泵晋级为 running（原先固定等 10ms 只是近似该状态），再发合并刷新。
+    await vi.waitFor(() => expect(h.repos.insight.getState('s1').state).toBe('running'), { timeout: 5000 });
     const second = await h.service.refresh('s1');
     expect(second.requestId).toBe(first.requestId);
     expect(second.state === 'queued' || second.state === 'running').toBe(true);

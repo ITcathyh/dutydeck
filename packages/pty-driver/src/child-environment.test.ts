@@ -56,10 +56,11 @@ it.each(cases)('isolates real %s children, including stale tmux server values (e
       agent: { id: 'fixture', name: 'Fixture', command: process.execPath, args: [], protocol: 'pty-cli', cwd, env, permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false },
       adapter: { id: 'fixture', capabilities: { resume: true }, buildArgs: () => [script], writeInput() {}, completionPattern: /DONE/ },
       backend,
-      onEvent() {}, onExit() {}, sessionId: 'ses_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+      onEvent() {}, onExit() {}, sessionId: 'ses_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 }
     });
     await driver.start();
-    await expect.poll(() => JSON.parse(readFileSync(output, 'utf8'))).toEqual({
+    await expect.poll(() => JSON.parse(readFileSync(output, 'utf8')), { timeout: 10_000, interval: 25 }).toEqual({
       BYTEDCLI_USER_CLOUD_JWT: 'explicit-account', ANTHROPIC_API_KEY: 'explicit-vendor',
       dutydeck_group_tools_token: 'current-scope', dutydeck_relay_token: 'current-relay', dutydeck_herdr_session: 'current-herdr',
       HTTP_PROXY: inherited.HTTP_PROXY, NODE_EXTRA_CA_CERTS: inherited.NODE_EXTRA_CA_CERTS,

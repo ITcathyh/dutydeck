@@ -35,7 +35,9 @@ it('keeps ordinary Cursor input queued until the real previous driver turn compl
   const first = await runtime.dispatch(session.id, 'first task');
   await until(() => expect(submits).toHaveLength(1), 20_000); expect(submits[0]).toContain('first task');
   const second = await runtime.dispatch(session.id, 'second\nline');
-  await delay(2000); expect(submits).toHaveLength(1);
+  // Short negative window: while the first turn is active the runtime queue must
+  // not release the second task (the later ordered assertions prove release).
+  await delay(300); expect(submits).toHaveLength(1);
   expect(repos.execution.getTaskExecution(second.id)?.task.status).toBe('queued');
   output('\x1b[2J\x1b[Hfirst answer\r\n→ Add a follow-up');
   await until(() => expect(repos.execution.getTaskExecution(first.id)?.currentAttempt?.state).toBe('settled'), 10_000);

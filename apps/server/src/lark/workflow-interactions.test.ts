@@ -18,6 +18,14 @@ import type { LarkCardService } from './service.js';
 import type { AgentEvent, PermissionRequestData, TaskRecord } from '@dutydeck/shared';
 import type { LarkMessageEvent, LarkRuntime } from './listener.js';
 
+// 本文件的条件等待跨越真实 RelayAskBroker + SQLite 仓储 + 卡片服务管线。
+// fast-wait-for 只把轮询间隔降到 5ms，vi.waitFor 默认 1000ms 上限在共享高负载下会把
+// 「条件只是晚几百毫秒成立」误判成失败。统一把默认上限放到 10s：条件成立即返回，happy path 不增加耗时；
+// 调用处显式传入的 timeout 仍然优先。fake timers 用例只冻结 Date、靠真实微任务推进，写法保持不动。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const larkMessage = (overrides: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: 'om_trigger',
   chatId: 'oc_chat',
@@ -84,9 +92,12 @@ const responseInput = (record: LarkInteraction, overrides: Partial<ResponseInput
   ...overrides
 });
 
-const openDatabase = async () => {
+const openDatabase = async (options: { file?: boolean } = {}) => {
+  // 临时目录始终保留：部分用例把它作为会话工作区做 realpath 断言，finally 也统一 rm 它。
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-lark-workflow-'));
-  const filename = join(directory, 'state.db');
+  // 默认每用例独立内存库（独立连接即独立库），省掉文件库建库/模板复制与删目录的磁盘开销；
+  // 只有需要关闭连接后用同一文件名重开、模拟跨进程重启的用例显式传 { file: true }。
+  const filename = options.file ? join(directory, 'state.db') : ':memory:';
   return { directory, filename, repositories: createRepositories(filename) };
 };
 
@@ -326,7 +337,7 @@ describe('persistent Lark workflow interactions', () => {
   });
 
   it('expires old-boot permission and ask interactions after a file reopen without resolving either', async () => {
-    const { directory, filename, repositories } = await openDatabase();
+    const { directory, filename, repositories } = await openDatabase({ file: true });
     let reopened = false;
     try {
       const firstBroker = new RelayAskBroker({ publish: async () => undefined }, createRelayAskStore(repositories.config));
@@ -2093,7 +2104,7 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
     });
 
     it('规则允许后同前缀命令自动批准并留痕；复合命令、高危、非原文命令照常发卡；重启后仍在，撤销后恢复发卡', async () => {
-      let { directory, filename, repositories } = await openDatabase();
+      let { directory, filename, repositories } = await openDatabase({ file: true });
       try {
         const approvals = await setup(repositories, directory);
         const permissions = [exact('perm_first', 'pnpm test')];
@@ -2639,7 +2650,7 @@ describe('questions answered outside the card', () => {
 });
 
 it.each(['pending', 'resolving'] as const)('restores an ordinary persistent Ask card across boots without sending another card (%s)', async state => {
-  const { directory, filename, repositories } = await openDatabase();
+  const { directory, filename, repositories } = await openDatabase({ file: true });
   let repos = repositories;
   let broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repos.config));
   let workflow: LarkWorkflowInteractions | undefined;
@@ -2675,7 +2686,7 @@ it.each(['pending', 'resolving'] as const)('restores an ordinary persistent Ask 
 });
 
 it('restores option descriptions in a persistent structured Ask card across boots', async () => {
-  const { directory, filename, repositories } = await openDatabase();
+  const { directory, filename, repositories } = await openDatabase({ file: true });
   let repos = repositories;
   let broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repos.config));
   let workflow: LarkWorkflowInteractions | undefined;
@@ -2715,7 +2726,7 @@ it('restores option descriptions in a persistent structured Ask card across boot
 });
 
 it('does not send another persistent Ask card after a platform response is lost and the workflow restarts', async () => {
-  const { directory, filename, repositories } = await openDatabase();
+  const { directory, filename, repositories } = await openDatabase({ file: true });
   let repos = repositories;
   let broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repos.config));
   let workflow: LarkWorkflowInteractions | undefined;

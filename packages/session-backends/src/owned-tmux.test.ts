@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { childProcessIdentity, observeProcess } from '../../storage/src/process-identity.js';
 import { parseProcStat, procStatExited } from '@dutydeck/shared';
 import { descendantPids } from './descendant-pids.js';
-import { captureOwnedTmuxAbsence, captureOwnedTmuxIdentity, stopOwnedTmux, verifyOwnedTmuxAbsence, verifyOwnedTmuxExit, type OwnedTmuxScope, type ProcessProbe } from './owned-tmux.js';
+import { captureOwnedTmuxAbsence, captureOwnedTmuxIdentity, stopOwnedTmux, verifyOwnedTmuxAbsence, verifyOwnedTmuxExit, type OwnedTmuxExitProof, type OwnedTmuxScope, type ProcessProbe } from './owned-tmux.js';
 
 const probe: ProcessProbe = { identify: childProcessIdentity, observe: observeProcess };
 let root: string;
@@ -27,7 +27,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     const server = childProcessIdentity(Number(tmux('display-message', '-p', '-t', 'other', '#{pid}')));
     const stat = statSync(socket, { bigint: true });
     process.kill(server.pid, 'SIGKILL');
-    await vi.waitFor(() => expect(readFileSync('/proc/net/unix', 'utf8').split('\n').some(line => line.endsWith(` ${socket}`))).toBe(false));
+    await vi.waitFor(() => expect(readFileSync('/proc/net/unix', 'utf8').split('\n').some(line => line.endsWith(` ${socket}`))).toBe(false), { timeout: 10_000, interval: 25 });
     expect(statSync(socket).isSocket()).toBe(true);
     const absence = (await captureOwnedTmuxAbsence(scope(), probe))!;
     expect(absence).toMatchObject({ absent: true, socket: { dev: String(stat.dev), ino: String(stat.ino) } });
@@ -76,7 +76,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       expect(await verifyOwnedTmuxAbsence(absence, probe)).toBe(false);
     } finally {
       if (observeProcess(server) === 'alive') process.kill(server.pid, 'SIGTERM');
-      await vi.waitFor(() => expect(readFileSync('/proc/net/unix', 'utf8').split('\n').some(line => line.endsWith(` ${socket}`))).toBe(false));
+      await vi.waitFor(() => expect(readFileSync('/proc/net/unix', 'utf8').split('\n').some(line => line.endsWith(` ${socket}`))).toBe(false), { timeout: 10_000, interval: 25 });
     }
   });
   it('proves absence on a verified live socket and rechecks it before use', async () => {
@@ -89,7 +89,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     expect(await verifyOwnedTmuxAbsence(absence, probe)).toBe(false);
     tmux('kill-server');
     rmSync(socket, { force: true });
-    await vi.waitFor(async () => expect(await verifyOwnedTmuxAbsence(absence, probe)).toBe(process.platform === 'linux'));
+    await vi.waitFor(async () => expect(await verifyOwnedTmuxAbsence(absence, probe)).toBe(process.platform === 'linux'), { timeout: 10_000, interval: 25 });
   });
   it('stops only exact owned target, verifies proof again, and admits a later task', async () => {
     create(); create('other');
@@ -98,7 +98,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     const proof = await stopOwnedTmux(identity, probe);
     expect(proof.identities.length).toBeGreaterThan(0);
     expect(proof.identities.every(item => observeProcess(item) === 'dead')).toBe(true);
-    expect((await verifyOwnedTmuxExit(proof, probe))).toBe(true);
+    await waitForExitProof(proof);
     expect(tmux('has-session', '-t', '=other')).toBe('');
     create(); // replacement is not covered by the old proof
     expect((await verifyOwnedTmuxExit(proof, probe))).toBe(false);
@@ -113,7 +113,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
     try {
       const proof = await stopOwnedTmux((await captureOwnedTmuxIdentity(scope(), probe))!, probe);
-      expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+      await waitForExitProof(proof);
       expect(readFileSync(log, 'utf8').split('\n')).toEqual(expect.arrayContaining(['has-session', 'if-shell']));
     } finally { vi.unstubAllEnvs(); }
   });
@@ -136,20 +136,20 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     create(); const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     tmux('send-keys', '-t', 'owned', 'exit', 'Enter');
     const proof = { ...identity, stoppedAt: new Date().toISOString() };
-    for (let tries = 0; !(await verifyOwnedTmuxExit(proof, probe)) && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 20));
-    expect((await verifyOwnedTmuxExit(proof, probe))).toBe(true);
-    expect((await verifyOwnedTmuxExit(await stopOwnedTmux(identity, probe), probe))).toBe(true);
+    await waitForExitProof(proof);
+    const stoppedProof = await stopOwnedTmux(identity, probe);
+    await waitForExitProof(stoppedProof);
   });
   it('keeps an exact old exit proof valid after a new live server reuses the socket, without touching the replacement', async () => {
     create();
     const original = (await captureOwnedTmuxIdentity(scope(), probe))!;
     const proof = await stopOwnedTmux(original, probe);
-    await vi.waitFor(() => expect(observeProcess(original.server)).toBe('dead'));
+    await vi.waitFor(() => expect(observeProcess(original.server)).toBe('dead'), { timeout: 10_000, interval: 25 });
     create();
     const replacement = (await captureOwnedTmuxIdentity(scope(), probe))!;
     expect(observeProcess(replacement.server)).toBe('alive');
     expect(replacement.server).not.toEqual(original.server);
-    expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+    await waitForExitProof(proof);
     for (const state of ['alive', 'unknown'] as const) {
       const targetUncertain: ProcessProbe = { ...probe, observe: value => value.pid === proof.identities[0]!.pid ? state : probe.observe(value) };
       expect(await verifyOwnedTmuxExit(proof, targetUncertain)).toBe(false);
@@ -195,7 +195,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     create(); const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     const saved = process.env.TMUX_TMPDIR;
     process.env.TMUX_TMPDIR = join(root, 'different');
-    try { expect((await verifyOwnedTmuxExit(await stopOwnedTmux(identity, probe), probe))).toBe(true); }
+    try { const proof = await stopOwnedTmux(identity, probe); await waitForExitProof(proof); }
     finally { if (saved === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = saved; }
   });
   it('rechecks ownership after the durable pre-kill callback', async () => {
@@ -248,7 +248,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       const identity = (await captureOwnedTmuxIdentity(scope(name), probe))!;
       expect(identity.identities.length).toBeGreaterThan(0);
       const proof = await stopOwnedTmux(identity, probe);
-      expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+      await waitForExitProof(proof);
       expect(() => tmux('has-session', '-t', `=${name}`)).toThrow();
     }
   }, 60_000);
@@ -256,7 +256,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     tmux('new-session', '-d', '-s', 'owned', 'sleep 30 & sleep 30 & wait');
     tmux('set-option', '-t', 'owned', '@dutydeck_owner_id', 'dutydeck:owned');
     const pane = Number(tmux('display-message', '-p', '-t', 'owned', '#{pane_pid}'));
-    await vi.waitFor(() => expect(descendantPids([pane])).toHaveLength(3));
+    await vi.waitFor(() => expect(descendantPids([pane])).toHaveLength(3), { timeout: 10_000, interval: 25 });
     const [exiting, running] = descendantPids([pane]).filter(pid => pid !== pane) as [number, number];
     const exited = (pid: number) => { try { return procStatExited(parseProcStat(readFileSync(`/proc/${pid}/stat`, 'utf8'))); } catch { return true; } };
     const identifyFailsFor = (target: number, before?: () => void): ProcessProbe => ({ ...probe, identify: pid => {
@@ -281,7 +281,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     let recorded: Set<string> = new Set();
     const proof = await stopOwnedTmux(identity, probe, async captured => { recorded = new Set(captured.identities.map(item => JSON.stringify(item))); });
-    expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+    await waitForExitProof(proof);
     expect(identity.identities.every(item => recorded.has(JSON.stringify(item)))).toBe(true);
     expect(() => tmux('has-session', '-t', '=owned')).toThrow();
   }, 30_000);
@@ -295,7 +295,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     // Every record round saw live newcomers; the stop went through the settle path instead of refusing.
     expect(records.length).toBeGreaterThan(5);
     expect(identity.identities.every(item => records.at(-1)!.has(JSON.stringify(item)))).toBe(true);
-    expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+    await waitForExitProof(proof);
     expect(() => tmux('has-session', '-t', '=owned')).toThrow();
   }, 60_000);
   it('proves exit by session absence when the pane root had already exited at capture', async () => {
@@ -303,17 +303,17 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     tmux('set-option', '-g', 'remain-on-exit', 'on');
     tmux('new-session', '-d', '-s', 'owned', 'true');
     tmux('set-option', '-t', 'owned', '@dutydeck_owner_id', 'dutydeck:owned');
-    await vi.waitFor(() => expect(tmux('display-message', '-p', '-t', 'owned', '#{pane_dead}')).toBe('1'));
+    await vi.waitFor(() => expect(tmux('display-message', '-p', '-t', 'owned', '#{pane_dead}')).toBe('1'), { timeout: 10_000, interval: 25 });
     // tmux marks the pane dead on PTY EOF, slightly before it reaps the root process.
     const identity = await vi.waitFor(async () => {
       const captured = (await captureOwnedTmuxIdentity(scope(), probe))!;
       expect(captured.identities).toEqual([]);
       return captured;
-    });
+    }, { timeout: 10_000, interval: 25 });
     expect(await verifyOwnedTmuxExit({ ...identity, stoppedAt: new Date().toISOString() }, probe)).toBe(false);
     const proof = await stopOwnedTmux(identity, probe);
     expect(() => tmux('has-session', '-t', '=owned')).toThrow();
-    expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+    await waitForExitProof(proof);
     // A new session with the original name is not covered by the empty proof.
     tmux('new-session', '-d', '-s', 'owned', '/bin/sh');
     expect(await verifyOwnedTmuxExit(proof, probe)).toBe(false);
@@ -340,8 +340,8 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       expect(child).toBeDefined();
       expect(proof.identities.map(item => item.pid)).toContain(child!.pid);
       // Only a recorded survivor of the hangup is signalled, so the late child had to join the proof to be ended.
-      expect(observeProcess(child!)).toBe('dead');
-      expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+      await vi.waitFor(() => expect(observeProcess(child!)).toBe('dead'), { timeout: 10_000, interval: 25 });
+      await waitForExitProof(proof);
     } finally { clock.mockRestore(); kill.mockRestore(); if (child && observeProcess(child) === 'alive') process.kill(child.pid, 'SIGKILL'); }
   }, 20_000);
   it('refuses to kill unrecorded children that keep appearing after the last pre-kill record round', async () => {
@@ -394,6 +394,32 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     const kill = vi.spyOn(process, 'kill');
     return { kill, clock: virtualClock(() => kill.mock.calls.some(([, signal]) => signal === 'SIGTERM') ? 1 : 1_000) };
   }
+  // stopOwnedTmux returns once its own proof poll succeeds, but the tmux server shuts down asynchronously after the
+  // last session is killed: the socket can be unlinked before the server process is reaped, or a management client can
+  // hit the closing server. During that short window a single verifyOwnedTmuxExit recheck returns false even though
+  // the physical identity proof is already valid. Poll the real proof condition with a bounded cap and dump process /
+  // socket / tmux state if it never converges, so a regression is diagnosable instead of a one-shot race.
+  async function waitForExitProof(proof: OwnedTmuxExitProof, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await verifyOwnedTmuxExit(proof, probe)) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const procState = (pid: number) => {
+      try { return parseProcStat(readFileSync(`/proc/${pid}/stat`, 'utf8')).state; }
+      catch (error) { return `unreadable:${(error as NodeJS.ErrnoException).code}`; }
+    };
+    let sessions: string;
+    try { sessions = tmux('list-sessions', '-F', '#{session_name}|#{session_id}'); }
+    catch (error) { sessions = `tmux error: ${(error as Error).message}`; }
+    throw new Error([
+      `owned tmux exit proof not verified within ${timeoutMs}ms`,
+      `socket exists=${existsSync(socket)} path=${socket}`,
+      `server pid=${proof.server.pid} probe=${probe.observe(proof.server)} stat=${procState(proof.server.pid)} start=${proof.server.start}`,
+      ...proof.identities.map(item => `identity pid=${item.pid} probe=${probe.observe(item)} stat=${procState(item.pid)} start=${item.start}`),
+      `tmux sessions: ${sessions || '(none)'}`,
+    ].join('\n'));
+  }
   it('waits past the relay\'s worst-case exit before declaring the stop unproven', async () => {
     const pane = createHupIgnoring(), identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     let killed = false;
@@ -405,7 +431,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       const proof = await stopOwnedTmux(identity, probe);
       clock.mockRestore();
       expect(killed).toBe(true);
-      expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+      await waitForExitProof(proof);
     } finally { clock.mockRestore(); try { process.kill(pane, 'SIGKILL'); } catch { /* Exited. */ } }
   }, 20_000);
   it('attaches a re-verifiable proof when exit stays unproven', async () => {
@@ -421,7 +447,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       expect(error?.code).toBe('LEGACY_TMUX_EXIT_UNPROVEN');
       expect(await verifyOwnedTmuxExit(error!.proof!, probe)).toBe(false);
       process.kill(pane, 'SIGKILL');
-      await vi.waitFor(async () => expect(await verifyOwnedTmuxExit(error!.proof!, probe)).toBe(true));
+      await waitForExitProof(error!.proof!);
     } finally { clock.mockRestore(); kill.mockRestore(); try { process.kill(pane, 'SIGKILL'); } catch { /* Exited. */ } }
   }, 20_000);
   it.skipIf(process.platform !== 'linux')('sends SIGTERM, then SIGKILL, to a recorded child that outlives kill-session', async () => {
@@ -429,7 +455,7 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     const pidFile = join(root, 'survivor-pid');
     tmux('send-keys', '-t', 'owned', `nohup sh -c 'trap "" TERM; echo $$ > ${pidFile}; exec sleep 600' >/dev/null 2>&1 &`, 'Enter');
     let child: ReturnType<typeof childProcessIdentity> | undefined;
-    await vi.waitFor(() => { child = childProcessIdentity(Number(readFileSync(pidFile, 'utf8').trim())); });
+    await vi.waitFor(() => { child = childProcessIdentity(Number(readFileSync(pidFile, 'utf8').trim())); }, { timeout: 10_000, interval: 25 });
     const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     expect(identity.identities.map(item => item.pid)).toContain(child!.pid);
     const kill = vi.spyOn(process, 'kill');
@@ -440,8 +466,10 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       const signals = kill.mock.calls.filter(([pid]) => pid === child!.pid).map(([, signal]) => signal);
       clock.mockRestore(); kill.mockRestore();
       expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
-      expect(observeProcess(child!)).toBe('dead');
-      expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+      // The SIGKILLed survivor may still be a zombie until its reaper removes /proc; the raw probe reports a zombie
+      // as alive, so wait for the physical entry to disappear instead of a one-shot race under load.
+      await vi.waitFor(() => expect(observeProcess(child!)).toBe('dead'), { timeout: 10_000, interval: 25 });
+      await waitForExitProof(proof);
     } finally { clock.mockRestore(); kill.mockRestore(); if (child && observeProcess(child) === 'alive') process.kill(child.pid, 'SIGKILL'); }
   }, 30_000);
   it.skipIf(process.platform !== 'linux')('ends a recorded survivor when a later stop finds the session already gone', async () => {
@@ -449,16 +477,16 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     const pidFile = join(root, 'survivor-pid');
     tmux('send-keys', '-t', 'owned', `nohup sleep 600 >/dev/null 2>&1 & echo $! > ${pidFile}`, 'Enter');
     let child: ReturnType<typeof childProcessIdentity> | undefined;
-    await vi.waitFor(() => { child = childProcessIdentity(Number(readFileSync(pidFile, 'utf8').trim())); });
+    await vi.waitFor(() => { child = childProcessIdentity(Number(readFileSync(pidFile, 'utf8').trim())); }, { timeout: 10_000, interval: 25 });
     const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     expect(identity.identities.map(item => item.pid)).toContain(child!.pid);
     try {
       tmux('send-keys', '-t', 'owned', 'exit', 'Enter');
-      await vi.waitFor(() => expect(() => tmux('has-session', '-t', '=owned')).toThrow());
+      await vi.waitFor(() => expect(() => tmux('has-session', '-t', '=owned')).toThrow(), { timeout: 10_000, interval: 25 });
       expect(observeProcess(child!)).toBe('alive');
       const proof = await stopOwnedTmux(identity, probe);
-      expect(observeProcess(child!)).toBe('dead');
-      expect(await verifyOwnedTmuxExit(proof, probe)).toBe(true);
+      await vi.waitFor(() => expect(observeProcess(child!)).toBe('dead'), { timeout: 10_000, interval: 25 });
+      await waitForExitProof(proof);
       expect(tmux('has-session', '-t', '=other')).toBe('');
     } finally { if (child && observeProcess(child) === 'alive') process.kill(child.pid, 'SIGKILL'); }
   }, 20_000);

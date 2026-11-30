@@ -2,6 +2,7 @@ import { createTestLarkCoordinator } from './coordinator-test-fixture.js';
 // direct 模式的场景包：decideDirect 的表驱动用例、执行 prompt 和收养字段，以及从 group-participation.test.ts 迁来的告警用例
 // （通过注册表加载内置告警包运行；记录、派发事件、订阅、确认单的结构变了，比较前经下面的投影换回原来的形状）。
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { createCollaborationSchema } from '../../../../packages/storage/src/collaboration-migration.js';

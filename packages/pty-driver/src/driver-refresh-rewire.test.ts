@@ -34,13 +34,13 @@ describe('terminal refresh across rewiring', () => {
     internals.backend = second.backend;
     await internals.wire(second.backend);
     second.emit('FRESH_MARKER\r\n');
-    await vi.waitFor(() => expect(internals.snapshot.viewportText()).toContain('FRESH_MARKER'));
+    await vi.waitFor(() => expect(internals.snapshot.viewportText()).toContain('FRESH_MARKER'), { timeout: 10_000, interval: 25 });
 
     stale.resolve('STALE_SCREEN');
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(internals.snapshot.viewportText()).not.toContain('STALE_SCREEN');
     expect(internals.snapshot.viewportText()).toContain('FRESH_MARKER');
     second.emit('LATER_MARKER\r\n');
-    await vi.waitFor(() => expect(internals.snapshot.viewportText()).toContain('LATER_MARKER'));
+    await vi.waitFor(() => expect(internals.snapshot.viewportText()).toContain('LATER_MARKER'), { timeout: 10_000, interval: 25 });
   });
 });

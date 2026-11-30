@@ -92,6 +92,7 @@ if (mode === 'success') {
   sendErr();
 } else if (mode === 'hang') {
   process.on('SIGTERM', () => process.exit(0));
+  fs.writeFileSync(path.join(process.cwd(), 'hang-ready'), 'ready');
   setInterval(() => {}, 10000);
 } else if (mode === 'hang_ignore_sigterm') {
   process.on('SIGTERM', () => {});
@@ -283,13 +284,25 @@ if (mode === 'success') {
     await setFakeEngineConfig({ mode: 'hang' });
 
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 150);
+    // 等真实子进程写好就绪标记（SIGTERM 处理器已安装）再 abort，替代固定 150ms：
+    // 低负载下不必空等，高负载下也不会在子进程就绪前触发中断。
+    const readyMarker = path.join(testRoot, 'hang-ready');
+    const abortAfterReady = (async () => {
+      const readyDeadline = Date.now() + 5000;
+      while (!fs.existsSync(readyMarker)) {
+        if (Date.now() > readyDeadline) throw new Error('hang child did not write the ready marker');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      controller.abort();
+    })();
 
     try {
       await runInsightProcess(baseOpts({ signal: controller.signal, deadline: Date.now() + 10000 }) as any);
       expect.fail('Should have been aborted');
     } catch (err: unknown) {
       expect((err as SessionInsightProcessError).code).toBe('INSIGHT_INTERRUPTED');
+    } finally {
+      await abortAfterReady;
     }
   });
 

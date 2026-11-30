@@ -21,6 +21,11 @@ import { explicitFinalTextReceiptReader, resolveExplicitFinalContext } from './e
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// 显式终态交付/重启对账都跨真实管线；默认 1s waitFor 上限在高负载下会误判，统一放宽到 10s，显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const event = (id: string, text = '改一下登录逻辑'): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
@@ -36,7 +41,8 @@ const verificationRecord = (patch: Partial<VerificationResponse> = {}): Verifica
 
 async function harness(options: { polish?: ReplyPolish; verificationCommand?: string; verifications?: VerificationResponse[]; fail?: boolean; interrupted?: boolean; reaction?: boolean; text?: string; p2p?: boolean; groupMention?: boolean; botOrigin?: boolean } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-resultcard-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 每用例独立内存库；重启用例只重建 coordinator 并复用同一 repos，不重新打开数据库文件。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const runtime = new DutydeckRuntime(repos, {

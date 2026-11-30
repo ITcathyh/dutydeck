@@ -10,6 +10,7 @@ import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { persistedReplyTarget } from './persisted-card-task.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -95,7 +96,7 @@ async function harness(options: { verificationCommand?: string; verifications?: 
   };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const createCoordinator = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot',
-    undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config });
+    undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, deferredCloseMs: 10 });
   const coordinator = createCoordinator();
   await coordinator.initializeWorkflows(config);
   cleanups.push(async () => { coordinator.stop(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); });

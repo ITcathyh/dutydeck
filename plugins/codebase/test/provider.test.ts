@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Session, TaskRecord } from '@dutydeck/shared';
 import { createRepositories, executionTaskId } from '@dutydeck/storage';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CiProviderRegistry } from '../../../apps/server/src/ci-providers.js';
 import { CiWebhookService, type CiNotice } from '../../../apps/server/src/ci-webhook.js';
 import { createCodebaseProvider, parseCodebaseEvent, repositoryFromRemote, verifyCodebaseWebhook } from '../provider.mjs';
@@ -15,6 +15,11 @@ const run = promisify(execFile);
 const secret = 'hook-secret-for-tests';
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+// 四个 webhook 用例共用同一个内容固定的只读 git 工作区（用例只做 rev-parse），
+// 把约十次 git 子进程的建仓成本从每用例一次降为 describe 级一次；每个用例的
+// 内存数据库、CiWebhookService 与订阅仍在 fixture() 内独立创建。
+let sharedGit: { root: string; cwd: string; head: () => Promise<string> } | undefined;
 
 describe('CI webhook 校验', () => {
   const request = (headers: Record<string, string>, body = '{"type":"codebase.pipeline"}', token?: string) => ({ rawBody: Buffer.from(body), headers, ...(token ? { query: { token } } : {}) });
@@ -72,24 +77,9 @@ describe('CI webhook 校验', () => {
   });
 });
 
-/** 工作区 origin 写成示例代码托管地址，推送经 pushInsteadOf 落到本地裸仓库。 */
+/** 工作区 origin 写成示例代码托管地址，推送经 pushInsteadOf 落到本地裸仓库；建仓在 describe 级 beforeAll 完成。 */
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'dutydeck-codebase-ci-'));
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const remote = join(root, 'remote.git');
-  const cwd = join(root, 'work');
-  const git = async (...args: string[]) => (await run('git', ['-C', cwd, ...args])).stdout.trim();
-  await run('git', ['init', '-q', '--bare', remote]);
-  await run('git', ['init', '-q', cwd]);
-  await git('config', 'user.email', 'test@example.com');
-  await git('config', 'user.name', 'Test');
-  await git('checkout', '-q', '-b', 'feat/ci');
-  await writeFile(join(cwd, 'app.ts'), 'export const value = 1;\n');
-  await git('add', '.');
-  await git('commit', '-qm', 'initial');
-  await git('remote', 'add', 'origin', 'git@git.example.com:group/repo.git');
-  await git('config', `url.${remote}.pushInsteadOf`, 'git@git.example.com:group/repo.git');
-  await git('push', '-q', 'origin', 'HEAD:feat/ci');
+  const cwd = sharedGit!.cwd;
 
   const now = { value: Date.parse('2026-09-25T08:00:00.000Z') };
   const session: Session = { id: 'ses_ci', agentId: 'codex', state: 'idle', cwd, runId: 'run_1', source: 'lark', sourceId: 'cli_app:oc_chat:group', createdAt: '2026-09-25T00:00:00.000Z', updatedAt: '2026-09-25T00:00:00.000Z' };
@@ -125,12 +115,35 @@ async function fixture() {
     id, type: 'codebase.pipeline', repository: 'group/repo', branch: 'feat/ci', sha, status,
     pipeline: { id: '42', url: 'https://git.example.com/group/repo/pipelines/42' }, operator: 'alice', failures
   });
-  return { now, tasks, dispatches, notices, service, subscription, post, pipeline, head: () => git('rev-parse', 'HEAD') };
+  return { now, tasks, dispatches, notices, service, subscription, post, pipeline, head: () => sharedGit!.head() };
 }
 
 const unitFailure = [{ job: 'unit-test', stage: 'test', reason: 'script_failure', log: 'FAIL src/math.test.ts > adds\nAssertionError: expected 3 to be 4' }];
 
 describe('CI 插件接入宿主的 webhook', () => {
+  beforeAll(async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dutydeck-codebase-ci-shared-'));
+    const remote = join(root, 'remote.git');
+    const cwd = join(root, 'work');
+    const git = async (...args: string[]) => (await run('git', ['-C', cwd, ...args])).stdout.trim();
+    await run('git', ['init', '-q', '--bare', remote]);
+    await run('git', ['init', '-q', cwd]);
+    await git('config', 'user.email', 'test@example.com');
+    await git('config', 'user.name', 'Test');
+    await git('checkout', '-q', '-b', 'feat/ci');
+    await writeFile(join(cwd, 'app.ts'), 'export const value = 1;\n');
+    await git('add', '.');
+    await git('commit', '-qm', 'initial');
+    await git('remote', 'add', 'origin', 'git@git.example.com:group/repo.git');
+    await git('config', `url.${remote}.pushInsteadOf`, 'git@git.example.com:group/repo.git');
+    await git('push', '-q', 'origin', 'HEAD:feat/ci');
+    sharedGit = { root, cwd, head: () => git('rev-parse', 'HEAD') };
+  });
+  afterAll(async () => {
+    if (sharedGit) await rm(sharedGit.root, { recursive: true, force: true });
+    sharedGit = undefined;
+  });
+
   it('订阅结果带上提供方名字', async () => {
     const f = await fixture();
     expect(f.subscription).toMatchObject({ provider: 'codebase', providerName: 'CI 流水线', repository: 'group/repo', branch: 'feat/ci' });

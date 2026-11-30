@@ -1,5 +1,6 @@
 import { createTestLarkStorage } from './coordinator-test-fixture.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createLarkCardService, LarkServiceError } from './service.js';
 import { tmpdir } from 'node:os';

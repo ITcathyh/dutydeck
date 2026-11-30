@@ -1,13 +1,19 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRepositories } from './index.js';
+import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
 
 const isSupportedPlatform = process.platform === 'linux' || process.platform === 'darwin';
 const suite = isSupportedPlatform ? describe : describe.skip;
+
+// The worker runs as a bundle from source: a --import tsx child pays a cold start per spawn and
+// resolves workspace packages through their built dist entries, which a fresh worktree has not built.
+const macosControlWorker = lazyBundleForTest('macos-control-worker', fileURLToPath(new URL('../tests/macos-control-worker.mts', import.meta.url)));
+afterAll(() => macosControlWorker.cleanup());
 
 suite('Real platform database control integration (Linux / Darwin)', () => {
   const directories: string[] = [];
@@ -37,10 +43,10 @@ suite('Real platform database control integration (Linux / Darwin)', () => {
   }
 
   async function spawnWorker(dbPath: string) {
-    const workerScript = fileURLToPath(new URL('../tests/macos-control-worker.mts', import.meta.url));
+    const workerScript = await macosControlWorker.path();
     const child = spawn(
       process.execPath,
-      ['--conditions=development', '--import', 'tsx', workerScript],
+      [workerScript],
       {
         stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
         // Explicit conflicting parent locale/TZ to verify tools and identity isolation

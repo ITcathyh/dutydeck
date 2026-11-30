@@ -14,8 +14,6 @@ import { GrokTranscriptTailer, mapGrokEntry, resolveGrokUpdatesPath } from './gr
 import { TraexTranscriptTailer, mapTraexEntry, resolveTraexRolloutPath } from './traex.js';
 import { createTranscriptTailer, TRANSCRIPT_ADAPTER_IDS } from './index.js';
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 /**
  * Poll an assertion until it passes or times out. Assertion SEMANTICS are
  * unchanged — the same expect() calls run, retried to absorb the tailer's
@@ -309,8 +307,8 @@ describe('GrokTranscriptTailer', () => {
     tailer.start();
 
     appendFileSync(file, '{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"PAR');
-    // Several poll intervals with no newline: nothing may be emitted yet.
-    await sleep(150);
+    // flush 确定性读到 EOF：没有换行的半行必须留在缓冲里，不得提前发出事件。
+    await tailer.flush();
     expect(events).toHaveLength(0);
 
     appendFileSync(file, 'TIAL"}}}}\n');

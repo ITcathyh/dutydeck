@@ -135,7 +135,10 @@ tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
         agent.args = ['-c', "printf '%s\\n' '──────────' '❯' '──────────' '? for shortcuts'; sleep 30"];
       }
       const events: NormalizedDriverEvent[] = [];
-      const driver = new PtyCliDriver({ agent, adapter, backend, onEvent(event) { events.push(event); }, onExit() {}, sessionId });
+      const driver = new PtyCliDriver({ agent, adapter, backend, onEvent(event) { events.push(event); }, onExit() {}, sessionId,
+        // The matrix only exercises readiness then synchronous transport rejection; short settle windows keep the
+        // real tmux pane lifecycle without paying production quiet/drain delays per case.
+        timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } });
       try {
         await driver.start();
         if (adapterId === 'traex') await waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('Context 100% left'));

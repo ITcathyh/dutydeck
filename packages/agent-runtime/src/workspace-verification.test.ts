@@ -291,10 +291,11 @@ describe('user-command verification evidence', () => {
   it('reaps redirected background commands before accepting verification evidence', async () => {
     const source = repository(); const h = open(':memory:'); await h.runtime.initialize([agent]);
     const session = await h.runtime.start({ agentId: agent.id, cwd: source });
-    const result = await h.runtime.runVerification(session.id, { command: '(sleep 1; echo escaped >> tracked.txt) >/dev/null 2>&1 &' });
+    const result = await h.runtime.runVerification(session.id, { command: '(sleep 0.2; echo escaped >> tracked.txt) >/dev/null 2>&1 &' });
     expect(result).toMatchObject({ status: 'passed', stale: false });
     await h.runtime.stop(session.id);
-    await new Promise(resolve => setTimeout(resolve, 1_100));
+    // Wait well past the backgrounded command's own delay: a reaping failure would let its echo land here.
+    await new Promise(resolve => setTimeout(resolve, 500));
     expect(readFileSync(join(source, 'tracked.txt'), 'utf8')).toBe('baseline\n');
   });
 

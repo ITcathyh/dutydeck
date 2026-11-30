@@ -1,8 +1,7 @@
+import '../../../../tests/support/fast-wait-for.js';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { stat } from 'node:fs/promises';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { agentConfigSchema, type AgentConfig } from '@dutydeck/shared';
@@ -14,8 +13,8 @@ afterEach(async () => { vi.useRealTimers(); for (const cleanup of cleanups.splic
 const config = { appId: 'cli_polish', defaultAgentId: 'primary', defaultModel: 'primary-model', replyPolishEnabled: true, replyPolishAgentId: 'editor' } as StoredLarkConfig;
 
 async function harness(edit: (material: string) => string | null = text => JSON.stringify({ text: text.replace('值得注意的是，', '') }), timeoutMs = 3000) {
-  const directory = await mkdtemp(join(tmpdir(), 'reply-polish-test-'));
-  const repos = createRepositories(join(directory, 'test.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 每个用例独立内存库；polisher 的隔离会话目录由 reply-polish 自己创建和清理。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   const starts: AgentConfig[] = [];
   const prompts: string[] = [];
   const runtime = new DutydeckRuntime(repos, {
@@ -40,7 +39,7 @@ async function harness(edit: (material: string) => string | null = text => JSON.
   await runtime.initialize([agentConfigSchema.parse({ id: 'editor', name: 'Editor', command: process.execPath, protocol: 'acp', model: 'editor-default' })]);
   const log = { warn: vi.fn() };
   const polisher = new LarkReplyPolisher({ runtime, repos, timeoutMs, log });
-  cleanups.push(async () => { await runtime.shutdown(); repos.close(); await rm(directory, { recursive: true, force: true }); });
+  cleanups.push(async () => { await runtime.shutdown(); repos.close(); });
   return { runtime, repos, starts, prompts, polisher, log };
 }
 

@@ -78,6 +78,14 @@ function renderWithClient(ui: React.ReactElement) {
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
+// 多数用例共用的标准三查询 mock：单个 mockBot、空群列表、空模型列表。
+// 需要自定义 bot/群的用例仍内联覆盖，或用本文件内的 stubTwoBots / mockQueries。
+function stubStandardQueries(bot: LarkBotConfig = mockBot) {
+  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [bot], listeningDisabled: false });
+  vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
+  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+}
+
 describe('BotManagement component', () => {
   it('渲染 Bot 列表并展示选中的 Bot 详情与参与群聊', async () => {
     vi.spyOn(api, 'larkConfig').mockResolvedValue({
@@ -182,9 +190,7 @@ describe('BotManagement component', () => {
 
   it('文字优化默认关闭，保存独立 Agent 和模型并保留主模型', async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+    stubStandardQueries();
     const saved = { ...mockBot, revision: 4, replyPolishEnabled: true, replyPolishAgentId: 'editor', replyPolishModel: 'editor-model', replyPolishTimeoutMs: 120000 };
     const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [saved], listeningDisabled: false });
     renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={[...mockAgents, { id: 'editor', name: 'Editor', protocol: 'acp', permissionMode: 'ask' }, { id: 'terminal', name: 'Terminal', protocol: 'pty-cli', permissionMode: 'full-trust' }]}/>);
@@ -247,9 +253,7 @@ describe('BotManagement 会话记忆', () => {
   const memoryBot: LarkBotConfig = { ...mockBot, memoryEnabled: true };
   it('普通 Bot 旧配置缺字段时默认关闭，开启后显示下属设置', async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+    stubStandardQueries();
 
     renderWithClient(
       <BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>
@@ -657,9 +661,7 @@ describe('BotManagement 会话记忆', () => {
 
 describe('BotManagement 布局与状态诚实', () => {
   it('桌面 list/detail，窄屏进详情后有返回列表的路', async () => {
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+    stubStandardQueries();
 
     const { container } = renderWithClient(
       <BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>
@@ -844,9 +846,7 @@ describe('Bot 默认群参与模式', () => {
 
   it('旧配置默认关闭，放弃修改会还原', async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+    stubStandardQueries();
     renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
     const select = await screen.findByRole('combobox', { name: '默认群参与模式' });
     expect((select as HTMLSelectElement).value).toBe('off');
@@ -1101,9 +1101,7 @@ it('preserves independent model drafts across unmount and submits explicit clear
 
 it('keeps optional model overrides collapsed and empty when saving unrelated changes', async () => {
   const user = userEvent.setup();
-  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-  vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+  stubStandardQueries();
   const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
   renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
   const optional = (await screen.findByText('可选：分别设置群判定和回复模型')).closest('details')!;
@@ -1203,9 +1201,7 @@ describe('idle context compaction configuration', () => {
 describe('ADHD 友好输出', () => {
   it('旧配置默认不勾选，勾选后保存带上 adhdMode', async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+    stubStandardQueries();
     const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...mockBot, revision: 4, adhdMode: true }], listeningDisabled: false });
     renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
     const toggle = await screen.findByRole('checkbox', { name: 'ADHD 友好输出' }) as HTMLInputElement;
@@ -1224,8 +1220,7 @@ describe('BotManagement 角色设置', () => {
   };
 
   it('旧配置没有角色字段时输入框为空且不提示未保存', async () => {
-    stubQueries();
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
+    stubStandardQueries();
     renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
     await waitFor(() => expect(screen.getByRole('heading', { name: '测试助手' })).toBeTruthy());
     expect((screen.getByLabelText('角色名称') as HTMLInputElement).value).toBe('');
@@ -1341,9 +1336,7 @@ it('displays a saved reaction emoji and lets the operator clear it', async () =>
 
 it('defaults busy triage off and saves the enabled bot setting', async () => {
   const user = userEvent.setup();
-  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot], listeningDisabled: false });
-  vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+  stubStandardQueries();
   const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...mockBot, busyTriage: true }], listeningDisabled: false });
   renderWithClient(<BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
   const toggle = await screen.findByRole('checkbox', { name: '忙时先判断' }) as HTMLInputElement;

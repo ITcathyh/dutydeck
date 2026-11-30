@@ -154,8 +154,10 @@ describe('JsonlTransport turn completion protocol', () => {
     const p = transport.send('normal').then(() => { sendResolved = true; });
 
     // 等待子进程完成并发出 completed（子进程已收到内容并输出完成）
-    await vi.waitFor(() => expect(releaseWriteCallback).toBeDefined());
-    await new Promise(r => setTimeout(r, 60));
+    await vi.waitFor(() => expect(releaseWriteCallback).toBeDefined(), { timeout: 3_000, interval: 10 });
+    // 条件等待 completed 确实被 transport 接收（双条件里只剩 write callback 未放行），
+    // 替代固定 60ms：高负载下也保证断言时「completed 先到、write callback 被扣住」的竞态成立。
+    await vi.waitFor(() => expect((transport as any).activeTurn?.completedReceived).toBe(true), { timeout: 3_000, interval: 10 });
 
     // 双条件契约：write callback 未返回成功前，即使收到 completed，send 依然保持 pending！
     expect(sendResolved).toBe(false);
@@ -285,7 +287,8 @@ describe('JsonlTransport turn completion protocol', () => {
 
     try {
       const sendPromise = transport.send('hang-forever').catch(err => err.message);
-      await new Promise(r => setTimeout(r, 20));
+      // send 在首个 await 之后才登记 activeTurn；条件等待轮次建立，替代固定 20ms。
+      await vi.waitFor(() => expect((transport as any).activeTurn).toBeTruthy(), { timeout: 3_000, interval: 10 });
 
       // 中断失败时绝不冒充成功，必须向调用方抛错！
       await expect(transport.interrupt()).rejects.toThrow(/did not exit/i);
@@ -317,7 +320,8 @@ describe('JsonlTransport turn completion protocol', () => {
 
     // 使用 hang-forever 保证子进程在收到指令后不发 completed，维持轮次活动
     const sendPromise = transport.send('hang-forever').catch(err => err);
-    await new Promise(r => setTimeout(r, 20));
+    // 等活动轮次登记后再注入流错误，确保错误归属到该轮次，替代固定 20ms。
+    await vi.waitFor(() => expect((transport as any).activeTurn).toBeTruthy(), { timeout: 3_000, interval: 10 });
 
     // 模拟 stdout 流抛错
     const stdout = (transport as any).current.child.stdout;

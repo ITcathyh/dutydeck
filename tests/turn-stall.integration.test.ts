@@ -23,6 +23,28 @@ setInterval(() => { if (!resumed && existsSync('resume')) { resumed = true; proc
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.restoreAllMocks(); });
 
+/**
+ * 等回显后的原始终端流连续 quietMs 没有新事件：之后计入静默的输出时间戳才属于这一轮。
+ * 用条件安静窗口替代固定 1s 等待；卡顿判定阈值是 3 分钟，窗口长短不影响后续大幅前移的时钟。
+ */
+async function waitForTerminalQuiet(sessionId: string, runtime: DutydeckRuntime, quietMs = 200) {
+  const deadline = Date.now() + 10_000;
+  let lastCount = -1;
+  let quietSince = 0;
+  while (Date.now() < deadline) {
+    const count = (await runtime.getEvents(sessionId)).filter(event => event.type === 'raw_terminal').length;
+    const now = Date.now();
+    if (count !== lastCount) {
+      lastCount = count;
+      quietSince = now;
+    } else if (now - quietSince >= quietMs) {
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error('terminal output did not settle');
+}
+
 async function harness() {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-turn-stall-'));
   const fixture = join(cwd, 'stuck-cli.mjs');
@@ -53,7 +75,7 @@ async function harness() {
   const settle = async (taskId: string) => {
     await vi.waitFor(async () => expect(await status(taskId)).toBe('running'));
     await vi.waitFor(async () => expect((await runtime.getEvents(session.id)).some(event => event.type === 'raw_terminal' && String((event.data as any).text).includes('stuck work'))).toBe(true), { timeout: 10_000 });
-    await new Promise(resolve => setTimeout(resolve, 1_000));
+    await waitForTerminalQuiet(session.id, runtime);
   };
   return { cwd, runtime, session, drivers, status, settle, advance: (ms: number) => { offset += ms; } };
 }

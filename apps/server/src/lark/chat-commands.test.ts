@@ -40,6 +40,12 @@ vi.mock('../agent-models.js', async importOriginal => ({
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// 命令回执/队列/分身都跨真实 Runtime + SQLite；默认 1s waitFor 上限在高负载（含真实 git worktree）下偏紧，
+// 统一默认 10s，条件成立即返回，显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
@@ -55,7 +61,8 @@ const mentioning = (id: string, text: string, member: { openId?: string; name: s
 
 async function harness(options: { native?: boolean; answer?: boolean; managedGroup?: boolean; configPatch?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; hold?: (prompt: string) => Promise<void> | undefined; reportIdle?: boolean; switching?: { model?: boolean; effort?: boolean }; workspaceRoot?: string } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-commands-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 每用例独立内存库；git worktree / claude 会话标记仍写在 cwd 临时目录，不受影响。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let release: (() => void) | undefined;
   const gate = new Promise<void>(done => { release = done; });
   const prompts: string[] = [];

@@ -30,9 +30,10 @@ function generate(db: Database.Database, session: string, other: string, random:
   const pick = <T>(items: T[]) => items[Math.floor(random() * items.length)]!;
   const tasks = ['t1', 't2', 't3'].filter(() => random() < 0.8).map(id => `${session}-${id}`);
   const statuses = settled ? ['completed', 'failed', 'cancelled'] : ['completed', 'failed', 'cancelled', 'running', 'reconcile_required', 'queued', null];
+  const insertTask = db.prepare("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES (?,?,'p',?,'','')");
   for (const id of tasks) {
     const status = pick(statuses);
-    if (status) db.prepare("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES (?,?,'p',?,'','')").run(id, settled || random() < 0.9 ? session : other, status);
+    if (status) insertTask.run(id, settled || random() < 0.9 ? session : other, status);
   }
   const insert = db.prepare('INSERT INTO events (id,session_id,sequence,type,timestamp,data,task_id,attempt_id) VALUES (?,?,?,?,?,?,?,?)');
   const shape = random();
@@ -64,6 +65,10 @@ it('matches the v46 history projection as a whole outline on random sessions', (
   const db = database();
   // Coverage is measured with the v46 statements, so it does not depend on how the outline is read now.
   const before = { boundaries: legacyStatement('boundaries'), unprompted: legacyStatement('unprompted'), parts: legacyStatement('parts') };
+  // The same SQL is prepared once for the whole 1500-session loop instead of recompiling per session/range.
+  const boundariesStmt = db.prepare(before.boundaries);
+  const partsStmt = db.prepare(before.parts);
+  const unpromptedStmt = db.prepare(before.unprompted);
   let seed = 1;
   const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
   const coverage = { multiTurn: 0, multiTerminal: 0, empty: 0, unprompted: 0, parts: 0 };
@@ -71,14 +76,14 @@ it('matches the v46 history projection as a whole outline on random sessions', (
     for (let iteration = 0; iteration < 1500; iteration++) {
       const session = `s${iteration}`;
       generate(db, session, `x${iteration}`, random, iteration % 3 === 0);
-      const boundaries = db.prepare(before.boundaries).all(session, session) as Array<{ first: number; last: number }>;
-      for (const range of boundaries) if (db.prepare(before.parts).all(session, range.first, range.last).length) coverage.parts++;
+      const boundaries = boundariesStmt.all(session, session) as Array<{ first: number; last: number }>;
+      for (const range of boundaries) if (partsStmt.all(session, range.first, range.last).length) coverage.parts++;
       const outline = readHistoryOutline(db, session), reference = readLegacyHistoryOutline(db, session);
       expect(isDeepStrictEqual(outline, reference) && JSON.stringify(outline) === JSON.stringify(reference)).toBe(true);
       if (boundaries.length > 1) coverage.multiTurn++;
       if (outline.turns.length > 1) coverage.multiTerminal++;
       if (!boundaries.length) coverage.empty++;
-      if ((db.prepare(before.unprompted).get(session, session) as { first: number | null }).first !== null) coverage.unprompted++;
+      if ((unpromptedStmt.get(session, session) as { first: number | null }).first !== null) coverage.unprompted++;
     }
   } finally { db.close(); }
   for (const [name, value] of Object.entries(coverage)) expect(value, name).toBeGreaterThan(20);

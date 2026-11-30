@@ -18,6 +18,7 @@ import { LarkConfirmCards } from './confirm-cards.js';
 import { setLarkTurnDiffSigner } from './detail-link.js';
 import { larkTurnDiffElement, requestLarkTurnDiffReview } from './turn-diff.js';
 import { buildTurnDiffReviewPrompt, createTurnDiffObserver } from '../turn-diff.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const run = promisify(execFile);
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -165,7 +166,8 @@ describe('飞书里的「查看改动」', () => {
     // 新一轮挂在确认卡下面。
     const next = await h.result(reviewCardId);
     expect(next.sessionId).toBe(saved.sessionId);
-    await new Promise(resolve => setTimeout(resolve, 200));
+    // 重复确认在 LarkConfirmCards 的 CAS 状态处同步返回「已经处理过了」（confirm-cards.ts:118），
+    // 且第二轮已通过 h.result 等到投递完成；不会再有第三次派发。
     expect(h.prompts).toHaveLength(2);
   });
 });

@@ -236,7 +236,8 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     expect(h.texts()).toContain('「在原对话继续」继续');
     // 同一张卡再点只回执，不再发第二次。
     expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: result.messageId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: expect.stringContaining('已经「在原对话继续」了') });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 重复点击命中 continue=done 直接回执；等继续认领终态落定后确认没有第 4 个 prompt。
+    await until(async () => (JSON.parse(await h.repos.config.get('lark.continue.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'done');
     expect(h.prompts).toHaveLength(3);
   });
 
@@ -300,7 +301,8 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     await until(() => h.lastUpdate(held.card_message_id!)?.markdown?.includes('**已在原对话继续**'));
     // 对账再跑也不会把收尾改回去。
     await h.coordinator.reconcile(h.config);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 等对账后的最后一次卡面更新仍保留「已在原对话继续」，再核对卡面内容。
+    await until(() => h.lastUpdate(held.card_message_id!)?.markdown?.includes('**已在原对话继续**'));
     expect(h.lastUpdate(held.card_message_id!).markdown).toContain('**已在原对话继续**');
   });
 
@@ -410,7 +412,8 @@ describe('服务启动时按同样规则处理已有记录', () => {
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
     expect(buttonTexts(h.lastUpdate(cardId))).toEqual(expect.arrayContaining(['在原对话继续', '重新执行', '放弃']));
     await h.coordinator.reconcile(h.config);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 旧轮后面还排着消息：安静收口不成立，等 redispatch held 决策落定后再核对任务状态与副作用计数。
+    await until(async () => (JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'held');
     expect((await h.tasks()).map(task => task.status)).toEqual(['reconcile_required', 'queued']);
     expect(await h.repos.config.get('lark.settled.app.om_first.1')).toBeUndefined();
     expect(h.prompts).toHaveLength(1);
@@ -803,7 +806,8 @@ describe('收尾操作与控制语的并发和失败', () => {
       JSON.stringify({ ...held, phase: 'claimed', boot: h.coordinator.parts.state.relaunchBoot }))).toBe(true);
     expect(await h.coordinator.handleAction(callbackValueOf(card, 'continue_in_place'), 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
       .toMatchObject({ type: 'warning' });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 竞争认领未被 continue 改写：redispatch 记录仍是测试预置的 claimed，动作在 CAS 竞争处直接回执。
+    await until(async () => (JSON.parse(await h.repos.config.get(key) ?? '{}') as { phase?: string }).phase === 'claimed');
     expect((await h.tasks())[0]).toMatchObject({ status: 'reconcile_required' });
     expect(h.texts()).not.toContain('「在原对话继续」继续');
     expect(h.prompts).toHaveLength(1);

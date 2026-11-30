@@ -16,9 +16,9 @@ describe('Herdr environment at real PTY launch',()=>{
     const output=join(cwd,'env.json'),script=join(cwd,'cli.mjs');
     writeFileSync(script,`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(output)},JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([key])=>/^HERDR_/i.test(key)||key.startsWith('dutydeck_herdr_')))));process.stdout.write('READY\\n');setInterval(()=>{},1000);`);
     const env={dutydeck_herdr_session:'dutydeck-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',dutydeck_herdr_command:"'/node' '/runtime/cli.js' session herdr --",HERDR_PANE_ID:'fake:p1'};
-    const driver=new PtyCliDriver({agent:{id:'fixture',name:'Fixture',command:process.execPath,args:[],protocol:'pty-cli',cwd,env,permissionMode:'ask',timeout:10,capabilities:{pause:false,resume:true},builtin:false},adapter:{id:'fixture',capabilities:{resume:true},buildArgs:()=>[script],writeInput:()=>{},completionPattern:/DONE/},backend:kind==='tmux'?new TmuxBackend(`dd-herdr-${process.pid}`,{ownerId:'herdr-test'}):new PtyBackend(),onEvent:()=>{},onExit:()=>{},sessionId:'ses_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'});
+    const driver=new PtyCliDriver({agent:{id:'fixture',name:'Fixture',command:process.execPath,args:[],protocol:'pty-cli',cwd,env,permissionMode:'ask',timeout:10,capabilities:{pause:false,resume:true},builtin:false},adapter:{id:'fixture',capabilities:{resume:true},buildArgs:()=>[script],writeInput:()=>{},completionPattern:/DONE/},backend:kind==='tmux'?new TmuxBackend(`dd-herdr-${process.pid}`,{ownerId:'herdr-test'}):new PtyBackend(),onEvent:()=>{},onExit:()=>{},sessionId:'ses_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',timings:{quiescenceMs:100,spinnerGuardMs:100,terminalDrainMs:300}});
     drivers.push(driver);await driver.start();
-    await expect.poll(()=>JSON.parse(readFileSync(output,'utf8'))).toEqual({dutydeck_herdr_session:env.dutydeck_herdr_session,dutydeck_herdr_command:env.dutydeck_herdr_command});
+    await expect.poll(()=>JSON.parse(readFileSync(output,'utf8')),{timeout:10_000,interval:25}).toEqual({dutydeck_herdr_session:env.dutydeck_herdr_session,dutydeck_herdr_command:env.dutydeck_herdr_command});
     expect(process.env.HERDR_PANE_ID).toBe('user:p1');
   });
 });

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { __testOnly_resetLarkGate } from './api-gate.js';
 import { createLarkCardService, type LarkCardService } from './service.js';
 

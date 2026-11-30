@@ -36,7 +36,8 @@ describe('Claude auto memory marker on terminal relaunch', () => {
     const agent = { id: 'fixture', name: 'fixture', command: process.execPath, args: [fixture], protocol: 'pty-cli', cwd, env,
       permissionMode: 'full-trust', timeout: 60, capabilities: { pause: false, resume: true }, builtin: false } as AgentConfig;
     const backendName = `auto-memory-${name.replace(/\W+/g, '-')}`;
-    const driver = new PtyCliDriver({ agent, adapter, sessionId, backend: new TmuxBackend(backendName, { ownerId: `dutydeck:${sessionId}` }), processProbe: { identify: childProcessIdentity, observe: observeProcess }, onEvent() {}, onExit() {} });
+    // 确定性 node 夹具 + 私有 tmux：压缩检测窗口，argv/环境变量断言与真实 tmux 生命周期不变。
+    const driver = new PtyCliDriver({ agent, adapter, sessionId, backend: new TmuxBackend(backendName, { ownerId: `dutydeck:${sessionId}` }), processProbe: { identify: childProcessIdentity, observe: observeProcess }, onEvent() {}, onExit() {}, timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } });
     try {
       await driver.start();
       let launched: { argv: string[]; autoMemory: string | null } | undefined;

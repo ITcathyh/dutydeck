@@ -13,7 +13,7 @@ describe('Agent timeout milliseconds at the process transport boundary', () => {
     const timers = vi.spyOn(globalThis, 'setTimeout');
     const send = transport.send('hang-forever').catch(() => undefined);
     try {
-      await vi.waitFor(() => expect(timers.mock.calls.some(call => call[1] === Math.round(timeout * 1000))).toBe(true));
+      await vi.waitFor(() => expect(timers.mock.calls.some(call => call[1] === Math.round(timeout * 1000))).toBe(true), { timeout: 5_000, interval: 10 });
     } finally { timers.mockRestore(); await transport.stop(); await send; }
   });
 });

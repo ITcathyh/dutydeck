@@ -41,6 +41,14 @@ import { connectLarkOpenPlatformSession } from './open-platform-session.js';
 
 const connectMock = vi.mocked(connectLarkOpenPlatformSession);
 
+// 本文件的条件等待都跨越真实 coordinator + DutydeckRuntime + SQLite 管线。
+// fast-wait-for 只把轮询间隔降到 5ms，vi.waitFor 默认 1000ms 上限在共享高负载下会把
+// 「条件只是晚了几百毫秒成立」误判成失败（曾在全量高负载下 flaky）。这里把默认上限放到 10s：
+// 条件一成立 waitFor 立即返回，happy path 不增加耗时；调用处显式传入的 timeout 仍然优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { vi.useRealTimers(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
@@ -55,11 +63,13 @@ type HarnessMode = 'normal' | 'permission' | 'hang';
 async function harness(
   mode: HarnessMode = 'normal',
   options: { protocol?: 'acp' | 'pty-cli'; configPatch?: Partial<StoredLarkConfig>; answerChunks?: string[]; managedGroup?: boolean; executionPolicy?: ConstructorParameters<typeof LarkMessageCoordinator>[8]; participation?: LarkGroupParticipation | ((repos: ReturnType<typeof createRepositories>) => LarkGroupParticipation);
-    authorizeTask?: NonNullable<ConstructorParameters<typeof DutydeckRuntime>[1]>['authorizeTask']; sendOnly?: boolean } = {}
+    authorizeTask?: NonNullable<ConstructorParameters<typeof DutydeckRuntime>[1]>['authorizeTask']; sendOnly?: boolean; dbFile?: boolean } = {}
 ) {
   const protocol = options.protocol ?? 'acp';
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-uxp0-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 默认用内存库：每个用例独立连接即独立库，省掉每用例建文件库与删目录的磁盘开销；
+  // 只有需要第二个连接模拟跨进程删行的用例显式要文件库。
+  const repos = createRepositories(options.dbFile ? join(cwd, 'state.db') : ':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let broker!: RelayAskBroker;
   let release: (() => void) | undefined;
   const gate = new Promise<void>(done => { release = done; });
@@ -475,8 +485,8 @@ describe('S2 /help 只读翻页鉴权', () => {
 });
 
 describe('S4 文件型结果验收 reaction：先查 kv 后写、重启不重复、内联结果/同卡不加', () => {
-  async function fileHarness() {
-    const h = await harness('normal', { answerChunks: [`开头\n${'完整结果🙂'.repeat(5000)}\n末尾`] });
+  async function fileHarness(extra: Parameters<typeof harness>[1] = {}) {
+    const h = await harness('normal', { answerChunks: [`开头\n${'完整结果🙂'.repeat(5000)}\n末尾`], ...extra });
     await h.coordinator.handle(event('om_file', '生成长结果'), h.config);
     await h.waitDelivered(1);
     expect(h.service.replyFile).toHaveBeenCalledOnce();
@@ -549,7 +559,8 @@ describe('S4 文件型结果验收 reaction：先查 kv 后写、重启不重复
   });
 
   it('does not overwrite a mapping recreated with the same external id during feedback refresh', async () => {
-    const { h, record } = await fileHarness();
+    // 该用例要开第二个 SQLite 连接模拟跨进程并发删行，必须用文件库。
+    const { h, record } = await fileHarness({ dbFile: true });
     h.coordinator.stop();
     const mapping = (await h.repos.channelMappings.get(h.channel, record.event.messageId))!;
     expect(JSON.parse(mapping.extra!).final_delivery_state).toBe('delivered');

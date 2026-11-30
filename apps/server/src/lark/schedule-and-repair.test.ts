@@ -1,3 +1,4 @@
+import '../../../../tests/support/fast-wait-for.js';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';

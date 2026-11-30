@@ -101,7 +101,7 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
     try {
       await f.driver.start(); const pid = f.backend.getPid();
       const sending = f.driver.send('sleep 20').catch(error => error);
-      await expect.poll(() => JSON.parse(readFileSync(f.options.stateFile, 'utf8')).first_prompt_sent).toBe('true');
+      await expect.poll(() => JSON.parse(readFileSync(f.options.stateFile, 'utf8')).first_prompt_sent, { timeout: 10_000, interval: 25 }).toBe('true');
       (f.backend as any).stream.kill('SIGKILL');
       expect(await sending).toMatchObject({ name: 'DriverRecoveryError' });
       expect(f.exit).not.toHaveBeenCalled();
@@ -116,11 +116,11 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
     try {
       await f.driver.start(); const pid = f.backend.getPid()!, root = childProcessIdentity(pid);
       (await f.backend.write('exit\n'));
-      await expect.poll(() => observeProcess(root)).toBe('dead');
-      await expect.poll(() => f.exit.mock.calls.length).toBe(1);
+      await expect.poll(() => observeProcess(root), { timeout: 10_000, interval: 25 }).toBe('dead');
+      await expect.poll(() => f.exit.mock.calls.length, { timeout: 10_000, interval: 25 }).toBe(1);
       expect(f.exit).toHaveBeenCalledWith(null);
       await f.driver.stop();
-      await expect.poll(() => f.driver.isStopped()).toBe(true);
+      await expect.poll(() => f.driver.isStopped(), { timeout: 10_000, interval: 25 }).toBe(true);
       const capture = await new HerdrBackend(f.name, f.options).captureOwnedIdentity();
       const retired = new HerdrBackend(f.name, f.options);
       expect((await retired.verifyOwnedIdentity(capture))).toBe(true);
@@ -144,14 +144,14 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
         return owned();
       });
       (await f.backend.write('exit\n'));
-      await expect.poll(() => observeProcess(root)).toBe('dead');
-      await expect.poll(() => internal.stream === undefined).toBe(true);
+      await expect.poll(() => observeProcess(root), { timeout: 10_000, interval: 25 }).toBe('dead');
+      await expect.poll(() => internal.stream === undefined, { timeout: 10_000, interval: 25 }).toBe(true);
       expect(f.events.mock.calls.some(([event]) => event.type === 'status' && event.data.state === 'terminal_disconnected')).toBe(false);
       expect(f.exit).not.toHaveBeenCalled(); expect(await f.driver.isStopped()).toBe(false);
       allowProof = true;
-      await expect.poll(() => f.exit.mock.calls.length).toBe(1);
+      await expect.poll(() => f.exit.mock.calls.length, { timeout: 10_000, interval: 25 }).toBe(1);
       expect(f.exit).toHaveBeenCalledWith(null);
-      await expect.poll(() => f.driver.isStopped()).toBe(true);
+      await expect.poll(() => f.driver.isStopped(), { timeout: 10_000, interval: 25 }).toBe(true);
       await delay(600); expect(f.exit).toHaveBeenCalledTimes(1);
     } finally { await f.cleanup(); }
   });
@@ -165,8 +165,8 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
         if (observeProcess(root) === 'dead' && !allowProof) throw new HerdrCensusUnknownError('HERDR_OWNERSHIP_CENSUS_UNKNOWN temporary fixture');
         return owned();
       });
-      (await f.backend.write('exit\n')); await expect.poll(() => observeProcess(root)).toBe('dead');
-      await expect.poll(() => internal.stream === undefined).toBe(true);
+      (await f.backend.write('exit\n')); await expect.poll(() => observeProcess(root), { timeout: 10_000, interval: 25 }).toBe('dead');
+      await expect.poll(() => internal.stream === undefined, { timeout: 10_000, interval: 25 }).toBe(true);
       expect(internal.executionTimer).toBeTruthy(); (await f.backend.detach());
       expect(internal.executionTimer).toBeUndefined(); allowProof = true;
       replacement = f.backend.fork();
@@ -183,11 +183,11 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
     try {
       await f.driver.start(); const root = childProcessIdentity(f.backend.getPid()!);
       (await f.backend.write("setsid --wait /bin/sh -c 'echo $$ > child.pid; trap \"\" HUP TERM; exec sleep 4' &\n"));
-      await expect.poll(() => { try { return Number(readFileSync(join(f.cwd, 'child.pid'), 'utf8').trim()); } catch { return 0; } }).toBeGreaterThan(0);
+      await expect.poll(() => { try { return Number(readFileSync(join(f.cwd, 'child.pid'), 'utf8').trim()); } catch { return 0; } }, { timeout: 10_000, interval: 25 }).toBeGreaterThan(0);
       child = childProcessIdentity(Number(readFileSync(join(f.cwd, 'child.pid'), 'utf8').trim()));
-      await expect.poll(() => JSON.parse(readFileSync(f.options.stateFile, 'utf8')).identities.some((item: { pid: number }) => item.pid === child!.pid)).toBe(true);
+      await expect.poll(() => JSON.parse(readFileSync(f.options.stateFile, 'utf8')).identities.some((item: { pid: number }) => item.pid === child!.pid), { timeout: 10_000, interval: 25 }).toBe(true);
       (await f.backend.write('exit\n'));
-      await expect.poll(() => observeProcess(root)).toBe('dead');
+      await expect.poll(() => observeProcess(root), { timeout: 10_000, interval: 25 }).toBe('dead');
       expect(observeProcess(child)).toBe('alive');
       const original = new HerdrBackend(f.name, f.options), snapshot = (await original.captureOwnedIdentity());
       expect((await original.verifyOwnedIdentity(snapshot))).toBe(false);
@@ -216,10 +216,10 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
       const worker = childProcessIdentity(info.shell_pid);
       expect(readFileSync(`/proc/${worker.pid}/environ`, 'utf8')).not.toContain(`dutydeck_terminal_launch_id=${originalLaunch}`);
       (await f.backend.write(`setsid /bin/sh -c 'trap "" HUP; echo $$ > child.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &\n`));
-      await expect.poll(() => { try { return Number(readFileSync(join(f.cwd, 'child.pid'), 'utf8').trim()); } catch { return 0; } }).toBeGreaterThan(0);
+      await expect.poll(() => { try { return Number(readFileSync(join(f.cwd, 'child.pid'), 'utf8').trim()); } catch { return 0; } }, { timeout: 10_000, interval: 25 }).toBeGreaterThan(0);
       const escaped = childProcessIdentity(Number(readFileSync(join(f.cwd, 'child.pid'), 'utf8').trim()));
       expect(JSON.parse(readFileSync(f.options.stateFile, 'utf8')).identities.some((item: { pid: number }) => item.pid === escaped.pid)).toBe(false);
-      (await f.backend.write('exit\n')); await expect.poll(() => observeProcess(root)).toBe('dead');
+      (await f.backend.write('exit\n')); await expect.poll(() => observeProcess(root), { timeout: 10_000, interval: 25 }).toBe('dead');
       const retired = new HerdrBackend(f.name, f.options), receipt = (await retired.captureOwnedIdentity());
       expect((receipt as { identities: Array<{ pid: number }> }).identities.some(item => item.pid === escaped.pid)).toBe(true);
       expect(observeProcess(escaped)).toBe('alive'); expect((await retired.verifyOwnedIdentity(receipt))).toBe(false);
@@ -234,9 +234,9 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
       oldGeneration = spawn('/bin/sh', ['-c', 'exec sleep 30'], { env: { ...process.env, dutydeck_terminal_launch_id: originalLaunch }, stdio: 'ignore' });
       const oldIdentity = childProcessIdentity(oldGeneration.pid!);
       (await current.write('exit\n'));
-      await expect.poll(async () => (await current.isStopped())).toBe(true);
+      await expect.poll(async () => (await current.isStopped()), { timeout: 10_000, interval: 25 }).toBe(true);
       // A stopped receipt can precede the asynchronous natural-exit detach; do not race its lifecycle fence with the next capture.
-      await expect.poll(() => (current as any).executionTimer === undefined).toBe(true);
+      await expect.poll(() => (current as any).executionTimer === undefined, { timeout: 10_000, interval: 25 }).toBe(true);
       const nextProof = (await current.captureOwnedIdentity());
       expect((await current.verifyOwnedIdentity(nextProof))).toBe(true);
       expect((await current.verifyOwnedIdentity({ ...(nextProof as object), launch_id: originalLaunch }))).toBe(false);
@@ -261,7 +261,7 @@ describe.skipIf(process.env.DUTYDECK_TEST_HERDR !== 'true')('Herdr lifecycle rac
       const stored = JSON.parse(readFileSync(f.options.stateFile, 'utf8'));
       expect(stored.close_intent).toBe(true); expect(stored.closed).not.toBe(true);
       const recovered = new HerdrBackend(f.name, f.options);
-      await expect.poll(async () => (await recovered.verifyOwnedIdentity(snapshot))).toBe(true);
+      await expect.poll(async () => (await recovered.verifyOwnedIdentity(snapshot)), { timeout: 10_000, interval: 25 }).toBe(true);
       await recovered.stopOwnedIdentity(snapshot);
       expect((await recovered.isStopped())).toBe(true);
       const unknown = new HerdrBackend(f.name, { ...f.options, processProbe: { identify: childProcessIdentity, observe: () => 'unknown' } });

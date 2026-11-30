@@ -11,6 +11,7 @@ import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 // 以及 /memory ignore 的增删查。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

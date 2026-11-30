@@ -775,7 +775,14 @@ describe('Leader 模式：接待交接、Leader 规划、Worker 执行、Leader 
     await turn.finish();
     await vi.waitFor(async () => expect((await f.runtime.listSessions()).filter(session => session.source === 'lark-leader')).toHaveLength(3));
     await vi.waitFor(() => expect(f.leader.waiting).toHaveLength(1));
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // 等池满稳态落位：三个规划会话都已建，一个已提交给假 Leader 并挂起，另两个任务在运行时队列里。
+    // 这是固定 50ms 让步原本在等的精确条件；第四个委托仍排在规划池队列中。
+    await vi.waitFor(async () => {
+      const planning = (await f.runtime.listSessions()).filter(session => session.source === 'lark-leader');
+      const queued = (await Promise.all(planning.map(session => f.runtime.getTasks(session.id)))).flat().filter(task => task.status === 'queued');
+      expect(queued).toHaveLength(2);
+      expect(f.leaderPrompts()).toHaveLength(1);
+    }, { timeout: 10_000 });
     // 规划池仍最多容纳三个请求；同目录只有一个已提交，第四个尚未创建会话。
     const planning = (await f.runtime.listSessions()).filter(session => session.source === 'lark-leader');
     expect(planning).toHaveLength(3);

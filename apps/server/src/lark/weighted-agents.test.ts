@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
@@ -48,6 +48,20 @@ describe('weighted primary Agent routing', () => {
     expect((await readLarkConfig(repos.config, 'cli_test'))!.defaultAgentWeights).toBeUndefined();
   });
 
+  // 无效权重的每一行都在落库前被同一道 schema/配置校验拒绝，不产生状态变更；
+  // 七个输入共用一个真实仓储夹具，省去每行重复建库、存 Agent 和写配置。
+  let invalidRepos: RepositoryBundle | undefined;
+  let invalidCleanups: Array<() => Promise<void> | void> = [];
+  beforeAll(async () => {
+    const start = cleanups.length;
+    invalidRepos = (await fixture()).repos;
+    invalidCleanups = cleanups.splice(start);
+  });
+  afterAll(async () => {
+    for (const cleanup of invalidCleanups.splice(0).reverse()) await cleanup();
+    invalidRepos = undefined;
+  });
+
   it.each([
     [{ agentId: 'codex', weight: 0 }], [{ agentId: 'codex', weight: -1 }], [{ agentId: 'codex', weight: Infinity }],
     [{ agentId: 'codex', weight: NaN }], [{ agentId: 'codex', weight: '30' }],
@@ -55,8 +69,7 @@ describe('weighted primary Agent routing', () => {
     [{ agentId: 'codex', weight: Number.MAX_VALUE }, { agentId: 'ccflash', weight: Number.MAX_VALUE }]
   ])('rejects invalid weights %j', async row => {
     expect(agentWeightsSchema.safeParse(row).success).toBe(false);
-    const { repos } = await fixture();
-    await expect(saveLarkConfig(repos.config, repos.agents, { originalAppId: 'cli_test', defaultAgentWeights: row as any })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
+    await expect(saveLarkConfig(invalidRepos!.config, invalidRepos!.agents, { originalAppId: 'cli_test', defaultAgentWeights: row as any })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
   });
 
   it('rejects unknown or approval-incompatible candidate Agents', async () => {

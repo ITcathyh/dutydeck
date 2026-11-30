@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { buildApp } from '../app.js';
+import Fastify from 'fastify';
+import { mountLarkRoutes } from './routes.js';
 import { larkBotsConfigKey, readLarkConfig } from './config.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -28,7 +29,8 @@ async function fixture(contact: 'invalid' | 'valid' | 'scope' | 'network' = 'inv
     }
     throw new Error(`Unexpected request: ${address}`);
   });
-  const app = await buildApp({} as any, { lark: { config: repos.config, listeningDisabled: true, env: { LARK_API_RETRY_BASE_MS: '1', LARK_API_RETRY_MAX_MS: '1' }, fetcher } });
+  const app = Fastify();
+  await mountLarkRoutes(app, { config: repos.config, listeningDisabled: true, env: { LARK_API_RETRY_BASE_MS: '1', LARK_API_RETRY_MAX_MS: '1' }, fetcher });
   cleanups.push(() => app.close());
   await readLarkConfig(repos.config, 'cli_source');
   return { app, repos, fetcher };

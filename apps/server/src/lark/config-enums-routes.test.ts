@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { buildApp } from '../app.js';
+import Fastify from 'fastify';
+import { mountLarkRoutes } from './routes.js';
 import { larkBotsConfigKey, readLarkConfig } from './config.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -9,7 +10,8 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 it('rejects invalid reply/routing enums over HTTP without changing the saved values or revision', async () => {
   const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
   await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_modes', appSecret: 'fixture', defaultAgentId: 'codex', permissionMode: 'ask', p2pMode: 'thread', groupReplyMode: 'shared', groupMemoryScope: 'per-group', brand: 'lark', revision: 4 }]));
-  const app = await buildApp({} as any, { lark: { config: repos.config, listeningDisabled: true, fetcher: vi.fn(async () => { throw new Error('Unexpected network'); }) } });
+  const app = Fastify();
+  await mountLarkRoutes(app, { config: repos.config, listeningDisabled: true, fetcher: vi.fn(async () => { throw new Error('Unexpected network'); }) });
   cleanups.push(() => app.close());
   const before = await readLarkConfig(repos.config, 'cli_modes');
   for (const field of ['p2pMode', 'groupReplyMode', 'groupMemoryScope', 'claudeAutoMemory', 'brand']) for (const value of ['invalid', '', 1, {}, ...(field === 'groupReplyMode' ? [] : [null])]) {
@@ -29,7 +31,8 @@ it('rejects invalid reply/routing enums over HTTP without changing the saved val
 it('round-trips claudeAutoMemory over HTTP and reports inherit by default', async () => {
   const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
   await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_auto_memory', appSecret: 'fixture', defaultAgentId: 'codex', permissionMode: 'ask', revision: 2 }]));
-  const app = await buildApp({} as any, { lark: { config: repos.config, listeningDisabled: true, fetcher: vi.fn(async () => { throw new Error('Unexpected network'); }) } });
+  const app = Fastify();
+  await mountLarkRoutes(app, { config: repos.config, listeningDisabled: true, fetcher: vi.fn(async () => { throw new Error('Unexpected network'); }) });
   cleanups.push(() => app.close());
   expect((await app.inject({ method: 'GET', url: '/api/lark/config' })).json().bots[0]).toMatchObject({ appId: 'cli_auto_memory', claudeAutoMemory: 'inherit' });
   for (const claudeAutoMemory of ['off', 'inherit'] as const) {

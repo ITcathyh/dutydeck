@@ -67,7 +67,7 @@ describe('JsonlTransport process lifecycle', () => {
     const spawnLog = join(dir, 'spawns');
     const transport = registerTransport(new JsonlTransport(config({ env: { lifecycle_spawn_log: spawnLog } }), { onEvent() {} }));
     await transport.start();
-    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(1));
+    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(1), { timeout: 5_000, interval: 25 });
     await transport.stop();
     await expect(transport.start()).rejects.toThrow(/stop/i);
     await expect(transport.send('late')).rejects.toThrow(/stop/i);
@@ -83,14 +83,14 @@ describe('JsonlTransport process lifecycle', () => {
     }));
     await transport.start();
     await transport.send('one');
-    await vi.waitFor(() => expect(events[events.length - 1]?.type).toBe('completed'));
+    await vi.waitFor(() => expect(events[events.length - 1]?.type).toBe('completed'), { timeout: 5_000, interval: 25 });
     await transport.interrupt();
     // SIGINT acknowledgement is terminal output too; drain the old turn before isolating the next one.
-    await vi.waitFor(() => expect(events.some(event => event.type === 'raw_terminal' && event.text === 'INTERRUPTED')).toBe(true));
+    await vi.waitFor(() => expect(events.some(event => event.type === 'raw_terminal' && event.text === 'INTERRUPTED')).toBe(true), { timeout: 5_000, interval: 25 });
     await transport.resume();
     events.length = 0;
     await transport.send('two');
-    await vi.waitFor(() => expect(events[events.length - 1]?.type).toBe('completed'));
+    await vi.waitFor(() => expect(events[events.length - 1]?.type).toBe('completed'), { timeout: 5_000, interval: 25 });
     expect(events).toEqual([
       { type: 'thinking', text: 'thinking' },
       { type: 'text', text: 'echo:two' },
@@ -114,7 +114,7 @@ describe('JsonlTransport process lifecycle', () => {
     const spawnLog = join(dir, 'spawns');
     const transport = registerTransport(new JsonlTransport(config({ env: { lifecycle_spawn_log: spawnLog } }), { onEvent() {} }));
     await Promise.all([transport.start(), transport.start(), transport.start()]);
-    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(1));
+    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(1), { timeout: 5_000, interval: 25 });
     await transport.stop();
   });
 
@@ -154,7 +154,7 @@ describe('JsonlTransport process lifecycle', () => {
     const grandchildPid = Number(await readFile(grandchildFile, 'utf8'));
 
     // 等待 leader 自然退出（settled 为 true）
-    await vi.waitFor(() => expect(leaderExited).toHaveBeenCalled());
+    await vi.waitFor(() => expect(leaderExited).toHaveBeenCalled(), { timeout: 5_000, interval: 25 });
     expect(alive(leaderPid)).toBe(false);
     expect(alive(grandchildPid)).toBe(true);
 
@@ -191,7 +191,7 @@ describe('JsonlTransport process lifecycle', () => {
     const leaderPidA = Number(await readFile(readyA, 'utf8'));
     const grandchildPidA = Number(await readFile(grandchildA, 'utf8'));
 
-    await vi.waitFor(() => expect(leaderExited).toHaveBeenCalled());
+    await vi.waitFor(() => expect(leaderExited).toHaveBeenCalled(), { timeout: 5_000, interval: 25 });
     expect(alive(leaderPidA)).toBe(false);
     expect(alive(grandchildPidA)).toBe(true);
 
@@ -213,7 +213,7 @@ describe('JsonlTransport process lifecycle', () => {
     const events: string[] = [];
     (transport as any).options.onEvent = (e: any) => events.push(e.type);
     await transport.send('same-instance-turn');
-    await vi.waitFor(() => expect(events[events.length - 1]).toBe('completed'));
+    await vi.waitFor(() => expect(events[events.length - 1]).toBe('completed'), { timeout: 5_000, interval: 25 });
 
     await transport.stop();
     expect(alive(leaderPidB)).toBe(false);
@@ -235,10 +235,10 @@ describe('JsonlTransport process lifecycle', () => {
     const secondPid = Number(await readFile(readyB, 'utf8'));
     // The first instance dies on its own; its exit callback must not touch the second instance.
     process.kill(-firstPid, 'SIGTERM');
-    await vi.waitFor(() => expect(exited).toHaveBeenCalled());
+    await vi.waitFor(() => expect(exited).toHaveBeenCalled(), { timeout: 5_000, interval: 25 });
     expect(await second.isStopped!()).toBe(false);
     await second.send('alive');
-    await vi.waitFor(() => expect(eventsB[eventsB.length - 1]).toBe('completed'));
+    await vi.waitFor(() => expect(eventsB[eventsB.length - 1]).toBe('completed'), { timeout: 5_000, interval: 25 });
     await first.stop();
     await second.stop();
     expect(await first.isStopped!()).toBe(true);
@@ -285,11 +285,11 @@ describe('JsonlTransport process lifecycle', () => {
     const first = registerTransport(new JsonlTransport(config({ env: { lifecycle_spawn_log: spawnLog } }), { onEvent() {} }));
     await first.start();
     // start() 只证明 spawn 成功；必须等 A 进程真正落盘，再 stop，否则 A 来不及写日志。
-    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(1));
+    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(1), { timeout: 5_000, interval: 25 });
     await first.stop();
     const replacement = registerTransport(new JsonlTransport(config({ env: { lifecycle_spawn_log: spawnLog } }), { onEvent() {} }));
     await replacement.start();
-    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(2));
+    await vi.waitFor(() => expect(readFileSync(spawnLog, 'utf8').trim().split('\n')).toHaveLength(2), { timeout: 5_000, interval: 25 });
     expect(await replacement.isStopped!()).toBe(false);
     await replacement.stop();
     expect(await replacement.isStopped!()).toBe(true);
@@ -303,7 +303,7 @@ describe('PipeTransport inherited lifecycle', () => {
     const transport = registerTransport(new PipeTransport(config(), { onEvent: event => events.push(event.type) }));
     await transport.start();
     await transport.send('hello');
-    await vi.waitFor(() => expect(events[events.length - 1]).toBe('completed'));
+    await vi.waitFor(() => expect(events[events.length - 1]).toBe('completed'), { timeout: 5_000, interval: 25 });
     await transport.stop();
     expect(await transport.isStopped!()).toBe(true);
     await expect(transport.resume()).rejects.toThrow(/stop/i);

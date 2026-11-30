@@ -22,8 +22,21 @@ const adapter = () => ({ ...createCliAdapter('claude-code'), prepareInput: undef
 const agent = (cwd: string) => agentConfigSchema.parse({ id: 'claude-code', name: 'fixture', command: process.execPath, args: [], cwd,
   env: { HOME: cwd, CLAUDE_CONFIG_DIR: cwd }, permissionMode: 'full-trust', timeout: 30, protocol: 'pty-cli', capabilities: { resume: true } });
 const latest = (repos: ReturnType<typeof createRepositories>, id: string) => repos.insight.listSources(id).filter(source => source.client === 'claude' && source.proofKind === 'launch_observed' && source.identityProof?.startsWith('pty-claude-process-v1:')).at(-1);
-const timings = { nativeDiscoveryRetryMs: 100, nativeObservationRetryMs: 100 };
+const timings = { nativeDiscoveryRetryMs: 100, nativeObservationRetryMs: 100, quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 };
 const launches = (cwd: string) => readFileSync(join(cwd, 'launches.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+/** Poll a counter until it has not changed for quietMs (bounded-retry quiescence), with a hard cap. */
+async function waitForCountStable(getCount: () => number, quietMs = 700, timeoutMs = 15_000): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  let last = getCount();
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const current = getCount();
+    if (current !== last) { last = current; stableSince = Date.now(); }
+    else if (Date.now() - stableSince >= quietMs) return current;
+  }
+  throw new Error(`counter ${getCount()} did not stabilize within ${timeoutMs}ms`);
+}
 
 describe.skipIf(process.platform !== 'linux')('Claude native process integration', () => {
   // failed: an admin settles the reviewed draft; interrupted: quiet-turn recovery; unknown: continue in place or abandonment.
@@ -50,7 +63,7 @@ describe.skipIf(process.platform !== 'linux')('Claude native process integration
       const failed = await runtime.send(session.id, 'first');
       expect(failed.status).toBe('reconcile_required');
       expect(claudeResumeSource(repos, session.id)).not.toHaveProperty('emptyInitialLaunch');
-      await vi.waitFor(() => expect(runtime.getActiveTaskContext(session.id)).toBeUndefined());
+      await vi.waitFor(() => expect(runtime.getActiveTaskContext(session.id)).toBeUndefined(), { timeout: 10_000, interval: 25 });
       const owner = { kind: 'installation_owner', id: 'installation_owner' } as const;
       if (resolution === 'failed') {
         const facts = await runtime.inspectUnknownTask(session.id, failed.id);
@@ -195,12 +208,12 @@ describe.skipIf(process.platform !== 'linux')('Claude native process integration
       await vi.waitFor(() => expect(liveDriver.getCliSessionId()).toBe(id));
       if (failPersistence) {
         liveDriver.confirmTranscriptSource(oldObservation.observationId); // late ACK for A must not confirm B.
-        await vi.waitFor(() => expect(failedWrites).toBeGreaterThan(0));
-        // Each retry fires on a 300ms tail tick once its back-off expires: three of them fit in 1.5s.
-        await new Promise(resolve => setTimeout(resolve, 1_500));
-        const attempts = failedWrites;
-        await new Promise(resolve => setTimeout(resolve, 700));
+        await vi.waitFor(() => expect(failedWrites).toBeGreaterThan(0), { timeout: 10_000, interval: 25 });
+        // Retries are driven by the real 300ms tail tick once back-off expires and are bounded. Wait for the
+        // failure counter to stop growing (a quiet window longer than one tick) instead of fixed 1.5s + 0.7s slices.
+        const attempts = await waitForCountStable(() => failedWrites);
         expect(failedWrites).toBe(attempts); // bounded retries, not an infinite write/log loop.
+        expect(failedWrites).toBeGreaterThan(0);
         expect(latest(repos, session.id)?.nativeSessionId).toBe(oldObservation.nativeSessionId);
         await runtime.cleanupIdleDrivers(Date.now() + 7 * 60 * 60_000);
         expect(runtime.getDriver(session.id)).toBe(liveDriver);

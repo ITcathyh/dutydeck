@@ -33,7 +33,10 @@ describe.skipIf(process.platform !== 'linux')('legacy Claude workspace admission
         backends.set(sessionId, backend);
         return new PtyCliDriver({ agent, adapter: { ...createCliAdapter('claude-code'), prepareInput: undefined, buildArgs,
           writeInput: async (pty, prompt) => { await pty.write(JSON.stringify({ prompt }) + '\r'); } },
-          backend, processProbe: { identify: childProcessIdentity, observe: observeProcess }, sessionId, onEvent, onExit });
+          backend, processProbe: { identify: childProcessIdentity, observe: observeProcess }, sessionId, onEvent, onExit,
+          // Deterministic local fixture: shorten the production settle windows so repeated admission runs do not
+          // pay multi-second quiet/drain waits; real tmux server, relay, process identity and git workspace stay live.
+          timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } });
       },
     });
     try {
@@ -56,12 +59,12 @@ describe.skipIf(process.platform !== 'linux')('legacy Claude workspace admission
       if (state === 'busy') {
         const active = await runtime.dispatch(first.id, 'HOLD');
         await vi.waitFor(async () => expect((await runtime.getEvents(first.id)).some(event => event.taskId === active.id
-          && event.data?.state === 'input_receipt' && event.data.phase === 'confirmed')).toBe(true));
+          && event.data?.state === 'input_receipt' && event.data.phase === 'confirmed')).toBe(true), { timeout: 10_000, interval: 25 });
         expect(driver.isIdle?.()).toBe(false);
       } else if (state === 'background') {
         const path = join(cwd, 'projects', cwd.replace(/[^A-Za-z0-9-]/g, '-'), pinnedSessionUuid(first.id) + '.jsonl');
         appendFileSync(path, JSON.stringify({ sessionId: pinnedSessionUuid(first.id), cwd, type: 'system', subtype: 'turn_duration', pendingBackgroundAgentCount: 1 }) + '\n');
-        await vi.waitFor(() => expect(driver.hasBackgroundWork?.()).toBe(true));
+        await vi.waitFor(() => expect(driver.hasBackgroundWork?.()).toBe(true), { timeout: 10_000, interval: 25 });
         expect(driver.quiescence?.()).toEqual({ state: 'busy', evidence: 'background_work' });
         expect(driver.isIdle?.()).toBe(false);
       }
@@ -76,7 +79,7 @@ describe.skipIf(process.platform !== 'linux')('legacy Claude workspace admission
       } else {
         await vi.waitFor(() => expect(repos.execution.getTaskExecution(task.id)?.blockers).toContainEqual(expect.objectContaining({
           code: state === 'busy' ? 'WORKSPACE_EXECUTION_BUSY' : 'WORKSPACE_PHYSICAL_RESOURCE_UNSAFE', sessionId: first.id,
-        })));
+        })), { timeout: 10_000, interval: 25 });
         expect(repos.execution.getTaskExecution(task.id)).toMatchObject({ task: { status: 'queued' }, attempts: [] });
         expect((await runtime.getEvents(second.id)).filter(event => event.data?.state === 'input_receipt')).toEqual([]);
       }
@@ -88,7 +91,7 @@ describe.skipIf(process.platform !== 'linux')('legacy Claude workspace admission
       expect(repos.insight.listSources(first.id).filter(source => source.identityProof?.startsWith('pty-claude-process-v1:'))).toEqual([]);
       // 第二个会话的 CLI 已经拉起，但子进程写下启动记录可能还要片刻。
       const readLaunches = () => readFileSync(join(cwd, 'launches.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-      await vi.waitFor(() => expect(readLaunches()).toHaveLength(2), { timeout: 5_000 });
+      await vi.waitFor(() => expect(readLaunches()).toHaveLength(2), { timeout: 10_000, interval: 25 });
       const launches = readLaunches();
       expect(launches.every(launch => launch.args.includes('--session-id') && !launch.args.includes('--resume'))).toBe(true);
       expect(buildArgs.mock.calls.every(([ctx]) => !ctx.resume)).toBe(true);

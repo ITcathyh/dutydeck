@@ -97,6 +97,10 @@ async function waitForAssert<T>(fn: () => T, timeoutMs = 20_000, intervalMs = 20
   }
 }
 
+/** 本地确定性假 CLI / mock 后端的短检测窗口；completion marker 500ms 去抖与
+ *  夹具自身的应答节奏不变，env 透传与转录顺序断言不受影响。 */
+const DRIVER_TIMINGS = { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } as const;
+
 function agentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
     id: 'mock-agent',
@@ -292,6 +296,7 @@ describe('PtyCliDriver transcript tailer uses the spawned child env', () => {
       onEvent: e => events.push(e),
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: DRIVER_TIMINGS,
     });
 
     await driver.start();
@@ -329,6 +334,7 @@ describe('PtyCliDriver transcript tailer uses the spawned child env', () => {
       onEvent: e => events.push(e),
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: DRIVER_TIMINGS,
     });
 
     await driver.start();
@@ -388,6 +394,7 @@ describe('PtyCliDriver session-id lookup uses the spawned child env', () => {
       onEvent: () => {},
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: DRIVER_TIMINGS,
     });
 
     await driver.start();
@@ -647,7 +654,7 @@ describe('Claude-family terminals get child-only env defaults', () => {
     };
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd, env }), adapter: claudeLikeAdapter(join(cwd, 'cli.mjs'), adapterId), backend,
-      onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID, timings: DRIVER_TIMINGS,
     });
     try { await driver.start(); } finally {
       await driver.stop();

@@ -1,17 +1,34 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { agentConfigSchema } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { PluginHookBus } from './hooks.js';
 import { PluginRuntimeHooks } from './integration.js';
 
+// 三个矩阵行的 Git 夹具内容完全相同：模板只 init/commit 一次，每个用例复制一份独立副本，隔离不变。
+let gitTemplate: string | undefined;
+let gitTemplateRoot: string | undefined;
+afterAll(async () => { if (gitTemplateRoot) await rm(gitTemplateRoot, { recursive: true, force: true }); });
+async function seededGitRoot(): Promise<string> {
+  if (!gitTemplate) {
+    gitTemplateRoot = await mkdtemp(join(tmpdir(), 'host-contract-template-'));
+    gitTemplate = join(gitTemplateRoot, 'repo');
+    execFileSync('git', ['init', '-q', gitTemplate]);
+    execFileSync('git', ['-C', gitTemplate, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'initial']);
+  }
+  const root = await mkdtemp(join(tmpdir(), 'host-contract-'));
+  await cp(gitTemplate, join(root, 'repo'), { recursive: true });
+  return root;
+}
+
 it.each(['normal', 'approval', 'unknown'] as const)('preserves the host callback trace for %s execution', async scenario => {
-  const cwd = await mkdtemp(join(tmpdir(), 'host-contract-'));
+  const root = await seededGitRoot();
+  const cwd = join(root, 'repo');
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   const trace: unknown[][] = [];
   const hooks = new PluginRuntimeHooks(new PluginHookBus([{
@@ -46,8 +63,6 @@ it.each(['normal', 'approval', 'unknown'] as const)('preserves the host callback
     })
   });
   try {
-    execFileSync('git', ['init', '-q', cwd]);
-    execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'initial']);
     await runtime.initialize([agentConfigSchema.parse({ id: 'fixture', name: 'Fixture', command: process.execPath, protocol: 'acp', cwd })]);
     const { id } = await runtime.start({ agentId: 'fixture' });
     const sent = runtime.send(id, 'request');
@@ -69,5 +84,5 @@ it.each(['normal', 'approval', 'unknown'] as const)('preserves the host callback
       expected.push(['verified', id, result.id, task.id, 'passed']);
     }
     expect(trace).toEqual(expected);
-  } finally { release(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); }
+  } finally { release(); await runtime.shutdown(); repos.close(); await rm(root, { recursive: true, force: true }); }
 });

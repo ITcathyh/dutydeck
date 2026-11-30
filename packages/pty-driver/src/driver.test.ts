@@ -29,18 +29,30 @@ process.stdin.on('data', d => {
 });
 `;
 
+/** 本地假 CLI / 确定性夹具专用的短检测窗口；completion marker 的 500ms 去抖不变。 */
+const TEST_TIMINGS = { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } as const;
+
 function waitFor(description: string, cond: () => boolean, timeoutMs = 10_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const start = Date.now();
-    const timer = setInterval(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const check = (): boolean => {
       if (cond()) {
-        clearInterval(timer);
+        if (timer) clearInterval(timer);
         resolve();
-      } else if (Date.now() - start > timeoutMs) {
-        clearInterval(timer);
-        reject(new Error(`waitFor timed out: ${description}`));
+        return true;
       }
-    }, 50);
+      if (Date.now() - start > timeoutMs) {
+        if (timer) clearInterval(timer);
+        reject(new Error(`waitFor timed out: ${description}`));
+        return true;
+      }
+      return false;
+    };
+    // 条件往往在调用前已成立（例如 send() 已等过 completed）：先立即检查一次，
+    // 避免白等一个轮询周期。
+    if (check()) return;
+    timer = setInterval(check, 25);
   });
 }
 
@@ -72,7 +84,7 @@ describe('PtyCliDriver（PtyBackend + 假 CLI 集成）', () => {
     const driver = new PtyCliDriver({ agent: { id: 'mock', name: 'Mock', command: process.execPath, args: [], protocol: 'pty-cli',
       cwd: dir, env: { dutydeck_frozen_materials: 'true', dutydeck_session_permission_mode: 'ask', dutydeck_relay_url: 'http://127.0.0.1:1', dutydeck_relay_token: 'fixture' },
       permissionMode: 'deny-all', timeout: 600, capabilities: { pause: false, resume: false }, builtin: false },
-      adapter, backend: new PtyBackend(), onEvent: event => events.push(event), onExit: () => {}, sessionId: 'frozen-session' });
+      adapter, backend: new PtyBackend(), onEvent: event => events.push(event), onExit: () => {}, sessionId: 'frozen-session', timings: TEST_TIMINGS });
     try {
       await driver.start();
       await waitFor('ready', () => events.some(event => event.type === 'raw_terminal' && String(event.data?.text).includes('MOCK READY')));
@@ -109,7 +121,7 @@ describe('PtyCliDriver（PtyBackend + 假 CLI 集成）', () => {
     };
     const driver = new PtyCliDriver({ agent: { id: 'mock', name: 'Mock', command: process.execPath, args: [], protocol: 'pty-cli',
       cwd: dir, env: { KIMI_ACCOUNT: 'configured' }, permissionMode: 'full-trust', timeout: 600, capabilities: { pause: false, resume: true }, builtin: false },
-      adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: 'prepare-session' });
+      adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: 'prepare-session', timings: TEST_TIMINGS });
     try {
       await driver.start();
       await driver.resume();
@@ -166,6 +178,7 @@ describe('PtyCliDriver（PtyBackend + 假 CLI 集成）', () => {
       },
       onStopped: () => { stopped = true; },
       sessionId: 'test-session',
+      timings: TEST_TIMINGS,
     });
 
     await driver.start();
@@ -219,6 +232,7 @@ describe('PtyCliDriver（PtyBackend + 假 CLI 集成）', () => {
       agent: { id: 'mock-agent', name: 'Mock', command: process.execPath, args: [], protocol: 'pty-cli', cwd: dir,
         env: {}, permissionMode: 'full-trust', timeout: 600, capabilities: { pause: false, resume: false }, builtin: false },
       adapter, backend: new PtyBackend(), onEvent: event => events.push(event), onExit: () => {}, sessionId: 'non-claude-invisible-session',
+      timings: TEST_TIMINGS,
     });
     try {
       await driver.start();
@@ -298,7 +312,7 @@ describe('PTY_AGENT_CONTRIBUTIONS', () => {
       agent: { id: 'retry-agent', name: 'Retry', command: 'unused', args: [], protocol: 'pty-cli', cwd: process.cwd(),
         env: {}, permissionMode: 'full-trust', timeout: 600, capabilities: { pause: false, resume: false }, builtin: false },
       adapter: { id: 'retry-adapter', capabilities: {}, buildArgs: () => [], writeInput() { throw new Error('write failed'); } },
-      backend, onEvent: () => {}, onExit: () => {}, sessionId: 'retry-start',
+      backend, onEvent: () => {}, onExit: () => {}, sessionId: 'retry-start', timings: TEST_TIMINGS,
     });
     await expect(driver.start()).rejects.toThrow('spawn failed');
     await expect(driver.send('retry')).rejects.toThrow('write failed');
@@ -339,7 +353,8 @@ describe('PtyCliDriver 在忙碌轮次中的 stop 行为（2026-09-03）', () =>
       backend: new PtyBackend(),
       onEvent: event => events.push(event),
       onExit: () => { exited = true; },
-      sessionId: 'busy-session'
+      sessionId: 'busy-session',
+      timings: TEST_TIMINGS,
     });
 
     await driver.start();

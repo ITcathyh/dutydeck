@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LarkIdentityPreflightSecretBoundary,
   LarkListenerSecretBoundary,
@@ -12,6 +12,13 @@ import {
   SecretProviderError,
   secretDirectoryForDatabase
 } from './index.js';
+import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
+
+// Lock contenders run as bundled helpers: one bundle per helper, shared by the two lock tests,
+// avoiding the tsx loader cold start on every spawn.
+const lockOwnerHelper = lazyBundleForTest('secret-lock-owner', new URL('./lock-owner.test-helper.mjs', import.meta.url).pathname);
+const lockContenderHelper = lazyBundleForTest('secret-lock-contender', new URL('./lock-contender.test-helper.mjs', import.meta.url).pathname);
+afterAll(async () => { await Promise.all([lockOwnerHelper.cleanup(), lockContenderHelper.cleanup()]); });
 
 const roots: string[] = [];
 const children: ChildProcess[] = [];
@@ -99,7 +106,8 @@ describe('LocalFileSecretProvider', () => {
     const initial = provider.writeExclusive('crash', bundle());
     provider.writeExclusive('other', bundle());
     const marker = join(root, 'locked');
-    const child = spawn(process.execPath, ['--conditions=development', '--import', 'tsx', new URL('./lock-owner.test-helper.mjs', import.meta.url).pathname, directory, 'crash', initial.fingerprint, marker], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const ownerHelper = await lockOwnerHelper.path();
+    const child = spawn(process.execPath, [ownerHelper, directory, 'crash', initial.fingerprint, marker], { stdio: ['ignore', 'ignore', 'pipe'] });
     children.push(child);
     let stderr = ''; child.stderr!.on('data', chunk => { stderr += chunk; });
     await vi.waitFor(() => { expect(child.exitCode, stderr).toBeNull(); expect(existsSync(marker), stderr).toBe(true); }, { timeout: 10_000 });
@@ -127,9 +135,10 @@ describe('LocalFileSecretProvider', () => {
     const initial = provider.writeExclusive('same-process', bundle());
     const other = new LocalFileSecretProvider(directory);
     const fingerprint = provider.fingerprint.bind(provider);
+    const contenderHelper = await lockContenderHelper.path();
     vi.spyOn(provider, 'fingerprint').mockImplementationOnce(key => {
       expect(() => other.replaceConditional(key, Buffer.from('blocked'), initial.fingerprint)).toThrowError(expect.objectContaining({ code: 'SECRET_BUSY' }));
-      const child = spawnSync(process.execPath, ['--conditions=development', '--import', 'tsx', new URL('./lock-contender.test-helper.mjs', import.meta.url).pathname, directory, key, initial.fingerprint], { encoding: 'utf8' });
+      const child = spawnSync(process.execPath, [contenderHelper, directory, key, initial.fingerprint], { encoding: 'utf8' });
       expect(child.status, child.stderr).toBe(0);
       expect(JSON.parse(child.stdout)).toEqual({ code: 'SECRET_BUSY' });
       return fingerprint(key);

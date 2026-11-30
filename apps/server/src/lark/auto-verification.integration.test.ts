@@ -32,6 +32,12 @@ import { larkMemoryScope, LarkMemoryStore } from './memory.js';
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// 自动验证跨真实 Runtime、Git 指纹与验证子进程管线：fast-wait-for 只降轮询间隔，
+// vi.waitFor 默认 1s 上限在共享高负载下会误判；统一默认 10s，条件成立即返回，显式 timeout 优先（本文件等待多带 10~30s 显式超时）。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 const event = (id: string, text = '改一下登录逻辑'): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
@@ -186,7 +192,6 @@ const callbackValues = (node: unknown, out: Record<string, unknown>[] = []): Rec
   }
   return out;
 };
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('改了代码就自动验证', () => {
   it('本轮改了代码：轮次结束后自动执行验证命令，结果卡标题栏写运行完成，验证状态单独一行', async () => {
@@ -210,7 +215,8 @@ describe('改了代码就自动验证', () => {
     const h = await harness({ verificationCommand: 'test -f work.txt' });
     await h.coordinator.handle(event('om_1'), h.config);
     await h.resultCard('om_1');
-    await pause(100);
+    // 等「未验证」结论渲染到结果卡：这正是本轮不触发自动验证的可观察终态，再断言验证未被调用。
+    await h.settledLine('om_1', '未验证');
     expect(h.runVerification).not.toHaveBeenCalled();
     const line = await h.verificationLine('om_1');
     expect(line).toContain('未验证');
@@ -224,7 +230,8 @@ describe('改了代码就自动验证', () => {
     expect(git(h.repo, 'rev-parse', 'origin/HEAD')).not.toBe(git(h.repo, 'rev-parse', 'HEAD'));
     await h.coordinator.handle(event('om_1', '这段逻辑是做什么的'), h.config);
     await h.resultCard('om_1');
-    await pause(100);
+    // 等「未验证」结论渲染到结果卡：这正是本轮不触发自动验证的可观察终态，再断言验证未被调用。
+    await h.settledLine('om_1', '未验证');
     expect(h.runVerification).not.toHaveBeenCalled();
     expect(await h.verificationLine('om_1')).toContain('未验证');
   }, 30_000);
@@ -275,11 +282,11 @@ describe('改了代码就自动验证', () => {
     await vi.waitFor(() => expect(h.echoes).toHaveLength(2), { timeout: 15_000 });
     const last = await h.settledLine(h.echoes[1]!, '已自动返修 2 轮仍未通过');
     expect(last).toContain('验证未通过');
-    await pause(150);
+    // 等待收尾验证记录清空（整条验证管线收口），再核对不会有第 3 轮返修与计数。
+    await h.drained();
     expect(h.prompts).toHaveLength(3);
     expect(h.runVerification).toHaveBeenCalledTimes(3);
     expect(h.service.replyText).toHaveBeenCalledTimes(2);
-    await h.drained();
   }, 45_000);
 
   it('验证工具本身出错（命令不存在）：记为验证未通过，但不发回 Agent 返修', async () => {
@@ -288,11 +295,10 @@ describe('改了代码就自动验证', () => {
     const line = await h.settledLine('om_1', '没有发回 Agent 返修');
     expect(line).toContain('验证未通过');
     expect(line).toContain('退出码 127');
-    await pause(150);
+    // 等待收尾记录移除（验证管线收口），再核对不发返修；卡上的说明随卡片记录保留，之后重绘仍照它写。
+    await h.drained();
     expect(h.service.replyText).not.toHaveBeenCalled();
     expect(h.prompts).toHaveLength(1);
-    // 待收尾里已移除，卡上的说明随卡片记录保留，之后重绘仍照它写。
-    await h.drained();
     expect((await h.persisted('om_1')).verification_auto).toMatchObject({ phase: 'infrastructure' });
   }, 30_000);
 
@@ -411,7 +417,8 @@ describe('自动验证进行中服务重启', () => {
       // 收尾过的卡片不再带给下一次启动：再重启一次不会重绘。
       const updates = h.service.update.mock.calls.length;
       await h.restart();
-      await pause(100);
+      // 第二次启动的验证收尾恢复没有待处理记录：等启动恢复链收口后，再核对没有新增卡片 PATCH。
+      await h.drained();
       expect(h.service.update.mock.calls.length).toBe(updates);
     }, 45_000);
   }

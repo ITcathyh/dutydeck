@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { connectLarkOpenPlatformSession, writeOpenPlatformSessionCookies } from './open-platform-session.js';
 import { OpenPlatformConfigurationJobManager } from './open-platform-jobs.js';
 

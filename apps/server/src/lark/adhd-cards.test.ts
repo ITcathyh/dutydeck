@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import type { RelayAskBroker } from '@dutydeck/relay';
 import type { PolicyAction } from '@dutydeck/shared';
@@ -22,8 +19,8 @@ const ctx: LarkInteractionContext = {
 };
 
 async function harness(adhdMode: boolean, options: { multiple?: boolean; freeText?: boolean; structured?: boolean; deny?: boolean; single?: boolean; question?: string } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'dutydeck-adhd-cards-'));
-  const repos = createRepositories(join(directory, 'state.db'));
+  // 每个用例独立内存库；工作流记录都在 config 键值里，重启只重建交互对象。
+  const repos = createRepositories(':memory:');
   let active = true;
   const ask = { id: 'ask_example', sessionId: ctx.sessionId, status: 'pending', question: options.question ?? '确认把这件事记为待办？',
     expiresAt: '2026-10-22T00:08:00.000Z', multiple: options.multiple,
@@ -42,7 +39,7 @@ async function harness(adhdMode: boolean, options: { multiple?: boolean; freeTex
     return workflow;
   };
   let workflow = create();
-  cleanups.push(async () => { workflow.close(); repos.close(); await rm(directory, { recursive: true, force: true }); });
+  cleanups.push(async () => { workflow.close(); repos.close(); });
   await workflow.observe(ctx, { id: 'event_example', sessionId: ctx.sessionId, sequence: 1, timestamp: fixedTime.toISOString(),
     type: 'text', data: { relay: 'ask', askId: ask.id } }, { adhdMode, structuredAskCards: options.structured !== false });
   const record = (await workflow.list(ctx.appId))[0]!;

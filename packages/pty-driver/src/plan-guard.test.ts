@@ -20,6 +20,9 @@ afterEach(async () => {
 });
 const temp = () => { const path = mkdtempSync(join(tmpdir(), 'dutydeck-plan-guard-')); directories.push(path); return path; };
 
+/** 全 mock 后端驱动的短检测窗口；这些用例只校验参数/设置/权限门禁，不跑真实轮次。 */
+const MOCK_TIMINGS = { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } as const;
+
 const gitPrefix = 'env GIT_ALLOW_PROTOCOL= git --no-pager --no-optional-locks -c core.fsmonitor=false -c log.showSignature=false -c format.pretty=medium';
 const safeGit = (command: string) => command.replace(/^git /, gitPrefix + ' ');
 
@@ -352,7 +355,7 @@ describe('PTY driver plan phase', () => {
       permissionMode, timeout: 60, capabilities: { pause: false, resume: true }, builtin: false };
     const sessionId = `ses_${randomUUID()}`;
     const driver = new PtyCliDriver({ agent, adapter: createCliAdapter(adapterId), backend: backend(spawned), sessionId,
-      onEvent: event => events.push(event), onExit() {} });
+      onEvent: event => events.push(event), onExit() {}, timings: MOCK_TIMINGS });
     cleanups.push(() => driver.stop());
     const settings = new ClaudeSettings(adapterId, sessionId, cwd);
     const guardPath = settings.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!;
@@ -433,7 +436,7 @@ describe('PTY driver plan phase', () => {
     writeFileSync(path, planGuardScript());
     const agent: AgentConfig = { id: 'claude-code', name: 'c', command: 'unused', args: [], protocol: 'pty-cli', cwd: temp(), env: {},
       permissionMode: 'ask', timeout: 60, capabilities: { pause: false, resume: true }, builtin: false };
-    const driver = new PtyCliDriver({ agent, adapter: createCliAdapter('claude-code'), backend: backend({ args: [] }), sessionId, onEvent() {}, onExit() {} });
+    const driver = new PtyCliDriver({ agent, adapter: createCliAdapter('claude-code'), backend: backend({ args: [] }), sessionId, onEvent() {}, onExit() {}, timings: MOCK_TIMINGS });
     cleanups.push(() => driver.stop());
     expect(existsSync(path)).toBe(false);
   });
@@ -494,7 +497,7 @@ describe('PTY Claude guard version compatibility', () => {
       env: { dutydeck_session_id: sessionId }, permissionMode, timeout: 60,
       capabilities: { pause: false, resume: true }, builtin: false,
     };
-    const makeDriver = () => new PtyCliDriver({ agent, adapter, backend, sessionId, onEvent() {}, onExit() {} });
+    const makeDriver = () => new PtyCliDriver({ agent, adapter, backend, sessionId, onEvent() {}, onExit() {}, timings: MOCK_TIMINGS });
     const driver = makeDriver();
     cleanups.push(() => driver.stop());
     const adopt = () => {

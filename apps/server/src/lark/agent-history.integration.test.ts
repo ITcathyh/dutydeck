@@ -4,6 +4,7 @@ import { defaultDriverProviders } from '../driver-providers.js';
 import Fastify from 'fastify';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

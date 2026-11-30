@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,19 +11,33 @@ const run = promisify(execFile);
 const dirs: string[] = [];
 afterEach(async () => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
 
+// 每个用例的种子仓库内容完全相同：模板只构建一次，用例复制一份，免去反复 git init/add/commit。
+let repoTemplate: Promise<string> | undefined;
+let cleanupRepoTemplate: (() => Promise<void>) | undefined;
+function seededRepoTemplate() {
+  return repoTemplate ??= (async () => {
+    const template = await mkdtemp(join(tmpdir(), 'turn-diff-template-'));
+    cleanupRepoTemplate = () => rm(template, { recursive: true, force: true });
+    const git = (...args: string[]) => run('git', args, { cwd: template });
+    await git('init', '-b', 'main');
+    await git('config', 'user.name', 'Test'); await git('config', 'user.email', 'test@example.com');
+    await writeFile(join(template, '.gitignore'), 'ignored.log\n');
+    await writeFile(join(template, 'keep.txt'), 'keep\n');
+    await writeFile(join(template, 'edit.txt'), 'one\ntwo\nthree\n');
+    await writeFile(join(template, 'gone.txt'), 'bye\n');
+    await writeFile(join(template, 'old-name.txt'), 'a stable body that should be detected as a rename\nline 2\nline 3\n');
+    await writeFile(join(template, 'dirty.txt'), 'clean\n');
+    await git('add', '.'); await git('commit', '-m', 'init');
+    return template;
+  })();
+}
+afterAll(async () => { await cleanupRepoTemplate?.(); });
+
 async function repo() {
   const dir = await mkdtemp(join(tmpdir(), 'turn-diff-'));
   dirs.push(dir);
+  await cp(await seededRepoTemplate(), dir, { recursive: true });
   const git = (...args: string[]) => run('git', args, { cwd: dir });
-  await git('init', '-b', 'main');
-  await git('config', 'user.name', 'Test'); await git('config', 'user.email', 'test@example.com');
-  await writeFile(join(dir, '.gitignore'), 'ignored.log\n');
-  await writeFile(join(dir, 'keep.txt'), 'keep\n');
-  await writeFile(join(dir, 'edit.txt'), 'one\ntwo\nthree\n');
-  await writeFile(join(dir, 'gone.txt'), 'bye\n');
-  await writeFile(join(dir, 'old-name.txt'), 'a stable body that should be detected as a rename\nline 2\nline 3\n');
-  await writeFile(join(dir, 'dirty.txt'), 'clean\n');
-  await git('add', '.'); await git('commit', '-m', 'init');
   return { dir, git };
 }
 

@@ -20,6 +20,12 @@ import { LarkMemoryPipeline } from './memory-pipeline.js';
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// 跨记忆管线（真实 Runtime + SQLite + 作业队列）的条件等待：默认 1s waitFor 上限在高负载下偏紧，
+// 统一放到 10s；条件成立即返回，显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const scope = larkMemoryScope('cli_memory', 'oc_group', 'group');
 
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
@@ -38,7 +44,8 @@ type StartInput = { agentId: string; cwd?: string; model?: string; permissionMod
 
 async function harness(options: { now?: () => Date; timeoutMs?: number; agentModel?: string; userAnswer?: string; protocol?: AgentConfig['protocol'] } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-memory-pipeline-'));
-  const repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 共享夹具每用例独立内存库；文件库双 daemon 重启场景在本文件末尾的独立用例里自行建库。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   const prompts: string[] = [];
   const memoryPrompts: string[] = [];
 

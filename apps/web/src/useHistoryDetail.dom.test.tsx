@@ -36,18 +36,20 @@ it('releases canonical bodies and projections after each of 24 real open/close r
   const retained: number[] = [];
   for (let index = 1; index <= 24; index++) {
     hook.rerender({ turn: summary(index), open: true });
-    await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true));
+    // renderHook 的结果更新不产生 DOM 变更，waitFor 只能靠轮询；默认 50ms 间隔在 24 轮里
+    // 累计约 2.4s，这里按团队约定把轮询压到 10ms（超时仍为默认 1s，检查次数反而更多）。
+    await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true), { interval: 10 });
     expect(hook.result.current.sections?.length).toBeGreaterThan(0);
     expect(hook.result.current.query.data?.[0]?.data.text.length).toBe(250_000);
     hook.rerender({ turn: summary(index), open: false });
-    await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0));
+    await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
     expect(hook.result.current.query.data).toBeUndefined();
     expect(hook.result.current.sections).toBeUndefined();
     retained.push(client.getQueryCache().findAll({ queryKey: ['history-detail'] }).reduce((total, query) => total + JSON.stringify(query.state.data ?? '').length, 0));
   }
   expect(Math.max(...retained)).toBe(0);
   hook.rerender({ turn: summary(1), open: true });
-  await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true));
+  await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true), { interval: 10 });
   expect(loader).toHaveBeenCalledTimes(25);
 });
 
@@ -59,9 +61,9 @@ it('replaces the real mounted observers previous data when four readers close', 
   });
   vi.spyOn(api, 'events').mockImplementation(async (_id, range) => [body(range!.after! + 1, 'x'.repeat(1_000_000))]);
   const readers = [1, 2, 3, 4].map(sequence => renderHook(({ open }) => useHistoryTurnDetail('mounted', summary(sequence), [], open), { wrapper, initialProps: { open: true } }));
-  await waitFor(() => readers.forEach(reader => expect(reader.result.current.query.data?.[0]?.data.text.length).toBe(1_000_000)));
+  await waitFor(() => readers.forEach(reader => expect(reader.result.current.query.data?.[0]?.data.text.length).toBe(1_000_000)), { interval: 10 });
   readers.forEach(reader => reader.rerender({ open: false }));
-  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0));
+  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
   readers.forEach(reader => {
     expect(reader.result.current.query.data).toBeUndefined();
     expect(reader.result.current.sections).toBeUndefined();
@@ -96,7 +98,7 @@ it('keeps shared readers, cancels the final in-flight reader, and isolates its l
   expect(signal?.aborted).toBe(false);
   expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(1);
   second.rerender({ open: false });
-  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0));
+  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
   expect(signal?.aborted).toBe(true);
   await act(async () => complete());
   expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0);
@@ -108,7 +110,7 @@ it('preserves the offline copy, reopens without a fetch, and releases it after r
   const { client, wrapper } = setup();
   const loader = vi.spyOn(api, 'events').mockResolvedValue([body(1, 'offline final with attachment')]);
   const hook = renderHook(({ open }) => useHistoryTurnDetail('offline', summary(), [], open), { wrapper, initialProps: { open: true } });
-  await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true));
+  await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true), { interval: 10 });
   act(() => onlineManager.setOnline(false));
   hook.rerender({ open: false });
   await act(async () => {});
@@ -118,7 +120,7 @@ it('preserves the offline copy, reopens without a fetch, and releases it after r
   expect(loader).toHaveBeenCalledTimes(1);
   hook.rerender({ open: false });
   act(() => onlineManager.setOnline(true));
-  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0));
+  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
 });
 
 it('keeps a completed shared reader through StrictMode effect cleanup and another reader unmounting', async () => {
@@ -127,7 +129,7 @@ it('keeps a completed shared reader through StrictMode effect cleanup and anothe
   vi.spyOn(api, 'events').mockResolvedValue([body(1, 'shared final')]);
   const reader = () => useHistoryTurnDetail('strict', summary(), [], true);
   const first = renderHook(reader, { wrapper });
-  await waitFor(() => expect(first.result.current.query.isSuccess).toBe(true));
+  await waitFor(() => expect(first.result.current.query.isSuccess).toBe(true), { interval: 10 });
   const second = renderHook(reader, { wrapper });
   await act(async () => {});
   first.unmount();
@@ -135,14 +137,14 @@ it('keeps a completed shared reader through StrictMode effect cleanup and anothe
   expect(second.result.current.query.data?.[0]?.data.text).toBe('shared final');
   expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(1);
   second.unmount();
-  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0));
+  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
 });
 
 it('releases an offline retained copy on reconnect even after every reader has unmounted', async () => {
   const { client, wrapper } = setup();
   vi.spyOn(api, 'events').mockResolvedValue([body(1, 'offline departed')]);
   const hook = renderHook(() => useHistoryTurnDetail('departed', summary(), [], true), { wrapper });
-  await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true));
+  await waitFor(() => expect(hook.result.current.query.isSuccess).toBe(true), { interval: 10 });
   act(() => onlineManager.setOnline(false));
   hook.unmount();
   await act(async () => {});
@@ -161,7 +163,7 @@ it('releases a share record when its containing earlier turn collapses, and relo
   fireEvent.click(screen.getByRole('button', { name: /^执行过程/ }));
   await waitFor(() => expect(client.getQueryData(['history-detail', 'share-collapse', 1, 1])).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: /instruction/ }));
-  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0));
+  await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
   fireEvent.click(screen.getByRole('button', { name: /instruction/ }));
   await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
 });

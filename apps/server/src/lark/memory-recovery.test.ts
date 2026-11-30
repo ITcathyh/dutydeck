@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { createRepositories } from '@dutydeck/storage';
 import { installationOwnerTaskActor, type StartSessionInput, type AgentEvent, type Session, type TaskRequestV1, type TaskRecord } from '@dutydeck/shared';
 import { LarkMemoryStore } from './memory.js';

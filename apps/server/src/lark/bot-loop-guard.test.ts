@@ -9,6 +9,7 @@ import { createTestLarkCoordinator } from './coordinator-test-fixture.js';
 // 门禁的两条硬约束（门禁记录按小时分桶、被挡下不发群消息）
 // 只有在真的读写同一张 decisions 表时才能被锁住。
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

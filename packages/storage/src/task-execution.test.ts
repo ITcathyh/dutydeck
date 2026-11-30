@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,6 +11,12 @@ import { childProcessIdentity } from './process-identity.js';
 import { createRepositories } from './index.js';
 import { normalizeAcpxEvent } from '../../acp-client/src/index.js';
 import * as executionWorkspace from './execution-workspace.js';
+import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
+
+// The real-SIGKILL child runs the ledger fixture as a bundle: no tsx cold start per spawn and no
+// dependency on built dist entries that a fresh worktree does not have.
+const taskExecutionChild = lazyBundleForTest('task-execution-child', resolve('packages/storage/tests/task-execution-child.mts'));
+afterAll(() => taskExecutionChild.cleanup());
 
 const dirs:string[]=[];const opened:Array<{repos:RepositoryBundle;claim?:RuntimeControlClaim}>=[];
 afterEach(()=>{for(const item of opened.reverse()){try{item.claim?.release();}catch{}item.repos.close();}opened.length=0;for(const dir of dirs)rmSync(dir,{recursive:true,force:true});dirs.length=0;});
@@ -496,8 +502,8 @@ describe('task execution ledger',()=>{
     await repos.sessions.save({...session(),model:'changed',systemPrompt:'custom'});expect((await repos.sessions.get('s'))!.model).toBe('changed');await repos.config.set('session_name:s','ok');expect(await repos.config.get('session_name:s')).toBe('ok');
   });
   it('recovers a real SIGKILL preparing claim as the same unsubmitted Attempt',async()=>{
-    const filename=disk();const fixture=resolve('packages/storage/tests/task-execution-child.mts');
-    const child=spawn(process.execPath,['--conditions=development','--import','tsx',fixture,filename],{stdio:['ignore','pipe','pipe']});let exited=false;child.once('exit',()=>{exited=true;});
+    const filename=disk();const fixture=await taskExecutionChild.path();
+    const child=spawn(process.execPath,[fixture,filename],{stdio:['ignore','pipe','pipe']});let exited=false;child.once('exit',()=>{exited=true;});
     const end=once(child,'exit');let errors='';child.stderr!.on('data',chunk=>{errors+=chunk;});
     try{
       const a=await new Promise<TaskAttempt>((resolve,reject)=>{let buffer='';child.stdout!.on('data',chunk=>{buffer+=chunk;if(buffer.includes('\n'))resolve(JSON.parse(buffer.split('\n')[0]!));});child.once('error',reject);child.once('exit',()=>reject(new Error(errors||'fixture exited early')));});
@@ -548,7 +554,7 @@ describe('task execution ledger',()=>{
     expect(()=>x.settleAttempt(af(active),'bad-cancel',{kind:'not_submitted',outcome:'cancelled',reason:'timeout'})).toThrow(/SUBMISSION_NOT_UNSUBMITTED/);
   });
   it('rolls back partial conversion after a real child SIGKILL and keeps the legacy writer authoritative',async()=>{
-    const filename=disk();const child=spawn(process.execPath,['--conditions=development','--import','tsx',resolve('packages/storage/tests/task-execution-child.mts'),filename,'migration-crash'],{stdio:['ignore','ignore','pipe']});
+    const filename=disk();const child=spawn(process.execPath,[await taskExecutionChild.path(),filename,'migration-crash'],{stdio:['ignore','ignore','pipe']});
     const end=once(child,'exit');let errors='';child.stderr!.on('data',chunk=>{errors+=chunk;});let exited=false;child.once('exit',()=>{exited=true;});
     try{
       const [,signal]=await end;expect(signal,errors).toBe('SIGKILL');

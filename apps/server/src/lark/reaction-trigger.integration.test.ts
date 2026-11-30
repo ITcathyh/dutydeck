@@ -83,7 +83,7 @@ describe('reaction task confirmation', () => {
     expect((await h.records()).find(row => row.id === record.id)?.status).toBe('intent');
     const clicks = await Promise.all([h.click(record), h.click(record)]);
     expect(clicks.map(reply => reply?.type).sort()).toEqual(['info', 'success']);
-    await expect.poll(() => h.prompts.length).toBe(1);
+    await expect.poll(() => h.prompts.length, { interval: 5 }).toBe(1);
     const [task] = await h.mappings();
     expect(task?.saved).toMatchObject({ anchor_message_id: record.receipt, sender_open_id: SCENARIO_REQUESTER, thread_id: threadId, scope_id: `thread:${rootId}` });
     expect((await h.inboxRecord(task!.externalId))?.event).toMatchObject({ parentId: messageId, replyMessageId: record.receipt });
@@ -122,7 +122,7 @@ describe('reaction task confirmation', () => {
       expect(next.receipt).not.toBe(record?.receipt);
       expect(JSON.stringify(h.outbound().at(-1)?.input)).toContain(revised);
       await expect(h.click(next)).resolves.toMatchObject({ type: 'success' });
-      await expect.poll(() => h.prompts.length).toBe(1);
+      await expect.poll(() => h.prompts.length, { interval: 5 }).toBe(1);
       expect(h.prompts[0]).toContain(revised);
       await h.settle((await h.mappings())[0]!.externalId);
     }
@@ -162,7 +162,7 @@ describe('reaction task confirmation', () => {
     await h.trigger();
     const [record] = await h.records();
     await h.click(record!);
-    await expect.poll(() => h.prompts.length).toBe(1);
+    await expect.poll(() => h.prompts.length, { interval: 5 }).toBe(1);
     const [task] = await h.mappings();
     expect(task?.saved).toMatchObject({ scope_id: `thread:${messageId}`, thread_id: threadId });
     await h.settle(task!.externalId);
@@ -201,7 +201,7 @@ describe('reaction task confirmation', () => {
     await first.trigger();
     const [record] = await first.records();
     await first.click(record!);
-    await expect.poll(() => first.prompts.length).toBe(1);
+    await expect.poll(() => first.prompts.length, { interval: 5 }).toBe(1);
     await first.settle((await first.mappings())[0]!.externalId);
     cleanups.pop();
     await first.close();
@@ -230,7 +230,7 @@ describe('reaction task confirmation', () => {
     await first.close();
 
     const second = await harness({ directory });
-    await expect.poll(() => second.prompts.length).toBe(1);
+    await expect.poll(() => second.prompts.length, { interval: 5 }).toBe(1);
     await second.settle(pending.event.messageId);
     await expect(second.click(record!)).resolves.toMatchObject({ type: 'info' });
     expect(second.prompts).toHaveLength(1);

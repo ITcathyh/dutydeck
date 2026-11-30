@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -13,11 +13,10 @@ import { scanProcesses } from './agent-process-tree.js';
 import '../../../tests/support/short-acpx-reply-drain.js';
 
 const ACP_LAUNCHER_CLEANUP_UNKNOWN = 'ACP_LAUNCHER_CLEANUP_UNKNOWN';
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 interface ProcessIdentity { pid: number; start: string; pgid: number }
 const fixture = resolve('tests/fixtures/acp-launcher-contract-agent.mjs');
-
-afterEach(() => { vi.unstubAllEnvs(); });
 
 function agentConfig(cwd: string, mode: string, exitCode?: number) {
   return {
@@ -33,11 +32,61 @@ async function calls(cwd: string) {
 }
 
 function observeLauncherExit(adapter: AcpxAdapter) {
-  const child = [...(adapter as any).agentChildren.keys()][0];
+  const child = [...(adapter as any).agentChildren.keys()][0] as ChildProcess;
   expect(child).toBeDefined();
   const observation: { code?: number | null; signal?: NodeJS.Signals | null } = {};
   child.once('exit', (code: number | null, signal: NodeJS.Signals | null) => { observation.code = code; observation.signal = signal; });
-  return observation;
+  return { child, observation };
+}
+
+/** Attach the per-case group-proof/exit-gate probe to this adapter's launcher spawn env. */
+async function writeCleanupProbe(cwd: string): Promise<string> {
+  const probe = join(cwd, 'group-probe.mjs');
+  await writeFile(probe, `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    if (process.argv[1]?.endsWith('/env-launcher.mjs')) {
+      const original = process.kill.bind(process);
+      process.kill = (pid, signal) => {
+        if (pid < 0 && (signal === 0 || signal === 'SIGKILL')) throw Object.assign(new Error('synthetic group proof failure'), { code: 'EPERM' });
+        return original(pid, signal);
+      };
+    }
+    if (process.argv[1]?.endsWith('/acp-launcher-contract-agent.mjs') && process.env.fixture_exit_gate === '1') {
+      const originalExit = process.exit.bind(process);
+      process.exit = code => {
+        writeFileSync(join(${JSON.stringify(cwd)}, 'agent-exit-ready'), '1');
+        while (!existsSync(join(${JSON.stringify(cwd)}, 'release-agent-exit'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        originalExit(code);
+      };
+    }
+  `);
+  return pathToFileURL(probe).href;
+}
+
+/** NODE_OPTIONS is read by the launcher/fixture processes at spawn. The probe is installed per case via the worker
+ * process env only inside a serialized start critical section: concurrent cases never spawn while another case's
+ * probe is active, and the persisted session_options.env stays the clean snake_case contract. */
+let startQueue: Promise<unknown> = Promise.resolve();
+function enqueueStart<T>(task: () => Promise<T>): Promise<T> {
+  const result = startQueue.then(task, task);
+  startQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+function startAdapter(adapter: AcpxAdapter) {
+  return enqueueStart(() => adapter.start());
+}
+async function startProbedAdapter(adapter: AcpxAdapter, probeUrl: string) {
+  await enqueueStart(async () => {
+    const previous = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = `${previous ?? ''} --import=${probeUrl}`;
+    try {
+      await adapter.start();
+    } finally {
+      if (previous === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = previous;
+    }
+  });
 }
 
 function currentIdentity(pid: number): ProcessIdentity | undefined {
@@ -91,49 +140,36 @@ function discardInjectedTrees(adapter: AcpxAdapter) {
   (adapter as any).unconfirmedTrees.clear();
 }
 
-async function stubCleanupProbe(cwd: string) {
-  const probe = join(cwd, 'group-probe.mjs');
-  await writeFile(probe, `
-    import { existsSync, writeFileSync } from 'node:fs';
-    import { join } from 'node:path';
-    if (process.argv[1]?.endsWith('/env-launcher.mjs')) {
-      const original = process.kill.bind(process);
-      process.kill = (pid, signal) => {
-        if (pid < 0 && (signal === 0 || signal === 'SIGKILL')) throw Object.assign(new Error('synthetic group proof failure'), { code: 'EPERM' });
-        return original(pid, signal);
-      };
-    }
-    if (process.argv[1]?.endsWith('/acp-launcher-contract-agent.mjs') && process.env.fixture_exit_gate === '1') {
-      const originalExit = process.exit.bind(process);
-      process.exit = code => {
-        writeFileSync(join(${JSON.stringify(cwd)}, 'agent-exit-ready'), '1');
-        while (!existsSync(join(${JSON.stringify(cwd)}, 'release-agent-exit'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        originalExit(code);
-      };
-    }
-  `);
-  vi.stubEnv('NODE_OPTIONS', `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(probe).href}`);
-}
-
-it.skipIf(process.platform !== 'linux')('delivers the complete ACP tail after a 6.5 second destination pause and preserves exit 7', async () => {
+it.skipIf(process.platform !== 'linux').concurrent('delivers the complete ACP tail after a 6.5 second destination pause and preserves exit 7', async ({ expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-slow-reader-'));
   const sessionKey = 'launcher-slow-reader-persistent';
   const events: any[] = [];
   const adapter = new AcpxAdapter(agentConfig(cwd, 'slow-reader'), { sessionKey, onEvent: event => events.push(event) });
   let writer: ProcessIdentity | undefined;
   try {
-    await adapter.start();
-    const launcherExit = observeLauncherExit(adapter);
+    await startAdapter(adapter);
+    const { child: launcherChild, observation: launcherExit } = observeLauncherExit(adapter);
     const sending = adapter.send('pause the destination');
     void sending.catch(() => {});
-    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'prompt-ready')).toBe(true);
+    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'prompt-ready'), { timeout: 10_000, interval: 25 }).toBe(true);
     await writeFile(join(cwd, 'start-writer'), '1');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_500);
+    // Stop consuming the launcher's stdout for longer than its 5s cleanup-proof
+    // budget: destination backpressure must freeze that budget and the full tail
+    // still drains with exit 7. Pausing the pipe (not the event loop) keeps the
+    // adapter's other timers and sibling concurrent cases progressing.
+    launcherChild.stdout?.pause();
+    try {
+      await sleep(6_500);
+    } finally {
+      launcherChild.stdout?.resume();
+    }
     await expect(sending).rejects.toThrow(/disconnected/);
     expect(launcherExit).toMatchObject({ code: 7, signal: null });
     expect((await calls(cwd)).some(call => call.method === 'writer-finished')).toBe(true);
+    // The disconnect rejection can settle before the adapter drains every queued
+    // chunk under contention; wait for the complete tail instead of racing it.
+    await expect.poll(() => events.filter(event => event.type === 'text'), { timeout: 15_000, interval: 25 }).toHaveLength(192);
     const text = events.filter(event => event.type === 'text').map(event => event.data.text);
-    expect(text).toHaveLength(192);
     expect(text[0]).toBe(`message-0-${'x'.repeat(1000)}`);
     expect(text.at(-1)).toBe(`message-191-${'x'.repeat(1000)}`);
     expect(events.some(event => event.data?.code === ACP_LAUNCHER_CLEANUP_UNKNOWN)).toBe(false);
@@ -149,22 +185,22 @@ it.skipIf(process.platform !== 'linux')('delivers the complete ACP tail after a 
   }
 }, 30_000);
 
-it.skipIf(process.platform !== 'linux')('retains cleanup-unknown reports for real adapter adoption and later process-tree termination', async () => {
+it.skipIf(process.platform !== 'linux').concurrent('retains cleanup-unknown reports for real adapter adoption and later process-tree termination', async ({ expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-cleanup-unknown-'));
-  await stubCleanupProbe(cwd);
+  const probeUrl = await writeCleanupProbe(cwd);
   const sessionKey = 'launcher-cleanup-unknown-persistent';
   const events: any[] = [];
   const config = agentConfig(cwd, 'cleanup-unknown');
   const adapter = new AcpxAdapter({ ...config, env: { ...config.env, fixture_exit_gate: '1' } }, { sessionKey, onEvent: event => events.push(event) });
   let survivor: ProcessIdentity | undefined;
   try {
-    await adapter.start();
-    const launcherExit = observeLauncherExit(adapter);
+    await startProbedAdapter(adapter, probeUrl);
+    const { observation: launcherExit } = observeLauncherExit(adapter);
     const sending = adapter.send('make group cleanup unprovable');
     void sending.catch(() => {});
-    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'cleanup-ready')).toBe(true);
+    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'cleanup-ready'), { timeout: 10_000, interval: 25 }).toBe(true);
     await writeFile(join(cwd, 'start-cleanup'), '1');
-    await expect.poll(() => existsSync(join(cwd, 'agent-exit-ready'))).toBe(true);
+    await expect.poll(() => existsSync(join(cwd, 'agent-exit-ready')), { timeout: 10_000, interval: 25 }).toBe(true);
     survivor = (await calls(cwd)).find(call => call.method === 'survivor');
     expect(identityAlive(survivor!)).toBe(true);
     // Keep the original leader alive while the real tree records this survivor.
@@ -173,11 +209,12 @@ it.skipIf(process.platform !== 'linux')('retains cleanup-unknown reports for rea
     const sampledTree = [...(adapter as any).agentChildren.values()][0];
     expect(sampledTree.refresh(scanProcesses())).toBe(true);
     await writeFile(join(cwd, 'release-agent-exit'), '1');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_500);
+    // The rejection settles only after the real launcher's 5s group-proof
+    // deadline fires and it exits 120 with the cleanup-unknown report.
     await expect(sending).rejects.toMatchObject({ code: ACP_LAUNCHER_CLEANUP_UNKNOWN });
     expect(launcherExit).toMatchObject({ code: 120, signal: null });
     expect(events).toContainEqual(expect.objectContaining({ type: 'error', data: expect.objectContaining({ code: ACP_LAUNCHER_CLEANUP_UNKNOWN }) }));
-    await expect.poll(() => (adapter as any).unconfirmedTrees.size).toBe(1);
+    await expect.poll(() => (adapter as any).unconfirmedTrees.size, { timeout: 10_000, interval: 25 }).toBe(1);
     const reports = readdirSync(join(cwd, '.dutydeck', 'launchers'));
     expect(reports).toHaveLength(1);
     expect(readFileSync(join(cwd, '.dutydeck', 'launchers', reports[0]!), 'utf8')).toContain('dutydeck_cleanup_unknown');
@@ -189,9 +226,9 @@ it.skipIf(process.platform !== 'linux')('retains cleanup-unknown reports for rea
 
     // This is the same adapter path used by bounded stop and stuck-turn cleanup.
     (adapter as any).endAgentProcesses();
-    await expect.poll(() => identityAlive(survivor!)).toBe(false);
+    await expect.poll(() => identityAlive(survivor!), { timeout: 5_000, interval: 25 }).toBe(false);
     await adapter.stop();
-    await expect.poll(() => adapter.isStopped()).toBe(true);
+    await expect.poll(() => adapter.isStopped(), { timeout: 10_000, interval: 25 }).toBe(true);
     expect(readdirSync(join(cwd, '.dutydeck', 'launchers'))).toEqual([]);
     await rm(cwd, { recursive: true, force: true });
   } catch (error) {
@@ -201,40 +238,41 @@ it.skipIf(process.platform !== 'linux')('retains cleanup-unknown reports for rea
   }
 }, 30_000);
 
-it.skipIf(process.platform !== 'linux')('keeps an unsampled cleanup-unknown survivor unconfirmed instead of signalling its numeric group', async () => {
+it.skipIf(process.platform !== 'linux').concurrent('keeps an unsampled cleanup-unknown survivor unconfirmed instead of signalling its numeric group', async ({ expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-cleanup-unsampled-'));
-  await stubCleanupProbe(cwd);
+  const probeUrl = await writeCleanupProbe(cwd);
   const adapter = new AcpxAdapter(agentConfig(cwd, 'cleanup-unknown'), { sessionKey: 'launcher-cleanup-unsampled', onEvent() {} });
   let survivor: ProcessIdentity | undefined;
   try {
-    await adapter.start();
+    await startProbedAdapter(adapter, probeUrl);
     const sending = adapter.send('make group cleanup unprovable');
     void sending.catch(() => {});
-    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'cleanup-ready')).toBe(true);
+    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'cleanup-ready'), { timeout: 10_000, interval: 25 }).toBe(true);
     await writeFile(join(cwd, 'start-cleanup'), '1');
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6_500);
+    // Wait for the real launcher deadline and the adapter's cleanup-unknown turn failure.
+    await expect(sending).rejects.toMatchObject({ code: ACP_LAUNCHER_CLEANUP_UNKNOWN });
     survivor = (await calls(cwd)).find(call => call.method === 'survivor');
     expect(identityAlive(survivor!)).toBe(true);
-    await expect(sending).rejects.toMatchObject({ code: ACP_LAUNCHER_CLEANUP_UNKNOWN });
-    await expect.poll(() => (adapter as any).unconfirmedTrees.size).toBe(1);
+    await expect.poll(() => (adapter as any).unconfirmedTrees.size, { timeout: 10_000, interval: 25 }).toBe(1);
     const tree = [...(adapter as any).unconfirmedTrees][0];
     expect(tree.exited(scanProcesses())).toBeUndefined();
     expect(adapter.stopUnverifiable()).toBe(true);
 
     // Cover both the immediate SIGTERM and the delayed SIGKILL pass. With no
     // recorded original member, neither may target the surviving numeric PGID.
+    const signalSpy = vi.spyOn(tree, 'signal');
     (adapter as any).endAgentProcesses();
-    await new Promise(resolve => setTimeout(resolve, 3_100));
+    await expect.poll(() => signalSpy.mock.calls.some(call => call[0] === 'SIGKILL'), { timeout: 8_000, interval: 20 }).toBe(true);
     expect(identityAlive(survivor!)).toBe(true);
     expect(tree.exited(scanProcesses())).toBeUndefined();
 
     // The fixture owns this exact PID/start. Clean it directly, then the same
     // tree can prove the original group empty and release its launcher report.
     killOwnedGroup(survivor!);
-    await expect.poll(() => identityAlive(survivor!)).toBe(false);
-    await expect.poll(() => tree.exited(scanProcesses())).toBe(true);
+    await expect.poll(() => identityAlive(survivor!), { timeout: 5_000, interval: 25 }).toBe(false);
+    await expect.poll(() => tree.exited(scanProcesses()), { timeout: 5_000, interval: 25 }).toBe(true);
     await adapter.stop();
-    await expect.poll(() => adapter.isStopped()).toBe(true);
+    await expect.poll(() => adapter.isStopped(), { timeout: 10_000, interval: 25 }).toBe(true);
     expect(readdirSync(join(cwd, '.dutydeck', 'launchers'))).toEqual([]);
     await rm(cwd, { recursive: true, force: true });
   } catch (error) {
@@ -243,7 +281,7 @@ it.skipIf(process.platform !== 'linux')('keeps an unsampled cleanup-unknown surv
   }
 }, 30_000);
 
-it.skipIf(process.platform !== 'linux')('binds cleanup-unknown to its active turn and never to later turns', async () => {
+it.skipIf(process.platform !== 'linux').concurrent('binds cleanup-unknown to its active turn and never to later turns', async ({ expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-cleanup-turn-ownership-'));
   const sessionKey = 'launcher-cleanup-turn-ownership-persistent';
   const events: any[] = [];
@@ -264,7 +302,7 @@ it.skipIf(process.platform !== 'linux')('binds cleanup-unknown to its active tur
   };
   vi.spyOn(runtime, 'startTurn').mockReturnValueOnce(turnA).mockReturnValueOnce(turnB).mockReturnValueOnce(turnC);
   try {
-    await adapter.start();
+    await startAdapter(adapter);
     const sendingA = adapter.send('A');
     void sendingA.catch(() => {});
     await expect.poll(() => (adapter as any).turn).toBe(turnA);
@@ -287,14 +325,14 @@ it.skipIf(process.platform !== 'linux')('binds cleanup-unknown to its active tur
   }
 }, 20_000);
 
-it.skipIf(process.platform !== 'linux').each([1, 120])('does not confuse an ordinary agent exit %s with cleanup-unknown', async exitCode => {
+it.skipIf(process.platform !== 'linux').concurrent.each([1, 120])('does not confuse an ordinary agent exit %s with cleanup-unknown', async exitCode => {
   const cwd = await mkdtemp(join(tmpdir(), `dd-acpx-normal-exit-${exitCode}-`));
   const sessionKey = `launcher-normal-exit-${exitCode}-persistent`;
   const events: any[] = [];
   const adapter = new AcpxAdapter(agentConfig(cwd, 'plain-exit', exitCode), { sessionKey, onEvent: event => events.push(event) });
   try {
-    await adapter.start();
-    const launcherExit = observeLauncherExit(adapter);
+    await startAdapter(adapter);
+    const { observation: launcherExit } = observeLauncherExit(adapter);
     await expect(adapter.send(`ordinary exit ${exitCode}`)).rejects.toThrow(/disconnected/);
     expect(launcherExit).toMatchObject({ code: exitCode, signal: null });
     expect((adapter as any).unconfirmedTrees.size).toBe(0);

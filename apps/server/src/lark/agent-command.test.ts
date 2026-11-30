@@ -29,6 +29,11 @@ import { parseLarkNewSession } from './new-session.js';
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
+// Agent 代发命令/忙时分诊/设置确认都跨真实管线；默认 1s waitFor 上限在高负载下偏紧，统一默认 10s，显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
+
 const event = (id: string, text: string, mentions: LarkMessageEvent['mentions'] = []): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${text}` }),
@@ -37,7 +42,8 @@ const event = (id: string, text: string, mentions: LarkMessageEvent['mentions'] 
 
 async function harness(workflow: Record<string, unknown> = {}, holdFirst = false, terminal = false) {
   const state = await mkdtemp(join(tmpdir(), 'dutydeck-lark-agent-command-'));
-  const repos = createRepositories(join(state, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 每用例独立内存库；Fastify 路由用 app.inject/临时端口，不依赖数据库文件。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   const prompts: string[] = [];
   const steers: string[] = [];
   let release!: () => void;

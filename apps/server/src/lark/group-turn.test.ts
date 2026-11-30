@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +28,9 @@ describe('LarkGroupManager prepareTurn & commit contract', () => {
     senderOpenId: 'ou_alice'
   };
 
-  beforeEach(async () => {
+  // 12 个用例的库、机器人配置、群绑定与 mock 客户端完全相同；各用例用独立 session id
+  // 写各自的 lark.run-context，互不污染，因此昂贵的建库与 sync 只做一次。
+  beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'dutydeck-group-turn-'));
     await mkdir(join(dir, 'one'));
     repos = createRepositories(join(dir, 'state.sqlite'));
@@ -79,7 +81,7 @@ describe('LarkGroupManager prepareTurn & commit contract', () => {
     });
   });
 
-  afterEach(async () => {
+  afterAll(async () => {
     repos?.close();
     await rm(dir, { recursive: true, force: true });
   });

@@ -2,6 +2,7 @@
 // 用例由升级前的 alert-recall.test.ts 迁来，通过注册表加载内置告警包运行；名字换成了合成值。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';

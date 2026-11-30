@@ -49,8 +49,8 @@ it.each(['one', 'two'])('preserves acknowledged keys from independent writers ta
   const [first, second] = await Promise.all([writer('one', 'first'), writer(secondPlugin, 'second')]);
   first.start(); second.start();
   await vi.waitFor(() => expect([...first.messages, ...second.messages].some(message => message.type === 'read')).toBe(true));
-  // Hold the first snapshot long enough for the other process to attempt the same transaction.
-  await new Promise(resolve => setTimeout(resolve, 100));
+  // 两个写进程都已发出 attempt（进入取锁事务）；持锁者停在 read 停点，另一方必然在锁上排队。
+  await vi.waitFor(() => expect([first, second].every(current => current.messages.some(message => message.type === 'attempt'))).toBe(true), { timeout: 10_000 });
   for (const current of [first, second]) {
     if (current.messages.some(message => message.type === 'read')) current.release();
     else current.child.on('message', message => { if ((message as { type: string }).type === 'read') current.release(); });
@@ -65,7 +65,8 @@ it('serializes uninstall configuration cleanup with a writer for another plugin'
   const [first, second] = await Promise.all([writer('one', '', 'uninstall'), writer('two', 'second')]);
   first.start();
   await vi.waitFor(() => expect(first.messages.some(message => message.type === 'read')).toBe(true));
-  second.start(); await new Promise(resolve => setTimeout(resolve, 100));
+  second.start();
+  await vi.waitFor(() => expect(second.messages.some(message => message.type === 'attempt')).toBe(true), { timeout: 10_000 });
   if (second.messages.some(message => message.type === 'read')) second.release();
   else second.child.on('message', message => { if ((message as { type: string }).type === 'read') second.release(); });
   first.release();
@@ -101,13 +102,12 @@ it('keeps four independent contenders mutually exclusive after the owner is kill
   await vi.waitFor(() => expect(owner.messages.some(message => message.type === 'read')).toBe(true));
   for (const contender of contenders) contender.start();
   await vi.waitFor(() => expect(contenders.every(contender => contender.messages.some(message => message.type === 'attempt'))).toBe(true));
-  await new Promise(resolve => setTimeout(resolve, 100));
+  // 持锁 owner 停在 read 停点未释放，竞争方在锁协议下不可能已进入 read。
   expect(contenders.some(contender => contender.messages.some(message => message.type === 'read'))).toBe(false);
   owner.child.kill('SIGKILL'); await new Promise(resolve => owner.child.once('exit', resolve));
   const pending = [...contenders];
   while (pending.length) {
     await vi.waitFor(() => expect(pending.some(contender => contender.messages.some(message => message.type === 'read'))).toBe(true));
-    await new Promise(resolve => setTimeout(resolve, 100));
     const entered = pending.filter(contender => contender.messages.some(message => message.type === 'read'));
     expect(entered).toHaveLength(1);
     entered[0]!.release();

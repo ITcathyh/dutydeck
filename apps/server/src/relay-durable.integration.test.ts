@@ -92,8 +92,11 @@ it('keeps a real HTTP disconnected question, then queries and waits without anot
   socket.on('error', () => {});
   socket.end(JSON.stringify({ requestId: 'disconnected', question: 'Proceed?', timeoutMs: 60_000 }));
   const record = await f.pending();
+  // 先等真实 HTTP /ask 的持久等待者注册到 broker，再销毁连接；
+  // 断连后该等待者必须注销（waiters 归零），而持久提问记录仍保持 pending。
+  await vi.waitFor(() => expect((f.broker as any).durable.pending.get(record.id)?.waiters.size ?? 0).toBe(1), { timeout: 10_000 });
   socket.destroy();
-  await new Promise(resolve => setTimeout(resolve, 25));
+  await vi.waitFor(() => expect((f.broker as any).durable.pending.get(record.id)?.waiters.size ?? 0).toBe(0), { timeout: 10_000 });
   expect(await f.store.get(record.id)).toMatchObject({ status: 'pending' });
   expect((await f.post('ask-result', { requestId: 'disconnected' })).json()).toMatchObject({ status: 'pending' });
   const waiting = f.post('ask-wait', { requestId: 'disconnected' }).then(r => r.json());

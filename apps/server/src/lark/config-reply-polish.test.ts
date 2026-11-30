@@ -1,7 +1,8 @@
 import { afterEach, expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { agentConfigSchema } from '@dutydeck/shared';
-import { buildApp } from '../app.js';
+import Fastify from 'fastify';
+import { mountLarkRoutes } from './routes.js';
 import { larkBotsConfigKey, readLarkConfig } from './config.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -11,7 +12,8 @@ it('validates and persists independent default-off polishing settings through HT
   const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
   await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_polish', appSecret: 'fake', listening: false, riskControlMode: 'off', defaultModel: 'primary-model' }]));
   for (const id of ['editor', 'other', 'terminal']) await repos.agents.save(agentConfigSchema.parse({ id, name: id, command: 'mock', protocol: id === 'terminal' ? 'pty-cli' : 'acp' }));
-  const app = await buildApp({} as any, { lark: { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, agents: repos.agents } });
+  const app = Fastify();
+  await mountLarkRoutes(app, { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, agents: repos.agents });
   cleanups.push(() => app.close());
   const patch = (body: Record<string, unknown>) => app.inject({ method: 'PUT', url: '/api/lark/config', payload: { originalAppId: 'cli_polish', ...body } });
   expect((await app.inject({ method: 'GET', url: '/api/lark/config' })).json().bots[0]).toMatchObject({ replyPolishEnabled: false, replyPolishTimeoutMs: 60_000 });

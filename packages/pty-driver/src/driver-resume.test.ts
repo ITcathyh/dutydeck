@@ -52,6 +52,11 @@ function waitFor(predicate: () => boolean, timeoutMs = 30_000, intervalMs = 20):
 
 const SESSION_ID = `ses_${randomUUID()}`;
 
+/** 本地确定性夹具（node 假 CLI / shell / wrapper）专用的短检测窗口：
+ *  只压缩 quiescence/spinner/drain 等待，completion marker 的 500ms 去抖与
+ *  所有断言、生命周期契约不变。 */
+const FIXTURE_TIMINGS = { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } as const;
+
 let tempRoots: string[] = [];
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -173,6 +178,7 @@ describe('PtyCliDriver session marker injection', () => {
       onEvent: e => events.push(e),
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.start();
@@ -200,6 +206,7 @@ describe('PtyCliDriver session marker injection', () => {
       onEvent: () => {},
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.start();
@@ -216,6 +223,7 @@ describe('PtyCliDriver session marker injection', () => {
       onEvent: () => {},
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await expect(driver.start()).rejects.toThrow(`does not support permission mode ${permissionMode}`);
@@ -231,6 +239,7 @@ describe('PtyCliDriver session marker injection', () => {
       onEvent: () => {},
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await expect(driver.resume()).rejects.toThrow(`does not support permission mode ${permissionMode}`);
@@ -258,6 +267,7 @@ describe('PtyCliDriver resume session id resolution', () => {
     const driver = new PtyCliDriver({
       agent: agentConfig({ id: 'ccflash', adapterId: 'claude-code', cwd, args, model }),
       adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     const launches = () => readFileSync(argvDump, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
     // Claude 家族终端启动时总带计划阶段守卫 hook（平时守卫脚本不在，hook 直接放行）。
@@ -293,6 +303,7 @@ describe('PtyCliDriver resume session id resolution', () => {
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd, args: [wrapper, '--wrapper-profile', 'flash'] }),
       adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     try {
       await driver.resume();
@@ -318,6 +329,7 @@ describe('PtyCliDriver resume session id resolution', () => {
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd, args: [wrapper, '--settings', 'gateway.json'] }),
       adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     const launches = () => readFileSync(dump, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     let privateDirectory: string | undefined;
@@ -374,6 +386,7 @@ describe('PtyCliDriver resume session id resolution', () => {
         },
       }),
       adapter, backend: new PtyBackend(), onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     const launches = () => readFileSync(dump, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     try {
@@ -431,6 +444,7 @@ describe('PtyCliDriver resume session id resolution', () => {
       onExit: () => {},
       sessionId: SESSION_ID,
       cliSessionId,
+      timings: FIXTURE_TIMINGS,
     });
   }
 
@@ -468,6 +482,7 @@ describe('PtyCliDriver resume session id resolution', () => {
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     await driver.resume();
     const argv = await waitForAssert(() => JSON.parse(readFileSync(argvDump, 'utf8')) as string[], 20_000);
@@ -505,6 +520,7 @@ describe('PtyCliDriver resume session id resolution', () => {
       agent: agentConfig({ cwd, env: { DUTYDECK_PROBE: 'from-agent-env' } }),
       adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     await driver.resume();
     const seen = await waitForAssert(
@@ -546,6 +562,7 @@ describe('PtyCliDriver resume session id resolution', () => {
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: firstBackend,
       onEvent: event => events.push(event), onExit: code => exits.push(code), sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.start();
@@ -763,6 +780,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -785,6 +803,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: e => events.push(e), onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -822,6 +841,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -844,6 +864,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -867,6 +888,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
       onEvent: e => events.push(e), onExit: () => {},
       sessionId: SESSION_ID,
       cliSessionId: nativeId,      // 调用方持久化过 CLI 原生 id
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -896,6 +918,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {},
       sessionId: SESSION_ID, cliSessionId: 'ses_7f3kQ2mBz9',
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -916,6 +939,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: () => {}, onExit: () => {},
       sessionId: SESSION_ID, cliSessionId: 'stale-native-id',
+      timings: FIXTURE_TIMINGS,
     });
 
     expect(driver.getCliSessionId()).toBe('stale-native-id');
@@ -934,6 +958,7 @@ describe('PtyCliDriver resume degradation (buildResumeCommand → null)', () => 
     const driver = new PtyCliDriver({
       agent: agentConfig({ cwd }), adapter, backend: new PtyBackend(),
       onEvent: e => events.push(e), onExit: () => {}, sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
 
     await driver.resume();
@@ -997,7 +1022,7 @@ tmuxDescribe('PtyCliDriver tmux reattach', () => {
     const agent = agentConfig({ cwd, args: [wrapper, '--settings={"env":{"TOKEN":"fixture-secret"}}'], env: { CLAUDE_CONFIG_DIR: cwd } });
     const create = () => new PtyCliDriver({ agent, adapter: createClaudeCodeAdapter(), backend: new TmuxBackend(name, { ownerId: `dutydeck:${name}` }),
       processProbe: { identify: childProcessIdentity, observe: observeProcess },
-      onEvent: () => {}, onExit: () => {}, sessionId: name });
+      onEvent: () => {}, onExit: () => {}, sessionId: name, timings: FIXTURE_TIMINGS });
     const original = create();
     let adopted: PtyCliDriver | undefined;
     let path: string | undefined;
@@ -1053,7 +1078,7 @@ tmuxDescribe('PtyCliDriver tmux reattach', () => {
       onEvent: e => firstEvents.push(e),
       onExit: () => {},
       sessionId: SESSION_ID,
-      timings: { turnGraceMs: 300 },
+      timings: { ...FIXTURE_TIMINGS, turnGraceMs: 300 },
     });
     await first.start();
     await waitForAssert(() => {
@@ -1080,7 +1105,7 @@ tmuxDescribe('PtyCliDriver tmux reattach', () => {
       onEvent: e => secondEvents.push(e),
       onExit: () => {},
       sessionId: SESSION_ID,
-      timings: { turnGraceMs: 300 },
+      timings: { ...FIXTURE_TIMINGS, turnGraceMs: 300 },
     });
     // Production runtime reconnect calls start(), not resume().
     await second.start();
@@ -1128,6 +1153,7 @@ tmuxDescribe('PtyCliDriver tmux reattach', () => {
       onEvent: () => {},
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     await expect(driver.start()).rejects.toThrow(/ownership marker mismatch/i);
 
@@ -1154,6 +1180,7 @@ tmuxDescribe('PtyCliDriver tmux reattach', () => {
       onEvent: () => {},
       onExit: () => {},
       sessionId: SESSION_ID,
+      timings: FIXTURE_TIMINGS,
     });
     await driver.start();
     await waitFor(async () => (await TmuxBackend.probeSession(name)) === 'exists');

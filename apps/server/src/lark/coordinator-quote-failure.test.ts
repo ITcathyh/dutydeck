@@ -11,6 +11,7 @@ import { createRelayAskStore } from '../relay-ask-store.js';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import type { LarkMessageEvent } from './listener.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 vi.mock('./open-platform-session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
 

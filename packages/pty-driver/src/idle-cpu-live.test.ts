@@ -29,7 +29,12 @@ async function fixture(child?: string) {
           launches.push(args); return args;
         }, writeInput: async (pty, prompt) => { await pty.write(JSON.stringify({ prompt }) + '\r'); } },
         backend: new TmuxBackend(`cpu-${sessionId}`, { ownerId: `dutydeck:${sessionId}` }),
-        processProbe: { identify: childProcessIdentity, observe: observeProcess }, sessionId, onEvent, onExit });
+        processProbe: { identify: childProcessIdentity, observe: observeProcess }, sessionId, onEvent, onExit,
+        // The live fixture is a deterministic local script that writes its transcript records immediately; shorten
+        // the detector's production-grade quiet/drain windows so the real-process coverage does not pay multi-second
+        // settle waits per turn. Process, tmux, /proc CPU and resume paths stay fully real.
+        timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 250 },
+      });
       drivers.push(driver); return driver;
     },
   });
@@ -44,7 +49,7 @@ async function fixture(child?: string) {
   await runtime.initialize([agent]); const session = await runtime.start({ agentId: agent.id, cwd });
   expect((await runtime.send(session.id, 'first')).status).toBe('completed');
   const driver = drivers[0]!;
-  await vi.waitFor(() => expect(runtime.getActiveTaskContext(session.id)).toBeUndefined());
+  await vi.waitFor(() => expect(runtime.getActiveTaskContext(session.id)).toBeUndefined(), { timeout: 10_000, interval: 25 });
   await vi.waitFor(async () => expect(await driver.prepareForIdleRetirement()).toBe(true), { timeout: 10_000 });
   return { cwd, runtime, session, driver, drivers, launches };
 }
@@ -56,18 +61,30 @@ it.skipIf(process.platform !== 'linux')('reclaims a real spinning private CLI an
   const clockStart = Date.now(), base = clockStart + 11 * 60_000;
   // Compress waiting only: scale both measured process CPU and elapsed wall
   // time by the same factor. Actual ratio, PID/birth, tree and resume checks remain real.
+  // 250x compression makes the detector's 60s minimum window / 5min high-CPU
+  // threshold converge in about a second of real sampling while the fixture
+  // process keeps spinning and its /proc CPU is sampled for real.
+  const compression = 250;
   const capture = h.driver.idleCpuProof.bind(h.driver);
-  vi.spyOn(h.driver, 'idleCpuProof').mockImplementation(() => { const p = capture(); return p && { ...p, cpuMs: p.cpuMs * 100, sampledAt: base + (p.sampledAt - clockStart) * 100 }; });
-  for (let i = 0; i < 20 && h.runtime.getDriver(h.session.id); i++) {
-    await h.runtime.cleanupIdleDrivers(base + (Date.now() - clockStart) * 100);
-    if (h.runtime.getDriver(h.session.id)) await new Promise(resolve => setTimeout(resolve, 800));
+  vi.spyOn(h.driver, 'idleCpuProof').mockImplementation(() => {
+    const p = capture();
+    return p && { ...p, cpuMs: p.cpuMs * compression, sampledAt: base + (p.sampledAt - clockStart) * compression };
+  });
+  // Drive the real maintenance inspection (real /proc samples through the scaled
+  // proof) until the CPU-window verdict retires the driver, instead of a fixed
+  // sequence of 800ms sleeps. The cap only bounds a regression; success exits early.
+  const reclaimDeadline = Date.now() + 20_000;
+  while (h.runtime.getDriver(h.session.id) && Date.now() < reclaimDeadline) {
+    await h.runtime.cleanupIdleDrivers(base + (Date.now() - clockStart) * compression);
+    if (h.runtime.getDriver(h.session.id)) await new Promise(resolve => setTimeout(resolve, 100));
   }
   expect(h.runtime.getDriver(h.session.id)).toBeUndefined();
-  expect(observeProcess(identity)).toBe('dead');
+  // The stop proof accepts a zombie; wait until the reaper has removed the /proc entry.
+  await vi.waitFor(() => expect(observeProcess(identity)).toBe('dead'), { timeout: 10_000, interval: 25 });
   expect((await h.runtime.send(h.session.id, 'second')).status).toBe('completed');
   expect(h.drivers).toHaveLength(2);
   expect(h.launches.at(-1)).toEqual([script, '--resume', original!.nativeSessionId]);
-  await vi.waitFor(() => expect(h.drivers[1]!.idleCpuProof()?.nativeSessionId).toBe(original!.nativeSessionId));
+  await vi.waitFor(() => expect(h.drivers[1]!.idleCpuProof()?.nativeSessionId).toBe(original!.nativeSessionId), { timeout: 15_000, interval: 25 });
 }, 45_000);
 
 it.skipIf(process.platform !== 'linux').each(['shell', 'watcher', 'mcp'])('preserves a real CLI with a live %s child', async child => {
@@ -89,7 +106,7 @@ it.skipIf(process.platform !== 'linux')('rejects an old input proof and fences t
   expect(h.driver.idleCpuProof()).toBeUndefined();
   expect(h.driver.beginIdleCpuRetirement(original)).toBe(false);
   await writing;
-  await vi.waitFor(() => expect(h.driver.idleCpuProof()).toBeDefined());
+  await vi.waitFor(() => expect(h.driver.idleCpuProof()).toBeDefined(), { timeout: 10_000, interval: 25 });
   expect(await h.driver.prepareForIdleRetirement()).toBe(true);
   const current = h.driver.idleCpuProof()!;
   expect(current.inputRevision).toBeGreaterThan(original.inputRevision);

@@ -113,7 +113,8 @@ describe('share stream revocation', () => {
     peer.app.server.once('request', (_request, response) => { raw = response; });
     const s = await stream(`${peer.url}/api/sessions/s1/stream?after=1&share=${peer.token()}`, true);
     await vi.waitFor(() => expect(raw.writableNeedDrain).toBe(true));
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // 写循环已停在 waitForDrain：唯一的 drain 监听挂上是背压收敛的精确信号，替代固定 50ms 让步。
+    await vi.waitFor(() => expect(raw.listenerCount('drain')).toBe(1));
     expect(raw.writableNeedDrain).toBe(true);
     expect(raw.listenerCount('drain')).toBe(1);
     expect(peer.runtime.getEventWindow).toHaveBeenCalledTimes(1);
@@ -134,7 +135,8 @@ describe('share stream revocation', () => {
     s.response.pause();
     for (let i = 1; i <= 500; i++) peer.emit(event(i, 'x'.repeat(32 * 1_024)));
     await vi.waitFor(() => expect(raw.writableNeedDrain).toBe(true));
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // 实时泵同样停在 waitForDrain；等 drain 监听挂上再复核背压状态。
+    await vi.waitFor(() => expect(raw.listenerCount('drain')).toBe(1));
     expect(raw.writableNeedDrain).toBe(true);
     expect(raw.listenerCount('drain')).toBe(1);
     peer.rotate();

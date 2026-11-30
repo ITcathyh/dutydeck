@@ -4,6 +4,7 @@
 // 3. 没接话时「为什么没回」和 /status 说明原因和怎么配。
 // 4. 读不到群成员名单时按可能有多个机器人处理，多机器人群的规则照常生效。
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import Database from 'better-sqlite3';
 import { createCollaborationSchema } from '../../../../packages/storage/src/collaboration-migration.js';
 import { createCollaborationRepository } from '../../../../packages/storage/src/collaboration.js';

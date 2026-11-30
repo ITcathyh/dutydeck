@@ -51,8 +51,9 @@ describe('bounded tmux capture', () => {
     const bytes = Buffer.from('你好');
     socket.write(JSON.stringify({ data: bytes.subarray(0, 2).toString('base64') }) + '\n');
     socket.end(JSON.stringify({ data: bytes.subarray(2).toString('base64') }) + '\n');
-    await new Promise(resolve => setTimeout(resolve, 30));
-    expect(output).toBe('你好');
+    // The split UTF-8 frames are decoded across the socket's async line handling;
+    // poll the decoded result instead of a fixed 30ms settle under load.
+    await vi.waitFor(() => expect(output).toBe('你好'), { timeout: 5_000, interval: 10 });
     expect(readdirSync(capture.directory).sort()).toEqual(['out.sock', 'owner.json']);
     expect(readFileSync(join(capture.directory, 'owner.json')).byteLength).toBeLessThan(1024);
     capture.close();

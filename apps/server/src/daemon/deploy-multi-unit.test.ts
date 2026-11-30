@@ -84,11 +84,14 @@ process.on('SIGTERM',()=>process.exit(0));\n`);
       },
       stop: async () => await stop(child),
       health: async () => {
-        for (let attempt = 0; attempt < 100; attempt++) {
+        // 高负载下假 CLI（node + better-sqlite3 冷启动）可能超过 1s；按条件轮询到 15s 上限，健康即返回。
+        const deadline = Date.now() + 15_000;
+        let lastError: unknown;
+        while (Date.now() < deadline) {
           try { return await (await fetch(`http://127.0.0.1:${port}/health`)).json() as { version: string }; }
-          catch { await new Promise(resolve => setTimeout(resolve, 10)); }
+          catch (error) { lastError = error; await new Promise(resolve => setTimeout(resolve, 25)); }
         }
-        throw new Error('Fixture did not start');
+        throw new Error(`Fixture did not start: ${String(lastError)}`);
       }
     };
   };
@@ -96,7 +99,9 @@ process.on('SIGTERM',()=>process.exit(0));\n`);
   const services: Record<string, typeof one> = { 'dutydeck-one.service': one, 'dutydeck-two.service': two };
   const deps: DeployDeps = {
     platform: 'linux', env: {}, checkSqlite: () => ({ ok: true, execPath: process.execPath }),
-    info: () => {}, warn: () => {}, readToken: () => undefined, healthTimeoutMs: 300,
+    info: () => {}, warn: () => {}, readToken: () => undefined,
+    // 真实 node + better-sqlite3 冷启动在高负载共享机器上可能超过 300ms；给 5s 余量，轮询间隔仍是 20ms，健康即返回。
+    healthTimeoutMs: 5_000,
     sleep: async () => { await new Promise(resolve => setTimeout(resolve, 20)); },
     runCommand: async (command, args) => {
       expect(command).toBe('systemctl'); expect(args[0]).toBe('--user');

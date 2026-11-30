@@ -1,5 +1,5 @@
 import { defaultDriverProviders } from '../apps/server/src/driver-providers.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { parseEnv } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -17,8 +17,45 @@ import { AgentModelSettings } from '../apps/server/src/agent-model-settings.js';
 import { split } from '../scripts/split-bot-runtimes.mts';
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+// 两个 it.each 矩阵的每一行原本都重建同一套重夹具（fixture + upstreamNotices +
+// independentSchedules，含数十次账本写入）。基库只构建一次并跨 21 行复用；每行用
+// VACUUM INTO 克隆出独立库再做变异，行目录仍进 dirs 由 afterEach 逐行清理，基库目录
+// 进 retainedDirs 保留到文件结束由 afterAll 清理。
+const retainedDirs = new Set<string>();
+afterEach(() => { for (const d of dirs.splice(0)) if (!retainedDirs.has(d)) rmSync(d, { recursive: true, force: true }); });
+afterAll(() => { for (const d of retainedDirs) rmSync(d, { recursive: true, force: true }); retainedDirs.clear(); });
 const use = <T>(file: string, f: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file); try { return f(db); } finally { db.close(); } };
+
+type RichBase = {
+  f: Awaited<ReturnType<typeof fixture>>;
+  states: Awaited<ReturnType<typeof upstreamNotices>>;
+  records: Awaited<ReturnType<typeof independentSchedules>>;
+};
+let richBasePromise: Promise<RichBase> | undefined;
+function richBase(): Promise<RichBase> {
+  if (!richBasePromise) {
+    richBasePromise = (async () => {
+      const f = await fixture(false);
+      retainedDirs.add(dirname(f.database));
+      const states = await upstreamNotices(f);
+      const records = await independentSchedules(f);
+      return { f, states, records };
+    })();
+  }
+  return richBasePromise;
+}
+async function cloneRichBase(base: RichBase): Promise<Awaited<ReturnType<typeof fixture>>> {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-split-row-')); dirs.push(dir);
+  const database = join(dir, 'source.db');
+  const source = new DatabaseSync(base.f.database);
+  try { source.exec(`VACUUM INTO '${database.replaceAll("'", "''")}'`); } finally { source.close(); }
+  // 克隆复制了基库 dutydeck_control 中基文件的 dev:ino；分区器按克隆文件自身的
+  // entity() 校验 SOURCE_CONTROL_IDENTITY，这里把身份行改写为克隆文件的真实值。
+  const fileStat = statSync(database);
+  const clone = new DatabaseSync(database);
+  try { clone.prepare('UPDATE dutydeck_control SET entity=?').run(`${fileStat.dev}:${fileStat.ino}`); } finally { clone.close(); }
+  return { database, output: join(dir, 'split'), cliFile: process.execPath, peers: [] };
+}
 async function fixture(memory = true, extraSessions: ReadonlyArray<readonly [string, string, string]> = []) {
   const dir = mkdtempSync(join(tmpdir(), 'bot-split-')); dirs.push(dir);
   const database = join(dir, 'source.db'), output = join(dir, 'split');
@@ -166,7 +203,9 @@ describe('offline bot partitions', () => {
   it.each(['idle-orphan','idle-malformed','idle-cross-bot-resource','workspace-orphan','workspace-cross-bot-task','workspace-malformed',
     'attempt-orphan','attempt-malformed','attempt-unknown-kind','attempt-extra-suffix','overdue-orphan','overdue-malformed','overdue-extra-suffix','overdue-cross-bot'])
   ('refuses malformed, orphan or contradictory upstream notice evidence: %s',async mode=>{
-    const f=await fixture(false),states=await upstreamNotices(f);await independentSchedules(f);
+    const base=await richBase();
+    const f=await cloneRichBase(base);
+    const states=base.states;
     expect(split(f).blockers).toEqual([]);
     use(f.database,db=>{
       let key='',value='';
@@ -215,7 +254,9 @@ describe('offline bot partitions', () => {
   });
 
   it.each(['missing-origin-map','wrong-execution','cross-bot-actor','cross-bot-delivery','cross-bot-task-reference','cross-bot-workspace','cyclic-origin'])('refuses ambiguous independent schedule partition evidence: %s',async mode=>{
-    const f=await fixture(false),records=await independentSchedules(f),record=records[0]!;
+    const base=await richBase();
+    const f=await cloneRichBase(base);
+    const records=base.records,record=records[0]!;
     use(f.database,db=>{
       const key=mode==='cross-bot-actor'?'session_automation/occurrence/occ-a':mode==='cross-bot-delivery'?'automation.delivery-target.'+record.scheduleId
         :mode==='cross-bot-task-reference'?'session_automation/task/'+record.taskId:mode==='cross-bot-workspace'?'runtime_execution_workspace:'+record.executionId:'session_automation/schedule/'+record.scheduleId;

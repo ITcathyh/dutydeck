@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';
@@ -62,7 +63,7 @@ async function approvedTurn(options: { structured?: boolean; durable?: boolean }
   } });
   await broker.initialize();
   const coordinator = new TestLarkCoordinator(runtime, service as any, { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, Math.random, 'ou_bot', undefined,
-    repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, broker });
+    repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, broker, deferredCloseMs: 10 });
   onTestFinished(async () => { coordinator.stop(); broker.close(); finish?.(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); });
   await installLarkHook('cursor', cwd);
   await runtime.initialize([{ id: 'cursor', name: 'Example', protocol: 'acp', cwd, command: process.execPath, args: [], env: {},

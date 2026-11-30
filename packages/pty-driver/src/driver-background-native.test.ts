@@ -26,14 +26,14 @@ async function startAfterBackgroundLaunch() {
   });
   await driver.start(); output(repaint(screen)); await vi.advanceTimersByTimeAsync(300);
   const first = driver.send('Launch independent background work');
-  await vi.waitFor(() => expect(submitted).toBe(1)); append(records.slice(1, 7)); output(repaint(screen)); await vi.advanceTimersByTimeAsync(5_000); await first;
+  await vi.waitFor(() => expect(submitted).toBe(1), { timeout: 10_000, interval: 25 }); append(records.slice(1, 7)); output(repaint(screen)); await vi.advanceTimersByTimeAsync(5_000); await first;
   expect(events.filter(event => event.type === 'completed')).toHaveLength(1);
   expect(events.filter(event => event.type === 'status' && event.data.state === 'background_work').at(-1)?.data).toMatchObject({ count: 2, mainTurnEnded: true });
   return { events, append, output, submitted: () => submitted };
 }
 it('completes an explicitly answered main turn promptly, retains background status, and excludes a late old result from the next turn', async () => {
   const { events, append, output, submitted } = await startAfterBackgroundLaunch();
-  const boundary = events.length, second = driver.send('A separate request'); await vi.waitFor(() => expect(submitted()).toBe(2));
+  const boundary = events.length, second = driver.send('A separate request'); await vi.waitFor(() => expect(submitted()).toBe(2), { timeout: 10_000, interval: 25 });
   void second.catch(() => {});
   append(records.slice(10, 15));
   append([{ type: 'assistant', uuid: 'next-answer', parentUuid: 'next-input', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Fresh independent answer' }] } },
@@ -45,7 +45,7 @@ it('completes an explicitly answered main turn promptly, retains background stat
 });
 it('forwards a background follow-up that arrives mid-turn without completing that turn', async () => {
   const { events, append, output, submitted } = await startAfterBackgroundLaunch();
-  const boundary = events.length, second = driver.send('A separate request'); await vi.waitFor(() => expect(submitted()).toBe(2));
+  const boundary = events.length, second = driver.send('A separate request'); await vi.waitFor(() => expect(submitted()).toBe(2), { timeout: 10_000, interval: 25 });
   void second.catch(() => {});
   // The new input's own terminal arrives before its answer; the follow-up must not stand in for that answer.
   append([...records.slice(10, 20), { type: 'system', subtype: 'turn_duration', uuid: 'next-early-terminal', parentUuid: 'next-input' }]);

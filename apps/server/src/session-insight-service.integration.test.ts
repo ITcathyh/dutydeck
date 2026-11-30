@@ -100,7 +100,7 @@ async function harness(client: InsightClient = 'codex', sessionCwd?: string, res
       const deadline = Date.now() + 20_000;
       while (['queued', 'running'].includes(repos.insight.getState(sessionId).state)) {
         if (Date.now() > deadline) throw new Error(`refresh timed out: ${JSON.stringify(diagnostics)}`);
-        await new Promise(resolve => setTimeout(resolve, 20));
+        await new Promise(resolve => setTimeout(resolve, 10));
       }
       expect(repos.insight.getState(sessionId).state, JSON.stringify({ diagnostics, state: repos.insight.getState(sessionId) })).toBe('succeeded');
       return target.details(sessionId);

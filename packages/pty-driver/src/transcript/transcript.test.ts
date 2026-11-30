@@ -18,7 +18,6 @@ import { CodexTranscriptTailer, resolveCodexRolloutPath } from './codex.js';
 import { createTranscriptTailer } from './index.js';
 import { JsonlTailer } from './tail.js';
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 /** 等轮询读到期望事件，再 flush 一次让迟到的重复事件也落进来，后面的精确断言照旧。 */
 async function settle(tailer: { flush(): Promise<void> }, ready: () => boolean): Promise<void> {
   await vi.waitFor(() => { if (!ready()) throw new Error('transcript events not yet emitted'); }, { timeout: 5_000, interval: 10 });
@@ -309,7 +308,9 @@ describe('ClaudeTranscriptTailer (explicit path)', () => {
     const events = collect(tailer);
     tailer.start();
 
-    await sleep(100);
+    // 先确定性跑完一轮「文件尚未创建」的扫描（建立出生等待语义），再创建文件；
+    // 后续事件由 settle 的条件等待收口，不再固定 sleep 等轮询周期。
+    await tailer.flush();
     writeFileSync(file, JSON.stringify({
       type: 'assistant',
       message: { role: 'assistant', content: [{ type: 'text', text: 'first line after creation' }] },
@@ -626,7 +627,8 @@ describe('ClaudeTranscriptTailer (directory resolution + switching)', () => {
     const tailer = new ClaudeTranscriptTailer({ cwd, pollIntervalMs: 25 });
     const events = collect(tailer);
     tailer.start();
-    await sleep(100);
+    await vi.waitFor(() => expect(tailer.checkpoint().path).toBe(midFile), { timeout: 5_000, interval: 10 });
+    await tailer.flush();
 
     // Appending to the resolved file produces events.
     appendFileSync(midFile, JSON.stringify({
@@ -640,7 +642,8 @@ describe('ClaudeTranscriptTailer (directory resolution + switching)', () => {
     const newFile = join(projectDir, 'new-session.jsonl');
     writeFileSync(newFile, JSON.stringify({ type: 'summary' }) + '\n');
     utimesSync(newFile, now + 10_000, now + 10_000);
-    await sleep(100);
+    await vi.waitFor(() => expect(tailer.checkpoint().path).toBe(newFile), { timeout: 5_000, interval: 10 });
+    await tailer.flush();
 
     appendFileSync(newFile, JSON.stringify({
       type: 'assistant',
@@ -649,12 +652,13 @@ describe('ClaudeTranscriptTailer (directory resolution + switching)', () => {
     await settle(tailer, () => events.some(e => e.data.text === 'from new session'));
     expect(events.map(e => e.data.text)).toContain('from new session');
 
-    // Appending to the old file after the switch does not emit.
+    // Appending to the old file after the switch does not emit. flush() 确定性
+    // 跑一轮切换后的扫描：若 tailer 仍错挂 midFile，这轮就会读出 stale 并让断言失败。
     appendFileSync(midFile, JSON.stringify({
       type: 'assistant',
       message: { role: 'assistant', content: [{ type: 'text', text: 'stale mid append' }] },
     }) + '\n');
-    await sleep(150);
+    await tailer.flush();
     expect(events.map(e => e.data.text)).not.toContain('stale mid append');
 
     tailer.stop();
@@ -780,7 +784,11 @@ describe('ClaudeTranscriptTailer (同 cwd 多会话隔离)', () => {
     const siblingEvents = collect(siblingTailer);
     mineTailer.start();
     siblingTailer.start();
-    await sleep(100);
+    await vi.waitFor(() => {
+      expect(mineTailer.checkpoint().path).toBe(mineFile);
+      expect(siblingTailer.checkpoint().path).toBe(siblingFile);
+    }, { timeout: 5_000, interval: 10 });
+    await Promise.all([mineTailer.flush(), siblingTailer.flush()]);
 
     appendFileSync(mineFile, assistantEntry('MINE answer'));
     appendFileSync(siblingFile, assistantEntry('SIBLING answer'));
@@ -814,15 +822,18 @@ describe('ClaudeTranscriptTailer (同 cwd 多会话隔离)', () => {
     const tailer = new ClaudeTranscriptTailer({ cwd, sessionId: `ses_${mine}`, pollIntervalMs: 25 });
     const events = collect(tailer);
     tailer.start();
-    await sleep(100);
+    // 先确定性跑一轮「自己的钉住文件尚不存在」的扫描。
+    await tailer.flush();
     appendFileSync(siblingFile, assistantEntry('SIBLING answer'));
-    await sleep(150);
+    // 兄弟文件有新内容后再跑一轮：带 sessionId 的解析器必须继续拒绝借用兄弟会话。
+    await tailer.flush();
     expect(events.map(e => e.data.text)).not.toContain('SIBLING answer');
 
     // 自己的文件出现后必须接上——resolve 会重试，不是一次失败就永久放弃。
     const mineFile = join(projectDir, `${mine}.jsonl`);
     writeFileSync(mineFile, markerEntry(`ses_${mine}`));
-    await sleep(100);
+    await vi.waitFor(() => expect(tailer.checkpoint().path).toBe(mineFile), { timeout: 5_000, interval: 10 });
+    await tailer.flush();
     appendFileSync(mineFile, assistantEntry('MINE answer'));
     await settle(tailer, () => events.some(e => e.data.text === 'MINE answer'));
     expect(events.map(e => e.data.text)).toContain('MINE answer');
@@ -940,7 +951,8 @@ describe('CodexTranscriptTailer (explicit path)', () => {
     tailer.start();
 
     appendFileSync(file, '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t","last_agent_message":"PART');
-    await sleep(150);
+    // flush 确定性读到 EOF：没有换行的半行必须留在缓冲里，与 Claude 半行用例同一手法。
+    await tailer.flush();
     expect(events).toHaveLength(0);
 
     appendFileSync(file, 'IAL"}}\n');

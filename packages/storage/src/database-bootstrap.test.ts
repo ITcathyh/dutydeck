@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import type { RepositoryBundle, RepositoryOpenOptions } from '@dutydeck/shared';
 import { createRepositories } from './index.js';
 import { openDatabaseControl } from './database-control.js';
+import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
+
+// The SIGKILL child runs the bootstrap fixture as a bundle: the tsx loader cold start is avoided and
+// workspace packages resolve to their sources instead of unbuilt dist entries in a fresh worktree.
+const bootstrapChild = lazyBundleForTest('database-bootstrap-child', fileURLToPath(new URL('../tests/database-bootstrap-child.mts', import.meta.url)));
+afterAll(() => bootstrapChild.cleanup());
 
 const directories: string[] = [];
 const repositories: RepositoryBundle[] = [];
@@ -134,7 +140,8 @@ describe('atomic new database authority', () => {
 
   it.each(['schema', 'marker'])('recovers a real child SIGKILL during %s with no partial business schema', async point => {
     const path = file();
-    const child = spawn(process.execPath, ['--conditions=development', '--import', 'tsx', fileURLToPath(new URL('../tests/database-bootstrap-child.mts', import.meta.url)), path, point], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const childScript = await bootstrapChild.path();
+    const child = spawn(process.execPath, [childScript, path, point], { stdio: ['ignore', 'ignore', 'pipe'] });
     const exit = new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => { child.once('exit', (code, signal) => resolve([code, signal])); child.once('error', reject); }); children.push({ child, exit });
     const result = await exit; expect(result).toEqual([null, 'SIGKILL']);
     inspect(path, db => { expect(userSchema(db)).toEqual([]); expect(phase(db)).toBe('maintenance'); expect(accessCount(db)).toBe(1); });

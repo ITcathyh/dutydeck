@@ -503,7 +503,8 @@ describe('production PTY backend injection', () => {
         tmuxSessions.push(createProductionPtyBackend(session.id).sessionName);
         expect(session.agentId).toBe(agentId);
         const dump = join(root, `${agentId}.json`);
-        await vi.waitFor(() => expect(existsSync(dump)).toBe(true));
+        // 高负载共享机器上 tmux 建 pane + runner 冷启动可能超过 vi.waitFor 默认 1s。
+        await vi.waitFor(() => expect(existsSync(dump)).toBe(true), { timeout: 15_000, interval: 25 });
         const rawArgv: string[] = JSON.parse(readFileSync(dump, 'utf8'));
         const settingsCount = rawArgv.filter(arg => arg === '--settings').length;
         expect(settingsCount).toBe(1);
@@ -608,7 +609,7 @@ describe('production PTY backend injection', () => {
       const task = await first.runtime.dispatch(session.id, 'recover this exact task');
       await vi.waitFor(() => expect(existsSync(join(root, 'submissions'))).toBe(true), { timeout: 25_000 });
       record('before restart');
-      await vi.waitFor(async () => expect((await first.runtime.getEvents(session.id)).some(event => (event.data as any)?.text === 'before restart')).toBe(true));
+      await vi.waitFor(async () => expect((await first.runtime.getEvents(session.id)).some(event => (event.data as any)?.text === 'before restart')).toBe(true), { timeout: 15_000, interval: 25 });
       const queued = await first.runtime.dispatch(session.id, 'continue after recovery');
       const before = createRepositories(database);
       let originalAttemptId: string;
@@ -620,7 +621,7 @@ describe('production PTY backend injection', () => {
         originalSubmissionId = attempt.submission!.submissionId;
         originalTurnId = attempt.submission!.recovery!.turnId;
       } finally { before.close(); }
-      await vi.waitFor(async () => expect(await backend.getDutydeckMetadata('turn_id')).toBe(originalTurnId));
+      await vi.waitFor(async () => expect(await backend.getDutydeckMetadata('turn_id')).toBe(originalTurnId), { timeout: 15_000, interval: 25 });
       await first.close();
       const persisted = createRepositories(database);
       try {
@@ -635,12 +636,12 @@ describe('production PTY backend injection', () => {
       const complete = () => { record('final answer'); writeFileSync(join(root, 'finish-1'), ''); };
       if (offline) {
         complete();
-        await vi.waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('Worked for 1s'));
+        await vi.waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('Worked for 1s'), { timeout: 15_000, interval: 25 });
       }
       restored = await startLocalServer({ webRoot: root, env: await serverEnv() });
       expect(await backend.getPid()).toBe(originalPid);
       if (!offline) {
-        await vi.waitFor(async () => expect((await restored!.runtime.getTasks(session.id))[0]?.status).toBe('running'));
+        await vi.waitFor(async () => expect((await restored!.runtime.getTasks(session.id))[0]?.status).toBe('running'), { timeout: 15_000, interval: 25 });
         expect((await restored.runtime.getTasks(session.id))[1]?.status).toBe('queued');
         expect(readFileSync(join(root, 'submissions'), 'utf8')).toBe('submitted\n');
         // Repeating a restart while the same turn is busy must retain its identity.

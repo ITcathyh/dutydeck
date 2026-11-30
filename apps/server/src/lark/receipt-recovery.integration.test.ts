@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { deliveryCoordinator } from './delivery-coordinator.fixture.js';
 import { explicitFinalContext, sendExplicitFinal } from './explicit-final.js';
 import { larkResultKey } from './result-delivery.js';

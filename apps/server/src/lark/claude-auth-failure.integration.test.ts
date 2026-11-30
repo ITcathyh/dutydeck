@@ -11,6 +11,7 @@ import type { AgentConfig } from '@dutydeck/shared';
 import type { SessionBackend } from '@dutydeck/session-backends';
 import { renderLarkResultElements } from './card-renderer.js';
 import { buildLarkCard } from './service.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

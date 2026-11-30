@@ -1,7 +1,7 @@
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
@@ -33,6 +33,16 @@ afterEach(async () => {
   for (const directory of cleanup.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
+// One committed template: each test copies it instead of paying five git spawns.
+const repositoryTemplateRoot = mkdtempSync(join(tmpdir(), 'dutydeck-clean-git-template-'));
+git(repositoryTemplateRoot, 'init', '-q');
+git(repositoryTemplateRoot, 'config', 'user.email', 'test@example.com');
+git(repositoryTemplateRoot, 'config', 'user.name', 'Dutydeck Test');
+writeFileSync(join(repositoryTemplateRoot, 'tracked.txt'), 'baseline\n');
+git(repositoryTemplateRoot, 'add', '.');
+git(repositoryTemplateRoot, 'commit', '-qm', 'baseline');
+afterAll(() => rmSync(repositoryTemplateRoot, { recursive: true, force: true }));
+
 function temporary(prefix: string) {
   const directory = mkdtempSync(join(tmpdir(), prefix));
   cleanup.push(directory);
@@ -45,12 +55,7 @@ function git(cwd: string, ...args: string[]) {
 
 function repository() {
   const root = temporary('dutydeck-clean-git-');
-  git(root, 'init', '-q');
-  git(root, 'config', 'user.email', 'test@example.com');
-  git(root, 'config', 'user.name', 'Dutydeck Test');
-  writeFileSync(join(root, 'tracked.txt'), 'baseline\n');
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'baseline');
+  cpSync(repositoryTemplateRoot, root, { recursive: true });
   return root;
 }
 

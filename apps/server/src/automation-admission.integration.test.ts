@@ -1,10 +1,10 @@
 import { defaultDriverProviders } from './driver-providers.js';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';
 import { agentConfigSchema, type CiProvider, type RepositoryBundle, type Session, type WorkItem } from '@dutydeck/shared';
@@ -16,6 +16,8 @@ import { WorkItemService, workItemId, readWorkItemStatus } from './work-items.js
 import { LeaderModeService } from './leader-mode.js';
 
 const run = promisify(execFile);
+// 夹具 git 子进程显式隔离宿主/CI 全局 git 配置（gpgsign、hooksPath、templateDir、url.insteadOf 等）。
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 const deferred = () => {
@@ -24,22 +26,46 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+/** 所有 continuation 用例的 Git 仓库内容完全相同：只建一次模板，每个用例复制一份，免去反复 init/commit/push。 */
+let repoTemplate: Promise<{ remote: string; cwd: string; sha: string }> | undefined;
+let cleanupTemplate: (() => Promise<void>) | undefined;
+function seededRepoTemplate() {
+  return repoTemplate ??= (async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dutydeck-admission-template-'));
+    cleanupTemplate = () => rm(root, { recursive: true, force: true });
+    const remote = join(root, 'remote.git');
+    const cwd = join(root, 'repo');
+    await run('git', ['init', '-q', '--bare', '-b', 'main', remote], { env: gitEnv });
+    await run('git', ['init', '-q', '-b', 'main', cwd], { env: gitEnv });
+    await run('git', ['-C', cwd, 'config', 'user.name', 'Test'], { env: gitEnv });
+    await run('git', ['-C', cwd, 'config', 'user.email', 'test@example.com'], { env: gitEnv });
+    await writeFile(join(cwd, 'app.ts'), 'export const value = 1;\n');
+    await run('git', ['-C', cwd, 'add', '.'], { env: gitEnv });
+    await run('git', ['-C', cwd, 'commit', '-qm', 'seed'], { env: gitEnv });
+    await run('git', ['-C', cwd, 'remote', 'add', 'origin', remote], { env: gitEnv });
+    await run('git', ['-C', cwd, 'push', '-q', 'origin', 'main'], { env: gitEnv });
+    await run('git', ['-C', cwd, 'checkout', '-qb', 'feature'], { env: gitEnv });
+    await writeFile(join(cwd, 'app.ts'), 'export const value = 2;\n');
+    await run('git', ['-C', cwd, 'commit', '-qam', 'feature'], { env: gitEnv });
+    await run('git', ['-C', cwd, 'push', '-q', 'origin', 'feature'], { env: gitEnv });
+    const sha = (await run('git', ['-C', cwd, 'rev-parse', 'HEAD'], { env: gitEnv })).stdout.trim();
+    return { remote, cwd, sha };
+  })();
+}
+afterAll(async () => { await cleanupTemplate?.(); });
+
 async function continuation(kind: 'ci' | 'pr', missing: boolean) {
   const root = await mkdtemp(join(tmpdir(), 'dutydeck-admission-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const cwd = join(root, 'repo'), remote = join(root, 'remote.git');
-  const git = async (...args: string[]) => (await run('git', ['-C', cwd, ...args], {
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
-  })).stdout.trim();
-  await run('git', ['init', '-q', '--bare', '-b', 'main', remote]);
-  await run('git', ['init', '-q', '-b', 'main', cwd]);
-  await git('config', 'user.name', 'Test'); await git('config', 'user.email', 'test@example.com');
-  await writeFile(join(cwd, 'app.ts'), 'export const value = 1;\n');
-  await git('add', '.'); await git('commit', '-qm', 'seed'); await git('remote', 'add', 'origin', remote);
-  await git('push', '-q', 'origin', 'main'); await git('checkout', '-qb', 'feature');
-  await writeFile(join(cwd, 'app.ts'), 'export const value = 2;\n');
-  await git('commit', '-qam', 'feature'); await git('push', '-q', 'origin', 'feature');
-  const sha = await git('rev-parse', 'HEAD');
+  const remote = join(root, 'remote.git');
+  const cwd = join(root, 'repo');
+  const template = await seededRepoTemplate();
+  await cp(template.remote, remote, { recursive: true });
+  await cp(template.cwd, cwd, { recursive: true });
+  // 复制出的克隆仍指向模板裸仓库；改写成当前用例自己的裸仓库，保持路径相关的 provider 匹配一致。
+  const configPath = join(cwd, '.git', 'config');
+  await writeFile(configPath, (await readFile(configPath, 'utf8')).replace(template.remote, remote));
+  const sha = template.sha;
   const repositories = createRepositories(join(root, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
   cleanups.push(() => repositories.close());
   let service!: CiWebhookService | PullRequestService;

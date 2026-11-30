@@ -86,8 +86,19 @@ describe('ordinary card final request budget', () => {
   it('uses the full attachment when actual bot decorations make a preflight-sized result overflow', async () => {
     const h = harness(true);
     const fields = { receive_id: 'oc_group', msg_type: 'interactive', reply_in_thread: true, uuid: 'x'.repeat(50) };
-    let length = 5_000;
-    while (larkCardFinalOutputText(buildLarkCard(resultInput('"'.repeat(length + 1)), fields).body.elements) === '"'.repeat(length + 1)) length++;
+    // 边界仍由真实渲染器逐点判定；原实现从 5000 起逐个 +1 建卡（上万次），改为倍增找上界后二分。
+    const preserved = (count: number) =>
+      larkCardFinalOutputText(buildLarkCard(resultInput('"'.repeat(count)), fields).body.elements) === '"'.repeat(count);
+    let firstOverflow = 5_001;
+    while (preserved(firstOverflow)) firstOverflow *= 2;
+    let low = 5_001;
+    let high = firstOverflow;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (preserved(mid)) low = mid + 1;
+      else high = mid;
+    }
+    const length = low - 1;
     const text = '"'.repeat(length);
     expect(larkCardFinalOutputText(buildLarkCard(resultInput(text), fields).body.elements)).toBe(text);
     const result = await sendLarkResult(h.service, { chatId: 'oc_group' }, resultInput(text), log);

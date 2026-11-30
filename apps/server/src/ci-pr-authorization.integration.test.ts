@@ -122,7 +122,8 @@ describe.each(['CI', 'PR'] as const)('%s 最终提交授权', kind => {
       vi.spyOn(repos.config, 'compareAndSet').mockImplementation((key, expected, value) => key === recordKey ? Promise.resolve(false) : compareAndSet(key, expected, value));
     }
     release();
-    await vi.waitFor(async () => expect((await repos.tasks.get!(task.id))?.status).toBe(mutation === 'metadata' ? 'completed' : 'failed'));
+    // 高负载下 runtime 账本落库可能超过 vi.waitFor 默认的 1s 余量；条件轮询保留断言，上限放到 10s。
+    await vi.waitFor(async () => expect((await repos.tasks.get!(task.id))?.status).toBe(mutation === 'metadata' ? 'completed' : 'failed'), { timeout: 10_000, interval: 25 });
     if (mutation !== 'metadata') {
       expect(driver.send).not.toHaveBeenCalled();
       expect(repos.execution.getTaskExecution(task.id)?.attempts[0]?.submissionState).toBe('not_submitted');

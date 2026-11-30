@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
@@ -704,8 +704,19 @@ describe('SessionInsightPanel 实例隔离', () => {
 });
 
 it('polls the comparison session while its insight refresh is running', async () => {
-  const read = vi.spyOn(insightApi, 'details').mockImplementation(async id =>
-    detailsResponse({ status: { ...detailsResponse().status, sessionId: id, refreshState: id === 's2' ? 'running' : 'succeeded' } }));
-  mountPanel({ compareSessionId: 's2' });
-  await waitFor(() => expect(read.mock.calls.filter(([id]) => id === 's2').length).toBeGreaterThan(1), { timeout: 5_000 });
+  // insightDetailsQuery 在 refreshState=running 时每 2s 轮询（queries.ts）；用假时钟推进，
+  // 不再真实等待两个轮询周期。
+  vi.useFakeTimers();
+  try {
+    const read = vi.spyOn(insightApi, 'details').mockImplementation(async id =>
+      detailsResponse({ status: { ...detailsResponse().status, sessionId: id, refreshState: id === 's2' ? 'running' : 'succeeded' } }));
+    mountPanel({ compareSessionId: 's2' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const s2Initial = read.mock.calls.filter(([id]) => id === 's2').length;
+    expect(s2Initial).toBeGreaterThan(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(read.mock.calls.filter(([id]) => id === 's2').length).toBeGreaterThan(s2Initial);
+  } finally {
+    vi.useRealTimers();
+  }
 });

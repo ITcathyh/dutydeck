@@ -23,12 +23,19 @@ import { executeScheduleCommand } from './schedule-command.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
+
+// 工作台编排跨真实 WorkItemService + Runtime + SQLite + HTTP 路由，本文件 58 处 vi.waitFor 均未显式传 timeout；
+// fast-wait-for 只把轮询间隔降到 5ms，默认 1s 上限在共享高负载下会误判。统一默认 10s，条件成立即返回，显式 timeout 优先。
+const originalWaitFor = vi.waitFor.bind(vi);
+vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
+  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 const message = (id: string, text: string, actor = 'ou_alice'): LarkMessageEvent => ({ messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: actor, senderType: 'user', messageType: 'text', content: JSON.stringify({ text }), mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }] });
 
 async function fixture(mode: 'normal' | 'permission' | 'permissions' | 'held' | 'terminal' = 'normal') {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-workbench-'));
-  const repos = createRepositories(join(directory, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 共享夹具每用例独立内存库（唯一连接）；自动化服务与 HTTP 路由都复用同一 repos，无关库重开。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   const cards: Array<{ messageId: string; input: any }> = [];
   const prompts: Array<{ sessionId: string; prompt: string }> = [];
   const releases = new Map<string, () => void>();

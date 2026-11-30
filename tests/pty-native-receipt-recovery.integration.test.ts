@@ -1,6 +1,6 @@
 import { defaultDriverProviders } from '../apps/server/src/driver-providers.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -120,7 +120,21 @@ tmuxDescribe('native receipt + real persistent PTY + reopened SQLite', () => {
     expect(second.repos.execution.getTaskExecution(queued.id)?.task.status).toBe('queued');
     // Even a late original receipt/final cannot authorize an unstamped turn.
     writeFileSync(join(root, 'receipt'), 'release'); writeFileSync(join(root, 'final'), 'release');
-    await new Promise(resolve => setTimeout(resolve, 700));
+    // 正同步点：等假 CLI 把迟到的 receipt/final 处理完、终态记录落进 transcript；
+    // 再留一个 transcript 300ms 轮询周期加调度余量的观察窗，确认重启后的 runtime
+    // 消费到这条迟到记录后仍不重发、不推进（负向断言需要真实观察窗，不能只等文件）。
+    await vi.waitFor(() => {
+      const projectsDir = join(root, 'projects');
+      if (!existsSync(projectsDir)) return false;
+      for (const group of readdirSync(projectsDir, { withFileTypes: true })) {
+        if (!group.isDirectory()) continue;
+        for (const name of readdirSync(join(projectsDir, group.name))) {
+          if (name.endsWith('.jsonl') && readFileSync(join(projectsDir, group.name, name), 'utf8').includes('fixture final answer')) return true;
+        }
+      }
+      return false;
+    }, { timeout: 5_000, label: 'late receipt/final transcript' });
+    await new Promise(resolve => setTimeout(resolve, 500));
     expect(submitted(root)).toBe(1); expect(second.repos.execution.getTaskExecution(queued.id)?.task.status).toBe('queued');
     expect((await second.runtime.getEvents(session.id)).filter(event => event.type === 'completed')).toHaveLength(0);
   }, 20_000);

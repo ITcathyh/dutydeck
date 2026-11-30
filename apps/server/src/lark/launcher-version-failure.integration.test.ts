@@ -97,7 +97,8 @@ async function setup(prepareError: Error | ((sessionId: string) => Promise<void>
     id: 'launcher-fixture', name: 'Fixture', command: 'unused', args: [], protocol: 'acp', cwd, env: {},
     permissionMode: 'full-trust', timeout: 0, capabilities: { pause: false, resume: true }, builtin: false
   };
-  const repos = createRepositories(join(directory, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  // 共享夹具每用例独立内存库（唯一连接）；各重启用例新建 Runtime/Coordinator 时复用同一个 h.repos，不重开数据库文件。
+  const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
 
   const issued: any[] = [];

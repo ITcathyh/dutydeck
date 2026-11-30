@@ -216,7 +216,9 @@ describe('persistent attachment retention', () => {
 it('collects attachment holders without reading ignored inbox bodies and still follows merge links', async () => {
   const repos = createRepositories(':memory:');
   try {
-    const content = JSON.stringify({ elements: 'x'.repeat(15_000) });
+    // 5000 条 ignored 收件箱是干扰规模：被测的 readLarkResourceReferences 不应 list/读取 lark.inbox. 正文
+    // （下方 list 前缀断言守这条契约）。正文 padding 不参与任何断言，用小载荷避免 75MB 序列化与插入成本。
+    const content = JSON.stringify({ elements: 'x'.repeat(200) });
     expect(await repos.config.compareAndSetBatch!([], Array.from({ length: 5_000 }, (_, index) => ({ key: `lark.inbox.cli_fixture.om_bot_${index}`,
       value: JSON.stringify({ appId: 'cli_fixture', event: { ...event, messageId: `om_bot_${index}`, senderType: 'bot', content }, boot: '', state: 'ignored', receivedAt: new Date().toISOString() }) })))).toBe(true);
     const inbox = new LarkTaskInbox(repos.config);

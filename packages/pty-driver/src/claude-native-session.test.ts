@@ -23,7 +23,7 @@ describe.skipIf(process.platform !== 'linux')('owned live Claude session', () =>
     const project = claudeProjectDir(cwd, env), oldPath = join(project, oldId + '.jsonl');
     let tailer: ClaudeTranscriptTailer | undefined;
     try {
-      await vi.waitFor(() => expect(JSON.parse(readFileSync(statePath, 'utf8')).sessionId).toBe(oldId));
+      await vi.waitFor(() => expect(JSON.parse(readFileSync(statePath, 'utf8')).sessionId).toBe(oldId), { timeout: 10_000, interval: 25 });
       const identity = childProcessIdentity(child.pid!);
       const alias = join(cwd, 'config-alias'); symlinkSync(cwd, alias);
       const resolver = new ClaudeNativeSessionResolver(identity, cwd, { ...env, CLAUDE_CONFIG_DIR: alias }, { identify: childProcessIdentity, observe: observeProcess });
@@ -37,17 +37,17 @@ describe.skipIf(process.platform !== 'linux')('owned live Claude session', () =>
       writeFileSync(oldPath, '');
       const events: NormalizedDriverEvent[] = [], switches = vi.fn();
       let latest: DriverTranscriptSourceObservation | undefined;
-      tailer = new ClaudeTranscriptTailer({ cwd, env, sessionId: 'ses_native_test', nativeSession: () => resolver.resolve(), onNativeSessionSwitch: switches,
+      tailer = new ClaudeTranscriptTailer({ cwd, env, sessionId: 'ses_native_test', pollIntervalMs: 25, nativeSession: () => resolver.resolve(), onNativeSessionSwitch: switches,
         onNativeSession: source => { latest = { observationId: 'fixture', client: 'claude', launchKind: 'created', proofKind: 'launch_observed', capturedAt: new Date().toISOString(), dataRoot: source.dataRoot, cwd, nativeSessionId: source.resumable ? source.nativeSessionId : null, verifiedPath: source.resumable ? source.path : null, identityProof: source.identityProof }; } });
       tailer.onEvent(event => events.push(event)); tailer.start(); await tailer.flush();
       const send = async (prompt: string) => {
         const receipt = tailer!.waitForInput(prompt, new AbortController().signal);
         child.stdin.write(JSON.stringify({ prompt }) + '\n'); await receipt;
-        await vi.waitFor(() => expect(events.some(event => event.type === 'text' && event.data.text === 'ANSWER:' + prompt)).toBe(true));
+        await vi.waitFor(() => expect(events.some(event => event.type === 'text' && event.data.text === 'ANSWER:' + prompt)).toBe(true), { timeout: 10_000, interval: 25 });
       };
       await send('before');
       child.stdin.write('/clear ' + newId + '\n');
-      await vi.waitFor(() => expect(switches).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(switches).toHaveBeenCalledTimes(1), { timeout: 10_000, interval: 25 });
       expect(latest?.nativeSessionId).toBeNull();
       expect(claudeResumeFromObservation(latest!, cwd, env)).toBeUndefined();
       appendFileSync(join(project, newId + '.jsonl'), line({ type: 'system', subtype: 'metadata', sessionId: newId }));
@@ -69,11 +69,11 @@ describe.skipIf(process.platform !== 'linux')('owned live Claude session', () =>
       await tailer.flush(); expect(confirmed).toBe(false); abort.abort(); await receipt;
       for (const command of ['/resume', '/branch']) {
         child.stdin.write(command + ' ' + oldId + '\n');
-        await vi.waitFor(() => expect(tailer!.checkpoint().path).toBe(oldPath));
+        await vi.waitFor(() => expect(tailer!.checkpoint().path).toBe(oldPath), { timeout: 10_000, interval: 25 });
         expect(events.some(event => event.type === 'text' && ['HISTORY', 'OLD LATE'].includes(event.data.text))).toBe(false);
         await send(command);
         child.stdin.write('/clear ' + newId + '\n');
-        await vi.waitFor(() => expect(tailer!.checkpoint().path).toBe(join(project, newId + '.jsonl')));
+        await vi.waitFor(() => expect(tailer!.checkpoint().path).toBe(join(project, newId + '.jsonl')), { timeout: 10_000, interval: 25 });
       }
       const before = switches.mock.calls.length; child.stdin.write('/compact\n'); await new Promise(resolve => setTimeout(resolve, 350)); expect(switches).toHaveBeenCalledTimes(before);
       const state = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -228,17 +228,17 @@ describe.skipIf(process.platform !== 'linux')('native session discovery from PID
       // A shell root with two CLI descendants is ambiguous.
       const shell = spawn('/bin/sh', ['-c', `exec 3<&0; "${process.execPath}" "${fixture}" --session-id ${oldId} <&3 & "${process.execPath}" "${fixture}" --session-id ${newId} <&3 & wait`], { cwd, env });
       try {
-        await vi.waitFor(() => expect(readFileSync(join(cwd, 'launches.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2));
+        await vi.waitFor(() => expect(readFileSync(join(cwd, 'launches.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2), { timeout: 10_000, interval: 25 });
         const states = () => readFileSync(join(cwd, 'launches.jsonl'), 'utf8').trim().split('\n').map(row => JSON.parse(row).pid as number);
-        await vi.waitFor(() => { for (const pid of states()) expect(JSON.parse(readFileSync(join(cwd, 'sessions', pid + '.json'), 'utf8')).pid).toBe(pid); });
+        await vi.waitFor(() => { for (const pid of states()) expect(JSON.parse(readFileSync(join(cwd, 'sessions', pid + '.json'), 'utf8')).pid).toBe(pid); }, { timeout: 10_000, interval: 25 });
         const shellIdentity = childProcessIdentity(shell.pid!);
         expect(new ClaudeNativeSessionResolver(shellIdentity, cwd, env, probe).resolve(true)).toBeUndefined();
         // Kill one descendant: its state file goes stale, the remaining one matches.
         const launches = readFileSync(join(cwd, 'launches.jsonl'), 'utf8').trim().split('\n').map(row => JSON.parse(row) as { sid: string; pid: number });
         const first = launches.find(launch => launch.sid === oldId)!.pid, second = launches.find(launch => launch.sid === newId)!.pid;
         process.kill(first, 'SIGKILL');
-        await vi.waitFor(() => expect(observeProcess(childProcessIdentity(second))).toBe('alive'));
-        await vi.waitFor(() => expect(() => childProcessIdentity(first)).toThrow());
+        await vi.waitFor(() => expect(observeProcess(childProcessIdentity(second))).toBe('alive'), { timeout: 10_000, interval: 25 });
+        await vi.waitFor(() => expect(() => childProcessIdentity(first)).toThrow(), { timeout: 10_000, interval: 25 });
         expect(new ClaudeNativeSessionResolver(shellIdentity, cwd, env, probe).resolve(true)?.nativeSessionId).toBe(newId);
         // The test runner is not a descendant of the shell even with a forged state file.
         writeFileSync(join(cwd, 'sessions', process.pid + '.json'), JSON.stringify({ pid: process.pid, procStart: self.start, sessionId: oldId, cwd }));
@@ -254,7 +254,7 @@ describe.skipIf(process.platform !== 'linux')('native session discovery from PID
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dd-native-cwd-'))), env = { ...process.env, HOME: root, CLAUDE_CONFIG_DIR: root };
     const child = spawnFixture(cwd, env, oldId);
     try {
-      await vi.waitFor(() => expect(JSON.parse(readFileSync(join(root, 'sessions', child.pid + '.json'), 'utf8')).sessionId).toBe(oldId));
+      await vi.waitFor(() => expect(JSON.parse(readFileSync(join(root, 'sessions', child.pid + '.json'), 'utf8')).sessionId).toBe(oldId), { timeout: 10_000, interval: 25 });
       const resolver = new ClaudeNativeSessionResolver(childProcessIdentity(child.pid!), cwd, env, { identify: childProcessIdentity, observe: observeProcess });
       expect(resolver.resolve()?.nativeSessionId).toBe(oldId);
       rmSync(cwd, { recursive: true, force: true });
@@ -273,9 +273,9 @@ describe.skipIf(process.platform !== 'linux')('native session discovery from PID
     const expected = join(legacyFlag === '1' ? legacy! : current!, oldId + '.jsonl');
     const child = spawnFixture(cwd, env, oldId);
     try {
-      await vi.waitFor(() => expect(JSON.parse(readFileSync(join(root, 'sessions', child.pid + '.json'), 'utf8')).sessionId).toBe(oldId));
+      await vi.waitFor(() => expect(JSON.parse(readFileSync(join(root, 'sessions', child.pid + '.json'), 'utf8')).sessionId).toBe(oldId), { timeout: 10_000, interval: 25 });
       child.stdin.write(JSON.stringify({ prompt: 'long path' }) + '\n');
-      await vi.waitFor(() => expect(readFileSync(expected, 'utf8')).toContain('ANSWER:long path'));
+      await vi.waitFor(() => expect(readFileSync(expected, 'utf8')).toContain('ANSWER:long path'), { timeout: 10_000, interval: 25 });
       const source = new ClaudeNativeSessionResolver(childProcessIdentity(child.pid!), cwd, env, { identify: childProcessIdentity, observe: observeProcess }).resolve(true);
       expect(source).toMatchObject({ nativeSessionId: oldId, path: expected, resumable: true });
       const observation: DriverTranscriptSourceObservation = { observationId: 'long', client: 'claude', launchKind: 'created', proofKind: 'launch_observed', capturedAt: new Date().toISOString(),

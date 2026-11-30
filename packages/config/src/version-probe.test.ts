@@ -21,12 +21,17 @@ async function fixtureDirectory() {
 
 /**
  * 每次被执行都在 log 里记一行参数；只认 `version` 子命令，前两种参数都失败，验证回退顺序不变。
+ * 延迟只加在第一次探测参数 `--version` 上：并行/并发断言只需要首批探测在 timeline 上重叠，
+ * 若三个回退参数各自 sleep，用例耗时会乘以回退次数，而重叠语义没有增强。
  * 有延迟时另在目录的 timeline 里记开始与结束，用来判断几个命令是不是同时在跑。
  */
 async function cli(directory: string, name: string, delaySeconds = 0) {
   const path = join(directory, name);
   const timeline = join(directory, 'timeline');
-  await writeFile(path, `#!/bin/sh\necho "$*" >> "${path}.log"\n${delaySeconds ? `echo "begin ${name}" >> "${timeline}"\n/bin/sleep ${delaySeconds}\necho "end ${name}" >> "${timeline}"\n` : ''}[ "$1" = version ] || exit 2\necho "${name} 1.2.3"\n`, { mode: 0o755 });
+  const timing = delaySeconds
+    ? `if [ "$1" = "--version" ]; then echo "begin ${name}" >> "${timeline}"; /bin/sleep ${delaySeconds}; echo "end ${name}" >> "${timeline}"; fi\n`
+    : '';
+  await writeFile(path, `#!/bin/sh\necho "$*" >> "${path}.log"\n${timing}[ "$1" = version ] || exit 2\necho "${name} 1.2.3"\n`, { mode: 0o755 });
   return path;
 }
 const invocations = async (path: string) => (await readFile(`${path}.log`, 'utf8').catch(() => '')).split('\n').filter(Boolean);
@@ -138,29 +143,38 @@ it('reads the same version asynchronously as synchronously from a CLI that reads
 
 it('kills synchronous and asynchronous probes that ignore SIGTERM, then falls back to the next version argument', async () => {
   const directory = await fixtureDirectory();
-  const command = join(directory, 'term-ignoring-cli');
-  const pidFile = join(directory, 'probe.pid');
-  await writeFile(command, `#!${process.execPath}\nif (process.argv[2] === '--version') {\n  require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n  process.on('SIGTERM', () => {});\n  setInterval(() => {}, 100);\n} else {\n  console.log('agent 1.0.0');\n}\n`, { mode: 0o755 });
+  // 两种探测路径各用一个命令和 pid 文件：并发跑时互不覆盖，且每个模式的杀进程/回收都独立验证。
+  const termCli = async (name: string, pidFile: string) => {
+    const command = join(directory, name);
+    await writeFile(command, `#!${process.execPath}\nif (process.argv[2] === '--version') {\n  require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n  process.on('SIGTERM', () => {});\n  setInterval(() => {}, 100);\n} else {\n  console.log('agent 1.0.0');\n}\n`, { mode: 0o755 });
+    return command;
+  };
+  const syncPidFile = join(directory, 'probe-sync.pid');
+  const asyncPidFile = join(directory, 'probe-async.pid');
+  const syncCommand = await termCli('term-sync-cli', syncPidFile);
+  const asyncCommand = await termCli('term-async-cli', asyncPidFile);
   const script = join(directory, 'bounded-probe.mts');
   await writeFile(script, `const config = await import(${JSON.stringify(resolve('packages/config/src/index.ts'))});\nconst version = process.argv[2] === 'sync' ? config.cliVersion(process.argv[3]) : await config.cliVersionAsync(process.argv[3]);\nprocess.stdout.write(JSON.stringify({ version: version ?? null }));\n`);
   const bundled = await bundleForTest('version-probe-kill', script);
-  try {
-    for (const mode of ['sync', 'async']) {
-      let completed = false;
-      try {
-        // An outer bound turns a regression into a test failure instead of hanging the Vitest worker.
-        const { stdout } = await promisify(execFile)(process.execPath, [bundled.path, mode, command], { encoding: 'utf8', timeout: 8_000 });
-        completed = true;
-        expect(JSON.parse(stdout), mode).toEqual({ version: 'agent 1.0.0' });
-        const pid = Number(await readFile(pidFile, 'utf8'));
-        expect(() => process.kill(pid, 0), `${mode} probe process must be reaped`).toThrow();
-      } finally {
-        if (!completed) {
-          const pid = Number(await readFile(pidFile, 'utf8').catch(() => '0'));
-          if (pid) try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
-        }
+  const runMode = async (mode: 'sync' | 'async', command: string, pidFile: string) => {
+    let completed = false;
+    try {
+      // An outer bound turns a regression into a test failure instead of hanging the Vitest worker.
+      const { stdout } = await promisify(execFile)(process.execPath, [bundled.path, mode, command], { encoding: 'utf8', timeout: 8_000 });
+      completed = true;
+      expect(JSON.parse(stdout), mode).toEqual({ version: 'agent 1.0.0' });
+      const pid = Number(await readFile(pidFile, 'utf8'));
+      expect(() => process.kill(pid, 0), `${mode} probe process must be reaped`).toThrow();
+    } finally {
+      if (!completed) {
+        const pid = Number(await readFile(pidFile, 'utf8').catch(() => '0'));
+        if (pid) try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
       }
     }
+  };
+  try {
+    // 两条探测路径的 1500ms 超时各自真实等待；并发执行让墙钟取两者最大值而不是之和。
+    await Promise.all([runMode('sync', syncCommand, syncPidFile), runMode('async', asyncCommand, asyncPidFile)]);
   } finally { await bundled.cleanup(); }
 }, 30_000);
 

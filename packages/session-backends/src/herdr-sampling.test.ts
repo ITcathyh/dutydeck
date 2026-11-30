@@ -41,7 +41,7 @@ async function attach(backend: HerdrBackend, target: ReturnType<typeof controlle
   spawn.mockReturnValueOnce(target);
   const calls = spawn.mock.calls.length;
   const ready = backend.attach({ cols: 80, rows: 24 });
-  await vi.waitFor(() => expect(spawn.mock.calls.length).toBeGreaterThan(calls));
+  await vi.waitFor(() => expect(spawn.mock.calls.length).toBeGreaterThan(calls), { timeout: 10_000, interval: 25 });
   frame(target, initial); await ready;
 }
 function fixture() {
@@ -112,6 +112,10 @@ it('rejects a PID reused after the shared stat sample instead of retaining its r
 });
 
 it('does no management spawn or process census while attached output is quiet, but still checks root liveness', async () => {
+  // The sampling loop is timer-driven against mocked child streams; fake the
+  // 500ms watcher ticks (same pattern as the other timing cases in this file)
+  // instead of burning ~1.5s of real wall time waiting for liveness polls.
+  vi.useFakeTimers();
   const { backend, cli, observe } = fixture(), target = controller();
   try {
     await attach(backend, target, '');
@@ -119,16 +123,23 @@ it('does no management spawn or process census while attached output is quiet, b
     const capture = vi.spyOn(backend, 'captureOwnedIdentity').mockImplementation(() => {
       const sample = original(); samples.push(sample); return sample;
     });
-    await vi.waitFor(() => expect(samples).toHaveLength(1)); await samples[0];
+    // Attach presets identityCaptureDirty, so the first 500ms tick runs the
+    // one census; an empty frame carries no bytes and never marks it dirty.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(samples).toHaveLength(1);
+    await samples[0];
     cli.mockClear(); observe.mockClear(); spawn.mockClear();
     Object.assign(io, { writes: 0, procLists: 0, procStats: 0 });
-    await vi.waitFor(() => {
-      frame(target, '');
-      expect(capture).toHaveBeenCalledTimes(1);
-      expect(cli).not.toHaveBeenCalled(); expect(spawn).not.toHaveBeenCalled();
-      expect(io.procLists).toBe(0); expect(io.procStats).toBe(0); expect(io.writes).toBe(0);
-      expect(observe.mock.calls.length).toBeGreaterThanOrEqual(2);
-    }, { interval: 100, timeout: 5000 });
+    // Advance several quiet ticks. Every tick still runs finishNaturalExit,
+    // which re-observes the root liveness; the census/spawn path must stay idle.
+    frame(target, '');
+    await vi.advanceTimersByTimeAsync(1000);
+    frame(target, '');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(cli).not.toHaveBeenCalled(); expect(spawn).not.toHaveBeenCalled();
+    expect(io.procLists).toBe(0); expect(io.procStats).toBe(0); expect(io.writes).toBe(0);
+    expect(observe.mock.calls.length).toBeGreaterThanOrEqual(2);
   } finally { await backend.detach(); }
 });
 

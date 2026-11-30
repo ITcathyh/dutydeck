@@ -11,6 +11,7 @@ import type { AgentConfig } from '@dutydeck/shared';
 import { createRelayAskStore } from '../relay-ask-store.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import type { LarkMessageEvent } from './listener.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 vi.mock('./open-platform-session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
 
@@ -37,7 +38,8 @@ async function harness() {
         start: async () => {}, resume: async () => {}, stop: async () => {}, interrupt: async () => {},
         send: async () => {
           sends++;
-          await new Promise(resolve => setTimeout(resolve, 300));
+          // 保留一小段真实异步窗口，让运行时完成事件订阅；同步发射也能工作，但这里模拟真实驱动的轮次耗时。
+          await new Promise(resolve => setTimeout(resolve, 20));
           emit({ type: 'text', data: { text: '完成' } });
           emit({ type: 'completed', data: { stopReason: 'end_turn' } });
         }
@@ -133,7 +135,8 @@ describe('runtime 已接收后的步骤失败', () => {
     task.state = 'failed';
     const result = await h.coordinator.handleAction({ action: 'retry', task_id: 'om_req_2', turn: String(task.turn) }, 'ou_alice');
     expect(result).toMatchObject({ type: 'warning' });
-    await new Promise(resolve => setTimeout(resolve, 600));
+    // 重试在 task-buttons 的 runtime 状态核对处被确定性拒绝（runtime 任务已 completed），
+    // 不会进入 runTurn；handleAction 已 await 到拒绝结果，无需固定等待。
     expect(h.sends()).toBe(1);
   });
 });

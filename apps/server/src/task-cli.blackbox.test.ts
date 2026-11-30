@@ -10,7 +10,8 @@ let bundle: Awaited<ReturnType<typeof bundleCliForTest>>;
 let dir: string;
 beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), 'dutydeck-open-cli-')); bundle = await bundleCliForTest('open-cli'); });
 afterAll(async () => { await bundle?.cleanup(); if (dir) await rm(dir, { recursive: true, force: true }); });
-describe('open CLI JSON process contract', () => {
+// 7 个用例都是独立的 argv 校验失败路径，共享的临时 cwd/HOME 只读；并发跑让子进程重叠（vitest maxConcurrency 兜底分批）。
+describe.concurrent('open CLI JSON process contract', () => {
   it.each([
     ['task', 'decide', 's'],
     ['--database', '/placeholder.db', 'task', 'decide', 's'],

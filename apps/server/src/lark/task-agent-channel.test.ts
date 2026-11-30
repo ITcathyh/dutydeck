@@ -16,6 +16,7 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import { claimLarkTaskDispatches, __testOnly_resetLarkTaskAgentNotices, larkTaskAgentLedgerKey, larkTaskAgentMessageId, larkTaskAgentPaths } from './task-agent.js';
+import '../../../../tests/support/fast-wait-for.js';
 
 const assignedTask = (guid: string, summary = '修一下登录报错') => ({
   guid, summary, description: '线上登录接口偶发 500，请定位并修复。',

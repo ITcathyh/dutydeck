@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ScenarioProvider } from '@dutydeck/shared';
 import { scenarioMessage } from './scenario-fixtures.test-helpers.js';
 import { callWithDeadline, ScenarioProviderCaller } from './scenario-providers.js';
@@ -6,19 +6,30 @@ import { callWithDeadline, ScenarioProviderCaller } from './scenario-providers.j
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const blockFor = (ms: number) => { const until = Date.now() + ms; while (Date.now() < until) { /* 同步阻塞 */ } };
 
+// 截止时间都是 setTimeout/Date 驱动：纯计时用例假时钟拨快，避免在高负载机器上实等数百毫秒到 500ms。
+// 同步阻塞用例（blockFor）必须保留真实时钟——假 Date 在同步循环里不会前进，会变成死循环。
+afterEach(() => { vi.useRealTimers(); });
+
 describe('callWithDeadline', () => {
   it('stops waiting for a call that never returns and aborts it', async () => {
+    vi.useFakeTimers();
     let signal: AbortSignal | undefined;
-    const result = await callWithDeadline(given => { signal = given; return new Promise(() => {}); }, 50);
+    const pending = callWithDeadline(given => { signal = given; return new Promise(() => {}); }, 50);
+    await vi.advanceTimersByTimeAsync(50);
+    const result = await pending;
     expect(result.status).toBe('timeout');
     expect(signal?.aborted).toBe(true);
   });
 
   it('a call that ignores the signal still times out, and its late result is discarded and reported', async () => {
+    vi.useFakeTimers();
     const onLate = vi.fn();
-    const result = await callWithDeadline(async () => { await sleep(120); return 'late'; }, 40, onLate);
+    const pending = callWithDeadline(async () => { await sleep(120); return 'late'; }, 40, onLate);
+    await vi.advanceTimersByTimeAsync(40);
+    const result = await pending;
     expect(result).toMatchObject({ status: 'timeout' });
-    await sleep(150);
+    // 拨过 provider 自身的 120ms 等待：迟到结果被丢弃并回调 onLate。
+    await vi.advanceTimersByTimeAsync(120);
     expect(onLate).toHaveBeenCalledWith(expect.objectContaining({ status: 'ok' }));
   });
 
@@ -41,21 +52,28 @@ describe('ScenarioProviderCaller', () => {
   const input = { message: scenarioMessage('boom'), params: {} };
 
   it('match: 500ms deadline, never-returning and signal-ignoring providers time out, bad shapes are errors', async () => {
+    vi.useFakeTimers();
     expect(await caller({ id: 'p', match: ({ message }) => ({ matched: message.text === 'boom', dedupeKey: 'k1' }) }).match(input)).toMatchObject({ status: 'ok', value: { matched: true, dedupeKey: 'k1' } });
     const started = Date.now();
-    expect(await caller({ id: 'p', match: () => new Promise(() => {}) }).match(input)).toMatchObject({ status: 'timeout' });
+    const slow = caller({ id: 'p', match: () => new Promise(() => {}) }).match(input);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await slow).toMatchObject({ status: 'timeout' });
+    // 假时钟精确拨过 500ms：截止仍是配置的 500ms，没有被缩短。
     expect(Date.now() - started).toBeGreaterThanOrEqual(450);
     expect(await caller({ id: 'p', match: () => ({ matched: 'yes' }) as never }).match(input)).toMatchObject({ status: 'error' });
     expect(await caller({ id: 'p', match: () => { throw new Error('match failed'); } }).match(input)).toMatchObject({ status: 'error', error: 'match failed' });
   });
 
   it('context: deadline from the pack, capped at 15s, with maxChars capped; late results are logged and dropped', async () => {
+    vi.useFakeTimers();
     let seen: { maxChars: number; signal: AbortSignal } | undefined;
     const provider: ScenarioProvider = { id: 'runbook', context: async given => { seen = given; await sleep(150); return { items: [], missing: [] }; } };
-    expect(await caller(provider).context({ scope: { appId: 'cli', chatId: 'oc' }, message: input.message, params: {}, maxChars: 99_999 }, 50)).toMatchObject({ status: 'timeout' });
+    const pending = caller(provider).context({ scope: { appId: 'cli', chatId: 'oc' }, message: input.message, params: {}, maxChars: 99_999 }, 50);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await pending).toMatchObject({ status: 'timeout' });
     expect(seen?.maxChars).toBe(16_000);
     expect(seen?.signal.aborted).toBe(true);
-    await sleep(200);
+    await vi.advanceTimersByTimeAsync(150);
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ provider: 'runbook', method: 'context' }), expect.stringContaining('迟到'));
   });
 

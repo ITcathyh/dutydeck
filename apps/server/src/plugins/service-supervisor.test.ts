@@ -118,16 +118,19 @@ describe('PluginServiceSupervisor', () => {
   });
 
   it('rate-limits stderr logging per plugin and reports what was suppressed', async () => {
-    const f = await fixture(`let n = 0; const timer = setInterval(() => { process.stderr.write('line ' + (n++) + '\\n'); if (n === 30) { clearInterval(timer); setInterval(() => {}, 1000); } }, 2);`);
+    const f = await fixture(`import { writeFileSync } from 'node:fs';
+let n = 0; const timer = setInterval(() => { process.stderr.write('line ' + (n++) + '\\n'); if (n === 30) { clearInterval(timer); writeFileSync(process.env.DUTYDECK_PLUGIN_ROOT + '/stderr-done', '1'); setInterval(() => {}, 1000); } }, 2);`);
     const warn = vi.fn();
     let now = 0;
     const supervisor = new PluginServiceSupervisor({ warn }, 1_000, { stderrLogLimit: 5, stderrWindowMs: 60_000, now: () => now });
     supervisor.register({ plugin: 'noisy', root: f.root, entry: f.entry, dataDir: f.dataDir });
     try {
       await supervisor.start('noisy');
-      await new Promise(resolve => setTimeout(resolve, 800));
+      // 子进程写完 30 行并落完成标记；父进程流消费到上限且至少有一条被抑制后再推进窗口时钟。
+      await vi.waitFor(() => access(join(f.root, 'stderr-done')), { timeout: 10_000, interval: 10 });
       const stderrLogs = () => warn.mock.calls.filter(([data]) => 'stderr' in data);
-      expect(stderrLogs()).toHaveLength(5);
+      await vi.waitFor(() => expect(stderrLogs()).toHaveLength(5), { timeout: 10_000, interval: 10 });
+      await vi.waitFor(() => expect((supervisor as any).records.get('noisy')?.stderrWindow?.suppressed ?? 0).toBeGreaterThan(0), { timeout: 10_000, interval: 10 });
       now += 61_000;
       (supervisor as any).logStderr((supervisor as any).records.get('noisy'), 'after window');
       expect(warn).toHaveBeenCalledWith(expect.objectContaining({ plugin: 'noisy', suppressed: expect.any(Number) }), expect.any(String));
@@ -238,7 +241,6 @@ setInterval(() => {}, 1000);`);
       expect(await processAlive(worker)).toBe(false);
       expect(supervisor.status('auto-worker')).toMatchObject({ status: 'running', pid: replacement, restarts: 1 });
       await supervisor.stop('auto-worker');
-      await new Promise(resolve => setTimeout(resolve, 100));
       expect(supervisor.status('auto-worker')).toMatchObject({ status: 'stopped', restarts: 1 });
     } finally { await supervisor.stopAll(); }
   });

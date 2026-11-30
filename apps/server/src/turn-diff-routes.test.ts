@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -21,14 +21,27 @@ const owner = { authorization: 'Bearer secret-token' };
 const SECRET = 'share-secret';
 const NOW = Date.parse('2026-10-13T00:00:00Z');
 
+// 每个用例的种子仓库相同：模板只构建一次，setup 复制一份，免去反复 git init/add/commit。
+let repoTemplate: Promise<string> | undefined;
+let cleanupRepoTemplate: (() => Promise<void>) | undefined;
+function seededRepoTemplate() {
+  return repoTemplate ??= (async () => {
+    const template = await mkdtemp(join(tmpdir(), 'turn-diff-routes-template-'));
+    cleanupRepoTemplate = () => rm(template, { recursive: true, force: true });
+    const git = (...args: string[]) => run('git', args, { cwd: template });
+    await git('init', '-b', 'main');
+    await git('config', 'user.name', 'Test'); await git('config', 'user.email', 'test@example.com');
+    await writeFile(join(template, 'app.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+    await git('add', '.'); await git('commit', '-m', 'init');
+    return template;
+  })();
+}
+afterAll(async () => { await cleanupRepoTemplate?.(); });
+
 async function setup(options: { requestLarkReview?: TurnDiffRouteOptions['requestLarkReview']; listener?: LarkListenerPool; lockfile?: boolean } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'turn-diff-routes-'));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => run('git', args, { cwd: dir });
-  await git('init', '-b', 'main');
-  await git('config', 'user.name', 'Test'); await git('config', 'user.email', 'test@example.com');
-  await writeFile(join(dir, 'app.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
-  await git('add', '.'); await git('commit', '-m', 'init');
+  await cp(await seededRepoTemplate(), dir, { recursive: true });
   const values = new Map<string, string>();
   const store = { get: async (key: string) => values.get(key), set: async (key: string, value: string) => { values.set(key, value); },
     list: async (prefix: string) => [...values].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) };

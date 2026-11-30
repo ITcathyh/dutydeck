@@ -7,6 +7,7 @@
 // 最容易写错的一点是 stale：代码在验证之后变过的记录必须显示为已过期，绝不能显示成验证通过。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/fast-wait-for.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';

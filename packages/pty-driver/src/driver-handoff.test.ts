@@ -26,9 +26,9 @@ async function attached() {
   const name = `handoff-${process.pid}-${Date.now()}`;
   const first = new TmuxBackend(name); backends.push(first);
   await first.spawn('/bin/sh', ['-c', 'stty -echo; printf "READY\\r\\n"; exec /bin/sh'], { cwd: directory, cols: 80, rows: 24, env: process.env });
-  await vi.waitFor(async () => expect(await first.captureCurrentScreen()).toContain('READY'));
+  await vi.waitFor(async () => expect(await first.captureCurrentScreen()).toContain('READY'), { timeout: 10_000, interval: 25 });
   await first.write("printf 'BEFORE_MARKER\\r\\n'\r");
-  await vi.waitFor(async () => expect(await first.captureCurrentScreen()).toContain('BEFORE_MARKER'));
+  await vi.waitFor(async () => expect(await first.captureCurrentScreen()).toContain('BEFORE_MARKER'), { timeout: 10_000, interval: 25 });
   await first.detach();
   const backend = new TmuxBackend(name); backends.push(backend);
   await backend.attach({ cols: 80, rows: 24 });
@@ -41,10 +41,10 @@ describe('persistent driver initial output handoff', () => {
     const driver = driverFor(backend, events);
     const wiring = (driver as any).wire(backend);
     await backend.write("printf 'DURING_MARKER\\r\\n'\r");
-    await vi.waitFor(() => expect((backend as any).output.pending).toContain('DURING_MARKER'));
+    await vi.waitFor(() => expect((backend as any).output.pending).toContain('DURING_MARKER'), { timeout: 10_000, interval: 25 });
     gate.resolve(pid); await wiring;
     await backend.write("printf 'AFTER_MARKER\\r\\n'\r");
-    await vi.waitFor(() => expect((driver as any).snapshot.viewportText()).toContain('AFTER_MARKER'));
+    await vi.waitFor(() => expect((driver as any).snapshot.viewportText()).toContain('AFTER_MARKER'), { timeout: 10_000, interval: 25 });
     const screen = (driver as any).snapshot.viewportText();
     expect(screen.indexOf('BEFORE_MARKER')).toBeLessThan(screen.indexOf('DURING_MARKER'));
     expect(screen.indexOf('DURING_MARKER')).toBeLessThan(screen.indexOf('AFTER_MARKER'));
@@ -57,13 +57,13 @@ describe('persistent driver initial output handoff', () => {
     const driver = driverFor(backend, events), resync = vi.spyOn(backend, 'resyncOutput');
     const wiring = (driver as any).wire(backend);
     await backend.write("printf 'RECOVERY_MARKER\\r\\n'\r");
-    await vi.waitFor(() => expect((backend as any).output.pending).toContain('RECOVERY_MARKER'));
+    await vi.waitFor(() => expect((backend as any).output.pending).toContain('RECOVERY_MARKER'), { timeout: 10_000, interval: 25 });
     // Deterministically overflow the same bounded capture-to-subscription buffer.
     (backend as any).output.data('x'.repeat(256 * 1024 + 1));
     expect((backend as any).output.pending).toBe('');
     gate.resolve(pid); await wiring;
-    await vi.waitFor(() => expect(resync).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect((driver as any).refreshingScreen).toBe(false));
+    await vi.waitFor(() => expect(resync).toHaveBeenCalledTimes(1), { timeout: 10_000, interval: 25 });
+    await vi.waitFor(() => expect((driver as any).refreshingScreen).toBe(false), { timeout: 10_000, interval: 25 });
     expect(events.some(event => event.data?.state === 'terminal_output_gap')).toBe(true);
     expect((driver as any).snapshot.viewportText()).toContain('RECOVERY_MARKER');
     expect((driver as any).snapshot.viewportText()).not.toContain('xxxxxxxxxxxxxxxx');

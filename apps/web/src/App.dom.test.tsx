@@ -279,14 +279,8 @@ describe('App mobile navigation accessibility', () => {
 
   it('makes the background inert, moves focus into navigation, and restores focus on Escape', async () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
-    vi.spyOn(api, 'agents').mockResolvedValue([]);
-    vi.spyOn(api, 'authStatus').mockResolvedValue({ authenticated: true, required: false });
-    vi.spyOn(api, 'sessions').mockResolvedValue([]);
-    vi.spyOn(api, 'runSummaries').mockResolvedValue([]);
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: false, bots: [], listeningDisabled: false });
-    vi.spyOn(api, 'systemCapabilities').mockResolvedValue({ platform: 'linux', directoryPicker: false, filePicker: false });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
+    mockAppApi({ agents: [] });
+    const { container } = renderApp();
     const trigger = await screen.findByRole('button', { name: '打开工作台导航' });
     trigger.focus();
     await userEvent.click(trigger);
@@ -811,7 +805,7 @@ describe('可深链浮层的 URL 契约', () => {
     await userEvent.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
 
-    await act(async () => { window.history.back(); await new Promise(resolve => setTimeout(resolve, 30)); });
+    await act(async () => { window.history.back(); });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     expect(window.location.pathname).toBe('/');
     expect(window.location.search).toBe('');
