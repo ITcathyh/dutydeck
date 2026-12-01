@@ -312,6 +312,18 @@ function apiErrorRawLine(text: string): string {
   return chars.length > API_ERROR_RAW_LIMIT ? `${chars.slice(0, API_ERROR_RAW_LIMIT).join('')}…` : line;
 }
 
+/** The reset time a Claude limit message names, e.g. `resets 9:40pm (Asia/Shanghai)`. */
+const usageLimitReset = (text: string) => /\bresets?\s+(?:at\s+)?([^·\n]+)/i.exec(text)?.[1]?.trim().replace(/[.。]$/, '');
+
+/**
+ * Whether an error event from claudeApiError is the claude.ai usage limit that Claude Code may continue
+ * by itself after the reset: a rate limit whose quoted original names a reset time.
+ */
+export function claudeUsageLimitMayContinue(data: unknown): boolean {
+  const value = data as { code?: unknown; message?: unknown } | null | undefined;
+  return value?.code === 'claude_api_rate_limit' && typeof value.message === 'string' && usageLimitReset(value.message) !== undefined;
+}
+
 const CONFIG_HINT = 'Claude 拒绝了这次请求，模型或请求配置有误，重试无效。请检查 Agent 配置或 /new 的 --model 参数。';
 
 /** One actionable hint per failure the user can do something different about. */
@@ -326,7 +338,7 @@ function apiErrorHint(kind: string, status: unknown, text: string): { hint: stri
   switch (kind) {
     case 'rate_limit':
     case 'billing_error': {
-      const reset = /\bresets?\s+(?:at\s+)?([^·\n]+)/i.exec(text)?.[1]?.trim().replace(/[.。]$/, '');
+      const reset = usageLimitReset(text);
       // A reset time marks a claude.ai usage limit, which Claude Code may continue by itself after the reset.
       // Gateway or API-key 429s and billing failures keep the plain advice.
       return { code, retryable: false, hint: kind === 'rate_limit' && reset

@@ -216,8 +216,56 @@ it.each([
     expect(s.group.retiredSessionIds?.has(s.primary.id)).toBe(false);
     expect(s.task.launchOptions).toBeUndefined();
     expect(s.task.retryMaterialPrompt).toBeUndefined();
-    expect(s.task.fallbackNote).toBe('旧会话未能确认停止，没有自动切换到兜底 Agent spare。');
+    // The note belongs to this result card only; a retry must not carry it into the next turn.
+    expect(s.task.fallbackResultNote).toBe('旧会话未能确认停止，没有自动切换到兜底 Agent spare。');
+    expect(s.task.fallbackNote).toBeUndefined();
     expect(s.log.warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: s.primary.id }), expect.stringContaining('未能确认停止'));
+  } finally { vi.useRealTimers(); }
+});
+
+const stoppedNote = '原会话已停止，没有切换到兜底 Agent spare，这条请求不会再自动继续。需要时请在额度恢复后重新发送原消息，回复「继续」接不上原来的进度。';
+
+// While waiting for the old session to stop, the scope keeps serving new messages and commands.
+it.each(['rebound', 'queued', 'cancelled'] as const)('does not dispatch the fallback when the scope changed (%s) while the old session was stopping', async change => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const s = quotaSwitch(() => gate);
+  const recovering = s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'Provider unavailable', false, 'claude_api_rate_limit');
+  for (let tick = 0; tick < 1_000 && !s.runtime.stop.mock.calls.length; tick++) await Promise.resolve();
+  expect(s.group.sessionId).toBeUndefined();
+  if (change === 'rebound') s.group.sessionId = 'newer-primary-session';
+  else if (change === 'queued') s.coordinator.parts.state.tasks.set('other', { ...s.task, id: 'other', group: s.group, state: 'queued' });
+  else s.task.interruptRequested = true;
+  release();
+  expect(await recovering).toBe(false);
+  expect(s.order).toEqual(['stop']);
+  expect(s.persist).not.toHaveBeenCalled();
+  expect(s.runTurn).not.toHaveBeenCalled();
+  expect(s.runtime.stop).toHaveBeenCalledExactlyOnceWith(s.primary.id);
+  // The stopped session is not handed back; a newer binding is left alone.
+  expect(s.group.sessionId).toBe(change === 'rebound' ? 'newer-primary-session' : undefined);
+  expect(s.group.retiredSessionIds?.has(s.primary.id)).toBe(true);
+  expect(s.task.launchOptions).toBeUndefined();
+  expect(s.task.retryMaterialPrompt).toBeUndefined();
+  expect(s.task.fallbackNote).toBeUndefined();
+  expect(s.task.fallbackResultNote).toBe(stoppedNote);
+});
+
+it('leaves the scope empty when an unconfirmed stop actually ended the old session', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const s = quotaSwitch(() => new Promise<void>(() => {}));
+    s.runtime.getSession.mockResolvedValue({ ...s.primary, state: 'stopped' } as Session);
+    const recovering = s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'Provider unavailable', false, 'claude_api_rate_limit');
+    for (let tick = 0; tick < 1_000 && !s.runtime.stop.mock.calls.length; tick++) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await recovering).toBe(false);
+    expect(s.runTurn).not.toHaveBeenCalled();
+    expect(s.runtime.getSession).toHaveBeenCalledWith(s.primary.id);
+    expect(s.group.sessionId).toBeUndefined();
+    expect(s.group.retiredSessionIds?.has(s.primary.id)).toBe(true);
+    expect(s.task.fallbackNote).toBeUndefined();
+    expect(s.task.fallbackResultNote).toBe(stoppedNote);
   } finally { vi.useRealTimers(); }
 });
 

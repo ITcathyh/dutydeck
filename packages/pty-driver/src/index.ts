@@ -5,6 +5,7 @@ export { createDutydeckPersistentBackend } from './persistent-backend.js';
 export {
   createTranscriptTailer,
   claudeApiError,
+  claudeUsageLimitMayContinue,
   type TranscriptEventSource,
   type CreateTranscriptTailerOptions,
 } from './transcript/index.js';

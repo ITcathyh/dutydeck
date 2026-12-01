@@ -152,7 +152,7 @@ Kiro 3.x 未验证：Kiro 3.0.0 发布说明称 Kiro CLI 已改为单个独立�
 
 不要在 Dutydeck 里打开 Claude 的 `CLAUDE_CODE_RETRY_WATCHDOG`：它等额度重置时没有输出、进程 CPU 也不活跃，会被终端任务的空闲超时（Agent 的 `timeout`，默认 600 秒）当作卡死结束。
 
-Claude Code 2.1.234 起，用 claude.ai 订阅登录时撞到额度上限，默认会在原会话等到额度重置，再自己继续被打断的那一轮（设置项 `autoContinueAtUsageLimit`；走网关或 API key 时没有这个行为）。Dutydeck 不改这个设置：撞额度的那一轮照常按失败结束；报错带重置时间时，提示建议重置后在原话题回复「继续」，不要重发原消息。已经自动续跑时，「继续」不会让它从头重做；没有续跑时（走网关、续跑被取消），「继续」也能接着做。续跑的输出目前只在 Web 会话页显示为后台任务结果，飞书话题里看不到；它不算进任何一轮，也不会被当成你下一条消息的回答。不想自动续跑，在你自己的 `~/.claude/settings.json` 里写 `"autoContinueAtUsageLimit": false`。机器人配了兜底 Agent 时，因 Claude 限流或额度耗尽切换到兜底，会先停掉原 Claude 会话，免得它在额度重置后把同一请求再做一遍；原会话没能确认停止时不切换，结果卡上会注明。
+Claude Code 2.1.234 起，用 claude.ai 订阅登录时撞到额度上限，默认会在原会话等到额度重置，再自己继续被打断的那一轮（设置项 `autoContinueAtUsageLimit`；走网关或 API key 时没有这个行为）。Dutydeck 不改这个设置：撞额度的那一轮照常按失败结束；报错带重置时间时，提示建议重置后在原话题回复「继续」，不要重发原消息，飞书结果卡上也不给「重试」按钮。回复「继续」是让它接着已有进度做，而不是按原请求重来；没有续跑时（走网关、续跑被取消），「继续」也能接着做。续跑的输出目前只在 Web 会话页显示为后台任务结果，飞书话题里看不到；它不算进任何一轮。例外是续跑进行中你又发了消息：Claude 会把这条消息插进正在续跑的那一轮，这一轮的结果里可能带着续跑的回答。不想自动续跑，在你自己的 `~/.claude/settings.json` 里写 `"autoContinueAtUsageLimit": false`。机器人配了兜底 Agent 时，因 Claude 限流或额度耗尽切换到兜底，会先停掉原 Claude 会话，免得它在额度重置后把同一请求再做一遍；原会话没能确认停止，或等它停下期间话题里来了新消息、有人取消，都不切换，结果卡上会注明。
 
 Claude Code / Seed / Relay / Genius 的终端默认带 `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`：Claude 2.1.319 起会把 MCP 服务以 task 方式运行的工具调用转到后台，结果不再归本轮；设了这个变量，MCP 工具结果留在本轮里，长时间的 MCP 调用会一直占着这一轮。要恢复转后台，在 Agent env 里设 `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=0`；`~/.claude/settings.json` 的 `env` 里的同名值也优先于这个默认值。旧版 Claude 不认这个变量；已经在跑的终端要重新拉起才会带上。
 

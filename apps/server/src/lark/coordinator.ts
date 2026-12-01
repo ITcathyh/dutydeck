@@ -94,6 +94,8 @@ export type LarkTask = {
   /** 本条请求最多自动换一次；只在当前进程内接着执行。 */
   fallbackAttempted?: boolean;
   fallbackNote?: string;
+  /** 没有切换成兜底时的说明：只写在本轮结果卡上，不随重试带进下一轮，也不落库。 */
+  fallbackResultNote?: string;
   fallbackHasActivity?: boolean;
   launcherRecoveryAttempted?: boolean;
   launcherRecoveryPending?: boolean;

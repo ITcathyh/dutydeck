@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { pinnedSessionUuid } from '@dutydeck/cli-adapters';
-import { ClaudeTranscriptTailer, claudeApiError, mapClaudeEntry, resolveClaudeTranscriptPath } from './claude.js';
+import { ClaudeTranscriptTailer, claudeApiError, claudeUsageLimitMayContinue, mapClaudeEntry, resolveClaudeTranscriptPath } from './claude.js';
 import { CodexTranscriptTailer, resolveCodexRolloutPath } from './codex.js';
 import { createTranscriptTailer } from './index.js';
 import { JsonlTailer } from './tail.js';
@@ -393,6 +393,16 @@ describe('Claude API-error records', () => {
       code: `claude_api_${error}`, retryable: false,
       message: `Claude 上游限流或额度已用尽。请等额度恢复后再重发，或换用其他模型。\n原文：${text}`,
     });
+  });
+
+  // Same criterion as the 「继续」 hint: Lark hides the retry button only for this kind.
+  it.each([
+    ['rate_limit', "You've hit your session limit · resets 9:40pm (Asia/Shanghai)", 429, true],
+    ['rate_limit', 'API Error: 429 Too Many Requests', 429, false],
+    ['billing_error', 'Credit balance is too low · resets 9:40pm', 400, false],
+    ['server_error', 'API Error: 529 Overloaded. resets soon', 529, false],
+  ] as const)('reports whether a %s error (%s) may be continued by Claude itself', (error, text, status, expected) => {
+    expect(claudeUsageLimitMayContinue(claudeApiError(apiErrorRecord(error, text, status))?.data)).toBe(expected);
   });
 
   it('quotes only a redacted first line of at most 300 characters', () => {

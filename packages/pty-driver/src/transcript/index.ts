@@ -35,6 +35,7 @@ export {
   resolveClaudeTranscriptPath,
   mapClaudeEntry,
   claudeApiError,
+  claudeUsageLimitMayContinue,
   type ClaudeTranscriptTailerOptions,
 } from './claude.js';
 export {

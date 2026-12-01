@@ -6,7 +6,7 @@ import { planTerminalDelivery } from './terminal-plan.js';
 import { toRecord } from './turn-record.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
 import { taskReportCardElements } from './task-report-card.js';
-import { larkAgentUnavailableReason, larkFallbackHasActivity } from './agent-fallback.js';
+import { larkAgentUnavailableReason, larkFallbackHasActivity, larkFallbackNoteElements } from './agent-fallback.js';
 import { riskMessageId, readRiskApproval } from './risk-approvals.js';
 import { allowedHighRiskActor } from '../policy/high-risk.js';
 import { recordTaskAuthorization } from '../task-authorization.js';
@@ -25,6 +25,7 @@ import type { LarkScenarioRecallLine } from './scenario-recall.js';
 import { withLarkContextReadTimeout } from './context-read-timeout.js';
 import type { AgentEvent, Session, TaskRecord, ToolRiskPolicy } from '@dutydeck/shared';
 import { deferredConfirmationId, isBackgroundFollowup, RuntimeError, supportsRemoteApproval, withTimeout } from '@dutydeck/shared';
+import { claudeUsageLimitMayContinue } from '@dutydeck/pty-driver';
 import { isBotSenderType } from './card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from './config.js';
 import { boundLarkCardElements, larkIdentityPermissionHelp, LarkServiceError } from './service.js';
@@ -867,16 +868,27 @@ export class LarkCoordinatorDispatch {
       // A subscription Claude waits out a usage limit and then continues this same request by itself. Stop it
       // after retirement (new messages no longer bind to it) and before the switch is persisted (restart recovery
       // only re-dispatches the fallback). Without a confirmed stop, do not switch: both would do the work.
-      if (quotaCode && !await this.stopQuotaLimitedSession(session.id)) {
-        Object.assign(task, previous, { retryMaterialPrompt: previous.retryMaterialPrompt, launchOptions: previous.launchOptions });
-        // Hand the scope back unless a /new or another message rebound it during the wait.
-        if (group.sessionId === undefined && task.epoch === (group.epoch ?? 0)) {
-          group.retiredSessionIds.delete(session.id);
-          group.sessionId = session.id;
-          group.sessionConfigKey = previousConfigKey;
+      if (quotaCode) {
+        const stopped = await this.stopQuotaLimitedSession(session.id);
+        // A timed-out stop keeps running in the background; trust the session state over the timeout.
+        const ended = stopped || await this.state.runtime.getSession(session.id).then(current => current?.state === 'stopped' || Boolean(current?.archivedAt), () => false);
+        // The wait can take up to fallbackStopTimeoutMs, and this scope kept serving messages and commands meanwhile.
+        const unchanged = stopped && !this.state.stopped && !task.interruptRequested && task.turn === turn && task.epoch === (group.epoch ?? 0)
+          && group.sessionId === undefined
+          && ![...this.state.tasks.values()].some(other => other !== task && other.group === group && ['queued', 'running'].includes(other.state));
+        if (!unchanged) {
+          Object.assign(task, previous, { retryMaterialPrompt: previous.retryMaterialPrompt, launchOptions: previous.launchOptions, fallbackNote: previous.fallbackNote });
+          // Hand a still-running session back unless a /new or another message rebound the scope during the wait.
+          if (!ended && group.sessionId === undefined && task.epoch === (group.epoch ?? 0)) {
+            group.retiredSessionIds.delete(session.id);
+            group.sessionId = session.id;
+            group.sessionConfigKey = previousConfigKey;
+          }
+          task.fallbackResultNote = ended
+            ? `原会话已停止，没有切换到兜底 Agent ${fallback}，这条请求不会再自动继续。需要时请在额度恢复后重新发送原消息，回复「继续」接不上原来的进度。`
+            : `旧会话未能确认停止，没有自动切换到兜底 Agent ${fallback}。`;
+          return false;
         }
-        task.fallbackNote = `旧会话未能确认停止，没有自动切换到兜底 Agent ${fallback}。`;
-        return false;
       }
       if (task.inbox) await this.parts.core.inbox.update(task.inbox, { state: 'received', sessionId: undefined, taskId: undefined, fallbackNote: task.fallbackNote, fallbackFromSessionId: session.id,
         request: { ...task.inbox.request!, materialPrompt: task.retryMaterialPrompt, launchOptions: task.launchOptions } });
@@ -912,6 +924,7 @@ export class LarkCoordinatorDispatch {
     task.fallbackNote ??= task.inbox?.fallbackNote;
     task.fallbackAttempted ||= Boolean(task.fallbackNote);
     task.fallbackHasActivity = false;
+    task.fallbackResultNote = undefined;
     // 每次 runTurn 递增轮次编号，用于让上一轮的终态回调（finish）识别自己已过期，
     // 避免它在 await getEvents 期间被重试打断后，把 task.state 覆盖回终态。
     task.turn = (task.turn ?? 0) + 1;
@@ -1447,6 +1460,8 @@ export class LarkCoordinatorDispatch {
           const code = (failure?.data as { code?: unknown } | undefined)?.code;
           const quotaCode = code === 'claude_api_rate_limit' || code === 'claude_api_billing_error' ? code : undefined;
           if (reason && await this.recoverFallbackSession(task, session, reason, restoring || Boolean(resumeTask), quotaCode)) return;
+          // A subscription Claude may continue this request by itself after the reset; retrying here would ask twice.
+          if (failure && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
         }
         if (state === 'failed' && isLarkLauncherVersionChanged(task.events)) {
           task.retryable = false;
@@ -1511,7 +1526,7 @@ export class LarkCoordinatorDispatch {
         const resultElements = await contributors.resultElements(state, cardAdditions, cardContext.workspace);
         const elements = [
           ...reportElements,
-          ...plan.fallbackElements,
+          ...(task.fallbackResultNote ? larkFallbackNoteElements(task.fallbackResultNote) : plan.fallbackElements),
           ...(continueCause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(continueCause) }] : []),
           ...(explicit ? [] : task.steered ? [{ tag: 'markdown', element_id: 'steer_note', content: task.steerNote ?? steeringOutcomeText(task.steered) }] : renderLarkResultElements(verifiedOutput ? [verifiedOutput] : task.events, plan.resultOptions)),
           ...(context ? await this.parts.core.workflows.result(context, '') : []),
