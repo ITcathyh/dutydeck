@@ -154,7 +154,7 @@
             "elements": [
               {
                 "tag": "markdown",
-                "content": "**结果未知**\n\n上一轮因服务重启中断，不确定是否做完。这一轮执行过 git push，可能已经对外生效，所以没有自动继续。可以点「在原对话继续」让 Agent 接着做；确认再做一遍不会重复造成影响，可以点「重新执行」；不需要了就点「放弃」。\n\n发送 `/status` 查看最新状态。",
+                "content": "**结果未知**\n\n上一轮因服务重启中断，不确定是否做完。这一轮执行过 git push，可能已经对外生效，所以没有自动继续。怎么处理见下方的提醒卡。\n\n发送 `/status` 查看最新状态。",
                 "text_align": "left",
                 "text_size": "normal_v2",
                 "margin": "0px"
@@ -179,102 +179,6 @@
                         "content": "<font color='grey'>[查看详情](https://dutydeck.example.com/sessions/ses_<id:1>)</font><font color='grey'> · </font><font color='grey'>[dutydeck](https://github.com/ITcathyh/dutydeck)</font>",
                         "text_size": "notation",
                         "margin": "0px"
-                      }
-                    ]
-                  },
-                  {
-                    "tag": "column",
-                    "width": "auto",
-                    "vertical_align": "center",
-                    "elements": [
-                      {
-                        "tag": "button",
-                        "text": {
-                          "tag": "plain_text",
-                          "content": "在原对话继续"
-                        },
-                        "type": "primary_text",
-                        "icon": {
-                          "tag": "standard_icon",
-                          "token": "reply_outlined",
-                          "color": "blue"
-                        },
-                        "behaviors": [
-                          {
-                            "type": "callback",
-                            "value": {
-                              "action": "continue_in_place",
-                              "task_id": "om_in_1",
-                              "turn": "1"
-                            }
-                          }
-                        ],
-                        "margin": "0px",
-                        "element_id": "continue_in_place"
-                      }
-                    ]
-                  },
-                  {
-                    "tag": "column",
-                    "width": "auto",
-                    "vertical_align": "center",
-                    "elements": [
-                      {
-                        "tag": "button",
-                        "text": {
-                          "tag": "plain_text",
-                          "content": "重新执行"
-                        },
-                        "type": "primary_text",
-                        "icon": {
-                          "tag": "standard_icon",
-                          "token": "repeat_outlined",
-                          "color": "blue"
-                        },
-                        "behaviors": [
-                          {
-                            "type": "callback",
-                            "value": {
-                              "action": "replay_turn",
-                              "task_id": "om_in_1",
-                              "turn": "1"
-                            }
-                          }
-                        ],
-                        "margin": "0px",
-                        "element_id": "replay_turn"
-                      }
-                    ]
-                  },
-                  {
-                    "tag": "column",
-                    "width": "auto",
-                    "vertical_align": "center",
-                    "elements": [
-                      {
-                        "tag": "button",
-                        "text": {
-                          "tag": "plain_text",
-                          "content": "放弃"
-                        },
-                        "type": "text",
-                        "icon": {
-                          "tag": "standard_icon",
-                          "token": "close-small_outlined",
-                          "color": "grey"
-                        },
-                        "behaviors": [
-                          {
-                            "type": "callback",
-                            "value": {
-                              "action": "abandon_turn",
-                              "task_id": "om_in_1",
-                              "turn": "1"
-                            }
-                          }
-                        ],
-                        "margin": "0px",
-                        "element_id": "abandon_turn"
                       }
                     ]
                   }
@@ -471,7 +375,7 @@
               {
                 "tag": "markdown",
                 "element_id": "unknown_task_notice",
-                "content": "**这一轮的结果未知，需要你决定怎么处理**\n\n- 最后状态：结果未知，服务重启切断了这一轮\n- 是否已提交给 Agent：已开始提交，没有收到 Agent 的确认\n- 最后输出：<北京时间>\n\n为避免重复执行，Dutydeck 不会自动重发。可以先点「查看详情」看执行现场，再选择：\n\n- 「重新执行」：重新执行会按原请求再做一遍。上一轮可能已经做过其中一部分（发消息、改文件、调接口等），这些操作可能被重复执行。需要再点一次确认。\n\n- 「标为已完成」「标为失败」：人工结算这一轮，不再重发。\n\n本轮发起人和管理员可以操作。"
+                "content": "**服务重启打断了这一轮，不知道做完没有**\n\n建议先核对，不要直接重发：这一轮执行过 git push，可能已经对外生效。\n\n- 是否已提交给 Agent：已开始提交，没有收到 Agent 的确认\n- 最后输出：<北京时间>\n\n核对后：已经做完点「标为已完成」，不需要了点「标为失败」，都不会重发；确认要按原请求再做一遍才点「重新执行」（要再点一次确认）。本轮发起人和管理员可以操作。"
               },
               {
                 "tag": "column_set",
@@ -540,15 +444,15 @@
     ]
   },
   {
-    "click": "放弃",
-    "message": "om_msg_1",
+    "click": "标为失败",
+    "message": "om_msg_2",
     "toast": {
       "type": "success",
-      "content": "已放弃这一轮，不再执行"
+      "content": "已标为失败，这一轮不会再重发"
     }
   },
   {
-    "checkpoint": "放弃后",
+    "checkpoint": "标为失败后",
     "requests": [
       {
         "message": "om_msg_1",
@@ -584,7 +488,7 @@
               }
             },
             "summary": {
-              "content": "已中断 · 把登录修复推上去"
+              "content": "失败 · 把登录修复推上去"
             }
           },
           "body": {
@@ -593,19 +497,154 @@
             "padding": "10px 12px 10px 12px",
             "elements": [
               {
+                "tag": "collapsible_panel",
+                "element_id": "task_overview",
+                "expanded": true,
+                "direction": "vertical",
+                "vertical_spacing": "4px",
+                "padding": "0px",
+                "margin": "0px",
+                "header": {
+                  "title": {
+                    "tag": "markdown",
+                    "content": "<font color='red'>失败</font><font color='grey'> · <耗时></font><font color='grey'> · Git 操作 1 次</font><font color='grey'> · 原因见下条</font>",
+                    "text_size": "normal",
+                    "icon": {
+                      "tag": "standard_icon",
+                      "token": "close_outlined",
+                      "color": "red"
+                    }
+                  },
+                  "vertical_align": "center",
+                  "icon": {
+                    "tag": "standard_icon",
+                    "token": "down-small-ccm_outlined",
+                    "color": "grey",
+                    "size": "14px 14px"
+                  },
+                  "icon_position": "right",
+                  "icon_expanded_angle": -180
+                },
+                "elements": [
+                  {
+                    "tag": "markdown",
+                    "content": "先把修复推到远端。　<font color='trace_running'>● 执行中</font>",
+                    "text_size": "notation"
+                  },
+                  {
+                    "tag": "interactive_container",
+                    "element_id": "trace_tool_0_0",
+                    "behaviors": [],
+                    "has_border": false,
+                    "padding": "0px",
+                    "margin": "0px",
+                    "direction": "vertical",
+                    "vertical_spacing": "4px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='trace_running'>●</font>　Git 操作：git push origin main　<font color='grey'>5s</font>",
+                        "text_size": "notation",
+                        "icon": {
+                          "tag": "standard_icon",
+                          "token": "code_outlined",
+                          "color": "grey"
+                        }
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "```text\ncommand: git push origin main\ndescription: Push fix\n```",
+                        "text_size": "notation",
+                        "margin": "0px"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "markdown",
+                    "content": "<font color='grey'>[查看详情](https://dutydeck.example.com/sessions/ses_<id:1>)</font>",
+                    "text_size": "notation",
+                    "text_align": "right",
+                    "margin": "0px"
+                  }
+                ]
+              },
+              {
                 "tag": "markdown",
-                "content": "**已放弃**\n\n这一轮不再执行，执行结果仍未知。\n\n原任务已保留，可在 Web 详情里核对。",
+                "element_id": "dutydeck_brand",
+                "content": "<font color='grey'>[dutydeck](https://github.com/ITcathyh/dutydeck)</font>",
+                "text_size": "x-small",
+                "text_align": "left",
+                "margin": "0px"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "message": "om_msg_2",
+        "request": "patch",
+        "content": {
+          "schema": "2.0",
+          "config": {
+            "update_multi": true,
+            "width_mode": "default",
+            "streaming_mode": false,
+            "style": {
+              "color": {
+                "current_bg": {
+                  "light_mode": "rgba(240,245,253,1)",
+                  "dark_mode": "rgba(30,40,56,1)"
+                },
+                "failure_bg": {
+                  "light_mode": "rgba(254,241,241,1)",
+                  "dark_mode": "rgba(64,32,32,1)"
+                },
+                "attention_bg": {
+                  "light_mode": "rgba(255,246,232,1)",
+                  "dark_mode": "rgba(66,48,24,1)"
+                },
+                "trace_success": {
+                  "light_mode": "rgba(46,161,33,1)",
+                  "dark_mode": "rgba(118,204,142,1)"
+                },
+                "trace_running": {
+                  "light_mode": "rgba(36,91,219,1)",
+                  "dark_mode": "rgba(124,202,242,1)"
+                }
+              }
+            },
+            "summary": {
+              "content": "把登录修复推上去 · 已标为失败"
+            }
+          },
+          "body": {
+            "direction": "vertical",
+            "vertical_spacing": "8px",
+            "padding": "10px 12px 10px 12px",
+            "elements": [
+              {
+                "tag": "div",
+                "element_id": "task_status",
+                "width": "auto",
+                "margin": "0px",
+                "text": {
+                  "tag": "lark_md",
+                  "content": "<font color='grey'>已标为失败</font>",
+                  "text_size": "small"
+                }
+              },
+              {
+                "tag": "markdown",
+                "content": "**<at id=ou_snapshot_alice></at> 于 <北京时间> 已标为失败**\n\n这一轮不会再重发。",
                 "text_align": "left",
                 "text_size": "normal_v2",
                 "margin": "0px"
               },
               {
                 "tag": "column_set",
-                "element_id": "task_action_row",
                 "flex_mode": "none",
-                "horizontal_spacing": "4px",
-                "vertical_align": "center",
-                "margin": "0px",
+                "horizontal_spacing": "8px",
+                "margin": "6px 0px 0px 0px",
                 "columns": [
                   {
                     "tag": "column",
@@ -615,9 +654,25 @@
                     "elements": [
                       {
                         "tag": "markdown",
-                        "element_id": "task_meta",
-                        "content": "<font color='grey'>[查看详情](https://dutydeck.example.com/sessions/ses_<id:1>)</font><font color='grey'> · </font><font color='grey'>[dutydeck](https://github.com/ITcathyh/dutydeck)</font>",
-                        "text_size": "notation",
+                        "element_id": "dutydeck_brand",
+                        "content": "<font color='grey'>[dutydeck](https://github.com/ITcathyh/dutydeck)</font>",
+                        "text_size": "x-small",
+                        "text_align": "left",
+                        "margin": "0px"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_align": "center",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>[查看详情](https://dutydeck.example.com/sessions/ses_<id:1>)</font>",
+                        "text_size": "x-small",
+                        "text_align": "right",
                         "margin": "0px"
                       }
                     ]
@@ -631,21 +686,144 @@
               "tag": "plain_text",
               "content": "把登录修复推上去"
             },
-            "subtitle": {
+            "template": "red",
+            "padding": "10px 12px 8px 12px"
+          }
+        }
+      },
+      {
+        "message": "om_msg_3",
+        "request": "reply",
+        "anchor": "om_in_1",
+        "reply_in_thread": true,
+        "msg_type": "interactive",
+        "uuid": "result_<id:4>",
+        "content": {
+          "schema": "2.0",
+          "config": {
+            "update_multi": true,
+            "width_mode": "default",
+            "streaming_mode": false,
+            "style": {
+              "color": {
+                "current_bg": {
+                  "light_mode": "rgba(240,245,253,1)",
+                  "dark_mode": "rgba(30,40,56,1)"
+                },
+                "failure_bg": {
+                  "light_mode": "rgba(254,241,241,1)",
+                  "dark_mode": "rgba(64,32,32,1)"
+                },
+                "attention_bg": {
+                  "light_mode": "rgba(255,246,232,1)",
+                  "dark_mode": "rgba(66,48,24,1)"
+                },
+                "trace_success": {
+                  "light_mode": "rgba(46,161,33,1)",
+                  "dark_mode": "rgba(118,204,142,1)"
+                },
+                "trace_running": {
+                  "light_mode": "rgba(36,91,219,1)",
+                  "dark_mode": "rgba(124,202,242,1)"
+                }
+              }
+            },
+            "summary": {
+              "content": "Dutydeck 恢复：上一轮因服务重启中断，不确定是否做完"
+            }
+          },
+          "body": {
+            "direction": "vertical",
+            "vertical_spacing": "8px",
+            "padding": "10px 12px 10px 12px",
+            "elements": [
+              {
+                "tag": "div",
+                "element_id": "task_status",
+                "width": "auto",
+                "margin": "0px",
+                "text": {
+                  "tag": "lark_md",
+                  "content": "<font color='grey'>已用时 <耗时></font>",
+                  "text_size": "small"
+                }
+              },
+              {
+                "tag": "markdown",
+                "element_id": "final_output",
+                "content": "**Dutydeck 恢复**：上一轮因服务重启中断，不确定是否做完。这一轮执行过 git push，可能已经对外生效，所以没有自动继续。需要在飞书原话题里处理：有「结果未知」提醒卡时用它，没有时在原任务卡上选择「在原对话继续」「重新执行」或「放弃」。",
+                "text_align": "left",
+                "text_size": "normal_v2",
+                "margin": "0px"
+              },
+              {
+                "tag": "markdown",
+                "element_id": "verification_status",
+                "content": "**平台验证**　<text_tag color='grey'>未验证</text_tag>　未配置验证命令，尚无平台执行记录。",
+                "text_size": "notation",
+                "margin": "4px 0px 0px 0px",
+                "icon": {
+                  "tag": "standard_icon",
+                  "token": "info_outlined",
+                  "color": "grey"
+                }
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "8px",
+                "margin": "6px 0px 0px 0px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_align": "center",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "element_id": "group_mention",
+                        "content": "<at id=ou_snapshot_alice></at><font color='grey'> · </font><font color='grey'>[dutydeck](https://github.com/ITcathyh/dutydeck)</font>",
+                        "text_size": "x-small",
+                        "margin": "0px"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_align": "center",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>[查看详情](https://dutydeck.example.com/sessions/ses_<id:1>)</font>",
+                        "text_size": "x-small",
+                        "text_align": "right",
+                        "margin": "0px"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "header": {
+            "title": {
               "tag": "plain_text",
-              "content": "已放弃"
+              "content": "把登录修复推上去"
             },
             "text_tag_list": [
               {
                 "tag": "text_tag",
                 "text": {
                   "tag": "plain_text",
-                  "content": "已中断"
+                  "content": "失败"
                 },
-                "color": "neutral"
+                "color": "red"
               }
             ],
-            "template": "grey",
+            "template": "red",
             "padding": "10px 12px 8px 12px"
           }
         }

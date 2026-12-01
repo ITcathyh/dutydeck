@@ -76,6 +76,12 @@ const callbackValueOf = (card: any, elementId: string) => {
   return found[0]?.behaviors?.find((behavior: any) => behavior.type === 'callback')?.value;
 };
 const buttonTexts = (card: any) => [...JSON.stringify(buildLarkCard(card)).matchAll(/"tag":"plain_text","content":"([^"]+)"/g)].map(match => match[1]);
+/** 改版前过程卡上「在原对话继续」「重新执行」「放弃」的回调值（第一条消息第 1 轮）：卡面后来改成只读，之前发出的卡照样能点。 */
+const oldHeldCard = {
+  continue_in_place: { action: 'continue_in_place', task_id: 'om_first', turn: '1' },
+  replay_turn: { action: 'replay_turn', task_id: 'om_first', turn: '1' },
+  abandon_turn: { action: 'abandon_turn', task_id: 'om_first', turn: '1' }
+};
 const push: NormalizedDriverEvent = { type: 'tool_call', data: { id: 'call_push', name: 'Bash', status: 'running', input: { command: 'git push origin master' } } };
 
 async function topic(options: { fallback?: boolean; agentStatusCheck?: () => Promise<'logged_in' | 'logged_out' | 'unknown'> } = {}) {
@@ -89,10 +95,13 @@ async function topic(options: { fallback?: boolean; agentStatusCheck?: () => Pro
     highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'danger', riskControlMode: 'off' };
   const prompts: Array<{ sessionId: string; prompt: string }> = [];
   const steps: Step[] = [];
-  const agentState = { idle: true };
+  const agentState = { idle: true, busy: false, stops: 0 };
   const factory: DriverFactory = (_agent, _protocol, emit, _exit, sessionId) => ({
-    start: async () => {}, resume: async () => {}, interrupt: async () => {}, isStopped: async () => true, stop: async () => {},
+    start: async () => {}, resume: async () => {}, interrupt: async () => {}, isStopped: async () => true, stop: async () => { agentState.stops++; },
     isIdle: () => agentState.idle,
+    // 真实 PTY 在输入框残留草稿时报 unknown（认不出输入框），不是 busy。
+    quiescence: () => agentState.idle ? { state: 'idle' as const, evidence: 'fixture_idle' }
+      : agentState.busy ? { state: 'busy' as const, evidence: 'status_activity' } : { state: 'unknown' as const, evidence: 'composer_not_recognized' },
     send: async (input: any) => {
       prompts.push({ sessionId, prompt: typeof input === 'string' ? input : input.prompt });
       const step = steps.shift() ?? { kind: 'ok' };
@@ -186,8 +195,10 @@ async function topic(options: { fallback?: boolean; agentStatusCheck?: () => Pro
     return card && { card, messageId: saved.final_message_id! };
   };
   const texts = () => d().service.replyText.mock.calls.map(([input]) => (input as any).text as string);
+  /** 结果未知提醒卡（带 unknownTaskTarget 的那张）。 */
+  const unknownNotice = () => calls().find(input => input.capabilities?.unknownTaskTarget);
   const send = async (id: string, text: string) => { await d().coordinator.handle(message(id, text), config); };
-  return { config, prompts, steps, agentState, mapping, tasks, calls, lastUpdate, resultCard, texts, send, restart,
+  return { config, prompts, steps, agentState, mapping, tasks, calls, lastUpdate, resultCard, texts, unknownNotice, send, restart,
     get runtime() { return d().runtime; }, get repos() { return d().repos; }, get service() { return d().service; }, get coordinator() { return d().coordinator; } };
 }
 type Topic = Awaited<ReturnType<typeof topic>>;
@@ -241,16 +252,20 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     expect(h.prompts).toHaveLength(3);
   });
 
-  it('执行过 git push：停下给三个按钮；后面的消息立刻收到排队受阻说明和「在原对话继续」；点旧卡的「在原对话继续」按没做完处理并在原会话接着做', async () => {
+  it('执行过 git push：停下等人选，按钮在提醒卡上、过程卡只读指向它；后面的消息立刻收到排队受阻说明和「在原对话继续」；点旧卡的「在原对话继续」按没做完处理并在原会话接着做', async () => {
     const h = await topic();
     await unconfirmedTurn(h, [push]);
     const { sessionId, saved } = await h.mapping();
     const cardId = saved.card_message_id!;
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
     const card = h.lastUpdate(cardId);
-    expect(card.markdown).toContain('上一轮 Fixture 没确认收到消息，可能没开始执行。这一轮执行过 git push，可能已经对外生效，所以没有自动继续。');
-    expect(card.capabilities).toMatchObject({ canReplay: true, canContinueInPlace: true });
-    expect(buttonTexts(card)).toEqual(expect.arrayContaining(['在原对话继续', '重新执行', '放弃']));
+    expect(card.markdown).toContain('上一轮 Fixture 没确认收到消息，可能没开始执行。这一轮执行过 git push，可能已经对外生效，所以没有自动继续。怎么处理见下方的提醒卡。');
+    expect(card).toMatchObject({ readOnly: true });
+    expect(buttonTexts(card).filter(text => ['在原对话继续', '重新执行', '放弃'].includes(text))).toEqual([]);
+    // 提醒卡第一行一句结论，第二行不推荐直接重发；按钮在它上面。
+    const notice = h.unknownNotice();
+    expect(JSON.stringify(notice.elements)).toContain('**这条消息可能没发出去，也可能已经开始执行**\\n\\n建议先核对，不要直接重发：这一轮执行过 git push，可能已经对外生效。');
+    expect(buttonTexts(notice)).toEqual(expect.arrayContaining(['重新执行', '标为已完成', '标为失败']));
     expect((await h.tasks())[0]).toMatchObject({ status: 'reconcile_required' });
     expect(JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'held',
       redispatch: { code: 'DRIVER_INPUT_UNCONFIRMED', unsafeReason: '执行过 git push' } });
@@ -264,7 +279,7 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     expect(queued.markdown).toContain('也可以点「在原对话继续」');
     expect(h.prompts).toHaveLength(1);
 
-    const value = callbackValueOf(card, 'continue_in_place');
+    const value = oldHeldCard.continue_in_place;
     expect(await h.coordinator.handleAction(value, 'ou_mallory', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
     expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
     // 旧一轮按结果未知收口（不是失败），排着的消息先跑，接续说明随后在同一会话里跑。
@@ -279,8 +294,34 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     expect(JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'moved' });
     // 对账不再停在这一轮，旧卡上的「重新执行」也随之失效。
     await h.coordinator.reconcile(h.config);
-    expect(await h.coordinator.handleAction(callbackValueOf(card, 'replay_turn'), 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
+    expect(await h.coordinator.handleAction(oldHeldCard.replay_turn, 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
     expect(h.prompts).toHaveLength(3);
+  });
+
+  it('提醒卡没发出去：过程卡照旧给三个按钮；提醒卡补发成功后，过程卡改成只读并指向它', async () => {
+    const h = await topic();
+    let failNotice = true;
+    for (const method of [h.service.reply, h.service.send]) {
+      const original = method.getMockImplementation()!;
+      method.mockImplementation(async (input: any) => {
+        if (failNotice && input.capabilities?.unknownTaskTarget) throw new Error('飞书暂时不可用');
+        return original(input);
+      });
+    }
+    await unconfirmedTurn(h, [push]);
+    const cardId = (await h.mapping()).saved.card_message_id!;
+    await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
+    const noticeSent = async () => (await h.repos.config.list!('lark.unknown_task.')).some(row => Boolean(JSON.parse(row.value).messageId));
+    expect(await noticeSent()).toBe(false);
+    expect(h.lastUpdate(cardId).capabilities).toMatchObject({ canReplay: true, canContinueInPlace: true });
+    expect(buttonTexts(h.lastUpdate(cardId))).toEqual(expect.arrayContaining(['在原对话继续', '重新执行', '放弃']));
+    expect(callbackValueOf(h.lastUpdate(cardId), 'abandon_turn')).toEqual(oldHeldCard.abandon_turn);
+
+    failNotice = false;
+    await h.coordinator.reconcile(h.config);
+    await until(async () => await noticeSent() && Boolean(h.lastUpdate(cardId)?.markdown?.includes('怎么处理见下方的提醒卡。')));
+    expect(h.lastUpdate(cardId)).toMatchObject({ readOnly: true, statusLabel: '结果未知' });
+    expect(buttonTexts(h.lastUpdate(cardId)).filter(text => ['在原对话继续', '重新执行', '放弃'].includes(text))).toEqual([]);
   });
 
   it('排队卡上的「在原对话继续」：只把挡在前面的那一轮按没做完处理，这条排队消息接着在原对话里执行', async () => {
@@ -456,7 +497,7 @@ describe('无进展超时、取消没确认（A4）', () => {
     const card = h.lastUpdate(saved.card_message_id!);
     expect(card.markdown).toContain('上一轮 Fixture 长时间没有任何输出，已停止等待，不确定是否做完。Agent 还没确认停下');
     h.agentState.idle = true;
-    expect(await h.coordinator.handleAction(callbackValueOf(card, 'continue_in_place'), 'ou_alice', { messageId: saved.card_message_id!, chatId: 'oc_group' }))
+    expect(await h.coordinator.handleAction(oldHeldCard.continue_in_place, 'ou_alice', { messageId: saved.card_message_id!, chatId: 'oc_group' }))
       .toMatchObject({ type: 'success' });
     await until(() => h.prompts.length === 2);
     expect(h.prompts[1]!.prompt).toContain('上一轮因 3 分钟无输出被系统停止。');
@@ -809,7 +850,7 @@ describe('收尾操作与控制语的并发和失败', () => {
     const decisions = new TurnRecoveryDecisions(h.repos.config, h.repos.channelMappings, { warn: vi.fn() });
     expect(await decisions.compareAndSet(turnDecisionKey('redispatch', 'app', 'om_first', 1), JSON.stringify(held),
       JSON.stringify({ ...held, phase: 'claimed', boot: h.coordinator.parts.state.relaunchBoot }))).toBe(true);
-    expect(await h.coordinator.handleAction(callbackValueOf(card, 'continue_in_place'), 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
+    expect(await h.coordinator.handleAction(oldHeldCard.continue_in_place, 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
       .toMatchObject({ type: 'warning' });
     // 竞争认领未被 continue 改写：redispatch 记录仍是测试预置的 claimed，动作在 CAS 竞争处直接回执。
     await until(async () => (JSON.parse(await h.repos.config.get(key) ?? '{}') as { phase?: string }).phase === 'claimed');
@@ -826,11 +867,11 @@ describe('收尾操作与控制语的并发和失败', () => {
     await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
     const card = h.lastUpdate(cardId);
     const settle = vi.spyOn(h.coordinator.parts.reconcile, 'settleInterruptedAttempt').mockRejectedValueOnce(new Error('执行资源未确认停止'));
-    expect(await h.coordinator.handleAction(callbackValueOf(card, 'continue_in_place'), 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
+    expect(await h.coordinator.handleAction(oldHeldCard.continue_in_place, 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
       .toMatchObject({ type: 'warning' });
     expect(JSON.parse((await h.repos.config.get('lark.redispatch.app.om_first.1'))!)).toMatchObject({ phase: 'held' });
     settle.mockRestore();
-    expect(await h.coordinator.handleAction(callbackValueOf(card, 'continue_in_place'), 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
+    expect(await h.coordinator.handleAction(oldHeldCard.continue_in_place, 'ou_alice', { messageId: cardId, chatId: 'oc_group' }))
       .toMatchObject({ type: 'success' });
     await until(() => h.prompts.length === 2);
     expect(JSON.parse((await h.repos.config.get('lark.redispatch.app.om_first.1'))!)).toMatchObject({ phase: 'moved' });
@@ -845,5 +886,108 @@ describe('收尾操作与控制语的并发和失败', () => {
     const raw = await h.repos.config.get('lark.settled.app.om_first.1');
     expect(raw === undefined || JSON.parse(raw).revoked === true).toBe(true);
     expect(await h.coordinator.parts.reconcile.continueCause('app', 'om_first', saved.turn ?? 0, saved.scope_id, 'interrupted', [])).toBeUndefined();
+  });
+});
+
+describe('Agent 没确认停下时点过程卡按钮（K2-0）', () => {
+  /** 第一轮停在结果未知、驱动还连着，屏幕认不出空闲（unknown，输入框残留草稿）或认出在忙（busy）。 */
+  const notIdle = async (busy: boolean) => {
+    const h = await topic();
+    h.agentState.idle = false;
+    h.agentState.busy = busy;
+    await unconfirmedTurn(h);
+    const { sessionId, saved } = await h.mapping();
+    const cardId = saved.card_message_id!;
+    await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知' && Boolean(h.unknownNotice()));
+    expect(JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'held', redispatch: { running: true } });
+    return { h, sessionId, saved, cardId };
+  };
+  const attempt = (h: Topic, saved: PersistedLarkCardTask) => h.repos.execution.getTaskExecution(saved.runtime_task_id!)!.currentAttempt;
+  const phase = async (h: Topic) => (JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase;
+  const press = (h: Topic, action: string, cardId: string) =>
+    h.coordinator.handleAction(oldHeldCard[action as keyof typeof oldHeldCard], 'ou_alice', { messageId: cardId, chatId: 'oc_group' });
+
+  it.each([['unknown', false], ['busy', true]] as const)('三个按钮都不生效也不谎报（Agent 状态 %s）：卡面、账本、停下记录都不变，不停 Agent，回执是中文并指向提醒卡', async (_state, busy) => {
+    const { h, sessionId, saved, cardId } = await notIdle(busy);
+    const before = h.lastUpdate(cardId);
+    const failure = 'Agent 可能还在执行，现在无法确认。可以用下方提醒卡处理（会先停掉原 Agent），或等它停下后再点。';
+    expect(await press(h, 'abandon_turn', cardId)).toEqual({ type: 'warning', content: `没能放弃：${failure}` });
+    expect(await press(h, 'continue_in_place', cardId)).toEqual({ type: 'warning', content: `没能在原对话继续：${failure}` });
+    expect(await press(h, 'replay_turn', cardId)).toEqual({ type: 'warning', content: `没能重新执行：${failure}` });
+    expect(h.lastUpdate(cardId)).toBe(before);
+    expect(attempt(h, saved)).toMatchObject({ state: 'reconcile_required' });
+    expect(await phase(h)).toBe('held');
+    expect((await h.coordinator.parts.reconcile.unresolvedTurns(sessionId)).map(task => task.id)).toEqual([saved.runtime_task_id]);
+    expect(h.agentState.stops).toBe(0);
+    expect(h.prompts).toHaveLength(1);
+  });
+
+  it('话题里说「继续」「重来」：不谎报已处理，按普通消息排在后面（与现状一致）', async () => {
+    const { h, saved } = await notIdle(false);
+    await h.send('om_go', '继续');
+    await h.send('om_again', '重来');
+    // 两条都当普通消息排在结果未知那一轮后面（排队时合并成一条），不回「好，…」的确认。
+    await until(() => h.calls().some(input => input.taskId === 'om_again' && input.statusLabel === '排队受阻'));
+    expect((await h.tasks()).map(task => task.status)).toEqual(['reconcile_required', 'cancelled', 'queued']);
+    expect(h.texts()).toEqual([]);
+    expect(attempt(h, saved)).toMatchObject({ state: 'reconcile_required' });
+    expect(await phase(h)).toBe('held');
+    expect(h.agentState.stops).toBe(0);
+  });
+
+  it('提醒卡的按钮在状态不明时先停掉原 Agent 再处理；明确在忙时拒绝，回执是中文', async () => {
+    const unknown = await notIdle(false);
+    const notice = unknown.h.unknownNotice();
+    const noticeId = (await unknown.h.service.reply.mock.results.find((_result, index) => unknown.h.service.reply.mock.calls[index]![0] === notice)?.value)?.messageId
+      ?? (await unknown.h.service.send.mock.results.find((_result, index) => unknown.h.service.send.mock.calls[index]![0] === notice)?.value)?.messageId;
+    const failed = callbackValueOf(notice, 'resolve_failed');
+    expect(await unknown.h.coordinator.handleAction(failed, 'ou_alice', { messageId: noticeId, chatId: 'oc_group' }))
+      .toEqual({ type: 'success', content: '已标为失败，这一轮不会再重发。Agent 当时没有确认停下，已先停掉它的进程再处理。' });
+    expect(unknown.h.agentState.stops).toBe(1);
+    expect(attempt(unknown.h, unknown.saved)).toMatchObject({ state: 'settled', outcome: 'failed',
+      settlement: { decision: { evidenceRefs: expect.arrayContaining(['stopped_original_driver']) } } });
+
+    const busy = await notIdle(true);
+    const busyNotice = busy.h.unknownNotice();
+    const busyId = (await busy.h.service.reply.mock.results.find((_result, index) => busy.h.service.reply.mock.calls[index]![0] === busyNotice)?.value)?.messageId
+      ?? (await busy.h.service.send.mock.results.find((_result, index) => busy.h.service.send.mock.calls[index]![0] === busyNotice)?.value)?.messageId;
+    expect(await busy.h.coordinator.handleAction(callbackValueOf(busyNotice, 'resolve_failed'), 'ou_alice', { messageId: busyId, chatId: 'oc_group' }))
+      .toEqual({ type: 'warning', content: 'Agent 还在执行，现在处理可能和它同时进行。等它停下后再试。' });
+    expect(busy.h.agentState.stops).toBe(0);
+    expect(attempt(busy.h, busy.saved)).toMatchObject({ state: 'reconcile_required' });
+  });
+
+  it('「放弃」没结算成功时交还认领、卡面不改；Agent 停下后再点就结算并改成已放弃', async () => {
+    const { h, sessionId, saved, cardId } = await notIdle(true);
+    const before = h.lastUpdate(cardId);
+    expect(await press(h, 'abandon_turn', cardId)).toMatchObject({ type: 'warning', content: expect.stringContaining('没能放弃') });
+    expect(h.lastUpdate(cardId)).toBe(before);
+    expect(before.markdown).not.toContain('已放弃');
+    expect(await phase(h)).toBe('held');
+    expect((await h.coordinator.parts.reconcile.unresolvedTurns(sessionId)).map(task => task.id)).toEqual([saved.runtime_task_id]);
+
+    h.agentState.busy = false;
+    h.agentState.idle = true;
+    expect(await press(h, 'abandon_turn', cardId)).toEqual({ type: 'success', content: '已放弃这一轮，不再执行' });
+    expect(attempt(h, saved)).toMatchObject({ state: 'settled', outcome: 'unknown', settlement: { decision: { evidenceRefs: ['lark_abandon'] } } });
+    expect(await h.coordinator.parts.reconcile.unresolvedTurns(sessionId)).toEqual([]);
+    await until(() => h.lastUpdate(cardId)?.statusLabel === '已放弃');
+    expect(await phase(h)).toBe('abandoned');
+  });
+
+  it('旧版本留下的「卡上已放弃、账本还在等人选」：再点「放弃」用同一个决定补记，不直接回已放弃', async () => {
+    const { h, sessionId, saved, cardId } = await notIdle(true);
+    const key = 'lark.redispatch.app.om_first.1';
+    const held = (await h.repos.config.get(key))!;
+    await h.repos.config.set(key, JSON.stringify({ ...JSON.parse(held), phase: 'abandoned', operatorOpenId: 'ou_alice' }));
+    expect(await press(h, 'abandon_turn', cardId)).toMatchObject({ type: 'warning', content: expect.stringContaining('没能放弃') });
+    expect(attempt(h, saved)).toMatchObject({ state: 'reconcile_required' });
+
+    h.agentState.busy = false;
+    h.agentState.idle = true;
+    expect(await press(h, 'abandon_turn', cardId)).toEqual({ type: 'success', content: '已放弃这一轮，不再执行' });
+    expect(attempt(h, saved)).toMatchObject({ state: 'settled', outcome: 'unknown', settlement: { decision: { decisionId: 'lark_abandon:om_first:1' } } });
+    expect(await h.coordinator.parts.reconcile.unresolvedTurns(sessionId)).toEqual([]);
+    expect(await press(h, 'abandon_turn', cardId)).toEqual({ type: 'success', content: '已放弃这一轮，不再执行' });
   });
 });

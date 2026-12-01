@@ -129,7 +129,8 @@ export async function performLarkCardReconcile(input: {
    * 结果未知、没有被自动处理的一轮：在原会话发一张带「重新执行」「标为已完成」「标为失败」的提醒卡（每次执行一张，幂等）。
    * 给了它，结果未知的一轮就不再发下面那张没有按钮的恢复提醒。
    */
-  unknownTaskNotice?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig) => Promise<unknown>;
+  /** 发结果未知提醒卡，返回已发出的提醒卡消息 ID（没发出时 undefined）。 */
+  unknownTaskNotice?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig) => Promise<string | undefined>;
   /** 只核对这些映射（externalId），按 ID 读；缺省读出全部映射。 */
   only?: ReadonlySet<string>;
   missingTaskWarnings?: Set<string>;
@@ -287,16 +288,16 @@ export async function performLarkCardReconcile(input: {
         if (interrupted?.kind === 'handled') continue;
         const hold = interrupted?.kind === 'hold' ? interrupted : undefined;
         const unknownNotice = runtimeTask.status === 'reconcile_required' && Boolean(input.unknownTaskNotice);
-        if (unknownNotice) {
-          await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective)
-            .catch(error => { retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); });
-        }
+        const noticeId = unknownNotice ? await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective)
+          .catch(error => { retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); return undefined; }) : undefined;
         // 没有过程卡可画时按钮无处可放，说明里也不提。
         const cardless = Boolean(effective.silentProgress || persisted.progress_frozen || !persisted.card_message_id);
+        // 停下等人选的一轮已有提醒卡：按钮只留在提醒卡上，过程卡只读、指向它；提醒卡没发出去时过程卡照旧给按钮。
+        const noticeBelow = Boolean(hold && noticeId && !cardless);
         const recovery = ['queued', 'reconcile_required', 'legacy_unresolved'].includes(runtimeTask.status)
           ? await describeLarkTaskRecovery(runtime, mapping.sessionId, runtimeTask.id, runtimeTask.status, undefined, {
             relaunch: !hold && await input.relaunchReady?.(mapping.externalId, runtimeTask.status, persisted.turn ?? 0) === true,
-            ...(hold ? { interrupted: { ...hold, buttons: !cardless } } : {}),
+            ...(hold ? { interrupted: { ...hold, buttons: !cardless && !noticeBelow, ...(noticeBelow ? { noticeBelow: true } : {}) } } : {}),
             // 排在结果未知那一轮后面的排队消息：卡上给「在原对话继续」，按钮要能找到有人能续聊的话题。
             ...(!cardless && persisted.scope_id && !persisted.scope_id.startsWith('message:') ? { continueInPlace: true } : {}),
             ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }) : undefined;
@@ -304,13 +305,13 @@ export async function performLarkCardReconcile(input: {
           ? runtimeTask.status : runtimeTask.status === 'queued' ? 'queued' : 'running';
         const canCancel = state === 'queued' && Boolean(persisted.sender_open_id);
         const canRelaunch = recovery?.relaunch === true;
-        const canReplay = Boolean(hold) && recovery?.label === '结果未知' && !cardless;
+        const canReplay = Boolean(hold) && recovery?.label === '结果未知' && !cardless && !noticeBelow;
         // 停下等人选的一轮，入站记录与话题都在（同 canReplay），就能在原对话继续。
         const canContinueInPlace = canReplay || recovery?.continueInPlace === true;
         const actionable = canCancel || canRelaunch || canReplay || canContinueInPlace;
         // Repaint whenever durable recovery facts change, including older cards
         // already marked read-only. Never retain an old thinking/queued trace.
-        const statusKey = JSON.stringify([state, recovery?.markdown, canCancel]);
+        const statusKey = JSON.stringify([state, recovery?.markdown, canCancel, ...(noticeBelow ? [noticeId] : [])]);
         const notifyRecovery = async () => {
           if (unknownNotice || !recovery?.blocked || await input.staleTurn?.(mapping.sessionId, runtimeTask)) return undefined;
           const recoveryMention = larkNotice('task_recovery_notice', effective,

@@ -46,6 +46,24 @@ import { larkCardChannel, type LarkRelaunchAction, type LarkRelaunchClaim, relau
 // 「在新会话中执行」的转交，以及服务重启切断那一轮的重投。
 
 type LarkContinueCause = { code?: string; agent?: string; minutes?: number; settled?: boolean };
+/** 结束那一轮时因进程状态失败的错误码：这几类给 larkHeldActionFailure 的说明，其余照旧。 */
+const larkHeldFailureCodes = new Set(['RECOVERY_EXECUTION_ACTIVE', 'DRIVER_STOP_UNVERIFIED', 'SESSION_RESOURCE_BLOCKED', 'RESOURCE_OBSERVATION_CONFLICT', 'RESOURCE_OBSERVATION_REQUIRED']);
+/** resolveUnknownTask（task-resolution.ts）已经改写成中文说明的错误码。 */
+const unknownTaskResolvedMessages = new Set(['UNKNOWN_TASK_ALREADY_RESOLVED', 'RECOVERY_EXECUTION_ACTIVE', 'SESSION_RESOURCE_BLOCKED', 'SESSION_ARCHIVED', 'SESSION_NOT_ACCEPTING']);
+/**
+ * 处理停下的那一轮没成功时给点击人的中文回执（不回显运行时的英文错误）：没生效，卡面不变，这一轮还在等人处理。
+ * noticeSent：话题里已有结果未知提醒卡，它的按钮会先停掉原 Agent 再处理。
+ */
+export function larkHeldActionFailure(action: string, error: unknown, noticeSent: boolean) {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  const admin = '一直不行的话请管理员用 `dutydeck recovery` 核对。';
+  if (code === 'RECOVERY_EXECUTION_ACTIVE') return `没能${action}：Agent 可能还在执行，现在无法确认。${noticeSent ? '可以用下方提醒卡处理（会先停掉原 Agent），或' : '请'}等它停下后再点。`;
+  if (code === 'DRIVER_STOP_UNVERIFIED') return `没能${action}：没能确认 Agent 进程已经退出，这个会话暂时不能接新消息。后台会定时复核，确认退出后自动恢复，之后再点一次即可。`;
+  if (code === 'SESSION_RESOURCE_BLOCKED' || code === 'RESOURCE_OBSERVATION_CONFLICT' || code === 'RESOURCE_OBSERVATION_REQUIRED') {
+    return `没能${action}：上一轮的执行进程还没确认停止，现在处理可能和它同时进行。请稍后再试；${admin}`;
+  }
+  return `没能${action}，这一轮还在等你处理。请稍后再试；${admin}`;
+}
 /** 与 `dutydeck recovery` 同一个身份：重投前把旧一轮记为结果未知是安装者级的账本决定。 */
 const larkRecoveryOwner = { kind: 'installation_owner', id: 'installation_owner' } as const;
 /**
@@ -642,19 +660,7 @@ export class LarkCoordinatorRecovery {
     // 运行中的执行进程本身不算阻塞（getTaskRecovery 已排除可复用的）；前面另有结果未知的一轮也不算，它自己会被这里处理。
     if (!restart && (await this.state.runtime.getTaskRecovery?.(mapping.sessionId, runtimeTask.id))?.blockers.some(block => block.code !== 'PREVIOUS_RESULT_UNKNOWN') !== false) return undefined;
     const count = inbox?.redispatch?.count ?? 0;
-    let unsafeReason: string | undefined;
-    let own: AttemptActivity = { eventCount: 0, activityTimestamps: [] };
-    try {
-      own = await this.attemptActivity(mapping.sessionId, attempt.attemptId);
-      // 没有按执行记账的旧事件退回按任务切片：切不出来时整段都算进来，只会更保守。
-      const toolEvents = own.eventCount ? await this.attemptToolEvents(mapping.sessionId, attempt.attemptId)
-        : larkToolEvents((await this.runtimeTaskEvents(mapping.sessionId, runtimeTask.id)).filter(event => !event.taskId || event.taskId === runtimeTask.id));
-      unsafeReason = larkReplayUnsafeReason(toolEvents);
-      if (restart && !unsafeReason) unsafeReason = larkReplayEvidenceGap(await this.toolEventSource(mapping.sessionId), toolEvents);
-    } catch (error) {
-      this.state.log.warn({ error, taskId: mapping.externalId }, '读取被切断那一轮的执行记录失败，按可能有外部副作用处理');
-      unsafeReason = '的执行记录读取失败';
-    }
+    const { own, unsafeReason } = await this.replaySafety(mapping.sessionId, runtimeTask.id, attempt.attemptId, restart);
     const agent = await this.parts.core.resolveSessionAgentName(config, mapping.sessionId);
     const lastActivity = larkLastActivityFrom(own.activityTimestamps, attempt.createdAt);
     if (!restart) {
@@ -695,25 +701,26 @@ export class LarkCoordinatorRecovery {
 
   /**
    * 认领这一轮的重投并开始。原会话没归档、没停止就在原会话续做，Agent 接着原来的上下文；否则开新会话。
-   * previousRaw 是认领前的记录（自动重投时没有，点「重新执行」时是停下的那条）；被别人抢先认领时返回 false。
+   * previousRaw 是认领前的记录（自动重投时没有，点「重新执行」时是停下的那条）；被别人抢先认领时 claimed 为 false，
+   * 旧一轮没能核对、退回停下等人选时带上那个错误（error）。
    */
   private async startRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, previousRaw: string | undefined, base: LarkRelaunchClaim,
     saved: PersistedLarkCardTask, inbox: LarkInboxRecord, next: { count: number; auto: boolean; operatorOpenId?: string }) {
-    if (await this.parts.core.isDeferredTask(base.sessionId, base.runtimeTaskId)) return false;
+    if (await this.parts.core.isDeferredTask(base.sessionId, base.runtimeTaskId)) return { claimed: false };
     const session = await this.state.runtime.getSession(base.sessionId);
     const resumed = Boolean(session && !session.archivedAt && session.state !== 'stopped');
     const claim: LarkRelaunchClaim = { ...base, id: randomUUID(), boot: this.state.relaunchBoot, phase: 'claimed',
       ...(next.operatorOpenId ? { operatorOpenId: next.operatorOpenId } : {}),
       redispatch: { count: next.count, resumed, auto: next.auto, ...base.redispatch?.code ? { code: base.redispatch.code } : {} } };
-    if (!await this.decisions.compareAndSet(key, previousRaw, JSON.stringify(claim))) return false;
+    if (!await this.decisions.compareAndSet(key, previousRaw, JSON.stringify(claim))) return { claimed: false };
     // 先写说明再动账本：旧一轮记为结果未知之后，排在后面的任务会马上开跑，那时写的说明会记进它的输出。
     await this.publishRedispatchNote(base.sessionId, larkRedispatchWebNote(claim.redispatch!));
-    await this.continueRedispatch(config, key, claim, saved, inbox);
-    return true;
+    const error = await this.continueRedispatch(config, key, claim, saved, inbox);
+    return { claimed: true, ...(error ? { error } : {}) };
   }
 
-  /** 先持久核对旧一轮；核对失败保留可操作的原任务，不能改开新会话绕过。 */
-  private async continueRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, claim: LarkRelaunchClaim, saved: PersistedLarkCardTask, inbox: LarkInboxRecord) {
+  /** 先持久核对旧一轮；核对失败保留可操作的原任务，不能改开新会话绕过，返回核对失败的错误。 */
+  private async continueRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, claim: LarkRelaunchClaim, saved: PersistedLarkCardTask, inbox: LarkInboxRecord): Promise<unknown> {
     let current = claim;
     if (claim.redispatch!.resumed) {
       try { await this.settleInterruptedAttempt(claim.sessionId, claim.runtimeTaskId, `lark_redispatch:${claim.taskId}:${claim.turn}`, 'lark_restart_redispatch'); }
@@ -723,12 +730,13 @@ export class LarkCoordinatorRecovery {
         if (await this.decisions.compareAndSet(key, JSON.stringify(claim), JSON.stringify(current))) {
           await this.publishRedispatchNote(claim.sessionId, '**Dutydeck 恢复待核对**：旧任务尚未完成核对，没有重新执行。请在原任务卡选择继续、重新执行或放弃；资源未确认安全时须先由管理员核对。');
         }
-        return;
+        return error ?? new Error('旧一轮未能核对');
       }
     }
     const chatType = saved.chat_type ?? 'group';
     const effective = chatType === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(config, saved.chat_id) : config;
     this.performRelaunch(config, effective, key, current, saved, inbox.event, false);
+    return undefined;
   }
 
   /**
@@ -748,6 +756,25 @@ export class LarkCoordinatorRecovery {
       const settleIdle = this.state.runtime.settleIdleAttempt;
       if (!settleIdle || (error as { code?: unknown }).code !== 'SESSION_RESOURCE_BLOCKED') throw error;
       await settleIdle.call(this.state.runtime, sessionId, { taskId, decisionId, outcome, evidenceRefs: [evidence] }, larkRecoveryOwner);
+    }
+  }
+
+  /**
+   * 这一轮的活动，以及重放它安不安全：已记录的操作里有可能对外生效的（larkReplayUnsafeReason）时 unsafeReason 是写进说明的原因；
+   * evidenceGap 为真时另要求工具记录可核对（larkReplayEvidenceGap，自动重投只对重启切断的要求）。读不到记录按可能有外部副作用处理。
+   */
+  private async replaySafety(sessionId: string, taskId: string, attemptId: string, evidenceGap: boolean): Promise<{ own: AttemptActivity; unsafeReason?: string }> {
+    let own: AttemptActivity = { eventCount: 0, activityTimestamps: [] };
+    try {
+      own = await this.attemptActivity(sessionId, attemptId);
+      // 没有按执行记账的旧事件退回按任务切片：切不出来时整段都算进来，只会更保守。
+      const toolEvents = own.eventCount ? await this.attemptToolEvents(sessionId, attemptId)
+        : larkToolEvents((await this.runtimeTaskEvents(sessionId, taskId)).filter(event => !event.taskId || event.taskId === taskId));
+      const unsafeReason = larkReplayUnsafeReason(toolEvents) ?? (evidenceGap ? larkReplayEvidenceGap(await this.toolEventSource(sessionId), toolEvents) : undefined);
+      return { own, ...(unsafeReason ? { unsafeReason } : {}) };
+    } catch (error) {
+      this.state.log.warn({ error, sessionId, taskId }, '读取这一轮的执行记录失败，按可能有外部副作用处理');
+      return { own, unsafeReason: '的执行记录读取失败' };
     }
   }
 
@@ -924,6 +951,8 @@ export class LarkCoordinatorRecovery {
     if (!operatorOpenId || !context?.messageId || !context.chatId || !appId || !store.compareAndSet || turn === undefined) {
       return { type: 'warning', content: '此卡当前不可操作，请回原话题发送 /status 查看任务' };
     }
+    // 要结束的那一轮（这张卡自己的，或挡在排队消息前面的）：结束失败时据此说明有没有提醒卡可用。
+    let held: { sessionId: string; runtimeTaskId: string } | undefined;
     try {
       const config = await readLarkConfig(store, appId);
       if (!config?.listening) return { type: 'warning', content: '机器人已停用，无法执行此操作' };
@@ -938,6 +967,7 @@ export class LarkCoordinatorRecovery {
       const unresolved = await this.unresolvedTurns(mapping.sessionId);
       const own = unresolved.some(task => task.id === runtimeTask.id);
       const queued = runtimeTask.status === 'queued' && unresolved.length > 0;
+      if (own || queued) held = { sessionId: mapping.sessionId, runtimeTaskId: own ? runtimeTask.id : unresolved.at(-1)!.id };
       if (!own && !queued && !['failed', 'interrupted'].includes(runtimeTask.status)) {
         return { type: 'warning', content: '这一轮现在不需要继续，请发送 /status 查看最新状态' };
       }
@@ -975,7 +1005,11 @@ export class LarkCoordinatorRecovery {
       return { type: 'success', content: queued ? '上一轮已按没做完处理，这条消息接着在原对话里执行' : '已在原对话继续，新一轮的进度见话题里的任务卡' };
     } catch (error) {
       this.state.log.warn({ error, taskId }, '在原对话继续失败');
-      return { type: 'warning', content: error instanceof LarkServiceError ? error.message : '暂时无法继续，请稍后重试' };
+      if (error instanceof LarkServiceError) return { type: 'warning', content: error.message };
+      const code = (error as { code?: unknown }).code;
+      if (!held || typeof code !== 'string' || !larkHeldFailureCodes.has(code)) return { type: 'warning', content: '暂时无法继续，请稍后重试' };
+      const noticeSent = Boolean(await this.unknownNoticeId(appId, held.sessionId, held.runtimeTaskId).catch(() => undefined));
+      return { type: 'warning', content: larkHeldActionFailure(larkReplayLabels.continue_in_place, error, noticeSent) };
     }
   }
 
@@ -1025,8 +1059,11 @@ export class LarkCoordinatorRecovery {
       if (!raw || !record?.redispatch || !mapping || !saved || record.chatId !== context.chatId || saved.card_message_id !== context.messageId || (saved.turn ?? 0) !== turn) {
         return { type: 'warning', content: '此卡已失效，请在最新的任务卡上操作' };
       }
-      if (record.phase === 'abandoned') return { type: 'success', content: '已放弃这一轮，不再执行' };
-      if (record.phase !== 'held') return { type: 'warning', content: record.phase === 'claimed' ? '正在重新执行，请勿重复点击' : '这一轮已经处理过，请发送 /status 查看最新状态' };
+      // 旧版本「放弃」不等账本结算就改了卡面：卡上已放弃、账本还停在结果未知时，再点「放弃」用同一个决定补记一次。
+      const unsettledAbandon = record.phase === 'abandoned' && action === 'abandon_turn'
+        && (await this.unresolvedTurns(mapping.sessionId)).some(task => task.id === record.runtimeTaskId);
+      if (record.phase === 'abandoned' && !unsettledAbandon) return { type: 'success', content: '已放弃这一轮，不再执行' };
+      if (record.phase !== 'held' && !unsettledAbandon) return { type: 'warning', content: record.phase === 'claimed' ? '正在重新执行，请勿重复点击' : '这一轮已经处理过，请发送 /status 查看最新状态' };
       const inbox = await this.redispatchInbox(appId, mapping, saved);
       if (!inbox) return { type: 'warning', content: '此卡已失效，请在最新的任务卡上操作' };
       const gate = await this.cardActionGate(config, saved, operatorOpenId, mapping.sessionId, {
@@ -1041,17 +1078,24 @@ export class LarkCoordinatorRecovery {
       if (!this.parts.core.foreignActionConfirmed(operatorOpenId, saved.sender_open_id, `${taskId}|${turn}|${action}`)) {
         return { type: 'warning', content: '该任务由他人发起，再次点击同一按钮以确认操作' };
       }
+      const failed = async (label: string, error: unknown) => ({ type: 'warning',
+        content: larkHeldActionFailure(label, error, Boolean(await this.unknownNoticeId(appId, mapping.sessionId, record.runtimeTaskId).catch(() => undefined))) });
       if (action === 'replay_turn') {
-        return await this.startRedispatch(config, key, raw, record, saved, inbox, { count: record.redispatch.count + 1, auto: false, operatorOpenId })
-          ? { type: 'success', content: '正在重新执行，话题里会出现新的任务卡' } : { type: 'warning', content: '正在重新执行，请勿重复点击' };
+        const started = await this.startRedispatch(config, key, raw, record, saved, inbox, { count: record.redispatch.count + 1, auto: false, operatorOpenId });
+        if (!started.claimed) return { type: 'warning', content: '正在重新执行，请勿重复点击' };
+        return started.error ? await failed('重新执行', started.error) : { type: 'success', content: '正在重新执行，话题里会出现新的任务卡' };
       }
       const abandoned: LarkRelaunchClaim = { ...record, phase: 'abandoned', operatorOpenId };
-      if (!await this.decisions.compareAndSet(key, raw, JSON.stringify(abandoned))) return { type: 'warning', content: '这一轮正在处理，请发送 /status 查看最新状态' };
+      if (!unsettledAbandon && !await this.decisions.compareAndSet(key, raw, JSON.stringify(abandoned))) return { type: 'warning', content: '这一轮正在处理，请发送 /status 查看最新状态' };
+      // 记为结果未知后原会话照常接后面的消息。记不上（Agent 还没确认停下、执行资源未确认停止）时交还认领、卡面不改，与账本一致。
+      try { await this.settleInterruptedAttempt(mapping.sessionId, record.runtimeTaskId, `lark_abandon:${taskId}:${turn}`, 'lark_abandon'); }
+      catch (error) {
+        this.state.log.warn({ error, taskId }, '放弃的一轮未能记为结果未知');
+        if (!unsettledAbandon) await this.decisions.compareAndSet(key, JSON.stringify(abandoned), raw).catch(() => undefined);
+        return await failed('放弃', error);
+      }
       await clearTaskReportSafely(store, record.runtimeTaskId);
-      // 记为结果未知后原会话照常接后面的消息；执行资源未确认停止时记不上，原任务留给管理员核对。
-      await this.settleInterruptedAttempt(mapping.sessionId, record.runtimeTaskId, `lark_abandon:${taskId}:${turn}`, 'lark_abandon')
-        .catch(error => this.state.log.warn({ error, taskId }, '放弃的一轮未能记为结果未知'));
-      void this.markRelaunchedCard(config, abandoned).catch(error => this.state.log.warn({ error, taskId }, '放弃后的任务卡未能更新'));
+      if (!unsettledAbandon) void this.markRelaunchedCard(config, abandoned).catch(error => this.state.log.warn({ error, taskId }, '放弃后的任务卡未能更新'));
       return { type: 'success', content: '已放弃这一轮，不再执行' };
     } catch (error) {
       this.state.log.warn({ error, taskId, action }, '处理重启切断那一轮的操作失败');
@@ -1059,18 +1103,42 @@ export class LarkCoordinatorRecovery {
     }
   }
 
+  /** 这一轮当前那次执行已发出的结果未知提醒卡（lark.unknown_task.* 记录里的 messageId）；没发出或不在结果未知时 undefined。 */
+  private async unknownNoticeId(appId: string, sessionId: string, runtimeTaskId: string) {
+    const facts = await this.state.runtime.inspectUnknownTask?.(sessionId, runtimeTaskId);
+    if (!facts?.actionable || !facts.target) return undefined;
+    const raw = await this.state.workflowOptions.store.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(appId, sessionId, runtimeTaskId, facts.target)));
+    return raw ? (JSON.parse(raw) as LarkUnknownTaskNotice).messageId : undefined;
+  }
+
   /**
    * 结果未知、没有被自动处理的一轮：在原会话发一张带「重新执行」「标为已完成」「标为失败」的提醒卡，每次执行一张。
    * 旧的一轮（larkRecoveryNoticeExpired）不补发，免得重启时刷出几天前的提醒；那些在 Web 上处理。
+   * 返回已发出的提醒卡消息 ID（之前发过的也算），对账据此把过程卡改成只读、指向提醒卡。
    */
   private async notifyUnknownTask(config: StoredLarkConfig, mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig) {
     const store = this.state.workflowOptions.store;
     if (!store.compareAndSet || !this.state.runtime.inspectUnknownTask) return;
     const facts = await this.state.runtime.inspectUnknownTask(mapping.sessionId, runtimeTask.id);
-    if (!facts.actionable || await this.staleTurn(mapping.sessionId, runtimeTask)) return;
+    if (!facts.actionable || !facts.target) return;
+    const raw = await store.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(config.appId, mapping.sessionId, runtimeTask.id, facts.target)));
+    const sent = raw ? (JSON.parse(raw) as LarkUnknownTaskNotice).messageId : undefined;
+    if (await this.staleTurn(mapping.sessionId, runtimeTask)) return sent;
     const unknownMention = larkNotice('unknown_task_notice', effective,
       { chatType: saved.chat_type, senderOpenId: saved.sender_open_id, senderType: saved.sender_type }).mention;
+    // 正文第一次落库后冻结，推荐只在这时算一次。推荐「重新执行」要同时满足：这一轮停下等人选（有 held 记录）、记录里没有可能对外生效的操作、
+    // Agent 已确认停下，发卡前重读执行记录（不论原因码都要求工具记录可核对）也没有。插话、没有停下记录的一律不推荐。
+    let replay: { safe: boolean; unsafeReason?: string; running?: boolean } | undefined;
+    if (!raw) {
+      const recorded = await this.decisions.get(turnDecisionKey('redispatch', config.appId, mapping.externalId, saved.turn ?? 0));
+      const claim = recorded ? JSON.parse(recorded) as LarkRelaunchClaim : undefined;
+      const held = claim?.phase === 'held' ? claim.redispatch : undefined;
+      const unsafeReason = held?.unsafeReason ?? (facts.kind === 'attempt' && held && !held.running
+        ? (await this.replaySafety(mapping.sessionId, runtimeTask.id, facts.target, true)).unsafeReason : undefined);
+      replay = { safe: facts.kind === 'attempt' && Boolean(held) && !held?.running && !unsafeReason, ...(unsafeReason ? { unsafeReason } : {}), ...(held?.running ? { running: true } : {}) };
+    }
     const messageId = await notifyLarkUnknownTask({ service: this.state.service, store, log: this.state.log, appId: config.appId, sessionId: mapping.sessionId, runtimeTaskId: runtimeTask.id, facts,
+      ...(replay ? { replay } : {}),
       ...(unknownMention ? { mention: unknownMention } : {}),
       messageTaskId: mapping.externalId, turn: saved.turn ?? 0, taskName: saved.task_name, agentName: await this.parts.core.resolveSessionAgentName(config, mapping.sessionId),
       target: persistedReplyTarget(saved),
@@ -1157,7 +1225,8 @@ export class LarkCoordinatorRecovery {
           const latest = (await runtime.inspectUnknownTask(mapping.sessionId, saved.runtime_task_id, target).catch(() => undefined))?.resolution;
           if (latest) void this.closeUnknownTaskNotice(config, context.messageId, card, latest).catch(updateError => this.state.log.warn({ error: updateError, taskId }, '结果未知提醒卡未能更新'));
         }
-        return { type: 'warning', content: error.message };
+        // resolveUnknownTask 已把常见原因写成中文；其余（如停 Agent 后没能确认退出）不回显运行时的英文原文。
+        return { type: 'warning', content: unknownTaskResolvedMessages.has(error.code) ? error.message : larkHeldActionFailure(unknownTaskActionLabels[kind], error, false) };
       }
       // 进程卡上停下等人选的「重新执行」「放弃」「在原对话继续」随之失效（与 closeUnresolvedTurn 同一个记法）。
       const redispatch = turnDecisionKey('redispatch', appId, taskId, turn);

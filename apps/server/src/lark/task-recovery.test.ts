@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { describeLarkTaskRecovery, notifyLarkTaskRecovery, notifyLarkUnknownTask, urgeLarkUnknownTask, verifiedLarkRecoveryOutput } from './task-recovery.js';
+import { describeLarkTaskRecovery, larkUnknownTaskMarkdown, notifyLarkTaskRecovery, notifyLarkUnknownTask, urgeLarkUnknownTask, verifiedLarkRecoveryOutput } from './task-recovery.js';
 import { LarkUrgentManager } from './workflow-urgent.js';
 import { createLarkCardService } from './service.js';
 
@@ -234,6 +234,43 @@ describe('durable task recovery notices', () => {
     expect(await verifiedLarkRecoveryOutput(runtime, 'session', 'task', [event])).toBe(event);
     await expect(verifiedLarkRecoveryOutput(runtime, 'session', 'task', [{ ...event, data: { text: 'tampered' } }])).rejects.toThrow('does not match');
     await expect(verifiedLarkRecoveryOutput(runtime, 'session', 'task', [])).rejects.toThrow('unavailable');
+  });
+});
+
+describe('结果未知提醒卡正文', () => {
+  const facts = { taskId: 'rt_1', status: 'reconcile_required', actionable: true, target: 'attempt:rt_1', kind: 'attempt', submission: 'intent_recorded' } as const;
+  const lines = (markdown: string) => markdown.split('\n\n');
+
+  it('第一行按原因说结论；没确认送达时两种可能都写出来', () => {
+    expect(lines(larkUnknownTaskMarkdown({ ...facts, reasonCode: 'DRIVER_INPUT_UNCONFIRMED' }))[0]).toBe('**这条消息可能没发出去，也可能已经开始执行**');
+    expect(lines(larkUnknownTaskMarkdown({ ...facts, reasonCode: 'DAEMON_SHUTDOWN' }))[0]).toBe('**服务重启打断了这一轮，不知道做完没有**');
+    expect(lines(larkUnknownTaskMarkdown({ ...facts, reasonCode: 'SOMETHING_NEW' }))[0]).toBe('**不知道这一轮做完没有**');
+  });
+
+  it('只有判定重放安全时第二行才推荐「重新执行」，否则推荐先核对并写出原因', () => {
+    const safe = lines(larkUnknownTaskMarkdown(facts, { safe: true }));
+    expect(safe[1]).toBe('建议点「重新执行」：这一轮没有做过可能对外生效的操作，再做一遍不会重复造成影响。要再点一次确认。');
+    expect(safe[3]).toBe('已经做完或不需要了，点「标为已完成」或「标为失败」结束这一轮，不会重发。本轮发起人和管理员可以操作。');
+    const followUp = '核对后：已经做完点「标为已完成」，不需要了点「标为失败」，都不会重发；确认要按原请求再做一遍才点「重新执行」（要再点一次确认）。本轮发起人和管理员可以操作。';
+    for (const [replay, advice] of [
+      [{ safe: false, unsafeReason: '执行过 git push' }, '建议先核对，不要直接重发：这一轮执行过 git push，可能已经对外生效。'],
+      [{ safe: false, running: true }, '建议先核对，不要直接重发：Agent 还没确认停下，这一轮可能还在执行，或已经做了一部分。'],
+      [{ safe: false }, '建议先核对，不要直接重发：这一轮做过什么没法确认，可能已经对外生效。']
+    ] as const) {
+      const markdown = lines(larkUnknownTaskMarkdown(facts, replay));
+      expect(markdown[1]).toBe(advice);
+      expect(markdown[3]).toBe(followUp);
+    }
+    // 不给判断时按可能已对外生效处理。
+    expect(larkUnknownTaskMarkdown(facts)).toBe(larkUnknownTaskMarkdown(facts, { safe: false }));
+  });
+
+  it('插话的提醒按插话说，不受重放判断影响；首屏不指向「查看详情」，也不教人回复「继续」', () => {
+    const steering = larkUnknownTaskMarkdown({ ...facts, kind: 'steering', target: 'steering:s1', submission: undefined, reasonCode: 'STEERING_DELIVERY_UNKNOWN' }, { safe: true });
+    expect(lines(steering).slice(0, 2)).toEqual(['**这条插话可能没送到，也可能已经送到**',
+      '建议先看 Agent 有没有按这条插话做：没做再点「重新执行」（要再点一次确认），已经做了点「标为已完成」。']);
+    // 未知态下「继续」不会生效，提醒卡不教人回复「继续」。
+    for (const replay of [{ safe: true }, { safe: false }, { safe: false, running: true }]) expect(larkUnknownTaskMarkdown(facts, replay)).not.toMatch(/查看详情|继续/);
   });
 });
 

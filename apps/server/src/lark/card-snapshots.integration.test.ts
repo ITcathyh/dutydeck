@@ -537,7 +537,7 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
     await h.snapshot('interrupted');
   }, 60_000);
 
-  it('重启切断、执行过 git push 的一轮：结果未知并给「重新执行」「放弃」，点放弃', async () => {
+  it('重启切断、执行过 git push 的一轮：过程卡只读指向提醒卡，提醒卡建议先核对；点提醒卡的「标为失败」', async () => {
     const h = await harness({ turns: [async ({ emit }) => {
       emit(text('先把修复推到远端。'));
       emit(tool('call_push', 'Bash', { command: 'git push origin main', description: 'Push fix' }));
@@ -551,10 +551,10 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
     await h.until(() => h.textOf(cardId).includes('结果未知'));
     await h.settle();
     h.checkpoint('重启后结果未知');
-    await h.click(cardId, '放弃');
-    await h.until(() => h.textOf(cardId).includes('已放弃'));
-    await h.settle();
-    h.checkpoint('放弃后');
+    const noticeId = h.findMessage('unknown_task_notice')!;
+    await h.click(noticeId, '标为失败');
+    await h.delivered(task);
+    h.checkpoint('标为失败后');
     expect(h.prompts).toHaveLength(1);
     await h.snapshot('restart-result-unknown');
   }, 60_000);

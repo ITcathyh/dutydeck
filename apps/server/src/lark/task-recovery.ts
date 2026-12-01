@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AGENT_IDLE_TIMEOUT, AGENT_LOGIN_REQUIRED, isTerminalTaskStatus, unknownTaskActionLabels, unknownTaskRetryWarning, type AgentEvent, type ConfigRepository, type UnknownTaskFacts } from '@dutydeck/shared';
+import { AGENT_IDLE_TIMEOUT, AGENT_LOGIN_REQUIRED, isTerminalTaskStatus, unknownTaskActionLabels, type AgentEvent, type ConfigRepository, type UnknownTaskFacts } from '@dutydeck/shared';
 import { unknownTaskFactLines } from '../task-resolution.js';
 import { withExplicitFinalLock } from './explicit-final.js';
 import { sendLarkResult, type DeliveryTarget } from './result-delivery.js';
@@ -69,11 +69,11 @@ export const larkStallNote = (stall: { silentMs: number; queued: number; cpu: 'i
  * 正文才提按钮；返回的 relaunch 就是按钮该不该出现，渲染端据此设 canRelaunch。
  * options.webBaseUrl 同理：只有卡上带详情链接时才传，否则正文不指向 Web。
  * options.interrupted：服务重启切断、停下等人选的一轮（见 coordinator.redispatchInterruptedTurn），显示为「结果未知」；
- * buttons 是卡上有没有「重新执行」「放弃」。
+ * buttons 是卡上有没有「重新执行」「放弃」；noticeBelow 是按钮改在下方的结果未知提醒卡上，正文指向它。
  * 排在一轮可能卡住的任务后面（stalled）只是提示：不算受阻、不发恢复提醒，但同样给转到新会话的按钮——它从未执行，换过去不会重复任何操作。
  */
 export async function describeLarkTaskRecovery(runtime: RecoveryQueries, sessionId: string, taskId: string, status: string, queuedAhead?: number,
-  options: { relaunch?: boolean; webBaseUrl?: string; interrupted?: LarkHeldCause & { buttons?: boolean }; continueInPlace?: boolean } = {}) {
+  options: { relaunch?: boolean; webBaseUrl?: string; interrupted?: LarkHeldCause & { buttons?: boolean; noticeBelow?: boolean }; continueInPlace?: boolean } = {}) {
   const recovery = await runtime.getTaskRecovery?.(sessionId, taskId);
   status = recovery?.status ?? status;
   // 已开始或结束的任务不再用排队门禁解释；底层资源仍由 runtime 负责核对。
@@ -94,7 +94,8 @@ export async function describeLarkTaskRecovery(runtime: RecoveryQueries, session
     .map(block => explanations[block.code] ?? '执行环境需要恢复检查'))];
   if (needsReview && options.interrupted) {
     const cause = options.interrupted;
-    const choose = cause.buttons ? `可以点「${larkReplayLabels.continue_in_place}」让 Agent 接着做；确认再做一遍不会重复造成影响，可以点「${larkReplayLabels.replay_turn}」；不需要了就点「${larkReplayLabels.abandon_turn}」。` : '';
+    const choose = cause.buttons ? `可以点「${larkReplayLabels.continue_in_place}」让 Agent 接着做；确认再做一遍不会重复造成影响，可以点「${larkReplayLabels.replay_turn}」；不需要了就点「${larkReplayLabels.abandon_turn}」。`
+      : cause.noticeBelow ? '怎么处理见下方的提醒卡。' : '';
     return { status, blocked, label: '结果未知', relaunch: false, continueInPlace: false,
       markdown: `**结果未知**\n\n${larkInterruptionSummary(cause.code, cause.agent)}${larkHeldReason(cause)}${choose}\n\n发送 \`/status\` 查看最新状态。` };
   }
@@ -205,18 +206,45 @@ export const larkUnknownTaskNoticeKey = (appId: string, sessionId: string, taskI
 export const larkUnknownTaskNoticeRecordKey = (key: string) => `lark.unknown_task.${key}`;
 export type LarkUnknownTaskNotice = { target: DeliveryTarget; markdown: string; messageId?: string; mention?: string; sentAt?: number; urgentAt?: string };
 
-/** 提醒卡正文：已知事实、能做什么、谁能做。按钮与「查看详情」由卡片渲染。 */
 /** 插话投递结果未知时的回执：指向随后发到原话题的结果未知提醒卡（notifyLarkUnknownTask）和 Web 任务详情。 */
 export const larkSteeringUnknownNote = `这条指令可能已送达，也可能没有，不会自动重发。请在随后发出的「结果未知」提醒卡上选择${unknownTaskActionLabels.retry}、${unknownTaskActionLabels.completed}或${unknownTaskActionLabels.failed}，也可以在 Web 任务详情里处理。`;
 
-export const larkUnknownTaskMarkdown = (facts: UnknownTaskFacts, hasDetail: boolean) => [
-  '**这一轮的结果未知，需要你决定怎么处理**',
-  unknownTaskFactLines(facts).map(line => `- ${line}`).join('\n'),
-  `为避免重复执行，Dutydeck 不会自动重发。${hasDetail ? '可以先点「查看详情」看执行现场，再选择：' : '可以选择：'}`,
-  `- 「${unknownTaskActionLabels.retry}」：${unknownTaskRetryWarning}需要再点一次确认。`,
-  `- 「${unknownTaskActionLabels.completed}」「${unknownTaskActionLabels.failed}」：人工结算这一轮，不再重发。`,
-  '本轮发起人和管理员可以操作。'
-].join('\n\n');
+/** 提醒卡第一行：按原因说一句结论。 */
+const unknownTaskHeadlines: Record<string, string> = {
+  DRIVER_INPUT_UNCONFIRMED: '这条消息可能没发出去，也可能已经开始执行',
+  PREVIOUS_RUNTIME_RESULT_UNKNOWN: '服务重启打断了这一轮，不知道做完没有',
+  DAEMON_SHUTDOWN: '服务重启打断了这一轮，不知道做完没有',
+  AGENT_IDLE_TIMEOUT: 'Agent 长时间没有输出，不知道这一轮做完没有',
+  DRIVER_RESULT_UNKNOWN: 'Agent 没有返回结果，不知道这一轮做完没有',
+  STEERING_DELIVERY_UNKNOWN: '这条插话可能没送到，也可能已经送到'
+};
+
+/** 推荐「重新执行」与否（见 notifyUnknownTask）：safe 才推荐；否则写为什么要先核对（可能已对外生效的操作、Agent 没确认停下）。 */
+export type LarkUnknownTaskReplay = { safe: boolean; unsafeReason?: string; running?: boolean };
+
+/**
+ * 提醒卡正文：第一行结论，第二行推荐动作，再是两条事实和其他选择。按钮由卡片渲染；首屏不依赖「查看详情」（手机上常打不开）。
+ * 正文首次落库后冻结，所以推荐只写静态结论：可以重做，或先核对再决定。
+ */
+export const larkUnknownTaskMarkdown = (facts: UnknownTaskFacts, replay: LarkUnknownTaskReplay = { safe: false }) => {
+  const retry = `「${unknownTaskActionLabels.retry}」`, completed = `「${unknownTaskActionLabels.completed}」`, failed = `「${unknownTaskActionLabels.failed}」`;
+  const check = '建议先核对，不要直接重发：';
+  const [advice, others] = facts.kind === 'steering'
+    ? [`建议先看 Agent 有没有按这条插话做：没做再点${retry}（要再点一次确认），已经做了点${completed}。`, `不需要了点${failed}，不会重发。`]
+    : replay.safe ? [`建议点${retry}：这一轮没有做过可能对外生效的操作，再做一遍不会重复造成影响。要再点一次确认。`,
+      `已经做完或不需要了，点${completed}或${failed}结束这一轮，不会重发。`]
+    : [replay.unsafeReason ? `${check}这一轮${replay.unsafeReason}，可能已经对外生效。`
+      : replay.running ? `${check}Agent 还没确认停下，这一轮可能还在执行，或已经做了一部分。`
+      : `${check}这一轮做过什么没法确认，可能已经对外生效。`,
+      `核对后：已经做完点${completed}，不需要了点${failed}，都不会重发；确认要按原请求再做一遍才点${retry}（要再点一次确认）。`];
+  const [, submitted, lastOutput] = unknownTaskFactLines(facts);
+  return [
+    `**${unknownTaskHeadlines[facts.reasonCode ?? ''] ?? '不知道这一轮做完没有'}**`,
+    advice,
+    `- ${submitted}\n- ${lastOutput}`,
+    `${others}本轮发起人和管理员可以操作。`
+  ].join('\n\n');
+};
 
 /**
  * 结果未知时在原会话发一张带按钮的提醒卡，每次执行只发一次（larkUnknownTaskNoticeKey）。
@@ -231,6 +259,8 @@ export async function notifyLarkUnknownTask(input: {
   target: DeliveryTarget; webBaseUrl?: string; detailLogin?: boolean;
   /** @ 发起人的卡内标签（见 notify-tier）；随正文一起冻结。 */
   mention?: string;
+  /** 推荐「重新执行」与否；不给时按可能已对外生效处理，推荐先核对。 */
+  replay?: LarkUnknownTaskReplay;
 }) {
   const target = input.facts.target;
   if (!input.facts.actionable || !target) return undefined;
@@ -241,7 +271,7 @@ export async function notifyLarkUnknownTask(input: {
   return withExplicitFinalLock(store, key, async () => {
     let saved = await store.get(recordKey);
     if (!saved) {
-      const record: LarkUnknownTaskNotice = { target: input.target, markdown: larkUnknownTaskMarkdown(input.facts, Boolean(input.webBaseUrl)), ...(input.mention ? { mention: input.mention } : {}) };
+      const record: LarkUnknownTaskNotice = { target: input.target, markdown: larkUnknownTaskMarkdown(input.facts, input.replay), ...(input.mention ? { mention: input.mention } : {}) };
       await store.compareAndSet!(recordKey, saved, JSON.stringify(record));
       saved = await store.get(recordKey);
     }

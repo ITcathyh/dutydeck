@@ -72,6 +72,15 @@ const callbackValueOf = (card: any, elementId: string) => {
   return found[0]?.behaviors?.find((behavior: any) => behavior.type === 'callback')?.value;
 };
 const callbackButtonCount = (card: any) => (JSON.stringify(buildLarkCard(card)).match(/"type":"callback"/g) ?? []).length;
+/** 已发出提醒卡时过程卡只读、指向提醒卡，按钮只在提醒卡上。 */
+const expectPointsToNotice = (card: any, notice: any) => {
+  expect(card).toMatchObject({ state: 'reconcile_required', readOnly: true, markdown: expect.stringContaining('怎么处理见下方的提醒卡。') });
+  expect(callbackButtonCount(card)).toBe(0);
+  const rendered = JSON.stringify(buildLarkCard(notice));
+  for (const phrase of ['重新执行', '标为已完成', '标为失败']) expect(rendered).toContain(phrase);
+};
+/** 旧卡上「在原对话继续」「重新执行」「放弃」的回调值：卡面改成只读后，之前渲染出的按钮照样能点。 */
+const heldAction = (action: 'continue_in_place' | 'replay_turn' | 'abandon_turn', turn = 1) => ({ action, task_id: 'om_first', turn: String(turn) });
 
 /** tools：第一轮在挂起前记下的工具调用；protocol / adapterId：终端模式的 Agent 与它的适配器；execute：每次真实 send 执行的本地命令。 */
 async function interruptedTopic({ tools = [] as NormalizedDriverEvent[], protocol = 'acp' as 'acp' | 'pty-cli', adapterId = undefined as string | undefined, execute = undefined as (() => void) | undefined } = {}) {
@@ -177,6 +186,9 @@ async function interruptedTopic({ tools = [] as NormalizedDriverEvent[], protoco
   const minutesEarlier = (minutes: number) => (value: string) => new Date(Date.parse(value) - minutes * 60_000).toISOString();
   const lastUpdate = (messageId: string) =>
     current().service.update.mock.calls.map(([input]) => input as any).filter(input => input.messageId === messageId).at(-1);
+  /** 这个进程发出的结果未知提醒卡（带 unknownTaskTarget 的那张）。 */
+  const unknownNotice = () => [...current().service.reply.mock.calls, ...current().service.send.mock.calls].map(([input]) => input as any)
+    .find(input => input.capabilities?.unknownTaskTarget);
   const tasks = async () => current().runtime.getTasks((await mapping()).sessionId);
   const timelineNotes = async (sessionId: string) => (await current().runtime.getEvents(sessionId))
     .filter(event => event.type === 'text' && (event.data as any)?.source === 'lark_redispatch').map(event => String((event.data as any).text));
@@ -185,7 +197,7 @@ async function interruptedTopic({ tools = [] as NormalizedDriverEvent[], protoco
   await daemon.coordinator.handle(message('om_first', '整理本周报警并回复群里'), config);
   await until(() => prompts.length === 1);
   await accepted(1);
-  return { config, prompts, agentState, restart, restartAged, minutesEarlier, current, inbox, mapping, accepted, lastUpdate, tasks, timelineNotes };
+  return { config, prompts, agentState, restart, restartAged, minutesEarlier, current, inbox, mapping, accepted, lastUpdate, unknownNotice, tasks, timelineNotes };
 }
 
 describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）', () => {
@@ -266,9 +278,9 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     expect(await daemon.runtime.getTaskRecovery(sessionId, before.runtime_task_id!)).toMatchObject({ status: 'reconcile_required', resolvedUnknown: false });
     expect(JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'held', redispatch: { count: 0 } });
     expect(JSON.stringify(await daemon.runtime.getEvents(sessionId))).toContain('旧任务尚未完成核对，没有重新执行');
-    const value = callbackValueOf(h.lastUpdate(oldCardId), 'replay_turn');
-    expect(value).toBeDefined();
-    expect(await daemon.coordinator.handleAction(value, 'ou_alice', { messageId: oldCardId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
+    await until(() => Boolean(h.lastUpdate(oldCardId)?.markdown?.includes('见下方的提醒卡')));
+    expectPointsToNotice(h.lastUpdate(oldCardId), h.unknownNotice());
+    expect(await daemon.coordinator.handleAction(heldAction('replay_turn'), 'ou_alice', { messageId: oldCardId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
     await until(() => h.prompts.length === 2);
     expect(h.prompts[1]).toMatchObject({ sessionId, prompt: expect.stringContaining('请从中断处继续') });
     expect(await h.inbox()).toMatchObject({ turn: 2, sessionId, redispatch: { count: 1, resumed: true, auto: false } });
@@ -298,16 +310,14 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(1);
     const card = h.lastUpdate(cardId);
-    expect(card).toMatchObject({ state: 'reconcile_required', readOnly: false, capabilities: expect.objectContaining({ canReplay: true }) });
     expect(card.markdown).toContain('上一轮因服务重启中断，不确定是否做完。中断已经超过 1 小时，所以没有自动继续。');
-    expect(card.capabilities).toMatchObject({ canContinueInPlace: true });
-    const rendered = JSON.stringify(buildLarkCard(card));
-    for (const phrase of ['在原对话继续', '重新执行', '放弃']) expect(rendered).toContain(phrase);
+    expectPointsToNotice(card, h.unknownNotice());
+    // 只读过文件、Agent 已停下（重启后没有驱动）：提醒卡推荐「重新执行」。
+    expect(JSON.stringify(h.unknownNotice().elements)).toContain('**服务重启打断了这一轮，不知道做完没有**\\n\\n建议点「重新执行」：这一轮没有做过可能对外生效的操作，再做一遍不会重复造成影响。要再点一次确认。');
     expect(await h.timelineNotes(sessionId)).toEqual([expect.stringContaining('中断已经超过 1 小时，所以没有自动继续')]);
     expect(JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'held', redispatch: { count: 0, stale: 'old' } });
 
-    const value = callbackValueOf(card, 'replay_turn');
-    expect(await daemon.coordinator.handleAction(value, 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
+    expect(await daemon.coordinator.handleAction(heldAction('replay_turn'), 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
     await until(() => h.prompts.length === 2);
     expect(h.prompts[1]).toMatchObject({ sessionId, prompt: expect.stringContaining('服务刚才重启，请从中断处继续') });
     await until(() => h.lastUpdate(cardId)?.markdown?.includes('已按「重新执行」重新执行'));
@@ -346,18 +356,15 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.3') ?? '{}') as { phase?: string }).phase === 'held');
     expect(h.prompts).toHaveLength(3);
     const card = h.lastUpdate(cardId);
-    expect(card).toMatchObject({ state: 'reconcile_required', readOnly: false, capabilities: expect.objectContaining({ canReplay: true }) });
     expect(card.capabilities.canRelaunch).toBeUndefined();
     expect(card.markdown).toContain('已经自动继续 2 次仍被重启打断，不再自动继续');
-    const rendered = JSON.stringify(buildLarkCard(card));
-    for (const phrase of ['在原对话继续', '重新执行', '放弃']) expect(rendered).toContain(phrase);
+    expectPointsToNotice(card, h.unknownNotice());
     expect(await h.timelineNotes(sessionId)).toContainEqual(expect.stringContaining('已经自动继续 2 次仍被重启打断'));
     // 对账反复跑也只停在这里，不会偷偷再投。
     await daemon.coordinator.reconcile(h.config);
     expect(h.prompts).toHaveLength(3);
 
-    const value = callbackValueOf(card, 'abandon_turn');
-    expect(value).toEqual({ action: 'abandon_turn', task_id: 'om_first', turn: '3' });
+    const value = heldAction('abandon_turn', 3);
     const context = { messageId: cardId, chatId: 'oc_group' };
     expect(await daemon.coordinator.handleAction(value, 'ou_mallory', context)).toMatchObject({ type: 'warning' });
     expect(await daemon.coordinator.handleAction({ ...value }, 'ou_alice', { messageId: 'om_other_card', chatId: 'oc_group' })).toMatchObject({ type: 'warning', content: expect.stringContaining('已失效') });
@@ -368,7 +375,7 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     expect(await daemon.runtime.getTaskRecovery(sessionId, saved.runtime_task_id!)).toMatchObject({ status: 'reconcile_required', resolvedUnknown: true });
     await daemon.coordinator.reconcile(h.config);
     expect(h.lastUpdate(cardId)?.statusLabel).toBe('已放弃');
-    expect(await daemon.coordinator.handleAction(callbackValueOf(card, 'replay_turn'), 'ou_alice', context)).toMatchObject({ type: 'success', content: expect.stringContaining('已放弃') });
+    expect(await daemon.coordinator.handleAction(heldAction('replay_turn', 3), 'ou_alice', context)).toMatchObject({ type: 'success', content: expect.stringContaining('已放弃') });
     // 放弃决策已落为 abandoned；对已放弃卡片的「重新执行」在门禁处直接回执，不会再派发。
     await until(async () => (JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.3') ?? '{}') as { phase?: string }).phase === 'abandoned');
     expect(h.prompts).toHaveLength(3);
@@ -456,15 +463,18 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     const card = h.lastUpdate(cardId);
     expect(card.markdown).toContain('这一轮执行过 git push，可能已经对外生效，所以没有自动继续');
     expect(card.markdown).not.toContain('origin master');
-    expect(card.capabilities).toMatchObject({ canReplay: true });
+    expectPointsToNotice(card, h.unknownNotice());
+    // 提醒卡第一行说结论，第二行不推荐直接重发。
+    const notice = JSON.stringify(h.unknownNotice().elements);
+    expect(notice).toContain('**服务重启打断了这一轮，不知道做完没有**\\n\\n建议先核对，不要直接重发：这一轮执行过 git push，可能已经对外生效。');
+    expect(notice).not.toContain('origin master');
     // 旧一轮原样留着：没有被记成失败，也没有被记成结果未知以外的任何东西。
     expect(await daemon.runtime.getTaskRecovery(sessionId, saved.runtime_task_id!)).toMatchObject({ status: 'reconcile_required', resolvedUnknown: false });
     expect(await h.timelineNotes(sessionId)).toEqual([expect.stringContaining('执行过 git push')]);
     const redispatch = JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}');
     expect(redispatch).toMatchObject({ phase: 'held', redispatch: { count: 0, unsafeReason: '执行过 git push' } });
 
-    const value = callbackValueOf(card, 'replay_turn');
-    expect(value).toEqual({ action: 'replay_turn', task_id: 'om_first', turn: '1' });
+    const value = heldAction('replay_turn');
     const context = { messageId: cardId, chatId: 'oc_group' };
     // 白名单外：拒绝。他人发起的任务：第一次只提示，60 秒内再点一次才执行，执行身份是点击人。
     expect(await daemon.coordinator.handleAction(value, 'ou_mallory', context)).toMatchObject({ type: 'warning' });
@@ -500,7 +510,8 @@ describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）',
     expect(h.prompts).toHaveLength(1);
     const card = h.lastUpdate(cardId);
     expect(card.markdown).toContain('这一轮的终端操作没有可核对的工具记录，可能已经对外生效，所以没有自动继续');
-    expect(card.capabilities).toMatchObject({ canReplay: true });
+    expectPointsToNotice(card, h.unknownNotice());
+    expect(JSON.stringify(h.unknownNotice().elements)).toContain('建议先核对，不要直接重发：这一轮的终端操作没有可核对的工具记录');
     expect(await daemon.runtime.getTaskRecovery(sessionId, saved.runtime_task_id!)).toMatchObject({ status: 'reconcile_required', resolvedUnknown: false });
     expect(JSON.parse(await daemon.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}'))
       .toMatchObject({ phase: 'held', redispatch: { count: 0, unsafeReason: '的终端操作没有可核对的工具记录' } });

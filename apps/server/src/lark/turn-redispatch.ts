@@ -441,7 +441,7 @@ export const larkRedispatchWebNote = (info: LarkRedispatchInfo) =>
   `**Dutydeck 重启恢复**：${redone(info)}。`;
 
 export const larkHeldWebNote = (cause: LarkHeldCause) =>
-  `**Dutydeck 恢复**：${larkInterruptionSummary(cause.code, cause.agent)}${larkHeldReason(cause)}需要在飞书任务卡上选择「在原对话继续」「重新执行」或「放弃」。`;
+  `**Dutydeck 恢复**：${larkInterruptionSummary(cause.code, cause.agent)}${larkHeldReason(cause)}需要在飞书原话题里处理：有「结果未知」提醒卡时用它，没有时在原任务卡上选择「在原对话继续」「重新执行」或「放弃」。`;
 
 /** 为什么没有自动处理。 */
 export const larkHeldReason = ({ count, unsafeReason, stale, running }: LarkHeldCause) => {

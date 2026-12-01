@@ -154,7 +154,11 @@ describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
     const attempt = h.current().repos.execution.getTaskExecution(saved.runtime_task_id!)!.currentAttempt!;
     expect(h.notice).toMatchObject({ messageId: saved.reply_message_id ?? expect.any(String), state: 'reconcile_required', statusLabel: '结果未知', sessionId, taskId: 'om_first' });
     const markdown = h.notice.elements[0].content as string;
-    for (const phrase of ['最后状态：结果未知，服务重启切断了这一轮', '是否已提交给 Agent：', '最后输出：', '可能被重复执行', '本轮发起人和管理员可以操作']) expect(markdown).toContain(phrase);
+    // 第一行结论、第二行推荐动作（执行过 git push：先核对，不推荐重发）；首屏不依赖「查看详情」。
+    expect(markdown).toMatch(/^\*\*服务重启打断了这一轮，不知道做完没有\*\*\n\n建议先核对，不要直接重发：这一轮执行过 git push，可能已经对外生效。\n\n/);
+    for (const phrase of ['是否已提交给 Agent：', '最后输出：', '确认要按原请求再做一遍才点「重新执行」（要再点一次确认）', '本轮发起人和管理员可以操作']) expect(markdown).toContain(phrase);
+    expect(markdown).not.toContain('查看详情');
+    expect(markdown).not.toContain('origin master');
     expect(buttonsOf(h.notice).map(button => button.text?.content)).toEqual(expect.arrayContaining(['重新执行', '标为已完成', '标为失败']));
     expect(valueOf(h.notice, 'resolve_failed')).toEqual({ action: 'resolve_failed', task_id: 'om_first', turn: '1', target: attempt.attemptId });
     // 「查看详情」沿用页脚的会话详情链接。
