@@ -887,8 +887,10 @@ export class LarkCoordinatorDispatch {
             group.sessionConfigKey = previousConfigKey;
           }
           task.quotaSessionStopped = ended;
+          // A retry would go to the stopped session; the note asks to resend instead, which picks a session anew.
+          if (ended) task.retryable = false;
           task.fallbackResultNote = ended
-            ? `原会话已停止，没有切换到兜底 Agent ${fallback}。需要时点「重试」或重新发送原消息。`
+            ? `原会话已停止，没有切换到兜底 Agent ${fallback}。需要时请在额度恢复后重新发送原消息。`
             : `旧会话未能确认停止，没有自动切换到兜底 Agent ${fallback}。`;
           return false;
         }
@@ -900,6 +902,7 @@ export class LarkCoordinatorDispatch {
     } catch (error) {
       Object.assign(task, previous);
       task.quotaSessionStopped = stoppedOriginal;
+      if (stoppedOriginal) task.retryable = false;
       task.fallbackNote = `兜底 Agent ${fallback} 启动失败：${redactTraceText(error instanceof Error ? error.message : String(error)).slice(0, 200)}`;
       task.events.push({ id: `fallback-error-${task.id}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, timestamp: new Date().toISOString(), type: 'error', data: { message: task.fallbackNote } });
       await this.failPendingInbox(task, task.fallbackNote);
@@ -1466,8 +1469,7 @@ export class LarkCoordinatorDispatch {
           const quotaCode = code === 'claude_api_rate_limit' || code === 'claude_api_billing_error' ? code : undefined;
           if (reason && await this.recoverFallbackSession(task, session, reason, restoring || Boolean(resumeTask), quotaCode)) return;
           // A subscription Claude may continue this request by itself after the reset; retrying here would ask twice.
-          // Not once the fallback path has stopped the original session: nothing will continue it.
-          if (failure && !task.quotaSessionStopped && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
+          if (failure && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
         }
         if (state === 'failed' && isLarkLauncherVersionChanged(task.events)) {
           task.retryable = false;

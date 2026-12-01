@@ -161,10 +161,14 @@ it('shows a failed-stop note only on that result card, not after retry', async (
   expect(await inbox()).not.toHaveProperty('fallbackNote');
 });
 
-// Once the quota fallback path has stopped the original session, Claude cannot continue by itself:
-// the card keeps retry and drops the 「继续」 advice, without rewriting the stored event.
-it.each(['scope changed while stopping', 'fallback failed to start'] as const)('keeps retry without the continue advice when the original session was stopped (%s)', async path => {
-  const h = await setup([subscriptionLimit], true);
+// Once the quota fallback path has stopped the original session, Claude cannot continue by itself and a retry
+// would go to that stopped session: the card drops both the 「继续」 advice and retry, without rewriting the stored event.
+it.each([
+  ['scope changed while stopping', subscriptionLimit],
+  ['fallback failed to start', subscriptionLimit],
+  ['scope changed while stopping', gatewayLimit],
+] as const)('asks to resend, without retry or the continue advice, when the original session was stopped (%s, %s)', async (path, limit) => {
+  const h = await setup([limit], true);
   const id = `om_${path === 'fallback failed to start' ? 'spare_failed' : 'scope_changed'}`;
   const stop = h.runtime.stop.bind(h.runtime);
   vi.spyOn(h.runtime, 'stop').mockImplementationOnce(async (...args) => {
@@ -185,9 +189,11 @@ it.each(['scope changed while stopping', 'fallback failed to start'] as const)('
   expect((await h.runtime.getSession(h.sent[0]!.sessionId))?.state).toBe('stopped');
   expect(h.sent).toHaveLength(1);
   expect(text).not.toContain('回复「继续」');
-  expect(text).toContain(`原文：${subscriptionLimit}`);
-  expect(text).toContain(path === 'fallback failed to start' ? '兜底 Agent spare 启动失败' : '原会话已停止，没有切换到兜底 Agent spare。需要时点「重试」或重新发送原消息。');
-  expect(hasRetryButton(card)).toBe(true);
+  expect(text).toContain('请等额度恢复后再重发');
+  expect(text).toContain(`原文：${limit}`);
+  expect(text).toContain(path === 'fallback failed to start' ? '兜底 Agent spare 启动失败' : '原会话已停止，没有切换到兜底 Agent spare。需要时请在额度恢复后重新发送原消息。');
+  expect(text).not.toContain('点「重试」');
+  expect(hasRetryButton(card)).toBe(false);
   const stored = (await h.runtime.getEvents(h.sent[0]!.sessionId)).find(event => event.type === 'error');
-  expect(String((stored?.data as { message?: unknown }).message)).toContain('重置后回复「继续」');
+  expect(String((stored?.data as { message?: unknown }).message).includes('重置后回复「继续」')).toBe(limit === subscriptionLimit);
 });

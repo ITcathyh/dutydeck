@@ -220,12 +220,13 @@ it.each([
     expect(s.task.fallbackResultNote).toBe('旧会话未能确认停止，没有自动切换到兜底 Agent spare。');
     // The old session may still continue by itself, so the card keeps hiding retry.
     expect(s.task.quotaSessionStopped).toBe(false);
+    expect(s.task.retryable).toBeUndefined();
     expect(s.task.fallbackNote).toBeUndefined();
     expect(s.log.warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: s.primary.id }), expect.stringContaining('未能确认停止'));
   } finally { vi.useRealTimers(); }
 });
 
-const stoppedNote = '原会话已停止，没有切换到兜底 Agent spare。需要时点「重试」或重新发送原消息。';
+const stoppedNote = '原会话已停止，没有切换到兜底 Agent spare。需要时请在额度恢复后重新发送原消息。';
 
 // While waiting for the old session to stop, the scope keeps serving new messages and commands.
 it.each(['rebound', 'queued', 'cancelled'] as const)('does not dispatch the fallback when the scope changed (%s) while the old session was stopping', async change => {
@@ -252,6 +253,7 @@ it.each(['rebound', 'queued', 'cancelled'] as const)('does not dispatch the fall
   expect(s.task.fallbackNote).toBeUndefined();
   expect(s.task.fallbackResultNote).toBe(stoppedNote);
   expect(s.task.quotaSessionStopped).toBe(true);
+  expect(s.task.retryable).toBe(false);
 });
 
 it('leaves the scope empty when an unconfirmed stop actually ended the old session', async () => {
@@ -270,7 +272,25 @@ it('leaves the scope empty when an unconfirmed stop actually ended the old sessi
     expect(s.task.fallbackNote).toBeUndefined();
     expect(s.task.fallbackResultNote).toBe(stoppedNote);
     expect(s.task.quotaSessionStopped).toBe(true);
+  expect(s.task.retryable).toBe(false);
   } finally { vi.useRealTimers(); }
+});
+
+// Both markers describe one result card. A later turn of the same task (retry is hidden on those cards, so
+// today only restart recovery or future paths would get here) must start without them.
+it('starts every turn without the previous turn\'s fallback result markers', async () => {
+  const h = fixture();
+  const coordinator = createTestLarkCoordinator(h.config, h.runtime as any, {} as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    Math.random, undefined, undefined, h.repos.channelMappings);
+  onTestFinished(() => coordinator.stop());
+  const group = { tail: Promise.resolve(), epoch: 0 } as LarkGroup;
+  const task = { id: 'request', group, config: h.config, event: { messageId: 'om_request', chatId: 'chat', chatType: 'p2p', messageType: 'text', content: '{}', mentions: [] },
+    prompt: 'fix the build', resources: [], events: [], state: 'failed', scopeId: 'p2p', turn: 1, epoch: 0,
+    quotaSessionStopped: true, fallbackResultNote: '原会话已停止，没有切换到兜底 Agent spare。需要时请在额度恢复后重新发送原消息。' } as any;
+  await coordinator.parts.runner.runTurn(task).catch(() => undefined);
+  expect(task.turn).toBe(2);
+  expect(task.quotaSessionStopped).toBeUndefined();
+  expect(task.fallbackResultNote).toBeUndefined();
 });
 
 it('conservatively keeps a legacy explicit launch binding pinned to its Agent', async () => {

@@ -96,7 +96,7 @@ export type LarkTask = {
   fallbackNote?: string;
   /** 没有切换成兜底时的说明：只写在本轮结果卡上，不随重试带进下一轮，也不落库。 */
   fallbackResultNote?: string;
-  /** 本轮额度兜底路径已确认停掉原会话：Claude 不会再自动续跑，本张卡保留重试、不提示回复「继续」。 */
+  /** 本轮额度兜底路径已确认停掉原会话：Claude 不会再自动续跑，本张卡不提示回复「继续」。 */
   quotaSessionStopped?: boolean;
   fallbackHasActivity?: boolean;
   launcherRecoveryAttempted?: boolean;
