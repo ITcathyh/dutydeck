@@ -7,7 +7,7 @@ import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 // /repair 的外部发布绝不真实发生：open-platform-session 整体被 mock，client 为测试桩。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -40,14 +40,6 @@ vi.mock('./open-platform-session.js', () => ({ connectLarkOpenPlatformSession: v
 import { connectLarkOpenPlatformSession } from './open-platform-session.js';
 
 const connectMock = vi.mocked(connectLarkOpenPlatformSession);
-
-// 本文件的条件等待都跨越真实 coordinator + DutydeckRuntime + SQLite 管线。
-// fast-wait-for 只把轮询间隔降到 5ms，vi.waitFor 默认 1000ms 上限在共享高负载下会把
-// 「条件只是晚了几百毫秒成立」误判成失败（曾在全量高负载下 flaky）。这里把默认上限放到 10s：
-// 条件一成立 waitFor 立即返回，happy path 不增加耗时；调用处显式传入的 timeout 仍然优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { vi.useRealTimers(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

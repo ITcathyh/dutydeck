@@ -24,7 +24,7 @@ afterEach(async () => {
   await h?.cleanup();
   h = undefined;
   resumed = undefined;
-});
+}, 30_000);
 
 function seedRoot(text: string, patch: Record<string, unknown> = {}) {
   h!.lark.messages.set(rootId, apiMessage({ messageId: rootId, text, rawExtra: user, ...patch }));

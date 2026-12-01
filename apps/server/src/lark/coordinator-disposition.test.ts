@@ -2,7 +2,7 @@ import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import { it, expect, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { LarkTaskInbox } from './task-inbox.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 it.each([
   ['not_addressed', 'user', false], ['bot_message', 'bot', false], ['bot_loop_guard', 'bot', true], ['access_denied', 'user', true], ['group_unbound', 'user', true], ['command_rejected', 'bot', true], ['backlog_expired', 'user', false]
 ] as const)('persists the %s routing branch', async (reason, senderType, mention) => {

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import type { AgentConfig } from '@dutydeck/shared';
 import { JsonlTransport, PipeTransport } from './index.js';
 

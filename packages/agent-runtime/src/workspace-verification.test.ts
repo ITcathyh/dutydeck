@@ -10,6 +10,7 @@ import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig, AgentDriver, DriverFactory, Session, TaskRequestV1, VerificationRecord } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';
 import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
+import '../../../tests/support/wait-for-defaults.js';
 import { DutydeckRuntime, type RuntimeOptions } from './index.js';
 import { repositoryFingerprint } from './verification.js';
 import { WorkspaceManager } from './workspace.js';
@@ -291,11 +292,11 @@ describe('user-command verification evidence', () => {
   it('reaps redirected background commands before accepting verification evidence', async () => {
     const source = repository(); const h = open(':memory:'); await h.runtime.initialize([agent]);
     const session = await h.runtime.start({ agentId: agent.id, cwd: source });
-    const result = await h.runtime.runVerification(session.id, { command: '(sleep 0.2; echo escaped >> tracked.txt) >/dev/null 2>&1 &' });
+    const result = await h.runtime.runVerification(session.id, { command: '(sleep 0.1; echo escaped >> tracked.txt) >/dev/null 2>&1 &' });
     expect(result).toMatchObject({ status: 'passed', stale: false });
     await h.runtime.stop(session.id);
     // Wait well past the backgrounded command's own delay: a reaping failure would let its echo land here.
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await new Promise(resolve => setTimeout(resolve, 300));
     expect(readFileSync(join(source, 'tracked.txt'), 'utf8')).toBe('baseline\n');
   });
 
@@ -473,10 +474,12 @@ process.stdout.write(marker.slice(4));
     const source = repository(); const sent: string[] = []; const authorize = vi.fn(async (_session?: unknown, actorId?: string) => { void _session; void actorId; });
     const h = open(':memory:', { authorizeExecution: authorize }, sent); await h.runtime.initialize([agent]);
     const session = await h.runtime.start({ agentId: agent.id, cwd: source });
-    const verifying = h.runtime.runVerification(session.id, { command: `${process.execPath} -e "setTimeout(()=>{},300)"` }, 'owner');
+    const releaseFile = join(temporary('dutydeck-release-'), 'release');
+    const verifying = h.runtime.runVerification(session.id, { command: `while [ ! -f ${releaseFile} ]; do sleep 0.02; done` }, 'owner');
     await vi.waitFor(async () => expect((await h.runtime.getVerifications(session.id))[0]?.status).toBe('running'));
     const queued = await h.runtime.dispatch(session.id, 'after verification');
     expect(sent).toEqual([]); expect(queued.status).toBe('queued');
+    writeFileSync(releaseFile, '');
     await verifying;
     await vi.waitFor(() => expect(sent).toEqual(['after verification']));
     expect(authorize.mock.calls.filter(call => call[1] === 'owner')).toHaveLength(2);
@@ -592,7 +595,11 @@ process.stdout.write(marker.slice(4));
     const verifying = h.runtime.runVerification(b.id, { command: `while [ ! -f ${release} ]; do sleep 0.05; done; exit ${ending === 'failed' ? 1 : 0}` });
     await vi.waitFor(async () => expect((await h.runtime.getVerifications(b.id))[0]?.status).toBe('running'));
     const waiting = await h.runtime.dispatch(a.id, 'A after verification');
-    await new Promise(resolve => setTimeout(resolve, 200));
+    // 等调度器完成评估并把目录资源门 blocker 落账，再断言任务未被投递；
+    // 这比固定浸泡更确定，且直接证明「队列尝试过但被挡住」。
+    await vi.waitFor(() => expect(h.repos.execution.getTaskExecution(waiting.id)?.blockers).toContainEqual(
+      expect.objectContaining({ code: 'VERIFICATION_RESOURCE_UNKNOWN', sessionId: b.id })
+    ));
     expect(h.sent).not.toContain('A after verification');
     expect((await h.runtime.getTasks(a.id)).find(task => task.id === waiting.id)?.status).toBe('queued');
     if (ending === 'stopped') await h.runtime.stop(b.id); else writeFileSync(release, '');
@@ -706,7 +713,7 @@ process.stdout.write(marker.slice(4));
     expect(await runs[1 - settled]).toMatchObject({ status: ending === 'stopped' ? 'interrupted' : ending });
     expect(await h.runtime.runVerification(loser.id, { command: marked(markers[settled]!) })).toMatchObject({ status: 'passed' });
     expect(existsSync(markers[settled]!)).toBe(true);
-  });
+  }, 30_000);
 
   it('holds the directory between saving its running record and starting the command', async () => {
     const source = repository(); const h = admissionRuntime(); await h.runtime.initialize([agent]);
@@ -829,7 +836,9 @@ process.stdout.write(marker.slice(4));
 
       const recovered = open(database); await recovered.runtime.initialize([agent]);
       const stoppedSize = readFileSync(marker).length;
-      await new Promise(resolve => setTimeout(resolve, 120));
+      // 残留 writer 每 20ms 写一次；恢复已在 initialize 内 SIGKILL 进程组，
+      // 这里留 4 个写入间隔的采样窗口确认尺寸不再增长。
+      await new Promise(resolve => setTimeout(resolve, 80));
       expect(readFileSync(marker).length).toBe(stoppedSize);
       expect((await recovered.runtime.getVerifications(sessionId))[0]).toMatchObject({ status: 'interrupted' });
       expect(await recovered.runtime.getSession(sessionId)).not.toMatchObject({ state: 'failed' });

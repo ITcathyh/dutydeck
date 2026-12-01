@@ -412,9 +412,12 @@ it('accepts the frozen request as the confirmer once without persisting the tran
 
 describe('ignored receipt size and retention', () => {
   const card = JSON.stringify({ schema: '2.0', body: { elements: Array.from({ length: 80 }, (_, index) => ({ tag: 'markdown', content: `告警第 ${index} 行 cpu_usage=95% threshold=80%` })) } });
-  const seed = async (repositories: ReturnType<typeof createRepositories>, count: number, senderType: string, at: (index: number) => string, tag: string) => {
+  // 容量/裁剪边界用例只断言条数、时间与序号；每条带 80 行大卡片会让数千条种子产生数十 MB 序列化与磁盘写入。
+  // 大卡片的正文瘦身/回放契约由本 describe 的第一个专用用例覆盖，容量用例改用小正文。
+  const smallCard = JSON.stringify({ schema: '2.0', body: { elements: [{ tag: 'markdown', content: 'x' }] } });
+  const seed = async (repositories: ReturnType<typeof createRepositories>, count: number, senderType: string, at: (index: number) => string, tag: string, botContent: string = card) => {
     const writes = Array.from({ length: count }, (_, index) => {
-      const event = message({ messageId: `${tag}_${index}`, senderType, messageType: senderType === 'bot' ? 'interactive' : 'text', content: senderType === 'bot' ? card : `{"text":"真人 ${index}"}` });
+      const event = message({ messageId: `${tag}_${index}`, senderType, messageType: senderType === 'bot' ? 'interactive' : 'text', content: senderType === 'bot' ? botContent : `{"text":"真人 ${index}"}` });
       return { key: `lark.inbox.app_one.${event.messageId}`, value: JSON.stringify({ appId: 'app_one', event, boot: '', state: 'ignored', receivedAt: at(index), receiptOrder: index, reason: senderType === 'bot' ? 'bot_message' : 'not_addressed' }) };
     });
     expect(await repositories.config.compareAndSetBatch!([], writes)).toBe(true);
@@ -490,8 +493,8 @@ describe('ignored receipt size and retention', () => {
     const { directory, repositories } = await openDatabase();
     try {
       const inbox = new LarkTaskInbox(repositories.config);
-      await seed(repositories, 6_000, 'bot', index => new Date(Date.now() - 29 * 86_400_000 + index * 1_000).toISOString(), 'recent');
-      await seed(repositories, 3, 'bot', index => new Date(Date.now() - 31 * 86_400_000 + index).toISOString(), 'expired');
+      await seed(repositories, 6_000, 'bot', index => new Date(Date.now() - 29 * 86_400_000 + index * 1_000).toISOString(), 'recent', smallCard);
+      await seed(repositories, 3, 'bot', index => new Date(Date.now() - 31 * 86_400_000 + index).toISOString(), 'expired', smallCard);
       await inbox.pruneIgnored('app_one');
       const keys = (await repositories.config.list!('lark.inbox.app_one.')).map(row => row.key.slice('lark.inbox.app_one.'.length));
       expect(keys.filter(id => id.startsWith('recent_'))).toHaveLength(6_000);
@@ -505,7 +508,7 @@ describe('ignored receipt size and retention', () => {
       const inbox = new LarkTaskInbox(repositories.config);
       const now = Date.now();
       await seed(repositories, 10, 'user', index => new Date(now - 20 * 86_400_000 + index).toISOString(), 'human');
-      await seed(repositories, 60, 'bot', index => new Date(now - 60_000 + index).toISOString(), 'bot');
+      await seed(repositories, 60, 'bot', index => new Date(now - 60_000 + index).toISOString(), 'bot', smallCard);
       await inbox.pruneIgnored('app_one', 50);
       const left = (await repositories.config.list!('lark.inbox.app_one.')).map(row => row.key.slice('lark.inbox.app_one.'.length));
       expect(left.filter(id => id.startsWith('human_'))).toHaveLength(10);
@@ -517,7 +520,7 @@ describe('ignored receipt size and retention', () => {
     const { directory, repositories } = await openDatabase();
     try {
       const inbox = new LarkTaskInbox(repositories.config);
-      await seed(repositories, 5_001, 'bot', index => new Date(Date.now() - 5_001 + index).toISOString(), 'bot');
+      await seed(repositories, 5_001, 'bot', index => new Date(Date.now() - 5_001 + index).toISOString(), 'bot', smallCard);
       await inbox.capture('app_one', message({ messageId: 'om_pending' }));
       await inbox.startCommand('app_one', message({ messageId: 'om_command' }));
       const list = vi.spyOn(repositories.config, 'list');

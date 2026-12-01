@@ -1,3 +1,4 @@
+import '../../../tests/support/wait-for-defaults.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -254,7 +255,7 @@ function makeHarness(options: Pick<SessionInsightServiceOptions, 'getCurrentFing
       while (Date.now() < deadline) {
         const state = repos.insight.getState(sessionId).state;
         if (state !== 'queued' && state !== 'running') return;
-        await new Promise(resolve => setTimeout(resolve, 10));
+        await new Promise(resolve => setTimeout(resolve, 5));
       }
       throw new Error('job did not settle in time');
     },
@@ -281,7 +282,7 @@ async function harness_settle(
     if (state.requestId === requestId && state.state !== 'queued' && state.state !== 'running') return;
     // 新请求合并了别的 id 也算终态
     if (state.state === 'succeeded' || state.state === 'failed' || state.state === 'cancelled') return;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error('job did not settle in time');
 }

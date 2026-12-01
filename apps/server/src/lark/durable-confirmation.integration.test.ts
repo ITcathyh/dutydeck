@@ -1,7 +1,7 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,11 +25,6 @@ const displayedText = (value: unknown): string => value && typeof value === 'obj
   ? Object.entries(value).map(([key, item]) => key === 'content' && typeof item === 'string' ? item : displayedText(item)).join('\n') : '';
 afterEach(async () => { vi.restoreAllMocks(); vi.useRealTimers(); for (const close of cleanups.splice(0).reverse()) await close(); });
 
-// 跨真实 coordinator/Runtime/Relay/SQLite 的持久确认管线：fast-wait-for 只把轮询间隔降到 5ms，
-// vi.waitFor 默认 1s 上限在共享高负载下会把晚几百毫秒成立的条件误判失败；统一默认 10s，条件成立即返回，显式 timeout 优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 const event = (messageId: string, text = '把发布会事项记到待办 A', actor = 'ou_alice'): LarkMessageEvent => ({
   messageId, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root', senderOpenId: actor,
   senderType: 'user', messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${text}` }),

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import { agentConfigSchema, dutydeckSessionKinds } from '@dutydeck/shared';
 import { createAcceptPrompt, DutydeckRuntime, RuntimeEventBus, type ActiveTaskContext } from '../index.js';

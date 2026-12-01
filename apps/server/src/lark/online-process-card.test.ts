@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { OnlineProcessCard } from './online-process-card.js';
 import { LarkServiceError, type LarkCardService } from './service.js';
 

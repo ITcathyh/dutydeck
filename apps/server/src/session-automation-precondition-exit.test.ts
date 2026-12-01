@@ -57,7 +57,7 @@ describe.skipIf(process.platform !== 'linux')('schedule pre-check main-process e
       await first.updateSchedule(session.id, created.id, { expectedRevision: created.revision, enabled: true }, owner);
       now.value = new Date('2026-09-12T00:01:01.000Z');
       await first.tick();
-      await vi.waitFor(() => expect(workTemplates.run).toHaveBeenCalledTimes(1), { timeout: 10_000, interval: 25 });
+      await vi.waitFor(() => expect(workTemplates.run).toHaveBeenCalledTimes(1), { timeout: 10_000, interval: 5 });
 
       let listed = await first.listBySession(session.id, owner);
       expect(listed.occurrences).toHaveLength(1);

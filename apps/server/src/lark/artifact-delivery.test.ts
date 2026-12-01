@@ -25,7 +25,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 });
 
 import { artifactScratchDirectory, deliverArtifact, instancePrivatePaths, readArtifact } from './artifact-delivery.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 
 function configs(values = new Map<string, string>()) { return { get: async (k: string) => values.get(k), set: async (k: string, v: string) => { values.set(k, v); }, compareAndSet: async (k: string, e: string | undefined, v: string) => { if (values.get(k) !== e) return false; values.set(k, v); return true; } }; }
 const execFile = promisify(execFileCallback);

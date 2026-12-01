@@ -2,7 +2,7 @@ import { defaultDriverProviders } from '../driver-providers.js';
 import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import type { ReplyPolish } from './reply-polish.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -20,11 +20,6 @@ import { explicitFinalTextReceiptReader, resolveExplicitFinalContext } from './e
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-
-// 显式终态交付/重启对账都跨真实管线；默认 1s waitFor 上限在高负载下会误判，统一放宽到 10s，显式 timeout 优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const event = (id: string, text = '改一下登录逻辑'): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',

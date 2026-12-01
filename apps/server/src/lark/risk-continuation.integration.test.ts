@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';

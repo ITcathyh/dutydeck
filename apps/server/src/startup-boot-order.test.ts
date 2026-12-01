@@ -1,3 +1,4 @@
+import '../../../tests/support/wait-for-defaults.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get as httpGet, type IncomingMessage } from 'node:http';
 import type { FastifyInstance } from 'fastify';

@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { connect } from 'node:net';
 import WebSocket from 'ws';
 import { expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { registerTerminalRoutes } from './terminal-ws.js';
 
 it.each(['/', '/api/%74erminal/session'])('rejects an unclaimed upgrade to %s instead of holding it through shutdown', async path => {

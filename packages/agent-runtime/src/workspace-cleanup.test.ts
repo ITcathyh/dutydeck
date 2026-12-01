@@ -668,7 +668,10 @@ describe('managed workspace cleanup', () => {
     h.repos.config.compareAndSet = originalCAS;
   });
 
-  it('rejects cleanup when assume-unchanged hides tracked modifications, preserving file content', async () => {
+  it.each([
+    { flag: 'assume-unchanged', code: 'ASSUME_UNCHANGED_FILES', content: 'unsaved unique edit via assume-unchanged\n' },
+    { flag: 'skip-worktree', code: 'SKIP_WORKTREE_FILES', content: 'unsaved unique edit via skip-worktree\n' }
+  ])('rejects cleanup when $flag hides tracked modifications, preserving file content', async ({ flag, code, content }) => {
     const source = repository();
     const workspaceRoot = temporary('dutydeck-ws-');
     const h = open(':memory:', { workspaceRoot });
@@ -678,57 +681,25 @@ describe('managed workspace cleanup', () => {
     const workspace = (await h.runtime.getWorkspace(session.id))!;
     const trackedPath = join(workspace.cwd, 'tracked.txt');
 
-    // 对 tracked.txt 设置 assume-unchanged 标记，并写入唯一的未保存修改
-    git(workspace.cwd, 'update-index', '--assume-unchanged', 'tracked.txt');
-    writeFileSync(trackedPath, 'unsaved unique edit via assume-unchanged\n');
+    // 对 tracked.txt 设置对应索引标记，并写入唯一的未保存修改
+    git(workspace.cwd, 'update-index', `--${flag}`, 'tracked.txt');
+    writeFileSync(trackedPath, content);
     await h.runtime.archive(session.id);
 
     const preview = await h.runtime.getWorkspaceCleanupPreview(session.id);
     expect(preview.canClean).toBe(false);
     expect(preview.blockers).toEqual([expect.objectContaining({
-      code: 'ASSUME_UNCHANGED_FILES',
+      code,
       details: ['tracked.txt']
     })]);
 
     await expect(h.runtime.cleanWorkspace(session.id, preview.fingerprint)).rejects.toMatchObject({
-      code: 'ASSUME_UNCHANGED_FILES',
+      code,
       statusCode: 409
     });
 
     // 验证文件与目录必须完整存在且内容未丢失
     expect(existsSync(trackedPath)).toBe(true);
-    expect(readFileSync(trackedPath, 'utf8')).toBe('unsaved unique edit via assume-unchanged\n');
-  });
-
-  it('rejects cleanup when skip-worktree hides tracked modifications, preserving file content', async () => {
-    const source = repository();
-    const workspaceRoot = temporary('dutydeck-ws-');
-    const h = open(':memory:', { workspaceRoot });
-    await h.runtime.initialize([agent]);
-
-    const session = await h.runtime.start({ agentId: agent.id, cwd: source, workspaceMode: 'worktree' });
-    const workspace = (await h.runtime.getWorkspace(session.id))!;
-    const trackedPath = join(workspace.cwd, 'tracked.txt');
-
-    // 对 tracked.txt 设置 skip-worktree 标记，并写入唯一的未保存修改
-    git(workspace.cwd, 'update-index', '--skip-worktree', 'tracked.txt');
-    writeFileSync(trackedPath, 'unsaved unique edit via skip-worktree\n');
-    await h.runtime.archive(session.id);
-
-    const preview = await h.runtime.getWorkspaceCleanupPreview(session.id);
-    expect(preview.canClean).toBe(false);
-    expect(preview.blockers).toEqual([expect.objectContaining({
-      code: 'SKIP_WORKTREE_FILES',
-      details: ['tracked.txt']
-    })]);
-
-    await expect(h.runtime.cleanWorkspace(session.id, preview.fingerprint)).rejects.toMatchObject({
-      code: 'SKIP_WORKTREE_FILES',
-      statusCode: 409
-    });
-
-    // 验证文件与目录必须完整存在且内容未丢失
-    expect(existsSync(trackedPath)).toBe(true);
-    expect(readFileSync(trackedPath, 'utf8')).toBe('unsaved unique edit via skip-worktree\n');
+    expect(readFileSync(trackedPath, 'utf8')).toBe(content);
   });
 });

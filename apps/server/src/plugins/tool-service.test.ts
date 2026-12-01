@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError, type PluginAction, type PluginToolBinding, type PluginToolIdentity } from '@dutydeck/shared';
 import { PluginBusinessToolRegistry } from './business-tools.js';

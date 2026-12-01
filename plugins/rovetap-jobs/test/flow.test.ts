@@ -7,7 +7,9 @@ import {
 } from './helpers/harness';
 
 let h: Harness | undefined;
-afterEach(async () => { if (h) await h.cleanup(); h = undefined; });
+// 清理要等真实服务排空 worker 链、关闭假 Lark HTTP 与临时目录；团队多 worker 并行高负载时
+// 默认 15s hookTimeout 会把已通过的用例误判为失败，这里给足余量（不改变用例内等待语义）。
+afterEach(async () => { if (h) await h.cleanup(); h = undefined; }, 30_000);
 
 const seedQuotedText = (id = 'om_fwd1', text = '切回前台后草稿消失，连续两次复现。') => {
   h!.lark.messages.set(id, apiMessage({ messageId: id, text, threadId: 'omt_1', rootId: 'om_root' }));
@@ -16,6 +18,14 @@ const seedQuotedText = (id = 'om_fwd1', text = '切回前台后草稿消失，�
 const seedTopic = (threadId: string) => {
   h!.lark.messages.set('om_root', apiMessage({ messageId: 'om_root', text: '产品反馈', threadId }));
   return { threadId, rootId: 'om_root', parentId: 'om_root' };
+};
+
+// 替代固定 setTimeout 观察窗：worker 对每个 sourceKey 维护一条串行 kick 链，
+// 新 kick 排在该 key 已有处理链之后；await 它等于等重复投递/后续轮询触发的
+// 处理全部落定，再断言「只发一次」。比固定 100~150ms 墙钟窗更紧，且高负载下
+// 不会因为窗口内处理链没跑完而漏判重复。
+const settleKey = async (harness: Harness, messageId: string) => {
+  await harness.svc.worker.kick(`lark/${APP}/${messageId}`);
 };
 
 describe('rovetap-jobs  happy path / contract', () => {
@@ -93,8 +103,8 @@ describe('rovetap-jobs  happy path / contract', () => {
     h.updateHub((hub) => { hub.keys[`lark/${APP}/om_phase`].phase = 'done'; });
     await waitFor(() => h!.lark.replies.some((r) => r.text.includes('已完成')), { label: 'done' });
 
-    // Poll a while; each phase message appears once.
-    await new Promise((r) => setTimeout(r, 120));
+    // 等 done 处理链结算并再跑一轮串行处理；每个阶段消息仍只能出现一次。
+    await settleKey(h!, 'om_phase');
     const doing = h.lark.replies.filter((r) => r.text.includes('正在处理'));
     const done = h.lark.replies.filter((r) => r.text.includes('已完成'));
     expect(doing).toHaveLength(1);
@@ -116,7 +126,8 @@ describe('rovetap-jobs  deduplication / concurrency / recovery', () => {
     expect([r1.body.decision, r2.body.decision, r3.body.decision]).toEqual(['stop', 'stop', 'stop']);
 
     await waitFor(() => h!.hub()?.submitCount === 1);
-    await new Promise((r) => setTimeout(r, 120));
+    // 三次投递触发的串行链（含 event/message 去重）全部结算后，仍只有一次 submit。
+    await settleKey(h!, 'om_dup');
     expect(h.hub().submitCount).toBe(1);
   });
 
@@ -127,7 +138,7 @@ describe('rovetap-jobs  deduplication / concurrency / recovery', () => {
     const results = await Promise.all(Array.from({ length: 12 }, () => h!.post(envelope)));
     expect(results.every((r) => r.status === 200 && r.body.decision === 'stop')).toBe(true);
     await waitFor(() => h!.hub()?.submitCount === 1, { timeout: 8_000 });
-    await new Promise((r) => setTimeout(r, 150));
+    await settleKey(h!, 'om_conc');
     expect(h.hub().submitCount).toBe(1);
     expect(h.svc.store.listJobs()).toHaveLength(1);
   });
@@ -143,7 +154,7 @@ describe('rovetap-jobs  deduplication / concurrency / recovery', () => {
     await waitFor(() => h!.lark.replies.some((r) => r.text.includes('项目已接单') && r.text.includes('pt_')), { label: 'reconciled accepted' });
     expect(h.hub().submitCount).toBe(1);
     expect(h.hub().statusCalls).toBeGreaterThanOrEqual(1);
-    await new Promise((r) => setTimeout(r, 100));
+    await settleKey(h!, 'om_lost');
     expect(h.hub().submitCount).toBe(1); // never re-issued
   });
 

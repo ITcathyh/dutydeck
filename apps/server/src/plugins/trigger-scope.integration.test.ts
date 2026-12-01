@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import type { PublicTaskRecord, Session } from '@dutydeck/shared';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';

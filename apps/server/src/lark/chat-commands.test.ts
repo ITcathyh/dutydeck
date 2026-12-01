@@ -9,7 +9,7 @@ import { MattersService } from '../matters.js';
 // 只把飞书网络层换成内存桩：这几条命令的价值全在「真的改了运行时/群绑定」，
 // 只 mock runtime 的测试证明不了任何事。
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { initGitWorkspace } from '../../../../tests/support/git-workspace.js';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -39,12 +39,6 @@ vi.mock('../agent-models.js', async importOriginal => ({
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-
-// 命令回执/队列/分身都跨真实 Runtime + SQLite；默认 1s waitFor 上限在高负载（含真实 git worktree）下偏紧，
-// 统一默认 10s，条件成立即返回，显式 timeout 优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',

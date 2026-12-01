@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { AcpxAdapter } from '@dutydeck/acp-client';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig, DriverFactory } from '@dutydeck/shared';

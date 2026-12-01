@@ -918,6 +918,7 @@ describe('LarkConfigModal explicit selection', () => {
   });
 
   it('updates the requested third Bot and leaves the first Bot untouched', async () => {
+    const user = userEvent.setup();
     const bots = Array.from({ length: 4 }, (_, i) => ({ ...bot, appId: `cli_${i}`, name: `机器人${i}`, tabLabel: `机器人${i}`, setupComplete: true }));
     const config = { configured: true, bots, listeningDisabled: false };
     const before = structuredClone(bots[0]);
@@ -925,8 +926,9 @@ describe('LarkConfigModal explicit selection', () => {
     renderModal(config, 'acp', { appId: 'cli_2' });
     await screen.findByRole('heading', { name: '更新飞书 Bot：机器人2' });
     await waitFor(() => expect((screen.getByLabelText('App ID') as HTMLInputElement).value).toBe('cli_2'));
-    await userEvent.type(screen.getByPlaceholderText('已保存'), 'replacement-secret');
-    await userEvent.click(screen.getByRole('button', { name: '下一步' }));
+    // 与文件顶部 typeInto 的约定一致：密钥输入不依赖逐键行为，粘贴一次写入，避免 16 次整向导重渲染。
+    await typeInto(user, screen.getByPlaceholderText('已保存'), 'replacement-secret');
+    await user.click(screen.getByRole('button', { name: '下一步' }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ originalAppId: 'cli_2', appId: 'cli_2', appSecret: 'replacement-secret', stage: 'lark' })));
     expect(save).toHaveBeenCalledOnce();
     expect(bots[0]).toEqual(before);

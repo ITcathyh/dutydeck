@@ -1,6 +1,7 @@
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
 import { runtimeComponents } from '../test-support/components.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

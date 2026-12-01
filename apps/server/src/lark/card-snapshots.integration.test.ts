@@ -10,7 +10,7 @@
 // 并发时序影响，不进快照。临时目录、执行身份、随机编号、时间与耗时在序列化后统一换成占位符。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -56,12 +56,6 @@ const gateEnv = { LARK_API_QPS: '1000', LARK_API_BURST: '100000', LARK_API_RETRY
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-
-// 快照链路跨真实长连接监听 + coordinator + Runtime + SQLite + 内存飞书桩：fast-wait-for 只降轮询间隔，
-// vi.waitFor 默认 1s 上限在共享高负载下会误判；统一默认 10s，条件成立即返回，显式 timeout 优先（本文件 until 默认 20s）。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => {

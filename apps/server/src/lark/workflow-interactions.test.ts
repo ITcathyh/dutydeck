@@ -5,7 +5,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { RelayAskBroker, type RelayAskChoice } from '@dutydeck/relay';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
@@ -17,14 +17,6 @@ import { LarkWorkflowInteractions, countCardComponents, larkPermissionTimeoutRea
 import type { LarkCardService } from './service.js';
 import type { AgentEvent, PermissionRequestData, TaskRecord } from '@dutydeck/shared';
 import type { LarkMessageEvent, LarkRuntime } from './listener.js';
-
-// 本文件的条件等待跨越真实 RelayAskBroker + SQLite 仓储 + 卡片服务管线。
-// fast-wait-for 只把轮询间隔降到 5ms，vi.waitFor 默认 1000ms 上限在共享高负载下会把
-// 「条件只是晚几百毫秒成立」误判成失败。统一把默认上限放到 10s：条件成立即返回，happy path 不增加耗时；
-// 调用处显式传入的 timeout 仍然优先。fake timers 用例只冻结 Date、靠真实微任务推进，写法保持不动。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const larkMessage = (overrides: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
   messageId: 'om_trigger',
@@ -741,16 +733,19 @@ describe('structured ask cards (P0-2)', () => {
   });
 
   it('持久确认按预算截断 50 条长说明，保留全文附件和全部可点选项', async () => {
-    const { directory, repositories } = await openDatabase();
+    // 50 次确认是互相独立的场景（不同 task/message、各自点一项）。每轮用独立内存库与 workflow 实例，
+    // 共享同一个飞书 service 替身以累计投递次数；否则单实例的 defer/收尾会反复 list 出全部含 50 条
+    // 千字符说明的记录，形成 O(n²) 序列化，单用例在共享负载下逼近 15s 超时。
     const { service, reply } = makeService();
-    const workflow = new LarkWorkflowInteractions(repositories.config, makeRuntime([], []).runtime, service, undefined, async () => true, {
-      confirmationAvailable: async () => true, onConfirmation: async () => undefined
-    });
     const choices = Array.from({ length: 50 }, (_, index) => ({
       label: `选项${index}`, value: `choice_${index}`, description: `说明${index}:${'详'.repeat(1000)}`
     }));
-    try {
-      for (let clicked = 0; clicked < choices.length; clicked++) {
+    for (let clicked = 0; clicked < choices.length; clicked++) {
+      const { directory, repositories } = await openDatabase();
+      const workflow = new LarkWorkflowInteractions(repositories.config, makeRuntime([], []).runtime, service, undefined, async () => true, {
+        confirmationAvailable: async () => true, onConfirmation: async () => undefined
+      });
+      try {
         const deferred = await workflow.defer(context({ taskId: `task_long_${clicked}`, event: larkMessage({ messageId: `om_long_${clicked}` }) }), {
           sessionId: 'ses_one', question: '请选择一项', choices
         }, { prompt: '原始请求', cwd: '/work', scopeId: 'scope' });
@@ -784,10 +779,14 @@ describe('structured ask cards (P0-2)', () => {
         }
         await workflow.respond(responseInput(record, { answer: choices[clicked]!.value }));
         expect(await workflow.get('app_one', record.id)).toMatchObject({ state: 'answered', durable: { selected: [choices[clicked]!.value] } });
+      } finally {
+        workflow.close();
+        repositories.close();
+        await rm(directory, { recursive: true, force: true });
       }
-      expect(service.uploadFile).toHaveBeenCalledTimes(50);
-      expect(service.replyFile).toHaveBeenCalledTimes(50);
-    } finally { workflow.close(); repositories.close(); await rm(directory, { recursive: true, force: true }); }
+    }
+    expect(service.uploadFile).toHaveBeenCalledTimes(50);
+    expect(service.replyFile).toHaveBeenCalledTimes(50);
   });
 
   it.each(['upload', 'file', 'card'] as const)('附件或卡片失败后同 UUID 重试，已成功上传/发送的腿不重复（%s）', async failure => {

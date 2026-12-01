@@ -282,17 +282,16 @@ describe('--json 契约', () => {
 });
 
 describe('node.version', () => {
-  it('达标为 ok', async () => {
-    expect(level(await runDoctor({ json: true }, deps({ nodeVersion: 'v22.12.0' })), 'node.version')).toBe('ok');
-    expect(level(await runDoctor({ json: true }, deps({ nodeVersion: 'v24.1.0' })), 'node.version')).toBe('ok');
-  });
-
-  it('低于 engines.node 为 fail，并给出具体要求版本', async () => {
-    const report = await runDoctor({ json: true }, deps({ nodeVersion: 'v22.11.0' }));
-    const check = find(report, 'node.version')!;
-    expect(check.level).toBe('fail');
-    expect(check.detail).toContain('v22.11.0');
-    expect(check.remedy).toContain(REQUIRED_NODE_VERSION);
+  type NodeVersionRow = { version: string; level: 'ok' | 'fail'; detailIncludes?: string; remedyIncludes?: string };
+  it.each<NodeVersionRow>([
+    { version: 'v22.12.0', level: 'ok' },
+    { version: 'v24.1.0', level: 'ok' },
+    { version: 'v22.11.0', level: 'fail', detailIncludes: 'v22.11.0', remedyIncludes: REQUIRED_NODE_VERSION }
+  ])('Node $version 判定为 $level', async ({ version, level, detailIncludes, remedyIncludes }) => {
+    const check = find(await runDoctor({ json: true }, deps({ nodeVersion: version })), 'node.version')!;
+    expect(check.level).toBe(level);
+    if (detailIncludes) expect(check.detail).toContain(detailIncludes);
+    if (remedyIncludes) expect(check.remedy).toContain(remedyIncludes);
   });
 });
 
@@ -1302,15 +1301,15 @@ describe('port.conflict', () => {
 });
 
 describe('platform.pickers', () => {
-  it('darwin 上为 ok', async () => {
-    expect(level(await runDoctor({ json: true }, deps({ platform: 'darwin' })), 'platform.pickers')).toBe('ok');
-  });
-
-  it('非 darwin 为 info，说明要手输路径并提到 dutydeck setup --cwd', async () => {
-    const check = find(await runDoctor({ json: true }, deps({ platform: 'linux' })), 'platform.pickers')!;
-    expect(check.level).toBe('info');
-    expect(check.detail).toContain('手工输入');
-    expect(check.verify).toContain('dutydeck setup --cwd');
+  type PlatformPickerRow = { platform: 'darwin' | 'linux'; level: 'ok' | 'info'; detailIncludes?: string; verifyIncludes?: string };
+  it.each<PlatformPickerRow>([
+    { platform: 'darwin', level: 'ok' },
+    { platform: 'linux', level: 'info', detailIncludes: '手工输入', verifyIncludes: 'dutydeck setup --cwd' }
+  ])('platform.pickers 在 $platform 上为 $level', async ({ platform, level, detailIncludes, verifyIncludes }) => {
+    const check = find(await runDoctor({ json: true }, deps({ platform })), 'platform.pickers')!;
+    expect(check.level).toBe(level);
+    if (detailIncludes) expect(check.detail).toContain(detailIncludes);
+    if (verifyIncludes) expect(check.verify).toContain(verifyIncludes);
   });
 });
 

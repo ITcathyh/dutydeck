@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { resolve } from 'node:path';
 import { JsonlTransport } from './index.js';
 

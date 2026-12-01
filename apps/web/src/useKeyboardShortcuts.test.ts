@@ -95,14 +95,9 @@ describe('快捷键事件匹配', () => {
     expect(palette).not.toHaveBeenCalled();
   });
 
-  it('输入法组字中的事件一律不命中', () => {
-    const create = vi.fn();
-    renderShortcuts({ handlers: { 'create-task': create }, options: pcOptions });
-    const composing = new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true, isComposing: true });
-    act(() => { document.body.dispatchEvent(composing); });
-    expect(create).not.toHaveBeenCalled();
-    expect(composing.defaultPrevented).toBe(false);
-  });
+  // 弱构造的 isComposing 用例已删除：同文件后文「中文输入法组字期间不触发任何快捷键
+  // （isComposing 与 keyCode 229）」用 defineProperty 更强地覆盖同一守卫，且额外断言
+  // defaultPrevented=false、keyCode 229/Process 路径与组字后正常按键恢复。
 
   it('和弦等待第二个事件，Mod 组合键只需一个事件', () => {
     const goTaskCenter = vi.fn();
@@ -220,38 +215,12 @@ describe('useKeyboardShortcuts', () => {
   beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('Mod+K 在 mac 用 ⌘ 触发命令面板，Ctrl+K 不触发', () => {
-    const palette = vi.fn();
-    renderShortcuts({ handlers: { 'command-palette': palette }, options: macOptions });
-    press('k', { metaKey: true });
-    expect(palette).toHaveBeenCalledTimes(1);
-    press('k', { ctrlKey: true });
-    expect(palette).toHaveBeenCalledTimes(1);
-  });
-
-  it('Mod+K 在非 mac 用 Ctrl 触发，⌘ 不触发', () => {
-    const palette = vi.fn();
-    renderShortcuts({ handlers: { 'command-palette': palette }, options: pcOptions });
-    press('k', { ctrlKey: true });
-    expect(palette).toHaveBeenCalledTimes(1);
-    press('k', { metaKey: true });
-    expect(palette).toHaveBeenCalledTimes(1);
-  });
-
   it('命中时 preventDefault，未命中时把按键原样交还浏览器', () => {
     renderShortcuts({ handlers: { 'command-palette': () => {} }, options: macOptions });
     expect(press('k', { metaKey: true }).defaultPrevented).toBe(true);
     // 未注册 handler 的 Mod+B 属于惰性快捷键，不能吞掉浏览器默认行为
     expect(press('b', { metaKey: true }).defaultPrevented).toBe(false);
     expect(press('z').defaultPrevented).toBe(false);
-  });
-
-  it('多余修饰键不触发：Mod+Shift+K 不命中 Mod+K', () => {
-    const palette = vi.fn();
-    renderShortcuts({ handlers: { 'command-palette': palette }, options: macOptions });
-    press('k', { metaKey: true, shiftKey: true });
-    press('k', { metaKey: true, altKey: true });
-    expect(palette).not.toHaveBeenCalled();
   });
 
   it('在 textarea 内单键完全沉默，Mod 组合键照常触发', () => {

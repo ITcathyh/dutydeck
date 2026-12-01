@@ -1,5 +1,6 @@
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig, Session } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';

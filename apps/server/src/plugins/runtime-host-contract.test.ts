@@ -4,6 +4,7 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { agentConfigSchema } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';

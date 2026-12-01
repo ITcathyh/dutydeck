@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ import { DutydeckRuntime } from './index.js';
 let release: (() => Promise<void>) | undefined;
 afterEach(async () => { await release?.(); release = undefined; });
 // Queue release also waits for real filesystem I/O. Poll both the terminal and ledger on the same clock.
-const until = (check: () => void, timeout: number) => vi.waitFor(check, { timeout, interval: 50 });
+const until = (check: () => void, timeout: number) => vi.waitFor(check, { timeout, interval: 5 });
 
 it('keeps ordinary Cursor input queued until the real previous driver turn completes, then submits each task once', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'dd-cursor-queue-'));
@@ -26,7 +27,11 @@ it('keeps ordinary Cursor input queued until the real previous driver turn compl
         write(data) { writes.push(data); }, sendText(data) { writes.push(data); draft += data; }, sendSpecialKeys(...keys) {
           writes.push(...keys); for (const key of keys) if (key === 'C-j') draft += '\n'; else if (key === 'Enter') { submits.push(draft); draft = ''; }
         } };
-      return new PtyCliDriver({ agent, adapter: createCursorAdapter(), backend, sessionId, onEvent, onExit });
+      return new PtyCliDriver({ agent, adapter: createCursorAdapter(), backend, sessionId, onEvent, onExit,
+        // 本用例用 mock 后端手动喂一帧完成屏，没有真实 PTY 静默/spinner 流；
+        // 注入短静止窗口保留 IdleDetector 完整状态机。取值略大于 raw_terminal 的
+        // 200ms trailing 节流，维持「raw_terminal 刷盘先于空闲结算」的原顺序。
+        timings: { quiescenceMs: 250, spinnerGuardMs: 250 } });
     } });
   release = async () => { await runtime.shutdown(); repos.close(); rmSync(directory, { recursive: true, force: true }); };
   const agent: AgentConfig = { id: 'cursor', name: 'fixture', command: 'unused', args: [], protocol: 'pty-cli', cwd: directory, env: { HOME: directory },

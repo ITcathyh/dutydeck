@@ -920,38 +920,32 @@ describe('Session Insight V1 Specification and Contracts (T0)', () => {
   });
 
   describe('Pure Computation Helpers (Section 6.3)', () => {
-    it('computes comparison delta and percentage correctly', () => {
-      const left = createCountMetric({ value: 100, quality: 'exact', status: 'available' });
-      const right = createCountMetric({ value: 150, quality: 'exact', status: 'available' });
-
-      const diff = calculateMetricComparison(left, right);
-      expect(diff.comparable).toBe(true);
-      expect(diff.delta).toBe(50);
-      expect(diff.percentChange).toBe(50);
-      expect(diff.isBaselineZero).toBe(false);
-    });
-
-    it('handles zero baseline without returning infinity or false improvement', () => {
-      const leftZero = createCountMetric({ value: 0, quality: 'exact', status: 'available' });
-      const rightVal = createCountMetric({ value: 50, quality: 'exact', status: 'available' });
-
-      const diff = calculateMetricComparison(leftZero, rightVal);
-      expect(diff.comparable).toBe(true);
-      expect(diff.delta).toBe(50);
-      expect(diff.percentChange).toBeNull();
-      expect(diff.isBaselineZero).toBe(true);
-      expect(diff.reasonCodes).toContain('BASELINE_ZERO');
-    });
-
-    it('handles null and unavailable metrics cleanly', () => {
-      const leftNull = createCountMetric({ value: null, quality: 'unavailable', status: 'unavailable' });
-      const rightVal = createCountMetric({ value: 50, quality: 'exact', status: 'available' });
-
-      const diff = calculateMetricComparison(leftNull, rightVal);
-      expect(diff.comparable).toBe(false);
-      expect(diff.delta).toBeNull();
-      expect(diff.percentChange).toBeNull();
-      expect(diff.reasonCodes).toContain('LEFT_UNAVAILABLE');
+    it.each([
+      {
+        label: 'normal increase',
+        left: { value: 100, quality: 'exact' as const, status: 'available' as const },
+        right: { value: 150, quality: 'exact' as const, status: 'available' as const },
+        comparable: true, delta: 50, percentChange: 50, isBaselineZero: false, reason: undefined as string | undefined,
+      },
+      {
+        label: 'zero baseline',
+        left: { value: 0, quality: 'exact' as const, status: 'available' as const },
+        right: { value: 50, quality: 'exact' as const, status: 'available' as const },
+        comparable: true, delta: 50, percentChange: null, isBaselineZero: true, reason: 'BASELINE_ZERO',
+      },
+      {
+        label: 'null and unavailable',
+        left: { value: null, quality: 'unavailable' as const, status: 'unavailable' as const },
+        right: { value: 50, quality: 'exact' as const, status: 'available' as const },
+        comparable: false, delta: null, percentChange: null, isBaselineZero: undefined, reason: 'LEFT_UNAVAILABLE',
+      },
+    ])('computes comparison for $label', ({ left, right, comparable, delta, percentChange, isBaselineZero, reason }) => {
+      const diff = calculateMetricComparison(createCountMetric(left), createCountMetric(right));
+      expect(diff.comparable).toBe(comparable);
+      expect(diff.delta).toBe(delta);
+      expect(diff.percentChange).toBe(percentChange);
+      if (isBaselineZero !== undefined) expect(diff.isBaselineZero).toBe(isBaselineZero);
+      if (reason) expect(diff.reasonCodes).toContain(reason);
     });
   });
 

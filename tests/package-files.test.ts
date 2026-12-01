@@ -18,8 +18,10 @@ const exportTargets = (value: unknown): string[] => typeof value === 'string' ? 
   : value && typeof value === 'object' ? Object.values(value).flatMap(exportTargets) : [];
 
 // 只看 dry-run 清单，不触发 prepack 构建；dist 由 build:packages 产出，未构建时只校验源码与导出目标。
+// 每行只在各自包目录跑只读的 npm pack --dry-run，行间无共享状态，并发执行把 8 次 npm 冷启动的
+// 串行墙钟压到一批；断言强度与顺序无关，保持逐行全部校验。
 describe('工作区包发布清单', () => {
-  it.each(manifests)('$name 包含每个运行时模块与导出目标，不带测试文件', async ({ name, manifest }) => {
+  it.concurrent.each(manifests)('$name 包含每个运行时模块与导出目标，不带测试文件', async ({ name, manifest }) => {
     const root = join(packagesRoot, name);
     const { stdout } = await execFileAsync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8' });
     const [pack] = JSON.parse(stdout) as Array<{ files: Array<{ path: string }> }>;

@@ -17,24 +17,14 @@ describe('getChatMode 群形态查询', () => {
     clearLarkChatModeCache();
   });
 
-  it('chat_mode=topic 判定为话题群', async () => {
-    chatGetMock.mockResolvedValue({ code: 0, data: { chat_mode: 'topic' } });
-    expect(await getChatMode('cli_a', 'secret', 'oc_1')).toBe('topic');
-  });
-
-  it('group_message_type=thread 判定为话题群（客户端转换的话题群）', async () => {
-    chatGetMock.mockResolvedValue({ code: 0, data: { chat_mode: 'group', group_message_type: 'thread' } });
-    expect(await getChatMode('cli_a', 'secret', 'oc_1')).toBe('topic');
-  });
-
-  it('chat_mode=p2p 判定为私聊', async () => {
-    chatGetMock.mockResolvedValue({ code: 0, data: { chat_mode: 'p2p' } });
-    expect(await getChatMode('cli_a', 'secret', 'oc_dm')).toBe('p2p');
-  });
-
-  it('普通群判定为 group', async () => {
-    chatGetMock.mockResolvedValue({ code: 0, data: { chat_mode: 'group', group_message_type: 'chat' } });
-    expect(await getChatMode('cli_a', 'secret', 'oc_2')).toBe('group');
+  it.each([
+    { title: 'chat_mode=topic 判定为话题群', data: { chat_mode: 'topic' }, chatId: 'oc_1', expected: 'topic' },
+    { title: 'group_message_type=thread 判定为话题群（客户端转换的话题群）', data: { chat_mode: 'group', group_message_type: 'thread' }, chatId: 'oc_1', expected: 'topic' },
+    { title: 'chat_mode=p2p 判定为私聊', data: { chat_mode: 'p2p' }, chatId: 'oc_dm', expected: 'p2p' },
+    { title: '普通群判定为 group', data: { chat_mode: 'group', group_message_type: 'chat' }, chatId: 'oc_2', expected: 'group' }
+  ])('$title', async ({ data, chatId, expected }) => {
+    chatGetMock.mockResolvedValue({ code: 0, data });
+    expect(await getChatMode('cli_a', 'secret', chatId)).toBe(expected);
   });
 
   it('未知枚举/空响应宽容降级为 group', async () => {

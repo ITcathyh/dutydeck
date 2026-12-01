@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';
 import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
 import { buildApp } from './app.js';

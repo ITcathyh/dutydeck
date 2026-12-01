@@ -2,6 +2,7 @@ import { defaultDriverProviders } from '../../../apps/server/src/driver-provider
 import { WorkspaceManager } from './workspace.js';
 import { VerificationManager } from './verification.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from './index.js';
 import { mkdtemp, rm } from 'node:fs/promises';

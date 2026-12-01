@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor as waitForImpl } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type DockEvent, type Session, type Task } from './api';
 import { createEventWindow } from './event-history';
@@ -21,6 +21,10 @@ class MockEventSource implements MockableEventSource {
   closed = false;
   close() { this.closed = true; }
 }
+
+// RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局 configure；这里把 waitFor 轮询压到 5ms，
+// 条件成立即返回，不改变等待/断言语义。本文件的假时钟用例不经过 waitFor。
+const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 
 beforeEach(() => { MockEventSource.instances = []; vi.stubGlobal('EventSource', MockEventSource); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });

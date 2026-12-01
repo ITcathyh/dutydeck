@@ -36,42 +36,40 @@ function renderRow(session: Session) {
 }
 
 describe('SessionRow 归档态状态视觉', () => {
-  it('归档 + failed：文案「已归档」，文字与圆点都不再是失败红', () => {
-    const { dot, label } = renderRow(makeSession('failed', '2026-08-30T00:00:00.000Z'));
-    expect(label.textContent).toBe('已归档');
-    expect(label.className).not.toMatch(/text-danger\b/);
-    expect(label.className).toContain('text-sidebar-text-muted');
-    expect(dot.className).not.toMatch(/bg-danger-solid\b/);
-    expect(dot.className).toContain('bg-neutral-solid');
-  });
-
-  it('归档 + thinking：圆点不呼吸，不暗示任务还在跑', () => {
-    const { dot, label } = renderRow(makeSession('thinking', '2026-08-30T00:00:00.000Z'));
-    expect(label.textContent).toBe('已归档');
-    expect(dot.className).not.toContain('ui-status-pulse');
-    expect(dot.className).toContain('bg-neutral-solid');
-  });
-
-  it('归档 + waiting_for_permission：不留 warning 色，也不呼吸', () => {
-    const { dot, label } = renderRow(makeSession('waiting_for_permission', '2026-08-30T00:00:00.000Z'));
-    expect(label.textContent).toBe('已归档');
-    expect(label.className).not.toContain('--status-warning');
-    expect(dot.className).not.toContain('--status-attention-solid');
-    expect(dot.className).not.toContain('ui-status-pulse');
-  });
-
-  it('未归档 + failed：失败提示照旧是红的，别把正常告警一起修没了', () => {
-    const { dot, label } = renderRow(makeSession('failed'));
-    expect(label.textContent).toBe('失败');
-    expect(label.className).toContain('text-danger');
-    expect(dot.className).toContain('bg-danger-solid');
-  });
-
-  it('未归档 + thinking：以静态蓝点表达进行中', () => {
-    const { dot, label } = renderRow(makeSession('thinking'));
-    expect(label.textContent).toBe('执行中');
-    expect(dot.className).not.toContain('ui-status-pulse');
-    expect(dot.className).toContain('bg-info-solid');
+  // 五行矩阵守的是同一件事：文案、文字色、圆点色、呼吸动画出自同一个状态判断。
+  // 每行的断言强度与原独立用例完全一致（含各自的否定断言）。
+  const archivedAt = '2026-08-30T00:00:00.000Z';
+  it.each<[string, string, string | undefined, (visual: ReturnType<typeof renderRow>) => void]>([
+    ['归档 + failed：文案「已归档」，文字与圆点都不再是失败红', 'failed', archivedAt, ({ dot, label }) => {
+      expect(label.textContent).toBe('已归档');
+      expect(label.className).not.toMatch(/text-danger\b/);
+      expect(label.className).toContain('text-sidebar-text-muted');
+      expect(dot.className).not.toMatch(/bg-danger-solid\b/);
+      expect(dot.className).toContain('bg-neutral-solid');
+    }],
+    ['归档 + thinking：圆点不呼吸，不暗示任务还在跑', 'thinking', archivedAt, ({ dot, label }) => {
+      expect(label.textContent).toBe('已归档');
+      expect(dot.className).not.toContain('ui-status-pulse');
+      expect(dot.className).toContain('bg-neutral-solid');
+    }],
+    ['归档 + waiting_for_permission：不留 warning 色，也不呼吸', 'waiting_for_permission', archivedAt, ({ dot, label }) => {
+      expect(label.textContent).toBe('已归档');
+      expect(label.className).not.toContain('--status-warning');
+      expect(dot.className).not.toContain('--status-attention-solid');
+      expect(dot.className).not.toContain('ui-status-pulse');
+    }],
+    ['未归档 + failed：失败提示照旧是红的，别把正常告警一起修没了', 'failed', undefined, ({ dot, label }) => {
+      expect(label.textContent).toBe('失败');
+      expect(label.className).toContain('text-danger');
+      expect(dot.className).toContain('bg-danger-solid');
+    }],
+    ['未归档 + thinking：以静态蓝点表达进行中', 'thinking', undefined, ({ dot, label }) => {
+      expect(label.textContent).toBe('执行中');
+      expect(dot.className).not.toContain('ui-status-pulse');
+      expect(dot.className).toContain('bg-info-solid');
+    }]
+  ])('%s', (_title, state, archived, assertVisual) => {
+    assertVisual(renderRow(makeSession(state, archived)));
   });
 });
 

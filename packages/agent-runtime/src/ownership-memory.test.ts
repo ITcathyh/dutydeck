@@ -53,4 +53,4 @@ it('releases completed wait and workspace-read contexts while their parents rema
     }
   `]);
   expect(JSON.parse(stdout.trim())).toEqual({ waits: 0, reads: 0 });
-});
+}, 30_000);

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createServer, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { RelayHttpClient } from './client.js';
 import { targetGuard } from '../../../tests/support/target-server.js';
 

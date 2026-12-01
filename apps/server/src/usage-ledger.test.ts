@@ -1,3 +1,4 @@
+import '../../../tests/support/wait-for-defaults.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import type { Session, TaskRequestV1 } from '@dutydeck/shared';

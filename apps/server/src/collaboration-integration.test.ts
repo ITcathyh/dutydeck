@@ -37,7 +37,8 @@ vi.mock('./lark/security-hooks.js', async importOriginal => ({
 
 const scope = { appId: 'cli_collaboration', chatId: 'oc_group' };
 async function eventually(check: () => Promise<boolean>) {
-  for (let count = 0; count < 100; count++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
+  // 5ms 轮询、最多 200 次，总等待上限仍约 1s；条件成立即返回，避免 10ms 粒度的空等。
+  for (let count = 0; count < 200; count++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
   throw new Error('Condition did not converge');
 }
 async function fixture(options: { realAcp?: boolean; scenarios?: ScenarioRegistry; sessionPrompt?: RuntimeOptions['sessionPrompt']; admitTask?: RuntimeOptions['admitTask']; members?: string[]; stopDriver?(sessionId: string): Promise<void>; controlWait?(): Promise<void> } = {}) {

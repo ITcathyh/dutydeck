@@ -2,6 +2,7 @@ import { defaultDriverProviders } from '../../../apps/server/src/driver-provider
 import { runtimeComponents } from '../test-support/components.js';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig, Session, ToolRiskPolicy } from '@dutydeck/shared';
 import { readTaskReport, RuntimeError } from '@dutydeck/shared';

@@ -1,5 +1,6 @@
 import { defaultDriverProviders } from './driver-providers.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';
 import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';

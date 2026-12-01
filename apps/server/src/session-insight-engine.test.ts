@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import '../../../tests/support/wait-for-defaults.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAssetDirectory, resolveSessionInsightEngine } from './session-insight-engine.js';
 import { SESSION_INSIGHT_ENGINE_VERSIONS } from './session-insight-analyzer.js';
@@ -26,8 +27,10 @@ describe('session insight Node locator', () => {
   });
 
   it('executes the actual development entrypoint with an explicit tsx loader on every call', async () => {
+    // 真实 tsx 冷启动在多 worker 共享高负载下可能超过默认 3s 握手预算；这里只放宽等待，
+    // 对入口路径、tsx loader 参数和版本的断言强度不变。
     for (let index = 0; index < 2; index++) {
-      const result = await resolveSessionInsightEngine();
+      const result = await resolveSessionInsightEngine({ handshakeTimeoutMs: 15_000 });
       expect(result.status).toBe('available');
       if (result.status === 'available') {
         expect(result.entrypoint).toMatch(/session-insight-cli\.ts$/);

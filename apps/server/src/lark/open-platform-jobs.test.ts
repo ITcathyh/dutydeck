@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import {
   OpenPlatformConfigurationJobManager,
   type OpenPlatformConfigurationResult,
