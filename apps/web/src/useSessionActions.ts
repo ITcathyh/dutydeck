@@ -180,11 +180,14 @@ export function useSessionActions(activeSessionId: string | undefined, {
   const restart = useMutation({ mutationFn: api.restart, onSuccess: result => { setActionError(undefined); qc.setQueryData<Session[]>(queryKeys.sessions(), current => current?.map(session => session.id === result.id ? result : session)); void qc.invalidateQueries({ queryKey: queryKeys.sessions() }); void qc.invalidateQueries({ queryKey: queryKeys.events(activeSessionId) }); void qc.invalidateQueries({ queryKey: queryKeys.tasks(activeSessionId) }); toastStore.push({ kind: 'success', key: 'restart', title: '任务已重新启动', description: '这是一个全新的 Agent 进程，会从空白上下文开始；之前的对话不会带过来。' }); }, onError: error => { setActionError(error.message); toastStore.push({ kind: 'error', key: 'restart', title: '重新启动失败', description: error.message }); } });
   const resolvePermission = useMutation({ mutationFn: ({ sessionId, permissionId, approved, reason }: { sessionId: string; permissionId: string; approved: boolean; reason?: string }) => reason ? api.permission(sessionId, permissionId, approved, reason) : api.permission(sessionId, permissionId, approved), onSuccess: (_result, variables) => { qc.setQueryData<EventWindow>(queryKeys.events(variables.sessionId), current => { if (!current) return current; const next = current.events.map(event => event.type === 'permission_request' && (event.data.id === variables.permissionId || event.id === variables.permissionId) ? { ...event, data: { ...event.data, status: variables.approved ? 'approved' : 'rejected', ...(variables.reason ? { reason: variables.reason } : {}) } } : event); return { ...current, events: next, previousEvents: undefined, changes: undefined }; }); }, onError: (error, variables) => {
       // 权限已被处理/过期/正在结算属于「决定时对象已变化」，与收件箱同一套 stale 语义：
-      // 清掉旧红色 Banner，改推中性 warning；其余错误仍走会话级红色 Banner。
-      const classified = classifyInboxFailure(error);
-      if (classified.state === 'stale') {
+      // 清掉旧红色 Banner，改推中性提示；其余错误仍走会话级红色 Banner。
+      // 「正在结算」是别处的决定还在提交，结果未定，不能说成已失效。服务端原文是英文，按错误码给中文。
+      const code = error instanceof ApiError ? error.code : undefined;
+      if (classifyInboxFailure(error).state === 'stale') {
         setActionError(undefined);
-        toastStore.push({ kind: 'warning', key: `permission-stale-${variables.permissionId}`, title: '审批已失效', description: `已失效：${classified.message}` });
+        toastStore.push(code === 'PERMISSION_RESOLVING'
+          ? { kind: 'info', key: `permission-stale-${variables.permissionId}`, title: '审批正在提交', description: '这条审批的决定已经在别处提交，请稍候，结果会自动刷新。' }
+          : { kind: 'warning', key: `permission-stale-${variables.permissionId}`, title: '审批已失效', description: code === 'PERMISSION_EXPIRED' ? '这条审批已过期，或发起它的 Agent 已不在运行。' : '这条审批已经处理过，或已不再等待。' });
       } else {
         setActionError(error.message);
       }

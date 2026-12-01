@@ -47,13 +47,13 @@ afterEach(() => {
 });
 
 describe('useSessionActions.resolvePermission 审批失败分流', () => {
+  // 服务端原文（packages/agent-runtime human-waits）是英文；卡片只显示按错误码给出的中文说明。
   it.each([
-    ['PERMISSION_NOT_FOUND', '权限请求不存在或已被删除'],
-    ['PERMISSION_EXPIRED', '权限请求已过期'],
-    ['PERMISSION_RESOLVING', '权限请求正在结算中']
-  ])('stale 码 %s：清空红色 Banner、推中性 warning toast、保留查询失效', async (code, message) => {
+    ['PERMISSION_NOT_FOUND', 'Permission request is no longer active', 404, '这条审批已经处理过，或已不再等待。'],
+    ['PERMISSION_EXPIRED', 'The original approval driver is unavailable', 409, '这条审批已过期，或发起它的 Agent 已不在运行。']
+  ])('stale 码 %s：清空红色 Banner、推中文中性 warning toast、保留查询失效', async (code, message, status, description) => {
     const { hook, setActionError, pushToast, invalidateQueries, permission } = setup();
-    permission.mockRejectedValueOnce(new ApiError(message, code, 409));
+    permission.mockRejectedValueOnce(new ApiError(message, code, status));
 
     await act(async () => {
       await expect(hook.result.current.resolveActivePermission('p1', true)).rejects.toBeInstanceOf(ApiError);
@@ -65,12 +65,32 @@ describe('useSessionActions.resolvePermission 审批失败分流', () => {
       kind: 'warning',
       key: 'permission-stale-p1',
       title: '审批已失效',
-      description: `已失效：${message}`
+      description
     }));
+    expect(JSON.stringify(toastStore.getSnapshot())).not.toContain(message);
     // spy 默认 callThrough，真实 toast 通道里应能查到这条 warning。
     expect(toastStore.getSnapshot()).toEqual([expect.objectContaining({ kind: 'warning', key: 'permission-stale-p1' })]);
     expect(invalidateQueries).toHaveBeenCalledWith(expect.objectContaining({ queryKey: queryKeys.events('s1') }));
     expect(invalidateQueries).toHaveBeenCalledWith(expect.objectContaining({ queryKey: queryKeys.sessions() }));
+  });
+
+  it('PERMISSION_RESOLVING 是另一处正在提交：中性提示，不说审批已失效', async () => {
+    const { hook, setActionError, pushToast, invalidateQueries, permission } = setup();
+    permission.mockRejectedValueOnce(new ApiError('Permission decision is already being submitted', 'PERMISSION_RESOLVING', 409));
+
+    await act(async () => {
+      await expect(hook.result.current.resolveActivePermission('p1', true)).rejects.toBeInstanceOf(ApiError);
+    });
+
+    expect(setActionError).toHaveBeenCalledWith(undefined);
+    expect(pushToast).toHaveBeenCalledWith({
+      kind: 'info',
+      key: 'permission-stale-p1',
+      title: '审批正在提交',
+      description: '这条审批的决定已经在别处提交，请稍候，结果会自动刷新。'
+    });
+    expect(JSON.stringify(toastStore.getSnapshot())).not.toContain('失效');
+    expect(invalidateQueries).toHaveBeenCalledWith(expect.objectContaining({ queryKey: queryKeys.events('s1') }));
   });
 
   it('普通权限拒绝 PERMISSION_DENIED 保持红色 Banner 原文，不推 warning toast', async () => {
