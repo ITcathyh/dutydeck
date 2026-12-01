@@ -12,7 +12,7 @@ import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRelayAskStore } from '../relay-ask-store.js';
 import { WorkspaceApprovals } from '../workspace-approvals.js';
 import { buildLarkCard, createLarkCardService, larkCardSafeLimits } from './service.js';
-import { defaultHighRiskPattern } from './config.js';
+import { defaultHighRiskPattern, larkBotsConfigKey } from './config.js';
 import { LarkWorkflowInteractions, countCardComponents, larkPermissionTimeoutReason, type LarkInteraction, type LarkInteractionContext } from './workflow-interactions.js';
 import type { LarkCardService } from './service.js';
 import type { AgentEvent, PermissionRequestData, TaskRecord } from '@dutydeck/shared';
@@ -123,8 +123,9 @@ const deferred = () => {
 
 describe('过期的普通提问被引用回复', () => {
   // 现行提问（带 requestId）超时、这一轮已结束：授权必然不过，只有发起人引用旧卡的文字回复提前拿到过期说明。
-  const setup = async (overrides: Partial<LarkInteraction> = {}, status = 'expired') => {
+  const setup = async (overrides: Partial<LarkInteraction> = {}, status = 'expired', bot: Record<string, unknown> = {}) => {
     const { directory, repositories } = await openDatabase();
+    await repositories.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'app_one', appSecret: 'test-secret', ...bot }]));
     const record = interaction({ state: 'expired', event: larkMessage({ senderOpenId: 'ou_owner' }), ...overrides });
     await persistInteraction(repositories.config, record);
     const { runtime } = makeRuntime([runningTask({ status: 'completed' })], []);
@@ -169,6 +170,17 @@ describe('过期的普通提问被引用回复', () => {
     const h = await setup({ event: larkMessage({ senderOpenId: 'ou_owner', chatType: 'p2p' }) });
     try {
       await expect(h.quote('ou_owner')).rejects.toMatchObject({ message: expect.stringContaining('超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请直接发新消息，Agent 会收到你的补充。发送 /status 查看任务状态。') });
+    } finally { await h.close(); }
+  });
+
+  // 私聊按话题分会话时顶层新消息会开新会话，Agent 收不到补充，所以指向原话题。
+  it.each([
+    ['提问卡在话题里', { threadId: 'omt_topic' }, {}],
+    ['设为每条顶层消息一个话题', {}, { p2pMode: 'thread' }]
+  ] as const)('私聊里%s时写「在本话题里发新消息」', async (_case, event, bot) => {
+    const h = await setup({ event: larkMessage({ senderOpenId: 'ou_owner', chatType: 'p2p', ...event }) }, 'expired', bot);
+    try {
+      await expect(h.quote('ou_owner')).rejects.toMatchObject({ message: expect.stringContaining('要补充答案，请在本话题里发新消息，Agent 会收到你的补充。') });
     } finally { await h.close(); }
   });
 });
@@ -225,7 +237,8 @@ describe('persistent Lark workflow interactions', () => {
       const { runtime } = makeRuntime([runningTask()], permissions);
       const { service, reply } = makeService();
       const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
-      await workflow.observe(context(), agentEvent('permission_request', permissions[0]));
+      // 发起人能批准：飞书里没人能批准的卡不给引用回复脚注。
+      await workflow.observe(context({ event: larkMessage({ senderOpenId: 'ou_alice' }) }), agentEvent('permission_request', permissions[0]));
       expect(JSON.stringify(reply.mock.calls)).not.toContain('synthetic-secret');
       expect(service.uploadFile).not.toHaveBeenCalled();
       expect(service.replyFile).not.toHaveBeenCalled();
@@ -1622,7 +1635,7 @@ describe('权限卡截止时间与自动拒绝', () => {
       const { permissions, runtime } = livePermissions('perm_fallback_hint');
       const { service, reply } = makeService();
       const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
-      await workflow.observe(context(), agentEvent('permission_request', permissions[0]));
+      await workflow.observe(context({ event: larkMessage({ senderOpenId: 'ou_alice' }) }), agentEvent('permission_request', permissions[0]));
       const card = replies(reply)[0]!;
       const hintIndex = card.elements.findIndex((element: any) => typeof element.content === 'string' && element.content.includes('按钮无响应时'));
       expect(hintIndex).toBeGreaterThanOrEqual(0);
@@ -1912,6 +1925,7 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
       expect(mentionOf(bobCard)).toBe('<at id=ou_bob></at>');
       expect(JSON.stringify(bobCard)).not.toContain('ou_alice');
       expect(JSON.stringify(bobCard)).not.toContain('需要在 Web 上处理');
+      expect(JSON.stringify(bobCard)).toContain('引用本卡回复 `/approve`');
       // 「本会话允许」只给能批准的发起人。
       expect(buttonIds(bobCard)).toEqual(['workflow_approve', 'workflow_reject']);
 
@@ -1923,6 +1937,8 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
       expect(mentionOf(webCard)).toBeUndefined();
       expect(JSON.stringify(webCard)).not.toContain('<at ');
       expect(JSON.stringify(webCard)).toContain('飞书里没有人能批准这条请求，需要在 Web 上处理。');
+      // 飞书里没人能批准时，不再同时提示引用回复 /approve。
+      expect(JSON.stringify(webCard)).not.toContain('/approve');
       expect(buttonIds(webCard)).toEqual(['workflow_approve', 'workflow_reject']);
     } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
   });

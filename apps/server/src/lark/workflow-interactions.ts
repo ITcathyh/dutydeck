@@ -3,6 +3,7 @@ import { clearTaskReportSafely } from '@dutydeck/shared';
 import { formatUnknownTaskTime as deadlineText } from '../task-resolution.js';
 import { larkMessageAnchor } from './message-anchor.js';
 import { describeLarkTaskRecovery } from './task-recovery.js';
+import { readLarkConfig } from './config.js';
 import { cleanPermissionRejectReason, freeTextInputMaxBytes, freeTextInputMaxLength, freeTextInputViolation, permissionDisplayText, permissionRejectReasonHint, permissionRejectReasonMaxLength, timeLoop } from '@dutydeck/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentEvent, ConfigRepository, PermissionRequestData, PolicyAction } from '@dutydeck/shared';
@@ -483,8 +484,11 @@ export class LarkWorkflowInteractions {
     }
     const deadline = record.expiresAt ? `回答截止时间：${deadlineText(record.expiresAt)}。\n\n` : '';
     // 普通提问：引用这张旧卡回复会被拦（这段文字也是被拦时的回复），所以只指向发新消息；话题里不 @ 的消息过期后不再被接住。
+    // 私聊按话题分会话（p2pMode=thread）时顶层新消息会开新会话，所以私聊里提问卡在话题中或按话题分会话时指向本话题。
     if (record.kind === 'ask' && !record.durable) {
-      const send = isGroupChat(record.event.chatType) ? '在本话题 @机器人 发新消息' : '直接发新消息';
+      const send = isGroupChat(record.event.chatType) ? '在本话题 @机器人 发新消息'
+        : record.event.threadId || (await readLarkConfig(this.store, record.appId, { readOnly: true }).catch(() => undefined))?.p2pMode === 'thread'
+          ? '在本话题里发新消息' : '直接发新消息';
       // 只有提问真的到了截止时间才说没等到回答；任务结束、会话停止等其他原因按中性说法。
       return this.broker?.get(record.nativeId)?.status === 'expired'
         ? `${deadline}超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请${send}，Agent 会收到你的补充。发送 /status 查看任务状态。`
@@ -1034,7 +1038,8 @@ export class LarkWorkflowInteractions {
       ...(record.expiresAt && !(kind === 'ask' && record.adhdMode === true) ? [{ tag: 'markdown', element_id: 'workflow_deadline', text_size: 'notation', content: kind === 'permission'
         ? permissionDeadlineNotice(record.expiresAt)
         : `回答截止时间：${deadlineText(record.expiresAt)}。超时后请发送 /status 查看任务状态。` }] : []),
-      ...(kind === 'permission' ? [{ tag: 'markdown' as const, text_size: 'notation' as const,
+      // 飞书里没人能批准时，引用回复同样会被拒，不给这条提示。
+      ...(kind === 'permission' && approvers.length ? [{ tag: 'markdown' as const, text_size: 'notation' as const,
         content: '按钮无响应时，引用本卡回复 `/approve` 或 `/reject` 即可处理。' }] : [])
     ];
     // 结构化问答仅在开关开启且记录本身带选项时渲染；持久记录缺 structured（升级前的卡）
