@@ -21,7 +21,7 @@ describe('Claude API errors on the failure card', () => {
   });
 
   it.each([
-    ['rate_limit', record('rate_limit', "You've hit your session limit · resets 9:40pm (Asia/Shanghai)", 429), '额度约在 9:40pm (Asia/Shanghai) 重置'],
+    ['rate_limit', record('rate_limit', "You've hit your session limit · resets 9:40pm (Asia/Shanghai)", 429), '约在 9:40pm (Asia/Shanghai) 重置'],
     ['authentication_failed', record('authentication_failed', 'Please run /login · API Error: 401 OAuth access token has expired.', 401), '重新登录 Claude Code（/login）'],
     ['server_error', record('server_error', 'API Error: 529 Overloaded.', 529), 'Claude Code 已在内部重试过。请稍后重发'],
     ['model_not_found', record('model_not_found', "There's an issue with the selected model (x-model).", 404), '检查 Agent 配置或 /new 的 --model 参数'],

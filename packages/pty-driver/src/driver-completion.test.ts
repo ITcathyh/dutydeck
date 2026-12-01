@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCliAdapter, pinnedSessionUuid } from '@dutydeck/cli-adapters';
-import type { NormalizedDriverEvent } from '@dutydeck/shared';
+import { isBackgroundFollowup, type NormalizedDriverEvent } from '@dutydeck/shared';
 import type { SessionBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
 
@@ -234,8 +234,12 @@ describe('PTY result completion with a real terminal snapshot and transcript', (
       .toEqual([['prompt_assembly', 'written'], ['prompt_assembly', 'written'], ['input_receipt', 'pending'], ['input_receipt', 'confirmed']]);
     expect(events.find(event => event.type === 'error')).toMatchObject({
       sourceId: 'claude-api-error:api-error-1',
-      data: { code: 'claude_api_rate_limit', message: expect.stringContaining('额度约在 9:40pm (Asia/Shanghai) 重置') },
+      data: { code: 'claude_api_rate_limit', message: expect.stringContaining('约在 9:40pm (Asia/Shanghai) 重置') },
     });
+    // Claude Code may continue this turn by itself after the reset: ask for 「继续」 rather than a resend.
+    const hint = String(events.find(event => event.type === 'error')?.data.message).split('\n原文：')[0];
+    expect(hint).toContain('回复「继续」');
+    expect(hint).not.toMatch(/请[^。；]*重发/);
     // Nothing carries over into the next turn.
     submitted = false;
     const next = driver.send('再试一次');
@@ -282,5 +286,156 @@ describe('PTY result completion with a real terminal snapshot and transcript', (
     expect(settled).toBe(true);
     expect(events.filter(event => event.type === 'completed')).toHaveLength(1);
     expect(events.some(event => event.type === 'text' && event.data.text === '增量完成输出')).toBe(true);
+  });
+});
+
+// Same real driver, but transcript records carry `uuid`/`parentUuid` chains,
+// which the fixture above omits.
+describe('PTY completion with uuid-chained Claude transcripts', () => {
+  let directory: string;
+  let driver: PtyCliDriver;
+  let output: (data: string) => void;
+  let events: NormalizedDriverEvent[];
+  let transcript: string;
+  let submitted: boolean;
+  let deferHuman: boolean;
+  let deferredPrompt: string;
+  let humans: number;
+  let lastUuid: string | null;
+
+  const rec = (record: Record<string, unknown>) => {
+    appendFileSync(transcript, JSON.stringify({ isSidechain: false, timestamp: new Date().toISOString(), parentUuid: lastUuid, ...record }) + '\n');
+    lastUuid = record.uuid as string;
+  };
+  const human = (prompt: string) => { humans++; rec({ uuid: `h${humans}`, type: 'user', origin: { kind: 'human' }, promptSource: 'typed', turnOrigin: 'human', message: { role: 'user', content: prompt } }); };
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    directory = mkdtempSync(join(tmpdir(), 'dutydeck-completion-'));
+    const project = join(directory, 'projects', realpathSync(directory).replace(/[^A-Za-z0-9-]/g, '-'));
+    mkdirSync(project, { recursive: true });
+    transcript = join(project, `${pinnedSessionUuid('ses_completion-fixture')}.jsonl`);
+    writeFileSync(transcript, '');
+    events = []; submitted = false; deferHuman = false; deferredPrompt = ''; humans = 0; lastUuid = null;
+    const backend: SessionBackend = {
+      kind: 'pty', spawn() {}, write() {}, resize() {}, kill() {}, onExit() {},
+      onData(callback) { output = callback; }, interrupt() {}
+    };
+    driver = new PtyCliDriver({
+      agent: { id: 'claude-code', name: 'Claude', command: 'unused', args: [], protocol: 'pty-cli', cwd: directory,
+        env: { CLAUDE_CONFIG_DIR: directory }, permissionMode: 'full-trust', timeout: 60,
+        capabilities: { pause: false, resume: true }, builtin: false },
+      adapter: { ...createCliAdapter('claude-code'), prepareInput: undefined, writeInput(_backend, prompt) {
+        submitted = true;
+        // Claude busy with the continuation queues the typed prompt and persists it later.
+        if (deferHuman) deferredPrompt = prompt; else human(prompt);
+        return undefined;
+      } },
+      backend, sessionId: 'ses_completion-fixture', onEvent: event => events.push(event), onExit() {}
+    });
+    await driver.start();
+    output(repaint(`Claude Code v2.1.267\n${directory}\n────────────────\n❯ \n────────────────\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+
+  afterEach(async () => {
+    await driver?.stop();
+    vi.useRealTimers();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const waitForSubmission = async () => {
+    for (let attempt = 0; attempt < 30 && !submitted; attempt++) await Promise.resolve();
+    expect(submitted).toBe(true);
+  };
+  const assistantText = (uuid: string, text: string) => rec({ uuid, type: 'assistant', message: { id: uuid, role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+  const duration = (uuid: string) => rec({ uuid, type: 'system', subtype: 'turn_duration', durationMs: 1, isMeta: false });
+  const notice = (uuid: string, content: string) => rec({ uuid, type: 'system', subtype: 'informational', content, level: 'notice', isMeta: false });
+  const waitFooter = 'Continuing automatically at 3:45pm · Esc to cancel';
+
+  // A Stop hook (a user hook or /goal) that blocks makes Claude continue the same turn: the transcript has the
+  // rejected draft's `end_turn`, then a meta `Stop hook feedback:` prompt and `stop_hook_summary`, then the
+  // rewrite and only then `turn_duration`. SYNTHETIC records shaped after the botmux #4046 regression fixtures.
+  it('waits through a Stop hook rejection and ends the turn on the rewritten answer', async () => {
+    // An earlier turn shows this Claude writes `turn_duration`, so `end_turn` alone no longer ends a turn.
+    const warmup = driver.send('你好');
+    await waitForSubmission();
+    assistantText('w1', '你好。'); duration('w1d');
+    output(repaint(`你好。\n✻ Cooked for 1s\n❯\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(600);
+    await warmup;
+    submitted = false;
+    const before = events.length;
+    let settled = false;
+    const pending = driver.send('写结论').then(() => { settled = true; });
+    await waitForSubmission();
+    assistantText('a1', '第一版草稿（被打回）');
+    // Worst case: the screen already looks idle while the Stop hook decides.
+    output(repaint(`第一版草稿（被打回）\n✻ Cooked for 2s\n❯\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(settled).toBe(false);
+    rec({ uuid: 'fb1', type: 'user', isMeta: true, message: { role: 'user', content: 'Stop hook feedback:\n结论缺少校验结果，请先跑校验再重写' } });
+    rec({ uuid: 's1', type: 'system', subtype: 'stop_hook_summary', hookCount: 1, hookErrors: ['结论缺少校验结果，请先跑校验再重写'], preventedContinuation: false, stopReason: '' });
+    output(repaint(`Stop hook feedback: 结论缺少校验结果\n✻ Frolicking…\n${busyFooter}`));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(false);
+    assistantText('a2', '最终结论：校验已通过。');
+    rec({ uuid: 's2', type: 'system', subtype: 'stop_hook_summary', hookCount: 1, hookErrors: [], preventedContinuation: false, stopReason: '' });
+    duration('d1');
+    output(repaint(`最终结论：校验已通过。\n✻ Cooked for 9s\n❯\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await pending;
+    const turn = events.slice(before).filter(event => event.type !== 'raw_terminal' && event.type !== 'status');
+    expect(turn.filter(event => event.type === 'completed')).toHaveLength(1);
+    expect(turn.at(-1)?.type).toBe('completed');
+    // The rewritten answer is the turn's last output; the feedback prompt is not an answer.
+    expect(turn.at(-2)).toMatchObject({ type: 'text', data: { text: '最终结论：校验已通过。', nativeTurnId: 'h2' } });
+    expect(turn.some(event => String(event.data?.text ?? '').includes('Stop hook feedback'))).toBe(false);
+  });
+
+  // Claude Code continues a usage-limited turn by itself once a claude.ai limit resets. SYNTHETIC records:
+  // the meta `auto_continuation` prompt shape is inferred from Claude Code 2.1.325 binary strings, not captured.
+  it('keeps the continuation answer out of a turn typed while the continuation runs (b2-late)', async () => {
+    const first = driver.send('修复构建');
+    await waitForSubmission();
+    rec({ uuid: 'a1', type: 'assistant', message: { id: 'a1', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a1-t', name: 'Bash', input: { command: 'make' } }] } });
+    rec({ uuid: 'e1', type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', apiErrorStatus: 429,
+      message: { id: 'e1', role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: "You've hit your session limit · resets 3:45pm (Asia/Shanghai)" }] } });
+    duration('d1');
+    notice('n1', 'Usage limit reached · continuing automatically at 3:45pm · esc to cancel');
+    output(repaint(`⎿ You've hit your session limit · resets 3:45pm (Asia/Shanghai)\n✻ Cooked for 3s\n❯\n${waitFooter}\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(600);
+    await first;
+    expect(events.filter(event => event.type === 'error').map(event => event.data.code)).toEqual(['claude_api_rate_limit']);
+
+    notice('f1', 'Usage limit reset · Continuing automatically');
+    rec({ uuid: 'c1', type: 'user', isMeta: true, origin: { kind: 'auto-continuation' }, turnOrigin: 'auto_continuation',
+      message: { role: 'user', content: 'Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.' } });
+    output(repaint(`Usage limit reset · Continuing automatically\n✻ Frolicking…\n${busyFooter}`));
+    await vi.advanceTimersByTimeAsync(1_000);
+    submitted = false; deferHuman = true;
+    const before = events.length;
+    let settled = false;
+    const next = driver.send('现在状态如何').then(() => { settled = true; });
+    await waitForSubmission();
+    output(repaint(`❯ 现在状态如何\n✻ Frolicking…\n${busyFooter}`));
+    await vi.advanceTimersByTimeAsync(1_000);
+    assistantText('c1a', '续跑完成：构建已修复。'); duration('c1d');
+    output(repaint(`续跑完成：构建已修复。\n✻ Cooked for 9s\n❯\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(settled).toBe(false);
+    deferHuman = false; human(deferredPrompt);
+    output(repaint(`❯ 现在状态如何\n✻ Frolicking…\n${busyFooter}`));
+    await vi.advanceTimersByTimeAsync(1_000);
+    assistantText('a3', '状态良好。'); duration('d3');
+    output(repaint(`状态良好。\n✻ Cooked for 2s\n❯\n${idleFooter}`));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await next;
+    const turn = events.slice(before);
+    expect(turn.filter(event => event.type === 'text' && !isBackgroundFollowup(event)).map(event => [event.data.text, event.data.nativeTurnId]))
+      .toEqual([['状态良好。', 'h2']]);
+    expect(turn.filter(event => event.type === 'text' && isBackgroundFollowup(event)).map(event => [event.data.text, event.data.nativeTurnId]))
+      .toEqual([['续跑完成：构建已修复。', undefined]]);
+    expect(turn.filter(event => event.type === 'completed')).toHaveLength(1);
   });
 });

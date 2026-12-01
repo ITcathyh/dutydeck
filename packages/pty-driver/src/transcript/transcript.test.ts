@@ -359,7 +359,7 @@ const apiErrorRecord = (error: string, text: string, apiErrorStatus?: number) =>
 });
 const apiErrorForms = [
   { name: 'rate_limit', record: apiErrorRecord('rate_limit', "You've hit your session limit · resets 9:40pm (Asia/Shanghai)", 429),
-    hint: 'Claude 上游限流或额度已用尽，额度约在 9:40pm (Asia/Shanghai) 重置。请等额度恢复后再重发，或换用其他模型。', code: 'claude_api_rate_limit' },
+    hint: 'Claude 额度已用完，约在 9:40pm (Asia/Shanghai) 重置。重置后回复「继续」让它接着做，不要重发原消息：用 claude.ai 订阅登录时，Claude Code 可能已在重置后自动继续这一轮。', code: 'claude_api_rate_limit' },
   { name: 'server_error', record: apiErrorRecord('server_error', 'API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check https://status.claude.com.', 529),
     hint: 'Claude 上游暂时不可用（过载、服务端错误或网络中断），Claude Code 已在内部重试过。请稍后重发。', code: 'claude_api_server_error' },
   { name: 'authentication_failed', record: apiErrorRecord('authentication_failed', 'Please run /login · API Error: 401 OAuth access token has expired. Re-authenticate to continue.', 401),
@@ -382,6 +382,17 @@ describe('Claude API-error records', () => {
     });
     // Still not model output: the plain mapper never emits it.
     expect(mapClaudeEntry(record)).toBeUndefined();
+  });
+
+  // Synthetic bodies: auto-continue applies only to claude.ai usage limits, which carry a reset time.
+  it.each([
+    ['billing_error', 'Credit balance is too low', 400],
+    ['rate_limit', 'API Error: 429 Too Many Requests', 429],
+  ] as const)('keeps the plain hint for %s without a reset time', (error, text, status) => {
+    expect(claudeApiError(apiErrorRecord(error, text, status))?.data).toMatchObject({
+      code: `claude_api_${error}`, retryable: false,
+      message: `Claude 上游限流或额度已用尽。请等额度恢复后再重发，或换用其他模型。\n原文：${text}`,
+    });
   });
 
   it('quotes only a redacted first line of at most 300 characters', () => {

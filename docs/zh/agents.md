@@ -152,11 +152,13 @@ Kiro 3.x 未验证：Kiro 3.0.0 发布说明称 Kiro CLI 已改为单个独立�
 
 不要在 Dutydeck 里打开 Claude 的 `CLAUDE_CODE_RETRY_WATCHDOG`：它等额度重置时没有输出、进程 CPU 也不活跃，会被终端任务的空闲超时（Agent 的 `timeout`，默认 600 秒）当作卡死结束。
 
+Claude Code 2.1.234 起，用 claude.ai 订阅登录时撞到额度上限，默认会在原会话等到额度重置，再自己继续被打断的那一轮（设置项 `autoContinueAtUsageLimit`；走网关或 API key 时没有这个行为）。Dutydeck 不改这个设置：撞额度的那一轮照常按失败结束；报错带重置时间时，提示建议重置后在原话题回复「继续」，不要重发原消息。已经自动续跑时，「继续」不会让它从头重做；没有续跑时（走网关、续跑被取消），「继续」也能接着做。续跑的输出目前只在 Web 会话页显示为后台任务结果，飞书话题里看不到；它不算进任何一轮，也不会被当成你下一条消息的回答。不想自动续跑，在你自己的 `~/.claude/settings.json` 里写 `"autoContinueAtUsageLimit": false`。机器人配了兜底 Agent 时，因 Claude 限流或额度耗尽切换到兜底，会先停掉原 Claude 会话，免得它在额度重置后把同一请求再做一遍；原会话没能确认停止时不切换，结果卡上会注明。
+
 Claude Code / Seed / Relay / Genius 的终端默认带 `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`：Claude 2.1.319 起会把 MCP 服务以 task 方式运行的工具调用转到后台，结果不再归本轮；设了这个变量，MCP 工具结果留在本轮里，长时间的 MCP 调用会一直占着这一轮。要恢复转后台，在 Agent env 里设 `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=0`；`~/.claude/settings.json` 的 `env` 里的同名值也优先于这个默认值。旧版 Claude 不认这个变量；已经在跑的终端要重新拉起才会带上。
 
 机器人把 `claudeAutoMemory` 设为 `off` 后，它的群聊会话里新拉起的 Claude 进程带 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`（Claude Code / Seed / Relay / Genius 终端和内置的 ACP Claude；范围见 [features.md](features.md)）。它和上面的默认值在同一层：Agent env、`~/.claude/settings.json` 或项目 `.claude/settings.json` 的 `env` 里显式设了同名变量时以用户的值为准（`0` / `false` 会强制打开 auto memory）。Claude 设置里的 `autoMemoryEnabled: true` 压不过这个变量，要在某个 Agent 上保留 auto memory，请把机器人设置改回 `inherit`。开关只有这一个设置，不要靠给 Agent 加大写 env 来切换：ACP Agent 原本没有大写 env 时，加上后启动方式会从直接启动改为 launcher，该 Agent 已有的持久化 ACP 会话恢复时会报身份冲突。切换设置不会重建已有会话：终端和 ACP（受控与本地会话都一样）都在下次拉起 Claude 进程时生效并续接原会话，已经在跑的进程不受影响。
 
-不要在给 Dutydeck 用的 Claude 里打开 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`：Claude 恢复会话时可能自己重跑中断的那一轮，和 Dutydeck「结果未知不自动重发」冲突。
+不要在 Agent env 或 `~/.claude/settings.json` 的 `env` 里打开 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`：Claude 恢复会话时会自己重跑被中断的那一轮，绕过 Dutydeck「结果未知不自动重发」。
 
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS` 限制 Claude Code 大多数请求的单次输出 token 上限。当前官方[环境变量参考](https://code.claude.com/docs/en/env-vars)写明：已识别模型的默认值与上限随模型而异，设置值超过模型上限时 Claude Code 会把它压到该上限；对 Claude Code 无法识别的模型 ID，默认是 32000、上限是 128000。这些数值随版本和模型变化，下面的 `64000` 只是占位示例，配置前以所用版本的官方文档为准。不同版本对「`max_tokens` 撞限后是否自动重试」的行为也有变化：2.1.329 曾移除 2.1.326 引入的撞限自动重试（同条说明建议网关模型输出更小时改用本变量），2.1.330 已回退这一移除；如果依赖撞限后的自动续跑，以所用版本的 [CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) 为准，不要按某个旧版本的行为预设。
 

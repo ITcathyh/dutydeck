@@ -327,8 +327,11 @@ function apiErrorHint(kind: string, status: unknown, text: string): { hint: stri
     case 'rate_limit':
     case 'billing_error': {
       const reset = /\bresets?\s+(?:at\s+)?([^·\n]+)/i.exec(text)?.[1]?.trim().replace(/[.。]$/, '');
-      return { code, retryable: false,
-        hint: `Claude 上游限流或额度已用尽${reset ? `，额度约在 ${reset} 重置` : ''}。请等额度恢复后再重发，或换用其他模型。` };
+      // A reset time marks a claude.ai usage limit, which Claude Code may continue by itself after the reset.
+      // Gateway or API-key 429s and billing failures keep the plain advice.
+      return { code, retryable: false, hint: kind === 'rate_limit' && reset
+        ? `Claude 额度已用完，约在 ${reset} 重置。重置后回复「继续」让它接着做，不要重发原消息：用 claude.ai 订阅登录时，Claude Code 可能已在重置后自动继续这一轮。`
+        : `Claude 上游限流或额度已用尽${reset ? `，额度约在 ${reset} 重置` : ''}。请等额度恢复后再重发，或换用其他模型。` };
     }
     case 'authentication_failed':
     case 'oauth_org_not_allowed':
@@ -865,16 +868,22 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
   }
 
   /**
-   * Whether `entry` belongs to a turn Claude started from a session scheduled
-   * task. Claude Code 2.1.318 writes such a turn's prompt as a meta `user`
-   * record with `turnOrigin: 'scheduled'` (after a `system/scheduled_task_fire`
-   * record), and the turn's own records descend from it by `parentUuid`. Only
-   * that measured shape is recognised; a business input ends the chain even
-   * when Claude parents it on the scheduled turn's last record.
+   * Whether `entry` belongs to a turn Claude started by itself rather than for
+   * a business input. Claude Code 2.1.318 writes a session scheduled task's
+   * prompt as a meta `user` record with `turnOrigin: 'scheduled'` (after a
+   * `system/scheduled_task_fire` record). After a claude.ai usage limit resets,
+   * Claude Code (2.1.234+, subscription login) continues the limited turn with
+   * a meta `user` record with `turnOrigin: 'auto_continuation'`; that shape is
+   * inferred from 2.1.325 binary strings, not captured. Claude also tags a
+   * dialog answer given inside a running turn that way, so it counts only when
+   * no receipt is open (none bound, or the bound one already ended). The turn's
+   * own records descend from the prompt by `parentUuid`; a business input ends
+   * the chain even when Claude parents it on the turn's last record.
    */
   private observeScheduledTurn(entry: any, businessInput: boolean): boolean {
     if (entry?.isSidechain === true || businessInput || typeof entry?.uuid !== 'string') return false;
-    const scheduled = (entry.type === 'user' && entry.turnOrigin === 'scheduled')
+    const scheduled = (entry.type === 'user' && (entry.turnOrigin === 'scheduled'
+        || (entry.turnOrigin === 'auto_continuation' && entry.isMeta === true && (!this.terminalScope || this.turnTerminal))))
       || (typeof entry.parentUuid === 'string' && this.scheduledEntries.has(entry.parentUuid));
     if (!scheduled) return false;
     this.scheduledEntries.add(entry.uuid);
