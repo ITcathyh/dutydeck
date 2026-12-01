@@ -870,7 +870,8 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await h.coordinator.handle(event('om_task', '开始工作'), h.config);
     await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
     const first = (await h.interactions()).find(item => item.kind === 'ask')!;
-    expect(h.broker.get(first.nativeId)).toMatchObject({ mode: 'return-answer', status: 'pending' });
+    // 提问只有 1 秒超时，负载高时发卡就可能超过它，所以这里不断言仍是 pending。
+    expect(h.broker.get(first.nativeId)).toMatchObject({ mode: 'return-answer' });
     await vi.waitFor(() => expect(h.broker.get(first.nativeId)?.status).toBe('expired'), { timeout: 3_000 });
     const expired = '超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请在本话题 @机器人 发新消息，Agent 会收到你的补充。发送 /status 查看任务状态。';
     await vi.waitFor(() => expect(JSON.stringify(h.cards.get(first.cardId!))).toContain(expired));

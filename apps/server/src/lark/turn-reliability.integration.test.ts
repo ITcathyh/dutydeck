@@ -910,7 +910,7 @@ describe('Agent 没确认停下时点过程卡按钮（K2-0）', () => {
   it.each([['unknown', false], ['busy', true]] as const)('三个按钮都不生效也不谎报（Agent 状态 %s）：卡面、账本、停下记录都不变，不停 Agent，回执是中文并指向提醒卡', async (_state, busy) => {
     const { h, sessionId, saved, cardId } = await notIdle(busy);
     const before = h.lastUpdate(cardId);
-    const failure = 'Agent 可能还在执行，现在无法确认。可以用下方提醒卡处理（会先停掉原 Agent），或等它停下后再点。';
+    const failure = 'Agent 可能还在执行。请等它停下后再点；如果它一直没反应，可以用下方提醒卡处理（Agent 状态认不出时会先停掉它）。';
     expect(await press(h, 'abandon_turn', cardId)).toEqual({ type: 'warning', content: `没能放弃：${failure}` });
     expect(await press(h, 'continue_in_place', cardId)).toEqual({ type: 'warning', content: `没能在原对话继续：${failure}` });
     expect(await press(h, 'replay_turn', cardId)).toEqual({ type: 'warning', content: `没能重新执行：${failure}` });
@@ -919,6 +919,36 @@ describe('Agent 没确认停下时点过程卡按钮（K2-0）', () => {
     expect(await phase(h)).toBe('held');
     expect((await h.coordinator.parts.reconcile.unresolvedTurns(sessionId)).map(task => task.id)).toEqual([saved.runtime_task_id]);
     expect(h.agentState.stops).toBe(0);
+    expect(h.prompts).toHaveLength(1);
+  });
+
+  it('过程卡「重新执行」没结算成功、交还认领后，停下记录仍带原事实；之后补发的提醒卡不推荐直接重新执行', async () => {
+    const h = await topic();
+    h.agentState.idle = false;
+    h.agentState.busy = true;
+    // 提醒卡记录还没建立：读不到这一轮的核对信息时不发提醒卡。
+    const inspect = vi.spyOn(h.runtime, 'inspectUnknownTask').mockRejectedValue(new Error('暂时读不到'));
+    await unconfirmedTurn(h);
+    const { sessionId, saved } = await h.mapping();
+    const cardId = saved.card_message_id!;
+    await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
+    const before = JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}');
+    expect(before).toMatchObject({ phase: 'held', redispatch: { running: true, code: 'DRIVER_INPUT_UNCONFIRMED', agent: 'Fixture' } });
+    expect(h.unknownNotice()).toBeUndefined();
+
+    expect(await press(h, 'replay_turn', cardId)).toEqual({ type: 'warning', content: '没能重新执行：Agent 可能还在执行。请等它停下后再点。' });
+    expect(attempt(h, saved)).toMatchObject({ state: 'reconcile_required' });
+    expect(JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'held',
+      redispatch: { running: true, code: 'DRIVER_INPUT_UNCONFIRMED', agent: 'Fixture', count: before.redispatch.count } });
+    // Web 时间线的说明与停下时的说明同口径：有提醒卡用提醒卡，没有才用原任务卡。
+    expect(JSON.stringify(await h.runtime.getEvents(sessionId))).toContain('没有重新执行。需要在飞书原话题里处理：有「结果未知」提醒卡时用它');
+
+    inspect.mockRestore();
+    await h.coordinator.reconcile(h.config);
+    await until(() => Boolean(h.unknownNotice()));
+    const notice = JSON.stringify(h.unknownNotice().elements);
+    expect(notice).toContain('建议先核对，不要直接重发：Agent 还没确认停下');
+    expect(notice).not.toContain('建议点「重新执行」');
     expect(h.prompts).toHaveLength(1);
   });
 
@@ -977,11 +1007,18 @@ describe('Agent 没确认停下时点过程卡按钮（K2-0）', () => {
 
   it('旧版本留下的「卡上已放弃、账本还在等人选」：再点「放弃」用同一个决定补记，不直接回已放弃', async () => {
     const { h, sessionId, saved, cardId } = await notIdle(true);
-    const key = 'lark.redispatch.app.om_first.1';
-    const held = (await h.repos.config.get(key))!;
-    await h.repos.config.set(key, JSON.stringify({ ...JSON.parse(held), phase: 'abandoned', operatorOpenId: 'ou_alice' }));
+    // 经卡片映射优先的决定记录写入 abandoned：只写旧 config 镜像时点击读到的仍是 held，测不到补记分支。
+    const decisions = new TurnRecoveryDecisions(h.repos.config, h.repos.channelMappings, { warn: vi.fn() });
+    const key = turnDecisionKey('redispatch', 'app', 'om_first', 1);
+    const held = (await decisions.get(key))!;
+    expect(await decisions.compareAndSet(key, held, JSON.stringify({ ...JSON.parse(held), phase: 'abandoned', operatorOpenId: 'ou_alice' }))).toBe(true);
+    const decided = async () => (JSON.parse((await decisions.get(key)) ?? '{}') as { phase?: string }).phase;
+    expect(await decided()).toBe('abandoned');
     expect(await press(h, 'abandon_turn', cardId)).toMatchObject({ type: 'warning', content: expect.stringContaining('没能放弃') });
     expect(attempt(h, saved)).toMatchObject({ state: 'reconcile_required' });
+    // 补记失败不交还认领：记录仍是 abandoned，账本仍未结。
+    expect(await decided()).toBe('abandoned');
+    expect((await h.coordinator.parts.reconcile.unresolvedTurns(sessionId)).map(task => task.id)).toEqual([saved.runtime_task_id]);
 
     h.agentState.busy = false;
     h.agentState.idle = true;

@@ -52,12 +52,12 @@ const larkHeldFailureCodes = new Set(['RECOVERY_EXECUTION_ACTIVE', 'DRIVER_STOP_
 const unknownTaskResolvedMessages = new Set(['UNKNOWN_TASK_ALREADY_RESOLVED', 'RECOVERY_EXECUTION_ACTIVE', 'SESSION_RESOURCE_BLOCKED', 'SESSION_ARCHIVED', 'SESSION_NOT_ACCEPTING']);
 /**
  * 处理停下的那一轮没成功时给点击人的中文回执（不回显运行时的英文错误）：没生效，卡面不变，这一轮还在等人处理。
- * noticeSent：话题里已有结果未知提醒卡，它的按钮会先停掉原 Agent 再处理。
+ * noticeSent：话题里已有结果未知提醒卡；它的按钮只在 Agent 状态认不出时先停掉 Agent，Agent 明确在忙时同样拒绝。
  */
 export function larkHeldActionFailure(action: string, error: unknown, noticeSent: boolean) {
   const code = (error as { code?: unknown } | undefined)?.code;
   const admin = '一直不行的话请管理员用 `dutydeck recovery` 核对。';
-  if (code === 'RECOVERY_EXECUTION_ACTIVE') return `没能${action}：Agent 可能还在执行，现在无法确认。${noticeSent ? '可以用下方提醒卡处理（会先停掉原 Agent），或' : '请'}等它停下后再点。`;
+  if (code === 'RECOVERY_EXECUTION_ACTIVE') return `没能${action}：Agent 可能还在执行。请等它停下后再点${noticeSent ? '；如果它一直没反应，可以用下方提醒卡处理（Agent 状态认不出时会先停掉它）' : ''}。`;
   if (code === 'DRIVER_STOP_UNVERIFIED') return `没能${action}：没能确认 Agent 进程已经退出，这个会话暂时不能接新消息。后台会定时复核，确认退出后自动恢复，之后再点一次即可。`;
   if (code === 'SESSION_RESOURCE_BLOCKED' || code === 'RESOURCE_OBSERVATION_CONFLICT' || code === 'RESOURCE_OBSERVATION_REQUIRED') {
     return `没能${action}：上一轮的执行进程还没确认停止，现在处理可能和它同时进行。请稍后再试；${admin}`;
@@ -715,20 +715,24 @@ export class LarkCoordinatorRecovery {
     if (!await this.decisions.compareAndSet(key, previousRaw, JSON.stringify(claim))) return { claimed: false };
     // 先写说明再动账本：旧一轮记为结果未知之后，排在后面的任务会马上开跑，那时写的说明会记进它的输出。
     await this.publishRedispatchNote(base.sessionId, larkRedispatchWebNote(claim.redispatch!));
-    const error = await this.continueRedispatch(config, key, claim, saved, inbox);
+    const error = await this.continueRedispatch(config, key, claim, saved, inbox, base.redispatch);
     return { claimed: true, ...(error ? { error } : {}) };
   }
 
-  /** 先持久核对旧一轮；核对失败保留可操作的原任务，不能改开新会话绕过，返回核对失败的错误。 */
-  private async continueRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, claim: LarkRelaunchClaim, saved: PersistedLarkCardTask, inbox: LarkInboxRecord): Promise<unknown> {
+  /**
+   * 先持久核对旧一轮；核对失败保留可操作的原任务，不能改开新会话绕过，返回核对失败的错误。
+   * held：认领前停下记录里的事实（Agent 没确认停下、可能对外生效的原因等）；交还时带回，提醒卡的推荐和停下后自动结束都靠它们。
+   */
+  private async continueRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, claim: LarkRelaunchClaim, saved: PersistedLarkCardTask, inbox: LarkInboxRecord,
+    held?: LarkRelaunchClaim['redispatch']): Promise<unknown> {
     let current = claim;
     if (claim.redispatch!.resumed) {
       try { await this.settleInterruptedAttempt(claim.sessionId, claim.runtimeTaskId, `lark_redispatch:${claim.taskId}:${claim.turn}`, 'lark_restart_redispatch'); }
       catch (error) {
         this.state.log.warn({ error, taskId: claim.taskId }, '旧一轮未能核对，保留原任务等待人工恢复');
-        current = { ...claim, phase: 'held', redispatch: { ...claim.redispatch!, count: Math.max(0, claim.redispatch!.count - 1) } };
+        current = { ...claim, phase: 'held', redispatch: { ...held, ...claim.redispatch!, count: Math.max(0, claim.redispatch!.count - 1) } };
         if (await this.decisions.compareAndSet(key, JSON.stringify(claim), JSON.stringify(current))) {
-          await this.publishRedispatchNote(claim.sessionId, '**Dutydeck 恢复待核对**：旧任务尚未完成核对，没有重新执行。请在原任务卡选择继续、重新执行或放弃；资源未确认安全时须先由管理员核对。');
+          await this.publishRedispatchNote(claim.sessionId, '**Dutydeck 恢复待核对**：旧任务尚未完成核对，没有重新执行。需要在飞书原话题里处理：有「结果未知」提醒卡时用它，没有时在原任务卡上选择「在原对话继续」「重新执行」或「放弃」；资源未确认安全时须先由管理员核对。');
         }
         return error ?? new Error('旧一轮未能核对');
       }
