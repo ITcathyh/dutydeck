@@ -160,3 +160,34 @@ it('shows a failed-stop note only on that result card, not after retry', async (
   expect(await saved()).not.toHaveProperty('fallback_note');
   expect(await inbox()).not.toHaveProperty('fallbackNote');
 });
+
+// Once the quota fallback path has stopped the original session, Claude cannot continue by itself:
+// the card keeps retry and drops the 「继续」 advice, without rewriting the stored event.
+it.each(['scope changed while stopping', 'fallback failed to start'] as const)('keeps retry without the continue advice when the original session was stopped (%s)', async path => {
+  const h = await setup([subscriptionLimit], true);
+  const id = `om_${path === 'fallback failed to start' ? 'spare_failed' : 'scope_changed'}`;
+  const stop = h.runtime.stop.bind(h.runtime);
+  vi.spyOn(h.runtime, 'stop').mockImplementationOnce(async (...args) => {
+    await stop(...args);
+    if (path === 'scope changed while stopping') h.coordinator.parts.state.tasks.get(id)!.interruptRequested = true;
+  });
+  if (path === 'fallback failed to start') {
+    const start = h.runtime.start.bind(h.runtime);
+    vi.spyOn(h.runtime, 'start').mockImplementation(async input => {
+      if (input.agentId === 'spare') throw new Error('spare unavailable');
+      return start(input);
+    });
+  }
+  await h.coordinator.handle(message(id), h.config);
+  const card = await h.result(id, 1);
+  const text = JSON.stringify(buildLarkCard(card));
+  expect(card.state).toBe('failed');
+  expect((await h.runtime.getSession(h.sent[0]!.sessionId))?.state).toBe('stopped');
+  expect(h.sent).toHaveLength(1);
+  expect(text).not.toContain('回复「继续」');
+  expect(text).toContain(`原文：${subscriptionLimit}`);
+  expect(text).toContain(path === 'fallback failed to start' ? '兜底 Agent spare 启动失败' : '原会话已停止，没有切换到兜底 Agent spare。需要时点「重试」或重新发送原消息。');
+  expect(hasRetryButton(card)).toBe(true);
+  const stored = (await h.runtime.getEvents(h.sent[0]!.sessionId)).find(event => event.type === 'error');
+  expect(String((stored?.data as { message?: unknown }).message)).toContain('重置后回复「继续」');
+});

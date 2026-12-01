@@ -315,19 +315,36 @@ function apiErrorRawLine(text: string): string {
 /** The reset time a Claude limit message names, e.g. `resets 9:40pm (Asia/Shanghai)`. */
 const usageLimitReset = (text: string) => /\bresets?\s+(?:at\s+)?([^·\n]+)/i.exec(text)?.[1]?.trim().replace(/[.。]$/, '');
 
+/** Separates the hint from the quoted original line in an API-error message. */
+const RAW_QUOTE = '\n原文：';
+const quotedRaw = (message: string) => {
+  const index = message.indexOf(RAW_QUOTE);
+  return index < 0 ? '' : message.slice(index + RAW_QUOTE.length);
+};
+/** Advice for a limit nobody will continue automatically: wait, then send again. */
+const plainLimitHint = (reset?: string) => `Claude 上游限流或额度已用尽${reset ? `，额度约在 ${reset} 重置` : ''}。请等额度恢复后再重发，或换用其他模型。`;
+
 /**
  * Whether an error event from claudeApiError is the claude.ai usage limit that Claude Code may continue
- * by itself after the reset: a rate limit whose quoted original names a reset time.
+ * by itself after the reset: a rate limit whose quoted original names a reset time. The hint reads the
+ * same quoted line, so this is true exactly when the hint advises replying 「继续」.
  */
 export function claudeUsageLimitMayContinue(data: unknown): boolean {
   const value = data as { code?: unknown; message?: unknown } | null | undefined;
-  return value?.code === 'claude_api_rate_limit' && typeof value.message === 'string' && usageLimitReset(value.message) !== undefined;
+  return value?.code === 'claude_api_rate_limit' && typeof value.message === 'string' && usageLimitReset(quotedRaw(value.message)) !== undefined;
+}
+
+/** The same error for a session that was stopped and cannot continue: the plain advice replaces 「继续」. */
+export function claudeUsageLimitWithoutContinue<T>(data: T): T {
+  if (!claudeUsageLimitMayContinue(data)) return data;
+  const raw = quotedRaw((data as { message: string }).message);
+  return { ...data, message: `${plainLimitHint(usageLimitReset(raw))}${RAW_QUOTE}${raw}` };
 }
 
 const CONFIG_HINT = 'Claude 拒绝了这次请求，模型或请求配置有误，重试无效。请检查 Agent 配置或 /new 的 --model 参数。';
 
 /** One actionable hint per failure the user can do something different about. */
-function apiErrorHint(kind: string, status: unknown, text: string): { hint: string; code: string; retryable: boolean } {
+function apiErrorHint(kind: string, status: unknown, text: string, raw: string): { hint: string; code: string; retryable: boolean } {
   // The body is consulted only for this: context overflow arrives as a plain
   // invalid_request whose remedy (a fresh session) differs from a bad config.
   if (/prompt is too long/i.test(text)) {
@@ -338,12 +355,13 @@ function apiErrorHint(kind: string, status: unknown, text: string): { hint: stri
   switch (kind) {
     case 'rate_limit':
     case 'billing_error': {
-      const reset = usageLimitReset(text);
+      // Only the quoted line counts, the same input claudeUsageLimitMayContinue reads from the event.
+      const reset = usageLimitReset(raw);
       // A reset time marks a claude.ai usage limit, which Claude Code may continue by itself after the reset.
       // Gateway or API-key 429s and billing failures keep the plain advice.
       return { code, retryable: false, hint: kind === 'rate_limit' && reset
         ? `Claude 额度已用完，约在 ${reset} 重置。重置后回复「继续」让它接着做，不要重发原消息：用 claude.ai 订阅登录时，Claude Code 可能已在重置后自动继续这一轮。`
-        : `Claude 上游限流或额度已用尽${reset ? `，额度约在 ${reset} 重置` : ''}。请等额度恢复后再重发，或换用其他模型。` };
+        : plainLimitHint(reset) };
     }
     case 'authentication_failed':
     case 'oauth_org_not_allowed':
@@ -379,11 +397,11 @@ export function claudeApiError(entry: any): NormalizedDriverEvent | undefined {
   const text = typeof content === 'string' ? content : Array.isArray(content)
     ? content.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text).join('\n')
     : '';
-  const { hint, code, retryable } = apiErrorHint(typeof entry.error === 'string' ? entry.error : 'unknown', entry.apiErrorStatus, text);
   const raw = apiErrorRawLine(text);
+  const { hint, code, retryable } = apiErrorHint(typeof entry.error === 'string' ? entry.error : 'unknown', entry.apiErrorStatus, text, raw);
   return {
     type: 'error',
-    data: { message: raw ? `${hint}\n原文：${raw}` : hint, code, retryable },
+    data: { message: raw ? `${hint}${RAW_QUOTE}${raw}` : hint, code, retryable },
     ...(typeof entry.uuid === 'string' && entry.uuid ? { sourceId: `claude-api-error:${entry.uuid}` } : {}),
   };
 }

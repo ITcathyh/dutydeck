@@ -6,6 +6,7 @@ export {
   createTranscriptTailer,
   claudeApiError,
   claudeUsageLimitMayContinue,
+  claudeUsageLimitWithoutContinue,
   type TranscriptEventSource,
   type CreateTranscriptTailerOptions,
 } from './transcript/index.js';

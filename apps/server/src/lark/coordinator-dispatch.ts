@@ -25,7 +25,7 @@ import type { LarkScenarioRecallLine } from './scenario-recall.js';
 import { withLarkContextReadTimeout } from './context-read-timeout.js';
 import type { AgentEvent, Session, TaskRecord, ToolRiskPolicy } from '@dutydeck/shared';
 import { deferredConfirmationId, isBackgroundFollowup, RuntimeError, supportsRemoteApproval, withTimeout } from '@dutydeck/shared';
-import { claudeUsageLimitMayContinue } from '@dutydeck/pty-driver';
+import { claudeUsageLimitMayContinue, claudeUsageLimitWithoutContinue } from '@dutydeck/pty-driver';
 import { isBotSenderType } from './card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from './config.js';
 import { boundLarkCardElements, larkIdentityPermissionHelp, LarkServiceError } from './service.js';
@@ -858,6 +858,7 @@ export class LarkCoordinatorDispatch {
     // From the final scope/queue check through retirement, keep this transition synchronous.
     const previous = { ...task };
     const previousConfigKey = group.sessionConfigKey;
+    let stoppedOriginal = false;
     try {
       task.fallbackNote = `Agent ${session.agentId} 不可用，已切换到兜底 Agent ${fallback}（${redactTraceText(reason).slice(0, 200)}）。使用新会话，携带有来源的结果摘录和任务索引，原生对话历史未迁移。`;
       task.retryMaterialPrompt = `${handoff}\n\n${task.retryMaterialPrompt ?? task.prompt}`;
@@ -872,6 +873,7 @@ export class LarkCoordinatorDispatch {
         const stopped = await this.stopQuotaLimitedSession(session.id);
         // A timed-out stop keeps running in the background; trust the session state over the timeout.
         const ended = stopped || await this.state.runtime.getSession(session.id).then(current => current?.state === 'stopped' || Boolean(current?.archivedAt), () => false);
+        stoppedOriginal = ended;
         // The wait can take up to fallbackStopTimeoutMs, and this scope kept serving messages and commands meanwhile.
         const unchanged = stopped && !this.state.stopped && !task.interruptRequested && task.turn === turn && task.epoch === (group.epoch ?? 0)
           && group.sessionId === undefined
@@ -884,8 +886,9 @@ export class LarkCoordinatorDispatch {
             group.sessionId = session.id;
             group.sessionConfigKey = previousConfigKey;
           }
+          task.quotaSessionStopped = ended;
           task.fallbackResultNote = ended
-            ? `原会话已停止，没有切换到兜底 Agent ${fallback}，这条请求不会再自动继续。需要时请在额度恢复后重新发送原消息，回复「继续」接不上原来的进度。`
+            ? `原会话已停止，没有切换到兜底 Agent ${fallback}。需要时点「重试」或重新发送原消息。`
             : `旧会话未能确认停止，没有自动切换到兜底 Agent ${fallback}。`;
           return false;
         }
@@ -896,6 +899,7 @@ export class LarkCoordinatorDispatch {
       return true;
     } catch (error) {
       Object.assign(task, previous);
+      task.quotaSessionStopped = stoppedOriginal;
       task.fallbackNote = `兜底 Agent ${fallback} 启动失败：${redactTraceText(error instanceof Error ? error.message : String(error)).slice(0, 200)}`;
       task.events.push({ id: `fallback-error-${task.id}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, timestamp: new Date().toISOString(), type: 'error', data: { message: task.fallbackNote } });
       await this.failPendingInbox(task, task.fallbackNote);
@@ -925,6 +929,7 @@ export class LarkCoordinatorDispatch {
     task.fallbackAttempted ||= Boolean(task.fallbackNote);
     task.fallbackHasActivity = false;
     task.fallbackResultNote = undefined;
+    task.quotaSessionStopped = undefined;
     // 每次 runTurn 递增轮次编号，用于让上一轮的终态回调（finish）识别自己已过期，
     // 避免它在 await getEvents 期间被重试打断后，把 task.state 覆盖回终态。
     task.turn = (task.turn ?? 0) + 1;
@@ -1461,7 +1466,8 @@ export class LarkCoordinatorDispatch {
           const quotaCode = code === 'claude_api_rate_limit' || code === 'claude_api_billing_error' ? code : undefined;
           if (reason && await this.recoverFallbackSession(task, session, reason, restoring || Boolean(resumeTask), quotaCode)) return;
           // A subscription Claude may continue this request by itself after the reset; retrying here would ask twice.
-          if (failure && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
+          // Not once the fallback path has stopped the original session: nothing will continue it.
+          if (failure && !task.quotaSessionStopped && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
         }
         if (state === 'failed' && isLarkLauncherVersionChanged(task.events)) {
           task.retryable = false;
@@ -1528,7 +1534,9 @@ export class LarkCoordinatorDispatch {
           ...reportElements,
           ...(task.fallbackResultNote ? larkFallbackNoteElements(task.fallbackResultNote) : plan.fallbackElements),
           ...(continueCause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(continueCause) }] : []),
-          ...(explicit ? [] : task.steered ? [{ tag: 'markdown', element_id: 'steer_note', content: task.steerNote ?? steeringOutcomeText(task.steered) }] : renderLarkResultElements(verifiedOutput ? [verifiedOutput] : task.events, plan.resultOptions)),
+          ...(explicit ? [] : task.steered ? [{ tag: 'markdown', element_id: 'steer_note', content: task.steerNote ?? steeringOutcomeText(task.steered) }] : renderLarkResultElements(verifiedOutput ? [verifiedOutput]
+            // A stopped session cannot continue: this card drops the 「继续」 advice; the stored event is unchanged.
+            : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, plan.resultOptions)),
           ...(context ? await this.parts.core.workflows.result(context, '') : []),
           ...resultElements,
           ...plan.mentionElements];

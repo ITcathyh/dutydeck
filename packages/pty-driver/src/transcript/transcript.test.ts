@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { pinnedSessionUuid } from '@dutydeck/cli-adapters';
-import { ClaudeTranscriptTailer, claudeApiError, claudeUsageLimitMayContinue, mapClaudeEntry, resolveClaudeTranscriptPath } from './claude.js';
+import { ClaudeTranscriptTailer, claudeApiError, claudeUsageLimitMayContinue, claudeUsageLimitWithoutContinue, mapClaudeEntry, resolveClaudeTranscriptPath } from './claude.js';
 import { CodexTranscriptTailer, resolveCodexRolloutPath } from './codex.js';
 import { createTranscriptTailer } from './index.js';
 import { JsonlTailer } from './tail.js';
@@ -403,6 +403,25 @@ describe('Claude API-error records', () => {
     ['server_error', 'API Error: 529 Overloaded. resets soon', 529, false],
   ] as const)('reports whether a %s error (%s) may be continued by Claude itself', (error, text, status, expected) => {
     expect(claudeUsageLimitMayContinue(claudeApiError(apiErrorRecord(error, text, status))?.data)).toBe(expected);
+  });
+
+  // The hint and the Lark retry decision read the same quoted line, so they always agree.
+  it.each([
+    ['a reset time on a later line', "You've hit your session limit\nresets 9:40pm (Asia/Shanghai)"],
+    ['a reset time past the quoted 300 characters', `You've hit your session limit ${'x'.repeat(300)} · resets 9:40pm`],
+  ])('keeps the plain rate-limit hint for %s', (_name, text) => {
+    const data = claudeApiError(apiErrorRecord('rate_limit', text, 429))!.data;
+    expect(String(data.message)).toMatch(/^Claude 上游限流或额度已用尽。请等额度恢复后再重发，或换用其他模型。\n原文：/);
+    expect(claudeUsageLimitMayContinue(data)).toBe(false);
+  });
+
+  it('replaces the continue advice with the plain one for a stopped session, keeping the quoted line', () => {
+    const text = "You've hit your session limit · resets 9:40pm (Asia/Shanghai)";
+    const data = claudeApiError(apiErrorRecord('rate_limit', text, 429))!.data;
+    expect(claudeUsageLimitWithoutContinue(data)).toEqual({ ...data,
+      message: `Claude 上游限流或额度已用尽，额度约在 9:40pm (Asia/Shanghai) 重置。请等额度恢复后再重发，或换用其他模型。\n原文：${text}` });
+    const gateway = claudeApiError(apiErrorRecord('rate_limit', 'API Error: 429 Too Many Requests', 429))!.data;
+    expect(claudeUsageLimitWithoutContinue(gateway)).toBe(gateway);
   });
 
   it('quotes only a redacted first line of at most 300 characters', () => {
