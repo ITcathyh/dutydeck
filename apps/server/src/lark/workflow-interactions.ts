@@ -481,7 +481,16 @@ export class LarkWorkflowInteractions {
     if (recovery?.blocked || recovery?.label === '已核对，结果未确认') {
       return `此请求已失效，不再接受回答或批准。\n\n${recovery.markdown}`;
     }
-    return `${record.expiresAt ? `回答截止时间：${deadlineText(record.expiresAt)}。\n\n` : ''}此请求已失效，不再接受回答或批准。发送 /status 查看任务状态，不要回复这张旧卡。`;
+    const deadline = record.expiresAt ? `回答截止时间：${deadlineText(record.expiresAt)}。\n\n` : '';
+    // 普通提问：引用这张旧卡回复会被拦（这段文字也是被拦时的回复），所以只指向发新消息；话题里不 @ 的消息过期后不再被接住。
+    if (record.kind === 'ask' && !record.durable) {
+      const send = isGroupChat(record.event.chatType) ? '在本话题 @机器人 发新消息' : '直接发新消息';
+      // 只有提问真的到了截止时间才说没等到回答；任务结束、会话停止等其他原因按中性说法。
+      return this.broker?.get(record.nativeId)?.status === 'expired'
+        ? `${deadline}超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请${send}，Agent 会收到你的补充。发送 /status 查看任务状态。`
+        : `${deadline}此请求已失效，不再接受回答。发送 /status 查看任务状态；还要补充的话，请${send}。`;
+    }
+    return `${deadline}此请求已失效，不再接受回答或批准。发送 /status 查看任务状态，不要回复这张旧卡。`;
   }
   /** Heartbeats also repair persisted cards whose broker waiter has already ended. */
   async reconcile(appId: string, taskId?: string) {
@@ -1454,8 +1463,17 @@ export class LarkWorkflowInteractions {
     }
     // 提问过期后发起人再用文字回复：答案不再作废，交回调用方附上原问题，作为一条新消息发给 Agent。
     // 只认发起人本人；新消息照常走建任务的授权，这里不代任何人答题。
-    if (record.kind === 'ask' && this.broker?.get(record.nativeId)?.mode !== 'return-answer' && !input.callback && input.actorId === record.event.senderOpenId && await this.askExpired(record)) {
-      throw new LarkServiceError('LARK_ASK_EXPIRED', '这条提问已过期，回复会作为新消息发给 Agent。', 409, { question: record.question });
+    // 现行提问（带 requestId）过期后仍拦下这条回复，但在授权之前就回过期说明：那一轮多半已结束，授权必然不过，发起人只会看到「无权操作」。
+    if (record.kind === 'ask' && !input.callback && input.actorId === record.event.senderOpenId) {
+      const returnAnswer = this.broker?.get(record.nativeId)?.mode === 'return-answer';
+      if (!returnAnswer && await this.askExpired(record)) {
+        throw new LarkServiceError('LARK_ASK_EXPIRED', '这条提问已过期，回复会作为新消息发给 Agent。', 409, { question: record.question });
+      }
+      if (returnAnswer && record.state === 'expired' && !record.durable && record.adhdMode !== true) {
+        const message = await this.expiryMessage(record);
+        await this.renderClosed(record, message);
+        throw new LarkServiceError('LARK_INTERACTION_EXPIRED', message, 409);
+      }
     }
     // 计划卡三个动作与验收、中断同一道：发起人本来就能直接发这个任务，批准计划不要更高权限。
     const policy: PolicyAction = input.action === 'approve' || input.action === 'allow_session' || input.action === 'allow_workspace' ? 'high_risk.execute' : 'run.interrupt';

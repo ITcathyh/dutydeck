@@ -121,6 +121,58 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+describe('过期的普通提问被引用回复', () => {
+  // 现行提问（带 requestId）超时、这一轮已结束：授权必然不过，只有发起人引用旧卡的文字回复提前拿到过期说明。
+  const setup = async (overrides: Partial<LarkInteraction> = {}, status = 'expired') => {
+    const { directory, repositories } = await openDatabase();
+    const record = interaction({ state: 'expired', event: larkMessage({ senderOpenId: 'ou_owner' }), ...overrides });
+    await persistInteraction(repositories.config, record);
+    const { runtime } = makeRuntime([runningTask({ status: 'completed' })], []);
+    const { service } = makeService();
+    const broker = { get: () => ({ mode: 'return-answer', status }) } as unknown as RelayAskBroker;
+    const authorize = vi.fn(async () => false);
+    const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, broker, authorize);
+    const quote = (actorId: string, patch: Partial<ResponseInput> = {}) =>
+      workflow.respond(responseInput(record, { actorId, callback: false, cardId: undefined, generation: undefined, answer: '方案 A', ...patch }));
+    return { record, authorize, quote, close: async () => { workflow.close(); repositories.close(); await rm(directory, { recursive: true, force: true }); } };
+  };
+  const timedOut = '超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请在本话题 @机器人 发新消息，Agent 会收到你的补充。发送 /status 查看任务状态。';
+
+  it('发起人收到过期说明，消息仍被拦下；别人与卡片回调照旧走授权', async () => {
+    const h = await setup();
+    try {
+      await expect(h.quote('ou_owner')).rejects.toMatchObject({ code: 'LARK_INTERACTION_EXPIRED', message: expect.stringContaining(timedOut) });
+      expect(h.authorize).not.toHaveBeenCalled();
+      await expect(h.quote('ou_other')).rejects.toMatchObject({ code: 'LARK_INTERACTION_DENIED', message: '当前账号无权操作此任务。' });
+      await expect(h.quote('ou_owner', { callback: true, cardId: h.record.cardId, generation: h.record.boot }))
+        .rejects.toMatchObject({ code: 'LARK_INTERACTION_DENIED', message: '当前账号无权操作此任务。' });
+    } finally { await h.close(); }
+  });
+
+  it('不是到了截止时间（任务结束、会话停止等）时按中性说法，同样指向发新消息', async () => {
+    const h = await setup({}, 'cancelled');
+    try {
+      const error = await h.quote('ou_owner').catch(error => error);
+      expect(error).toMatchObject({ code: 'LARK_INTERACTION_EXPIRED', message: expect.stringContaining('此请求已失效，不再接受回答。发送 /status 查看任务状态；还要补充的话，请在本话题 @机器人 发新消息。') });
+      expect(error.message).not.toContain('没等到回答');
+    } finally { await h.close(); }
+  });
+
+  it('ADHD 提问不受影响', async () => {
+    const h = await setup({ adhdMode: true });
+    try {
+      await expect(h.quote('ou_owner')).rejects.toMatchObject({ code: 'LARK_INTERACTION_DENIED', message: '当前账号无权操作此任务。' });
+    } finally { await h.close(); }
+  });
+
+  it('私聊里不写 @机器人', async () => {
+    const h = await setup({ event: larkMessage({ senderOpenId: 'ou_owner', chatType: 'p2p' }) });
+    try {
+      await expect(h.quote('ou_owner')).rejects.toMatchObject({ message: expect.stringContaining('超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请直接发新消息，Agent 会收到你的补充。发送 /status 查看任务状态。') });
+    } finally { await h.close(); }
+  });
+});
+
 describe('persistent Lark workflow interactions', () => {
   it('shows supplied tool facts and one-request scope in the permission card', async () => {
     const { directory, repositories } = await openDatabase();

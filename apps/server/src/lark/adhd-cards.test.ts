@@ -89,6 +89,7 @@ describe('ADHD card presentation', () => {
     await h.workflow.reconcile(ctx.appId);
     snapshots.cancelled = buildLarkCard(h.update.mock.calls.at(-1)![0]);
     // 825e9ee 的唯一协议差异：四种 pending 交互卡的 streaming_mode 从 true 改为 false。
+    // 文案差异：普通提问失效卡的说明改为指向 @机器人 发新消息（不再写「不要回复这张旧卡」）。
     await expect(JSON.stringify(snapshots, null, 2)).toMatchFileSnapshot('./__fixtures__/adhd-off-825e9ee.json');
   });
 

@@ -28,11 +28,12 @@ const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}):
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
   mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }], ...patch
 });
-async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
+async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-workflows-'));
   // 每用例独立内存库（独立连接即独立库），省掉文件库迁移复制与删目录开销；重启用例只重建 coordinator、复用同一 repos。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let broker!: RelayAskBroker;
+  let askRequests = 0;
   let release: (() => void) | undefined;
   const send = vi.fn(); const resolvePermission = vi.fn(); const resolveReasons: string[] = []; const compact = vi.fn();
   const runtime = new DutydeckRuntime(repos, {
@@ -63,10 +64,12 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
             try { send(prompt); } catch (error) { emit({ type: 'error', data: { message: String(error) } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } }); return; }
             currentCancelled = false;
             if (kind === 'ask') {
-              const result = await broker.register({ sessionId: sessionId!, question: '选择哪一种实现？', timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
+              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: '选择哪一种实现？', timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
               if (result.status === 'answered') {
                 emit({ type: 'text', data: { text: `已收到：${result.answer}` } });
               }
+              // 提问结束后 Agent 还在这一轮里接着做：只挡第一轮，后面的轮次不再等。
+              if (options.afterAsk && askRequests <= 1) await options.afterAsk;
               emit({ type: 'completed', data: { stopReason: 'end_turn' } });
             } else if (kind === 'permission') {
               emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', ...(options.permissionOperation ? { operation: options.permissionOperation } : {}), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
@@ -859,6 +862,52 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     expect(String(h.send.mock.calls[2]![0])).toContain(handover);
     expect(await h.repos.config.get(`lark.inbox.${h.config.appId}.om_bob_stale`)).toBeTruthy();
     expect((await h.runtime.getTasks(first.sessionId)).some(task => task.prompt.includes('替他回答'))).toBe(false);
+  });
+
+  it('现行带 requestId 的提问超时后、这一轮还在执行：卡上说 @机器人 补充答案；引用旧卡回复被拦并指向发新消息，话题里 @机器人 的新消息排在后面交给 Agent', async () => {
+    let finishRound!: () => void;
+    const h = await harness('ask', { askTimeoutMs: 1_000, askRequestIds: true, afterAsk: new Promise<void>(done => { finishRound = done; }) });
+    await h.coordinator.handle(event('om_task', '开始工作'), h.config);
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
+    const first = (await h.interactions()).find(item => item.kind === 'ask')!;
+    expect(h.broker.get(first.nativeId)).toMatchObject({ mode: 'return-answer', status: 'pending' });
+    await vi.waitFor(() => expect(h.broker.get(first.nativeId)?.status).toBe('expired'), { timeout: 3_000 });
+    const expired = '超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请在本话题 @机器人 发新消息，Agent 会收到你的补充。发送 /status 查看任务状态。';
+    await vi.waitFor(() => expect(JSON.stringify(h.cards.get(first.cardId!))).toContain(expired));
+    expect(JSON.stringify(h.cards.get(first.cardId!))).not.toContain('不要回复这张旧卡');
+    // 引用旧卡回复仍被拦：回复的说明指向发新消息，消息不进入 Agent。
+    await h.coordinator.handle(event('om_quoted', '方案 A', { parentId: first.cardId }), h.config);
+    const blocked = h.service.reply.mock.calls.map(([input]) => input).find(input => input.taskId === 'om_quoted');
+    expect(blocked).toMatchObject({ state: 'failed' });
+    expect(JSON.stringify(blocked)).toContain('@机器人 发新消息');
+    expect(JSON.stringify(blocked)).not.toContain('不要回复这张旧卡');
+    expect(h.send).toHaveBeenCalledOnce();
+    // 话题里 @机器人 发的新消息照常进入同一会话，交给 Agent。
+    await h.coordinator.handle(event('om_followup', '方案 A'), h.config);
+    await vi.waitFor(async () => expect(await h.runtime.getTasks(first.sessionId)).toHaveLength(2));
+    finishRound();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
+    expect(String(h.send.mock.calls[1]![0])).toContain('方案 A');
+    expect(await h.runtime.listSessions()).toHaveLength(1);
+    expect((await h.runtime.getTasks(first.sessionId)).some(task => task.prompt.includes('方案 A') && task.id !== first.taskId)).toBe(true);
+  });
+
+  it('现行带 requestId 的提问超时、这一轮已结束后：发起人引用旧卡回复收到过期说明而不是「无权操作」，别人引用仍按原规则拒绝，都不进入 Agent', async () => {
+    const h = await harness('ask', { askTimeoutMs: 1_000, askRequestIds: true });
+    await h.coordinator.handle(event('om_task', '开始工作'), h.config);
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
+    const first = (await h.interactions()).find(item => item.kind === 'ask')!;
+    await vi.waitFor(() => expect(h.broker.get(first.nativeId)?.status).toBe('expired'), { timeout: 3_000 });
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(first.sessionId))[0]?.status).not.toBe('running'));
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.id === first.id)?.state).toBe('expired'));
+    const replyTo = (taskId: string) => JSON.stringify(h.service.reply.mock.calls.map(([input]) => input).find(input => input.taskId === taskId));
+    await h.coordinator.handle(event('om_quoted', '方案 A', { parentId: first.cardId }), h.config);
+    expect(replyTo('om_quoted')).toContain('超时没等到回答，这个提问已失效，Agent 没有收到答案。要补充答案，请在本话题 @机器人 发新消息，Agent 会收到你的补充。发送 /status 查看任务状态。');
+    expect(replyTo('om_quoted')).not.toContain('无权');
+    await h.coordinator.handle(event('om_bob_quoted', '替他回答', { parentId: first.cardId, senderOpenId: 'ou_bob' }), h.config);
+    expect(replyTo('om_bob_quoted')).toContain('当前账号无权操作此任务。');
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(await h.runtime.getTasks(first.sessionId)).toHaveLength(1);
   });
 
   it.each([['without a participation service', undefined], ['with group participation off', 'off']] as const)('answers a pending ask from a plain same-topic owner reply without @ %s, and ignores the same text from others', async (_name, participationMode) => {
