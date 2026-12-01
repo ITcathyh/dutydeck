@@ -952,6 +952,44 @@ describe('Agent 没确认停下时点过程卡按钮（K2-0）', () => {
     expect(h.prompts).toHaveLength(1);
   });
 
+  it('「重新执行」写下认领后服务退出：重启后的对账接手、结算失败交还时，停下记录仍带原事实，补发的提醒卡不推荐直接重新执行', async () => {
+    const h = await topic();
+    h.agentState.idle = false;
+    h.agentState.busy = true;
+    const inspect = vi.spyOn(h.runtime, 'inspectUnknownTask').mockRejectedValue(new Error('暂时读不到'));
+    await unconfirmedTurn(h);
+    const { saved } = await h.mapping();
+    const cardId = saved.card_message_id!;
+    await until(() => h.lastUpdate(cardId)?.statusLabel === '结果未知');
+    const decisions = new TurnRecoveryDecisions(h.repos.config, h.repos.channelMappings, { warn: vi.fn() });
+    const key = turnDecisionKey('redispatch', 'app', 'om_first', 1);
+    const read = async () => JSON.parse((await decisions.get(key)) ?? '{}');
+    expect(await read()).toMatchObject({ phase: 'held', redispatch: { running: true, code: 'DRIVER_INPUT_UNCONFIRMED', agent: 'Fixture' } });
+
+    // 点「重新执行」：认领已写下，结算还没完成服务就退出了（结算一直不返回）。
+    const settle = vi.spyOn(h.coordinator.parts.reconcile, 'settleInterruptedAttempt').mockImplementationOnce(() => new Promise(() => {}));
+    void press(h, 'replay_turn', cardId);
+    await until(async () => (await read()).phase === 'claimed' && settle.mock.calls.length === 1);
+    settle.mockRestore();
+    // 认领记录交给重启后的进程：换成上一个进程的 boot。
+    const claimedRaw = (await decisions.get(key))!;
+    expect(await decisions.compareAndSet(key, claimedRaw, JSON.stringify({ ...JSON.parse(claimedRaw), boot: 'boot_before_restart' }))).toBe(true);
+
+    // 对账接手这条认领，Agent 仍在忙、结算失败，交还为停下记录。
+    await h.coordinator.reconcile(h.config);
+    await until(async () => (await read()).phase === 'held');
+    expect(await read()).toMatchObject({ phase: 'held', redispatch: { running: true, code: 'DRIVER_INPUT_UNCONFIRMED', agent: 'Fixture' } });
+    expect(attempt(h, saved)).toMatchObject({ state: 'reconcile_required' });
+
+    inspect.mockRestore();
+    await h.coordinator.reconcile(h.config);
+    await until(() => Boolean(h.unknownNotice()));
+    const notice = JSON.stringify(h.unknownNotice().elements);
+    expect(notice).toContain('建议先核对，不要直接重发：Agent 还没确认停下');
+    expect(notice).not.toContain('建议点「重新执行」');
+    expect(h.prompts).toHaveLength(1);
+  });
+
   it('话题里说「继续」「重来」：不谎报已处理，按普通消息排在后面（与现状一致）', async () => {
     const { h, saved } = await notIdle(false);
     await h.send('om_go', '继续');

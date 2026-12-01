@@ -711,26 +711,24 @@ export class LarkCoordinatorRecovery {
     const resumed = Boolean(session && !session.archivedAt && session.state !== 'stopped');
     const claim: LarkRelaunchClaim = { ...base, id: randomUUID(), boot: this.state.relaunchBoot, phase: 'claimed',
       ...(next.operatorOpenId ? { operatorOpenId: next.operatorOpenId } : {}),
-      redispatch: { count: next.count, resumed, auto: next.auto, ...base.redispatch?.code ? { code: base.redispatch.code } : {} } };
+      // 认领记录带上停下时的事实（Agent 没确认停下、可能对外生效的原因等）：结算失败交还时原样带回，
+      // 认领后服务退出、由重启后的对账接手时也一样；提醒卡的推荐和停下后自动结束都靠它们。
+      redispatch: { ...base.redispatch, count: next.count, resumed, auto: next.auto } };
     if (!await this.decisions.compareAndSet(key, previousRaw, JSON.stringify(claim))) return { claimed: false };
     // 先写说明再动账本：旧一轮记为结果未知之后，排在后面的任务会马上开跑，那时写的说明会记进它的输出。
     await this.publishRedispatchNote(base.sessionId, larkRedispatchWebNote(claim.redispatch!));
-    const error = await this.continueRedispatch(config, key, claim, saved, inbox, base.redispatch);
+    const error = await this.continueRedispatch(config, key, claim, saved, inbox);
     return { claimed: true, ...(error ? { error } : {}) };
   }
 
-  /**
-   * 先持久核对旧一轮；核对失败保留可操作的原任务，不能改开新会话绕过，返回核对失败的错误。
-   * held：认领前停下记录里的事实（Agent 没确认停下、可能对外生效的原因等）；交还时带回，提醒卡的推荐和停下后自动结束都靠它们。
-   */
-  private async continueRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, claim: LarkRelaunchClaim, saved: PersistedLarkCardTask, inbox: LarkInboxRecord,
-    held?: LarkRelaunchClaim['redispatch']): Promise<unknown> {
+  /** 先持久核对旧一轮；核对失败保留可操作的原任务，不能改开新会话绕过，返回核对失败的错误。 */
+  private async continueRedispatch(config: StoredLarkConfig, key: TurnDecisionKey, claim: LarkRelaunchClaim, saved: PersistedLarkCardTask, inbox: LarkInboxRecord): Promise<unknown> {
     let current = claim;
     if (claim.redispatch!.resumed) {
       try { await this.settleInterruptedAttempt(claim.sessionId, claim.runtimeTaskId, `lark_redispatch:${claim.taskId}:${claim.turn}`, 'lark_restart_redispatch'); }
       catch (error) {
         this.state.log.warn({ error, taskId: claim.taskId }, '旧一轮未能核对，保留原任务等待人工恢复');
-        current = { ...claim, phase: 'held', redispatch: { ...held, ...claim.redispatch!, count: Math.max(0, claim.redispatch!.count - 1) } };
+        current = { ...claim, phase: 'held', redispatch: { ...claim.redispatch!, count: Math.max(0, claim.redispatch!.count - 1) } };
         if (await this.decisions.compareAndSet(key, JSON.stringify(claim), JSON.stringify(current))) {
           await this.publishRedispatchNote(claim.sessionId, '**Dutydeck 恢复待核对**：旧任务尚未完成核对，没有重新执行。需要在飞书原话题里处理：有「结果未知」提醒卡时用它，没有时在原任务卡上选择「在原对话继续」「重新执行」或「放弃」；资源未确认安全时须先由管理员核对。');
         }
