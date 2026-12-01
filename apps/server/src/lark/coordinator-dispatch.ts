@@ -24,7 +24,7 @@ import { collectLarkTaskContext } from './task-context.js';
 import type { LarkScenarioRecallLine } from './scenario-recall.js';
 import { withLarkContextReadTimeout } from './context-read-timeout.js';
 import type { AgentEvent, Session, TaskRecord, ToolRiskPolicy } from '@dutydeck/shared';
-import { deferredConfirmationId, isBackgroundFollowup, RuntimeError, supportsRemoteApproval } from '@dutydeck/shared';
+import { deferredConfirmationId, isBackgroundFollowup, RuntimeError, supportsRemoteApproval, withTimeout } from '@dutydeck/shared';
 import { isBotSenderType } from './card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from './config.js';
 import { boundLarkCardElements, larkIdentityPermissionHelp, LarkServiceError } from './service.js';
@@ -74,6 +74,8 @@ const ownRequestAdoptionWindowMs = 10 * 60 * 1000;
 export const larkCancelledBeforeSubmit = '请求在执行前被 /cancel 取消';
 /** 过程卡没有新事件时只为刷新用时重绘，间隔放宽到这么久；有新事件仍按推送间隔刷新。 */
 const larkIdleProgressRefreshMs = 10_000;
+/** 额度失败切兜底前等原会话停稳的上限；超过就当没停住，不切换。 */
+const fallbackStopTimeoutMs = 30_000;
 
 /** 去掉首尾空白与标点：「先停一下！」「可以。」这类短句按字面判断，不看标点。 */
 const trimPunctuation = (text: string) => text.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '');
@@ -814,7 +816,21 @@ export class LarkCoordinatorDispatch {
     return validateLarkLaunchOptions(options, { ...agent, cwd: origin.cwd, permissionMode: larkPermissionMode(config) }, config.workspaceAliases);
   }
 
-  async recoverFallbackSession(task: LarkTask, session: Session, reason: string, restored: boolean): Promise<boolean> {
+  /** Stops a session that failed on a Claude quota; false when the stop is not confirmed in time. */
+  private async stopQuotaLimitedSession(sessionId: string): Promise<boolean> {
+    try {
+      if (!this.state.runtime.stop) throw new Error('runtime cannot stop sessions');
+      await withTimeout(Promise.resolve(this.state.runtime.stop(sessionId)), fallbackStopTimeoutMs);
+      return true;
+    } catch (error) {
+      this.state.log.warn({ error, sessionId }, '额度用尽的原会话未能确认停止，不切换兜底 Agent');
+      return false;
+    }
+  }
+
+  /** `quotaCode` comes from the failed turn's error event: a Claude quota failure stops the old session first. */
+  async recoverFallbackSession(task: LarkTask, session: Session, reason: string, restored: boolean,
+    quotaCode?: 'claude_api_rate_limit' | 'claude_api_billing_error'): Promise<boolean> {
     const { config, group, event } = task;
     const fallback = config.fallbackAgentId;
     const turn = task.turn;
@@ -840,6 +856,7 @@ export class LarkCoordinatorDispatch {
       || task.turn !== turn || this.state.stopped || task.interruptRequested || task.epoch !== (group.epoch ?? 0) || group.sessionId !== session.id) return false;
     // From the final scope/queue check through retirement, keep this transition synchronous.
     const previous = { ...task };
+    const previousConfigKey = group.sessionConfigKey;
     try {
       task.fallbackNote = `Agent ${session.agentId} 不可用，已切换到兜底 Agent ${fallback}（${redactTraceText(reason).slice(0, 200)}）。使用新会话，携带有来源的结果摘录和任务索引，原生对话历史未迁移。`;
       task.retryMaterialPrompt = `${handoff}\n\n${task.retryMaterialPrompt ?? task.prompt}`;
@@ -847,6 +864,20 @@ export class LarkCoordinatorDispatch {
       (group.retiredSessionIds ??= new Set()).add(session.id);
       group.sessionId = undefined;
       group.sessionConfigKey = undefined;
+      // A subscription Claude waits out a usage limit and then continues this same request by itself. Stop it
+      // after retirement (new messages no longer bind to it) and before the switch is persisted (restart recovery
+      // only re-dispatches the fallback). Without a confirmed stop, do not switch: both would do the work.
+      if (quotaCode && !await this.stopQuotaLimitedSession(session.id)) {
+        Object.assign(task, previous, { retryMaterialPrompt: previous.retryMaterialPrompt, launchOptions: previous.launchOptions });
+        // Hand the scope back unless a /new or another message rebound it during the wait.
+        if (group.sessionId === undefined && task.epoch === (group.epoch ?? 0)) {
+          group.retiredSessionIds.delete(session.id);
+          group.sessionId = session.id;
+          group.sessionConfigKey = previousConfigKey;
+        }
+        task.fallbackNote = `旧会话未能确认停止，没有自动切换到兜底 Agent ${fallback}。`;
+        return false;
+      }
       if (task.inbox) await this.parts.core.inbox.update(task.inbox, { state: 'received', sessionId: undefined, taskId: undefined, fallbackNote: task.fallbackNote, fallbackFromSessionId: session.id,
         request: { ...task.inbox.request!, materialPrompt: task.retryMaterialPrompt, launchOptions: task.launchOptions } });
       await this.runTurn(task, true);
@@ -1411,8 +1442,11 @@ export class LarkCoordinatorDispatch {
         // 启动器版本变化优先自动换一次会话；无法换新时不允许在旧会话重试。
         // 必须在 update(state) 之前，过程卡终态帧与结果卡才会一起隐藏「重试」。
         if (state === 'failed') {
-          const reason = task.events.filter(item => item.type === 'error').map(item => larkAgentUnavailableReason(item.data)).find(Boolean);
-          if (reason && await this.recoverFallbackSession(task, session, reason, restoring || Boolean(resumeTask))) return;
+          const failure = task.events.find(item => item.type === 'error' && larkAgentUnavailableReason(item.data));
+          const reason = failure && larkAgentUnavailableReason(failure.data);
+          const code = (failure?.data as { code?: unknown } | undefined)?.code;
+          const quotaCode = code === 'claude_api_rate_limit' || code === 'claude_api_billing_error' ? code : undefined;
+          if (reason && await this.recoverFallbackSession(task, session, reason, restoring || Boolean(resumeTask), quotaCode)) return;
         }
         if (state === 'failed' && isLarkLauncherVersionChanged(task.events)) {
           task.retryable = false;

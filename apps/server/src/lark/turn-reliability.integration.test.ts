@@ -605,6 +605,8 @@ describe('Bot Agent fallback with real Runtime and SQLite', () => {
     expect(inbox).toMatchObject({ sessionId: first.sessionId, taskId: first.saved.runtime_task_id, state: 'accepted' });
     expect(first.saved.fallback_note).toBe(inbox.fallbackNote);
     const originSessionId = h.prompts[0]!.sessionId;
+    // Not a Claude quota failure: the original session is left as it was.
+    expect((await h.runtime.getSession(originSessionId))?.state).not.toBe('stopped');
     const originTask = (await h.runtime.getTasks(originSessionId))[0]!;
     expect(inbox.request.materialPrompt).toContain(`来源 session=${originSessionId}`);
     expect(inbox.request.materialPrompt).toContain(`来源 task=${originTask.id} attempt=${originTask.currentAttemptId}`);
@@ -698,6 +700,9 @@ it('returns to the primary after /new ends a fallback conversation', async () =>
   await h.send('om_first', '完成原任务');
   await until(async () => Boolean(await h.repos.channelMappings.get('lark-card:app', 'om_first')) && (await h.resultCard())?.card.state === 'completed');
   const fallbackId = (await h.mapping()).sessionId;
+  // claude_api_rate_limit: the original Claude session is stopped before the fallback runs.
+  expect((await h.runtime.getSession(h.prompts[0]!.sessionId))?.state).toBe('stopped');
+  expect((await h.runtime.getSession(fallbackId))?.state).not.toBe('stopped');
   await h.send('om_reset', '/new');
   await until(async () => (await h.runtime.getSession(fallbackId))?.state === 'stopped');
   await h.send('om_second', '新对话');

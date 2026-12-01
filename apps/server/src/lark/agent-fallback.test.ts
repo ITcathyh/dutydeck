@@ -1,5 +1,5 @@
 import { createTestLarkCoordinator } from './coordinator-test-fixture.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { claudeApiError } from '../../../../packages/pty-driver/src/transcript/claude.js';
 import { RuntimeError, type Session } from '@dutydeck/shared';
@@ -157,6 +157,68 @@ it.each(['queued', 'running', 'new-turn', 'cancelled'] as const)('rechecks %s ar
   expect(group.retiredSessionIds?.has(primary.id)).not.toBe(true);
   expect(runtime.start).not.toHaveBeenCalled();
   coordinator.stop();
+});
+
+// Subscription Claude waits out a usage limit and later continues the same request by itself;
+// the old session must be stopped before the switch is persisted and the fallback dispatched.
+function quotaSwitch(stop?: (id: string) => Promise<void>) {
+  const h = fixture();
+  const primary = { id: 'primary-session', agentId: 'primary', sourceId: 'app:chat:p2p', cwd: '/tmp' } as Session;
+  const group = { tail: Promise.resolve(), sessionId: primary.id, sessionConfigKey: 'primary-key', epoch: 0 } as LarkGroup;
+  const runtime = { ...h.runtime, getTasks: vi.fn(async () => [{ id: 'failed-task', status: 'failed' }]) };
+  if (stop) runtime.stop.mockImplementation(stop);
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const coordinator = createTestLarkCoordinator(h.config, runtime as any, {} as any, log, Math.random, undefined, undefined, h.repos.channelMappings);
+  const inbox = { event: { messageId: 'om_request' }, state: 'accepted', request: { prompt: 'fix the build', scopeId: 'p2p' } };
+  const task = { id: 'request', group, config: h.config, event: { messageId: 'om_request', chatId: 'chat', chatType: 'p2p' }, prompt: 'fix the build', inbox,
+    sessionId: primary.id, runtimeTaskId: 'failed-task', turn: 1, epoch: 0, state: 'failed', events: [] } as any;
+  vi.spyOn(coordinator.parts.routing, 'newSessionHandoff').mockResolvedValue('handoff');
+  const order: string[] = [];
+  runtime.stop.mockImplementationOnce(async (id: string) => { order.push('stop'); await stop?.(id); });
+  const persist = vi.spyOn(coordinator.parts.core.inbox, 'update').mockImplementation(async () => { order.push('persist'); return undefined as any; });
+  const runTurn = vi.spyOn(coordinator.parts.runner, 'runTurn').mockImplementation(async () => { order.push('dispatch'); });
+  onTestFinished(() => coordinator.stop());
+  return { runtime, log, coordinator, primary, group, task, order, persist, runTurn };
+}
+
+it.each(['claude_api_rate_limit', 'claude_api_billing_error'] as const)('stops the old session, then persists and dispatches the fallback for %s', async code => {
+  const s = quotaSwitch();
+  expect(await s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'Provider unavailable', false, code)).toBe(true);
+  expect(s.runtime.stop).toHaveBeenCalledTimes(1);
+  expect(s.runtime.stop).toHaveBeenCalledWith(s.primary.id);
+  expect(s.order).toEqual(['stop', 'persist', 'dispatch']);
+  expect(s.task.launchOptions).toMatchObject({ agentId: 'spare', automaticFallback: true });
+  expect(s.group.retiredSessionIds?.has(s.primary.id)).toBe(true);
+});
+
+it('keeps the old session running when the switch is not for a Claude quota failure', async () => {
+  const s = quotaSwitch();
+  expect(await s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'Provider unavailable', false)).toBe(true);
+  expect(s.runtime.stop).not.toHaveBeenCalled();
+  expect(s.order).toEqual(['persist', 'dispatch']);
+});
+
+it.each([
+  ['an unverified stop', () => Promise.reject(new RuntimeError('DRIVER_STOP_UNVERIFIED', 'Driver physical resource exit is unverified', 409))],
+  ['a stop that never returns', () => new Promise<void>(() => {})]
+])('does not switch after %s and hands the scope back to the old session', async (_name, stop) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const s = quotaSwitch(stop);
+    const recovering = s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'Provider unavailable', false, 'claude_api_rate_limit');
+    for (let tick = 0; tick < 1_000 && !s.runtime.stop.mock.calls.length; tick++) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await recovering).toBe(false);
+    expect(s.order).toEqual(['stop']);
+    expect(s.persist).not.toHaveBeenCalled();
+    expect(s.runTurn).not.toHaveBeenCalled();
+    expect(s.group).toMatchObject({ sessionId: s.primary.id, sessionConfigKey: 'primary-key' });
+    expect(s.group.retiredSessionIds?.has(s.primary.id)).toBe(false);
+    expect(s.task.launchOptions).toBeUndefined();
+    expect(s.task.retryMaterialPrompt).toBeUndefined();
+    expect(s.task.fallbackNote).toBe('旧会话未能确认停止，没有自动切换到兜底 Agent spare。');
+    expect(s.log.warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: s.primary.id }), expect.stringContaining('未能确认停止'));
+  } finally { vi.useRealTimers(); }
 });
 
 it('conservatively keeps a legacy explicit launch binding pinned to its Agent', async () => {
