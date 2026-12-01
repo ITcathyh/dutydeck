@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { RuntimeError, agentConfigSchema, workPlanConfirmationRequired, workPlanSchema, type AgentDriver, type WorkItem, type WorkPlan } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
@@ -24,11 +24,6 @@ import { executeScheduleCommand } from './schedule-command.js';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-// 工作台编排跨真实 WorkItemService + Runtime + SQLite + HTTP 路由，本文件 58 处 vi.waitFor 均未显式传 timeout；
-// fast-wait-for 只把轮询间隔降到 5ms，默认 1s 上限在共享高负载下会误判。统一默认 10s，条件成立即返回，显式 timeout 优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 const message = (id: string, text: string, actor = 'ou_alice'): LarkMessageEvent => ({ messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: actor, senderType: 'user', messageType: 'text', content: JSON.stringify({ text }), mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }] });
 

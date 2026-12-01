@@ -11,7 +11,7 @@
 // 9) 管理群里自动验证带上发起人身份、手动「运行验证」带上点击人身份，都过得了执行授权。
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -31,12 +31,6 @@ import { larkMemoryScope, LarkMemoryStore } from './memory.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-
-// 自动验证跨真实 Runtime、Git 指纹与验证子进程管线：fast-wait-for 只降轮询间隔，
-// vi.waitFor 默认 1s 上限在共享高负载下会误判；统一默认 10s，条件成立即返回，显式 timeout 优先（本文件等待多带 10~30s 显式超时）。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 const event = (id: string, text = '改一下登录逻辑'): LarkMessageEvent => ({

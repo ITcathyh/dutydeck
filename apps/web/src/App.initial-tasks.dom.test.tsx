@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor as waitForImpl } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from './App';
@@ -24,6 +24,9 @@ const historical: DockEvent = { id: 'e10', sequence: 10, type: 'text', timestamp
 const taskEvent: DockEvent = { id: 'e11', sequence: 11, type: 'task', timestamp: '2026-10-22T00:00:01Z', data: { task: { id: task.id, status: 'reconcile_required', revision: 2 } } };
 const statusEvent: DockEvent = { id: 'e12', sequence: 12, type: 'status', timestamp: taskEvent.timestamp, data: { state: 'interrupted' } };
 const response = (data: unknown) => ({ ok: true, json: async () => data }) as Response;
+
+// RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局 configure；这里把 waitFor 轮询压到 5ms，语义不变。
+const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 
 vi.mock('./skill-catalog-api', async () => { const { api } = await import('./api'); return { fetchSkillCatalog: async (...args: Parameters<typeof api.skills>) => ({ skills: await api.skills(...args), diagnostics: [], partial: false }) }; });
 

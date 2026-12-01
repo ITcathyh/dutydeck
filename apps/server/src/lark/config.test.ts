@@ -1084,27 +1084,18 @@ describe('Agent name badge preference', () => {
 });
 
 
-describe('busy triage bot setting', () => {
-  it('normalizes to off by default, persists changes, and rejects non-boolean API input', async () => {
-    const repository = seedBots([{ appId: 'cli_busy', appSecret: 'secret', listening: false }]);
-    expect(publicLarkConfig((await readLarkConfigs(repository))[0]!)).toMatchObject({ busyTriage: false });
-    await saveLarkConfig(repository, undefined, { originalAppId: 'cli_busy', busyTriage: true });
-    expect((await readLarkConfigs(repository))[0]).toMatchObject({ busyTriage: true });
-    await saveLarkConfig(repository, undefined, { originalAppId: 'cli_busy', preInjectPrompt: 'keep' });
-    expect(publicLarkConfig((await readLarkConfigs(repository))[0]!)).toMatchObject({ busyTriage: true });
-    await expect(saveLarkConfig(repository, undefined, { originalAppId: 'cli_busy', busyTriage: 'true' as any })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
-  });
-});
-
-describe('bot loop guard setting', () => {
-  it('normalizes to off by default, persists changes, and rejects non-boolean API input', async () => {
-    const repository = seedBots([{ appId: 'cli_loop', appSecret: 'secret', listening: false }]);
-    expect(publicLarkConfig((await readLarkConfigs(repository))[0]!)).toMatchObject({ botLoopGuard: false });
-    await saveLarkConfig(repository, undefined, { originalAppId: 'cli_loop', botLoopGuard: true });
-    expect((await readLarkConfigs(repository))[0]).toMatchObject({ botLoopGuard: true });
-    await saveLarkConfig(repository, undefined, { originalAppId: 'cli_loop', preInjectPrompt: 'keep setting' });
-    expect(publicLarkConfig((await readLarkConfigs(repository))[0]!)).toMatchObject({ botLoopGuard: true });
-    await expect(saveLarkConfig(repository, undefined, { originalAppId: 'cli_loop', botLoopGuard: 'true' as any })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
+describe('boolean bot settings normalization', () => {
+  it.each([
+    { setting: 'busyTriage', appId: 'cli_busy', unrelatedPrompt: 'keep' },
+    { setting: 'botLoopGuard', appId: 'cli_loop', unrelatedPrompt: 'keep setting' }
+  ] as const)('$setting normalizes to off by default, persists changes, and rejects non-boolean API input', async ({ setting, appId, unrelatedPrompt }) => {
+    const repository = seedBots([{ appId, appSecret: 'secret', listening: false }]);
+    expect(publicLarkConfig((await readLarkConfigs(repository))[0]!)).toMatchObject({ [setting]: false });
+    await saveLarkConfig(repository, undefined, { originalAppId: appId, [setting]: true });
+    expect((await readLarkConfigs(repository))[0]).toMatchObject({ [setting]: true });
+    await saveLarkConfig(repository, undefined, { originalAppId: appId, preInjectPrompt: unrelatedPrompt });
+    expect(publicLarkConfig((await readLarkConfigs(repository))[0]!)).toMatchObject({ [setting]: true });
+    await expect(saveLarkConfig(repository, undefined, { originalAppId: appId, [setting]: 'true' as any })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
   });
 });
 

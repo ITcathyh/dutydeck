@@ -1,7 +1,7 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,12 +13,6 @@ import { LarkMemoryProjection } from './memory-view.js';
 import { LarkMemoryPipeline, larkMemoryPipelineRules } from './memory-pipeline.js';
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
-
-// 记忆作业跨真实 Runtime + SQLite 作业队列与管线：fast-wait-for 只把轮询间隔降到 5ms，
-// 裸 vi.waitFor 默认 1s 上限在共享高负载下会误判；统一默认 10s，条件成立即返回，显式 timeout 优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const scope = { appId: 'app', chatId: 'groups', pool: 'groups' };
 /**

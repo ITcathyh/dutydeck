@@ -1140,7 +1140,7 @@ describe('idle context compaction configuration', () => {
     expect(screen.getByText(/下次收到消息时先压缩历史上下文/)).toBeTruthy();
     await user.click(toggle);
     await user.clear(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }));
-    await user.type(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '48');
+    await typeInto(user, screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '48');
     await user.click(screen.getByRole('button', { name: '保存配置' }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ idleCompactEnabled: false, idleCompactHours: 48, expectedRevision: 3 })));
     await waitFor(() => expect(screen.queryByText(/有未保存的修改/)).toBeNull());
@@ -1150,7 +1150,7 @@ describe('idle context compaction configuration', () => {
     expect((screen.getByRole('spinbutton', { name: '空闲时长（小时）' }) as HTMLInputElement).value).toBe('48');
     await user.click(screen.getByRole('checkbox', { name: '空闲后自动压缩上下文' }));
     await user.clear(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }));
-    await user.type(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '1');
+    await typeInto(user, screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '1');
     await user.click(screen.getByRole('button', { name: '保存配置' }));
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ idleCompactEnabled: true, idleCompactHours: 1, expectedRevision: 4 })));
     await waitFor(() => expect(screen.queryByText(/有未保存的修改/)).toBeNull());
@@ -1179,7 +1179,7 @@ describe('idle context compaction configuration', () => {
     expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(true);
     expect(save).not.toHaveBeenCalled();
     await user.clear(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }));
-    await user.type(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '12');
+    await typeInto(user, screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '12');
     expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -1190,7 +1190,7 @@ describe('idle context compaction configuration', () => {
     renderBot();
     await user.click(await screen.findByRole('checkbox', { name: '空闲后自动压缩上下文' }));
     await user.clear(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }));
-    await user.type(screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '72');
+    await typeInto(user, screen.getByRole('spinbutton', { name: '空闲时长（小时）' }), '72');
     await user.click(screen.getByRole('button', { name: '保存配置' }));
     await waitFor(() => expect(screen.getByText(/版本冲突/)).toBeTruthy());
     expect((screen.getByRole('checkbox', { name: '空闲后自动压缩上下文' }) as HTMLInputElement).checked).toBe(false);

@@ -15,6 +15,7 @@ import {
   type TaskRequestV1
 } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
+import '../../../tests/support/wait-for-defaults.js';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { ciProviders, ciStatus, TEST_CI_REMOTE, type StatusMock } from './ci-provider.test-helpers.js';
 import { SessionAutomationService, type SessionAutomationRuntime } from './session-automation.js';

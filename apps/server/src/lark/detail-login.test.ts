@@ -1,7 +1,7 @@
 // 卡片「查看详情」在 Web 要求登录时的行为：渲染成回调按钮，点击后只给机器人管理员私信一次性登录链接。
 //
 // 协调器部分用真实 DutydeckRuntime + SQLite 卡片账本，飞书 service 为内存 mock，不触网、不发真实消息。
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';

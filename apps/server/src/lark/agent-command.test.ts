@@ -9,7 +9,7 @@ import { mountLarkRoutes } from './routes.js';
 import { agentSettingsKeys } from './agent-settings.js';
 import { LarkServiceError } from './service.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -28,11 +28,6 @@ import { parseLarkNewSession } from './new-session.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-
-// Agent 代发命令/忙时分诊/设置确认都跨真实管线；默认 1s waitFor 上限在高负载下偏紧，统一默认 10s，显式 timeout 优先。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const event = (id: string, text: string, mentions: LarkMessageEvent['mentions'] = []): LarkMessageEvent => ({
   messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',

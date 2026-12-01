@@ -6,7 +6,7 @@ import { LarkMessageCoordinator } from './coordinator.js';
 import { LarkLongConnectionListener, type LarkMessageEvent } from './listener.js';
 import { LarkTaskInbox } from './task-inbox.js';
 import { LarkServiceError } from './service.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 
 const sdk = vi.hoisted(() => ({ wsStart: vi.fn() }));
 vi.mock('@larksuiteoapi/node-sdk', () => ({

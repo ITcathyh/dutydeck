@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { lazyBundleForTest } from '../../../../tests/support/bundle-for-test.js';
 import { fileURLToPath } from 'node:url';
 import { writePlugin } from './scenario-fixtures.test-helpers.js';

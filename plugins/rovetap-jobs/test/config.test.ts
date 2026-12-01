@@ -101,7 +101,6 @@ describe('rovetap-jobs startup config: all-bot commanders', () => {
     await writeConfig({ ...raw, additionalBotCommandsSince: cutoff });
     const expected = Date.UTC(2026, 10, 26, 3, 4, 0, 123);
     expect((await loadConfig(configPath)).additionalBotCommandsSince).toBe(expected);
-    expect((await loadConfig(configPath)).additionalBotCommandsSince).toBe(expected);
   });
 
   it.each([undefined, false])('rejects a cutoff when allowAllBotCommanders=%s', async allowAllBotCommanders => {

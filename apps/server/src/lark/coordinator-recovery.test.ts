@@ -2,7 +2,7 @@ import { defaultDriverProviders } from '../driver-providers.js';
 import { TestLarkCoordinator, createTestLarkCoordinator, createTestLarkStorage, expectFirstLarkTurnCard } from './coordinator-test-fixture.js';
 import { readTestAcceptanceByKey } from './runtime-test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { installLarkHook } from './security-hooks.js';
 import { execFileSync } from 'node:child_process';
 import type { AgentConfig, AgentDriver, ChannelMapping, Session, TaskRecord } from '@dutydeck/shared';
@@ -57,15 +57,6 @@ it('checks durable confirmation ownership without reading the historical task wi
 
 const hookWorkspaces: string[] = [];
 afterEach(async () => { for (const path of hookWorkspaces.splice(0)) await rm(path, { recursive: true, force: true }); });
-
-// 本文件 101 处 vi.waitFor 跨越真实 LarkMessageCoordinator + DutydeckRuntime + 内存/文件 SQLite 管线，
-// 还有 4 处经 expectFirstLarkTurnCard 内部的 waitFor。vi.waitFor 默认 1000ms 上限在共享高负载下会把
-// 「条件只是晚几百毫秒成立」误判成失败；统一默认 10s：条件成立即返回，happy path 不增加耗时；
-// 两处显式 { timeout: 3000 } 与集成用例的 { timeout: 5_000 } 仍然优先。
-// 5 处 fake timers 对账用例只靠 advanceTimersByTimeAsync 推进时钟与轮次，假时钟期间不调用 waitFor，写法不动。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 const readyHookWorkspace = async () => {
   const path = await mkdtemp(join(tmpdir(), 'dutydeck-recovery-hook-'));

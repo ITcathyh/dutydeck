@@ -4,6 +4,7 @@ import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import '../../../tests/support/wait-for-defaults.js';
 import {
   canonicalExecutionJson,
   previewSessionSchedule,
@@ -1260,7 +1261,12 @@ describe('CI 提供方卡住', () => {
     await h.service.subscribeCi(h.session.id, { ttlSeconds: 600 }, 'ou_owner');
     const created = await h.service.createSchedule(h.session.id, scheduleInput, 'ou_owner');
     await h.service.updateSchedule(h.session.id, created.id, { expectedRevision: 1, enabled: true }, 'ou_owner');
-    const bounded = (work: Promise<void>) => Promise.race([work.then(() => 'done'), new Promise(resolve => setTimeout(() => resolve('stuck'), 3_000))]);
+    // 安全上限：正常路径下 tick 会在 CI 提供方 200ms 超时后结束；work 落定即清掉定时器，
+    // 不让 3s 兜底句柄悬空到用例结束之后。语义与 Promise.race 一致：work 拒绝时原样抛出。
+    const bounded = (work: Promise<void>) => new Promise<'done' | 'stuck'>((resolve, reject) => {
+      const timer = setTimeout(() => resolve('stuck'), 3_000);
+      work.then(() => { clearTimeout(timer); resolve('done'); }, error => { clearTimeout(timer); reject(error); });
+    });
     expect(await bounded(h.service.tick())).toBe('done');
     expect(signal?.aborted).toBe(true);
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ plugin: 'stuck-plugin', provider: 'stuck-ci', method: 'getPipelineStatus' }), expect.any(String));
@@ -3105,9 +3111,12 @@ describe('schedule pre-check command', () => {
     const workTemplates = {
       list: vi.fn(async () => [{ id: 'template_a', version: 2 }]),
       run: vi.fn(async (_session: string, _id: string, _version: number, _goal: string, key: string) => {
+        // 第一次启动在第一个 await 之前同步装好放行闸门：否则本调用从 rm 续体恢复时，
+        // 第二次恢复调用可能已计入 mock.calls，使 calls.length===1 判断错位、release 未赋值。
+        const firstStart = workTemplates.run.mock.calls.length === 1;
+        if (firstStart) await new Promise<void>(resolve => { release = resolve; });
         // 工作项消费掉 ready.flag；第一次启动后“进程退出”，不回到收尾。
         await rm(join(cwd, 'ready.flag'), { force: true });
-        if (workTemplates.run.mock.calls.length === 1) await new Promise<void>(resolve => { release = resolve; });
         return { id: `work_${key}`, status: 'running' };
       }),
       progress: vi.fn(async () => undefined)

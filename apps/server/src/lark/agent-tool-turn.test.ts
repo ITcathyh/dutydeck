@@ -8,7 +8,7 @@ import { registerLarkAgentToolRoutes, registerLarkAgentToolTurnGuard } from './a
 import { registerLarkMemoryTools } from './memory-tools.js';
 import { LarkMemoryStore } from './memory.js';
 import { larkBotsConfigKey } from './config.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 
 const close: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of close.splice(0)) await cleanup(); });

@@ -2,6 +2,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { parseProcStat, procStatExited } from '@dutydeck/shared';
 import { PluginServiceSupervisor } from './service-supervisor.js';
 
@@ -36,10 +37,7 @@ describe('PluginServiceSupervisor', () => {
       const supervisor = new PluginServiceSupervisor(undefined, 1_000);
       supervisor.register({ plugin: 'sample', root: f.root, entry: f.entry, dataDir: f.dataDir, config: { project: 'demo', token: 'should-not-pass' } });
       expect((await supervisor.start('sample')).status).toBe('running');
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        if (await access(file).then(() => true, () => false)) break;
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
+      await vi.waitFor(() => access(file), { timeout: 10_000, interval: 5 });
       const env = JSON.parse(await readFile(file, 'utf8')) as Record<string, string>;
       expect(env.DUTYDECK_PLUGIN_NAME).toBe('sample');
       expect(env.DUTYDECK_PLUGIN_CONFIG_PROJECT).toBe('demo');
@@ -124,18 +122,26 @@ let n = 0; const timer = setInterval(() => { process.stderr.write('line ' + (n++
     let now = 0;
     const supervisor = new PluginServiceSupervisor({ warn }, 1_000, { stderrLogLimit: 5, stderrWindowMs: 60_000, now: () => now });
     supervisor.register({ plugin: 'noisy', root: f.root, entry: f.entry, dataDir: f.dataDir });
+    const stderrLogs = () => warn.mock.calls.filter(([data]) => 'stderr' in data);
     try {
       await supervisor.start('noisy');
-      // 子进程写完 30 行并落完成标记；父进程流消费到上限且至少有一条被抑制后再推进窗口时钟。
+      // 真实子进程的 stderr 经管道进入同一个 logStderr：至少一条真实输出被记录，守住管道接线。
+      await vi.waitFor(() => expect(stderrLogs().some(([data]) => String((data as { stderr?: string }).stderr).includes('line '))).toBe(true), { timeout: 10_000, interval: 10 });
+      // 子进程写完 30 行并落完成标记。
       await vi.waitFor(() => access(join(f.root, 'stderr-done')), { timeout: 10_000, interval: 10 });
-      const stderrLogs = () => warn.mock.calls.filter(([data]) => 'stderr' in data);
-      await vi.waitFor(() => expect(stderrLogs()).toHaveLength(5), { timeout: 10_000, interval: 10 });
-      await vi.waitFor(() => expect((supervisor as any).records.get('noisy')?.stderrWindow?.suppressed ?? 0).toBeGreaterThan(0), { timeout: 10_000, interval: 10 });
+      const record = (supervisor as any).records.get('noisy');
+      // 高负载下管道 data 块会合并，真实 chunk 数不稳定；限流矩阵直接驱动管道事件的唯一入口
+      // logStderr，确定性覆盖「每窗口前 5 条记录、之后只计数、跨窗口报省略数、新窗口恢复记录」。
+      for (let i = 0; i < 12; i += 1) (supervisor as any).logStderr(record, `matrix-${i}`);
+      expect(stderrLogs()).toHaveLength(5);
+      expect(record.stderrWindow.suppressed).toBeGreaterThan(0);
+      // 先停掉真实子进程并排空迟到的管道块（它们仍计入旧窗口抑制数），避免窗口翻转后新增 stderr 日志。
+      await supervisor.stop('noisy');
       now += 61_000;
-      (supervisor as any).logStderr((supervisor as any).records.get('noisy'), 'after window');
+      (supervisor as any).logStderr(record, 'after window');
       expect(warn).toHaveBeenCalledWith(expect.objectContaining({ plugin: 'noisy', suppressed: expect.any(Number) }), expect.any(String));
       expect(stderrLogs()).toHaveLength(6);
-    } finally { await supervisor.stop('noisy'); }
+    } finally { await supervisor.stopAll(); }
   });
 
   it.runIf(process.platform === 'linux')('waits for and kills a TERM-resistant worker after its parent exits', async () => {

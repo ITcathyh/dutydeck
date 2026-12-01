@@ -1,6 +1,6 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import '../../../../tests/support/short-acpx-reply-drain.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';

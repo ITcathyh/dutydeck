@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +30,8 @@ describe('live group configuration', () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'dutydeck-group-management-'));
     await mkdir(join(dir, 'one')); await mkdir(join(dir, 'two'));
+    // state.sqlite 被 3 处独立 new Database 连接、第二个 createRepositories 实例与 migrateLarkSecrets
+    // 按同一路径打开（只读计数/建触发器/裸改键序/跨实例 CAS），必须保留文件库，不能改 :memory:。
     repos = createRepositories(join(dir, 'state.sqlite'));
     time = new Date('2026-09-07T00:00:00.000Z'); members = ['ou_alice', 'ou_bob'];
     for (const id of ['agent_one', 'agent_two']) await repos.agents.save(agentConfigSchema.parse({ id, name: id, command: process.execPath, cwd: dir, protocol: 'pipe' }));
@@ -45,14 +47,6 @@ describe('live group configuration', () => {
     await manager.sync('cli_one'); await manager.sync('cli_two');
   });
   afterEach(async () => { repos?.close(); await rm(dir, { recursive: true, force: true }); });
-
-  // 本文件仅有的两处 vi.waitFor 分别等待群发现 mock 被调用与 RelayAskBroker 登记，都跨真实 manager/app 管线。
-  // vi.waitFor 默认 1000ms 上限在共享高负载下会误判，统一默认 10s：条件成立即返回，显式 timeout 优先。
-  // 共享 harness 的 state.sqlite 被 3 处独立 new Database 连接、第二个 createRepositories 实例与
-  // migrateLarkSecrets 按同一路径打开（只读计数/建触发器/裸改键序/跨实例 CAS），必须保留文件库，不能改 :memory:。
-  const originalWaitFor = vi.waitFor.bind(vi);
-  vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-    originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
   it.each([{}, { appId: ' cli_one ', brand: 'legacy' }])('syncs and saves group settings for an unmigrated revision-zero bot %j', async legacyFields => {
     const bots = JSON.parse((await repos.config.get('lark.bots'))!);

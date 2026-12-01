@@ -16,7 +16,7 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from './config.js';
 import { claimLarkTaskDispatches, __testOnly_resetLarkTaskAgentNotices, larkTaskAgentLedgerKey, larkTaskAgentMessageId, larkTaskAgentPaths } from './task-agent.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 
 const assignedTask = (guid: string, summary = '修一下登录报错') => ({
   guid, summary, description: '线上登录接口偶发 500，请定位并修复。',
@@ -314,7 +314,8 @@ describe('运行中修改白名单与监听后，任务通道按当前配置开�
     await h.coordinator.startReconciliation(h.config);
     await vi.waitFor(async () => expect(closedNotice() || Boolean(await bobInbox())).toBe(true), { timeout: 2_000 });
     h.coordinator.handleTaskAssigneesUpdate(h.config);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // 事件入口是 fire-and-forget；等它触发（或与 20ms 定时轮询合并）的那一轮认领跑完，再做缺席断言，替代固定 100ms。
+    await h.coordinator.parts.state.taskAgentRun;
     expect(await bobInbox()).toBeUndefined();
     expect(await h.runtime.listSessions()).toEqual([]);
     expect(await h.repos.config.get(larkTaskAgentLedgerKey(h.config.appId, 'guid_bob'))).toBeUndefined();
@@ -402,7 +403,6 @@ describe('运行中修改白名单与监听后，任务通道按当前配置开�
 
   it.each(['list', 'handoff'] as const)('清空名单发生在 %s 边界：认领退回、不建入站记录，Bob 的任务不执行；重新开放后照常派发且只执行一次', async boundary => {
     const { h, dispatched } = await changeDuringPoll(boundary, { allowedUsers: [], allowedEmails: [] });
-    await new Promise(resolve => setTimeout(resolve, 100));
     expect(await runs(h)).toEqual([]);
     expect(await bobInbox(h)).toBeUndefined();
     expect(await bobLedger(h)).toBe('');
@@ -467,7 +467,8 @@ describe('飞书任务指派人变更事件触发即时认领', () => {
   it('通道未激活时事件不发出网请求', async () => {
     const h = await harness({ tasks: [assignedTask('guid_event_off')] });
     h.coordinator.handleTaskAssigneesUpdate(h.config);
-    await new Promise(resolve => setTimeout(resolve, 20));
+    // 等事件触发的那一轮轮询在激活门（未 stub 环境开关）直接返回；替代固定 20ms，避免高负载下断言早于异步轮询。
+    await h.coordinator.parts.state.taskAgentRun;
     expect(h.service.callOpenApi).not.toHaveBeenCalled();
   });
 });

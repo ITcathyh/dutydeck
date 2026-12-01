@@ -5,6 +5,7 @@ import { PluginRuntimeHooks } from './plugins/integration.js';
 import { PluginHookBus } from './plugins/hooks.js';
 import { taskReportHint } from '@dutydeck/relay';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { createServer } from 'node:net';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';

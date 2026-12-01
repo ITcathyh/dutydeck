@@ -244,6 +244,11 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
       const name = `busy${round}`;
       tmux('new-session', '-d', '-s', name, 'while true; do sleep 0.03 & sleep 0.01; done');
       tmux('set-option', '-t', name, '@dutydeck_owner_id', `dutydeck:${name}`);
+      // Fixed warm-up for the fork loop. A strict descendant-count gate here was
+      // tried and reverted: under extreme host oversubscription the fresh pane
+      // shell can be unscheduled long enough that no child is visible within
+      // the gate, while this test's contract (stop absorbs continuous churn)
+      // does not require a particular descendant count at capture.
       await new Promise(resolve => setTimeout(resolve, 100));
       const identity = (await captureOwnedTmuxIdentity(scope(name), probe))!;
       expect(identity.identities.length).toBeGreaterThan(0);
@@ -286,17 +291,48 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     expect(() => tmux('has-session', '-t', '=owned')).toThrow();
   }, 30_000);
   it.skipIf(process.platform !== 'linux')('stops a pane whose children outlive every pre-kill record round but then exit on their own', async () => {
-    tmux('new-session', '-d', '-s', 'owned', 'while true; do sleep 0.4 & sleep 0.02; done');
-    tmux('set-option', '-t', 'owned', '@dutydeck_owner_id', 'dutydeck:owned');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // Drive every durable record round with a fresh child born inside the
+    // pre-kill callback and confirmed via its pid file: unlike a shell
+    // busy-loop's implicit churn, the newcomer is guaranteed to exist before
+    // the round's scan even when the host is heavily oversubscribed. The
+    // round-5 child is short-lived enough to pass the 3s settle window and
+    // exit on its own; earlier children live a little longer so they are
+    // still observed alive at their own round's scan.
+    create();
     const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     const records: Array<Set<string>> = [];
-    const proof = await stopOwnedTmux(identity, probe, async captured => { records.push(new Set(captured.identities.map(item => JSON.stringify(item)))); });
-    // Every record round saw live newcomers; the stop went through the settle path instead of refusing.
-    expect(records.length).toBeGreaterThan(5);
-    expect(identity.identities.every(item => records.at(-1)!.has(JSON.stringify(item)))).toBe(true);
-    await waitForExitProof(proof);
-    expect(() => tmux('has-session', '-t', '=owned')).toThrow();
+    const roundChildren: Array<ReturnType<typeof childProcessIdentity>> = [];
+    const spawnRoundChild = async (round: number, lifetimeSeconds: number) => {
+      const pidFile = join(root, `round-child-${round}.pid`);
+      tmux('send-keys', '-t', 'owned', `nohup sleep ${lifetimeSeconds} >/dev/null 2>&1 & echo $! > ${pidFile}`, 'Enter');
+      for (let tries = 0; tries < 200; tries++) {
+        try { return childProcessIdentity(Number(readFileSync(pidFile, 'utf8').trim())); }
+        catch { await new Promise(resolve => setTimeout(resolve, 5)); }
+      }
+      throw new Error(`round ${round} child did not start`);
+    };
+    try {
+      const proof = await stopOwnedTmux(identity, probe, async captured => {
+        records.push(new Set(captured.identities.map(item => JSON.stringify(item))));
+        // Invocations 1..5 are the bounded record rounds; invocation 6 is the
+        // extra durable record taken after the settle wait. Lifetimes stay
+        // well above one round's tmux+/proc scan latency but short enough that
+        // the exit proof converges on the children's own exit (no escalation).
+        const round = records.length;
+        roundChildren.push(await spawnRoundChild(round, round === 5 ? 1 : 2));
+      });
+      // Five bounded rounds each saw a live newcomer, plus the post-settle record.
+      expect(records).toHaveLength(6);
+      expect(identity.identities.every(item => records.at(-1)!.has(JSON.stringify(item)))).toBe(true);
+      // Every callback-born child joined the final proof (the proof is built
+      // from the accumulated record set), so the stop accounted for it.
+      const proofKeys = new Set(proof.identities.map(item => JSON.stringify(item)));
+      for (const child of roundChildren) expect(proofKeys.has(JSON.stringify(child))).toBe(true);
+      await waitForExitProof(proof);
+      expect(() => tmux('has-session', '-t', '=owned')).toThrow();
+    } finally {
+      for (const child of roundChildren) if (observeProcess(child) === 'alive') process.kill(child.pid, 'SIGKILL');
+    }
   }, 60_000);
   it('proves exit by session absence when the pane root had already exited at capture', async () => {
     create('other');
@@ -375,8 +411,11 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     rmSync(socket);
     expect(observeProcess(identity.server)).toBe('alive');
     expect((await verifyOwnedTmuxExit(proof, probe))).toBe(false);
-    process.kill(identity.server.pid, 'SIGUSR1');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // SIGUSR1 is ignored by the tmux 3.3a server; this private server's socket
+    // path was unlinked, so the afterEach kill-server client cannot reach it.
+    // SIGTERM ends it directly and we wait for the physical process to vanish.
+    process.kill(identity.server.pid, 'SIGTERM');
+    await vi.waitFor(() => expect(observeProcess(identity.server)).toBe('dead'), { timeout: 10_000, interval: 25 });
   });
   // A Claude pane root (program-status relay) may take 5s+2s to escalate to SIGKILL.
   function createHupIgnoring() {
@@ -494,9 +533,10 @@ describe('owned tmux physical exit proofs (real isolated server and process iden
     create(); const identity = (await captureOwnedTmuxIdentity(scope(), probe))!;
     rmSync(socket); writeFileSync(socket, 'replacement');
     await expect(stopOwnedTmux(identity, probe)).rejects.toThrow('PATH_TYPE_MISMATCH');
-    // Recreate only this test server socket for cleanup.
+    // Remove the replacement regular file, then end the private server directly:
+    // its original socket inode was unlinked above, so the afterEach client cannot reach it.
     rmSync(socket);
-    process.kill(identity.server.pid, 'SIGUSR1');
-    await new Promise(resolve => setTimeout(resolve, 100));
+    process.kill(identity.server.pid, 'SIGTERM');
+    await vi.waitFor(() => expect(observeProcess(identity.server)).toBe('dead'), { timeout: 10_000, interval: 25 });
   });
 });

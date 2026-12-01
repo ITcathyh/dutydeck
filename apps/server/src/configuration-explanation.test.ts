@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { bundleCliForTest } from '../../../tests/support/bundle-for-test.js';
 import { agentConfigSchema, canonicalExecutionJson, type Session, type TaskRequestV1 } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { explainConfiguration } from './configuration-explanation.js';
@@ -22,6 +22,9 @@ import { PluginToolLedger } from './plugins/tool-ledger.js';
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+// 黑盒子进程用一次性打包的 CLI，避免高负载下 tsx 冷启动超过子进程 10s 上限。
+const cliBundle = bundleCliForTest('configuration-explanation');
+afterAll(async () => { await (await cliBundle).cleanup(); });
 const hash = (value: unknown) => createHash('sha256').update(canonicalExecutionJson(value)).digest('hex');
 async function fixture(origin: Partial<Session> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'configuration-explain-'));
@@ -118,8 +121,8 @@ it('serves one no-store HTTP result to browser and local CLI, denies task capabi
   expect(cli.sections).toEqual((await response.json()).sections);
   const database = join(root, 'cli-token.sqlite');
   const db = new Database(database); db.exec('CREATE TABLE configs (key TEXT PRIMARY KEY, value TEXT)'); db.prepare('INSERT INTO configs VALUES (?, ?)').run('auth.accessToken', 'owner'); db.close();
-  const require = createRequire(import.meta.url);
-  const command = await promisify(execFile)(process.execPath, [require.resolve('tsx/cli'), join(import.meta.dirname, 'cli.ts'), 'settings', 'explain', '--session', 's', '--url', url, '--database', database], { cwd: root, env: { PATH: process.env.PATH, HOME: root }, timeout: 10_000 });
+  const cliPath = (await cliBundle).path;
+  const command = await promisify(execFile)(process.execPath, [cliPath, 'settings', 'explain', '--session', 's', '--url', url, '--database', database], { cwd: root, env: { PATH: process.env.PATH, HOME: root }, timeout: 10_000 });
   expect(JSON.parse(command.stdout).sections).toEqual(cli.sections);
   for (const headers of [{}, { authorization: 'Bearer owner', 'x-dutydeck-tool-turn': 'task-capability' }, { authorization: 'Bearer v1.fake' }]) expect((await app.inject({ url: '/api/sessions/s/configuration', headers })).statusCode).toBe(403);
   expect((await app.inject({ url: '/api/sessions/s/configuration?attemptId=orphan', headers: { authorization: 'Bearer owner' } })).statusCode).toBe(400);

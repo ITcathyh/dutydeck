@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { registerTerminalRoutes, terminalConnectionLimits, type TerminalStreamHandle } from './terminal-ws.js';
 import type { Socket } from 'node:net';
 import type { IncomingMessage } from 'node:http';

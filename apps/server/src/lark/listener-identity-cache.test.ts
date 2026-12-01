@@ -3,7 +3,7 @@ import { __testOnly_resetLarkGate } from './api-gate.js';
 import { LarkLongConnectionListener } from './listener.js';
 import { LarkCardService } from './service.js';
 import type { StoredLarkConfig } from './config.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
   LoggerLevel: { warn: 'warn' },

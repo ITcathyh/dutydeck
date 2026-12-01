@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import { lazyBundleForTest } from '../../../../tests/support/bundle-for-test.js';
 import { deliveryCoordinator } from './delivery-coordinator.fixture.js';

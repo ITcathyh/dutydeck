@@ -1,5 +1,6 @@
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { randomUUID } from 'node:crypto';
 import { createRepositories } from '@dutydeck/storage';
 import type {

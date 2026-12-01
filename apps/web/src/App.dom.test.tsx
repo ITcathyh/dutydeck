@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { backgroundKindCases } from '../../../tests/support/background-kind-cases';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, cleanup, render, screen, waitFor as waitForImpl, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError, api, agentModelSettingsApi, foundationApi, insightApi, scheduleApi, terminalSettingsApi, type Agent, type DockEvent, type RunSummary, type Session } from './api';
@@ -19,6 +19,14 @@ import { SEND_OPERATIONS_STORAGE_KEY } from './send-operations';
 
 vi.mock('./useSessionStream', () => ({ useSessionStream: () => ({ transport: 'open', content: 'ready' }) }));
 vi.mock('./components/TerminalView', () => ({ TerminalView: ({ sessionId }: { sessionId: string }) => <div>Terminal {sessionId}</div> }));
+
+// 整页 App 测试含懒加载面板/视图：RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局
+// configure（共享高负载下默认 1s 会让 findBy 误判 flaky）；这里把 waitFor 轮询间隔从默认
+// 50ms 压到 5ms，与 tests/support/wait-for-defaults.ts 同口径，条件成立即返回，不改断言。
+const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
+// 静态 userEvent.click/keyboard 直调默认 delay:0，每个动作仍等一个 setTimeout(0) 宏任务；
+// 共享一个 delay:null 实例去掉这些空等。各用例内自建的局部 user 同名遮蔽，配置同样是 delay:null。
+const user = userEvent.setup({ delay: null });
 
 const agent = (protocol: Agent['protocol'] = 'acp'): Agent => ({ id: 'codex', name: 'Codex', protocol, permissionMode: 'full-trust' });
 const session = (id: string, state = 'idle'): Session => ({ id, agentId: 'codex', state, cwd: `/repo/${id}`, permissionMode: 'full-trust', runId: `run-${id}`, createdAt: '2026-08-30T00:00:00Z', updatedAt: `2026-08-30T00:00:0${id === 's1' ? '2' : '1'}Z` });
@@ -114,7 +122,7 @@ describe('App summary updates', () => {
     const { client } = renderApp();
     await screen.findByRole('heading', { level: 1, name: task.prompt });
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(navigation).getByRole('button', { name: /第二个任务/ }));
+    await user.click(within(navigation).getByRole('button', { name: /第二个任务/ }));
     await screen.findByRole('heading', { level: 1, name: '第二个任务' });
     await act(async () => {
       client.setQueryData(['tasks', 's2'], [{ ...task, id: 'second-task', sessionId: 's2', prompt: '第二个任务的新目标' }]);
@@ -134,11 +142,11 @@ describe('App summary updates', () => {
     });
     const { container, client } = renderApp();
     await screen.findByRole('heading', { level: 1, name: '总览' });
-    await userEvent.click(within(container.querySelector('main')!).getByRole('button', { name: '创建任务' }));
+    await user.click(within(container.querySelector('main')!).getByRole('button', { name: '创建任务' }));
     const dialog = await screen.findByRole('dialog', { name: '创建新任务' });
     fireEvent.change(within(dialog).getByRole('textbox', { name: '任务目标' }), { target: { value: task.prompt } });
-    await userEvent.click(within(dialog).getByRole('checkbox', { name: /确认允许 Agent 直接操作此工作目录/ }));
-    await userEvent.click(within(dialog).getByRole('button', { name: '创建并执行' }));
+    await user.click(within(dialog).getByRole('checkbox', { name: /确认允许 Agent 直接操作此工作目录/ }));
+    await user.click(within(dialog).getByRole('button', { name: '创建并执行' }));
 
     expect(await screen.findByRole('heading', { level: 1, name: task.prompt })).toBeTruthy();
     expect(client.getQueryData(['run-summaries'])).toEqual([]);
@@ -161,7 +169,7 @@ describe('App 批量清理', () => {
   }
 
   it('二次确认前不写入，取消保留选择，成功后历史仍能从已归档查看', async () => {
-    const user = userEvent.setup(); const sessions = setup();
+    const user = userEvent.setup({ delay: null }); const sessions = setup();
     const archive = vi.spyOn(api, 'archive').mockImplementation(async id => ({ ...sessions.find(item => item.id === id)!, state: 'stopped', archivedAt: '2026-09-12T00:00:00Z' }));
     const { client } = renderApp();
     const dialog = await selectAll(user);
@@ -184,7 +192,7 @@ describe('App 批量清理', () => {
   });
 
   it('部分失败仍继续清理其余任务，重试只提交失败项', async () => {
-    const user = userEvent.setup(); const sessions = setup();
+    const user = userEvent.setup({ delay: null }); const sessions = setup();
     let fail = true;
     const archive = vi.spyOn(api, 'archive').mockImplementation(async id => {
       if (id === 's2' && fail) throw new Error('暂时无法停止任务');
@@ -206,6 +214,9 @@ describe('App 批量清理', () => {
   });
 
   it('执行中禁止重复提交、取消和 Escape，完成后更新列表', async () => {
+    // 这里故意保留 user-event 默认 delay:0：dblClick 的两次 click 之间需要一个宏任务间隔，
+    // 让 React 提交 bulkArchive.isPending → 确认按钮禁用的状态；delay:null 会让两次点击
+    // 落在同一次渲染前，旧闭包绕过防重守卫（真实双击之间本就有渲染间隔）。
     const user = userEvent.setup(); const sessions = setup();
     let release!: (value: Session) => void;
     const archive = vi.spyOn(api, 'archive').mockImplementationOnce(() => new Promise<Session>(resolve => { release = resolve; })).mockResolvedValue({ ...sessions[0], state: 'stopped', archivedAt: '2026-09-12T00:00:00Z' });
@@ -224,7 +235,7 @@ describe('App 批量清理', () => {
   });
 
   it('归档前发起的旧列表响应不能让已清理任务重新出现', async () => {
-    const user = userEvent.setup(); const sessions = setup();
+    const user = userEvent.setup({ delay: null }); const sessions = setup();
     vi.spyOn(api, 'archive').mockImplementation(async id => ({ ...sessions.find(item => item.id === id)!, state: 'stopped', archivedAt: '2026-09-12T00:00:00Z' }));
     const { client } = renderApp();
     await selectAll(user);
@@ -254,7 +265,7 @@ describe('App mobile navigation accessibility', () => {
     const { container } = renderApp();
     const trigger = await screen.findByRole('button', { name: '打开工作台导航' });
     const main = container.querySelector('main')!;
-    await userEvent.click(trigger);
+    await user.click(trigger);
     expect(main.hasAttribute('inert')).toBe(true);
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
     act(() => { width = 768; for (const listener of listeners) listener(); });
@@ -262,7 +273,7 @@ describe('App mobile navigation accessibility', () => {
     act(() => { width = 767.5; for (const listener of listeners) listener(); });
     expect(main.hasAttribute('inert')).toBe(false);
     expect(navigation.getAttribute('aria-hidden')).toBe('true');
-    await userEvent.click(screen.getByRole('button', { name: '打开工作台导航' }));
+    await user.click(screen.getByRole('button', { name: '打开工作台导航' }));
     expect(main.hasAttribute('inert')).toBe(true);
   });
 
@@ -272,7 +283,7 @@ describe('App mobile navigation accessibility', () => {
     const { container } = renderApp();
     await screen.findByRole('heading', { level: 1, name: '总览' });
     expect(screen.getByRole('button', { name: '收起侧栏' })).toBeTruthy();
-    await userEvent.keyboard('{Control>}b{/Control}');
+    await user.keyboard('{Control>}b{/Control}');
     expect(screen.getByRole('button', { name: '展开侧栏' })).toBeTruthy();
     expect(container.querySelector('main')!.hasAttribute('inert')).toBe(false);
   });
@@ -283,13 +294,13 @@ describe('App mobile navigation accessibility', () => {
     const { container } = renderApp();
     const trigger = await screen.findByRole('button', { name: '打开工作台导航' });
     trigger.focus();
-    await userEvent.click(trigger);
+    await user.click(trigger);
     const main = container.querySelector('main')!;
     expect(main.hasAttribute('inert')).toBe(true);
     expect(main.getAttribute('aria-hidden')).toBe('true');
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航', hidden: true });
     await waitFor(() => expect(navigation.contains(document.activeElement)).toBe(true));
-    await userEvent.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
     expect(main.hasAttribute('inert')).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
@@ -344,7 +355,7 @@ describe('App mobile navigation accessibility', () => {
 describe('App browser navigation and shell states', () => {
   it('restores the exact create-task opener after the auto-focused dialog closes', async () => {
     mockAppApi();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { container } = renderApp();
     await screen.findByRole('heading', { level: 1, name: '总览' });
     const opener = within(container.querySelector('main')!).getByRole('button', { name: '创建任务' });
@@ -369,7 +380,7 @@ describe('App browser navigation and shell states', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '总览' })).toBeTruthy();
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
     const opener = within(navigation).getByRole('button', { name: /Agent 与设置/ });
-    await userEvent.click(opener);
+    await user.click(opener);
     const dialog = await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
     expect(dialog).toBeTruthy();
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
@@ -384,7 +395,7 @@ describe('App browser navigation and shell states', () => {
     expect(screen.getByText(/受信开发机模式：/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Agent 准备本机执行者$/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /开启监听|立即运行|run.now/i })).toBeNull();
-    await userEvent.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     expect(container.querySelector('main')?.closest('[inert]')).toBeNull();
     expect(document.activeElement).toBe(opener);
@@ -397,7 +408,7 @@ describe('App browser navigation and shell states', () => {
     renderApp();
 
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(await within(navigation).findByRole('button', { name: /任务一/ }));
+    await user.click(await within(navigation).findByRole('button', { name: /任务一/ }));
     expect(pushState).toHaveBeenCalledWith({ sessionId: 's1', dutydeckHistoryPosition: 1, dutydeckTaskFilters: { view: 'all', query: '', project: '' } }, '', '/sessions/s1');
     expect(window.location.pathname).toBe('/sessions/s1');
     await screen.findByRole('button', { name: '更多操作' });
@@ -424,7 +435,7 @@ describe('App browser navigation and shell states', () => {
     expect(screen.queryByText('当前视图没有任务。')).toBeNull();
     expect(api.events).not.toHaveBeenCalled();
     expect(api.tasks).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: '回到任务中心' }));
+    await user.click(screen.getByRole('button', { name: '回到任务中心' }));
     expect(window.location.pathname).toBe('/');
     await screen.findByRole('heading', { level: 1, name: '总览' });
   });
@@ -443,7 +454,7 @@ describe('App browser navigation and shell states', () => {
     expect(error.textContent).toContain('任务列表');
     expect(error.textContent).toContain('任务摘要');
     expect(screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' }).querySelector('.animate-pulse')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await user.click(screen.getByRole('button', { name: '重新加载' }));
     await screen.findByRole('heading', { level: 1, name: '总览' });
     expect(agents).toHaveBeenCalledTimes(2);
     expect(sessions).toHaveBeenCalledTimes(2);
@@ -471,7 +482,7 @@ describe('App browser navigation and shell states', () => {
     await screen.findByRole('heading', { level: 1, name: '总览' });
     expect(screen.getByText(/部分数据可能不是最新：任务列表/).closest('[role="status"]')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    await user.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(screen.queryByText(/部分数据可能不是最新：任务列表/)).toBeNull());
   });
 
@@ -484,7 +495,7 @@ describe('App browser navigation and shell states', () => {
     expect(screen.queryByRole('heading', { level: 1, name: '总览' })).toBeNull();
     expect(api.events).not.toHaveBeenCalled();
     expect(api.tasks).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: '回到任务中心' }));
+    await user.click(screen.getByRole('button', { name: '回到任务中心' }));
     expect(window.location.pathname).toBe('/');
   });
 
@@ -495,10 +506,10 @@ describe('App browser navigation and shell states', () => {
     renderApp();
 
     await waitFor(() => expect(screen.getAllByRole('button', { name: '中断当前任务' }).length).toBeGreaterThan(0));
-    await userEvent.click(screen.getAllByRole('button', { name: '中断当前任务' })[0]);
+    await user.click(screen.getAllByRole('button', { name: '中断当前任务' })[0]);
     expect((await screen.findByRole('alert')).textContent).toContain('中断失败');
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(navigation).getByRole('button', { name: /任务二/ }));
+    await user.click(within(navigation).getByRole('button', { name: /任务二/ }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(window.location.pathname).toBe('/sessions/s2');
   });
@@ -517,23 +528,23 @@ describe('App browser navigation and shell states', () => {
     expect(screen.getByRole('tabpanel', { name: '对话' })).toBeTruthy();
 
     timelineTab.focus();
-    await userEvent.keyboard('{ArrowRight}');
+    await user.keyboard('{ArrowRight}');
     expect(changesTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(changesTab);
-    await userEvent.keyboard('{ArrowRight}');
+    await user.keyboard('{ArrowRight}');
     expect(terminalTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(terminalTab);
     expect(await screen.findByRole('tabpanel', { name: '终端' })).toBeTruthy();
 
-    await userEvent.keyboard('{ArrowLeft}');
+    await user.keyboard('{ArrowLeft}');
     expect(changesTab.getAttribute('aria-selected')).toBe('true');
-    await userEvent.keyboard('{ArrowLeft}');
+    await user.keyboard('{ArrowLeft}');
     expect(timelineTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(timelineTab);
-    await userEvent.keyboard('{End}');
+    await user.keyboard('{End}');
     expect(terminalTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(terminalTab);
-    await userEvent.keyboard('{Home}');
+    await user.keyboard('{Home}');
     expect(timelineTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(timelineTab);
   });
@@ -544,10 +555,10 @@ describe('App browser navigation and shell states', () => {
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '任务一')], events: [{ id: 'raw-1', sequence: 1, type: 'raw_terminal', timestamp: '2026-08-30T00:00:00Z', data: { text: 'raw output' }, raw: 'raw output' }] });
     const { container } = renderApp();
     const rawButton = await screen.findByRole('button', { name: '更多操作' });
-    await userEvent.click(rawButton);
+    await user.click(rawButton);
     const rawItem = await screen.findByRole('menuitemcheckbox', { name: '原始日志' });
     await waitFor(() => expect(rawItem.hasAttribute('disabled')).toBe(false));
-    await userEvent.click(rawItem);
+    await user.click(rawItem);
     if (wide) {
       expect(screen.getByRole('complementary', { name: '原始日志' })).toBeTruthy();
       expect(screen.queryByRole('dialog', { name: '原始日志' })).toBeNull();
@@ -557,7 +568,7 @@ describe('App browser navigation and shell states', () => {
       expect(dialog.getAttribute('aria-modal')).toBe('true');
       await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
       expect(container.hasAttribute('inert')).toBe(true);
-      await userEvent.keyboard('{Escape}');
+      await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog', { name: '原始日志' })).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(rawButton));
       expect(container.hasAttribute('inert')).toBe(false);
@@ -567,7 +578,7 @@ describe('App browser navigation and shell states', () => {
 
 describe('App 搜索、快捷键与通知接线', () => {
   it('Ctrl-K 打开命令面板，可检索到任务并跳进详情', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi({ sessions: [session('s1'), session('s2')], summaries: [summary('s1', '修复登录超时'), summary('s2', '补齐回归测试')] });
     renderApp();
     // 任务同时出现在侧栏和总览列表里，这里只锚定总览列表，避免匹配到侧栏那一份。
@@ -601,7 +612,7 @@ describe('App 搜索、快捷键与通知接线', () => {
 
       这条断言在会话详情页里查这三个入口，回退成两栏布局立刻挂。
     */
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     window.history.replaceState(null, '', '/sessions/s1');
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '修复登录超时')] });
     const { container } = renderApp();
@@ -643,7 +654,7 @@ describe('App 搜索、快捷键与通知接线', () => {
   });
 
   it('页首搜索入口与问号帮助面板都可达，且帮助面板如实标出不可用项', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '修复登录超时')] });
     renderApp();
 
@@ -680,7 +691,7 @@ describe('App 搜索、快捷键与通知接线', () => {
    * 重算，闭包永久过期——最常见的入口（直接打开或刷新）上 n 就一直是错的。
    */
   it('整页加载任务中心后按 n 打开创建任务，而不是设置与接入', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '修复登录超时')] });
     renderApp();
     // 等 agents 查询落地：Agent 数据到位后，过期闭包与正确闭包才会出现分歧。
@@ -693,7 +704,7 @@ describe('App 搜索、快捷键与通知接线', () => {
   });
 
   it('取消待执行指令后给出成功通知，并提供把指令排回队尾的撤销', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     window.history.replaceState(null, '', '/sessions/s1');
     mockAppApi({ sessions: [session('s1', 'thinking')], summaries: [summary('s1', '修复登录超时')] });
     const queued = { id: 'task-q1', sessionId: 's1', prompt: '顺手补一个回归测试', status: 'queued', createdAt: '2026-08-30T00:00:00Z', updatedAt: '2026-08-30T00:00:00Z' };
@@ -712,7 +723,7 @@ describe('App 搜索、快捷键与通知接线', () => {
   });
 
   it('外观选择持久化到 localStorage，并写入 data-theme', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi();
     renderApp();
 
@@ -726,7 +737,7 @@ describe('App 搜索、快捷键与通知接线', () => {
   });
 
   it('在输入框里打字不会被单键快捷键劫持', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     window.history.replaceState(null, '', '/sessions/s1');
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '修复登录超时')] });
     renderApp();
@@ -763,11 +774,11 @@ describe('可深链浮层的 URL 契约', () => {
     mockFoundation();
     renderApp();
     const navigation = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
+    await user.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
     expect(window.location.search).toBe('?panel=settings&section=agents');
 
-    await userEvent.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     // 关闭走 history.back()，不是再 push 一条——否则后退会把刚关掉的浮层重新打开。
     await waitFor(() => expect(window.location.search).toBe(''));
@@ -791,7 +802,7 @@ describe('可深链浮层的 URL 契约', () => {
     const back = vi.spyOn(window.history, 'back');
     renderApp();
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
-    await userEvent.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(window.location.search).toBe(''));
     // history.state 上没有我们的标记 ⇒ 这条 entry 不是我们 push 的，back() 会离开站点。
     expect(back).not.toHaveBeenCalled();
@@ -802,7 +813,7 @@ describe('可深链浮层的 URL 契约', () => {
     mockFoundation();
     renderApp();
     const navigation = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
+    await user.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
 
     await act(async () => { window.history.back(); });
@@ -817,7 +828,7 @@ describe('可深链浮层的 URL 契约', () => {
     mockFoundation();
     renderApp();
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
-    await userEvent.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     // 关掉设置不应该把用户踢回任务中心。
     expect(window.location.pathname).toBe('/sessions/s1');
@@ -894,7 +905,7 @@ describe('App 飞书 Bot 状态读取失败', () => {
 
     // 这一次让它成功，且返回一个「配置完成但本实例未开启监听」的 Bot。
     spy.mockResolvedValue({ configured: true, listeningDisabled: false, bots: [{ appId: 'cli_retry', name: '重试机器人', setupComplete: true, listening: false, activeListening: false } as never] });
-    await userEvent.click(within(aside).getByRole('button', { name: '重试' }));
+    await user.click(within(aside).getByRole('button', { name: '重试' }));
 
     await waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(callsBefore));
     await waitFor(() => expect(screen.queryByRole('heading', { name: /无法读取飞书接入状态/ })).toBeNull());
@@ -939,12 +950,12 @@ describe('App 飞书 Bot 状态读取失败', () => {
     「还没有 Bot」，缓存 refetch 失败时又照旧说「监听已启动」。
   */
   const openSettings = async () => {
-    await userEvent.click(screen.getByRole('button', { name: /Agent 与设置/ }));
+    await user.click(screen.getByRole('button', { name: /Agent 与设置/ }));
     return screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
   };
   // 浮层内切到「飞书 Bot」分区（Bot 列表与失败 Banner 在这一节）。
   const openLarkSection = async (dialog: HTMLElement) => {
-    await userEvent.click(within(dialog).getByRole('button', { name: /飞书 Bot/ }));
+    await user.click(within(dialog).getByRole('button', { name: /飞书 Bot/ }));
   };
 
   it('设置与接入在首请求失败时说状态未知，且重试真的重新请求', async () => {
@@ -965,7 +976,7 @@ describe('App 飞书 Bot 状态读取失败', () => {
     spy.mockResolvedValue({ configured: true, listeningDisabled: false, bots: [{ appId: 'cli_retry', name: '重试机器人', setupComplete: true, listening: false, activeListening: false } as never] });
     // 设置内的重试真的重新发请求（这条同时验证 App 把 onRetryLarkBots 接上了）。
     // 同屏有两颗：建议下一步那颗与 Bot 分区 Banner 那颗，都指向同一个 refetch。
-    await userEvent.click(within(dialog).getAllByRole('button', { name: '重试' })[0]!);
+    await user.click(within(dialog).getAllByRole('button', { name: '重试' })[0]!);
     await waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(callsBefore));
     // 改口后是真实状态，而不是「已可用」。
     await waitFor(() => expect(within(dialog).getByText('重试机器人')).toBeTruthy());
@@ -1007,7 +1018,7 @@ describe('主区一级导航', () => {
   };
 
   it('三项都是侧栏常驻入口，切换写进 URL 并标出当前项', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi();
     mockManagementApis();
     renderApp();
@@ -1040,7 +1051,7 @@ describe('主区一级导航', () => {
   });
 
   it('从任务详情切去机器人再切回来，仍停在原来那条任务', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     window.history.replaceState(null, '', '/sessions/s1');
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '修复登录超时')] });
     mockManagementApis();
@@ -1058,7 +1069,7 @@ describe('主区一级导航', () => {
   });
 
   it('任务列表读取失败不挡住机器人与群聊管理', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi();
     mockManagementApis();
     vi.spyOn(api, 'sessions').mockRejectedValue(new Error('sessions api down'));
@@ -1085,7 +1096,7 @@ describe('编辑草稿跨视图存活', () => {
   const bot = { appId: 'cli_a', name: '开发助手', setupComplete: true, listening: true, activeListening: true, workspace: '/data/dev', defaultAgentId: 'codex', revision: 2 };
 
   it('改了 Bot 默认目录后切去任务再切回来，草稿仍在', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi();
     vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, listeningDisabled: false, bots: [bot as never] });
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
@@ -1115,7 +1126,7 @@ describe('编辑草稿跨视图存活', () => {
   });
 
   it('群内 Bot 的草稿在切去机器人页再回来后仍在', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mockAppApi();
     vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, listeningDisabled: false, bots: [bot as never] });
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [
@@ -1162,7 +1173,7 @@ describe('App 完整历史记录', () => {
     expect(screen.getByText('最新的历史内容')).toBeTruthy();
     expect(client.getQueryData<EventWindow>(['events', 's1'])?.events).toEqual([]);
     expect(api.events).toHaveBeenCalledTimes(1);
-    await userEvent.setup().click(screen.getByRole('button', { name: '展开完整记录' }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole('button', { name: '展开完整记录' }));
     await screen.findByRole('button', { name: '收起完整记录' });
     await waitFor(() => expect(client.getQueryData(['history-detail', 's1', 1, 1205])).toEqual(history));
     expect(api.events).toHaveBeenCalledTimes(3);
@@ -1178,7 +1189,7 @@ describe('App 完整历史记录', () => {
     renderApp();
     expect(await screen.findByText('历史记录加载失败：连接中断')).toBeTruthy();
     vi.mocked(api.events).mockImplementation(async (_id, query) => history.filter(event => event.sequence > query!.after!).slice(0, query!.limit!));
-    await userEvent.setup().click(screen.getByRole('button', { name: '重试加载记录' }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole('button', { name: '重试加载记录' }));
     await waitFor(() => expect(vi.mocked(api.events)).toHaveBeenLastCalledWith('s1', { after: 1000, limit: 1000, direction: 'forward' }, expect.any(AbortSignal)));
     expect(screen.queryByText('历史记录加载失败：连接中断')).toBeNull();
   });
@@ -1188,7 +1199,7 @@ describe('App 完整历史记录', () => {
     const s1 = session('s1');
     mockAppApi({ sessions: [s1], summaries: [summary('s1', '原始任务目标')] });
     vi.spyOn(api, 'setSessionName').mockResolvedValue({ ...s1, name: '改名后的任务' });
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderApp();
 
     expect(await screen.findByRole('heading', { name: '原始任务目标' })).toBeTruthy();
@@ -1211,7 +1222,7 @@ describe('App 完整历史记录', () => {
 
 describe('App 插话结果反馈', () => {
   it('发送器插话返回未知时提示核对，不承诺重新排队', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const active = session('s1', 'thinking');
     const task = { id: 'new-steering', sessionId: active.id, prompt: '追加一条核对', status: 'reconcile_required', createdAt: active.createdAt, updatedAt: active.updatedAt };
     mockAppApi({ sessions: [active], summaries: [summary('s1', '当前任务')] });
@@ -1229,7 +1240,7 @@ describe('App 插话结果反馈', () => {
   });
 
   it.each(['reconcile_required', 'queued', 'completed'] as const)('排队按钮按持久状态 %s 回报插话结果', async status => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const active = session('s1', 'thinking');
     const queued = { id: 'queued-1', sessionId: active.id, prompt: '核对第二条指令', status: 'queued', createdAt: active.createdAt, updatedAt: active.updatedAt };
     mockAppApi({ sessions: [active], summaries: [summary('s1', '当前任务')] });
@@ -1273,23 +1284,23 @@ describe('App 会话追踪入口', () => {
     vi.mocked(api.events).mockImplementation(async (_id, query) => [old, current].filter(event => event.sequence > (query?.after ?? 0)));
     const { client } = renderApp();
     const opener = await screen.findByRole('button', { name: '更多操作' });
-    await userEvent.click(opener);
-    await userEvent.click(screen.getByRole('menuitem', { name: '会话追踪' }));
+    await user.click(opener);
+    await user.click(screen.getByRole('menuitem', { name: '会话追踪' }));
     const dialog = await screen.findByRole('dialog', { name: '会话追踪' });
     await within(dialog).findByText('older trace input');
     expect(within(dialog).getByText('已加载序列 1–2')).toBeTruthy();
     within(dialog).getByRole('button', { name: '关闭会话追踪' }).focus();
-    await userEvent.keyboard('.{Control>}k{/Control}ne');
+    await user.keyboard('.{Control>}k{/Control}ne');
     expect(action).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog', { name: '命令面板' })).toBeNull();
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(api.events).toHaveBeenCalledWith('s1', { after: 0, before: 3, limit: 1000, direction: 'forward' }, expect.any(AbortSignal));
     await act(async () => client.setQueryData<EventWindow>(['events', 's1'], current => ({ ...current, events: [...(current?.events ?? []), { ...old, id: 'e3', sequence: 3, type: 'error', data: { message: 'live trace canary' } }] })));
     expect(await within(dialog).findByText('live trace canary')).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: '关闭会话追踪' }));
+    await user.click(within(dialog).getByRole('button', { name: '关闭会话追踪' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '会话追踪' })).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(opener));
-    await userEvent.click(opener);
+    await user.click(opener);
     expect(screen.getByRole('menuitem', { name: '会话分析' })).toBeTruthy();
     expect(screen.getByRole('menuitemcheckbox', { name: '原始日志' })).toBeTruthy();
   });
@@ -1311,7 +1322,7 @@ describe('App 会话分析深链与导航', () => {
     window.history.replaceState(null, '', '/sessions/s1');
     mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', '任务一')] });
     mockInsight();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const pushState = vi.spyOn(window.history, 'pushState');
     renderApp();
     await screen.findByRole('heading', { name: '任务一' });
@@ -1367,7 +1378,7 @@ describe('App 会话分析深链与导航', () => {
       nextCursor: null
     });
     vi.spyOn(insightApi, 'details').mockImplementation(async (id: string) => insightDetails(id));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderApp();
 
     const usageDialog = await screen.findByRole('dialog', { name: '用量与成本' });
@@ -1405,11 +1416,11 @@ describe('App pending composer mutations', () => {
     renderApp();
     await screen.findByRole('button', { name: '取消排队：q1' });
     const firstAction = operation === 'cancelQueued' ? screen.getByRole('button', { name: '取消排队：q1' }) : screen.getAllByRole('button', { name: '打断当前任务并执行' })[0];
-    await userEvent.click(firstAction);
+    await user.click(firstAction);
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
     const remainingRow = () => screen.getByRole('button', { name: '取消排队：q2' }).parentElement!;
     for (const button of within(remainingRow()).getAllByRole('button')) expect(button.hasAttribute('disabled')).toBe(true);
-    await userEvent.click(screen.getByRole('button', { name: '取消排队：q2' }));
+    await user.click(screen.getByRole('button', { name: '取消排队：q2' }));
     expect(request).toHaveBeenCalledTimes(1);
     const result = { ...queued[0], status: operation === 'cancelQueued' ? 'cancelled' : 'running' };
     if (success) vi.mocked(api.tasks).mockResolvedValue([result, queued[1]]);
@@ -1419,15 +1430,15 @@ describe('App pending composer mutations', () => {
     });
     const cancel = operation === 'cancelQueued' ? request : vi.spyOn(api, 'cancelQueued');
     cancel.mockResolvedValue({ ...queued[1], status: 'cancelled' });
-    await userEvent.click(screen.getByRole('button', { name: '取消排队：q2' }));
+    await user.click(screen.getByRole('button', { name: '取消排队：q2' }));
     await waitFor(() => expect(cancel).toHaveBeenLastCalledWith('s1', 'q2', expect.any(String)));
   });
 
   async function addFile(path: string) {
     fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '/file' } });
-    await userEvent.click(screen.getByRole('button', { name: /\/file/ }));
+    await user.click(screen.getByRole('button', { name: /\/file/ }));
     fireEvent.change(screen.getByRole('textbox', { name: '本地文件路径' }), { target: { value: path } });
-    await userEvent.click(screen.getByRole('button', { name: '引用' }));
+    await user.click(screen.getByRole('button', { name: '引用' }));
   }
 
   it.each([true, false])('restores the queued text and file only after successful cancellation (%s)', async success => {
@@ -1443,7 +1454,7 @@ describe('App pending composer mutations', () => {
     fireEvent.change(input, { target: { value: '正在写的草稿' } });
     vi.mocked(api.tasks).mockResolvedValue([queued]);
     act(() => client.setQueryData(['tasks', 's1'], [queued]));
-    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith('s1', 'q1', expect.any(String)));
     expect(input.value).toBe('正在写的草稿');
     expect(screen.queryByRole('button', { name: '移除引用 source notes.md' })).toBeNull();
@@ -1467,7 +1478,7 @@ describe('App pending composer mutations', () => {
     expect(send).not.toHaveBeenCalled();
     if (success) {
       fireEvent.change(input, { target: { value: '新的指令' } });
-      await userEvent.click(screen.getByRole('button', { name: '加入队列' }));
+      await user.click(screen.getByRole('button', { name: '加入队列' }));
       await waitFor(() => expect(send).toHaveBeenCalledWith('s1', '/file /tmp/current.md\n\n/file /tmp/source notes.md\n\n新的指令', 'queue', [], expect.any(String)));
     }
   });
@@ -1494,7 +1505,7 @@ describe('App pending composer mutations', () => {
     if (!skillOnly) act(() => updateComposerDraft(composerDraftKey('s1'), { text: '已有草稿', references: [
       { id: `skill-${review}`, kind: 'skill', label: '已选 review', value: review }
     ] }));
-    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('button', { name: '移除引用 check' })).toBeTruthy();
     expect(cancel).toHaveBeenCalledWith('s1', 'q1', expect.any(String));
     expect(screen.queryByRole('button', { name: '移除引用 auto' })).toBeNull();
@@ -1506,7 +1517,7 @@ describe('App pending composer mutations', () => {
     } else {
       expect(screen.getByRole('button', { name: '移除引用 review' })).toBeTruthy();
     }
-    await userEvent.click(screen.getByRole('button', { name: '加入队列' }));
+    await user.click(screen.getByRole('button', { name: '加入队列' }));
     await waitFor(() => expect(send).toHaveBeenCalledWith('s1',
       skillOnly ? queued.prompt : '/file /tmp/original.md\n\n已有草稿\n\n原本的任务', 'queue', [review, check], expect.any(String)));
   });
@@ -1531,7 +1542,7 @@ describe('App pending composer mutations', () => {
     const { client } = renderApp();
     const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '消息' });
     fireEvent.change(input, { target: { value: '已有草稿' } });
-    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
     await waitFor(() => expect(operations).toHaveLength(1));
     await act(async () => loseResponse(new TypeError('network response lost')));
     expect(await screen.findByText('取消待执行指令失败')).toBeTruthy();
@@ -1541,11 +1552,11 @@ describe('App pending composer mutations', () => {
     vi.mocked(api.tasks).mockResolvedValue([cancelled]);
     act(() => client.setQueryData(['tasks', 's1'], [cancelled]));
     await waitFor(() => expect(screen.queryByRole('button', { name: `取消排队：${queued.prompt}` })).toBeNull());
-    await userEvent.click(screen.getByRole('button', { name: '编辑' }));
+    await user.click(screen.getByRole('button', { name: '编辑' }));
     await waitFor(() => expect(input.value).toBe(`已有草稿\n\n${queued.prompt}`));
     expect(operations).toEqual([expect.stringMatching(/^[A-Za-z0-9_:-]{1,100}$/), operations[0]]);
     expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: '加入队列' }));
+    await user.click(screen.getByRole('button', { name: '加入队列' }));
     await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith('s1', `已有草稿\n\n${queued.prompt}`, 'queue', [review], expect.any(String)));
   });
 
@@ -1561,14 +1572,14 @@ describe('App pending composer mutations', () => {
     const { client } = renderApp();
     const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '消息' });
     fireEvent.change(input, { target: { value: '已有草稿' } });
-    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByText('取消待执行指令失败')).toBeTruthy();
 
     const snapshot = code === 'EXECUTION_OPERATION_CONFLICT' ? [{ ...queued, status: 'cancelled' }] : [];
     vi.mocked(api.tasks).mockResolvedValue(snapshot);
     act(() => client.setQueryData(['tasks', sessionId], snapshot));
     await waitFor(() => expect(screen.queryByRole('button', { name: `取消排队：${queued.prompt}` })).toBeNull());
-    await userEvent.click(screen.getByRole('button', { name: '编辑' }));
+    await user.click(screen.getByRole('button', { name: '编辑' }));
     expect(await screen.findAllByText(message)).not.toHaveLength(0);
     expect(cancel).toHaveBeenCalledTimes(2);
     expect(cancel.mock.calls[1]).toEqual(cancel.mock.calls[0]);
@@ -1583,7 +1594,7 @@ describe('App pending composer mutations', () => {
     vi.mocked(api.tasks).mockResolvedValue([queued]);
     const cancel = vi.spyOn(api, 'cancelQueued').mockRejectedValueOnce(new TypeError('request did not reach the service'));
     const { client } = renderApp();
-    await userEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByText('取消待执行指令失败')).toBeTruthy();
 
     const started = { ...queued, status };
@@ -1611,17 +1622,17 @@ describe('App pending composer mutations', () => {
     await addFile('/tmp/first.ts');
     const input = () => screen.getByRole('textbox', { name: '消息' }) as HTMLTextAreaElement;
     fireEvent.change(input(), { target: { value: '  first instruction  ' } });
-    await userEvent.click(await screen.findByRole('button', { name: /^(发送消息|加入队列|立即插话|停止当前执行并发送)$/ }));
+    await user.click(await screen.findByRole('button', { name: /^(发送消息|加入队列|立即插话|停止当前执行并发送)$/ }));
     await waitFor(() => expect(send).toHaveBeenCalledWith('s1', '/file /tmp/first.ts\n\nfirst instruction', 'queue', [], expect.any(String)));
     if (change === 'text') fireEvent.change(input(), { target: { value: 'second unsent draft' } });
-    if (change === 'references') await userEvent.click(screen.getByRole('button', { name: '移除引用 first.ts' }));
+    if (change === 'references') await user.click(screen.getByRole('button', { name: '移除引用 first.ts' }));
     if (change === 'new references') {
       await addFile('/tmp/second.ts');
       fireEvent.change(input(), { target: { value: '  first instruction  ' } });
     }
     if (change === 'session') {
       const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-      await userEvent.click(within(navigation).getByRole('button', { name: /second session/ }));
+      await user.click(within(navigation).getByRole('button', { name: /second session/ }));
       fireEvent.change(input(), { target: { value: 'other session draft' } });
       await addFile('/tmp/second.ts');
       fireEvent.change(input(), { target: { value: 'other session draft' } });
@@ -1639,12 +1650,12 @@ describe('App pending composer mutations', () => {
     renderApp();
     const input = await screen.findByRole('textbox', { name: '消息' });
     fireEvent.change(input, { target: { value: 'retry with an empty draft later' } });
-    await userEvent.click(await screen.findByRole('button', { name: '加入队列' }));
+    await user.click(await screen.findByRole('button', { name: '加入队列' }));
     await screen.findByText(/发送结果未知：network unavailable/);
     expect(send).toHaveBeenCalledTimes(1);
 
     fireEvent.change(input, { target: { value: '' } });
-    await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    await user.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('请先填写消息或添加引用，再重试发送。')).toBeTruthy();
     expect(send).toHaveBeenCalledTimes(1);
   });
@@ -1659,26 +1670,26 @@ describe('App same-session overlay draft preservation', () => {
     const input = () => screen.getByRole('textbox', { name: '消息' }) as HTMLTextAreaElement;
     await screen.findByRole('textbox', { name: '消息' });
     fireEvent.change(input(), { target: { value: '/file' } });
-    await userEvent.click(screen.getByRole('button', { name: /\/file/ }));
+    await user.click(screen.getByRole('button', { name: /\/file/ }));
     fireEvent.change(screen.getByRole('textbox', { name: '本地文件路径' }), { target: { value: '/tmp/draft.ts' } });
-    await userEvent.click(screen.getByRole('button', { name: '引用' }));
+    await user.click(screen.getByRole('button', { name: '引用' }));
     fireEvent.change(input(), { target: { value: 'unfinished draft 123' } });
     const navigation = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
+    await user.click(within(navigation).getByRole('button', { name: /Agent 与设置/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
-    if (close === 'Escape') await userEvent.keyboard('{Escape}');
-    else if (close === 'close') await userEvent.click(within(dialog).getByRole('button', { name: '关闭设置与接入' }));
+    if (close === 'Escape') await user.keyboard('{Escape}');
+    else if (close === 'close') await user.click(within(dialog).getByRole('button', { name: '关闭设置与接入' }));
     else act(() => window.history.back());
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     expect(input().value).toBe('unfinished draft 123');
     expect(screen.getByRole('button', { name: '移除引用 draft.ts' })).toBeTruthy();
     act(() => window.history.forward());
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
-    await userEvent.keyboard('{Escape}');
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     expect(input().value).toBe('unfinished draft 123');
     expect(screen.getByRole('button', { name: '移除引用 draft.ts' })).toBeTruthy();
-    await userEvent.click(within(navigation).getByRole('button', { name: /second session/ }));
+    await user.click(within(navigation).getByRole('button', { name: /second session/ }));
     expect(input().value).toBe('');
     expect(screen.queryByRole('button', { name: '移除引用 draft.ts' })).toBeNull();
     fireEvent.change(input(), { target: { value: 'second session draft' } });
@@ -1713,8 +1724,8 @@ describe('App archived workspace deep link', () => {
     expect(api.sessions).not.toHaveBeenCalled();
     expect(workspace).not.toHaveBeenCalled();
     expect(window.location.search).toBe('?panel=workspace');
-    await userEvent.type(screen.getByLabelText('访问令牌'), 'access-token');
-    await userEvent.click(screen.getByRole('button', { name: '连接工作台' }));
+    await user.type(screen.getByLabelText('访问令牌'), 'access-token');
+    await user.click(screen.getByRole('button', { name: '连接工作台' }));
     const dialog = await screen.findByRole('dialog', { name: '结果检视' });
     expect(login).toHaveBeenCalledWith('access-token');
     await within(dialog).findByText('/repo/old-worktree');
@@ -1724,7 +1735,7 @@ describe('App archived workspace deep link', () => {
     expect(within(dialog).getByRole('button', { name: '检查可否清理' })).toBeTruthy();
     expect(preview).not.toHaveBeenCalled();
     expect(clean).not.toHaveBeenCalled();
-    await userEvent.click(within(dialog).getByRole('button', { name: '关闭结果检视' }));
+    await user.click(within(dialog).getByRole('button', { name: '关闭结果检视' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '结果检视' })).toBeNull());
     expect(window.location.pathname).toBe('/sessions/old%20session');
     expect(window.location.search).toBe('');
@@ -1762,12 +1773,12 @@ it('places resumed native background lifecycle before the main timeline without 
   expect(background.getAttribute('role')).toBe('status');
   expect(background.compareDocumentPosition(timeline) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(screen.getAllByText('主回合已结束 · 后台子任务运行中（1）')).toHaveLength(1);
-  await userEvent.click(await screen.findByRole('button', { name: '结果检视' }));
+  await user.click(await screen.findByRole('button', { name: '结果检视' }));
   const inspector = await screen.findByRole('dialog', { name: '结果检视' });
-  await userEvent.click(within(inspector).getByText('详细用量'));
+  await user.click(within(inspector).getByText('详细用量'));
   expect(within(inspector).queryByText('主回合已结束 · 后台子任务运行中（1）')).toBeNull();
-  await userEvent.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
-  await userEvent.click(activity.querySelector('summary')!);
+  await user.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
+  await user.click(activity.querySelector('summary')!);
   expect(await within(activity).findByText('main round answer')).toBeTruthy();
   expect(client.getQueryData(['tasks', 's1'])).toEqual([task]);
   expect(client.getQueryData<Session[]>(['sessions'])?.[0]?.state).toBe('thinking');
@@ -1826,18 +1837,18 @@ describe('Calm workbench continuity', () => {
     const input = () => screen.getByRole('textbox', { name: '消息' }) as HTMLTextAreaElement;
     await screen.findByRole('textbox', { name: '消息' });
     fireEvent.change(input(), { target: { value: 'submitted first draft' } });
-    await userEvent.click(screen.getByRole('button', { name: /^(发送消息|加入队列|立即插话|停止当前执行并发送)$/ }));
+    await user.click(screen.getByRole('button', { name: /^(发送消息|加入队列|立即插话|停止当前执行并发送)$/ }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     const nav = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(nav).getByRole('button', { name: /second task/ }));
+    await user.click(within(nav).getByRole('button', { name: /second task/ }));
     fireEvent.change(input(), { target: { value: 'second task retained' } });
-    await userEvent.click(within(nav).getByRole('button', { name: /first task/ }));
+    await user.click(within(nav).getByRole('button', { name: /first task/ }));
     expect(input().value).toBe('submitted first draft');
     if (edited) fireEvent.change(input(), { target: { value: 'new first draft' } });
     await act(async () => resolve({ accepted: true, task: { id: 'sent', sessionId: 's1', prompt: 'submitted first draft', status: 'queued', createdAt: session('s1').createdAt, updatedAt: session('s1').updatedAt } }));
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(input().value).toBe(edited ? 'new first draft' : '');
-    await userEvent.click(within(nav).getByRole('button', { name: /second task/ }));
+    await user.click(within(nav).getByRole('button', { name: /second task/ }));
     expect(input().value).toBe('second task retained');
   });
 
@@ -1847,9 +1858,9 @@ describe('Calm workbench continuity', () => {
     const first = renderApp();
     await screen.findByRole('textbox', { name: '消息' });
     fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '/file' } });
-    await userEvent.click(screen.getByRole('button', { name: /\/file/ }));
+    await user.click(screen.getByRole('button', { name: /\/file/ }));
     fireEvent.change(screen.getByRole('textbox', { name: '本地文件路径' }), { target: { value: '/tmp/preserved.ts' } });
-    await userEvent.click(screen.getByRole('button', { name: '引用' }));
+    await user.click(screen.getByRole('button', { name: '引用' }));
     fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'restore on reload' } });
     first.unmount(); first.client.clear();
     renderApp();
@@ -1869,12 +1880,12 @@ describe('Calm workbench continuity', () => {
     expect(separator.getAttribute('aria-valuenow')).toBe('208');
     fireEvent.keyDown(separator, { key: 'ArrowLeft' });
     expect(separator.getAttribute('aria-valuenow')).toBe('208');
-    await userEvent.click(screen.getByRole('button', { name: '收起侧栏' }));
+    await user.click(screen.getByRole('button', { name: '收起侧栏' }));
     expect(screen.queryByRole('separator', { name: '调整侧栏宽度' })).toBeNull();
     first.unmount(); first.client.clear();
     renderApp();
     expect(screen.getByRole('button', { name: '展开侧栏' })).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: '展开侧栏' }));
+    await user.click(screen.getByRole('button', { name: '展开侧栏' }));
     expect(screen.getByRole('separator', { name: '调整侧栏宽度' }).getAttribute('aria-valuenow')).toBe('208');
   });
 });
@@ -1885,11 +1896,11 @@ it('keeps global-search selections in navigation and restores the original task 
   mockAppApi({ sessions: [session('s1', 'waiting_for_permission'), session('s2', 'completed')], summaries: [summary('s1', 'awaiting target'), summary('s2', 'completed target')] });
   renderApp();
   const filters = await screen.findByRole('region', { name: '任务筛选' });
-  await userEvent.click(within(filters).getByRole('button', { name: '待你处理 1' }));
+  await user.click(within(filters).getByRole('button', { name: '待你处理 1' }));
   fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });
   const search = await screen.findByRole('combobox', { name: '搜索任务与命令' });
   fireEvent.change(search, { target: { value: 'completed target' } });
-  await userEvent.click(screen.getByRole('option', { name: /completed target/ }));
+  await user.click(screen.getByRole('option', { name: /completed target/ }));
   await screen.findByRole('heading', { level: 1, name: 'completed target' });
   const nav = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
   expect(within(nav).getByRole('button', { name: /completed target/ }).getAttribute('aria-current')).toBe('true');
@@ -1906,12 +1917,12 @@ it('keeps task content modes independent and only offers a terminal for PTY conn
   renderApp();
   const changes = await screen.findByRole('tab', { name: '改动' });
   expect(screen.queryByRole('tab', { name: '终端' })).toBeNull();
-  await userEvent.click(changes);
+  await user.click(changes);
   expect(changes.getAttribute('aria-selected')).toBe('true');
   const nav = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-  await userEvent.click(within(nav).getByRole('button', { name: /second mode task/ }));
+  await user.click(within(nav).getByRole('button', { name: /second mode task/ }));
   expect(screen.getByRole('tab', { name: '对话' }).getAttribute('aria-selected')).toBe('true');
-  await userEvent.click(within(nav).getByRole('button', { name: /first mode task/ }));
+  await user.click(within(nav).getByRole('button', { name: /first mode task/ }));
   expect(screen.getByRole('tab', { name: '改动' }).getAttribute('aria-selected')).toBe('true');
 });
 
@@ -1920,10 +1931,10 @@ it('remembers closing the result inspector and does not reopen it for session up
   mockAppApi({ sessions: [session('s1')], summaries: [summary('s1', 'inspector task')] });
   vi.spyOn(api, 'workspace').mockResolvedValue({ schemaVersion: 1, revision: 1, sessionId: 's1', mode: 'shared', sourceCwd: '/repo/s1', cwd: '/repo/s1', state: 'ready', createdAt: session('s1').createdAt, updatedAt: session('s1').updatedAt });
   const { client } = renderApp();
-  await userEvent.click(await screen.findByRole('button', { name: '结果检视' }));
+  await user.click(await screen.findByRole('button', { name: '结果检视' }));
   const inspector = await screen.findByRole('dialog', { name: '结果检视' });
   expect(within(inspector).getByRole('heading', { name: '验证证据' })).toBeTruthy();
-  await userEvent.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
+  await user.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '结果检视' })).toBeNull());
   act(() => client.setQueryData(['sessions'], [session('s1', 'thinking')]));
   expect(screen.queryByRole('dialog', { name: '结果检视' })).toBeNull();
@@ -1948,9 +1959,9 @@ it.each([
   if (!open) { expect(screen.queryByRole('complementary', { name: '结果检视' })).toBeNull(); return; }
   const inspector = await screen.findByRole('complementary', { name: '结果检视' });
   // 切到「改动」后检视栏仍在：它属于任务而不是某个标签页。
-  await userEvent.click(screen.getByRole('tab', { name: '改动' }));
+  await user.click(screen.getByRole('tab', { name: '改动' }));
   expect(screen.getByRole('complementary', { name: '结果检视' })).toBeTruthy();
-  await userEvent.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
+  await user.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
   await waitFor(() => expect(screen.queryByRole('complementary', { name: '结果检视' })).toBeNull());
   act(() => client.setQueryData(['sessions'], [session('s1', state === 'completed' ? 'completed' : 'idle')]));
   expect(screen.queryByRole('complementary', { name: '结果检视' })).toBeNull();
@@ -1998,7 +2009,7 @@ it('宽屏下从待办/提醒或改动链接进入任务时，程序性关闭结
   renderApp();
   await screen.findByRole('heading', { level: 1, name: '总览' });
   const attentionBtn = await screen.findByRole('button', { name: '打开任务' });
-  await userEvent.click(attentionBtn);
+  await user.click(attentionBtn);
   await screen.findByRole('heading', { level: 1, name: '需要授权的任务' });
   // 即使在 1920px 宽屏下，结果检视也不自动弹开挡住对话/终端
   expect(screen.queryByRole('complementary', { name: '结果检视' })).toBeNull();
@@ -2013,20 +2024,20 @@ it('restores each list entry view, search and project independently across multi
   const filters = () => screen.getByRole('region', { name: '任务筛选' });
   const nav = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
   await screen.findByRole('heading', { level: 1, name: '全部任务' });
-  await userEvent.click(within(filters()).getByRole('button', { name: '已完成 2' }));
+  await user.click(within(filters()).getByRole('button', { name: '已完成 2' }));
   fireEvent.change(search(), { target: { value: 'first scoped' } });
   fireEvent.change(project(), { target: { value: 's1' } });
-  await userEvent.click(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /first scoped task/ }));
+  await user.click(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /first scoped task/ }));
   await screen.findByRole('heading', { level: 1, name: 'first scoped task' });
-  await userEvent.click(within(nav).getByRole('button', { name: /^任务/ }));
+  await user.click(within(nav).getByRole('button', { name: /^任务/ }));
   expect(search().value).toBe('first scoped');
   expect(project().value).toBe('s1');
   const historyLength = window.history.length;
   fireEvent.change(search(), { target: { value: 'second scoped' } });
   fireEvent.change(project(), { target: { value: '' } });
-  await userEvent.click(within(filters()).getByRole('button', { name: '全部 3' }));
+  await user.click(within(filters()).getByRole('button', { name: '全部 3' }));
   expect(window.history.length).toBe(historyLength);
-  await userEvent.click(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /second scoped task/ }));
+  await user.click(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /second scoped task/ }));
   await screen.findByRole('heading', { level: 1, name: 'second scoped task' });
   act(() => window.history.back());
   await screen.findByRole('heading', { level: 1, name: '全部任务' });
@@ -2040,7 +2051,7 @@ it('restores each list entry view, search and project independently across multi
   expect(search().value).toBe('first scoped');
   expect(project().value).toBe('s1');
   expect(within(filters()).getByRole('button', { name: '已完成 2' }).getAttribute('aria-pressed')).toBe('true');
-  await userEvent.click(within(nav).getByRole('button', { name: /^总览/ }));
+  await user.click(within(nav).getByRole('button', { name: /^总览/ }));
   await screen.findByRole('heading', { level: 1, name: '总览' });
   expect(screen.queryByRole('textbox', { name: '筛选当前任务列表' })).toBeNull();
   expect(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /running outside scope/ })).toBeTruthy();
@@ -2061,19 +2072,19 @@ it.each([false, true])('preserves detailed usage and restores the evidence opene
   vi.spyOn(api, 'sessionUsage').mockResolvedValue({ own: { entries: 0 }, subSteps: { entries: 0 }, snapshot: { rateLimits: { fiveHour: quota(10), sevenDay: quota(20) }, error: 'quota sample partially unavailable' } } as never);
   renderApp();
   const opener = await screen.findByRole('button', { name: '查看验证证据' });
-  await userEvent.click(opener);
+  await user.click(opener);
   const inspector = await screen.findByRole(wide ? 'complementary' : 'dialog', { name: '结果检视' });
-  await userEvent.click(within(inspector).getByText('详细用量'));
+  await user.click(within(inspector).getByText('详细用量'));
   const usage = await within(inspector).findByRole('region', { name: '任务用量' });
   expect(within(usage).getByRole('progressbar', { name: '上下文已用' }).getAttribute('aria-valuenow')).toBe('30');
   expect(within(usage).getByRole('progressbar', { name: '5h额度已用' }).getAttribute('aria-valuenow')).toBe('10');
   expect(within(usage).getByRole('progressbar', { name: '7天额度已用' }).getAttribute('aria-valuenow')).toBe('20');
-  await userEvent.click(within(usage).getByText('明细'));
+  await user.click(within(usage).getByText('明细'));
   expect(within(usage).getByText('300 / 1,000 token')).toBeTruthy();
   expect(within(usage).getByText('已压缩 300 token')).toBeTruthy();
   expect(within(usage).getAllByText(/重置/)).toHaveLength(2);
   expect(within(usage).getByText('quota sample partially unavailable')).toBeTruthy();
-  await userEvent.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
+  await user.click(within(inspector).getByRole('button', { name: '关闭结果检视' }));
   await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 
@@ -2085,11 +2096,11 @@ it.each(['acp', 'pty-cli'] as const)('opens the actionable context from the home
     { id: 'input', sequence: 1, timestamp: '2026-10-21T00:00:00Z', type: 'text', data: { role: 'user', text: 'approval target' } }, permission
   ] });
   renderApp();
-  await userEvent.click(await screen.findByRole('tab', { name: '改动' }));
+  await user.click(await screen.findByRole('tab', { name: '改动' }));
   const nav = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-  await userEvent.click(within(nav).getByRole('button', { name: /^总览/ }));
+  await user.click(within(nav).getByRole('button', { name: /^总览/ }));
   await screen.findByRole('heading', { level: 1, name: '总览' });
-  await userEvent.click(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /approval target/ }));
+  await user.click(within(screen.getByRole('region', { name: '任务列表' })).getByRole('button', { name: /approval target/ }));
   expect(screen.getByRole('tab', { name: protocol === 'acp' ? '对话' : '终端' }).getAttribute('aria-selected')).toBe('true');
   if (protocol === 'acp') expect(await screen.findByRole('complementary', { name: '权限审批' })).toBeTruthy();
   else expect(await screen.findByText('Terminal s1')).toBeTruthy();
@@ -2118,9 +2129,9 @@ describe('App shared model draft navigation guard', () => {
     vi.spyOn(agentModelSettingsApi, 'get').mockResolvedValue({ agentId: 'claude-code', model: '', baseUrl: 'https://saved.example', authMode: 'bearer', hasApiKey: false, apiKeyAvailable: false, appliesTo: 'next_process' });
     renderApp();
     const nav = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(nav).getByRole('button', { name: /Agent 与设置/ }));
+    await user.click(within(nav).getByRole('button', { name: /Agent 与设置/ }));
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
-    await userEvent.click(screen.getByText('模型服务配置'));
+    await user.click(screen.getByText('模型服务配置'));
     const input = await screen.findByLabelText('服务地址');
     fireEvent.change(input, { target: { value: 'https://unsaved.example' } });
     return input as HTMLInputElement;
@@ -2130,18 +2141,18 @@ describe('App shared model draft navigation guard', () => {
     act(() => window.history.back());
     expect(await screen.findByRole('alertdialog')).toBeTruthy();
     await waitFor(() => expect(window.location.search).toBe('?panel=settings&section=agents'));
-    await userEvent.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
     expect(input.value).toBe('https://unsaved.example');
     expect(screen.getByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeTruthy();
     act(() => window.history.back());
     await screen.findByRole('alertdialog');
-    await userEvent.click(screen.getByRole('button', { name: '放弃更改并离开' }));
+    await user.click(screen.getByRole('button', { name: '放弃更改并离开' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull());
     expect(window.location.search).toBe('');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     act(() => window.history.forward());
     await screen.findByRole('dialog', { name: 'Dutydeck 设置与接入' });
-    await userEvent.click(screen.getByText('模型服务配置'));
+    await user.click(screen.getByText('模型服务配置'));
     expect((await screen.findByLabelText('服务地址') as HTMLInputElement).value).toBe('https://saved.example');
   });
   it('restores a cancelled browser forward and follows the forward entry only after confirmation', async () => {
@@ -2155,11 +2166,11 @@ describe('App shared model draft navigation guard', () => {
     act(() => window.history.forward());
     await screen.findByRole('alertdialog');
     await waitFor(() => expect(window.location.search).toBe(settingsPath));
-    await userEvent.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
     expect(input.value).toBe('https://unsaved.example');
     act(() => window.history.forward());
     await screen.findByRole('alertdialog');
-    await userEvent.click(screen.getByRole('button', { name: '放弃更改并离开' }));
+    await user.click(screen.getByRole('button', { name: '放弃更改并离开' }));
     await waitFor(() => expect(window.location.search).toBe('?nav=tasks'));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull();
@@ -2171,9 +2182,9 @@ describe('App shared model draft navigation guard', () => {
     act(() => window.dispatchEvent(new PopStateEvent('popstate')));
     await screen.findByRole('alertdialog');
     expect(window.location.search).toBe('?panel=settings&section=agents');
-    await userEvent.click(screen.getByRole('button', { name: '取消' }));
-    await userEvent.click(screen.getByRole('button', { name: '关闭设置与接入' }));
-    await userEvent.click(screen.getByRole('button', { name: '放弃更改并离开' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '关闭设置与接入' }));
+    await user.click(screen.getByRole('button', { name: '放弃更改并离开' }));
     await waitFor(() => expect(window.location.search).toBe('?nav=tasks'));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.queryByRole('dialog', { name: 'Dutydeck 设置与接入' })).toBeNull();
@@ -2182,7 +2193,7 @@ describe('App shared model draft navigation guard', () => {
     await setup();
     let reject!: (error: Error) => void;
     vi.spyOn(agentModelSettingsApi, 'set').mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
-    await userEvent.click(screen.getByRole('button', { name: '保存模型配置' }));
+    await user.click(screen.getByRole('button', { name: '保存模型配置' }));
     await screen.findByRole('button', { name: '保存中…' });
     act(() => window.history.back());
     await waitFor(() => expect(window.location.search).toBe('?panel=settings&section=agents'));
@@ -2192,7 +2203,7 @@ describe('App shared model draft navigation guard', () => {
     await screen.findByText('save rejected');
     act(() => window.history.back());
     await screen.findByRole('alertdialog');
-    await userEvent.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
     expect((screen.getByLabelText('服务地址') as HTMLInputElement).value).toBe('https://unsaved.example');
   });
 
@@ -2206,9 +2217,9 @@ describe('App plan creation channels', () => {
     const plan = vi.spyOn(api, 'plan').mockResolvedValue({ accepted: true, task: { id: 'plan-task', sessionId: 's1', prompt: '/plan review', status: 'queued', createdAt: session('s1').createdAt, updatedAt: session('s1').updatedAt } });
     const send = vi.spyOn(api, 'send');
     const { client } = renderApp();
-    await userEvent.click(await screen.findByRole('button', { name: '先出计划' }));
+    await user.click(await screen.findByRole('button', { name: '先出计划' }));
     fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'review' } });
-    await userEvent.click(screen.getByRole('button', { name: '发送消息' }));
+    await user.click(screen.getByRole('button', { name: '发送消息' }));
     await waitFor(() => expect(plan).toHaveBeenCalledWith('s1', 'review'));
     expect(send).not.toHaveBeenCalled();
     client.clear();
@@ -2222,9 +2233,9 @@ describe('App plan creation channels', () => {
     const plan = vi.spyOn(api, 'plan');
     const send = vi.spyOn(api, 'send').mockResolvedValue({ accepted: true, task: { id: 'ordinary-task', sessionId: 's2', prompt: 'preserve plan intent', status: 'queued', createdAt: session('s2').createdAt, updatedAt: session('s2').updatedAt } });
     const first = renderApp();
-    await userEvent.click(await screen.findByRole('button', { name: '先出计划' }));
+    await user.click(await screen.findByRole('button', { name: '先出计划' }));
     const nav = screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' });
-    await userEvent.click(within(nav).getByRole('button', { name: /Lark task/ }));
+    await user.click(within(nav).getByRole('button', { name: /Lark task/ }));
     const input = await screen.findByRole('textbox', { name: '消息' });
     expect((input as HTMLTextAreaElement).value).toBe('preserve plan intent');
     expect(screen.queryByRole('button', { name: '先出计划' })).toBeNull();
@@ -2234,16 +2245,16 @@ describe('App plan creation channels', () => {
     expect(send).not.toHaveBeenCalled();
     expect(readComposerDraft(key).planFirst).toBe(true);
 
-    await userEvent.click(within(nav).getByRole('button', { name: /Web task/ }));
+    await user.click(within(nav).getByRole('button', { name: /Web task/ }));
     expect(screen.getByRole('button', { name: '先出计划' }).getAttribute('aria-pressed')).toBe('true');
-    await userEvent.click(within(nav).getByRole('button', { name: /Lark task/ }));
+    await user.click(within(nav).getByRole('button', { name: /Lark task/ }));
     expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(true);
     first.unmount(); first.client.clear();
     const second = renderApp();
-    await userEvent.click(await screen.findByRole('button', { name: '改为普通消息' }));
+    await user.click(await screen.findByRole('button', { name: '改为普通消息' }));
     expect(readComposerDraft(key).planFirst).toBe(false);
     expect((screen.getByRole('textbox', { name: '消息' }) as HTMLTextAreaElement).value).toBe('preserve plan intent');
-    await userEvent.click(screen.getByRole('button', { name: '发送消息' }));
+    await user.click(screen.getByRole('button', { name: '发送消息' }));
     await waitFor(() => expect(send).toHaveBeenCalledWith('s2', 'preserve plan intent', 'queue', [], expect.any(String)));
     expect(plan).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: '先出计划' })).toBeNull();

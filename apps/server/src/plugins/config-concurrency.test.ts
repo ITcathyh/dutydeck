@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { lazyBundleForTest } from '../../../../tests/support/bundle-for-test.js';
 import { fileURLToPath } from 'node:url';
 import { PluginStore } from './store.js';

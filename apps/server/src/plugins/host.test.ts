@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { createCliUi } from '../cli-ui.js';
 import { discoverSkills, setPluginSkillRoots } from '../skill-catalog.js';
 import { runPluginCli } from './cli.js';

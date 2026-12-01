@@ -20,45 +20,24 @@ describe('session-name helpers', () => {
     expect(normalizeSessionName('a'.repeat(80))).toBe('a'.repeat(80));
   });
 
-  it('rejects empty and whitespace-only strings', () => {
-    expect(() => normalizeSessionName('')).toThrowError(RuntimeError);
-    expect(() => normalizeSessionName('   ')).toThrowError(RuntimeError);
+  it.each([
+    ['empty string', ''],
+    ['whitespace only', '   '],
+    ['over 80 characters', 'a'.repeat(81)],
+    ['LF newline', 'Line 1\nLine 2'],
+    ['CR newline', 'Line 1\rLine 2'],
+    ['CRLF newline', 'Line 1\r\nLine 2'],
+    ['undefined', undefined],
+    ['number', 123],
+    ['object', {}],
+  ])('rejects %s with INVALID_SESSION_NAME/400', (_label, value) => {
+    expect(() => normalizeSessionName(value)).toThrowError(RuntimeError);
     try {
-      normalizeSessionName('   ');
+      normalizeSessionName(value);
     } catch (err) {
       expect(err).toBeInstanceOf(RuntimeError);
       expect((err as RuntimeError).code).toBe('INVALID_SESSION_NAME');
       expect((err as RuntimeError).statusCode).toBe(400);
     }
-  });
-
-  it('rejects strings exceeding 80 characters', () => {
-    expect(() => normalizeSessionName('a'.repeat(81))).toThrowError(RuntimeError);
-    try {
-      normalizeSessionName('a'.repeat(81));
-    } catch (err) {
-      expect(err).toBeInstanceOf(RuntimeError);
-      expect((err as RuntimeError).code).toBe('INVALID_SESSION_NAME');
-      expect((err as RuntimeError).statusCode).toBe(400);
-    }
-  });
-
-  it('rejects strings containing newlines', () => {
-    expect(() => normalizeSessionName('Line 1\nLine 2')).toThrowError(RuntimeError);
-    expect(() => normalizeSessionName('Line 1\rLine 2')).toThrowError(RuntimeError);
-    expect(() => normalizeSessionName('Line 1\r\nLine 2')).toThrowError(RuntimeError);
-    try {
-      normalizeSessionName('Line 1\nLine 2');
-    } catch (err) {
-      expect(err).toBeInstanceOf(RuntimeError);
-      expect((err as RuntimeError).code).toBe('INVALID_SESSION_NAME');
-      expect((err as RuntimeError).statusCode).toBe(400);
-    }
-  });
-
-  it('rejects non-string non-null values', () => {
-    expect(() => normalizeSessionName(undefined as any)).toThrowError(RuntimeError);
-    expect(() => normalizeSessionName(123 as any)).toThrowError(RuntimeError);
-    expect(() => normalizeSessionName({} as any)).toThrowError(RuntimeError);
   });
 });

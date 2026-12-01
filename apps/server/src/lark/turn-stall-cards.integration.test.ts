@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { initGitWorkspace } from '../../../../tests/support/git-workspace.js';
 import { RelayAskBroker } from '@dutydeck/relay';
 import { createRepositories } from '@dutydeck/storage';

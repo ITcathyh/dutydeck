@@ -160,7 +160,7 @@ describe('长任务进度卡置顶', () => {
     const h = await harness({ pinAfterMs: 60_000 });
     await h.coordinator.handle(event('om_task'), h.config);
     await vi.waitFor(() => expect(h.service.update).toHaveBeenCalled(), { timeout: 10_000 });
-    await new Promise(resolve => setTimeout(resolve, 80));
+    // 置顶默认关闭：pinLongRunningCard 在开关守卫处直接返回，无需固定等待。
     expect(h.service.pin).not.toHaveBeenCalled();
     h.finish();
   });
@@ -169,8 +169,7 @@ describe('长任务进度卡置顶', () => {
     const h = await harness({ pinLongTasks: true, pinAfterMs: 60_000 });
     await h.coordinator.handle(event('om_task'), h.config);
     await vi.waitFor(() => expect(h.service.update).toHaveBeenCalled(), { timeout: 10_000 });
-    // 还没跑够 pinAfterMs：不置顶。
-    await new Promise(resolve => setTimeout(resolve, 80));
+    // pinAfterMs=60s 而任务刚启动：置顶的时长守卫必然不通过，不置顶。
     expect(h.service.pin).not.toHaveBeenCalled();
   });
 

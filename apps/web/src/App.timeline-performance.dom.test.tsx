@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor as waitForImpl, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
@@ -23,6 +23,9 @@ vi.mock('./components/TimelineView', async importOriginal => {
     return <original.TimelineView {...props}/>;
   } };
 });
+
+// RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局 configure；这里把 waitFor 轮询压到 5ms，语义不变。
+const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 
 let client: QueryClient;
 // main.tsx starts loading the lazy timeline (and its Markdown renderer) at boot

@@ -13,10 +13,14 @@ const setup = (value: string[] = []) => {
 };
 
 describe('MemberNameTagInput 提交分隔符', () => {
-  it('Enter 提交当前草稿', async () => {
+  it.each([
+    ['Enter 提交当前草稿', '张三{Enter}'],
+    ['英文逗号提交', '张三,'],
+    ['中文逗号提交（中文输入法下最常见的分隔键）', '张三，']
+  ])('%s', async (_title, sequence) => {
     const user = userEvent.setup({ delay: null });
     const { onChange, input } = setup();
-    await user.type(input, '张三{Enter}');
+    await user.type(input, sequence);
     expect(onChange).toHaveBeenCalledWith(['张三']);
   });
 
@@ -28,20 +32,6 @@ describe('MemberNameTagInput 提交分隔符', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect((input as HTMLInputElement).value).toBe('张三');
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(onChange).toHaveBeenCalledWith(['张三']);
-  });
-
-  it('英文逗号提交', async () => {
-    const user = userEvent.setup({ delay: null });
-    const { onChange, input } = setup();
-    await user.type(input, '张三,');
-    expect(onChange).toHaveBeenCalledWith(['张三']);
-  });
-
-  it('中文逗号提交（中文输入法下最常见的分隔键）', async () => {
-    const user = userEvent.setup({ delay: null });
-    const { onChange, input } = setup();
-    await user.type(input, '张三，');
     expect(onChange).toHaveBeenCalledWith(['张三']);
   });
 
@@ -69,35 +59,26 @@ describe('MemberNameTagInput 提交分隔符', () => {
 });
 
 describe('MemberNameTagInput 去重与追加', () => {
-  it('追加到已有列表尾部', async () => {
+  it.each([
+    ['追加到已有列表尾部', '李四{Enter}', ['张三', '李四']],
+    ['重复姓名不会加两遍', '张三{Enter}', ['张三']]
+  ])('%s', async (_title, sequence, expected) => {
     const user = userEvent.setup({ delay: null });
     const { onChange, input } = setup(['张三']);
-    await user.type(input, '李四{Enter}');
-    expect(onChange).toHaveBeenCalledWith(['张三', '李四']);
+    await user.type(input, sequence);
+    expect(onChange).toHaveBeenCalledWith(expected);
   });
 
-  it('重复姓名不会加两遍', async () => {
-    const user = userEvent.setup({ delay: null });
-    const { onChange, input } = setup(['张三']);
-    await user.type(input, '张三{Enter}');
-    expect(onChange).toHaveBeenCalledWith(['张三']);
-  });
-
-  it('一次输入多个（逗号分隔）拆成多个标签并去重', async () => {
-    const user = userEvent.setup({ delay: null });
-    const { onChange, input } = setup();
-    // 逐字符输入时逗号会即时提交，这里用 paste 模拟一次性粘贴多值
-    await user.click(input);
-    await user.paste('张三,李四,张三');
-    expect(onChange).toHaveBeenCalledWith(['张三', '李四']);
-  });
-
-  it('粘贴多行文本拆成多个标签', async () => {
+  // 逐字符输入时逗号会即时提交，多值场景统一用 paste 模拟一次性粘贴。
+  it.each([
+    ['一次输入多个（逗号分隔）拆成多个标签并去重', '张三,李四,张三', ['张三', '李四']],
+    ['粘贴多行文本拆成多个标签', '张三\n李四\n王五', ['张三', '李四', '王五']]
+  ])('%s', async (_title, text, expected) => {
     const user = userEvent.setup({ delay: null });
     const { onChange, input } = setup();
     await user.click(input);
-    await user.paste('张三\n李四\n王五');
-    expect(onChange).toHaveBeenCalledWith(['张三', '李四', '王五']);
+    await user.paste(text);
+    expect(onChange).toHaveBeenCalledWith(expected);
   });
 
   it('粘贴不含分隔符的单值不立即提交，留给用户继续编辑', async () => {

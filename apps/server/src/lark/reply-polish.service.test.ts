@@ -1,4 +1,4 @@
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { configureRuntime, runtimeInputs } from '../../../../tests/support/runtime-construction.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';

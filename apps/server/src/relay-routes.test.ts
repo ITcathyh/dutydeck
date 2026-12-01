@@ -1,5 +1,6 @@
 import { request } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { buildApp } from './app.js';
 import { createRepositories } from '@dutydeck/storage';
 import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';

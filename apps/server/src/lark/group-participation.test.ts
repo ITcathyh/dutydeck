@@ -1,6 +1,6 @@
 import { createTestLarkCoordinator, createTestLarkStorage } from './coordinator-test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { createCollaborationSchema } from '../../../../packages/storage/src/collaboration-migration.js';
@@ -29,14 +29,6 @@ const reply = (snapshot: CollaborationSnapshot): ParticipationResult => ({ actio
 const act = (snapshot: CollaborationSnapshot, evidence = true): ParticipationResult => ({ action: 'act', reason: '点名请机器人读取文档', evidenceIds: evidence ? [snapshot.observations.filter(item => item.origin === 'live').at(-1)!.id] : [], updates: [] });
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { vi.useRealTimers(); for (const clean of cleanups.splice(0).reverse()) await clean(); });
-
-// 本文件 50 处 vi.waitFor 跨越真实 LarkGroupParticipation + 协作 SQLite 仓储 + coordinator 管线。
-// vi.waitFor 默认 1000ms 上限在共享高负载下会把「条件只是晚几百毫秒成立」误判成失败；统一默认 10s：
-// 条件成立即返回，happy path 不增加耗时；调用处显式 timeout 优先。
-// 5 处 fake timers 用例只靠 advanceTimersByTimeAsync 推进超时与微任务，且假时钟期间不调用 waitFor，写法保持不动。
-const originalWaitFor = vi.waitFor.bind(vi);
-vi.waitFor = ((callback: Parameters<typeof vi.waitFor>[0], options?: Parameters<typeof vi.waitFor>[1]) =>
-  originalWaitFor(callback, { timeout: 10_000, ...(typeof options === 'number' ? { timeout: options } : options) })) as typeof vi.waitFor;
 
 async function harness(mode: 'off' | 'observe' | 'selective' | 'eager' = 'selective', extra: Partial<Pick<GroupParticipationOptions, 'polishReply' | 'inboxStore' | 'withDelivery' | 'readMemory' | 'readGroupDescription' | 'readTeamContext' | 'authorizeTeamContext' | 'now' | 'usageRefusal' | 'canOperate' | 'applyLevel' | 'readParticipationUsage'>> = {}) {
   const db = new Database(':memory:'); createCollaborationSchema(db); allowEagerParticipation(db); addCollaborationScenarios(db);

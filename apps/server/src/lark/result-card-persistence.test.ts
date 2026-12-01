@@ -10,7 +10,7 @@ import { TestLarkCoordinator } from './coordinator-test-fixture.js';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { persistedReplyTarget } from './persisted-card-task.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';

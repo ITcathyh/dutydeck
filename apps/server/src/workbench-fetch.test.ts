@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { getEventListeners, once } from 'node:events';
+import '../../../tests/support/wait-for-defaults.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkbenchFetch, requestSignal } from './workbench-fetch.js';
 import { targetGuard } from '../../../tests/support/target-server.js';

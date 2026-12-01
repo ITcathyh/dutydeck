@@ -842,8 +842,11 @@ describe('Agent group collaboration domain service', () => {
       expect(result.truncated).toBeUndefined();
     });
 
-    it('rule 5 positive: marks truncated=true when 10-page scan limit is exhausted, 10th page hasMore=true, and matched items < limit', async () => {
-      // 模拟 10 页，每页 50 条消息（共 500 条），第 10 页 hasMore 为 true，但没有任何一条命中 query
+    it.each([
+      { name: 'positive: marks truncated=true when 10-page scan limit is exhausted, 10th page hasMore=true, and matched items < limit', tenthHasMore: true, expectedTruncated: true, expectTruncatedKey: true },
+      { name: 'negative: does NOT mark truncated when 10-page limit is reached but 10th page hasMore=false (exhausted messages)', tenthHasMore: false, expectedTruncated: undefined, expectTruncatedKey: false }
+    ])('rule 5 $name', async ({ tenthHasMore, expectedTruncated, expectTruncatedKey }) => {
+      // 模拟 10 页，每页 50 条消息（共 500 条）；第 10 页是否 hasMore 决定是否标记 truncated
       let callCount = 0;
       const current = fakeClient({
         listChatMessages: vi.fn(async () => {
@@ -851,29 +854,7 @@ describe('Agent group collaboration domain service', () => {
           const items = Array.from({ length: 50 }, (_, i) =>
             message(`om_page_${callCount}_${i}`, String(callCount * 1000 + i), 'unmatched content')
           );
-          return { items, hasMore: true, pageToken: `token_${callCount + 1}` };
-        })
-      });
-      const { tools, token } = await setup({ cli_current: current });
-
-      const result = await tools.messages(token, { query: 'target_keyword', limit: 20 });
-      expect(callCount).toBe(10);
-      expect(result.scanned).toBe(500);
-      expect(result.messages).toHaveLength(0);
-      expect(result.truncated).toBe(true);
-    });
-
-    it('rule 5 negative: does NOT mark truncated when 10-page limit is reached but 10th page hasMore=false (exhausted messages)', async () => {
-      // 模拟 10 页，每页 50 条消息（共 500 条），第 10 页正好是最后一页（hasMore: false）
-      let callCount = 0;
-      const current = fakeClient({
-        listChatMessages: vi.fn(async () => {
-          callCount++;
-          const items = Array.from({ length: 50 }, (_, i) =>
-            message(`om_page_${callCount}_${i}`, String(callCount * 1000 + i), 'unmatched content')
-          );
-          // 前 9 页 hasMore: true，第 10 页 hasMore: false
-          const hasMore = callCount < 10;
+          const hasMore = callCount < 10 || tenthHasMore;
           return { items, hasMore, ...(hasMore ? { pageToken: `token_${callCount + 1}` } : {}) };
         })
       });
@@ -883,8 +864,8 @@ describe('Agent group collaboration domain service', () => {
       expect(callCount).toBe(10);
       expect(result.scanned).toBe(500);
       expect(result.messages).toHaveLength(0);
-      expect(result.truncated).toBeUndefined();
-      expect('truncated' in result).toBe(false);
+      expect(result.truncated).toBe(expectedTruncated);
+      expect('truncated' in result).toBe(expectTruncatedKey);
     });
   });
 });

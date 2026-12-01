@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentEvent } from '@dutydeck/shared';
 import { PersistentEventPublisher } from './persistent-event-publisher.js';
@@ -581,7 +582,7 @@ describe('PersistentEventPublisher', () => {
       publisher.subscribe(
         sessionId,
         async (evt) => {
-          await new Promise((r) => setTimeout(r, 10));
+          await new Promise((r) => setTimeout(r, 2));
           received.push(evt.sequence);
         },
         { afterSequence: 0 }
@@ -663,14 +664,14 @@ describe('PersistentEventPublisher', () => {
       const publisher = new PersistentEventPublisher(wrappedSource);
 
       publisher.wake(sessionId);
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 20));
       expect(listWindowCalls).toBe(0);
 
       const cancel = publisher.subscribe(sessionId, () => {});
       cancel();
 
       publisher.wake(sessionId);
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 20));
       expect(listWindowCalls).toBe(0);
 
       await publisher.close();
@@ -875,12 +876,14 @@ describe('PersistentEventPublisher', () => {
         { afterSequence: 0 }
       );
 
-      await new Promise((r) => setTimeout(r, 80));
+      // 首次投递失败：先等第一次调用落账，再留一个远小于 1000ms 补查周期的
+      // 短窗口，确认不会同步无休止重试。
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
       expect(attempts).toBe(1);
 
       publisher.wake(sessionId);
-      await new Promise((r) => setTimeout(r, 80));
-      expect(attempts).toBe(2);
+      await vi.waitFor(() => expect(attempts).toBe(2));
 
       await publisher.close();
     } finally {

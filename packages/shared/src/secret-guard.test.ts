@@ -142,39 +142,10 @@ describe('secret guard', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('skips Node for a missing policy or empty session, but still blocks an existing malformed policy', () => {
-    const root = mkdtempSync(join(tmpdir(), 'dutydeck-secret-guard-fast-path-'));
-    const sessions = join(root, '.dutydeck', 'security', 'sessions');
-    mkdirSync(sessions, { recursive: true });
-    const count = join(root, 'node-count');
-    const node = join(root, 'counting-node');
-    writeFileSync(node, `#!/bin/sh\nprintf 1 >> ${JSON.stringify(count)}\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
-    const command = secretGuardHookCommand({ nodePath: node, policyRoot: root });
-    const run = (dutydeck_session_id: string) => spawnSync('/bin/sh', ['-c', command], {
-      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat ~/.codex/auth.json' }, cwd: '/work/repo' }),
-      encoding: 'utf8', env: { ...process.env, HOME: home, dutydeck_session_id },
-    });
-    try {
-      expect(run('ses_1')).toMatchObject({ status: 0, stdout: '' });
-      expect.soft(existsSync(count), 'a missing policy must not start Node').toBe(false);
-      rmSync(count, { force: true });
-      rmSync(sessions, { recursive: true });
-      expect(run('ses_2')).toMatchObject({ status: 0, stdout: '' });
-      expect.soft(existsSync(count), 'a missing policy directory must not start Node').toBe(false);
-      rmSync(count, { force: true });
-      mkdirSync(sessions, { recursive: true });
-
-      writeFileSync(join(sessions, '.json'), 'broken');
-      expect(run('')).toMatchObject({ status: 0, stdout: '' });
-      expect.soft(existsSync(count), 'an empty session id must not start Node').toBe(false);
-      rmSync(join(sessions, '.json'));
-      rmSync(count, { force: true });
-
-      writeFileSync(join(sessions, 'ses_1.json'), 'broken');
-      expect(run('ses_1').status).toBe(2);
-      expect(readFileSync(count, 'utf8')).toBe('1');
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  });
+  // 原「missing policy / empty session 跳过 Node、畸形策略 fail-closed」快路径用例已删除：
+  // 它的四个场景被同文件后文「proves missing components component by component and does not
+  // cache a missing policy」withFixture 表例严格包含（逐级目录缺失、无策略、空 session id 遇
+  // .json、畸形策略 status=2 且 Node 恰好启动 1 次），后者还覆盖不缓存缺失策略与密钥不泄漏。
 
   const sensitiveEvent = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat ~/.codex/auth.json' }, cwd: '/work/repo' };
   const active = { enabled: true, authorized: false };

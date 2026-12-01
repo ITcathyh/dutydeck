@@ -18,7 +18,7 @@ import { LarkConfirmCards } from './confirm-cards.js';
 import { setLarkTurnDiffSigner } from './detail-link.js';
 import { larkTurnDiffElement, requestLarkTurnDiffReview } from './turn-diff.js';
 import { buildTurnDiffReviewPrompt, createTurnDiffObserver } from '../turn-diff.js';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 
 const run = promisify(execFile);
 const cleanups: Array<() => Promise<void> | void> = [];

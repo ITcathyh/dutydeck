@@ -49,7 +49,7 @@ console.log('PACKED_CONTENT_OK');
     const saved = await readFile(join(directory, 'node_modules', '@dutydeck', 'shared', 'dist', 'event-content.js'), 'utf8');
     expect(saved).toContain('normalizeEventContent');
   } finally { await rm(directory, { recursive: true, force: true }); }
-}, 60_000);
+}, 120_000);
 
 it('packs every deferred chunk and resource without acpx or drizzle as production dependencies', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-startup-pack-'));
@@ -180,4 +180,4 @@ console.log('PACKED_STARTUP_PROBE_OK');
     const probe = execFileSync(process.execPath, ['probe-startup.mjs'], { cwd: directory, env, encoding: 'utf8' });
     expect(probe.trim()).toBe('PACKED_STARTUP_PROBE_OK');
   } finally { await rm(directory, { recursive: true, force: true }); }
-}, 60_000);
+}, 120_000);

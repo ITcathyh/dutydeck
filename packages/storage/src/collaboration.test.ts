@@ -12,17 +12,6 @@ describe('Collaboration Storage Repository', () => {
   const isoTime2 = '2026-09-18T11:00:00.000Z';
   const isoTime3 = '2026-09-18T12:00:00.000Z';
 
-  it('runs SQLite migrations cleanly in memory and creates collaboration tables', () => {
-    const repos = createRepositories(':memory:');
-    try {
-      expect(repos.collaboration).toBeDefined();
-      expect(typeof repos.collaboration.getSettings).toBe('function');
-      expect(typeof repos.collaboration.observe).toBe('function');
-    } finally {
-      repos.close();
-    }
-  });
-
   describe('Settings & ContextRevision & Scope Isolation', () => {
     it('preserves inheritance on unrelated edits, persists explicit off, and restores inheritance with CAS', async () => {
       const repos = createRepositories(':memory:');

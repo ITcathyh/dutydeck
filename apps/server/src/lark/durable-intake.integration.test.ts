@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import '../../../../tests/support/fast-wait-for.js';
+import '../../../../tests/support/wait-for-defaults.js';
 import { bundleForTest } from '../../../../tests/support/bundle-for-test.js';
 import { createRepositories } from '@dutydeck/storage';
 import type { ConfigRepository } from '@dutydeck/shared';

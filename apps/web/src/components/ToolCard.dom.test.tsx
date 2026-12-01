@@ -112,27 +112,25 @@ describe('ToolBatch 聚合状态', () => {
   const batch = (statuses: string[]) => statuses.map((status, index) =>
     toolEvent({ status, completedAt: status === 'running' ? undefined : '2026-08-27T00:00:01.000Z' }, { id: `tool-${index}`, sequence: index + 1 }));
 
-  it('全部完成 → 「已完成」+ 绿灯 + 操作次数', () => {
-    const { container } = render(<ToolBatch description="读取三个文件" events={batch(['completed', 'completed', 'completed'])}/>);
-    expect(screen.getByText('已完成')).toBeTruthy();
-    expect(screen.getByText('3 次操作')).toBeTruthy();
-    expect(container.querySelector('span.rounded-full')?.className).toContain('bg-success-solid');
-  });
-
-  it('有完成也有失败 → 「部分失败」（不是笼统的「失败」）', () => {
-    render(<ToolBatch description="读取三个文件" events={batch(['completed', 'failed'])}/>);
-    expect(screen.getByText('部分失败')).toBeTruthy();
-  });
-
-  it('全部失败且无一完成 → 「失败」', () => {
-    render(<ToolBatch description="读取三个文件" events={batch(['failed', 'failed'])}/>);
-    expect(screen.getByText('失败')).toBeTruthy();
-    expect(screen.queryByText('部分失败')).toBeNull();
-  });
-
-  it('仍有未终结项 → 「执行中」优先于已完成计数', () => {
-    render(<ToolBatch description="读取三个文件" events={batch(['completed', 'running'])}/>);
-    expect(screen.getByText('执行中')).toBeTruthy();
+  it.each<[string, string[], (container: HTMLElement) => void]>([
+    ['全部完成 → 「已完成」+ 绿灯 + 操作次数', ['completed', 'completed', 'completed'], container => {
+      expect(screen.getByText('已完成')).toBeTruthy();
+      expect(screen.getByText('3 次操作')).toBeTruthy();
+      expect(container.querySelector('span.rounded-full')?.className).toContain('bg-success-solid');
+    }],
+    ['有完成也有失败 → 「部分失败」（不是笼统的「失败」）', ['completed', 'failed'], () => {
+      expect(screen.getByText('部分失败')).toBeTruthy();
+    }],
+    ['全部失败且无一完成 → 「失败」', ['failed', 'failed'], () => {
+      expect(screen.getByText('失败')).toBeTruthy();
+      expect(screen.queryByText('部分失败')).toBeNull();
+    }],
+    ['仍有未终结项 → 「执行中」优先于已完成计数', ['completed', 'running'], () => {
+      expect(screen.getByText('执行中')).toBeTruthy();
+    }]
+  ])('%s', (_title, statuses, assertAggregate) => {
+    const { container } = render(<ToolBatch description="读取三个文件" events={batch(statuses)}/>);
+    assertAggregate(container);
   });
 
   it('展开后逐条渲染子卡片，子卡片用动作标签而非重复 description', async () => {

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import '../../../tests/support/wait-for-defaults.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentConfigSchema, RuntimeError, writeTaskReport, type Session } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
@@ -91,7 +92,7 @@ async function fixture(origin: 'lark' | 'web' = 'lark') {
       const all = await occurrences();
       expect(all.length).toBeGreaterThanOrEqual(count);
       expect(all.every(item => !['pending', 'accepted'].includes(item.runStatus))).toBe(true);
-    }, { timeout: 10_000, interval: 20 });
+    }, { timeout: 10_000, interval: 5 });
     await service.tick();
   };
   return { repos, runtime, service, parent, owner, report, deliver, onScheduleProblem, onScheduleDisabled, warn, sent, occurrences, schedule, enabled, runMinute,
@@ -362,9 +363,9 @@ describe('one thread, clean context per run', () => {
     expect(prompts[1]).toMatch(/^上一次运行（2026\/9\/12 00:01:00，完成）的结果摘要，只作参考，这次照计划重新做：\necho:rebase agent-context\n\nrebase agent-context$/);
     // 用户在原话题跟进：原会话没有跑过这两次，但接手时带上最近一次的结果；之后的追问不再重复。
     const follow = await f.runtime.dispatch(f.parent.id, 'what failed?', 'queue', undefined, undefined, f.owner);
-    await vi.waitFor(() => expect(f.repos.execution.getTaskExecution(follow.id)?.task.status).toBe('completed'), { timeout: 10_000, interval: 20 });
+    await vi.waitFor(() => expect(f.repos.execution.getTaskExecution(follow.id)?.task.status).toBe('completed'), { timeout: 10_000, interval: 5 });
     const again = await f.runtime.dispatch(f.parent.id, 'and then?', 'queue', undefined, undefined, f.owner);
-    await vi.waitFor(() => expect(f.repos.execution.getTaskExecution(again.id)?.task.status).toBe('completed'), { timeout: 10_000, interval: 20 });
+    await vi.waitFor(() => expect(f.repos.execution.getTaskExecution(again.id)?.task.status).toBe('completed'), { timeout: 10_000, interval: 5 });
     const [, , followPrompt, againPrompt] = await f.sent();
     expect(followPrompt).toContain('本话题的定时计划『Daily rebase』最近一次（2026/9/12 00:02:00）在单独的会话里运行，完成，结果如下');
     expect(followPrompt).toContain(second.result.output.text.slice(-200));

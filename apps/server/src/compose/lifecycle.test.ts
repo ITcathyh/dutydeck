@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { createAppLogger } from '../app.js';
 import { ServerLifecycle } from './lifecycle.js';
 

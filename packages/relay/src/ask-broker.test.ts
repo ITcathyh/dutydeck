@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import '../../../tests/support/wait-for-defaults.js';
 import { RelayAskBroker } from './ask-broker.js';
 import type { RelayAskRecord, RelayAskStore, RelayPublishInput } from './types.js';
 
