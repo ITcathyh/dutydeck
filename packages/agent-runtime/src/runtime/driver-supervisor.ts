@@ -237,7 +237,7 @@ export class DriverSupervisor {
       if (!closed) {
         // 形状守卫拒绝意味着留下的不是可自动收尾的无身份对；人工 retire 只接受 runtime-adapter
         // 合成身份对，该残余形状在产品内只剩 /new 出口，必须留痕，不能静默残留。
-        this.deps.warnCaught('reconnect.finishCreateRejected', id, new Error('unborn pair shape guard rejected; pending rows need manual recovery'));
+        this.deps.warnCaught('reconnect.finishCreateRejected', id, new Error('pending resource pair without identity was left behind; retire-pty does not apply, use /new to continue in a new session'));
       }
       return closed;
     } catch (failure) {

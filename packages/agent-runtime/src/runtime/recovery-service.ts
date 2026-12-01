@@ -79,8 +79,9 @@ interface RecoveryDependencies {
 }
 
 /**
- * 人工 retire-pty 接受的「启动在取得终端前被拒、留下的 pending 合成资源对」形状。
- * 与 storage `closeUnbornLocalPair` 的前置形状一致；合成 locator 与 ledger.ts 的
+ * 人工 retire-pty 接受的「启动未确认、留下的 pending 合成资源对」形状。它可能是启动在取得终端前
+ * 被拒，也可能是服务在启动终端半路崩溃（合成身份先于 driver.start() 写入），所以 tmux 可能还活着；
+ * 收口只凭缺席证明。与 storage `closeUnbornLocalPair` 的前置形状一致；合成 locator 与 ledger.ts 的
  * localDriverLocator 同形（storage 窄命令内联同一字面量）。父行允许带自洽 creationClosure，
  * 其一致性由存储读校验/窄命令强制。
  */
@@ -417,8 +418,9 @@ export class RecoveryService {
           // 原终端已不存在时改用不存在证明；它只在所有者运行时已退出时才被账本接受（observeDetachedLocalResource）。
           const absence = control.captureAbsence ? await this.mutations.wait(() => control.captureAbsence!(session)) : undefined;
           if (pendingPair && absence === undefined) {
-            // pending 合成对从未取得终端，capture() 的身份抓取必然失败且语义错误；herdr/无 control 给不出缺席证明时明确拒绝。
-            throw new RuntimeError('PTY_RETIREMENT_IDENTITY_UNAVAILABLE', 'A pending unborn resource requires a verified absence proof; the capture() fallback is unsafe for this shape', 409);
+            // pending 合成对的启动未确认，只凭缺席证明收口；tmux 还在时终端可能已启动，不回退 capture() 去结束它。
+            // 给不出缺席证明（tmux 仍在、herdr、无 control）时明确拒绝，交运维核对。
+            throw new RuntimeError('PTY_RETIREMENT_IDENTITY_UNAVAILABLE', 'This pending resource pair never confirmed its startup and no verified tmux absence proof is available. If the tmux session still exists, the terminal may have started: attach and check it before deciding whether to end it', 409);
           }
           const snapshot = absence ?? await this.mutations.wait(() => Promise.resolve(control.capture(session)));
           canonicalExecutionJson(snapshot);

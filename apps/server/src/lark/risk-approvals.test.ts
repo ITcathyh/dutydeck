@@ -349,17 +349,19 @@ it('treats expiresAt exactly equal to Date.now() as expired (inclusive <=)', asy
   expect(await ctx.record()).toMatchObject({ status: 'expired' });
 });
 
-it('does not change another approval when task/run/actor/session identity differs', async () => {
+// 每行只让记录上的一项身份与本次续跑不符，其余全部匹配，确保调用真正走到对应的身份守卫；
+// 守卫缺失时会落进过期分支把记录翻成 expired。对照行全部匹配，证明同一形状确实会被翻成 expired。
+it.each([
+  { dimension: 'task', patch: { continuationTaskId: 'task_other' } },
+  { dimension: 'actor', patch: { actorId: 'ou_other' } },
+  { dimension: 'session', patch: { sessionId: 'ses_other' } },
+  { dimension: 'runId', patch: { runId: 'run_other' } },
+  { dimension: 'none (control)', patch: {} }
+] as const)('expires an approval only when every identity matches (differs: $dimension)', async ({ dimension, patch }) => {
   const ctx = await u2Harness({ state: 'preparing', submissionState: 'not_submitted' });
   const { h, group, active, base } = ctx;
-  await ctx.rewrite(r => ({ ...r, runId: 'run_owner', expiresAt: Date.now() - 10_000 }));
-  h.session.runId = 'run_other';
-  expect((await group.riskPolicy(h.session.id, base, { ...active, taskId: 'task_other' }))?.approvedAttempt).toBeUndefined();
+  const before = await ctx.rewrite(r => ({ ...r, ...patch, expiresAt: Date.now() - 10_000 }));
   expect((await group.riskPolicy(h.session.id, base, active))?.approvedAttempt).toBeUndefined();
-  expect((await group.riskPolicy(h.session.id, base, { ...active, actorId: 'ou_other' }))?.approvedAttempt).toBeUndefined();
-  expect((await group.riskPolicy('ses_other', base, active))?.approvedAttempt).toBeUndefined();
-  expect(await ctx.record()).toMatchObject({
-    status: 'started', runId: 'run_owner', startedAttempt: active.attemptId,
-    actorId: active.actorId, sessionId: h.session.id
-  });
+  if (dimension === 'none (control)') expect(await ctx.record()).toMatchObject({ status: 'expired' });
+  else expect(await ctx.record()).toEqual(before);
 });
