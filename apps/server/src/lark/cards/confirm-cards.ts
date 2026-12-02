@@ -10,7 +10,8 @@ import { jsonSha256 as digest } from '../../platform/hash.js';
 import type { CollaborationAction, CollaborationRepository, CollaborationScope, ScenarioPreview } from '@dutydeck/shared';
 import { buildLarkConfirmElements, parseLarkConfirmValue, type LarkCardElement } from '../../bots/card/card-actions.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
-import { buildLarkCard, type LarkCardService, type LarkReplyInput } from '../api/client.js';
+import { buildLarkCard } from './layout.js';
+import type { LarkCardService, LarkReplyInput } from '../api/client.js';
 import { clipCardField, collapsiblePanel, markdownElement, neutralizeCardTags } from '../../bots/card/card-elements.js';
 import { previewSenderLabels } from '../scenarios/preview.js';
 

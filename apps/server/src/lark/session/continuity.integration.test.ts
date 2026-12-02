@@ -15,7 +15,7 @@ import { LarkGroupManager } from '../groups/management.js';
 import type { LarkGroupParticipation } from '../participation/group-participation.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 import '../../../../../tests/support/wait-for-defaults.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];

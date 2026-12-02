@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@dutydeck/shared';
 import { renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, renderLarkResultTextElements } from './renderer.js';
 import { sendLarkFile, sendLarkResult } from '../delivery/result-delivery.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from './layout.js';
 
 const event = (type: AgentEvent['type'], data: Record<string, unknown>): AgentEvent => ({
   id: type, sessionId: 'session', sequence: type === 'text' ? 1 : 2, timestamp: '2026-10-22T00:00:00Z', type, data

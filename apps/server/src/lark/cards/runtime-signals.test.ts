@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from '@dutydeck/shared';
 import { claudeApiError } from '@dutydeck/pty-driver';
 import { renderLarkCardElements, renderLarkResultElements } from './renderer.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from './layout.js';
 
 const event = (sequence: number, type: AgentEvent['type'], data: unknown): AgentEvent => ({
   id: `evt_${sequence}`, sessionId: 'ses_signals', sequence, type, data, timestamp: new Date(1_725_753_600_000 + sequence * 1_000).toISOString()

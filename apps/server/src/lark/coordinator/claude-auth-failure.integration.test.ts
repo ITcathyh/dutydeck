@@ -10,7 +10,7 @@ import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig } from '@dutydeck/shared';
 import type { SessionBackend } from '@dutydeck/session-backends';
 import { renderLarkResultElements } from '../cards/renderer.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import '../../../../../tests/support/wait-for-defaults.js';
 
 const cleanup: Array<() => Promise<void>> = [];

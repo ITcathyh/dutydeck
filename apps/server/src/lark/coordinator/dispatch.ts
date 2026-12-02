@@ -28,20 +28,13 @@ import { deferredConfirmationId, isBackgroundFollowup, RuntimeError, supportsRem
 import { claudeUsageLimitMayContinue, claudeUsageLimitWithoutContinue } from '@dutydeck/pty-driver';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
-import { boundLarkCardElements, larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
-import {
-  loadLarkTaskEvents,
-  eventsForRuntimeTask,
-  steeringOutcomeText,
-  hasUnresolvedToolCalls,
-  isLarkLauncherVersionChanged,
-  LARK_LAUNCHER_RECOVERY_NOTE,
-  larkCancellationStatusLabel,
-  renderLarkProcessElements,
-  renderLarkResultElements,
-  type LarkCardElement,
-  type SteeringPermissionStatus
-} from '../cards/renderer.js';
+import { boundLarkCardElements } from '../cards/layout.js';
+import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
+import { loadLarkTaskEvents, eventsForRuntimeTask, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
+import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
+import { isLarkLauncherVersionChanged, LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
+import { larkCancellationStatusLabel, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 import { deliverLarkStatusReaction, isLarkFinalContentAuditRejected, sendLarkResult } from '../delivery/result-delivery.js';
 import { larkRedispatchCardNote } from './turn-redispatch.js';
 import { larkCommandEcho, parseSlashCommand } from '../commands/commands.js';
@@ -54,7 +47,8 @@ import { materializeLarkResources, parsePrompt, takeLarkNewSessionNote, larkSour
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkGroup, LarkTaskState, LarkTask, PersistedLarkCardTask } from './coordinator.js';
 import { parseCardTask } from './persisted-card-task.js';
-import { larkAutoApprovalEventPrefix, type LarkInteraction } from '../workflow/interactions.js';
+import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
+import type { LarkInteraction } from '../workflow/types.js';
 import { planTaskOf, planUnsupportedReason } from '../../tasks/plan-mode.js';
 import type { LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import { type LarkCommandPrompt, larkCardChannel, larkHumanTaskAllowed, sendTaskCard, withoutLeadingBotMention } from './core.js';

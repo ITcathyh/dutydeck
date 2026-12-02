@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LarkUrgentManager, type LarkUrgentNotice } from './urgent.js';
 import type { LarkCardService } from '../api/client.js';
-import type { LarkInteraction } from './interactions.js';
+import type { LarkInteraction } from './types.js';
 
 function mockInteraction(overrides: Partial<LarkInteraction> = {}): LarkInteraction {
   return {

@@ -7,7 +7,8 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type NormalizedDriverEvent } from '@dutydeck/runtime';
 import { normalizeAcpxEvent } from '@dutydeck/acp-client';
 import type { AgentConfig } from '@dutydeck/shared';
-import { eventsForRuntimeTask, renderLarkResultElements } from './renderer.js';
+import { eventsForRuntimeTask } from './task-events.js';
+import { renderLarkResultElements } from './renderer.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

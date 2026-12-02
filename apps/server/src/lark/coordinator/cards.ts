@@ -11,7 +11,8 @@ import type { ChannelMapping, PublicSessionSchedule, Session, VerificationRespon
 import { RuntimeError } from '@dutydeck/shared';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { inferLarkVerificationCommand, larkInsideGitRepository, larkPendingVerificationKey, larkVerificationBase, larkVerificationOutcome, larkVerificationRepairNotice, larkVerificationRepairPrompt, larkWorkspaceChanged, maxLarkPendingVerifications, mutateLarkPendingVerifications, parseLarkPendingVerifications, shouldAutoVerifyLarkTurn, type LarkAutoVerificationProgress, type LarkPendingVerification } from './auto-verification.js';
-import { renderLarkVerificationElement, LARK_VERIFICATION_ELEMENT_ID, type LarkCardElement } from '../cards/renderer.js';
+import { renderLarkVerificationElement, LARK_VERIFICATION_ELEMENT_ID } from '../cards/verification-element.js';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 import { isLarkCardActionAvailable, isLarkCardFollowUpPrompt, larkCardActionLabel, larkCardFollowUpPrompt, type LarkCardActionState, type LarkCardActionValue, type LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import { isFileResultDelivery, reactionDedupeKey, reactionEmojiForAcceptance, type ReactionRecord } from '../../bots/reaction-records.js';
@@ -24,7 +25,8 @@ import type { LarkTaskState, LarkTask, PersistedLarkCardTask } from './coordinat
 import { parseCardTask, parseOptionalCardTask } from './persisted-card-task.js';
 import { larkCardChannel, withoutLeadingBotMention, larkScopeContinuesFor, sendTaskCard } from './core.js';
 import { scheduleNameConflictNotice } from '../cards/schedule-command.js';
-import { shanghaiClock, type LarkInteraction } from '../workflow/interactions.js';
+import { shanghaiClock } from '../workflow/permission-policy.js';
+import type { LarkInteraction } from '../workflow/types.js';
 import { planFollowUpEvent } from './plan-flow.js';
 import { LarkServiceError } from '../api/client.js';
 // 飞书消息协调器 · 卡片生命周期：卡片映射的持久化与还原、结果卡的重绘与卡上操作、置顶、

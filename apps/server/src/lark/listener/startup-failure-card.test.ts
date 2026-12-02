@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError, type Session } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import type { LarkMessageEvent } from './listener.js';
 
 const components = (value: any): any[] => {

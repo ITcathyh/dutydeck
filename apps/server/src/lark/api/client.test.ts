@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { boundLarkCardElements, buildLarkCard, createLarkCardService, larkCardSafeLimits, larkCardSnapshotLimits, larkCardStates, larkConfigurationStatus, larkIdentityPermissionHelp, LarkServiceError, loadLarkBotConfig } from './client.js';
+import { boundLarkCardElements, buildLarkCard, larkCardSafeLimits, larkCardSnapshotLimits } from '../cards/layout.js';
+import { createLarkCardService, larkIdentityPermissionHelp, LarkServiceError } from './client.js';
+import { larkCardStates } from './types.js';
+import { larkConfigurationStatus, loadLarkBotConfig } from './env-config.js';
 import { larkCancellationActorLabel } from '../cards/renderer.js';
 
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

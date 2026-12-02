@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { RuntimeError, type ConfigRepository, type Session } from '@dutydeck/shared';
-import { larkMemoryFingerprint, larkMemoryLimits, looksLikeLarkMemoryCredential, looksLikeLarkMemoryInjection, normalizeLarkMemoryContent, normalizeLarkMemoryTopic, type LarkMemoryEntry } from './store.js';
+import { larkMemoryFingerprint, larkMemoryLimits, type LarkMemoryEntry } from './model.js';
+import { looksLikeLarkMemoryCredential, looksLikeLarkMemoryInjection, normalizeLarkMemoryContent, normalizeLarkMemoryTopic } from './content.js';
 
 export const PROJECT_MEMORY_KEY = 'project_memory:v1';
 interface Project { id: string; name: string; enabled: boolean; createdAt: string; entries: LarkMemoryEntry[] }

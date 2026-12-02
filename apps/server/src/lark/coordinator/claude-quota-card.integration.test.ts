@@ -11,7 +11,7 @@ import { claudeApiError } from '@dutydeck/pty-driver';
 import type { AgentConfig, DriverContext, DriverFactory } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 /**
  * Claude 额度失败的结果卡，用真实 Runtime + SQLite 和受控 ACP driver 跑完整的飞书一轮：

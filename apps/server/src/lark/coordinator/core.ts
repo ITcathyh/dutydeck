@@ -2,7 +2,9 @@ import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import type { RelayAskContext, RelayDeferredAsk } from '@dutydeck/relay';
-import { LarkWorkflowInteractions, larkAutoApprovalEventPrefix, type LarkAutoApprovalSource, type LarkInteraction, type LarkInteractionContext } from '../workflow/interactions.js';
+import { LarkWorkflowInteractions } from '../workflow/interactions.js';
+import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
+import type { LarkAutoApprovalSource, LarkInteraction, LarkInteractionContext } from '../workflow/types.js';
 import { LarkTaskInbox, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import type { LarkLaunchOptions } from '../session/new-session.js';
 import { LarkMemoryStore } from '../../memory/store.js';
@@ -24,7 +26,7 @@ import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkTask } from './coordinator.js';
 import { parseCardTask } from './persisted-card-task.js';
 import { larkTaskAgentAllowlistConfigured } from '../inbox/task-agent.js';
-import { loadLarkTaskEvents } from '../cards/renderer.js';
+import { loadLarkTaskEvents } from '../cards/task-events.js';
 import { ACKNOWLEDGEMENT_REACTION_EMOJI } from '../../bots/reaction-records.js';
 // 飞书消息协调器 · 公共层：实例状态与构造、各层共用的权限判定和工具函数。部件组装见 lark/coordinator/parts.ts。
 

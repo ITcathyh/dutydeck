@@ -5,7 +5,7 @@ import type { WorkflowServices } from './service-context.js';
 import type { LarkCommandReceipts } from '../coordinator/inbound.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 
 interface WorkflowInput {
   event: LarkMessageEvent;

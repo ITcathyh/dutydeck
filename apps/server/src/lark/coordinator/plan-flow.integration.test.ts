@@ -10,7 +10,7 @@ import type { AgentConfig, PermissionMode } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 import { planApprovedPrompt, planInstructionBlock } from '../../tasks/plan-mode.js';
 import '../../../../../tests/support/wait-for-defaults.js';
 

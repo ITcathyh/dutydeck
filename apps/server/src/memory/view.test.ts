@@ -4,14 +4,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
-import {
-  LarkMemoryError,
-  larkMemoryScope,
-  LarkMemoryStore,
-  type LarkMemoryEntry,
-  type LarkMemoryScope,
-  type LarkMemoryState
-} from './store.js';
+import { LarkMemoryError, type LarkMemoryEntry, type LarkMemoryState } from './model.js';
+import { larkMemoryScope, type LarkMemoryScope } from './scope.js';
+import { LarkMemoryStore } from './store.js';
 import {
   LarkMemoryProjection,
   renderLedgerJsonl,

@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api, type Session } from '../api';
 import { MemoryManagementPanel } from './MemoryManagementPanel';
 import { ProjectMemoryService } from '../../../server/src/memory/project-memory';
-import { LarkMemoryStore, larkMemoryFingerprint, larkMemoryScope } from '../../../server/src/memory/store';
+import { larkMemoryFingerprint } from '../../../server/src/memory/model';
+import { larkMemoryScope } from '../../../server/src/memory/scope';
+import { LarkMemoryStore } from '../../../server/src/memory/store';
 import type { ConfigRepository } from '@dutydeck/shared';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });

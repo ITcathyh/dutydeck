@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseCardLinks, readCardLinks, cardLinkElements } from './card-links.js';
-import { buildLarkCard, larkCardSafeLimits } from '../lark/api/client.js';
+import { buildLarkCard, larkCardSafeLimits } from '../lark/cards/layout.js';
 
 describe('card links', () => {
   const links = [{ label: 'Open task', url: 'https://client.example.test/task/{sessionId}', android_url: 'client://task/{sessionId}', ios_url: 'client://task/{sessionId}', pc_url: 'https://client.example.test/task/{sessionId}' }];

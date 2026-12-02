@@ -24,10 +24,11 @@ import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinato
 import { LarkGroupManager } from '../groups/management.js';
 import { larkBotsConfigKey, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
-import { LARK_VERIFICATION_ELEMENT_ID } from '../cards/renderer.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LARK_VERIFICATION_ELEMENT_ID } from '../cards/verification-element.js';
 import { larkPendingVerificationKey, parseLarkPendingVerifications } from './auto-verification.js';
-import { larkMemoryScope, LarkMemoryStore } from '../../memory/store.js';
+import { larkMemoryScope } from '../../memory/scope.js';
+import { LarkMemoryStore } from '../../memory/store.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

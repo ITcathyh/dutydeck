@@ -7,7 +7,7 @@ import {
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { PullRequestService } from '../ci/pull-requests.js';
 import type { WorkItemRequest } from './work-item-interactions.js';
-import type { LarkInteraction } from '../lark/workflow/interactions.js';
+import type { LarkInteraction } from '../lark/workflow/types.js';
 import { planTaskOf } from '../tasks/plan-mode.js';
 import { readPlanState } from '../tasks/plan-routes.js';
 

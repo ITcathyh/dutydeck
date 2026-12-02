@@ -1,14 +1,10 @@
 // 写入群共享记忆池之前的内容门禁：凭据（复用执行记录的脱敏规则）、注入指令、「不许记」规则。
 import { describe, expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import {
-  larkMemoryLimits,
-  larkMemoryScope,
-  LarkMemoryStore,
-  looksLikeLarkMemoryCredential,
-  looksLikeLarkMemoryInjection,
-  matchesLarkMemoryIgnoreRule
-} from './store.js';
+import { larkMemoryLimits } from './model.js';
+import { larkMemoryScope } from './scope.js';
+import { LarkMemoryStore } from './store.js';
+import { looksLikeLarkMemoryCredential, looksLikeLarkMemoryInjection, matchesLarkMemoryIgnoreRule } from './content.js';
 import { buildExtractionPrompt, gateConsolidationActions, gateExtractionFacts } from './pipeline.js';
 
 const groups = larkMemoryScope('cli_bot', 'oc_group', 'group');

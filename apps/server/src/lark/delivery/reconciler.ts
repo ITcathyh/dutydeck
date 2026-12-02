@@ -8,24 +8,13 @@ import { taskReportCardElements } from '../cards/task-report-card.js';
 import { deferredConfirmationId } from '@dutydeck/shared';
 import type { ChannelMapping, ChannelMappingRepository, ConfigRepository, TaskRecord } from '@dutydeck/shared';
 import { defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
-import { boundLarkCardElements, type LarkCardInput, type LarkCardService, LarkServiceError } from '../api/client.js';
-import {
-  LARK_LAUNCHER_RECOVERY_NOTE,
-  eventsForRuntimeTask,
-  larkTaskSteering,
-  loadLarkTaskWindow,
-  hasUnresolvedToolCalls,
-  isLarkCardContentRejected,
-  isLarkMessageRateLimit,
-  isLarkMessageUnupdatable,
-  larkCancellationStatusLabel,
-  larkRateLimitBackoffMs,
-  patchRejectedCardDelta,
-  renderLarkProcessElements,
-  renderLarkResultElements,
-  steeringOutcomeText,
-  terminalTaskStates
-} from '../cards/renderer.js';
+import { boundLarkCardElements } from '../cards/layout.js';
+import { type LarkCardInput, type LarkCardService, LarkServiceError } from '../api/client.js';
+import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
+import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
+import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
+import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta } from '../cards/renderer-errors.js';
+import { larkCancellationStatusLabel, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
 import { deliverLarkStatusReaction, readConfirmedLarkResult, sendLarkResult } from './result-delivery.js';
 import { RECOVERY_TRACKING_NOTE } from '../coordinator/recovery-notes.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';

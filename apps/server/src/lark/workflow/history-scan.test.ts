@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { LarkWorkflowInteractions, type LarkInteraction } from './interactions.js';
+import { LarkWorkflowInteractions } from './interactions.js';
+import type { LarkInteraction } from './types.js';
 import type { LarkCardService } from '../api/client.js';
 import type { LarkRuntime } from '../listener/listener.js';
 

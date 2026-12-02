@@ -11,7 +11,7 @@ import { PtyCliDriver } from '@dutydeck/pty-driver';
 import { PtyBackend } from '@dutydeck/session-backends';
 import type { AgentConfig } from '@dutydeck/shared';
 import type { StoredLarkConfig } from '../../bots/config.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 const until = async (check: () => boolean | Promise<boolean>) => {
   for (let i = 0; i < 600; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }

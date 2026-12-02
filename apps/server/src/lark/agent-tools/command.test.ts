@@ -19,7 +19,7 @@ import type { AgentConfig } from '@dutydeck/shared';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkBotsConfigKey, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { LarkConfirmCards } from '../cards/confirm-cards.js';
 import { agentActionCommand, agentCommandHelp, agentCommandPlan } from './command.js';

@@ -1,12 +1,5 @@
-import {
-  formatTime,
-  larkMemoryErrorLabel,
-  memoryErrorText,
-  type LarkMemoryEntry,
-  type LarkMemorySource,
-  type LarkMemoryState,
-  type LarkMemoryStatus
-} from '../../memory/store.js';
+import { formatTime, larkMemoryErrorLabel, memoryErrorText } from '../../memory/labels.js';
+import type { LarkMemoryEntry, LarkMemorySource, LarkMemoryState, LarkMemoryStatus } from '../../memory/model.js';
 
 // ---------------------------------------------------------------------------
 // 聊天命令回执（/memory 列表分页）

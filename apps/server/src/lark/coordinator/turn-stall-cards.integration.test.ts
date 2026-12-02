@@ -16,7 +16,7 @@ import type { AgentConfig, NormalizedDriverEvent } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];

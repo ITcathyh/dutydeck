@@ -16,7 +16,7 @@ import { larkControlPhrase } from './inbound.js';
 import { larkAgentAvailabilityLine } from '../commands/commands.js';
 import { larkAgentUnavailableReason } from '../session/agent-fallback.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 /**
  * 执行可靠性（真实 Runtime + SQLite，只替换飞书服务）：

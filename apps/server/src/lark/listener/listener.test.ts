@@ -11,7 +11,8 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkLongConnectionListenerOptions } from './listener.js';
 import { isLarkMessageRateLimit, larkRateLimitBackoffMs, LarkLongConnectionListener, LarkLongConnectionListenerPool, patchRejectedCardDelta } from './listener.js';
 import { LarkMessageCoordinator } from '../coordinator/coordinator.js';
-import { buildLarkCard, LarkServiceError } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LarkServiceError } from '../api/client.js';
 import { larkAdhdModePrompt } from '../context/adhd-mode.js';
 import { larkListenerStatusKey } from '../../bots/listener-status.js';
 

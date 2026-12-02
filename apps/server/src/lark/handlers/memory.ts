@@ -1,4 +1,6 @@
-import { larkMemoryEnabled, isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, isLarkMemoryId, isLarkMemoryIgnoreRuleId, larkMemoryScope } from '../../memory/store.js';
+import { larkMemoryEnabled } from '../../memory/model.js';
+import { isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, larkMemoryScope } from '../../memory/scope.js';
+import { isLarkMemoryId, isLarkMemoryIgnoreRuleId } from '../../memory/content.js';
 import { renderLarkMemoryList } from '../memory/render.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { larkCommandEcho } from '../commands/commands.js';

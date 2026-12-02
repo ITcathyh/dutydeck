@@ -2,7 +2,8 @@ import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError } from '@dutydeck/shared';
-import { larkMemoryScope, LarkMemoryStore } from '../../memory/store.js';
+import { larkMemoryScope } from '../../memory/scope.js';
+import { LarkMemoryStore } from '../../memory/store.js';
 import { registerLarkMemoryTurnRoutes } from './turn-routes.js';
 
 const groups = larkMemoryScope('cli_bot', 'oc_group', 'group');

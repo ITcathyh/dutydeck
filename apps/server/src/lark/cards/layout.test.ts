@@ -7,7 +7,7 @@ import {
   renderLarkRecordExport,
   renderLarkResultElements
 } from './renderer.js';
-import { boundLarkCardElements, buildLarkCard, larkCardFinalOutputText, larkCardSnapshotLimits, larkCardSafeLimits, splitLongResult } from '../api/client.js';
+import { boundLarkCardElements, buildLarkCard, larkCardFinalOutputText, larkCardSnapshotLimits, larkCardSafeLimits, splitLongResult } from './layout.js';
 
 const t = (seconds: number) => new Date(1725753600000 + seconds * 1000).toISOString();
 

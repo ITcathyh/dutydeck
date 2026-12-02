@@ -17,7 +17,8 @@ import { AGENT_IDLE_TIMEOUT, AGENT_LOGIN_REQUIRED, RuntimeError, unknownTaskActi
 import { larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { larkPendingVerificationKey, parseLarkPendingVerifications } from './auto-verification.js';
 import { LarkServiceError } from '../api/client.js';
-import { isLarkLauncherVersionChanged, loadLarkTaskEvents } from '../cards/renderer.js';
+import { isLarkLauncherVersionChanged } from '../cards/alerts.js';
+import { loadLarkTaskEvents } from '../cards/task-events.js';
 import { performLarkCardReconcile, type LarkInterruptedTurn } from '../delivery/reconciler.js';
 import {
   isRestartInterruption,

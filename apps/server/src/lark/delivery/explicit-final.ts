@@ -3,7 +3,7 @@ import { commitLarkAgentReply } from './agent-reply-delivery.js';
 import { parseFinalCardBody, type FinalCardBody } from '../cards/final-card.js';
 import { jsonSha256 as digest } from '../../platform/hash.js';
 import { larkFailureKind } from '../api/gate.js';
-import { isLarkMessageUnupdatable } from '../cards/renderer.js';
+import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import { serialByKey, type ConfigRepository, type ChannelMapping } from '@dutydeck/shared';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { parseCardFields, requestMessageId } from '../coordinator/persisted-card-task.js';

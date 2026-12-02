@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildLarkCard, larkCardFinalOutputText, larkCardRequestBytes, larkCardSafeLimits, LarkCardService, type LarkCardInput } from './client.js';
+import { buildLarkCard, larkCardFinalOutputText, larkCardRequestBytes, larkCardSafeLimits } from '../cards/layout.js';
+import { LarkCardService, type LarkCardInput } from './client.js';
 import { patchLarkCard, sendLarkResult } from '../delivery/result-delivery.js';
 
 const samples = [

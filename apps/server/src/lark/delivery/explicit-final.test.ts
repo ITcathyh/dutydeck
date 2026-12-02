@@ -13,8 +13,9 @@ import type { AgentConfig, VerificationResponse } from '@dutydeck/shared';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
-import { buildLarkCard, createLarkCardService, LarkServiceError } from '../api/client.js';
+import type { LarkInteraction } from '../workflow/types.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { createLarkCardService, LarkServiceError } from '../api/client.js';
 import { LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../agent-tools/tools.js';
 import { explicitFinalTextReceiptReader, resolveExplicitFinalContext } from './explicit-final.js';
 

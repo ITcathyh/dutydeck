@@ -20,7 +20,8 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../../bots/config.js';
 import type { LarkMessageEvent } from '../../listener/listener.js';
-import { larkMemoryScope, LarkMemoryStore } from '../../../memory/store.js';
+import { larkMemoryScope } from '../../../memory/scope.js';
+import { LarkMemoryStore } from '../../../memory/store.js';
 import { LarkMemoryProjection } from '../../../memory/view.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];

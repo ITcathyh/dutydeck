@@ -9,7 +9,7 @@ import { scenarioRecordOf, type UpdateCollaborationDutyRequest, type ScenarioPre
 import { jsonSha256 as digest } from '../../platform/hash.js';
 import type { CollaborationRepository, CollaborationScope, CollaborationFollowup, CollaborationSnapshot, CollaborationObservation, CollaborationDecision, CollaborationAction, CollaborationTeamContext, CollaborationDeciderMeta, CollaborationScenarioSnapshot, CollaborationSettings, ParticipationLevel } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
-import { larkMemoryEnabled } from '../../memory/store.js';
+import { larkMemoryEnabled } from '../../memory/model.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkCardService, LarkChatMessage } from '../api/client.js';
 import { parseLarkMessageContent } from '../inbox/message-content.js';

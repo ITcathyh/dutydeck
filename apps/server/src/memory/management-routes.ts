@@ -2,7 +2,9 @@ import { hasPluginTaskCredentials } from '../plugins/management-auth.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RuntimeError } from '@dutydeck/shared';
-import { isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, larkMemoryFingerprint, type LarkMemoryEntry, type LarkMemoryScope, type LarkMemoryStore } from './store.js';
+import { isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, type LarkMemoryScope } from './scope.js';
+import { larkMemoryFingerprint, type LarkMemoryEntry } from './model.js';
+import type { LarkMemoryStore } from './store.js';
 
 export interface MemoryManagementOptions {
   store: LarkMemoryStore;

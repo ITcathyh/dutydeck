@@ -16,7 +16,8 @@ import type * as Lark from '@larksuiteoapi/node-sdk';
 import type { ChannelMappingRepository, ConfigRepository, PolicyAction, PolicyDecision } from '@dutydeck/shared';
 import type { LarkGroupManager } from '../groups/management.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
-import { createLarkCardService, larkConfigurationStatus, LarkServiceError, type LarkCardService } from '../api/client.js';
+import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
+import { larkConfigurationStatus } from '../api/env-config.js';
 import { setLarkGateLog } from '../api/gate.js';
 import { getChatMode } from '../inbox/chat-mode.js';
 import { larkCommandCapabilities } from '../commands/commands.js';
@@ -219,7 +220,7 @@ interface LarkConnectionOptions {
   scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
   saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;
   /** 按工作区记住的审批规则（审批卡「本工作区允许此类命令」）。 */
-  workspaceApprovals?: import('../workflow/interactions.js').LarkWorkspaceApprovals;
+  workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
   /** 见 LarkWorkflowInteractionsOptions.deferredCloseMs。 */
   deferredCloseMs?: number;
 }
@@ -891,16 +892,9 @@ export class LarkLongConnectionListenerPool implements LarkListenerPool {
 }
 
 // 保持既有 import 路径（'./listener.js'）不变的 re-export。
-export {
-  isLarkMessageRateLimit,
-  larkRateLimitBackoffMs,
-  isLarkCardContentRejected,
-  isLarkMessageUnupdatable,
-  patchRejectedCardDelta,
-  renderLarkCardElements,
-  renderLarkTrace
-} from '../cards/renderer.js';
-export type { TraceEntry, TraceGroup, LarkCardElement } from '../cards/renderer.js';
+export { isLarkMessageRateLimit, larkRateLimitBackoffMs, isLarkCardContentRejected, isLarkMessageUnupdatable, patchRejectedCardDelta } from '../cards/renderer-errors.js';
+export { renderLarkCardElements, renderLarkTrace } from '../cards/renderer.js';
+export type { TraceEntry, TraceGroup, LarkCardElement } from '../cards/renderer-errors.js';
 export type { LarkGroup, LarkTask, LarkTaskState, PersistedLarkCardTask } from '../coordinator/coordinator.js';
 export type {
   LarkChatModeResolver

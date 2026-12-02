@@ -1,7 +1,9 @@
 // 每轮任务的记忆记录：注入了哪些（派发时记下）、新记下了哪些（按条目 taskId 反查）。
 import { describe, expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { larkMemoryLimits, larkMemoryScope, LarkMemoryStore, type LarkMemoryEntry } from './store.js';
+import { larkMemoryLimits, type LarkMemoryEntry } from './model.js';
+import { larkMemoryScope } from './scope.js';
+import { LarkMemoryStore } from './store.js';
 import { renderMemoryIndex } from './view.js';
 
 const groups = larkMemoryScope('cli_bot', 'oc_group', 'group');

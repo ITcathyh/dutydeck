@@ -6,7 +6,7 @@ import type { AgentEvent, Session, TaskRecord } from '@dutydeck/shared';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkAutoVerificationProgress } from './auto-verification.js';
 import type { LarkMessageResource } from '../inbox/message-content.js';
-import type { LarkCardElement } from '../cards/renderer.js';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 import type { LarkRedispatchInfo } from './turn-redispatch.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkScenarioRecall } from '../scenarios/recall.js';

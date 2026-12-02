@@ -308,7 +308,7 @@ async function main() {
 
   // ── 产品模块 ──
   const { defaultDriverProviders } = await import(pathToFileURL(join(REPO, 'apps/server/src/driver-providers.ts')).href);
-  const [{ createRepositories }, { DutydeckRuntime }, { createPtyCliDriver }, { createCliAdapter }, backends, coordinatorMod, serviceMod, rendererMod, configMod] = await Promise.all([
+  const [{ createRepositories }, { DutydeckRuntime }, { createPtyCliDriver }, { createCliAdapter }, backends, coordinatorMod, serviceMod, taskEventsMod, configMod] = await Promise.all([
     import(pathToFileURL(join(REPO, 'packages/storage/src/index.ts')).href),
     import(pathToFileURL(join(REPO, 'packages/agent-runtime/src/index.ts')).href),
     import(pathToFileURL(join(REPO, 'packages/pty-driver/src/index.ts')).href),
@@ -316,7 +316,7 @@ async function main() {
     import(pathToFileURL(join(REPO, 'packages/session-backends/src/index.ts')).href),
     import(pathToFileURL(join(REPO, 'apps/server/src/lark/coordinator/coordinator.ts')).href),
     import(pathToFileURL(join(REPO, 'apps/server/src/lark/api/client.ts')).href),
-    import(pathToFileURL(join(REPO, 'apps/server/src/lark/cards/renderer.ts')).href),
+    import(pathToFileURL(join(REPO, 'apps/server/src/lark/cards/task-events.ts')).href),
     import(pathToFileURL(join(REPO, 'apps/server/src/bots/config.ts')).href),
   ]);
   const { LarkMessageCoordinator } = coordinatorMod;
@@ -326,8 +326,8 @@ async function main() {
     throw new Error('lark/config 未导出 saveLarkConfig/readLarkConfig');
   }
   // 任务边界复用产品自己的切片函数，避免测试另写一套"哪些事件属于这一轮"。
-  const { eventsForRuntimeTask } = rendererMod;
-  if (typeof eventsForRuntimeTask !== 'function') throw new Error('card-renderer 未导出 eventsForRuntimeTask');
+  const { eventsForRuntimeTask } = taskEventsMod;
+  if (typeof eventsForRuntimeTask !== 'function') throw new Error('task-events 未导出 eventsForRuntimeTask');
   // 进程内 PtyBackend（生产是 createDutydeckPersistentBackend/tmux）——见顶部范围说明。
   const PtyBackendCtor = backends.PtyBackend;
   if (!PtyBackendCtor) throw new Error(`@dutydeck/session-backends 未导出 PtyBackend：${Object.keys(backends).join(',')}`);

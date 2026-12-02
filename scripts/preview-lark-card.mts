@@ -21,7 +21,7 @@ import {
   renderLarkProcessElements,
   renderLarkResultElements
 } from '../apps/server/src/lark/cards/renderer.js';
-import { boundLarkCardElements, buildLarkCard } from '../apps/server/src/lark/api/client.js';
+import { boundLarkCardElements, buildLarkCard } from '../apps/server/src/lark/cards/layout.js';
 import { buildLarkTaskDashboard } from '../apps/server/src/lark/workflow/task-dashboard.js';
 
 // 仍在执行的步骤没有 completedAt，耗时按 Date.now() 兜底计算——渲染结果因此依赖「现在」。

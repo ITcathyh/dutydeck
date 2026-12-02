@@ -15,7 +15,7 @@ import { builtinScenarioRegistry } from '../../plugins/builtin-scenarios.test-he
 import { ScenarioProviderCaller } from '../../plugins/scenario-providers.js';
 import type { RegisteredScenarioPack } from '../../plugins/scenario-registry.js';
 import { findScenarioRecall, materialEntries, scenarioRecallInjection, type LarkScenarioRecall } from './recall.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { LarkGroupParticipation } from '../participation/group-participation.js';
 import { larkBotsConfigKey, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';

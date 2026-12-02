@@ -1,6 +1,6 @@
-import type { LarkCardElement } from '../cards/renderer.js';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 import { planApprovedPrompt, planRevisePrompt } from '../../tasks/plan-mode.js';
 import { formatUnknownTaskTime as shanghaiTime } from '../../tasks/resolution.js';
 

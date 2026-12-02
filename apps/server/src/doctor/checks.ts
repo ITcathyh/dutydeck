@@ -13,7 +13,8 @@ import { WATCH_PREFIX } from './watch.js';
 import { larkBotEntryError, larkBotsConfigKey, larkConfigBlockingError, larkExecutionConfirmed, publicLarkConfigs, readLarkConfigs, type StoredLarkConfig } from '../bots/config.js';
 import { AUTH_TOKEN_CONFIG_KEY } from '../auth/auth.js';
 import { isRuntimeModelAlias, modelHasPrice, type UsagePricing } from '../usage/ledger.js';
-import { larkMemoryEnabled, larkMemoryErrorLabel } from '../memory/store.js';
+import { larkMemoryEnabled } from '../memory/model.js';
+import { larkMemoryErrorLabel } from '../memory/labels.js';
 import { larkMemoryPipelineRules } from '../memory/pipeline.js';
 import { larkListenerStatusKey, type LarkListenerStatus } from '../bots/listener-status.js';
 import type {

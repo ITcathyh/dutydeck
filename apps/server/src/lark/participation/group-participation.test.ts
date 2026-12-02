@@ -14,7 +14,7 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import type { ParticipationResult } from './readonly-decider.js';
 import { LarkContextBootstrap } from '../context/context-bootstrap.js';
 import { responderClaimText, responderReleaseText } from './group-responder.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { PluginHookBus } from '../../plugins/hooks.js';
 import { PluginRuntimeHooks } from '../../plugins/integration.js';
 import { builtinScenarioRegistry } from '../../plugins/builtin-scenarios.test-helpers.js';

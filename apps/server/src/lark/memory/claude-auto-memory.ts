@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import type { AgentConfig, Session, StoredLarkConfig } from '@dutydeck/shared';
 import { larkAgentSessionBinding } from '../agent-tools/tools.js';
-import { larkMemoryEnabled } from '../../memory/store.js';
+import { larkMemoryEnabled } from '../../memory/model.js';
 
 /**
  * 会话内部环境键：值为 'off' 时，终端驱动（Claude 家族适配器）和内置 claude-acp.mjs 给 Claude 子进程补上

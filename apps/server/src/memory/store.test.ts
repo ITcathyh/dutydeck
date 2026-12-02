@@ -1,22 +1,11 @@
 import { memoryToolsHelp } from '../agent-host/agent-tool-help.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import {
-  isLarkMemoryId,
-  larkGroupMemoryPool,
-  LarkMemoryError,
-  larkMemoryKey,
-  larkMemoryLimits,
-  larkMemoryScope,
-  larkMemoryStateKey,
-  LarkMemoryStore,
-  larkMemoryToolsPrompt,
-  looksLikeLarkMemoryCredential,
-  normalizeLarkMemoryTopic,
-  type LarkMemoryEntry,
-  type LarkMemoryState,
-  type LarkMemoryStatus
-} from './store.js';
+import { isLarkMemoryId, looksLikeLarkMemoryCredential, normalizeLarkMemoryTopic } from './content.js';
+import { larkGroupMemoryPool, larkMemoryScope } from './scope.js';
+import { LarkMemoryError, larkMemoryKey, larkMemoryLimits, larkMemoryStateKey, type LarkMemoryEntry, type LarkMemoryState, type LarkMemoryStatus } from './model.js';
+import { LarkMemoryStore } from './store.js';
+import { larkMemoryToolsPrompt } from './labels.js';
 import { renderLarkMemoryList, renderLarkMemoryStatus, renderLarkMemoryStatusLine } from '../lark/memory/render.js';
 
 const scope = { appId: 'cli_bot', chatId: 'oc_group', pool: 'oc_group' };

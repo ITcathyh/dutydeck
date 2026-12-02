@@ -6,7 +6,8 @@ import Database from 'better-sqlite3';
 import { readLarkConfig } from '../../bots/config.js';
 import { resolveCliDatabase } from '../../daemon/command.js';
 import { TaskCliError } from '../../tasks/cli.js';
-import { createLarkCardService, larkCardStates, larkReceiveIdTypes, type LarkBotConfigInput, type LarkCardInput, type LarkCardState, type LarkReceiveIdType } from '../api/client.js';
+import { createLarkCardService, type LarkBotConfigInput, type LarkCardInput, type LarkCardState, type LarkReceiveIdType } from '../api/client.js';
+import { larkCardStates, larkReceiveIdTypes } from '../api/types.js';
 import type { LarkCliOptions } from '../../cli-program.js';
 
 const numberOption = (value: string | undefined, name: string, fallback: number) => {

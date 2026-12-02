@@ -9,7 +9,10 @@ import { registerToolFamily } from '../../agent-host/routes.js';
 import type { FastifyInstance } from 'fastify';
 import { RuntimeError } from '@dutydeck/shared';
 import { agentGroupToolBearerToken, type LarkAgentToolsService } from '../agent-tools/tools.js';
-import { LarkMemoryError, larkMemoryScope, normalizeLarkMemoryTopic, type LarkMemoryStore } from '../../memory/store.js';
+import { LarkMemoryError } from '../../memory/model.js';
+import { larkMemoryScope } from '../../memory/scope.js';
+import { normalizeLarkMemoryTopic } from '../../memory/content.js';
+import type { LarkMemoryStore } from '../../memory/store.js';
 
 export interface LarkMemoryToolsOptions {
   tools: Pick<LarkAgentToolsService, 'memoryContext' | 'capabilities'>;

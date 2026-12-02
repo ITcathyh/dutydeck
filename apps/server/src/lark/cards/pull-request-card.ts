@@ -1,6 +1,6 @@
 import type { PublicPullRequest } from '@dutydeck/shared';
 import { escapeCardInline, markdownElement } from '../../bots/card/card-elements.js';
-import type { LarkCardElement } from './renderer.js';
+import type { LarkCardElement } from './renderer-errors.js';
 import { pullRequestLimits } from '../../ci/pull-requests.js';
 
 const fileLimit = 30;

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, type UsageCap, type UsageCapScope, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage, type JsonValue } from '@dutydeck/shared';
-import { isLarkPerGroupMemoryPool, larkMemoryScopeOfPool } from '../memory/store.js';
+import { isLarkPerGroupMemoryPool, larkMemoryScopeOfPool } from '../memory/scope.js';
 
 export type { UsageReportQuery, UsageSummaryWindow } from '@dutydeck/shared';
 

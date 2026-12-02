@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChannelMappingRepository, ConfigRepository } from '@dutydeck/shared';
 import { formatTurnDiffSummary, type TurnDiffRecord, type TurnDiffReviewComment } from '../../tasks/turn-diff.js';
 import type { TurnDiffReviewRequest } from '../../tasks/turn-diff-routes.js';
-import type { LarkCardElement } from '../cards/renderer.js';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 import type { LarkConfirmCards } from '../cards/confirm-cards.js';
 import { readLarkConfigs } from '../../bots/config.js';
 import { larkCardChannel } from './core.js';
