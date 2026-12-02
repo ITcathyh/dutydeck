@@ -8,7 +8,7 @@ import {
 import type { TestServerInstance } from './harness.js';
 import type { Metric, MetricComparison, TraceEvent } from '@dutydeck/shared';
 
-// 报告渲染器 apps/server/src/session-insight-export.ts METRIC_LABELS 的完整映射，
+// 报告渲染器 apps/server/src/insight/export.ts METRIC_LABELS 的完整映射，
 // 用于在 MD/HTML 报告中按真实标签定位指标行（标签与 UI 的 metricMeta 不同）。
 const EXPORT_METRIC_LABELS: Record<string, string> = {
   inputUncached: '未缓存输入',

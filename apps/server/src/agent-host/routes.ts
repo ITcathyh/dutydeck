@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { FastifyInstance, RawServerDefault, RouteHandlerMethod, RouteGenericInterface } from 'fastify';
-import type { LarkAgentToolsService } from '../lark/agent-tools.js';
+import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 import { agentGroupToolBearerToken } from './turn-authority.js';
 import { AgentGroupToolError } from './turn-token.js';
 import { otherEndpoints, toolBase, toolTable, type ToolNeed, type Endpoint, type GroupRequest } from './tool-table.js';

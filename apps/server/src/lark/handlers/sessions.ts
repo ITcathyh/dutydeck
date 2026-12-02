@@ -1,20 +1,20 @@
-import { larkRecoveryRetainedNote } from '../task-recovery.js';
-import { larkForkWorkspaceMode, larkNativeForkId, larkResumeUnavailable } from '../session-branches.js';
-import { parseLarkNewSession, validateLarkLaunchOptions } from '../new-session.js';
-import type { AgentModelsResult } from '../../agent-models.js';
-import { discoverSessionAgentModels } from '../../session-model-probe.js';
-import { larkHandoffAck, larkHandoffTitle } from '../handoff.js';
-import { isRunnable } from '../../ci-common.js';
+import { larkRecoveryRetainedNote } from '../coordinator/task-recovery.js';
+import { larkForkWorkspaceMode, larkNativeForkId, larkResumeUnavailable } from '../session/branches.js';
+import { parseLarkNewSession, validateLarkLaunchOptions } from '../session/new-session.js';
+import type { AgentModelsResult } from '../../models/agent-models.js';
+import { discoverSessionAgentModels } from '../../models/session-model-probe.js';
+import { larkHandoffAck, larkHandoffTitle } from '../session/handoff.js';
+import { isRunnable } from '../../ci/common.js';
 import { normalizeSessionName, RuntimeError, SESSION_NAME_MAX_LENGTH, type AgentConfig, type Session } from '@dutydeck/shared';
-import { larkPermissionMode, type StoredLarkConfig } from '../config.js';
-import { LarkServiceError } from '../service.js';
-import { safeLarkWebUrl } from '../card-actions.js';
-import { larkCommandEcho, type LarkCommandRoute } from '../commands.js';
-import { escapeLarkPromptEcho } from '../queue-summary.js';
-import { larkTaskAgentAllowlistConfigured } from '../task-agent.js';
-import { larkSourceId, larkGroupKey, larkSessionConfigKey } from '../session-resolver.js';
-import type { LarkMessageEvent } from '../listener.js';
-import { larkTaskTitle } from '../coordinator-core.js';
+import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
+import { LarkServiceError } from '../api/client.js';
+import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
+import { larkCommandEcho, type LarkCommandRoute } from '../commands/commands.js';
+import { escapeLarkPromptEcho } from '../coordinator/queue-summary.js';
+import { larkTaskAgentAllowlistConfigured } from '../inbox/task-agent.js';
+import { larkSourceId, larkGroupKey, larkSessionConfigKey } from '../session/resolver.js';
+import type { LarkMessageEvent } from '../listener/listener.js';
+import { larkTaskTitle } from '../coordinator/core.js';
 import type { ChatCommandHandler, CommandContext } from './command-context.js';
 
 /** /model、/effort 查看与切换共用的一次探测：按会话当前的模型、目录和机器人的审批模式取 Agent 模型列表（与 /new 首轮校验同一份缓存键），10 秒内读不到返回 undefined。 */

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
-import { createCliUi, type CliUiTarget } from '../cli-ui.js';
+import { createCliUi, type CliUiTarget } from '../cli/ui.js';
 import { DOCTOR_CONFIG_KEYS, TERMINAL_BACKEND_CONFIG_KEY, checkTerminalBackend, planTerminalBackend } from './checks.js';
 import { runDoctor } from './doctor.js';
 import { defaultTerminalBackendProbe } from './terminal-backend.js';

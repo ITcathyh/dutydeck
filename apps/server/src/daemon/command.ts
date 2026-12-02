@@ -1,4 +1,4 @@
-import { readAccessToken } from '../access-token.js';
+import { readAccessToken } from '../auth/access-token.js';
 import type { SqliteDriverCheck, SqliteDriverCheckOptions } from '@dutydeck/storage';
 import { assertBotProcessStartup, checkSqliteDriver, currentProcessIdentity, describeSqliteDriverFailure } from '@dutydeck/storage/helpers';
 import { networkInterfaces } from 'node:os';
@@ -32,7 +32,7 @@ import {
   type DaemonProcessStatus,
   type DaemonState
 } from './daemon.js';
-import { environmentFromCli } from '../cli-environment.js';
+import { environmentFromCli } from '../cli/environment.js';
 import type { CliOptions } from '../cli-program.js';
 import { appConfigSchema, resolveDatabaseUrl } from '@dutydeck/config';
 import { AUTOSTART_LINUX_UNIT, AUTOSTART_MACOS_LABEL, defaultRunCommand, firstLine, readLaunchdProgram, type AutostartCommandOutput, type AutostartRunCommand } from '../autostart/autostart.js';
@@ -42,9 +42,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
-import { localLoopbackUrl } from '../local-api-url.js';
-import { environmentWithServiceRoot } from '../env-location.js';
-import { DUTYDECK_PRODUCT, DUTYDECK_PRODUCT_HEADER } from '../health-identity.js';
+import { localLoopbackUrl } from './local-api-url.js';
+import { environmentWithServiceRoot } from './env-location.js';
+import { DUTYDECK_PRODUCT, DUTYDECK_PRODUCT_HEADER } from './health-identity.js';
 
 export interface DaemonCommandResult {
   ok: boolean;

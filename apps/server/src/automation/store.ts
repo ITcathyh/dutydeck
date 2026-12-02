@@ -47,12 +47,12 @@ import {
   type TaskRequestV1,
   type UpdateSessionScheduleInput
 } from '@dutydeck/shared';
-import type { CiProviderRegistry } from '../ci-providers.js';
-import type { CiWebhookService } from '../ci-webhook.js';
-import type { PullRequestService } from '../pull-requests.js';
+import type { CiProviderRegistry } from '../ci/providers.js';
+import type { CiWebhookService } from '../ci/webhook.js';
+import type { PullRequestService } from '../ci/pull-requests.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { executionTaskId } from '@dutydeck/storage/helpers';
-import { MattersService } from '../matters.js';
+import { MattersService } from '../work/matters.js';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 

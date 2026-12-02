@@ -11,8 +11,8 @@
  * 提示语与回显一律走 stderr，答案本身不写 stdout，避免污染结果流。
  */
 import { createInterface } from 'node:readline';
-import type { CliUi } from '../cli-ui.js';
-import { SecretCliError, readSecretValue } from '../secret-cli.js';
+import type { CliUi } from '../cli/ui.js';
+import { SecretCliError, readSecretValue } from '../cli/secret-cli.js';
 
 /** 用户在非交互环境下要求交互输入时抛出；由命令层翻译成「该加哪个 flag」。 */
 export class PromptUnavailableError extends Error {

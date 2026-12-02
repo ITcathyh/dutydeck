@@ -18,7 +18,7 @@ Dutydeck 源码中包含或派生自以下第三方开源项目的代码与资�
   - `packages/pty-driver`: PTY 驱动、空闲检测机制（idle detection）及 transcript 解析逻辑（`packages/pty-driver/src/transcript`）；
   - `packages/pty-driver/src/terminal-snapshot.ts`: 虚拟终端与终端输出序列化渲染；
   - `packages/relay/src/cli-contract.ts`: 移植并对齐了源 CLI 交互退出码契约（`relayAskExitCodes`）；
-  - `apps/server/src/lark/chat-mode.ts`: 移植了群形态（话题群与普通群模式切换）识别及带 TTL 缓存的 helper。
+  - `apps/server/src/lark/inbox/chat-mode.ts`: 移植了群形态（话题群与普通群模式切换）识别及带 TTL 缓存的 helper。
 
   新增快照的参考与派生范围：
   - `packages/shared/runtime/child-environment.mjs`: 参考会话身份环境键集合、`cli-identity/<session>.bin` 路径识别与关联 shell/git 环境清理规则，并用于 PTY、ACP 及 Herdr 子进程环境隔离；
@@ -27,7 +27,7 @@ Dutydeck 源码中包含或派生自以下第三方开源项目的代码与资�
 
   2026-10-15 新增的实际派生与保留材料：
 
-  - `apps/server/src/lark/resource-range-download.ts`：区间响应校验、固定 offset 写入和重试前截断做法适配自 commit `1b6e05358cfa85b2b0d1a2c0353e9952f29ce0b8` 的 `src/im/lark/resource-range-download.ts`；保留 Botmux 版权声明，按下列 MIT 许可使用。
+  - `apps/server/src/lark/api/resource-range-download.ts`：区间响应校验、固定 offset 写入和重试前截断做法适配自 commit `1b6e05358cfa85b2b0d1a2c0353e9952f29ce0b8` 的 `src/im/lark/resource-range-download.ts`；保留 Botmux 版权声明，按下列 MIT 许可使用。
   - `packages/pty-driver/src/transcript/fixtures/traex-0.209.1-rollout.jsonl`：从 commit `81f97825126938f5ad50d5354062eb937bcb6768` 的 `test/fixtures/traex-tape/two-turns.json` 提取 TraeX 0.209.1 的 12 条 rollout 记录（4697 字节），未复制完整 PTY 录像包；按下列 MIT 许可使用。
 
   - `packages/cli-adapters/src/fixtures/traex-startup/0.209.1-footers.json`：从同一 `81f97825126938f5ad50d5354062eb937bcb6768` 的 `test/fixtures/traex-tape/two-turns.json` 渲染并脱敏提取 12 个 TraeX 0.209.1 状态切换视口（10150 字节），未保留完整 549-chunk 录像；按下列 MIT 许可使用。
@@ -49,12 +49,12 @@ Dutydeck 源码中包含或派生自以下第三方开源项目的代码与资�
   - `packages/session-backends/src/spawn-pty.ts`：Unix PTY 退出补读适配自 Botmux `8c8f232305163bf940bb15f52b1aa5414e4e709e`，由直接终端、pane 中继和兼容 transport 共用，按下列 MIT 许可使用；未移植上游 Bun 读循环。 / The shared Unix exit-drain adapter derives from this MIT-licensed commit; the upstream Bun read loop was not ported.
   - `packages/cli-adapters/src/adapters/claude-native-session.ts`：原生 PID 状态与可恢复会话内容协议参考 `f54efb8b889`、`17296ac7fba`；本轮进程出生身份核验、来源归属及执行账本接线按 Dutydeck 接口独立实现。 / Native PID-state and resumable-content contracts reference these commits; the new process-identity proofs, ownership checks and ledger integration are independently implemented for Dutydeck.
   - `packages/pty-driver/src/fixtures/claude-native-session.mjs`：本仓构造的 Node 子进程与原生协议格式合成夹具，不是官方 Claude 源码、模型输出录像或从真实会话脱敏提取的记录。 / This repository-created Node-process/protocol fixture is synthetic, not official Claude source, recorded model output or a sanitized real-session capture.
-  - 附件持有者与实例隔离设计参考 `66a0b309a`、`61627ff9f`；目标应用身份校验原则参考 `c251c8655`、`ffc70e755`。`apps/server/src/resource-retention.ts`、附件持久引用及配置保存校验按既有 inbox、执行账本和身份 helper 独立适配，未复制上游会话存储结构。 / Attachment ownership/isolation and target-app identity principles reference these commits; retention, durable references and save validation adapt Dutydeck's existing inbox, ledger and identity helpers without copying upstream session storage.
+  - 附件持有者与实例隔离设计参考 `66a0b309a`、`61627ff9f`；目标应用身份校验原则参考 `c251c8655`、`ffc70e755`。`apps/server/src/lark/delivery/resource-retention.ts`、附件持久引用及配置保存校验按既有 inbox、执行账本和身份 helper 独立适配，未复制上游会话存储结构。 / Attachment ownership/isolation and target-app identity principles reference these commits; retention, durable references and save validation adapt Dutydeck's existing inbox, ledger and identity helpers without copying upstream session storage.
   - Bot 字段搜索设计参考 `33aef3d50`、`36b27cd4f`，宿主直查命令方向参考 `e7e035516`，均在 Botmux 快照 `313e0166182eaf7beda7e47dd260c53f9a686716` 下对照。搜索定位、公开 SDK 的聊天输出声明、授权及投递按 Dutydeck 既有接口独立实现；fake-ticket 状态示例与新增测试材料为本仓合成，不包含上游业务数据。 / Settings search and host query commands reference these designs at the stated snapshot. Navigation, public SDK chat-output opt-in, authorization and delivery are independently implemented; the fake-ticket status example and new test data are synthetic and contain no upstream business data.
 
   2026-11-05 新增派生与设计参考 / additions and design references：
 
-  - `apps/server/src/lark/card-strong-punctuation.ts`：卡片正文中文标点紧贴 `**` 的修复，候选识别、标点挪动规则与"改写后整篇重新解析复核"的做法适配自 Botmux commit `ab42990955a3565a6444daae4b30fd746ea91454` 的 `src/im/lark/card-strong-punctuation.ts`，按下列 MIT 许可使用；解析改用 `mdast-util-from-markdown`，链接与代码范围、网址判定和测试用例按 Dutydeck 实现重写，未复制上游 markdown-it 探针。 / The candidate detection, punctuation-moving rules and whole-document re-parse gate adapt this MIT-licensed upstream file; parsing uses `mdast-util-from-markdown`, and the link/code ranges, URL check and tests are rewritten for Dutydeck without copying the upstream markdown-it probes.
+  - `apps/server/src/lark/cards/strong-punctuation.ts`：卡片正文中文标点紧贴 `**` 的修复，候选识别、标点挪动规则与"改写后整篇重新解析复核"的做法适配自 Botmux commit `ab42990955a3565a6444daae4b30fd746ea91454` 的 `src/im/lark/card-strong-punctuation.ts`，按下列 MIT 许可使用；解析改用 `mdast-util-from-markdown`，链接与代码范围、网址判定和测试用例按 Dutydeck 实现重写，未复制上游 markdown-it 探针。 / The candidate detection, punctuation-moving rules and whole-document re-parse gate adapt this MIT-licensed upstream file; parsing uses `mdast-util-from-markdown`, and the link/code ranges, URL check and tests are rewritten for Dutydeck without copying the upstream markdown-it probes.
   - 提问卡"其他"文字输入的产品行为参考 Botmux commit `ad68495ab1c0da2ff3cfa97b55b8f162ff1dda8d`；表单、回调与校验按 Dutydeck 现有提问卡独立实现，未复制其实现。 / The ask-card "Other" input references this commit's product behavior only; the form, callback and validation are independently implemented.
 
 - **版权与许可证全文**:
@@ -88,7 +88,7 @@ SOFTWARE.
 ## 2. SVG Spinners (bouncing-ball)
 
 - **项目来源**: https://github.com/n3r4zzurr0/svg-spinners/blob/main/svg-smil/bouncing-ball.svg
-- **使用范围**: `apps/server/src/lark/assets/dutydeck-bouncing-ball.webp`（动画素材源于 bouncing-ball.svg），相关许可证同时保存在 `apps/server/src/lark/assets/SVG-SPINNERS-LICENSE.txt`。
+- **使用范围**: `apps/server/src/lark/api/assets/dutydeck-bouncing-ball.webp`（动画素材源于 bouncing-ball.svg），相关许可证同时保存在 `apps/server/src/lark/api/assets/SVG-SPINNERS-LICENSE.txt`。
 - **版权与许可证全文**:
 
 ```
@@ -131,7 +131,7 @@ THE SOFTWARE.
 
 - **项目来源**: https://github.com/ayghri/i-have-adhd
 - **参考版本**: commit `723af7d9afaf43eb871dbcce6129e2bf80de90d5`
-- **派生范围**: `apps/server/src/lark/adhd-mode.ts` 的回复规则改编自 `skills/i-have-adhd/SKILL.md`（中文改写并去掉了技能唤起与会话保持的说明）。
+- **派生范围**: `apps/server/src/lark/context/adhd-mode.ts` 的回复规则改编自 `skills/i-have-adhd/SKILL.md`（中文改写并去掉了技能唤起与会话保持的说明）。
 - **版权与许可证全文**:
 
 ```

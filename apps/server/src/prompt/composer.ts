@@ -1,5 +1,5 @@
 import { backgroundKindFor, type PromptPart, type Session } from '@dutydeck/shared';
-import { isFrozenCollaborationSession } from '../prompt-context.js';
+import { isFrozenCollaborationSession } from './context.js';
 
 const stages = { channel: 0, capability: 1, host: 2 };
 

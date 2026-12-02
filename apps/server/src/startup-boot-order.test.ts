@@ -13,7 +13,7 @@ import { buildApp } from './app.js';
  * （读取并同步 Bot 配置），boot 就在这个 await 期间跑完，随后的 addHook 直接抛：
  *
  *   FastifyError: Fastify instance is already listening. Cannot call "addHook"!
- *     at registerLarkRoutes (apps/server/src/lark/routes.ts:80)
+ *     at registerLarkRoutes (apps/server/src/lark/listener/routes.ts:80)
  *     at async buildApp (apps/server/src/app.ts:113)
  *
  * 单测过去照不出来，因为 mock 的 sync 是同步 resolve 的，快到 boot 来不及跑完。

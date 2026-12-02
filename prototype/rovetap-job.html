@@ -1464,7 +1464,7 @@ pairfob project status --project rovetap --key &lt;来源键&gt;</pre
         <article class="wide">
           <h2>代码落点</h2>
           <p>
-            <strong>Dutydeck</strong> 的 <code>apps/server/src/lark/listener.ts</code> 已在常规处理前调用
+            <strong>Dutydeck</strong> 的 <code>apps/server/src/lark/listener/listener.ts</code> 已在常规处理前调用
             <code>event-pipeline.ts</code>。接收器由可选插件 <code>plugins/rovetap-jobs</code> 提供，安装后把它的本机 HTTP 地址绑定到派单机器人的事件处理器。读取原文时按飞书消息 API 核验范围，可对照
             <code>lark/task-context.ts</code> 中的引用和合并转发测试。
           </p>

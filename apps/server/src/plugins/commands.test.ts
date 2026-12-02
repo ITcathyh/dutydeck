@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { renderLarkCommandHelp } from '../lark/commands.js';
-import { expandLarkPluginCommand, larkPluginCommandHelp, setLarkPluginCommands } from '../lark/plugin-commands.js';
+import { renderLarkCommandHelp } from '../lark/commands/commands.js';
+import { expandLarkPluginCommand, larkPluginCommandHelp, setLarkPluginCommands } from '../lark/commands/plugin-commands.js';
 import { describePluginCommand, expandCommandTemplate, PluginCommandRegistry } from './commands.js';
 
 const registry = () => new PluginCommandRegistry([

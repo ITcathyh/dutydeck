@@ -1,6 +1,6 @@
 import type { PromptPart } from '@dutydeck/shared';
-import { collectLarkTaskContext } from '../../apps/server/src/lark/task-context.js';
-import { assemblePrompt } from '../../apps/server/src/prompt-context.js';
+import { collectLarkTaskContext } from '../../apps/server/src/lark/context/task-context.js';
+import { assemblePrompt } from '../../apps/server/src/prompt/context.js';
 
 /** Replay tool reads are isolated fixtures; both entry points read the same complete document snapshot. */
 export async function prepareTokenPromptFixture() {

@@ -6,7 +6,7 @@ import { usageUnknownModel, type UsageGroup, type UsageReport, type UsageTaskRow
 import { api, type LarkBotConfig, type UsageSummary } from '../api';
 import { UsageOverview } from './UsageOverview';
 import { UsageDetail } from './UsageDetail';
-import { resolveUsageRange } from '../../../server/src/usage-ledger';
+import { resolveUsageRange } from '../../../server/src/usage/ledger';
 
 const totals = (patch: Partial<UsageTotals> = {}): UsageTotals => ({ entries: 0, costUsd: 0, estimatedCostUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, unavailable: 0, unpriced: 0, pricedEntries: 0, unknownCostEntries: 0, costCoverage: null, ...patch });
 const group = (patch: Partial<UsageGroup>): UsageGroup => ({ ...totals({ entries: 1, costUsd: 1, pricedEntries: 1, costCoverage: 1 }), ...patch });

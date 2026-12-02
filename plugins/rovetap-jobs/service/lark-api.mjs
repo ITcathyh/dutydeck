@@ -21,7 +21,7 @@ export class LarkApiError extends Error {
 }
 
 // Authoritative Feishu classifications, kept in sync with
-// apps/server/src/lark/api-gate.ts (the plugin cannot import the TS gate).
+// apps/server/src/lark/api/gate.ts (the plugin cannot import the TS gate).
 // 230020 消息频控、99991400 网关频控/后端抖动：按瞬时频控退避重试。
 const RATE_LIMIT_CODES = new Set([230020, 99991400]);
 // 230049：同一 UUID 的消息正在发送；原请求可能已成功，只能按未知结果原样重发。

@@ -7,10 +7,10 @@ import { PluginHost } from './host.js';
 import { PluginStore } from './store.js';
 import { PluginRuntimeHooks } from './integration.js';
 import { prepareBoundTaskPrompt } from './bound-skills.js';
-import { setPluginSkillRoots } from '../skill-catalog.js';
-import { ReadonlyParticipationDecider } from '../lark/readonly-decider.js';
-import { createAlarmHarness, SCENARIO_BOT, SCENARIO_CHAT, SCENARIO_REQUESTER } from '../lark/scenario-pack.test-helpers.js';
-vi.mock('../lark/open-platform-session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
+import { setPluginSkillRoots } from '../prompt/skill-catalog.js';
+import { ReadonlyParticipationDecider } from '../lark/participation/readonly-decider.js';
+import { createAlarmHarness, SCENARIO_BOT, SCENARIO_CHAT, SCENARIO_REQUESTER } from '../lark/scenarios/pack.test-helpers.js';
+vi.mock('../lark/open-platform/session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 

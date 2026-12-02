@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { extractBearerToken } from '../auth/auth.js';
-import { createInstallationPrincipalResolver, type InstallationPrincipalResolverOptions } from '../foundation-policy.js';
+import { createInstallationPrincipalResolver, type InstallationPrincipalResolverOptions } from '../policy/foundation-policy.js';
 
 /** Task capabilities never grant installation management, including trusted-local mode. */
 export function hasPluginTaskCredentials(request: Pick<FastifyRequest, 'headers'>): boolean {

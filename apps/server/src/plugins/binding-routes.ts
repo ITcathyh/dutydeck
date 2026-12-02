@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { prepareSkillPrompt } from '../skill-delivery.js';
+import { prepareSkillPrompt } from '../prompt/skill-delivery.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { RuntimeError, savePluginBindingSchema, type PluginBindingScope, pluginWebSlotKinds } from '@dutydeck/shared';
 import type { PluginHost } from './host.js';

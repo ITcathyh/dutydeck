@@ -1,6 +1,6 @@
 import { clearTaskReportSafely, deferredConfirmationId, errorMessage } from '@dutydeck/shared';
-import { saveLarkConfig } from '../config.js';
-import { isLarkCardActionAvailable } from '../card-actions.js';
+import { saveLarkConfig } from '../../bots/config.js';
+import { isLarkCardActionAvailable } from '../../bots/card/card-actions.js';
 import type { TaskButtonHandler } from './button-context.js';
 
 const refresh: TaskButtonHandler = async (ctx, input) => {

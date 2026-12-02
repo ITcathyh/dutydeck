@@ -3,8 +3,8 @@ import { isAgentCommandAutoApproval } from '@dutydeck/shared';
 import type { Command } from 'commander';
 import { expect, it } from 'vitest';
 import { createCliProgram } from '../cli-program.js';
-import { agentCommandHelp } from '../lark/agent-command.js';
-import { dutydeckGroupToolsCommand, larkCommandPrompt } from '../lark/agent-tools.js';
+import { agentCommandHelp } from '../lark/agent-tools/command.js';
+import { dutydeckGroupToolsCommand, larkCommandPrompt } from '../lark/agent-tools/tools.js';
 
 const expectedPrefix = "'/example/bin/node' '/example/releases/current/dist/internal-agent-cli.js'";
 const prefix = dutydeckGroupToolsCommand('/example/releases/current/dist/internal-agent-cli.js', '/example/bin/node');

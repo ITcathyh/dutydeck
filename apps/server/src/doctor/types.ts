@@ -5,8 +5,8 @@
  * 循环 import。类型在运行时被擦除，但依赖注入的默认实现是真值，必须避免环。
  */
 import type { DroppedAgent } from '@dutydeck/config';
-import type { CliUi } from '../cli-ui.js';
-import type { EnvLocation } from '../env-location.js';
+import type { CliUi } from '../cli/ui.js';
+import type { EnvLocation } from '../daemon/env-location.js';
 
 /** 检查结果等级。与 cli-ui 的 StatusLevel 取交集，可直接透传给 ui.status。 */
 export type CheckLevel = 'ok' | 'warn' | 'fail' | 'skip' | 'info';

@@ -15,7 +15,7 @@ import {
   type AutostartCommandOutput,
   type AutostartOptions
 } from './autostart.js';
-import { SHUTDOWN_DEADLINE_MS } from '../shutdown-phases.js';
+import { SHUTDOWN_DEADLINE_MS } from '../daemon/shutdown-phases.js';
 
 /** 记录每一次外部命令调用，用于断言"enable 没有顺手启动服务"。 */
 interface CommandLog {

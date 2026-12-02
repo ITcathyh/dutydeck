@@ -38,7 +38,7 @@ const pathRules = [
   // 含密钥目录和本轮策略文件：删掉策略文件就能让这个 hook 放行，所以除发布目录 releases/<版本>/ 里的程序外都不让碰
   // （Agent 调用的群工具、relay 命令在那里）；路径里带 ../ 的不算发布目录。
   ['Dutydeck 数据目录', new RegExp(String.raw`(?<![\w-])\.dutydeck(?![\w.-])(?!/(?:[^\s'"/]+/)*releases/[^\s'"/]+/(?![^\s'"]*\.\./))`)],
-  // 工作区拦截 Hook 的配置：改成空操作就能关掉拦截（见 apps/server/src/lark/security-hooks.ts）。
+  // 工作区拦截 Hook 的配置：改成空操作就能关掉拦截（见 apps/server/src/lark/security/hooks.ts）。
   ['Agent 拦截 Hook 配置', new RegExp(String.raw`(?<![\w-])\.(?:codex|cursor|trae)/hooks\.json(?![\w.-])|(?<![\w-])\.claude/settings(?:\.local)?\.json(?![\w.-])|(?<![\w-])\.pi/extensions(?:/|(?![\w.-]))`)],
   ['进程环境变量', /\/proc\/[^/\s]+\/environ/],
 ];

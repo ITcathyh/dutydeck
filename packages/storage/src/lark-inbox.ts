@@ -17,7 +17,7 @@ export const PRUNE_IGNORED_SQL = `WITH boundary AS (SELECT received,key FROM (
   DELETE FROM configs INDEXED BY config_lark_inbox_ignored WHERE ${ignored} AND ${RECEIVED} <= (SELECT received FROM boundary)
     AND (${RECEIVED} < (SELECT received FROM boundary) OR key <= (SELECT key FROM boundary))`;
 const content = "json_extract(value,'$.event.content')";
-// 摘要与 apps/server/src/lark/disposition.ts 的 messageSnippet 同口径：JSON 里有 text 取 text，否则取原文，前 160 字。
+// 摘要与 apps/server/src/lark/inbox/disposition.ts 的 messageSnippet 同口径：JSON 里有 text 取 text，否则取原文，前 160 字。
 const snippet = `COALESCE(CASE WHEN json_valid(${content}) THEN CASE WHEN json_type(${content},'$.text')='text' THEN substr(json_extract(${content},'$.text'),1,160) END END, substr(${content},1,160), '')`;
 export const SLIM_IGNORED_SQL = `UPDATE configs INDEXED BY config_lark_inbox_body SET value=json_remove(json_set(value,'$.snippet',${snippet},'$.event.content',''),'$.bodyExpiresAt')
   WHERE ${SCOPE} AND substr(key,1,length(@prefix))=@prefix AND ${APP}=@app AND ${BODY_EXPIRES} < @now AND ${STATE}='ignored'`;

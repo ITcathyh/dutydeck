@@ -1,6 +1,6 @@
 import { runtimeInputs } from '../../../tests/support/runtime-construction.js';
 import { backgroundKindCases } from '../../../tests/support/background-kind-cases.js';
-import { classifyUsage } from './usage-ledger.js';
+import { classifyUsage } from './usage/ledger.js';
 import { PluginRuntimeHooks } from './plugins/integration.js';
 import { PluginHookBus } from './plugins/hooks.js';
 import { taskReportHint } from '@dutydeck/relay';
@@ -14,13 +14,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { botAppIdOfSession, type Session } from '@dutydeck/shared';
-import { LarkAgentToolsService } from './lark/agent-tools.js';
-import { HerdrSessions } from './herdr.js';
+import { LarkAgentToolsService } from './lark/agent-tools/tools.js';
+import { HerdrSessions } from './terminal/herdr.js';
 import { claudePlanGuardMatcher, createCliAdapter } from '@dutydeck/cli-adapters';
 import { secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { getAuthToken } from './auth/auth.js';
 import { createAppLogger } from './app.js';
-import { accessMode, listenOptions, unauthenticatedListenRefusal } from './access-policy.js';
+import { accessMode, listenOptions, unauthenticatedListenRefusal } from './auth/access-policy.js';
 import { createProductionPtyBackend, startLocalServer } from './service.js';
 
 const temporaryDirectories: string[] = [];

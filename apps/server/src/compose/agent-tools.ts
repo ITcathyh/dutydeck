@@ -1,11 +1,11 @@
-import type { createCollaborationIntegration } from '../collaboration-integration.js';
+import type { createCollaborationIntegration } from '../lark/integration/collaboration.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { localLoopbackUrl } from '../local-api-url.js';
+import { localLoopbackUrl } from '../daemon/local-api-url.js';
 import { TurnAuthority } from '../agent-host/turn-authority.js';
 import { loadOrCreateGroupToolsSigningSecret } from '../agent-host/turn-token.js';
 import { RelayCapabilityRegistry, loadOrCreateRelaySigningSecret } from '@dutydeck/relay';
 import type { ComposeContext } from './context.js';
-import type { LarkAgentToolsService } from '../lark/agent-tools.js';
+import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 
 export async function composeCapabilities({ config, repos, lifecycle, options }: ComposeContext) {
   const groupToolsSigningSecret = await loadOrCreateGroupToolsSigningSecret(repos.config);
@@ -30,8 +30,8 @@ export function composeAgentTools({ repos, config, env, options }: ComposeContex
   isAutomatedTask: (taskId: string) => boolean,
   { ChannelTools, privatePaths, resolveFinal }: {
     ChannelTools: typeof LarkAgentToolsService;
-    privatePaths: typeof import('../lark/artifact-delivery.js').instancePrivatePaths;
-    resolveFinal: typeof import('../lark/explicit-final.js').resolveExplicitFinalContext;
+    privatePaths: typeof import('../lark/delivery/artifact-delivery.js').instancePrivatePaths;
+    resolveFinal: typeof import('../lark/delivery/explicit-final.js').resolveExplicitFinalContext;
   }, ports: Required<Pick<ToolOptions, 'polishReply' | 'previewWork' | 'previewCollaboration' | 'teamSearch'>> & {
     activeTask: DutydeckRuntime['getActiveTaskContext'];
     authorizeTool: ReturnType<typeof createCollaborationIntegration>['background']['authorizeTool'];

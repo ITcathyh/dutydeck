@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { buildApp } from '../app.js';
 import { isPluginTriggerRequest } from '../plugins/routes.js';
-import { isRelayCapabilityRequest } from '../relay-routes.js';
+import { isRelayCapabilityRequest } from '../relay/routes.js';
 import { registerAuthMiddleware, signSessionShareToken } from './auth.js';
 import { targetGuard } from '../../../../tests/support/target-server.js';
 

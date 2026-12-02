@@ -14,12 +14,12 @@ import {
   type VerificationResponse
 } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
-import { assemblePrompt } from '../prompt-context.js';
-import type { PrepareSkillPromptResult } from '../skill-delivery.js';
+import { assemblePrompt } from '../prompt/context.js';
+import type { PrepareSkillPromptResult } from '../prompt/skill-delivery.js';
 import type { PluginHookBus } from './hooks.js';
 import type { PluginToolIdentity, PluginCommandIdentity } from '@dutydeck/shared';
 import { TriggerTemplateUnavailableError, type TriggerAccepted, type TriggerDispatch } from './triggers.js';
-import type { WorkItemService } from '../work-items.js';
+import type { WorkItemService } from '../work/work-items.js';
 import { scopeApplies } from './scope.js';
 
 /** 触发器开的会话：sourceId 为 `<appId>:<chatId>:plugin:<插件>:<触发器>`。 */

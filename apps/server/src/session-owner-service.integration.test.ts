@@ -9,8 +9,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { agentConfigSchema, installationOwnerTaskActor } from '@dutydeck/shared';
 import { AUTH_COOKIE_NAME, AUTH_PASSWORD_CONFIG_KEY, getAuthToken, getShareLinkSecret, hashPassword, issueBrowserSession, signSessionShareToken } from './auth/auth.js';
-import { larkBotsConfigKey } from './lark/config.js';
-import { LarkGroupManager } from './lark/group-management.js';
+import { larkBotsConfigKey } from './bots/config.js';
+import { LarkGroupManager } from './lark/groups/management.js';
 import { startLocalServer } from './service.js';
 
 const cleanups: Array<() => unknown> = [];

@@ -1,6 +1,6 @@
-import { DutydeckWatch, startDutydeckWatch, watchDeliveryRejection, watchReceiverType } from '../watch.js';
+import { DutydeckWatch, startDutydeckWatch, watchDeliveryRejection, watchReceiverType } from '../doctor/watch.js';
 import { timeLoop } from '@dutydeck/shared';
-import { createWorkbenchFetch } from '../workbench-fetch.js';
+import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
 import { createPtyCliProvider } from '@dutydeck/pty-driver';
 import type { ComposeContext } from './context.js';
 

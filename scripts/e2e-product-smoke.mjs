@@ -22,7 +22,7 @@
  * 两个执行域
  *   浏览器域（1–6）：真实 Chromium（headless）+ 真实 server + 假 CLI，验证 jsdom 证明不了的东西——
  *     计算样式、xterm 渲染层配色、真实 keydown 派发、真实触控目标尺寸、PTY 字节往返。
- *   模块域（7–8）：用 tsx 直接加载 apps/server/src/lark/*.ts，不发任何飞书消息、不需要任何凭证。
+ *   模块域（7–8）：用 tsx 直接加载 apps/server/src/lark/ 与 bots/ 下的模块，不发任何飞书消息、不需要任何凭证。
  *     这两项是纯函数契约，起浏览器反而绕远；但它们仍在同一份验收里报数。
  *
  * 假 CLI 与费用
@@ -806,9 +806,9 @@ async function larkAcceptance() {
   const unregister = register();
   onCleanup('注销 tsx loader', () => { try { unregister(); } catch { /* 已注销 */ } });
 
-  const commands = await import(`${REPO}/apps/server/src/lark/commands.ts`);
-  const cardActions = await import(`${REPO}/apps/server/src/lark/card-actions.ts`);
-  const service = await import(`${REPO}/apps/server/src/lark/service.ts`);
+  const commands = await import(`${REPO}/apps/server/src/lark/commands/commands.ts`);
+  const cardActions = await import(`${REPO}/apps/server/src/bots/card/card-actions.ts`);
+  const service = await import(`${REPO}/apps/server/src/lark/api/client.ts`);
 
   // ── 7. slash 命令 ───────────────────────────────────────────────────────
   step('飞书 slash 命令：识别、白名单拒绝、能力缺失 unavailable');

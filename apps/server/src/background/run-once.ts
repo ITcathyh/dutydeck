@@ -1,6 +1,6 @@
 import { isTerminalTaskStatus, RuntimeError, type AgentEvent, type PermissionMode, type Session } from '@dutydeck/shared';
 import { sleep } from '../daemon/time.js';
-import { readAttemptResult, type AttemptResultRepositories } from '../task-results.js';
+import { readAttemptResult, type AttemptResultRepositories } from '../tasks/results.js';
 
 export interface BackgroundRuntime {
   start(input: { agentId: string; cwd?: string; model?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string }): Promise<Session>;

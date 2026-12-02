@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutostartCommandOutput } from '../autostart/autostart.js';
 import { daemonRestart, daemonStart, drainRuntime, systemdServiceControl, waitForRunningTasksDrain } from './command.js';
-import { localLoopbackUrl } from '../local-api-url.js';
+import { localLoopbackUrl } from './local-api-url.js';
 import { defaultDaemonDir, pidAlive, readDaemonStatus, writeState, type DaemonState } from './daemon.js';
 import { expectOwnDaemonDir } from './daemon-dir.test-helpers.js';
 

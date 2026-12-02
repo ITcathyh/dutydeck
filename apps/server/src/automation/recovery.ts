@@ -15,7 +15,7 @@ import {
   type SessionScheduleOccurrence,
   type SessionScheduleOccurrenceV2
 } from '@dutydeck/shared';
-import { observeAdmittedTask } from '../task-results.js';
+import { observeAdmittedTask } from '../tasks/results.js';
 import {
   CI_BINDING_GENERATION,
   CI_PREFIX,

@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { existsSync, realpathSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { writeFileAtomicSync } from '../atomic-file.js';
+import { writeFileAtomicSync } from '../platform/atomic-file.js';
 import { z } from 'zod';
 import { RuntimeError, pluginBindingSchema, savePluginBindingSchema, resolvePluginConfig, type PluginBinding, type PluginBindingContext, type PluginBindingScope, type PluginManifest, type SavePluginBinding } from '@dutydeck/shared';
 

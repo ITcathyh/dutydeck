@@ -1,4 +1,4 @@
-import type { LarkCardActionName } from '../card-actions.js';
+import type { LarkCardActionName } from '../../bots/card/card-actions.js';
 import type { StoredButtonHandler } from './button-context.js';
 
 export const storedButtons = {

@@ -12,7 +12,7 @@ import { AUTOSTART_LINUX_UNIT, systemdQuote } from '../autostart/autostart.js';
 import type { DeployCliOptions, DeployPruneCliOptions } from '../cli-program.js';
 import { defaultDaemonDir, pidAlive } from './daemon.js';
 import { DRAIN_INTERVAL_MS, drainRuntime, healthCheckUrl, systemdServiceControl, unitRuntime, waitForServiceHealth, type DaemonCommandDeps, type DrainResult, type RuntimeEndpoint, type ServiceControl, type UnitRuntime } from './command.js';
-import { writeFileAtomicSync } from '../atomic-file.js';
+import { writeFileAtomicSync } from '../platform/atomic-file.js';
 import { missingRelativeImports } from './import-closure.mjs';
 
 /**

@@ -3,8 +3,9 @@ import { expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import type { Session } from '@dutydeck/shared';
 import { loadOrCreateGroupToolsSigningSecret } from './turn-token.js';
-import { AgentGroupToolError, LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../lark/agent-tools.js';
-import { registerLarkAgentToolRoutes, registerLarkAgentToolTurnGuard } from '../lark/agent-tools-routes.js';
+import { AgentGroupToolError, LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../lark/agent-tools/tools.js';
+import { registerLarkAgentToolRoutes } from './routes.js';
+import { registerLarkAgentToolTurnGuard } from './turn-authority.js';
 
 it('issues a web capability only with explicit opt-in and requires a channel for Lark operations', async () => {
   const repos = createRepositories(':memory:');

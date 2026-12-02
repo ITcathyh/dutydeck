@@ -1,22 +1,22 @@
-import type { TaskCliInput } from './task-cli.js';
-import type { MemoryManagementCliInput } from './memory-management-cli.js';
+import type { TaskCliInput } from './tasks/cli.js';
+import type { MemoryManagementCliInput } from './memory/management-cli.js';
 import { registerBusinessToolCli } from './plugins/tool-cli.js';
 import { registerPluginResultCli } from './plugins/result-cli.js';
-import { herdrHelp } from './agent-tool-help.js';
-import type { RecoveryCliOptions, RecoveryOperation } from './recovery-cli.js';
-import type { WorkspaceGroupsAction } from './workspace-groups-cli.js';
-import type { SessionNamesAction } from './session-names-cli.js';
-import type { ScheduleCliAction, ScheduleCliInput, ScheduleRequestCliInput } from './schedule-cli.js';
-import type { PullRequestCliAction, PullRequestCliInput } from './pull-request-cli.js';
-import { pluginBindingFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './settings-cli.js';
+import { herdrHelp } from './agent-host/agent-tool-help.js';
+import type { RecoveryCliOptions, RecoveryOperation } from './tasks/recovery-cli.js';
+import type { WorkspaceGroupsAction } from './workspace/groups-cli.js';
+import type { SessionNamesAction } from './workspace/session-names-cli.js';
+import type { ScheduleCliAction, ScheduleCliInput, ScheduleRequestCliInput } from './automation/schedule-cli.js';
+import type { PullRequestCliAction, PullRequestCliInput } from './ci/pull-request-cli.js';
+import { pluginBindingFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './cli/settings-cli.js';
 import { addLegacyAgentCommands, addLegacyScheduleRequest } from './agent-host/legacy-cli.js';
-import { addAgentCommands } from './agent-cli.js';
-import { addSessionRelayCommands, type SessionRelayCliHandlers } from './session-relay-cli.js';
+import { addAgentCommands } from './agent-host/agent-cli.js';
+import { addSessionRelayCommands, type SessionRelayCliHandlers } from './relay/session-relay-cli.js';
 import { Option, Command, InvalidArgumentError } from 'commander';
-import { DatabaseCliError } from './database-cli-error.js';
+import { DatabaseCliError } from './cli/database-cli-error.js';
 import type { PluginCliAction, PluginCliOptions } from './plugins/cli.js';
 
-export type { SessionRelayCliOptions } from './session-relay-cli.js';
+export type { SessionRelayCliOptions } from './relay/session-relay-cli.js';
 
 export interface CliOptions {
   host?: string;
@@ -1214,4 +1214,4 @@ Examples:
   $ dutydeck --version`);
 }
 
-export { environmentFromCli } from './cli-environment.js';
+export { environmentFromCli } from './cli/environment.js';

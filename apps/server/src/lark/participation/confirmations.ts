@@ -1,10 +1,10 @@
 import { RuntimeError, participationLevelLabels, participationLevels, type CollaborationScope, type ParticipationLevel } from '@dutydeck/shared';
-import type { StoredLarkConfig } from '../config.js';
-import type { LarkMessageEvent } from '../listener.js';
-import type { LarkScenarios } from '../group-scenarios.js';
-import { legacyConfirmAliases } from '../scenario-legacy.js';
-import { formatParticipationBehavior } from '../role-format.js';
-import { LarkConfirmCards, type LarkConfirmRecord } from '../confirm-cards.js';
+import type { StoredLarkConfig } from '../../bots/config.js';
+import type { LarkMessageEvent } from '../listener/listener.js';
+import type { LarkScenarios } from '../scenarios/group-scenarios.js';
+import { legacyConfirmAliases } from '../scenarios/legacy.js';
+import { formatParticipationBehavior } from './role-format.js';
+import { LarkConfirmCards, type LarkConfirmRecord } from '../cards/confirm-cards.js';
 import { activeModes, type ParticipationScenarioAdmin } from './scenario-admin.js';
 import type { GroupParticipationOptions, ParticipationDispatcher } from './engine.js';
 

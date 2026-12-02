@@ -1,7 +1,7 @@
 import { debuglog } from 'node:util';
 import { Option, type Command } from 'commander';
 import type { CliHandlers } from '../cli-program.js';
-import { workbenchHelp, layeredWorkbenchHelp, collaborationHelp, groupToolsHelp, memoryToolsHelp } from '../agent-tool-help.js';
+import { workbenchHelp, layeredWorkbenchHelp, collaborationHelp, groupToolsHelp, memoryToolsHelp } from './agent-tool-help.js';
 import { getTool } from './tool-table.js';
 
 const debug = debuglog('dutydeck-agent');

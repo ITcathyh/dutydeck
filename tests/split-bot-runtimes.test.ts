@@ -10,10 +10,10 @@ import { dirname, join } from 'node:path';
 import { createRepositories } from '../packages/storage/src/index.js';
 import { currentProcessIdentity } from '../packages/storage/src/process-identity.js';
 import { DutydeckRuntime } from '../packages/agent-runtime/src/index.js';
-import { deliverLarkStatusReaction, larkResultKey, sendLarkFile } from '../apps/server/src/lark/result-delivery.js';
+import { deliverLarkStatusReaction, larkResultKey, sendLarkFile } from '../apps/server/src/lark/delivery/result-delivery.js';
 import { agentConfigSchema, canonicalExecutionJson } from '@dutydeck/shared';
 import { LocalFileSecretProvider, secretDirectoryForDatabase } from '@dutydeck/secret-provider';
-import { AgentModelSettings } from '../apps/server/src/agent-model-settings.js';
+import { AgentModelSettings } from '../apps/server/src/models/agent-model-settings.js';
 import { split } from '../scripts/split-bot-runtimes.mts';
 
 const dirs: string[] = [];
@@ -132,7 +132,7 @@ async function independentSchedules(f: Awaited<ReturnType<typeof fixture>>) {
   return records;
 }
 
-/** Runtime and schedule notices in the formats written by packages/agent-runtime/src/index.ts and apps/server/src/session-automation.ts. */
+/** Runtime and schedule notices in the formats written by packages/agent-runtime/src/index.ts and apps/server/src/automation/session-automation.ts. */
 async function upstreamNotices(f: Awaited<ReturnType<typeof fixture>>) {
   const repos=createRepositories(f.database),time='2026-10-26T00:00:00.000Z';
   let claim=repos.control.attachRuntime('upstream-notices'),x=repos.execution.bind(claim);

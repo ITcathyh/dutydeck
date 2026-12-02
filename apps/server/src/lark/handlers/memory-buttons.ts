@@ -1,5 +1,5 @@
-import { isLarkGroupChatMemoryPool, isLarkMemoryId, larkMemoryLimits } from '../memory.js';
-import { larkMemoryEnabled, readLarkConfig } from '../config.js';
+import { larkMemoryEnabled, isLarkGroupChatMemoryPool, isLarkMemoryId, larkMemoryLimits } from '../../memory/store.js';
+import { readLarkConfig } from '../../bots/config.js';
 import type { CallbackHandler } from './button-context.js';
 
 export const forget: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {

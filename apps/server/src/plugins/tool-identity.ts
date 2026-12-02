@@ -1,7 +1,7 @@
 import { canonicalExecutionJson, RuntimeError, type RepositoryBundle, type PluginToolIdentity } from '@dutydeck/shared';
 import type { RelayCapabilityRegistry } from '@dutydeck/relay';
 import type { TurnAuthority } from '../agent-host/turn-authority.js';
-import { isAutomatedRequest } from '../automated-request.js';
+import { isAutomatedRequest } from '../agent-host/automated-request.js';
 import type { PluginToolAuthorityResolver } from './tool-service.js';
 
 export class TaskPluginToolIdentity implements PluginToolAuthorityResolver {

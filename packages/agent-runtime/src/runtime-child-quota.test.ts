@@ -11,7 +11,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { PtyCliDriver } from '../../pty-driver/src/driver.js';
 import { childDiagnosticLimits } from '../../pty-driver/src/transcript/codex-child-limits.js';
 import { buildTimeline, buildTimelineSections, createTimelineProjector } from '../../../apps/web/src/timeline/timeline.js';
-import { renderLarkProcessElements, renderLarkResultElements } from '../../../apps/server/src/lark/card-renderer.js';
+import { renderLarkProcessElements, renderLarkResultElements } from '../../../apps/server/src/lark/cards/renderer.js';
 import { DutydeckRuntime } from './index.js';
 
 const releases: Array<() => Promise<void>> = [];

@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError, type AgentConfig } from '@dutydeck/shared';
-import { LarkLongConnectionListenerPool } from './lark/listener.js';
+import { LarkLongConnectionListenerPool } from './lark/listener/listener.js';
 import { startLocalServer, type LocalServer } from './service.js';
 
 const directories: string[] = [];

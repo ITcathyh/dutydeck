@@ -1,4 +1,4 @@
-import { renderLarkCommandHelp, type LarkCommandContext, type LarkCommandRoute, type ParsedSlashCommand } from '../commands.js';
+import { renderLarkCommandHelp, type LarkCommandContext, type LarkCommandRoute, type ParsedSlashCommand } from '../commands/commands.js';
 
 export function helpReply(parsed: ParsedSlashCommand, context: LarkCommandContext): Extract<LarkCommandRoute, { kind: 'reply' }> {
   const page = Number.parseInt(parsed.args[0] ?? '', 10);

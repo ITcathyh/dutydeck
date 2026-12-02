@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import type { CliUi } from '../cli-ui.js';
+import type { CliUi } from '../cli/ui.js';
 import { PromptAbortedError, PromptUnavailableError, createPrompter } from './prompts.js';
 
 /** 只有 notice 会被 prompts 用到，其余成员为满足 CliUi 类型而存在。 */

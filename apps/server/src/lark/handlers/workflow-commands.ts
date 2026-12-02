@@ -1,11 +1,11 @@
-import { LarkServiceError } from '../service.js';
-import { resolveLarkScopeId } from '../session-resolver.js';
-import type { ParsedSlashCommand } from '../commands.js';
+import { LarkServiceError } from '../api/client.js';
+import { resolveLarkScopeId } from '../session/resolver.js';
+import type { ParsedSlashCommand } from '../commands/commands.js';
 import type { WorkflowServices } from './service-context.js';
-import type { LarkCommandReceipts } from '../coordinator-inbound.js';
-import type { LarkMessageEvent } from '../listener.js';
-import type { StoredLarkConfig } from '../config.js';
-import type { LarkInteraction } from '../workflow-interactions.js';
+import type { LarkCommandReceipts } from '../coordinator/inbound.js';
+import type { LarkMessageEvent } from '../listener/listener.js';
+import type { StoredLarkConfig } from '../../bots/config.js';
+import type { LarkInteraction } from '../workflow/interactions.js';
 
 interface WorkflowInput {
   event: LarkMessageEvent;

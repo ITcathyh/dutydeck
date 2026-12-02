@@ -7,13 +7,13 @@ import { PluginResultService } from '../plugins/result-service.js';
 import { PluginResultToolRegistry } from '../plugins/result-tools.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { timeLoop } from '@dutydeck/shared';
-import { createWorkbenchFetch } from '../workbench-fetch.js';
+import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
 import { TurnAuthority } from '../agent-host/turn-authority.js';
 import { RelayCapabilityRegistry } from '@dutydeck/relay';
 import { wirePlugins } from '../plugins/service-wiring.js';
-import type { StoredLarkConfig } from '../lark/config.js';
+import type { StoredLarkConfig } from '../bots/config.js';
 import type { ComposeContext } from './context.js';
-import type { LarkGroupManager } from '../lark/group-management.js';
+import type { LarkGroupManager } from '../lark/groups/management.js';
 import type { PluginWiringDeps } from '../plugins/service-wiring.js';
 import type { composeAuth } from './auth.js';
 

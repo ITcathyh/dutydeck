@@ -215,7 +215,7 @@ export interface CiProvider {
   displayName: string;
   /** 合并请求编号的写法，默认 `#<n>`。 */
   changeRequestLabel?(number: number): string;
-  /** 各方法的总时限（毫秒），不给时宿主用 25 秒；宿主夹到 1 秒和自己的上限之间（见 ci-providers.ts）。 */
+  /** 各方法的总时限（毫秒），不给时宿主用 25 秒；宿主夹到 1 秒和自己的上限之间（见 ci/providers.ts）。 */
   callTimeoutMs?: Partial<Record<CiProviderCall, number>>;
   /** 远端地址归这个提供方时返回仓库，否则 undefined。例如 git@host:org/repo.git。 */
   matchRepository(remoteUrl: string): CiRepository | undefined;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createCliUi } from '../cli-ui.js';
+import { createCliUi } from '../cli/ui.js';
 import { AUTH_TOKEN_CONFIG_KEY } from '../auth/auth.js';
 import { checkLarkExposure, larkBotsConfigKey } from './checks.js';
 import { observeSocketActivation, runDoctor } from './doctor.js';

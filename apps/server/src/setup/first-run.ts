@@ -1,7 +1,7 @@
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
-import { readLarkConfigs } from '../lark/config.js';
+import { readLarkConfigs } from '../bots/config.js';
 
 interface FirstRunGuidanceOptions {
   address: string;

@@ -11,9 +11,9 @@ import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig } from '@dutydeck/shared';
 import { startLocalServer } from '../service.js';
 import { PluginStore } from './store.js';
-import { createLarkCardService } from '../lark/service.js';
-import { readLarkConfig } from '../lark/config.js';
-import { LarkMessageCoordinator } from '../lark/coordinator.js';
+import { createLarkCardService } from '../lark/api/client.js';
+import { readLarkConfig } from '../bots/config.js';
+import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 const cleanup:Array<()=>unknown|Promise<unknown>>=[];
 afterEach(async()=> {for(const work of cleanup.splice(0).reverse()) await work();});
 async function port() { const s=createNetServer();s.listen(0,'127.0.0.1');await once(s,'listening');const p=(s.address() as any).port;await new Promise<void>(r=>s.close(()=>r()));return p; }

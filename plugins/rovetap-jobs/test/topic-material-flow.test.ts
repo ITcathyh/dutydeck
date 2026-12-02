@@ -1,6 +1,6 @@
 import { EventDispatcher, LoggerLevel } from '@larksuiteoapi/node-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runLarkEventPipeline } from '../../../apps/server/src/lark/event-pipeline';
+import { runLarkEventPipeline } from '../../../apps/server/src/lark/inbox/event-pipeline';
 import { materialChoiceCode } from '../service/commands.mjs';
 import { createService } from '../service/main.mjs';
 import { JobStore } from '../service/store.mjs';

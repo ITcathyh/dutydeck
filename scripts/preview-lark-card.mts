@@ -20,9 +20,9 @@ import type { AgentEvent } from '@dutydeck/shared';
 import {
   renderLarkProcessElements,
   renderLarkResultElements
-} from '../apps/server/src/lark/card-renderer.js';
-import { boundLarkCardElements, buildLarkCard } from '../apps/server/src/lark/service.js';
-import { buildLarkTaskDashboard } from '../apps/server/src/lark/task-dashboard.js';
+} from '../apps/server/src/lark/cards/renderer.js';
+import { boundLarkCardElements, buildLarkCard } from '../apps/server/src/lark/api/client.js';
+import { buildLarkTaskDashboard } from '../apps/server/src/lark/workflow/task-dashboard.js';
 
 // 仍在执行的步骤没有 completedAt，耗时按 Date.now() 兜底计算——渲染结果因此依赖「现在」。
 // 基线跟随当前时钟时，同一份数据两次跑图会得到不同的耗时（跨整分钟就变），并排复核时
@@ -43,14 +43,14 @@ const multiStage: AgentEvent[] = [
   event(1, 'thinking', 0, { text: '先看清楚卡片渲染链路。' }),
   event(2, 'text', 1, { role: 'assistant', text: '先定位飞书卡片的渲染入口，确认过程卡和结果卡分别由哪段代码组装。' }),
   event(3, 'tool_call', 1, { id: 't1', name: 'Bash', input: { command: "rg -n 'renderLarkCardElements' apps/server/src" }, status: 'running', startedAt: t(1) }),
-  event(4, 'tool_result', 3, { id: 't1', name: 'Bash', output: 'apps/server/src/lark/card-renderer.ts:575\napps/server/src/lark/card-renderer.ts:664', status: 'completed', completedAt: t(3) }),
+  event(4, 'tool_result', 3, { id: 't1', name: 'Bash', output: 'apps/server/src/lark/cards/renderer.ts:575\napps/server/src/lark/cards/renderer.ts:664', status: 'completed', completedAt: t(3) }),
   event(5, 'text', 4, { role: 'assistant', text: '读取 card-renderer.ts 与 service.ts 里的卡片组装逻辑。' }),
-  event(6, 'tool_call', 4, { id: 't2', name: 'read', input: { path: 'apps/server/src/lark/card-renderer.ts' }, status: 'running', startedAt: t(4) }),
+  event(6, 'tool_call', 4, { id: 't2', name: 'read', input: { path: 'apps/server/src/lark/cards/renderer.ts' }, status: 'running', startedAt: t(4) }),
   event(7, 'tool_result', 6, { id: 't2', name: 'read', output: 'import type { AgentEvent } from "@dutydeck/shared";\n…683 行', status: 'completed', completedAt: t(6) }),
-  event(8, 'tool_call', 6, { id: 't3', name: 'read', input: { path: 'apps/server/src/lark/service.ts' }, status: 'running', startedAt: t(6) }),
+  event(8, 'tool_call', 6, { id: 't3', name: 'read', input: { path: 'apps/server/src/lark/api/client.ts' }, status: 'running', startedAt: t(6) }),
   event(9, 'tool_result', 8, { id: 't3', name: 'read', output: 'export function buildLarkCard(input: LarkCardInput = {}) {\n…1272 行', status: 'completed', completedAt: t(8) }),
   event(10, 'text', 9, { role: 'assistant', text: '跑一遍卡片相关的单元测试，确认当前基线是绿的。' }),
-  event(11, 'tool_call', 9, { id: 't4', name: 'Bash', input: { command: 'pnpm vitest run apps/server/src/lark/card-layout.test.ts' }, status: 'running', startedAt: t(9) })
+  event(11, 'tool_call', 9, { id: 't4', name: 'Bash', input: { command: 'pnpm vitest run apps/server/src/lark/cards/layout.test.ts' }, status: 'running', startedAt: t(9) })
 ];
 
 const completedRun: AgentEvent[] = [
@@ -100,7 +100,7 @@ const web = 'http://127.0.0.1:4310';
 const liveCapabilities = { canCancelQueued: false, canInterrupt: true, canRetry: false, canRefresh: true, webUrl: `${web}/sessions/ses_preview` };
 const doneCapabilities = { canCancelQueued: false, canInterrupt: false, canRetry: false, canRefresh: false, webUrl: `${web}/sessions/ses_preview` };
 
-// workflow-interactions.ts 的审批/提问卡自己拼 elements 走 service.reply，不经过
+// lark/workflow/interactions.ts 的审批/提问卡自己拼 elements 走 service.reply，不经过
 // renderLarkProcessElements，也是唯一能真正落地审批的入口。它长期没进预览，
 // 「statusLabel 被状态默认值吞掉」这类只发生在这条链路上的问题就没人看得见。
 const workflowButton = (action: string, label: string) => ({

@@ -10,7 +10,7 @@ import { createRepositories, currentProcessIdentity } from '@dutydeck/storage';
 import { PLUGIN_STORE_DIAGNOSTIC, PluginHost } from './host.js';
 import { pluginDoctorChecks } from './doctor.js';
 import { runPluginCli } from './cli.js';
-import { createCliUi } from '../cli-ui.js';
+import { createCliUi } from '../cli/ui.js';
 import { PluginStore } from './store.js';
 import { pluginActivationBlockers, validateProviderRegistration } from './activation.js';
 import { writePlugin } from './scenario-fixtures.test-helpers.js';

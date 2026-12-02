@@ -24,7 +24,7 @@ import { AutomationDelivery, deliverySettled } from './delivery.js';
 import { AutomationCiPoll, DEFAULT_POLL_MS } from './ci-poll.js';
 import { acceptedActorId, OccurrenceRunner } from './occurrence-runner.js';
 import { AutomationRecovery } from './recovery.js';
-import type { SessionAutomationService } from '../session-automation.js';
+import type { SessionAutomationService } from './session-automation.js';
 import { z } from 'zod';
 import {
   canonicalExecutionJson,

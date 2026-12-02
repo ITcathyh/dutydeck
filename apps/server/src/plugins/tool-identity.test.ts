@@ -5,7 +5,7 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';
 import { RelayCapabilityRegistry } from '@dutydeck/relay';
 import { installationOwnerTaskActor, type AgentConfig } from '@dutydeck/shared';
-import { LarkAgentToolCapabilityRegistry } from '../lark/agent-tools.js';
+import { LarkAgentToolCapabilityRegistry } from '../lark/agent-tools/tools.js';
 import { TaskPluginToolIdentity } from './tool-identity.js';
 import { buildApp } from '../app.js';
 import { fileURLToPath } from 'node:url';

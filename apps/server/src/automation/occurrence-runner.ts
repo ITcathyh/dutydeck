@@ -56,11 +56,11 @@ import {
   type RunStreak,
   type TaskBinding
 } from './store.js';
-import { MattersService } from '../matters.js';
-import type { CiHead } from '../ci-providers.js';
+import { MattersService } from '../work/matters.js';
+import type { CiHead } from '../ci/providers.js';
 import { sameHead } from './ci-poll.js';
-import { workItemId } from '../work-items.js';
-import { recordAutomationAuthorization } from '../task-authorization.js';
+import { workItemId } from '../work/work-items.js';
+import { recordAutomationAuthorization } from '../tasks/authorization.js';
 
 const STREAK_PAUSE = 3;
 

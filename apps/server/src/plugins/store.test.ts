@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCliUi } from '../cli-ui.js';
+import { createCliUi } from '../cli/ui.js';
 import { runPluginCli } from './cli.js';
 import { loadPluginDirectory } from './manifest.js';
 import { parsePluginSource, PluginStore, type PluginTrustPrompt } from './store.js';

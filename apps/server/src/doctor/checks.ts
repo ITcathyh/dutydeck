@@ -1,4 +1,4 @@
-import { WATCH_PREFIX } from '../watch.js';
+import { WATCH_PREFIX } from './watch.js';
 /**
  * 逐项检查的纯逻辑。
  *
@@ -10,12 +10,12 @@ import { WATCH_PREFIX } from '../watch.js';
  *   · 每个 fail / warn 必须带 remedy，有可执行动作时必须带 command。
  *   · 任何字段都不得包含机密（app secret、access token）。
  */
-import { larkBotEntryError, larkBotsConfigKey, larkConfigBlockingError, larkExecutionConfirmed, larkMemoryEnabled, publicLarkConfigs, readLarkConfigs, type StoredLarkConfig } from '../lark/config.js';
+import { larkBotEntryError, larkBotsConfigKey, larkConfigBlockingError, larkExecutionConfirmed, publicLarkConfigs, readLarkConfigs, type StoredLarkConfig } from '../bots/config.js';
 import { AUTH_TOKEN_CONFIG_KEY } from '../auth/auth.js';
-import { isRuntimeModelAlias, modelHasPrice, type UsagePricing } from '../usage-ledger.js';
-import { larkMemoryErrorLabel } from '../lark/memory.js';
-import { larkMemoryPipelineRules } from '../lark/memory-pipeline.js';
-import { larkListenerStatusKey, type LarkListenerStatus } from '../lark/listener-status.js';
+import { isRuntimeModelAlias, modelHasPrice, type UsagePricing } from '../usage/ledger.js';
+import { larkMemoryEnabled, larkMemoryErrorLabel } from '../memory/store.js';
+import { larkMemoryPipelineRules } from '../memory/pipeline.js';
+import { larkListenerStatusKey, type LarkListenerStatus } from '../bots/listener-status.js';
 import type {
   DatabaseProbeResult,
   DoctorAutostartResult,
@@ -27,8 +27,8 @@ import type {
   PortProbeOutcome,
   TerminalBackendProbeResult
 } from './types.js';
-import type { EnvLocation } from '../env-location.js';
-import { terminalSettingsKey } from '../terminal-settings.js';
+import type { EnvLocation } from '../daemon/env-location.js';
+import { terminalSettingsKey } from '../terminal/settings.js';
 
 /** workspace 根 package.json 的 engines.node。 */
 export const REQUIRED_NODE_VERSION = '22.12.0';

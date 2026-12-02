@@ -1,15 +1,15 @@
-import { WATCH_PREFIX, watchFingerprint } from '../watch.js';
+import { WATCH_PREFIX, watchFingerprint } from './watch.js';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, chmodSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import Database from 'better-sqlite3';
-import { createCliUi, type CliUiTarget } from '../cli-ui.js';
+import { createCliUi, type CliUiTarget } from '../cli/ui.js';
 import { runDoctor, REQUIRED_NODE_VERSION } from './doctor.js';
 import { defaultAgentProbe } from './probes.js';
 import { defaultDatabaseProbe, defaultPortProbe, defaultProcessUid } from './probes.js';
-import { defaultUsagePricing, measureUsage } from '../usage-ledger.js';
+import { defaultUsagePricing, measureUsage } from '../usage/ledger.js';
 import type {
   DoctorCheck,
   DoctorConfig,
@@ -1740,7 +1740,7 @@ describe('defaultAgentProbe（真实子进程，假 agent 脚本）', () => {
 });
 
 describe('.env 定位说明', () => {
-  const location = (overrides: Partial<import('../env-location.js').EnvLocation> = {}) => ({ source: 'cwd' as const, file: '/work/a/.env', cwd: '/work/a', daemonRoot: '/work/a', ...overrides });
+  const location = (overrides: Partial<import('../daemon/env-location.js').EnvLocation> = {}) => ({ source: 'cwd' as const, file: '/work/a/.env', cwd: '/work/a', daemonRoot: '/work/a', ...overrides });
 
   it('当前目录就是 daemon 根目录时为 ok', async () => {
     const check = find(await runDoctor({ json: true }, deps({ envLocation: location() })), 'env.file')!;

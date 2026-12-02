@@ -1,4 +1,4 @@
-import { checkWatchFindings } from '../watch.js';
+import { checkWatchFindings } from './watch.js';
 /**
  * `dutydeck doctor` —— 本机环境与配置体检。
  *
@@ -35,12 +35,12 @@ import { errorMessage } from '@dutydeck/shared';
 import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/pty-driver/support';
 import { daemonDatabasePath, daemonStatusSnapshot, probeUnregisteredForeground } from '../daemon/command.js';
 import { daemonPaths, readDaemonStatus, resolveDaemonDir } from '../daemon/daemon.js';
-import { abnormalExitNote, readAbnormalExit } from '../abnormal-exit.js';
-import { accessMode } from '../access-policy.js';
-import { createCliUi, type CliUi } from '../cli-ui.js';
-import { environmentWithServiceRoot, locateEnvFile } from '../env-location.js';
-import { environmentFromCli } from '../cli-environment.js';
-import { localLoopbackUrl } from '../local-api-url.js';
+import { abnormalExitNote, readAbnormalExit } from '../daemon/abnormal-exit.js';
+import { accessMode } from '../auth/access-policy.js';
+import { createCliUi, type CliUi } from '../cli/ui.js';
+import { environmentWithServiceRoot, locateEnvFile } from '../daemon/env-location.js';
+import { environmentFromCli } from '../cli/environment.js';
+import { localLoopbackUrl } from '../daemon/local-api-url.js';
 import { defaultAgentProbe, defaultDatabaseProbe, defaultPortProbe, defaultProcessUid } from './probes.js';
 import { defaultTerminalBackendProbe } from './terminal-backend.js';
 import { agentsToProbe, checkDefaultAgents, checkDroppedAgents, readDefaultAgents } from './agent-checks.js';
@@ -79,7 +79,7 @@ import {
   summarize,
   type DirectoryObservation
 } from './checks.js';
-import { parseUsagePricing, withExtraPricing, type UsagePricing } from '../usage-ledger.js';
+import { parseUsagePricing, withExtraPricing, type UsagePricing } from '../usage/ledger.js';
 import type {
   DatabaseProbeResult,
   DoctorAutostartResult,

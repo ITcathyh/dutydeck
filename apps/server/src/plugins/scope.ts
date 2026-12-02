@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
-import { isPathInside } from '../skill-catalog.js';
+import { isPathInside } from '../prompt/skill-catalog.js';
 
 /** 插件作用域：global、bot:<appId>、workspace:<绝对路径>。 */
 export type PluginScope = string;

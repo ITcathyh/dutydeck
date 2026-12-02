@@ -1,19 +1,19 @@
-import { createRelayContinuationChecker } from '../relay-routes.js';
-import { LeaderDelegationService } from '../leader-delegation.js';
-import { LeaderModeService } from '../leader-mode.js';
-import { sha256Hex } from '../hash.js';
+import { createRelayContinuationChecker } from '../relay/routes.js';
+import { LeaderDelegationService } from '../work/leader-delegation.js';
+import { LeaderModeService } from '../work/leader-mode.js';
+import { sha256Hex } from '../platform/hash.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { workPlanConfirmationRequired } from '@dutydeck/shared';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { WorkItemService } from '../work-items.js';
-import { WorkItemInteractions } from '../work-item-interactions.js';
-import { createWorkbenchFetch } from '../workbench-fetch.js';
-import type { createAutomationIntegration } from '../automation-integration.js';
-import { createRelayAskStore } from '../relay-ask-store.js';
+import { WorkItemService } from '../work/work-items.js';
+import { WorkItemInteractions } from '../work/work-item-interactions.js';
+import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
+import type { createAutomationIntegration } from '../lark/integration/automation.js';
+import { createRelayAskStore } from '../relay/ask-store.js';
 import { RelayAskBroker } from '@dutydeck/relay';
 import type { ComposeContext } from './context.js';
-import type { LarkGroupManager } from '../lark/group-management.js';
+import type { LarkGroupManager } from '../lark/groups/management.js';
 
 export function composeWork({ repos, config, env, log, lifecycle, channel }: ComposeContext,
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,

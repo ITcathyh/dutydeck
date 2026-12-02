@@ -1,7 +1,7 @@
-import { larkPermissionMode, readLarkConfig } from '../config.js';
-import { parseLarkHelpPageValue, renderLarkCommandHelp } from '../commands.js';
-import { larkPluginCommandHelp } from '../plugin-commands.js';
-import type { LarkMessageEvent } from '../listener.js';
+import { larkPermissionMode, readLarkConfig } from '../../bots/config.js';
+import { parseLarkHelpPageValue, renderLarkCommandHelp } from '../commands/commands.js';
+import { larkPluginCommandHelp } from '../commands/plugin-commands.js';
+import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CallbackHandler } from './button-context.js';
 
 export const helpPage: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {

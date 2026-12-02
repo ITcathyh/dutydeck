@@ -4,8 +4,9 @@
 
 | 改动领域 | 入口与职责 |
 |---|---|
-| 服务与命令行 | `apps/server/src/cli-program.ts` 定义命令；`cli.ts` 处理调用；`service.ts` 组装服务；`daemon/` 管重启、部署和实例寻址 |
-| 飞书与插件宿主 | `apps/server/src/lark/` 管消息、卡片和机器人；`apps/server/src/plugins/` 管插件加载、绑定和工具 |
+| 服务与命令行 | `apps/server/src/cli-program.ts` 定义命令；`cli.ts` 处理调用；`service.ts` 组装服务，`compose/` 按领域接线；`cli/` 放不归属单个领域的命令实现（数据库、备份、设置、迁移等）；`daemon/` 管重启、部署和实例寻址；`doctor/` 管诊断与定时巡检 |
+| 服务端领域 | `apps/server/src/` 下按领域分目录，路由、命令和实现放在一起：`tasks/` 管任务结果、恢复、计划与轮次差异；`work/` 管工作项和主控模式；`collaboration/` 管多 Agent 协作与委派；`insight/` 管会话洞察分析；`ci/` 管代码托管 webhook 与合并请求；`relay/` 管 Agent 回传、提问和权限钩子；`usage/` 管用量账本与 token 统计；`workspace/` 管工作区、群组、审批和产物快照；`models/` 管 Agent 模型发现与设置 |
+| 飞书与插件宿主 | `apps/server/src/lark/` 只放直接调用飞书的代码，按职责分子目录（如 `api/` 开放平台客户端、`listener/` 长连接与路由、`coordinator/` 把消息调度成任务、`cards/` 渲染卡片、`delivery/` 投递结果、`integration/` 把核心领域接到飞书）；其他模块需要飞书能力时由 `service.ts` 组装后经 `compose/` 注入。`bots/` 管机器人配置、卡片按钮协议和错误类型，`memory/` 管会话记忆，两者不依赖 `lark/`。`apps/server/src/plugins/` 管插件加载、绑定和工具 |
 | Web 工作台 | `apps/web/src/` 按功能分目录（会话、时间线、飞书、设置等），通用 UI 在 `ui/`（原语在 `ui/primitives/`）；API 客户端按领域放在 `api/`，统一从 `api.ts` 导出，实时流在 `stream/sse.ts`、`stream/useSessionStream.ts` |
 | 执行与恢复 | `packages/agent-runtime/`（包名 `@dutydeck/runtime`）管任务调度、执行账本、权限和恢复 |
 | Agent 与终端 | `packages/acp-client/` 管 ACP/ACPX；`transports/` 管子进程与 PTY 驱动（JSONL/Pipe/Pty）和 Agent 探测；`cli-adapters/` 管 CLI 差异；`pty-driver/` 管终端驱动，其中 `src/terminal-snapshot.ts` 把终端输出渲染成快照；`session-backends/` 管 tmux/Herdr；`relay/` 是与 IM 无关的会话回传（send/ask） |
@@ -35,8 +36,8 @@ pnpm exec tsx apps/server/src/cli.ts --local-only --port 14310 --no-lark-listen
 
 ## 改动时保持的契约
 
-- **依赖方向**：`apps/server/src/architecture-boundaries.test.ts` 拦截核心模块对 `lark/` 的新值导入，以及 `daemon/`、`doctor/` 对上层模块的新值导入。被拦时改依赖方向，不往基线里加；修掉一条旧依赖时，同时从基线删除。
-- **设置同步**：Dashboard 可保存的服务端设置须有对应 CLI。修改设置项、范围或保存接口时，同步 `apps/server/src/settings-cli.ts` 的命令、键表及 `settings-cli.test.ts`；新增机器人设置还要更新 `scripts/e2e-bot-settings.mts` 的显式矩阵。`satisfies` 检查键覆盖，不能替代枚举、清空语义和新面板的核对；浏览器本地偏好不属于服务端设置。
+- **依赖方向**：`apps/server/src/architecture-boundaries.test.ts` 拦截核心模块对 `lark/` 的新值导入，以及 `daemon/`、`doctor/` 对上层模块的新值导入。基线已清空，被拦时改依赖方向，不往基线里加。
+- **设置同步**：Dashboard 可保存的服务端设置须有对应 CLI。修改设置项、范围或保存接口时，同步 `apps/server/src/cli/settings-cli.ts` 的命令、键表及 `settings-cli.test.ts`；新增机器人设置还要更新 `scripts/e2e-bot-settings.mts` 的显式矩阵。`satisfies` 检查键覆盖，不能替代枚举、清空语义和新面板的核对；浏览器本地偏好不属于服务端设置。
 - **ACPX 持久化**：`session_options` 递归要求小写 `snake_case`；群工具用 `dutydeck_group_tools_url`、`dutydeck_group_tools_token`。供应商的大写环境变量经 `prepareAcpxAgentLaunch` 的 launcher 传递，不直接塞进持久化 `env`。修改此链路须用真实 `AcpxAdapter` 和持久化 session key 回归，参照 `packages/acp-client/src/acpx.test.ts`。
 - **子进程环境**：复用 `packages/shared/runtime/child-environment.mjs` 清洗继承环境，再合并显式 Agent 配置与当前会话凭证；不要修改 daemon 的全局 `process.env` 来切账号或会话。改动同时检查 ACP、PTY 和恢复路径的 `child-environment.test.ts`。
 - **任务与恢复**：沿用执行账本和原生回执区分未提交、执行中与结果未知。超时、断线或重启不能当作“没有执行”自动重发；改生命周期时覆盖停止、迟到回执和恢复后的轮次归属，不能仅凭终端出现文本判完成。入口在 `packages/agent-runtime/`，跨层回归在 `tests/`。
@@ -52,7 +53,7 @@ pnpm exec tsx apps/server/src/cli.ts --local-only --port 14310 --no-lark-listen
 |---|---|
 | 会话生命周期、ACP/PTY、终端连接 | `pnpm build` 后 `pnpm smoke --port 0`；smoke 直接读构建产物，不自动构建 |
 | Web 主流程、跨端状态流转 | `pnpm e2e`（core，已包含 smoke） |
-| 飞书卡片、机器人接入与设置 | 对应 `apps/server/src/lark/` 测试，加 `pnpm e2e:full`（core + 合成飞书 extended）；普通 smoke 不覆盖飞书投递与回调 |
+| 飞书卡片、机器人接入与设置 | 对应 `apps/server/src/lark/`、`bots/` 测试，加 `pnpm e2e:full`（core + 合成飞书 extended）；普通 smoke 不覆盖飞书投递与回调 |
 | 发布、launcher 或插件 SDK/资源 | `pnpm verify:package`（全部打包/安装验证，确认脱离源码目录后仍能使用）；新增打包验证脚本要挂进 `verify:package:run` |
 
 `pnpm e2e`、`pnpm e2e:full`、`pnpm verify:package` 先跑 `pnpm build:if-changed`：构建输入（`apps/`、`packages/`、锁文件等，不含测试文件）与上次构建相同就复用，否则重新构建；`pnpm build` 每次都运行构建流程，其中包编译可复用增量缓存。要一次跑完所有检查用 `pnpm verify:all`（按需构建、全量测试、`e2e:full`、`verify:package`），不必再单独跑 smoke。E2E 按文件并行，默认 worker 数为 CPU 数的一半、最多 4 个，`DUTYDECK_E2E_WORKERS` 可覆盖；用例必须自带服务、数据库、HOME、tmux socket 和端口。

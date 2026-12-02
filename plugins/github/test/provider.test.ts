@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CiProviderRegistry, resolveCiHead } from '../../../apps/server/src/ci-providers.js';
+import { CiProviderRegistry, resolveCiHead } from '../../../apps/server/src/ci/providers.js';
 import { createGithubProvider, repositoryFromRemote } from '../provider.mjs';
 
 const run = promisify(execFile);

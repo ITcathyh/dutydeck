@@ -8,16 +8,16 @@ import type { RuntimeOptions } from '@dutydeck/runtime';
 import type { AgentConfig, Session } from '@dutydeck/shared';
 import { getAvailablePort } from '../../../../tests/e2e/acceptance/harness.js';
 import { startLocalServer } from '../service.js';
-import { LarkMessageCoordinator } from '../lark/coordinator.js';
-import { larkBotsConfigKey, type StoredLarkConfig } from '../lark/config.js';
-import { larkMemoryKey, larkMemoryScope, LarkMemoryStore } from '../lark/memory.js';
-import type { LarkGroupParticipation } from '../lark/group-participation.js';
+import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
+import { larkBotsConfigKey, type StoredLarkConfig } from '../bots/config.js';
+import { larkMemoryKey, larkMemoryScope, LarkMemoryStore } from '../memory/store.js';
+import type { LarkGroupParticipation } from '../lark/participation/group-participation.js';
 import { TurnTokens } from '../agent-host/turn-token.js';
 import { PluginHost } from '../plugins/host.js';
 import * as pluginWiring from '../plugins/service-wiring.js';
-import { HerdrSessions } from '../herdr.js';
-import { PROJECT_MEMORY_KEY } from '../project-memory.js';
-import { SessionAutomationService } from '../session-automation.js';
+import { HerdrSessions } from '../terminal/herdr.js';
+import { PROJECT_MEMORY_KEY } from '../memory/project-memory.js';
+import { SessionAutomationService } from '../automation/session-automation.js';
 
 const sent = new Map<string, string>();
 // Keep the production preparation and session-prompt callbacks, execution ledger and submission path.

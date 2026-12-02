@@ -4,15 +4,15 @@ import { dirname } from 'node:path';
 import { resolveDatabaseUrl } from '@dutydeck/config';
 import { installationOwnerTaskActor, isTerminalTaskStatus, type ConfigRepository, type CiWebhookRepository, type ExecutionRepository, type PublicTaskRecord, type Session } from '@dutydeck/shared';
 import type { DutydeckRuntime, RuntimeEvent } from '@dutydeck/runtime';
-import { readTaskAttemptResult } from '../task-results.js';
-import { setPluginSkillRoots } from '../skill-catalog.js';
+import { readTaskAttemptResult } from '../tasks/results.js';
+import { setPluginSkillRoots } from '../prompt/skill-catalog.js';
 import { PluginHost } from './host.js';
 import { createTriggerDispatcher, PLUGIN_TRIGGER_SOURCE, PluginRuntimeHooks, sessionHookContext, triggerResultText, type TriggerBot } from './integration.js';
 import type { PluginRouteOptions } from './routes.js';
 import type { ScenarioRegistry } from './scenario-registry.js';
 import { PluginTriggerService } from './triggers.js';
 import type { PluginCommandRegistry } from './commands.js';
-import { readWorkItemStatus, type WorkItemService } from '../work-items.js';
+import { readWorkItemStatus, type WorkItemService } from '../work/work-items.js';
 
 const stderrLog = { warn: (data: Record<string, unknown>, message: string) => process.stderr.write(`[dutydeck] ${message} ${JSON.stringify(data)}\n`) };
 

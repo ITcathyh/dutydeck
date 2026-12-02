@@ -1,8 +1,8 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { LarkMessageCoordinator } from '../lark/coordinator.js';
-import { larkBotsConfigKey, type StoredLarkConfig } from '../lark/config.js';
-import { setLarkPluginCommands } from '../lark/plugin-commands.js';
+import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
+import { larkBotsConfigKey, type StoredLarkConfig } from '../bots/config.js';
+import { setLarkPluginCommands } from '../lark/commands/plugin-commands.js';
 import { PluginCommandQueryService } from './command-query.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cp, mkdtemp, rm } from 'node:fs/promises';

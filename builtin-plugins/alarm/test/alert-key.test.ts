@@ -2,8 +2,8 @@
 // 用例由升级前的 alert-recall.test.ts 迁来；服务、集群、地区、主机等名字换成了合成值，哪些同键、哪些不同键保持不变。
 import { describe, expect, it } from 'vitest';
 import { alertKey } from '../alert-key.mjs';
-import { materialEntries, sameScenarioKey } from '../../../apps/server/src/lark/scenario-recall.js';
-import { parseLarkMessageContent } from '../../../apps/server/src/lark/message-content.js';
+import { materialEntries, sameScenarioKey } from '../../../apps/server/src/lark/scenarios/recall.js';
+import { parseLarkMessageContent } from '../../../apps/server/src/lark/inbox/message-content.js';
 import pack from '../scenarios/alarm.json' with { type: 'json' };
 
 type Key = { title: string; service?: string };

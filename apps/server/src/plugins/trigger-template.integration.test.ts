@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentConfigSchema, pluginTriggerSchema, workPlanConfirmationRequired, type Session, type WorkPlan } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
-import { WorkItemService } from '../work-items.js';
+import { WorkItemService } from '../work/work-items.js';
 import { createTriggerDispatcher } from './integration.js';
 import { cancelUnconfirmedWorkItem } from './service-wiring.js';
-import { readWorkItemStatus } from '../work-items.js';
+import { readWorkItemStatus } from '../work/work-items.js';
 import { PluginTriggerService } from './triggers.js';
 
 const plan: WorkPlan = { title: '告警复盘', steps: [{ id: 'a', title: '查原因', kind: 'agent', agentId: 'alpha', instruction: '查原因', dependsOn: [] }], outputStepId: 'a' };

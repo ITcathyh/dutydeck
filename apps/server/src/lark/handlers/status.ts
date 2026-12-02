@@ -1,7 +1,6 @@
-import { larkMemoryScope } from '../memory.js';
-import { renderLarkMemoryStatusLine } from '../memory-render.js';
-import { larkMemoryEnabled } from '../config.js';
-import { larkCommandEcho } from '../commands.js';
+import { larkMemoryEnabled, larkMemoryScope } from '../../memory/store.js';
+import { renderLarkMemoryStatusLine } from '../memory/render.js';
+import { larkCommandEcho } from '../commands/commands.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleStatus: ChatCommandHandler = async (ctx) => {

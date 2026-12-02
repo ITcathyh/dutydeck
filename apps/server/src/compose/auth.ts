@@ -1,15 +1,15 @@
-import { accessMode } from '../access-policy.js';
+import { accessMode } from '../auth/access-policy.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import type { PolicyAction, PolicyDecision, Session } from '@dutydeck/shared';
-import { WorkItemService } from '../work-items.js';
+import { WorkItemService } from '../work/work-items.js';
 import { getAuthToken, getPasswordHash, getShareLinkSecret, loadOrCreateAuthToken, loadOrCreateShareLinkSecret, SHARE_TOKEN_QUERY_KEY, signSessionShareToken, signTurnDiffToken, tokensEqual, verifyBrowserSession } from '../auth/auth.js';
-import { TURN_DIFF_LINK_TTL_MS } from '../turn-diff.js';
-import { createFoundationExecutionAuthorizer, createFoundationManagementAuthorizer, createInstallationPrincipalResolver } from '../foundation-policy.js';
+import { TURN_DIFF_LINK_TTL_MS } from '../tasks/turn-diff.js';
+import { createFoundationExecutionAuthorizer, createFoundationManagementAuthorizer, createInstallationPrincipalResolver } from '../policy/foundation-policy.js';
 import { createPluginManagementAuthorizer } from '../plugins/management-auth.js';
 import type { ComposeContext } from './context.js';
-import type { LarkGroupManager } from '../lark/group-management.js';
+import type { LarkGroupManager } from '../lark/groups/management.js';
 
-type Signers = typeof import('../lark/detail-link.js');
+type Signers = typeof import('../lark/cards/detail-link.js');
 export async function composeAuth({ config, repos, lifecycle }: ComposeContext,
   { setLarkSessionShareSigner, setLarkTurnDiffSigner }: Pick<Signers, 'setLarkSessionShareSigner' | 'setLarkTurnDiffSigner'>) {
   // 访问认证：默认启动时确保 token 存在。首次生成时只提示查看命令，token 本身不进日志。

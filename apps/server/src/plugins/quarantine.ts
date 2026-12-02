@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { z } from 'zod';
 import { processIdentitySchema } from './activation.js';
-import { writeFileAtomicSync } from '../atomic-file.js';
+import { writeFileAtomicSync } from '../platform/atomic-file.js';
 
 /**
  * 进程内 provider 让 daemon 崩溃或启动卡死后的隔离记录。全部同步读写：崩溃记录在 uncaughtExceptionMonitor 里、进程退出前写下。

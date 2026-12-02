@@ -1,5 +1,5 @@
 import type { FastifyBaseLogger } from 'fastify';
-import { ShutdownPhases } from '../shutdown-phases.js';
+import { ShutdownPhases } from '../daemon/shutdown-phases.js';
 
 // Groups run in order. Within a group all stops begin before waiting for any one.
 const stopOrder = [

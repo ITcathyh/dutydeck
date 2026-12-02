@@ -1,6 +1,6 @@
-import type { LarkCardActionName, LarkCardActionValue } from '../card-actions.js';
-import type { LarkTask } from '../coordinator.js';
-import type { StoredLarkConfig } from '../config.js';
+import type { LarkCardActionName, LarkCardActionValue } from '../../bots/card/card-actions.js';
+import type { LarkTask } from '../coordinator/coordinator.js';
+import type { StoredLarkConfig } from '../../bots/config.js';
 import type { ButtonServices } from './service-context.js';
 
 export type ButtonDependencies = ButtonServices;

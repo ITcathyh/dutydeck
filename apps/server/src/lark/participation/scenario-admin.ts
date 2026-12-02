@@ -2,12 +2,12 @@ import {
   RuntimeError, resolveParticipation, resolveScenarioParams, scenarioBindingStatus, scenarioMajorVersion, scenarioSourceBots,
   type CollaborationDuty, type CollaborationScope, type ScenarioBinding, type ScenarioPack, type ScenarioPreview, type ScenarioPreviewInput
 } from '@dutydeck/shared';
-import type { StoredLarkConfig } from '../config.js';
-import type { LarkScenarios } from '../group-scenarios.js';
-import { findScenarioRecall, materialEntries, type LarkScenarioRecall } from '../scenario-recall.js';
-import { renderScenarioTemplate, scenarioParamValues, scenarioSummary, templateText, type TemplateValues } from '../scenario-template.js';
-import type { LarkConfirmRecord } from '../confirm-cards.js';
-import { previewScenario } from '../scenario-preview.js';
+import type { StoredLarkConfig } from '../../bots/config.js';
+import type { LarkScenarios } from '../scenarios/group-scenarios.js';
+import { findScenarioRecall, materialEntries, type LarkScenarioRecall } from '../scenarios/recall.js';
+import { renderScenarioTemplate, scenarioParamValues, scenarioSummary, templateText, type TemplateValues } from '../scenarios/template.js';
+import type { LarkConfirmRecord } from '../cards/confirm-cards.js';
+import { previewScenario } from '../scenarios/preview.js';
 import type { GroupParticipationOptions } from './engine.js';
 
 export const activeModes = new Set(['selective', 'eager']);
@@ -76,7 +76,7 @@ export class ParticipationScenarioAdmin {
         ...(webDescription ? { webDescription } : {}), ...(pack.web?.enableHint ? { enableHint: pack.web.enableHint } : {}), plugin, builtin };
     });
   }
-  /** 这一轮材料关联到的上一轮（见 scenario-recall.ts）。correlation.scope 为 enabled 的包只在本群绑定开着时参与。 */
+  /** 这一轮材料关联到的上一轮（见 lark/scenarios/recall.ts）。correlation.scope 为 enabled 的包只在本群绑定开着时参与。 */
   async scenarioRecall(scope: CollaborationScope, config: StoredLarkConfig, input: Omit<Parameters<typeof findScenarioRecall>[0], 'packs' | 'chatId' | 'log'>): Promise<LarkScenarioRecall | undefined> {
     const packs = this.scenarios.entries(config).filter(entry => entry.pack.correlation);
     if (!packs.length || !materialEntries(input.materialPrompt).length) return undefined;

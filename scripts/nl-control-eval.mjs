@@ -9,7 +9,7 @@
  *   node scripts/nl-control-eval.mjs --report /tmp/report.md --cases tests/nl-control-eval/cases.json
  *
  * 前置：pnpm install && pnpm build（工作区包从各自 dist 加载）。脚本每次启动都从源码把
- * apps/server/src/nl-eval-entry.ts 打包到 apps/server/node_modules/.cache/nl-eval/nl-eval.mjs，不碰线上构建。
+ * apps/server/src/lark/agent-tools/nl-eval-entry.ts 打包到 apps/server/node_modules/.cache/nl-eval/nl-eval.mjs，不碰线上构建。
  *
  * 做了什么：
  *   1. 用评测包里的 buildEvalPrompt（线上 LarkAgentToolsService.promptForSession）
@@ -356,7 +356,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const { build } = createRequire(join(root, 'apps/server/package.json'))('esbuild');
   await build({
-    entryPoints: [join(root, 'apps/server/src/nl-eval-entry.ts')], outfile: evalBundle,
+    entryPoints: [join(root, 'apps/server/src/lark/agent-tools/nl-eval-entry.ts')], outfile: evalBundle,
     bundle: true, format: 'esm', platform: 'node', target: 'node22', packages: 'external', logLevel: 'warning'
   });
   const { buildEvalPrompt } = await import(evalBundle);

@@ -21,7 +21,7 @@ import {
 } from '@dutydeck/shared';
 import type { ZodError } from 'zod';
 import { larkBuiltinCommandNames } from './reserved-commands.js';
-import { isPathInside, skillFrontmatter } from '../skill-catalog.js';
+import { isPathInside, skillFrontmatter } from '../prompt/skill-catalog.js';
 import { scenarioRegexRunner } from './scenario-regex.js';
 
 export const PLUGIN_MANIFEST_PATH = '.dutydeck-plugin/plugin.json';

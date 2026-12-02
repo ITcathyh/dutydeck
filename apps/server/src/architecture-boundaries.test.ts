@@ -7,7 +7,7 @@ import baseline from './architecture-boundaries.baseline.json' with { type: 'jso
 
 const src = fileURLToPath(new URL('.', import.meta.url));
 const roots = new Set(['service.ts', 'app.ts', 'cli.ts', 'internal-agent-cli.ts']);
-const upperModules = new Set(['cli-program.ts', 'service.ts', 'resource-retention.ts']);
+const upperModules = new Set(['cli-program.ts', 'service.ts']);
 
 const onlyTypes = (elements: readonly { isTypeOnly: boolean }[]) =>
   elements.length > 0 && elements.every(element => element.isTypeOnly);

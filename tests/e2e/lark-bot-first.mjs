@@ -227,7 +227,7 @@ function startFakeLark() {
 const cardText = card => (typeof card?.content === 'string' ? card.content : JSON.stringify(card?.content ?? ''));
 
 /**
- * 取卡片里 element_id === 'final_output' 那个元素的正文（card-renderer.ts:456）。
+ * 取卡片里 element_id === 'final_output' 那个元素的正文（lark/cards/renderer.ts:456）。
  *
  * 断言必须落在这个元素上：整卡文本里到处都可能出现 marker（用户 prompt 回显、trace
  * 摘要），拿整卡含词当"模型输出进了卡"是假通过。
@@ -314,10 +314,10 @@ async function main() {
     import(pathToFileURL(join(REPO, 'packages/pty-driver/src/index.ts')).href),
     import(pathToFileURL(join(REPO, 'packages/cli-adapters/src/index.ts')).href),
     import(pathToFileURL(join(REPO, 'packages/session-backends/src/index.ts')).href),
-    import(pathToFileURL(join(REPO, 'apps/server/src/lark/coordinator.ts')).href),
-    import(pathToFileURL(join(REPO, 'apps/server/src/lark/service.ts')).href),
-    import(pathToFileURL(join(REPO, 'apps/server/src/lark/card-renderer.ts')).href),
-    import(pathToFileURL(join(REPO, 'apps/server/src/lark/config.ts')).href),
+    import(pathToFileURL(join(REPO, 'apps/server/src/lark/coordinator/coordinator.ts')).href),
+    import(pathToFileURL(join(REPO, 'apps/server/src/lark/api/client.ts')).href),
+    import(pathToFileURL(join(REPO, 'apps/server/src/lark/cards/renderer.ts')).href),
+    import(pathToFileURL(join(REPO, 'apps/server/src/bots/config.ts')).href),
   ]);
   const { LarkMessageCoordinator } = coordinatorMod;
   const { createLarkCardService } = serviceMod;
@@ -467,7 +467,7 @@ async function main() {
     assert(task.status === 'completed', `${label}：runtime task 到达 completed`, `taskId=${task.id} status=${task.status}`);
 
     /*
-      任务边界按产品的 eventsForRuntimeTask（card-renderer.ts:121）取：起始锚点是
+      任务边界按产品的 eventsForRuntimeTask（lark/cards/renderer.ts:121）取：起始锚点是
       `type=text && data.role==='user' && data.taskId===task.id`。
 
       必须先硬断言这个起始事件存在——该 helper 找不到锚点时会 `return events`（返回全部），

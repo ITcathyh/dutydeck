@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { executeScheduleCommand } from '../schedule-command.js';
-import { buildPullRequestConfirmCard, buildPullRequestFollowCard } from '../pull-request-card.js';
+import { executeScheduleCommand } from '../cards/schedule-command.js';
+import { buildPullRequestConfirmCard, buildPullRequestFollowCard } from '../cards/pull-request-card.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleWork: ChatCommandHandler = async (ctx) => {

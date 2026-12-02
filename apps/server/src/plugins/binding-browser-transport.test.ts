@@ -61,7 +61,7 @@ it('edits workspace aliases through real HTTP without resolving the server path 
     await writeFile(script, `import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import {syncBuiltinESMExports} from 'node:module';
-import {runSettingsCli} from ${JSON.stringify(resolve(import.meta.dirname, '../settings-cli.ts'))};
+import {runSettingsCli} from ${JSON.stringify(resolve(import.meta.dirname, '../cli/settings-cli.ts'))};
 const [url,project,alias] = process.argv.slice(2);
 // Only the server process may canonicalize these paths, as with another runtime's filesystem.
 for (const [object,key] of [[fs,'realpathSync'],[fsp,'realpath']]) { const original=object[key]; object[key]=function(path,...args){if(String(path).startsWith(project)||String(path).startsWith(alias)) throw new Error('CLIENT_WORKSPACE_FS_FORBIDDEN'); return original.call(this,path,...args);}; }

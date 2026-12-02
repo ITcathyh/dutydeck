@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { botFields, runSettingsCli, type SettingsAction, type SettingsCliInput } from '../apps/server/src/settings-cli.js';
-import { readLarkConfig } from '../apps/server/src/lark/config.js';
-import type { LarkListenerPool } from '../apps/server/src/lark/listener.js';
+import { botFields, runSettingsCli, type SettingsAction, type SettingsCliInput } from '../apps/server/src/cli/settings-cli.js';
+import { readLarkConfig } from '../apps/server/src/bots/config.js';
+import type { LarkListenerPool } from '../apps/server/src/lark/listener/listener.js';
 import { createLarkManagementHarness } from './lark-management-harness.mts';
 import { ArtifactLogger, captureBrowserArtifacts, closeToasts, getGitMetadata, installTermination, resolveArtifactDir, withTimeout } from './lark-e2e-shared.mts';
 

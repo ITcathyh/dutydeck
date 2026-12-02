@@ -20,7 +20,7 @@
  * ## 为什么回传命令这几行要「运行期算」
  *
  * 正确的命令前缀是 `'<node>' '<abs>/cli.js'` 这种绝对路径形态（理由见
- * `apps/server/src/lark/agent-tools.ts` 的 `larkGroupToolsPrompt`：多安装共存时
+ * `apps/server/src/lark/agent-tools/tools.ts` 的 `larkGroupToolsPrompt`：多安装共存时
  * 裸 `dutydeck` 可能命中另一个安装，其凭证在本会话无效）。静态常量拿不到运行期路径。
  *
  * 解法是**经会话 env 下发**：服务端注入子进程的 `dutydeck_relay_command` 就是那个

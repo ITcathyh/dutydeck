@@ -1,13 +1,13 @@
-import type { ReplyPolish } from '../lark/reply-polish.js';
+import type { ReplyPolish } from '../lark/delivery/reply-polish.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { installationOwnerTaskActor, timeLoop } from '@dutydeck/shared';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createWorkbenchFetch } from '../workbench-fetch.js';
-import { UsageLedger } from '../usage-ledger.js';
+import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
+import { UsageLedger } from '../usage/ledger.js';
 import { loadDaemonPlugins } from '../plugins/service-wiring.js';
 import type { ComposeContext } from './context.js';
-import type { LarkGroupManager } from '../lark/group-management.js';
+import type { LarkGroupManager } from '../lark/groups/management.js';
 import type { CollaborationScope } from '@dutydeck/shared';
 
 export function composeCollaboration({ config, env, options, log, lifecycle, repos, channel }: ComposeContext,

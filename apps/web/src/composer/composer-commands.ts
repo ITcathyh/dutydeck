@@ -6,7 +6,7 @@ import { busyStates } from '../sessions/status';
  *
  * ## 为什么要有这个文件
  *
- * 这份注册表与 `apps/server/src/lark/commands.ts` 的 `larkCommandRegistry` 是同一套
+ * 这份注册表与 `apps/server/src/lark/commands/commands.ts` 的 `larkCommandRegistry` 是同一套
  * 设计的两端落地：**命令必须对应一个真实的运行时能力，能力缺失时诚实降级，
  * 不隐藏、不假装**。飞书侧那份注册表的文档注释逐条说明了每个命令背后是哪个 runtime
  * 方法；这里同样逐条对齐 Web 已有的 mutation。

@@ -1,11 +1,11 @@
 import { constants } from 'node:fs';
-import { readBoundedBytes } from '../bounded-file.js';
+import { readBoundedBytes } from '../platform/bounded-file.js';
 import { createHash } from 'node:crypto';
 import { open, realpath, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { RuntimeError } from '@dutydeck/shared';
 import type { PluginToolManual } from '@dutydeck/shared';
-import { isPathInside } from '../skill-catalog.js';
+import { isPathInside } from '../prompt/skill-catalog.js';
 
 /** One declared file per request, bounded by the host ceiling even for an invalid direct declaration. */
 export async function readPluginManual(rootPath: string, manual: PluginToolManual) {

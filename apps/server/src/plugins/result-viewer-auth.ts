@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { PluginResultDelivery, PluginResultRepository, ResultPrincipal } from '@dutydeck/shared';
 import { PluginResultError, resultHash, resultToken, resultAuthorizationRevoked } from './result-service.js';
-import type { PluginResultIdentity } from '../lark/plugin-result-identity.js';
+import type { PluginResultIdentity } from '../lark/delivery/plugin-result-identity.js';
 export interface PluginResultViewerOptions {
   repository: PluginResultRepository; identity: PluginResultIdentity;
   authorize(delivery: PluginResultDelivery): Promise<void>;

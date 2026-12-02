@@ -1,5 +1,5 @@
-import { larkCommandEcho } from '../commands.js';
-import { buildRepairConfirmCard } from '../repair.js';
+import { larkCommandEcho } from '../commands/commands.js';
+import { buildRepairConfirmCard } from '../coordinator/repair.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 const describeLarkAccess = (mode: 'owner_only' | 'allowlist' | 'all_chat_members' | 'disabled') =>

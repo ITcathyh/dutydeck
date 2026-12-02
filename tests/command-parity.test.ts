@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { larkCommandRegistry } from '../apps/server/src/lark/commands.js';
+import { larkCommandRegistry } from '../apps/server/src/lark/commands/commands.js';
 import { composerCommandRegistry } from '../apps/web/src/composer/composer-commands.js';
 
 /**

@@ -1,10 +1,10 @@
 import { isTerminalTaskStatus } from '@dutydeck/shared';
 import { createHash } from 'node:crypto';
-import { readLarkConfig } from '../config.js';
-import { renderLarkRecordExport } from '../card-renderer.js';
-import { sendLarkFile } from '../result-delivery.js';
-import { parseOptionalCardTask } from '../persisted-card-task.js';
-import { larkCardChannel, sendTaskCard } from '../coordinator-core.js';
+import { readLarkConfig } from '../../bots/config.js';
+import { renderLarkRecordExport } from '../cards/renderer.js';
+import { sendLarkFile } from '../delivery/result-delivery.js';
+import { parseOptionalCardTask } from '../coordinator/persisted-card-task.js';
+import { larkCardChannel, sendTaskCard } from '../coordinator/core.js';
 import type { CallbackHandler } from './button-context.js';
 
 export const exportTrace: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {

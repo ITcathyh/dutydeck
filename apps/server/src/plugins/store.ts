@@ -16,7 +16,7 @@ import { defaultBuiltinPluginRoot, listBuiltinPlugins } from './builtin.js';
 import { loadPluginDirectory, type LoadedPlugin } from './manifest.js';
 import { parsePluginScope } from './scope.js';
 import { clearPluginQuarantine, readPluginQuarantine } from './quarantine.js';
-import { writeFileAtomic } from '../atomic-file.js';
+import { writeFileAtomic } from '../platform/atomic-file.js';
 
 const run = promisify(execFile);
 const LOCK_FILE = 'plugins.lock.json';

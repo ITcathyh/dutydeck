@@ -8,7 +8,7 @@ import { PluginStore } from './store.js';
 import { loadDaemonPlugins } from './service-wiring.js';
 import { PluginRuntimeHooks } from './integration.js';
 import { prepareBoundTaskPrompt } from './bound-skills.js';
-import { discoverSkills, setPluginSkillRoots } from '../skill-catalog.js';
+import { discoverSkills, setPluginSkillRoots } from '../prompt/skill-catalog.js';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });

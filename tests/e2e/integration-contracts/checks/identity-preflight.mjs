@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const targets = [
-  'apps/server/src/lark/identity-preflight.test.ts',
-  'apps/server/src/identity-preflight.service.test.ts',
-  'apps/server/src/identity-preflight-cli.test.ts',
+  'apps/server/src/lark/open-platform/identity-preflight.test.ts',
+  'apps/server/src/policy/identity-preflight.service.test.ts',
+  'apps/server/src/policy/identity-preflight-cli.test.ts',
 ];
 
 // The service test intentionally creates a disposable access token. Keep all

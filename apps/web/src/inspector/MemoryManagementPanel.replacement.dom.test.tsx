@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api, type Session } from '../api';
 import { MemoryManagementPanel } from './MemoryManagementPanel';
-import { ProjectMemoryService } from '../../../server/src/project-memory';
-import { LarkMemoryStore, larkMemoryFingerprint, larkMemoryScope } from '../../../server/src/lark/memory';
+import { ProjectMemoryService } from '../../../server/src/memory/project-memory';
+import { LarkMemoryStore, larkMemoryFingerprint, larkMemoryScope } from '../../../server/src/memory/store';
 import type { ConfigRepository } from '@dutydeck/shared';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });

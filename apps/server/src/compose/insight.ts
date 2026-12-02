@@ -1,16 +1,16 @@
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 import { claudeDataDir, codexHome, traeHome } from '@dutydeck/pty-driver/support';
-import { SessionInsightResolver as SessionInsightResolverImpl } from '../session-insight-resolver.js';
-import type { SessionInsightResolver } from '../session-insight-service.js';
+import { SessionInsightResolver as SessionInsightResolverImpl } from '../insight/resolver.js';
+import type { SessionInsightResolver } from '../insight/service.js';
 import { createTranscriptSourceKeys } from '@dutydeck/runtime';
-import { SessionInsightService } from '../session-insight-service.js';
+import { SessionInsightService } from '../insight/service.js';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { makeId } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { ComposeContext } from './context.js';
 import type { createRepositories } from '@dutydeck/storage';
-import type { WorkspaceOrganizationService } from '../workspace-organization.js';
+import type { WorkspaceOrganizationService } from '../workspace/organization.js';
 
 /**
  * 按当前 session 对应 agent 的子进程环境计算弱候选数据根（每次 resolve 实时算，

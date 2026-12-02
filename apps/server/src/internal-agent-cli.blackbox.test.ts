@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bundleCliForTest } from '../../../tests/support/bundle-for-test.js';
 import { createCliProgram } from './cli-program.js';
-import { internalAgentRoute } from './internal-agent-route.js';
+import { internalAgentRoute } from './agent-host/internal-agent-route.js';
 
 let fullCli: string;
 let internalCli: string;

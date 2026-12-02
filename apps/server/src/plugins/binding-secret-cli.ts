@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { LocalFileSecretProvider } from '@dutydeck/secret-provider';
-import { readSecretValue, type SecretValueInputOptions } from '../secret-cli.js';
+import { readSecretValue, type SecretValueInputOptions } from '../cli/secret-cli.js';
 
 /** New references are immutable; rotate by creating a new name and revision-updating bindings. */
 export async function setPluginBindingSecret(plugin: string, name: string, options: SecretValueInputOptions, provider: LocalFileSecretProvider, read = readSecretValue) {

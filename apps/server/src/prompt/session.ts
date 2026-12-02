@@ -2,11 +2,11 @@ import { taskReportHint } from '@dutydeck/relay';
 import type { ActiveTaskContext, PromptAssembler } from '@dutydeck/runtime';
 import type { PromptPart, PromptSegment, Session, SessionPromptBlock, TaskExecutionContext } from '@dutydeck/shared';
 import type { TurnTokens } from '../agent-host/turn-token.js';
-import type { HerdrSessions } from '../herdr.js';
+import type { HerdrSessions } from '../terminal/herdr.js';
 import type { PluginHost } from '../plugins/host.js';
-import type { ProjectMemoryService } from '../project-memory.js';
-import type { SessionAutomationService } from '../session-automation.js';
-import { assemblePrompt, promptDigest, promptSegments, sessionFixedBlocks } from '../prompt-context.js';
+import type { ProjectMemoryService } from '../memory/project-memory.js';
+import type { SessionAutomationService } from '../automation/session-automation.js';
+import { assemblePrompt, promptDigest, promptSegments, sessionFixedBlocks } from './context.js';
 import { composePromptParts, renderPromptParts, type PromptContributor } from './composer.js';
 
 interface SessionPromptSources {

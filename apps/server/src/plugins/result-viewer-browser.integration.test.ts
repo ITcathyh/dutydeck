@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { LarkPluginResultIdentity } from '../lark/plugin-result-identity.js';
+import { LarkPluginResultIdentity } from '../lark/delivery/plugin-result-identity.js';
 import { registerPluginResultViewer } from './result-viewer-auth.js';
 const cleanups: Array<() => unknown | Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

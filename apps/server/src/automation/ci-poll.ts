@@ -18,7 +18,7 @@ import {
   type SubscribeCiInput,
   type TaskRequestV1
 } from '@dutydeck/shared';
-import { ciProviderLabel, CiProviderRegistry, resolveCiHead, type CiHead } from '../ci-providers.js';
+import { ciProviderLabel, CiProviderRegistry, resolveCiHead, type CiHead } from '../ci/providers.js';
 import {
   CI_BINDING_GENERATION,
   ciKey,

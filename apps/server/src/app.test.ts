@@ -10,7 +10,7 @@ import { Writable } from 'node:stream';
 import { pino } from 'pino';
 import { buildApp, createAppLogger } from './app.js';
 import { createRepositories } from '@dutydeck/storage';
-import { larkBotsConfigKey } from './lark/config.js';
+import { larkBotsConfigKey } from './bots/config.js';
 import { LoginLinkStore, signSessionShareToken } from './auth/auth.js';
 import { RuntimeError, type AgentConfig, type AgentDriver } from '@dutydeck/shared';
 import { DutydeckRuntime } from '@dutydeck/runtime';

@@ -1,8 +1,8 @@
 import { open } from 'node:fs/promises';
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import { untrustedNotice } from '@dutydeck/shared';
-import { collaborationHelp, groupToolsHelp, layeredWorkbenchHelp, memoryToolsHelp, workbenchHelp } from '../agent-tool-help.js';
-import type { LarkAgentToolsService } from '../lark/agent-tools.js';
+import { collaborationHelp, groupToolsHelp, layeredWorkbenchHelp, memoryToolsHelp, workbenchHelp } from './agent-tool-help.js';
+import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 
 export type Risk = 'read' | 'write-confirm' | 'write';
 export type Options = Record<string, any>;

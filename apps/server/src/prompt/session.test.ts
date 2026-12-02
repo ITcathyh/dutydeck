@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { PromptPart, Session, TaskExecutionContext } from '@dutydeck/shared';
-import type { StoredLarkConfig } from '../lark/config.js';
-import type { LarkMessageEvent } from '../lark/listener.js';
-import { composeLarkDispatchPrompt } from '../lark/prompt-contributors.js';
-import { larkToolPromptParts } from '../lark/tool-prompt-contributors.js';
-import { sessionFixedKind } from '../prompt-context.js';
+import type { StoredLarkConfig } from '../bots/config.js';
+import type { LarkMessageEvent } from '../lark/listener/listener.js';
+import { composeLarkDispatchPrompt } from '../lark/context/prompt-contributors.js';
+import { larkToolPromptParts } from '../lark/agent-tools/prompt-contributors.js';
+import { sessionFixedKind } from './context.js';
 import { createSessionPrompt, createSessionSystemPrompt } from './session.js';
 
 const command = "'/usr/bin/node' '/opt/dutydeck/internal-agent-cli.js'";

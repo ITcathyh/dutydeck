@@ -160,7 +160,7 @@ await build({
 // Bundle the analyzer and its dependencies so it can run with an empty PATH
 // from any cwd, without workspace packages or TypeScript loaders in production.
 await build({
-  entryPoints: [resolve(serverRoot, 'src/session-insight-cli.ts')],
+  entryPoints: [resolve(serverRoot, 'src/insight/cli.ts')],
   outfile: resolve(serverRoot, 'dist/assets/session-insight/cli.js'),
   bundle: true,
   format: 'esm',
@@ -188,8 +188,8 @@ cpSync(resolve(workspaceRoot, 'packages/acp-client/agents/launcher-process.mjs')
 cpSync(resolve(workspaceRoot, 'builtin-plugins'), resolve(serverRoot, 'dist/builtin-plugins'), { recursive: true, filter: source => basename(source) !== 'test' && !source.endsWith('.test.ts') });
 const assetsDir = resolve(serverRoot, 'dist/assets');
 mkdirSync(assetsDir, { recursive: true });
-cpSync(resolve(serverRoot, 'src/lark/assets/dutydeck-bouncing-ball.webp'), resolve(assetsDir, 'dutydeck-bouncing-ball.webp'));
-cpSync(resolve(serverRoot, 'src/lark/assets/SVG-SPINNERS-LICENSE.txt'), resolve(assetsDir, 'SVG-SPINNERS-LICENSE.txt'));
+cpSync(resolve(serverRoot, 'src/lark/api/assets/dutydeck-bouncing-ball.webp'), resolve(assetsDir, 'dutydeck-bouncing-ball.webp'));
+cpSync(resolve(serverRoot, 'src/lark/api/assets/SVG-SPINNERS-LICENSE.txt'), resolve(assetsDir, 'SVG-SPINNERS-LICENSE.txt'));
 cpSync(resolve(workspaceRoot, 'THIRD_PARTY_NOTICES.md'), resolve(assetsDir, 'THIRD_PARTY_NOTICES.md'));
 const { latestSchemaVersion, migrations } = await tsImport('../../../packages/storage/src/migrations.ts', import.meta.url);
 const migrationNames = Object.fromEntries(migrations.map(({ version, name }) => [version, name]));

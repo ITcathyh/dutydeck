@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
-import type { LarkCardService } from '../lark/service.js';
+import type { LarkCardService } from '../lark/api/client.js';
 import Fastify from 'fastify';
-import { registerLarkRoutes } from '../lark/routes.js';
+import { registerLarkRoutes } from '../lark/listener/routes.js';
 import { buildApp } from '../app.js';
 
 it('serves a message once over HTTP while the initial Lark handshake is pending', async () => {

@@ -1,16 +1,16 @@
 import { PluginHost } from '../plugins/host.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { parseLarkSourceId, timeLoop } from '@dutydeck/shared';
-import { WorkItemService, readWorkItemStatus } from '../work-items.js';
-import { createWorkbenchFetch } from '../workbench-fetch.js';
-import { SessionAutomationService } from '../session-automation.js';
-import { CiWebhookService } from '../ci-webhook.js';
-import { PullRequestService } from '../pull-requests.js';
-import { CiProviderRegistry } from '../ci-providers.js';
+import { WorkItemService, readWorkItemStatus } from '../work/work-items.js';
+import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
+import { SessionAutomationService } from '../automation/session-automation.js';
+import { CiWebhookService } from '../ci/webhook.js';
+import { PullRequestService } from '../ci/pull-requests.js';
+import { CiProviderRegistry } from '../ci/providers.js';
 import { wirePlugins } from '../plugins/service-wiring.js';
 import { sessionHookContext } from '../plugins/integration.js';
 import type { ComposeContext } from './context.js';
-import type { LarkGroupManager } from '../lark/group-management.js';
+import type { LarkGroupManager } from '../lark/groups/management.js';
 
 export function composeAutomation({ repos, env, log, lifecycle, channel }: ComposeContext,
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,

@@ -35,7 +35,7 @@ function slashCommandNotice(status: NonNullable<LarkAppCreationJob['slashCommand
 type WorkspaceAliasRow = { alias: string; path: string };
 
 /*
-  两个阈值的下限必须和 apps/server/src/lark/config.ts 的 saveLarkConfig 校验一致，
+  两个阈值的下限必须和 apps/server/src/bots/config.ts 的 saveLarkConfig 校验一致，
   否则用户填完、点保存才被服务端拒绝。
   加急 ≥60 秒：更短就等于卡片一发出去就推强提醒横幅，那不叫「提醒无人处理」。
   置顶 ≥1 秒：置顶随时可撤、终态自动撤，不需要同样的下限。

@@ -1,10 +1,10 @@
-import { larkSteeringUnknownNote } from '../task-recovery.js';
+import { larkSteeringUnknownNote } from '../coordinator/task-recovery.js';
 import { deferredConfirmationId, type PolicyAction } from '@dutydeck/shared';
-import { steeringOutcomeText } from '../card-renderer.js';
-import { larkCommandEcho } from '../commands.js';
-import { escapeLarkPromptEcho, renderQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../queue-summary.js';
-import { larkTaskTitle } from '../coordinator-core.js';
-import { planPrompt } from '../../plan-mode.js';
+import { steeringOutcomeText } from '../cards/renderer.js';
+import { larkCommandEcho } from '../commands/commands.js';
+import { escapeLarkPromptEcho, renderQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
+import { larkTaskTitle } from '../coordinator/core.js';
+import { planPrompt } from '../../tasks/plan-mode.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleQueue: ChatCommandHandler = async (ctx) => {

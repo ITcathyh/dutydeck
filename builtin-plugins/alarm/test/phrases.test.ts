@@ -1,7 +1,7 @@
 // 告警包的开关说法（phrases）和一句话说明（status.summary），经核心的正则执行器和模板渲染运行，和升级前的 alarmIntentOf、describeAlarm 逐条对照。
 import { describe, expect, it } from 'vitest';
-import { LarkScenarios } from '../../../apps/server/src/lark/group-scenarios.js';
-import { scenarioSummary } from '../../../apps/server/src/lark/scenario-template.js';
+import { LarkScenarios } from '../../../apps/server/src/lark/scenarios/group-scenarios.js';
+import { scenarioSummary } from '../../../apps/server/src/lark/scenarios/template.js';
 import { builtinScenarioRegistry } from '../../../apps/server/src/plugins/builtin-scenarios.test-helpers.js';
 
 const bot = { appId: 'cli_test' };

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { environmentFromCli } from './cli-environment.js';
+import { environmentFromCli } from './cli/environment.js';
 import { createCliProgram } from './cli-program.js';
 
 describe('Dutydeck CLI', () => {

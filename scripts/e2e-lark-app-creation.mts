@@ -8,12 +8,12 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { agentConfigSchema } from '@dutydeck/shared';
 import { buildApp } from '../apps/server/src/app.js';
-import { AgentModelSettings } from '../apps/server/src/agent-model-settings.js';
-import { LarkAppCreationJobManager } from '../apps/server/src/lark/app-creation.js';
-import { configureLarkOpenPlatformApp, LARK_COMMON_TENANT_SCOPES } from '../apps/server/src/lark/open-platform-configurator.js';
-import newAppPrivileges from '../apps/server/src/lark/fixtures/new-app-privileges.json';
-import automaticApproval from '../apps/server/src/lark/fixtures/approval-collaborator-exemption.json';
-import { larkPermissionMode, readLarkConfig, saveLarkConfig } from '../apps/server/src/lark/config.js';
+import { AgentModelSettings } from '../apps/server/src/models/agent-model-settings.js';
+import { LarkAppCreationJobManager } from '../apps/server/src/lark/open-platform/app-creation.js';
+import { configureLarkOpenPlatformApp, LARK_COMMON_TENANT_SCOPES } from '../apps/server/src/lark/open-platform/configurator.js';
+import newAppPrivileges from '../apps/server/src/lark/open-platform/fixtures/new-app-privileges.json';
+import automaticApproval from '../apps/server/src/lark/open-platform/fixtures/approval-collaborator-exemption.json';
+import { larkPermissionMode, readLarkConfig, saveLarkConfig } from '../apps/server/src/bots/config.js';
 import {
   resolveArtifactDir,
   getGitMetadata,

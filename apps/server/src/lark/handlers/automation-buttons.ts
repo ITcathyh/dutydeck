@@ -1,7 +1,7 @@
 import { parseLarkSourceId } from '@dutydeck/shared';
-import { executeScheduleCommand, scheduleRequestCard } from '../schedule-command.js';
-import { readLarkConfig } from '../config.js';
-import type { LarkMessageEvent } from '../listener.js';
+import { executeScheduleCommand, scheduleRequestCard } from '../cards/schedule-command.js';
+import { readLarkConfig } from '../../bots/config.js';
+import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CallbackHandler } from './button-context.js';
 
 export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorOpenId, context, key }) => {

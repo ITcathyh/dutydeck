@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
-import type { LarkRoutesOptions } from '../lark/routes.js';
-import type { LarkListenerPool, LarkLongConnectionListenerOptions, LarkLongConnectionListenerPool } from '../lark/listener.js';
-import type { readLarkConfigs } from '../lark/config.js';
+import type { LarkRoutesOptions } from '../lark/listener/routes.js';
+import type { LarkListenerPool, LarkLongConnectionListenerOptions, LarkLongConnectionListenerPool } from '../lark/listener/listener.js';
+import type { readLarkConfigs } from '../bots/config.js';
 
 export function composeLarkChannel(log: FastifyBaseLogger, options: LarkRoutesOptions, fetcher: typeof fetch,
   saveBotConfig: LarkLongConnectionListenerOptions['saveBotConfig'], ListenerPool: typeof LarkLongConnectionListenerPool,

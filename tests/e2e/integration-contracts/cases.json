@@ -49,12 +49,12 @@
       "expectation": "pass",
       "command": [
         "node", "node_modules/vitest/vitest.mjs", "run",
-        "apps/server/src/access-mode.test.ts",
+        "apps/server/src/auth/access-mode.test.ts",
         "apps/server/src/auth/auth.test.ts",
         "--project", "node"
       ],
       "evidence_sources": [
-        "dutydeck:apps/server/src/access-mode.test.ts",
+        "dutydeck:apps/server/src/auth/access-mode.test.ts",
         "dutydeck:apps/server/src/auth/auth.test.ts"
       ],
       "assertions": [
@@ -115,14 +115,14 @@
       "command": [
         "node", "node_modules/vitest/vitest.mjs", "run",
         "packages/secret-provider/src/index.test.ts",
-        "apps/server/src/secret-cli.blackbox.test.ts",
-        "apps/server/src/foundation-routes.test.ts",
+        "apps/server/src/cli/secret-cli.blackbox.test.ts",
+        "apps/server/src/policy/foundation-routes.test.ts",
         "--project", "node"
       ],
       "evidence_sources": [
         "dutydeck:packages/secret-provider/src/index.test.ts",
-        "dutydeck:apps/server/src/secret-cli.blackbox.test.ts",
-        "dutydeck:apps/server/src/foundation-routes.test.ts"
+        "dutydeck:apps/server/src/cli/secret-cli.blackbox.test.ts",
+        "dutydeck:apps/server/src/policy/foundation-routes.test.ts"
       ],
       "assertions": [
         "Secret values enter through an FD/runtime-only callback, are never accepted on argv or persisted in metadata, and input buffers are wiped",
@@ -158,12 +158,12 @@
       "expectation": "pass",
       "command": [
         "node", "node_modules/vitest/vitest.mjs", "run",
-        "apps/server/src/legacy-import-cli.blackbox.test.ts",
+        "apps/server/src/cli/legacy-import-cli.blackbox.test.ts",
         "--project", "node"
       ],
       "evidence_sources": [
-        "dutydeck:apps/server/src/legacy-import-cli.blackbox.test.ts",
-        "dutydeck:apps/server/src/legacy-import-cli.ts"
+        "dutydeck:apps/server/src/cli/legacy-import-cli.blackbox.test.ts",
+        "dutydeck:apps/server/src/cli/legacy-import-cli.ts"
       ],
       "assertions": [
         "the CLI exposes discover, plan and archive but no apply/stage/activate/cutover/resume command",
@@ -221,14 +221,14 @@
         "node", "node_modules/vitest/vitest.mjs", "run",
         "packages/shared/src/group-policy.test.ts",
         "packages/storage/src/group-policy.test.ts",
-        "apps/server/src/foundation-routes.test.ts",
+        "apps/server/src/policy/foundation-routes.test.ts",
         "--project", "node"
       ],
       "fixtures": ["fixtures/routing-and-rbac.json"],
       "evidence_sources": [
         "dutydeck:packages/shared/src/group-policy.test.ts",
         "dutydeck:packages/storage/src/group-policy.test.ts",
-        "dutydeck:apps/server/src/foundation-routes.test.ts"
+        "dutydeck:apps/server/src/policy/foundation-routes.test.ts"
       ],
       "assertions": [
         "effective config resolves bot defaults and per-chat overrides deterministically",
@@ -247,14 +247,14 @@
         "node", "node_modules/vitest/vitest.mjs", "run",
         "packages/shared/src/group-policy.test.ts",
         "packages/storage/src/group-policy.test.ts",
-        "apps/server/src/foundation-policy.test.ts",
+        "apps/server/src/policy/foundation-policy.test.ts",
         "--project", "node"
       ],
       "fixtures": ["fixtures/routing-and-rbac.json"],
       "evidence_sources": [
         "dutydeck:packages/shared/src/group-policy.test.ts",
         "dutydeck:packages/storage/src/group-policy.test.ts",
-        "dutydeck:apps/server/src/foundation-policy.test.ts"
+        "dutydeck:apps/server/src/policy/foundation-policy.test.ts"
       ],
       "assertions": [
         "oncall/all-chat membership grants can_talk without can_operate or admin",
@@ -271,16 +271,16 @@
       "expectation": "pass",
       "command": [
         "node", "node_modules/vitest/vitest.mjs", "run",
-        "apps/server/src/foundation-policy.test.ts",
+        "apps/server/src/policy/foundation-policy.test.ts",
         "apps/server/src/terminal/terminal-ws.test.ts",
-        "apps/server/src/lark/agent-tools.test.ts",
+        "apps/server/src/lark/agent-tools/tools.test.ts",
         "--project", "node"
       ],
       "fixtures": ["fixtures/routing-and-rbac.json"],
       "evidence_sources": [
-        "dutydeck:apps/server/src/foundation-policy.test.ts",
+        "dutydeck:apps/server/src/policy/foundation-policy.test.ts",
         "dutydeck:apps/server/src/terminal/terminal-ws.test.ts",
-        "dutydeck:apps/server/src/lark/agent-tools.test.ts"
+        "dutydeck:apps/server/src/lark/agent-tools/tools.test.ts"
       ],
       "assertions": [
         "Terminal WS re-authorizes read and write separately and closes denied writes with a machine-readable policy code",
@@ -297,15 +297,15 @@
       "expectation": "pass",
       "command": [
         "node", "node_modules/vitest/vitest.mjs", "run",
-        "apps/server/src/foundation-policy.test.ts",
-        "apps/server/src/foundation-routes.test.ts",
-        "apps/server/src/schedule-routes.test.ts",
+        "apps/server/src/policy/foundation-policy.test.ts",
+        "apps/server/src/policy/foundation-routes.test.ts",
+        "apps/server/src/collaboration/schedule-routes.test.ts",
         "--project", "node"
       ],
       "evidence_sources": [
-        "dutydeck:apps/server/src/foundation-policy.test.ts",
-        "dutydeck:apps/server/src/foundation-routes.test.ts",
-        "dutydeck:apps/server/src/schedule-routes.test.ts"
+        "dutydeck:apps/server/src/policy/foundation-policy.test.ts",
+        "dutydeck:apps/server/src/policy/foundation-routes.test.ts",
+        "dutydeck:apps/server/src/collaboration/schedule-routes.test.ts"
       ],
       "assertions": [
         "missing repositories and permission evaluators produce machine-readable denial",
@@ -325,7 +325,7 @@
         "packages/shared/src/schedule-foundation.test.ts",
         "packages/storage/src/schedule-foundation.test.ts",
         "packages/storage/src/migrations.test.ts",
-        "apps/server/src/schedule-routes.test.ts",
+        "apps/server/src/collaboration/schedule-routes.test.ts",
         "--project", "node"
       ],
       "fixtures": ["fixtures/schedule-and-fencing.json"],
@@ -333,7 +333,7 @@
         "dutydeck:packages/shared/src/schedule-foundation.test.ts",
         "dutydeck:packages/storage/src/schedule-foundation.test.ts",
         "dutydeck:packages/storage/src/migrations.test.ts",
-        "dutydeck:apps/server/src/schedule-routes.test.ts"
+        "dutydeck:apps/server/src/collaboration/schedule-routes.test.ts"
       ],
       "assertions": [
         "IANA timezone, DST gap/overlap, cron and interval preview semantics are deterministic",
@@ -357,7 +357,7 @@
       ],
       "supporting_evidence": [
         "dutydeck:packages/shared/src/schedule-foundation.test.ts",
-        "dutydeck:apps/server/src/schedule-routes.test.ts"
+        "dutydeck:apps/server/src/collaboration/schedule-routes.test.ts"
       ]
     },
     {
@@ -369,9 +369,9 @@
       "command": ["node", "tests/e2e/integration-contracts/checks/identity-preflight.mjs"],
       "evidence_sources": [
         "dutydeck:tests/e2e/integration-contracts/checks/identity-preflight.mjs",
-        "dutydeck:apps/server/src/lark/identity-preflight.test.ts",
-        "dutydeck:apps/server/src/identity-preflight.service.test.ts",
-        "dutydeck:apps/server/src/identity-preflight-cli.test.ts"
+        "dutydeck:apps/server/src/lark/open-platform/identity-preflight.test.ts",
+        "dutydeck:apps/server/src/policy/identity-preflight.service.test.ts",
+        "dutydeck:apps/server/src/policy/identity-preflight-cli.test.ts"
       ],
       "safety": [
         "all remote calls terminate at a per-test loopback fake Lark server on an ephemeral port",

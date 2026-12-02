@@ -1,5 +1,5 @@
 import type { Session } from '@dutydeck/shared';
-import { prepareSkillPrompt, type PrepareSkillPromptOptions } from '../skill-delivery.js';
+import { prepareSkillPrompt, type PrepareSkillPromptOptions } from '../prompt/skill-delivery.js';
 import type { PluginHost } from './host.js';
 import { PluginRuntimeHooks, sessionHookContext } from './integration.js';
 

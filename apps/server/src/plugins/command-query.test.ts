@@ -5,7 +5,7 @@ import { PluginBusinessToolRegistry } from './business-tools.js';
 import { PluginCommandRegistry } from './commands.js';
 import { PluginCommandQueryService } from './command-query.js';
 import { PluginToolGrants } from './tool-grants.js';
-import { pluginQueryReplyText } from '../lark/plugin-commands.js';
+import { pluginQueryReplyText } from '../lark/commands/plugin-commands.js';
 const cleanup: Array<() => void> = [];
 afterEach(() => { cleanup.splice(0).forEach(close => close()); });
 async function harness() {

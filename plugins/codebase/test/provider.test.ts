@@ -7,8 +7,8 @@ import { promisify } from 'node:util';
 import type { Session, TaskRecord } from '@dutydeck/shared';
 import { createRepositories, executionTaskId } from '@dutydeck/storage';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CiProviderRegistry } from '../../../apps/server/src/ci-providers.js';
-import { CiWebhookService, type CiNotice } from '../../../apps/server/src/ci-webhook.js';
+import { CiProviderRegistry } from '../../../apps/server/src/ci/providers.js';
+import { CiWebhookService, type CiNotice } from '../../../apps/server/src/ci/webhook.js';
 import { createCodebaseProvider, parseCodebaseEvent, repositoryFromRemote, verifyCodebaseWebhook } from '../provider.mjs';
 
 const run = promisify(execFile);

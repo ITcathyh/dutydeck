@@ -1,5 +1,5 @@
-import { readLarkConfig } from '../config.js';
-import { parseRepairCardActionValue } from '../repair.js';
+import { readLarkConfig } from '../../bots/config.js';
+import { parseRepairCardActionValue } from '../coordinator/repair.js';
 import type { CallbackHandler } from './button-context.js';
 
 export const repair: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { runLarkEventPipeline, type LarkEventHandler } from '../../../apps/server/src/lark/event-pipeline.js';
+import { runLarkEventPipeline, type LarkEventHandler } from '../../../apps/server/src/lark/inbox/event-pipeline.js';
 import { createService } from '../service/main.mjs';
 import {
   setupHarness, makeEnvelope, waitFor, apiMessage,

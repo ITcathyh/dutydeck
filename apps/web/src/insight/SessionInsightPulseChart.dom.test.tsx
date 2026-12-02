@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { PulseAnalysis } from '../../../server/src/session-insight-analyzer-tokens';
-import { analyzeSessionInsightFiles } from '../../../server/src/session-insight-analyzer';
+import { PulseAnalysis } from '../../../server/src/insight/analyzer-tokens';
+import { analyzeSessionInsightFiles } from '../../../server/src/insight/analyzer';
 import { SessionInsightPulseChart } from './SessionInsightPulseChart';
 
 afterEach(cleanup);

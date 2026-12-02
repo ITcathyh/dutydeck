@@ -1,8 +1,7 @@
-import { isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, isLarkMemoryId, isLarkMemoryIgnoreRuleId, larkMemoryScope } from '../memory.js';
-import { renderLarkMemoryList } from '../memory-render.js';
-import { isBotSenderType } from '../card-mentions.js';
-import { larkMemoryEnabled } from '../config.js';
-import { larkCommandEcho } from '../commands.js';
+import { larkMemoryEnabled, isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, isLarkMemoryId, isLarkMemoryIgnoreRuleId, larkMemoryScope } from '../../memory/store.js';
+import { renderLarkMemoryList } from '../memory/render.js';
+import { isBotSenderType } from '../../bots/card-mentions.js';
+import { larkCommandEcho } from '../commands/commands.js';
 import type { ChatCommandHandler, CommandContext } from './command-context.js';
 
 function memoryContext(ctx: CommandContext) {

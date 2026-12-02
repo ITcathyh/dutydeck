@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { Writable } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { LarkPluginResultIdentity } from '../lark/plugin-result-identity.js';
+import { LarkPluginResultIdentity } from '../lark/delivery/plugin-result-identity.js';
 import { registerPluginResultViewer } from './result-viewer-auth.js';
 import { resultHash } from './result-service.js';
 const cleanups:Array<()=>unknown|Promise<unknown>>=[];afterEach(async()=>{for(const f of cleanups.splice(0).reverse())await f();});
