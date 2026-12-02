@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { AgentEvent } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
-import { createTimelineProjector } from '../apps/web/src/timeline.js';
+import { createTimelineProjector } from '../apps/web/src/timeline/timeline.js';
 import { buildApp } from '../apps/server/src/app.js';
-import { createEventWindow, mergeLiveEvent, mergeReconciledEvents } from '../apps/web/src/event-history.js';
+import { createEventWindow, mergeLiveEvent, mergeReconciledEvents } from '../apps/web/src/stream/event-history.js';
 
 const SESSION_ID = 'ses_benchmark_50k';
 const EVENT_COUNT = 50_000;

@@ -7,7 +7,7 @@ import { canonicalExecutionJson, type TaskAttempt } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DatabaseSync } from 'node:sqlite';
 import { api } from '../apps/web/src/api.js';
-import { completeEventHistory, loadHistoryRange, loadProjectedHistory, loadTurnHistory } from '../apps/web/src/event-history.js';
+import { completeEventHistory, loadHistoryRange, loadProjectedHistory, loadTurnHistory } from '../apps/web/src/stream/event-history.js';
 
 const dirs: string[] = [];
 afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });

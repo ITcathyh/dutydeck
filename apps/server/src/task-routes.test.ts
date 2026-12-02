@@ -1,4 +1,4 @@
-import { buildTimeline, buildTimelineSections } from '../../web/src/timeline.js';
+import { buildTimeline, buildTimelineSections } from '../../web/src/timeline/timeline.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app.js';
 import Fastify from 'fastify';

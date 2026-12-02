@@ -11,7 +11,7 @@ import type {
   SessionInsightSummaryResponse
 } from '@dutydeck/shared';
 import { UNAUTHORIZED_EVENT, withShareToken, ApiError, json, send } from './client';
-import { instanceApiUrl } from '../instance';
+import { instanceApiUrl } from '../lib/instance';
 
 // ============================================================================
 // 会话分析（Session Insight）
@@ -23,7 +23,7 @@ import { instanceApiUrl } from '../instance';
 export type InsightEventFilters = Pick<SessionInsightEventsQuery, 'kind' | 'tool' | 'result'> & { cursor?: string; limit?: number };
 export type InsightSummaryFilters = Partial<Omit<SessionInsightSummaryQuery, 'cursor'>> & { cursor?: string };
 
-export { insightQueryKeys } from '../query-keys';
+export { insightQueryKeys } from '../queries/keys';
 
 const insightEventsUrl = (sessionId: string, query: { snapshotId: string } & InsightEventFilters) => {
   const params = new URLSearchParams();

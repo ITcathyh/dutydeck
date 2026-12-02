@@ -8,7 +8,7 @@ Web 工作台“终端”标签与服务端之间的实时终端协议。服务�
 - `sessionId` 是会话 ID，**必须**经过 `encodeURIComponent` 编码后再拼进路径。
 - 协议与端口与 Web 工作台同源推导：页面是 `http://` 则用 `ws://`，`https://` 则用 `wss://`，host 取 `window.location.host`。
   - 例：页面 `http://127.0.0.1:4311/sessions/abc` → `ws://127.0.0.1:4311/api/terminal/abc`。
-- Web 端的 URL 推导逻辑在 `apps/web/src/terminal.ts` 的 `terminalWsUrl`，服务端无需关心推导过程，只需保证该路径可达。
+- Web 端的 URL 推导逻辑在 `apps/web/src/terminal/terminal.ts` 的 `terminalWsUrl`，服务端无需关心推导过程，只需保证该路径可达。
 
 ## 2. 鉴权约定
 
@@ -88,5 +88,5 @@ type TerminalClientFrame =
 
 | 职责 | 位置 |
 |---|---|
-| URL 推导 / 帧解析 / 退避算法（纯函数，可单测） | `apps/web/src/terminal.ts` |
-| xterm 生命周期、WS 收发、重连、ResizeObserver | `apps/web/src/components/TerminalView.tsx` |
+| URL 推导 / 帧解析 / 退避算法（纯函数，可单测） | `apps/web/src/terminal/terminal.ts` |
+| xterm 生命周期、WS 收发、重连、ResizeObserver | `apps/web/src/terminal/TerminalView.tsx` |
