@@ -79,27 +79,53 @@ function completedPlaces(sqlite: Database.Database, sessionId: string, highWater
   const completed = cachedStatement(sqlite, `SELECT 1 FROM events WHERE session_id=? AND sequence BETWEEN ? AND ? AND type='completed' LIMIT 1`).pluck();
   // Preparation may settle before Runtime records a user prompt. Its terminal
   // evidence cannot belong to the preceding prompted turn (or a later prompt).
-  // Only evidence up to `end` can cut a turn read here. Each terminal event
-  // seeks back from its own sequence to the closest matching prompt.
+  // Group prompts and receipts once. A receipt is matched as soon as a prompt
+  // for its task and attempt (or either side without an attempt) has appeared.
   const unprompted = cachedStatement(sqlite, `
-    SELECT e.sequence FROM events e INDEXED BY events_session_terminal
-    WHERE e.session_id=? AND e.sequence<=? AND e.type IN ('error','completed')
-      AND CASE WHEN e.task_id IS NULL THEN e.type='error' ELSE (
-        SELECT sequence ${USER_TEXT} AND session_id=e.session_id AND sequence<=e.sequence
-          AND ${BOUNDARY} AND ${OWNER}=e.task_id
-          AND (e.attempt_id IS NULL OR attempt_id IS NULL OR attempt_id=e.attempt_id)
-        ORDER BY sequence DESC LIMIT 1
-      ) IS NULL END
-    ORDER BY e.sequence LIMIT 1
-  `).pluck().get(sessionId, end) as number | undefined;
+    WITH receipts AS MATERIALIZED (
+      SELECT task_id AS taskId,attempt_id AS attemptId,sequence
+      FROM events INDEXED BY events_session_terminal
+      WHERE session_id=? AND sequence<=? AND type IN ('error','completed')
+        AND (task_id IS NOT NULL OR type='error')
+    ), prompts AS (
+      -- The task column's TEXT affinity applied to numeric owner values from legacy JSON.
+      SELECT CASE WHEN typeof(${OWNER}) IN ('integer','real') THEN CAST(${OWNER} AS TEXT) ELSE ${OWNER} END AS taskId,
+        attempt_id AS attemptId,sequence
+      ${USER_TEXT} AND session_id=? AND sequence<=? AND ${BOUNDARY}
+        AND EXISTS (SELECT 1 FROM receipts WHERE taskId IS NOT NULL)
+    ), firstByAttempt AS (
+      SELECT taskId,attemptId,MIN(sequence) FILTER (WHERE isPrompt) AS promptAt,
+        MIN(sequence) FILTER (WHERE NOT isPrompt) AS receiptAt
+      FROM (
+        -- Keep only scopes needed by a receipt, including missing attempt IDs on either side.
+        SELECT taskId,attemptId,sequence,1 AS isPrompt FROM prompts
+        WHERE (taskId,attemptId) IN (SELECT taskId,attemptId FROM receipts)
+          OR taskId IN (SELECT taskId FROM receipts WHERE attemptId IS NULL)
+          OR (attemptId IS NULL AND taskId IN (SELECT taskId FROM receipts))
+        UNION ALL
+        SELECT taskId,attemptId,sequence,0 AS isPrompt FROM receipts
+      ) GROUP BY taskId,attemptId
+    ), firstByTask AS (
+      SELECT *,MIN(promptAt) OVER (PARTITION BY taskId) AS anyPromptAt,
+        MIN(promptAt) FILTER (WHERE attemptId IS NULL) OVER (PARTITION BY taskId) AS legacyPromptAt
+      FROM firstByAttempt
+    )
+    SELECT MIN(receiptAt) FROM firstByTask
+    WHERE receiptAt IS NOT NULL AND NOT (
+      COALESCE(promptAt<=receiptAt,0) OR COALESCE(legacyPromptAt<=receiptAt,0)
+      OR (attemptId IS NULL AND COALESCE(anyPromptAt<=receiptAt,0))
+    )
+  `).pluck().get(sessionId, end, sessionId, end) as number | null;
   const places: HistoryTurnPlace[] = [];
   for (let turn = 0; turn < Math.max(1, heads.length); turn++) {
     const head = heads[turn] === undefined ? undefined : users[heads[turn]!]!, nextHead = heads[turn + 1];
     const first = turn ? head![0] : start;
-    const last = lastAtOrBefore.get(sessionId, nextHead === undefined ? end : users[nextHead]![0] - 1) as number;
+    const ceiling = nextHead === undefined ? end : users[nextHead]![0] - 1;
+    const lastUserSequence = users[(nextHead ?? users.length) - 1]?.[0];
+    const last = ceiling === highWaterMark || ceiling === lastUserSequence ? ceiling : lastAtOrBefore.get(sessionId, ceiling) as number;
     // Keep the entire affected boundary and its suffix canonical, including any
     // earlier completed turn sharing that boundary with a preparation failure.
-    if (unprompted !== undefined && last >= unprompted) break;
+    if (unprompted !== null && last >= unprompted) break;
     const taskId = head?.[2] ?? (firstOwner.get(sessionId, first, last) as string | undefined) ?? null;
     const status = (taskId !== null ? statuses.get(taskId) : undefined) ?? null;
     // Once an unresolved turn starts, keep its whole suffix canonical. A later

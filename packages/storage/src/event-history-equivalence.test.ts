@@ -97,6 +97,59 @@ const sortedTools = (outline: { turns: HistoryTurnSummary[] }) => { for (const t
 const directories: string[] = [];
 afterAll(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
 
+it('leaves a turn canonical when a late receipt precedes its first non-steering prompt', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES ('a','s','p','completed','',''),('b','s','p','completed','','')");
+    const insert = db.prepare("INSERT INTO events(id,session_id,sequence,type,timestamp,data,task_id,attempt_id) VALUES(?,'s',?,?,'',?,?,?)");
+    const prompt = (sequence: number, owner: string, attempt: string | null, steering = false) =>
+      insert.run(`p${sequence}`, sequence, 'text', JSON.stringify({ role: 'user', text: owner, ...(steering ? { steering: true } : {}) }), owner, attempt);
+    const completed = (sequence: number, owner: string, attempt: string | null) =>
+      insert.run(`c${sequence}`, sequence, 'completed', '{}', owner, attempt);
+
+    prompt(1, 'a', 'a1');
+    prompt(3, 'b', null);
+    completed(4, 'b', 'b1');
+    completed(5, 'a', 'a1');
+    completed(6, 'a', null);
+    prompt(8, 'a', 'a2');
+    prompt(9, 'a', 'a3', true);
+    completed(10, 'a', 'a3');
+    prompt(12, 'a', 'a3');
+
+    const expected = readLegacyHistoryOutline(db, 's');
+    expect(expected.liveAfter).toBe(6);
+    expect(expected.turns.map(turn => [turn.firstSequence, turn.lastSequence])).toEqual([[1, 1], [3, 6]]);
+    expect(readHistoryOutline(db, 's')).toEqual(expected);
+    expect(readHistoryTurns(db, 's', 3, 6)).toEqual(expected.turns.slice(1));
+  } finally { db.close(); }
+});
+
+it('matches older JSON owners with SQLite affinity and preserves binary identities', () => {
+  const db = database();
+  try {
+    const insert = db.prepare("INSERT INTO events(id,session_id,sequence,type,timestamp,data,task_id,attempt_id) VALUES(?,?,?,?,'',?,?,?)");
+    const examples = [
+      { legacy: '42', receipt: '42', complete: true },
+      { legacy: '1.0', receipt: '1.0', complete: true },
+      { legacy: '1.0', receipt: '1', complete: false },
+      { legacy: 'true', receipt: '1', complete: true },
+      { legacy: '{"id":"owner"}', receipt: '{"id":"owner"}', complete: true },
+      { owner: Buffer.from([0xff, 0x61]), receipt: Buffer.from([0xff, 0x61]), complete: true },
+      { owner: Buffer.from([0xff, 0x61]), receipt: Buffer.from([0xfe, 0x61]), complete: false }
+    ];
+    for (const [index, { legacy, owner, receipt, complete }] of examples.entries()) {
+      const session = `legacy-${index}`;
+      const attempt = Buffer.from([0xff, 0x62]);
+      insert.run(`${session}-p`, session, 1, 'text', `{"role":"user","text":"prompt","taskId":${legacy ?? 'null'}}`, owner ?? null, attempt);
+      insert.run(`${session}-c`, session, 2, 'completed', '{}', receipt, attempt);
+      const expected = readLegacyHistoryOutline(db, session);
+      expect(expected.liveAfter, session).toBe(complete ? 2 : 0);
+      expect(readHistoryOutline(db, session)).toEqual(expected);
+    }
+  } finally { db.close(); }
+});
+
 /** Random prompts, steering, roles, tools, receipts, malformed rows, task states and pruned holes. */
 function seedRandomSession(round: number) {
   // An in-memory database per session: the projections read the same tables, without a file and repository per round.
@@ -194,7 +247,7 @@ it('reads every outline statement through an index, never scanning or auto-index
     const terminalPlan = named('INDEXED BY events_session_terminal');
     expect(terminalPlan).toContain('events_session_terminal');
     expect(terminalPlan).toContain('events_user_text');
-    expect(terminalPlan).not.toContain('TEMP B-TREE');
+    expect(terminalPlan).not.toContain('CORRELATED');
     expect(named('availableCommands') ).toContain('events_session_status');
   } finally { db.close(); }
 });
