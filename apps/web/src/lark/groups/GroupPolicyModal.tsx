@@ -2,10 +2,11 @@ import { foundationCapabilitiesQuery, groupMatrixQuery, queryKeys, secretRefsQue
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, MessageSquare, Users, X } from 'lucide-react';
-import { ApiError, foundationApi, type GroupMatrixCell, type PublicSecretRef } from '../../api';
+import { ApiError, isApiConflict, foundationApi, type GroupMatrixCell, type PublicSecretRef } from '../../api';
 import type { GroupBinding, PublicChannelBotFoundation, UpdateGroupBindingInput } from '@dutydeck/shared';
 import { Badge, Banner, Button, Card, Dialog, EmptyState, Field, IconButton, Select, Spinner } from '../../ui/primitives';
 import { CollaborationPanel } from '../collaboration/CollaborationPanel';
+import { QueryErrorBanner } from '../../ui/QueryErrorBanner';
 
 type CollaborationScopeTarget = {
   appId: string;
@@ -152,14 +153,14 @@ export function GroupPolicyModal({ open, onClose }: { open: boolean; onClose(): 
       await queryClient.invalidateQueries({ queryKey: queryKeys.groupMatrix() });
     },
     onError: error => {
-      if (error instanceof ApiError && error.code === 'FOUNDATION_REVISION_CONFLICT' && error.current) setConflict(error.current as GroupBinding);
+      if (isApiConflict(error, ['FOUNDATION_REVISION_CONFLICT']) && error.current) setConflict(error.current as GroupBinding);
     }
   });
   const saveBotSecret = useMutation({
     mutationFn: ({ botId, expectedRevision, secretRefId }: { botId: string; expectedRevision: number; secretRefId?: string }) => foundationApi.updateChannelBot(botId, { expectedRevision, credentialRef: secretRefId ?? null }),
     onSuccess: async (_value, variables) => { setBotConflicts(current => { const next = { ...current }; delete next[variables.botId]; return next; }); await Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.groupMatrix() }), queryClient.invalidateQueries({ queryKey: queryKeys.secretRefs() })]); },
     onError: (error, variables) => {
-      if (error instanceof ApiError && error.code === 'FOUNDATION_REVISION_CONFLICT' && error.current) setBotConflicts(current => ({ ...current, [variables.botId]: error.current as PublicChannelBotFoundation }));
+      if (isApiConflict(error, ['FOUNDATION_REVISION_CONFLICT']) && error.current) setBotConflicts(current => ({ ...current, [variables.botId]: error.current as PublicChannelBotFoundation }));
     }
   });
   const createBinding = useMutation({
@@ -188,7 +189,7 @@ export function GroupPolicyModal({ open, onClose }: { open: boolean; onClose(): 
     </Dialog.Header>
     <Dialog.Body className="space-y-3">
       {capabilities.isLoading && <div className="flex min-h-40 items-center justify-center"><Spinner label="正在读取管理能力…"/></div>}
-      {capabilities.isError && <Banner tone="danger" action={{ label: '重试', onClick: () => void capabilities.refetch() }}>无法读取群策略能力：{capabilities.error.message}</Banner>}
+      {capabilities.isError && <QueryErrorBanner query={capabilities}>无法读取群策略能力：{capabilities.error.message}</QueryErrorBanner>}
       {capability && <Banner tone="warning" title="尚未接入运行时">
         策略可以离线查看和校验，但生产消息、终端和 Agent 执行入口保持 fail-closed。
         <div className="mt-2 flex flex-wrap gap-2">{capability.blockers.map(blocker => <span key={blocker.code} title={blocker.action}><Badge tone="warning">{blocker.message} · {blocker.action}</Badge></span>)}</div>
@@ -199,7 +200,7 @@ export function GroupPolicyModal({ open, onClose }: { open: boolean; onClose(): 
         <EmptyState tone="neutral" icon={<Bot size={22}/>} title="群策略仓储尚未接入运行时" description="下一步：完成 WP1b repository wiring 后重新打开此页面。"/>
       </Card>}
       {matrix.isLoading && <div className="flex justify-center"><Spinner label="正在加载群配置矩阵…"/></div>}
-      {matrix.isError && <Banner tone="danger" action={{ label: '重试', onClick: () => void matrix.refetch() }}>群配置读取失败：{matrix.error.message}</Banner>}
+      {matrix.isError && <QueryErrorBanner query={matrix}>群配置读取失败：{matrix.error.message}</QueryErrorBanner>}
       {secretRefs.isError && <Banner tone="danger">SecretRef metadata 读取失败；请在远程机运行 <code>dutydeck secret list</code> 检查。</Banner>}
       {matrix.data?.bots.length === 0 && <Card tone="dashed" padding="none">
         <EmptyState tone="neutral" title="尚无 staged/disabled ChannelBot" description="先通过管理 API 创建安全草稿；此页面不会创建或启用 listener。"/>

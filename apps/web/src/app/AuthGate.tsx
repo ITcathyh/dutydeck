@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type FormE
 import { KeyRound, LogOut, RefreshCw } from 'lucide-react';
 import { api, ApiError, UNAUTHORIZED_EVENT, type BrowserAuthState } from '../api';
 import { Banner, Button, Card, Field, IconButton, Input, Spinner } from '../ui/primitives';
+import { errorMessage } from '../lib/errors';
 
 const RemoteAccessContext = createContext<{ logout(): void; busy: boolean } | undefined>(undefined);
 
@@ -15,7 +16,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const check = useCallback(async () => {
     setChecking(true); setError(undefined);
     try { setAuth(await api.authStatus()); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) { setError(errorMessage(cause)); }
     finally { setChecking(false); }
   }, []);
 
@@ -40,7 +41,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const logout = async () => {
     setSubmitting(true); setError(undefined);
     try { setAuth(await api.logout()); setToken(''); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) { setError(errorMessage(cause)); }
     finally { setSubmitting(false); }
   };
 

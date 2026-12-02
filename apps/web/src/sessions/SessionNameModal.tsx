@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { SESSION_NAME_MAX_LENGTH } from '@dutydeck/shared';
 import { api, type Session } from '../api';
 import { Banner, Button, Dialog, IconButton, Input } from '../ui/primitives';
+import { errorMessage } from '../lib/errors';
 
 export type SessionNameModalProps = {
   open: boolean;
@@ -50,7 +51,7 @@ export function SessionNameModal({ open, session, onClose }: SessionNameModalPro
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '重命名会话失败');
+      setError(errorMessage(err, '重命名会话失败'));
     } finally {
       setPending(false);
     }

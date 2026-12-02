@@ -1192,3 +1192,62 @@ describe('编辑草稿版本与改期请求快照', () => {
     expect(update.mock.calls[1]![3]).toEqual(first);
   });
 });
+
+describe('切换 tab 不丢草稿与对话框状态', () => {
+  const tabButton = (name: RegExp) => screen.getByRole('tab', { name, hidden: true });
+
+  it('设置 tab 改了长期指令后切到待办再切回，草稿仍在', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const input = await screen.findByLabelText('长期指令');
+    await user.clear(input);
+    await typeInto(user, input, '未保存的新指令');
+
+    await user.click(tabButton(/待办事项/));
+    expect(screen.queryByLabelText('长期指令')).toBeNull();
+    await user.click(tabButton(/协作设置/));
+
+    expect((await screen.findByLabelText('长期指令') as HTMLTextAreaElement).value).toBe('未保存的新指令');
+  });
+
+  it('待办进展编辑到一半切到委托再切回，进展草稿仍在', async () => {
+    const user = userEvent.setup();
+    getOverview.mockResolvedValue(makeOverview(makeSettings(), {
+      followups: [{
+        id: 'f1', scope: { appId: 'cli_a', chatId: 'oc_a' }, revision: 2, goal: '部署准备', status: 'open', progress: '旧进展',
+        steps: [], sourceRefs: [], taskIds: [], externalRefs: [], fields: {}, createdBy: 'user', updatedBy: 'user',
+        provenance: 'confirmed', createdAt: now, updatedAt: now
+      }]
+    }));
+    renderPanel();
+    await user.click(await screen.findByRole('tab', { name: /待办事项/ }));
+    await user.click(await screen.findByRole('button', { name: /编辑进展/ }));
+    const textarea = screen.getByPlaceholderText('填写事项最新进展情况…');
+    await user.clear(textarea);
+    await typeInto(user, textarea, '改到一半的进展');
+
+    await user.click(tabButton(/委托任务/));
+    await user.click(tabButton(/待办事项/));
+
+    expect((await screen.findByPlaceholderText('填写事项最新进展情况…') as HTMLTextAreaElement).value).toBe('改到一半的进展');
+  });
+
+  // 对话框打开时背景（含标签栏）被 inert，真实用户无法点标签；这里用 fireEvent 绕过 inert，
+  // 守住的是结构不变量：对话框与表单状态属于外壳，不属于 tab 内容。
+  it('新建事项对话框填了一半，程序化切走 tab 再切回，对话框与已填内容仍在', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(await screen.findByRole('tab', { name: /待办事项/ }));
+    await user.click(screen.getByRole('button', { name: '新建事项' }));
+    await typeInto(user, screen.getByLabelText(/目标/), '半截目标');
+    await user.type(screen.getByPlaceholderText('输入步骤后回车或点添加'), '步骤A{Enter}');
+
+    fireEvent.click(tabButton(/委托任务/));
+    expect(screen.queryByRole('dialog', { name: '新建待办事项' })).toBeNull();
+    fireEvent.click(tabButton(/待办事项/));
+
+    expect(await screen.findByRole('dialog', { name: '新建待办事项' })).toBeTruthy();
+    expect((screen.getByLabelText(/目标/) as HTMLInputElement).value).toBe('半截目标');
+    expect(screen.getByText('步骤A')).toBeTruthy();
+  });
+});

@@ -27,6 +27,7 @@ import { projectLarkBotStatus } from '../lark/lark-status';
 import { Badge, Banner, Button, Card, Dialog, EmptyState, Field, IconButton, Input, Select, Spinner } from '../ui/primitives';
 import { permissionLabels } from '../sessions/status';
 import { useExperimental } from './experimental';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 export type SettingsLeaveGuard = (action: () => void) => boolean;
 
@@ -323,7 +324,7 @@ function TerminalBackendSettings() {
   return <Card padding="md" className="mt-4">
     <h4 className="text-body font-semibold text-primary">主终端后端 · 仅此实例</h4>
     <p className="mt-1 text-caption text-secondary">仅影响此实例新建的终端 CLI（pty-cli）会话。ACP 保持 ACP，已有会话保留原后端。其它 Bot 实例请切换实例后单独设置。</p>
-    {query.isLoading ? <Spinner/> : query.isError ? <Banner tone="danger" action={{ label: '重试', onClick: () => void query.refetch() }}>读取主终端配置失败</Banner> : <div className="mt-3 flex items-end gap-3">
+    {query.isLoading ? <Spinner/> : query.isError ? <QueryErrorBanner query={query}>读取主终端配置失败</QueryErrorBanner> : <div className="mt-3 flex items-end gap-3">
       <Field htmlFor={globalSettingFields.terminalBackend.anchor} label={globalSettingFields.terminalBackend.label}><Select aria-label="主终端后端" value={value} disabled={save.isPending} onChange={event => { setDraft(event.target.value as 'tmux' | 'herdr'); save.reset(); }}><option value="tmux">tmux（默认）</option><option value="herdr">Herdr</option></Select></Field>
       <Button disabled={save.isPending || !draft || draft === query.data?.terminalBackend} onClick={() => { if (draft) save.mutate(draft); }}>{save.isPending ? '保存中…' : '保存终端配置'}</Button>
     </div>}

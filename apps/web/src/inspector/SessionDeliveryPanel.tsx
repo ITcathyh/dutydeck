@@ -1,3 +1,4 @@
+import { formatLocalDateTime } from '../lib/format-time';
 import { queryKeys, sessionCapabilitiesQuery, sessionUsageQuery, turnDiffsQuery, workspaceQuery } from '../queries';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,6 +17,7 @@ import { verificationLabel } from './verification-presentation';
 import { useVerifications } from './useVerifications';
 import { usageLabel } from '../sessions/RunHeader';
 import { effectiveStatus, isSessionActionDisabled, permissionLabels } from '../sessions/status';
+import { errorMessage } from '../lib/errors';
 
 export function SessionDeliveryPanel({ session, tasks, summary, onClose, presentation = 'dialog' }: { session: Session; tasks: Task[]; summary?: RunSummary; onClose(): void; presentation?: 'dialog' | 'inspector' }) {
   const qc = useQueryClient();
@@ -44,7 +46,7 @@ export function SessionDeliveryPanel({ session, tasks, summary, onClose, present
       }
     },
     onError: err => {
-      setCleanupError(err instanceof Error ? err.message : String(err));
+      setCleanupError(errorMessage(err));
     }
   });
 
@@ -56,7 +58,7 @@ export function SessionDeliveryPanel({ session, tasks, summary, onClose, present
       void qc.invalidateQueries({ queryKey: queryKeys.workspace(session.id) });
     },
     onError: err => {
-      setCleanupError(err instanceof Error ? err.message : String(err));
+      setCleanupError(errorMessage(err));
     }
   });
 
@@ -139,7 +141,7 @@ export function SessionDeliveryPanel({ session, tasks, summary, onClose, present
           {evidence.isLoading ? <Spinner label="读取验证记录"/> : !evidence.error && !evidence.data?.length && <p className="text-caption text-subtle">尚无平台执行的验证记录。</p>}
           {evidence.data?.map(record => <details key={record.id} className="rounded-lg border border-default p-3">
             <summary className="cursor-pointer text-caption"><strong>{verificationLabel(record)}</strong> · {record.command}</summary>
-            <p className="mt-2 text-caption text-subtle">{new Date(record.startedAt).toLocaleString()} · {record.exitCode === undefined ? '无退出码' : `退出码 ${record.exitCode}`}</p>
+            <p className="mt-2 text-caption text-subtle">{formatLocalDateTime(record.startedAt)} · {record.exitCode === undefined ? '无退出码' : `退出码 ${record.exitCode}`}</p>
             <p className="mt-1 break-all font-mono text-caption text-subtle">版本：{record.beforeFingerprint ?? '未记录代码指纹'}{record.afterFingerprint && record.afterFingerprint !== record.beforeFingerprint ? ` → ${record.afterFingerprint}` : ''}</p>
             <p className="mt-1 text-caption text-subtle">{record.taskId ? `关联轮次：${record.taskId}` : '未关联具体轮次'}{record.completedAt ? ` · 用时 ${Math.max(0, (Date.parse(record.completedAt) - Date.parse(record.startedAt)) / 1000).toFixed(1)} 秒` : ''}{record.stale ? ' · 这份证据不能证明当前版本有效，请重新验证。' : ''}</p>
             {record.error && <p className="mt-1 text-caption text-danger">{record.error}</p>}

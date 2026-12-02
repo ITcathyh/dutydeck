@@ -14,6 +14,7 @@ import { requestId } from '../lib/request-id';
 import { SendOperationStore } from './send-operations';
 import { useDockStore } from './store';
 import { toastStore } from '../ui/useToasts';
+import { errorMessage } from '../lib/errors';
 
 type QueueCancelOperation = { id: string; editDraftKey?: string; task?: Task };
 const queueCancelOperations = new Map<string, QueueCancelOperation>();
@@ -161,7 +162,7 @@ export function useSessionActions(activeSessionId: string | undefined, {
       const failures: Array<{ id: string; message: string }> = [];
       for (const id of new Set(ids)) {
         try { archived.set(id, await api.archive(id)); }
-        catch (error) { failures.push({ id, message: error instanceof Error ? error.message : String(error) }); }
+        catch (error) { failures.push({ id, message: errorMessage(error) }); }
       }
       return { archived, failures };
     },
@@ -219,7 +220,7 @@ export function useSessionActions(activeSessionId: string | undefined, {
     setSendFailure(undefined);
     send.mutate({ sessionId: activeSessionId, message, draftKey, submittedDraft, mode, skillRequests, plan: planFirst, idempotencyKey, reusedUnknownOperation: Boolean(retry) });
   };
-  const act = async (action: string) => { try { setActionError(undefined); await api.action(activeSessionId!, action); } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); } };
+  const act = async (action: string) => { try { setActionError(undefined); await api.action(activeSessionId!, action); } catch (error) { setActionError(errorMessage(error)); } };
 
   return {
     composerDraft, composerInput, prompt, composerReferences, sendMode, planFirst, pendingSends,

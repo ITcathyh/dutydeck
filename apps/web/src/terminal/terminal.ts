@@ -8,10 +8,6 @@ export type TerminalServerFrame =
   | { type: 'exit'; code: number | null }
   | { type: 'error'; message: string };
 
-export type TerminalClientFrame =
-  | { type: 'input'; data: string }
-  | { type: 'resize'; cols: number; rows: number };
-
 // 由页面 location 推导终端 WS 地址：http→ws、https→wss，sessionId 需编码
 export function terminalWsUrl(sessionId: string, locationLike?: { protocol: string; host: string }): string {
   const location = locationLike ?? window.location;

@@ -1,3 +1,5 @@
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
+import { formatLocalDateTime } from '../lib/format-time';
 import { artifactPreviewQuery, artifactSnapshotsQuery, historyOutlineQuery, historyPageQuery, queryKeys } from '../queries';
 import { useState } from 'react';
 import type { ArtifactSnapshot, EventArtifactReference } from '@dutydeck/shared';
@@ -19,7 +21,7 @@ function SnapshotCard({ snapshot }: { snapshot: ArtifactSnapshot }) {
   return <article className="space-y-2 rounded border border-default p-3 text-caption" aria-label={`快照 ${snapshot.name}`}>
     <p className="font-medium">{snapshot.name} · {snapshot.size} 字节</p>
     <p className="break-all font-mono text-subtle">SHA-256 {snapshot.sha256}</p>
-    <p className="text-secondary">保存时间：{new Date(snapshot.capturedAt).toLocaleString()}。这是点击保存时的内容，不证明原轮次的文件内容。</p>
+    <p className="text-secondary">保存时间：{formatLocalDateTime(snapshot.capturedAt)}。这是点击保存时的内容，不证明原轮次的文件内容。</p>
     <div className="flex gap-2"><Button variant="ghost" onClick={() => setOpen(value => !value)} aria-expanded={open}>查看快照文本</Button><Button variant="ghost" onClick={() => download.mutate()} disabled={download.isPending}>下载已保存快照</Button><SourceButton reference={snapshot}/></div>
     {open && preview.isPending && <Spinner label="读取快照文本"/>}
     {preview.error && <Banner tone="danger">快照读取失败：{preview.error.message}</Banner>}
@@ -70,7 +72,9 @@ export function SessionArtifacts({ sessionId }: { sessionId: string }) {
         <div className="flex flex-wrap gap-2"><SourceButton reference={ref}/>{!shared && ref.uri && ref.source !== 'attachment_receipt' && (!/^[a-z][a-z0-9+.-]*:/i.test(ref.uri) || ref.uri.startsWith('file:')) && <Button variant="ghost" onClick={() => capture.mutate(ref)} disabled={capture.isPending}>保存当前文件快照</Button>}</div>
       </div>)}
     </details>)}
-    {olderError && <Banner tone="danger" action={{ label: '重试', onClick: () => { for (const page of pages) if (page.error) void page.refetch(); } }}>更早轮次的产物引用读取失败：{olderError.message}</Banner>}
+    {olderError && <QueryErrorBanner query={{ refetch: () => {
+      for (const page of pages) if (page.error) void page.refetch();
+    } }}>更早轮次的产物引用读取失败：{olderError.message}</QueryErrorBanner>}
     {loadingOlder && <Spinner label="读取更早轮次的产物引用"/>}
     {unread > 0 && !loadingOlder && <div className="flex flex-wrap items-center gap-2 text-caption text-subtle"><span>已检查最近 {places.length - unread} 轮，更早还有 {unread} 轮。</span><Button variant="ghost" onClick={() => setOldestPage(firstPage - 1)}>检查更早的轮次</Button></div>}
     {!shared && snapshots.error && <Banner tone="danger">快照列表读取失败：{snapshots.error.message}</Banner>}

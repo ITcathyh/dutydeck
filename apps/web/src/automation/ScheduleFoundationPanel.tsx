@@ -2,7 +2,7 @@ import { archivedIntegrationsQuery, queryKeys, scheduleCapabilitiesQuery, schedu
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CalendarClock, Clock3, ShieldAlert, X } from 'lucide-react';
-import { ApiError, scheduleApi, type PublicScheduleDefinition, type ScheduleDetail } from '../api';
+import { isApiConflict, scheduleApi, type PublicScheduleDefinition, type ScheduleDetail } from '../api';
 import { Badge, Banner, Button, Card, Dialog, EmptyState, Field, IconButton, Input, Select, Spinner } from '../ui/primitives';
 
 type Draft = Pick<PublicScheduleDefinition, 'id' | 'revision' | 'name' | 'timezone' | 'dstPolicy' | 'state'>;
@@ -43,7 +43,7 @@ export function ScheduleFoundationPanel({ open, onClose }: { open: boolean; onCl
     }),
     onSuccess: async () => { setDraft(undefined); setConflict(undefined); await queryClient.invalidateQueries({ queryKey: queryKeys.schedules() }); },
     onError: error => {
-      if (error instanceof ApiError && error.code === 'SCHEDULE_REVISION_CONFLICT' && error.current) setConflict(error.current as ScheduleDetail);
+      if (isApiConflict(error, ['SCHEDULE_REVISION_CONFLICT']) && error.current) setConflict(error.current as ScheduleDetail);
     }
   });
   useEffect(() => {

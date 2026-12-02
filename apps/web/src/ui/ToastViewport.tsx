@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { Button, IconButton } from './primitives';
 import { dismiss as dismissToast, useToasts, type Toast, type ToastKind } from './useToasts';
+import { errorMessage } from '../lib/errors';
 
 // 每类通知的文本标签 + 语义 token。
 // 文本标签是硬要求：交互蓝图 §1「不用颜色单独表意」——绿色/红色底加图标不足以表意，
@@ -36,7 +37,7 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss(id: string): 
       await toast.action.run();
       onDismiss(toast.id);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
+      setActionError(errorMessage(error));
       setRunning(false);
     }
   };

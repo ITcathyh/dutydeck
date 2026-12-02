@@ -1,3 +1,4 @@
+import { formatZhDateTime24h } from '../lib/format-time';
 import { managementGroupsQuery, queryKeys, usageSummaryQuery } from '../queries';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,6 +8,7 @@ import { Banner, Button, Card, EmptyState, Field, Input, Select, Spinner, Tabs }
 import { SessionInsightOverview } from '../insight/SessionInsightOverview';
 import { count, usageText, usd } from './usageFormat';
 import { UsageDetail } from './UsageDetail';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 type UsageRange = 'month' | 'week';
 export type UsageView = 'cost' | 'detail' | 'insight';
@@ -65,14 +67,14 @@ export function UsageOverview({ bots, initialView = 'cost', onViewChange, onOpen
   }
 
   if (summary.isPending) return <div className="space-y-4">{viewTabs}<Spinner label="正在读取用量…"/></div>;
-  if (summary.isError) return <div className="space-y-4">{viewTabs}<Banner tone="danger" action={{ label: '重试', onClick: () => void summary.refetch() }}>用量读取失败：{summary.error.message}</Banner></div>;
+  if (summary.isError) return <div className="space-y-4">{viewTabs}<QueryErrorBanner query={summary}>用量读取失败：{summary.error.message}</QueryErrorBanner></div>;
   const window: UsageSummaryWindow = summary.data[range];
 
   return <div className="space-y-5">
     {viewTabs}
     <Tabs<UsageRange> value={range} onChange={setRange} label="统计区间" items={[{ id: 'month', label: '本月' }, { id: 'week', label: '近 7 天' }]}/>
     <Card as="section" tone="muted" padding="md" className="space-y-1" aria-label="合计">
-      <p className="text-caption text-secondary">{range === 'month' ? '本月' : '近 7 天'}合计（自 {new Date(window.since).toLocaleString('zh-CN', { hour12: false })}）</p>
+      <p className="text-caption text-secondary">{range === 'month' ? '本月' : '近 7 天'}合计（自 {formatZhDateTime24h(window.since)}）</p>
       <p className="text-title font-semibold text-primary">已知费用 {usd(window.totals.costUsd)}</p>
       <p className="text-caption text-secondary">{usageText(window.totals)}</p>
       <p className="text-caption text-subtle">优先采用 Agent 上报费用；只有 token 且费率完整时估算。未知型号、缺缓存写入费率和 PTY 无用量均不能视为免费。覆盖率按有完整费用的记录数计算，未计价部分不受美元上限完整约束。编排子步骤归到发起任务所在的群。</p>

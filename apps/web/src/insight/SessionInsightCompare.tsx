@@ -11,11 +11,12 @@ import {
   clientLabels,
   formatDuration,
   formatMetricByKey,
-  formatTime,
   metricMeta,
   metricTitle,
   type MetricKey
 } from './SessionInsightShared';
+import { formatRecordedTime } from '../lib/format-time';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 type CompareRef = { sessionId: string; snapshotId: string };
 
@@ -76,7 +77,7 @@ function deltaText(key: MetricKey, diff: SessionInsightCompareResponse['metricDi
 function SnapshotHeader({ side, summary }: { side: '左侧' | '右侧'; summary: SessionInsightSummary }) {
   return <div className="space-y-1 rounded-md border border-subtle bg-muted p-2">
     <p className="text-caption font-semibold text-primary">{side}：会话 {summary.sessionId}</p>
-    <p className="text-meta text-subtle">快照 {summary.snapshotId} · 固定于 {formatTime(summary.createdAt)}</p>
+    <p className="text-meta text-subtle">快照 {summary.snapshotId} · 固定于 {formatRecordedTime(summary.createdAt)}</p>
     <p className="text-meta text-secondary">
       实际模型：{summary.models.length ? summary.models.join('、') : '未知'}{summary.isMultiModel ? '（多模型）' : ''}
     </p>
@@ -168,7 +169,7 @@ export function SessionInsightCompare({ left, right, onClose, onExport, exportin
 
   if (compare.isPending) return <div className="space-y-3"><Spinner label="正在读取固定快照对比…"/><Button variant="secondary" onClick={onClose}>关闭</Button></div>;
   if (compare.isError) return <div className="space-y-3">
-    <Banner tone="danger" action={{ label: '重试', onClick: () => void compare.refetch() }}>对比读取失败：{compare.error.message}</Banner>
+    <QueryErrorBanner query={compare}>对比读取失败：{compare.error.message}</QueryErrorBanner>
     <Button variant="secondary" onClick={onClose}>关闭</Button>
   </div>;
 

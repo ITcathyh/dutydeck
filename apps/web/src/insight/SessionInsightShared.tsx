@@ -89,13 +89,6 @@ export const metricTitle = (metric: Metric): string => {
   return parts.join('\n');
 };
 
-export const formatTime = (iso: string | null | undefined): string => {
-  if (!iso) return '未知时间';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('zh-CN', { hour12: false });
-};
-
 export type MetricKey = keyof FileMetrics;
 
 interface MetricMeta {

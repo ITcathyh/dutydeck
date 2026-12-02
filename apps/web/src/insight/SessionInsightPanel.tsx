@@ -1,216 +1,23 @@
-import { insightQueryKeys, insightDetailsQuery, instanceSessionsQuery, isRefreshInFlight } from '../queries';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import type {
-  FileMetrics,
-  HostEvidenceSnapshot,
-  Metric,
-  RefreshState,
-  SessionInsightManifest,
-  SessionInsightSourceSummary,
-  SessionInsightSummary
-} from '@dutydeck/shared';
+import type { RefreshState, SessionInsightManifest, SessionInsightSummary } from '@dutydeck/shared';
+import { downloadAttachment } from './download-attachment';
+import { MetricGrid } from './sections/MetricGrid';
+import { CoverageSection } from './sections/CoverageSection';
+import { SourcesSection } from './sections/SourcesSection';
+import { HostEvidenceSection } from './sections/HostEvidenceSection';
+import { insightQueryKeys, insightDetailsQuery, instanceSessionsQuery, isRefreshInFlight } from '../queries';
 import { insightApi, ApiError } from '../api';
 import { currentInstance } from '../lib/instance';
 import { Badge, Banner, Button, Dialog, EmptyState, Spinner } from '../ui/primitives';
 import { SessionInsightPulseChart } from './SessionInsightPulseChart';
 import { SessionInsightEvents } from './SessionInsightEvents';
 import { SessionInsightCompare } from './SessionInsightCompare';
-import {
-  availabilityLabels,
-  clientLabels,
-  formatMetricByKey,
-  formatTime,
-  freshnessLabels,
-  metricMeta,
-  metricTitle,
-  metricValueText,
-  qualityLabels,
-  refreshStateLabels,
-  type MetricKey
-} from './SessionInsightShared';
-
-
-/** 触发浏览器 attachment 下载；报告内容已由服务端脱敏并固定到快照。 */
-function downloadAttachment(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  try {
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-  } finally {
-    // 让点击事件先派发再回收对象 URL。
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-}
-
-function MetricCell({ metricKey, metric }: { metricKey: MetricKey; metric: Metric }) {
-  const unknown = metric.value === null;
-  const degraded = metric.status !== 'available';
-  return <span
-    title={metricTitle(metric)}
-    className={`tabular-nums ${unknown ? 'text-subtle' : degraded ? 'text-warning' : 'text-primary'}`}
-  >
-    {formatMetricByKey(metricKey, metric)}
-    {unknown && <span className="ml-1 text-meta">（{qualityLabels[metric.quality]}）</span>}
-  </span>;
-}
-
-function MetricGrid({ title, keys, metrics }: { title: string; keys: MetricKey[]; metrics: FileMetrics }) {
-  return <section aria-label={title} className="space-y-1">
-    <h3 className="text-body font-semibold">{title}</h3>
-    <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
-      {keys.map(key => <div key={key} className="flex items-baseline justify-between gap-2 border-b border-subtle pb-0.5">
-        <dt className="text-caption text-secondary">{metricMeta[key].label}</dt>
-        <dd className="shrink-0 text-caption"><MetricCell metricKey={key} metric={metrics[key] as Metric}/></dd>
-      </div>)}
-    </dl>
-  </section>;
-}
-
-function CoverageSection({ sources }: { sources: SessionInsightSourceSummary[] }) {
-  return <section aria-label="数据覆盖与质量" className="space-y-2">
-    <h3 className="text-body font-semibold">数据覆盖与质量</h3>
-    {sources.map(source => {
-      const { coverage } = source;
-      const roleName = source.scopeRole === 'primary'
-        ? '主来源'
-        : source.scopeRole === 'subagent'
-          ? `子 Agent${source.streamIdentity.kind === 'subagent' ? ` (${source.streamIdentity.nativeAgentId})` : ''}`
-          : '已排除来源';
-      const clientName = clientLabels[source.client] ?? source.client;
-      const title = `${roleName}（${clientName}）`;
-      const rows: Array<[string, string]> = [
-        ['原始行数', coverage.rawLines.toLocaleString('zh-CN')],
-        ['成功解析行数', coverage.parsedLines.toLocaleString('zh-CN')],
-        ['忽略行数', coverage.ignoredLines.toLocaleString('zh-CN')],
-        ['错误行数', coverage.errorLines.toLocaleString('zh-CN')],
-        ['缺失时间戳行数', coverage.missingTimestampCount.toLocaleString('zh-CN')],
-        ['乱序时间戳行数', coverage.disorderedTimestampCount.toLocaleString('zh-CN')],
-        ['保留 Trace / 省略', `${coverage.retainedTraceCount.toLocaleString('zh-CN')} / ${coverage.omittedTraceCount.toLocaleString('zh-CN')}`],
-        ['Token 样本可用 / 缺失', `${coverage.tokenSamplesAvailable.toLocaleString('zh-CN')} / ${coverage.tokenSamplesMissing.toLocaleString('zh-CN')}`],
-        ['源时间范围', `${formatTime(coverage.timeRange.start)} – ${formatTime(coverage.timeRange.end)}`],
-        ['子 Agent 发现范围', { none: '无子 Agent', complete: '完整', partial: '部分', unknown: '未知' }[coverage.subagentDiscovery]],
-        ['继承历史识别', { none: '无', detected: '检测到继承片段', unsupported: '客户端不支持', unknown: '未知' }[coverage.inheritedHistory]]
-      ];
-      const omittedCategories = Object.entries(coverage.omittedTraceByCategory);
-      return <div key={source.sourceKey} className="space-y-1 rounded-md border border-subtle p-2">
-        <div className="flex items-center justify-between">
-          <span className="text-caption font-medium text-primary">{title}</span>
-          <span className="text-meta text-subtle">{source.sourceKey}</span>
-        </div>
-        <div className="overflow-hidden rounded-sm border border-subtle">
-          <table className="w-full text-caption">
-            <tbody className="divide-y divide-subtle">
-              {rows.map(([label, value]) => <tr key={label}>
-                <td className="px-2 py-0.5 text-secondary">{label}</td>
-                <td className="px-2 py-0.5 text-right tabular-nums text-primary">{value}</td>
-              </tr>)}
-            </tbody>
-          </table>
-        </div>
-        {omittedCategories.length > 0 && <p className="text-meta text-subtle">
-          省略事件分类：{omittedCategories.map(([category, count]) => `${category} ${count}`).join('；')}；不是每条事件都能下钻。
-        </p>}
-      </div>;
-    })}
-  </section>;
-}
-
-const scopeRoleLabels: Record<SessionInsightSourceSummary['scopeRole'], string> = {
-  primary: '主来源',
-  subagent: '子 Agent',
-  excluded: '已排除（不可加总）'
-};
-
-function SourcesSection({ sources }: { sources: SessionInsightSourceSummary[] }) {
-  return <section aria-label="来源与加总范围" className="space-y-1">
-    <h3 className="text-body font-semibold">来源与加总范围</h3>
-    <ul className="space-y-2">
-      {sources.map(source => <li key={source.sourceKey} className="rounded-md border border-subtle p-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-caption font-medium text-primary">{clientLabels[source.client] ?? source.client}</span>
-          <Badge tone={source.scopeRole === 'primary' ? 'accent' : source.scopeRole === 'subagent' ? 'info' : 'neutral'}>{scopeRoleLabels[source.scopeRole]}</Badge>
-          {source.streamIdentity.kind === 'subagent' && <Badge tone="neutral" variant="outline">子 Agent {source.streamIdentity.nativeAgentId}</Badge>}
-          <Badge tone={source.status === 'ok' ? 'success' : source.status === 'partial' ? 'warning' : 'danger'} variant="outline">
-            {source.status === 'ok' ? '解析正常' : source.status === 'partial' ? '部分解析' : '解析错误'}
-          </Badge>
-          <span className="ml-auto text-meta text-subtle">SHA {source.sha256.slice(0, 12)}</span>
-        </div>
-        {source.aggregation.eligibility === 'excluded' && <p className="mt-1 text-meta text-warning">
-          不进入跨会话可加总总量，原因：{source.aggregation.reasonCodes.join('、') || '未说明'}；下列数值仅为该来源独立观察值。
-        </p>}
-        {source.relationship.kind !== 'none' && <p className="mt-1 text-meta text-secondary">
-          来源关系：{source.relationship.kind === 'child' ? '子流' : source.relationship.kind === 'fork' ? 'fork 继承' : '关系未知'}
-          {source.relationship.parentNativeSessionId ? ` · 父会话 ${source.relationship.parentNativeSessionId}` : ''}
-        </p>}
-        <p className="mt-1 text-meta text-subtle">
-          时间 {formatTime(source.coverage.timeRange.start)} – {formatTime(source.coverage.timeRange.end)}
-          {' · '}解析 {source.coverage.parsedLines.toLocaleString('zh-CN')} 行
-          {' · '}工具 {metricValueText(source.metrics.toolCalls)} 次（失败 {metricValueText(source.metrics.toolFailures)}，结果未知 {metricValueText(source.metrics.toolUnknowns)}）
-        </p>
-      </li>)}
-    </ul>
-  </section>;
-}
-
-function HostEvidenceSection({ evidence }: { evidence: HostEvidenceSnapshot | null }) {
-  if (!evidence) {
-    return <section aria-label="宿主验证与关联任务" className="space-y-2">
-      <h3 className="text-body font-semibold">宿主验证与关联任务</h3>
-      <div className="rounded-md border border-subtle p-2">
-        <p className="text-caption text-subtle">快照中没有关联的宿主执行、验证或费用证据。</p>
-      </div>
-    </section>;
-  }
-  return <section aria-label="宿主验证与关联任务" className="space-y-2">
-    <h3 className="text-body font-semibold">宿主验证与关联任务</h3>
-    <div className="rounded-md border border-subtle p-2">
-      <p className="text-caption font-medium text-primary">任务目标（来自执行账本，非日志推断）</p>
-      {evidence.taskGoals.length
-        ? <ul className="mt-1">{evidence.taskGoals.map(goal => <li key={`${goal.taskId}-${goal.attemptId ?? ''}`} className="text-caption text-secondary">
-          {goal.goal} <span className="text-subtle">（任务 {goal.taskId} · {goal.status}）</span>
-        </li>)}</ul>
-        : <p className="mt-1 text-meta text-subtle">快照中没有任务目标证据。</p>}
-      {evidence.omittedGoalsCount > 0 && <p className="mt-1 text-meta text-subtle">另有 {evidence.omittedGoalsCount} 条目标因限量省略。</p>}
-    </div>
-    {evidence.steeringRelations.length > 0 && <div className="rounded-md border border-subtle p-2">
-      <p className="text-caption font-medium text-primary">Steering 投递关系</p>
-      <ul className="mt-1">{evidence.steeringRelations.map(relation => <li key={`${relation.steeringTaskId}-${relation.targetTaskId}`} className="text-caption text-secondary">
-        {relation.steeringTaskId} → {relation.targetTaskId}{relation.completed ? '，已投递完成（不计独立模型轮次）' : '，未完成'}
-      </li>)}</ul>
-    </div>}
-    <div className="rounded-md border border-subtle p-2">
-      <p className="text-caption font-medium text-primary">验证快照</p>
-      {evidence.verificationSnapshot.length
-        ? <ul className="mt-1">{evidence.verificationSnapshot.map(item => <li key={`${item.taskId}-${item.attemptId ?? ''}`} className="text-caption text-secondary">
-          <span className={item.passed ? 'text-success' : 'text-danger'}>{item.passed ? '通过' : '未通过'}</span>
-          {item.stale && <span className="text-warning">（记录已过期 stale，不以最新状态改写）</span>}
-          {item.summary ? `：${item.summary}` : ''}
-        </li>)}</ul>
-        : <p className="mt-1 text-meta text-subtle">宿主记录中没有验证结果；日志中的 test 关键词不算验证通过。</p>}
-    </div>
-    {evidence.modelConfigs.length > 0 && <div className="rounded-md border border-subtle p-2">
-      <p className="text-caption font-medium text-primary">任务冻结的模型配置（只作配置证据，不覆盖原生观测）</p>
-      <ul className="mt-1">{evidence.modelConfigs.map((config, index) => <li key={`${config.taskId}-${index}`} className="text-caption text-secondary">
-        {config.configuredModel}{config.provider ? `（${config.provider}）` : ''}
-      </li>)}</ul>
-    </div>}
-    {evidence.usageLedgerProjection && <div className="rounded-md border border-subtle p-2">
-      <p className="text-caption font-medium text-primary">费用账本只读投影</p>
-      <p className="mt-1 text-caption text-secondary">
-        记账时间 {formatTime(evidence.usageLedgerProjection.recordedAtRange.start)} – {formatTime(evidence.usageLedgerProjection.recordedAtRange.end)}
-        {evidence.usageLedgerProjection.totalCostEstimate != null && ` · 估算合计 ${evidence.usageLedgerProjection.currency ?? ''}${evidence.usageLedgerProjection.totalCostEstimate.toFixed(4)}`}
-        {evidence.usageLedgerProjection.hasUnpricedUsage && ' · 存在有 token 但费用未知的记录'}
-      </p>
-      <p className="mt-1 text-meta text-subtle">源日志时间与记账时间可能跨天，不据此做对账结论；分析不产生第二笔费用。</p>
-    </div>}
-  </section>;
-}
+import { availabilityLabels, freshnessLabels, refreshStateLabels, type MetricKey } from './SessionInsightShared';
+import { formatRecordedTime } from '../lib/format-time';
+import { errorMessage } from '../lib/errors';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 const tokenMetricKeys: MetricKey[] = ['inputUncached', 'cacheRead', 'cacheWrite', 'output', 'reasoningOutput', 'totalTracked', 'rawInput', 'rawOutput', 'rawTotal', 'peakContext', 'contextWindow'];
 const durationMetricKeys: MetricKey[] = ['elapsedDurationMs', 'activeDurationMs', 'idleDurationMs', 'pairedToolDurationMs'];
@@ -275,7 +82,7 @@ export function SessionInsightPanel({ sessionId, compareSessionId, onCompareSess
         : { kind: 'session', sessionId, snapshotId: currentSnapshotId!, format });
       downloadAttachment(result.blob, result.filename);
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : '导出失败');
+      setExportError(errorMessage(error, '导出失败'));
     } finally {
       setExporting(false);
     }
@@ -333,9 +140,9 @@ export function SessionInsightPanel({ sessionId, compareSessionId, onCompareSess
 
   const body = (() => {
     if (details.isPending) return <Spinner label="正在读取会话分析…"/>;
-    if (details.isError) return <Banner tone="danger" action={{ label: '重试', onClick: () => void details.refetch() }}>
+    if (details.isError) return <QueryErrorBanner query={details}>
       分析状态读取失败：{details.error.message}
-    </Banner>;
+    </QueryErrorBanner>;
 
     return <div className="space-y-4">
       {/* 状态 / 刷新操作条 */}
@@ -350,7 +157,7 @@ export function SessionInsightPanel({ sessionId, compareSessionId, onCompareSess
           <Badge tone={status.freshness === 'current' ? 'success' : status.freshness === 'stale' ? 'warning' : 'neutral'} variant="outline">
             {freshnessLabels[status.freshness]}
           </Badge>
-          {status.lastCheckedAt && <span className="text-meta text-subtle">最后检查 {formatTime(status.lastCheckedAt)}</span>}
+          {status.lastCheckedAt && <span className="text-meta text-subtle">最后检查 {formatRecordedTime(status.lastCheckedAt)}</span>}
         </>}
         <span className="ml-auto flex gap-2">
           {inFlight && status?.requestId && <Button size="sm" variant="danger" loading={cancel.isPending} onClick={() => cancel.mutate(status.requestId!)}>取消刷新</Button>}
@@ -401,7 +208,7 @@ export function SessionInsightPanel({ sessionId, compareSessionId, onCompareSess
         <section aria-label="快照概要" className="rounded-md border border-subtle bg-muted p-2 text-caption">
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="font-semibold text-primary">快照 {summary.snapshotId}</span>
-            <span className="text-meta text-subtle">固定于 {formatTime(summary.createdAt)}</span>
+            <span className="text-meta text-subtle">固定于 {formatRecordedTime(summary.createdAt)}</span>
           </div>
           <p className="mt-1 text-secondary">
             实际模型集合：{summary.models.length

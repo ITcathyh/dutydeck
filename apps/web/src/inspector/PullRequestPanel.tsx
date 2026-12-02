@@ -1,3 +1,4 @@
+import { formatLocalDateTime } from '../lib/format-time';
 import { pullRequestsQuery, queryKeys } from '../queries';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -64,7 +65,7 @@ export function PullRequestPanel({ session }: { session: Session }) {
           <p className="text-secondary">确认后才会推送并开 PR（{proposal.providerName}，{proposal.repository}）。</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <dt className="text-subtle">基线版本</dt><dd className="break-all font-mono">{proposal.baseSha}</dd>
-            <dt className="text-subtle">确认有效期</dt><dd>{new Date(proposal.expiresAt).toLocaleString()}</dd>
+            <dt className="text-subtle">确认有效期</dt><dd>{formatLocalDateTime(proposal.expiresAt)}</dd>
             <dt className="text-subtle">源分支</dt><dd className="break-all font-mono">{proposal.branch}（新建）</dd>
             <dt className="text-subtle">目标分支</dt><dd className="break-all font-mono">{proposal.target}</dd>
             <dt className="text-subtle">标题</dt><dd>{proposal.title}</dd>

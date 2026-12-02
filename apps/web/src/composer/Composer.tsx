@@ -1,16 +1,22 @@
 import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BrainCircuit, Check, ChevronDown, CircleStop, ClipboardList, File, FolderOpen, Gauge, ListEnd, MessageSquarePlus, Plus, RefreshCw, Send, Sparkles, Square, TriangleAlert, X, Zap } from 'lucide-react';
+import { BrainCircuit, ChevronDown, ClipboardList, Gauge, ListEnd, MessageSquarePlus, Plus, Send, Square, Zap } from 'lucide-react';
+import { NowStatusStrip } from './panels/NowStatusStrip';
+import { QueuedTasks } from './panels/QueuedTasks';
+import { CommandPanel, type VisibleCommand } from './panels/CommandPanel';
+import { FilePanel } from './panels/FilePanel';
+import { ModelsPanel } from './panels/ModelsPanel';
+import { ReasoningPanel } from './panels/ReasoningPanel';
+import { ReferenceChips } from './panels/ReferenceChips';
 import type { AgentModel, Session, SkillReference, Task } from '../api';
 import { replaceSlashQuery, slashQuery, type ComposerReference, type ModelReadiness } from './composer-utils';
 import { composerCapabilities, mergeComposerCommands, type ComposerCommandAction } from './composer-commands';
 import { imeCompositionHandlers, isImeKey } from '../lib/ime';
-import { Badge, Banner, Button, IconButton, Input, Popover, Spinner, usePopoverTrigger } from '../ui/primitives';
+import { Button, Popover, usePopoverTrigger } from '../ui/primitives';
 import { busyStates } from '../sessions/status';
 
 export type SendMode = 'queue' | 'interrupt' | 'steer';
 type ComposerPanel = 'commands' | 'file' | 'models' | 'reasoning' | undefined;
-/** 面板里一行命令。available=false 时仍然列出，但禁用并显示 unavailableReason。 */
-type VisibleCommand = { name: string; description: string; action: ComposerCommandAction; available: boolean; aliases: string[]; unavailableReason?: string };
+
 
 /*
   面板触发按钮的共同外形。三颗按钮（斜杠菜单 / 模型 / 思考深度）都必须自报
@@ -29,241 +35,6 @@ function useAutoResizeTextarea(value: string, ref: RefObject<HTMLTextAreaElement
     textarea.style.height = '0px';
     textarea.style.height = `${Math.min(192, Math.max(64, textarea.scrollHeight))}px`;
   }, [value, ref]);
-}
-
-function NowStatusStrip({ state, blockingPermissionId }: { state: Session['state']; blockingPermissionId?: string }) {
-  const isAttention = state === 'waiting_for_permission' || Boolean(blockingPermissionId);
-  const isBusy = busyStates.has(state);
-  const isQueued = state === 'queued';
-  const isStopped = state === 'interrupted' || state === 'cancelled';
-  const isFailed = state === 'failed';
-
-  if (!isAttention && !isBusy && !isQueued && !isStopped && !isFailed) return null;
-
-  const scrollToDecision = () => {
-    const card = document.querySelector('[aria-label="权限审批"], [data-decision]');
-    if (card) {
-      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const focusable = card.querySelector<HTMLElement>('input[type="checkbox"], button');
-      focusable?.focus();
-    }
-  };
-
-  const scrollToProcess = () => {
-    const processEl = document.querySelector('details.reasoning, [data-timeline-event]');
-    if (processEl) {
-      processEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  };
-
-  if (isAttention) {
-    return <div role="status" className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-warning-border bg-warning-soft px-3 py-2 text-caption text-warning shadow-sm">
-      <TriangleAlert size={14} className="shrink-0 text-warning" aria-hidden="true"/>
-      <strong className="text-primary">等你审批</strong>
-      <span className="min-w-0 flex-1 truncate text-secondary">后续步骤暂停，直到你完成操作授权。</span>
-      <button type="button" onClick={scrollToDecision} className="inline-flex h-7 shrink-0 items-center gap-1 rounded bg-surface px-2.5 font-medium text-primary shadow-sm hover:bg-hover">
-        去处理
-      </button>
-    </div>;
-  }
-
-  if (isBusy) {
-    return <div role="status" className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-default bg-muted px-3 py-2 text-caption text-secondary shadow-sm">
-      <span className="shrink-0 text-info-solid"><Spinner/></span>
-      <strong className="text-primary">执行中</strong>
-      <span className="min-w-0 flex-1 truncate text-subtle">Agent 正在推进当前步骤</span>
-      <button type="button" onClick={scrollToProcess} className="inline-flex h-7 shrink-0 items-center rounded px-2 font-medium text-action hover:bg-hover">
-        查看过程
-      </button>
-    </div>;
-  }
-
-  if (isQueued) {
-    return <div role="status" className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-queued-border bg-queued-soft px-3 py-2 text-caption text-queued shadow-sm">
-      <span className="h-2 w-2 shrink-0 rounded-full bg-queued-solid"/>
-      <strong>排队中</strong>
-      <span className="min-w-0 flex-1 truncate">等待执行资源</span>
-    </div>;
-  }
-
-  if (isStopped || isFailed) {
-    return <div role="status" className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-default bg-surface px-3 py-2 text-caption text-subtle shadow-sm">
-      <CircleStop size={14} className={isFailed ? 'text-danger shrink-0' : 'text-subtle shrink-0'} aria-hidden="true"/>
-      <strong className={isFailed ? 'text-danger' : 'text-primary'}>{isFailed ? '已失败' : '已中断'}</strong>
-      <span className="min-w-0 flex-1 truncate">{isFailed ? '任务执行失败，已有改动保留，不会自动重试。' : '任务已中断，已有改动保留。'}</span>
-    </div>;
-  }
-
-  return null;
-}
-
-function QueuedTasks({ tasks, cancellingTaskId, steeringTaskId, injectingTaskId, blockingPermissionId, rejectingPermission, onCancel, onEdit, onSteer, onInject, onRejectPermission }: { tasks: Task[]; cancellingTaskId?: string; steeringTaskId?: string; injectingTaskId?: string; blockingPermissionId?: string; rejectingPermission?: boolean; onCancel(id: string): void; onEdit?(id: string): void; onSteer(id: string): void; onInject?(id: string): void; onRejectPermission?(permissionId: string): void }) {
-  if (!tasks.length) return null;
-  const frozen = Boolean(cancellingTaskId) || Boolean(steeringTaskId) || Boolean(injectingTaskId);
-  // 当前一轮停在审批上时，排队的指令都要等它；这里给一个直接拒绝的入口，免得回到时间线里找那张审批卡。
-  const blocked = Boolean(blockingPermissionId);
-  return <div className="mx-4 overflow-hidden rounded-t-xl border border-b-0 border-queued-border bg-queued-soft shadow-card backdrop-blur">
-    <div className="flex items-center gap-2 border-b border-queued-border px-3.5 py-2 text-caption font-semibold text-queued">
-      <ListEnd size={13}/>
-      <span>待执行指令</span>
-      <Badge tone="queued" variant="outline">{tasks.length}</Badge>
-      <span className="ml-auto text-caption font-normal text-queued">{blocked ? '被审批阻塞，当前审批处理后依次执行' : '当前任务完成后依次执行'}</span>
-      {blocked && onRejectPermission && <Button size="md" variant="ghost" loading={rejectingPermission} onClick={() => onRejectPermission(blockingPermissionId!)}>拒绝这条审批</Button>}
-    </div>
-    <p className="px-3.5 pt-2 text-caption text-queued">打断会停止正在进行的操作，再执行所选指令；已有改动保留。</p>
-    <div className="max-h-32 overflow-y-auto">{tasks.map((task, index) => <div key={task.id || `pending-${index}`} className="group flex flex-wrap items-center gap-2 px-3.5 py-1.5 text-caption text-secondary hover:bg-hover">
-      <span className="min-w-0 basis-full truncate sm:flex-1 sm:basis-auto">{task.prompt}</span>
-      <span className="shrink-0 text-caption text-subtle">{blocked ? '被审批阻塞' : '排队中'}</span>
-      {onEdit && task.canEditQueued !== false && <Button size="md" variant="ghost" disabled={frozen || !task.id} onClick={() => onEdit(task.id)}>编辑</Button>}
-      {/* 「立即插话」把这条送进正在执行的那一轮，不打断它；Agent 不支持时这条仍在排队。 */}
-      {onInject && <Button size="md" variant="ghost" disabled={frozen} onClick={() => onInject(task.id)}>{injectingTaskId === task.id ? '正在插话' : '立即插话'}</Button>}
-      {/* 「打断当前任务并执行」会掐掉正在跑的那一步，属于契约 §9 的主要交互：40px，不走 sm 豁免。 */}
-      <Button size="md" variant="ghost" disabled={frozen} onClick={() => onSteer(task.id)}>{steeringTaskId === task.id ? '正在打断' : '打断当前任务并执行'}</Button>
-      <IconButton label={`取消排队：${task.prompt}`} disabled={frozen} onClick={() => onCancel(task.id)}><X size={14}/></IconButton>
-    </div>)}</div>
-  </div>;
-}
-
-function CommandPanel({ commands, skills, onChoose, onPickSkill }: { commands: VisibleCommand[]; skills: SkillReference[]; onChoose(command: VisibleCommand): void; onPickSkill(skill: SkillReference): void }) {
-  return <div className="max-h-80 overflow-y-auto">
-    <div className="px-2.5 pb-1.5 pt-1 text-caption font-semibold text-subtle">命令</div>
-    {/*
-      DOM 形状受测试约束：命令名必须是「button > span > span:first-child」。
-      Composer.dom.test.tsx 的 commandButton() 用这条选择器按命令名精确取按钮，
-      避免撞到描述文本里的同名字样。重排这层嵌套会让那组用例静默抓错元素。
-    */}
-    {commands.map(command => <button
-      key={command.name}
-      type="button"
-      disabled={!command.available}
-      aria-disabled={command.available ? undefined : true}
-      onMouseDown={event => event.preventDefault()}
-      onClick={() => onChoose(command)}
-      className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 py-2 text-left ${command.available ? 'hover:bg-hover' : 'cursor-not-allowed opacity-60'}`}
-    >
-      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-sm bg-muted font-mono text-body text-secondary">/</span>
-      <span className="min-w-0">
-        <span className="block text-body font-medium text-primary">/{command.name}</span>
-        <span className={`block truncate text-caption ${command.available ? 'text-subtle' : 'text-warning'}`}>{command.available ? command.description : command.unavailableReason ?? command.description}</span>
-      </span>
-    </button>)}
-    {skills.length > 0 && <div className="mx-2 mt-1 border-t border-subtle px-0.5 pb-1 pt-2 text-caption font-semibold text-subtle">Skills</div>}
-    {skills.map(skill => <button
-      key={skill.path}
-      type="button"
-      onMouseDown={event => event.preventDefault()}
-      onClick={() => onPickSkill(skill)}
-      className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 py-2 text-left hover:bg-hover"
-    >
-      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-sm bg-warning-soft text-warning"><Sparkles size={13}/></span>
-      <span className="min-w-0">
-        <span className="block text-body font-medium text-primary">{skill.name}</span>
-        <span className="block truncate text-caption text-subtle">{skill.source === 'workspace' ? '项目' : skill.source === 'plugin' ? '插件' : '个人'} · {skill.path}</span>
-      </span>
-    </button>)}
-    {/*
-      下拉里的「一行都没匹配上」不是 EmptyState 那种空态：EmptyState 是 icon + 标题 +
-      描述 + CTA 的整块引导（py-10），塞进一个下拉里会把面板撑成两倍高。这里保持一行文本。
-    */}
-    {!commands.length && !skills.length && <div className="px-3 py-5 text-center text-caption text-subtle">没有匹配项</div>}
-  </div>;
-}
-
-function FilePanel({ filePath, filePicker, onFilePathChange, onPickFile, onConfirm }: { filePath: string; filePicker: boolean; onFilePathChange(value: string): void; onPickFile(): void; onConfirm(): void }) {
-  return <div className="p-3">
-    <div className="text-body font-semibold text-primary">引用本地文件</div>
-    <p className="mt-1 text-caption text-subtle">输入绝对路径，Agent 将从本机工作区读取该文件。</p>
-    <div className="mt-3 flex gap-2">
-      <Input
-        autoFocus
-        {...imeCompositionHandlers}
-        aria-label="本地文件路径"
-        value={filePath}
-        onChange={event => onFilePathChange(event.target.value)}
-        onKeyDown={event => { if (event.key === 'Enter' && !isImeKey(event)) { event.preventDefault(); onConfirm(); } }}
-        placeholder="/Users/name/project/file.ts"
-        className="min-w-0 flex-1 font-mono"
-      />
-      {filePicker && <IconButton label="选择本地文件" size="md" onClick={onPickFile}><FolderOpen size={15}/></IconButton>}
-      <Button variant="secondary" tone="inverse" disabled={!filePath.trim()} onClick={onConfirm}>引用</Button>
-    </div>
-  </div>;
-}
-
-function ModelsPanel({ models, currentModel, switching, refreshing, modelReadiness, search, onSearch, onPick, onRefresh }: { models: AgentModel[]; currentModel?: string; switching: boolean; refreshing: boolean; modelReadiness: ModelReadiness; search: string; onSearch(value: string): void; onPick(id: string): void; onRefresh(): void }) {
-  const searchable = models.length > 8;
-  const query = searchable ? search.trim().toLowerCase() : '';
-  const filtered = query ? models.filter(model => model.name.toLowerCase().includes(query) || model.id.toLowerCase().includes(query)) : models;
-  return <div>
-    <div className="flex items-center gap-2 border-b border-subtle px-3 py-2">
-      <Gauge size={13} className="text-subtle"/>
-      <span className="text-body font-semibold text-primary">切换模型</span>
-      {/* Spinner 带 label 时自带 role=status aria-live=polite：读屏用户看不到转圈，只有播报能告诉他「还在刷」。 */}
-      <span className="ml-auto">{refreshing
-        ? <Spinner size="sm" label="正在刷新…"/>
-        : <IconButton label="刷新模型列表" onClick={onRefresh}><RefreshCw size={14}/></IconButton>}</span>
-    </div>
-    {searchable && <div className="px-2.5 pt-2">
-      <Input autoFocus type="search" aria-label="搜索模型" placeholder="搜索模型名称或 ID" value={search}
-        {...imeCompositionHandlers}
-        onChange={event => onSearch(event.target.value)}
-        onKeyDown={event => {
-          if (isImeKey(event)) { if (event.key === 'Escape') event.stopPropagation(); return; }
-          if (event.key !== 'Enter') return;
-          event.preventDefault();
-          const first = filtered.find(model => model.id !== currentModel);
-          if (!switching && first) onPick(first.id);
-        }}/>
-    </div>}
-    <div className="max-h-72 overflow-y-auto p-1.5">
-      {filtered.map(model => <button
-        key={model.id}
-        type="button"
-        disabled={switching || model.id === currentModel}
-        onClick={() => onPick(model.id)}
-        className="flex min-h-10 w-full items-center rounded-md px-2.5 py-2 text-left text-body text-secondary hover:bg-hover disabled:opacity-55"
-      >
-        <span className="w-5">{model.id === currentModel && <Check size={13}/>}</span>
-        <span className="min-w-0 flex-1 truncate">{model.name}</span>
-        {model.name !== model.id && <span className="ml-3 max-w-[48%] truncate font-mono text-meta text-subtle">{model.id}</span>}
-      </button>)}
-      {models.length > 0 && !filtered.length && <p className="px-3 py-5 text-center text-caption text-subtle">没有匹配的模型</p>}
-      {!models.length && <div className="p-1.5">{modelReadiness.kind === 'blocked'
-        ? <Banner tone="danger">{modelReadiness.reason}</Banner>
-        : <p className="px-3 py-5 text-center text-caption text-subtle">{modelReadiness.kind === 'ready' ? 'Agent 未提供可切换模型' : modelReadiness.reason}</p>}</div>}
-    </div>
-  </div>;
-}
-
-function ReasoningPanel({ efforts, current, switching, onPick }: { efforts: AgentModel[]; current?: string; switching: boolean; onPick(id: string): void }) {
-  return <div>
-    <div className="flex items-center gap-2 border-b border-subtle px-3 py-2.5">
-      <BrainCircuit size={13} className="text-subtle"/>
-      <span className="text-body font-semibold text-primary">思考深度</span>
-    </div>
-    <div className="max-h-72 overflow-y-auto p-1.5">
-      {efforts.map(effort => <button
-        key={effort.id}
-        type="button"
-        disabled={switching || effort.id === current}
-        onClick={() => onPick(effort.id)}
-        className="flex min-h-10 w-full items-center rounded-md px-2.5 py-2 text-left text-body text-secondary hover:bg-hover disabled:opacity-55"
-      >
-        <span className="w-5">{effort.id === current && <Check size={13}/>}</span>
-        <span className="min-w-0 flex-1 truncate">{effort.name}</span>
-      </button>)}
-      {!efforts.length && <p className="px-3 py-6 text-center text-caption text-subtle">当前模型未提供思考深度选项</p>}
-    </div>
-  </div>;
-}
-
-function ReferenceChips({ references, onChange }: { references: ComposerReference[]; onChange(next: ComposerReference[]): void }) {
-  if (!references.length) return null;
-  return <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1.5 pt-1">{references.map(reference => <span key={reference.id} className="flex max-w-full items-center gap-1 rounded-sm border border-default bg-muted py-0.5 pl-2 text-caption text-secondary">
-    {reference.kind === 'file' ? <File size={12}/> : <Sparkles size={12}/>}
-    <span className="truncate font-mono">/{reference.kind === 'skill' ? 'skills' : 'file'} {reference.label}</span>
-    <IconButton label={`移除引用 ${reference.label}`} onClick={() => onChange(references.filter(item => item.id !== reference.id))}><X size={13}/></IconButton>
-  </span>)}</div>;
 }
 
 export function Composer({ planFirst = false, onPlanFirstChange, state, session, value, references, sending, mode, queuedTasks, retryQueuedEdits = [], cancellingTaskId, steeringTaskId, injectingTaskId, steerable, blockingPermissionId, rejectingPermission, onRejectPermission, skills, skillCatalogStatus, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, filePicker, modelReadiness, switchingModel, switchingReasoningEffort, refreshingModels, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onEditQueued, onSteerQueued, onInjectQueued, onPickFile, onModelChange, onReasoningEffortChange, onRefreshModels, onShowStatus, onRestart, onCreateTask, onOpenHelp, inputRef }: {

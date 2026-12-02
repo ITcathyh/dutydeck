@@ -3,7 +3,8 @@ import { useState, useId } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Folder, FolderOpen, ArrowUp, RefreshCw, X, Check, Laptop } from 'lucide-react';
 import { api, type SystemDirectoriesResult } from '../api';
-import { Button, Dialog, IconButton, Input, Spinner, Banner } from './primitives';
+import { Button, Dialog, IconButton, Input, Spinner } from './primitives';
+import { QueryErrorBanner } from './QueryErrorBanner';
 
 export type DirectoryPickerProps = {
   value: string;
@@ -144,9 +145,9 @@ export function DirectoryPicker({
           </Dialog.Header>
           <Dialog.Body className="space-y-3">
             {directoriesQuery.isError && (
-              <Banner tone="danger" action={{ label: '重试', onClick: () => void directoriesQuery.refetch() }}>
+              <QueryErrorBanner query={directoriesQuery}>
                 无法读取目录：{directoriesQuery.error.message}
-              </Banner>
+              </QueryErrorBanner>
             )}
 
             {/* 当前路径与所属主机 */}

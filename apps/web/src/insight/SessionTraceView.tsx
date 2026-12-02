@@ -1,3 +1,4 @@
+import { formatLocalDateTime } from '../lib/format-time';
 import { Activity, ArrowDownWideNarrow, ChevronDown, ChevronRight, ListTree, Search, X } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, DockEvent, Session } from '../api';
@@ -8,7 +9,7 @@ import { Banner, Button, Dialog, EmptyState, IconButton, Input, Spinner, StatusB
 
 const categoryClass: Record<Exclude<TraceCategory, 'all'>, string> = { system: 'bg-muted text-secondary', user: 'bg-info-soft text-info', assistant: 'bg-action-soft text-action', context: 'bg-success-soft text-success', tool: 'bg-warning-soft text-warning', error: 'bg-danger-soft text-danger' };
 const dotClass: Record<Exclude<TraceCategory, 'all'>, string> = { system: 'bg-neutral-solid', user: 'bg-info-solid', assistant: 'bg-action', context: 'bg-success-solid', tool: 'bg-warning-solid', error: 'bg-danger-solid' };
-const date = (at: number | undefined) => at === undefined || !Number.isFinite(at) ? '—' : new Date(at).toLocaleString();
+const date = (at: number | undefined) => at === undefined || !Number.isFinite(at) ? '—' : formatLocalDateTime(at);
 const turnLabel = (id: string) => id === 'unassigned' ? '未关联轮次' : id.startsWith('input:') ? `输入 #${id.slice(6)} 起的轮次` : `轮次 ${id.slice(5)}`;
 
 const tracks: { label: string; categories: TraceRow['category'][] }[] = [{ label: '输入', categories: ['user'] }, { label: '模型', categories: ['assistant'] }, { label: '工具', categories: ['tool'] }, { label: '系统 / 上下文', categories: ['system', 'context', 'error'] }];
