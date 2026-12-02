@@ -1,4 +1,6 @@
-import { larkMemoryEnabled, isLarkGroupChatMemoryPool, isLarkMemoryId, larkMemoryLimits } from '../../memory/store.js';
+import { larkMemoryEnabled, larkMemoryLimits } from '../../memory/model.js';
+import { isLarkGroupChatMemoryPool } from '../../memory/scope.js';
+import { isLarkMemoryId } from '../../memory/content.js';
 import { readLarkConfig } from '../../bots/config.js';
 import type { CallbackHandler } from './button-context.js';
 

@@ -3,8 +3,10 @@ import { createRepositories } from '@dutydeck/storage';
 import type { RelayAskBroker } from '@dutydeck/relay';
 import type { PolicyAction } from '@dutydeck/shared';
 import type { LarkRuntime } from '../listener/listener.js';
-import { buildLarkCard, LarkServiceError, type LarkCardService } from '../api/client.js';
-import { LarkWorkflowInteractions, type LarkInteractionContext, type LarkInteraction } from '../workflow/interactions.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LarkServiceError, type LarkCardService } from '../api/client.js';
+import { LarkWorkflowInteractions } from '../workflow/interactions.js';
+import type { LarkInteractionContext, LarkInteraction } from '../workflow/types.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {

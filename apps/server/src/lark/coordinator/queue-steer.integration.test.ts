@@ -15,10 +15,10 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { LarkTaskInbox, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

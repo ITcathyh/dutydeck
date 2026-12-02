@@ -4,7 +4,7 @@ import type { LarkCommandPrompt } from '../coordinator/core.js';
 import type { CommandServices } from './service-context.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
-import type { LarkCardElement } from '../cards/renderer.js';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 
 export interface CommandContext extends CommandServices {
   route: Extract<LarkCommandRoute, { kind: 'intent' }>;

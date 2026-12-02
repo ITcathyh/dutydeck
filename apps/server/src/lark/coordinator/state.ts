@@ -70,7 +70,7 @@ export class CoordinatorState {
       /** Web 要求登录时提供；「查看详情」据此改为给管理员私信一次性登录链接。 */
       loginLinks?: Pick<LoginLinkStore, 'issue'>;
       /** 按工作区记住的审批规则（审批卡「本工作区允许此类命令」）。 */
-      workspaceApprovals?: import('../workflow/interactions.js').LarkWorkspaceApprovals;
+      workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
       /** 见 LarkWorkflowInteractionsOptions.deferredCloseMs。 */
       deferredCloseMs?: number;
     },

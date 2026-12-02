@@ -4,7 +4,7 @@ import { deliveryPrompt } from '../../prompt/context.js';
 import { collaborationAgentPrompt } from '../../collaboration/cli.js';
 import { layeredWorkbenchPrompt, workbenchAgentPrompt } from '../../work/work-item-tools.js';
 import { stableMemoryCommand } from '../../agent-host/stable-command.js';
-import { larkMemoryToolsPrompt } from '../../memory/store.js';
+import { larkMemoryToolsPrompt } from '../../memory/labels.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 
 const scheduleRequestPrompt = '定时任务：用户要定时或周期性做的事（如“每天 9 点汇总”“每 15 分钟看看有没有结论”“明天 10 点提醒我”）由你直接设置：schedule create 加 --every <分钟数>、--cron \'<五段 cron>\' 或 --at YYYY-MM-DDTHH:mm 其中一个，再加 --prompt \'<到点后要执行的完整指令，只写每次要做的事，不写频率>\'，时间按北京时间；用户点「启用」才开始，结果发回当前对话。修改已有计划先用 schedules 查编号，再用 schedule update <编号> 修改时间或内容；启停用 schedule enable/disable <编号>。同事项已有生效循环计划时，确需再建才加 --additional。循环任务默认每次在新会话里执行，不带本对话历史，只带上一次结果的摘要；只有用户明确要求接着上次的对话做时才加 --mode session。同一原因连续 3 次没做成会自动停用，用户说恢复时先用 schedules 查编号，再 schedule enable <编号>。需要试跑就在本轮直接执行一次，不要建“测试任务”（它会占住计划、挡住正式任务）。不要用 crontab、后台 sleep 或循环脚本代替。';

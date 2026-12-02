@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { taskReportCardElements } from './task-report-card.js';
-import { boundLarkCardElements, buildLarkCard } from '../api/client.js';
+import { boundLarkCardElements, buildLarkCard } from './layout.js';
 
 describe('reported result first line', () => {
   it.each(['waiting', 'blocked'] as const)('keeps %s before the rendered output and action row', status => {

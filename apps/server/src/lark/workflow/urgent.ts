@@ -1,5 +1,5 @@
 import type { LarkCardService } from '../api/client.js';
-import type { LarkInteraction } from './interactions.js';
+import type { LarkInteraction } from './types.js';
 import { larkNotice, type LarkNoticeKind } from '../../bots/notify-tier.js';
 
 export interface LarkUrgentManagerLog {

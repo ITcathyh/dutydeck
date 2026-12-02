@@ -26,30 +26,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { readTaskAttemptResult, type TaskResultRepositories } from '../tasks/results.js';
 import { backgroundSource, installationOwnerTaskActor, isTerminalTaskStatus, RuntimeError, type AgentCapabilities, type AcceptedTask, type ConfigRepository, type ExecutionRepository, type MemoryJob, type MemoryJobRepository, type StartSessionInput, type TaskRequestV1, type AgentConfig, type AgentEvent, type ExecutionActor, type Session, type TaskRecord, type StoredLarkConfig } from '@dutydeck/shared';
-import {
-  isLarkGroupChatMemoryPool,
-  isLarkGroupMemoryPool,
-  larkMemoryScopeOfPool,
-  isLarkMemoryId,
-  larkMemoryEnabled,
-  larkMemoryDedupeKey,
-  larkMemoryFingerprint,
-  LarkMemoryError,
-  larkMemoryLimits,
-  looksLikeLarkMemoryCredential,
-  looksLikeLarkMemoryInjection,
-  matchesLarkMemoryIgnoreRule,
-  normalizeLarkMemoryContent,
-  normalizeLarkMemoryTopic,
-  type LarkMemoryBatchStep,
-  type LarkMemoryEntry,
-  type LarkMemoryIgnoreRule,
-  type LarkMemoryPendingTurn,
-  type LarkMemoryScope,
-  type LarkMemoryState,
-  type LarkMemoryStatus,
-  type LarkMemoryStore
-} from './store.js';
+import { isLarkGroupChatMemoryPool, isLarkGroupMemoryPool, larkMemoryScopeOfPool, type LarkMemoryScope } from './scope.js';
+import { isLarkMemoryId, larkMemoryDedupeKey, looksLikeLarkMemoryCredential, looksLikeLarkMemoryInjection, matchesLarkMemoryIgnoreRule, normalizeLarkMemoryContent, normalizeLarkMemoryTopic } from './content.js';
+import { larkMemoryEnabled, larkMemoryFingerprint, LarkMemoryError, larkMemoryLimits, type LarkMemoryBatchStep, type LarkMemoryEntry, type LarkMemoryIgnoreRule, type LarkMemoryPendingTurn, type LarkMemoryState, type LarkMemoryStatus } from './model.js';
+import type { LarkMemoryStore } from './store.js';
 import { readTokenEfficiencyPolicy } from '../usage/token-efficiency.js';
 import { renderMemoryIndexMetadata, renderMemoryIndex, type LarkMemoryProjection } from './view.js';
 

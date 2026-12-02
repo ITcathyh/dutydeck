@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { BACKGROUND_FOLLOWUP, type AgentEvent } from '@dutydeck/shared';
-import { eventsForRuntimeTask, loadLarkTaskEvents, renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, steeringOutcomeText } from './renderer.js';
+import { eventsForRuntimeTask, loadLarkTaskEvents, steeringOutcomeText } from './task-events.js';
+import { renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements } from './renderer.js';
 
 const at = '2026-10-08T07:44:07.000Z';
 const task = (id: string, status: string): AgentEvent => ({ type: 'task', data: { task: { id, status } }, timestamp: at } as AgentEvent);

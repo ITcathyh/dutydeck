@@ -26,7 +26,8 @@ import { LarkGroupManager } from '../groups/management.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { performLarkCardReconcile } from '../delivery/reconciler.js';
-import { buildLarkCard, LarkServiceError } from '../api/client.js';
+import { buildLarkCard } from './layout.js';
+import { LarkServiceError } from '../api/client.js';
 import { setLarkSessionShareSigner } from './detail-link.js';
 
 const components = (value: any): any[] => {

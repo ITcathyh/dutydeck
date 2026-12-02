@@ -12,7 +12,8 @@ import { hostname, userInfo } from 'node:os';
 import { LarkServiceError } from './errors.js';
 import { parseLarkQuietHours } from './notify-tier.js';
 import { isReceiptReactionEmoji } from './reaction-records.js';
-import { isLarkGroupMemoryScope, larkMemoryEnabled } from '../memory/store.js';
+import { isLarkGroupMemoryScope } from '../memory/scope.js';
+import { larkMemoryEnabled } from '../memory/model.js';
 
 export const isLarkClaudeAutoMemory = (value: unknown): value is LarkClaudeAutoMemory => value === 'inherit' || value === 'off';
 

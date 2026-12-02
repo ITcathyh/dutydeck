@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { hostname, userInfo } from 'node:os';
 import type { ConfigRepository } from '@dutydeck/shared';
 import { describeWebBaseUrlReachability, larkBotsConfigKey, larkCredentialsConfigKey, larkExecutionConfirmed, larkExecutionIdentity, larkPermissionMode, publicLarkConfig, publicLarkConfigs, readLarkConfigs, saveLarkConfig, deleteLarkConfig } from './config.js';
-import { larkMemoryEnabled } from '../memory/store.js';
+import { larkMemoryEnabled } from '../memory/model.js';
 
 const createRepository = (initial: Record<string, string> = {}): ConfigRepository => {
   const store = new Map<string, string>(Object.entries(initial));

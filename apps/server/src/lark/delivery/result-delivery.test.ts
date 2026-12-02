@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentEvent } from '@dutydeck/shared';
-import { loadLarkTaskEvents, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
+import { loadLarkTaskEvents } from '../cards/task-events.js';
+import { renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
 import { prepareLarkResult, deliverLarkStatusReaction, larkResultKey, patchLarkCard, recordLarkResultAuditRejection, replyTextOrSend, sendLarkDeliveryText, sendLarkFile, sendLarkResult, sendLarkBoundMessage, readConfirmedLarkBoundMessage } from './result-delivery.js';
 import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI, reactionDedupeKey } from '../../bots/reaction-records.js';
-import { buildLarkCard, LarkCardService, LarkServiceError } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LarkCardService, LarkServiceError } from '../api/client.js';
 import { sendTaskCard } from '../coordinator/core.js';
 
 const event = (sequence: number, type: AgentEvent['type'], data: any): AgentEvent => ({

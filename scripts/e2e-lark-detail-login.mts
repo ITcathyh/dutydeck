@@ -13,7 +13,7 @@ import { LoginLinkStore } from '../apps/server/src/auth/auth.js';
 import { readLarkConfig, saveLarkConfig } from '../apps/server/src/bots/config.js';
 import { type LarkMessageEvent, type PersistedLarkCardTask } from '../apps/server/src/lark/listener/listener.js';
 import { LarkMessageCoordinator } from '../apps/server/src/lark/coordinator/coordinator.js';
-import { buildLarkCard } from '../apps/server/src/lark/api/client.js';
+import { buildLarkCard } from '../apps/server/src/lark/cards/layout.js';
 import { ArtifactLogger, captureBrowserArtifacts, createCleanup, getGitMetadata, installTermination, resolveArtifactDir } from './lark-e2e-shared.mts';
 
 const scenario = 'e2e-lark-detail-login';

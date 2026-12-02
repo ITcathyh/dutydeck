@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { isTerminalTaskStatus, type ConfigRepository, type TaskRepository } from '@dutydeck/shared';
 import type { LarkInboxRecord } from '../inbox/task-inbox.js';
 import { listLarkInboxFields } from '../inbox/inbox-fields.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 

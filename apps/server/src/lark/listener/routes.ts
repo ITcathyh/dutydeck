@@ -12,14 +12,17 @@ import { registerLarkGroupManagementRoutes, type LarkGroupManager } from '../gro
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { type LarkHookDraft, agentWeightsSchema, larkHookDraftSchema, validateHighRiskPattern, type AgentRepository, type ChannelMappingRepository, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
-import { createLarkCardService, LarkServiceError, larkConfigurationStatus, type LarkBotConfigInput, type LarkCardService, type LarkSendInput, type LarkUpdateInput } from '../api/client.js';
+import { createLarkCardService, LarkServiceError, type LarkBotConfigInput, type LarkCardService, type LarkSendInput, type LarkUpdateInput } from '../api/client.js';
+import { larkConfigurationStatus } from '../api/env-config.js';
 import { detectUnusableOwnerEntries, type ContactLookup } from '../api/owner-identity.js';
 import { backfillBotPromptVersions, defaultHighRiskPattern, deleteLarkConfig, larkExecutionConfirmed, publicLarkConfigs, readLarkConfig, readLarkConfigs, resolveRiskControlModeInput, saveLarkConfig, type SaveLarkConfigInput } from '../../bots/config.js';
 import { LarkLongConnectionListenerPool, type LarkListenerPool } from './listener.js';
 import { installLarkHook, larkHookStatus } from '../security/hooks.js';
 import { registerLarkAgentToolRoutes } from '../../agent-host/routes.js';
 import type { LarkAgentToolsService } from '../agent-tools/tools.js';
-import { larkMemoryEnabled, larkMemoryErrorLabel, type LarkMemoryStore } from '../../memory/store.js';
+import { larkMemoryEnabled } from '../../memory/model.js';
+import { larkMemoryErrorLabel } from '../../memory/labels.js';
+import type { LarkMemoryStore } from '../../memory/store.js';
 import type { LarkMemoryPipeline } from '../../memory/pipeline.js';
 import { OpenPlatformConfigurationJobManager } from '../open-platform/jobs.js';
 import { isValidLarkAppId, larkSlashCommandDefinitions } from '../open-platform/configurator.js';
@@ -40,7 +43,7 @@ const larkError = (reply: FastifyReply, error: unknown) => {
 export interface LarkRoutesOptions {
   polishReply?: ReplyPolish;
   scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
-  workspaceApprovals?: import('../workflow/interactions.js').LarkWorkspaceApprovals;
+  workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
   clearBotModelSettings?: (appId: string) => Promise<void>;
   renameBotModelSettings?: (oldAppId: string, newAppId: string) => Promise<void>;
   participation?: LarkGroupParticipation;

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { TestLarkCoordinator } from './test-fixture.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInteraction } from '../workflow/types.js';
 
 const bot = (patch: Partial<StoredLarkConfig> = {}) => ({ appId: 'cli_rules', appSecret: 'fake-secret', listening: true, allowedUsers: [], allowedEmails: [], allowedBots: [], highRiskAllowedUsers: [], highRiskAllowedEmails: [], ...patch });
 const record = { appId: 'cli_rules', sessionId: 'ses_one', taskId: 'task_one', turn: 1, event: { chatId: 'oc_group', chatType: 'group', messageId: 'om_1', senderOpenId: 'ou_alice' } } as unknown as LarkInteraction;

@@ -13,8 +13,8 @@ import type { AgentConfig, DriverContext, DriverFactory } from '@dutydeck/shared
 import { LarkGroupManager } from '../groups/management.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/renderer.js';
-import { buildLarkCard } from '../api/client.js';
+import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 /**
  * 旧会话启动器版本变化（ACP_LAUNCHER_VERSION_CHANGED）发生在任务提交前：

@@ -12,7 +12,7 @@ import { childEnvironment } from '../../../../../packages/shared/runtime/child-e
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 /**
  * 服务重启切断的一轮自动重投（真实 Runtime + SQLite，按守护进程重启的顺序关停再打开）。

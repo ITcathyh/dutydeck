@@ -9,7 +9,7 @@ import type { AgentConfig, DriverFactory, NormalizedDriverEvent } from '@dutydec
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 /**
  * 结果未知的一轮：提醒卡（真实 Runtime + SQLite，按守护进程重启的顺序关停再打开）。

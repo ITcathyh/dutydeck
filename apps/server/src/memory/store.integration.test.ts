@@ -13,7 +13,8 @@ import type { AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../bots/config.js';
 import type { LarkMessageEvent } from '../lark/listener/listener.js';
-import { larkMemoryScope, LarkMemoryStore } from './store.js';
+import { larkMemoryScope } from './scope.js';
+import { LarkMemoryStore } from './store.js';
 import { LarkMemoryProjection } from './view.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];

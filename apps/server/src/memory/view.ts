@@ -7,16 +7,10 @@
 export { stableMemoryCommand } from '../agent-host/stable-command.js';
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-  LarkMemoryError,
-  formatTime,
-  larkMemoryLimits,
-  type LarkMemoryEntry,
-  type LarkMemoryScope,
-  type LarkMemorySource,
-  type LarkMemoryState,
-  type LarkMemoryStore,
-} from './store.js';
+import { LarkMemoryError, larkMemoryLimits, type LarkMemoryEntry, type LarkMemorySource, type LarkMemoryState } from './model.js';
+import { formatTime } from './labels.js';
+import type { LarkMemoryScope } from './scope.js';
+import type { LarkMemoryStore } from './store.js';
 
 const sourceLabels: Record<LarkMemorySource, string> = {
   user: '用户',

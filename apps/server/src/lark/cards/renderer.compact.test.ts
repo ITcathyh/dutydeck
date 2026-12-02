@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@dutydeck/shared';
-import { busyProgressSummary, renderLarkCardElements, renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, renderLarkTrace } from './renderer.js';
-import { buildLarkCard } from '../api/client.js';
+import { busyProgressSummary } from './tool-presentation.js';
+import { renderLarkCardElements, renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, renderLarkTrace } from './renderer.js';
+import { buildLarkCard } from './layout.js';
 
 // 精简过程卡（compactTrace）：历史阶段与当前阶段都退化为标题行，
 // 不输出任何 trace_tool_* 元素或 collapsible_panel；完整记录导出不受影响。

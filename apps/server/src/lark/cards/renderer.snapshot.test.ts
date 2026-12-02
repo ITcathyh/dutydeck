@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@dutydeck/shared';
 import { renderLarkCardElements, renderLarkTrace } from './renderer.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from './layout.js';
 
 // 卡片视觉快照：锁住 trace 卡片的完整 JSON 输出，任何渲染改动都会让快照失败。
 // traceElapsed 对进行中的工具用 Date.now() 计算耗时，这里用 fake timers 固定当前时间，

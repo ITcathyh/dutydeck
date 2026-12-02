@@ -8,8 +8,8 @@ import { runtimeStateKeys, readTaskReportSafely, taskReportAttentionText, botApp
 import { larkResultDeliveryIssues } from './reconciler.js';
 import { larkListenerStatusKey, type LarkListenerStatus } from '../../bots/listener-status.js';
 import { type StoredLarkConfig } from '../../bots/config.js';
-import { larkMemoryEnabled } from '../../memory/store.js';
-import type { LarkMemoryState } from '../../memory/store.js';
+import { larkMemoryEnabled } from '../../memory/model.js';
+import type { LarkMemoryState } from '../../memory/model.js';
 import { checkLarkMemory } from '../../doctor/checks.js';
 import { readWatchFindings, WATCH_PREFIX, type WatchReceiver, type WatchScope, type WatchSignal } from '../../doctor/watch.js';
 

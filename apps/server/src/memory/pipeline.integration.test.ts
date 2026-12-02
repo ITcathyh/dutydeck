@@ -13,7 +13,9 @@ import { PromptNotWrittenError, type AgentConfig, type PermissionMode } from '@d
 import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 import { larkBotsConfigKey, readLarkConfigs, type StoredLarkConfig } from '../bots/config.js';
 import type { LarkMessageEvent } from '../lark/listener/listener.js';
-import { larkMemoryScope, larkMemoryFingerprint, LarkMemoryStore } from './store.js';
+import { larkMemoryScope } from './scope.js';
+import { larkMemoryFingerprint } from './model.js';
+import { LarkMemoryStore } from './store.js';
 import { LarkMemoryProjection } from './view.js';
 import { LarkMemoryPipeline } from './pipeline.js';
 

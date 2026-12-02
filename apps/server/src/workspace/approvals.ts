@@ -4,7 +4,7 @@ import { isAbsolute, parse } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RuntimeError, deriveWorkspaceApprovalRule, matchWorkspaceApprovalRules, type PermissionRequestData, type Session, type WorkspaceApprovalRule, type WorkspaceApprovalRuleRepository } from '@dutydeck/shared';
-import type { LarkWorkspaceApprovalScope, LarkWorkspaceApprovals } from '../lark/workflow/interactions.js';
+import type { LarkWorkspaceApprovalScope, LarkWorkspaceApprovals } from '../lark/workflow/types.js';
 
 export interface WorkspaceApprovalOptions {
   rules: WorkspaceApprovalRuleRepository;

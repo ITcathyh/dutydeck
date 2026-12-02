@@ -19,7 +19,8 @@ import { prepareSkillPrompt } from '../../prompt/skill-delivery.js';
 import { ReadonlyParticipationDecider } from '../participation/readonly-decider.js';
 import { PluginStore } from '../../plugins/store.js';
 import { LarkConfirmCards } from '../cards/confirm-cards.js';
-import { buildLarkCard, larkCardRequestBytes, larkCardSafeLimits, LarkServiceError } from '../api/client.js';
+import { buildLarkCard, larkCardRequestBytes, larkCardSafeLimits } from '../cards/layout.js';
+import { LarkServiceError } from '../api/client.js';
 import { alarmDecisionId, alarmDispatchView, alarmIntroKey, alarmPromptView, cardRecallLineView, confirmCardView, createAlarmHarness, inboxAdoptionView, recallLineView, SCENARIO_BOT, SCENARIO_CHAT, SCENARIO_MEMBER,
   SCENARIO_REQUESTER, waitFor, type AlarmHarness, type AlarmHarnessOptions } from './pack.test-helpers.js';
 

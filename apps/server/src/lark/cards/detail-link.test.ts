@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLarkSessionShareSigner } from './detail-link.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from './layout.js';
 
 const disposers: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); });

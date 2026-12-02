@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderLarkVerificationElement } from './renderer.js';
+import { renderLarkVerificationElement } from './verification-element.js';
 
 const suffix = '\n…（内容过长，已截断）';
 const limit = 120;

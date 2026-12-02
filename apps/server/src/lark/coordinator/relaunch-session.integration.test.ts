@@ -13,7 +13,7 @@ import { LoginLinkStore } from '../../auth/auth.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 /**
  * 卡住的任务在飞书里转到新会话（P0-1）。

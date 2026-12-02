@@ -17,8 +17,8 @@ import type { AgentConfig, VerificationResponse } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
-import { LARK_VERIFICATION_ELEMENT_ID, renderLarkVerificationElement } from '../cards/renderer.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LARK_VERIFICATION_ELEMENT_ID, renderLarkVerificationElement } from '../cards/verification-element.js';
 import { availableLarkCardActions, larkCardActionBudget } from '../../bots/card/card-actions.js';
 
 const record = (patch: Partial<VerificationResponse> = {}): VerificationResponse => ({

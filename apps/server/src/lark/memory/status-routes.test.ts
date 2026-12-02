@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigRepository } from '@dutydeck/shared';
 import { saveLarkConfig } from '../../bots/config.js';
 import { mountLarkRoutes } from '../listener/routes.js';
-import { LarkMemoryStore, type LarkMemoryStatus } from '../../memory/store.js';
+import { LarkMemoryStore } from '../../memory/store.js';
+import type { LarkMemoryStatus } from '../../memory/model.js';
 import { LarkMemoryPipeline } from '../../memory/pipeline.js';
 
 describe('GET /api/lark/bots/:appId/memory/status', () => {

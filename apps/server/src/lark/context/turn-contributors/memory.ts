@@ -1,6 +1,7 @@
 import { readLarkConfigs } from '../../../bots/config.js';
 import { withLarkContextReadTimeout } from '../../agent-tools/context-read-timeout.js';
-import { larkMemoryEnabled, isLarkGroupMemoryPool, larkMemoryScope, type LarkMemoryEntry, type LarkMemoryScope } from '../../../memory/store.js';
+import { larkMemoryEnabled, type LarkMemoryEntry } from '../../../memory/model.js';
+import { isLarkGroupMemoryPool, larkMemoryScope, type LarkMemoryScope } from '../../../memory/scope.js';
 import { relevantMemoryBudget, renderLarkMemoryInjection, renderMemoryIndex } from '../../../memory/view.js';
 import { larkMessageAnchor } from '../../inbox/message-anchor.js';
 import { memoryUnavailablePrompt } from '../prompt-contributors.js';

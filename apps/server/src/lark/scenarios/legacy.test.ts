@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { larkScenarioAdoptionOf, legacyConfirmAliases, persistedRecallLine } from './legacy.js';
 
 describe('升级前的数据兼容读取', () => {

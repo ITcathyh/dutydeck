@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { LarkServiceError, type LarkCardService } from '../api/client.js';
-import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta, type LarkCardElement } from './renderer.js';
+import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta, type LarkCardElement } from './renderer-errors.js';
 import { QUEUE_SUMMARY_ELEMENT_ID } from '../coordinator/queue-summary.js';
 
 type CardUpdate = Parameters<LarkCardService['update']>[0];

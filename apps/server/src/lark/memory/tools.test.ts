@@ -4,7 +4,9 @@ import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError, type Session } from '@dutydeck/shared';
 import { AgentGroupToolError, LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../agent-tools/tools.js';
 import { larkBotsConfigKey } from '../../bots/config.js';
-import { larkGroupMemoryPool, LarkMemoryStore, larkMemoryKey, larkMemoryScope } from '../../memory/store.js';
+import { larkGroupMemoryPool, larkMemoryScope } from '../../memory/scope.js';
+import { LarkMemoryStore } from '../../memory/store.js';
+import { larkMemoryKey } from '../../memory/model.js';
 import { larkMemoryToolsPath, registerLarkMemoryTools } from './tools.js';
 
 const apps: ReturnType<typeof Fastify>[] = [];

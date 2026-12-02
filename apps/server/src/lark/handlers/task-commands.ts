@@ -1,6 +1,6 @@
 import { larkSteeringUnknownNote } from '../coordinator/task-recovery.js';
 import { deferredConfirmationId, type PolicyAction } from '@dutydeck/shared';
-import { steeringOutcomeText } from '../cards/renderer.js';
+import { steeringOutcomeText } from '../cards/task-events.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import { escapeLarkPromptEcho, renderQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
 import { larkTaskTitle } from '../coordinator/core.js';

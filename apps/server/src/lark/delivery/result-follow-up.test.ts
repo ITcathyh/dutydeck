@@ -17,7 +17,7 @@ import type { AgentConfig } from '@dutydeck/shared';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { larkCardFollowUpPrompt } from '../../bots/card/card-actions.js';
 import { prepareLarkResult } from './result-delivery.js';
 import { SessionAutomationService } from '../../automation/session-automation.js';

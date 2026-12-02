@@ -21,9 +21,9 @@ import type { AgentConfig, VerificationResponse } from '@dutydeck/shared';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from '../workflow/interactions.js';
-import { buildLarkCard } from '../api/client.js';
-import { LARK_VERIFICATION_ELEMENT_ID } from '../cards/renderer.js';
+import type { LarkInteraction } from '../workflow/types.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LARK_VERIFICATION_ELEMENT_ID } from '../cards/verification-element.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });

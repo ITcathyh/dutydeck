@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { larkConclusionHeadline, larkElapsedLabel, larkStoppedAtLabel, larkUserStatus } from './status.js';
-import { larkCardNeedsYou, larkCardResultMarkdown } from '../api/client.js';
+import { larkCardNeedsYou, larkCardResultMarkdown } from './layout.js';
 
 describe('larkUserStatus', () => {
   it('maps internal states to the five user-visible statuses', () => {

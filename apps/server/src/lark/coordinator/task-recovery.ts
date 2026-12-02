@@ -6,7 +6,7 @@ import { sendLarkResult, type DeliveryTarget } from '../delivery/result-delivery
 import { larkRelaunchLabels, larkReplayLabels } from '../../bots/card/card-actions.js';
 import { isRestartInterruption, larkHeldReason, larkInterruptionSummary, type LarkHeldCause } from './turn-redispatch.js';
 import type { LarkCardInput, LarkCardService, LarkWriteGuard } from '../api/client.js';
-import { isLarkMessageUnupdatable } from '../cards/renderer.js';
+import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import type { LarkUrgentManager } from '../workflow/urgent.js';
 import type { LarkQueries, LarkRecovery } from '../listener/runtime.js';
 

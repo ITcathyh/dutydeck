@@ -2,7 +2,7 @@ import { groupLarkTasksByMatter } from './task-dashboard.js';
 import { describe, expect, it } from 'vitest';
 import { buildLarkTaskDashboard, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from './task-dashboard.js';
 import { parseLarkCardActionValue } from '../../bots/card/card-actions.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 
 const entry = (overrides: Partial<LarkTaskDashboardEntry> = {}): LarkTaskDashboardEntry => ({
   taskId: 'task_internal',

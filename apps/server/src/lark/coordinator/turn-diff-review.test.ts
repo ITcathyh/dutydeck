@@ -13,7 +13,7 @@ import type { AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import { larkBotsConfigKey, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { buildLarkCard } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { LarkConfirmCards } from '../cards/confirm-cards.js';
 import { setLarkTurnDiffSigner } from '../cards/detail-link.js';
 import { larkTurnDiffElement, requestLarkTurnDiffReview } from './turn-diff.js';

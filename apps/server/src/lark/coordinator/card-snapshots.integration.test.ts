@@ -25,7 +25,8 @@ import { UsageLedger } from '../../usage/ledger.js';
 import { larkBotsConfigKey, larkExecutionIdentity, type StoredLarkConfig } from '../../bots/config.js';
 import type { PersistedLarkCardTask } from './coordinator.js';
 import { LarkLongConnectionListener } from '../listener/listener.js';
-import { larkMemoryScope, LarkMemoryStore } from '../../memory/store.js';
+import { larkMemoryScope } from '../../memory/scope.js';
+import { LarkMemoryStore } from '../../memory/store.js';
 
 // 注册到 EventDispatcher 的处理函数，就是线上收到事件时调用的那一个。
 const larkSdk = vi.hoisted(() => ({ handlers: {} as Record<string, (event: any) => unknown> }));

@@ -17,7 +17,7 @@ import { LarkMessageCoordinator } from '../coordinator/coordinator.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { saveLarkConfig, larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkInteraction } from './interactions.js';
+import type { LarkInteraction } from './types.js';
 import { LarkServiceError, createLarkCardService } from '../api/client.js';
 
 const cleanups: Array<() => Promise<void>> = [];

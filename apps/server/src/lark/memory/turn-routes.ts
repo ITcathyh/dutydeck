@@ -5,7 +5,9 @@
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { RuntimeError } from '@dutydeck/shared';
-import { isLarkPerGroupMemoryPool, type LarkMemoryEntry, type LarkMemoryStore } from '../../memory/store.js';
+import { isLarkPerGroupMemoryPool } from '../../memory/scope.js';
+import type { LarkMemoryEntry } from '../../memory/model.js';
+import type { LarkMemoryStore } from '../../memory/store.js';
 
 export interface LarkMemoryTurnRoutesOptions {
   store: Pick<LarkMemoryStore, 'turn' | 'turns' | 'remove'>;

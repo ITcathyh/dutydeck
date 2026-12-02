@@ -6,7 +6,7 @@ import type { LarkMemoryPipeline } from '../../../memory/pipeline.js';
 import type { LarkCardInput } from '../../api/client.js';
 import type { ListenerLog } from '../../listener/listener.js';
 import type { composeLarkDispatchPrompt } from '../prompt-contributors.js';
-import type { LarkCardElement } from '../../cards/renderer.js';
+import type { LarkCardElement } from '../../cards/renderer-errors.js';
 import type { LarkCardCapabilities } from '../../../bots/card/card-actions.js';
 import type { TerminalState } from '../../coordinator/terminal-plan.js';
 

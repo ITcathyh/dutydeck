@@ -11,7 +11,9 @@ import {
   larkMemoryPipelineRules,
   parseLastJsonBlock
 } from './pipeline.js';
-import { LarkMemoryError, larkMemoryLimits, larkMemoryScope, LarkMemoryStore, type LarkMemoryEntry } from './store.js';
+import { LarkMemoryError, larkMemoryLimits, type LarkMemoryEntry } from './model.js';
+import { larkMemoryScope } from './scope.js';
+import { LarkMemoryStore } from './store.js';
 
 const scope = { appId: 'cli_bot', chatId: 'oc_group', pool: 'oc_group' };
 

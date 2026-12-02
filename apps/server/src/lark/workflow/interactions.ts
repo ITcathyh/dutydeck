@@ -1,166 +1,81 @@
-import type { LarkPermissionControl, LarkQueries, LarkRecovery, LarkRuntimeReliability } from '../listener/runtime.js';
-import { clearTaskReportSafely } from '@dutydeck/shared';
-import { formatUnknownTaskTime as deadlineText } from '../../tasks/resolution.js';
-import { larkMessageAnchor } from '../inbox/message-anchor.js';
-import { describeLarkTaskRecovery } from '../coordinator/task-recovery.js';
-import { readLarkConfig } from '../../bots/config.js';
-import { cleanPermissionRejectReason, freeTextInputMaxBytes, freeTextInputMaxLength, freeTextInputViolation, permissionDisplayText, permissionRejectReasonHint, permissionRejectReasonMaxLength, timeLoop } from '@dutydeck/shared';
-import { createHash, randomUUID } from 'node:crypto';
-import type { AgentEvent, ConfigRepository, PermissionRequestData, PolicyAction } from '@dutydeck/shared';
-import type { RelayAskBroker, RelayAskChoice, RelayDeferredAsk } from '@dutydeck/relay';
-import type { LarkMessageEvent, ListenerLog } from '../listener/listener.js';
-import { LarkServiceError, buildLarkCard, larkCardSafeLimits, larkCardRequestBytes } from '../api/client.js';
-import type { LarkCardService } from '../api/client.js';
-import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
-import { countCardComponents } from '../../bots/card/card-elements.js';
-import { isBotSenderType, isGroupChat, renderGroupMention } from '../../bots/card-mentions.js';
-import { isLarkMessageUnupdatable, type LarkCardElement } from '../cards/renderer.js';
-import { sendLarkFile } from '../delivery/result-delivery.js';
-import { renderQuestionMarkdown } from '../cards/ask-markdown.js';
+import type { RelayAskChoice, RelayAskBroker, RelayDeferredAsk } from '@dutydeck/relay';
+import { renderGroupMention, isGroupChat, isBotSenderType } from '../../bots/card-mentions.js';
+import {
+  type ConfigRepository,
+  type PolicyAction,
+  type PermissionRequestData,
+  type AgentEvent,
+  permissionDisplayText,
+  timeLoop,
+  clearTaskReportSafely,
+  freeTextInputViolation,
+  freeTextInputMaxLength,
+  cleanPermissionRejectReason,
+  permissionRejectReasonMaxLength
+} from '@dutydeck/shared';
+import type {
+  LarkInteraction,
+  LarkWorkspaceApprovals,
+  LarkWorkflowInteractionsOptions,
+  LarkWorkflowUrgentOptions,
+  LarkInteractionContext,
+  LarkAutoApprovalSource
+} from './types.js';
+import { LarkServiceError, type LarkCardService } from '../api/client.js';
+import { randomUUID, createHash } from 'node:crypto';
+import type { ListenerLog, LarkMessageEvent } from '../listener/listener.js';
 import { LarkUrgentManager, type LarkUrgentCheckResult } from './urgent.js';
-import { larkCommandEcho } from '../commands/commands.js';
-import { escapeLarkPromptEcho } from '../coordinator/queue-summary.js';
-import { redactTraceText } from '../../platform/secret-redaction.js';
-import { testRegexWithTimeout } from '@dutydeck/acp-client/regex-timeout';
+import type { LarkPermissionControl, LarkQueries, LarkRecovery, LarkRuntimeReliability } from '../listener/runtime.js';
+import {
+  pastDeadline,
+  shanghaiClock,
+  timeoutHours,
+  rejectReasonSummary,
+  withRejectReason,
+  hasDeadline,
+  larkPermissionTimeoutMs,
+  larkPermissionReminderAfterMs,
+  maxMentionedApprovers,
+  larkPermissionTimeoutReason,
+  clearOfHighRisk,
+  sessionAllowKey,
+  approvalMentionWindowMs,
+  workspaceRuleNotice,
+  permissionDeadlineNotice,
+  confirmationDeadline,
+  workspaceRuleLabel
+} from './permission-policy.js';
+import { planStaleText, planClosedText, planPendingElements, type LarkPlanDecision } from '../coordinator/plan-flow.js';
+import { describeLarkTaskRecovery } from '../coordinator/task-recovery.js';
+import { formatUnknownTaskTime as deadlineText } from '../../tasks/resolution.js';
+import { readLarkConfig } from '../../bots/config.js';
+import {
+  questionElement,
+  intentElements,
+  button,
+  rejectReasonForm,
+  multipleChoiceForm,
+  singleChoiceElements,
+  otherAnswerForm,
+  freeTextForm,
+  askChoiceLabels,
+  askFullTextNotice,
+  structuredCardBudgetHeadroomBytes,
+  askFullText
+} from './ask-cards.js';
+import { isLarkMessageUnupdatable, type LarkCardElement } from '../cards/renderer-errors.js';
 import { permissionIntent } from '../coordinator/permission-intent.js';
-import { planClosedText, planPendingElements, planStaleText, type LarkPlanDecision } from '../coordinator/plan-flow.js';
+import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
+import { larkMessageAnchor } from '../inbox/message-anchor.js';
+import { buildLarkCard, larkCardRequestBytes, larkCardSafeLimits } from '../cards/layout.js';
+import { countCardComponents } from '../../bots/card/card-elements.js';
+import { sendLarkFile } from '../delivery/result-delivery.js';
+import { escapeLarkPromptEcho } from '../coordinator/queue-summary.js';
+import { larkCommandEcho } from '../commands/commands.js';
+import { redactTraceText } from '../../platform/secret-redaction.js';
 
 export { countCardComponents } from '../../bots/card/card-elements.js';
 
-/**
- * 询问（ask）问题正文保留 Markdown 网页链接，改用 markdown 元素；
- * 授权（permission）问题来自受控命令拼装，不需要任何 Markdown，继续用 plain_text。
- */
-const questionElement = (kind: LarkInteraction['kind'], question: string): LarkCardElement => {
-  const content = kind === 'ask' ? question : question.slice(0, 6000);
-  return kind !== 'permission'
-    ? { tag: 'markdown', content: renderQuestionMarkdown(content) }
-    : { tag: 'div', text: { tag: 'plain_text', content } };
-};
-
-export interface LarkInteractionContext {
-  appId: string;
-  sessionId: string;
-  taskId: string;
-  /** 与任务进度卡使用同一份标题；旧记录缺省时沿用原卡名称。 */
-  taskName?: string;
-  turn: number;
-  event: LarkMessageEvent;
-}
-export interface LarkInteraction extends LarkInteractionContext {
-  id: string;
-  boot: string;
-  /** plan：先出计划的计划卡，挂在计划轮的结果卡上；不随服务重启失效，按 24 小时上限过期。 */
-  kind: 'ask' | 'permission' | 'result' | 'plan';
-  nativeId: string;
-  question: string;
-  state: 'pending' | 'resolving' | 'answered' | 'approved' | 'rejected' | 'expired' | 'accepted' | 'needs_changes';
-  cardId?: string;
-  /** Ordinary durable Ask: one platform delivery attempt, including an unknown outcome. */
-  relayDeliveryStartedAt?: string;
-  relatedCardIds?: string[];
-  expiresAt?: string;
-  updatedAt: string;
-  handledBy?: string;
-  actorId?: string;
-  /** ask 渲染时是否带结构化选项（单选/多选）；缺省为自由文本问答 */
-  structured?: boolean;
-  /** Persisted confirmation, detached from the original relay waiter and boot. */
-  deliveryAttempts?: number;
-  deliveryRetryAt?: number;
-  durable?: { choices: RelayAskChoice[]; snapshot: { prompt: string; cwd: string; scopeId: string }; answer?: string; selected?: string[] };
-  /** structured=true 时是否多选；缺省/false 为单选 */
-  multiple?: boolean;
-  /** 已加急时间戳（ISO 字符串），每条卡片最多加急一次 */
-  urgentAt?: string;
-  /** 卡片创建并绑定时间戳 */
-  cardCreatedAt?: string;
-  /** 目标提问/审批人 openId（缺省为 context.event.senderOpenId） */
-  targetUserId?: string;
-  /** permission 无人处理满 30 分钟后的提醒已发出的时间戳，每条审批最多提醒一次 */
-  remindedAt?: string;
-  /** permission 超过 24 小时上限仍无人处理、已自动拒绝的时间戳；expired 状态下据此区分「已过期」与「已失效」 */
-  timedOutAt?: string;
-  /** 审批卡顶部那句「要做什么」，由工具类别和参数确定性生成；升级前的记录没有 */
-  intent?: string;
-  /** 可以「本会话允许」时这条命令的精确匹配键；高危、被脱敏或被截断的命令不设，卡上也不给按钮 */
-  sessionAllowKey?: string;
-  /** 可以「本工作区允许此类命令」时推导出的规则；高危、非原文命令、非飞书真人发起的轮次不设，卡上也不给按钮 */
-  workspaceRule?: { workspace: string; pattern: string };
-  /** 拒绝时附带的说明摘要（已脱敏、单行、截断），终态卡文案据此显示 */
-  rejectReason?: string;
-  /** 建卡时群 @ 开关是否开启；截止前提醒据此决定要不要 @ */
-  groupMention?: boolean;
-  /** plan：用户在计划卡上的决定与修改意见，进入 resolving 时写入，重启后据此补完提交 */
-  decision?: LarkPlanDecision;
-  feedback?: string;
-  /** ask 实际展示的正文、选项与全文附件提示，关闭卡复用同一份内容。 */
-  askContentElements?: LarkCardElement[];
-  /** 原卡的可操作元素，用于提交失败后的原位恢复。 */
-  askPendingElements?: LarkCardElement[];
-  /** 建卡时的显示模式，终态重绘和重启修复沿用。 */
-  adhdMode?: boolean;
-  /** 终态卡回执和有界重试记录，保存在已有配置记录中。 */
-  closeMessage?: string;
-  answerLabel?: string;
-  closeAttempts?: number;
-  closeRetryAt?: number;
-  cardClosedAt?: string;
-}
-/**
- * 权限卡审批硬上限：任务一直等审批，超过这个时长仍无人处理才自动拒绝。
- * 用户离开几个小时回来仍能批准；上限只防一张没人点的卡无限期堵住同一会话后面的任务。
- */
-export const larkPermissionTimeoutMs = 24 * 60 * 60_000;
-/** 审批发出后无人处理满这个时长，在原话题提醒一次；任务继续等待。 */
-export const larkPermissionReminderAfterMs = 30 * 60_000;
-const timeoutHours = larkPermissionTimeoutMs / 3_600_000;
-/** 超时拒绝时交给 Agent 的原因（PTY 驱动会把它作为拒绝说明转告 CLI）。 */
-export const larkPermissionTimeoutReason = `超过 ${timeoutHours} 小时未处理，已自动拒绝`;
-/** 工作区规则在卡片上的写法：行内代码，规则里的反引号去掉。 */
-const workspaceRuleLabel = (pattern: string) => `\`${larkCommandEcho(pattern, 200).replace(/`/g, '')}\``;
-/** 「本工作区允许此类命令」的范围与风险：前缀规则覆盖的是项目脚本，脚本内容由仓库决定。 */
-const workspaceRuleNotice = (pattern: string) => {
-  const shown = workspaceRuleLabel(pattern);
-  return `「本工作区允许此类命令」由机器人所有者或管理员设置：之后这个机器人在上面这个目录里执行 ${shown}（只带允许的参数）都会自动允许（其他机器人不受影响），服务重启后仍有效，可在 Web 设置或 \`dutydeck settings approval-rules\` 撤销。`
-    + `风险：规则只看命令文字，不看命令实际执行什么，例如允许 ${shown} 后，Agent 改了 package.json 里的脚本，就能借这条命令执行任意代码。`;
-};
-/** 审批卡上说明等待与上限的那一行。 */
-const permissionDeadlineNotice = (expiresAt: string) =>
-  `任务会一直等待审批：${larkPermissionReminderAfterMs / 60_000} 分钟无人处理会提醒一次，超过 ${timeoutHours} 小时未处理才自动拒绝（${deadlineText(expiresAt)}）。`;
-/** 审批卡顶部的意图摘要；升级前的记录没有，不渲染。 */
-const intentElements = (record: Pick<LarkInteraction, 'kind' | 'intent'>): LarkCardElement[] =>
-  record.kind === 'permission' && record.intent ? [{ tag: 'div', text: { tag: 'plain_text', content: record.intent } }] : [];
-/** 同一任务连续来审批时，60 秒内只在第一张卡上 @ 人。 */
-const approvalMentionWindowMs = 60_000;
-/** 发起人不能批准时，一张卡最多 @ 几位被授予高风险审批的成员。 */
-const maxMentionedApprovers = 3;
-/** 北京时间的 HH:MM，与 coordinator-cards 的卡片时间同一写法。 */
-const shanghaiClockFormat = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-export const shanghaiClock = (at: number) => shanghaiClockFormat.format(at);
-/**
- * 这条带命令的请求是否确定不高危：未配置高危正则、匹配超时或出错都按可能高危处理。
- * 与执行端拦截同一口径：标题和各项事实逐行拼起来，放进带硬超时的隔离线程匹配。
- * 正则由部署者配置，灾难性回溯不能卡住服务主线程。每条请求都重新跑，不缓存结论。
- */
-const clearOfHighRisk = async (request: PermissionRequestData, highRiskPattern?: string) => {
-  const operation = request.operation;
-  if (!operation?.command || !highRiskPattern) return false;
-  const facts = [request.title, operation.cwd ?? '', operation.resource ?? '', operation.command];
-  return !await testRegexWithTimeout(highRiskPattern, facts.join('\n')).catch(() => true);
-};
-/**
- * 「本会话允许此命令」的精确匹配键：目录、资源、命令逐字相同才算同一条。
- * 执行端交来的是脱敏、截断后的事实，被脱敏或截断过的命令已经不能逐字比对；高危的命令也不给。
- * 这几种情况都不给按钮，宁可每次都问。
- */
-const sessionAllowKey = (request: PermissionRequestData, riskCleared: boolean) => {
-  const operation = request.operation;
-  if (!operation?.command || !riskCleared) return undefined;
-  const facts = [operation.cwd ?? '', operation.resource ?? '', operation.command];
-  if (facts.some(fact => fact.includes('[REDACTED]') || fact.endsWith('…'))) return undefined;
-  return createHash('sha256').update(facts.join('\0')).digest('hex');
-};
 /** 文字回复对上某个选项：忽略大小写与首尾空白后等于选项文本、提交值或序号，返回该选项的提交值。 */
 const matchChoice = (choices: RelayAskChoice[], text: string) => {
   const reply = text.trim().toLowerCase();
@@ -168,15 +83,6 @@ const matchChoice = (choices: RelayAskChoice[], text: string) => {
   return choice ? choice.value ?? choice.label : undefined;
 };
 const mentions = (openIds: string[]) => openIds.map(renderGroupMention).filter(Boolean).join(' ');
-/** 审批与计划卡共用的时限：30 分钟提醒、24 小时上限。 */
-const hasDeadline = (record: LarkInteraction) => record.kind === 'permission' || record.kind === 'plan';
-const pastDeadline = (record: LarkInteraction, now = Date.now()) => hasDeadline(record) && Boolean(record.expiresAt) && Date.parse(record.expiresAt!) <= now;
-/**
- * 持久确认没人点的截止时间，与审批、计划卡同为 24 小时：第二天回来仍能点，再久原请求多半已过时。
- * 升级前登记的记录没有 expiresAt，按发卡时间（没有就按最后更新时间）推算。
- */
-const confirmationDeadline = (record: LarkInteraction) => record.expiresAt ? Date.parse(record.expiresAt)
-  : Date.parse(record.cardCreatedAt ?? record.updatedAt) + larkPermissionTimeoutMs;
 const interactionPrefix = 'lark.interaction.';
 const prefix = (appId: string) => `${interactionPrefix}${appId}.`;
 /** 只读：所有机器人下仍在等人点按钮的计划卡与验收卡。「待处理」汇总用，是否仍有效由调用方对照任务状态判断。 */
@@ -185,148 +91,6 @@ export async function listPendingLarkDecisionCards(store: Pick<ConfigRepository,
     .filter(record => (record.kind === 'plan' || record.kind === 'result') && record.state === 'pending');
 }
 const stale = () => new LarkServiceError('LARK_INTERACTION_EXPIRED', '此操作已处理或失效。请发送 `/status` 查看任务状态，不要重复操作旧卡。', 409);
-const button = (record: LarkInteraction, action: string, label: string): LarkCardElement => ({
-  tag: 'button', element_id: `workflow_${action}`, text: { tag: 'plain_text', content: label }, type: action === 'approve' ? 'primary' : 'default',
-  behaviors: [{ type: 'callback', value: { dutydeck_workflow: action, request_id: record.id, generation: record.boot } }]
-});
-
-/** 「拒绝并说明」：JSON 2.0 表单，input 提交值在 form_value.reason，回调与「拒绝」同一个动作。 */
-const rejectReasonForm = (record: LarkInteraction): LarkCardElement => ({
-  tag: 'form', element_id: 'workflow_reject_form', name: `workflow_reject_${record.id}`,
-  direction: 'vertical', vertical_spacing: '8px', margin: '0px',
-  elements: [
-    { tag: 'input', element_id: 'workflow_reject_input', name: 'reason',
-      input_type: 'multiline_text', max_length: permissionRejectReasonMaxLength,
-      placeholder: { tag: 'plain_text', content: `${permissionRejectReasonHint}留空等同于「拒绝」` } },
-    { tag: 'button', element_id: 'workflow_reject_submit', type: 'default',
-      text: { tag: 'plain_text', content: '拒绝并说明' }, form_action_type: 'submit',
-      behaviors: [{ type: 'callback', value: { dutydeck_workflow: 'reject', request_id: record.id, generation: record.boot } }] }
-  ]
-});
-
-/** 终态文案里的拒绝说明：先脱敏再折成一行并截断；转义在渲染处做。 */
-const rejectReasonSummary = (reason: string) => larkCommandEcho(permissionDisplayText(reason, [], freeTextInputMaxBytes), 120);
-const withRejectReason = (message: string, reason?: string) => reason ? `${message}\n\n原因：${escapeLarkPromptEcho(reason)}` : message;
-
-/** 「其他」文字输入：选项之外的答案。表单字段名 other，与选项值 answer 分开，旧卡片没有这个字段。 */
-const otherAnswerInput: LarkCardElement = {
-  tag: 'input', element_id: 'workflow_answer_other', name: 'other', input_type: 'multiline_text', max_length: freeTextInputMaxLength,
-  placeholder: { tag: 'plain_text', content: '其他（选填）：没有合适的选项时，在这里写下你的答案' }
-};
-
-/** 单选卡的「其他」表单：回调带 other:true，文字在 form_value.other；点选项按钮仍然直接提交。 */
-const otherAnswerForm = (record: LarkInteraction): LarkCardElement => ({
-  tag: 'form', element_id: 'workflow_other_form', name: `workflow_ask_other_${record.id}`,
-  direction: 'vertical', vertical_spacing: '8px', margin: '0px',
-  elements: [
-    otherAnswerInput,
-    { tag: 'button', element_id: 'workflow_other_submit', type: 'default',
-      text: { tag: 'plain_text', content: '提交其他答案' }, form_action_type: 'submit',
-      behaviors: [{ type: 'callback', value: { dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot, other: true } }] }
-  ]
-});
-
-const askChoiceLabels = (choices: RelayAskChoice[]) => choices.map((choice, index) =>
-  `${index + 1}. ${choice.label}${choice.description ? `\n   ${choice.description}` : ''}`);
-const askFullText = (question: string, labels: string[]) => [question, ...(labels.length ? ['可选项：', ...labels] : [])].join('\n\n');
-const askFullTextNotice = '以下是节选；完整问题和全部选项已提供为本话题的全文附件，请阅读后回答。';
-
-/** 单选：每个选项一个回调按钮，点按即提交，回调 value 复用 dutydeck_workflow 命名空间。 */
-const singleChoiceElements = (record: LarkInteraction, choices: RelayAskChoice[]): LarkCardElement[] =>
-  choices.flatMap((choice, index): LarkCardElement[] => [
-    {
-      tag: 'button', element_id: `workflow_answer_choice_${index}`, type: record.adhdMode === true && choices.length === 1 ? 'primary' : 'default',
-      text: { tag: 'plain_text', content: choice.label },
-      behaviors: [{ type: 'callback', value: {
-        dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot,
-        answer: choice.value ?? choice.label
-      } }]
-    },
-    ...(choice.description ? [{ tag: 'div', element_id: `workflow_answer_choice_description_${index}`,
-      text: { tag: 'plain_text', content: choice.description } }] : [])
-  ]);
-
-/**
- * 多选：JSON 2.0 原生表单（form + multi_select_static + form_action_type:'submit' 按钮）。
- * 提交时按钮 value 仍走 dutydeck_workflow，所选值由平台放在 event.action.form_value.answer（string[]）。
- */
-const multipleChoiceForm = (record: LarkInteraction, choices: RelayAskChoice[], withOther = false): LarkCardElement => ({
-  tag: 'form', element_id: 'workflow_answer_form', name: `workflow_ask_${record.id}`,
-  direction: 'vertical', vertical_spacing: '8px', margin: '0px',
-  elements: [
-    { tag: 'multi_select_static', element_id: 'workflow_answer_select', name: 'answer', behaviors: [],
-      placeholder: { tag: 'plain_text', content: '选择一个或多个选项' },
-      options: choices.map(choice => ({
-        text: { tag: 'plain_text', content: choice.label }, value: choice.value ?? choice.label,
-        ...(choice.description ? { description: { tag: 'plain_text', content: choice.description } } : {})
-      })) },
-    ...(withOther ? [otherAnswerInput] : []),
-    { tag: 'button', element_id: 'workflow_answer_submit', type: 'primary',
-      text: { tag: 'plain_text', content: '提交选择' }, form_action_type: 'submit',
-      behaviors: [{ type: 'callback', value: { dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot, multiple: true } }] }
-  ]
-});
-
-/** 自由文本：JSON 2.0 原生 input（multiline，平台上限 max_length 1000）+ 提交按钮。 */
-const freeTextForm = (record: LarkInteraction): LarkCardElement => ({
-  tag: 'form', element_id: 'workflow_answer_form', name: `workflow_ask_${record.id}`,
-  direction: 'vertical', vertical_spacing: '8px', margin: '0px',
-  elements: [
-    { tag: 'input', element_id: 'workflow_answer_input', name: 'answer',
-      input_type: 'multiline_text', max_length: 1000,
-      placeholder: { tag: 'plain_text', content: '输入回答后点提交' } },
-    { tag: 'button', element_id: 'workflow_answer_submit', type: 'primary',
-      text: { tag: 'plain_text', content: '提交回答' }, form_action_type: 'submit',
-      behaviors: [{ type: 'callback', value: { dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot } }] }
-  ]
-});
-
-/** 给 reply 时才注入的 header/agentName 等固定开销留 1KB 余量，按 24KB/180 做真整卡试算。 */
-const structuredCardBudgetHeadroomBytes = 1024;
-
-export interface LarkWorkflowUrgentOptions {
-  enabled?: boolean;
-  /** 卡片发出后无人处理的加急超时阈值（毫秒），默认 10 分钟 (600,000ms) */
-  thresholdMs?: number;
-  /** 每个群每小时最多加急次数，默认 3 次 */
-  maxPerHourPerChat?: number;
-  /** 免打扰时段 HH:MM-HH:MM；时段内不发加急，结束后补发。 */
-  quietHours?: string;
-}
-
-export interface LarkWorkflowInteractionsOptions {
-  log?: Pick<ListenerLog, 'warn'>;
-  /** 计划卡上批准或提修改意见后，以操作人身份提交下一轮；重复调用必须幂等（重启后会补调） */
-  onPlanDecision?: (record: LarkInteraction) => Promise<void>;
-  onConfirmation?: (record: LarkInteraction) => Promise<void>;
-  /** checkAccess=false 时只看本地状态（对账用），不查群成员。 */
-  confirmationAvailable?: (record: LarkInteraction, checkAccess?: boolean) => Promise<boolean>;
-  urgentManager?: LarkUrgentManager;
-  urgent?: boolean | LarkWorkflowUrgentOptions;
-  /** 发起人不能批准时，群里还有谁可能批准（被授予高风险审批的成员）；是否真能批准仍逐个走 authorize */
-  approverCandidates?: (record: LarkInteraction) => Promise<string[]>;
-  /** 按工作区记住的审批规则；未提供时卡上没有「本工作区允许此类命令」，也不按规则自动批准 */
-  workspaceApprovals?: LarkWorkspaceApprovals;
-  /** 谁能建工作区规则：机器人所有者或管理员；未提供时一律不能建 */
-  authorizeWorkspaceRule?: (record: LarkInteraction, actor: string) => Promise<boolean>;
-  /** 卡片回调答复后过多久收卡；缺省 1 秒，只有测试需要缩短。 */
-  deferredCloseMs?: number;
-}
-
-/** 不发卡、代发起人批准的来源：发起人点过「本会话允许」，或命中了工作区规则（带命中的规则）。 */
-export type LarkAutoApprovalSource = { by: 'session_allow' } | { by: 'workspace_rule'; rule: string };
-/** 进度卡上自动批准标注的事件 id 前缀；这类事件只在内存里，重读执行记录后要接回去。 */
-export const larkAutoApprovalEventPrefix = 'auto_approved_';
-/** 一条审批属于哪个会话、哪一轮、由谁发起；工作区规则只对飞书真人发起的轮次生效。 */
-export interface LarkWorkspaceApprovalScope { appId: string; sessionId: string; taskId: string; requester?: string }
-export interface LarkWorkspaceApprovals {
-  /** 这条请求能生成的规则；不能生成返回 undefined。调用前已确认命令不高危。 */
-  candidate(scope: LarkWorkspaceApprovalScope, request: PermissionRequestData): Promise<{ workspace: string; pattern: string } | undefined>;
-  /** 命令每段都被本工作区规则覆盖时返回用到的规则（展示写法）；每次都查库，撤销立即生效。调用前已确认命令不高危。 */
-  match(scope: LarkWorkspaceApprovalScope, request: PermissionRequestData): Promise<string | undefined>;
-  remember(rule: { appId: string; workspace: string; pattern: string }, createdBy: string): Promise<void>;
-}
-
 /** Persisted cards identify a live waiter; history never recreates executable approvals. */
 export class LarkWorkflowInteractions {
   readonly boot = randomUUID();
