@@ -5,7 +5,9 @@ import { RuntimeError, type Session } from '@dutydeck/shared';
 import { AgentGroupToolError, LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../agent-tools/tools.js';
 import { larkBotsConfigKey } from '../../bots/config.js';
 import { larkGroupMemoryPool, LarkMemoryStore, larkMemoryKey, larkMemoryScope } from '../../memory/store.js';
-import { larkMemoryToolsPath, registerLarkMemoryTools } from './tools.js';
+import { registerLarkMemoryTools } from './tools.js';
+
+const larkMemoryToolsPath = '/api/lark/agent-tools/memory';
 
 const apps: ReturnType<typeof Fastify>[] = [];
 const repositories: Array<ReturnType<typeof createRepositories>> = [];

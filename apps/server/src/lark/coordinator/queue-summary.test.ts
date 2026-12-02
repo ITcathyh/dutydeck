@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  QUEUE_SUMMARY_COMPONENT_COUNT,
   QUEUE_SUMMARY_ELEMENT_ID,
   QUEUE_SUMMARY_MAX_CHARS,
   QUEUE_SUMMARY_MAX_ITEMS,
@@ -116,7 +115,7 @@ describe('renderQueueSummaryElement', () => {
     expect(renderQueueSummaryElement([])).toBeUndefined();
   });
 
-  it('返回单个 markdown 组件，组件数估算常量为 1', () => {
+  it('返回单个 markdown 组件', () => {
     const element = renderQueueSummaryElement([task('t1', '干活')])!;
     expect(element).toEqual({
       tag: 'markdown',
@@ -125,6 +124,5 @@ describe('renderQueueSummaryElement', () => {
       text_size: 'notation',
       margin: '0px'
     });
-    expect(QUEUE_SUMMARY_COMPONENT_COUNT).toBe(1);
   });
 });

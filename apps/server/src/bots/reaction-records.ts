@@ -19,7 +19,6 @@ export const ACCEPTANCE_REACTION_EMOJI = {
   changes: 'Typing'
 } as const;
 
-export type AcceptanceAction = keyof typeof ACCEPTANCE_REACTION_EMOJI;
 
 /**
  * 一轮完成时贴在**原始请求消息**上的 emoji_type 短名。

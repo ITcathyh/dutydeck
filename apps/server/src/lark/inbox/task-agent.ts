@@ -4,9 +4,6 @@
 // 「任务记录」写回该任务，在飞书任务界面里直接可见。本模块只负责两件事：
 //   1. 读取分配给本机器人的未完成任务，转成 coordinator 能直接消费的入站派发请求；
 //   2. 把执行进度写成任务记录（append_task_steps）。
-// 注册智能体、更新智能体主页是对外且不可撤销的动作，按 repair.ts 的同款硬约束处理：
-// 必须收到显式 confirmed:true 才发请求，否则只返回 confirmation_required。自动改任务
-// 状态、自动注销都不在本模块内。
 //
 // 设计约束：
 // 1. NO-ACTIVATION：通道默认关闭。三道激活门——显式开关、派发落地单聊、发起人白名单
@@ -19,8 +16,7 @@
 // 4. 幂等键是飞书任务 guid，落在注入的 ConfigRepository 上（键名对齐 lark.xxx.${appId}.${id}）：
 //    认领用 compareAndSet，重复轮询、并发轮询和进程重启都只会派发一次。内存去重不作数。
 // 5. 接口路径取自 lark-cli 的 dry-run，列表与写记录的请求体字段取自 lark-cli schema
-//    （project=task, version=v2）。register_agent 的请求体飞书没有公开，因此这里一个
-//    字段都不猜，由调用方透传。本模块与其测试绝不触达真实飞书接口。
+//    （project=task, version=v2）。本模块与其测试绝不触达真实飞书接口。
 
 import { randomUUID } from 'node:crypto';
 import type { StoredLarkConfig } from '../../bots/config.js';
@@ -31,11 +27,7 @@ export const larkTaskAgentPaths = {
   /** 列取「我负责的」任务；以 bot 身份调用即分配给本机器人的任务。 */
   listTasks: '/open-apis/task/v2/tasks',
   /** 写入任务记录。 */
-  appendTaskSteps: '/open-apis/task/v2/agent_task_step_info/append_task_steps',
-  /** 注册 / 注销 AI 智能体（对外不可撤销）。 */
-  registerAgent: '/open-apis/task/v2/agent/register_agent',
-  /** 更新智能体主页内容（对外可见）。 */
-  updateAgentProfile: '/open-apis/task/v2/agent/update_agent_profile'
+  appendTaskSteps: '/open-apis/task/v2/agent_task_step_info/append_task_steps'
 } as const;
 
 /** lark/api/client.ts 出网封装的结构化子集，保持依赖注入最小化。 */
@@ -96,10 +88,6 @@ export type LarkTaskAgentDisabledReason = 'not_enabled' | 'chat_not_configured' 
 export type LarkTaskAgentIntakeResult =
   | { status: 'disabled'; reason: LarkTaskAgentDisabledReason }
   | { status: 'ready'; dispatches: LarkTaskDispatch[]; skipped: string[] };
-
-export type LarkTaskAgentHighRiskResult =
-  | { status: 'confirmation_required'; operation: string }
-  | { status: 'applied'; operation: string; response: unknown };
 
 /**
  * task.task.update_user_access_v2 事件载荷（节选）。事件里只给 task_guid 与变更类型，
@@ -379,39 +367,4 @@ export async function appendLarkTaskSteps(input: {
       }))
     }
   });
-}
-
-/**
- * 注册 / 注销 AI 智能体。对外且不可撤销，硬约束同 repair.ts：
- * 没有显式 confirmed:true 就只返回 confirmation_required，一个写请求都不发。
- *
- * 该接口的请求体字段飞书没有公开（lark-cli schema 里 inputSchema 为空），注册与注销
- * 用什么字段区分无从得知，因此这里绝不自造字段：body 完全由调用方透传，调用方按开放
- * 平台当时的要求填。凭空猜一个 operation 字段的后果是「以为在注销、实际在注册」。
- */
-export async function registerLarkTaskAgent(input: {
-  client: LarkTaskAgentClient;
-  confirmed: boolean;
-  payload?: Record<string, unknown>;
-}): Promise<LarkTaskAgentHighRiskResult> {
-  if (!input.confirmed) return { status: 'confirmation_required', operation: 'register_agent' };
-  const response = await input.client.callOpenApi(larkTaskAgentPaths.registerAgent, {
-    method: 'POST',
-    body: { ...(input.payload ?? {}) }
-  });
-  return { status: 'applied', operation: 'register_agent', response };
-}
-
-/** 更新智能体主页内容。对外可见，同样必须显式确认。 */
-export async function updateLarkTaskAgentProfile(input: {
-  client: LarkTaskAgentClient;
-  profileContent: string;
-  confirmed: boolean;
-}): Promise<LarkTaskAgentHighRiskResult> {
-  if (!input.confirmed) return { status: 'confirmation_required', operation: 'update_agent_profile' };
-  const response = await input.client.callOpenApi(larkTaskAgentPaths.updateAgentProfile, {
-    method: 'POST',
-    body: { profile_content: input.profileContent }
-  });
-  return { status: 'applied', operation: 'update_agent_profile', response };
 }

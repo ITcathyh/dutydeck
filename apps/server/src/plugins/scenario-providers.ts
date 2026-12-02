@@ -1,4 +1,4 @@
-import { SCENARIO_LIMITS, type ScenarioContextResult, type ScenarioMatchResult, type ScenarioMessage, type ScenarioProvider, type PluginBindingContext } from '@dutydeck/shared';
+import { errorMessage, SCENARIO_LIMITS, type ScenarioContextResult, type ScenarioMatchResult, type ScenarioMessage, type ScenarioProvider, type PluginBindingContext } from '@dutydeck/shared';
 
 export type DeadlineResult<T> =
   | { status: 'ok'; value: T; durationMs: number }
@@ -7,7 +7,6 @@ export type DeadlineResult<T> =
 
 export interface LateResult { status: 'ok' | 'error'; afterMs: number }
 
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /**
  * 在截止时间内等 provider 的结果。到点后不再等待并发出 abort；abort 不等于 provider 停下，
@@ -40,7 +39,7 @@ export function callWithDeadline<T>(call: (signal: AbortSignal) => T | Promise<T
     let work: Promise<T>;
     try { work = Promise.resolve(call(controller.signal)); }
     catch (error) { work = Promise.reject(error); }
-    work.then(value => finish({ status: 'ok', value }), error => finish({ status: 'error', error: message(error) }));
+    work.then(value => finish({ status: 'ok', value }), error => finish({ status: 'error', error: errorMessage(error) }));
   });
 }
 

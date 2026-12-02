@@ -15,8 +15,6 @@ export const QUEUE_SUMMARY_MAX_ITEMS = 5;
 export const QUEUE_SUMMARY_MAX_CHARS = 500;
 /** 单条 prompt 展示的字符上限。 */
 export const QUEUE_SUMMARY_PER_ITEM_CHARS = 80;
-/** 摘要固定只占一个 markdown 组件，供主控做 180 组件预算核验。 */
-export const QUEUE_SUMMARY_COMPONENT_COUNT = 1;
 /** 心跳卡内摘要元素的固定 element_id，便于主控去重/替换。 */
 export const QUEUE_SUMMARY_ELEMENT_ID = 'queue_summary';
 

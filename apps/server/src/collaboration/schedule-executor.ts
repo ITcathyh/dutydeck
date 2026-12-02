@@ -1,7 +1,7 @@
 import { boundCollaborationSnapshot } from './context.js';
 import { randomUUID } from 'node:crypto';
 import { digest as hash } from '@dutydeck/runtime/digest';
-import { previewNextSchedule, RuntimeError, type CollaborationAction, type CollaborationMandate, type CollaborationScope, type CollaborationSnapshot, type ScheduleDefinition, type ScheduleActionFence, type ScheduleExecutionFence, type ScheduleLease, type ScheduleOccurrence } from '@dutydeck/shared';
+import { errorMessage, previewNextSchedule, RuntimeError, type CollaborationAction, type CollaborationMandate, type CollaborationScope, type CollaborationSnapshot, type ScheduleDefinition, type ScheduleActionFence, type ScheduleExecutionFence, type ScheduleLease, type ScheduleOccurrence } from '@dutydeck/shared';
 import { scheduleWriterLeaseKey } from '@dutydeck/storage/helpers';
 import { CollaborationService, collaborationContextSignature, scheduleMatchesMandate, type CollaborationAuthorization, type CollaborationRepositories } from './service.js';
 import { assertCollaborationDelegation, assertCollaborationWriter, bootstrapSignature, delegationStale as stale, leaseLost } from './delegation.js';
@@ -31,7 +31,6 @@ export interface ScheduleExecutorOptions {
 const actionId = (occurrence: ScheduleOccurrence, kind: string) => `collaboration_${kind}_${occurrence.idempotencyKey}`;
 const terminal = (state: string) => ['settled','failed','suppressed'].includes(state);
 const invalidated = (error: unknown) => error instanceof RuntimeError && ['COLLABORATION_EXECUTION_STALE', 'COLLABORATION_DELIVERY_SUPPRESSED', 'COLLABORATION_BUDGET_EXHAUSTED', 'COLLABORATION_DESTINATION_CONFLICT'].includes(error.code);
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export class ScheduleExecutor {
   private closed = false;
@@ -228,12 +227,12 @@ export class ScheduleExecutor {
           if (agent.status === 'intent') {
             if (invalidated(error)) {
               await this.options.cancelAgent?.(input);
-              await actionState(agent, 'suppressed', undefined, message(error));
-              await this.advance(occurrence, 'suppressed', lease, message(error));
+              await actionState(agent, 'suppressed', undefined, errorMessage(error));
+              await this.advance(occurrence, 'suppressed', lease, errorMessage(error));
             }
             return;
           }
-          result = { status: 'unknown', error: message(error) };
+          result = { status: 'unknown', error: errorMessage(error) };
         }
         if (agent.status === 'intent' && !['failed', 'suppressed'].includes(result.status)) throw new Error('Agent execution returned without claiming execution');
         if (result.status === 'pending') {
@@ -271,8 +270,8 @@ export class ScheduleExecutor {
     } catch (error) {
       await this.assertWriter(schedule, lease);
       if (!invalidated(error)) throw error;
-      await actionState(delivery, 'suppressed', undefined, message(error));
-      await this.advance(occurrence, 'suppressed', lease, message(error)); return;
+      await actionState(delivery, 'suppressed', undefined, errorMessage(error));
+      await this.advance(occurrence, 'suppressed', lease, errorMessage(error)); return;
     }
     let claimed: CollaborationAction | undefined;
     try {
@@ -291,8 +290,8 @@ export class ScheduleExecutor {
       if (!claimed && !invalidated(error) && !(error instanceof DeliveryCircuitOpenError)) return;
       const state = !claimed && invalidated(error) ? 'suppressed'
         : error instanceof DeliveryCircuitOpenError ? 'failed' : 'unknown';
-      await actionState(claimed ?? delivery, state, undefined, message(error));
-      await this.advance(occurrence, state, lease, message(error));
+      await actionState(claimed ?? delivery, state, undefined, errorMessage(error));
+      await this.advance(occurrence, state, lease, errorMessage(error));
     }
   }
 }

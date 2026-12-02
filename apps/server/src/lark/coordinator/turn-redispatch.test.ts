@@ -7,7 +7,7 @@ import { toAcpNotifications } from '@agentclientprotocol/claude-agent-acp';
 import { normalizeAcpxEvent } from '@dutydeck/acp-client';
 import { childEnvironment } from '../../../../../packages/shared/runtime/child-environment.mjs';
 import type { AgentEvent } from '@dutydeck/shared';
-import { isRestartInterruption, larkHeldReason, larkInterruptionSummary, larkLastActivityAt, larkRedispatchAgentNote, larkRedispatchCardNote, larkRedispatchedCardMarkdown, larkReplayEvidenceGap, larkReplayUnsafeReason } from './turn-redispatch.js';
+import { isRestartInterruption, larkHeldReason, larkInterruptionSummary, larkAttemptActivity, larkLastActivityFrom, larkRedispatchAgentNote, larkRedispatchCardNote, larkRedispatchedCardMarkdown, larkReplayEvidenceGap, larkReplayUnsafeReason } from './turn-redispatch.js';
 
 let calls = 0;
 const tool = (name: string, input?: unknown, type: 'tool_call' | 'tool_result' = 'tool_call', id = `call_${++calls}`): AgentEvent => ({
@@ -220,11 +220,14 @@ describe('被重启切断的一轮能不能安全重投', () => {
 
   it('最后一次活动取这一轮最后一个事件，账本补记的 task / status 事件不算；没有事件用开始时间，都取不到返回 undefined', () => {
     const at = (type: string, timestamp: string): AgentEvent => ({ id: `${type}-${timestamp}`, sessionId: 'ses', sequence: 1, type, timestamp, data: {} });
-    expect(larkLastActivityAt([at('tool_call', '2026-09-25T01:00:00.000Z'), at('text', '2026-09-25T01:05:00.000Z'), at('task', '2026-09-25T09:00:00.000Z'), at('status', '2026-09-25T09:00:00.000Z')], '2026-09-25T00:00:00.000Z'))
+    const startedAt = '2026-09-25T00:00:00.000Z';
+    const onlyLedgerEvents = [at('task', '2026-09-25T09:00:00.000Z'), at('status', '2026-09-25T09:00:00.000Z')];
+    const withActivity = [at('tool_call', '2026-09-25T01:00:00.000Z'), at('text', '2026-09-25T01:05:00.000Z'), ...onlyLedgerEvents];
+    expect(larkLastActivityFrom(larkAttemptActivity(withActivity).activityTimestamps, startedAt))
       .toBe(Date.parse('2026-09-25T01:05:00.000Z'));
-    expect(larkLastActivityAt([at('task', '2026-09-25T09:00:00.000Z')], '2026-09-25T00:00:00.000Z')).toBe(Date.parse('2026-09-25T00:00:00.000Z'));
-    expect(larkLastActivityAt([at('tool_call', '')], 'not a time')).toBeUndefined();
-    expect(larkLastActivityAt([])).toBeUndefined();
+    expect(larkLastActivityFrom(larkAttemptActivity(onlyLedgerEvents).activityTimestamps, startedAt)).toBe(Date.parse(startedAt));
+    expect(larkLastActivityFrom([''], 'not a time')).toBeUndefined();
+    expect(larkLastActivityFrom([])).toBeUndefined();
   });
 
   it('停下的原因：副作用优先，其次 Agent 没确认停下，再次中断时间较早或取不到，最后是自动继续满', () => {

@@ -16,6 +16,7 @@ import {
   sessionScheduleOccurrenceV2Schema,
   sessionScheduleSchema,
   updateSessionScheduleInputSchema,
+  makeId,
   type AcceptedTask,
   type AgentEvent,
   type AttemptResultV1,
@@ -50,7 +51,7 @@ import {
 import type { CiProviderRegistry } from '../ci/providers.js';
 import type { CiWebhookService } from '../ci/webhook.js';
 import type { PullRequestService } from '../ci/pull-requests.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import { MattersService } from '../work/matters.js';
 import { promisify } from 'node:util';
@@ -547,7 +548,7 @@ export class AutomationStore {
     const session = await this.requireSession(sessionId);
     if (!isSessionRunnable(session)) throw new RuntimeError('SESSION_NOT_ACTIVE', 'Session is not active', 409);
     const input = createSessionScheduleInputSchema.parse(rawInput);
-    const id = receipt ? receiptScheduleId(sessionId, actorId, receipt.key) : `schedule_${randomUUID()}`;
+    const id = receipt ? receiptScheduleId(sessionId, actorId, receipt.key) : makeId('schedule');
     const existing = receipt ? await this.getRecord(scheduleKey(id), readStoredSessionSchedule) : undefined;
     if (existing) return publicSchedule(existing.value);
     await new MattersService(this.automation.options.repositories).session(sessionId, { title: input.prompt });

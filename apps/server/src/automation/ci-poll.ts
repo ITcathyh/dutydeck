@@ -7,6 +7,7 @@ import {
   LEGACY_GITHUB_PROVIDER_ID,
   RuntimeError,
   subscribeCiInputSchema,
+  makeId,
   type CiProvider,
   type CiRepository,
   type CiRun,
@@ -33,7 +34,6 @@ import {
   publicSubscription,
   resolveAutomationActor
 } from './store.js';
-import { randomUUID } from 'node:crypto';
 
 export const DEFAULT_POLL_MS = 60_000;
 const runStatuses = new Set(['queued', 'running', 'completed']);
@@ -117,7 +117,7 @@ export class AutomationCiPoll {
     const input = subscribeCiInputSchema.parse(rawInput);
     const resolved = await this.ciHead(session.cwd, input.provider);
     const now = this.automation.clock();
-    const id = `ci_${randomUUID()}`;
+    const id = makeId('ci');
     await this.automation.options.prepareDelivery?.(sessionId, id);
     const record = ciSubscriptionSchema.parse({
       schemaVersion: 1,

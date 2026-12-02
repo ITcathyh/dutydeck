@@ -15,7 +15,6 @@ import {
   formatCommandDescription,
   larkSlashCommandDefinitions,
   LARK_COMMON_TENANT_SCOPES,
-  LARK_COMMON_USER_SCOPES,
   LARK_REQUIRED_EVENTS,
   LARK_TENANT_SCOPES,
   MAX_SLASH_COMMAND_DESCRIPTION_LENGTH,
@@ -280,7 +279,6 @@ describe('configureLarkOpenPlatformApp', () => {
       'im:resource',
       'task:task:write',
     ]);
-    expect(LARK_COMMON_USER_SCOPES).toEqual([]);
 
     const { client, calls } = harness();
     const result = await configureLarkOpenPlatformApp(client, 'cli_test');

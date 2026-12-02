@@ -1,4 +1,4 @@
-import { getTool, toolBase, toolNeeds } from '../../agent-host/tool-table.js';
+import { toolNeeds } from '../../agent-host/tool-table.js';
 import { registerToolFamily } from '../../agent-host/routes.js';
 /**
  * 会话记忆的 Agent 工具面：复用群协作工具的 capability token（Bearer）与路径前缀，
@@ -17,8 +17,6 @@ export interface LarkMemoryToolsOptions {
   /** 有活动任务时把触发该轮的发送人记为 createdBy、把该轮记为 taskId，便于追溯是谁的指令、哪一轮让 Agent 记住了它。 */
   runtime?: { getActiveTaskContext(sessionId: string): { taskId?: string; actorId?: string } | undefined };
 }
-
-export const larkMemoryToolsPath = toolBase + getTool('memory.list').path;
 
 export async function registerLarkMemoryTools(app: FastifyInstance, options: LarkMemoryToolsOptions) {
   const scopeFor = async (authorization?: string) => {
