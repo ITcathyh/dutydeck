@@ -1,3 +1,4 @@
+import { clip } from '../../platform/text.js';
 import { busyTriagePrompt, parseBusyTriageResult, type BusyTriageResult } from '../coordinator/busy-triage.js';
 import { runReadonlyPrompt, type BackgroundRuntime } from '../../background/run-once.js';
 import { createHash } from 'node:crypto';
@@ -86,7 +87,6 @@ export function participationInput(snapshot: CollaborationSnapshot): Collaborati
 export const DECISION_MATERIAL_LIMIT = 8000;
 const DECISION_RECENT_MESSAGES = 20;
 const DECISION_SELF_MESSAGES = 3;
-const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…` : text;
 const selfIdOf = (snapshot: CollaborationSnapshot) => snapshot.observations.flatMap(item => item.refs).find(ref => ref.startsWith('dutydeck:self:'))?.slice('dutydeck:self:'.length);
 
 /**

@@ -7,6 +7,7 @@ import {
   readStoredSessionSchedule,
   RuntimeError,
   sessionScheduleOccurrenceSchema,
+  makeId,
   type AttemptResultV1,
   type CiSubscriptionV2,
   type SessionSchedule,
@@ -33,7 +34,6 @@ import {
   type SessionAutomationServiceOptions,
   type TickParseCache
 } from './store.js';
-import { randomUUID } from 'node:crypto';
 
 const OVERDUE_PREFIX = 'session_automation/overdue/';
 /** 一次触发卡住后的提醒进度：每次卡住（按触发编号）只提醒一次，发送失败最多重试到 OVERDUE_MAX_ATTEMPTS 次。 */
@@ -217,7 +217,7 @@ export class AutomationDelivery {
       const stored = await this.readDelivery(candidate.key);
       if (!stored || !this.deliverable(stored.value) || !deliveryRetryDue(stored.value, this.automation.clock(), this.failedDeliveries.has(candidate.key)) || stored.value.leaseExpiresAt && new Date(stored.value.leaseExpiresAt) > this.automation.clock()) continue;
       const claimed = { ...stored.value, revision: stored.value.revision + 1,
-        leaseOwner: `automation_delivery_${randomUUID()}`, leaseExpiresAt: plus(this.automation.clock(), CLAIM_TTL_MS), updatedAt: iso(this.automation.clock()) };
+        leaseOwner: makeId('automation_delivery'), leaseExpiresAt: plus(this.automation.clock(), CLAIM_TTL_MS), updatedAt: iso(this.automation.clock()) };
       if (this.automation.closed || !await this.automation.store.replace(candidate.key, stored.raw, claimed)) continue;
       const controller = new AbortController();
       // Reserve before any outbound continuation; the same source cannot reenter on the next tick.

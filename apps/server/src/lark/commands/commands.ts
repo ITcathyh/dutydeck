@@ -8,7 +8,7 @@ import type { ChatCommandHandler } from '../handlers/command-context.js';
  * 1. 解析和权限判定只读注册表。协调器完成授权后才调用对应处理器，按需加载各领域的执行依赖。
  *
  * 2. **只有一个命令形状校验器**：{@link parseSlashCommand}。路由（{@link routeLarkCommand}）
- *    与权限门（{@link authorizeLarkCommandText}）都通过同一个 {@link evaluateLarkCommand}
+ *    与权限检查都通过同一个 {@link evaluateLarkCommand}
  *    调用它，绝不各自再写一份解析。这是本模块最重要的结构性要求：如果路由认得
  *    `/foo:bar`、`/1cmd` 这类畸形输入而权限门不认（或反之），畸形命令就能绕过白名单
  *    执行——那是真实的提权缺口，不是风格问题。
@@ -504,8 +504,7 @@ export type LarkCommandVerdict =
 /**
  * 命令层的**唯一**判定入口：形状校验 → 注册表 → 白名单 → 能力门 → 机器人限制。
  *
- * {@link routeLarkCommand}（路由）与 {@link authorizeLarkCommandText}（权限门）都只是这个
- * 函数的包装，因此两条路径不可能对同一个输入给出不同的「是不是命令」或「允不允许」判断。
+ * {@link routeLarkCommand} 和分派前的权限检查均使用这份判定。
  *
  * 判定顺序是有意的：白名单先于能力门——不在白名单里的账号连运行时缺哪个能力都不该知道，
  * 这与 coordinator 对非白名单发送人一律回「访问被拒绝」的现状一致。
@@ -529,26 +528,6 @@ export function evaluateLarkCommand(text: unknown, context: LarkCommandContext):
     if (!context.operator.trusted) return { verdict: 'denied', parsed, definition, reason: denyBotOperator(definition.name) };
   }
   return { verdict: 'allowed', parsed, definition };
-}
-
-// ---------------------------------------------------------------------------
-// 权限门（与路由共享 evaluateLarkCommand）
-// ---------------------------------------------------------------------------
-
-export type LarkCommandAuthorization =
-  | { recognized: false }
-  | { recognized: true; command: LarkCommandName; mutating: boolean; decision: 'allowed' | 'denied' | 'unavailable'; reason?: string };
-
-/**
- * 权限门入口。与 {@link routeLarkCommand} 共用 {@link evaluateLarkCommand}，因此不存在
- * 「路由认得但权限门不认」的畸形命令——那正是提权缺口的来源。
- */
-export function authorizeLarkCommandText(text: unknown, context: LarkCommandContext): LarkCommandAuthorization {
-  const evaluated = evaluateLarkCommand(text, context);
-  if (evaluated.verdict === 'not_a_command' || evaluated.verdict === 'unknown') return { recognized: false };
-  const base = { recognized: true as const, command: evaluated.definition.name, mutating: larkCommandMutates(evaluated.definition, evaluated.parsed) };
-  if (evaluated.verdict === 'allowed') return { ...base, decision: 'allowed' };
-  return { ...base, decision: evaluated.verdict === 'denied' ? 'denied' : 'unavailable', reason: evaluated.reason };
 }
 
 // ---------------------------------------------------------------------------

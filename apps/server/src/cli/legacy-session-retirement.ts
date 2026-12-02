@@ -171,7 +171,3 @@ export function createLegacyRetirementVerifier(options: LegacyRetirementVerifica
   const state: VerificationState = {};
   return (candidate: LegacyRetirementCandidate) => verify(candidate, options, state);
 }
-
-export async function verifyLegacyRetirementCandidate(candidate: LegacyRetirementCandidate, options: LegacyRetirementVerificationOptions): Promise<LegacyRetirementVerification> {
-  return createLegacyRetirementVerifier(options)(candidate);
-}

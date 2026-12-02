@@ -1,8 +1,8 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { parseProcStat, procStatExited } from '@dutydeck/shared';
+import { parseProcStat, procStatExited, sleep } from '@dutydeck/shared';
+import { readProcStatRaw } from '@dutydeck/shared/execution';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 
 export type PluginServiceStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed';
@@ -250,8 +250,8 @@ function snapshot(record: RecordState): PluginServiceSnapshot {
 
 function linuxStart(pid: number): string | undefined {
   if (process.platform !== 'linux') return undefined;
-  try { return parseProcStat(readFileSync(`/proc/${pid}/stat`, 'utf8')).start; }
-  catch (error) { if (!gone(error)) throw error; return undefined; }
+  const stat = readProcStatRaw(pid);
+  return stat === undefined ? undefined : parseProcStat(stat).start;
 }
 
 function gone(error: unknown): boolean {
@@ -301,7 +301,7 @@ async function waitForExit(record: RecordState, timeout: number): Promise<boolea
   const deadline = Date.now() + timeout;
   while (await alive(record)) {
     if (Date.now() >= deadline) return false;
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await sleep(25);
   }
   return true;
 }

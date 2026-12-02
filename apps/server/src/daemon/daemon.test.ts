@@ -13,7 +13,6 @@ import {
   clearState,
   daemonLogSize,
   defaultDaemonDir,
-  isDaemonRunning,
   inspectDaemon,
   daemonPaths,
   tailDaemonLog,
@@ -107,7 +106,7 @@ describe('Dutydeck daemon session', () => {
   });
 
   it('reports false for a non-running or absent daemon', () => {
-    expect(isDaemonRunning()).toBe(false);
+    expect(inspectDaemon().status).toBe('stale');
     expect(daemonStatus().running).toBe(false);
     expect(pidAlive(0)).toBe(false);
     expect(pidAlive(Number.NaN)).toBe(false);
@@ -247,7 +246,7 @@ describe('Dutydeck daemon session', () => {
     const result = await daemonStop();
     await exited;
     expect(result).toMatchObject({ ok: true, action: 'stop', running: false, pid: child.pid });
-    expect(isDaemonRunning()).toBe(false);
+    expect(inspectDaemon().status).toBe('stale');
     expect(readDaemonStatus(dir)).toBeUndefined();
   });
 

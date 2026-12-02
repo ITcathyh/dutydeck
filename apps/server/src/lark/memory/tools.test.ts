@@ -7,7 +7,9 @@ import { larkBotsConfigKey } from '../../bots/config.js';
 import { larkGroupMemoryPool, larkMemoryScope } from '../../memory/scope.js';
 import { LarkMemoryStore } from '../../memory/store.js';
 import { larkMemoryKey } from '../../memory/model.js';
-import { larkMemoryToolsPath, registerLarkMemoryTools } from './tools.js';
+import { registerLarkMemoryTools } from './tools.js';
+
+const larkMemoryToolsPath = '/api/lark/agent-tools/memory';
 
 const apps: ReturnType<typeof Fastify>[] = [];
 const repositories: Array<ReturnType<typeof createRepositories>> = [];

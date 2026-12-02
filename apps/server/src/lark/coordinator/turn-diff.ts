@@ -1,3 +1,4 @@
+import { clip } from '../../platform/text.js';
 import { randomUUID } from 'node:crypto';
 import type { ChannelMappingRepository, ConfigRepository } from '@dutydeck/shared';
 import { formatTurnDiffSummary, type TurnDiffRecord, type TurnDiffReviewComment } from '../../tasks/turn-diff.js';
@@ -23,7 +24,6 @@ export function larkTurnDiffElement(record: TurnDiffRecord | undefined, webBaseU
 
 /** 评论内容来自没有核实身份的人：放进代码块，反引号换成形近字符，写什么都跑不出代码块、变不成链接或格式。 */
 const fenced = (text: string) => `\`\`\`\n${text.replaceAll('`', 'ˋ')}\n\`\`\``;
-const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…` : text;
 
 export function larkTurnDiffReviewBody(comments: TurnDiffReviewComment[]): string {
   const items = comments.map((item, index) => `**${index + 1}.** ${item.side === 'new' ? '改动后' : '改动前'}第 ${item.line} 行\n${fenced(`${clip(item.path, 200)}\n${clip(item.code, 400)}\n\n意见：${clip(item.comment, 500)}`)}`);

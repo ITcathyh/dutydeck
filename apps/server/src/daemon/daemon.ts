@@ -241,13 +241,6 @@ export function readDaemonStatus(dir = defaultDaemonDir()): DaemonState | undefi
   }
 }
 
-/**
- * True when a daemon recorded for `dir` is currently verified and alive.
- */
-export function isDaemonRunning(dir = defaultDaemonDir()): boolean {
-  return inspectDaemon(dir).status === 'verified';
-}
-
 function ensureDir(dir: string): void {
   mkdirSync(dir, { recursive: true });
 }

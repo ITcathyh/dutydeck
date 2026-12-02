@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { canonicalExecutionJson, type AcceptedTaskInput, type EventType, type RepositoryBundle, type RuntimeControlClaim, type TaskAttempt, type TaskRequestV1 } from '@dutydeck/shared';
-import { larkAttemptActivity, larkLastActivityAt, larkLastActivityFrom, larkReplayUnsafeReason, larkToolEvents } from './turn-redispatch.js';
+import { larkAttemptActivity, larkLastActivityFrom, larkReplayUnsafeReason, larkToolEvents } from './turn-redispatch.js';
 
 /**
  * 重投判定按 attempt 索引只读事件数、事件时间（getAttemptActivity）和工具事件（getAttemptToolEvents），
- * 与原来「读整段会话 → 按 attempt 过滤 → larkReplayUnsafeReason / larkLastActivityAt」逐项比对。
+ * 与原来「读整段会话 → 按 attempt 过滤 → larkReplayUnsafeReason / larkLastActivityFrom」逐项比对。
  */
 
 const opened: Array<{ repos: RepositoryBundle; claim: RuntimeControlClaim; dir: string }> = [];
@@ -51,7 +51,7 @@ function ledger() {
 /** 原实现：整段会话读出来按 attempt 过滤。 */
 async function before(repos: RepositoryBundle, sessionId: string, attemptId: string, startedAt: string) {
   const own = (await repos.events.list(sessionId)).filter(event => event.attemptId === attemptId);
-  return { hasEvents: own.length > 0, unsafe: larkReplayUnsafeReason(own), lastActivity: larkLastActivityAt(own, startedAt), evidence: { ...larkAttemptActivity(own), toolEvents: larkToolEvents(own) } };
+  return { hasEvents: own.length > 0, unsafe: larkReplayUnsafeReason(own), lastActivity: larkLastActivityFrom(larkAttemptActivity(own).activityTimestamps, startedAt), evidence: { ...larkAttemptActivity(own), toolEvents: larkToolEvents(own) } };
 }
 function after(repos: RepositoryBundle, sessionId: string, attemptId: string, startedAt: string) {
   const evidence = { ...repos.execution.getAttemptActivity(sessionId, attemptId), toolEvents: repos.execution.getAttemptToolEvents(sessionId, attemptId) };

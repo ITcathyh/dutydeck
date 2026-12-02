@@ -1,4 +1,4 @@
-import { escapeRegExp } from '@dutydeck/shared';
+import { errorMessage, escapeRegExp } from '@dutydeck/shared';
 import { backupSqlite, readerVersions } from '@dutydeck/storage';
 import type { ProcessIdentity } from '@dutydeck/storage';
 import { checkSqliteDriver, childProcessIdentity, describeSqliteDriverFailure, observeProcess } from '@dutydeck/storage/helpers';
@@ -68,7 +68,6 @@ export interface PruneResult { removed: string[]; inUse: string[]; freedBytes: n
 const defaultInfo = (message: string) => { process.stderr.write(`${message}\n`); };
 const defaultWarn = (message: string) => { process.stderr.write(`警告：${message}\n`); };
 const refused = (error: string): DeployResult => ({ ok: false, status: 'refused', error });
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const ABORT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /** 同一真实 releases 根共用锁；连接关闭或进程退出时释放，不能删除持久锁文件。 */
@@ -453,7 +452,7 @@ function removeEntry(path: string, name: string, kind: PruneItem['kind'], result
       rmSync(path, { recursive: true, force: true });
     } catch (error) {
       if (!opts.report) throw error;
-      opts.report.errors.push(`${name}：${message(error)}`);
+      opts.report.errors.push(`${name}：${errorMessage(error)}`);
       return;
     }
   }
@@ -624,7 +623,7 @@ function printUnit(target: DeployTarget): DeployResult {
   if (!path) return refused(`读不到 unit ${target.unit} 的文件路径（FragmentPath）。`);
   const script = join(target.releases, 'current', 'dist', 'cli.js');
   let original: string;
-  try { original = readFileSync(path, 'utf8'); } catch (error) { return refused(`读不到 unit 文件 ${path}：${message(error)}`); }
+  try { original = readFileSync(path, 'utf8'); } catch (error) { return refused(`读不到 unit 文件 ${path}：${errorMessage(error)}`); }
   let replaced = 0;
   const unitFile = original.split('\n').map(line => {
     const match = /^(ExecStart=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)(.*)$/.exec(line);
@@ -744,8 +743,8 @@ async function checkDatabaseForRollback(
     await (deps.backupDatabase ?? backupSqlite)(database, beforeRollback);
     manifest.database_before_rollback = beforeRollback;
   } catch (error) {
-    manifest.database_preservation_error = message(error);
-    reason += `另存当前数据库失败：${message(error)}。`;
+    manifest.database_preservation_error = errorMessage(error);
+    reason += `另存当前数据库失败：${errorMessage(error)}。`;
   }
   return reason;
 }
@@ -837,7 +836,7 @@ async function deployLocked(options: DeployCliOptions, deps: DeployDeps, target:
   let prunedRecords: DeployResult['prunedRecords'];
   const remember = (path: string, pid: number | undefined) => {
     try { writeUnitRelease(target.deployments, target.unit, path, pid, target.endpoint.database ? databaseSchema(target.endpoint.database)?.fingerprint : undefined); }
-    catch (error) { warn(`记录 ${target.unit} 的成功运行版本失败：${message(error)}`); }
+    catch (error) { warn(`记录 ${target.unit} 的成功运行版本失败：${errorMessage(error)}`); }
   };
   const finish = (status: DeployStatus, extra: Record<string, unknown> = {}): DeployResult => {
     Object.assign(manifest, { status, completed_at: now().toISOString() }, extra);
@@ -855,13 +854,13 @@ async function deployLocked(options: DeployCliOptions, deps: DeployDeps, target:
       pruned = pruneReleases(target.releases, previousRelease, deps.processPaths ?? readProcessPaths, warn);
       Object.assign(manifest, { pruned_releases: pruned.removed, releases_in_use: pruned.inUse, freed_bytes: pruned.freedBytes });
     } catch (error) {
-      warn(`清理旧发布目录失败：${message(error)}`);
+      warn(`清理旧发布目录失败：${errorMessage(error)}`);
     }
     try {
       prunedRecords = pruneRecords(target.deployments, id, previousRelease && basename(previousRelease), target.unit);
       Object.assign(manifest, { pruned_records: prunedRecords.removed, records_freed_bytes: prunedRecords.freedBytes });
     } catch (error) {
-      warn(`清理旧部署记录失败：${message(error)}`);
+      warn(`清理旧部署记录失败：${errorMessage(error)}`);
     }
   };
 
@@ -898,7 +897,7 @@ async function deployLocked(options: DeployCliOptions, deps: DeployDeps, target:
       mkdirSync(target.releases, { recursive: true });
       copyRelease(build, release);
     } catch (error) {
-      return finish('failed', { error: `复制发布目录失败：${message(error)}` });
+      return finish('failed', { error: `复制发布目录失败：${errorMessage(error)}` });
     }
     manifest.new_cli_sha256 = sha256(join(release, 'dist', 'cli.js'));
     if (previousRelease && existsSync(join(previousRelease, 'dist', 'cli.js'))) manifest.previous_cli_sha256 = sha256(join(previousRelease, 'dist', 'cli.js'));
@@ -944,7 +943,7 @@ async function deployLocked(options: DeployCliOptions, deps: DeployDeps, target:
       } catch (error) {
         await renewing.stop();
         await releaseDrain();
-        return finish('failed', { error: `备份数据库失败，没有切换版本：${message(error)}` });
+        return finish('failed', { error: `备份数据库失败，没有切换版本：${errorMessage(error)}` });
       }
     }
 
@@ -989,7 +988,7 @@ async function deployLocked(options: DeployCliOptions, deps: DeployDeps, target:
       const remainingPid = await service.mainPid();
       if (remainingPid !== undefined) return blocked(`停服务后仍有主进程 ${remainingPid}。`);
     } catch (error) {
-      return blocked(`无法确认服务已停止：${message(error)}。`);
+      return blocked(`无法确认服务已停止：${errorMessage(error)}。`);
     }
     manifest.rollback_service_stopped = true;
     if (!previousRelease) return finish('failed', { error: `新版本没有通过健康检查，服务已停止，也没有上一版可以切回。保留当前数据库，需要人工恢复。原因：${started.error}` });
@@ -1009,7 +1008,7 @@ async function deployLocked(options: DeployCliOptions, deps: DeployDeps, target:
       ? finish('rolled_back', { new_pid: back.pid, error: `新版本 ${id} 没有通过健康检查，已切回 ${basename(previousRelease)}，保留当前数据库。原因：${started.error}` })
       : finish('rollback_failed', { error: `新版本没有通过健康检查，切回 ${basename(previousRelease)} 后仍不健康，数据库未恢复旧快照。新版本：${started.error}上一版：${back.error}` });
   } catch (error) {
-    if (!abortedBy) finish('failed', { error: `部署中途出错：${message(error)}` });
+    if (!abortedBy) finish('failed', { error: `部署中途出错：${errorMessage(error)}` });
     throw error;
   } finally {
     for (const signal of ABORT_SIGNALS) process.off(signal, onSignal);
@@ -1096,7 +1095,7 @@ export async function runDeployPrune(options: DeployPruneCliOptions, deps: Deplo
       inUse = pruneReleases(releases, previous, processPaths, warn, opts).inUse;
       if (existsSync(deployments)) pruneRecords(deployments, current ? basename(current) : '', previous && basename(previous), undefined, opts, processPaths);
     } catch (error) {
-      report.errors.push(message(error));
+      report.errors.push(errorMessage(error));
     }
     return {
       ...base, ok: report.errors.length === 0, releases, deployments, items: report.items, inUse, skipped: report.skipped,

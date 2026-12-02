@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { isTerminalTaskStatus, RuntimeError, type CiFailureLog, type CiWebhookEvent, type CiWebhookRequest, type CiWebhookVerification, type RepositoryBundle, type Session, type TaskRecord } from '@dutydeck/shared';
+import { createHash } from 'node:crypto';
+import { makeId, isTerminalTaskStatus, RuntimeError, type CiFailureLog, type CiWebhookEvent, type CiWebhookRequest, type CiWebhookVerification, type RepositoryBundle, type Session, type TaskRecord } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import { z } from 'zod';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
@@ -375,7 +375,7 @@ export class CiWebhookService {
       }
     }
     const now = this.clock().getTime();
-    const id = `ciw_${randomUUID()}`;
+    const id = makeId('ciw');
     await this.options.prepareDelivery?.(sessionId, id);
     const record = subscriptionSchema.parse({
       schemaVersion: 1, id, revision: 1, sessionId, ...(actorId ? { actorId } : {}), provider: head.provider.id,

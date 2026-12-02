@@ -50,7 +50,7 @@ import { LarkMemoryProjection } from './memory/view.js';
 import { LarkMemoryPipeline } from './memory/pipeline.js';
 import { setLarkSessionShareSigner, setLarkTurnDiffSigner } from './lark/cards/detail-link.js';
 import { requestLarkTurnDiffReview } from './lark/coordinator/turn-diff.js';
-import { createDutydeckPersistentBackend, PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/pty-driver';
+import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/pty-driver';
 import { LocalFileSecretProvider, localFileSecretProviderName, secretDirectoryForDatabase } from '@dutydeck/secret-provider';
 import { LarkIdentityPreflightProbe } from './lark/open-platform/identity-preflight.js';
 import { WorkspaceOrganizationService } from './workspace/organization.js';
@@ -105,12 +105,6 @@ export interface LocalServer {
 export { accessMode, listenOptions, unauthenticatedListenRefusal, UNSAFE_NO_AUTH_ENV } from './auth/access-policy.js';
 
 export { configuredRootsForSession, createInsightResolver } from './compose/insight.js';
-
-/** Production PTY-CLI policy: persistent tmux or a hard failure, never an
- * implicit downgrade to the in-process PtyBackend. */
-export function createProductionPtyBackend(sessionId: string, log?: import('@dutydeck/shared').DiagnosticLog) {
-  return createDutydeckPersistentBackend(sessionId, log);
-}
 
 export async function startLocalServer(options: StartLocalServerOptions = {}): Promise<LocalServer> {
   // buildApp 之前的阶段（含会话恢复）也要记日志，不能等 app.log。

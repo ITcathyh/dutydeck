@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  authorizeLarkCommandText,
   evaluateLarkCommand,
   isLarkCommandAvailable,
   larkCommandCapabilities,
   larkCommandEcho,
+  larkCommandMutates,
   larkCommandRegistry,
   larkPassthroughMarker,
   listLarkCommands,
@@ -223,7 +223,12 @@ describe('别名', () => {
   });
 
   it('别名在权限门里与本名同权同名', () => {
-    expect(authorizeLarkCommandText('/stop', context())).toEqual(authorizeLarkCommandText('/cancel', context()));
+    const stop = evaluateLarkCommand('/stop', context());
+    const cancel = evaluateLarkCommand('/cancel', context());
+    expect(stop).toMatchObject({ verdict: 'allowed', definition: { name: 'cancel' } });
+    expect(cancel).toMatchObject({ verdict: 'allowed', definition: { name: 'cancel' } });
+    if (stop.verdict !== 'allowed' || cancel.verdict !== 'allowed') throw new Error('Expected both aliases to be allowed');
+    expect(larkCommandMutates(stop.definition, stop.parsed)).toBe(larkCommandMutates(cancel.definition, cancel.parsed));
   });
 });
 
@@ -235,10 +240,10 @@ describe('权限门与路由使用同一个校验器（提权缺口回归）', (
     (_label, input) => {
       const parsedRecognized = parseSlashCommand(input) !== undefined;
       const routed = routeLarkCommand(input, context());
-      const authorized = authorizeLarkCommandText(input, context());
+      const authorized = evaluateLarkCommand(input, context());
       // 两条路径都不得把它当成一条已注册命令。
       expect(['not_a_command', 'unknown_command']).toContain(routed.kind);
-      expect(authorized.recognized).toBe(false);
+      expect(authorized.verdict).toBe(parsedRecognized ? 'unknown' : 'not_a_command');
       // 两条路径对「形状上是否成命令」的看法也必须一致。
       expect(routed.kind === 'unknown_command').toBe(parsedRecognized);
     }
@@ -259,24 +264,17 @@ describe('权限门与路由使用同一个校验器（提权缺口回归）', (
     for (const input of allInputs) {
       for (const ctx of contexts) {
         const routed = routeLarkCommand(input, ctx);
-        const authorized = authorizeLarkCommandText(input, ctx);
+        const authorized = evaluateLarkCommand(input, ctx);
         const routeRecognized = routed.kind !== 'not_a_command' && routed.kind !== 'unknown_command';
-        expect(authorized.recognized).toBe(routeRecognized);
-        if (authorized.recognized && routeRecognized) {
+        const authorizationRecognized = authorized.verdict !== 'not_a_command' && authorized.verdict !== 'unknown';
+        expect(authorizationRecognized).toBe(routeRecognized);
+        if (authorizationRecognized && routeRecognized) {
           const routedCommand = 'command' in routed ? routed.command : undefined;
-          expect(authorized.command).toBe(routedCommand);
+          expect(authorized.definition.name).toBe(routedCommand);
           const expectedDecision = routed.kind === 'denied' ? 'denied' : routed.kind === 'unavailable' ? 'unavailable' : 'allowed';
-          expect(authorized.decision).toBe(expectedDecision);
+          expect(authorized.verdict).toBe(expectedDecision);
         }
       }
-    }
-  });
-
-  it('evaluateLarkCommand 是两条路径的共同判定源', () => {
-    for (const input of ['/foo:bar', '/1cmd', '/help', '/cancel', '/nope']) {
-      const verdict = evaluateLarkCommand(input, context()).verdict;
-      const authorized = authorizeLarkCommandText(input, context());
-      expect(authorized.recognized).toBe(verdict !== 'not_a_command' && verdict !== 'unknown');
     }
   });
 });
@@ -337,7 +335,10 @@ describe('mutating 命令的白名单门', () => {
     expect(routeLarkCommand('/new --cwd /srv/repo --agent codex -- 跑一遍回归', trusted)).toMatchObject({ kind: 'intent', command: 'new' });
     for (const text of ['/cancel', '/retry', '/new', '/model gpt-5', '/queue cancel 1', '/steer 改一下']) {
       expect(routeLarkCommand(text, trusted)).toMatchObject({ kind: 'intent' });
-      expect(authorizeLarkCommandText(text, trusted)).toMatchObject({ decision: 'allowed', mutating: true });
+      const authorization = evaluateLarkCommand(text, trusted);
+      expect(authorization.verdict).toBe('allowed');
+      if (authorization.verdict !== 'allowed') throw new Error('Expected authorization');
+      expect(larkCommandMutates(authorization.definition, authorization.parsed)).toBe(true);
       const denied = routeLarkCommand(text, untrusted);
       expect(denied).toMatchObject({ kind: 'denied' });
       expect(denied.kind === 'denied' && denied.reason).toContain('不受信');
@@ -346,15 +347,17 @@ describe('mutating 命令的白名单门', () => {
       const route = routeLarkCommand(text, trusted);
       expect(route).toMatchObject({ kind: 'denied' });
       expect(route.kind === 'denied' && route.reason).toContain('只能由白名单内的人类成员操作');
-      expect(authorizeLarkCommandText(text, trusted)).toMatchObject({ decision: 'denied' });
+      expect(evaluateLarkCommand(text, trusted).verdict).toBe('denied');
     }
     // 受信只放开机器人限制，白名单门照旧。
     expect(routeLarkCommand('/cancel', context({ capabilities: caps, operator: { kind: 'bot', allowlisted: false, trusted: true } }))).toMatchObject({ kind: 'denied' });
   });
 
-  it('权限门单独回报 mutating 标记，供 coordinator 决定是否解析身份', () => {
-    expect(authorizeLarkCommandText('/status', context())).toMatchObject({ recognized: true, mutating: false, decision: 'allowed' });
-    expect(authorizeLarkCommandText('/new', context())).toMatchObject({ recognized: true, mutating: true, decision: 'allowed' });
+  it.each([['/status', false], ['/new', true]] as const)('在权限检查中区分 %s 是否会修改状态', (text, mutating) => {
+    const authorization = evaluateLarkCommand(text, context());
+    expect(authorization.verdict).toBe('allowed');
+    if (authorization.verdict !== 'allowed') throw new Error('Expected authorization');
+    expect(larkCommandMutates(authorization.definition, authorization.parsed)).toBe(mutating);
   });
 });
 
@@ -476,7 +479,7 @@ describe('未识别命令的透传归一化', () => {
       // 即使再走一遍完整路由，也不会命中任何内建命令。
       const routed = routeLarkCommand(normalized, context());
       expect(routed.kind).toBe('not_a_command');
-      expect(authorizeLarkCommandText(normalized, context()).recognized).toBe(false);
+      expect(evaluateLarkCommand(normalized, context()).verdict).toBe('not_a_command');
     }
   });
 
@@ -755,11 +758,16 @@ describe('会话配置与分身命令的注册与能力门', () => {
     const bot = context({ operator: { kind: 'bot', allowlisted: true } });
     for (const text of ['/fork list', '/resume list']) {
       expect(routeLarkCommand(text, bot)).toMatchObject({ kind: 'intent', args: ['list'] });
-      expect(authorizeLarkCommandText(text, bot)).toMatchObject({ decision: 'allowed', mutating: false });
+      const authorization = evaluateLarkCommand(text, bot);
+      expect(authorization.verdict).toBe('allowed');
+      if (authorization.verdict !== 'allowed') throw new Error('Expected authorization');
+      expect(larkCommandMutates(authorization.definition, authorization.parsed)).toBe(false);
     }
     for (const text of ['/fork 并行任务', '/resume ses_1', '/fork -- list']) {
       expect(routeLarkCommand(text, bot)).toMatchObject({ kind: 'denied' });
-      expect(authorizeLarkCommandText(text, context())).toMatchObject({ mutating: true });
+      const authorization = evaluateLarkCommand(text, context());
+      if (!('definition' in authorization)) throw new Error('Expected a registered command');
+      expect(larkCommandMutates(authorization.definition, authorization.parsed)).toBe(true);
     }
   });
 

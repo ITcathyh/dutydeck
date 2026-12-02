@@ -15,10 +15,8 @@ import {
   larkTaskAgentLedgerKey,
   larkTaskAgentMessageId,
   larkTaskAgentPaths,
-  registerLarkTaskAgent,
   releaseLarkTaskClaim,
-  resolveLarkTaskAgentConfig,
-  updateLarkTaskAgentProfile
+  resolveLarkTaskAgentConfig
 } from './task-agent.js';
 
 /** ConfigRepository 的内存替身，行为与 storage 的 CAS 一致（值不匹配即失败）。 */
@@ -314,30 +312,6 @@ describe('appendLarkTaskSteps', () => {
     const api = client();
     await appendLarkTaskSteps({ client: api, taskGuid: 'guid_1', steps: [] });
     expect(api.calls).toHaveLength(0);
-  });
-});
-
-describe('注册与主页更新（对外不可撤销，必须显式确认）', () => {
-  it('未确认时只返回 confirmation_required，不发任何写请求', async () => {
-    const api = client();
-    await expect(registerLarkTaskAgent({ client: api, confirmed: false }))
-      .resolves.toEqual({ status: 'confirmation_required', operation: 'register_agent' });
-    await expect(updateLarkTaskAgentProfile({ client: api, profileContent: '今天完成了 3 个任务', confirmed: false }))
-      .resolves.toEqual({ status: 'confirmation_required', operation: 'update_agent_profile' });
-    expect(api.calls).toHaveLength(0);
-  });
-
-  it('显式确认后才调用注册与主页更新接口', async () => {
-    const api = client();
-    await registerLarkTaskAgent({ client: api, confirmed: true, payload: { app_id: 'cli_a' } });
-    await updateLarkTaskAgentProfile({ client: api, profileContent: '今天完成了 3 个任务', confirmed: true });
-    expect(api.calls.map(call => call.path)).toEqual([
-      larkTaskAgentPaths.registerAgent,
-      larkTaskAgentPaths.updateAgentProfile
-    ]);
-    // 注册接口的请求体飞书没有公开，模块一个字段都不猜：body 就是调用方给的那份。
-    expect(api.calls[0]!.options?.body).toEqual({ app_id: 'cli_a' });
-    expect(api.calls[1]!.options?.body).toEqual({ profile_content: '今天完成了 3 个任务' });
   });
 });
 

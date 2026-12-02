@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { LegacyRetirementCandidate } from '@dutydeck/shared';
 import { dutydeckPtySessionName } from '@dutydeck/pty-driver/support';
-import { createLegacyRetirementVerifier, verifyLegacyRetirementCandidate } from './legacy-session-retirement.js';
+import { createLegacyRetirementVerifier } from './legacy-session-retirement.js';
 
 const sockets: string[] = [];
 afterEach(() => {
@@ -16,6 +16,10 @@ afterEach(() => {
 
 const uid = process.getuid!();
 const options = (overrides: Record<string, unknown> = {}) => ({ hostname: hostname(), uid, ...overrides });
+const verifyLegacyRetirementCandidate = (
+  candidate: LegacyRetirementCandidate,
+  options: Parameters<typeof createLegacyRetirementVerifier>[0]
+) => createLegacyRetirementVerifier(options)(candidate);
 const candidate = (overrides: Partial<LegacyRetirementCandidate> = {}): LegacyRetirementCandidate => ({
   sessionId: 'ses_private', runId: 'run_private', databaseEntity: '1:2', snapshotDigest: 'a'.repeat(64),
   agentId: 'ccflash', cwd: '/workspace', protocol: 'pty-cli', state: 'completed', blockers: [], ...overrides

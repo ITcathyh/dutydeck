@@ -58,8 +58,6 @@ export const LARK_TENANT_SCOPES: readonly LarkTenantScope[] = [
 /** 申请清单（字母序），与 LARK_TENANT_SCOPES 同源。 */
 export const LARK_COMMON_TENANT_SCOPES: readonly string[] = LARK_TENANT_SCOPES.map(scope => scope.name);
 
-export const LARK_COMMON_USER_SCOPES = [] as const;
-
 /**
  * 必须订阅的事件列表。沿用「条件增量 add」：只提交当前订阅里缺失的事件，
  * 已存在的绝不重复添加；提交后回读校验全部生效才继续发版。

@@ -13,7 +13,6 @@ export const larkGroupMemoryPool = 'groups';
 export type { LarkGroupMemoryScope } from '@dutydeck/shared';
 
 export const isLarkGroupMemoryScope = (value: unknown): value is LarkGroupMemoryScope => value === 'shared' || value === 'per-group';
-export const normalizeLarkGroupMemoryScope = (value: unknown): LarkGroupMemoryScope => value === 'per-group' ? 'per-group' : 'shared';
 /** 按群独立池的标识前缀；飞书 chat_id 是 oc_ 开头，私聊池（chatId）与它不会冲突。 */
 const perGroupPoolPrefix = 'group_';
 

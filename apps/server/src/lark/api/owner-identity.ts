@@ -14,8 +14,6 @@
  * - Transient / scope / network failures stay inconclusive and are NOT
  *   rejected, so configuration can proceed while newly granted Contact scopes
  *   propagate.
- * - ou_ entries that the target app can resolve are normalized to the
- *   cross-app-stable on_ union_id where possible.
  *
  * ou_ and on_ share ONE definitive-miss test so the two id shapes can never
  * drift apart. The contact lookup is injected (narrow interface) so this module
@@ -130,77 +128,4 @@ export async function detectUnusableOwnerEntries(entries: string[], lookup: Cont
     }
   }
   return unusable;
-}
-
-export interface NormalizeOwnerOptions {
-  /**
-   * When true (default), ou_ entries that the target app resolves to a union_id
-   * are replaced by the cross-app-stable on_ form. When false, ou_ entries are
-   * kept as-is even when a union_id is available (used by storage layers that
-   * can only persist ou_).
-   */
-  preferUnionId?: boolean;
-}
-
-/**
- * Normalize owner entries to the most stable form the target app can prove:
- * ou_ → on_ union_id when resolvable. Entries that cannot be resolved
- * (inconclusive lookup) and already-stable forms (on_, email, mobile) are kept
- * as-is. Never throws — a failed/inconclusive lookup preserves the original.
- */
-export async function normalizeOwnerEntries(entries: string[], lookup: ContactLookup, options: NormalizeOwnerOptions = {}): Promise<string[]> {
-  const preferUnionId = options.preferUnionId !== false;
-  const normalized: string[] = [];
-  const seen = new Set<string>();
-  const push = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed || seen.has(trimmed)) return;
-    seen.add(trimmed);
-    normalized.push(trimmed);
-  };
-  for (const raw of entries) {
-    const entry = raw.trim();
-    if (!entry) continue;
-    if (!preferUnionId || !isOpenIdEntry(entry)) {
-      push(entry);
-      continue;
-    }
-    try {
-      const user = await lookup.getUser(entry, 'open_id');
-      push(user?.unionId?.startsWith('on_') ? user.unionId : entry);
-    } catch {
-      // 解析失败（inconclusive）保留原值，运行时仍可按 ou_ 匹配。
-      push(entry);
-    }
-  }
-  return normalized;
-}
-
-export interface AssertOwnersOptions {
-  /**
-   * True when persisting a brand-new bot (no existing config). No open_id can
-   * belong to an app that does not exist yet, so every ou_ entry is rejected
-   * without a lookup — there is no source app to convert it through.
-   */
-  creatingApp?: boolean;
-}
-
-/**
- * Assert that every owner entry is usable by the target app. Throws a Chinese
- * error guiding the caller to email / mobile / on_ when an ou_ cannot be used.
- * Uses {@link detectUnusableOwnerEntries} for the target-app verdict.
- */
-export async function assertOwnersUsableForApp(entries: string[], lookup: ContactLookup, options: AssertOwnersOptions = {}): Promise<void> {
-  const openIds = entries.map(entry => entry.trim()).filter(isOpenIdEntry);
-  if (options.creatingApp && openIds.length > 0) {
-    throw new Error(
-      `保存新机器人时不能使用 app-scoped open_id（${openIds.join(', ')}）：open_id 只对签发它的应用有效，新应用还不存在、无法归属任何 open_id。请改用完整邮箱、手机号或 on_ union_id。`,
-    );
-  }
-  const unusable = await detectUnusableOwnerEntries(entries, lookup);
-  if (unusable.length > 0) {
-    throw new Error(
-      `以下白名单条目无法通过目标应用校验，不能保存：${unusable.join(', ')}。open_id 只对签发它的应用有效，跨应用复制会导致 owner 被锁死。请改用完整邮箱、手机号或 on_ union_id，或先在目标应用下通过姓名解析。`,
-    );
-  }
 }

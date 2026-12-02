@@ -36,9 +36,10 @@ import {
   sessionScheduleOccurrenceSchema,
   sessionScheduleOccurrenceV2Schema,
   sessionScheduleSchema,
+  makeId,
   type SessionSchedule
 } from '@dutydeck/shared';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 const STOP_REQUEST_PREFIX = 'session_automation/stop_request/';
 
@@ -63,7 +64,7 @@ export class AutomationScheduler {
   readonly occurrences: OccurrenceRunner;
   readonly recovery: AutomationRecovery;
 
-  readonly ownerId = `automation_${randomUUID()}`;
+  readonly ownerId = makeId('automation');
   readonly clock: () => Date;
   closed = false;
   private currentTick?: Promise<void>;

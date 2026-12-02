@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
-import { isLarkGroupChatMemoryPool, isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, larkMemoryScope, larkMemoryScopeOfPool, normalizeLarkGroupMemoryScope } from './scope.js';
+import { isLarkGroupChatMemoryPool, isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, larkMemoryScope, larkMemoryScopeOfPool } from './scope.js';
 import { LarkMemoryError, larkMemoryKey } from './model.js';
 import { LarkMemoryStore } from './store.js';
 import { renderLarkMemoryList } from '../lark/memory/render.js';
@@ -52,12 +52,6 @@ describe('larkMemoryScope', () => {
     expect(() => larkMemoryScope('cli_bot', '../evil', 'group', 'per-group')).toThrow(expect.objectContaining({ code: 'MEMORY_SCOPE_INVALID' }));
     // shared 不把群 ID 拼进池标识，行为不变。
     expect(() => larkMemoryScope('cli_bot', '../evil', 'group')).not.toThrow();
-  });
-
-  it('normalizes the configured scope, defaulting to shared', () => {
-    expect(normalizeLarkGroupMemoryScope(undefined)).toBe('shared');
-    expect(normalizeLarkGroupMemoryScope('nope')).toBe('shared');
-    expect(normalizeLarkGroupMemoryScope('per-group')).toBe('per-group');
   });
 
   it('keeps the per-group view directory inside the memory root and refuses bad pool ids', async () => {

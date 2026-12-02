@@ -48,11 +48,6 @@ export const larkInterruptionSummary = (code?: string, agent = 'Agent') =>
  * 这一轮最后一次活动的时间（毫秒）：取这一轮最后一个事件，没有就用开始时间，都取不到返回 undefined。
  * 账本在关停、启动时给这一轮补记的 task / status 事件不算活动，否则刚启动时每一轮看起来都是刚活动过。
  */
-export function larkLastActivityAt(events: AgentEvent[], startedAt?: string): number | undefined {
-  return larkLastActivityFrom(larkAttemptActivity(events).activityTimestamps, startedAt);
-}
-
-/** 同 larkLastActivityAt，输入是已去掉 task/status 的事件时间（按库里 attempt 索引直接读出的那一列）。 */
 export function larkLastActivityFrom(timestamps: string[], startedAt?: string): number | undefined {
   let last: number | undefined;
   for (const timestamp of timestamps) {

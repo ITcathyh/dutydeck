@@ -21,7 +21,8 @@ import { secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared
 import { getAuthToken } from './auth/auth.js';
 import { createAppLogger } from './app.js';
 import { accessMode, listenOptions, unauthenticatedListenRefusal } from './auth/access-policy.js';
-import { createProductionPtyBackend, startLocalServer } from './service.js';
+import { createDutydeckPersistentBackend } from '@dutydeck/pty-driver';
+import { startLocalServer } from './service.js';
 
 const temporaryDirectories: string[] = [];
 const tmuxSessions: string[] = [];
@@ -432,12 +433,12 @@ describe('server access mode', () => {
 
 describe('production PTY backend injection', () => {
   it('always selects a namespaced, owned tmux backend for Dutydeck sessions', () => {
-    const backend = createProductionPtyBackend('ses/test:one');
+    const backend = createDutydeckPersistentBackend('ses/test:one');
 
     expect(backend.kind).toBe('tmux');
     expect(backend.sessionName).toMatch(/^dutydeck-ses-test-one-[a-f0-9]{16}$/);
     expect(backend.ownerId).toBe('dutydeck:ses/test:one');
-    expect(createProductionPtyBackend('ses/test:one').sessionName).toBe(backend.sessionName);
+    expect(createDutydeckPersistentBackend('ses/test:one').sessionName).toBe(backend.sessionName);
   });
 
   it('fails loudly instead of downgrading production sessions to PtyBackend', async () => {
@@ -448,7 +449,7 @@ describe('production PTY backend injection', () => {
     const savedPath = process.env.PATH;
     process.env.PATH = root; // An empty real PATH, rather than a mocked availability result.
     try {
-      const backend = createProductionPtyBackend('ses-no-tmux');
+      const backend = createDutydeckPersistentBackend('ses-no-tmux');
       expect(backend.kind).toBe('tmux');
       await expect(backend.spawn('/bin/sh', [], { cwd: root, cols: 80, rows: 24, env: {} }))
         .rejects.toThrow(/spawn tmux ENOENT/);
@@ -501,7 +502,7 @@ describe('production PTY backend injection', () => {
       for (const agentId of ['claude-code', 'ccflash']) {
         const session = await service.runtime.start({ agentId, model: 'gateway/custom[1m]' });
         sessions.push(session.id);
-        tmuxSessions.push(createProductionPtyBackend(session.id).sessionName);
+        tmuxSessions.push(createDutydeckPersistentBackend(session.id).sessionName);
         expect(session.agentId).toBe(agentId);
         const dump = join(root, `${agentId}.json`);
         // 高负载共享机器上 tmux 建 pane + runner 冷启动可能超过 vi.waitFor 默认 1s。
@@ -597,7 +598,7 @@ describe('production PTY backend injection', () => {
     let restored: Awaited<ReturnType<typeof startLocalServer>> | undefined;
     try {
       const session = await first.runtime.start({ agentId: 'claude-code' });
-      const backend = createProductionPtyBackend(session.id);
+      const backend = createDutydeckPersistentBackend(session.id);
       tmuxSessions.push(backend.sessionName);
       const originalPid = await backend.getPid();
       const project = join(root, 'projects', realpathSync(root).replace(/[^A-Za-z0-9-]/g, '-'));
@@ -742,7 +743,7 @@ describe('production PTY backend injection', () => {
     let sessionName: string | undefined;
     try {
       const session = await first.runtime.start({ agentId: 'claude-code' });
-      const backend = createProductionPtyBackend(session.id);
+      const backend = createDutydeckPersistentBackend(session.id);
       sessionName = backend.sessionName;
       tmuxSessions.push(backend.sessionName);
 
@@ -835,7 +836,7 @@ describe('production PTY backend injection', () => {
     try {
       const session = await first.runtime.start({ agentId: 'claude-code', cwd: workspace });
       sessionId = session.id;
-      tmuxSessions.push(createProductionPtyBackend(session.id).sessionName);
+      tmuxSessions.push(createDutydeckPersistentBackend(session.id).sessionName);
       await first.runtime.stop(session.id, { kind: 'installation_owner', id: 'installation_owner' });
     } finally { await first.close(); }
     const persistedWorkspace = realpathSync(workspace);

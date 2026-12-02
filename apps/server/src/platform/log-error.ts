@@ -1,3 +1,4 @@
+import { clip } from './text.js';
 import { redactCredentialText } from '@dutydeck/shared';
 
 /**
@@ -22,7 +23,6 @@ type ErrorLike = Error & {
   errors?: unknown;
 };
 
-const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…` : text;
 const scalar = (value: unknown) => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) ? value : undefined;
 
 function serialize(value: unknown, depth: number): unknown {
