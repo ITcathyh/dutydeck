@@ -4,6 +4,8 @@ import { join, basename, dirname } from 'node:path';
 import { tmpdir, hostname } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { statStart } from './proc-stat.js';
+import { stripVTControlCharacters } from 'node:util';
+import stringWidth from 'string-width';
 
 export const TMUX_CAPTURE_BUFFER_BYTES = 256 * 1024;
 const MAX_FRAME_BYTES = 128 * 1024;
@@ -114,4 +116,49 @@ export function cleanAbandonedTmuxCapture(directory: string, owner: string): voi
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return; }
     rmSync(directory, { recursive: true, force: true });
   } catch { /* An unproven stale capture is never deleted. */ }
+}
+
+/**
+ * Clean a submission capture without confusing terminal padding with input.
+ * -J preserves trailing spaces. Non-cursor rows therefore lose right padding;
+ * the cursor row keeps the spaces before the cursor. Native coordinates
+ * are in terminal cells and refer to unjoined physical rows (-N).
+ */
+export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: string, requireCursor = true, nativeCursor?: { column: number; physicalRow: string }): string | null {
+  const rows = (capture: string) => (capture.endsWith('\n') ? capture.slice(0, -1) : capture).split('\n');
+  const partialRows = rows(partialAnsi);
+  const fullRows = rows(fullCapture);
+  const cursorRow = partialRows.length - 1;
+  if (cursorRow < 0 || cursorRow >= fullRows.length) return null;
+  const ansiRow = partialRows[cursorRow]!;
+  const capturedRow = fullRows[cursorRow]!;
+  const cursor = /\x1b\[([0-9;]*)m (?:\x1b\[([0-9;]*)m|$)/.exec(ansiRow);
+  const sgrIncludes = (parameters: string | undefined, code: number) => parameters?.split(';').includes(String(code)) ?? false;
+  let beforeCursor: string;
+  if (cursor && sgrIncludes(cursor[1], 7) && (cursor[2] === undefined || sgrIncludes(cursor[2], 0) || sgrIncludes(cursor[2], 27))) {
+    beforeCursor = stripVTControlCharacters(ansiRow.slice(0, cursor.index));
+    const afterCursor = stripVTControlCharacters(ansiRow.slice(cursor.index + cursor[0].length));
+    if (!/^ *$/.test(afterCursor) || !capturedRow.startsWith(beforeCursor) || !/^ +$/.test(capturedRow.slice(beforeCursor.length))) return null;
+  } else if (nativeCursor) {
+    const { column, physicalRow } = nativeCursor;
+    if (stripVTControlCharacters(ansiRow) !== capturedRow || !capturedRow.endsWith(physicalRow)
+      || !/^─{8,} *$/.test(fullRows[cursorRow + 1] ?? '')) return null;
+    const text = physicalRow.replace(/ +$/, '');
+    const spaces = column - stringWidth(text);
+    // A fresh Claude continuation has two columns of indent but no painted cells.
+    const blankContinuation = physicalRow === '' && column === 2;
+    // tmux can omit unpainted trailing spaces even with -N. The visible
+    // cursor still measures them; keep the reconstructed text inside the box.
+    const paintedPadding = physicalRow.length - text.length;
+    const maxSpaces = paintedPadding || fullRows[cursorRow + 1]!.trimEnd().length - stringWidth(text);
+    if (!blankContinuation && (spaces < 0 || spaces > maxSpaces)) return null;
+    const prefix = capturedRow.slice(0, capturedRow.length - physicalRow.length);
+    beforeCursor = prefix + (blankContinuation ? '' : text + ' '.repeat(spaces));
+  } else {
+    return requireCursor ? null : fullCapture;
+  }
+  for (let index = 0; index < fullRows.length; index++) {
+    fullRows[index] = index === cursorRow ? beforeCursor : fullRows[index]!.replace(/ +$/, '');
+  }
+  return fullRows.join('\n') + (fullCapture.endsWith('\n') ? '\n' : '');
 }

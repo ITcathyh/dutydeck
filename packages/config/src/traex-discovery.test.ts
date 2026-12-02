@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { agentConfigSchema, toPublicAgent } from '@dutydeck/shared';
-import { PTY_AGENT_CONTRIBUTIONS } from '../../pty-driver/src/contributions.js';
+import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/cli-adapters';
 
 const directories: string[] = [];
 afterEach(async () => {

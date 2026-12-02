@@ -8,7 +8,7 @@ import { createClaudeCodeAdapter, createCliAdapter } from '@dutydeck/cli-adapter
 import { TmuxBackend } from '@dutydeck/session-backends';
 import { childProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { PtyCliDriver } from './driver.js';
-import { claudeProjectDir } from './cli-paths.js';
+import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
 import { buildSessionMarker, resolveCliSessionId } from './session-id/index.js';
 
 const roots: string[] = [];

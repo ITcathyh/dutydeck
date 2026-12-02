@@ -6,7 +6,7 @@ import ts from 'typescript';
 
 // Exercise the actual class with Chromium's native EventSource and timers.
 // Only URL construction and the shared enum import are supplied by the fixture.
-const source = await readFile(new URL('../apps/web/src/sse.ts', import.meta.url), 'utf8');
+const source = await readFile(new URL('../apps/web/src/stream/sse.ts', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source.replace(/^import .*$/gm, '').replace(/^export /gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
 }).outputText;

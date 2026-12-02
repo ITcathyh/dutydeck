@@ -34,7 +34,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
-import { grokUpdatesPath, resolveGrokCwdBucketDir, type CliPathEnv } from '../cli-paths.js';
+import { grokUpdatesPath, resolveGrokCwdBucketDir, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { resolveCliSessionId } from '../session-id/index.js';
 import { JsonlTailer, type TranscriptCursor, type TranscriptEventSource } from './tail.js';
 

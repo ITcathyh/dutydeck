@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { byMtimeDesc, nativeTranscriptObjects, parseJsonlObjects, readHead, walkFiles } from './session-id/fs-scan.js';
+import { byMtimeDesc, nativeTranscriptObjects, parseJsonlObjects, readHead, walkFiles } from '@dutydeck/cli-adapters/native-files';
 import { userEntryMentionsMarker } from './transcript/claude-content.js';
 
 export function claudePinnedTranscriptPaths(projectDirs: readonly string[], pinned: string): string[] {

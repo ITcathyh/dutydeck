@@ -8,7 +8,7 @@ import { createClaudeCodeAdapter } from '@dutydeck/cli-adapters';
 import { TmuxBackend } from '@dutydeck/session-backends';
 import { childProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { PtyCliDriver } from './driver.js';
-import { claudeProjectDir } from './cli-paths.js';
+import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
 import { buildSessionMarker } from './session-id/index.js';
 
 // claudeAutoMemory=off 的终端回归：真实 tmux 重新拉起已有会话时，子进程收到变量，且仍用原生会话 id 续接。

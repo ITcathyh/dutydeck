@@ -20,8 +20,8 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { grokPromptHistoryPath, resolveGrokCwdBucketDir } from '../cli-paths.js';
-import { readTail } from './fs-scan.js';
+import { grokPromptHistoryPath, resolveGrokCwdBucketDir } from '@dutydeck/cli-adapters/paths';
+import { readTail } from '@dutydeck/cli-adapters/native-files';
 import { buildSessionMarker, isUsableMarker } from './marker.js';
 import type { SessionIdLookup, SessionIdLookupContext } from './types.js';
 

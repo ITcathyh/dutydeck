@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createCliAdapter } from '@dutydeck/cli-adapters';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import type { SessionBackend } from '@dutydeck/session-backends';
-import { TerminalSnapshot } from '@dutydeck/terminal-renderer';
+import { TerminalSnapshot } from './terminal-snapshot.js';
 import { PtyCliDriver } from './driver.js';
 
 const line = (entry: unknown) => JSON.stringify(entry) + '\n';

@@ -8,7 +8,7 @@ import { transcriptClientForAdapter, type AgentConfig, type DriverTranscriptSour
 import { pinnedSessionUuid, type CliAdapter } from '@dutydeck/cli-adapters';
 import { PtyBackend, TmuxBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
-import { claudeProjectDir, codexHome, traeHome } from './cli-paths.js';
+import { claudeProjectDir, codexHome, traeHome } from '@dutydeck/cli-adapters/paths';
 import { buildSessionMarker } from './session-id/index.js';
 import * as transcriptSource from './transcript-source.js';
 import {

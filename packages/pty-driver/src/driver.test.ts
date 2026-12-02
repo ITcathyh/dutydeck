@@ -5,10 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfig, NormalizedDriverEvent } from '@dutydeck/shared';
 import type { CliAdapter } from '@dutydeck/cli-adapters';
-import { buildDutydeckRoutingBlock, createCliAdapter } from '@dutydeck/cli-adapters';
+import { buildDutydeckRoutingBlock, createCliAdapter, PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/cli-adapters';
 import { PtyBackend, type SessionBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
-import { PTY_AGENT_CONTRIBUTIONS } from './contributions.js';
 
 /**
  * 假 CLI：打印 ready 标记 → 按行读 stdin → 回显 + 打印完成标记。

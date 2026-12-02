@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createCliAdapter } from '@dutydeck/cli-adapters';
-import { TerminalSnapshot } from '@dutydeck/terminal-renderer';
+import { TerminalSnapshot } from './terminal-snapshot.js';
 import { IdleDetector } from './idle-detector.js';
 import { PtyCliDriver } from './driver.js';
 

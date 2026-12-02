@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import { basename } from 'node:path';
-import { parseJsonlObjects, readHead, walkFiles } from '../session-id/fs-scan.js';
+import { parseJsonlObjects, readHead, walkFiles } from '@dutydeck/cli-adapters/native-files';
 
 // Model catalogs made a real 0.207.1 first metadata record 353,510 bytes.
 // The bound keeps per-poll probes of malformed rollouts cheap.

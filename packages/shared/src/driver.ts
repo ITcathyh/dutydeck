@@ -1,5 +1,6 @@
 import type { DriverContext, DriverSubmission, DriverSubmissionInput, DriverResourceCapabilities, OperationPermit } from './driver-resources.js';
-import type { EventType, PermissionMode, PermissionRequestData, ToolRiskPolicy } from './index.js';
+import type { EventType, PermissionRequestData, ToolRiskPolicy } from './session-model.js';
+import type { PermissionMode } from './configuration-primitives.js';
 import type { TranscriptSourceObservation } from './session-insight.js';
 
 export type DriverTranscriptSourceObservation = Readonly<

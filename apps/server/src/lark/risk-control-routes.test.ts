@@ -6,7 +6,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { buildApp } from '../app.js';
 import { loadConfig } from '@dutydeck/config';
 import { toPublicAgent } from '@dutydeck/shared';
-import { PTY_AGENT_CONTRIBUTIONS } from '../../../../packages/pty-driver/src/contributions.js';
+import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/cli-adapters';
 import { runSettingsCli } from '../settings-cli.js';
 import { larkBotsConfigKey, readLarkConfig } from './config.js';
 

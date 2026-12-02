@@ -19,10 +19,10 @@ vite.middlewares.use(async (request, response, next) => {
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {flushSync} from 'react-dom';
-    import {TimelineItem} from '/src/components/TimelineItem.tsx';
-    import {createTimelineProjector} from '/src/timeline.ts';
-    import {createRawLogProjector} from '/src/raw-log.ts';
-    import {createEventWindow,mergeReconciledEvents} from '/src/event-history.ts';
+    import {TimelineItem} from '/src/timeline/TimelineItem.tsx';
+    import {createTimelineProjector} from '/src/timeline/timeline.ts';
+    import {createRawLogProjector} from '/src/stream/raw-log.ts';
+    import {createEventWindow,mergeReconciledEvents} from '/src/stream/event-history.ts';
     const old={};new Function('exports',${JSON.stringify(oldCode)})(old);
     const baseline=new URL(location.href).searchParams.get('mode')==='before';
     const root=createRoot(document.getElementById('root'));let window,project,projectRaw,visible=false,raw='',output,tasks=[];

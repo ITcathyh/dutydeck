@@ -41,8 +41,8 @@ import {
   traeHistoryPath,
   traeSessionsRoot,
   type CliPathEnv,
-} from './cli-paths.js';
-import { listFiles, nativeTranscriptObjects, nativeTranscriptScan, parseJsonlObjects, readHead, readTail } from './session-id/fs-scan.js';
+} from '@dutydeck/cli-adapters/paths';
+import { listFiles, nativeTranscriptObjects, nativeTranscriptScan, parseJsonlObjects, readHead, readTail } from '@dutydeck/cli-adapters/native-files';
 import { buildSessionMarker, isUsableMarker } from './session-id/marker.js';
 import { lastCodexSessionMarker } from './session-id/codex.js';
 import { codexInputText } from './transcript/input-receipt.js';
@@ -524,7 +524,7 @@ export class TranscriptSourceTracker {
 
   /** Runtime-fenced observation of an owned live Claude process. Empty
    * rotations carry no resume id, so a cold launch cannot silently go back. */
-  recordNativeSession(source: import('./claude-native-session.js').ClaudeNativeSession): DriverTranscriptSourceObservation {
+  recordNativeSession(source: import('@dutydeck/cli-adapters/claude-terminal').ClaudeNativeSession): DriverTranscriptSourceObservation {
     const previous = this.observations.at(-1);
     const nativeSessionId = source.resumable ? source.nativeSessionId : null;
     if (previous?.identityProof === source.identityProof && previous.nativeSessionId === nativeSessionId) {

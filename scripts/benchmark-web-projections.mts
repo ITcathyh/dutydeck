@@ -3,9 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import ts from 'typescript';
 import type { DockEvent, Task } from '../apps/web/src/api.js';
-import { createTimelineProjector } from '../apps/web/src/timeline.js';
-import { createEventWindow, mergeReconciledEvents } from '../apps/web/src/event-history.js';
-import { createRawLogProjector } from '../apps/web/src/raw-log.js';
+import { createTimelineProjector } from '../apps/web/src/timeline/timeline.js';
+import { createEventWindow, mergeReconciledEvents } from '../apps/web/src/stream/event-history.js';
+import { createRawLogProjector } from '../apps/web/src/stream/raw-log.js';
 
 const baseline = process.argv[2] ?? '2abe76ec7ed84a5f16fe36e86ccf6d558066b0c4';
 function original(path: string): any {

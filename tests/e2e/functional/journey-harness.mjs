@@ -67,7 +67,7 @@ export const UI = {
   themeGroup: '界面外观',
 };
 
-/** 四个可深链浮层：URL ↔ dialog 名称。见 apps/web/src/app-route.ts。 */
+/** 四个可深链浮层：URL ↔ dialog 名称。见 apps/web/src/lib/app-route.ts。 */
 export const OVERLAYS = [
   { panel: 'settings', search: '?panel=settings&section=agents', dialog: 'Dutydeck 设置与接入' },
   { panel: 'lark-setup', search: '?panel=lark-setup', dialog: '绑定飞书 Bot' },

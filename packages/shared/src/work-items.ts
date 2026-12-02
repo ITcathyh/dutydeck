@@ -1,4 +1,4 @@
-import type { PermissionRequestData } from './index.js';
+import type { PermissionRequestData } from './session-model.js';
 import { z } from 'zod';
 import type { AttemptResultV1 } from './task-execution.js';
 import { parseLarkSourceId } from './lark-source-id.js';

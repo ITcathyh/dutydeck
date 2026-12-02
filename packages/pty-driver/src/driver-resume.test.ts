@@ -23,7 +23,7 @@ import { claudePlanGuardMatcher, createClaudeCodeAdapter } from '@dutydeck/cli-a
 import { secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { PtyBackend, TmuxBackend, isTmuxAvailable } from '@dutydeck/session-backends';
 import { childProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
-import { ClaudeSettings } from './claude-settings.js';
+import { ClaudeLaunchSettings } from '@dutydeck/cli-adapters/claude-terminal';
 import { PtyCliDriver } from './driver.js';
 import { buildSessionMarker } from './session-id/index.js';
 
@@ -271,7 +271,7 @@ describe('PtyCliDriver resume session id resolution', () => {
     });
     const launches = () => readFileSync(argvDump, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
     // Claude 家族终端启动时总带计划阶段守卫 hook（平时守卫脚本不在，hook 直接放行）。
-    const planGuardCommand = new ClaudeSettings('claude-code', SESSION_ID).planGuardCommand();
+    const planGuardCommand = new ClaudeLaunchSettings(SESSION_ID).planGuardCommand();
     try {
       await driver.start();
       await waitForAssert(() => expect(launches()).toHaveLength(1));
@@ -345,7 +345,7 @@ describe('PtyCliDriver resume session id resolution', () => {
           permissions: { allow: ['Read'], defaultMode: 'bypassPermissions' },
           hooks: { PreToolUse: [
             { matcher: secretGuardToolMatcher, hooks: [{ type: 'command', command: secretGuardHookCommand({ policyRoot: cwd }), timeout: 10 }] },
-            { matcher: claudePlanGuardMatcher, hooks: [{ type: 'command', command: new ClaudeSettings('claude-code', SESSION_ID).planGuardCommand(), timeout: 30 }] },
+            { matcher: claudePlanGuardMatcher, hooks: [{ type: 'command', command: new ClaudeLaunchSettings(SESSION_ID).planGuardCommand(), timeout: 30 }] },
           ] } });
         expect(actual.args.join(' ')).not.toContain('fixture-secret');
         expect(actual.args.filter((arg: string) => arg === '--settings')).toHaveLength(1);

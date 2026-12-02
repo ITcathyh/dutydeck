@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeProjectDir } from '../cli-paths.js';
+import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
 import { buildSessionMarker, resolveCliSessionId } from '../session-id/index.js';
 import { verifyLaunchedTranscript, verifyLaunchedTranscriptAsync, verifyTranscriptCheckpoint } from '../transcript-source.js';
 import { resolveClaudeTranscriptPath } from './claude.js';

@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { buildSessionMarker, resolveCliSessionId } from './index.js';
 import { CodexSessionIdLocator } from './codex.js';
 import { CodexTranscriptTailer } from '../transcript/codex.js';
-import * as scan from './fs-scan.js';
-vi.mock('./fs-scan.js', async original => {
-  const actual = await original<typeof import('./fs-scan.js')>();
+import * as scan from '@dutydeck/cli-adapters/native-files';
+vi.mock('@dutydeck/cli-adapters/native-files', async original => {
+  const actual = await original<typeof import('@dutydeck/cli-adapters/native-files')>();
   return { ...actual, walkFiles: vi.fn(actual.walkFiles), nativeTranscriptObjects: vi.fn(actual.nativeTranscriptObjects), readTail: vi.fn(actual.readTail) };
 });
 const roots: string[] = [];

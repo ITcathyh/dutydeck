@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig } from '@dutydeck/shared';
-import { createTimelineProjector } from '../apps/web/src/timeline.js';
+import { createTimelineProjector } from '../apps/web/src/timeline/timeline.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

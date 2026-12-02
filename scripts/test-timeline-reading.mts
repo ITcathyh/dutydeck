@@ -10,7 +10,7 @@ const { createServer } = webRequire('vite');
 const name = `.timeline-reading-${process.pid}`;
 const fixture = `import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { TimelineView } from './src/components/TimelineView';
+import { TimelineView } from './src/timeline/TimelineView';
 import './src/index.css';
 function Fixture() {
   const [state, setState] = useState({ session: 'a', instance: 'one', visible: true, start: 0, end: 3000, older: false, height: 680 });

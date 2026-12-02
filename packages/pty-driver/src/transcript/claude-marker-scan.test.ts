@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeProjectDir } from '../cli-paths.js';
+import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
 import { buildSessionMarker } from '../session-id/marker.js';
 
-vi.mock('../session-id/fs-scan.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../session-id/fs-scan.js')>();
+vi.mock('@dutydeck/cli-adapters/native-files', async importOriginal => {
+  const actual = await importOriginal<typeof import('@dutydeck/cli-adapters/native-files')>();
   return { ...actual, readHead: vi.fn(actual.readHead), walkFiles: vi.fn(actual.walkFiles) };
 });
-const { readHead, walkFiles } = await import('../session-id/fs-scan.js');
+const { readHead, walkFiles } = await import('@dutydeck/cli-adapters/native-files');
 const { ClaudeTranscriptTailer } = await import('./claude.js');
 
 const sessionId = 'ses_11111111-1111-4111-8111-111111111111';

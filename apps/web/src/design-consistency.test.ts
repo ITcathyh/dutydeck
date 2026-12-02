@@ -167,15 +167,13 @@ describe('设计一致性：单一副本', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('业务组件不从 components/ui 导入 IconButton（契约 §10 导入纪律）', () => {
+  it('业务组件只从 ui/primitives 导入 IconButton（契约 §10 导入纪律）', () => {
     /*
-      `ui.tsx` 的旧 IconButton 命中区 32px，`primitives/` 的新版 40px，两者视觉一致。
-      import 错了触控修复不生效，而且**看不出来**——只有这条断言能发现。
-      Phase 2 删掉旧的之后，这条会变成多余的保险，但保留成本为零。
+      旧的 `components/ui.tsx` 已拆散，IconButton 的唯一来源是 `ui/primitives/`（命中区 40px）。
+      从别处 import 同名组件，触控修复不生效，而且**看不出来**——只有这条断言能发现。
     */
     const offenders = files.filter(file =>
-      /import\s*\{[^}]*\bIconButton\b[^}]*\}\s*from\s*['"][^'"]*components\/ui['"]/.test(file.text)
-      || /import\s*\{[^}]*\bIconButton\b[^}]*\}\s*from\s*['"]\.\/ui['"]/.test(file.text)
+      /import\s*\{[^}]*\bIconButton\b[^}]*\}\s*from\s*['"](?![^'"]*(?:\/primitives|\.\/IconButton)['"])[^'"]*['"]/.test(file.text)
     ).map(file => file.rel);
     expect(offenders).toEqual([]);
   });
@@ -185,17 +183,17 @@ describe('设计一致性：单一副本', () => {
       原语一旦 import 了 SessionRow / RunHeader 这类业务组件，依赖就成了环，
       复用会开始拖泥带水。
 
-      **两个刻意的例外**（契约 §10 明写）：`StatusBadge` 消费 `ui.tsx:effectiveStatus`
+      **两个刻意的例外**（契约 §10 明写）：`StatusBadge` 消费 `sessions/status.tsx:effectiveStatus`
       与 `api.ts` 的 Session 类型。它是「会话状态长什么样」的单一副本——语义函数层
-      本身就是全仓最讲纪律的一层（`workspace-model.ts` / `ui.tsx` 的长注释记录了
+      本身就是全仓最讲纪律的一层（`workspace-model.ts` / `sessions/status.tsx` 的长注释记录了
       反复被「同一判断散在 N 处然后漂移」咬过的历史）。让 StatusBadge 复用它，
       好过在每个调用点各写一遍状态映射。
 
       所以这里禁的是「原语 import 业务**组件**」，不是「原语 import 语义**函数**」。
       Phase 2 若要把 StatusBadge 挪出 primitives/，改这条断言即可。
     */
-    const businessImport = /from\s+['"]\.\.\/(?!ui['"])(?!\.\.\/api['"])[A-Za-z][^'"]*['"]/g;
-    const offenders = files.filter(file => file.rel.startsWith('components/primitives/'))
+    const businessImport = /from\s+['"]\.\.\/(?!use[A-Z][A-Za-z]*['"])(?!\.\.\/api['"])(?!\.\.\/sessions\/status['"])[^'"]*['"]/g;
+    const offenders = files.filter(file => file.rel.startsWith('ui/primitives/'))
       .flatMap(file => [...file.text.matchAll(businessImport)].map(match => `${file.rel}: ${match[0]}`));
     expect(offenders).toEqual([]);
   });

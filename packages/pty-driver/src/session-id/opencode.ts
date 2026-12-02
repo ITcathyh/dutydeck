@@ -33,7 +33,7 @@
  * undefined and the caller degrades.
  */
 import { existsSync } from 'node:fs';
-import { opencodeDbPath } from '../cli-paths.js';
+import { opencodeDbPath } from '@dutydeck/cli-adapters/paths';
 import { requireNodeSqlite, type NodeSqliteDatabase } from '../node-sqlite.js';
 import { buildSessionMarker, isUsableMarker } from './marker.js';
 import type { SessionIdLookup, SessionIdLookupContext } from './types.js';

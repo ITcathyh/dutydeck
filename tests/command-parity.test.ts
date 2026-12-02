@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { larkCommandRegistry } from '../apps/server/src/lark/commands.js';
-import { composerCommandRegistry } from '../apps/web/src/composer-commands.js';
+import { composerCommandRegistry } from '../apps/web/src/composer/composer-commands.js';
 
 /**
  * 飞书命令与 Web Composer 命令的跨端一致性。

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalScreen } from '@dutydeck/shared';
-import { TerminalSnapshot } from '@dutydeck/terminal-renderer';
+import { TerminalSnapshot } from './terminal-snapshot.js';
 import type { SessionBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
 

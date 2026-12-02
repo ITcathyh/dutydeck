@@ -1,5 +1,5 @@
 import type { EventArtifactReference } from './event-content.js';
-import type { AgentEvent } from './index.js';
+import type { AgentEvent } from './session-model.js';
 
 /** A disposable read projection. Its text is never a canonical event or execution receipt. */
 export interface HistoryTurnSummary {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
-import { claudeProjectDir, claudeProjectDirCandidates, claudeProjectKey } from './cli-paths.js';
+import { claudeProjectDir, claudeProjectDirCandidates, claudeProjectKey } from '@dutydeck/cli-adapters/paths';
 // Untyped synthetic child-process fixture; importing it does not start the fake CLI.
 import { projectKey as fixtureProjectKey } from './fixtures/claude-native-session.mjs';
 

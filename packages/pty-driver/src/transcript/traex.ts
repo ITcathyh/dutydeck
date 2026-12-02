@@ -1,6 +1,6 @@
 /** TraeX legacy/canonical rollout source, including verified resumed segments. */
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
-import { traeHistoryPath, traeSessionsRoot, type CliPathEnv } from '../cli-paths.js';
+import { traeHistoryPath, traeSessionsRoot, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { resolveCliSessionId } from '../session-id/index.js';
 import { CodexSessionIdLocator } from '../session-id/codex.js';
 import { JsonlTailer, type TranscriptCursor, type TranscriptEventSource } from './tail.js';

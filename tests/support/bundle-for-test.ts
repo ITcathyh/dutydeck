@@ -36,7 +36,7 @@ export async function bundleForTest(label: string, entry: string): Promise<{ pat
       banner: { js: "import { createRequire as __ddCreateRequire } from 'node:module'; const require = __ddCreateRequire(import.meta.url);" },
       plugins: [{ name: 'workspace-sources', setup(builder) {
         // Launcher paths are persisted: a bundled creator and the source-based restorer must use the same path.
-        builder.onLoad({ filter: /[\\/]packages[\\/]acp-client[\\/]src[\\/]index\.ts$/ }, async ({ path: sourcePath }) => ({
+        builder.onLoad({ filter: /[\\/]packages[\\/]acp-client[\\/]src[\\/]launch\.ts$/ }, async ({ path: sourcePath }) => ({
           contents: (await transform(await readFile(sourcePath, 'utf8'), {
             loader: 'ts', format: 'esm', target: 'node22',
             define: { 'import.meta.url': JSON.stringify(pathToFileURL(sourcePath).href) }

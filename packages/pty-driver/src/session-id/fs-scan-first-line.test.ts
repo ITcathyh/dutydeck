@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { appendFileSync, mkdtempSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readFirstLine } from './fs-scan.js';
+import { readFirstLine } from '@dutydeck/cli-adapters/native-files';
 vi.mock('node:fs', async original => {
   const actual = await original<typeof import('node:fs')>();
   return { ...actual, readSync: vi.fn(actual.readSync) };
