@@ -448,7 +448,9 @@ export class LarkCoordinatorInbound {
         if (!await this.parts.core.currentAccess(config, saved.chat_id, saved.chat_type ?? 'group', event.senderOpenId, 'task.view_result', mapping.sessionId)) continue;
       } catch { continue; }
       const session = await this.state.runtime.getSession(mapping.sessionId);
-      const task = (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(task => task.id === saved.runtime_task_id);
+      const task = this.state.runtime.getTask
+        ? await this.state.runtime.getTask(mapping.sessionId, saved.runtime_task_id)
+        : (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(task => task.id === saved.runtime_task_id);
       if (!session || !task) continue;
       const taskReport = await this.state.runtime.getSessionTaskReport?.(mapping.sessionId);
       const pending = interactions.find(item => item.taskId === task.id && item.state === 'pending' && item.kind !== 'result' && item.boot === this.parts.core.workflows.boot);

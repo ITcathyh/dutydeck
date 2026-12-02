@@ -50,7 +50,6 @@ export const queryKeys = {
   turnDiffs: (sessionId: string) => ['turnDiffs', sessionId] as const,
   sessionCapabilities: (sessionId: string) => ['sessionCapabilities', sessionId] as const,
   sessionUsage: (sessionId: string | undefined) => ['session-usage', sessionId] as const,
-  deliveryUsage: (sessionId: string | undefined) => ['sessionUsage', sessionId] as const,
   agentModelSettings: (agentId: string, botAppId?: string) => ['agent-model-settings', currentInstance(), agentId, botAppId ?? ''] as const,
   automationHistory: (sessionId: string, scheduleId: string, offset: number) => [...queryKeys.allAutomationHistory(), currentInstance() ?? null, sessionId, scheduleId, offset] as const,
   automationRun: (sessionId: string, scheduleId: string, occurrenceId: string) => [...queryKeys.allAutomationRuns(), currentInstance() ?? null, sessionId, scheduleId, occurrenceId] as const,

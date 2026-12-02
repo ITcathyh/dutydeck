@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarClock, ChevronRight, Coins, FolderKanban, Home, Inbox, ListTodo, PanelLeftClose, PanelLeftOpen, MessagesSquare, Plus, Settings2, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react';
 import type { WorkspaceOrganization } from '@dutydeck/shared';
 import type { Agent, LarkBotConfig, RunSummary, Session } from '../api';
@@ -66,7 +66,7 @@ export function SessionList({ open, collapsed = false, onToggleCollapsed, onClos
   }, [pinnedIds, sessions]);
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const pinRank = (session: Session) => session.archivedAt || !pinned.has(session.id) ? 1 : 0;
-  const togglePin = (id: string) => setPinnedIds(current => current.includes(id) ? current.filter(pinnedId => pinnedId !== id) : [...current, id]);
+  const togglePin = useCallback((id: string) => setPinnedIds(current => current.includes(id) ? current.filter(pinnedId => pinnedId !== id) : [...current, id]), [setPinnedIds]);
   const liveSessions = useMemo(() => {
     return sessions
       .filter(session => !session.archivedAt && (
@@ -105,9 +105,10 @@ export function SessionList({ open, collapsed = false, onToggleCollapsed, onClos
   const [experimental] = useExperimental();
   const createTask = createTaskAffordance({ agents, agentsLoading, onCreate: onNewSession, onPrepareAgents: onOpenControlCenter });
   const hiddenOnMobile = !desktop && !open;
+  const selectRow = useCallback((id: string) => { onSelect(id); onClose(); }, [onSelect, onClose]);
   const sessionRow = (session: Session, key: string) => <SessionRow key={key} session={session} summary={summaries[session.id]} agent={agents.find(item => item.id === session.agentId)}
-    botName={larkBots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} active={activeSessionId === session.id} onClick={() => { onSelect(session.id); onClose(); }}
-    pinned={pinRank(session) === 0} onTogglePin={session.archivedAt || session.source === 'work_item' ? undefined : () => togglePin(session.id)}/>;
+    botName={larkBots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} active={activeSessionId === session.id} onSelect={selectRow}
+    pinned={pinRank(session) === 0} onTogglePin={session.archivedAt || session.source === 'work_item' ? undefined : togglePin}/>;
 
   const primaryNavGroups: SidebarNavGroup[] = onPrimaryNavChange ? [{ id: 'workspace', title: '工作', items: [
     { id: 'nav-home', label: '总览', hint: '概览与最近工作', Icon: Home, active: primaryNav === 'home', onClick: () => { onPrimaryNavChange('home'); onClose(); } },

@@ -8,6 +8,7 @@ import { buildLarkCard, larkCardFinalOutputText, larkCardShownResult, LarkServic
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { larkTaskAgentGuid } from '../inbox/task-agent.js';
 import { planTaskOf } from '../../tasks/plan-mode.js';
+import { takeCodePoints } from '../../bots/card/card-elements.js';
 
 // Live delivery and restart reconciliation share one provider UUID per process card.
 export const larkResultKey = (processMessageId: string) =>
@@ -402,7 +403,7 @@ export async function prepareLarkResult(
       idempotencyKey: `result_file_${createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 36)}`
     }, log, store, beforeSend);
     attachmentMessageId = file.messageId;
-    const head = Array.from(String(output)).slice(0, 700).join('');
+    const head = takeCodePoints(String(output), 700);
     // 节选可能切在代码块中间，补上收尾的围栏。
     const excerpt = (head.match(/^\s*(?:```|~~~)/gm)?.length ?? 0) % 2 ? `${head}…\n\`\`\`` : `${head}…`;
     // An exact excerpt is not a business-outcome summary. Keep it explicitly

@@ -57,6 +57,7 @@ export interface LarkQueries {
   getAcceptedTaskByKey: import('@dutydeck/runtime').DutydeckRuntime['getAcceptedTaskByKey'];
   getAcceptedTask?: import('@dutydeck/runtime').DutydeckRuntime['getAcceptedTask'];
   getSessionTaskReport?(id: string): Promise<import('@dutydeck/shared').TaskReport | undefined>;
+  getTask?(sessionId: string, taskId: string): Promise<TaskRecord | undefined>;
   getTasks?(id: string): Promise<TaskRecord[]>;
   getInboxTasks?(id: string): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>>;
   getEvents?(id: string, afterSequence?: number): Promise<AgentEvent[]>;

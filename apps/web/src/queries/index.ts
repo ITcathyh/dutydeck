@@ -55,8 +55,8 @@ export const tasksQuery = (sessionId: string | undefined, { attempts, instance }
   }
 });
 
-export const sessionUsageQuery = (sessionId: string | undefined, view: 'workbench' | 'delivery' = 'workbench') => queryOptions({
-  queryKey: view === 'delivery' ? queryKeys.deliveryUsage(sessionId) : queryKeys.sessionUsage(sessionId),
+export const sessionUsageQuery = (sessionId: string | undefined) => queryOptions({
+  queryKey: queryKeys.sessionUsage(sessionId),
   queryFn: () => api.sessionUsage(sessionId!),
   retry: false,
   refetchInterval: 15_000,

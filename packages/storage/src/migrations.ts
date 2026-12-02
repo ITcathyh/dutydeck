@@ -671,6 +671,10 @@ export const migrations: Migration[] = [
   { version: 52, name: 'compatible_reader_version', up(db) {
     ensureColumn(db, 'schema_migrations', 'compatible_reader_version', 'compatible_reader_version INTEGER')
     db.exec('UPDATE schema_migrations SET compatible_reader_version = version WHERE compatible_reader_version IS NULL')
+  } },
+  { version: 53, name: 'history_terminal_event_index', compatibleReaderVersion: 52, up(db) {
+    if (tableExistsForMigration(db, 'events')) db.exec(`CREATE INDEX events_session_terminal ON events(session_id,sequence,task_id,attempt_id,type)
+      WHERE type IN ('error','completed')`);
   } }
 ]
 

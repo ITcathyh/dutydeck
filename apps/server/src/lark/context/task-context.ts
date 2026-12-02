@@ -4,6 +4,7 @@ import { promptDigest } from '../../prompt/context.js';
 import { parseLarkMessageContent, type LarkMessageResource } from '../inbox/message-content.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { LarkServiceError, type LarkCardService, type LarkChatMessage } from '../api/client.js';
+import { takeCodePoints } from '../../bots/card/card-elements.js';
 
 export type LarkContextCursor = {
   createTime: number;
@@ -232,8 +233,8 @@ async function collectPeerBotConclusions(service: TaskContextService, threadId: 
     if (ids.size && !ids.has('final_output')) continue;
     const text = (await parseLarkMessageContent(message.messageType, message.rawContent, { messageId: message.messageId })).text.trim();
     if (!text || text.includes('请升级至最新版本客户端') || text === '收到一张没有可读文本的飞书卡片。') continue;
-    const clipped = Array.from(text).length > MAX_PEER_CONCLUSION_CHARS ? `${Array.from(text).slice(0, MAX_PEER_CONCLUSION_CHARS).join('')}…` : text;
-    latest.set(senderId, { messageId: message.messageId, name: message.sender?.name?.trim() || '另一个 Bot', text: clipped });
+    const head = takeCodePoints(text, MAX_PEER_CONCLUSION_CHARS);
+    latest.set(senderId, { messageId: message.messageId, name: message.sender?.name?.trim() || '另一个 Bot', text: head.length === text.length ? text : `${head}…` });
   }
   return [...latest.values()];
 }

@@ -1392,6 +1392,14 @@ describe('Lark process/result 双卡布局（cardKind）', () => {
     expect(byId(plain, 'final_output_more')).toBeUndefined();
   });
 
+  it('folds at the last allowed character and falls back to the earlier paragraph if it is exceeded', () => {
+    const first = `${'a'.repeat(148)}\n\n`;
+    const middle = `${'b'.repeat(1048)}\n\n`;
+    const rest = '🙂'.repeat(400);
+    expect(splitLongResult(first + middle + rest)).toEqual([first + middle, rest]);
+    expect(splitLongResult(first + 'b' + middle + rest)).toEqual([first, 'b' + middle + rest]);
+  });
+
   it('P8. 待审批/报错/裁剪提示都在正文顶层，要人处理的提示紧跟当前阶段；旧快照的失败计数行丢弃', () => {
     const externalIds = [
       'risk_alert_pending_1', 'execution_alert_0',

@@ -971,9 +971,12 @@ it('keeps peer results from the 21–30 window and rereads edits when the main l
   const svc = service({ listChatMessages });
   const first = await collect({ service: svc, selfAppId: 'cli_self' });
   expect(first.agentPrompt).toContain(content);
-  content = 'edited conclusion with the same message id';
+  const editedPrefix = 'edited conclusion with the same message id';
+  const clipped = editedPrefix + '🙂'.repeat(1_500 - editedPrefix.length);
+  content = clipped + 'omitted peer conclusion';
   const second = await collect({ service: svc, selfAppId: 'cli_self', cursor: first.cursor, readMessageIds: first.readMessageIds });
-  expect(second.agentPrompt).toContain(content);
+  expect(second.agentPrompt).toContain(`${clipped}…`);
+  expect(second.agentPrompt).not.toContain('omitted peer conclusion');
   expect(second.agentPrompt).not.toContain('peer outside the main twenty');
   expect(listChatMessages.mock.calls.map(([input]) => input)).toEqual([
     { threadId: 'omt_topic', order: 'desc', pageSize: 20 },

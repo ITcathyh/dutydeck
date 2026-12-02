@@ -1,10 +1,11 @@
-import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import App from '../app/App';
 import { SessionDeliveryPanel } from '../inspector/SessionDeliveryPanel';
 import { SessionInsightPanel } from '../insight/SessionInsightPanel';
 import type { Session } from '../api';
+import { queryKeys, sessionUsageQuery } from './index';
 
 const session: Session = { id: 's1', agentId: 'a', cwd: '/workspace', state: 'idle', runId: 'r1', createdAt: '', updatedAt: '' };
 let client: QueryClient;
@@ -32,10 +33,14 @@ it('uses foreground polling and reports read failures on both session lists', ()
   expect(client.getQueryCache().find({ queryKey: ['tasks', undefined], exact: true })?.options.retry).toBe(false);
 });
 
-it('refreshes delivery usage at the session rate under its existing key', () => {
+it('shares the workbench usage query while keeping its foreground refresh rate', () => {
+  function WorkbenchUsage() { useQuery(sessionUsageQuery(session.id)); return null; }
   render(<QueryClientProvider client={client}>
+    <WorkbenchUsage/>
     <SessionDeliveryPanel session={session} tasks={[]} onClose={() => {}}/>
   </QueryClientProvider>);
-  expect(client.getQueryCache().find({ queryKey: ['sessionUsage', session.id], exact: true })?.options)
+  const query = client.getQueryCache().find({ queryKey: queryKeys.sessionUsage(session.id), exact: true });
+  expect(query?.getObserversCount()).toBe(2);
+  expect(query?.options)
     .toMatchObject({ retry: false, refetchInterval: 15_000, refetchIntervalInBackground: false });
 });

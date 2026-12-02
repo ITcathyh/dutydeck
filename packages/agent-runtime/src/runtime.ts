@@ -815,14 +815,20 @@ export class DutydeckRuntime {
     return this.repos.events.listHistoryTurns(id, from, through);
   }
   getEventWindow(id: string, options?: EventWindowOptions) { return this.repos.events.listWindow(id, options); }
+  async getTask(sessionId: string, taskId: string) {
+    if (!this.repos.tasks.get) return (await this.getTasks(sessionId)).find(task => task.id === taskId);
+    const task = await this.repos.tasks.get(taskId);
+    return task?.sessionId === sessionId ? this.publicListedTask(task) : undefined;
+  }
   async getTasks(id: string) {
-    return (await this.repos.tasks.listBySession(id)).map(task => {
-      const visible = this.publicTask(task);
-      if (task.status === 'queued' && visible.skillDeliveries?.length && !this.originalSkillRequests(task.id)) {
-        return { ...visible, canEditQueued: false as const };
-      }
-      return visible;
-    });
+    return (await this.repos.tasks.listBySession(id)).map(task => this.publicListedTask(task));
+  }
+  private publicListedTask(task: TaskRecord) {
+    const visible = this.publicTask(task);
+    if (task.status === 'queued' && visible.skillDeliveries?.length && !this.originalSkillRequests(task.id)) {
+      return { ...visible, canEditQueued: false as const };
+    }
+    return visible;
   }
   getInboxTasks(id: string) { return this.repos.tasks.getInboxTasks?.(id) ?? this.getTasks(id); }
   getTaskRecovery(id: string, taskId: string) {

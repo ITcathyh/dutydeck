@@ -6,9 +6,30 @@ export const markdownElement = (elementId: string, content: string): CardElement
   tag: 'markdown', element_id: elementId, content
 });
 
+const codePointWidth = (value: string, offset: number) => value.codePointAt(offset)! > 0xffff ? 2 : 1;
+
+const codePointEnd = (value: string, limit: number): number => {
+  if (value.length <= limit) return value.length;
+  let end = 0;
+  for (let count = 0; count < limit && end < value.length; count++) end += codePointWidth(value, end);
+  return end;
+};
+
+export const takeCodePoints = (value: string, limit: number): string => {
+  const end = codePointEnd(value, limit);
+  if (end === value.length) return value;
+  // Copy only the prefix so a retained excerpt cannot keep the full answer alive.
+  return Buffer.from(value.slice(0, end), 'utf16le').toString('utf16le');
+};
+
+export const countCodePoints = (value: string): number => {
+  let count = 0;
+  for (let offset = 0; offset < value.length; offset += codePointWidth(value, offset)) count++;
+  return count;
+};
+
 export const clipCardField = (value: string, limit: number) => {
-  const characters = Array.from(value);
-  return characters.length <= limit ? value : `${characters.slice(0, Math.max(1, limit - 1)).join('')}…`;
+  return codePointEnd(value, limit) === value.length ? value : `${takeCodePoints(value, Math.max(1, limit - 1))}…`;
 };
 
 export const escapeCardInline = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
