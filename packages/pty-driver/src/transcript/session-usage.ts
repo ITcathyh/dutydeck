@@ -1,7 +1,7 @@
 import { constants, createReadStream } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { sep } from 'node:path';
-import { realCwd } from '../cli-paths.js';
+import { realCwd } from '@dutydeck/cli-adapters/paths';
 import { codexRateLimits, contextUsage, type NativeTokenUsage, type SessionUsageSnapshot } from '@dutydeck/shared';
 
 export interface NativeUsageSource { client: 'codex' | 'claude'; path: string; dataRoot: string; nativeSessionId: string; cwd: string }

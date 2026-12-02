@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { agentProbeTarget, builtinAgents, loadConfig, type PtyAgentContribution } from './index.js';
 import { toPublicAgent } from '@dutydeck/shared';
 import { commandExists } from '@dutydeck/transports';
-import { PTY_AGENT_CONTRIBUTIONS } from '../../pty-driver/src/contributions.js';
+import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/cli-adapters';
 
 // ACPX 发现固定返回 claude/codex 两个内置 agent，与真实环境解耦
 vi.mock('@dutydeck/acp-client', () => ({

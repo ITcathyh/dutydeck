@@ -347,9 +347,12 @@ importers:
       '@dutydeck/shared':
         specifier: workspace:*
         version: link:../shared
-      '@dutydeck/terminal-renderer':
-        specifier: workspace:*
-        version: link:../terminal-renderer
+      '@xterm/addon-serialize':
+        specifier: 0.14.0
+        version: 0.14.0
+      '@xterm/headless':
+        specifier: ^6.0.0
+        version: 6.0.0
     devDependencies:
       '@types/node':
         specifier: 22.15.30
@@ -440,25 +443,6 @@ importers:
       '@types/better-sqlite3':
         specifier: 9.6.0
         version: 9.6.0
-      typescript:
-        specifier: 5.8.3
-        version: 5.8.3
-
-  packages/terminal-renderer:
-    dependencies:
-      '@dutydeck/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@xterm/addon-serialize':
-        specifier: 0.14.0
-        version: 0.14.0
-      '@xterm/headless':
-        specifier: ^6.0.0
-        version: 6.0.0
-    devDependencies:
-      '@types/node':
-        specifier: 22.15.30
-        version: 22.15.30
       typescript:
         specifier: 5.8.3
         version: 5.8.3

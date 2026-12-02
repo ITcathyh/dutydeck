@@ -10,7 +10,6 @@
   "references": [
     { "path": "../cli-adapters" },
     { "path": "../session-backends" },
-    { "path": "../shared" },
-    { "path": "../terminal-renderer" }
+    { "path": "../shared" }
   ]
 }

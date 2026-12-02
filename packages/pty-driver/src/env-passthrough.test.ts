@@ -37,17 +37,17 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfig, NormalizedDriverEvent } from '@dutydeck/shared';
-import type { CliAdapter, PtyLike } from '@dutydeck/cli-adapters';
+import { ALL_CLI_IDS, getCliProfile, type CliAdapter, type PtyLike } from '@dutydeck/cli-adapters';
 import { PtyBackend, type SessionBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
-import { claudeAdapters } from './claude-settings.js';
 import { buildSessionMarker, resolveCliSessionId } from './session-id/index.js';
 import { readOpenCodeSessionId } from './session-id/opencode.js';
-import { claudeDataDir, claudeProjectDir, codexHome, opencodeDbPath, type CliPathEnv } from './cli-paths.js';
+import { claudeDataDir, claudeProjectDir, codexHome, opencodeDbPath, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { resolveClaudeTranscriptPath } from './transcript/claude.js';
 import { createTranscriptTailer } from './transcript/index.js';
 import { ClaudeTranscriptTailer } from './transcript/claude.js';
 
+const claudeAdapters: ReadonlySet<string> = new Set(ALL_CLI_IDS.filter(id => getCliProfile(id)?.extensions?.settings));
 const SESSION_ID = `ses_${randomUUID()}`;
 const SESSION_UUID = SESSION_ID.replace(/^ses_/, '');
 

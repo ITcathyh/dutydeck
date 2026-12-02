@@ -1,4 +1,3 @@
-import { childEnvironment } from '@dutydeck/shared/child-environment';
 import {
   AGENT_IDLE_TIMEOUT,
   AGENT_LOGIN_REQUIRED,
@@ -21,131 +20,32 @@ import {
   type PermissionRequestData,
   type PromptAssemblyData,
   type DriverSendOptions,
-  type PromptSegment,
   type SessionPromptBlock,
   type TerminalStream,
 } from '@dutydeck/shared';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '@dutydeck/cli-adapters';
 import { buildDutydeckRoutingBlock, getCliProfile } from '@dutydeck/cli-adapters';
 import { ProgramStatusFramingStream, processIdentityKey, terminalScreens, PtyBackend, type PersistentSessionBackend, type SessionBackend, type ProcessProbe } from '@dutydeck/session-backends';
-import { TerminalSnapshot } from '@dutydeck/terminal-renderer';
-import { IdleDetector, type IdleTimings } from './idle-detector.js';
+import { TerminalSnapshot } from './terminal-snapshot.js';
+import { IdleDetector } from './idle-detector.js';
 import { IdleCpuProcess } from './idle-cpu-process.js';
 import { TurnCpu } from './turn-cpu.js';
 import { createTranscriptTailer, type TranscriptEventSource, type TranscriptPosition } from './transcript/index.js';
 import { buildSessionMarker, resolveCliSessionId } from './session-id/index.js';
 import { realpathSync, statSync } from 'node:fs';
-import { claudeDataDir } from './cli-paths.js';
+import { claudeDataDir } from '@dutydeck/cli-adapters/paths';
 import { createHash, randomUUID } from 'node:crypto';
 import type { TerminalLaunchSettings, LaunchSystemPrompt, NativeSessionResolver } from '@dutydeck/cli-adapters';
 export { claudeSafePrompt } from '@dutydeck/cli-adapters/claude-terminal';
 import { TranscriptSourceTracker, freezeTranscriptSource, verifyLaunchedTranscriptAsync } from './transcript-source.js';
+import type { PtyCliDriverOptions, PtyCliDriverTimings } from './driver-options.js';
+import {
+  DEFAULT_COLS, DEFAULT_ROWS, RAW_TERMINAL_THROTTLE_MS, isTurnOutputLine, maintenancePromptNotWritten, mergedEnv, omitDeliveredSegments,
+  planPhaseDenyReason, renderSystemPrompt, screenText, sessionPermissionMode, sha256, terminalSafePrompt, type TurnEcho,
+} from './driver-helpers.js';
+import { beginExpandedSubmissionInput, readSubmissionScreen, type SubmissionScreenHost } from './driver-submission.js';
+export type { PtyCliDriverOptions, PtyCliDriverTimings } from './driver-options.js';
 
-export interface PtyCliDriverOptions {
-  agent: AgentConfig;
-  adapter: CliAdapter;
-  /** 默认 new PtyBackend()；tmux 持久会话由调用方注入 TmuxBackend。 */
-  backend?: SessionBackend;
-  /** Trusted host/boot/namespace/process-start probes supplied by the composition root. */
-  processProbe?: ProcessProbe;
-  onEvent: (e: NormalizedDriverEvent) => void;
-  onExit: (code: number | null) => void;
-  /** Driver-owned stop completed (explicit kill or daemon detach). */
-  onStopped?: () => void;
-  sessionId: string;
-  log?: DiagnosticLog;
-  /**
-   * 已知的 CLI 原生 session id（调用方持久化过的话）。给了就直接用，
-   * 不做磁盘反查——这是最可靠的来源。
-   */
-  cliSessionId?: string;
-  /** Last runtime-fenced live Claude selection, including an unresumable rotation. */
-  claudeResumeSource?: import('@dutydeck/shared').DriverTranscriptSourceObservation & { emptyInitialLaunch?: true };
-  nativeForkSessionId?: string;
-  /** Composition root knows whether a relay answer is pending. */
-  awaitingAnswer?: () => boolean;
-  /** Overrides for product wait times; only tests shorten them. */
-  timings?: PtyCliDriverTimings;
-  /** Session-fixed prompt blocks, asked for at each launch the adapter can give a system prompt. */
-  systemPrompt?: () => Promise<SessionPromptBlock[] | undefined>;
-}
-
-export interface PtyCliDriverTimings extends IdleTimings {
-  turnGraceMs?: number;
-  /** How long a legacy Claude dialect may lack a turn terminal before the completion screen decides. */
-  terminalDrainMs?: number;
-  nativeDiscoveryRetryMs?: number;
-  nativeObservationRetryMs?: number;
-  /** Test-only bounds for maintenance observation and post-interrupt composer recovery. */
-  maintenanceTimeoutMs?: number;
-  maintenanceIdleGraceMs?: number;
-}
-
-/** 计划阶段（deny-all）里 CLI 弹出的工具确认一律拒绝，不发审批卡。 */
-const planPhaseDenyReason = '先出计划阶段不执行需要确认的操作，已被 Dutydeck 拒绝。请把这一步写进计划，等用户批准后再执行。';
-const maintenancePromptNotWritten = '上下文压缩还没结束，或无法确认终端已恢复，本条消息没有写入。请稍后重发；一直这样请发 /new 开新会话。';
-
-/** 会话本身的权限模式（runtime 只给终端模式注入）：任务以 deny-all 运行时 CLI 仍按它启动。 */
-const sessionPermissionMode = (env: Record<string, string>): PermissionMode =>
-  env.dutydeck_session_permission_mode === 'full-trust' || env.dutydeck_session_permission_mode === 'approve-reads' ? env.dutydeck_session_permission_mode : 'ask';
-
-/** 写进终端前的提示词：换行统一成 \n，再删掉除 \n、\t 外的 C0/C1 控制字符。
- *  正文里夹带的 ESC[201~ 会提前结束括号粘贴，后面的换行就成了回车提交。 */
-const terminalSafePrompt = (text: string): string =>
-  text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-
-const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
-
-/** 作为系统提示交付的会话固定说明。命令前缀和凭证只在每轮消息里，改过的说明会在消息里重发。 */
-function renderSystemPrompt(blocks: readonly SessionPromptBlock[]): string {
-  return ['<dutydeck_session_context>',
-    'Dutydeck 为本会话提供的固定说明，整个会话有效。命令前缀和本轮凭证见每轮消息；消息里出现同类说明的新版本时，以消息为准。',
-    ...blocks.map(block => `\n${block.content}`), '</dutydeck_session_context>'].join('\n');
-}
-
-/** 去掉进程启动时已作为系统提示交付、内容未变的固定段；拼回去对不上原文时原样键入。 */
-function omitDeliveredSegments(prompt: string, segments: readonly PromptSegment[] | undefined, delivered: LaunchSystemPrompt | undefined): { text: string; omitted: NonNullable<PromptAssemblyData['systemPrompt']> } {
-  const digests = new Set(delivered?.map(block => block.digest));
-  if (!segments || !digests.size || segments.map(segment => segment.text).join('') !== prompt) return { text: prompt, omitted: [] };
-  const omitted: NonNullable<PromptAssemblyData['systemPrompt']> = [];
-  let text = '';
-  let gap = false;
-  for (const segment of segments) {
-    if (segment.fixed && digests.has(segment.fixed.digest)) {
-      omitted.push({ kind: segment.fixed.kind, chars: delivered!.find(block => block.digest === segment.fixed!.digest)!.chars, sha256: segment.fixed.digest });
-      gap = true;
-      continue;
-    }
-    // Where a block was left out, keep exactly one blank line between its neighbours.
-    if (gap) text = text ? `${text.replace(/\n+$/, '')}\n\n${segment.text.replace(/^\n+/, '')}` : segment.text.replace(/^\n+/, '');
-    else text += segment.text;
-    gap = false;
-  }
-  if (gap) text = text.replace(/\n+$/, '');
-  return omitted.length ? { text, omitted } : { text: prompt, omitted };
-}
-
-/** 屏幕行和提示词按同一口径比较：框线当空白，连续空白折成一个。 */
-const screenText = (text: string): string =>
-  text.replace(/[─━│┌┐└┘├┤┬┴┼╭╮╯╰]/g, ' ').replace(/\s+/g, ' ').trim();
-
-/** seen：本轮开始时已在屏上的行，以及已判定为输入框或回显的行；prompt：写入的提示词。 */
-interface TurnEcho { seen: Set<string>; prompt: string }
-
-/** 本轮新出现的 CLI 输出行：已在屏上的行、输入框和提示词回显（含折行片段）都不算。 */
-function isTurnOutputLine(line: string, echo: TurnEcho, readyPattern?: RegExp): boolean {
-  const text = screenText(line);
-  if (echo.seen.has(text)) return false;
-  const body = text.replace(/^[❯›»>$#]+\s*/, '');
-  if (body !== '' && !readyPattern?.test(line) && !echo.prompt.includes(body)) return true;
-  echo.seen.add(text);
-  return false;
-}
-
-const DEFAULT_COLS = 120;
-const DEFAULT_ROWS = 30;
-/** raw_terminal 节流窗口：窗口内屏幕文本没变就不发。 */
-const RAW_TERMINAL_THROTTLE_MS = 200;
 /**
  * PtyCliDriver = cli-adapters + session-backends + idle-detector + transcript
  * 四路合成 AgentDriver 事件流。
@@ -338,7 +238,7 @@ export class PtyCliDriver implements AgentDriver {
   private terminalWrites = 0;
   private rawWriteBarrier: { outputRevision: number } | undefined;
   private lastInputAt = Date.now();
-  private sampleClaudeNativeSession?: (forceDiscovery?: boolean) => import('./claude-native-session.js').ClaudeNativeSession | undefined;
+  private sampleClaudeNativeSession?: (forceDiscovery?: boolean) => import('@dutydeck/cli-adapters/claude-terminal').ClaudeNativeSession | undefined;
   private readonly log?: DiagnosticLog;
 
   constructor(opts: PtyCliDriverOptions) {
@@ -2674,87 +2574,26 @@ export class PtyCliDriver implements AgentDriver {
     this.scheduleRawTerminal();
   }
 
-  private async readSubmissionScreen(target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false): Promise<string> {
-    if (target.captureCurrentScreen) {
-      const strictCursor = requireInputCursor && this.profile?.extensions?.strictCursor && target.captureInputSubmissionScreen !== undefined;
-      let captured = strictCursor
-        ? await target.captureInputSubmissionScreen!()
-        : await target.captureCurrentScreen(true);
-      if (strictCursor && captured === null && allowCompactHiddenCursor && terminalScreens[target.kind].paneGeometry) {
-        // Claude hides the hardware cursor on its exact slash menu. Only that
-        // native command menu may use a plain fresh capture; an ordinary
-        // composer still needs cursor evidence to preserve semantic padding.
-        captured = await target.captureCurrentScreen(true);
-        if (captured === null || !this.profile?.extensions?.compact?.ownsMenu(captured)) return '';
-      }
-      if (captured === undefined || captured === null) return '';
-      if (!terminalScreens[target.kind].renderedFrames) return captured;
-      const size = await target.getPaneSize?.() ?? { cols: this.snapshot?.xterm.cols ?? DEFAULT_COLS, rows: this.snapshot?.xterm.rows ?? DEFAULT_ROWS };
-      const renderer = new TerminalSnapshot(size.cols, size.rows);
-      try {
-        await renderer.writeAndFlush(`\x1bc${captured}`);
-        return renderer.viewportText({ preserveStructure: true, joinWrapped: true, includeScrollback: true });
-      } finally { renderer.dispose(); }
-    }
-    const snapshot = this.snapshot;
-    for (let attempt = 0; snapshot && attempt < 3; attempt++) {
-      const revision = this.screenRevision;
-      await snapshot.writeAndFlush('');
-      if (this.snapshot !== snapshot || this.backend !== target) return '';
-      if (revision === this.screenRevision) return snapshot.viewportText({ preserveStructure: !this.profile?.flattenSubmissionScreen, joinWrapped: true, includeScrollback: true });
-    }
-    return '';
+  /** readSubmissionScreen / beginExpandedSubmissionInput 读到的驱动实时状态。 */
+  private get submissionScreenHost(): SubmissionScreenHost {
+    const driver = this;
+    return {
+      get profile() { return driver.profile; },
+      get backend() { return driver.backend; },
+      get snapshot() { return driver.snapshot; },
+      get screenRevision() { return driver.screenRevision; },
+      get wiringGeneration() { return driver.wiringGeneration; },
+      get log() { return driver.log; },
+      get sessionId() { return driver.sessionId; },
+    };
   }
 
-  private async beginExpandedSubmissionInput(target: SessionBackend & Partial<PtyLike>, requestedColumns: number): Promise<() => Promise<void>> {
-    const snapshot = this.snapshot, generation = this.wiringGeneration;
-    const current = () => this.backend === target && this.snapshot === snapshot && this.wiringGeneration === generation;
-    const size = await target.getPaneSize?.();
-    if (!size) {
-      // 没有几何信息就无法验证扩展结果；交给适配器写入复核的二次扩展兜底，并留一条可排查的告警。
-      warnCaught(this.log, 'PtyCliDriver', 'expandedInput.noPaneGeometry', this.sessionId,
-        new Error('getPaneSize returned no size; viewport expansion skipped'));
-      return async () => {};
-    }
-    // A logical line wider than the viewport is word-wrapped by the CLI, and the
-    // input check cannot tell that wrap from a typed newline. 4096 columns keep
-    // long pasted lines whole while bounding the snapshot's per-row memory.
-    const cols = Math.max(size.cols, Math.min(requestedColumns, 4096));
-    const rows = Math.max(size.rows, 200);
-    if (rows === size.rows && cols === size.cols) return async () => {};
+  private readSubmissionScreen(target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false): Promise<string> {
+    return readSubmissionScreen(this.submissionScreenHost, target, requireInputCursor, allowCompactHiddenCursor);
+  }
 
-    // resize 是 best-effort 的 tmux 调用：启动突发或 tmux 忙时可能静默失败，
-    // 而长草稿在未扩展的小视口里会把输入框起始行滚出屏幕，导致写入复核误判。
-    // 重试并按实际几何验证，确认生效后才同步本地快照。
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await target.resize(cols, rows);
-        await new Promise<void>(resolve => setTimeout(resolve, 100));
-        if (!current()) return async () => {};
-        const actual = await target.getPaneSize?.();
-        if (actual && actual.cols >= cols && actual.rows >= rows) {
-          if (current()) snapshot?.resize(actual.cols, actual.rows);
-          let restored = false;
-          return async () => {
-            if (restored) return;
-            restored = true;
-            if (!current()) return;
-            await target.resize(size.cols, size.rows);
-            if (!current()) return;
-            snapshot?.resize(size.cols, size.rows);
-            await new Promise<void>(resolve => setTimeout(resolve, 100));
-          };
-        }
-        lastError = new Error(`pane still ${actual ? `${actual.cols}x${actual.rows}` : 'unknown'} after resize to ${cols}x${rows}`);
-      } catch (error) {
-        lastError = error;
-        await new Promise<void>(resolve => setTimeout(resolve, 100));
-      }
-    }
-    warnCaught(this.log, 'PtyCliDriver', 'expandedInput.resizeNotConfirmed', this.sessionId, lastError);
-    // 扩展未确认也继续写入：适配器复核失败时会再申请一次扩展，不能因显示准备失败丢整条消息。
-    return async () => {};
+  private beginExpandedSubmissionInput(target: SessionBackend & Partial<PtyLike>, requestedColumns: number): Promise<() => Promise<void>> {
+    return beginExpandedSubmissionInput(this.submissionScreenHost, target, requestedColumns);
   }
 
   /** Wrap the intentionally-small adapter PTY surface per submission. The
@@ -2914,11 +2753,4 @@ export class PtyCliDriver implements AgentDriver {
 
 export function createPtyCliDriver(opts: PtyCliDriverOptions): PtyCliDriver {
   return new PtyCliDriver(opts);
-}
-
-function mergedEnv(agentEnv: Record<string, string>): Record<string, string> {
-  // 剥离桥接进程自身的 ANTHROPIC_* / CLAUDE_* 环境变量——这些是 dutydeck
-  // daemon 的运行身份，不是被桥接 CLI 的。CLI 应该用自己的配置（~/.claude/）
-  // 或 agent.env 里显式声明的变量。
-  return childEnvironment(process.env, agentEnv, { stripClaude: true });
 }

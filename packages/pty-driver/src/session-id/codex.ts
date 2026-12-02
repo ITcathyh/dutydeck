@@ -37,8 +37,8 @@ import {
   traeHistoryPath,
   traeSessionsRoot,
   type CliPathEnv,
-} from '../cli-paths.js';
-import { byMtimeDesc, readTail, nativeTranscriptObjects, walkFiles } from './fs-scan.js';
+} from '@dutydeck/cli-adapters/paths';
+import { byMtimeDesc, readTail, nativeTranscriptObjects, walkFiles } from '@dutydeck/cli-adapters/native-files';
 import { buildSessionMarker, isUsableMarker } from './marker.js';
 import type { SessionIdLookup, SessionIdLookupContext } from './types.js';
 import { codexInputText, traexInputText } from '../transcript/input-receipt.js';
