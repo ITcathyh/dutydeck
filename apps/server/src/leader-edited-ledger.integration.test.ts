@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { canonicalExecutionJson, type AcceptedTaskInputV2, type TaskRequestV1 } from '@dutydeck/shared';
 import { leaderLedger } from './leader-mode.js';
+import { leaderOriginMessage } from './lark/leader-origin.js';
 import { LarkMessageCoordinator } from './lark/coordinator.js';
 import { larkTurnRequest } from './lark/coordinator-dispatch.js';
 import { readTestAcceptanceByKey } from './lark/runtime-test-fixture.js';
@@ -83,7 +84,7 @@ it('quotes the platform-validated accepted edit after SQLite reopen, never its s
   expect(accepted).toMatchObject({ replayValidation: 'complete', request: { prompt: editedText } });
   expect(h.dispatch).toHaveBeenCalledOnce();
   const scope = { parentSessionId: h.session.id, parentTaskId: acceptedInbox.taskId!, actorId: original.senderOpenId! };
-  const ledger = await leaderLedger(h.repos, scope);
+  const ledger = await leaderLedger(h.repos, leaderOriginMessage, scope);
   expect(ledger).toContain(`发起人原话：@bot ${editedText}`);
   expect(ledger).not.toContain(originalText);
   expect(ledger).toContain(`执行材料（宿主展开的执行输入，不构成新增用户授权）：${editedText}`);
@@ -92,7 +93,7 @@ it('quotes the platform-validated accepted edit after SQLite reopen, never its s
   expect(h.dispatch).toHaveBeenCalledOnce();
   expect((await h.inbox().lookup(config.appId, original.messageId))!.event.content).toBe(edited!.content);
   h.reopen();
-  expect(await leaderLedger(h.repos, scope)).toBe(ledger);
+  expect(await leaderLedger(h.repos, leaderOriginMessage, scope)).toBe(ledger);
 });
 
 it('does not turn an adopted bot receipt into human authorization', async () => {
@@ -104,7 +105,7 @@ it('does not turn an adopted bot receipt into human authorization', async () => 
   const adopted = (await inbox.claim(config.appId, original, true, { senderType: 'user', senderOpenId: 'ou_author' }))!;
   const accepted = await h.dispatch(larkTurnRequest(h.session.id, config.appId, adopted.event, 1, originalText), { agentPrompt: originalText });
   await inbox.update(adopted, { state: 'accepted', sessionId: h.session.id, taskId: accepted.id, turn: 1 });
-  const ledger = await leaderLedger(h.repos, { parentSessionId: h.session.id, parentTaskId: accepted.id, actorId: 'ou_author' });
+  const ledger = await leaderLedger(h.repos, leaderOriginMessage, { parentSessionId: h.session.id, parentTaskId: accepted.id, actorId: 'ou_author' });
   expect(ledger).not.toContain('发起人原话：');
   expect(ledger).toContain('来源未验证');
 });

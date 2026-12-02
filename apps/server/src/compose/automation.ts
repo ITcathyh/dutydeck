@@ -4,7 +4,6 @@ import { parseLarkSourceId, timeLoop } from '@dutydeck/shared';
 import { WorkItemService, readWorkItemStatus } from '../work-items.js';
 import { createWorkbenchFetch } from '../workbench-fetch.js';
 import { SessionAutomationService } from '../session-automation.js';
-import { createAutomationIntegration } from '../automation-integration.js';
 import { CiWebhookService } from '../ci-webhook.js';
 import { PullRequestService } from '../pull-requests.js';
 import { CiProviderRegistry } from '../ci-providers.js';
@@ -20,7 +19,7 @@ export function composeAutomation({ repos, env, log, lifecycle, channel }: Compo
     awaitingAnswer(id: string): boolean;
     mandateCards: NonNullable<SessionAutomationService['mandateCards']>;
   }) {
-  const { createLarkCardService, readLarkConfig } = channel;
+  const { createLarkCardService, readLarkConfig, createAutomationIntegration } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
   const automationIntegration = createAutomationIntegration(repos, runtime, groupManager, { env, client: config => createLarkCardService(env, workbenchHttp.fetch, config), log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } });
   // CI 平台全部来自插件；没有 CI 插件时注册表为空，/ci 与 Web 提示「未安装 CI 插件」。

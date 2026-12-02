@@ -8,7 +8,8 @@ import { createRepositories } from '@dutydeck/storage';
 import type * as LarkSdk from '@larksuiteoapi/node-sdk';
 import { LarkLongConnectionListener } from './listener.js';
 import { LarkMessageCoordinator } from './coordinator.js';
-import { cardActionRoute, normalizeCardCallback, parseCardActionForwarding } from './card-action-forwarding.js';
+import { cardActionRoute, normalizeCardCallback } from './card-action-forwarding.js';
+import { parseCardActionForwarding } from './card-action-forwarding-config.js';
 import { readLarkConfig, saveLarkConfig, type StoredLarkConfig } from './config.js';
 import { targetGuard } from '../../../../tests/support/target-server.js';
 

@@ -12,9 +12,11 @@ import { WorkItemService } from './work-items.js';
 import { WorkItemInteractions } from './work-item-interactions.js';
 import { LeaderDelegationService, layeredPlan, parseLeaderResult } from './leader-delegation.js';
 import { LeaderModeService } from './leader-mode.js';
+import { leaderOriginMessage } from './lark/leader-origin.js';
 import { LarkWorkbench, reviewStatusLabel, workItemElements } from './lark/workbench.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from './lark/config.js';
-import { capturedRiskPolicy, workItemRiskPolicy } from './work-item-policy.js';
+import { capturedRiskPolicy } from './work-item-policy.js';
+import { workItemRiskPolicy } from './lark/work-item-policy.js';
 import { LarkGroupManager } from './lark/group-management.js';
 import { LarkCardService } from './lark/service.js';
 import * as securityHooks from './lark/security-hooks.js';
@@ -132,10 +134,10 @@ async function fixture(executionMode: StoredLarkConfig['executionMode'] = 'layer
   const authorizeInteraction = vi.fn(async (_session: string, _actor: string, action: string) => action !== 'high_risk.execute' || approval.allowed);
   interactions = new WorkItemInteractions(work, runtime, broker, authorizeInteraction, () => leaderMode);
   const authorizeAgent = async (_session: string, _actor: string, agentId: string) => !denied.has(agentId);
-  const leaderModeOptions = { repositories: repos, runtime, work: () => work, interactions: () => interactions, broker, authorizeAgent, authorizeInteraction, workspaceRoot: join(directory, 'leader-scratch'), homeDirectory: home, log,
+  const leaderModeOptions = { repositories: repos, runtime, work: () => work, interactions: () => interactions, broker, authorizeAgent, authorizeInteraction, leaderMessage: leaderOriginMessage, workspaceRoot: join(directory, 'leader-scratch'), homeDirectory: home, log,
     ...(options.arbitrationTimeoutMs ? { timeoutMs: options.arbitrationTimeoutMs } : {}) };
   leaderMode = new LeaderModeService(leaderModeOptions);
-  const delegationOptions = { repositories: repos, runtime, work, authorizeAgent, prepareDelivery: (sid: string, id: string, key: string) => workbench.prepareDelivery(sid, id, key), notice: (id: string, text: string, key: string) => workbench.notice(id, text, key), log, homeDirectory: home,
+  const delegationOptions = { repositories: repos, runtime, work, authorizeAgent, leaderMessage: leaderOriginMessage, prepareDelivery: (sid: string, id: string, key: string) => workbench.prepareDelivery(sid, id, key), notice: (id: string, text: string, key: string) => workbench.notice(id, text, key), log, homeDirectory: home,
     ...(options.planningTimeoutMs ? { timeoutMs: options.planningTimeoutMs } : {}) };
   const delegations = new LeaderDelegationService(delegationOptions);
   const agents = ['pmo', 'leader', 'worker'].map(id => agentConfigSchema.parse({ id, name: id, command: 'fixture', protocol: 'acp', permissionMode: 'ask', cwd: directory, ...(id === 'leader' ? options.leaderAgent : {}) }));

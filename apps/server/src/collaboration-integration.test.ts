@@ -23,7 +23,7 @@ import { LarkGroupManager } from './lark/group-management.js';
 import { readLarkConfig, saveLarkConfig } from './lark/config.js';
 import { LarkAgentToolCapabilityRegistry, LarkAgentToolsService, type AgentGroupToolError } from './lark/agent-tools.js';
 import { LarkMessageCoordinator } from './lark/coordinator.js';
-import { workItemRiskPolicy } from './work-item-policy.js';
+import { workItemRiskPolicy } from './lark/work-item-policy.js';
 import { LarkCardService, LarkServiceError, type LarkChatMessage } from './lark/service.js';
 import type { LarkMessageEvent } from './lark/listener.js';
 

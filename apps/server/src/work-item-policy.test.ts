@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import { authorizeWorkItemAgent, authorizeWorkItemInteraction, capturedRiskPolicy, workItemRiskPolicy } from './work-item-policy.js';
+import { capturedRiskPolicy } from './work-item-policy.js';
+import { authorizeWorkItemAgent, authorizeWorkItemInteraction, workItemRiskPolicy } from './lark/work-item-policy.js';
 import { larkBotsConfigKey } from './lark/config.js';
 import type { LarkGroupManager } from './lark/group-management.js';
 

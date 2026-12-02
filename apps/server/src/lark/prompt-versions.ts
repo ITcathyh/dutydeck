@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { botPromptVersionSchema, type BotPromptVersion, type ConfigRepository } from '@dutydeck/shared';
 import { sha256Hex } from '../hash.js';
-import { LarkServiceError } from './service.js';
+import { LarkServiceError } from '../bots/errors.js';
 
 export { botPromptVersionSchema } from '@dutydeck/shared';
 export type { BotPromptVersion } from '@dutydeck/shared';

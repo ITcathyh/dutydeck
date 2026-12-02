@@ -26,7 +26,7 @@ import { rememberSecretValues } from './platform/secret-redaction.js';
 import { dutydeckGroupToolsCommand } from './lark/agent-tools.js';
 import { resolveExplicitFinalContext } from './lark/explicit-final.js';
 import { larkResultDeliveryIssues } from './lark/reconciler.js';
-import { isAutomatedRequest } from './agent-request-tools.js';
+import { isAutomatedRequest } from './automated-request.js';
 import { renderMemoryIndex } from './lark/memory-view.js';
 import type { CollaborationExtensions } from './collaboration-extensions.js';
 import { LarkGroupManager } from './lark/group-management.js';
@@ -35,7 +35,7 @@ import { DutydeckRuntime } from '@dutydeck/runtime';
 import { loadConfigWithDiagnosticsAsync, resolveDatabaseUrl, type AppConfig } from '@dutydeck/config';
 import { logDroppedAgents } from './agent-config-log.js';
 import { assertBotProcessStartup, createRepositories } from '@dutydeck/storage';
-import { larkResourceRoot } from './resource-retention.js';
+import { larkResourceRoot, pruneLarkResourceDirectories, readLarkResourceReferences } from './resource-retention.js';
 import { fileURLToPath } from 'node:url';
 import { createAppLogger } from './app.js';
 import { LarkWorkbench } from './lark/workbench.js';
@@ -53,6 +53,12 @@ import { LocalFileSecretProvider, localFileSecretProviderName, secretDirectoryFo
 import { LarkIdentityPreflightProbe } from './lark/identity-preflight.js';
 import { WorkspaceOrganizationService } from './workspace-organization.js';
 import { loadDaemonPlugins } from './plugins/service-wiring.js';
+import { createAutomationIntegration } from './automation-integration.js';
+import { createCollaborationIntegration } from './collaboration-integration.js';
+import { collectWatchScopes, resolveWatchReceiver } from './watch-signals.js';
+import { setLarkPluginCommands } from './lark/plugin-commands.js';
+import { authorizeWorkItemAgent, authorizeWorkItemInteraction, workItemRiskPolicy } from './lark/work-item-policy.js';
+import { leaderOriginMessage } from './lark/leader-origin.js';
 import type { ShutdownPhases } from './shutdown-phases.js';
 import type { FastifyBaseLogger } from 'fastify';
 
@@ -62,7 +68,11 @@ const channel = {
   LarkPluginResultAdapter, LarkWorkbench, larkMemoryScope,
   larkMemoryEnabled, renderMemoryIndex, LarkMemoryStore,
   LarkMemoryProjection, LarkMemoryPipeline, larkAgentSessionBinding,
-  larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError
+  larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError,
+  createAutomationIntegration, createCollaborationIntegration, pruneLarkResourceDirectories,
+  readLarkResourceReferences, collectWatchScopes, resolveWatchReceiver,
+  setLarkPluginCommands, authorizeWorkItemAgent, authorizeWorkItemInteraction,
+  workItemRiskPolicy, leaderOriginMessage
 };
 export type ChannelBindings = typeof channel;
 

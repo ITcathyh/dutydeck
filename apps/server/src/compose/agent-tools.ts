@@ -1,4 +1,4 @@
-import { createCollaborationIntegration } from '../collaboration-integration.js';
+import type { createCollaborationIntegration } from '../collaboration-integration.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { localLoopbackUrl } from '../local-api-url.js';
 import { TurnAuthority } from '../agent-host/turn-authority.js';

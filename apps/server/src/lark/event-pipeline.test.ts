@@ -8,7 +8,8 @@ import type * as LarkSdk from '@larksuiteoapi/node-sdk';
 import { createRepositories } from '@dutydeck/storage';
 import { LarkLongConnectionListener } from './listener.js';
 import { LarkMessageCoordinator } from './coordinator.js';
-import { parseLarkEventHandlers, type LarkEventHandler } from './event-pipeline.js';
+import { parseLarkEventHandlers } from './event-handlers.js';
+import type { LarkEventHandler } from './event-pipeline.js';
 import { readLarkConfig, saveLarkConfig, type StoredLarkConfig } from './config.js';
 import { targetGuard } from '../../../../tests/support/target-server.js';
 

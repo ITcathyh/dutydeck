@@ -7,7 +7,7 @@ import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { larkPermissionMode, readLarkConfig } from './lark/config.js';
 import { runReadonlyPrompt } from './background/run-once.js';
 import { readTaskAttemptResult } from './task-results.js';
-import { createLeaderModeRecord, leaderFormatRetryPrompt, leaderLedger, leaderRules, resolveLeaderGuide } from './leader-mode.js';
+import { createLeaderModeRecord, leaderFormatRetryPrompt, leaderLedger, leaderRules, resolveLeaderGuide, type LeaderOriginMessage } from './leader-mode.js';
 import { workItemId, type WorkItemService } from './work-items.js';
 
 const PREFIX = 'leader_delegation:';
@@ -61,6 +61,8 @@ export interface LeaderDelegationOptions {
   runtime: DutydeckRuntime;
   work: WorkItemService;
   authorizeAgent: (parentSessionId: string, actorId: string, agentId: string) => Promise<boolean>;
+  /** 授权账本里每轮输入的来源核验。 */
+  leaderMessage: LeaderOriginMessage;
   /** 在接待本轮仍活动时固定原话题，规划完成后才创建的目标沿用它交付。 */
   prepareDelivery: (parentSessionId: string, workId: string, key: string) => Promise<void>;
   /** 向固定的原话题回一条文字。 */
@@ -334,7 +336,7 @@ export class LeaderDelegationService {
         // 指引取不到时这次规划失败并告知原话题，不退回内置规则。接手重启前的输出时只在要重试时才取。
         let judgement: { rules: string; ledger: string } | undefined;
         const current = record;
-        const prompt = async () => leaderPrompt(current, workers, worktree, judgement ??= { rules: leaderRules(await resolveLeaderGuide(session, config.leaderSkill, this.options.homeDirectory)), ledger: await leaderLedger(this.options.repositories, current) });
+        const prompt = async () => leaderPrompt(current, workers, worktree, judgement ??= { rules: leaderRules(await resolveLeaderGuide(session, config.leaderSkill, this.options.homeDirectory)), ledger: await leaderLedger(this.options.repositories, this.options.leaderMessage, current) });
         const timeoutMs = this.options.timeoutMs ?? PLANNING_TIMEOUT_MS;
         const run = (input: string) => runReadonlyPrompt(this.options.runtime, { execution: this.options.repositories.execution }, {
           // 终端模式 Leader 以完全信任规划（team() 已核对），「不改文件」只靠提示词约束。

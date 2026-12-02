@@ -9,8 +9,7 @@ import { join, resolve } from 'node:path';
 import { WorkItemService } from '../work-items.js';
 import { WorkItemInteractions } from '../work-item-interactions.js';
 import { createWorkbenchFetch } from '../workbench-fetch.js';
-import { authorizeWorkItemAgent, authorizeWorkItemInteraction } from '../work-item-policy.js';
-import { createAutomationIntegration } from '../automation-integration.js';
+import type { createAutomationIntegration } from '../automation-integration.js';
 import { createRelayAskStore } from '../relay-ask-store.js';
 import { RelayAskBroker } from '@dutydeck/relay';
 import type { ComposeContext } from './context.js';
@@ -19,7 +18,7 @@ import type { LarkGroupManager } from '../lark/group-management.js';
 export function composeWork({ repos, config, env, log, lifecycle, channel }: ComposeContext,
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
   automationIntegration: ReturnType<typeof createAutomationIntegration>) {
-  const { LarkWorkbench } = channel;
+  const { LarkWorkbench, authorizeWorkItemAgent, authorizeWorkItemInteraction, leaderOriginMessage } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
   const authorizeWorkAgent = (sessionId: string, actorId: string, agentId: string) => authorizeWorkItemAgent(repos, groupManager, automationIntegration.authorize, sessionId, actorId, agentId);
   const workbench = new LarkWorkbench(repos, runtime, () => workItems, () => workInteractions, automationIntegration.authorize, { env, authorizeAgent: authorizeWorkAgent,
@@ -32,7 +31,7 @@ export function composeWork({ repos, config, env, log, lifecycle, channel }: Com
     notify: (item, actorId) => { leaderMode.observe(item); return workbench.notify(item, actorId); },
     stepContext: (item, definition) => leaderMode.reviewContext(item, definition), answered: (workId, entry) => leaderMode.answered(workId, entry) });
   lifecycle.register('workItems', () => workItems.close());
-  const delegations = new LeaderDelegationService({ repositories: repos, runtime, work: workItems, authorizeAgent: authorizeWorkAgent,
+  const delegations = new LeaderDelegationService({ repositories: repos, runtime, work: workItems, authorizeAgent: authorizeWorkAgent, leaderMessage: leaderOriginMessage,
     prepareDelivery: (sessionId, id, key) => workbench.prepareDelivery(sessionId, id, key), notice: (workId, text, key) => workbench.notice(workId, text, key),
     log: { warn: (details, message) => log.warn(details, message) } });
   lifecycle.register('delegations', () => delegations.close());
@@ -49,7 +48,7 @@ export function composeWork({ repos, config, env, log, lifecycle, channel }: Com
   const relayContinuation = createRelayContinuationChecker(runtime, async sessionId => (await groupManager.authorizeSession(sessionId, 'turn.append', false, false, { propagateRefreshErrors: true }))?.allowed !== false);
   const authorizeInteraction = (sessionId: string, actorId: string, action: 'high_risk.execute' | 'terminal.write' | 'terminal.read') => authorizeWorkItemInteraction(repos, groupManager, sessionId, actorId, action, env, workbenchHttp.fetch);
   const workInteractions: WorkItemInteractions = new WorkItemInteractions(workItems, runtime, relayBroker, authorizeInteraction, () => leaderMode);
-  const leaderMode: LeaderModeService = new LeaderModeService({ repositories: repos, runtime, work: () => workItems, interactions: () => workInteractions, broker: relayBroker, authorizeAgent: authorizeWorkAgent, authorizeInteraction,
+  const leaderMode: LeaderModeService = new LeaderModeService({ repositories: repos, runtime, work: () => workItems, interactions: () => workInteractions, broker: relayBroker, authorizeAgent: authorizeWorkAgent, authorizeInteraction, leaderMessage: leaderOriginMessage,
     resolveGroupConfig: (bot, chatId) => groupManager.resolved(bot, chatId),
     workspaceRoot: join(tmpdir(), 'dutydeck-leader', sha256Hex(resolve(config.databaseUrl)).slice(0, 16)), log: { warn: (details, message) => log.warn(details, message) } });
   lifecycle.register('leaderMode', () => leaderMode.close());

@@ -13,9 +13,9 @@ import {
   larkMemoryScope,
   larkMemoryScopeOfPool,
   LarkMemoryStore,
-  normalizeLarkGroupMemoryScope,
-  renderLarkMemoryList
+  normalizeLarkGroupMemoryScope
 } from './memory.js';
+import { renderLarkMemoryList } from './memory-render.js';
 import { LarkMemoryProjection } from './memory-view.js';
 import { usageScopeOf } from '../usage-ledger.js';
 

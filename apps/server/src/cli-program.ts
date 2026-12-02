@@ -9,7 +9,6 @@ import type { SessionNamesAction } from './session-names-cli.js';
 import type { ScheduleCliAction, ScheduleCliInput, ScheduleRequestCliInput } from './schedule-cli.js';
 import type { PullRequestCliAction, PullRequestCliInput } from './pull-request-cli.js';
 import { pluginBindingFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './settings-cli.js';
-import { agentCommandHelp } from './lark/agent-command.js';
 import { addLegacyAgentCommands, addLegacyScheduleRequest } from './agent-host/legacy-cli.js';
 import { addAgentCommands } from './agent-cli.js';
 import { addSessionRelayCommands, type SessionRelayCliHandlers } from './session-relay-cli.js';
@@ -268,6 +267,8 @@ export interface CliHandlers extends SessionRelayCliHandlers {
   groupSend?(content: string, options: AgentGroupCliOptions): void | Promise<void>;
   groupHandoff?(target: string, content: string, options: { turn: string }): void | Promise<void>;
   agentCommand?(command: string, options: { turn: string }): void | Promise<void>;
+  /** `dutydeck command --help` 列出的聊天命令；由入口传入，免得命令行定义依赖飞书模块。 */
+  agentCommandHelp?(): string;
   groupReplyAgent?(content: string, options: { turn: string }): void | Promise<void>;
   groupSendFile?(path: string, options: AgentGroupCliOptions): void | Promise<void>;
   groupWait?(options: AgentGroupCliOptions): void | Promise<void>;
@@ -591,7 +592,7 @@ Examples:
   // 给 Agent 用的统一入口；下面 work/group/history/collaborate/command/memory/schedule request 是兼容旧会话的入口。
   addAgentCommands(program, (operation, args, options) => handlers.agent?.(operation, args, options));
 
-  addLegacyAgentCommands(program, handlers, agentCommandHelp, memory => {
+  addLegacyAgentCommands(program, handlers, memory => {
     memory.command('manage <operation> [id]')
       .description('Installation admin: pool-list/revise/remove and project-list/create/show/enable/binding/bind/unbind/add/revise/remove (prefix pool- or project-)')
       .option('--session <id>', 'Explicit session ID; never inferred from cwd')

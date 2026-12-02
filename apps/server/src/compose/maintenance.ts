@@ -1,14 +1,13 @@
 import { DutydeckWatch, startDutydeckWatch, watchDeliveryRejection, watchReceiverType } from '../watch.js';
-import { collectWatchScopes, resolveWatchReceiver } from '../watch-signals.js';
 import { timeLoop } from '@dutydeck/shared';
-import { pruneLarkResourceDirectories, readLarkResourceReferences } from '../resource-retention.js';
 import { createWorkbenchFetch } from '../workbench-fetch.js';
 import { createPtyCliProvider } from '@dutydeck/pty-driver';
 import type { ComposeContext } from './context.js';
 
 export function composeMaintenance({ repos, env, log, channel, lifecycle }: ComposeContext,
   workbenchHttp: ReturnType<typeof createWorkbenchFetch>, ptyProvider: ReturnType<typeof createPtyCliProvider>, resourceRoot: string) {
-  const { readLarkConfigs, createLarkCardService, LarkServiceError } = channel;
+  const { readLarkConfigs, createLarkCardService, LarkServiceError,
+    collectWatchScopes, resolveWatchReceiver, pruneLarkResourceDirectories, readLarkResourceReferences } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
   let resourceRetentionTimer: NodeJS.Timeout | undefined;
   const historyRetention = new AbortController();

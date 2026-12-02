@@ -6,12 +6,12 @@ import { installationOwnerTaskActor, isTerminalTaskStatus, type ConfigRepository
 import type { DutydeckRuntime, RuntimeEvent } from '@dutydeck/runtime';
 import { readTaskAttemptResult } from '../task-results.js';
 import { setPluginSkillRoots } from '../skill-catalog.js';
-import { setLarkPluginCommands } from '../lark/plugin-commands.js';
 import { PluginHost } from './host.js';
 import { createTriggerDispatcher, PLUGIN_TRIGGER_SOURCE, PluginRuntimeHooks, sessionHookContext, triggerResultText, type TriggerBot } from './integration.js';
 import type { PluginRouteOptions } from './routes.js';
 import type { ScenarioRegistry } from './scenario-registry.js';
 import { PluginTriggerService } from './triggers.js';
+import type { PluginCommandRegistry } from './commands.js';
 import { readWorkItemStatus, type WorkItemService } from '../work-items.js';
 
 const stderrLog = { warn: (data: Record<string, unknown>, message: string) => process.stderr.write(`[dutydeck] ${message} ${JSON.stringify(data)}\n`) };
@@ -50,6 +50,8 @@ export interface PluginWiringDeps {
   /** 触发器启动工作项模板；daemon 装配完成后才会被调用。 */
   workItems?: () => Pick<WorkItemService, 'runTemplate' | 'get' | 'cancel'>;
   log: { warn(data: Record<string, unknown>, message: string): void };
+  /** 把插件命令登记到聊天命令入口（飞书侧注册表），返回撤销函数。 */
+  registerChatCommands(commands: PluginCommandRegistry, queries: PluginCommandQueryService): () => void;
 }
 
 /**
@@ -60,7 +62,7 @@ export function wirePlugins(host: PluginHost, deps: PluginWiringDeps) {
   const hooks = new PluginRuntimeHooks(host.hooks, deps.log);
   const disposers = [
     setPluginSkillRoots(context => host.skillEntries(context)),
-    setLarkPluginCommands(host.commands, new PluginCommandQueryService(host, new PluginToolGrants(deps.repositories.config), 30_000, hooks))
+    deps.registerChatCommands(host.commands, new PluginCommandQueryService(host, new PluginToolGrants(deps.repositories.config), 30_000, hooks))
   ];
   const triggers = new PluginTriggerService({
     lookup: (plugin, id) => host.trigger(plugin, id),

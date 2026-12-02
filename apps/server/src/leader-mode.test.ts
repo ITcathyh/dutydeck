@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { RepositoryBundle, TaskRecord, WorkItem } from '@dutydeck/shared';
 import { LEDGER_LIMIT, leaderDecisionsView, leaderLedger, parseLeaderRuling, resolveLeaderGuide, type LeaderModeRecord } from './leader-mode.js';
+import { leaderOriginMessage } from './lark/leader-origin.js';
 import { setPluginSkillRoots } from './skill-catalog.js';
 import { workItemElements } from './lark/workbench.js';
 
@@ -138,7 +139,7 @@ describe('授权账本', () => {
       task('task_origin', '2026-11-08T01:00:00.000Z', '修复登录，可以直接上线'),
       task('task_bob', '2026-11-08T02:00:00.000Z', '我也同意上线', 'ou_bob'),
       task('task_after', '2026-11-08T03:00:00.000Z', '算了，上线前先问我')
-    ]), scope, [{ at: '2026-11-08T02:30:00.000Z', text: '卡片答复：批准工具调用「git push」' }]);
+    ]), leaderOriginMessage, scope, [{ at: '2026-11-08T02:30:00.000Z', text: '卡片答复：批准工具调用「git push」' }]);
     expect(ledger.split('\n').slice(1, -1)).toEqual([
       '- 2026-11-08T01:00:00.000Z 发起人原话：修复登录，可以直接上线',
       '- 2026-11-08T02:30:00.000Z 卡片答复：批准工具调用「git push」',
@@ -149,13 +150,13 @@ describe('授权账本', () => {
 
   it(`keeps the newest entries within ${LEDGER_LIMIT} characters`, async () => {
     const tasks = Array.from({ length: 30 }, (_, index) => task(index ? `task_${index}` : 'task_origin', `2026-11-08T00:${String(index).padStart(2, '0')}:00.000Z`, `第 ${index} 条 ${'字'.repeat(400)}`));
-    const ledger = await leaderLedger(repositories(tasks), scope);
+    const ledger = await leaderLedger(repositories(tasks), leaderOriginMessage, scope);
     const lines = ledger.split('\n').slice(1, -1);
     expect(lines[0]).toMatch(/^（更早的 \d+ 条超出 8000 字，已省略）$/);
     expect(lines.at(-1)).toContain('第 29 条');
     expect(ledger).not.toContain('第 0 条');
     expect(lines.slice(1).join('\n').length).toBeLessThanOrEqual(LEDGER_LIMIT);
-    const single = await leaderLedger(repositories([task('task_origin', '2026-11-08T00:00:00.000Z', `开头${'长'.repeat(9000)}结尾`)]), scope);
+    const single = await leaderLedger(repositories([task('task_origin', '2026-11-08T00:00:00.000Z', `开头${'长'.repeat(9000)}结尾`)]), leaderOriginMessage, scope);
     expect(single).toContain('结尾');
     expect(single).not.toContain('开头');
   });

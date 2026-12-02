@@ -15,6 +15,7 @@ import { larkSessionDetailUrl } from './detail-link.js';
 import { clipCardField, collapsiblePanel, countCardComponents } from './card-elements.js';
 import type { LarkScenarioRecallLine } from './scenario-recall.js';
 import { larkConclusionHeadline, larkElapsedLabel, larkStoppedAtLabel, larkUserStatus } from './card-status.js';
+import { LarkServiceError } from '../bots/errors.js';
 
 /**
  * 从响应头解析飞书要求的等待时长（ms）。Retry-After 与 x-ogw-ratelimit-reset 的
@@ -1184,13 +1185,7 @@ function larkCardRequestBody(input: LarkCardInput, fields: Record<string, unknow
   return body;
 }
 
-export class LarkServiceError extends Error {
-  constructor(public readonly code: string, message: string, public readonly statusCode = 400, public readonly details?: Record<string, unknown>) {
-    super(message); this.name = 'LarkServiceError';
-  }
-  /** 飞书业务码；没有或不是数字时为 NaN，与 Number(details.upstreamCode) 同义。 */
-  get upstreamCode(): number { return Number(this.details?.upstreamCode); }
-}
+export { LarkServiceError };
 
 export const larkIdentityPermissionHelp = (error?: unknown, appId?: string) => {
   const detail = error instanceof Error ? `\n\n飞书返回：${error.message}` : '';

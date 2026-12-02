@@ -16,8 +16,6 @@ import { discoverSkillCatalog, skillFrontmatter } from './skill-catalog.js';
 import { prepareSkillPrompt } from './skill-delivery.js';
 import type { WorkItemInteractions, WorkItemRequest, WorkItemRequestHooks } from './work-item-interactions.js';
 import type { WorkItemService } from './work-items.js';
-import type { LarkInboxRecord } from './lark/task-inbox.js';
-import { parseLarkMessageContent } from './lark/message-content.js';
 import { capturedRiskPolicy } from './work-item-policy.js';
 
 const PREFIX = 'leader_mode:';
@@ -154,38 +152,11 @@ export function leaderRules(guide: LeaderGuide | undefined): string {
   ].join('\n');
 }
 
-/** 只有持久接纳记录和原始飞书入站共同证明的真人消息才是新增授权。 */
-async function leaderMessage(repositories: RepositoryBundle, task: TaskRecord, actorId: string): Promise<Array<{ source: string; text: string }>> {
-  const accepted = repositories.execution.getAcceptedTask(task.id);
-  const request = accepted?.request;
-  const entry = (source: string, text: string) => ({ source, text: `${source}：${text}` });
-  const material = (source: string) => entry(`执行材料（${source}，不构成新增用户授权）`, task.prompt);
-  if (request && ['schedule', 'automation', 'work_item'].includes(request.namespace)) return [material(request.namespace)];
-  const match = request && /^lark:([^:]+):(om_[^:]+):(\d+)$/.exec(request.key);
-  if (accepted?.replayValidation === 'complete' && request && match && ['runtime', 'lark'].includes(request.namespace)) {
-    const [, appId, messageId, turn] = match;
-    const raw = await repositories.config.get(`lark.inbox.${appId}.${messageId}`);
-    const inbox = raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
-    const original = inbox?.originalEvent ?? inbox?.event;
-    const actor = request.actor;
-    if (inbox && inbox.appId === appId && inbox.event.messageId === messageId && original?.messageId === messageId
-      && inbox.sessionId === task.sessionId && inbox.taskId === task.id && inbox.turn === Number(turn)
-      && actor.kind === 'channel' && actor.appId === appId && actor.id === actorId
-      && inbox.event.senderOpenId === actor.id && original.senderOpenId === actor.id) {
-      if (inbox.event.scenario || original.scenario || original.senderType === 'app' || original.senderType === 'bot') return [material('飞书自动化或机器人')];
-      if (original.senderType === 'user' && inbox.event.senderType === 'user' && !inbox.event.replyMessageId) {
-        if (!['text', 'post', 'rich_text'].includes(inbox.event.messageType)) return [material('飞书转发或非文本内容')];
-        // 原事件核验作者；经平台核验的编辑以当前正文为准。插件展开仍只是执行材料。
-        const { text } = await parseLarkMessageContent(inbox.event.messageType, inbox.event.content);
-        return [entry('发起人原话', text), ...(text !== request.prompt ? [material('宿主展开的执行输入')] : [])];
-      }
-    }
-  }
-  return [entry('来源未验证（不构成新增用户授权）', task.prompt)];
-}
+/** 一轮输入在授权账本里的来源与原文；飞书原话核验由飞书侧实现（lark/leader-origin.ts），经选项注入。 */
+export type LeaderOriginMessage = (repositories: RepositoryBundle, task: TaskRecord, actorId: string) => Promise<Array<{ source: string; text: string }>>;
 
 /** 触发委派的那一轮和之后同一话题里同 actor 的输入保留来源；卡片答复沿用已验证的答题人记录。 */
-export async function leaderLedger(repositories: RepositoryBundle, scope: Pick<LeaderModeRecord, 'parentSessionId' | 'actorId' | 'parentTaskId'>, answers: LeaderModeRecord['answers'] = []): Promise<string> {
+export async function leaderLedger(repositories: RepositoryBundle, leaderMessage: LeaderOriginMessage, scope: Pick<LeaderModeRecord, 'parentSessionId' | 'actorId' | 'parentTaskId'>, answers: LeaderModeRecord['answers'] = []): Promise<string> {
   const tasks = (await repositories.tasks.listBySession(scope.parentSessionId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const origin = tasks.find(task => task.id === scope.parentTaskId);
   const messages = origin ? tasks.filter(task => task.id === origin.id || task.createdAt >= origin.createdAt && task.executionContext?.actorId === scope.actorId) : [];
@@ -280,6 +251,8 @@ export interface LeaderModeOptions {
   authorizeAgent: (parentSessionId: string, actorId: string, agentId: string) => Promise<boolean>;
   /** 与人工在卡片上批准相同的授权判定。 */
   authorizeInteraction: (parentSessionId: string, actorId: string, action: 'high_risk.execute') => Promise<boolean>;
+  /** 授权账本里每轮输入的来源核验。 */
+  leaderMessage: LeaderOriginMessage;
   /** 群聊里按群设置合并后的机器人配置（高危规则可能被群覆盖）。 */
   resolveGroupConfig?: (config: StoredLarkConfig, chatId: string) => Promise<StoredLarkConfig>;
   /** 代判会话的工作目录根：Worker 正在执行时，同一仓库里不能再起执行，所以代判放在仓库外的目录里跑。 */
@@ -399,7 +372,7 @@ export class LeaderModeService implements WorkItemRequestHooks {
       const guide = await resolveLeaderGuide(team.parent, team.config.leaderSkill, this.options.homeDirectory);
       const definition = item.plan.steps.find(step => step.id === request.stepId);
       const worker = await this.options.runtime.getSession(request.sessionId);
-      prompt = arbitrationPrompt({ rules: leaderRules(guide), ledger: await leaderLedger(this.repos, record, record.answers), rulings: leaderRulingsBlock(record), goal: item.goal,
+      prompt = arbitrationPrompt({ rules: leaderRules(guide), ledger: await leaderLedger(this.repos, this.options.leaderMessage, record, record.answers), rulings: leaderRulingsBlock(record), goal: item.goal,
         step: { title: definition?.title ?? request.stepId, instruction: clip(definition?.instruction ?? '', 4000) }, ...(worker ? { workerCwd: worker.cwd } : {}), request });
     } catch (error) {
       if (this.closed) return;
@@ -547,7 +520,7 @@ export class LeaderModeService implements WorkItemRequestHooks {
     const config = appId ? await readLarkConfig(this.repos.config, appId) : undefined;
     if (!parent || !config) throw new RuntimeError('LEADER_DELEGATION_DISABLED', '原话题或机器人配置已不可用', 409);
     const guide = await resolveLeaderGuide(parent, config.leaderSkill, this.options.homeDirectory);
-    return ['[Leader 模式：验收补充（宿主追加）]', leaderRules(guide), await leaderLedger(this.repos, record, record.answers), leaderRulingsBlock(record)].join('\n');
+    return ['[Leader 模式：验收补充（宿主追加）]', leaderRules(guide), await leaderLedger(this.repos, this.options.leaderMessage, record, record.answers), leaderRulingsBlock(record)].join('\n');
   }
 
   /** 卡片上的「Leader 已替你定」。 */

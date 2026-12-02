@@ -20,7 +20,7 @@ import type { composeAuth } from './auth.js';
 export function composePlugins({ repos, config, log, env, lifecycle, channel }: ComposeContext,
   pluginHost: PluginHost | undefined, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
   ports: Pick<PluginWiringDeps, 'runtime' | 'workItems'>) {
-  const { readLarkConfigs, createLarkCardService } = channel;
+  const { readLarkConfigs, createLarkCardService, setLarkPluginCommands } = channel;
   const pluginWiring = pluginHost ? wirePlugins(pluginHost, {
     runtime: ports.runtime,
     repositories: repos,
@@ -28,7 +28,8 @@ export function composePlugins({ repos, config, log, env, lifecycle, channel }: 
     fallbackAgentId: () => config.agents[0]?.id,
     sendText: (bot, input) => createLarkCardService(env, workbenchHttp.fetch, bot as StoredLarkConfig).sendText(input),
     workItems: ports.workItems,
-    log: { warn: (details, message) => log.warn(details, message) }
+    log: { warn: (details, message) => log.warn(details, message) },
+    registerChatCommands: setLarkPluginCommands
   }) : undefined;
   if (pluginWiring) lifecycle.register('pluginDispose', () => pluginWiring.dispose());
   return pluginWiring;

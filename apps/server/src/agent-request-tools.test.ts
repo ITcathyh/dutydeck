@@ -7,7 +7,8 @@ import { RuntimeError, type PublicSessionSchedule, type Session } from '@dutydec
 import { AgentGroupToolError, LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from './lark/agent-tools.js';
 import { larkBotsConfigKey } from './lark/config.js';
 import { AgentCommandParamError } from './lark/agent-command.js';
-import { isAutomatedRequest, registerAgentRequestTools, type AgentRequestToolsOptions } from './agent-request-tools.js';
+import { isAutomatedRequest } from './automated-request.js';
+import { registerAgentRequestTools, type AgentRequestToolsOptions } from './agent-request-tools.js';
 
 const apps: ReturnType<typeof Fastify>[] = [];
 const repositories: Array<ReturnType<typeof createRepositories>> = [];

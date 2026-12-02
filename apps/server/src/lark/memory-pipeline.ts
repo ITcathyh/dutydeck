@@ -25,13 +25,13 @@ import { sleep } from '../daemon/time.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { readTaskAttemptResult, type TaskResultRepositories } from '../task-results.js';
-import { backgroundSource, installationOwnerTaskActor, isTerminalTaskStatus, RuntimeError, type AgentCapabilities, type AcceptedTask, type ConfigRepository, type ExecutionRepository, type MemoryJob, type MemoryJobRepository, type StartSessionInput, type TaskRequestV1, type AgentConfig, type AgentEvent, type ExecutionActor, type Session, type TaskRecord } from '@dutydeck/shared';
-import { larkMemoryEnabled, type StoredLarkConfig } from './config.js';
+import { backgroundSource, installationOwnerTaskActor, isTerminalTaskStatus, RuntimeError, type AgentCapabilities, type AcceptedTask, type ConfigRepository, type ExecutionRepository, type MemoryJob, type MemoryJobRepository, type StartSessionInput, type TaskRequestV1, type AgentConfig, type AgentEvent, type ExecutionActor, type Session, type TaskRecord, type StoredLarkConfig } from '@dutydeck/shared';
 import {
   isLarkGroupChatMemoryPool,
   isLarkGroupMemoryPool,
   larkMemoryScopeOfPool,
   isLarkMemoryId,
+  larkMemoryEnabled,
   larkMemoryDedupeKey,
   larkMemoryFingerprint,
   LarkMemoryError,

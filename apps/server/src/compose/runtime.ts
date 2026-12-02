@@ -6,8 +6,8 @@ import { AgentModelSettings } from '../agent-model-settings.js';
 import { HerdrBackend } from '@dutydeck/session-backends';
 import { TerminalSettings, primaryHerdrBinary } from '../terminal-settings.js';
 import { HerdrSessions } from '../herdr.js';
-import { createCollaborationIntegration } from '../collaboration-integration.js';
-import { isAutomatedRequest } from '../agent-request-tools.js';
+import type { createCollaborationIntegration } from '../collaboration-integration.js';
+import { isAutomatedRequest } from '../automated-request.js';
 import { WorkspaceApprovals } from '../workspace-approvals.js';
 import { LeaderDelegationService } from '../leader-delegation.js';
 import { createAcceptPrompt, DutydeckRuntime, RuntimeEventBus } from '@dutydeck/runtime';
@@ -17,7 +17,7 @@ import { channelExecutionAppId, dutydeckSessionKinds, renderSessionNotice, backg
 import { dirname, join } from 'node:path';
 import { WorkItemService } from '../work-items.js';
 import { createWorkbenchFetch } from '../workbench-fetch.js';
-import { capturedRiskPolicy, workItemRiskPolicy } from '../work-item-policy.js';
+import { capturedRiskPolicy } from '../work-item-policy.js';
 import { SessionAutomationService } from '../session-automation.js';
 import { CiWebhookService } from '../ci-webhook.js';
 import { PullRequestService } from '../pull-requests.js';
@@ -99,7 +99,7 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
   deps: RuntimeDependencies, ports: RuntimePorts) {
   const { pluginHost, pluginWiring, groupManager, workbenchHttp, capabilities, relayCapabilities, herdr,
     agentTools, agentModelSettings, isAutomatedTask, drivers: { terminalSettings, ptyProvider, bindSystemPrompt } } = deps;
-  const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice } = channel;
+  const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice, workItemRiskPolicy } = channel;
   // 用量账本：runtime 每轮交来读数、派发新任务前查月度上限。子步骤的根任务取自下方的工作项与 Leader 委托。
   const usageLedger = new UsageLedger({
     repositories: repos,

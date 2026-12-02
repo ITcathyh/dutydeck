@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { createCliProgram, type CliOptions } from './cli-program.js';
 import { runLarkSend, runLarkUpdate } from './lark/cli.js';
 import { runLarkCreate } from './lark/create-cli.js';
+import { agentCommandHelp } from './lark/agent-command.js';
 import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/pty-driver/support';
 import { acpkPassThroughArgs, runAcpk } from './acpk.js';
 import { runWorkCommand } from './work-item-cli.js';
@@ -349,6 +350,7 @@ async function main() {
     } finally { repositories.close(); }
   };
   const program = createCliProgram(packageJson.version, {
+    agentCommandHelp,
     recovery: async (operation, sessionId, options) => { output(await runRecoveryCli(operation, sessionId, options)); },
     serve,
     setup: async options => {

@@ -13,13 +13,11 @@ import {
   larkMemoryToolsPrompt,
   looksLikeLarkMemoryCredential,
   normalizeLarkMemoryTopic,
-  renderLarkMemoryList,
-  renderLarkMemoryStatus,
-  renderLarkMemoryStatusLine,
   type LarkMemoryEntry,
   type LarkMemoryState,
   type LarkMemoryStatus
 } from './memory.js';
+import { renderLarkMemoryList, renderLarkMemoryStatus, renderLarkMemoryStatusLine } from './memory-render.js';
 
 const scope = { appId: 'cli_bot', chatId: 'oc_group', pool: 'oc_group' };
 

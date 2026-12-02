@@ -3,6 +3,7 @@ import { isAgentCommandAutoApproval } from '@dutydeck/shared';
 import type { Command } from 'commander';
 import { expect, it } from 'vitest';
 import { createCliProgram } from '../cli-program.js';
+import { agentCommandHelp } from '../lark/agent-command.js';
 import { dutydeckGroupToolsCommand, larkCommandPrompt } from '../lark/agent-tools.js';
 
 const expectedPrefix = "'/example/bin/node' '/example/releases/current/dist/internal-agent-cli.js'";
@@ -15,7 +16,7 @@ const approved = (invocation: string) => isAgentCommandAutoApproval({
 it('preserves the complete help output and approval decision of each Agent command and legacy alias', () => {
   expect(prefix).toBe(expectedPrefix);
   expect(larkCommandPrompt(prefix, '', 'sample')).toContain(prefix + ' agent --turn sample，');
-  const program = createCliProgram('0.0.0');
+  const program = createCliProgram('0.0.0', { agentCommandHelp });
   const help = createHash('sha256');
   const decisions: Record<string, boolean> = {};
   function visit(command: Command, path: string) {

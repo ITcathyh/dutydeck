@@ -4,15 +4,15 @@ import { readLiveLarkSecret } from '@dutydeck/secret-provider';
 import { defaultHighRiskPattern } from '../policy/high-risk.js';
 import { parseCardLinks, readCardLinks } from './card-links.js';
 import { preparePromptVersions, type PromptSaveOrigin } from './prompt-versions.js';
-import { parseLarkEventHandlers, validateLarkEventConfiguration, type LarkEventHandler } from './event-pipeline.js';
-import { parseCardActionForwarding, type CardActionForwarding } from './card-action-forwarding.js';
-import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
+import { parseLarkEventHandlers, validateLarkEventConfiguration } from './event-handlers.js';
+import { parseCardActionForwarding } from './card-action-forwarding-config.js';
+import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
 import { isAbsolute } from 'node:path';
 import { hostname, userInfo } from 'node:os';
-import { LarkServiceError } from './service.js';
+import { LarkServiceError } from '../bots/errors.js';
 import { parseLarkQuietHours } from './notify-tier.js';
 import { isReceiptReactionEmoji } from './reaction-records.js';
-import { isLarkGroupMemoryScope } from './memory.js';
+import { isLarkGroupMemoryScope, larkMemoryEnabled } from './memory.js';
 
 export const isLarkClaudeAutoMemory = (value: unknown): value is LarkClaudeAutoMemory => value === 'inherit' || value === 'off';
 
@@ -84,8 +84,8 @@ const normalizeWorkspaceAliases = (value: unknown): Record<string, string> | und
   return Object.keys(aliases).length > 0 ? aliases : undefined;
 };
 
-export const larkMemoryEnabled = (config: Pick<StoredLarkConfig, 'memoryEnabled' | 'defaultGroupParticipation'>): boolean =>
-  config.memoryEnabled ?? (config.defaultGroupParticipation === 'selective' || config.defaultGroupParticipation === 'eager');
+/** 定义在记忆模块（记忆管线也要用）；这里转出，机器人配置的使用方照旧从 config 取。 */
+export { larkMemoryEnabled };
 
 const normalizeEnv = (value: unknown): Record<string, string> | undefined => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;

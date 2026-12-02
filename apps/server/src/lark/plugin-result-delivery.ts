@@ -1,5 +1,5 @@
 import type { RepositoryBundle, PluginResultDelivery } from '@dutydeck/shared';
-import { isAutomatedRequest } from '../agent-request-tools.js';
+import { isAutomatedRequest } from '../automated-request.js';
 import type { LarkAgentToolCapabilityRegistry, LarkAgentSessionBinding } from './agent-tools.js';
 import { larkAgentSessionBinding } from './agent-tools.js';
 import { resolveExplicitFinalContext } from './explicit-final.js';

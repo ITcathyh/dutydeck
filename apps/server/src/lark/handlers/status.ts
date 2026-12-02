@@ -1,4 +1,5 @@
-import { larkMemoryScope, renderLarkMemoryStatusLine } from '../memory.js';
+import { larkMemoryScope } from '../memory.js';
+import { renderLarkMemoryStatusLine } from '../memory-render.js';
 import { larkMemoryEnabled } from '../config.js';
 import { larkCommandEcho } from '../commands.js';
 import type { ChatCommandHandler } from './command-context.js';

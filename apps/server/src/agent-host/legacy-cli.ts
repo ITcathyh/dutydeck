@@ -14,7 +14,7 @@ function alias(parent: Command, operation: string, args = '') {
 }
 
 // Older sessions have their own argument order, defaults, help and output contract.
-export function addLegacyAgentCommands(program: Command, handlers: CliHandlers, agentCommandHelp: () => string, addMemoryManagement: (memory: Command) => void) {
+export function addLegacyAgentCommands(program: Command, handlers: CliHandlers, addMemoryManagement: (memory: Command) => void) {
   const work = program.command('work').description('Arrange durable goals, Agent steps and reusable workflows in the current Feishu conversation').requiredOption('--turn <token>', 'Current task capability supplied by Dutydeck');
   work.addHelpText('after', workbenchHelp() + '\n' + layeredWorkbenchHelp());
   const workOptions = (options: { file?: string; key?: string; dryRun?: boolean } = {}) => ({ ...options, turn: work.opts().turn as string });
@@ -132,7 +132,7 @@ Routing guidance:
     .description('Lark Agent only: run a Dutydeck chat command for this turn\'s requester; commands that change something post a confirm card first')
     .argument('<command>', "Chat command, e.g. '/status' or '/new --agent <id> -- <task>'")
     .requiredOption('--turn <token>', 'Current task authorization token')
-    .addHelpText('after', `\nCommands:\n${agentCommandHelp()}`)
+    .addHelpText('after', `\nCommands:\n${handlers.agentCommandHelp?.() ?? ''}`)
     .action((command, options) => handlers.agentCommand?.(command, options));
 
   const memory = program.command('memory').description('Read chat memory or explicitly manage chat and project memory').addHelpText('after', memoryToolsHelp());

@@ -1,5 +1,4 @@
 import type { ReplyPolish } from '../lark/reply-polish.js';
-import { createCollaborationIntegration } from '../collaboration-integration.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { installationOwnerTaskActor, timeLoop } from '@dutydeck/shared';
 import { tmpdir } from 'node:os';
@@ -15,7 +14,7 @@ export function composeCollaboration({ config, env, options, log, lifecycle, rep
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
   usageLedger: UsageLedger, polishReply: ReplyPolish, scenarios: Awaited<ReturnType<typeof loadDaemonPlugins>>['scenarios']) {
   const { LarkMemoryStore, LarkMemoryProjection, LarkMemoryPipeline, readLarkConfigs, createLarkCardService,
-    larkMemoryEnabled, renderMemoryIndex, larkMemoryScope } = channel;
+    larkMemoryEnabled, renderMemoryIndex, larkMemoryScope, createCollaborationIntegration } = channel;
   const memoryRoot = config.databaseUrl === ':memory:'
     ? join(tmpdir(), 'dutydeck-memory')
     : join(dirname(resolve(config.databaseUrl)), 'memory');

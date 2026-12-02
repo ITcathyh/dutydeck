@@ -20,7 +20,7 @@ import {
   type ScenarioPack
 } from '@dutydeck/shared';
 import type { ZodError } from 'zod';
-import { larkCommandRegistry } from '../lark/commands.js';
+import { larkBuiltinCommandNames } from './reserved-commands.js';
 import { isPathInside, skillFrontmatter } from '../skill-catalog.js';
 import { scenarioRegexRunner } from './scenario-regex.js';
 
@@ -76,8 +76,7 @@ export interface PluginPermissionFootprint {
  * 飞书与 Web 已占用的命令名。插件命令与它们重名时拒绝；`skills` 是 `/skills <名字>` 前导指令。
  */
 export function reservedCommandNames(): Set<string> {
-  const lark = larkCommandRegistry.flatMap(command => [command.name, ...(command.aliases ?? [])]);
-  return new Set([...lark, 'file', 'model', 'reasoning', 'restart', 'skills']);
+  return new Set([...larkBuiltinCommandNames, 'file', 'model', 'reasoning', 'restart', 'skills']);
 }
 
 const zodIssues = (file: string, error: ZodError, prefix = ''): PluginIssue[] =>
