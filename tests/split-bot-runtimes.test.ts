@@ -132,7 +132,7 @@ async function independentSchedules(f: Awaited<ReturnType<typeof fixture>>) {
   return records;
 }
 
-/** Runtime and schedule notices in the formats written by packages/agent-runtime/src/index.ts and apps/server/src/session-automation.ts. */
+/** Runtime and schedule notices in the formats written by packages/agent-runtime/src/runtime.ts and apps/server/src/session-automation.ts. */
 async function upstreamNotices(f: Awaited<ReturnType<typeof fixture>>) {
   const repos=createRepositories(f.database),time='2026-10-26T00:00:00.000Z';
   let claim=repos.control.attachRuntime('upstream-notices'),x=repos.execution.bind(claim);

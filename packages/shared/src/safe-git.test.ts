@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SAFE_GIT_CONFIG, safeGitConfigFor, safeGitConfigFromListing, safeGitEnvironment } from '@dutydeck/shared/safe-git';
+import { SAFE_GIT_CONFIG, runSafeGit, safeGitConfigFor, safeGitConfigFromListing, safeGitEnvironment } from '@dutydeck/shared/safe-git';
 
 const run = promisify(execFile);
 const dirs: string[] = [];
@@ -45,6 +45,15 @@ describe('daemon-side git in an agent-writable repository', () => {
     }
     expect((await run('git', ['-C', cwd, ...config, 'diff', '--cached', '--numstat', 'HEAD'], { env, timeout: 10_000 })).stdout).toMatch(/^1\t1\tapp\.ts$/m);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('runs git through the shared runner with the caller environment and the work tree config only when asked', async () => {
+    const { cwd, marker } = await armedRepository();
+    const env = { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: '0' };
+    expect((await runSafeGit(['-C', cwd], ['status', '--porcelain'], { env, timeout: 10_000, configFor: ['-C', cwd] })).stdout).toMatch(/^ M app\.ts$/m);
+    expect((await runSafeGit(['-C', cwd], ['ls-files', '-s'], { env })).stdout).toMatch(/\tapp\.ts$/m);
+    expect(existsSync(marker)).toBe(false);
+    await expect(runSafeGit(['-C', cwd], ['rev-parse', '--verify', 'missing^{commit}'], { env })).rejects.toMatchObject({ code: 128, stderr: expect.stringContaining('fatal') });
   });
 
   it('keeps program keys only from system, global and command scope, and disables filters only the repository defines', () => {

@@ -12,6 +12,7 @@ import type {
   OperationPermit,
   ChildPermit
 } from '@dutydeck/shared';
+import { sleep } from '@dutydeck/shared';
 import { normalizeAcpxEvent, type NormalizedDriverEvent } from '@dutydeck/acp-client';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 
@@ -614,7 +615,7 @@ export class JsonlTransport implements AgentDriver {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (this.groupGone(owned)) return true;
-      await new Promise(resolve => setTimeout(resolve, GROUP_PROBE_INTERVAL_MS));
+      await sleep(GROUP_PROBE_INTERVAL_MS);
     }
     return this.groupGone(owned);
   }

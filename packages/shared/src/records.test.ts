@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { serialByKey } from './records.js';
+import { serialByKey, shellQuote } from './records.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -88,4 +88,8 @@ it('cleans completed and rejected work from the map', async () => {
   expect(locks.size).toBe(0);
   await expect(serialByKey(locks, 'failed', async () => { throw new Error('failed'); })).rejects.toThrow('failed');
   expect(locks.size).toBe(0);
+});
+
+it('quotes shell words whole, including spaces and single quotes', () => {
+  expect(['/path/with space/traex', "it's-safe"].map(shellQuote).join(' ')).toBe("'/path/with space/traex' 'it'\\''s-safe'");
 });

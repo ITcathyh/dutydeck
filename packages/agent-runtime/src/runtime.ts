@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AgentCapabilities, AgentConfig, AttemptActivity, AgentDriver, AgentEvent, EventType, EventWindowOptions, HistoryOutlineQuery, PermissionMode, PermissionRequestData, PromptPart, PublicTaskRecord, RepositoryBundle, RuntimeControlClaim, Session, SkillDeliveryMetadata, StartSessionInput, TaskExecutionContext, TaskRecord, ToolRiskPolicy, VerificationCommandInput, VerificationResponse, WorkspaceCleanupPreview, WorkspaceCleanupResult, WorkspaceResponse } from '@dutydeck/shared';
 import { canonicalExecutionJson, taskRequestV1Schema, makeId, now, errorMessage, RuntimeError, sessionNameConfigKey, normalizeSessionName, redactCredentialText } from '@dutydeck/shared';
-import { warnCaught } from '@dutydeck/shared';
+import { sleep, warnCaught } from '@dutydeck/shared';
 import { ProcessTreeCpu, commandExists, executionTaskId } from '@dutydeck/shared/execution';
 import { DriverRegistry } from './runtime/driver-registry.js';
 import type { UnknownTaskFacts, UnknownTaskResolution, SteeringRecoveryDecision, PtyRetirementRecovery, ExecutionRecoveryDecision, AcceptedTask, AcceptedTaskInputV2, AttemptFence, AttemptRef, BoundExecutionRepository, CommitResult, ExecutionActor, SessionFence, TaskRequestV1 } from '@dutydeck/shared';
@@ -1219,7 +1219,7 @@ export class DutydeckRuntime {
 
   /** Waits once, so a CLI that is really gone costs one swap window. */
   private commandSwapWindow() {
-    return this.mutations.wait(() => new Promise<void>(resolve => setTimeout(resolve, COMMAND_SWAP_WAIT_MS)));
+    return this.mutations.wait(() => sleep(COMMAND_SWAP_WAIT_MS));
   }
 
   /** Resolve auto transport before the memory job freezes its permission posture. */

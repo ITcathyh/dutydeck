@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { childEnvironment } from './child-environment.mjs';
 
 // A repository's own config, attributes and hooks are writable by whoever works in it, agents included.
@@ -67,4 +68,16 @@ export function safeGitConfigFor(location, { env, timeout = 10_000 }) {
       resolve([...SAFE_GIT_CONFIG, ...safeGitConfigFromListing(stdout)]);
     });
   });
+}
+
+const runFile = promisify(execFile);
+
+/**
+ * `git <location> <pinned config> <args>`. `configFor` is the location whose config to list with safeGitConfigFor
+ * (git reading or writing work tree content, or a remote); without it only SAFE_GIT_CONFIG applies.
+ * The caller picks the environment. Rejects with execFile's error, which carries `code`, `stdout` and `stderr`.
+ */
+export async function runSafeGit(location, args, { env, timeout, maxBuffer = 4 * 1024 * 1024, configFor }) {
+  const config = configFor ? await safeGitConfigFor(configFor, { env, timeout }) : SAFE_GIT_CONFIG;
+  return runFile('git', [...location, ...config, ...args], { encoding: 'utf8', env, timeout, maxBuffer });
 }

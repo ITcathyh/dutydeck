@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { TmuxBackend, classifyPaneListing } from './tmux-backend.js';
+import { TmuxBackend } from './tmux-backend.js';
+import { classifyPaneListing } from './tmux-panes.js';
 import { runCommand } from './command.js';
 vi.mock('./command.js', async original => {
   const actual = await original<typeof import('./command.js')>();

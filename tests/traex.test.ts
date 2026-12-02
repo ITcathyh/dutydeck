@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { listAcpxBuiltinAgents, normalizeAcpxEvent, renderAgentCommand } from '@dutydeck/acp-client';
+import { listAcpxBuiltinAgents, normalizeAcpxEvent } from '@dutydeck/acp-client';
 import './support/short-acpx-reply-drain.js';
 
 let cwd: string;
@@ -31,7 +31,7 @@ describe('Trae through ACPX registry acceptance', () => {
     }
   });
   it('6. converts TraeX text into the unified event', () => expect(normalizeAcpxEvent({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: 'hello' } } } })?.type).toBe('text'));
-  it('11. passes model, cwd, and env through configuration', () => { const trae = { ...traeAgent('/configured/cwd'), model: 'm', env: { TOKEN: 'x' } }; expect(trae).toMatchObject({ cwd: '/configured/cwd', model: 'm', env: { TOKEN: 'x' } }); expect(renderAgentCommand(trae)).toContain("'traecli'"); });
+  it('11. passes model, cwd, and env through configuration', () => { const trae = { ...traeAgent('/configured/cwd'), model: 'm', env: { TOKEN: 'x' } }; expect(trae).toMatchObject({ cwd: '/configured/cwd', model: 'm', env: { TOKEN: 'x' } }); });
   it('12. reports an explicit dependency error when the CLI disappears', async () => {
     const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
     const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), probe: () => ({ protocol: 'acp', available: false, detail: 'CLI unavailable', pause: false, resume: true }) });

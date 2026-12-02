@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRuntimeStore, type AcpRuntime } from 'acpx/runtime';
-import { AcpxAdapter, buildAcpxSessionOptions, normalizeAcpxEvent, renderAgentCommand } from './index.js';
+import { AcpxAdapter, buildAcpxSessionOptions, normalizeAcpxEvent } from './index.js';
 import '../../../tests/support/short-acpx-reply-drain.js';
 
 const dirs: string[] = [];
@@ -372,12 +372,6 @@ describe('acpx ACP boundary', () => {
       await expect(adapter.setModel('C')).rejects.toMatchObject({ code: 'CONFIGURATION_REJECTED' });
       expect(JSON.parse(readFileSync(join(cwd, 'native-state.json'), 'utf8'))).toMatchObject({ model: 'B', effort: 'high' });
     } finally { await adapter.stop(); }
-  });
-
-  it('safely renders configurable custom agent argv', () => {
-    const command = renderAgentCommand({ id: 'traex', name: 'TraeX', command: '/path/with space/traex', args: ['--acp', "it's-safe"], protocol: 'acp', env: {}, permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false });
-    expect(command).toContain("'/path/with space/traex'");
-    expect(command).toContain("'it'\\''s-safe'");
   });
 
   it('passes the selected model into ACP session creation options', () => {

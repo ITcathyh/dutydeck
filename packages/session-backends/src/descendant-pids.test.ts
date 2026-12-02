@@ -122,4 +122,21 @@ describe('Herdr descendant identity boundary', () => {
     await expect(f.internal.descendants()).rejects.toThrow(failure);
     expect(f.identify).toHaveBeenCalledExactlyOnceWith(10);
   });
+
+  // The proof's session scan keeps its own rule: only ENOENT means exited; ESRCH fails this proof, which is retried later.
+  it.each([['ENOENT', false], ['ESRCH', true]])('treats a %s stat read in the exit-proof session scan as exited only for ENOENT', (code, fails) => {
+    proc([[10, 1], [20, 1], [30, 1]]);
+    const original = read.getMockImplementation()!;
+    read.mockImplementation((...args: Parameters<typeof readFileSync>) => {
+      if (args[0] === '/proc/20/stat') throw errno(code);
+      return original(...args);
+    });
+    const f = fixture();
+    f.internal.options.processProbe.observe = () => 'dead';
+    vi.spyOn(f.internal, 'boundServer').mockImplementation(() => {});
+    vi.spyOn(f.internal, 'ownedProcesses').mockReturnValue([]);
+    f.internal.state = { root: { pid: 10 }, pane: { pane_id: 'p', terminal_id: 't' }, launching: false, process_session: 0, identities: [] };
+    if (fails) expect(() => f.internal.exitedSnapshot()).toThrow(code);
+    else expect(f.internal.exitedSnapshot().identities.map((item: { pid: number }) => item.pid)).toEqual([10, 30]);
+  });
 });

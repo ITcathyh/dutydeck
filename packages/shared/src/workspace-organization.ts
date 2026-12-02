@@ -2,6 +2,7 @@
  * 工作区整理分组：纯展示配置，与 session 的 cwd / worktree / runtime 完全隔离。
  * 解析逻辑只有这一份，api / web / server / CLI 共用，避免语义漂移。
  */
+import { makeId } from './id-clock.js';
 
 export interface WorkspaceOrganizationGroup {
   id: string;
@@ -67,7 +68,7 @@ export function sessionWorkspaceDirectory(session: { cwd: string; workspaceSourc
 }
 
 export function createWorkspaceGroupId(): string {
-  return `wg_${crypto.randomUUID()}`;
+  return makeId('wg');
 }
 
 /** trim 后 1..80；非法抛 Error，调用方负责转成 400。 */

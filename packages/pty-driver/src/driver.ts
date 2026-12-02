@@ -6,6 +6,7 @@ import {
   PromptNotWrittenError,
   isBackgroundFollowup,
   RuntimeError,
+  makeId,
   sameIdleCpuProof,
   warnCaught,
   type DiagnosticLog,
@@ -279,7 +280,7 @@ export class PtyCliDriver implements AgentDriver {
   /** 把 hook 交来的权限请求作为 pending 的 permission_request 发出；只在本轮进行中受理。 */
   private requestHookPermission(request: Omit<PermissionRequestData, 'id' | 'status'>) {
     if (this.stopped || !this.turnActive) return undefined;
-    const id = `hook_${randomUUID()}`;
+    const id = makeId('hook');
     if (this.planGuardActive) return { id, decision: Promise.resolve<DriverPermissionDecision>({ approved: false, reason: planPhaseDenyReason }) };
     const decision = new Promise<DriverPermissionDecision>(resolve => this.hookPermissions.set(id, resolve));
     const event: NormalizedDriverEvent = { type: 'permission_request', data: { ...request, id, status: 'pending' } };

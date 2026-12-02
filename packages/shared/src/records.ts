@@ -24,6 +24,9 @@ export async function mapLimit<T, R>(values: readonly T[], limit: number, run: (
   return out;
 }
 
+/** 等待 `ms` 毫秒。调用时取全局 setTimeout，测试的假时钟能推进它；不要换成 node:timers/promises。 */
+export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
 /** `onTimeout` 返回值作为拒绝原因，不返回时用默认的超时错误；计时器不阻止进程退出。 */
 export const withTimeout = <T>(work: Promise<T>, timeout: number, onTimeout?: () => unknown): Promise<T> => new Promise((resolvePromise, reject) => {
   const timer = setTimeout(() => { reject(onTimeout?.() ?? new Error(`超过 ${timeout}ms 未返回`)); }, timeout);

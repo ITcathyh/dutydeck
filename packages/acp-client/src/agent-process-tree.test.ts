@@ -17,7 +17,7 @@ function processTable(rootStat: ProcessStat, ...members: Array<[number, ProcessS
 function fixture() {
   const root = scanProcesses().get(process.pid)!;
   expect(root).toBeDefined();
-  const stat = (ppid: number, pgid: number, offset: number): ProcessStat => ({ ppid, pgid, start: String(Number(root.start) + offset), zombie: false, ticks: 0 });
+  const stat = (ppid: number, pgid: number, offset: number): ProcessStat => ({ ppid, pgid, session: 0, start: String(Number(root.start) + offset), zombie: false, ticks: 0 });
   const leaderPid = 700_000_001, memberPid = 700_000_002, unrelatedPid = 700_000_003;
   const leader = stat(process.pid, leaderPid, 1);
   const member = stat(leaderPid, leaderPid, 2);

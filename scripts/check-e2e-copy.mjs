@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
   （5babe68「消除自相矛盾的状态口径」、f7a5e10「术语统一为任务与指令两级」）。
   改了产品文案，没同步 e2e 脚本——**靠人记得回来同步，已经失败过两次**。
 
-  其中 `e2e-product-smoke.mjs:403` 是最危险的一种：
+  其中一处（当时的产品冒烟脚本、现已删除）是最危险的一种：
 
       const rows = await help.locator('li', { hasText: '当前不可用：先打开一个任务运行' }).count();
       assert(unavailableRows === rows, '...');
@@ -35,7 +35,6 @@ const webSrc = resolve(repoRoot, 'apps/web/src');
 
 /** 被扫描的 e2e 脚本。新增脚本请加进来。 */
 const scripts = [
-  'scripts/e2e-product-smoke.mjs',
   'scripts/e2e-smoke.mjs',
   'tests/e2e/functional/journeys.mjs'
 ];

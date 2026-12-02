@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { lstat, readFile, readdir, readlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ConfigRepository, VerificationCommandInput, VerificationRecord, VerificationResponse } from '@dutydeck/shared';
-import { runtimeStateKeys, makeId, mapLimit, now, RuntimeError, parseProcStat, procStatExited } from '@dutydeck/shared';
-import { SAFE_GIT_CONFIG } from '@dutydeck/shared/safe-git';
+import { runtimeStateKeys, makeId, mapLimit, now, RuntimeError, parseProcStat, sleep } from '@dutydeck/shared';
+import { processGroupAlive } from '@dutydeck/shared/execution';
+import { runSafeGit } from '@dutydeck/shared/safe-git';
 import { minimalToolEnvironment } from './process-environment.js';
 
-const runFile = promisify(execFile);
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const MAX_TIMEOUT_SECONDS = 900;
 const MAX_OUTPUT_BYTES = 128 * 1024;
@@ -42,10 +41,7 @@ interface CommandResult {
 async function git(cwd: string, args: string[]): Promise<string> {
   try {
     // ls-files and rev-parse never run filter drivers; a command reading work tree content would need safeGitConfigFor.
-    const { stdout } = await runFile('git', ['-C', cwd, ...SAFE_GIT_CONFIG, ...args], {
-      encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
-      env: { ...minimalToolEnvironment(), GIT_TERMINAL_PROMPT: '0' }
-    });
+    const { stdout } = await runSafeGit(['-C', cwd], args, { env: { ...minimalToolEnvironment(), GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 16 * 1024 * 1024 });
     return stdout;
   } catch (error) {
     throw new RuntimeError('VERIFICATION_NOT_GIT', error instanceof Error ? error.message : String(error), 422);
@@ -433,28 +429,11 @@ async function readLinuxProcessIdentity(pid: number, marker: string): Promise<Ve
   }
 }
 
-async function processGroupExists(processGroupId: number): Promise<boolean> {
-  try { process.kill(-processGroupId, 0); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; }
-  // Orphaned zombies may await PID 1 indefinitely, but can no longer execute.
-  const entries = (await readdir('/proc')).filter(entry => /^\d+$/.test(entry));
-  const live = await Promise.all(entries.map(async pid => {
-    try {
-      const stat = parseProcStat(await readFile(`/proc/${pid}/stat`, 'utf8'));
-      return stat.pgid === processGroupId && !procStatExited(stat);
-    } catch (error) {
-      if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
-      throw error;
-    }
-  }));
-  return live.some(Boolean);
-}
-
 async function waitForProcessGroupExit(processGroupId: number, timeoutMs = 3_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (await processGroupExists(processGroupId)) {
+  while (await processGroupAlive(processGroupId)) {
     if (Date.now() >= deadline) return false;
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await sleep(25);
   }
   return true;
 }
@@ -464,7 +443,7 @@ async function stopPersistedProcess(record: StoredVerificationRecord): Promise<s
   const identity = record.processIdentity;
   if (!identity || identity.platform !== 'linux') return 'Verification process identity is missing; automatic recovery is unsafe';
   if (process.platform !== 'linux') return 'Verification process recovery currently requires Linux';
-  if (!await processGroupExists(identity.processGroupId)) return undefined;
+  if (!await processGroupAlive(identity.processGroupId)) return undefined;
   const actual = await readLinuxProcessIdentity(identity.pid, identity.marker);
   if (!actual || actual.processGroupId !== identity.processGroupId || actual.startTimeTicks !== identity.startTimeTicks) {
     return 'Verification process identity changed while its process group is still alive; refusing to kill an unverified process';
@@ -607,7 +586,7 @@ function runCommand(command: string, cwd: string, timeoutMs: number, signal: Abo
       const deadline = Date.now() + 3_000;
       while (!closed) {
         if (Date.now() >= deadline) return false;
-        await new Promise(done => setTimeout(done, 25));
+        await sleep(25);
       }
       return true;
     };

@@ -1,7 +1,6 @@
 import type Database from 'better-sqlite3';
 import { cachedStatement } from './statement-cache.js';
-import { randomUUID } from 'node:crypto';
-import { matterSchema, matterLinkSchema, type MatterRepository } from '@dutydeck/shared';
+import { makeId, matterSchema, matterLinkSchema, type MatterRepository } from '@dutydeck/shared';
 
 export function createMatterSchema(db: Database.Database) {
   db.exec(`CREATE TABLE matters (
@@ -38,7 +37,7 @@ export function createMatterRepository(db: Database.Database): MatterRepository 
     const source = input.sourceSessionId && input.sourceSessionId !== input.sessionId
       ? ensureSession({ sessionId: input.sourceSessionId, title: input.title }) : undefined;
     const time = new Date().toISOString();
-    const matter = source ?? matterSchema.parse({ id: `matter_${randomUUID()}`, title: Array.from(input.title.trim() || '未命名事项').slice(0, 60).join(''), status: 'open', createdAt: time, updatedAt: time,
+    const matter = source ?? matterSchema.parse({ id: makeId('matter'), title: Array.from(input.title.trim() || '未命名事项').slice(0, 60).join(''), status: 'open', createdAt: time, updatedAt: time,
       ...(input.originAppId ? { originAppId: input.originAppId } : {}), ...(input.originChatId ? { originChatId: input.originChatId } : {}), ...(input.originMessageId ? { originMessageId: input.originMessageId } : {}) });
     if (!source) cachedStatement(db, 'INSERT INTO matters(id,title,status,created_at,updated_at,origin_app_id,origin_chat_id,origin_message_id) VALUES (?,?,?,?,?,?,?,?)').run(matter.id,matter.title,matter.status,time,time,matter.originAppId ?? null,matter.originChatId ?? null,matter.originMessageId ?? null);
     link({ matterId: matter.id, kind: 'session', refId: input.sessionId, relation: input.relation ?? (source ? 'handoff' : 'origin') });

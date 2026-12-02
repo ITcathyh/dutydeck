@@ -15,6 +15,7 @@ const PANE_FORMAT = '#{session_name}\t#{window_active}#{pane_active}\t#{pane_pid
  * session's active pane in its active window (what `display-message -t
  * <session> '#{pane_pid}'` reports). A failed client is 'missing' only when it
  * cleanly proved no server owns the socket; any other failure is 'unknown'.
+ * The poller applies the same two halves; exported so tests can pin the classification.
  */
 export function classifyPaneListing(result: { stdout: string } | { error: unknown }, sessionName: string): PaneObservation {
   return 'error' in result ? classifyPaneFailure(result.error) : paneObservation(paneSessions(result.stdout), sessionName);
