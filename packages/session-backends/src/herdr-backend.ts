@@ -534,9 +534,9 @@ export class HerdrBackend implements PersistentSessionBackend {
         if (readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0').includes(marker)) {
           stage = 'identity';
           const identity = this.options.processProbe.identify(Number(entry));
-          if (stats && identity.start !== originalStart) throw new Error('PROCESS_IDENTITY_CHANGED');
+          if (identity.start !== originalStart) throw new Error('PROCESS_IDENTITY_CHANGED');
           identities.push(identity);
-          if (identity.start === originalStart) remember(identity);
+          remember(identity);
         } else remember('foreign');
       } catch (error) {
         const errno = (error as NodeJS.ErrnoException).code;
@@ -623,6 +623,7 @@ export class HerdrBackend implements PersistentSessionBackend {
         if (stat.session !== state.process_session || stat.zombie) continue;
         try {
           const identity = this.options.processProbe.identify(pid);
+          if (identity.start !== stat.start) throw new Error('HERDR_PROCESS_IDENTITY_CHANGED');
           if (!captured.identities.some(item => isDeepStrictEqual(item, identity))) captured.identities.push(identity);
         } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       }

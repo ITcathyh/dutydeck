@@ -129,7 +129,8 @@ describe('Herdr descendant identity boundary', () => {
     const original = read.getMockImplementation()!;
     read.mockImplementation((...args: Parameters<typeof readFileSync>) => {
       if (args[0] === '/proc/20/stat') throw errno(code);
-      return original(...args);
+      // Complete the short stat fixture through the start-time field.
+      return `${original(...args)}${' 0'.repeat(14)} 100`;
     });
     const f = fixture();
     f.internal.options.processProbe.observe = () => 'dead';

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { HerdrBackend } from './herdr-backend.js';
+import type { PhysicalProcessIdentity, ProcessProbe } from './owned-tmux.js';
 
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async importOriginal => {
@@ -22,7 +23,7 @@ vi.mock('node:fs', async importOriginal => {
       const path = String(args[0]);
       if (path === '/fixture/sampling.json') { io.diskReads++; return io.state; }
       if (/^\/proc\/10[01]\//.test(path)) {
-        if (path.endsWith('/stat')) { io.procStats++; const fields = Array(20).fill('0'); fields[0] = 'R'; fields[1] = path.includes('/101/') ? '100' : '1'; fields[19] = '50'; return `100 (fixture) ${fields.join(' ')}`; }
+        if (path.endsWith('/stat')) { io.procStats++; const fields = Array(20).fill('0'); fields[0] = 'R'; fields[1] = path.includes('/101/') ? '100' : '1'; fields[3] = '100'; fields[19] = '50'; return `100 (fixture) ${fields.join(' ')}`; }
         if (path.endsWith('/status')) return `Uid: ${process.getuid!()} ${process.getuid!()} ${process.getuid!()} ${process.getuid!()}\n`;
         if (path.endsWith('/environ')) return `dutydeck_terminal_launch_id=${'a'.repeat(64)}\0`;
       }
@@ -49,11 +50,12 @@ function fixture() {
   const name = `dutydeck-${'a'.repeat(32)}`;
   const state = { launch_id: 'a'.repeat(64), owner: 'fixture', name, server: identity, root: identity, socket: '/fixture/socket', dev: '1', ino: '1', pane: { pane_id: 'pane', terminal_id: 'terminal' }, identities: [identity] };
   Object.assign(io, { state: JSON.stringify(state), diskReads: 0, writes: 0, procLists: 0, procStats: 0 });
-  const observe = vi.fn(() => 'alive' as const);
-  const backend = new HerdrBackend(name, { binary: 'unused', stateFile: '/fixture/sampling.json', ownerId: 'fixture', processProbe: { identify: pid => ({ ...identity, pid }), observe } });
+  const observe = vi.fn<ProcessProbe['observe']>(() => 'alive');
+  const identify = vi.fn<ProcessProbe['identify']>(pid => ({ ...identity, pid }));
+  const backend = new HerdrBackend(name, { binary: 'unused', stateFile: '/fixture/sampling.json', ownerId: 'fixture', processProbe: { identify, observe } });
   const socket = vi.spyOn(backend as any, 'socketStat').mockReturnValue({ dev: '1', ino: '1' });
   const cli = vi.spyOn(backend as any, 'cli').mockImplementation(async (args: any) => JSON.stringify({ result: args[1] === 'list' ? { panes: [state.pane] } : { process_info: { shell_pid: 100 } } }));
-  return { backend, state: (backend as any).state, cli, socket, observe };
+  return { backend, state: (backend as any).state, cli, socket, observe, identify };
 }
 
 it('samples the process table and CLI once per capture and durably retains a newly seen child', async () => {
@@ -109,6 +111,25 @@ it('rejects a PID reused after the shared stat sample instead of retaining its r
   probe.identify = (pid: number) => ({ ...original(pid), start: pid === 101 ? '60' : '50' });
   await expect(backend.captureOwnedIdentity()).rejects.toThrow('HERDR_PROCESS_IDENTITY_CHANGED');
   expect(io.writes).toBe(0);
+});
+
+it.each([
+  ['process session', 100, 'HERDR_PROCESS_IDENTITY_CHANGED'],
+  ['launch marker', undefined, 'HERDR_OWNERSHIP_CENSUS_UNKNOWN pid=101 stage=identity'],
+] as const)('defers natural exit when a process found by %s is replaced before identification', async (_source, processSession, error) => {
+  const { backend, state, observe, identify } = fixture();
+  state.process_session = processSession;
+  observe.mockReturnValue('dead');
+  identify.mockImplementation(pid => ({ ...state.root, pid, start: pid === 101 ? '60' : '50' }));
+
+  await expect(backend.captureOwnedIdentity()).rejects.toThrow(error);
+  await expect((backend as any).finishNaturalExit()).resolves.toBe(false);
+  expect(io.writes).toBe(0);
+  expect(state.identities).toEqual([state.root]);
+
+  identify.mockImplementation(pid => ({ ...state.root, pid }));
+  const snapshot = await backend.captureOwnedIdentity() as { identities: PhysicalProcessIdentity[] };
+  expect(snapshot.identities).toEqual([state.root, { ...state.root, pid: 101 }]);
 });
 
 it('does no management spawn or process census while attached output is quiet, but still checks root liveness', async () => {
