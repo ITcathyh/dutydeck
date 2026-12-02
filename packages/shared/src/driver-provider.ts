@@ -1,4 +1,8 @@
-import type { AgentCapabilities, AgentConfig, AgentDriver, DiagnosticLog, DriverContext, NativeContextExpected, NativeContextIdentity, NormalizedDriverEvent, Session, ToolRiskPolicy } from './index.js';
+import type { AgentCapabilities, Session, ToolRiskPolicy } from './session-model.js';
+import type { AgentConfig } from './agent-config.js';
+import type { AgentDriver, NormalizedDriverEvent } from './driver.js';
+import type { DiagnosticLog } from './caught-error.js';
+import type { DriverContext, NativeContextExpected, NativeContextIdentity } from './driver-resources.js';
 
 export interface PtyRetirementControl {
   capture(session: Session): unknown | Promise<unknown>;

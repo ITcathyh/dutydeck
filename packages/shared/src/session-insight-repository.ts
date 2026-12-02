@@ -12,7 +12,7 @@ import type {
   TranscriptSourceObservation
 } from './session-insight.js';
 import type { RuntimeControlClaim } from './database-control.js';
-import type { TaskExecutionContext } from './index.js';
+import type { TaskExecutionContext } from './session-model.js';
 
 export interface PublishInsightParams {
   sessionId: string;

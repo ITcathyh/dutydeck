@@ -1,4 +1,5 @@
-import type { AgentCapabilities, AgentConfig, Session, StartSessionInput } from './index.js';
+import type { AgentCapabilities, Session, StartSessionInput } from './session-model.js';
+import type { AgentConfig } from './agent-config.js';
 import { backgroundSource } from './background-kinds.js';
 import { parseLarkSourceId } from './lark-source-id.js';
 import { RuntimeError } from './runtime-error.js';

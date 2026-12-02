@@ -1,5 +1,5 @@
 import { unknownTaskActionLabels } from './execution-recovery.js';
-import type { ExecutionBlocker } from './index.js';
+import type { ExecutionBlocker } from './task-execution.js';
 
 export type NoticeFacts =
   | { kind: 'workspace_blocked'; blockers: Array<{ block: ExecutionBlocker; unknown: boolean }> }

@@ -1,7 +1,7 @@
 import { agentConfigSchema, errorMessage as describeError, mapLimit, type AgentConfig } from '@dutydeck/shared';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 import { listAcpxBuiltinAgents } from '@dutydeck/acp-client';
-import { commandExists } from '@dutydeck/transports';
+import { commandExists } from '@dutydeck/shared/execution';
 import { z } from 'zod';
 import { execFile, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
