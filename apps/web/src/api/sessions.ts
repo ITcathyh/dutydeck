@@ -26,7 +26,7 @@ import type {
   WorkspaceResponse
 } from '@dutydeck/shared';
 import { withShareToken, ApiError, json, send } from './client';
-import { instanceApiUrl } from '../instance';
+import { instanceApiUrl } from '../lib/instance';
 
 export type SessionCapabilities = { observedAt: string; protocol?: string; structuredApproval: string; terminal: string; turnRecovery: string; verification: string; localFileDelivery: string };
 

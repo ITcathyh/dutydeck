@@ -1,12 +1,12 @@
 import { StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { AuthGate } from './components/AuthGate';
-import { ErrorBoundary, ErrorFallback } from './components/ErrorBoundary';
+import { AuthGate } from './app/AuthGate';
+import { ErrorBoundary, ErrorFallback } from './app/ErrorBoundary';
 import { setShareToken } from './api';
-import { sharedSessionFromLocation, routeFromPath, turnDiffFromLocation } from './app-route';
-import { instanceFromPath, setInstance } from './instance';
-import { preloadTimelineView } from './timeline-view-loader';
+import { sharedSessionFromLocation, routeFromPath, turnDiffFromLocation } from './lib/app-route';
+import { instanceFromPath, setInstance } from './lib/instance';
+import { preloadTimelineView } from './timeline/timeline-view-loader';
 import './index.css';
 const client = new QueryClient();
 setInstance(instanceFromPath(window.location.pathname));
@@ -21,11 +21,11 @@ if (diff?.token !== undefined) setShareToken(diff.token);
 if (shared || routeFromPath(window.location.pathname).kind === 'session') void preloadTimelineView();
 const root = createRoot(document.getElementById('root')!);
 const page = shared
-  ? import('./components/SharedSessionPage').then(({ SharedSessionPage }) => <SharedSessionPage sessionId={shared.sessionId}/>)
+  ? import('./pages/SharedSessionPage').then(({ SharedSessionPage }) => <SharedSessionPage sessionId={shared.sessionId}/>)
   : diff
-    ? import('./components/TurnDiffPage').then(({ TurnDiffPage }) => diff.token !== undefined
+    ? import('./pages/TurnDiffPage').then(({ TurnDiffPage }) => diff.token !== undefined
       ? <TurnDiffPage sessionId={diff.sessionId} taskId={diff.taskId} shared/>
       : <AuthGate><TurnDiffPage sessionId={diff.sessionId} taskId={diff.taskId} shared={false}/></AuthGate>)
-    : import('./App').then(({ default: App }) => <AuthGate><App/></AuthGate>);
+    : import('./app/App').then(({ default: App }) => <AuthGate><App/></AuthGate>);
 const renderPage = (content: ReactNode) => root.render(<StrictMode><QueryClientProvider client={client}><ErrorBoundary variant="page">{content}</ErrorBoundary></QueryClientProvider></StrictMode>);
 void page.then(renderPage, (error: unknown) => renderPage(<ErrorFallback error={error} variant="page"/>));

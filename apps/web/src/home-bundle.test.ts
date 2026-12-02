@@ -30,11 +30,11 @@ function staticClosure(entry: string) {
 
 it('keeps Markdown rendering and syntax highlighting out of the workspace home page', () => {
   // 首页 = main.tsx 加上它动态载入的 App.tsx；会话时间线（TimelineView）另行懒加载并自带渲染器。
-  for (const entry of ['main.tsx', 'App.tsx']) {
+  for (const entry of ['main.tsx', 'app/App.tsx']) {
     const { files, packages } = staticClosure(entry);
-    expect(files, `${entry} statically reaches MarkdownContent`).not.toContain('MarkdownContent.tsx');
+    expect(files, `${entry} statically reaches MarkdownContent`).not.toContain('timeline/MarkdownContent.tsx');
     for (const name of ['react-markdown', 'remark-gfm', 'remark-cjk-friendly', 'prism-react-renderer']) expect(packages.get(name), `${entry} statically imports ${name}`).toBeUndefined();
   }
   // 反向对照：确认遍历本身能找到渲染器，避免正则失效后测试空转。
-  expect(staticClosure('components/TimelineView.tsx').packages.has('react-markdown')).toBe(true);
+  expect(staticClosure('timeline/TimelineView.tsx').packages.has('react-markdown')).toBe(true);
 });

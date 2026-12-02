@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, eventsUrl, insightApi, setShareToken, UNAUTHORIZED_EVENT, withShareToken, type Session } from './api';
-import { setInstance } from './instance';
+import { setInstance } from './lib/instance';
 
 afterEach(() => vi.unstubAllGlobals());
 

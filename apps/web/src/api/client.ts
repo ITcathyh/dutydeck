@@ -1,4 +1,4 @@
-import { instanceApiUrl } from '../instance';
+import { instanceApiUrl } from '../lib/instance';
 
 export const UNAUTHORIZED_EVENT = 'dutydeck:unauthorized';
 /**
