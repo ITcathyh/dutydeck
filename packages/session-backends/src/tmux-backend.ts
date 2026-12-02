@@ -34,14 +34,14 @@ import { TmuxCapture, cleanAbandonedTmuxCapture, cleanTmuxSubmissionCapture } fr
 import { statStart } from './proc-stat.js';
 import { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsError, TmuxOwnershipError, isServerLevelErrorText, isSocketMissingErrorText, orphanedSocketPath, orphanedTmuxSocketMessage } from './tmux-errors.js';
 import { writeLaunchScript, tmuxClientEnv, classifyFailure, runTmux } from './tmux-exec.js';
-import { subscribePanes, classifyPaneListing, isTmuxAvailable, type PaneObservation, type PaneWatch } from './tmux-panes.js';
+import { subscribePanes, isTmuxAvailable, type PaneObservation, type PaneWatch } from './tmux-panes.js';
 import { rm } from 'node:fs/promises';
 import { readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { PersistentSessionBackend, TerminalMetadataKey, SessionProbe, SpawnOptions } from './types.js';
 
-export { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsError, TmuxOwnershipError, orphanedTmuxSocketMessage, classifyPaneListing, isTmuxAvailable, cleanTmuxSubmissionCapture, type PaneObservation };
+export { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsError, TmuxOwnershipError, orphanedTmuxSocketMessage, isTmuxAvailable, cleanTmuxSubmissionCapture, type PaneObservation };
 
 function processStart(pid: number): string | undefined {
   try { return statStart(readFileSync(`/proc/${pid}/stat`, 'utf8')); }

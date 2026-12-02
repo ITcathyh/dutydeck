@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import {
-  runtimeStateKeys, executionActorSchema, acceptedTaskInputSchema, acceptedTaskInputV2Schema, taskExecutionSchemas, taskRequestV1Schema, steeringRecoveryDecisionSchema, steerableTaskNamespace, parseLarkSourceId, now as timestamp,
+  runtimeStateKeys, executionActorSchema, acceptedTaskInputSchema, acceptedTaskInputV2Schema, taskExecutionSchemas, taskRequestV1Schema, steeringRecoveryDecisionSchema, steerableTaskNamespace, parseLarkSourceId, now as timestamp, makeId,
   type AcceptedTask, type AcceptedTaskInput, type AgentEvent, type AttemptFence, type BoundExecutionRepository,
   type CommitResult, type DriverResource, type ExecutionBlocker, type ExecutionController, type ExecutionRepository,
   type ExecutionTask, type QueueAction, type RecoveryDecisionInput, type ResourceCheckRef, type Session,
@@ -570,7 +570,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
             }
             a.state = 'preparing'; touch(t,a);
           } else {
-            a = { ...f, taskId: t.id, attemptId: `attempt_${randomUUID()}`, number: 1, revision: 1, state: 'preparing', submissionState: 'not_submitted', controller: owner, recoveryControllers: [], createdAt: timestamp(), updatedAt: timestamp() };
+            a = { ...f, taskId: t.id, attemptId: makeId('attempt'), number: 1, revision: 1, state: 'preparing', submissionState: 'not_submitted', controller: owner, recoveryControllers: [], createdAt: timestamp(), updatedAt: timestamp() };
             t.revision++; t.updatedAt = timestamp(); t.currentAttemptId = a.attemptId;
           }
           t.status = 'running'; return transitions(f,t,a);
@@ -744,7 +744,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
                 || error.capacityReason !== 'selected_model_capacity' || error.nativeTerminal !== true || typeof error.nativeTurnId !== 'string')) fail('CAPACITY_RETRY_NOT_SAFE');
             if (cached('SELECT 1 FROM tasks WHERE session_id=? AND rowid>(SELECT rowid FROM tasks WHERE id=?) LIMIT 1').get(f.sessionId, t.id)) fail('CAPACITY_RETRY_SUPERSEDED');
             a.state = 'settled'; a.outcome = 'failed'; a.settlementId = settlementId; a.settlement = evidence; touch(t, a); saveAttempt(a);
-            const next: TaskAttempt = { sessionId: f.sessionId, runId: f.runId, taskId: t.id, attemptId: `attempt_${randomUUID()}`, number: a.number + 1, revision: 1,
+            const next: TaskAttempt = { sessionId: f.sessionId, runId: f.runId, taskId: t.id, attemptId: makeId('attempt'), number: a.number + 1, revision: 1,
               state: 'suspended', submissionState: 'not_submitted', controller: owner, recoveryControllers: [], createdAt: timestamp(), updatedAt: timestamp(),
               automaticRetry: { reason: 'codex_capacity', causeAttemptId: a.attemptId, ordinal, dueAt: new Date(Date.now() + (ordinal === 1 ? 30_000 : 90_000)).toISOString(), inputDigest: accepted.input!.digest } };
             t.currentAttemptId = next.attemptId; t.status = 'queued'; t.queuePosition = nextPosition(f.sessionId, 'back');
@@ -838,7 +838,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
               a.settlement={kind:'manual',outcome:'unknown',decision};
               t.status='reconcile_required';touch(t,a);priorEvents=transitions(f,t,a,true).events;
             }
-            const next:TaskAttempt={sessionId:f.sessionId,runId:f.runId,taskId:t.id,attemptId:`attempt_${randomUUID()}`,number:a.number+1,revision:1,state:'suspended',submissionState:'not_submitted',controller:owner,recoveryControllers:[],manualRetry:{causeAttemptId:a.attemptId,decisionId:decision.decisionId,inputDigest:requireInputOptions(t.id).digest},createdAt:timestamp(),updatedAt:timestamp()};
+            const next:TaskAttempt={sessionId:f.sessionId,runId:f.runId,taskId:t.id,attemptId:makeId('attempt'),number:a.number+1,revision:1,state:'suspended',submissionState:'not_submitted',controller:owner,recoveryControllers:[],manualRetry:{causeAttemptId:a.attemptId,decisionId:decision.decisionId,inputDigest:requireInputOptions(t.id).digest},createdAt:timestamp(),updatedAt:timestamp()};
             t.currentAttemptId=next.attemptId;t.status='queued';t.queuePosition=nextPosition(f.sessionId,'back');t.revision++;t.updatedAt=timestamp();
             const committed=transitions(f,t,next);committed.events=[...priorEvents,...committed.events];return committed;
           });

@@ -5,7 +5,8 @@ import { unixSocketState } from './unix-socket.js';
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { isAbsolute } from 'node:path';
-import { parseProcStat, procStatExited } from '@dutydeck/shared';
+import { parseProcStat, procStatExited, sleep } from '@dutydeck/shared';
+import { readProcStatRaw } from '@dutydeck/shared/execution';
 
 export interface PhysicalProcessIdentity {
   host: string; boot: string; namespace: string; pid: number; start: string;
@@ -109,17 +110,13 @@ async function processes(scope: OwnedTmuxScope, id: string, probe: ProcessProbe)
     let identity: PhysicalProcessIdentity;
     try { identity = probe.identify(pid); }
     catch (error) { if (exitedSinceScan(pid, scanned.get(String(pid)))) continue; throw error; }
-    if (scanned.has(String(pid)) && statStart(scanned.get(String(pid))!) !== statStart(readStat(pid) ?? '')) continue;
+    if (scanned.has(String(pid)) && statStart(scanned.get(String(pid))!) !== statStart(readProcStatRaw(pid) ?? '')) continue;
     identities.push(identity);
   }
   return identities;
 }
-function readStat(pid: number): string | undefined {
-  try { return readFileSync(`/proc/${pid}/stat`, 'utf8'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ESRCH') return undefined; throw error; }
-}
 function exitedSinceScan(pid: number, scannedStat: string | undefined): boolean {
-  const current = readStat(pid);
+  const current = readProcStatRaw(pid);
   if (current === undefined) return true;
   if (scannedStat !== undefined && statStart(current) !== statStart(scannedStat)) return true;
   return procStatExited(parseProcStat(current));
@@ -156,7 +153,7 @@ export async function exitedWithin(items: PhysicalProcessIdentity[], probe: Proc
   for (;;) {
     if (items.every(item => observeOwnedProcess(item, probe) === 'dead')) return true;
     if (Date.now() >= deadline) return false;
-    await new Promise(resolve => setTimeout(resolve, pollMs));
+    await sleep(pollMs);
   }
 }
 
@@ -279,7 +276,7 @@ async function provenWithin(proof: OwnedTmuxExitProof, probe: ProcessProbe, ms: 
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if ((await verifyOwnedTmuxExit(proof, probe))) return true;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await sleep(50);
   }
   return false;
 }

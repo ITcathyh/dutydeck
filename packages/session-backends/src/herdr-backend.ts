@@ -11,7 +11,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute } from 'node:path';
 import type { PersistentSessionBackend, TerminalMetadataKey, SpawnOptions } from './types.js';
 import { exitedWithin, observeOwnedProcess, type PhysicalProcessIdentity, type ProcessProbe } from './owned-tmux.js';
-import { parseProcStat, procStatExited, warnCaught, type DiagnosticLog, type ProcStat } from '@dutydeck/shared';
+import { parseProcStat, procStatExited, sleep, warnCaught, type DiagnosticLog, type ProcStat } from '@dutydeck/shared';
+import { scanProcesses } from '@dutydeck/shared/execution';
 
 type Pane = { pane_id: string; terminal_id: string };
 interface State {
@@ -292,7 +293,7 @@ export class HerdrBackend implements PersistentSessionBackend {
           entry = sessions.find((item: { name: string; default: boolean; running: boolean }) => item.name === this.sessionName && !item.default && item.running);
           if (!entry) {
             if (Date.now() >= deadline || server.exitCode !== null) throw new Error('Herdr dedicated server did not become ready');
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await sleep(100);
           }
         }
         path = realpathSync(entry.socket_path);
@@ -617,13 +618,12 @@ export class HerdrBackend implements PersistentSessionBackend {
     // PTY children retain the original process session even after reparenting.
     // Any such survivor prevents exit proof, in addition to all historical identities.
     if (state.process_session !== undefined) {
-      for (const entry of readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+      // Only ENOENT counts as exited here; an ESRCH read fails this proof so it is retried.
+      for (const [pid, stat] of scanProcesses({ strict: true, exited: ['ENOENT'] })) {
+        if (stat.session !== state.process_session || stat.zombie) continue;
         try {
-          const stat = parseProcStat(readFileSync(`/proc/${entry}/stat`, 'utf8'));
-          if (stat.session === state.process_session && !procStatExited(stat)) {
-            const identity = this.options.processProbe.identify(Number(entry));
-            if (!captured.identities.some(item => isDeepStrictEqual(item, identity))) captured.identities.push(identity);
-          }
+          const identity = this.options.processProbe.identify(pid);
+          if (!captured.identities.some(item => isDeepStrictEqual(item, identity))) captured.identities.push(identity);
         } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       }
     }
@@ -734,7 +734,7 @@ export class HerdrBackend implements PersistentSessionBackend {
       for (;;) {
         try { return await read(); } catch (error) {
           if (!(error instanceof HerdrCensusUnknownError) || Date.now() >= deadline) throw error;
-          await new Promise(resolve => setTimeout(resolve, 25));
+          await sleep(25);
         }
       }
     };
@@ -768,7 +768,7 @@ export class HerdrBackend implements PersistentSessionBackend {
     }
     let stopped = (await this.isStopped());
     while (!stopped && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 25)); stopped = (await this.isStopped());
+      await sleep(25); stopped = (await this.isStopped());
     }
     if (!stopped) throw new Error('HERDR_EXIT_UNPROVEN');
     return structuredClone(this.state);

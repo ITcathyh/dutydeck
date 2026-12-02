@@ -361,7 +361,7 @@ async function main() {
 
   const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), ptyDriverFactory });
   onCleanup('runtime.shutdown', () => runtime.shutdown?.());
-  // 真实 agent 注册走 runtime.initialize（agent-runtime/src/index.ts:176），它自己写 repos.agents。
+  // 真实 agent 注册走 runtime.initialize（agent-runtime/src/runtime.ts），它自己写 repos.agents。
   await runtime.initialize(agents);
   const registeredAgents = await repos.agents.list();
   assert(agents.every(agent => registeredAgents.some(item => item.id === agent.id)),

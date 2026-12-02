@@ -174,6 +174,8 @@ function reportGroup(directory, pid) {
   } catch (error) { process.stderr.write(`Agent process report failed: ${error.code}\n`); }
 }
 
+// This script is copied into dist/agents and runs without the workspace packages, so it keeps its own
+// /proc parsing instead of shared parseProcStat/processGroupAlive. Unlike those, an unreadable entry counts as alive.
 function startTime(pid) {
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');

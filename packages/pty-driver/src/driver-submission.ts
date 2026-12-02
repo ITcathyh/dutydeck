@@ -1,5 +1,5 @@
 /** 提交输入前读取终端屏幕、临时放大窗格。驱动字段只经 SubmissionScreenHost 读取，不写回。 */
-import { warnCaught, type DiagnosticLog } from '@dutydeck/shared';
+import { sleep, warnCaught, type DiagnosticLog } from '@dutydeck/shared';
 import type { PtyLike, getCliProfile } from '@dutydeck/cli-adapters';
 import { terminalScreens, type SessionBackend } from '@dutydeck/session-backends';
 import { TerminalSnapshot } from './terminal-snapshot.js';
@@ -72,7 +72,7 @@ export async function beginExpandedSubmissionInput(host: SubmissionScreenHost, t
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await target.resize(cols, rows);
-      await new Promise<void>(resolve => setTimeout(resolve, 100));
+      await sleep(100);
       if (!current()) return async () => {};
       const actual = await target.getPaneSize?.();
       if (actual && actual.cols >= cols && actual.rows >= rows) {
@@ -85,13 +85,13 @@ export async function beginExpandedSubmissionInput(host: SubmissionScreenHost, t
           await target.resize(size.cols, size.rows);
           if (!current()) return;
           snapshot?.resize(size.cols, size.rows);
-          await new Promise<void>(resolve => setTimeout(resolve, 100));
+          await sleep(100);
         };
       }
       lastError = new Error(`pane still ${actual ? `${actual.cols}x${actual.rows}` : 'unknown'} after resize to ${cols}x${rows}`);
     } catch (error) {
       lastError = error;
-      await new Promise<void>(resolve => setTimeout(resolve, 100));
+      await sleep(100);
     }
   }
   warnCaught(host.log, 'PtyCliDriver', 'expandedInput.resizeNotConfirmed', host.sessionId, lastError);

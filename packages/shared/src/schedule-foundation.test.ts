@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   archivedHammerIntegrationSchema,
-  buildScheduleTaskRunIntent,
   describeScheduleTrigger,
   previewNextSchedule,
   scheduleDefinitionSchema,
   scheduleGenerationSchema,
-  scheduleOccurrenceSchema,
   scheduleReadiness,
   scheduleTriggerPeriod,
   scheduleTriggerSchema,
@@ -86,18 +84,14 @@ describe('Schedule foundation time semantics', () => {
 });
 
 describe('Schedule foundation safety contracts', () => {
-  it('hard-blocks missing lease, identity and SecretRef and only builds a non-dispatchable Task/RunSnapshot intent', () => {
+  it('hard-blocks missing lease, identity and SecretRef', () => {
     const definition = base({ kind: 'interval', everySeconds: 3600, anchorAt: timestamp });
     const generation = scheduleGenerationSchema.parse({ schemaVersion: 1, id: 'generation-test-1', scheduleDefinitionId: definition.id, generation: 1, definitionRevision: 1, definitionHash: 'a'.repeat(64), timezone: definition.timezone, state: 'staged_disabled', createdAt: timestamp });
-    const occurrence = scheduleOccurrenceSchema.parse({ schemaVersion: 1, id: 'occurrence-test', revision: 1, scheduleDefinitionId: definition.id, scheduleGenerationId: generation.id, generation: 1, scheduledForUtc: '2026-01-01T01:00:00.000Z', idempotencyKey: `occ_${'b'.repeat(64)}`, state: 'planned', intentKind: 'task_run_snapshot', createdAt: timestamp, updatedAt: timestamp });
     const readiness = scheduleReadiness(definition, generation, undefined, 'missing', new Date(timestamp));
     expect(readiness.executionEligible).toBe(false);
     expect(readiness.blockers.map(blocker => blocker.code)).toEqual(expect.arrayContaining([
       'schedule_lease_required', 'schedule_identity_required', 'schedule_secret_ref_required', 'schedule_executor_unavailable'
     ]));
-    const intent = buildScheduleTaskRunIntent(definition, generation, occurrence, readiness.blockers);
-    expect(intent).toMatchObject({ kind: 'task_run_snapshot_intent', dispatchAllowed: false, task: { source: 'schedule', status: 'intent_only' }, runSnapshot: { sourceKind: 'schedule', sourceGeneration: 1 } });
-    expect(JSON.stringify(intent)).not.toContain('prompt');
   });
 
   it('preserves Hammer as typed archived metadata with an unavailable executor', () => {

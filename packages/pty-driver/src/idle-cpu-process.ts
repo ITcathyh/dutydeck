@@ -4,9 +4,8 @@ import { parseProcStat, procStatExited } from '@dutydeck/shared';
 /** Linux exports /proc CPU times in USER_HZ (100 ticks/second), independently of CONFIG_HZ.
  * Only this process's utime/stime count: reaped-child lifetime CPU is not idle CPU. */
 function stat(pid: number) {
-  const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
-  const fields = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
-  return { ...parseProcStat(raw), cpuMs: (Number(fields[11]) + Number(fields[12])) * 10 };
+  const parsed = parseProcStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  return { ...parsed, cpuMs: parsed.ownTicks * 10 };
 }
 
 /** Fail closed on unreadable trees; remember observed children even after reparenting. */

@@ -1,15 +1,11 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ConfigRepository, SessionWorkspaceProof, SessionWorkspace, WorkspaceCleanupBlocker, WorkspaceMode } from '@dutydeck/shared';
 import { runtimeStateKeys, now, RuntimeError } from '@dutydeck/shared';
-import { SAFE_GIT_CONFIG, safeGitConfigFor } from '@dutydeck/shared/safe-git';
+import { runSafeGit } from '@dutydeck/shared/safe-git';
 import { minimalToolEnvironment } from './process-environment.js';
-
-const runFile = promisify(execFile);
 
 async function git(cwd: string, args: string[], timeoutMs = 15_000): Promise<string> {
   return (await gitRaw(cwd, args, timeoutMs)).trim();
@@ -23,12 +19,7 @@ async function gitRaw(cwd: string, args: string[], timeoutMs = 15_000, allowNonR
     const env = { ...minimalToolEnvironment(), GIT_TERMINAL_PROMPT: '0', ...(allowNonRepository ? { LC_ALL: 'C' } : {}) };
     // `worktree remove` runs status inside the target work tree, which can carry its own per-worktree config.
     const location = args[0] === 'worktree' && args[1] === 'remove' ? args.at(-1)! : cwd;
-    const config = WORK_TREE_COMMANDS.has(args[0]!) ? await safeGitConfigFor(['-C', location], { env, timeout: timeoutMs }) : SAFE_GIT_CONFIG;
-    const { stdout } = await runFile('git', ['-C', cwd, ...config, ...args], {
-      encoding: 'utf8', maxBuffer: 4 * 1024 * 1024,
-      timeout: timeoutMs,
-      env
-    });
+    const { stdout } = await runSafeGit(['-C', cwd], args, { env, timeout: timeoutMs, configFor: WORK_TREE_COMMANDS.has(args[0]!) ? ['-C', location] : undefined });
     return stdout;
   } catch (error) {
     const failure = error as { code?: number; stderr?: string };

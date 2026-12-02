@@ -21,6 +21,6 @@ pnpm exec playwright test -c tests/e2e/acceptance/playwright.config.ts --project
 | `ux-navigation.spec.ts` | 审批首屏、指定 Agent 创建、凭据对象、浮层焦点、证据与历史 |
 | `../acceptance/calm-workbench.spec.ts` | 草稿/引用/发送竞争、搜索定位、键盘布局、390px 主流程与截图 |
 
-标题 `[红→绿]` 代表原型改造目标，`[绿]` 代表保留的功能护栏，供 `scripts/verify-redesign.mjs` 汇总。旧版靛蓝、冷灰通道和悬浮侧栏目标已由本次原型取代；审批事实、能力边界、焦点管理与真实功能断言仍保留。
+标题 `[红→绿]` 代表原型改造目标，`[绿]` 代表保留的功能护栏。旧版靛蓝、冷灰通道和悬浮侧栏目标已由本次原型取代；审批事实、能力边界、焦点管理与真实功能断言仍保留。
 
 Calm 验收最后一个测试保存 1440px / 390px、明暗两种主题的工作台、对话、真实改动、结果检视截图，写到本轮 `artifacts/e2e/<run-id>/test-results/`。CLI、任务和代码差异均为隔离夹具，截图不代表线上执行。

@@ -223,28 +223,6 @@ export interface SchedulePreview {
   dstResolution: 'exact' | 'gap_shifted' | 'overlap_first' | 'overlap_second';
 }
 
-export interface ScheduleTaskRunIntent {
-  schemaVersion: 1;
-  kind: 'task_run_snapshot_intent';
-  idempotencyKey: string;
-  scheduleDefinitionId: string;
-  scheduleGenerationId: string;
-  generation: number;
-  scheduledForUtc: string;
-  task: { source: 'schedule'; payloadRef: string; status: 'intent_only' };
-  runSnapshot: {
-    sourceKind: 'schedule';
-    sourceDefinitionRevision: number;
-    sourceGeneration: number;
-    channelBotId: string;
-    groupBindingId?: string;
-    identityRef?: string;
-    secretRef?: string;
-  };
-  dispatchAllowed: boolean;
-  blockerCodes: ScheduleBlockerCode[];
-}
-
 export interface ScheduleDefinitionRepository {
   list(limit?: number): Promise<ScheduleDefinition[]>;
   get(id: string): Promise<ScheduleDefinition | undefined>;
@@ -457,18 +435,6 @@ export function scheduleReadiness(
   let nextOccurrence: SchedulePreview | undefined;
   try { nextOccurrence = previewNextSchedule(definition, now); } catch { /* surfaced as no preview by the management layer */ }
   return { executionEligible: blockers.length === 0, ...(nextOccurrence ? { nextOccurrence } : {}), blockers };
-}
-
-export function buildScheduleTaskRunIntent(definition: ScheduleDefinition, generation: ScheduleGeneration, occurrence: ScheduleOccurrence, blockers: ScheduleBlocker[]): ScheduleTaskRunIntent {
-  return {
-    schemaVersion: 1, kind: 'task_run_snapshot_intent', idempotencyKey: occurrence.idempotencyKey,
-    scheduleDefinitionId: definition.id, scheduleGenerationId: generation.id, generation: generation.generation,
-    scheduledForUtc: occurrence.scheduledForUtc,
-    task: { source: 'schedule', payloadRef: definition.payloadRef, status: 'intent_only' },
-    runSnapshot: { sourceKind: 'schedule', sourceDefinitionRevision: generation.definitionRevision, sourceGeneration: generation.generation, channelBotId: definition.channelBotId, ...(definition.groupBindingId ? { groupBindingId: definition.groupBindingId } : {}), ...(generation.identityRef ? { identityRef: generation.identityRef } : {}), ...(generation.secretRef ? { secretRef: generation.secretRef } : {}) },
-    dispatchAllowed: definition.sourceNamespace === 'collaboration' && definition.state === 'enabled' && generation.generation === definition.currentGeneration && occurrence.generation === generation.generation && blockers.length === 0,
-    blockerCodes: blockers.map(blocker => blocker.code)
-  };
 }
 
 const weekdayLabels = ['日', '一', '二', '三', '四', '五', '六'] as const;

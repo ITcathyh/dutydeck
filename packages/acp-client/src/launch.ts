@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { createAgentRegistry } from 'acpx/runtime';
 import type { AgentConfig, PermissionMode } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';
-import { shellQuote } from '@dutydeck/shared';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 import { currentReleasePath } from './release-path.js';
 import { inferAcpInsightClient } from './transcript-source.js';
@@ -154,7 +153,6 @@ export function listAcpxBuiltinAgents(): AcpxBuiltinAgent[] {
   });
 }
 
-export function renderAgentCommand(agent: AgentConfig) { return [agent.command, ...agent.args].map(shellQuote).join(' '); }
 export function buildAcpxSessionOptions(agent: AgentConfig) {
   return {
     ...(agent.model ? { model: agent.model } : {}),

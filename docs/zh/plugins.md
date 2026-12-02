@@ -347,7 +347,7 @@ dutydeck plugin-tool call private-export/export-report --json '{"reportId":"week
 
 核心里 `/ci`、自动续作、Web「等待 CI 完成」、定时任务条件、`POST /api/hooks/<提供方 id>` 都经 CI 提供方插件。**没装任何 CI 插件时**：飞书 `/ci` 回“未配置”并给出安装方法；Web 显示“未安装 CI 插件”；普通定时任务不受影响。安装任意插件不等于所有子命令可用：无 webhook 的 `/ci wait` 需要 `getPipelineStatus`，`/ci fix` 需要匹配 origin 的已配置 webhook，其他操作也按各自方法能力检查。
 
-提供方在 `providers` 入口里调用 `api.registerCiProvider(provider)` 注册。接口（类型见 `packages/shared/src/plugins.ts`）：
+提供方在 `providers` 入口里调用 `api.registerCiProvider(provider)` 注册。接口（类型见 `packages/plugin-sdk/src/index.ts`）：
 
 - `id`、`displayName`（必填，出现在卡片、提示词和 Web 上）、可选 `changeRequestLabel(n)`；
 - `matchRepository(remoteUrl)`：远端地址归自己就返回仓库（`{owner, name, slug}`），否则返回 `undefined`；

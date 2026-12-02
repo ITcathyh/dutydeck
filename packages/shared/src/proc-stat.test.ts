@@ -6,7 +6,7 @@ const line = (comm: string, state = 'S') => `4242 (${comm}) ${state} 100 4242 42
 
 it('counts fields from the last parenthesis so a command name with spaces or parentheses does not shift them', () => {
   for (const comm of ['node', 'tmux: server', 'a) b (c)']) {
-    expect(parseProcStat(line(comm))).toEqual({ state: 'S', ppid: 100, pgid: 4242, session: 4242, cpuTicks: 5 + 6 + 7 + 8, start: '987654', envStart: '0', envEnd: '0' });
+    expect(parseProcStat(line(comm))).toEqual({ state: 'S', ppid: 100, pgid: 4242, session: 4242, cpuTicks: 5 + 6 + 7 + 8, ownTicks: 5 + 6, start: '987654', envStart: '0', envEnd: '0' });
   }
 });
 

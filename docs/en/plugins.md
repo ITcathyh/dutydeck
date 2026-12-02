@@ -348,7 +348,7 @@ Currently `notify` covers only CI notices and trigger results; Lark task result 
 
 The core routes `/ci`, automatic follow-up, Web "wait for CI", scheduled-task conditions and `POST /api/hooks/<provider id>` through CI provider plugins. **With no CI plugin installed**, Lark `/ci` replies "not configured" with installation instructions, the Web shows "no CI plugin installed", and ordinary scheduled tasks are unaffected. Installing any one plugin does not enable every subcommand: `/ci wait` without a webhook needs `getPipelineStatus`, `/ci fix` needs a configured webhook matching origin, and other operations are checked against their own method capabilities.
 
-A provider registers through `api.registerCiProvider(provider)` in the `providers` entry. Interface (types in `packages/shared/src/plugins.ts`):
+A provider registers through `api.registerCiProvider(provider)` in the `providers` entry. Interface (types in `packages/plugin-sdk/src/index.ts`):
 
 - `id`, `displayName` (required; shown in cards, prompts and the Web), and optional `changeRequestLabel(n)`;
 - `matchRepository(remoteUrl)`: return the repository (`{owner, name, slug}`) when the remote belongs to this provider, otherwise `undefined`;
