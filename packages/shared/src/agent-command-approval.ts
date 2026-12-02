@@ -1,4 +1,4 @@
-import type { PermissionMode } from './index.js';
+import type { PermissionMode } from './configuration-primitives.js';
 
 export const agentCommandApprovalReason = '因 dutydeck agent 命令自动放行';
 

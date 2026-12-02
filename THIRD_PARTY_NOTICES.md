@@ -16,7 +16,7 @@ Dutydeck 源码中包含或派生自以下第三方开源项目的代码与资�
   - `packages/cli-adapters`: 部分 CLI 适配层接口与命令行参数构建逻辑；
   - `packages/session-backends`: 部分会话后端管理、进程生命周期控制与能力抽象；
   - `packages/pty-driver`: PTY 驱动、空闲检测机制（idle detection）及 transcript 解析逻辑（`packages/pty-driver/src/transcript`）；
-  - `packages/terminal-renderer`: 虚拟终端与终端输出序列化渲染；
+  - `packages/pty-driver/src/terminal-snapshot.ts`: 虚拟终端与终端输出序列化渲染；
   - `packages/relay/src/cli-contract.ts`: 移植并对齐了源 CLI 交互退出码契约（`relayAskExitCodes`）；
   - `apps/server/src/lark/chat-mode.ts`: 移植了群形态（话题群与普通群模式切换）识别及带 TTL 缓存的 helper。
 
@@ -47,7 +47,7 @@ Dutydeck 源码中包含或派生自以下第三方开源项目的代码与资�
   2026-10-31 新增派生与协议参考 / additions and protocol references：
 
   - `packages/session-backends/src/spawn-pty.ts`：Unix PTY 退出补读适配自 Botmux `8c8f232305163bf940bb15f52b1aa5414e4e709e`，由直接终端、pane 中继和兼容 transport 共用，按下列 MIT 许可使用；未移植上游 Bun 读循环。 / The shared Unix exit-drain adapter derives from this MIT-licensed commit; the upstream Bun read loop was not ported.
-  - `packages/pty-driver/src/claude-native-session.ts`：原生 PID 状态与可恢复会话内容协议参考 `f54efb8b889`、`17296ac7fba`；本轮进程出生身份核验、来源归属及执行账本接线按 Dutydeck 接口独立实现。 / Native PID-state and resumable-content contracts reference these commits; the new process-identity proofs, ownership checks and ledger integration are independently implemented for Dutydeck.
+  - `packages/cli-adapters/src/adapters/claude-native-session.ts`：原生 PID 状态与可恢复会话内容协议参考 `f54efb8b889`、`17296ac7fba`；本轮进程出生身份核验、来源归属及执行账本接线按 Dutydeck 接口独立实现。 / Native PID-state and resumable-content contracts reference these commits; the new process-identity proofs, ownership checks and ledger integration are independently implemented for Dutydeck.
   - `packages/pty-driver/src/fixtures/claude-native-session.mjs`：本仓构造的 Node 子进程与原生协议格式合成夹具，不是官方 Claude 源码、模型输出录像或从真实会话脱敏提取的记录。 / This repository-created Node-process/protocol fixture is synthetic, not official Claude source, recorded model output or a sanitized real-session capture.
   - 附件持有者与实例隔离设计参考 `66a0b309a`、`61627ff9f`；目标应用身份校验原则参考 `c251c8655`、`ffc70e755`。`apps/server/src/resource-retention.ts`、附件持久引用及配置保存校验按既有 inbox、执行账本和身份 helper 独立适配，未复制上游会话存储结构。 / Attachment ownership/isolation and target-app identity principles reference these commits; retention, durable references and save validation adapt Dutydeck's existing inbox, ledger and identity helpers without copying upstream session storage.
   - Bot 字段搜索设计参考 `33aef3d50`、`36b27cd4f`，宿主直查命令方向参考 `e7e035516`，均在 Botmux 快照 `313e0166182eaf7beda7e47dd260c53f9a686716` 下对照。搜索定位、公开 SDK 的聊天输出声明、授权及投递按 Dutydeck 既有接口独立实现；fake-ticket 状态示例与新增测试材料为本仓合成，不包含上游业务数据。 / Settings search and host query commands reference these designs at the stated snapshot. Navigation, public SDK chat-output opt-in, authorization and delivery are independently implemented; the fake-ticket status example and new test data are synthetic and contain no upstream business data.

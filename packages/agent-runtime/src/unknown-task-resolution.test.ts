@@ -9,7 +9,7 @@ import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig, AgentDriver, DriverFactory, UnknownTaskResolution } from '@dutydeck/shared';
 import { readFileSync } from 'node:fs';
 import { createCliAdapter } from '@dutydeck/cli-adapters';
-import { TerminalSnapshot } from '@dutydeck/terminal-renderer';
+import { TerminalSnapshot } from '../../pty-driver/src/terminal-snapshot.js';
 import { PtyCliDriver } from '../../pty-driver/src/driver.js';
 import { DutydeckRuntime } from './index.js';
 

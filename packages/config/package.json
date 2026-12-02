@@ -26,7 +26,6 @@
   "dependencies": {
     "@dutydeck/acp-client": "workspace:*",
     "@dutydeck/shared": "workspace:*",
-    "@dutydeck/transports": "workspace:*",
     "zod": "3.25.67"
   },
   "devDependencies": {

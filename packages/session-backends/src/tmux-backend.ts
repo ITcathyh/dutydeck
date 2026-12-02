@@ -1,6 +1,5 @@
 import { processIdentityKey, captureOwnedTmuxIdentity, captureOwnedTmuxAbsence, stopOwnedTmux, verifyOwnedTmuxAbsence, verifyOwnedTmuxExit, type OwnedTmuxIdentity, type OwnedTmuxExitProof, type OwnedTmuxAbsence, type ProcessProbe } from './owned-tmux.js';
 import { isDeepStrictEqual } from 'node:util';
-import { programStatusCommand } from './program-status-launch.js';
 import { RuntimeError, warnCaught, type DiagnosticLog } from '@dutydeck/shared';
 /**
  * TmuxBackend — session backend backed by a detached tmux session.
@@ -31,118 +30,18 @@ import { RuntimeError, warnCaught, type DiagnosticLog } from '@dutydeck/shared';
  */
 import { runCommand } from './command.js';
 import { OutputHandoff } from './output-handoff.js';
-import { TmuxCapture, cleanAbandonedTmuxCapture } from './tmux-capture.js';
+import { TmuxCapture, cleanAbandonedTmuxCapture, cleanTmuxSubmissionCapture } from './tmux-capture.js';
 import { statStart } from './proc-stat.js';
-import { unixSocketState } from './unix-socket.js';
-import { stripVTControlCharacters } from 'node:util';
-import stringWidth from 'string-width';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsError, TmuxOwnershipError, isServerLevelErrorText, isSocketMissingErrorText, orphanedSocketPath, orphanedTmuxSocketMessage } from './tmux-errors.js';
+import { writeLaunchScript, tmuxClientEnv, classifyFailure, runTmux } from './tmux-exec.js';
+import { subscribePanes, classifyPaneListing, isTmuxAvailable, type PaneObservation, type PaneWatch } from './tmux-panes.js';
+import { rm } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { hostname } from 'node:os';
 import type { PersistentSessionBackend, TerminalMetadataKey, SessionProbe, SpawnOptions } from './types.js';
 
-// ─── Typed errors ──────────────────────────────────────────────────────────
-
-/** Base class for every tmux failure this backend surfaces. */
-export class TmuxError extends Error {
-  constructor(message: string, readonly stderr?: string) {
-    super(message);
-    this.name = 'TmuxError';
-  }
-}
-
-/**
- * The tmux server could not be reached or did not answer within the deadline
- * ("no server running", connection refused, "lost server", command timeout,
- * tmux binary missing). The session's state is UNKNOWN — the driver may retry
- * or re-spawn, but must NOT treat this as "session gone".
- */
-export class TmuxServerError extends TmuxError {
-  constructor(message: string, stderr?: string) {
-    super(message, stderr);
-    this.name = 'TmuxServerError';
-  }
-}
-
-/**
- * The server answered and authoritatively reported the session/pane missing
- * ("can't find session" / "can't find pane"). Safe to re-spawn.
- */
-export class TmuxSessionMissingError extends TmuxError {
-  constructor(message: string, stderr?: string) {
-    super(message, stderr);
-    this.name = 'TmuxSessionMissingError';
-  }
-}
-
-/** new-session failed because a session with this name already exists —
- *  the driver can re-attach instead of re-spawning. */
-export class TmuxSessionExistsError extends TmuxError {
-  constructor(message: string, stderr?: string) {
-    super(message, stderr);
-    this.name = 'TmuxSessionExistsError';
-  }
-}
-
-/**
- * The tmux session exists, but it was not created for the Dutydeck session the
- * caller is trying to restore.  Treating an arbitrary same-named pane as ours
- * would attach user input to the wrong process, so ownership mismatch is a
- * hard failure and never triggers kill/respawn.
- */
-export class TmuxOwnershipError extends TmuxError {
-  constructor(message: string, stderr?: string) {
-    super(message, stderr);
-    this.name = 'TmuxOwnershipError';
-  }
-}
-
-// ─── Classification helpers ────────────────────────────────────────────────
-
-/**
- * CONNECTION-level failures — the client never got an answer from the shared
- * server, so the error proves nothing about any particular session/pane:
- *   - "error connecting to <socket>" (Linux fails unix-socket connect() with
- *     instant ECONNREFUSED when the server's accept backlog overflows — a
- *     busy-but-alive server looks exactly like a dead one)
- *   - "lost server" / "server exited unexpectedly"
- * Deliberately NOT matched: "no server running" — the client did determine
- * that no server owns the socket, and a not-running server provably has no
- * sessions (authoritative answer).
- */
-function isServerLevelErrorText(stderrText: string): boolean {
-  return /error connecting to|lost server|server exited unexpectedly/i.test(stderrText);
-}
-
-/** A clean tmux client answer that its selected socket path does not exist.
- * Unlike ECONNREFUSED/lost-server, ENOENT proves there is no server (and
- * therefore no target session) in this namespace at the time of the probe.
- * This is the normal first-use result for a fresh TMUX_TMPDIR. */
-function isSocketMissingErrorText(stderrText: string): boolean {
-  return /error connecting to .*\(No such file or directory\)/i.test(stderrText);
-}
-
-/**
- * The socket file is gone, yet the kernel still has a socket bound to that
- * path: the original server (and its panes) usually survives /tmp cleanup.
- * Starting a client command that creates a server there would put a second
- * CLI on the same conversation, so callers treat this as "state unknown".
- * Returns the orphaned path only on a definite `bound` answer; non-Linux or an
- * unreadable kernel table keeps the historical "no server" reading.
- */
-function orphanedSocketPath(stderrText: string): string | undefined {
-  const path = /error connecting to (.+) \(No such file or directory\)/i.exec(stderrText)?.[1];
-  // 先查绑定再查文件：has-session 没连上之后，并发启动可能刚建好 server，这时文件也已存在，不算残留。
-  return path !== undefined && unixSocketState(path) === 'bound' && !existsSync(path) ? path : undefined;
-}
-
-/** User-facing explanation for a launch refused because of an orphaned tmux socket. */
-export function orphanedTmuxSocketMessage(path: string): string {
-  return `tmux socket ${path} 已被删除，但原 tmux server 仍在运行；为避免同一会话起两个 CLI，已拒绝启动。`
-    + '处理办法：按 tmux 手册向原 tmux server 进程发送 SIGUSR1 让它重建 socket，或结束原 tmux server 后重新发送消息。';
-}
+export { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsError, TmuxOwnershipError, orphanedTmuxSocketMessage, classifyPaneListing, isTmuxAvailable, cleanTmuxSubmissionCapture, type PaneObservation };
 
 function processStart(pid: number): string | undefined {
   try { return statStart(readFileSync(`/proc/${pid}/stat`, 'utf8')); }
@@ -152,13 +51,6 @@ function paneProcessAlive(pane: { pid: number; start?: string }): boolean {
   try { process.kill(pane.pid, 0); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; }
   return pane.start === undefined || processStart(pane.pid) === pane.start;
-}
-
-/** True when a thrown exec*Sync error is the caller's own timeout deadline
- *  firing — regardless of the exit-status shape Node attached (a timed-out
- *  client can complete and exit cleanly in the same window the kill fires). */
-function isTimeoutError(err: unknown): boolean {
-  return (err as NodeJS.ErrnoException | null | undefined)?.code === 'ETIMEDOUT';
 }
 
 /** Names /bin/sh can `export`; the rest still go through tmux set-environment. */
@@ -181,196 +73,6 @@ const tmuxLiteralArg = (value: string): string => value.endsWith(';') ? `${value
  *  pipe-pane also applies strftime, where `%%` is a literal `%`. */
 const tmuxFormatLiteral = (value: string): string => value.replaceAll('#', '##');
 const tmuxTimeFormatLiteral = (value: string): string => tmuxFormatLiteral(value).replaceAll('%', '%%');
-
-/** Single-quote-escape a string for /bin/sh (replaces ' with '\'' ). */
-function shellescape(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
-
-/**
- * Keep the command passed to tmux short.  Even though tmux accepts argv, the
- * command is transported through its control socket and large prompts,
- * hooks, or provider arguments can exceed that message budget.  A private
- * executable script lets the pane open the complete argv without putting it
- * in the tmux command itself.  The script removes itself before exec so the
- * launch directory never accumulates credentials or stale arguments.
- *
- * The child environment is exported here too, so its values never travel in
- * a tmux client's argv where other local users could read them from
- * /proc/<pid>/cmdline. respawn-pane hands the pane the management client's
- * PATH, so the child's own PATH, including an empty one, is exported after
- * the cleanup commands and before exec. As with PtyBackend, a bare `bin` is
- * then resolved through that PATH.
- */
-async function writeLaunchScript(bin: string, args: string[], environment: Record<string, string>, programStatus?: boolean): Promise<{ path: string; directory: string }> {
-  const directory = await mkdtemp(join(tmpdir(), 'dutydeck-tmux-launch-'));
-  const path = join(directory, 'launch.sh');
-  const exports = Object.entries(environment).map(([key, value]) => `${key}=${shellescape(value)}; export ${key}\n`).join('');
-  const command = ['exec', ...programStatusCommand(bin, args, programStatus)].map(shellescape).join(' ');
-  await writeFile(path, `#!/bin/sh\nrm -f -- "$0"\nrmdir -- "$(dirname -- "$0")" 2>/dev/null || true\n${exports}${command}\n`, { mode: 0o700 });
-  await chmod(path, 0o700);
-  return { path, directory };
-}
-
-/**
- * Environment for every `tmux` client invocation. Deliberately minimal:
- * the tmux SERVER seeds its global environment (and thus every future pane's
- * inherited env) from the first client that boots it, so anything
- * session-specific (opts.env / injectEnv) must never travel here.
- * TMUX/TMUX_PANE are stripped so a daemon started inside a tmux session
- * doesn't target that parent server's socket. TMUX_TMPDIR is different: it
- * selects the tmux socket root itself, so every client must preserve it or a
- * backend launched in an isolated namespace will silently create/query the
- * default server instead.
- */
-function tmuxClientEnv(): NodeJS.ProcessEnv {
-  const allow = [
-    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG',
-    'LC_ALL', 'LC_CTYPE', 'TERM', 'XDG_RUNTIME_DIR', 'TZ', 'TMUX_TMPDIR',
-  ];
-  const out: NodeJS.ProcessEnv = {};
-  for (const key of allow) {
-    const v = process.env[key];
-    if (v !== undefined) out[key] = v;
-  }
-  return out;
-}
-
-/** Map a failed management command to the right typed error. */
-function classifyFailure(err: unknown, op: string): TmuxError {
-  const e = err as (NodeJS.ErrnoException & {
-    status?: number | null;
-    signal?: string | null;
-    stderr?: Buffer | string;
-  }) | null | undefined;
-  const stderrText = (e?.stderr?.toString?.() ?? '').trim();
-  const detail = stderrText || e?.message || String(err);
-  // Deadline first: a timed-out client can surface a clean numeric exit when
-  // its completion races the kill — still "no answer", never deterministic.
-  if (isTimeoutError(e)) return new TmuxServerError(`${op}: command timeout (${detail})`, stderrText);
-  if (e && typeof e.status === 'number' && !e.signal) {
-    if (/duplicate session/i.test(stderrText)) return new TmuxSessionExistsError(`${op}: ${detail}`, stderrText);
-    if (/can't find session|can't find pane/i.test(stderrText)) return new TmuxSessionMissingError(`${op}: ${detail}`, stderrText);
-    if (isServerLevelErrorText(stderrText) || /no server running/i.test(stderrText)) {
-      return new TmuxServerError(`${op}: ${detail}`, stderrText);
-    }
-    // Server answered and rejected deterministically.
-    return new TmuxError(`${op}: ${detail}`, stderrText);
-  }
-  // Signal-killed or spawn failure (ENOENT/EACCES/EMFILE) — no answer.
-  return new TmuxServerError(`${op}: ${detail}`, stderrText);
-}
-
-/** Run a tmux command, capturing stdout. Throws a typed TmuxError on failure. */
-async function runTmux(args: string[], opts: { input?: string; timeout?: number; cwd?: string } = {}): Promise<string> {
-  try { return await runCommand('tmux', ['-u', ...args], { ...opts, env: tmuxClientEnv(), maxBuffer: 16 * 1024 * 1024 }); }
-  catch (err) { throw classifyFailure(err, `tmux ${args[0] ?? 'client'}`); }
-}
-
-// ─── Shared pane liveness poller ───────────────────────────────────────────
-
-export type PaneObservation = { probe: SessionProbe; pid: number | null; socketMissing?: boolean };
-type PaneWatch = { close(): void };
-const PANE_FORMAT = '#{session_name}\t#{window_active}#{pane_active}\t#{pane_pid}';
-
-/**
- * Classify one `list-panes -a` answer for an exact session name. A clean
- * listing without the name is authoritative 'missing'; the pid comes from the
- * session's active pane in its active window (what `display-message -t
- * <session> '#{pane_pid}'` reports). A failed client is 'missing' only when it
- * cleanly proved no server owns the socket; any other failure is 'unknown'.
- */
-export function classifyPaneListing(result: { stdout: string } | { error: unknown }, sessionName: string): PaneObservation {
-  return 'error' in result ? classifyPaneFailure(result.error) : paneObservation(paneSessions(result.stdout), sessionName);
-}
-
-function classifyPaneFailure(error: unknown): PaneObservation {
-  const failure = error as { signal?: string; status?: number; stderr?: string } | null | undefined;
-  const stderr = failure?.stderr ?? '';
-  const clean = !failure?.signal && typeof failure?.status === 'number';
-  // A missing socket file is flagged: the exit watcher cross-checks it against the last known pane process.
-  const socketMissing = clean && isSocketMissingErrorText(stderr);
-  const missing = socketMissing || clean && /no server running/i.test(stderr);
-  return { probe: missing ? 'missing' : 'unknown', pid: null, ...(socketMissing ? { socketMissing } : {}) };
-}
-
-/** Every listed session name with the pid of its first valid active pane in its active window (null when none). */
-function paneSessions(stdout: string): Map<string, number | null> {
-  const sessions = new Map<string, number | null>();
-  for (const line of stdout.split('\n')) {
-    // Split on the last two tabs: a foreign session name may contain tabs.
-    const pidTab = line.lastIndexOf('\t');
-    const activeTab = pidTab > 0 ? line.lastIndexOf('\t', pidTab - 1) : -1;
-    if (activeTab < 0) continue;
-    const name = line.slice(0, activeTab);
-    let pid = sessions.get(name) ?? null;
-    if (pid === null && line.slice(activeTab + 1, pidTab) === '11') {
-      const value = Number(line.slice(pidTab + 1).trim());
-      if (Number.isSafeInteger(value) && value > 0) pid = value;
-    }
-    sessions.set(name, pid);
-  }
-  return sessions;
-}
-
-const paneObservation = (sessions: Map<string, number | null>, sessionName: string): PaneObservation =>
-  sessions.has(sessionName) ? { probe: 'exists', pid: sessions.get(sessionName)! } : { probe: 'missing', pid: null };
-
-type PanePoller = {
-  env: NodeJS.ProcessEnv;
-  subscribers: Map<PaneWatch, { sessionName: string; deliver: (observation: PaneObservation) => void }>;
-  timer: NodeJS.Timeout;
-  inFlight: boolean;
-};
-const panePollers = new Map<string, PanePoller>();
-
-/** One `list-panes -a` client per second per tmux client environment, shared
- *  by every exit watcher; at most one request is in flight per poller. Only
- *  watchers subscribed when a request started receive its answer. */
-function subscribePanes(sessionName: string, deliver: (observation: PaneObservation) => void): PaneWatch {
-  const env = tmuxClientEnv();
-  const key = JSON.stringify(env);
-  let poller = panePollers.get(key);
-  if (!poller) {
-    const created: PanePoller = { env, subscribers: new Map(), inFlight: false, timer: setInterval(() => pollPanes(created), 1000) };
-    poller = created;
-    panePollers.set(key, poller);
-  }
-  const owner = poller;
-  const watch: PaneWatch = {
-    close: () => {
-      if (!owner.subscribers.delete(watch) || owner.subscribers.size > 0) return;
-      clearInterval(owner.timer);
-      if (panePollers.get(key) === owner) panePollers.delete(key);
-    },
-  };
-  owner.subscribers.set(watch, { sessionName, deliver });
-  return watch;
-}
-
-function pollPanes(poller: PanePoller): void {
-  if (poller.inFlight || poller.subscribers.size === 0) return;
-  poller.inFlight = true;
-  const targets = [...poller.subscribers];
-  void runCommand('tmux', ['-u', 'list-panes', '-a', '-F', PANE_FORMAT], { env: poller.env, timeout: 3000 })
-    .then(stdout => paneSessions(stdout), (error: unknown) => classifyPaneFailure(error))
-    .then(result => {
-      for (const [watch, { sessionName, deliver }] of targets) {
-        if (!poller.subscribers.has(watch)) continue;
-        try { deliver(result instanceof Map ? paneObservation(result, sessionName) : result); } catch { /* One watcher cannot stall the others. */ }
-      }
-    })
-    .finally(() => { poller.inFlight = false; });
-}
-
-let tmuxAvailableCache: boolean | undefined;
-
-/** Probe whether tmux is installed and runnable (cached). */
-export async function isTmuxAvailable(): Promise<boolean> {
-  if (tmuxAvailableCache !== undefined) return tmuxAvailableCache;
-  try { await runTmux(['-V'], { timeout: 2000 }); return tmuxAvailableCache = true; }
-  catch { return tmuxAvailableCache = false; }
-}
 
 // ─── Backend ───────────────────────────────────────────────────────────────
 
@@ -400,51 +102,6 @@ export interface TmuxBackendOptions {
 
 function dutydeckSessionId(ownerId: string | undefined, sessionName: string): string {
   return ownerId?.startsWith('dutydeck:') ? ownerId.slice('dutydeck:'.length) : sessionName;
-}
-
-/**
- * Clean a submission capture without confusing terminal padding with input.
- * -J preserves trailing spaces. Non-cursor rows therefore lose right padding;
- * the cursor row keeps the spaces before the cursor. Native coordinates
- * are in terminal cells and refer to unjoined physical rows (-N).
- */
-export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: string, requireCursor = true, nativeCursor?: { column: number; physicalRow: string }): string | null {
-  const rows = (capture: string) => (capture.endsWith('\n') ? capture.slice(0, -1) : capture).split('\n');
-  const partialRows = rows(partialAnsi);
-  const fullRows = rows(fullCapture);
-  const cursorRow = partialRows.length - 1;
-  if (cursorRow < 0 || cursorRow >= fullRows.length) return null;
-  const ansiRow = partialRows[cursorRow]!;
-  const capturedRow = fullRows[cursorRow]!;
-  const cursor = /\x1b\[([0-9;]*)m (?:\x1b\[([0-9;]*)m|$)/.exec(ansiRow);
-  const sgrIncludes = (parameters: string | undefined, code: number) => parameters?.split(';').includes(String(code)) ?? false;
-  let beforeCursor: string;
-  if (cursor && sgrIncludes(cursor[1], 7) && (cursor[2] === undefined || sgrIncludes(cursor[2], 0) || sgrIncludes(cursor[2], 27))) {
-    beforeCursor = stripVTControlCharacters(ansiRow.slice(0, cursor.index));
-    const afterCursor = stripVTControlCharacters(ansiRow.slice(cursor.index + cursor[0].length));
-    if (!/^ *$/.test(afterCursor) || !capturedRow.startsWith(beforeCursor) || !/^ +$/.test(capturedRow.slice(beforeCursor.length))) return null;
-  } else if (nativeCursor) {
-    const { column, physicalRow } = nativeCursor;
-    if (stripVTControlCharacters(ansiRow) !== capturedRow || !capturedRow.endsWith(physicalRow)
-      || !/^─{8,} *$/.test(fullRows[cursorRow + 1] ?? '')) return null;
-    const text = physicalRow.replace(/ +$/, '');
-    const spaces = column - stringWidth(text);
-    // A fresh Claude continuation has two columns of indent but no painted cells.
-    const blankContinuation = physicalRow === '' && column === 2;
-    // tmux can omit unpainted trailing spaces even with -N. The visible
-    // cursor still measures them; keep the reconstructed text inside the box.
-    const paintedPadding = physicalRow.length - text.length;
-    const maxSpaces = paintedPadding || fullRows[cursorRow + 1]!.trimEnd().length - stringWidth(text);
-    if (!blankContinuation && (spaces < 0 || spaces > maxSpaces)) return null;
-    const prefix = capturedRow.slice(0, capturedRow.length - physicalRow.length);
-    beforeCursor = prefix + (blankContinuation ? '' : text + ' '.repeat(spaces));
-  } else {
-    return requireCursor ? null : fullCapture;
-  }
-  for (let index = 0; index < fullRows.length; index++) {
-    fullRows[index] = index === cursorRow ? beforeCursor : fullRows[index]!.replace(/ +$/, '');
-  }
-  return fullRows.join('\n') + (fullCapture.endsWith('\n') ? '\n' : '');
 }
 
 export class TmuxBackend implements PersistentSessionBackend {

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PTY_AGENT_CONTRIBUTIONS } from '../../pty-driver/src/contributions.js';
+import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/cli-adapters';
 import { bundleForTest } from '../../../tests/support/bundle-for-test.js';
 
 const cleanup: string[] = [];

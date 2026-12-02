@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentCapabilities, AgentConfig } from './index.js';
+import type { AgentCapabilities } from './session-model.js';
+import type { AgentConfig } from './agent-config.js';
 
 function isExecutableFilePosix(filePath: string): boolean {
   try {

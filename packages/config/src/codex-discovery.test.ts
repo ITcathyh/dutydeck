@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { PTY_AGENT_CONTRIBUTIONS } from '../../pty-driver/src/contributions.js';
+import { PTY_AGENT_CONTRIBUTIONS } from '@dutydeck/cli-adapters';
 import { toPublicAgent } from '@dutydeck/shared';
-import { commandExists } from '@dutydeck/transports';
+import { commandExists } from '@dutydeck/shared/execution';
 
 afterEach(() => vi.unstubAllEnvs());
 

@@ -3,11 +3,11 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
-vi.mock('../session-id/fs-scan.js', async original => {
-  const actual = await original<typeof import('../session-id/fs-scan.js')>();
+vi.mock('@dutydeck/cli-adapters/native-files', async original => {
+  const actual = await original<typeof import('@dutydeck/cli-adapters/native-files')>();
   return { ...actual, readHead: vi.fn(actual.readHead) };
 });
-import { readHead } from '../session-id/fs-scan.js';
+import { readHead } from '@dutydeck/cli-adapters/native-files';
 import { TraexTranscriptTailer, resolveTraexRolloutPath } from './traex.js';
 import { traexSegments } from './traex-segments.js';
 

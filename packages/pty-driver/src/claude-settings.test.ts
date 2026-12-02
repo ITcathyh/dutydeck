@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { claudePlanGuardMatcher, createCliAdapter } from '@dutydeck/cli-adapters';
+import { ALL_CLI_IDS, claudePlanGuardMatcher, createCliAdapter, getCliProfile } from '@dutydeck/cli-adapters';
 import { secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import type { SessionBackend } from '@dutydeck/session-backends';
-import { ClaudeSettings } from './claude-settings.js';
+import { ClaudeLaunchSettings } from '@dutydeck/cli-adapters/claude-terminal';
 import { PtyCliDriver } from './driver.js';
 
+const claudeAdapters: ReadonlySet<string> = new Set(ALL_CLI_IDS.filter(id => getCliProfile(id)?.extensions?.settings));
 const directories: string[] = [];
-const settings: ClaudeSettings[] = [];
+const settings: ClaudeLaunchSettings[] = [];
 afterEach(() => {
   for (const item of settings.splice(0)) item.cleanup();
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
@@ -19,7 +20,7 @@ const fixture = (adapterId = 'claude-code') => {
   const cwd = mkdtempSync(join(tmpdir(), 'claude-settings-test-'));
   directories.push(cwd);
   const sessionId = `ses_${randomUUID()}`;
-  const helper = new ClaudeSettings(adapterId, sessionId, cwd);
+  const helper = new ClaudeLaunchSettings(sessionId, claudeAdapters.has(adapterId));
   settings.push(helper);
   const generated = createCliAdapter(adapterId).buildArgs({ sessionId, permissionMode: 'full-trust' });
   return { cwd, helper, generated, sessionId };
@@ -121,7 +122,7 @@ describe('Claude settings composition', () => {
         hooks: [{
           type: 'command', command: "'/usr/bin/node' '/opt/dutydeck/cli.js' session native-ask", timeout: 1230,
         }],
-      }, { matcher: claudePlanGuardMatcher, hooks: [{ type: 'command', command: new ClaudeSettings('claude-code', sessionId).planGuardCommand(), timeout: 30 }] }]);
+      }, { matcher: claudePlanGuardMatcher, hooks: [{ type: 'command', command: new ClaudeLaunchSettings(sessionId).planGuardCommand(), timeout: 30 }] }]);
     } finally {
       await driver.stop();
     }
@@ -234,7 +235,7 @@ describe('Claude settings composition', () => {
     const ask = createCliAdapter('claude-code').buildArgs({ sessionId, permissionMode: 'ask' });
     expect(helper.args(user, ask, cwd)).toEqual([...user, ...ask]);
     expect(helper.args([], generated, cwd)).toEqual(generated);
-    const unrelated = new ClaudeSettings('codex', sessionId);
+    const unrelated = new ClaudeLaunchSettings(sessionId, false);
     expect(unrelated.args(user, generated, cwd)).toEqual([...user, ...generated]);
   });
 
@@ -242,7 +243,7 @@ describe('Claude settings composition', () => {
     const { cwd, helper, generated, sessionId } = fixture();
     const user = ['--settings', '{"env":{"TOKEN":"fixture-secret"}}'];
     const oldPath = helper.args(user, generated, cwd).at(-1)!;
-    const replacement = new ClaudeSettings('claude-code', sessionId, cwd);
+    const replacement = new ClaudeLaunchSettings(sessionId);
     settings.push(replacement);
     const newPath = replacement.args(user, generated, cwd).at(-1)!;
     helper.cleanup();
@@ -332,7 +333,7 @@ describe('Claude settings composition', () => {
 
   it('does not touch non-Claude adapters even when explicit agent.env is provided', () => {
     const { cwd, sessionId } = fixture();
-    const nonClaude = new ClaudeSettings('codex', sessionId);
+    const nonClaude = new ClaudeLaunchSettings(sessionId, false);
     const user = ['--custom-flag'];
     const generated = ['--codex-arg'];
     const explicitEnv = { ANTHROPIC_AUTH_TOKEN: 'should-not-leak' };
@@ -391,8 +392,8 @@ describe('Claude settings composition', () => {
   });
 });
 
-const settingsDirectory = (helper: ClaudeSettings) => dirname(helper.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!);
-const launchGuardPath = (helper: ClaudeSettings) => join(settingsDirectory(helper), 'launch-guard.json');
+const settingsDirectory = (helper: ClaudeLaunchSettings) => dirname(helper.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!);
+const launchGuardPath = (helper: ClaudeLaunchSettings) => join(settingsDirectory(helper), 'launch-guard.json');
 
 describe('Claude launch guard recovery', () => {
   it('refuses a missing launch record instead of treating historical snapshots as live wiring proof', () => {
@@ -403,7 +404,7 @@ describe('Claude launch guard recovery', () => {
     helper.args(['--settings', '{"theme":"dark"}'], generated, cwd);
     helper.args(['--settings', '{"theme":"dark"}'], generated, cwd);
 
-    const adopted = new ClaudeSettings('claude-code', sessionId, cwd);
+    const adopted = new ClaudeLaunchSettings(sessionId);
     settings.push(adopted);
     expect(adopted.launchGuardWiring()).toBeUndefined();
   });
@@ -419,7 +420,7 @@ describe('Claude launch guard recovery', () => {
     const snapshot = helper.args(['--settings', '{"theme":"dark"}'], generated, cwd).at(-1)!;
     helper.recordLaunch(['--settings', '{}'], cwd, false);
     writeFileSync(snapshot, '{');
-    const adopted = new ClaudeSettings('claude-code', sessionId, cwd);
+    const adopted = new ClaudeLaunchSettings(sessionId);
     settings.push(adopted);
     expect(adopted.launchGuardWiring()).toMatchObject({ failureBlock: false, planGuard: false, secretGuard: false });
   });
@@ -439,7 +440,7 @@ describe('Claude launch guard recovery', () => {
       if (kind === 'symlink') writeFileSync(target, JSON.stringify({ id: 'linked', failureBlock: false, planGuard: true, secretGuard: true }));
       symlinkSync(target, record);
     }
-    const adopted = new ClaudeSettings('claude-code', sessionId, cwd);
+    const adopted = new ClaudeLaunchSettings(sessionId);
     settings.push(adopted);
     expect(adopted.launchGuardWiring()).toBeUndefined();
   });
@@ -448,7 +449,7 @@ describe('Claude launch guard recovery', () => {
     const { cwd, helper, generated, sessionId } = fixture();
     const args = helper.args(['--settings', '{"theme":"dark"}'], generated, cwd);
     helper.recordLaunch(args, cwd, false);
-    const replacement = new ClaudeSettings('claude-code', sessionId, cwd);
+    const replacement = new ClaudeLaunchSettings(sessionId);
     settings.push(replacement);
     replacement.recordLaunch(args, cwd, false);
     const record = readFileSync(launchGuardPath(helper), 'utf8');

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildDutydeckRoutingBlock, createCliAdapter, pinnedSessionUuid, type CliAdapter } from '@dutydeck/cli-adapters';
 import type { NormalizedDriverEvent, PromptSegment, SessionPromptBlock } from '@dutydeck/shared';
 import { PtyBackend, type SessionBackend } from '@dutydeck/session-backends';
-import { ClaudeSettings } from './claude-settings.js';
+import { ClaudeLaunchSettings } from '@dutydeck/cli-adapters/claude-terminal';
 import { PtyCliDriver } from './driver.js';
 import { buildSessionMarker } from './session-id/index.js';
 
@@ -218,10 +218,10 @@ it('asks for a continued-conversation system prompt when resume respawns the CLI
 
 it('records the delivered blocks for an adopting driver and removes the files on cleanup', () => {
   const block = fixed('role', role);
-  const launched = new ClaudeSettings('claude-code', sessionId);
+  const launched = new ClaudeLaunchSettings(sessionId);
   const file = launched.writeSystemPrompt(role);
   launched.recordLaunch(['--append-system-prompt-file', file], directory, false, [{ kind: block.kind, digest: block.digest, chars: role.length }]);
-  const adopting = new ClaudeSettings('claude-code', sessionId);
+  const adopting = new ClaudeLaunchSettings(sessionId);
   expect(adopting.launchGuardWiring()?.systemPrompt).toEqual([{ kind: 'role', digest: block.digest, chars: role.length }]);
   adopting.cleanup();
   expect(existsSync(file)).toBe(false);

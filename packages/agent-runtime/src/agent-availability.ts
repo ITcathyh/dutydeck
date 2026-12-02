@@ -13,7 +13,7 @@ export type AgentLoginState = 'logged_in' | 'logged_out' | 'unknown';
 /** 不调用模型的登录状态检查；这个 Agent 没有对应命令时返回 undefined，下一次真实请求就是检查。 */
 export type AgentStatusCheck = (agent: AgentConfig) => Promise<AgentLoginState> | undefined;
 
-/** Claude 转写里认出的登录、凭据类失败（pty-driver transcript/claude.ts 的 apiErrorHint）。 */
+/** Claude 转写里认出的登录、凭据类失败（pty-driver transcript/claude-api-error.ts 的 apiErrorHint）。 */
 const claudeAuthCodes = new Set(['claude_api_authentication_failed', 'claude_api_oauth_org_not_allowed', 'claude_api_account_on_hold',
   'claude_api_verification_required', 'claude_api_cloud_credential_error']);
 

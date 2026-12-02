@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AgentEvent } from '@dutydeck/shared';
 import { ClaudeTranscriptTailer } from '../../../../packages/pty-driver/src/transcript/claude.js';
-import { claudeProjectDir } from '../../../../packages/pty-driver/src/cli-paths.js';
+import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
 import { renderLarkProcessElements, renderLarkResultElements } from './card-renderer.js';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';

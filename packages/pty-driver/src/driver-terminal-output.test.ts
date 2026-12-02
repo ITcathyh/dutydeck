@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { PtyBackend } from '@dutydeck/session-backends';
-import { TerminalSnapshot } from '@dutydeck/terminal-renderer';
+import { TerminalSnapshot } from './terminal-snapshot.js';
 import { OutputHandoff } from '../../session-backends/src/output-handoff.js';
 import { PtyCliDriver } from './driver.js';
 

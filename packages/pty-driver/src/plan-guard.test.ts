@@ -4,14 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createCliAdapter } from '@dutydeck/cli-adapters';
+import { ALL_CLI_IDS, createCliAdapter, getCliProfile } from '@dutydeck/cli-adapters';
 import type { AgentConfig, NormalizedDriverEvent, PermissionMode } from '@dutydeck/shared';
 import type { CliAdapter } from '@dutydeck/cli-adapters';
 import { PtyBackend, type SessionBackend } from '@dutydeck/session-backends';
-import { ClaudeSettings } from './claude-settings.js';
 import { PtyCliDriver } from './driver.js';
-import { planGuardAllowsBash, planGuardBashReason, planGuardScript, planGuardToolReason } from './plan-guard.js';
+import { ClaudeLaunchSettings, planGuardAllowsBash, planGuardBashReason, planGuardScript, planGuardToolReason } from '@dutydeck/cli-adapters/claude-terminal';
 
+const claudeAdapters: ReadonlySet<string> = new Set(ALL_CLI_IDS.filter(id => getCliProfile(id)?.extensions?.settings));
 const directories: string[] = [];
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -84,7 +84,7 @@ describe('plan guard hook command', () => {
   const run = (command: string, input: unknown) => spawnSync('sh', ['-c', command], { input: JSON.stringify(input), encoding: 'utf8' });
 
   it('is a no-op while no plan is running and blocks writes once the script exists', () => {
-    const settings = new ClaudeSettings('claude-code', randomUUID());
+    const settings = new ClaudeLaunchSettings(randomUUID());
     cleanups.push(() => settings.cleanup());
     const command = settings.planGuardCommand();
     const touch = { tool_name: 'Bash', tool_input: { command: 'touch a.txt' } };
@@ -244,14 +244,14 @@ describe('plan guard hook command', () => {
   });
 
   it('denies when the guard script cannot run', () => {
-    const settings = new ClaudeSettings('claude-code', randomUUID());
+    const settings = new ClaudeLaunchSettings(randomUUID());
     cleanups.push(() => settings.cleanup());
     settings.setPlanGuard(true);
     expect(run(settings.planGuardCommand('/nonexistent/node'), { tool_name: 'Bash', tool_input: { command: 'ls' } }).status).toBe(2);
   });
 
   it('uses active metadata to distinguish an inactive guard from an active guard whose script is missing', () => {
-    const settings = new ClaudeSettings('claude-code', randomUUID());
+    const settings = new ClaudeLaunchSettings(randomUUID());
     cleanups.push(() => settings.cleanup());
     const command = settings.planGuardCommand();
     const script = command.match(/'([^']+plan-guard\.mjs)'/)![1]!;
@@ -268,7 +268,7 @@ describe('plan guard hook command', () => {
 
   it('blocks a plan-guard timeout through PTY-generated settings only with onFailure:block', async () => {
     const cwd = temp();
-    const settings = new ClaudeSettings('claude-code', randomUUID());
+    const settings = new ClaudeLaunchSettings(randomUUID());
     cleanups.push(() => settings.cleanup());
     settings.setPlanGuard(true);
     const script = settings.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!;
@@ -294,7 +294,7 @@ describe('plan guard hook command', () => {
 
   it('keeps the legacy timeout behavior when the old Claude settings omit onFailure', async () => {
     const cwd = temp();
-    const settings = new ClaudeSettings('claude-code', randomUUID());
+    const settings = new ClaudeLaunchSettings(randomUUID());
     cleanups.push(() => settings.cleanup());
     settings.setPlanGuard(true);
     const script = settings.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!;
@@ -321,7 +321,7 @@ describe('plan guard hook command', () => {
   it('writes the script privately and verifies the hook shape with and without onFailure:block', () => {
     const cwd = temp();
     const sessionId = randomUUID();
-    const settings = new ClaudeSettings('claude-code', sessionId);
+    const settings = new ClaudeLaunchSettings(sessionId);
     cleanups.push(() => settings.cleanup());
     settings.setPlanGuard(true);
     const script = settings.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!;
@@ -357,7 +357,7 @@ describe('PTY driver plan phase', () => {
     const driver = new PtyCliDriver({ agent, adapter: createCliAdapter(adapterId), backend: backend(spawned), sessionId,
       onEvent: event => events.push(event), onExit() {}, timings: MOCK_TIMINGS });
     cleanups.push(() => driver.stop());
-    const settings = new ClaudeSettings(adapterId, sessionId, cwd);
+    const settings = new ClaudeLaunchSettings(sessionId, claudeAdapters.has(adapterId));
     const guardPath = settings.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!;
     return { driver, spawned, events, guardPath, internals: driver as unknown as { turnActive: boolean; started: boolean; lastArgs: string[] } };
   }
@@ -429,7 +429,7 @@ describe('PTY driver plan phase', () => {
 
   it('clears a guard left by an earlier driver when the next task runs normally', () => {
     const sessionId = `ses_${randomUUID()}`;
-    const earlier = new ClaudeSettings('claude-code', sessionId);
+    const earlier = new ClaudeLaunchSettings(sessionId);
     earlier.setPlanGuard(true);
     const path = earlier.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!;
     cleanups.push(() => rmSync(path.replace(/\/plan-guard\.mjs$/, ''), { recursive: true, force: true }));
@@ -457,7 +457,7 @@ describe('PTY Claude guard version compatibility', () => {
     };
     const sessionId = `ses_${randomUUID()}`;
     if (options.historicalSettings) {
-      const history = new ClaudeSettings('claude-code', sessionId);
+      const history = new ClaudeLaunchSettings(sessionId);
       history.args(['--settings', '{"theme":"dark"}'], ['--settings', '{"env":{"HISTORICAL":"yes"}}'], cwd);
     }
     const spawned = { args: [] as string[] };
@@ -507,7 +507,7 @@ describe('PTY Claude guard version compatibility', () => {
       return adopted;
     };
     const policy = join(cwd, '.dutydeck', 'security', 'sessions', `${sessionId}.json`);
-    const claudeSettings = (driver as unknown as { claudeSettings: ClaudeSettings }).claudeSettings;
+    const claudeSettings = (driver as unknown as { claudeSettings: ClaudeLaunchSettings }).claudeSettings;
     const settingsDirectory = dirname(claudeSettings.planGuardCommand().match(/'([^']+plan-guard\.mjs)'/)![1]!);
     return { driver, adopt, command, install, probeCount, cwd, sessionId, spawned, prompts, policy, launchRecord: join(settingsDirectory, 'launch-guard.json'), internals: driver as unknown as { lastArgs: string[] } };
   }

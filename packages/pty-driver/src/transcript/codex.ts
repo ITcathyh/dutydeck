@@ -24,9 +24,9 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { codexRateLimits, contextUsage, type NormalizedDriverEvent, type SessionUsageSnapshot } from '@dutydeck/shared';
-import { codexHistoryPath, codexSessionsRoot, type CliPathEnv } from '../cli-paths.js';
+import { codexHistoryPath, codexSessionsRoot, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { requireNodeSqlite, type NodeSqliteDatabase } from '../node-sqlite.js';
-import { readFirstLine, walkFiles } from '../session-id/fs-scan.js';
+import { readFirstLine, walkFiles } from '@dutydeck/cli-adapters/native-files';
 import { resolveCliSessionId } from '../session-id/index.js';
 import { CodexSessionIdLocator } from '../session-id/codex.js';
 import { JsonlTailer, type TranscriptCursor, type TranscriptEventSource } from './tail.js';

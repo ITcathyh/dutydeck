@@ -2,12 +2,12 @@
  * Tests for TerminalSnapshot: ANSI stripping, box-drawing cleanup,
  * prompt-line filtering, and viewport semantics.
  *
- * Run: pnpm vitest run packages/terminal-renderer
+ * Run: pnpm vitest run packages/pty-driver/src/terminal-snapshot.test.ts
  */
 import { describe, it, expect, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import type { TerminalScreen } from '@dutydeck/shared';
-import { TerminalSnapshot } from './index.js';
+import { TerminalSnapshot } from './terminal-snapshot.js';
 
 type SnapshotInternals = {
   serializer: { serialize(): string };

@@ -19,7 +19,7 @@
  */
 import { getCliProfile, pinnedSessionUuid } from '@dutydeck/cli-adapters';
 import { claudeFamilyCliAdapterIds } from '@dutydeck/shared';
-import { claudeProjectDirCandidates } from '../cli-paths.js';
+import { claudeProjectDirCandidates } from '@dutydeck/cli-adapters/paths';
 import { claudeMarkerCandidates, claudePinnedTranscriptPaths, findClaudeMarkerEntry } from '../claude-transcript-files.js';
 import { buildSessionMarker, isUsableMarker } from './marker.js';
 import type { SessionIdLookup, SessionIdLookupContext } from './types.js';

@@ -9,7 +9,6 @@
   "include": ["src"],
   "references": [
     { "path": "../acp-client" },
-    { "path": "../shared" },
-    { "path": "../transports" }
+    { "path": "../shared" }
   ]
 }
