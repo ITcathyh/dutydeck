@@ -27,7 +27,7 @@ const makeSession = (state: string, archivedAt?: string): Session => ({
 // 真正的问题。身份那个 span 只有 sr-only 一个类，不会被误取。
 // 语义没有变：判断仍然只有 ui.tsx:sidebarStatusVisual 一处，这组断言照旧盯它。
 function renderRow(session: Session) {
-  const { container } = render(<SessionRow session={session} active={false} onClick={() => {}}/>);
+  const { container } = render(<SessionRow session={session} active={false} onSelect={() => {}}/>);
   const row = container.querySelector('button')!;
   const dot = row.querySelector('span[aria-hidden="true"]')!;
   const label = [...row.querySelectorAll('span.sr-only')].find(span => span.className.trim() !== 'sr-only')!;
@@ -91,7 +91,7 @@ describe('SessionRow 身份信息的可达性', () => {
   const agent = { id: 'codex', name: 'Codex', protocol: 'acp', permissionMode: 'full-trust' } as const;
 
   it('Agent 名进可访问树，不只待在 title 属性里', () => {
-    const { container } = render(<SessionRow session={sessionWith()} agent={agent} active={false} onClick={() => {}}/>);
+    const { container } = render(<SessionRow session={sessionWith()} agent={agent} active={false} onSelect={() => {}}/>);
     const row = container.querySelector('button')!;
     expect(row.textContent).toContain('Codex');
     // title 仍然给鼠标用户，但它是补充而非唯一载体，两者都要在。
@@ -99,14 +99,14 @@ describe('SessionRow 身份信息的可达性', () => {
   });
 
   it('飞书来源的任务报出机器人名，本地任务不凭空提飞书', () => {
-    const lark = render(<SessionRow session={sessionWith({ source: 'lark' })} agent={agent} botName="值班机器人" active={false} onClick={() => {}}/>);
+    const lark = render(<SessionRow session={sessionWith({ source: 'lark' })} agent={agent} botName="值班机器人" active={false} onSelect={() => {}}/>);
     expect(lark.container.querySelector('button')!.textContent).toContain('值班机器人');
-    const local = render(<SessionRow session={sessionWith()} agent={agent} active={false} onClick={() => {}}/>);
+    const local = render(<SessionRow session={sessionWith()} agent={agent} active={false} onSelect={() => {}}/>);
     expect(local.container.querySelector('button')!.textContent).not.toContain('飞书');
   });
 
   it('归档任务在可访问树里标明只读', () => {
-    const { container } = render(<SessionRow session={sessionWith({ archivedAt: '2026-08-30T00:00:00.000Z' })} agent={agent} active={false} onClick={() => {}}/>);
+    const { container } = render(<SessionRow session={sessionWith({ archivedAt: '2026-08-30T00:00:00.000Z' })} agent={agent} active={false} onSelect={() => {}}/>);
     expect(container.querySelector('button')!.textContent).toContain('只读');
   });
 
@@ -116,13 +116,13 @@ describe('SessionRow 身份信息的可达性', () => {
   });
 
   it('优先展示自定义会话名称，未命名时回退到 summary prompt 与 fallback', () => {
-    const withCustomName = render(<SessionRow session={sessionWith({ name: '自定义重构' })} summary={{ sessionId: 'session-1', taskId: 't1', prompt: '原始指令', status: 'completed', queuedCount: 0, updatedAt: '' }} active={false} onClick={() => {}}/>);
+    const withCustomName = render(<SessionRow session={sessionWith({ name: '自定义重构' })} summary={{ sessionId: 'session-1', taskId: 't1', prompt: '原始指令', status: 'completed', queuedCount: 0, updatedAt: '' }} active={false} onSelect={() => {}}/>);
     expect(withCustomName.container.querySelector('button')!.textContent).toContain('自定义重构');
 
-    const withoutCustomName = render(<SessionRow session={sessionWith()} summary={{ sessionId: 'session-1', taskId: 't1', prompt: '原始指令', status: 'completed', queuedCount: 0, updatedAt: '' }} active={false} onClick={() => {}}/>);
+    const withoutCustomName = render(<SessionRow session={sessionWith()} summary={{ sessionId: 'session-1', taskId: 't1', prompt: '原始指令', status: 'completed', queuedCount: 0, updatedAt: '' }} active={false} onSelect={() => {}}/>);
     expect(withoutCustomName.container.querySelector('button')!.textContent).toContain('原始指令');
 
-    const fallbackOnly = render(<SessionRow session={sessionWith()} active={false} onClick={() => {}}/>);
+    const fallbackOnly = render(<SessionRow session={sessionWith()} active={false} onSelect={() => {}}/>);
     expect(fallbackOnly.container.querySelector('button')!.textContent).toContain('尚未获取任务目标');
   });
 });
@@ -130,7 +130,7 @@ describe('SessionRow 身份信息的可达性', () => {
 describe('SessionRow 上下文占用徽标', () => {
   const summary = (context?: RunSummary['context']): RunSummary => ({ sessionId: 'session-1', taskId: 't', prompt: '整理发布说明', status: 'completed', queuedCount: 0, updatedAt: '', ...(context ? { context } : {}) });
   const ctx = (used: number, size?: number) => ({ used, ...(size ? { size } : {}), observedAt: '2026-11-05T00:00:00.000Z' });
-  const renderBadge = (context?: RunSummary['context']) => render(<SessionRow session={makeSession('idle')} summary={summary(context)} active={false} onClick={() => {}}/>);
+  const renderBadge = (context?: RunSummary['context']) => render(<SessionRow session={makeSession('idle')} summary={summary(context)} active={false} onSelect={() => {}}/>);
 
   it('占用达到 80% 时显示徽标，文本替代和 title 都说明百分比', () => {
     renderBadge(ctx(820, 1000));
@@ -160,7 +160,7 @@ describe('SessionRow 上下文占用徽标', () => {
   });
 
   it('没有摘要时不显示徽标', () => {
-    render(<SessionRow session={makeSession('idle')} active={false} onClick={() => {}}/>);
+    render(<SessionRow session={makeSession('idle')} active={false} onSelect={() => {}}/>);
     expect(screen.queryByTestId('context-badge')).toBeNull();
   });
 });

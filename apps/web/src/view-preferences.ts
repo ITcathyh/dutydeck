@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { currentInstance } from './instance';
 
 export const viewPreferenceKey = (name: string, instance = currentInstance()) => `dutydeck:view:v1:${instance ?? '@local'}:${name}`;
@@ -10,13 +10,13 @@ export function useViewPreference<T>(name: string, initial: T, valid: (value: un
     try { const stored: unknown = JSON.parse(localStorage.getItem(key) ?? 'null'); return valid(stored) ? stored : initial; }
     catch { return initial; }
   });
-  const update = (next: T | ((current: T) => T)) => {
+  const update = useCallback((next: T | ((current: T) => T)) => {
     setValue(current => {
       const resolved = typeof next === 'function' ? (next as (current: T) => T)(current) : next;
       try { localStorage.setItem(key, JSON.stringify(resolved)); } catch { /* Preferences still work for this tab. */ }
       return resolved;
     });
-  };
+  }, [key]);
   return [value, update] as const;
 }
 

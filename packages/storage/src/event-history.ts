@@ -46,7 +46,7 @@ export function readHistoryTurns(sqlite: Database.Database, sessionId: string, f
  * The user prompts, read from the `events_user_text` index (migration 49) instead of parsing
  * every event. The expressions must match the index's text exactly, or SQLite parses each row.
  */
-const USER_TEXT = `FROM events INDEXED BY events_user_text WHERE session_id=? AND type='text' AND json_valid(data) AND json_extract(data,'$.role')='user'`;
+const USER_TEXT = `FROM events INDEXED BY events_user_text WHERE type='text' AND json_valid(data) AND json_extract(data,'$.role')='user'`;
 const OWNER = `COALESCE(task_id,json_extract(data,'$.taskId'))`;
 const BOUNDARY = `json_type(data,'$.steering') IS NULL`;
 
@@ -61,44 +61,45 @@ function completedPlaces(sqlite: Database.Database, sessionId: string, highWater
   // turns ending after `through` need not be read; the last one read may extend past it.
   // Rows stay arrays: long sessions have tens of thousands of prompts.
   const users = cachedStatement(sqlite, `SELECT sequence,id,${OWNER},${BOUNDARY},
-      substr(json_extract(data,'$.text'),1,${HISTORY_PLACE_PROMPT_LIMIT}) ${USER_TEXT} AND sequence<=? ORDER BY sequence`)
+      substr(json_extract(data,'$.text'),1,${HISTORY_PLACE_PROMPT_LIMIT}) ${USER_TEXT} AND session_id=? AND sequence<=? ORDER BY sequence`)
     .raw().all(sessionId, through) as Array<[sequence: number, id: string, owner: string | null, boundary: number, piece: string | null]>;
   // Turn k starts at the k-th boundary; the first turn also takes everything before it.
   const heads: number[] = [];
   users.forEach((user, index) => { if (user[3]) heads.push(index); });
-  const after = through < highWaterMark ? cachedStatement(sqlite, `SELECT sequence ${USER_TEXT} AND ${BOUNDARY} AND sequence>? ORDER BY sequence LIMIT 1`)
+  const after = through < highWaterMark ? cachedStatement(sqlite, `SELECT sequence ${USER_TEXT} AND session_id=? AND ${BOUNDARY} AND sequence>? ORDER BY sequence LIMIT 1`)
     .pluck().get(sessionId, through) as number | undefined : undefined;
   const end = after === undefined ? highWaterMark : after - 1;
-  // A turn ends at the last stored event before the next prompt. Sequences are usually
-  // contiguous, so that is the next prompt's predecessor; pruned holes need the real list.
-  const span = cachedStatement(sqlite, 'SELECT MIN(sequence) AS start,COUNT(*) AS count FROM events WHERE session_id=? AND sequence<=?').get(sessionId, end) as { start: number; count: number };
-  if (!span.count) return { places: [], statuses: new Map() };
-  const sequences = span.count === end - span.start + 1 ? undefined
-    : cachedStatement(sqlite, 'SELECT sequence FROM events WHERE session_id=? AND sequence<=? ORDER BY sequence').pluck().all(sessionId, end) as number[];
-  const lastBefore = (next: number) => sequences ? sequences[lowerBound(sequences, next) - 1]! : next - 1;
+  const start = cachedStatement(sqlite, 'SELECT MIN(sequence) FROM events WHERE session_id=? AND sequence<=?').pluck().get(sessionId, end) as number | null;
+  if (start === null) return { places: [], statuses: new Map() };
+  // Seek the actual predecessor of each prompt, even when an older history has sequence gaps.
+  const lastAtOrBefore = cachedStatement(sqlite, 'SELECT sequence FROM events WHERE session_id=? AND sequence<=? ORDER BY sequence DESC LIMIT 1').pluck();
   const statuses = new Map((cachedStatement(sqlite, 'SELECT id,status FROM tasks WHERE session_id=?').all(sessionId) as Array<{ id: string; status: string }>).map(task => [task.id, task.status]));
   const firstOwner = cachedStatement(sqlite, `SELECT task_id FROM events WHERE session_id=? AND sequence BETWEEN ? AND ?
     AND type IN ('text','thinking','tool_call','tool_result') AND task_id IS NOT NULL ORDER BY sequence LIMIT 1`).pluck();
   const completed = cachedStatement(sqlite, `SELECT 1 FROM events WHERE session_id=? AND sequence BETWEEN ? AND ? AND type='completed' LIMIT 1`).pluck();
   // Preparation may settle before Runtime records a user prompt. Its terminal
   // evidence cannot belong to the preceding prompted turn (or a later prompt).
-  // Only evidence up to `end` can cut a turn read here. The covering index (migration 47)
-  // filters by type without reading every event row.
+  // Only evidence up to `end` can cut a turn read here. Each terminal event
+  // seeks back from its own sequence to the closest matching prompt.
   const unprompted = cachedStatement(sqlite, `
-    WITH prompts AS (SELECT ${OWNER} AS taskId,attempt_id AS attemptId,MIN(sequence) AS first ${USER_TEXT} AND ${BOUNDARY} AND sequence<=? GROUP BY 1,2)
-    SELECT MIN(e.sequence) AS first FROM events e INDEXED BY events_session_seq_type LEFT JOIN prompts p ON p.taskId=e.task_id AND p.first<=e.sequence
-      AND (e.attempt_id IS NULL OR p.attemptId IS NULL OR p.attemptId=e.attempt_id)
+    SELECT e.sequence FROM events e INDEXED BY events_session_terminal
     WHERE e.session_id=? AND e.sequence<=? AND e.type IN ('error','completed')
-      AND ((e.task_id IS NOT NULL AND p.first IS NULL) OR (e.task_id IS NULL AND e.type='error'))
-  `).pluck().get(sessionId, end, sessionId, end) as number | null;
+      AND CASE WHEN e.task_id IS NULL THEN e.type='error' ELSE (
+        SELECT sequence ${USER_TEXT} AND session_id=e.session_id AND sequence<=e.sequence
+          AND ${BOUNDARY} AND ${OWNER}=e.task_id
+          AND (e.attempt_id IS NULL OR attempt_id IS NULL OR attempt_id=e.attempt_id)
+        ORDER BY sequence DESC LIMIT 1
+      ) IS NULL END
+    ORDER BY e.sequence LIMIT 1
+  `).pluck().get(sessionId, end) as number | undefined;
   const places: HistoryTurnPlace[] = [];
   for (let turn = 0; turn < Math.max(1, heads.length); turn++) {
     const head = heads[turn] === undefined ? undefined : users[heads[turn]!]!, nextHead = heads[turn + 1];
-    const first = turn ? head![0] : span.start;
-    const last = lastBefore(nextHead === undefined ? end + 1 : users[nextHead]![0]);
+    const first = turn ? head![0] : start;
+    const last = lastAtOrBefore.get(sessionId, nextHead === undefined ? end : users[nextHead]![0] - 1) as number;
     // Keep the entire affected boundary and its suffix canonical, including any
     // earlier completed turn sharing that boundary with a preparation failure.
-    if (unprompted !== null && last >= unprompted) break;
+    if (unprompted !== undefined && last >= unprompted) break;
     const taskId = head?.[2] ?? (firstOwner.get(sessionId, first, last) as string | undefined) ?? null;
     const status = (taskId !== null ? statuses.get(taskId) : undefined) ?? null;
     // Once an unresolved turn starts, keep its whole suffix canonical. A later
@@ -233,13 +234,6 @@ function projectTurns(sqlite: Database.Database, sessionId: string, places: Hist
       prompt: { text: range.promptText ?? '', truncated: Boolean(range.promptTruncated) }, output: { text: range.outputText ?? '', truncated: Boolean(range.outputTruncated) }, toolCount: range.toolCount, artifactReferences: artifacts, artifactReferencesTruncated: references.length > 128,
       ...(activity ? { activity } : {}) };
   });
-}
-
-/** Index of the first value that is not below `value` in an ascending list. */
-function lowerBound(values: number[], value: number) {
-  let low = 0, high = values.length;
-  while (low < high) { const middle = (low + high) >> 1; if (values[middle]! < value) low = middle + 1; else high = middle; }
-  return low;
 }
 
 function readLatestBackgroundWork(sqlite: Database.Database, sessionId: string): HistoryOutline['backgroundWork'] {

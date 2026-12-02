@@ -191,18 +191,21 @@ it('reads every outline statement through an index, never scanning or auto-index
     }
     expect(named('json_extract(data,\'$.role\')=\'user\'')).toContain('events_user_text');
     expect(named('LIMIT 129')).toContain('events_session_seq_type');
-    expect(named('WITH prompts AS')).toContain('events_session_seq_type');
+    const terminalPlan = named('INDEXED BY events_session_terminal');
+    expect(terminalPlan).toContain('events_session_terminal');
+    expect(terminalPlan).toContain('events_user_text');
+    expect(terminalPlan).not.toContain('TEMP B-TREE');
     expect(named('availableCommands') ).toContain('events_session_status');
   } finally { db.close(); }
 });
 
-it.each([46, 47])('upgrades a schema-%i database with history: events stay byte-for-byte and the outline reads through both indexes', async from => {
+it.each([46, 47, 52])('upgrades a schema-%i database with history and preserves every event', async from => {
   const directory = mkdtempSync(join(tmpdir(), `history-index-v${from}-`)); directories.push(directory);
   const path = join(directory, 'state.db');
   const db = new Database(path);
   try {
     db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL)');
-    withMigrationTransaction(db, () => { for (const migration of migrations.filter(item => item.version <= from)) { migration.up(db); db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(migration.version, '2026-11-06'); } });
+    withMigrationTransaction(db, () => { for (const migration of migrations.filter(item => item.version <= from)) { migration.up(db); db.prepare('INSERT INTO schema_migrations (version,applied_at) VALUES (?,?)').run(migration.version, '2026-11-06'); } });
     db.prepare("INSERT INTO sessions (id,agent_id,state,cwd,run_id,created_at,updated_at) VALUES ('s','agent','idle','/work','run','','')").run();
     db.prepare("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES ('t1','s','p','completed','',''),('t2','s','p','running','','')").run();
     db.prepare('INSERT INTO configs VALUES (?,?)').run('lark.inbox.cli_app.om_1', JSON.stringify({ appId: 'cli_app', event: { messageId: 'om_1', senderType: 'bot', content: '{}' }, state: 'ignored', receivedAt: '2026-11-05T00:00:00.000Z' }));
@@ -212,26 +215,29 @@ it.each([46, 47])('upgrades a schema-%i database with history: events stay byte-
     insert.run('s1', 's', 't1', 3, 'text', '3', JSON.stringify({ role: 'user', text: 'steer', steering: true }));
     insert.run('bad', 's', 't1', 4, 'text', '4', '{broken');
     insert.run('p2', 's', 't1', 6, 'text', '6', JSON.stringify({ role: 'user', text: 'second prompt' }));
-    insert.run('p3', 's', 't2', 7, 'text', '7', JSON.stringify({ role: 'user', text: 'still running' }));
+    insert.run('done', 's', 't1', 7, 'completed', '7', '{broken');
+    insert.run('p3', 's', 't2', 8, 'text', '8', JSON.stringify({ role: 'user', text: 'still running' }));
     const before = { events: db.prepare('SELECT * FROM events ORDER BY sequence').all(), configs: db.prepare('SELECT * FROM configs ORDER BY key').all() };
     const indexes = () => db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name IN ('events','configs') ORDER BY name").pluck().all() as string[];
     expect(indexes().includes('events_session_seq_type')).toBe(from >= 47);
-    expect(indexes()).not.toContain('events_user_text');
+    expect(indexes().includes('events_user_text')).toBe(from >= 49);
+    expect(indexes()).not.toContain('events_session_terminal');
     // Reads name their indexes, so an unmigrated database cannot silently fall back to parsing every event.
-    expect(() => readHistoryOutline(db, 's')).toThrow(from >= 47 ? /no such index: events_user_text/ : /no such index/);
+    expect(() => readHistoryOutline(db, 's')).toThrow(from >= 49 ? /no such index: events_session_terminal/ : /no such index: events_user_text/);
     runMigrations(db);
     expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all()).toEqual(migrations.map(migration => migration.version));
     expect(db.prepare('SELECT * FROM events ORDER BY sequence').all()).toEqual(before.events);
     expect(db.prepare('SELECT * FROM configs ORDER BY key').all()).toEqual(before.configs);
-    expect(indexes()).toEqual(expect.arrayContaining(['events_session_seq_type', 'events_user_text', 'config_lark_inbox_state', 'config_lark_inbox_ignored']));
+    expect(indexes()).toEqual(expect.arrayContaining(['events_session_seq_type', 'events_user_text', 'events_session_terminal', 'config_lark_inbox_state', 'config_lark_inbox_ignored']));
+    expect(db.prepare('SELECT compatible_reader_version FROM schema_migrations WHERE name=?').pluck().get('history_terminal_event_index')).toBe(52);
     expect(db.pragma('foreign_key_check')).toEqual([]);
     expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
     // Only parseable user messages enter the prompt index.
     expect(db.prepare(`SELECT id FROM events INDEXED BY events_user_text WHERE session_id='s' AND type='text' AND json_valid(data) AND json_extract(data,'$.role')='user' ORDER BY sequence`).pluck().all()).toEqual(['p1', 's1', 'p2', 'p3']);
     const expected = readLegacyHistoryOutline(db, 's');
-    expect(expected.turns.map(turn => [turn.id, turn.firstSequence, turn.lastSequence])).toEqual([['p1', 1, 4], ['p2', 6, 6]]);
+    expect(expected.turns.map(turn => [turn.id, turn.firstSequence, turn.lastSequence])).toEqual([['p1', 1, 4], ['p2', 6, 7]]);
     expect(readHistoryOutline(db, 's')).toEqual(expected);
-    expect(readHistoryOutline(db, 's', { tail: 1 })).toEqual({ ...expected, turns: expected.turns.slice(1), places: [['p1', 1, 4, 't1', 'first promptsteer'], ['p2', 6, 6, 't1', 'second prompt']] });
+    expect(readHistoryOutline(db, 's', { tail: 1 })).toEqual({ ...expected, turns: expected.turns.slice(1), places: [['p1', 1, 4, 't1', 'first promptsteer'], ['p2', 6, 7, 't1', 'second prompt']] });
   } finally { db.close(); }
   // Opening the upgraded file again neither re-runs nor fails a migration.
   for (let open = 0; open < 2; open++) {

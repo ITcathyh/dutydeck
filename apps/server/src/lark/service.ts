@@ -12,7 +12,7 @@ import type { ContactIdType, ContactUser } from './owner-identity.js';
 import { executeWithLarkGate, resolveLarkGateConfig, LarkCircuitOpenError } from './api-gate.js';
 import { buildLarkCardActions, buildLarkCardDetailButton, buildLarkCardFollowUpActions, safeLarkWebUrl, type LarkCardCapabilities } from './card-actions.js';
 import { larkSessionDetailUrl } from './detail-link.js';
-import { clipCardField, collapsiblePanel, countCardComponents } from './card-elements.js';
+import { clipCardField, collapsiblePanel, countCardComponents, countCodePoints, takeCodePoints } from './card-elements.js';
 import type { LarkScenarioRecallLine } from './scenario-recall.js';
 import { larkConclusionHeadline, larkElapsedLabel, larkStoppedAtLabel, larkUserStatus } from './card-status.js';
 
@@ -330,18 +330,22 @@ const foldHeadMax = 1_200;
 const foldMinRest = 200;
 export const splitLongResult = (text: string): [string, string] | undefined => {
   if (text.length <= foldThreshold) return undefined;
-  const boundaries: number[] = [];
-  const lines = text.split('\n');
+  let cut: number | undefined;
   let offset = 0;
   let inFence = false;
-  for (let index = 0; index < lines.length - 1; index++) {
-    const line = lines[index]!;
-    offset += line.length + 1;
+  while (offset < foldHeadMax) {
+    const newline = text.indexOf('\n', offset);
+    if (newline < 0 || newline >= foldHeadMax) break;
+    const line = text.slice(offset, newline);
+    offset = newline + 1;
     if (/^\s*(?:```|~~~)/.test(line)) inFence = !inFence;
-    else if (!inFence && !line.trim() && lines[index + 1]!.trim()) boundaries.push(offset);
+    else if (!inFence && offset >= 150 && !line.trim()) {
+      const nextNewline = text.indexOf('\n', offset);
+      if (!/\S/.test(text.slice(offset, nextNewline < 0 ? undefined : nextNewline))) continue;
+      cut = offset;
+      if (cut >= foldHeadTarget) break;
+    }
   }
-  const cut = boundaries.find(position => position >= foldHeadTarget && position <= foldHeadMax)
-    ?? [...boundaries].reverse().find(position => position < foldHeadTarget && position >= 150);
   if (cut === undefined || text.length - cut < foldMinRest) return undefined;
   return [text.slice(0, cut), text.slice(cut)];
 };
@@ -366,7 +370,7 @@ const foldLongResult = (element: Record<string, unknown>): Array<Record<string, 
   const parts = splitLongResult(element.content);
   if (!parts) return [element];
   const [head, rest] = parts;
-  const restChars = Array.from(rest.trim()).length;
+  const restChars = countCodePoints(rest.trim());
   const approx = (restChars >= 1_000 ? Math.round(restChars / 100) * 100 : Math.max(10, Math.round(restChars / 10) * 10)).toLocaleString('en-US');
   return [
     { ...element, content: head },
@@ -383,6 +387,7 @@ const foldLongResult = (element: Record<string, unknown>): Array<Record<string, 
  * 代码块和行内代码里的原样保留。只改卡面：落库的结果元素和附件仍是原文。
  */
 export const larkCardResultMarkdown = (text: string) => {
+  if (!text.includes('](')) return text;
   let inFence = false;
   const localTarget = (target: string) => /^(?:[/~]|file:\/\/)/i.test(target) || (!/^[a-z][a-z0-9+.-]*:/i.test(target) && !target.startsWith('//'));
   return text.split('\n').map(line => {
@@ -399,6 +404,7 @@ export const larkCardResultMarkdown = (text: string) => {
 const needsYouLine = /^\s*(?:[-*+]\s+)?(?:\*\*)?需要你[：:]/;
 /** 结论里以「需要你：」开头的行：卡上单独渲染成醒目块，不留在正文里（代码块里的不算）。 */
 export const larkCardNeedsYou = (text: string): { body: string; needs: string[] } => {
+  if (!text.includes('需要你')) return { body: text, needs: [] };
   let inFence = false;
   const needs: string[] = [];
   const kept = text.split('\n').filter(line => {
@@ -529,7 +535,7 @@ export function boundLarkCardElements(elements: Array<Record<string, unknown>>):
     return [
       ...mainElements.filter(element => element.element_id === 'task_report'),
       ...meta,
-      { tag: 'markdown', element_id: 'final_output', content: fallbackText.length > 4_000 ? `${Array.from(fallbackText).slice(0, 3_999).join('')}…` : fallbackText, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
+      { tag: 'markdown', element_id: 'final_output', content: fallbackText.length > 4_000 ? `${takeCodePoints(fallbackText, 3_999)}…` : fallbackText, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
       { tag: 'markdown', element_id: 'dutydeck_snapshot_omission', content: "<font color='grey'>卡片内容超过本地安全预算，过程记录已收起。</font>", text_size: 'x-small', margin: '8px 0px 0px 0px' }
     ];
   }
@@ -1103,9 +1109,11 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
   };
   const mainElements = [...sourceMainElements];
   const omission: TraceOmission = { noticeId: 'dutydeck_omission', omittedGroups: 0 };
-  let card = assemble(mainElements);
-  while (!withinLimits(card) && trimOldestTraceGroup(mainElements, omission)) card = assemble(mainElements);
-  if (withinLimits(card)) return card;
+  for (;;) {
+    const card = assemble(mainElements);
+    if (withinLimits(card)) return card;
+    if (!trimOldestTraceGroup(mainElements, omission)) break;
+  }
   const fallbackText = String((sourceMainElements.find(element => element.element_id === 'final_output') as Record<string, unknown> | undefined)?.content
     ?? (sourceMainElements.find(element => element.tag === 'markdown' && !metaIds.has(String(element.element_id ?? ''))) as Record<string, unknown> | undefined)?.content
     ?? content ?? '内容过长');
@@ -1115,7 +1123,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     ...controls,
     ...sourceMainElements.filter(element => element.element_id === 'task_report'),
     ...sourceMainElements.filter(element => metaIds.has(String(element.element_id ?? ''))),
-    { tag: 'markdown', content: fallbackText.length > 4_000 ? `${Array.from(fallbackText).slice(0, 3_999).join('')}…` : fallbackText, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
+    { tag: 'markdown', content: fallbackText.length > 4_000 ? `${takeCodePoints(fallbackText, 3_999)}…` : fallbackText, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
     { tag: 'markdown', element_id: 'dutydeck_fallback_omission', content: "<font color='grey'>卡片内容超过本地安全预算，过程记录已收起。</font>", text_size: 'x-small', margin: '8px 0px 0px 0px' }
   ]);
   if (withinLimits(fallbackCard)) return fallbackCard;

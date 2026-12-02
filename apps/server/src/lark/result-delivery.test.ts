@@ -106,6 +106,8 @@ describe('separate process and complete result messages', () => {
     expect(service.replyFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: 'om_question', replyInThread: true, fileKey: 'file_full' }));
     expect(service.reply).toHaveBeenCalledOnce();
     const summary = service.reply.mock.calls[0]![0];
+    expect(summary.elements.find((element: any) => element.element_id === 'final_output')?.content)
+      .toBe(`**正文开头节选（非完整结论）**\n\n${Array.from(text).slice(0, 700).join('')}…`);
     expect(summary.idempotencyKey).not.toBe(service.replyFile.mock.calls[0]![0].idempotencyKey);
     const card = buildLarkCard(summary);
     expect(card.header.title.content).toBe('创建机器人');

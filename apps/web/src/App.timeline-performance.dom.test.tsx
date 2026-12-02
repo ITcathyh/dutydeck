@@ -7,6 +7,7 @@ import { api, type DockEvent, type Session } from './api';
 import * as composerUtils from './composer-utils';
 import { mergeReconciledEvents, type EventWindow } from './event-history';
 import type { TimelineViewProps } from './components/TimelineView';
+import * as ui from './components/ui';
 import { useDockStore } from './store';
 import { resetComposerDrafts } from './composer-draft';
 
@@ -125,11 +126,13 @@ it('memoizes event derivations across input and inspection while refreshing live
   render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
   await screen.findByRole('textbox', { name: '消息' });
   await waitFor(() => expect(client.isFetching()).toBe(0));
+  const sidebarStatus = vi.spyOn(ui, 'sidebarStatusVisual');
   const count = () => [vi.mocked(composerUtils.currentContextStats).mock.calls.length, vi.mocked(composerUtils.commandsFromEvent).mock.calls.length];
   const beforeInput = count();
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '/before' } });
   expect(await screen.findByRole('button', { name: /\/before.*initial command/ })).toBeTruthy();
   expect(count()).toEqual(beforeInput);
+  expect(sidebarStatus).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'draft remains' } });
   await userEvent.click(screen.getByRole('button', { name: '查看验证证据' }));
   const inspector = await screen.findByRole('dialog', { name: '结果检视' });
@@ -144,6 +147,7 @@ it('memoizes event derivations across input and inspection while refreshing live
     client.setQueryData<EventWindow>(['events', 's1'], previous => mergeReconciledEvents(previous, [event(4, { state: 'usage', used: 100, size: 1000 }), event(5, { state: 'commands', availableCommands: [{ name: 'after', description: 'updated command' }] })]));
   });
   await waitFor(() => expect(contextMeter()).toBe('10'));
+  expect(sidebarStatus).not.toHaveBeenCalled();
   expect(within(inspector).getByText('已压缩 500 token')).toBeTruthy();
   const afterEvents = count();
   expect(afterEvents).toEqual(beforeInput.map(value => value + 1));

@@ -4,6 +4,7 @@ import type { ConfigRepository } from '@dutydeck/shared';
 import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI, reactionDedupeKey, type ReactionRecord } from './reaction-records.js';
 import { isLarkReplyTargetUnavailable, larkFailureKind } from './api-gate.js';
 import { isLarkMessageUnupdatable } from './card-renderer.js';
+import { takeCodePoints } from './card-elements.js';
 import { buildLarkCard, larkCardFinalOutputText, larkCardShownResult, LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from './service.js';
 import type { StoredLarkConfig } from './config.js';
 import { larkTaskAgentGuid } from './task-agent.js';
@@ -402,7 +403,7 @@ export async function prepareLarkResult(
       idempotencyKey: `result_file_${createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 36)}`
     }, log, store, beforeSend);
     attachmentMessageId = file.messageId;
-    const head = Array.from(String(output)).slice(0, 700).join('');
+    const head = takeCodePoints(String(output), 700);
     // 节选可能切在代码块中间，补上收尾的围栏。
     const excerpt = (head.match(/^\s*(?:```|~~~)/gm)?.length ?? 0) % 2 ? `${head}…\n\`\`\`` : `${head}…`;
     // An exact excerpt is not a business-outcome summary. Keep it explicitly

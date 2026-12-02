@@ -5,6 +5,8 @@
 // 待处理直接写明审批或回答，其余具体原因作副标题；内部状态的映射只在这一处。
 // 本模块必须保持纯函数、不 import service.ts / card-renderer.ts（它们会反过来 import 本模块）。
 
+import { takeCodePoints } from './card-elements.js';
+
 export type LarkUserStatus = 'running' | 'attention' | 'completed' | 'failed' | 'interrupted';
 
 // 标题栏颜色按 5 类状态：进行中 blue、待处理 orange、已完成 green、失败 red、已中断 grey。
@@ -120,8 +122,11 @@ export function larkConclusionHeadline(markdown: unknown, maxChars = 120): strin
   if (typeof markdown !== 'string') return undefined;
   let inFence = false;
   let skipped = 0;
-  for (const raw of markdown.split('\n')) {
-    const line = raw.trim();
+  for (let start = 0; start < markdown.length;) {
+    const newline = markdown.indexOf('\n', start);
+    const end = newline < 0 ? markdown.length : newline;
+    const line = markdown.slice(start, end).trim();
+    start = end + 1;
     if (/^(?:```|~~~)/.test(line)) { inFence = !inFence; continue; }
     // 整行只有一个加粗短语（「**最终答复**」）是栏目标签，真正的结论在它下面。
     if (inFence || !line || line.startsWith('|') || /^\*\*[^*：:。！？.!?]{1,12}\*\*$/.test(line) || /^(?:[-*_]\s*){3,}$/.test(line) || needsYouLine.test(line.replace(/^(?:[-*+]\s+)/, ''))) continue;
@@ -142,8 +147,8 @@ export function larkConclusionHeadline(markdown: unknown, maxChars = 120): strin
         if (++skipped >= headlineCandidates) return undefined;
         continue;
       }
-      const characters = Array.from(sentence);
-      return characters.length <= maxChars ? sentence : `${characters.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
+      return takeCodePoints(sentence, maxChars).length === sentence.length ? sentence
+        : `${takeCodePoints(sentence, Math.max(1, maxChars - 1)).trimEnd()}…`;
     }
   }
   return undefined;

@@ -166,7 +166,8 @@ export class JsonlTailer implements TranscriptEventSource {
     const generation = this.generation;
     const path = this.currentPath && !this.watchForSwitch ? this.currentPath : this.resolvePath(this.currentPath);
     const size = path ? this.fileSize(path) : undefined;
-    const previousSize = this.currentPath ? this.fileSize(this.currentPath) : undefined;
+    let previousSize: number | undefined;
+    if (this.currentPath) previousSize = this.currentPath === path ? size : this.fileSize(this.currentPath);
     const work = this.work.then(async () => {
       if (generation !== this.generation) return;
       if (this.failure) throw this.failure;

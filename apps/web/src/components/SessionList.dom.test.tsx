@@ -63,6 +63,17 @@ describe('SessionList 会话置顶', () => {
     await togglePin(view.container, '旧任务', '置顶');
     expect(order(view.container)).toEqual(['旧任务', '新任务', '中间任务']);
   });
+
+  it('keeps ordering and row status current when a session snapshot changes', () => {
+    const view = render(<SessionList {...baseProps} open sessions={rows}/>);
+    expect(order(view.container)).toEqual(['新任务', '中间任务', '旧任务']);
+    const updated = [{ ...rows[0]!, updatedAt: '2026-10-20T08:05:00Z' }, ...rows.slice(1)];
+    view.rerender(<SessionList {...baseProps} open sessions={updated}/>);
+    expect(order(view.container)).toEqual(['旧任务', '新任务', '中间任务']);
+    view.rerender(<SessionList {...baseProps} open sessions={[{ ...updated[0]!, state: 'waiting_for_answer' }, ...rows.slice(1)]}/>);
+    const live = screen.getByRole('region', { name: '进行中任务' });
+    expect(within(live).getByRole('button', { name: /旧任务.*等你回答/ })).toBeTruthy();
+  });
 });
 
 describe('SessionList mobile accessibility', () => {

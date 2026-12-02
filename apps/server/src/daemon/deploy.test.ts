@@ -252,7 +252,9 @@ describe('生产依赖资产过滤', () => {
     ['dep-a', 'index.d.ts', false],
     ['dep-a', 'nested/index.d.cts', false],
     ['dep-a', 'nested/index.d.mts', false],
-    ['dep-a', 'index.d.ts.map', true],
+    ['dep-a', 'index.d.ts.map', false],
+    ['dep-a', 'nested/index.d.cts.map', false],
+    ['dep-a', 'nested/index.d.mts.map', false],
     ['dep-a', 'index.js.map', true],
     ['@larksuiteoapi/node-sdk', 'es/index.js', false],
     ['@larksuiteoapi/node-sdk', 'types/runtime.js', false],
@@ -464,7 +466,7 @@ describe('dutydeck deploy', () => {
     const baseline = inventory(store);
     const key = (id: string, name: string, path: string) => `${id}/node_modules/${name}/${path}`;
     const omitted = [
-      ...['index.d.ts', 'index.d.cts', 'index.d.mts', 'nested/index.d.ts'].map(path => key(depA, 'dep-a', path)),
+      ...['index.d.ts', 'index.d.cts', 'index.d.mts', 'index.d.ts.map', 'nested/index.d.ts'].map(path => key(depA, 'dep-a', path)),
       key(depB, 'dep-b', 'index.d.ts'),
       ...['lib/index.d.ts', 'es/index.js', 'types/runtime.js', 'types/index.d.ts'].map(path => key(lark, larkName, path)),
       key(sqlite, sqliteName, 'deps/sqlite3/sqlite3.c'),
