@@ -1,4 +1,5 @@
 import type { InboxAction, InboxItem, InboxItemKind } from '../api';
+import { errorMessage } from '../lib/errors';
 
 export type InboxResult =
   | { state: 'running' }
@@ -20,7 +21,7 @@ const staleCodes = new Set([
 
 export function classifyInboxFailure(error: unknown): Exclude<InboxResult, { state: 'running' | 'ok' }> {
   const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   return typeof code === 'string' && staleCodes.has(code) ? { state: 'stale', message } : { state: 'failed', message };
 }
 

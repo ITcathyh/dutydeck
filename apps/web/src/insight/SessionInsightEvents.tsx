@@ -4,8 +4,10 @@ import { useQuery } from '@tanstack/react-query';
 import { traceKinds, type TraceEvent } from '@dutydeck/shared';
 import { type InsightEventFilters } from '../api';
 import { currentInstance } from '../lib/instance';
-import { Banner, Button, Select, Spinner } from '../ui/primitives';
-import { formatTime, metricTitle, traceKindLabels, traceResultLabels } from './SessionInsightShared';
+import { Button, Select, Spinner } from '../ui/primitives';
+import {metricTitle, traceKindLabels, traceResultLabels } from './SessionInsightShared';
+import { formatRecordedTime } from '../lib/format-time';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 const EVENT_PAGE_LIMIT = 100;
 
@@ -31,7 +33,7 @@ function EventRow({ event, highlighted }: { event: TraceEvent; highlighted: bool
       {event.resultStatus && <span className={`shrink-0 text-meta font-medium ${event.resultStatus === 'failure' ? 'text-danger' : event.resultStatus === 'success' ? 'text-success' : 'text-subtle'}`}>
         {traceResultLabels[event.resultStatus]}
       </span>}
-      <span className="ml-auto shrink-0 text-meta text-subtle">{event.timestamp ? formatTime(event.timestamp) : '无时间'}</span>
+      <span className="ml-auto shrink-0 text-meta text-subtle">{event.timestamp ? formatRecordedTime(event.timestamp) : '无时间'}</span>
       {event.durationMs?.value != null && <span className="shrink-0 text-meta text-subtle" title={metricTitle(event.durationMs)}>{event.durationMs.value.toFixed(0)} ms</span>}
       {tokenText && <span className="basis-full text-meta text-secondary">{tokenText}</span>}
     </button>
@@ -160,7 +162,7 @@ export function SessionInsightEvents({ sessionId, snapshotId, locateEventId, onL
       {locateMissed && <span className="text-meta text-danger">该证据不在当前快照中；可清除筛选后重试。</span>}
     </div>
     {events.isPending && <Spinner label="正在读取事件…"/>}
-    {events.isError && <Banner tone="danger" action={{ label: '重试', onClick: () => void events.refetch() }}>事件读取失败：{events.error.message}</Banner>}
+    {events.isError && <QueryErrorBanner query={events}>事件读取失败：{events.error.message}</QueryErrorBanner>}
     {events.data && <>
       <p className="text-meta text-subtle">快照 {snapshotId} · 匹配 {events.data.totalMatching.toLocaleString('zh-CN')} 条 · 第 {page + 1} 页</p>
       {events.data.items.length === 0

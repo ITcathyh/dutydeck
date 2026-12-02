@@ -1,5 +1,5 @@
 export { api } from './api/index';
-export { ApiError, UNAUTHORIZED_EVENT, hasShareToken, setShareToken, withShareToken } from './api/client';
+export { ApiError, isApiConflict, UNAUTHORIZED_EVENT, hasShareToken, setShareToken, withShareToken } from './api/client';
 export { agentConfigApi, agentModelSettingsApi } from './api/agents';
 export type { Agent, AgentConfigSettings, AgentModelSettings } from './api/agents';
 export { RUN_SUMMARY_ENDPOINT, artifactSnapshotsApi, eventsUrl } from './api/sessions';
@@ -68,7 +68,8 @@ export type {
   UpdateCollaborationFollowupInput,
   UpdateCollaborationMandateInput
 } from './api/collaboration';
-export { insightApi, insightQueryKeys } from './api/insight';
+export { insightApi } from './api/insight';
+export { insightQueryKeys } from './queries/keys';
 export type { InsightEventFilters, InsightSummaryFilters } from './api/insight';
 export { pluginBindingsApi } from './api/plugins';
 export type {

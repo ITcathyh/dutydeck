@@ -1,3 +1,4 @@
+import { formatZhDateTime } from '../lib/format-time';
 import { MatterDetails } from './MatterDetails';
 import { InboxPanel } from '../inbox/InboxPanel';
 import { inboxCoveredSessionIds } from '../inbox/inbox-model';
@@ -114,7 +115,7 @@ function TaskRow({ session, summary, agent, section, onSelect, selection }: {
       </span>
     </span>
     <span className="col-span-2 flex shrink-0 items-center justify-between gap-1 text-caption text-subtle sm:flex-col sm:items-end">
-      <span title={updatedAt ? new Date(updatedAt).toLocaleString('zh-CN') : undefined}>更新于 {relativeTime}</span>
+      <span title={updatedAt ? formatZhDateTime(updatedAt) : undefined}>更新于 {relativeTime}</span>
       {session.state === 'waiting_for_permission' && <span className="font-medium text-action sm:hidden">查看审批 →</span>}
     </span>
     <ArrowRight aria-hidden="true" size={16} className="hidden shrink-0 text-subtle transition-[color,transform] duration-fast ease-out group-hover:translate-x-0.5 group-hover:text-action sm:block"/>

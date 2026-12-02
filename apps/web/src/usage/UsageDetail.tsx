@@ -1,3 +1,4 @@
+import { formatZhDateTime24h } from '../lib/format-time';
 import { usageReportQuery, usageTasksQuery } from '../queries';
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -5,6 +6,7 @@ import { usageUnknownModel, type UsageTaskRow } from '@dutydeck/shared';
 import { type UsageGroupResponse as UsageGroup, type UsageReportQuery, type UsageTotalsResponse as UsageTotals } from '../api';
 import { Badge, Banner, Button, Card, EmptyState, Field, Input, Select, Spinner } from '../ui/primitives';
 import { count, usageText, usd } from './usageFormat';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 const PAGE_SIZE = 20;
 const MAX_FILLED_DAYS = 120;
@@ -69,7 +71,7 @@ function TaskList({ page, total, offset, setOffset, loading, botName, onOpenTask
         <span className="min-w-0 space-y-0.5">
           <Button size="sm" onClick={() => onOpenTask?.(task.sessionId)} aria-label={`打开任务 ${task.taskId}`}>{task.taskId}</Button>
           <span className="block text-caption text-secondary">
-            {new Date(task.lastRecordedAt).toLocaleString('zh-CN', { hour12: false })} · {botName(task.appId)} · {task.agentId} · {task.origin} · {task.models.length ? task.models.join('、') : unknownModelLabel}
+            {formatZhDateTime24h(task.lastRecordedAt)} · {botName(task.appId)} · {task.agentId} · {task.origin} · {task.models.length ? task.models.join('、') : unknownModelLabel}
             {task.subStepEntries ? ` · 含 ${count(task.subStepEntries)} 条子步骤记录` : ''}
           </span>
         </span>
@@ -119,7 +121,7 @@ export function UsageDetail({ botName, onOpenTask }: { botName(appId?: string): 
       <Field label="来源"><Select value={filter.origin} onChange={event => change({ origin: event.target.value })}><option value="">全部来源</option>{(data?.options.origins ?? []).map(id => <option key={id} value={id}>{id}</option>)}</Select></Field>
     </form>
     {invalidDateRange ? <Banner tone="warning">开始日期不能晚于结束日期；开始日与结束日可以是同一天。</Banner>
-      : report.isError ? <Banner tone="danger" action={{ label: '重试', onClick: () => void report.refetch() }}>用量明细读取失败：{report.error.message}</Banner>
+      : report.isError ? <QueryErrorBanner query={report}>用量明细读取失败：{report.error.message}</QueryErrorBanner>
         : !data ? <Spinner label="正在读取用量明细…"/>
           : <>
             <Card as="section" tone="muted" padding="md" className="space-y-1" aria-label="明细合计">
@@ -136,7 +138,7 @@ export function UsageDetail({ botName, onOpenTask }: { botName(appId?: string): 
               <Breakdown title="按来源" rows={data.origins as UsageGroup[]} label={row => row.origin ?? '未记录'}/>
               <TaskList page={tasks.data?.tasks ?? []} total={tasks.data?.total ?? 0} offset={offset} setOffset={setOffset} loading={tasks.isPending || tasks.isFetching} botName={botName} onOpenTask={onOpenTask}/>
             </>}
-            {tasks.isError && <Banner tone="danger" action={{ label: '重试', onClick: () => void tasks.refetch() }}>任务明细读取失败：{tasks.error.message}</Banner>}
+            {tasks.isError && <QueryErrorBanner query={tasks}>任务明细读取失败：{tasks.error.message}</QueryErrorBanner>}
           </>}
   </div>;
 }

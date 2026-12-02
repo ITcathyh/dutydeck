@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type DockEvent } from '../api';
 import { createCompleteHistoryProjector, loadHistoryRange, type EventWindow } from './event-history';
 import { createRawLogProjector, hasRawText } from './raw-log';
+import { errorMessage } from '../lib/errors';
 
 /** `tail` reads summaries of only the newest completed turns plus every turn's place; earlier summaries load per page. */
 export function useEventHistory(sessionId: string | undefined, enabled: boolean, tail?: number) {
@@ -25,7 +26,7 @@ export function useEventHistory(sessionId: string | undefined, enabled: boolean,
       const all = highWaterMark > 0 ? await loadHistoryRange(sessionId, 0, highWaterMark, controller.signal) : [];
       if (!controller.signal.aborted) { setRawEvents(all); return all; }
     } catch (error) {
-      if (!controller.signal.aborted) setRawError(error instanceof Error ? error.message : String(error));
+      if (!controller.signal.aborted) setRawError(errorMessage(error));
     } finally {
       if (rawRequest.current === controller) { rawRequest.current = undefined; setLoadingRaw(false); }
     }

@@ -23,8 +23,6 @@ import { instanceApiUrl } from '../lib/instance';
 export type InsightEventFilters = Pick<SessionInsightEventsQuery, 'kind' | 'tool' | 'result'> & { cursor?: string; limit?: number };
 export type InsightSummaryFilters = Partial<Omit<SessionInsightSummaryQuery, 'cursor'>> & { cursor?: string };
 
-export { insightQueryKeys } from '../queries/keys';
-
 const insightEventsUrl = (sessionId: string, query: { snapshotId: string } & InsightEventFilters) => {
   const params = new URLSearchParams();
   params.set('snapshotId', query.snapshotId);

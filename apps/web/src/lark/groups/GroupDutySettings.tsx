@@ -1,9 +1,11 @@
+import { formatLocalDateTime } from '../../lib/format-time';
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Check } from 'lucide-react';
 import { scenarioPreviewLimits, type ScenarioParam } from '@dutydeck/shared';
-import { ApiError, collaborationApi, type CollaborationDuty, type CollaborationScenario, type UpdateCollaborationDutyInput } from '../../api';
+import { isApiConflict, collaborationApi, type CollaborationDuty, type CollaborationScenario, type UpdateCollaborationDutyInput } from '../../api';
 import { Banner, Button, Field, Input, Select } from '../../ui/primitives';
+import { errorMessage } from '../../lib/errors';
 
 type Responder = 'none' | 'self' | 'other';
 /** 一个场景包的草稿：参数按输入框里的文字存，提交时再按类型转换。 */
@@ -91,7 +93,7 @@ function ScenarioPreview({ appId, chatId, id, params, draftRevision, savedRevisi
           {result.messages.length > 0 && <ul className="divide-y divide-subtle">
             {result.messages.map(item => <li key={item.messageId} className="space-y-1 py-2">
               <div className="text-subtle">
-                <time dateTime={item.at}>{new Date(item.at).toLocaleString()}</time>
+                <time dateTime={item.at}>{formatLocalDateTime(item.at)}</time>
                 {' · '}{item.senderKind === 'bot' ? '机器人' : item.senderKind === 'human' ? '真人' : '未知发送者'}
                 {' · '}{item.matched ? item.reason === 'participation_observes' || result.mode === 'model' ? '候选' : '会接手' : '跳过'}{' · '}{item.detail}
               </div>
@@ -148,8 +150,8 @@ export function GroupDutySettings({ appId, chatId, botName, duty, scenarios, onS
         : { tone: 'success', text: '群分工已保存。' });
       await onSaved();
     },
-    onError: failure => setError(failure instanceof ApiError && failure.code === 'COLLABORATION_REVISION_CONFLICT'
-      ? '群分工已被修改，请放弃修改后重新编辑。' : failure instanceof Error ? failure.message : '保存失败')
+    onError: failure => setError(isApiConflict(failure, ['COLLABORATION_REVISION_CONFLICT'])
+      ? '群分工已被修改，请放弃修改后重新编辑。' : errorMessage(failure, '保存失败'))
   });
 
   return (

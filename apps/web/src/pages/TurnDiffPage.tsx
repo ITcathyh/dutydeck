@@ -1,3 +1,4 @@
+import { formatLocalDateTime } from '../lib/format-time';
 import { turnDiffQuery } from '../queries';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -98,7 +99,7 @@ export function TurnDiffContent({ sessionId, taskId, shared, embedded = false, r
       </div>
       <div className="mx-auto w-full max-w-4xl px-3 pb-2 text-caption text-subtle sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>本轮快照 · {taskId}{diff.data.finishedAt ? ` · ${new Date(diff.data.finishedAt).toLocaleString()}` : ''}</span>
+          <span>本轮快照 · {taskId}{diff.data.finishedAt ? ` · ${formatLocalDateTime(diff.data.finishedAt)}` : ''}</span>
           <span><strong>{seenCount} / {files.length} 已查看</strong> · 已查看标记仅对所示文件版本有效</span>
         </div>
         {files.length > 0 && <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted"><div className="h-full bg-action transition-all" style={{ width: `${(seenCount / files.length) * 100}%` }}/></div>}

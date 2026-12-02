@@ -1,3 +1,4 @@
+import { formatZhDateTime } from '../lib/format-time';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CornerDownLeft, Search } from 'lucide-react';
 import type { Agent, RunSummary, Session } from '../api';
@@ -240,7 +241,7 @@ function TaskOption({ optionRef, match, summary, agent, optionId, active, onHove
       <span className="block truncate text-body font-medium text-primary" title={goal}>{goal}</span>
       <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-secondary">
         <span>{sessionWorkspaceName(session)}</span><span aria-hidden="true">·</span><span>{agent?.name ?? session.agentId}</span>
-        <span aria-hidden="true">·</span><span title={updatedAt ? new Date(updatedAt).toLocaleString('zh-CN') : undefined}>更新于 {formatRelativeTime(updatedAt)}</span>
+        <span aria-hidden="true">·</span><span title={updatedAt ? formatZhDateTime(updatedAt) : undefined}>更新于 {formatRelativeTime(updatedAt)}</span>
         {queuedCommands > 0 && <span className="rounded-sm bg-queued-soft px-1.5 text-queued">待执行指令 {queuedCommands} 条</span>}
         {fields.length > 0 && <span className="text-subtle">命中 {fields.map(field => fieldLabels[field]).join('、')}</span>}
       </span>

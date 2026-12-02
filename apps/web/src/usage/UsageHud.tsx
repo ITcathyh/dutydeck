@@ -1,3 +1,4 @@
+import { formatZhDateTime } from '../lib/format-time';
 import type { ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { RateLimitWindow } from '@dutydeck/shared';
@@ -26,7 +27,7 @@ function QuotaDetail({ window }: { window?: RateLimitWindow }) {
   const expired = quotaExpired(window);
   return <div className="min-w-0">
     {!expired && <div>剩余 {percentage(100 - window.usedPercent)}</div>}
-    <div title={`采样于 ${new Date(window.observedAt).toLocaleString('zh-CN')}`}>{expired ? '等待最新数据 · ' : ''}{shortTime(window.resetsAt * 1000)} 重置</div>
+    <div title={`采样于 ${formatZhDateTime(window.observedAt)}`}>{expired ? '等待最新数据 · ' : ''}{shortTime(window.resetsAt * 1000)} 重置</div>
     <div>上报于 {shortTime(window.observedAt)}</div>
   </div>;
 }
@@ -92,7 +93,7 @@ export function UsageHud({ usage, context, loading, error }: { usage?: SessionUs
             {hasTokens && <div>账本已知累计 ≥ {count(total)} token{subSteps?.entries ? ' · 含子步骤' : ''}</div>}
           </>}
           {hasTokens && !useNative && <div>输入 {count(sum('inputTokens'))} · 输出 {count(sum('outputTokens'))} · 缓存读 {count(sum('cacheReadTokens'))} · 缓存写 {count(sum('cacheWriteTokens'))}{(subSteps?.entries ?? 0) > 0 ? ' · 含子步骤' : ''}</div>}
-          {native && !useNative && <div title={`${native.source === 'codex_transcript' ? 'Codex' : 'Claude'} 日志 · ${new Date(native.observedAt).toLocaleString('zh-CN')}`}>当前原生会话 {nativePartial ? '≥ ' : ''}{count(nativeTotal)} token · 不含子步骤</div>}
+          {native && !useNative && <div title={`${native.source === 'codex_transcript' ? 'Codex' : 'Claude'} 日志 · ${formatZhDateTime(native.observedAt)}`}>当前原生会话 {nativePartial ? '≥ ' : ''}{count(nativeTotal)} token · 不含子步骤</div>}
           {missing > 0 && <div>{missing} 次执行无 token 数据</div>}
           {partial > 0 && <div>{partial} 次执行仅有部分 token 数据</div>}
         </div>

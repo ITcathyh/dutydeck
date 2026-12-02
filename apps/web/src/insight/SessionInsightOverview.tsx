@@ -6,6 +6,8 @@ import { insightApi, type InsightSummaryFilters } from '../api';
 import { currentInstance } from '../lib/instance';
 import { Badge, Banner, Button, EmptyState, Select, Spinner } from '../ui/primitives';
 import { formatDuration, freshnessLabels, refreshStateLabels } from './SessionInsightShared';
+import { errorMessage } from '../lib/errors';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 type GroupBy = NonNullable<InsightSummaryFilters['groupBy']>;
 
@@ -131,7 +133,7 @@ export function SessionInsightOverview({ onOpenSession, onCompare }: {
           const code = (error as { code?: string }).code;
           result = code === 'INSIGHT_QUEUE_FULL'
             ? { kind: 'queue-full' }
-            : { kind: 'error', message: error instanceof Error ? error.message : '提交失败' };
+            : { kind: 'error', message: errorMessage(error, '提交失败') };
         }
         setBatch(current => ({ ...current, [row.sessionId]: result }));
       }
@@ -173,7 +175,7 @@ export function SessionInsightOverview({ onOpenSession, onCompare }: {
   return <div className="space-y-4">
     {filterControls}
     {invalidDateRange ? <Banner tone="warning">创建时间起必须早于创建时间止；相同日期也不构成有效的分析区间。</Banner>
-      : summary.isError ? <Banner tone="danger" action={{ label: '重试', onClick: () => void summary.refetch() }}>会话分析汇总读取失败：{summary.error.message}</Banner>
+      : summary.isError ? <QueryErrorBanner query={summary}>会话分析汇总读取失败：{summary.error.message}</QueryErrorBanner>
         : summary.isPending || !data ? <Spinner label="正在读取会话分析汇总…"/>
           : <>
     {/* 稳定分母：with + without 必须等于候选总数，其余维度可重叠不可相加。 */}

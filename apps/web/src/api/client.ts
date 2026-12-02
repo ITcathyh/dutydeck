@@ -12,6 +12,9 @@ export const withShareToken = (url: string) => shareToken ? `${url}${url.include
 export class ApiError extends Error {
   constructor(message: string, public readonly code: string, public readonly status: number, public readonly current?: unknown) { super(message); this.name = 'ApiError'; }
 }
+/** 冲突判断：给出 codes 时只认这些错误码；不给时认 HTTP 409。 */
+export const isApiConflict = (error: unknown, codes?: readonly string[]): error is ApiError =>
+  error instanceof ApiError && (codes ? codes.includes(error.code) : error.status === 409);
 export const json = async <T,>(url: string, init?: RequestInit, instance?: string | null): Promise<T> => {
   const targetUrl = instance === undefined ? instanceApiUrl(url) : instance === null ? url : `/api/instances/${encodeURIComponent(instance)}${url.slice(4)}`;
   const response = await fetch(withShareToken(targetUrl), { credentials: 'same-origin', ...init });

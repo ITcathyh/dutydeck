@@ -2,8 +2,9 @@ import { automationHistoryQuery } from '../queries';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { automationRunPath } from '../lib/app-route';
-import { Button, Spinner, Banner } from '../ui/primitives';
+import { Button, Spinner } from '../ui/primitives';
 import { automationTime, occurrenceRunLabel } from './automation-display';
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 export { automationTime } from './automation-display';
 
 
@@ -13,7 +14,7 @@ export function AutomationHistory({ sessionId, scheduleId, timezone }: { session
   const history = useQuery(automationHistoryQuery(sessionId, scheduleId, offset));
   return <div className="mt-3 space-y-2">
     {history.isPending && <Spinner label="读取此计划的历史"/>}
-    {history.isError && <Banner tone="danger" action={{ label: '重试', onClick: () => void history.refetch() }}>此计划历史读取失败，不能确认是否有记录：{history.error.message}</Banner>}
+    {history.isError && <QueryErrorBanner query={history}>此计划历史读取失败，不能确认是否有记录：{history.error.message}</QueryErrorBanner>}
     {history.data && !history.isError && <>
       {!history.data.total && <p className="text-caption text-secondary">此计划尚无触发记录。</p>}
       {history.data.occurrences.map(item => <div key={item.id} className="border-t border-default py-2 text-caption">

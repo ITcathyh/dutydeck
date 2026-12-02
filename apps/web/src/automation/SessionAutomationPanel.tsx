@@ -1,3 +1,4 @@
+import { formatLocalDateTime, formatZhDateTime24h } from '../lib/format-time';
 import { automationQuery, ciProvidersQuery, queryKeys, workTemplatesQuery } from '../queries';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -48,7 +49,7 @@ function PreconditionDetails({ precondition, timezone }: { precondition: PublicS
 export function scheduleNextExecution(item: SessionSchedule): string {
   if (!item.enabled) return '未启用，暂无下一次执行';
   if (!item.nextDueAt) return '无下一次执行';
-  return `${new Date(item.nextDueAt).getTime() < Date.now() ? '原定执行（已逾期，等待处理）' : '下一次执行'}：${new Date(item.nextDueAt).toLocaleString('zh-CN', { timeZone: item.timezone, hour12: false })} · ${item.timezone}`;
+  return `${new Date(item.nextDueAt).getTime() < Date.now() ? '原定执行（已逾期，等待处理）' : '下一次执行'}：${formatZhDateTime24h(item.nextDueAt, item.timezone)} · ${item.timezone}`;
 }
 
 export function scheduleRule(item: SessionSchedule): string {
@@ -214,7 +215,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
     {data?.subscriptions.map(item => <div key={item.id} className="rounded-lg border border-default p-3 text-caption">
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>{ciLabels[item.status] ?? item.status}</strong>{['waiting', 'dispatching', 'accepted', 'error'].includes(item.status) && !readOnly && <Button onClick={() => cancel.mutate({ id: item.id, revision: item.revision })} disabled={cancel.isPending}>取消等待</Button>}</div>
       <p className="mt-1 text-secondary">{providerName(item.provider)} · {item.repository.slug} · {item.headSha.slice(0, 12)}{item.workflow ? ` · ${item.workflow}` : ''}</p>
-      <p className="text-subtle">截止 {new Date(item.expiresAt).toLocaleString()}</p>
+      <p className="text-subtle">截止 {formatLocalDateTime(item.expiresAt)}</p>
       {item.error && <p className="text-danger">{item.error}</p>}
       {item.delivery.status === 'error' && <p className="text-warning">结果通知失败，正在重试通知：{item.delivery.error}</p>}
     </div>)}
@@ -259,7 +260,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
       {item.disabledReason && <p className="text-warning">停用原因：{item.disabledReason === 'Session is no longer active' ? '来源任务已结束或归档' : item.disabledReason === 'Schedule authorization is no longer available' ? '计划执行权限已失效' : item.disabledReason} · {automationTime(item.disabledAt, item.timezone)}</p>}
       {item.disableNotification && <p className="text-caption text-secondary">停用告知：{({ not_requested: '无需对外告知', pending: '等待发送', sending: '发送中', delivered: '已确认发送', error: '未发送成功，等待重试', unknown: '发送结果未知，等待核对' })[item.disableNotification.status]}{item.disableNotification.error ? ` · ${item.disableNotification.error}` : ''}</p>}
       <p className="break-all text-secondary">投递位置：{scheduleDelivery(data.deliveryTargets?.[item.id], session)}</p>
-      <p className="mt-1 text-secondary">最近结果：{(() => { const latest = data.occurrences.filter(occurrence => occurrence.scheduleId === item.id).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc))[0]; return latest ? `${occurrenceRunLabel(latest)} · ${new Date(latest.scheduledForUtc).toLocaleString('zh-CN', { timeZone: item.timezone, hour12: false })} · ${item.timezone}` : '尚无触发记录'; })()}</p>
+      <p className="mt-1 text-secondary">最近结果：{(() => { const latest = data.occurrences.filter(occurrence => occurrence.scheduleId === item.id).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc))[0]; return latest ? `${occurrenceRunLabel(latest)} · ${formatZhDateTime24h(latest.scheduledForUtc, item.timezone)} · ${item.timezone}` : '尚无触发记录'; })()}</p>
       <PlanHistory sessionId={item.sessionId} scheduleId={item.id} timezone={item.timezone}/>
       {item.trigger.kind === 'at' && <p className="text-subtle">一次计划仅自动触发一次；是否执行成功请查看触发记录。</p>}
     </div>)}

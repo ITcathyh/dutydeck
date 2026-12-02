@@ -1,3 +1,4 @@
+import { formatZhDateTime24h } from '../lib/format-time';
 import { queryKeys, sessionMemoryQuery } from '../queries';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type LarkTurnMemoryEntry, type Session } from '../api';
@@ -6,7 +7,7 @@ import { Button } from '../ui/primitives';
 
 const sourceLabels: Record<LarkTurnMemoryEntry['source'], string> = { user: '用户', agent: 'Agent', extraction: '提取', consolidation: '整理' };
 
-const formatTurnTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false });
+const formatTurnTime = (iso: string) => formatZhDateTime24h(iso);
 
 /** 飞书任务每一轮注入了哪些记忆、新写入了哪些记忆；每条可一键删除，权限与服务端 /forget 同一道门。 */
 export function TurnMemoryPanel({ session }: { session: Session }) {

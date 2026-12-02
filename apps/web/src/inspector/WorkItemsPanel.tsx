@@ -1,3 +1,5 @@
+import { QueryErrorBanner } from '../ui/QueryErrorBanner';
+import { formatLocalDateTime } from '../lib/format-time';
 import { queryKeys } from '../queries';
 import { useRef, useState, type RefObject } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -11,6 +13,7 @@ import { sessionPath } from '../lib/app-route';
 import { requestId } from '../lib/request-id';
 
 import { useWorkItems, useWorkItemRequests, workStatusLabels as statusLabels } from './workItemQueries';
+import { errorMessage } from '../lib/errors';
 
 const deliveryLabels = { pending: '等待送达', delivered: '已送达', error: '送达失败', not_requested: '未请求通知' };
 type Submission = { signature: string; key: string } | undefined;
@@ -89,7 +92,7 @@ function SessionWorkItems({ session, agents, onSelectSession, control }: Props) 
         <p className="text-caption text-secondary">在飞书使用 /work 进入同一目标入口。这里查看当前会话的步骤、等待事项和完整成果；子任务的执行记录可从各步骤打开。</p>
         <p className="break-all text-caption text-subtle">当前目录：{session.cwd}</p>
         {records.isLoading && <Spinner label="读取工作项目标"/>}
-        {records.error && <Banner tone="danger" action={{ label: '重新读取', busy: records.isFetching, onClick: () => void records.refetch() }}>目标读取失败：{records.error.message}。重新读取成功后才能操作。</Banner>}
+        {records.error && <QueryErrorBanner query={records} actionLabel="重新读取" busy={records.isFetching}>目标读取失败：{records.error.message}。重新读取成功后才能操作。</QueryErrorBanner>}
         {mutation.error && <Banner tone="danger">{mutation.error.message}。请核对最新步骤后再操作。</Banner>}
         {notice && <p role="status" className="text-caption text-secondary">{notice}</p>}
         {readOnly && <p className="text-caption text-subtle">此会话已结束或归档，目标仅供查看。</p>}
@@ -103,7 +106,7 @@ function SessionWorkItems({ session, agents, onSelectSession, control }: Props) 
           </Select></Field>
           {selected?.steps.some(step => step.status === 'running') && <section aria-label="执行中的授权与提问" className="space-y-3">
             {requests.isLoading && <Spinner label="读取执行请求"/>}
-            {requests.error && <Banner tone="danger" action={{ label: '重新读取执行请求', busy: requests.isFetching, onClick: () => void requests.refetch() }}>执行请求读取失败：{requests.error.message}</Banner>}
+            {requests.error && <QueryErrorBanner query={requests} actionLabel="重新读取执行请求" busy={requests.isFetching}>执行请求读取失败：{requests.error.message}</QueryErrorBanner>}
             {requests.data?.map(request => <ExecutionRequest key={`${selected.id}:${request.stepId}:${request.kind}:${request.requestId}`} request={request} title={selected.plan.steps.find(step => step.id === request.stepId)?.title ?? request.stepId} disabled={disabled || requests.isFetching || requests.isError} onAnswer={answer => act({ kind: 'respond', item: selected, request, answer })}/>)}
           </section>}
           {selected && <GoalDetails key={selected.id} item={selected} session={session} agents={agents} disabled={disabled} onAction={act} onSelectSession={id => { setOpen(false); onSelectSession(id); }}/>}
@@ -141,7 +144,7 @@ function CreateGoal({ agents, templates, disabled, onSubmit, submission }: { sub
   return <details className="rounded-lg border border-default p-3">
     <summary className="cursor-pointer text-caption font-semibold">新建目标或复用模板</summary>
     {/* Request failures show in the panel banner; this covers failures before any request is sent. */}
-    <form className="mt-3 space-y-3" onSubmit={event => { event.preventDefault(); setError(''); submit().catch(failure => setError(failure instanceof Error ? failure.message : String(failure))); }}>
+    <form className="mt-3 space-y-3" onSubmit={event => { event.preventDefault(); setError(''); submit().catch(failure => setError(errorMessage(failure))); }}>
       {error && <Banner tone="danger">目标未提交：{error}</Banner>}
       <fieldset className="space-y-3" disabled={disabled}>
         <Field label="执行流程"><Select value={mode} onChange={event => setMode(event.target.value)}><option value="research">研究：两份独立分析 → 汇总</option>{templates.map(item => <option key={`${item.id}:${item.version}`} value={`${item.id}:${item.version}`}>{item.name} · 版本 {item.version}</option>)}</Select></Field>
@@ -172,7 +175,7 @@ function GoalDetails({ item, session, agents, disabled, onAction, onSelectSessio
       {item.status === 'blocked' && <p className="text-caption text-secondary">目标需要先处理阻塞，处理前不能确认这次修订；可以先放弃。</p>}
       <div className="flex gap-2"><Button disabled={disabled} onClick={() => onAction({ kind: 'discard', item })}>放弃修订</Button>{item.status !== 'blocked' && <Button variant="primary" disabled={disabled} onClick={() => onAction({ kind: 'confirm', item })}>确认修订</Button>}</div>
     </section>}
-    <p className="text-caption text-subtle">计划 v{item.planVersion ?? 1} · 修订 {item.revision} · 更新于 {new Date(item.updatedAt).toLocaleString()} · {deliveryLabels[item.delivery.status]}</p>
+    <p className="text-caption text-subtle">计划 v{item.planVersion ?? 1} · 修订 {item.revision} · 更新于 {formatLocalDateTime(item.updatedAt)} · {deliveryLabels[item.delivery.status]}</p>
     {item.error && <Banner tone="danger">{item.error}</Banner>}
     {item.delivery.error && <Banner tone="warning">成果通知：{item.delivery.error}</Banner>}
     {item.output && <section aria-label="最终成果" className="space-y-2 rounded-lg bg-muted p-3"><h4 className="text-body font-semibold">最终成果</h4><pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words text-body">{item.output.text}</pre><p className="break-all text-caption text-subtle">来源步骤 {item.output.stepId} · {item.output.digest}</p></section>}
@@ -195,7 +198,7 @@ function GoalDetails({ item, session, agents, disabled, onAction, onSelectSessio
           </form>}
           {step?.attempts.map(attempt => <details key={attempt.id} className="mt-3">
             <summary className="cursor-pointer text-caption">第 {attempt.number} 次尝试 · {statusLabels[attempt.status]}</summary>
-            <p className="mt-2 text-caption text-subtle">{new Date(attempt.updatedAt).toLocaleString()}{attempt.taskId ? ` · 指令 ${attempt.taskId}` : ''}</p>
+            <p className="mt-2 text-caption text-subtle">{formatLocalDateTime(attempt.updatedAt)}{attempt.taskId ? ` · 指令 ${attempt.taskId}` : ''}</p>
             {attempt.error && <p className="mt-1 whitespace-pre-wrap text-caption text-danger">{attempt.error}</p>}
             {attempt.output && <><pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 text-caption">{attempt.output.text}</pre><p className="break-all text-caption text-subtle">产物指纹 {attempt.output.digest}</p></>}
             {attempt.sessionId && <a className="mt-2 inline-block text-caption text-link hover:underline" href={sessionPath(attempt.sessionId)} onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onSelectSession(attempt.sessionId!); } }}>查看此尝试的执行记录</a>}
@@ -244,7 +247,7 @@ function PlanRevision({ item, sessionId, disabled, onAction }: { item: WorkItem;
   const runPreview = async () => {
     setError(''); setPreview(undefined); setBusy(true);
     try { setPreview({ text: draft, revision: item.revision, result: await api.previewWorkRevision(sessionId, item.id, { expectedRevision: item.revision, plan: parse() }) }); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    catch (failure) { setError(errorMessage(failure)); }
     finally { setBusy(false); }
   };
   const history = item.planHistory ?? [];
@@ -270,7 +273,7 @@ function PlanRevision({ item, sessionId, disabled, onAction }: { item: WorkItem;
       <summary className="cursor-pointer text-caption font-semibold">计划版本历史（{history.length}）</summary>
       <ol className="mt-3 space-y-2" aria-label="计划版本历史">
         {history.slice().reverse().map(version => <li key={version.version} className="space-y-1">
-          <p className="text-caption font-semibold">v{version.version} · {sourceLabels[version.source]}{version.actor ? ` · ${actorLabels[version.actor]}` : ''} · {new Date(version.createdAt).toLocaleString()}</p>
+          <p className="text-caption font-semibold">v{version.version} · {sourceLabels[version.source]}{version.actor ? ` · ${actorLabels[version.actor]}` : ''} · {formatLocalDateTime(version.createdAt)}</p>
           {version.reason && <p className="whitespace-pre-wrap text-caption">原因：{version.reason}</p>}
           {version.impact && <ImpactSummary impact={version.impact} titles={stepTitles(item)}/>}
           <details><summary className="cursor-pointer text-caption">查看此版本计划</summary><pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 text-caption">{JSON.stringify(version.plan, null, 2)}</pre></details>

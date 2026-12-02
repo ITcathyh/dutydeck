@@ -1,3 +1,4 @@
+import { formatZhDateTime24h } from '../lib/format-time';
 import { planQuery, queryKeys } from '../queries';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,7 +8,7 @@ import { toastStore } from '../ui/useToasts';
 import { Button } from '../ui/primitives';
 
 const done: Record<PlanAction, string> = { approve: '已批准，Agent 开始按计划执行。', revise: '已提交修改意见，Agent 会重新出计划。', cancel: '已取消，这份计划不会执行。' };
-const deadline = (at: string) => new Date(at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+const deadline = (at: string) => formatZhDateTime24h(at, 'Asia/Shanghai');
 
 /** 先出计划：最近一轮是计划轮时，在执行记录末尾给出批准、提修改意见、取消。计划正文就是那一轮的最后回复。 */
 export function PlanPanel({ session, tasks }: { session: Session; tasks: Task[] }) {

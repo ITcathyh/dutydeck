@@ -1,5 +1,5 @@
 import type { SharedBotDraft } from './bots/bot-settings-form';
-import { create } from 'zustand';
+import { create, type StoreApi } from 'zustand';
 import type { RoleChange } from '../api';
 
 /**
@@ -98,25 +98,49 @@ type DraftStore = {
   setGroupBotConflict(key: string, message?: string): void;
 };
 
-const withoutKey = <T,>(map: Record<string, T>, key: string): Record<string, T> => {
+const withoutKey = <T extends Record<string, unknown>>(map: T, key: string): T => {
   if (!(key in map)) return map;
   const next = { ...map };
   delete next[key];
   return next;
 };
 
-export const useDraftStore = create<DraftStore>(set => ({
-  botDrafts: {},
-  groupBotDrafts: {},
-  botConflicts: {},
-  groupBotConflicts: {},
-  setBotDraft: (appId, draft) => set(state => ({ botDrafts: { ...state.botDrafts, [appId]: draft } })),
-  clearBotDraft: appId => set(state => ({ botDrafts: withoutKey(state.botDrafts, appId), botConflicts: withoutKey(state.botConflicts, appId) })),
-  setBotConflict: (appId, message) => set(state => ({ botConflicts: message ? { ...state.botConflicts, [appId]: message } : withoutKey(state.botConflicts, appId) })),
-  setGroupBotDraft: (key, draft) => set(state => ({ groupBotDrafts: { ...state.groupBotDrafts, [key]: draft } })),
-  clearGroupBotDraft: key => set(state => ({ groupBotDrafts: withoutKey(state.groupBotDrafts, key), groupBotConflicts: withoutKey(state.groupBotConflicts, key) })),
-  setGroupBotConflict: (key, message) => set(state => ({ groupBotConflicts: message ? { ...state.groupBotConflicts, [key]: message } : withoutKey(state.groupBotConflicts, key) }))
-}));
+function draftSlot<K extends 'botDrafts' | 'groupBotDrafts'>(
+  set: StoreApi<DraftStore>['setState'],
+  drafts: K,
+  conflicts: 'botConflicts' | 'groupBotConflicts'
+) {
+  return {
+    setDraft: (key: string, draft: DraftStore[K][string]) => set(state => ({
+      [drafts]: { ...state[drafts], [key]: draft }
+    })),
+    clearDraft: (key: string) => set(state => ({
+      [drafts]: withoutKey(state[drafts], key),
+      [conflicts]: withoutKey(state[conflicts], key)
+    })),
+    setConflict: (key: string, message?: string) => set(state => ({
+      [conflicts]: message ? { ...state[conflicts], [key]: message } : withoutKey(state[conflicts], key)
+    }))
+  };
+}
+
+export const useDraftStore = create<DraftStore>(set => {
+  const bot = draftSlot(set, 'botDrafts', 'botConflicts');
+  const groupBot = draftSlot(set, 'groupBotDrafts', 'groupBotConflicts');
+
+  return {
+    botDrafts: {},
+    groupBotDrafts: {},
+    botConflicts: {},
+    groupBotConflicts: {},
+    setBotDraft: bot.setDraft,
+    clearBotDraft: bot.clearDraft,
+    setBotConflict: bot.setConflict,
+    setGroupBotDraft: groupBot.setDraft,
+    clearGroupBotDraft: groupBot.clearDraft,
+    setGroupBotConflict: groupBot.setConflict
+  };
+});
 
 /** 测试之间清空。store 是模块级的，不清会让用例互相串草稿。 */
 export const resetDrafts = () => useDraftStore.setState({ botDrafts: {}, groupBotDrafts: {}, botConflicts: {}, groupBotConflicts: {} });
