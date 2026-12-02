@@ -12,7 +12,7 @@ import type { AgentConfig, DriverFactory, NormalizedDriverEvent } from '@dutydec
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { type PersistedLarkCardTask } from './coordinator.js';
 import { explicitFinalContext, sendExplicitFinal } from '../delivery/explicit-final.js';
-import { larkControlPhrase } from './inbound.js';
+import { larkControlPhrase } from './chat-commands.js';
 import { larkAgentAvailabilityLine } from '../commands/commands.js';
 import { larkAgentUnavailableReason } from '../session/agent-fallback.js';
 import type { LarkMessageEvent } from '../listener/listener.js';

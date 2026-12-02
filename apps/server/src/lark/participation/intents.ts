@@ -13,7 +13,7 @@ import type { LarkConfirmCards } from '../cards/confirm-cards.js';
 import { previewUnavailable, scenarioHistoryFailure } from '../scenarios/preview.js';
 import { activeModes, confirmValues, type ParticipationScenarioAdmin } from './scenario-admin.js';
 import { LEVEL_CONFIRM_KIND, RESPONDER_CONFIRM_KIND, scenarioConfirmKind } from './confirmations.js';
-import type { GroupParticipationOptions } from './engine.js';
+import type { GroupParticipationOptions } from './types.js';
 
 type BotMember = { name: string; appId?: string; openId?: string };
 /** complete 为 false：读失败、没权限或被安全策略截断，没有人数；名单是截断前读到的或上次读全的，可能缺机器人。 */

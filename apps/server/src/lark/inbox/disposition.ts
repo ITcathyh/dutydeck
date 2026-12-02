@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { RuntimeError, type ConfigRepository } from '@dutydeck/shared';
 import type { LarkInboxRecord } from './task-inbox.js';
-import { listLarkInboxFields, pickInboxFields } from './inbox-fields.js';
+import { listLarkInboxFields, listLarkInboxFieldsAny, mergeLarkInboxFields, pickInboxFields } from './inbox-fields.js';
 
 export const dispositionReasons = {
   not_addressed: '没有叫本机器人，且不满足免 @ 条件', bot_message: '机器人消息未触发执行',
@@ -58,10 +58,12 @@ export async function queryDispositions(store: ConfigRepository, input: { appId?
     const keys = (await store.listJsonFields(prefix, ['event.messageId'])).filter(row => row.fields?.['event.messageId'] === input.messageId);
     candidates = await Promise.all(keys.map(async ({ key }) => { const raw = await store.get(key); return { key, fields: raw === undefined ? undefined : projectRecord(raw) }; }));
   } else if (!input.messageId && store.listRecentIgnoredLarkInbox && store.listJsonFields) {
-    const others = [...await store.listJsonFields(prefix, dispositionFields, { field: 'state', values: ['failed'] }),
-      ...await store.listJsonFields(prefix, dispositionFields, { field: 'disposition.reason', values: ['command_rejected'] })];
-    candidates = [...new Map([...others, ...await store.listRecentIgnoredLarkInbox({ ...(input.appId ? { appId: input.appId } : {}), since: new Date(since).toISOString(),
-      ...(input.chatId !== undefined ? { chatId: input.chatId } : {}), limit, paths: dispositionFields })].map(row => [row.key, row])).values()];
+    const others = await listLarkInboxFieldsAny(store, prefix, dispositionFields, [
+      { field: 'state', values: ['failed'] },
+      { field: 'disposition.reason', values: ['command_rejected'] }
+    ]);
+    candidates = mergeLarkInboxFields(others, await store.listRecentIgnoredLarkInbox({ ...(input.appId ? { appId: input.appId } : {}), since: new Date(since).toISOString(),
+      ...(input.chatId !== undefined ? { chatId: input.chatId } : {}), limit, paths: dispositionFields }));
   } else candidates = await listLarkInboxFields(store, prefix, dispositionFields);
   const rows = candidates.map(({ key, fields }): DispositionRow => {
     if (!fields) throw new SyntaxError(`Malformed Lark inbox record ${key}`);

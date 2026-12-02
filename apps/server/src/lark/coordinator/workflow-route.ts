@@ -1,0 +1,372 @@
+import type { CoordinatorState } from './state.js';
+import type { WorkflowServices } from '../handlers/service-context.js';
+import { answer as answerWorkflow } from '../handlers/workflow-commands.js';
+import { larkMessageAnchor } from '../inbox/message-anchor.js';
+import { describeLarkTaskRecovery } from './task-recovery.js';
+import type { LarkInteraction } from '../workflow/interactions.js';
+import type { LarkInboxRecord } from '../inbox/task-inbox.js';
+import { buildLarkTaskDashboard, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from '../workflow/task-dashboard.js';
+import { collectInbox } from '../../work/inbox.js';
+import { timeLoop, type Session } from '@dutydeck/shared';
+import { isBotSenderType } from '../../bots/card-mentions.js';
+import { larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
+import type { LarkMessageResource } from '../inbox/message-content.js';
+import { LarkServiceError } from '../api/client.js';
+import { type LarkCardElement } from '../cards/renderer.js';
+import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
+import { claimLarkTaskDispatches, releaseLarkTaskClaim } from '../inbox/task-agent.js';
+import { findLarkThreadContinuation, parsePrompt, resolveLarkScopeId } from '../session/resolver.js';
+import type { LarkMessageEvent } from '../listener/listener.js';
+import { parseCardTask } from './persisted-card-task.js';
+import { larkCardChannel, sendTaskCard } from './core.js';
+import { planReplyAction } from './plan-flow.js';
+import type { LarkCommandReceipts, IntakeDependencies } from './inbound.js';
+import type { LarkCoordinatorInbound } from './inbound.js';
+
+/** 过期提问的文字回复：附上原问题，作为一条新消息交给 Agent。不是这种情况返回 undefined。 */
+const expiredAskPrompt = (error: unknown, answer: string) =>
+  error instanceof LarkServiceError && error.code === 'LARK_ASK_EXPIRED' && typeof error.details?.question === 'string'
+    ? `[你之前的提问] ${error.details.question}\n[用户的回复] ${answer}` : undefined;
+
+export class LarkWorkflowRoutes {
+  constructor(
+    private readonly state: CoordinatorState,
+    private readonly parts: IntakeDependencies,
+    private readonly calls: Pick<LarkCoordinatorInbound, 'handle'>
+  ) {}
+
+  /**
+   * 任务操作类命令的回执。
+   *
+   * `failed` 必须由调用方按语义传：这里原先写死 `state: 'completed'`，于是拒绝、报错和
+   * 「命令可能没生效」的警告都顶着绿色色带和「已完成」发出去——读者看到的颜色和文字
+   * 说的是相反的事。同文件的 replyCard 一直是按语义分的（见其 options.failed）。
+   */
+  async workflowReply(
+    event: LarkMessageEvent, config: StoredLarkConfig, markdown: string,
+    options: { elements?: LarkCardElement[]; failed?: boolean; taskName?: string } = {}
+  ) {
+    return sendTaskCard(this.state.service, event, {
+      taskId: event.messageId, taskName: options.taskName ?? '任务操作',
+      state: options.failed ? 'failed' : 'completed', readOnly: true,
+      permissionMode: larkPermissionMode(config), markdown, ...(options.elements ? { elements: options.elements } : {}),
+      idempotencyKey: `workflow_reply_${event.replyKey ?? event.messageId}`.slice(0, 50) }, this.state.log);
+  }
+
+  async taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number) {
+    const { entries, sessions, interactions } = await this.taskDashboardData(event, config);
+    return buildLarkTaskDashboard(entries, page, undefined, event.chatId, await this.taskDashboardDecisions(event, sessions, interactions)).elements;
+  }
+
+  /**
+   * 任务看板之外等人决定的对象：与 Web 总览「待你决定」同一套汇总，只取看板上没有行的类型，
+   * 且只看 /tasks 已经按发送人权限筛出来的那些会话。这些对象的按钮绑在各自的原卡上，所以只给跳转。
+   */
+  async taskDashboardDecisions(event: LarkMessageEvent, sessions: Map<string, { session: Session; url: string }>, interactions: LarkInteraction[]): Promise<LarkTaskDashboardDecision[]> {
+    if (!event.senderOpenId) return [];
+    const actorId = event.senderOpenId;
+    const items = await collectInbox({
+      runtime: {
+        getTasks: id => this.state.runtime.getTasks?.(id) ?? Promise.resolve([]),
+        ...(this.state.runtime.getInboxTasks ? { getInboxTasks: (id: string) => this.state.runtime.getInboxTasks!(id) } : {})
+      },
+      store: this.state.workflowOptions.store,
+      larkCards: async () => interactions,
+      ...(this.state.workflowOptions.workbench ? { workItems: this.state.workflowOptions.workbench.inboxSource() } : {}),
+      ...(this.state.workflowOptions.automation?.pullRequests ? { pullRequests: this.state.workflowOptions.automation.pullRequests } : {})
+    }, [...sessions.values()].map(entry => entry.session), {
+      actorFor: () => actorId,
+      kinds: new Set(['plan', 'work_item_confirm', 'work_item_revision', 'work_item_answer', 'work_item_request', 'pull_request_confirm', 'pull_request_question'])
+    }).catch(error => { this.state.log.warn({ error }, '读取任务看板的待决定对象失败'); return []; });
+    return items.map(item => ({ kind: item.kind, title: item.title, session: item.sessionTitle, waitingMs: item.waitingMs, url: sessions.get(item.sessionId)?.url }));
+  }
+
+  /** /tasks 列出的任务：只有发送人能看结果的那些。 */
+  async taskDashboardEntries(event: LarkMessageEvent, config: StoredLarkConfig) {
+    return (await this.taskDashboardData(event, config)).entries;
+  }
+
+  async taskDashboardData(event: LarkMessageEvent, config: StoredLarkConfig) {
+    if (!event.senderOpenId) throw new LarkServiceError('LARK_IDENTITY_REQUIRED', '缺少当前成员身份。', 403);
+    const entries: LarkTaskDashboardEntry[] = [];
+    const sessions = new Map<string, { session: Session; url: string }>();
+    const interactions = await this.parts.core.workflows.list(config.appId);
+    // Agent 显示名只查一次；查不到名字就退化成 agentId，绝不留空让读者猜是谁在跑。
+    const agentNames = new Map((await this.state.runtime.listAgents?.().catch(() => []) ?? []).map(agent => [agent.id, agent.name] as const));
+    for (const mapping of await this.state.cardMappings.list(larkCardChannel(config.appId))) {
+      const saved = parseCardTask(mapping.extra ?? '{}');
+      if (saved.app_id !== config.appId || !saved.runtime_task_id) continue;
+      if (event.chatType === 'group' ? saved.chat_id !== event.chatId : saved.sender_open_id !== event.senderOpenId) continue;
+      if (saved.chat_type !== 'group' && saved.chat_id !== event.chatId) continue;
+      try {
+        if (!await this.parts.core.currentAccess(config, saved.chat_id, saved.chat_type ?? 'group', event.senderOpenId, 'task.view_result', mapping.sessionId)) continue;
+      } catch { continue; }
+      const session = await this.state.runtime.getSession(mapping.sessionId);
+      const task = (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(task => task.id === saved.runtime_task_id);
+      if (!session || !task) continue;
+      const taskReport = await this.state.runtime.getSessionTaskReport?.(mapping.sessionId);
+      const pending = interactions.find(item => item.taskId === task.id && item.state === 'pending' && item.kind !== 'result' && item.boot === this.parts.core.workflows.boot);
+      const result = interactions.find(item => item.taskId === task.id && item.kind === 'result');
+      const host = config.brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn';
+      const url = new URL(`https://${host}/client/${saved.thread_id ? 'thread' : 'chat'}/open`);
+      if (saved.thread_id) {
+        for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, saved.chat_id);
+        for (const key of ['open_thread_id', 'openthreadid']) url.searchParams.set(key, saved.thread_id);
+        url.searchParams.set('thread_position', '-1');
+      } else url.searchParams.set('openChatId', saved.chat_id);
+      // 行内操作只认本进程内存里的活任务：重启后 tasks Map 为空，渲染不出按钮
+      // （actionTaskId 缺省），避免发出主控无法定位的死按钮；slash 命令仍是兜底入口。
+      const liveTask = this.state.tasks.get(mapping.externalId);
+      const recovery = ['queued', 'reconcile_required', 'legacy_unresolved'].includes(task.status)
+        ? await describeLarkTaskRecovery(this.state.runtime, mapping.sessionId, task.id, task.status) : undefined;
+      const matter = this.state.runtime.getMatter?.(session.id);
+      sessions.set(session.id, { session, url: url.toString() });
+      entries.push({ ...(taskReport?.taskId === task.id ? { taskReport } : {}), ...(matter ? { matter: { id: matter.id, title: matter.title, sessionId: session.id, ...(session.name ? { sessionName: session.name } : {}), superseded: matter.supersededSessionIds?.includes(session.id) } } : {}), taskId: task.id, title: session.name ? `${session.name} · ${saved.task_name}` : saved.task_name, workspace: session.cwd, agent: agentNames.get(session.agentId) ?? session.agentId, status: pending && task.status === 'running'
+        ? pending.kind === 'ask' ? 'waiting_for_answer' : 'waiting_for_permission' : task.status, updatedAt: task.updatedAt, url: url.toString(),
+        ...(recovery ? { detail: recovery.markdown, blocked: recovery.blocked } : {}),
+        ...(liveTask ? {
+          actionTaskId: mapping.externalId,
+          turn: liveTask.turn,
+          ...(liveTask.retryable === false ? { retryable: false } : {})
+        } : {}),
+        ...(pending && pending.kind === 'permission' && task.status === 'running'
+          ? {
+              pendingApproval: {
+                requestId: pending.id,
+                generation: pending.boot,
+                commandSummary: pending.question,
+                chatId: pending.event.chatId
+              }
+            }
+          : {}),
+        ...(result && ['pending', 'accepted', 'needs_changes'].includes(result.state) ? { feedback: result.state as 'pending' | 'accepted' | 'needs_changes' } : {}) });
+    }
+    return { entries, sessions, interactions };
+  }
+
+  private workflowDependencies(workflows: NonNullable<typeof this.parts.core.workflows>): WorkflowServices {
+    return {
+      workflows,
+      chatModeResolver: this.state.chatModeResolver,
+      workflowReply: this.workflowReply.bind(this),
+      saveTaskDashboardOrigin: this.parts.runner.saveTaskDashboardOrigin.bind(this.parts.runner),
+      taskDashboard: this.taskDashboard.bind(this),
+      expiredAskPrompt
+    };
+  }
+
+  async routeWorkflow(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, scope: { id: string; prompt?: string }, receipts?: LarkCommandReceipts): Promise<boolean> {
+    const parsed = parseSlashCommand(prompt);
+    const quoted = await this.parts.core.workflows.quoted(config.appId, event);
+    const names = ['tasks', 'answer', 'approve', 'reject'];
+    if (!quoted && (!parsed || !names.includes(parsed.name))) return false;
+    if (isBotSenderType(event.senderType)) {
+      await this.workflowReply(event, config, '任务操作需由人类成员发起。', { failed: true }); return true;
+    }
+    try {
+      const command = parsed && resolveLarkCommand(parsed)?.workflow;
+      const input = { event, config, prompt, scope, quoted, parsed, receipts };
+      const deps = this.workflowDependencies(this.parts.core.workflows);
+      if (parsed?.name === 'tasks' && command) return await command(deps, input);
+      // 引用计划卡回复：「批准」「取消」按按钮处理，其余文字是修改意见。斜杠命令照常走命令路由。
+      if (quoted?.kind === 'plan' && !parsed) {
+        const result = await this.parts.core.workflows.respond({ appId: config.appId, chatId: event.chatId, actorId: event.senderOpenId, requestId: quoted.id, action: planReplyAction(prompt), answer: prompt });
+        await this.workflowReply(event, config, result);
+        return true;
+      }
+      if (quoted?.kind === 'result' && prompt.trim() === '验收通过') {
+        const result = await this.parts.core.workflows.respond({ appId: config.appId, chatId: event.chatId, actorId: event.senderOpenId, requestId: quoted.id, action: 'accept' });
+        await this.parts.cards.refreshResultFeedback(config, quoted.id).catch(error => this.state.log.warn({ error }, '验收已记录，卡片刷新失败'));
+        await this.workflowReply(event, config, result);
+        return true;
+      }
+      if (quoted?.kind === 'result' && (!parsed || !names.includes(parsed.name))) {
+        if (!event.senderOpenId || !await this.parts.core.authorizeInteraction(quoted, event.senderOpenId, 'run.interrupt')) throw new LarkServiceError('LARK_INTERACTION_DENIED', '当前账号无权修改此任务。', 403);
+        const mapping = (await this.state.cardMappings.get(larkCardChannel(config.appId), quoted.event.messageId))!;
+        const saved = parseCardTask(mapping.extra!);
+        if (!saved.scope_id) throw new LarkServiceError('LARK_CONTEXT_MISSING', '原任务上下文不可恢复，请发送新的任务目标。', 409);
+        if (quoted.state === 'pending') {
+          await this.parts.core.workflows.respond({ appId: config.appId, chatId: event.chatId, actorId: event.senderOpenId, requestId: quoted.id, action: 'changes' });
+          await this.parts.cards.refreshResultFeedback(config, quoted.id).catch(error => this.state.log.warn({ error }, '修改要求已记录，卡片刷新失败'));
+        }
+        // A follow-up after acceptance is a new task in the same context; the
+        // accepted result remains an accurate record of the previous version.
+        scope.id = saved.scope_id;
+        return false;
+      }
+      return await (command ?? answerWorkflow)(deps, input);
+    } catch (error) {
+      await this.workflowReply(event, config, error instanceof Error ? error.message : String(error), { failed: true });
+    }
+    return true;
+  }
+
+  private async pendingAskCandidates(event: LarkMessageEvent, config: StoredLarkConfig, scopeId: string): Promise<LarkInteraction[]> {
+    const candidates: LarkInteraction[] = [];
+    let continued: Promise<string | undefined> | undefined;
+    for (const record of await this.parts.core.workflows.pendingAsks(config.appId)) {
+      // 话题续接了发起人顶层任务的会话：那个会话里等着的提问，也收本人在这个话题里的回答。
+      continued ??= this.threadContinuation(event, config, scopeId).then(session => session?.id);
+      if (record.sessionId === await continued && record.event.chatId === event.chatId && record.event.senderOpenId === event.senderOpenId) { candidates.push(record); continue; }
+      if (record.event.threadId && event.threadId && record.event.threadId !== event.threadId) continue;
+      const originalRoot = record.event.rootId ?? (record.event.threadId ? larkMessageAnchor(record.event) : undefined);
+      const replyRoot = event.rootId ?? (event.threadId ? larkMessageAnchor(event) : undefined);
+      if (originalRoot !== replyRoot) continue;
+      if (record.event.chatId === event.chatId && record.event.senderOpenId === event.senderOpenId
+        && await resolveLarkScopeId(record.event, config, this.state.chatModeResolver) === scopeId) candidates.push(record);
+    }
+    return candidates;
+  }
+
+  /**
+   * 群参与开启时，这轮对话的根消息由同一用户发出，这条回复针对根消息或本机器人的消息、没有 @ 任何人，
+   * 且对应会话仍在进行：它是在继续和机器人对话，不必再 @。回复其他人的消息保持原有路由。
+   */
+  async continuesOwnRequest(event: LarkMessageEvent, config: StoredLarkConfig, durable = false): Promise<boolean> {
+    const rootId = event.rootId?.trim();
+    const parentId = event.parentId?.trim();
+    if (event.chatType !== 'group' || event.senderType !== 'user' || !event.senderOpenId || !rootId || rootId === event.messageId
+      || event.mentions.length || !this.state.botOpenId || !this.state.groupManager) return false;
+    try {
+      if (await this.state.workflowOptions.participation!.mode({ appId: config.appId, chatId: event.chatId }) === 'off') return false;
+      const scopeId = await resolveLarkScopeId(event, config, this.state.chatModeResolver);
+      // 续接了发起人顶层会话的话题没有自己的会话，按它续接的那个会话算。
+      if (!await this.state.groupManager.hasActiveSession(config, event, scopeId) && !await this.threadContinuation(event, config, scopeId)) return false;
+      const root = await this.state.service.getMessage(rootId);
+      if (root.messageId !== rootId || root.chatId !== event.chatId || root.deleted || root.sender.type !== 'user' || root.sender.id !== event.senderOpenId) return false;
+      // 话题会话本身证明机器人接过这个话题；普通群按人归属的会话证明不了，根消息必须是 @ 本机器人的请求。
+      // 消息读取接口把被 @ 的机器人报成 app_id，实时事件里才是 open_id，两种都认。
+      if (!event.threadId?.trim() && !root.mentions.some(mention => mention.id === this.state.botOpenId || mention.idType === 'app_id' && mention.id === config.appId)) return false;
+      if (!parentId || parentId === rootId) return true;
+      const parent = await this.state.service.getMessage(parentId);
+      return parent.messageId === parentId && parent.chatId === event.chatId && !parent.deleted
+        && ['app', 'bot'].includes(parent.sender.type ?? '') && (parent.sender.id === config.appId || parent.sender.id === this.state.botOpenId);
+    } catch (error) { if (durable) throw error; return false; }
+  }
+
+  /** 查不到或查询出错都当作不续接，按原逻辑新建会话。 */
+  async threadContinuation(event: LarkMessageEvent, config: StoredLarkConfig, scopeId: string) {
+    try { return await findLarkThreadContinuation(this.state.runtime, config, event, scopeId, this.state.cardMappings); }
+    catch (error) {
+      this.state.log.warn({ error, chatId: event.chatId, messageId: event.messageId }, '查询话题续接的会话失败，按新话题处理');
+      return undefined;
+    }
+  }
+
+  async continuesPendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, durable = false): Promise<boolean> {
+    if (!event.senderOpenId || event.senderType !== 'user' || !['text', 'post', 'rich_text'].includes(event.messageType)
+      || event.parentId && (!event.threadId || event.parentId !== event.rootId)) return false;
+    try {
+      const { prompt, resources } = await parsePrompt(event, this.state.botOpenId);
+      if (!prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
+      const scopeId = await resolveLarkScopeId(event, config, this.state.chatModeResolver);
+      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, prompt));
+    } catch (error) { if (durable) throw error; return false; }
+  }
+
+  async routePendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, resources: LarkMessageResource[], scope: { id: string; prompt?: string }, inbox: LarkInboxRecord | undefined, recovering: boolean): Promise<boolean> {
+    if (!event.senderOpenId || event.senderType !== 'user' || !['text', 'post', 'rich_text'].includes(event.messageType)
+      || !prompt.trim() || resources.length || parseSlashCommand(prompt)
+      // Ordinary topic replies point at the topic root. A different parent
+      // is an explicit quote and must retain its existing routing semantics.
+      || event.parentId && (!event.threadId || event.parentId !== event.rootId)) return false;
+    let requestId = inbox?.workflowRequestId;
+    if (!requestId) {
+      // Recovery must not reinterpret an old message as a reply to a new ask.
+      if (recovering) return false;
+      // 带选项的提问只认对得上某个选项的回复，其余文字按普通消息处理。
+      const candidates = (await this.pendingAskCandidates(event, config, scope.id)).filter(record => this.parts.core.workflows.acceptsReply(record, prompt));
+      if (!candidates.length) return false;
+      if (candidates.length > 1) {
+        if (inbox) await this.parts.core.inbox.update(inbox, { state: 'command' });
+        await this.workflowReply(event, config, '当前有多个问题等待回答，请引用要回答的提问卡片回复。');
+        return true;
+      }
+      requestId = candidates[0]!.id;
+      // Pin the waiter before answering: if acknowledgement fails or the
+      // daemon restarts, this message can never answer a later question.
+      if (inbox) await this.parts.core.inbox.update(inbox, { workflowRequestId: requestId });
+    }
+    try {
+      const result = await this.parts.core.workflows.respond({ appId: config.appId, chatId: event.chatId, actorId: event.senderOpenId, requestId, action: 'answer', answer: prompt });
+      await this.workflowReply(event, config, result);
+    } catch (error) {
+      const handover = expiredAskPrompt(error, prompt);
+      if (handover) { scope.prompt = handover; return false; }
+      await this.workflowReply(event, config, error instanceof Error ? error.message : String(error), { failed: true });
+    }
+    return true;
+  }
+
+  scheduleTaskAgentPoll(config: StoredLarkConfig) {
+    if (this.state.stopped || this.state.taskAgentTimer) return;
+    this.state.taskAgentTimer = setTimeout(() => {
+      this.state.taskAgentTimer = undefined;
+      if (this.state.stopped) return;
+      void timeLoop('lark.task-agent-poll', this.state.log, () => this.pollLarkTaskDispatches(config), undefined, config.appId)
+        .catch(error => this.state.log.warn({ error, appId: config.appId }, '飞书任务智能体通道轮询失败，下一轮重试'))
+        .finally(() => this.scheduleTaskAgentPoll(config));
+    }, this.state.taskAgentIntervalMs);
+    this.state.taskAgentTimer.unref();
+  }
+
+  /**
+   * 拉取分配给本机器人的飞书任务并逐条交给消息入口。返回本轮真正派出去的条数。
+   *
+   * 认领与交接必须成对：claimLarkTaskDispatches 先把任务在账本上认领下来，交接抛错时
+   * 这里把尚未进入持久化 inbox 的认领退回；进程中断的遗留认领由下一进程接手。
+   */
+  async pollLarkTaskDispatches(config: StoredLarkConfig): Promise<number> {
+    const store = this.state.workflowOptions.store;
+    if (this.state.stopped) return 0;
+    if (this.state.taskAgentRun) return this.state.taskAgentRun;
+    const run = (async () => {
+      // 定时器和事件带的可能是启动时的旧配置：监听开关与白名单门按当前保存的配置判断，与 handle 同口径。
+      const current = await readLarkConfig(store, config.appId);
+      if (!current?.listening) return 0;
+      const intake = await claimLarkTaskDispatches({
+        appId: config.appId, client: this.state.service, store, botConfig: current, log: this.state.log,
+        hasHandoff: dispatch => store.get(`lark.inbox.${config.appId}.${dispatch.event.messageId}`).then(Boolean)
+      });
+      if (intake.status !== 'ready') return 0;
+      let dispatched = 0;
+      try {
+        for (const dispatch of intake.dispatches) {
+          if (this.state.stopped) break;
+          try {
+            await this.calls.handle(dispatch.event, config);
+            if (await store.get(`lark.inbox.${config.appId}.${dispatch.event.messageId}`)) dispatched++;
+          } catch (error) {
+            this.state.log.warn({ error, taskGuid: dispatch.taskGuid }, '飞书任务交接失败，未入站任务等待下一轮重派');
+          }
+        }
+      } finally {
+        // The inbox owns handed-off tasks, including received tasks awaiting recovery.
+        // Release every remaining claim on stop, early handle return, or failure.
+        for (const dispatch of intake.dispatches) {
+          if (await store.get(`lark.inbox.${config.appId}.${dispatch.event.messageId}`)) continue;
+          await releaseLarkTaskClaim(store, dispatch.ledgerKey, dispatch.claimValue)
+            .catch(error => this.state.log.error({ error, taskGuid: dispatch.taskGuid }, '退回飞书任务认领失败'));
+        }
+      }
+      return dispatched;
+    })().finally(() => { if (this.state.taskAgentRun === run) this.state.taskAgentRun = undefined; });
+    this.state.taskAgentRun = run;
+    return run;
+  }
+
+  /**
+   * task.task.update_user_access_v2（含 task_assignees_update）事件入口：立即走一次与
+   * 定时轮询完全相同的认领流程，不必等下一轮轮询。幂等性由 claimLarkTaskDispatches 的
+   * ledger CAS 与 taskAgentRun 的在途合并共同保证——重复事件、事件与轮询并发都只会认领
+   * 一次。通道未激活时 pollLarkTaskDispatches 内部直接返回 0，无需在此重复判定。
+   * 不 await：事件回调不能被一次交接拖死，失败由保留的定时轮询兜底重试。
+   */
+  handleTaskAssigneesUpdate(config: StoredLarkConfig): void {
+    void this.pollLarkTaskDispatches(config)
+      .then(dispatched => {
+        if (dispatched > 0) this.state.log.info({ appId: config.appId, dispatched }, '飞书任务指派人变更事件触发即时认领');
+      })
+      .catch(error => this.state.log.warn({ error, appId: config.appId }, '飞书任务事件触发认领失败，等待轮询兜底'));
+  }
+}

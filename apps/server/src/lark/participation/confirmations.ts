@@ -6,7 +6,7 @@ import { legacyConfirmAliases } from '../scenarios/legacy.js';
 import { formatParticipationBehavior } from './role-format.js';
 import { LarkConfirmCards, type LarkConfirmRecord } from '../cards/confirm-cards.js';
 import { activeModes, type ParticipationScenarioAdmin } from './scenario-admin.js';
-import type { GroupParticipationOptions, ParticipationDispatcher } from './engine.js';
+import type { GroupParticipationOptions, ParticipationDispatcher } from './types.js';
 
 export const LEVEL_CONFIRM_KIND = 'participation_level';
 export const ACT_CONFIRM_KIND = 'participation_act';

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { dispositionSchema } from '../inbox/disposition.js';
 import { larkConfirmActionId } from '../cards/confirm-cards.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
-import { listLarkInboxFields } from '../inbox/inbox-fields.js';
+import { listLarkInboxFields, listLarkInboxFieldsAny } from '../inbox/inbox-fields.js';
 import { runtimeStateKeys, readTaskReportSafely, taskReportAttentionText, botAppIdOfSession, readStoredSessionSchedule, sessionScheduleOccurrenceSchema, type ConfigRepository, type RepositoryBundle, type SessionScheduleOccurrence, type Session } from '@dutydeck/shared';
 import { larkResultDeliveryIssues } from './reconciler.js';
 import { larkListenerStatusKey, type LarkListenerStatus } from '../../bots/listener-status.js';
@@ -40,9 +40,11 @@ async function readInboxCandidates(config: ConfigRepository, appId: string) {
   const prefix = `lark.inbox.${appId}.`;
   if (!config.list) return [];
   if (!config.listJsonFields) return listLarkInboxFields(config, prefix, inboxFields);
-  const rows = [...await config.listJsonFields(prefix, inboxFields, { field: 'state', values: ['unrouted', 'received'] }),
-    ...await config.listJsonFields(prefix, inboxFields, { field: 'disposition.reason', values: ['participation_observes', 'participation_confirmation'] })];
-  return [...new Map(rows.map(row => [row.key, row])).values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  const rows = await listLarkInboxFieldsAny(config, prefix, inboxFields, [
+    { field: 'state', values: ['unrouted', 'received'] },
+    { field: 'disposition.reason', values: ['participation_observes', 'participation_confirmation'] }
+  ]);
+  return rows.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 const decode = <T>(raw: string | null | undefined): T | undefined => { try { return raw ? JSON.parse(raw) as T : undefined; } catch { return undefined; } };
 const time = (value: string | undefined, fallback: string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : fallback;

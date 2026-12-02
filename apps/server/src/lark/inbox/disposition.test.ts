@@ -53,14 +53,15 @@ it('lists dispositions from projected fields and reads bodies only for shown row
     expect(await repos.config.compareAndSetBatch!([], Array.from({ length: 3_000 }, (_, index) => ({ key: `lark.inbox.app.om_${index}`,
       value: JSON.stringify({ appId: 'app', state: 'ignored', boot: '', receivedAt: at(index), reason: 'bot_message',
         event: { messageId: `om_${index}`, chatId: 'oc_1', senderType: 'bot', content: index < 2 ? content : '' }, ...(index < 2 ? {} : { snippet: `摘要 ${index}` }) }) })))).toBe(true);
-    await repos.config.set('lark.inbox.app.om_text', JSON.stringify({ appId: 'app', state: 'failed', boot: '', receivedAt: at(0.5), event: { messageId: 'om_text', chatId: 'oc_1', senderOpenId: 'ou_1', content: '{"text":"真人原文"}' } }));
+    await repos.config.set('lark.inbox.app.om_text', JSON.stringify({ appId: 'app', state: 'failed', boot: '', receivedAt: at(0.5),
+      reason: 'command_rejected', disposition: { schemaVersion: 1, reason: 'command_rejected' }, event: { messageId: 'om_text', chatId: 'oc_1', senderOpenId: 'ou_1', content: '{"text":"真人原文"}' } }));
     const list = vi.spyOn(repos.config, 'list');
     const get = vi.spyOn(repos.config, 'get');
     const result = await queryDispositions(repos.config, { appId: 'app', since: '30d' });
     expect(result).toHaveLength(500);
     expect(result.slice(0, 4)).toEqual([
       expect.objectContaining({ messageId: 'om_0', snippet: content.slice(0, 160), sender: 'bot', reason: 'bot_message', detail: dispositionReasons.bot_message }),
-      expect.objectContaining({ messageId: 'om_text', state: 'failed', snippet: '真人原文', sender: 'ou_1' }),
+      expect.objectContaining({ messageId: 'om_text', state: 'failed', reason: 'command_rejected', snippet: '真人原文', sender: 'ou_1' }),
       expect.objectContaining({ messageId: 'om_1', snippet: content.slice(0, 160) }),
       expect.objectContaining({ messageId: 'om_2', snippet: '摘要 2' })]);
     expect(list).not.toHaveBeenCalled();
