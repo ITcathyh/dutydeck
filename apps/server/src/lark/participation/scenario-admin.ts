@@ -8,7 +8,7 @@ import { findScenarioRecall, materialEntries, type LarkScenarioRecall } from '..
 import { renderScenarioTemplate, scenarioParamValues, scenarioSummary, templateText, type TemplateValues } from '../scenarios/template.js';
 import type { LarkConfirmRecord } from '../cards/confirm-cards.js';
 import { previewScenario } from '../scenarios/preview.js';
-import type { GroupParticipationOptions } from './engine.js';
+import type { GroupParticipationOptions } from './types.js';
 
 export const activeModes = new Set(['selective', 'eager']);
 /** 包没写说明文案时核心的说法。 */

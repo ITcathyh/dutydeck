@@ -1,4 +1,4 @@
-export {
-  LarkGroupParticipation, decisionTrigger, memberFacts,
-  type BotTurnGate, type GroupParticipationOptions, type ParticipationDispatcher, type ParticipationTrustCheck
-} from './engine.js';
+export { LarkGroupParticipation } from './engine.js';
+export { memberFacts } from './facts.js';
+export { decisionTrigger } from './feedback.js';
+export type { BotTurnGate, GroupParticipationOptions, ParticipationDispatcher, ParticipationTrustCheck } from './types.js';

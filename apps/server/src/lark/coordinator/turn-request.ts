@@ -1,0 +1,18 @@
+import { type TaskRequestV1 } from '@dutydeck/shared';
+import type { LarkMessageEvent } from '../listener/listener.js';
+import { planTaskOf } from '../../tasks/plan-mode.js';
+
+// 飞书消息协调器 · 派发：为一条请求找到或新建会话、交给 runtime 执行，并跟随这一轮直到终态交付。
+
+/** 入站消息某一轮派发给 runtime 的幂等键；重放同一轮必须用同一个键。 */
+export const larkTurnRequestKey = (appId: string, messageId: string, turn: number) => `lark:${appId}:${messageId}:${turn}`;
+
+export function larkTurnRequest(sessionId: string, appId: string, event: LarkMessageEvent, turn: number, prompt: string): TaskRequestV1 {
+  return { version: 1, namespace: 'runtime', sessionId, key: larkTurnRequestKey(appId, event.messageId, turn),
+    actor: event.senderOpenId ? { kind: 'channel', appId, id: event.senderOpenId } : { kind: 'unspecified' },
+    prompt, mode: 'queue', skills: [], options: planTaskOf(prompt) !== undefined ? { permissionMode: 'deny-all' } : {},
+    sources: [], sourcePayload: {} };
+}
+
+/** 还没提交就被 /cancel（或「停」）取消的请求，入站记录上写的原因。 */
+export const larkCancelledBeforeSubmit = '请求在执行前被 /cancel 取消';
