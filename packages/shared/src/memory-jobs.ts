@@ -1,5 +1,5 @@
 import type { JsonValue, TaskRequestV1 } from './task-execution.js';
-import type { StartSessionInput } from './index.js';
+import type { StartSessionInput } from './session-model.js';
 
 export interface MemoryJobScope { appId: string; pool: string }
 /**

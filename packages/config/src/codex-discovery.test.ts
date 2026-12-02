@@ -7,7 +7,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { PTY_AGENT_CONTRIBUTIONS } from '../../pty-driver/src/contributions.js';
 import { toPublicAgent } from '@dutydeck/shared';
-import { commandExists } from '@dutydeck/transports';
+import { commandExists } from '@dutydeck/shared/execution';
 
 afterEach(() => vi.unstubAllEnvs());
 

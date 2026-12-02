@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { permissionModes } from './configuration-primitives.js';
-import type { AgentEvent, EventWindowOptions, Session, TaskExecutionContext, TaskRecord } from './index.js';
+import type { AgentEvent, EventWindowOptions, Session, TaskExecutionContext, TaskRecord } from './session-model.js';
 import type { RuntimeControlClaim } from './database-control.js';
 import type { DriverTurnRecovery } from './driver.js';
 import { nativeContextExpectedSchema, nativeContextRefSchema, resourceOperationScopeSchema, type ResourceOperationScope, type NativeContextExpected, type NativeContextIdentity, type NativeContextRef, type NativeContextSelection, type NativeContextBinding, type NativeContextReplacement } from './driver-resources.js';

@@ -310,9 +310,6 @@ importers:
       '@dutydeck/shared':
         specifier: workspace:*
         version: link:../shared
-      '@dutydeck/transports':
-        specifier: workspace:*
-        version: link:../transports
       zod:
         specifier: 3.25.67
         version: 3.25.67
@@ -359,10 +356,6 @@ importers:
         version: 5.8.3
 
   packages/relay:
-    dependencies:
-      '@dutydeck/shared':
-        specifier: workspace:*
-        version: link:../shared
     devDependencies:
       '@types/node':
         specifier: 22.15.30

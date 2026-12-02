@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ConfigRepository } from './index.js';
+import type { ConfigRepository } from './repository-ports.js';
 
 export const taskReportPrefix = 'task_report/';
 const text = z.string().trim().min(1).max(2000);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { agentProbeTarget, builtinAgents, loadConfig, type PtyAgentContribution } from './index.js';
 import { toPublicAgent } from '@dutydeck/shared';
-import { commandExists } from '@dutydeck/transports';
+import { commandExists } from '@dutydeck/shared/execution';
 import { PTY_AGENT_CONTRIBUTIONS } from '../../pty-driver/src/contributions.js';
 
 // ACPX 发现固定返回 claude/codex 两个内置 agent，与真实环境解耦
@@ -14,7 +14,7 @@ vi.mock('@dutydeck/acp-client', () => ({
 
 // 放行 node 本体（cliVersion 走真实 spawnSync，node --version 秒回，不会卡 timeout）
 // 以及 ACPX mock 对应的两个 cli，否则 ACPX 内置 agent 会被 commandExists 过滤掉
-vi.mock('@dutydeck/transports', () => ({
+vi.mock('@dutydeck/shared/execution', () => ({
   commandExists: vi.fn((command: string) => command === process.execPath || command === 'claude' || command === 'codex')
 }));
 
