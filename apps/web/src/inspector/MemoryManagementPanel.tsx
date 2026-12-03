@@ -32,7 +32,7 @@ export function MemoryManagementPanel({ session }: { session: Session }) {
     },
     onSuccess: async (result, submitted) => {
       await refresh();
-      const latest = qc.getQueryData<MemoryPoolView>(['managedMemory', session.id, isLark ? '' : submitted.projectId, query]);
+      const latest = qc.getQueryData<MemoryPoolView>(queryKeys.managedMemory(session.id, isLark ? '' : submitted.projectId, query));
       setDraft(current => {
         if (!current || current.projectId !== submitted.projectId || current.id !== submitted.id || current.fingerprint !== submitted.fingerprint) return current;
         if (JSON.stringify(current) === JSON.stringify(submitted)) return undefined;

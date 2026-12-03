@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { digest as executionJsonDigest } from '@dutydeck/runtime/digest';
 import { z } from 'zod';
-import { RuntimeError, canonicalExecutionJson, countDecisionUsage, isBotTurnRecord, previewNextSchedule, scheduleDeliverySchema, scheduleTriggerSchema, serialByKey, DECISION_WINDOW_LIMIT, listWindowIncomplete, type CollaborationMandate, type CollaborationRepository, type CollaborationScope, type CollaborationSnapshot, type CreateScheduleDefinitionInput, type RepositoryBundle, type ScheduleDefinition } from '@dutydeck/shared';
+import { RuntimeError, canonicalExecutionJson, countDecisionUsage, isBotTurnRecord, markTruncated, previewNextSchedule, scheduleDeliverySchema, scheduleTriggerSchema, serialByKey, DECISION_WINDOW_LIMIT, listWindowIncomplete, type CollaborationMandate, type CollaborationRepository, type CollaborationScope, type CollaborationSnapshot, type CreateScheduleDefinitionInput, type RepositoryBundle, type ScheduleDefinition } from '@dutydeck/shared';
 
 export type CollaborationRepositories = Pick<RepositoryBundle, 'scheduleDefinitions' | 'scheduleGenerations' | 'scheduleOccurrences' | 'scheduleWatermarks' | 'scheduleLeases'> & { collaboration: CollaborationRepository };
 export type CollaborationAuthorization = (scope: CollaborationScope, actorId: string, action: 'read' | 'write' | 'manage' | 'execute' | 'deliver') => Promise<boolean>;
@@ -73,20 +73,26 @@ export class CollaborationService {
     // 机器人回合是纯记账行，每群每小时最多 6 条却没有可读内容；不滤掉的话
     // 默认 50 条的判定历史几小时后就只剩它们，真正的判定看不见了。闸门记录保留：
     // 那一条写着「为什么不再出声」，正是操作者要看的。
-    const [snapshot, followups, records, allDecisions, actions, activities, feedback, duty] = await Promise.all([repo.snapshot(scope), repo.listFollowups(scope), repo.listMandates(scope), repo.listDecisions(scope, DECISION_WINDOW_LIMIT), repo.listActions(scope), repo.listActivities(scope), repo.listFeedback(scope), repo.getDuty(scope)]);
+    const [snapshot, followups, records, allDecisions, allActions, activities, feedback, duty] = await Promise.all([repo.snapshot(scope), repo.listFollowups(scope), repo.listMandates(scope), repo.listDecisions(scope, DECISION_WINDOW_LIMIT), repo.listActions(scope, DECISION_WINDOW_LIMIT), repo.listActivities(scope), repo.listFeedback(scope), repo.getDuty(scope)]);
     const decisions = allDecisions.filter(item => !isBotTurnRecord(item)).slice(0, 50);
-    const mandates = await Promise.all(records.map(async mandate => ({ ...mandate, schedule: await this.repositories.scheduleDefinitions.get(mandate.scheduleDefinitionId), nextDueAt: (await this.repositories.scheduleWatermarks.get(mandate.scheduleDefinitionId))?.nextDueAt })));
-    return { snapshot, followups, mandates, decisions, actions, activities, feedback, duty, usage: await this.usage(scope, snapshot, allDecisions) };
+    const actions = markTruncated(allActions.slice(0, 50), allActions.length > 50 || allActions.truncated === true);
+    const mandates = await Promise.all(records.map(async mandate => {
+      const [schedule, watermark] = await Promise.all([
+        this.repositories.scheduleDefinitions.get(mandate.scheduleDefinitionId),
+        this.repositories.scheduleWatermarks.get(mandate.scheduleDefinitionId)
+      ]);
+      return { ...mandate, schedule, nextDueAt: watermark?.nextDueAt };
+    }));
+    return { snapshot, followups, mandates, decisions, actions, activities, feedback, duty, usage: this.usage(snapshot, allDecisions, allActions) };
   }
   /**
    * 本小时用量。判定要花模型调用，observe 影子模式同样花却从不发言，
    * 所以用量必须能单独看到，而不是让调用方从 decisions 列表里自己数。
    */
-  private async usage(scope: CollaborationScope, snapshot: CollaborationSnapshot, recentDecisions: Awaited<ReturnType<CollaborationRepository['listDecisions']>>) {
+  private usage(snapshot: CollaborationSnapshot, recentDecisions: Awaited<ReturnType<CollaborationRepository['listDecisions']>>,
+    recentActions: Awaited<ReturnType<CollaborationRepository['listActions']>>) {
     const since = (this.options.now?.() ?? new Date()).getTime() - 3_600_000;
-    const repo = this.repositories.collaboration;
     // 动作列表的服务端硬上限也是 500，传更大的数只会被静默截断。
-    const recentActions = await repo.listActions(scope, DECISION_WINDOW_LIMIT);
     const decisionWindowComplete = !listWindowIncomplete(recentDecisions, since);
     return {
       decisionsLastHour: countDecisionUsage(recentDecisions, since),

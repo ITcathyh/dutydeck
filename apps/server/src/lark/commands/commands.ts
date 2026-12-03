@@ -32,14 +32,10 @@ import type { ChatCommandHandler } from '../handlers/command-context.js';
  */
 
 import { parseCardActionValue } from '../../bots/card/card-elements.js';
+import type { LarkCardElement } from '../../bots/card/card-actions.js';
 import { clock } from '../context/group-task-context.js';
 
-// ---------------------------------------------------------------------------
-// 卡片元素（本地声明，保持零依赖）
-// ---------------------------------------------------------------------------
-
-/** 飞书卡片元素。等价于 lark/cards/renderer.ts 的同名类型，此处本地声明以保持零依赖。 */
-export type LarkCardElement = Record<string, any>;
+export type { LarkCardElement };
 
 // ---------------------------------------------------------------------------
 // 唯一的命令形状校验器

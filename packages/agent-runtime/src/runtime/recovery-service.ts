@@ -1,6 +1,6 @@
 import type { DriverRegistry } from './driver-registry.js';
 import type { AgentConfig, AgentDriver, AgentEvent, DriverResource, NormalizedDriverEvent, AttemptFence, AttemptRef, BoundExecutionRepository, CommitResult, ExecutionActor, ExecutionBlocker, ExecutionRecoveryDecision, PtyRetirementRecovery, PublicTaskRecord, RepositoryBundle, ResourceCheckRef, RuntimeControlClaim, Session, SessionFence, TaskAttempt, TaskExecutionProjection, TaskRecord, UnknownTaskFacts, UnknownTaskResolution } from '@dutydeck/shared';
-import { RuntimeError, canonicalExecutionJson, clearTaskReportSafely, errorMessage, executionActorSchema, executionRecoveryDecisionSchema, makeId, now, ptyRetirementRecoverySchema, runtimeStateKeys, unknownTaskResolutionSchema } from '@dutydeck/shared';
+import { RuntimeError, canonicalExecutionJson, clearTaskReportSafely, errorMessage, executionActorSchema, executionRecoveryDecisionSchema, isRestartInterruptionReason, makeId, now, ptyRetirementRecoverySchema, runtimeStateKeys, unknownTaskResolutionSchema } from '@dutydeck/shared';
 import type { HumanWaits } from './human-waits.js';
 import type { WorkspaceManager } from '../workspace.js';
 import { localOnlyDriverContext } from '../driver-context.js';
@@ -184,7 +184,7 @@ export class RecoveryService {
     const submission = attempt?.submission, recovery = submission?.recovery;
     if (!this.deps.registry.capabilities(session.protocol)?.persistentTerminal || !attempt || !submission || !recovery || task.interruptedByActor
       || !['active', 'reconcile_required'].includes(attempt.state)
-      || attempt.reconcileReason && !['PREVIOUS_RUNTIME_RESULT_UNKNOWN', 'DAEMON_SHUTDOWN'].includes(attempt.reconcileReason.code)
+      || attempt.reconcileReason && !isRestartInterruptionReason(attempt.reconcileReason.code)
       || this.deps.gate.stops.block(session.id) || this.deps.drivers.has(session.id)
       || this.deps.bound().getPendingQueueActions(this.deps.fence(session)).some(action => action.target?.attemptId === attempt.attemptId)) return false;
     const resource = this.recoverableResource(session.id, session.runId, submission.resourceRefs);
@@ -227,7 +227,7 @@ export class RecoveryService {
       const current = projection?.currentAttempt;
       // An attempt still waiting on an earlier runtime's orphan record has no new evidence; re-recording it each restart only grows the ledger.
       const alreadyOrphaned = current?.state === 'reconcile_required' && current.reconcileReason?.reasonId.startsWith(`orphan:${current.attemptId}:`);
-      if (current && !alreadyOrphaned && (!current.reconcileReason || ['PREVIOUS_RUNTIME_RESULT_UNKNOWN', 'DAEMON_SHUTDOWN'].includes(current.reconcileReason.code)) && current.submissionState !== 'not_submitted' && ['preparing', 'active', 'reconcile_required'].includes(current.state)
+      if (current && !alreadyOrphaned && (!current.reconcileReason || isRestartInterruptionReason(current.reconcileReason.code)) && current.submissionState !== 'not_submitted' && ['preparing', 'active', 'reconcile_required'].includes(current.state)
         && (current.controller.accessId !== this.deps.repos.control.accessId || current.controller.instanceId !== this.deps.runtimeInstanceId || current.controller.generation !== this.deps.claim()!.generation)) {
         await this.mutations.write(session.id, async () => this.deps.wake(this.deps.bound().markOrphanedAttempt(this.deps.attemptFence(current), { reasonId: `orphan:${current.attemptId}:${this.deps.claim()!.generation}`, code: current.reconcileReason?.code ?? 'PREVIOUS_RUNTIME_RESULT_UNKNOWN', evidenceRefs: [] })));
       }

@@ -1,6 +1,5 @@
 import type {
-  PluginHookInput, PluginHookOutput, CiRepository, CiPipelineQuery, CiPipelineStatus,
-  CiFailureLog, CiPullRequestInput, CiPullRequestState, CiReviewComment, CiWebhookVerification, CiWebhookEvent, CiCallContext, CiProviderCall, CiProvider
+  PluginHookInput, PluginHookOutput, CiProvider
 } from '@dutydeck/plugin-sdk';
 import type { PluginQuery, PluginAction } from './plugin-tools.js';
 import type { PluginResultTool } from './plugin-results.js';

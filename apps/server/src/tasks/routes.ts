@@ -3,7 +3,7 @@ import { inferAcpInsightClient } from '@dutydeck/acp-client';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { RelayAskBroker, RelayAskRecord } from '@dutydeck/relay';
-import { RuntimeError, type PermissionRequestData, type PolicyAction, type Session, type SessionSourceContext, type PublicTaskRecord, type TaskConversationEvent } from '@dutydeck/shared';
+import { RuntimeError, mapLimit, type PermissionRequestData, type PolicyAction, type Session, type SessionSourceContext, type PublicTaskRecord, type TaskConversationEvent } from '@dutydeck/shared';
 
 export function taskLimit(value: string | undefined, fallback: number): number {
   const n = value === undefined ? fallback : Number(value);
@@ -139,23 +139,29 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
     const visible = (await options.filterViewable(request, await runtime.listSessions()))
       .filter(session => !session.archivedAt)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const candidates = [];
-    for (const session of recent ? visible : visible.slice(0, limit)) {
-      const records = await runtime.getTasks(session.id);
-      const waiting = taskWaiting(await runtime.getPendingPermissions(session.id), options.broker?.listPending(session.id) ?? []);
+    const candidates = (await mapLimit(recent ? visible : visible.slice(0, limit), 4, async session => {
+      const [records, permissions] = await Promise.all([
+        runtime.getTasks(session.id),
+        runtime.getPendingPermissions(session.id)
+      ]);
+      const waiting = taskWaiting(permissions, options.broker?.listPending(session.id) ?? []);
       const status = taskStatus(session, records, waiting);
       const updatedAt = recent && status === 'done' ? records.at(-1)?.updatedAt ?? session.updatedAt : session.updatedAt;
       if (recent && !['running', 'queued', 'waiting'].includes(status)) {
         const completedAt = Date.parse(updatedAt);
         if (status !== 'done' || (records.length > 0 && records.at(-1)?.status !== 'completed')
-          || !z.string().datetime({ offset: true }).safeParse(updatedAt).success || !Number.isFinite(completedAt) || completedAt > now || completedAt < now - 24 * 60 * 60 * 1000) continue;
+          || !z.string().datetime({ offset: true }).safeParse(updatedAt).success || !Number.isFinite(completedAt) || completedAt > now || completedAt < now - 24 * 60 * 60 * 1000) return undefined;
       }
-      candidates.push({ session, records, waiting, status, updatedAt });
-    }
+      return { session, records, waiting, status, updatedAt };
+    })).filter(candidate => candidate !== undefined);
     if (recent) candidates.sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done') || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.updatedAt.localeCompare(a.updatedAt));
     const selected = candidates.slice(0, limit);
-    const sources = await taskSources(selected.map(item => item.session), options.source, deadline);
-    const agents = await runtime.listAgents();
+    const [sources, agents, verificationEntries] = await Promise.all([
+      taskSources(selected.map(item => item.session), options.source, deadline),
+      runtime.listAgents(),
+      mapLimit(selected, 4, async ({ session }) => [session.id, await runtime.getVerifications(session.id)] as const)
+    ]);
+    const verificationsBySession = new Map(verificationEntries);
     const tasks = [];
     const archivable = [];
     for (const { session, records, waiting, status, updatedAt } of selected) {
@@ -163,7 +169,7 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
       const family = agent ? inferAcpInsightClient(agent) : undefined;
       const source = sources.get(session.id);
       const origin = source?.topic ?? source?.chat;
-      const verifications = await runtime.getVerifications(session.id);
+      const verifications = verificationsBySession.get(session.id) ?? [];
       const verification = verifications.find(v => !v.taskId || v.taskId === records.at(-1)?.id);
       const actions = [];
       const mutable = !session.archivedAt && session.source !== 'work_item' && session.state !== 'stopped' && !records.some(t => ['reconcile_required', 'legacy_unresolved'].includes(t.status));

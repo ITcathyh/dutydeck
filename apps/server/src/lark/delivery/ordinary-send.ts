@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { ConfigRepository } from '@dutydeck/shared';
+import { jsonSha256 } from '../../platform/hash.js';
 import type { LarkMessageResult } from '../api/client.js';
 
 export class OrdinarySendError extends Error {
@@ -17,7 +17,6 @@ interface SendRecord {
   receipt?: LarkMessageResult;
   updatedAt: number;
 }
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const unknown = () => new OrdinarySendError('GROUP_SEND_RESULT_UNKNOWN', '发送结果未知，已停止自动重发。请使用 message/messages 核实原消息。');
 
 /** A started attempt is never retried, including after process exit or a lost response. */
@@ -27,8 +26,8 @@ export async function sendOrdinaryMessage(store: ConfigRepository, input: {
   send: (providerUuid: string) => Promise<LarkMessageResult>;
 }): Promise<LarkMessageResult> {
   if (!store.compareAndSet) throw new OrdinarySendError('GROUP_SEND_STORAGE_UNAVAILABLE', '发送需要持久化 compare-and-set 存储。', 503);
-  const key = `lark.send.${hash(JSON.stringify([input.scope, input.idempotencyKey]))}`;
-  const payloadDigest = hash(JSON.stringify(input.payload));
+  const key = `lark.send.${jsonSha256([input.scope, input.idempotencyKey])}`;
+  const payloadDigest = jsonSha256(input.payload);
   const read = async () => {
     const raw = await store.get(key);
     if (raw === undefined) return undefined;

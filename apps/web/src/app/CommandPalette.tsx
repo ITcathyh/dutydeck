@@ -4,7 +4,7 @@ import { CornerDownLeft, Search } from 'lucide-react';
 import type { Agent, RunSummary, Session } from '../api';
 import { imeCompositionHandlers, isImeKey } from '../lib/ime';
 import { fallbackRunTitle, sessionDisplayName } from '../sessions/run-summary';
-import { searchTasks, taskSearchTerms, type TaskSearchField, type TaskSearchMatch } from './task-search';
+import { normalizeSearchQuery, searchTasks, taskSearchTerms, type TaskSearchField, type TaskSearchMatch } from './task-search';
 import { useDialogFocus } from '../ui/useDialogFocus';
 import { attentionReasonForSession, formatRelativeTime, sessionWorkspaceName, shortRunId, workbenchTaskSection } from '../sessions/workspace-model';
 import { Kbd, StatusBadge } from '../ui/primitives';
@@ -44,7 +44,7 @@ const fieldLabels: Record<TaskSearchField, string> = { goal: '任务目标', wor
 /** 命令按 label + keywords 做同一套 AND 子串匹配，中文不分词，与任务检索保持一致的手感。 */
 function matchAction(action: CommandAction, terms: string[]): boolean {
   if (!terms.length) return true;
-  const haystack = `${action.label} ${action.keywords ?? ''}`.normalize('NFKC').toLowerCase();
+  const haystack = normalizeSearchQuery(`${action.label} ${action.keywords ?? ''}`);
   return terms.every(term => haystack.includes(term));
 }
 

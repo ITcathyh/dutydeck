@@ -1,6 +1,6 @@
 import type { CoordinatorState } from './state.js';
 import { canonicalExecutionJson, type TaskRequestV1 } from '@dutydeck/shared';
-import type { Session, TaskRecord } from '@dutydeck/shared';
+import type { Session } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import { larkNotice } from '../../bots/notify-tier.js';

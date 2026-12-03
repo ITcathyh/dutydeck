@@ -100,7 +100,7 @@ export async function registerAgentRequestTools(app: FastifyInstance, options: A
       return options.tools.commands.settings(appId, { ...turn, action: 'set', ...body });
     },
     'schedule.update': async request => {
-      const { sessionId, actorId, taskId } = await turnContext(request);
+      const { sessionId, actorId } = await turnContext(request);
       const body = z.object({ prompt: z.string().trim().min(1).optional(), name: z.string().trim().min(1).optional(),
         every: z.number().int().positive().optional(), cron: z.string().min(1).optional(), at: z.string().min(1).optional(),
         mode: z.enum(['session', 'fresh']).optional(), until: z.string().trim().min(1).max(2_000).optional(), deadline: z.string().trim().min(1).optional(),

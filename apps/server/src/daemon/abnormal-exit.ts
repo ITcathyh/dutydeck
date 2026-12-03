@@ -304,10 +304,11 @@ export function beginServeRun(databaseUrl: string | undefined, input: {
   version: string; runId?: string; pid?: number; startedAt?: string; unit?: string; boot?: string; now?: Date;
 }, dependencies: { isProcessAlive?: (pid: number) => boolean } = {}): ServeRunTransition {
   const now = input.now ?? new Date();
+  const boot = input.boot ?? readBootId();
   const lifecycle: ServeRunLifecycle = {
     runId: input.runId ?? randomUUID(), pid: input.pid ?? process.pid, startedAt: input.startedAt ?? now.toISOString(), version: input.version, phase: 'starting',
     ...(usableDatabase(databaseUrl) ? { database: canonical(databaseUrl) } : {}),
-    ...(input.unit ? { unit: input.unit } : {}), ...(input.boot ?? readBootId() ? { boot: input.boot ?? readBootId()! } : {})
+    ...(input.unit ? { unit: input.unit } : {}), ...(boot ? { boot } : {})
   };
   const previousRuns: ServeRunLifecycle[] = [];
   updateDocument(databaseUrl, document => {

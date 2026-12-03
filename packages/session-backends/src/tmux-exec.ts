@@ -3,6 +3,7 @@ import { runCommand } from './command.js';
 import { chmod, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { shellQuote as shellescape } from '@dutydeck/shared';
 import { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsError, isServerLevelErrorText } from './tmux-errors.js';
 
 /** True when a thrown exec*Sync error is the caller's own timeout deadline
@@ -10,11 +11,6 @@ import { TmuxError, TmuxServerError, TmuxSessionMissingError, TmuxSessionExistsE
  *  client can complete and exit cleanly in the same window the kill fires). */
 function isTimeoutError(err: unknown): boolean {
   return (err as NodeJS.ErrnoException | null | undefined)?.code === 'ETIMEDOUT';
-}
-
-/** Single-quote-escape a string for /bin/sh (replaces ' with '\'' ). */
-function shellescape(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
 /**

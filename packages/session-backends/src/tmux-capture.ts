@@ -3,6 +3,7 @@ import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join, basename, dirname } from 'node:path';
 import { tmpdir, hostname } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
+import { shellQuote } from '@dutydeck/shared';
 import { statStart } from './proc-stat.js';
 import { stripVTControlCharacters } from 'node:util';
 import stringWidth from 'string-width';
@@ -12,7 +13,6 @@ const MAX_FRAME_BYTES = 128 * 1024;
 // Darwin's sockaddr_un is smaller than Linux's; budget bytes, not characters.
 const SOCKET_PATH_BYTES = 100;
 const captureRoot = () => Buffer.byteLength(join(tmpdir(), 'dutydeck-tmux-capture-XXXXXX', 'out.sock')) <= SOCKET_PATH_BYTES ? tmpdir() : '/tmp';
-const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 const start = (pid: number) => statStart(readFileSync(`/proc/${pid}/stat`, 'utf8'));
 
 /** The pipe child always drains tmux input. A slow reader drops bytes within a
@@ -92,7 +92,7 @@ export class TmuxCapture {
       } catch (error) { fail(error); }
     });
   }
-  command(): string { return `${quote(process.execPath)} -e ${quote(tmuxCaptureWriter)} ${quote(this.path)} ${TMUX_CAPTURE_BUFFER_BYTES}`; }
+  command(): string { return `${shellQuote(process.execPath)} -e ${shellQuote(tmuxCaptureWriter)} ${shellQuote(this.path)} ${TMUX_CAPTURE_BUFFER_BYTES}`; }
   close(): void {
     if (this.closed) return;
     this.closed = true;

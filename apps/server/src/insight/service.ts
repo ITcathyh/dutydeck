@@ -712,6 +712,7 @@ export class SessionInsightService {
       // 无缓存：现场只读冻结宿主执行信息（summary=null + hostEvidence + fallback），200 非 404。
       const hostEvidence = await this.cachedHostProjection(`evidence\0${sessionId}`, `${status.requestId ?? ''}\0${status.refreshState}`,
         async () => this.projectCurrentHostEvidence(sessionId));
+      const unsupportedReason = this.fallbackReason(sessionId);
       return {
         status: { ...status, availability: 'none', freshness: 'unknown', currentSnapshotId: null },
         summary: null,
@@ -719,7 +720,7 @@ export class SessionInsightService {
         hostEvidence,
         hostExecutionFallback: {
           hasExecutionRecords: hostEvidence !== null,
-          ...(this.fallbackReason(sessionId) ? { unsupportedReason: this.fallbackReason(sessionId) } : {})
+          ...(unsupportedReason ? { unsupportedReason } : {})
         }
       };
     }
@@ -1242,6 +1243,8 @@ export class SessionInsightService {
       ...snapshot.summary.keyEvidenceEventIds.highTokenDeltas
     ]);
     const byId = new Map<string, SessionInsightEventItem>();
+    const targetCount = Math.min(wanted.size, SESSION_INSIGHT_LIMITS.maxReportEvidenceCount);
+    if (targetCount === 0) return [];
     const redactionContext = this.buildHostRedactionContext(snapshot.sessionId, '');
     let cursor: string | undefined;
     let scanned = 0;
@@ -1257,7 +1260,7 @@ export class SessionInsightService {
         }
       }
       scanned += page.items.length;
-      if (!page.nextCursor || byId.size >= SESSION_INSIGHT_LIMITS.maxReportEvidenceCount) break;
+      if (!page.nextCursor || byId.size >= targetCount) break;
       cursor = page.nextCursor;
     }
     const order = new Map<string, number>();

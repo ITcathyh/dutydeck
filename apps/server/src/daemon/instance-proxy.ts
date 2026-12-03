@@ -163,7 +163,7 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
         response.once('close', () => { if (!response.complete) close(); });
         response.pipe(reply.raw);
       });
-      upstream.on('error', error => {
+      upstream.on('error', () => {
         if (reply.raw.headersSent || reply.raw.destroyed) { reply.raw.destroy(); return; }
         reply.raw.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
         reply.raw.end(JSON.stringify({ error: { code: 'INSTANCE_UNAVAILABLE', message: `${peer.name} 无法连接` } }));

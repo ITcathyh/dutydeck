@@ -371,7 +371,8 @@ export class WorkItemService {
       state.value.item.delivery.status = 'not_requested';
       await this.write(state);
     });
-    if ((await this.read(id)).value.item.status !== 'cancelling') return this.view((await this.read(id)).value);
+    const latest = await this.read(id);
+    if (latest.value.item.status !== 'cancelling') return this.view(latest.value);
     await serialByKey(this.locks, 'control:' + id, () => this.cancelChildren(id));
     return this.view((await this.read(id)).value);
   }

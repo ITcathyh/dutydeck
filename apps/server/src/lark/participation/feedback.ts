@@ -2,6 +2,7 @@ import { DECISION_BUDGET_GATE, DECISION_WINDOW_LIMIT, USAGE_CAP_GATE } from '@du
 import { INTRUSIVE_FEEDBACK_PREFIX, MISSED_FEEDBACK_PREFIX, deciderMetaOf, isDecisionGate, participationLevelBehaviors, participationLevelLabels, participationLevelPhrases } from '@dutydeck/shared';
 import { scenarioRecordOf } from '@dutydeck/shared';
 import { jsonSha256 as digest } from '../../platform/hash.js';
+import { clip } from '../../platform/text.js';
 import type { CollaborationScope, CollaborationObservation, CollaborationDecision, CollaborationAction, CollaborationDeciderMeta, CollaborationScenarioSnapshot } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -26,7 +27,7 @@ const WHY_WINDOW_MS = HOUR_MS;
 
 export const clock = (at: string) => { const date = new Date(at); return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; };
 
-const snippet = (text: string | undefined) => { const plain = stripMentionPlaceholders(text ?? ''); return plain.length > 20 ? `${plain.slice(0, 20)}…` : plain; };
+const snippet = (text: string | undefined) => clip(stripMentionPlaceholders(text ?? ''), 20);
 
 const defaultExplain = { acted: '{time} 那条消息已经起了任务，结果在它的话题里。', skipped: '{time} 那条消息我没处理：{reason}。', note: '另外，{time} 那条「{snippet}」我没处理：{reason}。' };
 

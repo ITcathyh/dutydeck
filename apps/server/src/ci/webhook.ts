@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { makeId, isTerminalTaskStatus, RuntimeError, type CiFailureLog, type CiWebhookEvent, type CiWebhookRequest, type CiWebhookVerification, type RepositoryBundle, type Session, type TaskRecord } from '@dutydeck/shared';
+import { makeId, isTerminalTaskStatus, RuntimeError, type CiFailureLog, type CiWebhookEvent, type CiWebhookRequest, type CiWebhookVerification, type RepositoryBundle, type TaskRecord } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import { z } from 'zod';
 import type { DutydeckRuntime } from '@dutydeck/runtime';

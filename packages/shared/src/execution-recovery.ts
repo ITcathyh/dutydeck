@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { taskExecutionSchemas } from './task-execution.js';
 
+const restartInterruptionReasonCodes = ['PREVIOUS_RUNTIME_RESULT_UNKNOWN', 'DAEMON_SHUTDOWN'] as const;
+
+/** 服务重启切断、可由恢复流程接管的轮次中断原因。 */
+export const isRestartInterruptionReason = (code: string | undefined): boolean =>
+  code !== undefined && (restartInterruptionReasonCodes as readonly string[]).includes(code);
+
 const scope = {
   runId: z.string().min(1), taskId: z.string().min(1), attemptId: z.string().min(1),
   expectedRevision: z.number().int().positive(), decisionId: z.string().min(1),

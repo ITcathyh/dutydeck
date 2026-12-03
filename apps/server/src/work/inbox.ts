@@ -10,6 +10,7 @@ import type { WorkItemRequest } from './work-item-interactions.js';
 import type { LarkInteraction } from '../lark/workflow/types.js';
 import { planTaskOf } from '../tasks/plan-mode.js';
 import { readPlanState } from '../tasks/plan-routes.js';
+import { oneLine } from '../platform/text.js';
 
 /** 汇总只读已有对象，不新建存储；每个来源缺省时对应类型不出现。 */
 type InboxTask = Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>;
@@ -34,10 +35,6 @@ export interface InboxOptions {
 }
 
 const kindOrder: InboxItemKind[] = ['permission', 'question', 'task_report', 'plan', 'work_item_request', 'work_item_confirm', 'work_item_revision', 'work_item_answer', 'pull_request_confirm', 'pull_request_question', 'reconcile', 'result_acceptance'];
-const oneLine = (value: string | undefined, max: number) => {
-  const text = (value ?? '').replace(/\s+/g, ' ').trim();
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-};
 const enc = encodeURIComponent;
 const unknownStatuses = new Set(['reconcile_required', 'legacy_unresolved']);
 const terminalWork = new Set(['completed', 'cancelled', 'cancelling', 'failed', 'blocked']);

@@ -265,7 +265,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
               && (entry.type === 'assistant' || (reportedBackground !== undefined && this.inputAssistantSeen))))) {
           this.inputEntries.add(entry.uuid);
         }
-        const pending = claudePendingBackgroundWork(entry);
+        const pending = reportedBackground;
         if (pending !== undefined) this.backgroundWork = pending;
         const terminal = pending === 0 || (entry.type === 'assistant'
           && ((!this.durationMarkerSeen && ['end_turn', 'stop_sequence'].includes(entry.message?.stop_reason))
@@ -443,9 +443,9 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
       return;
     }
     const candidates: ClaudeCompactionEvidence[] = [];
-    if (this.compaction && this.canClaimCompactionInput(this.compaction, entry, position, native, timestamp)) candidates.push(this.compaction);
+    if (this.compaction && this.canClaimCompactionInput(this.compaction, position, native, timestamp)) candidates.push(this.compaction);
     for (const retired of this.retiredCompactions.values()) {
-      if (this.canClaimCompactionInput(retired, entry, position, native, timestamp)) candidates.push(retired);
+      if (this.canClaimCompactionInput(retired, position, native, timestamp)) candidates.push(retired);
     }
     if (candidates.length !== 1) return;
     const owner = candidates[0]!;
@@ -468,7 +468,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
       && (wait.nextArmedAt === undefined || timestamp < wait.nextArmedAt);
   }
 
-  private canClaimCompactionInput(wait: ClaudeCompactionEvidence, entry: any, position: TranscriptPosition | undefined,
+  private canClaimCompactionInput(wait: ClaudeCompactionEvidence, position: TranscriptPosition | undefined,
     native: string | undefined, timestamp: number): boolean {
     if (wait === this.compaction && timestamp <= wait.armedAt) {
       for (const retired of this.retiredCompactions.values()) {

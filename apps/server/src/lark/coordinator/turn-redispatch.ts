@@ -1,4 +1,4 @@
-import { AGENT_IDLE_TIMEOUT, AGENT_LOGIN_REQUIRED, type AgentEvent, type AttemptActivity } from '@dutydeck/shared';
+import { AGENT_IDLE_TIMEOUT, AGENT_LOGIN_REQUIRED, isRestartInterruptionReason, type AgentEvent, type AttemptActivity } from '@dutydeck/shared';
 
 // 服务重启切断的一轮怎么处理：认不认得出、能不能安全重投、给 Agent / 卡片 / Web 的说明文字。
 // 本文件只放纯函数；认领、落库与派发在 coordinator（redispatchInterruptedTurn）。
@@ -26,7 +26,7 @@ export const larkRecoveryNoticeExpired = (lastActivity?: number) =>
   lastActivity === undefined || Number.isNaN(lastActivity) || Date.now() - lastActivity > larkRecoveryNoticeMaxAgeMs;
 
 /** 重启切断的一轮。运行时（markOrphanedAttempt / recoverPersistentTurn）对这两个原因码一视同仁。 */
-export const isRestartInterruption = (code?: string) => code === 'PREVIOUS_RUNTIME_RESULT_UNKNOWN' || code === 'DAEMON_SHUTDOWN';
+export const isRestartInterruption = (code?: string) => isRestartInterruptionReason(code);
 
 /** code：这一轮停下的原因码，Agent 说明据此区分「服务刚才重启」与其他中断；旧记录没有，按重启处理。 */
 export type LarkRedispatchInfo = { count: number; resumed: boolean; auto: boolean; code?: string };

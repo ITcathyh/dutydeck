@@ -156,7 +156,8 @@ export class LarkUnknownTaskRecovery {
       // 进程卡上停下等人选的「重新执行」「放弃」「在原对话继续」随之失效（与 closeUnresolvedTurn 同一个记法）。
       const redispatch = turnDecisionKey('redispatch', appId, taskId, turn);
       const held = await this.decisions.get(redispatch);
-      if (held && (JSON.parse(held) as LarkRelaunchClaim).phase === 'held') await this.decisions.compareAndSet(redispatch, held, JSON.stringify({ ...JSON.parse(held), phase: 'moved' })).catch(() => undefined);
+      const heldClaim = held ? JSON.parse(held) as LarkRelaunchClaim : undefined;
+      if (held && heldClaim?.phase === 'held') await this.decisions.compareAndSet(redispatch, held, JSON.stringify({ ...heldClaim, phase: 'moved' })).catch(() => undefined);
       const resolution = (await runtime.inspectUnknownTask(mapping.sessionId, saved.runtime_task_id, target)).resolution;
       if (resolution) void this.closeUnknownTaskNotice(config, context.messageId, card, resolution).catch(error => this.state.log.warn({ error, taskId }, '结果未知提醒卡未能更新'));
       this.calls.scheduleReconcile();

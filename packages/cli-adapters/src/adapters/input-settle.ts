@@ -1,4 +1,7 @@
+import { sleep as delay } from '@dutydeck/shared';
 import type { PtyLike } from '../types.js';
+
+export { delay };
 
 /**
  * 写入用户消息前后的屏幕时序，参考 coder/agentapi（lib/screentracker）：
@@ -10,7 +13,6 @@ import type { PtyLike } from '../types.js';
  * 保持原有时序。
  */
 
-export const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 /** 回显出现前的检查间隔。 */
 const POLL_MS = 50;
 /** 写入前屏幕需连续不变的时长。agentapi 的 ScreenStabilityLength 是 2 秒，这里取 0.5 秒，

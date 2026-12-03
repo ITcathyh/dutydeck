@@ -28,7 +28,7 @@ import { ParticipationFactsReader, OWNED_TOPIC_REF, botNamesOf, memberFacts } fr
 import type { GroupParticipationOptions, Pending, ObserveInput, Slot, ParticipationDispatcher, ParticipationTrustCheck, BotTurnGate } from './types.js';
 import { keyFor, teamContextTimeoutMs, HOUR_MS } from './types.js';
 import { BotTurnGuard } from './bot-turn-guard.js';
-import { ParticipationFeedback, ADDRESSED_KIND, scopeSetupHint, snapshotScenario } from './feedback.js';
+import { ParticipationFeedback, ADDRESSED_KIND } from './feedback.js';
 import { ParticipationResponders } from './responders.js';
 import { ParticipationReaders } from './readers.js';
 
@@ -306,8 +306,10 @@ export class LarkGroupParticipation {
     const trusted = bot && !self && input.trustedBot === true;
     // 漏接、误插和改档短语与参与模式无关：只在 @ 时的群也要能在群里改回来。
     let intrusive = false;
+    let parsedContent: Awaited<ReturnType<typeof parseLarkMessageContent>> | undefined;
     if (human) {
-      const text = await parseLarkMessageContent(event.messageType, event.content, { messageId: larkMessageAnchor(event) }).then(parsed => parsed.text, () => '');
+      parsedContent = await parseLarkMessageContent(event.messageType, event.content, { messageId: larkMessageAnchor(event) }).catch(() => undefined);
+      const text = parsedContent?.text ?? '';
       const result = await this.corrections(scope, event, config, text, input);
       if (result.handled) return { enabled: true, instructions: '', handled: true };
       intrusive = result.intrusive;
@@ -322,7 +324,7 @@ export class LarkGroupParticipation {
     const missing: string[] = [];
     let text = '';
     try {
-      const parsed = await parseLarkMessageContent(event.messageType, event.content, { messageId: larkMessageAnchor(event) });
+      const parsed = parsedContent ?? await parseLarkMessageContent(event.messageType, event.content, { messageId: larkMessageAnchor(event) });
       text = parsed.text;
       if (parsed.resources.length) missing.push('resource_binary_not_loaded');
     } catch { missing.push('message_parse_failed'); }

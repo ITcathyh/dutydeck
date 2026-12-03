@@ -1,5 +1,6 @@
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { sha256Hex as digest } from '../../platform/hash.js';
+import { oneLine } from '../../platform/text.js';
 import { createWorkbenchFetch } from '../../platform/workbench-fetch.js';
 import { RuntimeError, parseLarkSourceId, type AcceptedTask, type RepositoryBundle, type WorkItem, type WorkPlan } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
@@ -78,7 +79,6 @@ export interface WorkItemElementOptions {
   leaderDecisions?: LeaderDecisions;
 }
 export type LeaderDecisions = { recent: Array<{ question: string; decision: string; basis?: string }>; total: number };
-const oneLine = (text: string, max: number) => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > max ? `${line.slice(0, max - 1)}…` : line; };
 
 /**
  * 验收状态标签：

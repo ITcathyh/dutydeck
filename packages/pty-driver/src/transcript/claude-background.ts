@@ -87,7 +87,7 @@ export class ClaudeBackgroundTasks {
   observeLifecycle(entry: any, position?: TranscriptPosition): boolean {
     const notification = terminalTaskNotification(entry);
     if (!notification) return false;
-    const { text, state } = notification;
+    const { text } = notification;
     const toolUseId = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(text)?.[1]?.trim();
     const ids = taskNotificationIds(text);
     const task = ids.length === 1 ? this.tasks.get(ids[0]!) : undefined;

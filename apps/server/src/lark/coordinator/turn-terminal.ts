@@ -152,7 +152,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     }
     const planContext = planTask !== undefined && state === 'completed' && !explicit ? context : undefined;
     if (planContext) {
-      const planText = (elements.find(element => element.element_id === 'final_output') as { content?: unknown } | undefined)?.content;
+      const planText = typeof output?.content === 'string' ? output.content : undefined;
       const planElements = await parts.core.workflows.plan(planContext, '', typeof planText === 'string' ? planText : '', { groupMention: Boolean(terminalMention) });
       elements.splice(terminalMention ? elements.length - 1 : elements.length, 0, ...planElements);
     }

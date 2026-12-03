@@ -90,13 +90,13 @@ export class LarkContextBootstrap {
         } catch { missing.push('group_description_unavailable'); }
       } else missing.push('group_description_unavailable');
       const seenTokens = new Set<string>();
+      const existingLive = new Set((await repo.listObservations(scope, { limit: 1000 })).filter(item => item.origin === 'live').map(item => item.eventId));
       for (let page = 0; page < (this.options.maxPages ?? 4); page++) {
         if (this.closed) { missing.push('bootstrap_stopped'); await save('partial'); return; }
         const current = await repo.getSettings(scope);
         if (current.participation === 'off' || !await this.options.authorize(scope)) { missing.push('observation_permission_revoked'); await save('partial'); return; }
         if (this.closed) { missing.push('bootstrap_stopped'); await save('partial'); return; }
         const result = await this.options.serviceFor(config).listChatMessages({ chatId: scope.chatId, order: 'asc', pageSize: 50, startTime: Math.floor(start / 1000), endTime: Math.floor(Date.parse(end) / 1000), ...(cursor ? { pageToken: cursor } : {}) });
-        const existingLive = new Set((await repo.listObservations(scope, { limit: 1000 })).filter(item => item.origin === 'live').map(item => item.eventId));
         for (const message of result.items) {
           if (message.chatId && message.chatId !== scope.chatId) { missing.push('message_scope_mismatch'); continue; }
           const observed = await historicalObservation(scope, message, now());

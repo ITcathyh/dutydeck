@@ -480,10 +480,11 @@ export class AutomationStore {
         : { kind: 'unavailable' };
     }));
     const runStates: NonNullable<SessionAutomationList['runStates']> = {};
-    for (const schedule of schedules.map(item => item.value).filter(item => publicSchedules.some(visible => visible.id === item.id))) {
+    const publicScheduleIds = new Set(publicSchedules.map(schedule => schedule.id));
+    await Promise.all(schedules.map(item => item.value).filter(item => publicScheduleIds.has(item.id)).map(async schedule => {
       const history = occurrences.map(item => item.value).filter(item => item.scheduleId === schedule.id).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.id.localeCompare(a.id));
       runStates[schedule.id] = await this.runState(schedule, history);
-    }
+    }));
     const preconditions: NonNullable<SessionAutomationList['preconditions']> = {};
     await Promise.all(publicSchedules.map(async schedule => {
       const precondition = await this.automation.preconditions.publicPrecondition(schedule.id);

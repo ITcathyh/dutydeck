@@ -39,7 +39,7 @@ import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
 import { planTaskOf, planUnsupportedReason } from '../../tasks/plan-mode.js';
 import { type LarkCommandPrompt, larkHumanTaskAllowed, sendTaskCard } from './core.js';
 import { larkTurnRequest, larkCancelledBeforeSubmit } from './turn-request.js';
-import { LarkQueuedTurns, queuedAheadOf } from './queued-turns.js';
+import { LarkQueuedTurns } from './queued-turns.js';
 import { LarkAcceptedTurns } from './accepted-turn.js';
 import { LarkDispatchFallback } from './dispatch-fallback.js';
 import { updateTurnCard, type TurnCardFrame, type TurnCardMetadata } from './turn-update.js';

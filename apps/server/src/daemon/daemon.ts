@@ -201,7 +201,8 @@ export function clearGeneration(dir: string, expected?: DaemonState): boolean {
 export function resolveDaemonDir(cwd = process.cwd(), home = process.env.HOME ?? homedir(), env: NodeJS.ProcessEnv = process.env): string {
   if (env.DUTYDECK_DAEMON_DIR) return resolve(env.DUTYDECK_DAEMON_DIR);
   const localDir = defaultDaemonDir(cwd);
-  if (readDaemonStatus(localDir)?.botProcess || readDaemonStatus(localDir)?.botAppId) return localDir;
+  const localStatus = readDaemonStatus(localDir);
+  if (localStatus?.botProcess || localStatus?.botAppId) return localDir;
   const localInspection = inspectDaemon(localDir);
   if (localInspection.status === 'verified' || localInspection.status === 'unverifiable') {
     return localDir;

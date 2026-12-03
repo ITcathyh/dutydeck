@@ -1,3 +1,4 @@
+import { escapeRegExp } from '@dutydeck/shared';
 import type { PtyLike } from '../types.js';
 import { delay } from './input-settle.js';
 import { isTraexBusyScreen } from './traex-footer.js';
@@ -34,11 +35,7 @@ export const TRAEX_PLACEHOLDERS = [
   'Will this algorithm scale well?',
 ] as const;
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const TRAEX_PLACEHOLDERS_PATTERN = TRAEX_PLACEHOLDERS.map(escapeRegex).join('|');
+const TRAEX_PLACEHOLDERS_PATTERN = TRAEX_PLACEHOLDERS.map(escapeRegExp).join('|');
 const TRAEX_COMPOSER = new RegExp(
   `^[›❯]\\s*(?:Ask (?:Trae|TraeCode CLI)(?: to do anything)?|${TRAEX_PLACEHOLDERS_PATTERN})?$`,
   'i',

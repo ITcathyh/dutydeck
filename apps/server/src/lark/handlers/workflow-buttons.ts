@@ -26,7 +26,7 @@ export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorO
     // 区分原审批卡回调与 /tasks 行内审批：后者记录的 cardId 是另一张审批卡，
     // 走斜杠形态（不做 cardId/generation 回调校验），但世代必须与渲染时一致。
     // 决议的一次性 CAS、liveness、授权仍全部由 respond 内部保证，不存在旁路。
-    const record = (await ctx.workflows.list(ctx.reconcileConfig.appId)).find(item => item.id === requestId);
+    const record = await ctx.workflows.get(ctx.reconcileConfig.appId, requestId);
     const fromDashboard = !record?.cardId || record.cardId !== context.messageId;
     // 非原审批卡的回调只可能来自已登记的 /tasks 卡：行内按钮的 value 与原卡按钮同形，
     // 不验卡来源就等于接受任意 messageId 上的伪造回调。kv 在发送 /tasks 时持久化。

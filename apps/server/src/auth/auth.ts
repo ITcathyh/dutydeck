@@ -652,7 +652,7 @@ export function registerAuthMiddleware(app: FastifyInstance, options: AuthMiddle
   });
 }
 
-const browserAuthRequired = (request: FastifyRequest, options: AuthMiddlewareOptions) =>
+const browserAuthRequired = (options: AuthMiddlewareOptions) =>
   accessMode(options) === 'token';
 
 const cookieAttributes = (request: FastifyRequest, clear = false, name = accessCookieNameForRequest(request.headers)) => {
@@ -681,7 +681,7 @@ export function registerBrowserAuthRoutes(app: FastifyInstance, options: AuthMid
 
   app.get('/api/auth/status', async (request, reply): Promise<BrowserAuthState> => {
     reply.header('Cache-Control', 'no-store');
-    const required = browserAuthRequired(request, options);
+    const required = browserAuthRequired(options);
     if (!required) return { authenticated: true, required: false };
     const passwordHash = await options.getPasswordHash?.() ?? null;
     const authenticated = await isValidPresentedAccessCredential(request.headers, options.getToken, async () => passwordHash);
@@ -691,7 +691,7 @@ export function registerBrowserAuthRoutes(app: FastifyInstance, options: AuthMid
   // 密码或 access token 都能登录。同一来源连续失败会被锁定一段时间，锁定期内不再校验。
   app.post<{ Body: { token?: unknown; password?: unknown } }>('/api/auth/login', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    if (!browserAuthRequired(request, options)) return { authenticated: true, required: false } satisfies BrowserAuthState;
+    if (!browserAuthRequired(options)) return { authenticated: true, required: false } satisfies BrowserAuthState;
     const retryAfter = throttle.retryAfter(request.ip);
     if (retryAfter > 0) {
       const seconds = Math.ceil(retryAfter / 1000);
@@ -735,13 +735,13 @@ export function registerBrowserAuthRoutes(app: FastifyInstance, options: AuthMid
     scope.get<{ Querystring: { code?: unknown } }>('/api/auth/link', loginLinkRoute, async (request, reply) => {
       reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8');
       const code = loginLinkCode(request.query?.code);
-      if (!code || !browserAuthRequired(request, options) || !options.loginLinks?.isValid(code)) return reply.code(400).send(invalidLoginLinkPage);
+      if (!code || !browserAuthRequired(options) || !options.loginLinks?.isValid(code)) return reply.code(400).send(invalidLoginLinkPage);
       return reply.send(confirmLoginLinkPage(code));
     });
     scope.post<{ Body: { code?: unknown } | undefined }>('/api/auth/link', loginLinkRoute, async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
       const code = loginLinkCode(request.body?.code);
-      const sessionId = code && browserAuthRequired(request, options) ? options.loginLinks?.redeem(code) : undefined;
+      const sessionId = code && browserAuthRequired(options) ? options.loginLinks?.redeem(code) : undefined;
       const token = sessionId ? await options.getToken() : null;
       if (!sessionId || !token) return reply.code(400).type('text/html; charset=utf-8').send(invalidLoginLinkPage);
       reply.header('Set-Cookie', cookieAttributes(request).replace('__VALUE__', token));
@@ -751,7 +751,7 @@ export function registerBrowserAuthRoutes(app: FastifyInstance, options: AuthMid
 
   app.post('/api/auth/logout', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const required = browserAuthRequired(request, options);
+    const required = browserAuthRequired(options);
     const passwordHash = required ? await options.getPasswordHash?.() ?? null : null;
     const scoped = accessCookieNameForRequest(request.headers);
     const names = [scoped];

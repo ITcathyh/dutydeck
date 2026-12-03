@@ -261,7 +261,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
   });
   const extensions = new CollaborationExtensions({ repository: repos.collaboration,
     authorize: (scope, actorId, action) => authorize(scope, actorId, action === 'query' ? 'read' : action === 'action' ? 'execute' : 'write'),
-    onObservation: async snapshot => { await scheduler.tick(); }
+    onObservation: async () => { await scheduler.tick(); }
   });
   options.configureExtensions?.(extensions);
   const policyKey = (scope: CollaborationScope, version: string) => `collaboration.policy.${digest([scope, version])}`;

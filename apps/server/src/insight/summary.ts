@@ -310,13 +310,14 @@ function pickKeyEvidence(trace: TraceEvent[]): SessionInsightSummary['keyEvidenc
   };
   const tokenEvents = trace.filter(e => tokenMagnitude(e) !== null);
   const top = (events: TraceEvent[], score: (e: TraceEvent) => number): string[] =>
-    [...events]
+    events
+      .map(event => ({ event, score: score(event) }))
       .sort((a, b) => {
-        const diff = score(b) - score(a);
-        return diff !== 0 ? diff : a.eventId.localeCompare(b.eventId);
+        const diff = b.score - a.score;
+        return diff !== 0 ? diff : a.event.eventId.localeCompare(b.event.eventId);
       })
       .slice(0, MAX_KEY_EVIDENCE_PER_KIND)
-      .map(e => e.eventId);
+      .map(({ event }) => event.eventId);
   return {
     failures: top(failures, () => 0),
     slowCalls: top(toolEvents, e => e.durationMs?.value ?? -1),

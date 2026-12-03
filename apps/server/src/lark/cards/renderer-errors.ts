@@ -1,6 +1,9 @@
 import type { AgentEvent } from '@dutydeck/shared';
+import type { LarkCardElement } from '../../bots/card/card-actions.js';
 import { LarkServiceError } from '../api/client.js';
 import { boundLarkCardElements } from './layout.js';
+
+export type { LarkCardElement };
 
 // 卡片渲染与限流/拒绝判断辅助。
 // 飞书只展示可观察的阶段摘要、工具活动和最终结果；模型 thinking 属于内部推理，
@@ -10,7 +13,6 @@ import { boundLarkCardElements } from './layout.js';
 export type TraceEntry = { type: AgentEvent['type']; data: Record<string, any>; timestamp: string };
 
 export type TraceGroup = { narratives: TraceEntry[]; actions: TraceEntry[] };
-export type LarkCardElement = Record<string, any>;
 export const isLarkMessageRateLimit = (error: unknown): error is LarkServiceError => error instanceof LarkServiceError
   && error.upstreamCode === 230020;
 

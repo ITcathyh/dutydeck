@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import type { PersistentSessionBackend, TerminalMetadataKey, SpawnOptions } from './types.js';
-import { exitedWithin, observeOwnedProcess, type PhysicalProcessIdentity, type ProcessProbe } from './owned-tmux.js';
+import { exitedWithin, observeOwnedProcess, processIdentityKey, type PhysicalProcessIdentity, type ProcessProbe } from './owned-tmux.js';
 import { parseProcStat, procStatExited, sleep, warnCaught, type DiagnosticLog, type ProcStat } from '@dutydeck/shared';
 import { scanProcesses } from '@dutydeck/shared/execution';
 
@@ -40,7 +40,6 @@ function processVerdictKey(pid: string, stat: ProcStat): string | undefined {
   return stat.envStart && stat.envEnd ? `${pid}:${stat.start}:${stat.envStart}:${stat.envEnd}` : undefined;
 }
 
-/** A dedicated named server and an argv-launched primary pane. Never uses default or focused targets. */
 /** A process in the owned scope could not be classified yet; stopOwnedIdentity retries these until its deadline. */
 export class HerdrCensusUnknownError extends Error {}
 
@@ -665,7 +664,7 @@ export class HerdrBackend implements PersistentSessionBackend {
         if (raw && parseProcStat(raw).start !== identity.start) throw new Error('HERDR_PROCESS_IDENTITY_CHANGED');
         return identity;
       });
-      state.identities = [...new Map([...state.identities, ...descendants, ...this.ownedProcesses(stats)].map(item => [JSON.stringify(item), item])).values()];
+      state.identities = [...new Map([...state.identities, ...descendants, ...this.ownedProcesses(stats)].map(item => [processIdentityKey(item), item])).values()];
       return state;
     } catch (error) {
       if (this.state !== original || this.lifecycle !== generation) throw error;
@@ -779,10 +778,9 @@ export class HerdrBackend implements PersistentSessionBackend {
     const state = (await this.checked(false));
     const identities = [...(await this.descendants()), ...this.ownedProcesses()];
     const second = [...(await this.descendants()), ...this.ownedProcesses()];
-    const key = (item: PhysicalProcessIdentity) => JSON.stringify(item);
-    if (second.some(item => !identities.some(prior => key(item) === key(prior)))) throw new Error('HERDR_PROCESS_SET_CHANGED');
+    if (second.some(item => !identities.some(prior => processIdentityKey(item) === processIdentityKey(prior)))) throw new Error('HERDR_PROCESS_SET_CHANGED');
     if (expected && second.some(item => !expected.some(prior => isDeepStrictEqual(prior, item)))) throw new Error('HERDR_PROCESS_SET_CHANGED');
-    state.identities = [...new Map([...state.identities, ...identities].map(item => [key(item), item])).values()];
+    state.identities = [...new Map([...state.identities, ...identities].map(item => [processIdentityKey(item), item])).values()];
     state.close_intent = true;
     this.persist();
     (await this.checked(false));

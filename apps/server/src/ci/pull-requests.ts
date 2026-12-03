@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   serialByKey, isTerminalTaskStatus, redactCredentialText, RuntimeError, wrapUntrusted,
   type CiFailureLog, type CiProvider, type CiRepository, type CiReviewComment, type PublicPullRequest, type PullRequestAvailability,
-  type PullRequestStatus, type RepositoryBundle, type Session, type TaskRecord, type VerificationResponse
+  type PullRequestStatus, type RepositoryBundle, type TaskRecord, type VerificationResponse
 } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import type { DutydeckRuntime } from '@dutydeck/runtime';

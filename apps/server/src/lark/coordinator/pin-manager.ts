@@ -217,21 +217,7 @@ export class LarkPinManager {
     return result;
   }
 
-  async list(appId?: string): Promise<LarkPinRecord[]> {
-    if (!this.store || !this.store.list) return [];
-    try {
-      const items = await this.store.list(pinPrefix(appId));
-      return items.map(item => JSON.parse(item.value) as LarkPinRecord);
-    } catch {
-      return [];
-    }
-  }
-
   isPinned(messageId: string): boolean {
     return this.pinnedCards.has(messageId?.trim());
-  }
-
-  get pinnedCount(): number {
-    return this.pinnedCards.size;
   }
 }
