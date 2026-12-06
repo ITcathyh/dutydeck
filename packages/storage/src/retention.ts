@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { HistoryRetentionResult } from '@dutydeck/shared';
+import { COMPACTED_TERMINAL_SCREEN, retainedTerminalEvents } from './event-indexes.js';
 import { cachedStatement } from './statement-cache.js';
 
 /**
@@ -17,8 +18,7 @@ export const TERMINAL_SCREENS_TO_KEEP = 50;
 export const HISTORY_RETENTION_DAYS = 30;
 /** 群策略、群绑定、群事实、角色的修订记录每个实体只留最近 20 条；没有读方，只做排障参考。 */
 export const ENTITY_VERSIONS_TO_KEEP = 20;
-/** 清空内容后的终端帧：保留行与序号，读方按空屏处理。 */
-export const COMPACTED_TERMINAL_SCREEN = '{"text":"","screen":true,"compacted":true}';
+export { COMPACTED_TERMINAL_SCREEN } from './event-indexes.js';
 
 /** 每个写事务最多处理的行数；批与批之间让出事件循环，不长时间占写锁。 */
 const BATCH = 500;
@@ -73,7 +73,10 @@ export function createRetentionRepository(db: Database.Database, ledgerAuthority
 
       /** 超过保留期的终端帧：每轮（或会话里不属于任何轮的帧）只留最后一帧的内容。 */
       const terminalFrames = async () => {
-        const candidates = db.prepare(`SELECT e.id FROM events e WHERE e.rowid>? AND e.rowid<=? AND e.type='raw_terminal' AND e.timestamp<? AND e.data<>?
+        // SQLite orders equal index keys by rowid. Seek within the same scan span,
+        // skipping all event types and rows whose frame body has already been cleared.
+        const candidates = cachedStatement(db, `SELECT e.id FROM events e INDEXED BY ${retainedTerminalEvents.name}
+          WHERE ${retainedTerminalEvents.where} AND e.rowid>? AND e.rowid<=? AND e.timestamp<?
           AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=e.session_id AND s.protocol='pty-cli')
           AND CASE WHEN e.attempt_id IS NOT NULL
             THEN ${settledAttempt('e.attempt_id')} AND NOT ${legacySession('e.session_id')}
@@ -87,7 +90,7 @@ export function createRetentionRepository(db: Database.Database, ledgerAuthority
         // rowid 大致随时间递增：扫到一整段都比保留期新就停，其余留给下一轮。
         for (let after = 0; after < last && !stopped(); after += SCAN) {
           if (!hasOld.get(after, after + SCAN, cutoff)) break;
-          const ids = (candidates.all(after, after + SCAN, cutoff, COMPACTED_TERMINAL_SCREEN) as Array<{ id: string }>).map(row => row.id);
+          const ids = (candidates.all(after, after + SCAN, cutoff) as Array<{ id: string }>).map(row => row.id);
           changed += await inBatches(ids, id => compact.run(COMPACTED_TERMINAL_SCREEN, id).changes);
           await yieldTurn();
         }

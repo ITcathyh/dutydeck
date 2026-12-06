@@ -248,7 +248,8 @@ it('reads every outline statement through an index, never scanning or auto-index
     expect(terminalPlan).toContain('events_session_terminal');
     expect(terminalPlan).toContain('events_user_text');
     expect(terminalPlan).not.toContain('CORRELATED');
-    expect(named('availableCommands') ).toContain('events_session_status');
+    expect(named("AS count FROM events")).toContain('events_visible_status (session_id=? AND <expr>=?)');
+    expect(named("attempt_id AS attemptId FROM events")).toContain('events_visible_status (session_id=? AND <expr>=?)');
   } finally { db.close(); }
 });
 

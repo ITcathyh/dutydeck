@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { cachedStatement } from './statement-cache.js';
+import { backgroundWorkCategory, commandCatalogCategory, statusEvents, statusOf } from './event-indexes.js';
 import { BACKGROUND_FOLLOWUP, extractEventArtifactReferences, isTerminalTaskStatus, type HistoryOutline, type HistoryOutlineQuery, type HistoryTurnPlace, type HistoryTurnSummary } from '@dutydeck/shared';
 
 export const HISTORY_PROMPT_LIMIT = 1024;
@@ -263,8 +264,8 @@ function projectTurns(sqlite: Database.Database, sessionId: string, places: Hist
 }
 
 function readLatestBackgroundWork(sqlite: Database.Database, sessionId: string): HistoryOutline['backgroundWork'] {
-  const row = cachedStatement(sqlite, `SELECT id,sequence,timestamp,data,task_id AS taskId,attempt_id AS attemptId FROM events INDEXED BY events_session_status
-    WHERE session_id=? AND type='status' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.state') END='background_work'
+  const row = cachedStatement(sqlite, `SELECT id,sequence,timestamp,data,task_id AS taskId,attempt_id AS attemptId FROM events INDEXED BY ${statusEvents.name}
+    WHERE session_id=? AND ${statusOf(backgroundWorkCategory)}
     ORDER BY sequence DESC LIMIT 1`).get(sessionId) as { id: string; sequence: number; timestamp: string; data: string; taskId: string | null; attemptId: string | null } | undefined;
   if (!row) return undefined;
   return { id: row.id, sequence: row.sequence, type: 'status', timestamp: row.timestamp, data: JSON.parse(row.data) as Record<string, unknown>,
@@ -272,9 +273,9 @@ function readLatestBackgroundWork(sqlite: Database.Database, sessionId: string):
 }
 
 function readCommandCatalog(sqlite: Database.Database, sessionId: string): HistoryOutline['commandCatalog'] {
-  const commandEvent = cachedStatement(sqlite, `SELECT id,sequence,json_array_length(data,'$.availableCommands') AS count FROM events
-    WHERE session_id=? AND type='status' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.state') END='commands'
-      AND CASE WHEN json_valid(data) THEN json_type(data,'$.availableCommands') END='array' ORDER BY sequence DESC LIMIT 1`).get(sessionId) as { id: string; sequence: number; count: number } | undefined;
+  const commandEvent = cachedStatement(sqlite, `SELECT id,sequence,json_array_length(data,'$.availableCommands') AS count FROM events INDEXED BY ${statusEvents.name}
+    WHERE session_id=? AND ${statusOf(commandCatalogCategory)}
+    ORDER BY sequence DESC LIMIT 1`).get(sessionId) as { id: string; sequence: number; count: number } | undefined;
   let commandCatalog: HistoryOutline['commandCatalog'];
   if (commandEvent) {
     const rows = cachedStatement(sqlite, `SELECT json_extract(CASE WHEN j.type='object' THEN j.value ELSE '{}' END,'$.name') AS name,

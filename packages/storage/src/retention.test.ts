@@ -175,4 +175,23 @@ describe('history retention', () => {
     expect(await repos.retention.prune({ signal: aborted.signal })).toEqual({ terminalFrames: 0, sessionStateCommands: 0, toolCalls: 0, entityVersions: 0 });
     expect(data(sql, 'idle-1')).not.toBe(COMPACTED_TERMINAL_SCREEN);
   });
+
+  it('preserves the scan boundary when a newer range comes before expired frames', async () => {
+    const { repos, x, sql } = ready();
+    x.createSession(session('quiet'));
+    const insert = sql.prepare("INSERT INTO events (id,session_id,sequence,type,timestamp,data) VALUES (?,'quiet',?,?,?,?)");
+    sql.transaction(() => {
+      const expiredAt = ago(40);
+      for (let i = 1; i <= 10_002; i++) {
+        if (i <= 2 || i >= 10_001) insert.run(`old-${i}`, i, 'raw_terminal', expiredAt, '{"text":"frame"}');
+        else insert.run(`new-${i}`, i, 'status', ago(1), '{}');
+      }
+    })();
+
+    expect(await repos.retention.prune()).toMatchObject({ terminalFrames: 2 });
+    expect(data(sql, 'old-2')).toBe(COMPACTED_TERMINAL_SCREEN);
+    expect(data(sql, 'old-10001')).toBe('{"text":"frame"}');
+    expect(data(sql, 'old-10002')).toBe('{"text":"frame"}');
+    expect(await repos.retention.prune()).toMatchObject({ terminalFrames: 0 });
+  });
 });

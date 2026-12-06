@@ -15,6 +15,7 @@ import { createCiWebhookAdmissionSchema, createCiWebhookSchema } from './ci-webh
 import { createUsageLedgerSchema, migrateUsagePricing } from './usage-ledger.js'
 import { createSessionInsightSchema } from './session-insight-migration.js'
 import { migrateLegacyDutyScenarios } from './scenario-legacy.js'
+import { retainedTerminalEvents, statusEvents } from './event-indexes.js'
 
 export interface Migration {
   version: number
@@ -675,6 +676,11 @@ export const migrations: Migration[] = [
   { version: 53, name: 'history_terminal_event_index', compatibleReaderVersion: 52, up(db) {
     if (tableExistsForMigration(db, 'events')) db.exec(`CREATE INDEX events_session_terminal ON events(session_id,sequence,task_id,attempt_id,type)
       WHERE type IN ('error','completed')`);
+  } },
+  { version: 54, name: 'bounded_event_status_and_retention_indexes', compatibleReaderVersion: 52, up(db) {
+    if (!tableExistsForMigration(db, 'events')) return;
+    db.exec(`CREATE INDEX ${statusEvents.name} ON events(session_id,${statusEvents.category},sequence) WHERE ${statusEvents.where}`);
+    db.exec(`CREATE INDEX ${retainedTerminalEvents.name} ON events(type) WHERE ${retainedTerminalEvents.where}`);
   } }
 ]
 

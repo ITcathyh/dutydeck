@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from './index.js';
 import { runMigrations } from './migrations.js';
+import { retainedTerminalEvents, statusEvents } from './event-indexes.js';
 
 const directories: string[] = [];
 afterEach(() => directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })));
@@ -94,4 +95,41 @@ it('returns one latest valid context event per session without raw payloads', as
     await usage('b', 1, { state: 'usage', rateLimits: { fiveHour: { usedPercent: 1 } } });
     expect(await repos.events.listLatestContexts!()).toEqual([{ sessionId: 'a', timestamp: '2', data: { state: 'usage', used: 20, size: 100 } }]);
   } finally { repos.close(); }
+});
+
+it('upgrades existing event lookups and skips malformed or ineligible latest status rows', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'indexed-event-status-')); directories.push(directory);
+  const path = join(directory, 'test.db');
+  createRepositories(path).close();
+  const db = new Database(path);
+  const indexes = [statusEvents, retainedTerminalEvents];
+  const id = 'older-history';
+  try {
+    for (const { name } of indexes) db.exec(`DROP INDEX ${name}`);
+    db.exec('DELETE FROM schema_migrations WHERE version=54');
+    const insert = db.prepare("INSERT INTO events (id,session_id,sequence,type,timestamp,data) VALUES (?,?,?,'status',?,?)");
+    const rows = [
+      '{"state":"commands","availableCommands":[{"name":"/test","description":"run tests"}]}',
+      '{"state":"background_work","count":2}',
+      '{"state":"usage","used":7,"rateLimits":{"sevenDay":{"usedPercent":0}}}',
+      '{"state":"usage","used":false,"rateLimits":{"fiveHour":{"usedPercent":0}}}',
+      '{"state":"commands","availableCommands":{}}',
+      '{bad json'
+    ];
+    rows.forEach((data, i) => insert.run(`status-${i}`, id, i + 1, String(i), data));
+  } finally { db.close(); }
+  const repos = createRepositories(path);
+  try {
+    const outline = await repos.events.listHistoryOutline!(id);
+    expect(outline.commandCatalog).toEqual({ sequence: 1, commands: [{ name: 'test', description: 'run tests' }], truncated: false });
+    expect(outline.backgroundWork).toMatchObject({ sequence: 2, data: { state: 'background_work', count: 2 } });
+    expect((await repos.events.listLatestUsage!(id)).map(event => event.sequence)).toEqual([3, 4, 3]);
+  } finally { repos.close(); }
+  const reopened = createRepositories(path, { onMigrated: () => { throw Error('unexpected migration'); } });
+  reopened.close();
+  const check = new Database(path, { readonly: true });
+  try {
+    expect(check.prepare('SELECT compatible_reader_version FROM schema_migrations WHERE version=54').pluck().get()).toBe(52);
+    expect(check.pragma('foreign_key_check')).toEqual([]);
+  } finally { check.close(); }
 });

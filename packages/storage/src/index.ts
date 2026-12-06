@@ -4,6 +4,7 @@ import { createWorkspaceApprovalRuleRepository } from './workspace-approval-rule
 export { assertDatabaseNotQuarantined, restoreQuarantinePath } from './database-control.js';
 export { backupSqlite, withOfflineDatabase, BACKUP_SCHEMA_VERSION } from './offline-backup.js';
 import { readHistoryOutline, readHistoryTurns } from './event-history.js';
+import { latestUsageSequence, usageFields } from './event-indexes.js';
 import { listConfigByJsonField, listConfigJsonFields } from './config-query.js';
 import { createPluginResultRepository } from './plugin-results.js';
 import { createMemoryJobRepository } from './memory-jobs.js';
@@ -238,10 +239,10 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     sql`${events.type} = 'permission_request'`,
     sql`CASE WHEN json_valid(${events.data}) THEN json_extract(${events.data}, '$.id') END = ${sql.placeholder('nativeId')}`)).orderBy(desc(events.sequence)).limit(1).prepare());
   const recentEvents = once(() => db.select().from(events).where(eq(events.sessionId, sql.placeholder('sessionId'))).orderBy(desc(events.sequence)).limit(sql.placeholder('limit')).prepare());
-  const latestUsage = once(() => db.select().from(events).where(and(eq(events.sessionId, sql.placeholder('sessionId')), eq(events.type, 'status'),
-    sql`json_extract(${events.data}, '$.state') = 'usage'`,
-    sql`json_type(${events.data}, ${sql.placeholder('path')}) IN ('integer', 'real')`,
-    sql`json_extract(${events.data}, ${sql.placeholder('path')}) >= 0`)).orderBy(desc(events.sequence)).limit(1).prepare());
+  const latestUsage = Object.values(usageFields).map(bit => () => cachedStatement(sqlite,
+    `SELECT id,session_id AS sessionId,sequence,type,timestamp,data,raw,task_id AS taskId,
+      attempt_id AS attemptId,settlement_id AS settlementId FROM events
+      WHERE session_id=@sessionId AND sequence=(${latestUsageSequence(bit, '@sessionId')})`));
   const eventWindows = new Map<string, ReturnType<typeof buildEventWindow>>();
   const buildEventWindow = (after: boolean, before: boolean, backward: boolean) => {
     const filters = [eq(events.sessionId, sql.placeholder('sessionId'))];
@@ -463,17 +464,15 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         return rows.reverse().map(decodeEvent);
       },
       async listLatestUsage(sessionId) {
-        const rows = await Promise.all(['used', 'rateLimits.fiveHour.usedPercent', 'rateLimits.sevenDay.usedPercent'].map(async field => {
-          return latestUsage().all({ sessionId, path: `$.${field}` });
-        }));
-        return rows.flat().map(decodeEvent);
+        return latestUsage.flatMap(lookup => {
+          const row = lookup().get({ sessionId }) as typeof events.$inferSelect | undefined;
+          return row ? [decodeEvent(row)] : [];
+        });
       },
       async listLatestContexts() {
-        // 字面量 type='status' 才能命中 events_session_status 部分索引（见迁移 41）。
-        const rows = sqlite.prepare(`SELECT e.session_id AS sessionId, e.timestamp, e.data FROM sessions s JOIN events e ON e.rowid = (
-          SELECT rowid FROM events WHERE session_id=s.id AND type='status' AND json_extract(data,'$.state')='usage'
-            AND json_type(data,'$.used') IN ('integer','real') AND json_extract(data,'$.used') >= 0
-          ORDER BY sequence DESC LIMIT 1)`).all() as Array<{ sessionId: string; timestamp: string; data: string }>;
+        const rows = cachedStatement(sqlite, `SELECT e.session_id AS sessionId, e.timestamp, e.data FROM sessions s
+          JOIN events e ON e.session_id=s.id AND e.sequence=(${latestUsageSequence(usageFields.context, 's.id')})`)
+          .all() as Array<{ sessionId: string; timestamp: string; data: string }>;
         return rows.map(row => ({ sessionId: row.sessionId, timestamp: row.timestamp, data: JSON.parse(row.data) }));
       },
       async listWindow(sessionId, options = {}) {
