@@ -32,18 +32,18 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     process.exit(1);
   }
   if (method === 'session/prompt' && mode === 'plain-exit') process.exit(Number(process.env.fixture_exit_code ?? 1));
-  if (method === 'session/prompt' && ['tail-on-exit', 'tail-and-response', 'tail-before-eof', 'stdout-held', 'stderr-held'].includes(mode)) {
+  if (method === 'session/prompt' && ['tail-on-exit', 'tail-and-response', 'tail-and-error', 'tail-error-open', 'tail-before-eof', 'stdout-held', 'stderr-held'].includes(mode)) {
     log({ method: 'prompt-ready' });
     while (!existsSync(join(directory, 'start-writer'))) await sleep(5);
+    const writeMessage = message => new Promise((resolve, reject) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`, error => error ? reject(error) : resolve()));
     for (let index = 0; index < 12; index++) {
       const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `tail-${index}` } };
-      const message = { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'launcher-contract-native-session', update } };
-      await new Promise((resolve, reject) => process.stdout.write(`${JSON.stringify(message)}\n`, error => error ? reject(error) : resolve()));
+      await writeMessage({ method: 'session/update', params: { sessionId: 'launcher-contract-native-session', update } });
     }
-    if (mode === 'tail-and-response') {
-      await new Promise((resolve, reject) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })}\n`, error => error ? reject(error) : resolve()));
-    }
+    if (mode === 'tail-and-response') await writeMessage({ id, result: { stopReason: 'end_turn' } });
+    if (mode === 'tail-and-error' || mode === 'tail-error-open') await writeMessage({ id, error: { code: -32042, message: 'fixture rejected business operation' } });
     log({ method: 'writer-finished' });
+    if (mode === 'tail-error-open') return;
     if (mode === 'tail-before-eof') {
       closeSync(1);
       return; // Leave stdin open so the test controls when the process exits.

@@ -171,12 +171,12 @@ for(let run=0;run<2;run++) {
 }
 assert.deepEqual(turns[0],turns[1]);
 assert.deepEqual(turns[0].slice(1).map(parts=>parts[0].type),['image','resource','resource_link']);
-if (process.platform === 'linux') {
- const cwd = new URL('./tail-probe', import.meta.url).pathname;
+if (process.platform === 'linux') for (const fixtureMode of ['tail-on-exit', 'tail-and-error']) {
+ const cwd = new URL('./' + fixtureMode, import.meta.url).pathname;
  await mkdir(cwd);
  const text = [];
  const adapter = new AcpxAdapter({ ...config, cwd, args: [new URL('./tail-agent.mjs', import.meta.url).pathname],
-   env: { lifecycle_directory: cwd, fixture_mode: 'tail-on-exit', VENDOR_FIXTURE: 'synthetic' } }, {
+   env: { lifecycle_directory: cwd, fixture_mode: fixtureMode, VENDOR_FIXTURE: 'synthetic' } }, {
    onEvent: event => { if (event.type === 'text') text.push(event.data.text); }
  });
  try {
@@ -196,7 +196,7 @@ if (process.platform === 'linux') {
      await writeFile(cwd + '/start-writer', '1');
      assert.deepEqual(await exit, [7, null]);
    } finally { launcher.stdout.resume(); }
-   await assert.rejects(sending, /disconnected.*exit=7/);
+   await assert.rejects(sending, fixtureMode === 'tail-on-exit' ? /disconnected.*exit=7/ : /fixture rejected business operation/);
    assert.deepEqual(text, Array.from({ length: 12 }, (_, index) => 'tail-' + index));
  } finally { await adapter.stop(); }
 }

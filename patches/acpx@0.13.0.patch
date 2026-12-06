@@ -457,7 +457,7 @@ index 0a8e55a11354137781078a1cf8ff043c0466b06f..640cce8dff2d6d7954ce81db03ecb8b4
  //# sourceMappingURL=runtime.d.ts.map
 \ No newline at end of file
 diff --git a/dist/live-checkpoint-CBecfnSH.js b/dist/live-checkpoint-CBecfnSH.js
-index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712507ca87b 100644
+index 32fd9b038f9427d9be1f8c045596a9852c256065..dce6fbf7da9bf24998a2688529ef69fa5134bbef 100644
 --- a/dist/live-checkpoint-CBecfnSH.js
 +++ b/dist/live-checkpoint-CBecfnSH.js
 @@ -1356,6 +1356,8 @@ function parseAcpxState(raw) {
@@ -1013,7 +1013,7 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
  		await this.terminalManager.shutdown();
  		const agent = this.agent;
  		if (agent) await this.terminateAgentProcess(agent);
-@@ -4868,27 +4934,68 @@ var AcpClient = class {
+@@ -4868,27 +4934,78 @@ var AcpClient = class {
  			recorded: true
  		};
  	}
@@ -1059,26 +1059,36 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
 +			if (generation === this.creationGeneration && this.lastAgentExit === exit) disconnect();
 +		}, SESSION_REPLY_DRAIN_TIMEOUT_MS);
 +	}
-+	async drainDisconnectedPrompt(error) {
++	async drainRejectedPrompt(error) {
 +		const { agent, connection, creationGeneration, lastAgentExit } = this;
-+		if (!agent || !connection || !lastAgentExit || this.closing) return error;
++		if (!agent || !connection || this.closing) return error;
++		const exiting = lastAgentExit !== void 0 || connection.signal.aborted || !isChildProcessRunning(agent);
 +		const remaining = this.agentOutputDeadline === void 0 ? SESSION_REPLY_DRAIN_TIMEOUT_MS : this.agentOutputDeadline - performance.now();
 +		if (remaining <= 0) return error;
 +		let timer;
++		let draining = true;
 +		try {
 +			// Process exit can precede reading stdout. Wait for the SDK to consume its
 +			// input and the turn's queued updates before removing the event handlers.
 +			// Only stdout matters here: an inherited stderr can outlive the agent.
-+			const inputDrained = connection.closed.then(() => {
-+				if (this.creationGeneration === creationGeneration) return this.sessionUpdateChain;
++			// A live agent can return an RPC error and keep serving prompts. In that
++			// case drain the queued updates without waiting for the connection to close.
++			const inputDrained = (exiting ? connection.closed : Promise.resolve()).then(async () => {
++				while (draining && this.creationGeneration === creationGeneration) {
++					const updates = this.sessionUpdateChain;
++					await updates;
++					if (updates === this.sessionUpdateChain) return;
++				}
 +			}).catch(() => {});
 +			await Promise.race([
-+				Promise.all([inputDrained, waitForChildExit(agent, DEFAULT_AGENT_CLOSE_AFTER_STDIN_END_MS)]),
++				exiting ? Promise.all([inputDrained, waitForChildExit(agent, DEFAULT_AGENT_CLOSE_AFTER_STDIN_END_MS)]) : inputDrained,
 +				new Promise(resolve => { timer = setTimeout(resolve, remaining); })
 +			]);
 +		} finally {
++			draining = false;
 +			clearTimeout(timer);
 +		}
++		if (!(error instanceof AgentDisconnectedError) || !lastAgentExit) return error;
 +		if (this.creationGeneration !== creationGeneration || this.lastAgentExit !== lastAgentExit || this.closing) return error;
 +		if (error.exitCode != null || error.signal != null || isChildProcessRunning(agent)) return error;
 +		// EOF can arrive before exit. Preserve the code/signal once the same child
@@ -1089,7 +1099,7 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
  	}
  	notePromptPermissionFailure(sessionId, error) {
  		if (!this.promptPermissionFailures.has(sessionId)) this.promptPermissionFailures.set(sessionId, error);
-@@ -4943,7 +5050,9 @@ var AcpClient = class {
+@@ -4943,7 +5060,9 @@ var AcpClient = class {
  	}
  	async handleCreateTerminal(params) {
  		try {
@@ -1100,7 +1110,7 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
  		} catch (error) {
  			this.recordPermissionError(params.sessionId, error);
  			throw error;
-@@ -5540,6 +5649,8 @@ function cloneUsageCost(cost) {
+@@ -5540,6 +5659,8 @@ function cloneUsageCost(cost) {
  function cloneSessionAcpxState(state) {
  	if (!state) return;
  	return {
@@ -1109,7 +1119,7 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
  		current_mode_id: state.current_mode_id,
  		desired_mode_id: state.desired_mode_id,
  		desired_config_options: state.desired_config_options ? { ...state.desired_config_options } : void 0,
-@@ -6278,7 +6389,8 @@ const SESSION_REPLY_IDLE_MS = 1e3;
+@@ -6278,7 +6399,8 @@ const SESSION_REPLY_IDLE_MS = 1e3;
  const SESSION_REPLY_DRAIN_TIMEOUT_MS = 5e3;
  async function runPromptTurn(params) {
  	try {
@@ -1119,7 +1129,7 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
  		await params.onPromptStarted?.();
  		const response = await withTimeout(promptPromise, params.timeoutMs);
  		await params.client.waitForSessionUpdatesIdle?.({
-@@ -6288,10 +6400,16 @@ async function runPromptTurn(params) {
+@@ -6288,10 +6410,16 @@ async function runPromptTurn(params) {
  		recordPromptResponseUsage(params.conversation, response.usage, params.promptMessageId);
  		return {
  			stopReason: response.stopReason,
@@ -1127,16 +1137,16 @@ index 32fd9b038f9427d9be1f8c045596a9852c256065..1e3f980bf420c43f1e659470556fc712
  			source: "rpc"
  		};
  	} catch (error) {
-+		if (error instanceof AgentDisconnectedError) throw await params.client.drainDisconnectedPrompt(error);
++		if (error instanceof AgentDisconnectedError || error instanceof RequestError) throw await params.client.drainRejectedPrompt(error);
  		if (!(error instanceof TimeoutError) || !params.promptMessageId) throw error;
 +		const exit = params.client.getAgentLifecycleSnapshot().lastExit;
-+		if (exit?.unexpectedDuringPrompt) throw await params.client.drainDisconnectedPrompt(new AgentDisconnectedError(
++		if (exit?.unexpectedDuringPrompt) throw await params.client.drainRejectedPrompt(new AgentDisconnectedError(
 +			exit.reason, exit.exitCode, exit.signal, { outputAlreadyEmitted: true }
 +		));
  		await params.client.waitForSessionUpdatesIdle?.({
  			idleMs: SESSION_REPLY_IDLE_MS,
  			timeoutMs: SESSION_REPLY_DRAIN_TIMEOUT_MS
-@@ -6359,4 +6477,4 @@ var LiveSessionCheckpoint = class {
+@@ -6359,4 +6487,4 @@ var LiveSessionCheckpoint = class {
  //#endregion
  export { createAtomicWriteTempPath as $, SESSION_RECORD_SCHEMA as $t, REQUESTED_MODEL_UNSUPPORTED_ERROR_CODE as A, withInterrupt as At, permissionModeSatisfies as B, isRetryablePromptError as Bt, mergeSessionOptions as C, isPromptInput as Ct, applyLifecycleSnapshotToRecord as D, textPrompt as Dt, applyConversation as E, promptToDisplayText as Et, modelStateFromConfigOptions as F, resolveAgentArgv as Ft, findSessionByDirectoryWalk as G, AUTH_POLICIES as Gt, absolutePath as H, extractAcpError as Ht, normalizeAgentCommandInput as I, resolveAgentCommand as It, listSessionsForAgent as J, OUTPUT_ERROR_CODES as Jt, isoNow$2 as K, EXIT_CODES as Kt, renderArgvIdentity as L, resolveCanonicalAgentName as Lt, RequestedModelUnsupportedError as M, DEFAULT_AGENT_NAME as Mt, assertRequestedModelSupported as N, listBuiltInAgents as Nt, reconcileAgentSessionId as O, InterruptedError as Ot, isRequestedModelUnsupportedError as P, normalizeAgentName$1 as Pt, writeSessionRecord as Q, PERMISSION_POLICY_ACTIONS as Qt, splitCommandLine as R, exitCodeForOutputErrorCode as Rt, advertisedModelState as S, PromptInputValidationError as St, sessionOptionsFromRecord as T, parsePromptSource as Tt, findGitRepositoryRoot as U, isAcpResourceNotFoundError as Ut, DEFAULT_HISTORY_LIMIT as V, normalizeOutputError as Vt, findSession as W, toAcpErrorPayload as Wt, pruneSessions as X, OUTPUT_FORMATS as Xt, normalizeName as Y, OUTPUT_ERROR_ORIGINS as Yt, resolveSessionRecord as Z, PERMISSION_MODES as Zt, createSessionConversation as _, sessionEventSegmentPath as _t, applyRequestedModelIfAdvertised as a, recordPerfDuration as at, recordSessionUpdate as b, parseJsonRpcErrorMessage as bt, setCurrentModelId as c, startPerfTimer as ct, setDesiredModelId as d, normalizeRuntimeSessionId as dt, AcpxOperationalError as en, assertPersistedKeyPolicy as et, syncAdvertisedModelState as f, DEFAULT_EVENT_SEGMENT_MAX_BYTES as ft, cloneSessionConversation as g, sessionEventLockPath as gt, cloneSessionAcpxState as h, sessionEventActivePath as ht, connectAndLoadSession as i, measurePerf as it, REQUESTED_MODEL_UNSUPPORTED_REASONS as j, withTimeout as jt, AcpClient as k, TimeoutError as kt, setDesiredConfigOption as l, parseSessionRecord as lt, applyConfigOptionsToState as m, sessionBaseDir$1 as mt, runPromptTurn as n, QueueConnectionError as nn, getPerfMetricsSnapshot as nt, currentModelIdFromSetModelResponse as o, resetPerfMetrics as ot, applyConfigOptionsToRecord as p, defaultSessionEventLog as pt, listSessions as q, NON_INTERACTIVE_PERMISSION_POLICIES as qt, withConnectedSession as r, QueueProtocolError as rn, incrementPerfCounter as rt, clearDesiredConfigOption as s, setPerfGauge as st, LiveSessionCheckpoint as t, AgentSpawnError as tn, formatPerfMetric as tt, setDesiredModeId as u, serializeSessionRecordForDisk as ut, recordClientOperation as v, extractSessionUpdateNotification as vt, persistSessionOptions as w, mergePromptSourceWithText as wt, trimConversationForRuntime as x, parsePromptStopReason as xt, recordPromptSubmission as y, isAcpJsonRpcMessage as yt, getAcpxVersion as z, formatErrorMessage as zt };
  

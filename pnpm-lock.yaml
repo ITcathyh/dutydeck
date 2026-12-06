@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  acpx@0.13.0: 71b9a16abc874f2cc2088becf2ac094589aed64b196c37cf610b5b6a2249d219
+  acpx@0.13.0: bb4694caf95e8717bee807ca3d16921908e9b144fc9eb0c52167588e4de2063d
 
 importers:
 
@@ -152,7 +152,7 @@ importers:
         version: 8.18.1
       acpx:
         specifier: 0.13.0
-        version: 0.13.0(patch_hash=71b9a16abc874f2cc2088becf2ac094589aed64b196c37cf610b5b6a2249d219)
+        version: 0.13.0(patch_hash=bb4694caf95e8717bee807ca3d16921908e9b144fc9eb0c52167588e4de2063d)
       drizzle-orm:
         specifier: 0.44.2
         version: 0.44.2(@types/better-sqlite3@9.6.0)(better-sqlite3@12.11.1)
@@ -258,7 +258,7 @@ importers:
         version: link:../shared
       acpx:
         specifier: 0.13.0
-        version: 0.13.0(patch_hash=71b9a16abc874f2cc2088becf2ac094589aed64b196c37cf610b5b6a2249d219)
+        version: 0.13.0(patch_hash=bb4694caf95e8717bee807ca3d16921908e9b144fc9eb0c52167588e4de2063d)
     devDependencies:
       typescript:
         specifier: 5.8.3
@@ -275,7 +275,7 @@ importers:
     devDependencies:
       acpx:
         specifier: 0.13.0
-        version: 0.13.0(patch_hash=71b9a16abc874f2cc2088becf2ac094589aed64b196c37cf610b5b6a2249d219)
+        version: 0.13.0(patch_hash=bb4694caf95e8717bee807ca3d16921908e9b144fc9eb0c52167588e4de2063d)
       typescript:
         specifier: 5.8.3
         version: 5.8.3
@@ -4219,7 +4219,7 @@ snapshots:
       mime-types: 3.0.2
       negotiator: 1.1.0
 
-  acpx@0.13.0(patch_hash=71b9a16abc874f2cc2088becf2ac094589aed64b196c37cf610b5b6a2249d219):
+  acpx@0.13.0(patch_hash=bb4694caf95e8717bee807ca3d16921908e9b144fc9eb0c52167588e4de2063d):
     dependencies:
       '@agentclientprotocol/sdk': 1.3.0(zod@4.4.3)
       commander: 15.0.0

@@ -142,13 +142,13 @@ function discardInjectedTrees(adapter: AcpxAdapter) {
 
 const exitTail = Array.from({ length: 12 }, (_, index) => `tail-${index}`);
 
-it.skipIf(process.platform !== 'linux').concurrent.each([
-  [0, false], [7, false], [0, true]
-] as const)('delivers every ACP update when exit %i precedes stdout reads (prompt response: %s)', async (exitCode, responds) => {
+it.skipIf(process.platform !== 'linux').concurrent.for([
+  [0, 'tail-on-exit'], [7, 'tail-on-exit'], [0, 'tail-and-response'], [7, 'tail-and-error'], [null, 'tail-error-open']
+] as const)('delivers every ACP update before settling %j', async ([exitCode, mode], { expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-tail-after-exit-'));
   const text: string[] = [];
   const events: string[] = [];
-  const adapter = new AcpxAdapter(agentConfig(cwd, responds ? 'tail-and-response' : 'tail-on-exit', exitCode), {
+  const adapter = new AcpxAdapter(agentConfig(cwd, mode, exitCode ?? undefined), {
     onEvent: event => {
       if (event.type === 'text') text.push(event.data.text);
       if (event.type === 'completed') events.push(event.data.stopReason);
@@ -157,30 +157,40 @@ it.skipIf(process.platform !== 'linux').concurrent.each([
   try {
     await startAdapter(adapter);
     const { child } = observeLauncherExit(adapter);
-    const exit = once(child, 'exit');
     const sending = adapter.send('deliver the buffered tail');
     void sending.catch(() => {});
     await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'prompt-ready'), { timeout: 10_000, interval: 25 }).toBe(true);
+    const exit = exitCode === null ? undefined : once(child, 'exit');
     child.stdout!.pause();
     try {
       await writeFile(join(cwd, 'start-writer'), '1');
-      // All 12 small updates fit in the pipe while the adapter is paused.
-      await expect.poll(() => child.exitCode, { timeout: 5_000 }).toBe(exitCode);
-      expect(await exit).toEqual([exitCode, null]);
+      if (exit) {
+        // All 12 small updates fit in the pipe while the adapter is paused.
+        await expect.poll(() => child.exitCode, { timeout: 5_000 }).toBe(exitCode);
+        expect(await exit).toEqual([exitCode, null]);
+      } else await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'writer-finished')).toBe(true);
     } finally {
       child.stdout!.resume();
     }
-    if (responds) await expect(sending).resolves.toBeUndefined();
-    else await expect(sending).rejects.toThrow(new RegExp(`disconnected.*exit=${exitCode}`));
+    const replied = mode === 'tail-and-response';
+    const settleStarted = performance.now();
+    if (replied) await expect(sending).resolves.toBeUndefined();
+    else if (mode === 'tail-and-error' || mode === 'tail-error-open') {
+      await expect(sending).rejects.toThrow(/fixture rejected business operation/);
+    } else await expect(sending).rejects.toThrow(new RegExp(`disconnected.*exit=${exitCode}`));
     expect(text).toEqual(exitTail);
-    expect(events).toEqual(responds ? ['end_turn'] : []);
+    expect(events).toEqual(replied ? ['end_turn'] : []);
+    if (exitCode === null) {
+      expect(child.exitCode).toBeNull();
+      expect(performance.now() - settleStarted).toBeLessThan(4_500);
+    }
     expect((await calls(cwd)).some(call => call.method === 'writer-finished')).toBe(true);
   } finally {
     await stopAndRemove(adapter, cwd);
   }
 }, 20_000);
 
-it.skipIf(process.platform !== 'linux').concurrent.each(['tail-before-eof', 'stdout-held', 'stderr-held'])('drains the direct ACP transport on %s', async mode => {
+it.skipIf(process.platform !== 'linux').concurrent.for(['tail-before-eof', 'stdout-held', 'stderr-held'])('drains the direct ACP transport on %s', async (mode, { expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-tail-descriptor-'));
   let child: ChildProcess | undefined;
   const runtime = createAcpRuntime({ cwd, timeoutMs: 15_000, permissionMode: 'approve-all', nonInteractivePermissions: 'fail',
