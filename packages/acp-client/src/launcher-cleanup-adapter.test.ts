@@ -1,14 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createRuntimeStore } from 'acpx/runtime';
+import { createAcpRuntime, createAgentRegistry, createRuntimeStore } from 'acpx/runtime';
 import { parseProcStat, procStatExited } from '@dutydeck/shared';
-import { AcpxAdapter } from './index.js';
+import { AcpxAdapter, normalizeAcpxEvent } from './index.js';
 import { scanProcesses } from './agent-process-tree.js';
 import '../../../tests/support/short-acpx-reply-drain.js';
 
@@ -140,6 +140,101 @@ function discardInjectedTrees(adapter: AcpxAdapter) {
   (adapter as any).unconfirmedTrees.clear();
 }
 
+const exitTail = Array.from({ length: 12 }, (_, index) => `tail-${index}`);
+
+it.skipIf(process.platform !== 'linux').concurrent.each([
+  [0, false], [7, false], [0, true]
+] as const)('delivers every ACP update when exit %i precedes stdout reads (prompt response: %s)', async (exitCode, responds) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-tail-after-exit-'));
+  const text: string[] = [];
+  const events: string[] = [];
+  const adapter = new AcpxAdapter(agentConfig(cwd, responds ? 'tail-and-response' : 'tail-on-exit', exitCode), {
+    onEvent: event => {
+      if (event.type === 'text') text.push(event.data.text);
+      if (event.type === 'completed') events.push(event.data.stopReason);
+    }
+  });
+  try {
+    await startAdapter(adapter);
+    const { child } = observeLauncherExit(adapter);
+    const exit = once(child, 'exit');
+    const sending = adapter.send('deliver the buffered tail');
+    void sending.catch(() => {});
+    await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'prompt-ready'), { timeout: 10_000, interval: 25 }).toBe(true);
+    child.stdout!.pause();
+    try {
+      await writeFile(join(cwd, 'start-writer'), '1');
+      // All 12 small updates fit in the pipe while the adapter is paused.
+      await expect.poll(() => child.exitCode, { timeout: 5_000 }).toBe(exitCode);
+      expect(await exit).toEqual([exitCode, null]);
+    } finally {
+      child.stdout!.resume();
+    }
+    if (responds) await expect(sending).resolves.toBeUndefined();
+    else await expect(sending).rejects.toThrow(new RegExp(`disconnected.*exit=${exitCode}`));
+    expect(text).toEqual(exitTail);
+    expect(events).toEqual(responds ? ['end_turn'] : []);
+    expect((await calls(cwd)).some(call => call.method === 'writer-finished')).toBe(true);
+  } finally {
+    await stopAndRemove(adapter, cwd);
+  }
+}, 20_000);
+
+it.skipIf(process.platform !== 'linux').concurrent.each(['tail-before-eof', 'stdout-held', 'stderr-held'])('drains the direct ACP transport on %s', async mode => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-tail-descriptor-'));
+  let child: ChildProcess | undefined;
+  const runtime = createAcpRuntime({ cwd, timeoutMs: 15_000, permissionMode: 'approve-all', nonInteractivePermissions: 'fail',
+    agentRegistry: createAgentRegistry({ overrides: { 'tail-probe': [process.execPath, fixture] } }),
+    sessionStore: createRuntimeStore({ stateDir: join(cwd, 'state') }),
+    onProcess: event => { if (event.kind === 'agent' && event.phase === 'spawned') child = event.child; }
+  });
+  try {
+    const handle = await runtime.ensureSession({ agent: 'tail-probe', sessionKey: mode, cwd, mode: 'persistent',
+      sessionOptions: { env: { lifecycle_directory: cwd, fixture_mode: mode } } });
+    expect(child).toBeDefined();
+    let exitAt = 0;
+    let eofBeforeExit = false;
+    child!.once('exit', () => { exitAt = performance.now(); });
+    if (mode === 'tail-before-eof') child!.stdout!.once('end', () => {
+      // EOF reaches the SDK first, while the still-live child supplies the
+      // real signal status before the disconnect is reported to the caller.
+      eofBeforeExit = child!.exitCode === null && child!.signalCode === null;
+      child!.kill('SIGKILL');
+    });
+    const turn = runtime.startTurn({ handle, text: 'deliver the buffered tail' });
+    const consume = (async () => {
+      const text: string[] = [];
+      for await (const event of turn.events) {
+        const normalized = normalizeAcpxEvent(event);
+        if (normalized?.type === 'text') text.push(normalized.data.text);
+      }
+      return text;
+    })();
+    try {
+      await expect.poll(async () => (await calls(cwd)).some(call => call.method === 'prompt-ready'), { timeout: 10_000, interval: 25 }).toBe(true);
+      await writeFile(join(cwd, 'start-writer'), '1');
+      const result = await turn.result;
+      const settledAfterExitMs = performance.now() - exitAt;
+      expect(exitAt).toBeGreaterThan(0);
+      expect(result).toMatchObject({ status: 'failed', error: { message: expect.stringContaining(mode === 'tail-before-eof' ? 'signal=SIGKILL' : 'exit=7') } });
+      if (mode === 'tail-before-eof') expect(eofBeforeExit).toBe(true);
+      expect(await consume).toEqual(exitTail);
+      if (mode === 'stdout-held') expect(settledAfterExitMs).toBeGreaterThanOrEqual(4_500);
+      else expect(settledAfterExitMs).toBeLessThan(4_500);
+      if (mode !== 'tail-before-eof') {
+        const holder = (await calls(cwd)).find(call => call.method === 'holder');
+        expect(identityAlive(holder)).toBe(true);
+      }
+    } finally {
+      await runtime.close({ handle, reason: 'test complete' });
+    }
+  } finally {
+    const holder = (await calls(cwd)).find(call => call.method === 'holder');
+    if (holder) killOwnedGroup(holder);
+    await rm(cwd, { recursive: true, force: true });
+  }
+}, 25_000);
+
 it.skipIf(process.platform !== 'linux').concurrent('delivers the complete ACP tail after a 6.5 second destination pause and preserves exit 7', async ({ expect }) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-acpx-slow-reader-'));
   const sessionKey = 'launcher-slow-reader-persistent';
@@ -166,10 +261,8 @@ it.skipIf(process.platform !== 'linux').concurrent('delivers the complete ACP ta
     await expect(sending).rejects.toThrow(/disconnected/);
     expect(launcherExit).toMatchObject({ code: 7, signal: null });
     expect((await calls(cwd)).some(call => call.method === 'writer-finished')).toBe(true);
-    // The disconnect rejection can settle before the adapter drains every queued
-    // chunk under contention; wait for the complete tail instead of racing it.
-    await expect.poll(() => events.filter(event => event.type === 'text'), { timeout: 15_000, interval: 25 }).toHaveLength(192);
     const text = events.filter(event => event.type === 'text').map(event => event.data.text);
+    expect(text).toHaveLength(192);
     expect(text[0]).toBe(`message-0-${'x'.repeat(1000)}`);
     expect(text.at(-1)).toBe(`message-191-${'x'.repeat(1000)}`);
     expect(events.some(event => event.data?.code === ACP_LAUNCHER_CLEANUP_UNKNOWN)).toBe(false);

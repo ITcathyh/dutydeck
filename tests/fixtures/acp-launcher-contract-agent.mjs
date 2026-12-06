@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import readline from 'node:readline';
 
@@ -32,6 +32,31 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     process.exit(1);
   }
   if (method === 'session/prompt' && mode === 'plain-exit') process.exit(Number(process.env.fixture_exit_code ?? 1));
+  if (method === 'session/prompt' && ['tail-on-exit', 'tail-and-response', 'tail-before-eof', 'stdout-held', 'stderr-held'].includes(mode)) {
+    log({ method: 'prompt-ready' });
+    while (!existsSync(join(directory, 'start-writer'))) await sleep(5);
+    for (let index = 0; index < 12; index++) {
+      const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `tail-${index}` } };
+      const message = { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'launcher-contract-native-session', update } };
+      await new Promise((resolve, reject) => process.stdout.write(`${JSON.stringify(message)}\n`, error => error ? reject(error) : resolve()));
+    }
+    if (mode === 'tail-and-response') {
+      await new Promise((resolve, reject) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })}\n`, error => error ? reject(error) : resolve()));
+    }
+    log({ method: 'writer-finished' });
+    if (mode === 'tail-before-eof') {
+      closeSync(1);
+      return; // Leave stdin open so the test controls when the process exits.
+    }
+    if (mode === 'stdout-held' || mode === 'stderr-held') {
+      const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: true, stdio: ['ignore', mode === 'stdout-held' ? 'inherit' : 'ignore', mode === 'stderr-held' ? 'inherit' : 'ignore']
+      });
+      logProcess('holder', holder.pid);
+      holder.unref();
+    }
+    process.exit(Number(process.env.fixture_exit_code ?? 7));
+  }
   if (method === 'session/prompt' && mode === 'slow-reader') {
     log({ method: 'prompt-ready' });
     while (!existsSync(join(directory, 'start-writer'))) await sleep(10);

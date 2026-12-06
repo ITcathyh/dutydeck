@@ -138,9 +138,12 @@ it('packs every deferred chunk and resource without acpx or drizzle as productio
     expect(JSON.parse(insight.stdout)).toMatchObject({ schemaVersion: 1, engineVersion: 'dutydeck-ts-v1' });
     const builtinRoot = resolve(dirname(builtinChunk!), 'builtin-plugins');
     await cp(resolve(process.cwd(), 'tests/fixtures/mock-acp-agent.mjs'), join(directory, 'agent.mjs'));
+    await cp(resolve(process.cwd(), 'tests/fixtures/acp-launcher-contract-agent.mjs'), join(directory, 'tail-agent.mjs'));
     await writeFile(join(directory, 'probe-startup.mjs'), `
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import * as acpExports from ${JSON.stringify(pathToFileURL(acpChunk!).href)};
 import * as storageExports from ${JSON.stringify(pathToFileURL(storageChunk!).href)};
 import * as builtinExports from ${JSON.stringify(pathToFileURL(builtinChunk!).href)};
@@ -168,6 +171,35 @@ for(let run=0;run<2;run++) {
 }
 assert.deepEqual(turns[0],turns[1]);
 assert.deepEqual(turns[0].slice(1).map(parts=>parts[0].type),['image','resource','resource_link']);
+if (process.platform === 'linux') {
+ const cwd = new URL('./tail-probe', import.meta.url).pathname;
+ await mkdir(cwd);
+ const text = [];
+ const adapter = new AcpxAdapter({ ...config, cwd, args: [new URL('./tail-agent.mjs', import.meta.url).pathname],
+   env: { lifecycle_directory: cwd, fixture_mode: 'tail-on-exit', VENDOR_FIXTURE: 'synthetic' } }, {
+   onEvent: event => { if (event.type === 'text') text.push(event.data.text); }
+ });
+ try {
+   await adapter.start();
+   const [launcher] = adapter.agentChildren.keys();
+   const exit = once(launcher, 'exit');
+   const sending = adapter.send('deliver the buffered tail');
+   void sending.catch(() => {});
+   const calls = cwd + '/calls.jsonl';
+   const ready = async () => (await readFile(calls, 'utf8')).includes('prompt-ready');
+   for (let attempt = 0; !await ready() && attempt < 200; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+   assert.ok(await ready());
+   // The Agent cannot write before this gate, so the buffered tail is
+   // deliberately unread until the launcher has exited.
+   launcher.stdout.pause();
+   try {
+     await writeFile(cwd + '/start-writer', '1');
+     assert.deepEqual(await exit, [7, null]);
+   } finally { launcher.stdout.resume(); }
+   await assert.rejects(sending, /disconnected.*exit=7/);
+   assert.deepEqual(text, Array.from({ length: 12 }, (_, index) => 'tail-' + index));
+ } finally { await adapter.stop(); }
+}
 const database = new URL('./migration.db', import.meta.url).pathname;
 const first = createRepositories(database);
 await first.config.set('session_name:startup-probe','persisted');
