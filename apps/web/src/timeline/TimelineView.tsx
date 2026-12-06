@@ -115,6 +115,14 @@ type TimelineTurn = { id: string; sections: TimelineSection[]; summary?: History
 type TimelineRow = TimelineTurn & { top: number; height: number };
 /** Summarized turns render from their summary, not sections; they share one empty list. */
 const noSections: TimelineSection[] = [];
+const noTurns: TimelineTurn[] = [];
+
+function turnTops(turns: TimelineTurn[], heights: Map<string, number>, start = 0) {
+  const tops = new Float64Array(turns.length + 1);
+  tops[0] = start;
+  for (let index = 0; index < turns.length; index++) tops[index + 1] = tops[index]! + (heights.get(turns[index]!.id) ?? 180);
+  return tops;
+}
 
 export function TimelineView({ fullWidth = false, variant, header, aside, onScrollTop, historyTurns, historyPlaces, sourceEvents, activeSessionId, readingScopeKey = activeSessionId ?? 'empty', visible: isVisible = true, eventsLoading, onResolvePermission, resolvingPermissionId, timeline, timelineSections, awaitingAnswer, hasOngoingActivity, latestUserIndex, activeOutputLabel, density, footer, renderProgress, hasOlder, loadedEventCount, olderError, loadOlder }: TimelineViewProps) {
   const share = variant === 'share';
@@ -125,6 +133,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
   const timelineScroll = useTimelineAutoScroll(readingScopeKey, timeline, awaitingAnswer, { initialFollowing: reading.following, enabled: isVisible });
   const heights = reading.heights;
   const [measureVersion, setMeasureVersion] = useState(0);
+  const [historyMeasureVersion, setHistoryMeasureVersion] = useState(0);
   const [viewport, setViewport] = useState({ top: reading.following ? Infinity : reading.scrollTop, height: 960 });
   const [requestedSource, setRequestedSource] = useState<HistorySource>();
   const sourceRequestId = useRef(0);
@@ -147,7 +156,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     const loaded = new Map((historyTurns ?? []).map(summary => [summary.id, summary]));
     return historyPlaces.map((place, placeIndex) => ({ id: place[0], sections: noSections, summary: loaded.get(place[0]), place, placeIndex }));
   }, [historyTurns, historyPlaces]);
-  const turns = useMemo(() => {
+  const liveTurns = useMemo(() => {
     const result: TimelineTurn[] = [];
     let start = 0;
     const appendTurn = (end: number) => {
@@ -181,47 +190,74 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     for (const turn of result) turn.id = turnAliases.current.get(turn.id) ?? turn.id;
     const first = result[0];
     previousFirst.current = first ? { id: first.id, sections: first.sections } : undefined;
-    return [...summaryTurns, ...result];
-  }, [timelineSections, turnCache, summaryTurns]);
+    return result;
+  }, [timelineSections, turnCache]);
+  const turnCount = summaryTurns.length + liveTurns.length;
+  const latestTurn = liveTurns.at(-1) ?? summaryTurns.at(-1);
   // 分享页「更早 N 轮」的总开关和轮内展开一样按会话保存，刷新后仍能恢复到读过的那一轮。
   // 收起时被藏起的轮次不进虚拟列表：它们不渲染，测不到高度，留着会按默认高度占出大片空白。
   const [, rerenderEarlier] = useReducer((version: number) => version + 1, 0);
   const earlierOpen = disclosures.get('share-earlier') ?? false;
   const setEarlierOpen = useCallback((open: boolean) => { disclosures.set('share-earlier', open); saveTimelineReadingState(); rerenderEarlier(); }, [disclosures]);
-  const layoutTurns = useMemo(() => share && !earlierOpen && turns.length > 2 ? [turns[0]!, turns.at(-1)!] : turns, [share, earlierOpen, turns]);
-  // Rows are prefix sums of their heights. A long session has tens of thousands of summarized
-  // turns: only rows near the viewport become objects, and a live event re-adds numbers only.
+  const collapsed = share && !earlierOpen && turnCount > 2;
+  const leadingTurns = collapsed ? noTurns : summaryTurns;
+  const tailTurns = useMemo(() => collapsed ? [summaryTurns[0] ?? liveTurns[0]!, latestTurn!] : liveTurns, [collapsed, summaryTurns, liveTurns, latestTurn]);
+  // Completed history may contain tens of thousands of turns. Live output and its
+  // height changes only recalculate the tail, leaving the history prefix reusable.
+  const leadingTops = useMemo(() => turnTops(leadingTurns, heights), [leadingTurns, heights, historyMeasureVersion]);
+  const leadingCount = leadingTurns.length;
   const layout = useMemo(() => {
-    const tops = new Float64Array(layoutTurns.length + 1);
-    for (let index = 0; index < layoutTurns.length; index++) tops[index + 1] = tops[index]! + (heights.get(layoutTurns[index]!.id) ?? 180);
-    return { tops, height: tops[layoutTurns.length]! };
-  }, [layoutTurns, heights, measureVersion]);
+    const historyHeight = leadingTops[leadingCount]!;
+    const tailTops = turnTops(tailTurns, heights, historyHeight);
+    return {
+      count: leadingCount + tailTurns.length,
+      height: tailTops[tailTurns.length]!,
+      topAt: (index: number) => index < leadingCount ? leadingTops[index]! : tailTops[index - leadingCount]!,
+      firstRowAt: (y: number, inclusive: boolean) => {
+        if (leadingCount && (inclusive ? y <= historyHeight : y < historyHeight)) return firstRowEndingAfter(leadingTops, y, inclusive);
+        const later = firstRowEndingAfter(tailTops, y, inclusive);
+        return later < 0 ? -1 : leadingCount + later;
+      }
+    };
+  }, [leadingTops, leadingCount, tailTurns, heights, measureVersion]);
+  const turnAt = (index: number) => index < leadingCount ? leadingTurns[index] : tailTurns[index - leadingCount];
   const rowAt = (index: number): TimelineRow | undefined => {
-    const turn = layoutTurns[index];
-    return turn && { ...turn, top: layout.tops[index]!, height: layout.tops[index + 1]! - layout.tops[index]! };
+    const turn = turnAt(index);
+    return turn && { ...turn, top: layout.topAt(index), height: layout.topAt(index + 1) - layout.topAt(index) };
   };
   // Summarized turns keep their index while live events arrive; only the live tail is searched.
-  const summaryIndex = useMemo(() => new Map(summaryTurns.map((turn, index) => [turn.id, index])), [summaryTurns]);
+  const summaryIndex = useMemo(() => {
+    const index = new Map<string, number>();
+    summaryTurns.forEach((turn, position) => index.set(turn.id, position));
+    return index;
+  }, [summaryTurns]);
   const rowById = (id: string | undefined) => {
     if (id === undefined) return undefined;
     const summarized = summaryIndex.get(id);
-    if (summarized !== undefined && layoutTurns[summarized]?.id === id) return rowAt(summarized);
-    for (let index = layoutTurns === turns ? summaryTurns.length : 0; index < layoutTurns.length; index++) if (layoutTurns[index]!.id === id) return rowAt(index);
+    if (summarized !== undefined && turnAt(summarized)?.id === id) return rowAt(summarized);
+    const inTail = tailTurns.findIndex(turn => turn.id === id);
+    if (inTail >= 0) return rowAt(leadingCount + inTail);
     return undefined;
   };
-  const rowContaining = (sequence: number) => rowAt(layoutTurns.findIndex(turn => containsSource(turn, sequence)));
+  const findRow = (matches: (turn: TimelineTurn) => boolean) => {
+    const earlier = leadingTurns.findIndex(matches);
+    if (earlier >= 0) return rowAt(earlier);
+    const later = tailTurns.findIndex(matches);
+    return later < 0 ? undefined : rowAt(leadingCount + later);
+  };
+  const rowContaining = (sequence: number) => findRow(turn => containsSource(turn, sequence));
   // 分享页的英雄区在滚动容器里、列表上方：行坐标从列表起点算，和 scrollTop 比较前先扣掉这段偏移。工作台不扣（偏移按 0）。
   const listStartRef = useRef<HTMLDivElement>(null);
   const listOffset = () => {
     const container = timelineScroll.containerRef.current, start = listStartRef.current;
     return share && container && start ? start.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop : 0;
   };
-  const restoredRow = anchor.current && (rowById(anchor.current.id) ?? rowAt(layoutTurns.findIndex(turn => turn.sections.some(section => section.kind === 'event' ? section.event.id === anchor.current!.eventId : section.groups.some(group => group.events.some(event => event.id === anchor.current!.eventId))))));
+  const restoredRow = anchor.current && (rowById(anchor.current.id) ?? findRow(turn => turn.sections.some(section => section.kind === 'event' ? section.event.id === anchor.current!.eventId : section.groups.some(group => group.events.some(event => event.id === anchor.current!.eventId)))));
   const top = !timelineScroll.isFollowing && Number.isFinite(viewport.top) ? (restoredRow ? restoredRow.top + anchor.current!.offset : viewport.top) : Math.max(0, layout.height - viewport.height);
-  const firstMatch = firstRowEndingAfter(layout.tops, top - 800, true);
-  const first = firstMatch < 0 ? Math.max(0, layoutTurns.length - 1) : firstMatch;
+  const firstMatch = layout.firstRowAt(top - 800, true);
+  const first = firstMatch < 0 ? Math.max(0, layout.count - 1) : firstMatch;
   let last = first;
-  while (last < layoutTurns.length && layout.tops[last]! <= top + viewport.height + 800) last++;
+  while (last < layout.count && layout.topAt(last) <= top + viewport.height + 800) last++;
   const visible = Array.from({ length: last - first }, (_, index) => rowAt(first + index)!);
   const syncViewport = (captureAnchor = true) => {
     const container = timelineScroll.containerRef.current;
@@ -235,7 +271,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     // an overscan event still far below the visible viewport.
     const element = [...container.querySelectorAll<HTMLElement>('[data-timeline-event]')].find(element => { const rect = element.getBoundingClientRect(); return rect.bottom > containerTop && rect.top < containerTop + container.clientHeight; });
     const rowId = element?.closest<HTMLElement>('[data-timeline-turn]')?.dataset.timelineTurn;
-    const row = rowById(rowId) ?? rowAt(firstRowEndingAfter(layout.tops, container.scrollTop - offset, false));
+    const row = rowById(rowId) ?? rowAt(layout.firstRowAt(container.scrollTop - offset, false));
     anchor.current = row ? { id: row.id, offset: container.scrollTop - offset - row.top,
       ...(element ? { eventId: element.dataset.timelineEvent, screenOffset: element.getBoundingClientRect().top - containerTop } : {}) } : undefined;
     reading.following = timelineScroll.isFollowing;
@@ -313,39 +349,41 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     return () => observer.disconnect();
   }, [readingScopeKey, timelineScroll.isFollowing, isVisible]);
   // 分享页：最新一轮以外的轮次都是「更早轮次」，在同一个容器里按时间排列；收起时那一行写最近一轮的时间。
-  const earlierLast = share ? turns.at(-2) : undefined;
+  const earlierLast = share ? liveTurns.at(-2) ?? summaryTurns.at(liveTurns.length === 1 ? -1 : -2) : undefined;
   const earlierLastAt = useMemo(() => earlierLast && (earlierLast.summary?.timestamp ?? liveTurnFacts(earlierLast.sections, false).startedAt), [earlierLast]);
   const earlierPlaces = useMemo(() => {
-    if (share && !earlierOpen && turns.length > 2) return new Map<string, EarlierPlace>([[turns[0]!.id,
-      { index: 0, count: turns.length - 1, lastAt: earlierLastAt, width: 'clock', open: earlierOpen, onToggle: setEarlierOpen }]]);
-    const earlier = share ? turns.slice(0, -1) : [];
+    if (collapsed) return new Map<string, EarlierPlace>([[tailTurns[0]!.id,
+      { index: 0, count: turnCount - 1, lastAt: earlierLastAt, width: 'clock', open: earlierOpen, onToggle: setEarlierOpen }]]);
+    const earlier = share ? liveTurns.length ? summaryTurns.concat(liveTurns.slice(0, -1)) : summaryTurns.slice(0, -1) : noTurns;
     const widths = new Set(earlier.map(turn => turnMomentWidth(turn.summary?.timestamp ?? liveTurnFacts(turn.sections, false).startedAt)));
     const width = widths.has('year') ? 'year' : widths.has('day') ? 'day' : 'clock';
     return new Map(earlier.map((turn, index): [string, EarlierPlace] => [turn.id,
       { index, count: earlier.length, lastAt: earlierLastAt, width, open: earlierOpen, onToggle: setEarlierOpen }]));
-  }, [share, turns, earlierLastAt, earlierOpen, setEarlierOpen]);
+  }, [share, collapsed, turnCount, summaryTurns, liveTurns, tailTurns, earlierLastAt, earlierOpen, setEarlierOpen]);
   const content = <>
     {eventsLoading
       ? <TimelineSkeleton/>
-      : turns.length
+      : turnCount
         ? <>
-            {turns.length > 1 && !share && <TurnJumper turns={turns} onJump={jumpToTurn}/>}
+            {turnCount > 1 && !share && <TurnJumper summaryTurns={summaryTurns} liveTurns={liveTurns} onJump={jumpToTurn}/>}
             <div ref={listStartRef} aria-hidden="true" style={{ height: visible[0]?.top ?? 0 }}/>
             {visible.map(row => <MeasuredTurn key={row.id} id={row.id} onMeasure={height => {
               if (heights.get(row.id) === height) return;
-              heights.set(row.id, height); setMeasureVersion(version => version + 1);
+              heights.set(row.id, height);
+              const update = !collapsed && summaryIndex.has(row.id) ? setHistoryMeasureVersion : setMeasureVersion;
+              update(version => version + 1);
             }}>{share && activeSessionId ? <ShareTurn id={row.id} summary={row.summary} sections={row.sections} earlier={earlierPlaces.get(row.id)}/> : row.summary && activeSessionId ? <HistoryTurn sessionId={activeSessionId} summary={row.summary} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : row.place && historyPlaces && activeSessionId ? <PendingHistoryTurn sessionId={activeSessionId} places={historyPlaces} index={row.placeIndex!} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : <TimelineBody key={requestedSource && containsSource(row, requestedSource.sequence) ? requestedSource.requestId : undefined}
               timelineSections={row.sections} activeOutputLabel={activeOutputLabel}
               onResolvePermission={onResolvePermission} resolvingPermissionId={resolvingPermissionId}
-              awaitingAnswer={awaitingAnswer && row.id === turns.at(-1)?.id}
+              awaitingAnswer={awaitingAnswer && row.id === latestTurn?.id}
               hasOngoingActivity={hasOngoingActivity} timeline={timeline} latestUserIndex={latestUserIndex}
               density={density}
             />}</MeasuredTurn>)}
             <div aria-hidden="true" style={{ height: Math.max(0, layout.height - ((visible.at(-1)?.top ?? 0) + (visible.at(-1)?.height ?? 0))) }}/>
           </>
         : !renderProgress && !hasOlder && <TimelineEmptyState/>}
-    {renderProgress && <div ref={progressRef}>{renderProgress(!eventsLoading && !turns.length && !hasOlder ? <TimelineEmptyState/> : null)}</div>}
-    {!eventsLoading && turns.length > 0 && footer}
+    {renderProgress && <div ref={progressRef}>{renderProgress(!eventsLoading && !turnCount && !hasOlder ? <TimelineEmptyState/> : null)}</div>}
+    {!eventsLoading && turnCount > 0 && footer}
   </>;
   return <TimelineDisclosureContext.Provider value={disclosures}><div className="relative min-h-0 flex-1 bg-canvas">
     <div ref={timelineScroll.containerRef} onScroll={onScroll}
@@ -369,13 +407,16 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
  * They mount on pointerdown (synchronously, before the native list opens) or focus, and unmount on blur.
  * The width is fixed (and may shrink) so the browser does not measure every option's text to size it.
  */
-const TurnJumper = memo(function TurnJumper({ turns, onJump }: { turns: TimelineTurn[]; onJump(id: string): void }) {
+const TurnJumper = memo(function TurnJumper({ summaryTurns, liveTurns, onJump }: { summaryTurns: TimelineTurn[]; liveTurns: TimelineTurn[]; onJump(id: string): void }) {
   const [active, setActive] = useState(false);
   const activate = () => { if (!active) flushSync(() => setActive(true)); };
+  const summaryOptions = useMemo(() => active && summaryTurns.map((turn, index) =>
+    <option key={turn.id} value={turn.id}>第 {index + 1} 轮{turn.summary ? ` · ${turn.summary.prompt.text.slice(0, 40)}` : turn.place ? ` · ${turn.place[4]}` : ' · 当前记录'}</option>), [active, summaryTurns]);
   return <label className="mb-4 flex items-center gap-2 text-caption text-subtle">跳到轮次<select aria-label="跳到轮次" defaultValue="" onPointerDown={activate} onFocus={activate} onBlur={() => setActive(false)}
     onChange={event => { onJump(event.target.value); event.target.value = ''; }} className="w-64 min-w-0 max-w-full rounded border border-default bg-surface px-2 py-1">
     <option value="" disabled>选择历史轮次</option>
-    {active && turns.map((turn, index) => <option key={turn.id} value={turn.id}>第 {index + 1} 轮{turn.summary ? ` · ${turn.summary.prompt.text.slice(0, 40)}` : turn.place ? ` · ${turn.place[4]}` : ' · 当前记录'}</option>)}
+    {summaryOptions && summaryOptions.concat(liveTurns.map((turn, index) =>
+      <option key={turn.id} value={turn.id}>第 {summaryTurns.length + index + 1} 轮 · 当前记录</option>))}
   </select></label>;
 });
 

@@ -28,15 +28,25 @@ export function taskSearchTerms(query: string): string[] {
   return normalized ? normalized.split(' ') : [];
 }
 
+function normalizedCandidates(values: Array<string | undefined>): string[] {
+  const candidates: string[] = [];
+  for (const value of values) {
+    if (!value) continue;
+    const normalized = normalizeSearchQuery(value);
+    if (normalized && !candidates.includes(normalized)) candidates.push(normalized);
+  }
+  return candidates;
+}
+
 /** 一个任务在各字段上的候选检索串：工作区同时收录短名与完整 cwd，Agent 同时收录展示名与原始 id。 */
 export function taskSearchCandidates(session: Session, summary?: RunSummary, agent?: Agent): Record<TaskSearchField, string[]> {
   const cwd = session.cwd?.trim() ?? '';
   const sourceCwd = session.workspaceSourceCwd?.trim() || cwd;
-  const unique = (values: Array<string | undefined>) => [...new Set(values.map(value => normalizeSearchQuery(value ?? '')).filter(Boolean))];
+  const workspaceValues = sourceCwd === cwd ? [workspaceName(cwd), cwd] : [workspaceName(sourceCwd), sourceCwd, workspaceName(cwd), cwd];
   return {
-    goal: unique([session.name, summary?.prompt, (session.name?.trim() || summary?.prompt?.trim()) ? undefined : fallbackRunTitle(session.source)]),
-    workspace: unique([workspaceName(sourceCwd), sourceCwd, workspaceName(cwd), cwd]),
-    agent: unique([agent?.name, session.agentId])
+    goal: normalizedCandidates([session.name, summary?.prompt, (session.name?.trim() || summary?.prompt?.trim()) ? undefined : fallbackRunTitle(session.source)]),
+    workspace: normalizedCandidates(workspaceValues),
+    agent: normalizedCandidates([agent?.name, session.agentId])
   };
 }
 
@@ -51,21 +61,21 @@ function bestIndex(term: string, values: string[]): number {
 }
 
 function scoreSession(terms: string[], candidates: Record<TaskSearchField, string[]>): { score: number; fields: TaskSearchField[] } | undefined {
-  const hitFields = new Set<TaskSearchField>();
+  const hitFields: Partial<Record<TaskSearchField, true>> = {};
   let score = 0;
   for (const term of terms) {
     let termScore = -1;
     for (const field of searchFields) {
       const index = bestIndex(term, candidates[field]);
       if (index < 0) continue;
-      hitFields.add(field);
+      hitFields[field] = true;
       // 字段权重从高到低遍历，第一个命中的字段即该词的计分字段。
       if (termScore < 0) termScore = fieldWeight[field] + (index === 0 ? prefixBonus : 0) + Math.max(0, positionBonus - index);
     }
     if (termScore < 0) return; // 有词落空 → 整条不匹配（AND 语义）
     score += termScore;
   }
-  return { score, fields: searchFields.filter(field => hitFields.has(field)) };
+  return { score, fields: searchFields.filter(field => hitFields[field]) };
 }
 
 /**

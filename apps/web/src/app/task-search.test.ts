@@ -66,6 +66,13 @@ describe('taskSearchCandidates', () => {
     // 源项目短名/全路径在前（项目导航口径），实际执行目录仍可被检索到。
     expect(candidates.workspace).toEqual(['project', '/repo/project', 'ses_one', '/home/u/.dutydeck/workspaces/ses_one']);
   });
+
+  it('keeps the first spelling order when candidate names and paths normalize to duplicates', () => {
+    const candidates = taskSearchCandidates(session('1', {
+      name: 'Ｆｉｘ  login', cwd: ' /repo/ＳＥＲＶＩＣＥ ', workspaceSourceCwd: '/repo/service'
+    }), summary('1', 'fix login'), agents[0]);
+    expect(candidates).toEqual({ goal: ['fix login'], workspace: ['service', '/repo/service'], agent: ['codex'] });
+  });
 });
 
 describe('searchTasks 匹配语义', () => {

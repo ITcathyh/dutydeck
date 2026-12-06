@@ -5,6 +5,7 @@ import { api, type HistoryTurnPlace, type HistoryTurnSummary } from '../api';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
 import { buildTimeline, buildTimelineSections, hasAnswerSince, type TimelineEvent, type TimelineSection } from './timeline';
 import { TimelineView } from './TimelineView';
+import { getTimelineReadingState } from './timeline-reading-state';
 import * as shareView from './share-view';
 
 const event: TimelineEvent = { id: 'e1', sequence: 1, type: 'text', timestamp: '', data: { role: 'assistant', text: '当前结果' } };
@@ -223,6 +224,55 @@ it('lays out every completed turn from its place, reads earlier summaries by pag
   fireEvent.blur(picker);
   expect(picker.querySelectorAll('option')).toHaveLength(1);
 });
+
+it('reuses completed-turn heights during live updates and still positions jumps after a history row resizes', () => {
+  const sessionId = 'history-prefix';
+  const historyTurns: HistoryTurnSummary[] = Array.from({ length: 80 }, (_, index) => ({
+    id: `history-${index}`, firstSequence: index + 1, lastSequence: index + 1, timestamp: '', status: 'completed',
+    prompt: { text: `prompt ${index}`, truncated: false }, output: { text: '', truncated: false }, toolCount: 0, artifactReferences: []
+  }));
+  const observers = new Map<Element, () => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private update: () => void) {}
+    observe(element: Element) { observers.set(element, this.update); }
+    disconnect() { for (const [element, update] of observers) if (update === this.update) observers.delete(element); }
+  });
+  const historyRect = new DOMRect(0, 0, 500, 220);
+  const liveRect = new DOMRect(0, 0, 500, 240);
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.timelineTurn === 'history-0') return historyRect;
+    if (this.dataset.timelineTurn === 'live-tail') return liveRect;
+    return originalRect.call(this);
+  });
+  const props = { activeSessionId: sessionId, historyTurns, eventsLoading: false, awaitingAnswer: false, hasOngoingActivity: false, latestUserIndex: -1, activeOutputLabel: 'Codex' };
+  const client = new QueryClient();
+  const live = { ...event, id: 'live-tail', sequence: 81 };
+  const viewFor = (current: TimelineEvent) => <QueryClientProvider client={client}><TimelineView {...props}
+    timeline={[current]} timelineSections={[{ kind: 'event', event: current, final: true }]}/></QueryClientProvider>;
+  const view = render(viewFor(live));
+  const container = view.container.querySelector<HTMLElement>('[data-timeline-scroll]')!;
+  Object.defineProperties(container, { scrollHeight: { value: 15_000 }, clientHeight: { value: 600 } });
+  const heights = getTimelineReadingState(sessionId).heights;
+  const readHeight = vi.spyOn(heights, 'get');
+
+  view.rerender(viewFor({ ...live, sequence: 82, data: { ...live.data, text: 'live result updated' } }));
+  liveRect.height = 280;
+  act(() => observers.get(view.container.querySelector('[data-timeline-turn="live-tail"]')!)!());
+  expect(screen.getByText('live result updated')).toBeTruthy();
+  expect(heights.get('live-tail')).toBe(280);
+  expect(readHeight.mock.calls.filter(([id]) => id.startsWith('history-'))).toHaveLength(0);
+
+  const picker = screen.getByRole('combobox', { name: '跳到轮次' });
+  fireEvent.focus(picker);
+  expect(screen.getByRole('option', { name: '第 81 轮 · 当前记录' })).toBeTruthy();
+  fireEvent.change(picker, { target: { value: 'history-0' } });
+  historyRect.height = 260;
+  act(() => observers.get(view.container.querySelector('[data-timeline-turn="history-0"]')!)!());
+  fireEvent.change(picker, { target: { value: 'history-1' } });
+  expect(container.scrollTop).toBe(260);
+});
+
 it('普通回答按已有任务结束时间标注，执行中的轮次不显示结束时间', () => {
   const sentAt = '2026-10-20T08:00:00.000Z';
   const endedAt = '2026-10-20T08:01:00.000Z';
