@@ -124,13 +124,14 @@ export async function updateTurnCard(
     if (task.redispatch) frameNotes.push({ tag: 'markdown', element_id: 'redispatch_note', content: larkRedispatchCardNote(task.redispatch), text_size: 'notation', margin: '0px' });
     // /steer 的降级说明也要跟着心跳走：这一轮没排队直接开跑时没有排队卡，注记只能挂在这里。
     if (task.steerNote) frameNotes.push({ tag: 'markdown', element_id: 'steer_note', content: task.steerNote, text_size: 'notation', margin: '0px' });
-    if (task.sessionId && coordinator.runtime.getTasks) {
+    if (task.sessionId && (typeof coordinator.runtime.getQueuedTaskPrompts === 'function' || typeof coordinator.runtime.getTasks === 'function')) {
       try {
         const sessionId = task.sessionId;
-        // 排队摘要只数「排在前面的」任务：update('queued') 重绘帧里当前任务自身也是 queued，
-        // 不过滤会把自己计入「排队 N 条」，与排队 PATCH 使用的 queuedAhead 口径不一致。
-        const queuedTasks = (await coordinator.runtime.getTasks(task.sessionId))
-          .filter(item => item.status === 'queued' && item.id !== task.runtimeTaskId);
+        const waiting = coordinator.runtime.getQueuedTaskPrompts
+          ? await coordinator.runtime.getQueuedTaskPrompts(sessionId)
+          : (await coordinator.runtime.getTasks(sessionId)).filter(item => item.status === 'queued');
+        // update('queued') 重绘时，摘要不把这张卡自己的排队任务算进去。
+        const queuedTasks = waiting.filter(item => item.id !== task.runtimeTaskId);
         // 当前一轮停在审批上时，排队的都要等它处理完，摘要标题写明被审批阻塞。
         const blockedByApproval = queuedTasks.length > 0 && (await coordinator.runtime.getPendingPermissions?.(task.sessionId) ?? []).length > 0;
         const displayedTasks = await Promise.all(queuedTasks.map(async item => ({ id: item.id,

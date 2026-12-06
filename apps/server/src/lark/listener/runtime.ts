@@ -59,6 +59,7 @@ export interface LarkQueries {
   getSessionTaskReport?(id: string): Promise<import('@dutydeck/shared').TaskReport | undefined>;
   getTask?(sessionId: string, taskId: string): Promise<TaskRecord | undefined>;
   getTasks?(id: string): Promise<TaskRecord[]>;
+  getQueuedTaskPrompts?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'prompt'>>>;
   getInboxTasks?(id: string): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>>;
   getEvents?(id: string, afterSequence?: number): Promise<AgentEvent[]>;
   /** 某一次执行（attempt）的事件数与活动时间，按 attempt 索引读，不读整段会话历史。 */

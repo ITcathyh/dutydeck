@@ -831,6 +831,10 @@ export class DutydeckRuntime {
     return visible;
   }
   getInboxTasks(id: string) { return this.repos.tasks.getInboxTasks?.(id) ?? this.getTasks(id); }
+  async getQueuedTaskPrompts(sessionId: string) {
+    if (this.repos.tasks.listQueuedPrompts) return this.repos.tasks.listQueuedPrompts(sessionId);
+    return (await this.getTasks(sessionId)).filter(task => task.status === 'queued').map(({ id, prompt }) => ({ id, prompt }));
+  }
   getTaskRecovery(id: string, taskId: string) {
     return this.recovery.getTaskRecovery(id, taskId);
   }

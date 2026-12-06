@@ -28,6 +28,8 @@ export interface TaskRepository {
   enqueue?(task: TaskRecord, position: 'front' | 'back'): Promise<{ task: TaskRecord; created: boolean }>;
   promoteQueued?(sessionId: string, taskId: string): Promise<TaskRecord | undefined>;
   listQueued?(sessionId: string): Promise<TaskRecord[]>;
+  /** Queued prompts in receipt order, including storage insertion order for equal creation times. */
+  listQueuedPrompts?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'prompt'>>>;
 }
 
 export interface EventRepository {

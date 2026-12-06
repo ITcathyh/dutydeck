@@ -316,6 +316,10 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       async listBySession(sessionId) {
         return tasksBySession().all({ sessionId }).map(decodeTask);
       },
+      async listQueuedPrompts(sessionId) {
+        return cachedStatement(sqlite, `SELECT id,prompt FROM tasks
+          WHERE session_id=? AND status='queued' ORDER BY created_at,rowid`).all(sessionId) as Array<Pick<TaskRecord, 'id' | 'prompt'>>;
+      },
       async getInboxTasks(sessionId) {
         return cachedStatement(sqlite, `SELECT id,session_id AS sessionId,prompt,status,created_at AS createdAt,updated_at AS updatedAt
           FROM tasks WHERE session_id=? ORDER BY created_at`).all(sessionId) as Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>;

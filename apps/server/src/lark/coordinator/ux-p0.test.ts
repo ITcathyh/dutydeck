@@ -922,8 +922,10 @@ describe('S6/S8/P0-7 帧注记纪律：只在非终态帧，终态帧与结果�
     } finally { now.mockRestore(); }
   });
 
-  it('S6 运行卡心跳携带排队摘要（不 @、不新消息），终态帧与结果卡不带；6+ 长队守 24KB/180', async () => {
+  it.each(['SQLite projection', 'legacy runtime'] as const)('S6 运行卡 PATCH 排队摘要，终态不显示 (%s)', async mode => {
     const h = await harness('hang', { configPatch: { pushIntervalMs: 500 } });
+    const projected = vi.spyOn(h.runtime, 'getQueuedTaskPrompts');
+    if (mode === 'legacy runtime') Object.assign(h.runtime, { getQueuedTaskPrompts: undefined });
     await h.coordinator.handle(event('om_a', '第一个任务'), h.config);
     await vi.waitFor(() => expect(cardUpdates(h, input => input.state === 'running' && input.taskId === 'om_a').length).toBeGreaterThan(0));
     // 两条排队来自不同的人：同一人连发的排队消息会并成一条，这里要的是两条独立的排队项。
@@ -939,7 +941,14 @@ describe('S6/S8/P0-7 帧注记纪律：只在非终态帧，终态帧与结果�
     expect(h.service.send).not.toHaveBeenCalled();
     expect(JSON.stringify(summaryInput)).not.toContain('<at');
     const summary = summaryInput.elements.find((element: any) => element.element_id === 'queue_summary');
+    expect(summary.content).toBe('**排队 2 条**\n1. 第二个任务\n2. 第三个任务');
     expect(summary.content.length).toBeLessThanOrEqual(500);
+    const queued = h.coordinator.parts.state.tasks.get('om_b')!;
+    if (mode === 'SQLite projection') expect(projected).toHaveBeenCalledWith(queued.sessionId);
+    await queued.requestUpdate!('queued');
+    const queuedUpdate = cardUpdates(h, input => input.state === 'queued' && input.taskId === 'om_b').at(-1)!;
+    expect(queuedUpdate.elements.find((element: any) => element.element_id === 'queue_summary')?.content)
+      .toBe('**排队 1 条**\n1. 第三个任务');
 
     h.releaseGate();
     await h.waitDelivered(3);
