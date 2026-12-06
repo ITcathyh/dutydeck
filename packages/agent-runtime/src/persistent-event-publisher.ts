@@ -19,6 +19,7 @@ interface Subscription {
   readonly sessionId: string;
   readonly listener: EventListener;
   cursor: number;
+  lastPollCursor: number | undefined;
   active: boolean;
   draining: boolean;
   pendingWake: boolean;
@@ -83,6 +84,7 @@ export class PersistentEventPublisher {
       sessionId,
       listener,
       cursor,
+      lastPollCursor: undefined,
       active: true,
       draining: false,
       pendingWake: false
@@ -173,16 +175,26 @@ export class PersistentEventPublisher {
     if (this.closed || this.subscriptionsBySession.size === 0) return;
     const sessionIds = Array.from(this.subscriptionsBySession.keys());
     for (const sessionId of sessionIds) {
-      let highWaterMark: number;
-      try {
-        highWaterMark = this.source.highWaterMark(sessionId);
-      } catch {
-        // The full read can still recover if only the watermark probe failed.
-        this.wake(sessionId);
-        continue;
+      const subs = this.subscriptionsBySession.get(sessionId);
+      if (!subs?.size) continue;
+      // If every listener advanced after the last poll needed a window read,
+      // probe their windows directly until one goes idle or fails to advance.
+      let readDirectly = true;
+      for (const sub of subs) {
+        if (sub.lastPollCursor === undefined || sub.cursor === sub.lastPollCursor) {
+          readDirectly = false;
+          break;
+        }
       }
-      for (const sub of this.subscriptionsBySession.get(sessionId) ?? []) {
-        if (sub.cursor < highWaterMark) this.wakeSubscription(sub);
+      let highWaterMark = Infinity;
+      if (!readDirectly) {
+        try { highWaterMark = this.source.highWaterMark(sessionId); }
+        catch { /* A full read may still recover if the watermark probe failed. */ }
+      }
+      for (const sub of subs) {
+        const shouldRead = sub.cursor < highWaterMark;
+        sub.lastPollCursor = shouldRead ? sub.cursor : undefined;
+        if (shouldRead) this.wakeSubscription(sub);
       }
     }
   }

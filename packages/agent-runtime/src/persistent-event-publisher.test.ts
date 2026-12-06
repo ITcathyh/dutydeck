@@ -207,6 +207,26 @@ describe('PersistentEventPublisher', () => {
       expect(received).toEqual([1]);
       expect(lagging).toHaveBeenCalledTimes(2);
       expect(listWindow).toHaveBeenCalledTimes(3);
+
+      await appendTestEvent(db.repos, sessionId, 2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(received).toEqual([1, 2]);
+      expect(listWindow).toHaveBeenCalledTimes(5);
+      highWaterMark.mockClear(); listWindow.mockClear();
+
+      // Continuous writes use direct reads while all cursor positions advance.
+      await appendTestEvent(db.repos, sessionId, 3);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(received).toEqual([1, 2, 3]);
+      expect(lagging.mock.calls.map(([event]) => event.sequence)).toEqual([1, 1, 2, 3]);
+      expect(highWaterMark).not.toHaveBeenCalled();
+      expect(listWindow).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listWindow).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(highWaterMark).toHaveBeenCalledOnce();
+      expect(listWindow).toHaveBeenCalledTimes(4);
     } finally {
       await publisher.close();
       reader.close();
