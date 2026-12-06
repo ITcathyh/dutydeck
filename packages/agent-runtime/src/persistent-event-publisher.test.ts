@@ -177,6 +177,44 @@ describe('PersistentEventPublisher', () => {
     }
   });
 
+  it('空闲会话每轮只查一次水位，补查后仅重试落后的订阅', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const db = await createTestDb();
+    const reader = createRepositories(db.dbPath);
+    const highWaterMark = vi.fn(reader.events.highWaterMark);
+    const listWindow = vi.fn(reader.events.listWindow);
+    const publisher = new PersistentEventPublisher({ highWaterMark, listWindow });
+    try {
+      const sessionId = 'ses_poll_distinct_cursors';
+      const received: number[] = [];
+      const lagging = vi.fn().mockImplementationOnce(() => { throw new Error('Retry this listener'); });
+      publisher.subscribe(sessionId, event => { received.push(event.sequence); });
+      publisher.subscribe(sessionId, lagging);
+      highWaterMark.mockClear();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(highWaterMark).toHaveBeenCalledOnce();
+      expect(listWindow).not.toHaveBeenCalled();
+
+      // Write on another SQLite connection without issuing a local wake.
+      await appendTestEvent(db.repos, sessionId, 1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(received).toEqual([1]);
+      expect(lagging).toHaveBeenCalledOnce();
+      expect(listWindow).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(received).toEqual([1]);
+      expect(lagging).toHaveBeenCalledTimes(2);
+      expect(listWindow).toHaveBeenCalledTimes(3);
+    } finally {
+      await publisher.close();
+      reader.close();
+      await db.cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('查询失败完全不再 wake/append/reconnect 仅定时补查恢复', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const db = await createTestDb();
@@ -916,14 +954,16 @@ describe('PersistentEventPublisher', () => {
   it.each([[700, 1], [10, 0]])('补查周期耗时 %sms 时慢周期告警 %s 次', async (cycleMs, warnings) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let now = 0;
+    let sequence = 0;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
     const warn = vi.fn();
     const publisher = new PersistentEventPublisher({
-      highWaterMark: () => 0,
+      highWaterMark: () => sequence,
       listWindow: async () => { now += cycleMs; return []; }
     }, undefined, { warn });
     try {
       publisher.subscribe('ses_slow_poll', () => {});
+      sequence = 1;
       await vi.advanceTimersByTimeAsync(1000);
       expect(warn).toHaveBeenCalledTimes(warnings);
       if (warnings) expect(warn).toHaveBeenCalledWith(expect.objectContaining({ loop: 'persistent-event-publisher.poll', durationMs: cycleMs }), expect.any(String));

@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib';
-import { get as httpGet, type IncomingMessage } from 'node:http';
+import { get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Writable } from 'node:stream';
 import { pino } from 'pino';
 import { buildApp, createAppLogger } from './app.js';
@@ -620,6 +620,40 @@ describe('HTTP API boundary', () => {
     expect(chunk.indexOf('id: 2')).toBeGreaterThanOrEqual(0);
     expect(chunk.indexOf('id: 3')).toBeGreaterThan(chunk.indexOf('id: 2'));
     expect(runtime.subscribe.mock.invocationCallOrder[0]).toBeLessThan(runtime.getEventWindow.mock.invocationCallOrder[0]);
+  });
+
+  it('writes the first live SSE frame immediately and batches queued frames in order', async () => {
+    const event = (sequence: number) => ({ id: `e${sequence}`, sessionId: 's1', sequence, type: 'text', timestamp: '', data: { text: 'q'.repeat(512) } });
+    let listener!: (event: ReturnType<typeof event>) => void;
+    const runtime: any = {
+      getEventWindow: vi.fn(async () => []),
+      subscribe: (_id: string, next: typeof listener) => { listener = next; return () => {}; }
+    };
+    const app = await buildApp(runtime); apps.push(app); await app.listen({ host: '127.0.0.1', port: 0 });
+    let raw!: ServerResponse;
+    app.server.once('request', (_request, response) => { raw = response; });
+    const address = app.server.address(); if (!address || typeof address === 'string') throw new Error('No port');
+    const controller = new AbortController();
+    try {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/sessions/s1/stream`, { signal: controller.signal });
+      await vi.waitFor(() => expect(runtime.getEventWindow).toHaveBeenCalledOnce());
+      const write = vi.spyOn(raw, 'write');
+      listener(event(1));
+      expect(write).toHaveBeenCalledOnce();
+      expect(write.mock.calls[0]![0]).toMatch(/^id: 1\n/);
+      for (let sequence = 2; sequence <= 100; sequence++) listener(event(sequence));
+      const reader = response.body!.getReader(); const decoder = new TextDecoder();
+      let content = '';
+      while (!content.includes('id: 100\n')) {
+        const next = await reader.read(); if (next.done) break;
+        content += decoder.decode(next.value, { stream: true });
+      }
+      expect(Array.from(content.matchAll(/^id: (\d+)$/gm), match => Number(match[1]))).toEqual(Array.from({ length: 100 }, (_, index) => index + 1));
+      expect(write.mock.calls.length).toBeGreaterThan(2);
+      expect(write.mock.calls.length).toBeLessThan(10);
+    } finally {
+      controller.abort();
+    }
   });
 
   it('unsubscribes immediately when the client disconnects during a slow SSE replay', async () => {

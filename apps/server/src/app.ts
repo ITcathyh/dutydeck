@@ -80,7 +80,7 @@ const webContentSecurityPolicy = "img-src 'self' data: blob:";
 // Web 构建为文本资源生成的预压缩副本。按 Accept-Encoding 的权重选，同权重优先 br；未声明或 q=0 的编码不用。
 const precompressedEncodings = [{ name: 'br', suffix: '.br' }, { name: 'gzip', suffix: '.gz' }] as const;
 const SESSION_STREAM_ACCESS_RECHECK_MS = 5_000;
-const SESSION_STREAM_REPLAY_CHUNK_CHARS = 16 * 1_024;
+const SESSION_STREAM_CHUNK_CHARS = 16 * 1_024;
 /** Same extensions apps/web/vite-precompress.ts writes .br/.gz copies for; other files are served as is. */
 const PRECOMPRESSED_FILE = /\.(?:css|html|js|json|map|svg)$/;
 function acceptedPrecompressedEncodings(header: string | string[] | undefined) {
@@ -865,7 +865,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
         sequence = Math.max(sequence, event.sequence);
         // Write the first frame immediately, then combine history already in
         // memory in bounded chunks. Keep frames separate while rechecking access.
-        if (!shared && !accessChecking && index > 0 && chunk.length < SESSION_STREAM_REPLAY_CHUNK_CHARS && index + 1 < events.length) continue;
+        if (!shared && !accessChecking && index > 0 && chunk.length < SESSION_STREAM_CHUNK_CHARS && index + 1 < events.length) continue;
         if (!await writeChunk(chunk)) return false;
         delivered = sequence;
         chunk = '';
@@ -876,10 +876,19 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       if (livePump || closed || replaying) return;
       livePump = (async () => {
         while (!closed && pendingLive.length > 0) {
-          const event = pendingLive.shift()!;
-          if (event.sequence <= delivered) continue;
-          if (!await writeChunk(frameEvent(event))) return;
-          delivered = event.sequence;
+          let chunk = '';
+          let sequence = delivered;
+          do {
+            const event = pendingLive.shift()!;
+            if (event.sequence <= sequence) continue;
+            chunk += frameEvent(event);
+            sequence = event.sequence;
+          } while (!shared && !accessChecking && chunk.length < SESSION_STREAM_CHUNK_CHARS && pendingLive.length > 0);
+          // A newly available frame still writes immediately. Only events
+          // that were already queued share a write and its backpressure.
+          if (!chunk) continue;
+          if (!await writeChunk(chunk)) return;
+          delivered = sequence;
         }
       })().catch(disconnect).finally(() => {
         livePump = undefined;

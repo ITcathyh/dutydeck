@@ -173,7 +173,17 @@ export class PersistentEventPublisher {
     if (this.closed || this.subscriptionsBySession.size === 0) return;
     const sessionIds = Array.from(this.subscriptionsBySession.keys());
     for (const sessionId of sessionIds) {
-      this.wake(sessionId);
+      let highWaterMark: number;
+      try {
+        highWaterMark = this.source.highWaterMark(sessionId);
+      } catch {
+        // The full read can still recover if only the watermark probe failed.
+        this.wake(sessionId);
+        continue;
+      }
+      for (const sub of this.subscriptionsBySession.get(sessionId) ?? []) {
+        if (sub.cursor < highWaterMark) this.wakeSubscription(sub);
+      }
     }
   }
 
