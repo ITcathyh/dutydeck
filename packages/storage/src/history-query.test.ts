@@ -93,7 +93,19 @@ it('returns one latest valid context event per session without raw payloads', as
     await usage('a', 2, { state: 'usage', used: 20, size: 100 });
     await usage('a', 3, { state: 'usage', used: -1 });
     await usage('b', 1, { state: 'usage', rateLimits: { fiveHour: { usedPercent: 1 } } });
-    expect(await repos.events.listLatestContexts!()).toEqual([{ sessionId: 'a', timestamp: '2', data: { state: 'usage', used: 20, size: 100 } }]);
+    const prepare = vi.spyOn(Database.prototype, 'prepare');
+    try {
+      expect(await repos.events.listLatestContexts!()).toEqual([{ sessionId: 'a', timestamp: '2', data: { state: 'usage', used: 20, size: 100 } }]);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      const db = prepare.mock.contexts[0] as Database.Database;
+      expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get()).toBeUndefined();
+      const rows = db.prepare(`EXPLAIN QUERY PLAN ${prepare.mock.calls[0]![0]}`).all() as Array<{ detail: string }>;
+      const plan = rows.map(row => row.detail).join('\n');
+      expect(plan).toMatch(/SCAN s\b/);
+      expect(plan).toMatch(/SEARCH e USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+      expect(plan).toContain('events_visible_status (session_id=? AND <expr>=?)');
+      expect(plan).not.toMatch(/SCAN (?:e|events)\b|TEMP B-TREE/);
+    } finally { prepare.mockRestore(); }
   } finally { repos.close(); }
 });
 

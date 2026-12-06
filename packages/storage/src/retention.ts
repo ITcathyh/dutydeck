@@ -82,7 +82,8 @@ export function createRetentionRepository(db: Database.Database, ledgerAuthority
             THEN ${settledAttempt('e.attempt_id')} AND NOT ${legacySession('e.session_id')}
               AND EXISTS (SELECT 1 FROM events l WHERE l.attempt_id=e.attempt_id AND l.sequence>e.sequence AND l.type='raw_terminal')
             ELSE ${quietSession('e.session_id')}
-              AND EXISTS (SELECT 1 FROM events l WHERE l.session_id=e.session_id AND l.sequence>e.sequence AND l.attempt_id IS NULL AND l.type='raw_terminal') END`);
+              AND EXISTS (SELECT 1 FROM events l WHERE l.session_id=e.session_id AND l.sequence>e.sequence AND l.attempt_id IS NULL AND l.type='raw_terminal') END
+          ORDER BY e.rowid`);
         const hasOld = cachedStatement(db, 'SELECT 1 FROM events WHERE rowid>? AND rowid<=? AND timestamp<? LIMIT 1');
         const compact = cachedStatement(db, 'UPDATE events SET data=? WHERE id=?');
         const last = (cachedStatement(db, 'SELECT COALESCE(MAX(rowid),0) AS n FROM events').get() as { n: number }).n;

@@ -53,6 +53,13 @@ export { latestSchemaVersion, readerVersions } from './migrations.js';
 export const EVENT_WINDOW_DEFAULT_LIMIT = 200;
 export const EVENT_WINDOW_MAX_LIMIT = 1_000;
 export const PRE_V10_BACKUP_SUFFIX = '.pre-v10.bak';
+const latestUsageQueries = Object.values(usageFields).map(bit =>
+  `SELECT id,session_id AS sessionId,sequence,type,timestamp,data,raw,task_id AS taskId,
+    attempt_id AS attemptId,settlement_id AS settlementId FROM events
+    WHERE session_id=@sessionId AND sequence=(${latestUsageSequence(bit, '@sessionId')})`);
+const latestContextsQuery = `SELECT e.session_id AS sessionId,e.timestamp,e.data FROM sessions s
+  JOIN events e ON e.rowid=(SELECT rowid FROM events
+    WHERE session_id=s.id AND sequence=(${latestUsageSequence(usageFields.context, 's.id')}))`;
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
 
@@ -239,10 +246,6 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     sql`${events.type} = 'permission_request'`,
     sql`CASE WHEN json_valid(${events.data}) THEN json_extract(${events.data}, '$.id') END = ${sql.placeholder('nativeId')}`)).orderBy(desc(events.sequence)).limit(1).prepare());
   const recentEvents = once(() => db.select().from(events).where(eq(events.sessionId, sql.placeholder('sessionId'))).orderBy(desc(events.sequence)).limit(sql.placeholder('limit')).prepare());
-  const latestUsage = Object.values(usageFields).map(bit => () => cachedStatement(sqlite,
-    `SELECT id,session_id AS sessionId,sequence,type,timestamp,data,raw,task_id AS taskId,
-      attempt_id AS attemptId,settlement_id AS settlementId FROM events
-      WHERE session_id=@sessionId AND sequence=(${latestUsageSequence(bit, '@sessionId')})`));
   const eventWindows = new Map<string, ReturnType<typeof buildEventWindow>>();
   const buildEventWindow = (after: boolean, before: boolean, backward: boolean) => {
     const filters = [eq(events.sessionId, sql.placeholder('sessionId'))];
@@ -464,15 +467,13 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         return rows.reverse().map(decodeEvent);
       },
       async listLatestUsage(sessionId) {
-        return latestUsage.flatMap(lookup => {
-          const row = lookup().get({ sessionId }) as typeof events.$inferSelect | undefined;
+        return latestUsageQueries.flatMap(query => {
+          const row = cachedStatement(sqlite, query).get({ sessionId }) as typeof events.$inferSelect | undefined;
           return row ? [decodeEvent(row)] : [];
         });
       },
       async listLatestContexts() {
-        const rows = cachedStatement(sqlite, `SELECT e.session_id AS sessionId, e.timestamp, e.data FROM sessions s
-          JOIN events e ON e.session_id=s.id AND e.sequence=(${latestUsageSequence(usageFields.context, 's.id')})`)
-          .all() as Array<{ sessionId: string; timestamp: string; data: string }>;
+        const rows = cachedStatement(sqlite, latestContextsQuery).all() as Array<{ sessionId: string; timestamp: string; data: string }>;
         return rows.map(row => ({ sessionId: row.sessionId, timestamp: row.timestamp, data: JSON.parse(row.data) }));
       },
       async listWindow(sessionId, options = {}) {
