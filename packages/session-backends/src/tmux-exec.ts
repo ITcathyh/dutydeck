@@ -1,6 +1,6 @@
 import { programStatusCommand } from './program-status-launch.js';
 import { runCommand } from './command.js';
-import { chmod, mkdtemp, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { shellQuote as shellescape } from '@dutydeck/shared';
@@ -29,13 +29,18 @@ function isTimeoutError(err: unknown): boolean {
  * then resolved through that PATH.
  */
 export async function writeLaunchScript(bin: string, args: string[], environment: Record<string, string>, programStatus?: boolean): Promise<{ path: string; directory: string }> {
-  const directory = await mkdtemp(join(tmpdir(), 'dutydeck-tmux-launch-'));
-  const path = join(directory, 'launch.sh');
   const exports = Object.entries(environment).map(([key, value]) => `${key}=${shellescape(value)}; export ${key}\n`).join('');
   const command = ['exec', ...programStatusCommand(bin, args, programStatus)].map(shellescape).join(' ');
-  await writeFile(path, `#!/bin/sh\nrm -f -- "$0"\nrmdir -- "$(dirname -- "$0")" 2>/dev/null || true\n${exports}${command}\n`, { mode: 0o700 });
-  await chmod(path, 0o700);
-  return { path, directory };
+  const directory = await mkdtemp(join(tmpdir(), 'dutydeck-tmux-launch-'));
+  const path = join(directory, 'launch.sh');
+  try {
+    await writeFile(path, `#!/bin/sh\nrm -f -- "$0"\nrmdir -- "$(dirname -- "$0")" 2>/dev/null || true\n${exports}${command}\n`, { mode: 0o700 });
+    await chmod(path, 0o700);
+    return { path, directory };
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /**

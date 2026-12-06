@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { sleep } from '../daemon/time.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, lstat, rename, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, lstat, rename, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -642,6 +642,7 @@ export async function withPluginSourceRoot<T>(spec: string, cwd: string, action:
 /** Content identity includes relative names, executable mode and symlink targets. */
 export async function treeDigest(root: string): Promise<string> {
   const hash = createHash('sha256');
+  let buffer: Buffer | undefined;
   const canonicalRoot = await realpath(root);
   const inside = (path: string) => { const value = relative(canonicalRoot, path); return value !== '..' && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
   const visit = async (relative: string) => {
@@ -656,7 +657,21 @@ export async function treeDigest(root: string): Promise<string> {
       if (isAbsolute(target) || !inside(resolve(dirname(path), target)) || !inside(resolved)) throw new PluginStoreError('PLUGIN_ARTIFACT_INVALID', `插件符号链接 ${relative} 必须是指向包内的相对链接`);
       hash.update(JSON.stringify(target));
     }
-    else if (info.isFile()) hash.update(await readFile(path));
+    else if (info.isFile()) {
+      // Keep the single read for small files. Reuse one buffer across large assets.
+      if (info.size <= 1024 * 1024) hash.update(await readFile(path));
+      else {
+        const chunk = buffer ??= Buffer.allocUnsafe(256 * 1024);
+        const file = await open(path, 'r');
+        try {
+          for (;;) {
+            const { bytesRead } = await file.read(chunk, 0, chunk.length);
+            if (bytesRead === 0) break;
+            hash.update(chunk.subarray(0, bytesRead));
+          }
+        } finally { await file.close(); }
+      }
+    }
     else throw new PluginStoreError('PLUGIN_ARTIFACT_INVALID', '插件包只允许普通文件、目录和内部符号链接');
   };
   await visit(''); return hash.digest('hex');

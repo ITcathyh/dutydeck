@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, cp, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -54,6 +55,27 @@ describe('PluginStore', () => {
     expect(parsePluginSource('npm:./local', temp)).toEqual({ kind: 'npm', spec: './local' });
     expect(() => parsePluginSource('https://example.com/p.git#--upload-pack=touch /tmp/x')).toThrow('无效');
     expect(() => parsePluginSource('npm:--registry=http://evil')).toThrow('无效');
+  });
+
+  it('preserves the artifact identity when hashing a large package asset in chunks', async () => {
+    const source = join(temp, 'large-plugin');
+    const manifest = JSON.stringify({ name: 'large-plugin', version: '1.0.0' });
+    const asset = Buffer.alloc(2 * 1024 * 1024 + 37, 123);
+    await writePlugin(source, { '.dutydeck-plugin/plugin.json': manifest });
+    await writeFile(join(source, 'asset.bin'), asset);
+    await Promise.all([
+      chmod(source, 0o755), chmod(join(source, '.dutydeck-plugin'), 0o755),
+      chmod(join(source, '.dutydeck-plugin/plugin.json'), 0o644), chmod(join(source, 'asset.bin'), 0o644)
+    ]);
+    const originalDigest = createHash('sha256')
+      .update(JSON.stringify(['', 0o755, 'directory']))
+      .update(JSON.stringify(['.dutydeck-plugin', 0o755, 'directory']))
+      .update(JSON.stringify(['.dutydeck-plugin/plugin.json', 0o644, 'file'])).update(manifest)
+      .update(JSON.stringify(['asset.bin', 0o644, 'file'])).update(asset).digest('hex');
+
+    const entry = await store.install(source);
+    expect(entry.active?.id).toBe(originalDigest);
+    expect((await store.update('large-plugin')).changed).toBe(false);
   });
 
   it('installs a declarative local plugin, records the lock entry and uninstalls everything', async () => {
