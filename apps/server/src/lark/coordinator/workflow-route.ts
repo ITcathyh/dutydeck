@@ -17,6 +17,7 @@ import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
 import { claimLarkTaskDispatches, releaseLarkTaskClaim } from '../inbox/task-agent.js';
 import { findLarkThreadContinuation, parsePrompt, resolveLarkScopeId } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { parseCardTask } from './persisted-card-task.js';
 import { larkCardChannel, sendTaskCard } from './core.js';
 import { planReplyAction } from './plan-flow.js';
@@ -102,9 +103,7 @@ export class LarkWorkflowRoutes {
         if (!await this.parts.core.currentAccess(config, saved.chat_id, saved.chat_type ?? 'group', event.senderOpenId, 'task.view_result', mapping.sessionId)) continue;
       } catch { continue; }
       const session = await this.state.runtime.getSession(mapping.sessionId);
-      const task = this.state.runtime.getTask
-        ? await this.state.runtime.getTask(mapping.sessionId, saved.runtime_task_id)
-        : (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(task => task.id === saved.runtime_task_id);
+      const task = await readLarkRuntimeTask(this.state.runtime, mapping.sessionId, saved.runtime_task_id);
       if (!session || !task) continue;
       const taskReport = await this.state.runtime.getSessionTaskReport?.(mapping.sessionId);
       const pending = interactions.find(item => item.taskId === task.id && item.state === 'pending' && item.kind !== 'result' && item.boot === this.parts.core.workflows.boot);

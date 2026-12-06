@@ -26,6 +26,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { ListenerLog, LarkMessageEvent } from '../listener/listener.js';
 import { LarkUrgentManager, type LarkUrgentCheckResult } from './urgent.js';
 import type { LarkPermissionControl, LarkQueries, LarkRecovery, LarkRuntimeReliability } from '../listener/runtime.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import {
   pastDeadline,
   shanghaiClock,
@@ -124,7 +125,7 @@ export class LarkWorkflowInteractions {
   private readonly planTimers = new Map<string, NodeJS.Timeout>();
   constructor(
     private readonly store: ConfigRepository,
-    private readonly runtime: LarkPermissionControl & Pick<LarkQueries, 'getEvents' | 'getTasks' | 'isQueueHeld' | 'getTurnStall'> & Pick<LarkRecovery, 'getTaskRecovery'> & Pick<LarkRuntimeReliability, 'isRiskContinuation'>,
+    private readonly runtime: LarkPermissionControl & Pick<LarkQueries, 'getEvents' | 'getTask' | 'getTasks' | 'isQueueHeld' | 'getTurnStall'> & Pick<LarkRecovery, 'getTaskRecovery'> & Pick<LarkRuntimeReliability, 'isRiskContinuation'>,
     private readonly service: LarkCardService,
     private readonly broker: RelayAskBroker | undefined,
     private readonly authorize: (record: LarkInteraction, actor: string, action: PolicyAction) => Promise<boolean>,
@@ -241,7 +242,7 @@ export class LarkWorkflowInteractions {
     // 超时的时刻就是截止时间：停机期间到期、重启后才补做的，也按截止时间写。
     if (record.timedOutAt && record.expiresAt) return `超时自动拒绝 · ${shanghaiClock(Date.parse(record.expiresAt))}\n\n超过 ${timeoutHours} 小时未处理，这次操作没有执行，不再接受批准；需要的话请重新发起。`;
     if (record.kind === 'plan') return planStaleText;
-    const task = (await this.runtime.getTasks?.(record.sessionId))?.find(item => item.id === record.taskId);
+    const task = await readLarkRuntimeTask(this.runtime, record.sessionId, record.taskId);
     const recovery = task && ['queued', 'reconcile_required', 'legacy_unresolved'].includes(task.status) ? await describeLarkTaskRecovery(this.runtime, record.sessionId, record.taskId, task.status) : undefined;
     if (recovery?.blocked || recovery?.label === '已核对，结果未确认') {
       return `此请求已失效，不再接受回答或批准。\n\n${recovery.markdown}`;
@@ -282,7 +283,7 @@ export class LarkWorkflowInteractions {
         // Runtime hides a permission while its decision is being submitted.
         // A still-running task with a pending receipt has no expiry evidence.
         if (record.kind === 'permission' && record.boot === this.boot && receipt?.status === 'pending'
-          && (await this.runtime.getTasks?.(record.sessionId))?.some(task => task.id === record.taskId && task.status === 'running')) continue;
+          && (await readLarkRuntimeTask(this.runtime, record.sessionId, record.taskId))?.status === 'running') continue;
         if (record.kind === 'ask' && this.broker?.get(record.nativeId)?.status === 'answering') continue;
         try { record = await this.move(record, 'expired'); } catch { continue; }
       }
@@ -1158,7 +1159,7 @@ export class LarkWorkflowInteractions {
       return current.status === 'pending' && current.continuation === 'available';
     }
     if (this.closed || record.boot !== this.boot) return false;
-    if (!(await this.runtime.getTasks?.(record.sessionId))?.some(task => task.id === record.taskId && task.status === 'running')) return false;
+    if ((await readLarkRuntimeTask(this.runtime, record.sessionId, record.taskId))?.status !== 'running') return false;
     return record.kind === 'ask'
       ? this.broker?.get(record.nativeId)?.status === 'pending'
       : (await this.runtime.getPendingPermissions?.(record.sessionId))?.some(item => item.id === record.nativeId) === true;

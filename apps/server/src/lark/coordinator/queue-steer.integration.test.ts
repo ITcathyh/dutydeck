@@ -801,16 +801,16 @@ describe('合并恢复时读不到前一条的状态', () => {
     h.release();
     await vi.waitFor(async () => expect((await h.runtimeTask('perform first write'))?.status).toBe('completed'));
 
-    const getTasks = h.runtime.getTasks.bind(h.runtime);
+    const getTask = h.runtime.getTask.bind(h.runtime);
     let failRead = true;
     let mergeReadAttempted = false;
-    vi.spyOn(h.runtime, 'getTasks').mockImplementation(async (...args) => {
+    vi.spyOn(h.runtime, 'getTask').mockImplementation(async (...args) => {
       if (failRead && new Error().stack?.includes('resumeMergedInbox')) {
         failRead = false;
         mergeReadAttempted = true;
         throw new Error('synthetic transient storage read failure');
       }
-      return getTasks(...args);
+      return getTask(...args);
     });
     const recovered = await h.restart();
     // 重启恢复链已在 await 内触发 resumeMergedInbox 的那次读失败；等失败分支确实发生后再核对期间不派发。

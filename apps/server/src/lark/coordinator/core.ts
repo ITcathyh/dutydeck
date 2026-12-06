@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { CoordinatorParts } from './parts.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import type { RelayAskContext, RelayDeferredAsk } from '@dutydeck/relay';
@@ -278,7 +279,7 @@ export class LarkCoordinatorCore {
     if (!mapping) throw new LarkServiceError('LARK_CONFIRMATION_ENDED', '已结束，未执行', 409);
     const saved = parseCardTask(mapping.extra ?? '{}');
     const original = await this.inbox.lookup(appId, mapping.externalId);
-    const task = (await this.state.runtime.getTasks?.(input.sessionId))?.find(item => item.id === context.taskId);
+    const task = await readLarkRuntimeTask(this.state.runtime, input.sessionId, context.taskId);
     if (context.signal?.aborted || task?.status !== 'running' || !original || !saved.scope_id || !session || session.archivedAt) throw new LarkServiceError('LARK_CONFIRMATION_ENDED', '已结束，未执行', 409);
     return this.workflows.defer({ appId, sessionId: input.sessionId, taskId: context.taskId, turn: saved.turn ?? 1,
       event: original.event, taskName: original.event.messageId.startsWith('confirmation_') ? saved.task_name : larkTaskTitle(saved.prompt, config.name) }, input,
@@ -292,7 +293,7 @@ export class LarkCoordinatorCore {
     const saved = parseCardTask(mapping.extra ?? '{}');
     if (saved.app_id !== record.appId || saved.chat_id !== record.event.chatId || saved.runtime_task_id !== record.taskId
       || saved.turn !== record.turn || saved.sender_open_id !== record.event.senderOpenId) return false;
-    const task = (await this.state.runtime.getTasks?.(record.sessionId))?.find(item => item.id === record.taskId);
+    const task = await readLarkRuntimeTask(this.state.runtime, record.sessionId, record.taskId);
     if (record.durable) {
       if (!await this.confirmationAvailable(record)) return false;
       const requester = record.event.senderOpenId;

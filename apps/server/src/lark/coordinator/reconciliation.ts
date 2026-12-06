@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { turnDecisionKey, TurnRecoveryDecisions } from './recovery-decision.js';
 import { recordEvent } from './turn-record.js';
 import { readTaskAuthorization, recordTaskAuthorization } from '../../tasks/authorization.js';
@@ -267,7 +268,7 @@ export class LarkCardReconciliation {
     const saved = parseCardTask(mapping.extra);
     if (saved.app_id !== config.appId || saved.chat_id !== context.chatId || saved.card_message_id !== context.messageId
       || !saved.sender_open_id || !saved.runtime_task_id || (turn !== undefined && turn !== (saved.turn ?? 0))) return;
-    const target = (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(task => task.id === saved.runtime_task_id);
+    const target = await readLarkRuntimeTask(this.state.runtime, mapping.sessionId, saved.runtime_task_id);
     if (target?.status !== 'queued') return;
     return { ...this.parts.cards.restoredCardTask(config, mapping, saved), state: 'queued',
       requestUpdate: async () => { await this.calls.performReconcile(config); } };

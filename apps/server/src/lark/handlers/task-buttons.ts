@@ -2,6 +2,7 @@ import { clearTaskReportSafely, deferredConfirmationId, errorMessage } from '@du
 import { saveLarkConfig } from '../../bots/config.js';
 import { isLarkCardActionAvailable } from '../../bots/card/card-actions.js';
 import type { TaskButtonHandler } from './button-context.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 
 const refresh: TaskButtonHandler = async (ctx, input) => {
   const { task, taskId } = input;
@@ -170,9 +171,8 @@ const retry: TaskButtonHandler = async (ctx, input) => {
     })) return { type: 'warning', content: '这个任务不能在当前对话重试，请按卡片上的说明处理' };
     if (!operatorOpenId) return { type: 'warning', content: '缺少操作人身份，无法重试' };
     // runtime 已接收过这一轮：只有它确认停在失败、中断或取消才重试；已执行、仍在跑或读不到都不重发。
-    if (task.sessionId && task.runtimeTaskId && ctx.runtime.getTasks) {
-      const runtimeTaskId = task.runtimeTaskId;
-      const status = (await ctx.runtime.getTasks(task.sessionId).catch(() => undefined))?.find(item => item.id === runtimeTaskId)?.status;
+    if (task.sessionId && task.runtimeTaskId && (typeof ctx.runtime.getTask === 'function' || typeof ctx.runtime.getTasks === 'function')) {
+      const status = (await readLarkRuntimeTask(ctx.runtime, task.sessionId, task.runtimeTaskId).catch(() => undefined))?.status;
       if (actionStale()) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
       if (!status || !['failed', 'interrupted', 'cancelled'].includes(status)) return { type: 'warning', content: '这一轮在 Agent 那边已执行或结果未知，不能直接重试，请发送 /status 查看' };
     }

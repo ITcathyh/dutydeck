@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { turnDecisionKey, TurnRecoveryDecisions, type TurnDecisionKey } from './recovery-decision.js';
 import { clearTaskReportSafely } from '@dutydeck/shared';
 import { TRANSCRIPT_ADAPTER_IDS } from '@dutydeck/pty-driver/support';
@@ -376,7 +377,7 @@ export class LarkTurnContinuation {
         || ![saved.card_message_id, saved.final_message_id].includes(context.messageId) || !saved.scope_id || saved.scope_id.startsWith('message:')) {
         return { type: 'warning', content: '此卡已失效，请在最新的任务卡上操作' };
       }
-      const runtimeTask = (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(item => item.id === saved.runtime_task_id);
+      const runtimeTask = await readLarkRuntimeTask(this.state.runtime, mapping.sessionId, saved.runtime_task_id);
       if (!runtimeTask) return { type: 'warning', content: '原任务记录不存在，请重新发送这条请求' };
       const unresolved = await this.unresolvedTurns(mapping.sessionId);
       const own = unresolved.some(task => task.id === runtimeTask.id);

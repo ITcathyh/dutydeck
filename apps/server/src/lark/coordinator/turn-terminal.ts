@@ -1,6 +1,7 @@
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { planTerminalDelivery } from './terminal-plan.js';
 import { toRecord } from './turn-record.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
@@ -77,7 +78,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     const confirmation = deferredConfirmationId(task.events, task.runtimeTaskId ?? task.id);
     // 中断时也要读：账本上记了操作人的是有人主动停下的，不贴失败表情。
     const runtimeTask = task.sessionId && task.runtimeTaskId
-      ? (await coordinator.runtime.getTasks?.(task.sessionId))?.find(item => item.id === task.runtimeTaskId) : undefined;
+      ? await readLarkRuntimeTask(coordinator.runtime, task.sessionId, task.runtimeTaskId) : undefined;
     const cancellationStatusLabel = (state === 'interrupted' || state === 'cancelled') && runtimeTask?.interruptedByActor
       ? await larkCancellationStatusLabel(coordinator.service, runtimeTask.interruptedByActor, task.finalCardInput)
       : undefined;

@@ -164,7 +164,7 @@ describe('performLarkCardReconcile 异常边界与可靠性', () => {
     });
   });
 
-  it('单条 mapping getTasks 异常不饿死后续健康条目', async () => {
+  it.each(['list', 'single'] as const)('单条 mapping 查询异常不饿死后续健康条目 (%s)', async lookup => {
     const startedAt = Date.now() - 5_000;
     const runtimeTask1: TaskRecord = {
       id: 'task-1',
@@ -194,11 +194,17 @@ describe('performLarkCardReconcile 异常边界与可靠性', () => {
 
     const cardMappings = createMemoryChannelMappingRepo([mapping1, mapping2]);
 
+    const lookupTask = (sessionId: string) => {
+      if (sessionId === 'ses-1') throw new Error('runtime task database locked');
+      return runtimeTask2;
+    };
+    const getTask = vi.fn(async (sessionId: string, taskId: string) => {
+      const task = lookupTask(sessionId);
+      return task.id === taskId ? task : undefined;
+    });
     const runtime = {
-      getTasks: vi.fn(async (sessionId: string) => {
-        if (sessionId === 'ses-1') throw new Error('runtime getTasks database locked');
-        return [runtimeTask2];
-      }),
+      ...(lookup === 'single' ? { getTask } : {}),
+      getTasks: vi.fn(async (sessionId: string) => [lookupTask(sessionId)]),
       getEvents: vi.fn(async () => [{ id: 1, type: 'text', data: { text: '结果内容 2' } }])
     };
 
@@ -227,6 +233,12 @@ describe('performLarkCardReconcile 异常边界与可靠性', () => {
       expect.stringContaining('读取待补偿飞书任务失败')
     );
 
+    if (lookup === 'single') {
+      expect(getTask.mock.calls).toEqual([['ses-1', 'task-1'], ['ses-2', 'task-2']]);
+      expect(runtime.getTasks).not.toHaveBeenCalled();
+    } else {
+      expect(runtime.getTasks.mock.calls).toEqual([['ses-1'], ['ses-2']]);
+    }
     // 第二条正常补偿
     expect(service.send).toHaveBeenCalledTimes(1);
     const savedMapping2 = JSON.parse(cardMappings.mappings[1]!.extra);

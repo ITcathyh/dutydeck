@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { larkCommandCapabilities } from '../commands/commands.js';
 import { OnlineProcessCard } from '../cards/online-process-card.js';
 import { describeLarkTaskRecovery, larkSteeringUnknownNote } from './task-recovery.js';
@@ -63,10 +64,9 @@ export class LarkQueuedTurns {
     let attemptId = target?.attemptId;
     try {
       if (!taskId) {
-        if (!fallbackTarget || !this.state.runtime.getTasks) return 'unknown';
-        const current = (await this.state.runtime.getTasks(sessionId)).find(task => task.id === fallbackTarget.id
-          && task.status === 'running' && task.currentAttemptId === fallbackTarget.currentAttemptId);
-        if (!current) return 'unknown';
+        if (!fallbackTarget) return 'unknown';
+        const current = await readLarkRuntimeTask(this.state.runtime, sessionId, fallbackTarget.id);
+        if (current?.status !== 'running' || current.currentAttemptId !== fallbackTarget.currentAttemptId) return 'unknown';
         taskId = current.id;
         attemptId = current.currentAttemptId;
       }
@@ -132,7 +132,7 @@ export class LarkQueuedTurns {
     const running = ahead.find(item => item.status === 'running');
     // 派发到插话之间这几秒，这条可能已经自己开跑或被取消：按它此刻的状态写，不说成插话或提升失败。
     const movedNote = async () => {
-      const status = (await this.state.runtime.getTasks?.(sessionId).catch(() => undefined))?.find(item => item.id === target.id)?.status;
+      const status = (await readLarkRuntimeTask(this.state.runtime, sessionId, target.id).catch(() => undefined))?.status;
       return !status || status === 'queued' ? undefined
         : status === 'reconcile_required' ? unknownNote : status === 'cancelled' ? '这条内容在插话之前已被取消。' : status === 'running' ? '这条内容在插话之前已经开始执行，按普通的一轮处理，没有插话。' : '这条内容已不在队列中，请通过 `/status` 核对最新执行记录。';
     };
@@ -141,7 +141,7 @@ export class LarkQueuedTurns {
         : this.state.runtime.injectQueued(sessionId, target.id, event.senderOpenId)).catch(async error => {
         if (error instanceof RuntimeError && error.code === 'QUEUED_TASK_NOT_FOUND') return { outcome: 'moved' };
         this.state.log.warn({ error, runtimeTaskId: target.id }, '插话请求未返回成功结果，核对任务状态');
-        const task = (await this.state.runtime.getTasks?.(sessionId).catch(() => undefined))?.find(item => item.id === target.id);
+        const task = await readLarkRuntimeTask(this.state.runtime, sessionId, target.id).catch(() => undefined);
         return { outcome: 'failed', task };
       })
       : undefined;
@@ -386,8 +386,8 @@ export class LarkQueuedTurns {
     const request = inbox.request!;
     let merged: boolean;
     try {
-      if (!this.state.runtime.getTasks) return request.prompt;
-      const previous = (await this.state.runtime.getTasks(intent.sessionId)).find(item => item.id === intent.taskId);
+      if (!this.state.runtime.getTask && !this.state.runtime.getTasks) return request.prompt;
+      const previous = await readLarkRuntimeTask(this.state.runtime, intent.sessionId, intent.taskId);
       if (previous?.status === 'queued') {
         const live = [...this.state.tasks.values()].find(item => item.runtimeTaskId === intent.taskId && item.state === 'queued');
         merged = await this.markMergedInto(inbox.appId, intent.messageId, inbox.event.messageId, live?.inbox) && (live

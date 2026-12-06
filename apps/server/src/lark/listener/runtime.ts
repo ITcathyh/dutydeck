@@ -90,3 +90,9 @@ export type LarkRuntimeReliability = {
 };
 
 export type LarkRuntime = Required<LarkSessionControl & LarkExecution & LarkPermissionControl & LarkRecovery & LarkQueries & LarkRuntimeReliability>;
+
+/** Older runtime adapters only expose a session task list. */
+export async function readLarkRuntimeTask(runtime: Pick<LarkQueries, 'getTask' | 'getTasks'>, sessionId: string, taskId: string) {
+  if (runtime.getTask) return runtime.getTask(sessionId, taskId);
+  return (await runtime.getTasks?.(sessionId))?.find(task => task.id === taskId);
+}

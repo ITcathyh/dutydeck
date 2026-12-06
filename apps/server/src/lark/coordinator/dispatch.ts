@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { CoordinatorParts } from './parts.js';
 import { sleep } from '../../daemon/time.js';
 import type { planTerminalDelivery } from './terminal-plan.js';
@@ -823,7 +824,7 @@ export class LarkCoordinatorDispatch {
       await contributors.attached(runtimeTask);
       // /steer：先尝试插话；明确未投递才可降级为提到队首，结果未知时等待核对。
       // 注记按真实结果写：插话送达、提升成功、提升失败、或本来就没有排队都各说各的，不预告成功。
-      if (task.steer || task.busySupplement && (await this.state.runtime.getTasks?.(session.id))?.some(item => item.id === task.busySupplement?.taskId && item.status === 'running')) {
+      if (task.steer || task.busySupplement && (await readLarkRuntimeTask(this.state.runtime, session.id, task.busySupplement.taskId))?.status === 'running') {
         const steering = await this.steerQueuedTurn(config, event, session.id, runtimeTask, task.busySupplement ? 'inject' : 'steer', task.busySupplement);
         if (steering.steered) task.steered = steering.steered;
         task.steerNote = `${task.busySupplement ? '按补充当前任务处理。' : ''}${steering.note}`;

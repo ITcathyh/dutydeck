@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { turnDecisionKey, TurnRecoveryDecisions, type TurnDecisionKey } from './recovery-decision.js';
 import { clearTaskReportSafely } from '@dutydeck/shared';
 import { randomUUID } from 'node:crypto';
@@ -46,7 +47,7 @@ export class LarkTurnRelaunch {
     const raw = await this.state.workflowOptions.store.get(`lark.inbox.${appId}.${taskId}`);
     const inbox = raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
     if (!inbox || inbox.state !== 'accepted' || inbox.sessionId !== mapping.sessionId || inbox.event.chatId !== saved.chat_id) return undefined;
-    return { mapping, saved, inbox };
+    return { mapping, saved, inbox, runtimeTaskId: saved.runtime_task_id };
   }
 
   /** 渲染端：这张卡此刻能不能画转交按钮。读不到就不画，不因此打断心跳或对账。 */
@@ -105,8 +106,8 @@ export class LarkTurnRelaunch {
       if (!source || source.saved.chat_id !== context.chatId || source.saved.card_message_id !== context.messageId) {
         return { type: 'warning', content: '此卡已失效，请在最新的任务卡上操作' };
       }
-      const { mapping, saved, inbox } = source;
-      const oldTask = (await this.state.runtime.getTasks?.(mapping.sessionId))?.find(item => item.id === saved.runtime_task_id);
+      const { mapping, saved, inbox, runtimeTaskId } = source;
+      const oldTask = await readLarkRuntimeTask(this.state.runtime, mapping.sessionId, runtimeTaskId);
       if (!oldTask) return { type: 'warning', content: '原任务记录不存在，请重新发送这条请求' };
       // 上一次转交取消了排队任务之后才中断：认领还在，接着做完，而不是把用户挡在一个死按钮前。
       const alreadyCancelled = Boolean(claim) && action === 'run_in_new_session' && oldTask.status === 'cancelled';

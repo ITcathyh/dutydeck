@@ -223,8 +223,8 @@ describe('explicit final: real tools, runtime, coordinator and SQLite', () => {
     const terminal = state === 'cancelled' ? 'completed' : state;
     await vi.waitFor(async () => expect((await h.runtime.getTasks(h.session.id))[0]?.status).toBe(terminal));
     if (state === 'cancelled') {
-      const tasks = await h.runtime.getTasks(h.session.id);
-      vi.spyOn(h.runtime, 'getTasks').mockResolvedValue(tasks.map(task => ({ ...task, status: 'cancelled' })));
+      const task = (await h.runtime.getTask(h.session.id, h.active.taskId))!;
+      vi.spyOn(h.runtime, 'getTask').mockResolvedValue({ ...task, status: 'cancelled' });
     }
     const restarted = phase === 'restart' ? h.createCoordinator() : undefined;
     try {
@@ -751,8 +751,8 @@ it('an interrupted attempt retains a separate diagnostic card', async () => {
 it('restart delivers a cancellation diagnostic even if an explicit answer exists', async () => {
   const h = await harness(); const sent = await h.sendFinal(); h.coordinator.stop(); h.release();
   await vi.waitFor(async () => expect((await h.runtime.getTasks(h.session.id))[0]?.status).toBe('completed'));
-  const tasks = await h.runtime.getTasks(h.session.id);
-  vi.spyOn(h.runtime, 'getTasks').mockResolvedValue(tasks.map(task => ({ ...task, status: 'cancelled' })));
+  const task = (await h.runtime.getTask(h.session.id, h.active.taskId))!;
+  vi.spyOn(h.runtime, 'getTask').mockResolvedValue({ ...task, status: 'cancelled' });
   const restarted = h.createCoordinator();
   try {
     await restarted.reconcile(h.config);

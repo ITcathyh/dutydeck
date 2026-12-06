@@ -9,8 +9,9 @@ import type { LarkCardInput, LarkCardService, LarkWriteGuard } from '../api/clie
 import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import type { LarkUrgentManager } from '../workflow/urgent.js';
 import type { LarkQueries, LarkRecovery } from '../listener/runtime.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 
-type RecoveryQueries = Pick<LarkQueries, 'getTasks' | 'getTurnStall' | 'isQueueHeld'> & Pick<LarkRecovery, 'getTaskRecovery'>;
+type RecoveryQueries = Pick<LarkQueries, 'getTask' | 'getTasks' | 'getTurnStall' | 'isQueueHeld'> & Pick<LarkRecovery, 'getTaskRecovery'>;
 
 const explanations: Record<string, string> = {
   DRIVER_RESOURCE_UNSAFE: '上一轮的 Agent 还没确认停下',
@@ -150,7 +151,7 @@ export async function notifyLarkTaskRecovery(input: {
     let saved = await store.get(recordKey);
     if (!saved && input.create === false) return;
     const currentRecovery = async () => {
-      const task = (await input.runtime.getTasks?.(input.sessionId))?.find(item => item.id === input.taskId);
+      const task = await readLarkRuntimeTask(input.runtime, input.sessionId, input.taskId);
       return describeLarkTaskRecovery(input.runtime, input.sessionId, input.taskId, task?.status ?? input.status, undefined,
         input.interrupted ? { interrupted: input.interrupted } : {});
     };

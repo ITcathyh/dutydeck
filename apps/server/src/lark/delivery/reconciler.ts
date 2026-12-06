@@ -21,6 +21,7 @@ import { isLarkDeterministicFailure } from '../api/gate.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import type { ListenerLog, LarkRuntime } from '../listener/listener.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import type { LarkHeldCause } from '../coordinator/turn-redispatch.js';
 import { parseCardFields, parseCardTask, persistedReplyTarget } from '../coordinator/persisted-card-task.js';
@@ -127,7 +128,7 @@ export async function performLarkCardReconcile(input: {
   pending?: Map<string, boolean>;
 }): Promise<number> {
   const { runtime, service, cardMappings, log, config, channel } = input;
-  if (!runtime.getTasks || !runtime.getEvents) return 0;
+  if ((!runtime.getTask && !runtime.getTasks) || !runtime.getEvents) return 0;
   let agents: Awaited<ReturnType<NonNullable<LarkRuntime['listAgents']>>> | undefined;
   try { agents = await runtime.listAgents?.(); }
   catch (error) { log.warn({ error }, '读取 Agent 展示名失败，使用 Agent ID 对账卡片'); }
@@ -245,7 +246,7 @@ export async function performLarkCardReconcile(input: {
       }
       let runtimeTask: TaskRecord | undefined;
       try {
-        if (persisted.runtime_task_id) runtimeTask = (await runtime.getTasks(mapping.sessionId)).find(item => item.id === persisted.runtime_task_id);
+        if (persisted.runtime_task_id) runtimeTask = await readLarkRuntimeTask(runtime, mapping.sessionId, persisted.runtime_task_id);
       }
       catch (error) { unresolved++; log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '读取待补偿飞书任务失败'); continue; }
       if (!runtimeTask) {

@@ -6,6 +6,7 @@ import { sendLarkFile } from '../delivery/result-delivery.js';
 import { parseOptionalCardTask } from '../coordinator/persisted-card-task.js';
 import { larkCardChannel, sendTaskCard } from '../coordinator/core.js';
 import type { CallbackHandler } from './button-context.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
 
 export const exportTrace: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {
   if (!operatorOpenId || !context?.messageId || !context.chatId || !ctx.reconcileConfig || !ctx.runtime.getEvents) {
@@ -23,7 +24,7 @@ export const exportTrace: CallbackHandler = async (ctx, { workflow, operatorOpen
       || !await ctx.currentAccess(config, saved.chat_id, saved.chat_type ?? 'group', operatorOpenId, 'task.view_result', mapping.sessionId, saved.sender_open_id)) {
       return { type: 'warning', content: '当前账号无权导出此任务记录，或卡片已失效。' };
     }
-    const task = (await ctx.runtime.getTasks?.(mapping.sessionId))?.find(item => item.id === saved.runtime_task_id);
+    const task = await readLarkRuntimeTask(ctx.runtime, mapping.sessionId, saved.runtime_task_id);
     if (!task) return { type: 'warning', content: '原任务记录不存在，无法导出。' };
     if (task.status === 'queued' || task.status === 'cancelled') {
       return { type: 'warning', content: '任务尚未执行，暂无执行记录可导出。' };

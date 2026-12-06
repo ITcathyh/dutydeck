@@ -713,8 +713,11 @@ describe('P0-4 群卡 @ 发起人：默认关字节不变，开启只在审批/�
 
   it('重启对账补发不重复：终态消息保持恰好一枚 @，且不新发结果卡', async () => {
     const h = await harness('normal', { configPatch: { groupCardMention: true } });
+    const taskById = vi.spyOn(h.runtime, 'getTask');
     await h.coordinator.handle(event('om_task', '完成目标'), h.config);
     await h.waitDelivered(1);
+    const mapping = (await h.repos.channelMappings.get(h.channel, 'om_task'))!;
+    expect(taskById).toHaveBeenCalledWith(mapping.sessionId, JSON.parse(mapping.extra!).runtime_task_id);
     const before = structuredClone([...h.cards]);
     const replies = h.service.reply.mock.calls.length;
     h.coordinator.stop();
