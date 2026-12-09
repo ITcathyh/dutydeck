@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
-import { claudePlanGuardMatcher, createClaudeFamilyAdapter, prepareClaudeFamilyInput } from './claude-family.js';
+import { claudePlanGuardMatcher, createClaudeFamilyAdapter, ownedClaudeComposer, prepareClaudeFamilyInput } from './claude-family.js';
 import type { PtyLike } from '../types.js';
 
 // The observed pane's last four nonempty lines are verbatim; history above is anonymized.
@@ -351,6 +351,17 @@ describe('Claude family idle screen', () => {
   it.each(Object.entries(idleScreens))('recognizes the empty composer at the bottom (%s)', (_name, screen) => {
     expect(adapter.isIdleScreen!(`❯ old request\nPrevious answer\n${screen}`)).toBe(true);
   });
+  it('recognizes a full-width titled rule and still requires the exact draft before Enter', () => {
+    const titled = '─'.repeat(113) + ' 会话 ─';
+    const screen = statuslineComposer.replace(rule, titled);
+    expect(adapter.isIdleScreen!(screen)).toBe(true);
+    const draft = screen.replace('❯ ', '❯ 修改记录');
+    expect(adapter.isIdleScreen!(draft)).toBe(false);
+    expect(ownedClaudeComposer(draft, '修改记录')).toBe(true);
+    expect(ownedClaudeComposer(draft, '修改')).toBe(false);
+    expect(adapter.isIdleScreen!(screen.replace(titled, titled.slice(1)))).toBe(false);
+  });
+
   it('accepts the startup placeholder composer', () => {
     expect(adapter.isIdleScreen!(placeholderComposer)).toBe(true);
   });

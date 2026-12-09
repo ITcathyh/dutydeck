@@ -35,6 +35,7 @@ export * from './agent-command-approval.js';
 export * from './workspace-approval-rules.js';
 export * from './remote-approval.js';
 export * from './cli-capabilities.js';
+export * from './claude-composer.js';
 export * from './agent-model-service.js';
 
 export * from './database-control.js';

@@ -1,7 +1,7 @@
 import type { CliExtensions } from '../profile.js';
 import type { CliAdapter } from '../types.js';
 import { secretGuardActive } from '@dutydeck/shared/secret-guard';
-import { PromptNotWrittenError } from '@dutydeck/shared';
+import { matchingClaudeComposerBorders, PromptNotWrittenError } from '@dutydeck/shared';
 import { ClaudeSettings } from './claude-settings.js';
 import { claudeSafePrompt } from './claude-prompt.js';
 import { claudeModeFooterIndex, ownedClaudeComposer, ownedClaudeCompactMenu } from './claude-family.js';
@@ -21,7 +21,7 @@ function maintenanceStatusEvidenceLines(lines: string[]): string[] {
   if (!/^(?:(?:⏵⏵|⏸) [a-z ]+ on\b|\? for shortcuts\b|paste again to expand\b)/.test(lines[footer] ?? '')) return lines;
   for (let statusRows = 0; statusRows <= 2; statusRows++) {
     const border = footer - statusRows - 1;
-    if (border >= 2 && /^─{8,}$/.test(lines[border] ?? '') && lines[border - 2] === lines[border]
+    if (border >= 2 && matchingClaudeComposerBorders(lines[border - 2], lines[border])
       && /^❯(?:\s|$)/.test(lines[border - 1] ?? '')) return lines.slice(0, border - 2);
   }
   return lines;

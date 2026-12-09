@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join, basename, dirname } from 'node:path';
 import { tmpdir, hostname } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
-import { shellQuote } from '@dutydeck/shared';
+import { matchingClaudeComposerBorders, shellQuote } from '@dutydeck/shared';
 import { statStart } from './proc-stat.js';
 import { stripVTControlCharacters } from 'node:util';
 import stringWidth from 'string-width';
@@ -142,11 +142,10 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
   } else if (!requireCursor) {
     // Claude 2.1.337 draws its next-prompt suggestion in faint text to the right
     // of the cursor. A draft with the cursor moved to its start still has normal text.
-    const border = fullRows[cursorRow - 1];
     if (nativeCursor?.column !== 2 || nativeCursor.physicalRow !== capturedRow
       || !/^(?:\x1b\[39m)?❯ \x1b\[2m[^\x00-\x1f\x7f]+$/u.test(ansiRow)
       || stripVTControlCharacters(ansiRow) !== capturedRow
-      || !/^─{8,} *$/.test(border ?? '') || border !== fullRows[cursorRow + 1]) return fullCapture;
+      || !matchingClaudeComposerBorders(fullRows[cursorRow - 1]?.trimEnd(), fullRows[cursorRow + 1]?.trimEnd())) return fullCapture;
     beforeCursor = '❯ ';
   } else if (nativeCursor) {
     const { column, physicalRow } = nativeCursor;

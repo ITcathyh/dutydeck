@@ -104,6 +104,16 @@ describe('tmux submission cursor capture', () => {
     await expect(backend.captureInputSubmissionScreen()).resolves.toBeNull();
   });
 
+  it('removes a suggestion inside a titled box only when the borders have equal cell widths', () => {
+    const cursor = { column: 2, physicalRow: row };
+    const titled = '─'.repeat(33) + ' 会话 ─';
+    for (const top of [titled, titled.slice(1)]) {
+      const capture = full.replace(border, top);
+      const cleaned = cleanTmuxSubmissionCapture(partial(dimRow).replace(border, top), capture, false, cursor);
+      expect(cleaned).toBe(top === titled ? capture.replace(row, '❯ ') : capture);
+    }
+  });
+
   it.each([
     ['a real draft with the cursor at its start', row, 2, row],
     ['a typed prefix followed by a dim completion', '❯ 更新\x1b[2m测试记录', 2, row],

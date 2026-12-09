@@ -1,7 +1,7 @@
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
 import { pinnedSessionUuid } from '../resume-id.js';
 import { relayCommandFrom, relayEnabled, relayPermissionHookTimeoutSeconds } from '@dutydeck/relay';
-import { backgroundKindFor, DriverRecoveryError, errorMessage, PromptNotWrittenError } from '@dutydeck/shared';
+import { backgroundKindFor, DriverRecoveryError, errorMessage, matchingClaudeComposerBorders, PromptNotWrittenError } from '@dutydeck/shared';
 import { claudeVersionAtLeast, probeClaudeCodeVersion, probeClaudeHookFailureBlock, secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { delay, INPUT_ECHO_TIMEOUT_MS, waitForInputEcho, waitForQuietScreen } from './input-settle.js';
 import { execFile } from 'node:child_process';
@@ -224,8 +224,8 @@ const screenLines = (screen: string) => screenRows(screen).map(line => line.trim
 // 2.1.287 paints an empty composer's hint as `❯ Try "…"`. Require
 // its complete matching box, so arbitrary drafts/history are not readiness.
 const emptyComposerLine = (lines: string[], index: number) => lines[index] === '❯'
-  || (/^❯\s+Try "[^"\r\n]+"$/.test(lines[index] ?? '') && /^─{8,}$/.test(lines[index - 1] ?? '')
-    && lines[index + 1] === lines[index - 1]);
+  || (/^❯\s+Try "[^"\r\n]+"$/.test(lines[index] ?? '')
+    && matchingClaudeComposerBorders(lines[index - 1], lines[index + 1]));
 /**
  * 输入框下方的权限模式状态栏：⏵⏵ bypass permissions / auto mode / accept edits、⏸ manual / plan mode、? for shortcuts。
  * 右侧可能并排「Not logged in · Run /login」「new task? /clear to save …」；粘贴后还可能出现瞬时的 paste again to expand。
@@ -244,7 +244,7 @@ function emptyComposerAtBottom(lines: string[]): boolean {
   if (footer < 3 || !MODE_FOOTER_RE.test(lines[footer]!)) return false;
   for (let statusRows = 0; statusRows <= 2; statusRows++) {
     const border = footer - statusRows - 1;
-    if (border < 2 || !/^─{8,}$/.test(lines[border]!) || lines[border - 2] !== lines[border]
+    if (border < 2 || !matchingClaudeComposerBorders(lines[border - 2], lines[border])
       || !emptyComposerLine(lines, border - 1)) continue;
     // A statusLine is display-only. Never skip a draft, menu, or confirmation
     // while looking for the mode footer below the current composer.
@@ -293,7 +293,7 @@ function ownedComposerAtBottom(lines: string[], expected: string, final: boolean
     const bottom = footer - statusRows - 1;
     if (bottom < 2 || !/^─{8,}$/.test(lines[bottom]!)) continue;
     for (let top = bottom - 2; top >= 0; top--) {
-      if (lines[top] !== lines[bottom] || !/^❯(?:\s|$)/.test(lines[top + 1] ?? '')) continue;
+      if (!/^❯(?:\s|$)/.test(lines[top + 1] ?? '') || !matchingClaudeComposerBorders(lines[top], lines[bottom])) continue;
       if (!lines.slice(bottom + 1, footer).every(line => !/[❯›]|^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to (?:select|confirm)|Accessing workspace:|Quick safety check:|Security guide)\b/i.test(line))) return false;
       const draft = rows.slice(top + 1, bottom);
       draft[0] = draft[0]!.replace(/^❯[  ]?/, '');
@@ -333,7 +333,7 @@ function ownedComposerAtBottom(lines: string[], expected: string, final: boolean
 
 function ownedCompactPaletteAtBottom(lines: string[]): boolean {
   for (let border = lines.length - 3; border >= 2; border--) {
-    if (!/^─{8,}$/.test(lines[border] ?? '') || lines[border - 2] !== lines[border]
+    if (!matchingClaudeComposerBorders(lines[border - 2], lines[border])
       || !/^❯\s+\/compact(?:\s+<optional custom summarization instructions>)?$/.test(lines[border - 1] ?? '')
       || !/^\/compact\s+Free up context by summarizing the conversation so far$/.test(lines[border + 1] ?? '')) continue;
     return lines.slice(border + 2).every(line => !/[❯›]/.test(line));
@@ -353,8 +353,7 @@ function ownedCompactCommandMenuAtBottom(lines: string[]): boolean {
   // Claude 2.1.295 keeps the owned composer below its aligned command menu.
   // Accept that exact box, not a trimmed draft or an arbitrary status/menu row.
   return selected + 5 === footer
-    && /^─{8,}$/.test(lines[selected + 2] ?? '')
-    && lines[selected + 4] === lines[selected + 2]
+    && matchingClaudeComposerBorders(lines[selected + 2], lines[selected + 4])
     && /^❯[  ]?\/compact$/.test(lines[selected + 3] ?? '');
 }
 
