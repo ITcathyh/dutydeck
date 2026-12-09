@@ -84,6 +84,38 @@ describe('tmux submission cursor capture', () => {
     expect(cleanTmuxSubmissionCapture(ansi, full.replace('──────────', 'more input'), true, { column: 7, physicalRow: row })).toBeNull();
   });
 
+  const border = '─'.repeat(40);
+  const suggestion = '更新测试记录';
+  const row = '❯ ' + suggestion;
+  const dimRow = '\x1b[39m❯ \x1b[2m' + suggestion;
+  const partial = (ansiRow: string) => border + '\n' + ansiRow + '\n';
+  const full = [border, row, border, '? for shortcuts', ''].join('\n');
+
+  it('recognizes a dim Claude suggestion before writing but never as the submitted draft', async () => {
+    mockedRunCommand.mockImplementation(async (_command, args) => {
+      const coordinates = '1 1 2';
+      if (args[1] === 'display-message') return coordinates + '\n';
+      const marker = args[args.indexOf('display-message') + 2]!;
+      const capture = partial(dimRow) + marker + '\n' + full;
+      return args.includes('-N') ? capture + marker + '\n' + row + '\n' + marker + ' ' + coordinates + '\n' : capture;
+    });
+    const backend = new TmuxBackend('dutydeck-prompt-suggestion-test');
+    await expect(backend.captureCurrentScreen(true)).resolves.toBe(full.replace(row, '❯ '));
+    await expect(backend.captureInputSubmissionScreen()).resolves.toBeNull();
+  });
+
+  it.each([
+    ['a real draft with the cursor at its start', row, 2, row],
+    ['a typed prefix followed by a dim completion', '❯ 更新\x1b[2m测试记录', 2, row],
+    ['a suggestion with no visible native cursor', dimRow, undefined, row],
+    ['a cursor inside the text', dimRow, 4, row],
+    ['a different physical cursor row', dimRow, 2, suggestion],
+    ['an inconsistent plain capture', dimRow + '外', 2, row],
+  ] as const)('keeps the input visible for %s', (_name, ansi, column, physicalRow) => {
+    const cursor = column === undefined ? undefined : { column, physicalRow };
+    expect(cleanTmuxSubmissionCapture(partial(ansi), full, false, cursor)).toBe(full);
+  });
+
   it('recovers unpainted trailing spaces from the visible cursor within the composer width', () => {
     const row = '    输入', full = row + '\n──────────\n';
     expect(cleanTmuxSubmissionCapture(row + '\n', full, true, { column: 9, physicalRow: row })).toBe(row + ' \n──────────\n');

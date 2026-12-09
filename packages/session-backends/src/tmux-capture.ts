@@ -139,6 +139,15 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
     beforeCursor = stripVTControlCharacters(ansiRow.slice(0, cursor.index));
     const afterCursor = stripVTControlCharacters(ansiRow.slice(cursor.index + cursor[0].length));
     if (!/^ *$/.test(afterCursor) || !capturedRow.startsWith(beforeCursor) || !/^ +$/.test(capturedRow.slice(beforeCursor.length))) return null;
+  } else if (!requireCursor) {
+    // Claude 2.1.337 draws its next-prompt suggestion in faint text to the right
+    // of the cursor. A draft with the cursor moved to its start still has normal text.
+    const border = fullRows[cursorRow - 1];
+    if (nativeCursor?.column !== 2 || nativeCursor.physicalRow !== capturedRow
+      || !/^(?:\x1b\[39m)?❯ \x1b\[2m[^\x00-\x1f\x7f]+$/u.test(ansiRow)
+      || stripVTControlCharacters(ansiRow) !== capturedRow
+      || !/^─{8,} *$/.test(border ?? '') || border !== fullRows[cursorRow + 1]) return fullCapture;
+    beforeCursor = '❯ ';
   } else if (nativeCursor) {
     const { column, physicalRow } = nativeCursor;
     if (stripVTControlCharacters(ansiRow) !== capturedRow || !capturedRow.endsWith(physicalRow)
@@ -155,7 +164,7 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
     const prefix = capturedRow.slice(0, capturedRow.length - physicalRow.length);
     beforeCursor = prefix + (blankContinuation ? '' : text + ' '.repeat(spaces));
   } else {
-    return requireCursor ? null : fullCapture;
+    return null;
   }
   for (let index = 0; index < fullRows.length; index++) {
     fullRows[index] = index === cursorRow ? beforeCursor : fullRows[index]!.replace(/ +$/, '');

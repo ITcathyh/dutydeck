@@ -519,7 +519,8 @@ export class TmuxBackend implements PersistentSessionBackend {
       const cursor = (await runTmux(['display-message', '-p', '-t', this.sessionName, cursorFormat])).trim();
       if (!/^\d+ [01] \d+$/.test(cursor)) return null;
       const [cursorY, cursorFlag, cursorX] = cursor.split(' ').map(Number);
-      const nativeCursorX = requireCursor && cursorFlag === 1 ? cursorX : undefined;
+      // A Claude next-prompt suggestion starts at column 2 of an otherwise empty composer.
+      const nativeCursorX = cursorFlag === 1 && (requireCursor || cursorX === 2) ? cursorX : undefined;
       const marker = randomBytes(16).toString('hex');
       const separator = `\n${marker}\n`;
       const captured = await runTmux([
@@ -539,7 +540,7 @@ export class TmuxBackend implements PersistentSessionBackend {
       const suffix = `\n${marker} ${cursor}\n`;
       if (end < 0 || !full.endsWith(suffix)) return null;
       const physicalRow = full.slice(end + separator.length, -suffix.length);
-      return cleanTmuxSubmissionCapture(partial, full.slice(0, end + 1), true, { column: nativeCursorX, physicalRow });
+      return cleanTmuxSubmissionCapture(partial, full.slice(0, end + 1), requireCursor, { column: nativeCursorX, physicalRow });
     } catch (error) {
       this.warnCaught('captureSubmissionScreen', error);
       return null;
