@@ -25,7 +25,10 @@ it('runs structured content through packed ACP/shared modules outside the checko
       await mkdir(target, { recursive: true });
       await execFileAsync('tar', ['xzf', join(directory, `dutydeck-${name}-${version}.tgz`), '-C', target, '--strip-components=1']);
     }));
-    for (const [name, target] of [['acpx', 'packages/acp-client/node_modules/acpx'], ['zod', 'packages/shared/node_modules/zod'], ['safe-regex2', 'packages/shared/node_modules/safe-regex2']]) await symlink(resolve(checkout, target!), join(directory, 'node_modules', name!), 'dir');
+    await symlink(resolve(checkout, 'packages/acp-client/node_modules/acpx'), join(directory, 'node_modules/acpx'), 'dir');
+    for (const name of ['zod', 'safe-regex2', 'string-width']) {
+      await symlink(resolve(checkout, 'packages/shared/node_modules', name), join(directory, 'node_modules', name), 'dir');
+    }
     await cp(resolve(checkout, 'tests/fixtures/mock-acp-agent.mjs'), join(directory, 'agent.mjs'));
     await writeFile(join(directory, 'probe.mjs'), `
 import assert from 'node:assert/strict';
