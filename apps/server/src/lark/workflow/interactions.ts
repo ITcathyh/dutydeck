@@ -643,8 +643,8 @@ export class LarkWorkflowInteractions {
    * 已发过的提醒也不再重发，重启不会让审批时限重新计时。
    */
   private async permissionDeadline(context: LarkInteractionContext, nativeId: string) {
-    const earlier = (await this.list(context.appId)).filter(record => record.kind === 'permission' && record.sessionId === context.sessionId
-      && record.taskId === context.taskId && record.nativeId === nativeId && record.expiresAt)
+    const earlier = (await this.listForTask(context.appId, context.taskId)).filter(record => record.kind === 'permission' && record.sessionId === context.sessionId
+      && record.nativeId === nativeId && record.expiresAt)
       .sort((left, right) => Date.parse(left.expiresAt!) - Date.parse(right.expiresAt!))[0];
     return { expiresAt: earlier?.expiresAt ?? new Date(Date.now() + larkPermissionTimeoutMs).toISOString(), ...(earlier?.remindedAt ? { remindedAt: earlier.remindedAt } : {}) };
   }
@@ -672,8 +672,8 @@ export class LarkWorkflowInteractions {
     if (this.closed) return;
     const data = event.data as Record<string, any>;
     if (event.type === 'permission_request' && ['approved', 'rejected'].includes(data.status)) {
-      for (let record of await this.list(context.appId)) {
-        if (record.kind !== 'permission' || record.sessionId !== context.sessionId || record.taskId !== context.taskId || record.nativeId !== data.id) continue;
+      for (let record of await this.listForTask(context.appId, context.taskId)) {
+        if (record.kind !== 'permission' || record.sessionId !== context.sessionId || record.nativeId !== data.id) continue;
         record = await this.refreshPermissionDecision(record, data as PermissionRequestData);
         if (['approved', 'rejected'].includes(record.state)) await this.renderClosed(record, await this.closedMessage(record));
       }

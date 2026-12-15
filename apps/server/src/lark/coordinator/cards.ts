@@ -1,6 +1,6 @@
 import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
-import { fromRecord, mergeRestoredRecord, saveTurnRecord, type TurnRecordWrite } from './turn-record.js';
+import { fromRecord, mergeRestoredRecord, saveTurnRecord, turnRecordSchema, type TurnRecordWrite } from './turn-record.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { formatUnknownTaskTime } from '../../tasks/resolution.js';
 import { sleep } from '../../daemon/time.js';
@@ -390,17 +390,23 @@ export class LarkCoordinatorCards {
     const raw = await store.get(dailyScheduleKey(config.appId, resultActionDigest(task.id, task.turn)));
     const record = raw ? JSON.parse(raw) as LarkDailyScheduleRecord : undefined;
     if (record?.phase !== 'created') {
+      const mappings = this.state.cardMappings;
+      const channel = larkCardChannel(config.appId);
+      const matches = (mapping: Pick<ChannelMapping, 'externalId' | 'extra'>) => {
+        if (mapping.externalId === task.id) return false;
+        try {
+          const data = JSON.parse(mapping.extra ?? '{}');
+          if (typeof data?.prompt !== 'string' || larkRequestText(data.prompt, config.name) !== request) return false;
+          const other = turnRecordSchema.parse(data);
+          return other.app_id === config.appId && other.chat_id === task.event.chatId && other.sender_open_id === requester
+            && other.started_at <= startedAt && startedAt - other.started_at <= repeatedRequestWindowMs;
+        } catch { return false; }
+      };
       const repeated = task.finalCardInput
         ? Boolean((task.finalCardInput.capabilities as LarkCardCapabilities | undefined)?.dailySchedule)
-        : (await this.state.cardMappings.list(larkCardChannel(config.appId))).some(mapping => {
-          if (mapping.externalId === task.id) return false;
-          try {
-            const other = parseCardTask(mapping.extra ?? '{}');
-            return other.app_id === config.appId && other.chat_id === task.event.chatId && other.sender_open_id === requester
-              && other.started_at <= startedAt && startedAt - other.started_at <= repeatedRequestWindowMs
-              && larkRequestText(other.prompt ?? '', config.name) === request;
-          } catch { return false; }
-        });
+        : mappings.someLarkRequestCandidate
+          ? await mappings.someLarkRequestCandidate({ channel, chatId: task.event.chatId, senderOpenId: requester, startedAt, windowMs: repeatedRequestWindowMs }, matches)
+          : (await mappings.list(channel)).some(matches);
       if (!repeated) return undefined;
     }
     const schedules = (await automation.listBySession(task.sessionId, requester)).schedules;

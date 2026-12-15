@@ -298,8 +298,9 @@ describe('结果卡一键续问', () => {
 });
 
 describe('重复请求时提议每天自动执行', () => {
-  it('同一人同一群 14 天内发过同一句话：给出「每天 HH:MM 自动执行」', async () => {
+  it.each(['SQLite', '旧仓储'])('%s 同一人同一群 14 天内发过同一句话：给出「每天 HH:MM 自动执行」', async repository => {
     const h = await harness({ automation: true });
+    if (repository === '旧仓储') delete h.repos.channelMappings.someLarkRequestCandidate;
     const first = await h.run(event('om_1', '@Dock  详细总结下今天的聊天内容'));
     expect(followUpLabels(h.card(first.final_message_id!))).toEqual(['给我对外回复', '再详细点']);
     const second = await h.run(event('om_2', '详细总结下今天的聊天内容'));
@@ -324,6 +325,17 @@ describe('重复请求时提议每天自动执行', () => {
     const extra = JSON.parse(mapping.extra!) as PersistedLarkCardTask;
     await h.repos.channelMappings.save({ ...mapping, extra: JSON.stringify({ ...extra, started_at: Date.now() - 15 * 24 * 60 * 60 * 1000 }) });
     const second = await h.run(event('om_2', '详细总结下今天的聊天内容'));
+    expect(followUpLabels(h.card(second.final_message_id!))).toEqual(['给我对外回复', '再详细点']);
+  });
+
+  it('历史卡片记录已损坏时，即使请求文本相同也不提议', async () => {
+    const h = await harness({ automation: true });
+    const prompt = '详细总结下今天的聊天内容';
+    await h.run(event('om_1', prompt));
+    const mapping = (await h.repos.channelMappings.get('lark-card:cli_followup', 'om_1'))!;
+    const extra = JSON.parse(mapping.extra!);
+    await h.repos.channelMappings.save({ ...mapping, extra: JSON.stringify({ ...extra, task_name: null }) });
+    const second = await h.run(event('om_2', prompt));
     expect(followUpLabels(h.card(second.final_message_id!))).toEqual(['给我对外回复', '再详细点']);
   });
 

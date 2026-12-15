@@ -86,6 +86,9 @@ export interface ConfigRepository {
 export interface ChannelMappingRepository {
   get(channel: string, externalId: string): Promise<ChannelMapping | undefined>;
   list(channel: string): Promise<ChannelMapping[]>;
+  /** Stop at the first matching request in a chat and time window. The caller validates the stored mapping. */
+  someLarkRequestCandidate?(input: { channel: string; chatId: string; senderOpenId: string; startedAt: number; windowMs: number },
+    matches: (mapping: Pick<ChannelMapping, 'externalId' | 'extra'>) => boolean): Promise<boolean>;
   save(mapping: ChannelMapping): Promise<void>;
   compareAndSetExtra(id: string, expectedExtra: string | null | undefined, extra: string): Promise<boolean>;
 }

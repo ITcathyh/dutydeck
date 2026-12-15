@@ -19,7 +19,7 @@ import { and, asc, desc, eq, gt, lt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import type { AgentEvent, BotProjectionTransaction, RepositoryBundle, RepositoryOpenOptions, Session, TaskConversationEvent, TaskRecord } from '@dutydeck/shared';
+import type { AgentEvent, BotProjectionTransaction, ChannelMapping, RepositoryBundle, RepositoryOpenOptions, Session, TaskConversationEvent, TaskRecord } from '@dutydeck/shared';
 import { agentConfigs, channelMappings, errors, events, machines, permissionRequests, projects, sessions, tasks } from './schema.js';
 import { deferredConfirmationId, RuntimeError, watchFindingSchema } from '@dutydeck/shared';
 import { createTaskExecutionRepository } from './task-execution.js';
@@ -543,6 +543,17 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     channelMappings: {
       async get(channel, externalId) { return db.select().from(channelMappings).where(and(eq(channelMappings.channel, channel), eq(channelMappings.externalId, externalId))).get(); },
       async list(channel) { return db.select().from(channelMappings).where(eq(channelMappings.channel, channel)).all(); },
+      async someLarkRequestCandidate({ channel, chatId, senderOpenId, startedAt, windowMs }, matches) {
+        // Keep the channel index and stop at the first match. A value SQLite
+        // cannot decode still reaches the caller's existing parser.
+        const rows = cachedStatement(sqlite, `SELECT external_id AS externalId, extra FROM channel_mappings
+          WHERE channel=? AND extra IS NOT NULL AND CASE WHEN json_valid(extra) THEN
+            json_extract(extra,'$.chat_id')=? AND json_extract(extra,'$.sender_open_id')=?
+            AND json_extract(extra,'$.started_at')<=? AND ?-json_extract(extra,'$.started_at')<=?
+          ELSE 1 END`).iterate(channel, chatId, senderOpenId, startedAt, startedAt, windowMs) as Iterable<Pick<ChannelMapping, 'externalId' | 'extra'>>;
+        for (const row of rows) if (matches(row)) return true;
+        return false;
+      },
       async save(mapping) { db.insert(channelMappings).values(mapping).onConflictDoUpdate({ target: channelMappings.id, set: mapping }).run(); },
       async compareAndSetExtra(id, expectedExtra, extra) {
         return cachedStatement(sqlite, 'UPDATE channel_mappings SET extra = ? WHERE id = ? AND extra IS ?').run(extra, id, expectedExtra ?? null).changes === 1;
