@@ -23,7 +23,7 @@ import { AgentGroupToolError } from './lark/agent-tools/tools.js';
 import { registerLarkAgentToolTurnGuard } from './agent-host/turn-authority.js';
 import { AgentCommandParamError } from './lark/agent-tools/command.js';
 import { LarkServiceError } from './lark/api/client.js';
-import Fastify, { type FastifyBaseLogger, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyBaseLogger, type FastifyReply, type FastifyRequest } from 'fastify';
 import { open, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { extname, resolve, sep } from 'node:path';
@@ -106,6 +106,15 @@ async function webFileSize(file: string) {
     if (!info.isFile()) throw new Error('Not a regular file');
     return info.size;
   } finally { await handle.close(); }
+}
+
+/** Revalidate the final, permission-filtered JSON on every request. */
+function sendRevalidatedJson(request: FastifyRequest, reply: FastifyReply, value: unknown[]) {
+  const body = JSON.stringify(value);
+  const etag = `"${createHash('sha256').update(body).digest('base64url')}"`;
+  reply.header('Cache-Control', 'private, no-cache').header('Vary', 'Cookie, Authorization').header('ETag', etag);
+  if (request.headers['if-none-match'] === etag) return reply.code(304).send();
+  return reply.type('application/json; charset=utf-8').send(body);
 }
 
 export interface TerminalRouteOptions {
@@ -432,22 +441,27 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     authorize: requireSessionExecution, source: sessionSource,
     can: async (request, id, boundary, action) => !options.executionPolicy || (await options.executionPolicy.authorize(request, id, boundary, action)).allowed
   });
-  app.get('/api/sessions', async request => {
+  app.get('/api/sessions', async (request, reply) => {
     const sessions = await runtime.listSessions();
     const visible = await filterViewable(request, sessions, session => session.id, sessions);
-    const ids = new Set(visible.map(session => session.id));
+    const matters = options.matters;
+    if (!matters || !visible.length) return sendRevalidatedJson(request, reply, visible);
+    const mattersBySession = matters.listBySessions?.(visible.map(session => session.id));
     const membership = new Map<string, string>();
     const groups = new Map<string, { matter: import('@dutydeck/shared').Matter; links: import('@dutydeck/shared').MatterLink[]; sessions: typeof visible }>();
     for (const session of visible) {
-      const matter = options.matters?.find('session', session.id);
+      const listed = mattersBySession?.get(session.id);
+      const matter = mattersBySession ? listed?.matter : matters.find('session', session.id);
       if (!matter) continue;
       membership.set(session.id, matter.id);
       let group = groups.get(matter.id);
-      if (!group) { group = { matter, links: options.matters!.links(matter.id), sessions: [] }; groups.set(matter.id, group); }
+      if (!group) { group = { matter, links: listed?.links ?? matters.links(matter.id), sessions: [] }; groups.set(matter.id, group); }
       group.sessions.push(session);
     }
+    if (!groups.size) return sendRevalidatedJson(request, reply, visible);
+    const ids = new Set(visible.map(session => session.id));
     const projections = new Map<string, { id: string; title: string; status: import('@dutydeck/shared').Matter['status']; superseded: Set<string> }>();
-    const reports = groups.size ? await sessionTaskReports([...groups.values()].flatMap(group => group.sessions.map(session => session.id))) : new Map();
+    const reports = await sessionTaskReports([...groups.values()].flatMap(group => group.sessions.map(session => session.id)));
     for (const [id, { matter, links, sessions }] of groups) {
       const reportedSessions = sessions.map(session => ({ ...session, taskReport: reports.get(session.id) }));
       const origin = links.find(link => link.kind === 'session' && link.relation === 'origin');
@@ -459,11 +473,12 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       const current = reportedSessions.filter(session => !isSupersededMatterSession(session, superseded.has(session.id) ? [session.id] : [], undefined, session.taskReport));
       projections.set(id, { id, title: !origin || ids.has(origin.refId) ? matter.title : '事项', status: matterStatusForSessions(current.length ? current : reportedSessions), superseded });
     }
-    return visible.map(session => {
+    const response = visible.map(session => {
       const id = membership.get(session.id);
       const matter = id ? projections.get(id) : undefined;
       return matter ? { ...session, matter: { id: matter.id, title: matter.title, status: matter.status, sessionIds: [session.id], supersededSessionIds: matter.superseded.has(session.id) ? [session.id] : [] } } : session;
     });
+    return sendRevalidatedJson(request, reply, response);
   });
   app.get<{ Params: { id: string } }>('/api/matters/:id', async request => {
     const matter = options.matters?.get(request.params.id);
@@ -509,14 +524,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
         const context = contexts?.get(id);
         return report || context ? { ...(value as object), ...(report ? { taskReport: report } : {}), ...(context ? { context } : {}) } : value;
       });
-      // Hash and send the same serialization instead of letting Fastify stringify it again.
-      const body = JSON.stringify(summaries);
-      const etag = `"${createHash('sha256').update(body).digest('base64url')}"`;
-      // Browsers revalidate the private representation every poll. Permission
-      // filtering precedes hashing, so revoked/removed entries invalidate it too.
-      reply.header('Cache-Control', 'private, no-cache').header('Vary', 'Cookie, Authorization').header('ETag', etag);
-      if (request.headers['if-none-match'] === etag) return reply.code(304).send();
-      return reply.type('application/json; charset=utf-8').send(body);
+      return sendRevalidatedJson(request, reply, summaries);
     };
     if (typeof runtime.listRunSummaries === 'function') {
       const summaries = await runtime.listRunSummaries();

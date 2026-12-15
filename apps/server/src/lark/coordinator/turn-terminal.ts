@@ -212,7 +212,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     if (turnObsolete()) return;
     await parts.cards.saveCardTask(task, state);
     if (!textReceipt && context) {
-      const feedback = (await parts.core.workflows.list(config.appId)).find(item => item.kind === 'result' && item.taskId === context.taskId && ['accepted', 'needs_changes'].includes(item.state));
+      const feedback = (await parts.core.workflows.listForTask(config.appId, context.taskId)).find(item => item.kind === 'result' && ['accepted', 'needs_changes'].includes(item.state));
       if (feedback) await parts.cards.refreshResultFeedback(config, feedback.id);
     }
   }).catch(async error => {

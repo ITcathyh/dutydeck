@@ -291,6 +291,109 @@ describe('LarkMemoryProjection', () => {
     repos.close();
   });
 
+  it('shares a successful write across concurrent verified requests and releases the idle queue', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dutydeck-test-projection-'));
+    tempDirs.push(root);
+    const repos = createRepositories(':memory:');
+    const store = new LarkMemoryStore(repos.config);
+    const projection = new LarkMemoryProjection(store, root);
+    await store.add(scope, { content: '条目', source: 'user', topic: 'general' });
+    const listAll = vi.spyOn(store, 'listAll');
+
+    const [written, verified, alsoVerified] = await Promise.all([
+      projection.write(scope), projection.writeVerified(scope), projection.writeVerified(scope)
+    ]);
+    expect([verified, alsoVerified]).toEqual([true, true]);
+    expect(listAll).toHaveBeenCalledOnce();
+    expect(await readFile(join(projection.directoryFor(scope), 'MEMORY.md'), 'utf8')).toBe(written.indexText);
+    expect(projection['queues'].size).toBe(0);
+    repos.close();
+  });
+
+  it('does not verify while a newer queued write fails, and can rebuild once the blockage is removed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dutydeck-test-projection-'));
+    tempDirs.push(root);
+    const repos = createRepositories(':memory:');
+    const store = new LarkMemoryStore(repos.config);
+    const projection = new LarkMemoryProjection(store, root);
+    await store.add(scope, { content: '第一条', source: 'user', topic: 'general' });
+    const topics = join(projection.directoryFor(scope), 'topics');
+    const blockedPath = join(topics, 'blocked.md');
+
+    let signalSnapshot!: () => void;
+    let releaseSnapshot!: () => void;
+    const snapshotTaken = new Promise<void>(resolve => { signalSnapshot = resolve; });
+    const snapshotHeld = new Promise<void>(resolve => { releaseSnapshot = resolve; });
+    const listAll = store.listAll.bind(store);
+    const read = vi.spyOn(store, 'listAll').mockImplementationOnce(async target => {
+      const entries = await listAll(target);
+      signalSnapshot();
+      await snapshotHeld;
+      return entries;
+    });
+
+    const verification = projection.writeVerified(scope);
+    await snapshotTaken;
+    await mkdir(blockedPath, { recursive: true });
+    await store.add(scope, { content: '第二条', source: 'user', topic: 'blocked' });
+    const newer = projection.write(scope);
+    releaseSnapshot();
+
+    await expect(newer).resolves.toMatchObject({ indexText: expect.stringContaining('第二条') });
+    await expect(verification).resolves.toBe(false);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect((await readdir(topics)).sort()).toEqual(['blocked.md', 'general.md']);
+    expect(projection['queues'].size).toBe(0);
+
+    await rm(blockedPath, { recursive: true });
+    await expect(projection.writeVerified(scope)).resolves.toBe(true);
+    expect(await readFile(blockedPath, 'utf8')).toContain('第二条');
+    expect(read).toHaveBeenCalledTimes(4);
+    repos.close();
+  });
+
+  it('retries a transient stale-topic cleanup failure before verifying', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dutydeck-test-projection-'));
+    tempDirs.push(root);
+    const repos = createRepositories(':memory:');
+    const store = new LarkMemoryStore(repos.config);
+    const log = { warn: vi.fn() };
+    const projection = new LarkMemoryProjection(store, root, log);
+    const topics = join(projection.directoryFor(scope), 'topics');
+    const obsolete = join(topics, 'obsolete.md');
+    await mkdir(obsolete, { recursive: true });
+    const listAll = store.listAll.bind(store);
+    const read = vi.spyOn(store, 'listAll').mockImplementationOnce(listAll).mockImplementationOnce(async target => {
+      await rm(obsolete, { recursive: true });
+      await writeFile(obsolete, 'stale', 'utf8');
+      return listAll(target);
+    });
+
+    await expect(projection.writeVerified(scope)).resolves.toBe(true);
+    expect(log.warn).toHaveBeenCalledWith(expect.anything(), '清理过期主题文件失败');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await readdir(topics)).toEqual([]);
+    repos.close();
+  });
+
+  it('runs the verified chat’s legacy migration if a write from another shared chat wins the batch', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dutydeck-test-projection-'));
+    tempDirs.push(root);
+    const repos = createRepositories(':memory:');
+    const store = new LarkMemoryStore(repos.config);
+    const projection = new LarkMemoryProjection(store, root);
+    const chatA = larkMemoryScope('cli_bot', 'oc_chat_a', 'group');
+    const chatB = larkMemoryScope('cli_bot', 'oc_chat_b', 'group');
+    await store.add({ ...chatA, pool: chatA.chatId }, { content: '旧群记忆', source: 'user' });
+
+    const verification = projection.writeVerified(chatA);
+    const ordinary = projection.write(chatB);
+    await expect(ordinary).resolves.toEqual({ indexText: '', overBudget: false });
+    await expect(verification).resolves.toBe(true);
+    expect(await readFile(join(projection.directoryFor(chatA), 'MEMORY.md'), 'utf8')).toContain('旧群记忆');
+    repos.close();
+  });
+
   it('serializes writes per scope: 3 consecutive writes with store mutations settle with latest state', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dutydeck-test-projection-serial-'));
     tempDirs.push(root);

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '../../../tests/support/wait-for-defaults.js';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig, Session, ToolRiskPolicy } from '@dutydeck/shared';
-import { readTaskReport, RuntimeError } from '@dutydeck/shared';
+import { canonicalExecutionJson, readTaskReport, RuntimeError } from '@dutydeck/shared';
 import { DutydeckRuntime, type AgentDriver, type DriverFactory } from './index.js';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
@@ -142,6 +142,31 @@ describe('runtime lifecycle acceptance', () => {
     expect(h.driver.interrupt).not.toHaveBeenCalled();
     gate.resolve(); expect((await sending).status).toBe('completed');
     await h.runtime.shutdown(); h.repos.close();
+  });
+  it.each([true, false])('settles a structured answer after a late tool update with turn output projection %s', async projectionSupported => {
+    const parts = [{ type: 'image', mimeType: 'image/png', uri: 'fixture://answer' }];
+    const h = harness({ onSend: emit => {
+      emit({ type: 'tool_call', data: { id: 'tool', name: 'read', status: 'running' } });
+      for (let index = 0; index < 201; index++) emit({ type: 'thinking', data: { text: 'Thinking' } });
+      emit({ type: 'text', data: { text: '', parts } });
+      emit({ type: 'tool_call', data: { id: 'tool', name: 'read', status: 'running' } });
+    } });
+    const read = h.repos.execution.getAttemptEvents.bind(h.repos.execution);
+    const calls = vi.spyOn(h.repos.execution, 'getAttemptEvents');
+    if (!projectionSupported) calls.mockImplementation((id, window) => read(id, { ...window, projection: undefined }));
+
+    await h.runtime.initialize([agent]);
+    const session = await h.runtime.start({ agentId: agent.id });
+    try {
+      const task = await h.runtime.send(session.id, 'work');
+      expect(task.status).toBe('completed');
+      const attempt = h.repos.execution.getTaskExecution(task.id)!.currentAttempt!;
+      const pages = calls.mock.calls.filter(([id, window]) => id === attempt.attemptId && window?.projection === 'turnOutput');
+      expect(pages).toHaveLength(2);
+      const answer = (await h.repos.events.list(session.id)).find(event => event.type === 'text' && (event.data as { parts?: unknown }).parts)!;
+      const output = canonicalExecutionJson([{ id: answer.id, sequence: answer.sequence, text: '', parts }]);
+      expect(attempt.settlement).toMatchObject({ outcome: 'completed', stopReason: 'end_turn', outputDigest: createHash('sha256').update(output).digest('hex') });
+    } finally { await h.runtime.shutdown(); h.repos.close(); }
   });
 
   it('keeps deferred cancellation unknown if the driver throws without a terminal proof', async () => {
@@ -708,12 +733,11 @@ describe('runtime lifecycle acceptance', () => {
     }
   });
 
-  it('paginates across more than 1,000 events (the storage page cap) in the current turn without an unbounded history read', async () => {
+  it('paginates across more than 1,000 answer events in the current turn without an unbounded history read', async () => {
+    const chunks = Array.from({ length: 1_001 }, (_, index) => `Answer chunk ${index}\n`);
     const h = harness({ onSend: emit => {
-      emit({ type: 'text', data: { text: 'final answer before terminal noise' } });
-      for (let index = 0; index < 1_000; index += 1) {
-        emit({ type: 'raw_terminal', data: { text: 'noise:' + String(index) } });
-      }
+      for (const text of chunks) emit({ type: 'text', data: { text } });
+      for (let index = 0; index < 1_000; index++) emit({ type: 'raw_terminal', data: { text: `noise:${index}` } });
     } });
     await h.runtime.initialize([agent]);
     const session = await h.runtime.start({ agentId: 'mock' });
@@ -721,12 +745,16 @@ describe('runtime lifecycle acceptance', () => {
     // windows rather than issuing an unbounded event read.
     const getPage = vi.spyOn(h.repos.execution, 'getAttemptEvents');
 
-    await h.runtime.send(session.id, 'new work');
-
-    expect(getPage.mock.calls.length).toBeGreaterThan(5);
-    for (const [, window] of getPage.mock.calls) expect(window).toEqual(expect.objectContaining({ limit: 200 }));
-    expect((await h.runtime.getTasks(session.id))[0]?.status).toBe('completed');
-    await h.runtime.shutdown(); h.repos.close();
+    try {
+      const task = await h.runtime.send(session.id, 'new work');
+      expect(getPage.mock.calls.length).toBeGreaterThan(5);
+      for (const [, window] of getPage.mock.calls) expect(window).toEqual(expect.objectContaining({ limit: 200, projection: 'turnOutput' }));
+      expect((await h.runtime.getTasks(session.id))[0]?.status).toBe('completed');
+      expect((await h.repos.events.list(session.id)).filter(event => event.type === 'raw_terminal')).toHaveLength(1_000);
+      expect(h.repos.execution.getTaskExecution(task.id)?.currentAttempt?.settlement).toMatchObject({
+        kind: 'driver_result', outputDigest: createHash('sha256').update(chunks.join('')).digest('hex')
+      });
+    } finally { await h.runtime.shutdown(); h.repos.close(); }
   });
 
   it('interrupts the active turn so the interrupt-mode replacement runs after it settles', async () => {

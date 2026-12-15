@@ -150,6 +150,49 @@ it('matches older JSON owners with SQLite affinity and preserves binary identiti
   } finally { db.close(); }
 });
 
+it('preserves turn ends across a pruned prefix, individual gaps and fractional legacy sequences', () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES ('t','s','p','completed','',''),('live','s','p','running','','')");
+    const insert = db.prepare("INSERT INTO events(id,session_id,sequence,type,timestamp,data,task_id) VALUES(?,'s',?,?,'',?,?)");
+    db.transaction(() => {
+      insert.run('prefix', 1001, 'raw_terminal', '{}', null);
+      for (let turn = 0; turn < 160; turn++) {
+        const first = 1002 + turn * 4;
+        const task = turn === 155 ? 'live' : 't';
+        insert.run(`p${turn}`, first, 'text', '{"role":"user","text":"prompt"}', turn % 7 ? task : null);
+        insert.run(`s${turn}`, first + 1, 'text', '{"role":"user","steering":true,"text":"steer"}', null);
+        insert.run(`o${turn}`, first + 2, 'text', '{"role":"assistant","text":"answer"}', task);
+        if (turn !== 63) insert.run(`r${turn}`, first + (turn === 100 ? 2.5 : 3), 'raw_terminal', '{}', null);
+      }
+    })();
+    const expected = readLegacyHistoryOutline(db, 's');
+    expect(expected.turns).toHaveLength(155);
+    expect(expected.turns[0]?.firstSequence).toBe(1001);
+    expect(expected.turns[63]?.lastSequence).toBe(1256);
+    expect(expected.turns[100]?.lastSequence).toBe(1404.5);
+    expect(readHistoryOutline(db, 's', { tail: 3 })).toEqual({ ...expected, turns: expected.turns.slice(-3),
+      places: expected.turns.map(turn => [turn.id, turn.firstSequence, turn.lastSequence, turn.taskId, turn.prompt.text]) });
+    expect(readHistoryTurns(db, 's', 1255, 1404.5)).toEqual(expected.turns.slice(64, 101));
+  } finally { db.close(); }
+});
+
+it('matches task status in the requested session without coercing legacy JSON owners', () => {
+  const db = database();
+  try {
+    db.exec(`INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES
+      ('other','elsewhere','p','completed','',''),('42','s','p','completed','',''),
+      ('s1','s','p','completed','',''),('s2','s','p','completed','',''),
+      ('l1','local','p','completed','',''),('l2','local','p','completed','',''),('l3','local','p','completed','','')`);
+    const insert = db.prepare("INSERT INTO events(id,session_id,sequence,type,timestamp,data,task_id) VALUES(?,?,1,'text','',?,?)");
+    insert.run('p1', 's', '{"role":"user","text":"prompt","taskId":42}', null);
+    insert.run('p2', 'local', '{"role":"user","text":"prompt"}', 'other');
+    expect(readHistoryOutline(db, 's', { tail: 1 })).toEqual({ turns: [], places: [], highWaterMark: 1, liveAfter: 0 });
+    expect(readHistoryTurns(db, 's', 1, 1)).toEqual([]);
+    expect(readHistoryTurns(db, 'local', 1, 1)).toEqual([]);
+  } finally { db.close(); }
+});
+
 /** Random prompts, steering, roles, tools, receipts, malformed rows, task states and pruned holes. */
 function seedRandomSession(round: number) {
   // An in-memory database per session: the projections read the same tables, without a file and repository per round.

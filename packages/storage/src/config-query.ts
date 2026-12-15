@@ -13,6 +13,18 @@ type JsonFilter = Parameters<NonNullable<ConfigRepository['listByJsonField']>>[1
 /** 坏 JSON 的行按空对象看待。path 会拼进 SQL 原文，调用方先用 assertJsonPaths 校验外部传入的路径。 */
 export const expression = (field: string) => `json_extract(CASE WHEN json_valid(value) THEN value ELSE '{}' END,'$.${field}')`;
 
+const larkInteractionPrefix = 'lark.interaction.';
+const larkInteractionScope = "key GLOB 'lark.interaction.*'";
+export const larkInteractionTaskIndex = {
+  name: 'config_lark_interaction_task',
+  field: expression('taskId'),
+  where: larkInteractionScope
+};
+export const larkPendingAskIndex = {
+  name: 'config_lark_interaction_pending_ask',
+  where: `${larkInteractionScope} AND ${expression('kind')}='ask' AND ${expression('state')}='pending'`
+};
+
 /** SQLite maintains these expressions in the same write as each source config CAS. */
 export function createConfigReadIndexes(db: Database.Database): void {
   for (const [name, prefix, field] of [
@@ -35,9 +47,10 @@ const filterExpression = (field: JsonFilter['field'] | 'disposition.reason') => 
 function prefixScope(prefix: string): { scope: string; params: unknown[] } {
   const pattern = Object.hasOwn(patterns, prefix) ? patterns[prefix as keyof typeof patterns] : undefined;
   if (pattern) return { scope: `key GLOB '${pattern}'`, params: [] };
-  // per-bot inbox prefixes (`lark.inbox.<appId>.`) share one partial index; the literal GLOB lets SQLite pick it.
-  const inbox = prefix.startsWith('lark.inbox.') ? `${LARK_INBOX_SCOPE} AND ` : '';
-  return { scope: `${inbox}substr(key,1,length(?))=?`, params: [prefix, prefix] };
+  // Per-bot queries keep the literal GLOB so SQLite can use the partial indexes.
+  const scoped = prefix.startsWith('lark.inbox.') ? `${LARK_INBOX_SCOPE} AND `
+    : prefix.startsWith(larkInteractionPrefix) ? `${larkInteractionScope} AND ` : '';
+  return { scope: `${scoped}substr(key,1,length(?))=?`, params: [prefix, prefix] };
 }
 
 export function listConfigByJsonField(db: Database.Database, prefix: string, filter: JsonFilter) {
@@ -47,7 +60,19 @@ export function listConfigByJsonField(db: Database.Database, prefix: string, fil
   let where = `${scope} AND ${field} IN (${filter.values.map(() => '?').join(',')})`;
   if (filter.sessionId !== undefined) { where += ` AND ${expression('sessionId')}=?`; params.push(filter.sessionId); }
   if (filter.scheduleId !== undefined) { where += ` AND ${expression('scheduleId')}=?`; params.push(filter.scheduleId); }
-  return db.prepare(`SELECT key,value FROM configs WHERE ${where} ORDER BY key`).all(...params) as Array<{ key: string; value: string }>;
+  const sql = `SELECT key,value FROM configs WHERE ${where} ORDER BY key`;
+  const statement = filter.field === 'taskId' && filter.values.length === 1 ? cachedStatement(db, sql) : db.prepare(sql);
+  return statement.all(...params) as Array<{ key: string; value: string }>;
+}
+
+export function listPendingLarkAsks(db: Database.Database, appId: string, sessionId?: string) {
+  const appKey = larkInteractionPrefix + appId;
+  const where = `${larkPendingAskIndex.where} AND key >= ? AND key < ?`;
+  const session = sessionId === undefined ? '' : ` AND ${expression('sessionId')}=?`;
+  const params = sessionId === undefined ? [] : [sessionId];
+  // '/' is the next ASCII character after '.', so these bounds select exactly this app's prefix.
+  return cachedStatement(db, `SELECT key,value FROM configs WHERE ${where}${session} ORDER BY key`)
+    .all(appKey + '.', appKey + '/', ...params) as Array<{ key: string; value: string }>;
 }
 
 const jsonPath = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;

@@ -385,7 +385,11 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
       const limit = Math.max(1, Math.min(1000, Math.trunc(window.limit ?? 200)));
       if (!Number.isFinite(limit)) fail('EXECUTION_INVALID_INPUT');
       const backwards = window.direction === 'backward';
-      const rows = cached(`SELECT * FROM events WHERE attempt_id=? AND sequence>? AND sequence<? ORDER BY sequence ${backwards ? 'DESC' : 'ASC'} LIMIT ?`).all(attemptId, window.afterSequence ?? 0, window.beforeSequence ?? Number.MAX_SAFE_INTEGER, limit);
+      const turnOutput = window.projection === 'turnOutput';
+      const columns = turnOutput ? `id,session_id,sequence,type,timestamp,task_id,attempt_id,settlement_id,NULL AS raw,
+        CASE WHEN type IN ('thinking','tool_result') THEN '{}' ELSE data END AS data` : '*';
+      const relevant = turnOutput ? `AND (type IN ('text','tool_call','thinking','tool_result') OR (type='status' AND id='deferred:' || attempt_id))` : '';
+      const rows = cached(`SELECT ${columns} FROM events WHERE attempt_id=? AND sequence>? AND sequence<? ${relevant} ORDER BY sequence ${backwards ? 'DESC' : 'ASC'} LIMIT ?`).all(attemptId, window.afterSequence ?? 0, window.beforeSequence ?? Number.MAX_SAFE_INTEGER, limit);
       return (backwards ? rows.reverse() : rows).map(decodeEvent);
     },
     getLastAttemptOutputAt(attemptId) {

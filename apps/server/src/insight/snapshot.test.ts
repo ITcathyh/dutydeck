@@ -171,6 +171,114 @@ describe('session-insight-snapshot (T4a)', () => {
     await result.cleanup();
   });
 
+  it('verifies the source before writing and hashes exactly the full prefix across short reads', async () => {
+    const logFile = path.join(approvedLogRoot, 'large-partial.jsonl');
+    const line = Buffer.alloc(1024 * 1024, 0x61);
+    line[line.length - 1] = 0x0a;
+    const prefix = Buffer.concat([line, line, line]);
+    const trailing = Buffer.alloc(2 * line.length + 1, 0x62);
+    await fsPromises.writeFile(logFile, Buffer.concat([prefix, trailing]));
+    const source: VerifiedInsightSource = {
+      sourceKey: 'large-partial',
+      client: 'codex',
+      approvedRoot: approvedLogRoot,
+      verifiedPath: logFile,
+      expectedNativeSessionId: 'large-partial',
+      expectedStream: { kind: 'main', nativeAgentId: null }
+    };
+
+    const requestId = 'req-large-partial';
+    const snapshotPath = path.join(dataDir, 'insight-tmp', requestId, 'snapshot-0.jsonl');
+    let sourceStats = 0;
+    let outputExistsAtVerification: boolean | undefined;
+    const originalOpen = fsPromises.open;
+    fsPromises.open = async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === logFile) {
+        const read = handle.read.bind(handle);
+        handle.read = ((buffer: Buffer, offset: number, length: number, position: number) =>
+          read(buffer, offset, Math.min(length, 137 * 1024), position)) as typeof handle.read;
+        const stat = handle.stat.bind(handle);
+        handle.stat = ((options) => {
+          if (++sourceStats === 2) outputExistsAtVerification = fs.existsSync(snapshotPath);
+          return stat(options);
+        }) as typeof handle.stat;
+      }
+      return handle;
+    };
+
+    try {
+      const result = await createInsightFileSnapshots({
+        dataDir,
+        requestId,
+        sources: [source]
+      });
+      expect(outputExistsAtVerification).toBe(false);
+      const sha256 = crypto.createHash('sha256').update(prefix).digest('hex');
+      expect(result.captures[0]).toMatchObject({
+        readBytes: prefix.length + trailing.length,
+        analyzedBytes: prefix.length,
+        trailingBytes: trailing.length,
+        isPartial: true,
+        sha256
+      });
+      expect(result.files[0]).toMatchObject({ bytes: prefix.length, sha256 });
+      expect((await fsPromises.readFile(result.files[0].path)).equals(prefix)).toBe(true);
+      await result.cleanup();
+    } finally {
+      fsPromises.open = originalOpen;
+    }
+  });
+
+  it('retries if a large source reaches EOF before the initial size', async () => {
+    const chunkBytes = 1024 * 1024;
+    const logFile = path.join(approvedLogRoot, 'large-truncated.jsonl');
+    const content = Buffer.alloc(3 * chunkBytes, 0x61);
+    content[chunkBytes - 1] = 0x0a;
+    content[content.length - 1] = 0x0a;
+    await fsPromises.writeFile(logFile, content);
+    const source: VerifiedInsightSource = {
+      sourceKey: 'large-truncated',
+      client: 'codex',
+      approvedRoot: approvedLogRoot,
+      verifiedPath: logFile,
+      expectedNativeSessionId: 'large-truncated',
+      expectedStream: { kind: 'main', nativeAgentId: null }
+    };
+
+    const originalOpen = fsPromises.open;
+    let sourceOpens = 0;
+    fsPromises.open = async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === logFile && ++sourceOpens === 1) {
+        const read = handle.read.bind(handle);
+        handle.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+          if (position === 0) {
+            const result = await read(buffer, offset, Math.min(length, chunkBytes), position);
+            await fsPromises.writeFile(logFile, 'stable\n');
+            return result;
+          }
+          return read(buffer, offset, length, position);
+        }) as typeof handle.read;
+      }
+      return handle;
+    };
+
+    try {
+      const result = await createInsightFileSnapshots({
+        dataDir,
+        requestId: 'req-large-truncated',
+        sources: [source]
+      });
+      expect(sourceOpens).toBe(2);
+      expect(result.captures[0]).toMatchObject({ readBytes: 7, analyzedBytes: 7, trailingBytes: 0 });
+      expect(await fsPromises.readFile(result.files[0].path, 'utf8')).toBe('stable\n');
+      await result.cleanup();
+    } finally {
+      fsPromises.open = originalOpen;
+    }
+  });
+
   it('detects concurrent growth/modification, retries once, and succeeds if stable on retry', async () => {
     const logFile = path.join(approvedLogRoot, 'growing.jsonl');
     await fsPromises.writeFile(logFile, 'line1\n', { mode: 0o644 });

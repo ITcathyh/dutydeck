@@ -18,6 +18,8 @@ export type MatterLink = z.infer<typeof matterLinkSchema>;
 export interface MatterRepository {
   get(id: string): Matter | undefined;
   find(kind: MatterLink['kind'], refId: string): Matter | undefined;
+  /** Keyed by the requested session IDs with a matter. Each entry includes that matter's ordered links. */
+  listBySessions?(sessionIds: string[]): Map<string, { matter: Matter; links: MatterLink[] }>;
   links(id: string): MatterLink[];
   ensureSession(input: { sessionId: string; title: string; sourceSessionId?: string; relation?: MatterRelation; originAppId?: string; originChatId?: string; originMessageId?: string }): Matter;
   link(input: Omit<MatterLink, 'createdAt'>): void;

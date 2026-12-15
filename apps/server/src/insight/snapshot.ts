@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import {
   SESSION_INSIGHT_LIMITS,
   type InsightClient,
@@ -60,6 +61,7 @@ export interface InsightSnapshotResult {
 }
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const SNAPSHOT_HASH_CHUNK_BYTES = 1024 * 1024;
 
 function isUnderApprovedRoot(resolvedTarget: string, resolvedApprovedRoot: string): boolean {
   const normalizedRoot = resolvedApprovedRoot.endsWith(path.sep)
@@ -185,7 +187,7 @@ async function captureSingleSourceSnapshot(
       }
 
       // 5. 固定初始 size 复制，从 offset 0 开始只读取最多 initialSize 字节（不追尾）
-      const buffer = Buffer.alloc(initialSize);
+      const buffer = Buffer.allocUnsafe(initialSize);
       let totalBytesRead = 0;
       while (totalBytesRead < initialSize) {
         if (signal?.aborted) {
@@ -220,7 +222,7 @@ async function captureSingleSourceSnapshot(
         totalBytesRead += bytesRead;
       }
 
-      // 6. 复制完成后复查 fd 元信息与原路径 inode
+      // 6. 源文件读完即复查 fd 元信息与原路径 inode，避免写入耗时扩大校验窗口。
       let postFdStat: fs.BigIntStats;
       try {
         postFdStat = await fileHandle.stat({ bigint: true });
@@ -265,22 +267,19 @@ async function captureSingleSourceSnapshot(
 
       // 7. 计算完整换行前缀
       const actualRead = totalBytesRead;
-      let lastNewlineIndex = -1;
-      for (let i = actualRead - 1; i >= 0; i--) {
-        if (buffer[i] === 0x0a) {
-          lastNewlineIndex = i;
-          break;
-        }
-      }
-
-      const analyzedBytes = lastNewlineIndex >= 0 ? lastNewlineIndex + 1 : 0;
+      const analyzedBytes = buffer.subarray(0, actualRead).lastIndexOf(0x0a) + 1;
       const trailingBytes = actualRead - analyzedBytes;
       const isPartial = trailingBytes > 0;
 
+      // 8. 分块计算前缀 SHA256，再以 0600 写入目标临时文件。
       const completePrefix = buffer.subarray(0, analyzedBytes);
-
-      // 8. 计算前缀 SHA256 并写入目标临时文件（普通文件 0600）
-      const sha256 = crypto.createHash('sha256').update(completePrefix).digest('hex');
+      const hash = crypto.createHash('sha256');
+      for (let start = 0; start < analyzedBytes; start += SNAPSHOT_HASH_CHUNK_BYTES) {
+        const end = Math.min(start + SNAPSHOT_HASH_CHUNK_BYTES, analyzedBytes);
+        hash.update(completePrefix.subarray(start, end));
+        if (end < analyzedBytes) await setImmediate();
+      }
+      const sha256 = hash.digest('hex');
 
       try {
         await fsPromises.writeFile(targetFilePath, completePrefix, {

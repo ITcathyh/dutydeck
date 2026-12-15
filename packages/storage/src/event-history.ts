@@ -37,9 +37,8 @@ export function readHistoryOutline(sqlite: Database.Database, sessionId: string,
 export function readHistoryTurns(sqlite: Database.Database, sessionId: string, from: number, through: number): HistoryTurnSummary[] {
   return sqlite.transaction(() => {
     const highWaterMark = readHighWaterMark(sqlite, sessionId);
-    const { places, statuses } = completedPlaces(sqlite, sessionId, highWaterMark, Math.min(through, highWaterMark));
-    const selected = places.filter(place => place[1] >= from && place[2] <= through);
-    return selected.length ? projectTurns(sqlite, sessionId, selected, statuses) : [];
+    const { places, statuses } = completedPlaces(sqlite, sessionId, highWaterMark, Math.min(through, highWaterMark), [from, through]);
+    return places.length ? projectTurns(sqlite, sessionId, places, statuses) : [];
   })();
 }
 
@@ -53,10 +52,10 @@ const BOUNDARY = `json_type(data,'$.steering') IS NULL`;
 
 /**
  * Turn boundaries are the non-steering user prompts; events before the first one join
- * the first turn. Only prompts are read, from an index, so this stays cheap on long sessions.
- * Returns the completed prefix, which ends before the first unresolved turn, and the task statuses that decided it.
+ * the first turn. Prompt labels and turn ends come from their session indexes.
+ * Returns places in the completed prefix until the first unresolved turn, optionally limited to a range.
  */
-function completedPlaces(sqlite: Database.Database, sessionId: string, highWaterMark: number, through: number): { places: HistoryTurnPlace[]; statuses: Map<string, string> } {
+function completedPlaces(sqlite: Database.Database, sessionId: string, highWaterMark: number, through: number, range?: [from: number, through: number]): { places: HistoryTurnPlace[]; statuses: Map<string, string | null> } {
   if (!highWaterMark) return { places: [], statuses: new Map() };
   // Whether a turn is in the completed prefix depends only on the turns before it, so
   // turns ending after `through` need not be read; the last one read may extend past it.
@@ -74,7 +73,12 @@ function completedPlaces(sqlite: Database.Database, sessionId: string, highWater
   if (start === null) return { places: [], statuses: new Map() };
   // Seek the actual predecessor of each prompt, even when an older history has sequence gaps.
   const lastAtOrBefore = cachedStatement(sqlite, 'SELECT sequence FROM events WHERE session_id=? AND sequence<=? ORDER BY sequence DESC LIMIT 1').pluck();
-  const statuses = new Map((cachedStatement(sqlite, 'SELECT id,status FROM tasks WHERE session_id=?').all(sessionId) as Array<{ id: string; status: string }>).map(task => [task.id, task.status]));
+  // An older page may have far fewer prompts than the session has tasks. The
+  // bounded index probe keeps bulk reads for small sessions and whole outlines.
+  const manyTasks = range && heads.length < 2_048 && cachedStatement(sqlite, 'SELECT 1 FROM tasks WHERE session_id=? LIMIT 1 OFFSET ?').pluck().get(sessionId, 2 * Math.max(1, heads.length));
+  const statusById = manyTasks ? cachedStatement(sqlite, 'SELECT status FROM tasks WHERE id=? AND session_id=?').pluck() : undefined;
+  const statuses = new Map<string, string | null>(statusById ? [] :
+    cachedStatement(sqlite, 'SELECT id,status FROM tasks WHERE session_id=?').raw().all(sessionId) as Array<[string, string]>);
   const firstOwner = cachedStatement(sqlite, `SELECT task_id FROM events WHERE session_id=? AND sequence BETWEEN ? AND ?
     AND type IN ('text','thinking','tool_call','tool_result') AND task_id IS NOT NULL ORDER BY sequence LIMIT 1`).pluck();
   const completed = cachedStatement(sqlite, `SELECT 1 FROM events WHERE session_id=? AND sequence BETWEEN ? AND ? AND type='completed' LIMIT 1`).pluck();
@@ -118,20 +122,44 @@ function completedPlaces(sqlite: Database.Database, sessionId: string, highWater
     )
   `).pluck().get(sessionId, end, sessionId, end) as number | null;
   const places: HistoryTurnPlace[] = [];
+  let seeks = 0, sequences: number[] | undefined, sequenceIndex = 0;
   for (let turn = 0; turn < Math.max(1, heads.length); turn++) {
     const head = heads[turn] === undefined ? undefined : users[heads[turn]!]!, nextHead = heads[turn + 1];
     const first = turn ? head![0] : start;
     const ceiling = nextHead === undefined ? end : users[nextHead]![0] - 1;
     const lastUserSequence = users[(nextHead ?? users.length) - 1]?.[0];
-    const last = ceiling === highWaterMark || ceiling === lastUserSequence ? ceiling : lastAtOrBefore.get(sessionId, ceiling) as number;
+    let last = ceiling;
+    if (ceiling !== highWaterMark && ceiling !== lastUserSequence) {
+      // When short turns need many lookups, a covering index read is cheaper than
+      // seeking their predecessors separately. Keep the actual rows, including gaps.
+      if (++seeks === 64 && Number.isSafeInteger(end) && Number.isSafeInteger(ceiling)) {
+        // Cap the work even if older rows store fractions inside a small span.
+        const limit = 8 * (heads.length - turn);
+        if (end - ceiling < limit) {
+          const rows = cachedStatement(sqlite, 'SELECT sequence FROM events INDEXED BY events_session_seq WHERE session_id=? AND sequence BETWEEN ? AND ? ORDER BY sequence LIMIT ?')
+            .pluck().all(sessionId, ceiling, end, limit) as number[];
+          if (rows.length < limit) sequences = rows;
+        }
+      }
+      if (sequences) {
+        while (sequenceIndex < sequences.length && sequences[sequenceIndex]! <= ceiling) sequenceIndex++;
+      }
+      last = sequences?.[sequenceIndex - 1] ?? lastAtOrBefore.get(sessionId, ceiling) as number;
+    }
     // Keep the entire affected boundary and its suffix canonical, including any
     // earlier completed turn sharing that boundary with a preparation failure.
     if (unprompted !== null && last >= unprompted) break;
     const taskId = head?.[2] ?? (firstOwner.get(sessionId, first, last) as string | undefined) ?? null;
-    const status = (taskId !== null ? statuses.get(taskId) : undefined) ?? null;
+    let status = taskId !== null ? statuses.get(taskId) : undefined;
+    // Match the map's string keys exactly, including for older JSON owners.
+    if (status === undefined && statusById && typeof taskId === 'string') {
+      status = (statusById.get(taskId, sessionId) as string | undefined) ?? null;
+      statuses.set(taskId, status);
+    }
     // Once an unresolved turn starts, keep its whole suffix canonical. A later
     // user prompt cannot turn an unknown execution into a completed one.
     if (!isTerminalTaskStatus(status) && !(status == null && completed.get(sessionId, first, last))) break;
+    if (range && !(first >= range[0] && last <= range[1])) continue;
     // The label joins the turn's user messages, steering included, up to the limit.
     let prompt = '';
     for (let index = turn ? heads[turn]! : 0; index < (nextHead ?? users.length) && prompt.length < HISTORY_PLACE_PROMPT_LIMIT; index++) prompt += users[index]![4] ?? '';
@@ -142,7 +170,7 @@ function completedPlaces(sqlite: Database.Database, sessionId: string, highWater
 }
 
 /** Summaries for consecutive completed places, in one pass over exactly their events; ids and owners come from the places. */
-function projectTurns(sqlite: Database.Database, sessionId: string, places: HistoryTurnPlace[], statuses: Map<string, string>): HistoryTurnSummary[] {
+function projectTurns(sqlite: Database.Database, sessionId: string, places: HistoryTurnPlace[], statuses: Map<string, string | null>): HistoryTurnSummary[] {
   const from = places[0]![1], through = places.at(-1)![2];
   const rows = cachedStatement(sqlite, `
     -- Only text and tool events feed the JSON-derived columns and the turn boundaries; they are the only payloads read.

@@ -239,8 +239,8 @@ export class LarkCoordinatorCore {
   async isDeferredTask(sessionId: string, taskId: string) {
     // Confirmations registered before the host marker was introduced still own their original request.
     const appId = this.state.reconcileConfig?.appId;
-    if (appId && (await this.workflows.list(appId)).some(record => record.kind === 'ask' && record.durable
-      && record.sessionId === sessionId && record.taskId === taskId)) return true;
+    if (appId && (await this.workflows.listForTask(appId, taskId)).some(record => record.kind === 'ask' && record.durable
+      && record.sessionId === sessionId)) return true;
     if (this.state.runtime.getDeferredConfirmationId) return Boolean(await this.state.runtime.getDeferredConfirmationId(sessionId, taskId));
     if (!this.state.runtime.getEvents && !this.state.runtime.getRecentEvents) return false;
     return Boolean(deferredConfirmationId(await loadLarkTaskEvents(this.state.runtime, sessionId, taskId, 500), taskId));

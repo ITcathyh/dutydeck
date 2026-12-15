@@ -86,10 +86,6 @@ export function normalizeWorkspaceDirectoryInput(path: string): string {
   return normalized;
 }
 
-function hasMapping(record: Record<string, string>, key: string): boolean {
-  return Object.hasOwn(record, key);
-}
-
 function isPlainOrganization(value: unknown): value is WorkspaceOrganization {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Record<string, unknown>;
@@ -136,22 +132,23 @@ export interface WorkspaceOrganizationSession {
   workspaceSourceCwd?: string;
 }
 
+function mappedWorkspaceGroupId(
+  mappings: Record<string, string>,
+  key: string,
+  groups: Pick<ReadonlySet<string>, 'has'>
+): string | undefined {
+  const groupId = Object.hasOwn(mappings, key) ? mappings[key] : undefined;
+  return groupId !== undefined && groups.has(groupId) ? groupId : undefined;
+}
+
 /**
  * 解析单个任务的有效自定义组 id：单任务覆盖 > 目录规则 > undefined（回自动目录组）。
  * 指向已删除组的映射视为无效，按未配置处理。
  */
 export function resolveWorkspaceGroupId(session: WorkspaceOrganizationSession, organization: WorkspaceOrganization): string | undefined {
   const validIds = new Set(organization.groups.map(group => group.id));
-  if (hasMapping(organization.sessionGroups, session.id)) {
-    const groupId: string | undefined = organization.sessionGroups[session.id];
-    if (groupId !== undefined && validIds.has(groupId)) return groupId;
-  }
-  const directory = sessionWorkspaceDirectory(session);
-  if (hasMapping(organization.directoryGroups, directory)) {
-    const groupId: string | undefined = organization.directoryGroups[directory];
-    if (groupId !== undefined && validIds.has(groupId)) return groupId;
-  }
-  return undefined;
+  return mappedWorkspaceGroupId(organization.sessionGroups, session.id, validIds)
+    ?? mappedWorkspaceGroupId(organization.directoryGroups, sessionWorkspaceDirectory(session), validIds);
 }
 
 /**
@@ -178,8 +175,11 @@ export function collectWorkspaceGroups(
   const auto = new Map<string, WorkspaceGroupSummary>();
   for (const session of sessions) {
     const directory = sessionWorkspaceDirectory(session);
-    const groupId = resolveWorkspaceGroupId(session, organization);
-    if (groupId && custom.has(groupId)) {
+    const groupId = custom.size === 0
+      ? undefined
+      : mappedWorkspaceGroupId(organization.sessionGroups, session.id, custom)
+        ?? mappedWorkspaceGroupId(organization.directoryGroups, directory, custom);
+    if (groupId) {
       custom.get(groupId)!.sessionIds.push(session.id);
       customDirectories.get(groupId)!.add(directory);
     } else {

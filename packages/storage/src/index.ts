@@ -5,7 +5,7 @@ export { assertDatabaseNotQuarantined, restoreQuarantinePath } from './database-
 export { backupSqlite, withOfflineDatabase, BACKUP_SCHEMA_VERSION } from './offline-backup.js';
 import { readHistoryOutline, readHistoryTurns } from './event-history.js';
 import { latestUsageSequence, usageFields } from './event-indexes.js';
-import { listConfigByJsonField, listConfigJsonFields } from './config-query.js';
+import { listConfigByJsonField, listConfigJsonFields, listPendingLarkAsks } from './config-query.js';
 import { createPluginResultRepository } from './plugin-results.js';
 import { createMemoryJobRepository } from './memory-jobs.js';
 import { createWorkItemIndexRepository } from './work-item-index.js';
@@ -499,6 +499,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       async compareAndSetMappingAndConfig(mapping, checks, writes) { return compareAndSetConfigs(checks, writes, mapping); },
       getSync: configReader.get,
       async listByJsonField(prefix, filter) { return listConfigByJsonField(sqlite, prefix, filter); },
+      async listPendingLarkAsks(appId, sessionId) { return listPendingLarkAsks(sqlite, appId, sessionId); },
       async listJsonFields(prefix, paths, filter) { return listConfigJsonFields(sqlite, prefix, paths, filter); },
       async pruneIgnoredLarkInbox(appId, options) { return pruneIgnoredLarkInbox(sqlite, appId, options); },
       async listRecentIgnoredLarkInbox(input) { return listRecentIgnoredLarkInbox(sqlite, input); },

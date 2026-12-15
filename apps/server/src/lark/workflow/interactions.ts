@@ -179,6 +179,12 @@ export class LarkWorkflowInteractions {
   async list(appId: string): Promise<LarkInteraction[]> {
     return (await this.store.list!(prefix(appId))).map(row => JSON.parse(row.value));
   }
+  async listForTask(appId: string, taskId: string): Promise<LarkInteraction[]> {
+    const records: LarkInteraction[] = this.store.listByJsonField
+      ? (await this.store.listByJsonField(prefix(appId), { field: 'taskId', values: [taskId] })).map(row => JSON.parse(row.value))
+      : await this.list(appId);
+    return records.filter(record => record.taskId === taskId);
+  }
   async get(appId: string, id: string): Promise<LarkInteraction | undefined> {
     const raw = await this.store.get(this.key({ appId, id }));
     return raw ? JSON.parse(raw) as LarkInteraction : undefined;
@@ -264,8 +270,8 @@ export class LarkWorkflowInteractions {
   /** Heartbeats also repair persisted cards whose broker waiter has already ended. */
   async reconcile(appId: string, taskId?: string) {
     let unresolved = 0;
-    for (let record of await this.list(appId)) {
-      if (record.kind === 'result' || (taskId && record.taskId !== taskId)) continue;
+    for (let record of taskId ? await this.listForTask(appId, taskId) : await this.list(appId)) {
+      if (record.kind === 'result') continue;
       const receipt = await this.permissionReceipt(record);
       record = await this.refreshPermissionDecision(record, receipt);
       if (record.durable && ['pending', 'resolving'].includes(record.state)) {
@@ -457,12 +463,12 @@ export class LarkWorkflowInteractions {
       elements: [...intentElements(record), { tag: 'div', text: { tag: 'plain_text', content: record.question.slice(0, 6000) } }, { tag: 'markdown', content: '上次提交未送达执行端，请重新批准或拒绝。' }, button(record, 'approve', '允许本次'), button(record, 'reject', '拒绝'), rejectReasonForm(record)] }).catch(() => undefined);
   }
   async expireTask(appId: string, taskId: string) {
-    for (let record of await this.list(appId)) {
-      if (record.kind === 'permission' && record.taskId === taskId) {
+    for (let record of await this.listForTask(appId, taskId)) {
+      if (record.kind === 'permission') {
         record = await this.refreshPermissionDecision(record);
         if (['approved', 'rejected'].includes(record.state)) { await this.renderClosed(record, await this.closedMessage(record)); continue; }
       }
-      if (record.durable || record.taskId !== taskId || record.kind === 'result' || record.kind === 'plan' || record.state !== 'pending') continue;
+      if (record.durable || record.kind === 'result' || record.kind === 'plan' || record.state !== 'pending') continue;
       try { await this.renderClosed(await this.move(record, 'expired'), await this.expiryMessage(record)); }
       catch { /* A concurrently accepted decision owns this request. */ }
     }
@@ -976,7 +982,7 @@ export class LarkWorkflowInteractions {
   /** Register one structured question, without an HTTP waiter or a deadline. */
   async defer(context: LarkInteractionContext, input: RelayDeferredAsk, snapshot: NonNullable<LarkInteraction['durable']>['snapshot'], signal?: AbortSignal) {
     // A retry in the same original turn must not register another dependent question.
-    const existing = (await this.list(context.appId)).find(record => record.durable && record.sessionId === context.sessionId && record.taskId === context.taskId);
+    const existing = (await this.listForTask(context.appId, context.taskId)).find(record => record.durable && record.sessionId === context.sessionId);
     if (!existing && signal?.aborted) throw new LarkServiceError('LARK_CONFIRMATION_ENDED', '已结束，未执行', 409);
     const record = existing ?? (await this.create(context, 'ask', `deferred_${context.taskId}`, input.question, {
       adhdMode: true, structured: true, ...(input.multiple ? { multiple: true } : {}), durable: { choices: input.choices, snapshot },
@@ -1164,10 +1170,12 @@ export class LarkWorkflowInteractions {
       ? this.broker?.get(record.nativeId)?.status === 'pending'
       : (await this.runtime.getPendingPermissions?.(record.sessionId))?.some(item => item.id === record.nativeId) === true;
   }
-  /** sessionId 给定时只看该会话的提问：先按内存字段筛，再对剩下的逐条问执行端是否还在等。 */
   async pendingAsks(appId: string, sessionId?: string) {
+    const records: LarkInteraction[] = this.store.listPendingLarkAsks
+      ? (await this.store.listPendingLarkAsks(appId, sessionId)).map(row => JSON.parse(row.value))
+      : await this.list(appId);
     const pending: LarkInteraction[] = [];
-    for (const record of await this.list(appId)) {
+    for (const record of records) {
       if (sessionId !== undefined && record.sessionId !== sessionId) continue;
       if (!record.durable && record.kind === 'ask' && record.state === 'pending' && record.cardId && await this.live(record)) pending.push(record);
     }

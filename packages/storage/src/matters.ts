@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { cachedStatement } from './statement-cache.js';
-import { makeId, matterSchema, matterLinkSchema, type MatterRepository } from '@dutydeck/shared';
+import { makeId, matterSchema, matterLinkSchema, type Matter, type MatterLink, type MatterRepository } from '@dutydeck/shared';
 
 export function createMatterSchema(db: Database.Database) {
   db.exec(`CREATE TABLE matters (
@@ -18,14 +18,36 @@ export function createMatterSchema(db: Database.Database) {
 }
 export function createMatterRepository(db: Database.Database): MatterRepository {
   const columns = 'id,title,status,created_at AS createdAt,updated_at AS updatedAt,origin_app_id AS originAppId,origin_chat_id AS originChatId,origin_message_id AS originMessageId';
+  const linkColumns = 'matter_id AS matterId,kind,ref_id AS refId,relation,created_at AS createdAt';
   const decode = (row: unknown) => {
     if (!row) return undefined;
     return matterSchema.parse(Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([, value]) => value !== null)));
   };
-  const get: MatterRepository['get'] = id => decode(db.prepare(`SELECT ${columns} FROM matters WHERE id=?`).get(id));
+  const get: MatterRepository['get'] = id => decode(cachedStatement(db, `SELECT ${columns} FROM matters WHERE id=?`).get(id));
   const find: MatterRepository['find'] = (kind, refId) => {
     const row = cachedStatement(db, 'SELECT matter_id FROM matter_links WHERE kind=? AND ref_id=? ORDER BY created_at LIMIT 1').get(kind, refId) as { matter_id: string } | undefined;
     return row ? get(row.matter_id) : undefined;
+  };
+  const listBySessions: NonNullable<MatterRepository['listBySessions']> = sessionIds => {
+    const rows = cachedStatement(db, `SELECT sessionIds,${columns} FROM (
+      SELECT matter_id,json_group_array(ref_id) AS sessionIds FROM matter_links
+      WHERE kind='session' AND ref_id IN (SELECT value FROM json_each(?)) GROUP BY matter_id
+    ) JOIN matters ON id=matter_id`).all(JSON.stringify(sessionIds)) as (Record<string, unknown> & { sessionIds: string; id: string })[];
+    const result = new Map<string, { matter: Matter; links: MatterLink[] }>();
+    if (!rows.length) return result;
+    const linksByMatter = new Map<string, MatterLink[]>();
+    for (const { sessionIds, ...row } of rows) {
+      const entry = { matter: decode(row)!, links: [] as MatterLink[] };
+      linksByMatter.set(row.id, entry.links);
+      for (const id of JSON.parse(sessionIds) as string[]) result.set(id, entry);
+    }
+    const links = cachedStatement(db, `SELECT ${linkColumns} FROM matter_links
+      WHERE matter_id IN (SELECT value FROM json_each(?)) ORDER BY matter_id,created_at,ref_id`).all(JSON.stringify([...linksByMatter.keys()]));
+    for (const row of links) {
+      const link = matterLinkSchema.parse(row);
+      linksByMatter.get(link.matterId)!.push(link);
+    }
+    return result;
   };
   const link: MatterRepository['link'] = input => {
     const value = matterLinkSchema.parse({ ...input, createdAt: new Date().toISOString() });
@@ -43,5 +65,5 @@ export function createMatterRepository(db: Database.Database): MatterRepository 
     link({ matterId: matter.id, kind: 'session', refId: input.sessionId, relation: input.relation ?? (source ? 'handoff' : 'origin') });
     return matter;
   }).immediate();
-  return { get, find, ensureSession, link, links: id => cachedStatement(db, 'SELECT matter_id AS matterId,kind,ref_id AS refId,relation,created_at AS createdAt FROM matter_links WHERE matter_id=? ORDER BY created_at,ref_id').all(id).map(row => matterLinkSchema.parse(row)) };
+  return { get, find, listBySessions, ensureSession, link, links: id => cachedStatement(db, `SELECT ${linkColumns} FROM matter_links WHERE matter_id=? ORDER BY created_at,ref_id`).all(id).map(row => matterLinkSchema.parse(row)) };
 }

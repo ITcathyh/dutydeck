@@ -1,6 +1,6 @@
 import { createWorkspaceApprovalRuleSchema } from './workspace-approval-rules.js';
 import { createMatterSchema } from './matters.js';
-import { createConfigReadIndexes } from './config-query.js';
+import { createConfigReadIndexes, larkInteractionTaskIndex, larkPendingAskIndex } from './config-query.js';
 import { LARK_INBOX_V48_INDEXES } from './lark-inbox-schema.js';
 import { createPluginResultSchema } from './plugin-results-migration.js';
 import { createMemoryConsumedTaskSchema, createMemoryJobSchema } from './memory-jobs.js';
@@ -681,6 +681,11 @@ export const migrations: Migration[] = [
     if (!tableExistsForMigration(db, 'events')) return;
     db.exec(`CREATE INDEX ${statusEvents.name} ON events(session_id,${statusEvents.category},sequence) WHERE ${statusEvents.where}`);
     db.exec(`CREATE INDEX ${retainedTerminalEvents.name} ON events(type) WHERE ${retainedTerminalEvents.where}`);
+  } },
+  { version: 55, name: 'lark_interaction_read_indexes', compatibleReaderVersion: 52, up(db) {
+    if (!tableExistsForMigration(db, 'configs')) return;
+    db.exec(`CREATE INDEX ${larkInteractionTaskIndex.name} ON configs(${larkInteractionTaskIndex.field}) WHERE ${larkInteractionTaskIndex.where}`);
+    db.exec(`CREATE INDEX ${larkPendingAskIndex.name} ON configs(key) WHERE ${larkPendingAskIndex.where}`);
   } }
 ]
 

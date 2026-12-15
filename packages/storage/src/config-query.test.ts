@@ -52,3 +52,61 @@ it('filters plans and same-id history by source session before decoding unrelate
     expect(await repos.config.listByJsonField!('session_automation/schedule/', { field: 'sessionId', values: [] })).toEqual([]);
   } finally { repos.close(); }
 });
+
+it('upgrades legacy Lark interaction reads and tracks pending asks across connections', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'lark-interaction-index-'));
+  const path = join(directory, 'db.sqlite');
+  const appId = 'cli_bot';
+  const prefix = 'lark.interaction.' + appId + '.';
+  const row = (id: string, extra = {}) => [prefix + id, JSON.stringify({ taskId: 'task', sessionId: 'session', kind: 'ask', state: 'pending', ...extra })] as const;
+  try {
+    // Recreate the previous schema with preexisting interaction records, including
+    // rows that the new candidate queries must not decode or return.
+    createRepositories(path).close();
+    const old = new Database(path);
+    const rows = [
+      row('z'), row('a'), row('other_session', { taskId: 'other', sessionId: 'other' }),
+      row('approval', { kind: 'permission' }), row('closed', { state: 'answered' }),
+      [prefix + 'bad', '{bad json'] as const, ['lark.interaction.cli_bot_peer.a', row('a')[1]] as const
+    ];
+    try {
+      old.exec(`DROP INDEX config_lark_interaction_task; DROP INDEX config_lark_interaction_pending_ask;
+        DELETE FROM schema_migrations WHERE version=55`);
+      const insert = old.prepare('INSERT INTO configs VALUES (?,?)');
+      for (const item of rows) insert.run(...item);
+    } finally { old.close(); }
+
+    const reader = createRepositories(path);
+    const db = new Database(path);
+    try {
+      const plan = async (read: () => Promise<Array<{ key: string }>>, params: string[], keys: string[], index: string) => {
+        const prepare = vi.spyOn(Database.prototype, 'prepare');
+        try {
+          expect((await read()).map(entry => entry.key)).toEqual(keys.map(key => prefix + key));
+          const sql = prepare.mock.calls.find(([query]) => query.includes('SELECT key,value FROM configs'))![0];
+          const explanation = JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params));
+          expect(explanation).toContain(`SEARCH configs USING INDEX ${index}`);
+        } finally { prepare.mockRestore(); }
+      };
+      await plan(() => reader.config.listByJsonField!(prefix, { field: 'taskId', values: ['task'] }),
+        [prefix, prefix, 'task'], ['a', 'approval', 'closed', 'z'], 'config_lark_interaction_task');
+      const pendingBounds = [prefix, prefix.slice(0, -1) + '/'];
+      await plan(() => reader.config.listPendingLarkAsks!(appId, 'session'), [...pendingBounds, 'session'], ['a', 'z'], 'config_lark_interaction_pending_ask');
+      await plan(() => reader.config.listPendingLarkAsks!(appId), pendingBounds, ['a', 'other_session', 'z'], 'config_lark_interaction_pending_ask');
+      expect(db.prepare('SELECT compatible_reader_version FROM schema_migrations WHERE version=55').pluck().get()).toBe(52);
+      expect(db.prepare("SELECT key,value FROM configs WHERE key GLOB 'lark.interaction.*' ORDER BY key").raw().all())
+        .toEqual([...rows].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+
+      const writer = createRepositories(path, { onMigrated: () => { throw new Error('unexpected second migration'); } });
+      try {
+        const [key, original] = row('a');
+        const answered = JSON.stringify({ ...JSON.parse(original), state: 'answered' });
+        expect(await writer.config.compareAndSet!(key, original, answered)).toBe(true);
+        expect((await reader.config.listPendingLarkAsks!(appId, 'session')).map(row => row.key)).toEqual([prefix + 'z']);
+        expect(await writer.config.compareAndSet!(key, answered, original)).toBe(true);
+        expect((await reader.config.listPendingLarkAsks!(appId, 'session')).map(row => row.key)).toEqual([key, prefix + 'z']);
+      } finally { writer.close(); }
+    } finally { db.close(); reader.close(); }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

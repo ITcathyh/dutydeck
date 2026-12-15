@@ -51,11 +51,13 @@ describe('matter tracking', () => {
     await service.session('hidden', { title: 'private source', originChatId: 'oc_secret', originMessageId: 'om_secret' });
     await service.session('visible', { sourceSessionId: 'hidden', relation: 'handoff' });
     const id = service.summary('visible')!.id;
+    const listBySessions = vi.spyOn(repos.matters!, 'listBySessions');
     const runtime = { listSessions: async () => all, getSession: async (id: string) => all.find(session => session.id === id) } as any;
     const app = await buildApp(runtime, { matters: repos.matters, executionPolicy: { authorize: async (_request, sessionId) => ({ allowed: sessionId === 'visible' } as any) } });
     try {
       const list = (await app.inject('/api/sessions')).json();
       expect(list).toHaveLength(1); expect(list[0].matter).toMatchObject({ title: '事项', sessionIds: ['visible'], status: 'done' });
+      expect(listBySessions).toHaveBeenCalledExactlyOnceWith(['visible']);
       const detail = (await app.inject(`/api/matters/${id}`)).json();
       expect(detail.sessions.map((session: Session) => session.id)).toEqual(['visible']);
       expect(detail).toMatchObject({ title: '事项', status: 'done', schedules: [] }); expect(detail.originUrl).toBeUndefined();
@@ -86,20 +88,22 @@ it.each(['stopped', 'failed'])('derives a finished matter after a %s source was 
 });
 
 
-it('reads each matter once per session-list request and returns only local membership per session', async () => {
+it.each([true, false])('reads each matter once per session-list request and returns local membership (batch=%s)', async batch => {
   const repos = createRepositories(':memory:'); const service = new MattersService(repos);
   const sessions = [session('one'), session('two'), session('three')];
   await service.session('one', { title: 'one matter' });
   await service.session('two', { sourceSessionId: 'one', relation: 'handoff' });
   await service.session('three', { sourceSessionId: 'two', relation: 'retry' });
   const links = vi.spyOn(repos.matters!, 'links');
+  const find = vi.spyOn(repos.matters!, 'find');
   const tasks = vi.fn(async () => []);
   const runtime = { listSessions: async () => sessions, getTasks: tasks } as any;
-  const app = await buildApp(runtime, { matters: repos.matters });
+  const app = await buildApp(runtime, { matters: batch ? repos.matters : { ...repos.matters!, listBySessions: undefined } });
   try {
     const result = (await app.inject('/api/sessions')).json();
     expect(result).toHaveLength(3);
-    expect(links).toHaveBeenCalledTimes(1);
+    expect(links).toHaveBeenCalledTimes(batch ? 0 : 1);
+    expect(find).toHaveBeenCalledTimes(batch ? 0 : 3);
     expect(tasks).toHaveBeenCalledTimes(2);
     expect(new Set(result.map((item: any) => item.matter.id)).size).toBe(1);
     for (const item of result) expect(item.matter.sessionIds).toEqual([item.id]);
@@ -142,7 +146,8 @@ it('keeps the complete sessions response with batch reports from latest task ref
   const older: TaskRecord = { id: 'older', sessionId: 'source', prompt: 'old goal', status: 'completed', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' };
   const latest: TaskRecord = { ...older, id: 'latest', prompt: 'latest goal', createdAt: '2026-11-01T00:01:00Z', updatedAt: '2026-11-01T00:01:00Z' };
   await repos.tasks.save(older); await repos.tasks.save(latest);
-  await writeTaskReport(repos.config, { schemaVersion: 1, taskId: latest.id, sessionId: latest.sessionId, status: 'waiting', question: '今天发布吗？', reportedAt: '2026-11-01T00:01:00.000Z' });
+  const report = { schemaVersion: 1, taskId: latest.id, sessionId: latest.sessionId, status: 'waiting', question: '今天发布吗？', reportedAt: '2026-11-01T00:01:00.000Z' } as const;
+  await writeTaskReport(repos.config, report);
   const listLatest = vi.spyOn(repos.tasks, 'listLatestPerSession');
   const runtime = Object.assign(Object.create(DutydeckRuntime.prototype), { repos, options: {}, listSessions: async () => sessions });
   const app = await buildApp(runtime as any, { matters: repos.matters });
@@ -153,5 +158,10 @@ it('keeps the complete sessions response with batch reports from latest task ref
     expect(response.json()).toEqual([{ ...sessions[0], matter: {
       id: service.summary('source')!.id, title: 'pending matter', status: 'open', sessionIds: ['source'], supersededSessionIds: []
     } }]);
+    await writeTaskReport(repos.config, { ...report, clearedAt: report.reportedAt });
+    const updated = await app.inject({ url: '/api/sessions', headers: { 'if-none-match': String(response.headers.etag) } });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.headers.etag).not.toBe(response.headers.etag);
+    expect(updated.json()[0].matter.status).toBe('cancelled');
   } finally { await app.close(); repos.close(); }
 });

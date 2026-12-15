@@ -58,7 +58,9 @@ export interface ConfigRepository {
   /** Optional synchronous lookup for consumers whose live read contract is synchronous. */
   getSync?(key: string): string | undefined;
   /** Indexed JSON discriminator lookup; source rows remain authoritative. */
-  listByJsonField?(prefix: string, filter: { field: 'status' | 'runStatus' | 'delivery.status' | 'sessionId' | 'scheduleId' | 'state'; values: string[]; scheduleId?: string; sessionId?: string }): Promise<Array<{ key: string; value: string }>>;
+  listByJsonField?(prefix: string, filter: { field: 'status' | 'runStatus' | 'delivery.status' | 'sessionId' | 'scheduleId' | 'state' | 'taskId'; values: string[]; scheduleId?: string; sessionId?: string }): Promise<Array<{ key: string; value: string }>>;
+  /** Pending ask candidates ordered by config key. Callers still verify that the waiter is live. */
+  listPendingLarkAsks?(appId: string, sessionId?: string): Promise<Array<{ key: string; value: string }>>;
   /** Read only the named JSON paths (dot-separated, absent → undefined) of each row, ordered by key; full values never leave SQLite. `fields` is undefined for a row that is not valid JSON; a null filter value selects rows missing the field (including invalid JSON). */
   listJsonFields?(prefix: string, paths: readonly string[], filter?: { field: 'state' | 'disposition.reason'; values: Array<string | null> }): Promise<Array<{ key: string; fields: Record<string, unknown> | undefined }>>;
   /** 飞书去向列表：已忽略且未被群参与处理/回复的入站记录，receivedAt 不早于 since，按时间倒序走索引取最近 limit 条，只读 paths。 */

@@ -274,17 +274,27 @@ const scopeIdentifierPattern = /^[A-Za-z0-9_-]+$/;
 
 async function atomicWrite(targetPath: string, content: string): Promise<void> {
   const tmpPath = `${targetPath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile(tmpPath, content, 'utf8');
-  await rename(tmpPath, targetPath);
+  try {
+    await writeFile(tmpPath, content, 'utf8');
+    await rename(tmpPath, targetPath);
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+interface ProjectionAttempt {
+  chatId: string;
+  result: { indexText: string; overBudget: boolean };
+  complete: boolean;
 }
 
 interface ScopeQueue {
   nextGen: number;
-  latestResult: { indexText: string; overBudget: boolean };
   chain: Promise<void>;
   waiters: Array<{
     gen: number;
-    resolve: (result: { indexText: string; overBudget: boolean }) => void;
+    resolve: (attempt: ProjectionAttempt) => void;
   }>;
 }
 
@@ -313,70 +323,55 @@ export class LarkMemoryProjection {
    * 若排队期间有更新的 write，旧请求直接跳过读盘写盘并返回最新结果。
    */
   async write(scope: LarkMemoryScope): Promise<{ indexText: string; overBudget: boolean }> {
-    this.directoryFor(scope);
-    const scopeKey = `${scope.appId}/${scope.pool}`;
-    let queue = this.queues.get(scopeKey);
-    if (!queue) {
-      queue = {
-        nextGen: 0,
-        latestResult: { indexText: '', overBudget: false },
-        chain: Promise.resolve(),
-        waiters: []
-      };
-      this.queues.set(scopeKey, queue);
-    }
-
-    const gen = ++queue.nextGen;
-
-    return new Promise<{ indexText: string; overBudget: boolean }>(resolve => {
-      queue!.waiters.push({ gen, resolve });
-
-      queue!.chain = queue!.chain
-        .catch(() => {})
-        .then(async () => {
-          // 仅最新代号才落盘；中间被超越的代号直接跳过
-          if (gen === queue!.nextGen) {
-            try {
-              queue!.latestResult = await this.performWrite(scope);
-            } catch (error) {
-              this.log?.warn({ error, scope }, '写入会话记忆派生视图失败');
-            }
-            const remaining: typeof queue.waiters = [];
-            for (const waiter of queue!.waiters) {
-              if (waiter.gen <= gen) {
-                waiter.resolve(queue!.latestResult);
-              } else {
-                remaining.push(waiter);
-              }
-            }
-            queue!.waiters = remaining;
-          }
-        });
-    });
+    return (await this.enqueueWrite(scope, this.directoryFor(scope))).result;
   }
 
   /** Durable jobs must retain their receipt until all derived files have been rebuilt. */
   async writeVerified(scope: LarkMemoryScope): Promise<boolean> {
-    await this.write(scope);
-    const queue = this.queues.get(`${scope.appId}/${scope.pool}`)!;
-    let verified = false;
-    const write = queue.chain.catch(() => {}).then(async () => {
-      try { queue.latestResult = await this.performWrite(scope, true); verified = true; }
-      catch (error) { this.log?.warn({ error, scope }, '记忆作业派生视图待恢复'); }
+    const dir = this.directoryFor(scope);
+    const attempt = await this.enqueueWrite(scope, dir);
+    // Shared pools can trigger a different legacy migration for each chat.
+    if (attempt.complete && attempt.chatId === scope.chatId && !this.queues.has(dir)) return true;
+    return (await this.enqueueWrite(scope, dir, true)).complete;
+  }
+
+  private enqueueWrite(scope: LarkMemoryScope, dir: string, verify = false): Promise<ProjectionAttempt> {
+    const queue: ScopeQueue = this.queues.get(dir) ?? { nextGen: 0, chain: Promise.resolve(), waiters: [] };
+    this.queues.set(dir, queue);
+    const gen = verify ? undefined : ++queue.nextGen;
+
+    return new Promise<ProjectionAttempt>(resolve => {
+      if (gen !== undefined) queue.waiters.push({ gen, resolve });
+
+      const write = queue.chain
+        .catch(() => {})
+        .then(async () => {
+          try {
+            if (gen === undefined) {
+              resolve(await this.performWrite(scope, dir, true));
+            } else if (gen === queue.nextGen) {
+              const attempt = await this.performWrite(scope, dir);
+              const remaining: ScopeQueue['waiters'] = [];
+              for (const waiter of queue.waiters) {
+                if (waiter.gen <= gen) waiter.resolve(attempt);
+                else remaining.push(waiter);
+              }
+              queue.waiters = remaining;
+            }
+          } finally {
+            if (queue.chain === write) this.queues.delete(dir);
+          }
+        });
+      queue.chain = write;
     });
-    queue.chain = write;
-    await write;
-    return verified;
   }
 
   /**
    * 读账本全部条目与状态，写 MEMORY.md、topics/*.md 与 ledger.jsonl 到磁盘；
    * IO 失败只记日志不抛出。
    */
-  private async performWrite(scope: LarkMemoryScope, verify = false): Promise<{ indexText: string; overBudget: boolean }> {
-    const dir = this.directoryFor(scope);
-    let indexText = '';
-    let overBudget = false;
+  private async performWrite(scope: LarkMemoryScope, dir: string, verify = false): Promise<ProjectionAttempt> {
+    const attempt: ProjectionAttempt = { chatId: scope.chatId, result: { indexText: '', overBudget: false }, complete: false };
 
     try {
       const [allEntries, state] = await Promise.all([
@@ -385,9 +380,8 @@ export class LarkMemoryProjection {
       ]);
       const liveEntries = allEntries.filter(entry => !entry.deletedAt);
 
-      const indexResult = renderMemoryIndex(liveEntries, state);
-      indexText = indexResult.text;
-      overBudget = indexResult.overBudget;
+      const { text: indexText, overBudget } = renderMemoryIndex(liveEntries, state);
+      attempt.result = { indexText, overBudget };
 
       const topicsDir = join(dir, 'topics');
       await mkdir(topicsDir, { recursive: true });
@@ -414,6 +408,7 @@ export class LarkMemoryProjection {
       }
 
       // 4. 清理已不再存在的主题文件
+      let complete = true;
       try {
         const files = await readdir(topicsDir);
         for (const file of files) {
@@ -427,20 +422,24 @@ export class LarkMemoryProjection {
       } catch (cleanError) {
         this.log?.warn({ error: cleanError, scope }, '清理过期主题文件失败');
         if (verify) throw cleanError;
+        complete = false;
       }
 
       // 5. 将 overBudget 回写 state.indexOverBudget（仅在变化时写）
       if (state.indexOverBudget !== overBudget) {
         await this.store.updateState(scope, { indexOverBudget: overBudget }).catch(stateError => {
           this.log?.warn({ error: stateError, scope }, '回写记忆状态 indexOverBudget 失败');
+          // The verified retry still treats this state update as best effort.
+          if (!verify) complete = false;
         });
       }
+      attempt.complete = complete;
     } catch (error) {
       this.log?.warn({ error, scope }, '写入会话记忆派生视图失败');
-      if (verify) throw error;
+      if (verify) this.log?.warn({ error, scope }, '记忆作业派生视图待恢复');
     }
 
-    return { indexText, overBudget };
+    return attempt;
   }
 }
 

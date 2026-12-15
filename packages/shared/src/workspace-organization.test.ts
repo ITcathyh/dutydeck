@@ -145,6 +145,26 @@ describe('collectWorkspaceGroups', () => {
     expect(resolveWorkspaceGroupId(sessionsList[0], org)).toBe('wg_b');
   });
 
+  it('uses own mappings, falls back from a deleted override and preserves group order', () => {
+    const org: WorkspaceOrganization = {
+      groups: [{ id: 'wg_z', name: 'Z' }, { id: '__proto__', name: 'A' }],
+      directoryGroups: Object.setPrototypeOf({ '/z-rule': '__proto__', 'C:\\': '__proto__' }, { '/inherited': 'wg_z' }),
+      sessionGroups: Object.setPrototypeOf({ ['__proto__']: 'wg_z', deleted: 'wg_gone' }, { inherited: 'wg_z' })
+    };
+
+    expect(collectWorkspaceGroups([
+      session('inherited', '/inherited/'),
+      session('deleted', '/worktree', ' C:/ '),
+      session('__proto__', '/z-rule/'),
+      session('outside', '/first//')
+    ], org)).toEqual([
+      { id: 'wg_z', name: 'Z', directories: ['/z-rule'], sessionIds: ['__proto__'], custom: true },
+      { id: '__proto__', name: 'A', directories: ['/z-rule', 'C:\\'], sessionIds: ['deleted'], custom: true },
+      { id: '/first', name: 'first', directories: ['/first'], sessionIds: ['outside'], custom: false },
+      { id: '/inherited', name: 'inherited', directories: ['/inherited'], sessionIds: ['inherited'], custom: false }
+    ]);
+  });
+
   it('ignores mappings pointing at deleted groups', () => {
     const org: WorkspaceOrganization = {
       groups: [],

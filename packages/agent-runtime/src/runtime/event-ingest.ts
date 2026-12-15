@@ -132,7 +132,7 @@ export class EventIngest {
     const events: AgentEvent[] = [];
     let afterSequence = 0;
     for (;;) {
-      const page = this.deps.repos.execution.getAttemptEvents(ref.attemptId, { afterSequence, limit: 200 });
+      const page = this.deps.repos.execution.getAttemptEvents(ref.attemptId, { afterSequence, limit: 200, projection: 'turnOutput' });
       events.push(...page);
       if (page.length < 200) break;
       afterSequence = page.at(-1)!.sequence;

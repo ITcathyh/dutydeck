@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { integer, sqliteTable, text, uniqueIndex, index, primaryKey } from 'drizzle-orm/sqlite-core';
+import { larkInteractionTaskIndex, larkPendingAskIndex } from './config-query.js';
 import { retainedTerminalEvents, statusEvents } from './event-indexes.js';
 
 const timestamps = { createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull() };
@@ -18,7 +19,10 @@ export const permissionRequests = sqliteTable('permission_requests', { id: text(
 export const errors = sqliteTable('errors', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), message: text('message').notNull(), details: text('details'), createdAt: text('created_at').notNull() });
 export const channelMappings = sqliteTable('channel_mappings', { id: text('id').primaryKey(), channel: text('channel').notNull(), externalId: text('external_id').notNull(), sessionId: text('session_id').notNull(), extra: text('extra'), createdAt: text('created_at').notNull() });
 export const schemaMigrations = sqliteTable('schema_migrations', { version: integer('version').primaryKey(), appliedAt: text('applied_at').notNull(), name: text('name'), compatibleReaderVersion: integer('compatible_reader_version') });
-export const configs = sqliteTable('configs', { key: text('key').primaryKey(), value: text('value').notNull() });
+export const configs = sqliteTable('configs', { key: text('key').primaryKey(), value: text('value').notNull() }, table => [
+  index(larkInteractionTaskIndex.name).on(sql.raw(larkInteractionTaskIndex.field)).where(sql.raw(larkInteractionTaskIndex.where)),
+  index(larkPendingAskIndex.name).on(table.key).where(sql.raw(larkPendingAskIndex.where))
+]);
 export const secretRefs = sqliteTable('secret_refs', { id: text('id').primaryKey(), schemaVersion: integer('schema_version').notNull(), revision: integer('revision').notNull(), kind: text('kind').notNull(), provider: text('provider').notNull(), referenceKey: text('reference_key').notNull(), status: text('status').notNull(), ...timestamps });
 export const channelBots = sqliteTable('channel_bots', { id: text('id').primaryKey(), schemaVersion: integer('schema_version').notNull(), revision: integer('revision').notNull(), authorizationRevision: integer('authorization_revision'), connectionGeneration: integer('connection_generation'), channel: text('channel').notNull(), externalAppId: text('external_app_id').notNull(), displayName: text('display_name').notNull(), platformDisplayName: text('platform_display_name'), brand: text('brand').notNull(), credentialRef: text('credential_ref'), state: text('state').notNull(), desiredListenerState: text('desired_listener_state').notNull(), fullTrustConfirmed: integer('full_trust_confirmed', { mode: 'boolean' }).notNull(), ...timestamps });
 export const foundationEntityVersions = sqliteTable('foundation_entity_versions', { id: integer('id').primaryKey({ autoIncrement: true }), entityKind: text('entity_kind').notNull(), entityId: text('entity_id').notNull(), fromRevision: integer('from_revision'), toRevision: integer('to_revision').notNull(), beforeJson: text('before_json'), afterHash: text('after_hash').notNull(), createdAt: text('created_at').notNull() });

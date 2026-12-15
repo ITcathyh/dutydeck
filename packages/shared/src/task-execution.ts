@@ -363,7 +363,8 @@ export interface ExecutionRepository {
   getUnresolvedTasks(sessionId: string): Array<{ id: string; status: ExecutionTask['status'] }>;
   /** 所有会话里停在结果未知、等人处理的当前执行（任务与执行都是 reconcile_required）。 */
   getReconcileRequiredAttempts(): TaskAttempt[];
-  getAttemptEvents(attemptId: string, window?: EventWindowOptions): AgentEvent[];
+  /** Turn output needs text, tool calls, thinking/tool result boundaries and the host's deferred confirmation. Raw payloads are optional, and repositories may return full events. */
+  getAttemptEvents(attemptId: string, window?: EventWindowOptions & { projection?: 'turnOutput' }): AgentEvent[];
   getLastAttemptOutputAt(attemptId: string): string | undefined;
   /** 一次执行的事件数与活动时间，按 attempt 索引只读 type、timestamp 两列。 */
   getAttemptActivity(sessionId: string, attemptId: string): AttemptActivity;

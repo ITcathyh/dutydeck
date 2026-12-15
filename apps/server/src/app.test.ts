@@ -327,6 +327,43 @@ describe('HTTP API boundary', () => {
     expect(runtime.getTasks).not.toHaveBeenCalled(); expect(runtime.listSessions).not.toHaveBeenCalled();
   });
 
+  it('revalidates the complete session list after session metadata and access checks', async () => {
+    const session = { id: 's1', agentId: 'codex', state: 'idle', cwd: '/project', runId: 'run1', name: 'First', updatedAt: '1' };
+    const runtime = { listSessions: async () => [session] };
+    let allowed = true;
+    let token = 'owner-token';
+    const app = await buildApp(runtime as any, {
+      auth: { mode: 'token', getToken: async () => token, localOnly: false },
+      executionPolicy: { authorize: async (_request, _id, _boundary, action) => ({ allowed, action, source: 'owner', code: 'test', reason: '' }) }
+    }); apps.push(app);
+    const get = (etag?: string) => app.inject({ url: '/api/sessions', remoteAddress: '8.8.8.8', headers: { authorization: 'Bearer owner-token', ...(etag ? { 'if-none-match': etag } : {}) } });
+    const first = await get();
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual([session]);
+    expect(first.headers.etag).toMatch(/^"[\w-]+"$/);
+    const cached = await get(String(first.headers.etag));
+    expect(cached.statusCode).toBe(304);
+    expect(cached.body).toBe('');
+    for (const response of [first, cached]) {
+      expect(response.headers).toMatchObject({ 'cache-control': 'private, no-cache', vary: 'Cookie, Authorization', etag: first.headers.etag });
+    }
+
+    session.name = 'Renamed';
+    const renamed = await get(String(first.headers.etag));
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toEqual([session]);
+    expect(renamed.headers.etag).not.toBe(first.headers.etag);
+
+    allowed = false;
+    const revoked = await get(String(renamed.headers.etag));
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json()).toEqual([]);
+    token = 'rotated-token';
+    const unauthorized = await get(String(revoked.headers.etag));
+    expect(unauthorized.statusCode).toBe(401);
+    expect(unauthorized.headers.etag).toBeUndefined();
+  });
+
   it('filters list routes with one batched authorization that keeps per-session decisions and order', async () => {
     const summary = (sessionId: string) => ({ sessionId, taskId: `t_${sessionId}`, prompt: 'goal', status: 'completed', queuedCount: 0, updatedAt: '1' });
     const sessions = ['s3', 'hidden', 's1'].map(id => ({ id, agentId: 'codex', state: 'idle', cwd: '/tmp', createdAt: '1', updatedAt: '1' }));

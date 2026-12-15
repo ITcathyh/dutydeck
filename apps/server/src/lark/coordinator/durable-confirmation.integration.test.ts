@@ -554,15 +554,18 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     expect(h.broker.listPending()).toEqual([]);
     expect(await h.interactions()).toHaveLength(1);
   });
-  it('does not register a confirmation when cancellation wins a storage-list await before create', async () => {
+  it('does not register a confirmation when cancellation wins the task interaction lookup before create', async () => {
     const h = await harness();
     const workflow = h.coordinator.parts.core.workflows;
-    const list = h.repos.config.list!.bind(h.repos.config);
+    const list = h.repos.config.listByJsonField!.bind(h.repos.config);
     let release!: () => void;
     let entered!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const spy = vi.spyOn(h.repos.config, 'list').mockImplementationOnce(async prefix => { entered(); await gate; return list(prefix); });
+    const spy = vi.spyOn(h.repos.config, 'listByJsonField').mockImplementation(async (prefix, filter) => {
+      if (filter.field === 'taskId' && filter.values.includes('task_registration_lost')) { entered(); await gate; }
+      return list(prefix, filter);
+    });
     const controller = new AbortController();
     const deferred = workflow.defer({ appId: h.record.appId, sessionId: h.sessionId, taskId: 'task_registration_lost', turn: 1, event: h.record.event },
       { sessionId: h.sessionId, question: 'should never register', choices: [{ label: 'Y' }] }, h.record.durable!.snapshot, controller.signal);

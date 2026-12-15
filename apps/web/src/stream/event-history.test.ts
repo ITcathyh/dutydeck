@@ -113,6 +113,29 @@ describe('projected event history', () => {
     expect(completeEventHistory(undefined, [event(1)])).toBeUndefined();
   });
 
+  it('merges and truncates complete history without modifying either source', () => {
+    const first = event(1), last = event(5);
+    const complete = [first, event(3), last];
+    const latest = event(3, 'newest'), recovered = event(4), next = event(6), beyondGap = event(8);
+    const live = [beyondGap, event(3, 'earlier'), recovered, next, latest];
+    Object.freeze(complete);
+    Object.freeze(live);
+    const result = completeEventHistory(complete, live);
+    expect(result).toEqual([first, latest, recovered, last, next]);
+    expect(result?.[0]).toBe(first);
+    expect(result?.[1]).toBe(latest);
+    expect(completeEventHistory(complete, [])).not.toBe(complete);
+    expect(completeEventHistory([beyondGap, first, event(3)], [recovered])).toEqual([first, event(3), recovered]);
+  });
+
+  it('copies an ordered window while sharing its records', () => {
+    const existing = event(1), source = [existing, event(3)];
+    const result = createEventWindow(source);
+    source.push(event(4));
+    expect(result.events).toHaveLength(2);
+    expect(result.events[0]).toBe(existing);
+  });
+
   it('retains history beyond 800 events, sorts and deduplicates by sequence', () => {
     const history = Array.from({ length: 1_205 }, (_, index) => event(index + 1));
     const result = createEventWindow([...[...history].reverse(), event(1, 'updated')]);
@@ -129,6 +152,22 @@ describe('projected event history', () => {
     expect(window.events.map(item => item.sequence)).toEqual(Array.from({ length: 1_207 }, (_, index) => index + 1));
     expect(window.events[1_204]?.data.text).toBe('updated');
     expect(newestSequence(window)).toBe(1_207);
+  });
+
+  it('preserves the old window and its unchanged records when a page replaces and inserts events', () => {
+    const first = event(1), before = event(3), between = event(6), after = event(9), last = event(12);
+    const current = { ...createEventWindow([first, before, event(5), between, after, last], true), highWaterMark: 15 };
+    Object.freeze(current.events);
+    const recovered = event(4), updated = event(5, 'latest'), added = event(8);
+    const incoming = [added, event(5, 'earlier'), recovered, updated];
+    const result = mergeReconciledEvents(current, incoming);
+    expect(result.events).toEqual([first, before, recovered, updated, between, added, after, last]);
+    expect(result.events.at(-1)).toBe(last);
+    expect(result.events[4]).toBe(between);
+    expect(result.previousEvents).toBe(current.events);
+    expect(result.changes).toEqual([recovered, updated, added]);
+    expect(result.highWaterMark).toBe(15);
+    expect(result.hasOlder).toBe(true);
   });
 
   it('keeps the fallback deduplication semantics for NaN sequences', () => {

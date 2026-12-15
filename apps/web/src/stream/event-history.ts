@@ -15,10 +15,27 @@ export type EventWindow = {
 };
 
 export function createEventWindow(events: DockEvent[], hasOlder = false): EventWindow {
-  const bySequence = new Map<number, DockEvent>();
-  for (const event of events) bySequence.set(event.sequence, event);
-  const sorted = [...bySequence.values()].sort((left, right) => left.sequence - right.sequence);
-  return { events: sorted, hasOlder };
+  return { events: orderEvents(events, true), hasOlder };
+}
+
+function orderEvents(events: DockEvent[], copy = false): DockEvent[] {
+  for (let index = 1; index < events.length; index++) {
+    if (events[index - 1]!.sequence < events[index]!.sequence) continue;
+    const bySequence = new Map<number, DockEvent>();
+    for (const event of events) bySequence.set(event.sequence, event);
+    return [...bySequence.values()].sort((left, right) => left.sequence - right.sequence);
+  }
+  return copy ? events.slice() : events;
+}
+
+export function eventIndexAtOrAfter(events: DockEvent[], sequence: number): number {
+  let start = 0, end = events.length;
+  while (start < end) {
+    const middle = start + Math.floor((end - start) / 2);
+    if (events[middle]!.sequence < sequence) start = middle + 1;
+    else end = middle;
+  }
+  return start;
 }
 
 export function mergeLiveEvent(current: EventWindow | undefined, event: DockEvent): EventWindow {
@@ -29,33 +46,29 @@ export function mergeLiveEvent(current: EventWindow | undefined, event: DockEven
 export function mergeReconciledEvents(current: EventWindow | undefined, incoming: DockEvent[]): EventWindow {
   if (!current) return createEventWindow(incoming);
   if (!incoming.length) return current;
-  // SSE batches and API pages are already ordered and unique in the normal
-  // path. Keep that path linear and reserve Map+sort for recovery/malformed
-  // input where deduplication and ordering are actually needed.
-  let ordered = true;
-  for (let index = 1; index < incoming.length; index++) {
-    if (!(incoming[index - 1]!.sequence < incoming[index]!.sequence)) {
-      ordered = false;
-      break;
-    }
-  }
-  const page = ordered
-    ? incoming.slice()
-    : [...new Map(incoming.map(event => [event.sequence, event])).values()].sort((a, b) => a.sequence - b.sequence);
-  if (page[0]!.sequence > (current.events.at(-1)?.sequence ?? -Infinity)) {
-    return { ...current, events: current.events.concat(page), previousEvents: current.events, changes: page };
-  }
-  if (page.at(-1)!.sequence < (current.events[0]?.sequence ?? Infinity)) {
-    return { ...current, events: page.concat(current.events), previousEvents: current.events, changes: page };
-  }
-  const events: DockEvent[] = [];
-  let index = 0;
-  for (const event of current.events) {
-    while (index < page.length && page[index]!.sequence < event.sequence) events.push(page[index++]!);
-    events.push(page[index]?.sequence === event.sequence ? page[index++]! : event);
-  }
-  while (index < page.length) events.push(page[index++]!);
+  const page = orderEvents(incoming, true);
+  const events = mergeOrderedEvents(current.events, page);
   return { ...current, events, previousEvents: current.events, changes: page };
+}
+
+function mergeOrderedEvents(current: DockEvent[], page: DockEvent[]): DockEvent[] {
+  if (!page.length || page[0]!.sequence > (current.at(-1)?.sequence ?? -Infinity)) return current.concat(page);
+  if (page.at(-1)!.sequence < (current[0]?.sequence ?? Infinity)) return page.concat(current);
+  const events = current.slice();
+  // Replayed sequences overwrite only the affected range. Insertions also shift the suffix.
+  let read = eventIndexAtOrAfter(current, page[0]!.sequence);
+  let write = read, index = 0;
+  while (read < current.length && index < page.length) {
+    const event = current[read]!;
+    while (index < page.length && page[index]!.sequence < event.sequence) events[write++] = page[index++]!;
+    events[write++] = page[index]?.sequence === event.sequence ? page[index++]! : event;
+    read++;
+  }
+  if (write !== read) {
+    while (read < current.length) events[write++] = current[read++]!;
+  }
+  while (index < page.length) events[write++] = page[index++]!;
+  return events;
 }
 
 export const newestSequence = (window: EventWindow | undefined) => Math.max(window?.highWaterMark ?? 0, window?.events.at(-1)?.sequence ?? 0);
@@ -88,10 +101,16 @@ export async function loadHistoryRange(sessionId: string, after: number, through
 export function completeEventHistory(complete: DockEvent[] | undefined, live: DockEvent[]): DockEvent[] | undefined {
   if (!complete) return undefined;
   const through = complete.at(-1)?.sequence ?? 0;
-  const events: DockEvent[] = [];
-  for (const event of mergeReconciledEvents(createEventWindow(complete), live).events) {
-    if (event.sequence > through && event.sequence !== (events.at(-1)?.sequence ?? 0) + 1) break;
-    events.push(event);
+  const history = orderEvents(complete);
+  const page = orderEvents(live);
+  const events = mergeOrderedEvents(history, page);
+  const start = history === complete && page === live ? eventIndexAtOrAfter(events, through) : 0;
+  for (let index = start; index < events.length; index++) {
+    const sequence = events[index]!.sequence;
+    if (sequence > through && sequence !== (events[index - 1]?.sequence ?? 0) + 1) {
+      events.length = index;
+      break;
+    }
   }
   return events;
 }

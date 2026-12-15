@@ -40,4 +40,18 @@ describe('matter storage and schema 44', () => {
       expect(repos.matters!.links(derived.id)).toEqual(expect.arrayContaining([expect.objectContaining({ refId: 'derived', relation: 'handoff' })]));
     } finally { repos.close(); }
   });
+  it('matches individual matter and ordered link reads for the requested sessions', () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const matters = repos.matters!;
+      const first = matters.ensureSession({ sessionId: 'source', title: 'first task', originMessageId: 'om_source' });
+      matters.ensureSession({ sessionId: 'child', sourceSessionId: 'source', title: 'follow-up' });
+      matters.ensureSession({ sessionId: 'unrelated', title: 'other matter' });
+      matters.link({ matterId: first.id, kind: 'task', refId: 'task', relation: 'created_in' });
+      const expected = { matter: matters.find('session', 'child'), links: matters.links(first.id) };
+      expect(matters.listBySessions!(['missing', 'child', 'child'])).toEqual(new Map([['child', expected]]));
+      expect(matters.listBySessions!(['source', 'child'])).toEqual(new Map([['child', expected], ['source', expected]]));
+      expect(matters.listBySessions!([])).toEqual(new Map());
+    } finally { repos.close(); }
+  });
 });

@@ -370,6 +370,31 @@ describe('task execution ledger',()=>{
     expect(repos.execution.getAttemptEvents(active.attemptId).some(e=>(e.data as any).text==='new')).toBe(false);
     expect(repos.execution.getAttemptEvents(next.attemptId).some(e=>(e.data as any).text==='old')).toBe(false);
   });
+  it('projects turn output before paging while preserving event identities and JSON values', () => {
+    const { x, repos } = ready();
+    const attempt = claimed(x);
+    const fence = af(attempt);
+    const before = x.appendEvent(fence, { id: 'before', type: 'status', data: {} });
+    x.appendEvent(fence, { id: 'screen', type: 'raw_terminal', data: { text: 'screen' } });
+    const tool = x.appendEvent(fence, { id: 'call', type: 'tool_call', data: { id: 12, status: null }, raw: 'fixture' });
+    const thought = x.appendEvent(fence, { id: 'thought', type: 'thinking', data: { text: 'thought' } });
+    const result = x.appendEvent(fence, { id: 'result', type: 'tool_result', data: { output: 'tool output' } });
+    const text = x.appendEvent(fence, { id: 'answer', type: 'text', data: { text: 'final answer' } });
+    const data = { state: 'confirmation_deferred', askId: 'confirmation' };
+    x.appendEvent(fence, { id: 'deferred:other-attempt', type: 'status', data });
+    const deferred = x.appendEvent(fence, { id: `deferred:${attempt.attemptId}`, type: 'status', data });
+
+    const { raw: _raw, ...toolWithoutRaw } = tool;
+    const read = (window: Parameters<typeof repos.execution.getAttemptEvents>[1]) =>
+      repos.execution.getAttemptEvents(attempt.attemptId, { ...window, projection: 'turnOutput' });
+    expect(read({ afterSequence: before.sequence, limit: 2 })).toEqual([toolWithoutRaw, { ...thought, data: {} }]);
+    expect(read({ afterSequence: thought.sequence, limit: 3 })).toEqual([{ ...result, data: {} }, text, deferred]);
+    expect(read({ beforeSequence: deferred.sequence, direction: 'backward', limit: 2 })).toEqual([{ ...result, data: {} }, text]);
+    expect(repos.execution.getAttemptEvents(attempt.attemptId, { afterSequence: before.sequence })).toEqual([
+      expect.objectContaining({ id: 'screen' }), tool, thought, result, text,
+      expect.objectContaining({ id: 'deferred:other-attempt' }), deferred
+    ]);
+  });
   it('never treats cancellation of an unclaimed Task as an Attempt and fixes interrupt targets',()=>{
     const {x,repos}=ready();const a=claimed(x);const second=accepted(x,'two').task!;
     const operation={operationId:'promote',actor:{kind:'installation_owner' as const,id:'installation_owner' as const},interrupt:true};

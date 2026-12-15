@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
 import { sha256Hex as hash } from '../platform/hash.js';
 import { constants, realpathSync, statSync } from 'node:fs';
 import { link, mkdir, open, realpath, unlink, type FileHandle } from 'node:fs/promises';
@@ -26,8 +27,17 @@ const linux = () => { if (process.platform !== 'linux' || !constants.O_NOFOLLOW 
 const openFlags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
 const descriptorPath = (file: FileHandle) => `/proc/self/fd/${file.fd}`;
 const safeName = (name: string) => name.replace(/[\x00-\x1f\x7f/\\]/g, '_').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '_').slice(0, 180).replace(/[\uD800-\uDBFF]$/, '_') || 'artifact';
-function textOf(data: Buffer): string | undefined {
-  try { const text = new TextDecoder('utf-8', { fatal: true }).decode(data); return /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text) ? undefined : text; } catch { return undefined; }
+const forbiddenControls = Array.from({ length: 0x20 }, (_, byte) => byte).filter(byte => byte !== 0x09 && byte !== 0x0a && byte !== 0x0d);
+function isText(data: Buffer): boolean {
+  if (!isUtf8(data)) return false;
+  // ASCII controls are single-byte characters in valid UTF-8. Search one
+  // byte window at a time so each search can reuse the same cached bytes.
+  const chunkBytes = 16 * 1024;
+  for (let start = 0; start < data.length; start += chunkBytes) {
+    const chunk = data.subarray(start, start + chunkBytes);
+    for (const control of forbiddenControls) if (chunk.indexOf(control) >= 0) return false;
+  }
+  return true;
 }
 
 /** Descriptor-relative traversal rejects every symlink below the trusted root. */
@@ -144,13 +154,14 @@ export class ArtifactSnapshots {
       await directory.chmod(0o700);
       const temporary = `${descriptorPath(directory)}/.tmp-${randomUUID()}`;
       const file = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-      try { await file.writeFile(data); await file.sync(); } finally { await file.close(); }
-      try { await link(temporary, `${descriptorPath(directory)}/${id}.bin`); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      finally { await unlink(temporary); }
+      try {
+        try { await file.writeFile(data); await file.sync(); } finally { await file.close(); }
+        try { await link(temporary, `${descriptorPath(directory)}/${id}.bin`); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      } finally { await unlink(temporary); }
       await directory.sync();
     } finally { await directory?.close(); await parent.close(); }
-    const metadata: ArtifactSnapshot = { version: 1, id, sessionId, ...input, size: data.length, sha256, capturedAt: new Date().toISOString(), mimeType: textOf(data) === undefined ? 'application/octet-stream' : 'text/plain', name: safeName(ref.name || basename(path)) };
+    const metadata: ArtifactSnapshot = { version: 1, id, sessionId, ...input, size: data.length, sha256, capturedAt: new Date().toISOString(), mimeType: isText(data) ? 'text/plain' : 'application/octet-stream', name: safeName(ref.name || basename(path)) };
     if (!await this.repos.config.compareAndSet!(storageKey, undefined, JSON.stringify(metadata))) {
       const winner = await this.repos.config.get(storageKey);
       if (!winner) fail('ARTIFACT_STORAGE_CONFLICT', '快照记录已变化，请重试。', 409);
@@ -176,7 +187,11 @@ export class ArtifactSnapshots {
   }
   async preview(sessionId: string, id: string) {
     const { snapshot, data } = await this.read(sessionId, id);
-    const text = snapshot.mimeType === 'text/plain' ? textOf(data) : undefined;
-    return { snapshot, ...(text === undefined ? {} : { text: text.slice(0, artifactPreviewLimit) }), truncated: text !== undefined && text.length > artifactPreviewLimit };
+    if (snapshot.mimeType !== 'text/plain' || !isText(data)) return { snapshot, truncated: false };
+    // Allow three bytes per UTF-16 code unit, including one extra unit to detect
+    // truncation and three bytes each for a BOM and an incomplete final character.
+    const prefixBytes = 3 * (artifactPreviewLimit + 3);
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, prefixBytes), { stream: data.length > prefixBytes });
+    return { snapshot, text: text.slice(0, artifactPreviewLimit), truncated: text.length > artifactPreviewLimit };
   }
 }

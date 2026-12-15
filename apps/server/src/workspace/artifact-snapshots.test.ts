@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, stat, readdir, appendFile, rename, truncate } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, stat, readdir, appendFile, rename, truncate, open, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -114,6 +114,28 @@ it('allows the exact size limit and distinguishes growth past the limit from oth
   expect(snapshot.size).toBe(artifactSnapshotLimit);
 });
 
+it.each(['writeFile', 'sync'] as const)('removes its temporary blob after %s fails and can retry', async failingMethod => {
+  const f = await fixture(); const source = join(f.cwd, 'report.txt');
+  await writeFile(source, 'snapshot data'); const ref = await f.reference(source);
+  const handle = await open(source);
+  const methods: Pick<FileHandle, 'writeFile' | 'sync'> = Object.getPrototypeOf(handle);
+  const write = handle.writeFile;
+  await handle.close();
+  const failure = new Error('simulated snapshot write failure');
+  const failed = failingMethod === 'sync' ? vi.spyOn(methods, 'sync').mockRejectedValueOnce(failure)
+    : vi.spyOn(methods, 'writeFile').mockImplementationOnce(async function (this: FileHandle) {
+      await write.call(this, 'partially written data');
+      throw failure;
+    });
+  await expect(f.snapshots.capture('s', ref)).rejects.toBe(failure);
+  failed.mockRestore();
+  expect(await readdir(f.snapshots.directory)).toEqual([]);
+  expect(await f.snapshots.list('s')).toEqual([]);
+  const snapshot = await f.snapshots.capture('s', ref);
+  expect(await readdir(f.snapshots.directory)).toEqual([`${snapshot.id}.bin`]);
+  expect((await f.snapshots.read('s', snapshot.id)).data.toString()).toBe('snapshot data');
+});
+
 it('verifies every stored blob, fails closed for corrupt/missing manifests and files, and bounds previews including empty and binary files', async () => {
   const f = await fixture(); const source = join(f.cwd, 'report.svg'); await writeFile(source, '<svg onload="alert(1)">' + 'a'.repeat(artifactPreviewLimit * 2));
   const ref = await f.reference(source); const snapshot = await f.snapshots.capture('s', ref);
@@ -127,6 +149,40 @@ it('verifies every stored blob, fails closed for corrupt/missing manifests and f
   await f.repos.config.set(key, '{invalid'); await expect(f.snapshots.read('s', snapshot.id)).rejects.toMatchObject({ code: 'ARTIFACT_METADATA_INVALID' });
   await writeFile(source, Buffer.alloc(0)); const empty = await f.snapshots.capture('s', ref); expect(empty.size).toBe(0); expect((await f.snapshots.preview('s', empty.id)).text).toBe('');
   await writeFile(source, Buffer.from([0, 1, 2])); const binary = await f.snapshots.capture('s', ref); expect(binary.mimeType).toBe('application/octet-stream'); expect((await f.snapshots.preview('s', binary.id)).text).toBeUndefined();
+});
+
+it('validates all UTF-8 bytes while preserving BOM and UTF-16 preview behavior', async () => {
+  const f = await fixture(); const source = join(f.cwd, 'report.txt'); const ref = await f.reference(source);
+  const split = 'x'.repeat(artifactPreviewLimit - 1) + '🙂\t\n\r\x7f';
+  await writeFile(source, split);
+  const snapshot = await f.snapshots.capture('s', ref);
+  expect(snapshot.mimeType).toBe('text/plain');
+  expect(await f.snapshots.preview('s', snapshot.id)).toEqual({ snapshot, text: split.slice(0, artifactPreviewLimit), truncated: true });
+  await writeFile(join(f.snapshots.directory, `${snapshot.id}.bin`), split.slice(0, -1) + 'y');
+  await expect(f.snapshots.preview('s', snapshot.id)).rejects.toMatchObject({ code: 'ARTIFACT_INTEGRITY_FAILED' });
+
+  const withBom = '\uFEFFstart\uFEFF\t\n\r\x7f\ufffd';
+  await writeFile(source, withBom);
+  const bom = await f.snapshots.capture('s', ref);
+  expect(bom.mimeType).toBe('text/plain');
+  expect(await f.snapshots.preview('s', bom.id)).toEqual({ snapshot: bom, text: withBom.slice(1), truncated: false });
+
+  const threeByteText = '界'.repeat(artifactPreviewLimit);
+  for (const trailing of ['', '界🙂']) {
+    await writeFile(source, '\uFEFF' + threeByteText + trailing);
+    const large = await f.snapshots.capture('s', ref);
+    expect(await f.snapshots.preview('s', large.id)).toEqual({ snapshot: large, text: threeByteText, truncated: Boolean(trailing) });
+  }
+
+  for (const tail of [Buffer.from([0xe2, 0x82]), Buffer.from('x\x0bx\n')]) {
+    await writeFile(source, Buffer.concat([Buffer.alloc(artifactPreviewLimit * 2, 'a'), tail]));
+    const binary = await f.snapshots.capture('s', ref);
+    expect(binary.mimeType).toBe('application/octet-stream');
+    // A stored text MIME type must not bypass validation of bytes beyond the preview.
+    const labeledAsText = { ...binary, mimeType: 'text/plain' };
+    await f.repos.config.set(artifactSnapshotPrefix + binary.id, JSON.stringify(labeledAsText));
+    expect(await f.snapshots.preview('s', binary.id)).toEqual({ snapshot: labeledAsText, truncated: false });
+  }
 });
 
 it('serves real HTTP capture/preview/attachment bytes only with owner plus session access; share/task credentials and client paths are rejected', async () => {

@@ -291,6 +291,32 @@ it('refreshes tasks when a gap recovers a missed task event, without refreshing 
   } finally { view.unmount(); client.clear(); }
 });
 
+it('skips task refreshes for a replayed batch and refreshes once when it fills a cached hole', async () => {
+  const size = 1_200, hole = 990;
+  const history = Array.from({ length: size }, (_, index) => event(index + 1)).filter(item => item.sequence !== hole);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['events', 's1'], createEventWindow(history));
+  const invalidations = vi.spyOn(client, 'invalidateQueries');
+  const taskEvent = (sequence: number): DockEvent => ({ ...event(sequence), type: 'task', data: { revision: sequence } });
+  const events = () => client.getQueryData<ReturnType<typeof createEventWindow>>(['events', 's1'])!.events;
+  function Harness() { useSessionStream('s1', 'r1', true); return null; }
+  const view = render(<QueryClientProvider client={client}><Harness/></QueryClientProvider>);
+  try {
+    act(() => {
+      for (let sequence = size; sequence > size - 200; sequence--) MockEventSource.instances[0]!.emit('task', taskEvent(sequence));
+    });
+    await waitFor(() => expect(events().at(-1)).toEqual(taskEvent(size)));
+    expect(invalidations).not.toHaveBeenCalled();
+    act(() => {
+      MockEventSource.instances[0]!.emit('task', taskEvent(size));
+      MockEventSource.instances[0]!.emit('task', taskEvent(hole));
+    });
+    await waitFor(() => expect(events()[hole - 1]).toEqual(taskEvent(hole)));
+    expect(events()).toHaveLength(size);
+    expect(invalidations.mock.calls).toEqual([[{ queryKey: ['tasks', 's1'], exact: true }, { cancelRefetch: false }]]);
+  } finally { view.unmount(); client.clear(); }
+});
+
 it('applies recovered status metadata without regressing a newer live status', async () => {
   const earlier: DockEvent = { ...event(11), type: 'status', data: { state: 'thinking', model: 'new-model' } };
   let recover!: (events: DockEvent[]) => void;

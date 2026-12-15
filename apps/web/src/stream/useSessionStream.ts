@@ -2,7 +2,7 @@ import { queryKeys } from '../queries';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, type Session } from '../api';
-import { EVENT_PAGE_SIZE, mergeReconciledEvents, newestSequence, type EventWindow } from './event-history';
+import { EVENT_PAGE_SIZE, eventIndexAtOrAfter, mergeReconciledEvents, newestSequence, type EventWindow } from './event-history';
 import { Backoff, SessionStream, applyStatusEvent, type StreamStatus } from './sse';
 import { recordSessionStatusUpdates } from '../queries/session-list';
 
@@ -56,19 +56,20 @@ export function useSessionStream(sessionId: string | undefined, runId: string | 
     const applyEvents = (batch: import('../api').DockEvent[]) => {
       if (!batch.length) return;
       const cached = qc.getQueryData<EventWindow>(queryKeys.events(sessionId));
+      const cachedEvents = cached?.events ?? [];
       let statuses = batch.filter(event => event.type === 'status');
       if (statuses.length) {
         const firstStatus = Math.min(...statuses.map(event => event.sequence));
         // A recovered older status may contain metadata absent from later live statuses.
         // The cached window is sorted by sequence, so only its suffix after firstStatus is scanned.
         const later: import('../api').DockEvent[] = [];
-        const cachedEvents = cached?.events ?? [];
         for (let index = cachedEvents.length - 1; index >= 0 && cachedEvents[index]!.sequence > firstStatus; index--) {
           if (cachedEvents[index]!.type === 'status') later.push(cachedEvents[index]!);
         }
         statuses = [...statuses, ...later.reverse()].sort((a, b) => a.sequence - b.sequence);
       }
-      const newTask = batch.some(event => event.type === 'task' && !cached?.events.some(item => item.sequence === event.sequence));
+      const newTask = batch.some(event => event.type === 'task'
+        && cachedEvents[eventIndexAtOrAfter(cachedEvents, event.sequence)]?.sequence !== event.sequence);
       qc.setQueryData<EventWindow>(queryKeys.events(sessionId), current => mergeReconciledEvents(current, batch));
       if (statuses.length) qc.setQueryData<Session[]>(queryKeys.sessions(), current => current?.map(session => {
         if (session.id !== sessionId) return session;
