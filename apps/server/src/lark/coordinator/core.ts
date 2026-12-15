@@ -217,8 +217,8 @@ export class LarkCoordinatorCore {
   }
   async confirmationInputAllowed(inbox: LarkInboxRecord | undefined) {
     if (!inbox?.event.messageId.startsWith('confirmation_') || !inbox.workflowRequestId) return true;
-    const record = (await this.workflows.list(inbox.appId)).find(item => item.id === inbox.workflowRequestId && item.durable);
-    const allowed = Boolean(record && ['resolving', 'answered'].includes(record.state) && inbox.sessionId === record.sessionId
+    const record = await this.workflows.get(inbox.appId, inbox.workflowRequestId);
+    const allowed = Boolean(record && record.id === inbox.workflowRequestId && record.durable && ['resolving', 'answered'].includes(record.state) && inbox.sessionId === record.sessionId
       && inbox.event.senderOpenId === record.actorId && record.actorId && await this.confirmationAvailable(record)
       && await this.authorizeInteraction(record, record.actorId, 'run.interrupt'));
     if (!allowed) {
@@ -259,9 +259,10 @@ export class LarkCoordinatorCore {
 
   async prepareConfirmationTitle(task: LarkTask) {
     if (task.config.adhdMode !== true || !task.id.startsWith('confirmation_')) return;
-    const record = (await this.workflows.list(task.config.appId)).find(item => item.durable
-      && item.id === task.inbox?.workflowRequestId && task.id === `confirmation_${item.id}` && item.sessionId === task.inbox?.sessionId);
-    const original = record?.durable?.snapshot?.prompt;
+    const requestId = task.inbox?.workflowRequestId;
+    const record = requestId ? await this.workflows.get(task.config.appId, requestId) : undefined;
+    const original = record && record.id === requestId && task.id === `confirmation_${record.id}` && record.sessionId === task.inbox?.sessionId
+      ? record.durable?.snapshot?.prompt : undefined;
     task.displayName = typeof original === 'string' && original.trim() && !original.startsWith('持久确认记录 ID：')
       ? larkTaskTitle(original, task.config.name) : '已确认';
   }

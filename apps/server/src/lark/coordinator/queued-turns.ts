@@ -233,8 +233,9 @@ export class LarkQueuedTurns {
   async respondFromQueuedCard(claim: { taskId: unknown; turn: unknown }, approval: Record<string, unknown>, operatorOpenId: string | undefined,
     cardMessageId: string | undefined, submit: () => Promise<{ type: string; content: string }>): Promise<{ type: string; content: string }> {
     const task = cardMessageId ? [...this.state.tasks.values()].find(item => item.cardMessageId === cardMessageId) : undefined;
-    const record = task ? (await this.parts.core.workflows.list(task.config.appId)).find(item => item.id === String(approval.request_id ?? '')) : undefined;
-    if (!task || !record || !operatorOpenId || claim.taskId !== task.id || String(claim.turn ?? '') !== String(task.turn) || task.state !== 'queued'
+    const requestId = task ? String(approval.request_id ?? '') : '';
+    const record = task ? await this.parts.core.workflows.get(task.config.appId, requestId) : undefined;
+    if (!task || !record || record.id !== requestId || !operatorOpenId || claim.taskId !== task.id || String(claim.turn ?? '') !== String(task.turn) || task.state !== 'queued'
       || task.event.senderOpenId !== operatorOpenId || !task.sessionId || task.sessionId !== record.sessionId) return submit();
     const confirmation = approval.dutydeck_workflow === 'approve' && isShortConfirmation(withoutLeadingBotMention(task.prompt, task.config.name))
       && record.kind === 'permission' && record.state === 'pending' && String(approval.generation ?? '') === record.boot
