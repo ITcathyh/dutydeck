@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor as waitForImpl, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { permissionOperation } from '@dutydeck/shared';
 import App from './App';
 import { api, type DockEvent, type Session } from '../api';
 import * as composerUtils from '../composer/composer-utils';
@@ -48,7 +49,7 @@ function mockAppApi(sessions: Session[]) {
   vi.spyOn(api, 'agents').mockResolvedValue([{ id: 'codex', name: 'Codex', protocol: 'acp', permissionMode: 'ask' }]);
   vi.spyOn(api, 'sessions').mockResolvedValue(sessions);
   vi.spyOn(api, 'runSummaries').mockResolvedValue(['s1', 's2'].map(id => ({ sessionId: id, taskId: `task-${id}`, prompt: `任务 ${id}`, status: 'running', queuedCount: 0, updatedAt: sessions[0]!.updatedAt })));
-  vi.spyOn(api, 'events').mockImplementation(async id => [{ id: `event-${id}`, sequence: 1, type: 'permission_request', timestamp: '2026-10-23T00:00:00Z', data: { id: `permission-${id}`, title: `授权 ${id}`, status: 'pending' } }]);
+  vi.spyOn(api, 'events').mockResolvedValue([]);
   vi.spyOn(api, 'tasks').mockResolvedValue([]);
   vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
   vi.spyOn(api, 'skills').mockResolvedValue([]);
@@ -68,16 +69,21 @@ function mockAppApi(sessions: Session[]) {
 }
 
 it('keeps the permission callback stable while typing and targets the selected session after navigation', async () => {
-  const sessions: Session[] = ['s1', 's2', 'background'].map(id => ({ id, agentId: 'codex', state: 'waiting_permission', cwd: `/tmp/${id}`, runId: `run-${id}`, permissionMode: 'ask', createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', ...(id === 'background' ? { source: 'work_item' } : {}) }));
+  const sessions: Session[] = ['s1', 's2', 'background'].map(id => ({ id, agentId: 'codex', state: 'waiting_for_permission', cwd: `/tmp/${id}`, runId: `run-${id}`, permissionMode: 'ask', createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', ...(id === 'background' ? { source: 'work_item' } : {}) }));
   window.history.replaceState(null, '', '/sessions/s1');
   mockAppApi(sessions);
   const historicalOutline = { turns: [{ id: 'old-summary', taskId: 'old-task', firstSequence: 1, lastSequence: 5, timestamp: '', status: 'completed', prompt: { text: '旧历史指令', truncated: false }, output: { text: '旧历史结果', truncated: false }, toolCount: 0, artifactReferences: [] }], highWaterMark: 6, liveAfter: 5 };
   vi.mocked(api.sessionHistory).mockImplementation(async id => id === 's1' ? historicalOutline : { turns: [], highWaterMark: 1, liveAfter: 0 });
-  vi.mocked(api.events).mockImplementation(async id => [{ id: 'event-' + id, sequence: id === 's1' ? 6 : 1, type: 'permission_request', timestamp: '2026-10-23T00:00:00Z', data: { id: 'permission-' + id, title: '授权 ' + id, status: 'pending' } }]);
+  const command = 'pnpm test -- auth';
+  vi.mocked(api.events).mockImplementation(async id => [{
+    id: `event-${id}`, sequence: id === 's1' ? 6 : 1, type: 'permission_request', timestamp: '2026-10-23T00:00:00Z',
+    data: { id: `permission-${id}`, title: `授权 ${id}`, status: 'pending', operation: permissionOperation('acp_tool_call', 'execute', { command: id === 's2' ? `${command} ${'x'.repeat(1300)}` : command }, []) }
+  }]);
   const permission = vi.spyOn(api, 'permission').mockResolvedValue({});
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
   await screen.findByText('授权 s1');
+  expect(screen.getByText(command)).toBeTruthy();
   await waitFor(() => expect(client.isFetching()).toBe(0));
   const initialCallback = timelineRenders.at(-1)!.onResolvePermission;
   expect(initialCallback).toBeTypeOf('function');
@@ -96,7 +102,10 @@ it('keeps the permission callback stable while typing and targets the selected s
   await userEvent.click(within(navigation).getByRole('button', { name: /任务 s2/ }));
   await screen.findByText('授权 s2');
   expect(timelineRenders.at(-1)!.onResolvePermission).not.toBe(initialCallback);
-  await userEvent.click(within(screen.getByRole('complementary', { name: '权限审批' })).getByRole('button', { name: '拒绝' }));
+  const secondCard = within(screen.getByRole('complementary', { name: '权限审批' }));
+  expect(secondCard.getByText(/操作或范围未完整展示/)).toBeTruthy();
+  expect(secondCard.queryByRole('button', { name: '允许本次' })).toBeNull();
+  await userEvent.click(secondCard.getByRole('button', { name: '拒绝' }));
   await waitFor(() => expect(permission).toHaveBeenLastCalledWith('s2', 'permission-s2', false));
 
   act(() => {
@@ -107,6 +116,10 @@ it('keeps the permission callback stable while typing and targets the selected s
   expect(timelineRenders.at(-1)!.activeSessionId).toBe('background');
   expect(timelineRenders.at(-1)!.onResolvePermission).toBeUndefined();
   expect(screen.queryByRole('button', { name: '允许本次' })).toBeNull();
+  const backgroundCard = within(screen.getByRole('complementary', { name: '权限审批' }));
+  expect(backgroundCard.getByText(command)).toBeTruthy();
+  expect(backgroundCard.getByText('等待当前操作者处理')).toBeTruthy();
+  expect(backgroundCard.queryByRole('button')).toBeNull();
   expect(permission).toHaveBeenCalledTimes(2);
 });
 

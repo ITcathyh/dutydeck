@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { workPlanSchema, type WorkItem } from '@dutydeck/shared';
-import { api, type Agent, type Session, type Task } from '../api';
+import { permissionOperation, workPlanSchema, type WorkItem } from '@dutydeck/shared';
+import { api, type Agent, type Session, type Task, type WorkItemRequest } from '../api';
 import { WorkItemProgress } from './WorkItemProgress';
 import { WorkItemsPanel } from './WorkItemsPanel';
 import { TimelineView } from '../timeline/TimelineView';
@@ -242,10 +242,16 @@ describe('WorkItemProgress', () => {
   });
   it('shows authorization arriving on the same running status even while collapsed', async () => {
     const view = mount(); await userEvent.click(await screen.findByRole('button', { name: '收起目标：调查目标' }));
-    await act(async () => view.qc.setQueryData(['work-item-requests', 's1', 'w1'], [{ stepId: 'research', sessionId: 'child/2', taskId: 'task2', requestId: 'request2', kind: 'permission', text: '允许读取目录？' }]));
+    const request: WorkItemRequest = {
+      stepId: 'research', sessionId: 'child/2', taskId: 'task2', requestId: 'request2', kind: 'permission', text: '允许读取目录？',
+      operation: permissionOperation('acp_tool_call', 'read', { path: 'fixtures/' }, [])
+    };
+    await act(async () => view.qc.setQueryData(['work-item-requests', 's1', 'w1'], [request]));
     expect(await screen.findByText('需要操作授权 · 独立分析：允许读取目录？')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: '查看详情 / 处理' }));
-    expect(await screen.findByRole('button', { name: '批准此操作' })).toBeTruthy(); expect(view.fetchRequests).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/资源：fixtures\//)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '批准此操作' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(view.fetchRequests).toHaveBeenCalledTimes(1);
   });
   it('shows request errors with retry, and failed goal refresh as stale data', async () => {
     const view = mount(); await screen.findByRole('article');

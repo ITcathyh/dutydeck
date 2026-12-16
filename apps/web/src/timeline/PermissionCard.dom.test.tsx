@@ -84,9 +84,13 @@ describe('PermissionCard', () => {
   });
 
   it('never offers a decision for an expired request', () => {
-    render(<PermissionCard event={permission('expired')} onResolve={vi.fn()}/>);
+    const onResolve = vi.fn();
+    const view = render(<PermissionCard event={permission('pending')} onResolve={onResolve}/>);
+    expect((screen.getByRole('button', { name: '允许本次' }) as HTMLButtonElement).disabled).toBe(false);
+    view.rerender(<PermissionCard event={permission('expired')} onResolve={onResolve}/>);
     expect(screen.getByText('已失效')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
+    expect(onResolve).not.toHaveBeenCalled();
   });
 
   it('resolved 审批只读且不再展示操作', () => {
