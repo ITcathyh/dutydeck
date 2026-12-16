@@ -2,7 +2,7 @@ import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { sha256Hex as digest } from '../../platform/hash.js';
 import { oneLine } from '../../platform/text.js';
 import { createWorkbenchFetch } from '../../platform/workbench-fetch.js';
-import { RuntimeError, parseLarkSourceId, type AcceptedTask, type RepositoryBundle, type WorkItem, type WorkPlan } from '@dutydeck/shared';
+import { RuntimeError, canApproveOperation, permissionDetails, parseLarkSourceId, type AcceptedTask, type RepositoryBundle, type WorkItem, type WorkPlan } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { workPlanDigest, type WorkItemService } from '../../work/work-items.js';
 import { leaderReviewStepId, leaderReviewTitle } from '../../work/leader-delegation.js';
@@ -73,6 +73,7 @@ const parseNoticeClaim = (value: string | undefined) => {
 };
 
 export interface WorkItemElementOptions {
+  privateChat?: boolean;
   /** agentId → 显示名（来自 runtime.listAgents）；缺失或与 id 相同则只显示 agentId。 */
   agentNames?: Record<string, string>;
   /** Leader 模式目标里 Leader 已经替用户定下、回给 Worker 的事：最近几条和总数。 */
@@ -267,6 +268,15 @@ export function composeWorkPlan(segments: string[], agents: string[]): WorkPlan 
   };
 }
 
+// 目标卡此前只有标题，不能把执行目录、命令和宿主机绝对路径扩散到群里。
+const workPermissionDetails = (request: WorkItemRequest, privateChat = false) => {
+  const operation = request.operation;
+  if (!canApproveOperation(operation)) return undefined;
+  if (privateChat) return permissionDetails(operation);
+  if (!operation?.resource || operation.cwd || operation.command
+    || /^(?:[\\/~]|[A-Za-z]:)|(?:^|[\\/])\.\.(?:[\\/]|$)|:\/\//.test(operation.resource)) return undefined;
+  return permissionDetails(operation);
+};
 export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [], options: WorkItemElementOptions = {}) {
   const action = (operation: string, label: string, extra = {}) => ({
     tag: 'button', text: { tag: 'plain_text', content: label }, type: ['show', 'confirm'].includes(operation) ? 'primary' : 'default',
@@ -356,8 +366,12 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
       ...leader.suggestion ? [`建议：${leader.suggestion}`] : [], ...leader.ifNoReply ? [`不回复时：${leader.ifNoReply}`] : []] : [];
     elements.push({ tag: 'markdown', content: `**${request.kind === 'permission' ? '工具授权' : 'Agent 提问'} · ${request.stepId}**\n${neutralizeCardTags(request.text.slice(0, 4000))}${note.length ? `\n\n${neutralizeCardTags(note.join('\n').slice(0, 3000))}` : ''}` });
     const extra = { step_id: request.stepId, request_id: request.requestId, task_id: request.taskId, request_kind: request.kind };
-    if (request.kind === 'permission') elements.push(action('respond', '批准本次调用', { ...extra, answer: 'approve' }), action('respond', '拒绝本次调用', { ...extra, answer: 'reject' }));
-    else {
+    if (request.kind === 'permission') {
+      const details = workPermissionDetails(request, options.privateChat);
+      elements.push({ tag: 'div', element_id: `workflow_permission_details_${elements.length}`, text: { tag: 'plain_text', content: details ?? '操作或范围未完整展示，不能在此批准。请在 Web 查看完整申请，或拒绝并让 Agent 拆分重提。' } });
+      if (details) elements.push(action('respond', '批准本次调用', { ...extra, answer: 'approve', disclosure: digest(details) }));
+      elements.push(action('respond', '拒绝本次调用', { ...extra, answer: 'reject' }));
+    } else {
       elements.push({ tag: 'markdown', content: `回复：\`/work respond ${item.id} ${request.stepId} ${request.requestId} 你的回答\`` });
       elements.push(answerForm('work_respond', `${item.id}_${request.stepId}_${request.requestId}`, '输入回答内容', '提交回答',
         { dutydeck_work_item: 'respond', work_id: item.id, parent_session_id: item.parentSessionId, revision: item.revision, ...extra }));
@@ -478,7 +492,14 @@ export class LarkWorkbench {
       : 'running' as const;
   }
 
-  private async cardInput(item: WorkItem, config: StoredLarkConfig, requests: WorkItemRequest[]) {
+  private async isPrivateChat(item: WorkItem, appId: string, chatId?: string) {
+    const session = await this.runtime.getSession(item.parentSessionId);
+    const source = parseLarkSourceId(session?.sourceId);
+    return session?.source === 'lark' && source.chatType === 'p2p' && source.appId === appId && !!chatId && source.chatId === chatId;
+  }
+
+  private async cardInput(item: WorkItem, config: StoredLarkConfig, requests: WorkItemRequest[], chatId?: string) {
+    const privateChat = requests.some(request => request.kind === 'permission') && await this.isPrivateChat(item, config.appId, chatId);
     return {
       state: this.cardState(item),
       // 待确认不是「执行中」：换标题、去掉转圈图标、转成停下来等人的色带，卡头别和卡身说反话。
@@ -486,7 +507,7 @@ export class LarkWorkbench {
       ...(reviewStatusLabel(item) ? { statusLabel: reviewStatusLabel(item) } : {}),
       readOnly: true, retryable: false, taskId: item.id, taskName: item.title, sessionId: item.parentSessionId,
       // S7：有配置就透传 Web 出口，未配置时 buildLarkCard 不渲染，不做公网兜底。
-      webBaseUrl: config.webBaseUrl, elements: workItemElements(item, requests, { agentNames: await this.agentNames(), leaderDecisions: this.options.leaderDecisions?.(item.id) })
+      webBaseUrl: config.webBaseUrl, elements: workItemElements(item, requests, { privateChat, agentNames: await this.agentNames(), leaderDecisions: this.options.leaderDecisions?.(item.id) })
     };
   }
 
@@ -499,7 +520,7 @@ export class LarkWorkbench {
   }
 
   private async send(item: WorkItem, target: Target, config: StoredLarkConfig, key: string, requests: WorkItemRequest[] = []) {
-    const result = await sendLarkResult(this.client(config), target, { ...(await this.cardInput(item, config, requests)), idempotencyKey: key }, this.options.log, this.repos.config, undefined, { allowConcurrent: true });
+    const result = await sendLarkResult(this.client(config), target, { ...(await this.cardInput(item, config, requests, target.chatId)), idempotencyKey: key }, this.options.log, this.repos.config, undefined, { allowConcurrent: true });
     this.assertOpen();
     await this.saveWorkMapping(config.appId, result.messageId, item, target.chatId);
     // 只有真推出去的新卡才登记；心跳原位更新旧卡不算，免得首条授权发送失败后被当成「已经推过」。
@@ -517,7 +538,7 @@ export class LarkWorkbench {
 
   /** PATCH 指定消息整卡覆盖；不可 PATCH（超长结果/平台失败）时返回 false 交调用方回退发新卡。 */
   private async patchWorkCard(item: WorkItem, chatId: string, config: StoredLarkConfig, messageId: string, requests: WorkItemRequest[]) {
-    const patched = await patchLarkCard(this.client(config), { messageId }, await this.cardInput(item, config, requests), this.options.log,
+    const patched = await patchLarkCard(this.client(config), { messageId }, await this.cardInput(item, config, requests, chatId), this.options.log,
       () => this.unupdatableCards.add(messageId));
     if (!patched) return false;
     this.assertOpen();
@@ -545,7 +566,7 @@ export class LarkWorkbench {
       if (this.unupdatableCards.has(card.externalId)) return !strict;
       // 1 秒心跳会反复走到这里：卡面没变就不再 PATCH；临时性 PATCH 失败（网络抖动、限流）隔 5 分钟再试；永久不可更新（230031 等）在上面已停。
       // 否则停在受阻、失败的目标会每秒调一次飞书接口，直到进程退出。
-      const content = digest(JSON.stringify(await this.cardInput(item, config, requests)));
+      const content = digest(JSON.stringify(await this.cardInput(item, config, requests, saved.chatId)));
       const last = this.patchedContent.get(item.id);
       if (last?.messageId === card.externalId && last.content === content && (last.retryAt === undefined || Date.now() < last.retryAt)) return last.retryAt === undefined;
       const patched = await this.patchWorkCard(item, saved.chatId ?? card.externalId, config, card.externalId, requests);
@@ -747,6 +768,8 @@ export class LarkWorkbench {
       if (action === 'respond') {
         const request = (await this.interactions().list(sessionId, id, actorId)).find(request => request.stepId === rest[0] && request.requestId === rest[1]);
         if (!request) throw new RuntimeError('WORK_ITEM_REQUEST_EXPIRED', '原问题已结束或不存在', 409);
+        if (request.kind === 'permission' && rest.slice(2).join(' ').trim() === 'approve')
+          throw new RuntimeError('WORK_ITEM_PERMISSION_DETAILS_REQUIRED', '请在完整申请上批准本次调用。', 409);
         await this.interactions().respond(sessionId, id, { stepId: request.stepId, taskId: request.taskId, requestId: request.requestId, kind: request.kind, answer: rest.slice(2).join(' ') }, actorId);
         item = await this.work().get(sessionId, id, actorId);
       }
@@ -807,6 +830,12 @@ export class LarkWorkbench {
       await this.work().answer(mapping.sessionId, item.id, String(value.step_id), answer, Number(value.revision), actorId);
     } else if (operation === 'respond') {
       const answer = value.request_kind === 'permission' ? String(value.answer ?? '') : this.formAnswer(value);
+      if (value.request_kind === 'permission' && answer.trim() === 'approve') {
+        const pending = (await this.interactions().list(mapping.sessionId, item.id, actorId)).find(request => request.requestId === value.request_id);
+        const details = pending && workPermissionDetails(pending, await this.isPrivateChat(item, config.appId, context.chatId));
+        if (!details || value.disclosure !== digest(details))
+          throw new RuntimeError('WORK_ITEM_REQUEST_EXPIRED', '请刷新后在完整申请上处理。', 409);
+      }
       await this.interactions().respond(mapping.sessionId, item.id, { stepId: value.step_id, taskId: value.task_id, requestId: value.request_id, kind: value.request_kind, answer }, actorId);
     } else if (operation !== 'show') {
       throw new RuntimeError('WORK_ITEM_CALLBACK_INVALID', '无法识别目标操作', 400);

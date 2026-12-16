@@ -1,3 +1,4 @@
+import { relayDiffDigest } from './ask-diff.js';
 import { createHash } from 'node:crypto';
 import { RelayError, type RelayAskRecord, type RelayAskStore, type RelayEventPublisher } from './types.js';
 import type { RelayAskContext, RelayAskOutcome } from './ask-broker.js';
@@ -95,21 +96,38 @@ export class DurableRelayAsks {
       }
     }
   }
-  async register(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; timeoutMs: number; choices?: RelayAskRecord['choices']; multiple?: boolean }, context: RelayAskContext, prepared: () => void, cancellation: () => string | undefined) {
+  async register(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs: number; choices?: RelayAskRecord['choices']; multiple?: boolean }, context: RelayAskContext, prepared: () => void, cancellation: () => string | undefined) {
     const store = this.storage();
     const id = relayAskId(input.sessionId, input.requestId!);
     const intent = {
       version: 1 as const, mode: 'return-answer' as const, requestId: input.requestId!, sessionId: input.sessionId,
       question: input.question, ...(input.questionBody !== undefined ? { questionBody: input.questionBody } : {}), timeoutMs: input.timeoutMs,
+      ...(input.supersedes ? { supersedes: input.supersedes } : {}),
+      ...(input.diff !== undefined ? { diff: input.diff } : {}),
       ...(input.choices ? { choices: input.choices } : {}), ...(input.multiple ? { multiple: true } : {}),
       ...(context.taskId ? { taskId: context.taskId } : {}), ...(context.attemptId ? { attemptId: context.attemptId } : {})
     };
     const proposed: RelayAskRecord = { ...intent, id, status: 'pending', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + input.timeoutMs).toISOString() };
-    const inserted = await store.compareAndSet(undefined, proposed);
+    // Reserve a revision in a closed state. A restart between the two claims must never expose both versions.
+    const reservation: RelayAskRecord = input.supersedes ? { ...proposed, status: 'cancelled', reason: '新版尚未生效。' } : proposed;
+    const inserted = await store.compareAndSet(undefined, reservation);
     const record = inserted ? proposed : await store.get(id);
-    const keys = ['version', 'mode', 'requestId', 'sessionId', 'question', 'questionBody', 'timeoutMs', 'choices', 'multiple', 'taskId', 'attemptId'] as const;
+    const keys = ['version', 'mode', 'requestId', 'sessionId', 'question', 'questionBody', 'diff', 'supersedes', 'timeoutMs', 'choices', 'multiple', 'taskId', 'attemptId'] as const;
     if (!record || keys.some(key => JSON.stringify(record[key]) !== JSON.stringify(intent[key]))) {
-      throw new RelayError('RELAY_ASK_CONFLICT', 'requestId 已绑定其他问题、选项、期限或执行轮；原问题未改动。', 409);
+      throw new RelayError('RELAY_ASK_CONFLICT', 'requestId 已绑定其他问题、选项、差异、期限或执行轮；原问题未改动。', 409);
+    }
+    // Only explicit revisions may cancel a pending question. Claim the old version before publishing its replacement.
+    if (inserted && record.supersedes) {
+      const old = await store.get(relayAskId(input.sessionId, record.supersedes));
+      const cancelled = old && { ...old, status: 'cancelled' as const, reason: '差异已更新，请查看新版提问。' };
+      if (!old?.diff || !cancelled || old.status !== 'pending' || old.taskId !== record.taskId || old.attemptId !== record.attemptId
+        || Date.parse(old.expiresAt) <= Date.now() || cancellation() || context.signal?.aborted
+        || await this.checkContinuation(old) !== 'available'
+        || !await store.compareAndSet(old, cancelled)) {
+        throw new RelayError('RELAY_ASK_CONFLICT', '无法替换原提问，未发布新版。', 409);
+      }
+      this.notify(cancelled);
+      if (!await store.compareAndSet(reservation, proposed)) throw new RelayError('RELAY_ASK_CONFLICT', '新版提问未能生效。', 409);
     }
     this.restore(record);
     const reason = cancellation();
@@ -159,15 +177,16 @@ export class DurableRelayAsks {
     const latest = await this.result(sessionId, requestId);
     return !this.closed && !signal?.aborted && latest.continuation === 'available' && (!guard || guard(latest) === 'available') ? outcome(latest) : ended(latest.id);
   }
-  async answer(id: string, answer: string, options: { sessionId?: string; beforeClaim?: () => Promise<void>; handledBy?: string }) {
+  async answer(id: string, answer: string, options: { sessionId?: string; beforeClaim?: () => Promise<void>; handledBy?: string; diffDigest?: string }) {
     let previous = await this.storage().get(id);
     if (!previous || options.sessionId && options.sessionId !== previous.sessionId) throw new RelayError('RELAY_ASK_NOT_FOUND', '未知的提问。', 404);
     previous = await this.validate(previous);
     if (previous.status !== 'pending' || this.closed) throw new RelayError('RELAY_ASK_SETTLED', '提问已经结束，无法回答。', 409);
+    if (relayDiffDigest(previous) !== options.diffDigest) throw new RelayError('RELAY_DIFF_REVIEW_REQUIRED', '请查看完整改动后在原提问卡上选择。', 409);
     const text = answer.trim();
     if (!text) throw new RelayError('RELAY_ANSWER_REQUIRED', '回答内容不能为空。', 400);
     await options.beforeClaim?.();
-    if (Date.parse(previous.expiresAt) <= Date.now() || await this.checkContinuation(previous) !== 'available') { await this.validate(previous); throw new RelayError('RELAY_ASK_SETTLED', '原执行轮已结束或无法核实。', 409); }
+    if (await this.checkContinuation(previous) !== 'available' || Date.parse(previous.expiresAt) <= Date.now()) { await this.validate(previous); throw new RelayError('RELAY_ASK_SETTLED', '原执行轮已结束或无法核实。', 409); }
     const next: RelayAskRecord = { ...previous, status: 'answered', answer: text, ...(options.handledBy ? { handledBy: options.handledBy } : {}) };
     // No answer is exposed before its CAS commits; a failed display never reopens the question.
     let committed: boolean;

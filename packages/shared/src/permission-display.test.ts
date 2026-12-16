@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { freeTextInputMaxBytes, freeTextInputMaxLength, freeTextInputViolation, permissionDisplayText, permissionRejectReasonMaxLength } from './permission-display.js';
+import { canApproveOperation, permissionOperation, freeTextInputMaxBytes, freeTextInputMaxLength, freeTextInputViolation, permissionDisplayText, permissionRejectReasonMaxLength } from './permission-display.js';
 
 describe('permission display redaction', () => {
   it.each([
@@ -66,5 +66,24 @@ describe('free text input limit', () => {
     expect(freeTextInputViolation(forged)).toBe('bytes');
     expect(freeTextInputViolation('x'.repeat(freeTextInputMaxBytes + 1))).toBe('bytes');
     expect(freeTextInputViolation('x'.repeat(10), 5)).toBe('length');
+  });
+});
+
+describe('native permission disclosure', () => {
+  const facts = (input: unknown, locations?: unknown) => permissionOperation('acp_tool_call', 'execute', input, [], locations);
+  it('keeps native locations and real commands, independently of display punctuation', () => {
+    expect(canApproveOperation(facts({ command: 'echo …', description: 'test', timeout: 5000 }, [{ path: '/repo', line: 1 }]))).toBe(true);
+    expect(canApproveOperation(permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'notes.md' }]))).toBe(true);
+    expect(canApproveOperation(permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'a' }, { path: 'b' }]))).toBe(false);
+    expect(canApproveOperation({ source: 'acp_tool_call', command: 'pnpm test', commandExact: true })).toBe(false);
+  });
+  it('distinguishes masked credentials from hidden targets, controls, clipped content and unknown parameters', () => {
+    const credentials = facts({ command: 'deploy --api-key samplevalue' });
+    expect(credentials).toMatchObject({ command: 'deploy --api-key [REDACTED]', disclosure: 'credentials' });
+    expect(canApproveOperation(credentials)).toBe(true);
+    for (const input of [{ command: 'deploy --api-key $(pwd)' }, { command: 'deploy --api-key --unsafe' }, { command: 'deploy --remove-token=target' }, { command: 'echo t\u0000est' }, { command: 'echo test', env: {} },
+      { command: ['echo', 'test'] }, { command: 'echo test', cwd: '/token=abc' }, {}, { command: 'echo test', cwd: 'x'.repeat(1220) }]) {
+      expect(canApproveOperation(facts(input)), JSON.stringify(input)).toBe(false);
+    }
   });
 });

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { RelayCliError, RelayHttpClient, relayAskDefaultTimeoutMs, relayAskExitCodes, type RelayClientOptions } from '@dutydeck/relay';
+import { RelayCliError, RelayHttpClient, relayDiffSummary, relayMessageMaxLength, relayAskDefaultTimeoutMs, relayAskExitCodes, type RelayClientOptions } from '@dutydeck/relay';
 
-import { taskReportInputSchema } from '@dutydeck/shared';
+import { readScopedTextFile } from '../workspace/artifact-snapshots.js';
+import { redactCredentialText, taskReportInputSchema } from '@dutydeck/shared';
 
 export async function runSessionReport(input: { status: string; question?: string; summary?: string }, options: RelayClientOptions = {}) {
   const parsed = taskReportInputSchema.safeParse(input);
@@ -14,6 +15,8 @@ export interface RelaySessionCliOptions {
   requestId?: string;
   json?: boolean;
   choices?: string;
+  diffFile?: string;
+  supersedes?: string;
   questionBody?: string;
   multiple?: boolean;
 }
@@ -61,6 +64,19 @@ export async function runSessionAsk(
   if (cliOptions.multiple && cliOptions.choices === undefined) {
     throw new RelayCliError('--multiple 必须与 --choices 一起使用。', relayAskExitCodes.usage, 'RELAY_INVALID_CHOICES');
   }
+  if (cliOptions.supersedes !== undefined && cliOptions.diffFile === undefined)
+    throw new RelayCliError('--supersedes 需要 --diff-file。', relayAskExitCodes.usage, 'RELAY_INVALID_DIFF');
+  let diff: string | undefined;
+  if (cliOptions.diffFile !== undefined) {
+    if (!Array.isArray(choices) || !choices.length) throw new RelayCliError('--diff-file 必须与 --choices 一起使用。', relayAskExitCodes.usage, 'RELAY_INVALID_CHOICES');
+    try {
+      diff = await readScopedTextFile(cliOptions.diffFile, relayMessageMaxLength * 4);
+      relayDiffSummary(diff);
+      if (redactCredentialText(diff) !== diff) throw new Error();
+    } catch {
+      throw new RelayCliError('--diff-file 需要当前目录下可分享的普通 UTF-8 统一差异文件，限 32000 字符，不支持链接、二进制或凭据。', relayAskExitCodes.usage, 'RELAY_INVALID_DIFF');
+    }
+  }
   let timeoutMs: number | undefined;
   if (cliOptions.timeout !== undefined) {
     const seconds = Number(cliOptions.timeout);
@@ -74,6 +90,8 @@ export async function runSessionAsk(
   const payload = await client.post(sessionPath('ask'), {
     requestId,
     question,
+    ...(cliOptions.supersedes === undefined ? {} : { supersedes: cliOptions.supersedes }),
+    ...(diff === undefined ? {} : { diff }),
     ...(cliOptions.questionBody === undefined ? {} : { questionBody: cliOptions.questionBody }),
     // RelayAskBroker owns choice shape, length, and duplicate-value validation.
     ...(cliOptions.choices === undefined ? {} : { choices }),

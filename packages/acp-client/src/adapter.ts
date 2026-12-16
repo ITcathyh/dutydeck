@@ -5,7 +5,7 @@ import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { createAcpRuntime, createAgentRegistry, type AcpPermissionDecision, type AcpPermissionRequest, type AcpRuntime, type AcpRuntimeResourceScope, type AcpRuntimeHandle, type AcpRuntimeProcessEvent, type AcpRuntimeStatus, type AcpRuntimeTurn, type AcpSessionStore } from 'acpx/runtime';
 import type { AgentConfig, AgentDriver, DriverSteeringOutcome, DriverTranscriptSourceObservation, InsightClient, NormalizedDriverEvent, PermissionMode, ToolRiskPolicy, DriverSubmission, DriverSubmissionInput, NativeContextIdentity, NativeConfigurationRequest, NativeConfigurationProof, OperationPermit, ChildPermit } from '@dutydeck/shared';
-import { RuntimeError, errorMessage, agentCommandApprovalReason, isAgentCommandAutoApproval, AGENT_IDLE_TIMEOUT, PromptNotWrittenError, permissionDisplayText, type AgentIdleTimeoutData } from '@dutydeck/shared';
+import { RuntimeError, errorMessage, canApproveOperation, agentCommandApprovalReason, isAgentCommandAutoApproval, AGENT_IDLE_TIMEOUT, PromptNotWrittenError, permissionDisplayText, type AgentIdleTimeoutData } from '@dutydeck/shared';
 import { warnCaught, type DiagnosticLog } from '@dutydeck/shared';
 import { eventHasContent } from '@dutydeck/shared';
 import { testRegexWithTimeout } from './regex-timeout.js';
@@ -57,7 +57,7 @@ export class AcpxAdapter implements AgentDriver {
   private readonly sessionStore: AcpSessionStore;
   private handle?: AcpRuntimeHandle;
   private turn?: AcpRuntimeTurn;
-  private readonly pendingPermissions = new Map<string, { turn: AcpRuntimeTurn | undefined; interruptVersion: number; resolve(decision: AcpPermissionDecision): void }>();
+  private readonly pendingPermissions = new Map<string, { turn: AcpRuntimeTurn | undefined; interruptVersion: number; disclosed: boolean; resolve(decision: AcpPermissionDecision): void }>();
   private readonly sessionKey: string;
   private riskPolicy?: ToolRiskPolicy;
   private permissionMode: PermissionMode;
@@ -185,7 +185,8 @@ export class AcpxAdapter implements AgentDriver {
     if (this.permissionMode === 'full-trust') return { outcome: 'allow_once' };
     if (this.permissionMode === 'deny-all') return { outcome: 'reject_once' };
     const input = raw.toolCall?.rawInput ?? raw.toolCall?.input;
-    if (isAgentCommandAutoApproval({ permissionMode: this.permissionMode, kind: raw.toolCall?.kind,
+    const disclosed = canApproveOperation(facts.operation);
+    if (disclosed && facts.operation.commandExact && isAgentCommandAutoApproval({ permissionMode: this.permissionMode, kind: raw.toolCall?.kind,
       command: input?.command ?? input?.cmd, env: this.agent.env })) {
       this.options.onEvent({ type: 'permission_request', data: { id, toolCallId: raw.toolCall?.toolCallId,
         ...facts, title: `${agentCommandApprovalReason}：${facts.title}`, options: [], status: 'approved' } });
@@ -193,10 +194,11 @@ export class AcpxAdapter implements AgentDriver {
     }
     // 只读判定从严，只认执行端自己声明的 read / search：acpx 在缺 kind 时按标题首词猜（「Read and delete」也会猜成 read），
     // fetch 会把内容带到外部地址，都不算只读，照常审批。
-    if (this.permissionMode === 'approve-reads' && ['read', 'search'].includes(String(raw.toolCall?.kind ?? ''))) return { outcome: 'allow_once' };
+    if (disclosed && this.permissionMode === 'approve-reads' && ['read', 'search'].includes(String(raw.toolCall?.kind ?? ''))) return { outcome: 'allow_once' };
     return new Promise<AcpPermissionDecision>(resolve => {
       if (!active()) { resolve({ outcome: 'reject_once' }); return; }
-      const pending = { turn, interruptVersion, resolve };
+      if (this.pendingPermissions.has(id)) { resolve({ outcome: 'reject_once' }); return; }
+      const pending = { turn, interruptVersion, disclosed, resolve };
       this.pendingPermissions.set(id, pending);
       this.idleWatch?.refresh();
       try {
@@ -921,7 +923,7 @@ export class AcpxAdapter implements AgentDriver {
   }
   async resolvePermission(id: string, approved: boolean) {
     const pending = this.pendingPermissions.get(id);
-    if (this.stopped || !pending) return false;
+    if (this.stopped || !pending || approved && !pending.disclosed) return false;
     if (!this.permissionActive(pending.turn, pending.interruptVersion)) {
       if (this.pendingPermissions.get(id) === pending) this.pendingPermissions.delete(id);
       this.idleWatch?.refresh();

@@ -3,7 +3,7 @@ import { inferAcpInsightClient } from '@dutydeck/acp-client';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { RelayAskBroker, RelayAskRecord } from '@dutydeck/relay';
-import { RuntimeError, mapLimit, type PermissionRequestData, type PolicyAction, type Session, type SessionSourceContext, type PublicTaskRecord, type TaskConversationEvent } from '@dutydeck/shared';
+import { RuntimeError, canApproveOperation, permissionDetails, mapLimit, type PermissionRequestData, type PolicyAction, type Session, type SessionSourceContext, type PublicTaskRecord, type TaskConversationEvent } from '@dutydeck/shared';
 
 export function taskLimit(value: string | undefined, fallback: number): number {
   const n = value === undefined ? fallback : Number(value);
@@ -13,10 +13,11 @@ export function taskLimit(value: string | undefined, fallback: number): number {
 export function taskWaiting(permissions: PermissionRequestData[], asks: RelayAskRecord[]) {
   return [
     ...permissions.filter(p => p.status === 'pending').map(p => ({ id: p.id, kind: 'approval', prompt: p.title.slice(0, 500),
-      ...(p.operation ? { detail: [p.operation.command, p.operation.resource, p.operation.cwd].filter(Boolean).join('\n').slice(0, 2000) } : {}),
-      options: [{ id: 'allow', label: '允许', kind: 'allow' }, { id: 'deny', label: '拒绝', kind: 'deny' }], free_text: false })),
+      detail: permissionDetails(p.operation),
+      options: [...(canApproveOperation(p.operation) ? [{ id: 'allow', label: '允许', kind: 'allow' }] : []), { id: 'deny', label: '拒绝', kind: 'deny' }], free_text: false })),
     ...asks.filter(a => a.status === 'pending').map(a => ({ id: a.id, kind: 'question', prompt: a.question.slice(0, 500),
-      options: (a.choices ?? []).map(c => ({ id: c.value ?? c.label, label: c.label, kind: 'answer', ...(c.description ? { description: c.description } : {}) })), free_text: true }))
+      ...(a.diff ? { options: [], free_text: false, detail: '请在飞书原提问卡查看改动后作答。' } : {
+        options: (a.choices ?? []).map(c => ({ id: c.value ?? c.label, label: c.label, kind: 'answer', ...(c.description ? { description: c.description } : {}) })), free_text: true }) }))
   ];
 }
 export function taskStatus(session: Session, tasks: PublicTaskRecord[], waiting: unknown[]): string {
@@ -178,7 +179,7 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
       if (mutable && ['running', 'waiting', 'queued'].includes(status) && canInterrupt) actions.push('interrupt');
       if (recent && session.source !== 'work_item' && canInterrupt) archivable.push(session.id);
       if (waiting.some(w => w.kind === 'approval') && runtime.getDriver(session.id)?.resolvePermission && await options.can(request, session.id, 'high_risk', 'high_risk.execute')
-        || waiting.some(w => w.kind === 'question') && await options.can(request, session.id, 'session', 'turn.append')) actions.push('decide');
+        || waiting.some(w => w.kind === 'question' && (w.free_text || w.options.length)) && await options.can(request, session.id, 'session', 'turn.append')) actions.push('decide');
       tasks.push({ id: session.id, title: session.name || records[0]?.prompt.slice(0, 80) || session.id, status, updated_at: updatedAt,
         agent: family === 'claude' || family === 'codex' ? family : 'other', agent_label: agent?.name ?? session.agentId, cwd: session.cwd,
         origin: { kind: source ? 'lark' : ['lark', 'web', 'schedule', 'trigger'].includes(session.source ?? '') ? session.source : 'other', label: source?.topic?.title ?? source?.chat.name ?? session.source ?? 'other', ...(origin?.url ? { url: origin.url } : {}) },

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import type { PermissionRequestData } from '@dutydeck/shared';
+import { permissionOperation, type PermissionRequestData } from '@dutydeck/shared';
 import { WorkspaceApprovals, registerWorkspaceApprovalRoutes } from './approvals.js';
 import { buildApp } from '../app.js';
 
@@ -12,7 +12,7 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await step(); });
 
 const request = (command: string, exact = true, cwd?: string): PermissionRequestData =>
-  ({ id: 'perm', title: '运行命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'execute', cwd, command, ...(exact ? { commandExact: true as const } : {}) } });
+  ({ id: 'perm', title: '运行命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'execute', disclosure: 'complete', cwd, command, ...(exact ? { commandExact: true as const } : {}) } });
 
 async function setup(session: Record<string, unknown> = {}, requester: string | null = 'ou_alice') {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-workspace-rules-'));
@@ -27,6 +27,24 @@ async function setup(session: Record<string, unknown> = {}, requester: string | 
 const scope = { appId: 'cli_a', sessionId: 'ses', taskId: 'task', requester: 'ou_alice' };
 
 describe('WorkspaceApprovals', () => {
+  it('does not use legacy grants or approve a target whose cleaned spelling matches a grant', async () => {
+    const h = await setup();
+    const rule = { appId: 'cli_a', workspace: h.workspace, pattern: 'pnpm test' };
+    const legacy = new WorkspaceApprovals({
+      rules: { ...h.repos.workspaceApprovalRules!, list: () => [{ ...rule, id: 'war_legacy', createdBy: 'ou_alice', createdAt: new Date().toISOString() }] },
+      getSession: async () => ({ source: 'lark', permissionMode: 'ask' } as any), humanRequester: () => 'ou_alice'
+    });
+    expect(await legacy.match(scope, request('pnpm test', true, h.workspace))).toBeUndefined();
+    await h.approvals.remember(rule, 'ou_alice');
+    for (const input of [{ cwd: h.workspace + '\x01', command: 'pnpm test' }, { cwd: h.workspace, command: 'pnpm te\x01st' }]) {
+      const operation = permissionOperation('acp_tool_call', 'execute', input, []);
+      expect(operation).toMatchObject({ command: 'pnpm test', cwd: h.workspace });
+      const pending = { ...request('pnpm test'), operation };
+      expect(await h.approvals.candidate(scope, pending)).toBeUndefined();
+      expect(await h.approvals.match(scope, pending)).toBeUndefined();
+    }
+  });
+
   it('keys rules by the real path of the directory the Agent reports for the command, as shown on the card (finding 5)', async () => {
     const h = await setup({ cwd: '/session/elsewhere' });
     const other = await mkdtemp(join(tmpdir(), 'dutydeck-workspace-other-'));

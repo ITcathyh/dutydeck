@@ -1,4 +1,6 @@
 import { createCliProgram } from '../cli-program.js';
+import { link, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +64,33 @@ async function harness() {
 
 describe('session ask CLI over HTTP', () => {
   const choices = [{ label: '方案甲', value: 'a' }, { label: '方案乙', value: 'b' }];
+
+  it('sends only a validated local diff and refuses links, protected paths, oversized and binary input before HTTP', async () => {
+    const h = await harness();
+    const dir = await mkdtemp(join(workspace, '.relay-diff-'));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, 'change.patch');
+    const diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
+    await writeFile(path, diff);
+    const result = await h.invoke(['--choices', JSON.stringify(choices), '--diff-file', path, '--supersedes', 'earlier']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(h.requests[0]!.body).toMatchObject({ question: '选哪个方案？', choices, diff, supersedes: 'earlier' });
+    expect(JSON.stringify(h.requests)).not.toContain(path);
+    const invalid = (diffFile: string) => expect(h.ask({ diffFile, choices: JSON.stringify(choices) })).rejects.toMatchObject({ code: 'RELAY_INVALID_DIFF' });
+    await symlink(path, join(dir, 'link'));
+    await invalid(join(dir, 'link'));
+    await invalid('/dev/null');
+    await invalid(dir);
+    for (const data of [diff + '\x00', diff.replace('new', 'x'.repeat(32000)), diff.replace('new', 'TOKEN=example'), Buffer.from([0xff, 0xff]), 'GIT binary patch']) {
+      await writeFile(path, data);
+      await invalid(path);
+    }
+    await writeFile(path, diff);
+    await link(path, join(dir, 'alias'));
+    await invalid(path);
+    await expect(h.ask({ diffFile: path })).rejects.toMatchObject({ code: 'RELAY_INVALID_CHOICES' });
+    expect(h.requests).toHaveLength(1);
+  }, 30000);
 
   it('runs the on-demand help choice example through the real CLI and prints only the answer', async () => {
     const h = await harness();

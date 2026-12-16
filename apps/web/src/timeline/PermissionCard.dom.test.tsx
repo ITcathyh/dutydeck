@@ -1,13 +1,23 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { permissionRejectReasonMaxLength } from '@dutydeck/shared';
+import { permissionOperation, permissionRejectReasonMaxLength } from '@dutydeck/shared';
 import type { TimelineEvent } from './timeline';
 import { PermissionCard } from './PermissionCard';
 
-const permission = (status: string): TimelineEvent => ({ id: 'event-1', sequence: 1, type: 'permission_request', timestamp: '', data: { id: 'permission-1', title: '写入配置文件', status } });
+const permission = (status: string): TimelineEvent => ({ id: 'event-1', sequence: 1, type: 'permission_request', timestamp: '', data: { id: 'permission-1', title: '写入配置文件', operation: permissionOperation('acp_tool_call', 'edit', { path: 'config.json' }, []), status } });
 
 describe('PermissionCard', () => {
+  it.each([undefined, permissionOperation('acp_tool_call', 'execute', { command: 'x'.repeat(1500) }, [])])('只允许拒绝旧申请和未展示完整的操作', async operation => {
+    const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
+    const event = permission('pending'); event.data.operation = operation;
+    render(<PermissionCard event={event} onResolve={onResolve}/>);
+    expect(screen.queryByRole('button', { name: '允许本次' })).toBeNull();
+    expect(screen.getByText(/不能批准/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '拒绝' }));
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('permission-1', false);
+  });
+
   it('pending 审批首个决定提交后阻止重复允许与拒绝', async () => {
     const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
     render(<PermissionCard event={permission('pending')} onResolve={onResolve}/>);
@@ -28,7 +38,9 @@ describe('PermissionCard', () => {
     expect(screen.getByText('pnpm test --token=[REDACTED]')).toBeTruthy();
     expect(view.container.textContent).not.toContain('synthetic-secret');
     expect(screen.getByText('本次选择只处理这一条请求，不改变后续授权方式。')).toBeTruthy();
-    view.rerender(<PermissionCard event={permission('pending')}/>);
+    const missing = permission('pending');
+    delete missing.data.operation;
+    view.rerender(<PermissionCard event={missing}/>);
     expect(screen.getByText('执行端未提供详细操作。')).toBeTruthy();
   });
 
@@ -45,7 +57,7 @@ describe('PermissionCard', () => {
     expect(view.container.textContent).not.toContain('synthetic-secret');
   });
 
-  it('未知 operation.source 走兜底详情：不渲染已知来源标签与详情字段，批准/拒绝仍可提交', async () => {
+  it('未知 operation.source 走兜底详情：不渲染已知来源标签与详情字段，只能拒绝', async () => {
     const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
     const event = permission('pending');
     // 模拟未来版本新增的来源字符串，不在 DETAIL_SOURCES 联合内；夹具用双重断言绕过类型。
@@ -66,13 +78,9 @@ describe('PermissionCard', () => {
     expect(view.container.textContent).not.toContain('future-tool');
     expect(view.container.textContent).not.toContain('/future/project');
     expect(screen.queryByRole('checkbox')).toBeNull();
-    // 决策按钮不依赖 detail 门控，未知来源下仍可点击。
-    const approve = screen.getByRole('button', { name: '允许本次' }) as HTMLButtonElement;
-    const reject = screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement;
-    expect(approve.disabled).toBe(false);
-    expect(reject.disabled).toBe(false);
-    await user.click(approve);
-    expect(onResolve).toHaveBeenCalledExactlyOnceWith('permission-1', true);
+    expect(screen.queryByRole('button', { name: '允许本次' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '拒绝' }));
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('permission-1', false);
   });
 
   it('never offers a decision for an expired request', () => {
@@ -93,7 +101,7 @@ describe('PermissionCard', () => {
     const view = render(<PermissionCard event={approved}/>);
     expect(screen.getByText('按工作区规则自动允许：pnpm test')).toBeTruthy();
     const pending = permission('pending');
-    pending.data.operation = { source: 'acp_tool_call', command: 'pnpm test', commandExact: true };
+    pending.data.operation = { source: 'acp_tool_call', command: 'pnpm test', commandExact: true, disclosure: 'complete' };
     view.rerender(<PermissionCard event={pending} onResolve={vi.fn()}/>);
     expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['允许本次', '拒绝', '拒绝并说明']);
   });
@@ -101,7 +109,7 @@ describe('PermissionCard', () => {
   it('命令直接可见；常见破坏性片段被标出，勾选核对后才能允许，拒绝不受影响', async () => {
     const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
     const event = permission('pending');
-    event.data.operation = { source: 'acp_tool_call', command: 'rm -rf node_modules && pnpm install --token=synthetic-secret' };
+    event.data.operation = { source: 'acp_tool_call', command: 'rm -rf node_modules && pnpm install --token=[REDACTED]', disclosure: 'credentials' };
     const view = render(<PermissionCard event={event} onResolve={onResolve}/>);
     expect([...view.container.querySelectorAll('mark')].map(mark => mark.textContent)).toEqual(['rm -rf']);
     expect(view.container.querySelector('code')!.textContent).toBe('rm -rf node_modules && pnpm install --token=[REDACTED]');
@@ -119,7 +127,7 @@ describe('PermissionCard', () => {
   it('Claude hook 危险命令同样高亮破坏片段，勾选核对后才能允许', async () => {
     const user = userEvent.setup({ delay: null }); const onResolve = vi.fn();
     const event = permission('pending');
-    event.data.operation = { source: 'claude_permission_hook', cwd: '/hook/project', resource: '/hook/project/cleanup.sh', command: 'rm -rf /tmp/hook-tmp && bash cleanup.sh --token=synthetic-secret' };
+    event.data.operation = { source: 'claude_permission_hook', cwd: '/hook/project', resource: '/hook/project/cleanup.sh', command: 'rm -rf /tmp/hook-tmp && bash cleanup.sh --token=[REDACTED]', disclosure: 'credentials' };
     const view = render(<PermissionCard event={event} onResolve={onResolve}/>);
     expect(screen.getByText('来源：Claude Code 权限钩子')).toBeTruthy();
     expect([...view.container.querySelectorAll('mark')].map(mark => mark.textContent)).toEqual(['rm -rf']);
@@ -137,7 +145,7 @@ describe('PermissionCard', () => {
 
   it('没有风险片段的命令不加核对步骤', () => {
     const event = permission('pending');
-    event.data.operation = { source: 'acp_tool_call', command: 'pnpm test -- auth' };
+    event.data.operation = { source: 'acp_tool_call', command: 'pnpm test -- auth', commandExact: true, disclosure: 'complete' };
     const view = render(<PermissionCard event={event} onResolve={vi.fn()}/>);
     expect(view.container.querySelector('mark')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();

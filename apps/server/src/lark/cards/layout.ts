@@ -914,6 +914,9 @@ export function larkCardRequestBody(input: LarkCardInput, fields: Record<string,
   const lostResult = input.cardKind === 'result' && !input.cardBody && typeof output === 'string'
     && larkCardFinalOutputText(card.body.elements) !== larkCardShownResult(output);
   const body = { ...fields, content: JSON.stringify(card) };
-  if (cardBytes(body) > larkCardSafeLimits.bytes || countCardComponents(card) > larkCardSafeLimits.components || lostResult) throw new LarkServiceError('LARK_CARD_BUDGET_EXCEEDED', '卡片内容超过本地安全预算，请缩短内容或改用完整附件。', 400);
+  // 兜底卡可能只保留按钮。原申请或改动正文丢失时，禁止发出仍可提交决定的卡。
+  const lostDisclosure = input.elements?.some(element => typeof element.element_id === 'string' && /^(workflow_permission_details|workflow_diff_details)/.test(element.element_id)
+    && !card.body.elements.some(rendered => JSON.stringify(rendered) === JSON.stringify(element)));
+  if (lostDisclosure || cardBytes(body) > larkCardSafeLimits.bytes || countCardComponents(card) > larkCardSafeLimits.components || lostResult) throw new LarkServiceError('LARK_CARD_BUDGET_EXCEEDED', '卡片内容超过本地安全预算，请缩短内容或改用完整附件。', 400);
   return body;
 }

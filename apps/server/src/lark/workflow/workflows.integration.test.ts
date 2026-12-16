@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RelayAskBroker, type RelayAskChoice } from '@dutydeck/relay';
-import type { AgentConfig, AgentEvent, PermissionRequestData } from '@dutydeck/shared';
+import { permissionOperation, type AgentConfig, type AgentEvent, type PermissionRequestData } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator } from '../coordinator/coordinator.js';
 import { LarkGroupManager } from '../groups/management.js';
@@ -28,7 +28,7 @@ const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}):
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
   mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }], ...patch
 });
-async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
+async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; askDiff?: string; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-workflows-'));
   // 每用例独立内存库（独立连接即独立库），省掉文件库迁移复制与删目录开销；重启用例只重建 coordinator、复用同一 repos。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
@@ -64,7 +64,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
             try { send(prompt); } catch (error) { emit({ type: 'error', data: { message: String(error) } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } }); return; }
             currentCancelled = false;
             if (kind === 'ask') {
-              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: '选择哪一种实现？', timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
+              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: '选择哪一种实现？', ...(options.askDiff ? { diff: options.askDiff } : {}), timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
               if (result.status === 'answered') {
                 emit({ type: 'text', data: { text: `已收到：${result.answer}` } });
               }
@@ -72,7 +72,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
               if (options.afterAsk && askRequests <= 1) await options.afterAsk;
               emit({ type: 'completed', data: { stopReason: 'end_turn' } });
             } else if (kind === 'permission') {
-              emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', ...(options.permissionOperation ? { operation: options.permissionOperation } : {}), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
+              emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', operation: options.permissionOperation ?? permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'config.json' }]), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
               await new Promise<void>(done => { currentRelease = done; });
               if (currentCancelled) return;
               currentRelease = undefined;
@@ -124,7 +124,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
   let nextCard = 0;
   const cards = new Map<string, any>();
   const files = new Map<string, Uint8Array>();
-  const createCard = async ({ beforeSend, ...input }: any) => { await beforeSend?.(); const id = `om_card_${++nextCard}`; cards.set(id, structuredClone(input)); return { messageId: id }; };
+  const createCard = async ({ beforeSend, ...input }: any) => { await beforeSend?.(); const id = `om_card_${++nextCard}`; cards.set(id, structuredClone(input)); return { messageId: id, ...(options.askDiff ? { chatId: 'oc_group' } : {}) }; };
   const service = {
     send: vi.fn(createCard), reply: vi.fn(createCard),
     uploadFile: vi.fn(async (input: any) => { await input.beforeSend?.(); const key = `file_${files.size + 1}`; files.set(key, input.data); return key; }),
@@ -791,6 +791,25 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     expect(h.send).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])('answers a diff only from the original question and never sends a permission decision (structured=%s)', async structuredAskCards => {
+    const h = await harness('ask', { askRequestIds: true, askDiff: '--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n', askChoices: [{ label: '采用', value: 'apply' }] });
+    await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, structuredAskCards }]));
+    await h.coordinator.handle(event('om_task', '调整实现'), h.config);
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
+    const request = (await h.interactions()).find(item => item.kind === 'ask')!;
+    const original = h.cards.get(request.cardId!);
+    expect(JSON.stringify(original.elements)).toContain('workflow_diff_details');
+    if (structuredAskCards) {
+      const value = original.elements.find((element: any) => element.element_id === 'workflow_answer_choice_0').behaviors[0].value;
+      expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: 'om_forward', chatId: 'oc_group' })).toMatchObject({ type: 'error' });
+    } else expect(JSON.stringify(original.elements)).toContain('采用');
+    expect(h.broker.get(request.nativeId)?.status).toBe('pending');
+    await h.coordinator.handle(event('om_quoted_choice', '采用', { parentId: request.cardId, mentions: [] }), h.config);
+    await h.completed();
+    expect(h.broker.get(request.nativeId)).toMatchObject({ status: 'answered', answer: 'apply' });
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+  });
+
   it('requires a quoted question when multiple live asks share the requester and topic, without queueing the answer', async () => {
     const h = await harness('ask');
     await h.coordinator.handle(event('om_task', '开始工作'), h.config);
@@ -1045,7 +1064,7 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
   });
 
   it('lets only the requester allow an exact command for the session, then auto-approves it without another card', async () => {
-    const h = await harness('permission', { permissionOperation: { source: 'acp_tool_call', cwd: '/work/project', command: 'pnpm test' } });
+    const h = await harness('permission', { permissionOperation: { source: 'acp_tool_call', cwd: '/work/project', command: 'pnpm test', commandExact: true, disclosure: 'complete' } });
     await h.coordinator.handle(event('om_task', '运行测试'), h.config);
     await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
     const request = (await h.interactions()).find(item => item.kind === 'permission')!;
@@ -1142,6 +1161,26 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
       .toEqual(['先在测试目录验证，token=[REDACTED] 不要外传']);
     await vi.waitFor(() => expect(JSON.stringify(h.cards.get(request.cardId!))).toContain('原因：先在测试目录验证，token=[REDACTED] 不要外传'), { timeout: 5_000 });
     expect(JSON.stringify(h.cards.get(request.cardId!))).not.toContain('abc123');
+    await h.completed();
+  });
+
+  it.each(['echo important-tail', 'echo another-tail', ['pnpm', 'test']])('keeps rejection reachable and blocks all approvals for incomplete input %j', async tail => {
+    const command = typeof tail === 'string' ? 'echo x;'.repeat(200) + tail : tail;
+    const h = await harness('permission', { permissionOperation: permissionOperation('acp_tool_call', 'execute', { command }, []) });
+    await h.coordinator.handle(event('om_task', '修改实现'), h.config);
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
+    const request = (await h.interactions()).find(item => item.kind === 'permission')!;
+    const card = h.cards.get(request.cardId!);
+    expect(JSON.stringify(card)).toContain('不能批准');
+    expect(JSON.stringify(card)).not.toMatch(/workflow_(approve|allow_session|allow_workspace)/);
+    const value = card.elements.find((element: any) => element.element_id === 'workflow_reject').behaviors[0].value;
+    expect(await h.coordinator.handleAction({ ...value, dutydeck_workflow: 'approve' }, 'ou_alice',
+      { messageId: request.cardId, chatId: 'oc_group' })).toMatchObject({ type: 'error' });
+    await h.coordinator.handle(event('om_quoted_approve', '/approve', { parentId: request.cardId, mentions: [] }), h.config);
+    await expect(h.runtime.resolvePermission(request.sessionId, request.nativeId, true)).rejects.toMatchObject({ code: 'PERMISSION_INCOMPLETE' });
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+    await h.coordinator.handleAction(value, 'ou_alice', { messageId: request.cardId, chatId: 'oc_group' });
+    expect(h.resolvePermission).toHaveBeenCalledExactlyOnceWith('native_permission', false);
     await h.completed();
   });
 

@@ -53,7 +53,7 @@ it.each(['normal', 'approval', 'unknown'] as const)('preserves the host callback
       resolvePermission: async () => true,
       send: async () => {
         if (scenario === 'approval') {
-          emit({ type: 'permission_request', data: { id: 'p', title: 'Proceed?', status: 'pending' } });
+          emit({ type: 'permission_request', data: { id: 'p', title: 'Proceed?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
           await approved;
         }
         if (scenario !== 'unknown') {

@@ -65,20 +65,32 @@ async function openScoped(rootPath: string, target: string, source: boolean): Pr
     fail('ARTIFACT_UNSAFE_PATH', '无法安全读取文件：文件不存在、是链接或路径已变化。', 400);
   } finally { await Promise.all(handles.map(handle => handle.close())); }
 }
-async function stableBytes(file: FileHandle): Promise<Buffer> {
+async function stableBytes(file: FileHandle, limit = artifactSnapshotLimit): Promise<Buffer> {
   const before = await file.stat({ bigint: true });
   if (!before.isFile()) fail('ARTIFACT_NOT_REGULAR', '只能读取普通文件。');
-  if (before.size > BigInt(artifactSnapshotLimit)) fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
+  if (before.size > BigInt(limit)) fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
   const size = Number(before.size);
   const data = await readBoundedBytes(file, size + 1);
   // When the file grows during the read, check the limit without allocating a second buffer for its contents.
-  if (data.length > artifactSnapshotLimit ||
-      (data.length > size && (await file.read(Buffer.alloc(1), 0, 1, artifactSnapshotLimit)).bytesRead > 0)) {
+  if (data.length > limit ||
+      (data.length > size && (await file.read(Buffer.alloc(1), 0, 1, limit)).bytesRead > 0)) {
     fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
   }
   const after = await file.stat({ bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || BigInt(data.length) !== after.size) fail('ARTIFACT_CHANGED', '读取期间文件发生变化，请重试。', 409);
   return data;
+}
+
+export async function readScopedTextFile(filename: string, maxBytes: number) {
+  const root = await realpath(process.cwd());
+  const path = resolve(root, filename);
+  if (protectedPathFinding(path, { cwd: root })) fail('ARTIFACT_PROTECTED', '不能分享受保护的文件。', 403);
+  const file = await openScoped(root, path, true);
+  try {
+    const data = await stableBytes(file, maxBytes);
+    if (!isText(data) || (await file.stat()).nlink !== 1 || await realpath(descriptorPath(file)) !== path) fail('ARTIFACT_UNSAFE_PATH', '文件路径已变化或内容不是文本。');
+    return data.toString('utf8');
+  } finally { await file.close(); }
 }
 
 export class ArtifactSnapshots {

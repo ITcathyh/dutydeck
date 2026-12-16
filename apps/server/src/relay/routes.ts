@@ -1,9 +1,10 @@
 import { taskClient } from '../tasks/routes.js';
 import type { HerdrSessions } from '../terminal/herdr.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { taskReportInputSchema, RuntimeError } from '@dutydeck/shared';
+import { redactCredentialText, taskReportInputSchema, RuntimeError } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import {
+  relayMessageMaxLength,
   RelayAskBroker,
   RelayCapabilityRegistry,
   RelayError,
@@ -205,7 +206,7 @@ export function registerRelayRoutes(app: FastifyInstance, options: RelayRoutesOp
     } catch (error) { return handleRelayError(error, reply); }
   });
 
-  app.post<{ Params: { id: string }; Body: { requestId?: string; question?: string; timeoutMs?: number } }>('/api/relay/sessions/:id/ask', async (request, reply) => {
+  app.post<{ Params: { id: string }; Body: { requestId?: string; question?: string; diff?: string; timeoutMs?: number } }>('/api/relay/sessions/:id/ask', async (request, reply) => {
     let release: (() => void) | undefined;
     try {
       // 首次 await 前用已验签的身份绑定任务和监听；异步存活查询期间任务可能已结束并清除 activeTask。
@@ -218,6 +219,14 @@ export function registerRelayRoutes(app: FastifyInstance, options: RelayRoutesOp
       release = watchSession(capability.sessionId, { ...owner, controller });
       await service.resolveSession(request.headers.authorization, request.params.id);
       if (guard && guard(owner) === 'ended') controller.abort('任务已结束');
+      if (request.body?.diff !== undefined) {
+        if (!owner?.taskId || !owner.attemptId || (await runtime?.getSession(capability.sessionId))?.source !== 'lark')
+          throw new RelayError('RELAY_DIFF_UNAVAILABLE', '差异提问需要活跃的飞书执行轮。', 409);
+        if (typeof request.body.diff === 'string' && request.body.diff.length > relayMessageMaxLength)
+          throw new RelayError('RELAY_INVALID_DIFF', '差异超过 32000 字符上限。', 413);
+        if (typeof request.body.diff !== 'string' || redactCredentialText(request.body.diff) !== request.body.diff)
+          throw new RelayError('RELAY_INVALID_DIFF', '请仅提供可分享的差异文本。', 400);
+      }
       const outcome = await service.ask(request.headers.authorization, request.params.id, request.body ?? {}, { ...owner, signal: controller.signal });
       // 长轮询结果一律 200：answered / expired / cancelled 都是通道正常工作的结果，
       // CLI 侧据 status 决定退出码，不靠 HTTP 状态码区分。

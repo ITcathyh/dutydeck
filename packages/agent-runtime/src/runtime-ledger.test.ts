@@ -525,7 +525,7 @@ describe('Runtime uses the execution ledger', () => {
     const gates = [deferred(), deferred()]; let turn = 0;
     const h = await fixture({}, async emit => {
       const gate = gates[turn++]!;
-      emit({ type: 'permission_request', data: { id: 'same-native', title: 'write', status: 'pending' } });
+      emit({ type: 'permission_request', data: { id: 'same-native', title: 'write', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await gate.promise;
       emit({ type: 'text', data: { text: 'done' } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } });
     });

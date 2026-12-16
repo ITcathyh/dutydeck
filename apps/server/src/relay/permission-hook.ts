@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { permissionDisplayText, type DriverPermissionDecision, type PermissionRequestData, type Session } from '@dutydeck/shared';
+import { canApproveOperation, permissionOperation, permissionDisplayText, type DriverPermissionDecision, type PermissionRequestData, type Session } from '@dutydeck/shared';
 import { RelayError, RelayHttpClient, relayPermissionHookTimeoutSeconds, type RelayClientOptions } from '@dutydeck/relay';
 
 /**
@@ -41,15 +41,13 @@ export function claudePermissionFacts(payload: Record<string, unknown>, env: Nod
   const clean = (value: unknown) => permissionDisplayText(value, secrets);
   const toolName = clean(payload.tool_name).slice(0, 200);
   const input = object(payload.tool_input) ? payload.tool_input : {};
-  const resource = clean(input.file_path ?? input.notebook_path ?? input.url ?? input.pattern ?? input.query ?? input.path);
-  const command = clean(input.command);
-  const cwd = clean(payload.cwd);
+  const { disclosure, cwd, resource, command, commandExact } = permissionOperation('claude_permission_hook', claudeToolKind(toolName),
+    payload.tool_input, secrets, undefined, payload.cwd);
   return {
-    toolName,
-    title: clean(input.description) || toolName,
-    ...(cwd ? { cwd } : {}),
-    ...(resource ? { resource } : {}),
-    ...(command ? { command, commandIsExact: typeof input.command === 'string' && command === input.command.trim() && !/[\r\n\x00-\x08\x0b-\x1f\x7f]/.test(input.command) } : {}),
+    toolName, title: clean(input.description) || toolName,
+    disclosure: toolName === payload.tool_name ? disclosure : 'hidden',
+    ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
+    ...(command ? { command, commandIsExact: commandExact === true } : {})
   };
 }
 
@@ -123,15 +121,19 @@ export class HookPermissionRequests {
     const session = await this.runtime.getSession(sessionId);
     if (!session || session.source !== 'lark' || session.permissionMode === 'full-trust') return { status: 'native' };
     const kind = claudeToolKind(toolName);
-    if (body.commandIsExact === true && exactCommand
-      && await this.runtime.autoApproveAgentCommand?.(sessionId, kind, exactCommand)) return { status: 'approved' };
-    // 与 ACP 的只读自动放行同一口径：只认读取与搜索，访问网络不算只读。
-    if (session.permissionMode === 'approve-reads' && (kind === 'read' || kind === 'search')) return { status: 'approved' };
-    const handle = this.runtime.requestDriverPermission(sessionId, {
-      title,
-      operation: { source: 'claude_permission_hook', kind, ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
-        ...(command ? { command, ...(body.commandIsExact === true && command === exactCommand?.trim() ? { commandExact: true as const } : {}) } : {}) },
-    });
+    const disclosure = body.toolName !== toolName || body.cwd !== cwd || body.resource !== resource || body.command !== command
+      ? 'hidden' : body.disclosure;
+    const operation: PermissionRequestData['operation'] = {
+      source: 'claude_permission_hook', kind, ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
+      ...(command ? { command, ...(body.commandIsExact === true && command === exactCommand ? { commandExact: true } : {}) } : {}),
+      ...(disclosure === 'complete' || disclosure === 'credentials' || disclosure === 'hidden' || disclosure === 'missing'
+        || disclosure === 'unsupported' || disclosure === 'truncated' ? { disclosure } : {})
+    };
+    if (canApproveOperation(operation)) {
+      if (operation.commandExact && exactCommand && await this.runtime.autoApproveAgentCommand?.(sessionId, kind, exactCommand)) return { status: 'approved' };
+      if (session.permissionMode === 'approve-reads' && (kind === 'read' || kind === 'search')) return { status: 'approved' };
+    }
+    const handle = this.runtime.requestDriverPermission(sessionId, { title, operation });
     if (!handle) return { status: 'native' };
     const id = randomUUID();
     this.pending.set(id, { sessionId, decision: handle.decision });

@@ -1,6 +1,6 @@
 import { larkCommandEcho } from '../commands/commands.js';
 import { formatUnknownTaskTime as deadlineText } from '../../tasks/resolution.js';
-import { type PermissionRequestData, permissionDisplayText, freeTextInputMaxBytes } from '@dutydeck/shared';
+import { canApproveOperation, type PermissionRequestData, permissionDisplayText, freeTextInputMaxBytes } from '@dutydeck/shared';
 import { testRegexWithTimeout } from '@dutydeck/acp-client/regex-timeout';
 import { createHash } from 'node:crypto';
 import type { LarkInteraction } from './types.js';
@@ -41,7 +41,7 @@ export const shanghaiClock = (at: number) => shanghaiClockFormat.format(at);
  */
 export const clearOfHighRisk = async (request: PermissionRequestData, highRiskPattern?: string) => {
   const operation = request.operation;
-  if (!operation?.command || !highRiskPattern) return false;
+  if (!canApproveOperation(operation) || !operation?.commandExact || !operation.command || !highRiskPattern) return false;
   const facts = [request.title, operation.cwd ?? '', operation.resource ?? '', operation.command];
   return !await testRegexWithTimeout(highRiskPattern, facts.join('\n')).catch(() => true);
 };
@@ -52,9 +52,9 @@ export const clearOfHighRisk = async (request: PermissionRequestData, highRiskPa
  */
 export const sessionAllowKey = (request: PermissionRequestData, riskCleared: boolean) => {
   const operation = request.operation;
-  if (!operation?.command || !riskCleared) return undefined;
-  const facts = [operation.cwd ?? '', operation.resource ?? '', operation.command];
-  if (facts.some(fact => fact.includes('[REDACTED]') || fact.endsWith('…'))) return undefined;
+  if (!canApproveOperation(operation) || !operation?.commandExact || !operation.command || !riskCleared) return undefined;
+  const facts = [operation.source, operation.kind ?? '', operation.cwd ?? '', operation.resource ?? '', operation.command];
+  if (/[\r\n]/.test(operation.command) || facts.some(fact => fact.includes('[REDACTED]') || fact.endsWith('…'))) return undefined;
   return createHash('sha256').update(facts.join('\0')).digest('hex');
 };
 /** 审批与计划卡共用的时限：30 分钟提醒、24 小时上限。 */
@@ -72,3 +72,8 @@ export const rejectReasonSummary = (reason: string) => larkCommandEcho(permissio
 export const withRejectReason = (message: string, reason?: string) => reason ? `${message}\n\n原因：${escapeLarkPromptEcho(reason)}` : message;
 /** 进度卡上自动批准标注的事件 id 前缀；这类事件只在内存里，重读执行记录后要接回去。 */
 export const larkAutoApprovalEventPrefix = 'auto_approved_';
+
+export function permissionDigest(request: PermissionRequestData) {
+  if (!canApproveOperation(request.operation)) return undefined;
+  return createHash('sha256').update(JSON.stringify([request.id, request.title, request.operation])).digest('hex');
+}

@@ -37,7 +37,7 @@ function respond(action: 'answer' | 'approve' | 'reject'): WorkflowCommandHandle
     if (!requestId) throw new LarkServiceError('LARK_REQUEST_REQUIRED', '请回复要处理的那张卡片，或直接用卡片上的按钮。', 400);
     const answer = parsed?.name === 'answer' ? parsed.argsText.slice(parsed.args[0]?.length ?? 0).trim() : prompt;
     let result: string;
-    try { result = await ctx.workflows.respond({ appId: config.appId, chatId: event.chatId, actorId: event.senderOpenId, requestId, action, answer }); }
+    try { result = await ctx.workflows.respond({ appId: config.appId, chatId: event.chatId, actorId: event.senderOpenId, requestId, action, answer, ...(quoted && event.parentId ? { cardId: event.parentId } : {}) }); }
     catch (error) {
       const handover = ctx.expiredAskPrompt(error, answer);
       if (!handover) throw error;

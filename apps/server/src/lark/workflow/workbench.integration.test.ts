@@ -58,13 +58,13 @@ async function fixture(mode: 'normal' | 'permission' | 'permissions' | 'held' | 
         prompts.push({ sessionId, prompt });
         if (mode === 'held' || mode === 'permission' || mode === 'terminal') {
           const wait = new Promise<void>(resolve => releases.set(sessionId, resolve));
-          if (mode === 'permission') emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: '读取指定文件', status: 'pending' } });
+          if (mode === 'permission') emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: '读取指定文件', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } });
           await wait;
         }
         // 同一轮先后要两次工具授权，批准第一条后才出现第二条。
         if (mode === 'permissions') for (const [id, title] of [[`permit_${sessionId}`, '读取指定文件'], [`permit2_${sessionId}`, '写入第二个文件']]) {
           const wait = new Promise<void>(resolve => releases.set(sessionId, resolve));
-          emit({ type: 'permission_request', data: { id, title, status: 'pending' } });
+          emit({ type: 'permission_request', data: { id, title, status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
           await wait;
         }
         const text = prompt.includes('综合两个')
@@ -129,6 +129,16 @@ describe('亮屏指纹与卡片元素（纯函数）', () => {
   });
   const question = (text: string): WorkItemRequest[] =>
     [{ stepId: 'alpha', sessionId: 'ses_child', taskId: 'task_1', requestId: 'req_1', kind: 'question', text }];
+
+  it('keeps a host path off a summary card and leaves only rejection for that permission', () => {
+    const item = baseItem('waiting', 'running');
+    const request: WorkItemRequest = { stepId: 'alpha', sessionId: 'ses_child', taskId: 'task_1', requestId: 'perm', kind: 'permission', text: '读取文件',
+      operation: { source: 'acp_tool_call', kind: 'read', resource: '/home/example/file.txt', disclosure: 'complete' } };
+    const card = JSON.stringify(workItemElements(item, [request]));
+    expect(card).not.toContain('/home/example');
+    expect(card).not.toContain('批准本次调用');
+    expect(card).toContain('拒绝本次调用');
+  });
 
   it('keeps card form and button names within the Lark limit of 100 characters, unique per request', () => {
     const id = `work_${'a'.repeat(64)}`;
@@ -693,7 +703,7 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     expect((await f.item()).steps[1]!.attempts).toHaveLength(0);
     const request = (await f.interactions.list(item.parentSessionId, item.id, 'ou_alice'))[0]!;
     f.approval.mockResolvedValue(false);
-    const { sessionId: _session, text: _text, ...input } = request;
+    const { sessionId: _session, text: _text, operation: _operation, ...input } = request;
     await expect(f.interactions.respond(item.parentSessionId, item.id, { ...input, answer: 'approve' }, 'ou_alice')).rejects.toMatchObject({ statusCode: 403 });
     expect(f.permissionCalls).not.toHaveBeenCalled();
     await f.interactions.respond(item.parentSessionId, item.id, { ...input, answer: 'reject' }, 'ou_alice');
@@ -718,7 +728,7 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     expect((await f.app.inject({ method: 'POST', url: `${url}/${request.requestId}/answer`, payload: { answer: 'yes' } })).statusCode).toBe(403);
     expect(f.broker.listPending(attempt.sessionId!)).toHaveLength(1);
     await f.work.cancel(item.parentSessionId, item.id, item.revision, 'ou_alice');
-    const { sessionId: _session, text: _text, ...input } = request;
+    const { sessionId: _session, text: _text, operation: _operation, ...input } = request;
     await expect(f.interactions.respond(item.parentSessionId, item.id, { ...input, answer: 'yes' }, 'ou_alice')).rejects.toMatchObject({ statusCode: 409 });
     f.broker.close(); await pending;
   });

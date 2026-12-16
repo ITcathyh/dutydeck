@@ -98,7 +98,7 @@ async function fixture(executionMode: StoredLarkConfig['executionMode'] = 'layer
           text = `已修复：改动 src/login.ts，pnpm test 通过。分支：${outcome.status === 'answered' ? outcome.answer : outcome.status}`;
         } else if (sessionId.startsWith('ses_work_') && worker.mode === 'permission') {
           const wait = new Promise<void>(resolve => releases.set(sessionId, resolve));
-          emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: worker.permission, status: 'pending', ...(worker.command ? { operation: { source: 'acp_tool_call', kind: 'execute', command: worker.command } } : {}) } });
+          emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: worker.permission, status: 'pending', operation: { source: 'acp_tool_call', kind: 'execute', command: worker.command ?? 'git push origin main', commandExact: true, disclosure: 'complete' } } });
           await wait;
           text = '已修复：改动 src/login.ts，pnpm test 通过。';
         }

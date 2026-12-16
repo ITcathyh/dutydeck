@@ -259,7 +259,7 @@ describe('WorkItemsPanel', () => {
   it.each([['批准此操作', 'approve'], ['拒绝此操作', 'reject']])('submits only the explicit permission choice %s and refreshes pending requests', async (label, answer) => {
     const pending = deferred<Response>();
     const running = item({ status: 'running', steps: [{ id: 'research', status: 'running', attempts: [] }] });
-    let requests = [{ stepId: 'research', sessionId: 'child1', taskId: 'task1', requestId: 'req1', kind: 'permission', text: '允许读取指定材料目录？' }];
+    let requests = [{ stepId: 'research', sessionId: 'child1', taskId: 'task1', requestId: 'req1', kind: 'permission', text: '允许读取指定材料目录？', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } }];
     const posts: any[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (init?.method) { posts.push({ url: String(url), body: JSON.parse(String(init.body)) }); return pending.promise; }

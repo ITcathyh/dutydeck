@@ -1,3 +1,4 @@
+import { permissionDigest } from './permission-policy.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,8 +17,9 @@ const harness = async (kind: 'ask' | 'permission' | 'plan' = 'ask') => {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-deferred-card-close-'));
   const repos = createRepositories(join(directory, 'state.db'));
   cleanups.push(async () => { repos.close(); await rm(directory, { recursive: true, force: true }); });
+  const permission = { id: 'native_one', title: '查看文件', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } as const;
   const record: LarkInteraction = { id: 'request_one', appId: 'app_one', sessionId: 'ses_one', taskId: 'task_one', turn: 1,
-    boot: 'boot_one', kind, nativeId: 'native_one', question: '继续吗？', state: 'pending', cardId: 'om_card', updatedAt: new Date().toISOString(),
+    boot: 'boot_one', kind, ...(kind === 'permission' ? { permissionDigest: permissionDigest(permission) } : {}), nativeId: 'native_one', question: '继续吗？', state: 'pending', cardId: 'om_card', updatedAt: new Date().toISOString(),
     event: { messageId: 'om_request', chatId: 'oc_chat', chatType: 'group', messageType: 'text', content: '{"text":"原请求"}', senderOpenId: 'ou_owner', mentions: [] },
     ...(kind === 'ask' ? { adhdMode: true, durable: { choices: [{ label: '确认' }], snapshot: { prompt: '原请求', cwd: '/tmp', scopeId: 'scope_one' } } } : { expiresAt: '2026-10-23T04:45:00Z' }) };
   const key = `lark.interaction.${record.appId}.${record.id}`;
@@ -26,7 +28,7 @@ const harness = async (kind: 'ask' | 'permission' | 'plan' = 'ask') => {
   const seed = vi.fn(async (_record: LarkInteraction) => undefined);
   const warn = vi.fn();
   const runtime = { getTasks: async () => [{ id: record.taskId, status: kind === 'plan' ? 'completed' : 'running', createdAt: new Date().toISOString() }],
-    getPendingPermissions: async () => [{ id: record.nativeId, status: 'pending' }], resolvePermission: vi.fn(async () => true) } as unknown as LarkRuntime;
+    getPendingPermissions: async () => [permission], resolvePermission: vi.fn(async () => true) } as unknown as LarkRuntime;
   const make = () => {
     const workflow = new LarkWorkflowInteractions(repos.config, runtime, { update } as unknown as LarkCardService, undefined, async () => true,
       { onConfirmation: seed, onPlanDecision: seed, confirmationAvailable: async () => true, log: { warn } });

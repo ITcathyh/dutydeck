@@ -12,7 +12,7 @@ export const questionElement = (kind: LarkInteraction['kind'], question: string)
   const content = kind === 'ask' ? question : question.slice(0, 6000);
   return kind !== 'permission'
     ? { tag: 'markdown', content: renderQuestionMarkdown(content) }
-    : { tag: 'div', text: { tag: 'plain_text', content } };
+    : { tag: 'div', element_id: 'workflow_permission_details', text: { tag: 'plain_text', content } };
 };
 
 /** 审批卡顶部的意图摘要；升级前的记录没有，不渲染。 */

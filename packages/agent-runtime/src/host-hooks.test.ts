@@ -31,9 +31,9 @@ describe('runtime host hooks', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Read?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Read?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } });
       h.emit({ type: 'permission_request', data: { id: 'p2', title: 'Delete?', status: 'pending' } });
-      h.emit({ type: 'permission_request', data: { id: 'p3', title: 'Write?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p3', title: 'Write?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await gate;
       h.emit({ type: 'text', data: { text: 'done' } });
       h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
@@ -62,7 +62,7 @@ describe('runtime host hooks', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Run?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Run?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'execute', command: 'pnpm test', commandExact: true, disclosure: 'complete' } } });
       h.emit({ type: 'permission_request', data: { id: 'p2', title: 'Other?', status: 'pending' } });
       await gate;
       h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
@@ -86,7 +86,7 @@ describe('runtime host hooks', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Write?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Write?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await gate;
       h.emit({ type: 'text', data: { text: 'done' } });
       h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
@@ -109,8 +109,8 @@ describe('runtime host hooks', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Write?', status: 'pending' } });
-      h.emit({ type: 'permission_request', data: { id: 'p2', title: 'Slow?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Write?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
+      h.emit({ type: 'permission_request', data: { id: 'p2', title: 'Slow?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } });
       await gate;
       h.emit({ type: 'text', data: { text: 'done' } });
       h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
@@ -135,7 +135,7 @@ describe('runtime host hooks', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Read?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Read?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } });
       await gate;
       h.emit({ type: 'text', data: { text: 'done' } });
       h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });

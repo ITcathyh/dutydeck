@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, parse } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { RuntimeError, deriveWorkspaceApprovalRule, matchWorkspaceApprovalRules, type PermissionRequestData, type Session, type WorkspaceApprovalRule, type WorkspaceApprovalRuleRepository } from '@dutydeck/shared';
+import { RuntimeError, canApproveOperation, workspaceApprovalIdPrefix, deriveWorkspaceApprovalRule, matchWorkspaceApprovalRules, type PermissionRequestData, type Session, type WorkspaceApprovalRule, type WorkspaceApprovalRuleRepository } from '@dutydeck/shared';
 import type { LarkWorkspaceApprovalScope, LarkWorkspaceApprovals } from '../lark/workflow/types.js';
 
 export interface WorkspaceApprovalOptions {
@@ -41,7 +41,7 @@ export class WorkspaceApprovals implements LarkWorkspaceApprovals {
 
   private static command(request: PermissionRequestData) {
     const operation = request.operation;
-    return operation?.commandExact === true && operation.command ? operation.command : undefined;
+    return canApproveOperation(operation) && operation?.commandExact === true && !operation.resource && operation.command ? operation.command : undefined;
   }
 
   async candidate(scope: LarkWorkspaceApprovalScope, request: PermissionRequestData) {
@@ -55,7 +55,8 @@ export class WorkspaceApprovals implements LarkWorkspaceApprovals {
     const command = WorkspaceApprovals.command(request);
     const workspace = command ? await this.workspace(scope, request) : undefined;
     if (!command || !workspace) return undefined;
-    return matchWorkspaceApprovalRules(command, this.options.rules.list({ appId: scope.appId, workspace }))?.map(rule => rule.pattern).join('、');
+    return matchWorkspaceApprovalRules(command, this.options.rules.list({ appId: scope.appId, workspace })
+      .filter(rule => rule.id.startsWith(workspaceApprovalIdPrefix + '_')))?.map(rule => rule.pattern).join('、');
   }
 
   async remember(rule: { appId: string; workspace: string; pattern: string }, createdBy: string) {
