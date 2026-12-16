@@ -1,4 +1,4 @@
-import { escapeRegExp } from '@dutydeck/shared';
+import { escapeRegExp, terminalCellWidth } from '@dutydeck/shared';
 import type { PtyLike } from '../types.js';
 import { delay } from './input-settle.js';
 import { isTraexBusyScreen } from './traex-footer.js';
@@ -12,12 +12,14 @@ export const CODEX_BUSY_FOOTER = /^[ \t]*(?:(?:[•⠋⠙⠹⠸⠼⠴⠦⠧⠇�
 const STARTUP_PENDING = /^(?:Resuming(?: session)?(?:…|\.{3})?|Select permissions|Review hooks|Press enter to continue)$/i;
 const CODEX_BANNER = /^(?:Codex|│\s*>_ OpenAI Codex \(v[^\s()]+\)\s*│)$/i;
 const TRAEX_BANNER = /^(?:TraeX|TraeCode CLI)$/i;
-const CODEX_COMPOSER = /^[›»❯](?:[ \u00a0](?:Ask Codex(?: to do anything)?)?)?$/i;
+const CODEX_COMPOSER = /^[›»❯](?:[ \u00a0](?:Ask Codex to do anything)?)?$/;
 const CODEX_PROMPT = /^[›»❯](?:[ \u00a0]|$)/;
 const CODEX_RULE = /^─+$/;
 const CODEX_DIALOG = /^(?:A command needs permission to run|Approval required|Permission required|Do you want to (?:proceed|allow)|Press enter to (?:confirm|select|continue)|Enter(?:\/Esc)? (?:to )?(?:confirm|select|continue)|Question \d+\/\d+ \(\d+ unanswered\)|Hooks need review)(?:\b|$)/i;
 const CODEX_MENU_CONTROL = /(?:^| · )(?:enter (?:to )?(?:confirm|select|continue)|esc (?:to )?(?:cancel|quit|close))\b/i;
 const CODEX_MENU_OPTION = /^\d+\.\s+\S/;
+const CODEX_LEGACY_MENU_CHOICE = /^\d+\.\s+(?:Update now|Try new model|Use existing model|Review hooks|Approve and continue|Yes, proceed(?: \(y\))?)$/i;
+const CODEX_GRAPHEMES = new Intl.Segmenter();
 
 /**
  * TraeX 输入框随机占位词列表（共 11 条）。
@@ -111,7 +113,7 @@ function isInitializedFooter(line: string, cli: 'Codex' | 'TraeX'): boolean {
   return CONTEXT_FOOTER.test(line) || PATH_FOOTER.test(line) || (cli === 'Codex' && CODEX_WEEKLY_FOOTER.test(line));
 }
 
-function codexDraftMatches(rows: string[], expected: string, boxed: boolean): boolean {
+function codexDraftMatches(rows: string[], expected: string, boxColumns?: number): boolean {
   const first = rows[0]!.replace(CODEX_PROMPT, '');
   if (rows.length === 1 && /^\[Pasted Content \d+ chars\]$/.test(first)) {
     // Codex folds a single large bracketed paste to its Unicode scalar count.
@@ -120,17 +122,26 @@ function codexDraftMatches(rows: string[], expected: string, boxed: boolean): bo
     return chars > 1000 && first === `[Pasted Content ${chars} chars]`;
   }
   if (rows.slice(1).some(row => row !== '' && !row.startsWith('  '))) return false;
-  const continuation = rows.slice(1).map(row => row.replace(/^  /, ''));
-  if (!boxed) return [first, ...continuation].join('\n') === expected;
-  // Codex draws hard newlines and its own soft wraps with the same indent.
-  // Compare all displayed text in order, consuming a newline only at a row
-  // boundary. Preserve the user's indentation and interior whitespace.
+  const draft = [first, ...rows.slice(1).map(row => row.replace(/^  /, ''))];
+  if (draft.join('\n') === expected) return true;
+  if (boxColumns === undefined) return false;
+  // The bordered Codex composer reserves two cells on each side. A soft
+  // wrap occurs only when the next whole grapheme would exceed that width.
+  const contentColumns = boxColumns - 4;
+  const graphemes = CODEX_GRAPHEMES.segment(expected);
   let offset = 0;
-  for (const [index, row] of [first, ...continuation].entries()) {
-    if (index > 0 && expected[offset] === '\n') offset++;
-    else if (index > 0 && row === '') return false;
+  for (const [index, row] of draft.entries()) {
     if (!expected.startsWith(row, offset)) return false;
     offset += row.length;
+    if (index === draft.length - 1) break;
+    if (expected[offset] === '\n') {
+      offset++;
+      continue;
+    }
+    const next = graphemes.containing(offset);
+    const width = terminalCellWidth(row);
+    if (!draft[index + 1] || next?.index !== offset || width > contentColumns
+        || width + terminalCellWidth(next.segment) <= contentColumns) return false;
   }
   return offset === expected.length;
 }
@@ -156,7 +167,12 @@ function isCodexInputReady(rows: string[], busyPattern?: RegExp, expectedDraft?:
   if (boxed) {
     if (!topRule || top.length < 8 || prefix.at(-1) !== top || top !== lines[end - 1]) return false;
     if (!lines.slice(end).some(initialized)) return false;
-  } else if (top.startsWith('─') || CODEX_MENU_OPTION.test(rows[prompt]!.replace(CODEX_PROMPT, ''))) return false;
+  } else {
+    const first = lines[prompt]!;
+    const choice = first.replace(CODEX_PROMPT, '');
+    if (top.startsWith('─') || CODEX_TRUST_MENU.test(first) || CODEX_LEGACY_MENU_CHOICE.test(choice)) return false;
+    if (CODEX_MENU_OPTION.test(choice) && lines.slice(prompt + 1, draftEnd).some(line => CODEX_MENU_CONTROL.test(line))) return false;
+  }
   if (prefix.some((line, index) => LOADING.test(line) || STARTUP_PENDING.test(line) || CODEX_BUSY_FOOTER.test(line)
     || busyPattern?.test(line) || CODEX_DIALOG.test(line) || CODEX_MENU_CONTROL.test(line)
     || /^[›»❯]\s*\/\S+\s{2,}\S/.test(line)
@@ -168,8 +184,10 @@ function isCodexInputReady(rows: string[], busyPattern?: RegExp, expectedDraft?:
   if (!boxed && !lines.slice(end).some(initialized) && !LOADED_BANNER.test(prefix.filter(Boolean).join('\n'))
       && !prefix.some(line => CODEX_BANNER.test(line))) return false;
   const draft = rows.slice(prompt, draftEnd);
-  const empty = draft.length === 1 && CODEX_COMPOSER.test(draft[0]!.trimEnd());
-  return expectedDraft === undefined ? empty : !empty && codexDraftMatches(draft, expectedDraft, boxed);
+  const promptRow = draft[0]!;
+  const empty = draft.length === 1 && (CODEX_COMPOSER.test(promptRow)
+    || (!boxed && promptRow.replace(CODEX_PROMPT, '') === 'Ask Codex'));
+  return expectedDraft === undefined ? empty : !empty && codexDraftMatches(draft, expectedDraft, boxed ? top.length : undefined);
 }
 
 /** readScreen is a rendered viewport, not a raw PTY transcript. */

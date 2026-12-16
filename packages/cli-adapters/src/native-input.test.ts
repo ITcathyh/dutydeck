@@ -16,8 +16,14 @@ const codexRules = codexFrames.clean.split('\n').filter(row => /^─+$/.test(row
 const codexPartial = codexFrames.clean.replace(`${codexRules[0]}\n`, '');
 const codexNoBottom = codexFrames.clean.replace(`\n${codexRules[1]}`, '');
 const codexMismatched = codexFrames.clean.replace(codexRules[0]!, codexRules[0]!.slice(1));
+const boxedDraft = (text: string) => codexFrames.clean.replace(codexHint, () => text.replaceAll('\n', '\n  '));
 const wrappedPrompt = '查看最近的测试结果，逐个说明。'.repeat(10);
+const wrappedWithBlankLine = codexFrames.wrapped.replace(`\n${codexRules[1]}\n  gpt-5`, `\n\n  请核对。\n${codexRules[1]}\n  gpt-5`);
+const almostFullRow = 'x'.repeat(115);
 const foldedPrompt = 'large multiline example 123456789\n'.repeat(100);
+const legacyList = '1. do this\n2. do that';
+const legacyTrust = (JSON.parse(readFileSync(new URL('./fixtures/codex-startup/native.json', import.meta.url), 'utf8')) as { untrustedAsk: string }).untrustedAsk;
+const legacyTrustChoices = legacyTrust.match(/^› (.+)\n  (.+)$/m)!.slice(1).join('\n');
 
 // Captured footer/composer shape from Codex 0.159.3's native resume smoke;
 // workspace, conversation title and response are harmless fixture values.
@@ -56,6 +62,12 @@ it.each([codexFrames.clean, codexWarning, ready])('Codex accepts a complete acti
 
 it.each([
   ['foreign draft', codexFrames.draft],
+  ['lowercase short hint as a draft', boxedDraft('ask codex')],
+  ['lowercase legacy hint as a draft', ready.replace(codexHint, 'ask codex')],
+  ['a lowercase full hint as a draft', boxedDraft(codexHint.toLowerCase())],
+  ['the legacy hint as a draft in the boxed composer', boxedDraft('Ask Codex')],
+  ['a hint with extra leading space', boxedDraft(` ${codexHint}`)],
+  ['a hint with extra trailing space', boxedDraft(`${codexHint} `)],
   ['slash command picker', codexFrames.menu],
   ['approval over a visible composer', `${codexDialog}\n${codexFrames.clean}`],
   ['only the lower rule', codexPartial],
@@ -75,8 +87,13 @@ it.each([
 
 it.each([
   ['standalone warning', 'ordinary input', codexWarning.replace(codexHint, 'ordinary input')],
+  ['a lowercase message in an initially empty composer', 'ask codex', boxedDraft('ask codex')],
   ['wrapped Chinese', wrappedPrompt, codexFrames.wrapped],
+  ['wrapped Chinese followed by a hard break and a blank line', `${wrappedPrompt}\n\n请核对。`, wrappedWithBlankLine],
+  ['a wide grapheme beyond the remaining cell', `${almostFullRow}中`, boxedDraft(`${almostFullRow}\n中`)],
+  ['a short hard break preserved exactly', 'foo\nbar', boxedDraft('foo\nbar')],
   ['folded large paste', foldedPrompt, codexFrames.folded],
+  ['an ordinary numbered list in the legacy composer', legacyList, ready.replace(codexHint, legacyList.replaceAll('\n', '\n  '))],
 ])('Codex rechecks its complete draft and submits once with %s', async (_kind, prompt, paintedDraft) => {
   vi.useFakeTimers();
   try {
@@ -102,6 +119,12 @@ it.each([
   ['wrong folded length', foldedPrompt + 'x', codexFrames.folded],
   ['a marker without a full composer', foldedPrompt, codexFrames.folded.replace(`\n${codexRules[1]}`, '')],
   ['extra text on a wrapped row', wrappedPrompt, codexFrames.wrapped.replace('  明。', '  x明。')],
+  ['an unexpected break between short lines', 'foobar', boxedDraft('foo\nbar')],
+  ['an unexpected break when the next character fits the remaining cell', `${almostFullRow}a`, boxedDraft(`${almostFullRow}\na`)],
+  ['a break inside a grapheme', `${almostFullRow}e\u0301`, boxedDraft(`${almostFullRow}e\n\u0301`)],
+  ['legacy folder trust options above a stale footer', legacyTrustChoices, ready.replace(codexHint, legacyTrustChoices.replaceAll('\n', '\n  '))],
+  ['legacy numbered choices with native confirmation controls', `${legacyList}\nenter confirm · esc cancel`,
+    ready.replace(codexHint, `${legacyList.replaceAll('\n', '\n  ')}\n  enter confirm · esc cancel`)],
 ])('Codex preserves the pane without Enter or repaste when it sees %s after paste', async (_kind, prompt, paintedDraft) => {
   vi.useFakeTimers();
   try {
