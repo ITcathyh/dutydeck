@@ -1,6 +1,6 @@
 import { groupLarkTasksByMatter } from './task-dashboard.js';
 import { describe, expect, it } from 'vitest';
-import { buildLarkTaskDashboard, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from './task-dashboard.js';
+import { buildLarkTaskDashboard, buildPendingLarkTaskDashboard, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from './task-dashboard.js';
 import { parseLarkCardActionValue } from '../../bots/card/card-actions.js';
 import { buildLarkCard } from '../cards/layout.js';
 
@@ -205,86 +205,34 @@ describe('buildLarkTaskDashboard', () => {
     }
   });
 
-  it('待决审批行主操作固定为允许本次，拒绝收进 overflow，均走 workflow CAS value', () => {
-    const result = buildLarkTaskDashboard([
-      // 即便任务还在 running，审批也优先于中断。
-      entry({ taskId: 'runtime-approve', title: '审批中', status: 'running', turn: 3, actionTaskId: 'om_task',
-        pendingApproval: { requestId: 'wf_24x', generation: 'boot-1' } })
-    ]);
+  it('待审批优先于运行态操作，只有回原请求的链接', () => {
+    const url = 'https://applink.feishu.cn/client/chat/open?openChatId=oc_group';
+    const result = buildLarkTaskDashboard([entry({
+      title: '审批中', status: 'running', turn: 3, actionTaskId: 'om_task', url,
+      pendingApproval: { commandSummary: 'pnpm test --run' }
+    })]);
     const row = rows(result.elements)[0]!;
-    const button = rowPrimaryButton(row)!;
-    expect(button.text.content).toBe('允许本次');
     expect(statusLine(row)).toContain('待审批');
     expect(result.elements.find(item => item.element_id === 'task_dashboard_group_0')?.content).toContain('待处理');
-    expect(button.behaviors[0].value).toEqual({ dutydeck_workflow: 'approve', request_id: 'wf_24x', generation: 'boot-1' });
-    // 不能退化成任务状态操作。
-    expect(parseLarkCardActionValue(button.behaviors[0].value)).toBeUndefined();
-
-    const overflow = rowOverflow(row)!;
-    expect(overflow.options.map((option: any) => option.text.content)).toEqual(['拒绝']);
-    expect(overflow.behaviors).toEqual([{ type: 'callback', value: { dutydeck_workflow: 'reject', request_id: 'wf_24x', generation: 'boot-1' } }]);
-  });
-
-  it('同一群内查看审批：行里有命令摘要，按钮是「允许本次」', () => {
-    const result = buildLarkTaskDashboard([
-      entry({
-        taskId: 'runtime-approve-cmd',
-        title: '构建任务',
-        status: 'running',
-        turn: 1,
-        actionTaskId: 'om_task_cmd',
-        pendingApproval: {
-          requestId: 'wf_cmd_1',
-          generation: 'boot-1',
-          commandSummary: 'pnpm test --run',
-          chatId: 'oc_group_1'
-        }
-      })
-    ], 1, Date.now(), 'oc_group_1');
-
-    const row = rows(result.elements)[0]!;
-    const button = rowPrimaryButton(row)!;
-    expect(button.text.content).toBe('允许本次');
-    const serialized = JSON.stringify(row);
-    expect(serialized).toContain('pnpm test --run');
-    expect(serialized).toContain('命令：pnpm test --run');
-  });
-
-  it('私聊查看群审批：没有批准按钮，有「请到原群处理」', () => {
-    const result = buildLarkTaskDashboard([
-      entry({
-        taskId: 'runtime-approve-diff-chat',
-        title: '群内审批任务',
-        status: 'running',
-        turn: 1,
-        actionTaskId: 'om_task_p2p',
-        url: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_group_target',
-        pendingApproval: {
-          requestId: 'wf_diff_1',
-          generation: 'boot-1',
-          commandSummary: 'git push origin main',
-          chatId: 'oc_group_target'
-        }
-      })
-    ], 1, Date.now(), 'oc_p2p_user');
-
-    const row = rows(result.elements)[0]!;
-    // 私聊中不能批准属于原群的审批，无批准按钮
     expect(rowPrimaryButton(row)).toBeUndefined();
-    const serialized = JSON.stringify(row);
-    expect(serialized).not.toContain('允许本次');
-    expect(serialized).toContain('请到原群处理');
+    expect(rowOverflow(row)).toBeUndefined();
+    expect(JSON.stringify(row)).toContain(`[回原会话处理](${url})`);
+    expect(JSON.stringify(row)).not.toMatch(/pnpm test|dutydeck_workflow|允许本次|拒绝/);
   });
 
-  it('审批信息缺 id 或缺 generation 时不渲染任何审批入口', () => {
-    const result = buildLarkTaskDashboard([
-      entry({ taskId: 'a', title: '缺 id', status: 'waiting_for_permission', pendingApproval: { requestId: '', generation: 'boot' } }),
-      entry({ taskId: 'b', title: '缺世代', status: 'waiting_for_permission', pendingApproval: { requestId: 'wf_1', generation: '' } })
-    ]);
-    for (const row of rows(result.elements)) {
-      expect(rowPrimaryButton(row)).toBeUndefined();
-      expect(rowOverflow(row)).toBeUndefined();
-    }
+  it('优先显示原审批链接，拒绝非法链接并退回原会话', () => {
+    const cardUrl = 'https://applink.feishu.cn/example/original';
+    const entries = [
+      entry({ title: '可定位', pendingApproval: { cardUrl } }),
+      entry({ title: '链接不可用', pendingApproval: { cardUrl: 'javascript:alert(1)' },
+        url: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_group' }),
+      entry({ title: '缺位置', pendingApproval: {} })
+    ];
+    const result = JSON.stringify(buildLarkTaskDashboard(entries).elements);
+    expect(result).toContain(`[回原审批](${cardUrl})`);
+    expect(result).toContain('[回原会话处理]');
+    expect(result).toContain('请在原会话处理');
+    expect(result).not.toMatch(/javascript:|dutydeck_workflow/);
   });
 
   it('显式不可重试的失败/中断行不出现重试；缺 actionTaskId 时不渲染任务操作', () => {
@@ -339,7 +287,7 @@ describe('buildLarkTaskDashboard', () => {
       Object.values(record).reduce((sum, value) => sum + countComponents(value), 0);
   };
 
-  it('满页 10 行（每行主操作+审批拒绝+跳转）整卡守住 180 组件 / 24KB 预算', () => {
+  it('满页 10 行（回原会话处理）整卡守住 180 组件 / 24KB 预算', () => {
     const entries = Array.from({ length: 10 }, (_, index) => entry({
       taskId: `runtime_${index}`,
       title: `满载任务 ${index}`,
@@ -349,7 +297,7 @@ describe('buildLarkTaskDashboard', () => {
       url: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_dashboard',
       actionTaskId: `om_row_${index}`,
       turn: index,
-      pendingApproval: { requestId: `wf_${index}`, generation: `boot_${index}` }
+      pendingApproval: {}
     }));
     const result = buildLarkTaskDashboard(entries);
     const serialized = JSON.stringify(result.elements);
@@ -359,7 +307,7 @@ describe('buildLarkTaskDashboard', () => {
     expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThan(24 * 1024);
   });
 
-  it('10 条长命令摘要待审批：截断后整卡守住预算，保留全部 10 行任务和批准按钮', () => {
+  it('10 条长命令待审批：保留全部任务行和原审批链接', () => {
     // 每条约 1200 个中文字符
     const longCommand = '部署命令参数非常长'.repeat(150);
     const entries = Array.from({ length: 10 }, (_, index) => entry({
@@ -368,25 +316,20 @@ describe('buildLarkTaskDashboard', () => {
       workspace: '/workspace/project',
       status: 'waiting_for_permission',
       updatedAt: '2026-09-08T00:00:00.000Z',
-      pendingApproval: {
-        requestId: `wf_long_${index}`,
-        generation: `boot_${index}`,
-        commandSummary: longCommand
-      }
+      pendingApproval: { cardUrl: `https://applink.feishu.cn/example/request-${index}`, commandSummary: longCommand }
     }));
     const result = buildLarkTaskDashboard(entries);
     const card = buildLarkCard({
       state: 'running',
       elements: result.elements
     });
-    // 断言卡里仍然有 10 行任务和批准按钮，而不是降级为空卡
     const rowList = rows(card.body.elements);
     expect(rowList).toHaveLength(10);
-    for (const r of rowList) {
-      const btn = rowPrimaryButton(r);
-      expect(btn).toBeDefined();
-      expect(btn?.text.content).toBe('允许本次');
+    for (const row of rowList) {
+      expect(rowPrimaryButton(row)).toBeUndefined();
+      expect(JSON.stringify(row)).toContain('[回原审批]');
     }
+    expect(JSON.stringify(card)).not.toContain(longCommand);
   });
 
   it('bounds dynamic fields and the serialized output for ten adversarial entries', () => {
@@ -520,4 +463,14 @@ describe('buildLarkTaskDashboard 等你决定', () => {
     expect(onlyDecisions.page).toBe(1);
     expect(buildLarkTaskDashboard([], 1, undefined, undefined, []).elements[0]).toMatchObject({ element_id: 'task_dashboard_empty' });
   });
+});
+
+it('定位请求时使用实时排序，前面的请求处理后仍能回到原请求', () => {
+  const rows: LarkTaskDashboardDecision[] = Array.from({ length: 6 }, (_, index) =>
+    ({ requestId: `request-${index}`, kind: 'question', title: '测试事项' }));
+  const moved = { ...rows[4]!, url: 'https://applink.feishu.cn/example/request-4', linkLabel: '打开原请求卡片' };
+  const { page, elements } = buildPendingLarkTaskDashboard([...rows.slice(0, 4), moved, rows[5]!], 2, false, moved.requestId);
+  expect(page).toBe(1);
+  expect(JSON.stringify(elements)).toContain('[打开原请求卡片](https://applink.feishu.cn/example/request-4)');
+  expect(elements.some(element => element.element_id === 'task_dashboard_unavailable')).toBe(false);
 });

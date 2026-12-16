@@ -1,3 +1,4 @@
+import { readQueueSummary } from './queue-summary.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { CoordinatorParts } from './parts.js';
@@ -24,7 +25,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements } from '../cards/layout.js';
 import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
-import { loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
+import { isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
 import { renderLarkProcessElements } from '../cards/renderer.js';
@@ -684,12 +685,17 @@ export class LarkCoordinatorDispatch {
       // Bound activity history after merging streamed text, so a long answer
       // also stays complete for runtimes without durable event retrieval.
       const maxBufferedEvents = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 20, 200);
-      if (task.events.length > maxBufferedEvents) task.events = task.events.slice(-maxBufferedEvents);
+      if (task.events.length > maxBufferedEvents) {
+        const truncated = task.events.slice(-maxBufferedEvents);
+        const background = [...task.events].reverse().find(isLarkBackgroundSnapshot);
+        task.events = background && !truncated.includes(background) ? [background, ...truncated] : truncated;
+      }
     };
 
     task.state = 'queued';
     let runtimeTaskId: string | undefined;
     let active = false;
+    let activeAttemptId = [...task.events].reverse().find(event => event.attemptId)?.attemptId;
     let settling = false;
     let settled = false;
     let buffered: AgentEvent[] = [];
@@ -750,6 +756,10 @@ export class LarkCoordinatorDispatch {
         const record = (agentEvent.data as any)?.task;
         if (!record || record.id !== runtimeTaskId) return;
         if (record.status === 'running') {
+          if (agentEvent.attemptId && activeAttemptId !== agentEvent.attemptId) {
+            activeAttemptId = agentEvent.attemptId;
+            task.events = task.events.filter(event => !isLarkBackgroundSnapshot(event) || event.attemptId === activeAttemptId);
+          }
           active = true;
           frame.heartbeatActive = true;
           // runtime 每次修订运行中的任务都会再发一次 running，最后一次紧挨着完成；只在出队时起算用时。
@@ -774,6 +784,7 @@ export class LarkCoordinatorDispatch {
         return;
       }
       if (!active || settled) return;
+      if (isLarkBackgroundSnapshot(agentEvent) && agentEvent.attemptId && activeAttemptId && agentEvent.attemptId !== activeAttemptId) return;
       appendEvent(agentEvent);
       if (agentEvent.type === 'status' && (agentEvent.data as any)?.state === 'compaction' && !settling) void update('running').catch(error => this.state.log.warn({ error, taskId: task.id }, '更新上下文压缩进度失败'));
       const context = this.parts.core.interactionContext(task);
@@ -850,9 +861,15 @@ export class LarkCoordinatorDispatch {
         // 「取消」。首张「已接收」卡片刻意不提供（runtimeTaskId 尚未分配，点了必失败）。
         try {
           if (!task.cardMessageId || silentProgress || task.progressFrozen) await update('queued');
-          else await processCard!.update({ ...cardContext, cardKind: 'process', messageId: task.cardMessageId, permissionMode: larkPermissionMode(config), state: 'queued', statusLabel: recovery.label, taskId: task.id, taskName: taskTitle, markdown: queueMarkdown,
-            ...(turnOptions?.approval ? { elements: [{ tag: 'markdown', element_id: 'queued_approval', content: queueMarkdown }] } : {}),
-            sessionId: task.sessionId, turn: task.turn, capabilities: { ...this.parts.cards.capabilitiesForTask(task), ...(recovery.relaunch ? { canRelaunch: true } : {}), ...(recovery.continueInPlace ? { canContinueInPlace: true } : {}), ...turnOptions?.capabilities }, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) });
+          else {
+            const summary = await readQueueSummary(this.state.runtime, session.id,
+              item => this.parts.core.taskDisplayPrompt(config, event.chatId, session.id, item), { omitTaskId: runtimeTask.id }).catch(() => undefined);
+            if (turnObsolete()) return;
+            const elements: Record<string, unknown>[] = [{ tag: 'markdown', element_id: turnOptions?.approval ? 'queued_approval' : 'task_recovery', content: queueMarkdown }];
+            if (summary?.element) elements.push(summary.element);
+            await processCard!.update({ ...cardContext, cardKind: 'process', messageId: task.cardMessageId, permissionMode: larkPermissionMode(config), state: 'queued', statusLabel: recovery.label, taskId: task.id, taskName: taskTitle, markdown: queueMarkdown,
+              elements, sessionId: task.sessionId, turn: task.turn, capabilities: { ...this.parts.cards.capabilitiesForTask(task), ...(recovery.relaunch ? { canRelaunch: true } : {}), ...(recovery.continueInPlace ? { canContinueInPlace: true } : {}), ...turnOptions?.capabilities }, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) });
+          }
           if (turnObsolete()) return;
           await this.parts.cards.saveCardTask(task, 'queued');
         } catch (error) {

@@ -338,6 +338,27 @@ describe('task execution ledger',()=>{
     const next=e.repos.execution.bind(claim).claimNext(f)!;expect(next.attempt!.attemptId).toBe(a.attemptId);expect(next.attempt!.number).toBe(1);
     expect(()=>e.x.appendEvent(f,{id:'old',type:'text',data:{}})).toThrow(/DATABASE_RUNTIME_CLAIM_REVOKED/);
   });
+  it('reports initial queue times after promotion and reopen, and omits requeued attempts', async () => {
+    const filename = disk();
+    const { repos, x, claim } = ready(filename);
+    const first = accepted(x, 'first').task!;
+    const second = accepted(x, 'second').task!;
+    x.promoteQueued(f, second.id, second.revision, {
+      operationId: 'promote-second', actor: { kind: 'installation_owner', id: 'installation_owner' }, interrupt: false
+    });
+    expect(await repos.tasks.listQueuedPrompts!(f.sessionId)).toEqual([
+      { id: first.id, prompt: first.prompt, firstQueuedAt: first.createdAt },
+      { id: second.id, prompt: second.prompt, firstQueuedAt: second.createdAt }
+    ]);
+
+    const attempt = x.claimNext(f)!.attempt!;
+    expect(attempt.taskId).toBe(second.id);
+    x.suspendUnsubmitted(af(attempt));
+    x.cancelQueued(f, first.id, first.revision, decision('cancel-first', 'cancel'));
+    const reopened = open(filename, false).repos;
+    expect(await reopened.tasks.listQueuedPrompts!(f.sessionId)).toEqual([{ id: second.id, prompt: second.prompt }]);
+    claim!.release();
+  });
   it('keeps submission and settlement idempotent, including an old revision, without duplicate events',async()=>{
     const {x,repos}=ready();const a=claimed(x);const active=x.markSubmissionPending(af(a),intent());
     expect(x.markSubmissionPending(af(a),intent()).replayed).toBe(true);
@@ -426,7 +447,7 @@ describe('task execution ledger',()=>{
     expect(repos.execution.getTaskExecution(second.id)!.task.status).toBe('queued');
     expect(x.getPendingQueueActions(f)).toEqual([]);
   });
-  it('records a steering delivery into a submitted Attempt and takes the Task off the queue',()=>{
+  it('records a steering delivery into a submitted Attempt and takes the Task off the queue',async()=>{
     const {x,repos}=ready();const a=claimed(x);const second=accepted(x,'two').task!;
     const delivery={operationId:'steer-two',actor:{kind:'unspecified' as const},target:{taskId:a.taskId,attemptId:a.attemptId}};
     // Unsubmitted content has not reached the provider yet; there is nothing to steer into.
@@ -434,7 +455,9 @@ describe('task execution ledger',()=>{
     x.markSubmissionPending(af(a),intent());
     x.beginQueuedSteering(f,second.id,second.revision,delivery);
     const operation=repos.execution.getTaskExecution(second.id)!.steering!;
+    expect(await repos.tasks.listQueuedPrompts!(f.sessionId)).toEqual([]);
     const delivered=x.resolveQueuedSteering(f,operation.operationId,operation.controller,'injected');
+    expect(await repos.tasks.listQueuedPrompts!(f.sessionId)).toEqual([]);
     expect(delivered.task!.status).toBe('completed');expect(repos.execution.getTaskExecution(second.id)!.attempts).toEqual([]);
     expect(delivered.events.map(event=>[event.type,(event.data as any).steering?.outcome,(event.data as any).role])).toEqual([['text','injected','user'],['task','injected',undefined]]);
     expect(x.beginQueuedSteering(f,second.id,second.revision,delivery).replayed).toBe(true);

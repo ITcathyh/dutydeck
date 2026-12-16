@@ -13,27 +13,12 @@ export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorO
   if (!context?.messageId || !context.chatId || !ctx.reconcileConfig) return { type: 'error', content: '卡片身份不完整或已失效。' };
   const action = workflow[key] as string;
   if (!['approve', 'reject', 'accept', 'changes', 'answer', 'allow_session', 'allow_workspace', 'plan_approve', 'plan_revise', 'plan_cancel'].includes(action)) return { type: 'error', content: '无法识别任务操作。' };
-  // P0-1：overflow 菜单只承载唯一的回调选项（审批行的「拒绝」），其余点选一律拒绝，
-  // 防止共用 behaviors.value 被误当成任意动作执行。
-  if (context.actionTag === 'overflow' && !(action === 'reject' && context.option === 'reject')) {
-    return { type: 'error', content: '该菜单不支持此操作。' };
-  }
+  if (context.actionTag === 'overflow') return { type: 'error', content: '该菜单不支持此操作，请回原请求处理。' };
   try {
     const requestId = String(workflow.request_id ?? '');
-    // 区分原审批卡回调与 /tasks 行内审批：后者记录的 cardId 是另一张审批卡，
-    // 走斜杠形态（不做 cardId/generation 回调校验），但世代必须与渲染时一致。
-    // 决议的一次性 CAS、liveness、授权仍全部由 respond 内部保证，不存在旁路。
     const record = await ctx.workflows.get(ctx.reconcileConfig.appId, requestId);
-    const fromDashboard = !record?.cardId || record.cardId !== context.messageId;
-    // 非原审批卡的回调只可能来自已登记的 /tasks 卡：行内按钮的 value 与原卡按钮同形，
-    // 不验卡来源就等于接受任意 messageId 上的伪造回调。kv 在发送 /tasks 时持久化。
-    if (fromDashboard) {
-      const dashboardOrigin = await ctx.store.get(
-        `lark.task_dashboard.${ctx.reconcileConfig.appId}.${context.messageId}`);
-      if (!dashboardOrigin) return { type: 'error', content: '请在最新的审批卡片或 /tasks 卡片上操作。' };
-    }
-    if (fromDashboard && String(workflow.generation ?? '') !== record?.boot) {
-      return { type: 'warning', content: '审批已失效，请刷新 /tasks 后重试。' };
+    if (!record?.cardId || record.cardId !== context.messageId) {
+      return { type: 'error', content: '请回原请求卡片处理。' };
     }
     let answer: { answer?: string; reason?: string; selected?: string[]; other?: string } = {};
     if (action === 'reject') {
@@ -66,7 +51,7 @@ export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorO
     }
     const content = await ctx.workflows.respond({ appId: ctx.reconcileConfig.appId, chatId: context.chatId, deferClose: true,
       actorId: operatorOpenId, requestId, action: action as 'answer' | 'approve' | 'reject' | 'accept' | 'changes' | 'allow_session' | 'allow_workspace' | 'plan_approve' | 'plan_revise' | 'plan_cancel',
-      ...(fromDashboard ? {} : { cardId: context.messageId, generation: String(workflow.generation ?? ''), callback: true }),
+      cardId: context.messageId, generation: String(workflow.generation ?? ''), callback: true,
       ...answer });
     if (action === 'accept' || action === 'changes') await ctx.refreshResultFeedback(ctx.reconcileConfig, requestId).catch(error => ctx.log.warn({ error }, '验收已记录，卡片刷新失败'));
     return { type: 'success', content };

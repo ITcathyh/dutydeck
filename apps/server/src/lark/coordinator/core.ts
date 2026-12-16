@@ -191,9 +191,10 @@ export class LarkCoordinatorCore {
     }
   }
 
-  async currentAccess(config: StoredLarkConfig, chatId: string, chatType: string, actor: string, action: PolicyAction, sessionId?: string, requester?: string) {
+  async currentAccess(config: StoredLarkConfig, chatId: string, chatType: string, actor: string, action: PolicyAction, sessionId?: string, requester?: string,
+    options: { propagateRefreshErrors?: boolean } = {}) {
     const managed = chatType === 'group' ? await this.state.groupManager?.authorize(config.appId, chatId, actor, action, sessionId,
-      { ...(requester ? { taskRequesterOpenId: requester } : {}) }) : undefined;
+      { ...options, ...(requester ? { taskRequesterOpenId: requester } : {}) }) : undefined;
     if (managed) return managed.allowed;
     if (!await this.isOperatorAllowed(config, actor)) return false;
     if (chatType === 'group') {

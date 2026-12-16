@@ -1227,6 +1227,15 @@ export class LarkWorkflowInteractions {
       ? this.broker?.get(record.nativeId)?.status === 'pending'
       : (await this.runtime.getPendingPermissions?.(record.sessionId))?.some(item => item.id === record.nativeId) === true;
   }
+  /** Same liveness and operator checks as the original request, without consuming it. */
+  async actionableBy(record: LarkInteraction, actor: string, now: number) {
+    const expiry = record.durable ? confirmationDeadline(record) : record.expiresAt ? Date.parse(record.expiresAt) : undefined;
+    if (record.kind === 'result' || record.state !== 'pending' || record.targetUserId && record.targetUserId !== actor
+      || expiry !== undefined && (!Number.isFinite(expiry) || expiry <= now)) return false;
+    if (record.kind === 'ask' && actor !== record.event.senderOpenId && this.runtime.isRiskContinuation?.(record.sessionId, record.taskId)) return false;
+    return await this.live(record) && await this.authorize(record, actor, record.kind === 'permission' ? 'high_risk.execute' : 'run.interrupt');
+  }
+
   async pendingAsks(appId: string, sessionId?: string) {
     const records: LarkInteraction[] = this.store.listPendingLarkAsks
       ? (await this.store.listPendingLarkAsks(appId, sessionId)).map(row => JSON.parse(row.value))

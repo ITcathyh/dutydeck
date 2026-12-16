@@ -1,18 +1,10 @@
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
-import { taskReportAttentionText, type TaskReport, permissionDisplayText, isSupersededMatterSession, inboxKindLabels, type InboxItemKind } from '@dutydeck/shared';
-import { larkCommandEcho } from '../commands/commands.js';
+import { taskReportAttentionText, type TaskReport, isSupersededMatterSession, inboxKindLabels, type InboxItemKind } from '@dutydeck/shared';
 import { escapeCardInline, markdownElement } from '../../bots/card/card-elements.js';
 
 export interface LarkTaskDashboardPendingApproval {
-  /** workflow-interactions 里的交互 id；审批 value 必须带它走 respond 的一次性 CAS。 */
-  requestId: string;
-  /** LarkWorkflowInteractions.boot，回调时做世代校验。 */
-  generation: string;
-  /** 命令摘要，展示时经 permissionDisplayText 脱敏 */
+  /** 供已授权的 Agent 只读查询使用。 */
   commandSummary?: string;
-  /** 审批记录所属会话的 chatId */
-  chatId?: string;
-  /** 原审批卡链接 */
   cardUrl?: string;
 }
 
@@ -40,7 +32,7 @@ export interface LarkTaskDashboardEntry {
   actionTaskId?: string;
   /** 当前轮次，原样写进回调 value（字符串形态），主控据此做 stale 校验。 */
   turn?: number;
-  /** 带待决审批时，主操作固定为「审批」，优先于状态默认操作。 */
+  /** 待审批时引导回原请求。 */
   pendingApproval?: LarkTaskDashboardPendingApproval;
   /** 任务发起人 open_id，仅供主控判断他人操作的二次确认，渲染层不展示。 */
   ownerOpenId?: string;
@@ -57,7 +49,10 @@ export interface LarkTaskDashboardDecision {
   title: string;
   /** 所属会话的显示名，缺省时不写。 */
   session?: string;
-  waitingMs: number;
+  waitingMs?: number;
+  requestId?: string;
+  source?: string;
+  linkLabel?: string;
   /** 回到原会话的链接；没有就写「请在原会话处理」。 */
   url?: string;
 }
@@ -181,21 +176,6 @@ const validActionTaskId = (value: unknown) => {
 const validTurn = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
 
-/** 审批身份两要素缺一不可，否则按钮点了必然撞 CAS 失效，属于死按钮。 */
-const validApproval = (value: LarkTaskDashboardEntry['pendingApproval']) => {
-  if (!value) return undefined;
-  const requestId = typeof value.requestId === 'string' ? value.requestId.trim() : '';
-  const generation = typeof value.generation === 'string' ? value.generation.trim() : '';
-  if (!requestId || !generation) return undefined;
-  return {
-    requestId,
-    generation,
-    ...(typeof value.commandSummary === 'string' && value.commandSummary.trim() ? { commandSummary: value.commandSummary.trim() } : {}),
-    ...(typeof value.chatId === 'string' && value.chatId.trim() ? { chatId: value.chatId.trim() } : {}),
-    ...(typeof value.cardUrl === 'string' && value.cardUrl.trim() ? { cardUrl: value.cardUrl.trim() } : {})
-  };
-};
-
 /**
  * 取消/中断/重试的回调 value，与 card-actions.ts 的 callbackValue 完全同构
  * （{action,task_id,turn} 全字符串字段），主控 parseLarkCardActionValue 可直接解析。
@@ -207,29 +187,14 @@ const taskActionValue = (action: 'cancel' | 'interrupt' | 'retry', taskId: strin
   ...(turn === undefined ? {} : { turn: String(turn) })
 });
 
-/** 审批回调 value 与 lark/workflow/interactions.ts 的按钮同形，主控只能走 respond 的一次性决议 CAS。 */
-const workflowActionValue = (action: 'approve' | 'reject', approval: NonNullable<LarkTaskDashboardEntry['pendingApproval']>) => ({
-  dutydeck_workflow: action,
-  request_id: approval.requestId,
-  generation: approval.generation
-});
-
 type RowPrimaryAction = {
   label: string;
   buttonType: 'default' | 'primary' | 'danger';
   value: Record<string, string>;
 };
 
-/**
- * 每行只给一个主操作（终裁 P0-1）：
- * 待决审批优先于一切；否则 queued→取消、running 系（running/thinking/running_tool）→中断、
- * failed/interrupted→重试（retryable === false 除外）；终态与等待回答不渲染主操作。
- */
-const primaryRowAction = (
-  entry: LarkTaskDashboardEntry,
-  approval: LarkTaskDashboardPendingApproval | undefined
-): RowPrimaryAction | undefined => {
-  if (approval) return { label: '允许本次', buttonType: 'primary', value: workflowActionValue('approve', approval) };
+const primaryRowAction = (entry: LarkTaskDashboardEntry): RowPrimaryAction | undefined => {
+  if (entry.pendingApproval) return undefined;
   const taskId = validActionTaskId(entry.actionTaskId);
   if (!taskId) return undefined;
   const turn = validTurn(entry.turn);
@@ -246,38 +211,12 @@ const primaryRowAction = (
   return undefined;
 };
 
-/**
- * 次要操作收进 JSON 2.0 overflow 菜单，避免手机上每行一堵按钮墙。
- * 注意 overflow 的 behaviors.value 是全组共用的，被点选项只通过回调 event.action.option 区分
- * （官方组件文档，2026-09-13 核证），所以这里约束：一个菜单至多放一个回调型选项，
- * 共用 value 就是该动作的完整回调值；「返回原会话」只配 multi_url 跳转。
- * 仅有跳转选项时整个菜单不挂 behaviors，结构上不可能发出回调。
- */
-const rowOverflow = (
-  rowIndex: number,
-  url: string | undefined,
-  approval: LarkTaskDashboardPendingApproval | undefined
-): Record<string, any> | undefined => {
-  const options: Array<Record<string, any>> = [];
-  if (approval) options.push({ text: { tag: 'plain_text', content: '拒绝' }, value: 'reject' });
-  if (url) {
-    options.push({ text: { tag: 'plain_text', content: '返回原会话' }, value: 'open_chat', multi_url: { url } });
-  }
-  if (!options.length) return undefined;
-  const element: Record<string, any> = { tag: 'overflow', element_id: `row_more_${rowIndex}`, options };
-  if (approval) element.behaviors = [{ type: 'callback', value: workflowActionValue('reject', approval) }];
-  return element;
-};
+const rowOverflow = (rowIndex: number, url: string | undefined) => url ? {
+  tag: 'overflow', element_id: `row_more_${rowIndex}`,
+  options: [{ text: { tag: 'plain_text', content: '返回原会话' }, value: 'open_chat', multi_url: { url } }]
+} : undefined;
 
-const extractCommandSummary = (text: string): string => {
-  const match = text.match(/命令（已脱敏）：\s*([^\n]+)/);
-  const raw = match && match[1]?.trim()
-    ? match[1].trim()
-    : text.split('\n').map(line => line.trim()).filter(Boolean)[0] || text;
-  return larkCommandEcho(permissionDisplayText(raw), 80);
-};
-
-const taskRow = (item: IndexedEntry, rowIndex: number, now: number, sharedWorkspace?: string, sharedAgent?: string, currentChatId?: string) => {
+const taskRow = (item: IndexedEntry, rowIndex: number, now: number, sharedWorkspace?: string, sharedAgent?: string) => {
   const entry = item.entry;
   const title = compactText(entry.title, MAX_TITLE_CHARS, '未命名任务');
   const workspace = workspaceName(entry.workspace);
@@ -290,24 +229,20 @@ const taskRow = (item: IndexedEntry, rowIndex: number, now: number, sharedWorksp
   const executor = agent && !sharedAgent ? ` · ${agent}` : '';
 
   const url = validAppLink(entry.url);
-  const approval = validApproval(entry.pendingApproval);
-  const isDifferentChat = Boolean(currentChatId && approval?.chatId && currentChatId !== approval.chatId);
-
-  const cmdSummary = approval?.commandSummary ? extractCommandSummary(approval.commandSummary) : undefined;
-  const cmdLine = cmdSummary ? `\n命令：${cmdSummary}` : '';
+  const approval = entry.pendingApproval;
 
   const reportText = taskReportAttentionText(entry.taskReport);
-  const summary = `${title}${entry.sessionCount && entry.sessionCount > 1 ? ` · ${entry.sessionCount} 个会话` : ''}\n${approval ? '待审批' : reportText ? entry.taskReport!.status === 'waiting' ? '等你决定' : '受阻' : entry.blocked && entry.status === 'queued' ? '排队受阻' : statusLabel(entry.status)}${feedback} · ${relativeTime(entry.updatedAt, now)}${location}${executor}${reportText ? `\n${compactText(reportText, 160, '')}` : entry.detail ? `\n${entry.detail}` : ''}${cmdLine}`;
+  const summary = `${title}${entry.sessionCount && entry.sessionCount > 1 ? ` · ${entry.sessionCount} 个会话` : ''}\n${approval ? '待审批' : reportText ? entry.taskReport!.status === 'waiting' ? '等你决定' : '受阻' : entry.blocked && entry.status === 'queued' ? '排队受阻' : statusLabel(entry.status)}${feedback} · ${relativeTime(entry.updatedAt, now)}${location}${executor}${reportText ? `\n${compactText(reportText, 160, '')}` : entry.detail ? `\n${entry.detail}` : ''}`;
 
-  const primary = isDifferentChat ? undefined : primaryRowAction(entry, approval);
-  const overflow = isDifferentChat ? rowOverflow(rowIndex, url, undefined) : rowOverflow(rowIndex, url, approval);
+  const primary = primaryRowAction(entry);
+  const overflow = approval ? undefined : rowOverflow(rowIndex, url);
   const summaryElement = {
     tag: 'div',
     text: { tag: 'plain_text', content: summary, lines: 4 },
     width: 'auto',
     margin: '0px'
   };
-  const hasTrailing = Boolean(primary || overflow || (isDifferentChat && approval));
+  const hasTrailing = Boolean(primary || overflow || approval);
   const columns: Array<Record<string, any>> = [{
     tag: 'column', width: hasTrailing ? 'weighted' : 'auto', ...(hasTrailing ? { weight: 1 } : {}),
     vertical_align: 'center', elements: [summaryElement]
@@ -322,13 +257,14 @@ const taskRow = (item: IndexedEntry, rowIndex: number, now: number, sharedWorksp
         behaviors: [{ type: 'callback', value: primary.value }]
       }]
     });
-  } else if (isDifferentChat && approval) {
-    const hintUrl = approval.cardUrl ?? url;
+  } else if (approval) {
+    const cardUrl = validAppLink(approval.cardUrl);
+    const hintUrl = cardUrl ?? url;
     columns.push({
       tag: 'column', width: 'auto', vertical_align: 'center', elements: [{
         tag: 'markdown',
         element_id: `row_hint_${rowIndex}`,
-        content: hintUrl ? `[请到原群处理](${hintUrl})` : '请到原群处理',
+        content: hintUrl ? `[${cardUrl ? '回原审批' : '回原会话处理'}](${hintUrl})` : '请在原会话处理',
         text_size: 'notation'
       }]
     });
@@ -367,7 +303,7 @@ const decisionElements = (decisions: LarkTaskDashboardDecision[]): Array<Record<
     const url = validAppLink(decision.url);
     elements.push(markdownElement(`task_dashboard_decision_${index}`, [
       `${inboxKindLabels[decision.kind]} · ${escapeCardInline(compactText(decision.title, MAX_TITLE_CHARS, '未命名'))}`,
-      [decision.session && escapeCardInline(compactText(decision.session, MAX_TITLE_CHARS, '')), `已等待 ${waitingText(decision.waitingMs)}`, url ? `[去处理](${url})` : '请在原会话处理'].filter(Boolean).join(' · ')
+      [decision.session && escapeCardInline(compactText(decision.session, MAX_TITLE_CHARS, '')), decision.waitingMs === undefined ? undefined : `已等待 ${waitingText(decision.waitingMs)}`, url ? `[去处理](${url})` : '请在原会话处理'].filter(Boolean).join(' · ')
     ].join('\n')));
   });
   if (decisions.length > MAX_DECISION_ROWS) elements.push(markdownElement('task_dashboard_decisions_more', `另有 ${decisions.length - MAX_DECISION_ROWS} 项，请在 Web 总览的「待你决定」查看。`));
@@ -376,19 +312,70 @@ const decisionElements = (decisions: LarkTaskDashboardDecision[]): Array<Record<
 
 const validPage = (page: number) => Number.isFinite(page) && Number.isInteger(page) && page >= 1 ? page : 1;
 
-const navigation = (page: number, totalPages: number) => ({
+export type LarkTaskDashboardView = 'all' | 'pending';
+
+const dashboardButton = (label: string, value: Record<string, string | number>, type = 'default') => ({
+  tag: 'button', type, text: { tag: 'plain_text', content: label }, behaviors: [{ type: 'callback', value }]
+});
+
+const navigation = (page: number, totalPages: number, view?: LarkTaskDashboardView) => ({
   tag: 'column_set', element_id: 'task_dashboard_navigation', flex_mode: 'none',
   columns: [
     ...(page > 1 ? [{ label: '上一页', page: page - 1 }] : []),
     { label: '刷新', page },
     ...(page < totalPages ? [{ label: '下一页', page: page + 1 }] : [])
   ].map(item => ({
-    tag: 'column', width: 'auto', elements: [{
-      tag: 'button', type: 'default', text: { tag: 'plain_text', content: item.label },
-      behaviors: [{ type: 'callback', value: { dutydeck_task_dashboard: 'page', page: item.page } }]
-    }]
+    tag: 'column', width: 'auto', elements: [
+      dashboardButton(item.label, { dutydeck_task_dashboard: 'page', page: item.page, ...(view ? { view } : {}) })
+    ]
   }))
 });
+
+function viewTabs(view: LarkTaskDashboardView) {
+  return {
+    tag: 'column_set', element_id: 'task_dashboard_tabs', flex_mode: 'none',
+    columns: (['all', 'pending'] as const).map(item => ({
+      tag: 'column', width: 'auto', elements: [
+        dashboardButton(item === 'all' ? '全部' : '待我处理', { dutydeck_task_dashboard: 'page', view: item, page: 1 }, item === view ? 'primary' : 'default')
+      ]
+    }))
+  };
+}
+
+export function buildPendingLarkTaskDashboard(
+  decisions: LarkTaskDashboardDecision[], page: number, partial: boolean, openRequest?: string
+): LarkTaskDashboardResult {
+  const totalPages = Math.max(1, Math.ceil(decisions.length / MAX_DECISION_ROWS));
+  const openIndex = openRequest === undefined ? -1 : decisions.findIndex(decision => decision.requestId === openRequest);
+  const currentPage = openIndex < 0 ? Math.min(totalPages, validPage(page)) : Math.floor(openIndex / MAX_DECISION_ROWS) + 1;
+  const elements: Array<Record<string, any>> = [
+    viewTabs('pending'),
+    markdownElement('task_dashboard_pending', decisions.length
+      ? `**待我处理** · 第 ${currentPage}/${totalPages} 页 · 已找到 ${decisions.length} 项`
+      : partial ? '**待我处理**' : '暂无待你处理的请求。'),
+    ...(partial ? [markdownElement('task_dashboard_partial', '部分来源暂不可读，请稍后刷新。')] : [])
+  ];
+  const pageDecisions = decisions.slice((currentPage - 1) * MAX_DECISION_ROWS, currentPage * MAX_DECISION_ROWS);
+  pageDecisions.forEach((decision, index) => {
+    const url = validAppLink(decision.url);
+    const opened = openRequest !== undefined && openRequest === decision.requestId;
+    const summary = [
+      `${inboxKindLabels[decision.kind]} · ${escapeCardInline(compactText(decision.title, MAX_TITLE_CHARS, '未命名任务'))}`,
+      [decision.source && escapeCardInline(compactText(decision.source, MAX_TITLE_CHARS, '')),
+        decision.waitingMs === undefined ? undefined : `已等待 ${waitingText(decision.waitingMs)}`].filter(Boolean).join(' · '),
+      opened ? url && decision.linkLabel ? `[${decision.linkLabel}](${url})` : '原请求位置暂不可用，请在原会话处理。' : undefined
+    ].filter(Boolean).join('\n');
+    elements.push(markdownElement(`task_dashboard_decision_${index}`, summary));
+    if (!opened && decision.requestId) elements.push(dashboardButton('定位原请求', {
+      dutydeck_task_dashboard: 'open', view: 'pending', page: currentPage, request_id: decision.requestId
+    }));
+  });
+  if (openRequest && openIndex < 0) {
+    elements.push(markdownElement('task_dashboard_unavailable', '该请求已处理、过期或当前不可查看。'));
+  }
+  elements.push(navigation(currentPage, totalPages, 'pending'));
+  return { elements, page: currentPage, totalPages };
+}
 
 export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkTaskDashboardEntry[] {
   const groups = new Map<string, LarkTaskDashboardEntry[]>();
@@ -397,7 +384,7 @@ export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkT
     const group = groups.get(key);
     if (group) group.push(entry); else groups.set(key, [entry]);
   }
-  const priority = (entry: LarkTaskDashboardEntry) => entry.matter?.superseded && isSupersededMatterSession({ id: entry.matter.sessionId, state: entry.status }, [entry.matter.sessionId], entry.status, entry.taskReport) && !entry.blocked && !entry.pendingApproval ? 9 : taskReportAttentionText(entry.taskReport) || validApproval(entry.pendingApproval) || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status);
+  const priority = (entry: LarkTaskDashboardEntry) => entry.matter?.superseded && isSupersededMatterSession({ id: entry.matter.sessionId, state: entry.status }, [entry.matter.sessionId], entry.status, entry.taskReport) && !entry.blocked && !entry.pendingApproval ? 9 : taskReportAttentionText(entry.taskReport) || entry.pendingApproval || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status);
   return [...groups.values()].flatMap(group => {
     const count = new Set(group.map(entry => entry.matter?.sessionId)).size;
     if (!group[0]?.matter || count <= 1) return group;
@@ -408,7 +395,7 @@ export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkT
 
 const orderEntries = (input: LarkTaskDashboardEntry[]) => {
   const entries = groupLarkTasksByMatter(input);
-  const indexed = entries.map((entry, index): IndexedEntry => ({ entry, index, group: taskReportAttentionText(entry.taskReport) || validApproval(entry.pendingApproval) || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status) }));
+  const indexed = entries.map((entry, index): IndexedEntry => ({ entry, index, group: taskReportAttentionText(entry.taskReport) || entry.pendingApproval || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status) }));
   return ([0, 1, 2] as DashboardGroup[]).flatMap(group => indexed
     .filter(item => item.group === group)
     .sort((left, right) => timestamp(right.entry.updatedAt) - timestamp(left.entry.updatedAt)));
@@ -426,16 +413,18 @@ export function buildLarkTaskDashboard(
   entries: LarkTaskDashboardEntry[],
   page = 1,
   now = Date.now(),
-  currentChatId?: string,
-  decisions: LarkTaskDashboardDecision[] = []
+  _currentChatId?: string,
+  decisions: LarkTaskDashboardDecision[] = [],
+  privateChat = false
 ): LarkTaskDashboardResult {
   const ordered = orderEntries(entries);
   const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
   const currentPage = Math.min(totalPages, validPage(page));
 
+  const tabs = privateChat ? [viewTabs('all')] : [];
   if (!ordered.length && !decisions.length) {
     return {
-      elements: [markdownElement('task_dashboard_empty', '暂无可查看的任务，可发送目标开始工作。'), navigation(1, 1)],
+      elements: [...tabs, markdownElement('task_dashboard_empty', '暂无可查看的任务，可发送目标开始工作。'), navigation(1, 1)],
       page: 1,
       totalPages: 1
     };
@@ -443,7 +432,7 @@ export function buildLarkTaskDashboard(
   // 等你决定的对象只在第一页列出，翻页时不重复占位。
   const decisionBlock = currentPage === 1 ? decisionElements(decisions) : [];
   if (!ordered.length) {
-    return { elements: [...decisionBlock, markdownElement('task_dashboard_empty', '暂无可查看的任务，可发送目标开始工作。'), navigation(1, 1)], page: 1, totalPages: 1 };
+    return { elements: [...tabs, ...decisionBlock, markdownElement('task_dashboard_empty', '暂无可查看的任务，可发送目标开始工作。'), navigation(1, 1)], page: 1, totalPages: 1 };
   }
 
   const pageEntries = ordered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -455,7 +444,7 @@ export function buildLarkTaskDashboard(
   const sharedAgent = agents.every(Boolean) && new Set(agents).size === 1 ? agents[0] : undefined;
   // 不写「任务导航」标题：卡片 header 已经是这四个字（coordinator.ts 的 workflowReply
   // 用 taskName: '任务导航' 发出这张卡），正文再写一遍就是紧挨着的两行同名标题。
-  const elements: Array<Record<string, any>> = [markdownElement(
+  const elements: Array<Record<string, any>> = [...tabs, markdownElement(
     'task_dashboard_header',
     [`第 ${currentPage}/${totalPages} 页，共 ${ordered.length} 项。`,
       sharedWorkspace && `工作区：${escapeCardInline(sharedWorkspace)}`,
@@ -469,7 +458,7 @@ export function buildLarkTaskDashboard(
       const groupCount = ordered.filter(candidate => candidate.group === item.group).length;
       elements.push(markdownElement(`task_dashboard_group_${item.group}`, `**${groupLabels[item.group]}**（${groupCount}）`));
     }
-    elements.push(taskRow(item, (currentPage - 1) * PAGE_SIZE + index, now, sharedWorkspace, sharedAgent, currentChatId));
+    elements.push(taskRow(item, (currentPage - 1) * PAGE_SIZE + index, now, sharedWorkspace, sharedAgent));
   });
 
   const nextPage = currentPage < totalPages ? currentPage + 1 : 1;

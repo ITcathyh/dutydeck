@@ -659,7 +659,8 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       ...omissionElements,
       ...traceElements
     ]);
-    const otherElements = mainElements.filter(element => !processExternalClaimed.has(element));
+    const backgroundElements = mainElements.filter(element => element.element_id === 'background_work' || element.element_id === 'background_work_details');
+    const otherElements = mainElements.filter(element => !processExternalClaimed.has(element) && !backgroundElements.includes(element));
     const stepsText = metaTextOf(sourceElements, 'trace_steps');
     // 完成的回执收起时写「做了什么」（Agent 旁白）；没有旁白或不是完成态时仍是步骤计数。
     const summaryText = state === 'completed' ? metaTextOf(sourceElements, 'trace_summary') : '';
@@ -709,6 +710,9 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
         ...otherElements.filter(element => element.element_id === 'launcher_recovery_note'),
         receipt,
         ...otherElements.filter(element => element.element_id === 'agent_handoffs'),
+        ...backgroundElements.map(element => element.element_id === 'background_work' && typeof element.content === 'string'
+          && !element.content.startsWith('截至 ') && !element.content.startsWith('最后已知状态')
+          ? { ...element, content: `最后已知状态 · ${element.content}` } : element),
         ...(traceElements.length ? [] : listed),
         ...(state === 'completed' ? [...attentionElements, ...actionRow([])] : [brandBadge])
       ];
@@ -722,6 +726,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       return [
         ...attentionElements,
         ...failure,
+        ...backgroundElements,
         ...settled(newestFirst(traceElements)),
         ...omissionElements,
         ...otherElements,
@@ -752,6 +757,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     return [
       ...(currentStage ? [currentStage] : []),
       ...attentionElements,
+      ...backgroundElements,
       ...newestFirst(historyGroups),
       ...omissionElements,
       ...otherElements,

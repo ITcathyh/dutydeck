@@ -356,6 +356,43 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     await expect(f.workbench.command(item.parentSessionId, `plan ${'很'.repeat(30_001)}；第二步`, message('om_plan_long', ''), f.config)).rejects.toMatchObject({ code: 'WORK_ITEM_PLAN_STEP_TOO_LONG' });
   });
 
+  it('私聊待我处理能定位本人原工作项卡，但不能在看板上确认', async () => {
+    const f = await fixture('held');
+    await f.coordinator.handle(message('om_work_plan', '/work plan 调研方案；核查风险'), f.config);
+    const work = await f.item();
+    const original = f.cards.find(card => card.input.elements?.some((element: any) =>
+      element.behaviors?.[0]?.value?.dutydeck_work_item === 'confirm'))!;
+    expect(work.status).toBe('awaiting_confirmation');
+    const getMessageLink = vi.fn(async (id: string) => `https://applink.feishu.cn/example/${id}`);
+    Object.assign(f.client, {
+      listChatMembers: async () => ({ items: [{ memberId: 'ou_alice' }], hasMore: false }),
+      getMessage: async (id: string) => ({
+        messageId: id, chatId: 'oc_group', threadId: 'omt_topic', messageType: 'interactive',
+        sender: { type: 'app', id: f.config.appId }, deleted: false
+      }),
+      getMessageLink
+    });
+    await f.coordinator.handle({
+      ...message('om_work_dashboard', '/tasks'), chatId: 'oc_private', chatType: 'p2p',
+      threadId: undefined, rootId: undefined, mentions: []
+    }, f.config);
+    const card = f.cards.find(card => card.input.taskId === 'om_work_dashboard')!;
+    const source = { messageId: card.messageId, chatId: 'oc_private' };
+    const view = { dutydeck_task_dashboard: 'page', view: 'pending', page: 1 };
+    expect((await f.coordinator.handleAction(view, 'ou_alice', source)).type).toBe('success');
+    const pending = f.client.update.mock.calls.at(-1)![0].elements;
+    const origin = pending.flatMap((element: any) => element.behaviors ?? [])
+      .find((behavior: any) => behavior.value?.dutydeck_task_dashboard === 'open')?.value;
+    expect(origin).toBeDefined();
+    expect(JSON.stringify(pending)).toContain('工作项待确认');
+    expect(JSON.stringify(pending)).not.toContain('dutydeck_work_item');
+    expect((await f.coordinator.handleAction(origin, 'ou_alice', source)).type).toBe('success');
+    expect(getMessageLink).toHaveBeenCalledExactlyOnceWith(original.messageId);
+    expect(JSON.stringify(f.client.update.mock.calls.at(-1)![0].elements)).toContain('[打开原请求卡片]');
+    expect((await f.item()).status).toBe('awaiting_confirmation');
+    expect(f.prompts).toHaveLength(0);
+  });
+
   it('待确认修订：目标照常执行，卡片按内容摘要推送，文字确认必须带当前摘要，旧卡按钮在内容被替换后失效', async () => {
     const f = await fixture('held');
     await f.coordinator.handle(message('om_plan', '/work plan 调研可行方案；核查风险与反例'), f.config);

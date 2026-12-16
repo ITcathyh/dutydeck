@@ -7,6 +7,7 @@
 // 普通文本恒定上界约 460 字（标题 + 5 行 × 83 + 换行 + 溢出提示）；含 & < > 的文本
 // 转义后会变长，此时由总长 500 兜底减行（减行后条数计入溢出提示），任何输入都不破限。
 
+import type { LarkRuntime } from '../listener/runtime.js';
 import { escapeCardInline } from '../../bots/card/card-elements.js';
 
 /** 最多展示的排队条目数。 */
@@ -22,11 +23,14 @@ export const QUEUE_SUMMARY_ELEMENT_ID = 'queue_summary';
 export interface QueueSummaryTask {
   id: string;
   prompt?: string;
+  firstQueuedAt?: string;
 }
 
 export interface QueueSummaryOptions {
   /** 当前一轮停在执行端审批上：排队条目都要等这条审批处理完。 */
   blockedByApproval?: boolean;
+  queueHeld?: boolean;
+  now?: number;
 }
 
 export interface QueueSummaryElement {
@@ -61,6 +65,34 @@ export const clipCodePoints = (text: string, limit: number): string => {
 const overflowSuffix = (remaining: number) =>
   remaining > 0 ? `…其余 ${remaining} 条可在 /tasks 查看` : '';
 
+function queueWaitLabel(tasks: readonly QueueSummaryTask[], now: number) {
+  const ages = tasks.flatMap(task => {
+    const at = task.firstQueuedAt ? Date.parse(task.firstQueuedAt) : NaN;
+    return Number.isFinite(at) && at <= now && new Date(at).toISOString() === task.firstQueuedAt ? [now - at] : [];
+  });
+  if (!ages.length) return '';
+  const minutes = Math.floor(ages.reduce((longest, age) => Math.max(longest, age), 0) / 60_000);
+  const duration = minutes === 0 ? '不到 1 分钟' : minutes < 60 ? `${minutes} 分钟`
+    : minutes < 1_440 ? `${Math.floor(minutes / 60)} 小时` : `${Math.floor(minutes / 1_440)} 天`;
+  return ages.length === tasks.length ? `最早一条已等 ${duration}` : `${ages.length} 条可核验等待时间，其中最长已等 ${duration}`;
+}
+
+export async function readQueueSummary(
+  runtime: Pick<Partial<LarkRuntime>, 'getTasks' | 'getQueuedTaskPrompts' | 'getPendingPermissions' | 'isQueueHeld'>,
+  sessionId: string,
+  displayPrompt: (task: { id: string; prompt: string }) => Promise<string>,
+  options: { fallback?: ReadonlyArray<QueueSummaryTask & { prompt: string }>; omitTaskId?: string } = {}
+) {
+  const tasks = await runtime.getQueuedTaskPrompts?.(sessionId)
+    ?? options.fallback ?? (await runtime.getTasks?.(sessionId) ?? []).filter(item => item.status === 'queued');
+  if (!tasks.length) return { count: 0, element: undefined };
+  const blockedByApproval = (await runtime.getPendingPermissions?.(sessionId) ?? []).length > 0;
+  const displayTasks = tasks.length > 1 && options.omitTaskId ? tasks.filter(task => task.id !== options.omitTaskId) : tasks;
+  const shown = await Promise.all(displayTasks.map(async (task, index) => index < QUEUE_SUMMARY_MAX_ITEMS
+    ? { ...task, prompt: await displayPrompt(task) } : task));
+  return { count: tasks.length, element: renderQueueSummaryElement(shown, { blockedByApproval, queueHeld: runtime.isQueueHeld?.() }) };
+}
+
 /**
  * 渲染排队摘要 markdown；无排队条目返回 undefined（主控不追加元素）。
  * 条目顺序按调用方给入顺序（runtime 队列序），主控负责过滤 status === 'queued'。
@@ -69,14 +101,20 @@ export function renderQueueSummary(tasks: readonly QueueSummaryTask[], options: 
   const queued = tasks.filter(task => task.id?.trim());
   if (!queued.length) return undefined;
 
-  const title = `**排队 ${queued.length} 条${options.blockedByApproval ? '（被审批阻塞）' : ''}**`;
+  const waitLabel = queueWaitLabel(queued, options.now ?? Date.now());
+  const title = [
+    `**排队 ${queued.length} 条${options.blockedByApproval ? '（被审批阻塞）' : ''}**`,
+    waitLabel,
+    options.queueHeld && '服务正在升级，暂缓开始'
+  ].filter(Boolean).join(' · ');
+  const maxPromptChars = QUEUE_SUMMARY_PER_ITEM_CHARS - (waitLabel ? 8 : 0);
   const lines: string[] = [];
   let shown = 0;
   for (const task of queued) {
     if (shown >= QUEUE_SUMMARY_MAX_ITEMS) break;
     const raw = normalizeLine(task.prompt ?? '');
     const prompt = raw
-      ? escapeLarkPromptEcho(clipCodePoints(raw, QUEUE_SUMMARY_PER_ITEM_CHARS - 1))
+      ? escapeLarkPromptEcho(clipCodePoints(raw, maxPromptChars - 1))
       : '（无描述）';
     const line = `${shown + 1}. ${prompt}`;
     const remainingAfter = queued.length - (shown + 1);

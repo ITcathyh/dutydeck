@@ -1,4 +1,4 @@
-type Task = { id: string; toolUseId: string; kind: 'agent' | 'shell' | 'monitor'; originInputId?: string; state: string; expiresAt?: number };
+type Task = { id: string; toolUseId: string; kind: 'agent' | 'shell' | 'monitor'; originInputId?: string; attributedInputId?: string; state: string; expiresAt?: number };
 type Generation = { sinceMs?: number; resumed: boolean };
 type Run = { sinceMs?: number; endedAtMs?: number; endPosition?: TranscriptPosition; active: Generation[]; notices: NoticeIndex };
 type NoticeShape = 'queue' | 'user' | 'attachment';
@@ -64,7 +64,7 @@ function terminalTaskNotification(entry: any): { text: string; state: string } |
 
 /** Native Claude task lifecycle metadata; tool-result prose is never a launch receipt. */
 export class ClaudeBackgroundTasks {
-  private readonly calls = new Map<string, { name: string; originInputId?: string }>();
+  private readonly calls = new Map<string, { name: string; originInputId?: string; attributedInputId?: string }>();
   private readonly unconfirmedLaunches = new Map<string, string>();
   private launchHistoryIncomplete = false;
   private readonly tasks = new Map<string, Task>();
@@ -74,9 +74,12 @@ export class ClaudeBackgroundTasks {
   private orphanNoticeWeight = 0;
   private inputId?: string;
   private readonly inputEntries = new Set<string>();
+  private readonly attributedEntries = new Set<string>();
   private readonly notificationEntries = new Set<string>();
   private notification = false;
   private ended = false;
+  private inputEnded = false;
+  private attributingInput = false;
   private snapshotSignature?: string;
 
   observe(entry: any, position?: TranscriptPosition): boolean {
@@ -111,6 +114,10 @@ export class ClaudeBackgroundTasks {
     const atMs = Number.isFinite(parsedAt) ? parsedAt : undefined;
     const before = this.signature();
     const content = entry.message?.content;
+    let newInput = false;
+    if (!lifecycleOnly && entry.type === 'user' && (entry.turnOrigin === 'scheduled' || entry.turnOrigin === 'auto_continuation')) {
+      this.attributingInput = false;
+    }
     // A late notification can interleave with an already accepted input.
     // Parent ancestry takes precedence over the last no-parent legacy record.
     if (!lifecycleOnly) {
@@ -146,12 +153,21 @@ export class ClaudeBackgroundTasks {
         }
       }
     } else if (!lifecycleOnly && claudeInputText(entry) !== undefined && !entry.isMeta) {
-      this.inputId = entry.uuid; this.notification = false; this.setEnded(false);
+      newInput = true;
+      this.attributingInput = true;
+      this.inputEnded = false;
+      this.inputId = typeof entry.uuid === 'string' ? entry.uuid : undefined;
+      this.snapshotSignature = undefined;
+      this.notification = false; this.setEnded(false);
       this.inputEntries.clear();
+      this.attributedEntries.clear();
     }
+    const belongsToInput = !lifecycleOnly && !this.notification && this.attributingInput && this.inputId !== undefined
+      && (newInput || this.attributedEntries.has(entry.parentUuid));
     if (!lifecycleOnly && typeof entry.uuid === 'string') {
       if (this.notification) this.notificationEntries.add(entry.uuid);
       else this.inputEntries.add(entry.uuid);
+      if (belongsToInput) this.attributedEntries.add(entry.uuid);
     }
     if (!lifecycleOnly && entry.type === 'assistant' && Array.isArray(content)) {
       for (const block of content) {
@@ -160,9 +176,18 @@ export class ClaudeBackgroundTasks {
           if (this.unconfirmedLaunches.size >= 1000) this.launchHistoryIncomplete = true;
           else this.unconfirmedLaunches.set(block.id, block.name);
         }
-        if (!this.notification) this.calls.set(block.id, { name: block.name, originInputId: this.inputId });
+        if (!this.notification) this.calls.set(block.id, {
+          name: block.name, originInputId: this.inputId,
+          ...(belongsToInput ? { attributedInputId: this.inputId } : {})
+        });
       }
-      if (!this.notification && entry.message?.stop_reason === 'end_turn' && content.some((block: any) => block.type === 'text' && block.text?.trim())) this.setEnded(true);
+      if (!this.notification && entry.message?.stop_reason === 'end_turn' && content.some((block: any) => block.type === 'text' && block.text?.trim())) {
+        if (belongsToInput && !this.inputEnded) {
+          this.inputEnded = true;
+          this.snapshotSignature = undefined;
+        }
+        this.setEnded(true);
+      }
     }
     if (!lifecycleOnly && entry.type === 'user' && Array.isArray(content)) {
       const result = entry.toolUseResult;
@@ -205,13 +230,17 @@ export class ClaudeBackgroundTasks {
               this.unconfirmedLaunches.delete(block.tool_use_id);
               this.setTask({
                 ...task, toolUseId: existing ? existing.toolUseId : block.tool_use_id,
-                originInputId: call.originInputId, state: 'running',
+                originInputId: call.originInputId,
+                ...(call.attributedInputId ? { attributedInputId: call.attributedInputId } : {}), state: 'running',
               });
               this.runs.set(task.id, { ...run, sinceMs: atMs, active: [...run.active, { sinceMs: atMs, resumed: true }] });
             }
           } else {
             this.unconfirmedLaunches.delete(block.tool_use_id);
-            this.setTask({ ...task, toolUseId: block.tool_use_id, originInputId: call.originInputId, state: 'running' });
+            this.setTask({
+              ...task, toolUseId: block.tool_use_id, originInputId: call.originInputId,
+              ...(call.attributedInputId ? { attributedInputId: call.attributedInputId } : {}), state: 'running'
+            });
             this.runs.set(task.id, { ...run, sinceMs: atMs, active: [{ sinceMs: atMs, resumed: false }] });
           }
         }
@@ -347,7 +376,10 @@ export class ClaudeBackgroundTasks {
 
   snapshot() {
     const tasks = [...this.tasks.values()].map(task => task.state === 'running' && task.expiresAt !== undefined && task.expiresAt <= Date.now() ? { ...task, state: 'expired' } : { ...task });
-    return { state: 'background_work', count: tasks.filter(task => task.state === 'running').length, mainTurnEnded: this.ended, tasks };
+    return {
+      state: 'background_work', count: tasks.filter(task => task.state === 'running').length, mainTurnEnded: this.ended,
+      ...(this.inputId ? { nativeInputId: this.inputId } : {}), ...(this.inputEnded ? { nativeInputEnded: true } : {}), tasks
+    };
   }
   isNotificationContinuation(): boolean { return this.notification; }
   /** A monitor deadline alone cannot establish that its native process has stopped. */

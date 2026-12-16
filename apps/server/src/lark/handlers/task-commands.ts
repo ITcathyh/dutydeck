@@ -1,6 +1,6 @@
 import { deferredConfirmationId, type PolicyAction } from '@dutydeck/shared';
 import { larkCommandEcho } from '../commands/commands.js';
-import { escapeLarkPromptEcho, renderQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
+import { escapeLarkPromptEcho, readQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
 import { larkTaskTitle } from '../coordinator/core.js';
 import { planPrompt } from '../../tasks/plan-mode.js';
 import type { ChatCommandHandler } from './command-context.js';
@@ -14,13 +14,12 @@ export const handleQueue: ChatCommandHandler = async (ctx) => {
   const runningAtCommand = tasks.find(task => task.status === 'running');
   const [action, argument, ...extra] = route.args;
   if (!action) {
-    const displayed = await Promise.all(queued.map(async task => ({ id: task.id,
-      prompt: await ctx.taskDisplayPrompt(config, event.chatId, sessionId, task) })));
-    const summary = renderQueueSummary(displayed, { blockedByApproval: queued.length > 0 && (await ctx.runtime.getPendingPermissions?.(sessionId) ?? []).length > 0 });
-    // 摘要为卡片预算只列前几条，编号却一直有效：不写这句，第 6 条以后就成了看不见也够不着的死区。
-    const hidden = queued.length > QUEUE_SUMMARY_MAX_ITEMS ? `上面只列出前 ${QUEUE_SUMMARY_MAX_ITEMS} 条，编号 ${QUEUE_SUMMARY_MAX_ITEMS + 1}-${queued.length} 同样可用。` : '';
-    await replyCard('待执行指令', summary
-      ? `${summary}\n\n编号按收到顺序，共 ${queued.length} 条。${hidden}取消：\`/queue cancel <编号>\`；提到队首：\`/queue top <编号>\`；立即插话：\`/queue steer <编号>\`。`
+    const { count, element } = await readQueueSummary(ctx.runtime, sessionId,
+      task => ctx.taskDisplayPrompt(config, event.chatId, sessionId, task), { fallback: queued });
+    // 摘要为卡片预算只列前几条，编号仍然有效。
+    const hidden = count > QUEUE_SUMMARY_MAX_ITEMS ? `上面只列出前 ${QUEUE_SUMMARY_MAX_ITEMS} 条，编号 ${QUEUE_SUMMARY_MAX_ITEMS + 1}-${count} 同样可用。` : '';
+    await replyCard('待执行指令', element
+      ? `${element.content}\n\n编号按收到顺序，共 ${count} 条。${hidden}取消：\`/queue cancel <编号>\`；提到队首：\`/queue top <编号>\`；立即插话：\`/queue steer <编号>\`。`
       : '**当前没有待执行的指令。**');
     return 'handled';
   }

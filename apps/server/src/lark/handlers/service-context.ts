@@ -1,3 +1,4 @@
+import type { LarkTaskDashboardView } from '../workflow/task-dashboard.js';
 import type { SessionAutomationService } from '../../automation/session-automation.js';
 import type { UsageLedger } from '../../usage/ledger.js';
 import type { LarkCardActionState, LarkCardActionValue, LarkCardCapabilities } from '../../bots/card/card-actions.js';
@@ -102,7 +103,7 @@ export interface ButtonServices extends SharedHandlerServices {
   refreshResultFeedback(config: StoredLarkConfig, requestId: string): Promise<void>;
   refreshResultMemory(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   repairInFlight: Set<string>;
-  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number): Promise<Record<string, any>[]>;
+  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string): Promise<Record<string, any>[]>;
   workflows: LarkWorkflowInteractions;
 }
 
@@ -111,6 +112,6 @@ export interface WorkflowServices {
   chatModeResolver: LarkChatModeResolver | undefined;
   workflowReply(event: LarkMessageEvent, config: StoredLarkConfig, markdown: string, options?: { elements?: LarkCardElement[]; failed?: boolean; taskName?: string }): Promise<LarkMessageResult>;
   saveTaskDashboardOrigin(config: StoredLarkConfig, card: { messageId: string }, event: LarkMessageEvent): Promise<void> | undefined;
-  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number): Promise<Record<string, any>[]>;
+  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string): Promise<Record<string, any>[]>;
   expiredAskPrompt(error: unknown, answer: string): string | undefined;
 }

@@ -6,6 +6,9 @@ export const terminalTaskStates = new Set<string>(terminalTaskStatuses);
 const isTaskRunningEvent = (event: AgentEvent, taskId: string) => event.type === 'task'
   && (event.data as any)?.task?.id === taskId && (event.data as any).task.status === 'running';
 
+export const isLarkBackgroundSnapshot = (event: AgentEvent) =>
+  event.type === 'status' && (event.data as { state?: unknown } | undefined)?.state === 'background_work';
+
 export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
   let start = events.findIndex(event => event.type === 'text' && (event.data as any)?.role === 'user' && (event.data as any)?.taskId === taskId);
   // 用户原话在提交给 Agent 时才写入，提交前就失败的轮次没有这一条，改从它第一次进入运行的那条任务事件算起。
@@ -20,7 +23,12 @@ export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
     return task?.id === taskId && terminalTaskStates.has(task.status);
   });
   // Background follow-ups are run-level: they never count as this turn's progress or result.
-  return events.slice(start + 1, endOffset < 0 ? undefined : start + 1 + endOffset).filter(event => !isBackgroundFollowup(event));
+  const end = endOffset < 0 ? events.length : start + 1 + endOffset;
+  const attempt = events.slice(start, endOffset < 0 ? end : end + 1)
+    .reverse().find(event => event.type === 'task' && event.taskId === taskId && event.attemptId)?.attemptId;
+  return events.slice(start + 1, end).filter(event => !isBackgroundFollowup(event) && (!isLarkBackgroundSnapshot(event)
+    || (!event.taskId || event.taskId === taskId) && (!event.attemptId || !attempt || event.attemptId === attempt)));
+
 }
 
 export async function loadLarkTaskEvents(

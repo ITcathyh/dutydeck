@@ -2121,6 +2121,15 @@ export class PtyCliDriver implements AgentDriver {
         // Proactive maintenance finishes only after terminal recovery; its
         // transcript boundary is evidence, not a second completion event.
         if (this.maintenanceActive && e.type === 'status' && e.data?.state === 'compaction' && e.data.phase === 'completed') return;
+        // Only an active, submitted input or the recovered input receipt can
+        // attribute a transcript snapshot to this execution. Idle scans are session facts.
+        if (e.type === 'status' && e.data?.state === 'background_work') {
+          if (!this.turnActive || this.activeSubmission && !this.activeSubmission.businessInputStarted) {
+            const { receiptInputId: _, ...data } = e.data;
+            this.emitEvent({ ...e, data });
+          } else this.emitEvent(e);
+          return;
+        }
         // A background follow-up neither proves nor answers the active turn.
         if (isBackgroundFollowup(e)) { this.emitEvent(e); return; }
         this.noteTurnProgress(e);

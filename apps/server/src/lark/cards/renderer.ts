@@ -1,3 +1,4 @@
+import { backgroundWorkElements } from './background-work.js';
 import { type AgentEvent, isChildDiagnostic, isBackgroundFollowup } from '@dutydeck/shared';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkCardElement, TraceEntry } from './renderer-errors.js';
@@ -79,8 +80,7 @@ export function renderLarkCardElements(
   const elements: LarkCardElement[] = [];
   const capacityRetry = [...events].reverse().find(event => event.type === 'status' && (event.data as any)?.state === 'capacity_retry')?.data as Record<string, any> | undefined;
   if (!completed && capacityRetry) elements.push({ tag: 'markdown', element_id: 'capacity_retry', content: `Codex 当前模型容量已满，等待第 ${capacityRetry.ordinal} 次自动续跑（最多 2 次）。新的输入或停止会取消续跑。`, text_size: 'notation', margin: '4px 0px' });
-  const background = [...events].reverse().find(event => event.type === 'status' && (event.data as any)?.state === 'background_work')?.data as Record<string, any> | undefined;
-  if (background && background.count > 0) elements.push({ tag: 'markdown', element_id: 'background_work', content: `${background.mainTurnEnded ? '主回合已结束 · ' : ''}后台子任务运行中（${background.count}）`, text_size: 'notation', margin: '4px 0px' });
+  elements.push(...backgroundWorkElements(events, completed));
 
   elements.push(...permissionEntries.map(permissionAlert));
   elements.push(...errorEntries.map(errorAlert));

@@ -317,8 +317,16 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         return tasksBySession().all({ sessionId }).map(decodeTask);
       },
       async listQueuedPrompts(sessionId) {
-        return cachedStatement(sqlite, `SELECT id,prompt FROM tasks
-          WHERE session_id=? AND status='queued' ORDER BY created_at,rowid`).all(sessionId) as Array<Pick<TaskRecord, 'id' | 'prompt'>>;
+        return cachedStatement(sqlite, `SELECT t.id,t.prompt,CASE
+            WHEN t.digest_version='v1' AND t.current_attempt_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM task_steering_operations s
+                WHERE s.task_id=t.id AND s.state IN ('pending','unknown','delivered'))
+            THEN t.created_at END AS firstQueuedAt
+          FROM tasks t WHERE t.session_id=? AND t.status='queued' ORDER BY t.created_at,t.rowid`)
+          .all(sessionId).map(row => {
+            const { id, prompt, firstQueuedAt } = row as Pick<TaskRecord, 'id' | 'prompt'> & { firstQueuedAt: string | null };
+            return { id, prompt, ...(firstQueuedAt ? { firstQueuedAt } : {}) };
+          });
       },
       async getInboxTasks(sessionId) {
         return cachedStatement(sqlite, `SELECT id,session_id AS sessionId,prompt,status,created_at AS createdAt,updated_at AS updatedAt
