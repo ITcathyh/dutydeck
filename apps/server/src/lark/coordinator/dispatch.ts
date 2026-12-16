@@ -400,6 +400,11 @@ export class LarkCoordinatorDispatch {
       // is not an Agent startup failure.
       if (error instanceof RuntimeError && error.code === 'RUNTIME_SHUTTING_DOWN') return;
       if (launcherRecovery) throw error;
+      if (event.chatType === 'group' && error instanceof LarkServiceError && error.code === 'admin_required') {
+        const markdown = withGroupMention('**请求未执行**\n\n只有机器人所有者或有权管理本群的管理员才能修改会话启动选项。');
+        await failBeforeRun(taskTitle, markdown, `fail_acl_${event.messageId}_${currentTurn}`, 'access_denied', { inboxReason: error.message });
+        return;
+      }
       task.state = 'failed'; task.startedAt = Date.now();
       const knownReason = error instanceof RuntimeError && (
         error.code === 'AGENT_NOT_FOUND' ? '配置的 Agent 不存在' :

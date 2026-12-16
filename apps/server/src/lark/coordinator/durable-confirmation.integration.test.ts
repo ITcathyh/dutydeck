@@ -207,18 +207,30 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     const key = `confirmation_${h.record.id}`;
     await vi.waitFor(async () => expect(JSON.parse((await h.repos.channelMappings.get(`lark-card:${h.config.appId}`, key))!.extra!).runtime_task_id).toBeTruthy());
     const queued = (await h.runtime.getTasks(h.sessionId)).find(task => task.status === 'queued')!;
+    expect(queued.prompt).toContain(`持久确认记录 ID：${h.record.id}`);
+    expect(queued.prompt).toContain('原操作对象快照：');
     const combined = { ...queued, prompt: `先前的排队请求\n\n${queued.prompt}` };
     expect(await h.coordinator.parts.core.taskDisplayPrompt(h.config, 'oc_group', h.sessionId, combined)).toBe('把发布会事项记到待办 A');
     expect(combined.prompt).toBe(`先前的排队请求\n\n${queued.prompt}`);
+    const rawPath = '/synthetic/private/working-copy';
+    await h.coordinator.handle(event('om_other_queued', `检查 ${rawPath}`, 'ou_bob'), h.config);
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(h.sessionId)).filter(task => task.status === 'queued')).toHaveLength(2));
     for (const restarted of [false, true]) {
       if (restarted) await h.restart();
       for (const command of ['/status', '/tasks', '/queue']) {
         await h.coordinator.handle(event(`om_title_${command.slice(1)}_${restarted}`, command), h.config);
         const input = h.service.reply.mock.calls.at(-1)![0];
-        const text = input.elements ? displayedText(input.elements) : input.markdown;
+        const text = displayedText(buildLarkCard(input));
         expect(text).toContain('把发布会事项记到待办 A');
         expect(text).not.toContain('持久确认记录 ID');
+        expect(text).not.toContain('原操作对象快照');
         expect(text).not.toContain(h.record.id);
+        if (command === '/status') {
+          expect(text).toContain('**待执行指令**：2 条');
+          expect(text).not.toContain(rawPath);
+          expect(text).not.toContain(h.config.workspace);
+          expect(text).not.toContain(h.sessionId);
+        }
       }
       await vi.waitFor(() => expect(h.coordinator.parts.state.tasks.get('om_title_blocker')!.requestUpdate).toBeTypeOf('function'));
       await h.coordinator.parts.state.tasks.get('om_title_blocker')!.requestUpdate!('running');

@@ -17,12 +17,12 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
-import { larkBotsConfigKey, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
+import { larkBotsConfigKey, larkExecutionIdentity, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { LarkConfirmCards } from '../cards/confirm-cards.js';
-import { agentActionCommand, agentCommandHelp, agentCommandPlan } from './command.js';
+import { agentActionCommand, agentCommandHelp, agentCommandPlan, type LarkAgentViewName } from './command.js';
 import { parseBusyTriageResult } from '../coordinator/busy-triage.js';
 import { parseLarkNewSession } from '../session/new-session.js';
 
@@ -246,22 +246,36 @@ const automation = () => ({
 });
 
 describe('dutydeck agent 查看类', () => {
-  it('status、agents、tasks、queue、schedules、ci 都把结果交回给 Agent，对话里不多发卡', async () => {
+  it.each(['group', 'p2p'] as const)('status、agents、tasks、queue、schedules、ci 都把结果交回给 Agent，对话里不多发卡（%s）', async chatType => {
     const h = await harness({ automation: automation() });
-    const turn = await h.current();
+    const message = (id: string, text: string): LarkMessageEvent => chatType === 'group' ? event(id, text) : {
+      ...event(id, text), chatId: 'oc_private', chatType, threadId: undefined, rootId: undefined, mentions: [], content: JSON.stringify({ text })
+    };
+    const turn = await h.current(message('om_view_origin', '帮我看看'));
     const before = h.sent();
-    const view = (name: any, extra = {}) => h.coordinator.agentView({ ...turn, view: name, ...extra });
+    const view = (name: LarkAgentViewName, extra = {}) => h.coordinator.agentView({ ...turn, view: name, ...extra });
     const status = await view('status');
     expect(status).toMatchObject({ sessionId: turn.sessionId, agent: 'mock', workspace: h.config.workspace, state: expect.any(String), running: expect.any(Number), queued: 0, needsReview: 0 });
-    // 文本与 /status 卡片同一份。
     expect(status.text).toContain('**Agent**：mock');
-    expect(status.text).toContain(`**会话**：\`${turn.sessionId}\``);
+    if (chatType === 'group') {
+      expect(status.text).toContain('**工作区**：当前工作区（共享工作区）');
+      expect(status.text).not.toContain(h.config.workspace);
+      expect(status.text).not.toContain(turn.sessionId);
+      expect(status.text).not.toContain('**执行身份**');
+    } else {
+      expect(status.text).toContain(`**工作区**：${h.config.workspace}`);
+      expect(status.text).toContain(`**会话**：\`${turn.sessionId}\``);
+      expect(status.text).toContain(`**执行身份**：\`${larkExecutionIdentity()}\``);
+    }
     expect(await view('agents')).toMatchObject({ agents: [{ id: 'mock', name: 'Mock', default: true }], text: expect.stringContaining('Mock') });
     expect(await view('tasks', { page: 1 })).toMatchObject({ page: 1, totalPages: 1, total: 1, tasks: [{ taskId: turn.taskId, status: 'completed', agent: 'Mock' }] });
     expect(await view('queue')).toMatchObject({ queued: [], text: expect.stringContaining('当前没有待执行的指令') });
     expect(await view('schedules')).toMatchObject({ schedules: [{ id: 'sch_1', name: '晨报', enabled: false, when: expect.any(String) }], text: expect.stringContaining('晨报') });
     expect(await view('ci')).toMatchObject({ waits: [{ id: 'ci_1', repository: 'acme/app', status: 'waiting' }], webhookWaits: [], text: expect.stringContaining('acme/app') });
     expect(h.sent()).toBe(before);
+    await h.coordinator.handle(message('om_view_status', '/status'), h.config);
+    const receipt = chatType === 'group' ? h.repliesTo('om_view_status').at(-1) : h.service.send.mock.calls.at(-1)?.[0];
+    expect(receipt).toMatchObject({ taskName: '任务状态', markdown: status.text });
     expect(h.prompts).toHaveLength(1);
   });
 

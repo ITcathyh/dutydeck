@@ -505,7 +505,15 @@ export class LarkChatCommands {
         }
         for (const task of [...unresolved, ...tasks.filter(task => task.status === 'queued')].slice(0, 3)) {
           const recovery = await describeLarkTaskRecovery(this.state.runtime, sessionId, task.id, task.status);
-          const display = group ? '' : `${larkCommandEcho(await this.parts.core.taskDisplayPrompt(config, chatId, sessionId, task), 80)}\n\n`;
+          let title: string | undefined;
+          if (!group) title = await this.parts.core.taskDisplayPrompt(config, chatId, sessionId, task);
+          else if (config.adhdMode === true && task.status === 'queued') {
+            // 回放输入有原操作快照，群状态只取已在本群卡片上使用的标题。
+            const origin = await this.parts.core.larkTaskOrigin(config, chatId, { id: task.id, sessionId });
+            if (origin?.confirmation) title = origin.title;
+          }
+          const clipped = larkCommandEcho(title, 80);
+          const display = clipped ? `${group ? escapeLarkPromptEcho(clipped) : clipped}\n\n` : '';
           lines.push(`${display}${approval && task.status === 'queued' && !recovery.blocked
             ? '**被审批阻塞**\n\n前一轮在等审批，处理完后才会执行。' : recovery.markdown}`);
         }

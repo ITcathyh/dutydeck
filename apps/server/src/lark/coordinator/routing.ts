@@ -7,6 +7,7 @@ import { renderLarkResultElements } from '../cards/renderer.js';
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
+import { LarkServiceError } from '../../bots/errors.js';
 import { larkCardChannel, larkTaskTitle, relaunchRetainedKey, relaunchRetainedPrefix } from './core.js';
 import type { LarkGroup } from './coordinator.js';
 import { explicitFinalContext, readExplicitFinal } from '../delivery/explicit-final.js';
@@ -129,7 +130,8 @@ export class LarkSessionRouting {
       await this.parts.core.requireExecution('session', action);
       if (config.managedGroup) {
         const decision = await this.state.groupManager?.authorize(config.appId, event.chatId, event.senderOpenId, action);
-        if (!decision?.allowed) throw new Error(decision?.reason ?? '当前账号没有修改会话目录、Agent 或模型的权限。');
+        if (!decision?.allowed) throw new LarkServiceError(decision?.code ?? 'LARK_LAUNCH_OPTIONS_DENIED',
+          decision?.reason ?? '当前账号没有修改会话目录、Agent 或模型的权限。', 403);
       }
     }
     const agents = await this.state.runtime.listAgents?.();
