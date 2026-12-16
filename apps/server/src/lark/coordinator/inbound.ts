@@ -77,7 +77,7 @@ export interface IntakeDependencies {
   runner: Pick<CoordinatorParts['runner'],
     | 'absorbQueuedTask' | 'cancelPreparingTurns' | 'currentTurnInterruptDenial' | 'pickRetryableRuntimeTask'
     | 'preparingTurn' | 'queuedSteerCapabilities' | 'readAcceptedTurn'
-    | 'restoreRetryPrompt' | 'resumeMergedInbox' | 'runTurn' | 'saveTaskDashboardOrigin' | 'steerQueuedTurn'>;
+    | 'restoreRetryPrompt' | 'resumeMergedInbox' | 'runTurn' | 'saveTaskDashboardOrigin' | 'steerQueuedTurn' | 'steeringPermissionStatus'>;
 }
 
 export class LarkCoordinatorInbound {
