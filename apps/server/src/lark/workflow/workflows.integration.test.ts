@@ -628,13 +628,14 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
       expect(await restored.handleAction({ ...next, page: 1.5 }, 'ou_alice', context)).toMatchObject({ type: 'error' });
       expect(h.service.update).toHaveBeenCalledTimes(updates);
       expect(await restored.handleAction(next, 'ou_alice', context)).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(JSON.stringify(h.cards.get(cardId))).toContain('第 2/2 页'));
       const second = h.cards.get(cardId);
       expect(JSON.stringify(second)).toContain('第 2/2 页');
       expect(second.elements.filter((element: any) => element.element_id?.startsWith('task_row_'))).toHaveLength(1);
       expect(h.send).toHaveBeenCalledTimes(11);
       h.service.listChatMembers.mockResolvedValue({ items: [{ memberId: 'ou_bob' }], hasMore: false });
       expect(await restored.handleAction(next, 'ou_alice', context)).toMatchObject({ type: 'success' });
-      expect(JSON.stringify(h.cards.get(cardId))).toContain('暂无可查看的任务');
+      await vi.waitFor(() => expect(JSON.stringify(h.cards.get(cardId))).toContain('暂无可查看的任务'));
       expect(JSON.stringify(h.cards.get(cardId))).not.toContain('目标 ');
       await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, listening: false }]));
       const beforeDisabled = h.service.update.mock.calls.length;

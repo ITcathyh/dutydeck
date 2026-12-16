@@ -380,6 +380,7 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     const source = { messageId: card.messageId, chatId: 'oc_private' };
     const view = { dutydeck_task_dashboard: 'page', view: 'pending', page: 1 };
     expect((await f.coordinator.handleAction(view, 'ou_alice', source)).type).toBe('success');
+    await vi.waitFor(() => expect(JSON.stringify(f.client.update.mock.calls.at(-1)?.[0].elements)).toContain('工作项待确认'));
     const pending = f.client.update.mock.calls.at(-1)![0].elements;
     const origin = pending.flatMap((element: any) => element.behaviors ?? [])
       .find((behavior: any) => behavior.value?.dutydeck_task_dashboard === 'open')?.value;
@@ -387,8 +388,9 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     expect(JSON.stringify(pending)).toContain('工作项待确认');
     expect(JSON.stringify(pending)).not.toContain('dutydeck_work_item');
     expect((await f.coordinator.handleAction(origin, 'ou_alice', source)).type).toBe('success');
+    await vi.waitFor(() => expect(getMessageLink).toHaveBeenCalledTimes(1));
     expect(getMessageLink).toHaveBeenCalledExactlyOnceWith(original.messageId);
-    expect(JSON.stringify(f.client.update.mock.calls.at(-1)![0].elements)).toContain('[打开原请求卡片]');
+    await vi.waitFor(() => expect(JSON.stringify(f.client.update.mock.calls.at(-1)?.[0].elements)).toContain('[打开原请求卡片]'));
     expect((await f.item()).status).toBe('awaiting_confirmation');
     expect(f.prompts).toHaveLength(0);
   });

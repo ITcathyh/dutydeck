@@ -101,6 +101,7 @@ export interface ButtonServices extends SharedHandlerServices {
   refreshResultFeedback(config: StoredLarkConfig, requestId: string): Promise<void>;
   refreshResultMemory(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   repairInFlight: Set<string>;
+  queuePrivateTaskDashboard(appId: string, messageId: string, refresh: (isCurrent: () => boolean) => Promise<void>): void;
   taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string): Promise<Record<string, any>[]>;
   workflows: LarkWorkflowInteractions;
 }

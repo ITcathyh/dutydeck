@@ -96,6 +96,34 @@ export class LarkChatCommands {
 
   /** 卡片「重试」正在认领的任务（task.id）。 */
   private readonly retryInFlight = new Set<string>();
+  private readonly privateTaskDashboardRefreshes = new Map<string, (isCurrent: () => boolean) => Promise<void>>();
+
+  private queuePrivateTaskDashboard(appId: string, messageId: string, refresh: (isCurrent: () => boolean) => Promise<void>) {
+    const key = `${appId}:${messageId}`;
+    const running = this.privateTaskDashboardRefreshes.has(key);
+    this.privateTaskDashboardRefreshes.set(key, refresh);
+    // Let the callback return its receipt before starting any Feishu reads.
+    if (!running) setImmediate(() => { void this.refreshPrivateTaskDashboard(appId, key); });
+  }
+
+  private async refreshPrivateTaskDashboard(appId: string, key: string) {
+    while (!this.state.stopped && this.state.reconcileConfig?.appId === appId) {
+      const refresh = this.privateTaskDashboardRefreshes.get(key);
+      if (!refresh) break;
+      const isCurrent = () => !this.state.stopped && this.state.reconcileConfig?.appId === appId
+        && this.privateTaskDashboardRefreshes.get(key) === refresh;
+      // A superseded render may skip PATCH. If its PATCH has already started,
+      // let it settle before sending the latest requested frame to the same card.
+      try { await refresh(isCurrent); }
+      catch (error) {
+        if (isCurrent() && !(error instanceof LarkServiceError && error.code === 'LARK_WRITE_OBSOLETE')) {
+          this.state.log.warn({ error }, '后台刷新私聊任务列表失败');
+        }
+      }
+      if (this.privateTaskDashboardRefreshes.get(key) === refresh) break;
+    }
+    this.privateTaskDashboardRefreshes.delete(key);
+  }
 
   /**
    * 聊天内斜杠命令路由。
@@ -692,6 +720,7 @@ export class LarkChatCommands {
       interruptedTurnAction: this.parts.reconcile.interruptedTurnAction.bind(this.parts.reconcile),
       isDeferredTask: this.parts.core.isDeferredTask.bind(this.parts.core),
       pushTaskError: this.parts.core.pushTaskError.bind(this.parts.core),
+      queuePrivateTaskDashboard: this.queuePrivateTaskDashboard.bind(this),
       queuedSteerCapabilities: this.parts.runner.queuedSteerCapabilities.bind(this.parts.runner),
       refreshResultVerification: this.parts.cards.refreshResultVerification.bind(this.parts.cards),
       relaunchCardAction: this.parts.reconcile.relaunchCardAction.bind(this.parts.reconcile),

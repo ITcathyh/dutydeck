@@ -157,7 +157,9 @@ async function harness(
     addReaction: vi.fn(async (messageId: string, emojiType = 'OK') => ({ messageId, reactionId: `reaction_${messageId}_${emojiType}` })),
     deleteReaction: vi.fn(async () => {}), getUserEmails: vi.fn(async (_openIds?: string[]) => [] as string[]),
     getContactUser: vi.fn(async (_id: string, _idType: 'open_id' | 'union_id'): Promise<{ openId: string; name?: string } | undefined> => undefined),
-    listChatMembers: vi.fn(async (_input?: { chatId: string }) => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_bob' }], hasMore: false })),
+    listChatMembers: vi.fn(async (_input?: { chatId: string; pageToken?: string }): Promise<{
+      items: Array<{ memberId: string }>; hasMore: boolean; pageToken?: string;
+    }> => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_bob' }], hasMore: false })),
     listChatMessages: vi.fn(async () => ({ items: [] as any[], hasMore: false })),
     getMessage: vi.fn(async (id: string) => ({ messageId: id, chatId: 'oc_group', threadId: 'omt_topic', messageType: 'text', rawContent: JSON.stringify({ text: '已核实的引用材料' }), sender: { type: 'user' }, mentions: [] })),
     getMessageLink: vi.fn(async (messageId: string) => `https://applink.feishu.cn/example/${messageId}`),
@@ -481,27 +483,29 @@ describe('私聊 /tasks 待我处理', () => {
     const pendingTab = callbackValues(current()).find(value => value.view === 'pending')!;
     expect(await click(pendingTab, 'ou_bob')).toMatchObject({ type: 'warning' });
     expect(await click(pendingTab)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('第 1/2 页'));
     const pageOne = callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open');
     expect(pageOne).toHaveLength(5);
     expect(new Set(pageOne.map(value => value.request_id)).size).toBe(5);
-    expect(JSON.stringify(current())).toContain('第 1/2 页');
     expect(JSON.stringify(current())).not.toMatch(/内部问题示例|原任务正文|dutydeck_workflow/);
     const next = callbackValues(current()).find(value => value.view === 'pending' && value.page === 2)!;
     expect(await click(next)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('第 2/2 页'));
     const sixth = callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open');
     expect(sixth).toEqual([{ dutydeck_task_dashboard: 'open', view: 'pending', page: 2, request_id: last.id }]);
     expect(JSON.stringify(current())).toContain('测试乙群');
 
     // No link inferred from an ID alone. Wrong chat gives the original-topic fallback.
     await click(sixth[0]!);
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('[回原话题]'));
     expect(h.service.getMessageLink).not.toHaveBeenCalled();
-    expect(JSON.stringify(current())).toContain('[回原话题]');
     expect(JSON.stringify(current())).toContain('omt_other');
     h.service.getMessage.mockImplementation(async id => ({
       messageId: id, chatId: 'oc_other', threadId: 'omt_other', messageType: 'interactive',
       rawContent: '', sender: { type: 'app', id: h.config.appId }, mentions: []
     }));
     await click(sixth[0]!);
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('[打开原请求卡片]'));
     expect(h.service.getMessageLink).toHaveBeenCalledExactlyOnceWith(last.cardId);
     expect(JSON.stringify(current())).toContain(`[打开原请求卡片](https://applink.feishu.cn/example/${last.cardId})`);
 
@@ -509,15 +513,28 @@ describe('私聊 /tasks 待我处理', () => {
       if (mode === 'unreadable' && input?.chatId === 'oc_other') throw new Error('source unavailable');
       return { items: input?.chatId === 'oc_other' ? [] : [{ memberId: 'ou_alice' }], hasMore: false };
     });
-    changeMembership('denied');
+    const releaseLink = Promise.withResolvers<void>();
+    h.service.getMessageLink.mockImplementationOnce(async id => {
+      await releaseLink.promise;
+      return `https://applink.feishu.cn/example/${id}`;
+    });
+    try {
+      expect(await click(sixth[0]!)).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(h.service.getMessageLink).toHaveBeenCalledTimes(2));
+      changeMembership('denied');
+    } finally { releaseLink.resolve(); }
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('已找到 5 项'));
+    expect(JSON.stringify(current())).not.toContain(last.cardId!);
+    const beforeDenied = h.cards.get(dashboardId);
     await click(sixth[0]!);
-    expect(h.service.getMessageLink).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(h.cards.get(dashboardId)).not.toBe(beforeDenied));
+    expect(h.service.getMessageLink).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(current())).toContain('已找到 5 项');
     expect(JSON.stringify(current())).not.toContain('测试乙群');
     expect(JSON.stringify(current())).not.toContain(last.cardId!);
     changeMembership('unreadable');
     await click(next);
-    expect(JSON.stringify(current())).toContain('部分来源暂不可读');
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('部分来源暂不可读'));
 
     // Group view remains local and keeps the old page callback shape.
     await h.coordinator.handle(event('om_group_tasks', '/tasks 2'), h.config);
@@ -530,16 +547,103 @@ describe('私聊 /tasks 待我处理', () => {
       { messageId: groupId, chatId: first.chatId })).type).toBe('warning');
     expect(h.broker.listPending()).toHaveLength(6);
 
-    // Ordinary waiters were issued by the previous coordinator. A new boot must
-    // not revive those old decisions, even with the same saved dashboard card.
+    // Model a daemon restart, where the live broker waiters also end. Listener
+    // recreation alone can legitimately reissue a new card for a live waiter.
+    const sessionIds = [task(first.messageId).sessionId!, task(second.messageId).sessionId!];
+    h.coordinator.stop();
+    await Promise.all(sessionIds.map(id => h.broker.cancelSession(id, 'test daemon restart')));
     const restored = h.createCoordinator();
     try {
       await restored.initializeWorkflows(h.config);
-      await restored.handleAction(pendingTab, 'ou_alice', { messageId: dashboardId, chatId: privateEvent.chatId });
-      expect(callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open')).toEqual([]);
+      expect(await restored.handleAction(pendingTab, 'ou_alice', { messageId: dashboardId, chatId: privateEvent.chatId })).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open')).toEqual([]));
       expect((await restored.handleAction({ dutydeck_workflow: 'answer', request_id: last.id, generation: last.boot, answer: '继续' },
         'ou_alice', { messageId: last.cardId, chatId: 'oc_other' })).type).toBe('error');
     } finally { restored.stop(); }
+  });
+
+  it('权限第三页读完前回执，合并重复翻页并等已发的旧 PATCH 完成', async () => {
+    const h = await harness('hang', { configPatch: { pushIntervalMs: 300 } });
+    await h.coordinator.handle(event('om_slow_origin', '等待六个决定'), h.config);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    const sessionId = h.coordinator.parts.state.tasks.get('om_slow_origin')!.sessionId!;
+    for (let index = 0; index < 6; index++) {
+      void h.broker.register({ sessionId, question: `待答示例 ${index}`, timeoutMs: 60_000 });
+    }
+    await vi.waitFor(async () => expect((await h.interactions()).filter(record => record.kind === 'ask' && record.cardId)).toHaveLength(6));
+    const dm = event('om_slow_dashboard', '/tasks', {
+      chatId: 'oc_private', chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: []
+    });
+    await h.coordinator.handle(dm, h.config);
+    const [messageId, initial] = [...h.cards].find(([, card]) => card.taskId === dm.messageId)!;
+    const context = { messageId, chatId: dm.chatId };
+    const click = (value: Record<string, unknown>) => h.coordinator.handleAction(value, 'ou_alice', context);
+    const pending = callbackValues(initial).find(value => value.view === 'pending')!;
+    const pageTwo = { ...pending, page: 2 };
+    const membership = Promise.withResolvers<void>();
+    h.service.listChatMembers.mockImplementation(async input => {
+      if (!input?.pageToken) return { items: [], hasMore: true, pageToken: 'second' };
+      if (input.pageToken === 'second') return { items: [], hasMore: true, pageToken: 'third' };
+      await membership.promise;
+      return { items: [{ memberId: 'ou_alice' }], hasMore: false };
+    });
+    const updates = () => cardUpdates(h, input => input.messageId === messageId);
+    const displayed = (page: number) => expect(JSON.stringify(h.cards.get(messageId))).toContain(`第 ${page}/2 页`);
+    try {
+      let receipt: Awaited<ReturnType<typeof click>> | undefined;
+      void click(pending).then(result => { receipt = result; });
+      await vi.waitFor(() => expect(receipt).toMatchObject({ type: 'success', content: expect.stringContaining('正在刷新') }), { timeout: 2_000 });
+      await vi.waitFor(() => expect(h.service.listChatMembers).toHaveBeenCalledWith(expect.objectContaining({ pageToken: 'third' })));
+      expect(updates()).toHaveLength(0);
+      expect(await click(pageTwo)).toMatchObject({ type: 'success' });
+      expect(await click(pending)).toMatchObject({ type: 'success' });
+      expect(await Promise.all([click(pageTwo), click(pageTwo)])).toEqual([
+        expect.objectContaining({ type: 'success' }), expect.objectContaining({ type: 'success' })
+      ]);
+      expect(updates()).toHaveLength(0);
+    } finally { membership.resolve(); }
+    await vi.waitFor(() => displayed(2));
+    expect(updates()).toHaveLength(1);
+    expect(callbackValues(h.cards.get(messageId)).filter(value => value.dutydeck_task_dashboard === 'open')).toHaveLength(1);
+
+    let sent = false;
+    const patch = Promise.withResolvers<void>();
+    const write = h.service.update.getMockImplementation()!;
+    h.service.update.mockImplementation(async input => {
+      if (input.messageId !== messageId || !JSON.stringify(input.elements).includes('第 1/2 页')) return write(input);
+      // Model a PATCH that already passed its send guard and is waiting for its response.
+      const { beforeSend, ...body } = input;
+      await beforeSend();
+      sent = true;
+      await patch.promise;
+      return write(body);
+    });
+    const previous = callbackValues(h.cards.get(messageId)).find(value => value.view === 'pending' && value.page === 1)!;
+    try {
+      expect(await click(previous)).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(sent).toBe(true));
+      expect(await click(pageTwo)).toMatchObject({ type: 'success' });
+      expect(updates()).toHaveLength(2);
+      displayed(2);
+    } finally { patch.resolve(); }
+    await vi.waitFor(() => expect(updates()).toHaveLength(3));
+    await vi.waitFor(() => displayed(2));
+    expect(JSON.stringify(updates()[1].elements)).toContain('第 1/2 页');
+    h.service.update.mockImplementation(write);
+
+    const previousFrame = h.cards.get(messageId);
+    const refresh = callbackValues(previousFrame).find(value => value.view === 'pending' && value.page === 2)!;
+    h.service.update.mockImplementation(async input => {
+      if (input.messageId === messageId) throw new Error('simulated update failure');
+      return write(input);
+    });
+    expect(await click(refresh)).toMatchObject({ type: 'success', content: expect.stringContaining('可点刷新') });
+    await vi.waitFor(() => expect(h.log.warn).toHaveBeenCalledWith(expect.anything(), '后台刷新私聊任务列表失败'));
+    expect(h.cards.get(messageId)).toBe(previousFrame);
+    h.service.update.mockImplementation(write);
+    expect(await click(refresh)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(h.cards.get(messageId)).not.toBe(previousFrame));
+    displayed(2);
   });
 
   it('本人可看等待审批的任务，但没有执行审批权限时待我处理为空', async () => {
@@ -554,7 +658,7 @@ describe('私聊 /tasks 待我处理', () => {
     expect(JSON.stringify(all.elements)).toContain('待审批');
     const pending = callbackValues(all).find(value => value.view === 'pending')!;
     expect((await h.coordinator.handleAction(pending, 'ou_alice', { messageId: dashboardId, chatId: privateEvent.chatId })).type).toBe('success');
-    expect(JSON.stringify(h.cards.get(dashboardId).elements)).toContain('暂无待你处理的请求');
+    await vi.waitFor(() => expect(JSON.stringify(h.cards.get(dashboardId).elements)).toContain('暂无待你处理的请求'));
     expect(callbackValues(h.cards.get(dashboardId)).some(value => value.dutydeck_task_dashboard === 'open')).toBe(false);
     expect(h.resolvePermission).not.toHaveBeenCalled();
   });
