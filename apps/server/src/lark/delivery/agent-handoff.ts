@@ -24,6 +24,13 @@ interface Handoff {
   reply?: { operation: string; messageId?: string };
 }
 
+interface ReplyIntent {
+  chatId: string;
+  target: NonNullable<Handoff['target']>;
+  reply: NonNullable<Handoff['reply']>;
+}
+
+const replyKey = (app: string, message: string) => `lark.delivery.handoff_reply.${app}.${message}`;
 const prefix = (app: string, task: string) => `lark.delivery.handoff.${app}.${task}.`;
 const indexKey = (app: string, message: string) => `lark.delivery.handoff_target.${app}.${message}`;
 const unknown = () => new AgentGroupToolError('GROUP_SEND_RESULT_UNKNOWN', '交接回执待核对，已停止自动重发。请在原话题核对。', 409);
@@ -56,45 +63,79 @@ export async function sendHandoff(store: ConfigRepository, input: Pick<Handoff, 
   }
   if (!valid(result, scope)) throw unknown();
   const index = indexKey(targetApp, result.messageId);
-  const saved = await store.compareAndSetBatch([{ key, expected: intent }, { key: index, expected: undefined }], [
-    { key, value: JSON.stringify({ ...row, messageId: result.messageId }) }, { key: index, value: key }
-  ]).catch(() => false);
-  if (!saved) throw unknown();
+  const reply = replyKey(targetApp, result.messageId);
+  // Either receipt can arrive first. Compare both keys so the later writer always joins them.
+  for (;;) {
+    const raw = await store.get(reply);
+    const early = raw ? JSON.parse(raw) as ReplyIntent : undefined;
+    const linked = early?.chatId === scope.chat_id ? early : undefined;
+    const reverse = linked?.reply.messageId ? indexKey(scope.app_id, linked.reply.messageId) : undefined;
+    const saved = await store.compareAndSetBatch([
+      { key, expected: intent }, { key: index, expected: undefined }, { key: reply, expected: raw },
+      ...(reverse ? [{ key: reverse, expected: undefined }] : [])
+    ], [
+      { key, value: JSON.stringify({ ...row, messageId: result.messageId, target: linked?.target, reply: linked?.reply }) },
+      { key: index, value: key }, ...(reverse ? [{ key: reverse, value: key }] : [])
+    ]).catch(() => { throw unknown(); });
+    if (saved) break;
+    if (await store.get(reply) === raw) throw unknown();
+  }
   refreshers.get(store)?.get(scope.app_id)?.(scope.lark_task_id ?? scope.origin_message_id);
   return result;
 }
 
-// Both reply-agent entry points share one terminal reply per confirmed handoff.
-// A bot-originated request without a local handoff keeps its original delivery protocol.
-export async function replyToHandoff(store: ConfigRepository, scope: ExplicitFinalScope, operation: string, send: Send) {
-  const key = await store.get(indexKey(scope.app_id, scope.origin_message_id));
-  if (!key) return send();
+// The target owns the single reply even when the source never receives its send receipt.
+export async function replyToHandoff(store: ConfigRepository, scope: ExplicitFinalScope, operation: string, send: Send, handoff = true) {
+  const index = indexKey(scope.app_id, scope.origin_message_id);
+  const key = replyKey(scope.app_id, scope.origin_message_id);
+  const target = { sessionId: scope.session_id, taskId: scope.runtime_task_id, attemptId: scope.attempt_id };
+  const intent: ReplyIntent = { chatId: scope.chat_id, target, reply: { operation } };
+  const pending = JSON.stringify(intent);
+  // Retry only a conflicting SQLite write. Once send() returns, every iteration commits its receipt.
+  let result: LarkMessageResult | undefined;
   for (;;) {
-    const raw = await store.get(key);
-    if (!raw || !store.compareAndSet) throw unknown();
-    const row = JSON.parse(raw) as Handoff;
-    const target = { sessionId: scope.session_id, taskId: scope.runtime_task_id, attemptId: scope.attempt_id };
-    if (row.messageId !== scope.origin_message_id || row.targetApp !== scope.app_id || row.scope.chat_id !== scope.chat_id
-      || scope.turn !== 1 || row.target && !matchesTarget(row.target, target)) throw unknown();
-    if (row.reply) {
-      if (row.reply.operation !== operation || !row.reply.messageId) throw unknown();
-      return { messageId: row.reply.messageId, chatId: scope.chat_id };
+    const source = await store.get(index);
+    const raw = source ? await store.get(source) : undefined;
+    const row = raw ? JSON.parse(raw) as Handoff : undefined;
+    const previous = await store.get(key);
+    if (!handoff && !source && !previous) return send();
+    if (!store.compareAndSetBatch || scope.turn !== 1 || (source && !row)) throw unknown();
+    if (row && (row.messageId !== scope.origin_message_id || row.targetApp !== scope.app_id
+      || row.scope.chat_id !== scope.chat_id || row.target && !matchesTarget(row.target, target))) throw unknown();
+    if (!result && (previous || row?.reply)) {
+      const saved = previous ? JSON.parse(previous) as ReplyIntent : undefined;
+      const receipt = saved?.reply ?? row?.reply;
+      if (saved && (saved.chatId !== scope.chat_id || !matchesTarget(saved.target, target))) throw unknown();
+      if (receipt?.operation !== operation || !receipt.messageId) throw unknown();
+      return { messageId: receipt.messageId, chatId: scope.chat_id };
     }
-    const intent = JSON.stringify({ ...row, target, reply: { operation } });
-    if (!await store.compareAndSet(key, raw, intent)) continue;
-    let result: LarkMessageResult;
+    if (result && previous !== pending) throw unknown();
+    const reply = { operation, messageId: result?.messageId };
+    const reverse = result && row ? indexKey(row.scope.app_id, result.messageId) : undefined;
+    const saved = await store.compareAndSetBatch([
+      { key, expected: previous }, { key: index, expected: source },
+      ...(source ? [{ key: source, expected: raw }] : []),
+      ...(reverse ? [{ key: reverse, expected: undefined }] : [])
+    ], [
+      { key, value: result ? JSON.stringify({ ...intent, reply }) : pending },
+      ...(source ? [{ key: source, value: JSON.stringify({ ...row, target, reply }) }] : []),
+      ...(source && reverse ? [{ key: reverse, value: source }] : [])
+    ]).catch(() => { throw unknown(); });
+    if (!saved) {
+      if (await store.get(key) === previous && await store.get(index) === source
+        && (!source || await store.get(source) === raw)) throw unknown();
+      continue;
+    }
+    if (result) {
+      if (row) refreshers.get(store)?.get(row.scope.app_id)?.(row.scope.lark_task_id ?? row.scope.origin_message_id);
+      return result;
+    }
     try { result = await send(); }
     catch (error) {
       if (error instanceof AgentGroupToolError || larkFailureKind(error) !== 'unknown') throw error;
       throw unknown();
     }
-    if (!valid(result, scope) || !store.compareAndSetBatch) throw unknown();
-    const index = indexKey(row.scope.app_id, result.messageId);
-    if (!await store.compareAndSetBatch([{ key, expected: intent }, { key: index, expected: undefined }], [
-      { key, value: JSON.stringify({ ...row, target, reply: { operation, messageId: result.messageId } }) }, { key: index, value: key }
-    ]).catch(() => false)) throw unknown();
-    refreshers.get(store)?.get(row.scope.app_id)?.(row.scope.lark_task_id ?? row.scope.origin_message_id);
-    return result;
+    if (!valid(result, scope)) throw unknown();
   }
 }
 

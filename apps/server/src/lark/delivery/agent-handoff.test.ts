@@ -54,11 +54,72 @@ it('persists the intent before invoking the provider and never leases it to a du
   expect(duplicate).not.toHaveBeenCalled();
 });
 
+it.each(['confirmed', 'source timeout', 'reply timeout'])('claims the reply before the source index exists (%s)', async outcome => {
+  const { store, reopen } = database();
+  const send = vi.fn(async () => {
+    if (outcome === 'reply timeout') throw new DOMException('timeout', 'TimeoutError');
+    return { messageId: 'om_first' };
+  });
+  const dispatch = sendHandoff(store, handoff, async () => {
+    const first = replyToHandoff(store, target, 'first', send);
+    if (outcome === 'reply timeout') await expect(first).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    else await expect(first).resolves.toMatchObject({ messageId: 'om_first' });
+    if (outcome === 'source timeout') throw new DOMException('timeout', 'TimeoutError');
+    return { messageId: 'om_sent' };
+  });
+  if (outcome === 'source timeout') await expect(dispatch).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+  else await dispatch;
+  const restarted = reopen();
+  const second = vi.fn(async () => ({ messageId: 'om_second' }));
+  await expect(replyToHandoff(restarted, target, 'second', second)).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+  const replay = replyToHandoff(restarted, target, 'first', second);
+  if (outcome === 'reply timeout') await expect(replay).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+  else await expect(replay).resolves.toMatchObject({ messageId: 'om_first' });
+  expect(send).toHaveBeenCalledOnce();
+  expect(second).not.toHaveBeenCalled();
+  const [source] = await restarted.list!('lark.delivery.handoff.');
+  const row = JSON.parse(source!.value);
+  if (outcome === 'source timeout') {
+    expect(row.messageId).toBeUndefined();
+    expect(row.reply).toBeUndefined();
+  } else {
+    expect(row.reply).toEqual({ operation: 'first', ...(outcome === 'confirmed' ? { messageId: 'om_first' } : {}) });
+    if (outcome === 'confirmed') expect(await restarted.get('lark.delivery.handoff_target.cli_a.om_first')).toBe(source!.key);
+  }
+});
+
+it('allows only one concurrent writer per target app and original message', async () => {
+  const { store } = database();
+  const send = vi.fn(async () => ({ messageId: 'om_first' }));
+  const outcomes = await Promise.allSettled(['first', 'second'].map(operation => replyToHandoff(store, target, operation, send)));
+  expect(outcomes.filter(item => item.status === 'fulfilled')).toHaveLength(1);
+  expect(outcomes.find(item => item.status === 'rejected')).toMatchObject({ reason: { code: 'GROUP_SEND_RESULT_UNKNOWN' } });
+  expect(send).toHaveBeenCalledOnce();
+  await replyToHandoff(store, { ...target, app_id: 'cli_c' }, 'third', send);
+  await replyToHandoff(store, { ...target, origin_message_id: 'om_another', reply_message_id: 'om_another' }, 'fourth', send);
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
+it('links an in-flight reply when the source acknowledgement arrives before the reply acknowledgement', async () => {
+  const { store } = database();
+  const other = vi.fn(async () => ({ messageId: 'om_second' }));
+  const result = await replyToHandoff(store, target, 'first', async () => {
+    await sendHandoff(store, handoff, async () => ({ messageId: 'om_sent' }));
+    await expect(replyToHandoff(store, target, 'second', other)).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    return { messageId: 'om_first' };
+  });
+  expect(result.messageId).toBe('om_first');
+  expect(other).not.toHaveBeenCalled();
+  const [source] = await store.list!('lark.delivery.handoff.');
+  expect(JSON.parse(source!.value).reply).toEqual({ operation: 'first', messageId: 'om_first' });
+  expect(await store.get('lark.delivery.handoff_target.cli_a.om_first')).toBe(source!.key);
+});
+
 it.each(['timeout', 'write lost'])('holds a reply after %s even across a restart and a new attempt', async failure => {
   const { store, reopen } = database();
   await sendHandoff(store, handoff, async () => ({ messageId: 'om_sent' }));
-  if (failure === 'write lost') vi.spyOn(store, 'compareAndSetBatch').mockRejectedValueOnce(new Error('write lost'));
   const send = vi.fn(async () => {
+    if (failure === 'write lost') vi.spyOn(store, 'compareAndSetBatch').mockRejectedValueOnce(new Error('write lost'));
     if (failure === 'timeout') throw new DOMException('timeout', 'TimeoutError');
     return { messageId: 'om_reply' };
   });

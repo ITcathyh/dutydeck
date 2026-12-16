@@ -146,7 +146,12 @@ export async function send(ctx: AgentToolsWriterContext, token: string | undefin
         || (input.inThread !== undefined && input.inThread !== scope.reply_in_thread)) throw new AgentGroupToolError('FINAL_TARGET_MISMATCH', '最终答复只能交付到当前任务绑定的原始消息位置。', 400);
       const relay = input.delivery && input.delivery !== 'publish' ? await prepareReplyAgent(ctx, token, { content, turn: input.turn }) : undefined;
       if (relay && JSON.stringify(relay.scope) !== JSON.stringify(scope)) throw new AgentGroupToolError('FINAL_TARGET_MISMATCH', '回传目标作用域已变更。', 409);
-      const delivery: ExplicitFinalDelivery = { mode: input.delivery ?? 'publish', ...(relay ? { relay: { target_id: relay.targetPeer.openId ?? relay.targetPeer.appId ?? relay.targetPeer.memberId, sender_id: relay.senderId, actor_id: task.actorId!, text: relay.text, provider_uuid: relay.idempotencyKey } } : {}) };
+      const delivery: ExplicitFinalDelivery = { mode: input.delivery ?? 'publish' };
+      if (relay) delivery.relay = {
+        target_id: relay.targetPeer.openId ?? relay.targetPeer.appId ?? relay.targetPeer.memberId,
+        sender_id: relay.senderId, actor_id: task.actorId!, text: relay.text, provider_uuid: relay.idempotencyKey,
+        ...(relay.handoff ? { handoff: true } : {})
+      };
       if (relay && !task.actorId) throw new AgentGroupToolError('FINAL_NO_ACTIVE_TASK', '回传缺少本轮执行身份。', 403);
       const latest = ctx.options.workbenchTask?.(current.sessionId);
       if (latest?.taskId !== task.taskId || latest.attemptId !== task.attemptId) throw new AgentGroupToolError('FINAL_TURN_EXPIRED', '任务轮次已结束。', 403);
@@ -296,7 +301,7 @@ async function commitAgentAction(
   targetPeer: AgentGroupPeer,
   text: string,
   idempotencyKey: string,
-  original?: { threadId?: string; rootId?: string }
+  action: { original: { threadId?: string; rootId?: string } } | { replyToHandoff: boolean }
 ) {
   // 1. 最终映射异步检查，在最后一次 context(send) 授权之前完成
   const finalTarget = await ctx.options.finalTaskContext?.(context, { taskId: active.taskId, attemptId: active.attemptId });
@@ -325,7 +330,8 @@ async function commitAgentAction(
       if (!latest.config.groupToolsAllowSend) throw new AgentGroupToolError('GROUP_TOOL_SEND_DISABLED', '发送能力已关闭。', 403);
       assertActive();
     });
-    if (!original) return replyToHandoff(ctx.configs, expectedScope, idempotencyKey, send);
+    if ('replyToHandoff' in action) return replyToHandoff(ctx.configs, expectedScope, idempotencyKey, send, action.replyToHandoff);
+    const { original } = action;
     return sendHandoff(ctx.configs, {
       scope: expectedScope, operation: idempotencyKey, threadId: original.threadId ?? context.threadId,
       rootId: original.rootId ?? context.threadRootMessageId, targetApp: targetPeer.appId, targetName: targetPeer.name
@@ -401,7 +407,7 @@ export async function handoff(ctx: AgentToolsWriterContext, token: string | unde
     content
   });
 
-  return commitAgentAction(ctx, token, context, task, scope, targetPeer, text, idempotencyKey, original);
+  return commitAgentAction(ctx, token, context, task, scope, targetPeer, text, idempotencyKey, { original });
 }
 
 async function prepareReplyAgent(ctx: AgentToolsWriterContext, token: string | undefined, input: { content?: string; turn?: string }) {
@@ -463,10 +469,11 @@ async function prepareReplyAgent(ctx: AgentToolsWriterContext, token: string | u
     content
   });
 
-  return { context, task, scope, targetPeer, text, idempotencyKey, senderId };
+  // The protocol marker only selects single-reply delivery. Linking still requires the provider message ID.
+  return { context, task, scope, targetPeer, text, idempotencyKey, senderId, handoff: strippedText.startsWith('[Agent 交接]') };
 }
 
 export async function replyAgent(ctx: AgentToolsWriterContext, token: string | undefined, input: { content?: string; turn?: string }) {
   const prepared = await prepareReplyAgent(ctx, token, input);
-  return commitAgentAction(ctx, token, prepared.context, prepared.task, prepared.scope, prepared.targetPeer, prepared.text, prepared.idempotencyKey);
+  return commitAgentAction(ctx, token, prepared.context, prepared.task, prepared.scope, prepared.targetPeer, prepared.text, prepared.idempotencyKey, { replyToHandoff: prepared.handoff });
 }

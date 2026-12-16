@@ -299,3 +299,39 @@ it('keeps three handoffs independent across rejection, lost acknowledgement and 
       target: { taskId: target.active.taskId, attemptId: target.active.attemptId }, reply: { messageId: relay.messageId } });
   } finally { reopened.close(); }
 });
+
+it.each(['ordinary', 'explicit'])('shares an early %s reply with the other entry point before the handoff ACK', async first => {
+  const h = await harness();
+  const [a, b] = h.configs;
+  await h.coordinators[0]!.handle(human('om_alice_a', 'ou_a', '交接检查'), a!);
+  const origin = await h.ready(a!.appId, 'om_alice_a');
+  const provider = h.clients[0]!.replyText.getMockImplementation()!;
+  let acknowledge!: () => void;
+  const gate = new Promise<void>(resolve => { acknowledge = resolve; });
+  h.clients[0]!.replyText.mockImplementationOnce(async input => {
+    const receipt = await provider(input);
+    await gate;
+    return receipt;
+  });
+  const dispatch = h.tools.handoff(origin.token, { to: b!.appId, content: '检查变更', turn: origin.turn });
+  try {
+    await vi.waitFor(() => expect(h.emitted).toHaveLength(1));
+    const messageId = h.emitted[0]!.id;
+    await h.coordinators[1]!.receive(h.deliveredEvent(messageId, 'ou_b'), b!);
+    const task = await h.ready(b!.appId, messageId);
+    const ordinary = (content: string) => h.tools.replyAgent(task.token, { turn: task.turn, content });
+    const explicit = (content: string) => h.tools.send(task.token, { turn: task.turn, final: true, delivery: 'reply-agent', content });
+    const [send, replay] = first === 'ordinary' ? [ordinary, explicit] : [explicit, ordinary];
+    const sent = await send('已检查');
+    await expect(replay('已检查')).resolves.toMatchObject({ messageId: sent.messageId });
+    await expect(ordinary('重复回报')).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    expect((await h.source()).rows).toEqual(['Bot B · 发送结果待核对']);
+    await h.coordinators[0]!.receive(h.deliveredEvent(sent.messageId, 'ou_a'), a!);
+    acknowledge();
+    await expect(dispatch).resolves.toMatchObject({ messageId });
+    await vi.waitFor(async () => expect((await h.source()).rows).toEqual(['Bot B · 已回报']));
+    await expect(ordinary('再次回报')).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    expect(h.clients[1]!.replyText).toHaveBeenCalledOnce();
+    expect(h.emitted).toHaveLength(2);
+  } finally { acknowledge(); await dispatch; }
+});

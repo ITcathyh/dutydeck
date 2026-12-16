@@ -189,6 +189,37 @@ describe('explicit final: real tools, runtime, coordinator and SQLite', () => {
     } finally { restarted?.stop(); }
   });
 
+  it('allows independent ordinary replies to a bot message outside the handoff protocol', async () => {
+    const h = await harness({ botOrigin: true });
+    h.service.getMessage.mockImplementation(async id => ({ messageId: id, chatId: 'oc_group', threadId: 'omt_topic',
+      sender: { id: 'ou_parent', type: 'app' }, messageType: 'text', rawContent: JSON.stringify({ text: '请讨论两个问题' }) }));
+    const reply = (content: string) => h.tools.replyAgent(h.token, { turn: h.turn, content });
+    const first = await reply('第一个问题的答复');
+    const second = await reply('第二个问题的答复');
+    expect(first.messageId).not.toBe(second.messageId);
+    expect(h.service.replyText).toHaveBeenCalledTimes(2);
+    expect(await h.repos.config.list!('lark.delivery.handoff_reply.')).toEqual([]);
+  });
+
+  it('does not resend an unindexed handoff reply after an explicit timeout and coordinator restart', async () => {
+    const h = await harness({ botOrigin: true });
+    h.service.getMessage.mockImplementation(async id => ({ messageId: id, chatId: 'oc_group', threadId: 'omt_topic',
+      sender: { id: 'ou_parent', type: 'app' }, messageType: 'text', rawContent: JSON.stringify({ text: '@_user_1 [Agent 交接] 来自 Parent' }) }));
+    h.service.replyText.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    await expect(h.sendFinal('已检查', { delivery: 'reply-agent' })).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    await expect(h.tools.replyAgent(h.token, { turn: h.turn, content: '另一份回报' })).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    h.coordinator.stop();
+    h.release();
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(h.session.id))[0]?.status).toBe('completed'));
+    const restarted = h.createCoordinator();
+    try {
+      await restarted.reconcile(h.config);
+      expect((await h.persisted()).final_delivery_error).toContain('交接回执待核对');
+      expect(h.service.replyText).toHaveBeenCalledOnce();
+      expect(resultSends(h)).toHaveLength(0);
+    } finally { restarted.stop(); }
+  });
+
   it('retains a failed relay-only attempt through revoked recovery permission without publishing its body', async () => {
     const h = await harness({ botOrigin: true, fail: true });
     h.service.replyText.mockRejectedValueOnce(new LarkServiceError('LARK_NETWORK_ERROR', 'relay unknown', 502));

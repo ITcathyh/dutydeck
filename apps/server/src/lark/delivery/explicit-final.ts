@@ -25,7 +25,7 @@ export interface ExplicitFinalReceipt {
   deliveryFailure?: string;
 }
 type Elements = Array<Record<string, any>>;
-const relayIntentSchema = z.object({ target_id: z.string().min(1), sender_id: z.string().min(1), actor_id: z.string().min(1), text: z.string().min(1).max(22_000), provider_uuid: z.string().min(1).max(50) }).strict();
+const relayIntentSchema = z.object({ target_id: z.string().min(1), sender_id: z.string().min(1), actor_id: z.string().min(1), text: z.string().min(1).max(22_000), provider_uuid: z.string().min(1).max(50), handoff: z.literal(true).optional() }).strict();
 const relayRecordSchema = relayIntentSchema.extend({ status: z.enum(['pending', 'delivered']), message_id: z.string().min(1).optional(), delivery_unknown: z.boolean().optional() }).strict();
 export interface ExplicitFinalDelivery { mode: 'publish' | 'reply-agent' | 'both'; relay?: z.infer<typeof relayIntentSchema> }
 interface FinalRecord {
@@ -116,7 +116,7 @@ async function saveRecord(store: ConfigRepository, record: FinalRecord) {
     record.revision = revision;
   } else await store.set(keyFor(record.scope), JSON.stringify(record));
 }
-const relayIntent = (relay: FinalRecord['relay']) => relay && relayIntentSchema.parse({ target_id: relay.target_id, sender_id: relay.sender_id, actor_id: relay.actor_id, text: relay.text, provider_uuid: relay.provider_uuid });
+const relayIntent = (relay: FinalRecord['relay']) => relay && relayIntentSchema.parse({ target_id: relay.target_id, sender_id: relay.sender_id, actor_id: relay.actor_id, text: relay.text, provider_uuid: relay.provider_uuid, handoff: relay.handoff });
 const complete = (record: FinalRecord) => (record.delivery_mode === 'reply-agent' || Boolean(record.message_id))
   && (!record.relay || record.relay.status === 'delivered' && Boolean(record.relay.message_id));
 const frozenIntent = (record: FinalRecord) => Boolean(record.card_body || record.delivery_mode && record.delivery_mode !== 'publish');
@@ -270,7 +270,7 @@ async function deliver(store: ConfigRepository, service: LarkCardService, record
     let sent: Awaited<ReturnType<typeof commitLarkAgentReply>>;
     try {
       sent = await replyToHandoff(store, record.scope, relay.provider_uuid, () =>
-        commitLarkAgentReply(service, { originMessageId: record.scope.origin_message_id, text: relay.text, idempotencyKey: relay.provider_uuid }, guard));
+        commitLarkAgentReply(service, { originMessageId: record.scope.origin_message_id, text: relay.text, idempotencyKey: relay.provider_uuid }, guard), relay.handoff === true);
     }
     catch (error) {
       if (larkFailureKind(error) === 'unknown') await saveRecord(store, { ...record, relay: { ...relay, delivery_unknown: true } });
