@@ -26,14 +26,14 @@ afterEach(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-async function start(restart = false) {
+async function start(restart = false, respond = answer) {
   if (!restart) {
     directory = await mkdtemp(join(tmpdir(), 'alarm-test-'));
     clock = Date.now();
   }
   const history = restart ? [...h.messages] : [];
   if (restart) await h.close();
-  h = await createAlarmHarness({ directory, participation: 'selective', bots: [source], extraChats: [other], now: () => new Date(clock), answer });
+  h = await createAlarmHarness({ directory, participation: 'selective', bots: [source], extraChats: [other], now: () => new Date(clock), answer: respond });
   for (const [id, item] of history) h.messages.set(id, item);
   if (!restart) await h.subscribe({ sources });
   const reply = h.service.reply;
@@ -63,6 +63,7 @@ async function open() {
   await start();
   await receive(original);
   const result = await saved();
+  expect(result.final_elements).toContainEqual(expect.objectContaining({ element_id: 'alarm_open', text: { tag: 'plain_text', content: '转人工' } }));
   const value = action({ ...result.final_card_input, elements: result.final_elements }, 'open');
   expect((await click(value, result.final_message_id!, member)).type).toBe('warning');
   expect((await click(value, result.final_message_id!)).type).toBe('success');
@@ -86,6 +87,25 @@ async function prepare() {
   expect(notices()).toHaveLength(0);
   return { ...opened, confirm: action(card, 'confirm') };
 }
+
+it.each([
+  ['oversized text', '延时明细'.repeat(8000)],
+  ['too many tables', Array.from({ length: 6 }, (_, i) => '| 指标 | 值 |\n| --- | --- |\n| 延时 | ' + i + ' |\n\n' + '采样说明'.repeat(50)).join('\n\n')]
+])('opens the handoff from the delivered summary when triage moves to a file (%s)', async (_reason, details) => {
+  const output = answer() + '\n\n' + details;
+  await start(false, () => output);
+  const upload = vi.spyOn(h.service, 'uploadFile');
+  await receive(original);
+  const result = await saved();
+  expect(upload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: Buffer.from(output) }));
+  expect(h.messages.get(result.final_attachment_message_id!)).toMatchObject({ messageType: 'file', parentId: original });
+  const summary = JSON.parse(h.messages.get(result.final_message_id!)!.rawContent).card;
+  expect(summary.elements).toContainEqual(expect.objectContaining({ element_id: 'result_attachment' }));
+  expect(summary.elements).toEqual(result.final_elements);
+  const value = action(summary, 'open');
+  expect((await click(value, result.final_message_id!)).type).toBe('success');
+  expect((await state()).phase).toBe('select');
+});
 
 it('uses one original-topic notification and only the assignee can accept, record and correct across restart', async () => {
   const { confirm, panel } = await prepare();
@@ -218,6 +238,13 @@ it('keeps other rules, services and groups separate and rechecks access on both 
   await h.repos.collaboration.updateDuty({ ...h.scope, chatId: other }, { expectedRevision: 0, scenarios: { alarm: binding } }, actor);
   await receive('om_diff_svc', alert('demo.other'));
   await receive('om_diff_rule', alert('demo.orders', 'other'));
+  await receive('om_ambiguous', alert('demo.orders staging'));
+  await receive('om_placeholder', alert('demo.orders', 'none'));
+  for (const id of ['om_ambiguous', 'om_placeholder']) {
+    expect((await saved(id)).final_elements?.some(el => el.element_id === 'alarm_open')).toBe(false);
+  }
+  await h.receive(h.fromUser({ messageId: 'om_ambiguous_quote', text: '分析', parentId: 'om_ambiguous', inThread: true, mentionBot: true }));
+  await h.settle('om_ambiguous_quote');
   await receive('om_missing', '[critical] 【告警】订单延时');
   expect((await saved('om_missing')).final_elements?.some(el => el.element_id === 'alarm_open')).toBe(false);
   const revoked = denyResult();
@@ -231,7 +258,7 @@ it('keeps other rules, services and groups separate and rechecks access on both 
   await h.subscribe({ sources });
   h.messages.get(notice)!.deleted = true;
   await receive('om_deleted');
-  for (const id of ['om_diff_svc', 'om_diff_rule', 'om_missing', 'om_revoked', 'om_elsewhere', 'om_disabled', 'om_deleted']) {
+  for (const id of ['om_diff_svc', 'om_diff_rule', 'om_ambiguous', 'om_ambiguous_quote', 'om_placeholder', 'om_missing', 'om_revoked', 'om_elsewhere', 'om_disabled', 'om_deleted']) {
     expect((await saved(id)).scenario_recall?.line ?? '').not.toContain(conclusion);
   }
   expect(h.prompts.join('\n')).not.toContain(conclusion);
