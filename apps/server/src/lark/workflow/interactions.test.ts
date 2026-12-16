@@ -2900,13 +2900,13 @@ it('does not send another persistent Ask card after a platform response is lost 
 describe('diff questions', () => {
   const short = '--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+<at id=all></at> new\n';
   const long = short.replace('new', '文'.repeat(12000) + 'tail');
-  const setup = async (diff = short) => {
+  const setup = async (diff = short, choices: RelayAskChoice[] = [{ label: '更新', value: 'apply' }, { label: '取消', value: 'cancel' }]) => {
     const { repositories, directory } = await openDatabase();
     const publisher = { publish: vi.fn(async () => undefined) };
     const broker = new RelayAskBroker(publisher, createRelayAskStore(repositories.config));
     const defer = vi.fn(async () => undefined);
     broker.addDeferredHandler(defer);
-    const input = { sessionId: 'ses_one', requestId: 'review', question: '更新 <at id=all></at>？', diff, choices: [{ label: '更新', value: 'apply' }, { label: '取消', value: 'cancel' }] };
+    const input = { sessionId: 'ses_one', requestId: 'review', question: '更新 <at id=all></at>？', diff, choices };
     const waiting = broker.register(input);
     await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1));
     const ask = broker.listPending()[0]!;
@@ -2918,7 +2918,7 @@ describe('diff questions', () => {
     const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, broker, authorize);
     const observe = () => workflow.observe(context({ event: larkMessage({ threadId: 'omt_thread', senderOpenId: 'user_one' }) }),
       agentEvent('text', { relay: 'ask', askId: ask.id }), { adhdMode: true });
-    return { workflow, observe, broker, input, waiting, defer, ask, reply, service, authorize, publisher,
+    return { workflow, observe, broker, input, waiting, defer, ask, reply, service, authorize, publisher, repositories, runtime,
       record: async () => (await workflow.list('app_one'))[0]!,
       close: async () => { workflow.close(); broker.close(); await broker.flush(); await waiting; repositories.close(); await rm(directory, { recursive: true, force: true }); } };
   };
@@ -2948,6 +2948,92 @@ describe('diff questions', () => {
       await h.workflow.respond(responseInput(record, { answer: 'apply' }));
       await expect(h.waiting).resolves.toMatchObject({ answer: 'apply', status: 'answered' });
       await expect(h.workflow.respond(responseInput(record, { answer: 'apply' }))).rejects.toBeTruthy();
+    } finally { await h.close(); }
+  });
+
+  it('maps a quoted number by visible position even when the hidden values are swapped', async () => {
+    const h = await setup(short, [{ label: '采用', value: '2' }, { label: '保留', value: '1' }]);
+    try {
+      await h.observe();
+      const record = await h.record();
+      const results = await Promise.allSettled([1, 2].map(() =>
+        h.workflow.respond(responseInput(record, { callback: false, answer: '2' }))));
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      await expect(h.waiting).resolves.toMatchObject({ answer: '1', status: 'answered' });
+      expect(await h.record()).toMatchObject({ state: 'answered', answerLabel: '保留' });
+    } finally { await h.close(); }
+  });
+
+  it('rejects hidden values and conflicts between a visible label and another position', async () => {
+    const h = await setup(short, [{ label: '2', value: 'apply' }, { label: '保留', value: 'keep' }]);
+    try {
+      await h.observe();
+      const record = await h.record();
+      for (const answer of ['2', 'apply', 'keep']) {
+        await expect(h.workflow.respond(responseInput(record, { callback: false, answer }))).rejects.toMatchObject({ code: 'LARK_ANSWER_CHOICE_INVALID' });
+      }
+      expect(h.broker.get(h.ask.id)?.status).toBe('pending');
+      await h.workflow.respond(responseInput(record, { callback: false, answer: '保留' }));
+      await expect(h.waiting).resolves.toMatchObject({ answer: 'keep', status: 'answered' });
+    } finally { await h.close(); }
+  });
+
+  it('escapes option mentions in the sent close card and when repainting an old cached receipt', async () => {
+    const label = '采用 <at id=all></at> [说明](https://example.org)';
+    const h = await setup(short, [{ label, value: 'apply' }, { label: '取消', value: 'cancel' }]);
+    const update = vi.mocked(h.service.update);
+    const assertClosed = () => {
+      const sent = JSON.parse(larkCardRequestBody(update.mock.calls.at(-1)![0], { msg_type: 'interactive' }).content);
+      expect(JSON.stringify(sent)).not.toContain('<at id=all>');
+      expect(JSON.stringify(sent)).toContain('已采用 &lt;at id=all&gt;');
+      expect(JSON.stringify(sent)).not.toContain('[说明](');
+    };
+    try {
+      await h.observe();
+      await h.workflow.respond(responseInput(await h.record(), { answer: 'apply' }));
+      await expect(h.waiting).resolves.toMatchObject({ answer: 'apply', status: 'answered' });
+      assertClosed();
+      update.mockClear();
+      await persistInteraction(h.repositories.config, { ...await h.record(), cardClosedAt: undefined, closeRetryAt: undefined, closeMessage: '已' + label });
+      const fresh = new LarkWorkflowInteractions(h.repositories.config, h.runtime, h.service, h.broker, h.authorize);
+      try { await fresh.reconcile('app_one'); assertClosed(); } finally { fresh.close(); }
+    } finally { await h.close(); }
+  });
+
+  it('rechecks requester authority on recovery and immediately before PATCH', async () => {
+    const h = await setup();
+    const update = vi.mocked(h.service.update);
+    try {
+      await h.observe();
+      h.broker.setContinuationChecker(async () => 'unknown');
+      await h.workflow.reconcile('app_one');
+      expect((await h.record()).state).toBe('expired');
+      expect(JSON.stringify(update.mock.calls)).not.toContain('notes.md');
+      update.mockClear();
+      h.broker.setContinuationChecker(async () => 'available');
+      h.authorize.mockResolvedValue(false);
+      await h.workflow.reconcile('app_one');
+      expect(update).not.toHaveBeenCalled();
+      expect((await h.record()).state).toBe('expired');
+
+      h.authorize.mockResolvedValue(true);
+      const sent: string[] = [];
+      let revoke = true;
+      update.mockImplementation(async input => {
+        if (revoke) h.authorize.mockResolvedValue(false);
+        await input.beforeSend?.();
+        sent.push(JSON.stringify(input.elements));
+        return {};
+      });
+      await h.workflow.reconcile('app_one');
+      expect(update).toHaveBeenCalled();
+      expect(sent.join('')).not.toContain('notes.md');
+      expect((await h.record()).state).toBe('expired');
+      revoke = false;
+      h.authorize.mockResolvedValue(true);
+      await h.workflow.reconcile('app_one');
+      expect(sent.join('')).toContain('notes.md');
+      expect((await h.record()).state).toBe('pending');
     } finally { await h.close(); }
   });
 

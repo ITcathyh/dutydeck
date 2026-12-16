@@ -41,11 +41,30 @@ export function claudePermissionFacts(payload: Record<string, unknown>, env: Nod
   const clean = (value: unknown) => permissionDisplayText(value, secrets);
   const toolName = clean(payload.tool_name).slice(0, 200);
   const input = object(payload.tool_input) ? payload.tool_input : {};
+  // Grep's directory and pattern qualify one search. Read's offset and limit qualify one file.
+  // Only combine the original fields when all of them can be shown exactly.
+  let operationInput = payload.tool_input;
+  const visible = (value: unknown): value is string => typeof value === 'string' && !!value && !/[\r\n]/.test(value) && clean(value) === value;
+  let supported = true;
+  if (toolName === 'Grep') {
+    const { pattern, path, ...rest } = input;
+    supported = visible(pattern) && (path === undefined || visible(path)) && Object.keys(rest).every(key => key === 'description');
+    if (supported && path !== undefined) operationInput = { ...rest, pattern: `目录 ${JSON.stringify(path)}，匹配 ${JSON.stringify(pattern)}` };
+  } else if (toolName === 'Read') {
+    const { file_path, offset, limit, ...rest } = input;
+    supported = visible(file_path) && Object.keys(rest).every(key => key === 'description')
+      && (offset === undefined || typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0)
+      && (limit === undefined || typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0);
+    if (supported && (offset !== undefined || limit !== undefined)) {
+      operationInput = { ...rest, file_path: [JSON.stringify(file_path), ...(offset === undefined ? [] : [`起始行 ${offset}`]),
+        ...(limit === undefined ? [] : [`最多 ${limit} 行`])].join('，') };
+    }
+  }
   const { disclosure, cwd, resource, command, commandExact } = permissionOperation('claude_permission_hook', claudeToolKind(toolName),
-    payload.tool_input, secrets, undefined, payload.cwd);
+    operationInput, secrets, undefined, payload.cwd);
   return {
     toolName, title: clean(input.description) || toolName,
-    disclosure: toolName === payload.tool_name ? disclosure : 'hidden',
+    disclosure: toolName !== payload.tool_name ? 'hidden' : !supported && disclosure === 'complete' ? 'unsupported' : disclosure,
     ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
     ...(command ? { command, commandIsExact: commandExact === true } : {})
   };

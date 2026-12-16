@@ -14,7 +14,7 @@ import { AgentProcessTree, scanProcesses } from './agent-process-tree.js';
 import { agentProcessSampler } from './agent-process-sampler.js';
 import { acpDataRoot, buildLaunchObservation, buildNativeObservation, inferAcpInsightClient, resolveAcpChildEnvironment } from './transcript-source.js';
 import { envLauncherPath, acpxAgentEnvironment, bridgedAgentEnvFileKey, bridgedAgentEnvDigestKey, environmentBoundaryError, inheritedEnvironmentNeedsCleanup, splitAgentEnvironment, acpxPermissionMode, type AcpxAgentLaunch, acpxAgentCommand, prepareAcpxAgentLaunch, LAUNCHER_REPORTS, usesDutydeckLauncher } from './launch.js';
-import { flattenRiskText, normalizeAcpxEvent, permissionFacts } from './events.js';
+import { flattenRiskText, normalizeAcpxEvent, onceOption, permissionFacts } from './events.js';
 import { AgentIdleTimeoutError, IDLE_DEFER_FACTOR, STUCK_AGENT_KILL_GRACE_MS, STUCK_AGENT_SETTLE_MS, MAX_TIMER_MS, stuckRetireDelay, STOP_CANCEL_TIMEOUT_MS, ACP_CANCEL_UNCONFIRMED, IDLE_CPU_WINDOW_MS, AcpxLauncherCleanupUnknownError, AcpxStoppedError } from './errors.js';
 
 /** 调用 Agent 之前就判定不可用的配置值：原生配置没有任何改动，runtime 据此不把会话记成配置未知。 */
@@ -133,23 +133,33 @@ export class AcpxAdapter implements AgentDriver {
   }
   private async permissionDecision(request: AcpPermissionRequest): Promise<AcpPermissionDecision> {
     const turn = this.turn, interruptVersion = this.interruptVersion;
-    try { return await this.decidePermission(request, turn, interruptVersion); }
-    catch (error) {
+    // The same tool can request permission more than once in a single attempt. Each RPC owns its own decision.
+    const id = `permission-${crypto.randomUUID()}`;
+    let reject: string | undefined;
+    try {
+      reject = onceOption(request.raw?.options, 'reject_once');
+      const allow = onceOption(request.raw?.options, 'allow_once');
+      const decision = await this.decidePermission(request, turn, interruptVersion, id, allow);
+      if (decision.outcome === 'allow_once' && allow && onceOption(request.raw?.options, 'allow_once') === allow) return decision;
+    } catch (error) {
       if (this.permissionActive(turn, interruptVersion)) {
         try {
           const toolCallId = (request.raw as any)?.toolCall?.toolCallId;
-          this.options.onEvent({ type: 'permission_request', data: { id: toolCallId ?? `permission-${Date.now()}`, toolCallId, title: `权限检查异常，已拒绝操作：${errorMessage(error)}`, options: [], status: 'rejected' } });
+          this.options.onEvent({ type: 'permission_request', data: { id, toolCallId, title: `权限检查异常，已拒绝操作：${errorMessage(error)}`, options: [], status: 'rejected' } });
         } catch (failure) { this.warnCaught('permissionDecision.publishRejection', failure); }
       }
-      return { outcome: 'reject_once' };
     }
+    // Never let an invalid native request throw into acpx's configured default policy.
+    try { if (reject && onceOption(request.raw?.options, 'reject_once') === reject) return { outcome: 'reject_once' }; }
+    catch (error) { this.warnCaught('permissionDecision.reject', error); }
+    return { outcome: 'cancel' };
   }
-  private async decidePermission(request: AcpPermissionRequest, turn: AcpRuntimeTurn | undefined, interruptVersion: number): Promise<AcpPermissionDecision> {
+  private async decidePermission(request: AcpPermissionRequest, turn: AcpRuntimeTurn | undefined, interruptVersion: number, id: string, allow: string | undefined): Promise<AcpPermissionDecision> {
     const active = () => this.permissionActive(turn, interruptVersion);
     if (!active()) return { outcome: 'reject_once' };
-    const raw = request.raw as any; const id = raw.toolCall?.toolCallId ?? `permission-${Date.now()}`;
+    const raw = request.raw as any;
     const secrets = sensitiveEnvironmentValues(this.agent.env);
-    const facts = permissionFacts(raw.toolCall, secrets);
+    const facts = permissionFacts(raw.toolCall, secrets, !!allow);
     const candidate = flattenRiskText({ title: raw.toolCall?.title, input: raw.toolCall?.rawInput ?? raw.toolCall?.input ?? raw });
     let riskPolicy = this.riskPolicy;
     if (this.options.resolveRiskPolicy) {
@@ -182,7 +192,7 @@ export class AcpxAdapter implements AgentDriver {
         return { outcome: 'reject_once' };
       }
     }
-    if (this.permissionMode === 'full-trust') return { outcome: 'allow_once' };
+    if (this.permissionMode === 'full-trust') return { outcome: allow ? 'allow_once' : 'reject_once' };
     if (this.permissionMode === 'deny-all') return { outcome: 'reject_once' };
     const input = raw.toolCall?.rawInput ?? raw.toolCall?.input;
     const disclosed = canApproveOperation(facts.operation);
@@ -197,7 +207,6 @@ export class AcpxAdapter implements AgentDriver {
     if (disclosed && this.permissionMode === 'approve-reads' && ['read', 'search'].includes(String(raw.toolCall?.kind ?? ''))) return { outcome: 'allow_once' };
     return new Promise<AcpPermissionDecision>(resolve => {
       if (!active()) { resolve({ outcome: 'reject_once' }); return; }
-      if (this.pendingPermissions.has(id)) { resolve({ outcome: 'reject_once' }); return; }
       const pending = { turn, interruptVersion, disclosed, resolve };
       this.pendingPermissions.set(id, pending);
       this.idleWatch?.refresh();

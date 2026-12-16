@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRuntimeStore, type AcpRuntime } from 'acpx/runtime';
+import { canApproveOperation } from '@dutydeck/shared';
 import { AcpxAdapter, buildAcpxSessionOptions, normalizeAcpxEvent } from './index.js';
 import '../../../tests/support/short-acpx-reply-drain.js';
 
@@ -127,8 +128,8 @@ describe('acpx ACP boundary', () => {
     }, { sessionKey, onEvent: event => events.push(event) });
     await adapter.start();
     const sending = adapter.send('request permission');
-    await expect.poll(() => events.find(event => event.type === 'permission_request')?.data.id).toBe('permission-tool');
-    await expect(adapter.resolvePermission('permission-tool', true)).resolves.toBe(true);
+    await expect.poll(() => events.find(event => event.type === 'permission_request')?.data.toolCallId).toBe('permission-tool');
+    await expect(adapter.resolvePermission(events.find(event => event.type === 'permission_request' && event.data.toolCallId === 'permission-tool').data.id, true)).resolves.toBe(true);
     await sending;
     expect(events.filter(event => event.type === 'permission_request' && event.data.status === 'pending')).toHaveLength(1);
     expect(events.some(event => event.type === 'text' && event.data.text.includes('selected'))).toBe(true);
@@ -137,6 +138,97 @@ describe('acpx ACP boundary', () => {
     const env = persisted?.acpx?.session_options?.env ?? {};
     expect(env).toMatchObject({ dutydeck_group_tools_url: 'http://127.0.0.1:4310/api/lark/agent-tools', dutydeck_group_tools_token: 'group-token', dutydeck_relay_url: 'http://127.0.0.1:4310/api/relay', dutydeck_relay_token: 'relay-token' });
     expect(Object.keys(env).every(key => /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(key))).toBe(true);
+  });
+
+  describe('one-time native choices', () => {
+    const allow = { kind: 'allow_once', optionId: 'yes', name: 'Allow' };
+    const deny = { kind: 'reject_once', optionId: 'no', name: 'Reject' };
+    const always = { kind: 'allow_always', optionId: 'always', name: 'Always' };
+    const never = { kind: 'reject_always', optionId: 'never', name: 'Never' };
+    const fixture = async (permissionMode: 'ask' | 'approve-reads' | 'full-trust') => {
+      const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-native-once-')); dirs.push(cwd);
+      const events: any[] = [];
+      const adapter = new AcpxAdapter({ ...agentConfig(), cwd, args: [resolve('tests/fixtures/mock-acp-agent.mjs')], permissionMode },
+        { sessionKey: 'native-once', onEvent: event => events.push(event) });
+      await adapter.start();
+      return { adapter, send: (...requests: unknown[]) => adapter.send('native choices: ' + JSON.stringify(requests)),
+        pending: () => events.filter(event => event.type === 'permission_request' && event.data.status === 'pending').map(event => event.data),
+        outcomes: () => events.filter(event => event.type === 'text').map(event => JSON.parse(event.data.text)) };
+    };
+    it('never upgrades either decision to always, or selects ambiguous options', async () => {
+      const h = await fixture('approve-reads');
+      const cases = [[always, deny], [], [always, never], [{ ...allow, optionId: ' ' }, deny],
+        [allow, { ...always, optionId: 'yes' }, deny], [allow, { ...allow, optionId: 'second' }, deny],
+        [allow, { ...deny, optionId: 'yes' }]];
+      try {
+        const sending = h.send(...cases.map(options => ({ kind: 'read', rawInput: { path: 'a' }, options })));
+        for (let index = 0; index < cases.length; index++) {
+          await expect.poll(() => h.pending().length).toBe(index + 1);
+          const current = h.pending()[index];
+          expect(canApproveOperation(current.operation)).toBe(false);
+          expect(await h.adapter.resolvePermission(current.id, true)).toBe(false);
+          expect(await h.adapter.resolvePermission(current.id, false)).toBe(true);
+        }
+        await sending;
+        expect(h.outcomes()).toEqual(['no', null, null, 'no', 'no', 'no', null].map(optionId =>
+          optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }));
+      } finally { await h.adapter.stop(); }
+    });
+    it('uses only a unique once option even when full-trust permits the action', async () => {
+      const h = await fixture('full-trust');
+      try {
+        await h.send(...[[always, deny], [always, never], [always, allow, deny, never]].map(options => ({ rawInput: { command: 'pwd' }, options })));
+        expect(h.outcomes()).toEqual([{ outcome: 'selected', optionId: 'no' }, { outcome: 'cancelled' }, { outcome: 'selected', optionId: 'yes' }]);
+      } finally { await h.adapter.stop(); }
+    });
+    it('isolates serial decisions on a reused tool id, checks every diff target and never exposes bodies', async () => {
+      const h = await fixture('ask');
+      const options = [always, allow, deny, never];
+      const edit = (paths: string[]) => ({ kind: 'edit', locations: [{ path: 'a.txt' }], options,
+        content: paths.map(path => ({ type: 'diff', path, oldText: 'private-before', newText: 'private-after' })) });
+      try {
+        const sending = h.send({ rawInput: { command: 'pwd' }, options }, { rawInput: { command: 'ls' }, options },
+          edit(['a.txt', 'b.txt']), edit(['a.txt']));
+        await expect.poll(() => h.pending().length).toBe(1);
+        const first = h.pending()[0];
+        expect(first.operation.command).toBe('pwd');
+        expect(await h.adapter.resolvePermission(first.id, false)).toBe(true);
+        await expect.poll(() => h.pending().length).toBe(2);
+        const second = h.pending()[1];
+        expect(second.operation.command).toBe('ls');
+        expect(second.toolCallId).toBe(first.toolCallId);
+        expect(second.id).not.toBe(first.id);
+        expect(await h.adapter.resolvePermission(first.id, true)).toBe(false);
+        expect(await h.adapter.resolvePermission(second.id, false)).toBe(true);
+        await expect.poll(() => h.pending().length).toBe(3);
+        const multi = h.pending()[2];
+        expect(multi.operation).toMatchObject({ resource: 'a.txt', resourceCount: 2, disclosure: 'unsupported' });
+        expect(await h.adapter.resolvePermission(multi.id, true)).toBe(false);
+        expect(await h.adapter.resolvePermission(multi.id, false)).toBe(true);
+        await expect.poll(() => h.pending().length).toBe(4);
+        expect(JSON.stringify(h.pending())).not.toContain('private-');
+        expect(await h.adapter.resolvePermission(h.pending()[3].id, true)).toBe(true);
+        await sending;
+        expect(h.outcomes().map(outcome => outcome.optionId)).toEqual(['no', 'no', 'no', 'yes']);
+      } finally { await h.adapter.stop(); }
+    });
+    it('cannot treat the next command as a credential and permits a simple single-line token', async () => {
+      const h = await fixture('ask');
+      try {
+        const sending = h.send(...['echo --token\npwd', 'echo --token\nwhoami', 'deploy --token example'].map(command => ({
+          options: [allow, deny], rawInput: { command } })));
+        for (let index = 0; index < 3; index++) {
+          await expect.poll(() => h.pending().length).toBe(index + 1);
+          const current = h.pending()[index];
+          expect(current.operation.command).toContain('[REDACTED]');
+          expect(current.operation.disclosure).toBe(index === 2 ? 'credentials' : 'hidden');
+          expect(await h.adapter.resolvePermission(current.id, true)).toBe(index === 2);
+          if (index !== 2) expect(await h.adapter.resolvePermission(current.id, false)).toBe(true);
+        }
+        await sending;
+        expect(h.outcomes().map(outcome => outcome.optionId)).toEqual(['no', 'no', 'yes']);
+      } finally { await h.adapter.stop(); }
+    });
   });
 
   it('retains only bounded redacted tool facts from a real ACP permission exchange', async () => {
@@ -211,7 +303,7 @@ describe('acpx ACP boundary', () => {
         events.length = 0;
         const sending = send(command);
         await expect.poll(() => events.some(event => event.type === 'permission_request' && event.data.status === 'pending')).toBe(true);
-        await adapter.resolvePermission('agent-command', false);
+        await adapter.resolvePermission(events.find(event => event.type === 'permission_request' && event.data.toolCallId === 'agent-command').data.id, false);
         await sending;
         expect(events.some(event => event.type === 'text' && event.data.text.includes('"optionId":"deny"'))).toBe(true);
       }
@@ -235,8 +327,8 @@ describe('acpx ACP boundary', () => {
       // 执行端没声明 kind，acpx 会按标题猜成 read；不能因此自动放行，要等人审批。
       events.length = 0;
       const sending = adapter.send('permission guessed read');
-      await expect.poll(() => events.some(event => event.type === 'permission_request' && event.data.id === 'permission-tool' && event.data.status === 'pending')).toBe(true);
-      await adapter.resolvePermission('permission-tool', false);
+      await expect.poll(() => events.some(event => event.type === 'permission_request' && event.data.toolCallId === 'permission-tool' && event.data.status === 'pending')).toBe(true);
+      await adapter.resolvePermission(events.find(event => event.type === 'permission_request' && event.data.toolCallId === 'permission-tool').data.id, false);
       await sending;
       expect(events.some(event => event.type === 'text' && event.data.text.includes('"optionId":"deny"'))).toBe(true);
     } finally { await adapter.stop(); }
@@ -249,9 +341,9 @@ describe('acpx ACP boundary', () => {
     adapter.setRiskPolicy({ enabled: true, authorized: false, pattern: 'Edit\\s+a\\s+file', actorEmail: 'user@example.com' });
     await adapter.start();
     await adapter.send('request permission');
-    expect(events).toContainEqual(expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ id: 'permission-tool', status: 'rejected', title: expect.stringContaining('Dutydeck') }) }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ toolCallId: 'permission-tool', status: 'rejected', title: expect.stringContaining('Dutydeck') }) }));
     expect(events.some(event => event.type === 'permission_request' && event.data.status === 'pending')).toBe(false);
-    expect(await adapter.resolvePermission('permission-tool', true)).toBe(false);
+    expect(await adapter.resolvePermission(events.find(event => event.type === 'permission_request' && event.data.toolCallId === 'permission-tool').data.id, true)).toBe(false);
     await adapter.stop();
   });
 
@@ -334,7 +426,7 @@ describe('acpx ACP boundary', () => {
       h.releasePolicy();
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(h.events.filter(event => event.type === 'permission_request' && event.data.status === 'pending')).toHaveLength(1);
-      await expect(h.adapter.resolvePermission('shared-tool', true)).resolves.toBe(true);
+      await expect(h.adapter.resolvePermission(h.events.find(event => event.type === 'permission_request' && event.data.toolCallId === 'shared-tool').data.id, true)).resolves.toBe(true);
       await current;
       expect(h.events.some(event => event.type === 'text' && event.data.text === 'new permission selected')).toBe(true);
     } finally { await h.adapter.stop(); }
@@ -468,15 +560,16 @@ describe('acpx ACP boundary', () => {
   });
 
   it('normalizes raw ACP session/update envelopes', () => {
+    const options = [{ kind: 'allow_once', optionId: 'allow' }];
     expect(normalizeAcpxEvent({ jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'TraeX says hi' } } } })).toMatchObject({ type: 'text', data: { text: 'TraeX says hi' } });
     // 审批卡意图摘要的输入：执行端声明的工具类别，多个文件时带数量。
-    expect(normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-files', update: { toolCallId: 'tool-files', title: 'Edit files', kind: 'edit', locations: [{ path: 'src/a.ts' }, { path: 'src/b.ts' }, { path: 'src/c.ts' }] } }))
+    expect(normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-files', update: { options, toolCallId: 'tool-files', title: 'Edit files', kind: 'edit', locations: [{ path: 'src/a.ts' }, { path: 'src/b.ts' }, { path: 'src/c.ts' }] } }))
       .toMatchObject({ type: 'permission_request', data: { id: 'perm-files', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'src/a.ts', resourceCount: 3, disclosure: 'unsupported' } } });
-    expect(normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-one', update: { toolCallId: 'tool-one', title: 'Edit file', kind: 'edit', locations: [{ path: 'src/a.ts' }] } }))
+    expect(normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-one', update: { options, toolCallId: 'tool-one', title: 'Edit file', kind: 'edit', locations: [{ path: 'src/a.ts' }] } }))
       .toMatchObject({ type: 'permission_request', data: { operation: { source: 'acp_tool_call', kind: 'edit', resource: 'src/a.ts', disclosure: 'complete' } } });
-    expect((normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-one', update: { toolCallId: 'tool-one', title: 'Edit file', kind: 'edit', locations: [{ path: 'src/a.ts' }] } }) as any).data.operation.resourceCount).toBeUndefined();
+    expect((normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-one', update: { options, toolCallId: 'tool-one', title: 'Edit file', kind: 'edit', locations: [{ path: 'src/a.ts' }] } }) as any).data.operation.resourceCount).toBeUndefined();
     // 只有与字符串原文逐字相同的命令才标 commandExact（工作区审批规则只认这种）；脱敏过的、数组形式的不标。
-    const commandOf = (command: unknown) => (normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-cmd', update: { toolCallId: 'tool-cmd', kind: 'execute', rawInput: { command } } }) as any).data.operation;
+    const commandOf = (command: unknown) => (normalizeAcpxEvent({ type: 'permission_request', requestId: 'perm-cmd', update: { options, toolCallId: 'tool-cmd', kind: 'execute', rawInput: { command } } }) as any).data.operation;
     expect(commandOf('pnpm test --filter x')).toMatchObject({ command: 'pnpm test --filter x', commandExact: true });
     expect(commandOf('pnpm test --token=abc123')).not.toHaveProperty('commandExact');
     expect(commandOf(' pnpm test')).not.toHaveProperty('commandExact');

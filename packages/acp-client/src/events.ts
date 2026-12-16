@@ -68,11 +68,33 @@ export function normalizeAcpxEvent(input: unknown): NormalizedDriverEvent | unde
   if (kind === 'status') return { type: 'status', data: { state: event.text ?? event.state ?? 'running', ...event } };
   return { type: 'raw_terminal', data: { text: JSON.stringify(input) }, raw: JSON.stringify(input) };
 }
-export function permissionFacts(tool: any, secrets: string[] = []) {
+// acpx falls back from *_once to *_always. Only an unambiguous native choice can represent a single decision.
+export function onceOption(options: unknown, kind: 'allow_once' | 'reject_once'): string | undefined {
+  if (!Array.isArray(options)) return;
+  const matches = options.filter(option => option?.kind === kind);
+  const id = matches[0]?.optionId;
+  if (matches.length !== 1 || typeof id !== 'string' || !id || id !== id.trim() || /[\x00-\x1f\x7f]/.test(id)) return;
+  if (options.some(option => option !== matches[0] && typeof option?.optionId === 'string' && option.optionId.trim() === id)) return;
+  return id;
+}
+
+export function permissionFacts(tool: any, secrets: string[] = [], allowOnce = !!onceOption(tool?.options, 'allow_once')) {
   const input = tool?.rawInput ?? tool?.input;
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const locations = tool?.locations;
+  const targets = Array.isArray(locations) ? [...locations] : [];
+  let unsupported = locations != null && !Array.isArray(locations) || tool?.content != null && !Array.isArray(tool.content);
+  if (Array.isArray(tool?.content)) {
+    const paths = new Set(targets.map(location => location?.path));
+    for (const part of tool.content) {
+      if (part?.type !== 'diff' || typeof part.path !== 'string' || !part.path.trim() || tool.kind !== 'edit') unsupported = true;
+      else if (!paths.has(part.path)) { paths.add(part.path); targets.push({ path: part.path }); }
+    }
+  }
+  const operation = permissionOperation('acp_tool_call', tool?.kind, input, secrets, targets);
+  if (!allowOnce || unsupported) operation.disclosure = 'unsupported';
   return {
     title: permissionDisplayText(fields.description, secrets) || permissionDisplayText(tool?.title, secrets) || 'Agent 请求执行受控操作',
-    operation: permissionOperation('acp_tool_call', tool?.kind, input, secrets, tool?.locations)
+    operation
   };
 }

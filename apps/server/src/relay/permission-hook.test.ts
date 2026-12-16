@@ -266,6 +266,20 @@ describe('HookPermissionRequests', () => {
     expect(runtime.requests.map(request => request.operation?.kind)).toEqual(['fetch', 'edit']);
   });
 
+  it('shows the whole search scope and read range before permitting supported read-only tools', async () => {
+    const runtime = fakeRuntime(session({ permissionMode: 'approve-reads' }));
+    const requests = new HookPermissionRequests(runtime, { waitMs: 5 });
+    const facts = (tool_name: string, tool_input: unknown) => claudePermissionFacts({ ...payload, tool_name, tool_input }, {});
+    const grep = facts('Grep', { pattern: 'TODO', path: 'src' });
+    const read = facts('Read', { file_path: 'src/index.ts', offset: 1, limit: 20 });
+    expect(grep).toMatchObject({ disclosure: 'complete', resource: '目录 "src"，匹配 "TODO"' });
+    expect(read).toMatchObject({ disclosure: 'complete', resource: '"src/index.ts"，起始行 1，最多 20 行' });
+    for (const operation of [grep, read]) expect(await requests.submit('ses_hook', operation)).toEqual({ status: 'approved' });
+    for (const operation of [facts('Read', { file_path: 'a', offset: -1 }), facts('Grep', { path: 'src' }),
+      facts('Read', { file_path: 'a', limit: 20, other: 'unknown' }), facts('Grep', { path: 'src', pattern: 'TODO', extra: true })])
+      expect(await requests.submit('ses_hook', operation)).toMatchObject({ status: 'pending' });
+  });
+
   it('distinguishes exact hook commands from lost targets and never grants a cleaned or legacy read', async () => {
     const runtime = fakeRuntime(session({ permissionMode: 'approve-reads' }));
     const requests = new HookPermissionRequests(runtime, { waitMs: 5 });

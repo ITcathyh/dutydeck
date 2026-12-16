@@ -24,7 +24,7 @@ describe('typed provider terminal failure through real ACP and Runtime', () => {
       await expect.poll(() => events.some(event => event.type === 'permission_request')).toBe(true);
       await new Promise(resolve => setTimeout(resolve, 700));
       expect(settled).toBe(false);
-      expect(await adapter.resolvePermission('permission-tool', true)).toBe(true);
+      expect(await adapter.resolvePermission(events.find(event => event.type === 'permission_request' && event.data.toolCallId === 'permission-tool').data.id, true)).toBe(true);
       await sending;
       expect(events.some(event => event.type === 'text' && event.data.text.includes('selected'))).toBe(true);
       expect(events.filter(event => event.type === 'completed')).toHaveLength(1);

@@ -11,6 +11,7 @@ import { childEnvironment } from '@dutydeck/shared/child-environment';
 import '../../../tests/support/short-acpx-reply-drain.js';
 
 const releases: Array<() => void> = [];
+const options = [{ kind: 'allow_once', optionId: 'allow', name: 'Allow' }, { kind: 'reject_once', optionId: 'deny', name: 'Deny' }];
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (error: unknown) => void;
@@ -98,7 +99,7 @@ describe('ACP instance revocation', () => {
   it.each(['full-trust', 'approve-reads', 'ask'] as const)('rejects a policy continuation after stop in %s mode', async permissionMode => {
     const policy = deferred<undefined>(); const entered = deferred();
     const { adapter, runtime, events } = await setup({ permissionMode }, { resolveRiskPolicy: () => { entered.resolve(); return policy.promise; } });
-    const decision = runtime.options.onPermissionRequest({ inferredKind: 'read', raw: { toolCall: { toolCallId: 'late', title: 'Read file' } } });
+    const decision = runtime.options.onPermissionRequest({ inferredKind: 'read', raw: { options, toolCall: { toolCallId: 'late', title: 'Read file' } } });
     await entered.promise;
     await adapter.stop(); policy.resolve(undefined);
     expect(await Promise.race([decision, new Promise(resolve => setImmediate(() => resolve('hung')))])).toEqual({ outcome: 'reject_once' });
@@ -135,13 +136,13 @@ describe('ACP instance revocation', () => {
     vi.spyOn(regex, 'testRegexWithTimeout').mockImplementation(() => { entered.resolve(); return match.promise; });
     const { adapter, runtime, events } = await setup({ permissionMode: 'full-trust' });
     adapter.setRiskPolicy({ enabled: true, authorized: false, pattern: 'read' });
-    const decision = runtime.options.onPermissionRequest({ raw: { toolCall: { toolCallId: 'late' } } });
+    const decision = runtime.options.onPermissionRequest({ raw: { options, toolCall: { toolCallId: 'late' } } });
     await entered.promise; await adapter.stop(); match.resolve(false);
     expect(await decision).toEqual({ outcome: 'reject_once' }); expect(events).toEqual([]);
 
     const other = await setup();
     (other.adapter as any).options.onEvent = () => { void other.adapter.stop(); };
-    expect(await other.runtime.options.onPermissionRequest({ raw: { toolCall: { toolCallId: 'sync' } } })).toEqual({ outcome: 'reject_once' });
+    expect(await other.runtime.options.onPermissionRequest({ raw: { options, toolCall: { toolCallId: 'sync' } } })).toEqual({ outcome: 'reject_once' });
     expect((other.adapter as any).pendingPermissions.size).toBe(0);
   });
 
@@ -329,11 +330,11 @@ describe('ACP instance revocation', () => {
 
   it('removes policy abort listeners on settlement and observes a late rejection after revocation', async () => {
     const normal = await setup({ permissionMode: 'full-trust' }, { resolveRiskPolicy: async () => undefined });
-    expect(await normal.runtime.options.onPermissionRequest({ raw: {} })).toEqual({ outcome: 'allow_once' });
+    expect(await normal.runtime.options.onPermissionRequest({ raw: { options } })).toEqual({ outcome: 'allow_once' });
     expect(getEventListeners((normal.adapter as any).revocation.signal, 'abort')).toHaveLength(0);
     const policy = deferred<undefined>(); const entered = deferred();
     const { adapter, runtime } = await setup({ permissionMode: 'full-trust' }, { resolveRiskPolicy: () => { entered.resolve(); return policy.promise; } });
-    const decision = runtime.options.onPermissionRequest({ raw: {} }); await entered.promise;
+    const decision = runtime.options.onPermissionRequest({ raw: { options } }); await entered.promise;
     expect(getEventListeners((adapter as any).revocation.signal, 'abort')).toHaveLength(1);
     await adapter.stop(); expect(await decision).toEqual({ outcome: 'reject_once' });
     expect(getEventListeners((adapter as any).revocation.signal, 'abort')).toHaveLength(0);
@@ -574,13 +575,13 @@ describe('ACP instance revocation', () => {
 });
 
 describe('approve-reads 只读判定', () => {
-  const request = (toolCallId: string, toolCall: Record<string, unknown>, inferredKind?: string) => ({ ...(inferredKind ? { inferredKind } : {}), raw: { toolCall: { toolCallId, ...toolCall } } });
+  const request = (toolCallId: string, toolCall: Record<string, unknown>, inferredKind?: string) => ({ ...(inferredKind ? { inferredKind } : {}), raw: { options, toolCall: { toolCallId, ...toolCall } } });
   const settledNow = (decision: Promise<unknown>) => Promise.race([decision, new Promise(resolve => setImmediate(() => resolve('pending')))]);
 
   it('只放行执行端声明为 read / search 的请求，其余照常等待审批', async () => {
     const { runtime, events } = await setup({ permissionMode: 'approve-reads' });
-    expect(await settledNow(runtime.options.onPermissionRequest(request('declared_read', { kind: 'read', title: 'Read src/index.ts' }, 'read')))).toEqual({ outcome: 'allow_once' });
-    expect(await settledNow(runtime.options.onPermissionRequest(request('declared_search', { kind: 'search', title: 'Grep TODO' }, 'search')))).toEqual({ outcome: 'allow_once' });
+    expect(await settledNow(runtime.options.onPermissionRequest(request('declared_read', { kind: 'read', title: 'Read src/index.ts', locations: [{ path: 'src/index.ts' }] }, 'read')))).toEqual({ outcome: 'allow_once' });
+    expect(await settledNow(runtime.options.onPermissionRequest(request('declared_search', { kind: 'search', title: 'Grep TODO', rawInput: { pattern: 'TODO' } }, 'search')))).toEqual({ outcome: 'allow_once' });
     const held = [
       // 缺 kind 时 acpx 按标题猜出 read，不算执行端声明。
       request('guessed_read', { title: 'Read and delete: config.json' }, 'read'),
@@ -590,7 +591,7 @@ describe('approve-reads 只读判定', () => {
       request('unknown', { title: 'Check status' })
     ];
     for (const item of held) expect(await settledNow(runtime.options.onPermissionRequest(item))).toBe('pending');
-    expect(events.filter(event => event.type === 'permission_request' && event.data.status === 'pending').map(event => event.data.id))
+    expect(events.filter(event => event.type === 'permission_request' && event.data.status === 'pending').map(event => event.data.toolCallId))
       .toEqual(['guessed_read', 'declared_fetch', 'declared_execute', 'declared_edit', 'unknown']);
   });
 
@@ -601,14 +602,14 @@ describe('approve-reads 只读判定', () => {
     for (const item of held) expect(await settledNow(runtime.options.onPermissionRequest(item))).toBe('pending');
     expect(events.filter(event => event.data.status === 'pending')).toHaveLength(held.length);
     // 只认执行端声明的 kind：声明为 read 的即使标题像写操作也放行，标题只进高危正则检查。
-    expect(await settledNow(runtime.options.onPermissionRequest(request('declared_read_titled_write', { kind: 'read', title: 'Write result.txt' }, 'read')))).toEqual({ outcome: 'allow_once' });
+    expect(await settledNow(runtime.options.onPermissionRequest(request('declared_read_titled_write', { kind: 'read', title: 'Write result.txt', locations: [{ path: 'result.txt' }] }, 'read')))).toEqual({ outcome: 'allow_once' });
   });
 
   it('高危正则先于只读放行：命中的只读请求直接拒绝', async () => {
     const { adapter, runtime, events } = await setup({ permissionMode: 'approve-reads' });
     adapter.setRiskPolicy({ enabled: true, authorized: false, pattern: 'id_rsa' });
     expect(await runtime.options.onPermissionRequest(request('risky_read', { kind: 'read', title: 'Read ~/.ssh/id_rsa' }, 'read'))).toEqual({ outcome: 'reject_once' });
-    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ id: 'risky_read', status: 'rejected' }) })]);
+    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ toolCallId: 'risky_read', status: 'rejected' }) })]);
   });
 
   it('keeps ACP rejection unchanged and checks credentials during an approved continuation', async () => {
@@ -628,7 +629,7 @@ describe('approve-reads 只读判定', () => {
   it('ask 模式下声明为 read 的请求也要审批', async () => {
     const { runtime, events } = await setup({ permissionMode: 'ask' });
     expect(await settledNow(runtime.options.onPermissionRequest(request('ask_read', { kind: 'read', title: 'Read file' }, 'read')))).toBe('pending');
-    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ id: 'ask_read', status: 'pending' }) })]);
+    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ toolCallId: 'ask_read', status: 'pending' }) })]);
   });
 });
 
@@ -639,19 +640,25 @@ describe('权限检查失败时拒绝', () => {
   it('full-trust 下参数嵌套过深时按高危命中拒绝，不抛给 acpx 走 approve-all', async () => {
     const { adapter, runtime, events } = await setup({ permissionMode: 'full-trust' });
     adapter.setRiskPolicy(riskPolicy);
-    const deep = { raw: { toolCall: { toolCallId: 'deep', title: 'mcp tool', rawInput: nested(100_000, 'rm -rf /') } } };
+    const deep = { raw: { options, toolCall: { toolCallId: 'deep', title: 'mcp tool', rawInput: nested(100_000, 'rm -rf /') } } };
     expect(await runtime.options.onPermissionRequest(deep)).toEqual({ outcome: 'reject_once' });
-    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ id: 'deep', status: 'rejected' }) })]);
+    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ toolCallId: 'deep', status: 'rejected' }) })]);
     // 上限以内照常展开检查：命中的拒绝，未命中的按 full-trust 放行。
-    expect(await runtime.options.onPermissionRequest({ raw: { toolCall: { toolCallId: 'shallow', rawInput: nested(20, 'rm -rf /') } } })).toEqual({ outcome: 'reject_once' });
-    expect(await runtime.options.onPermissionRequest({ raw: { toolCall: { toolCallId: 'safe', rawInput: nested(20, 'ls') } } })).toEqual({ outcome: 'allow_once' });
+    expect(await runtime.options.onPermissionRequest({ raw: { options, toolCall: { toolCallId: 'shallow', rawInput: nested(20, 'rm -rf /') } } })).toEqual({ outcome: 'reject_once' });
+    expect(await runtime.options.onPermissionRequest({ raw: { options, toolCall: { toolCallId: 'safe', rawInput: nested(20, 'ls') } } })).toEqual({ outcome: 'allow_once' });
+  });
+
+  it('原生选项不可读时取消，不交给 acpx 按默认策略选择', async () => {
+    const { runtime } = await setup({ permissionMode: 'full-trust' });
+    const raw = { get options(): never { throw new Error('invalid options'); } };
+    expect(await runtime.options.onPermissionRequest({ raw })).toEqual({ outcome: 'cancel' });
   });
 
   it('权限检查任何一步抛错都拒绝，并记一条已拒绝的权限事件', async () => {
     const { adapter, runtime, events } = await setup({ permissionMode: 'full-trust' });
     adapter.setRiskPolicy(riskPolicy);
     const toolCall = { toolCallId: 'broken', get title(): string { throw new Error('malformed tool call'); } };
-    expect(await runtime.options.onPermissionRequest({ raw: { toolCall } })).toEqual({ outcome: 'reject_once' });
-    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ id: 'broken', status: 'rejected', title: expect.stringContaining('malformed tool call') }) })]);
+    expect(await runtime.options.onPermissionRequest({ raw: { options, toolCall } })).toEqual({ outcome: 'reject_once' });
+    expect(events).toEqual([expect.objectContaining({ type: 'permission_request', data: expect.objectContaining({ toolCallId: 'broken', status: 'rejected', title: expect.stringContaining('malformed tool call') }) })]);
   });
 });

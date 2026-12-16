@@ -80,12 +80,18 @@ import { redactTraceText } from '../../platform/secret-redaction.js';
 
 export { countCardComponents } from '../../bots/card/card-elements.js';
 
-/** 文字回复对上某个选项：忽略大小写与首尾空白后等于选项文本、提交值或序号，返回该选项的提交值。 */
-const matchChoice = (choices: RelayAskChoice[], text: string) => {
+/** 差异提问的引用回复只认可见标签或序号，二者必须指向唯一选项。普通提问也认提交值。 */
+const matchChoice = (choices: RelayAskChoice[], text: string, visibleOnly = false) => {
   const reply = text.trim().toLowerCase();
+  if (visibleOnly) {
+    const matches = choices.filter((item, index) => item.label.trim().toLowerCase() === reply || String(index + 1) === reply);
+    return matches.length === 1 ? matches[0]!.value ?? matches[0]!.label : undefined;
+  }
   const choice = choices.find((item, index) => [item.label, item.value ?? item.label, String(index + 1)].some(candidate => candidate.trim().toLowerCase() === reply));
   return choice ? choice.value ?? choice.label : undefined;
 };
+const answerOutcome = (record: LarkInteraction) => record.adhdMode === true && record.answerLabel
+  ? `已${escapeLarkPromptEcho(record.answerLabel).replace(/[\\\[\]*_~\x60|]/g, '\\$&').replace(/[\r\n]+/g, ' ')}` : '已回答';
 const mentions = (openIds: string[]) => openIds.map(renderGroupMention).filter(Boolean).join(' ');
 const interactionPrefix = 'lark.interaction.';
 const prefix = (appId: string) => `${interactionPrefix}${appId}.`;
@@ -347,11 +353,11 @@ export class LarkWorkflowInteractions {
   }
   private async closedMessage(record: LarkInteraction) {
     if (record.state === 'expired') return this.expiryMessage(record);
-    if (record.closeMessage) return record.closeMessage;
+    if (record.closeMessage && (record.state !== 'answered' || !record.answerLabel || record.closeMessage.startsWith(answerOutcome(record)))) return record.closeMessage;
     const actor = isGroupChat(record.event.chatType) && record.actorId ? renderGroupMention(record.actorId) : undefined;
     const outcome = record.kind === 'plan'
       ? ({ approved: '已批准', needs_changes: '已提修改意见', rejected: '已取消' } as Record<string, string>)[record.state]
-      : ({ answered: record.adhdMode === true && record.answerLabel ? `已${record.answerLabel}` : '已回答', approved: '已允许', rejected: '已拒绝' } as Record<string, string>)[record.state];
+      : ({ answered: answerOutcome(record), approved: '已允许', rejected: '已拒绝' } as Record<string, string>)[record.state];
     return [withRejectReason([outcome ?? '已处理', record.handledBy ? `已处理（经 ${record.handledBy}）` : undefined, actor, shanghaiClock(Date.parse(record.updatedAt))].filter(Boolean).join(' · '), record.state === 'rejected' ? record.rejectReason : undefined),
       ...(record.kind === 'plan' ? [planClosedText(record)] : [])].join('\n\n');
   }
@@ -385,9 +391,9 @@ export class LarkWorkflowInteractions {
       changed = true;
       record = await this.annotate(record, { closeMessage: message, closeAttempts: attempts,
         closeRetryAt: Date.now() + Math.min(60_000, 5_000 * 2 ** (attempts - 1)) });
-      // ADHD 提问终态只保留决定、操作人和时间；普通模式沿用原卡正文。
+      // 差异提问关闭后不再投递正文。ADHD 提问终态只保留决定、操作人和时间。
       const contentElements = record.kind === 'ask'
-        ? record.adhdMode === true ? [] : record.askContentElements ?? [questionElement('ask', record.question.slice(0, 6000))]
+        ? record.adhdMode === true || record.diffDigest ? [] : record.askContentElements ?? [questionElement('ask', record.question.slice(0, 6000))]
         : [questionElement(record.kind, record.question)];
       await this.service.update({ ...(record.kind === 'ask' && record.adhdMode === true ? { adhdMode: true } : {}), messageId: record.cardId!, taskId: record.id, taskName: record.taskName || (record.kind === 'ask' ? 'Agent 提问' : record.kind === 'plan' ? '执行计划' : '本次操作确认'),
         permissionMode: 'ask', state: record.state === 'expired' ? 'interrupted' : 'completed', statusLabel: record.state === 'expired' ? record.timedOutAt ? '已过期' : '已失效'
@@ -425,6 +431,10 @@ export class LarkWorkflowInteractions {
     try {
       record = await this.current(record);
       if (record.state !== 'expired' || this.broker?.get(record.nativeId)?.status !== 'pending') return record;
+      if (record.diffDigest) {
+        if (!record.cardId || !record.askPendingElements) return record;
+        try { await this.checkDiffDelivery(record); } catch { return record; }
+      }
       try { record = await this.move(record, 'pending', undefined, { actorId: undefined, handledBy: undefined, ...clearClose }); }
       catch (error) {
         if (!(error instanceof LarkServiceError) || error.code !== 'LARK_INTERACTION_EXPIRED') throw error;
@@ -434,6 +444,7 @@ export class LarkWorkflowInteractions {
         for (const key of this.closedCards) if (key.startsWith(`${record.cardId}:`)) this.closedCards.delete(key);
         await this.service.update({ ...(record.adhdMode === true ? { adhdMode: true } : {}), messageId: record.cardId, taskId: record.id,
           taskName: record.taskName || 'Agent 需要你的回答', permissionMode: 'ask', state: 'running', statusLabel: '待回答', awaitingHuman: true, readOnly: true,
+          ...(record.diffDigest ? { beforeSend: () => this.checkDiffDelivery(record) } : {}),
           elements: record.askPendingElements ?? [...(record.askContentElements ?? [questionElement('ask', record.question)]), { tag: 'markdown', content: '请引用本卡片回复你的答案。' }] });
       }
       record = await this.current(record);
@@ -452,6 +463,7 @@ export class LarkWorkflowInteractions {
       // A failed restore must remain eligible for the next reconciliation.
       const current = await this.current(record);
       if (current.state === 'pending') await this.move(current, 'expired').catch(() => undefined);
+      if (record.diffDigest && error instanceof LarkServiceError && error.code === 'LARK_INTERACTION_EXPIRED') return this.current(record);
       throw error;
     } finally {
       this.closingCards.delete(record.id);
@@ -1219,9 +1231,10 @@ export class LarkWorkflowInteractions {
       if (this.closed || relay.sessionId !== record.sessionId || relay.taskId && relay.taskId !== record.taskId) return false;
       await this.broker!.refreshPending(record.sessionId);
       const current = await this.broker!.result(record.sessionId, relay.requestId);
-      return current.status === 'pending' && current.continuation === 'available' && relayDiffDigest(current) === record.diffDigest;
+      return current.status === 'pending' && current.continuation === 'available' && relayDiffDigest(current) === record.diffDigest
+        && (!record.diffDigest || current.expiresAt === record.expiresAt && Date.parse(current.expiresAt) > Date.now());
     }
-    if (this.closed || record.boot !== this.boot) return false;
+    if (this.closed || record.diffDigest || record.boot !== this.boot) return false;
     if ((await readLarkRuntimeTask(this.runtime, record.sessionId, record.taskId))?.status !== 'running') return false;
     return record.kind === 'ask'
       ? this.broker?.get(record.nativeId)?.status === 'pending'
@@ -1369,7 +1382,7 @@ export class LarkWorkflowInteractions {
     let echo = '';
     if (input.action === 'answer') {
       // 严格选项校验只约束卡片回调：按钮/表单的提交值必须是渲染过的选项，防止伪造 value。
-      // 引用卡片回复走的是人类自由文本（低版本兜底入口），即使是结构化卡也照常接受。
+      // 普通提问仍接收自由文本，差异提问只能引用原卡选择可见选项。
       if (record.structured && input.callback) {
         const values = (this.broker?.get(record.nativeId)?.choices ?? []).map(choice => choice.value ?? choice.label);
         const invalidChoice = () => new LarkServiceError('LARK_ANSWER_CHOICE_INVALID', '提交的选项已失效，请点选卡片上的最新选项，或引用本卡片直接回复答案。', 400);
@@ -1393,8 +1406,8 @@ export class LarkWorkflowInteractions {
         }
       } else {
         answerText = input.answer?.trim() ?? '';
-        // 文字回复对上某个选项时按该选项提交；对不上的仍按自由文本接受。
-        const choice = matchChoice(this.broker?.get(record.nativeId)?.choices ?? [], answerText);
+        // 差异提问不能猜测选项，也不接收自由文本。
+        const choice = matchChoice(this.broker?.get(record.nativeId)?.choices ?? [], answerText, !!record.diffDigest);
         if (choice !== undefined) answerText = choice;
         else if (record.diffDigest) throw new LarkServiceError('LARK_ANSWER_CHOICE_INVALID', '请引用原提问卡回复有效的选项名称。', 400);
         else if (!input.callback) echo = escapeLarkPromptEcho(larkCommandEcho(redactTraceText(answerText), 200));
@@ -1474,7 +1487,7 @@ export class LarkWorkflowInteractions {
     catch { return '执行端已接受决策，回执记录暂未更新；请勿重复提交。'; }
     // 关闭后的卡写清结果、处理人和时间；ADHD 模式回显受控选项文案，自由文本回答不上卡。
     const actor = isGroupChat(record.event.chatType) && record.actorId ? renderGroupMention(record.actorId) : undefined;
-    const outcome = [input.action === 'answer' ? answerLabel ? `已${answerLabel}` : '已回答' : input.action === 'reject' ? '已拒绝' : '已允许', actor, shanghaiClock(Date.parse(record.updatedAt))].filter(Boolean).join(' · ');
+    const outcome = [input.action === 'answer' ? answerOutcome(record) : input.action === 'reject' ? '已拒绝' : '已允许', actor, shanghaiClock(Date.parse(record.updatedAt))].filter(Boolean).join(' · ');
     const ruleNote = !record.workspaceRule ? '' : ruleSaved
       ? `本工作区之后执行 ${workspaceRuleLabel(record.workspaceRule.pattern)}（只带允许的参数）会自动允许。`
       : '本次已允许，但工作区规则没有保存成功，之后仍会弹卡。';

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { RepositoryBundle, TaskRecord, WorkItem } from '@dutydeck/shared';
+import { permissionOperation, type RepositoryBundle, type TaskRecord, type WorkItem } from '@dutydeck/shared';
 import { LEDGER_LIMIT, leaderDecisionsView, leaderLedger, parseLeaderRuling, resolveLeaderGuide, type LeaderModeRecord } from './leader-mode.js';
 import { leaderOriginMessage } from '../lark/integration/leader-origin.js';
 import { setPluginSkillRoots } from '../prompt/skill-catalog.js';
@@ -179,10 +179,12 @@ describe('代判输出与卡片', () => {
     const item: WorkItem = { id: 'work_1', parentSessionId: 'ses_1', title: '修复登录', goal: '修复登录', revision: 3, status: 'running',
       plan: { title: '修复登录', outputStepId: 'impl', steps: [{ id: 'impl', title: '实现', kind: 'agent', agentId: 'worker', instruction: '修复', dependsOn: [] }] },
       steps: [{ id: 'impl', status: 'running', attempts: [] }], createdAt: '2026-11-08T00:00:00Z', updatedAt: '2026-11-08T00:00:00Z', delivery: { status: 'pending', attempts: 0 } };
+    const permission = { stepId: 'impl', sessionId: 'ses_w', taskId: 'task_w', requestId: 'permit_1', kind: 'permission' as const, text: 'git push', leader: { reason: 'Leader 代判超时' } };
+    const operation = permissionOperation('acp_tool_call', 'execute', { command: 'git push' }, []);
     const elements = workItemElements(item, [
       { stepId: 'impl', sessionId: 'ses_w', taskId: 'task_w', requestId: 'ask_1', kind: 'question', text: '用哪个分支？', leader: { problem: '换不换分支', suggestion: '留在 main', ifNoReply: '这一步一直等着' } },
-      { stepId: 'impl', sessionId: 'ses_w', taskId: 'task_w', requestId: 'permit_1', kind: 'permission', text: 'git push', leader: { reason: 'Leader 代判超时' } }
-    ], { leaderDecisions: decisions });
+      { ...permission, operation }
+    ], { leaderDecisions: decisions, privateChat: true });
     const text = elements.map(element => element.content ?? '').join('\n');
     expect(text).toContain('**Leader 已替你定**（共 7 条，这里是最近 5 条）');
     expect(text).toContain('- 问题 6 → 回答 6 · 依据 6');
@@ -191,5 +193,11 @@ describe('代判输出与卡片', () => {
     expect(text).toContain('说明：Leader 代判超时');
     expect(text.indexOf('Leader 已替你定')).toBeGreaterThan(text.indexOf('实现'));
     expect(elements.filter(element => element.tag === 'button' && /批准本次调用|拒绝本次调用/.test(element.text.content))).toHaveLength(2);
+    expect(elements.some(element => element.tag === 'div' && element.text.content.includes('git push'))).toBe(true);
+    for (const restricted of [workItemElements(item, [permission], { privateChat: true }), workItemElements(item, [{ ...permission, operation }])]) {
+      expect(restricted.filter(element => element.tag === 'button' && /批准本次调用|拒绝本次调用/.test(element.text.content))
+        .map(element => element.text.content)).toEqual(['拒绝本次调用']);
+      expect(restricted.some(element => element.tag === 'div' && element.text.content.includes('不能在此批准'))).toBe(true);
+    }
   });
 });

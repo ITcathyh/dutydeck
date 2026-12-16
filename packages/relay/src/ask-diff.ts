@@ -7,30 +7,47 @@ export function relayDiffSummary(diff: unknown) {
   if (typeof diff !== 'string' || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]|\r(?!\n)|^(?:GIT binary patch|Binary files )/mu.test(diff)) throw invalid();
   if (diff.length > relayMessageMaxLength) throw new RelayError('RELAY_INVALID_DIFF', '差异超过 32000 字符上限。', 413);
   const lines = diff.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
   const files: string[] = [];
-  let added = 0, removed = 0, before = 0, after = 0;
+  let added = 0, removed = 0, before = 0, after = 0, changesAtHeader = 0;
+  let canMarkEof = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line === '\\ No newline at end of file') continue;
+    if (canMarkEof && line === '\\ No newline at end of file') { canMarkEof = false; continue; }
+    canMarkEof = false;
     if (before || after) {
       if (line.startsWith('+')) { added++; after--; }
       else if (line.startsWith('-')) { removed++; before--; }
       else if (line.startsWith(' ')) { before--; after--; }
       else throw invalid();
       if (before < 0 || after < 0) throw invalid();
-    } else if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
-      const oldName = line.slice(4).split('\t')[0]!;
+      canMarkEof = true;
+    } else if (line.startsWith('diff --git ') || line.startsWith('--- ')) {
+      if (files.length && changesAtHeader === added + removed) throw invalid();
+      changesAtHeader = added + removed;
+      // A git preamble belongs to exactly one complete textual patch. Never skip standalone mode/rename/copy blocks.
+      const git = line.startsWith('diff --git ') ? lines[i++] : undefined;
+      const mode = git && /^(?:new file|deleted file) mode [0-7]{6}$/.test(lines[i] ?? '') ? lines[i++] : undefined;
+      if (git && /^index [a-f0-9]+\.\.[a-f0-9]+(?: [0-7]{6})?$/.test(lines[i] ?? '')) i++;
+      if (!lines[i]?.startsWith('--- ') || !lines[i + 1]?.startsWith('+++ ') || !lines[i + 2]?.startsWith('@@ ')) throw invalid();
+      const oldName = lines[i]!.slice(4).split('\t')[0]!;
       const name = lines[++i]!.slice(4).split('\t')[0]!;
-      if (!oldName || !name || !lines[i + 1]?.startsWith('@@ ')) throw invalid();
-      files.push((name === '/dev/null' ? oldName : name).replace(/^[ab]\//, ''));
+      const path = name === '/dev/null' ? oldName.replace(/^a\//, '') : name.replace(/^b\//, '');
+      if (!path.trim() || !oldName.trim() || oldName === '/dev/null' && name === '/dev/null'
+        || oldName !== '/dev/null' && oldName.replace(/^a\//, '') !== path
+        || git && git !== `diff --git a/${path} b/${path}`
+        || mode && (mode.startsWith('new') ? oldName : name) !== '/dev/null'
+        || files.includes(path)) throw invalid();
+      files.push(path);
     } else if (line.startsWith('@@ ') && files.length) {
       const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
       if (!hunk) throw invalid();
       before = Number(hunk[1] ?? 1);
       after = Number(hunk[2] ?? 1);
-    } else if (line && !/^(?:diff --git |index |(?:new file|deleted file|old|new) mode |(?:rename|copy) (?:from|to) |similarity index )/.test(line)) throw invalid();
+      if (!before && !after) throw invalid();
+    } else throw invalid();
   }
-  if (before || after || !files.length || !(added + removed)) throw invalid();
+  if (before || after || !files.length || changesAtHeader === added + removed) throw invalid();
   return { files, added, removed };
 }
 

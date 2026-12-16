@@ -96,6 +96,16 @@ rl.on('line', async line => {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'usage reported' } } } });
       return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 30, cachedWriteTokens: 5, totalTokens: 155 } } });
     }
+    if (prompt.startsWith('native choices: ')) {
+      const requests = JSON.parse(prompt.slice('native choices: '.length));
+      for (const { options, ...fields } of requests) {
+        const decision = await request('session/request_permission', { sessionId: params.sessionId,
+          toolCall: { title: 'Controlled action', kind: 'execute', status: 'pending', toolCallId: 'reused-tool', content: [], locations: [], ...fields }, options });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: {
+          sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(decision.outcome) } } } });
+      }
+      return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+    }
     if (prompt.startsWith('agent command permission: ')) {
       const decision = await request('session/request_permission', { sessionId: params.sessionId,
         toolCall: { title: 'Run agent command', kind: 'execute', status: 'pending', toolCallId: 'agent-command', rawInput: { command: prompt.slice('agent command permission: '.length) }, content: [], locations: [] },

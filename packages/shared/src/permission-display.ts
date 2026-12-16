@@ -118,7 +118,8 @@ const displayFields = new Set(['description', 'timeout', 'timeout_ms', 'command'
 // Only a simple credential value may disappear. In particular, the general-purpose redactor
 // can also swallow a path, a shell substitution or the rest of an unquoted HTTP header.
 function credentialsOnly(raw: string, shown: string) {
-  const masked = raw.replace(/(^|\s)((?:--?(?:(?:api|access|secret|private)[_-]?key|(?:access[_-]?|auth[_-]?)?token|secret|password|passwd|pwd)(?:=|\s+)|(?:[a-z0-9]+_)*(?:token|api[_-]?key|secret|password|passwd|pwd)=))(?:"[\w][\w.+~=-]*"|'[\w][\w.+~=-]*'|[\w][\w.+~=-]*)(?=\s|[;&]|$)/gi,
+  if (/[\r\n\u2028\u2029]/.test(raw)) return false;
+  const masked = raw.replace(/(^|[ \t])((?:--?(?:(?:api|access|secret|private)[_-]?key|(?:access[_-]?|auth[_-]?)?token|secret|password|passwd|pwd)(?:=|[ \t]+)|(?:[a-z0-9]+_)*(?:token|api[_-]?key|secret|password|passwd|pwd)=))(?:"[\w][\w.+~=-]*"|'[\w][\w.+~=-]*'|[\w][\w.+~=-]*)(?=[ \t;&]|$)/gi,
     '$1$2[REDACTED]');
   return masked !== raw && masked === shown;
 }
