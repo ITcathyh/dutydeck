@@ -186,7 +186,8 @@ const retry: TaskButtonHandler = async (ctx, input) => {
         ...(task.inbox.request ? { request: { ...task.inbox.request, materialPrompt: task.retryMaterialPrompt ?? task.prompt } } : {}) });
     } catch (error) {
       if (!actionStale()) task.state = previousState;
-      return { type: 'warning', content: error instanceof Error ? error.message : '重试记录保存失败，请稍后重试' };
+      ctx.log.warn({ error, taskId: task.id }, '重试记录保存失败');
+      return { type: 'warning', content: task.event.chatType !== 'group' && error instanceof Error ? error.message : '重试记录保存失败，请稍后重试' };
     }
     if (actionStale()) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
     if (task.runtimeTaskId) await clearTaskReportSafely(ctx.store, task.runtimeTaskId);
@@ -198,7 +199,7 @@ const retry: TaskButtonHandler = async (ctx, input) => {
     // 过程更新或结果发送把旧消息 ID 写进新一轮。
     task.group.tail = task.group.tail.then(() => ctx.runTurn(task)).catch(error => {
       ctx.log.error({ error, chatId: task.event.chatId, messageId: task.event.messageId }, '重试飞书任务失败');
-      ctx.pushTaskError(task, `重试任务失败：${errorMessage(error)}`);
+      ctx.pushTaskError(task, task.event.chatType === 'group' ? '重试任务失败，请在有权访问的 Dutydeck Web 中查看诊断。' : `重试任务失败：${errorMessage(error)}`);
       task.state = 'failed';
       task.requestUpdate?.('failed', false).catch(() => undefined);
     });

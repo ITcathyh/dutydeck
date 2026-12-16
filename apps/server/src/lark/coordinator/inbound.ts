@@ -826,8 +826,8 @@ export class LarkCoordinatorInbound {
     return this.chatCommands.routeChatCommand(event, config, prompt, group, scopeId, acknowledgement, receipts, allowBotResponse);
   }
 
-  describeChatStatus(config: StoredLarkConfig, sessionId?: string, latestTask?: LarkTask, chatId = latestTask?.event.chatId ?? ''): Promise<string> {
-    return this.chatCommands.describeChatStatus(config, sessionId, latestTask, chatId);
+  describeChatStatus(config: StoredLarkConfig, sessionId?: string, latestTask?: LarkTask, chatId = latestTask?.event.chatId ?? '', chatType = latestTask?.event.chatType ?? 'group'): Promise<string> {
+    return this.chatCommands.describeChatStatus(config, sessionId, latestTask, chatId, chatType);
   }
 
   approvalBlock(appId: string, sessionId: string) {

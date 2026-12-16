@@ -2,6 +2,7 @@ import { larkMemoryEnabled } from '../../memory/model.js';
 import { larkMemoryScope } from '../../memory/scope.js';
 import { renderLarkMemoryStatusLine } from '../memory/render.js';
 import { larkCommandEcho } from '../commands/commands.js';
+import { replyAgentsWithReview } from './fork-review.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleStatus: ChatCommandHandler = async (ctx) => {
@@ -15,7 +16,7 @@ export const handleStatus: ChatCommandHandler = async (ctx) => {
   const memoryApi = ctx.memoryOptions;
   const memoryLine = memoryApi && larkMemoryEnabled(config)
     ? await (memoryApi.pipeline ?? memoryApi.store).status(larkMemoryScope(config.appId, event.chatId, event.chatType, config.groupMemoryScope)).then(renderLarkMemoryStatusLine).catch(() => undefined) : undefined;
-  const status = [await ctx.describeChatStatus(config, sessionId, latestTask, event.chatId), participation, usage, memoryLine].filter(Boolean).join('\n\n');
+  const status = [await ctx.describeChatStatus(config, sessionId, latestTask, event.chatId, event.chatType), participation, usage, memoryLine].filter(Boolean).join('\n\n');
   // 卡片带了 elements 就不再渲染 markdown 正文，正文要作为第一个元素放在按钮前面。
   const card = await replyCard('任务状态', status,
     approval ? { elements: [{ tag: 'markdown', element_id: 'status_body', content: status, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
@@ -40,6 +41,6 @@ export const handleAgents: ChatCommandHandler = async (ctx) => {
     const current = agent.id === config.defaultAgentId ? ' · **本机器人当前默认**' : '';
     return `**${larkCommandEcho(agent.name, 64)}**（\`${larkCommandEcho(agent.id, 64)}\`）\n${version}${current}`;
   });
-  await replyCard('本机可用 Agent', lines.join('\n\n'));
+  await replyAgentsWithReview(ctx, lines.join('\n\n'), agents);
   return 'handled';
 };

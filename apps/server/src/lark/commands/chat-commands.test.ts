@@ -1,7 +1,10 @@
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { runtimeComponents } from '../../../../../packages/agent-runtime/test-support/components.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
+import { SessionAutomationService } from '../../automation/session-automation.js';
 import { MattersService } from '../../work/matters.js';
+import { LarkMemoryStore } from '../../memory/store.js';
+import { larkMemoryScope } from '../../memory/scope.js';
 // 聊天内指挥命令的协调器级回归：/agents、/queue、/steer、/grant、/revoke，
 // 以及 /status 的执行身份说明与 /tasks 行内 Agent。
 //
@@ -11,7 +14,8 @@ import { MattersService } from '../../work/matters.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../../tests/support/wait-for-defaults.js';
 import { initGitWorkspace } from '../../../../../tests/support/git-workspace.js';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,7 +26,9 @@ import { pinnedSessionUuid } from '@dutydeck/cli-adapters';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RuntimeError, type AgentConfig } from '@dutydeck/shared';
 import { LarkGroupManager } from '../groups/management.js';
-import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
+import { larkBotsConfigKey, larkExecutionIdentity, type StoredLarkConfig } from '../../bots/config.js';
+import { buildLarkCard } from '../cards/layout.js';
+import { LarkServiceError } from '../api/client.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { computeAgentModelProbeKey, discoverAgentModels } from '../../models/agent-models.js';
 
@@ -53,7 +59,7 @@ const mentioning = (id: string, text: string, member: { openId?: string; name: s
     { key: '@_user_2', name: member.name, ...(member.openId ? { openId: member.openId } : {}), mentionedType: 'user' }
   ] });
 
-async function harness(options: { native?: boolean; answer?: boolean; managedGroup?: boolean; configPatch?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; hold?: (prompt: string) => Promise<void> | undefined; reportIdle?: boolean; switching?: { model?: boolean; effort?: boolean }; workspaceRoot?: string } = {}) {
+async function harness(options: { native?: boolean; answer?: boolean; managedGroup?: boolean; configPatch?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; hold?: (prompt: string) => Promise<void> | undefined; reportIdle?: boolean; switching?: { model?: boolean; effort?: boolean }; workspaceRoot?: string; spareModel?: string } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-commands-'));
   // 每用例独立内存库；git worktree / claude 会话标记仍写在 cwd 临时目录，不受影响。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
@@ -100,7 +106,7 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
   });
   const agents: AgentConfig[] = [
     { id: 'mock', name: 'Mock Agent', command: process.execPath, args: [], protocol: 'acp', cwd, env: {}, permissionMode: 'ask', timeout: 10, version: '1.2.3', capabilities: { pause: false, resume: true }, builtin: false },
-    { id: 'spare', name: 'Spare Agent', command: process.execPath, args: [], protocol: 'acp', cwd, env: {}, permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false }
+    { id: 'spare', name: 'Spare Agent', command: process.execPath, args: [], protocol: 'acp', cwd, env: {}, permissionMode: 'ask', timeout: 10, model: options.spareModel, capabilities: { pause: false, resume: true }, builtin: false }
   ];
   if (options.native) Object.assign(agents[0]!, { protocol: 'pty-cli', adapterId: 'claude-code', env: { CLAUDE_CONFIG_DIR: join(cwd, 'claude-fixture') }, permissionMode: 'full-trust' });
   await runtime.initialize(agents);
@@ -150,7 +156,8 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
     await groupManager.sync(config.appId);
     await groupManager.save(config.appId, 'oc_group', { expectedRevision: 0, patch: {} });
   }
-  const createCoordinator = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, groupManager, { store: repos.config });
+  const memory = config.memoryEnabled ? new LarkMemoryStore(repos.config) : undefined;
+  const createCoordinator = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, groupManager, { store: repos.config, ...(memory ? { memory: { store: memory } } : {}) });
   const coordinator = createCoordinator();
   await coordinator.initializeWorkflows(config);
   cleanups.push(async () => { coordinator.stop(); release?.(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); });
@@ -176,7 +183,7 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
   /** 等某条指令真的开跑：只等它出现在队列里的用例，会在「谁在执行」上偶发竞态。 */
   const waitRunning = async (text: string) => vi.waitFor(async () =>
     expect((await runtime.getTasks(await sessionId())).some(task => task.prompt.includes(text) && task.status === 'running')).toBe(true));
-  return { forks, switched, agents, repos, runtime, config, coordinator, createCoordinator, service, cards, log, groupManager, steerQueued, prompts,
+  return { forks, switched, agents, repos, runtime, config, coordinator, createCoordinator, service, cards, log, groupManager, steerQueued, prompts, memory,
     receipts, lastReceipt, receiptNamed, markdownOf, unknownNotices, dispatch, sessionId, waitRunning, cwd, release: () => release?.() };
 }
 
@@ -196,11 +203,155 @@ describe('/agents 列出本机可用 Agent', () => {
   });
 });
 
-describe('/status 写明以谁的身份执行', () => {
+describe('/agents 开新话题复核', () => {
+  async function card(h: Awaited<ReturnType<typeof harness>>, title: string) {
+    const index = h.service.reply.mock.calls.findLastIndex(([input]) => input.taskName === title);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return { input: h.service.reply.mock.calls[index]![0], context: { ...(await h.service.reply.mock.results[index]!.value), chatId: 'oc_group' } };
+  }
+  async function confirmCard(h: Awaited<ReturnType<typeof harness>>) {
+    await h.coordinator.handle(event('om_agents_review', '/agents'), h.config);
+    const entry = await card(h, '本机可用 Agent');
+    const value = entry.input.elements.find((element: any) => element.behaviors?.[0]?.value?.agentId === 'spare').behaviors[0].value;
+    expect(await h.coordinator.handleAction(value, 'ou_bob', entry.context)).toMatchObject({ type: 'warning' });
+    expect(await h.coordinator.handleAction(value, 'ou_alice', { ...entry.context, chatId: 'oc_other' })).toMatchObject({ type: 'warning' });
+    expect(await h.coordinator.handleAction(value, 'ou_alice', entry.context)).toMatchObject({ type: 'success' });
+    const preview = await card(h, '开新话题复核');
+    const confirm = preview.input.elements.find((element: any) => element.tag === 'button').behaviors[0].value;
+    expect(h.service.sendText).not.toHaveBeenCalled();
+    return { ...preview, confirm };
+  }
+
+  it('确认后换 Agent 和模型，重复点击只建一次话题，原执行、排队和计划完整保留', async () => {
+    const holding = deferred();
+    const h = await harness({ answer: true, reportIdle: true, spareModel: 'model-b', configPatch: { defaultModel: 'model-a', memoryEnabled: true },
+      hold: prompt => prompt.includes('保持源任务运行') && !prompt.includes('独立复核交接材料') ? holding.promise : undefined });
+    cleanups.push(() => holding.resolve());
+    const otherGroupMemory = '示例业务系统的另一群共享记忆';
+    await h.memory!.add(larkMemoryScope(h.config.appId, 'oc_other_group', 'group'), { content: otherGroupMemory, source: 'user', topic: 'conventions', chatId: 'oc_other_group' });
+    h.release();
+    await h.dispatch('om_previous', '原始任务背景');
+    const source = await h.sessionId();
+    await vi.waitFor(async () => {
+      expect((await h.runtime.getTasks(source))[0]?.status).toBe('completed');
+      const mappings = await h.repos.channelMappings.list(`lark-card:${h.config.appId}`);
+      expect(mappings.some(mapping => /"final_delivery_state":"delivered"/.test(mapping.extra ?? ''))).toBe(true);
+    });
+    await h.dispatch('om_active', '保持源任务运行');
+    await h.waitRunning('保持源任务运行');
+    expect(h.prompts.some(prompt => prompt.includes(otherGroupMemory))).toBe(true);
+    await h.dispatch('om_source_queue', '留在源话题的排队内容', 'ou_bob');
+    const sourceTasks = await h.runtime.getTasks(source);
+    const automation = new SessionAutomationService({ runtime: h.runtime, repositories: h.repos, authorize: async () => true });
+    cleanups.push(() => automation.close());
+    const schedule = await automation.createSchedule(source, {
+      name: '保留计划', prompt: '定期核对', trigger: { kind: 'interval', everySeconds: 3600, anchorAt: new Date().toISOString() },
+      timezone: 'UTC', dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'always' }
+    }, 'ou_alice');
+    const enabled = await automation.updateSchedule(source, schedule.id, { expectedRevision: schedule.revision, enabled: true }, 'ou_alice');
+    const preview = await confirmCard(h);
+    const text = JSON.stringify(buildLarkCard(preview.input));
+    expect(text).toContain('Spare Agent');
+    expect(text).toContain('model-b');
+    expect(text).toContain('已送达结果');
+    expect(text).toContain('共享工作区');
+    expect(text).toContain('额外模型用量');
+    expect(text).not.toContain(h.cwd);
+
+    const clicks = await Promise.all([
+      h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context),
+      h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)
+    ]);
+    expect(clicks.filter(click => click.type === 'success')).toHaveLength(1);
+    await vi.waitFor(() => expect(h.receiptNamed('已开分身')).toBeDefined());
+    const children = (await h.runtime.listSessions()).filter(session => session.id !== source);
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({ agentId: 'spare', model: 'model-b', workspaceMode: 'shared' });
+    expect(children[0]!.sourceId).toMatch(/:group:thread:om_card_/);
+    expect((await h.runtime.getTasks(source)).map(task => ({ ...task, updatedAt: undefined }))).toEqual(sourceTasks.map(task => ({ ...task, updatedAt: undefined })));
+    expect(await automation.getScheduleDefinition(source, schedule.id, 'ou_alice')).toEqual(enabled);
+
+    const restarted = h.createCoordinator();
+    await restarted.initializeWorkflows(h.config);
+    try {
+      expect(await restarted.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'warning', content: expect.stringContaining('已受理') });
+      expect(h.service.sendText).toHaveBeenCalledTimes(1);
+    } finally { restarted.stop(); }
+    holding.resolve();
+    await vi.waitFor(() => expect(h.prompts.find(prompt => prompt.includes('独立复核交接材料'))).toContain('已完成原任务'));
+    const reviewPrompt = h.prompts.find(prompt => prompt.includes('独立复核交接材料'));
+    expect(reviewPrompt).not.toContain('留在源话题的排队内容');
+    expect(reviewPrompt).not.toContain(otherGroupMemory);
+  });
+
+  it.each(['revoked', 'missing-agent', 'changed-model'] as const)('确认时重新核对权限和目标 (%s)', async change => {
+    const h = await harness({ configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] } });
+    await h.dispatch('om_source_review', '保留源任务');
+    await h.waitRunning('保留源任务');
+    const source = await h.sessionId();
+    const preview = await confirmCard(h);
+    if (change === 'revoked') await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] }]));
+    else {
+      const agents = await h.runtime.listAgents();
+      vi.spyOn(h.runtime, 'listAgents').mockResolvedValue(change === 'missing-agent' ? agents.filter(agent => agent.id !== 'spare') :
+        agents.map(agent => agent.id === 'spare' ? { ...agent, model: 'model-updated' } : agent));
+    }
+    expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'warning' });
+    expect(h.service.sendText).not.toHaveBeenCalled();
+    expect((await h.runtime.listSessions()).map(session => session.id)).toEqual([source]);
+    expect((await h.runtime.getTasks(source))[0]?.status).toBe('running');
+  });
+
+  it('读取材料期间撤权时不创建新话题', async () => {
+    const h = await harness();
+    await h.dispatch('om_source_review', '保留源任务');
+    const preview = await confirmCard(h);
+    const entered = deferred();
+    const gate = deferred();
+    const original = h.coordinator.parts.routing.newSessionHandoff.bind(h.coordinator.parts.routing);
+    vi.spyOn(h.coordinator.parts.routing, 'newSessionHandoff').mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await gate.promise;
+      return original(...args);
+    });
+    expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
+    await entered.promise;
+    try {
+      await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] }]));
+    } finally { gate.resolve(); }
+    await vi.waitFor(() => expect(h.receiptNamed('复核未能确认启动')).toBeDefined());
+    expect(h.service.sendText).not.toHaveBeenCalled();
+    expect(await h.runtime.listSessions()).toHaveLength(1);
+  });
+
+  it('新话题首次启动失败保留源执行，整段私聊没有复核按钮', async () => {
+    const h = await harness();
+    await promisify(execFile)('git', ['init', '-q', '--template=', h.cwd]);
+    await h.dispatch('om_source_review', '仍在运行的源任务');
+    const source = await h.sessionId();
+    const preview = await confirmCard(h);
+    expect(JSON.stringify(preview.input.elements)).toContain('独立工作区');
+    expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(h.receiptNamed('分身未启动')).toBeDefined());
+    expect((await h.runtime.getTasks(source))[0]?.status).toBe('running');
+    expect((await h.runtime.listSessions()).find(session => session.id !== source)?.state).toBe('failed');
+
+    const dm = { chatType: 'p2p', chatId: 'oc_private', threadId: undefined, rootId: undefined, mentions: [] };
+    await h.coordinator.handle(event('om_private_task', '整段私聊任务', dm), h.config);
+    await vi.waitFor(async () => expect((await h.runtime.listSessions()).some(session => session.sourceId === `${h.config.appId}:oc_private:p2p`)).toBe(true));
+    await h.coordinator.handle(event('om_private_agents', '/agents', dm), h.config);
+    expect(h.markdownOf(h.receiptNamed('本机可用 Agent'))).toContain('Spare Agent');
+    expect(h.markdownOf(h.receiptNamed('本机可用 Agent'))).not.toContain('dutydeck_fork_review');
+  });
+});
+
+describe('/status 按聊天受众展示任务状态', () => {
+  const dm = { chatType: 'p2p', chatId: 'oc_private', threadId: undefined, rootId: undefined, mentions: [] };
   it('回执里出现部署这台服务的系统账号与它带来的访问面', async () => {
     const h = await harness();
-    await h.dispatch('om_task', '第一件事');
-    await h.coordinator.handle(event('om_status', '/status'), h.config);
+    await h.coordinator.handle(event('om_task', '第一件事', dm), h.config);
+    await h.waitRunning('第一件事');
+    await h.coordinator.handle(event('om_status', '/status', dm), h.config);
     const text = h.markdownOf(h.lastReceipt());
     expect(text).toContain('执行身份');
     expect(text).toContain(userInfo().username);
@@ -211,14 +362,15 @@ describe('/status 写明以谁的身份执行', () => {
     const worktrees = await mkdtemp(join(tmpdir(), 'dutydeck-lark-worktrees-'));
     cleanups.push(() => rm(worktrees, { recursive: true, force: true }));
     const h = await harness({ workspaceRoot: worktrees });
-    initGitWorkspace(h.cwd);
-    await h.coordinator.handle(event('om_task', '/new --workspace worktree -- 独立任务'), h.config);
+    await promisify(execFile)('git', ['init', '-q', '--template=', h.cwd]);
+    await promisify(execFile)('git', ['-C', h.cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture']);
+    await h.coordinator.handle(event('om_task', '/new --workspace worktree -- 独立任务', dm), h.config);
     // 新建 worktree 要跑 git，比普通任务入队慢。
     await vi.waitFor(async () => expect((await h.runtime.getTasks(await h.sessionId())).some(task => task.prompt.includes('独立任务'))).toBe(true), { timeout: 10_000 });
     const session = (await h.runtime.getSession(await h.sessionId()))!;
     expect(session.workspaceMode).toBe('worktree');
     expect(session.cwd).not.toBe(h.cwd);
-    await h.coordinator.handle(event('om_status', '/status'), h.config);
+    await h.coordinator.handle(event('om_status', '/status', dm), h.config);
     const text = h.markdownOf(h.receiptNamed('任务状态'));
     expect(text).toContain(`**工作区**：${session.cwd}（独立 worktree，基于 ${h.cwd}）`);
     expect(text).not.toContain('配置的工作区');
@@ -228,10 +380,63 @@ describe('/status 写明以谁的身份执行', () => {
     cleanups.push(() => rm(moved, { recursive: true, force: true }));
     const movedConfig = { ...h.config, workspace: moved };
     await h.repos.config.set(larkBotsConfigKey, JSON.stringify([movedConfig]));
-    await h.coordinator.handle(event('om_status_moved', '/status'), movedConfig);
+    await h.coordinator.handle(event('om_status_moved', '/status', dm), movedConfig);
     const movedText = h.markdownOf(h.receiptNamed('任务状态'));
     expect(movedText).toContain(`**工作区**：${session.cwd}（独立 worktree，基于 ${h.cwd}）`);
     expect(movedText).toContain(`**配置的工作区**：${moved}（下一个新会话生效）`);
+  });
+
+  it('群里的普通成员和管理员看到相同的独立工作区显示名，不含目录或宿主身份', async () => {
+    const worktrees = await mkdtemp(join(tmpdir(), 'dutydeck-lark-worktrees-'));
+    cleanups.push(() => rm(worktrees, { recursive: true, force: true }));
+    const h = await harness({ workspaceRoot: worktrees, configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }, { openId: 'ou_bob', name: 'Bob' }],
+      highRiskAllowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] } });
+    h.config.workspaceAliases = { '项目示例': h.cwd };
+    await h.repos.config.set(larkBotsConfigKey, JSON.stringify([h.config]));
+    await promisify(execFile)('git', ['init', '-q', '--template=', h.cwd]);
+    await promisify(execFile)('git', ['-C', h.cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture']);
+    await h.coordinator.handle(event('om_task', '/new --workspace worktree -- 独立任务'), h.config);
+    await h.waitRunning('独立任务');
+    const session = (await h.runtime.getSession(await h.sessionId()))!;
+    expect(session.workspaceMode).toBe('worktree');
+    for (const actor of ['ou_alice', 'ou_bob']) {
+      await h.coordinator.handle(event(`om_status_${actor}`, '/status', { senderOpenId: actor }), h.config);
+      const text = JSON.stringify(buildLarkCard(h.receiptNamed('任务状态')));
+      expect(text).toContain('**工作区**：项目示例（独立工作区）');
+      expect(text).toContain('**Agent**：mock');
+      expect(text).toContain('部署环境的访问权限');
+      expect(text).not.toContain(session.cwd);
+      expect(text).not.toContain(h.cwd);
+      expect(text).not.toContain(larkExecutionIdentity());
+    }
+  });
+
+  it('未建会话和状态读取失败均不向群发目录，回复回退也一样', async () => {
+    const h = await harness();
+    h.config.workspaceAliases = { '/synthetic/unsafe-alias': h.cwd };
+    await h.repos.config.set(larkBotsConfigKey, JSON.stringify([h.config]));
+    h.service.reply.mockRejectedValueOnce(new LarkServiceError('LARK_OPENAPI_ERROR', '原消息不可见', 502, { upstreamCode: 230011, upstreamHttpStatus: 400 }));
+    await h.coordinator.handle(event('om_empty_status', '/status'), h.config);
+    expect(h.service.send).toHaveBeenCalled();
+    const empty = JSON.stringify(buildLarkCard(h.receiptNamed('任务状态')));
+    expect(empty).toContain('当前工作区');
+    expect(empty).toContain('不在已有任务话题');
+    expect(empty).not.toContain(h.cwd);
+    expect(empty).not.toContain('unsafe-alias');
+    expect(empty).not.toContain(larkExecutionIdentity());
+
+    await h.dispatch('om_source', '原话题任务');
+    const sessionId = await h.sessionId();
+    const realSession = h.runtime.getSession.bind(h.runtime);
+    vi.spyOn(h.runtime, 'getSession').mockImplementation(async id => {
+      if (id === sessionId) throw new Error(`failed for ${larkExecutionIdentity()} at ${h.cwd}`);
+      return realSession(id);
+    });
+    await h.coordinator.handle(event('om_error_status', '/status'), h.config);
+    const failed = JSON.stringify(buildLarkCard(h.lastReceipt()));
+    expect(failed).toMatch(/读取失败|暂时无法读取任务状态/);
+    expect(failed).not.toContain(h.cwd);
+    expect(failed).not.toContain(larkExecutionIdentity());
   });
 });
 

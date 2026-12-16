@@ -15,6 +15,7 @@ import { larkTaskAgentAllowlistConfigured } from '../inbox/task-agent.js';
 import { larkSourceId, larkGroupKey, larkSessionConfigKey } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { larkTaskTitle } from '../coordinator/core.js';
+import type { LarkLaunchOptions } from '../session/new-session.js';
 import type { ChatCommandHandler, CommandContext } from './command-context.js';
 
 /** /model、/effort 查看与切换共用的一次探测：按会话当前的模型、目录和机器人的审批模式取 Agent 模型列表（与 /new 首轮校验同一份缓存键），10 秒内读不到返回 undefined。 */
@@ -193,12 +194,10 @@ export const handleResume: ChatCommandHandler = async (ctx) => {
   return 'handled';
 };
 
-export const handleFork: ChatCommandHandler = async (ctx) => {
-  const { event, config, sessionId, replyCard, route } = ctx;
-  if (route.args.length === 1 && route.args[0] === 'list') {
-    await ctx.replyForkList(config, event, sessionId, replyCard);
-    return 'handled';
-  }
+type ForkContext = Pick<CommandContext, 'config' | 'event' | 'sessionId' | 'runtime' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'validateNewSession'>;
+
+export async function readForkSource(ctx: ForkContext) {
+  const { config, event, sessionId } = ctx;
   if (event.chatType !== 'group' && config.p2pMode !== 'thread') throw new Error('当前私聊整段共用一个会话，没有独立话题，不能并行开分身。请在机器人设置把私聊模式改成“每条消息一个话题”后再试。');
   if (!sessionId) throw new Error('当前没有可分身的会话，或未接入新话题存储。请先在此话题开始一个任务。');
   const source = await ctx.runtime.getSession(sessionId);
@@ -208,10 +207,14 @@ export const handleFork: ChatCommandHandler = async (ctx) => {
   if (!first || !await ctx.isTaskOperatorAllowed(config, event, { id: first.id, sessionId: source.id }, 'task.view_result')) throw new Error('当前账号没有访问源会话的权限。');
   const requester = (await ctx.larkTaskOrigin(config, event.chatId, { id: first.id, sessionId: source.id }))?.requester;
   if (!requester || requester !== event.senderOpenId) throw new Error('分身沿用源会话的请求人，请由源会话的第一条任务发起人开分身；无法核实原请求人时不能开分身。');
-  const request = parseLarkNewSession(route.argsText);
-  if (request.handoff) throw new Error('/fork 自动继承上下文，无需 --handoff。');
+  return { source, tasks };
+}
+
+export async function prepareLarkFork(ctx: ForkContext, options: LarkLaunchOptions | undefined, review = false) {
+  const { config, event } = ctx;
+  const { source, tasks } = await readForkSource(ctx);
   const sourceConfig = { ...config, defaultAgentWeights: undefined, defaultAgentId: source.agentId, defaultModel: source.model, defaultReasoningEffort: source.reasoningEffort, workspace: source.cwd };
-  const explicit = request.launchOptions ? await ctx.validateNewSession(sourceConfig, event, request.launchOptions) : {};
+  const explicit = options ? await ctx.validateNewSession(sourceConfig, event, options) : {};
   const switchingAgent = explicit.agentId !== undefined && explicit.agentId !== source.agentId;
   const agent = (await ctx.runtime.listAgents?.())?.find(item => item.id === source.agentId);
   if (!agent) throw new Error('找不到源会话的 Agent。');
@@ -219,20 +222,35 @@ export const handleFork: ChatCommandHandler = async (ctx) => {
   const workspaceMode = await larkForkWorkspaceMode(cwd, explicit.workspaceMode);
   // A copied Codex rollout in the same cwd also carries its parent's marker.
   // Keep that case on handoff so later native discovery cannot choose the child as its parent.
-  const nativeForkSessionId = (agent.adapterId ?? agent.id) === 'codex' && workspaceMode === 'shared' && cwd === source.cwd
+  const nativeForkSessionId = review || (agent.adapterId ?? agent.id) === 'codex' && workspaceMode === 'shared' && cwd === source.cwd
     ? undefined : larkNativeForkId(source, agent, explicit.agentId ?? source.agentId);
   const launchOptions = { useAgentDefaults: true, agentId: source.agentId, cwd, ...(!switchingAgent && source.model ? { model: source.model } : {}), ...(!switchingAgent && source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
     workspaceMode, ...explicit,
     ...(nativeForkSessionId ? { nativeForkSessionId } : {}) };
-  const handoff = await ctx.newSessionHandoff(config, event, source.id, tasks, '', Boolean(nativeForkSessionId));
-  const context = nativeForkSessionId ? 'Agent 原生复制的会话上下文，以及来源与权限提示' : '最近结果、git 状态和备注交接（此 Agent/接入方式不支持原生复制，或源上下文尚未落盘）';
+  return { source, tasks, launchOptions, nativeForkSessionId };
+}
+
+export async function handleFork(ctx: ForkContext & Pick<CommandContext, 'route' | 'replyForkList' | 'replyCard' | 'newSessionHandoff' | 'service' | 'inbox' | 'handle' | 'groups' | 'tasks'>,
+  review?: { plan: Awaited<ReturnType<typeof prepareLarkFork>>; beforeStart: () => Promise<void> }) {
+  const { event, config, sessionId, replyCard, route } = ctx;
+  if (route.args.length === 1 && route.args[0] === 'list') {
+    await ctx.replyForkList(config, event, sessionId, replyCard);
+    return 'handled';
+  }
+  const request = parseLarkNewSession(route.argsText);
+  if (request.handoff) throw new Error('/fork 自动继承上下文，无需 --handoff。');
+  const { source, tasks, launchOptions, nativeForkSessionId } = review?.plan ?? await prepareLarkFork(ctx, request.launchOptions);
+  const handoff = await ctx.newSessionHandoff(config, event, source.id, tasks, '', Boolean(nativeForkSessionId), Boolean(review));
+  const context = review ? '源话题中本人发起且有权查看的任务状态、近期已送达结果摘录和 git 状态' : nativeForkSessionId ? 'Agent 原生复制的会话上下文，以及来源与权限提示' : '最近结果、git 状态和备注交接（此 Agent/接入方式不支持原生复制，或源上下文尚未落盘）';
   const workspaceNote = launchOptions.workspaceMode === 'worktree' ? '分身使用独立 worktree，不含原会话未提交的改动；这些改动只列在 git 状态交接中。' : '分身与原会话共享目录，同时修改同一文件可能冲突。';
-  const seed = await ctx.service.sendText({ chatId: event.chatId, text: `从会话 ${source.id} 分出的新话题。\n携带：${context}。\n${workspaceNote}\n任务：${escapeLarkPromptEcho(larkCommandEcho(request.prompt || '继续原会话的任务', 160))}`, idempotencyKey: `fork_${event.messageId}`.slice(0, 50) });
+  await review?.beforeStart();
+  const seed = await ctx.service.sendText({ chatId: event.chatId, ...(review ? { beforeSend: review.beforeStart, retry: false } : {}), text: `从会话 ${source.id} 分出的新话题。\n携带：${context}。\n${workspaceNote}\n任务：${escapeLarkPromptEcho(larkCommandEcho(request.prompt || '继续原会话的任务', 160))}`, idempotencyKey: `fork_${event.messageId}`.slice(0, 50) });
+  await review?.beforeStart();
   const goal = request.prompt || '请先阅读继承的上下文，简短确认已接手并等待我的下一条任务。';
   const forkEvent: LarkMessageEvent = { ...event, messageId: seed.messageId, replyMessageId: undefined, rootId: seed.messageId, threadId: seed.messageId, content: JSON.stringify({ text: goal }), messageType: 'text', mentions: [] };
   const forkScope = `thread:${seed.messageId}`;
   const seeded = await ctx.inbox.seed(config.appId, forkEvent, { prompt: goal, scopeId: forkScope, resources: [], launchOptions,
-    materialPrompt: `${handoff}\n\n${workspaceNote}\n\n${goal}` }, { lineage: { sessionId: source.id, relation: 'fork' } });
+    materialPrompt: `${handoff}\n\n${workspaceNote}\n\n${goal}` }, { lineage: { sessionId: source.id, relation: 'fork', ...(review ? { review: true } : {}) } });
   if (!seeded) throw new Error('分身话题已存在，请在新话题继续。');
   await ctx.handle(forkEvent, config, false, true);
   // handle only schedules runTurn. Wait for startup/dispatch, not for the Agent's response.
@@ -245,7 +263,7 @@ export const handleFork: ChatCommandHandler = async (ctx) => {
     ? `已在新话题开分身：${jump}。源会话 \`${source.id}\` 继续运行。`
     : `新话题已创建，但分身未启动：${jump}。请查看新话题中的失败原因。源会话 \`${source.id}\` 不受影响。`, { failed: !started });
   return 'handled';
-};
+}
 
 export const handleNew: ChatCommandHandler = async (ctx) => {
   const { event, config, scopeId, group, sessionId, replyCard, route } = ctx;

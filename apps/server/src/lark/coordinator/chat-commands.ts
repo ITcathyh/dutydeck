@@ -55,6 +55,16 @@ const larkSessionShareElements = (url: string): LarkCardElement[] => [
 const larkExecutionIdentityLine = () =>
   `**执行身份**：\`${larkCommandEcho(larkExecutionIdentity(), 128)}\`（部署这台 Dutydeck 的系统账号）。任务以它运行，能用到它的文件、凭据与网络；独立工作目录只隔离可写目录，不隔离这些。`;
 
+const groupExecutionBoundary = 'Agent 使用部署环境的访问权限。独立工作区只隔离工作目录。完整环境和诊断请在有权访问的 Dutydeck Web 详情中查看。';
+
+function groupWorkspaceStatus(config: StoredLarkConfig, session?: Session) {
+  const directory = session?.workspaceSourceCwd ?? session?.cwd ?? config.workspace;
+  const alias = directory && Object.entries(config.workspaceAliases ?? {}).find(([name, path]) =>
+    /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(name) && sameWorkspace(directory, path))?.[0];
+  const mode = session?.workspaceMode === 'worktree' ? '（独立工作区）' : session ? '（共享工作区）' : '';
+  return `**工作区**：${alias || '当前工作区'}${mode}`;
+}
+
 /** C2：机器人话题里的短控制语。 */
 const larkControlPhrases = new Map<string, 'continue' | 'stop' | 'restart'>([
   ['继续', 'continue'], ['接着做', 'continue'], ['接着来', 'continue'],
@@ -380,7 +390,10 @@ export class LarkChatCommands {
       if (execute) return await execute({ ...this.commandDependencies(), route, event, config, group, scopeId, sessionId, latestTask, replyCard, acknowledgement });
     } catch (error) {
       this.state.log.warn({ error, command: route.command, messageId: event.messageId }, '执行飞书聊天命令失败');
-      await replyCard(`/${route.command} 执行失败`, `**命令未能完成。**\n\n${error instanceof Error ? error.message : String(error)}\n\n可稍后重试，或前往 Dutydeck Web 处理。`, { failed: true });
+      const detail = route.command === 'status' && event.chatType === 'group' ? '暂时无法读取任务状态。'
+        : route.command === 'retry' && event.chatType === 'group' ? '暂时无法恢复本轮的原始请求。'
+        : error instanceof Error ? error.message : String(error);
+      await replyCard(`/${route.command} 执行失败`, `**命令未能完成。**\n\n${detail}\n\n可稍后重试，或前往 Dutydeck Web 处理。`, { failed: true });
     }
     return 'handled';
   }
@@ -421,23 +434,27 @@ export class LarkChatCommands {
    * 照着配置写会告诉用户一个它其实没在用的 Agent。配置与会话不一致时两者都列出来。
    */
   /** /status 的 Agent 状态行（A1）。不可用标记超过 5 分钟先复查一次（不调模型）。 */
-  private async agentAvailabilityLine(agentId: string) {
+  private async agentAvailabilityLine(agentId: string, group = false) {
     const reliability = this.state.runtime;
     if (!reliability.getAgentAvailability) return undefined;
     let mark = reliability.getAgentAvailability(agentId);
     if (mark && Date.now() - Date.parse(mark.at) > 5 * 60_000 && reliability.checkAgentAvailability) mark = await reliability.checkAgentAvailability(agentId).catch(() => mark);
-    return larkAgentAvailabilityLine(mark);
+    return larkAgentAvailabilityLine(group && mark ? { at: mark.at, reason: '请在有权访问的 Dutydeck Web 查看原因' } : mark);
   }
 
-  async describeChatStatus(config: StoredLarkConfig, sessionId?: string, latestTask?: LarkTask, chatId = latestTask?.event.chatId ?? ''): Promise<string> {
+  async describeChatStatus(config: StoredLarkConfig, sessionId: string | undefined, latestTask: LarkTask | undefined, chatId: string, chatType: string): Promise<string> {
     const lines: string[] = [];
+    const group = chatType === 'group';
     const configuredAgent = config.defaultAgentId ?? 'Dutydeck';
     if (!sessionId) {
       lines.push(`**Agent**：${larkCommandEcho(configuredAgent, 64)}`);
-      const availability = config.defaultAgentId ? await this.agentAvailabilityLine(config.defaultAgentId) : undefined;
+      const availability = config.defaultAgentId ? await this.agentAvailabilityLine(config.defaultAgentId, group) : undefined;
       if (availability) lines.push(availability);
-      if (config.workspace) lines.push(`**工作区**：${larkCommandEcho(config.workspace, 160)}`);
-      lines.push(larkExecutionIdentityLine());
+      if (group) lines.push(groupWorkspaceStatus(config), groupExecutionBoundary);
+      else {
+        if (config.workspace) lines.push(`**工作区**：${larkCommandEcho(config.workspace, 160)}`);
+        lines.push(larkExecutionIdentityLine());
+      }
       lines.push('这条消息不在已有任务话题中。请回原话题查询，或发送 `/tasks` 查看任务。');
       return lines.join('\n\n');
     }
@@ -451,23 +468,25 @@ export class LarkChatCommands {
     }
     lines.push(`**Agent**：${larkCommandEcho(session?.agentId ?? configuredAgent, 64)}`);
     const statusAgentId = session?.agentId ?? config.defaultAgentId;
-    const availability = statusAgentId ? await this.agentAvailabilityLine(statusAgentId) : undefined;
+    const availability = statusAgentId ? await this.agentAvailabilityLine(statusAgentId, group) : undefined;
     if (availability) lines.push(availability);
     if (session && session.agentId !== config.defaultAgentId) {
       lines.push(`**配置的 Agent**：${larkCommandEcho(configuredAgent, 64)}（下一个新会话生效）`);
     }
-    const workspace = session?.cwd ?? config.workspace;
-    const worktree = session?.workspaceMode === 'worktree';
-    const worktreeSource = worktree && session?.workspaceSourceCwd ? `，基于 ${larkCommandEcho(session.workspaceSourceCwd, 160)}` : '';
-    if (workspace) lines.push(`**工作区**：${larkCommandEcho(workspace, 160)}${worktree ? `（独立 worktree${worktreeSource}）` : ''}`);
-    if (session?.model) lines.push(`**模型**：${larkCommandEcho(session.model, 128)}`);
-    if (session?.reasoningEffort) lines.push(`**推理强度**：${larkCommandEcho(session.reasoningEffort, 32)}`);
-    // worktree 会话的 cwd 是另建的目录，拿它的源目录比较；与会话复用（larkSessionMatchesScope）用同一个口径。
-    if (session && config.workspace && !sameWorkspace(session.workspaceSourceCwd ?? session.cwd, config.workspace)) {
-      lines.push(`**配置的工作区**：${larkCommandEcho(config.workspace, 160)}（下一个新会话生效）`);
+    if (group) lines.push(groupWorkspaceStatus(config, session), groupExecutionBoundary);
+    else {
+      const workspace = session?.cwd ?? config.workspace;
+      const worktree = session?.workspaceMode === 'worktree';
+      const worktreeSource = worktree && session?.workspaceSourceCwd ? `，基于 ${larkCommandEcho(session.workspaceSourceCwd, 160)}` : '';
+      if (workspace) lines.push(`**工作区**：${larkCommandEcho(workspace, 160)}${worktree ? `（独立 worktree${worktreeSource}）` : ''}`);
+      if (session?.model) lines.push(`**模型**：${larkCommandEcho(session.model, 128)}`);
+      if (session?.reasoningEffort) lines.push(`**推理强度**：${larkCommandEcho(session.reasoningEffort, 32)}`);
+      // worktree 会话的 cwd 是另建的目录，拿它的源目录比较；与会话复用（larkSessionMatchesScope）用同一个口径。
+      if (session && config.workspace && !sameWorkspace(session.workspaceSourceCwd ?? session.cwd, config.workspace)) {
+        lines.push(`**配置的工作区**：${larkCommandEcho(config.workspace, 160)}（下一个新会话生效）`);
+      }
+      lines.push(`**会话**：\`${larkCommandEcho(sessionId, 64)}\``, larkExecutionIdentityLine());
     }
-    lines.push(`**会话**：\`${larkCommandEcho(sessionId, 64)}\``);
-    lines.push(larkExecutionIdentityLine());
     if (sessionError) lines.push('**运行状态**：读取失败，请前往 Dutydeck Web 查看。');
     else if (session) lines.push(`**运行状态**：${larkCommandEcho(session.state, 32)}`);
     else lines.push('**运行状态**：会话记录已不存在，发送新的请求会开启新会话。');
@@ -487,8 +506,8 @@ export class LarkChatCommands {
         }
         for (const task of [...unresolved, ...tasks.filter(task => task.status === 'queued')].slice(0, 3)) {
           const recovery = await describeLarkTaskRecovery(this.state.runtime, sessionId, task.id, task.status);
-          const displayedPrompt = await this.parts.core.taskDisplayPrompt(config, chatId, sessionId, task);
-          lines.push(`${larkCommandEcho(displayedPrompt, 80)}\n\n${approval && task.status === 'queued' && !recovery.blocked
+          const display = group ? '' : `${larkCommandEcho(await this.parts.core.taskDisplayPrompt(config, chatId, sessionId, task), 80)}\n\n`;
+          lines.push(`${display}${approval && task.status === 'queued' && !recovery.blocked
             ? '**被审批阻塞**\n\n前一轮在等审批，处理完后才会执行。' : recovery.markdown}`);
         }
       } catch (error) {
@@ -499,10 +518,11 @@ export class LarkChatCommands {
     try {
       const issues = larkResultDeliveryIssues((await this.state.cardMappings.list(larkCardChannel(config.appId))).filter(mapping => mapping.sessionId === sessionId));
       for (const issue of issues.slice(0, 3)) {
-        const reason = larkCommandEcho(issue.error ?? '未记录', 200);
+        const task = group ? '有一轮任务' : `「${larkCommandEcho(issue.taskName, 80)}」`;
+        const reason = group ? '详情请在有权访问的 Dutydeck Web 中查看。' : `原因：${larkCommandEcho(issue.error ?? '未记录', 200)}`;
         lines.push(issue.state === 'failed'
-          ? `**结果未送达**：「${larkCommandEcho(issue.taskName, 80)}」的结果没有确认送达飞书，不会再自动重发。原因：${reason}`
-          : `**结果投递重试中**：「${larkCommandEcho(issue.taskName, 80)}」的结果第 ${issue.attempts} 次发送失败，稍后自动重发。原因：${reason}`);
+          ? `**结果未送达**：${task}的结果没有确认送达飞书，不会再自动重发。${reason}`
+          : `**结果投递重试中**：${task}的结果第 ${issue.attempts} 次发送失败，稍后自动重发。${reason}`);
       }
     } catch (error) {
       this.state.log.warn({ error, sessionId }, '读取结果投递状态失败');
@@ -655,6 +675,7 @@ export class LarkChatCommands {
       capabilitiesForTask: this.parts.cards.capabilitiesForTask.bind(this.parts.cards),
       continueInPlaceAction: this.parts.reconcile.continueInPlaceAction.bind(this.parts.reconcile),
       currentTurnInterruptDenial: this.parts.runner.currentTurnInterruptDenial.bind(this.parts.runner),
+      forkCommandServices: this.commandDependencies.bind(this),
       handleDetailLogin: this.handleDetailLogin.bind(this),
       inbox: this.parts.core.inbox,
       interruptedTurnAction: this.parts.reconcile.interruptedTurnAction.bind(this.parts.reconcile),

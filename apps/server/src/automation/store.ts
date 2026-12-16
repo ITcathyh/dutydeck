@@ -869,7 +869,8 @@ export class AutomationStore {
     };
   }
 
-  async updateSchedule(sessionId: string, id: string, rawInput: UpdateSessionScheduleInput, actorId?: string): Promise<PublicSessionSchedule> {
+  async updateSchedule(sessionId: string, id: string, rawInput: UpdateSessionScheduleInput, actorId?: string,
+    confirmation?: { check: { key: string; expected: string }; receiptKey: string }): Promise<PublicSessionSchedule> {
     await this.requireAuthorized(sessionId, actorId);
     const session = await this.requireSession(sessionId);
     const input = updateSessionScheduleInputSchema.parse(rawInput);
@@ -877,6 +878,7 @@ export class AutomationStore {
     if (!stored || stored.value.sessionId !== sessionId) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_NOT_FOUND', 'Session schedule not found', 404);
     if (stored.value.deletedAt) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_DELETED', 'Session schedule was deleted', 409);
     if (stored.value.revision !== input.expectedRevision) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Session schedule revision changed', 409);
+    if (confirmation && (input.enabled !== true || stored.value.enabled)) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Schedule is no longer awaiting enable confirmation', 409);
     if (input.enabled === true && stored.value.mode !== 'independent' && stored.value.mode !== 'fresh' && !this.automation.options.runtime.startScheduleSession && !isSessionRunnable(session)) throw new RuntimeError('SESSION_NOT_ACTIVE', 'Session is not active', 409);
     if (input.name !== undefined && input.name !== stored.value.name) await this.assertNameAvailable(sessionId, input.name, id);
     const currentMode = stored.value.mode ?? 'session';
@@ -928,7 +930,21 @@ export class AutomationStore {
       ...candidate,
       nextDueAt: executionChanged ? candidate.enabled ? requireNextRun(candidate, now).scheduledForUtc : undefined : stored.value.nextDueAt
     });
-    if (!await (input.precondition !== undefined ? this.automation.preconditions.saveWithPrecondition(id, stored.raw, schedule, input.precondition) : this.replace(scheduleKey(id), stored.raw, schedule))) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Session schedule revision changed', 409);
+    let saved: boolean;
+    if (confirmation) {
+      const store = this.requireStore();
+      if (!store.compareAndSetBatch || Object.keys(input).length !== 2) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Schedule confirmation requires atomic storage', 503);
+      saved = await store.compareAndSetBatch([
+        { key: scheduleKey(id), expected: stored.raw }, confirmation.check,
+        { key: confirmation.receiptKey, expected: undefined }
+      ], [
+        { key: scheduleKey(id), value: JSON.stringify(schedule) },
+        { key: confirmation.receiptKey, value: JSON.stringify({ name: schedule.name, nextDueAt: schedule.nextDueAt }) }
+      ]);
+    } else {
+      saved = await (input.precondition !== undefined ? this.automation.preconditions.saveWithPrecondition(id, stored.raw, schedule, input.precondition) : this.replace(scheduleKey(id), stored.raw, schedule));
+    }
+    if (!saved) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Session schedule revision or confirmation target changed', 409);
     if (modeChanged) await this.automation.retireFreshSessions(schedule);
     if (schedule.enabled && !stored.value.enabled) await this.automation.occurrences.resetStreak(id);
     return publicSchedule(schedule);

@@ -51,7 +51,7 @@ export interface CommandServices extends SharedHandlerServices {
   cancelUndeliveredRetries(group: LarkGroup): void;
   clearAcknowledgementReaction(task: Pick<LarkTask, 'event' | 'acknowledgement'>): Promise<void>;
   closedScopeSessions(config: StoredLarkConfig, event: LarkMessageEvent, scopeId: string): Promise<{ session: Session; firstTaskId: string; closedAt: string; approximate: boolean; title: string }[]>;
-  describeChatStatus(config: StoredLarkConfig, sessionId?: string, latestTask?: LarkTask, chatId?: string): Promise<string>;
+  describeChatStatus(config: StoredLarkConfig, sessionId: string | undefined, latestTask: LarkTask | undefined, chatId: string, chatType: string): Promise<string>;
   groups: Map<string, LarkGroup>;
   handle(event: LarkMessageEvent, config: StoredLarkConfig, recovering?: boolean, adopted?: boolean): Promise<void>;
   isGrantOperatorAllowed(config: StoredLarkConfig, operatorOpenId: string | undefined, chatId: string, action: PolicyAction): Promise<boolean>;
@@ -59,7 +59,7 @@ export interface CommandServices extends SharedHandlerServices {
   isStaticOperatorAllowed(config: StoredLarkConfig, operatorOpenId?: string, chatId?: string): Promise<boolean>;
   isTaskOperatorAllowed(config: StoredLarkConfig, event: LarkMessageEvent, target: { id: string; sessionId: string }, action?: PolicyAction): Promise<boolean>;
   larkTaskOrigin(config: StoredLarkConfig, chatId: string, target: { id: string; sessionId: string }): Promise<{ requester?: string; title: string; startedAt?: number; confirmation?: boolean } | undefined>;
-  newSessionHandoff(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string | undefined, tasks: TaskRecord[], note: string, nativeContextCopied?: boolean): Promise<string>;
+  newSessionHandoff(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string | undefined, tasks: TaskRecord[], note: string, nativeContextCopied?: boolean, publishedOnly?: boolean): Promise<string>;
   pickRetryableRuntimeTask(tasks?: TaskRecord[]): TaskRecord | undefined;
   pinSwitchedSession(config: StoredLarkConfig, session: Session): Promise<boolean>;
   preparingTurn(task: LarkTask): boolean;
@@ -78,6 +78,7 @@ export interface CommandServices extends SharedHandlerServices {
 }
 
 export interface ButtonServices extends SharedHandlerServices {
+  forkCommandServices(): CommandServices;
   capabilitiesForTask(task: LarkTask): LarkCardCapabilities;
   continueInPlaceAction(taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   handleDetailLogin(operator: string | undefined, source: ButtonSource | undefined, target: { taskId: string; turn?: number }): Promise<ButtonResult>;

@@ -445,7 +445,8 @@ describe('Agent schedule request delivery', () => {
     expect(JSON.stringify(sent.elements)).toContain('**发到哪**：本话题');
     const button = sent.elements.find((element: any) => element.element_id === 'schedule_request_toggle');
     expect(button.text.content).toBe('确认启用');
-    expect(button.behaviors[0].value).toEqual({ dutydeck_schedule_enable: 'schedule_req', card: 'request' });
+    expect(await f.repos.config.get('lark.schedule_confirmation.cli_a.om_result')).toBe(schedule.id);
+    expect(button.behaviors[0].value).toEqual({ dutydeck_schedule_enable: 'schedule_req', card: 'request', revision: schedule.revision, delivery: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(JSON.stringify(sent.elements)).not.toContain('**直到**');
   });
 

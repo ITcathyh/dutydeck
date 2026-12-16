@@ -40,7 +40,7 @@ export interface LarkInboxRecord {
   fallbackNote?: string;
   fallbackFromSessionId?: string;
   quotaSwitch?: { status: 'accepted' | 'cancelled'; turn: number; taskId: string; attemptId: string };
-  lineage?: { sessionId: string; relation: import('@dutydeck/shared').MatterRelation };
+  lineage?: { sessionId: string; relation: import('@dutydeck/shared').MatterRelation; review?: true };
   request?: { prompt: string; scopeId: string; resources: LarkMessageResource[]; materialPrompt?: string; launchOptions?: LarkLaunchOptions };
   /** Local attachment directories retained until this inbox and its task settle. */
   resourceDirectories?: string[];

@@ -21,7 +21,7 @@ import { createLarkCardService, type LarkCardService } from '../api/client.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { renderLarkResultTextElements } from '../cards/renderer.js';
 import { sendLarkResult, readConfirmedLarkResult } from '../delivery/result-delivery.js';
-import { scheduleRequestCard } from '../cards/schedule-command.js';
+import { scheduleConfirmationKey, scheduleRequestCard, type LarkScheduleTarget } from '../cards/schedule-command.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { readTaskAttemptResult } from '../../tasks/results.js';
 import type { CiNotice } from '../../ci/webhook.js';
@@ -33,7 +33,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
   client?: (config: StoredLarkConfig) => LarkCardService;
   log: { warn: (...args: any[]) => void };
 }) {
-  type AutomationDeliveryTarget = { appId: string; chatId: string; replyMessageId: string; replyInThread: boolean };
+  type AutomationDeliveryTarget = LarkScheduleTarget;
   const client = (config: StoredLarkConfig) => options.client?.(config) ?? createLarkCardService(options.env ?? process.env, globalThis.fetch, config);
   const readDeliveryTarget = async (automationId: string): Promise<AutomationDeliveryTarget | null> =>
     JSON.parse(await repos.config.get(`automation.delivery-target.${automationId}`) ?? 'null') as AutomationDeliveryTarget | null;
@@ -129,8 +129,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const target = await readDeliveryTarget(schedule.id);
     const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
     if (!target || !config || target.appId !== appId || target.chatId !== chatId) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '自动任务缺少接收时保存的回报位置', 409);
-    const card = scheduleRequestCard(schedule, target.replyInThread);
-    await sendLarkResult(client(config), target, {
+    const card = scheduleRequestCard(schedule, target);
+    const sent = await sendLarkResult(client(config), target, {
       ...card, ...(notice ? { elements: [{ tag: 'markdown', content: notice }, ...card.elements] } : {}),
       sessionId: schedule.sessionId,
       workspace: session.cwd,
@@ -138,6 +138,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       // 同一计划只发一张；更新同名计划后按新修订再发一张，否则会被首张卡的幂等键吞掉。带请求编号时为该请求补发一张。
       idempotencyKey: `schedule_request_${createHash('sha256').update(`${schedule.revision > 1 ? `${schedule.id}:${schedule.revision}` : schedule.id}${requestId ? `:${requestId}` : ''}`).digest('hex').slice(0, 40)}`
     }, options.log, repos.config);
+    await repos.config.compareAndSet?.(scheduleConfirmationKey(config.appId, sent.messageId), undefined, schedule.id);
   };
 
   const deliver = async (sessionId: string, result: AttemptResultV1, occurrenceId: string, sourceId: string, context?: AutomationDeliveryContext) => {

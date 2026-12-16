@@ -3,6 +3,7 @@ import { confirm, queuedApproval, workflowAction } from './workflow-buttons.js';
 import { exportTrace } from './result-buttons.js';
 import { repair } from './access-buttons.js';
 import { scheduleToggle, ciFix, pullRequest, mandate, workItem } from './automation-buttons.js';
+import { forkReview } from './fork-review.js';
 import { forget } from './memory-buttons.js';
 import { helpPage, taskPage } from './navigation-buttons.js';
 import type { CallbackHandler } from './button-context.js';
@@ -23,6 +24,7 @@ const callbacks: ReadonlyArray<[string, 'present' | 'string' | 'download', Callb
   ['dutydeck_mandate', 'string', mandate],
   ['dutydeck_work_item', 'string', workItem],
   ['dutydeck_queued_task', 'string', queuedApproval],
+  ['dutydeck_fork_review', 'string', forkReview],
   ['dutydeck_workflow', 'string', workflowAction],
   ['dockmux_workflow', 'string', workflowAction],
 ];

@@ -412,8 +412,10 @@ export class LarkCoordinatorDispatch {
       }
       const rawMessage = error instanceof Error ? error.message : String(error);
       await this.failPendingInbox(task, rawMessage);
-      const detail = redactTraceText(rawMessage).slice(0, 500);
-      const markdown = withGroupMention(`**Agent 启动失败**\n\n错误详情：\n${detail}`);
+      this.state.log.warn({ error, messageId: event.messageId }, 'Agent 启动失败');
+      const detail = event.chatType === 'group' ? '请在有权访问的 Dutydeck Web 中查看启动诊断。'
+        : `错误详情：\n${redactTraceText(rawMessage).slice(0, 500)}`;
+      const markdown = withGroupMention(`**Agent 启动失败**\n\n${detail}`);
       const card = await sendTaskCard(this.state.service, event, { ...cardContext, state: 'failed', turn: currentTurn, taskId: task.id, taskName: taskTitle, markdown, idempotencyKey: `fail_start_${event.messageId}_${currentTurn}`.slice(0, 50), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }, this.state.log);
       task.cardMessageId = card.messageId;
       await clearAcknowledgement();
@@ -466,8 +468,11 @@ export class LarkCoordinatorDispatch {
       if (launcherRecovery) throw new Error(unavailable.reason);
       task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
       await this.failPendingInbox(task, unavailable.reason);
+      const diagnostic = event.chatType === 'group'
+        ? { reason: 'Agent 登录或凭据不可用', remedy: '请在有权访问的 Dutydeck Web 查看启动诊断' }
+        : task.fallbackNote ? { ...unavailable, reason: `${unavailable.reason}。${task.fallbackNote}` } : unavailable;
       await this.state.service.replyText({ beforeSend: beforeTurnSend, messageId: larkMessageAnchor(event), ...(event.threadId?.trim() ? { replyInThread: true } : {}),
-        text: larkAgentUnavailableText(config.name?.trim() || 'Dutydeck', task.fallbackNote ? { ...unavailable, reason: `${unavailable.reason}。${task.fallbackNote}` } : unavailable), idempotencyKey: `unavailable_${event.messageId}_${currentTurn}`.slice(0, 50) });
+        text: larkAgentUnavailableText(config.name?.trim() || 'Dutydeck', diagnostic), idempotencyKey: `unavailable_${event.messageId}_${currentTurn}`.slice(0, 50) });
       await clearAcknowledgement();
       return;
     }
@@ -878,7 +883,11 @@ export class LarkCoordinatorDispatch {
         this.parts.reconcile.scheduleReconcile();
         return;
       }
-      task.events.push({ id: `lark-error-${event.messageId}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, type: 'error', timestamp: new Date().toISOString(), data: { message: error instanceof Error ? error.message : String(error) } });
+      this.state.log.warn({ error, messageId: event.messageId }, 'Agent 接收任务失败');
+      const usageRefusal = error instanceof RuntimeError && ['USAGE_CAP_EXCEEDED', 'USAGE_BACKGROUND_CAP_EXCEEDED'].includes(error.code);
+      const message = event.chatType !== 'group' || usageRefusal ? (error instanceof Error ? error.message : String(error))
+        : 'Agent 未能接收任务。请在有权访问的 Dutydeck Web 中查看诊断。';
+      task.events.push({ id: `lark-error-${event.messageId}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, type: 'error', timestamp: new Date().toISOString(), data: { message } });
       task.state = 'failed';
       await deliverTerminal('failed', false);
       cleanup();

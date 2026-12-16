@@ -213,7 +213,7 @@ export class LarkSessionRouting {
   }
 
   /** 从当前聊天有权读取的记录冻结交接，不调用模型，不扩展到无界事件历史。 */
-  async newSessionHandoff(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string | undefined, tasks: TaskRecord[], note: string, nativeContextCopied = false) {
+  async newSessionHandoff(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string | undefined, tasks: TaskRecord[], note: string, nativeContextCopied = false, publishedOnly = false) {
     const session = sessionId ? await this.state.runtime.getSession(sessionId) : undefined;
     if (sessionId) {
       const source = session?.sourceId ? parseLarkSourceId(session.sourceId) : undefined;
@@ -228,6 +228,28 @@ export class LarkSessionRouting {
     const visible: TaskRecord[] = [];
     for (const task of ordered) {
       if (await this.parts.core.isTaskOperatorAllowed(config, event, task, 'task.view_result')) visible.push(task);
+    }
+    if (publishedOnly) {
+      const byTask = new Map((await this.state.cardMappings.list(larkCardChannel(config.appId))).flatMap(mapping => {
+        if (mapping.sessionId !== sessionId || mapping.externalId.startsWith('confirmation_')) return [];
+        let saved: ReturnType<typeof parseCardTask>;
+        try { saved = parseCardTask(mapping.extra ?? '{}'); } catch { return []; }
+        return saved.app_id === config.appId && saved.chat_id === event.chatId
+          && saved.chat_type === event.chatType && saved.sender_open_id === event.senderOpenId
+          && saved.runtime_task_id
+          ? [[saved.runtime_task_id, saved] as const] : [];
+      }));
+      const shown = visible.flatMap(task => {
+        const saved = byTask.get(task.id);
+        if (!saved) return [];
+        const published = saved.final_delivery_state === 'delivered' && saved.final_message_id
+          ? (saved.final_elements ?? (saved.final_message_id === saved.card_message_id ? saved.last_successful_elements : undefined)) : undefined;
+        const result = published?.find(item => item.element_id === 'final_output')?.content;
+        return [{ title: saved.task_name, status: task.status, taskId: task.id, attemptId: task.currentAttemptId, ...(typeof result === 'string' ? { result } : {}) }];
+      });
+      const recent = shown.filter(task => terminalTaskStates.has(task.status)).slice(-3);
+      return formatLarkHandoff({ ...source, turns: recent, index: shown.filter(task => !recent.includes(task)), taskTotal: shown.length,
+        goal: shown[0]?.title, goalSource: shown[0], note: '', ...(cwd ? { cwd, git: await readGitSnapshot(cwd) } : {}) });
     }
     const recent = visible.filter(task => terminalTaskStates.has(task.status)).slice(-3);
     const other = visible.filter(task => !recent.includes(task));

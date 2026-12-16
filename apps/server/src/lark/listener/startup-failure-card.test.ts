@@ -122,7 +122,7 @@ async function harness(options: {
 
 describe('F1-5: 启动失败卡展示与重试按钮', () => {
   it('重试后再失败时，失败卡的重试按钮 value 里 turn 递增为当前轮次', async () => {
-    const error = new Error('daemon timeout');
+    const error = new Error('service-account could not enter /synthetic/private/worktree');
     const h = await harness({ startError: error });
 
     await h.coordinator.handle(groupMessage('om_msg_retry', '启动任务'), h.config);
@@ -142,6 +142,8 @@ describe('F1-5: 启动失败卡展示与重试按钮', () => {
     const replyInput2 = h.service.reply.mock.calls[1]![0];
     expect(replyInput2.state).toBe('failed');
     expect(replyInput2.turn).toBe(2);
+    expect(replyInput2.markdown).toContain('Dutydeck Web');
+    expect(JSON.stringify(buildLarkCard(replyInput1)) + JSON.stringify(buildLarkCard(replyInput2))).not.toMatch(/service-account|\/synthetic\//);
 
     const card = buildLarkCard(replyInput2);
     const retryButton = components(card).find(el => el.tag === 'button' && el.element_id === 'retry');
@@ -202,10 +204,10 @@ describe('F1-5: 启动失败卡展示与重试按钮', () => {
     const error = new Error('failed connecting: Authorization: Bearer secret_super_sensitive_token_12345 --api-key secret_api_key_xyz');
     const h = await harness({ startError: error });
 
-    await h.coordinator.handle(groupMessage('om_msg_sensitive', '启动任务'), h.config);
-    await vi.waitFor(() => expect(h.service.reply).toHaveBeenCalledOnce());
+    await h.coordinator.handle({ ...groupMessage('om_msg_sensitive', '启动任务'), chatType: 'p2p', chatId: 'oc_dm', threadId: undefined, rootId: undefined, mentions: [] }, h.config);
+    await vi.waitFor(() => expect(h.service.send).toHaveBeenCalledOnce());
 
-    const replyInput = h.service.reply.mock.calls[0]![0];
+    const replyInput = h.service.send.mock.calls[0]![0];
     expect(replyInput.state).toBe('failed');
     expect(replyInput.retryable).not.toBe(false);
     expect(replyInput.markdown).toContain('Agent 启动失败');

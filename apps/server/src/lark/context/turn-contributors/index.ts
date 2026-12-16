@@ -13,9 +13,11 @@ export function createTurnContributors(context: TurnContext) {
     groupInstructions: '',
     get scenarioRecall() { return context.task.scenarioRecall; },
   };
-  const group = groupContextContributor(context, prompt);
-  const memory = memoryContributor(context, prompt);
-  const scenario = scenarioContributor(context, prompt);
+  const review = context.task.matterLineage?.review || context.task.inbox?.lineage?.review;
+  const group = groupContextContributor(context, prompt, review);
+  const materialContext = review ? { ...context, options: { store: context.options.store } } : context;
+  const memory = memoryContributor(materialContext, prompt);
+  const scenario = scenarioContributor(materialContext, prompt);
   const versions = versionsContributor(context, prompt);
   const verification = verificationContributor(context);
   const git = gitStatusContributor(context);

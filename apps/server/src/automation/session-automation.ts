@@ -134,6 +134,10 @@ export class SessionAutomationService {
     return this.scheduler.store.updateSchedule(sessionId, id, rawInput, actorId);
   }
 
+  confirmScheduleEnable(sessionId: string, id: string, revision: number, actorId: string, confirmation: { check: { key: string; expected: string }; receiptKey: string }): Promise<PublicSessionSchedule> {
+    return this.scheduler.store.updateSchedule(sessionId, id, { expectedRevision: revision, enabled: true }, actorId, confirmation);
+  }
+
   deleteSchedule(sessionId: string, id: string, rawInput: DeleteSessionScheduleInput, actorId?: string): Promise<PublicSessionSchedule> {
     return this.scheduler.store.deleteSchedule(sessionId, id, rawInput, actorId);
   }
