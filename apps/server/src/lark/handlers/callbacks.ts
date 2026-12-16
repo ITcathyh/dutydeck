@@ -1,3 +1,4 @@
+import { alarmHandoff } from '../scenarios/alarm-handoff.js';
 import { confirm, queuedApproval, workflowAction } from './workflow-buttons.js';
 import { exportTrace } from './result-buttons.js';
 import { repair } from './access-buttons.js';
@@ -8,6 +9,7 @@ import type { CallbackHandler } from './button-context.js';
 
 // A callback can carry several keys. Keep the original precedence, including legacy cards.
 const callbacks: ReadonlyArray<[string, 'present' | 'string' | 'download', CallbackHandler]> = [
+  ['dutydeck_alarm', 'present', alarmHandoff],
   ['dutydeck_confirm', 'present', confirm],
   ['dutydeck_export_trace', 'download', exportTrace],
   ['dutydeck_repair', 'present', repair],

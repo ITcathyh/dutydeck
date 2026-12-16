@@ -54,7 +54,7 @@ export function createTurnContributors(context: TurnContext) {
       await git.decorateResult(state, result, workspace);
       await diff.decorateResult(state, result);
       // Reads are ordered git then diff; card layout is verification, diff, git.
-      return [result.verification, result.diff, result.gitStatus].filter(element => element !== undefined);
+      return [result.verification, result.diff, result.gitStatus, state === 'completed' && context.event.scenario ? await scenario.handoffButton() : undefined].filter(element => element !== undefined);
     },
     afterDelivery(state: TerminalState, runtimeTaskId?: string) {
       verification.afterDelivery();

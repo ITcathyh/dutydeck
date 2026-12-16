@@ -130,7 +130,8 @@ export async function createAlarmHarness(options: AlarmHarnessOptions = {}) {
   const replyTo = (target: string, replyInThread: boolean | undefined, rawContent: string, messageType: string, key?: string) => {
     if (key && idempotent.has(key)) return { messageId: idempotent.get(key)! };
     const parent = messages.get(target);
-    const messageId = `om_reply_${++sequence}`;
+    let messageId: string;
+    do { messageId = `om_reply_${++sequence}`; } while (messages.has(messageId));
     let threadId = parent?.threadId;
     if (replyInThread && parent && !threadId) { threadId = `omt_${target}`; parent.threadId = threadId; parent.rootId ??= target; }
     store({ messageId, chatId: parent?.chatId ?? SCENARIO_CHAT, messageType, createTime: nextTime(), sender: botSender, rawContent, mentions: [], deleted: false, updated: false,

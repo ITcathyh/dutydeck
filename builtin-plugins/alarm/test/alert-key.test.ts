@@ -76,3 +76,13 @@ describe('alert-key', () => {
     expect(keyOf(material(parsed.text.split('\n')[0]!, parsed.text.split('\n').slice(1).join('\n')))?.service).toBe('demo.mysql.orders_shard_write');
   });
 });
+
+it('requires a unique service and distinguishes explicit rule identifiers for confirmed results', async () => {
+  const { alertKeyProvider } = await import('../alert-key.mjs');
+  const key = (...lines: string[]) => alertKeyProvider.correlationKey({ entries: [{ label: '告警', lines: [rdsTitle, ...lines] }] });
+  expect(key('服务: orders', '规则 ID: rule-1')?.confirmedRule).toBeTruthy();
+  expect(key('服务: orders', '规则 ID: rule-1')?.confirmedRule).not.toBe(key('服务: orders', '规则 ID: rule-2')?.confirmedRule);
+  expect(key('服务: orders', '服务: other')?.confirmedRule).toBeUndefined();
+  expect(key('服务: unknown')?.confirmedRule).toBeUndefined();
+  expect(key('规则: rule-1')?.confirmedRule).toBeUndefined();
+});

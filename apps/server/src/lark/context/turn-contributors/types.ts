@@ -51,6 +51,7 @@ export interface TurnContext {
   };
   verification: TurnVerification;
   cardMappings: ChannelMappingRepository;
+  alarmAccess: Pick<import('../../handlers/service-context.js').ButtonServices, 'currentAccess' | 'service'>;
   log: ListenerLog;
 }
 

@@ -37,4 +37,18 @@ export function alertKey(entries) {
   return undefined;
 }
 
-export const alertKeyProvider = { id: 'alert-key', correlationKey: ({ entries }) => alertKey(entries) };
+// 人工结论只关联一条来源清楚的告警。保留原先用于初筛摘要的宽松键。
+export const alertKeyProvider = {
+  id: 'alert-key',
+  correlationKey({ entries }) {
+    const key = alertKey(entries);
+    if (!key?.service || entries.length !== 1) return key;
+    const lines = entries[0].lines.map(line => line.trim());
+    const services = lines.filter(line => serviceLine.test(line));
+    const rules = lines.map(line => /^(?:规则(?:\s*ID)?|\[rule\]|rule(?:[_ ]?id)?)\s*[:：]\s*(.*)$/iu.exec(line)?.[1]).filter(value => value !== undefined);
+    if (services.length !== 1 || rules.length > 1 || !/^[\w.-]+$/u.test(key.service) || /^(?:-+|unknown|none|null|n\.a)$/iu.test(key.service)) return key;
+    const rule = rules[0] ?? key.title;
+    if (!rule.replace(/告警|报警|alarm|alert|unknown|待确认|未知|[\s\p{P}\p{S}]/giu, '')) return key;
+    return { ...key, confirmedRule: JSON.stringify([key.title, rules[0] ?? null]) };
+  }
+};

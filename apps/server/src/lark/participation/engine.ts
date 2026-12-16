@@ -134,6 +134,15 @@ export class LarkGroupParticipation {
 
   readonly scenarios: LarkScenarios;
 
+  async alarmBinding(appId: string, chatId: string) {
+    const config = await this.options.readConfig(appId, chatId);
+    if (!config?.listening) return;
+    const duty = await this.options.repository.getDuty({ appId, chatId });
+    if (duty.responder && duty.responder.appId !== appId) return;
+    const alarm = this.scenarios.direct(config, duty).find(({ entry }) => entry.builtin && entry.pack.id === 'alarm');
+    if (alarm?.binding.requesterId) return { ...alarm, revision: duty.revision };
+  }
+
   private readonly intents: ParticipationIntents;
 
   private readonly scenarioAdmin: ParticipationScenarioAdmin;

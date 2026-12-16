@@ -77,3 +77,15 @@ it('rechecks fallback authority after a reply-target rejection', async () => {
     async () => { if (!current) throw local(); })).rejects.toMatchObject({ code: 'LARK_WRITE_OBSOLETE' });
   expect(writes).toBe(1);
 });
+
+it('does not retry an ambiguous single-attempt card reply', async () => {
+  let writes = 0;
+  const service = createLarkCardService(env('once'), (async url => {
+    if (String(url).includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'fake', expire: 7200 });
+    writes++;
+    throw new Error('lost response');
+  }) as typeof fetch);
+  services.push(service);
+  await expect(service.reply({ ...input, messageId: 'om_origin', replyInThread: true, retry: false })).rejects.toMatchObject({ code: 'LARK_NETWORK_ERROR' });
+  expect(writes).toBe(1);
+});

@@ -235,7 +235,7 @@ export class LarkCardService {
         msg_type: 'interactive', ...(input.replyInThread ? { reply_in_thread: true } : {}), uuid
       };
       const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(threadAnchor)}/reply`, {
-        onFailure: input.onDeliveryFailure, beforeSend: input.beforeSend,
+        retry: input.retry, onFailure: input.onDeliveryFailure, beforeSend: input.beforeSend,
         body: larkCardRequestBody({ ...cardInput, agentName: input.agentName ?? this.config.defaultAgentName, showAgentName: input.showAgentName ?? this.config.resolveShowAgentName?.() ?? this.config.showAgentName }, fields)
       });
       const replyId = payload.data?.message_id;

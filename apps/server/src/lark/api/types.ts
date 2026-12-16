@@ -87,7 +87,7 @@ export interface LarkCardInput {
 }
 
 export interface LarkSendInput extends LarkCardInput { receiveId?: string; receiveIdType?: LarkReceiveIdType; chatId?: string }
-export interface LarkReplyInput extends LarkCardInput { messageId: string; replyInThread?: boolean; replyRootId?: string }
+export interface LarkReplyInput extends LarkCardInput { retry?: boolean; messageId: string; replyInThread?: boolean; replyRootId?: string }
 export interface LarkUpdateInput extends LarkCardInput { messageId: string }
 export interface LarkMessageResult { messageId: string; chatId?: string }
 export interface LarkReactionResult { messageId: string; reactionId: string; emojiType: string }

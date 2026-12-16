@@ -58,7 +58,7 @@ export interface DispatchDependencies {
     | 'settlePendingVerification' | 'sharedWorkspaceFingerprint' | 'unpinTaskCard' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
     | 'authorizeFinalRelay' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
-    | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
+    | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
@@ -558,6 +558,7 @@ export class LarkCoordinatorDispatch {
     task.interruptRequested = false;
     const contributors = createTurnContributors({
       task, config, event, session, botSender, currentTurn, reattaching: Boolean(previous), materialPrompt, materialParts,
+      alarmAccess: { service: this.state.service, currentAccess: this.parts.core.currentAccess.bind(this.parts.core) },
       verification: this.turnVerification, cardMappings: this.state.cardMappings, options: this.state.workflowOptions, log: this.state.log,
     });
     await contributors.beforeCard(cardContext);
