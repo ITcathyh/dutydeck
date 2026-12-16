@@ -16,7 +16,7 @@ import Database from 'better-sqlite3';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RelayAskBroker } from '@dutydeck/relay';
-import type { AgentConfig } from '@dutydeck/shared';
+import { permissionOperation, type AgentConfig } from '@dutydeck/shared';
 import { readTaskAuthorization } from '../../tasks/authorization.js';
 import { MattersService } from '../../work/matters.js';
 import { queryDispositions } from '../inbox/disposition.js';
@@ -99,7 +99,7 @@ async function harness(
           send(prompt);
           currentCancelled = false;
           if (mode === 'permission') {
-            emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
+            emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', operation: permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'config.json' }]), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
             await new Promise<void>(done => { currentRelease = done; });
             if (currentCancelled) return;
             currentRelease = undefined;
@@ -1055,7 +1055,7 @@ describe('S6/S8/P0-7 帧注记纪律：只在非终态帧，终态帧与结果�
     await queued.requestUpdate!('queued');
     const queuedUpdate = cardUpdates(h, input => input.state === 'queued' && input.taskId === 'om_b').at(-1)!;
     expect(queuedUpdate.elements.find((element: any) => element.element_id === 'queue_summary')?.content)
-      .toBe(`**排队 1 条**${wait}\n1. 第三个任务`);
+      .toBe(summary.content);
 
     h.releaseGate();
     await h.waitDelivered(3);
@@ -1063,6 +1063,36 @@ describe('S6/S8/P0-7 帧注记纪律：只在非终态帧，终态帧与结果�
     expect(terminal.some(input => JSON.stringify(input).includes('queue_summary'))).toBe(false);
     const resultCalls = [...h.service.reply.mock.calls, ...h.service.send.mock.calls].map(([input]) => input);
     expect(resultCalls.some(input => JSON.stringify(input).includes('queue_summary'))).toBe(false);
+  });
+
+  it('排队卡编号与 /queue cancel 一致，逐条取消选中的任务', async () => {
+    const h = await harness('hang');
+    await h.coordinator.handle(event('om_running', '主任务'), h.config);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+    await h.coordinator.handle(event('om_first', '第一条排队'), h.config);
+    await h.coordinator.handle(event('om_second', '第二条排队', { senderOpenId: 'ou_bob' }), h.config);
+    const first = h.coordinator.parts.state.tasks.get('om_first')!;
+    const second = h.coordinator.parts.state.tasks.get('om_second')!;
+    const status = async (id: string) => (await h.runtime.getTasks(first.sessionId!)).find(task => task.id === id)?.status;
+    await vi.waitFor(async () => {
+      expect(await status(first.runtimeTaskId!)).toBe('queued');
+      expect(await status(second.runtimeTaskId!)).toBe('queued');
+    });
+    await first.requestUpdate!('queued');
+    const card = cardUpdates(h, input => input.state === 'queued' && input.taskId === first.id).at(-1)!;
+    const summary = card.elements.find((element: any) => element.element_id === 'queue_summary').content;
+    const initial = cardUpdates(h, input => input.state === 'queued' && input.taskId === second.id)
+      .flatMap(input => input.elements ?? []).find(element => element.element_id === 'queue_summary');
+    expect(initial?.content).toBe(summary);
+    expect(summary).toMatch(/排队 2 条.*\n1\. 第一条排队\n2\. 第二条排队$/);
+    await h.coordinator.handle(event('om_list', '/queue'), h.config);
+    expect([...h.cards.values()].find(card => card.taskId === 'om_list')?.markdown).toContain(summary);
+    await h.coordinator.handle(event('om_cancel_second', '/queue cancel 2', { senderOpenId: 'ou_bob' }), h.config);
+    expect(await status(second.runtimeTaskId!)).toBe('cancelled');
+    expect(await status(first.runtimeTaskId!)).toBe('queued');
+    await h.coordinator.handle(event('om_cancel_first', '/queue cancel 1'), h.config);
+    expect(await status(first.runtimeTaskId!)).toBe('cancelled');
+    expect(h.send).toHaveBeenCalledTimes(1);
   });
 
   it('6 个超长排队项：摘要 5 条 + 溢出提示，整卡不超 24KB/180 组件', async () => {

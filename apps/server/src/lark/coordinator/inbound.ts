@@ -756,7 +756,7 @@ export class LarkCoordinatorInbound {
       const card = receipts.cards.at(-1);
       if (!card || card.failed) return;
       const sent = await reply(`按控制操作处理。\n\n${card.markdown}`, card.elements);
-      if (decision.view === 'tasks' || decision.view === 'status' && card.elements?.length) await this.parts.runner.saveTaskDashboardOrigin(config, sent, event);
+      if (decision.view === 'tasks') await this.parts.runner.saveTaskDashboardOrigin(config, sent, event);
     } else {
       await this.agentCommands.agentCommandAt(request, { config, requested: event, place: event, scopeId }, '按控制操作处理。', true);
     }

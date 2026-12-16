@@ -138,7 +138,7 @@ export async function updateTurnCard(
       try {
         const sessionId = task.sessionId;
         const { element } = await readQueueSummary(coordinator.runtime, sessionId,
-          item => parts.core.taskDisplayPrompt(config, event.chatId, sessionId, item), { omitTaskId: task.runtimeTaskId });
+          item => parts.core.taskDisplayPrompt(config, event.chatId, sessionId, item));
         if (element) frameNotes.push(element);
         // 排队卡上的审批说明跟着这里的心跳收：挡住它们的那条审批有了结果（或换了一条），就把这几张排队卡重绘成当前的样子。
         const showingApproval = [...coordinator.tasks.values()].filter(item => item !== task && item.sessionId === task.sessionId && item.state === 'queued' && item.queuedApproval);

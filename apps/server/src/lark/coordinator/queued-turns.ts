@@ -15,7 +15,7 @@ import { parsePrompt } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkSteeringTarget, LarkTask } from './coordinator.js';
 import { type LarkInteraction } from '../workflow/types.js';
-import type { LarkCardCapabilities } from '../../bots/card/card-actions.js';
+import { safeLarkWebUrl, type LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import { withoutLeadingBotMention } from './core.js';
 import type { DispatchDependencies } from './dispatch.js';
 import type { LarkCoordinatorDispatch } from './dispatch.js';
@@ -194,9 +194,10 @@ export class LarkQueuedTurns {
     if (queued && running && task.sessionId && !recovery.blocked && !this.state.runtime.isQueueHeld?.()) {
       const record = (await this.parts.intake.approvalBlock(task.config.appId, task.sessionId))?.record;
       if (record?.taskId === running.id && record.event.chatId === task.event.chatId && record.event.senderOpenId && record.event.senderOpenId === task.event.senderOpenId) {
-        const link = record.cardId && await this.state.service.getMessageLink?.(record.cardId).catch(() => undefined);
-        const origin = link ? `[原审批卡](${link})` : '原审批卡';
-        approval = { record, markdown: `**${recovery.label}**\n\n上面的操作还在等你确认，文字回复不算批准。请回${origin}核对完整内容后处理。` };
+        const link = record.cardId ? safeLarkWebUrl(await this.state.service.getMessageLink?.(record.cardId).catch(() => undefined)) : undefined;
+        const where = link ? `请回[原审批卡](${link})核对完整内容后处理。` : record.cardId
+          ? '请回原审批卡核对完整内容后处理。' : '请在 Dutydeck Web 的任务详情中查看待处理的审批。';
+        approval = { record, markdown: `**${recovery.label}**\n\n前一轮还在等你确认，文字回复不算批准。${where}` };
       } else if (!queuedAhead && running.currentAttemptId && !this.state.runtime.isRiskContinuation?.(task.sessionId) && larkCommandCapabilities(this.state.runtime).steerQueued) {
         capabilities = { canSteerPromote: true, steerTarget: running.currentAttemptId, ...(larkCommandCapabilities(this.state.runtime).injectQueued && !recovery.stalled ? { canSteerInject: true } : {}),
           ...(isStopRequest(withoutLeadingBotMention(task.prompt, task.config.name)) ? { steerFirst: true } : {}) };

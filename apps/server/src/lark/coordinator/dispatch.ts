@@ -868,7 +868,7 @@ export class LarkCoordinatorDispatch {
           if (!task.cardMessageId || silentProgress || task.progressFrozen) await update('queued');
           else {
             const summary = await readQueueSummary(this.state.runtime, session.id,
-              item => this.parts.core.taskDisplayPrompt(config, event.chatId, session.id, item), { omitTaskId: runtimeTask.id }).catch(() => undefined);
+              item => this.parts.core.taskDisplayPrompt(config, event.chatId, session.id, item)).catch(() => undefined);
             if (turnObsolete()) return;
             const elements: Record<string, unknown>[] = [{ tag: 'markdown', element_id: turnOptions?.approval ? 'queued_approval' : 'task_recovery', content: queueMarkdown }];
             if (summary?.element) elements.push({ ...summary.element });

@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RelayAskBroker } from '@dutydeck/relay';
-import type { AgentConfig, AgentEvent, NormalizedDriverEvent, UsageLedgerEntry } from '@dutydeck/shared';
+import { permissionOperation, type AgentConfig, type AgentEvent, type NormalizedDriverEvent, type UsageLedgerEntry } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { UsageLedger } from '../../usage/ledger.js';
 import { larkBotsConfigKey, larkExecutionIdentity, type StoredLarkConfig } from '../../bots/config.js';
@@ -203,7 +203,7 @@ type Turn = (turn: {
   workspace: string;
   emit: (event: NormalizedDriverEvent) => void;
   /** 发出一条待审批请求，等到裁决：批准为 true，拒绝或超时为 false。 */
-  permission: (id: string, title: string) => Promise<boolean>;
+  permission: (id: string, title: string, operation: ReturnType<typeof permissionOperation>) => Promise<boolean>;
   /** 经 relay 向用户提问（与 Agent 调用 dutydeck ask 同一条路），等到回答。 */
   ask: (question: string) => Promise<string>;
 }) => Promise<void>;
@@ -283,9 +283,9 @@ async function harness(options: { config?: Partial<StoredLarkConfig>; turns?: Tu
             const aborted = new Promise<'aborted'>(resolve => { abort = () => resolve('aborted'); });
             const outcome = await Promise.race([turn({
               workspace, emit,
-              permission: (id, title) => new Promise<boolean>(decide => {
+              permission: (id, title, operation) => new Promise<boolean>(decide => {
                 permissions.set(id, { title, decide });
-                emit({ type: 'permission_request', data: { id, title, status: 'pending', options: permissionOptions } });
+                emit({ type: 'permission_request', data: { id, title, status: 'pending', operation, options: permissionOptions } });
               }),
               ask: async question => {
                 const outcome = await broker.register({ sessionId, question });
@@ -410,7 +410,7 @@ async function harness(options: { config?: Partial<StoredLarkConfig>; turns?: Tu
       const key = `lark.interaction.${appId}.${value.request_id}`;
       const raw = await current.repos.config.get(key);
       const record = raw ? JSON.parse(raw) as { kind: string; state: string } : undefined;
-      // Closing is delayed after the Toast; /tasks callbacks still close the original approval card.
+      // Closing the original request card is delayed until after the toast.
       if (record && record.kind !== 'result' && !['pending', 'resolving'].includes(record.state)) {
         await vi.waitFor(async () => {
           const currentRecord = JSON.parse((await current.repos.config.get(key))!);
@@ -562,12 +562,12 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
     await h.snapshot('restart-result-unknown');
   }, 60_000);
 
-  it('等待审批时后续消息排队，/status 显示被审批阻塞与本月用量，从状态卡拒绝审批', async () => {
+  it('等待审批时后续消息排队，/status 显示被审批阻塞与本月用量，从原审批卡拒绝后队列继续', async () => {
     const secondTurn = deferred();
     const h = await harness({ turns: [
       async ({ emit, permission }) => {
         emit(text('要改一下 config/app.yaml 里的超时配置。'));
-        const approved = await permission('perm_config', '修改 config/app.yaml');
+        const approved = await permission('perm_config', '修改 config/app.yaml', permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'config/app.yaml' }]));
         emit(text(approved ? '已把请求超时改成 30 秒。' : '审批被拒绝，没有修改 config/app.yaml。'));
       },
       async ({ emit }) => { await secondTurn.wait; emit(text('补了一条超时配置的单元测试。')); }
@@ -581,10 +581,14 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
     await h.refresh(first);
     h.checkpoint('等待审批且有排队');
     h.say('/status');
-    await h.until(() => h.findMessage('拒绝这条审批'));
+    await h.until(() => h.findMessage('请回这一轮的原审批卡'));
     await h.settle();
+    const status = h.findMessage('请回这一轮的原审批卡')!;
+    expect(h.textOf(status)).toContain('被审批阻塞');
+    expect(h.textOf(status)).toContain('本月用量');
+    expect(callbacks(h.feishu.latest(status)).some(item => item.value.dutydeck_workflow)).toBe(false);
     h.checkpoint('/status');
-    await h.click(h.findMessage('拒绝这条审批')!, '拒绝这条审批');
+    expect(await h.click(h.findMessage('允许本次')!, '拒绝')).toMatchObject({ type: 'success' });
     await h.delivered(first);
     secondTurn.release();
     await h.delivered(second);
@@ -595,7 +599,7 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
   it('审批超过截止时间：审批卡改成已过期，任务按拒绝继续', async () => {
     const h = await harness({ turns: [async ({ emit, permission }) => {
       emit(text('需要删除旧的构建缓存目录。'));
-      const approved = await permission('perm_cache', '删除 build/cache 目录');
+      const approved = await permission('perm_cache', '删除 build/cache 目录', permissionOperation('acp_tool_call', 'execute', { command: 'rmdir build/cache' }, []));
       emit(text(approved ? '已删除构建缓存。' : '审批没有通过，保留了构建缓存目录。'));
     }] });
     const task = h.say('清理一下构建缓存');

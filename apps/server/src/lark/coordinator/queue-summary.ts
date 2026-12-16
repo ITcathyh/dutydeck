@@ -81,14 +81,13 @@ export async function readQueueSummary(
   runtime: Pick<Partial<LarkRuntime>, 'getTasks' | 'getQueuedTaskPrompts' | 'getPendingPermissions' | 'isQueueHeld'>,
   sessionId: string,
   displayPrompt: (task: { id: string; prompt: string }) => Promise<string>,
-  options: { fallback?: ReadonlyArray<QueueSummaryTask & { prompt: string }>; omitTaskId?: string } = {}
+  options: { fallback?: ReadonlyArray<QueueSummaryTask & { prompt: string }> } = {}
 ) {
   const tasks = await runtime.getQueuedTaskPrompts?.(sessionId)
     ?? options.fallback ?? (await runtime.getTasks?.(sessionId) ?? []).filter(item => item.status === 'queued');
   if (!tasks.length) return { count: 0, element: undefined };
   const blockedByApproval = (await runtime.getPendingPermissions?.(sessionId) ?? []).length > 0;
-  const displayTasks = tasks.length > 1 && options.omitTaskId ? tasks.filter(task => task.id !== options.omitTaskId) : tasks;
-  const shown = await Promise.all(displayTasks.map(async (task, index) => index < QUEUE_SUMMARY_MAX_ITEMS
+  const shown = await Promise.all(tasks.map(async (task, index) => index < QUEUE_SUMMARY_MAX_ITEMS
     ? { ...task, prompt: await displayPrompt(task) } : task));
   return { count: tasks.length, element: renderQueueSummaryElement(shown, { blockedByApproval, queueHeld: runtime.isQueueHeld?.() }) };
 }

@@ -17,7 +17,6 @@ import type { LarkCardService, LarkMessageResult } from '../api/client.js';
 import type { LarkChatModeResolver } from '../session/resolver.js';
 import type { LarkTaskInbox } from '../inbox/task-inbox.js';
 import type { LarkWorkbench } from '../workflow/workbench.js';
-import type { LarkInteraction } from '../workflow/types.js';
 import type { LarkWorkflowInteractions } from '../workflow/interactions.js';
 import type { ButtonResult, ButtonSource } from './button-context.js';
 import type { CommandContext } from './command-context.js';
@@ -46,7 +45,6 @@ export interface SharedHandlerServices {
 
 export interface CommandServices extends SharedHandlerServices {
   absorbQueuedTask(task: LarkTask, markdown: string, statusLabel: string, actorId?: string): Promise<boolean>;
-  approvalBlock(appId: string, sessionId: string): Promise<{ record: LarkInteraction | undefined } | undefined>;
   botOpenId: string | undefined;
   cancelPreparingTurns(group: LarkGroup, senderOpenId: string | undefined): Promise<number>;
   cancelUndeliveredRetries(group: LarkGroup): void;
@@ -69,7 +67,6 @@ export interface CommandServices extends SharedHandlerServices {
   requireExecution(boundary: 'listener' | 'session' | 'high_risk', action: PolicyAction): Promise<void>;
   restoreRetryPrompt(config: StoredLarkConfig, event: LarkMessageEvent, target: { id: string; sessionId: string }): Promise<LarkCommandPrompt | undefined>;
   retireScopeSession(group: LarkGroup, config: StoredLarkConfig, event: LarkMessageEvent, scopeId: string): Promise<{ retired: boolean; retained: boolean }>;
-  saveTaskDashboardOrigin(config: StoredLarkConfig, card: { messageId: string }, event: LarkMessageEvent): Promise<void> | undefined;
   sessionFor(group: LarkGroup, config: StoredLarkConfig, chatId: string, chatType: string, scopeId: string): Promise<Session>;
   taskDisplayPrompt(config: StoredLarkConfig, chatId: string, sessionId: string, task: { id: string; prompt: string }): Promise<string>;
   taskTitle(task: LarkTask, prompt?: string, titleConfig?: StoredLarkConfig): string;

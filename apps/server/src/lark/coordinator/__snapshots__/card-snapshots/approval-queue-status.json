@@ -214,9 +214,40 @@
               {
                 "tag": "markdown",
                 "element_id": "queue_summary",
-                "content": "**排队 1 条（被审批阻塞）**\n1. 顺便补一条单元测试",
+                "content": "**排队 1 条（被审批阻塞）** · 最早一条已等 不到 1 分钟\n1. 顺便补一条单元测试",
                 "text_size": "notation",
                 "margin": "0px"
+              },
+              {
+                "tag": "collapsible_panel",
+                "element_id": "side_question",
+                "expanded": false,
+                "direction": "vertical",
+                "vertical_spacing": "4px",
+                "padding": "4px 0px 0px 0px",
+                "margin": "0px",
+                "header": {
+                  "title": {
+                    "tag": "markdown",
+                    "content": "问一句"
+                  },
+                  "vertical_align": "center",
+                  "icon": {
+                    "tag": "standard_icon",
+                    "token": "down-small-ccm_outlined",
+                    "color": "grey",
+                    "size": "14px 14px"
+                  },
+                  "icon_position": "right",
+                  "icon_expanded_angle": -180
+                },
+                "elements": [
+                  {
+                    "tag": "markdown",
+                    "content": "在原话题发送 /btw 做到哪了、在等谁、还有多少、后台在做什么，或问已公开的计划理由。群里按原规则 @ 机器人。",
+                    "text_size": "notation"
+                  }
+                ]
               },
               {
                 "tag": "column_set",
@@ -395,7 +426,15 @@
                 "tag": "div",
                 "text": {
                   "tag": "plain_text",
-                  "content": "修改 config/app.yaml\n执行端未提供详细操作。"
+                  "content": "修改文件：config/app.yaml"
+                }
+              },
+              {
+                "tag": "div",
+                "element_id": "workflow_permission_details",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "修改 config/app.yaml\n来源：执行端工具请求\n操作：edit\n资源：config/app.yaml"
                 }
               },
               {
@@ -661,7 +700,14 @@
               {
                 "tag": "markdown",
                 "element_id": "queued_approval",
-                "content": "**排队中**\n\n上面的操作还在等你确认，文字回复不算批准。请回[原审批卡](https://example.com/message/om_msg_2)核对完整内容后处理。"
+                "content": "**排队中**\n\n前一轮还在等你确认，文字回复不算批准。请回[原审批卡](https://example.com/message/om_msg_2)核对完整内容后处理。"
+              },
+              {
+                "tag": "markdown",
+                "element_id": "queue_summary",
+                "content": "**排队 1 条（被审批阻塞）** · 最早一条已等 不到 1 分钟\n1. 顺便补一条单元测试",
+                "text_size": "notation",
+                "margin": "0px"
               },
               {
                 "tag": "column_set",
@@ -835,30 +881,10 @@
             "elements": [
               {
                 "tag": "markdown",
-                "element_id": "status_body",
-                "content": "**Agent**：mock\n\n**Agent 状态**：可用\n\n**工作区**：当前工作区（共享工作区）\n\nAgent 使用部署环境的访问权限。独立工作区只隔离工作目录。完整环境和诊断请在有权访问的 Dutydeck Web 详情中查看。\n\n**运行状态**：waiting_for_permission\n\n**执行中的运行**：1 个　**待执行指令**：1 条（被审批阻塞）　**需要核对**：0 条\n\n**被审批阻塞**：当前一轮在等审批，<北京时间>截止，到时仍未处理将自动拒绝。后面 1 条指令要等它处理完才会执行。不需要这一步时，可以点下方「拒绝这条审批」放行队列。\n\n**被审批阻塞**\n\n前一轮在等审批，处理完后才会执行。\n\n**最近一轮**：queued\n\n**本月用量**：本群 $0.35（未设上限） · 本机器人 $0.35（未设上限）",
+                "content": "**Agent**：mock\n\n**Agent 状态**：可用\n\n**工作区**：当前工作区（共享工作区）\n\nAgent 使用部署环境的访问权限。独立工作区只隔离工作目录。完整环境和诊断请在有权访问的 Dutydeck Web 详情中查看。\n\n**运行状态**：waiting_for_permission\n\n**执行中的运行**：1 个　**待执行指令**：1 条（被审批阻塞）　**需要核对**：0 条\n\n**被审批阻塞**：当前一轮在等审批，<北京时间>截止，到时仍未处理将自动拒绝。后面 1 条指令要等它处理完才会执行。请回这一轮的原审批卡核对完整内容后处理。\n\n**被审批阻塞**\n\n前一轮在等审批，处理完后才会执行。\n\n**最近一轮**：queued\n\n**本月用量**：本群 $0.35（未设上限） · 本机器人 $0.35（未设上限）",
                 "text_align": "left",
                 "text_size": "normal_v2",
                 "margin": "0px"
-              },
-              {
-                "tag": "button",
-                "element_id": "status_reject_approval",
-                "type": "danger",
-                "text": {
-                  "tag": "plain_text",
-                  "content": "拒绝这条审批"
-                },
-                "behaviors": [
-                  {
-                    "type": "callback",
-                    "value": {
-                      "dutydeck_workflow": "reject",
-                      "request_id": "<id:3>",
-                      "generation": "<id:2>"
-                    }
-                  }
-                ]
               },
               {
                 "tag": "column_set",
@@ -914,8 +940,8 @@
     ]
   },
   {
-    "click": "拒绝这条审批",
-    "message": "om_msg_4",
+    "click": "拒绝",
+    "message": "om_msg_2",
     "toast": {
       "type": "success",
       "content": "执行端已接受拒绝。"
@@ -1109,7 +1135,15 @@
                 "tag": "div",
                 "text": {
                   "tag": "plain_text",
-                  "content": "修改 config/app.yaml\n执行端未提供详细操作。"
+                  "content": "修改文件：config/app.yaml"
+                }
+              },
+              {
+                "tag": "div",
+                "element_id": "workflow_permission_details",
+                "text": {
+                  "tag": "plain_text",
+                  "content": "修改 config/app.yaml\n来源：执行端工具请求\n操作：edit\n资源：config/app.yaml"
                 }
               },
               {

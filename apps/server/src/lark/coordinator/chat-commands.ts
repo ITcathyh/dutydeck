@@ -303,7 +303,6 @@ export class LarkChatCommands {
   private commandDependencies(): CommandServices {
     return {
       absorbQueuedTask: this.parts.runner.absorbQueuedTask.bind(this.parts.runner),
-      approvalBlock: this.approvalBlock.bind(this),
       botOpenId: this.state.botOpenId,
       cancelPreparingTurns: this.parts.runner.cancelPreparingTurns.bind(this.parts.runner),
       cancelUndeliveredRetries: this.calls.cancelUndeliveredRetries.bind(this),
@@ -337,7 +336,6 @@ export class LarkChatCommands {
       restoreRetryPrompt: this.parts.runner.restoreRetryPrompt.bind(this.parts.runner),
       retireScopeSession: this.parts.routing.retireScopeSession.bind(this.parts.routing),
       runtime: this.state.runtime,
-      saveTaskDashboardOrigin: this.parts.runner.saveTaskDashboardOrigin.bind(this.parts.runner),
       service: this.state.service,
       sessionFor: this.parts.routing.sessionFor.bind(this.parts.routing),
       steerQueuedTurn: this.parts.runner.steerQueuedTurn.bind(this.parts.runner),
@@ -501,8 +499,9 @@ export class LarkChatCommands {
         lines.push(`**执行中的运行**：${running} 个　**待执行指令**：${queued} 条${approval ? '（被审批阻塞）' : ''}　**需要核对**：${unresolved.length} 条`);
         if (approval) {
           const deadline = approval.record?.expiresAt ? `，${deadlineText(approval.record.expiresAt)}截止，到时仍未处理将自动拒绝` : '';
-          lines.push(`**被审批阻塞**：当前一轮在等审批${deadline}。后面 ${queued} 条指令要等它处理完才会执行。${approval.record
-            ? '不需要这一步时，可以点下方「拒绝这条审批」放行队列。' : '请在审批卡或 Dutydeck Web 上处理这条审批。'}`);
+          const where = approval.record?.cardId && approval.record.event.chatId === chatId
+            ? '请回这一轮的原审批卡核对完整内容后处理。' : '请在 Dutydeck Web 的任务详情中查看待处理的审批。';
+          lines.push(`**被审批阻塞**：当前一轮在等审批${deadline}。后面 ${queued} 条指令要等它处理完才会执行。${where}`);
         }
         for (const task of [...unresolved, ...tasks.filter(task => task.status === 'queued')].slice(0, 3)) {
           const recovery = await describeLarkTaskRecovery(this.state.runtime, sessionId, task.id, task.status);
@@ -533,14 +532,17 @@ export class LarkChatCommands {
 
   /**
    * 当前一轮停在执行端审批上、同一会话后面还有指令排队时，这些指令都被这条审批挡住。
-   * record 是本进程发出的审批卡记录（卡片尚未送达或审批只在 Web 上时没有），供「拒绝这条审批」入口使用。
+   * record 用于定位这一轮的原审批和显示截止时间。
    */
   async approvalBlock(appId: string, sessionId: string) {
-    if (!(await this.state.runtime.getTasks?.(sessionId))?.some(task => task.status === 'queued')) return undefined;
+    const tasks = await this.state.runtime.getTasks?.(sessionId);
+    if (!tasks?.some(task => task.status === 'queued')) return undefined;
     const permissions = await this.state.runtime.getPendingPermissions?.(sessionId) ?? [];
-    if (!permissions.length) return undefined;
-    const record = (await this.parts.core.workflows.list(appId)).find(item => item.kind === 'permission' && item.state === 'pending' && item.sessionId === sessionId
-      && item.boot === this.parts.core.workflows.boot && permissions.some(permission => permission.id === item.nativeId));
+    if (!permissions.some(permission => permission.status === 'pending')) return undefined;
+    const running = tasks.find(task => task.status === 'running');
+    const record = running && (await this.parts.core.workflows.list(appId)).find(item => item.kind === 'permission' && item.state === 'pending'
+      && item.sessionId === sessionId && item.taskId === running.id && item.boot === this.parts.core.workflows.boot
+      && permissions.some(permission => permission.status === 'pending' && permission.id === item.nativeId));
     return { record };
   }
 

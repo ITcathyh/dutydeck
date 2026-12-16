@@ -205,6 +205,37 @@
                 ]
               },
               {
+                "tag": "collapsible_panel",
+                "element_id": "side_question",
+                "expanded": false,
+                "direction": "vertical",
+                "vertical_spacing": "4px",
+                "padding": "4px 0px 0px 0px",
+                "margin": "0px",
+                "header": {
+                  "title": {
+                    "tag": "markdown",
+                    "content": "问一句"
+                  },
+                  "vertical_align": "center",
+                  "icon": {
+                    "tag": "standard_icon",
+                    "token": "down-small-ccm_outlined",
+                    "color": "grey",
+                    "size": "14px 14px"
+                  },
+                  "icon_position": "right",
+                  "icon_expanded_angle": -180
+                },
+                "elements": [
+                  {
+                    "tag": "markdown",
+                    "content": "在原话题发送 /btw 做到哪了、在等谁、还有多少、后台在做什么，或问已公开的计划理由。群里按原规则 @ 机器人。",
+                    "text_size": "notation"
+                  }
+                ]
+              },
+              {
                 "tag": "column_set",
                 "element_id": "task_action_row",
                 "flex_mode": "none",

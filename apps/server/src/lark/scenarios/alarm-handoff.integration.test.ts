@@ -46,7 +46,15 @@ async function receive(messageId: string, body = alert(), chatId = chat) {
 }
 const saved = async (message = original) => (await h.mappings()).find(row => row.externalId === message)!.saved;
 const state = async () => alarmState.parse((await saved()).alarm_handoff);
-const notices = () => h.calls.filter(call => call.method === 'reply' && (call.input as LarkReplyInput).retry === false);
+const notices = () => {
+  const sent = h.calls.filter(call => {
+    if (call.method !== 'reply') return false;
+    const reply = call.input as LarkReplyInput;
+    return reply.taskName === '告警转人工' && reply.statusLabel === '已通知，待接手';
+  });
+  for (const notice of sent) expect(notice.input).toMatchObject({ messageId: original, replyInThread: true, retry: false });
+  return sent;
+};
 function action(input: LarkCardInput, name: string) {
   const card = buildLarkCard(input);
   const elements = card.body.elements.flatMap((el: any) => [el, ...el.elements ?? []]);

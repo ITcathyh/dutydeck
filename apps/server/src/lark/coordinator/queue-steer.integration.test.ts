@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
-import type { AgentConfig } from '@dutydeck/shared';
+import { permissionOperation, type AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { setLarkPluginCommands } from '../commands/plugin-commands.js';
@@ -63,7 +63,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
           prompts.push(prompt);
           const aborted = new Promise<void>(done => { abort = done; });
           if (options.permissionPrompt && prompt.includes(options.permissionPrompt)) {
-            emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改 config/app.yaml', status: 'pending', options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
+            emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改 config/app.yaml', status: 'pending', operation: permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'config/app.yaml' }]), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
             await Promise.race([new Promise<void>(done => { approval = done; }), aborted]);
             if (mine !== current) return;
           }
