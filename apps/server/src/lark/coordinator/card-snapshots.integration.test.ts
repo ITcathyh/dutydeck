@@ -524,6 +524,36 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
     await h.snapshot('failed');
   }, 60_000);
 
+  it('群聊运行中和失败终态的卡片只显示安全错误原因', async () => {
+    const failure = 'EACCES: permission denied, open /synthetic/svc-owner/project/config';
+    const done = deferred();
+    const h = await harness({ turns: [async ({ emit }) => {
+      emit(text('现在检查配置是否可读。'));
+      emit({ type: 'error', data: { message: failure } });
+      await done.wait;
+    }] });
+    const task = h.say('请检查配置是否可读');
+    const safe = (cardId: string) => {
+      const card = h.textOf(cardId);
+      expect(card).toContain('执行所需的文件或目录权限不足（EACCES）');
+      expect(card).not.toMatch(/\/synthetic\/|svc-owner/);
+      return card;
+    };
+    try {
+      await h.agentEvent('error', failure);
+      await h.refresh(task);
+      expect(safe((await h.persisted(task))!.card_message_id!)).toContain('现在检查配置是否可读');
+    } finally { done.release(); }
+    await h.delivered(task);
+    const saved = (await h.persisted(task))!;
+    expect(saved.state).toBe('failed');
+    const closed = h.textOf(saved.card_message_id!);
+    expect(closed).toContain('原因见下条');
+    expect(closed).not.toMatch(/\/synthetic\/|svc-owner/);
+    safe(saved.final_message_id!);
+    await h.agentEvent('error', failure);
+  }, 60_000);
+
   it('点「中断」后的结果卡', async () => {
     const h = await harness({ turns: [async ({ emit }) => {
       emit(text('开始排查今天的告警。'));

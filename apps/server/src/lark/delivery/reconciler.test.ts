@@ -9,6 +9,8 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkResultDeliveryIssues, performLarkCardReconcile } from './reconciler.js';
 import { LarkServiceError } from '../api/client.js';
+import type { LarkCardInput } from '../api/client.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI } from '../../bots/reaction-records.js';
 
 const config: StoredLarkConfig = {
@@ -1063,6 +1065,50 @@ describe('performLarkCardReconcile 遵守群级呈现开关', () => {
     await performLarkCardReconcile({ ...h, runtime: runtime as any, service: h.service as any, config, channel: mapping.channel });
     expect(h.service.send).toHaveBeenCalledWith(expect.objectContaining({ state: 'failed',
       elements: expect.arrayContaining([expect.objectContaining({ element_id: 'failure_step' })]) }));
+  });
+
+  it.each(['group', 'p2p', undefined])('respects the original audience when rebuilding failed cards (%s)', async chatType => {
+    const task = { ...completedTask('session'), status: 'failed' as const };
+    const diagnostic = 'EACCES: permission denied, open /synthetic/svc-owner/project/config';
+    const mapping = createMapping('mapping', 'om_req', task.sessionId, { runtime_task_id: task.id, chat_type: chatType, turn: 1 });
+    const h = reconcileHarness([mapping], { session: [task] });
+    const runtime = { ...h.runtime, getEvents: async () => [
+      { id: 0, type: 'text', data: { role: 'user', text: task.prompt, taskId: task.id } },
+      { id: 1, type: 'error', data: { message: diagnostic } }
+    ] };
+    expect(await performLarkCardReconcile({ ...h, runtime: runtime as any, service: h.service as any, config, channel: mapping.channel })).toBe(0);
+    expect(h.service.update).toHaveBeenCalledOnce();
+    expect(h.service.send).toHaveBeenCalledOnce();
+    const process = h.service.update.mock.calls[0]![0] as LarkCardInput;
+    const result = h.service.send.mock.calls[0]![0] as LarkCardInput;
+    expect(JSON.stringify(buildLarkCard(process))).toContain('原因见下条');
+    const serialized = JSON.stringify(buildLarkCard(result));
+    expect(serialized).toContain('EACCES');
+    if (chatType === 'p2p') {
+      expect(process.elements).toEqual(expect.arrayContaining([expect.objectContaining({ content: diagnostic })]));
+      expect(serialized).toContain(diagnostic);
+    } else {
+      expect(JSON.stringify(process.elements)).not.toMatch(/\/synthetic\/|svc-owner/);
+      expect(serialized).not.toMatch(/\/synthetic\/|svc-owner/);
+    }
+  });
+
+  it('does not replay a raw cached group error when freezing a process card after result delivery', async () => {
+    const task = { ...completedTask('session'), status: 'failed' as const };
+    const mapping = createMapping('mapping', 'om_req', task.sessionId, { runtime_task_id: task.id, chat_type: 'group', state: 'failed',
+      final_delivery_state: 'delivered', final_message_id: 'om_final', progress_frozen: false, last_successful_elements: [
+        { tag: 'markdown', element_id: 'execution_alert_0', content: 'EACCES: permission denied, open /synthetic/svc-owner/project/config' },
+        { tag: 'markdown', element_id: 'trace_summary', content: '已检查配置' }
+      ] });
+    const h = reconcileHarness([mapping], { session: [task] });
+    expect(await performLarkCardReconcile({ ...h, runtime: h.runtime as any, service: h.service as any, config, channel: mapping.channel })).toBe(0);
+    expect(h.service.send).not.toHaveBeenCalled();
+    const patch = h.service.update.mock.calls[0]?.[0] as LarkCardInput;
+    expect(patch.elements).toEqual([
+      expect.objectContaining({ element_id: 'execution_alert_0', content: '执行所需的文件或目录权限不足（EACCES）。' }),
+      expect.objectContaining({ element_id: 'trace_summary', content: '已检查配置' })
+    ]);
+    expect(JSON.stringify(buildLarkCard(patch))).not.toMatch(/\/synthetic\/|svc-owner/);
   });
 
   it('completionReactionOnly 开启但终态是失败时，仍然补发结果卡', async () => {

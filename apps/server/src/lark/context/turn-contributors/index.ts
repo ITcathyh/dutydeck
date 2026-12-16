@@ -13,7 +13,7 @@ export function createTurnContributors(context: TurnContext) {
     groupInstructions: '',
     get scenarioRecall() { return context.task.scenarioRecall; },
   };
-  const review = context.task.matterLineage?.review || context.task.inbox?.lineage?.review;
+  const review = Boolean(context.task.matterLineage?.review || context.task.inbox?.lineage?.review);
   const group = groupContextContributor(context, prompt, review);
   const materialContext = review ? { ...context, options: { store: context.options.store } } : context;
   const memory = memoryContributor(materialContext, prompt);

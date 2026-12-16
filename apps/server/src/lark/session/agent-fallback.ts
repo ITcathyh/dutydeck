@@ -25,3 +25,13 @@ export const larkFallbackHasActivity = (event: AgentEvent) => (event.type === 's
 
 export const larkFallbackNoteElements = (note?: string) =>
   note ? [{ tag: 'markdown', element_id: 'agent_fallback_note', content: note, text_size: 'notation' }] : [];
+
+/** Stored fallback notes may include the original provider or startup error. */
+export function larkFallbackNoteForChat(note: string | undefined, chatType: string): string | undefined {
+  if (!note || chatType !== 'group') return note;
+  const switched = /^(Agent [\w.-]+ 不可用，已切换到兜底 Agent [\w.-]+|已切换到兜底 Agent [\w.-]+|主 Agent 不可用，自动切换到兜底 Agent [\w.-]+)(?=[（。])/.exec(note)?.[1];
+  if (switched) return `${switched}。`;
+  const failed = /^兜底 Agent ([\w.-]+) 启动失败(?=[：。]|$)/.exec(note)?.[1];
+  return failed ? `兜底 Agent ${failed} 启动失败，请在有权访问的 Dutydeck Web 查看诊断。`
+    : 'Agent 切换详情请在有权访问的 Dutydeck Web 查看。';
+}

@@ -129,8 +129,10 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const target = await readDeliveryTarget(schedule.id);
     const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
     if (!target || !config || target.appId !== appId || target.chatId !== chatId) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '自动任务缺少接收时保存的回报位置', 409);
-    const card = scheduleRequestCard(schedule, target);
-    const sent = await sendLarkResult(client(config), target, {
+    const service = client(config);
+    const link = target.replyInThread ? await service.getMessageLink(target.replyMessageId).catch(() => undefined) : undefined;
+    const card = scheduleRequestCard(schedule, target, link);
+    const sent = await sendLarkResult(service, target, {
       ...card, ...(notice ? { elements: [{ tag: 'markdown', content: notice }, ...card.elements] } : {}),
       sessionId: schedule.sessionId,
       workspace: session.cwd,

@@ -45,15 +45,17 @@ export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorO
   const originKey = context.messageId ? scheduleConfirmationKey(appId, context.messageId) : undefined;
   const definition = () => automation.getScheduleDefinition(sessionId, scheduleId, operatorOpenId);
   const redraw = async (stale: boolean) => {
-    if (!context.messageId || !originKey || !stale && workflow.card !== 'request') return false;
+    if (!context.messageId || !originKey || !stale && workflow.card !== 'request') return;
     const currentTarget = await readTarget();
-    if (!currentTarget?.target.replyMessageId?.startsWith('om_')) return false;
+    if (!currentTarget?.target.replyMessageId?.startsWith('om_')) return;
     const current = await definition();
-    if (current.deletedAt) return false;
-    if (!await ctx.store.compareAndSet?.(originKey, undefined, scheduleId) && await ctx.store.get(originKey) !== scheduleId) return false;
-    await ctx.service.update({ messageId: context.messageId, ...scheduleRequestCard(current, currentTarget.target,
-      stale && workflow.delivery !== undefined && workflow.delivery !== scheduleTargetVersion(currentTarget.target)) });
-    return true;
+    if (current.deletedAt) return;
+    if (!await ctx.store.compareAndSet?.(originKey, undefined, scheduleId) && await ctx.store.get(originKey) !== scheduleId) return;
+    const { target } = currentTarget;
+    const link = target.replyInThread ? await ctx.service.getMessageLink(target.replyMessageId).catch(() => undefined) : undefined;
+    const card = scheduleRequestCard(current, target, link);
+    await ctx.service.update({ messageId: context.messageId, ...card });
+    return card;
   };
   const content = (schedule: { name: string; nextDueAt?: string }, enabled: boolean) =>
     `「${schedule.name}」${enabled ? '已启用' : '已停用'}。${schedule.nextDueAt ? `\n下一次：${schedule.nextDueAt}` : ''}`;
@@ -66,9 +68,12 @@ export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorO
   };
   const refresh = async () => {
     try {
-      if (await redraw(true)) return { type: 'warning', content: '这张卡上的确认已过期。请核对卡片中的当前计划后重新确认。' };
+      const card = await redraw(true);
+      if (card) return { type: 'warning', content: card.elements.some(element => element.element_id === 'schedule_request_toggle')
+        ? '这张卡上的确认已过期。请核对卡片中的当前计划和回报位置后重新确认。'
+        : '暂时无法获取回报话题链接。请到实际回报话题核对位置后再启用。' };
     } catch (error) { ctx.log.warn({ error, scheduleId }, '定时任务确认卡未能更新'); }
-    return { type: 'warning', content: '这张卡上的确认已过期。请回原话题发送 /schedule 查看当前计划。' };
+    return { type: 'warning', content: '这张卡上的确认已过期。请通过计划管理入口核对当前计划和回报位置。' };
   };
   const updateCard = () => {
     void redraw(false).catch(error => ctx.log.warn({ error, scheduleId }, '定时任务确认卡未能更新'));
@@ -85,7 +90,7 @@ export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorO
       return { type: 'warning', content: '这张卡的确认无法核实，请回原话题发送 /schedule 查看当前计划。' };
     }
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 || workflow.delivery !== delivery
-      || !matches.target.replyMessageId?.startsWith('om_')) return await refresh();
+      || !matches.target.replyMessageId?.startsWith('om_') || matches.target.replyInThread && workflow.targetLinkShown !== true) return await refresh();
     if ((await definition()).deletedAt) return await refresh();
     const previous = await replay();
     if (previous) return previous;

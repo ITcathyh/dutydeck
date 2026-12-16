@@ -120,7 +120,7 @@ export async function updateTurnCard(
   // 修补帧复用上次内容。只沿用本轮有确切归属的字段，不能把旧快照认成新尝试。
   const identified = taskId && attemptId && state === 'running'
     && task.events.every(item => item.taskId === taskId && item.attemptId === attemptId);
-  let elements: LarkCardElement[] = boundLarkCardElements(renderLarkProcessElements(task.events, config, terminal));
+  let elements: LarkCardElement[] = boundLarkCardElements(renderLarkProcessElements(task.events, config, terminal, event.chatType));
   const turnOptions = recovery && state === 'queued' ? await queuedTurns.queuedTurnOptions(task, recovery, queueTasks, queuedAhead).catch(error => {
     coordinator.log.warn({ error, taskId: task.id }, '读取排队卡的插队与审批信息失败，本帧按普通排队卡呈现'); return undefined;
   }) : undefined;

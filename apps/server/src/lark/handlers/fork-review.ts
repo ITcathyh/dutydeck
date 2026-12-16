@@ -1,15 +1,13 @@
-import { supportsRemoteApproval } from '@dutydeck/shared';
 import { escapeCardInline } from '../../bots/card/card-elements.js';
-import { larkExecutionConfirmed, larkPermissionMode, readLarkConfig } from '../../bots/config.js';
 import { sha256Hex } from '../../platform/hash.js';
 import { larkCommandEcho, routeLarkCommand } from '../commands/commands.js';
-import { relaunchRetainedKey } from '../coordinator/core.js';
 import { sendLarkResult } from '../delivery/result-delivery.js';
-import { larkGroupKey, larkSourceId } from '../session/resolver.js';
+import { larkSourceId } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CallbackHandler } from './button-context.js';
 import type { CommandContext } from './command-context.js';
-import { handleFork, prepareLarkFork, readForkSource } from './sessions.js';
+import { readForkSource } from '../session/fork.js';
+import { handleFork } from './sessions.js';
 
 type ReviewOrigin = {
   sessionId: string; scopeId: string; actorId: string;
@@ -62,62 +60,35 @@ export const forkReview: CallbackHandler = async (ctx, { workflow, operatorOpenI
   if (preview === Boolean(record.preview) || !preview && workflow.dutydeck_fork_review !== 'confirm'
     || typeof agentId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(agentId)) return expired;
 
-  const { chatType } = record.event;
   const event: LarkMessageEvent = { ...record.event, messageId, senderOpenId: operatorOpenId, senderType: 'user', messageType: 'text', content: '', mentions: [] };
-  const commands = ctx.forkCommandServices();
-  const scopeKey = larkGroupKey(event, record.scopeId, appId);
-  const sourceCurrent = () => {
-    const group = commands.groups.get(scopeKey);
-    return !group?.retiredSessionIds?.has(record.sessionId) && (!group?.sessionId || group.sessionId === record.sessionId);
-  };
-  const currentPlan = async () => {
-    const base = await readLarkConfig(ctx.store, appId);
-    if (!base?.listening || !larkExecutionConfirmed(base)) throw new Error('机器人当前无法受理复核。');
-    const config = chatType === 'group' && ctx.groupManager ? await ctx.groupManager.resolved(base, chatId) : base;
-    await commands.requireExecution('session', 'task.create');
-    // The new turn needs task.create; prepareLarkFork also checks view_result on the source task.
-    if (!await ctx.currentAccess(config, chatId, chatType, operatorOpenId, 'task.create', undefined, record.actorId)) {
-      throw new Error('当前账号已没有读取来源或开始复核的权限。');
-    }
-    if (!sourceCurrent() || await ctx.store.get(relaunchRetainedKey(appId, record.sessionId))) throw new Error('源话题已切换，请重新发送 /agents。');
-    const plan = await prepareLarkFork({ ...commands, config, event, sessionId: record.sessionId }, { agentId }, true);
-    const agent = (await ctx.runtime.listAgents?.())?.find(item => item.id === agentId);
-    if (!agent || ctx.runtime.getAgentAvailability?.(agentId)
-      || larkPermissionMode(config) !== 'full-trust' && agent.protocol === 'pty-cli' && !supportsRemoteApproval({ ...agent, protocol: agent.protocol })) {
-      throw new Error('目标 Agent 当前不可用，请回源话题选择其他 Agent。');
-    }
-    if (plan.source.source !== 'lark' || plan.source.sourceId !== larkSourceId(config, chatId, chatType, record.scopeId) || !sourceCurrent()) {
-      throw new Error('无法核实源话题，请重新发送 /agents。');
-    }
-    const model = plan.launchOptions.model ?? agent.model;
-    const revision = sha256Hex(JSON.stringify([plan.launchOptions, agent.name, agent.protocol, agent.adapterId, model, agent.reasoningEffort, larkPermissionMode(config), config.revision]));
-    return { config, plan, agent, model, revision };
-  };
+  const currentPlan = () => ctx.forkReviewPlan(appId, event, record.sessionId, record.scopeId, agentId);
   try {
     const selected = await currentPlan();
     const verifyPreview = async () => {
-      if ((await currentPlan()).revision !== selected.revision) throw new Error('Agent、模型或工作区已变化，请重新确认。');
+      if ((await currentPlan()).proof.revision !== selected.proof.revision) throw new Error('Agent、模型或工作区已变化，请重新确认。');
     };
     if (preview) {
       const workspace = selected.plan.launchOptions.workspaceMode === 'worktree' ? '独立工作区，由 Git 创建，不含源会话未提交的改动。'
         : '与源会话共享工作区，同时修改同一文件可能冲突。';
+      const permission = selected.permissionMode === 'full-trust' ? '完全信任' : selected.permissionMode === 'approve-reads' ? '自动批准读取，其余操作逐项确认' : '逐项确认';
       const body = [
         `**目标 Agent**：${escapeCardInline(larkCommandEcho(selected.agent.name, 64))}（${agentId}） · ${escapeCardInline(larkCommandEcho(selected.model ?? 'Agent 默认模型', 100))}`,
+        `**权限模式**：${permission}`,
         `**携带材料**：${material}`,
         `**工作区**：${workspace}`,
         '**用量**：确认后会开一个新的 Agent 轮次，可能产生额外模型用量，按当前机器人及本群的用量规则计算。'
       ].join('\n\n');
       const sent = await sendLarkResult(ctx.service, { chatId, replyMessageId: record.event.messageId, replyInThread: Boolean(event.threadId), allowReplyFallback: false }, {
         taskName: '开新话题复核', state: 'completed', readOnly: true, retryable: false,
-        idempotencyKey: `fork_review_${sha256Hex(JSON.stringify([key, agentId, selected.revision])).slice(0, 36)}`,
+        idempotencyKey: `fork_review_${sha256Hex(JSON.stringify([key, agentId, selected.proof.revision])).slice(0, 36)}`,
         elements: [{ tag: 'markdown', content: body }, { tag: 'button', type: 'primary', text: { tag: 'plain_text', content: '确认开新话题复核' },
           behaviors: [{ type: 'callback', value: { dutydeck_fork_review: 'confirm' } }] }]
       }, ctx.log, ctx.store, verifyPreview);
-      await ctx.store.compareAndSet(cardKey(appId, sent.messageId), undefined, JSON.stringify({ ...record, preview: { agentId, revision: selected.revision } }));
+      await ctx.store.compareAndSet(cardKey(appId, sent.messageId), undefined, JSON.stringify({ ...record, preview: { agentId, revision: selected.proof.revision } }));
       return { type: 'success', content: '请核对确认卡中的目标和材料。' };
     }
     if (record.claimed) return { type: 'warning', content: '这次复核已受理，请查看确认卡或新话题。' };
-    if (selected.revision !== record.preview!.revision) return { type: 'warning', content: 'Agent、模型或工作区已变化，请回源话题重新发送 /agents。' };
+    if (selected.proof.revision !== record.preview!.revision) return { type: 'warning', content: 'Agent、模型或工作区已变化，请回源话题重新发送 /agents。' };
     const route = routeLarkCommand(`/fork --agent ${agentId} -- ${goal}`, {
       capabilities: ctx.larkRouteCapabilities(), operator: { kind: 'user', allowlisted: true }
     });
@@ -128,7 +99,7 @@ export const forkReview: CallbackHandler = async (ctx, { workflow, operatorOpenI
     const replyCard: CommandContext['replyCard'] = (taskName, markdown, options) => ctx.service.update({
       messageId, taskName, markdown, readOnly: true, retryable: false, state: options?.failed ? 'failed' : 'completed'
     });
-    void handleFork({ ...commands, route, config: selected.config, event, sessionId: record.sessionId, replyCard }, { plan: selected.plan, beforeStart: verifyPreview })
+    void handleFork({ ...ctx.forkCommandServices(), route, config: selected.config, event, sessionId: record.sessionId, replyCard }, { plan: selected.plan, proof: selected.proof, beforeStart: verifyPreview })
       .catch(async error => {
         ctx.log.warn({ error, messageId }, '开新话题复核未能确认');
         await replyCard('复核未能确认启动', '请检查源话题和同一聊天中可能已经创建的新话题。此确认不会自动重发。', { failed: true })

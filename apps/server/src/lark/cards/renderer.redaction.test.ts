@@ -77,6 +77,22 @@ describe('Agent text cannot forge Lark card tags', () => {
     }
   });
 
+  it('limits host diagnostics to authorized private output and preserves ordinary group answers', () => {
+    const path = '/synthetic/svc-owner/project/config';
+    const failure = event('error', { code: 'EACCES', message: `permission denied, open ${path}` });
+    const approval = event('permission_request', { title: '允许检查用户请求的文件？', status: 'pending' });
+    const answer = event('text', { role: 'assistant', text: `用户请求的文件是 ${path}` });
+    const group = renderLarkResultElements([approval, failure, answer], { state: 'completed', chatType: 'group' });
+    expect(group.find(el => el.element_id === 'execution_alert_0')?.content).toContain('EACCES');
+    expect(group.find(el => el.element_id === 'execution_alert_0')?.content).not.toContain('svc-owner');
+    expect(group.find(el => el.element_id === 'final_output')?.content).toContain(path);
+    expect(group.some(el => String(el.content).includes('允许检查用户请求的文件'))).toBe(true);
+    expect(renderLarkResultElements([failure], { state: 'failed', chatType: 'p2p' })[0]?.content).toContain(path);
+    expect(renderLarkProcessElements([failure], {}, false, 'p2p')[0]?.content).toContain(path);
+    expect(renderLarkRecordExport([failure], 'group')).not.toContain('svc-owner');
+    expect(renderLarkRecordExport([failure], 'p2p')).toContain(path);
+  });
+
   it('marks a request approved by a workspace rule with the rule it matched', () => {
     const elements = renderLarkProcessElements([event('permission_request', { title: '运行命令', status: 'approved', workspaceRule: 'pnpm test' })], {}, false);
     expect(elements.find(element => String(element.element_id).startsWith('risk_alert_resolved'))!.content)

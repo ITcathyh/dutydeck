@@ -29,7 +29,7 @@ it.each(states.flatMap(state => (['p2p', 'group'] as const).map(chatType => ({ s
       expect(realtime.closeProcess).toBe(!silent);
       expect(realtime.target).toEqual(grouped ? { chatId: 'chat', replyMessageId: anchor, replyInThread: true,
         ...(!silent ? { processCard: { appId: 'app', messageId: 'om_process', threadId: 'topic' } } : {}) } : { chatId: 'chat' });
-      expect(realtime.resultOptions).toEqual({ state, agentName: facts.agentName });
+      expect(realtime.resultOptions).toEqual({ state, agentName: facts.agentName, chatType });
       expect(realtime.resultFollows).toBe(state !== 'completed' || !reactionOnly);
       expect(realtime.polish).toBe(state === 'completed' && !plan);
       expect(realtime.reaction).toEqual(state === 'cancelled' ? undefined : { appId: 'app', messageId: anchor, completed: state === 'completed' });

@@ -686,6 +686,7 @@ export class LarkChatCommands {
       continueInPlaceAction: this.parts.reconcile.continueInPlaceAction.bind(this.parts.reconcile),
       currentTurnInterruptDenial: this.parts.runner.currentTurnInterruptDenial.bind(this.parts.runner),
       forkCommandServices: this.commandDependencies.bind(this),
+      forkReviewPlan: this.parts.routing.forkReviewPlan.bind(this.parts.routing),
       handleDetailLogin: this.handleDetailLogin.bind(this),
       inbox: this.parts.core.inbox,
       interruptedTurnAction: this.parts.reconcile.interruptedTurnAction.bind(this.parts.reconcile),

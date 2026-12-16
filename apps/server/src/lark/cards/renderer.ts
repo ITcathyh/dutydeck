@@ -7,6 +7,7 @@ import {
   larkIdleTimeout,
   memoryFinalText,
   errorAlert,
+  larkGroupErrorReason,
   contextPressureElement,
   toolCountSummary,
   receiptNarration,
@@ -27,13 +28,14 @@ import { groupToolEntries, unresolvedFailureFlags, toolPresentation } from './to
 import type { LarkCardService } from '../api/client.js';
 
 const visibleTraceGroupLimit = 5;
+type RenderOptions = { state?: string; agentName?: string; chatType?: string };
 export function renderLarkCardElements(
   events: AgentEvent[],
   config: Pick<StoredLarkConfig, 'traceLimit' | 'hideTraceOnComplete' | 'compactTrace'>,
   completed = false,
   view: 'combined' | 'process' | 'result' = 'combined',
   /** 结果卡按任务终态补内容：失败时带上最后没恢复的失败步骤；agentName 用于「没有任何输出」那句。 */
-  resultOptions: { state?: string; agentName?: string } = {}
+  resultOptions: RenderOptions = {}
 ): LarkCardElement[] {
   const effectiveLastActivityAt = events.at(-1)?.timestamp;
   const compact = config.compactTrace === true;
@@ -83,7 +85,7 @@ export function renderLarkCardElements(
   elements.push(...backgroundWorkElements(events, completed));
 
   elements.push(...permissionEntries.map(permissionAlert));
-  elements.push(...errorEntries.map(errorAlert));
+  elements.push(...errorEntries.map((entry, index) => errorAlert(entry, index, resultOptions.chatType)));
   if (finalText && view !== 'process') {
     elements.push({ tag: 'markdown', element_id: 'final_output', content: completed ? agentMarkdownBody(finalText) : `**当前进展**\n\n${agentMarkdownBody(finalText)}`, text_align: 'left', text_size: 'normal_v2', margin: '0px' });
   } else if (completed && view !== 'process' && idleTimeout) {
@@ -158,10 +160,10 @@ export function renderLarkCardElements(
   return elements;
 }
 
-export const renderLarkProcessElements = (events: AgentEvent[], config: Pick<StoredLarkConfig, 'traceLimit' | 'hideTraceOnComplete' | 'compactTrace'>, terminal = false) =>
-  renderLarkCardElements(events, config, terminal, 'process');
+export const renderLarkProcessElements = (events: AgentEvent[], config: Pick<StoredLarkConfig, 'traceLimit' | 'hideTraceOnComplete' | 'compactTrace'>, terminal = false, chatType?: string) =>
+  renderLarkCardElements(events, config, terminal, 'process', { chatType });
 
-export const renderLarkResultElements = (events: AgentEvent[], options: { state?: string; agentName?: string } = {}) =>
+export const renderLarkResultElements = (events: AgentEvent[], options: RenderOptions = {}) =>
   renderLarkCardElements(events, { hideTraceOnComplete: true }, true, 'result', options);
 
 /** 主动取消的操作者名称只用于当次终态卡；机器人、系统身份与查询失败都保留旧文案。 */
@@ -227,7 +229,7 @@ export function renderLarkTrace(events: AgentEvent[], config: Pick<StoredLarkCon
 
 /** Full public execution record: do not export internal analysis or opaque PTY
  * screens, which may contain a CLI's private reasoning. No visual trace limits. */
-export function renderLarkRecordExport(events: AgentEvent[]): string {
+export function renderLarkRecordExport(events: AgentEvent[], chatType?: string): string {
   const sections = compactTraceEntries(events.filter(event => !isBackgroundFollowup(event))).flatMap(entry => {
     const data = entry.data;
     const time = entry.timestamp;
@@ -236,7 +238,7 @@ export function renderLarkRecordExport(events: AgentEvent[]): string {
       return [`## ${time} · 工具 ${redactTraceText(String(data.name ?? 'tool'))}\n\n状态：${redactTraceText(String(data.status ?? (entry.type === 'tool_result' ? 'completed' : 'running')))}\n\n输入${fenced(redactTraceValue(data.input))}\n\n输出${fenced(redactTraceValue(data.output))}`];
     }
     if (entry.type === 'permission_request') return [`## ${time} · 权限请求\n\n${redactTraceText(String(data.title ?? ''))}\n\n状态：${redactTraceText(String(data.status ?? 'pending'))}`];
-    if (entry.type === 'error') return [`## ${time} · 错误\n\n${redactTraceText(String(data.message ?? 'Agent 执行未完全成功'))}`];
+    if (entry.type === 'error') return [`## ${time} · 错误\n\n${chatType === 'group' ? larkGroupErrorReason(data) : redactTraceText(String(data.message ?? 'Agent 执行未完全成功'))}`];
     return [];
   });
   return '# 公开执行记录\n\n包含本轮公开输出、工具输入输出、审批及错误；已脱敏，不含内部分析、用户原始请求与原始终端屏幕。\n\n'

@@ -324,6 +324,113 @@ describe('/agents 开新话题复核', () => {
     expect(await h.runtime.listSessions()).toHaveLength(1);
   });
 
+  it('首张进度卡发送期间撤回群权限，已经创建的话题也不会收到复核材料', async () => {
+    const h = await harness({ managedGroup: true, spareModel: 'model-b',
+      configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] } });
+    const manager = h.groupManager!;
+    const { appId } = h.config;
+    const alice = (await manager.members(appId, 'oc_group')).members.find(member => member.openId === 'ou_alice')!;
+    const owner = (await manager.owner(appId))!;
+    const binding = (await h.repos.groupBindings.getByNaturalKey(owner.channelBotId, 'oc_group'))!;
+    await h.repos.roleAssignments.create({ id: 'review_admin', channelBotId: owner.channelBotId, groupBindingId: binding.id,
+      principalId: alice.principalId, role: 'admin', operateScope: 'none' });
+    await h.dispatch('om_source_review', '包含源材料的运行中任务');
+    await h.waitRunning('包含源材料的运行中任务');
+    const source = await h.sessionId();
+    const [sourceTask] = await h.runtime.getTasks(source);
+    const preview = await confirmCard(h);
+    const entered = deferred(), gate = deferred();
+    const reply = h.service.reply.getMockImplementation()!;
+    h.service.reply.mockImplementation(async input => {
+      if (input.cardKind === 'process' && input.sessionId !== source) { entered.resolve(); await gate.promise; }
+      return reply(input);
+    });
+    expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
+    await entered.promise;
+    const access = (await manager.groupAccess(h.config.appId, 'oc_group'))!;
+    try {
+      expect((await manager.authorize(h.config.appId, 'oc_group', 'ou_alice', 'task.view_result', source))?.allowed).toBe(true);
+      await manager.save(h.config.appId, 'oc_group', { expectedRevision: access.revision, patch: { accessOverride: { mode: 'disabled', principalIds: [] } } });
+      expect((await manager.authorize(h.config.appId, 'oc_group', 'ou_alice', 'task.view_result', source))?.allowed).toBe(false);
+    } finally { gate.resolve(); }
+    await vi.waitFor(() => expect(h.markdownOf(h.receiptNamed('复核未执行'))).toContain('回源话题发送 /agents 重新确认'));
+    const [{ id: child }] = (await h.runtime.listSessions()).filter(session => session.id !== source);
+    expect(await h.runtime.getTasks(child)).toEqual([]);
+    expect(h.prompts.some(prompt => prompt.includes('独立复核交接材料'))).toBe(false);
+    expect((await h.runtime.getTasks(source))[0]).toMatchObject({ id: sourceTask!.id, status: 'running' });
+  });
+
+  it.each(['restart-changed', 'restart-unchanged', 'restart-owner-changed', 'restart-legacy', 'retry-changed'] as const)('首卡未送达后的恢复仍绑定来源和确认模型 (%s)', async scenario => {
+    const h = await harness({ spareModel: 'model-b' });
+    await h.dispatch('om_source_review', '保留源任务和交接材料');
+    const source = await h.sessionId();
+    const [sourceTask] = await h.runtime.getTasks(source);
+    await vi.waitFor(async () => expect((await h.repos.channelMappings.get(`lark-card:${h.config.appId}`, 'om_source_review'))?.extra).toContain(sourceTask!.id));
+    const preview = await confirmCard(h);
+    expect(h.markdownOf(preview.input)).toContain('model-b');
+    const storedPreview = JSON.parse((await h.repos.config.get(`lark.fork_review.${h.config.appId}.${preview.context.messageId}`))!).preview;
+    expect(storedPreview.revision).toMatch(/^[a-f0-9]{64}$/);
+    const reply = h.service.reply.getMockImplementation()!;
+    let failed = false;
+    h.service.reply.mockImplementation(async input => {
+      if (!failed && input.cardKind === 'process' && input.sessionId !== source) {
+        failed = true;
+        throw new LarkServiceError('SYNTHETIC_CARD_OUTAGE', 'temporary progress card failure', 503);
+      }
+      return reply(input);
+    });
+    const inProcess = scenario === 'retry-changed';
+    if (inProcess) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const recovering = inProcess ? h.coordinator : h.createCoordinator();
+    try {
+      expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(h.service.sendText).toHaveBeenCalledTimes(1));
+      const { messageId } = await h.service.sendText.mock.results[0]!.value;
+      const lookup = () => recovering.parts.core.inbox.lookup(h.config.appId, messageId);
+      await vi.waitFor(async () => expect(await lookup()).toMatchObject({
+        boot: '', state: 'received', sessionId: expect.any(String), lineage: { sessionId: source, review: {
+          actorId: 'ou_alice', sourceTaskId: sourceTask!.id, agentId: 'spare', revision: storedPreview.revision, permissionMode: 'ask'
+        } }, request: { launchOptions: { model: 'model-b' }, materialPrompt: expect.stringContaining('独立复核交接材料') }
+      }));
+      const { sessionId: child } = (await lookup())!;
+      expect(failed).toBe(true);
+      expect(await h.runtime.getTasks(child!)).toEqual([]);
+
+      if (!inProcess) h.coordinator.stop();
+      if (scenario === 'restart-legacy') {
+        const record = (await lookup())!;
+        await h.repos.config.set(`lark.inbox.${h.config.appId}.${messageId}`, JSON.stringify({
+          ...record, lineage: { ...record.lineage, review: true }
+        }));
+      }
+      if (scenario === 'restart-owner-changed') {
+        const mapping = (await h.repos.channelMappings.get(`lark-card:${h.config.appId}`, 'om_source_review'))!;
+        await h.repos.channelMappings.save({ ...mapping, extra: JSON.stringify({ ...JSON.parse(mapping.extra!), sender_open_id: 'ou_bob' }) });
+      }
+      if (scenario === 'restart-changed' || scenario === 'retry-changed') {
+        await h.repos.agents.save({ ...h.agents[1]!, model: 'model-c' });
+        expect((await h.runtime.listAgents()).find(agent => agent.id === 'spare')?.model).toBe('model-c');
+      }
+      if (inProcess) await vi.advanceTimersByTimeAsync(30_000);
+      else await recovering.initializeWorkflows(h.config);
+
+      if (scenario === 'restart-unchanged') {
+        await vi.waitFor(async () => expect(await lookup()).toMatchObject({ state: 'accepted', taskId: expect.any(String) }));
+        const [task] = await h.runtime.getTasks(child!);
+        expect(h.runtime.getAcceptedTask(task!.id)?.request).toMatchObject({ options: { model: 'model-b', permissionMode: 'ask' } });
+        await vi.waitFor(() => expect(h.prompts.some(prompt => prompt.includes('独立复核交接材料'))).toBe(true));
+      } else {
+        await vi.waitFor(async () => expect(await lookup()).toMatchObject({ state: 'failed', error: expect.stringContaining('/agents 重新确认') }));
+        expect(await h.runtime.getTasks(child!)).toEqual([]);
+        expect(h.prompts.some(prompt => prompt.includes('独立复核交接材料'))).toBe(false);
+      }
+      expect((await h.runtime.getTasks(source))[0]).toMatchObject({ id: sourceTask!.id, status: 'running' });
+    } finally {
+      if (!inProcess) recovering.stop();
+      else vi.useRealTimers();
+    }
+  });
+
   it('新话题首次启动失败保留源执行，整段私聊没有复核按钮', async () => {
     const h = await harness();
     await promisify(execFile)('git', ['init', '-q', '--template=', h.cwd]);

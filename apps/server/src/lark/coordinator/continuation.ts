@@ -131,7 +131,7 @@ export class LarkTurnContinuation {
     if (saved.app_id !== appId || !saved.runtime_task_id || !saved.prompt?.trim() || !saved.scope_id || saved.scope_id.startsWith('message:')) return undefined;
     const raw = await this.state.workflowOptions.store.get(`lark.inbox.${appId}.${mapping.externalId}`);
     const inbox = raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
-    return inbox?.state === 'accepted' && inbox.sessionId === mapping.sessionId && inbox.event.chatId === saved.chat_id
+    return inbox?.state === 'accepted' && !inbox.lineage?.review && inbox.sessionId === mapping.sessionId && inbox.event.chatId === saved.chat_id
       && (inbox.turn ?? 0) === (saved.turn ?? 0) ? inbox : undefined;
   }
 

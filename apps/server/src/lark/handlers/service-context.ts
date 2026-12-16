@@ -77,6 +77,7 @@ export interface CommandServices extends SharedHandlerServices {
 
 export interface ButtonServices extends SharedHandlerServices {
   forkCommandServices(): CommandServices;
+  forkReviewPlan: import('../coordinator/routing.js').LarkSessionRouting['forkReviewPlan'];
   capabilitiesForTask(task: LarkTask): LarkCardCapabilities;
   continueInPlaceAction(taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   handleDetailLogin(operator: string | undefined, source: ButtonSource | undefined, target: { taskId: string; turn?: number }): Promise<ButtonResult>;

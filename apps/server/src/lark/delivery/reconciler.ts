@@ -12,7 +12,7 @@ import type { ChannelMapping, ChannelMappingRepository, ConfigRepository, TaskRe
 import { defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements } from '../cards/layout.js';
 import { type LarkCardInput, type LarkCardService, LarkServiceError } from '../api/client.js';
-import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
+import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
 import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta } from '../cards/renderer-errors.js';
@@ -145,6 +145,8 @@ export async function performLarkCardReconcile(input: {
     try {
       const persisted = persistedCardTask(mapping.extra);
       if (!persisted) continue;
+      const chatType = persisted.chat_type ?? 'group';
+      const previousElements = chatType === 'group' ? larkGroupCachedErrorAlerts(persisted.last_successful_elements) : persisted.last_successful_elements;
       const target = persistedReplyTarget(persisted);
       // Frozen delivery authority survives task completion, but never a replacement mapping/turn.
       const scope = (saved: PersistedLarkCardTask) => JSON.stringify([saved.app_id, saved.chat_id, saved.turn ?? 0,
@@ -210,7 +212,7 @@ export async function performLarkCardReconcile(input: {
           && !await isTextReceipt(mapping, persisted, persisted.final_message_id)) await input.resultElements(mapping, persisted, persisted.final_message_id);
         // 没有过程卡就没有可冻结的对象，直接收敛。
         if (!persisted.card_message_id) continue;
-        const previous = persisted.last_successful_elements ?? [];
+        const previous = previousElements ?? [];
         if (!savedPlan.closeProcess && !previous.some(element => element.element_id === 'agent_handoffs')) continue;
         const legacyElements = withAgentHandoffs(previous, { agentHandoffs: await handoffs() }, true);
         if (!savedPlan.closeProcess && previous === legacyElements) continue;
@@ -397,7 +399,7 @@ export async function performLarkCardReconcile(input: {
       let lastError: unknown;
       let contentRejected = false;
       const currentElements = boundLarkCardElements(withAgentHandoffs([...quietNote ? [{ tag: 'markdown', element_id: 'recovery_note', content: quietNote }] : [],
-        ...renderLarkProcessElements(events, config, true),
+        ...renderLarkProcessElements(events, config, true, chatType),
         ...(persisted.launcher_recovery_note ? [{ tag: 'markdown', element_id: 'launcher_recovery_note', content: LARK_LAUNCHER_RECOVERY_NOTE }] : [])], { agentHandoffs: await handoffs() }, true));
       const reportElements = taskReportCardElements(input.deliveryStore ? await readTaskReportSafely(input.deliveryStore, runtimeTask.id) : undefined);
       await withExplicitFinalLock(input.deliveryStore, runtimeTask.id, async () => {
@@ -408,7 +410,7 @@ export async function performLarkCardReconcile(input: {
           quiet: Boolean(quietNote), hasReport: reportElements.length > 0, steered: Boolean(steered),
           interruptedByUser: Boolean(runtimeTask.interruptedByActor), resultDue, receiptOnly });
         let updated = !plan.closeProcess;
-        let deliveredElements = persisted.last_successful_elements;
+        let deliveredElements = previousElements;
         const updateProcessCard = (messageId: string, elements: Array<Record<string, any>>) => service.update({
           beforeSend: beforeProcessSend,
           ...processContext,
@@ -444,8 +446,8 @@ export async function performLarkCardReconcile(input: {
           }
         }
         // 内容被拒绝只允许原地降级，不允许因此另发一条消息。
-        if (!updated && cardMessageId && contentRejected && Array.isArray(persisted.last_successful_elements) && persisted.last_successful_elements.length) {
-          const patchedElements = patchRejectedCardDelta(persisted.last_successful_elements, currentElements);
+        if (!updated && cardMessageId && contentRejected && previousElements?.length) {
+          const patchedElements = patchRejectedCardDelta(previousElements, currentElements);
           try {
             await updateProcessCard(cardMessageId, patchedElements);
             updated = true;

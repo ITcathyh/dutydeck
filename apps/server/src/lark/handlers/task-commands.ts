@@ -3,6 +3,7 @@ import { larkCommandEcho } from '../commands/commands.js';
 import { escapeLarkPromptEcho, readQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
 import { larkTaskTitle } from '../coordinator/core.js';
 import { planPrompt } from '../../tasks/plan-mode.js';
+import { larkForkReviewExpired } from '../session/fork.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleQueue: ChatCommandHandler = async (ctx) => {
@@ -183,6 +184,10 @@ export const handleRetry: ChatCommandHandler = async (ctx) => {
     : await ctx.isOperatorAllowed(config, event.senderOpenId, event.chatId, memoryTask?.sessionId, memoryTask?.event.senderOpenId);
   if (!retryAllowed) {
     await replyCard('/retry 未执行', '当前账号没有操作此任务的权限。', { failed: true });
+    return 'handled';
+  }
+  if (memoryTask?.inbox?.lineage?.review) {
+    await replyCard('/retry 未执行', larkForkReviewExpired, { failed: true });
     return 'handled';
   }
   // 原请求只认本 App channel 里、app_id/chat_id 与 runtime_task_id 都对得上的那条记录；

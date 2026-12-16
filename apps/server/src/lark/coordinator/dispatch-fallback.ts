@@ -122,6 +122,7 @@ export class LarkDispatchFallback {
       return false;
     };
     if (restored) return notRecovered('restored_turn');
+    if (task.inbox?.lineage?.review) return notRecovered('review_reconfirmation_required');
     if (/^(?:confirmation_|risk_approval_)/.test(task.inbox?.event.messageId ?? '')) return notRecovered('confirmation_original_session_required');
     if (task.launcherRecoveryAttempted) return notRecovered('already_attempted');
     if (!task.runtimeTaskId) return notRecovered('runtime_task_missing');

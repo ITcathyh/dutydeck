@@ -72,7 +72,7 @@ export interface IntakeDependencies {
     | 'recoverAutoVerifications' | 'relaunchCardAction' | 'restoreQueuedCardAction' | 'restoreVerifyCardAction'
     | 'runtimeTaskContinueCause' | 'scheduleReconcile' | 'unknownTaskAction' | 'unresolvedTurns'>;
   routing: Pick<CoordinatorParts['routing'],
-    | 'closedScopeSessions' | 'findScopeSession' | 'newSessionHandoff' | 'pinSwitchedSession'
+    | 'closedScopeSessions' | 'findScopeSession' | 'forkReviewPlan' | 'newSessionHandoff' | 'pinSwitchedSession'
     | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
   runner: Pick<CoordinatorParts['runner'],
     | 'absorbQueuedTask' | 'cancelPreparingTurns' | 'currentTurnInterruptDenial' | 'pickRetryableRuntimeTask'

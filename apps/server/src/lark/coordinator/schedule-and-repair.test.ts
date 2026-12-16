@@ -15,7 +15,7 @@ import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildRepairConfirmCard } from './repair.js';
 import { SessionAutomationService } from '../../automation/session-automation.js';
-import { executeScheduleCommand, scheduleConfirmationKey, scheduleRequestCard } from '../cards/schedule-command.js';
+import { executeScheduleCommand, scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion } from '../cards/schedule-command.js';
 
 // mock 开放平台发布会话，避免触网
 vi.mock('../open-platform/session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
@@ -106,6 +106,7 @@ async function testHarness(options: { managedGroup?: boolean; configPatch?: Part
   const service = {
     send: vi.fn(createCard),
     reply: vi.fn(createCard),
+    getMessageLink: vi.fn(async (id: string) => `https://example.test/messages/${id}`),
     uploadFile: vi.fn(async () => `file_${Math.random()}`),
     replyFile: vi.fn(createCard),
     sendFile: vi.fn(createCard),
@@ -472,7 +473,7 @@ describe('Agent 代建计划的确认卡：启用与停用', () => {
     const target = { appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true };
     await h.repos.config.set(`automation.delivery-target.${sched.id}`, JSON.stringify(target));
     await h.repos.config.set(scheduleConfirmationKey(h.config.appId, 'om_request_card'), sched.id);
-    return { session, sched, target, enable: toggleButton(scheduleRequestCard(sched, target)).behaviors[0].value };
+    return { session, sched, target, enable: toggleButton(scheduleRequestCard(sched, target, await h.service.getMessageLink(target.replyMessageId))).behaviors[0].value };
   }
   const toggleButton = (card: any) => card.elements.find((element: any) => element.element_id === 'schedule_request_toggle');
 
@@ -531,7 +532,7 @@ describe('Agent 代建计划的确认卡：启用与停用', () => {
     expect(body).toContain(before.timezone);
     if (changed === 'time') expect(body).toContain('每 30 分钟');
     if (changed === 'condition') expect(body).toContain('直到确认完成');
-    if (changed === 'target') expect(body).toContain('计划当前绑定的话题');
+    expect(body).toContain(`**发到哪**：[打开计划回报话题](https://example.test/messages/${changed === 'target' ? 'om_changed' : 'om_request'})`);
     const latestValue = toggleButton(latest).behaviors[0].value;
     expect(latestValue).toMatchObject({ revision: before.revision, delivery: expect.any(String) });
 
@@ -539,6 +540,40 @@ describe('Agent 代建计划的确认卡：启用与停用', () => {
     expect(results[0]).toMatchObject({ type: 'success', content: expect.stringContaining('已启用') });
     expect(results[1]).toEqual(results[0]);
     expect(await current()).toMatchObject({ enabled: true, revision: before.revision + 1 });
+  });
+
+  it.each(['unversioned', 'versioned', 'link-unavailable'] as const)('重绑后旧卡始终标明实际回报话题 (%s)', async kind => {
+    const h = await testHarness();
+    const { session, sched, target, enable } = await pendingSchedule(h);
+    const context = { messageId: 'om_request_card', chatId: 'oc_group' };
+    const newTarget = { ...target, replyMessageId: 'om_new_topic' };
+    await h.repos.config.set(`automation.delivery-target.${sched.id}`, JSON.stringify(newTarget));
+    // Some old builds already wrote the new binding's revision and digest, but showed "本话题".
+    const { targetLinkShown: _shown, ...oldVersioned } = { ...enable, delivery: scheduleTargetVersion(newTarget) };
+    const old = kind === 'unversioned' ? { dutydeck_schedule_enable: sched.id, card: 'request' } : oldVersioned;
+    if (kind === 'link-unavailable') h.service.getMessageLink.mockRejectedValueOnce(new Error('message link unavailable'));
+    expect(await h.coordinator.handleAction(old, 'ou_alice', context)).toMatchObject({ type: 'warning' });
+    expect(await h.automation.getScheduleDefinition(session.id, sched.id)).toMatchObject({ enabled: false });
+    const latest = () => h.service.update.mock.calls.at(-1)![0];
+    if (kind === 'link-unavailable') {
+      expect(toggleButton(latest())).toBeUndefined();
+      expect(JSON.stringify(latest().elements)).toContain('请到实际回报话题核对位置');
+      expect(await h.coordinator.handleAction(old, 'ou_alice', context)).toMatchObject({ type: 'warning' });
+    }
+    const assertTarget = () => {
+      expect(latest().messageId).toBe(context.messageId);
+      const rendered = JSON.stringify(latest().elements);
+      expect(rendered).toContain('**发到哪**：[打开计划回报话题](https://example.test/messages/om_new_topic)');
+      expect(rendered).not.toContain('本话题');
+      expect(rendered).not.toContain('/messages/om_request');
+    };
+    assertTarget();
+    expect(await h.coordinator.handleAction(toggleButton(latest()).behaviors[0].value, 'ou_alice', context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(toggleButton(latest()).text.content).toBe('停用'));
+    assertTarget();
+    expect(await h.coordinator.handleAction(toggleButton(latest()).behaviors[0].value, 'ou_alice', context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(toggleButton(latest()).text.content).toBe('确认启用'));
+    assertTarget();
   });
 
   it('验权期间修改计划后，旧确认不会启用新版本', async () => {
