@@ -78,6 +78,7 @@ async function harness(workflow: Record<string, unknown> = {}, holdFirst = false
     update: vi.fn(async (input: any) => { cards.set(input.messageId, input); return { messageId: input.messageId }; }),
     addReaction: vi.fn(async (messageId: string, emojiType = 'OK') => ({ messageId, reactionId: `r_${messageId}_${emojiType}` })),
     deleteReaction: vi.fn(async () => {}), getUserEmails: vi.fn(async () => [] as string[]),
+    getMessageLink: vi.fn(async (id: string) => `https://example.test/messages/${id}`),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_mallory' }], hasMore: false })),
     listChatMessages: vi.fn(async () => ({ items: [] as any[], hasMore: false })),
     getMessageItems: vi.fn(async () => [] as any[])
@@ -587,8 +588,10 @@ describe('busy message triage through real runtime and confirmation cards', () =
     } finally { clock.mockRestore(); }
   });
 
-  it.each(['thread', 'chat'])('proposes a disabled schedule for the new sender at the current %s message, without dispatching', async mode => {
-    const h = await busyHarness(true, false, mode === 'chat');
+  it.each(['thread', 'chat', 'thread without a link'])('proposes a disabled schedule for the new sender without dispatching (%s)', async mode => {
+    const inThread = mode !== 'chat';
+    const h = await busyHarness(true, false, !inThread);
+    if (mode === 'thread without a link') h.service.getMessageLink.mockRejectedValueOnce(new Error('message link unavailable'));
     h.config.allowedUsers.push({ openId: 'ou_bob', name: 'Bob' } as any);
     await h.repos.config.set(larkBotsConfigKey, JSON.stringify([h.config]));
     const integration = createAutomationIntegration(h.repos, h.runtime, { authorize: async () => undefined } as any,
@@ -599,18 +602,26 @@ describe('busy message triage through real runtime and confirmation cards', () =
       scheduleRequests: { prepareDelivery: integration.prepareMessageDelivery, sendConfirmation: integration.sendScheduleRequest } });
     h.triage.mockResolvedValue(parseBusyTriageResult('{"kind":"command","action":"schedule.create","params":{"prompt":"看下 CI","cron":"0 9 * * *"}}'));
     const dispatch = vi.spyOn(h.runtime, 'dispatchRequest');
-    await h.receive('每天九点看下 CI', { senderOpenId: 'ou_bob', ...(mode === 'chat' ? { threadId: undefined, rootId: undefined } : {}) });
+    await h.receive('每天九点看下 CI', { senderOpenId: 'ou_bob', ...(!inThread ? { threadId: undefined, rootId: undefined } : {}) });
     const schedules = (await automation.listBySession(h.active.sessionId, 'ou_bob')).schedules;
     expect(schedules).toHaveLength(1);
     expect(schedules[0]).toMatchObject({ enabled: false, prompt: '看下 CI', trigger: { kind: 'cron', expression: '0 9 * * *' } });
     const record = JSON.parse((await h.repos.config.get(`session_automation/schedule/${schedules[0]!.id}`))!);
     expect(record.actorId).toBe('ou_bob');
     expect(JSON.parse((await h.repos.config.get(`automation.delivery-target.${record.id}`))!)).toMatchObject({
-      appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_busy_second', replyInThread: mode === 'thread'
+      appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_busy_second', replyInThread: inThread
     });
-    expect(h.repliesTo('om_busy_second')).toHaveLength(1);
-    expect(JSON.stringify(h.repliesTo('om_busy_second')[0])).toContain('按控制操作处理。');
-    expect(JSON.stringify(h.repliesTo('om_busy_second')[0])).toContain('dutydeck_schedule_enable');
+    const cards = h.repliesTo('om_busy_second');
+    expect(cards).toEqual([expect.objectContaining({ statusLabel: '未启用' })]);
+    const content = JSON.stringify(cards[0].elements);
+    expect(content).toContain('按控制操作处理。');
+    if (inThread) expect(h.service.getMessageLink).toHaveBeenCalledExactlyOnceWith('om_busy_second');
+    if (mode === 'thread without a link') {
+      expect(content).toContain('暂时无法获取计划回报话题链接');
+      expect(content).not.toContain('dutydeck_schedule_enable');
+    } else {
+      expect(content).toContain('dutydeck_schedule_enable');
+    }
     expect(dispatch).not.toHaveBeenCalled(); expect(h.prompts).toHaveLength(1);
     expect(await h.runtime.getTasks(h.active.sessionId)).toHaveLength(1);
   });

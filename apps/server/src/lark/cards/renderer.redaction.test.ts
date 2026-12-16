@@ -3,6 +3,7 @@ import type { AgentEvent } from '@dutydeck/shared';
 import { renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, renderLarkResultTextElements } from './renderer.js';
 import { sendLarkFile, sendLarkResult } from '../delivery/result-delivery.js';
 import { buildLarkCard } from './layout.js';
+import { larkGroupCachedErrorAlerts } from './alerts.js';
 
 const event = (type: AgentEvent['type'], data: Record<string, unknown>): AgentEvent => ({
   id: type, sessionId: 'session', sequence: type === 'text' ? 1 : 2, timestamp: '2026-10-22T00:00:00Z', type, data
@@ -91,6 +92,22 @@ describe('Agent text cannot forge Lark card tags', () => {
     expect(renderLarkProcessElements([failure], {}, false, 'p2p')[0]?.content).toContain(path);
     expect(renderLarkRecordExport([failure], 'group')).not.toContain('svc-owner');
     expect(renderLarkRecordExport([failure], 'p2p')).toContain(path);
+  });
+
+  it.each([
+    '这条请求没有执行：期间收到了 /new。请在新会话中重新发送。',
+    '这条请求没有执行：会话因启动器更新已自动更换。请在新会话中重新发送。',
+    '这条请求没有执行：执行前收到了 /cancel。需要时请重新发送。',
+    '上下文读取超时或失败，Agent 尚未执行。请稍后重新发送请求。'
+  ])('shows a complete pre-dispatch notice and hides appended diagnostics (%s)', notice => {
+    const diagnostic = `${notice} open /synthetic/svc-owner/project/config`;
+    const fallback = 'Agent 执行未完全成功，请在有权访问的 Dutydeck Web 查看诊断。';
+    const result = (message: string) => renderLarkResultElements([event('error', { message })], { state: 'failed', chatType: 'group' });
+    const cached = (content: string) => larkGroupCachedErrorAlerts([{ tag: 'markdown', element_id: 'execution_alert_0', content }])?.[0]?.content;
+    expect(result(notice)[0]?.content).toBe(notice);
+    expect(result(diagnostic)[0]?.content).toBe(fallback);
+    expect(cached(notice)).toBe(notice);
+    expect(cached(diagnostic)).toBe(fallback);
   });
 
   it('marks a request approved by a workspace rule with the rule it matched', () => {

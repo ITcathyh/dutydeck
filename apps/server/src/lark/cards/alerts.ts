@@ -46,8 +46,14 @@ const larkGroupErrorReasons = new Map([
   ['claude_api_server_error', 'Claude 上游暂时不可用，请稍后重发。']
 ]);
 
-// Only these complete host-generated messages have free-form text carried as
-// an error event. Their variable fields are limited to amounts and counts.
+// Match complete host notices so appended diagnostics never reach group cards.
+const larkPreDispatchErrors = new Set([
+  '这条请求没有执行：期间收到了 /new。请在新会话中重新发送。',
+  '这条请求没有执行：会话因启动器更新已自动更换。请在新会话中重新发送。',
+  '这条请求没有执行：执行前收到了 /cancel。需要时请重新发送。',
+  '上下文读取超时或失败，Agent 尚未执行。请稍后重新发送请求。'
+]);
+// Variable fields in these host notices are limited to amounts and counts.
 const usageRefusal = /^本(?:群|机器人)本月成本已达上限 \$\d+\.\d{2}（已用 \$\d+\.\d{2}），新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。(?:注意：部分用量未知，上限可能不准（\d+ 次任务的费用未知：\d+ 次缺单价、\d+ 次无用量数据，未计入已用金额）。)?$/u;
 const backgroundUsageRefusal = /^本机器人本月自动任务已达 \d+ 次上限，新的后台、主动介入和定时任务暂停。显式请求与在途任务不受影响；安装管理员可调整自动任务月度次数配置。$/u;
 
@@ -71,7 +77,7 @@ export function larkGroupErrorReason({ code, message, timeoutMinutes }: { code?:
   if (reason && /^claude_api_(?:authentication_failed|oauth_org_not_allowed|account_on_hold|verification_required|cloud_credential_error)$/.test(reason)) {
     return 'Claude 登录或凭据已失效，请重新登录或检查凭据配置。';
   }
-  if (usageRefusal.test(text) || backgroundUsageRefusal.test(text)) return text;
+  if (larkPreDispatchErrors.has(text) || usageRefusal.test(text) || backgroundUsageRefusal.test(text)) return text;
   if (/^(?:模型服务返回\s*529|API Error:\s*529)(?=\D|$)/i.test(text)) return larkOverload529;
   return (reason && larkGroupErrorReasons.get(reason)) || larkGroupErrorFallback;
 }
