@@ -81,7 +81,6 @@ export async function updateTurnCard(
     ? await describeLarkTaskRecovery(coordinator.runtime, task.sessionId, task.runtimeTaskId, state, queuedAhead,
       { relaunch: await parts.reconcile.relaunchReady(config.appId, task.id, state, task.turn), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
         continueInPlace: parts.reconcile.continuableScope(task) }) : undefined;
-  if (state === 'queued' && recovery && recovery.status !== 'queued') return { delivered: false };
   const notifyRecovery = async () => {
     if (!task.sessionId || !task.runtimeTaskId) return;
     const noticeTaskId = task.runtimeTaskId;
@@ -109,6 +108,8 @@ export async function updateTurnCard(
     }
   };
   await notifyRecovery();
+  // The notice uses the latest recovery state even when this queued frame cannot repaint the process card.
+  if (state === 'queued' && recovery && recovery.status !== 'queued') return { delivered: false };
   if (!task.cardMessageId || terminalPlan?.closeProcess === false || (!terminal && (silentProgress || task.progressFrozen))) {
     return { delivered: false } as CardUpdateOutcome;
   }
