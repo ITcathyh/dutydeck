@@ -19,7 +19,7 @@ import { createCollaborationSchema } from '../../../../../packages/storage/src/c
 import { createCollaborationRepository } from '../../../../../packages/storage/src/collaboration.js';
 import {
   BOT_LOOP_DEPTH_LIMIT, BOT_LOOP_GATE, BOT_TURN_RECORD,
-  countDecisionUsage, type CollaborationSnapshot, type ConfigRepository
+  countDecisionUsage, type CollaborationSnapshot, type ConfigRepository, type TaskRecord
 } from '@dutydeck/shared';
 import { LarkGroupParticipation } from './group-participation.js';
 import { TRUSTED_BOT_REF } from './rules.js';
@@ -58,7 +58,7 @@ const humanMessage = (id: string, patch: Partial<LarkMessageEvent> = {}): LarkMe
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
-function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000Z') }, options: { groupManager?: LarkGroupManager; workflow?: boolean; config?: StoredLarkConfig; service?: Record<string, unknown>; canOperate?: () => Promise<boolean> } = {}) {
+function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000Z') }, options: { groupManager?: LarkGroupManager; workflow?: boolean; config?: StoredLarkConfig; service?: Record<string, unknown>; canOperate?: () => Promise<boolean>; getTasks?: (sessionId: string) => Promise<TaskRecord[]> } = {}) {
   const current = options.config ?? config;
   const db = new Database(':memory:'); createCollaborationSchema(db);
   const repository = createCollaborationRepository(db);
@@ -90,6 +90,7 @@ function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000
   const session = { id: 's1', protocol: 'acp', state: 'idle', agentId: 'codex', cwd: '/tmp', permissionMode: 'ask', createdAt: '', updatedAt: '' };
   const runtime = {
     start: vi.fn(async () => session), getSession: vi.fn(async () => session), subscribe: vi.fn(() => vi.fn()),
+    getTasks: options.getTasks,
     send: vi.fn(async () => {}), interrupt: vi.fn(async () => {}), resolvePermission: vi.fn(async () => {})
   };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -154,6 +155,42 @@ describe('协调器的机器人回合额度', () => {
     }
     await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
     expect(await turnRecords(h)).toHaveLength(3);
+  });
+
+  it.each([true, false])('botLoopGuard=%s：同话题末轮中断后，短控制语先核对机器人白名单', async botLoopGuard => {
+    const current = { ...config, botLoopGuard, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }],
+      allowedBots: [{ openId: 'ou_allowed_bot', name: 'Allowed' }] };
+    const tasks: TaskRecord[] = [];
+    const h = harness(undefined, { config: current, getTasks: async () => tasks });
+    const threadId = 'omt_interrupted';
+    await h.coordinator.handle(humanMessage('om_original_turn', { threadId }), current);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledOnce());
+    tasks.push({ id: 'task_interrupted', sessionId: 's1', prompt: '处理原请求', status: 'interrupted', createdAt: '', updatedAt: '' });
+
+    const control = (id: string, word: string, senderOpenId = 'ou_peer_bot') =>
+      botMessage(id, { threadId, senderOpenId, content: JSON.stringify({ text: `@_user_1 ${word}` }) });
+    const denied = async (word: string, index: number) => {
+      const event = control(`om_denied_control_${index}`, word);
+      await h.coordinator.receive(event, current);
+      await vi.waitFor(async () => expect(await disposition(h, event.messageId)).toMatchObject({ reason: 'access_denied' }));
+    };
+    for (const [index, word] of ['继续', '接着做', '接着来'].entries()) await denied(word, index);
+    expect(await turnRecords(h)).toHaveLength(0);
+    expect(h.service.replyText).not.toHaveBeenCalled();
+    for (const [index, word] of ['停', '停一下', '先停', '别做了', '停止', '重来', '重新做', '再来一次'].entries()) await denied(word, index + 3);
+    expect(h.runtime.send).toHaveBeenCalledOnce();
+    expect(h.runtime.interrupt).not.toHaveBeenCalled();
+    expect(h.service.replyText).not.toHaveBeenCalled();
+    expect(await turnRecords(h)).toHaveLength(0);
+
+    await h.coordinator.handle(control('om_allowed_continue', '接着做！', 'ou_allowed_bot'), current);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(2));
+    expect(h.service.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_allowed_continue', text: '好，接着上一轮做。' }));
+    await h.coordinator.handle(humanMessage('om_human_continue', { threadId, content: '{"text":"@_user_1 继续"}' }), current);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+    expect(h.service.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_human_continue', text: '好，接着上一轮做。' }));
+    expect(await turnRecords(h)).toHaveLength(botLoopGuard ? 1 : 0);
+    expect(await gateRecords(h)).toHaveLength(0);
   });
 
   it('多台轮换共用三轮，其余话题和真人接话后各自可继续', async () => {

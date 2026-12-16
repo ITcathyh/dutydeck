@@ -608,6 +608,28 @@ export class LarkCoordinatorInbound {
       let commandRoute = inbox?.request || !routeText ? undefined : await this.routeChatCommand(event, config, routeText, group, scopeId, acknowledgement, undefined, allowBotResponse);
       // C2：机器人话题里的「继续」「停」「重来」先按控制处理，不适用时照常当普通消息。
       const control = !hasMaterial && !inbox?.request && commandRoute === undefined ? larkControlPhrase(prompt) : undefined;
+      // 短控制语可能立即改动旧轮次或发送回执，先按普通任务复用机器人准入。
+      if (commandRoute !== 'handled' && (allowBotResponse || control && botSender)) {
+        let allowed: boolean;
+        try { allowed = await this.parts.core.botTaskAllowed(config, event); }
+        catch (error) {
+          this.state.log.warn({ error, chatId: event.chatId, messageId: event.messageId }, '机器人身份校验失败，本轮不响应');
+          await ignoreClaim({ reason: 'identity_failed' });
+          return;
+        }
+        if (!allowed) {
+          const refusal = { reason: 'access_denied', detail: '当前账号不在机器人白名单中' } as const;
+          if (allowBotResponse && !await allowBotResponse(refusal)) return;
+          await this.parts.core.inbox.update(inbox, { ...refusal, state: 'failed' });
+          await sendTaskCard(this.state.service, event, {
+            state: 'failed', retryable: false, taskId: event.messageId, taskName: '访问被拒绝',
+            markdown: '**当前账号不在机器人白名单中。**\n\n如需使用，请联系机器人管理员添加你。',
+            idempotencyKey: `fail_acl_${event.messageId}_${inbox.turn ?? 1}`.slice(0, 50),
+            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {})
+          }, this.state.log).catch(error => this.state.log.warn({ error, messageId: event.messageId }, '发送未执行回执失败'));
+          return;
+        }
+      }
       if (control) {
         // 与斜杠命令同规则：执行期间重启，入站记录不能被当成普通消息重放（重放会再停一次或再执行一次）。
         if (inbox) await this.parts.core.inbox.update(inbox, { state: 'command' });
@@ -633,27 +655,7 @@ export class LarkCoordinatorInbound {
         await clearAcknowledgement();
         return;
       }
-      if (allowBotResponse) {
-        let allowed: boolean;
-        try { allowed = await this.parts.core.botTaskAllowed(config, event); }
-        catch (error) {
-          this.state.log.warn({ error, chatId: event.chatId, messageId: event.messageId }, '机器人身份校验失败，本轮不响应');
-          await ignoreClaim({ reason: 'identity_failed' });
-          return;
-        }
-        if (!allowed) {
-          if (!await allowBotResponse({ reason: 'access_denied', detail: '当前账号不在机器人白名单中' })) return;
-          await this.parts.core.inbox.update(inbox, { state: 'failed' });
-          await sendTaskCard(this.state.service, event, {
-            state: 'failed', retryable: false, taskId: event.messageId, taskName: '访问被拒绝',
-            markdown: '**当前账号不在机器人白名单中。**\n\n如需使用，请联系机器人管理员添加你。',
-            idempotencyKey: `fail_acl_${event.messageId}_${inbox.turn ?? 1}`.slice(0, 50),
-            ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {})
-          }, this.state.log).catch(error => this.state.log.warn({ error, messageId: event.messageId }, '发送未执行回执失败'));
-          return;
-        }
-        if (!await allowBotResponse()) return;
-      }
+      if (allowBotResponse && !await allowBotResponse()) return;
       let retryMaterialPrompt = inbox?.request?.materialPrompt;
       let launchOptions = inbox?.request?.launchOptions;
       let commandEpoch: number | undefined;
