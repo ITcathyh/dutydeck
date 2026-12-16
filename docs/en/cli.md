@@ -4,7 +4,7 @@
 
 Before ending a turn, agents can run `dutydeck session report --status waiting --question "一个具体问题"` or `--status blocked --summary "一句原因"`. These reports appear in Lark `/tasks`, the web attention list, and the first line of the result card. Starting the next turn or handling the task through existing actions clears the report. `ready` means done (no report is required by default); `dropped` means no action is needed. Continue using `session ask --choices` for fixed choices that block until answered.
 
-Ordinary `session ask` generates a `requestId` and writes it to stderr before connecting. Stdout still contains only the answer; `--json` includes the identity. Use `--request-id` to supply an ID you have saved. Reusing an ID in the same session requires the same question, full body, choices, timeout and original task/attempt; conflicts are rejected and the deadline never moves. The default is 300 seconds, with a maximum of 86400 seconds for persistent ordinary questions. Legacy requests without an ID retain their one-hour limit; native permission requests retain their own deadlines.
+Ordinary `session ask` generates a `requestId` and writes it to stderr before connecting. Stdout still contains only the answer; `--json` includes the identity. Use `--request-id` to supply an ID you have saved. Reusing an ID in the same session requires the same question, full body, choices, diff, replacement target, timeout, original task and attempt; conflicts are rejected and the deadline never moves. The default is 300 seconds, with a maximum of 86400 seconds for persistent ordinary questions. Legacy requests without an ID retain their one-hour limit; native permission requests retain their own deadlines.
 
 ```bash
 dutydeck session ask "Continue checking?" --request-id check-1 --timeout 86400
@@ -15,6 +15,22 @@ dutydeck session ask-wait check-1
 ```
 
 `ask` / `ask-wait` exit codes: 0 means an answer was returned and the original attempt can continue, 124 means expired, 2 means invalid usage, and 3 means unavailable, cancelled or an ended/unknown original attempt. `ask-result` includes `continuation=available|ended|unknown`. A successful query only confirms that a record was read; a historical answer does not authorize the next shell command. Current session credentials, permissions and the original task/attempt must remain valid. Stopped or archived session credentials cannot query results. HTTP disconnection and service shutdown preserve the question; ending its original attempt, revocation or expiry prevents continuation. Answers commit before display; display failures neither lose an answer nor reopen voting.
+
+To ask someone in Lark to review a change before choosing, run `dutydeck session ask` with both `--choices` and `--diff-file <file>` during an active Lark turn. The machine running this CLI command must use Linux. Supply a shareable, regular UTF-8 unified diff within the current directory, up to 32,000 characters. The command rejects links, binary data and detected credentials. See [how to answer a diff question in Lark](lark.md#diff-questions).
+
+```bash
+dutydeck session ask "Use this change?" --request-id review-v1 \
+  --choices '[{"label":"Use change","value":"accept"},{"label":"Keep as is","value":"keep"}]' --diff-file change.diff
+```
+
+While `review-v1` is still pending, use credentials for the same Lark turn to submit the replacement. Give it a new request ID and use `--supersedes` to identify the old one.
+
+```bash
+dutydeck session ask "Use the updated change?" --request-id review-v2 --supersedes review-v1 \
+  --choices '[{"label":"Use change","value":"accept"},{"label":"Keep as is","value":"keep"}]' --diff-file change-v2.diff
+```
+
+A valid replacement closes the old question before delivering the new one. The old card cannot accept a reply even if the replacement fails to arrive. If the old question was already handled, expired or belongs to another turn, the new version is not published.
 
 ADHD Lark structured confirmations retain their existing 24-hour card, same-session new turn after a click, and deferred acknowledgement. They do not return an answer to the original call.
 

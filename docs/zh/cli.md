@@ -4,7 +4,7 @@
 
 收尾需要人查看时，Agent 可在本轮结束前用 `dutydeck session report --status waiting --question "一个具体问题"`，或 `--status blocked --summary "一句原因"`。它们会进入飞书 `/tasks` 和网页「待你处理」，结果卡首行显示问题或原因；原会话开始下一轮或通过已有操作处理后自动清除。`ready` 表示完成（默认无需报告），`dropped` 表示无需处理；需要固定选项并阻塞等待回答时继续用 `session ask --choices`。
 
-普通 `session ask` 会生成 `requestId` 并先写到 stderr；stdout 仍只输出答案，`--json` 会附带身份。需要自行保存身份时使用 `--request-id`。同一会话中重复使用同一 ID，问题、完整正文、选项、超时及原任务/执行轮必须一致，否则拒绝；截止时间不会顺延。默认等 300 秒，持久普通提问最多 86400 秒。旧版无 ID 的 API 最多一小时，原生权限请求仍有自己的期限。
+普通 `session ask` 会生成 `requestId` 并先写到 stderr；stdout 仍只输出答案，`--json` 会附带身份。需要自行保存身份时使用 `--request-id`。同一会话中重复使用同一 ID，问题、完整正文、选项、差异、替换目标、超时及原任务和执行轮必须一致，否则拒绝；截止时间不会顺延。默认等 300 秒，持久普通提问最多 86400 秒。旧版无 ID 的 API 最多一小时，原生权限请求仍有自己的期限。
 
 ```bash
 dutydeck session ask "继续检查吗？" --request-id check-1 --timeout 86400
@@ -15,6 +15,22 @@ dutydeck session ask-wait check-1
 ```
 
 `ask` / `ask-wait` 退出码：0 表示答案已返回且原轮仍可继续，124 表示到期，2 表示用法错误，3 表示通道不可用、取消或原轮已结束/结果未知。`ask-result` 返回的 `continuation` 为 `available`、`ended` 或 `unknown`；查询成功仅表示读到了记录，不能据历史答案继续执行 shell 后续命令。当前会话凭证、权限和原任务/执行轮仍须有效；停止或归档的会话凭证不能用于查询。HTTP 断线和服务关闭保留持久问题，显式结束原轮、撤权或到期使它不能继续。答案先落盘，显示失败不丢答案，也不会重新开放抢答。
+
+要请飞书用户看完改动再选择，在活跃的飞书执行轮中运行 `dutydeck session ask`，加 `--choices` 和 `--diff-file <文件>`。运行这条 CLI 的机器必须是 Linux。指定文件须在当前目录范围内，是可分享的普通 UTF-8 统一差异，最长 32000 字符。链接、二进制和识别出的凭据会被拒绝。打开卡片后如何答复见[飞书差异提问](lark.md#diff-questions)。
+
+```bash
+dutydeck session ask "采用这份改动吗？" --request-id review-v1 \
+  --choices '[{"label":"采用","value":"accept"},{"label":"保留原样","value":"keep"}]' --diff-file change.diff
+```
+
+在 `review-v1` 仍待回答时，用同一飞书执行轮的凭证提交新版。指定新的请求编号，并用 `--supersedes` 指向旧编号。
+
+```bash
+dutydeck session ask "采用更新后的改动吗？" --request-id review-v2 --supersedes review-v1 \
+  --choices '[{"label":"采用","value":"accept"},{"label":"保留原样","value":"keep"}]' --diff-file change-v2.diff
+```
+
+有效替换会先关闭旧提问，再投递新版。即使新版未能送达，旧卡也无法提交。若旧提问已处理、已过期或属于其他轮次，新版不会发布。
 
 ADHD 飞书结构化确认仍沿用原来的 24 小时确认卡、点击后同会话新轮及 deferred 回执；它与普通提问返回原调用的语义不同。
 
