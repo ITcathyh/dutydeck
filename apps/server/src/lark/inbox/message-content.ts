@@ -1,3 +1,5 @@
+import { redactTraceText } from '../../platform/secret-redaction.js';
+import { randomUUID } from 'node:crypto';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
 export type LarkResourceType = 'image' | 'file';
@@ -14,6 +16,9 @@ export interface LarkMessageResource {
 export interface ParsedLarkMessage {
   text: string;
   resources: LarkMessageResource[];
+  /** 有代码时只允许开头的正文参与命令判定；空串也有意义。 */
+  commandPrefix?: string;
+  article?: boolean;
 }
 
 /**
@@ -27,6 +32,7 @@ export interface LarkMessageItemsFetcher {
 export interface ParseLarkMessageOptions {
   messageId?: string;
   fetchMessageItems?: LarkMessageItemsFetcher;
+  normalizePostText?: (text: string) => string;
 }
 
 const asRecord = (value: unknown): Record<string, any> | undefined => value && typeof value === 'object' && !Array.isArray(value)
@@ -85,6 +91,40 @@ const parseJson = (content: string): Record<string, any> | undefined => {
   catch { return undefined; }
 };
 
+// 只认卡片根上的原文链接。按钮、跳转组件和正文里的链接均不能替代它。
+function cardLink(card: Record<string, any> | undefined): string | undefined {
+  const value = card?.card_link?.url;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function safeArticleLink(value: string): boolean {
+  if (!/^https?:\/\/[^/]/i.test(value) || redactTraceText(value) !== value || /[\s\\<>"`\x00-\x1f]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || !url.hostname || /%(?![0-9a-f]{2})/i.test(value)) return false;
+    if (/(?:^|\/)(?:token|secret|password|access[-_]?token|api[-_]?key)[=/:]/i.test(decodeURIComponent(url.pathname))) return false;
+    const params = new URLSearchParams(url.hash.slice(1).replace(/^.*?\?/, ''));
+    for (const [key, item] of [...url.searchParams, ...params]) {
+      if (/(?:token|secret|password|passwd|credential|authorization|signature|api[-_]?key|access[-_]?key|^key$|^sig$|^auth$|^pwd$|^code$|^session(?:id)?$|^cookie$|^bearer$|^ticket$|^x-amz-security-token$)/i.test(key)
+        || /(?:[?&#](?:[^=&#]*token|secret|signature|api[-_]?key)=|^https?:\/\/[^/]*@)/i.test(item)) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+export function needsCardLink(raw: string) {
+  const card = parseJson(raw);
+  if (!card || cardLink(card)) return false;
+  const inner = typeof card.json_card === 'string' ? parseJson(card.json_card) : undefined;
+  return Boolean(inner && !cardLink(inner) || card.title && !card.elements?.length);
+}
+
+export function supplementCardLink(raw: string, alternate: string) {
+  const primary = parseJson(raw);
+  const link = cardLink(parseJson(alternate));
+  return primary && link && safeArticleLink(link) ? JSON.stringify({ ...primary, card_link: { url: link } }) : raw;
+}
+
 function resourceLabel(type: LarkResourceType, fileName?: string) {
   if (fileName?.trim()) return `${type === 'image' ? '图片' : '文件'}「${fileName.trim()}」`;
   return type === 'image' ? '图片' : '文件';
@@ -114,6 +154,9 @@ export async function parseLarkMessageContent(
     return `[${label}]`;
   };
 
+  // 把代码留到段落排版和提及替换之后再拼回。随机占位符避免与消息原文撞名。
+  const code: string[] = [];
+  let separator = '';
   const renderNode = (value: unknown): string => {
     if (typeof value === 'string') return value;
     if (Array.isArray(value)) return value.map(renderNode).filter(Boolean).join('');
@@ -121,6 +164,15 @@ export async function parseLarkMessageContent(
     if (!node) return '';
     const tag = String(node.tag ?? '');
     const property = asRecord(node.property);
+    if ((messageType === 'post' || messageType === 'rich_text') && (tag === 'code_block' || tag === 'code')) {
+      const source = String(node.text ?? node.content ?? property?.text ?? property?.content ?? '');
+      const language = String(node.language ?? property?.language ?? '');
+      const longest = (source.match(/`+/g) ?? []).reduce((length, run) => Math.max(length, run.length), 2);
+      const fence = '`'.repeat(longest + 1);
+      code.push(fence + (/^[a-zA-Z0-9_+#.-]{1,32}$/.test(language) ? language : '') + '\n' + source + '\n' + fence);
+      separator ||= randomUUID();
+      return '\n' + separator + '\n';
+    }
     if (tag === 'text' || tag === 'plain_text' || tag === 'markdown' || tag === 'code' || tag === 'code_block') {
       const content = node.text ?? node.content ?? property?.content ?? property?.text;
       if (content !== undefined && content !== null && typeof content !== 'object' && String(content) !== '') return String(content);
@@ -188,7 +240,12 @@ export async function parseLarkMessageContent(
       const marker = addResource('file', fileKey, descriptor.file_name ?? descriptor.name);
       if (marker) fileMarkers.push(marker);
     }
-    return { text: [title, ...paragraphs, ...fileMarkers].filter(Boolean).join('\n\n'), resources };
+    const rendered = [title, ...paragraphs, ...fileMarkers].filter(Boolean).join('\n\n');
+    const normalize = options.normalizePostText ?? (value => value);
+    if (!code.length) return { text: normalize(rendered), resources };
+    const parts = rendered.split(separator).map(normalize);
+    const text = parts.map((part, index) => part + (code[index] ?? '')).join('').trim();
+    return { text, resources, commandPrefix: parts[0]!.trim() };
   }
 
   if (messageType === 'interactive') {
@@ -221,6 +278,14 @@ export async function parseLarkMessageContent(
     const hasImages = imageKeys.length > 0 || resources.some(resource => resource.type === 'image');
     const unparsedBodyNotice = hasBodyElements && !body && !hasImages ? '（卡片正文未能解析，只读到标题）' : '';
     const sections = [title, subtitle, body, imageMarkers.join(' '), unparsedBodyNotice].filter(Boolean);
+    const article = cardLink(card) ?? cardLink(parsed);
+    if (article) {
+      const accepted = safeArticleLink(article);
+      const bodyText = sections.join('\n\n');
+      const text = accepted ? bodyText : bodyText.replaceAll(article, '[链接已隐藏]');
+      const link = accepted ? `原文链接（未读取，仅供参考） ${article}` : '原文链接不可用或包含访问凭据，已隐藏。';
+      return { text: [text, link].filter(Boolean).join('\n\n'), resources, article: true };
+    }
     return { text: sections.join('\n\n') || '收到一张没有可读文本的飞书卡片。', resources };
   }
 

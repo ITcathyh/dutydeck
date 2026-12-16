@@ -1,5 +1,6 @@
+import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
-import { errorMessage as errorText, type PromptPart } from '@dutydeck/shared';
+import { errorMessage as errorText, type ConfigRepository, type PromptPart } from '@dutydeck/shared';
 import { promptDigest } from '../../prompt/context.js';
 import { parseLarkMessageContent, type LarkMessageResource } from '../inbox/message-content.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -38,6 +39,7 @@ export interface CollectLarkTaskContextInput {
   readMessageIds?: string[];
   /** 本 Bot 的 app_id；给了才会读取同话题里其他 Bot 的结论。 */
   selfAppId?: string;
+  inboxStore?: ConfigRepository;
 }
 
 export interface CollectLarkTaskContextResult {
@@ -241,6 +243,7 @@ async function collectPeerBotConclusions(service: TaskContextService, threadId: 
 
 interface ParsedVerifiedMessage {
   text: string;
+  documentText: string;
   resources: SourcedResource[];
   messageIds: string[];
 }
@@ -274,6 +277,7 @@ async function parseVerifiedMessage(
     ? []
     : parsed.resources.map(resource => ({ ...resource, sourceMessageId: message.messageId }));
   const messageIds = [message.messageId];
+  const documentParts = parsed.article || message.messageType === 'merge_forward' ? [] : [parsed.text];
 
   // parseLarkMessageContent already renders the merge-forward tree. Parse its
   // verified direct children separately only to retain the real attachment
@@ -283,6 +287,7 @@ async function parseVerifiedMessage(
     const verifiedById = new Map(fetchedItems.map(item => [item.messageId, item]));
     for (const child of mergeForwardChildren(message.messageId, fetchedItems)) {
       const childParsed = await parseLarkMessageContent(child.messageType, child.rawContent, { messageId: child.messageId });
+      if (!childParsed.article) documentParts.push(childParsed.text);
       const ancestorMessageIds = childParsed.resources.length
         ? mergeForwardAncestorIds(message, child, verifiedById)
         : [];
@@ -294,7 +299,7 @@ async function parseVerifiedMessage(
     }
   }
 
-  return { text: parsed.text, resources, messageIds };
+  return { text: parsed.text, documentText: documentParts.join('\n'), resources, messageIds };
 }
 
 interface MaterialEntry {
@@ -406,6 +411,7 @@ async function collectReferencedParent(
   sources: LarkContextSource[],
   ingest: (message: LarkChatMessage, parsed: ParsedVerifiedMessage) => void,
   alreadyRead: boolean,
+  input: CollectLarkTaskContextInput,
   signal?: AbortSignal
 ) {
   const label = `引用消息 ${parentId}`;
@@ -416,6 +422,8 @@ async function collectReferencedParent(
     items = await service.getMessageItems(parentId);
     if (!items.length) throw new LarkServiceError('LARK_MESSAGE_NOT_FOUND', `Message ${parentId} not found`, 404);
     parent = items[0]!;
+    if (await isSideMessage(parent, input.selfAppId, input.inboxStore)) return;
+    if (parent.messageType === 'merge_forward') items = await withoutSideMessages(items, input.selfAppId, input.inboxStore);
   } catch (error) {
     signal?.throwIfAborted();
     const source = appendSourceError(sources, label, error, parentId);
@@ -474,7 +482,7 @@ export async function collectLarkTaskContext(input: CollectLarkTaskContextInput)
     materials.addMessage(source, parsed.text);
     for (const resource of parsed.resources) addResource(resource, resource.sourceMessageId);
     for (const messageId of parsed.messageIds) addRead(messageId);
-    for (const url of findDocumentUrls(parsed.text)) {
+    for (const url of findDocumentUrls(parsed.documentText)) {
       const key = documentKey(url);
       if (!documentUrlSet.has(key) && documentUrls.length < maxDocuments) {
         documentUrlSet.add(key);
@@ -495,11 +503,20 @@ export async function collectLarkTaskContext(input: CollectLarkTaskContextInput)
     documentUrls.push(url);
   }
 
+  if (event.messageType === 'interactive') {
+    const card = await parseLarkMessageContent('interactive', event.content);
+    if (card.article) {
+      const source = { messageId: currentMessageId, label: '文章卡片（未读取原文）' };
+      sources.push(source);
+      materials.addMessage(source, card.text);
+    }
+  }
+
   if (event.messageType === 'merge_forward') {
     let items: LarkChatMessage[] = [];
     let expansionError: LarkContextSource | undefined;
     try {
-      items = await service.getMessageItems(currentMessageId);
+      items = await withoutSideMessages(await service.getMessageItems(currentMessageId), input.selfAppId, input.inboxStore);
     } catch (error) {
       signal?.throwIfAborted();
       expansionError = appendSourceError(sources, messageLabel(currentMessageId), error, currentMessageId);
@@ -531,7 +548,7 @@ export async function collectLarkTaskContext(input: CollectLarkTaskContextInput)
 
   const parentId = trimMessageId(event.parentId);
   if (parentId) {
-    await collectReferencedParent(event, parentId, service, materials, sources, ingest, readSet.has(parentId), signal);
+    await collectReferencedParent(event, parentId, service, materials, sources, ingest, readSet.has(parentId), input, signal);
   }
 
   let nextCursor: LarkContextCursor | undefined = input.cursor;
@@ -564,7 +581,8 @@ export async function collectLarkTaskContext(input: CollectLarkTaskContextInput)
         // The API start_time is inclusive. Keep filtering by the local
         // millisecond/id watermark even when a page token is used.
         if (incrementalCursor && !isAfterCursor(message, incrementalCursor)) continue;
-        if (message.messageId === currentMessageId || message.deleted || isBotMessage(message) || readSet.has(message.messageId)) {
+        if (message.messageId === currentMessageId || message.deleted || isBotMessage(message) || readSet.has(message.messageId)
+          || await isSideMessage(message, input.selfAppId, input.inboxStore)) {
           lastProcessed = message;
           continue;
         }
@@ -580,7 +598,7 @@ export async function collectLarkTaskContext(input: CollectLarkTaskContextInput)
         let parsed: ParsedVerifiedMessage;
         if (message.messageType === 'merge_forward') {
           try {
-            const items = await service.getMessageItems(message.messageId);
+            const items = await withoutSideMessages(await service.getMessageItems(message.messageId), input.selfAppId, input.inboxStore);
             const verifiedItems = items.filter(item => childInScope(item, event.chatId, threadId));
             parsed = await parseVerifiedMessage(message, verifiedItems.length ? verifiedItems : undefined);
           } catch (error) {

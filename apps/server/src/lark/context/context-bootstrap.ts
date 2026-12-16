@@ -1,3 +1,4 @@
+import { isSideMessage } from '../inbox/side-question.js';
 import type { CollaborationRepository, CollaborationScope, CollaborationObservation } from '@dutydeck/shared';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkCardService, LarkChatMessage } from '../api/client.js';
@@ -30,6 +31,7 @@ export async function historicalObservation(scope: CollaborationScope, message: 
 
 export interface ContextBootstrapOptions {
   repository: CollaborationRepository;
+  inboxStore?: import('@dutydeck/shared').ConfigRepository;
   authorize(scope: CollaborationScope): Promise<boolean>;
   readConfig(appId: string, chatId?: string): Promise<StoredLarkConfig | undefined>;
   serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'listChatMessages'>;
@@ -99,6 +101,7 @@ export class LarkContextBootstrap {
         const result = await this.options.serviceFor(config).listChatMessages({ chatId: scope.chatId, order: 'asc', pageSize: 50, startTime: Math.floor(start / 1000), endTime: Math.floor(Date.parse(end) / 1000), ...(cursor ? { pageToken: cursor } : {}) });
         for (const message of result.items) {
           if (message.chatId && message.chatId !== scope.chatId) { missing.push('message_scope_mismatch'); continue; }
+          if (await isSideMessage(message, scope.appId, this.options.inboxStore)) continue;
           const observed = await historicalObservation(scope, message, now());
           if (!existingLive.has(message.messageId)) await repo.observe(observed);
           if (!lastEventAt || observed.occurredAt > lastEventAt) lastEventAt = observed.occurredAt;

@@ -1227,3 +1227,46 @@ describe('Lark card service', () => {
       .rejects.toMatchObject({ code: 'LARK_OPENAPI_ERROR', details: { upstreamCode: 99991672 } });
   });
 });
+
+it('publishes only allowlisted facts from successful serialized updates on the same card', async () => {
+  let outcome = 'ok';
+  let sent = '';
+  const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).includes('tenant_access_token')) return response({ code: 0, tenant_access_token: 'token', expire: 7200 });
+    if (String(input).endsWith('/images')) return response({ code: 0, data: { image_key: 'img_loading' } });
+    sent = JSON.parse(String(init?.body)).content;
+    return outcome === 'error' ? response({ code: 400, msg: 'rejected' }, 400)
+      : response({ code: 0, data: { message_id: outcome === 'ok' ? 'om_progress' : 'om_other' } });
+  });
+  const client = createLarkCardService(configured, fetcher as typeof fetch);
+  const onPublishedProgress = vi.fn();
+  const patch = (title: string) => client.update({
+    state: 'running', cardKind: 'process', messageId: 'om_progress', sideQuestionHelp: true, onPublishedProgress, elements: [
+      { tag: 'interactive_container', element_id: 'trace_group_1', elements: [
+        { tag: 'markdown', element_id: 'current_title', content: title },
+        { tag: 'markdown', element_id: 'current_now', content: '运行命令：secret' },
+        { tag: 'markdown', element_id: 'current_note', content: 'private note' }
+      ] },
+      { tag: 'markdown', element_id: 'background_work', content: '后台子任务运行中（2）' },
+      { tag: 'collapsible_panel', element_id: 'background_work_details', elements: [
+        { tag: 'markdown', content: '- 子 Agent · 运行中\n- 后台命令 · 失败\n- private note · 已停止' }
+      ] }
+    ]
+  });
+  try {
+    await patch('先检查登录');
+    expect(sent).toContain('问一句');
+    expect(sent).toContain('/btw');
+    expect(onPublishedProgress).toHaveBeenLastCalledWith({ phase: '先检查登录', background: '后台子任务运行中（2）\n- 子 Agent · 运行中\n- 后台命令 · 失败' });
+    await patch('不能公布…');
+    expect(onPublishedProgress).toHaveBeenLastCalledWith({ background: '后台子任务运行中（2）\n- 子 Agent · 运行中\n- 后台命令 · 失败' });
+    await patch('先检查' + '原文'.repeat(80000));
+    expect(sent).not.toContain('先检查');
+    expect(onPublishedProgress.mock.calls.at(-1)?.[0].phase).toBeUndefined();
+    outcome = 'error';
+    await expect(patch('未送达')).rejects.toThrow();
+    outcome = 'other';
+    await patch('其他卡');
+    expect(onPublishedProgress).toHaveBeenCalledTimes(3);
+  } finally { client.close(); }
+});

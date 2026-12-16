@@ -109,6 +109,12 @@ export async function updateTurnCard(
     return { delivered: false } as CardUpdateOutcome;
   }
   if (frame.timer) { clearTimeout(frame.timer); frame.timer = undefined; }
+  const taskId = task.runtimeTaskId;
+  const cardId = task.cardMessageId;
+  const attemptId = task.events.at(-1)?.attemptId;
+  // 修补帧复用上次内容。只沿用本轮有确切归属的字段，不能把旧快照认成新尝试。
+  const identified = taskId && attemptId && state === 'running'
+    && task.events.every(item => item.taskId === taskId && item.attemptId === attemptId);
   let elements: LarkCardElement[] = boundLarkCardElements(renderLarkProcessElements(task.events, config, terminal));
   const turnOptions = recovery && state === 'queued' ? await queuedTurns.queuedTurnOptions(task, recovery, queueTasks, queuedAhead).catch(error => {
     coordinator.log.warn({ error, taskId: task.id }, '读取排队卡的插队与审批信息失败，本帧按普通排队卡呈现'); return undefined;
@@ -187,6 +193,17 @@ export async function updateTurnCard(
   const outcome = await processCard!.update({
     ...cardContext,
     cardKind: 'process',
+    ...(state === 'running' && event.senderType === 'user' && event.senderOpenId && typeof coordinator.runtime.getTasks === 'function'
+      && typeof coordinator.runtime.getAcceptedTask === 'function' && taskId ? { sideQuestionHelp: true } : {}),
+    ...(identified ? { onPublishedProgress: (progress: import('../api/types.js').PublishedProgress, repaired?: boolean) => {
+      if (turnObsolete() || task.runtimeTaskId !== taskId || task.cardMessageId !== cardId) return;
+      const previous = task.publishedProgress;
+      if (repaired && (previous?.taskId !== taskId || previous.cardId !== cardId
+        || previous.turn !== currentTurn || previous.attemptId !== attemptId)) return;
+      task.publishedProgress = { taskId, attemptId, cardId, turn: currentTurn, at: new Date().toISOString(),
+        ...(!repaired ? progress : Object.fromEntries(Object.entries(progress).filter(([key, value]) =>
+          previous?.[key as keyof typeof progress] === value))) };
+    } } : {}),
     messageId: task.cardMessageId!,
     permissionMode: larkPermissionMode(config),
     state,

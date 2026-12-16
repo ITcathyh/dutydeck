@@ -156,7 +156,7 @@ export function larkCommandCapabilities(runtime: unknown): LarkCommandCapabiliti
 // 命令注册表
 // ---------------------------------------------------------------------------
 
-export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke';
+export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'btw' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke';
 
 export interface LarkCommandDefinition {
   name: LarkCommandName;
@@ -228,6 +228,14 @@ export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
     mutating: false,
     requires: capabilities => capabilities.getSession,
     unavailableReason: '当前 Dutydeck 运行时无法读取会话状态（缺少 getSession），/status 给不出真实状态，已停用。'
+  },
+  {
+    name: 'btw',
+    summary: '查询本轮公开进度、等待原因或后台工作，不改变任务',
+    usage: '/btw [问题]',
+    mutating: false,
+    requires: capabilities => capabilities.getTasks && capabilities.getSession,
+    unavailableReason: '当前无法核对执行中的任务，暂不支持旁问。'
   },
   {
     name: 'cancel', execute: async ctx => (await import('../handlers/task-commands.js')).handleCancel(ctx),
@@ -478,7 +486,7 @@ const denyNotAllowlisted = (name: string) =>
   `当前账号不在机器人白名单中，无法执行 /${name}。请联系机器人管理员把你加入白名单后重试。`;
 
 /** 改权限、改会话记忆、回答或审批工具调用、发布应用：受信机器人也不能执行。 */
-const humanOnlyCommands: ReadonlySet<LarkCommandName> = new Set(['grant', 'revoke', 'repair', 'answer', 'approve', 'reject', 'remember', 'forget']);
+const humanOnlyCommands: ReadonlySet<LarkCommandName> = new Set(['btw', 'grant', 'revoke', 'repair', 'answer', 'approve', 'reject', 'remember', 'forget']);
 
 const denyBotOperator = (name: string) =>
   `不受信的协作机器人不能执行 /${name}：改变会话状态的命令仅限白名单内的人类成员和受信机器人（在本机器人的机器人白名单里，或是同一 Dutydeck 托管、在本群开了群工具的机器人）。请改由人工在飞书中发送该命令。`;

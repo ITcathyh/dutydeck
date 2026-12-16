@@ -69,6 +69,7 @@ export type LarkTask = {
   state: LarkTaskState;
   events: AgentEvent[];
   lastSuccessfulElements?: LarkCardElement[];
+  publishedProgress?: import('./turn-record.js').PersistedLarkCardTask['published_progress'];
   sessionId?: string;
   cardMessageId?: string;
   runtimeTaskId?: string;

@@ -51,7 +51,7 @@ export async function pluginDoctorChecks(dataDir: string, builtinRoot?: string):
     if (quarantine) { checks.push({ id, label, level: 'fail', detail: quarantineDetail(quarantine), remedy: quarantineRemedy(entry.name), command: `dutydeck plugin enable ${entry.name}` }); continue; }
     if (builtinNames.has(entry.name)) { checks.push({ id: `${id}.external`, label, level: 'warn', detail: `和内置插件 ${entry.name} 同名，不会加载`, remedy: '卸载后改名重新安装。', command: `dutydeck plugin uninstall ${entry.name}` }); continue; }
     try {
-      const plugin = await loadPluginDirectory(store.pluginDir(entry.name));
+      const plugin = await store.loadActiveDirectory(entry.name, entry);
       if (plugin.manifest.name !== entry.name) throw new Error(`目录里的插件名是 ${plugin.manifest.name}，与锁文件记录的 ${entry.name} 不一致`);
       const untrusted = plugin.capabilities.filter(capability => !entry.trustedCapabilities.includes(capability));
       if (untrusted.length) {

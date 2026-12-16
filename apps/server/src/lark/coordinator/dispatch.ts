@@ -522,7 +522,7 @@ export class LarkCoordinatorDispatch {
         else {
           let context: Awaited<ReturnType<typeof collectLarkTaskContext>>;
           try {
-            context = await withLarkContextReadTimeout(signal => collectLarkTaskContext({ event, prompt: planTask ?? prompt, resources: task.resources, service: this.state.service, selfAppId: config.appId, ...previous, signal }), '话题上下文读取', undefined, task.contextReadAbort?.signal);
+            context = await withLarkContextReadTimeout(signal => collectLarkTaskContext({ event, prompt: planTask ?? prompt, resources: task.resources, service: this.state.service, selfAppId: config.appId, inboxStore: this.state.workflowOptions.store, ...previous, signal }), '话题上下文读取', undefined, task.contextReadAbort?.signal);
           } catch (error) { await failContextRead(error, session); return; }
           if (turnObsolete() || await supersededOrCancelled(session)) return;
           materialPrompt = context.agentPrompt;

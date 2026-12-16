@@ -36,7 +36,7 @@ export class PluginCommandRegistry {
     this.commands = plugins.flatMap(plugin => plugin.commands.map(command => ({
       ...command, plugin: plugin.name, scope: plugin.scope,
       qualifiedName: `${plugin.name}:${command.name}`,
-      shortNameAvailable: counts.get(command.name) === 1 && !AGENT_NATIVE_COMMANDS.has(command.name)
+      shortNameAvailable: command.name !== 'btw' && counts.get(command.name) === 1 && !AGENT_NATIVE_COMMANDS.has(command.name)
     })));
   }
 

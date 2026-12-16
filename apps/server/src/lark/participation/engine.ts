@@ -319,7 +319,8 @@ export class LarkGroupParticipation {
     if (human) {
       parsedContent = await parseLarkMessageContent(event.messageType, event.content, { messageId: larkMessageAnchor(event) }).catch(() => undefined);
       const text = parsedContent?.text ?? '';
-      const result = await this.corrections(scope, event, config, text, input);
+      const result = parsedContent?.commandPrefix !== undefined
+        ? { handled: false, intrusive: false } : await this.corrections(scope, event, config, text, input);
       if (result.handled) return { enabled: true, instructions: '', handled: true };
       intrusive = result.intrusive;
     } else if (bot && !self) {

@@ -139,23 +139,29 @@ export async function parsePrompt(event: LarkMessageEvent, botOpenId?: string) {
   const content = event.messageType === 'post' || event.messageType === 'rich_text'
     ? markSelfRichTextMentions(event.content, botOpenId)
     : event.content;
-  const parsed = await parseLarkMessageContent(event.messageType, content, {
-    messageId: larkMessageAnchor(event)
-  });
-  let text = removeMentionToken(parsed.text, selfMentionMarker);
-  // 飞书 text 消息用 mention key 占位。按 key 长度倒序替换，避免 @_user_1
-  // 先破坏 @_user_10；只有 open_id 精确等于当前 bot 的占位才删除。
-  for (const mention of [...event.mentions].sort((left, right) => right.key.length - left.key.length)) {
-    const key = mention.key?.trim();
-    if (!key) continue;
-    if (botOpenId && mention.openId === botOpenId) {
-      text = removeMentionToken(text, key);
-      continue;
+  const normalize = (value: string) => {
+    let text = removeMentionToken(value, selfMentionMarker);
+    // 飞书 text 消息用 mention key 占位。按 key 长度倒序替换，避免 @_user_1
+    // 先破坏 @_user_10；只有 open_id 精确等于当前 bot 的占位才删除。
+    for (const mention of [...event.mentions].sort((left, right) => right.key.length - left.key.length)) {
+      const key = mention.key?.trim();
+      if (!key) continue;
+      if (botOpenId && mention.openId === botOpenId) {
+        text = removeMentionToken(text, key);
+        continue;
+      }
+      const name = mention.name?.trim();
+      text = text.replaceAll(key, name ? `@${name}` : key);
     }
-    const name = mention.name?.trim();
-    text = text.replaceAll(key, name ? `@${name}` : key);
-  }
-  return { prompt: text.trim(), resources: parsed.resources };
+    return text;
+  };
+  const rich = event.messageType === 'post' || event.messageType === 'rich_text';
+  const parsed = await parseLarkMessageContent(event.messageType, content, {
+    messageId: larkMessageAnchor(event), normalizePostText: normalize
+  });
+  if (parsed.article) return { prompt: '收到一张文章卡片，内容仅供参考。', resources: parsed.resources, commandPrefix: '' };
+  const text = rich ? parsed.text : normalize(parsed.text);
+  return { prompt: text.trim(), resources: parsed.resources, commandPrefix: parsed.commandPrefix };
 }
 
 const resourceExtensions: Record<string, string> = {

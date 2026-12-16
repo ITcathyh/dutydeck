@@ -1,3 +1,4 @@
+import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import type { CollaborationScope, CollaborationSnapshot, ParticipationLevel } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkChatMessage } from '../api/client.js';
@@ -51,7 +52,7 @@ export class ParticipationFactsReader {
       if (!service.getMessage) return undefined;
       try {
         const message = await service.getMessage(messageId);
-        return message.chatId && message.chatId !== event.chatId ? undefined : message;
+        return message.chatId && message.chatId !== event.chatId || await isSideMessage(message, config.appId, this.options.inboxStore) ? undefined : message;
       } catch (error) { this.options.log?.warn({ error, scope, messageId }, '读取被回复的消息失败'); return undefined; }
     };
     // 话题里的消息默认挂在根消息下，引用了话题内另一条消息才算回复。
@@ -99,7 +100,7 @@ export class ParticipationFactsReader {
     try {
       for (let page = 0; page < THREAD_CLAIM_PAGES; page++) {
         const result = await service.listChatMessages({ threadId, order: 'asc', pageSize: 50, ...(pageToken ? { pageToken } : {}) });
-        if (result.items.some(item => !item.deleted && isBotMessage(item) && !isSelfMessage(item, config.appId, botOpenId) && !sources.has(item.sender.id ?? ''))) {
+        if ((await withoutSideMessages(result.items, config.appId, this.options.inboxStore)).some(item => !item.deleted && isBotMessage(item) && !isSelfMessage(item, config.appId, botOpenId) && !sources.has(item.sender.id ?? ''))) {
           return { threadClaimedByOther: true, threadClaimEvidence: 'complete' };
         }
         if (!result.hasMore) return { threadClaimedByOther: false, threadClaimEvidence: 'complete' };
@@ -148,6 +149,7 @@ export class ParticipationFactsReader {
     let items: LarkChatMessage[];
     try {
       items = (await this.options.serviceFor(config).listChatMessages({ ...(event.threadId ? { threadId: event.threadId } : { chatId: event.chatId }), order: 'desc', pageSize: 20 })).items;
+      items = await withoutSideMessages(items, config.appId, this.options.inboxStore);
     } catch (error) { this.options.log?.warn({ error, chatId: event.chatId }, '读取最近消息失败'); return {}; }
     const occurred = Date.parse(observation.occurredAt);
     const at = occurred > 0 ? occurred : Date.parse(observation.receivedAt);

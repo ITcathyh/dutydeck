@@ -1,3 +1,4 @@
+import { isSideMessage } from '../inbox/side-question.js';
 import { createHash } from 'node:crypto';
 import { RuntimeError, type CollaborationObservation, type CollaborationRepository, type CollaborationScope, type CollaborationTeamContext } from '@dutydeck/shared';
 import { historicalObservation } from '../context/context-bootstrap.js';
@@ -7,6 +8,7 @@ import { relevance } from '../../memory/text-relevance.js';
 
 interface ReaderOptions {
   repository: CollaborationRepository;
+  inboxStore?: import('@dutydeck/shared').ConfigRepository;
   readConfig(appId: string): Promise<StoredLarkConfig | undefined>;
   serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'listChats' | 'listChatMessages'>;
   canRead(scope: CollaborationScope): Promise<boolean>;
@@ -135,6 +137,7 @@ export class LarkTeamContextReader {
         for (const item of candidate.observations) observations.set(key(item), item);
         for (const message of page.items) {
           if (message.chatId && message.chatId !== candidate.scope.chatId) { source.missing.push('message_scope_mismatch'); continue; }
+          if (await isSideMessage(message, candidate.scope.appId, this.options.inboxStore)) continue;
           const item = { ...await historicalObservation(candidate.scope, message, at), id: identity(candidate.scope, message.messageId), sequence: 1, revision: 1 };
           observations.set(key(item), item);
         }

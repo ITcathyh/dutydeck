@@ -494,3 +494,43 @@ describe('转发卡片里的图片', () => {
     });
   });
 });
+
+describe('post code boundaries', () => {
+  it.each(['post', 'rich_text'])('keeps indentation, empty lines, nested fences and resources in %s', async type => {
+    const source = '   /stop\n\n  ````\n  @_user_1\n';
+    const parsed = await parseLarkMessageContent(type, JSON.stringify({ zh_cn: { content_v2: [
+      [{ tag: 'text', text: '解释下面的命令' }, { tag: 'img', image_key: 'img_one' }],
+      [{ tag: 'code_block', language: 'c++', text: source }],
+      [{ tag: 'file', file_key: 'other' }, { tag: 'code_block', language: 'js\n/stop', text: '停' }]
+    ] } }), { normalizePostText: text => text.replaceAll('@_user_1', '') });
+    expect(parsed.text).toBe('解释下面的命令[图片]\n\n`````c++\n' + source + '\n`````\n\n[文件]\n```\n停\n```');
+    expect(parsed.commandPrefix).toBe('解释下面的命令[图片]');
+    expect(parsed.resources.map(item => item.key)).toEqual(['img_one', 'other']);
+  });
+});
+
+describe('文章卡只读根链接', () => {
+  it('preserves query parameters across the event, raw card and merge forward', async () => {
+    const url = 'https://example.invalid/a?a=1&b=2';
+    const card = { title: '示例文章', card_link: { url }, elements: [{ tag: 'button', url: 'https://example.invalid/action' }] };
+    const content = JSON.stringify(card);
+    const direct = await parseLarkMessageContent('interactive', content);
+    expect(direct.text).toContain(url);
+    expect(direct.text).not.toContain('/action');
+    expect(await parseLarkMessageContent('interactive', JSON.stringify({ json_card: content }))).toEqual(direct);
+    const forwarded = await parseLarkMessageContent('merge_forward', '{}', {
+      messageId: 'om_parent', fetchMessageItems: async () => [
+        { messageId: 'om_child', upperMessageId: 'om_parent', messageType: 'interactive', content }
+      ]
+    });
+    expect(forwarded.text).toBe(direct.text);
+  });
+  it.each(['javascript:example', 'https://user:private@example.invalid/', 'https://example.invalid/a?access_token=private',
+    'https://example.invalid/a#api_key=private', 'https://example.invalid/?X-Amz-Signature=private', 'https://example.invalid/?%74oken=private',
+    '/path', 'https:///private', 'https://example.invalid/token/private', 'https://example.invalid/?ticket=private', 'file:///private', 'https://example.invalid/?redirect=https%3A%2F%2Fexample.invalid%2F%3Ftoken%3Dprivate'
+  ])('does not pass through %s', async url => {
+    const card = await parseLarkMessageContent('interactive', JSON.stringify({ title: '文章', card_link: { url } }));
+    expect(card.text).not.toContain(url);
+    expect(card.text).toContain('已隐藏');
+  });
+});

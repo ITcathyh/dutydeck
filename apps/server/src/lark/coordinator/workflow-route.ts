@@ -1,3 +1,4 @@
+import { isSideMessage } from '../inbox/side-question.js';
 import type { CoordinatorState } from './state.js';
 import type { WorkflowServices } from '../handlers/service-context.js';
 import { answer as answerWorkflow } from '../handlers/workflow-commands.js';
@@ -236,13 +237,15 @@ export class LarkWorkflowRoutes {
       // 续接了发起人顶层会话的话题没有自己的会话，按它续接的那个会话算。
       if (!await this.state.groupManager.hasActiveSession(config, event, scopeId) && !await this.threadContinuation(event, config, scopeId)) return false;
       const root = await this.state.service.getMessage(rootId);
-      if (root.messageId !== rootId || root.chatId !== event.chatId || root.deleted || root.sender.type !== 'user' || root.sender.id !== event.senderOpenId) return false;
+      if (root.messageId !== rootId || root.chatId !== event.chatId || root.deleted || root.sender.type !== 'user' || root.sender.id !== event.senderOpenId
+        || await isSideMessage(root, config.appId, this.state.workflowOptions.store)) return false;
       // 话题会话本身证明机器人接过这个话题；普通群按人归属的会话证明不了，根消息必须是 @ 本机器人的请求。
       // 消息读取接口把被 @ 的机器人报成 app_id，实时事件里才是 open_id，两种都认。
       if (!event.threadId?.trim() && !root.mentions.some(mention => mention.id === this.state.botOpenId || mention.idType === 'app_id' && mention.id === config.appId)) return false;
       if (!parentId || parentId === rootId) return true;
       const parent = await this.state.service.getMessage(parentId);
       return parent.messageId === parentId && parent.chatId === event.chatId && !parent.deleted
+        && !await isSideMessage(parent, config.appId, this.state.workflowOptions.store)
         && ['app', 'bot'].includes(parent.sender.type ?? '') && (parent.sender.id === config.appId || parent.sender.id === this.state.botOpenId);
     } catch (error) { if (durable) throw error; return false; }
   }

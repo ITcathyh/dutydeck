@@ -1,3 +1,4 @@
+import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import { participationLevelLabels, resolveScenarioParams, scenarioTriggerSources, type CollaborationScope, type ParticipationLevel, type ScenarioBotRef } from '@dutydeck/shared';
 import { jsonSha256 as digest } from '../../platform/hash.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
@@ -180,12 +181,13 @@ export class ParticipationIntents {
     for (const anchor of new Set([event.parentId, event.rootId])) {
       if (!anchor || anchor === event.messageId || !service.getMessage) continue;
       const message = await service.getMessage(anchor).catch(() => undefined);
-      if (message && otherBot(message)) return { chosen: [source(message.sender.id!)], others: [] };
+      if (message && otherBot(message) && !await isSideMessage(message, config.appId, this.options.inboxStore)) return { chosen: [source(message.sender.id!)], others: [] };
     }
     if (existing.length) return { chosen: existing, others: [] };
     let recent: LarkChatMessage[];
     try {
       recent = (await service.listChatMessages({ chatId: event.chatId, order: 'desc', pageSize: 50 })).items;
+      recent = await withoutSideMessages(recent, config.appId, this.options.inboxStore);
     } catch (error) {
       return { chosen: [], others: [], historyFailure: scenarioHistoryFailure(error) };
     }

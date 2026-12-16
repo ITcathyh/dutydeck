@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +24,30 @@ describe('PluginHost', () => {
     store = new PluginStore(dataDir);
   });
   afterEach(async () => { vi.restoreAllMocks(); await rm(temp, { recursive: true, force: true }); });
+
+  it('keeps an existing scoped /plugin:btw across restarts, but rejects new installs and releases the short name on upgrade', async () => {
+    const source = join(temp, 'side');
+    await writePlugin(source, { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'side' }), 'commands/btw.md': '旧模板 $ARGUMENTS' });
+    await expect(store.install(source)).rejects.toThrow('/btw 是 Dutydeck 内置命令');
+    const old = { name: 'side', source: { kind: 'local', spec: source }, resolved: {}, scope: 'bot:cli_allowed', enabled: true,
+      trustedCapabilities: [], installedAt: '2026-01-01', updatedAt: '2026-01-01' };
+    await writePlugin(join(store.pluginsDir, 'side'), { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'side' }), 'commands/btw.md': '旧模板 $ARGUMENTS' });
+    await writeFile(join(store.pluginsDir, 'plugins.lock.json'), JSON.stringify({ version: 1, plugins: { side: old } }));
+    for (let i = 0; i < 2; i++) {
+      const host = await PluginHost.load({ dataDir });
+      try {
+        expect(host.diagnostics).toEqual([]);
+        expect(host.commands.expand('/btw 进度', { botAppId: 'cli_allowed' })).toBeUndefined();
+        expect(host.commands.expand('/side:btw 进度', { botAppId: 'cli_other' })).toBeUndefined();
+        expect(host.commands.expand('/side:btw 进度', { botAppId: 'cli_allowed' })).toBe('旧模板 进度');
+      } finally { await host.dispose(); }
+    }
+    await rm(join(source, 'commands/btw.md'));
+    await writePlugin(source, { 'commands/newname.md': '改名' });
+    await store.update('side', { yes: true });
+    await store.activate('side');
+    expect((await store.loadActiveDirectory('side')).commands.map(command => command.name)).toEqual(['newname']);
+  });
 
   it('changes nothing when no plugin is installed', async () => {
     const loaded = await loadDaemonPlugins({ DUTYDECK_DATABASE_URL: join(dataDir, 'dutydeck.db') });

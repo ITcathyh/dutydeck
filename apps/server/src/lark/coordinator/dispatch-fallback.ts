@@ -1,3 +1,4 @@
+import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import type { CoordinatorState } from './state.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import { validateLarkLaunchOptions, type LarkLaunchOptions } from '../session/new-session.js';
@@ -45,7 +46,8 @@ export class LarkDispatchFallback {
         signal?.throwIfAborted();
         if (original.messageId === referenceId && original.chatId === event.chatId && !original.deleted
           && original.sender.type === 'user' && original.sender.idType === 'open_id' && original.sender.id === event.senderOpenId
-          && ['text', 'post', 'rich_text'].includes(original.messageType)) {
+          && ['text', 'post', 'rich_text'].includes(original.messageType)
+          && !await isSideMessage(original, appId, this.state.workflowOptions.store)) {
           const { prompt } = await parsePrompt({
             ...event, messageId: original.messageId, replyMessageId: undefined, messageType: original.messageType, content: original.rawContent,
             mentions: original.mentions.map(mention => ({
@@ -71,7 +73,7 @@ export class LarkDispatchFallback {
         order: 'desc'
       }, signal);
       signal?.throwIfAborted();
-      const messages = result.items
+      const messages = (await withoutSideMessages(result.items, appId, this.state.workflowOptions.store))
         .filter(item => item.messageId !== event.messageId && !item.deleted)
         .sort((a, b) => Number(a.createTime) - Number(b.createTime));
       if (!messages.length) return fallback;
