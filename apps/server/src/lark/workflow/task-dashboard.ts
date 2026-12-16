@@ -343,7 +343,9 @@ function viewTabs(view: LarkTaskDashboardView) {
 }
 
 export function buildPendingLarkTaskDashboard(
-  decisions: LarkTaskDashboardDecision[], page: number, partial: boolean, openRequest?: string
+  decisions: LarkTaskDashboardDecision[], page: number, { partial, undelivered, openRequest }: {
+    partial?: boolean; undelivered?: boolean; openRequest?: string;
+  }
 ): LarkTaskDashboardResult {
   const totalPages = Math.max(1, Math.ceil(decisions.length / MAX_DECISION_ROWS));
   const openIndex = openRequest === undefined ? -1 : decisions.findIndex(decision => decision.requestId === openRequest);
@@ -352,8 +354,9 @@ export function buildPendingLarkTaskDashboard(
     viewTabs('pending'),
     markdownElement('task_dashboard_pending', decisions.length
       ? `**待我处理** · 第 ${currentPage}/${totalPages} 页 · 已找到 ${decisions.length} 项`
-      : partial ? '**待我处理**' : '暂无待你处理的请求。'),
-    ...(partial ? [markdownElement('task_dashboard_partial', '部分来源暂不可读，请稍后刷新。')] : [])
+      : partial || undelivered ? '**待我处理**' : '暂无待你处理的请求。'),
+    ...(partial ? [markdownElement('task_dashboard_partial', '部分来源暂不可读，请稍后刷新。')] : []),
+    ...(undelivered ? [markdownElement('task_dashboard_undelivered', '部分请求尚未完整送达，暂不能作答。')] : [])
   ];
   const pageDecisions = decisions.slice((currentPage - 1) * MAX_DECISION_ROWS, currentPage * MAX_DECISION_ROWS);
   pageDecisions.forEach((decision, index) => {

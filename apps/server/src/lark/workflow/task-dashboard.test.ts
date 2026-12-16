@@ -483,7 +483,7 @@ it('定位请求时使用实时排序，前面的请求处理后仍能回到原�
   const rows: LarkTaskDashboardDecision[] = Array.from({ length: 6 }, (_, index) =>
     ({ requestId: `request-${index}`, kind: 'question', title: '测试事项' }));
   const moved = { ...rows[4]!, url: 'https://applink.feishu.cn/example/request-4', linkLabel: '打开原请求卡片' };
-  const { page, elements } = buildPendingLarkTaskDashboard([...rows.slice(0, 4), moved, rows[5]!], 2, false, moved.requestId);
+  const { page, elements } = buildPendingLarkTaskDashboard([...rows.slice(0, 4), moved, rows[5]!], 2, { openRequest: moved.requestId });
   expect(page).toBe(1);
   expect(JSON.stringify(elements)).toContain('[打开原请求卡片](https://applink.feishu.cn/example/request-4)');
   expect(elements.some(element => element.element_id === 'task_dashboard_unavailable')).toBe(false);

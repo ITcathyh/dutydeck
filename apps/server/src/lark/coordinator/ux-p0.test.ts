@@ -21,6 +21,7 @@ import { readTaskAuthorization } from '../../tasks/authorization.js';
 import { MattersService } from '../../work/matters.js';
 import { queryDispositions } from '../inbox/disposition.js';
 import { createRelayAskStore } from '../../relay/ask-store.js';
+import { createRelayContinuationChecker } from '../../relay/routes.js';
 import { LarkMessageCoordinator, larkTaskTitle } from './coordinator.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { LarkGroupParticipation } from '../participation/group-participation.js';
@@ -619,6 +620,79 @@ describe('私聊 /tasks', () => {
       expect((await restored.handleAction({ dutydeck_workflow: 'answer', request_id: last.id, generation: last.boot, answer: '继续' },
         'ou_alice', { messageId: last.cardId, chatId: 'oc_other' })).type).toBe('error');
     } finally { restored.stop(); }
+  });
+
+  it('差异附件超时的提问不计入私聊待办，完整送达的原卡仍可定位和作答', async () => {
+    const h = await harness('hang');
+    const origin = event('om_diff_origin', '等待改动复核');
+    await h.coordinator.handle(origin, h.config);
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    const sessionId = h.coordinator.parts.state.tasks.get(origin.messageId)!.sessionId!;
+    const owner = h.runtime.getActiveTaskContext(sessionId)!;
+    expect(owner.taskId).toBeTruthy();
+    h.broker.setContinuationChecker(createRelayContinuationChecker(h.runtime));
+    const reply = h.service.reply.getMockImplementation()!;
+    h.service.reply.mockImplementation(async input => ({ ...await reply(input), chatId: origin.chatId }));
+    h.service.replyFile.mockRejectedValueOnce(new Error('attachment timeout'));
+    const shortDiff = '--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new\n';
+    const register = (requestId: string, diff: string) => h.broker.register({
+      sessionId, requestId, diff, question: '要采用此改动吗？', choices: [{ label: '采用', value: 'apply' }], timeoutMs: 60_000
+    }, owner);
+    const timedOut = register('timed-out-review', shortDiff.replace('new', '文'.repeat(12_000)));
+    await vi.waitFor(() => expect(h.service.replyFile).toHaveBeenCalledOnce());
+    const answer = register('delivered-review', shortDiff);
+    const { missing, delivered } = await vi.waitFor(async () => {
+      const interactions = (await h.interactions()).filter(record => record.diffDigest);
+      expect(interactions).toHaveLength(2);
+      const missing = interactions.find(record => !record.cardId)!;
+      const delivered = interactions.find(record => record.cardId)!;
+      expect(missing).toMatchObject({ state: 'pending', relayDeliveryStartedAt: expect.any(String) });
+      expect(delivered).toMatchObject({ state: 'pending' });
+      return { missing, delivered };
+    });
+    expect(await h.broker.result(sessionId, 'timed-out-review')).toMatchObject({ id: missing.nativeId, status: 'pending', continuation: 'available' });
+    await expect(h.broker.answer(missing.nativeId, 'apply')).rejects.toMatchObject({ code: 'RELAY_DIFF_REVIEW_REQUIRED' });
+
+    const dm = event('om_diff_dashboard', '/tasks', {
+      chatId: 'oc_private', chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: []
+    });
+    await h.coordinator.handle(dm, h.config);
+    const [messageId, initial] = [...h.cards].find(([, card]) => card.taskId === dm.messageId)!;
+    const click = (value: Record<string, unknown>) => h.coordinator.handleAction(value, 'ou_alice', { messageId, chatId: dm.chatId });
+    const current = () => h.cards.get(messageId);
+    const pending = callbackValues(initial).find(value => value.view === 'pending')!;
+    await click(pending);
+    const open = await vi.waitFor(() => {
+      const buttons = callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open');
+      expect(buttons).toEqual([expect.objectContaining({ request_id: delivered.id })]);
+      expect(JSON.stringify(current())).toContain('已找到 1 项');
+      expect(JSON.stringify(current())).toContain('部分请求尚未完整送达');
+      return buttons[0]!;
+    });
+    h.service.getMessage.mockImplementation(async id => ({
+      messageId: id, chatId: origin.chatId, threadId: origin.threadId!, messageType: 'interactive',
+      rawContent: '', sender: { type: 'app', id: h.config.appId }, mentions: []
+    }));
+    await click(open);
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('[打开原请求卡片]'));
+    expect(h.service.getMessageLink).toHaveBeenCalledExactlyOnceWith(delivered.cardId);
+    await click({ ...open, request_id: missing.id });
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('该请求已处理、过期或当前不可查看'));
+    expect(JSON.stringify(current())).not.toContain('[回原话题]');
+    expect(h.service.getMessageLink).toHaveBeenCalledTimes(1);
+
+    expect(await h.coordinator.handleAction({ dutydeck_workflow: 'answer', request_id: missing.id, generation: missing.boot, answer: 'apply' },
+      'ou_alice', { messageId: delivered.cardId, chatId: origin.chatId })).toMatchObject({ type: 'error' });
+    await h.coordinator.handle(event('om_diff_answer', '采用', { parentId: delivered.cardId }), h.config);
+    await expect(answer).resolves.toMatchObject({ status: 'answered', answer: 'apply' });
+
+    h.service.listChatMembers.mockResolvedValue({ items: [], hasMore: false });
+    await click(pending);
+    await vi.waitFor(() => expect(JSON.stringify(current())).toContain('暂无待你处理的请求'));
+    expect(JSON.stringify(current())).not.toContain('部分请求尚未完整送达');
+    expect(h.service.replyFile).toHaveBeenCalledOnce();
+    await h.broker.cancelSession(sessionId, 'test cleanup');
+    await expect(timedOut).resolves.toMatchObject({ status: 'cancelled' });
   });
 
   it('权限第三页读完前回执，合并重复翻页并等已发的旧 PATCH 完成', async () => {

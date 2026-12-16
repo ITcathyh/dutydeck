@@ -83,6 +83,7 @@ export class LarkWorkflowRoutes {
     if (!actor) throw new LarkServiceError('LARK_IDENTITY_REQUIRED', '缺少当前成员身份。', 403);
     const workflows = this.parts.core.workflows;
     let partial = false;
+    let undelivered = false;
     const unreadable = (error: unknown) => {
       partial = true;
       this.state.log.warn({ error }, '读取任务看板的待处理请求失败');
@@ -110,6 +111,10 @@ export class LarkWorkflowRoutes {
         if (record.kind === 'result' || !await visible(record)) return undefined;
         const session = await this.state.runtime.getSession(record.sessionId);
         if (!session || session.archivedAt) return undefined;
+        if (record.diffDigest && !record.cardId) {
+          undelivered = true;
+          return undefined;
+        }
         const at = Date.parse(record.cardCreatedAt ?? record.updatedAt);
         const group = record.event.chatType === 'group';
         const title = group ? privateGroupTaskTitle(session) : session.name || record.taskName || '私聊任务';
@@ -130,7 +135,7 @@ export class LarkWorkflowRoutes {
     })).filter(row => row !== undefined);
     rows.push(...await this.pendingWorkDecisions(event, config, actor, now, chatName, unreadable, openRequest));
     rows.sort((a, b) => (b.waitingMs ?? -1) - (a.waitingMs ?? -1) || a.requestId!.localeCompare(b.requestId!));
-    return buildPendingLarkTaskDashboard(rows, page, partial, openRequest).elements;
+    return buildPendingLarkTaskDashboard(rows, page, { partial, undelivered, openRequest }).elements;
   }
 
   private async pendingWorkDecisions(event: LarkMessageEvent, config: StoredLarkConfig, actor: string, now: number,
