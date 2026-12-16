@@ -197,3 +197,93 @@ it.each([
   const stored = (await h.runtime.getEvents(h.sent[0]!.sessionId)).find(event => event.type === 'error');
   expect(String((stored?.data as { message?: unknown }).message).includes('重置后回复「继续」')).toBe(limit === subscriptionLimit);
 });
+
+it.each(['command', 'button'] as const)('stops quota handoff from the original topic via %s with no replay on restart', async entry => {
+  const h = await setup([subscriptionLimit], true);
+  const id = 'om_quota';
+  let release!: () => void;
+  const gate = new Promise<void>(done => { release = done; });
+  const stop = h.runtime.stop.bind(h.runtime);
+  const stopping = vi.spyOn(h.runtime, 'stop').mockImplementationOnce(async (...args) => { await gate; return stop(...args); });
+  await h.coordinator.handle(message(id), h.config);
+  try {
+    await h.until(() => stopping.mock.calls.length === 1);
+    const task = h.coordinator.parts.state.tasks.get(id)!;
+    expect(task.group.sessionId).toBeUndefined();
+    await h.until(() => h.service.update.mock.calls.some(([input]) => input.statusLabel === '原任务限流，尚未交接'));
+    if (entry === 'command') {
+      await h.coordinator.handle({ ...message('om_stop'), content: JSON.stringify({ text: '@_user_1 /stop' }) }, h.config);
+      const receipt = h.issued.find(input => input.taskName === '/cancel 已受理');
+      expect(receipt.markdown).toContain('已取消切换');
+      expect(receipt.markdown).not.toContain('原会话已停止');
+    } else {
+      const click = { action: 'interrupt', task_id: id, turn: '1' };
+      expect(await h.coordinator.handleAction(click, 'ou_alice', { messageId: 'om_wrong', chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
+      expect(await h.coordinator.handleAction(click, 'ou_alice', { messageId: task.cardMessageId, chatId: 'oc_group' }))
+        .toMatchObject({ type: 'success', content: expect.stringContaining('已取消切换') });
+    }
+  } finally { release(); }
+  const card = await h.result(id, 1);
+  expect(JSON.stringify(buildLarkCard(card))).toContain('没有切换到兜底 Agent');
+  expect(h.sent).toHaveLength(1);
+  h.coordinator.stop();
+  const next = new TestLarkCoordinator(h.runtime, h.service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    Math.random, 'ou_bot', undefined, h.repos.channelMappings, undefined, undefined, undefined, { store: h.repos.config });
+  try {
+    await next.initializeWorkflows(h.config);
+    await next.startReconciliation(h.config);
+    await next.handle(message(id), h.config);
+    await next.reconcile(h.config);
+    expect(h.sent).toHaveLength(1);
+    expect(await h.runtime.listSessions()).toHaveLength(1);
+  } finally { next.stop(); }
+});
+
+it.each(['command', 'button'] as const)('cancels the accepted replacement before submission via %s', async entry => {
+  const h = await setup([gatewayLimit], true);
+  const id = 'om_preparing';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const start = h.runtime.start.bind(h.runtime);
+  let preparing = false;
+  vi.spyOn(h.runtime, 'start').mockImplementation(async input => {
+    if (input.agentId === 'spare') { preparing = true; await gate; }
+    return start(input);
+  });
+  await h.coordinator.handle(message(id), h.config);
+  const task = h.coordinator.parts.state.tasks.get(id)!;
+  try {
+    await h.until(() => preparing);
+    if (entry === 'command') {
+      await h.coordinator.handle({ ...message('om_stop'), content: JSON.stringify({ text: '@_user_1 /stop' }) }, h.config);
+      expect(h.issued.find(input => input.taskName === '/cancel 已受理')?.markdown).toContain('已取消尚未提交');
+    } else {
+      expect(await h.coordinator.handleAction({ action: 'interrupt', task_id: id, turn: '1' }, 'ou_alice',
+        { messageId: task.cardMessageId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: expect.stringContaining('已取消尚未提交') });
+    }
+    expect(await h.coordinator.parts.core.inbox.lookup('app', id)).toMatchObject({ state: 'failed', turn: 2, quotaSwitch: { status: 'accepted' } });
+  } finally { release(); }
+  await h.until(() => !task.quotaSwitch);
+  expect(task.state).toBe('cancelled');
+  expect(h.service.update.mock.calls.at(-1)?.[0]).toMatchObject({ messageId: task.cardMessageId, state: 'cancelled', readOnly: true });
+  expect(h.sent).toHaveLength(1);
+});
+
+it('persists the replacement turn and drops the old material snapshot before the fallback starts', async () => {
+  const h = await setup([gatewayLimit], true);
+  const id = 'om_switch';
+  const start = h.runtime.start.bind(h.runtime);
+  let pending: any;
+  vi.spyOn(h.runtime, 'start').mockImplementation(async input => {
+    if (input.agentId === 'spare') pending = await h.coordinator.parts.core.inbox.lookup('app', id);
+    return start(input);
+  });
+  await h.coordinator.handle(message(id), h.config);
+  expect((await h.result(id, 2)).state).toBe('completed');
+  expect(pending).toMatchObject({ state: 'received', turn: 2, quotaSwitch: { status: 'accepted', turn: 1, attemptId: expect.any(String) } });
+  expect(pending.materials).toBeUndefined();
+  expect(pending.taskId).toBeUndefined();
+  expect(pending.sessionId).toBeUndefined();
+  expect(h.sent).toHaveLength(2);
+  expect(h.sent[1]!.sessionId).not.toBe(h.sent[0]!.sessionId);
+});

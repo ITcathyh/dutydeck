@@ -178,7 +178,7 @@ it('queues other input around an exclusive approved attempt and replaces the wor
   expect((await runtime.getTasks(session.id)).filter(t => t.status === 'queued')).toHaveLength(2);
   const queued = (await runtime.getTasks(session.id)).find(t => t.status === 'queued')!;
   expect((await runtime.injectQueued(session.id, queued.id, 'ou_other')).outcome).toBe('incompatible');
-  await runtime.steerQueued(session.id, queued.id,'ou_other');
+  expect(await runtime.steerQueued(session.id, queued.id,'ou_other')).toMatchObject({ promoted: false, id: queued.id });
   const other = runtime.getAcceptedTask(queued.id)!;
   const added = await runtime.dispatchRequest({ ...other.request!, key: 'interrupt_example', mode: 'interrupt', prompt: 'later input' },
     { riskPolicy: other.input!.executionContext.riskPolicy });

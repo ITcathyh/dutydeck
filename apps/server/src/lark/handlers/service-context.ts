@@ -2,7 +2,7 @@ import type { SessionAutomationService } from '../../automation/session-automati
 import type { UsageLedger } from '../../usage/ledger.js';
 import type { LarkCardActionState, LarkCardActionValue, LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
-import type { SteeringPermissionStatus } from '../cards/task-events.js';
+import type { LarkCoordinatorDispatch } from '../coordinator/dispatch.js';
 import type { LarkCommandCapabilities } from '../commands/commands.js';
 import type { LarkCommandPrompt, LarkRelaunchAction } from '../coordinator/core.js';
 import type { LarkGroup, LarkTask } from '../coordinator/coordinator.js';
@@ -24,7 +24,8 @@ import type { ChannelMappingRepository, ConfigRepository, PolicyAction, Session,
 
 export interface SharedHandlerServices {
   cardMappings: ChannelMappingRepository;
-  currentTurnInterruptDenial(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string): Promise<string | undefined>;
+  currentTurnInterruptDenial: LarkCoordinatorDispatch['currentTurnInterruptDenial'];
+  steerQueuedTurn: LarkCoordinatorDispatch['steerQueuedTurn'];
   groupManager: LarkGroupManager | undefined;
   handleAction(value: unknown, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   inbox: LarkTaskInbox;
@@ -69,7 +70,6 @@ export interface CommandServices extends SharedHandlerServices {
   retireScopeSession(group: LarkGroup, config: StoredLarkConfig, event: LarkMessageEvent, scopeId: string): Promise<{ retired: boolean; retained: boolean }>;
   saveTaskDashboardOrigin(config: StoredLarkConfig, card: { messageId: string }, event: LarkMessageEvent): Promise<void> | undefined;
   sessionFor(group: LarkGroup, config: StoredLarkConfig, chatId: string, chatType: string, scopeId: string): Promise<Session>;
-  steeringPermissionStatus(sessionId: string, target: { taskId: string; attemptId: string } | undefined, fallbackTarget?: TaskRecord): Promise<SteeringPermissionStatus>;
   taskDisplayPrompt(config: StoredLarkConfig, chatId: string, sessionId: string, task: { id: string; prompt: string }): Promise<string>;
   taskTitle(task: LarkTask, prompt?: string, titleConfig?: StoredLarkConfig): string;
   validateNewSession(config: StoredLarkConfig, event: LarkMessageEvent, options: LarkLaunchOptions): Promise<LarkLaunchOptions>;
@@ -83,13 +83,12 @@ export interface ButtonServices extends SharedHandlerServices {
   handleDetailLogin(operator: string | undefined, source: ButtonSource | undefined, target: { taskId: string; turn?: number }): Promise<ButtonResult>;
   interruptedTurnAction(action: 'replay_turn' | 'abandon_turn', taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   pushTaskError(task: LarkTask, message: string): void;
-  queuedSteerCapabilities(task: LarkTask): Promise<Partial<LarkCardCapabilities>>;
+  queuedSteerCapabilities: LarkCoordinatorDispatch['queuedSteerCapabilities'];
   refreshResultVerification(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   relaunchCardAction(action: LarkRelaunchAction, taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   retryInFlight: Set<string>;
   runTurn(task: LarkTask): Promise<void>;
   scheduleResultDaily(parsed: LarkCardActionValue, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
-  steerQueuedTurn(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string, target: { id: string; status: string }, mode: 'steer' | 'inject' | 'promote', expectedTarget?: { taskId: string; attemptId?: string } | undefined): Promise<{ steered?: string; note: string }>;
   submitResultFollowUp(parsed: LarkCardActionValue, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   unknownTaskAction(action: 'resolve_retry' | 'resolve_completed' | 'resolve_failed', taskId: string, turn: number | undefined, target: string | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   verificationView(task: LarkTask, config: StoredLarkConfig, state: LarkCardActionState, changedCode?: boolean): Promise<{ element?: LarkCardElement; canRun: boolean; capabilities: Pick<LarkCardCapabilities, 'canVerify' | 'verificationSuggestion'> }>;
@@ -102,7 +101,6 @@ export interface ButtonServices extends SharedHandlerServices {
   refreshResultFeedback(config: StoredLarkConfig, requestId: string): Promise<void>;
   refreshResultMemory(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   repairInFlight: Set<string>;
-  respondFromQueuedCard: (claim: { taskId: unknown; turn: unknown }, approval: Record<string, unknown>, operatorOpenId: string | undefined, cardMessageId: string | undefined, submit: () => Promise<ButtonResult>) => Promise<ButtonResult>;
   taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number): Promise<Record<string, any>[]>;
   workflows: LarkWorkflowInteractions;
 }

@@ -73,9 +73,8 @@ export interface IntakeDependencies {
     | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
   runner: Pick<CoordinatorParts['runner'],
     | 'absorbQueuedTask' | 'cancelPreparingTurns' | 'currentTurnInterruptDenial' | 'pickRetryableRuntimeTask'
-    | 'preparingTurn' | 'queuedSteerCapabilities' | 'readAcceptedTurn' | 'respondFromQueuedCard'
-    | 'restoreRetryPrompt' | 'resumeMergedInbox' | 'runTurn' | 'saveTaskDashboardOrigin' | 'steerQueuedTurn'
-    | 'steeringPermissionStatus'>;
+    | 'preparingTurn' | 'queuedSteerCapabilities' | 'readAcceptedTurn'
+    | 'restoreRetryPrompt' | 'resumeMergedInbox' | 'runTurn' | 'saveTaskDashboardOrigin' | 'steerQueuedTurn'>;
 }
 
 export class LarkCoordinatorInbound {
@@ -602,7 +601,7 @@ export class LarkCoordinatorInbound {
         return;
       }
       // 空 @ 消息（仅 @ 机器人无文字）仍需创建任务，由 runTurn 拉取聊天记录做兜底意图判断。
-      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: true } : {}), config, ...(busy ? { busySupplement: busy } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement };
+      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ? { busySupplement: busy } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement };
       this.state.tasks.set(task.id, task);
       handedOff = true;
       if (this.state.tasks.size > 5_000) this.state.tasks.delete(this.state.tasks.keys().next().value!);

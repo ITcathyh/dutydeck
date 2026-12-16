@@ -661,72 +661,7 @@
               {
                 "tag": "markdown",
                 "element_id": "queued_approval",
-                "content": "**排队中**\n\n上面的操作还在等你确认：修改 config/app.yaml。文字回复不算批准。"
-              },
-              {
-                "tag": "column_set",
-                "element_id": "queued_approval_actions",
-                "flex_mode": "flow",
-                "horizontal_spacing": "4px",
-                "margin": "0px",
-                "columns": [
-                  {
-                    "tag": "column",
-                    "width": "auto",
-                    "vertical_align": "center",
-                    "elements": [
-                      {
-                        "tag": "button",
-                        "element_id": "queued_approve",
-                        "type": "primary",
-                        "text": {
-                          "tag": "plain_text",
-                          "content": "允许本次"
-                        },
-                        "behaviors": [
-                          {
-                            "type": "callback",
-                            "value": {
-                              "dutydeck_workflow": "approve",
-                              "request_id": "<id:3>",
-                              "generation": "<id:2>",
-                              "dutydeck_queued_task": "om_in_2",
-                              "queued_turn": "1"
-                            }
-                          }
-                        ]
-                      }
-                    ]
-                  },
-                  {
-                    "tag": "column",
-                    "width": "auto",
-                    "vertical_align": "center",
-                    "elements": [
-                      {
-                        "tag": "button",
-                        "element_id": "queued_reject",
-                        "type": "default",
-                        "text": {
-                          "tag": "plain_text",
-                          "content": "拒绝"
-                        },
-                        "behaviors": [
-                          {
-                            "type": "callback",
-                            "value": {
-                              "dutydeck_workflow": "reject",
-                              "request_id": "<id:3>",
-                              "generation": "<id:2>",
-                              "dutydeck_queued_task": "om_in_2",
-                              "queued_turn": "1"
-                            }
-                          }
-                        ]
-                      }
-                    ]
-                  }
-                ]
+                "content": "**排队中**\n\n上面的操作还在等你确认，文字回复不算批准。请回[原审批卡](https://example.com/message/om_msg_2)核对完整内容后处理。"
               },
               {
                 "tag": "column_set",

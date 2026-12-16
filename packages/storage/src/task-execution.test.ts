@@ -408,6 +408,24 @@ describe('task execution ledger',()=>{
     expect(applied.target!.attemptId).toBe(a.attemptId);expect(repos.execution.getTaskExecution(later.taskId)!.task.status).toBe('running');
     const third=accepted(x,'three').task!;const cancelled=x.cancelQueued(f,third.id,third.revision,decision('cancel-third','cancel'));expect(cancelled.task!.status).toBe('cancelled');expect(repos.execution.getTaskExecution(third.id)!.attempts).toEqual([]);
   });
+  it('compares the authorized attempt or idle state inside the promotion transaction', () => {
+    const { x, repos } = ready();
+    const a = claimed(x);
+    const second = accepted(x, 'two').task!;
+    const third = accepted(x, 'three').task!;
+    const operation = { operationId: 'promote', actor: { kind: 'unspecified' as const }, interrupt: true };
+    for (const expectedTarget of [null, { taskId: a.taskId, attemptId: 'older' }, { taskId: 'other', attemptId: a.attemptId }]) {
+      expect(() => x.promoteQueued(f, third.id, third.revision, { ...operation, expectedTarget })).toThrow(/STEERING_TARGET_CONFLICT/);
+      expect(x.getPendingQueueActions(f)).toEqual([]);
+      expect(repos.execution.getTaskExecution(third.id)!.task).toEqual(third);
+    }
+    x.settleAttempt(af(a), 'cancel-first', { kind: 'not_submitted', outcome: 'cancelled', reason: 'user cancel' });
+    expect(() => x.promoteQueued(f, third.id, third.revision, { ...operation, expectedTarget: { taskId: a.taskId, attemptId: a.attemptId } })).toThrow(/STEERING_TARGET_CONFLICT/);
+    x.promoteQueued(f, third.id, third.revision, { ...operation, expectedTarget: null });
+    expect(x.claimNext(f)!.task!.id).toBe(third.id);
+    expect(repos.execution.getTaskExecution(second.id)!.task.status).toBe('queued');
+    expect(x.getPendingQueueActions(f)).toEqual([]);
+  });
   it('records a steering delivery into a submitted Attempt and takes the Task off the queue',()=>{
     const {x,repos}=ready();const a=claimed(x);const second=accepted(x,'two').task!;
     const delivery={operationId:'steer-two',actor:{kind:'unspecified' as const},target:{taskId:a.taskId,attemptId:a.attemptId}};

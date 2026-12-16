@@ -9,12 +9,11 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { eventsForRuntimeTask, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { type LarkCardElement } from '../cards/renderer-errors.js';
-import { larkCommandEcho, parseSlashCommand } from '../commands/commands.js';
-import { escapeLarkPromptEcho } from './queue-summary.js';
+import { parseSlashCommand } from '../commands/commands.js';
 import { type LarkInboxRecord } from '../inbox/task-inbox.js';
 import { parsePrompt } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkTask } from './coordinator.js';
+import type { LarkSteeringTarget, LarkTask } from './coordinator.js';
 import { type LarkInteraction } from '../workflow/types.js';
 import type { LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import { withoutLeadingBotMention } from './core.js';
@@ -26,9 +25,6 @@ const trimPunctuation = (text: string) => text.replace(/^[\s\p{P}\p{S}]+|[\s\p{P
 /** 叫停类的话：排队卡把「中断当前这一轮，先做这条」排到最前。只调按钮顺序，不自动中断。 */
 const isStopRequest = (text: string) => /^(?:停|先停|停下|别做了|算了|不用了|stop)/i.test(trimPunctuation(text));
 
-/** 一句短确认（「可以」「好的，继续」）：审批已经按按钮批准时，它不必再单独执行一轮。 */
-const isShortConfirmation = (text: string) => /^(?:可以|同意|好的|好|行|确认|批准|继续|ok|yes)(?:[\s\p{P}]*继续)?$/iu.test(trimPunctuation(text));
-
 /** 排在这条前面的排队项数（runtime.getTasks 按收到顺序，与 /queue 编号同源）；列表里找不到这条时不作数。 */
 export const queuedAheadOf = (tasks: TaskRecord[], taskId?: string) => {
   const index = tasks.findIndex(item => item.id === taskId);
@@ -37,13 +33,6 @@ export const queuedAheadOf = (tasks: TaskRecord[], taskId?: string) => {
 
 /** 被并入下一条的排队卡原位改成的说明。 */
 const mergedCardNote = '**已并入下一条**\n\n这条内容会和你紧接着发的消息一起执行，进度见新的任务卡。';
-
-/** 排队卡上那条审批的摘要：取审批记录里的命令行，没有就取标题。记录生成时已按审批卡的规则脱敏。 */
-const approvalSummary = (record: LarkInteraction) => {
-  const lines = record.question.split('\n');
-  const command = lines.find(line => line.startsWith('命令（已脱敏）：'))?.slice('命令（已脱敏）：'.length);
-  return escapeLarkPromptEcho(larkCommandEcho(command || lines[0], 120));
-};
 
 export class LarkQueuedTurns {
   constructor(
@@ -111,76 +100,74 @@ export class LarkQueuedTurns {
 
   /**
    * 把一条排队中的内容提前，/steer 与排队卡的两个插队按钮共用。
-   * mode：steer 先试插话、送不进去再提到队首；inject 只试插话；promote 只提到队首并中断正在执行的那一轮。
+   * mode：steer 仅在不支持插话时尝试提升；inject 只试插话；promote 只提到队首并请求中断已核权的那一轮。
    * 返回按真实结果写的说明，不预告成功；插话送达时一并返回插话结果。
    */
-  async steerQueuedTurn(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string, target: { id: string; status: string }, mode: 'steer' | 'inject' | 'promote', expectedTarget?: { taskId: string; attemptId?: string }): Promise<{ steered?: string; note: string }> {
-    // 前面真的有东西才谈得上插队：只有自己一条时 steerQueued 无事可做，
-    // 调了它再把异常写成「提升失败」，会把一个本来正常的情形说成出了问题。
-    const tasks = this.state.runtime.getTasks ? await this.state.runtime.getTasks(sessionId).catch(() => []) : [];
-    if (this.state.runtime.isRiskContinuation?.(sessionId) || tasks.some(item => item.status === 'running' && item.executionContext?.riskPolicy?.approvalRequestId)) return { note: '管理员批准的本次请求正在执行，消息已按普通顺序排队。' };
-    const unknownNote = `插话投递结果未知。${larkSteeringUnknownNote}`;
-    if (target.status === 'reconcile_required' || tasks.find(item => item.id === target.id)?.status === 'reconcile_required') return { note: unknownNote };
-    const ahead = tasks.filter(item => item.id !== target.id && (item.status === 'queued' || item.status === 'running'));
-    // 派发要花上几秒（附件、建会话），期间正在执行的可能已经换成别人的任务：
-    // 插话与提升都会改变那一轮，真正动手前重新过一次中断门，命令层那次检查不能替这一刻背书。
-    // 这道门要查通讯录（isMember 会真打飞书接口），抛异常不能连累这条任务：
-    // runtime 已经接收它、还会照跑，把它打成 failed 就是发一张与事实相反的终态卡。
-    // 插话与提升本身 fail closed：判不了就都不做。提升带中断（promoteQueued 的 interrupt），所以要过与 /cancel 同一道中断门。
-    const allowed = target.status === 'queued' && ahead.length > 0
-      && await this.calls.currentTurnInterruptDenial(config, event, sessionId).then(denial => !denial, () => false);
-    const running = ahead.find(item => item.status === 'running');
-    // 派发到插话之间这几秒，这条可能已经自己开跑或被取消：按它此刻的状态写，不说成插话或提升失败。
-    const movedNote = async () => {
-      const status = (await readLarkRuntimeTask(this.state.runtime, sessionId, target.id).catch(() => undefined))?.status;
-      return !status || status === 'queued' ? undefined
-        : status === 'reconcile_required' ? unknownNote : status === 'cancelled' ? '这条内容在插话之前已被取消。' : status === 'running' ? '这条内容在插话之前已经开始执行，按普通的一轮处理，没有插话。' : '这条内容已不在队列中，请通过 `/status` 核对最新执行记录。';
+  async steerQueuedTurn(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string, target: { id: string; status: string },
+    mode: 'steer' | 'inject' | 'promote', expected?: LarkSteeringTarget): Promise<{ steered?: string; promoted?: true; denied?: true; unknown?: true; note: string }> {
+    const runtime = this.state.runtime;
+    const tasks = await runtime.getTasks?.(sessionId).catch(() => undefined);
+    const unknown = { unknown: true as const, note: `插话投递结果未知。${larkSteeringUnknownNote}` };
+    const current = tasks?.find(item => item.id === target.id);
+    const moved = (status?: string) => status === 'reconcile_required' ? unknown
+      : { note: status === 'cancelled' ? '这条内容已被取消。' : status === 'running' ? '这条内容已经开始执行，按普通的一轮处理，没有插话。'
+        : '请通过 `/status` 核对这条指令的最新执行记录。' };
+    const unchanged = async (note: string) => {
+      const latest = await readLarkRuntimeTask(runtime, sessionId, target.id).catch(() => undefined);
+      return latest?.status === 'queued' ? { note: `${note}这条内容仍在排队，顺序没有改动。` } : moved(latest?.status);
     };
-    const steering = mode !== 'promote' && allowed && running && this.state.runtime.injectQueued
-      ? await (expectedTarget ? this.state.runtime.injectQueued(sessionId, target.id, event.senderOpenId, undefined, expectedTarget)
-        : this.state.runtime.injectQueued(sessionId, target.id, event.senderOpenId)).catch(async error => {
-        if (error instanceof RuntimeError && error.code === 'QUEUED_TASK_NOT_FOUND') return { outcome: 'moved' };
-        this.state.log.warn({ error, runtimeTaskId: target.id }, '插话请求未返回成功结果，核对任务状态');
-        const task = await readLarkRuntimeTask(this.state.runtime, sessionId, target.id).catch(() => undefined);
-        return { outcome: 'failed', task };
-      })
-      : undefined;
-    if (steering && 'task' in steering && (steering.task?.status === 'reconcile_required' || steering.outcome === 'failed' && !steering.task)) return { note: unknownNote };
-    // 没过中断门时没有尝试插话，原因由下面的门分支写。
-    const steeringTarget = steering && 'target' in steering
-      ? steering.target as { taskId: string; attemptId: string } | undefined : undefined;
-    const permissionStatus: SteeringPermissionStatus = steering?.outcome === 'injected'
-      ? await this.steeringPermissionStatus(sessionId, steeringTarget, running)
-      : 'confirmed-none';
-    const reason = steering ? steeringOutcomeText(steering.outcome, permissionStatus)
-      : mode === 'promote' ? '' : !this.state.runtime.injectQueued ? '当前 Agent 不支持插话。' : !running ? '当前没有正在执行的一轮可以插话。' : '';
-    if (steering?.outcome === 'injected' || steering?.outcome === 'startedNewTurn') return { steered: steering.outcome, note: reason };
-    if (steering?.outcome === 'failed' && 'task' in steering && steering.task?.status !== 'queued') return { note: '插话请求未确认，这条内容已不在队列中，请通过 `/status` 核对最新执行记录。' };
-    if (steering?.outcome === 'moved') return { note: await movedNote() ?? '插话前任务状态已变化，请通过 `/status` 核对最新执行记录。' };
-    const idle = target.status !== 'queued' || !ahead.length;
-    if (mode === 'inject') {
-      return { note: idle ? `${reason}此刻没有别的任务排在前面，这条内容会直接按顺序执行。`
-        : !allowed && running ? '无法确认你有权中断正在执行的那一轮：这条内容按正常顺序排队。' : `${reason}这条内容按正常顺序排队。` };
+    if (target.status === 'reconcile_required') return unknown;
+    if (current?.status !== 'queued') {
+      if (current?.status === 'running' && mode === 'steer' && !expected?.taskId) return { note: '没有别的任务排在前面，这条内容已经开始执行，没有插话。' };
+      return moved(current?.status);
     }
-    // 「也」只在先试过插话时才说得通。
-    const also = mode === 'steer' ? '也' : '';
-    return { note: idle
-      ? `${reason}此刻没有别的任务排在前面，这条内容会直接按顺序执行。`
-      : !this.state.runtime.steerQueued
-        ? `${reason}运行时${also}无法调整队列顺序：这条内容按正常顺序排队。`
-        : !allowed
-          ? `${reason}无法确认你有权中断正在执行的那一轮：这条内容按正常顺序排队。`
-          : await this.state.runtime.steerQueued(sessionId, target.id, event.senderOpenId)
-            .then(() => `${reason}已把这条内容提到队首，当前正在执行的那一轮会被中断。`)
-            .catch(async error => {
-              this.state.log.warn({ error, runtimeTaskId: target.id }, '提升队首失败，任务按原顺序排队');
-              return await movedNote() ?? `${reason}提升队首${also}失败了：这条内容按正常顺序排队。`;
-            }) };
+    const running = tasks!.find(item => item.status === 'running');
+    const targetChanged = expected && (expected.sessionId !== sessionId || expected.taskId !== running?.id || expected.attemptId !== running?.currentAttemptId);
+    if (targetChanged || running && !running.currentAttemptId) {
+      return unchanged('正在执行的轮次已经变化或无法核对，未插话，也未提升。');
+    }
+    if (runtime.isRiskContinuation?.(sessionId) || running?.executionContext?.riskPolicy?.approvalRequestId) {
+      return unchanged('管理员批准的本次请求正在执行，未插话，也未提升。');
+    }
+    if (!running && !queuedAheadOf(tasks!, target.id)) return { note: '此刻没有别的任务排在前面，这条内容会直接按顺序执行。' };
+    const check = () => running ? this.calls.currentTurnInterruptDenial(config, event, sessionId, running)
+      .catch(() => '无法确认你有权中断正在执行的那一轮。') : undefined;
+    const denial = await check();
+    if (denial) return { denied: true, ...await unchanged(mode === 'promote' ? `提到队首会请求中断当前正在执行的那一轮。${denial}` : denial) };
+    const authorized = running ? { taskId: running.id, attemptId: running.currentAttemptId! } : null;
+    let reason = '';
+    if (mode !== 'promote') {
+      if (authorized && runtime.injectQueued) {
+        const steering = await runtime.injectQueued(sessionId, target.id, event.senderOpenId, undefined, authorized).catch(error => {
+          this.state.log.warn({ error, runtimeTaskId: target.id }, '插话未返回成功结果，核对任务状态');
+          return undefined;
+        });
+        if (!steering) return unchanged('插话请求未确认，没有提到队首。');
+        if (steering.task.status === 'reconcile_required') return unknown;
+        const status = steering.outcome === 'injected' ? await this.steeringPermissionStatus(sessionId, steering.target, running) : 'confirmed-none';
+        reason = steeringOutcomeText(steering.outcome, status);
+        if (steering.outcome === 'injected' || steering.outcome === 'startedNewTurn') return { steered: steering.outcome, note: reason };
+        if (steering.outcome !== 'unsupported') return unchanged(`${reason}未插话，也未提升。`);
+      } else reason = authorized ? '当前 Agent 不支持插话。' : '当前没有正在执行的一轮可以插话。';
+      if (mode === 'inject') return unchanged(reason);
+      const revoked = await check();
+      if (revoked) return { denied: true, ...await unchanged(revoked) };
+    }
+    if (!runtime.steerQueued) return unchanged(`${reason}运行时无法调整队列顺序。`);
+    try {
+      const promotion = await runtime.steerQueued(sessionId, target.id, event.senderOpenId, undefined, undefined, authorized);
+      if (!promotion.promoted) return unchanged(`${reason}当前轮次受保护，未提升。`);
+      return { promoted: true, note: `${reason}已把这条内容提到队首${authorized ? '，已请求中断原来的一轮，停止情况以回执为准' : ''}。` };
+    } catch (error) {
+      this.state.log.warn({ error, runtimeTaskId: target.id }, '提升队首未返回成功结果');
+      if (error instanceof RuntimeError && ['STEERING_TARGET_CONFLICT', 'TASK_NOT_QUEUED', 'QUEUED_TASK_NOT_FOUND'].includes(error.code)) return unchanged('执行轮次已变化，未提升。');
+      return { note: `${reason}未确认提到队首，请通过 \`/status\` 核对最新执行记录。` };
+    }
   }
 
   /**
    * 排队卡上跟「正在执行的那一轮」有关的部分，首张排队卡与之后的重绘共用。
-   * - 那一轮停在审批上、且这条是那一轮的发起人发的：正文写明文字回复不算批准，卡上给「允许本次」「拒绝」。
+   * - 那一轮停在审批上、且这条是那一轮的发起人发的：正文写明文字回复不算批准，只引导回原审批卡。
    * - 否则紧排在那一轮后面（前面没有别的排队项）：给「中断当前这一轮，先做这条」，Agent 支持插话时再给「插进当前这一轮」。
    * 排队受阻或服务升级排空时两样都不给：插队或批准都不会让它更早开始。那一轮可能卡住时不给「插进当前这一轮」，按钮位让给「在新会话中执行」。
    */
@@ -192,16 +179,16 @@ export class LarkQueuedTurns {
     let capabilities: Partial<LarkCardCapabilities> = {};
     if (queued && running && task.sessionId && !recovery.blocked && !this.state.runtime.isQueueHeld?.()) {
       const record = (await this.parts.intake.approvalBlock(task.config.appId, task.sessionId))?.record;
-      if (record?.taskId === running.id && record.event.senderOpenId && record.event.senderOpenId === task.event.senderOpenId) {
-        approval = { record, markdown: `**${recovery.label}**\n\n上面的操作还在等你确认：${approvalSummary(record)}。文字回复不算批准。` };
-      } else if (!queuedAhead && larkCommandCapabilities(this.state.runtime).steerQueued) {
-        capabilities = { canSteerPromote: true, ...(larkCommandCapabilities(this.state.runtime).injectQueued && !recovery.stalled ? { canSteerInject: true } : {}),
+      if (record?.taskId === running.id && record.event.chatId === task.event.chatId && record.event.senderOpenId && record.event.senderOpenId === task.event.senderOpenId) {
+        const link = record.cardId && await this.state.service.getMessageLink?.(record.cardId).catch(() => undefined);
+        const origin = link ? `[原审批卡](${link})` : '原审批卡';
+        approval = { record, markdown: `**${recovery.label}**\n\n上面的操作还在等你确认，文字回复不算批准。请回${origin}核对完整内容后处理。` };
+      } else if (!queuedAhead && running.currentAttemptId && !this.state.runtime.isRiskContinuation?.(task.sessionId) && larkCommandCapabilities(this.state.runtime).steerQueued) {
+        capabilities = { canSteerPromote: true, steerTarget: running.currentAttemptId, ...(larkCommandCapabilities(this.state.runtime).injectQueued && !recovery.stalled ? { canSteerInject: true } : {}),
           ...(isStopRequest(withoutLeadingBotMention(task.prompt, task.config.name)) ? { steerFirst: true } : {}) };
       }
     }
     task.queuedApproval = approval?.record.id;
-    // 这两个审批按钮不在原审批卡上：登记成任务导航卡，回调才按 /tasks 行内审批的路径受理，鉴权与一次性决议照旧。
-    if (approval && task.cardMessageId) await this.saveTaskDashboardOrigin(task.config, { messageId: task.cardMessageId }, task.event);
     return { capabilities, approval };
   }
 
@@ -215,54 +202,16 @@ export class LarkQueuedTurns {
 
   /** 回调端按此刻的队列重算排队卡的插队按钮：与渲染同一个判断，卡上画得出的按钮才受理。 */
   async queuedSteerCapabilities(task: LarkTask) {
-    if (task.state !== 'queued' || !task.sessionId || !task.runtimeTaskId || !this.state.runtime.getTasks) return {};
+    if (task.state !== 'queued' || !task.sessionId || !task.runtimeTaskId || !this.state.runtime.getTasks) return { capabilities: {}, running: undefined };
     const tasks = await this.state.runtime.getTasks(task.sessionId);
     const queuedAhead = queuedAheadOf(tasks, task.runtimeTaskId);
     const recovery = await describeLarkTaskRecovery(this.state.runtime, task.sessionId, task.runtimeTaskId, 'queued', queuedAhead);
-    return (await this.queuedTurnOptions(task, recovery, tasks, queuedAhead)).capabilities;
+    const capabilities = (await this.queuedTurnOptions(task, recovery, tasks, queuedAhead)).capabilities;
+    return { capabilities, running: tasks.find(item => item.status === 'running') };
   }
 
   /**
-   * 排队卡上「允许本次」「拒绝」的回调，submit 提交审批决议。
-   * 关联哪条排队任务只认服务端：这张卡对应的那条任务；callback 里带的任务 id 与轮次只用来核对。
-   * 这条任务不在这张卡上、不是操作人自己发的、或不在这条审批所属的会话里，就只处理审批，不动任何排队任务。
-   * 批准、且这条排队只是一句确认（「可以」「好的，继续」）时，先取消它再提交决议：先放行的话 Agent 可能很快做完，
-   * 确认词已经开跑就来不及取消。取消前按 respond 同一道授权与状态判断确认这次批准会被受理，判不了就不取消。
-   * 其余情况在审批成功后把排队卡重绘成当前的样子，审批说明随之撤下。
-   */
-  async respondFromQueuedCard(claim: { taskId: unknown; turn: unknown }, approval: Record<string, unknown>, operatorOpenId: string | undefined,
-    cardMessageId: string | undefined, submit: () => Promise<{ type: string; content: string }>): Promise<{ type: string; content: string }> {
-    const task = cardMessageId ? [...this.state.tasks.values()].find(item => item.cardMessageId === cardMessageId) : undefined;
-    const requestId = task ? String(approval.request_id ?? '') : '';
-    const record = task ? await this.parts.core.workflows.get(task.config.appId, requestId) : undefined;
-    if (!task || !record || record.id !== requestId || !operatorOpenId || claim.taskId !== task.id || String(claim.turn ?? '') !== String(task.turn) || task.state !== 'queued'
-      || task.event.senderOpenId !== operatorOpenId || !task.sessionId || task.sessionId !== record.sessionId) return submit();
-    const confirmation = approval.dutydeck_workflow === 'approve' && isShortConfirmation(withoutLeadingBotMention(task.prompt, task.config.name))
-      && record.kind === 'permission' && record.state === 'pending' && String(approval.generation ?? '') === record.boot
-      && await this.parts.core.authorizeInteraction(record, operatorOpenId, 'high_risk.execute').catch(() => false)
-      && await this.cancelQueuedInPlace(task, operatorOpenId);
-    const result = await submit();
-    if (confirmation) {
-      const approved = result.type === 'success';
-      void this.rewriteAbsorbedCard(task, approved ? '**已按按钮批准，这条确认消息不再单独执行。**' : '**审批没有成功，这条确认消息已取消，请重新点按钮或重新发送。**',
-        approved ? '已按按钮批准' : '审批没有成功');
-    } else if (result.type === 'success') void task.requestUpdate?.('queued').catch(() => undefined);
-    return result;
-  }
-
-  /** 排队卡上的审批说明与按钮。按钮值与审批卡同形，另带这条排队任务，批准后据此决定这条还要不要单独执行。 */
-  queuedApprovalElements(task: LarkTask, record: LarkInteraction, content: string): LarkCardElement[] {
-    const button = (action: 'approve' | 'reject', label: string) => ({
-      tag: 'button', element_id: `queued_${action}`, type: action === 'approve' ? 'primary' : 'default', text: { tag: 'plain_text', content: label },
-      behaviors: [{ type: 'callback', value: { dutydeck_workflow: action, request_id: record.id, generation: record.boot, dutydeck_queued_task: task.id, queued_turn: String(task.turn) } }]
-    });
-    return [{ tag: 'markdown', element_id: 'queued_approval', content },
-      { tag: 'column_set', element_id: 'queued_approval_actions', flex_mode: 'flow', horizontal_spacing: '4px', margin: '0px',
-        columns: [button('approve', '允许本次'), button('reject', '拒绝')].map(item => ({ tag: 'column', width: 'auto', vertical_align: 'center', elements: [item] })) }];
-  }
-
-  /**
-   * 取消一条还在排队的任务，把它的卡原位改成一句说明（已并入下一条、已按按钮批准）。
+   * 取消一条还在排队的任务，把它的卡原位改成一句说明（已并入下一条、已取消）。
    * 不走普通取消的收尾：那会再发一张「已取消」结果卡。取消前把这张过程卡记成本轮的收据（静默进展下没有卡，记作已交付），
    * 取消事件回来时 deliverTerminal 与对账都不再另发；取消失败立即撤回，这条照常执行。
    */

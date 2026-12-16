@@ -6,11 +6,8 @@ export const confirm: CallbackHandler = async (ctx, { workflow, operatorOpenId, 
   return result ?? { type: 'warning', content: '这张确认卡已失效。' };
 };
 
-export const queuedApproval: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {
-  const { dutydeck_queued_task: queuedTaskId, queued_turn: queuedTurn, ...approval } = workflow;
-  return ctx.respondFromQueuedCard({ taskId: queuedTaskId as string, turn: queuedTurn }, approval, operatorOpenId, context?.messageId,
-    (): Promise<{ type: string; content: string }> => ctx.handleAction(approval, operatorOpenId, context));
-};
+// 旧排队卡只展示过摘要，既不能代替原审批，也不能取消排队中的确认词。
+export const queuedApproval: CallbackHandler = async () => ({ type: 'warning', content: '请回原审批卡核对完整内容后处理。排队中的消息没有改动。' });
 
 export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorOpenId, context, key }) => {
   if (!context?.messageId || !context.chatId || !ctx.reconcileConfig) return { type: 'error', content: '卡片身份不完整或已失效。' };

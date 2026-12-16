@@ -43,7 +43,7 @@ export interface TurnCardFrame {
 interface TurnUpdateInput {
   coordinator: CoordinatorState;
   parts: DispatchDependencies;
-  queuedTurns: Pick<LarkQueuedTurns, 'queuedTurnOptions' | 'queuedApprovalElements'>;
+  queuedTurns: Pick<LarkQueuedTurns, 'queuedTurnOptions'>;
   task: LarkTask;
   session: Session;
   config: StoredLarkConfig;
@@ -113,7 +113,7 @@ export async function updateTurnCard(
   const turnOptions = recovery && state === 'queued' ? await queuedTurns.queuedTurnOptions(task, recovery, queueTasks, queuedAhead).catch(error => {
     coordinator.log.warn({ error, taskId: task.id }, '读取排队卡的插队与审批信息失败，本帧按普通排队卡呈现'); return undefined;
   }) : undefined;
-  if (recovery) elements = turnOptions?.approval ? queuedTurns.queuedApprovalElements(task, turnOptions.approval.record, turnOptions.approval.markdown)
+  if (recovery) elements = turnOptions?.approval ? [{ tag: 'markdown', element_id: 'queued_approval', content: turnOptions.approval.markdown }]
     : [{ tag: 'markdown', element_id: 'task_recovery', content: recovery.markdown }];
   if (!terminal) {
     // 非终态帧固定追加三枚只 PATCH、不新消息的注记元素；终态帧一律不带。
@@ -191,6 +191,7 @@ export async function updateTurnCard(
     permissionMode: larkPermissionMode(config),
     state,
     ...(terminal && deferredConfirmationId(task.events, task.runtimeTaskId ?? task.id) ? { statusLabel: '等待确认' } : recovery ? { statusLabel: recovery.label } : task.state === 'interrupting' ? { statusLabel: '等待停止确认', actionState: 'interrupting' as const } : compacting ? { statusLabel: '正在压缩历史上下文' } : stalled ? { statusLabel: '可能卡住' } : {}),
+    ...(state === 'running' && task.quotaSwitch?.turn === currentTurn ? { statusLabel: '原任务限流，尚未交接' } : {}),
     ...(awaitingAnswer ? { awaitingAnswer: true } : {}),
     taskId: task.id,
     taskName: taskTitle,

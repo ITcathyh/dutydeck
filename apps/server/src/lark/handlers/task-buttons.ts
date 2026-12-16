@@ -27,22 +27,24 @@ const steer: TaskButtonHandler = async (ctx, input) => {
   const action = input.action === 'steer_inject' ? 'steer_inject' : 'steer_promote';
   const sessionId = task.sessionId;
   const runtimeTaskId = task.runtimeTaskId;
-  if (!sessionId || !runtimeTaskId || !isLarkCardActionAvailable(action, {
+  const { capabilities, running } = await ctx.queuedSteerCapabilities(task);
+  if (!sessionId || !runtimeTaskId || actionStale() || !running || !input.target || input.target !== running.currentAttemptId || !isLarkCardActionAvailable(action, {
     state: task.state, taskId: task.id, turn: task.turn,
-    capabilities: { ...ctx.capabilitiesForTask(task), ...(await ctx.queuedSteerCapabilities(task)) }
+    capabilities: { ...ctx.capabilitiesForTask(task), ...capabilities }
   })) {
     return { type: 'warning', content: '这条已不在紧挨着当前这一轮的位置，无法插队；请发送 /status 查看最新状态' };
   }
   const actor = { ...task.event, senderOpenId: operatorOpenId };
-  const denial = await ctx.currentTurnInterruptDenial(effectiveConfig, actor, sessionId);
+  const denial = await ctx.currentTurnInterruptDenial(effectiveConfig, actor, sessionId, running);
   if (denial) return { type: 'warning', content: denial };
   void (async () => {
-    const steering = await ctx.steerQueuedTurn(effectiveConfig, actor, sessionId, { id: runtimeTaskId, status: 'queued' }, action === 'steer_inject' ? 'inject' : 'promote')
-      .catch(error => { ctx.log.warn({ error, taskId }, '排队卡插队失败'); return { steered: undefined, note: '插队没有成功：这条内容按正常顺序排队。' }; });
-    if (actionStale()) return;
+    const steering = await ctx.steerQueuedTurn(effectiveConfig, actor, sessionId, { id: runtimeTaskId, status: 'queued' }, action === 'steer_inject' ? 'inject' : 'promote',
+      { sessionId, taskId: running.id, attemptId: running.currentAttemptId })
+      .catch(error => { ctx.log.warn({ error, taskId }, '排队卡插队失败'); return { steered: undefined, promoted: undefined, note: '未能核对操作结果，请发送 /status 查看最新状态。' }; });
+    if (actionStale() || task.state !== 'queued' && task.state !== 'running') return;
     if (steering.steered) task.steered = steering.steered;
     task.steerNote = steering.note;
-    if (action === 'steer_promote') task.promoted = true;
+    if (steering.promoted) task.promoted = true;
     await task.requestUpdate?.(task.state === 'running' ? 'running' : 'queued').catch(() => undefined);
   })();
   return { type: 'success', content: action === 'steer_inject' ? '正在把这条插进当前这一轮' : '正在把这条提到队首' };

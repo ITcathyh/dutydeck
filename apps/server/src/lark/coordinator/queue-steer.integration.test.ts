@@ -100,6 +100,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
     addReaction: vi.fn(async (messageId: string) => ({ messageId, reactionId: `reaction_${messageId}` })),
     deleteReaction: vi.fn(async () => {}), getUserEmails: vi.fn(async () => [] as string[]),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_bob' }], hasMore: false })),
+    getMessageLink: vi.fn(async (id: string) => `https://example.test/message/${id}`),
     listChatMessages: vi.fn(async () => ({ items: [] as any[], hasMore: false })),
     getMessage: vi.fn(async (id: string) => ({ messageId: id, chatId: 'oc_group', messageType: 'text', rawContent: '{"text":""}', sender: { type: 'user' }, mentions: [] })),
     getMessageItems: vi.fn(async () => [] as any[]),
@@ -168,7 +169,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
 
 const promoteLabel = '中断当前这一轮，先做这条';
 const injectLabel = '插进当前这一轮';
-const legacyInjectedNote = '已把这条内容送进正在执行的这一轮，Agent 会在这一轮里接着处理，回复出现在那一轮的结果里。';
+const injectedNote = '已把这条内容送进正在执行的这一轮。Agent 是否采纳，请看这一轮的后续回复。';
 const pendingInjectedNote = '已送进正在执行的这一轮；这一轮还有审批没处理，Agent 有没有读到以它后续的回复为准。';
 const unknownInjectedNote = '已送进正在执行的这一轮；审批状态暂时没读到，Agent 有没有读到以后续回复为准。';
 
@@ -244,14 +245,14 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
     await h.dispatch('om_2', '换个方向');
     await h.waitCard('om_2', '不会传给它');
-    expect(await h.coordinator.handleAction({ action: 'steer_promote', task_id: 'om_2', turn: '1' }, 'ou_alice'))
+    expect(await h.coordinator.handleAction({ action: 'steer_promote', task_id: 'om_2', turn: '1', target: (await h.runtimeTask('第一件事'))!.currentAttemptId }, 'ou_alice'))
       .toEqual({ type: 'success', content: '正在把这条提到队首' });
     const second = (await h.runtimeTask('换个方向'))!;
     const session = await h.sessionId();
-    await vi.waitFor(() => expect(h.steerQueued).toHaveBeenCalledWith(session, second.id, 'ou_alice'));
+    await vi.waitFor(() => expect(h.steerQueued).toHaveBeenCalledWith(session, second.id, 'ou_alice', undefined, undefined, expect.objectContaining({ attemptId: expect.any(String) })));
     await vi.waitFor(async () => expect((await h.runtimeTask('第一件事'))?.status).toBe('interrupted'));
     await vi.waitFor(() => expect(h.prompts.at(-1)).toContain('换个方向'));
-    await h.waitCard('om_2', '已把这条内容提到队首，当前正在执行的那一轮会被中断。');
+    await h.waitCard('om_2', '已把这条内容提到队首，已请求中断原来的一轮，停止情况以回执为准。');
   });
 
   it('点「插进当前这一轮」：送进正在执行的那一轮，不另起一轮', async () => {
@@ -261,7 +262,7 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
     await h.dispatch('om_2', '顺便看下日志');
     await h.waitCard('om_2', '不会传给它');
-    expect(await h.coordinator.handleAction({ action: 'steer_inject', task_id: 'om_2', turn: '1' }, 'ou_alice'))
+    expect(await h.coordinator.handleAction({ action: 'steer_inject', task_id: 'om_2', turn: '1', target: (await h.runtimeTask('第一件事'))!.currentAttemptId }, 'ou_alice'))
       .toEqual({ type: 'success', content: '正在把这条插进当前这一轮' });
     await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
     expect(steer.mock.calls[0]![0]).toContain('顺便看下日志');
@@ -271,6 +272,137 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
     expect(h.prompts).toHaveLength(1);
   });
 
+  it.each(['steer_inject', 'steer_promote'])('旧卡 %s 的目标缺失或同一任务的执行尝试已变，不再操作', async action => {
+    const steer = vi.fn(async () => 'injected' as const);
+    const h = await harness({ steer });
+    await h.dispatch('om_1', '第一件事');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_2', '第二件事');
+    const card = await h.waitCard('om_2', '不会传给它');
+    const serialized = JSON.stringify(buildLarkCard(card));
+    const running = (await h.runtimeTask('第一件事'))!;
+    expect(serialized).toContain(`"target":"${running.currentAttemptId}"`);
+    for (const target of [undefined, 'prior-attempt']) {
+      expect(await h.coordinator.handleAction({ action, task_id: 'om_2', turn: '1', target }, 'ou_alice')).toMatchObject({ type: 'warning' });
+    }
+    expect(steer).not.toHaveBeenCalled();
+    expect(h.steerQueued).not.toHaveBeenCalled();
+    expect(h.task('om_2').promoted).not.toBe(true);
+    expect((await h.runtimeTask('第一件事'))?.status).toBe('running');
+    expect((await h.runtimeTask('第二件事'))?.status).toBe('queued');
+  });
+
+  it.each(['steer_inject', 'steer_promote'])('按钮 %s 在许可查询期间已自然开跑，不中断、不谎报仍在排队', async action => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const steer = vi.fn(async () => 'injected' as const);
+    const h = await harness({ steer, hold: prompt => prompt.includes('task-A') ? gate : undefined });
+    cleanups.push(release);
+    await h.dispatch('om_a', 'task-A');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_b', 'task-B');
+    const card = await h.waitCard('om_b', '不会传给它');
+    const core = h.coordinator.parts.core;
+    const allowed = core.isInterruptOperatorAllowed.bind(core);
+    vi.spyOn(core, 'isInterruptOperatorAllowed').mockImplementationOnce(async (...args) => {
+      const ok = await allowed(...args);
+      release();
+      await vi.waitFor(() => expect(h.prompts.at(-1)).toContain('task-B'));
+      return ok;
+    });
+    await h.coordinator.handleAction({ action, task_id: 'om_b', turn: '1', target: card.capabilities.steerTarget }, 'ou_alice');
+    await vi.waitFor(() => expect(h.task('om_b').steerNote).toContain('已经开始执行'));
+    expect(h.task('om_b').steerNote).not.toContain('仍在排队');
+    expect(h.task('om_b').promoted).not.toBe(true);
+    expect(steer).not.toHaveBeenCalled();
+    expect(h.steerQueued).not.toHaveBeenCalled();
+    expect((await h.runtimeTask('task-B'))?.status).toBe('running');
+  });
+
+  it.each(['/queue steer 2', '/queue top 2', '/steer task-D'])('%s 从空闲转为有正在执行的任务时保留原队列', async command => {
+    const steer = vi.fn(async () => 'injected' as const);
+    const h = await harness({ steer });
+    h.runtime.setQueueHeld(true);
+    await h.dispatch('om_b', 'task-B', 'ou_bob');
+    await h.dispatch('om_c', 'task-C');
+    const start = async () => {
+      h.runtime.setQueueHeld(false);
+      await vi.waitFor(() => expect(h.prompts.at(-1)).toContain('task-B'));
+    };
+    if (command.startsWith('/steer')) {
+      const dispatch = h.runtime.dispatchRequest.bind(h.runtime);
+      vi.spyOn(h.runtime, 'dispatchRequest').mockImplementationOnce(async (...args) => { await start(); return dispatch(...args); });
+    } else {
+      const core = h.coordinator.parts.core;
+      const check = core.isTaskOperatorAllowed.bind(core);
+      vi.spyOn(core, 'isTaskOperatorAllowed').mockImplementationOnce(async (...args) => { await start(); return check(...args); });
+    }
+    await h.coordinator.handle(event('om_d', command), h.config);
+    if (command.startsWith('/steer')) await h.waitCard('om_d', '未插话');
+    expect((await h.runtimeTask('task-B'))?.status).toBe('running');
+    expect((await h.runtimeTask('task-C'))?.status).toBe('queued');
+    expect(h.task('om_c').promoted).not.toBe(true);
+    expect(steer).not.toHaveBeenCalled();
+    expect(h.steerQueued).not.toHaveBeenCalled();
+  });
+
+  it.each(['/queue steer 1', '/queue top 1', '/steer task-C'])('%s 只允许原来那次执行，任务编号相同也不能复用许可', async command => {
+    const steer = vi.fn(async () => 'injected' as const);
+    const h = await harness({ steer });
+    await h.dispatch('om_a', 'task-A');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_b', 'task-B');
+    const session = await h.sessionId();
+    // 授权层看到旧尝试的快照，底层使用真实账本中的最新尝试。
+    const list = h.runtime.getTasks.bind(h.runtime);
+    vi.spyOn(h.runtime, 'getTasks').mockImplementation(async id => (await list(id)).map(task =>
+      task.status === 'running' ? { ...task, currentAttemptId: 'old-attempt' } : task));
+    await h.coordinator.handle(event('om_c', command), h.config);
+    if (command.startsWith('/steer')) await h.waitCard('om_c', '未插话');
+    const tasks = await list(session);
+    expect(tasks.find(task => task.status === 'running')?.prompt).toBe('task-A');
+    expect(tasks.filter(task => task.status === 'queued').map(task => task.prompt)).toEqual(command.startsWith('/steer') ? ['task-B', 'task-C'] : ['task-B']);
+    expect(steer).not.toHaveBeenCalled();
+    expect(h.receiptNamed('已提到队首')).toBeUndefined();
+    expect(h.task('om_b').promoted).not.toBe(true);
+  });
+
+  it.each(['command', 'button'])('运行时确认受保护的目标未提升，%s 不标记成功', async entry => {
+    const h = await harness();
+    await h.dispatch('om_a', 'task-A');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_b', 'task-B');
+    await h.waitCard('om_b', '不会传给它');
+    h.steerQueued.mockResolvedValueOnce({ ...(await h.runtimeTask('task-B'))!, promoted: false });
+    if (entry === 'button') {
+      await h.coordinator.handleAction({ action: 'steer_promote', task_id: 'om_b', turn: '1',
+        target: (await h.runtimeTask('task-A'))!.currentAttemptId }, 'ou_alice');
+      await h.waitCard('om_b', '当前轮次受保护，未提升');
+    } else {
+      await h.coordinator.handle(event('om_top', '/queue top 1'), h.config);
+      expect(h.markdownOf(h.receiptNamed('/queue 未提升'))).toContain('当前轮次受保护，未提升');
+    }
+    expect(h.steerQueued).toHaveBeenCalledOnce();
+    expect(h.receiptNamed('已提到队首')).toBeUndefined();
+    expect(h.task('om_b').promoted).not.toBe(true);
+    expect((await h.runtimeTask('task-A'))?.status).toBe('running');
+    expect((await h.runtimeTask('task-B'))?.status).toBe('queued');
+  });
+
+  it('不支持插话后再次核权，权限已撤销则 /steer 不能改用中断', async () => {
+    const h = await harness({ steer: async () => 'unsupported' });
+    await h.dispatch('om_a', 'task-A');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    const core = h.coordinator.parts.core;
+    const check = vi.spyOn(core, 'isInterruptOperatorAllowed').mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
+    await h.coordinator.handle(event('om_d', '/steer task-D'), h.config);
+    await h.waitCard('om_d', '仍在排队');
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(h.steerQueued).not.toHaveBeenCalled();
+    expect((await h.runtimeTask('task-A'))?.status).toBe('running');
+    expect((await h.runtimeTask('task-D'))?.status).toBe('queued');
+  });
+
   it('正在执行的是别人的一轮：按钮、/steer、/queue top 都按中断口径拒绝，写出发起人', async () => {
     const h = await harness({ configPatch: named });
     await h.dispatch('om_1', '第一件事');
@@ -278,8 +410,8 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
     await h.dispatch('om_2', '第二件事', 'ou_bob');
     await h.waitCard('om_2', '不会传给它');
     const denial = '只有本轮发起人 Alice 和管理员能中断正在执行的这一轮。部署者可在 Web 停止。';
-    expect(await h.coordinator.handleAction({ action: 'steer_promote', task_id: 'om_2', turn: '1' }, 'ou_bob')).toEqual({ type: 'warning', content: denial });
-    expect(await h.coordinator.handleAction({ action: 'steer_inject', task_id: 'om_2', turn: '1' }, 'ou_bob')).toEqual({ type: 'warning', content: denial });
+    expect(await h.coordinator.handleAction({ action: 'steer_promote', task_id: 'om_2', turn: '1', target: (await h.runtimeTask('第一件事'))!.currentAttemptId }, 'ou_bob')).toEqual({ type: 'warning', content: denial });
+    expect(await h.coordinator.handleAction({ action: 'steer_inject', task_id: 'om_2', turn: '1', target: (await h.runtimeTask('第一件事'))!.currentAttemptId }, 'ou_bob')).toEqual({ type: 'warning', content: denial });
     await h.coordinator.handle(event('om_steer', '/steer 改成另一个方向', { senderOpenId: 'ou_bob' }), h.config);
     expect(h.markdownOf(h.receiptNamed('/steer 未执行'))).toContain(denial);
     await h.coordinator.handle(event('om_top', '/queue top 1', { senderOpenId: 'ou_bob' }), h.config);
@@ -302,50 +434,35 @@ describe('排队卡：当前这一轮被审批挡住', () => {
       ? { type: 'permission_request', taskId, attemptId: current.currentAttemptId, data: { id: nativeId, title: '当前任务审批', status: 'pending' } } as any : undefined);
     return current;
   };
-  /** 排队卡上审批按钮的回调值。 */
-  const approvalValue = (card: any, action: 'approve' | 'reject') => {
-    const actions = card.elements.find((element: any) => element.element_id === 'queued_approval_actions');
-    return actions.columns.flatMap((column: any) => column.elements).find((button: any) => button.element_id === `queued_${action}`).behaviors[0].value;
-  };
+  const legacyApproval = (record: LarkInteraction, action: 'approve' | 'reject', queuedTaskId = 'om_2') => ({
+    dutydeck_workflow: action, request_id: record.id, generation: record.boot, dutydeck_queued_task: queuedTaskId, queued_turn: '1'
+  });
 
-  it('发起人打「可以，继续」：排队卡说明文字不算批准；点「允许本次」后这条不再单独执行', async () => {
+  it.each(['approve', 'reject'] as const)('排队卡只回原审批卡，旧摘要按钮 %s 不替用户决议或取消确认词', async action => {
     const h = await harness({ permissionPrompt: '改超时配置' });
     await h.dispatch('om_1', '改超时配置');
-    await waitApproval(h);
+    const record = await waitApproval(h);
     await h.dispatch('om_2', '可以，继续');
-    const queued = await h.waitCard('om_2', '上面的操作还在等你确认：修改 config/app.yaml。文字回复不算批准。');
-    expect(approvalValue(queued, 'approve')).toMatchObject({ dutydeck_workflow: 'approve', dutydeck_queued_task: 'om_2', queued_turn: '1' });
-    // 决议提交给执行端的那一刻，确认词必须已经取消：先放行的话 Agent 做完就会接着跑它。
-    const resolve = h.runtime.resolvePermission.bind(h.runtime);
-    let confirmationAtSubmit: string | undefined;
-    vi.spyOn(h.runtime, 'resolvePermission').mockImplementation(async (...args: Parameters<typeof resolve>) => {
-      confirmationAtSubmit = (await h.runtimeTask('可以，继续'))?.status;
-      return resolve(...args);
-    });
-    const result = await h.coordinator.handleAction(approvalValue(queued, 'approve'), 'ou_alice', { messageId: h.task('om_2').cardMessageId, chatId: 'oc_group' });
-    expect(result.type).toBe('success');
-    expect(confirmationAtSubmit).toBe('cancelled');
-    await vi.waitFor(() => expect(h.resolvePermission).toHaveBeenCalledWith('native_permission', true));
-    await vi.waitFor(async () => expect((await h.runtimeTask('可以，继续'))?.status).toBe('cancelled'));
-    await h.waitCard('om_2', '已按按钮批准，这条确认消息不再单独执行。');
-    h.release();
-    await vi.waitFor(async () => expect((await h.runtimeTask('改超时配置'))?.status).toBe('completed'));
-    expect(h.prompts.some(prompt => prompt.includes('可以，继续'))).toBe(false);
-    // 已就地改成说明，不再另发一张「已取消」结果卡。
-    expect(h.cards.filter(card => card.taskId === 'om_2' && card.state === 'cancelled' && card.messageId === undefined)).toEqual([]);
+    const queued = await h.waitCard('om_2', '文字回复不算批准');
+    expect(h.markdownOf(queued)).toContain(`[原审批卡](https://example.test/message/${record.cardId})`);
+    expect(JSON.stringify(buildLarkCard(queued))).not.toMatch(/queued_approval_actions|dutydeck_workflow|允许本次|拒绝/);
+    const result = await h.coordinator.handleAction(legacyApproval(record, action), 'ou_alice', { messageId: h.task('om_2').cardMessageId, chatId: 'oc_group' });
+    expect(result).toMatchObject({ type: 'warning', content: expect.stringContaining('原审批卡') });
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+    expect((await h.runtimeTask('可以，继续'))?.status).toBe('queued');
+    expect((await h.interactions()).find(item => item.id === record.id)?.state).toBe('pending');
   });
 
   it('不是确认词的消息批准后照常执行，排队卡恢复普通说明；别人的消息不显示审批提示', async () => {
     const h = await harness({ permissionPrompt: '改超时配置' });
     await h.dispatch('om_1', '改超时配置');
-    await waitApproval(h);
+    const record = await waitApproval(h);
     await h.dispatch('om_2', '顺便看下日志', 'ou_bob');
     await h.dispatch('om_3', '顺便补一条测试');
     const bob = await h.waitCard('om_2', '不会传给它');
     expect(h.markdownOf(bob)).not.toContain('文字回复不算批准');
-    const alice = await h.waitCard('om_3', '文字回复不算批准');
-    const approve = approvalValue(alice, 'approve');
-    expect((await h.coordinator.handleAction(approve, 'ou_alice', { messageId: h.task('om_3').cardMessageId, chatId: 'oc_group' })).type).toBe('success');
+    await h.waitCard('om_3', '文字回复不算批准');
+    await h.runtime.resolvePermission(await h.sessionId(), record.nativeId, true);
     await vi.waitFor(() => expect(h.resolvePermission).toHaveBeenCalledWith('native_permission', true));
     // 审批有了结果，排队卡重绘成普通的排队说明（第一轮还挂在闸门上，这条仍在排队）。
     await vi.waitFor(() => {
@@ -358,54 +475,26 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     await vi.waitFor(() => expect(h.prompts.some(prompt => prompt.includes('顺便补一条测试'))).toBe(true));
   });
 
-  it('伪造回调值指向别人的排队任务：只处理审批，不取消任何任务', async () => {
+  it('旧卡按钮被改成别人的排队编号或过期审批时，不取消任何任务，管理员也不能代批', async () => {
     const h = await harness({ permissionPrompt: '改超时配置' });
     await h.dispatch('om_1', '改超时配置');
-    await waitApproval(h);
+    const record = await waitApproval(h);
+    h.service.getMessageLink.mockRejectedValue(new Error('link unavailable'));
     await h.dispatch('om_2', '可以', 'ou_bob');
     await h.dispatch('om_3', '顺便补一条测试');
     const alice = await h.waitCard('om_3', '文字回复不算批准');
-    // Alice 在自己的排队卡上批准，却把 value 里的排队任务改成 Bob 那条「可以」。
-    const forged = { ...approvalValue(alice, 'approve'), dutydeck_queued_task: 'om_2', queued_turn: '1' };
-    expect((await h.coordinator.handleAction(forged, 'ou_alice', { messageId: h.task('om_3').cardMessageId, chatId: 'oc_group' })).type).toBe('success');
-    await vi.waitFor(() => expect(h.resolvePermission).toHaveBeenCalledWith('native_permission', true));
+    expect(h.markdownOf(alice)).toContain('请回原审批卡');
+    const source = { messageId: h.task('om_3').cardMessageId, chatId: 'oc_group' };
+    const forged = legacyApproval(record, 'approve');
+    vi.spyOn(h.coordinator.parts.core, 'authorizeInteraction').mockResolvedValue(true);
+    for (const actor of ['ou_alice', 'ou_bob']) {
+      expect((await h.coordinator.handleAction(forged, actor, source)).type).toBe('warning');
+      expect((await h.coordinator.handleAction({ ...forged, generation: 'stale_boot' }, actor, source)).type).toBe('warning');
+    }
+    expect(h.resolvePermission).not.toHaveBeenCalled();
     expect((await h.runtimeTask('可以'))?.status).toBe('queued');
     expect((await h.runtimeTask('顺便补一条测试'))?.status).toBe('queued');
     expect(h.cards.some(card => h.markdownOf(card).includes('已按按钮批准'))).toBe(false);
-  });
-
-  it('点的人不是这条确认消息的发起人、或审批值已失效：不取消这条确认消息', async () => {
-    const h = await harness({ permissionPrompt: '改超时配置' });
-    await h.dispatch('om_1', '改超时配置');
-    await waitApproval(h);
-    await h.dispatch('om_2', '可以');
-    const queued = await h.waitCard('om_2', '文字回复不算批准');
-    const context = { messageId: h.task('om_2').cardMessageId, chatId: 'oc_group' };
-    const stale = await h.coordinator.handleAction({ ...approvalValue(queued, 'approve'), generation: 'stale_boot' }, 'ou_alice', context);
-    expect(stale.type).not.toBe('success');
-    expect((await h.runtimeTask('可以'))?.status).toBe('queued');
-    // 把 Bob 当成能批准的管理员（直接放行审批授权）：批准照常生效，但 Alice 的确认消息不由他替她取消。
-    vi.spyOn(h.coordinator.parts.core, 'authorizeInteraction').mockResolvedValue(true);
-    expect((await h.coordinator.handleAction(approvalValue(queued, 'approve'), 'ou_bob', context)).type).toBe('success');
-    await vi.waitFor(() => expect(h.resolvePermission).toHaveBeenCalledWith('native_permission', true));
-    await vi.waitFor(() => expect(h.markdownOf(h.latestCard('om_2'))).not.toContain('文字回复不算批准'));
-    expect((await h.runtimeTask('可以'))?.status).toBe('queued');
-    expect(h.cards.some(card => card.taskId === 'om_2' && h.markdownOf(card).includes('已按按钮批准'))).toBe(false);
-  });
-
-  it('审批没提交成功：确认消息已取消，卡上写明要重新点按钮或重新发送', async () => {
-    const h = await harness({ permissionPrompt: '改超时配置' });
-    await h.dispatch('om_1', '改超时配置');
-    await waitApproval(h);
-    await h.dispatch('om_2', '好的，继续');
-    const queued = await h.waitCard('om_2', '文字回复不算批准');
-    vi.spyOn(h.runtime, 'resolvePermission').mockRejectedValueOnce(new Error('执行端暂时不可用'));
-    const result = await h.coordinator.handleAction(approvalValue(queued, 'approve'), 'ou_alice', { messageId: h.task('om_2').cardMessageId, chatId: 'oc_group' });
-    expect(result.type).toBe('error');
-    expect((await h.runtimeTask('好的，继续'))?.status).toBe('cancelled');
-    const card = await h.waitCard('om_2', '审批没有成功，这条确认消息已取消，请重新点按钮或重新发送。');
-    expect(card).toMatchObject({ state: 'cancelled', statusLabel: '审批没有成功' });
-    expect(h.resolvePermission).not.toHaveBeenCalled();
   });
 
   it('当前任务仍有审批时，steerQueuedTurn 的派发 note 不承诺 Agent 已读', async () => {
@@ -430,10 +519,10 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     await h.coordinator.handle(event('om_queue_steer', '/queue steer 1'), h.config);
     const receipt = h.receiptNamed('已插话');
     expect(h.markdownOf(receipt)).toContain(pendingInjectedNote);
-    expect(h.markdownOf(receipt)).not.toContain(legacyInjectedNote);
+    expect(h.markdownOf(receipt)).not.toContain(injectedNote);
   });
 
-  it('injected 返回后审批已解决时，/queue steer 逐字保留旧回执', async () => {
+  it('injected 返回后审批已解决时，/queue steer 只确认送达，不承诺采纳', async () => {
     const steer = vi.fn(async (_prompt: string) => 'injected' as const);
     const h = await harness({ steer });
     await h.dispatch('om_1', '第一件事');
@@ -449,7 +538,7 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     });
     await h.coordinator.handle(event('om_queue_steer', '/queue steer 1'), h.config);
     const receipt = h.receiptNamed('已插话');
-    expect(h.markdownOf(receipt)).toContain(legacyInjectedNote);
+    expect(h.markdownOf(receipt)).toContain(injectedNote);
     expect(h.markdownOf(receipt)).not.toContain(pendingInjectedNote);
   });
 
@@ -476,7 +565,7 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     await h.coordinator.handle(event('om_queue_steer', '/queue steer 1'), h.config);
     const receipt = h.receiptNamed('已插话');
     expect(h.markdownOf(receipt)).toContain(unknownInjectedNote);
-    expect(h.markdownOf(receipt)).not.toContain(legacyInjectedNote);
+    expect(h.markdownOf(receipt)).not.toContain(injectedNote);
     expect(h.markdownOf(receipt)).not.toContain(pendingInjectedNote);
     expect(h.receiptNamed('/queue 执行失败')).toBeUndefined();
   });
@@ -489,7 +578,7 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     await h.dispatch('om_2', '第二件事');
     vi.spyOn(h.runtime, 'getPendingPermissions').mockReturnValue([{ id: 'unrelated', title: '其他任务审批', status: 'pending' }]);
     await h.coordinator.handle(event('om_queue_steer', '/queue steer 1'), h.config);
-    expect(h.markdownOf(h.receiptNamed('已插话'))).toContain(legacyInjectedNote);
+    expect(h.markdownOf(h.receiptNamed('已插话'))).toContain(injectedNote);
     expect(h.markdownOf(h.receiptNamed('已插话'))).not.toContain(pendingInjectedNote);
 
     const other = await harness({ steer: vi.fn(async (_prompt: string) => 'startedNewTurn' as const) });
@@ -520,7 +609,7 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     });
     try {
       if (entry === 'queue') {
-        await h.coordinator.handle(event('om_queue_steer', '/queue steer 2'), h.config);
+        await h.coordinator.handle(event('om_queue_steer', '/queue steer 1'), h.config);
         return { taskId: target.id, note: h.markdownOf(h.receiptNamed('已插话')) };
       }
       const steering = await h.coordinator.parts.runner.steerQueuedTurn(h.config, event('om_steer', '/steer task-C'), await h.sessionId(), target, 'inject');
@@ -530,15 +619,38 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     }
   };
 
-  const flipFromAToB = async (h: Awaited<ReturnType<typeof harness>>, releaseA: () => void, waitForApproval: boolean) => {
-    vi.spyOn(h.coordinator.parts.runner, 'currentTurnInterruptDenial').mockImplementation(async () => {
+  it.each(['/queue steer 2', '/queue top 2', '/steer task-D'])('%s 核权期间 A 结束，不能插入或中断 B', async command => {
+    let releaseA!: () => void;
+    const gateA = new Promise<void>(resolve => { releaseA = resolve; });
+    const steer = vi.fn(async () => 'injected' as const);
+    const h = await harness({ steer, hold: prompt => prompt.includes('task-A') ? gateA : undefined });
+    cleanups.push(releaseA);
+    await h.dispatch('om_a', 'task-A');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_b', 'task-B', 'ou_bob');
+    await h.dispatch('om_c', 'task-C');
+    const core = h.coordinator.parts.core;
+    const allowed = core.isInterruptOperatorAllowed.bind(core);
+    const session = await h.sessionId();
+    expect(await allowed(h.config, 'ou_alice', 'oc_group', session, 'ou_bob')).toBe(false);
+    const check = vi.spyOn(core, 'isInterruptOperatorAllowed').mockImplementationOnce(async (...args) => {
+      expect(args[4]).toBe('ou_alice');
+      expect(await allowed(...args)).toBe(true);
       releaseA();
-      await vi.waitFor(async () => expect((await h.runtimeTask('task-B'))?.status).toBe('running'));
-      await vi.waitFor(() => expect(h.prompts.some(prompt => prompt.includes('task-B'))).toBe(true));
-      if (waitForApproval) await vi.waitFor(async () => expect(h.runtime.getPendingPermissions(await h.sessionId())).toHaveLength(1));
-      return undefined;
+      await vi.waitFor(() => expect(h.prompts.at(-1)).toContain('task-B'));
+      return true;
     });
-  };
+    await h.coordinator.handle(event('om_d', command), h.config);
+    expect(check).toHaveBeenCalled();
+    if (command.startsWith('/steer')) await h.waitCard('om_d', '未插话');
+    expect(steer).not.toHaveBeenCalled();
+    expect((await h.runtimeTask('task-B'))?.status).toBe('running');
+    const queue = (await h.runtime.getTasks(session)).filter(task => task.status === 'queued');
+    expect(queue.map(item => item.prompt)).toEqual(command.startsWith('/steer') ? ['task-C', 'task-D'] : ['task-C']);
+    expect(h.repos.execution.getTaskExecution(queue[0]!.id)!.steering).toBeUndefined();
+    expect(h.receiptNamed('已提到队首')).toBeUndefined();
+    expect(h.task('om_c').promoted).not.toBe(true);
+  });
 
   it.each(['dispatch', 'queue'] as const)('A→B 翻页后实际注入 B，%s 只查询 B 的待审批', async entry => {
     let releaseA!: () => void, releaseB!: () => void;
@@ -553,8 +665,8 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     });
     await h.dispatch('om_1', 'task-A');
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
-    await h.dispatch('om_2', 'task-B', 'ou_bob');
-    await h.dispatch('om_3', 'task-C');
+    await h.dispatch('om_2', 'task-B');
+    await h.dispatch('om_3', 'task-C', 'ou_alice', { parentId: 'om_1' });
     const a = (await h.runtimeTask('task-A'))!, b = (await h.runtimeTask('task-B'))!;
     const receiptQueries: string[] = [];
     const latest = h.runtime.getLatestPermissionRequest.bind(h.runtime);
@@ -562,7 +674,8 @@ describe('排队卡：当前这一轮被审批挡住', () => {
       receiptQueries.push(args[1]);
       return latest(...args);
     });
-    await flipFromAToB(h, releaseA, true);
+    releaseA();
+    await vi.waitFor(async () => expect(h.runtime.getPendingPermissions(await h.sessionId())).toHaveLength(1));
     const { taskId, note } = await invokeSteeringEntry(h, entry);
     const operation = h.repos.execution.getTaskExecution(taskId)!.steering!;
     expect(operation.target.taskId).toBe(b.id);
@@ -570,7 +683,7 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     expect(receiptQueries.length).toBeGreaterThan(0);
     expect(new Set(receiptQueries)).toEqual(new Set([b.id]));
     expect(note).toContain(pendingInjectedNote);
-    expect(note).not.toContain(legacyInjectedNote);
+    expect(note).not.toContain(injectedNote);
     expect(note).not.toContain(unknownInjectedNote);
   });
 
@@ -583,8 +696,8 @@ describe('排队卡：当前这一轮被审批挡住', () => {
     cleanups.push(() => { releaseA(); releaseB(); });
     await h.dispatch('om_1', 'task-A');
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
-    await h.dispatch('om_2', 'task-B', 'ou_bob');
-    await h.dispatch('om_3', 'task-C');
+    await h.dispatch('om_2', 'task-B');
+    await h.dispatch('om_3', 'task-C', 'ou_alice', { parentId: 'om_1' });
     const a = (await h.runtimeTask('task-A'))!, b = (await h.runtimeTask('task-B'))!;
     const receiptQueries: string[] = [];
     vi.spyOn(h.runtime, 'getPendingPermissions').mockReturnValue([{ id: 'stale-A', title: 'A 的旧审批', status: 'pending' }]);
@@ -592,14 +705,15 @@ describe('排队卡：当前这一轮被审批挡住', () => {
       receiptQueries.push(taskId);
       return taskId === a.id ? { type: 'permission_request', taskId, data: { id: 'stale-A', status: 'pending' } } as any : undefined;
     });
-    await flipFromAToB(h, releaseA, false);
+    releaseA();
+    await vi.waitFor(() => expect(h.prompts.at(-1)).toContain('task-B'));
     const { taskId, note } = await invokeSteeringEntry(h, entry);
     const projection = h.repos.execution.getTaskExecution(taskId)!;
     expect(projection.steering, JSON.stringify({ note, status: projection.task.status })).toBeDefined();
     const operation = projection.steering!;
     expect(operation.target.taskId).toBe(b.id);
     expect(receiptQueries).toEqual([b.id]);
-    expect(note).toContain(legacyInjectedNote);
+    expect(note).toContain(injectedNote);
     expect(note).not.toContain(pendingInjectedNote);
     expect(note).not.toContain(unknownInjectedNote);
   });

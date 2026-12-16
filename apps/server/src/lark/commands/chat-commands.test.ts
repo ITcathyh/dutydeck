@@ -106,10 +106,10 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
   await runtime.initialize(agents);
   const steerQueued = vi.fn();
   const realSteer = runtime.steerQueued.bind(runtime);
-  runtime.steerQueued = (async (id: string, taskId: string, actorId?: string) => {
+  runtime.steerQueued = (id, taskId, actorId, ...options) => {
     steerQueued(id, taskId, actorId);
-    return realSteer(id, taskId, actorId);
-  }) as typeof runtime.steerQueued;
+    return realSteer(id, taskId, actorId, ...options);
+  };
 
   const config: StoredLarkConfig = { appId: 'cli_cmd', appSecret: 'fake-secret', workspace: cwd, defaultAgentId: 'mock', permissionMode: 'ask', listening: true,
     fullTrustConfirmed: true, preInjectPrompt: '', structuredAskCards: false, groupCardMention: false, groupToolsEnabled: false, groupToolsAllowSend: false,
@@ -405,7 +405,7 @@ describe('Agent 支持插话时送进正在执行的这一轮', () => {
       await restored.initializeWorkflows(h.config);
       await restored.reconcile(h.config);
       const result = h.cards.filter(card => card.cardKind === 'result' && card.taskId === 'om_2').at(-1);
-      expect(h.markdownOf(result)).toContain('已把这条内容送进正在执行的这一轮，Agent 会在这一轮里接着处理，回复出现在那一轮的结果里。');
+      expect(h.markdownOf(result)).toContain('已把这条内容送进正在执行的这一轮。Agent 是否采纳，请看这一轮的后续回复。');
       expect(h.markdownOf(result)).not.toContain('这一轮还有审批没处理');
       expect(h.markdownOf(result)).not.toContain('结果不完整');
     } finally { restored.stop(); }

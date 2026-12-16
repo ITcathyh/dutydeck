@@ -67,7 +67,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       const reason = failure && larkAgentUnavailableReason(failure.data);
       const code = (failure?.data as { code?: unknown } | undefined)?.code;
       const quotaCode = code === 'claude_api_rate_limit' || code === 'claude_api_billing_error' ? code : undefined;
-      if (reason && await fallback.recoverFallbackSession(task, session, reason, restored, quotaCode)) return;
+      if (reason && await fallback.recoverFallbackSession(task, session, reason, restored, quotaCode, failure?.attemptId)) return;
+      if (turnObsolete()) return;
       // A subscription Claude may continue this request by itself after the reset; retrying here would ask twice.
       if (failure && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
     }

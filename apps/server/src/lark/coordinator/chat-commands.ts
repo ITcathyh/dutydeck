@@ -229,7 +229,7 @@ export class LarkChatCommands {
     const boundSessionId = group.sessionId && !group.retiredSessionIds?.has(group.sessionId) ? group.sessionId : undefined;
     const sessionId = boundSessionId ?? (await this.parts.routing.findScopeSession(config, event, scopeId, group).catch(() => undefined))?.id;
     // 首轮还没建出会话时，准备中的请求只能靠「停」叫住：有这样的请求就按 /cancel 处理，不把「停」建成一条新请求。
-    if (kind === 'stop' && (sessionId || [...this.state.tasks.values()].some(task => task.group === group && !task.cancelRequested && this.parts.runner.preparingTurn(task)))) {
+    if (kind === 'stop' && (sessionId || [...this.state.tasks.values()].some(task => task.group === group && !task.cancelRequested && (task.quotaSwitch || this.parts.runner.preparingTurn(task))))) {
       return await this.routeChatCommand(event, config, '/cancel', group, scopeId, acknowledgement) === 'handled' ? 'handled' : undefined;
     }
     if (!sessionId || !this.state.runtime.getTasks) return undefined;
@@ -323,7 +323,7 @@ export class LarkChatCommands {
       saveTaskDashboardOrigin: this.parts.runner.saveTaskDashboardOrigin.bind(this.parts.runner),
       service: this.state.service,
       sessionFor: this.parts.routing.sessionFor.bind(this.parts.routing),
-      steeringPermissionStatus: this.parts.runner.steeringPermissionStatus.bind(this.parts.runner),
+      steerQueuedTurn: this.parts.runner.steerQueuedTurn.bind(this.parts.runner),
       taskDisplayPrompt: this.parts.core.taskDisplayPrompt.bind(this.parts.core),
       taskTitle: this.parts.core.taskTitle.bind(this.parts.core),
       tasks: this.state.tasks,
@@ -679,7 +679,6 @@ export class LarkChatCommands {
       refreshResultFeedback: this.parts.cards.refreshResultFeedback.bind(this.parts.cards),
       refreshResultMemory: this.parts.cards.refreshResultMemory.bind(this.parts.cards),
       repairInFlight: this.state.repairInFlight,
-      respondFromQueuedCard: this.parts.runner.respondFromQueuedCard.bind(this.parts.runner),
       runtime: this.state.runtime,
       service: this.state.service,
       taskDashboard: this.calls.taskDashboard.bind(this),
@@ -743,14 +742,17 @@ export class LarkChatCommands {
      */
     const actionTurn = parsed.turn ?? task.turn ?? 0;
     const actionStale = () => (task.turn ?? 0) !== actionTurn;
-    if (actionStale()) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
-
+    // 接手已落库、备用 Agent 仍在启动时，用户看到的仍是原过程卡。仅这一笔交接允许沿用它。
+    const handoff = action === 'interrupt' && parsed.turn === task.quotaSwitch?.turn ? task.quotaSwitch : undefined;
+    if (actionStale() && !handoff) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
+    if (action === 'interrupt' && task.quotaSwitch && (parsed.turn === undefined || context?.messageId !== task.cardMessageId
+      || context?.chatId && context.chatId !== task.event.chatId)) return { type: 'warning', content: '请在原任务卡上操作。' };
     // 中断按钮单独校验发起人/管理员；其他操作沿用机器人访问权限。
     const currentConfig = await readLarkConfig(this.state.workflowOptions.store, task.config.appId);
     if (!currentConfig || !currentConfig.listening) return { type: 'warning', content: '机器人已停用，无法执行此操作' };
     const effectiveConfig = task.event.chatType === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(currentConfig, task.event.chatId) : currentConfig;
     const allowed = action === 'interrupt'
-      ? await this.parts.core.isInterruptOperatorAllowed(effectiveConfig, operatorOpenId, task.event.chatId, task.sessionId, task.event.senderOpenId)
+      ? await this.parts.core.isInterruptOperatorAllowed(effectiveConfig, operatorOpenId, task.event.chatId, handoff?.sessionId ?? task.sessionId, task.event.senderOpenId)
       : await this.parts.core.isOperatorAllowed(effectiveConfig, operatorOpenId, task.event.chatId, task.sessionId, task.event.senderOpenId);
     // 拒绝说明写真实原因：点的是别人的任务时是「只有发起人和管理员能操作」，只有白名单挡住时才说白名单。
     if (!allowed) {
@@ -762,7 +764,7 @@ export class LarkChatCommands {
           : '当前账号不在机器人白名单中，无法执行此操作' };
     }
     // 鉴权本身是异步的，期间同样可能翻页。
-    if (actionStale()) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
+    if (!handoff && actionStale()) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
 
     // 旧版排队卡片会发 interrupt，仍按安全的单轮次取消处理，不中断当前运行任务。
     // P0-1：有权限取消/中断/重试他人发起的任务时，要求二次点击确认。
@@ -773,9 +775,11 @@ export class LarkChatCommands {
         return { type: 'warning', content: '该任务由他人发起，再次点击同一按钮以确认操作' };
       }
     }
+    if (handoff && operatorOpenId) return handoff.cancel(operatorOpenId);
+    if (action === 'retry' && task.quotaSwitch) return { type: 'warning', content: '请求正在切换 Agent，请先核对交接结果。' };
     const button = action === 'interrupt' && task.state === 'queued' ? 'cancel' : action;
     if (Object.hasOwn(taskButtons, button)) {
-      return taskButtons[button as keyof typeof taskButtons](deps, { task, taskId, action, actionTurn, actionStale, currentConfig, effectiveConfig, operatorOpenId });
+      return taskButtons[button as keyof typeof taskButtons](deps, { task, taskId, action, actionTurn, actionStale, currentConfig, effectiveConfig, operatorOpenId, target: parsed.target });
     }
     return { type: 'error', content: '不支持的卡片操作' };
   }

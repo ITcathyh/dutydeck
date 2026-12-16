@@ -66,7 +66,7 @@ export const steeringOutcomeText = (outcome: string, permissionStatus: SteeringP
     ? '已送进正在执行的这一轮；这一轮还有审批没处理，Agent 有没有读到以它后续的回复为准。'
     : '已送进正在执行的这一轮；审批状态暂时没读到，Agent 有没有读到以后续回复为准。'
   : ({
-    injected: '已把这条内容送进正在执行的这一轮，Agent 会在这一轮里接着处理，回复出现在那一轮的结果里。',
+    injected: '已把这条内容送进正在执行的这一轮。Agent 是否采纳，请看这一轮的后续回复。',
     startedNewTurn: 'Agent 已用这条内容另起了一轮；那一轮不在 Dutydeck 的执行记录里，结果不会回到这张卡片。',
     promptRequired: '正在执行的那一轮此刻接不了插话（还没交给 Agent，或已经结束）。',
     unsupported: '当前 Agent 不支持插话。',

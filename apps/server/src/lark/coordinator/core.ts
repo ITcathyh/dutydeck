@@ -31,7 +31,7 @@ import { loadLarkTaskEvents } from '../cards/task-events.js';
 import { ACKNOWLEDGEMENT_REACTION_EMOJI } from '../../bots/reaction-records.js';
 // 飞书消息协调器 · 公共层：实例状态与构造、各层共用的权限判定和工具函数。部件组装见 lark/coordinator/parts.ts。
 
-export type LarkCommandPrompt = { lineage?: import('../inbox/task-inbox.js').LarkInboxRecord['lineage']; prompt: string; suggestion?: string; materialPrompt?: string; launchOptions?: LarkLaunchOptions; epoch?: number; steer?: boolean };
+export type LarkCommandPrompt = { lineage?: import('../inbox/task-inbox.js').LarkInboxRecord['lineage']; prompt: string; suggestion?: string; materialPrompt?: string; launchOptions?: LarkLaunchOptions; epoch?: number; steer?: LarkTask['steer'] };
 
 export const larkCardChannel = (appId: string) => `lark-card:${appId}`;
 

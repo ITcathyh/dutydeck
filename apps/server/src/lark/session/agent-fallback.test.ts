@@ -1,3 +1,6 @@
+import { handleCancel } from '../handlers/task-commands.js';
+import { LarkTaskInbox } from '../inbox/task-inbox.js';
+import { larkBotsConfigKey } from '../../bots/config.js';
 import { createTestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
@@ -165,21 +168,104 @@ function quotaSwitch(stop?: (id: string) => Promise<void>) {
   const h = fixture();
   const primary = { id: 'primary-session', agentId: 'primary', sourceId: 'app:chat:p2p', cwd: '/tmp' } as Session;
   const group = { tail: Promise.resolve(), sessionId: primary.id, sessionConfigKey: 'primary-key', epoch: 0 } as LarkGroup;
-  const runtime = { ...h.runtime, getTasks: vi.fn(async () => [{ id: 'failed-task', status: 'failed' }]) };
+  const runtime = { ...h.runtime, getTasks: vi.fn(async () => [{ id: 'failed-task', status: 'failed', currentAttemptId: 'attempt-1' }]) };
   if (stop) runtime.stop.mockImplementation(stop);
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const coordinator = createTestLarkCoordinator(h.config, runtime as any, {} as any, log, Math.random, undefined, undefined, h.repos.channelMappings);
-  const inbox = { event: { messageId: 'om_request' }, state: 'accepted', request: { prompt: 'fix the build', scopeId: 'p2p' } };
-  const task = { id: 'request', group, config: h.config, event: { messageId: 'om_request', chatId: 'chat', chatType: 'p2p' }, prompt: 'fix the build', inbox,
+  h.config.listening = true;
+  const coordinator = createTestLarkCoordinator(h.config, runtime as any, {} as any, log, Math.random, undefined, undefined, h.repos.channelMappings,
+    undefined, undefined, undefined, { store: h.repos.config });
+  const event = { messageId: 'om_request', chatId: 'chat', chatType: 'p2p', senderOpenId: 'ou_author' };
+  const inbox = { appId: 'app', boot: 'original', event, state: 'accepted', turn: 1, taskId: 'failed-task', sessionId: primary.id,
+    request: { prompt: 'fix the build', scopeId: 'p2p', resources: [] } };
+  h.repos.transaction(tx => {
+    tx.config.set(larkBotsConfigKey, JSON.stringify([h.config]));
+    tx.config.set('lark.inbox.app.om_request', JSON.stringify(inbox));
+  });
+  const task = { id: 'om_request', group, config: h.config, event, prompt: 'fix the build', inbox,
     sessionId: primary.id, runtimeTaskId: 'failed-task', turn: 1, epoch: 0, state: 'failed', events: [] } as any;
   vi.spyOn(coordinator.parts.routing, 'newSessionHandoff').mockResolvedValue('handoff');
   const order: string[] = [];
   runtime.stop.mockImplementationOnce(async (id: string) => { order.push('stop'); await stop?.(id); });
-  const persist = vi.spyOn(coordinator.parts.core.inbox, 'update').mockImplementation(async () => { order.push('persist'); return undefined as any; });
+  coordinator.parts.state.tasks.set(task.id, task);
+  const save = coordinator.parts.core.inbox.update.bind(coordinator.parts.core.inbox);
+  const persist = vi.spyOn(coordinator.parts.core.inbox, 'update').mockImplementation(async (...args) => { order.push('persist'); return save(...args); });
   const runTurn = vi.spyOn(coordinator.parts.runner, 'runTurn').mockImplementation(async () => { order.push('dispatch'); });
   onTestFinished(() => coordinator.stop());
-  return { runtime, log, coordinator, primary, group, task, order, persist, runTurn };
+  const cancel = async (entry: 'command' | 'button', operator = 'ou_author') => {
+    if (entry === 'button') return coordinator.handleAction({ action: 'interrupt', task_id: task.id, turn: '1' }, operator);
+    const replyCard = vi.fn();
+    const { core, state, runner } = coordinator.parts;
+    await handleCancel({ event: { ...event, senderOpenId: operator, messageId: 'om_stop' }, group, sessionId: group.sessionId,
+      config: h.config, tasks: state.tasks, runtime: state.runtime, replyCard, preparingTurn: runner.preparingTurn.bind(runner),
+      isInterruptOperatorAllowed: core.isInterruptOperatorAllowed.bind(core), requesterOnlyReason: core.requesterOnlyReason.bind(core),
+      cancelPreparingTurns: runner.cancelPreparingTurns.bind(runner) } as any);
+    const [title, content] = replyCard.mock.calls[0]!;
+    return { type: title === '/cancel 已受理' ? 'success' : 'warning', content };
+  };
+  return { runtime, log, coordinator, primary, group, task, order, persist, runTurn, cancel, repos: h.repos };
 }
+
+describe.each(['button', 'command'] as const)('quota handoff interruption via %s', entry => {
+  it.each(['read', 'stop', 'commit'] as const)('cancellation wins while paused at %s, even after inbox recovery', async phase => {
+    let release!: () => void, entered!: () => void;
+    const gate = new Promise<void>(done => { release = done; });
+    const ready = new Promise<void>(done => { entered = done; });
+    const pause = async () => { entered(); await gate; };
+    const s = quotaSwitch(phase === 'stop' ? pause : undefined);
+    if (phase === 'read') vi.mocked(s.coordinator.parts.routing.newSessionHandoff).mockImplementation(async () => { await pause(); return 'handoff'; });
+    if (phase === 'commit') {
+      const cas = s.repos.config.compareAndSet!.bind(s.repos.config);
+      vi.spyOn(s.repos.config, 'compareAndSet').mockImplementation(async (key, old, next) => {
+        if (key === 'lark.inbox.app.om_request' && next && JSON.parse(next).fallbackFromSessionId) await pause();
+        return cas(key, old, next);
+      });
+    }
+    const switching = s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'rate limit', false, 'claude_api_rate_limit');
+    await ready;
+    try {
+      expect((await s.cancel(entry, 'ou_other')).type).not.toBe('success');
+      expect(await s.cancel(entry)).toMatchObject({ type: 'success', content: expect.stringContaining('已取消') });
+      const restarted = new LarkTaskInbox(s.repos.config);
+      expect(await restarted.recoverable('app')).toEqual([]);
+      expect(await restarted.lookup('app', 'om_request')).toMatchObject({ state: 'accepted', taskId: 'failed-task', turn: 1,
+        quotaSwitch: { status: 'cancelled', attemptId: 'attempt-1', taskId: 'failed-task', turn: 1 } });
+    } finally { release(); }
+    expect(await switching).toBe(false);
+    expect(s.runTurn).not.toHaveBeenCalled();
+    expect(s.task.launchOptions).toBeUndefined();
+    expect(await new LarkTaskInbox(s.repos.config).recoverable('app')).toEqual([]);
+  });
+});
+
+it.each(['button', 'command'] as const)('a %s authorized across the commit interrupts only the accepted replacement attempt', async entry => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const s = quotaSwitch(() => gate);
+  const core = s.coordinator.parts.core;
+  const interrupt = vi.fn(async () => ({ interrupted: true }));
+  Object.assign(s.coordinator.parts.state.runtime, { interrupt, getTask: async (sessionId: string, id: string) => ({
+    status: 'running', id, sessionId, currentAttemptId: 'attempt-2' }) });
+  const switchResult = s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'rate limit', false, 'claude_api_rate_limit');
+  await vi.waitFor(() => expect(s.runtime.stop).toHaveBeenCalledOnce());
+  s.runTurn.mockImplementationOnce(async task => {
+    Object.assign(task, { turn: 2, runtimeTaskId: 'replacement-task', sessionId: 'replacement', state: 'running', submissionStarted: true });
+    await core.inbox.update(task.inbox!, { state: 'accepted', taskId: task.runtimeTaskId, sessionId: task.sessionId });
+  });
+  const allowed = core.isInterruptOperatorAllowed.bind(core);
+  const authorization = vi.spyOn(core, 'isInterruptOperatorAllowed').mockImplementationOnce(async (...args) => {
+    const permitted = await allowed(...args);
+    release();
+    expect(await switchResult).toBe(true);
+    return permitted;
+  });
+  expect(await s.cancel(entry)).toMatchObject({ type: 'success', content: expect.stringContaining('已请求中断') });
+  expect(authorization.mock.calls.map(args => args[3])).toEqual([s.primary.id, 'replacement']);
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith('replacement', 'replacement-task', 'ou_author', undefined, 'attempt-2');
+  expect(s.runTurn).toHaveBeenCalledTimes(1);
+  expect((await core.inbox.lookup('app', 'om_request'))?.quotaSwitch?.status).toBe('accepted');
+  expect(await s.cancel('button')).toMatchObject({ type: 'warning' });
+  expect(interrupt).toHaveBeenCalledTimes(1);
+});
 
 it.each(['claude_api_rate_limit', 'claude_api_billing_error'] as const)('stops the old session, then persists and dispatches the fallback for %s', async code => {
   const s = quotaSwitch();
@@ -189,6 +275,12 @@ it.each(['claude_api_rate_limit', 'claude_api_billing_error'] as const)('stops t
   expect(s.order).toEqual(['stop', 'persist', 'dispatch']);
   expect(s.task.launchOptions).toMatchObject({ agentId: 'spare', automaticFallback: true });
   expect(s.group.retiredSessionIds?.has(s.primary.id)).toBe(true);
+});
+
+it('does not switch or stop for a stale quota error from another attempt of the task', async () => {
+  const s = quotaSwitch();
+  expect(await s.coordinator.parts.runner.recoverFallbackSession(s.task, s.primary, 'quota', false, 'claude_api_rate_limit', 'old-attempt')).toBe(false);
+  expect(s.order).toEqual([]);
 });
 
 it('keeps the old session running when the switch is not for a Claude quota failure', async () => {

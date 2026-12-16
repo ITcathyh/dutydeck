@@ -113,6 +113,8 @@ function fakeFeishu() {
       }
       return ok({ data: known.get(id) });
     }
+    const messageLink = /^\/open-apis\/im\/v1\/messages\/([^/]+)\/message_link$/.exec(path);
+    if (method === 'GET' && messageLink && known.has(messageLink[1]!)) return ok({ data: { message_link: `https://example.com/message/${messageLink[1]}` } });
     const message = /^\/open-apis\/im\/v1\/messages\/([^/]+)$/.exec(path);
     if (message && method === 'PATCH' && body) {
       const id = decodeURIComponent(message[1]!);
