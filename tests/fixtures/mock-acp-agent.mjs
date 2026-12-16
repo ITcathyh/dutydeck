@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import readline from 'node:readline';
 
 const rl = readline.createInterface({ input: process.stdin });
 const send = message => process.stdout.write(`${JSON.stringify(message)}\n`);
 const sessions = new Set();
+const imageFixture = process.env.mock_acp_image_fixture === '1';
 let reportedCost = 0;
 const pending = new Map();
 const log = (method, extra = {}) => {
@@ -22,7 +24,7 @@ rl.on('line', async line => {
   if (method) log(method, method === 'session/prompt' ? { prompt: (params.prompt ?? []).map(p => p.text ?? '').join('') } : {});
   if (!method && pending.has(id)) { pending.get(id)(message.result); pending.delete(id); return; }
   if (method === 'initialize') {
-    return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: { loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: false } }, authMethods: [], agentInfo: { name: process.env.mock_acp_agent_name ?? 'Dutydeck Mock ACP', version: '1.0.0' }, ...(process.env.mock_acp_steering === '1' ? { _meta: { steering: { supported: true } } } : {}) } });
+    return send({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, agentCapabilities: { loadSession: true, promptCapabilities: { image: imageFixture, audio: false, embeddedContext: false } }, authMethods: [], agentInfo: { name: process.env.mock_acp_agent_name ?? 'Dutydeck Mock ACP', version: '1.0.0' }, ...(process.env.mock_acp_steering === '1' ? { _meta: { steering: { supported: true } } } : {}) } });
   }
   if (method === 'session/new') {
     const sessionId = `mock-${Date.now()}`; sessions.add(sessionId);
@@ -40,6 +42,14 @@ rl.on('line', async line => {
   }
   if (method === 'session/prompt') {
     const prompt = (params.prompt ?? []).map(p => p.text ?? '').join('');
+    if (imageFixture) {
+      const path = prompt.match(/已下载到本地：([^\n]+?)。/)?.[1];
+      const bytes = path ? readFileSync(path) : undefined;
+      const receipt = { path, size: bytes?.length, sha256: bytes && createHash('sha256').update(bytes).digest('hex'), blockTypes: params.prompt.map(block => block.type) };
+      const content = { type: 'text', text: `attachment receipt: ${JSON.stringify(receipt)}` };
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content } } });
+      return send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+    }
     const herdrCommand = prompt.match(/herdr command: (.*)/);
     if (herdrCommand) {
       const args = JSON.parse(herdrCommand[1]);

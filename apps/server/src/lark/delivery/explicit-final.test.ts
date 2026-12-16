@@ -35,7 +35,7 @@ const verificationRecord = (patch: Partial<VerificationResponse> = {}): Verifica
   beforeFingerprint: 'abcdef1234567890', afterFingerprint: 'abcdef1234567890', stale: false, ...patch
 });
 
-async function harness(options: { polish?: ReplyPolish; verificationCommand?: string; verifications?: VerificationResponse[]; fail?: boolean; interrupted?: boolean; reaction?: boolean; text?: string; p2p?: boolean; groupMention?: boolean; botOrigin?: boolean } = {}) {
+async function harness(options: { polish?: ReplyPolish; verificationCommand?: string; verifications?: VerificationResponse[]; fail?: boolean; interrupted?: boolean; reaction?: boolean; text?: string; p2p?: boolean; groupMention?: boolean; notifyMentionDone?: boolean; botOrigin?: boolean } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-resultcard-'));
   // 每用例独立内存库；重启用例只重建 coordinator 并复用同一 repos，不重新打开数据库文件。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
@@ -69,7 +69,8 @@ async function harness(options: { polish?: ReplyPolish; verificationCommand?: st
 
   const config: StoredLarkConfig = { appId: 'cli_resultcard', appSecret: 'fake-secret', workspace: cwd, defaultAgentId: 'mock',
     permissionMode: 'ask', listening: true, fullTrustConfirmed: true, preInjectPrompt: '', structuredAskCards: false,
-    groupCardMention: options.groupMention ?? false, groupToolsEnabled: true, groupToolsAllowSend: true, pushIntervalMs: 1_000, hideTraceOnComplete: false,
+    groupCardMention: options.groupMention ?? false, notifyMentionDone: options.notifyMentionDone,
+    groupToolsEnabled: true, groupToolsAllowSend: true, pushIntervalMs: 1_000, hideTraceOnComplete: false,
     completionReactionOnly: options.reaction ?? false, silentProgress: false, urgentEnabled: false, pinLongTasks: false,
     allowedUsers: [], allowedEmails: [], allowedBots: [], peerBotsAllowed: false,
     highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'dangerous', riskControlMode: 'off',
@@ -367,6 +368,43 @@ describe('explicit final: real tools, runtime, coordinator and SQLite', () => {
     expect(footer.columns[0].elements[0].content).toContain('[dutydeck](https://github.com/ITcathyh/dutydeck)');
     expect(resultSends(h)).toHaveLength(mode === 'unupdatable' ? 2 : 1);
     expect(saved.final_message_id === sent.messageId).toBe(mode !== 'unupdatable');
+  });
+
+  it.each([
+    ['enabled', true, true], ['completion disabled', true, false], ['group mentions disabled', false, true]
+  ] as const)('sends one result and patches its mention payload with %s', async (_mode, groupMention, notifyMentionDone) => {
+    const h = await harness({ groupMention, notifyMentionDone });
+    const resultId = 'om_wire_result';
+    const writes: Array<{ method: string | undefined; path: string; mentions: string[] }> = [];
+    const client = createLarkCardService({ LARK_APP_ID: 'cli_fixture', LARK_APP_SECRET: 'fake' }, async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (pathname.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'fake', expire: 7200 });
+      const { content } = JSON.parse(String(init?.body));
+      writes.push({ method: init?.method, path: pathname, mentions: content.match(/<at id=[^>]+><\/at>/g) ?? [] });
+      return Response.json({ code: 0, data: { message_id: resultId } });
+    });
+    const reply = h.service.reply.getMockImplementation()!;
+    const update = h.service.update.getMockImplementation()!;
+    h.service.reply.mockImplementation(input => input.cardKind === 'result' ? client.reply(input) : reply(input));
+    h.service.update.mockImplementation(input => input.messageId === resultId ? client.update(input) : update(input));
+
+    const sent = await h.sendFinal();
+    expect((await h.sendFinal()).messageId).toBe(sent.messageId);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ method: 'POST', path: expect.stringMatching(/\/messages\/om_(root|origin)\/reply$/) });
+    const mention = '<at id=ou_alice></at>';
+    const firstMentions = writes[0]!.mentions;
+    if (groupMention && notifyMentionDone) {
+      expect(firstMentions.length).toBeLessThanOrEqual(1);
+      expect(firstMentions.every(value => value === mention)).toBe(true);
+    } else expect(firstMentions).toEqual([]);
+    h.release();
+    expect((await h.resultCard()).final_message_id).toBe(resultId);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual({ method: 'PATCH', path: `/open-apis/im/v1/messages/${resultId}`,
+      mentions: groupMention && notifyMentionDone ? [mention] : [] });
+    expect(resultSends(h)).toHaveLength(1);
+    expect(h.service.urgentApp).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('delivers one answer and updates the same card with verification but no export button (reaction=%s)', async reaction => {
