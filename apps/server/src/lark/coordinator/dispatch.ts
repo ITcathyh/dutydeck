@@ -871,7 +871,7 @@ export class LarkCoordinatorDispatch {
               item => this.parts.core.taskDisplayPrompt(config, event.chatId, session.id, item), { omitTaskId: runtimeTask.id }).catch(() => undefined);
             if (turnObsolete()) return;
             const elements: Record<string, unknown>[] = [{ tag: 'markdown', element_id: turnOptions?.approval ? 'queued_approval' : 'task_recovery', content: queueMarkdown }];
-            if (summary?.element) elements.push(summary.element);
+            if (summary?.element) elements.push({ ...summary.element });
             await processCard!.update({ ...cardContext, cardKind: 'process', messageId: task.cardMessageId, permissionMode: larkPermissionMode(config), state: 'queued', statusLabel: recovery.label, taskId: task.id, taskName: taskTitle, markdown: queueMarkdown,
               elements, sessionId: task.sessionId, turn: task.turn, capabilities: { ...this.parts.cards.capabilitiesForTask(task), ...(recovery.relaunch ? { canRelaunch: true } : {}), ...(recovery.continueInPlace ? { canContinueInPlace: true } : {}), ...turnOptions?.capabilities }, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) });
           }
