@@ -84,14 +84,14 @@ async function readInboxRecord(store: ConfigRepository, appId: string, messageId
 
 /** /fork and /agents review seed the inbox with the bot's message ID before the real thread ID is known. */
 export async function verifiedLarkForkRoot(store: ConfigRepository | undefined, origin: {
-  appId: string; chatId: string; messageId: string; threadId?: string; scopeId?: string;
+  appId: string; chatId: string; chatType: 'group' | 'p2p'; messageId: string; threadId?: string; scopeId?: string;
   sessionId?: string; taskId?: string; turn?: number;
 }) {
-  const { appId, chatId, messageId, threadId, scopeId, sessionId, taskId, turn } = origin;
+  const { appId, chatId, chatType, messageId, threadId, scopeId, sessionId, taskId, turn } = origin;
   if (!store || !messageId.startsWith('om_') || threadId !== messageId || scopeId !== `thread:${messageId}` || !taskId || !turn) return;
   const record = await readInboxRecord(store, appId, messageId);
   if (record?.state === 'accepted' && record.appId === appId && record.lineage?.relation === 'fork'
-    && record.event.chatType === 'group' && record.event.chatId === chatId && record.event.messageId === messageId
+    && record.event.chatType === chatType && record.event.chatId === chatId && record.event.messageId === messageId
     && record.event.rootId === messageId && record.event.threadId === messageId && record.request?.scopeId === scopeId
     && (!sessionId || record.sessionId === sessionId) && record.taskId === taskId && record.turn === turn) return messageId;
 }

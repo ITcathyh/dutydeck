@@ -124,11 +124,12 @@ export class LarkWorkflowRoutes {
           ...(Number.isFinite(at) && at <= now ? { waitingMs: now - at } : {})
         };
         if (record.id === openRequest) {
-          const { messageId, threadId, chatId } = record.event;
+          const { messageId, threadId, chatId, chatType } = record.event;
           const scopeId = `thread:${messageId}`;
-          const forkRoot = group && session.source === 'lark' && session.sourceId === larkSourceId(config, chatId, 'group', scopeId)
+          const topicMode = chatType === 'group' || chatType === 'p2p' && config.p2pMode === 'thread';
+          const forkRoot = topicMode && session.source === 'lark' && session.sourceId === larkSourceId(config, chatId, chatType, scopeId)
             ? await verifiedLarkForkRoot(this.state.workflowOptions.store, {
-              appId: config.appId, chatId, messageId, threadId, scopeId, sessionId: session.id, taskId: record.taskId, turn: record.turn
+              appId: config.appId, chatId, chatType, messageId, threadId, scopeId, sessionId: session.id, taskId: record.taskId, turn: record.turn
             }) : undefined;
           Object.assign(row, await this.originalRequestLink(config, record.event, record.cardId, forkRoot));
           // Network reads can race with expiry, completed decisions or revoked access.

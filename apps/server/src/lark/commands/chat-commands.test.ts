@@ -213,45 +213,58 @@ describe('/agents 列出本机可用 Agent', () => {
 });
 
 describe('/agents 开新话题复核', () => {
-  async function card(h: Awaited<ReturnType<typeof harness>>, title: string) {
-    const index = h.service.reply.mock.calls.findLastIndex(([input]) => input.taskName === title);
+  async function card(send: Awaited<ReturnType<typeof harness>>['service']['reply'], title: string, chatId: string) {
+    const index = send.mock.calls.findLastIndex(([input]) => input.taskName === title);
     expect(index).toBeGreaterThanOrEqual(0);
-    return { input: h.service.reply.mock.calls[index]![0], context: { ...(await h.service.reply.mock.results[index]!.value), chatId: 'oc_group' } };
+    return { input: send.mock.calls[index]![0], context: { ...(await send.mock.results[index]!.value), chatId } };
   }
-  async function confirmCard(h: Awaited<ReturnType<typeof harness>>) {
-    await h.coordinator.handle(event('om_agents_review', '/agents'), h.config);
-    const entry = await card(h, '本机可用 Agent');
+  async function confirmCard(h: Awaited<ReturnType<typeof harness>>, place: Partial<LarkMessageEvent> = {}) {
+    const chatId = place.chatId ?? 'oc_group';
+    await h.coordinator.handle(event('om_agents_review', '/agents', place), h.config);
+    const entry = await card(place.chatType === 'p2p' ? h.service.send : h.service.reply, '本机可用 Agent', chatId);
     const value = entry.input.elements.find((element: any) => element.behaviors?.[0]?.value?.agentId === 'spare').behaviors[0].value;
     expect(await h.coordinator.handleAction(value, 'ou_bob', entry.context)).toMatchObject({ type: 'warning' });
     expect(await h.coordinator.handleAction(value, 'ou_alice', { ...entry.context, chatId: 'oc_other' })).toMatchObject({ type: 'warning' });
     expect(await h.coordinator.handleAction(value, 'ou_alice', entry.context)).toMatchObject({ type: 'success' });
-    const preview = await card(h, '开新话题复核');
+    const preview = await card(h.service.reply, '开新话题复核', chatId);
     const confirm = preview.input.elements.find((element: any) => element.tag === 'button').behaviors[0].value;
     expect(h.service.sendText).not.toHaveBeenCalled();
     return { ...preview, confirm };
   }
 
   it.each([
-    { command: '/agents', sameRoot: true },
-    { command: '/agents', sameRoot: false },
-    { command: '/fork', sameRoot: true }
-  ])('$command 首轮用飞书真实话题验证旁问、审批跳转与结果去向（同根=$sameRoot）', async ({ command, sameRoot }) => {
+    { command: '/agents', chatType: 'group', sameRoot: true },
+    { command: '/agents', chatType: 'group', sameRoot: false },
+    { command: '/fork', chatType: 'group', sameRoot: true },
+    { command: '/agents', chatType: 'p2p', sameRoot: true },
+    { command: '/agents', chatType: 'p2p', sameRoot: false },
+    { command: '/fork', chatType: 'p2p', sameRoot: true },
+    { command: '普通任务', chatType: 'p2p', sameRoot: true }
+  ])('$chatType $command 首轮用飞书真实话题验证旁问、审批跳转与结果去向（同根=$sameRoot）', async ({ command, chatType, sameRoot }) => {
     const review = command === '/agents';
+    const fork = review || command === '/fork';
+    const group = chatType === 'group';
+    const matches = sameRoot && fork;
     const goal = '核对配置文件';
+    const sourceId = 'om_source';
+    const place = group ? {} : { chatId: 'oc_private', chatType, rootId: sourceId, threadId: 'omt_dm', mentions: [] };
     const h = await harness({ answer: true, reportIdle: true, spareModel: 'model-b',
-      configPatch: { highRiskAllowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] },
+      configPatch: { highRiskAllowedUsers: [{ openId: 'ou_alice', name: 'Alice' }], ...(!group ? { p2pMode: fork ? 'thread' : 'chat' } : {}) },
       permissionPrompt: review ? '独立复核交接材料' : goal });
-    await h.dispatch('om_source', '保持源任务');
+    const sourcePlace = !group && fork ? { ...place, rootId: undefined, threadId: undefined } : place;
+    await h.coordinator.handle(event(sourceId, fork ? '保持源任务' : goal, sourcePlace), h.config);
+    await vi.waitFor(async () => expect(await h.coordinator.parts.core.inbox.lookup(h.config.appId, sourceId)).toMatchObject({ state: 'accepted' }));
     if (review) {
-      const preview = await confirmCard(h);
+      const preview = await confirmCard(h, place);
       expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
-    } else {
-      await h.coordinator.handle(event('om_fork', `/fork --workspace shared -- ${goal}`), h.config);
+    } else if (fork) {
+      await h.coordinator.handle(event('om_fork', `/fork --workspace shared -- ${goal}`, place), h.config);
     }
-    await vi.waitFor(() => expect(h.receiptNamed('已开分身')).toBeDefined());
-    const { messageId: seedId } = await h.service.sendText.mock.results[0]!.value;
+    if (fork) await vi.waitFor(() => expect(h.receiptNamed('已开分身')).toBeDefined());
+    const seedId = fork ? (await h.service.sendText.mock.results[0]!.value).messageId : sourceId;
     const seeded = await h.coordinator.parts.core.inbox.lookup(h.config.appId, seedId);
-    expect(seeded).toMatchObject({ state: 'accepted', lineage: { relation: 'fork' }, request: { scopeId: `thread:${seedId}` } });
+    expect(seeded).toMatchObject({ state: 'accepted',
+      ...(fork ? { lineage: { relation: 'fork' }, request: { scopeId: `thread:${seedId}` } } : { request: { scopeId: 'p2p' } }) });
     const processId = seeded!.cardId!;
     const getApproval = async (coordinator: typeof h.coordinator) => vi.waitFor(async () => {
       const approval = (await coordinator.parts.core.workflows.list(h.config.appId))
@@ -267,7 +280,7 @@ describe('/agents 开新话题复核', () => {
     const approval = await getApproval(restarted);
 
     const topic = { rootId: sameRoot ? seedId : 'om_different_root', threadId: 'omt_fork_topic' };
-    const query = event('om_side', '@_user_1 /btw 还有多少', topic);
+    const query = event('om_side', group ? '@_user_1 /btw 还有多少' : '/btw 还有多少', { ...place, ...topic });
     h.service.getMessage.mockImplementation(async messageId => ({
       messageId, chatId: query.chatId, ...topic, messageType: messageId === query.messageId ? 'text' : 'interactive',
       createTime: '0', rawContent: messageId === query.messageId ? query.content : '',
@@ -281,7 +294,7 @@ describe('/agents 开新话题复核', () => {
     Object.assign(h.service, { replyText });
     await restarted.handle(query, h.config);
     expect(replyText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      messageId: query.messageId, replyInThread: true, text: expect.stringContaining(sameRoot ? '当前会话有 0 项排队' : '无法确认你发起的当前轮次')
+      messageId: query.messageId, replyInThread: true, text: expect.stringContaining(matches ? '当前会话有 0 项排队' : '无法确认你发起的当前轮次')
     }));
     expect(await h.runtime.getTasks(seeded!.sessionId!)).toHaveLength(1);
 
@@ -296,8 +309,10 @@ describe('/agents 开新话题复核', () => {
     await vi.waitFor(() => expect(JSON.stringify(rendered())).toContain(approval.id));
     h.service.getMessageLink.mockResolvedValueOnce('https://applink.feishu.cn/example/approval');
     expect(await restarted.handleAction({ dutydeck_task_dashboard: 'open', view: 'pending', page: 1, request_id: approval.id }, 'ou_alice', context)).toMatchObject({ type: 'success' });
-    await vi.waitFor(() => expect(JSON.stringify(rendered())).toContain(sameRoot ? '打开原请求卡片' : '打开原群'));
-    expect(h.service.getMessageLink.mock.calls.some(([id]) => id === approval.cardId)).toBe(sameRoot);
+    const linkLabel = matches ? '打开原请求卡片' : group ? '打开原群' : fork ? '回原私聊' : '回原话题';
+    await vi.waitFor(() => expect(JSON.stringify(rendered())).toContain(linkLabel));
+    expect(h.service.getMessageLink.mock.calls.some(([id]) => id === approval.cardId)).toBe(matches);
+    if (!fork) expect(JSON.stringify(rendered())).toContain('open_thread_id=omt_dm');
 
     const reply = h.service.reply.getMockImplementation()!;
     h.service.reply.mockImplementation(async input => {
@@ -313,8 +328,8 @@ describe('/agents 开新话题复核', () => {
     await restarted.reconcile(h.config);
     const results = ([input]: [any]) => input.cardKind === 'result' && input.taskId === seedId;
     await vi.waitFor(() => expect(h.service.reply.mock.calls.filter(results).map(([input]) => input.messageId))
-      .toEqual(sameRoot ? [seedId, processId] : [seedId]));
-    expect(h.service.send.mock.calls.filter(results)).toHaveLength(sameRoot ? 0 : 1);
+      .toEqual(group ? matches ? [seedId, processId] : [seedId] : []));
+    expect(h.service.send.mock.calls.filter(results)).toHaveLength(group && matches ? 0 : 1);
   });
 
   it('确认后换 Agent 和模型，重复点击只建一次话题，原执行、排队和计划完整保留', async () => {

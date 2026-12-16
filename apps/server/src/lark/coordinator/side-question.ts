@@ -78,9 +78,10 @@ export async function answerSideQuestion(state: CoordinatorState, parts: IntakeD
       || event.createTime && Number(event.createTime) < saved.started_at
       || task.status === 'failed' && saved.turn !== handover?.turn) return;
     if (saved.thread_id && saved.thread_id !== event.threadId) {
-      if (event.chatType !== 'group' || saved.scope_id !== scopeId) return;
+      const { chatType } = event;
+      if (saved.scope_id !== scopeId || chatType !== 'group' && !(chatType === 'p2p' && current.p2pMode === 'thread')) return;
       const root = await verifiedLarkForkRoot(state.workflowOptions.store, {
-        appId, chatId, messageId: mapping.externalId, threadId: saved.thread_id, scopeId, sessionId, taskId: task.id, turn: saved.turn
+        appId, chatId, chatType, messageId: mapping.externalId, threadId: saved.thread_id, scopeId, sessionId, taskId: task.id, turn: saved.turn
       });
       if (!matchesLarkForkTopic(root, event)) return;
     }

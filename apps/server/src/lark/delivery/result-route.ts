@@ -27,7 +27,7 @@ async function visibleProcessCard(service: Reader, target: DeliveryTarget, store
     || message.chatId !== target.chatId || message.sender?.type !== 'app' || message.sender.id !== card.appId) return;
   if (message.threadId === card.threadId) return card.messageId;
   if (card.forkTurn) {
-    const root = await verifiedLarkForkRoot(store, { appId: card.appId, chatId: target.chatId, messageId: target.replyMessageId,
+    const root = await verifiedLarkForkRoot(store, { appId: card.appId, chatId: target.chatId, chatType: 'group', messageId: target.replyMessageId,
       threadId: card.threadId, scopeId: `thread:${target.replyMessageId}`, ...card.forkTurn });
     if (matchesLarkForkTopic(root, message)) return card.messageId;
   }
