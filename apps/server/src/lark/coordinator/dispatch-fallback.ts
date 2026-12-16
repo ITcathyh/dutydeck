@@ -6,7 +6,7 @@ import type { Session, TaskRecord } from '@dutydeck/shared';
 import type { LarkInboxRecord } from '../inbox/task-inbox.js';
 import type { ButtonResult } from '../handlers/button-context.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
-import { larkCancelledBeforeSubmit } from './turn-request.js';
+import { larkCancelledBeforeSubmit, larkTurnRequest } from './turn-request.js';
 import { withTimeout } from '@dutydeck/shared';
 import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkServiceError } from '../api/client.js';
@@ -30,7 +30,7 @@ export class LarkDispatchFallback {
     private readonly parts: DispatchDependencies,
     private readonly calls:
       & Pick<LarkCoordinatorDispatch, 'currentTurnInterruptDenial' | 'runTurn'>
-      & Pick<LarkAcceptedTurns, 'failPendingInbox'>
+      & Pick<LarkAcceptedTurns, 'failPendingInbox' | 'readAcceptedTurn'>
   ) {}
 
   /**
@@ -209,46 +209,30 @@ export class LarkDispatchFallback {
     }
   }
 
+  /** 接手已落库、入站记录还未绑定执行任务。要在恢复队列开始等待之前就接回原卡上的中断操作。 */
+  restoreQuotaHandoff(task: LarkTask) {
+    const record = task.inbox;
+    const source = record?.quotaSwitch;
+    if (!record || record.state !== 'received' || source?.status !== 'accepted' || record.turn !== source.turn + 1
+      || !record.fallbackFromSessionId || !record.request?.launchOptions?.automaticFallback || record.sessionId === record.fallbackFromSessionId) return;
+    const handover = this.quotaHandoff(task, record.fallbackFromSessionId, source);
+    task.quotaSwitch = handover.control;
+    return handover.finish;
+  }
+
   /** 取消与接手各拿原先同一份 accepted 快照，不能让 update 把第二次写入合并到第一次的结果上。 */
-  private quotaHandoff(task: LarkTask, sessionId: string, attemptId: string) {
-    const { turn, event, config, group } = task;
+  private quotaHandoff(task: LarkTask, sessionId: string, source: { turn: number; taskId: string; attemptId: string }) {
+    const { event, config, group } = task;
+    const { turn, attemptId } = source;
     const original = { ...task.inbox! };
-    const source = { turn, taskId: task.runtimeTaskId!, attemptId };
     const inbox = this.parts.core.inbox;
     let finish!: () => void;
     const dispatched = new Promise<void>(resolve => { finish = resolve; });
     const stale = { type: 'warning', content: '交接状态已改变，请在最新任务卡上核对。' };
-    const cancel = async (actor: string): Promise<ButtonResult> => {
-      if (task.epoch !== (group.epoch ?? 0) || this.state.stopped || task.turn !== turn && task.turn !== turn + 1) return stale;
-      const cancelled = { ...original };
-      try {
-        await inbox.update(cancelled, { quotaSwitch: { ...source, status: 'cancelled' } });
-        task.inbox = cancelled;
-        task.interruptRequested = true;
-        task.retryable = false;
-        task.fallbackResultNote = '已取消切换到兜底 Agent，原会话是否停止仍待确认。';
-        return { type: 'success', content: task.fallbackResultNote };
-      } catch (error) {
-        const latest = (await inbox.reload(original))?.quotaSwitch;
-        if (latest?.status !== 'accepted' || latest.turn !== turn || latest.taskId !== source.taskId || latest.attemptId !== attemptId) {
-          this.state.log.warn({ error, taskId: task.id }, '未能确认取消交接');
-          return stale;
-        }
-      }
-      // 提交先落库。准备中只撤销该次提交，已派发则按实际接手任务核权，不能在旧会话里找下一轮。
-      if (task.inbox?.quotaSwitch?.status === 'accepted' && task.inbox.quotaSwitch.taskId === source.taskId
-        && !task.submissionStarted && !task.runtimeTaskId && task.turn <= turn + 1) {
-        task.cancelRequested = true;
-        task.contextReadAbort?.abort(new DOMException('Lark turn was cancelled', 'AbortError'));
-        await this.calls.failPendingInbox(task, larkCancelledBeforeSubmit);
-        return { type: 'success', content: '已交给兜底 Agent，已取消尚未提交的请求。' };
-      }
-      await dispatched;
-      const id = task.runtimeTaskId, replacement = task.sessionId;
-      if (!id || !replacement || replacement === sessionId || task.turn !== turn + 1 || task.inbox?.quotaSwitch?.status !== 'accepted'
-        || task.inbox.quotaSwitch.taskId !== source.taskId || task.inbox.taskId !== id || task.inbox.sessionId !== replacement
-        || !await this.parts.core.isInterruptOperatorAllowed(config, actor, event.chatId, replacement, event.senderOpenId)) return stale;
+    const cancelReplacement = async (actor: string, replacement: string, id: string) => {
+      if (replacement === sessionId || !await this.parts.core.isInterruptOperatorAllowed(config, actor, event.chatId, replacement, event.senderOpenId)) return stale;
       const current = await readLarkRuntimeTask(this.state.runtime, replacement, id);
+      if (task.turn > turn + 1 || task.epoch !== (group.epoch ?? 0) || this.state.stopped) return stale;
       if (current?.status === 'queued') {
         await this.state.runtime.cancelQueued(replacement, id, actor);
         return { type: 'success', content: '已取消兜底 Agent 的排队请求。' };
@@ -257,12 +241,60 @@ export class LarkDispatchFallback {
       const result = await this.state.runtime.interrupt(replacement, id, actor, undefined, current.currentAttemptId);
       return result?.interrupted ? { type: 'success', content: '已请求中断兜底 Agent 接手的这一轮，停止情况以回执为准。' } : stale;
     };
+    const cancel = async (actor: string): Promise<ButtonResult> => {
+      if (task.epoch !== (group.epoch ?? 0) || this.state.stopped || task.turn !== turn && task.turn !== turn + 1) return stale;
+      if (original.state === 'accepted') {
+        const cancelled = { ...original };
+        try {
+          await inbox.update(cancelled, { quotaSwitch: { ...source, status: 'cancelled' } });
+          task.inbox = cancelled;
+          task.interruptRequested = true;
+          task.retryable = false;
+          task.fallbackResultNote = '已取消切换到兜底 Agent，原会话是否停止仍待确认。';
+          return { type: 'success', content: task.fallbackResultNote };
+        } catch (error) {
+          const latest = (await inbox.reload(original))?.quotaSwitch;
+          if (latest?.status !== 'accepted' || latest.turn !== turn || latest.taskId !== source.taskId || latest.attemptId !== attemptId) {
+            this.state.log.warn({ error, taskId: task.id }, '未能确认取消交接');
+            return stale;
+          }
+        }
+      }
+      // 恢复时 received 也可能已经提交。写过会话后必须先按原轮次读账本，读不到可靠结果就不能按未提交取消。
+      const record = task.inbox;
+      if (record?.quotaSwitch?.status === 'accepted' && record.quotaSwitch.taskId === source.taskId && record.turn === turn + 1
+        && record.state === 'received' && !task.submissionStarted && !task.runtimeTaskId) {
+        if (record.sessionId) {
+          if (!record.request || !await this.state.runtime.getSession(record.sessionId)) return stale;
+          const accepted = this.calls.readAcceptedTurn(larkTurnRequest(record.sessionId, config.appId, event, record.turn, record.request.prompt));
+          if (accepted.mismatch || record.taskId && record.taskId !== accepted.task?.id) return stale;
+          if (accepted.task) return cancelReplacement(actor, record.sessionId, accepted.task.id);
+        }
+        // 读账本时 runTurn 也可能已经进入提交。最后一次检查和登记取消之间不能让出执行权。
+        if (!task.submissionStarted && !task.runtimeTaskId && !record.taskId && record.state === 'received' && task.inbox === record
+          && task.turn <= turn + 1 && task.epoch === (group.epoch ?? 0) && !this.state.stopped) {
+          task.cancelRequested = true;
+          task.contextReadAbort?.abort(new DOMException('Lark turn was cancelled', 'AbortError'));
+          await this.calls.failPendingInbox(task, larkCancelledBeforeSubmit);
+          return { type: 'success', content: '已交给兜底 Agent，已取消尚未提交的请求。' };
+        }
+      }
+      await dispatched;
+      const id = task.runtimeTaskId, replacement = task.sessionId;
+      if (!id || !replacement || task.turn !== turn + 1 || task.inbox?.quotaSwitch?.status !== 'accepted'
+        || task.inbox.quotaSwitch.taskId !== source.taskId || task.inbox.taskId !== id || task.inbox.sessionId !== replacement) return stale;
+      return cancelReplacement(actor, replacement, id);
+    };
     let cancellation: Promise<ButtonResult> | undefined;
     const control = { sessionId, ...source, cancel: (actor: string) => cancellation ??= cancel(actor).catch(error => {
       this.state.log.warn({ error, taskId: task.id }, '停止额度切换未返回确认');
       return stale;
     }) };
-    return { control, finish, source, accept: async (patch: Pick<LarkInboxRecord, 'state' | 'request' | 'sessionId' | 'taskId' | 'fallbackNote' | 'fallbackFromSessionId'>) => {
+    const dispose = () => {
+      finish();
+      if (task.quotaSwitch === control) task.quotaSwitch = undefined;
+    };
+    return { control, finish: dispose, source, accept: async (patch: Pick<LarkInboxRecord, 'state' | 'request' | 'sessionId' | 'taskId' | 'fallbackNote' | 'fallbackFromSessionId'>) => {
       const accepted = { ...original };
       await inbox.update(accepted, { ...patch, turn: turn + 1, materials: undefined, quotaSwitch: { ...source, status: 'accepted' } });
       task.inbox = accepted;
@@ -296,7 +328,7 @@ export class LarkDispatchFallback {
     if (quotaCode && (!attemptId || failedAttemptId && failedAttemptId !== attemptId || failed?.status !== 'failed' || !task.inbox?.request || task.inbox.state !== 'accepted'
       || task.inbox.sessionId !== session.id || task.inbox.taskId !== task.runtimeTaskId || (task.inbox.turn ?? 1) !== turn
       || task.inbox.quotaSwitch?.turn === turn || task.turn !== turn)) return false;
-    const handover = quotaCode ? this.quotaHandoff(task, session.id, attemptId!) : undefined;
+    const handover = quotaCode ? this.quotaHandoff(task, session.id, { turn, taskId: task.runtimeTaskId!, attemptId: attemptId! }) : undefined;
     task.fallbackAttempted = true;
     if (handover) {
       task.quotaSwitch = handover.control;
@@ -305,10 +337,7 @@ export class LarkDispatchFallback {
     try {
       return await this.performFallback(task, session, fallback, reason, tasks, handover);
     } finally {
-      if (handover) {
-        handover.finish();
-        if (task.quotaSwitch === handover.control) task.quotaSwitch = undefined;
-      }
+      handover?.finish();
     }
   }
 

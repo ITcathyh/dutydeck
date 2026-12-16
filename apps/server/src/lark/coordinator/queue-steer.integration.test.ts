@@ -393,6 +393,51 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
     expect((await h.runtimeTask('task-B'))?.status).toBe('queued');
   });
 
+  it.each(['/queue steer 1', '/queue top 1'])('私聊 %s 初次核权后撤销白名单，不插话或提升', async command => {
+    const steer = vi.fn(async () => 'injected' as const);
+    const h = await harness({ configPatch: named, steer });
+    const privateChat = { chatType: 'p2p', threadId: undefined, rootId: undefined } as const;
+    await h.dispatch('om_a', 'task-A', 'ou_alice', privateChat);
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_b', 'task-B', 'ou_alice', privateChat);
+    const core = h.coordinator.parts.core;
+    const allowed = core.isTaskOperatorAllowed.bind(core);
+    vi.spyOn(core, 'isTaskOperatorAllowed').mockImplementationOnce(async (...args) => {
+      const ok = await allowed(...args);
+      await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] }]));
+      return ok;
+    });
+    await h.coordinator.handle(event('om_queue', command, privateChat), h.config);
+    expect(h.markdownOf(h.receiptNamed('/queue 未执行'))).toContain('仍在排队');
+    expect(steer).not.toHaveBeenCalled();
+    expect(h.steerQueued).not.toHaveBeenCalled();
+    expect((await h.runtimeTask('task-A'))?.status).toBe('running');
+    expect((await h.runtimeTask('task-B'))?.status).toBe('queued');
+  });
+
+  it.each(['allowlist', 'disabled', 'removed', 'unchanged'] as const)('/steer 插话返回不支持后，按最新机器人配置决定是否提升 (%s)', async change => {
+    const h = await harness({ configPatch: named, steer: async () => {
+      const config = { ...h.config, ...(change === 'allowlist' ? { allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] }
+        : change === 'disabled' ? { listening: false } : {}) };
+      await h.repos.config.set(larkBotsConfigKey, JSON.stringify(change === 'removed' ? [] : [config]));
+      return 'unsupported';
+    } });
+    await h.dispatch('om_a', 'task-A');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.coordinator.handle(event('om_d', '/steer task-D'), h.config);
+    if (change === 'unchanged') {
+      await h.waitCard('om_d', '已把这条内容提到队首');
+      expect(h.steerQueued).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => expect((await h.runtimeTask('task-A'))?.status).toBe('interrupted'));
+      return;
+    }
+    await h.waitCard('om_d', '仍在排队');
+    expect(h.steerQueued).not.toHaveBeenCalled();
+    expect(h.task('om_d').promoted).not.toBe(true);
+    expect((await h.runtimeTask('task-A'))?.status).toBe('running');
+    expect((await h.runtimeTask('task-D'))?.status).toBe('queued');
+  });
+
   it('不支持插话后再次核权，权限已撤销则 /steer 不能改用中断', async () => {
     const h = await harness({ steer: async () => 'unsupported' });
     await h.dispatch('om_a', 'task-A');

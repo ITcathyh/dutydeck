@@ -77,7 +77,7 @@ export interface IntakeDependencies {
   runner: Pick<CoordinatorParts['runner'],
     | 'absorbQueuedTask' | 'cancelPreparingTurns' | 'currentTurnInterruptDenial' | 'pickRetryableRuntimeTask'
     | 'preparingTurn' | 'queuedSteerCapabilities' | 'readAcceptedTurn'
-    | 'restoreRetryPrompt' | 'resumeMergedInbox' | 'runTurn' | 'saveTaskDashboardOrigin' | 'steerQueuedTurn' | 'steeringPermissionStatus'>;
+    | 'restoreQuotaHandoff' | 'restoreRetryPrompt' | 'resumeMergedInbox' | 'runTurn' | 'saveTaskDashboardOrigin' | 'steerQueuedTurn' | 'steeringPermissionStatus'>;
 }
 
 export class LarkCoordinatorInbound {
@@ -671,10 +671,11 @@ export class LarkCoordinatorInbound {
       }
       // 空 @ 消息（仅 @ 机器人无文字）仍需创建任务，由 runTurn 拉取聊天记录做兜底意图判断。
       const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ? { busySupplement: busy } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement };
+      const finishHandoff = recovering ? this.parts.runner.restoreQuotaHandoff(task) : undefined;
       this.state.tasks.set(task.id, task);
       handedOff = true;
       if (this.state.tasks.size > 5_000) this.state.tasks.delete(this.state.tasks.keys().next().value!);
-      group.tail = group.tail.then(() => this.parts.runner.runTurn(task)).catch(async error => {
+      group.tail = group.tail.then(() => this.parts.runner.runTurn(task)).finally(finishHandoff).catch(async error => {
         this.state.log.error({ error, chatId: event.chatId, messageId: event.messageId }, '处理飞书唤醒消息失败');
         // runTurn 在首张卡片送达前抛出（附件下载、空 @ 兜底、卡片发送本身失败）时，
         // OK reaction 会永远留在原消息上：用户看到「已接收」却永远等不到进度卡，

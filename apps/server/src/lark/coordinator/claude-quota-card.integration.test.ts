@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { claudeApiError } from '@dutydeck/pty-driver';
-import type { AgentConfig, DriverContext, DriverFactory } from '@dutydeck/shared';
+import { RuntimeError, type AgentConfig, type DriverContext, type DriverFactory } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
@@ -112,7 +112,15 @@ async function setup(replies: string[], fallback = false) {
     await until(() => issued.some(input => input.cardKind === 'result' && input.taskId === id && input.turn === turn));
     return issued.find(input => input.cardKind === 'result' && input.taskId === id && input.turn === turn);
   };
-  return { config, repos, runtime, coordinator, issued, service, sent, until, result };
+  const restart = async () => {
+    coordinator.stop();
+    const next = new TestLarkCoordinator(runtime, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      Math.random, 'ou_bot', undefined, repos.channelMappings, undefined, undefined, undefined, { store: repos.config });
+    cleanups.push(async () => { next.stop(); });
+    await next.initializeWorkflows(config);
+    return next;
+  };
+  return { config, repos, runtime, coordinator, issued, service, sent, until, result, restart };
 }
 
 it('hides retry on a subscription usage-limit card that Claude may continue by itself', async () => {
@@ -226,47 +234,105 @@ it.each(['command', 'button'] as const)('stops quota handoff from the original t
   const card = await h.result(id, 1);
   expect(JSON.stringify(buildLarkCard(card))).toContain('没有切换到兜底 Agent');
   expect(h.sent).toHaveLength(1);
-  h.coordinator.stop();
-  const next = new TestLarkCoordinator(h.runtime, h.service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    Math.random, 'ou_bot', undefined, h.repos.channelMappings, undefined, undefined, undefined, { store: h.repos.config });
-  try {
-    await next.initializeWorkflows(h.config);
-    await next.startReconciliation(h.config);
-    await next.handle(message(id), h.config);
-    await next.reconcile(h.config);
-    expect(h.sent).toHaveLength(1);
-    expect(await h.runtime.listSessions()).toHaveLength(1);
-  } finally { next.stop(); }
+  const next = await h.restart();
+  await next.startReconciliation(h.config);
+  await next.handle(message(id), h.config);
+  await next.reconcile(h.config);
+  expect(h.sent).toHaveLength(1);
+  expect(await h.runtime.listSessions()).toHaveLength(1);
 });
 
-it.each(['command', 'button'] as const)('cancels the accepted replacement before submission via %s', async entry => {
+it.each([
+  ['command', false], ['button', false], ['command', true], ['button', true]
+] as const)('cancels the accepted replacement before submission via %s (restart=%s)', async (entry, restart) => {
   const h = await setup([gatewayLimit], true);
   const id = 'om_preparing';
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const start = h.runtime.start.bind(h.runtime);
   let preparing = false;
+  let coordinator = h.coordinator;
   vi.spyOn(h.runtime, 'start').mockImplementation(async input => {
-    if (input.agentId === 'spare') { preparing = true; await gate; }
+    if (input.agentId === 'spare') {
+      if (restart && coordinator === h.coordinator) {
+        h.coordinator.stop();
+        throw new RuntimeError('RUNTIME_SHUTTING_DOWN', 'restart', 503);
+      }
+      preparing = true;
+      await gate;
+    }
     return start(input);
   });
-  await h.coordinator.handle(message(id), h.config);
-  const task = h.coordinator.parts.state.tasks.get(id)!;
+  await coordinator.handle(message(id), h.config);
+  const original = h.coordinator.parts.state.tasks.get(id)!;
+  if (restart) {
+    await h.until(() => h.coordinator.parts.state.stopped);
+    expect(await coordinator.parts.core.inbox.lookup('app', id)).toMatchObject({ state: 'received', turn: 2,
+      quotaSwitch: { status: 'accepted', turn: 1 } });
+    coordinator = await h.restart();
+  }
+  const task = coordinator.parts.state.tasks.get(id)!;
   try {
     await h.until(() => preparing);
+    const originalCard = original.cardMessageId;
+    expect(originalCard).toBeTruthy();
+    expect(task.cardMessageId).toBe(originalCard);
     if (entry === 'command') {
-      await h.coordinator.handle({ ...message('om_stop'), content: JSON.stringify({ text: '@_user_1 /stop' }) }, h.config);
+      await coordinator.handle({ ...message('om_stop'), content: JSON.stringify({ text: '@_user_1 /stop' }) }, h.config);
       expect(h.issued.find(input => input.taskName === '/cancel 已受理')?.markdown).toContain('已取消尚未提交');
     } else {
-      expect(await h.coordinator.handleAction({ action: 'interrupt', task_id: id, turn: '1' }, 'ou_alice',
-        { messageId: task.cardMessageId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: expect.stringContaining('已取消尚未提交') });
+      expect(await coordinator.handleAction({ action: 'interrupt', task_id: id, turn: '1' }, 'ou_alice',
+        { messageId: originalCard, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: expect.stringContaining('已取消尚未提交') });
     }
-    expect(await h.coordinator.parts.core.inbox.lookup('app', id)).toMatchObject({ state: 'failed', turn: 2, quotaSwitch: { status: 'accepted' } });
+    expect(await coordinator.parts.core.inbox.lookup('app', id)).toMatchObject({ state: 'failed', turn: 2, quotaSwitch: { status: 'accepted' } });
   } finally { release(); }
   await h.until(() => !task.quotaSwitch);
   expect(task.state).toBe('cancelled');
   expect(h.service.update.mock.calls.at(-1)?.[0]).toMatchObject({ messageId: task.cardMessageId, state: 'cancelled', readOnly: true });
   expect(h.sent).toHaveLength(1);
+});
+
+it.each(['command', 'button'] as const)('looks up the accepted replacement in the ledger before cancelling after restart via %s', async entry => {
+  const h = await setup([gatewayLimit], true);
+  const id = 'om_accepted';
+  // 备用 Agent 已排队，模拟进程在回写入站任务编号前退出。
+  const dispatch = h.runtime.dispatchRequest.bind(h.runtime);
+  vi.spyOn(h.runtime, 'dispatchRequest').mockImplementation(async (request, options) => {
+    if (request.key.endsWith(':2')) h.runtime.setQueueHeld(true);
+    return dispatch(request, options);
+  });
+  const inbox = h.coordinator.parts.core.inbox;
+  const update = inbox.update.bind(inbox);
+  vi.spyOn(inbox, 'update').mockImplementation(async (record, patch) => {
+    if (record.quotaSwitch?.status === 'accepted' && patch.state === 'accepted') throw new Error('lost receipt');
+    return update(record, patch);
+  });
+  await h.coordinator.handle(message(id), h.config);
+  const original = h.coordinator.parts.state.tasks.get(id)!;
+  await h.until(() => original.turn === 2 && Boolean(original.runtimeTaskId) && !original.quotaSwitch);
+  const taskId = original.runtimeTaskId!, sessionId = original.sessionId!;
+  expect(await inbox.lookup('app', id)).toMatchObject({ state: 'received', sessionId, turn: 2 });
+  expect((await h.runtime.getTask(sessionId, taskId))?.status).toBe('queued');
+  let release!: () => void;
+  const gate = new Promise<void>(done => { release = done; });
+  const paused = vi.spyOn(h.runtime, 'trackMatterSession').mockImplementationOnce(async () => { await gate; });
+  const next = await h.restart();
+  try {
+    await h.until(() => paused.mock.calls.length > 0);
+    if (entry === 'command') {
+      await next.handle({ ...message('om_stop'), content: JSON.stringify({ text: '@_user_1 /stop' }) }, h.config);
+      expect(h.issued.find(input => input.taskName === '/cancel 已受理')?.markdown).toContain('已取消兜底 Agent 的排队请求');
+    } else {
+      expect(await next.handleAction({ action: 'interrupt', task_id: id, turn: '1' }, 'ou_alice',
+        { messageId: original.cardMessageId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: expect.stringContaining('已取消兜底 Agent 的排队请求') });
+    }
+    expect((await h.runtime.getTask(sessionId, taskId))?.status).toBe('cancelled');
+    expect((await inbox.lookup('app', id))?.state).toBe('received');
+  } finally { release(); }
+  await h.until(async () => (await inbox.lookup('app', id))?.state === 'accepted');
+  expect((await inbox.lookup('app', id))?.taskId).toBe(taskId);
+  expect(h.sent).toHaveLength(1);
+  expect(h.runtime.dispatchRequest).toHaveBeenCalledTimes(2);
 });
 
 it('persists the replacement turn and drops the old material snapshot before the fallback starts', async () => {

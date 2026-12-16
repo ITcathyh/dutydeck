@@ -6,7 +6,7 @@ import { describeLarkTaskRecovery, larkSteeringUnknownNote } from './task-recove
 import type { TaskRecord } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';
 import { isBotSenderType } from '../../bots/card-mentions.js';
-import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
+import { larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { eventsForRuntimeTask, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { type LarkCardElement } from '../cards/renderer-errors.js';
 import { parseSlashCommand } from '../commands/commands.js';
@@ -130,8 +130,22 @@ export class LarkQueuedTurns {
       return unchanged('管理员批准的本次请求正在执行，未插话，也未提升。');
     }
     if (!running && !queuedAheadOf(tasks!, target.id)) return { note: '此刻没有别的任务排在前面，这条内容会直接按顺序执行。' };
-    const check = () => running ? this.calls.currentTurnInterruptDenial(config, event, sessionId, running)
-      .catch(() => '无法确认你有权中断正在执行的那一轮。') : undefined;
+    // 插话回执可能晚于撤权。每次实际操作都重读配置，包括不支持插话后改为提升的那一次。
+    const check = async () => {
+      try {
+        const stored = await readLarkConfig(this.state.workflowOptions.store, config.appId);
+        if (!stored?.listening) return '机器人已停用或配置不可用，未执行操作。';
+        const effective = event.chatType === 'group' && this.state.groupManager
+          ? await this.state.groupManager.resolved(stored, event.chatId) : stored;
+        if (!await this.parts.core.isTaskOperatorAllowed(effective, event, { sessionId, id: target.id }, 'queue.promote')) {
+          return '当前账号没有操作这条排队指令的权限。';
+        }
+        if (running) return await this.calls.currentTurnInterruptDenial(effective, event, sessionId, running);
+      } catch (error) {
+        this.state.log.warn({ error, sessionId, taskId: target.id }, '无法核对队列操作权限');
+        return '无法确认你有权操作这条指令。';
+      }
+    };
     const denial = await check();
     if (denial) return { denied: true, ...await unchanged(mode === 'promote' ? `提到队首会请求中断当前正在执行的那一轮。${denial}` : denial) };
     const authorized = running ? { taskId: running.id, attemptId: running.currentAttemptId! } : null;

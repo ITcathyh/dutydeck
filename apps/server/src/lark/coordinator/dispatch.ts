@@ -59,7 +59,7 @@ export interface DispatchDependencies {
     | 'settlePendingVerification' | 'sharedWorkspaceFingerprint' | 'unpinTaskCard' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
     | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
-    | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
+    | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
@@ -83,6 +83,7 @@ export class LarkCoordinatorDispatch {
     this.fallback = new LarkDispatchFallback(state, parts, {
       currentTurnInterruptDenial: (...args) => this.currentTurnInterruptDenial(...args),
       runTurn: (...args) => this.runTurn(...args),
+      readAcceptedTurn: (...args) => this.acceptedTurns.readAcceptedTurn(...args),
       failPendingInbox: (...args) => this.acceptedTurns.failPendingInbox(...args)
     });
   }
@@ -209,6 +210,10 @@ export class LarkCoordinatorDispatch {
     settle: (appId, taskId) => this.parts.cards.settlePendingVerification(appId, taskId),
     view: (task, config, state, changed) => this.parts.cards.verificationView(task, config, state, changed),
   };
+
+  restoreQuotaHandoff(task: LarkTask) {
+    return this.fallback.restoreQuotaHandoff(task);
+  }
 
   async runTurn(task: LarkTask, launcherRecovery = false) {
     if (!await this.parts.core.confirmationInputAllowed(task.inbox)) return;
