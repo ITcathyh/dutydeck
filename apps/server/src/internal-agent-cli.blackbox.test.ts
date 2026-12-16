@@ -192,6 +192,18 @@ describe.concurrent('internal Agent CLI black-box parity', () => {
     await parity(['agent', ...path, '--help']);
   }, 60_000);
 
+  it('keeps human-only Lark progress queries out of the Agent CLI', async () => {
+    const legacy = await parity(['command', '--help'], { credentials: false });
+    expect(legacy.code).toBe(0);
+    expect(legacy.stdout).toContain('/status');
+    expect(legacy.stdout).not.toContain('/btw');
+
+    const result = await parity(['agent', '--turn', 'turn-1', 'btw']);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: 'UNKNOWN_COMMAND', message: expect.stringContaining('btw') } });
+    expect(result.requests).toHaveLength(0);
+  });
+
   it.each([
     ['agent read', ['agent', '--turn', 'turn-1', 'group', 'messages', '--limit', '5', '--query', '发布']],
     ['agent final', ['agent', '--turn', 'turn-1', 'group', 'send', '最终答复', '--final', '--idempotency-key', 'stable-send']],

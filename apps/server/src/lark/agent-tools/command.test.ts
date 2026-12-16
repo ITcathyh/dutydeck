@@ -164,6 +164,17 @@ describe('Agent 代发飞书命令', () => {
     expect(commandKeys().at(-1)).toBe(keys[2]);
   });
 
+  it('拒绝 Agent 代发 /btw，保持原轮次运行且不发回复', async () => {
+    const h = await busyHarness(false);
+    const before = h.sent();
+    const request = { sessionId: h.active.sessionId, taskId: h.active.task.id, actorId: 'ou_alice' };
+    for (const command of ['/btw', '/BTW 做到哪了']) {
+      await expect(h.coordinator.agentCommand({ ...request, command })).rejects.toMatchObject({ code: 'AGENT_COMMAND_USER_ONLY' });
+    }
+    expect(h.sent()).toBe(before);
+    expect(await h.runtime.getTasks(request.sessionId)).toEqual([expect.objectContaining({ id: request.taskId, status: 'running' })]);
+  });
+
   it('/new 先发确认卡；没权限的人点被拒，发起人点确认后在新会话里执行，新一轮挂在确认卡下', async () => {
     const h = await harness();
     const first = await h.result((await h.coordinator.handle(event('om_1', '帮我看看'), h.config), 'om_1'));
