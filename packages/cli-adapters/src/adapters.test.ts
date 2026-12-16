@@ -905,7 +905,7 @@ describe('全适配器横切契约', () => {
         const pending = adapter.writeInput({ write: data => {
           writes.push(data);
           if (claudeFamily && data !== '\r') draft += data;
-          if (id === 'traex') {
+          if (id === 'codex' || id === 'traex') {
             const pasted = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(data)?.[1];
             if (pasted !== undefined) draft = pasted;
           }
@@ -913,7 +913,9 @@ describe('全适配器横切契约', () => {
         },
           readScreen: () => claudeFamily
             ? `──────────\n❯${draft ? ` ${draft}` : ''}\n──────────\n? for shortcuts`
-            : `TraeX\n❯ ${draft || 'Ask TraeCode CLI'}\nContext 100% left` }, 'hello');
+            : id === 'codex'
+              ? `Codex\n› ${draft || 'Ask Codex'}\nContext 100% left`
+              : `TraeX\n❯ ${draft || 'Ask TraeCode CLI'}\nContext 100% left` }, 'hello');
         await vi.runAllTimersAsync();
         await pending;
         const joined = writes.join('');

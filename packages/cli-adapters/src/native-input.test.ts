@@ -7,6 +7,17 @@ import { readFileSync } from 'node:fs';
 const traexReady = (JSON.parse(readFileSync(new URL('./fixtures/traex-startup/native.json', import.meta.url), 'utf8')) as { loaded: string }).loaded;
 const traexVariants = JSON.parse(readFileSync(new URL('./fixtures/traex-startup/variants.json', import.meta.url), 'utf8')) as Record<string, string>;
 const traexDraft = (text: string) => traexReady.replace('❯ Find and fix a bug in @filename', `❯ ${text}`);
+const codexFrames = JSON.parse(readFileSync(new URL('./fixtures/codex-startup/0.177.3-composer.json', import.meta.url), 'utf8')) as Record<'clean' | 'draft' | 'menu' | 'wrapped' | 'folded', string>;
+const codexHint = 'Ask Codex to do anything';
+const codexDialog = ['A command needs permission to run', '› 1. Yes, proceed (y)',
+  '  2. No, tell Codex what to do differently', 'Press enter to confirm or esc to cancel'].join('\n');
+const codexWarning = codexFrames.clean.replace('← for agents · ? for shortcuts', '⚠ 2 warnings · f2 to view');
+const codexRules = codexFrames.clean.split('\n').filter(row => /^─+$/.test(row));
+const codexPartial = codexFrames.clean.replace(`${codexRules[0]}\n`, '');
+const codexNoBottom = codexFrames.clean.replace(`\n${codexRules[1]}`, '');
+const codexMismatched = codexFrames.clean.replace(codexRules[0]!, codexRules[0]!.slice(1));
+const wrappedPrompt = '查看最近的测试结果，逐个说明。'.repeat(10);
+const foldedPrompt = 'large multiline example 123456789\n'.repeat(100);
 
 // Captured footer/composer shape from Codex 0.159.3's native resume smoke;
 // workspace, conversation title and response are harmless fixture values.
@@ -29,11 +40,81 @@ it.each(['codex', 'traex'])('%s pastes one normalized message and preserves Unic
     const pending = adapter.writeInput({ readScreen: () => screen,
       write(data) { writes.push(data); }, pasteText(text) {
         writes.push(text);
-        if (id === 'traex') screen = traexDraft(text);
+        screen = id === 'traex' ? traexDraft(text) : ready.replace(codexHint, text.replaceAll('\n', '\n  '));
       }, sendSpecialKeys(...value) { keys.push(...value); } }, '中文👩‍💻\u200c\u200b\r\nsecond\rthird');
     await vi.advanceTimersByTimeAsync(1000); await pending;
     expect(writes).toEqual(['中文👩‍💻\u200c\u200b\nsecond\nthird']); expect(keys).toEqual(['Enter']);
     expect(adapter.capabilities.nativeInputReceipt).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([codexFrames.clean, codexWarning, ready])('Codex accepts a complete active composer during startup', async screen => {
+  const write = vi.fn();
+  await createCliAdapter('codex').prepareInput!({ readScreen: () => screen, write }, { sessionId: 'fixture' });
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['foreign draft', codexFrames.draft],
+  ['slash command picker', codexFrames.menu],
+  ['approval over a visible composer', `${codexDialog}\n${codexFrames.clean}`],
+  ['only the lower rule', codexPartial],
+  ['only the upper rule', codexNoBottom],
+  ['mismatched rules', codexMismatched],
+  ['nonempty boxed draft', codexFrames.folded],
+])('Codex aborts without writing when it sees %s before paste', async (_kind, screen) => {
+  const readScreen = vi.fn(() => screen);
+  const write = vi.fn(), pasteText = vi.fn(), sendSpecialKeys = vi.fn();
+  expect(isInputReady(screen, 'Codex')).toBe(false);
+  await expect(createCliAdapter('codex').writeInput({ readScreen, write, pasteText, sendSpecialKeys }, 'test')).rejects.toBeInstanceOf(PromptNotWrittenError);
+  expect(readScreen).toHaveBeenCalledOnce();
+  expect(write).not.toHaveBeenCalled();
+  expect(pasteText).not.toHaveBeenCalled();
+  expect(sendSpecialKeys).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['standalone warning', 'ordinary input', codexWarning.replace(codexHint, 'ordinary input')],
+  ['wrapped Chinese', wrappedPrompt, codexFrames.wrapped],
+  ['folded large paste', foldedPrompt, codexFrames.folded],
+])('Codex rechecks its complete draft and submits once with %s', async (_kind, prompt, paintedDraft) => {
+  vi.useFakeTimers();
+  try {
+    let screen = codexFrames.clean;
+    const actions: string[] = [];
+    const pending = createCliAdapter('codex').writeInput({
+      readScreen() { actions.push('read'); return screen; },
+      write: vi.fn(),
+      pasteText(text) { actions.push(`paste:${text}`); screen = paintedDraft; },
+      sendSpecialKeys(...keys) { actions.push(...keys); },
+    }, prompt);
+    await vi.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(actions).toEqual(['read', `paste:${prompt}`, 'read', 'Enter']);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([
+  ['new approval', 'ordinary input', `${codexDialog}\n${codexFrames.clean.replace(codexHint, 'ordinary input')}`],
+  ['an unchanged placeholder matching the requested text', codexHint, codexFrames.clean],
+  ['foreign replacement', 'ordinary input', codexFrames.draft],
+  ['missing echo', 'ordinary input', codexFrames.clean],
+  ['wrong folded length', foldedPrompt + 'x', codexFrames.folded],
+  ['a marker without a full composer', foldedPrompt, codexFrames.folded.replace(`\n${codexRules[1]}`, '')],
+  ['extra text on a wrapped row', wrappedPrompt, codexFrames.wrapped.replace('  明。', '  x明。')],
+])('Codex preserves the pane without Enter or repaste when it sees %s after paste', async (_kind, prompt, paintedDraft) => {
+  vi.useFakeTimers();
+  try {
+    const readScreen = vi.fn().mockReturnValueOnce(codexFrames.clean).mockReturnValue(paintedDraft);
+    const write = vi.fn(), pasteText = vi.fn(), sendSpecialKeys = vi.fn();
+    const pending = expect(createCliAdapter('codex').writeInput({ readScreen, write, pasteText, sendSpecialKeys }, prompt))
+      .rejects.toMatchObject({ name: 'DriverRecoveryError', code: 'DRIVER_INPUT_UNCONFIRMED' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(readScreen).toHaveBeenCalledTimes(2);
+    expect(pasteText.mock.calls).toEqual([[prompt]]);
+    expect(write).not.toHaveBeenCalled();
+    expect(sendSpecialKeys).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
 

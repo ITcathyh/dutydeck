@@ -1,8 +1,9 @@
 import type { CliProfile } from '../profile.js';
+import { DriverRecoveryError, errorMessage, PromptNotWrittenError } from '@dutydeck/shared';
 import { codexHome } from '../cli-paths.js';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
 import { isDutydeckSessionId, usableResumeId } from '../resume-id.js';
-import { CODEX_BUSY_FOOTER, pollScreenReady } from './screen-ready-helper.js';
+import { CODEX_BUSY_FOOTER, isInputReady, pollScreenReady } from './screen-ready-helper.js';
 import { buildCwdTrustArgs } from './cwd-trust.js';
 import { secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { pasteAndSubmit, waitForQuietScreen } from './input-settle.js';
@@ -76,11 +77,30 @@ export function createCodexAdapter(): CliAdapter {
 
     async writeInput(backend: PtyLike, prompt: string): Promise<void> {
       prompt = prompt.replace(/\r\n?/g, '\n');
-      // CLI 还在输出时粘贴会和它的重绘交错：先等屏幕静止，回显稳定后再提交。
-      await waitForQuietScreen(backend);
-      // Codex 把字面 \n 当 Enter，必须 bracketed paste 包住多行内容，
-      // 否则一条多行消息会被拆成多个 turn。
-      await pasteAndSubmit(backend, prompt, { waitForEcho: true });
+      if (!backend.readScreen || !prompt.trim()) {
+        throw new PromptNotWrittenError('Codex 写入需要可读的终端和非空内容，本条消息未写入。');
+      }
+      let pasteAttempted = false;
+      try {
+        await waitForQuietScreen(backend);
+        await pasteAndSubmit(backend, prompt, {
+          waitForEcho: true,
+          beforePaste: async () => {
+            if (!isInputReady(await backend.readScreen!(), 'Codex')) {
+              throw new Error('当前没有可确认的空输入框，请在终端检查弹窗或草稿');
+            }
+            pasteAttempted = true;
+          },
+          beforeEnter: async () => {
+            if (!isInputReady(await backend.readScreen!(), 'Codex', undefined, prompt)) {
+              throw new Error('回车前无法核对当前输入框仍是本次粘贴的内容');
+            }
+          },
+        });
+      } catch (error) {
+        if (!pasteAttempted) throw new PromptNotWrittenError(`Codex 本条消息未写入终端。 ${errorMessage(error)}`);
+        throw new DriverRecoveryError(`Codex 粘贴后提交结果未知，已保留终端现场。 ${errorMessage(error)}`, 'DRIVER_INPUT_UNCONFIRMED');
+      }
     },
 
     /**
@@ -120,5 +140,4 @@ export const codexProfile = {
   dataRoot: codexHome,
   insightClient: 'codex',
   automaticResume: true,
-  flattenSubmissionScreen: true,
 } satisfies CliProfile;
