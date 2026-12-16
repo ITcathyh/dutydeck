@@ -58,7 +58,7 @@ export * from './background-kinds.js';
 export * from './session-kinds.js';
 export * from './session-notice-template.js';
 export * from './lark-source-id.js';
-export type { LarkAppCreationJob } from './lark-app-creation.js';
+export * from './lark-app-creation.js';
 
 export * from './session-usage.js';
 

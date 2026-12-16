@@ -18,7 +18,7 @@ import { type ConfigRepository, type Session, parseLarkSourceId, shellQuote } fr
 import { type StoredLarkConfig, readLarkConfig } from '../../bots/config.js';
 import { larkConfigurationStatus } from '../api/env-config.js';
 import { AgentGroupToolError } from '../../agent-host/turn-token.js';
-import { type ToolOperation, authorizationError, groupLarkError } from './helpers.js';
+import { type ToolOperation, authorizationError, groupHistoryError, groupLarkError } from './helpers.js';
 import { OrdinarySendError } from '../delivery/ordinary-send.js';
 import { isLarkPermissionError } from './history-permission.js';
 import type { LarkGroupMemoryScope } from '../../memory/scope.js';
@@ -146,6 +146,7 @@ export class LarkAgentToolsService {
       if (error instanceof OrdinarySendError) throw new AgentGroupToolError(error.code, error.message, error.statusCode);
       if (error instanceof Error && 'code' in error && error.code === 'FINAL_CONTENT_CONFLICT') throw new AgentGroupToolError('FINAL_CONTENT_CONFLICT', error.message, 409);
       if (error instanceof LarkServiceError) {
+        if (operation === 'message' || operation === 'messages') throw groupHistoryError(context, operation, error);
         throw isLarkPermissionError(error) ? authorizationError(context, operation, error) : groupLarkError(operation, error);
       }
       throw error;

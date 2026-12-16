@@ -87,6 +87,7 @@ export const queryKeys = {
   closedHistoryDetail: () => ['history-detail-closed'] as const,
   allHistoryDetails: () => ['history-detail'] as const,
   appCreation: (requestId: string | undefined) => ['lark-app-creation', requestId] as const,
+  appCreationSetup: (appId: string | undefined) => ['lark-app-creation-setup', appId] as const,
   verifications: (sessionId: string) => ['verifications', sessionId] as const,
   workItems: (sessionId: string) => ['work-items', sessionId] as const,
   workItemRequests: (sessionId: string, itemId: string | undefined) => [...queryKeys.sessionWorkRequests(sessionId), itemId] as const,

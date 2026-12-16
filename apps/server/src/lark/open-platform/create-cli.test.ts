@@ -18,7 +18,7 @@ const uuid = 'dfe543ed-a565-46af-8f04-552fd038df58';
 const repos: ReturnType<typeof createRepositories>[] = [];
 afterEach(() => { for (const repo of repos.splice(0)) repo.close(); });
 
-async function harness(tty = true, versionStatus = 2) {
+async function harness(tty = true, versionStatus = 2, missingScope?: string) {
   const repositories = createRepositories(':memory:');
   repos.push(repositories);
   await repositories.agents.save(agentConfigSchema.parse({ id: 'ccflash', name: 'CCFlash', protocol: 'pty-cli', adapterId: 'claude-code', command: process.execPath, model: 'gemini-3.8-flash-high' }));
@@ -30,7 +30,7 @@ async function harness(tty = true, versionStatus = 2) {
     if (path.includes('/manifest/upsert_by_template')) return { data: { ClientID: 'cli_created' } };
     if (path.includes('/secret/')) return { data: { secret } };
     if (path.includes('/privilege/all/')) return { data: { privileges: [] } };
-    if (path.includes('/scope/all/')) return { data: { appScopeList: LARK_COMMON_TENANT_SCOPES.map((scopeName, i) => ({ scopeId: `s-${i}`, scopeName, status: published && versionStatus === 2 ? 5 : scopes ? 1 : 0 })) } };
+    if (path.includes('/scope/all/')) return { data: { appScopeList: LARK_COMMON_TENANT_SCOPES.filter(scopeName => scopeName !== missingScope).map((scopeName, i) => ({ scopeId: `s-${i}`, scopeName, status: published && versionStatus === 2 ? 5 : scopes ? 1 : 0 })) } };
     if (path.includes('/scope/update/')) { scopes = true; return { code: 0 }; }
     if (path.includes('/robot/switch/') || path.includes('/event/switch/')) return { code: 0 };
     if (path.includes('/event/update/')) { events = true; return { code: 0 }; }
@@ -66,6 +66,45 @@ async function harness(tty = true, versionStatus = 2) {
   const context = { syncListener, syncSlashCommands, config: repositories.config, agents: repositories.agents, database: "/tmp/Bot's state.db", ui, connect };
   return { repositories, context, syncListener, connect, postJson, postForm, output: () => stdout + stderr, stdout: () => stdout };
 }
+
+it.each([
+  ['im:pin', 'pin', '卡片置顶'],
+  ['im:message:urgent_app', 'urgent', '卡片加急'],
+  ['task:task:write', 'taskChannel', '飞书任务智能体通道'],
+] as const)('publishes with %s missing and preserves the same feature status on read-only resume', async (scope, feature, label) => {
+  const h = await harness(false, 2, scope);
+  const first = await runLarkCreate('Bot', { json: true }, h.context);
+  expect(first.error).toBeUndefined();
+  const id = first.job!.id;
+  const setup = {
+    publication: 'published', messageReception: 'unverified', slashCommands: 'configured',
+    features: { pin: 'configured', urgent: 'configured', taskChannel: 'configured', [feature]: 'unavailable' },
+  };
+  expect(JSON.parse(h.stdout())).toMatchObject({ ok: true, job: { id, skippedScopes: [scope], setup } });
+  const writes = h.postJson.mock.calls.length;
+  expect(await runLarkCreate(undefined, { resume: id, status: true }, h.context)).toMatchObject({ ok: true, job: { setup } });
+  expect(h.output()).toContain('应用已创建、配置并发布');
+  expect(h.output()).toMatch(/接收消息\s+待验证/);
+  expect(h.output()).toMatch(new RegExp(`${label}\\s+不可用`));
+  expect(h.postJson).toHaveBeenCalledTimes(writes);
+  expect(await new LarkAppCreationJobManager(h.context).getSetup('cli_created')).toEqual({ setup });
+});
+
+it('reads older completed jobs without claiming their optional permissions were configured', async () => {
+  const h = await harness(false);
+  const raw = JSON.stringify({ id: uuid, name: 'Bot', status: 'completed', appId: 'cli_created', retryable: false, createdAt: 'now', updatedAt: 'now' });
+  await h.context.config.set(`lark.app_creation.${uuid}`, raw);
+  const result = await runLarkCreate(undefined, { resume: uuid, status: true, json: true }, h.context);
+  expect(JSON.parse(h.stdout())).toEqual(result);
+  expect(result.job?.setup).toEqual({
+    publication: 'published', messageReception: 'unverified', slashCommands: 'unverified',
+    features: { pin: 'unverified', urgent: 'unverified', taskChannel: 'unverified' },
+  });
+  expect(await new LarkAppCreationJobManager(h.context).getSetup('cli_created')).toEqual({ setup: result.job?.setup });
+  expect(await h.context.config.get('lark.app_creation_by_app.cli_created')).toBeUndefined();
+  expect(await h.context.config.get(`lark.app_creation.${uuid}`)).toBe(raw);
+  expect(h.connect).not.toHaveBeenCalled();
+});
 
 it('runs CLI parsing, real creation/configurator and SQLite through QR, publication and CCFlash selection', async () => {
   const h = await harness();

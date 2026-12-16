@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { shellQuote as quote, supportsRemoteApproval, type AgentRepository, type ConfigRepository } from '@dutydeck/shared';
+import { larkAppFeatureStatusLabels, larkAppOptionalFeatures, shellQuote as quote, supportsRemoteApproval, type AgentRepository, type ConfigRepository } from '@dutydeck/shared';
 import type { LarkCreateCliOptions } from '../../cli-program.js';
 import { createCliUi, type CliUi } from '../../cli/ui.js';
 import { InvalidWorkingDirectoryError, validateWorkingDirectory } from '../../setup/detect.js';
@@ -46,12 +46,20 @@ export async function runLarkCreate(name: string | undefined, options: LarkCreat
       if (result.job) ui.keyValues([['任务', result.job.id], ['状态', result.job.status], ...(result.job.appId ? [['应用', result.job.appId] as [string, string]] : [])]);
       if (result.error) ui.status('fail', result.error);
       if (result.job?.status === 'completed') ui.status('done', '应用已创建、配置并发布，已回读确认');
-      if (result.job?.status === 'completed') {
-        switch (result.job.slashCommands) {
+      if (result.job?.setup) {
+        ui.keyValues([
+          ['接收消息', '待验证'],
+          ...Object.entries(result.job.setup.features).map(([key, status]): [string, string] => [
+            larkAppOptionalFeatures[key as keyof typeof larkAppOptionalFeatures].label, larkAppFeatureStatusLabels[status],
+          ]),
+        ]);
+        switch (result.job.setup.slashCommands) {
           case 'configured': ui.status('done', '原生斜杠命令菜单已同步'); break;
           case 'skipped_scope': ui.status('warn', '原生斜杠命令菜单未同步', '企业权限目录缺少读取或管理权限'); break;
           case 'skipped_credentials': ui.status('warn', '原生斜杠命令菜单未同步', '本地未保存该应用凭据'); break;
           case 'failed': ui.status('warn', '原生斜杠命令菜单同步失败', '机器人仍可使用；请重新自动配置以重试'); break;
+          case 'pending_review': ui.notice('原生斜杠命令菜单尚未同步，等待审核'); break;
+          case 'unverified': ui.notice('原生斜杠命令菜单未核实'); break;
         }
       }
       if (result.job?.status === 'pending_review') ui.notice('应用已完成配置并提交发布，正在等待飞书管理员审核。');

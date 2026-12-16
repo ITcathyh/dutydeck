@@ -439,6 +439,12 @@ describe('configureLarkOpenPlatformApp', () => {
     expect(steps.find(([step]) => step === 'scope_update')?.[1]).toBeUndefined();
   });
 
+  it.each([false, true])('does not submit a second version while an existing version is under review (newApp=%s)', async newApp => {
+    const { client, calls } = harness({ versions: { data: { versions: [{ versionId: 'reviewing', appVersion: '1.0.0', versionStatus: 1 }] } } });
+    await expect(configureLarkOpenPlatformApp(client, 'cli_test', { newApp })).rejects.toMatchObject({ code: 'version_review_in_progress' });
+    expect(calls.some(call => /\/app_version\/create\/|\/publish\/commit\//.test(call.path))).toBe(false);
+  });
+
   it('accepts the real console catalog shape when entries omit identity buckets', async () => {
     const unbucketed = {
       code: 0,

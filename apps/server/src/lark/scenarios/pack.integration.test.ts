@@ -592,13 +592,16 @@ it('adds bounded preview samples to the enable card and lets confirmation procee
   const noSource = { ...command('om_preview_no_source'), parentId: undefined };
   await h.receive(noSource);
   await h.settle(noSource.messageId);
-  expect(callsTo(h, 'replyText', noSource.messageId)[0]?.input).toMatchObject({ text: expect.stringContaining('im:message:readonly') });
+  expect(callsTo(h, 'replyText', noSource.messageId)[0]?.input).toMatchObject({ text: expect.stringContaining('历史读取被拒，原因待核对') });
+  expect(JSON.stringify(callsTo(h, 'replyText', noSource.messageId))).not.toMatch(/im:message:readonly|im:chat:read|\/repair/);
   expect(callsTo(h, 'reply', noSource.messageId)).toEqual([]);
   const second = command('om_preview_denied');
   await h.receive(second);
   await h.settle(second.messageId);
   const denied = callsTo(h, 'reply', second.messageId)[0]?.input as Parameters<typeof buildLarkCard>[0];
-  expect(denied?.elements?.find(el => el.element_id === 'scenario_preview_summary')?.content).toContain('im:message:readonly');
+  const reason = denied?.elements?.find(el => el.element_id === 'scenario_preview_summary')?.content;
+  expect(reason).toContain('历史读取被拒，原因待核对');
+  expect(reason).not.toMatch(/im:message:readonly|im:chat:read|\/repair/);
   const confirm = confirmCardView(denied)?.buttons.includes('确认');
   expect(confirm).toBe(true);
   expect((await clickConfirm(h, second.messageId))?.type).toBe('success');
