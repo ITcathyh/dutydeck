@@ -40,9 +40,10 @@ async function fixture(afterPaste?: string, capturePane = true) {
     const chars = [...prompt].length;
     const display = chars > 1000 ? `[Pasted Content ${chars} chars]` : prompt.replaceAll('\n', '\n  ');
     paint(afterPaste ?? frames.clean.replace('Ask Codex to do anything', () => display));
+    return true;
   });
   const write = vi.fn();
-  const keys = vi.fn((..._keys: string[]) => paint(frames.clean));
+  const keys = vi.fn((..._keys: string[]) => { paint(frames.clean); return true; });
   const backend: SessionBackend = {
     kind: 'pty', spawn() {}, write, pasteText: paste, sendSpecialKeys: keys, resize() {}, kill, interrupt() {},
     ...(capturePane ? { captureCurrentScreen: capture } : {}),
@@ -97,6 +98,25 @@ it('requires a native receipt and reads the active pane again for a later send',
   expect(h.keys.mock.calls).toEqual([['Enter']]);
   expect(h.kill).not.toHaveBeenCalled();
 }, 15_000);
+
+it.each(['paste', 'Enter'])('leaves the Codex attempt unconfirmed when the backend rejects %s', async operation => {
+  const h = await fixture();
+  if (operation === 'paste') h.paste.mockReturnValueOnce(false);
+  else h.keys.mockReturnValueOnce(false);
+  const task = await h.runtime.send(h.session.id, 'exercise backend rejection');
+  expect(task.status).toBe('reconcile_required');
+  expect(h.paste.mock.calls).toEqual([[expect.stringContaining('exercise backend rejection')]]);
+  expect(h.capture.mock.calls).toEqual(operation === 'paste' ? [[false], [false]] : [[false], [false], [false]]);
+  expect(h.keys.mock.calls).toEqual(operation === 'paste' ? [] : [['Enter']]);
+  expect(h.write).not.toHaveBeenCalled();
+  expect(h.kill).not.toHaveBeenCalled();
+  const attempt = h.repos.execution.getTaskExecution(task.id)?.currentAttempt;
+  expect(attempt).toMatchObject({
+    state: 'reconcile_required', submissionState: 'intent_recorded', reconcileReason: { code: 'DRIVER_INPUT_UNCONFIRMED' },
+  });
+  expect(attempt?.receipt).toBeUndefined();
+  expect(await h.runtime.getEvents(h.session.id)).not.toContainEqual(expect.objectContaining({ type: 'completed' }));
+});
 
 it.each([true, false])('keeps a pasted turn awaiting reconciliation when a picker arrives (pane capture: %s)', async capturePane => {
   const h = await fixture(frames.menu, capturePane);

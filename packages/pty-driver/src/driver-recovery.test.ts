@@ -59,10 +59,14 @@ function config(cwd: string): AgentConfig {
 
 tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
   let tmuxDirectory: string;
-  const savedTmuxDirectory = process.env.TMUX_TMPDIR;
-  beforeAll(() => { tmuxDirectory = mkdtempSync(join(tmpdir(), 'dd-recovery-tmux-')); process.env.TMUX_TMPDIR = tmuxDirectory; });
+  beforeAll(() => {
+    tmuxDirectory = mkdtempSync(join(tmpdir(), 'dd-recovery-tmux-'));
+    vi.stubEnv('TMUX_TMPDIR', tmuxDirectory);
+    vi.stubEnv('TMUX', undefined);
+    vi.stubEnv('TMUX_PANE', undefined);
+  });
   afterAll(() => {
-    if (savedTmuxDirectory === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = savedTmuxDirectory;
+    vi.unstubAllEnvs();
     rmSync(tmuxDirectory, { recursive: true, force: true });
   });
   const roots: string[] = [];
@@ -127,9 +131,13 @@ tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
       const backend = new TmuxBackend(f.name, { ownerId: f.ownerId });
       const adapter = { ...createCliAdapter(adapterId)!, buildArgs: () => [], prepareInput: undefined };
       const agent = config(f.cwd);
-      if (adapterId === 'traex') {
-        // This case tests transport rejection after readiness, so render an
-        // initialized composer in the real pane instead of a shell prompt.
+      agent.env = { ...agent.env, HOME: f.cwd, CODEX_HOME: f.cwd, TRAE_HOME: f.cwd };
+      const border = '─'.repeat(120);
+      const codexComposer = (draft = 'Ask Codex to do anything') => [border, `› ${draft}`, border, 'Context 100% left'].join('\n');
+      // Paint an initialized composer in the pane so the adapter can reach the transport.
+      if (adapterId === 'codex') {
+        agent.args = ['-c', 'printf "%s\\n" "$1"; sleep 30', 'fixture', codexComposer()];
+      } else if (adapterId === 'traex') {
         agent.args = ['-c', "printf '%s\\n' 'TraeX' '❯ Ask TraeCode CLI' 'Context 100% left'; sleep 30"];
       } else if (adapterId === 'claude-code') {
         agent.args = ['-c', "printf '%s\\n' '──────────' '❯' '──────────' '? for shortcuts'; sleep 30"];
@@ -141,9 +149,9 @@ tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
         timings: { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } });
       try {
         await driver.start();
-        if (adapterId === 'traex') await waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('Context 100% left'));
+        if (adapterId === 'codex' || adapterId === 'traex') await waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('Context 100% left'));
         if (adapterId === 'claude-code') await waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('? for shortcuts'));
-        await driver.checkpoint();
+        expect(await driver.checkpoint()).toMatchObject({ kind: 'pty-jsonl-v1', turnId: expect.any(String) });
         // Exercise the final single-line Enter, not the separately covered
         // first-turn routing prefix and its soft-newline transport.
         (driver as any).firstPromptSent = true;
@@ -160,11 +168,11 @@ tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
             const rendered = async () => `──────────\n❯${draft ? ` ${draft}` : ''}\n──────────\n? for shortcuts`;
             vi.spyOn(backend, 'captureCurrentScreen').mockImplementation(rendered);
             vi.spyOn(backend, 'captureInputSubmissionScreen').mockImplementation(rendered);
-          } else if (adapterId === 'traex') {
+          } else {
             let draft = '';
             const echoed = async (data: string) => { draft += data; (driver as any).lastOutputAt = Date.now(); return true; };
             writes.mockImplementation(echoed); pastes.mockImplementation(echoed);
-            const rendered = async () => `TraeX\n❯ ${draft || 'Ask TraeCode CLI'}\nContext 100% left`;
+            const rendered = async () => adapterId === 'codex' ? codexComposer(draft || undefined) : `TraeX\n❯ ${draft || 'Ask TraeCode CLI'}\nContext 100% left`;
             vi.spyOn(backend, 'captureCurrentScreen').mockImplementation(rendered);
             vi.spyOn(backend, 'captureInputSubmissionScreen').mockImplementation(rendered);
           }
@@ -180,6 +188,10 @@ tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
         expect(events.filter(event => event.data?.state === 'prompt_assembly')).toEqual([]);
         if (method === 'write') { expect(writes.mock.calls.length + pastes.mock.calls.length).toBe(1); expect(enters).not.toHaveBeenCalled(); }
         else expect(enters).toHaveBeenCalledOnce();
+        if (adapterId === 'codex') {
+          expect(pastes.mock.calls).toEqual([['fixture prompt']]);
+          expect(enters.mock.calls).toEqual(method === 'write' ? [] : [['Enter']]);
+        }
       } finally { await driver.stop(); vi.restoreAllMocks(); }
     }
   );
