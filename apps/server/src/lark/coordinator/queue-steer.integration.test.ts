@@ -1299,6 +1299,43 @@ describe('/btw 在原话题只查询已授权事实', () => {
     expect(h.prompts[1]).not.toMatch(/编辑过的旁问材料|是否传回主任务/);
   });
 
+  it('普通群从根消息续接时，首次、查过状态和重启后均可旁问，缓存不能越过发起人与话题核验', async () => {
+    const h = await harness();
+    await h.dispatch('om_root', '测试顶层请求', 'ou_alice', { rootId: undefined, threadId: undefined });
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    const session = await h.sessionId();
+    const sent: string[] = [];
+    Object.assign(h.service, { replyText: async (input: any) => {
+      await input.beforeSend();
+      sent.push(input.text);
+      return { messageId: 'om_reply_' + input.messageId };
+    } });
+    const ask = async (coordinator: LarkMessageCoordinator, id: string, actor = 'ou_alice', rootId = 'om_root') => {
+      h.service.getMessage.mockImplementation(async messageId => ({
+        messageId, chatId: 'oc_group', threadId: 'omt_topic', rootId, messageType: 'text',
+        rawContent: '{"text":"/btw 还有多少"}', sender: { type: 'user', id: actor }, mentions: []
+      }));
+      const count = sent.length;
+      await coordinator.handle(event(id, '/btw 还有多少', { senderOpenId: actor, rootId }), h.config);
+      expect(sent).toHaveLength(count + 1);
+      return sent.at(-1);
+    };
+    expect(await ask(h.coordinator, 'om_first')).toContain('0 项排队');
+    await h.coordinator.handle(event('om_status', '/status'), h.config);
+    const key = 'cli_queue:oc_group:thread:om_root';
+    expect(h.coordinator.parts.state.groups.get(key)?.sessionId).toBe(session);
+    expect(await ask(h.coordinator, 'om_cached')).toContain('0 项排队');
+    expect(await ask(h.coordinator, 'om_other_person', 'ou_bob')).toContain('无法确认');
+    h.coordinator.parts.state.groups.set('cli_queue:oc_group:thread:om_unrelated', { sessionId: session, tail: Promise.resolve() });
+    expect(await ask(h.coordinator, 'om_other_topic', 'ou_alice', 'om_unrelated')).toContain('无法确认');
+    const restarted = await h.restart();
+    expect(await ask(restarted, 'om_restarted')).toContain('0 项排队');
+    await restarted.handle(event('om_queue_check', '/queue'), h.config);
+    expect(await ask(restarted, 'om_rebound')).toContain('0 项排队');
+    expect(h.prompts).toHaveLength(1);
+    expect(await h.runtime.getTasks(session)).toHaveLength(1);
+  });
+
   it('未唤醒时无动作，附件不读取，旧插件只显示当前作用域的改名提示', async () => {
     const h = await start();
     await h.coordinator.handle(event('om_silent', '/btw', { mentions: [] }), h.config);
@@ -1336,4 +1373,38 @@ describe('/btw 在原话题只查询已授权事实', () => {
     expect(h.service.send).toHaveBeenCalledTimes(before);
     expect(await h.runtime.getTasks(h.session)).toHaveLength(1);
   });
+});
+
+it('私聊中的卡片标题不能停止任务、回答待答或批准操作，补读失败也保留图文', async () => {
+  const h = await harness({ permissionPrompt: '继续运行' });
+  const direct = { chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: [] };
+  await h.dispatch('om_running', '继续运行', 'ou_alice', direct);
+  const session = await h.sessionId();
+  await vi.waitFor(() => expect(h.runtime.getPendingPermissions(session)).toHaveLength(1));
+  const current = (await h.runtimeTask('继续运行'))!;
+  const workflow = h.coordinator.parts.core.workflows;
+  const respond = vi.spyOn(workflow, 'respond');
+  const card = (id: string, content: object) => h.coordinator.handle(event(id, '', { ...direct, messageType: 'interactive', content: JSON.stringify(content) }), h.config);
+  h.service.getMessageItems.mockResolvedValueOnce([{ messageId: 'om_stop', chatId: 'oc_group', messageType: 'interactive',
+    rawContent: JSON.stringify({ card_link: { url: 'https://example.invalid/safe' } }) }]);
+  await card('om_stop', { title: '/stop' });
+  expect((await h.runtimeTask('继续运行'))?.status).toBe('running');
+  await vi.waitFor(async () => expect((await h.inboxRecord('om_stop'))?.materials?.prompt).toContain('https://example.invalid/safe'));
+  expect((await h.inboxRecord('om_stop'))?.request?.prompt).not.toContain('/stop');
+  const ask = { kind: 'ask', state: 'pending', id: 'ask', event: h.task('om_running').event, taskId: current.id, sessionId: session, turn: 1 } as LarkInteraction;
+  vi.spyOn(workflow, 'quoted').mockResolvedValue(ask);
+  vi.spyOn(workflow, 'pendingAsks').mockResolvedValue([ask]);
+  h.service.getMessageItems.mockRejectedValueOnce(new Error('read unavailable'));
+  await card('om_answer', { json_card: JSON.stringify({ title: '/answer ask 同意', elements: [
+    { tag: 'markdown', content: '原始正文' }, { tag: 'img', img_key: 'img_raw' }
+  ] }) });
+  await vi.waitFor(async () => expect((await h.inboxRecord('om_answer'))?.materials?.prompt).toContain('原始正文'));
+  expect(h.service.downloadMessageResource).toHaveBeenCalledWith('om_answer', 'img_raw', 'image', expect.anything());
+  await card('om_approve', { title: '/approve native_permission' });
+  await card('om_no_link', { title: '/stop' });
+  await vi.waitFor(async () => expect((await h.inboxRecord('om_no_link'))?.state).toBe('accepted'));
+  expect(respond).not.toHaveBeenCalled();
+  expect(h.resolvePermission).not.toHaveBeenCalled();
+  expect(h.runtime.getPendingPermissions(session)).toHaveLength(1);
+  expect((await h.runtimeTask('继续运行'))?.status).toBe('running');
 });

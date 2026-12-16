@@ -1,5 +1,6 @@
 import type { ConfigRepository } from '@dutydeck/shared';
 import type { LarkChatMessage } from '../api/client.js';
+import { unwrapEditedTextContent } from './edited-message.js';
 
 export const sideReplyPrefix = '【旁问】';
 export const sideUsage = '在原话题发送 /btw 做到哪了、在等谁、还有多少、后台在做什么，或问已公开的计划理由。群里按原规则 @ 机器人。';
@@ -18,7 +19,8 @@ export async function isSideMessage(message: Message, appId?: string, store?: Co
   }
   if (!['text', 'post', 'rich_text'].includes(message.messageType)) return false;
   const { parseLarkMessageContent } = await import('./message-content.js');
-  const parsed = await parseLarkMessageContent(message.messageType, message.rawContent);
+  const content = message.messageType === 'text' ? unwrapEditedTextContent(message.rawContent) : message.rawContent;
+  const parsed = await parseLarkMessageContent(message.messageType, content);
   const text = (parsed.commandPrefix ?? parsed.text).trim();
   return text.startsWith(sideReplyPrefix) || sideQuestionText(text.replace(/^@[^/\n]*?\s*(?=\/btw)/i, ''), Boolean(parsed.resources.length)) !== undefined;
 }

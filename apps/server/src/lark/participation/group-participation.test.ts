@@ -885,7 +885,7 @@ describe('group observation and selective participation through the coordinator'
 describe('context bootstrap', () => {
   it('excludes side questions and receipts before group observation, including edited bodies and delivery races', async () => {
     const h = await harness();
-    const items = ['@_user_1 /btw 旁问', '【旁问】回复', '已编辑的回复', '正常内容'].map((text, index) => ({
+    const items = ['@_user_1 /btw 旁问', '【旁问】回复', '已编辑的回复', '正常内容', '<p>@_user_1 /btw 做到哪了</p>', '<p>【旁问】回复</p>'].map((text, index) => ({
       messageId: 'om_' + index, chatId: scope.chatId, messageType: 'text', rawContent: JSON.stringify({ text }),
       createTime: '1789707600000', sender: { id: 'ou_user', type: 'user' }, mentions: [], deleted: false, updated: false
     }));

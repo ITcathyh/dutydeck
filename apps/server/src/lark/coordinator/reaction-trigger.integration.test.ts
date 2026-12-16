@@ -40,6 +40,8 @@ describe('reaction task confirmation', () => {
 
   it.each([
     ['non-text message', { messageType: 'image' }],
+    ['side question edited in the rich text editor', { updated: true, rawContent: JSON.stringify({ text: '<p>@_user_1 /btw 做到哪了</p>' }) }],
+    ['side receipt without a local inbox record', { rawContent: JSON.stringify({ text: '<p>【旁问】正在执行</p>' }) }],
     ['deleted message', { deleted: true }],
     ['own app message', { sender: { type: 'app', idType: 'app_id', id: SCENARIO_BOT.appId } }],
     ['own bot message', { sender: { type: 'bot', idType: 'open_id', id: SCENARIO_BOT.openId } }]

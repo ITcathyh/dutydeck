@@ -995,6 +995,16 @@ describe('文章卡原文归属', () => {
     expect(result.promptParts).toContainEqual(expect.objectContaining({ kind: 'reference', content: expect.stringContaining(url) }));
     expect(svc.readDocument).not.toHaveBeenCalled();
   });
+  it.each([{ messageId: 'om_other' }, { chatId: 'oc_other' }, { deleted: true }, { updated: true }, { upperMessageId: 'om_container' }])('retains the original text but rejects a mismatched direct read %j', async patch => {
+    const content = JSON.stringify({ json_card: JSON.stringify({ title: '原有标题', elements: [{ tag: 'markdown', content: '原有正文' }] }) });
+    const alternate = message('om_current', '1001', '', { messageType: 'interactive', ...patch,
+      rawContent: JSON.stringify({ card_link: { url: 'https://example.invalid/other' } }) });
+    const svc = service({ getMessageItems: vi.fn(async () => [alternate]) });
+    const result = await collect({ event: event({ messageType: 'interactive', content }), service: svc });
+    expect(result.agentPrompt).toContain('原有正文');
+    expect(result.agentPrompt).not.toContain('https://example.invalid/other');
+    expect(svc.getMessageItems).toHaveBeenCalledTimes(1);
+  });
   it('pairs equally titled children by parent and child id, keeping raw text and images on read failure', async () => {
     const card = (id: string, raw: boolean, parent = 'om_parent') => ({
       message_id: id, upper_message_id: parent, msg_type: 'interactive',
@@ -1030,6 +1040,8 @@ describe('文章卡原文归属', () => {
 it('excludes side traffic from direct quotes, thread scans, and forwarded history without hiding ordinary examples', async () => {
   const items = [message('om_ask', '1001', '编辑过的旁问'), message('om_answer', '1002', '编辑过的回答'),
     message('om_race', '1003', '【旁问】尚未落库的回答'), message('om_q', '1004', '@_user_1 /btw 不能进上下文'),
+    message('om_paragraph', '1004', '<p>@_user_1 /btw 不能进上下文</p>', { updated: true }),
+    message('om_reply_paragraph', '1004', '<p>【旁问】编辑过的回答</p>', { updated: true }),
     message('om_kept', '1005', '', { messageType: 'post', rawContent: JSON.stringify({ content: [[{ tag: 'code_block', text: '/btw 代码示例' }]] }) })];
   const inboxStore = { get: async (key: string) => /\.om_(?:ask|answer)$/.test(key) ? '{"sideQuestion":{"questionId":"om_ask"}}' : undefined };
   const svc = service({
@@ -1038,7 +1050,7 @@ it('excludes side traffic from direct quotes, thread scans, and forwarded histor
       ? [mergeMessage(id, '1000'), ...items.map(item => ({ ...item, upperMessageId: id }))]
       : items.filter(item => item.messageId === id))
   });
-  for (const parentId of ['om_ask', 'om_answer', 'om_forward']) {
+  for (const parentId of ['om_ask', 'om_answer', 'om_forward', 'om_paragraph', 'om_reply_paragraph']) {
     const result = await collect({ event: event({ parentId }), service: svc, selfAppId: 'cli_app', inboxStore: inboxStore as any });
     expect(result.agentPrompt).not.toMatch(/编辑过|尚未落库|不能进上下文/);
     expect(result.agentPrompt).toContain('/btw 代码示例');

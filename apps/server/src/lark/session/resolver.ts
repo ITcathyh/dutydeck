@@ -159,7 +159,11 @@ export async function parsePrompt(event: LarkMessageEvent, botOpenId?: string) {
   const parsed = await parseLarkMessageContent(event.messageType, content, {
     messageId: larkMessageAnchor(event), normalizePostText: normalize
   });
-  if (parsed.article) return { prompt: '收到一张文章卡片，内容仅供参考。', resources: parsed.resources, commandPrefix: '' };
+  // 事件里的卡片可能只有标题，原文地址要等取任务材料时才能核实。任何卡片都不能充当命令或审批答复。
+  if (event.messageType === 'interactive') {
+    const prompt = parsed.article ? '收到一张文章卡片，内容仅供参考。' : '收到一张卡片，内容仅供参考。' + (parsed.imageOmission ?? '');
+    return { prompt, resources: parsed.resources, commandPrefix: '' };
+  }
   const text = rich ? parsed.text : normalize(parsed.text);
   return { prompt: text.trim(), resources: parsed.resources, commandPrefix: parsed.commandPrefix };
 }

@@ -461,12 +461,15 @@ export class LarkCardService {
    * 对于普通消息，items 仅包含该消息本身；
    * 对于合并转发（merge_forward）消息，items[0] 为合并转发消息本身，其余为被转发的子消息。
    */
-  async getMessageItems(messageId: string, signal?: AbortSignal): Promise<LarkChatMessage[]> {
+  async getMessageItems(messageId: string, signal?: AbortSignal, format: 'raw_card_content' | 'default' = 'raw_card_content'): Promise<LarkChatMessage[]> {
     const resolvedMessageId = required(messageId, 'messageId');
-    const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(resolvedMessageId)}?user_id_type=open_id&card_msg_content_type=raw_card_content`, { method: 'GET', signal });
+    const path = `/open-apis/im/v1/messages/${encodeURIComponent(resolvedMessageId)}?user_id_type=open_id`;
+    const payload = format === 'default'
+      ? await this.request(path, { method: 'GET', signal, retry: false, sharedCircuit: false })
+      : await this.request(path + '&card_msg_content_type=raw_card_content', { method: 'GET', signal });
     const rawItems = Array.isArray(payload.data?.items) ? payload.data.items : (payload.data?.message ? [payload.data.message] : []);
     const items = rawItems.map((item: any) => this.normalizeMessageItem(item)).filter((item: LarkChatMessage | undefined): item is LarkChatMessage => Boolean(item));
-    await this.supplementArticles(items, `/open-apis/im/v1/messages/${encodeURIComponent(resolvedMessageId)}?user_id_type=open_id`, signal);
+    if (format === 'raw_card_content') await this.supplementArticles(items, path, signal);
     return items;
   }
 

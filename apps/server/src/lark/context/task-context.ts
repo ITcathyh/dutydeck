@@ -2,7 +2,7 @@ import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { errorMessage as errorText, type ConfigRepository, type PromptPart } from '@dutydeck/shared';
 import { promptDigest } from '../../prompt/context.js';
-import { parseLarkMessageContent, type LarkMessageResource } from '../inbox/message-content.js';
+import { needsCardLink, parseLarkMessageContent, supplementCardLink, type LarkMessageResource } from '../inbox/message-content.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { LarkServiceError, type LarkCardService, type LarkChatMessage } from '../api/client.js';
 import { takeCodePoints } from '../../bots/card/card-elements.js';
@@ -504,12 +504,20 @@ export async function collectLarkTaskContext(input: CollectLarkTaskContextInput)
   }
 
   if (event.messageType === 'interactive') {
-    const card = await parseLarkMessageContent('interactive', event.content);
-    if (card.article) {
-      const source = { messageId: currentMessageId, label: '文章卡片（未读取原文）' };
-      sources.push(source);
-      materials.addMessage(source, card.text);
+    // 实时事件已有原始图文，只需向飞书核对一次同条消息的默认格式，不能按标题拼接。
+    let content = event.content;
+    if (needsCardLink(content)) {
+      try {
+        const items = await checked(() => original.getMessageItems(currentMessageId, signal, 'default'));
+        const matches = items.filter(item => item.messageId === currentMessageId && item.messageType === 'interactive'
+          && !item.deleted && !item.updated && !item.upperMessageId && sameChat(item, event.chatId) && item.threadId === event.threadId);
+        if (matches.length === 1) content = supplementCardLink(content, matches[0]!.rawContent);
+      } catch { signal?.throwIfAborted(); }
     }
+    const card = await parseLarkMessageContent('interactive', content);
+    const source = { messageId: currentMessageId, label: card.article ? '文章卡片（未读取原文）' : '飞书卡片' };
+    sources.push(source);
+    materials.addMessage(source, card.text);
   }
 
   if (event.messageType === 'merge_forward') {

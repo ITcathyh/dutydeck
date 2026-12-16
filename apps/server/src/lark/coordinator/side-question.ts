@@ -73,10 +73,15 @@ export async function answerSideQuestion(state: CoordinatorState, parts: IntakeD
     if (!task?.currentAttemptId || task.sessionId !== sessionId || event.createTime && Number(event.createTime) < Date.parse(task.createdAt)) return;
     const { mapping, saved } = await parts.reconcile.cardTaskFor(appId, sessionId, task.id);
     if (!mapping || mapping.sessionId !== sessionId || !saved || !saved.turn || saved.runtime_task_id !== task.id || saved.app_id !== appId || saved.chat_id !== chatId
-      || saved.scope_id !== scopeId && !(continuation && mapping.externalId === event.rootId && saved.scope_id === 'user:' + actor)
       || saved.chat_type !== event.chatType || saved.sender_type !== 'user' || saved.sender_open_id !== actor
       || saved.thread_id && saved.thread_id !== event.threadId || event.createTime && Number(event.createTime) < saved.started_at
       || task.status === 'failed' && saved.turn !== handover?.turn) return;
+    // /status 等只读命令也会把顶层会话缓存进话题组。缓存能定位会话，不能代替根消息的续接授权。
+    if (saved.scope_id !== scopeId) {
+      if (mapping.externalId !== event.rootId || saved.scope_id !== 'user:' + actor) return;
+      const root = continuation ?? await findLarkThreadContinuation(state.runtime, current, event, scopeId, state.cardMappings);
+      if (root?.id !== sessionId) return;
+    }
     const live = state.tasks.get(mapping.externalId);
     if (live && (live.turn !== saved.turn || live.runtimeTaskId !== task.id || live.cardMessageId !== saved.card_message_id)) return;
     if (task.status === 'failed') {

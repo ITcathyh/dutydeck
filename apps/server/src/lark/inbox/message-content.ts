@@ -19,6 +19,7 @@ export interface ParsedLarkMessage {
   /** 有代码时只允许开头的正文参与命令判定；空串也有意义。 */
   commandPrefix?: string;
   article?: boolean;
+  imageOmission?: string;
 }
 
 /**
@@ -274,7 +275,8 @@ export async function parseLarkMessageContent(
       const marker = addResource('image', imageKey, undefined, `卡片图片 ${index + 1}`);
       if (marker) imageMarkers.push(marker);
     }
-    if (imageKeys.length > MAX_CARD_IMAGES) imageMarkers.push(`（卡片里还有 ${imageKeys.length - MAX_CARD_IMAGES} 张图片未读取）`);
+    const imageOmission = imageKeys.length > MAX_CARD_IMAGES ? `（卡片里还有 ${imageKeys.length - MAX_CARD_IMAGES} 张图片未读取）` : undefined;
+    if (imageOmission) imageMarkers.push(imageOmission);
     const hasImages = imageKeys.length > 0 || resources.some(resource => resource.type === 'image');
     const unparsedBodyNotice = hasBodyElements && !body && !hasImages ? '（卡片正文未能解析，只读到标题）' : '';
     const sections = [title, subtitle, body, imageMarkers.join(' '), unparsedBodyNotice].filter(Boolean);
@@ -286,7 +288,7 @@ export async function parseLarkMessageContent(
       const link = accepted ? `原文链接（未读取，仅供参考） ${article}` : '原文链接不可用或包含访问凭据，已隐藏。';
       return { text: [text, link].filter(Boolean).join('\n\n'), resources, article: true };
     }
-    return { text: sections.join('\n\n') || '收到一张没有可读文本的飞书卡片。', resources };
+    return { text: sections.join('\n\n') || '收到一张没有可读文本的飞书卡片。', resources, ...(imageOmission ? { imageOmission } : {}) };
   }
 
   if (messageType === 'image') {
