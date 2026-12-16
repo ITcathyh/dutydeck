@@ -6,7 +6,7 @@ import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { describeLarkTaskRecovery } from './task-recovery.js';
 import type { LarkInteraction } from '../workflow/types.js';
-import type { LarkInboxRecord } from '../inbox/task-inbox.js';
+import { matchesLarkForkTopic, verifiedLarkForkRoot, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import { buildLarkTaskDashboard, buildPendingLarkTaskDashboard, type LarkTaskDashboardView, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from '../workflow/task-dashboard.js';
 import { collectInbox } from '../../work/inbox.js';
 import { mapLimit, parseLarkSourceId, timeLoop, type Session } from '@dutydeck/shared';
@@ -17,7 +17,7 @@ import { LarkServiceError } from '../api/client.js';
 import { type LarkCardElement } from '../cards/renderer-errors.js';
 import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
 import { claimLarkTaskDispatches, releaseLarkTaskClaim } from '../inbox/task-agent.js';
-import { findLarkThreadContinuation, parsePrompt, resolveLarkScopeId } from '../session/resolver.js';
+import { findLarkThreadContinuation, larkSourceId, parsePrompt, resolveLarkScopeId } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { parseCardTask } from './persisted-card-task.js';
@@ -124,7 +124,13 @@ export class LarkWorkflowRoutes {
           ...(Number.isFinite(at) && at <= now ? { waitingMs: now - at } : {})
         };
         if (record.id === openRequest) {
-          Object.assign(row, await this.originalRequestLink(config, record.event, record.cardId));
+          const { messageId, threadId, chatId } = record.event;
+          const scopeId = `thread:${messageId}`;
+          const forkRoot = group && session.source === 'lark' && session.sourceId === larkSourceId(config, chatId, 'group', scopeId)
+            ? await verifiedLarkForkRoot(this.state.workflowOptions.store, {
+              appId: config.appId, chatId, messageId, threadId, scopeId, sessionId: session.id, taskId: record.taskId, turn: record.turn
+            }) : undefined;
+          Object.assign(row, await this.originalRequestLink(config, record.event, record.cardId, forkRoot));
           // Network reads can race with expiry, completed decisions or revoked access.
           const current = await workflows.get(config.appId, record.id);
           if (!current || current.cardId !== record.cardId || !await visible(current)) return undefined;
@@ -216,20 +222,22 @@ export class LarkWorkflowRoutes {
     return rows.filter(row => row !== undefined);
   }
 
-  private async originalRequestLink(config: StoredLarkConfig, source: { chatId: string; threadId?: string; chatType?: string }, cardId?: string) {
+  private async originalRequestLink(config: StoredLarkConfig, source: { chatId: string; threadId?: string; chatType?: string }, cardId?: string, forkRoot?: string) {
     const { chatId, threadId, chatType } = source;
+    let fallbackThreadId = forkRoot ? undefined : threadId;
     if (cardId) {
       try {
         const card = await this.state.service.getMessage(cardId);
         if (card.messageId === cardId && card.chatId === chatId && card.messageType === 'interactive' && !card.deleted
-          && (!threadId || card.threadId === threadId)
+          && (forkRoot ? matchesLarkForkTopic(forkRoot, card) && isBotSenderType(card.sender.type) : !threadId || card.threadId === threadId)
           && card.sender.id && (card.sender.id === config.appId || card.sender.id === this.state.botOpenId)) {
+          if (forkRoot) fallbackThreadId = card.threadId;
           const link = safeLarkWebUrl(await this.state.service.getMessageLink(cardId));
           if (link) return { url: link, linkLabel: '打开原请求卡片' };
         }
       } catch { /* Fall back to the request's authorized chat or topic. */ }
     }
-    return { url: dashboardChatUrl(config, chatId, threadId), linkLabel: threadId ? '回原话题' : chatType === 'group' ? '打开原群' : '回原私聊' };
+    return { url: dashboardChatUrl(config, chatId, fallbackThreadId), linkLabel: fallbackThreadId ? '回原话题' : chatType === 'group' ? '打开原群' : '回原私聊' };
   }
 
   /**

@@ -3,6 +3,7 @@ import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { clock } from '../context/group-task-context.js';
 import { legacyBtwCommands } from '../commands/plugin-commands.js';
 import { sideReplyPrefix, sideUsage } from '../inbox/side-question.js';
+import { matchesLarkForkTopic, verifiedLarkForkRoot } from '../inbox/task-inbox.js';
 import { findLarkThreadContinuation, larkGroupKey, resolveLarkScopeId } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { IntakeDependencies } from './inbound.js';
@@ -74,8 +75,15 @@ export async function answerSideQuestion(state: CoordinatorState, parts: IntakeD
     const { mapping, saved } = await parts.reconcile.cardTaskFor(appId, sessionId, task.id);
     if (!mapping || mapping.sessionId !== sessionId || !saved || !saved.turn || saved.runtime_task_id !== task.id || saved.app_id !== appId || saved.chat_id !== chatId
       || saved.chat_type !== event.chatType || saved.sender_type !== 'user' || saved.sender_open_id !== actor
-      || saved.thread_id && saved.thread_id !== event.threadId || event.createTime && Number(event.createTime) < saved.started_at
+      || event.createTime && Number(event.createTime) < saved.started_at
       || task.status === 'failed' && saved.turn !== handover?.turn) return;
+    if (saved.thread_id && saved.thread_id !== event.threadId) {
+      if (event.chatType !== 'group' || saved.scope_id !== scopeId) return;
+      const root = await verifiedLarkForkRoot(state.workflowOptions.store, {
+        appId, chatId, messageId: mapping.externalId, threadId: saved.thread_id, scopeId, sessionId, taskId: task.id, turn: saved.turn
+      });
+      if (!matchesLarkForkTopic(root, event)) return;
+    }
     // /status 等只读命令也会把顶层会话缓存进话题组。缓存能定位会话，不能代替根消息的续接授权。
     if (saved.scope_id !== scopeId) {
       if (mapping.externalId !== event.rootId || saved.scope_id !== 'user:' + actor) return;

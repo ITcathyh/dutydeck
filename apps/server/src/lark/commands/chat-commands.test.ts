@@ -24,11 +24,11 @@ import { createRepositories } from '@dutydeck/storage';
 import { buildSessionMarker, claudeProjectDir } from '@dutydeck/pty-driver/support';
 import { pinnedSessionUuid } from '@dutydeck/cli-adapters';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
-import { RuntimeError, type AgentConfig } from '@dutydeck/shared';
+import { permissionOperation, RuntimeError, type AgentConfig } from '@dutydeck/shared';
 import { LarkGroupManager } from '../groups/management.js';
 import { larkBotsConfigKey, larkExecutionIdentity, type StoredLarkConfig } from '../../bots/config.js';
 import { buildLarkCard } from '../cards/layout.js';
-import { LarkServiceError } from '../api/client.js';
+import { LarkServiceError, type LarkChatMessage, type LarkReplyTextInput } from '../api/client.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { computeAgentModelProbeKey, discoverAgentModels } from '../../models/agent-models.js';
 
@@ -59,7 +59,7 @@ const mentioning = (id: string, text: string, member: { openId?: string; name: s
     { key: '@_user_2', name: member.name, ...(member.openId ? { openId: member.openId } : {}), mentionedType: 'user' }
   ] });
 
-async function harness(options: { native?: boolean; answer?: boolean; managedGroup?: boolean; configPatch?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; hold?: (prompt: string) => Promise<void> | undefined; reportIdle?: boolean; switching?: { model?: boolean; effort?: boolean }; workspaceRoot?: string; spareModel?: string } = {}) {
+async function harness(options: { native?: boolean; answer?: boolean; managedGroup?: boolean; configPatch?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; hold?: (prompt: string) => Promise<void> | undefined; reportIdle?: boolean; switching?: { model?: boolean; effort?: boolean }; workspaceRoot?: string; spareModel?: string; permissionPrompt?: string } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-commands-'));
   // 每用例独立内存库；git worktree / claude 会话标记仍写在 cwd 临时目录，不受影响。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
@@ -87,6 +87,11 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
           cancelled = false;
           sending = true;
           try {
+            if (options.permissionPrompt && prompt.includes(options.permissionPrompt)) {
+              emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改配置文件', status: 'pending',
+                operation: permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'config.json' }]),
+                options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
+            }
             // 第一轮一直挂着，后续消息才会真的排队；释放闸门后所有轮次立刻收口。
             await gate;
             await options.hold?.(prompt);
@@ -95,6 +100,10 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
             emit({ type: 'completed', data: { stopReason: 'end_turn' } });
           } finally { sending = false; }
         },
+        ...(options.permissionPrompt ? { resolvePermission: async (id: string, approved: boolean) => {
+          emit({ type: 'permission_request', data: { id, title: '修改配置文件', status: approved ? 'approved' : 'rejected' } });
+          return true;
+        } } : {}),
         ...(options.steer ? { steer: options.steer } : {}),
         ...(options.switching?.model ? { setModel: async (model: string) => { switched.push(`model:${model}`); } } : {}),
         ...(options.switching?.effort ? { setReasoningEffort: async (effort: string) => { switched.push(`effort:${effort}`); } } : {}),
@@ -135,7 +144,7 @@ async function harness(options: { native?: boolean; answer?: boolean; managedGro
     deleteReaction: vi.fn(async () => {}), getUserEmails: vi.fn(async () => [] as string[]),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_bob' }], hasMore: false })),
     listChatMessages: vi.fn(async () => ({ items: [] as any[], hasMore: false })),
-    getMessage: vi.fn(async (id: string) => ({ messageId: id, chatId: 'oc_group', messageType: 'text', rawContent: '{"text":""}', sender: { type: 'user' }, mentions: [] })),
+    getMessage: vi.fn(async (id: string): Promise<LarkChatMessage> => ({ messageId: id, chatId: 'oc_group', messageType: 'text', rawContent: '{"text":""}', sender: { type: 'user' }, mentions: [], createTime: '0' })),
     getMessageItems: vi.fn(async () => [] as any[]),
     downloadMessageResource: vi.fn(async () => ({ data: new Uint8Array(), contentType: 'text/plain' })),
     readDocument: vi.fn(async (url: string) => ({ url, title: '', text: '' }))
@@ -221,6 +230,92 @@ describe('/agents 开新话题复核', () => {
     expect(h.service.sendText).not.toHaveBeenCalled();
     return { ...preview, confirm };
   }
+
+  it.each([
+    { command: '/agents', sameRoot: true },
+    { command: '/agents', sameRoot: false },
+    { command: '/fork', sameRoot: true }
+  ])('$command 首轮用飞书真实话题验证旁问、审批跳转与结果去向（同根=$sameRoot）', async ({ command, sameRoot }) => {
+    const review = command === '/agents';
+    const goal = '核对配置文件';
+    const h = await harness({ answer: true, reportIdle: true, spareModel: 'model-b',
+      configPatch: { highRiskAllowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] },
+      permissionPrompt: review ? '独立复核交接材料' : goal });
+    await h.dispatch('om_source', '保持源任务');
+    if (review) {
+      const preview = await confirmCard(h);
+      expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
+    } else {
+      await h.coordinator.handle(event('om_fork', `/fork --workspace shared -- ${goal}`), h.config);
+    }
+    await vi.waitFor(() => expect(h.receiptNamed('已开分身')).toBeDefined());
+    const { messageId: seedId } = await h.service.sendText.mock.results[0]!.value;
+    const seeded = await h.coordinator.parts.core.inbox.lookup(h.config.appId, seedId);
+    expect(seeded).toMatchObject({ state: 'accepted', lineage: { relation: 'fork' }, request: { scopeId: `thread:${seedId}` } });
+    const processId = seeded!.cardId!;
+    const getApproval = async (coordinator: typeof h.coordinator) => vi.waitFor(async () => {
+      const approval = (await coordinator.parts.core.workflows.list(h.config.appId))
+        .find(item => item.kind === 'permission' && item.event.messageId === seedId && item.state === 'pending' && item.cardId);
+      expect(approval, coordinator === h.coordinator ? '重启前的审批卡' : '重启后的审批卡').toBeDefined();
+      return approval!;
+    });
+    await getApproval(h.coordinator);
+    h.coordinator.stop();
+    const restarted = h.createCoordinator();
+    cleanups.push(() => restarted.stop());
+    await restarted.initializeWorkflows(h.config);
+    const approval = await getApproval(restarted);
+
+    const topic = { rootId: sameRoot ? seedId : 'om_different_root', threadId: 'omt_fork_topic' };
+    const query = event('om_side', '@_user_1 /btw 还有多少', topic);
+    h.service.getMessage.mockImplementation(async messageId => ({
+      messageId, chatId: query.chatId, ...topic, messageType: messageId === query.messageId ? 'text' : 'interactive',
+      createTime: '0', rawContent: messageId === query.messageId ? query.content : '',
+      sender: messageId === query.messageId ? { type: 'user', id: query.senderOpenId } : { type: 'app', id: h.config.appId },
+      mentions: []
+    }));
+    const replyText = vi.fn(async (input: LarkReplyTextInput) => {
+      await input.beforeSend?.();
+      return { messageId: 'om_side_reply' };
+    });
+    Object.assign(h.service, { replyText });
+    await restarted.handle(query, h.config);
+    expect(replyText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      messageId: query.messageId, replyInThread: true, text: expect.stringContaining(sameRoot ? '当前会话有 0 项排队' : '无法确认你发起的当前轮次')
+    }));
+    expect(await h.runtime.getTasks(seeded!.sessionId!)).toHaveLength(1);
+
+    const dashboard = event('om_dashboard', '/tasks', { chatId: 'oc_private', chatType: 'p2p', rootId: undefined, threadId: undefined, mentions: [] });
+    await restarted.handle(dashboard, h.config);
+    const index = h.service.send.mock.calls.findIndex(([input]) => input.taskId === dashboard.messageId);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const dashboardId = (await h.service.send.mock.results[index]!.value).messageId;
+    const context = { messageId: dashboardId, chatId: dashboard.chatId };
+    const rendered = () => buildLarkCard(h.service.update.mock.calls.filter(([input]) => input.messageId === dashboardId).at(-1)![0]);
+    expect(await restarted.handleAction({ dutydeck_task_dashboard: 'page', view: 'pending', page: 1 }, 'ou_alice', context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(JSON.stringify(rendered())).toContain(approval.id));
+    h.service.getMessageLink.mockResolvedValueOnce('https://applink.feishu.cn/example/approval');
+    expect(await restarted.handleAction({ dutydeck_task_dashboard: 'open', view: 'pending', page: 1, request_id: approval.id }, 'ou_alice', context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(JSON.stringify(rendered())).toContain(sameRoot ? '打开原请求卡片' : '打开原群'));
+    expect(h.service.getMessageLink.mock.calls.some(([id]) => id === approval.cardId)).toBe(sameRoot);
+
+    const reply = h.service.reply.getMockImplementation()!;
+    h.service.reply.mockImplementation(async input => {
+      if (input.cardKind === 'result' && input.taskId === seedId && input.messageId === seedId) {
+        throw new LarkServiceError('LARK_OPENAPI_ERROR', 'not visible', 502, { upstreamCode: 230050, upstreamHttpStatus: 400 });
+      }
+      return reply(input);
+    });
+    expect(await restarted.handleAction({ dutydeck_workflow: 'approve', request_id: approval.id, generation: approval.boot },
+      'ou_alice', { messageId: approval.cardId, chatId: query.chatId })).toMatchObject({ type: 'success' });
+    h.release();
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(seeded!.sessionId!))[0]?.status).toBe('completed'));
+    await restarted.reconcile(h.config);
+    const results = ([input]: [any]) => input.cardKind === 'result' && input.taskId === seedId;
+    await vi.waitFor(() => expect(h.service.reply.mock.calls.filter(results).map(([input]) => input.messageId))
+      .toEqual(sameRoot ? [seedId, processId] : [seedId]));
+    expect(h.service.send.mock.calls.filter(results)).toHaveLength(sameRoot ? 0 : 1);
+  });
 
   it('确认后换 Agent 和模型，重复点击只建一次话题，原执行、排队和计划完整保留', async () => {
     const holding = deferred();

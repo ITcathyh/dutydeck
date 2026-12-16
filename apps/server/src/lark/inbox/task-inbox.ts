@@ -76,6 +76,29 @@ export const LARK_IGNORED_RETENTION_MS = 30 * 86_400_000;
 // 清空后重写字段会改变落库键顺序；只比较执行值，数组顺序仍有意义。
 const executionRecord = ({ reason: _reason, detail: _detail, disposition: _disposition, duplicateCount: _duplicates, ...rest }: LarkInboxRecord) => stableStringify(rest);
 const prefix = (appId: string) => `lark.inbox.${appId}.`;
+
+async function readInboxRecord(store: ConfigRepository, appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
+  const raw = await store.get(prefix(appId) + messageId);
+  return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
+}
+
+/** /fork and /agents review seed the inbox with the bot's message ID before the real thread ID is known. */
+export async function verifiedLarkForkRoot(store: ConfigRepository | undefined, origin: {
+  appId: string; chatId: string; messageId: string; threadId?: string; scopeId?: string;
+  sessionId?: string; taskId?: string; turn?: number;
+}) {
+  const { appId, chatId, messageId, threadId, scopeId, sessionId, taskId, turn } = origin;
+  if (!store || !messageId.startsWith('om_') || threadId !== messageId || scopeId !== `thread:${messageId}` || !taskId || !turn) return;
+  const record = await readInboxRecord(store, appId, messageId);
+  if (record?.state === 'accepted' && record.appId === appId && record.lineage?.relation === 'fork'
+    && record.event.chatType === 'group' && record.event.chatId === chatId && record.event.messageId === messageId
+    && record.event.rootId === messageId && record.event.threadId === messageId && record.request?.scopeId === scopeId
+    && (!sessionId || record.sessionId === sessionId) && record.taskId === taskId && record.turn === turn) return messageId;
+}
+
+export const matchesLarkForkTopic = (rootId: string | undefined, message: { rootId?: string; threadId?: string }) =>
+  rootId !== undefined && message.rootId === rootId && message.threadId?.startsWith('omt_') === true;
+
 /**
  * 首张进度卡没送达时抛出的错误带这个标记：runtime 还没接到这条任务，
  * 入站侧据此保留 received 记录，稍后重试整条入站处理，而不是标成 failed。
@@ -111,8 +134,7 @@ export class LarkTaskInbox {
     }
   }
   async lookup(appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
-    const raw = await this.store.get(prefix(appId) + messageId);
-    return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
+    return readInboxRecord(this.store, appId, messageId);
   }
   private async mutateClaim(record: LarkInboxRecord, change: (latest: LarkInboxRecord) => LarkInboxRecord): Promise<LarkInboxRecord | undefined> {
     const key = prefix(record.appId) + record.event.messageId;

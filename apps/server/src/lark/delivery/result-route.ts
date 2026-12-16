@@ -2,27 +2,35 @@ import type { ConfigRepository } from '@dutydeck/shared';
 import type { PersistedLarkCardTask } from '../coordinator/turn-record.js';
 import type { LarkCardService, LarkMessageResult } from '../api/client.js';
 import { isLarkReplyTargetInvisible, isLarkReplyTargetUnavailable } from '../api/gate.js';
+import { matchesLarkForkTopic, verifiedLarkForkRoot } from '../inbox/task-inbox.js';
 
 export type DeliveryTarget = {
   chatId: string; replyMessageId?: string; replyInThread?: boolean; allowReplyFallback?: boolean;
-  processCard?: { appId: string; messageId: string; threadId: string };
+  processCard?: { appId: string; messageId: string; threadId: string; forkTurn?: { taskId: string; turn: number } };
 };
 
 export function processReplyCandidate(saved: PersistedLarkCardTask, appId: string) {
   if (saved.app_id === appId && saved.chat_type === 'group' && saved.reply_in_thread
     && saved.thread_id?.trim() && saved.card_message_id?.startsWith('om_')) {
-    return { processCard: { appId, messageId: saved.card_message_id, threadId: saved.thread_id } };
+    const forkTurn = saved.thread_id === saved.anchor_message_id && saved.scope_id === `thread:${saved.thread_id}`
+      && saved.runtime_task_id && saved.turn ? { taskId: saved.runtime_task_id, turn: saved.turn } : undefined;
+    return { processCard: { appId, messageId: saved.card_message_id, threadId: saved.thread_id, ...(forkTurn ? { forkTurn } : {}) } };
   }
 }
 
 type Reader = Partial<Pick<LarkCardService, 'getMessage'>>;
-async function visibleProcessCard(service: Reader, target: DeliveryTarget) {
+async function visibleProcessCard(service: Reader, target: DeliveryTarget, store?: ConfigRepository) {
   const card = target.processCard;
-  if (!target.replyInThread || !card || !service.getMessage || card.messageId === target.replyMessageId) return;
+  if (!target.replyInThread || !card || !target.replyMessageId || !service.getMessage || card.messageId === target.replyMessageId) return;
   const message = await service.getMessage(card.messageId).catch(() => undefined);
-  if (message && !message.deleted && message.messageType === 'interactive' && message.messageId === card.messageId
-    && message.chatId === target.chatId && message.threadId === card.threadId
-    && message.sender?.type === 'app' && message.sender.id === card.appId) return card.messageId;
+  if (!message || message.deleted || message.messageType !== 'interactive' || message.messageId !== card.messageId
+    || message.chatId !== target.chatId || message.sender?.type !== 'app' || message.sender.id !== card.appId) return;
+  if (message.threadId === card.threadId) return card.messageId;
+  if (card.forkTurn) {
+    const root = await verifiedLarkForkRoot(store, { appId: card.appId, chatId: target.chatId, messageId: target.replyMessageId,
+      threadId: card.threadId, scopeId: `thread:${target.replyMessageId}`, ...card.forkTurn });
+    if (matchesLarkForkTopic(root, message)) return card.messageId;
+  }
 }
 
 // One destination for all legs, including attachment downgrade and restart. A prior
@@ -66,7 +74,7 @@ export function resultRoute(service: Reader, target: DeliveryTarget, key: string
     try { return await commit(original); }
     catch (error) {
       if (!isLarkReplyTargetUnavailable(error)) throw error;
-      const next = isLarkReplyTargetInvisible(error) ? await visibleProcessCard(service, target) ?? '' : '';
+      const next = isLarkReplyTargetInvisible(error) ? await visibleProcessCard(service, target, store) ?? '' : '';
       if (store?.compareAndSet) {
         if (!await store.compareAndSet(routeKey, first, encode(next))) throw new Error('Lark result route changed');
       } else if (store) await store.set(routeKey, encode(next));
