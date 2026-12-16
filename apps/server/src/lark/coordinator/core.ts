@@ -474,6 +474,12 @@ export class LarkCoordinatorCore {
     }) ?? false;
   }
 
+  async botTaskAllowed(config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'senderOpenId' | 'chatId'>): Promise<boolean> {
+    const peer = Boolean(config.groupToolsEnabled && event.senderOpenId && await this.state.peerBotAuthorized?.(event.chatId, event.senderOpenId));
+    return Boolean(config.managedGroup || !(config.allowedUsers?.length || config.allowedEmails?.length)
+      || (config.peerBotsAllowed !== false && peer) || config.allowedBots?.some(bot => bot.openId === event.senderOpenId));
+  }
+
   /**
    * 安装级管理动作（当前仅 /repair 发布飞书应用版本，不可撤销、作用于整个应用而非单个任务）
    * 的鉴权。绝不能复用 run.interrupt 的 own_runs 语义：托管群开放模式下任何能发言的成员

@@ -25,6 +25,8 @@ import { LarkGroupParticipation } from './group-participation.js';
 import { TRUSTED_BOT_REF } from './rules.js';
 import { senderGroupMention } from '../../bots/card-mentions.js';
 import { LarkWorkflowInteractions } from '../workflow/interactions.js';
+import { queryDispositions } from '../inbox/disposition.js';
+import { LarkServiceError } from '../api/client.js';
 import type { LarkGroupManager } from '../groups/management.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
@@ -56,7 +58,7 @@ const humanMessage = (id: string, patch: Partial<LarkMessageEvent> = {}): LarkMe
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
-function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000Z') }, options: { groupManager?: LarkGroupManager; workflow?: boolean; config?: StoredLarkConfig; service?: Record<string, unknown> } = {}) {
+function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000Z') }, options: { groupManager?: LarkGroupManager; workflow?: boolean; config?: StoredLarkConfig; service?: Record<string, unknown>; canOperate?: () => Promise<boolean> } = {}) {
   const current = options.config ?? config;
   const db = new Database(':memory:'); createCollaborationSchema(db);
   const repository = createCollaborationRepository(db);
@@ -69,8 +71,17 @@ function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000
     ...options.service
   };
   const decider = { decide: vi.fn(async (_c: StoredLarkConfig, _s: CollaborationSnapshot) => ({ action: 'silent' as const, reason: '无需回复', evidenceIds: [], updates: [] })), respond: vi.fn() };
+  const records = new Map<string, string>([['lark.bots', JSON.stringify([current])]]);
+  const store: ConfigRepository = {
+    get: async key => records.get(key), set: async (key, value) => { records.set(key, value); },
+    list: async prefix => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    compareAndSet: async (key, expected, value) => {
+      if (records.get(key) !== expected) return false;
+      records.set(key, value); return true;
+    }
+  };
   const participation = new LarkGroupParticipation({
-    repository,
+    repository, inboxStore: store, canOperate: options.canOperate,
     decider,
     authorize: vi.fn(async () => true), readConfig: async () => current, serviceFor: () => service as any,
     readGroupDescription: async () => '门禁测试群', listScopes: async () => [scope], debounceMs: 10_000,
@@ -83,15 +94,6 @@ function harness(clock: { now: Date } = { now: new Date('2026-09-18T10:00:00.000
   };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const peerBotAuthorized = vi.fn(async () => true);
-  const records = new Map<string, string>([['lark.bots', JSON.stringify([current])]]);
-  const store: ConfigRepository = {
-    get: async key => records.get(key), set: async (key, value) => { records.set(key, value); },
-    list: async prefix => [...records].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
-    compareAndSet: async (key, expected, value) => {
-      if (records.get(key) !== expected) return false;
-      records.set(key, value); return true;
-    }
-  };
   const coordinator = createTestLarkCoordinator(current, runtime as any, service as any, log, Math.random, 'ou_bot',
     peerBotAuthorized, undefined, async () => 'group', undefined, options.groupManager, { participation, store });
   cleanups.push(async () => { coordinator.stop(); await participation.close(); if (db.open) db.close(); });
@@ -103,6 +105,197 @@ const gateRecords = async (h: ReturnType<typeof harness>) =>
   (await decisions(h)).filter(item => (item.inputSnapshot as { gate?: string }).gate === BOT_LOOP_GATE);
 const turnRecords = async (h: ReturnType<typeof harness>) =>
   (await decisions(h)).filter(item => (item.inputSnapshot as { gate?: string }).gate === BOT_TURN_RECORD);
+const disposition = async (h: ReturnType<typeof harness>, messageId: string) =>
+  (await queryDispositions(h.store, { appId: scope.appId, messageId }))[0];
+
+describe('协调器的机器人回合额度', () => {
+  it('SDK 重投和并发入站只接一次，同一来源仍可接满三轮', async () => {
+    const h = harness();
+    const first = botMessage('om_duplicate', { threadId: 'omt_same' });
+    await Promise.all(Array.from({ length: 5 }, () => h.coordinator.receive(first, config)));
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledOnce());
+    expect(await disposition(h, first.messageId)).toMatchObject({ duplicateCount: 4, duplicateReason: 'duplicate_delivery' });
+
+    const second = botMessage('om_concurrent_duplicate', { threadId: first.threadId });
+    await Promise.all(Array.from({ length: 5 }, () => h.coordinator.handle(second, config)));
+    await h.coordinator.handle(botMessage('om_third', { threadId: first.threadId }), config);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+    expect(await turnRecords(h)).toHaveLength(3);
+
+    const fourth = botMessage('om_fourth', { threadId: first.threadId, senderOpenId: 'ou_another_bot' });
+    await h.coordinator.receive(fourth, config);
+    await vi.waitFor(async () => expect(await disposition(h, fourth.messageId)).toMatchObject({
+      state: 'ignored', reason: 'bot_loop_guard', detail: expect.stringContaining('连续 3 轮')
+    }));
+    expect(h.runtime.send).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['managed', 'static'] as const)('%s：无权的机器人消耗零轮，别的机器人仍能接满三轮', async kind => {
+    const current = { ...config, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }],
+      allowedBots: [{ openId: 'ou_allowed_bot', name: 'Allowed' }] };
+    const groupManager = kind === 'managed' ? {
+      resolved: async (snapshot: StoredLarkConfig) => ({ ...snapshot, managedGroup: { bindingId: 'binding', revision: 1 } }),
+      authorize: async (_app: string, _chat: string, sender: string) => ({ allowed: sender === 'ou_allowed_bot', code: 'talk_required', reason: '测试群授权' }),
+      recordRun: async () => {}
+    } as unknown as LarkGroupManager : undefined;
+    const h = harness(undefined, { config: current, groupManager });
+    const threadId = 'omt_same';
+    for (let index = 0; index < 3; index++) {
+      const id = `om_denied_${index}`;
+      await h.coordinator.receive(botMessage(id, { threadId }), current);
+      await vi.waitFor(async () => expect(await disposition(h, id)).toMatchObject({ state: expect.stringMatching(/^(ignored|failed)$/), reason: 'access_denied' }));
+    }
+    expect(h.runtime.send).not.toHaveBeenCalled();
+    expect((await turnRecords(h)).map(item => item.inputSnapshot.messageId)).toEqual([]);
+    expect(h.service.reply).toHaveBeenCalledTimes(kind === 'managed' ? 0 : 1);
+    expect(h.service.addReaction).not.toHaveBeenCalled();
+    for (let index = 0; index < 3; index++) {
+      await h.coordinator.handle(botMessage(`om_allowed_${index}`, { threadId, senderOpenId: 'ou_allowed_bot' }), current);
+    }
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+    expect(await turnRecords(h)).toHaveLength(3);
+  });
+
+  it('多台轮换共用三轮，其余话题和真人接话后各自可继续', async () => {
+    const h = harness();
+    const burst = Array.from({ length: 6 }, (_, index) => botMessage(`om_rotate_${index}`, {
+      threadId: 'omt_main', senderOpenId: index < 2 ? 'ou_peer_0' : `ou_peer_${index % 2}`
+    }));
+    await Promise.all(burst.map(event => h.coordinator.handle(event, config)));
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+    expect((await turnRecords(h)).map(item => item.inputSnapshot.messageId).sort()).toEqual(burst.slice(0, 3).map(event => event.messageId));
+    for (const event of burst.slice(3)) {
+      expect(h.service.addReaction).not.toHaveBeenCalledWith(event.messageId, expect.anything());
+      expect(h.service.reply).not.toHaveBeenCalledWith(expect.objectContaining({ taskId: event.messageId }));
+    }
+
+    await h.coordinator.handle(botMessage('om_other_topic', { threadId: 'omt_other' }), config);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(4));
+    await h.coordinator.handle(humanMessage('om_human_elsewhere', { threadId: 'omt_other', mentions: [] }), config);
+    await h.coordinator.handle(botMessage('om_main_still_blocked', { threadId: 'omt_main' }), config);
+    expect(await turnRecords(h)).toHaveLength(4);
+    await h.coordinator.handle(humanMessage('om_human_replies', { threadId: 'omt_main', mentions: [] }), config);
+    await h.coordinator.handle(botMessage('om_after_human', { threadId: 'omt_main' }), config);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(5));
+    expect(await turnRecords(h)).toHaveLength(5);
+  });
+
+  it.each(['execution_denied', 'identity_failed', 'bot_loop_guard'] as const)('校验异常 %s 留去向、静默、保留三轮额度', async reason => {
+    const current = { ...config, groupToolsEnabled: true };
+    const h = harness(undefined, { config: current });
+    if (reason === 'execution_denied') {
+      vi.spyOn(h.coordinator.parts.core, 'requireExecution').mockRejectedValueOnce(new LarkServiceError('LARK_EXECUTION_POLICY_DENIED', '没有执行权限', 403));
+    } else if (reason === 'identity_failed') {
+      h.peerBotAuthorized.mockRejectedValueOnce(new Error('identity unavailable'));
+    } else {
+      vi.spyOn(h.repository, 'recordDecision').mockRejectedValueOnce(new Error('decision write unavailable'));
+    }
+    const event = botMessage('om_unavailable', { threadId: 'omt_same' });
+    await h.coordinator.receive(event, current);
+    await vi.waitFor(async () => expect(await disposition(h, event.messageId)).toMatchObject({ state: 'ignored', reason }));
+    if (reason === 'bot_loop_guard') expect(await disposition(h, event.messageId)).toMatchObject({ detail: '机器人回合门禁判定失败' });
+    expect(await turnRecords(h)).toHaveLength(0);
+    expect(h.runtime.start).not.toHaveBeenCalled();
+    expect(h.service.addReaction).not.toHaveBeenCalled();
+    expect(h.service.reply).not.toHaveBeenCalled(); expect(h.service.send).not.toHaveBeenCalled();
+    expect(h.service.replyText).not.toHaveBeenCalled(); expect(h.service.sendText).not.toHaveBeenCalled();
+    for (let index = 0; index < 3; index++) {
+      await h.coordinator.handle(botMessage(`om_available_${index}`, { threadId: event.threadId }), current);
+    }
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+    expect(await turnRecords(h)).toHaveLength(3);
+  });
+
+  it('拒绝回执发送失败后，另一台被拒的机器人也不触发补发', async () => {
+    const current = { ...config, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] };
+    const h = harness(undefined, { config: current });
+    h.service.reply.mockRejectedValueOnce(new Error('delivery unknown'));
+    await h.coordinator.handle(botMessage('om_refusal_failed'), current);
+    await h.coordinator.handle(botMessage('om_refusal_again', { senderOpenId: 'ou_another_bot' }), current);
+    expect(h.service.reply).toHaveBeenCalledOnce();
+    expect(h.service.send).not.toHaveBeenCalled();
+    expect(h.service.replyText).not.toHaveBeenCalled(); expect(h.service.sendText).not.toHaveBeenCalled();
+    expect(h.service.addReaction).not.toHaveBeenCalled();
+    expect(h.runtime.start).not.toHaveBeenCalled();
+    expect(await turnRecords(h)).toHaveLength(0);
+    expect(await disposition(h, 'om_refusal_again')).toMatchObject({ state: 'ignored', reason: 'access_denied', detail: expect.stringContaining('不再回复拒绝说明') });
+  });
+
+  it('首张进度卡未送达并重试时，同一收件只占首次受理的一轮', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness();
+      const event = botMessage('om_retry_card');
+      h.service.reply.mockRejectedValueOnce(new Error('first card unavailable'));
+      await h.coordinator.handle(event, config);
+      await vi.waitFor(() => expect(h.log.warn).toHaveBeenCalledWith(expect.objectContaining({ messageId: event.messageId }), '首张进度卡没送达，稍后重试这条请求'));
+      expect(h.runtime.send).not.toHaveBeenCalled();
+      for (let index = 0; index < 2; index++) {
+        await h.coordinator.handle(botMessage(`om_after_card_failure_${index}`, { content: JSON.stringify({ text: `处理另一件事 ${index}` }) }), config);
+      }
+      await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(2));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+      expect(await turnRecords(h)).toHaveLength(3);
+      expect(await gateRecords(h)).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('真人接话与回合留痕并发时，旧回合不会覆盖清零结果', async () => {
+    const h = harness();
+    const record = h.repository.recordDecision.bind(h.repository);
+    const release = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    vi.spyOn(h.repository, 'recordDecision').mockImplementationOnce(async decision => {
+      writeStarted.resolve();
+      await release.promise;
+      return record(decision);
+    });
+    const threadId = 'omt_same';
+    const old = h.coordinator.handle(botMessage('om_before_human', { threadId }), config);
+    const noteHuman = vi.spyOn(h.participation, 'noteHumanMessage');
+    let human: Promise<void> | undefined;
+    try {
+      await writeStarted.promise;
+      human = h.coordinator.handle(humanMessage('om_concurrent_human', { threadId, mentions: [] }), config);
+      await vi.waitFor(() => expect(noteHuman).toHaveBeenCalledOnce());
+    } finally { release.resolve(); await Promise.all([old, human]); }
+    for (let index = 0; index < 3; index++) await h.coordinator.handle(botMessage(`om_after_human_${index}`, { threadId }), config);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(4));
+    expect(await turnRecords(h)).toHaveLength(4);
+    expect(await gateRecords(h)).toHaveLength(0);
+  });
+
+  it('在原群引用消息问原因，区分已满、拒绝和重投；其他群看不到该去向', async () => {
+    const current = { ...config, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }], allowedBots: [{ openId: 'ou_peer_bot', name: 'Peer' }] };
+    const h = harness(undefined, { config: current, canOperate: async () => true });
+    const threadId = 'omt_same';
+    await h.coordinator.receive(botMessage('om_no_access', { threadId, senderOpenId: 'ou_other_bot' }), current);
+    await vi.waitFor(async () => expect(await disposition(h, 'om_no_access')).toMatchObject({ reason: 'access_denied' }));
+    const first = botMessage('om_accepted_once', { threadId });
+    await h.coordinator.receive(first, current);
+    await h.coordinator.receive(first, current);
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledOnce());
+    for (let index = 0; index < 2; index++) await h.coordinator.handle(botMessage(`om_fill_why_${index}`, { threadId }), current);
+    await h.coordinator.receive(botMessage('om_over_limit', { threadId }), current);
+    await vi.waitFor(async () => expect(await disposition(h, 'om_over_limit')).toMatchObject({ reason: 'bot_loop_guard' }));
+    await vi.waitFor(() => expect(h.runtime.send).toHaveBeenCalledTimes(3));
+
+    const ask = (id: string, parentId: string, chatId = scope.chatId) => h.coordinator.handle(humanMessage(id, {
+      parentId, chatId, threadId, content: JSON.stringify({ text: '@_user_1 刚才为什么没回' })
+    }), current);
+    await ask('om_why_over', 'om_over_limit');
+    await ask('om_why_denied', 'om_no_access');
+    await ask('om_why_duplicate', first.messageId);
+    await ask('om_why_other_chat', 'om_over_limit', 'oc_other');
+    expect(h.service.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_why_over', text: expect.stringContaining('连续 3 轮机器人消息') }));
+    expect(h.service.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_why_denied', text: expect.stringContaining('发送人没有访问权限') }));
+    expect(h.service.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_why_duplicate', text: expect.stringContaining('重复投递') }));
+    expect(h.service.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_why_other_chat', text: expect.not.stringContaining('连续 3 轮机器人消息') }));
+    expect(h.decider.decide).not.toHaveBeenCalled();
+    expect(h.runtime.send).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe.each(['off', 'observe', 'selective'] as const)('机器人定向交接（participation=%s）', mode => {
   async function configuredHarness() {
@@ -222,7 +415,7 @@ describe('Tag托管群与引用工作流的机器人边界', () => {
       expect(await gateRecords(h)).toHaveLength(1);
     } else {
       expect(h.service.reply).toHaveBeenCalledWith(expect.objectContaining({ markdown: '任务操作需由人类成员发起。' }));
-      expect(await turnRecords(h)).toHaveLength(1);
+      expect(await turnRecords(h)).toHaveLength(0);
     }
   });
 });

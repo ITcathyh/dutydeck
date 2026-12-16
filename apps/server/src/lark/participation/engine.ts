@@ -27,7 +27,7 @@ import { ParticipationIntents } from './intents.js';
 import { ParticipationFactsReader, OWNED_TOPIC_REF, botNamesOf, memberFacts } from './facts.js';
 import type { GroupParticipationOptions, Pending, ObserveInput, Slot, ParticipationDispatcher, ParticipationTrustCheck, BotTurnGate } from './types.js';
 import { keyFor, teamContextTimeoutMs, HOUR_MS } from './types.js';
-import { BotTurnGuard } from './bot-turn-guard.js';
+import { BotTurnGuard, type BotTurnInput } from './bot-turn-guard.js';
 import { ParticipationFeedback, ADDRESSED_KIND } from './feedback.js';
 import { ParticipationResponders } from './responders.js';
 import { ParticipationReaders } from './readers.js';
@@ -467,7 +467,7 @@ export class LarkGroupParticipation {
     return this.botTurns.noteHumanMessage(appId, event);
   }
 
-  guardBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: { botOpenId?: string; participationWake?: boolean }): Promise<BotTurnGate> {
+  guardBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: BotTurnInput): Promise<BotTurnGate> {
     return this.botTurns.guardBotTurn(event, config, input);
   }
 

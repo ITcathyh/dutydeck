@@ -21,7 +21,7 @@ import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { parseCardTask } from './persisted-card-task.js';
 import { larkCardChannel, sendTaskCard } from './core.js';
 import { planReplyAction } from './plan-flow.js';
-import type { LarkCommandReceipts, IntakeDependencies } from './inbound.js';
+import type { LarkBotResponseGate, LarkCommandReceipts, IntakeDependencies } from './inbound.js';
 import type { LarkCoordinatorInbound } from './inbound.js';
 
 /** 过期提问的文字回复：附上原问题，作为一条新消息交给 Agent。不是这种情况返回 undefined。 */
@@ -156,13 +156,15 @@ export class LarkWorkflowRoutes {
     };
   }
 
-  async routeWorkflow(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, scope: { id: string; prompt?: string }, receipts?: LarkCommandReceipts): Promise<boolean> {
+  async routeWorkflow(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, scope: { id: string; prompt?: string }, receipts?: LarkCommandReceipts, allowBotResponse?: LarkBotResponseGate): Promise<boolean> {
     const parsed = parseSlashCommand(prompt);
     const quoted = await this.parts.core.workflows.quoted(config.appId, event);
     const names = ['tasks', 'answer', 'approve', 'reject'];
     if (!quoted && (!parsed || !names.includes(parsed.name))) return false;
     if (isBotSenderType(event.senderType)) {
-      await this.workflowReply(event, config, '任务操作需由人类成员发起。', { failed: true }); return true;
+      const refusal = '任务操作需由人类成员发起。';
+      if (!allowBotResponse || await allowBotResponse({ reason: 'command_rejected', detail: refusal })) await this.workflowReply(event, config, refusal, { failed: true });
+      return true;
     }
     try {
       const command = parsed && resolveLarkCommand(parsed)?.workflow;

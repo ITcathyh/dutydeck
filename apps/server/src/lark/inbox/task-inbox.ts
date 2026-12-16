@@ -204,6 +204,17 @@ export class LarkTaskInbox {
     if (record.state !== 'accepted') return undefined;
     return this.mutateClaim(record, latest => ({ ...latest, boot: this.boot }));
   }
+  /** 已认领、尚未实际派发的机器人消息被门禁挡下，可与其他已忽略消息一起清理。 */
+  async ignoreClaimed(record: LarkInboxRecord, disposition: Disposition) {
+    if (!['received', 'command'].includes(record.state) || record.request || record.sessionId || record.taskId || record.cardId || record.workflowRequestId || record.resourceDirectories?.length) {
+      await this.update(record, { state: 'failed', reason: disposition.reason, detail: disposition.detail });
+      return;
+    }
+    const next = await this.mutateClaim(record, latest => ({ ...latest, state: 'ignored', disposition,
+      reason: disposition.reason, detail: disposition.detail, bodyExpiresAt: new Date(Date.now() + LARK_IGNORED_BOT_BODY_GRACE_MS).toISOString() }));
+    if (!next) throw new Error('Lark inbox claim was lost');
+    Object.assign(record, next);
+  }
   async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
     // 同一认领的准备和 /new 可并发更新；串行合并字段，同时保留跨进程 CAS。
     const operation = (this.updates.get(record) ?? Promise.resolve()).then(async () => {

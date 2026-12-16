@@ -57,7 +57,7 @@ export interface DispatchDependencies {
     | 'refreshResultFeedback' | 'resultActionCapabilities' | 'runAutoVerification' | 'saveCardTask'
     | 'settlePendingVerification' | 'sharedWorkspaceFingerprint' | 'unpinTaskCard' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
-    | 'authorizeFinalRelay' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
+    | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
     | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
@@ -319,17 +319,15 @@ export class LarkCoordinatorDispatch {
     };
     const allowedUsers = config.allowedUsers ?? [];
     const allowedEmails = config.allowedEmails ?? [];
-    const allowedBots = config.allowedBots ?? [];
-    const peerBotsAllowed = config.peerBotsAllowed !== false;
     const highRiskAllowedUsers = config.highRiskAllowedUsers ?? [];
     const highRiskAllowedEmails = config.highRiskAllowedEmails ?? [];
     const highRiskPattern = config.highRiskPattern || defaultHighRiskPattern;
     const riskControlEnabled = config.riskControlMode !== 'off';
     const botSender = isBotSenderType(event.senderType);
-    let trustedPeerBot = false;
+    let botAllowed = false;
     if (botSender) {
       try {
-        trustedPeerBot = Boolean(config.groupToolsEnabled && event.senderOpenId && await this.state.peerBotAuthorized?.(event.chatId, event.senderOpenId));
+        botAllowed = await this.parts.core.botTaskAllowed(config, event);
       } catch (error) {
         await failBeforeRun('Agent 协作身份校验失败', withGroupMention(`**无法验证发起交接的 Agent。**\n\n${error instanceof Error ? error.message : String(error)}`), `fail_peer_${event.messageId}_${currentTurn}`, 'identity_failed');
         return;
@@ -344,11 +342,7 @@ export class LarkCoordinatorDispatch {
       }
     }
     const senderOpenId = event.senderOpenId ?? '';
-    const allowedBot = allowedBots.find(bot => bot.openId === senderOpenId);
-    const accessRestricted = allowedUsers.length > 0 || allowedEmails.length > 0;
-    const allowed = config.managedGroup ? true : botSender
-      ? (!accessRestricted || (peerBotsAllowed && trustedPeerBot) || Boolean(allowedBot))
-      : larkHumanTaskAllowed(config, senderOpenId, actorEmails ?? []);
+    const allowed = botSender ? botAllowed : Boolean(config.managedGroup) || larkHumanTaskAllowed(config, senderOpenId, actorEmails ?? []);
     if (!allowed) {
       await failBeforeRun('访问被拒绝', withGroupMention('**当前账号不在机器人白名单中。**\n\n如需使用，请联系机器人管理员添加你。'), `fail_acl_${event.messageId}_${currentTurn}`, 'access_denied');
       return;

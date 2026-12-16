@@ -30,7 +30,7 @@ import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkGroup, LarkTask, PersistedLarkCardTask } from './coordinator.js';
 import { parseCardTask, parseOptionalCardTask } from './persisted-card-task.js';
 import { type LarkCommandPrompt, larkCardChannel, type LarkRelaunchClaim, larkTaskTitle, sendTaskCard } from './core.js';
-import type { LarkCommandReceipts, IntakeDependencies } from './inbound.js';
+import type { LarkBotResponseGate, LarkCommandReceipts, IntakeDependencies } from './inbound.js';
 import type { LarkWorkflowRoutes } from './workflow-route.js';
 import type { LarkCoordinatorInbound } from './inbound.js';
 import type { LarkInboundStartup } from './inbound-startup.js';
@@ -123,12 +123,14 @@ export class LarkChatCommands {
     group: LarkGroup,
     scopeId: string,
     acknowledgement?: LarkTask['acknowledgement'],
-    receipts?: LarkCommandReceipts
+    receipts?: LarkCommandReceipts,
+    allowBotResponse?: LarkBotResponseGate
   ): Promise<'handled' | string | LarkCommandPrompt | undefined> {
     // 插件命令展开成 prompt 模板后照普通请求处理（授权与建任务都不变）；内置命令名在安装时已拒绝。
     const pluginScope = { botAppId: config.appId, ...(config.workspace ? { cwd: config.workspace } : {}) };
     const query = resolveLarkPluginQuery(prompt, pluginScope);
     if (query) {
+      if (allowBotResponse && !await allowBotResponse({ reason: 'command_rejected', detail: '插件查询需由人类成员发起。' })) return 'handled';
       // A durable command claim already exists before routing. Never fall through to an Agent on failure.
       try {
         if (event.senderType !== 'user' || !event.senderOpenId || event.scenario || larkTaskAgentGuid(event.messageId)) throw new Error('PLUGIN_COMMAND_IDENTITY_REQUIRED');
@@ -172,6 +174,8 @@ export class LarkChatCommands {
     if (route.kind === 'unknown_command') {
       return route.suggestion ? { prompt: route.promptText, suggestion: route.suggestion } : route.promptText;
     }
+    const refusal = route.kind === 'denied' || route.kind === 'unavailable' ? route.reason : route.kind === 'correction' ? route.text : undefined;
+    if (allowBotResponse && !await allowBotResponse(refusal ? { reason: 'command_rejected', detail: refusal } : undefined)) return 'handled';
 
     // 命令回执一律是只读卡片：它不是任务，没有进度可承诺，也不该提供操作按钮。
     const replyCard = async (
@@ -225,12 +229,12 @@ export class LarkChatCommands {
    * - 重来：停在结果未知、等人选的那一轮同卡上「重新执行」（只限发起人本人）；上一轮失败、中断或取消同 /retry。其余当普通消息。
    */
   async routeControlPhrase(kind: 'continue' | 'stop' | 'restart', event: LarkMessageEvent, config: StoredLarkConfig, prompt: string,
-    group: LarkGroup, scopeId: string, acknowledgement?: LarkTask['acknowledgement']): Promise<'handled' | LarkCommandPrompt | undefined> {
+    group: LarkGroup, scopeId: string, acknowledgement?: LarkTask['acknowledgement'], allowBotResponse?: LarkBotResponseGate): Promise<'handled' | LarkCommandPrompt | undefined> {
     const boundSessionId = group.sessionId && !group.retiredSessionIds?.has(group.sessionId) ? group.sessionId : undefined;
     const sessionId = boundSessionId ?? (await this.parts.routing.findScopeSession(config, event, scopeId, group).catch(() => undefined))?.id;
     // 首轮还没建出会话时，准备中的请求只能靠「停」叫住：有这样的请求就按 /cancel 处理，不把「停」建成一条新请求。
     if (kind === 'stop' && (sessionId || [...this.state.tasks.values()].some(task => task.group === group && !task.cancelRequested && (task.quotaSwitch || this.parts.runner.preparingTurn(task))))) {
-      return await this.routeChatCommand(event, config, '/cancel', group, scopeId, acknowledgement) === 'handled' ? 'handled' : undefined;
+      return await this.routeChatCommand(event, config, '/cancel', group, scopeId, acknowledgement, undefined, allowBotResponse) === 'handled' ? 'handled' : undefined;
     }
     if (!sessionId || !this.state.runtime.getTasks) return undefined;
     const confirm = (text: string) => this.state.service.replyText({ messageId: larkMessageAnchor(event), ...(event.threadId?.trim() ? { replyInThread: true } : {}),
@@ -242,6 +246,7 @@ export class LarkChatCommands {
       if (kind === 'continue') {
         if (unresolved.length) {
           if (!await this.parts.core.isOperatorAllowed(config, event.senderOpenId, event.chatId, sessionId)) return undefined;
+          if (allowBotResponse && !await allowBotResponse()) return 'handled';
           let cause = {};
           for (const task of unresolved) cause = await this.parts.reconcile.closeUnresolvedTurn(config, sessionId, task.id);
           await confirm('好，上一轮按没做完处理，接着在原对话里做。');
@@ -250,12 +255,14 @@ export class LarkChatCommands {
         if (!last || !['failed', 'interrupted'].includes(last.status)) return undefined;
         const cause = await this.parts.reconcile.runtimeTaskContinueCause(config.appId, last);
         if (last.status === 'failed' && !cause) return undefined;
+        if (allowBotResponse && !await allowBotResponse()) return 'handled';
         await confirm('好，接着上一轮做。');
         return { prompt, materialPrompt: larkContinuePrompt(cause ?? {}) };
       }
       if (unresolved.length) {
         const { mapping, saved } = await this.parts.reconcile.cardTaskFor(config.appId, sessionId, unresolved.at(-1)!.id);
         if (!mapping || !saved?.card_message_id || saved.sender_open_id !== event.senderOpenId) return undefined;
+        if (allowBotResponse && !await allowBotResponse()) return 'handled';
         const result = await this.parts.reconcile.interruptedTurnAction('replay_turn', mapping.externalId, saved.turn ?? 0, event.senderOpenId, { messageId: saved.card_message_id, chatId: saved.chat_id });
         if (result.type !== 'success') return undefined;
         await confirm('好，重新执行上一条请求。');
@@ -263,7 +270,7 @@ export class LarkChatCommands {
         return 'handled';
       }
       if (!last || !['failed', 'interrupted', 'cancelled'].includes(last.status)) return undefined;
-      const retry = await this.routeChatCommand(event, config, '/retry', group, scopeId, acknowledgement);
+      const retry = await this.routeChatCommand(event, config, '/retry', group, scopeId, acknowledgement, undefined, allowBotResponse);
       if (retry === 'handled' || retry === undefined) return retry;
       await confirm('好，重新执行上一条请求。');
       return typeof retry === 'string' ? { prompt: retry } : retry;
