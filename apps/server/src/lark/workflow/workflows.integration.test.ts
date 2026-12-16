@@ -1509,13 +1509,15 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
     await h.coordinator.handle(event('om_dm_tasks', '/tasks', { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined }), h.config);
     const dm = JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_dm_tasks'));
-    expect(dm).toContain('Alice 的目标'); expect(dm).not.toContain('Bob 的目标');
+    expect(dm).toContain('第 1/1 页，共 1 项');
+    expect(dm).toContain('群任务');
+    expect(dm).not.toMatch(/Alice 的目标|Bob 的目标/);
     await h.coordinator.handle(event('om_group_tasks', '/tasks'), h.config);
     const group = JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_group_tasks'));
     expect(group).toContain('Alice 的目标'); expect(group).toContain('Bob 的目标');
     h.service.listChatMembers.mockResolvedValue({ items: [{ memberId: 'ou_bob' }], hasMore: false });
     await h.coordinator.handle(event('om_revoked_tasks', '/tasks', { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined }), h.config);
-    expect(JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_revoked_tasks'))).not.toContain('Alice 的目标');
+    expect(JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_revoked_tasks'))).toContain('暂无可查看的任务');
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 

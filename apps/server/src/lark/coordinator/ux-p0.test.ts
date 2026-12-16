@@ -447,7 +447,62 @@ describe('P0-1 他人操作二次确认 / overflow 门 / 行内审批反伪造',
   });
 });
 
-describe('私聊 /tasks 待我处理', () => {
+describe('私聊 /tasks', () => {
+  it('全部的首屏、翻页和刷新只显示群任务的会话名或通用标题，仍可返回原处', async () => {
+    const h = await harness();
+    const dm: Partial<LarkMessageEvent> = { chatId: 'oc_private', chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: [] };
+    const command = 'printf release-internal';
+    const code = 'const groupDraft = 123;';
+    const group = event('om_unnamed_group', command);
+    const named = event('om_named_group', code, { chatId: 'oc_other', threadId: undefined, rootId: undefined });
+    const submit = async (message: LarkMessageEvent, count: number) => {
+      await h.coordinator.handle(message, h.config);
+      await h.waitDelivered(count);
+      return (await h.repos.channelMappings.get(h.channel, message.messageId))!.sessionId;
+    };
+
+    const unnamedSession = await submit(group, 1);
+    await h.runtime.setSessionName(await submit(named, 2), '发布排查');
+    for (let index = 0; index < 9; index++) {
+      await submit(event(`om_dm_task_${index}`, `私聊原任务 ${index}`, dm), index + 3);
+    }
+
+    const dashboard = event('om_dm_all', '/tasks', dm);
+    await h.coordinator.handle(dashboard, h.config);
+    const [dashboardId] = [...h.cards].find(([, card]) => card.taskId === dashboard.messageId)!;
+    const current = () => buildLarkCard(h.cards.get(dashboardId));
+    const currentText = () => JSON.stringify(current());
+    const clickPageTwo = () => h.coordinator.handleAction(
+      callbackValues(current()).find(value => value.dutydeck_task_dashboard === 'page' && value.page === 2)!,
+      'ou_alice', { messageId: dashboardId, chatId: dashboard.chatId });
+
+    expect(currentText()).toContain('第 1/2 页，共 11 项');
+    expect(currentText()).toContain('发布排查\\n');
+    expect(currentText()).toContain('openChatId=oc_other');
+    expect(currentText()).toContain('私聊原任务 0');
+    expect(currentText()).toContain('openChatId=oc_private');
+    expect(currentText()).not.toContain(code);
+
+    expect(await clickPageTwo()).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(currentText()).toContain('第 2/2 页，共 11 项'));
+    expect(currentText()).toContain('群任务\\n');
+    expect(currentText()).toContain(`open_thread_id=${group.threadId}`);
+    expect(currentText()).not.toContain(command);
+
+    await h.runtime.setSessionName(unnamedSession, '构建排查');
+    expect(await clickPageTwo()).toMatchObject({ type: 'success' });
+    expect(currentText()).toContain('第 2/2 页，共 11 项');
+    await vi.waitFor(() => expect(currentText()).toContain('构建排查\\n'));
+    expect(currentText()).toContain(`open_thread_id=${group.threadId}`);
+    expect(currentText()).not.toContain(command);
+
+    await h.coordinator.handle(event('om_original_group_tasks', '/tasks'), h.config);
+    const originalGroup = [...h.cards.values()].find(card => card.taskId === 'om_original_group_tasks');
+    const originalText = JSON.stringify(buildLarkCard(originalGroup));
+    expect(originalText).toContain(`构建排查 · ${command}`);
+    expect(originalText).not.toContain(code);
+  });
+
   it('跨两个群逐请求分页，点击后复查权限，群视图和旧页码继续可用', async () => {
     const h = await harness('hang', { configPatch: { pushIntervalMs: 300 } });
     const first = event('om_first_group', '甲群原任务正文');
@@ -456,6 +511,7 @@ describe('私聊 /tasks 待我处理', () => {
     await h.coordinator.handle(second, h.config);
     await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
     const task = (id: string) => h.coordinator.parts.state.tasks.get(id)!;
+    await h.runtime.setSessionName(task(second.messageId).sessionId!, '乙群会话名');
     const register = async (sessionId: string, count: number) => {
       for (let index = 0; index < count; index++) {
         void h.broker.register({ sessionId, question: `内部问题示例 ${index}`, timeoutMs: 60_000 });
@@ -487,6 +543,7 @@ describe('私聊 /tasks 待我处理', () => {
     const pageOne = callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open');
     expect(pageOne).toHaveLength(5);
     expect(new Set(pageOne.map(value => value.request_id)).size).toBe(5);
+    expect(JSON.stringify(current())).toContain('Agent 提问 · 群任务');
     expect(JSON.stringify(current())).not.toMatch(/内部问题示例|原任务正文|dutydeck_workflow/);
     const next = callbackValues(current()).find(value => value.view === 'pending' && value.page === 2)!;
     expect(await click(next)).toMatchObject({ type: 'success' });
@@ -494,6 +551,8 @@ describe('私聊 /tasks 待我处理', () => {
     const sixth = callbackValues(current()).filter(value => value.dutydeck_task_dashboard === 'open');
     expect(sixth).toEqual([{ dutydeck_task_dashboard: 'open', view: 'pending', page: 2, request_id: last.id }]);
     expect(JSON.stringify(current())).toContain('测试乙群');
+    expect(JSON.stringify(current())).toContain('Agent 提问 · 乙群会话名');
+    expect(JSON.stringify(current())).not.toMatch(/内部问题示例|原任务正文/);
 
     // No link inferred from an ID alone. Wrong chat gives the original-topic fallback.
     await click(sixth[0]!);

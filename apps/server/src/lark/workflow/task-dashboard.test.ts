@@ -409,6 +409,20 @@ it('groups a matter by the most actionable visible session and preserves a singl
   expect(groupLarkTasksByMatter([one, named])).toEqual([expect.objectContaining({ taskId: 'b', title: '发布排查 · the matter', sessionCount: 2 })]);
 });
 
+it('keeps the representative task title when the matter includes a group summary in a DM', () => {
+  const source = entry({ taskId: 'source', title: '群任务', status: 'running', matter: { id: 'matter', sessionId: 'source' } });
+  const child = entry({ taskId: 'child', title: '发布排查', status: 'waiting_for_answer', matter: { id: 'matter', sessionId: 'child' } });
+  const merged = rows(buildLarkTaskDashboard([source, child]).elements);
+  expect(merged).toHaveLength(1);
+  expect(rowText(merged[0]!)).toContain('发布排查 · 2 个会话');
+
+  const local = { ...child, title: '私聊原任务', matter: { ...child.matter!, title: 'printf group-draft' } };
+  const localRows = rows(buildLarkTaskDashboard([source, local]).elements);
+  expect(localRows).toHaveLength(1);
+  expect(rowText(localRows[0]!)).toContain('私聊原任务 · 2 个会话');
+  expect(rowText(localRows[0]!)).not.toContain('printf group-draft');
+});
+
 it.each(['waiting', 'blocked'] as const)('shows a superseded source with a current %s report as the matter attention row', status => {
   const taskReport = { schemaVersion: 1 as const, taskId: 'source_task', sessionId: 'source', status, question: '今天发布吗？', summary: '缺少账号', reportedAt: '2026-11-01T00:00:00.000Z' };
   const source = entry({ taskId: 'source_task', status: 'interrupted', taskReport, matter: { id: 'matter', title: '需要决定的事项', sessionId: 'source', superseded: true } });

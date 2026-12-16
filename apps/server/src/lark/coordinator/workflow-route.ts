@@ -31,6 +31,9 @@ const expiredAskPrompt = (error: unknown, answer: string) =>
   error instanceof LarkServiceError && error.code === 'LARK_ASK_EXPIRED' && typeof error.details?.question === 'string'
     ? `[你之前的提问] ${error.details.question}\n[用户的回复] ${answer}` : undefined;
 
+// Task and matter titles can come from the original group prompt. Only the custom session name is safe to copy into a DM.
+const privateGroupTaskTitle = (session: Session) => session.name || '群任务';
+
 function dashboardChatUrl(config: StoredLarkConfig, chatId: string, threadId?: string) {
   const host = config.brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn';
   const url = new URL(`https://${host}/client/${threadId ? 'thread' : 'chat'}/open`);
@@ -109,9 +112,7 @@ export class LarkWorkflowRoutes {
         if (!session || session.archivedAt) return undefined;
         const at = Date.parse(record.cardCreatedAt ?? record.updatedAt);
         const group = record.event.chatType === 'group';
-        // Task names are often excerpts of the original prompt. Cross-group summaries use
-        // explicitly assigned names and contain no request body, command or conversation.
-        const title = session.name || (group ? '群任务' : record.taskName) || '私聊任务';
+        const title = group ? privateGroupTaskTitle(session) : session.name || record.taskName || '私聊任务';
         const row: LarkTaskDashboardDecision = {
           requestId: record.id, kind: record.kind === 'ask' ? 'question' : record.kind, title,
           source: group ? await chatName(record.event.chatId) || (record.event.threadId ? '群话题' : '群聊') : '机器人私聊',
@@ -186,7 +187,7 @@ export class LarkWorkflowRoutes {
       const group = source.chatType === 'group';
       const session = sessions.find(session => session.id === item.sessionId)!;
       const row: LarkTaskDashboardDecision = {
-        requestId: item.id, kind: item.kind, title: group ? session.name || '群任务' : item.title,
+        requestId: item.id, kind: item.kind, title: group ? privateGroupTaskTitle(session) : item.title,
         source: group ? await chatName(source.chatId) || (source.threadId ? '群话题' : '群聊') : '机器人私聊',
         waitingMs: item.waitingMs
       };
@@ -283,8 +284,11 @@ export class LarkWorkflowRoutes {
       const recovery = ['queued', 'reconcile_required', 'legacy_unresolved'].includes(task.status)
         ? await describeLarkTaskRecovery(this.state.runtime, mapping.sessionId, task.id, task.status) : undefined;
       const matter = this.state.runtime.getMatter?.(session.id);
+      const title = privateGroupSummary ? privateGroupTaskTitle(session) : session.name ? `${session.name} · ${saved.task_name}` : saved.task_name;
       sessions.set(session.id, { session, url });
-      entries.push({ ...(!privateGroupSummary && taskReport?.taskId === task.id ? { taskReport } : {}), ...(matter ? { matter: { id: matter.id, title: matter.title, sessionId: session.id, ...(session.name ? { sessionName: session.name } : {}), superseded: matter.supersededSessionIds?.includes(session.id) } } : {}), taskId: task.id, title: session.name ? `${session.name} · ${saved.task_name}` : saved.task_name, workspace: session.cwd, agent: agentNames.get(session.agentId) ?? session.agentId, status: pending && task.status === 'running'
+      entries.push({ ...(!privateGroupSummary && taskReport?.taskId === task.id ? { taskReport } : {}),
+        ...(matter ? { matter: { id: matter.id, sessionId: session.id, ...(!privateGroupSummary ? { title: matter.title, ...(session.name ? { sessionName: session.name } : {}) } : {}), superseded: matter.supersededSessionIds?.includes(session.id) } } : {}),
+        taskId: task.id, title, workspace: session.cwd, agent: agentNames.get(session.agentId) ?? session.agentId, status: pending && task.status === 'running'
         ? pending.kind === 'ask' ? 'waiting_for_answer' : 'waiting_for_permission' : task.status, updatedAt: task.updatedAt, url,
         ...(recovery ? { ...(!privateGroupSummary ? { detail: recovery.markdown } : {}), blocked: recovery.blocked } : {}),
         ...(liveTask ? {
