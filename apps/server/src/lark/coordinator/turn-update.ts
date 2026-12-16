@@ -1,3 +1,6 @@
+import { withAgentHandoffs } from '../cards/agent-handoffs.js';
+import { readAgentHandoffs } from '../delivery/agent-handoff.js';
+import { toRecord } from './turn-record.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CoordinatorState } from './state.js';
 import type { planTerminalDelivery } from './terminal-plan.js';
@@ -164,6 +167,11 @@ export async function updateTurnCard(
         ...frameNotes
       ];
     }
+  }
+  if (event.chatType === 'group' && task.runtimeTaskId && state !== 'queued') {
+    const agentHandoffs = await readAgentHandoffs(coordinator.workflowOptions.store, coordinator.runtime, toRecord(task), session.id, task.id)
+      .catch(error => { coordinator.log.warn({ error, taskId: task.id }, '读取交接回执失败'); return []; });
+    elements = withAgentHandoffs(elements, { agentHandoffs }, terminal);
   }
   if (task.launcherRecoveryNote) elements.push({ tag: 'markdown', element_id: 'launcher_recovery_note', content: LARK_LAUNCHER_RECOVERY_NOTE });
   let awaitingAnswer = false;

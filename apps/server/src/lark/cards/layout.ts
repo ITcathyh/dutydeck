@@ -698,7 +698,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
         ...stages,
         ...omissionElements,
         // 「结果见单独的结果消息」不在这里重复，也不在没有下一条时乱说。
-        ...otherElements.filter(element => element.element_id !== 'trace_empty' && element.element_id !== 'launcher_recovery_note'),
+        ...otherElements.filter(element => element.element_id !== 'trace_empty' && element.element_id !== 'launcher_recovery_note' && element.element_id !== 'agent_handoffs'),
         ...(detailButton ? [detailButton] : detailLink ? [{ tag: 'markdown', content: detailLink, text_size: 'notation', text_align: 'right', margin: '0px' }] : [])
       ];
       const receipt = traceElements.length
@@ -708,6 +708,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       return [
         ...otherElements.filter(element => element.element_id === 'launcher_recovery_note'),
         receipt,
+        ...otherElements.filter(element => element.element_id === 'agent_handoffs'),
         ...(traceElements.length ? [] : listed),
         ...(state === 'completed' ? [...attentionElements, ...actionRow([])] : [brandBadge])
       ];

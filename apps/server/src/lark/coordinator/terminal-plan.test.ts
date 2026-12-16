@@ -20,14 +20,15 @@ it.each(states.flatMap(state => (['p2p', 'group'] as const).map(chatType => ({ s
         cardMessageId: silent ? undefined : 'om_process', fallbackNote: fallback ? 'switch' : undefined };
       const saved = turnRecordSchema.parse({ task_name: prompt, prompt, state, started_at: 1, turn: 1,
         app_id: 'app', chat_id: 'chat', chat_type: chatType, sender_type: 'user', sender_open_id: 'ou_sender',
-        anchor_message_id: anchor, reply_message_id: anchor, reply_in_thread: grouped || undefined,
+        anchor_message_id: anchor, reply_message_id: anchor, reply_in_thread: grouped || undefined, thread_id: grouped ? 'topic' : undefined,
         card_message_id: silent ? undefined : 'om_process', fallback_note: fallback ? 'switch' : undefined });
       const facts = { state, now: 1000, agentName: 'Test agent' };
       const realtime = planTerminalDelivery(toRecord(live), id, config, facts);
       expect(planTerminalDelivery(saved, id, config, facts)).toEqual(realtime);
       expect(realtime.kind).toBe(state === 'completed' && reactionOnly && !fallback && !plan ? 'reaction' : 'result');
       expect(realtime.closeProcess).toBe(!silent);
-      expect(realtime.target).toEqual(grouped ? { chatId: 'chat', replyMessageId: anchor, replyInThread: true } : { chatId: 'chat' });
+      expect(realtime.target).toEqual(grouped ? { chatId: 'chat', replyMessageId: anchor, replyInThread: true,
+        ...(!silent ? { processCard: { appId: 'app', messageId: 'om_process', threadId: 'topic' } } : {}) } : { chatId: 'chat' });
       expect(realtime.resultOptions).toEqual({ state, agentName: facts.agentName });
       expect(realtime.resultFollows).toBe(state !== 'completed' || !reactionOnly);
       expect(realtime.polish).toBe(state === 'completed' && !plan);

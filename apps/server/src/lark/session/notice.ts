@@ -1,3 +1,4 @@
+import { processReplyCandidate } from '../delivery/result-route.js';
 import { parseLarkSourceId, type RepositoryBundle, type Session } from '@dutydeck/shared';
 import type { SessionNotice } from '@dutydeck/runtime';
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
@@ -27,7 +28,7 @@ export async function deliverLarkSessionNotice(repos: Pick<RepositoryBundle, 'co
   const links = base ? notice.sessionIds.flatMap(id => safeLarkWebUrl(`${base}/sessions/${encodeURIComponent(id)}`) ?? []) : [];
   const text = links.length ? `${notice.message}\n\nWeb 处理入口：${links.join(' ')}` : notice.message;
   const idempotencyKey = `session_notice_${notice.id}`;
-  await replyTextOrSend(client(config), target, { text, idempotencyKey }, log, '回复会话提醒失败，回退为会话内发送');
+  await replyTextOrSend(client(config), target, { text, idempotencyKey }, log, '回复会话提醒失败，回退为会话内发送', repos.config);
 }
 
 async function noticeTarget(repos: Pick<RepositoryBundle, 'config' | 'channelMappings'>, session: Session, notice: SessionNotice): Promise<Target | undefined> {
@@ -51,5 +52,5 @@ async function noticeTarget(repos: Pick<RepositoryBundle, 'config' | 'channelMap
   const anchor = own ?? cards[0];
   // 私聊的卡片记录不写 reply_message_id，记录的 externalId 就是那条请求消息。
   const replyMessageId = anchor && (anchor.saved.reply_message_id ?? anchor.mapping.externalId);
-  return { appId, chatId, ...(replyMessageId?.startsWith('om_') ? { replyMessageId, ...(anchor!.saved.reply_in_thread === true ? { replyInThread: true } : {}) } : {}) };
+  return { appId, chatId, ...(anchor && processReplyCandidate(anchor.saved, appId)), ...(replyMessageId?.startsWith('om_') ? { replyMessageId, ...(anchor!.saved.reply_in_thread === true ? { replyInThread: true } : {}) } : {}) };
 }

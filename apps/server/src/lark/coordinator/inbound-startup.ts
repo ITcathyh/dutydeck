@@ -1,3 +1,4 @@
+import { watchHandoffReceipts } from '../delivery/agent-handoff.js';
 import type { CoordinatorState } from './state.js';
 import { LarkRiskApprovals, riskContinuationText, riskMessageId } from './risk-approvals.js';
 import { fromRecord } from './turn-record.js';
@@ -59,6 +60,12 @@ export class LarkInboundStartup {
 
   async initializeWorkflows(config: StoredLarkConfig) {
     this.state.reconcileConfig = config;
+    this.state.turnCleanups.add(watchHandoffReceipts(this.state.workflowOptions.store, config.appId, id => {
+      const task = this.state.tasks.get(id);
+      if (!task || terminalTaskStates.has(task.state)) this.parts.reconcile.scheduleReconcile();
+      else if (task.state === 'running') void task.requestUpdate?.('running')
+        .catch(error => this.state.log.warn({ error, taskId: id }, '交接状态将在下次进度更新时重试'));
+    }));
     this.parts.core.applyReminderSettings(config);
     this.parts.cards.registerTurnDiffReview(config.appId);
     this.calls.registerAgentCommandConfirm(config.appId);

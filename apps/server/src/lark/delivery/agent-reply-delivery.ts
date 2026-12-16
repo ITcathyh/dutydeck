@@ -5,5 +5,5 @@ export async function commitLarkAgentReply(service: Pick<LarkCardService, 'reply
   input: { originMessageId: string; text: string; idempotencyKey: string }, beforeSend?: LarkWriteGuard) {
   await beforeSend?.();
   return service.replyText({ messageId: input.originMessageId, text: input.text, replyInThread: true,
-    idempotencyKey: input.idempotencyKey, ...(beforeSend ? { beforeSend } : {}) });
+    idempotencyKey: input.idempotencyKey, retry: false, ...(beforeSend ? { beforeSend } : {}) });
 }

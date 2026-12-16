@@ -10,7 +10,7 @@ import { renderLarkProcessElements, renderLarkResultElements } from '../cards/re
 import { prepareLarkResult, deliverLarkStatusReaction, larkResultKey, patchLarkCard, recordLarkResultAuditRejection, replyTextOrSend, sendLarkDeliveryText, sendLarkFile, sendLarkResult, sendLarkBoundMessage, readConfirmedLarkBoundMessage } from './result-delivery.js';
 import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI, reactionDedupeKey } from '../../bots/reaction-records.js';
 import { buildLarkCard } from '../cards/layout.js';
-import { LarkCardService, LarkServiceError } from '../api/client.js';
+import { createLarkCardService, LarkCardService, LarkServiceError } from '../api/client.js';
 import { sendTaskCard } from '../coordinator/core.js';
 
 const event = (sequence: number, type: AgentEvent['type'], data: any): AgentEvent => ({
@@ -578,5 +578,159 @@ describe('text reply with conversation fallback', () => {
       expect(await repos.config.get('lark.delivery.audit-2.audit_notice_error')).toContain('230011');
       expect(auditLog.warn).toHaveBeenCalledWith(expect.anything(), '内容审核拒收提示投递失败，原结果仍未送达');
     } finally { repos.close(); }
+  });
+});
+
+describe('verified process card as the second result destination', () => {
+  const target = { chatId: 'oc_group', replyMessageId: 'om_trigger', replyInThread: true,
+    processCard: { appId: 'cli_app', messageId: 'om_process', threadId: 'omt_thread' } };
+  const candidate = { messageId: 'om_process', chatId: 'oc_group', threadId: 'omt_thread', messageType: 'interactive',
+    deleted: false, sender: { type: 'app', id: 'cli_app' } };
+  function service() {
+    const reply = vi.fn(async (input: any) => ({ messageId: 'om_receipt' }));
+    return { reply, replyText: reply, replyFile: reply, send: vi.fn(), sendText: vi.fn(), sendFile: vi.fn(),
+      uploadFile: vi.fn(async () => 'file_key'), getMessage: vi.fn(async () => candidate) };
+  }
+  for (const kind of ['text', 'card', 'file']) {
+    const deliver = (client: any, dest = target) => kind === 'text'
+      ? replyTextOrSend(client, dest, { text: 'result', idempotencyKey: 'text_one' })
+      : kind === 'card' ? sendLarkResult(client, dest, input('result'), log)
+      : sendLarkFile(client, dest, { data: Buffer.from('test'), filename: 'result.md', idempotencyKey: 'file_one' }, log);
+    it(`${kind} first replies to the trigger, then verifies the process card once and reuses the UUID`, async () => {
+      const client = service();
+      client.reply.mockRejectedValueOnce(recalled());
+      await deliver(client);
+      expect(client.getMessage).toHaveBeenCalledExactlyOnceWith('om_process');
+      expect(client.reply.mock.calls.map(([value]) => value.messageId)).toEqual(['om_trigger', 'om_process']);
+      expect(client.reply.mock.calls[1]![0]).toMatchObject({ replyInThread: true, retry: false, idempotencyKey: client.reply.mock.calls[0]![0].idempotencyKey });
+      expect(client.getMessage.mock.invocationCallOrder[0]).toBeGreaterThan(client.reply.mock.invocationCallOrder[0]!);
+    });
+    it.each([['strict', recalled()], ...unknownOutcomes()])(`${kind} never probes a candidate after %s`, async (label, error) => {
+      const client = service();
+      client.reply.mockRejectedValueOnce(error);
+      await expect(deliver(client, Object.assign({}, target, { allowReplyFallback: label !== 'strict' }))).rejects.toBe(error);
+      expect(client.reply).toHaveBeenCalledOnce();
+      expect(client.getMessage).not.toHaveBeenCalled();
+      expect([...client.send.mock.calls, ...client.sendText.mock.calls, ...client.sendFile.mock.calls]).toHaveLength(0);
+    });
+    it(`${kind} never changes destination a third time`, async () => {
+      const client = service();
+      client.reply.mockRejectedValue(recalled());
+      await expect(deliver(client)).rejects.toThrow('230011');
+      expect(client.reply).toHaveBeenCalledTimes(2);
+      expect([...client.send.mock.calls, ...client.sendText.mock.calls, ...client.sendFile.mock.calls]).toHaveLength(0);
+    });
+  }
+  it.each([{ deleted: true }, { chatId: 'oc_other' }, { sender: { type: 'app', id: 'cli_other' } },
+    { sender: { type: 'user', id: 'cli_app' } }, { threadId: '' }, { threadId: 'omt_other' }, { messageId: 'om_other' }, { messageType: 'text' }])
+  ('never replies to an unverifiable candidate %j', async patch => {
+    const client = service();
+    client.getMessage.mockResolvedValue({ ...candidate, ...patch });
+    client.reply.mockRejectedValueOnce(recalled());
+    client.send.mockResolvedValue({ messageId: 'om_group' });
+    await sendLarkResult(client as any, target, input('result'), log);
+    expect(client.reply).toHaveBeenCalledOnce();
+    expect(client.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chatId: target.chatId }));
+  });
+
+  it.each([true, false])('pins both legs and the restart to the same destination (fallback=%s)', async fallback => {
+    const repos = createRepositories(':memory:');
+    try {
+      const client = service();
+      if (fallback) client.reply.mockRejectedValueOnce(recalled());
+      client.reply.mockResolvedValueOnce({ messageId: 'om_file' }).mockRejectedValueOnce(recalled());
+      const send = () => sendLarkResult(client as any, target, input('长结果'.repeat(10000)), log, repos.config);
+      await expect(send()).rejects.toThrow('230011');
+      await expect(send()).resolves.toMatchObject({ attachmentMessageId: 'om_file', messageId: 'om_receipt' });
+      const id = fallback ? 'om_process' : 'om_trigger';
+      expect(client.reply.mock.calls.map(([value]) => value.messageId)).toEqual([...(fallback ? ['om_trigger'] : []), id, id, id]);
+      expect(client.uploadFile).toHaveBeenCalledOnce();
+      expect(client.send).not.toHaveBeenCalled();
+      expect(client.sendFile).not.toHaveBeenCalled();
+    } finally { repos.close(); }
+  });
+  it('a later rejection cannot move a result after a lost reply receipt', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const client = service();
+      client.reply.mockRejectedValueOnce(new Error('disconnect')).mockRejectedValueOnce(recalled());
+      const send = () => sendLarkResult(client as any, target, input('result'), log, repos.config);
+      await expect(send()).rejects.toThrow('disconnect');
+      await expect(send()).rejects.toThrow('230011');
+      expect(client.getMessage).not.toHaveBeenCalled();
+      expect(client.send).not.toHaveBeenCalled();
+    } finally { repos.close(); }
+  });
+
+  it('does not probe the card for a limitation on the message type', async () => {
+    const client = service();
+    client.reply.mockRejectedValueOnce(openApiError(230054));
+    client.send.mockResolvedValue({ messageId: 'om_group' });
+    await sendLarkResult(client as any, target, input('result'), log);
+    expect(client.getMessage).not.toHaveBeenCalled();
+    expect(client.send).toHaveBeenCalledOnce();
+  });
+
+  it('does not guess the destination of a pre-upgrade attachment', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const client = service();
+      const body = input('长结果'.repeat(10000));
+      await prepareLarkResult(client as any, { ...target, allowReplyFallback: false }, body, log, repos.config);
+      await expect(sendLarkResult(client as any, target, body, log, repos.config)).rejects.toThrow('destination unverified');
+      expect(client.reply).toHaveBeenCalledOnce();
+      expect(client.send).not.toHaveBeenCalled();
+    } finally { repos.close(); }
+  });
+
+  it.each([400, 503])('uses the real API client and honors HTTP status %s for the same upstream error', async status => {
+    const writes: Array<{ url: string; uuid: string }> = [];
+    const fetcher = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'stub', expire: 7200 });
+      if (url.endsWith('/reply')) {
+        writes.push({ url, uuid: JSON.parse(String(init?.body)).uuid });
+        if (writes.length === 1) return Response.json({ code: 230050, msg: 'not visible' }, { status });
+        return Response.json({ code: 0, data: { message_id: 'om_receipt', chat_id: 'oc_group' } });
+      }
+      return Response.json({ code: 0, data: { items: [{ message_id: 'om_process', msg_type: 'interactive',
+        chat_id: 'oc_group', thread_id: 'omt_thread', sender: { sender_type: 'app', id: 'cli_app' } }] } });
+    });
+    const client = createLarkCardService({ LARK_APP_ID: 'cli_app', LARK_APP_SECRET: 'test' }, fetcher as typeof fetch);
+    const delivered = sendLarkResult(client, target, input('result'), log);
+    if (status === 503) {
+      await expect(delivered).rejects.toThrow('230050');
+      expect(writes).toHaveLength(1);
+    } else {
+      await expect(delivered).resolves.toMatchObject({ messageId: 'om_receipt' });
+      expect(writes).toHaveLength(2);
+      expect(writes[1]!.url).toMatch(/om_process\/reply$/);
+      expect(writes[1]!.uuid).toBe(writes[0]!.uuid);
+    }
+    expect(writes[0]!.url).toMatch(/om_trigger\/reply$/);
+  });
+
+  it('does not switch after another writer has already succeeded at the original message', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const client = service();
+      const deliver = () => replyTextOrSend(client as any, target, { text: 'same', idempotencyKey: 'race' }, log, undefined, repos.config);
+      client.reply.mockImplementationOnce(async () => {
+        expect(await deliver()).toMatchObject({ messageId: 'om_receipt' });
+        throw recalled();
+      });
+      await expect(deliver()).rejects.toThrow('route changed');
+      expect(client.reply.mock.calls.map(([value]) => value.messageId)).toEqual(['om_trigger', 'om_trigger']);
+      expect(client.sendText).not.toHaveBeenCalled();
+    } finally { repos.close(); }
+  });
+
+  it('stops before the summary if the file acknowledgement names a different group', async () => {
+    const client = service();
+    client.reply.mockResolvedValueOnce({ messageId: 'om_file', chatId: 'oc_other' });
+    await expect(sendLarkResult(client as any, target, input('长结果'.repeat(10000)), log)).rejects.toThrow('destination conflict');
+    expect(client.reply).toHaveBeenCalledOnce();
+    expect(client.getMessage).not.toHaveBeenCalled();
+    expect(client.send).not.toHaveBeenCalled();
   });
 });

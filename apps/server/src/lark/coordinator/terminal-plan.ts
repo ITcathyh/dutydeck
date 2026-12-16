@@ -1,3 +1,4 @@
+import { processReplyCandidate } from '../delivery/result-route.js';
 import { planTaskOf } from '../../tasks/plan-mode.js';
 import { larkFallbackNoteElements } from '../session/agent-fallback.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
@@ -29,7 +30,7 @@ export function planTerminalDelivery(record: PersistedLarkCardTask, messageId: s
     ? { appId: record.app_id, messageId: anchor, completed } : undefined;
   return {
     kind, reaction, resultOptions: { state: facts.state, agentName: facts.agentName },
-    target: record.anchor_message_id !== undefined && record.chat_type === 'p2p' ? { chatId: record.chat_id } : persistedReplyTarget(record),
+    target: record.anchor_message_id !== undefined && record.chat_type === 'p2p' ? { chatId: record.chat_id } : { ...persistedReplyTarget(record), ...processReplyCandidate(record, config.appId) },
     closeProcess: Boolean(record.card_message_id) && !record.progress_frozen,
     resultFollows: !(completed && config.completionReactionOnly) && (kind === 'result' || kind === 'delivered' && record.final_delivery_state === 'delivered'),
     key: larkResultKey(record.card_message_id ?? larkSilentResultAnchor(messageId, record.turn)),

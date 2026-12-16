@@ -15,6 +15,7 @@ import type { LarkCardService } from '../api/client.js';
 import { neutralizeCardTags, escapeCardInline } from '../../bots/card/card-elements.js';
 import { sendOrdinaryMessage } from '../delivery/ordinary-send.js';
 import { type ArtifactClient, deliverArtifact } from '../delivery/artifact-delivery.js';
+import { sendHandoff, replyToHandoff } from '../delivery/agent-handoff.js';
 import { commitLarkAgentReply } from '../delivery/agent-reply-delivery.js';
 import { renderMessageContent } from './helpers.js';
 
@@ -294,7 +295,8 @@ async function commitAgentAction(
   expectedScope: ExplicitFinalScope,
   targetPeer: AgentGroupPeer,
   text: string,
-  idempotencyKey: string
+  idempotencyKey: string,
+  original?: { threadId?: string; rootId?: string }
 ) {
   // 1. 最终映射异步检查，在最后一次 context(send) 授权之前完成
   const finalTarget = await ctx.options.finalTaskContext?.(context, { taskId: active.taskId, attemptId: active.attemptId });
@@ -308,14 +310,27 @@ async function commitAgentAction(
     throw new AgentGroupToolError('GROUP_TOOL_SEND_DISABLED', '当前飞书机器人的群协作发送能力已被管理员关闭。', 403);
   }
 
-  // 3. 所有异步查询结束后立即同步重读 active task/attempt
-  const currentTask = ctx.options.workbenchTask?.(freshContext.sessionId);
-  if (!currentTask?.attemptId || currentTask.taskId !== active.taskId || currentTask.attemptId !== active.attemptId) {
-    throw new AgentGroupToolError('FINAL_TURN_EXPIRED', '任务轮次已结束。', 403);
-  }
-
-  // 4. 同步校验通过，立即发送（中间无任何 await）
-  const result = await ctx.authorized(freshContext, 'reply', () => commitLarkAgentReply(freshContext.client as LarkCardService, { originMessageId: expectedScope.origin_message_id, text, idempotencyKey }));
+  const assertActive = () => {
+    const currentTask = ctx.options.workbenchTask?.(freshContext.sessionId);
+    if (!currentTask?.attemptId || currentTask.taskId !== active.taskId || currentTask.attemptId !== active.attemptId) {
+      throw new AgentGroupToolError('FINAL_TURN_EXPIRED', '任务轮次已结束。', 403);
+    }
+  };
+  assertActive();
+  const result = await ctx.authorized(freshContext, 'reply', () => {
+    const send = () => commitLarkAgentReply(freshContext.client as LarkCardService, {
+      originMessageId: expectedScope.origin_message_id, text, idempotencyKey
+    }, async () => {
+      const latest = await ctx.context(token, 'group_tools.send');
+      if (!latest.config.groupToolsAllowSend) throw new AgentGroupToolError('GROUP_TOOL_SEND_DISABLED', '发送能力已关闭。', 403);
+      assertActive();
+    });
+    if (!original) return replyToHandoff(ctx.configs, expectedScope, idempotencyKey, send);
+    return sendHandoff(ctx.configs, {
+      scope: expectedScope, operation: idempotencyKey, threadId: original.threadId ?? context.threadId,
+      rootId: original.rootId ?? context.threadRootMessageId, targetApp: targetPeer.appId, targetName: targetPeer.name
+    }, send);
+  });
 
   return {
     messageId: result.messageId,
@@ -386,7 +401,7 @@ export async function handoff(ctx: AgentToolsWriterContext, token: string | unde
     content
   });
 
-  return commitAgentAction(ctx, token, context, task, scope, targetPeer, text, idempotencyKey);
+  return commitAgentAction(ctx, token, context, task, scope, targetPeer, text, idempotencyKey, original);
 }
 
 async function prepareReplyAgent(ctx: AgentToolsWriterContext, token: string | undefined, input: { content?: string; turn?: string }) {

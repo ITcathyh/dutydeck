@@ -206,7 +206,7 @@ export interface LarkSendTextInput extends LarkTextMessageInput { chatId: string
 export interface LarkReplyTextInput extends LarkTextMessageInput { messageId: string; replyInThread?: boolean }
 export interface LarkUploadInput { beforeSend?: LarkWriteGuard; data: Uint8Array; filename: string; idempotencyKey: string }
 export interface LarkMediaSendInput { beforeSend?: LarkWriteGuard; chatId: string; fileKey?: string; imageKey?: string; idempotencyKey: string }
-export interface LarkMediaReplyInput { beforeSend?: LarkWriteGuard; messageId: string; replyInThread?: boolean; fileKey?: string; imageKey?: string; idempotencyKey: string }
+export interface LarkMediaReplyInput { retry?: boolean; beforeSend?: LarkWriteGuard; messageId: string; replyInThread?: boolean; fileKey?: string; imageKey?: string; idempotencyKey: string }
 export interface LarkBotConfig {
   appId: string;
   appSecret: string;

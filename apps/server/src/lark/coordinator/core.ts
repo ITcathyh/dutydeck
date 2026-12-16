@@ -1,3 +1,4 @@
+import { notifyHandoffReceipt } from '../delivery/agent-handoff.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { CoordinatorParts } from './parts.js';
@@ -130,7 +131,10 @@ export class LarkCoordinatorCore {
   constructor(private readonly state: CoordinatorState, private readonly parts: WorkflowDependencies) {
     const { workflowOptions, runtime, service } = this.state;
     this.memory = workflowOptions.memory?.store;
-    this.inbox = new LarkTaskInbox(workflowOptions.store);
+    this.inbox = new LarkTaskInbox(workflowOptions.store, record => {
+      void notifyHandoffReceipt(workflowOptions.store, record.appId, record.event.messageId)
+        .catch(error => state.log.warn({ error }, '交接收件状态等待对账'));
+    });
     this.workflows = new LarkWorkflowInteractions(workflowOptions.store, runtime, service, workflowOptions.broker,
       (record, actor, action) => this.authorizeInteraction(record, actor, action),
       { log: this.state.log, deferredCloseMs: workflowOptions.deferredCloseMs, approverCandidates: record => this.state.groupManager?.highRiskOpenIds(record.appId, record.event.chatId) ?? Promise.resolve([]),

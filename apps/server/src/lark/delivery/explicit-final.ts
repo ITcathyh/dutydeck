@@ -1,3 +1,4 @@
+import { replyToHandoff } from './agent-handoff.js';
 import { z } from 'zod';
 import { commitLarkAgentReply } from './agent-reply-delivery.js';
 import { parseFinalCardBody, type FinalCardBody } from '../cards/final-card.js';
@@ -267,7 +268,10 @@ async function deliver(store: ConfigRepository, service: LarkCardService, record
       await beforeSend?.();
     };
     let sent: Awaited<ReturnType<typeof commitLarkAgentReply>>;
-    try { sent = await commitLarkAgentReply(service, { originMessageId: record.scope.origin_message_id, text: relay.text, idempotencyKey: relay.provider_uuid }, guard); }
+    try {
+      sent = await replyToHandoff(store, record.scope, relay.provider_uuid, () =>
+        commitLarkAgentReply(service, { originMessageId: record.scope.origin_message_id, text: relay.text, idempotencyKey: relay.provider_uuid }, guard));
+    }
     catch (error) {
       if (larkFailureKind(error) === 'unknown') await saveRecord(store, { ...record, relay: { ...relay, delivery_unknown: true } });
       throw error;

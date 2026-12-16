@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sleep } from '../../daemon/time.js';
 import type { ConfigRepository } from '@dutydeck/shared';
 import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI, reactionDedupeKey, type ReactionRecord } from '../../bots/reaction-records.js';
-import { isLarkReplyTargetUnavailable, larkFailureKind } from '../api/gate.js';
+import { resultRoute, type DeliveryTarget } from './result-route.js';
+import { larkFailureKind } from '../api/gate.js';
 import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import { buildLarkCard, larkCardFinalOutputText, larkCardShownResult } from '../cards/layout.js';
 import { LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from '../api/client.js';
@@ -173,7 +174,7 @@ async function deliverLarkStatusReactionOnce(
   }
 }
 
-export type DeliveryTarget = { chatId: string; replyMessageId?: string; replyInThread?: boolean; allowReplyFallback?: boolean };
+export type { DeliveryTarget };
 export type DeliveryLog = { warn: (...args: any[]) => void };
 
 // Save only successful provider responses. Each leg has its own UUID and durable
@@ -273,22 +274,15 @@ export async function sendLarkBoundMessage(store: ConfigRepository, input: LarkB
   return receipt;
 }
 
-/**
- * 文本消息：有回复目标就回复，平台明确表示原消息不能再回复（已撤回、不可见等）时改为在会话里新发，幂等键不变。
- * `allowReplyFallback === false`（定时投递）不改发；超时、断连这类结果未知的失败可能已经送达，原样抛出，由调用方用同一 UUID 重发。
- * 新发前会再调用一次 `beforeSend`。传入 `log` 时，改发记一条 warn。
- */
-export async function replyTextOrSend(service: Pick<LarkCardService, 'sendText' | 'replyText'>, target: DeliveryTarget,
-  input: { text: string; idempotencyKey: string; beforeSend?: LarkWriteGuard }, log?: DeliveryLog, fallbackMessage = '回复文本失败，回退为会话内发送') {
-  if (target.replyMessageId) {
-    try { return await service.replyText({ ...input, messageId: target.replyMessageId, replyInThread: target.replyInThread }); }
-    catch (error) {
-      if (target.allowReplyFallback === false || !isLarkReplyTargetUnavailable(error)) throw error;
-      log?.warn({ error, messageId: target.replyMessageId, chatId: target.chatId }, fallbackMessage);
-    }
-  }
-  await input.beforeSend?.();
-  return service.sendText({ ...input, chatId: target.chatId });
+export async function replyTextOrSend(service: Pick<LarkCardService, 'sendText' | 'replyText'> & Partial<Pick<LarkCardService, 'getMessage'>>, target: DeliveryTarget,
+  input: { text: string; idempotencyKey: string; beforeSend?: LarkWriteGuard }, log?: DeliveryLog, fallbackMessage = '回复文本失败，回退为会话内发送', store?: ConfigRepository) {
+  return resultRoute(service, target, input.idempotencyKey, store)(async messageId => {
+    if (messageId !== target.replyMessageId) await input.beforeSend?.();
+    return service.replyText({ ...input, messageId, replyInThread: target.replyInThread, ...(target.allowReplyFallback === false ? {} : { retry: false }) });
+  }, async () => {
+    await input.beforeSend?.();
+    return service.sendText({ ...input, chatId: target.chatId });
+  }, error => log?.warn({ error, messageId: target.replyMessageId, chatId: target.chatId }, fallbackMessage));
 }
 
 /** A fixed host delivery-status receipt; it never contains the result body or changes its target. */
@@ -305,31 +299,25 @@ export async function sendLarkDeliveryText(service: Pick<LarkCardService, 'sendT
 export async function sendLarkFile(
   service: LarkCardService, target: DeliveryTarget,
   input: { data: Uint8Array; filename: string; idempotencyKey: string },
-  log: DeliveryLog, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {}
+  log: DeliveryLog, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {},
+  route = resultRoute(service, target, input.idempotencyKey, store)
 ) {
   const prefix = `lark.delivery.${input.idempotencyKey}`;
   // Uploads have no provider idempotency UUID; keep this leg strictly
   // single-flight even when the summary message is explicitly retried.
   const fileKey = await delivered(store, `${prefix}.upload`, async () => { await beforeSend?.(); return service.uploadFile({ ...input, ...(beforeSend ? { beforeSend } : {}) }); });
-  return delivered(store, `${prefix}.message`, async () => {
-    if (target.replyMessageId) {
-      await beforeSend?.();
-      try {
-        return await service.replyFile({
-          messageId: target.replyMessageId,
-          ...(target.replyInThread ? { replyInThread: true } : {}),
-          ...(beforeSend ? { beforeSend } : {}), fileKey,
-          idempotencyKey: input.idempotencyKey,
-        });
-      } catch (error) {
-        // 只有平台明确说原消息不能再回复才改发；超时、断连这类结果未知的失败原样抛出，由调用方用同一 UUID 重发同一个回复。
-        if (target.allowReplyFallback === false || !isLarkReplyTargetUnavailable(error)) throw error;
-        log.warn({ error, messageId: target.replyMessageId }, '回复文件失败，回退为会话内发送');
-      }
-    }
+  return delivered(store, `${prefix}.message`, () => route(async messageId => {
+    await beforeSend?.();
+    return service.replyFile({
+      messageId, ...(target.replyInThread ? { replyInThread: true } : {}),
+      ...(target.allowReplyFallback === false ? {} : { retry: false }),
+      ...(beforeSend ? { beforeSend } : {}), fileKey, idempotencyKey: input.idempotencyKey
+    });
+  }, async () => {
     await beforeSend?.();
     return service.sendFile({ ...(beforeSend ? { beforeSend } : {}), chatId: target.chatId, fileKey, idempotencyKey: input.idempotencyKey });
-  }, target.allowReplyFallback === false ? result => typeof result?.messageId === 'string' && Boolean(result.messageId.trim()) : undefined, options);
+  }, error => log.warn({ error, messageId: target.replyMessageId }, '回复文件失败，回退为会话内发送')),
+  result => typeof result?.messageId === 'string' && Boolean(result.messageId.trim()), options);
 }
 
 const downgradedResultKey = (key: string) => `result_d_${createHash('sha256').update(key).digest('hex').slice(0, 40)}`;
@@ -379,7 +367,8 @@ export async function prepareLarkResult(
   log: DeliveryLog,
   store?: ConfigRepository,
   beforeSend?: LarkWriteGuard,
-  forceAttachment = false
+  forceAttachment = false,
+  route = resultRoute(service, target, input.idempotencyKey, store)
 ): Promise<{ input: LarkCardInput & { elements: Array<Record<string, any>>; idempotencyKey: string }; attachmentMessageId?: string }> {
   beforeSend ??= input.beforeSend;
   if (input.cardBody && forceAttachment) throw new LarkServiceError('INVALID_FINAL_CARD', '自定义卡片被平台拒收，请修正静态卡片内容后重新提交。', 400);
@@ -402,7 +391,7 @@ export async function prepareLarkResult(
     const file = await sendLarkFile(service, target, {
       data: Buffer.from(`${output}${acceptance}`, 'utf8'), filename,
       idempotencyKey: `result_file_${createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 36)}`
-    }, log, store, beforeSend);
+    }, log, store, beforeSend, {}, route);
     attachmentMessageId = file.messageId;
     const head = takeCodePoints(String(output), 700);
     // 节选可能切在代码块中间，补上收尾的围栏。
@@ -438,7 +427,7 @@ async function notifyContentAudit(service: LarkCardService, target: DeliveryTarg
   try {
     await delivered(store, `lark.delivery.${key}.audit_notice`, async () => {
       await beforeSend?.();
-      return replyTextOrSend(service, target, { text: contentAuditNotice, idempotencyKey: uuid, ...(beforeSend ? { beforeSend } : {}) });
+      return replyTextOrSend(service, target, { text: contentAuditNotice, idempotencyKey: uuid, ...(beforeSend ? { beforeSend } : {}) }, undefined, undefined, store);
     }, result => typeof result?.messageId === 'string' && Boolean(result.messageId.trim()));
   } catch (error) {
     // The original result stays failed even if the separate fixed notice cannot be delivered.
@@ -467,13 +456,14 @@ export async function sendLarkResult(
     throw new LarkServiceError('LARK_OPENAPI_ERROR', '最终结果已被飞书内容审核拒收。', 502, { upstreamCode: Number(previous), upstreamHttpStatus: 400 });
   }
   try {
-    const prepared = await prepareLarkResult(service, target, input, log, store, beforeSend);
-    try { return await sendPreparedLarkResult(service, target, prepared, log, store, beforeSend, options); }
+    const route = resultRoute(service, target, input.idempotencyKey, store);
+    const prepared = await prepareLarkResult(service, target, input, log, store, beforeSend, false, route);
+    try { return await sendPreparedLarkResult(service, target, prepared, log, route, store, beforeSend, options); }
     catch (error) {
       const output = input.elements.find(element => element.element_id === 'final_output')?.content;
       if (prepared.attachmentMessageId || typeof output !== 'string' || !output || !isLarkResultCardRejected(error)) throw error;
       log.warn({ error, idempotencyKey: input.idempotencyKey }, '结果卡被飞书拒收，改为正文节选加附件发送');
-      return await sendPreparedLarkResult(service, target, await prepareLarkResult(service, target, input, log, store, beforeSend, true), log, store, beforeSend, options);
+      return await sendPreparedLarkResult(service, target, await prepareLarkResult(service, target, input, log, store, beforeSend, true, route), log, route, store, beforeSend, options);
     }
   } catch (error) {
     if (isLarkFinalContentAuditRejected(error)) {
@@ -514,30 +504,25 @@ export async function readConfirmedLarkResult(
 
 async function sendPreparedLarkResult(
   service: LarkCardService, target: DeliveryTarget, prepared: Awaited<ReturnType<typeof prepareLarkResult>>,
-  log: DeliveryLog, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {}
+  log: DeliveryLog, route: ReturnType<typeof resultRoute>, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {}
 ): Promise<{ messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string }> {
   const { input: resultInput, attachmentMessageId } = prepared;
   const elements = resultInput.elements;
-  const sent = await delivered(store, `lark.delivery.${resultInput.idempotencyKey}.summary`, async () => {
-    if (target.replyMessageId && typeof service.reply === 'function') {
-      await beforeSend?.();
-      try {
-        const result = await service.reply({
-          ...resultInput, ...(beforeSend ? { beforeSend } : {}),
-          messageId: target.replyMessageId,
-          ...(target.replyInThread ? { replyInThread: true } : {}),
-        });
-        return { ...result, elements };
-      } catch (error) {
-        if (target.allowReplyFallback === false || !isLarkReplyTargetUnavailable(error)) throw error;
-        log.warn({ error, messageId: target.replyMessageId, chatId: target.chatId }, '回复执行结果失败，回退为会话内发送');
-      }
-    }
-    if (target.replyMessageId && target.allowReplyFallback === false) throw new Error('Explicit final requires reply support');
+  const sent = await delivered(store, `lark.delivery.${resultInput.idempotencyKey}.summary`, () => route(async messageId => {
+    if (typeof service.reply !== 'function') throw new Error('Result delivery requires reply support');
+    await beforeSend?.();
+    const result = await service.reply({
+      ...resultInput, ...(beforeSend ? { beforeSend } : {}), messageId,
+      ...(target.allowReplyFallback === false ? {} : { retry: false }),
+      ...(target.replyInThread ? { replyInThread: true } : {})
+    });
+    return { ...result, elements };
+  }, async () => {
     await beforeSend?.();
     return { ...await service.send({ ...resultInput, ...(beforeSend ? { beforeSend } : {}), chatId: target.chatId }), elements };
-  }, target.allowReplyFallback === false ? result => typeof result?.messageId === 'string' && Boolean(result.messageId.trim())
-    && JSON.stringify(result.elements) === JSON.stringify(elements) : undefined, options);
+  }, error => log.warn({ error, messageId: target.replyMessageId, chatId: target.chatId }, '回复执行结果失败，回退为会话内发送'), attachmentMessageId),
+  result => typeof result?.messageId === 'string' && Boolean(result.messageId.trim())
+    && (target.allowReplyFallback !== false || JSON.stringify(result.elements) === JSON.stringify(elements)), options);
   return { ...sent, ...(attachmentMessageId ? { attachmentMessageId } : {}) };
 }
 

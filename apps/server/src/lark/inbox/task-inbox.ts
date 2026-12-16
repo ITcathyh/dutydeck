@@ -89,7 +89,7 @@ export class LarkTaskInbox {
   private readonly boot = randomUUID();
   private readonly updates = new WeakMap<LarkInboxRecord, Promise<void>>();
   private receiptOrder = 0;
-  constructor(private readonly store: ConfigRepository) {
+  constructor(private readonly store: ConfigRepository, private readonly onDisposition?: (record: LarkInboxRecord) => void) {
     if (!store.compareAndSet || !store.list) throw new Error('Lark inbox requires persistent CAS and prefix listing');
   }
   /** ACK 前仅做本地 CAS；重投不能替换原文，也不能重复启动路由。写入异常直接交给 SDK。 */
@@ -231,6 +231,7 @@ export class LarkTaskInbox {
       });
       if (!next) throw new Error('Lark inbox claim was lost');
       Object.assign(record, next);
+      if (patch.state && ['accepted', 'failed', 'ignored'].includes(patch.state) && isBotSenderType(next.event.senderType)) this.onDisposition?.(next);
     });
     this.updates.set(record, operation.catch(() => {}));
     await operation;

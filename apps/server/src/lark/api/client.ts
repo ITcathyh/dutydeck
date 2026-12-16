@@ -526,7 +526,7 @@ export class LarkCardService {
     return { messageId: String(payload.data.message_id), chatId: payload.data?.chat_id };
   }
   private async replyMedia(input: LarkMediaReplyInput, msgType: 'file' | 'image', content: Record<string, string>) {
-    const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(required(input.messageId, 'messageId'))}/reply`, { beforeSend: input.beforeSend, body: { msg_type: msgType, content: JSON.stringify(content), ...(input.replyInThread ? { reply_in_thread: true } : {}), uuid: larkMessageUuid(input.idempotencyKey) } });
+    const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(required(input.messageId, 'messageId'))}/reply`, { retry: input.retry, beforeSend: input.beforeSend, body: { msg_type: msgType, content: JSON.stringify(content), ...(input.replyInThread ? { reply_in_thread: true } : {}), uuid: larkMessageUuid(input.idempotencyKey) } });
     if (!payload.data?.message_id) throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark reply response did not include message_id', 502);
     return { messageId: String(payload.data.message_id), chatId: payload.data?.chat_id };
   }
