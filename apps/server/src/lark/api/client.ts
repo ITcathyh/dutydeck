@@ -45,7 +45,6 @@ import { requestSignal, type LifecycleFetch } from '../../platform/workbench-fet
 import { resolveLarkGateConfig, executeWithLarkGate, LarkCircuitOpenError } from './gate.js';
 import { readFile, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { required, receiveIdType, loadLarkBotConfig } from './env-config.js';
-import { needsCardLink, supplementCardLink } from '../inbox/message-content.js';
 import { larkCardRequestBody, publishedProgress } from '../cards/layout.js';
 import {
   readResourceError,
@@ -403,7 +402,10 @@ export class LarkCardService {
   // raw_card_content 保留结构和图片，默认格式有时另带原文链接。每页至多补读一次，
   // 只合并同一父消息下的同一子消息，补读不可用时保留第一份结果。
   private async supplementArticles(items: LarkChatMessage[], path: string, signal?: AbortSignal) {
-    const cards = items.filter(item => !item.deleted && item.messageType === 'interactive' && needsCardLink(item.rawContent));
+    const interactive = items.filter(item => !item.deleted && item.messageType === 'interactive');
+    if (!interactive.length) return;
+    const { needsCardLink, supplementCardLink } = await import('../inbox/message-content.js');
+    const cards = interactive.filter(item => needsCardLink(item.rawContent));
     if (!cards.length) return;
     try {
       const payload = await this.request(path, { method: 'GET', signal, retry: false, sharedCircuit: false });

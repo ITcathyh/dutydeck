@@ -1,17 +1,16 @@
 import type { TraceEntry, LarkCardElement, TraceGroup } from './renderer-errors.js';
+import { toolIcon, toolKindLabel } from './tool-kind.js';
 import {
   toolPresentation,
   mergeTerminalFrames,
   stripTerminalChrome,
-  toolIcon,
   truncateInline,
   groupToolEntries,
   unresolvedFailureFlags,
   dominantKindCount,
   toolHeadline,
   traceElapsed,
-  strong,
-  toolKindLabel
+  strong
 } from './tool-presentation.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import { collapsiblePanel, textFence, escapeCardInline } from '../../bots/card/card-elements.js';

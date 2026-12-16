@@ -1,5 +1,5 @@
 import { collapsiblePanel, countCardComponents, clipCardField, countCodePoints, takeCodePoints } from '../../bots/card/card-elements.js';
-import { toolIcon, toolKindLabel, type TraceToolKind } from './tool-presentation.js';
+import { toolIcon, toolKindLabel, type TraceToolKind } from './tool-kind.js';
 import { sideUsage } from '../inbox/side-question.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import type { LarkCardInput, PublishedProgress } from '../api/types.js';

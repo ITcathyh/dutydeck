@@ -107,7 +107,11 @@ it('packs every deferred chunk and resource without acpx or drizzle as productio
     ]) expect((await readFile(join(pkg, resource))).byteLength, resource).toBeGreaterThan(0);
     expect((await readdir(join(pkg, 'dist/builtin-plugins'))).length).toBeGreaterThan(0);
 
+    const markdownParser = 'mdast-util-from-markdown';
+    expect(metadata.dependencies).toHaveProperty(markdownParser);
     for (const dependency of Object.keys(metadata.dependencies)) {
+      // Both CLI entry points must start before the Lark Markdown parser is available.
+      if (dependency === markdownParser) continue;
       const target = join(pkg, 'node_modules', dependency);
       await mkdir(dirname(target), { recursive: true });
       await symlink(await realpath(join(server, 'node_modules', dependency)), target, 'dir');
@@ -118,6 +122,7 @@ it('packs every deferred chunk and resource without acpx or drizzle as productio
     const agentHelp = await execFileAsync(process.execPath, [internalAgentCli, 'agent', '--help'], { cwd: directory, env });
     expect(agentHelp.stdout.startsWith('QUICKSTART')).toBe(true);
     expect(agentHelp.stderr).toBe('');
+    await symlink(await realpath(join(server, 'node_modules', markdownParser)), join(pkg, 'node_modules', markdownParser), 'dir');
 
     const acpChunk = [...sources].find(([, code]) => code.includes('"AcpxAdapter")'))?.[0];
     const storageChunk = [...sources].find(([, code]) => code.includes('"createRepositories")'))?.[0];

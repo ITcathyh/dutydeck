@@ -4,8 +4,10 @@ import { truncate, redactTraceValue, truncateTrace } from './trace-redact.js';
 import type { AgentEvent } from '@dutydeck/shared';
 import { compactTraceEntries } from './trace-compact.js';
 import { escapeCardInline } from '../../bots/card/card-elements.js';
+import type { TraceToolKind } from './tool-kind.js';
 
-export type TraceToolKind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'git' | 'test' | 'data' | 'agent' | 'tool';
+export type { TraceToolKind } from './tool-kind.js';
+
 // 值自己就能说清自己是什么的字段。命令、路径、URL 裸着放也不会被读错，
 // 其余字段名必须留着：`{cwd:'/srv/repo'}` 去掉 cwd 之后就成了「执行了 /srv/repo」，
 // 与事实相反。toolPresentation 判断标题是否已覆盖输入时用的也是这一份。
@@ -126,19 +128,6 @@ const firstValue = (value: unknown, keys: string[]): string | undefined => {
   }
   return undefined;
 };
-
-export const toolIcon = (kind: TraceToolKind) => ({
-  command: 'command_outlined',
-  read: 'file-link-text_outlined',
-  edit: 'edit_outlined',
-  search: 'search_outlined',
-  web: 'web-card_outlined',
-  git: 'code_outlined',
-  test: 'doc-checklist_outlined',
-  data: 'data-sheet_outlined',
-  agent: 'robot_outlined',
-  tool: 'setting_outlined'
-}[kind]);
 
 // 步骤是否失败、是否仍在执行。只看状态、命令和输出原文，不做脱敏：只要状态的地方（如判断还有没有工具没返回）
 // 不必为每一步跑整套脱敏正则；toolPresentation 也用这一份，两处判断不会分叉。
@@ -281,11 +270,6 @@ const sameOperation = (a: ToolPresentation, b: ToolPresentation) =>
 export const unresolvedFailureFlags = (tools: ToolPresentation[]) => tools.map((tool, index) =>
   tool.statusLabel === '失败' && !tools.slice(index + 1).some(next => sameOperation(tool, next) && next.statusLabel === '已完成'));
 export const groupToolEntries = (group: TraceGroup) => group.actions.filter(entry => entry.type === 'tool_call' || entry.type === 'tool_result');
-
-export const toolKindLabel: Record<TraceToolKind, string> = {
-  command: '命令', read: '读文件', edit: '改文件', search: '搜索', web: '网页',
-  git: 'Git', test: '测试', data: '数据', agent: '协作', tool: '工具'
-};
 
 // 标题整行加粗；文本自带 * 时不包，免得和它自己的 Markdown 拼出一串字面星号。
 export const strong = (markdown: string) => markdown.includes('*') ? markdown : `**${markdown}**`;
