@@ -702,11 +702,14 @@ describe('PTY Claude maintenance compaction', () => {
     await expect(pending).resolves.toBe('completed');
   });
 
-  it('blocks final Enter and cleanup when only the composer status displays completion', async () => {
+  it.each([
+    ['mode footer', compactDraftWithStatusScreen],
+    ['version notice', compactDraftWithStatusScreen.replace('⏵⏵ bypass permissions on (shift+tab to cycle)', '• updated to 2.1.351 · /changelog')],
+  ])('blocks final Enter and cleanup when only the composer status displays completion above the %s', async (_label, draft) => {
     (driver as any).timings.maintenanceTimeoutMs = 10_000;
     let clears = 0;
     const writes = useRealWriter(data => {
-      if (data.includes('/compact')) output(screen(`✻ Compacting conversation…\nesc to interrupt\n${compactDraftWithStatusScreen.replace('Context status one', '✻ Cooked for 1s')}`));
+      if (data.includes('/compact')) output(screen(`✻ Compacting conversation…\nesc to interrupt\n${draft.replace('Context status one', '✻ Cooked for 1s')}`));
       if (data === '\x15') { clears++; output(screen(idleScreen)); }
     });
     const { pending } = await armCompact();

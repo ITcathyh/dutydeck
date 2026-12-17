@@ -18,7 +18,7 @@ const claudeAutoMemoryOffDefaults = (env: Record<string, string>): Record<string
 
 function maintenanceStatusEvidenceLines(lines: string[]): string[] {
   const footer = claudeModeFooterIndex(lines);
-  if (!/^(?:(?:⏵⏵|⏸) [a-z ]+ on\b|\? for shortcuts\b|paste again to expand\b)/.test(lines[footer] ?? '')) return lines;
+  if (footer < 3) return lines;
   for (let statusRows = 0; statusRows <= 2; statusRows++) {
     const border = footer - statusRows - 1;
     if (border >= 2 && matchingClaudeComposerBorders(lines[border - 2], lines[border])

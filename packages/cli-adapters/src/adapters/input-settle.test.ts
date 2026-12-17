@@ -186,6 +186,8 @@ describe('Claude composer ownership around the first terminal write', () => {
   const box = (draft = '', status: string[] = []) => [
     '──────────', `❯${draft ? ` ${draft}` : ''}`, '──────────', ...status, '? for shortcuts',
   ].join('\n');
+  const updatedBox = (draft = '') => box(draft, ['[model] │ workspace', 'Context ░░░░░░░░░░ 0%'])
+    .replace('? for shortcuts', '  • updated to 2.1.351 · /changelog');
   const palette = '──────────\n❯ /compact\n──────────\n/compact  Free up context by summarizing the conversation so far\n/clear  Clear conversation';
 
   class ComposerBackend implements PtyLike {
@@ -267,6 +269,7 @@ describe('Claude composer ownership around the first terminal write', () => {
     ['permission footer', box().replace('? for shortcuts', '⏵⏵ bypass permissions on (shift+tab to cycle)')],
     ['two statusLine rows', box('', ['Context 18%', 'custom status'])],
     ['transient paste expansion hint', box().replace('? for shortcuts', 'paste again to expand')],
+    ['version notice in place of the mode footer', updatedBox()],
   ])('accepts the %s immediately before writing', async (_name, screen) => {
     const backend = new ComposerBackend(screen);
     backend.onWrite = data => {
@@ -546,6 +549,26 @@ describe('Claude composer ownership around the first terminal write', () => {
     backend.onWrite = data => { if (data === prompt) backend.screen = box(prompt); };
     await finish(writeClaudeFamilyInput(backend, prompt));
     expect(backend.writes).toEqual([prompt, 'Enter']);
+  });
+
+  it('finishes a multiline write when the version notice replaces the mode footer before a soft Enter', async () => {
+    const backend = new ComposerBackend();
+    let draft = '';
+    backend.onWrite = data => {
+      if (data === 'Enter' && !draft.endsWith('\\')) return;
+      draft = data === 'Enter' ? draft.slice(0, -1) + '\n' : draft + data;
+      backend.screen = draft === 'first' ? box(draft) : updatedBox(draft);
+    };
+    await finish(writeClaudeFamilyInput(backend, 'first\nsecond'));
+    expect(draft).toBe('first\nsecond');
+    expect(backend.writes).toEqual(['first', '\\', 'Enter', 'second', 'Enter']);
+  });
+
+  it('still requires an exact version notice and the current owned draft', () => {
+    expect(ownedClaudeComposer(updatedBox('first') + ' Extra text', 'first')).toBe(false);
+    expect(ownedClaudeComposer(updatedBox('first').replace('2.1.351', 'unknown'), 'first')).toBe(false);
+    expect(ownedClaudeComposer(updatedBox('first changed'), 'first')).toBe(false);
+    expect(ownedClaudeComposer(updatedBox('first').replace('[model] │ workspace', 'Enter to confirm'), 'first')).toBe(false);
   });
 
   it('continues a multiline write when the updater reports failure below the mode footer', async () => {

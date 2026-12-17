@@ -233,15 +233,18 @@ const emptyComposerLine = (lines: string[], index: number) => lines[index] === '
 const MODE_FOOTER_RE = /^(?:(?:⏵⏵|⏸) [a-z ]+ on\b|\? for shortcuts\b|paste again to expand\b)/;
 export function claudeModeFooterIndex(lines: string[]): number {
   const last = lines.at(-1) ?? '';
-  return lines.length - (/^✔ /.test(last) || last === '✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code' ? 2 : 1);
+  // Claude 2.1.351 的版本提示会短暂替换模式栏。
+  if (/^• updated to \d+\.\d+\.\d+ · \/changelog$/.test(last)) return lines.length - 1;
+  const footer = lines.length - (/^✔ /.test(last) || last === '✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code' ? 2 : 1);
+  return MODE_FOOTER_RE.test(lines[footer] ?? '') ? footer : -1;
 }
 /**
- * 屏幕底部是当前的空输入框：分隔线、空的 ❯、同样的分隔线，之后可有最多两行自定义 statusLine，再接权限模式状态栏及最多一行已知的更新通知。
+ * 屏幕底部是当前的空输入框：分隔线、空的 ❯、同样的分隔线，之后可有最多两行自定义 statusLine，再接已识别的页脚。
  * 只认底部这一个框，历史里的 ❯、没提交的草稿、页脚之后的正文都不算。
  */
 function emptyComposerAtBottom(lines: string[]): boolean {
   const footer = claudeModeFooterIndex(lines);
-  if (footer < 3 || !MODE_FOOTER_RE.test(lines[footer]!)) return false;
+  if (footer < 3) return false;
   for (let statusRows = 0; statusRows <= 2; statusRows++) {
     const border = footer - statusRows - 1;
     if (border < 2 || !matchingClaudeComposerBorders(lines[border - 2], lines[border])
@@ -288,7 +291,7 @@ function ownedMinimalComposer(lines: string[], expected: string, final: boolean,
 
 function ownedComposerAtBottom(lines: string[], expected: string, final: boolean, rows = lines, wrapWidths?: number[]): boolean {
   const footer = claudeModeFooterIndex(lines);
-  if (footer < 3 || !MODE_FOOTER_RE.test(lines[footer]!)) return false;
+  if (footer < 3) return false;
   for (let statusRows = 0; statusRows <= 2; statusRows++) {
     const bottom = footer - statusRows - 1;
     if (bottom < 2 || !/^─{8,}$/.test(lines[bottom]!)) continue;
@@ -343,7 +346,7 @@ function ownedCompactPaletteAtBottom(lines: string[]): boolean {
 
 function ownedCompactCommandMenuAtBottom(lines: string[]): boolean {
   const footer = claudeModeFooterIndex(lines);
-  if (!MODE_FOOTER_RE.test(lines[footer] ?? '')) return false;
+  if (footer < 0) return false;
   let selected = -1;
   for (let index = lines.length - 1; index >= 0; index--) {
     if (/^❯ \/compact +Free up context by summarizing the conversation so far$/.test(lines[index] ?? '')) { selected = index; break; }
