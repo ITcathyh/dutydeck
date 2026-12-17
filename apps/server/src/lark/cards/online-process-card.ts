@@ -121,7 +121,8 @@ export class OnlineProcessCard {
             if (this.elements?.length) {
               const elements = patchRejectedCardDelta(this.elements, pending.input.elements as LarkCardElement[] | undefined);
               try {
-                await this.options.service.update({ ...pending.input, beforeSend, elements, markdown: undefined });
+                await this.options.service.update({ ...pending.input, beforeSend, elements, markdown: undefined,
+                  onPublishedProgress: progress => pending.input.onPublishedProgress?.(progress, true) });
                 delivered = true;
                 lastError = undefined;
                 successfulElements = elements;

@@ -2,6 +2,8 @@
 
 > [← Back to README](../../README.en.md) · [All docs](../../README.en.md#docs) · [简体中文](../zh/troubleshooting.md)
 
+If Lark history cannot be read, follow the message to check bot membership, visibility of the source message or topic, or the bot credentials and connection. When the app is explicitly missing a permission, ask the admin to verify the listed scope and use the existing `/repair` confirmation, then retry the original read. If the cause is unknown, start by checking access to the source conversation. Retry temporary failures later.
+
 ## Known Limits <a id="known-limits"></a>
 
 - **Allow rules in your local `~/.claude/settings.json` bypass Lark per-action approval.** Claude terminal sessions from Lark start in `default` mode, but `permissions.allow` rules still apply, and matching actions never produce an approval card. Clear those rules if you need strict per-action approval.

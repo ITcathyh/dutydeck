@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { WorkItem, WorkTemplate } from '@dutydeck/shared';
+import { permissionOperation, type WorkItem, type WorkTemplate } from '@dutydeck/shared';
 import { WorkItemsPanel } from './WorkItemsPanel';
 import { api, type Agent, type Session } from '../api';
 
@@ -259,7 +259,7 @@ describe('WorkItemsPanel', () => {
   it.each([['批准此操作', 'approve'], ['拒绝此操作', 'reject']])('submits only the explicit permission choice %s and refreshes pending requests', async (label, answer) => {
     const pending = deferred<Response>();
     const running = item({ status: 'running', steps: [{ id: 'research', status: 'running', attempts: [] }] });
-    let requests = [{ stepId: 'research', sessionId: 'child1', taskId: 'task1', requestId: 'req1', kind: 'permission', text: '允许读取指定材料目录？' }];
+    let requests = [{ stepId: 'research', sessionId: 'child1', taskId: 'task1', requestId: 'req1', kind: 'permission', text: '允许读取指定材料目录？', operation: permissionOperation('acp_tool_call', 'read', { path: 'config.json' }, []) }];
     const posts: any[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (init?.method) { posts.push({ url: String(url), body: JSON.parse(String(init.body)) }); return pending.promise; }
@@ -267,6 +267,7 @@ describe('WorkItemsPanel', () => {
     });
     const view = mount(); await view.open();
     expect(await screen.findByText('允许读取指定材料目录？')).toBeTruthy();
+    expect(screen.getByText(/资源：config\.json/)).toBeTruthy();
     expect(posts).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: label }));
     expect(posts).toEqual([{ url: '/api/sessions/s1/work-items/w1/respond', body: { stepId: 'research', taskId: 'task1', requestId: 'req1', kind: 'permission', answer } }]);
@@ -276,6 +277,29 @@ describe('WorkItemsPanel', () => {
     requests = [];
     await act(async () => pending.resolve(response({ ok: true })));
     await waitFor(() => expect(screen.queryByRole('button', { name: '批准此操作' })).toBeNull());
+  });
+
+  it.each([
+    ['legacy', undefined],
+    ['truncated', permissionOperation('acp_tool_call', 'execute', { command: `pnpm test -- ${'x'.repeat(1300)}` }, [])]
+  ])('offers only rejection for a %s permission request', async (_, operation) => {
+    const running = item({ status: 'running', steps: [{ id: 'research', status: 'running', attempts: [] }] });
+    const request = { stepId: 'research', sessionId: 'child1', taskId: 'task1', requestId: 'req1', kind: 'permission', text: '允许执行测试？', operation };
+    const posts: { url: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (init?.method) {
+        posts.push({ url: String(url), body: JSON.parse(String(init.body)) });
+        return response({ ok: true });
+      }
+      return response(String(url).endsWith('/requests') ? (posts.length ? [] : [request]) : { items: [running], templates: [] });
+    });
+    const view = mount(); await view.open();
+    expect(await screen.findByText(/操作或范围未完整展示/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '批准此操作' })).toBeNull();
+    expect(posts).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: '拒绝此操作' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '拒绝此操作' })).toBeNull());
+    expect(posts).toEqual([{ url: '/api/sessions/s1/work-items/w1/respond', body: { stepId: 'research', taskId: 'task1', requestId: 'req1', kind: 'permission', answer: 'reject' } }]);
   });
 
   it('shows native question fetch errors and sends only the typed answer for the current request', async () => {

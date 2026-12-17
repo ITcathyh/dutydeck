@@ -524,6 +524,60 @@ describe('Agent group collaboration domain service', () => {
     });
   });
 
+  it.each([
+    { http: 403, payload: { msg: 'Forbidden', error: { console_url: 'https://example.invalid/auth' } }, reason: 'access_denied', status: 403 },
+    { http: 403, payload: { code: 230027, msg: 'Lack of permission' }, reason: 'access_denied', status: 403 },
+    { http: 403, payload: { code: 230002, msg: 'Forbidden' }, reason: 'bot_not_in_chat', status: 403 },
+    { http: 400, payload: { code: 230050, msg: 'Forbidden' }, reason: 'message_unavailable', status: 404 },
+    { http: 403, payload: { code: 99991663, msg: 'Forbidden' }, reason: 'credentials', status: 401 },
+    { http: 429, payload: { code: 99991400 }, reason: 'temporary_failure', status: 503 },
+    { http: 403, payload: { code: 99991679, error: { permission_violations: [{ type: 'action_scope_required', subject: 'im:message:readonly' }] } }, reason: 'access_denied', status: 403 },
+  ])('explains a history error as $reason ($http) without prescribing scope changes', async ({ http, payload, reason, status }) => {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes('/tenant_access_token/')) return Response.json({ code: 0, tenant_access_token: 'fake-token' });
+      expect(url.pathname).toBe('/open-apis/im/v1/messages');
+      return Response.json(payload, { status: http });
+    });
+    const { tools, token } = await setup({}, undefined, undefined, 'oc_group', 'ses_lark', { clientFactory: undefined, fetcher, env: { LARK_API_RETRY_MAX_ATTEMPTS: '0' } });
+    const error = await tools.messages(token).catch(value => value as AgentGroupToolError);
+    expect(error).toMatchObject({ code: 'GROUP_TOOL_LARK_ERROR', statusCode: status, details: { reason } });
+    const rendered = JSON.stringify((error as AgentGroupToolError).response());
+    if (reason === 'access_denied' && http === 403 && !('code' in payload)) expect(rendered).toContain('历史读取被拒，原因待核对');
+    expect(rendered).not.toMatch(/im:message:readonly|im:chat:read|\/repair|example\.invalid/);
+  });
+
+  it.each([undefined, 'action_scope_required'])('reports the single structured missing scope (%s) and rechecks the same read', async type => {
+    const reads: string[] = [];
+    let allowed = false;
+    const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes('/tenant_access_token/')) return Response.json({ code: 0, tenant_access_token: 'fake-token' });
+      expect(url.pathname).toBe('/open-apis/im/v1/messages');
+      expect(init?.method).toBe('GET');
+      reads.push(url.pathname + url.search);
+      return allowed ? Response.json({ code: 0, data: { items: [], has_more: false } })
+        : Response.json({
+          code: 99991672, msg: 'Access denied. One of the following scopes is required: [im:chat:read]',
+          error: { permission_violations: [
+            { type, subject: 'im:message:readonly' }, { type, subject: 'im:message:readonly' },
+            { type: 'user_scope_required', subject: 'im:chat:read' },
+          ] },
+        }, { status: 403 });
+    });
+    const { tools, token } = await setup({}, undefined, undefined, 'oc_group', 'ses_lark', { clientFactory: undefined, fetcher, env: {} });
+    const error = await tools.messages(token, { limit: 3 }).catch(value => value as AgentGroupToolError);
+    expect(error).toMatchObject({
+      code: 'GROUP_TOOL_AUTHORIZATION_REQUIRED', statusCode: 403,
+      details: { reason: 'app_scope_missing', requiredScopes: ['im:message:readonly'], instruction: expect.stringContaining('/repair') },
+    });
+    expect(JSON.stringify((error as AgentGroupToolError).response())).not.toContain('im:chat:read');
+    expect(reads).toHaveLength(1);
+    allowed = true;
+    await expect(tools.messages(token, { limit: 3 })).resolves.toMatchObject({ chatId: 'oc_group', messages: [] });
+    expect(reads).toEqual([reads[0], reads[0]]);
+  });
+
   it('can deliberately reply inside a topic or start an independent group message', async () => {
     const current = fakeClient();
     const { tools, token } = await setup({ cli_current: current });

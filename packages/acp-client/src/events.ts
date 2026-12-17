@@ -1,5 +1,5 @@
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
-import { claudeRateLimits, permissionDisplayText } from '@dutydeck/shared';
+import { claudeRateLimits, permissionDisplayText, permissionOperation } from '@dutydeck/shared';
 import { eventContentText, normalizeEventContent } from '@dutydeck/shared';
 
 const RISK_TEXT_MAX_DEPTH = 64;
@@ -68,21 +68,33 @@ export function normalizeAcpxEvent(input: unknown): NormalizedDriverEvent | unde
   if (kind === 'status') return { type: 'status', data: { state: event.text ?? event.state ?? 'running', ...event } };
   return { type: 'raw_terminal', data: { text: JSON.stringify(input) }, raw: JSON.stringify(input) };
 }
-export function permissionFacts(tool: any, secrets: string[] = []) {
+// acpx falls back from *_once to *_always. Only an unambiguous native choice can represent a single decision.
+export function onceOption(options: unknown, kind: 'allow_once' | 'reject_once'): string | undefined {
+  if (!Array.isArray(options)) return;
+  const matches = options.filter(option => option?.kind === kind);
+  const id = matches[0]?.optionId;
+  if (matches.length !== 1 || typeof id !== 'string' || !id || id !== id.trim() || /[\x00-\x1f\x7f]/.test(id)) return;
+  if (options.some(option => option !== matches[0] && typeof option?.optionId === 'string' && option.optionId.trim() === id)) return;
+  return id;
+}
+
+export function permissionFacts(tool: any, secrets: string[] = [], allowOnce = !!onceOption(tool?.options, 'allow_once')) {
   const input = tool?.rawInput ?? tool?.input;
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const clean = (value: unknown, limit?: number) => permissionDisplayText(value, secrets, limit);
-  const cwd = clean(fields.cwd ?? fields.workdir ?? fields.working_directory);
-  const resource = clean(fields.path ?? fields.file_path ?? fields.url ?? tool?.locations?.[0]?.path);
-  const rawCommand = fields.command ?? fields.cmd;
-  const command = clean(rawCommand);
-  // 展示文本与字符串原文逐字相同，说明没有被脱敏、截断或去掉控制字符；数组形式的命令没有展示文本。
-  const commandExact = typeof rawCommand === 'string' && command !== '' && command === rawCommand;
-  // 审批卡的意图摘要按执行端声明的工具类别拼；涉及多个文件时带上数量。
-  const kind = clean(tool?.kind, 40);
-  const resourceCount = Array.isArray(tool?.locations) && tool.locations.length > 1 ? tool.locations.length : undefined;
+  const locations = tool?.locations;
+  const targets = Array.isArray(locations) ? [...locations] : [];
+  let unsupported = locations != null && !Array.isArray(locations) || tool?.content != null && !Array.isArray(tool.content);
+  if (Array.isArray(tool?.content)) {
+    const paths = new Set(targets.map(location => location?.path));
+    for (const part of tool.content) {
+      if (part?.type !== 'diff' || typeof part.path !== 'string' || !part.path.trim() || tool.kind !== 'edit') unsupported = true;
+      else if (!paths.has(part.path)) { paths.add(part.path); targets.push({ path: part.path }); }
+    }
+  }
+  const operation = permissionOperation('acp_tool_call', tool?.kind, input, secrets, targets);
+  if (!allowOnce || unsupported) operation.disclosure = 'unsupported';
   return {
-    title: clean(fields.description) || clean(tool?.title) || 'Agent 请求执行受控操作',
-    ...(cwd || resource || command || kind ? { operation: { source: 'acp_tool_call' as const, ...(kind ? { kind } : {}), ...(cwd ? { cwd } : {}), ...(resource ? { resource, ...(resourceCount ? { resourceCount } : {}) } : {}), ...(command ? { command, ...(commandExact ? { commandExact: true as const } : {}) } : {}) } } : {})
+    title: permissionDisplayText(fields.description, secrets) || permissionDisplayText(tool?.title, secrets) || 'Agent 请求执行受控操作',
+    operation
   };
 }

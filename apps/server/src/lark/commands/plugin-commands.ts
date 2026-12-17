@@ -23,6 +23,10 @@ export function larkPluginCommandHelp(context: { botAppId: string; cwd?: string 
   return registry?.list(context).map(describePluginCommand) ?? [];
 }
 
+export function legacyBtwCommands(context: { botAppId: string; cwd?: string }) {
+  return registry?.list(context).filter(command => command.name === 'btw').map(command => '/' + command.qualifiedName) ?? [];
+}
+
 export function resolveLarkPluginQuery(text: string, context: { botAppId: string; cwd?: string }) {
   const resolved = registry?.resolve(text, context, true);
   return resolved?.command.query ? resolved : undefined;

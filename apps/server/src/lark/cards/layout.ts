@@ -1,5 +1,8 @@
 import { collapsiblePanel, countCardComponents, clipCardField, countCodePoints, takeCodePoints } from '../../bots/card/card-elements.js';
-import type { LarkCardInput } from '../api/types.js';
+import { toolIcon, toolKindLabel, type TraceToolKind } from './tool-kind.js';
+import { sideUsage } from '../inbox/side-question.js';
+import { redactTraceText } from '../../platform/secret-redaction.js';
+import type { LarkCardInput, PublishedProgress } from '../api/types.js';
 import { cardLinkElements } from '../../bots/card-links.js';
 import { LarkServiceError } from '../../bots/errors.js';
 import {
@@ -54,6 +57,35 @@ const findCardElement = (elements: unknown, id: string): Record<string, unknown>
   }
   return undefined;
 };
+
+// 仅从实际发出的卡片选公开字段。标题也可能是命令、路径或被截断的片段，不能作为解释依据。
+export function publishedProgress(content: string): PublishedProgress {
+  const elements = JSON.parse(content).body?.elements;
+  const read = (id: string) => {
+    const value = findCardElement(elements, id)?.content;
+    if (typeof value !== 'string' || value.length > 400) return;
+    const text = value.replace(/<\/?font[^>]*>|\*\*/g, '').trim();
+    if (!text || text.length > 200 || redactTraceText(text) !== text
+      || /[<>\x00-\x1f\x7f@\/`\\]|&(?:lt|gt);|\.\.\.|…|\[REDACTED\]|运行命令[：:]|\b(?:token|password|secret|authorization)\b/i.test(text)) return;
+    return text;
+  };
+  const phase = read('current_title');
+  // 详细模式仅复述卡片图标对应的工具类别，绝不转抄工具参数、输入和输出。
+  const current = elements?.find((item: Record<string, unknown>) =>
+    item.tag === 'interactive_container' && String(item.element_id).startsWith('trace_group_'));
+  const records = findCardElement([current], 'current_records')?.elements ?? current?.elements;
+  const tool = Array.isArray(records) ? [...records].reverse().find(item => String(item.element_id).startsWith('trace_tool_')) : undefined;
+  const token = (tool?.header?.title ?? tool)?.icon?.token;
+  const kind = (Object.keys(toolKindLabel) as TraceToolKind[]).find(key => token === toolIcon(key));
+  const step = read('current_now') ?? (kind && `最近一步：${toolKindLabel[kind]}`);
+  const summary = read('background_work');
+  const details = findCardElement(elements, 'background_work_details')?.elements;
+  const lines = Array.isArray(details) && typeof details[0]?.content === 'string' ? details[0].content.split('\n') : [];
+  const published = lines.filter((line: string) =>
+    /^- (?:子 Agent|后台命令|监控) · (?:运行中|失败|到期，停止待确认|已完成|已停止|已终止|状态待确认)$/.test(line));
+  const background = summary && [summary, ...published].join('\n').length <= 200 ? [summary, ...published].join('\n') : summary;
+  return { ...(phase ? { phase } : {}), ...(step ? { step } : {}), ...(background ? { background } : {}) };
+}
 
 // 结果卡的长文只露出开头约 500 字，其余收进折叠面板。只在段落边界（代码块外的空行）切，
 // 表格内部没有空行，因此不会被切开。切出的两段拼起来与原文逐字相等——结果交付靠
@@ -627,7 +659,8 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       ...omissionElements,
       ...traceElements
     ]);
-    const otherElements = mainElements.filter(element => !processExternalClaimed.has(element));
+    const backgroundElements = mainElements.filter(element => element.element_id === 'background_work' || element.element_id === 'background_work_details');
+    const otherElements = mainElements.filter(element => !processExternalClaimed.has(element) && !backgroundElements.includes(element));
     const stepsText = metaTextOf(sourceElements, 'trace_steps');
     // 完成的回执收起时写「做了什么」（Agent 旁白）；没有旁白或不是完成态时仍是步骤计数。
     const summaryText = state === 'completed' ? metaTextOf(sourceElements, 'trace_summary') : '';
@@ -666,7 +699,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
         ...stages,
         ...omissionElements,
         // 「结果见单独的结果消息」不在这里重复，也不在没有下一条时乱说。
-        ...otherElements.filter(element => element.element_id !== 'trace_empty' && element.element_id !== 'launcher_recovery_note'),
+        ...otherElements.filter(element => element.element_id !== 'trace_empty' && element.element_id !== 'launcher_recovery_note' && element.element_id !== 'agent_handoffs'),
         ...(detailButton ? [detailButton] : detailLink ? [{ tag: 'markdown', content: detailLink, text_size: 'notation', text_align: 'right', margin: '0px' }] : [])
       ];
       const receipt = traceElements.length
@@ -676,6 +709,10 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       return [
         ...otherElements.filter(element => element.element_id === 'launcher_recovery_note'),
         receipt,
+        ...otherElements.filter(element => element.element_id === 'agent_handoffs'),
+        ...backgroundElements.map(element => element.element_id === 'background_work' && typeof element.content === 'string'
+          && !element.content.startsWith('截至 ') && !element.content.startsWith('最后已知状态')
+          ? { ...element, content: `最后已知状态 · ${element.content}` } : element),
         ...(traceElements.length ? [] : listed),
         ...(state === 'completed' ? [...attentionElements, ...actionRow([])] : [brandBadge])
       ];
@@ -689,6 +726,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       return [
         ...attentionElements,
         ...failure,
+        ...backgroundElements,
         ...settled(newestFirst(traceElements)),
         ...omissionElements,
         ...otherElements,
@@ -719,9 +757,15 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     return [
       ...(currentStage ? [currentStage] : []),
       ...attentionElements,
+      ...backgroundElements,
       ...newestFirst(historyGroups),
       ...omissionElements,
       ...otherElements,
+      ...(input.sideQuestionHelp && state === 'running' && !input.readOnly ? [
+        collapsiblePanel('side_question', { tag: 'markdown', content: '问一句' }, [
+          { tag: 'markdown', content: sideUsage, text_size: 'notation' }
+        ], { expanded: false })
+      ] : []),
       ...actionRow([
         userStatusFor(waitingForApproval).stopped ? (stoppedText ? grey(stoppedText) : '')
           : elapsedText && grey(`${state === 'queued' ? '排队等待' : '已运行'} ${elapsedText}`),
@@ -877,6 +921,9 @@ export function larkCardRequestBody(input: LarkCardInput, fields: Record<string,
   const lostResult = input.cardKind === 'result' && !input.cardBody && typeof output === 'string'
     && larkCardFinalOutputText(card.body.elements) !== larkCardShownResult(output);
   const body = { ...fields, content: JSON.stringify(card) };
-  if (cardBytes(body) > larkCardSafeLimits.bytes || countCardComponents(card) > larkCardSafeLimits.components || lostResult) throw new LarkServiceError('LARK_CARD_BUDGET_EXCEEDED', '卡片内容超过本地安全预算，请缩短内容或改用完整附件。', 400);
+  // 兜底卡可能只保留按钮。原申请或改动正文丢失时，禁止发出仍可提交决定的卡。
+  const lostDisclosure = input.elements?.some(element => typeof element.element_id === 'string' && /^(workflow_permission_details|workflow_diff_details)/.test(element.element_id)
+    && !card.body.elements.some(rendered => JSON.stringify(rendered) === JSON.stringify(element)));
+  if (lostDisclosure || cardBytes(body) > larkCardSafeLimits.bytes || countCardComponents(card) > larkCardSafeLimits.components || lostResult) throw new LarkServiceError('LARK_CARD_BUDGET_EXCEEDED', '卡片内容超过本地安全预算，请缩短内容或改用完整附件。', 400);
   return body;
 }

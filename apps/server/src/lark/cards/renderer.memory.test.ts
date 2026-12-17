@@ -69,7 +69,8 @@ it('does not merge an older input or an unpaired tool result', async () => {
 it('shows independent background work alongside the final answer', () => {
   const events = [{ type: 'text', data: { text: 'Launched' }, timestamp: at }, { type: 'status', data: { state: 'background_work', count: 2, mainTurnEnded: true, tasks: [] }, timestamp: at }] as AgentEvent[];
   const card = renderLarkResultElements(events);
-  expect(card.find(element => element.element_id === 'background_work')?.content).toBe('主回合已结束 · 后台子任务运行中（2）');
+  expect(card.find(element => element.element_id === 'background_work')?.content).toMatch(/^截至 .+ · 本会话后台子任务运行中（2）$/);
+  expect(card.some(element => element.element_id === 'background_work_details')).toBe(false);
   expect(card.find(element => element.element_id === 'final_output')?.content).toBe('Launched');
 });
 it('shows bounded capacity waiting and keeps a recovered failure out of the completed result', () => {

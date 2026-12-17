@@ -46,7 +46,7 @@ export class LarkTurnRelaunch {
       || !saved.scope_id || saved.scope_id.startsWith('message:') || (saved.turn ?? 0) !== turn) return undefined;
     const raw = await this.state.workflowOptions.store.get(`lark.inbox.${appId}.${taskId}`);
     const inbox = raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
-    if (!inbox || inbox.state !== 'accepted' || inbox.sessionId !== mapping.sessionId || inbox.event.chatId !== saved.chat_id) return undefined;
+    if (!inbox || inbox.state !== 'accepted' || inbox.lineage?.review || inbox.sessionId !== mapping.sessionId || inbox.event.chatId !== saved.chat_id) return undefined;
     return { mapping, saved, inbox, runtimeTaskId: saved.runtime_task_id };
   }
 
@@ -169,6 +169,9 @@ export class LarkTurnRelaunch {
       let silenced = false;
       let cancelled = alreadyCancelled;
       try {
+        const raw = await store.get(`lark.inbox.${claim.appId}.${claim.taskId}`);
+        const original = raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
+        if (original?.lineage?.review) throw new Error('请回源话题发送 /agents 重新确认复核。');
         // 对账按一轮开始时的快照工作：旧任务取消之后，它会把「已取消」补发成结果卡。
         // 先打标记、再等在途的那一轮对账结束，之后开始的对账都会跳过这一轮。
         // 重投由重投记录挡住对账，不打转交标记：半路重启时对账还要读得到这一轮，才能接着做完。
@@ -188,8 +191,7 @@ export class LarkTurnRelaunch {
         if (!session) throw new Error('原会话已不存在。');
         await this.state.runtime.trackMatterSession?.(session.id, { sourceSessionId: claim.sessionId, relation: 'retry', title: saved.prompt });
         if (!resumed && session.id !== bound && !persisted.some(item => item.id === session!.id)) created = session;
-        const raw = await store.get(`lark.inbox.${claim.appId}.${claim.taskId}`);
-        inbox = raw ? await this.parts.core.inbox.adoptAccepted(JSON.parse(raw) as LarkInboxRecord) : undefined;
+        inbox = original ? await this.parts.core.inbox.adoptAccepted(original) : undefined;
         if (!inbox) throw new Error('原请求记录已被其他流程接手。');
         // 旧轮次的订阅与心跳就此作废：取消事件回来时，不能再给旧卡补一张「已取消」。
         if (previous) { previous.turn += 1; silenced = true; }

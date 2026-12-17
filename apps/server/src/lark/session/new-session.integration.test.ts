@@ -12,6 +12,7 @@ import type { AgentConfig, AgentEvent, ChannelMappingRepository, PolicyAction, S
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { explicitFinalContext, sendExplicitFinal } from '../delivery/explicit-final.js';
 import { larkCardChannel } from '../coordinator/core.js';
@@ -612,8 +613,16 @@ describe('managed first-turn recovery authorization', () => {
     expect(h.runtime.start).not.toHaveBeenCalled();
     expect(h.runtime.send).not.toHaveBeenCalled();
     expect(h.dispatch).not.toHaveBeenCalled();
-    expect(await inbox.lookup(h.config.appId, event.messageId)).toMatchObject({ state: 'failed' });
-    expect(h.service.reply).toHaveBeenCalledWith(expect.objectContaining({ state: 'failed', markdown: expect.stringContaining('This action requires owner/admin authority') }));
+    expect(await inbox.lookup(h.config.appId, event.messageId)).toMatchObject({ state: 'failed', reason: 'access_denied', error: 'This action requires owner/admin authority' });
+    expect(h.service.reply).toHaveBeenCalledOnce();
+    const receipt = h.service.reply.mock.calls[0]![0];
+    expect(receipt).toMatchObject({ messageId: event.messageId, replyInThread: true, state: 'failed', retryable: false });
+    const card = JSON.stringify(buildLarkCard(receipt));
+    expect(card).toContain('请求未执行');
+    expect(card).toContain('只有机器人所有者或有权管理本群的管理员才能修改会话启动选项');
+    expect(card).not.toContain(h.config.workspace);
+    expect(card).not.toContain(scenario.flags(h.config.workspace!));
+    expect(card).not.toContain('"element_id":"retry"');
   });
 
   it.each(['started', 'bound'] as const)('reuses a %s session without rechecking its launch options', async stage => {

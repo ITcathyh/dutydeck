@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { makeId, type WorkspaceApprovalRule, type WorkspaceApprovalRuleRepository } from '@dutydeck/shared';
+import { makeId, workspaceApprovalIdPrefix, type WorkspaceApprovalRule, type WorkspaceApprovalRuleRepository } from '@dutydeck/shared';
 import { cachedStatement } from './statement-cache.js';
 
 /** v46：按工作区记住的审批规则，按机器人（app_id）隔离。工作区是目录的真实路径、机器人可能已删除，都不是表里的实体，所以没有外键。
@@ -26,9 +26,10 @@ export function createWorkspaceApprovalRuleRepository(db: Database.Database): Wo
       .all({ appId: filter.appId ?? null, workspace: filter.workspace ?? null }) as WorkspaceApprovalRule[],
     add: input => db.transaction(() => {
       const existing = find(input.appId, input.workspace, input.pattern);
-      if (existing) return existing;
+      if (existing?.id.startsWith(workspaceApprovalIdPrefix + '_')) return existing;
+      if (existing) cachedStatement(db, 'DELETE FROM workspace_approval_rules WHERE id=?').run(existing.id);
       cachedStatement(db, 'INSERT INTO workspace_approval_rules(id,app_id,workspace,pattern,created_by,created_at) VALUES (?,?,?,?,?,?)')
-        .run(makeId('war'), input.appId, input.workspace, input.pattern, input.createdBy, new Date().toISOString());
+        .run(makeId(workspaceApprovalIdPrefix), input.appId, input.workspace, input.pattern, input.createdBy, new Date().toISOString());
       return find(input.appId, input.workspace, input.pattern)!;
     }).immediate(),
     remove: id => cachedStatement(db, 'DELETE FROM workspace_approval_rules WHERE id=?').run(id).changes > 0

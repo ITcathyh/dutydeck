@@ -16,7 +16,7 @@ const waiting = (requestId = id): LarkAppCreationJob => ({
   qrDataUrl: 'data:image/png;base64,qr', retryable: false,
   createdAt: '2026-09-13T00:00:00.000Z', updatedAt: '2026-09-13T00:00:00.000Z',
 });
-function renderPanel(onCreated = vi.fn(async (_appId: string) => {})) {
+function renderPanel(onCreated = vi.fn(async (_job: LarkAppCreationJob & { appId: string }) => {})) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const busy = vi.fn();
   const rendered = render(<QueryClientProvider client={client}><LarkAppCreationPanel onCreated={onCreated} onBusyChange={busy}/></QueryClientProvider>);
@@ -53,7 +53,7 @@ describe('one-click Lark app creation', () => {
     expect(screen.queryByRole('button', { name: '创建机器人' })).toBeNull();
     expect(JSON.parse(sessionStorage.getItem(pendingKey)!)).toEqual(request);
     await act(async () => { client.setQueryData(['lark-app-creation', request.requestId], { ...waiting(request.requestId), status: 'completed', appId: 'cli_created', botSaved: true }); });
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('cli_created', true, false, undefined));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ appId: 'cli_created', status: 'completed' })));
     await waitFor(() => expect(sessionStorage.getItem(pendingKey)).toBeNull());
     expect(onCreated).toHaveBeenCalledOnce();
     expect(document.body.textContent).not.toContain('appSecret');
@@ -109,7 +109,7 @@ describe('one-click Lark app creation', () => {
     vi.spyOn(api, 'larkAppCreationJob').mockResolvedValue({ ...waiting(), status: 'failed', appId: 'cli_existing', botSaved: true, retryable: false, error: '发布结果尚未确认' });
     const { onCreated } = renderPanel();
     await user.click(await screen.findByRole('button', { name: '继续配置已创建的机器人' }));
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('cli_existing', false, false, undefined));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ appId: 'cli_existing', status: 'failed' })));
     expect(screen.queryByRole('button', { name: '重试本次创建' })).toBeNull();
     expect(start).not.toHaveBeenCalled();
     expect(retry).not.toHaveBeenCalled();
@@ -140,7 +140,7 @@ describe('one-click Lark app creation', () => {
     expect(screen.queryByRole('button', { name: '已核对，开始新的创建' })).toBeNull();
     await waitFor(() => expect(busy).toHaveBeenLastCalledWith(false));
     await user.click(screen.getByRole('button', { name: '继续配置已创建的机器人' }));
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('cli_existing', true, true));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ appId: 'cli_existing', status: 'pending_review' })));
     expect(start).not.toHaveBeenCalled();
     expect(retry).not.toHaveBeenCalled();
   });

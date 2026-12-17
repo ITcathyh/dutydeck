@@ -17,12 +17,12 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { type PersistedLarkCardTask } from '../coordinator/coordinator.js';
-import { larkBotsConfigKey, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
+import { larkBotsConfigKey, larkExecutionIdentity, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { LarkConfirmCards } from '../cards/confirm-cards.js';
-import { agentActionCommand, agentCommandHelp, agentCommandPlan } from './command.js';
+import { agentActionCommand, agentCommandHelp, agentCommandPlan, type LarkAgentViewName } from './command.js';
 import { parseBusyTriageResult } from '../coordinator/busy-triage.js';
 import { parseLarkNewSession } from '../session/new-session.js';
 
@@ -78,6 +78,7 @@ async function harness(workflow: Record<string, unknown> = {}, holdFirst = false
     update: vi.fn(async (input: any) => { cards.set(input.messageId, input); return { messageId: input.messageId }; }),
     addReaction: vi.fn(async (messageId: string, emojiType = 'OK') => ({ messageId, reactionId: `r_${messageId}_${emojiType}` })),
     deleteReaction: vi.fn(async () => {}), getUserEmails: vi.fn(async () => [] as string[]),
+    getMessageLink: vi.fn(async (id: string) => `https://example.test/messages/${id}`),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_mallory' }], hasMore: false })),
     listChatMessages: vi.fn(async () => ({ items: [] as any[], hasMore: false })),
     getMessageItems: vi.fn(async () => [] as any[])
@@ -164,6 +165,17 @@ describe('Agent 代发飞书命令', () => {
     expect(commandKeys().at(-1)).toBe(keys[2]);
   });
 
+  it('拒绝 Agent 代发 /btw，保持原轮次运行且不发回复', async () => {
+    const h = await busyHarness(false);
+    const before = h.sent();
+    const request = { sessionId: h.active.sessionId, taskId: h.active.task.id, actorId: 'ou_alice' };
+    for (const command of ['/btw', '/BTW 做到哪了']) {
+      await expect(h.coordinator.agentCommand({ ...request, command })).rejects.toMatchObject({ code: 'AGENT_COMMAND_USER_ONLY' });
+    }
+    expect(h.sent()).toBe(before);
+    expect(await h.runtime.getTasks(request.sessionId)).toEqual([expect.objectContaining({ id: request.taskId, status: 'running' })]);
+  });
+
   it('/new 先发确认卡；没权限的人点被拒，发起人点确认后在新会话里执行，新一轮挂在确认卡下', async () => {
     const h = await harness();
     const first = await h.result((await h.coordinator.handle(event('om_1', '帮我看看'), h.config), 'om_1'));
@@ -246,22 +258,36 @@ const automation = () => ({
 });
 
 describe('dutydeck agent 查看类', () => {
-  it('status、agents、tasks、queue、schedules、ci 都把结果交回给 Agent，对话里不多发卡', async () => {
+  it.each(['group', 'p2p'] as const)('status、agents、tasks、queue、schedules、ci 都把结果交回给 Agent，对话里不多发卡（%s）', async chatType => {
     const h = await harness({ automation: automation() });
-    const turn = await h.current();
+    const message = (id: string, text: string): LarkMessageEvent => chatType === 'group' ? event(id, text) : {
+      ...event(id, text), chatId: 'oc_private', chatType, threadId: undefined, rootId: undefined, mentions: [], content: JSON.stringify({ text })
+    };
+    const turn = await h.current(message('om_view_origin', '帮我看看'));
     const before = h.sent();
-    const view = (name: any, extra = {}) => h.coordinator.agentView({ ...turn, view: name, ...extra });
+    const view = (name: LarkAgentViewName, extra = {}) => h.coordinator.agentView({ ...turn, view: name, ...extra });
     const status = await view('status');
     expect(status).toMatchObject({ sessionId: turn.sessionId, agent: 'mock', workspace: h.config.workspace, state: expect.any(String), running: expect.any(Number), queued: 0, needsReview: 0 });
-    // 文本与 /status 卡片同一份。
     expect(status.text).toContain('**Agent**：mock');
-    expect(status.text).toContain(`**会话**：\`${turn.sessionId}\``);
+    if (chatType === 'group') {
+      expect(status.text).toContain('**工作区**：当前工作区（共享工作区）');
+      expect(status.text).not.toContain(h.config.workspace);
+      expect(status.text).not.toContain(turn.sessionId);
+      expect(status.text).not.toContain('**执行身份**');
+    } else {
+      expect(status.text).toContain(`**工作区**：${h.config.workspace}`);
+      expect(status.text).toContain(`**会话**：\`${turn.sessionId}\``);
+      expect(status.text).toContain(`**执行身份**：\`${larkExecutionIdentity()}\``);
+    }
     expect(await view('agents')).toMatchObject({ agents: [{ id: 'mock', name: 'Mock', default: true }], text: expect.stringContaining('Mock') });
     expect(await view('tasks', { page: 1 })).toMatchObject({ page: 1, totalPages: 1, total: 1, tasks: [{ taskId: turn.taskId, status: 'completed', agent: 'Mock' }] });
     expect(await view('queue')).toMatchObject({ queued: [], text: expect.stringContaining('当前没有待执行的指令') });
     expect(await view('schedules')).toMatchObject({ schedules: [{ id: 'sch_1', name: '晨报', enabled: false, when: expect.any(String) }], text: expect.stringContaining('晨报') });
     expect(await view('ci')).toMatchObject({ waits: [{ id: 'ci_1', repository: 'acme/app', status: 'waiting' }], webhookWaits: [], text: expect.stringContaining('acme/app') });
     expect(h.sent()).toBe(before);
+    await h.coordinator.handle(message('om_view_status', '/status'), h.config);
+    const receipt = chatType === 'group' ? h.repliesTo('om_view_status').at(-1) : h.service.send.mock.calls.at(-1)?.[0];
+    expect(receipt).toMatchObject({ taskName: '任务状态', markdown: status.text });
     expect(h.prompts).toHaveLength(1);
   });
 
@@ -562,8 +588,10 @@ describe('busy message triage through real runtime and confirmation cards', () =
     } finally { clock.mockRestore(); }
   });
 
-  it.each(['thread', 'chat'])('proposes a disabled schedule for the new sender at the current %s message, without dispatching', async mode => {
-    const h = await busyHarness(true, false, mode === 'chat');
+  it.each(['thread', 'chat', 'thread without a link'])('proposes a disabled schedule for the new sender without dispatching (%s)', async mode => {
+    const inThread = mode !== 'chat';
+    const h = await busyHarness(true, false, !inThread);
+    if (mode === 'thread without a link') h.service.getMessageLink.mockRejectedValueOnce(new Error('message link unavailable'));
     h.config.allowedUsers.push({ openId: 'ou_bob', name: 'Bob' } as any);
     await h.repos.config.set(larkBotsConfigKey, JSON.stringify([h.config]));
     const integration = createAutomationIntegration(h.repos, h.runtime, { authorize: async () => undefined } as any,
@@ -574,18 +602,26 @@ describe('busy message triage through real runtime and confirmation cards', () =
       scheduleRequests: { prepareDelivery: integration.prepareMessageDelivery, sendConfirmation: integration.sendScheduleRequest } });
     h.triage.mockResolvedValue(parseBusyTriageResult('{"kind":"command","action":"schedule.create","params":{"prompt":"看下 CI","cron":"0 9 * * *"}}'));
     const dispatch = vi.spyOn(h.runtime, 'dispatchRequest');
-    await h.receive('每天九点看下 CI', { senderOpenId: 'ou_bob', ...(mode === 'chat' ? { threadId: undefined, rootId: undefined } : {}) });
+    await h.receive('每天九点看下 CI', { senderOpenId: 'ou_bob', ...(!inThread ? { threadId: undefined, rootId: undefined } : {}) });
     const schedules = (await automation.listBySession(h.active.sessionId, 'ou_bob')).schedules;
     expect(schedules).toHaveLength(1);
     expect(schedules[0]).toMatchObject({ enabled: false, prompt: '看下 CI', trigger: { kind: 'cron', expression: '0 9 * * *' } });
     const record = JSON.parse((await h.repos.config.get(`session_automation/schedule/${schedules[0]!.id}`))!);
     expect(record.actorId).toBe('ou_bob');
     expect(JSON.parse((await h.repos.config.get(`automation.delivery-target.${record.id}`))!)).toMatchObject({
-      appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_busy_second', replyInThread: mode === 'thread'
+      appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_busy_second', replyInThread: inThread
     });
-    expect(h.repliesTo('om_busy_second')).toHaveLength(1);
-    expect(JSON.stringify(h.repliesTo('om_busy_second')[0])).toContain('按控制操作处理。');
-    expect(JSON.stringify(h.repliesTo('om_busy_second')[0])).toContain('dutydeck_schedule_enable');
+    const cards = h.repliesTo('om_busy_second');
+    expect(cards).toEqual([expect.objectContaining({ statusLabel: '未启用' })]);
+    const content = JSON.stringify(cards[0].elements);
+    expect(content).toContain('按控制操作处理。');
+    if (inThread) expect(h.service.getMessageLink).toHaveBeenCalledExactlyOnceWith('om_busy_second');
+    if (mode === 'thread without a link') {
+      expect(content).toContain('暂时无法获取计划回报话题链接');
+      expect(content).not.toContain('dutydeck_schedule_enable');
+    } else {
+      expect(content).toContain('dutydeck_schedule_enable');
+    }
     expect(dispatch).not.toHaveBeenCalled(); expect(h.prompts).toHaveLength(1);
     expect(await h.runtime.getTasks(h.active.sessionId)).toHaveLength(1);
   });

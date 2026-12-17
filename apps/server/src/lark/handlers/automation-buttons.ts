@@ -1,13 +1,14 @@
-import { parseLarkSourceId } from '@dutydeck/shared';
-import { executeScheduleCommand, scheduleRequestCard } from '../cards/schedule-command.js';
+import { RuntimeError, parseLarkSourceId } from '@dutydeck/shared';
+import { scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion, type LarkScheduleTarget } from '../cards/schedule-command.js';
+import { sha256Hex } from '../../platform/hash.js';
 import { readLarkConfig } from '../../bots/config.js';
-import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CallbackHandler } from './button-context.js';
 
 export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorOpenId, context, key }) => {
-  const verb = (key === 'dutydeck_schedule_enable' ? 'enable' : 'disable') === 'enable' ? '启用' : '停用';
+  const enabling = key === 'dutydeck_schedule_enable';
+  const verb = enabling ? '启用' : '停用';
   const scheduleId = (workflow[key] as string).trim();
-  if (!scheduleId || !context?.chatId || !operatorOpenId || !ctx.reconcileConfig) {
+  if (!scheduleId || !context?.chatId || !operatorOpenId || !ctx.reconcileConfig || enabling && !context.messageId) {
     return { type: 'error', content: `卡片已失效，无法${verb}计划。` };
   }
   const automation = ctx.automation;
@@ -15,50 +16,93 @@ export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorO
   const scheduleRecord = await automation.getSchedule(scheduleId);
   if (!scheduleRecord) return { type: 'warning', content: '当前话题没有此计划' };
 
-  // 核对回调所在的卡片、聊天是否和计划冻结的投递位置一致，防止跨会话改动他人的计划
-  const rawTarget = await ctx.store.get(`automation.delivery-target.${scheduleId}`);
-  type DeliveryTarget = { appId: string; chatId: string; replyMessageId?: string; messageId?: string; replyInThread?: boolean };
-  let target: DeliveryTarget | null = null;
-  try { target = JSON.parse(rawTarget ?? 'null'); } catch {}
-  if (!target || target.appId !== ctx.reconcileConfig.appId || target.chatId !== context.chatId) {
-    return { type: 'warning', content: `这张卡不属于这个计划，无法${verb}。` };
-  }
-  if (context.messageId && target.messageId && target.messageId !== context.messageId) {
+  const appId = ctx.reconcileConfig.appId;
+  const targetKey = `automation.delivery-target.${scheduleId}`;
+  const readTarget = async () => {
+    const raw = await ctx.store.get(targetKey);
+    if (!raw) return undefined;
+    let target: LarkScheduleTarget | null;
+    try { target = JSON.parse(raw); } catch { return undefined; }
+    if (!target || target.appId !== appId || target.chatId !== context.chatId
+      || context.messageId && target.messageId && target.messageId !== context.messageId) return undefined;
+    return { raw, target };
+  };
+  const matches = await readTarget();
+  if (!matches) return { type: 'warning', content: `这张卡不属于这个计划，无法${verb}。` };
+  const owner = await ctx.runtime.getSession(scheduleRecord.sessionId);
+  const origin = parseLarkSourceId(owner?.sourceId);
+  if (owner?.source !== 'lark' || origin.appId !== appId || origin.chatId !== context.chatId) {
     return { type: 'warning', content: `这张卡不属于这个计划，无法${verb}。` };
   }
 
-  const config = await readLarkConfig(ctx.store, ctx.reconcileConfig.appId);
+  const config = await readLarkConfig(ctx.store, appId);
   if (!config?.listening) return { type: 'warning', content: '机器人已停用，无法执行此操作。' };
-  if (!await ctx.isOperatorAllowed(config, operatorOpenId, context.chatId, scheduleRecord.sessionId)) {
+  if (!await ctx.isOperatorAllowed(config, operatorOpenId, context.chatId, scheduleRecord.sessionId)
+    || enabling && !await ctx.currentAccess(config, context.chatId, origin.chatType ?? 'group', operatorOpenId, 'task.view_result', scheduleRecord.sessionId)) {
     return { type: 'warning', content: '当前账号没有操作此任务的权限。' };
   }
+  const { sessionId } = scheduleRecord;
+  const originKey = context.messageId ? scheduleConfirmationKey(appId, context.messageId) : undefined;
+  const definition = () => automation.getScheduleDefinition(sessionId, scheduleId, operatorOpenId);
+  const redraw = async (stale: boolean) => {
+    if (!context.messageId || !originKey || !stale && workflow.card !== 'request') return;
+    const currentTarget = await readTarget();
+    if (!currentTarget?.target.replyMessageId?.startsWith('om_')) return;
+    const current = await definition();
+    if (current.deletedAt) return;
+    if (!await ctx.store.compareAndSet?.(originKey, undefined, scheduleId) && await ctx.store.get(originKey) !== scheduleId) return;
+    const { target } = currentTarget;
+    const link = target.replyInThread ? await ctx.service.getMessageLink(target.replyMessageId).catch(() => undefined) : undefined;
+    const card = scheduleRequestCard(current, target, link);
+    await ctx.service.update({ messageId: context.messageId, ...card });
+    return card;
+  };
+  const content = (schedule: { name: string; nextDueAt?: string }, enabled: boolean) =>
+    `「${schedule.name}」${enabled ? '已启用' : '已停用'}。${schedule.nextDueAt ? `\n下一次：${schedule.nextDueAt}` : ''}`;
+  const revision = workflow.revision;
+  const delivery = scheduleTargetVersion(matches.target);
+  const receiptKey = `lark.schedule_enable.${appId}.${sha256Hex(JSON.stringify([context.chatId, context.messageId, scheduleId, revision, delivery]))}`;
+  const replay = async () => {
+    const raw = await ctx.store.get(receiptKey);
+    return raw ? { type: 'success', content: content(JSON.parse(raw), true) } : undefined;
+  };
+  const refresh = async () => {
+    try {
+      const card = await redraw(true);
+      if (card) return { type: 'warning', content: card.elements.some(element => element.element_id === 'schedule_request_toggle')
+        ? '这张卡上的确认已过期。请核对卡片中的当前计划和回报位置后重新确认。'
+        : '暂时无法获取回报话题链接。请到实际回报话题核对位置后再启用。' };
+    } catch (error) { ctx.log.warn({ error, scheduleId }, '定时任务确认卡未能更新'); }
+    return { type: 'warning', content: '这张卡上的确认已过期。请通过计划管理入口核对当前计划和回报位置。' };
+  };
+  const updateCard = () => {
+    void redraw(false).catch(error => ctx.log.warn({ error, scheduleId }, '定时任务确认卡未能更新'));
+  };
   try {
-    const dummyEvent: LarkMessageEvent = {
-      messageId: context.messageId ?? '',
-      chatId: context.chatId,
-      chatType: context.chatId.startsWith('oc_') ? 'group' : 'p2p',
-      senderOpenId: operatorOpenId,
-      messageType: 'text',
-      content: '',
-      mentions: []
-    };
-    const content = await executeScheduleCommand(
-      automation,
-      ctx.store,
-      scheduleRecord.sessionId,
-      `${(key === 'dutydeck_schedule_enable' ? 'enable' : 'disable')} ${scheduleId}`,
-      dummyEvent,
-      config
-    );
-    // 确认卡原位改成新状态；结果卡上的「停用此计划」不重绘，结果正文保持原样。
-    if (workflow?.card === 'request' && context.messageId) {
-      const messageId = context.messageId, replyInThread = target.replyInThread === true;
-      void automation.listBySession(scheduleRecord.sessionId, operatorOpenId)
-        .then(({ schedules }) => { const schedule = schedules.find(item => item.id === scheduleId); return schedule && ctx.service.update({ messageId, ...scheduleRequestCard(schedule, replyInThread) }); })
-        .catch(error => ctx.log.warn({ error, scheduleId }, '定时任务确认卡未能更新'));
+    if (!enabling) {
+      const existing = await definition();
+      const schedule = await automation.updateSchedule(sessionId, scheduleId, { expectedRevision: existing.revision, enabled: false }, operatorOpenId);
+      updateCard();
+      return { type: 'success', content: content(schedule, false) };
     }
-    return { type: 'success', content };
+    // Older callbacks can only refresh. Versioned confirmations must come from the actual card this app sent or refreshed.
+    if (revision !== undefined && await ctx.store.get(originKey!) !== scheduleId) {
+      return { type: 'warning', content: '这张卡的确认无法核实，请回原话题发送 /schedule 查看当前计划。' };
+    }
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 || workflow.delivery !== delivery
+      || !matches.target.replyMessageId?.startsWith('om_') || matches.target.replyInThread && workflow.targetLinkShown !== true) return await refresh();
+    if ((await definition()).deletedAt) return await refresh();
+    const previous = await replay();
+    if (previous) return previous;
+    const schedule = await automation.confirmScheduleEnable(sessionId, scheduleId, revision, operatorOpenId, {
+      check: { key: targetKey, expected: matches.raw }, receiptKey
+    });
+    updateCard();
+    return { type: 'success', content: content(schedule, true) };
   } catch (error) {
+    if (error instanceof RuntimeError && error.code === 'SESSION_AUTOMATION_REVISION_CONFLICT' && enabling) {
+      return await replay() ?? await refresh();
+    }
     return { type: 'warning', content: error instanceof Error ? error.message : String(error) };
   }
 };

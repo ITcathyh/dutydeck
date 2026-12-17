@@ -2,11 +2,13 @@ import { appCreationFinished, appCreationQuery, queryKeys } from '../../queries'
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, QrCode } from 'lucide-react';
+import { larkAppSetupStatus } from '@dutydeck/shared';
 import { api, ApiError, type LarkAppCreationJob } from '../../api';
 import { imeCompositionHandlers, isImeKey } from '../../lib/ime';
 import { currentInstance, instanceHomePath } from '../../lib/instance';
 import { requestId } from '../../lib/request-id';
 import { Banner, Button, Field, Input, Spinner } from '../../ui/primitives';
+import { LarkAppSetupSummary } from './LarkAppSetupSummary';
 
 // Older pages kept one record for every instance in the tab, so such a record may belong to any of them.
 const legacyKey = 'dutydeck:lark-app-creation';
@@ -38,7 +40,7 @@ function initialRequest(): PendingRequest | undefined {
 }
 
 export function LarkAppCreationPanel({ onCreated, onBusyChange }: {
-  onCreated(appId: string, configured: boolean, pendingReview?: boolean, slashCommands?: LarkAppCreationJob['slashCommands']): Promise<void>;
+  onCreated(job: LarkAppCreationJob & { appId: string }): Promise<void>;
   onBusyChange(busy: boolean): void;
 }) {
   const qc = useQueryClient();
@@ -60,8 +62,8 @@ export function LarkAppCreationPanel({ onCreated, onBusyChange }: {
   });
   const finish = useMutation({
     mutationFn: async (appId: string) => {
-      if (job.data?.status === 'pending_review') await onCreated(appId, true, true);
-      else await onCreated(appId, job.data?.status === 'completed', false, job.data?.slashCommands);
+      if (!job.data) return;
+      await onCreated({ ...job.data, appId });
       forget();
     },
   });
@@ -116,6 +118,7 @@ export function LarkAppCreationPanel({ onCreated, onBusyChange }: {
       {state?.status === 'configuring' && <Spinner label="应用已创建，正在配置权限、事件和发布版本…"/>}
       {state?.status === 'completed' && <Banner tone="success">应用已创建并完成配置，正在打开 Agent 设置。</Banner>}
       {state?.status === 'pending_review' && <Banner tone="warning">应用已完成配置并提交发布，正在等待飞书管理员审核。可以继续选择 Agent，审核通过后生效。</Banner>}
+      {state && (state.setup || state.status === 'pending_review' || state.status === 'completed') && <LarkAppSetupSummary setup={state.setup ?? larkAppSetupStatus(state)} fromCreation/>}
       {state?.status === 'failed' && <Banner tone="danger">{state.error ?? '创建未完成'}{state.appId && <div className="mt-1">应用 {state.appId} 已创建，可继续处理这个应用。</div>}</Banner>}
       {state?.status === 'cancelled' && <p role="status" className="text-caption text-secondary">已取消创建，尚未创建飞书应用。</p>}
       {job.error && !state && (!missing

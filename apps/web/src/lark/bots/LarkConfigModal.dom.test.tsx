@@ -51,6 +51,7 @@ const collection = (overrides: Partial<LarkBotConfig> = {}): LarkConfig => ({
 
 function renderModal(config: LarkConfig = collection(), source: 'acp' | 'cli' | 'agent' | import('../../api').AgentModelsResult = 'acp', target?: import('../../lib/app-route').LarkSetupTarget, field?: string, onClose: () => void = () => {}) {
   vi.spyOn(api, 'larkConfig').mockResolvedValue(config);
+  if (!vi.isMockFunction(api.larkAppCreationSetup)) vi.spyOn(api, 'larkAppCreationSetup').mockResolvedValue({ setup: null });
   vi.spyOn(api, 'systemCapabilities').mockResolvedValue({ platform: 'linux', directoryPicker: false, filePicker: false });
   vi.spyOn(api, 'agentModels').mockResolvedValue(typeof source === 'object' ? source : { models: [], reasoningEfforts: [], source });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -756,16 +757,36 @@ describe('LarkConfigModal 会话记忆', () => {
 });
 
 describe('LarkConfigModal explicit selection', () => {
+  it('reads the saved creation result after a reload without starting another setup', async () => {
+    const read = vi.spyOn(api, 'larkAppCreationSetup').mockResolvedValue({
+      setup: { publication: 'published', messageReception: 'unverified', features: { pin: 'unavailable', urgent: 'configured', taskChannel: 'configured' }, slashCommands: 'configured' },
+    });
+    const start = vi.spyOn(api, 'createLarkApp');
+    const configure = vi.spyOn(api, 'startLarkOpenPlatformSetup');
+    renderModal(collection(), 'acp', { appId: bot.appId });
+    expect(await screen.findByText('应用已发布')).toBeTruthy();
+    expect(screen.getByText('接收消息待验证')).toBeTruthy();
+    expect(screen.getByText(/卡片置顶 不可用/)).toBeTruthy();
+    expect(screen.getByText('卡片加急 权限已配置')).toBeTruthy();
+    expect(screen.getByText('飞书任务智能体通道 权限已配置')).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith(bot.appId);
+    expect(start).not.toHaveBeenCalled();
+    expect(configure).not.toHaveBeenCalled();
+  });
+
   it('continues a submitted review directly to Agent settings and preserves the review notice', async () => {
     const id = '10000000-0000-4000-8000-000000000001';
     sessionStorage.setItem('dutydeck:lark-app-creation', JSON.stringify({ requestId: id, name: '测试机器人' }));
     const setup = vi.spyOn(api, 'startLarkOpenPlatformSetup');
     const save = vi.spyOn(api, 'saveLarkConfig');
-    vi.spyOn(api, 'larkAppCreationJob').mockResolvedValue({ id, name: '测试机器人', appId: bot.appId, botSaved: true, status: 'pending_review', retryable: false, createdAt: '2026-09-13T00:00:00Z', updatedAt: '2026-09-13T00:00:00Z' });
+    vi.spyOn(api, 'larkAppCreationJob').mockResolvedValue({ id, name: '测试机器人', appId: bot.appId, botSaved: true, status: 'pending_review', skippedScopes: ['im:message:urgent_app'], retryable: false, createdAt: '2026-09-13T00:00:00Z', updatedAt: '2026-09-13T00:00:00Z' });
     renderModal(collection(), 'acp', 'new');
     await userEvent.click(await screen.findByRole('button', { name: '继续配置已创建的机器人' }));
     await screen.findByText('默认 Agent');
     await screen.findByText('应用已提交发布，正在等待飞书管理员审核。可以先保存 Agent 设置，审核通过后生效。');
+    expect(screen.getByText('卡片置顶 待审核')).toBeTruthy();
+    expect(screen.getByText(/卡片加急 不可用/)).toBeTruthy();
+    expect(screen.queryByText('应用已发布')).toBeNull();
     expect(screen.queryByText(/自动配置尚未完成/)).toBeNull();
     expect(screen.queryByRole('button', { name: '自动配置' })).toBeNull();
     expect(setup).not.toHaveBeenCalled();
@@ -805,6 +826,9 @@ describe('LarkConfigModal explicit selection', () => {
     await screen.findByRole('heading', { name: '更新飞书 Bot：新助手' });
     await screen.findByText('默认 Agent');
     expect(screen.getByText(/原生斜杠命令菜单同步失败/)).toBeTruthy();
+    expect(screen.getByText('卡片置顶 未核实')).toBeTruthy();
+    expect(screen.getByText('卡片加急 未核实')).toBeTruthy();
+    expect(screen.getByText('飞书任务智能体通道 未核实')).toBeTruthy();
     expect(start).toHaveBeenCalledOnce();
     expect(save).not.toHaveBeenCalled();
     expect(screen.getByRole('switch', { name: '监听飞书消息' }).getAttribute('aria-checked')).toBe('true');

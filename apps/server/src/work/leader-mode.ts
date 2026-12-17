@@ -3,7 +3,7 @@ import { mkdir, open, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { backgroundSource, errorMessage as errorText, installationOwnerTaskActor, now as time, parseLarkSourceId, RuntimeError, type RepositoryBundle, type Session, type WorkItem, type WorkPlan, type TaskRecord } from '@dutydeck/shared';
+import { canApproveOperation, permissionDisclosureNotice, backgroundSource, errorMessage as errorText, installationOwnerTaskActor, now as time, parseLarkSourceId, RuntimeError, type RepositoryBundle, type Session, type WorkItem, type WorkPlan, type TaskRecord } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { RelayAskBroker } from '@dutydeck/relay';
 import { testRegexWithTimeout } from '@dutydeck/acp-client/regex-timeout';
@@ -439,6 +439,7 @@ export class LeaderModeService implements WorkItemRequestHooks {
     if (!config) return '群设置读不到，Leader 不代批';
     const facts = [request.text, ...Object.values(request.operation ?? {}).map(String)].join('\n');
     if (await testRegexWithTimeout(config.highRiskPattern || defaultHighRiskPattern, facts).catch(() => true)) return '命中高危规则，Leader 不代批';
+    if (!canApproveOperation(request.operation)) return permissionDisclosureNotice;
     const captured = capturedRiskPolicy(this.repos, record.parentTaskId);
     if (captured?.enabled && !captured.authorized) return '这个任务发起时没有高危授权（机器人发起的任务都是这样），Leader 不代批工具授权';
     if (!await this.options.authorizeInteraction(record.parentSessionId, record.actorId, 'high_risk.execute').catch(() => false)) return forbidden;

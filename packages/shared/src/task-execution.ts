@@ -167,7 +167,11 @@ export interface CommitResult {
   task?: ExecutionTask; attempt?: TaskAttempt; session: Session; events: AgentEvent[]; replayed: boolean; blockers: ExecutionBlocker[];
   accepted?: AcceptedTask;
 }
-export interface QueueOperationInput { operationId: string; actor: ExecutionActor; interrupt: boolean }
+export interface QueueOperationInput {
+  operationId: string; actor: ExecutionActor; interrupt: boolean;
+  /** null means the caller authorized reordering only while idle. */
+  expectedTarget?: AttemptRef | null;
+}
 /** A queued Task delivered through `_session/steering` into a submitted Attempt instead of its own turn. */
 export interface SteeringOperation extends SessionFence {
   operationId: string; taskId: string; target: AttemptRef; actor: ExecutionActor; controller: ExecutionController;
@@ -430,7 +434,7 @@ export const taskExecutionSchemas = {
   notSubmitted: z.object({ kind:z.literal('not_submitted'), outcome:z.enum(['failed','cancelled']), reason:id, submissionId:id.optional() }).strict(),
   manual: z.object({ kind:z.literal('manual'), outcome:z.enum(['completed','failed','interrupted','cancelled','unknown']), decision:decisionSchema, verifiedOutput:z.object({eventId:id,digest:executionDigestSchema}).strict().optional() }).strict(),
   position: z.enum(['front','back']),
-  queueOperation: z.object({ operationId:id, actor:executionActorSchema, interrupt:z.boolean() }).strict(),
+  queueOperation: z.object({ operationId:id, actor:executionActorSchema, interrupt:z.boolean(), expectedTarget:z.object({ taskId:id, attemptId:id }).strict().nullable().optional() }).strict(),
   steeringOperation: z.object({ operationId:id, actor:executionActorSchema, target:z.object({ taskId:id, attemptId:id }).strict() }).strict(),
   queueEvidence: z.object({ evidenceId:id, state:z.enum(['applied','blocked','obsolete']), reason:id, resourceChecks:resourceChecksSchema }).strict(),
   receipt: z.object({ submissionId:id, kind:z.literal('provider_accepted'), provider:id, receiptRef:id, digest:executionDigestSchema }).strict(),

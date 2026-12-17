@@ -27,7 +27,7 @@ import { ParticipationIntents } from './intents.js';
 import { ParticipationFactsReader, OWNED_TOPIC_REF, botNamesOf, memberFacts } from './facts.js';
 import type { GroupParticipationOptions, Pending, ObserveInput, Slot, ParticipationDispatcher, ParticipationTrustCheck, BotTurnGate } from './types.js';
 import { keyFor, teamContextTimeoutMs, HOUR_MS } from './types.js';
-import { BotTurnGuard } from './bot-turn-guard.js';
+import { BotTurnGuard, type BotTurnInput } from './bot-turn-guard.js';
 import { ParticipationFeedback, ADDRESSED_KIND } from './feedback.js';
 import { ParticipationResponders } from './responders.js';
 import { ParticipationReaders } from './readers.js';
@@ -133,6 +133,15 @@ export class LarkGroupParticipation {
   readonly confirmations: LarkConfirmCards;
 
   readonly scenarios: LarkScenarios;
+
+  async alarmBinding(appId: string, chatId: string) {
+    const config = await this.options.readConfig(appId, chatId);
+    if (!config?.listening) return;
+    const duty = await this.options.repository.getDuty({ appId, chatId });
+    if (duty.responder && duty.responder.appId !== appId) return;
+    const alarm = this.scenarios.direct(config, duty).find(({ entry }) => entry.builtin && entry.pack.id === 'alarm');
+    if (alarm?.binding.requesterId) return { ...alarm, revision: duty.revision };
+  }
 
   private readonly intents: ParticipationIntents;
 
@@ -310,7 +319,8 @@ export class LarkGroupParticipation {
     if (human) {
       parsedContent = await parseLarkMessageContent(event.messageType, event.content, { messageId: larkMessageAnchor(event) }).catch(() => undefined);
       const text = parsedContent?.text ?? '';
-      const result = await this.corrections(scope, event, config, text, input);
+      const result = event.messageType === 'interactive' || parsedContent?.commandPrefix !== undefined
+        ? { handled: false, intrusive: false } : await this.corrections(scope, event, config, text, input);
       if (result.handled) return { enabled: true, instructions: '', handled: true };
       intrusive = result.intrusive;
     } else if (bot && !self) {
@@ -458,7 +468,7 @@ export class LarkGroupParticipation {
     return this.botTurns.noteHumanMessage(appId, event);
   }
 
-  guardBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: { botOpenId?: string; participationWake?: boolean }): Promise<BotTurnGate> {
+  guardBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: BotTurnInput): Promise<BotTurnGate> {
     return this.botTurns.guardBotTurn(event, config, input);
   }
 

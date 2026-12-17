@@ -1,7 +1,12 @@
+import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import type { CoordinatorState } from './state.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import { validateLarkLaunchOptions, type LarkLaunchOptions } from '../session/new-session.js';
-import type { Session } from '@dutydeck/shared';
+import type { Session, TaskRecord } from '@dutydeck/shared';
+import type { LarkInboxRecord } from '../inbox/task-inbox.js';
+import type { ButtonResult } from '../handlers/button-context.js';
+import { readLarkRuntimeTask } from '../listener/runtime.js';
+import { larkCancelledBeforeSubmit, larkTurnRequest } from './turn-request.js';
 import { withTimeout } from '@dutydeck/shared';
 import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkServiceError } from '../api/client.js';
@@ -25,7 +30,7 @@ export class LarkDispatchFallback {
     private readonly parts: DispatchDependencies,
     private readonly calls:
       & Pick<LarkCoordinatorDispatch, 'currentTurnInterruptDenial' | 'runTurn'>
-      & Pick<LarkAcceptedTurns, 'failPendingInbox'>
+      & Pick<LarkAcceptedTurns, 'failPendingInbox' | 'readAcceptedTurn'>
   ) {}
 
   /**
@@ -41,7 +46,8 @@ export class LarkDispatchFallback {
         signal?.throwIfAborted();
         if (original.messageId === referenceId && original.chatId === event.chatId && !original.deleted
           && original.sender.type === 'user' && original.sender.idType === 'open_id' && original.sender.id === event.senderOpenId
-          && ['text', 'post', 'rich_text'].includes(original.messageType)) {
+          && ['text', 'post', 'rich_text'].includes(original.messageType)
+          && !await isSideMessage(original, appId, this.state.workflowOptions.store)) {
           const { prompt } = await parsePrompt({
             ...event, messageId: original.messageId, replyMessageId: undefined, messageType: original.messageType, content: original.rawContent,
             mentions: original.mentions.map(mention => ({
@@ -67,7 +73,7 @@ export class LarkDispatchFallback {
         order: 'desc'
       }, signal);
       signal?.throwIfAborted();
-      const messages = result.items
+      const messages = (await withoutSideMessages(result.items, appId, this.state.workflowOptions.store))
         .filter(item => item.messageId !== event.messageId && !item.deleted)
         .sort((a, b) => Number(a.createTime) - Number(b.createTime));
       if (!messages.length) return fallback;
@@ -116,6 +122,7 @@ export class LarkDispatchFallback {
       return false;
     };
     if (restored) return notRecovered('restored_turn');
+    if (task.inbox?.lineage?.review) return notRecovered('review_reconfirmation_required');
     if (/^(?:confirmation_|risk_approval_)/.test(task.inbox?.event.messageId ?? '')) return notRecovered('confirmation_original_session_required');
     if (task.launcherRecoveryAttempted) return notRecovered('already_attempted');
     if (!task.runtimeTaskId) return notRecovered('runtime_task_missing');
@@ -203,9 +210,105 @@ export class LarkDispatchFallback {
     }
   }
 
+  /** 接手已落库、入站记录还未绑定执行任务。要在恢复队列开始等待之前就接回原卡上的中断操作。 */
+  restoreQuotaHandoff(task: LarkTask) {
+    const record = task.inbox;
+    const source = record?.quotaSwitch;
+    if (!record || record.state !== 'received' || source?.status !== 'accepted' || record.turn !== source.turn + 1
+      || !record.fallbackFromSessionId || !record.request?.launchOptions?.automaticFallback || record.sessionId === record.fallbackFromSessionId) return;
+    const handover = this.quotaHandoff(task, record.fallbackFromSessionId, source);
+    task.quotaSwitch = handover.control;
+    return handover.finish;
+  }
+
+  /** 取消与接手各拿原先同一份 accepted 快照，不能让 update 把第二次写入合并到第一次的结果上。 */
+  private quotaHandoff(task: LarkTask, sessionId: string, source: { turn: number; taskId: string; attemptId: string }) {
+    const { event, config, group } = task;
+    const { turn, attemptId } = source;
+    const original = { ...task.inbox! };
+    const inbox = this.parts.core.inbox;
+    let finish!: () => void;
+    const dispatched = new Promise<void>(resolve => { finish = resolve; });
+    const stale = { type: 'warning', content: '交接状态已改变，请在最新任务卡上核对。' };
+    const cancelReplacement = async (actor: string, replacement: string, id: string) => {
+      if (replacement === sessionId || !await this.parts.core.isInterruptOperatorAllowed(config, actor, event.chatId, replacement, event.senderOpenId)) return stale;
+      const current = await readLarkRuntimeTask(this.state.runtime, replacement, id);
+      if (task.turn > turn + 1 || task.epoch !== (group.epoch ?? 0) || this.state.stopped) return stale;
+      if (current?.status === 'queued') {
+        await this.state.runtime.cancelQueued(replacement, id, actor);
+        return { type: 'success', content: '已取消兜底 Agent 的排队请求。' };
+      }
+      if (current?.status !== 'running' || !current.currentAttemptId) return stale;
+      const result = await this.state.runtime.interrupt(replacement, id, actor, undefined, current.currentAttemptId);
+      return result?.interrupted ? { type: 'success', content: '已请求中断兜底 Agent 接手的这一轮，停止情况以回执为准。' } : stale;
+    };
+    const cancel = async (actor: string): Promise<ButtonResult> => {
+      if (task.epoch !== (group.epoch ?? 0) || this.state.stopped || task.turn !== turn && task.turn !== turn + 1) return stale;
+      if (original.state === 'accepted') {
+        const cancelled = { ...original };
+        try {
+          await inbox.update(cancelled, { quotaSwitch: { ...source, status: 'cancelled' } });
+          task.inbox = cancelled;
+          task.interruptRequested = true;
+          task.retryable = false;
+          task.fallbackResultNote = '已取消切换到兜底 Agent，原会话是否停止仍待确认。';
+          return { type: 'success', content: task.fallbackResultNote };
+        } catch (error) {
+          const latest = (await inbox.reload(original))?.quotaSwitch;
+          if (latest?.status !== 'accepted' || latest.turn !== turn || latest.taskId !== source.taskId || latest.attemptId !== attemptId) {
+            this.state.log.warn({ error, taskId: task.id }, '未能确认取消交接');
+            return stale;
+          }
+        }
+      }
+      // 恢复时 received 也可能已经提交。写过会话后必须先按原轮次读账本，读不到可靠结果就不能按未提交取消。
+      const record = task.inbox;
+      if (record?.quotaSwitch?.status === 'accepted' && record.quotaSwitch.taskId === source.taskId && record.turn === turn + 1
+        && record.state === 'received' && !task.submissionStarted && !task.runtimeTaskId) {
+        if (record.sessionId) {
+          if (!record.request || !await this.state.runtime.getSession(record.sessionId)) return stale;
+          const accepted = this.calls.readAcceptedTurn(larkTurnRequest(record.sessionId, config.appId, event, record.turn, record.request.prompt));
+          if (accepted.mismatch || record.taskId && record.taskId !== accepted.task?.id) return stale;
+          if (accepted.task) return cancelReplacement(actor, record.sessionId, accepted.task.id);
+        }
+        // 读账本时 runTurn 也可能已经进入提交。最后一次检查和登记取消之间不能让出执行权。
+        if (!task.submissionStarted && !task.runtimeTaskId && !record.taskId && record.state === 'received' && task.inbox === record
+          && task.turn <= turn + 1 && task.epoch === (group.epoch ?? 0) && !this.state.stopped) {
+          task.cancelRequested = true;
+          task.contextReadAbort?.abort(new DOMException('Lark turn was cancelled', 'AbortError'));
+          await this.calls.failPendingInbox(task, larkCancelledBeforeSubmit);
+          return { type: 'success', content: '已交给兜底 Agent，已取消尚未提交的请求。' };
+        }
+      }
+      await dispatched;
+      const id = task.runtimeTaskId, replacement = task.sessionId;
+      if (!id || !replacement || task.turn !== turn + 1 || task.inbox?.quotaSwitch?.status !== 'accepted'
+        || task.inbox.quotaSwitch.taskId !== source.taskId || task.inbox.taskId !== id || task.inbox.sessionId !== replacement) return stale;
+      return cancelReplacement(actor, replacement, id);
+    };
+    let cancellation: Promise<ButtonResult> | undefined;
+    const control = { sessionId, ...source, cancel: (actor: string) => cancellation ??= cancel(actor).catch(error => {
+      this.state.log.warn({ error, taskId: task.id }, '停止额度切换未返回确认');
+      return stale;
+    }) };
+    const dispose = () => {
+      finish();
+      if (task.quotaSwitch === control) task.quotaSwitch = undefined;
+    };
+    return { control, finish: dispose, source, accept: async (patch: Pick<LarkInboxRecord, 'state' | 'request' | 'sessionId' | 'taskId' | 'fallbackNote' | 'fallbackFromSessionId'>) => {
+      const accepted = { ...original };
+      await inbox.update(accepted, { ...patch, turn: turn + 1, materials: undefined, quotaSwitch: { ...source, status: 'accepted' } });
+      task.inbox = accepted;
+      task.state = 'queued';
+      task.submissionStarted = false;
+      task.runtimeTaskId = undefined;
+      task.sessionId = undefined;
+    } };
+  }
+
   /** `quotaCode` comes from the failed turn's error event: a Claude quota failure stops the old session first. */
   async recoverFallbackSession(task: LarkTask, session: Session, reason: string, restored: boolean,
-    quotaCode?: 'claude_api_rate_limit' | 'claude_api_billing_error'): Promise<boolean> {
+    quotaCode?: 'claude_api_rate_limit' | 'claude_api_billing_error', failedAttemptId?: string): Promise<boolean> {
     const { config, group, event } = task;
     const fallback = config.fallbackAgentId;
     const turn = task.turn;
@@ -221,11 +324,32 @@ export class LarkDispatchFallback {
     if ([...this.state.tasks.values()].some(other => other !== task && other.group === group && ['queued', 'running'].includes(other.state))) return false;
     if (await this.calls.currentTurnInterruptDenial(config, event, session.id)) return false;
     if (this.state.stopped || task.interruptRequested || task.epoch !== (group.epoch ?? 0) || group.sessionId !== session.id) return false;
+    const failed = tasks.find(item => item.id === task.runtimeTaskId);
+    const attemptId = failed?.currentAttemptId;
+    if (quotaCode && (!attemptId || failedAttemptId && failedAttemptId !== attemptId || failed?.status !== 'failed' || !task.inbox?.request || task.inbox.state !== 'accepted'
+      || task.inbox.sessionId !== session.id || task.inbox.taskId !== task.runtimeTaskId || (task.inbox.turn ?? 1) !== turn
+      || task.inbox.quotaSwitch?.turn === turn || task.turn !== turn)) return false;
+    const handover = quotaCode ? this.quotaHandoff(task, session.id, { turn, taskId: task.runtimeTaskId!, attemptId: attemptId! }) : undefined;
     task.fallbackAttempted = true;
+    if (handover) {
+      task.quotaSwitch = handover.control;
+      void task.requestUpdate?.('running').catch(error => this.state.log.warn({ error, taskId: task.id }, '更新额度切换状态失败'));
+    }
+    try {
+      return await this.performFallback(task, session, fallback, reason, tasks, handover);
+    } finally {
+      handover?.finish();
+    }
+  }
+
+  private async performFallback(task: LarkTask, session: Session, fallback: string, reason: string, tasks: TaskRecord[],
+    handover?: ReturnType<LarkDispatchFallback['quotaHandoff']>) {
+    const { group, config, event, turn } = task;
     const handoff = await this.parts.routing.newSessionHandoff(config, event, session.id, tasks,
       '主 Agent 不可用，自动切换兜底 Agent；只作为上下文，继续处理当前请求。');
     if (this.state.stopped || task.interruptRequested || task.epoch !== (group.epoch ?? 0) || group.sessionId !== session.id) return false;
     const pending = await this.state.runtime.getTasks?.(session.id);
+    if (handover && !pending?.some(item => item.id === handover.source.taskId && item.currentAttemptId === handover.source.attemptId && item.status === 'failed')) return false;
     if (!pending || pending.some(item => item.id !== task.runtimeTaskId && ['queued', 'running'].includes(item.status))
       || [...this.state.tasks.values()].some(other => other !== task && other.group === group && ['queued', 'running'].includes(other.state))
       || task.turn !== turn || this.state.stopped || task.interruptRequested || task.epoch !== (group.epoch ?? 0) || group.sessionId !== session.id) return false;
@@ -234,16 +358,16 @@ export class LarkDispatchFallback {
     const previousConfigKey = group.sessionConfigKey;
     let stoppedOriginal = false;
     try {
-      task.fallbackNote = `Agent ${session.agentId} 不可用，已切换到兜底 Agent ${fallback}（${redactTraceText(reason).slice(0, 200)}）。使用新会话，携带有来源的结果摘录和任务索引，原生对话历史未迁移。`;
-      task.retryMaterialPrompt = `${handoff}\n\n${task.retryMaterialPrompt ?? task.prompt}`;
-      task.launchOptions = { agentId: fallback, cwd: session.cwd, ...(config.fallbackModel ? { model: config.fallbackModel } : {}), useAgentDefaults: true, automaticFallback: true };
+      const fallbackNote = `Agent ${session.agentId} 不可用，已切换到兜底 Agent ${fallback}（${redactTraceText(reason).slice(0, 200)}）。使用新会话，携带有来源的结果摘录和任务索引，原生对话历史未迁移。`;
+      const retryMaterialPrompt = `${handoff}\n\n${task.retryMaterialPrompt ?? task.prompt}`;
+      const launchOptions: LarkLaunchOptions = { agentId: fallback, cwd: session.cwd, ...(config.fallbackModel ? { model: config.fallbackModel } : {}), useAgentDefaults: true, automaticFallback: true };
       (group.retiredSessionIds ??= new Set()).add(session.id);
       group.sessionId = undefined;
       group.sessionConfigKey = undefined;
       // A subscription Claude waits out a usage limit and then continues this same request by itself. Stop it
       // after retirement (new messages no longer bind to it) and before the switch is persisted (restart recovery
       // only re-dispatches the fallback). Without a confirmed stop, do not switch: both would do the work.
-      if (quotaCode) {
+      if (handover) {
         const stopped = await this.stopQuotaLimitedSession(session.id);
         // A timed-out stop keeps running in the background; trust the session state over the timeout.
         const ended = stopped || await this.state.runtime.getSession(session.id).then(current => current?.state === 'stopped' || Boolean(current?.archivedAt), () => false);
@@ -253,7 +377,7 @@ export class LarkDispatchFallback {
           && group.sessionId === undefined
           && ![...this.state.tasks.values()].some(other => other !== task && other.group === group && ['queued', 'running'].includes(other.state));
         if (!unchanged) {
-          Object.assign(task, previous, { retryMaterialPrompt: previous.retryMaterialPrompt, launchOptions: previous.launchOptions, fallbackNote: previous.fallbackNote });
+          if (task.turn !== turn) return false;
           // Hand a still-running session back unless a /new or another message rebound the scope during the wait.
           if (!ended && group.sessionId === undefined && task.epoch === (group.epoch ?? 0)) {
             group.retiredSessionIds.delete(session.id);
@@ -269,12 +393,25 @@ export class LarkDispatchFallback {
           return false;
         }
       }
-      if (task.inbox) await this.parts.core.inbox.update(task.inbox, { state: 'received', sessionId: undefined, taskId: undefined, fallbackNote: task.fallbackNote, fallbackFromSessionId: session.id,
-        request: { ...task.inbox.request!, materialPrompt: task.retryMaterialPrompt, launchOptions: task.launchOptions } });
+      if (task.inbox) {
+        const patch = { state: 'received' as const, sessionId: undefined, taskId: undefined, fallbackNote, fallbackFromSessionId: session.id,
+          request: { ...task.inbox.request!, materialPrompt: retryMaterialPrompt, launchOptions } };
+        if (handover) await handover.accept(patch);
+        else await this.parts.core.inbox.update(task.inbox, patch);
+      }
+      if (this.state.stopped) return true;
+      Object.assign(task, { fallbackNote, retryMaterialPrompt, launchOptions });
       await this.calls.runTurn(task, true);
       return true;
     } catch (error) {
-      Object.assign(task, previous);
+      if (handover && (await this.parts.core.inbox.reload(previous.inbox!))?.quotaSwitch?.status === 'cancelled') {
+        if (task.turn !== turn) return false;
+        task.quotaSessionStopped = stoppedOriginal;
+        task.retryable = false;
+        task.fallbackResultNote = '已取消切换到兜底 Agent，原会话已停止。';
+        return false;
+      }
+      Object.assign(task, previous, { inbox: task.inbox, launchOptions: previous.launchOptions, retryMaterialPrompt: previous.retryMaterialPrompt });
       task.quotaSessionStopped = stoppedOriginal;
       if (stoppedOriginal) task.retryable = false;
       task.fallbackNote = `兜底 Agent ${fallback} 启动失败：${redactTraceText(error instanceof Error ? error.message : String(error)).slice(0, 200)}`;

@@ -115,6 +115,22 @@ describe('online process card delivery', () => {
     await expect(f.card.update(frame('running'))).resolves.toEqual({ delivered: false });
   });
 
+  it('reports the repaired serialization separately from a rejected update', async () => {
+    const f = fixture();
+    const onPublishedProgress = vi.fn();
+    await f.card.update({ ...frame('running'), elements: [{ tag: 'markdown', element_id: 'current_title', content: '已送达' }] });
+    f.update.mockRejectedValueOnce(upstream(230099)).mockImplementationOnce(async input => {
+      expect(JSON.stringify(input.elements)).toContain('已送达');
+      expect(JSON.stringify(input.elements)).not.toContain('被拒绝');
+      input.onPublishedProgress?.({ phase: '已送达' });
+      return { messageId: input.messageId };
+    });
+    await f.card.update({ ...frame('running'), onPublishedProgress, elements: [
+      { tag: 'markdown', element_id: 'current_title', content: '被拒绝' }
+    ] });
+    expect(onPublishedProgress).toHaveBeenCalledExactlyOnceWith({ phase: '已送达' }, true);
+  });
+
   it('repairs rejected content in place and excludes transient queue counts from the retained snapshot', async () => {
     const f = fixture();
     await f.card.update({ ...frame('running'), elements: [

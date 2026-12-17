@@ -1,7 +1,7 @@
 import { larkCommandRegistry } from '../commands/commands.js';
 import { sleep } from '../../daemon/time.js';
 import { isOpenPlatformSessionExpired } from './session.js';
-import { asRecord, isRecord } from '@dutydeck/shared';
+import { asRecord, isRecord, larkAppOptionalFeatures } from '@dutydeck/shared';
 import { pickString } from './values.js';
 import type { LarkSlashCommandDefinition } from '../api/client.js';
 
@@ -48,11 +48,11 @@ export const LARK_TENANT_SCOPES: readonly LarkTenantScope[] = [
   { name: 'im:message.reactions:write_only', tier: 'base' },
   { name: 'im:message:readonly', tier: 'base' },
   { name: 'im:message:update', tier: 'base' },
-  { name: 'im:message:urgent_app', tier: 'feature', feature: '卡片加急' },
-  { name: 'im:pin', tier: 'feature', feature: '卡片置顶' },
+  { name: larkAppOptionalFeatures.urgent.scopes[0], tier: 'feature', feature: larkAppOptionalFeatures.urgent.label },
+  { name: larkAppOptionalFeatures.pin.scopes[0], tier: 'feature', feature: larkAppOptionalFeatures.pin.label },
   { name: 'im:resource', tier: 'base' },
   // 任务智能体通道（task-agent.ts）：读「我负责的」任务 + 写任务记录都用这一项。
-  { name: 'task:task:write', tier: 'feature', feature: '飞书任务智能体通道' },
+  { name: larkAppOptionalFeatures.taskChannel.scopes[0], tier: 'feature', feature: larkAppOptionalFeatures.taskChannel.label },
 ];
 
 /** 申请清单（字母序），与 LARK_TENANT_SCOPES 同源。 */
@@ -683,6 +683,9 @@ function nextVersion(payload: unknown): string {
   const data = asRecord(asRecord(payload).data);
   if (!Array.isArray(data.versions)) {
     throw new LarkOpenPlatformConfigurationError('version_list_unreadable', '飞书应用版本列表结构不完整');
+  }
+  if (data.versions.some(item => asRecord(item).versionStatus === 1)) {
+    throw new LarkOpenPlatformConfigurationError('version_review_in_progress', '已有应用版本在审核中，请在飞书开放平台核对该版本');
   }
   const versions = data.versions.map(item => pickString(asRecord(item), ['appVersion', 'app_version']));
   const parsed = versions.filter((item): item is string => Boolean(item)).map(value => {

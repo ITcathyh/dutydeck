@@ -37,9 +37,11 @@ export interface LarkInboxRecord {
   taskId?: string;
   turn?: number;
   workflowRequestId?: string;
+  sideQuestion?: { questionId: string; scopeId?: string; sessionId?: string; turn?: number; receiptId?: string; replyId?: string; taskId?: string; attemptId?: string };
   fallbackNote?: string;
   fallbackFromSessionId?: string;
-  lineage?: { sessionId: string; relation: import('@dutydeck/shared').MatterRelation };
+  quotaSwitch?: { status: 'accepted' | 'cancelled'; turn: number; taskId: string; attemptId: string };
+  lineage?: { sessionId: string; relation: import('@dutydeck/shared').MatterRelation; review?: true | import('../session/fork.js').LarkForkReview };
   request?: { prompt: string; scopeId: string; resources: LarkMessageResource[]; materialPrompt?: string; launchOptions?: LarkLaunchOptions };
   /** Local attachment directories retained until this inbox and its task settle. */
   resourceDirectories?: string[];
@@ -74,6 +76,29 @@ export const LARK_IGNORED_RETENTION_MS = 30 * 86_400_000;
 // 清空后重写字段会改变落库键顺序；只比较执行值，数组顺序仍有意义。
 const executionRecord = ({ reason: _reason, detail: _detail, disposition: _disposition, duplicateCount: _duplicates, ...rest }: LarkInboxRecord) => stableStringify(rest);
 const prefix = (appId: string) => `lark.inbox.${appId}.`;
+
+async function readInboxRecord(store: ConfigRepository, appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
+  const raw = await store.get(prefix(appId) + messageId);
+  return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
+}
+
+/** /fork and /agents review seed the inbox with the bot's message ID before the real thread ID is known. */
+export async function verifiedLarkForkRoot(store: ConfigRepository | undefined, origin: {
+  appId: string; chatId: string; chatType: 'group' | 'p2p'; messageId: string; threadId?: string; scopeId?: string;
+  sessionId?: string; taskId?: string; turn?: number;
+}) {
+  const { appId, chatId, chatType, messageId, threadId, scopeId, sessionId, taskId, turn } = origin;
+  if (!store || !messageId.startsWith('om_') || threadId !== messageId || scopeId !== `thread:${messageId}` || !taskId || !turn) return;
+  const record = await readInboxRecord(store, appId, messageId);
+  if (record?.state === 'accepted' && record.appId === appId && record.lineage?.relation === 'fork'
+    && record.event.chatType === chatType && record.event.chatId === chatId && record.event.messageId === messageId
+    && record.event.rootId === messageId && record.event.threadId === messageId && record.request?.scopeId === scopeId
+    && (!sessionId || record.sessionId === sessionId) && record.taskId === taskId && record.turn === turn) return messageId;
+}
+
+export const matchesLarkForkTopic = (rootId: string | undefined, message: { rootId?: string; threadId?: string }) =>
+  rootId !== undefined && message.rootId === rootId && message.threadId?.startsWith('omt_') === true;
+
 /**
  * 首张进度卡没送达时抛出的错误带这个标记：runtime 还没接到这条任务，
  * 入站侧据此保留 received 记录，稍后重试整条入站处理，而不是标成 failed。
@@ -87,7 +112,7 @@ export class LarkTaskInbox {
   private readonly boot = randomUUID();
   private readonly updates = new WeakMap<LarkInboxRecord, Promise<void>>();
   private receiptOrder = 0;
-  constructor(private readonly store: ConfigRepository) {
+  constructor(private readonly store: ConfigRepository, private readonly onDisposition?: (record: LarkInboxRecord) => void) {
     if (!store.compareAndSet || !store.list) throw new Error('Lark inbox requires persistent CAS and prefix listing');
   }
   /** ACK 前仅做本地 CAS；重投不能替换原文，也不能重复启动路由。写入异常直接交给 SDK。 */
@@ -109,8 +134,7 @@ export class LarkTaskInbox {
     }
   }
   async lookup(appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
-    const raw = await this.store.get(prefix(appId) + messageId);
-    return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
+    return readInboxRecord(this.store, appId, messageId);
   }
   private async mutateClaim(record: LarkInboxRecord, change: (latest: LarkInboxRecord) => LarkInboxRecord): Promise<LarkInboxRecord | undefined> {
     const key = prefix(record.appId) + record.event.messageId;
@@ -129,7 +153,7 @@ export class LarkTaskInbox {
   async reopenIgnored(appId: string, event: LarkMessageEvent) {
     const { authorization: _untrustedAuthorization, scenario: _untrustedScenario, triage: _untrustedTriage, replyMessageId: _untrustedReplyMessageId, ...original } = event;
     const old = await this.lookup(appId, event.messageId);
-    if (!old || (old.state !== 'ignored' && (old.state !== 'unrouted' || old.boot))) return;
+    if (!old || old.sideQuestion || (old.state !== 'ignored' && (old.state !== 'unrouted' || old.boot))) return;
     const next: LarkInboxRecord = { appId, event: original, originalEvent: old.originalEvent ?? old.event,
       state: 'unrouted', boot: '', receivedAt: new Date().toISOString(), receiptOrder: ++this.receiptOrder };
     await this.mutateClaim(old, latest => ({ ...next, ...(latest.duplicateCount ? { duplicateCount: latest.duplicateCount } : {}) }));
@@ -153,7 +177,7 @@ export class LarkTaskInbox {
       }
       if (old && old.state !== 'unrouted' && !(allowIgnored && old.state === 'ignored') && (old.state !== 'received' || old.boot === this.boot)) return undefined;
       // 正文已换成摘要的已忽略记录没有可回放的原文，不再收养。
-      if (old?.snippet !== undefined) return undefined;
+      if (old?.sideQuestion || old?.snippet !== undefined) return undefined;
       // Always replay the originally persisted request, never replacement event content.
       const next: LarkInboxRecord = { ...(old ?? { appId, event, receivedAt: new Date().toISOString() }), state: 'received', boot: this.boot };
       if (adoption) {
@@ -203,7 +227,18 @@ export class LarkTaskInbox {
     if (record.state !== 'accepted') return undefined;
     return this.mutateClaim(record, latest => ({ ...latest, boot: this.boot }));
   }
-  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
+  /** 已认领、尚未实际派发的机器人消息被门禁挡下，可与其他已忽略消息一起清理。 */
+  async ignoreClaimed(record: LarkInboxRecord, disposition: Disposition) {
+    if (!['received', 'command'].includes(record.state) || record.request || record.sessionId || record.taskId || record.cardId || record.workflowRequestId || record.resourceDirectories?.length) {
+      await this.update(record, { state: 'failed', reason: disposition.reason, detail: disposition.detail });
+      return;
+    }
+    const next = await this.mutateClaim(record, latest => ({ ...latest, state: 'ignored', disposition,
+      reason: disposition.reason, detail: disposition.detail, bodyExpiresAt: new Date(Date.now() + LARK_IGNORED_BOT_BODY_GRACE_MS).toISOString() }));
+    if (!next) throw new Error('Lark inbox claim was lost');
+    Object.assign(record, next);
+  }
+  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
     // 同一认领的准备和 /new 可并发更新；串行合并字段，同时保留跨进程 CAS。
     const operation = (this.updates.get(record) ?? Promise.resolve()).then(async () => {
       const next = await this.mutateClaim(record, latest => {
@@ -218,11 +253,39 @@ export class LarkTaskInbox {
       });
       if (!next) throw new Error('Lark inbox claim was lost');
       Object.assign(record, next);
+      if (patch.state && ['accepted', 'failed', 'ignored'].includes(patch.state) && isBotSenderType(next.event.senderType)) this.onDisposition?.(next);
     });
     this.updates.set(record, operation.catch(() => {}));
     await operation;
   }
 
+  /** 旁问只保留标识，和未进入任务的消息一起过期。原子认领，重启不回放，中间不保存可执行的命令。 */
+  async claimSideQuestion(appId: string, event: LarkMessageEvent) {
+    const key = prefix(appId) + event.messageId;
+    const raw = await this.store.get(key);
+    const old: LarkInboxRecord | undefined = raw ? JSON.parse(raw) : undefined;
+    if (old && old.state !== 'unrouted' && (old.state !== 'received' || old.boot === this.boot || old.request)) return;
+    const record: LarkInboxRecord = {
+      appId, boot: this.boot, state: 'ignored', reason: 'command_handled', receivedAt: old?.receivedAt ?? new Date().toISOString(),
+      event: { ...event, content: '', mentions: [] }, sideQuestion: { questionId: event.messageId }
+    };
+    return await this.store.compareAndSet!(key, raw, JSON.stringify(record)) ? record : undefined;
+  }
+
+  async markSideQuestion(record: LarkInboxRecord, sideQuestion: NonNullable<LarkInboxRecord['sideQuestion']>) {
+    await this.update(record, { sideQuestion });
+    const replyId = sideQuestion.replyId ?? sideQuestion.receiptId;
+    if (!replyId) return;
+    const reply = { ...record, receivedAt: new Date().toISOString(),
+      event: { ...record.event, messageId: replyId, senderType: 'app', senderOpenId: undefined } };
+    const key = prefix(record.appId) + replyId;
+    const raw = await this.store.get(key);
+    // 自己发出的回执也可能先经长连接返回。已被登记的正常请求不能被替换。
+    const old: LarkInboxRecord | undefined = raw ? JSON.parse(raw) : undefined;
+    if (!old || isBotSenderType(old.event.senderType) && ['ignored', 'unrouted'].includes(old.state)) {
+      await this.store.compareAndSet!(key, raw, JSON.stringify(reply));
+    }
+  }
   /** 按 state 读整条记录：有索引的存储只读命中的行，不把已忽略的记录读进来。 */
   private async inState(appId: string, states: LarkInboxRecord['state'][]): Promise<LarkInboxRecord[]> {
     const rows = this.store.listByJsonField ? await this.store.listByJsonField(prefix(appId), { field: 'state', values: states }) : await this.store.list!(prefix(appId));

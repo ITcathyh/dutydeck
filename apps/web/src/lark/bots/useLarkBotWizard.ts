@@ -8,6 +8,7 @@ import { botSettingFields, type BotSettingField, focusSettingFieldWhenAvailable 
 import type { SettingsLeaveGuard } from '../../settings/ControlCenterModal';
 import type { LarkSetupTarget } from '../../lib/app-route';
 import { api, isApiConflict, type Agent, type LarkAppCreationJob } from '../../api';
+import { larkAppSetupStatus, type LarkAppSetupStatus } from '@dutydeck/shared';
 import { supportsModelServiceSettings } from '../../agents/agent-model-support';
 
 export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, onClose }: {
@@ -24,8 +25,8 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
   const [openPlatformJobId, setOpenPlatformJobId] = useState('');
   const [creationBusy, setCreationBusy] = useState(false);
   const [creationNeedsSetup, setCreationNeedsSetup] = useState('');
-  const [creationPendingReview, setCreationPendingReview] = useState('');
-  const [slashWarning, setSlashWarning] = useState<{ appId: string; status: NonNullable<LarkAppCreationJob['slashCommands']> }>();
+  const [creationResult, setCreationResult] = useState<{ appId: string; setup: LarkAppSetupStatus }>();
+  const [configurationResult, setConfigurationResult] = useState<{ appId: string; setup: LarkAppSetupStatus }>();
   const hydratedSelection = useRef<string | null>(null);
   const draftRevision = useRef(0);
   const [reloadVersion, setReloadVersion] = useState(0);
@@ -82,13 +83,21 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
   const hookStatus = useQuery({ ...hookOptions, enabled: Boolean(current && defaultAgentId && riskControlMode === 'enforced') });
   const agentOptions = useQuery({ ...agentModelsQuery(defaultAgentId, defaultModel || undefined, current?.appId), enabled: Boolean(defaultAgentId) });
   const openPlatformJob = useQuery({ ...openPlatformJobQuery(openPlatformJobId), enabled: Boolean(openPlatformJobId) });
+  const setupAppId = current?.appId ?? appId.trim();
+  const savedCreation = useQuery({
+    queryKey: queryKeys.appCreationSetup(current?.appId),
+    queryFn: () => api.larkAppCreationSetup(current!.appId),
+    enabled: Boolean(current),
+    retry: false,
+  });
   useEffect(() => {
     const job = openPlatformJob.data;
-    if (job?.status !== 'completed' || !job.slashCommands) return;
-    setSlashWarning(job.slashCommands === 'configured'
-      ? current => current?.appId === job.appId ? undefined : current
-      : { appId: job.appId, status: job.slashCommands });
-  }, [openPlatformJob.data?.status, openPlatformJob.data?.appId, openPlatformJob.data?.slashCommands]);
+    if (job?.status !== 'completed') return;
+    setConfigurationResult({ appId: job.appId, setup: larkAppSetupStatus({ status: job.status, skippedScopes: job.result?.skippedScopes, slashCommands: job.slashCommands }) });
+  }, [openPlatformJob.data]);
+  const manualSetup = configurationResult?.appId === setupAppId ? configurationResult.setup : undefined;
+  const creationSetup = savedCreation.data?.setup ?? (creationResult?.appId === setupAppId ? creationResult.setup : undefined);
+  const latestSetup = manualSetup ?? creationSetup;
   const startOpenPlatformSetup = useMutation({
     mutationFn: (forceLogin: boolean) => api.startLarkOpenPlatformSetup(appId.trim(), forceLogin),
     onSuccess: job => { setOpenPlatformJobId(job.id); qc.setQueryData(queryKeys.openPlatformJob(job.id), job); }
@@ -230,13 +239,14 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     setStep(1);
     requestAnimationFrame(() => form.current?.querySelector<HTMLInputElement>(`input[name="${focusName}"]`)?.focus());
   };
-  const onAppCreated = async (createdAppId: string, configured: boolean, pendingReview = false, slashCommands?: LarkAppCreationJob['slashCommands']) => {
+  const onAppCreated = async (job: LarkAppCreationJob & { appId: string }) => {
+    const createdAppId = job.appId;
+    const configured = job.status === 'completed' || job.status === 'pending_review';
     const latest = await api.larkConfig();
     if (!latest.bots.some(bot => bot.appId === createdAppId)) throw new Error('尚未读取到已创建机器人的配置，请重试连接。');
     enableListeningAfterNewBot.current = configured;
     setCreationNeedsSetup(configured ? '' : createdAppId);
-    setCreationPendingReview(pendingReview ? createdAppId : '');
-    setSlashWarning(slashCommands && slashCommands !== 'configured' ? { appId: createdAppId, status: slashCommands } : undefined);
+    if (configured || job.setup) setCreationResult({ appId: createdAppId, setup: job.setup ?? larkAppSetupStatus(job) });
     qc.setQueryData(queryKeys.larkConfig(), latest);
     setSelectedAppId(createdAppId);
     setStep(configured ? 2 : 1);
@@ -348,8 +358,8 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     addBot,
     destination,
     missingTarget,
-    creationPendingReview,
-    slashWarning,
+    latestSetup,
+    setupFromCreation: !manualSetup,
     hookStatus,
     enforcedHookReady,
     routingAgentIds,

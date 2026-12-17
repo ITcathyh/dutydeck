@@ -1,4 +1,4 @@
-import { DECISION_BUDGET_GATE, DECISION_WINDOW_LIMIT, USAGE_CAP_GATE } from '@dutydeck/shared';
+import { BOT_LOOP_DEPTH_LIMIT, DECISION_BUDGET_GATE, DECISION_WINDOW_LIMIT, USAGE_CAP_GATE } from '@dutydeck/shared';
 import { INTRUSIVE_FEEDBACK_PREFIX, MISSED_FEEDBACK_PREFIX, deciderMetaOf, isDecisionGate, participationLevelBehaviors, participationLevelLabels, participationLevelPhrases } from '@dutydeck/shared';
 import { scenarioRecordOf } from '@dutydeck/shared';
 import { jsonSha256 as digest } from '../../platform/hash.js';
@@ -6,6 +6,10 @@ import { clip } from '../../platform/text.js';
 import type { CollaborationScope, CollaborationObservation, CollaborationDecision, CollaborationAction, CollaborationDeciderMeta, CollaborationScenarioSnapshot } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
+import type { LarkInboxRecord } from '../inbox/task-inbox.js';
+import { dispositionReasons } from '../inbox/disposition.js';
+import { isBotSenderType } from '../../bots/card-mentions.js';
+import { botTurnLimitReason } from './bot-turn-guard.js';
 import { decidableSender, participationRuleReasons, stripMentionPlaceholders, type ParticipationRule } from './rules.js';
 import { renderScenarioTemplate, templateText } from '../scenarios/template.js';
 import { ACKNOWLEDGEMENT_REACTION_EMOJI } from '../../bots/reaction-records.js';
@@ -96,6 +100,11 @@ export class ParticipationFeedback {
     const [settings, decisions] = await Promise.all([this.options.repository.getSettings(scope), this.options.repository.listDecisions(scope, DECISION_WINDOW_LIMIT)]);
     const anchored = decisions.find(item => scenarioRecordOf(item) && anchors.includes(decisionTrigger(item)?.messageId ?? ''));
     if (anchored) return this.explainScenarioRecord(anchored, anchored.action === 'act' ? 'acted' : 'skipped');
+    const botReason = await this.explainBotInbox(scope, anchors).catch(error => {
+      this.options.log?.warn({ error, scope }, '读取被引用的机器人消息去向失败');
+      return undefined;
+    });
+    if (botReason) return botReason;
     const recent = decisions.filter(item => Date.parse(item.createdAt) >= since);
     const level = await this.calls.level(scope, settings);
     const hint = level === 'eager' ? '' : `想让我多接话，可以 @ 我说「${participationLevelPhrases.eager}」。`;
@@ -123,6 +132,27 @@ export class ParticipationFeedback {
     if (settings.participation === 'observe') return `本群目前只观察，不主动接话；判断结果只留记录，不会发出来。${scenarioNote}`;
     if (level === 'mention' || level === 'topic') return `本群是「${participationLevelLabels[level]}」：${participationLevelBehaviors[level]}，所以没 @ 我的消息我不会接。${hint}${scenarioNote}`;
     return `最近一小时没有你的消息被我判为不接。可能那条消息在我处理别的消息时被合并跳过了，直接 @ 我再说一次就行。${hint}${scenarioNote}`;
+  }
+
+  /** 只说明本应用、本群被引用的消息，避免把群内其他话题的门禁结果当成这条消息的去向。 */
+  private async explainBotInbox(scope: CollaborationScope, anchors: string[]) {
+    const store = this.options.inboxStore;
+    if (!store) return;
+    for (const id of new Set(anchors)) {
+      const raw = await store.get(`lark.inbox.${scope.appId}.${id}`);
+      const record = raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
+      if (record?.event.chatId !== scope.chatId || record.appId !== scope.appId || !isBotSenderType(record.event.senderType)) continue;
+      const reason = record.disposition?.reason ?? record.reason;
+      if (reason === 'bot_loop_guard') {
+        return (record.disposition?.detail ?? record.detail) === botTurnLimitReason
+          ? `我当时已接收同一话题连续 ${BOT_LOOP_DEPTH_LIMIT} 轮机器人消息，这条消息被门禁拦下。`
+          : '当时无法确认机器人回合门禁是否放行，我保持了静默。';
+      }
+      if (reason === 'access_denied' || reason === 'execution_denied' || reason === 'identity_failed' || reason === 'command_rejected') {
+        return `我没处理被引用的机器人消息。${dispositionReasons[reason]}。`;
+      }
+      if (record.duplicateCount) return `这条机器人消息有重复投递。${dispositionReasons.duplicate_delivery}。`;
+    }
   }
 
   /** 一条场景记录的说明，用包的 explain 文案；包已不可用或没写时用核心的说法。 */

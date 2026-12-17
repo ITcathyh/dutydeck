@@ -39,6 +39,18 @@ function harness(showAgentName = false) {
 }
 
 describe('ordinary card final request budget', () => {
+  it('never sends approval controls after dropping the disclosed operation from the final JSON', async () => {
+    const h = harness();
+    const input = (content: string): LarkCardInput => ({ state: 'running', readOnly: true, elements: [
+      { tag: 'div', element_id: 'workflow_permission_details', text: { tag: 'plain_text', content } },
+      { tag: 'button', element_id: 'workflow_approve', text: { tag: 'plain_text', content: '允许本次' } }
+    ] });
+    await h.service.reply({ messageId: 'om_parent', ...input('pnpm test') });
+    expect(h.bodies[0]!.value.content).toContain('pnpm test');
+    expect(h.bodies[0]!.value.content).toContain('workflow_approve');
+    await expect(h.service.reply({ messageId: 'om_parent', ...input('大'.repeat(40000)) })).rejects.toMatchObject({ code: 'LARK_CARD_BUDGET_EXCEEDED' });
+    expect(h.bodies).toHaveLength(1);
+  });
   it.each(samples)('bounds the actual send, reply and patch JSON for %s', async (_name, text) => {
     const h = harness();
     const metadata = '\\"🙂'.repeat(500);

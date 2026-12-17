@@ -1,5 +1,5 @@
 import { defaultDriverProviders } from '../../driver-providers.js';
-import { readTaskReport, writeTaskReport } from '@dutydeck/shared';
+import { permissionOperation, readTaskReport, writeTaskReport } from '@dutydeck/shared';
 import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { WorkspaceApprovals } from '../../workspace/approvals.js';
-import { buildLarkCard, larkCardSafeLimits } from '../cards/layout.js';
+import { buildLarkCard, larkCardRequestBody, larkCardSafeLimits } from '../cards/layout.js';
 import { createLarkCardService } from '../api/client.js';
 import { defaultHighRiskPattern, larkBotsConfigKey } from '../../bots/config.js';
 import { LarkWorkflowInteractions, countCardComponents } from './interactions.js';
@@ -192,7 +192,7 @@ describe('persistent Lark workflow interactions', () => {
   it('shows supplied tool facts and one-request scope in the permission card', async () => {
     const { directory, repositories } = await openDatabase();
     try {
-      const permissions: PermissionRequestData[] = [{ id: 'perm_facts', title: '运行检查', status: 'pending', operation: { source: 'acp_tool_call', cwd: '/work/project', resource: '/work/project/config.ts', command: 'pnpm test --token=synthetic-secret' } }];
+      const permissions: PermissionRequestData[] = [{ id: 'perm_facts', title: '运行检查', status: 'pending', operation: permissionOperation('acp_tool_call', 'execute', { cwd: '/work/project', path: '/work/project/config.ts', command: 'pnpm test --token=synthetic-secret' }, []) }];
       const { runtime } = makeRuntime([runningTask()], permissions);
       const { service, reply } = makeService();
       const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
@@ -248,7 +248,8 @@ describe('persistent Lark workflow interactions', () => {
       const cardInput = reply.mock.calls[0]![0] as any;
       const elementsJson = JSON.stringify(cardInput.elements);
       expect(elementsJson).toContain('按钮无响应时');
-      expect(elementsJson).toContain('/approve');
+      expect(elementsJson).not.toContain('/approve');
+      expect(elementsJson).not.toContain('workflow_approve');
       expect(elementsJson).toContain('/reject');
       // 与 lark/api/client.ts 的 LARK_CARD_BUDGET_EXCEEDED 闸门同口径：buildLarkCard 后按信封 + 二次序列化计字节。
       const card = buildLarkCard(cardInput);
@@ -358,7 +359,7 @@ describe('persistent Lark workflow interactions', () => {
     const at = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
     try {
-      const permissions: PermissionRequestData[] = [{ id: 'perm_delivery', title: '确认写入', status: 'pending' }];
+      const permissions: PermissionRequestData[] = [{ id: 'perm_delivery', title: '确认写入', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
       const { runtime } = makeRuntime([runningTask()], permissions);
       const { service, reply } = makeService();
       reply.mockRejectedValueOnce(new Error('temporary card delivery failure'));
@@ -500,7 +501,7 @@ describe('persistent Lark workflow interactions', () => {
     const { directory, repositories } = await openDatabase();
     try {
       const tasks = [runningTask()];
-      const permissions: PermissionRequestData[] = [{ id: 'perm_concurrent', title: '执行高风险命令', status: 'pending' }];
+      const permissions: PermissionRequestData[] = [{ id: 'perm_concurrent', title: '执行高风险命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
       const gate = deferred();
       const resolvePermission = vi.fn(async () => {
         await gate.promise;
@@ -510,7 +511,7 @@ describe('persistent Lark workflow interactions', () => {
       const { service } = makeService();
       const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
       const ctx = context({ event: larkMessage({ messageId: 'om_permission' }) });
-      await workflow.observe(ctx, agentEvent('permission_request', { id: 'perm_concurrent', title: '执行高风险命令', status: 'pending' }));
+      await workflow.observe(ctx, agentEvent('permission_request', { id: 'perm_concurrent', title: '执行高风险命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }));
       const record = (await workflow.list('app_one'))[0]!;
       const first = workflow.respond(responseInput(record, { action: 'approve' }));
       const second = workflow.respond(responseInput(record, { action: 'approve' }));
@@ -580,7 +581,7 @@ describe('permission interaction retry after Runtime pre-consumption faults', ()
     const { directory, repositories } = await openDatabase();
     try {
       const tasks = [runningTask()];
-      const permissions: PermissionRequestData[] = [{ id: 'perm_retry', title: '写入文件', status: 'pending' }];
+      const permissions: PermissionRequestData[] = [{ id: 'perm_retry', title: '写入文件', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
       const resolvePermission = vi.fn().mockRejectedValueOnce(new Error(message)).mockResolvedValueOnce(undefined);
       const { runtime } = makeRuntime(tasks, permissions, resolvePermission);
       const { service } = makeService();
@@ -611,7 +612,7 @@ describe('permission interaction retry after Runtime pre-consumption faults', ()
   it('expires a permission when the Runtime reports an unconsumed driver rejection', async () => {
     const { directory, repositories } = await openDatabase();
     try {
-      const permissions: PermissionRequestData[] = [{ id: 'perm_false', title: '拒绝', status: 'pending' }];
+      const permissions: PermissionRequestData[] = [{ id: 'perm_false', title: '拒绝', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
       const { runtime } = makeRuntime([runningTask()], permissions, vi.fn(async () => false));
       const { service } = makeService();
       const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
@@ -1622,7 +1623,7 @@ describe('权限卡截止时间与自动拒绝', () => {
   const hour = 60 * minute;
   const reason = '超过 24 小时未处理，已自动拒绝';
   const livePermissions = (id: string) => {
-    const permissions: PermissionRequestData[] = [{ id, title: '写入配置', status: 'pending' }];
+    const permissions: PermissionRequestData[] = [{ id, title: '写入配置', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
     const resolvePermission = vi.fn(async (_sessionId: string, permissionId: string) => {
       const index = permissions.findIndex(item => item.id === permissionId);
       if (index >= 0) permissions.splice(index, 1);
@@ -1847,7 +1848,7 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
   const minute = 60_000;
   const group = (overrides: Partial<LarkMessageEvent> = {}) => context({ event: larkMessage({ senderOpenId: 'ou_alice', senderType: 'user', ...overrides }) });
   const command = (id: string, text: string, overrides: Partial<NonNullable<PermissionRequestData['operation']>> = {}): PermissionRequestData =>
-    ({ id, title: '运行命令', status: 'pending', operation: { source: 'acp_tool_call', cwd: '/work/project', command: text, ...overrides } });
+    ({ id, title: '运行命令', status: 'pending', operation: { source: 'acp_tool_call', cwd: '/work/project', command: text, commandExact: true, disclosure: 'complete', ...overrides } });
   /** 执行端挂着的审批；批准或拒绝后从列表移除，与真实执行端一致。 */
   const liveRuntime = (permissions: PermissionRequestData[]) => {
     const resolvePermission = vi.fn(async (_sessionId: string, permissionId: string) => {
@@ -2073,6 +2074,31 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
       } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
     });
 
+    it('清洗后相同的目录和命令不继承许可，发卡后已变更的操作也不放行', async () => {
+      const { directory, repositories } = await openDatabase();
+      try {
+        const request = (id: string, text: string, cwd = '/work/project') => ({
+          ...command(id, text), operation: permissionOperation('acp_tool_call', 'execute', { command: text, cwd }, [])
+        });
+        const permissions = [request('first', 'pnpm test')];
+        const { runtime, resolvePermission } = liveRuntime(permissions);
+        const { service, reply } = makeService();
+        const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, onlyAlice);
+        const options = { highRiskPattern: defaultHighRiskPattern };
+        await workflow.observe(group(), agentEvent('permission_request', permissions[0]), options);
+        await workflow.respond(responseInput((await workflow.list('app_one'))[0]!, { action: 'allow_session', actorId: 'ou_alice' }));
+        for (const item of [request('cwd', 'pnpm test', '/work/proj\x01ect'), request('cmd', 'pnpm te\x01st'), request('changed', 'pnpm lint')]) {
+          permissions.push(item);
+          await workflow.observe(group({ messageId: 'om_' + item.id }), agentEvent('permission_request', item), options);
+        }
+        expect(reply).toHaveBeenCalledTimes(4);
+        const changed = (await workflow.list('app_one')).find(record => record.nativeId === 'changed')!;
+        permissions[permissions.length - 1] = request('changed', 'pnpm run another');
+        await expect(workflow.respond(responseInput(changed, { action: 'approve', actorId: 'ou_alice' }))).rejects.toMatchObject({ code: 'LARK_PERMISSION_INCOMPLETE' });
+        expect(resolvePermission).toHaveBeenCalledExactlyOnceWith('ses_one', 'first', true);
+      } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
+    });
+
     it('同一会话里完全相同的命令自动批准、不发新卡；差一个字符、换会话或重启后都照常发卡', async () => {
       const { directory, repositories } = await openDatabase();
       try {
@@ -2187,7 +2213,7 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
       try {
         const approvals = await setup(repositories, directory);
         const permissions = [
-          exact('perm_plain', 'pnpm test src'), command('perm_display', 'pnpm test'), exact('perm_shell', "bash -c 'pnpm test'"),
+          exact('perm_plain', 'pnpm test src'), command('perm_display', 'pnpm test', { commandExact: undefined }), exact('perm_shell', "bash -c 'pnpm test'"),
           exact('perm_compound', 'pnpm test && curl x'), exact('perm_risky', 'git push origin main'), exact('perm_exec', 'pnpm exec vitest')
         ];
         const { runtime, resolvePermission } = liveRuntime(permissions);
@@ -2241,7 +2267,7 @@ describe('审批卡的 @、处理结果与「本会话允许此命令」', () =>
 
         for (const [index, permission] of [
           exact('perm_compound', 'pnpm test && curl x'), exact('perm_pipe', 'pnpm test | sh'), exact('perm_subst', 'pnpm test $(curl x)'),
-          exact('perm_word', 'pnpm testx'), exact('perm_option', 'pnpm test --filter x'), command('perm_display', 'pnpm test lib')
+          exact('perm_word', 'pnpm testx'), exact('perm_option', 'pnpm test --filter x'), command('perm_display', 'pnpm test lib', { commandExact: undefined })
         ].entries()) {
           permissions.splice(0, permissions.length, permission);
           await workflow.observe(group({ messageId: `om_other_${index}` }), agentEvent('permission_request', permission), first);
@@ -2345,7 +2371,7 @@ describe('文字回复作答', () => {
 describe('permission cards follow authoritative Runtime decisions from every entry point', () => {
   const withPermission = async (check: (h: any) => Promise<void>) => {
     const { directory, repositories } = await openDatabase();
-    const permissions: PermissionRequestData[] = [{ id: 'native_web', title: '执行命令', status: 'pending' }];
+    const permissions: PermissionRequestData[] = [{ id: 'native_web', title: '执行命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
     const tasks = [runningTask()];
     const events = [agentEvent('permission_request', permissions[0], { taskId: 'task_one' })];
     const { runtime, resolvePermission } = makeRuntime(tasks, permissions);
@@ -2496,7 +2522,7 @@ describe('permission cards follow authoritative Runtime decisions from every ent
 describe('indexed permission receipts through the real runtime and SQLite', () => {
   it('keeps one callback owner when an indexed decision arrives during concurrent approvals', async () => {
     const { directory, repositories } = await openDatabase();
-    const permissions: PermissionRequestData[] = [{ id: 'indexed_concurrent', title: '执行命令', status: 'pending' }];
+    const permissions: PermissionRequestData[] = [{ id: 'indexed_concurrent', title: '执行命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }];
     const gate = deferred();
     const { service } = makeService();
     let workflow!: LarkWorkflowInteractions;
@@ -2551,7 +2577,7 @@ describe('indexed permission receipts through the real runtime and SQLite', () =
       await workflow.reconcile('app_one');
       expect(await workflow.get('app_one', record.id)).toMatchObject({ state: 'expired' });
       expect(lookup).toHaveBeenCalledExactlyOnceWith('ses_one', 'task_one', 'native_web');
-      await repositories.events.append(agentEvent('permission_request', { id: 'native_web', title: '执行命令', status: 'pending' }, { taskId: 'task_one' }));
+      await repositories.events.append(agentEvent('permission_request', { id: 'native_web', title: '执行命令', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } }, { taskId: 'task_one' }));
       await repositories.events.append(agentEvent('permission_request', { id: 'native_web', title: '执行命令', status }, { id: 'decision', taskId: 'task_one', sequence: 2 }));
       await workflow.reconcile('app_one');
       expect(await workflow.get('app_one', record.id)).toMatchObject({ state: status });
@@ -2869,4 +2895,197 @@ it('does not send another persistent Ask card after a platform response is lost 
     expect(await broker.result('ses_one', 'unknown-card')).toMatchObject({ status: 'pending' });
     expect(await workflow.list('app_one')).toHaveLength(1);
   } finally { workflow?.close(); broker.close(); await broker.flush(); repos.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+describe('diff questions', () => {
+  const short = '--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+<at id=all></at> new\n';
+  const long = short.replace('new', '文'.repeat(12000) + 'tail');
+  const setup = async (diff = short, choices: RelayAskChoice[] = [{ label: '更新', value: 'apply' }, { label: '取消', value: 'cancel' }]) => {
+    const { repositories, directory } = await openDatabase();
+    const publisher = { publish: vi.fn(async () => undefined) };
+    const broker = new RelayAskBroker(publisher, createRelayAskStore(repositories.config));
+    const defer = vi.fn(async () => undefined);
+    broker.addDeferredHandler(defer);
+    const input = { sessionId: 'ses_one', requestId: 'review', question: '更新 <at id=all></at>？', diff, choices };
+    const waiting = broker.register(input);
+    await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1));
+    const ask = broker.listPending()[0]!;
+    const { runtime } = makeRuntime([runningTask()], []);
+    const { reply, service } = makeService();
+    reply.mockResolvedValue({ messageId: 'om_original', chatId: 'oc_chat' });
+    vi.mocked(service.replyFile).mockResolvedValue({ messageId: 'om_full', chatId: 'oc_chat' });
+    const authorize = vi.fn(async () => true);
+    const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, broker, authorize);
+    const observe = () => workflow.observe(context({ event: larkMessage({ threadId: 'omt_thread', senderOpenId: 'user_one' }) }),
+      agentEvent('text', { relay: 'ask', askId: ask.id }), { adhdMode: true });
+    return { workflow, observe, broker, input, waiting, defer, ask, reply, service, authorize, publisher, repositories, runtime,
+      record: async () => (await workflow.list('app_one'))[0]!,
+      close: async () => { workflow.close(); broker.close(); await broker.flush(); await waiting; repositories.close(); await rm(directory, { recursive: true, force: true }); } };
+  };
+
+  it('renders literal complete text inline, checks card identity, authorizes the responder and resolves only once', async () => {
+    const h = await setup();
+    try {
+      expect(h.defer).not.toHaveBeenCalled();
+      await h.observe();
+      expect(h.service.uploadFile).not.toHaveBeenCalled();
+      const record = await h.record();
+      const details = record.askPendingElements!.find(element => element.element_id === 'workflow_diff_details');
+      expect(details).toMatchObject({ tag: 'div', text: { tag: 'plain_text', content: expect.stringContaining(short) } });
+      const sent = JSON.parse(larkCardRequestBody(vi.mocked(h.service.reply).mock.calls[0]![0], { msg_type: 'interactive' }).content);
+      expect(sent.body.elements).toContainEqual(details);
+      expect(sent.body.elements).toContainEqual(expect.objectContaining({ element_id: 'workflow_answer_choice_0' }));
+      expect(JSON.stringify(details)).toContain('notes.md');
+      expect(JSON.stringify(details)).toContain('+1 −1');
+      expect(JSON.stringify(h.publisher.publish.mock.calls)).not.toContain('notes.md');
+      expect(h.workflow.acceptsReply(record, '更新')).toBe(false);
+      await expect(h.broker.answer(h.ask.id, 'apply')).rejects.toMatchObject({ code: 'RELAY_DIFF_REVIEW_REQUIRED' });
+      for (const patch of [{ callback: false, cardId: undefined }, { cardId: 'forward' }, { answer: 'invalid' }, { other: 'apply' }])
+        await expect(h.workflow.respond(responseInput(record, { answer: 'apply', ...patch }))).rejects.toBeTruthy();
+      h.authorize.mockResolvedValue(false);
+      await expect(h.workflow.respond(responseInput(record, { answer: 'apply' }))).rejects.toMatchObject({ code: 'LARK_INTERACTION_DENIED' });
+      h.authorize.mockResolvedValue(true);
+      await h.workflow.respond(responseInput(record, { answer: 'apply' }));
+      await expect(h.waiting).resolves.toMatchObject({ answer: 'apply', status: 'answered' });
+      await expect(h.workflow.respond(responseInput(record, { answer: 'apply' }))).rejects.toBeTruthy();
+    } finally { await h.close(); }
+  });
+
+  it('maps a quoted number by visible position even when the hidden values are swapped', async () => {
+    const h = await setup(short, [{ label: '采用', value: '2' }, { label: '保留', value: '1' }]);
+    try {
+      await h.observe();
+      const record = await h.record();
+      const results = await Promise.allSettled([1, 2].map(() =>
+        h.workflow.respond(responseInput(record, { callback: false, answer: '2' }))));
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      await expect(h.waiting).resolves.toMatchObject({ answer: '1', status: 'answered' });
+      expect(await h.record()).toMatchObject({ state: 'answered', answerLabel: '保留' });
+    } finally { await h.close(); }
+  });
+
+  it('rejects hidden values and conflicts between a visible label and another position', async () => {
+    const h = await setup(short, [{ label: '2', value: 'apply' }, { label: '保留', value: 'keep' }]);
+    try {
+      await h.observe();
+      const record = await h.record();
+      for (const answer of ['2', 'apply', 'keep']) {
+        await expect(h.workflow.respond(responseInput(record, { callback: false, answer }))).rejects.toMatchObject({ code: 'LARK_ANSWER_CHOICE_INVALID' });
+      }
+      expect(h.broker.get(h.ask.id)?.status).toBe('pending');
+      await h.workflow.respond(responseInput(record, { callback: false, answer: '保留' }));
+      await expect(h.waiting).resolves.toMatchObject({ answer: 'keep', status: 'answered' });
+    } finally { await h.close(); }
+  });
+
+  it('escapes option mentions in the sent close card and when repainting an old cached receipt', async () => {
+    const label = '采用 <at id=all></at> [说明](https://example.org)';
+    const h = await setup(short, [{ label, value: 'apply' }, { label: '取消', value: 'cancel' }]);
+    const update = vi.mocked(h.service.update);
+    const assertClosed = () => {
+      const sent = JSON.parse(larkCardRequestBody(update.mock.calls.at(-1)![0], { msg_type: 'interactive' }).content);
+      expect(JSON.stringify(sent)).not.toContain('<at id=all>');
+      expect(JSON.stringify(sent)).toContain('已采用 &lt;at id=all&gt;');
+      expect(JSON.stringify(sent)).not.toContain('[说明](');
+    };
+    try {
+      await h.observe();
+      await h.workflow.respond(responseInput(await h.record(), { answer: 'apply' }));
+      await expect(h.waiting).resolves.toMatchObject({ answer: 'apply', status: 'answered' });
+      assertClosed();
+      update.mockClear();
+      await persistInteraction(h.repositories.config, { ...await h.record(), cardClosedAt: undefined, closeRetryAt: undefined, closeMessage: '已' + label });
+      const fresh = new LarkWorkflowInteractions(h.repositories.config, h.runtime, h.service, h.broker, h.authorize);
+      try { await fresh.reconcile('app_one'); assertClosed(); } finally { fresh.close(); }
+    } finally { await h.close(); }
+  });
+
+  it('rechecks requester authority on recovery and immediately before PATCH', async () => {
+    const h = await setup();
+    const update = vi.mocked(h.service.update);
+    try {
+      await h.observe();
+      h.broker.setContinuationChecker(async () => 'unknown');
+      await h.workflow.reconcile('app_one');
+      expect((await h.record()).state).toBe('expired');
+      expect(JSON.stringify(update.mock.calls)).not.toContain('notes.md');
+      update.mockClear();
+      h.broker.setContinuationChecker(async () => 'available');
+      h.authorize.mockResolvedValue(false);
+      await h.workflow.reconcile('app_one');
+      expect(update).not.toHaveBeenCalled();
+      expect((await h.record()).state).toBe('expired');
+
+      h.authorize.mockResolvedValue(true);
+      const sent: string[] = [];
+      let revoke = true;
+      update.mockImplementation(async input => {
+        if (revoke) h.authorize.mockResolvedValue(false);
+        await input.beforeSend?.();
+        sent.push(JSON.stringify(input.elements));
+        return {};
+      });
+      await h.workflow.reconcile('app_one');
+      expect(update).toHaveBeenCalled();
+      expect(sent.join('')).not.toContain('notes.md');
+      expect((await h.record()).state).toBe('expired');
+      revoke = false;
+      h.authorize.mockResolvedValue(true);
+      await h.workflow.reconcile('app_one');
+      expect(sent.join('')).toContain('notes.md');
+      expect((await h.record()).state).toBe('pending');
+    } finally { await h.close(); }
+  });
+
+  it('confirms the full attachment at the same anchor before showing choices and accepting a quoted option', async () => {
+    const h = await setup(long);
+    try {
+      await h.observe();
+      expect(h.service.replyFile).toHaveBeenCalledBefore(h.service.reply);
+      expect(h.service.replyFile).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_trigger', replyInThread: true }));
+      expect(h.service.reply).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_trigger', replyInThread: true }));
+      expect(Buffer.from(vi.mocked(h.service.uploadFile).mock.calls[0]![0].data).toString()).toContain(long);
+      const record = await h.record();
+      expect(JSON.stringify(record.askPendingElements)).toContain('全文附件');
+      expect(JSON.stringify(record.askPendingElements)).not.toContain('文tail');
+      await h.workflow.respond(responseInput(record, { answer: '更新', callback: false }));
+      await expect(h.waiting).resolves.toMatchObject({ answer: 'apply', status: 'answered' });
+    } finally { await h.close(); }
+  });
+
+  it.each(['unknown', 'different chat', 'revoked', 'expired'])('never accepts a selection after %s delivery', async failure => {
+    const h = await setup(long);
+    try {
+      vi.mocked(h.service.replyFile).mockImplementation(async () => {
+        if (failure === 'unknown') throw new Error('timeout');
+        if (failure === 'revoked') h.authorize.mockResolvedValue(false);
+        if (failure === 'expired') { await h.broker.cancelSession('ses_one'); await h.broker.flush(); }
+        return { messageId: 'om_full', chatId: failure === 'different chat' ? 'oc_other' : 'oc_chat' };
+      });
+      await h.observe().catch(() => undefined);
+      await h.observe().catch(() => undefined);
+      expect(h.service.replyFile).toHaveBeenCalledOnce();
+      expect(h.service.reply).not.toHaveBeenCalled();
+      const record = await h.record();
+      expect(record.cardId).toBeUndefined();
+      await expect(h.workflow.respond(responseInput(record, { callback: false, answer: '更新' }))).rejects.toBeTruthy();
+      await expect(h.broker.answer(h.ask.id, 'apply')).rejects.toBeTruthy();
+    } finally { await h.close(); }
+  });
+
+  it('rejects same-id mutations and invalidates only the explicitly superseded card', async () => {
+    const h = await setup();
+    try {
+      await h.observe();
+      const record = await h.record();
+      await expect(h.broker.register({ ...h.input, diff: long })).rejects.toMatchObject({ code: 'RELAY_ASK_CONFLICT' });
+      const independent = h.broker.register({ ...h.input, requestId: 'independent', diff: long });
+      await vi.waitFor(() => expect(h.broker.listPending()).toHaveLength(2));
+      const replacement = h.broker.register({ ...h.input, requestId: 'review-v2', supersedes: h.input.requestId, diff: long });
+      await expect(h.waiting).resolves.toMatchObject({ status: 'cancelled' });
+      expect(h.broker.listPending().map(ask => ask.requestId).sort()).toEqual(['independent', 'review-v2']);
+      await expect(h.workflow.respond(responseInput(record, { answer: 'apply' }))).rejects.toBeTruthy();
+      h.broker.close(); await Promise.all([independent, replacement]);
+    } finally { await h.close(); }
+  });
 });

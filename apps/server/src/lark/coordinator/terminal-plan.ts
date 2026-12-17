@@ -1,5 +1,6 @@
+import { processReplyCandidate } from '../delivery/result-route.js';
 import { planTaskOf } from '../../tasks/plan-mode.js';
-import { larkFallbackNoteElements } from '../session/agent-fallback.js';
+import { larkFallbackNoteElements, larkFallbackNoteForChat } from '../session/agent-fallback.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { larkNotice } from '../../bots/notify-tier.js';
@@ -28,13 +29,13 @@ export function planTerminalDelivery(record: PersistedLarkCardTask, messageId: s
   const reaction = kind === 'reaction' || kind === 'result' && facts.state !== 'cancelled' && !facts.interruptedByUser && !larkTaskAgentGuid(messageId)
     ? { appId: record.app_id, messageId: anchor, completed } : undefined;
   return {
-    kind, reaction, resultOptions: { state: facts.state, agentName: facts.agentName },
-    target: record.anchor_message_id !== undefined && record.chat_type === 'p2p' ? { chatId: record.chat_id } : persistedReplyTarget(record),
+    kind, reaction, resultOptions: { state: facts.state, agentName: facts.agentName, chatType: record.chat_type ?? 'group' },
+    target: record.anchor_message_id !== undefined && record.chat_type === 'p2p' ? { chatId: record.chat_id } : { ...persistedReplyTarget(record), ...processReplyCandidate(record, config.appId) },
     closeProcess: Boolean(record.card_message_id) && !record.progress_frozen,
     resultFollows: !(completed && config.completionReactionOnly) && (kind === 'result' || kind === 'delivered' && record.final_delivery_state === 'delivered'),
     key: larkResultKey(record.card_message_id ?? larkSilentResultAnchor(messageId, record.turn)),
     mention, mentionElements: mention ? [{ tag: 'markdown', element_id: 'group_mention', content: mention }] : [],
-    fallbackElements: larkFallbackNoteElements(record.fallback_note),
+    fallbackElements: larkFallbackNoteElements(larkFallbackNoteForChat(record.fallback_note, record.chat_type ?? 'group')),
     polish: completed && !facts.explicit && !facts.steered && planTaskOf(record.prompt) === undefined && !isBotSenderType(record.sender_type)
   };
 }

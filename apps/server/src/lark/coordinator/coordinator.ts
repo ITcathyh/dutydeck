@@ -43,6 +43,8 @@ export type LarkGroup = {
   pendingSession?: Promise<Session | undefined>;
 };
 export type LarkTaskState = 'queued' | 'running' | 'interrupting' | 'interrupted' | 'completed' | 'failed' | 'cancelled' | 'reconcile_required' | 'legacy_unresolved';
+/** Empty taskId is an explicitly idle snapshot, never permission to retarget. */
+export type LarkSteeringTarget = { sessionId?: string; taskId?: string; attemptId?: string };
 export type LarkTask = {
   id: string;
   group: LarkGroup;
@@ -67,6 +69,7 @@ export type LarkTask = {
   state: LarkTaskState;
   events: AgentEvent[];
   lastSuccessfulElements?: LarkCardElement[];
+  publishedProgress?: import('./turn-record.js').PersistedLarkCardTask['published_progress'];
   sessionId?: string;
   cardMessageId?: string;
   runtimeTaskId?: string;
@@ -93,6 +96,7 @@ export type LarkTask = {
   retryable?: boolean;
   /** 本条请求最多自动换一次；只在当前进程内接着执行。 */
   fallbackAttempted?: boolean;
+  quotaSwitch?: { sessionId: string; turn: number; taskId: string; attemptId: string; cancel(actor: string): Promise<ButtonResult> };
   fallbackNote?: string;
   /** 没有切换成兜底时的说明：只写在本轮结果卡上，不随重试带进下一轮，也不落库。 */
   fallbackResultNote?: string;
@@ -114,8 +118,7 @@ export type LarkTask = {
   replayedNote?: boolean;
   /** 服务重启切断之后的重投（来自入站记录）：Agent prompt 前附说明，卡上带注记。 */
   redispatch?: LarkRedispatchInfo;
-  /** /steer：这一轮派发后要立刻提到队首（运行时没有「注入当前轮」的原语，只能降级到队首）。 */
-  steer?: boolean;
+  steer?: LarkSteeringTarget;
   busySupplement?: { taskId: string; attemptId?: string };
   /** /steer 的降级结果说明，派发后按真实发生的事写进卡面，绝不预告未发生的成功。 */
   steerNote?: string;

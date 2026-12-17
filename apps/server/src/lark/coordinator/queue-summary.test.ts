@@ -126,3 +126,14 @@ describe('renderQueueSummaryElement', () => {
     });
   });
 });
+
+it('reports the oldest known wait without inferring missing, invalid or future times', () => {
+  const now = Date.parse('2026-12-16T08:08:00Z');
+  const old = { id: 'old', prompt: '第一条', firstQueuedAt: '2026-12-16T08:00:00.000Z' };
+  const recent = { id: 'recent', prompt: '第二条', firstQueuedAt: '2026-12-16T08:04:00.000Z' };
+  expect(renderQueueSummary([recent, old], { blockedByApproval: true, now })).toBe(
+    '**排队 2 条（被审批阻塞）** · 最早一条已等 8 分钟\n1. 第二条\n2. 第一条');
+  const unknown = [{ id: 'missing' }, { id: 'future', firstQueuedAt: '2026-12-16T09:00:00.000Z' }, { id: 'invalid', firstQueuedAt: 'invalid' }];
+  expect(renderQueueSummary([old, ...unknown], { now })?.split('\n')[0]).toBe('**排队 4 条** · 1 条可核验等待时间，其中最长已等 8 分钟');
+  expect(renderQueueSummary(unknown, { now })?.split('\n')[0]).toBe('**排队 3 条**');
+});

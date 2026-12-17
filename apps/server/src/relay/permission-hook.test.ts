@@ -12,11 +12,11 @@ import { createCliAdapter } from '@dutydeck/cli-adapters';
 import type { AgentConfig, AgentDriver, DriverPermissionDecision, PermissionRequestData, Session } from '@dutydeck/shared';
 import { buildApp } from '../app.js';
 import { lazyBundleForTest } from '../../../../tests/support/bundle-for-test.js';
-import { HookPermissionRequests, claudeToolKind, permissionHookDeadlineMs, runPermissionHook } from './permission-hook.js';
+import { HookPermissionRequests, claudePermissionFacts, claudeToolKind, permissionHookDeadlineMs, runPermissionHook } from './permission-hook.js';
 
 const env = { dutydeck_relay_url: 'http://127.0.0.1/api/relay', dutydeck_relay_token: 'fixture-token' };
 const payload = { hook_event_name: 'PermissionRequest', session_id: 'native', cwd: '/repo', permission_mode: 'default',
-  tool_name: 'Bash', tool_input: { command: 'pnpm test', description: 'Run the unit tests' } };
+  tool_name: 'Bash', tool_input: { command: 'pnpm test', description: 'Run the unit tests', timeout: 10000 } };
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); vi.useRealTimers(); });
 const bundledCli = lazyBundleForTest('permission-hook', fileURLToPath(new URL('../cli.ts', import.meta.url)));
@@ -85,7 +85,7 @@ describe('Claude PermissionRequest hook over the session relay', () => {
     const result = await approved;
     expect(result.stderr).toBe('');
     expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
-    expect(runtime.requests).toEqual([{ title: 'Deploy', operation: { source: 'claude_permission_hook', kind: 'execute', cwd: '/repo', command: 'deploy --api-key [REDACTED]' } }]);
+    expect(runtime.requests).toEqual([{ title: 'Deploy', operation: { source: 'claude_permission_hook', kind: 'execute', cwd: '/repo', command: 'deploy --api-key [REDACTED]', disclosure: 'credentials' } }]);
     expect(JSON.stringify(runtime.requests)).not.toContain('fixture-key-value');
 
     // stdin 读不懂也要明确拒绝，不能退回无人处理的终端确认。
@@ -130,7 +130,7 @@ describe('Claude PermissionRequest hook over the session relay', () => {
       return new Response(response.body, { status: response.statusCode });
     });
     const run = (command: string, toolName = 'Bash') => runPermissionHook({ ...payload, tool_name: toolName, tool_input: { command } }, { env: hookEnv, fetcher: fetcher as typeof fetch });
-    expect(decision(await run('  node /x/cli.js agent status  '))).toEqual({ behavior: 'allow' });
+    expect(decision(await run('node /x/cli.js agent status'))).toEqual({ behavior: 'allow' });
     expect(driver.requestPermission).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: current.id }), '因 dutydeck agent 命令自动放行');
     const held = async (command: string, toolName = 'Bash') => {
@@ -140,6 +140,7 @@ describe('Claude PermissionRequest hook over the session relay', () => {
       requests[count]!.resolve({ approved: false });
       expect(decision(await running).behavior).toBe('deny');
     };
+    await held('  node /x/cli.js agent status  ');
     await held('node /x/cli.js agent status && x');
     await held('node /x/cli.js agent status\nsh');
     await held('node /x/cli.js agent status --task ' + 'x'.repeat(1200) + '; sh');
@@ -257,12 +258,36 @@ describe('HookPermissionRequests', () => {
   it('auto-approves only reads and searches in approve-reads sessions', async () => {
     const runtime = fakeRuntime(session({ permissionMode: 'approve-reads' }));
     const requests = new HookPermissionRequests(runtime, { waitMs: 5 });
-    expect(await requests.submit('ses_hook', { toolName: 'Read', resource: '/etc/hosts' })).toEqual({ status: 'approved' });
-    expect(await requests.submit('ses_hook', { toolName: 'Grep', resource: 'TODO' })).toEqual({ status: 'approved' });
+    expect(await requests.submit('ses_hook', claudePermissionFacts({ ...payload, tool_name: 'Read', tool_input: { file_path: '/etc/hosts' } }, {}))).toEqual({ status: 'approved' });
+    expect(await requests.submit('ses_hook', claudePermissionFacts({ ...payload, tool_name: 'Grep', tool_input: { pattern: 'TODO' } }, {}))).toEqual({ status: 'approved' });
     expect(runtime.requestDriverPermission).not.toHaveBeenCalled();
     expect((await requests.submit('ses_hook', { toolName: 'WebFetch', resource: 'https://example.com' })).status).toBe('pending');
     expect((await requests.submit('ses_hook', { toolName: 'Edit', resource: 'src/a.ts' })).status).toBe('pending');
     expect(runtime.requests.map(request => request.operation?.kind)).toEqual(['fetch', 'edit']);
+  });
+
+  it('shows the whole search scope and read range before permitting supported read-only tools', async () => {
+    const runtime = fakeRuntime(session({ permissionMode: 'approve-reads' }));
+    const requests = new HookPermissionRequests(runtime, { waitMs: 5 });
+    const facts = (tool_name: string, tool_input: unknown) => claudePermissionFacts({ ...payload, tool_name, tool_input }, {});
+    const grep = facts('Grep', { pattern: 'TODO', path: 'src' });
+    const read = facts('Read', { file_path: 'src/index.ts', offset: 1, limit: 20 });
+    expect(grep).toMatchObject({ disclosure: 'complete', resource: '目录 "src"，匹配 "TODO"' });
+    expect(read).toMatchObject({ disclosure: 'complete', resource: '"src/index.ts"，起始行 1，最多 20 行' });
+    for (const operation of [grep, read]) expect(await requests.submit('ses_hook', operation)).toEqual({ status: 'approved' });
+    for (const operation of [facts('Read', { file_path: 'a', offset: -1 }), facts('Grep', { path: 'src' }),
+      facts('Read', { file_path: 'a', limit: 20, other: 'unknown' }), facts('Grep', { path: 'src', pattern: 'TODO', extra: true })])
+      expect(await requests.submit('ses_hook', operation)).toMatchObject({ status: 'pending' });
+  });
+
+  it('distinguishes exact hook commands from lost targets and never grants a cleaned or legacy read', async () => {
+    const runtime = fakeRuntime(session({ permissionMode: 'approve-reads' }));
+    const requests = new HookPermissionRequests(runtime, { waitMs: 5 });
+    expect(claudePermissionFacts(payload, {})).toMatchObject({ command: 'pnpm test', commandIsExact: true, disclosure: 'complete' });
+    const read = (file_path: string) => claudePermissionFacts({ ...payload, tool_name: 'Read', tool_input: { file_path } }, { API_TOKEN: 'secret-path' });
+    for (const body of [{ toolName: 'Read', resource: '/work/file' }, read('/work/fi\x01le'), read('/work/secret-path'), read('a'.repeat(1500))])
+      expect(await requests.submit('ses_hook', body)).toMatchObject({ status: 'pending' });
+    expect(runtime.requests.map(request => request.operation?.disclosure)).toEqual([undefined, 'hidden', 'hidden', 'truncated']);
   });
 
   it('rejects malformed bodies before touching the session', async () => {

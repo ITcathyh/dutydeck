@@ -93,8 +93,8 @@ export async function collectInbox(sources: InboxSources, sessions: Session[], o
         add('permission', request.id, session.updatedAt, {
           title: oneLine(request.title, 160), detail: oneLine(request.operation?.command ?? request.operation?.resource, 200) || undefined,
           actions: [
-            post('approve', '批准', `/api/sessions/${enc(sid)}/permissions/${enc(request.id)}`, { approved: true }, 'primary'),
-            { ...post('reject', '拒绝', `/api/sessions/${enc(sid)}/permissions/${enc(request.id)}`, { approved: false }, 'danger'), reasonMaxLength: permissionRejectReasonMaxLength }, open]
+            { ...open, label: '查看完整申请' },
+            { ...post('reject', '拒绝', `/api/sessions/${enc(sid)}/permissions/${enc(request.id)}`, { approved: false }, 'danger'), reasonMaxLength: permissionRejectReasonMaxLength }]
         });
       }
       for (const ask of want('question') ? sources.asks?.(sid) ?? [] : []) add('question', ask.id, ask.createdAt, { title: oneLine(ask.question, 160), actions: [open] });
@@ -163,7 +163,7 @@ export async function collectInbox(sources: InboxSources, sessions: Session[], o
             add('work_item_request', `${item.id}:${request.requestId}`, item.updatedAt, {
               revision: item.revision, title: `${oneLine(item.title, 80)} · ${oneLine(request.text, 100)}`,
               actions: request.kind === 'permission'
-                ? [post('approve', '批准', `${base}/respond`, respond('approve'), 'primary'), post('reject', '拒绝', `${base}/respond`, respond('reject'), 'danger'), open]
+                ? [{ ...open, label: '查看完整申请' }, post('reject', '拒绝', `${base}/respond`, respond('reject'), 'danger')]
                 : [open]
             });
           }

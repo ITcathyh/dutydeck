@@ -116,6 +116,10 @@ const pasteEnd = '\\u001b[201~';
 const renderComposer = text => {
   if (client === 'claude') {
     process.stdout.write('\\u001b[2J\\u001b[HClaude Code v2.1.288 (mock)\\r\\n────────────────────────\\r\\n\\u276f ' + text.split('\\n').join('\\r\\n') + '\\r\\n────────────────────────\\r\\n⏵⏵ bypass permissions on (shift to cycle)\\u001b[7m \\u001b[0m');
+  } else if (client === 'codex') {
+    const chars = [...text].length;
+    const draft = chars > 1000 ? '[Pasted Content ' + chars + ' chars]' : text.split('\\n').join('\\r\\n  ');
+    process.stdout.write('\\u001b[2J\\u001b[HCodex\\r\\n────────────────────────\\r\\n\\u203a ' + draft + '\\r\\n────────────────────────\\r\\nContext 100% left');
   } else if (client === 'traex') {
     process.stdout.write('\\u001b[2J\\u001b[HTraeX\\r\\n\\u203a ' + text.split('\\n').join('\\r\\n  ') + '\\u001b7\\r\\nContext 100% left\\u001b8\\u001b[7m \\u001b[0m');
   }

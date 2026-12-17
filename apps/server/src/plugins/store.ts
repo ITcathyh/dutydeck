@@ -13,7 +13,7 @@ import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helper
 import { pluginActivationBlockers, pluginHostLeases, pluginHostStates, validateProviderRegistration, type PluginHostState } from './activation.js';
 import { LocalFilePluginSecretResolver, LocalFileSecretProvider, secretDirectoryForDatabase } from '@dutydeck/secret-provider';
 import { defaultBuiltinPluginRoot, listBuiltinPlugins } from './builtin.js';
-import { loadPluginDirectory, type LoadedPlugin } from './manifest.js';
+import { loadPluginDirectory, reservedCommandNames, type LoadedPlugin } from './manifest.js';
 import { parsePluginScope } from './scope.js';
 import { clearPluginQuarantine, readPluginQuarantine } from './quarantine.js';
 import { writeFileAtomic } from '../platform/atomic-file.js';
@@ -173,6 +173,18 @@ export class PluginStore {
   builtinNames(): Set<string> { return new Set(listBuiltinPlugins(this.builtinRoot).map(item => item.name)); }
 
   pluginDir(name: string, entry = this.readLock().plugins[name]) { return this.artifactDir(name, entry?.active); }
+  /** 只有锁文件中已激活的旧包能继续用限定名。安装、候选校验均走完整保留表。 */
+  async loadActiveDirectory(name: string, entry = this.get(name)) {
+    const reservedCommands = reservedCommandNames();
+    reservedCommands.delete('btw');
+    const root = this.pluginDir(name, entry);
+    const plugin = await loadPluginDirectory(root, { reservedCommands });
+    const id = entry.active?.id;
+    if (plugin.commands.some(command => command.name === 'btw') && id && id !== 'legacy' && await treeDigest(root) !== id) {
+      throw new PluginStoreError('PLUGIN_ARTIFACT_CHANGED', '活动插件内容已变化，无法确认原有的 /btw 命令。请改名并更新插件。');
+    }
+    return plugin;
+  }
   artifactDir(name: string, artifact?: PluginArtifact) {
     return !artifact || artifact.id === 'legacy' ? join(this.pluginsDir, name) : join(this.pluginsDir, '.artifacts', name, artifact.id);
   }
@@ -397,7 +409,7 @@ export class PluginStore {
     const staged = await this.stage(current.source);
     try {
       if (staged.plugin.manifest.name !== name) throw new PluginStoreError('PLUGIN_NAME_CHANGED', `来源里的插件名变成了 ${staged.plugin.manifest.name}，不会覆盖 ${name}`);
-      const activePlugin = await loadPluginDirectory(this.artifactDir(name, this.activeArtifact(current)));
+      const activePlugin = await this.loadActiveDirectory(name, current);
       const changes = pluginCommandChanges(activePlugin, staged.plugin);
       // 只有候选的读取/解析失败可回退；活动版本损坏仍在上面抛出，persistArtifact 随后只修复候选。
       const reviewBase = current.candidate
@@ -488,7 +500,7 @@ export class PluginStore {
   async ensureTriggerToken(plugin: string, triggerId: string, rotate = false): Promise<{ token: string; created: boolean }> {
     return this.withStoreLock(async () => {
       this.get(plugin);
-      const loaded = await loadPluginDirectory(this.pluginDir(plugin));
+      const loaded = await this.loadActiveDirectory(plugin);
       if (!loaded.triggers.has(triggerId)) throw new PluginStoreError('PLUGIN_TRIGGER_NOT_FOUND', `插件 ${plugin} 没有触发器 ${triggerId}`);
       const tokens = await this.readTokens();
       const key = `${plugin}/${triggerId}`;
@@ -539,7 +551,7 @@ export class PluginStore {
   async setConfig(name: string, key: string, value: Buffer, fromArgv = false): Promise<{ sensitive: boolean }> {
     try { return await this.withStoreLock(async () => {
       this.get(name);
-      const declared = (await loadPluginDirectory(this.pluginDir(name))).manifest.userConfig?.[key];
+      const declared = (await this.loadActiveDirectory(name)).manifest.userConfig?.[key];
       if (!declared) { value.fill(0); throw new PluginStoreError('PLUGIN_CONFIG_UNKNOWN', `插件 ${name} 没有声明配置项 ${key}`); }
       if (declared.sensitive && fromArgv) { value.fill(0); throw new PluginStoreError('PLUGIN_CONFIG_SENSITIVE', `${key} 是敏感配置，请用 --value-fd 或在终端隐藏输入`); }
       if (declared.sensitive) {

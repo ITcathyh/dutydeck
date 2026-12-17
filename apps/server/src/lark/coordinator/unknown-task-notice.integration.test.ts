@@ -10,6 +10,9 @@ import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
+import { createLarkCardService } from '../api/client.js';
+import { LarkContextBootstrap } from '../context/context-bootstrap.js';
+import { LarkTaskInbox } from '../inbox/task-inbox.js';
 
 /**
  * 结果未知的一轮：提醒卡（真实 Runtime + SQLite，按守护进程重启的顺序关停再打开）。
@@ -65,7 +68,7 @@ const buttonsOf = (card: any) => {
 const valueOf = (card: any, elementId: string) => buttonsOf(card).find(button => button.element_id === elementId)?.behaviors?.find((item: any) => item.type === 'callback')?.value;
 const isNotice = (input: any) => input?.elements?.some((element: any) => element.element_id === 'unknown_task_notice');
 
-async function unknownTopic(patch: Partial<StoredLarkConfig> = {}) {
+async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { earlierCompleted?: LarkMessageEvent } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-unknown-'));
   const path = join(cwd, 'state.db');
   const agent: AgentConfig = { id: 'unknown-fixture', name: 'Fixture', command: 'unused', args: [], protocol: 'acp', cwd, env: {},
@@ -133,8 +136,20 @@ async function unknownTopic(patch: Partial<StoredLarkConfig> = {}) {
   const lastUpdate = (messageId: string) => current().service.update.mock.calls.map(([input]) => input as any).filter(input => input.messageId === messageId).at(-1);
 
   daemon = await boot();
+  if (options.earlierCompleted) {
+    const earlier = options.earlierCompleted;
+    agentState.hang = false;
+    await daemon.coordinator.receive(earlier, config);
+    const inbox = new LarkTaskInbox(daemon.repos.config);
+    await until(async () => {
+      const record = await inbox.lookup(config.appId, earlier.messageId);
+      return record?.state === 'accepted' && (await daemon!.repos.tasks.get!(record.taskId!))?.status === 'completed';
+    });
+    agentState.hang = true;
+  }
+  const priorSends = prompts.length;
   await daemon.coordinator.handle(message('om_first', '整理本周报警并回复群里'), config);
-  await until(() => prompts.length === 1);
+  await until(() => prompts.length === priorSends + 1);
   await until(async () => {
     const row = await current().repos.channelMappings.get('lark-card:app', 'om_first');
     return Boolean(row?.extra && JSON.parse(row.extra).runtime_task_id);
@@ -148,6 +163,88 @@ async function unknownTopic(patch: Partial<StoredLarkConfig> = {}) {
 }
 
 describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
+  it('keeps authorized history reads separate from inbox and execution across a failed page, restart, and duplicate pushes', async () => {
+    const earlier = { ...message('om_processed', ''), mentions: [], content: '{"text":"已执行的免 @ 请求"}' };
+    const h = await unknownTopic({ mentionPolicy: 'never' }, { earlierCompleted: earlier });
+    const scope = { appId: h.config.appId, chatId: earlier.chatId };
+    const historical = (id: string, content: string) => ({ message_id: id, chat_id: scope.chatId, thread_id: earlier.threadId,
+      root_id: earlier.rootId, msg_type: 'text', create_time: String(Date.now() - 1000), body: { content },
+      sender: { id: 'ou_alice', sender_type: 'user' }, mentions: [], deleted: false });
+    const firstPage = [historical(earlier.messageId, earlier.content), historical('om_old_command', '{"text":"/stop"}')];
+    const unknown = (await new LarkTaskInbox(h.current().repos.config).lookup(scope.appId, 'om_first'))!.event;
+    const oldApproval = JSON.stringify({ elements: [
+      { tag: 'markdown', content: '旧审批' },
+      { tag: 'button', text: { tag: 'plain_text', content: '允许本次' }, behaviors: [{ type: 'callback',
+        value: { dutydeck_workflow: 'approve', request_id: 'wf_fixture', generation: 'old_boot' } }] }
+    ] });
+    const secondPage = [historical(unknown.messageId, unknown.content), historical('om_unseen', '{"text":"免 @ 追问"}'),
+      { ...historical('om_bot', '{"text":"机器人回报"}'), sender: { id: 'ou_peer', sender_type: 'app' } },
+      { ...historical('om_old_approval', oldApproval), msg_type: 'interactive',
+        sender: { id: 'ou_bot', sender_type: 'app' } },
+      { ...historical('om_recalled', '{"text":"已撤回正文"}'), deleted: true }];
+    const tokens: Array<string | null> = [];
+    const client = createLarkCardService({ LARK_APP_ID: scope.appId, LARK_APP_SECRET: 'fake', LARK_API_RETRY_MAX_ATTEMPTS: '1' }, async (url, init) => {
+      const target = new URL(String(url));
+      if (target.pathname.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'fake', expire: 7200 });
+      expect(init?.method).toBe('GET');
+      expect(target.pathname).toBe('/open-apis/im/v1/messages');
+      expect(target.searchParams.get('container_id')).toBe(scope.chatId);
+      const token = target.searchParams.get('page_token');
+      tokens.push(token);
+      if (!token) return Response.json({ code: 0, data: { items: firstPage, has_more: true, page_token: 'page_2' } });
+      if (tokens.length === 2) return Response.json({ code: 1, msg: 'synthetic history page unavailable' }, { status: 400 });
+      return Response.json({ code: 0, data: { items: secondPage, has_more: false } });
+    });
+    const bootstrap = () => new LarkContextBootstrap({ repository: h.current().repos.collaboration,
+      authorize: async candidate => candidate.appId === scope.appId && candidate.chatId === scope.chatId,
+      readConfig: async () => h.config, serviceFor: () => client });
+    const readInbox = () => h.current().repos.config.list!(`lark.inbox.${scope.appId}.`);
+    await h.current().repos.collaboration.updateSettings(scope, { expectedRevision: 0, participation: 'observe' }, 'ou_alice');
+    const inboxBefore = await readInbox();
+    const first = bootstrap();
+    try { await first.ensure(scope); } finally { await first.close(); }
+    expect(await h.current().repos.collaboration.getBootstrap(scope)).toMatchObject({ status: 'failed', cursor: expect.stringContaining('page_2') });
+    expect((await h.current().repos.collaboration.listObservations(scope)).map(item => item.messageId).sort())
+      .toEqual(['om_old_command', 'om_processed']);
+    expect(await readInbox()).toEqual(inboxBefore);
+
+    const { repos, coordinator, service } = await h.restart();
+    const writesBefore = [service.send, service.reply, service.update].map(write => write.mock.calls.length);
+    const dispatch = vi.spyOn(h.current().runtime, 'dispatchRequest');
+    const next = bootstrap();
+    try { await next.ensure(scope); } finally { await next.close(); }
+    expect(tokens).toEqual([null, 'page_2', 'page_2']);
+    expect(await repos.collaboration.getBootstrap(scope)).toMatchObject({ status: 'complete' });
+    const observations = await repos.collaboration.listObservations(scope);
+    expect(observations).toHaveLength(7);
+    expect(observations.every(item => item.origin === 'history' && item.threadId === earlier.threadId)).toBe(true);
+    expect(observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ messageId: 'om_unseen', senderKind: 'human', text: '免 @ 追问' }),
+      expect.objectContaining({ messageId: 'om_old_command', text: '/stop' }),
+      expect.objectContaining({ messageId: 'om_bot', senderKind: 'bot' }),
+      expect.objectContaining({ messageId: 'om_old_approval', senderKind: 'bot' }),
+      expect.objectContaining({ messageId: 'om_recalled', text: '', missing: ['message_deleted'] })
+    ]));
+
+    const inbox = new LarkTaskInbox(repos.config);
+    const [processed, uncertain] = await Promise.all([earlier, unknown].map(event => inbox.lookup(scope.appId, event.messageId)));
+    expect(processed?.state).toBe('accepted');
+    expect(uncertain?.state).toBe('accepted');
+    expect((await repos.tasks.get!(processed!.taskId!))?.status).toBe('completed');
+    expect((await repos.tasks.get!(uncertain!.taskId!))?.status).toBe('reconcile_required');
+    expect(await readInbox()).toEqual(inboxBefore);
+
+    // Model provider redelivery separately from the history scan. No history item is sent to intake.
+    await Promise.all([earlier, unknown, earlier, unknown].map(event => coordinator.receive({ ...event, content: '{"text":"替换正文"}' }, h.config)));
+    for (const record of [processed!, uncertain!]) {
+      expect(await inbox.lookup(scope.appId, record.event.messageId)).toEqual({ ...record, duplicateCount: 2 });
+      expect(repos.execution.getTaskExecution(record.taskId!)?.attempts).toHaveLength(1);
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    expect([service.send, service.reply, service.update].map(write => write.mock.calls.length)).toEqual(writesBefore);
+    expect(h.prompts).toHaveLength(2);
+  });
+
   it('进入结果未知时在原话题发一张带三个按钮和详情链接的提醒卡；重复对账、再次重启都不重发', async () => {
     const h = await unknownTopic();
     const { sessionId, saved } = await h.mapping();

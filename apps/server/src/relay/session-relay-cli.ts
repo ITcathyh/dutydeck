@@ -8,6 +8,8 @@ export interface SessionRelayCliOptions {
   /** 以 JSON 输出结果而非裸答案 */
   json?: boolean;
   choices?: string;
+  diffFile?: string;
+  supersedes?: string;
   multiple?: boolean;
 }
 
@@ -45,6 +47,8 @@ export function addSessionRelayCommands(session: Command, handlers: SessionRelay
     .option('--request-id <id>', 'Stable request identity; reuse only for the same question and execution attempt')
     .option('--timeout <seconds>', 'Seconds to wait for an answer (default: 300, maximum: 86400)')
     .option('--choices <json>', 'JSON array of {label, value?} options; card selections return value or label, text replies return verbatim')
+    .option('--diff-file <file>', 'Share a local unified diff with this question (requires --choices)')
+    .option('--supersedes <request-id>', 'Replace an earlier pending diff question in this turn')
     .option('--multiple', 'Allow multiple selections (requires --choices)')
     .option('--json', 'Print the full result as JSON instead of the bare answer')
     .action((question, options) => handlers.sessionAsk?.(question, options))

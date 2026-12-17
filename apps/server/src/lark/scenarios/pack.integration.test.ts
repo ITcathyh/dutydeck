@@ -109,7 +109,7 @@ describe('告警全链路', () => {
     const triage = h.prompts.map(alarmPromptView).find(view => view.triage)!.triage!;
     expect(triage.instruction.lines).toEqual(triageLines);
     expect(triage.alarm.text).toBe(newAlert);
-    // 过程卡和结果卡都回在告警话题里，结果卡带结论。
+    // 过程卡和结果卡都回在告警话题里，结果卡带结论。缺少明确规则标识时只有初筛，不出转人工按钮。
     expect(callsTo(h, 'reply', 'om_alarm_1').map(call => (call.input as { cardKind?: string }).cardKind)).toEqual(['process', 'result']);
     expect(await mapping(h, 'om_alarm_1')).toMatchObject({ state: 'completed', final_delivery_state: 'delivered', scope_id: 'thread:om_alarm_1', thread_id: 'omt_om_alarm_1',
       final_elements: [expect.objectContaining({ element_id: 'final_output', content: expect.stringContaining(conclusion) }),
@@ -592,13 +592,16 @@ it('adds bounded preview samples to the enable card and lets confirmation procee
   const noSource = { ...command('om_preview_no_source'), parentId: undefined };
   await h.receive(noSource);
   await h.settle(noSource.messageId);
-  expect(callsTo(h, 'replyText', noSource.messageId)[0]?.input).toMatchObject({ text: expect.stringContaining('im:message:readonly') });
+  expect(callsTo(h, 'replyText', noSource.messageId)[0]?.input).toMatchObject({ text: expect.stringContaining('历史读取被拒，原因待核对') });
+  expect(JSON.stringify(callsTo(h, 'replyText', noSource.messageId))).not.toMatch(/im:message:readonly|im:chat:read|\/repair/);
   expect(callsTo(h, 'reply', noSource.messageId)).toEqual([]);
   const second = command('om_preview_denied');
   await h.receive(second);
   await h.settle(second.messageId);
   const denied = callsTo(h, 'reply', second.messageId)[0]?.input as Parameters<typeof buildLarkCard>[0];
-  expect(denied?.elements?.find(el => el.element_id === 'scenario_preview_summary')?.content).toContain('im:message:readonly');
+  const reason = denied?.elements?.find(el => el.element_id === 'scenario_preview_summary')?.content;
+  expect(reason).toContain('历史读取被拒，原因待核对');
+  expect(reason).not.toMatch(/im:message:readonly|im:chat:read|\/repair/);
   const confirm = confirmCardView(denied)?.buttons.includes('确认');
   expect(confirm).toBe(true);
   expect((await clickConfirm(h, second.messageId))?.type).toBe('success');

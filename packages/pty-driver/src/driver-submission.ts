@@ -8,6 +8,7 @@ import { DEFAULT_COLS, DEFAULT_ROWS } from './driver-helpers.js';
 /** 每次读取都取驱动当前值：await 之后要据此判断后端、快照或接线是否已被替换。 */
 export interface SubmissionScreenHost {
   readonly profile: ReturnType<typeof getCliProfile>;
+  readonly adapterId: string;
   readonly backend: SessionBackend;
   readonly snapshot: TerminalSnapshot | undefined;
   readonly screenRevision: number;
@@ -17,11 +18,14 @@ export interface SubmissionScreenHost {
 }
 
 export async function readSubmissionScreen(host: SubmissionScreenHost, target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false): Promise<string> {
+  // Read the active Codex pane. Old permission panels in scrollback do not
+  // describe the current composer.
+  const includeScrollback = host.adapterId !== 'codex';
   if (target.captureCurrentScreen) {
     const strictCursor = requireInputCursor && host.profile?.extensions?.strictCursor && target.captureInputSubmissionScreen !== undefined;
     let captured = strictCursor
       ? await target.captureInputSubmissionScreen!()
-      : await target.captureCurrentScreen(true);
+      : await target.captureCurrentScreen(includeScrollback);
     if (strictCursor && captured === null && allowCompactHiddenCursor && terminalScreens[target.kind].paneGeometry) {
       // Claude hides the hardware cursor on its exact slash menu. Only that
       // native command menu may use a plain fresh capture; an ordinary
@@ -35,7 +39,7 @@ export async function readSubmissionScreen(host: SubmissionScreenHost, target: S
     const renderer = new TerminalSnapshot(size.cols, size.rows);
     try {
       await renderer.writeAndFlush(`\x1bc${captured}`);
-      return renderer.viewportText({ preserveStructure: true, joinWrapped: true, includeScrollback: true });
+      return renderer.viewportText({ preserveStructure: true, joinWrapped: true, includeScrollback });
     } finally { renderer.dispose(); }
   }
   const snapshot = host.snapshot;
@@ -43,7 +47,7 @@ export async function readSubmissionScreen(host: SubmissionScreenHost, target: S
     const revision = host.screenRevision;
     await snapshot.writeAndFlush('');
     if (host.snapshot !== snapshot || host.backend !== target) return '';
-    if (revision === host.screenRevision) return snapshot.viewportText({ preserveStructure: !host.profile?.flattenSubmissionScreen, joinWrapped: true, includeScrollback: true });
+    if (revision === host.screenRevision) return snapshot.viewportText({ preserveStructure: true, joinWrapped: true, includeScrollback });
   }
   return '';
 }

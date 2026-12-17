@@ -12,7 +12,7 @@ class EchoingBackend implements PtyLike {
   echoDelayMs = 0;
   readonly processKey: object;
   readonly writes: Array<{ at: number; data: string }> = [];
-  private draft = '';
+  protected draft = '';
 
   constructor(outputAt: number, processKey: object = {}) {
     this.outputAt = outputAt;
@@ -33,6 +33,13 @@ class EchoingBackend implements PtyLike {
     };
     if (this.echoDelayMs === 0) echo();
     else setTimeout(echo, this.echoDelayMs);
+  }
+}
+
+class CodexEchoingBackend extends EchoingBackend {
+  override readScreen(): string {
+    const draft = this.draft ? this.draft.replaceAll('\n', '\n  ') : 'Ask Codex to do anything';
+    return `──────────\n› ${draft}\n──────────\ncustom-model · /fixture`;
   }
 }
 
@@ -148,7 +155,7 @@ describe('user input waits for a quiet screen and its echo', () => {
 
   it('Codex pastes at once on a quiet screen and presses Enter once the echo settles', async () => {
     let start = Date.now();
-    const quiet = new EchoingBackend(start - INPUT_QUIET_MS);
+    const quiet = new CodexEchoingBackend(start - INPUT_QUIET_MS);
     await run(Promise.resolve(createCodexAdapter().writeInput(quiet, 'line 1\nline 2')));
     expect(quiet.writes).toEqual([
       { at: start, data: 'line 1\nline 2' },
@@ -156,7 +163,7 @@ describe('user input waits for a quiet screen and its echo', () => {
     ]);
 
     start = Date.now();
-    const busy = new EchoingBackend(start);
+    const busy = new CodexEchoingBackend(start);
     await run(Promise.resolve(createCodexAdapter().writeInput(busy, 'hi')));
     expect(busy.writes[0]!.at - start).toBe(INPUT_QUIET_MS);
   });
@@ -172,7 +179,11 @@ describe('user input waits for a quiet screen and its echo', () => {
     await vi.advanceTimersByTimeAsync(800);
     await claude;
     expect(writes.at(-1)).toBe('\r');
-    const codex = Promise.resolve(createCodexAdapter().writeInput({ write: data => { writes.push(data); } }, 'hi'));
+    draft = '';
+    const codex = Promise.resolve(createCodexAdapter().writeInput({
+      readScreen: () => `Codex\n› ${draft}\nContext 100% left`,
+      write: data => { writes.push(data); draft = data.slice('\x1b[200~'.length, -'\x1b[201~'.length); },
+    }, 'hi'));
     await vi.advanceTimersByTimeAsync(200);
     await codex;
     expect(writes.at(-1)).toBe('\r');

@@ -4,7 +4,7 @@
 
 收尾需要人查看时，Agent 可在本轮结束前用 `dutydeck session report --status waiting --question "一个具体问题"`，或 `--status blocked --summary "一句原因"`。它们会进入飞书 `/tasks` 和网页「待你处理」，结果卡首行显示问题或原因；原会话开始下一轮或通过已有操作处理后自动清除。`ready` 表示完成（默认无需报告），`dropped` 表示无需处理；需要固定选项并阻塞等待回答时继续用 `session ask --choices`。
 
-普通 `session ask` 会生成 `requestId` 并先写到 stderr；stdout 仍只输出答案，`--json` 会附带身份。需要自行保存身份时使用 `--request-id`。同一会话中重复使用同一 ID，问题、完整正文、选项、超时及原任务/执行轮必须一致，否则拒绝；截止时间不会顺延。默认等 300 秒，持久普通提问最多 86400 秒。旧版无 ID 的 API 最多一小时，原生权限请求仍有自己的期限。
+普通 `session ask` 会生成 `requestId` 并先写到 stderr；stdout 仍只输出答案，`--json` 会附带身份。需要自行保存身份时使用 `--request-id`。同一会话中重复使用同一 ID，问题、完整正文、选项、差异、替换目标、超时及原任务和执行轮必须一致，否则拒绝；截止时间不会顺延。默认等 300 秒，持久普通提问最多 86400 秒。旧版无 ID 的 API 最多一小时，原生权限请求仍有自己的期限。
 
 ```bash
 dutydeck session ask "继续检查吗？" --request-id check-1 --timeout 86400
@@ -15,6 +15,22 @@ dutydeck session ask-wait check-1
 ```
 
 `ask` / `ask-wait` 退出码：0 表示答案已返回且原轮仍可继续，124 表示到期，2 表示用法错误，3 表示通道不可用、取消或原轮已结束/结果未知。`ask-result` 返回的 `continuation` 为 `available`、`ended` 或 `unknown`；查询成功仅表示读到了记录，不能据历史答案继续执行 shell 后续命令。当前会话凭证、权限和原任务/执行轮仍须有效；停止或归档的会话凭证不能用于查询。HTTP 断线和服务关闭保留持久问题，显式结束原轮、撤权或到期使它不能继续。答案先落盘，显示失败不丢答案，也不会重新开放抢答。
+
+要请飞书用户看完改动再选择，在活跃的飞书执行轮中运行 `dutydeck session ask`，加 `--choices` 和 `--diff-file <文件>`。运行这条 CLI 的机器必须是 Linux。指定文件须在当前目录范围内，是可分享的普通 UTF-8 统一差异，最长 32000 字符。链接、二进制和识别出的凭据会被拒绝。打开卡片后如何答复见[飞书差异提问](lark.md#diff-questions)。
+
+```bash
+dutydeck session ask "采用这份改动吗？" --request-id review-v1 \
+  --choices '[{"label":"采用","value":"accept"},{"label":"保留原样","value":"keep"}]' --diff-file change.diff
+```
+
+在 `review-v1` 仍待回答时，用同一飞书执行轮的凭证提交新版。指定新的请求编号，并用 `--supersedes` 指向旧编号。
+
+```bash
+dutydeck session ask "采用更新后的改动吗？" --request-id review-v2 --supersedes review-v1 \
+  --choices '[{"label":"采用","value":"accept"},{"label":"保留原样","value":"keep"}]' --diff-file change-v2.diff
+```
+
+有效替换会先关闭旧提问，再投递新版。即使新版未能送达，旧卡也无法提交。若旧提问已处理、已过期或属于其他轮次，新版不会发布。
 
 ADHD 飞书结构化确认仍沿用原来的 24 小时确认卡、点击后同会话新轮及 deferred 回执；它与普通提问返回原调用的语义不同。
 
@@ -480,7 +496,7 @@ dutydeck schedule update schedule_xxx --session ses_xxx --at 2026-12-01T09:00   
 - **工具审批**：在 `ask` / `approve-reads` 下，已注入工具凭证的会话使用本会话的精确命令前缀执行单条 `dutydeck agent …` 时，Claude Code / Seed / Relay 终端模式和 ACP 会自动放行工具审批，并记录原因。拼接、重定向、展开等 shell 语法仍照常审批；`group send-file` 会把本地文件原样发到群里，始终要人工审批。`send-file` 只能发会话工作目录和系统临时目录下本会话的交付目录（`dutydeck-artifacts/<会话>`）里的文件，`.env`、私钥、凭据文件、Agent 会话记录、实例数据目录（数据库、密钥、附件等）和硬链接一律拒绝。高风险拦截和写操作确认卡照旧。其他终端 CLI 不支持这项精确放行。 Web 和飞书卡片审批共享执行端的最终回执；原审批卡按实际决定显示「已允许」「已拒绝」，真正过期或失效的请求保留相应状态。审批提交期间不会因待审批列表暂时隐藏请求而标成失效，服务重启后也会按持久回执补齐卡片。
 - **帮助**：`dutydeck agent --help` 开头是写给 Agent 的快速说明；每个子命令的 `--help` 有一行 `Risk`（`read` 只读、`write-confirm` 发确认卡、`write` 直接生效）和例子。帮助不需要服务或凭证。
 - **输出**：stdout 只有一个 JSON。成功 `{"ok":true,"data":...}`；失败 `{"ok":false,"error":{"code","message","hint"?,"params"?:[{"name","reason"}]}}`，退出码非 0。`params` 指出哪个参数不对，能给可选值时写在 `reason` 里。
-- **查看**：`status`、`agents`、`tasks [--page]`、`queue`、`schedules`、`ci`，以及 `group`、`history`、`memory`、`work`、`collaborate` 的读取命令。结果直接交给 Agent，不在群里发卡；权限与这一轮的发起人在原话题自己发这条命令相同。
+- **查看**：`status`、`agents`、`tasks [--page]`、`queue`、`schedules`、`ci`，以及 `group`、`history`、`memory`、`work`、`collaborate` 的读取命令。结果直接交给 Agent，不在群里发卡；权限与这一轮的发起人在原话题自己发这条命令相同。飞书 `/btw` 进度查询须由本轮发起人本人在原话题发送。
 - **写入**：`session new/resume/fork`、`retry`、`plan --task`、`schedule create/enable/disable`、`queue cancel/top`、`access grant/revoke --member`、`pr open`、`ci wait/fix/cancel`、`repair` 在这一轮的请求消息下发确认卡，点「确认」后与对应的斜杠命令走同一条路执行。`group send`、`memory add` 等照旧直接生效。`schedule create/update` 不能设置计划的前置命令（`--condition-command`），它只能在 Web 计划面板或本机 `dutydeck schedule` 设置，见[通用定时任务](web-console.md)。写入命令都支持 `--dry-run`：只返回将要做什么、要不要确认、确认卡上写什么，不执行、不发卡。
 - **修订目标计划**：`work revise <目标编号> --file revision.json`，JSON 为 `{"expectedRevision":<show 返回的 revision>,"plan":{完整新计划},"reason":"原因"}`；`--dry-run` 由服务计算影响（保留、重跑、先停止、删除、新增），不改动目标。只收窄的修订直接生效，扩大范围或目标本身要求确认时记为待确认修订，等用户「确认修订」；在此之前目标按当前计划继续执行。规则见 [目标计划修订](web-console.md#work-plan-revision)；旧入口 `dutydeck work revise` 用法相同。
 - **任务归属**：读取、写入、最终交付和交接都校验本次执行的 `--turn`。缺失、旧任务或同任务旧尝试的凭证会被拒绝；晚到的旧请求不会改算到新任务和新请求人。帮助仍可离线查看。

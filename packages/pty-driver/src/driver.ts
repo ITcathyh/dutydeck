@@ -747,7 +747,9 @@ export class PtyCliDriver implements AgentDriver {
       const err = submission.businessInputStarted && submission.terminalWriteAttempted && caught instanceof PromptNotWrittenError
         ? new DriverRecoveryError('Claude 输入框在首个业务字节写入后无法复核；提交结果未知，原进程已保留，未自动重发', 'DRIVER_INPUT_UNCONFIRMED')
         : caught;
-      if (receiptPending && this.wiringGeneration === generation && this.activeSubmission === submission) {
+      const codexPasteUnknown = this.adapter.id === 'codex' && submission.terminalWriteAttempted
+        && err instanceof DriverRecoveryError && err.code === 'DRIVER_INPUT_UNCONFIRMED';
+      if ((receiptPending || codexPasteUnknown) && this.wiringGeneration === generation && this.activeSubmission === submission) {
         this.emitEvent({ type: 'status', data: { state: 'input_receipt', phase: 'unknown' } });
       }
       if (this.activeSubmission === submission || (rejectTurn && this.turnReject === rejectTurn)) this.preparedTurnId = undefined;
@@ -2119,6 +2121,15 @@ export class PtyCliDriver implements AgentDriver {
         // Proactive maintenance finishes only after terminal recovery; its
         // transcript boundary is evidence, not a second completion event.
         if (this.maintenanceActive && e.type === 'status' && e.data?.state === 'compaction' && e.data.phase === 'completed') return;
+        // Only an active, submitted input or the recovered input receipt can
+        // attribute a transcript snapshot to this execution. Idle scans are session facts.
+        if (e.type === 'status' && e.data?.state === 'background_work') {
+          if (!this.turnActive || this.activeSubmission && !this.activeSubmission.businessInputStarted) {
+            const { receiptInputId: _, ...data } = e.data;
+            this.emitEvent({ ...e, data });
+          } else this.emitEvent(e);
+          return;
+        }
         // A background follow-up neither proves nor answers the active turn.
         if (isBackgroundFollowup(e)) { this.emitEvent(e); return; }
         this.noteTurnProgress(e);
@@ -2580,6 +2591,7 @@ export class PtyCliDriver implements AgentDriver {
     const driver = this;
     return {
       get profile() { return driver.profile; },
+      get adapterId() { return driver.adapter.id; },
       get backend() { return driver.backend; },
       get snapshot() { return driver.snapshot; },
       get screenRevision() { return driver.screenRevision; },
@@ -2666,9 +2678,12 @@ export class PtyCliDriver implements AgentDriver {
       // Input authorization always uses a fresh management read where the
       // backend offers one. Herdr ANSI is rendered before parsing, never
       // replaced by the asynchronous mirror.
-      readScreen: () => guarded(() => this.readSubmissionScreen(target,
-        owner === 'maintenance-cleanup' || Boolean(submission.terminalWriteAttempted || submission.composerWritten),
-        owner === 'maintenance')),
+      readScreen: () => guarded(() => {
+        if (this.adapter.id === 'codex' && (this.terminalWrites > 0 || !this.rawInputRecovered())) return '';
+        return this.readSubmissionScreen(target,
+          owner === 'maintenance-cleanup' || Boolean(submission.terminalWriteAttempted || submission.composerWritten),
+          owner === 'maintenance');
+      }),
     };
     if (terminalScreens[target.kind].paneGeometry && target.getPaneSize) {
       proxy.beginExpandedInput = columns => guarded(() => this.beginExpandedSubmissionInput(target, columns));
@@ -2676,7 +2691,7 @@ export class PtyCliDriver implements AgentDriver {
     if (target.sendText) proxy.sendText = text => guarded(() => target.sendText!(text), owner === 'maintenance' ? 'text' : undefined, true);
     if (target.sendSpecialKeys) proxy.sendSpecialKeys = (...keys) => guarded(() => target.sendSpecialKeys!(...keys), owner === 'maintenance' ? keys.includes('Enter') ? 'enter' : 'text' : undefined, true);
     if (target.pasteText) proxy.pasteText = text => guarded(() => target.pasteText!(text), owner === 'maintenance' ? 'text' : undefined, true);
-    // The Claude writer owns business composer checks. Compact keeps its more
+    // The adapters own business composer checks. Compact keeps its more
     // specific activity, ownership and cleanup guards in this driver.
     return Object.assign(proxy, { dutydeckInputKind: owner === 'turn' ? 'business' : 'maintenance' });
   }

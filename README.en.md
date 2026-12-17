@@ -159,7 +159,7 @@ CI, code hosting, alert triage and other integrations ship as plugins, and you c
 </table>
 
 <details>
-<summary><b>⌨️ The 10 Lark commands you'll use most</b> (or just say what you want)</summary>
+<summary><b>⌨️ Common Lark commands</b> (or just say what you want)</summary>
 
 | Command | What it does |
 |---|---|
@@ -172,6 +172,8 @@ CI, code hosting, alert triage and other integrations ship as plugins, and you c
 | `/schedule every 30 task` | Run every 30 minutes, starting once you enable it |
 | `/remember text` | Save a long-term memory that every later turn gets |
 | `/status` | Current agent, workspace, run state and this month's usage |
+| `/btw progress` | Check the active turn you started in the original topic |
+| `/tasks` | DM the bot to browse requests waiting on you and find their original cards |
 | `/cancel` | Cancel the running or queued turn |
 
 Full list: [Commands](docs/en/lark.md#2-commands).
@@ -204,7 +206,7 @@ dutydeck settings bot set <appId> groupToolsEnabled=true executionMode=layered l
 
 ## 🖥️ Web Workbench <a id="web"></a>
 
-Away from Lark, open `http://127.0.0.1:4310`. **Overview** lets you send a goal and see what needs your decision. **Inbox** lets you approve routine requests in place, **Tasks** shows the conversation, tool calls, per-turn diffs and terminal playback (terminal-mode agents), and **Automation** manages schedules; `Ctrl-K` (`⌘K` on macOS) searches tasks and settings. Light and dark themes, and it works on a phone too. The Web UI is primarily in Chinese. Overview prompt templates are also available in English.
+Away from Lark, open `http://127.0.0.1:4310`. **Overview** lets you send a goal and see what needs your decision. **Inbox** lets you reject permission requests and open the full request in the task before approving. **Tasks** shows the conversation, tool calls, per-turn diffs and terminal playback (terminal-mode agents), and **Automation** manages schedules. `Ctrl-K` (`⌘K` on macOS) searches tasks and settings. Light and dark themes, and it works on a phone too. The Web UI is primarily in Chinese. Overview prompt templates are also available in English.
 
 <p align="center">
   <picture>
@@ -237,7 +239,7 @@ Away from Lark, open `http://127.0.0.1:4310`. **Overview** lets you send a goal 
 After running [the commands at the top](#install):
 
 1. Open `http://127.0.0.1:4310` (no login for local requests).
-2. Click **绑定飞书 Bot** (Bind Lark bot) → **一键创建飞书机器人** (one-click create) and finish the authorization.
+2. Click **绑定飞书 Bot** (Bind Lark bot) → **一键创建飞书机器人** (one-click create) and finish authorization, then check the publication and optional feature statuses.
 3. DM the bot in Lark, or @ it in a group, to dispatch work.
 
 <details>

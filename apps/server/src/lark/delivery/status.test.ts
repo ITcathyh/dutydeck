@@ -26,7 +26,7 @@ describe('/status 显示结果投递失败', () => {
     const runtime = { getSession: vi.fn(async () => session) };
     const coordinator = createTestLarkCoordinator(config, runtime as any, {} as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, Math.random, 'ou_bot',
       undefined, cardMappings as any);
-    const status: string = await coordinator.parts.intake.describeChatStatus(config, 'ses_1');
+    const status: string = await coordinator.parts.intake.describeChatStatus(config, 'ses_1', undefined, 'oc_group', 'p2p');
     expect(status).toContain('结果未送达');
     expect(status).toContain('任务 om_failed');
     expect(status).toContain('230002');
@@ -34,5 +34,11 @@ describe('/status 显示结果投递失败', () => {
     expect(status).toContain('第 3 次');
     expect(status).not.toContain('任务 om_delivered');
     expect(status).not.toContain('别的会话');
+    mappings[0]!.extra = JSON.stringify({ ...JSON.parse(mappings[0]!.extra!), task_name: '/synthetic/owner/project', final_delivery_error: 'host-account: /synthetic/owner/worktree' });
+    const group = await coordinator.parts.intake.describeChatStatus(config, 'ses_1', undefined, 'oc_group', 'group');
+    expect(group).toContain('结果未送达');
+    expect(group).toContain('结果投递重试中');
+    expect(group).toContain('第 3 次');
+    expect(group).not.toMatch(/synthetic|host-account|Service Unavailable|230002/);
   });
 });

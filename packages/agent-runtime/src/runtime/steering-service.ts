@@ -53,7 +53,7 @@ export class SteeringService {
   /** A steering request is in flight (session -> Task): the queue must not claim, and cancel must not retract, the Task being injected. */
   private readonly steeringSessions = new Map<string, string>();
   private readonly steeringReplies = new Map<string, {sessionId: string; driver: AgentDriver}>();
-  async steerQueued(id: string, taskId: string, actorId?: string, expectedRevision?: number, operationId = makeId('promote')) {
+  async steerQueued(id: string, taskId: string, actorId?: string, expectedRevision?: number, operationId = makeId('promote'), expectedTarget?: AttemptRef | null) {
     return this.deps.logTaskRejection(id, this.mutations.scoped(id, async () => {
       const { session } = await this.deps.active(id);
       const task = this.deps.repos.execution.getTaskExecution(taskId)?.task;
@@ -61,11 +61,13 @@ export class SteeringService {
       const committed = await this.mutations.write(id, async () => {
         const owner = this.mutations.attempts.get(id);
         const ref = owner && this.mutations.attemptRefs.get(owner);
-        if (ref && this.deps.repos.execution.getTaskExecution(ref.taskId)?.task.executionContext?.riskPolicy?.approvalRequestId) return { task };
-        return this.deps.wake(this.deps.bound().promoteQueued(this.deps.fence(session), taskId, expectedRevision ?? task.revision, { operationId, actor: this.deps.actor(session, actorId), interrupt: true }));
+        const protectedTarget = ref ?? expectedTarget;
+        if (protectedTarget && this.deps.repos.execution.getTaskExecution(protectedTarget.taskId)?.task.executionContext?.riskPolicy?.approvalRequestId) return undefined;
+        return this.deps.wake(this.deps.bound().promoteQueued(this.deps.fence(session), taskId, expectedRevision ?? task.revision, { operationId, actor: this.deps.actor(session, actorId), interrupt: true, ...(expectedTarget !== undefined ? { expectedTarget } : {}) }));
       });
+      if (!committed) return { ...this.deps.publicTask(task), promoted: false };
       await this.deps.projectQueue(id); await this.deps.applyQueueActions(session); this.deps.unblockQueue(id); this.deps.scheduleQueue(id);
-      return this.deps.publicTask(committed.task!);
+      return { ...this.deps.publicTask(committed.task!), promoted: true };
     }));
   }
   /** 插话：先持久记录投递意图；没有明确回执时禁止普通队列重发。 */

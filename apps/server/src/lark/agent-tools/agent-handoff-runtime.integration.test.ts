@@ -1,3 +1,5 @@
+import { readAgentHandoffs } from '../delivery/agent-handoff.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
@@ -25,9 +27,10 @@ const human = (id: string, target: string, text: string): LarkMessageEvent => ({
   content: JSON.stringify({ text }), mentions: mention(target)
 });
 
-async function harness(options: { beforeSubmit?: (agentId: string) => Promise<void> } = {}) {
+async function harness(options: { multiple?: boolean; beforeSubmit?: (agentId: string) => Promise<void> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-agent-handoff-'));
-  await Promise.all(['a', 'b'].map(id => mkdir(join(directory, id))));
+  const ids = options.multiple ? ['a', 'b', 'c', 'd'] : ['a', 'b'];
+  await Promise.all(ids.map(id => mkdir(join(directory, id))));
   const repos = createRepositories(join(directory, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
   const sends: Array<{ agentId: string; prompt: string; release: () => void }> = [];
   const runtime = new DutydeckRuntime(repos, {
@@ -45,11 +48,11 @@ async function harness(options: { beforeSubmit?: (agentId: string) => Promise<vo
       }
     } satisfies AgentDriver)
   });
-  const agents: AgentConfig[] = ['a', 'b'].map(id => ({ id, name: `Agent ${id.toUpperCase()}`, command: process.execPath,
+  const agents: AgentConfig[] = ids.map(id => ({ id, name: `Agent ${id.toUpperCase()}`, command: process.execPath,
     args: [], protocol: 'acp', cwd: join(directory, id), env: {}, permissionMode: 'ask', timeout: 10,
     capabilities: { pause: false, resume: true }, builtin: false }));
   await runtime.initialize(agents);
-  const configs: StoredLarkConfig[] = ['a', 'b'].map(id => ({
+  const configs: StoredLarkConfig[] = ids.map(id => ({
     appId: `cli_${id}`, name: `Bot ${id.toUpperCase()}`, appSecret: 'fake', workspace: join(directory, id), defaultAgentId: id,
     permissionMode: 'ask', listening: true, fullTrustConfirmed: true, preInjectPrompt: '', structuredAskCards: false,
     groupCardMention: false, groupToolsEnabled: true, groupToolsAllowSend: true, pushIntervalMs: 1000,
@@ -87,7 +90,7 @@ async function harness(options: { beforeSubmit?: (agentId: string) => Promise<vo
       return { messageId: id, chatId: topic.chatId };
     });
     return {
-      send: vi.fn(receipt), reply: vi.fn(receipt), sendText: vi.fn(receipt), replyText,
+      send: vi.fn(receipt), reply: vi.fn(receipt), sendText: vi.fn(receipt), replyText, uploadFile: vi.fn(), replyFile: vi.fn(receipt),
       update: vi.fn(async (input: any) => ({ messageId: input.messageId })),
       getBotInfo: vi.fn(async () => ({ appName: config.name, openId: `ou_${sender.slice(4)}` })),
       getMessage: vi.fn(async (id: string) => { const row = messages.get(id); if (!row) throw new Error(`Unknown ${id}`); return row; }),
@@ -109,7 +112,9 @@ async function harness(options: { beforeSubmit?: (agentId: string) => Promise<vo
   }));
   const coordinators = configs.map((config, index) => new LarkMessageCoordinator(runtime, clients[index] as any, log,
     Math.random, `ou_${config.appId.slice(4)}`, async (_chatId, peerId) => peerId === `ou_${index ? 'a' : 'b'}`,
-    repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, participation: participation[index] }));
+    repos.channelMappings, async () => 'group', config.appId === 'cli_c' ? {
+      integrationMode: 'legacy_unmanaged', authorize: async () => ({ allowed: false, reason: 'denied', code: 'denied' } as any)
+    } : undefined, undefined, { store: repos.config, participation: participation[index] }));
   await Promise.all(coordinators.map((coordinator, index) => coordinator.initializeWorkflows(configs[index]!)));
   const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://localhost', 'roundtrip-secret');
   const tools = new LarkAgentToolsService(capabilities, repos.config, {
@@ -140,7 +145,12 @@ async function harness(options: { beforeSubmit?: (agentId: string) => Promise<vo
     await Promise.all(participation.map(item => item.close()));
     capabilities.close(); await runtime.shutdown(); repos.close(); await rm(directory, { recursive: true, force: true });
   });
-  return { repos, runtime, configs, clients, coordinators, tools, sends, emitted, messages, ready, deliveredEvent };
+  const source = async () => {
+    const mapping = (await repos.channelMappings.get('lark-card:cli_a', 'om_alice_a'))!;
+    const saved = JSON.parse(mapping.extra!);
+    return { saved, rows: await readAgentHandoffs(repos.config, runtime as any, saved, mapping.sessionId, mapping.externalId) };
+  };
+  return { repos, runtime, configs, clients, coordinators, tools, sends, emitted, messages, ready, deliveredEvent, source, directory };
 }
 
 describe('Agent handoff A → B → A through Runtime, SQLite and both Lark coordinators', () => {
@@ -172,12 +182,19 @@ describe('Agent handoff A → B → A through Runtime, SQLite and both Lark coor
     expect(sentAB.text).toContain('<at user_id="ou_b">');
     expect(sentAB.text).toContain('核对登录需求中的权限边界');
     expect(h.messages.get(sentAB.id)?.sender).toMatchObject({ type: 'app', id: 'cli_a', idType: 'app_id' });
+    expect((await h.source()).rows).toEqual(['Bot B · 已发送，待确认']);
+    expect(JSON.stringify(await h.repos.config.list!('lark.delivery.handoff.'))).not.toContain('核对登录需求中的权限边界');
+    expect(await h.tools.handoff(firstA.token, { to: 'ou_b', content: '核对登录需求中的权限边界', turn: firstA.turn })).toEqual(handoff);
+    expect(h.clients[0]!.replyText).toHaveBeenCalledOnce();
     const bEvent = h.deliveredEvent(sentAB.id, 'ou_b');
     expect(bEvent.content).toBe(JSON.stringify({ text: sentAB.text }));
     await h.coordinators[1]!.handle(bEvent, b!);
     await h.coordinators[1]!.handle(bEvent, b!);
     await vi.waitFor(async () => expect((await h.repos.config.get(`lark.inbox.${b!.appId}.${sentAB.id}`))).toContain('accepted'));
     await vi.waitFor(async () => expect((await h.runtime.getTasks(firstB.session.id)).filter(task => task.status === 'queued')).toHaveLength(1));
+    expect((await h.source()).rows).toEqual(['Bot B · 已接单，排队中']);
+    await vi.waitFor(() => expect(h.clients[0]!.update.mock.calls.some(([frame]) =>
+      frame.state === 'running' && JSON.stringify(buildLarkCard(frame)).includes('Bot B · 已接单，排队中'))).toBe(true), { timeout: 10_000 });
     releaseB();
     await vi.waitFor(() => expect(h.sends.filter(send => send.agentId === 'b')).toHaveLength(1));
     expect(h.sends.filter(send => send.agentId === 'b')).toHaveLength(1);
@@ -195,12 +212,27 @@ describe('Agent handoff A → B → A through Runtime, SQLite and both Lark coor
     expect(sentBA.text).toContain('<at user_id="ou_a">');
     expect(sentBA.text).toContain('实质检查结果：权限边界符合需求');
     expect(h.messages.get(sentBA.id)).toMatchObject({ rootId: topic.rootId, threadId: topic.threadId });
+    expect((await h.source()).rows).toEqual(['Bot B · 已接单，结果待核对']);
+    expect(await h.tools.replyAgent(secondB.token, { content: '实质检查结果：权限边界符合需求', turn: secondB.turn })).toEqual(reply);
+    expect(h.clients[1]!.replyText).toHaveBeenCalledOnce();
+    await h.coordinators[0]!.handle(h.deliveredEvent(sentBA.id, 'ou_a'), a!);
     await h.coordinators[0]!.handle(h.deliveredEvent(sentBA.id, 'ou_a'), a!);
     await vi.waitFor(async () => expect((await h.repos.config.get(`lark.inbox.${a!.appId}.${sentBA.id}`))).toContain('accepted'));
     expect(h.sends.filter(send => send.agentId === 'a')).toHaveLength(1);
+    expect((await h.source()).rows).toEqual(['Bot B · 已回报']);
     h.sends.find(send => send.agentId === 'a')!.release();
     const secondA = await h.ready(a!.appId, sentBA.id);
     await vi.waitFor(() => expect(h.sends.filter(send => send.agentId === 'a')).toHaveLength(2));
+    const sourceCard = (await h.source()).saved.card_message_id;
+    await vi.waitFor(() => {
+      const frame = h.clients[0]!.update.mock.calls.map(([input]) => input).find(input => input.messageId === sourceCard && input.state === 'completed');
+      expect(frame).toBeDefined();
+      const card = buildLarkCard(frame);
+      const panel = card.body.elements.find(element => element.element_id === 'agent_handoffs');
+      expect(panel).toMatchObject({ tag: 'collapsible_panel', expanded: false });
+      expect(JSON.stringify(panel)).toContain('Bot B · 已回报');
+      expect(JSON.stringify(panel)).toContain('截至');
+    });
     const before = h.emitted.length;
     await expect(h.tools.replyAgent(secondA.token, { content: '收到', turn: secondA.turn }))
       .rejects.toMatchObject({ code: 'AGENT_REPLY_ALREADY_COMPLETED' });
@@ -211,4 +243,95 @@ describe('Agent handoff A → B → A through Runtime, SQLite and both Lark coor
     expect((await h.runtime.getTasks(firstB.session.id))).toHaveLength(2);
     expect(h.emitted.every(item => item.inThread && item.key)).toBe(true);
   });
+});
+
+it('keeps three handoffs independent across rejection, lost acknowledgement and a late explicit relay', async () => {
+  const h = await harness({ multiple: true });
+  const [a, b, c] = h.configs;
+  await h.coordinators[0]!.handle(human('om_alice_a', 'ou_a', '独立核对'), a!);
+  const first = await h.ready(a!.appId, 'om_alice_a');
+  const handoff = (to: string) => h.tools.handoff(first.token, { to, content: '同一项检查', turn: first.turn });
+  const sent = await handoff('cli_b');
+  const denied = await handoff('cli_c');
+  h.clients[0]!.replyText.mockRejectedValueOnce(new DOMException('lost', 'TimeoutError'));
+  await expect(handoff('cli_d')).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+  await expect(handoff('cli_d')).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+  expect(h.clients[0]!.replyText).toHaveBeenCalledTimes(3);
+  expect(h.clients[0]!.replyText.mock.calls.every(([value]) => (value as any).retry === false)).toBe(true);
+  await h.coordinators[2]!.receive(h.deliveredEvent(denied.messageId, 'ou_c'), c!);
+  await h.coordinators[1]!.receive(h.deliveredEvent(sent.messageId, 'ou_b'), b!);
+  const target = await h.ready(b!.appId, sent.messageId);
+  await vi.waitFor(async () => expect((await h.source()).rows.sort()).toEqual([
+    'Bot B · 已接单', 'Bot C · 已拒绝', 'Bot D · 发送结果待核对'
+  ]));
+  await vi.waitFor(() => expect(h.sends.map(item => item.agentId).sort()).toEqual(['a', 'b']), { timeout: 10_000 });
+  h.sends.find(item => item.agentId === 'a')!.release();
+  await vi.waitFor(async () => expect((await h.source()).saved.final_delivery_state).toBe('delivered'));
+  const { saved } = await h.source();
+  const relay = await h.tools.send(target.token, { turn: target.turn, final: true, delivery: 'reply-agent', content: '检查完毕' });
+  await expect(h.tools.replyAgent(target.token, { turn: target.turn, content: '检查完毕' })).resolves.toMatchObject({ messageId: relay.messageId });
+  await expect(h.tools.replyAgent(target.token, { turn: target.turn, content: '再发一次' })).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+  expect(h.clients[1]!.replyText).toHaveBeenCalledOnce();
+  h.sends.find(item => item.agentId === 'b')!.release();
+  await vi.waitFor(async () => expect((await h.source()).rows).toContain('Bot B · 已完成，回报待核对'));
+  const reply = h.deliveredEvent(relay.messageId, 'ou_a');
+  await h.coordinators[0]!.receive(reply, a!);
+  await h.coordinators[0]!.receive(reply, a!);
+  const next = await h.ready(a!.appId, reply.messageId);
+  expect((await h.source()).rows).toContain('Bot B · 已回报');
+  await vi.waitFor(async () => expect(JSON.stringify((await h.source()).saved.last_successful_elements))
+    .toContain('Bot B · 已回报'), { timeout: 15_000 });
+  const updated = (await h.source()).saved;
+  expect(updated.final_message_id).toBe(saved.final_message_id);
+  expect(updated.final_elements).toEqual(saved.final_elements);
+  const frame = h.clients[0]!.update.mock.calls.map(([value]) => value).filter(value => value.messageId === saved.card_message_id).at(-1);
+  expect(frame.elapsedSeconds).toBe(saved.final_card_input.elapsedSeconds);
+  const card = JSON.stringify(buildLarkCard(frame));
+  for (const line of ['Bot B · 已回报', 'Bot C · 已拒绝', 'Bot D · 发送结果待核对']) expect(card).toContain(line);
+  expect(await readAgentHandoffs(h.repos.config, h.runtime as any, JSON.parse(next.row.extra!), next.session.id, reply.messageId)).toEqual([]);
+  expect((await h.runtime.getTasks(first.session.id))).toHaveLength(2);
+  expect(h.sends.some(item => ['c', 'd'].includes(item.agentId))).toBe(false);
+  const reopened = createRepositories(join(h.directory, 'state.db'));
+  try {
+    expect(await readAgentHandoffs(reopened.config, h.runtime as any, updated, first.session.id, 'om_alice_a')).toEqual((await h.source()).rows);
+    const record = (await reopened.config.list!('lark.delivery.handoff.')).map(entry => JSON.parse(entry.value)).find(row => row.targetApp === 'cli_b');
+    expect(record).toMatchObject({ scope: { attempt_id: first.active.attemptId }, messageId: sent.messageId,
+      target: { taskId: target.active.taskId, attemptId: target.active.attemptId }, reply: { messageId: relay.messageId } });
+  } finally { reopened.close(); }
+});
+
+it.each(['ordinary', 'explicit'])('shares an early %s reply with the other entry point before the handoff ACK', async first => {
+  const h = await harness();
+  const [a, b] = h.configs;
+  await h.coordinators[0]!.handle(human('om_alice_a', 'ou_a', '交接检查'), a!);
+  const origin = await h.ready(a!.appId, 'om_alice_a');
+  const provider = h.clients[0]!.replyText.getMockImplementation()!;
+  let acknowledge!: () => void;
+  const gate = new Promise<void>(resolve => { acknowledge = resolve; });
+  h.clients[0]!.replyText.mockImplementationOnce(async input => {
+    const receipt = await provider(input);
+    await gate;
+    return receipt;
+  });
+  const dispatch = h.tools.handoff(origin.token, { to: b!.appId, content: '检查变更', turn: origin.turn });
+  try {
+    await vi.waitFor(() => expect(h.emitted).toHaveLength(1));
+    const messageId = h.emitted[0]!.id;
+    await h.coordinators[1]!.receive(h.deliveredEvent(messageId, 'ou_b'), b!);
+    const task = await h.ready(b!.appId, messageId);
+    const ordinary = (content: string) => h.tools.replyAgent(task.token, { turn: task.turn, content });
+    const explicit = (content: string) => h.tools.send(task.token, { turn: task.turn, final: true, delivery: 'reply-agent', content });
+    const [send, replay] = first === 'ordinary' ? [ordinary, explicit] : [explicit, ordinary];
+    const sent = await send('已检查');
+    await expect(replay('已检查')).resolves.toMatchObject({ messageId: sent.messageId });
+    await expect(ordinary('重复回报')).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    expect((await h.source()).rows).toEqual(['Bot B · 发送结果待核对']);
+    await h.coordinators[0]!.receive(h.deliveredEvent(sent.messageId, 'ou_a'), a!);
+    acknowledge();
+    await expect(dispatch).resolves.toMatchObject({ messageId });
+    await vi.waitFor(async () => expect((await h.source()).rows).toEqual(['Bot B · 已回报']));
+    await expect(ordinary('再次回报')).rejects.toMatchObject({ code: 'GROUP_SEND_RESULT_UNKNOWN' });
+    expect(h.clients[1]!.replyText).toHaveBeenCalledOnce();
+    expect(h.emitted).toHaveLength(2);
+  } finally { acknowledge(); await dispatch; }
 });

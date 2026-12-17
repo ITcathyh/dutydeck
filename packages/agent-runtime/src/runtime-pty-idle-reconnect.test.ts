@@ -25,6 +25,7 @@ it.each([false, true, 'exited'] as const)('Codex continues the same verified nat
   const panes = new Map<string, { id: string; path: string; owner?: string; killed: boolean; prompt: string; writes: number; metadata: Map<string, string>; paint: (data: string) => void; screen: string }>();
   const launches: string[][] = [];
   const exits = new Map<string, (code: number | null, signal: string | null) => void>();
+  vi.spyOn(TmuxBackend, 'reapDeadOwnedSession').mockResolvedValue(false);
   vi.spyOn(TmuxBackend, 'probeSession').mockImplementation(async name => panes.has(name) && !panes.get(name)!.killed ? 'exists' : 'missing');
   vi.spyOn(TmuxBackend, 'sessionOwner').mockImplementation(async name => panes.get(name)?.owner);
   vi.spyOn(TmuxBackend.prototype, 'spawn').mockImplementation(async function (_command, args) {
@@ -45,7 +46,8 @@ it.each([false, true, 'exited'] as const)('Codex continues the same verified nat
   vi.spyOn(TmuxBackend.prototype, 'write').mockImplementation(async function (data) {
     const prompt = data.replace(/^\x1b\[200~/, '').replace(/\x1b\[201~$/, '');
     const pane = panes.get(this.sessionName)!; pane.prompt = prompt;
-    pane.paint('\x1bcCodex\r\n› ' + prompt.replaceAll('\n', '\r\n') + '\r\n100% left'); return true;
+    pane.screen = `Codex\r\n› ${prompt.replaceAll('\n', '\r\n  ')}\r\n100% left`;
+    pane.paint('\x1bc' + pane.screen); return true;
   });
   vi.spyOn(TmuxBackend.prototype, 'pasteText').mockImplementation(function (text) { return TmuxBackend.prototype.write.call(this, text); });
   vi.spyOn(TmuxBackend.prototype, 'sendSpecialKeys').mockImplementation(async function (...keys) {

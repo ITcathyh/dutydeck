@@ -1,3 +1,4 @@
+import { relayDiffSummary } from './ask-diff.js';
 import { randomUUID } from 'node:crypto';
 import { DurableRelayAsks, relayAskId, type RelayContinuationChecker, type RelayAskLifecycleWatcher } from './durable-asks.js';
 import { RelayError, type RelayAskChoice, type RelayAskRecord, type RelayAskStore, type RelayEventPublisher } from './types.js';
@@ -133,7 +134,7 @@ export class RelayAskBroker {
     }
   }
 
-  register(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }, context: RelayAskContext = {}): Promise<RelayAskOutcome> {
+  register(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }, context: RelayAskContext = {}): Promise<RelayAskOutcome> {
     const guard = this.durable.checkContinuation.capture?.(input.sessionId);
     // Register the cancellation fence before readiness or the first storage await.
     let prepared!: () => void;
@@ -151,7 +152,7 @@ export class RelayAskBroker {
       ? { status: 'cancelled', askId: outcome.askId, reason: '原执行轮已结束或无法核实。' } : outcome);
   }
 
-  private async registerAsk(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }, context: RelayAskContext, registration: AskRegistration): Promise<RelayAskOutcome> {
+  private async registerAsk(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }, context: RelayAskContext, registration: AskRegistration): Promise<RelayAskOutcome> {
     await this.ready;
     if (this.closed) throw new RelayError('RELAY_CLOSED', 'Dutydeck 提问通道已关闭。', 409);
     const question = input.question.trim();
@@ -164,7 +165,15 @@ export class RelayAskBroker {
     const choices = normalizeChoices(input.choices);
     const multiple = choices !== undefined && input.multiple === true;
     const existingDurable = input.requestId !== undefined && await this.durable.has(relayAskId(input.sessionId, input.requestId));
-    if (choices && !registration.reason && !existingDurable) {
+    if (input.supersedes !== undefined) {
+      relayAskId(input.sessionId, input.supersedes);
+      if (!input.diff || input.supersedes === input.requestId) throw new RelayError('RELAY_INVALID_DIFF', '替换差异需要新请求编号和改动。', 400);
+    }
+    if (input.diff !== undefined) {
+      relayDiffSummary(input.diff);
+      if (!input.requestId || !choices) throw new RelayError('RELAY_INVALID_DIFF', '差异提问需要 requestId 和选项。', 400);
+    }
+    if (choices && input.diff === undefined && !registration.reason && !existingDurable) {
       for (const handler of this.deferredHandlers) {
         const deferred = await handler({ sessionId: input.sessionId, question: input.questionBody ?? question, choices, ...(multiple ? { multiple } : {}) }, context);
         if (deferred) return deferred;
@@ -215,7 +224,7 @@ export class RelayAskBroker {
     return outcome;
   }
 
-  async answer(askId: string, answer: string, options: { sessionId?: string; beforeClaim?: () => Promise<void>; handledBy?: string } = {}): Promise<RelayAskRecord> {
+  async answer(askId: string, answer: string, options: { sessionId?: string; beforeClaim?: () => Promise<void>; handledBy?: string; diffDigest?: string } = {}): Promise<RelayAskRecord> {
     await this.ready;
     // A live question is read and claimed without another await after this
     // policy check. Readiness may have waited while permission was revoked.

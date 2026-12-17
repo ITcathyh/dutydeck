@@ -42,7 +42,8 @@ describe('collectInbox', () => {
     expect(items.map(item => item.kind)).toEqual(['permission', 'question', 'task_report', 'reconcile']);
     const [permission] = items;
     expect(permission).toMatchObject({ id: 'permission:s1:p1', sessionTitle: '发版', workspace: 's1', waitingMs: 30 * 60_000, detail: 'rm -rf build' });
-    expect(permission!.actions[0]).toMatchObject({ id: 'approve', type: 'api', method: 'POST', path: '/api/sessions/s1/permissions/p1', body: { approved: true } });
+    expect(permission!.actions.map(action => action.id)).toEqual(['open', 'reject']);
+    expect(permission!.actions[1]).toMatchObject({ type: 'api', method: 'POST', path: '/api/sessions/s1/permissions/p1', body: { approved: false } });
     expect(permission!.actions[1]).toMatchObject({ id: 'reject', reasonMaxLength: permissionRejectReasonMaxLength });
     expect(permission!.actions[1]!.body).toStrictEqual({ approved: false });
     expect(permission!.actions[0]).not.toHaveProperty('reasonMaxLength');
@@ -90,7 +91,8 @@ describe('collectInbox', () => {
     const confirm = items.find(item => item.kind === 'work_item_confirm')!;
     expect(confirm).toMatchObject({ revision: 3, waitingMs: 50 * 60_000 });
     expect(confirm.actions.slice(0, 2)).toMatchObject([{ id: 'confirm', path: '/api/sessions/s1/work-items/w1/confirm', body: { expectedRevision: 3 } }, { id: 'cancel', path: '/api/sessions/s1/work-items/w1/cancel', body: { expectedRevision: 3 } }]);
-    expect(items[0]!.actions[0]).toMatchObject({ id: 'approve', path: '/api/sessions/s1/work-items/w3/respond', body: { stepId: 'ask', taskId: 'ct', requestId: 'r1', kind: 'permission', answer: 'approve' } });
+    expect(items[0]!.actions.map(action => action.id)).toEqual(['open', 'reject']);
+    expect(items[0]!.actions[1]).toMatchObject({ id: 'reject', path: '/api/sessions/s1/work-items/w3/respond', body: { stepId: 'ask', taskId: 'ct', requestId: 'r1', kind: 'permission', answer: 'reject' } });
     expect(actions(items[1]!)).toEqual(['open']);
     expect(items.some(item => item.id.includes(':child:'))).toBe(false);
   });

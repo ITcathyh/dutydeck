@@ -1,3 +1,5 @@
+import { isBotSenderType } from '../../bots/card-mentions.js';
+import { notifyHandoffReceipt } from '../delivery/agent-handoff.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { CoordinatorState } from './state.js';
@@ -67,7 +69,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       const reason = failure && larkAgentUnavailableReason(failure.data);
       const code = (failure?.data as { code?: unknown } | undefined)?.code;
       const quotaCode = code === 'claude_api_rate_limit' || code === 'claude_api_billing_error' ? code : undefined;
-      if (reason && await fallback.recoverFallbackSession(task, session, reason, restored, quotaCode)) return;
+      if (reason && await fallback.recoverFallbackSession(task, session, reason, restored, quotaCode, failure?.attemptId)) return;
+      if (turnObsolete()) return;
       // A subscription Claude may continue this request by itself after the reset; retrying here would ask twice.
       if (failure && claudeUsageLimitMayContinue(failure.data)) task.retryable = false;
     }
@@ -227,6 +230,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     // 静默进展时，OK 是执行中的回执；终态交付结束后撤销，失败也不留下悬挂的确认。
     if (!coordinator.stopped && task.turn === currentTurn) await clearAcknowledgement();
     delivery.terminalDelivery = undefined;
+    if (isBotSenderType(event.senderType)) await notifyHandoffReceipt(coordinator.workflowOptions.store, config.appId, event.messageId)
+      .catch(error => coordinator.log.warn({ error }, '交接结果等待对账'));
   });
   return delivery.terminalDelivery;
 }

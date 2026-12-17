@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { serialByKey, type AgentRepository, type ConfigRepository, type LarkAppCreationJob } from '@dutydeck/shared';
+import { larkAppSetupStatus, serialByKey, type AgentRepository, type ConfigRepository, type LarkAppCreationJob } from '@dutydeck/shared';
 import type { ProcessIdentity } from '@dutydeck/storage';
 import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { LARK_APP_ICON_BASE64 } from './app-icon.js';
@@ -30,8 +30,10 @@ interface Options {
   now?: () => Date;
 }
 
-const key = (id: string) => `lark.app_creation.${id}`;
+const jobPrefix = 'lark.app_creation.';
+const key = (id: string) => `${jobPrefix}${id}`;
 const ownerKey = (id: string) => `lark.app_creation_owner.${id}`;
+const appJobKey = (appId: string) => `lark.app_creation_by_app.${appId}`;
 const canCancel = (job: LarkAppCreationJob) => job.status === 'preparing' || job.status === 'waiting_for_scan';
 interface Runner { pid: number; instanceId: string; process?: string; identity?: ProcessIdentity; heartbeatAt?: string }
 interface StoredJob extends LarkAppCreationJob { runner?: Runner }
@@ -78,6 +80,9 @@ export class LarkAppCreationJobManager {
   }
   private publicJob(job: StoredJob): LarkAppCreationJob {
     const { runner: _runner, ...publicJob } = job;
+    if (job.status === 'completed' || job.status === 'pending_review' || job.status === 'failed' && job.publishAttempted) {
+      publicJob.setup = larkAppSetupStatus(job);
+    }
     const local = this.jobs.get(job.id);
     if (canCancel(job) && job.runner?.instanceId === this.runner.instanceId && local?.qrDataUrl) {
       publicJob.qrDataUrl = local.qrDataUrl;
@@ -111,6 +116,19 @@ export class LarkAppCreationJobManager {
     if (!isUuid(id)) return undefined;
     const state = await this.load(id, options.readOnly);
     return state && this.publicJob(state.job);
+  }
+  async getSetup(appId: string) {
+    if (!isValidLarkAppId(appId)) throw new LarkAppCreationError(400, '飞书应用 ID 格式无效');
+    const { config } = this.options;
+    let id = await config.get(appJobKey(appId));
+    if (!id) {
+      // Older jobs have no reverse lookup. Project only the metadata needed to find the original job.
+      const rows = await config.listJsonFields?.(jobPrefix, ['appId', 'updatedAt']);
+      id = rows?.filter(row => row.fields?.appId === appId)
+        .sort((a, b) => String(b.fields?.updatedAt ?? '').localeCompare(String(a.fields?.updatedAt ?? '')))[0]?.key.slice(jobPrefix.length);
+    }
+    const job = id && await this.get(id, { readOnly: true });
+    return { setup: job && job.appId === appId ? job.setup ?? null : null };
   }
   async start(requestId: unknown, name: unknown, options: { forceLogin?: boolean } = {}): Promise<LarkAppCreationJob> {
     if (!isUuid(requestId) || typeof name !== 'string' || !name.trim() || name.trim().length > 50) {
@@ -151,6 +169,7 @@ export class LarkAppCreationJobManager {
       Object.assign(job, { status: 'preparing', retryable: false, updatedAt: this.timestamp(), runner: this.claim() });
       delete job.error;
       delete job.scanConfirmed;
+      delete job.skippedScopes;
       if (!await this.compareAndSet(id, raw, job)) throw new LarkAppCreationError(409, '任务已被其他服务实例认领，请刷新状态');
       this.jobs.set(id, job);
       this.launch(id, options);
@@ -278,6 +297,7 @@ export class LarkAppCreationJobManager {
         }
       }
       await this.update(id, { botSaved: true });
+      await this.options.config.set(appJobKey(appId), id);
       retryable = false;
       message = '应用草稿已保存，但自动配置或发布未完成；请继续配置该机器人并核对开放平台状态';
       await this.update(id, { status: 'configuring' });
@@ -285,12 +305,13 @@ export class LarkAppCreationJobManager {
         creatorUserId: owner.userId,
         newApp: true,
         onStep: async (step, detail) => {
+          if (step === 'scope_update') await this.update(id, { skippedScopes: detail?.skippedScopes ?? [] });
           if (step === 'version_create' && detail?.versionId) await this.update(id, { versionId: detail.versionId });
           if (step === 'publish_commit' && detail?.versionId) await this.update(id, { versionId: detail.versionId, publishAttempted: true });
         },
       });
-      const slashCommands = await this.syncSlashCommands(appId, configured?.skippedScopes ?? []);
-      await this.update(id, { status: 'completed', retryable: false, slashCommands });
+      const slashCommands = await this.syncSlashCommands(appId, configured.skippedScopes);
+      await this.update(id, { status: 'completed', retryable: false, skippedScopes: configured.skippedScopes, slashCommands });
     } catch (error) {
       // Never copy upstream errors: they may contain cookies, secrets or private IDs.
       if (error instanceof OpenPlatformSessionError) message = error.message;

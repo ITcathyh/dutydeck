@@ -75,3 +75,5 @@ export { RelayCliError, RelayHttpClient, type RelayClientOptions } from './clien
 export { retryWhileRefused } from './retry.js';
 
 export { relayAskId, type RelayContinuation, type RelayContinuationChecker, type RelayAskLifecycleWatcher } from './durable-asks.js';
+
+export { relayDiffSummary, relayDiffDigest } from './ask-diff.js';

@@ -28,7 +28,7 @@ describe('open task projections', () => {
   });
   it('projects bounded permissions and choice values', () => {
     expect(taskWaiting([{ id: 'p', title: 'p'.repeat(600), status: 'pending', operation: { source: 'acp_tool_call', command: 'x'.repeat(3000) } }], [{ id: 'a', sessionId: 's', question: 'Choose', status: 'pending', createdAt: at, expiresAt: at, choices: [{ label: 'Yes', value: 'yes', description: 'Use the recommended path' }] }])).toMatchObject([
-      { id: 'p', prompt: 'p'.repeat(500), detail: 'x'.repeat(2000), free_text: false, options: [{ id: 'allow' }, { id: 'deny' }] },
+      { id: 'p', prompt: 'p'.repeat(500), detail: expect.stringContaining('x'.repeat(1200) + '…\n操作或范围未完整展示'), free_text: false, options: [{ id: 'deny' }] },
       { id: 'a', kind: 'question', prompt: 'Choose', free_text: true, options: [{ id: 'yes', label: 'Yes', kind: 'answer', description: 'Use the recommended path' }] }
     ]);
   });

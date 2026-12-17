@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../tests/support/wait-for-defaults.js';
 import { buildApp } from '../app.js';
 import { createRepositories } from '@dutydeck/storage';
-import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';
+import { createRelayAskStore } from './ask-store.js';
+import { RelayAskBroker, RelayCapabilityRegistry, relayDiffDigest } from '@dutydeck/relay';
 import type { AgentEvent, EventType, Session } from '@dutydeck/shared';
 
 const apps: any[] = [];
@@ -168,6 +169,36 @@ describe('relay send — reaches the event stream', () => {
 });
 
 describe('relay ask — blocking round trip over HTTP', () => {
+  it('accepts text-only diffs from active Lark turns and blocks forged Web answers even with a correct digest', async () => {
+    const sessions = { ses_a: { ...session('ses_a', 'running'), source: 'lark' as const } };
+    const runtime = { ...fakeRuntime(sessions), getActiveTaskContext: () => ({ taskId: 'task', attemptId: 'attempt' }) };
+    const capabilities = new RelayCapabilityRegistry({ get: async () => sessions.ses_a }, 'http://127.0.0.1:4310', 'test-secret');
+    const repos = createRepositories(':memory:'); repositories.push(repos);
+    const broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repos.config));
+    const app = await buildApp(runtime as any, { relay: { runtime: runtime as any, capabilities, broker } });
+    apps.push(app);
+    const headers = auth(capabilities.tokenFor('ses_a'));
+    const post = (fields: Record<string, unknown>) => app.inject({ method: 'POST', url: '/api/relay/sessions/self/ask', headers,
+      payload: { requestId: 'test', question: '采用吗？', choices: [{ label: '是' }], ...fields } });
+    const diff = '--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n';
+    for (const fields of [{ diffFile: '/tmp/a' }, { diff: '/tmp/a' }, { diff: diff.replace('new', 'TOKEN=example') }])
+      expect((await post(fields)).statusCode).toBe(400);
+    expect(broker.listPending()).toHaveLength(0);
+    const waiting = post({ diff }).then(value => value.json());
+    try {
+      await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1));
+      const record = broker.listPending()[0]!;
+      expect(record).toMatchObject({ diff, taskId: 'task', attemptId: 'attempt' });
+      const reply = await app.inject({ method: 'POST', url: `/api/relay/sessions/ses_a/asks/${record.id}/answer`,
+        payload: { answer: '是', diffDigest: relayDiffDigest(record) } });
+      expect(reply.statusCode).toBe(409);
+      expect(reply.json().error.code).toBe('RELAY_DIFF_REVIEW_REQUIRED');
+      expect(broker.get(record.id)?.status).toBe('pending');
+    } finally {
+      broker.cancelSession('ses_a'); await broker.flush(); await waiting; broker.close();
+    }
+  });
+
   it.each([
     ['requiredContract', { question: 'q', requiredContract: 'approval' }, 'RELAY_INVALID_ASK'],
     ['approvers', { question: 'q', approvers: ['owner'] }, 'RELAY_INVALID_ASK'],

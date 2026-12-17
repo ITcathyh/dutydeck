@@ -58,13 +58,13 @@ async function fixture(mode: 'normal' | 'permission' | 'permissions' | 'held' | 
         prompts.push({ sessionId, prompt });
         if (mode === 'held' || mode === 'permission' || mode === 'terminal') {
           const wait = new Promise<void>(resolve => releases.set(sessionId, resolve));
-          if (mode === 'permission') emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: '读取指定文件', status: 'pending' } });
+          if (mode === 'permission') emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: '读取指定文件', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } });
           await wait;
         }
         // 同一轮先后要两次工具授权，批准第一条后才出现第二条。
         if (mode === 'permissions') for (const [id, title] of [[`permit_${sessionId}`, '读取指定文件'], [`permit2_${sessionId}`, '写入第二个文件']]) {
           const wait = new Promise<void>(resolve => releases.set(sessionId, resolve));
-          emit({ type: 'permission_request', data: { id, title, status: 'pending' } });
+          emit({ type: 'permission_request', data: { id, title, status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
           await wait;
         }
         const text = prompt.includes('综合两个')
@@ -129,6 +129,16 @@ describe('亮屏指纹与卡片元素（纯函数）', () => {
   });
   const question = (text: string): WorkItemRequest[] =>
     [{ stepId: 'alpha', sessionId: 'ses_child', taskId: 'task_1', requestId: 'req_1', kind: 'question', text }];
+
+  it('keeps a host path off a summary card and leaves only rejection for that permission', () => {
+    const item = baseItem('waiting', 'running');
+    const request: WorkItemRequest = { stepId: 'alpha', sessionId: 'ses_child', taskId: 'task_1', requestId: 'perm', kind: 'permission', text: '读取文件',
+      operation: { source: 'acp_tool_call', kind: 'read', resource: '/home/example/file.txt', disclosure: 'complete' } };
+    const card = JSON.stringify(workItemElements(item, [request]));
+    expect(card).not.toContain('/home/example');
+    expect(card).not.toContain('批准本次调用');
+    expect(card).toContain('拒绝本次调用');
+  });
 
   it('keeps card form and button names within the Lark limit of 100 characters, unique per request', () => {
     const id = `work_${'a'.repeat(64)}`;
@@ -344,6 +354,45 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     await expect(f.workbench.command(item.parentSessionId, `plan 只有一步`, message('om_plan_bad', ''), f.config)).rejects.toMatchObject({ code: 'WORK_ITEM_PLAN_STEPS_REQUIRED' });
     // 超长分段要给出可读报错，而不是把 zod 的校验 JSON 贴到卡上。
     await expect(f.workbench.command(item.parentSessionId, `plan ${'很'.repeat(30_001)}；第二步`, message('om_plan_long', ''), f.config)).rejects.toMatchObject({ code: 'WORK_ITEM_PLAN_STEP_TOO_LONG' });
+  });
+
+  it('私聊待我处理能定位本人原工作项卡，但不能在看板上确认', async () => {
+    const f = await fixture('held');
+    await f.coordinator.handle(message('om_work_plan', '/work plan 调研方案；核查风险'), f.config);
+    const work = await f.item();
+    const original = f.cards.find(card => card.input.elements?.some((element: any) =>
+      element.behaviors?.[0]?.value?.dutydeck_work_item === 'confirm'))!;
+    expect(work.status).toBe('awaiting_confirmation');
+    const getMessageLink = vi.fn(async (id: string) => `https://applink.feishu.cn/example/${id}`);
+    Object.assign(f.client, {
+      listChatMembers: async () => ({ items: [{ memberId: 'ou_alice' }], hasMore: false }),
+      getMessage: async (id: string) => ({
+        messageId: id, chatId: 'oc_group', threadId: 'omt_topic', messageType: 'interactive',
+        sender: { type: 'app', id: f.config.appId }, deleted: false
+      }),
+      getMessageLink
+    });
+    await f.coordinator.handle({
+      ...message('om_work_dashboard', '/tasks'), chatId: 'oc_private', chatType: 'p2p',
+      threadId: undefined, rootId: undefined, mentions: []
+    }, f.config);
+    const card = f.cards.find(card => card.input.taskId === 'om_work_dashboard')!;
+    const source = { messageId: card.messageId, chatId: 'oc_private' };
+    const view = { dutydeck_task_dashboard: 'page', view: 'pending', page: 1 };
+    expect((await f.coordinator.handleAction(view, 'ou_alice', source)).type).toBe('success');
+    await vi.waitFor(() => expect(JSON.stringify(f.client.update.mock.calls.at(-1)?.[0].elements)).toContain('工作项待确认'));
+    const pending = f.client.update.mock.calls.at(-1)![0].elements;
+    const origin = pending.flatMap((element: any) => element.behaviors ?? [])
+      .find((behavior: any) => behavior.value?.dutydeck_task_dashboard === 'open')?.value;
+    expect(origin).toBeDefined();
+    expect(JSON.stringify(pending)).toContain('工作项待确认');
+    expect(JSON.stringify(pending)).not.toContain('dutydeck_work_item');
+    expect((await f.coordinator.handleAction(origin, 'ou_alice', source)).type).toBe('success');
+    await vi.waitFor(() => expect(getMessageLink).toHaveBeenCalledTimes(1));
+    expect(getMessageLink).toHaveBeenCalledExactlyOnceWith(original.messageId);
+    await vi.waitFor(() => expect(JSON.stringify(f.client.update.mock.calls.at(-1)?.[0].elements)).toContain('[打开原请求卡片]'));
+    expect((await f.item()).status).toBe('awaiting_confirmation');
+    expect(f.prompts).toHaveLength(0);
   });
 
   it('待确认修订：目标照常执行，卡片按内容摘要推送，文字确认必须带当前摘要，旧卡按钮在内容被替换后失效', async () => {
@@ -693,7 +742,7 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     expect((await f.item()).steps[1]!.attempts).toHaveLength(0);
     const request = (await f.interactions.list(item.parentSessionId, item.id, 'ou_alice'))[0]!;
     f.approval.mockResolvedValue(false);
-    const { sessionId: _session, text: _text, ...input } = request;
+    const { sessionId: _session, text: _text, operation: _operation, ...input } = request;
     await expect(f.interactions.respond(item.parentSessionId, item.id, { ...input, answer: 'approve' }, 'ou_alice')).rejects.toMatchObject({ statusCode: 403 });
     expect(f.permissionCalls).not.toHaveBeenCalled();
     await f.interactions.respond(item.parentSessionId, item.id, { ...input, answer: 'reject' }, 'ou_alice');
@@ -718,7 +767,7 @@ describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
     expect((await f.app.inject({ method: 'POST', url: `${url}/${request.requestId}/answer`, payload: { answer: 'yes' } })).statusCode).toBe(403);
     expect(f.broker.listPending(attempt.sessionId!)).toHaveLength(1);
     await f.work.cancel(item.parentSessionId, item.id, item.revision, 'ou_alice');
-    const { sessionId: _session, text: _text, ...input } = request;
+    const { sessionId: _session, text: _text, operation: _operation, ...input } = request;
     await expect(f.interactions.respond(item.parentSessionId, item.id, { ...input, answer: 'yes' }, 'ou_alice')).rejects.toMatchObject({ statusCode: 409 });
     f.broker.close(); await pending;
   });

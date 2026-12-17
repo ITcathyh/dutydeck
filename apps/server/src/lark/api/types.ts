@@ -18,6 +18,7 @@ export interface LarkCardInput {
   cardBody?: FinalCardBody;
   /** Local authority check, repeated after token/quota waits before every provider attempt. */
   beforeSend?: LarkWriteGuard;
+  sideQuestionHelp?: boolean;
   cardKind?: 'process' | 'result';
   adhdMode?: boolean;
   agentName?: string;
@@ -87,8 +88,12 @@ export interface LarkCardInput {
 }
 
 export interface LarkSendInput extends LarkCardInput { receiveId?: string; receiveIdType?: LarkReceiveIdType; chatId?: string }
-export interface LarkReplyInput extends LarkCardInput { messageId: string; replyInThread?: boolean; replyRootId?: string }
-export interface LarkUpdateInput extends LarkCardInput { messageId: string }
+export interface LarkReplyInput extends LarkCardInput { retry?: boolean; messageId: string; replyInThread?: boolean; replyRootId?: string }
+export interface PublishedProgress { phase?: string; step?: string; background?: string }
+export interface LarkUpdateInput extends LarkCardInput {
+  messageId: string;
+  onPublishedProgress?: (progress: PublishedProgress, repaired?: boolean) => void;
+}
 export interface LarkMessageResult { messageId: string; chatId?: string }
 export interface LarkReactionResult { messageId: string; reactionId: string; emojiType: string }
 export type LarkUrgentUserIdType = 'open_id' | 'union_id' | 'user_id';
@@ -201,7 +206,7 @@ export interface LarkSendTextInput extends LarkTextMessageInput { chatId: string
 export interface LarkReplyTextInput extends LarkTextMessageInput { messageId: string; replyInThread?: boolean }
 export interface LarkUploadInput { beforeSend?: LarkWriteGuard; data: Uint8Array; filename: string; idempotencyKey: string }
 export interface LarkMediaSendInput { beforeSend?: LarkWriteGuard; chatId: string; fileKey?: string; imageKey?: string; idempotencyKey: string }
-export interface LarkMediaReplyInput { beforeSend?: LarkWriteGuard; messageId: string; replyInThread?: boolean; fileKey?: string; imageKey?: string; idempotencyKey: string }
+export interface LarkMediaReplyInput { retry?: boolean; beforeSend?: LarkWriteGuard; messageId: string; replyInThread?: boolean; fileKey?: string; imageKey?: string; idempotencyKey: string }
 export interface LarkBotConfig {
   appId: string;
   appSecret: string;

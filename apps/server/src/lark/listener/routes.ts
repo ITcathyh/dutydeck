@@ -63,7 +63,7 @@ export interface LarkRoutesOptions {
   runtime?: DutydeckRuntime;
   listeningDisabled?: boolean;
   agentTools?: LarkAgentToolsService;
-  appCreationJobs?: Pick<LarkAppCreationJobManager, 'start' | 'get' | 'cancel' | 'retry'>;
+  appCreationJobs?: Pick<LarkAppCreationJobManager, 'start' | 'get' | 'cancel' | 'retry' | 'getSetup'>;
   openPlatformJobs?: Pick<OpenPlatformConfigurationJobManager, 'start' | 'get'>;
   memory?: {
     store: LarkMemoryStore;

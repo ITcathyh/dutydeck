@@ -1,4 +1,4 @@
-import { larkHistoryScopes, larkPermissionNextStep } from './history-permission.js';
+import { diagnoseLarkHistoryError, larkPermissionNextStep } from './history-permission.js';
 import type { ToolContext } from './tool-types.js';
 import { LarkServiceError, type LarkChatMessage } from '../api/client.js';
 import { AgentGroupToolError } from '../../agent-host/turn-token.js';
@@ -9,8 +9,6 @@ export const maxMessageLimit = 50;
 const operationScopes = {
   peers: ['im:chat.members:read'],
   members: ['im:chat.members:read'],
-  messages: larkHistoryScopes,
-  message: ['im:message:readonly'],
   send: ['im:message'],
   reply: ['im:message', 'im:message:readonly']
 } as const;
@@ -34,6 +32,21 @@ export function groupLarkError(operation: string, error: LarkServiceError) {
     operation,
     ...(error.details?.upstreamCode !== undefined ? { upstreamCode: error.details.upstreamCode } : {})
   });
+}
+
+export function groupHistoryError(context: ToolContext, operation: 'messages' | 'message', error: LarkServiceError) {
+  const diagnosis = diagnoseLarkHistoryError(error);
+  if (!diagnosis) return groupLarkError(operation, error);
+  const details = { operation, reason: diagnosis.reason, ...(Number.isFinite(error.upstreamCode) ? { upstreamCode: error.upstreamCode } : {}) };
+  if (diagnosis.reason === 'app_scope_missing') {
+    const authorizationUrl = `https://open.larkoffice.com/app/${encodeURIComponent(context.appId)}/auth`;
+    const instruction = `${diagnosis.message} bot 身份不能通过 lark-cli auth login 补权；不要向用户索要 App Secret 或访问令牌。`;
+    return new AgentGroupToolError('GROUP_TOOL_AUTHORIZATION_REQUIRED', instruction, 403, {
+      ...details, ...(diagnosis.requiredScopes.length ? { requiredScopes: diagnosis.requiredScopes } : {}), instruction, authorizationUrl,
+    });
+  }
+  const status = { bot_not_in_chat: 403, message_unavailable: 404, credentials: 401, temporary_failure: 503, access_denied: 403 }[diagnosis.reason];
+  return new AgentGroupToolError('GROUP_TOOL_LARK_ERROR', diagnosis.message, status, details);
 }
 
 export async function renderMessageContent(message: LarkChatMessage): Promise<string> {
@@ -79,4 +92,4 @@ export const clip = (text: string, limit: number) => {
 };
 
 export const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-export type ToolOperation = keyof typeof operationScopes;
+export type ToolOperation = keyof typeof operationScopes | 'messages' | 'message';

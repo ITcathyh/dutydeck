@@ -39,7 +39,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     appendFileSync(record, JSON.stringify(observation) + '\n');
     if (prompt.includes('check-risk')) {
       if (prompt.includes('hold-check-risk')) while (!existsSync(`${record}.release`)) await new Promise(resolve => setTimeout(resolve, 30));
-      const permission = await request('session/request_permission', { sessionId: params.sessionId, toolCall: { title: 'Edit a file', kind: 'edit', status: 'pending', toolCallId: randomUUID(), content: [], locations: [] }, options: [{ kind: 'allow_once', name: 'Allow', optionId: 'allow' }, { kind: 'reject_once', name: 'Deny', optionId: 'deny' }] });
+      const permission = await request('session/request_permission', { sessionId: params.sessionId, toolCall: { title: 'Edit a file', kind: 'edit', status: 'pending', toolCallId: randomUUID(), content: [], locations: [{ path: 'config.json' }] }, options: [{ kind: 'allow_once', name: 'Allow', optionId: 'allow' }, { kind: 'reject_once', name: 'Deny', optionId: 'deny' }] });
       appendFileSync(`${record}.permissions`, JSON.stringify({ prompt, optionId: permission.outcome.optionId, sessionId: params.sessionId }) + '\n');
     }
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ACCEPTED ${agent} ${state.model} ${process.cwd()} turn=${state.turn}` } } } });

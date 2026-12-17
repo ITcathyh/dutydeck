@@ -6,6 +6,9 @@ export const terminalTaskStates = new Set<string>(terminalTaskStatuses);
 const isTaskRunningEvent = (event: AgentEvent, taskId: string) => event.type === 'task'
   && (event.data as any)?.task?.id === taskId && (event.data as any).task.status === 'running';
 
+export const isLarkBackgroundSnapshot = (event: AgentEvent) =>
+  event.type === 'status' && (event.data as { state?: unknown } | undefined)?.state === 'background_work';
+
 export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
   let start = events.findIndex(event => event.type === 'text' && (event.data as any)?.role === 'user' && (event.data as any)?.taskId === taskId);
   // 用户原话在提交给 Agent 时才写入，提交前就失败的轮次没有这一条，改从它第一次进入运行的那条任务事件算起。
@@ -20,7 +23,12 @@ export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
     return task?.id === taskId && terminalTaskStates.has(task.status);
   });
   // Background follow-ups are run-level: they never count as this turn's progress or result.
-  return events.slice(start + 1, endOffset < 0 ? undefined : start + 1 + endOffset).filter(event => !isBackgroundFollowup(event));
+  const end = endOffset < 0 ? events.length : start + 1 + endOffset;
+  const attempt = events.slice(start, endOffset < 0 ? end : end + 1)
+    .reverse().find(event => event.type === 'task' && event.taskId === taskId && event.attemptId)?.attemptId;
+  return events.slice(start + 1, end).filter(event => !isBackgroundFollowup(event) && (!isLarkBackgroundSnapshot(event)
+    || (!event.taskId || event.taskId === taskId) && (!event.attemptId || !attempt || event.attemptId === attempt)));
+
 }
 
 export async function loadLarkTaskEvents(
@@ -66,7 +74,7 @@ export const steeringOutcomeText = (outcome: string, permissionStatus: SteeringP
     ? '已送进正在执行的这一轮；这一轮还有审批没处理，Agent 有没有读到以它后续的回复为准。'
     : '已送进正在执行的这一轮；审批状态暂时没读到，Agent 有没有读到以后续回复为准。'
   : ({
-    injected: '已把这条内容送进正在执行的这一轮，Agent 会在这一轮里接着处理，回复出现在那一轮的结果里。',
+    injected: '已把这条内容送进正在执行的这一轮。Agent 是否采纳，请看这一轮的后续回复。',
     startedNewTurn: 'Agent 已用这条内容另起了一轮；那一轮不在 Dutydeck 的执行记录里，结果不会回到这张卡片。',
     promptRequired: '正在执行的那一轮此刻接不了插话（还没交给 Agent，或已经结束）。',
     unsupported: '当前 Agent 不支持插话。',

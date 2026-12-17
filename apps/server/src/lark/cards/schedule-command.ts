@@ -7,6 +7,14 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkCardInput } from '../api/client.js';
 import { collapsiblePanel, escapeCardInline } from '../../bots/card/card-elements.js';
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
+import { sha256Hex } from '../../platform/hash.js';
+
+export type LarkScheduleTarget = { appId: string; chatId: string; replyMessageId: string; replyInThread: boolean; messageId?: string };
+export const scheduleConfirmationKey = (appId: string, messageId: string) => `lark.schedule_confirmation.${appId}.${messageId}`;
+
+export function scheduleTargetVersion(target: LarkScheduleTarget): string {
+  return sha256Hex(JSON.stringify([target.appId, target.chatId, target.replyMessageId, target.replyInThread === true]));
+}
 
 /**
  * 飞书里面向人的建计划入口撞上同名计划时的中文说明：不新建，也不自动更新。
@@ -27,11 +35,13 @@ export async function scheduleNameConflictNotice(error: unknown, automation: Pic
  * Agent 代建计划的确认卡，发出和点按钮后原位重绘共用：做什么、什么时候、发到哪。
  * 没启用时给「确认启用」，启用后给「停用」；按钮带 card: 'request'，回调据此只重绘这张卡。
  */
-export function scheduleRequestCard(schedule: Pick<PublicSessionSchedule, 'id' | 'name' | 'prompt' | 'trigger' | 'timezone' | 'enabled' | 'nextDueAt' | 'completionCondition' | 'deadlineAt'>, replyInThread: boolean): LarkCardInput & { elements: Array<Record<string, unknown>> } {
+export function scheduleRequestCard(schedule: PublicSessionSchedule, target: LarkScheduleTarget, targetLink?: string): LarkCardInput & { elements: Array<Record<string, unknown>> } {
   const prompt = schedule.prompt.trim();
   const characters = Array.from(prompt);
   const summary = characters.length > 140 ? characters.slice(0, 139).join('') + '…' : prompt;
   const next = schedule.nextDueAt ? new Date(schedule.nextDueAt).toLocaleString('zh-CN', { timeZone: schedule.timezone, hour12: false }) : undefined;
+  const link = target.replyInThread ? safeLarkWebUrl(targetLink) : undefined;
+  const canConfirm = !target.replyInThread || Boolean(link);
   return {
     taskId: schedule.id, taskName: schedule.name || '定时计划', readOnly: true, retryable: false,
     ...(schedule.enabled ? { state: 'completed' as const, statusLabel: '已启用' } : { state: 'running' as const, statusLabel: '未启用', awaitingHuman: true }),
@@ -42,11 +52,13 @@ export function scheduleRequestCard(schedule: Pick<PublicSessionSchedule, 'id' |
         `**时区**：${escapeCardInline(schedule.timezone)}`,
         ...(schedule.completionCondition ? [`**直到**：${escapeCardInline(schedule.completionCondition)}（达成后自动停用）`] : []),
         ...(schedule.deadlineAt ? [`**截止**：${new Date(schedule.deadlineAt).toLocaleString('zh-CN', { timeZone: schedule.timezone, hour12: false })}（到点仍未完成就停用并告知）`] : []),
-        `**发到哪**：${replyInThread ? '本话题' : '本会话'}`,
-        schedule.enabled ? `已启用${next ? `，下一次 ${next}` : ''}。每次的结果卡上也能停用。` : '当前未启用。点「确认启用」后才会按计划执行。'
+        `**发到哪**：${target.replyInThread ? link ? `[打开计划回报话题](${link})` : '暂时无法获取计划回报话题链接' : '本会话'}`,
+        schedule.enabled ? `已启用${next ? `，下一次 ${next}` : ''}。每次的结果卡上也能停用。`
+          : canConfirm ? '当前未启用。核对回报位置后，点「确认启用」。' : '当前未启用。请到实际回报话题核对位置，再通过计划管理入口启用。'
       ].join('\n') },
-      { tag: 'button', element_id: 'schedule_request_toggle', text: { tag: 'plain_text', content: schedule.enabled ? '停用' : '确认启用' }, type: schedule.enabled ? 'default' : 'primary',
-        behaviors: [{ type: 'callback', value: { [schedule.enabled ? 'dutydeck_schedule_disable' : 'dutydeck_schedule_enable']: schedule.id, card: 'request' } }], margin: '0px' },
+      ...(schedule.enabled || canConfirm ? [{ tag: 'button', element_id: 'schedule_request_toggle', text: { tag: 'plain_text', content: schedule.enabled ? '停用' : '确认启用' }, type: schedule.enabled ? 'default' : 'primary',
+        behaviors: [{ type: 'callback', value: schedule.enabled ? { dutydeck_schedule_disable: schedule.id, card: 'request' }
+          : { dutydeck_schedule_enable: schedule.id, card: 'request', revision: schedule.revision, delivery: scheduleTargetVersion(target), ...(link ? { targetLinkShown: true } : {}) } }], margin: '0px' }] : []),
       ...(characters.length > 140 ? [collapsiblePanel('schedule_request_prompt', { tag: 'plain_text', content: '完整任务正文' }, [
         { tag: 'div', text: { tag: 'plain_text', content: prompt } }
       ])] : [])

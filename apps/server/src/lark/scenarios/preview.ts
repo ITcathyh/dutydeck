@@ -7,7 +7,7 @@ import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.
 import type { Disposition } from '../inbox/disposition.js';
 import type { LarkScenarios } from './group-scenarios.js';
 import { responderAnnouncementOf } from '../participation/group-responder.js';
-import { isLarkPermissionError, larkHistoryScopes, larkPermissionNextStep } from '../agent-tools/history-permission.js';
+import { diagnoseLarkHistoryError } from '../agent-tools/history-permission.js';
 import { parseLarkMessageContent } from '../inbox/message-content.js';
 import { readSenderAppId } from '../api/message-sender.js';
 import { stripMentionPlaceholders } from '../participation/rules.js';
@@ -47,12 +47,11 @@ export function previewUnavailable(): ScenarioPreview {
 }
 
 export function scenarioHistoryFailure(error: unknown): string {
-  if (error instanceof LarkServiceError && isLarkPermissionError(error)) {
-    return `无法读取群历史。请检查机器人是否在群内，以及飞书权限 ${larkHistoryScopes.join('、')}。${larkPermissionNextStep}`;
-  }
+  const diagnosis = error instanceof LarkServiceError ? diagnoseLarkHistoryError(error) : undefined;
+  if (diagnosis) return diagnosis.message;
   const detail = error instanceof LarkServiceError ? `（飞书返回 ${Number.isFinite(error.upstreamCode) ? error.upstreamCode : error.statusCode}）`
     : error instanceof Error && error.message === '读取群历史超时' ? '（请求超时）' : '';
-  return `读取群历史失败${detail}。请稍后重试，并检查机器人是否在群内以及飞书权限 ${larkHistoryScopes.join('、')}。`;
+  return `读取群历史失败${detail}。请稍后重试原来的读取。`;
 }
 
 export async function previewScenario(input: {

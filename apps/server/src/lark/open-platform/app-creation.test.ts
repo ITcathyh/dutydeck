@@ -32,7 +32,7 @@ function harness() {
     await options.onQrUpdate?.({ status: 'waiting_for_scan', qrPayload: 'private-qr-token' });
     return connected;
   });
-  const configure = vi.fn(async (): Promise<{ status: 'ready'; scopeCount: number; skippedScopes: string[]; eventCount: number; callbackCount: number; versionId: string }> =>
+  const configure = vi.fn<typeof configureLarkOpenPlatformApp>(async () =>
     ({ status: 'ready', scopeCount: 16, skippedScopes: [], eventCount: 1, callbackCount: 1, versionId: 'v1' }));
   const syncSlashCommands = vi.fn(async (_input: { appId: string; appSecret: string }) => ({ created: [], updated: [] }));
   const options = { config, connect, configure, syncSlashCommands, qrDataUrl: vi.fn(async () => 'data:image/png;base64,private-qr') };
@@ -266,13 +266,25 @@ it.each(['scope_verification_failed', 'privilege_read_failed', 'privilege_update
 
 it('preserves a submitted review as a distinct terminal state without replaying publication', async () => {
   const h = harness();
-  h.configure.mockRejectedValueOnce(new LarkOpenPlatformConfigurationError('publish_pending_review', '应用版本已提交，正在等待飞书管理员审核'));
+  h.configure.mockImplementationOnce(async (_client, _appId, options) => {
+    await options?.onStep?.('scope_update', { skippedScopes: ['im:pin'] });
+    await options?.onStep?.('publish_commit', { versionId: 'review-version' });
+    throw new LarkOpenPlatformConfigurationError('publish_pending_review', '应用版本已提交，正在等待飞书管理员审核');
+  });
   await h.manager.start(id, 'Bot'); await h.manager.wait(id);
   const restarted = new LarkAppCreationJobManager(h.options);
   expect(await restarted.get(id)).toMatchObject({ status: 'pending_review', appId: 'cli_created', botSaved: true, retryable: false });
   expect(await restarted.get(id)).not.toHaveProperty('error');
+  const setup = {
+    publication: 'pending_review', messageReception: 'unverified', slashCommands: 'pending_review',
+    features: { pin: 'unavailable', urgent: 'pending_review', taskChannel: 'pending_review' },
+  };
+  expect(await restarted.getSetup('cli_created')).toEqual({ setup });
+  expect(await restarted.getSetup('cli_different')).toEqual({ setup: null });
+  expect(await restarted.start(id, 'Duplicate request')).toMatchObject({ status: 'pending_review', versionId: 'review-version', skippedScopes: ['im:pin'], setup });
   await expect(restarted.retry(id)).rejects.toMatchObject({ statusCode: 409 });
   expect(h.configure).toHaveBeenCalledOnce();
+  expect(h.syncSlashCommands).not.toHaveBeenCalled();
 });
 
 it.each(['version_create_failed', 'version_verification_failed', 'publish_failed', 'publish_verification_failed', 'publish_verification_pending', 'unknown_future_failure'])(

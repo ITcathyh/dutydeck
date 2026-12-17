@@ -26,6 +26,7 @@ export interface LarkInteraction extends LarkInteractionContext {
   cardId?: string;
   /** Ordinary durable Ask: one platform delivery attempt, including an unknown outcome. */
   relayDeliveryStartedAt?: string;
+  diffDigest?: string;
   relatedCardIds?: string[];
   expiresAt?: string;
   updatedAt: string;
@@ -53,6 +54,8 @@ export interface LarkInteraction extends LarkInteractionContext {
   intent?: string;
   /** 可以「本会话允许」时这条命令的精确匹配键；高危、被脱敏或被截断的命令不设，卡上也不给按钮 */
   sessionAllowKey?: string;
+  /** Only present when the original card showed a complete, approvable operation. */
+  permissionDigest?: string;
   /** 可以「本工作区允许此类命令」时推导出的规则；高危、非原文命令、非飞书真人发起的轮次不设，卡上也不给按钮 */
   workspaceRule?: { workspace: string; pattern: string };
   /** 拒绝时附带的说明摘要（已脱敏、单行、截断），终态卡文案据此显示 */

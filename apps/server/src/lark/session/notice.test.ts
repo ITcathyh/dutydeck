@@ -49,7 +49,7 @@ describe('runtime session notices in Lark', () => {
     await h.card('old', lark.id, { runtime_task_id: 'task_old', reply_message_id: 'om_old_request', reply_in_thread: true }, '2026-10-01T00:00:00.000Z');
     await h.card('own', lark.id, { runtime_task_id: 'task_unknown', reply_message_id: 'om_own_request', reply_in_thread: true }, '2026-09-01T00:00:00.000Z');
     await h.deliver(lark, notice({}));
-    expect(h.client.replyText).toHaveBeenCalledWith({ messageId: 'om_own_request', replyInThread: true, idempotencyKey: 'session_notice_notice_1',
+    expect(h.client.replyText).toHaveBeenCalledWith({ messageId: 'om_own_request', replyInThread: true, retry: false, idempotencyKey: 'session_notice_notice_1',
       text: '这一轮的结果未知。\n\nWeb 处理入口：https://dutydeck.example/sessions/ses_one' });
     await h.deliver(lark, notice({ id: 'notice_2', taskId: 'task_without_card' }));
     expect(h.client.replyText).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: 'om_old_request', idempotencyKey: 'session_notice_notice_2' }));

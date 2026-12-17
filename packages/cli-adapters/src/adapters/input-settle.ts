@@ -6,8 +6,8 @@ export { delay };
 /**
  * 写入用户消息前后的屏幕时序，参考 coder/agentapi（lib/screentracker）：
  * 屏幕已连续 0.5 秒没有变化就直接写入，CLI 还在输出时才等到静止；写入后等回显
- * 出现并稳定 300ms 再提交，回显 2 秒内没稳定也照常提交。CLI 还在输出时插入的
- * 按键会和它的重绘交错。
+ * 出现并稳定 300ms，最多等 2 秒。适配器可在发送 Enter 前再核对当前输入框。
+ * CLI 还在输出时插入的按键会和它的重绘交错。
  *
  * 屏幕变化以 `lastOutputAt`（driver 按 PTY 输出打点）为准；后端不提供时不等待，
  * 保持原有时序。
@@ -61,13 +61,13 @@ export async function pasteAndSubmit(backend: PtyLike, prompt: string, { settleM
 } = {}): Promise<void> {
   if (beforePaste) await beforePaste();
   const typedAt = Date.now();
-  if (backend.pasteText) await backend.pasteText(prompt);
-  else await backend.write('\x1b[200~' + prompt + '\x1b[201~');
+  const pasted = await (backend.pasteText ? backend.pasteText(prompt) : backend.write('\x1b[200~' + prompt + '\x1b[201~'));
+  if (pasted === false) throw new Error('Terminal backend did not confirm the paste');
   await delay(settleMs);
   if (waitForEcho) await waitForInputEcho(backend, typedAt);
   if (beforeEnter) await beforeEnter();
-  if (backend.sendSpecialKeys) await backend.sendSpecialKeys('Enter');
-  else await backend.write('\r');
+  const entered = await (backend.submitInput ? backend.submitInput() : backend.sendSpecialKeys ? backend.sendSpecialKeys('Enter') : backend.write('\r'));
+  if (entered === false) throw new Error('Terminal backend did not confirm Enter');
 }
 
 /**

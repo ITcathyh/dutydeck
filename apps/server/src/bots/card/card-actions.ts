@@ -100,6 +100,7 @@ export interface LarkCardCapabilities {
    * coordinator 按队列现状置位，缺省即不给按钮；谁能点由回调端按中断口径判断。
    */
   canSteerPromote?: boolean;
+  steerTarget?: string;
   /** 同上，且 runtime 支持插话：「插进当前这一轮」。 */
   canSteerInject?: boolean;
   /** 排队的这句话是在叫停（「先停一下」之类）：「中断当前这一轮，先做这条」排到最前。只调顺序，不自动中断。 */
@@ -566,7 +567,8 @@ const callbackButton = (definition: LarkCardActionDefinition, taskId: string, tu
   text: { tag: 'plain_text', content: definition.dynamicLabel?.(capabilities) ?? definition.label },
   type: definition.buttonType,
   icon: { tag: 'standard_icon', token: definition.icon, color: definition.buttonType === 'primary_text' ? 'blue' : 'grey' },
-  behaviors: [{ type: 'callback', value: callbackValue(definition.action, taskId, turn, definition.targeted ? capabilities.unknownTaskTarget : undefined) }],
+  behaviors: [{ type: 'callback', value: callbackValue(definition.action, taskId, turn, definition.targeted ? capabilities.unknownTaskTarget
+    : definition.action === 'steer_promote' || definition.action === 'steer_inject' ? capabilities.steerTarget : undefined) }],
   margin: '0px',
   element_id: definition.elementId
 });

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RelayAskBroker, type RelayAskChoice } from '@dutydeck/relay';
-import type { AgentConfig, AgentEvent, PermissionRequestData } from '@dutydeck/shared';
+import { permissionOperation, type AgentConfig, type AgentEvent, type PermissionRequestData } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator } from '../coordinator/coordinator.js';
 import { LarkGroupManager } from '../groups/management.js';
@@ -28,7 +28,7 @@ const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}):
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
   mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }], ...patch
 });
-async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
+async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; askDiff?: string; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-workflows-'));
   // 每用例独立内存库（独立连接即独立库），省掉文件库迁移复制与删目录开销；重启用例只重建 coordinator、复用同一 repos。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
@@ -64,7 +64,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
             try { send(prompt); } catch (error) { emit({ type: 'error', data: { message: String(error) } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } }); return; }
             currentCancelled = false;
             if (kind === 'ask') {
-              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: '选择哪一种实现？', timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
+              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: '选择哪一种实现？', ...(options.askDiff ? { diff: options.askDiff } : {}), timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
               if (result.status === 'answered') {
                 emit({ type: 'text', data: { text: `已收到：${result.answer}` } });
               }
@@ -72,7 +72,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
               if (options.afterAsk && askRequests <= 1) await options.afterAsk;
               emit({ type: 'completed', data: { stopReason: 'end_turn' } });
             } else if (kind === 'permission') {
-              emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', ...(options.permissionOperation ? { operation: options.permissionOperation } : {}), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
+              emit({ type: 'permission_request', data: { id: 'native_permission', title: '修改文件', status: 'pending', operation: options.permissionOperation ?? permissionOperation('acp_tool_call', 'edit', {}, [], [{ path: 'config.json' }]), options: [{ id: 'once', label: '一次', kind: 'allow_once' }] } });
               await new Promise<void>(done => { currentRelease = done; });
               if (currentCancelled) return;
               currentRelease = undefined;
@@ -124,7 +124,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
   let nextCard = 0;
   const cards = new Map<string, any>();
   const files = new Map<string, Uint8Array>();
-  const createCard = async ({ beforeSend, ...input }: any) => { await beforeSend?.(); const id = `om_card_${++nextCard}`; cards.set(id, structuredClone(input)); return { messageId: id }; };
+  const createCard = async ({ beforeSend, ...input }: any) => { await beforeSend?.(); const id = `om_card_${++nextCard}`; cards.set(id, structuredClone(input)); return { messageId: id, ...(options.askDiff ? { chatId: 'oc_group' } : {}) }; };
   const service = {
     send: vi.fn(createCard), reply: vi.fn(createCard),
     uploadFile: vi.fn(async (input: any) => { await input.beforeSend?.(); const key = `file_${files.size + 1}`; files.set(key, input.data); return key; }),
@@ -628,13 +628,14 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
       expect(await restored.handleAction({ ...next, page: 1.5 }, 'ou_alice', context)).toMatchObject({ type: 'error' });
       expect(h.service.update).toHaveBeenCalledTimes(updates);
       expect(await restored.handleAction(next, 'ou_alice', context)).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(JSON.stringify(h.cards.get(cardId))).toContain('第 2/2 页'));
       const second = h.cards.get(cardId);
       expect(JSON.stringify(second)).toContain('第 2/2 页');
       expect(second.elements.filter((element: any) => element.element_id?.startsWith('task_row_'))).toHaveLength(1);
       expect(h.send).toHaveBeenCalledTimes(11);
       h.service.listChatMembers.mockResolvedValue({ items: [{ memberId: 'ou_bob' }], hasMore: false });
       expect(await restored.handleAction(next, 'ou_alice', context)).toMatchObject({ type: 'success' });
-      expect(JSON.stringify(h.cards.get(cardId))).toContain('暂无可查看的任务');
+      await vi.waitFor(() => expect(JSON.stringify(h.cards.get(cardId))).toContain('暂无可查看的任务'));
       expect(JSON.stringify(h.cards.get(cardId))).not.toContain('目标 ');
       await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, listening: false }]));
       const beforeDisabled = h.service.update.mock.calls.length;
@@ -789,6 +790,25 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     expect(h.broker.get(ask.nativeId)?.status).toBe('pending');
     expect(await h.runtime.getTasks(ask.sessionId)).toHaveLength(1);
     expect(h.send).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('answers a diff only from the original question and never sends a permission decision (structured=%s)', async structuredAskCards => {
+    const h = await harness('ask', { askRequestIds: true, askDiff: '--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n', askChoices: [{ label: '采用', value: 'apply' }] });
+    await h.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...h.config, structuredAskCards }]));
+    await h.coordinator.handle(event('om_task', '调整实现'), h.config);
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
+    const request = (await h.interactions()).find(item => item.kind === 'ask')!;
+    const original = h.cards.get(request.cardId!);
+    expect(JSON.stringify(original.elements)).toContain('workflow_diff_details');
+    if (structuredAskCards) {
+      const value = original.elements.find((element: any) => element.element_id === 'workflow_answer_choice_0').behaviors[0].value;
+      expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: 'om_forward', chatId: 'oc_group' })).toMatchObject({ type: 'error' });
+    } else expect(JSON.stringify(original.elements)).toContain('采用');
+    expect(h.broker.get(request.nativeId)?.status).toBe('pending');
+    await h.coordinator.handle(event('om_quoted_choice', '采用', { parentId: request.cardId, mentions: [] }), h.config);
+    await h.completed();
+    expect(h.broker.get(request.nativeId)).toMatchObject({ status: 'answered', answer: 'apply' });
+    expect(h.resolvePermission).not.toHaveBeenCalled();
   });
 
   it('requires a quoted question when multiple live asks share the requester and topic, without queueing the answer', async () => {
@@ -1045,7 +1065,7 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
   });
 
   it('lets only the requester allow an exact command for the session, then auto-approves it without another card', async () => {
-    const h = await harness('permission', { permissionOperation: { source: 'acp_tool_call', cwd: '/work/project', command: 'pnpm test' } });
+    const h = await harness('permission', { permissionOperation: { source: 'acp_tool_call', cwd: '/work/project', command: 'pnpm test', commandExact: true, disclosure: 'complete' } });
     await h.coordinator.handle(event('om_task', '运行测试'), h.config);
     await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
     const request = (await h.interactions()).find(item => item.kind === 'permission')!;
@@ -1145,6 +1165,26 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await h.completed();
   });
 
+  it.each(['echo important-tail', 'echo another-tail', ['pnpm', 'test']])('keeps rejection reachable and blocks all approvals for incomplete input %j', async tail => {
+    const command = typeof tail === 'string' ? 'echo x;'.repeat(200) + tail : tail;
+    const h = await harness('permission', { permissionOperation: permissionOperation('acp_tool_call', 'execute', { command }, []) });
+    await h.coordinator.handle(event('om_task', '修改实现'), h.config);
+    await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
+    const request = (await h.interactions()).find(item => item.kind === 'permission')!;
+    const card = h.cards.get(request.cardId!);
+    expect(JSON.stringify(card)).toContain('不能批准');
+    expect(JSON.stringify(card)).not.toMatch(/workflow_(approve|allow_session|allow_workspace)/);
+    const value = card.elements.find((element: any) => element.element_id === 'workflow_reject').behaviors[0].value;
+    expect(await h.coordinator.handleAction({ ...value, dutydeck_workflow: 'approve' }, 'ou_alice',
+      { messageId: request.cardId, chatId: 'oc_group' })).toMatchObject({ type: 'error' });
+    await h.coordinator.handle(event('om_quoted_approve', '/approve', { parentId: request.cardId, mentions: [] }), h.config);
+    await expect(h.runtime.resolvePermission(request.sessionId, request.nativeId, true)).rejects.toMatchObject({ code: 'PERMISSION_INCOMPLETE' });
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+    await h.coordinator.handleAction(value, 'ou_alice', { messageId: request.cardId, chatId: 'oc_group' });
+    expect(h.resolvePermission).toHaveBeenCalledExactlyOnceWith('native_permission', false);
+    await h.completed();
+  });
+
   it('approves by quoting the permission card, whose request id is no longer printed anywhere', async () => {
     const h = await harness('permission');
     await h.coordinator.handle(event('om_task', '修改实现'), h.config);
@@ -1157,7 +1197,29 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await h.completed();
   });
 
-  it('shows queued work as blocked by the pending approval in /status, /queue and the queue summary, and rejects it from /status with existing authority', async () => {
+  it.each(['approve', 'reject'] as const)('requires the matching original approval card for /%s with an explicit ID', async action => {
+    const h = await harness('permission');
+    await h.coordinator.handle(event('om_other', '修改另一份配置', { threadId: 'omt_other', rootId: 'om_other_root' }), h.config);
+    await h.coordinator.handle(event('om_task', '修改实现'), h.config);
+    const [other, request] = await vi.waitFor(async () => {
+      const records = (await h.interactions()).filter(item => item.kind === 'permission' && item.cardId);
+      expect(records).toHaveLength(2);
+      return [records.find(item => item.event.messageId === 'om_other')!, records.find(item => item.event.messageId === 'om_task')!];
+    });
+    const command = `/${action} ${request.id}`;
+    await h.coordinator.handle(event('om_no_quote', command), h.config);
+    expect([...h.cards.values()].at(-1)?.markdown).toContain('请引用原审批卡');
+    await h.coordinator.handle(event('om_wrong_quote', command, { threadId: 'omt_other', rootId: 'om_other_root', parentId: other.cardId }), h.config);
+    expect([...h.cards.values()].at(-1)?.markdown).toContain('请引用原审批卡');
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+
+    await h.coordinator.handle(event('om_matching_quote', command, { parentId: request.cardId }), h.config);
+    expect(h.resolvePermission).toHaveBeenCalledExactlyOnceWith('native_permission', action === 'approve');
+    expect((await h.interactions()).find(item => item.id === other.id)?.state).toBe('pending');
+    await h.completed();
+  });
+
+  it('shows approval blockers in /status, /queue and queue summaries while decisions require the original card', async () => {
     const h = await harness('permission');
     await h.coordinator.handle(event('om_task', '修改实现'), h.config);
     await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
@@ -1175,20 +1237,36 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     expect(status.markdown).toContain('**被审批阻塞**：当前一轮在等审批');
     expect(status.markdown).toContain('到时仍未处理将自动拒绝');
     expect(status.markdown).toContain('前一轮在等审批，处理完后才会执行。');
-    const button = status.elements.find((element: any) => element.element_id === 'status_reject_approval');
-    expect(button.text.content).toBe('拒绝这条审批');
-    const value = button.behaviors[0].value;
-    expect(value).toEqual({ dutydeck_workflow: 'reject', request_id: request.id, generation: request.boot });
+    expect(status.markdown).toContain('请回这一轮的原审批卡核对完整内容后处理。');
+    expect(JSON.stringify(status.elements ?? [])).not.toContain('dutydeck_workflow');
+    const dashboardOrigin = `lark.task_dashboard.${h.config.appId}.${statusCardId}`;
+    expect(await h.repos.config.get(dashboardOrigin)).toBeUndefined();
+    await h.repos.config.set(dashboardOrigin, JSON.stringify(event('om_old_status', '/status')));
 
-    expect(await h.coordinator.handleAction(value, 'ou_bob', { messageId: statusCardId, chatId: 'oc_group' })).toMatchObject({ type: 'error', content: '当前账号无权操作此任务。' });
+    for (const action of ['approve', 'reject']) {
+      const value = { dutydeck_workflow: action, request_id: request.id, generation: request.boot };
+      expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: statusCardId, chatId: 'oc_group' })).toMatchObject({ type: 'error', content: '请回原请求卡片处理。' });
+    }
+    for (const action of ['approve', 'reject']) {
+      await h.coordinator.handle(event(`om_status_${action}`, `/${action} ${request.id}`, { parentId: statusCardId }), h.config);
+      expect([...h.cards.values()].at(-1)?.markdown).toContain('请引用原审批卡');
+    }
+    const value = { dutydeck_workflow: 'reject', request_id: request.id, generation: request.boot };
+    const original = { messageId: request.cardId, chatId: 'oc_group' };
     expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: 'om_unregistered', chatId: 'oc_group' })).toMatchObject({ type: 'error' });
+    expect(await h.coordinator.handleAction(value, 'ou_bob', original)).toMatchObject({ type: 'error', content: '当前账号无权操作此任务。' });
     expect(h.resolvePermission).not.toHaveBeenCalled();
-    expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: statusCardId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: '执行端已接受拒绝。' });
+    expect((await h.runtime.getTasks(request.sessionId)).find(task => task.id === request.taskId)?.status).toBe('running');
+    expect(await h.coordinator.handleAction(value, 'ou_alice', original)).toMatchObject({ type: 'success', content: '执行端已接受拒绝。' });
     expect(h.resolvePermission).toHaveBeenCalledExactlyOnceWith('native_permission', false);
-    await vi.waitFor(async () => expect((await h.runtime.getTasks(request.sessionId)).find(task => task.id === request.taskId)?.status).toBe('completed'));
+    await vi.waitFor(async () => {
+      const tasks = await h.runtime.getTasks(request.sessionId);
+      expect(tasks.find(task => task.id === request.taskId)?.status).toBe('completed');
+      expect(tasks.find(task => task.id !== request.taskId)?.status).toBe('running');
+    });
   });
 
-  it('registers the busy status card as an approval callback source', async () => {
+  it('uses the original approval card for decisions after a busy status reply', async () => {
     const participation = { mode: async () => 'off', handle: async () => ({ handled: false, enabled: false }), guardBotTurn: async () => undefined, noteHumanMessage: () => undefined,
       taskContext: async () => undefined, instructions: async () => '', describe: async () => undefined,
       triageBusy: async () => ({ kind: 'command', command: '/status', action: 'status', view: 'status' }) } as unknown as LarkGroupParticipation;
@@ -1205,15 +1283,23 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await vi.waitFor(async () => expect((await h.runtime.getTasks((await h.interactions())[0]!.sessionId)).some(task => task.status === 'queued')).toBe(true));
     await h.coordinator.handle(event('om_busy_status', '现在是什么状态'), h.config);
     const [cardId, card] = [...h.cards.entries()].find(([, card]) => card.taskName === '忙时消息')!;
-    const button = card.elements.find((element: any) => element.element_id === 'status_reject_approval');
-    expect(button).toBeDefined();
-    expect(await h.coordinator.handleAction(button.behaviors[0].value, 'ou_alice', { messageId: 'om_forged', chatId: 'oc_group' })).toMatchObject({ type: 'error' });
-    expect(await h.coordinator.handleAction(button.behaviors[0].value, 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: '执行端已接受拒绝。' });
-    expect(h.resolvePermission).toHaveBeenCalledExactlyOnceWith('native_permission', false);
+    expect(card.markdown).toContain('**待执行指令**：1 条（被审批阻塞）');
+    expect(card.markdown).toContain('请回这一轮的原审批卡核对完整内容后处理。');
+    expect(JSON.stringify(card.elements ?? [])).not.toContain('dutydeck_workflow');
+    expect(await h.repos.config.get(`lark.task_dashboard.${h.config.appId}.${cardId}`)).toBeUndefined();
+    const request = (await h.interactions()).find(item => item.kind === 'permission')!;
+    for (const action of ['approve', 'reject']) {
+      const value = { dutydeck_workflow: action, request_id: request.id, generation: request.boot };
+      expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: cardId, chatId: 'oc_group' })).toMatchObject({ type: 'error', content: '请回原请求卡片处理。' });
+    }
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+    const value = { dutydeck_workflow: 'approve', request_id: request.id, generation: request.boot };
+    expect(await h.coordinator.handleAction(value, 'ou_alice', { messageId: request.cardId, chatId: 'oc_group' })).toMatchObject({ type: 'success', content: '执行端已接受本次批准。' });
+    expect(h.resolvePermission).toHaveBeenCalledExactlyOnceWith('native_permission', true);
     await h.completed();
   });
 
-  it('sends the blocked /status card to Feishu with both its status text and the reject button', async () => {
+  it('sends the blocked /status summary and the original-card guidance to Feishu', async () => {
     const h = await harness('permission');
     await h.coordinator.handle(event('om_task', '修改实现'), h.config);
     await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
@@ -1237,10 +1323,13 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     const elements = JSON.parse(sent[0].body.content).body.elements as any[];
     const texts = JSON.stringify(elements.filter(element => element.tag === 'markdown').map(element => element.content));
     expect(texts).toContain('**Agent**');
-    expect(texts).toContain('**会话**');
+    expect(texts).not.toContain('**会话**');
+    expect(texts).not.toContain('**执行身份**');
+    expect(texts).not.toContain(h.config.workspace);
     expect(texts).toContain('**待执行指令**：1 条（被审批阻塞）');
     expect(texts).toContain('**被审批阻塞**：当前一轮在等审批');
-    expect(JSON.stringify(elements)).toContain('拒绝这条审批');
+    expect(texts).toContain('请回这一轮的原审批卡核对完整内容后处理。');
+    expect(JSON.stringify(elements)).not.toMatch(/dutydeck_workflow|拒绝这条审批/);
   });
 
   it('rejects revoked members and old cards after coordinator recreation', async () => {
@@ -1249,7 +1338,7 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'permission')?.cardId).toBeTruthy());
     const request = (await h.interactions()).find(item => item.kind === 'permission')!;
     h.service.listChatMembers.mockResolvedValue({ items: [], hasMore: false });
-    await h.coordinator.handle(event('om_revoked', `/approve ${request.id}`), h.config);
+    await h.coordinator.handle(event('om_revoked', '/approve', { parentId: request.cardId }), h.config);
     expect(h.resolvePermission).not.toHaveBeenCalled();
     h.coordinator.stop();
     const restored = h.createCoordinator();
@@ -1420,13 +1509,15 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(2));
     await h.coordinator.handle(event('om_dm_tasks', '/tasks', { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined }), h.config);
     const dm = JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_dm_tasks'));
-    expect(dm).toContain('Alice 的目标'); expect(dm).not.toContain('Bob 的目标');
+    expect(dm).toContain('第 1/1 页，共 1 项');
+    expect(dm).toContain('群任务');
+    expect(dm).not.toMatch(/Alice 的目标|Bob 的目标/);
     await h.coordinator.handle(event('om_group_tasks', '/tasks'), h.config);
     const group = JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_group_tasks'));
     expect(group).toContain('Alice 的目标'); expect(group).toContain('Bob 的目标');
     h.service.listChatMembers.mockResolvedValue({ items: [{ memberId: 'ou_bob' }], hasMore: false });
     await h.coordinator.handle(event('om_revoked_tasks', '/tasks', { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined }), h.config);
-    expect(JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_revoked_tasks'))).not.toContain('Alice 的目标');
+    expect(JSON.stringify([...h.cards.values()].find(card => card.taskId === 'om_revoked_tasks'))).toContain('暂无可查看的任务');
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 

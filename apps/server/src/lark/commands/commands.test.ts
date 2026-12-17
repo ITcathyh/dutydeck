@@ -129,7 +129,7 @@ describe('注册表与能力门（诚实表达能力）', () => {
 
   it('全能力时列出全部命令', () => {
     expect(listLarkCommands(fullCapabilities).map(item => item.name))
-      .toEqual(['help', 'repair', 'status', 'cancel', 'retry', 'new', 'resume', 'fork', 'agents', 'queue']);
+      .toEqual(['help', 'repair', 'status', 'btw', 'cancel', 'retry', 'new', 'resume', 'fork', 'agents', 'queue']);
   });
 
   it('缺少 interrupt 与 cancelQueued 时 /cancel 从 /help 消失并路由为 unavailable，不产生 intent', () => {
@@ -401,13 +401,13 @@ describe('/help 渲染', () => {
 
   it('分页有界：每页只渲染 pageSize 条，页码可越界夹取', () => {
     const first = renderLarkCommandHelp(fullCapabilities, { page: 1, pageSize: 2 });
-    expect(first.totalPages).toBe(5);
+    expect(first.totalPages).toBe(6);
     expect(first.page).toBe(1);
     expect(first.text).toContain('/help');
     expect(first.text).not.toContain('/retry');
 
     const last = renderLarkCommandHelp(fullCapabilities, { page: 99, pageSize: 2 });
-    expect(last.page).toBe(5);
+    expect(last.page).toBe(6);
     const zero = renderLarkCommandHelp(fullCapabilities, { page: 0, pageSize: 2 });
     expect(zero.page).toBe(1);
     const negative = renderLarkCommandHelp(fullCapabilities, { page: -5, pageSize: 0 });
@@ -441,7 +441,7 @@ describe('/help 渲染', () => {
     const route = routeLarkCommand('/help 2', context({ helpPageSize: 2 }));
     expect(route.kind).toBe('reply');
     if (route.kind !== 'reply') throw new Error('unreachable');
-    expect(route.text).toContain('第 2/5 页');
+    expect(route.text).toContain('第 2/6 页');
     for (const element of route.elements.filter(item => item.tag === 'markdown')) {
       expect(element.tag).toBe('markdown');
     }
@@ -450,7 +450,7 @@ describe('/help 渲染', () => {
   it('非数字页码退回第 1 页，不抛异常', () => {
     const route = routeLarkCommand('/help abc', context({ helpPageSize: 2 }));
     expect(route.kind).toBe('reply');
-    expect(route.kind === 'reply' && route.text).toContain('第 1/5 页');
+    expect(route.kind === 'reply' && route.text).toContain('第 1/6 页');
   });
 
   it('没有任何可用命令时给出诚实的空态说明', () => {
@@ -548,7 +548,7 @@ describe('/help 上一页/下一页（S2）', () => {
 
   it('首页只显示下一页，回调 value 形态为 {dutydeck_help_page, page:String(n)}', () => {
     const help = renderLarkCommandHelp(fullCapabilities, { page: 1, pageSize: 2 });
-    expect(help.totalPages).toBe(5);
+    expect(help.totalPages).toBe(6);
     const { nav, buttons } = navigation(help);
     expect(nav).toBeDefined();
     expect(buttons).toEqual([
@@ -557,10 +557,10 @@ describe('/help 上一页/下一页（S2）', () => {
   });
 
   it('末页只显示上一页，指回 totalPages-1', () => {
-    const help = renderLarkCommandHelp(fullCapabilities, { page: 5, pageSize: 2 });
+    const help = renderLarkCommandHelp(fullCapabilities, { page: 6, pageSize: 2 });
     const { buttons } = navigation(help);
     expect(buttons).toEqual([
-      { id: 'command_help_prev', label: '上一页', value: { dutydeck_help_page: '1', page: '4' } }
+      { id: 'command_help_prev', label: '上一页', value: { dutydeck_help_page: '1', page: '5' } }
     ]);
   });
 
@@ -573,7 +573,7 @@ describe('/help 上一页/下一页（S2）', () => {
 
   it('渲染侧越界夹取：超出末页时停在末页且没有下一页', () => {
     const help = renderLarkCommandHelp(fullCapabilities, { page: 99, pageSize: 2 });
-    expect(help.page).toBe(5);
+    expect(help.page).toBe(6);
     const { buttons } = navigation(help);
     expect(buttons.map(button => button.id)).toEqual(['command_help_prev']);
   });
@@ -618,7 +618,7 @@ describe('parseLarkHelpPageValue 宽进严出（S2）', () => {
     const parsed = parseLarkHelpPageValue({ dutydeck_help_page: '1', page: '99' })!;
     expect(parsed).toEqual({ page: 99 });
     const help = renderLarkCommandHelp(fullCapabilities, { page: parsed.page, pageSize: 2 });
-    expect(help.page).toBe(5);
+    expect(help.page).toBe(6);
   });
 });
 
@@ -633,8 +633,8 @@ describe('未知命令「你是不是想用」建议（S3）', () => {
   it('前缀命中（含编辑距离超过 2 的截断输入），且近距离笔误排在远距离前缀之前', () => {
     // /sch 与 /schedule 距离 5，仅前缀命中；/ci 距离 2，排序在前。
     expect(suggestLarkCommand('sch', allCapabilities)).toEqual(['ci', 'schedule']);
-    // /ta 与 /tasks 距离 3，仅前缀命中；/ci 距离 2 仍排在前。
-    expect(suggestLarkCommand('ta', allCapabilities)).toEqual(['ci', 'tasks']);
+    // /ta 与 /tasks 距离 3，仅前缀命中；/btw 和 /ci 距离 2 仍排在前。
+    expect(suggestLarkCommand('ta', allCapabilities)).toEqual(['btw', 'ci', 'tasks']);
   });
 
   it('多候选按编辑距离升序排序并限制为 3 条', () => {

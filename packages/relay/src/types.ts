@@ -15,6 +15,9 @@
 /** 回传消息类别：主动推送 / 提问 / 用户回答 */
 export type RelayMessageKind = 'send' | 'ask' | 'answer';
 
+/** 单条回传文本（包括显式分享的差异）长度上限。 */
+export const relayMessageMaxLength = 32_000;
+
 /** 会话快照：relay 只关心「这个会话还能不能收消息」，不关心其它字段 */
 export interface RelaySessionSnapshot {
   id: string;
@@ -74,6 +77,8 @@ export interface RelayAskRecord {
   mode?: 'return-answer';
   requestId?: string;
   questionBody?: string;
+  diff?: string;
+  supersedes?: string;
   timeoutMs?: number;
   handledBy?: string;
   taskId?: string;

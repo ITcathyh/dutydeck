@@ -31,7 +31,9 @@ export interface PermissionRequestData {
    * resourceCount is how many files the operation touches when more than one is known.
    * commandExact：command 是执行端交来的字符串原文，没有被脱敏、截断或去掉控制字符；只有这样的命令才能按工作区规则匹配。
    */
-  operation?: { source: 'acp_tool_call' | 'claude_permission_hook'; kind?: string; cwd?: string; resource?: string; resourceCount?: number; command?: string; commandExact?: true };
+  operation?: { source: 'acp_tool_call' | 'claude_permission_hook'; kind?: string; cwd?: string; resource?: string; resourceCount?: number; command?: string; commandExact?: true;
+    /** 首次提取展示字段时记录。旧请求没有此证据，只能拒绝。 */
+    disclosure?: 'complete' | 'credentials' | 'truncated' | 'missing' | 'unsupported' | 'hidden' };
   title: string;
   options?: Array<{ id: string; label: string; kind?: string }>;
   status: 'pending' | 'approved' | 'rejected';

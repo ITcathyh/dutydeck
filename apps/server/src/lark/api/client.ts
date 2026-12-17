@@ -45,7 +45,7 @@ import { requestSignal, type LifecycleFetch } from '../../platform/workbench-fet
 import { resolveLarkGateConfig, executeWithLarkGate, LarkCircuitOpenError } from './gate.js';
 import { readFile, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { required, receiveIdType, loadLarkBotConfig } from './env-config.js';
-import { larkCardRequestBody } from '../cards/layout.js';
+import { larkCardRequestBody, publishedProgress } from '../cards/layout.js';
 import {
   readResourceError,
   validateResourceRange,
@@ -235,7 +235,7 @@ export class LarkCardService {
         msg_type: 'interactive', ...(input.replyInThread ? { reply_in_thread: true } : {}), uuid
       };
       const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(threadAnchor)}/reply`, {
-        onFailure: input.onDeliveryFailure, beforeSend: input.beforeSend,
+        retry: input.retry, onFailure: input.onDeliveryFailure, beforeSend: input.beforeSend,
         body: larkCardRequestBody({ ...cardInput, agentName: input.agentName ?? this.config.defaultAgentName, showAgentName: input.showAgentName ?? this.config.resolveShowAgentName?.() ?? this.config.showAgentName }, fields)
       });
       const replyId = payload.data?.message_id;
@@ -248,9 +248,11 @@ export class LarkCardService {
     return this.withRequestBudget(async () => {
       const messageId = required(input.messageId, 'messageId');
       const cardInput = await this.cardInput(input);
+      const body = larkCardRequestBody({ ...cardInput, taskId: input.taskId ?? messageId, agentName: input.agentName ?? this.config.defaultAgentName, showAgentName: input.showAgentName ?? this.config.resolveShowAgentName?.() ?? this.config.showAgentName }, {});
       const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`, {
-        beforeSend: input.beforeSend, method: 'PATCH', body: larkCardRequestBody({ ...cardInput, taskId: input.taskId ?? messageId, agentName: input.agentName ?? this.config.defaultAgentName, showAgentName: input.showAgentName ?? this.config.resolveShowAgentName?.() ?? this.config.showAgentName }, {})
+        beforeSend: input.beforeSend, method: 'PATCH', body
       });
+      if (!payload.data?.message_id || payload.data.message_id === messageId) input.onPublishedProgress?.(publishedProgress(body.content));
       return { messageId: payload.data?.message_id || messageId, chatId: payload.data?.chat_id };
     });
   }
@@ -397,6 +399,27 @@ export class LarkCardService {
     };
   }
 
+  // raw_card_content 保留结构和图片，默认格式有时另带原文链接。每页至多补读一次，
+  // 只合并同一父消息下的同一子消息，补读不可用时保留第一份结果。
+  private async supplementArticles(items: LarkChatMessage[], path: string, signal?: AbortSignal) {
+    const interactive = items.filter(item => !item.deleted && item.messageType === 'interactive');
+    if (!interactive.length) return;
+    const { needsCardLink, supplementCardLink } = await import('../inbox/message-content.js');
+    const cards = interactive.filter(item => needsCardLink(item.rawContent));
+    if (!cards.length) return;
+    try {
+      const payload = await this.request(path, { method: 'GET', signal, retry: false, sharedCircuit: false });
+      const raw = payload.data?.items ?? [payload.data?.message];
+      const others: LarkChatMessage[] = raw.map((item: unknown) => this.normalizeMessageItem(item)).filter(Boolean);
+      for (const card of cards) {
+        const matches = others.filter(item => !item.deleted && item.messageType === 'interactive'
+          && item.messageId === card.messageId && item.upperMessageId === card.upperMessageId
+          && item.chatId === card.chatId && item.threadId === card.threadId && item.updateTime === card.updateTime);
+        if (matches.length === 1) card.rawContent = supplementCardLink(card.rawContent, matches[0]!.rawContent);
+      }
+    } catch { signal?.throwIfAborted(); }
+  }
+
   async listChatMessages(input: LarkChatMessagesInput, signal?: AbortSignal): Promise<LarkChatMessagesResult> {
     const threadId = input.threadId?.trim();
     const chatId = input.chatId?.trim();
@@ -419,6 +442,8 @@ export class LarkCardService {
     const payload = await this.request(`/open-apis/im/v1/messages?${query}`, { method: 'GET', signal });
     const rawItems = Array.isArray(payload.data?.items) ? payload.data.items : [];
     const items = rawItems.map((item: any) => this.normalizeMessageItem(item)).filter((item: LarkChatMessage | undefined): item is LarkChatMessage => Boolean(item));
+    query.delete('card_msg_content_type');
+    await this.supplementArticles(items, `/open-apis/im/v1/messages?${query}`, signal);
     const pageToken = String(payload.data?.page_token ?? '').trim() || undefined;
     return { items, hasMore: payload.data?.has_more === true, ...(pageToken ? { pageToken } : {}) };
   }
@@ -436,11 +461,16 @@ export class LarkCardService {
    * 对于普通消息，items 仅包含该消息本身；
    * 对于合并转发（merge_forward）消息，items[0] 为合并转发消息本身，其余为被转发的子消息。
    */
-  async getMessageItems(messageId: string, signal?: AbortSignal): Promise<LarkChatMessage[]> {
+  async getMessageItems(messageId: string, signal?: AbortSignal, format: 'raw_card_content' | 'default' = 'raw_card_content'): Promise<LarkChatMessage[]> {
     const resolvedMessageId = required(messageId, 'messageId');
-    const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(resolvedMessageId)}?user_id_type=open_id&card_msg_content_type=raw_card_content`, { method: 'GET', signal });
+    const path = `/open-apis/im/v1/messages/${encodeURIComponent(resolvedMessageId)}?user_id_type=open_id`;
+    const payload = format === 'default'
+      ? await this.request(path, { method: 'GET', signal, retry: false, sharedCircuit: false })
+      : await this.request(path + '&card_msg_content_type=raw_card_content', { method: 'GET', signal });
     const rawItems = Array.isArray(payload.data?.items) ? payload.data.items : (payload.data?.message ? [payload.data.message] : []);
-    return rawItems.map((item: any) => this.normalizeMessageItem(item)).filter((item: LarkChatMessage | undefined): item is LarkChatMessage => Boolean(item));
+    const items = rawItems.map((item: any) => this.normalizeMessageItem(item)).filter((item: LarkChatMessage | undefined): item is LarkChatMessage => Boolean(item));
+    if (format === 'raw_card_content') await this.supplementArticles(items, path, signal);
+    return items;
   }
 
   async getMessageLink(messageId: string): Promise<string> {
@@ -501,7 +531,7 @@ export class LarkCardService {
     return { messageId: String(payload.data.message_id), chatId: payload.data?.chat_id };
   }
   private async replyMedia(input: LarkMediaReplyInput, msgType: 'file' | 'image', content: Record<string, string>) {
-    const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(required(input.messageId, 'messageId'))}/reply`, { beforeSend: input.beforeSend, body: { msg_type: msgType, content: JSON.stringify(content), ...(input.replyInThread ? { reply_in_thread: true } : {}), uuid: larkMessageUuid(input.idempotencyKey) } });
+    const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(required(input.messageId, 'messageId'))}/reply`, { retry: input.retry, beforeSend: input.beforeSend, body: { msg_type: msgType, content: JSON.stringify(content), ...(input.replyInThread ? { reply_in_thread: true } : {}), uuid: larkMessageUuid(input.idempotencyKey) } });
     if (!payload.data?.message_id) throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark reply response did not include message_id', 502);
     return { messageId: String(payload.data.message_id), chatId: payload.data?.chat_id };
   }

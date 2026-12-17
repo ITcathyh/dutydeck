@@ -1,4 +1,4 @@
-import { escapeRegExp } from '@dutydeck/shared';
+import { escapeRegExp, terminalCellWidth } from '@dutydeck/shared';
 import type { PtyLike } from '../types.js';
 import { delay } from './input-settle.js';
 import { isTraexBusyScreen } from './traex-footer.js';
@@ -12,7 +12,14 @@ export const CODEX_BUSY_FOOTER = /^[ \t]*(?:(?:[•⠋⠙⠹⠸⠼⠴⠦⠧⠇�
 const STARTUP_PENDING = /^(?:Resuming(?: session)?(?:…|\.{3})?|Select permissions|Review hooks|Press enter to continue)$/i;
 const CODEX_BANNER = /^(?:Codex|│\s*>_ OpenAI Codex \(v[^\s()]+\)\s*│)$/i;
 const TRAEX_BANNER = /^(?:TraeX|TraeCode CLI)$/i;
-const CODEX_COMPOSER = /^[›»❯]\s*(?:Ask Codex(?: to do anything)?)?$/i;
+const CODEX_COMPOSER = /^[›»❯](?:[ \u00a0](?:Ask Codex to do anything)?)?$/;
+const CODEX_PROMPT = /^[›»❯](?:[ \u00a0]|$)/;
+const CODEX_RULE = /^─+$/;
+const CODEX_DIALOG = /^(?:A command needs permission to run|Approval required|Permission required|Do you want to (?:proceed|allow)|Press enter to (?:confirm|select|continue)|Enter(?:\/Esc)? (?:to )?(?:confirm|select|continue)|Question \d+\/\d+ \(\d+ unanswered\)|Hooks need review)(?:\b|$)/i;
+const CODEX_MENU_CONTROL = /(?:^| · )(?:enter (?:to )?(?:confirm|select|continue)|esc (?:to )?(?:cancel|quit|close))\b/i;
+const CODEX_MENU_OPTION = /^\d+\.\s+\S/;
+const CODEX_LEGACY_MENU_CHOICE = /^\d+\.\s+(?:Update now|Try new model|Use existing model|Review hooks|Approve and continue|Yes, proceed(?: \(y\))?)$/i;
+const CODEX_GRAPHEMES = new Intl.Segmenter();
 
 /**
  * TraeX 输入框随机占位词列表（共 11 条）。
@@ -50,6 +57,7 @@ const TRAEX_CONTROLS_FOOTER = /^☢ Full Access \(shift\+tab to cycle\) · (?:\?
 const CODEX_WARNING_FOOTER = /(?:\s+⚠ \d+ warnings? · f2 to view)?/;
 // Codex 0.169.0 places agent/shortcut controls and warnings on a separate row.
 const CODEX_CONTROLS_FOOTER = new RegExp('^← for agents · \\? for shortcuts' + CODEX_WARNING_FOOTER.source + '$');
+const CODEX_STANDALONE_WARNING = /^⚠ \d+ warnings? · f2 to view$/;
 // Codex 0.164.0 can omit both context usage and the workspace from its footer.
 const CODEX_WEEKLY_FOOTER = new RegExp(
   '^[^\\s·]+(?: [^\\s·]+)? · weekly \\d+% left' + CODEX_WARNING_FOOTER.source + '$',
@@ -105,15 +113,92 @@ function isInitializedFooter(line: string, cli: 'Codex' | 'TraeX'): boolean {
   return CONTEXT_FOOTER.test(line) || PATH_FOOTER.test(line) || (cli === 'Codex' && CODEX_WEEKLY_FOOTER.test(line));
 }
 
+function codexDraftMatches(rows: string[], expected: string, boxColumns?: number): boolean {
+  const first = rows[0]!.replace(CODEX_PROMPT, '');
+  if (rows.length === 1 && /^\[Pasted Content \d+ chars\]$/.test(first)) {
+    // Codex folds a single large bracketed paste to its Unicode scalar count.
+    // Only accept the complete marker in the composer we just saw empty.
+    const chars = [...expected].length;
+    return chars > 1000 && first === `[Pasted Content ${chars} chars]`;
+  }
+  if (rows.slice(1).some(row => row !== '' && !row.startsWith('  '))) return false;
+  const draft = [first, ...rows.slice(1).map(row => row.replace(/^  /, ''))];
+  if (draft.join('\n') === expected) return true;
+  if (boxColumns === undefined) return false;
+  // The bordered Codex composer reserves two cells on each side. A soft
+  // wrap occurs only when the next whole grapheme would exceed that width.
+  const contentColumns = boxColumns - 4;
+  const graphemes = CODEX_GRAPHEMES.segment(expected);
+  let offset = 0;
+  for (const [index, row] of draft.entries()) {
+    if (!expected.startsWith(row, offset)) return false;
+    offset += row.length;
+    if (index === draft.length - 1) break;
+    if (expected[offset] === '\n') {
+      offset++;
+      continue;
+    }
+    const next = graphemes.containing(offset);
+    const width = terminalCellWidth(row);
+    if (!draft[index + 1] || next?.index !== offset || width > contentColumns
+        || width + terminalCellWidth(next.segment) <= contentColumns) return false;
+  }
+  return offset === expected.length;
+}
+
+function isCodexInputReady(rows: string[], busyPattern?: RegExp, expectedDraft?: string): boolean {
+  const lines = rows.map(row => row.trim());
+  const initialized = (line: string) => isInitializedFooter(line, 'Codex');
+  let end = rows.length;
+  while (end > 0) {
+    const line = lines[end - 1]!;
+    if (line && !initialized(line) && !CODEX_CONTROLS_FOOTER.test(line)
+        && !CODEX_STANDALONE_WARNING.test(line) && line !== '? for shortcuts') break;
+    end--;
+  }
+  const boxed = CODEX_RULE.test(lines[end - 1] ?? '');
+  const draftEnd = end - Number(boxed);
+  let prompt = draftEnd - 1;
+  while (prompt >= 0 && !CODEX_PROMPT.test(rows[prompt]!)) prompt--;
+  if (prompt < 0) return false;
+  const prefix = lines.slice(0, prompt);
+  const top = prefix.filter(Boolean).at(-1) ?? '';
+  const topRule = CODEX_RULE.test(top);
+  if (boxed) {
+    if (!topRule || top.length < 8 || prefix.at(-1) !== top || top !== lines[end - 1]) return false;
+    if (!lines.slice(end).some(initialized)) return false;
+  } else {
+    const first = lines[prompt]!;
+    const choice = first.replace(CODEX_PROMPT, '');
+    if (top.startsWith('─') || CODEX_TRUST_MENU.test(first) || CODEX_LEGACY_MENU_CHOICE.test(choice)) return false;
+    if (CODEX_MENU_OPTION.test(choice) && lines.slice(prompt + 1, draftEnd).some(line => CODEX_MENU_CONTROL.test(line))) return false;
+  }
+  if (prefix.some((line, index) => LOADING.test(line) || STARTUP_PENDING.test(line) || CODEX_BUSY_FOOTER.test(line)
+    || busyPattern?.test(line) || CODEX_DIALOG.test(line) || CODEX_MENU_CONTROL.test(line)
+    || /^[›»❯]\s*\/\S+\s{2,}\S/.test(line)
+    || (CODEX_PROMPT.test(line) && CODEX_MENU_OPTION.test(line.replace(CODEX_PROMPT, ''))
+        && CODEX_MENU_OPTION.test(prefix[index + 1] ?? '')))) return false;
+
+  // Footer and banner checks identify the legacy unboxed composer. A lone
+  // rule must never be treated as decoration for that layout.
+  if (!boxed && !lines.slice(end).some(initialized) && !LOADED_BANNER.test(prefix.filter(Boolean).join('\n'))
+      && !prefix.some(line => CODEX_BANNER.test(line))) return false;
+  const draft = rows.slice(prompt, draftEnd);
+  const promptRow = draft[0]!;
+  const empty = draft.length === 1 && (CODEX_COMPOSER.test(promptRow)
+    || (!boxed && promptRow.replace(CODEX_PROMPT, '') === 'Ask Codex'));
+  return expectedDraft === undefined ? empty : !empty && codexDraftMatches(draft, expectedDraft, boxed ? top.length : undefined);
+}
+
 /** readScreen is a rendered viewport, not a raw PTY transcript. */
 export function isInputReady(screen: string, cli: 'Codex' | 'TraeX', busyPattern?: RegExp, expectedDraft?: string): boolean {
-  if (cli === 'TraeX' && isTraexBusyScreen(screen)) return false;
   const rows = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/);
+  if (cli === 'Codex') return isCodexInputReady(rows, busyPattern, expectedDraft);
+  if (isTraexBusyScreen(screen)) return false;
   const lines = rows.map(line => line.trim()).filter(Boolean);
-  if (lines.some(line => LOADING.test(line) || STARTUP_PENDING.test(line)
-    || (cli === 'Codex' && (CODEX_BUSY_FOOTER.test(line) || busyPattern?.test(line))))) return false;
+  if (lines.some(line => LOADING.test(line) || STARTUP_PENDING.test(line))) return false;
 
-  const composerRows = cli === 'TraeX' ? rows : lines;
+  const composerRows = rows;
   let prompt = composerRows.length - 1;
   while (prompt >= 0 && !/^[›»❯](?:\s|$)/.test(composerRows[prompt]!)) prompt--;
   if (prompt < 0 || /^[›»❯]\s*\d+\./.test(composerRows[prompt]!)) return false;
@@ -123,16 +208,16 @@ export function isInputReady(screen: string, cli: 'Codex' | 'TraeX', busyPattern
     composerEnd = prompt + expectedRows.length;
     if (composerEnd > composerRows.length) return false;
     const actual = composerRows.slice(prompt, composerEnd)
-      .map((line, index) => index === 0 ? line.replace(/^[›❯] ?/, '') : cli === 'TraeX' ? line.replace(/^  /, '') : line)
+      .map((line, index) => index === 0 ? line.replace(/^[›❯] ?/, '') : line.replace(/^  /, ''))
       .join('\n');
     // TraeX 0.213.1 displays each input tab as one space; actual stays exact.
-    if (actual !== (cli === 'TraeX' ? expectedDraft.replaceAll('\t', ' ') : expectedDraft)) return false;
-  } else if (!(cli === 'Codex' ? CODEX_COMPOSER : TRAEX_COMPOSER).test(composerRows[prompt]!.trimEnd())) return false;
+    if (actual !== expectedDraft.replaceAll('\t', ' ')) return false;
+  } else if (!TRAEX_COMPOSER.test(composerRows[prompt]!.trimEnd())) return false;
   const footer = composerRows.slice(composerEnd).map(line => line.trim()).filter(Boolean);
-  if (footer.some(line => !isInitializedFooter(line, cli) && !(cli === 'TraeX' ? TRAEX_CONTROLS_FOOTER : CODEX_CONTROLS_FOOTER).test(line) && !DECORATION.test(line))) return false;
+  if (footer.some(line => !isInitializedFooter(line, cli) && !TRAEX_CONTROLS_FOOTER.test(line) && !DECORATION.test(line))) return false;
   const banner = composerRows.slice(0, prompt).map(line => line.trim());
   return footer.some(line => isInitializedFooter(line, cli)) || LOADED_BANNER.test(banner.join('\n'))
-    || banner.some(line => (cli === 'Codex' ? CODEX_BANNER : TRAEX_BANNER).test(line));
+    || banner.some(line => TRAEX_BANNER.test(line));
 }
 
 export interface ScreenReadyOptions {

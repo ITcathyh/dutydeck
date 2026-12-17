@@ -125,6 +125,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
   };
   const decider = new ReadonlyParticipationDecider({ runtime, repos: { execution: repos.execution }, workspaceRoot: options.workspaceRoot });
   const teamContext = new LarkTeamContextReader({
+    inboxStore: repos.config,
     repository: repos.collaboration, readConfig: appId => readLarkConfig(repos.config, appId), serviceFor: client,
     canRead: scope => options.listeningDisabled ? Promise.resolve(false) : groups.contextReadAllowed(scope.appId, scope.chatId)
   });

@@ -3,6 +3,7 @@ import { formatLocalDateTime } from '../lib/format-time';
 import { queryKeys } from '../queries';
 import { useRef, useState, type RefObject } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { canApproveOperation, permissionDetails } from '@dutydeck/shared';
 import type { CreateWorkItemInput, WorkItem, WorkPlan, WorkRevisionImpact, WorkRevisionPreview, WorkTemplate } from '@dutydeck/shared';
 import { ListChecks, X } from 'lucide-react';
 import { api, type Agent, type Session, type WorkItemRequest } from '../api';
@@ -215,7 +216,8 @@ function ExecutionRequest({ request, title, disabled, onAnswer }: { request: Wor
   return <section className="space-y-3 rounded-lg border border-default p-3">
     <h4 className="text-body font-semibold">{title} · {request.kind === 'permission' ? '需要操作授权' : '执行中提问'}</h4>
     <p className="whitespace-pre-wrap text-body">{request.text}</p>
-    {request.kind === 'permission' ? <div className="flex gap-2"><Button disabled={disabled} onClick={() => onAnswer('reject')}>拒绝此操作</Button><Button variant="primary" disabled={disabled} onClick={() => onAnswer('approve')}>批准此操作</Button></div> : <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (!disabled && answer.trim()) onAnswer(answer.trim()); }}><Field label={`执行回答：${title}`}><Textarea required maxLength={4000} disabled={disabled} value={answer} onChange={event => setAnswer(event.target.value)}/></Field><Button type="submit" variant="primary" disabled={disabled || !answer.trim()}>发送执行回答</Button></form>}
+    {request.kind === 'permission' && <pre className="whitespace-pre-wrap break-all text-body">{permissionDetails(request.operation)}</pre>}
+    {request.kind === 'permission' ? <div className="flex gap-2"><Button disabled={disabled} onClick={() => onAnswer('reject')}>拒绝此操作</Button>{canApproveOperation(request.operation) && <Button variant="primary" disabled={disabled} onClick={() => onAnswer('approve')}>批准此操作</Button>}</div> : <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (!disabled && answer.trim()) onAnswer(answer.trim()); }}><Field label={`执行回答：${title}`}><Textarea required maxLength={4000} disabled={disabled} value={answer} onChange={event => setAnswer(event.target.value)}/></Field><Button type="submit" variant="primary" disabled={disabled || !answer.trim()}>发送执行回答</Button></form>}
   </section>;
 }
 

@@ -1,4 +1,5 @@
 import { type AgentEvent, isChildDiagnostic } from '@dutydeck/shared';
+import { claudeUsageLimitMayContinue } from '@dutydeck/pty-driver';
 import type { TraceEntry, LarkCardElement, TraceGroup } from './renderer-errors.js';
 import { escapeCardInline } from '../../bots/card/card-elements.js';
 import { truncateTrace } from './trace-redact.js';
@@ -21,17 +22,85 @@ export function isLarkLauncherVersionChanged(events: AgentEvent[]): boolean {
   return events.some(event => event.type === 'error'
     && String((event.data as { message?: unknown } | undefined)?.message ?? '').startsWith(LARK_LAUNCHER_VERSION_CHANGED_CODE));
 }
+
+const larkGroupErrorFallback = 'Agent 执行未完全成功，请在有权访问的 Dutydeck Web 查看诊断。';
+const larkQuotaWait = 'Claude 上游限流或额度已用尽。请等额度恢复后再重发，或换用其他模型。';
+const larkQuotaContinue = 'Claude 额度已用完。重置后回复「继续」让它接着做，请勿重发原消息。';
+const larkOverload529 = '模型服务返回 529：当前负载过高，请稍后重试';
+const larkGroupErrorReasons = new Map([
+  ['EACCES', '执行所需的文件或目录权限不足（EACCES）。'],
+  ['EPERM', '执行环境拒绝了此操作（EPERM）。'],
+  ['ENOENT', '执行所需的文件或目录不存在（ENOENT）。'],
+  ['WORKSPACE_NOT_FOUND', '工作目录不可用。'],
+  ['WORKSPACE_UNAVAILABLE', '工作目录不可用。'],
+  ['AGENT_LOGIN_REQUIRED', 'Agent 未登录，请重新登录后重试。'],
+  ['AGENT_NOT_FOUND', '配置的 Agent 不存在。'],
+  ['AGENT_UNAVAILABLE', 'Agent 当前不可用，请在有权访问的 Dutydeck Web 查看诊断。'],
+  ['PROMPT_NOT_WRITTEN', '请求尚未送给 Agent，可以重试。'],
+  ['DRIVER_INPUT_UNCONFIRMED', '无法确认请求是否送达 Agent，请先核对执行记录。'],
+  ['codex_capacity', 'Codex 当前模型容量已满，请稍后重试或切换模型。'],
+  ['claude_context_too_long', '本会话上下文已超出模型上限。请用 /new 开新会话（可用 --handoff 交接）。'],
+  ['claude_api_model_not_found', 'Claude 拒绝了此模型，请检查 Agent 配置或 /new 的 --model 参数。'],
+  ['claude_api_invalid_request', 'Claude 拒绝了这次请求，请检查 Agent 配置。'],
+  ['claude_api_overloaded', 'Claude 上游负载过高，请稍后重发。'],
+  ['claude_api_server_error', 'Claude 上游暂时不可用，请稍后重发。']
+]);
+
+// Match complete host notices so appended diagnostics never reach group cards.
+const larkPreDispatchErrors = new Set([
+  '这条请求没有执行：期间收到了 /new。请在新会话中重新发送。',
+  '这条请求没有执行：会话因启动器更新已自动更换。请在新会话中重新发送。',
+  '这条请求没有执行：执行前收到了 /cancel。需要时请重新发送。',
+  '上下文读取超时或失败，Agent 尚未执行。请稍后重新发送请求。'
+]);
+// Variable fields in these host notices are limited to amounts and counts.
+const usageRefusal = /^本(?:群|机器人)本月成本已达上限 \$\d+\.\d{2}（已用 \$\d+\.\d{2}），新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。(?:注意：部分用量未知，上限可能不准（\d+ 次任务的费用未知：\d+ 次缺单价、\d+ 次无用量数据，未计入已用金额）。)?$/u;
+const backgroundUsageRefusal = /^本机器人本月自动任务已达 \d+ 次上限，新的后台、主动介入和定时任务暂停。显式请求与在途任务不受影响；安装管理员可调整自动任务月度次数配置。$/u;
+
+export function larkGroupErrorReason({ code, message, timeoutMinutes }: { code?: unknown; message?: unknown; timeoutMinutes?: unknown }): string {
+  const text = typeof message === 'string' ? message.trim() : '';
+  const reason = typeof code === 'string' ? code : /^([A-Z][A-Z0-9_]+)(?=\s|:|$)/.exec(text)?.[1];
+  if (reason === LARK_LAUNCHER_VERSION_CHANGED_CODE) return larkLauncherVersionChangedHint;
+  if (reason === 'AGENT_IDLE_TIMEOUT') {
+    return Number.isSafeInteger(timeoutMinutes) && Number(timeoutMinutes) > 0
+      ? `${timeoutMinutes} 分钟没有任何输出，已停止。` : 'Agent 长时间没有任何输出，已停止。';
+  }
+  if (reason === 'claude_api_rate_limit' || reason === 'claude_api_billing_error') {
+    // The active and stopped-session versions of this hint share the same
+    // provider quote. Only the active version may tell the user to continue.
+    if (text.startsWith('Claude 额度已用完，') && claudeUsageLimitMayContinue({ code, message })) {
+      return larkQuotaContinue;
+    }
+    return larkQuotaWait;
+  }
+  if (reason === 'rate_limit' || reason === 'usage_limit_exceeded') return '模型服务限流或额度已用尽，请等额度恢复后重试。';
+  if (reason && /^claude_api_(?:authentication_failed|oauth_org_not_allowed|account_on_hold|verification_required|cloud_credential_error)$/.test(reason)) {
+    return 'Claude 登录或凭据已失效，请重新登录或检查凭据配置。';
+  }
+  if (larkPreDispatchErrors.has(text) || usageRefusal.test(text) || backgroundUsageRefusal.test(text)) return text;
+  if (/^(?:模型服务返回\s*529|API Error:\s*529)(?=\D|$)/i.test(text)) return larkOverload529;
+  return (reason && larkGroupErrorReasons.get(reason)) || larkGroupErrorFallback;
+}
+
+/** Old card frames can be written again during recovery or content-audit repair. */
+export function larkGroupCachedErrorAlerts(elements?: LarkCardElement[]): LarkCardElement[] | undefined {
+  return elements?.map(element => /^execution_alert_\d+$/.test(String(element.element_id))
+    && !safeCachedErrorReasons.has(element.content)
+    ? { ...element, content: larkGroupErrorReason({ message: element.content }) } : element);
+}
+const safeCachedErrorReasons = new Set([...larkGroupErrorReasons.values(), larkQuotaWait, larkQuotaContinue, larkLauncherVersionChangedHint]);
 // 失败已经由卡片顶部的红色色带和状态行说清楚了，这里再挂一个「执行异常」标签加一句
 // 「需要关注」，是把同一件事说到第四遍，而且「需要关注」没有说明要关注什么。
 // 这一行唯一值得占位置的是失败原因本身，图标承担「这是异常」的语义。
-export const errorAlert = (entry: TraceEntry, index: number): LarkCardElement => ({
+export const errorAlert = (entry: TraceEntry, index: number, chatType?: string): LarkCardElement => ({
   tag: 'markdown', element_id: `execution_alert_${index}`,
   // 兜底放在 truncateTrace 之后：`?? ` 挡不住空串，而 ACP 侧的 message 可以是空串
   // （acp-client/src/launch.ts 的 `event.message ?? ...`，第三方 agent 回 `{"error":{"message":""}}` 即是），
   // truncateTrace 内部的 trim 又会把纯空白压成空串——两条路都会得到一个 content 为空的
   // markdown，正好出现在任务真的出错的时候。
   // 启动器版本变化只给人话说明和 /new 指引。
-  content: String(entry.data.message ?? '').startsWith(LARK_LAUNCHER_VERSION_CHANGED_CODE)
+  content: chatType === 'group' ? larkGroupErrorReason(entry.data)
+    : String(entry.data.message ?? '').startsWith(LARK_LAUNCHER_VERSION_CHANGED_CODE)
     ? larkLauncherVersionChangedHint
     : escapeCardInline(truncateTrace(entry.data.message, 1_500)) || 'Agent 执行未完全成功',
   text_size: 'normal', margin: '6px 0px 8px 0px',

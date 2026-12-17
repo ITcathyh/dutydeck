@@ -1,10 +1,9 @@
-import { larkSteeringUnknownNote } from '../coordinator/task-recovery.js';
 import { deferredConfirmationId, type PolicyAction } from '@dutydeck/shared';
-import { steeringOutcomeText } from '../cards/task-events.js';
 import { larkCommandEcho } from '../commands/commands.js';
-import { escapeLarkPromptEcho, renderQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
+import { escapeLarkPromptEcho, readQueueSummary, QUEUE_SUMMARY_MAX_ITEMS } from '../coordinator/queue-summary.js';
 import { larkTaskTitle } from '../coordinator/core.js';
 import { planPrompt } from '../../tasks/plan-mode.js';
+import { larkForkReviewExpired } from '../session/fork.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleQueue: ChatCommandHandler = async (ctx) => {
@@ -16,13 +15,12 @@ export const handleQueue: ChatCommandHandler = async (ctx) => {
   const runningAtCommand = tasks.find(task => task.status === 'running');
   const [action, argument, ...extra] = route.args;
   if (!action) {
-    const displayed = await Promise.all(queued.map(async task => ({ id: task.id,
-      prompt: await ctx.taskDisplayPrompt(config, event.chatId, sessionId, task) })));
-    const summary = renderQueueSummary(displayed, { blockedByApproval: queued.length > 0 && (await ctx.runtime.getPendingPermissions?.(sessionId) ?? []).length > 0 });
-    // 摘要为卡片预算只列前几条，编号却一直有效：不写这句，第 6 条以后就成了看不见也够不着的死区。
-    const hidden = queued.length > QUEUE_SUMMARY_MAX_ITEMS ? `上面只列出前 ${QUEUE_SUMMARY_MAX_ITEMS} 条，编号 ${QUEUE_SUMMARY_MAX_ITEMS + 1}-${queued.length} 同样可用。` : '';
-    await replyCard('待执行指令', summary
-      ? `${summary}\n\n编号按收到顺序，共 ${queued.length} 条。${hidden}取消：\`/queue cancel <编号>\`；提到队首：\`/queue top <编号>\`；立即插话：\`/queue steer <编号>\`。`
+    const { count, element } = await readQueueSummary(ctx.runtime, sessionId,
+      task => ctx.taskDisplayPrompt(config, event.chatId, sessionId, task), { fallback: queued });
+    // 摘要为卡片预算只列前几条，编号仍然有效。
+    const hidden = count > QUEUE_SUMMARY_MAX_ITEMS ? `上面只列出前 ${QUEUE_SUMMARY_MAX_ITEMS} 条，编号 ${QUEUE_SUMMARY_MAX_ITEMS + 1}-${count} 同样可用。` : '';
+    await replyCard('待执行指令', element
+      ? `${element.content}\n\n编号按收到顺序，共 ${count} 条。${hidden}取消：\`/queue cancel <编号>\`；提到队首：\`/queue top <编号>\`；立即插话：\`/queue steer <编号>\`。`
       : '**当前没有待执行的指令。**');
     return 'handled';
   }
@@ -45,35 +43,13 @@ export const handleQueue: ChatCommandHandler = async (ctx) => {
     if (!ctx.runtime.cancelQueued) throw new Error('当前 Dutydeck 运行时无法取消排队任务，请前往 Dutydeck Web 处理。');
     await ctx.runtime.cancelQueued(sessionId, target.id, event.senderOpenId);
     await replyCard('已取消排队指令', `**第 ${index} 条待执行指令不会再执行。**\n\n${escapeLarkPromptEcho(larkCommandEcho(displayedPrompt, 120))}`);
-  } else if (action === 'steer') {
-    if (!ctx.runtime.injectQueued) throw new Error('当前 Dutydeck 运行时不支持插话，可用 `/queue top <编号>` 提到队首。');
-    // 插话会改变正在执行的那一轮，与提到队首同一道中断门。
-    const denial = await ctx.currentTurnInterruptDenial(config, event, sessionId);
-    if (denial) {
-      await replyCard('/queue 未执行', `**插话会改变当前正在执行的那一轮，而那一轮不是你的任务。**\n\n${denial}这条指令仍在排队。`, { failed: true });
-      return 'handled';
-    }
-    const steering = await ctx.runtime.injectQueued(sessionId, target.id, event.senderOpenId);
-    const echo = escapeLarkPromptEcho(larkCommandEcho(displayedPrompt, 120));
-    if (steering.task.status === 'reconcile_required') await replyCard('/queue 插话结果未知', `**${larkSteeringUnknownNote}**\n\n${echo}`, { failed: true });
-    else if (steering.outcome === 'injected' || steering.outcome === 'startedNewTurn') {
-      const permissionStatus = steering.outcome === 'injected'
-        ? await ctx.steeringPermissionStatus(sessionId, steering.target, runningAtCommand)
-        : 'confirmed-none';
-      await replyCard('已插话', `**${steeringOutcomeText(steering.outcome, permissionStatus)}**\n\n${echo}`);
-    }
-    else if (steering.task.status !== 'queued') await replyCard('/queue 状态已变化', `**这条指令已不在队列中，请通过 \`/status\` 核对最新执行记录。**\n\n${echo}`, { failed: true });
-    else await replyCard('/queue 未插话', `**${steeringOutcomeText(steering.outcome)}第 ${index} 条指令仍在排队，顺序没有改动。**\n\n要尽快执行可用 \`/queue top ${index}\` 提到队首。\n\n${echo}`, { failed: true });
   } else {
-    if (!ctx.runtime.steerQueued) throw new Error('当前 Dutydeck 运行时无法调整队列顺序，请前往 Dutydeck Web 处理。');
-    const denial = await ctx.currentTurnInterruptDenial(config, event, sessionId);
-    if (denial) {
-      await replyCard('/queue 未执行', `**提到队首会中断当前正在执行的那一轮，而那一轮不是你的任务。**\n\n${denial}队列顺序没有改动。`, { failed: true });
-      return 'handled';
-    }
-    await ctx.runtime.steerQueued(sessionId, target.id, event.senderOpenId);
-    for (const task of ctx.tasks.values()) if (task.runtimeTaskId === target.id) task.promoted = true;
-    await replyCard('已提到队首', `**第 ${index} 条待执行指令已排到队首，当前这一轮会被中断。**\n\n${escapeLarkPromptEcho(larkCommandEcho(displayedPrompt, 120))}`);
+    const result = await ctx.steerQueuedTurn(config, event, sessionId, target, action === 'steer' ? 'inject' : 'promote',
+      { sessionId, taskId: runningAtCommand?.id, attemptId: runningAtCommand?.currentAttemptId });
+    if (result.promoted) for (const task of ctx.tasks.values()) if (task.runtimeTaskId === target.id) task.promoted = true;
+    const title = result.promoted ? '已提到队首' : result.steered ? '已插话'
+      : result.unknown ? '/queue 插话结果未知' : result.denied ? '/queue 未执行' : action === 'steer' ? '/queue 未插话' : '/queue 未提升';
+    await replyCard(title, `**${result.note}**\n\n${escapeLarkPromptEcho(larkCommandEcho(displayedPrompt, 120))}`, { failed: !result.promoted && !result.steered });
   }
   return 'handled';
 };
@@ -96,18 +72,33 @@ export const handleSteer: ChatCommandHandler = async (ctx) => {
   }
   // 提到队首会中断当前这一轮，因此必须先过与 /cancel 同一道中断门；
   // 否则只有 own_runs 权限的成员能用一条 /steer 打断别人的任务，而 /cancel 会拒绝他。
-  const denial = sessionId ? await ctx.currentTurnInterruptDenial(config, event, sessionId) : undefined;
+  const running = sessionId ? (await ctx.runtime.getTasks(sessionId)).find(task => task.status === 'running') : undefined;
+  const denial = running ? await ctx.currentTurnInterruptDenial(config, event, sessionId!, running) : undefined;
   if (denial) {
     await replyCard('/steer 未执行', `**当前正在执行的是他人的任务，你没有中断它的权限。**\n\n${denial}直接把这条内容作为普通消息发出来，它会排到队尾执行。`, { failed: true });
     return 'handled';
   }
   // 内容仍走完整建任务链路（授权、风险检查、附件、卡片一个都不能少）；
   // 派发拿到 runtime task id 之后先试插话，不支持再降级为队首提升，结果如实写在这张卡上。
-  return { prompt: route.argsText, steer: true };
+  return { prompt: route.argsText, steer: { sessionId, taskId: running?.id, attemptId: running?.currentAttemptId } };
 };
 
 export const handleCancel: ChatCommandHandler = async (ctx) => {
   const { event, config, group, sessionId, replyCard } = ctx;
+  // 限流任务已失败，旧会话可能已经解绑；只操作本话题里这一次交接。
+  const switching = [...ctx.tasks.values()].find(task => task.group === group && task.quotaSwitch
+    && task.config.appId === config.appId && task.event.chatId === event.chatId && task.epoch === (group.epoch ?? 0));
+  const handoff = switching?.quotaSwitch;
+  if (switching && handoff) {
+    const requester = switching.event.senderOpenId;
+    if (!event.senderOpenId || !await ctx.isInterruptOperatorAllowed(config, event.senderOpenId, event.chatId, handoff.sessionId, requester)) {
+      await replyCard('/cancel 未执行', ctx.requesterOnlyReason(config, requester, '取消本次切换', true), { failed: true });
+      return 'handled';
+    }
+    const result = await handoff.cancel(event.senderOpenId);
+    await replyCard(result.type === 'success' ? '/cancel 已受理' : '/cancel 未执行', result.content, { failed: result.type !== 'success' });
+    return 'handled';
+  }
   // /cancel（/stop）动两样：正在执行的那一轮（中断口径：发起人和管理员），以及发送人自己在本会话的排队项。
   // 别人的排队指令不动；判据来自 runtime 的真实任务状态，重建之后内存是空的也一样。
   const runtimeTasks = sessionId && ctx.runtime.getTasks ? await ctx.runtime.getTasks(sessionId) : undefined;
@@ -166,6 +157,10 @@ export const handleCancel: ChatCommandHandler = async (ctx) => {
 
 export const handleRetry: ChatCommandHandler = async (ctx) => {
   const { event, config, sessionId, latestTask, replyCard } = ctx;
+  if ([...ctx.tasks.values()].some(task => task.group === ctx.group && task.quotaSwitch)) {
+    await replyCard('/retry 未执行', '当前请求正在切换 Agent，请先核对交接结果。', { failed: true });
+    return 'handled';
+  }
   // /retry 一律是一个新任务，绝不复用旧 task 的 event/config——旧 handleAction 会
   // 沿用原发起人的身份与当时的配置，让「Alice 有高危授权、Bob 点重试」变成
   // Bob 借 Alice 的权限执行。恢复出原 prompt 后交给正常建任务链路，由当前
@@ -189,6 +184,10 @@ export const handleRetry: ChatCommandHandler = async (ctx) => {
     : await ctx.isOperatorAllowed(config, event.senderOpenId, event.chatId, memoryTask?.sessionId, memoryTask?.event.senderOpenId);
   if (!retryAllowed) {
     await replyCard('/retry 未执行', '当前账号没有操作此任务的权限。', { failed: true });
+    return 'handled';
+  }
+  if (memoryTask?.inbox?.lineage?.review) {
+    await replyCard('/retry 未执行', larkForkReviewExpired, { failed: true });
     return 'handled';
   }
   // 原请求只认本 App channel 里、app_id/chat_id 与 runtime_task_id 都对得上的那条记录；

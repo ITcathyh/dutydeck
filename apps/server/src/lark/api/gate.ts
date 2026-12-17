@@ -317,6 +317,11 @@ export function isLarkReplyTargetUnavailable(err: unknown): boolean {
   return larkFailureKind(err) === 'rejected' && code !== undefined && LARK_REPLY_TARGET_UNAVAILABLE_CODES.has(code);
 }
 
+export function isLarkReplyTargetInvisible(err: unknown): boolean {
+  const code = larkBusinessCode(err);
+  return isLarkReplyTargetUnavailable(err) && (code === 230011 || code === 230019 || code === 230050);
+}
+
 // ─── Retry-After / x-ogw-ratelimit-reset ──────────────────────────────────────
 
 const retryAfterHeaderNames = ['retry-after', 'x-ogw-ratelimit-reset'];

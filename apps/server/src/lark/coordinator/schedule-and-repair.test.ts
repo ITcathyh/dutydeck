@@ -15,7 +15,7 @@ import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildRepairConfirmCard } from './repair.js';
 import { SessionAutomationService } from '../../automation/session-automation.js';
-import { executeScheduleCommand } from '../cards/schedule-command.js';
+import { executeScheduleCommand, scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion } from '../cards/schedule-command.js';
 
 // mock 开放平台发布会话，避免触网
 vi.mock('../open-platform/session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
@@ -106,6 +106,7 @@ async function testHarness(options: { managedGroup?: boolean; configPatch?: Part
   const service = {
     send: vi.fn(createCard),
     reply: vi.fn(createCard),
+    getMessageLink: vi.fn(async (id: string) => `https://example.test/messages/${id}`),
     uploadFile: vi.fn(async () => `file_${Math.random()}`),
     replyFile: vi.fn(createCard),
     sendFile: vi.fn(createCard),
@@ -145,11 +146,8 @@ async function testHarness(options: { managedGroup?: boolean; configPatch?: Part
     await groupManager.save(config.appId, 'oc_group', { expectedRevision: 0, patch: {} });
   }
 
-  const automation = new SessionAutomationService({
-    repositories: repos,
-    runtime,
-    authorize: async () => true
-  });
+  const authorize = vi.fn(async () => true);
+  const automation = new SessionAutomationService({ repositories: repos, runtime, authorize });
 
   const coordinator = new LarkMessageCoordinator(
     runtime,
@@ -184,7 +182,7 @@ async function testHarness(options: { managedGroup?: boolean; configPatch?: Part
   };
   cleanups.push(stopAll);
 
-  return { cwd, repos, runtime, config, service, groupManager, automation, coordinator, saveConfig };
+  return { cwd, repos, runtime, config, service, groupManager, automation, authorize, coordinator, saveConfig };
 }
 
 describe('F2-14: 没配白名单时禁止执行 /repair', () => {
@@ -472,17 +470,19 @@ describe('Agent 代建计划的确认卡：启用与停用', () => {
       name: '盯结论', prompt: '看看这个话题有没有排查结论', trigger: { kind: 'interval', everySeconds: 900, anchorAt: new Date().toISOString() },
       timezone: 'Asia/Shanghai', dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'always' }
     }, 'ou_alice');
-    await h.repos.config.set(`automation.delivery-target.${sched.id}`, JSON.stringify({ appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true }));
-    return { session, sched };
+    const target = { appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true };
+    await h.repos.config.set(`automation.delivery-target.${sched.id}`, JSON.stringify(target));
+    await h.repos.config.set(scheduleConfirmationKey(h.config.appId, 'om_request_card'), sched.id);
+    return { session, sched, target, enable: toggleButton(scheduleRequestCard(sched, target, await h.service.getMessageLink(target.replyMessageId))).behaviors[0].value };
   }
   const toggleButton = (card: any) => card.elements.find((element: any) => element.element_id === 'schedule_request_toggle');
 
   it('点「启用」后计划开始执行，确认卡原位改成已启用并给「停用」；再点停用改回待启用', async () => {
     const h = await testHarness({ configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] } });
-    const { session, sched } = await pendingSchedule(h);
+    const { session, sched, enable } = await pendingSchedule(h);
     const context = { messageId: 'om_request_card', chatId: 'oc_group' };
 
-    const enabled = await h.coordinator.handleAction({ dutydeck_schedule_enable: sched.id, card: 'request' }, 'ou_alice', context);
+    const enabled = await h.coordinator.handleAction(enable, 'ou_alice', context);
     expect(enabled).toMatchObject({ type: 'success', content: expect.stringContaining('已启用') });
     expect((await h.automation.listBySession(session.id)).schedules[0]!.enabled).toBe(true);
     await vi.waitFor(() => expect(h.service.update).toHaveBeenCalledTimes(1));
@@ -495,9 +495,12 @@ describe('Agent 代建计划的确认卡：启用与停用', () => {
     expect(disabled).toMatchObject({ type: 'success', content: expect.stringContaining('已停用') });
     await vi.waitFor(() => expect(h.service.update).toHaveBeenCalledTimes(2));
     expect(toggleButton(h.service.update.mock.calls[1]![0]).text.content).toBe('确认启用');
+    const stopped = await h.automation.getScheduleDefinition(session.id, sched.id);
+    expect(await h.coordinator.handleAction(enable, 'ou_alice', context)).toEqual(enabled);
+    expect(await h.automation.getScheduleDefinition(session.id, sched.id)).toEqual(stopped);
 
     // 结果卡上的「停用此计划」不带 card 标记：只停用，不重绘结果正文。
-    await h.coordinator.handleAction({ dutydeck_schedule_enable: sched.id, card: 'request' }, 'ou_alice', context);
+    await h.coordinator.handleAction(toggleButton(h.service.update.mock.calls[1]![0]).behaviors[0].value, 'ou_alice', context);
     await vi.waitFor(() => expect(h.service.update).toHaveBeenCalledTimes(3));
     await h.coordinator.handleAction({ dutydeck_schedule_disable: sched.id }, 'ou_alice', { messageId: 'om_result_card', chatId: 'oc_group' });
     expect((await h.automation.listBySession(session.id)).schedules[0]!.enabled).toBe(false);
@@ -505,13 +508,135 @@ describe('Agent 代建计划的确认卡：启用与停用', () => {
     expect(h.service.update).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['body', 'time', 'condition', 'target', 'legacy'] as const)('要求重新确认变更后的计划或无版本旧卡 (%s)', async changed => {
+    const h = await testHarness();
+    const { session, sched, target, enable } = await pendingSchedule(h);
+    const context = { messageId: 'om_request_card', chatId: 'oc_group' };
+    if (changed === 'body') await h.automation.updateSchedule(session.id, sched.id, { expectedRevision: sched.revision, prompt: '核对修改后的结论' }, 'ou_alice');
+    if (changed === 'time') await h.automation.updateSchedule(session.id, sched.id, {
+      expectedRevision: sched.revision, trigger: { ...sched.trigger, kind: 'interval', everySeconds: 1800, anchorAt: new Date().toISOString() }, timezone: 'UTC'
+    }, 'ou_alice');
+    if (changed === 'condition') await h.automation.updateSchedule(session.id, sched.id, {
+      expectedRevision: sched.revision, mode: 'fresh', completionCondition: '直到确认完成'
+    }, 'ou_alice');
+    if (changed === 'target') await h.repos.config.set(`automation.delivery-target.${sched.id}`, JSON.stringify({ ...target, replyMessageId: 'om_changed' }));
+    const value = changed === 'legacy' ? { dutydeck_schedule_enable: sched.id, card: 'request' } : enable;
+    const current = () => h.automation.getScheduleDefinition(session.id, sched.id, 'ou_alice');
+
+    expect(await h.coordinator.handleAction(value, 'ou_alice', context)).toMatchObject({ type: 'warning', content: expect.stringContaining('重新确认') });
+    const before = await current();
+    expect(before.enabled).toBe(false);
+    const latest = h.service.update.mock.calls[0]![0];
+    const body = latest.elements.find((element: any) => element.element_id === 'schedule_request').content;
+    expect(body).toContain(before.prompt);
+    expect(body).toContain(before.timezone);
+    if (changed === 'time') expect(body).toContain('每 30 分钟');
+    if (changed === 'condition') expect(body).toContain('直到确认完成');
+    expect(body).toContain(`**发到哪**：[打开计划回报话题](https://example.test/messages/${changed === 'target' ? 'om_changed' : 'om_request'})`);
+    const latestValue = toggleButton(latest).behaviors[0].value;
+    expect(latestValue).toMatchObject({ revision: before.revision, delivery: expect.any(String) });
+
+    const results = await Promise.all([h.coordinator.handleAction(latestValue, 'ou_alice', context), h.coordinator.handleAction(latestValue, 'ou_alice', context)]);
+    expect(results[0]).toMatchObject({ type: 'success', content: expect.stringContaining('已启用') });
+    expect(results[1]).toEqual(results[0]);
+    expect(await current()).toMatchObject({ enabled: true, revision: before.revision + 1 });
+  });
+
+  it.each(['unversioned', 'versioned', 'link-unavailable'] as const)('重绑后旧卡始终标明实际回报话题 (%s)', async kind => {
+    const h = await testHarness();
+    const { session, sched, target, enable } = await pendingSchedule(h);
+    const context = { messageId: 'om_request_card', chatId: 'oc_group' };
+    const newTarget = { ...target, replyMessageId: 'om_new_topic' };
+    await h.repos.config.set(`automation.delivery-target.${sched.id}`, JSON.stringify(newTarget));
+    // Some old builds already wrote the new binding's revision and digest, but showed "本话题".
+    const { targetLinkShown: _shown, ...oldVersioned } = { ...enable, delivery: scheduleTargetVersion(newTarget) };
+    const old = kind === 'unversioned' ? { dutydeck_schedule_enable: sched.id, card: 'request' } : oldVersioned;
+    if (kind === 'link-unavailable') h.service.getMessageLink.mockRejectedValueOnce(new Error('message link unavailable'));
+    expect(await h.coordinator.handleAction(old, 'ou_alice', context)).toMatchObject({ type: 'warning' });
+    expect(await h.automation.getScheduleDefinition(session.id, sched.id)).toMatchObject({ enabled: false });
+    const latest = () => h.service.update.mock.calls.at(-1)![0];
+    if (kind === 'link-unavailable') {
+      expect(toggleButton(latest())).toBeUndefined();
+      expect(JSON.stringify(latest().elements)).toContain('请到实际回报话题核对位置');
+      expect(await h.coordinator.handleAction(old, 'ou_alice', context)).toMatchObject({ type: 'warning' });
+    }
+    const assertTarget = () => {
+      expect(latest().messageId).toBe(context.messageId);
+      const rendered = JSON.stringify(latest().elements);
+      expect(rendered).toContain('**发到哪**：[打开计划回报话题](https://example.test/messages/om_new_topic)');
+      expect(rendered).not.toContain('本话题');
+      expect(rendered).not.toContain('/messages/om_request');
+    };
+    assertTarget();
+    expect(await h.coordinator.handleAction(toggleButton(latest()).behaviors[0].value, 'ou_alice', context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(toggleButton(latest()).text.content).toBe('停用'));
+    assertTarget();
+    expect(await h.coordinator.handleAction(toggleButton(latest()).behaviors[0].value, 'ou_alice', context)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(toggleButton(latest()).text.content).toBe('确认启用'));
+    assertTarget();
+  });
+
+  it('验权期间修改计划后，旧确认不会启用新版本', async () => {
+    const h = await testHarness();
+    const { session, sched, enable } = await pendingSchedule(h);
+    let resume!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    h.authorize.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { resume = resolve; entered(); });
+      return true;
+    });
+    const click = h.coordinator.handleAction(enable, 'ou_alice', { messageId: 'om_request_card', chatId: 'oc_group' });
+    await waiting;
+    try {
+      await h.automation.updateSchedule(session.id, sched.id, { expectedRevision: sched.revision, prompt: '并发修改后的正文' }, 'ou_alice');
+    } finally { resume(); }
+    expect(await click).toMatchObject({ type: 'warning' });
+    expect(await h.automation.getScheduleDefinition(session.id, sched.id)).toMatchObject({ enabled: false, prompt: '并发修改后的正文' });
+    expect(JSON.stringify(h.service.update.mock.calls[0])).toContain('并发修改后的正文');
+  });
+
+  it.each(['definition', 'delivery'] as const)('写入前变化仍拦截旧确认 (%s)', async changed => {
+    const h = await testHarness();
+    const { session, sched, target, enable } = await pendingSchedule(h);
+    const repo = h.repos.config;
+    const original = repo.compareAndSetBatch!.bind(repo);
+    vi.spyOn(repo, 'compareAndSetBatch').mockImplementationOnce(async (checks, writes, project) => {
+      if (changed === 'definition') {
+        await h.automation.updateSchedule(session.id, sched.id, { expectedRevision: sched.revision, prompt: '写入前修改正文' }, 'ou_alice');
+      } else {
+        await repo.set(`automation.delivery-target.${sched.id}`, JSON.stringify({ ...target, replyMessageId: 'om_other_root' }));
+      }
+      return original(checks, writes, project);
+    });
+    expect(await h.coordinator.handleAction(enable, 'ou_alice', { messageId: 'om_request_card', chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
+    const current = await h.automation.getScheduleDefinition(session.id, sched.id, 'ou_alice');
+    expect(current.enabled).toBe(false);
+    expect(current.revision).toBe(sched.revision + (changed === 'definition' ? 1 : 0));
+    expect(await repo.list!('lark.schedule_enable.')).toEqual([]);
+  });
+
+  it('明确管理命令仍能启用和停用，撤权后不能从旧卡启用', async () => {
+    const h = await testHarness({ configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] } });
+    const { session, sched, enable } = await pendingSchedule(h);
+    const message = event('om_manage', '/schedule');
+    expect(await executeScheduleCommand(h.automation, h.repos.config, session.id, `enable ${sched.id}`, message, h.config)).toContain('已启用');
+    expect(await executeScheduleCommand(h.automation, h.repos.config, session.id, `disable ${sched.id}`, message, h.config)).toContain('已停用');
+    await h.saveConfig({ allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] });
+    expect(await h.coordinator.handleAction(enable, 'ou_alice', { messageId: 'om_request_card', chatId: 'oc_group' })).toMatchObject({ type: 'warning', content: '当前账号没有操作此任务的权限。' });
+    expect(await h.automation.getScheduleDefinition(session.id, sched.id)).toMatchObject({ enabled: false });
+    expect(h.service.update).not.toHaveBeenCalled();
+  });
+
   it('没有权限的人或别的聊天里点「启用」被拒，计划保持停用', async () => {
     const h = await testHarness({ configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] } });
-    const { session, sched } = await pendingSchedule(h);
+    const { session, sched, enable } = await pendingSchedule(h);
     expect(await h.coordinator.handleAction({ dutydeck_schedule_enable: sched.id, card: 'request' }, 'ou_bob', { messageId: 'om_request_card', chatId: 'oc_group' }))
       .toMatchObject({ type: 'warning', content: '当前账号没有操作此任务的权限。' });
     expect(await h.coordinator.handleAction({ dutydeck_schedule_enable: sched.id, card: 'request' }, 'ou_alice', { messageId: 'om_other', chatId: 'oc_other' }))
       .toMatchObject({ type: 'warning', content: '这张卡不属于这个计划，无法启用。' });
+    expect(await h.coordinator.handleAction(enable, 'ou_alice', { messageId: 'om_copied', chatId: 'oc_group' }))
+      .toMatchObject({ type: 'warning', content: expect.stringContaining('无法核实') });
     expect((await h.automation.listBySession(session.id)).schedules[0]!.enabled).toBe(false);
     expect(h.service.update).not.toHaveBeenCalled();
   });

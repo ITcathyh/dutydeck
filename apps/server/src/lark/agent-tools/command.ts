@@ -9,6 +9,7 @@ import { larkCommandMutates, larkCommandRegistry, parseSlashCommand, resolveLark
 
 /** 只能由用户自己做的：停止和插话针对 Agent 正在跑的这一轮，模型与思考强度只能在空闲时切换（Agent 代发时这一轮必在运行），批准和回答是用户对 Agent 的答复；记忆另有 dutydeck memory。 */
 const userOnly: Record<string, string> = {
+  btw: '查询进度要由本轮发起人自己在飞书原话题发送 /btw。',
   cancel: '停止当前任务要用户点进度卡上的「中断」，或直接说“停”。',
   steer: '插话要用户在你执行时直接发消息。',
   model: '切换模型只能在本轮结束后进行，请用户在本轮结束后发 /model。',

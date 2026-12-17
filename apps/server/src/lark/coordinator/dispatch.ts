@@ -1,9 +1,10 @@
+import { readQueueSummary } from './queue-summary.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { CoordinatorParts } from './parts.js';
 import { sleep } from '../../daemon/time.js';
 import type { planTerminalDelivery } from './terminal-plan.js';
-import { larkFallbackHasActivity } from '../session/agent-fallback.js';
+import { larkFallbackHasActivity, larkFallbackNoteForChat } from '../session/agent-fallback.js';
 import { riskMessageId, readRiskApproval } from './risk-approvals.js';
 import { allowedHighRiskActor } from '../../policy/high-risk.js';
 import { recordTaskAuthorization } from '../../tasks/authorization.js';
@@ -24,16 +25,17 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements } from '../cards/layout.js';
 import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
-import { loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
+import { isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
-import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
+import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
 import { renderLarkProcessElements } from '../cards/renderer.js';
 import { larkRedispatchCardNote } from './turn-redispatch.js';
 import { replayedRecoveryNote } from './recovery-notes.js';
 import { protocolModeNote } from '../cards/protocol-hints.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { larkTurnIdentityError, markLarkFirstCardUndelivered, type LarkInboxRecord } from '../inbox/task-inbox.js';
-import { materializeLarkResources, takeLarkNewSessionNote } from '../session/resolver.js';
+import { larkSourceId, materializeLarkResources, takeLarkNewSessionNote } from '../session/resolver.js';
+import { larkForkReviewExpired } from '../session/fork.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkGroup, LarkTaskState, LarkTask } from './coordinator.js';
 import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
@@ -57,15 +59,15 @@ export interface DispatchDependencies {
     | 'refreshResultFeedback' | 'resultActionCapabilities' | 'runAutoVerification' | 'saveCardTask'
     | 'settlePendingVerification' | 'sharedWorkspaceFingerprint' | 'unpinTaskCard' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
-    | 'authorizeFinalRelay' | 'authorizeInteraction' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
-    | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
+    | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
+    | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'continuableScope' | 'continueCause' | 'relaunchReady' | 'scheduleReconcile'>;
   routing: Pick<CoordinatorParts['routing'],
-    | 'newSessionHandoff' | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
+    | 'forkReviewPlan' | 'newSessionHandoff' | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
 }
 
 export class LarkCoordinatorDispatch {
@@ -82,6 +84,7 @@ export class LarkCoordinatorDispatch {
     this.fallback = new LarkDispatchFallback(state, parts, {
       currentTurnInterruptDenial: (...args) => this.currentTurnInterruptDenial(...args),
       runTurn: (...args) => this.runTurn(...args),
+      readAcceptedTurn: (...args) => this.acceptedTurns.readAcceptedTurn(...args),
       failPendingInbox: (...args) => this.acceptedTurns.failPendingInbox(...args)
     });
   }
@@ -103,7 +106,7 @@ export class LarkCoordinatorDispatch {
     const card = new OnlineProcessCard({
       service: this.state.service, messageId,
       isCurrent: () => !this.state.stopped && task.turn === turn && task.cardMessageId === messageId,
-      frozen: task.progressFrozen, elements,
+      frozen: task.progressFrozen, elements: task.event.chatType === 'group' ? larkGroupCachedErrorAlerts(elements) : elements,
       report: async delivery => {
         // The module invokes this only while this card/turn is current; mutations precede awaits.
         if (delivery.elements) task.lastSuccessfulElements = delivery.elements;
@@ -126,8 +129,8 @@ export class LarkCoordinatorDispatch {
    * 会中断正在执行的那一轮的入口（/cancel、/new、/steer、/queue top|steer、排队卡的插队按钮）与进度卡「中断」同一口径：
    * 只有这一轮的发起人和管理员能动它。被拒时返回说明，放行或没有正在执行的一轮时返回 undefined。
    */
-  async currentTurnInterruptDenial(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string): Promise<string | undefined> {
-    const running = this.state.runtime.getTasks ? (await this.state.runtime.getTasks(sessionId)).find(task => task.status === 'running') : undefined;
+  async currentTurnInterruptDenial(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string, snapshot?: TaskRecord): Promise<string | undefined> {
+    const running = snapshot ?? (this.state.runtime.getTasks ? (await this.state.runtime.getTasks(sessionId)).find(task => task.status === 'running') : undefined);
     if (!running) return undefined;
     // 私聊里只有这一个人能发消息：找不到记录的那一轮也是他发起的。
     const requester = (await this.parts.core.larkTaskOrigin(config, event.chatId, { id: running.id, sessionId }))?.requester
@@ -140,8 +143,8 @@ export class LarkCoordinatorDispatch {
     return this.queuedTurns.steeringPermissionStatus(sessionId, target, fallbackTarget);
   }
 
-  steerQueuedTurn(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string, target: { id: string; status: string }, mode: 'steer' | 'inject' | 'promote', expectedTarget?: { taskId: string; attemptId?: string }): Promise<{ steered?: string; note: string }> {
-    return this.queuedTurns.steerQueuedTurn(config, event, sessionId, target, mode, expectedTarget);
+  steerQueuedTurn(...args: Parameters<LarkQueuedTurns['steerQueuedTurn']>) {
+    return this.queuedTurns.steerQueuedTurn(...args);
   }
 
   saveTaskDashboardOrigin(config: StoredLarkConfig, card: { messageId: string }, event: LarkMessageEvent) {
@@ -150,10 +153,6 @@ export class LarkCoordinatorDispatch {
 
   queuedSteerCapabilities(task: LarkTask) {
     return this.queuedTurns.queuedSteerCapabilities(task);
-  }
-
-  respondFromQueuedCard(claim: { taskId: unknown; turn: unknown }, approval: Record<string, unknown>, operatorOpenId: string | undefined, cardMessageId: string | undefined, submit: () => Promise<{ type: string; content: string }>): Promise<{ type: string; content: string }> {
-    return this.queuedTurns.respondFromQueuedCard(claim, approval, operatorOpenId, cardMessageId, submit);
   }
 
   absorbQueuedTask(task: LarkTask, markdown: string, statusLabel: string, actorId?: string): Promise<boolean> {
@@ -200,8 +199,8 @@ export class LarkCoordinatorDispatch {
     return this.fallback.validateFallbackRecovery(task, config, options);
   }
 
-  recoverFallbackSession(task: LarkTask, session: Session, reason: string, restored: boolean, quotaCode?: 'claude_api_rate_limit' | 'claude_api_billing_error'): Promise<boolean> {
-    return this.fallback.recoverFallbackSession(task, session, reason, restored, quotaCode);
+  recoverFallbackSession(task: LarkTask, session: Session, reason: string, restored: boolean, quotaCode?: 'claude_api_rate_limit' | 'claude_api_billing_error', failedAttemptId?: string): Promise<boolean> {
+    return this.fallback.recoverFallbackSession(task, session, reason, restored, quotaCode, failedAttemptId);
   }
 
   private readonly turnVerification: TurnVerification = {
@@ -212,6 +211,10 @@ export class LarkCoordinatorDispatch {
     settle: (appId, taskId) => this.parts.cards.settlePendingVerification(appId, taskId),
     view: (task, config, state, changed) => this.parts.cards.verificationView(task, config, state, changed),
   };
+
+  restoreQuotaHandoff(task: LarkTask) {
+    return this.fallback.restoreQuotaHandoff(task);
+  }
 
   async runTurn(task: LarkTask, launcherRecovery = false) {
     if (!await this.parts.core.confirmationInputAllowed(task.inbox)) return;
@@ -237,7 +240,7 @@ export class LarkCoordinatorDispatch {
     // 先递增 turn，再清理关联，防止旧轮在途请求覆盖新轮消息归属。
     if (currentTurn > 1 && !restoring) {
       if (!launcherRecovery) task.launcherRecoveryNote = undefined;
-      if (task.inbox) await this.parts.core.inbox.update(task.inbox, { state: launcherRecovery && !task.fallbackAttempted ? 'failed' : 'received', turn: currentTurn, cardId: launcherRecovery ? task.cardMessageId : undefined, taskId: undefined, materials: undefined, ...(launcherRecovery ? { sessionId: undefined } : {}) });
+      if (task.inbox && !task.quotaSwitch) await this.parts.core.inbox.update(task.inbox, { state: launcherRecovery && !task.fallbackAttempted ? 'failed' : 'received', turn: currentTurn, cardId: launcherRecovery ? task.cardMessageId : undefined, taskId: undefined, materials: undefined, ...(launcherRecovery ? { sessionId: undefined } : {}) });
       if (!launcherRecovery) task.cardMessageId = undefined;
       task.finalMessageId = undefined;
       task.finalAttachmentMessageId = undefined;
@@ -265,9 +268,14 @@ export class LarkCoordinatorDispatch {
     /** 还没发卡时就被 /cancel 取消：不派发，撤掉收到表情；/cancel 的回执已经说明。 */
     const cancelledBeforeCard = async () => {
       if (!task.cancelRequested) return false;
-      if (launcherRecovery) throw new Error(larkCancelledBeforeSubmit);
+      if (launcherRecovery && !task.quotaSwitch) throw new Error(larkCancelledBeforeSubmit);
       task.state = 'cancelled'; task.retryable = false;
       await this.failPendingInbox(task, larkCancelledBeforeSubmit);
+      if (task.quotaSwitch && task.cardMessageId && !turnObsolete()) {
+        await this.processCard(task).rewriteReceipt({ cardKind: 'process', messageId: task.cardMessageId,
+          taskId: task.id, taskName: this.parts.core.taskTitle(task), turn: currentTurn, state: 'cancelled', readOnly: true,
+          markdown: '原会话已停止，已取消尚未提交给兜底 Agent 的请求。' });
+      }
       await this.parts.core.clearAcknowledgementReaction(task);
       this.state.log.info({ taskId: task.id, chatId: event.chatId }, '本轮在提交前已被 /cancel 取消，不再派发');
       return true;
@@ -291,6 +299,47 @@ export class LarkCoordinatorDispatch {
         ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }, this.state.log);
       task.cardMessageId = card.messageId;
       await clearAcknowledgement();
+    };
+    const reviewLineage = task.inbox?.lineage?.review ? task.inbox.lineage : task.matterLineage;
+    const review = reviewLineage?.review;
+    const rejectReview = async (error: unknown) => {
+      this.state.log.warn({ error, taskId: task.id }, '复核派发前未能核实来源与目标');
+      if (turnObsolete()) return;
+      if (!task.cardMessageId) {
+        await failBeforeRun('复核未执行', larkForkReviewExpired, `review_expired_${event.messageId}`, 'access_denied', { inboxReason: larkForkReviewExpired, readOnly: true });
+        return;
+      }
+      task.state = 'failed'; task.retryable = false;
+      await this.failPendingInbox(task, larkForkReviewExpired);
+      await this.parts.cards.saveCardTask(task).catch(error => this.state.log.warn({ error, taskId: task.id }, '复核未执行状态未能保存'));
+      await this.state.service.update({ messageId: task.cardMessageId, taskId: task.id, taskName: '复核未执行', readOnly: true,
+        retryable: false, state: 'failed', markdown: larkForkReviewExpired, beforeSend: beforeTurnSend })
+        .catch(error => this.state.log.warn({ error, taskId: task.id }, '复核未执行回执未能更新'));
+      await clearAcknowledgement();
+    };
+    const verifyReview = async (session?: Session) => {
+      try {
+        if (typeof review !== 'object' || !reviewLineage || !task.inbox || review.actorId !== event.senderOpenId) throw new Error(larkForkReviewExpired);
+        const selected = await this.parts.routing.forkReviewPlan(config.appId, event, reviewLineage.sessionId, review.scopeId, review.agentId);
+        const launch = selected.plan.launchOptions;
+        if (selected.proof.revision !== review.revision || selected.proof.sourceTaskId !== review.sourceTaskId
+          || selected.permissionMode !== review.permissionMode || larkPermissionMode(config) !== review.permissionMode
+          || JSON.stringify(launch) !== JSON.stringify(task.launchOptions)) throw new Error('Confirmed review launch no longer matches current routing');
+        if (session) {
+          const current = await this.state.runtime.getSession(session.id);
+          if (current?.source !== 'lark' || current.sourceId !== larkSourceId(config, event.chatId, event.chatType, task.scopeId)) {
+            throw new Error('Review destination topic differs from the confirmed launch');
+          }
+          if (current.agentId !== launch.agentId || (current.model ?? undefined) !== launch.model
+            || (current.reasoningEffort ?? undefined) !== launch.reasoningEffort || current.permissionMode !== review.permissionMode) {
+            throw new Error('Review destination settings differ from the confirmed launch');
+          }
+          if ((current.workspaceMode ?? 'shared') !== launch.workspaceMode || (current.workspaceSourceCwd ?? current.cwd) !== launch.cwd) {
+            throw new Error('Review destination workspace differs from the confirmed launch');
+          }
+        }
+        return true;
+      } catch (error) { await rejectReview(error); return false; }
     };
     const failContextRead = async (error: unknown, activeSession?: Session) => {
       if (turnObsolete() || await supersededOrCancelled(activeSession)) return;
@@ -318,17 +367,15 @@ export class LarkCoordinatorDispatch {
     };
     const allowedUsers = config.allowedUsers ?? [];
     const allowedEmails = config.allowedEmails ?? [];
-    const allowedBots = config.allowedBots ?? [];
-    const peerBotsAllowed = config.peerBotsAllowed !== false;
     const highRiskAllowedUsers = config.highRiskAllowedUsers ?? [];
     const highRiskAllowedEmails = config.highRiskAllowedEmails ?? [];
     const highRiskPattern = config.highRiskPattern || defaultHighRiskPattern;
     const riskControlEnabled = config.riskControlMode !== 'off';
     const botSender = isBotSenderType(event.senderType);
-    let trustedPeerBot = false;
+    let botAllowed = false;
     if (botSender) {
       try {
-        trustedPeerBot = Boolean(config.groupToolsEnabled && event.senderOpenId && await this.state.peerBotAuthorized?.(event.chatId, event.senderOpenId));
+        botAllowed = await this.parts.core.botTaskAllowed(config, event);
       } catch (error) {
         await failBeforeRun('Agent 协作身份校验失败', withGroupMention(`**无法验证发起交接的 Agent。**\n\n${error instanceof Error ? error.message : String(error)}`), `fail_peer_${event.messageId}_${currentTurn}`, 'identity_failed');
         return;
@@ -343,11 +390,7 @@ export class LarkCoordinatorDispatch {
       }
     }
     const senderOpenId = event.senderOpenId ?? '';
-    const allowedBot = allowedBots.find(bot => bot.openId === senderOpenId);
-    const accessRestricted = allowedUsers.length > 0 || allowedEmails.length > 0;
-    const allowed = config.managedGroup ? true : botSender
-      ? (!accessRestricted || (peerBotsAllowed && trustedPeerBot) || Boolean(allowedBot))
-      : larkHumanTaskAllowed(config, senderOpenId, actorEmails ?? []);
+    const allowed = botSender ? botAllowed : Boolean(config.managedGroup) || larkHumanTaskAllowed(config, senderOpenId, actorEmails ?? []);
     if (!allowed) {
       await failBeforeRun('访问被拒绝', withGroupMention('**当前账号不在机器人白名单中。**\n\n如需使用，请联系机器人管理员添加你。'), `fail_acl_${event.messageId}_${currentTurn}`, 'access_denied');
       return;
@@ -380,8 +423,9 @@ export class LarkCoordinatorDispatch {
       // 附件下载与身份解析都可能很慢，期间用户可能已经 /new。此刻建会话等于把旧请求
       // 送进一个用户已经宣布结束的上下文，还会顺带创建一条新会话污染新上下文。
       if (await supersededOrCancelled() || !await this.parts.core.confirmationInputAllowed(task.inbox)) return;
+      if (review && !resumeTask && !task.inbox?.sessionId && (!await verifyReview() || turnObsolete())) return;
       session = resumeTask ? (await this.state.runtime.getSession(resumeTask.sessionId))! : task.inbox?.sessionId ? (await this.state.runtime.getSession(task.inbox.sessionId))! : await this.parts.routing.sessionFor(group, config, event.chatId, event.chatType, task.scopeId, task.launchOptions,
-        task.launchOptions && restoring ? async () => (task.launchOptions = task.launchOptions!.automaticFallback
+        task.launchOptions && restoring && !review ? async () => (task.launchOptions = task.launchOptions!.automaticFallback
           ? await this.validateFallbackRecovery(task, config, task.launchOptions!) : await this.parts.routing.validateNewSession(config, event, task.launchOptions!)) : undefined);
       if (!session) throw new LarkServiceError('LARK_SESSION_MISSING', '原任务会话已不存在，请重新发送目标。', 409);
       const lineage = task.matterLineage ?? task.inbox?.lineage ?? (await this.parts.core.inbox.lookup(config.appId, event.messageId))?.lineage;
@@ -399,6 +443,11 @@ export class LarkCoordinatorDispatch {
       // is not an Agent startup failure.
       if (error instanceof RuntimeError && error.code === 'RUNTIME_SHUTTING_DOWN') return;
       if (launcherRecovery) throw error;
+      if (event.chatType === 'group' && error instanceof LarkServiceError && error.code === 'admin_required') {
+        const markdown = withGroupMention('**请求未执行**\n\n只有机器人所有者或有权管理本群的管理员才能修改会话启动选项。');
+        await failBeforeRun(taskTitle, markdown, `fail_acl_${event.messageId}_${currentTurn}`, 'access_denied', { inboxReason: error.message });
+        return;
+      }
       task.state = 'failed'; task.startedAt = Date.now();
       const knownReason = error instanceof RuntimeError && (
         error.code === 'AGENT_NOT_FOUND' ? '配置的 Agent 不存在' :
@@ -417,14 +466,16 @@ export class LarkCoordinatorDispatch {
       }
       const rawMessage = error instanceof Error ? error.message : String(error);
       await this.failPendingInbox(task, rawMessage);
-      const detail = redactTraceText(rawMessage).slice(0, 500);
-      const markdown = withGroupMention(`**Agent 启动失败**\n\n错误详情：\n${detail}`);
+      this.state.log.warn({ error, messageId: event.messageId }, 'Agent 启动失败');
+      const detail = event.chatType === 'group' ? '请在有权访问的 Dutydeck Web 中查看启动诊断。'
+        : `错误详情：\n${redactTraceText(rawMessage).slice(0, 500)}`;
+      const markdown = withGroupMention(`**Agent 启动失败**\n\n${detail}`);
       const card = await sendTaskCard(this.state.service, event, { ...cardContext, state: 'failed', turn: currentTurn, taskId: task.id, taskName: taskTitle, markdown, idempotencyKey: `fail_start_${event.messageId}_${currentTurn}`.slice(0, 50), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }, this.state.log);
       task.cardMessageId = card.messageId;
       await clearAcknowledgement();
       return;
     }
-    const request = task.inbox ? larkTurnRequest(session.id, config.appId, event, currentTurn, prompt) : undefined;
+    const request = task.inbox ? larkTurnRequest(session.id, config.appId, event, currentTurn, prompt, task.inbox) : undefined;
     let accepted: ReturnType<typeof this.readAcceptedTurn> | undefined;
     if (request) {
       for (let attempt = 1; ; attempt++) {
@@ -464,6 +515,7 @@ export class LarkCoordinatorDispatch {
     // 每次有新消息（用户重发）都先跑一次不调模型的状态命令复查，修好了就照常执行。
     const reliability = this.state.runtime;
     const previous = accepted?.task ?? resumeTask;
+    if (review && !previous && task.inbox?.sessionId && !await verifyReview(session)) return;
     const unavailable = !previous && reliability.getAgentAvailability?.(session.agentId)
       ? await reliability.checkAgentAvailability?.(session.agentId).catch(() => reliability.getAgentAvailability?.(session!.agentId)) : undefined;
     if (unavailable) {
@@ -471,8 +523,11 @@ export class LarkCoordinatorDispatch {
       if (launcherRecovery) throw new Error(unavailable.reason);
       task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
       await this.failPendingInbox(task, unavailable.reason);
+      const diagnostic = event.chatType === 'group'
+        ? { reason: 'Agent 登录或凭据不可用', remedy: '请在有权访问的 Dutydeck Web 查看启动诊断' }
+        : task.fallbackNote ? { ...unavailable, reason: `${unavailable.reason}。${task.fallbackNote}` } : unavailable;
       await this.state.service.replyText({ beforeSend: beforeTurnSend, messageId: larkMessageAnchor(event), ...(event.threadId?.trim() ? { replyInThread: true } : {}),
-        text: larkAgentUnavailableText(config.name?.trim() || 'Dutydeck', task.fallbackNote ? { ...unavailable, reason: `${unavailable.reason}。${task.fallbackNote}` } : unavailable), idempotencyKey: `unavailable_${event.messageId}_${currentTurn}`.slice(0, 50) });
+        text: larkAgentUnavailableText(config.name?.trim() || 'Dutydeck', diagnostic), idempotencyKey: `unavailable_${event.messageId}_${currentTurn}`.slice(0, 50) });
       await clearAcknowledgement();
       return;
     }
@@ -488,6 +543,7 @@ export class LarkCoordinatorDispatch {
     task.newSessionNote = task.fallbackNote ?? takeLarkNewSessionNote(session);
     if (session.agentId === config.fallbackAgentId && task.newSessionNote) task.fallbackNote ??= task.newSessionNote;
     if (task.inbox && task.fallbackNote && task.inbox.fallbackNote !== task.fallbackNote) await this.parts.core.inbox.update(task.inbox, { fallbackNote: task.fallbackNote });
+    if (task.fallbackNote) task.newSessionNote = larkFallbackNoteForChat(task.fallbackNote, event.chatType);
     const legacyUpgradeNote = task.group.legacyUpgradeSessionId === session.id
       ? '这是升级后创建的新上下文；旧会话历史仍可查看，但原上下文未自动恢复。'
       : undefined;
@@ -522,7 +578,7 @@ export class LarkCoordinatorDispatch {
         else {
           let context: Awaited<ReturnType<typeof collectLarkTaskContext>>;
           try {
-            context = await withLarkContextReadTimeout(signal => collectLarkTaskContext({ event, prompt: planTask ?? prompt, resources: task.resources, service: this.state.service, selfAppId: config.appId, ...previous, signal }), '话题上下文读取', undefined, task.contextReadAbort?.signal);
+            context = await withLarkContextReadTimeout(signal => collectLarkTaskContext({ event, prompt: planTask ?? prompt, resources: task.resources, service: this.state.service, selfAppId: config.appId, inboxStore: this.state.workflowOptions.store, ...previous, signal }), '话题上下文读取', undefined, task.contextReadAbort?.signal);
           } catch (error) { await failContextRead(error, session); return; }
           if (turnObsolete() || await supersededOrCancelled(session)) return;
           materialPrompt = context.agentPrompt;
@@ -557,6 +613,7 @@ export class LarkCoordinatorDispatch {
     task.interruptRequested = false;
     const contributors = createTurnContributors({
       task, config, event, session, botSender, currentTurn, reattaching: Boolean(previous), materialPrompt, materialParts,
+      alarmAccess: { service: this.state.service, currentAccess: this.parts.core.currentAccess.bind(this.parts.core) },
       verification: this.turnVerification, cardMappings: this.state.cardMappings, options: this.state.workflowOptions, log: this.state.log,
     });
     await contributors.beforeCard(cardContext);
@@ -683,12 +740,17 @@ export class LarkCoordinatorDispatch {
       // Bound activity history after merging streamed text, so a long answer
       // also stays complete for runtimes without durable event retrieval.
       const maxBufferedEvents = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 20, 200);
-      if (task.events.length > maxBufferedEvents) task.events = task.events.slice(-maxBufferedEvents);
+      if (task.events.length > maxBufferedEvents) {
+        const truncated = task.events.slice(-maxBufferedEvents);
+        const background = [...task.events].reverse().find(isLarkBackgroundSnapshot);
+        task.events = background && !truncated.includes(background) ? [background, ...truncated] : truncated;
+      }
     };
 
     task.state = 'queued';
     let runtimeTaskId: string | undefined;
     let active = false;
+    let activeAttemptId = [...task.events].reverse().find(event => event.attemptId)?.attemptId;
     let settling = false;
     let settled = false;
     let buffered: AgentEvent[] = [];
@@ -749,6 +811,10 @@ export class LarkCoordinatorDispatch {
         const record = (agentEvent.data as any)?.task;
         if (!record || record.id !== runtimeTaskId) return;
         if (record.status === 'running') {
+          if (agentEvent.attemptId && activeAttemptId !== agentEvent.attemptId) {
+            activeAttemptId = agentEvent.attemptId;
+            task.events = task.events.filter(event => !isLarkBackgroundSnapshot(event) || event.attemptId === activeAttemptId);
+          }
           active = true;
           frame.heartbeatActive = true;
           // runtime 每次修订运行中的任务都会再发一次 running，最后一次紧挨着完成；只在出队时起算用时。
@@ -767,12 +833,13 @@ export class LarkCoordinatorDispatch {
             .finally(() => this.parts.reconcile.scheduleReconcile());
         } else if (record.status === 'completed' || record.status === 'failed' || record.status === 'interrupted' || record.status === 'cancelled') {
           const steering = (agentEvent.data as any)?.steering;
-          if (record.status === 'completed' && steering?.outcome) { task.steered = String(steering.outcome); task.steerNote = `${task.busySupplement ? '按补充当前任务处理。' : ''}${steeringOutcomeText(task.steered)}`; }
+          if (record.status === 'completed' && steering?.outcome && task.steered !== steering.outcome) { task.steered = String(steering.outcome); task.steerNote = `${task.busySupplement ? '按补充当前任务处理。' : ''}${steeringOutcomeText(task.steered)}`; }
           finish(record.status);
         }
         return;
       }
       if (!active || settled) return;
+      if (isLarkBackgroundSnapshot(agentEvent) && agentEvent.attemptId && activeAttemptId && agentEvent.attemptId !== activeAttemptId) return;
       appendEvent(agentEvent);
       if (agentEvent.type === 'status' && (agentEvent.data as any)?.state === 'compaction' && !settling) void update('running').catch(error => this.state.log.warn({ error, taskId: task.id }, '更新上下文压缩进度失败'));
       const context = this.parts.core.interactionContext(task);
@@ -792,6 +859,7 @@ export class LarkCoordinatorDispatch {
       if (turnObsolete()) { cleanup(); return; }
       if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
       await contributors.freezeRequest();
+      if (review && !previous && !await verifyReview(session)) { cleanup(); return; }
       if (turnObsolete()) { cleanup(); return; }
       if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
       task.submissionStarted = true;
@@ -825,7 +893,8 @@ export class LarkCoordinatorDispatch {
       // /steer：先尝试插话；明确未投递才可降级为提到队首，结果未知时等待核对。
       // 注记按真实结果写：插话送达、提升成功、提升失败、或本来就没有排队都各说各的，不预告成功。
       if (task.steer || task.busySupplement && (await readLarkRuntimeTask(this.state.runtime, session.id, task.busySupplement.taskId))?.status === 'running') {
-        const steering = await this.steerQueuedTurn(config, event, session.id, runtimeTask, task.busySupplement ? 'inject' : 'steer', task.busySupplement);
+        const steering = await this.steerQueuedTurn(config, event, session.id, runtimeTask, task.busySupplement ? 'inject' : 'steer', task.busySupplement ? { sessionId: session.id, ...task.busySupplement } : task.steer);
+        if (steering.promoted) task.promoted = true;
         if (steering.steered) task.steered = steering.steered;
         task.steerNote = `${task.busySupplement ? '按补充当前任务处理。' : ''}${steering.note}`;
       }
@@ -848,9 +917,15 @@ export class LarkCoordinatorDispatch {
         // 「取消」。首张「已接收」卡片刻意不提供（runtimeTaskId 尚未分配，点了必失败）。
         try {
           if (!task.cardMessageId || silentProgress || task.progressFrozen) await update('queued');
-          else await processCard!.update({ ...cardContext, cardKind: 'process', messageId: task.cardMessageId, permissionMode: larkPermissionMode(config), state: 'queued', statusLabel: recovery.label, taskId: task.id, taskName: taskTitle, markdown: queueMarkdown,
-            ...(turnOptions?.approval ? { elements: this.queuedTurns.queuedApprovalElements(task, turnOptions.approval.record, queueMarkdown) } : {}),
-            sessionId: task.sessionId, turn: task.turn, capabilities: { ...this.parts.cards.capabilitiesForTask(task), ...(recovery.relaunch ? { canRelaunch: true } : {}), ...(recovery.continueInPlace ? { canContinueInPlace: true } : {}), ...turnOptions?.capabilities }, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) });
+          else {
+            const summary = await readQueueSummary(this.state.runtime, session.id,
+              item => this.parts.core.taskDisplayPrompt(config, event.chatId, session.id, item)).catch(() => undefined);
+            if (turnObsolete()) return;
+            const elements: Record<string, unknown>[] = [{ tag: 'markdown', element_id: turnOptions?.approval ? 'queued_approval' : 'task_recovery', content: queueMarkdown }];
+            if (summary?.element) elements.push({ ...summary.element });
+            await processCard!.update({ ...cardContext, cardKind: 'process', messageId: task.cardMessageId, permissionMode: larkPermissionMode(config), state: 'queued', statusLabel: recovery.label, taskId: task.id, taskName: taskTitle, markdown: queueMarkdown,
+              elements, sessionId: task.sessionId, turn: task.turn, capabilities: { ...this.parts.cards.capabilitiesForTask(task), ...(recovery.relaunch ? { canRelaunch: true } : {}), ...(recovery.continueInPlace ? { canContinueInPlace: true } : {}), ...turnOptions?.capabilities }, ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) });
+          }
           if (turnObsolete()) return;
           await this.parts.cards.saveCardTask(task, 'queued');
         } catch (error) {
@@ -881,7 +956,11 @@ export class LarkCoordinatorDispatch {
         this.parts.reconcile.scheduleReconcile();
         return;
       }
-      task.events.push({ id: `lark-error-${event.messageId}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, type: 'error', timestamp: new Date().toISOString(), data: { message: error instanceof Error ? error.message : String(error) } });
+      this.state.log.warn({ error, messageId: event.messageId }, 'Agent 接收任务失败');
+      const usageRefusal = error instanceof RuntimeError && ['USAGE_CAP_EXCEEDED', 'USAGE_BACKGROUND_CAP_EXCEEDED'].includes(error.code);
+      const message = event.chatType !== 'group' || usageRefusal ? (error instanceof Error ? error.message : String(error))
+        : 'Agent 未能接收任务。请在有权访问的 Dutydeck Web 中查看诊断。';
+      task.events.push({ id: `lark-error-${event.messageId}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, type: 'error', timestamp: new Date().toISOString(), data: { message, ...(error instanceof RuntimeError ? { code: error.code } : {}) } });
       task.state = 'failed';
       await deliverTerminal('failed', false);
       cleanup();

@@ -69,5 +69,4 @@ export interface CliProfile {
   dataRoot?(env: CliPathEnv): string;
   insightClient?: InsightClient;
   automaticResume?: boolean;
-  flattenSubmissionScreen?: boolean;
 }

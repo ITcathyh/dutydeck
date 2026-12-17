@@ -14,6 +14,9 @@
  * 高危正则不在这里判断：调用方在推导和每次匹配前都先跑一遍部署配置的高危正则，命中就照常弹卡。
  */
 
+// Only grants created after the execution boundary began checking the whole operation are reusable.
+export const workspaceApprovalIdPrefix = 'war_v2';
+
 export interface WorkspaceApprovalRule {
   id: string;
   /** 建规则的飞书机器人；规则只对同一机器人的会话生效，不跨机器人共享。 */

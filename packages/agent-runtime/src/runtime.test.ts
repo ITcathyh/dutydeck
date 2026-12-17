@@ -1050,7 +1050,7 @@ describe('runtime lifecycle acceptance', () => {
   it('permission requests call the live driver for approve and reject exactly once', async () => {
     const h = harness(); const permissionTurn = deferred();
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Write?', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'p1', title: 'Write?', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       h.emit({ type: 'permission_request', data: { id: 'p2', title: 'Delete?', status: 'pending' } });
       await permissionTurn.promise;
       h.emit({ type: 'text', data: { text: 'done' } });
@@ -1129,7 +1129,7 @@ describe('runtime lifecycle acceptance', () => {
     await h.runtime.initialize([agent]); const s = await h.runtime.start({ agentId: 'mock' });
     const turn = h.runtime.send(s.id, 'test');
     await vi.waitFor(() => expect(h.driver.send).toHaveBeenCalled());
-    h.runtime.requestDriverPermission(s.id, { title: 'Run tests' });
+    h.runtime.requestDriverPermission(s.id, { title: 'Run tests', operation: { source: 'acp_tool_call', kind: 'execute', command: 'pnpm test', commandExact: true, disclosure: 'complete' } });
     await vi.waitFor(() => expect(h.runtime.getPendingPermissions(s.id)).toHaveLength(1));
     const [pending] = h.runtime.getPendingPermissions(s.id);
     const approved = await h.runtime.resolvePermission(s.id, pending!.id, true, '不该出现');
@@ -1164,7 +1164,7 @@ describe('runtime lifecycle acceptance', () => {
     const gate = deferred(); const turnGate = deferred();
     const h = harness({ resolvePermission: async () => { await gate.promise; return true; } });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'race', title: 'Race', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'race', title: 'Race', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await turnGate.promise;
       h.emit({ type: 'completed', data: { stopReason: 'end_turn' } });
     });
@@ -1187,7 +1187,7 @@ describe('runtime lifecycle acceptance', () => {
     const h = harness();
     const turnGate = deferred();
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'audit', title: 'Audit', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'audit', title: 'Audit', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await turnGate.promise;
     });
     await h.runtime.initialize([agent]); const s = await h.runtime.start({ agentId: 'mock' });
@@ -1218,7 +1218,7 @@ describe('runtime lifecycle acceptance', () => {
   it('does not submit to an old driver when stop wins while the decision intent is saving', async () => {
     const h = harness(); const gate = deferred(), entered = deferred(), turnGate = deferred();
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'stop-race', title: 'stop-race', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'stop-race', title: 'stop-race', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await turnGate.promise;
     });
     h.driver.stop = vi.fn(async () => { turnGate.resolve(); });
@@ -1245,7 +1245,7 @@ describe('runtime lifecycle acceptance', () => {
     const h = harness();
     const turnGate = deferred();
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'synchronous-terminal', title: 'Sync', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'synchronous-terminal', title: 'Sync', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await turnGate.promise;
     });
     await h.runtime.initialize([agent]); const s = await h.runtime.start({ agentId: 'mock' });
@@ -1272,7 +1272,7 @@ describe('runtime lifecycle acceptance', () => {
     const h = harness();
     const turnGate = deferred();
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'save-failure', title: 'Save', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'save-failure', title: 'Save', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await turnGate.promise;
     });
     await h.runtime.initialize([agent]); const s = await h.runtime.start({ agentId: agent.id });
@@ -1310,7 +1310,7 @@ describe('runtime lifecycle acceptance', () => {
     const turnGate = deferred();
     const h = harness({ resolvePermission: async () => false });
     h.driver.send = vi.fn(async () => {
-      h.emit({ type: 'permission_request', data: { id: 'rejected-by-driver', title: 'Reject', status: 'pending' } });
+      h.emit({ type: 'permission_request', data: { id: 'rejected-by-driver', title: 'Reject', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
       await turnGate.promise;
     });
     await h.runtime.initialize([agent]); const s = await h.runtime.start({ agentId: 'mock' });
@@ -1386,7 +1386,7 @@ describe('runtime lifecycle acceptance', () => {
               onEvent({ type: 'text', data: { text: 'first turn output' } });
               onEvent({ type: 'completed', data: { stopReason: 'end_turn' } });
             } else {
-              onEvent({ type: 'permission_request', data: { id: 'same', title: 'new', status: 'pending' } });
+              onEvent({ type: 'permission_request', data: { id: 'same', title: 'new', status: 'pending', operation: { source: 'acp_tool_call', kind: 'edit', resource: 'config.json', disclosure: 'complete' } } });
               await turn2Gate.promise;
               onEvent({ type: 'text', data: { text: 'second turn output' } });
               onEvent({ type: 'completed', data: { stopReason: 'end_turn' } });

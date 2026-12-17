@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { permissionDisplayText, permissionRejectReasonHint, permissionRejectReasonMaxLength, type PermissionRequestData } from '@dutydeck/shared';
+import { canApproveOperation, permissionDisclosureNotice, permissionDisplayText, permissionRejectReasonHint, permissionRejectReasonMaxLength, type PermissionRequestData } from '@dutydeck/shared';
 import { Check, MessageSquareX, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import type { TimelineEvent } from './timeline';
 import { hasRisk, riskSegments } from './permission-risk';
@@ -40,6 +40,7 @@ export function PermissionCard({ event, resolving = false, onResolve }: { event:
   const processing = resolving || submitting;
   const operation = (event.data as PermissionRequestData).operation;
   const detail = operation && DETAIL_SOURCES.has(operation.source) ? operation : undefined;
+  const disclosed = canApproveOperation(detail);
   const command = detail?.command ? permissionDisplayText(detail.command) : '';
   const segments = useMemo(() => riskSegments(command), [command]);
   const risky = hasRisk(segments);
@@ -57,8 +58,9 @@ export function PermissionCard({ event, resolving = false, onResolve }: { event:
       {detail ? <>
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-caption text-secondary">
           <p>{detail.source === 'claude_permission_hook' ? '来源：Claude Code 权限钩子' : '来源：执行端工具请求'}</p>
-          {detail.cwd && <p className="break-all">目录：{permissionDisplayText(detail.cwd)}</p>}
-          {detail.resource && <p className="break-all">资源：{permissionDisplayText(detail.resource)}</p>}
+          {detail.kind && <p>操作：{permissionDisplayText(detail.kind)}</p>}
+          {detail.cwd && <p className="whitespace-pre-wrap break-all">目录：{permissionDisplayText(detail.cwd)}</p>}
+          {detail.resource && <p className="whitespace-pre-wrap break-all">资源：{permissionDisplayText(detail.resource)}</p>}
         </div>
         {command && <figure className="mt-2.5 overflow-hidden rounded-md border border-subtle bg-muted">
           <figcaption className="px-3 pt-2 text-meta text-subtle">命令（已脱敏）</figcaption>
@@ -66,16 +68,17 @@ export function PermissionCard({ event, resolving = false, onResolve }: { event:
         </figure>}
         {risky && <p className="mt-2 flex items-start gap-1.5 text-caption text-danger"><TriangleAlert size={14} aria-hidden="true" className="mt-0.5 shrink-0"/><span>命令里有可能造成破坏的片段（已标出）。这只是界面提醒，请自己核对后再决定。</span></p>}
       </> : <p className="mt-2 text-caption text-subtle">执行端未提供详细操作。</p>}
-      {actionable && risky && <label className="mt-2.5 flex min-h-11 cursor-pointer md:min-h-10 items-center gap-2 text-body text-primary">
+      {actionable && !disclosed && <p className="mt-2 text-caption text-danger">{permissionDisclosureNotice}</p>}
+      {actionable && disclosed && risky && <label className="mt-2.5 flex min-h-11 cursor-pointer md:min-h-10 items-center gap-2 text-body text-primary">
         <input type="checkbox" checked={riskAcknowledged} disabled={processing} onChange={event => setRiskAcknowledged(event.target.checked)} className="h-4 w-4 accent-action"/>
         我已核对标出的片段
       </label>}
       {actionable ? <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button variant="primary" loading={processing} disabled={risky && !riskAcknowledged} onClick={() => decide(true)} icon={<Check size={14}/>}>允许本次</Button>
+        {disclosed && <Button variant="primary" loading={processing} disabled={risky && !riskAcknowledged} onClick={() => decide(true)} icon={<Check size={14}/>}>允许本次</Button>}
         <Button variant="secondary" disabled={processing} onClick={() => decide(false)} icon={<X size={14}/>}>拒绝</Button>
         <Button variant="ghost" disabled={processing} aria-expanded={explaining} onClick={() => setExplaining(open => !open)} icon={<MessageSquareX size={14}/>}>拒绝并说明</Button>
         <span className="text-caption text-subtle">
-          {risky ? (riskAcknowledged ? '只授权这一次，后续高风险操作仍会询问' : '勾选上方核对项后才能允许') : '本次选择只处理这一条请求，不改变后续授权方式。'}
+          {disclosed && risky ? (riskAcknowledged ? '只授权这一次，后续高风险操作仍会询问' : '勾选上方核对项后才能允许') : '本次选择只处理这一条请求，不改变后续授权方式。'}
         </span>
       </div> : <div className="mt-2 text-caption font-medium text-secondary">
         {pending ? <><p>等待当前操作者处理</p><p className="mt-1 font-normal text-subtle">本次选择只处理这一条请求，不改变后续授权方式。</p></> : workspaceRule ? `按工作区规则自动允许：${workspaceRule}` : `${resolvedLabels[event.data.status] ?? event.data.status ?? '已处理'}${rejectedReason ? `：${rejectedReason}` : ''}`}

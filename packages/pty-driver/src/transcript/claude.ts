@@ -210,7 +210,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
           this.tallyUsage(entry);
           const events: NormalizedDriverEvent[] = backgroundFollowupText(entry);
           if (backgroundChanged) {
-            const data = this.backgroundTasks.snapshot();
+            const data = this.backgroundStatus();
             this.backgroundSnapshot = JSON.stringify(data);
             events.unshift({ type: 'status', data });
           }
@@ -222,7 +222,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
           if (typeof entry.uuid === 'string') {
             const replay = this.durationUuids.has(entry.uuid);
             this.durationUuids.add(entry.uuid);
-            if (replay && !baseline) return backgroundChanged ? [{ type: 'status', data: this.backgroundTasks.snapshot() }] : undefined;
+            if (replay && !baseline) return backgroundChanged ? [{ type: 'status', data: this.backgroundStatus() }] : undefined;
           }
           this.backgroundCountValid = [entry.pendingBackgroundAgentCount, entry.pendingWorkflowCount].every(count =>
             count === undefined || Number.isSafeInteger(count) && count >= 0);
@@ -231,8 +231,11 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         }
         if (baseline) { decorateMemory(mapClaudeEntry(entry)); return undefined; }
         this.tallyUsage(entry);
+        const previousCount = this.backgroundWork;
+        const observedCount = this.backgroundCountValid ? reportedBackground : undefined;
         const backgroundEvent: NormalizedDriverEvent | undefined = backgroundChanged
-          ? { type: 'status', data: this.backgroundTasks.snapshot() }
+          || observedCount !== undefined && (observedCount > 0 || previousCount > 0)
+          ? { type: 'status', data: this.backgroundStatus(observedCount) }
           : undefined;
         if (backgroundEvent) this.backgroundSnapshot = JSON.stringify(backgroundEvent.data);
         // Native background follow-ups belong to their launch, never to the
@@ -528,7 +531,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
       this.subagents.baseline(this.restored);
     }
     this.tailer.start();
-    this.backgroundSnapshot = JSON.stringify(this.backgroundTasks.snapshot());
+    this.backgroundSnapshot = JSON.stringify(this.backgroundStatus());
     this.backgroundTimer ??= setInterval(() => { this.refreshBackgroundTasks(); }, 1_000);
     this.backgroundTimer.unref();
   }
@@ -537,6 +540,16 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
     await this.tailer.flush();
     if (generation === this.backgroundGeneration) this.refreshBackgroundTasks();
   }
+  private backgroundStatus(reported = this.backgroundCountValid ? this.backgroundWork : 0) {
+    const snapshot = this.backgroundTasks.snapshot();
+    return {
+      ...snapshot,
+      count: Math.max(snapshot.count, reported),
+      ...(this.terminalScope && this.inputUuid && snapshot.nativeInputId === this.inputUuid
+        ? { receiptInputId: this.inputUuid } : {})
+    };
+  }
+
   private refreshBackgroundTasks(): void {
     if (this.backgroundStopped) return;
     // /clear changes the main transcript. Read only native stop notices for
@@ -585,7 +598,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         }
       } catch { /* Clear does not authorize guessing another transcript's output. */ }
     }
-    const data = this.backgroundTasks.snapshot(), snapshot = JSON.stringify(data);
+    const data = this.backgroundStatus(), snapshot = JSON.stringify(data);
     if (data.tasks.length > 0 && snapshot !== this.backgroundSnapshot) {
       this.backgroundSnapshot = snapshot;
       for (const callback of this.backgroundCallbacks) callback({ type: 'status', data });

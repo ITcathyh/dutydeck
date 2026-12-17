@@ -7,7 +7,7 @@ it.each([
   ['not_addressed', 'user', false], ['bot_message', 'bot', false], ['bot_loop_guard', 'bot', true], ['access_denied', 'user', true], ['group_unbound', 'user', true], ['command_rejected', 'bot', true], ['backlog_expired', 'user', false]
 ] as const)('persists the %s routing branch', async (reason, senderType, mention) => {
  const repos = createRepositories(':memory:');
- const config = {appId:'cli_test',appSecret:'test',listening:true,mentionPolicy:'always',permissionMode:'ask',allowedUsers:[],allowedEmails:[],riskControlMode:'off'} as any;
+ const config = {appId:'cli_test',appSecret:'test',listening:true,mentionPolicy:'always',permissionMode:'ask',botLoopGuard:reason === 'bot_loop_guard',allowedUsers:[],allowedEmails:[],riskControlMode:'off'} as any;
  await repos.config.set('lark.bots',JSON.stringify([config]));
  const groupManager = reason === 'access_denied' || reason === 'group_unbound' ? {
    resolved: async () => { if (reason === 'group_unbound') throw Object.assign(new Error('未绑定'),{code:'LARK_GROUP_NOT_APPLIED'}); return config; },

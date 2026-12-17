@@ -39,6 +39,8 @@ export class LarkAcceptedTurns {
       catch { continue; }
       if (persisted.app_id !== config.appId || persisted.chat_id !== event.chatId) continue;
       if (!persisted.runtime_task_id || persisted.runtime_task_id !== target.id) continue;
+      // A new /retry message does not carry the source consent of a confirmed review.
+      if ((await this.parts.core.inbox.lookup(config.appId, mapping.externalId))?.lineage?.review) return undefined;
       const prompt = typeof persisted.prompt === 'string' ? persisted.prompt.trim() : '';
       if (prompt) return { prompt, materialPrompt: persisted.retry_material_prompt ?? prompt };
     }

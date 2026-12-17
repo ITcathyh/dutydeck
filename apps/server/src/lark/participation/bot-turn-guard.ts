@@ -9,6 +9,9 @@ import { keyFor, HOUR_MS } from './types.js';
 
 /** 机器人连续回合按话题计数的键。 */
 const botTopicKey = (scope: CollaborationScope, threadId?: string) => `${keyFor(scope)}::${threadId ?? ''}`;
+export const botTurnLimitReason = `同一话题内已连续 ${BOT_LOOP_DEPTH_LIMIT} 轮由机器人触发，在人类发言前不再响应`;
+
+export type BotTurnInput = { botOpenId?: string; participationWake?: boolean; refusal?: boolean };
 
 export class BotTurnGuard {
   constructor(private readonly options: GroupParticipationOptions, private readonly calls: {
@@ -19,58 +22,65 @@ export class BotTurnGuard {
 
   /** 同一话题内连续由机器人触发的回合数；人类触发的回合把它清零。 */
   readonly botTurnDepth = new Map<string, number>();
+  /** 与连续深度同属本进程，避免用旧进程的留痕绕过当前额度。 */
+  private readonly admittedMessages = new Set<string>();
+  /** 保留首次拒绝说明，同时避免未获授权的机器人来回触发拒绝回执。 */
+  private readonly refusalTopics = new Set<string>();
 
   /** 每群一条门禁串行链。门禁是跨 await 的读-改-写，并发进入会让同一份用量被重复放行。 */
   readonly botTurnChain = new Map<string, Promise<unknown>>();
 
-  /**
-   * 机器人回合门禁，与 participation 设置无关。
-   *
-   * 唤醒判据里的 mentionsBot 分支不受 `!botSender` 约束，访问控制在没配成员名单时
-   * 又对任何机器人一律放行——两个机器人互相 @ 就能无限往返。开启 `botLoopGuard` 时，
-   * 这里是唯一封口的地方；关闭时 @ 唤醒的机器人回合不记录也不拦截。
-   * 群参与判定唤醒的受信机器人回合（participationWake）不看开关，始终计入同话题连续上限。
-   * 它只读自己的状态，不看 participation 开关。（真实接线见 service.ts，participation
-   * 实例始终存在。）
-   *
-   * 按群串行执行：coordinator.handle 由长连接 fire-and-forget 调起，同一 tick 到达的
-   * 多条机器人消息会并发进来。不串行的话它们会读到同一份深度后一起放行——
-   * 而「同一 tick 涌进一批」正是刷屏事故的形态，门禁必须在这里就是准的。
-   * decide() 靠 enqueue/drain 的按群 slot 拿到同样的保证。
-   *
-   * 返回拦截理由，放行返回 undefined。调用方拦下后只留日志与门禁记录，不向群里发消息。
-   */
-  /** 真人在群里说了话（不论唤醒与否）：同话题的机器人连续回合清零。 */
+  /** 真人发言进入同一串行链，避免已在写入的旧回合覆盖清零。 */
   noteHumanMessage(appId: string, event: Pick<LarkMessageEvent, 'chatId' | 'threadId'>) {
-    this.botTurnDepth.delete(botTopicKey({ appId, chatId: event.chatId }, event.threadId));
+    if (this.calls.isClosed()) return;
+    const scope = { appId, chatId: event.chatId };
+    return this.calls.track(() => serialByKey(this.botTurnChain, keyFor(scope), async () => {
+      this.resetTopic(botTopicKey(scope, event.threadId));
+    }));
   }
 
-  guardBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: { botOpenId?: string; participationWake?: boolean }): Promise<BotTurnGate> {
-    if (this.calls.isClosed() || event.chatType !== 'group') return Promise.resolve(undefined);
+  private resetTopic(topicKey: string) {
+    this.botTurnDepth.delete(topicKey);
+    this.refusalTopics.delete(topicKey);
+  }
+
+  /** 收件认领后调用。返回拦截理由时保持静默，获准的拒绝说明单独限频。 */
+  guardBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: BotTurnInput): Promise<BotTurnGate> {
+    if (event.chatType !== 'group') return Promise.resolve(undefined);
+    if (this.calls.isClosed()) return Promise.resolve('机器人回合门禁已停止');
     const key = keyFor({ appId: config.appId, chatId: event.chatId });
     return this.calls.track(() => serialByKey(this.botTurnChain, key, () => this.checkBotTurn(event, config, input)));
   }
 
-  private async checkBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: { botOpenId?: string; participationWake?: boolean }): Promise<BotTurnGate> {
+  private async checkBotTurn(event: LarkMessageEvent, config: StoredLarkConfig, input: BotTurnInput): Promise<BotTurnGate> {
     const scope = { appId: config.appId, chatId: event.chatId };
     const topicKey = botTopicKey(scope, event.threadId);
     const bot = event.senderType === 'app' || event.senderType === 'bot' || Boolean(input.botOpenId && event.senderOpenId === input.botOpenId);
-    if (!bot) { this.botTurnDepth.delete(topicKey); return undefined; }
+    if (!bot) { this.resetTopic(topicKey); return undefined; }
     if (config.botLoopGuard !== true && !input.participationWake) return undefined;
+    const id = `decision_bot_turn_${digest([scope, event.messageId])}`;
+    // 首卡重试可以重新认领同一入站消息，沿用首次计数。
+    if (!input.refusal && this.admittedMessages.has(id)) return undefined;
     const depth = (this.botTurnDepth.get(topicKey) ?? 0) + 1;
     if (depth > BOT_LOOP_DEPTH_LIMIT) {
-      // 深度不再往上累加：挡住之后每条消息都在这里返回，不读库也不写库。
-      const reason = `同一话题内已连续 ${BOT_LOOP_DEPTH_LIMIT} 轮由机器人触发，在人类发言前不再响应`;
-      await this.recordBotGate(scope, reason, 'depth');
-      return reason;
+      await this.recordBotGate(scope, botTurnLimitReason, 'depth');
+      return botTurnLimitReason;
+    }
+    if (input.refusal) {
+      if (this.refusalTopics.has(topicKey)) return '同一话题已说明机器人请求被拒，在人类发言前不再回复拒绝说明';
+      this.refusalTopics.add(topicKey);
+      if (this.refusalTopics.size > 5_000) this.refusalTopics.delete(this.refusalTopics.keys().next().value!);
+      return undefined;
     }
     await this.options.repository.recordDecision({
-      id: `decision_bot_turn_${digest([scope, event.messageId])}`, scope, contextRevision: 0, policyVersion: 'bot-loop-guard',
+      id, scope, contextRevision: 0, policyVersion: 'bot-loop-guard',
       action: 'silent', reason: `机器人触发的回合，同话题连续第 ${depth} 轮`,
       evidenceIds: [], status: 'suppressed',
       inputSnapshot: { gate: BOT_TURN_RECORD, messageId: event.messageId, ...(event.threadId ? { threadId: event.threadId } : {}) },
       createdAt: this.calls.now().toISOString()
     });
+    this.admittedMessages.add(id);
+    if (this.admittedMessages.size > 5_000) this.admittedMessages.delete(this.admittedMessages.keys().next().value!);
     // 先 delete 再 set：Map 对已存在的键不会移到末尾，不删就等于按「最早插入」淘汰，
     // 正在刷屏的话题反而可能被丢掉、连续深度归零，回路上限从此拦不住它。
     this.botTurnDepth.delete(topicKey);

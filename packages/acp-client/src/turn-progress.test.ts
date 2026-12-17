@@ -39,8 +39,9 @@ async function setup() {
   const sending = adapter.send('one').then(() => { outcome = 'resolved'; }, error => { outcome = error; });
   await vi.advanceTimersByTimeAsync(0);
   cleanup.push(async () => { finish(); await sending; await adapter.stop(); });
-  const permission = (id: string) => runtime.options.onPermissionRequest({ raw: { toolCall: { toolCallId: id, title: 'Controlled command' }, options: [] } });
-  return { adapter, events, runtime, turn, push, finish, sending, permission, outcome: () => outcome };
+  const permission = (id: string) => runtime.options.onPermissionRequest({ raw: { toolCall: { toolCallId: id, title: 'Controlled command', kind: 'execute', rawInput: { command: 'pwd' } }, options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }] } });
+  const permissionId = (id: string) => events.find(event => event.type === 'permission_request' && event.data.toolCallId === id)!.data.id;
+  return { adapter, events, runtime, turn, push, finish, sending, permissionId, permission, outcome: () => outcome };
 }
 afterEach(async () => {
   for (const stop of cleanup.splice(0)) await stop();
@@ -90,9 +91,9 @@ describe('ACP meaningful progress and human wait', () => {
     const h = await setup(); const first = h.permission('first'); const second = h.permission('second');
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.turn.cancel).not.toHaveBeenCalled(); expect(h.outcome()).toBe('pending');
-    await h.adapter.resolvePermission('first', true); expect(await first).toEqual({ outcome: 'allow_once' });
+    await h.adapter.resolvePermission(h.permissionId('first'), true); expect(await first).toEqual({ outcome: 'allow_once' });
     await vi.advanceTimersByTimeAsync(5_000); expect(h.turn.cancel).not.toHaveBeenCalled();
-    await h.adapter.resolvePermission('second', approved); expect(await second).toEqual({ outcome: approved ? 'allow_once' : 'reject_once' });
+    await h.adapter.resolvePermission(h.permissionId('second'), approved); expect(await second).toEqual({ outcome: approved ? 'allow_once' : 'reject_once' });
     await vi.advanceTimersByTimeAsync(999); expect(h.turn.cancel).not.toHaveBeenCalled();
     h.push({ type: 'text_delta', text: approved ? 'continued after approval' : 'permission declined' });
     await vi.advanceTimersByTimeAsync(0); h.finish(); await h.sending;
@@ -105,7 +106,7 @@ describe('ACP meaningful progress and human wait', () => {
     expect(await decision).toEqual({ outcome: 'reject_once' });
     h.finish({ status: 'cancelled', stopReason: 'cancelled' }); await stopping; await h.sending;
     expect(vi.getTimerCount()).toBe(0);
-    expect(await h.adapter.resolvePermission('pending', true)).toBe(false);
+    expect(await h.adapter.resolvePermission(h.permissionId('pending'), true)).toBe(false);
   });
 
   it('settles timeout only after the same stream and cancelled prompt result finish', async () => {

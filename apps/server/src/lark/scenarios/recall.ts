@@ -37,7 +37,7 @@ export function materialEntries(materialPrompt: string | undefined): Array<{ lab
 const monthDay = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' });
 
 /** 回到那一轮所在话题的链接：话题里用飞书 applink（手机可直接打开）；不在话题里时只能给 Web 详情页。 */
-function recallUrl(saved: PersistedLarkCardTask, sessionId: string, brand?: 'feishu' | 'lark', webBaseUrl?: string) {
+export function recallUrl(saved: PersistedLarkCardTask, sessionId: string, brand?: 'feishu' | 'lark', webBaseUrl?: string) {
   if (saved.thread_id?.trim()) {
     const url = new URL(`https://${brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn'}/client/thread/open`);
     for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, saved.chat_id);

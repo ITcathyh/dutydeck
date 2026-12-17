@@ -1,12 +1,13 @@
 import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
-import { parseLarkSourceId, serialByKey, type PolicyAction, type Session, type TaskRecord } from '@dutydeck/shared';
+import { parseLarkSourceId, serialByKey, supportsRemoteApproval, type PolicyAction, type Session, type TaskRecord } from '@dutydeck/shared';
 import { isRunnable } from '../../ci/common.js';
 import { eventsForRuntimeTask, terminalTaskStates } from '../cards/task-events.js';
 import { renderLarkResultElements } from '../cards/renderer.js';
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { larkCommandEcho } from '../commands/commands.js';
-import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
+import { larkExecutionConfirmed, larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
+import { LarkServiceError } from '../../bots/errors.js';
 import { larkCardChannel, larkTaskTitle, relaunchRetainedKey, relaunchRetainedPrefix } from './core.js';
 import type { LarkGroup } from './coordinator.js';
 import { explicitFinalContext, readExplicitFinal } from '../delivery/explicit-final.js';
@@ -16,10 +17,12 @@ import type { LarkMessageEvent } from '../listener/listener.js';
 import { validateLarkLaunchOptions, type LarkLaunchOptions } from '../session/new-session.js';
 import { parseCardTask } from './persisted-card-task.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
-import { findPersistedLarkSession, larkSessionConfigKey, larkSessionMatchesScope, larkSourceId, listPersistedLarkSessions, resolveLarkSession } from '../session/resolver.js';
+import { findPersistedLarkSession, larkGroupKey, larkSessionConfigKey, larkSessionMatchesScope, larkSourceId, listPersistedLarkSessions, resolveLarkSession } from '../session/resolver.js';
+import { larkForkReviewExpired, prepareLarkFork, type LarkForkReview } from '../session/fork.js';
+import { sha256Hex } from '../../platform/hash.js';
 
 interface RoutingDependencies {
-  core: Pick<CoordinatorParts['core'], 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'requireExecution'>;
+  core: Pick<CoordinatorParts['core'], 'currentAccess' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'requireExecution'>;
   reconcile: Pick<CoordinatorParts['reconcile'], 'relaunchBlockedSession'>;
   runner: Pick<CoordinatorParts['runner'], 'failPendingInbox'>;
 }
@@ -39,6 +42,38 @@ export class LarkSessionRouting {
   async findScopeSession(config: StoredLarkConfig, event: LarkMessageEvent, scopeId: string, group: LarkGroup) {
     const session = await findPersistedLarkSession(this.state.runtime, config, event.chatId, event.chatType, scopeId, this.state.cardMappings);
     return session && !group.retiredSessionIds?.has(session.id) ? session : undefined;
+  }
+
+  async forkReviewPlan(appId: string, event: LarkMessageEvent, sessionId: string, scopeId: string, agentId: string) {
+    const store = this.state.workflowOptions.store;
+    const base = await readLarkConfig(store, appId);
+    const actorId = event.senderOpenId;
+    if (!base?.listening || !larkExecutionConfirmed(base) || !actorId || this.state.stopped) throw new Error(larkForkReviewExpired);
+    const { chatId, chatType } = event;
+    const config = chatType === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(base, chatId) : base;
+    await this.parts.core.requireExecution('session', 'task.create');
+    if (!await this.parts.core.currentAccess(config, chatId, chatType, actorId, 'task.create', undefined, actorId)) throw new Error(larkForkReviewExpired);
+    const { runtime } = this.state;
+    const plan = await prepareLarkFork({ config, event, sessionId, runtime, validateNewSession: this.validateNewSession.bind(this),
+      isTaskOperatorAllowed: this.parts.core.isTaskOperatorAllowed.bind(this.parts.core), larkTaskOrigin: this.parts.core.larkTaskOrigin.bind(this.parts.core) }, { agentId }, true);
+
+    const agent = (await runtime.listAgents?.())?.find(item => item.id === agentId);
+    const permissionMode = larkPermissionMode(config);
+    if (!agent || runtime.getAgentAvailability?.(agentId)
+      || permissionMode !== 'full-trust' && agent.protocol === 'pty-cli' && !supportsRemoteApproval({ ...agent, protocol: agent.protocol })) throw new Error(larkForkReviewExpired);
+    const sourceId = larkSourceId(config, chatId, chatType, scopeId);
+    if (plan.source.source !== 'lark' || plan.source.sourceId !== sourceId || await store.get(relaunchRetainedKey(appId, sessionId))) throw new Error(larkForkReviewExpired);
+    const group = this.state.groups.get(larkGroupKey(event, scopeId, appId));
+    if (group?.retiredSessionIds?.has(sessionId) || group?.sessionId && group.sessionId !== sessionId) throw new Error(larkForkReviewExpired);
+
+    const model = plan.launchOptions.model ?? agent.model;
+    const reasoningEffort = plan.launchOptions.reasoningEffort ?? agent.reasoningEffort;
+    // Persist the effective choice. A later recheck also detects changes to the selected Agent's defaults.
+    const launchOptions = { ...plan.launchOptions, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) };
+    const revision = sha256Hex(JSON.stringify([sourceId, plan.sourceTaskId, actorId, launchOptions,
+      agent.name, agent.protocol, agent.adapterId, agent.model, agent.reasoningEffort, permissionMode, config.revision]));
+    const proof: LarkForkReview = { scopeId, sourceTaskId: plan.sourceTaskId, actorId, agentId, revision, permissionMode };
+    return { config, plan: { ...plan, launchOptions }, agent, model, permissionMode, proof };
   }
 
   /**
@@ -129,7 +164,8 @@ export class LarkSessionRouting {
       await this.parts.core.requireExecution('session', action);
       if (config.managedGroup) {
         const decision = await this.state.groupManager?.authorize(config.appId, event.chatId, event.senderOpenId, action);
-        if (!decision?.allowed) throw new Error(decision?.reason ?? '当前账号没有修改会话目录、Agent 或模型的权限。');
+        if (!decision?.allowed) throw new LarkServiceError(decision?.code ?? 'LARK_LAUNCH_OPTIONS_DENIED',
+          decision?.reason ?? '当前账号没有修改会话目录、Agent 或模型的权限。', 403);
       }
     }
     const agents = await this.state.runtime.listAgents?.();
@@ -213,7 +249,7 @@ export class LarkSessionRouting {
   }
 
   /** 从当前聊天有权读取的记录冻结交接，不调用模型，不扩展到无界事件历史。 */
-  async newSessionHandoff(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string | undefined, tasks: TaskRecord[], note: string, nativeContextCopied = false) {
+  async newSessionHandoff(config: StoredLarkConfig, event: LarkMessageEvent, sessionId: string | undefined, tasks: TaskRecord[], note: string, nativeContextCopied = false, publishedOnly = false) {
     const session = sessionId ? await this.state.runtime.getSession(sessionId) : undefined;
     if (sessionId) {
       const source = session?.sourceId ? parseLarkSourceId(session.sourceId) : undefined;
@@ -228,6 +264,28 @@ export class LarkSessionRouting {
     const visible: TaskRecord[] = [];
     for (const task of ordered) {
       if (await this.parts.core.isTaskOperatorAllowed(config, event, task, 'task.view_result')) visible.push(task);
+    }
+    if (publishedOnly) {
+      const byTask = new Map((await this.state.cardMappings.list(larkCardChannel(config.appId))).flatMap(mapping => {
+        if (mapping.sessionId !== sessionId || mapping.externalId.startsWith('confirmation_')) return [];
+        let saved: ReturnType<typeof parseCardTask>;
+        try { saved = parseCardTask(mapping.extra ?? '{}'); } catch { return []; }
+        return saved.app_id === config.appId && saved.chat_id === event.chatId
+          && saved.chat_type === event.chatType && saved.sender_open_id === event.senderOpenId
+          && saved.runtime_task_id
+          ? [[saved.runtime_task_id, saved] as const] : [];
+      }));
+      const shown = visible.flatMap(task => {
+        const saved = byTask.get(task.id);
+        if (!saved) return [];
+        const published = saved.final_delivery_state === 'delivered' && saved.final_message_id
+          ? (saved.final_elements ?? (saved.final_message_id === saved.card_message_id ? saved.last_successful_elements : undefined)) : undefined;
+        const result = published?.find(item => item.element_id === 'final_output')?.content;
+        return [{ title: saved.task_name, status: task.status, taskId: task.id, attemptId: task.currentAttemptId, ...(typeof result === 'string' ? { result } : {}) }];
+      });
+      const recent = shown.filter(task => terminalTaskStates.has(task.status)).slice(-3);
+      return formatLarkHandoff({ ...source, turns: recent, index: shown.filter(task => !recent.includes(task)), taskTotal: shown.length,
+        goal: shown[0]?.title, goalSource: shown[0], note: '', ...(cwd ? { cwd, git: await readGitSnapshot(cwd) } : {}) });
     }
     const recent = visible.filter(task => terminalTaskStates.has(task.status)).slice(-3);
     const other = visible.filter(task => !recent.includes(task));
@@ -260,7 +318,7 @@ export class LarkSessionRouting {
       const next = start >= 0 ? window.findIndex((item, index) => index > start && item.type === 'text' && (item.data as any)?.role === 'user' && (item.data as any)?.taskId !== task.id) : -1;
       const events = start >= 0 ? eventsForRuntimeTask(window.slice(start, next < 0 ? undefined : next), task.id)
         .filter(item => (!item.taskId || item.taskId === task.id) && (!task.currentAttemptId || !item.attemptId || item.attemptId === task.currentAttemptId)) : [];
-      const elements = renderLarkResultElements(events);
+      const elements = renderLarkResultElements(events, { chatType: event.chatType });
       const explicit = await explicitFinal(task);
       const result = explicit ?? elements.find(element => element.element_id === 'final_output')?.content
         ?? elements.find(element => String(element.element_id ?? '').startsWith('execution_alert_'))?.content;

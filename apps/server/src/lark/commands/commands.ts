@@ -156,7 +156,7 @@ export function larkCommandCapabilities(runtime: unknown): LarkCommandCapabiliti
 // 命令注册表
 // ---------------------------------------------------------------------------
 
-export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke';
+export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'btw' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke';
 
 export interface LarkCommandDefinition {
   name: LarkCommandName;
@@ -203,8 +203,8 @@ export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
     unavailableReason: '开 PR 未配置：没有安装支持开 PR 的 CI 插件。安装方法：dutydeck plugin install <插件目录> --yes（仓库自带的 plugins/github 支持），再用 dutydeck plugin config 填好访问令牌，执行 dutydeck restart 生效。' },
   { name: 'tasks', workflow: async (ctx, input) => (await import('../handlers/workflow-commands.js')).tasks(ctx, input), summary: '查看允许访问的待处理任务、运行进度和最近结果', usage: '/tasks [页码]', mutating: false, requires: c => c.tasks === true, unavailableReason: '当前机器人无法查询任务列表，/tasks 已停用。' },
   { name: 'answer', workflow: async (ctx, input) => (await import('../handlers/workflow-commands.js')).answer(ctx, input), summary: '回答 Agent 的问题并继续原任务', usage: '/answer <问题编号> <回答>', mutating: true, requires: c => c.answer === true, unavailableReason: '当前机器人无法接收问题回答，/answer 已停用。' },
-  { name: 'approve', workflow: async (ctx, input) => (await import('../handlers/workflow-commands.js')).approve(ctx, input), summary: '批准卡片上的本次工具调用', usage: '/approve <请求编号>', mutating: true, requires: c => c.approval === true, unavailableReason: '当前机器人无法处理工具调用审批，/approve 已停用。' },
-  { name: 'reject', workflow: async (ctx, input) => (await import('../handlers/workflow-commands.js')).reject(ctx, input), summary: '拒绝卡片上的本次工具调用', usage: '/reject <请求编号>', mutating: true, requires: c => c.approval === true, unavailableReason: '当前机器人无法处理工具调用审批，/reject 已停用。' },
+  { name: 'approve', workflow: async (ctx, input) => (await import('../handlers/workflow-commands.js')).approve(ctx, input), summary: '引用原审批卡批准本次工具调用', usage: '/approve', mutating: true, requires: c => c.approval === true, unavailableReason: '当前机器人无法处理工具调用审批，/approve 已停用。' },
+  { name: 'reject', workflow: async (ctx, input) => (await import('../handlers/workflow-commands.js')).reject(ctx, input), summary: '引用原审批卡拒绝本次工具调用', usage: '/reject', mutating: true, requires: c => c.approval === true, unavailableReason: '当前机器人无法处理工具调用审批，/reject 已停用。' },
   // 会话记忆跨话题、跨 /new、跨重启生效：同一机器人的所有群共享一份，每个私聊各自一份。
   { name: 'remember', execute: async ctx => (await import('../handlers/memory.js')).handleRemember(ctx), summary: '把一条事实、偏好或约定保存为长期记忆（私聊各自独立；群聊的记忆范围按 bot 配置：各群共享或按群隔离），之后每轮任务都会带给 Agent', usage: '/remember <内容>', mutating: true, requires: c => c.memory === true, unavailableReason: '当前服务没有会话记忆存储，/remember 已停用。' },
   { name: 'memory', execute: async ctx => (await import('../handlers/memory.js')).handleMemory(ctx), summary: '查看当前可见的记忆及其编号、后台提取与整理状态', usage: '/memory；/memory consolidate；/memory ignore 描述；/memory ignore list；/memory ignore remove 编号', mutating: false, requires: c => c.memory === true, unavailableReason: '当前服务没有会话记忆存储，/memory 已停用。' },
@@ -228,6 +228,14 @@ export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
     mutating: false,
     requires: capabilities => capabilities.getSession,
     unavailableReason: '当前 Dutydeck 运行时无法读取会话状态（缺少 getSession），/status 给不出真实状态，已停用。'
+  },
+  {
+    name: 'btw',
+    summary: '查询本轮公开进度、等待原因或后台工作，不改变任务',
+    usage: '/btw [问题]',
+    mutating: false,
+    requires: capabilities => capabilities.getTasks && capabilities.getSession,
+    unavailableReason: '当前无法核对执行中的任务，暂不支持旁问。'
   },
   {
     name: 'cancel', execute: async ctx => (await import('../handlers/task-commands.js')).handleCancel(ctx),
@@ -283,7 +291,7 @@ export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
     name: 'steer', execute: async ctx => (await import('../handlers/task-commands.js')).handleSteer(ctx),
     // 诚实边界：只有支持插话的 ACP Agent 才能把内容送进正在执行的这一轮（injectQueued）；
     // 明确未投递时可把排队中的一轮提到队首（steerQueued）；投递未知时保留恢复状态，回执按实际结果写。
-    summary: '把一条内容插进正在执行的这一轮；Agent 不支持插话时排到队首并中断这一轮',
+    summary: '把一条内容插进正在执行的这一轮；Agent 不支持插话时提到队首并请求中断同一轮',
     usage: '/steer <内容>',
     mutating: true,
     requires: capabilities => capabilities.dispatch && capabilities.steerQueued === true,
@@ -478,7 +486,7 @@ const denyNotAllowlisted = (name: string) =>
   `当前账号不在机器人白名单中，无法执行 /${name}。请联系机器人管理员把你加入白名单后重试。`;
 
 /** 改权限、改会话记忆、回答或审批工具调用、发布应用：受信机器人也不能执行。 */
-const humanOnlyCommands: ReadonlySet<LarkCommandName> = new Set(['grant', 'revoke', 'repair', 'answer', 'approve', 'reject', 'remember', 'forget']);
+const humanOnlyCommands: ReadonlySet<LarkCommandName> = new Set(['btw', 'grant', 'revoke', 'repair', 'answer', 'approve', 'reject', 'remember', 'forget']);
 
 const denyBotOperator = (name: string) =>
   `不受信的协作机器人不能执行 /${name}：改变会话状态的命令仅限白名单内的人类成员和受信机器人（在本机器人的机器人白名单里，或是同一 Dutydeck 托管、在本群开了群工具的机器人）。请改由人工在飞书中发送该命令。`;

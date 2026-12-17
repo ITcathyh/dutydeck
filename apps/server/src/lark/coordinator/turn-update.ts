@@ -1,3 +1,6 @@
+import { withAgentHandoffs } from '../cards/agent-handoffs.js';
+import { readAgentHandoffs } from '../delivery/agent-handoff.js';
+import { toRecord } from './turn-record.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CoordinatorState } from './state.js';
 import type { planTerminalDelivery } from './terminal-plan.js';
@@ -14,7 +17,7 @@ import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
 import { renderLarkProcessElements } from '../cards/renderer.js';
 import { type LarkCardElement } from '../cards/renderer-errors.js';
 import { larkRedispatchCardNote } from './turn-redispatch.js';
-import { renderQueueSummaryElement, QUEUE_SUMMARY_ELEMENT_ID } from './queue-summary.js';
+import { readQueueSummary, QUEUE_SUMMARY_ELEMENT_ID } from './queue-summary.js';
 import { replayedRecoveryNote } from './recovery-notes.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import type { LarkTaskState, LarkTask } from './coordinator.js';
@@ -43,7 +46,7 @@ export interface TurnCardFrame {
 interface TurnUpdateInput {
   coordinator: CoordinatorState;
   parts: DispatchDependencies;
-  queuedTurns: Pick<LarkQueuedTurns, 'queuedTurnOptions' | 'queuedApprovalElements'>;
+  queuedTurns: Pick<LarkQueuedTurns, 'queuedTurnOptions'>;
   task: LarkTask;
   session: Session;
   config: StoredLarkConfig;
@@ -105,15 +108,23 @@ export async function updateTurnCard(
     }
   };
   await notifyRecovery();
+  // The notice uses the latest recovery state even when this queued frame cannot repaint the process card.
+  if (state === 'queued' && recovery && recovery.status !== 'queued') return { delivered: false };
   if (!task.cardMessageId || terminalPlan?.closeProcess === false || (!terminal && (silentProgress || task.progressFrozen))) {
     return { delivered: false } as CardUpdateOutcome;
   }
   if (frame.timer) { clearTimeout(frame.timer); frame.timer = undefined; }
-  let elements: LarkCardElement[] = boundLarkCardElements(renderLarkProcessElements(task.events, config, terminal));
+  const taskId = task.runtimeTaskId;
+  const cardId = task.cardMessageId;
+  const attemptId = task.events.at(-1)?.attemptId;
+  // 修补帧复用上次内容。只沿用本轮有确切归属的字段，不能把旧快照认成新尝试。
+  const identified = taskId && attemptId && state === 'running'
+    && task.events.every(item => item.taskId === taskId && item.attemptId === attemptId);
+  let elements: LarkCardElement[] = boundLarkCardElements(renderLarkProcessElements(task.events, config, terminal, event.chatType));
   const turnOptions = recovery && state === 'queued' ? await queuedTurns.queuedTurnOptions(task, recovery, queueTasks, queuedAhead).catch(error => {
     coordinator.log.warn({ error, taskId: task.id }, '读取排队卡的插队与审批信息失败，本帧按普通排队卡呈现'); return undefined;
   }) : undefined;
-  if (recovery) elements = turnOptions?.approval ? queuedTurns.queuedApprovalElements(task, turnOptions.approval.record, turnOptions.approval.markdown)
+  if (recovery) elements = turnOptions?.approval ? [{ tag: 'markdown', element_id: 'queued_approval', content: turnOptions.approval.markdown }]
     : [{ tag: 'markdown', element_id: 'task_recovery', content: recovery.markdown }];
   if (!terminal) {
     // 非终态帧固定追加三枚只 PATCH、不新消息的注记元素；终态帧一律不带。
@@ -127,17 +138,9 @@ export async function updateTurnCard(
     if (task.sessionId && (typeof coordinator.runtime.getQueuedTaskPrompts === 'function' || typeof coordinator.runtime.getTasks === 'function')) {
       try {
         const sessionId = task.sessionId;
-        const waiting = coordinator.runtime.getQueuedTaskPrompts
-          ? await coordinator.runtime.getQueuedTaskPrompts(sessionId)
-          : (await coordinator.runtime.getTasks(sessionId)).filter(item => item.status === 'queued');
-        // update('queued') 重绘时，摘要不把这张卡自己的排队任务算进去。
-        const queuedTasks = waiting.filter(item => item.id !== task.runtimeTaskId);
-        // 当前一轮停在审批上时，排队的都要等它处理完，摘要标题写明被审批阻塞。
-        const blockedByApproval = queuedTasks.length > 0 && (await coordinator.runtime.getPendingPermissions?.(task.sessionId) ?? []).length > 0;
-        const displayedTasks = await Promise.all(queuedTasks.map(async item => ({ id: item.id,
-          prompt: await parts.core.taskDisplayPrompt(config, event.chatId, sessionId, item) })));
-        const queueSummary = renderQueueSummaryElement(displayedTasks, { blockedByApproval });
-        if (queueSummary) frameNotes.push(queueSummary);
+        const { element } = await readQueueSummary(coordinator.runtime, sessionId,
+          item => parts.core.taskDisplayPrompt(config, event.chatId, sessionId, item));
+        if (element) frameNotes.push(element);
         // 排队卡上的审批说明跟着这里的心跳收：挡住它们的那条审批有了结果（或换了一条），就把这几张排队卡重绘成当前的样子。
         const showingApproval = [...coordinator.tasks.values()].filter(item => item !== task && item.sessionId === task.sessionId && item.state === 'queued' && item.queuedApproval);
         if (showingApproval.length) {
@@ -158,6 +161,11 @@ export async function updateTurnCard(
         ...frameNotes
       ];
     }
+  }
+  if (event.chatType === 'group' && task.runtimeTaskId && state !== 'queued') {
+    const agentHandoffs = await readAgentHandoffs(coordinator.workflowOptions.store, coordinator.runtime, toRecord(task), session.id, task.id)
+      .catch(error => { coordinator.log.warn({ error, taskId: task.id }, '读取交接回执失败'); return []; });
+    elements = withAgentHandoffs(elements, { agentHandoffs }, terminal);
   }
   if (task.launcherRecoveryNote) elements.push({ tag: 'markdown', element_id: 'launcher_recovery_note', content: LARK_LAUNCHER_RECOVERY_NOTE });
   let awaitingAnswer = false;
@@ -187,17 +195,30 @@ export async function updateTurnCard(
   const outcome = await processCard!.update({
     ...cardContext,
     cardKind: 'process',
+    ...(state === 'running' && event.senderType === 'user' && event.senderOpenId && typeof coordinator.runtime.getTasks === 'function'
+      && typeof coordinator.runtime.getAcceptedTask === 'function' && taskId ? { sideQuestionHelp: true } : {}),
+    ...(identified ? { onPublishedProgress: (progress: import('../api/types.js').PublishedProgress, repaired?: boolean) => {
+      if (turnObsolete() || task.runtimeTaskId !== taskId || task.cardMessageId !== cardId) return;
+      const previous = task.publishedProgress;
+      if (repaired && (previous?.taskId !== taskId || previous.cardId !== cardId
+        || previous.turn !== currentTurn || previous.attemptId !== attemptId)) return;
+      task.publishedProgress = { taskId, attemptId, cardId, turn: currentTurn, at: new Date().toISOString(),
+        ...(!repaired ? progress : Object.fromEntries(Object.entries(progress).filter(([key, value]) =>
+          previous?.[key as keyof typeof progress] === value))) };
+    } } : {}),
     messageId: task.cardMessageId!,
     permissionMode: larkPermissionMode(config),
     state,
     ...(terminal && deferredConfirmationId(task.events, task.runtimeTaskId ?? task.id) ? { statusLabel: '等待确认' } : recovery ? { statusLabel: recovery.label } : task.state === 'interrupting' ? { statusLabel: '等待停止确认', actionState: 'interrupting' as const } : compacting ? { statusLabel: '正在压缩历史上下文' } : stalled ? { statusLabel: '可能卡住' } : {}),
+    ...(state === 'running' && task.quotaSwitch?.turn === currentTurn ? { statusLabel: '原任务限流，尚未交接' } : {}),
     ...(awaitingAnswer ? { awaitingAnswer: true } : {}),
     taskId: task.id,
     taskName: taskTitle,
-    elapsedSeconds: (Date.now() - task.startedAt!) / 1_000,
+    // Receipt time includes preparation before the task entered the durable queue.
+    elapsedSeconds: state === 'queued' ? 0 : (Date.now() - task.startedAt!) / 1_000,
     ...(state === 'queued' && queuedAhead !== undefined ? { queuePosition: queuedAhead + 1 } : {}),
     // 卡住、排队受阻、待核对时用时不再累加，卡上改写「停在 HH:MM」：停在最后一次有动静的时刻。
-    ...(recovery || stalled ? { stoppedAt: task.events.at(-1)?.timestamp ?? task.startedAt } : {}),
+    ...((recovery && state !== 'queued') || stalled ? { stoppedAt: task.events.at(-1)?.timestamp ?? task.startedAt } : {}),
     sessionId: task.sessionId,
     // 按钮能力按 runtime 实际状态注入。终态同样按能力表渲染，而不是一刀切 readOnly：
     // 失败/中断的这张卡就是用户唯一的入口，重试必须留在上面。

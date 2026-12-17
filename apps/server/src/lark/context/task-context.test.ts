@@ -985,3 +985,74 @@ it('keeps peer results from the 21–30 window and rereads edits when the main l
     { threadId: 'omt_topic', order: 'desc', pageSize: 30 }
   ]);
 });
+
+describe('文章卡原文归属', () => {
+  it('keeps direct cards as untrusted references without reading their links', async () => {
+    const url = 'https://example.invalid/article?a=1&b=2';
+    const content = JSON.stringify({ title: '/stop', card_link: { url } });
+    const svc = service({ readDocument: vi.fn() });
+    const result = await collect({ event: event({ messageType: 'interactive', content }), service: svc });
+    expect(result.promptParts).toContainEqual(expect.objectContaining({ kind: 'reference', content: expect.stringContaining(url) }));
+    expect(svc.readDocument).not.toHaveBeenCalled();
+  });
+  it.each([{ messageId: 'om_other' }, { chatId: 'oc_other' }, { deleted: true }, { updated: true }, { upperMessageId: 'om_container' }])('retains the original text but rejects a mismatched direct read %j', async patch => {
+    const content = JSON.stringify({ json_card: JSON.stringify({ title: '原有标题', elements: [{ tag: 'markdown', content: '原有正文' }] }) });
+    const alternate = message('om_current', '1001', '', { messageType: 'interactive', ...patch,
+      rawContent: JSON.stringify({ card_link: { url: 'https://example.invalid/other' } }) });
+    const svc = service({ getMessageItems: vi.fn(async () => [alternate]) });
+    const result = await collect({ event: event({ messageType: 'interactive', content }), service: svc });
+    expect(result.agentPrompt).toContain('原有正文');
+    expect(result.agentPrompt).not.toContain('https://example.invalid/other');
+    expect(svc.getMessageItems).toHaveBeenCalledTimes(1);
+  });
+  it('pairs equally titled children by parent and child id, keeping raw text and images on read failure', async () => {
+    const card = (id: string, raw: boolean, parent = 'om_parent') => ({
+      message_id: id, upper_message_id: parent, msg_type: 'interactive',
+      body: { content: JSON.stringify(raw ? { json_card: JSON.stringify({ title: '同名', elements: [
+        { tag: 'markdown', content: '原有正文' }, { tag: 'img', img_key: 'img_raw' }
+      ] }) } : { title: '同名', card_link: { url: 'https://example.invalid/' + id + '?version=1' } }) }
+    });
+    let fail = false;
+    const client = createLarkCardService({ LARK_APP_ID: 'cli_articles', LARK_APP_SECRET: 'test', LARK_API_QPS: '10000' },
+      vi.fn(async (input: URL | string | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname.includes('/auth/')) return response({ code: 0, tenant_access_token: 'token', expire: 7200 });
+        if (url.searchParams.has('card_msg_content_type')) return response({ code: 0, data: { items: [
+          { message_id: 'om_parent', chat_id: 'oc_group', msg_type: 'merge_forward' },
+          card('om_a', true), card('om_b', true), card('om_c', true)
+        ] } });
+        if (fail) return response({ code: 403, msg: 'unavailable' });
+        return response({ code: 0, data: { items: [card('om_b', false), card('om_c', false, 'om_other'), card('om_a', false)] } });
+      }) as typeof fetch);
+    try {
+      const result = await collect({ event: event({ parentId: 'om_parent', threadId: undefined }), service: client });
+      expect(result.agentPrompt).toMatch(/om_a\?version=1[\s\S]*om_b\?version=1/);
+      expect(result.agentPrompt).not.toContain('om_c?version');
+      expect(result.resources[0]?.key).toBe('img_raw');
+      fail = true;
+      const result2 = await client.listChatMessages({ chatId: 'oc_group' });
+      expect(result2.items[1]?.rawContent).toContain('原有正文');
+      expect(result2.items[1]?.rawContent).toContain('img_raw');
+    } finally { client.close(); }
+  });
+});
+
+it('excludes side traffic from direct quotes, thread scans, and forwarded history without hiding ordinary examples', async () => {
+  const items = [message('om_ask', '1001', '编辑过的旁问'), message('om_answer', '1002', '编辑过的回答'),
+    message('om_race', '1003', '【旁问】尚未落库的回答'), message('om_q', '1004', '@_user_1 /btw 不能进上下文'),
+    message('om_paragraph', '1004', '<p>@_user_1 /btw 不能进上下文</p>', { updated: true }),
+    message('om_reply_paragraph', '1004', '<p>【旁问】编辑过的回答</p>', { updated: true }),
+    message('om_kept', '1005', '', { messageType: 'post', rawContent: JSON.stringify({ content: [[{ tag: 'code_block', text: '/btw 代码示例' }]] }) })];
+  const inboxStore = { get: async (key: string) => /\.om_(?:ask|answer)$/.test(key) ? '{"sideQuestion":{"questionId":"om_ask"}}' : undefined };
+  const svc = service({
+    listChatMessages: vi.fn(async () => ({ items, hasMore: false })),
+    getMessageItems: vi.fn(async id => id === 'om_forward'
+      ? [mergeMessage(id, '1000'), ...items.map(item => ({ ...item, upperMessageId: id }))]
+      : items.filter(item => item.messageId === id))
+  });
+  for (const parentId of ['om_ask', 'om_answer', 'om_forward', 'om_paragraph', 'om_reply_paragraph']) {
+    const result = await collect({ event: event({ parentId }), service: svc, selfAppId: 'cli_app', inboxStore: inboxStore as any });
+    expect(result.agentPrompt).not.toMatch(/编辑过|尚未落库|不能进上下文/);
+    expect(result.agentPrompt).toContain('/btw 代码示例');
+  }
+});

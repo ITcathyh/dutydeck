@@ -15,10 +15,10 @@ export interface LarkExecution {
   send(id: string, prompt: string, agentPrompt?: string, riskPolicy?: ToolRiskPolicy, actorId?: string): Promise<unknown>;
   dispatch?(id: string, prompt: string, mode?: 'queue' | 'interrupt', agentPrompt?: string, riskPolicy?: ToolRiskPolicy, actorId?: string, idempotencyKey?: string, skillRequests?: string[], supplied?: import('@dutydeck/shared').TaskRequestV1, idleCompactHours?: number, promptParts?: import('@dutydeck/shared').PromptPart[], permissionMode?: PermissionMode): Promise<{ id: string; status: string; queuedAhead?: number; replayed?: boolean }>;
   dispatchRequest?: import('@dutydeck/runtime').DutydeckRuntime['dispatchRequest'];
-  interrupt(id: string, expectedTaskId?: string, actor?: string): Promise<unknown>;
+  interrupt(id: string, expectedTaskId?: string, actor?: string, operationId?: string, expectedAttemptId?: string): Promise<{ interrupted?: boolean } | void>;
   cancelQueued?(id: string, taskId: string, actorId?: string): Promise<unknown>;
   /** 把排队中的一轮提到队首（会中断当前正在执行的那一轮）。/queue top 与 /steer 的唯一原语。 */
-  steerQueued?(id: string, taskId: string, actorId?: string): Promise<unknown>;
+  steerQueued?: import('@dutydeck/runtime').DutydeckRuntime['steerQueued'];
   /** ACP 插话结果包含持久任务状态；reconcile_required 表示投递未知，不能自动重发。 */
   injectQueued?(id: string, taskId: string, actorId?: string, operationId?: string, expectedTarget?: { taskId: string; attemptId?: string }): Promise<{ task: TaskRecord; outcome: string; error?: string; target?: { taskId: string; attemptId: string } }>;
   runVerification?(id: string, input: VerificationCommandInput, actorId?: string): Promise<VerificationResponse>;
@@ -59,7 +59,7 @@ export interface LarkQueries {
   getSessionTaskReport?(id: string): Promise<import('@dutydeck/shared').TaskReport | undefined>;
   getTask?(sessionId: string, taskId: string): Promise<TaskRecord | undefined>;
   getTasks?(id: string): Promise<TaskRecord[]>;
-  getQueuedTaskPrompts?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'prompt'>>>;
+  getQueuedTaskPrompts?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'prompt'> & { firstQueuedAt?: string }>>;
   getInboxTasks?(id: string): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>>;
   getEvents?(id: string, afterSequence?: number): Promise<AgentEvent[]>;
   /** 某一次执行（attempt）的事件数与活动时间，按 attempt 索引读，不读整段会话历史。 */

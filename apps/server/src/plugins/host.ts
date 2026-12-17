@@ -249,7 +249,8 @@ export class PluginHost {
         if (!builtin && builtinNames.has(entry.name)) throw new Error(`和内置插件 ${entry.name} 同名，没有加载；卸载后改名重新安装`);
         const quarantine = quarantinable ? readPluginQuarantine(this.store.pluginsDir, entry.name) : undefined;
         if (quarantine) throw new Error(`${quarantineDetail(quarantine)}；${quarantineRemedy(entry.name)}`);
-        const plugin = await loadPluginDirectory(root);
+        const plugin = builtin || validation ? await loadPluginDirectory(root)
+          : await this.store.loadActiveDirectory(entry.name, entry as PluginLockEntry);
         if (plugin.manifest.name !== entry.name) throw new Error(builtin ? `内置插件目录 ${entry.name} 里的插件名是 ${plugin.manifest.name}，两者必须一致` : `目录里的插件名是 ${plugin.manifest.name}，与锁文件记录的 ${entry.name} 不一致`);
         if (plugin.manifest.host?.api && !isHostApiCompatible(plugin.manifest.host.api)) throw new Error(`宿主 API ${plugin.manifest.host.api} 不兼容当前版本`);
         for (const [dependency, range] of Object.entries(plugin.manifest.dependencies ?? {})) {

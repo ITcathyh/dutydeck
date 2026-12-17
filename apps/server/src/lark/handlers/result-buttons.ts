@@ -1,3 +1,4 @@
+import { processReplyCandidate } from '../delivery/result-route.js';
 import { isTerminalTaskStatus } from '@dutydeck/shared';
 import { createHash } from 'node:crypto';
 import { readLarkConfig } from '../../bots/config.js';
@@ -40,11 +41,11 @@ export const exportTrace: CallbackHandler = async (ctx, { workflow, operatorOpen
         // incomplete old turn must not export a later user's records.
         const end = events.findIndex((item, index) => index > start && (item.type === 'text' && (item.data as any)?.role === 'user'
           || item.type === 'task' && (item.data as any)?.task?.id === task.id && isTerminalTaskStatus((item.data as any)?.task?.status)));
-        const text = renderLarkRecordExport(events.slice(start + 1, end < 0 ? undefined : end));
+        const text = renderLarkRecordExport(events.slice(start + 1, end < 0 ? undefined : end), saved.chat_type ?? 'group');
         const current = await readLarkConfig(ctx.store, config.appId);
         if (!current?.listening || !await ctx.currentAccess(current, saved.chat_id, saved.chat_type ?? 'group', operatorOpenId, 'task.view_result', mapping.sessionId, saved.sender_open_id)) return;
         const key = `trace_${createHash('sha256').update([config.appId, task.id, text].join('\0')).digest('hex').slice(0, 40)}`;
-        await sendLarkFile(ctx.service, { chatId: saved.chat_id,
+        await sendLarkFile(ctx.service, { chatId: saved.chat_id, ...processReplyCandidate(saved, config.appId),
           replyMessageId: saved.reply_message_id ?? saved.card_message_id, replyInThread: saved.reply_in_thread }, {
           data: Buffer.from(text, 'utf8'), filename: '公开执行记录.md', idempotencyKey: key
         }, ctx.log, ctx.store);

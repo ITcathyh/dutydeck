@@ -1497,17 +1497,17 @@ export class DutydeckRuntime {
       return task;
     });
   }
-  steerQueued(id: string, taskId: string, actorId?: string, expectedRevision?: number, operationId = makeId('promote')) { return this.steering.steerQueued(id, taskId, actorId, expectedRevision, operationId); }
+  steerQueued(id: string, taskId: string, actorId?: string, expectedRevision?: number, operationId = makeId('promote'), expectedTarget?: AttemptRef | null) { return this.steering.steerQueued(id, taskId, actorId, expectedRevision, operationId, expectedTarget); }
   /** 插话：先持久记录投递意图；没有明确回执时禁止普通队列重发。 */
   injectQueued(id: string, taskId: string, actorId?: string, operationId = makeId('steering'), expectedTarget?: { taskId: string; attemptId?: string }): Promise<SteeringResult> { return this.steering.injectQueued(id, taskId, actorId, operationId, expectedTarget); }
   /** Persist the confirmation handoff before returning it; ACK later cancels only this original turn. */
   deferTurn(id: string, expectedTaskId: string, askId: string, stop: boolean, expectedAttemptId: string) { return this.steering.deferTurn(id, expectedTaskId, askId, stop, expectedAttemptId); }
-  async interrupt(id: string, expectedTaskId?: string, actorId?: string, operationId = makeId('interrupt')) {
+  async interrupt(id: string, expectedTaskId?: string, actorId?: string, operationId = makeId('interrupt'), expectedAttemptId?: string) {
     return this.scoped(id, async () => {
       const { session } = await this.active(id);
       const token = this.mutations.attempts.get(id), ref = token && this.mutations.attemptRefs.get(token);
       if (!ref) return { interrupted: false, reason: 'no_active_attempt', state: 'idle' as const };
-      if (expectedTaskId && expectedTaskId !== ref.taskId) throw new RuntimeError('TASK_NOT_ACTIVE', 'The requested task is no longer active', 409);
+      if (expectedTaskId && expectedTaskId !== ref.taskId || expectedAttemptId && expectedAttemptId !== ref.attemptId) throw new RuntimeError('TASK_NOT_ACTIVE', 'The requested task is no longer active', 409);
       await this.mutations.write(id, async () => this.wake(this.bound().recordInterruptIntent(this.attemptFence(ref), { operationId, actor: this.actor(session, actorId) })));
       if (this.mutations.attempts.get(id) === token) await this.interruptOwnedAttempt(ref, operationId);
       await clearTaskReportSafely(this.repos.config, ref.taskId);

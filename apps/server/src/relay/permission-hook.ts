@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { permissionDisplayText, type DriverPermissionDecision, type PermissionRequestData, type Session } from '@dutydeck/shared';
+import { canApproveOperation, permissionOperation, permissionDisplayText, type DriverPermissionDecision, type PermissionRequestData, type Session } from '@dutydeck/shared';
 import { RelayError, RelayHttpClient, relayPermissionHookTimeoutSeconds, type RelayClientOptions } from '@dutydeck/relay';
 
 /**
@@ -41,15 +41,32 @@ export function claudePermissionFacts(payload: Record<string, unknown>, env: Nod
   const clean = (value: unknown) => permissionDisplayText(value, secrets);
   const toolName = clean(payload.tool_name).slice(0, 200);
   const input = object(payload.tool_input) ? payload.tool_input : {};
-  const resource = clean(input.file_path ?? input.notebook_path ?? input.url ?? input.pattern ?? input.query ?? input.path);
-  const command = clean(input.command);
-  const cwd = clean(payload.cwd);
+  // Grep's directory and pattern qualify one search. Read's offset and limit qualify one file.
+  // Only combine the original fields when all of them can be shown exactly.
+  let operationInput = payload.tool_input;
+  const visible = (value: unknown): value is string => typeof value === 'string' && !!value && !/[\r\n]/.test(value) && clean(value) === value;
+  let supported = true;
+  if (toolName === 'Grep') {
+    const { pattern, path, ...rest } = input;
+    supported = visible(pattern) && (path === undefined || visible(path)) && Object.keys(rest).every(key => key === 'description');
+    if (supported && path !== undefined) operationInput = { ...rest, pattern: `目录 ${JSON.stringify(path)}，匹配 ${JSON.stringify(pattern)}` };
+  } else if (toolName === 'Read') {
+    const { file_path, offset, limit, ...rest } = input;
+    supported = visible(file_path) && Object.keys(rest).every(key => key === 'description')
+      && (offset === undefined || typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0)
+      && (limit === undefined || typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0);
+    if (supported && (offset !== undefined || limit !== undefined)) {
+      operationInput = { ...rest, file_path: [JSON.stringify(file_path), ...(offset === undefined ? [] : [`起始行 ${offset}`]),
+        ...(limit === undefined ? [] : [`最多 ${limit} 行`])].join('，') };
+    }
+  }
+  const { disclosure, cwd, resource, command, commandExact } = permissionOperation('claude_permission_hook', claudeToolKind(toolName),
+    operationInput, secrets, undefined, payload.cwd);
   return {
-    toolName,
-    title: clean(input.description) || toolName,
-    ...(cwd ? { cwd } : {}),
-    ...(resource ? { resource } : {}),
-    ...(command ? { command, commandIsExact: typeof input.command === 'string' && command === input.command.trim() && !/[\r\n\x00-\x08\x0b-\x1f\x7f]/.test(input.command) } : {}),
+    toolName, title: clean(input.description) || toolName,
+    disclosure: toolName !== payload.tool_name ? 'hidden' : !supported && disclosure === 'complete' ? 'unsupported' : disclosure,
+    ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
+    ...(command ? { command, commandIsExact: commandExact === true } : {})
   };
 }
 
@@ -123,15 +140,19 @@ export class HookPermissionRequests {
     const session = await this.runtime.getSession(sessionId);
     if (!session || session.source !== 'lark' || session.permissionMode === 'full-trust') return { status: 'native' };
     const kind = claudeToolKind(toolName);
-    if (body.commandIsExact === true && exactCommand
-      && await this.runtime.autoApproveAgentCommand?.(sessionId, kind, exactCommand)) return { status: 'approved' };
-    // 与 ACP 的只读自动放行同一口径：只认读取与搜索，访问网络不算只读。
-    if (session.permissionMode === 'approve-reads' && (kind === 'read' || kind === 'search')) return { status: 'approved' };
-    const handle = this.runtime.requestDriverPermission(sessionId, {
-      title,
-      operation: { source: 'claude_permission_hook', kind, ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
-        ...(command ? { command, ...(body.commandIsExact === true && command === exactCommand?.trim() ? { commandExact: true as const } : {}) } : {}) },
-    });
+    const disclosure = body.toolName !== toolName || body.cwd !== cwd || body.resource !== resource || body.command !== command
+      ? 'hidden' : body.disclosure;
+    const operation: PermissionRequestData['operation'] = {
+      source: 'claude_permission_hook', kind, ...(cwd ? { cwd } : {}), ...(resource ? { resource } : {}),
+      ...(command ? { command, ...(body.commandIsExact === true && command === exactCommand ? { commandExact: true } : {}) } : {}),
+      ...(disclosure === 'complete' || disclosure === 'credentials' || disclosure === 'hidden' || disclosure === 'missing'
+        || disclosure === 'unsupported' || disclosure === 'truncated' ? { disclosure } : {})
+    };
+    if (canApproveOperation(operation)) {
+      if (operation.commandExact && exactCommand && await this.runtime.autoApproveAgentCommand?.(sessionId, kind, exactCommand)) return { status: 'approved' };
+      if (session.permissionMode === 'approve-reads' && (kind === 'read' || kind === 'search')) return { status: 'approved' };
+    }
+    const handle = this.runtime.requestDriverPermission(sessionId, { title, operation });
     if (!handle) return { status: 'native' };
     const id = randomUUID();
     this.pending.set(id, { sessionId, decision: handle.decision });

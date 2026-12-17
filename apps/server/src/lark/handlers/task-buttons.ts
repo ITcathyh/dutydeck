@@ -27,22 +27,24 @@ const steer: TaskButtonHandler = async (ctx, input) => {
   const action = input.action === 'steer_inject' ? 'steer_inject' : 'steer_promote';
   const sessionId = task.sessionId;
   const runtimeTaskId = task.runtimeTaskId;
-  if (!sessionId || !runtimeTaskId || !isLarkCardActionAvailable(action, {
+  const { capabilities, running } = await ctx.queuedSteerCapabilities(task);
+  if (!sessionId || !runtimeTaskId || actionStale() || !running || !input.target || input.target !== running.currentAttemptId || !isLarkCardActionAvailable(action, {
     state: task.state, taskId: task.id, turn: task.turn,
-    capabilities: { ...ctx.capabilitiesForTask(task), ...(await ctx.queuedSteerCapabilities(task)) }
+    capabilities: { ...ctx.capabilitiesForTask(task), ...capabilities }
   })) {
     return { type: 'warning', content: '这条已不在紧挨着当前这一轮的位置，无法插队；请发送 /status 查看最新状态' };
   }
   const actor = { ...task.event, senderOpenId: operatorOpenId };
-  const denial = await ctx.currentTurnInterruptDenial(effectiveConfig, actor, sessionId);
+  const denial = await ctx.currentTurnInterruptDenial(effectiveConfig, actor, sessionId, running);
   if (denial) return { type: 'warning', content: denial };
   void (async () => {
-    const steering = await ctx.steerQueuedTurn(effectiveConfig, actor, sessionId, { id: runtimeTaskId, status: 'queued' }, action === 'steer_inject' ? 'inject' : 'promote')
-      .catch(error => { ctx.log.warn({ error, taskId }, '排队卡插队失败'); return { steered: undefined, note: '插队没有成功：这条内容按正常顺序排队。' }; });
-    if (actionStale()) return;
+    const steering = await ctx.steerQueuedTurn(effectiveConfig, actor, sessionId, { id: runtimeTaskId, status: 'queued' }, action === 'steer_inject' ? 'inject' : 'promote',
+      { sessionId, taskId: running.id, attemptId: running.currentAttemptId })
+      .catch(error => { ctx.log.warn({ error, taskId }, '排队卡插队失败'); return { steered: undefined, promoted: undefined, note: '未能核对操作结果，请发送 /status 查看最新状态。' }; });
+    if (actionStale() || task.state !== 'queued' && task.state !== 'running') return;
     if (steering.steered) task.steered = steering.steered;
     task.steerNote = steering.note;
-    if (action === 'steer_promote') task.promoted = true;
+    if (steering.promoted) task.promoted = true;
     await task.requestUpdate?.(task.state === 'running' ? 'running' : 'queued').catch(() => undefined);
   })();
   return { type: 'success', content: action === 'steer_inject' ? '正在把这条插进当前这一轮' : '正在把这条提到队首' };
@@ -184,7 +186,8 @@ const retry: TaskButtonHandler = async (ctx, input) => {
         ...(task.inbox.request ? { request: { ...task.inbox.request, materialPrompt: task.retryMaterialPrompt ?? task.prompt } } : {}) });
     } catch (error) {
       if (!actionStale()) task.state = previousState;
-      return { type: 'warning', content: error instanceof Error ? error.message : '重试记录保存失败，请稍后重试' };
+      ctx.log.warn({ error, taskId: task.id }, '重试记录保存失败');
+      return { type: 'warning', content: task.event.chatType !== 'group' && error instanceof Error ? error.message : '重试记录保存失败，请稍后重试' };
     }
     if (actionStale()) return { type: 'warning', content: '任务已开始新一轮，请在最新的卡片上操作' };
     if (task.runtimeTaskId) await clearTaskReportSafely(ctx.store, task.runtimeTaskId);
@@ -196,7 +199,7 @@ const retry: TaskButtonHandler = async (ctx, input) => {
     // 过程更新或结果发送把旧消息 ID 写进新一轮。
     task.group.tail = task.group.tail.then(() => ctx.runTurn(task)).catch(error => {
       ctx.log.error({ error, chatId: task.event.chatId, messageId: task.event.messageId }, '重试飞书任务失败');
-      ctx.pushTaskError(task, `重试任务失败：${errorMessage(error)}`);
+      ctx.pushTaskError(task, task.event.chatType === 'group' ? '重试任务失败，请在有权访问的 Dutydeck Web 中查看诊断。' : `重试任务失败：${errorMessage(error)}`);
       task.state = 'failed';
       task.requestUpdate?.('failed', false).catch(() => undefined);
     });

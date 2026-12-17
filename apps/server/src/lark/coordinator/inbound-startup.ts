@@ -1,3 +1,4 @@
+import { watchHandoffReceipts } from '../delivery/agent-handoff.js';
 import type { CoordinatorState } from './state.js';
 import { LarkRiskApprovals, riskContinuationText, riskMessageId } from './risk-approvals.js';
 import { fromRecord } from './turn-record.js';
@@ -59,6 +60,12 @@ export class LarkInboundStartup {
 
   async initializeWorkflows(config: StoredLarkConfig) {
     this.state.reconcileConfig = config;
+    this.state.turnCleanups.add(watchHandoffReceipts(this.state.workflowOptions.store, config.appId, id => {
+      const task = this.state.tasks.get(id);
+      if (!task || terminalTaskStates.has(task.state)) this.parts.reconcile.scheduleReconcile();
+      else if (task.state === 'running') void task.requestUpdate?.('running')
+        .catch(error => this.state.log.warn({ error, taskId: id }, '交接状态将在下次进度更新时重试'));
+    }));
     this.parts.core.applyReminderSettings(config);
     this.parts.cards.registerTurnDiffReview(config.appId);
     this.calls.registerAgentCommandConfirm(config.appId);
@@ -131,7 +138,7 @@ export class LarkInboundStartup {
       && (saved.turn ?? 1) === turn
       && (!saved.card_message_id || !record.cardId || saved.card_message_id === record.cardId);
     if (mappingMatches && saved?.runtime_task_id === taskId && (live || terminalTaskStates.has(saved.state))) return;
-    const request = larkTurnRequest(sessionId, config.appId, event, turn, prompt);
+    const request = larkTurnRequest(sessionId, config.appId, event, turn, prompt, record);
     const accepted = this.parts.runner.readAcceptedTurn(request, taskId);
     const runtimeTask = accepted.task;
     if (runtimeTask && !['running', 'queued'].includes(runtimeTask.status)) return;
@@ -158,6 +165,7 @@ export class LarkInboundStartup {
     const task: LarkTask = Object.assign(restored ?? { id, config: effective, resources: [], events: [], sessionId, startedAt: Date.parse(runtimeTask.createdAt) }, {
       event: { ...event, replyMessageId: saved?.anchor_message_id ? restored?.event.replyMessageId : event.replyMessageId },
       prompt, group, inbox: adopted, state: 'queued' as const, turn: turn - 1, scopeId, epoch: group.epoch ?? 0,
+      ...(record.lineage?.review ? { launchOptions: record.request?.launchOptions } : {}),
       retryMaterialPrompt: restored?.retryMaterialPrompt ?? record.request?.materialPrompt, cardMessageId: restored?.cardMessageId ?? record.cardId,
       runtimeTaskId: taskId, fallbackNote: restored?.fallbackNote ?? record.fallbackNote, resumeTask: runtimeTask, restoring: true });
     this.state.tasks.set(id, task);
@@ -214,7 +222,9 @@ export class LarkInboundStartup {
     }
     try {
       if (record.state === 'unrouted') await this.calls.routeCaptured(record, config);
-      else await this.calls.handle(record.event, config, true);
+      // The review seed is a bot-created topic with no @ mention. The durable
+      // confirmation wakes it again, while dispatch still rechecks consent.
+      else await this.calls.handle(record.event, config, true, Boolean(record.lineage?.review));
       this.inboundRecoveryRetries.delete(messageId);
       return;
     } catch (error) {

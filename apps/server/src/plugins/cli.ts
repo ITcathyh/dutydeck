@@ -254,7 +254,7 @@ export async function runPluginCli(action: PluginCliAction, args: string[], opti
     const checked = await Promise.all(entries.map(async entry => {
       if (builtinNames.has(entry.name)) return { entry, activation: undefined, problem: `和内置插件 ${entry.name} 同名，不会加载；卸载后改名重新安装` };
       try {
-        const loaded = await loadPluginDirectory(plugins.pluginDir(entry.name));
+        const loaded = await plugins.loadActiveDirectory(entry.name, entry);
         const untrusted = loaded.capabilities.filter(capability => !entry.trustedCapabilities.includes(capability));
         const activation = await plugins.activationStatus(entry.name);
         const problem = activation.quarantine ? quarantineDetail(activation.quarantine) : untrusted.length ? `能力未经确认：${untrusted.join('、')}` : scenarioProblem(loaded);

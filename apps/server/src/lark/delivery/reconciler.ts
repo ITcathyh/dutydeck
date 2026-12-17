@@ -1,3 +1,5 @@
+import { withAgentHandoffs } from '../cards/agent-handoffs.js';
+import { readAgentHandoffs } from './agent-handoff.js';
 import { planTerminalDelivery, type TerminalState } from '../coordinator/terminal-plan.js';
 import type { ReplyPolish } from './reply-polish.js';
 import { explicitFinalTextReceiptReader, completeExplicitFinal, readConfirmedExplicitFinal, explicitFinalContext, hasExplicitFinal, withExplicitFinalLock } from './explicit-final.js';
@@ -10,7 +12,7 @@ import type { ChannelMapping, ChannelMappingRepository, ConfigRepository, TaskRe
 import { defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements } from '../cards/layout.js';
 import { type LarkCardInput, type LarkCardService, LarkServiceError } from '../api/client.js';
-import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
+import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
 import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta } from '../cards/renderer-errors.js';
@@ -143,10 +145,12 @@ export async function performLarkCardReconcile(input: {
     try {
       const persisted = persistedCardTask(mapping.extra);
       if (!persisted) continue;
+      const chatType = persisted.chat_type ?? 'group';
+      const previousElements = chatType === 'group' ? larkGroupCachedErrorAlerts(persisted.last_successful_elements) : persisted.last_successful_elements;
       const target = persistedReplyTarget(persisted);
       // Frozen delivery authority survives task completion, but never a replacement mapping/turn.
       const scope = (saved: PersistedLarkCardTask) => JSON.stringify([saved.app_id, saved.chat_id, saved.turn ?? 0,
-        saved.runtime_task_id, saved.card_message_id, saved.anchor_message_id, saved.fallback_note, saved.reply_message_id, saved.root_message_id, saved.reply_in_thread, saved.started_at]);
+        saved.runtime_task_id, saved.card_message_id, saved.anchor_message_id, saved.thread_id, saved.fallback_note, saved.reply_message_id, saved.root_message_id, saved.reply_in_thread, saved.started_at]);
       const beforeProcessSend = async () => {
         const latest = await cardMappings.get(mapping.channel, mapping.externalId);
         const saved = persistedCardTask(latest?.extra);
@@ -192,6 +196,10 @@ export async function performLarkCardReconcile(input: {
       const cardContext = { agentName, showAgentName: effective.showAgentName === true, ...(effective.workspace ? { workspace: effective.workspace } : {}) };
       const processContext = { ...cardContext, ...(input.detailLogin ? { detailLogin: true } : {}) };
 
+      const handoffs = async () => persisted.app_id === config.appId
+        ? readAgentHandoffs(input.deliveryStore, runtime, persisted, mapping.sessionId, mapping.externalId)
+          .catch(error => { log.warn({ error, externalId: mapping.externalId }, '读取交接回执失败'); return []; })
+        : [];
       const terminalPersisted = terminalTaskStates.has(persisted.state);
       const savedPlan = terminalPersisted ? planTerminalDelivery(persisted, mapping.externalId, effective, {
         state: persisted.state as TerminalState, now: Date.now(), receiptOnly, resultDue
@@ -203,8 +211,15 @@ export async function performLarkCardReconcile(input: {
         if (persisted.state === 'completed' && persisted.final_message_id && input.resultElements
           && !await isTextReceipt(mapping, persisted, persisted.final_message_id)) await input.resultElements(mapping, persisted, persisted.final_message_id);
         // 没有过程卡就没有可冻结的对象，直接收敛。
-        if (!savedPlan.closeProcess || !persisted.card_message_id) continue;
-        const legacyElements = persisted.last_successful_elements?.length ? persisted.last_successful_elements : undefined;
+        if (!persisted.card_message_id) continue;
+        const previous = previousElements ?? [];
+        if (!savedPlan.closeProcess && !previous.some(element => element.element_id === 'agent_handoffs')) continue;
+        const legacyElements = withAgentHandoffs(previous, { agentHandoffs: await handoffs() }, true);
+        if (!savedPlan.closeProcess && previous === legacyElements) continue;
+        // A late return must not add the peer's wait time to the original run.
+        const duration = persisted.final_card_input?.elapsedSeconds;
+        const elapsedSeconds = !savedPlan.closeProcess && typeof duration === 'number' ? duration
+          : Math.max(0, (Date.now() - persisted.started_at) / 1_000);
         try {
           await service.update({
             beforeSend: beforeProcessSend,
@@ -216,16 +231,16 @@ export async function performLarkCardReconcile(input: {
             state: persisted.state as 'completed' | 'failed' | 'interrupted',
             taskId: mapping.externalId,
             taskName: persisted.task_name,
-            elapsedSeconds: Math.max(0, (Date.now() - persisted.started_at) / 1_000),
+            elapsedSeconds,
             sessionId: mapping.sessionId,
             readOnly: true,
             turn: persisted.turn,
             // 结果早已作为另一条消息送达（只贴表情时没有这一条）。
             ...(savedPlan.resultFollows ? { resultFollows: true } : {}),
             ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
-            ...(legacyElements ? { elements: legacyElements } : {})
+            ...(legacyElements.length ? { elements: legacyElements } : {})
           });
-          const saved = await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, progress_frozen: true }));
+          const saved = await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, progress_frozen: true, last_successful_elements: legacyElements.length ? legacyElements : undefined }));
           if (!saved) unresolved++;
         } catch (error) {
           // 过程卡已被删除或过了可更新期：它永远不可能再收敛，重试只是每轮空打一次 API。
@@ -301,7 +316,8 @@ export async function performLarkCardReconcile(input: {
         const actionable = canCancel || canRelaunch || canReplay || canContinueInPlace;
         // Repaint whenever durable recovery facts change, including older cards
         // already marked read-only. Never retain an old thinking/queued trace.
-        const statusKey = JSON.stringify([state, recovery?.markdown, canCancel, ...(noticeBelow ? [noticeId] : [])]);
+        const agentHandoffs = cardless ? [] : await handoffs();
+        const statusKey = JSON.stringify([state, recovery?.markdown, canCancel, ...(noticeBelow ? [noticeId] : []), ...agentHandoffs]);
         const notifyRecovery = async () => {
           if (unknownNotice || !recovery?.blocked || await input.staleTurn?.(mapping.sessionId, runtimeTask)) return undefined;
           const recoveryMention = larkNotice('task_recovery_notice', effective,
@@ -333,7 +349,9 @@ export async function performLarkCardReconcile(input: {
             capabilities: { canCancelQueued: canCancel, canInterrupt: false, canRetry: false, canRefresh: false, ...(canRelaunch ? { canRelaunch: true } : {}), ...(canReplay ? { canReplay: true } : {}),
               ...(canContinueInPlace ? { canContinueInPlace: true } : {}) },
             ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
-            markdown: recovery?.markdown ?? RECOVERY_TRACKING_NOTE
+            ...(agentHandoffs.length
+              ? { elements: withAgentHandoffs([{ tag: 'markdown', content: recovery?.markdown ?? RECOVERY_TRACKING_NOTE }], { agentHandoffs }, false) }
+              : { markdown: recovery?.markdown ?? RECOVERY_TRACKING_NOTE })
           });
           if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, state, runtime_task_id: runtimeTask.id, recovery_read_only: !actionable, recovery_status_key: statusKey }))) retryLater();
         } catch (error) {
@@ -380,9 +398,9 @@ export async function performLarkCardReconcile(input: {
       // 没有过程卡的轮次直接视为「过程已收敛」，只补结果这条腿。
       let lastError: unknown;
       let contentRejected = false;
-      const currentElements = boundLarkCardElements([...quietNote ? [{ tag: 'markdown', element_id: 'recovery_note', content: quietNote }] : [],
-        ...renderLarkProcessElements(events, config, true),
-        ...(persisted.launcher_recovery_note ? [{ tag: 'markdown', element_id: 'launcher_recovery_note', content: LARK_LAUNCHER_RECOVERY_NOTE }] : [])]);
+      const currentElements = boundLarkCardElements(withAgentHandoffs([...quietNote ? [{ tag: 'markdown', element_id: 'recovery_note', content: quietNote }] : [],
+        ...renderLarkProcessElements(events, config, true, chatType),
+        ...(persisted.launcher_recovery_note ? [{ tag: 'markdown', element_id: 'launcher_recovery_note', content: LARK_LAUNCHER_RECOVERY_NOTE }] : [])], { agentHandoffs: await handoffs() }, true));
       const reportElements = taskReportCardElements(input.deliveryStore ? await readTaskReportSafely(input.deliveryStore, runtimeTask.id) : undefined);
       await withExplicitFinalLock(input.deliveryStore, runtimeTask.id, async () => {
         if (input.skipTask?.(mapping.externalId, mapping.sessionId, persisted.turn ?? 0)) return;
@@ -392,7 +410,7 @@ export async function performLarkCardReconcile(input: {
           quiet: Boolean(quietNote), hasReport: reportElements.length > 0, steered: Boolean(steered),
           interruptedByUser: Boolean(runtimeTask.interruptedByActor), resultDue, receiptOnly });
         let updated = !plan.closeProcess;
-        let deliveredElements = persisted.last_successful_elements;
+        let deliveredElements = previousElements;
         const updateProcessCard = (messageId: string, elements: Array<Record<string, any>>) => service.update({
           beforeSend: beforeProcessSend,
           ...processContext,
@@ -428,8 +446,8 @@ export async function performLarkCardReconcile(input: {
           }
         }
         // 内容被拒绝只允许原地降级，不允许因此另发一条消息。
-        if (!updated && cardMessageId && contentRejected && Array.isArray(persisted.last_successful_elements) && persisted.last_successful_elements.length) {
-          const patchedElements = patchRejectedCardDelta(persisted.last_successful_elements, currentElements);
+        if (!updated && cardMessageId && contentRejected && previousElements?.length) {
+          const patchedElements = patchRejectedCardDelta(previousElements, currentElements);
           try {
             await updateProcessCard(cardMessageId, patchedElements);
             updated = true;

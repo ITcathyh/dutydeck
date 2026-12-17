@@ -1,3 +1,4 @@
+import { notifyHandoffReceipt } from '../delivery/agent-handoff.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { CoordinatorParts } from './parts.js';
@@ -31,7 +32,7 @@ import { loadLarkTaskEvents } from '../cards/task-events.js';
 import { ACKNOWLEDGEMENT_REACTION_EMOJI } from '../../bots/reaction-records.js';
 // 飞书消息协调器 · 公共层：实例状态与构造、各层共用的权限判定和工具函数。部件组装见 lark/coordinator/parts.ts。
 
-export type LarkCommandPrompt = { lineage?: import('../inbox/task-inbox.js').LarkInboxRecord['lineage']; prompt: string; suggestion?: string; materialPrompt?: string; launchOptions?: LarkLaunchOptions; epoch?: number; steer?: boolean };
+export type LarkCommandPrompt = { lineage?: import('../inbox/task-inbox.js').LarkInboxRecord['lineage']; prompt: string; suggestion?: string; materialPrompt?: string; launchOptions?: LarkLaunchOptions; epoch?: number; steer?: LarkTask['steer'] };
 
 export const larkCardChannel = (appId: string) => `lark-card:${appId}`;
 
@@ -130,7 +131,10 @@ export class LarkCoordinatorCore {
   constructor(private readonly state: CoordinatorState, private readonly parts: WorkflowDependencies) {
     const { workflowOptions, runtime, service } = this.state;
     this.memory = workflowOptions.memory?.store;
-    this.inbox = new LarkTaskInbox(workflowOptions.store);
+    this.inbox = new LarkTaskInbox(workflowOptions.store, record => {
+      void notifyHandoffReceipt(workflowOptions.store, record.appId, record.event.messageId)
+        .catch(error => state.log.warn({ error }, '交接收件状态等待对账'));
+    });
     this.workflows = new LarkWorkflowInteractions(workflowOptions.store, runtime, service, workflowOptions.broker,
       (record, actor, action) => this.authorizeInteraction(record, actor, action),
       { log: this.state.log, deferredCloseMs: workflowOptions.deferredCloseMs, approverCandidates: record => this.state.groupManager?.highRiskOpenIds(record.appId, record.event.chatId) ?? Promise.resolve([]),
@@ -187,9 +191,10 @@ export class LarkCoordinatorCore {
     }
   }
 
-  async currentAccess(config: StoredLarkConfig, chatId: string, chatType: string, actor: string, action: PolicyAction, sessionId?: string, requester?: string) {
+  async currentAccess(config: StoredLarkConfig, chatId: string, chatType: string, actor: string, action: PolicyAction, sessionId?: string, requester?: string,
+    options: { propagateRefreshErrors?: boolean } = {}) {
     const managed = chatType === 'group' ? await this.state.groupManager?.authorize(config.appId, chatId, actor, action, sessionId,
-      { ...(requester ? { taskRequesterOpenId: requester } : {}) }) : undefined;
+      { ...options, ...(requester ? { taskRequesterOpenId: requester } : {}) }) : undefined;
     if (managed) return managed.allowed;
     if (!await this.isOperatorAllowed(config, actor)) return false;
     if (chatType === 'group') {
@@ -472,6 +477,12 @@ export class LarkCoordinatorCore {
       this.state.log.warn({ error, chatId: event.chatId, senderOpenId: openId }, '核对同伴机器人失败，按不受信处理');
       return false;
     }) ?? false;
+  }
+
+  async botTaskAllowed(config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'senderOpenId' | 'chatId'>): Promise<boolean> {
+    const peer = Boolean(config.groupToolsEnabled && event.senderOpenId && await this.state.peerBotAuthorized?.(event.chatId, event.senderOpenId));
+    return Boolean(config.managedGroup || !(config.allowedUsers?.length || config.allowedEmails?.length)
+      || (config.peerBotsAllowed !== false && peer) || config.allowedBots?.some(bot => bot.openId === event.senderOpenId));
   }
 
   /**

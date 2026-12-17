@@ -18,6 +18,7 @@ export type TaskButtonHandler = (ctx: ButtonServices, input: {
   taskId: string;
   action: LarkCardActionName;
   actionTurn: number;
+  target?: string;
   actionStale(): boolean;
   currentConfig: StoredLarkConfig;
   effectiveConfig: StoredLarkConfig;

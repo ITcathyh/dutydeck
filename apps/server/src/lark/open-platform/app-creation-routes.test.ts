@@ -5,7 +5,7 @@ import { registerLarkAppCreationRoutes } from './app-creation-routes.js';
 
 it('exposes the fixed async create/read/cancel/retry contract with no-store responses', async () => {
   const job = { id: 'job', name: 'Bot', status: 'preparing' as const, createdAt: 'now', updatedAt: 'now', retryable: false };
-  const jobs = { start: vi.fn(async () => job), get: vi.fn(async () => job), cancel: vi.fn(async () => job), retry: vi.fn(async () => job) };
+  const jobs = { start: vi.fn(async () => job), get: vi.fn(async () => job), cancel: vi.fn(async () => job), retry: vi.fn(async () => job), getSetup: vi.fn(async () => ({ setup: null })) };
   const app = Fastify();
   await registerLarkAppCreationRoutes(app, jobs);
   for (const [method, path, status] of [['POST', '', 202], ['GET', '/job', 200], ['POST', '/job/cancel', 200], ['POST', '/job/retry', 202]] as const) {
@@ -15,6 +15,11 @@ it('exposes the fixed async create/read/cancel/retry contract with no-store resp
     expect(response.json()).toEqual(job);
   }
   expect(jobs.start).toHaveBeenCalledWith('job', 'Bot', { forceLogin: false });
+  const setup = await app.inject({ method: 'GET', url: '/api/lark/apps/cli_fixture/creation-status' });
+  expect(jobs.getSetup).toHaveBeenCalledExactlyOnceWith('cli_fixture');
+  expect(setup.statusCode).toBe(200);
+  expect(setup.headers['cache-control']).toBe('no-store');
+  expect(setup.json()).toEqual({ setup: null });
   jobs.cancel.mockRejectedValueOnce(new LarkAppCreationError(409, '应用创建已经开始，无法取消'));
   expect((await app.inject({ method: 'POST', url: '/api/lark/apps/create/job/cancel' })).statusCode).toBe(409);
   jobs.start.mockRejectedValueOnce(new Error('private-cookie-value'));
@@ -32,7 +37,7 @@ it('returns 503 when durable config storage is unavailable', async () => {
 
 it('passes explicit boolean login selection and rejects nonboolean values before starting or retrying', async () => {
   const job = { id: 'job', name: 'Bot', status: 'preparing' as const, createdAt: 'now', updatedAt: 'now', retryable: false };
-  const jobs = { start: vi.fn(async () => job), get: vi.fn(async () => job), cancel: vi.fn(async () => job), retry: vi.fn(async () => job) };
+  const jobs = { start: vi.fn(async () => job), get: vi.fn(async () => job), cancel: vi.fn(async () => job), retry: vi.fn(async () => job), getSetup: vi.fn(async () => ({ setup: null })) };
   const app = Fastify();
   await registerLarkAppCreationRoutes(app, jobs);
   for (const forceLogin of [true, false]) {

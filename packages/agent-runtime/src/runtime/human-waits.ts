@@ -1,7 +1,7 @@
 import { secretGuardFinding, riskRequestInvocation } from '@dutydeck/shared/secret-guard';
 import type { DriverRegistry } from './driver-registry.js';
 import type { AsyncLocalStorage } from 'node:async_hooks';
-import { RuntimeError, agentCommandApprovalReason, errorMessage, freeTextInputMaxBytes, isAgentCommandAutoApproval, makeId, permissionDisplayText, type AgentDriver, type AgentEvent, type AttemptRef, type NormalizedDriverEvent, type PermissionRequestData, type RepositoryBundle, type Session, type SessionFence, type TaskRecord } from '@dutydeck/shared';
+import { RuntimeError, canApproveOperation, permissionDisclosureNotice, agentCommandApprovalReason, errorMessage, freeTextInputMaxBytes, isAgentCommandAutoApproval, makeId, permissionDisplayText, type AgentDriver, type AgentEvent, type AttemptRef, type NormalizedDriverEvent, type PermissionRequestData, type RepositoryBundle, type Session, type SessionFence, type TaskRecord } from '@dutydeck/shared';
 import { testRegexWithTimeout } from '@dutydeck/shared/execution';
 import type { RuntimeHost } from './host-ports.js';
 import { RevokedOperation, type RuntimeSessionMutations } from '../ownership.js';
@@ -107,7 +107,7 @@ export class HumanWaits {
     if (!this.deps.options.policy.reviewPermission || event.type !== 'permission_request' || (event.data?.status ?? 'pending') !== 'pending' || !isAttemptRef(scope)) return undefined;
     const request = this.deps.driverEventData(scope, event) as PermissionRequestData;
     const decision = await this.mutations.wait(() => this.deps.options.policy.reviewPermission!(session, request).catch(() => undefined));
-    return decision === 'allow' || decision === 'deny' ? decision : undefined;
+    return decision === 'allow' && canApproveOperation(request.operation) || decision === 'deny' ? decision : undefined;
   }
   pendingPermissionCount(id: string) { return [...this.permissions.values()].filter(permission => permission.fence.sessionId === id && this.mutations.validCaptured(permission)).length; }
   /**
@@ -185,7 +185,7 @@ export class HumanWaits {
 
   getPendingPermissions(sessionId: string): PermissionRequestData[] {
     if (!this.mutations.valid(this.mutations.owners.lifecycle(sessionId)) || !this.deps.registry.supports(this.deps.drivers.get(sessionId), 'resolvePermission')) return [];
-    return [...this.permissions.entries()].filter(([key, pending]) => key.startsWith(sessionId + ':') && this.mutations.validCaptured(pending) && !this.permissionResolutions.has(key)).map(([, value]) => ({ ...value.request }));
+    return [...this.permissions.entries()].filter(([key, pending]) => key.startsWith(sessionId + ':') && this.mutations.validCaptured(pending) && !this.permissionResolutions.has(key)).map(([, value]) => structuredClone(value.request));
   }
 
   /** annotation.workspaceRule：按工作区规则代为批准时命中的规则，写进最终的审批记录。 */
@@ -195,6 +195,8 @@ export class HumanWaits {
     const key = this.permissionKey(sessionId, permissionId);
     const pending = this.permissions.get(key);
     if (!pending) throw new RuntimeError('PERMISSION_NOT_FOUND', 'Permission request is no longer active', 404);
+    if (typeof approved !== 'boolean') throw new RuntimeError('PERMISSION_INVALID', 'Invalid permission decision', 400);
+    if (approved && !canApproveOperation(pending.request.operation)) throw new RuntimeError('PERMISSION_INCOMPLETE', permissionDisclosureNotice, 409);
     if (this.permissionResolutions.has(key)) throw new RuntimeError('PERMISSION_RESOLVING', 'Permission decision is already being submitted', 409);
     if (!this.deps.registry.supports(driver, 'resolvePermission')) throw new RuntimeError('PERMISSION_EXPIRED', 'The original approval driver is unavailable', 409);
     const claim = makeId('permission_claim'); this.permissionResolutions.set(key, claim);

@@ -5,7 +5,8 @@ const alertWord = /报警|告警|alarm|alert/i;
 const severityWord = /^(?:critical|warning|warn|error|fatal|info)$/i;
 const statusWord = /^(?:已确认|已处理|已关单|已恢复|已解决|已认领|已升级|恢复|resolved|recovered|acked)$/i;
 const dateOrTime = /\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[ T]?\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?/gu;
-const serviceLine = /^(?:服务|\[psm\]|psm)\s*[:：]\s*(\S+)/i;
+const serviceLine = /^(?:服务|\[psm\]|psm)\s*[:：]\s*(.*)$/is;
+const ruleLine = /^(?:(?:规则|rule)(?:\s*id|_id)?|\[rule\])\s*[:：]\s*(.*)$/isu;
 
 const normalizeTitle = title => title
   // 方括号里是日期、时间、处理状态或级别时整段去掉；「[E2｜CN]」这种级别｜地域只留第一段。
@@ -31,10 +32,32 @@ export function alertKey(entries) {
     if (!alertWord.test(title) && !/^\[(?:critical|warning|warn|error|fatal|p\d)\]/i.test(title)) continue;
     const normalized = normalizeTitle(title);
     if (!normalized) continue;
-    const service = entry.lines.map(line => serviceLine.exec(line.trim())?.[1]).find(Boolean);
+    const service = entry.lines.map(line => serviceLine.exec(line.trim())?.[1].split(/\s/u, 1)[0]).find(Boolean);
     return { title: normalized, ...(service ? { service: service.toLowerCase() } : {}) };
   }
   return undefined;
 }
 
-export const alertKeyProvider = { id: 'alert-key', correlationKey: ({ entries }) => alertKey(entries) };
+// 初筛沿用服务首词。人工结论要求字段只出现一次，整行是单一标识，缺规则时不能用标题代替。
+function singleIdentifier(lines, field) {
+  const values = lines.map(line => field.exec(line)?.[1]).filter(value => value !== undefined);
+  if (values.length !== 1) return;
+  const value = values[0];
+  if (!/^[\p{L}\p{N}_.-]+$/u.test(value) || !/[\p{L}\p{N}]/u.test(value)) return;
+  if (/^(?:unknown|none|null|nil|undefined|n\.?a\.?|tbd|待确认|未知|无|暂无)$/iu.test(value)) return;
+  return value;
+}
+
+export const alertKeyProvider = {
+  id: 'alert-key',
+  correlationKey({ entries }) {
+    const key = alertKey(entries);
+    if (!key?.service || entries.length !== 1) return key;
+    const lines = entries[0].lines.map(line => line.trim());
+    const service = singleIdentifier(lines, serviceLine);
+    const rule = singleIdentifier(lines, ruleLine);
+    if (!service || !/^[\w.-]+$/u.test(service) || !rule) return key;
+    if (!rule.replace(/告警|报警|alarm|alert|unknown|待确认|未知|[\s\p{P}\p{S}]/giu, '')) return key;
+    return { ...key, confirmedRule: JSON.stringify([key.title, rule]) };
+  }
+};

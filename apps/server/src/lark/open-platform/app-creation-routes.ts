@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { LarkAppCreationError, type LarkAppCreationJobManager } from './app-creation.js';
 
-export async function registerLarkAppCreationRoutes(app: FastifyInstance, jobs?: Pick<LarkAppCreationJobManager, 'start' | 'get' | 'cancel' | 'retry'>) {
+export async function registerLarkAppCreationRoutes(app: FastifyInstance, jobs?: Pick<LarkAppCreationJobManager, 'start' | 'get' | 'cancel' | 'retry' | 'getSetup'>) {
   const respond = async (reply: import('fastify').FastifyReply, action: () => Promise<unknown>, status = 200) => {
     reply.header('cache-control', 'no-store');
     if (!jobs) return reply.code(503).send({ error: { code: 'LARK_APP_CREATION_UNAVAILABLE', message: '本地配置存储不可用' } });
@@ -23,6 +23,8 @@ export async function registerLarkAppCreationRoutes(app: FastifyInstance, jobs?:
     respond(reply, () => jobs!.start(request.body?.requestId, request.body?.name, loginOptions(request.body)), 202));
   app.get<{ Params: { jobId: string } }>('/api/lark/apps/create/:jobId', (request, reply) =>
     respond(reply, () => jobs!.get(request.params.jobId)));
+  app.get<{ Params: { appId: string } }>('/api/lark/apps/:appId/creation-status', (request, reply) =>
+    respond(reply, () => jobs!.getSetup(request.params.appId)));
   app.post<{ Params: { jobId: string } }>('/api/lark/apps/create/:jobId/cancel', (request, reply) =>
     respond(reply, () => jobs!.cancel(request.params.jobId)));
   app.post<{ Params: { jobId: string }; Body: { forceLogin?: unknown } }>('/api/lark/apps/create/:jobId/retry', (request, reply) =>

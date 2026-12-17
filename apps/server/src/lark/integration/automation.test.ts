@@ -23,6 +23,7 @@ async function fixture() {
   const groups = { authorize: vi.fn(async () => undefined), beginTurn: vi.fn() };
   const client = {
     getUserEmails: vi.fn(async () => []),
+    getMessageLink: vi.fn(async (id: string) => `https://example.test/messages/${id}`),
     reply: vi.fn<(...args: Parameters<LarkCardService['reply']>) => ReturnType<LarkCardService['reply']>>(async () => ({ messageId: 'om_result' })),
     send: vi.fn<(...args: Parameters<LarkCardService['send']>) => ReturnType<LarkCardService['send']>>(async () => ({ messageId: 'om_result' }))
   };
@@ -298,6 +299,7 @@ describe('Agent schedule request delivery', () => {
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).includes('tenant_access_token')) return response({ code: 0, tenant_access_token: 'token', expire: 7200 });
       if (String(url).endsWith('/images')) return response({ code: 0, data: { image_key: 'img_test' } });
+      if (String(url).endsWith('/om_request/message_link')) return response({ code: 0, data: { message_link: 'https://example.test/messages/om_request' } });
       const body = JSON.parse(String(init?.body)); bodies.push(body);
       if (body.uuid.length > 50) return response({ code: 99992402, msg: 'uuid exceeds 50 characters' }, 400);
       if (bodies.length === 1) return response({ code: 230001, msg: 'temporary card delivery failure' }, 400);
@@ -324,7 +326,7 @@ describe('Agent schedule request delivery', () => {
       const card = JSON.parse(bodies[1].content);
       const summary = card.body.elements.find((element: any) => element.element_id === 'schedule_request');
       expect(summary.content).toContain('**时区**：Asia/Shanghai');
-      expect(summary.content).toContain('**发到哪**：本话题');
+      expect(summary.content).toContain('**发到哪**：[打开计划回报话题](https://example.test/messages/om_request)');
       expect(summary.content).toContain('当前未启用');
       expect(summary.content).not.toContain(prompt);
       const fullPrompt = card.body.elements.find((element: any) => element.element_id === 'schedule_request_prompt');
@@ -341,6 +343,7 @@ describe('Agent schedule request delivery', () => {
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).includes('tenant_access_token')) return response({ code: 0, tenant_access_token: 'token', expire: 7200 });
       if (String(url).endsWith('/images')) return response({ code: 0, data: { image_key: 'img_test' } });
+      if (String(url).endsWith('/message_link')) return response({ code: 0, data: { message_link: 'https://example.test/messages/om_target' } });
       bodies.push(JSON.parse(String(init?.body)));
       return response({ code: 0, data: { message_id: `om_confirmation_${bodies.length}` } });
     });
@@ -378,6 +381,7 @@ describe('Agent schedule request delivery', () => {
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).includes('tenant_access_token')) return response({ code: 0, tenant_access_token: 'token', expire: 7200 });
       if (String(url).endsWith('/images')) return response({ code: 0, data: { image_key: 'img_test' } });
+      if (String(url).endsWith('/message_link')) return response({ code: 0, data: { message_link: 'https://example.test/messages/om_target' } });
       bodies.push(JSON.parse(String(init?.body)));
       return response({ code: 0, data: { message_id: `om_confirmation_${bodies.length}` } });
     });
@@ -442,10 +446,11 @@ describe('Agent schedule request delivery', () => {
     expect(sent).toMatchObject({ messageId: 'om_request', replyInThread: true, statusLabel: '未启用' });
     expect(JSON.stringify(sent.elements)).toContain('**做什么**：看看这个话题有没有排查结论');
     expect(JSON.stringify(sent.elements)).toContain('**什么时候**：每 15 分钟');
-    expect(JSON.stringify(sent.elements)).toContain('**发到哪**：本话题');
+    expect(JSON.stringify(sent.elements)).toContain('**发到哪**：[打开计划回报话题](https://example.test/messages/om_request)');
     const button = sent.elements.find((element: any) => element.element_id === 'schedule_request_toggle');
     expect(button.text.content).toBe('确认启用');
-    expect(button.behaviors[0].value).toEqual({ dutydeck_schedule_enable: 'schedule_req', card: 'request' });
+    expect(await f.repos.config.get('lark.schedule_confirmation.cli_a.om_result')).toBe(schedule.id);
+    expect(button.behaviors[0].value).toEqual({ dutydeck_schedule_enable: 'schedule_req', card: 'request', revision: schedule.revision, delivery: expect.stringMatching(/^[a-f0-9]{64}$/), targetLinkShown: true });
     expect(JSON.stringify(sent.elements)).not.toContain('**直到**');
   });
 

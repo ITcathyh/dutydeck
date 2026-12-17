@@ -1,3 +1,4 @@
+import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
 import {
   type Session,
   parseLarkSourceId,
@@ -292,7 +293,7 @@ export async function messagesFor(
     if (!after) {
       const requestStartedAt = Date.now();
       const result = await ctx.authorized(context, 'messages', () => context.client.listChatMessages({ ...container, order: 'desc', pageSize: limit }));
-      const items = [...result.items].sort((left, right) => Number(left.createTime) - Number(right.createTime) || left.messageId.localeCompare(right.messageId));
+      const items = (await withoutSideMessages(result.items, context.appId, ctx.configs)).sort((left, right) => Number(left.createTime) - Number(right.createTime) || left.messageId.localeCompare(right.messageId));
       const latest = items.at(-1);
       return { chatId: context.chatId, messages: await normalizeMessages(items), cursor: (latest ? GroupMessageCursor.fromMessage(latest) : GroupMessageCursor.at(requestStartedAt)).encode() };
     }
@@ -307,7 +308,7 @@ export async function messagesFor(
         startTime: Math.max(0, Math.floor(after.createTime / 1_000) - 1),
         ...(pageToken ? { pageToken } : {})
       }));
-      items.push(...result.items.filter(message => after.includes(message)).slice(0, limit - items.length));
+      items.push(...(await withoutSideMessages(result.items, context.appId, ctx.configs)).filter(message => after.includes(message)).slice(0, limit - items.length));
       if (!result.hasMore || !result.pageToken) break;
       pageToken = result.pageToken;
     }
@@ -339,7 +340,7 @@ export async function messagesFor(
     }));
     lastHasMore = result.hasMore === true;
 
-    for (const message of result.items) {
+    for (const message of await withoutSideMessages(result.items, context.appId, ctx.configs)) {
       scannedCount++;
       if (hasQuery) {
         const content = await renderMessageContent(message);
@@ -383,10 +384,11 @@ export async function message(ctx: AgentToolsReaderContext, token: string | unde
   }
   const message = await ctx.authorized(context, 'message', () => context.client.getMessage(messageId));
   await ctx.assertMessageScope(context, message);
+  if (await isSideMessage(message, context.appId, ctx.configs)) throw new AgentGroupToolError('GROUP_MESSAGE_UNAVAILABLE', '消息不可用于任务上下文。', 404);
   // 拉取单条消息时，若为合并转发（merge_forward），展开其转发的子消息内容。
   const parsed = await parseLarkMessageContent(message.messageType, message.rawContent, {
     messageId: message.messageId,
-    fetchMessageItems: (id) => context.client.getMessageItems(id).then(items => items.map(item => ({
+    fetchMessageItems: (id) => context.client.getMessageItems(id).then(items => withoutSideMessages(items, context.appId, ctx.configs)).then(items => items.map(item => ({
       messageId: item.messageId,
       messageType: item.messageType,
       content: item.rawContent,

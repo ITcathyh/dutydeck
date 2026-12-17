@@ -586,7 +586,11 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           return command(`queue:${operation.operationId}`,{ ...f,taskId,operation },() => {
             const { t } = queuedTask(f,taskId,expectedTaskRevision);
             t.queuePosition = nextPosition(f.sessionId,'front'); t.revision++; t.updatedAt=timestamp(); saveTask(t);
-            const action = queueAction(f,t,'promote',operation);
+            const { expectedTarget, ...promotion } = operation;
+            const action = queueAction(f,t,'promote',promotion);
+            // Compare the exact target selected for the persisted interrupt. A conflict rolls back both writes.
+            if (expectedTarget !== undefined && (action.target?.taskId !== expectedTarget?.taskId
+              || action.target?.attemptId !== expectedTarget?.attemptId)) fail('STEERING_TARGET_CONFLICT');
             const event=append(f,{ id: `queue:${operation.operationId}`, type: 'task', data: { task: { id:t.id,status:t.status }, queueAction:action } });
             return result(f,t,t.currentAttemptId ? attempt(t.currentAttemptId) : undefined,[event]);
           });

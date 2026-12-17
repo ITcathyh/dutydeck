@@ -1433,14 +1433,20 @@ describe('实时静默轮次仍交付恢复异常', () => {
       await repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...config, silentProgress: true }]));
       await coordinator.handle(dm('om_recovery_live', '执行任务'), { ...config, silentProgress: true });
       await vi.waitFor(() => expect(service.send).toHaveBeenCalledWith(expect.objectContaining({ taskName: '任务恢复提醒', statusLabel: '需要核对' })), { timeout: 3000 });
+      await vi.waitFor(async () => {
+        const mapping = await repos.channelMappings.get('lark-card:cli_test', 'om_recovery_live');
+        expect(mapping && JSON.parse(mapping.extra!)).toMatchObject({ runtime_task_id: 'unknown_task', state: 'reconcile_required' });
+      });
       listener?.({ type: 'task', data: { task: h.tasks.get('ses_1')![0] } });
       await new Promise(resolve => setTimeout(resolve, 30));
       expect(service.send.mock.calls.filter(([input]) => input.taskName === '任务恢复提醒')).toHaveLength(1);
+      expect(service.send.mock.calls.filter(([input]) => input.cardKind === 'process')).toHaveLength(0);
       const rows = await repos.channelMappings.list('lark-card:cli_test');
       expect(rows).toHaveLength(1);
       expect(JSON.parse(rows[0]!.extra!)).not.toHaveProperty('final_message_id');
       expect(JSON.parse(rows[0]!.extra!)).not.toHaveProperty('final_delivery_state');
       expect(await repos.config.list('lark.recovery.')).toHaveLength(1);
+      expect(await repos.config.list('lark.delivery.recovery_')).toHaveLength(1);
     } finally { coordinator.stop(); repos.close(); }
   });
 });

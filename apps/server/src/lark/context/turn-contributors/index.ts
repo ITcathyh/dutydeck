@@ -13,9 +13,11 @@ export function createTurnContributors(context: TurnContext) {
     groupInstructions: '',
     get scenarioRecall() { return context.task.scenarioRecall; },
   };
-  const group = groupContextContributor(context, prompt);
-  const memory = memoryContributor(context, prompt);
-  const scenario = scenarioContributor(context, prompt);
+  const review = Boolean(context.task.matterLineage?.review || context.task.inbox?.lineage?.review);
+  const group = groupContextContributor(context, prompt, review);
+  const materialContext = review ? { ...context, options: { store: context.options.store } } : context;
+  const memory = memoryContributor(materialContext, prompt);
+  const scenario = scenarioContributor(materialContext, prompt);
   const versions = versionsContributor(context, prompt);
   const verification = verificationContributor(context);
   const git = gitStatusContributor(context);
@@ -54,7 +56,7 @@ export function createTurnContributors(context: TurnContext) {
       await git.decorateResult(state, result, workspace);
       await diff.decorateResult(state, result);
       // Reads are ordered git then diff; card layout is verification, diff, git.
-      return [result.verification, result.diff, result.gitStatus].filter(element => element !== undefined);
+      return [result.verification, result.diff, result.gitStatus, state === 'completed' && context.event.scenario ? await scenario.handoffButton() : undefined].filter(element => element !== undefined);
     },
     afterDelivery(state: TerminalState, runtimeTaskId?: string) {
       verification.afterDelivery();
