@@ -25,7 +25,7 @@ import { larkNotice } from '../../bots/notify-tier.js';
 import type { ListenerLog, LarkRuntime } from '../listener/listener.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
-import type { LarkHeldCause } from '../coordinator/turn-redispatch.js';
+import { larkRecoveryNoticeExpired, type LarkHeldCause } from '../coordinator/turn-redispatch.js';
 import { parseCardFields, parseCardTask, persistedReplyTarget } from '../coordinator/persisted-card-task.js';
 import { persistedRecallLine } from '../scenarios/legacy.js';
 
@@ -45,6 +45,20 @@ const persistedCardTask = (value?: string | null): PersistedLarkCardTask | undef
     return parseCardTask(value);
   } catch { return; }
 };
+
+function cardForRetry(saved: PersistedLarkCardTask, retry: NonNullable<ReturnType<LarkRuntime['getTaskManualRetry']>>): PersistedLarkCardTask {
+  if (retry.attemptId === saved.retry_attempt_id) return saved;
+  // 旧版本没有执行编号的同状态收据，无法证明属于上一次。过期的历史结果也不追发。
+  if (!saved.retry_attempt_id && saved.final_delivery_state && retry.status === saved.state) return saved;
+  if (terminalTaskStates.has(retry.status) && larkRecoveryNoticeExpired(Date.parse(retry.updatedAt))) return saved;
+  return {
+    ...saved, retry_attempt_id: retry.attemptId, started_at: Date.parse(retry.createdAt), state: 'queued',
+    ...(saved.final_message_id ? { earlier_message_ids: [...saved.earlier_message_ids ?? [], saved.final_message_id].slice(-20) } : {}),
+    final_message_id: undefined, final_attachment_message_id: undefined, final_card_input: undefined, final_elements: undefined,
+    final_delivery_state: undefined, final_delivery_error: undefined, final_delivery_attempts: undefined,
+    final_delivery_retry_at: undefined, final_delivery_first_failed_at: undefined, recovery_status_key: undefined
+  };
+}
 
 /** 结果卡瞬时失败后按映射退避：5 秒起翻倍，最长 5 分钟。 */
 const larkResultRetryDelayMs = (attempts: number) => Math.min(5 * 60_000, 5_000 * 2 ** Math.max(0, attempts - 1));
@@ -143,18 +157,29 @@ export async function performLarkCardReconcile(input: {
     const before = unresolved;
     let live = false;
     try {
-      const persisted = persistedCardTask(mapping.extra);
-      if (!persisted) continue;
+      const original = persistedCardTask(mapping.extra);
+      if (!original || original.relaunch_pending || input.skipTask?.(mapping.externalId, mapping.sessionId, original.turn ?? 0)) continue;
+      // 后台重试沿用任务和飞书轮次。先按执行账本切换投递归属，再检查上一次的回执和退避。
+      const readRetry = () => original.runtime_task_id && original.state !== 'completed' && original.app_id === config.appId
+        ? runtime.getTaskManualRetry?.(mapping.sessionId, original.runtime_task_id) : undefined;
+      const retry = readRetry();
+      const persisted = retry ? cardForRetry(original, retry) : original;
+      if (persisted !== original) {
+        const extra = JSON.stringify(persisted);
+        if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, extra)) { unresolved++; continue; }
+        mapping.extra = extra;
+      }
       const chatType = persisted.chat_type ?? 'group';
       const previousElements = chatType === 'group' ? larkGroupCachedErrorAlerts(persisted.last_successful_elements) : persisted.last_successful_elements;
       const target = persistedReplyTarget(persisted);
       // Frozen delivery authority survives task completion, but never a replacement mapping/turn.
       const scope = (saved: PersistedLarkCardTask) => JSON.stringify([saved.app_id, saved.chat_id, saved.turn ?? 0,
-        saved.runtime_task_id, saved.card_message_id, saved.anchor_message_id, saved.thread_id, saved.fallback_note, saved.reply_message_id, saved.root_message_id, saved.reply_in_thread, saved.started_at]);
+        saved.runtime_task_id, saved.retry_attempt_id, saved.card_message_id, saved.anchor_message_id, saved.thread_id, saved.fallback_note, saved.reply_message_id, saved.root_message_id, saved.reply_in_thread, saved.started_at]);
       const beforeProcessSend = async () => {
         const latest = await cardMappings.get(mapping.channel, mapping.externalId);
         const saved = persistedCardTask(latest?.extra);
         if (!latest || latest.sessionId !== mapping.sessionId || !saved || scope(saved) !== scope(persisted)
+          || readRetry()?.attemptId !== retry?.attemptId
           || saved.relaunch_pending || input.skipTask?.(mapping.externalId, mapping.sessionId, persisted.turn ?? 0)) {
           throw new LarkServiceError('LARK_WRITE_OBSOLETE', '飞书写入的持久轮次归属已失效。', 409);
         }
@@ -165,8 +190,6 @@ export async function performLarkCardReconcile(input: {
           throw new LarkServiceError('LARK_RESULT_RETRY_EXPIRED', larkResultRetryExpiredReason, 409);
         }
       };
-      // 这一轮正在转到新会话：旧卡由转交流程收尾，对账既不补发它的终态也不重绘。
-      if (persisted.relaunch_pending || input.skipTask?.(mapping.externalId, mapping.sessionId, persisted.turn ?? 0)) continue;
       // 独立提醒不依赖过程卡或结果投递状态；静默轮次、已交付结果和旧提醒都要收敛。
       if (persisted.runtime_task_id) try {
         await notifyLarkTaskRecovery({ runtime, status: persisted.state, create: false,
@@ -377,9 +400,11 @@ export async function performLarkCardReconcile(input: {
       let events, steered: string | undefined;
       try {
         const window = await loadLarkTaskWindow(runtime, mapping.sessionId, runtimeTask.id, recentLimit);
-        events = eventsForRuntimeTask(window, runtimeTask.id);
+        // 重跑与原执行有相同的 taskId，窗口可能同时包含两份原话和两次终态。
+        const current = persisted.retry_attempt_id ? window.filter(event => event.attemptId === runtimeTask.currentAttemptId) : window;
+        events = eventsForRuntimeTask(current, runtimeTask.id);
         // 插话送达的这一轮没有自己的输出：重启后按账本里的插话结果写卡，不另存标记。
-        steered = state === 'completed' ? larkTaskSteering(window, runtimeTask.id) : undefined;
+        steered = state === 'completed' ? larkTaskSteering(current, runtimeTask.id) : undefined;
       }
       catch (error) {
         unresolved++;

@@ -1529,6 +1529,26 @@ describe('卡片对账的收敛、退避与事件唤醒', () => {
     } finally { h.coordinator.stop(); }
   });
 
+  it('重跑唤醒时旧对账还没结束，旧轮收敛后仍重新读一次映射', async () => {
+    vi.useFakeTimers();
+    const h = idleHarness({ status: 'reconcile_required', blockers: [], resolvedUnknown: true });
+    try {
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      h.mappings.list.mockImplementationOnce(async () => { await pending; return []; });
+      const initial = h.coordinator.startReconciliation(config);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.mappings.list).toHaveBeenCalledTimes(1);
+      h.coordinator.parts.reconcile.scheduleReconcile();
+      await vi.advanceTimersByTimeAsync(5_000);
+      release();
+      await initial;
+      await vi.advanceTimersByTimeAsync(IDLE_MS);
+      expect(h.rounds).toHaveBeenCalledTimes(2);
+      expect(h.runtime.getTasks).toHaveBeenCalledWith('ses_1');
+    } finally { h.coordinator.stop(); }
+  });
+
   it('还在排队或执行的任务保持 5 秒一轮，不退避', async () => {
     vi.useFakeTimers();
     const h = idleHarness({ status: 'queued', blockers: [], resolvedUnknown: false }, 'queued');

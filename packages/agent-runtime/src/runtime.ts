@@ -104,6 +104,7 @@ export class DutydeckRuntime {
   private readonly activeTasks = new Map<string, TaskRecord>();
   private readonly sessionGenerations = new Map<string, number>();
   private readonly exitedDriverGenerations = new Map<string, number>();
+  private readonly retryListeners = new Set<(session: Session) => void>();
   private readonly exitListeners = new Map<string, Set<(code: number | null) => void>>();
   private readonly registry: DriverRegistry;
   /** 当前一轮的开始时间，之后每个驱动事件（含 raw_terminal）刷新一次。 */
@@ -343,7 +344,16 @@ export class DutydeckRuntime {
       idleResourceChecks: (...args) => this.scheduler.idleResourceChecks(...args),
       recoveryInFlight: (...args) => this.recoveryInFlight(...args),
       bound: (...args) => this.bound(...args),
-      wake: (...args) => this.wake(...args),
+      wake: result => {
+        const { attempt, session } = result;
+        if (!result.replayed && attempt?.manualRetry && attempt.state === 'suspended') {
+          for (const notify of this.retryListeners) {
+            try { notify(session); }
+            catch (error) { options.log?.warn({ error, taskId: attempt.taskId }, 'Task retry notification failed'); }
+          }
+        }
+        return this.wake(result);
+      },
       fence: (...args) => this.fence(...args),
       attemptFence: (...args) => this.attemptFence(...args),
       publicTask: (...args) => this.publicTask(...args),
@@ -834,6 +844,17 @@ export class DutydeckRuntime {
   async getQueuedTaskPrompts(sessionId: string) {
     if (this.repos.tasks.listQueuedPrompts) return this.repos.tasks.listQueuedPrompts(sessionId);
     return (await this.getTasks(sessionId)).filter(task => task.status === 'queued').map(({ id, prompt }) => ({ id, prompt }));
+  }
+  onTaskRetry(listener: (session: Session) => void) {
+    this.retryListeners.add(listener);
+    return () => { this.retryListeners.delete(listener); };
+  }
+  /** A capacity retry can follow a manual retry without starting a new user request. */
+  getTaskManualRetry(sessionId: string, taskId: string) {
+    const projection = this.repos.execution.getTaskExecutionState(taskId);
+    if (!projection?.currentAttempt || projection.task.sessionId !== sessionId) return;
+    const retry = [...projection.attempts].reverse().find(attempt => attempt.manualRetry);
+    if (retry) return { attemptId: retry.attemptId, createdAt: retry.createdAt, status: projection.task.status, updatedAt: projection.task.updatedAt };
   }
   getTaskRecovery(id: string, taskId: string) {
     return this.recovery.getTaskRecovery(id, taskId);

@@ -22,6 +22,7 @@ export function planTerminalDelivery(record: PersistedLarkCardTask, messageId: s
   const reactionOnly = completed && !facts.explicit && !facts.hasReport && !record.fallback_note && larkCompletionReactionOnly(config, record.prompt, messageId);
   const kind = facts.quiet ? 'quiet' : delivered ? 'delivered' : facts.receiptOnly ? 'receipt_only'
     : facts.resultDue === false || record.final_delivery_state === 'failed' ? 'wait' : reactionOnly ? 'reaction' : 'result';
+  const resultAnchor = record.card_message_id ?? larkSilentResultAnchor(messageId, record.turn);
   const anchor = persistedMessageAnchor(record, messageId);
   const mention = larkNotice('result', config, {
     chatType: record.chat_type, senderType: record.sender_type, senderOpenId: record.sender_open_id
@@ -33,7 +34,7 @@ export function planTerminalDelivery(record: PersistedLarkCardTask, messageId: s
     target: record.anchor_message_id !== undefined && record.chat_type === 'p2p' ? { chatId: record.chat_id } : { ...persistedReplyTarget(record), ...processReplyCandidate(record, config.appId) },
     closeProcess: Boolean(record.card_message_id) && !record.progress_frozen,
     resultFollows: !(completed && config.completionReactionOnly) && (kind === 'result' || kind === 'delivered' && record.final_delivery_state === 'delivered'),
-    key: larkResultKey(record.card_message_id ?? larkSilentResultAnchor(messageId, record.turn)),
+    key: larkResultKey(record.retry_attempt_id ? `retry:${resultAnchor}:${record.retry_attempt_id}` : resultAnchor),
     mention, mentionElements: mention ? [{ tag: 'markdown', element_id: 'group_mention', content: mention }] : [],
     fallbackElements: larkFallbackNoteElements(larkFallbackNoteForChat(record.fallback_note, record.chat_type ?? 'group')),
     polish: completed && !facts.explicit && !facts.steered && planTaskOf(record.prompt) === undefined && !isBotSenderType(record.sender_type)

@@ -60,6 +60,10 @@ export class LarkInboundStartup {
 
   async initializeWorkflows(config: StoredLarkConfig) {
     this.state.reconcileConfig = config;
+    const unsubscribe = this.state.runtime.onTaskRetry?.(session => {
+      if (session.source === 'lark' && parseLarkSourceId(session.sourceId).appId === config.appId) this.parts.reconcile.scheduleReconcile();
+    });
+    if (unsubscribe) this.state.turnCleanups.add(unsubscribe);
     this.state.turnCleanups.add(watchHandoffReceipts(this.state.workflowOptions.store, config.appId, id => {
       const task = this.state.tasks.get(id);
       if (!task || terminalTaskStates.has(task.state)) this.parts.reconcile.scheduleReconcile();

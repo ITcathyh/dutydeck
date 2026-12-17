@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { unknownTaskRuntime } from '../../tasks/resolution.test-helpers.js';
+import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { notifyLarkTaskRecovery } from '../coordinator/task-recovery.js';
 import type { ChannelMapping, TaskRecord } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
@@ -70,6 +72,75 @@ const createMemoryChannelMappingRepo = (initialMappings: ChannelMapping[] = []) 
 };
 
 describe('performLarkCardReconcile 异常边界与可靠性', () => {
+  it.each([false, true])('已送达中断卡后从后台重跑，只向原话题交付新执行的答案一次（重启 %s）', async restart => {
+    const h = await unknownTaskRuntime({ source: 'lark', sourceId: 'cli_test:oc_test_chat:group' });
+    const owner = { kind: 'installation_owner', id: 'installation_owner' } as const;
+    const bot = { ...config, silentProgress: true };
+    const service = { update: vi.fn(), send: vi.fn(), reply: vi.fn(async (card: any) => ({ messageId: 'om_' + card.state })),
+      addReaction: vi.fn(async (messageId: string) => ({ messageId, reactionId: 'reaction' })), deleteReaction: vi.fn() };
+    const create = () => new TestLarkCoordinator(h.runtime, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      undefined, undefined, undefined, h.repos.channelMappings, undefined, undefined, undefined, { store: h.repos.config });
+    let coordinator = create();
+    try {
+      const decision = async () => {
+        const { runId, tasks, resourceChecks } = await h.runtime.inspectExecutionRecovery(h.session.id, owner);
+        const { attemptId, revision } = tasks[0]!.attempt!;
+        return { runId, taskId: h.task.id, attemptId, expectedRevision: revision, resourceChecks, evidenceRefs: ['operator:reviewed'] };
+      };
+      await h.runtime.confirmExecutionRecovery(h.session.id, { ...await decision(), decisionId: 'stop', action: 'confirm_result', outcome: 'interrupted' }, owner);
+      const mapping = createMapping('mapping', 'om_request', h.session.id, { runtime_task_id: h.task.id, state: 'reconcile_required',
+        turn: 1, chat_type: 'group', reply_message_id: 'om_request', reply_in_thread: true, card_message_id: undefined });
+      await h.repos.channelMappings.save(mapping);
+      await coordinator.initializeWorkflows(bot);
+      await coordinator.startReconciliation(bot, 50);
+      expect(service.reply).toHaveBeenCalledTimes(1);
+      expect(service.reply.mock.calls[0]![0]).toMatchObject({ state: 'interrupted', messageId: 'om_request' });
+      if (restart) coordinator.stop();
+      await h.runtime.confirmExecutionRecovery(h.session.id, { ...await decision(), decisionId: 'retry', action: 'retry', allowDuplicateEffects: true }, owner);
+      await vi.waitFor(async () => expect(await h.status()).toBe('completed'));
+      if (restart) {
+        coordinator = create();
+        await coordinator.initializeWorkflows(bot);
+        await coordinator.startReconciliation(bot, 50);
+      }
+      await vi.waitFor(() => expect(service.reply).toHaveBeenCalledTimes(2));
+      await coordinator.startReconciliation(bot, 50);
+      expect(service.reply).toHaveBeenCalledTimes(2);
+      const result = service.reply.mock.calls[1]![0];
+      expect(result).toMatchObject({ state: 'completed', messageId: 'om_request', replyInThread: true });
+      expect(result.idempotencyKey).not.toBe(service.reply.mock.calls[0]![0].idempotencyKey);
+      expect(JSON.stringify(result.elements)).toContain('done original');
+      expect(JSON.stringify(result.elements)).not.toContain('original result unavailable');
+      const saved = await h.repos.channelMappings.get(mapping.channel, mapping.externalId);
+      expect(JSON.parse(saved!.extra!)).toMatchObject({ state: 'completed', final_delivery_state: 'delivered', final_message_id: 'om_completed' });
+      expect(service.deleteReaction).toHaveBeenCalledWith('om_request', 'reaction');
+      expect(service.addReaction).toHaveBeenLastCalledWith('om_request', COMPLETION_REACTION_EMOJI);
+      expect(h.prompts).toEqual(['original', 'original']);
+      expect(service.send).not.toHaveBeenCalled();
+    } finally { coordinator.stop(); await h.close(); }
+  });
+
+  it.each(['missing', 'stale', 'replaced'])('重跑记录缺失、过期或已被更新的重跑取代时不补发（%s）', async reason => {
+    const cardMappings = createMemoryChannelMappingRepo([createMapping('map', 'om_request', 'session', {
+      runtime_task_id: 'task', state: 'interrupted', progress_frozen: true, final_message_id: 'om_old', final_delivery_state: 'delivered'
+    })]);
+    const now = new Date().toISOString();
+    let attemptId = 'second';
+    const runtime = {
+      getTaskManualRetry: () => reason === 'missing' ? undefined : { attemptId, createdAt: now, status: 'completed',
+        updatedAt: reason === 'stale' ? new Date(0).toISOString() : now },
+      getTask: async () => ({ id: 'task', currentAttemptId: attemptId, status: 'completed', updatedAt: now }),
+      getEvents: async () => { attemptId = 'third'; return []; }
+    };
+    const service = { send: vi.fn(), reply: vi.fn(), update: vi.fn() };
+    const pending = await performLarkCardReconcile({ runtime: runtime as any, service: service as any, cardMappings,
+      config, channel: 'lark-card:cli_test', log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
+    expect(pending).toBe(reason === 'replaced' ? 1 : 0);
+    expect(service.send).not.toHaveBeenCalled();
+    expect(service.reply).not.toHaveBeenCalled();
+    expect(service.update).not.toHaveBeenCalled();
+  });
+
   it('第一条已交付结果回调抛错，后续需要补偿的健康条目仍被处理', async () => {
     const startedAt = Date.now() - 5_000;
     const mapping1 = createMapping('map-1', 'msg-1', 'ses-1', {

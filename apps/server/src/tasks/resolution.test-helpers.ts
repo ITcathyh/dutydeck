@@ -26,7 +26,7 @@ export async function unknownTaskRuntime(options: { source?: string; sourceId?: 
   let runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), driverFactory: factory, cleanupIntervalMs: 0 });
   await runtime.initialize([agent]);
   const session = await runtime.start({ agentId: agent.id, ...(options.source ? { source: options.source } : {}), ...(options.sourceId ? { sourceId: options.sourceId } : {}) });
-  const task = await runtime.send(session.id, 'original');
+  const task = await runtime.send(session.id, 'original', undefined, undefined, options.source === 'lark' ? 'ou_requester' : undefined);
   expect(task.status).toBe('reconcile_required');
   await vi.waitFor(() => expect(runtime.getActiveTaskContext(session.id)).toBeUndefined());
   await runtime.shutdown();

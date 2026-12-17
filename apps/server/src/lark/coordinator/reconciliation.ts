@@ -198,7 +198,9 @@ export class LarkCardReconciliation {
       const config = this.state.reconcileConfig;
       if (!config || this.state.stopped) return;
       void this.reconcile(config).then(unresolved => {
-        if (unresolved > 0) this.scheduleReconcile([...this.reconcilePending.values()].some(Boolean) ? 'steady' : 'backoff');
+        // 定时器可能只等到了唤醒前就已开始的旧对账，新一轮全量读取仍要执行。
+        if (this.reconcileFullScan) this.scheduleReconcile();
+        else if (unresolved > 0) this.scheduleReconcile([...this.reconcilePending.values()].some(Boolean) ? 'steady' : 'backoff');
       }).catch(error => {
         this.state.log.warn({ error, appId: config.appId }, '飞书卡片周期对账失败，稍后重试');
         this.scheduleReconcile('backoff');

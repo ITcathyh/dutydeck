@@ -34,6 +34,8 @@ export interface LarkPermissionControl {
 }
 
 export interface LarkRecovery {
+  onTaskRetry?: import('@dutydeck/runtime').DutydeckRuntime['onTaskRetry'];
+  getTaskManualRetry?: import('@dutydeck/runtime').DutydeckRuntime['getTaskManualRetry'];
   getTaskRecovery?(id: string, taskId: string): Promise<{ status: string; blockers: Array<{ code: string; external?: boolean }>; activeTaskId?: string; resolvedUnknown?: boolean; verifiedOutput?: { eventId: string; digest: string } }>;
   /**
    * 安装者身份的执行恢复读写，与 `dutydeck recovery` 同一组原语。服务重启切断的一轮自动重投时用：

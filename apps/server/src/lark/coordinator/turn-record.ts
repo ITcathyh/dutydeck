@@ -37,6 +37,7 @@ export const turnRecordSchema = z.object({
   recovery_status_key: z.string().optional(),
   relaunch_pending: z.boolean().optional(),
   chat_type: z.string().optional(),
+  retry_attempt_id: z.string().optional(),
   final_message_id: z.string().optional(),
   final_attachment_message_id: z.string().optional(),
   final_delivery_state: z.enum(['delivered', 'reaction', 'failed']).optional(),
