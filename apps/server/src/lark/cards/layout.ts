@@ -518,7 +518,9 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
   };
   const arrange = (sourceElements: Array<Record<string, unknown>>) => {
     const waitingForApproval = state === 'running' && hasPendingApproval(sourceElements);
-    const mainElements = sourceElements.filter(element => !metaIds.has(String(element.element_id ?? '')));
+    const hasRecoveryNote = isResultCard && sourceElements.some(element => element.element_id === 'recovery_note');
+    const mainElements = sourceElements.filter(element => !metaIds.has(String(element.element_id ?? ''))
+      && !(hasRecoveryNote && element.element_id === 'result_missing'));
     const reportElements = isResultCard ? mainElements.filter(element => element.element_id === 'task_report') : [];
     const finalIds = new Set(['final_output', 'result_missing']);
     const finalElements = mainElements.filter(element => finalIds.has(String(element.element_id ?? '')));
