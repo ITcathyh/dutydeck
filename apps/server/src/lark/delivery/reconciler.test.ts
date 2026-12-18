@@ -120,6 +120,41 @@ describe('performLarkCardReconcile 异常边界与可靠性', () => {
     } finally { coordinator.stop(); await h.close(); }
   });
 
+  it.each(['current', 'replaced', 'empty', 'expired'])('已送达的重跑空卡只补同一次执行的真实答复，原地更新且不重发（%s）', async mode => {
+    const cardMappings = createMemoryChannelMappingRepo([createMapping('map', 'om_request', 'session', {
+      runtime_task_id: 'task', state: 'completed', retry_attempt_id: 'second', progress_frozen: true,
+      final_message_id: 'om_result', final_delivery_state: 'delivered', final_card_input: { cardKind: 'result', taskId: 'om_request', sessionId: 'session' },
+      final_elements: [{ element_id: 'result_missing' }, { element_id: 'group_mention' }]
+    })]);
+    const now = new Date(mode === 'expired' ? 0 : Date.now()).toISOString();
+    let attemptId = 'second';
+    const runtime = {
+      getTaskManualRetry: () => ({ attemptId, createdAt: now, status: 'completed', updatedAt: now }),
+      getTask: async () => ({ id: 'task', currentAttemptId: attemptId, status: 'completed', updatedAt: now }),
+      getEvents: async () => {
+        if (mode === 'replaced') attemptId = 'third';
+        return ['first', 'second'].flatMap(id => [
+          { attemptId: id, type: 'text', data: { role: 'user', taskId: 'task', text: '原请求' } },
+          ...mode === 'empty' && id === 'second' ? [] : [{ attemptId: id, type: 'text', data: { text: id + ' answer' } }],
+          { attemptId: id, type: 'task', data: { task: { id: 'task', status: 'completed' } } }
+        ]);
+      }
+    };
+    const service = { send: vi.fn(), reply: vi.fn(), update: vi.fn() };
+    const reconcile = () => performLarkCardReconcile({ runtime: runtime as any, service: service as any, cardMappings,
+      config, channel: 'lark-card:cli_test', log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
+    await reconcile();
+    await reconcile();
+    expect(service.send).not.toHaveBeenCalled();
+    expect(service.reply).not.toHaveBeenCalled();
+    expect(service.update).toHaveBeenCalledTimes(mode === 'current' ? 1 : 0);
+    if (mode === 'current') {
+      const elements = [{ element_id: 'final_output', content: 'second answer' }, { element_id: 'group_mention' }];
+      expect(service.update.mock.calls[0]![0]).toMatchObject({ messageId: 'om_result', elements });
+      expect(JSON.parse(cardMappings.mappings[0]!.extra!)).toMatchObject({ final_message_id: 'om_result', final_elements: elements });
+    }
+  });
+
   it.each(['missing', 'stale', 'replaced'])('重跑记录缺失、过期或已被更新的重跑取代时不补发（%s）', async reason => {
     const cardMappings = createMemoryChannelMappingRepo([createMapping('map', 'om_request', 'session', {
       runtime_task_id: 'task', state: 'interrupted', progress_frozen: true, final_message_id: 'om_old', final_delivery_state: 'delivered'

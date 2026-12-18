@@ -33,7 +33,7 @@ const until = async (check: () => boolean | Promise<boolean>) => {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-type Step = { kind: 'ok' } | { kind: 'unconfirmed'; tools?: NormalizedDriverEvent[] } | { kind: 'idle_timeout'; unconfirmed?: boolean } | { kind: 'login' } | { kind: 'provider'; code: string; activity?: NormalizedDriverEvent[] };
+type Step = { kind: 'ok'; wait?: Promise<void> } | { kind: 'unconfirmed'; tools?: NormalizedDriverEvent[] } | { kind: 'idle_timeout'; unconfirmed?: boolean } | { kind: 'login' } | { kind: 'provider'; code: string; activity?: NormalizedDriverEvent[] };
 
 function feishu() {
   let issued = 0;
@@ -127,6 +127,7 @@ async function topic(options: { fallback?: boolean; agentStatusCheck?: () => Pro
         emit({ type: 'completed', data: { stopReason: 'end_turn' } });
         return;
       }
+      if (step.wait) await step.wait;
       emit({ type: 'text', data: { text: '已完成' } });
       emit({ type: 'completed', data: { stopReason: 'end_turn' } });
     }
@@ -214,6 +215,33 @@ async function unconfirmedTurn(h: Topic, tools: NormalizedDriverEvent[] = []) {
 }
 
 describe('结果未知的一轮不锁住话题（A2）', () => {
+  it('人工重跑尚未完成时接回原话题，实时订阅读到重跑的答复，后续对账不重发', async () => {
+    const h = await topic();
+    h.config.silentProgress = true;
+    await unconfirmedTurn(h);
+    const { sessionId } = await h.mapping();
+    await until(async () => Boolean((await h.mapping()).saved.final_message_id));
+    await h.restart();
+    const owner = { kind: 'installation_owner', id: 'installation_owner' } as const;
+    const { runId, tasks, resourceChecks } = await h.runtime.inspectExecutionRecovery(sessionId, owner);
+    const { attemptId, revision } = tasks[0]!.attempt!;
+    let finish!: () => void;
+    h.steps.push({ kind: 'ok', wait: new Promise<void>(resolve => { finish = resolve; }) });
+    await h.runtime.confirmExecutionRecovery(sessionId, { runId, taskId: tasks[0]!.taskId, attemptId, expectedRevision: revision,
+      resourceChecks, evidenceRefs: ['reviewed'], decisionId: 'retry', action: 'retry', allowDuplicateEffects: true }, owner);
+    await until(() => h.prompts.length === 2);
+    const subscription = vi.spyOn(h.runtime, 'subscribe');
+    await h.coordinator.startReconciliation(h.config, 50);
+    await until(() => subscription.mock.calls.some(([id]) => id === sessionId));
+    finish();
+    await until(async () => (await h.mapping()).saved.final_delivery_state === 'delivered');
+    const result = (await h.resultCard())!;
+    expect(result.card.elements).toContainEqual(expect.objectContaining({ element_id: 'final_output', content: '已完成' }));
+    await h.coordinator.startReconciliation(h.config, 50);
+    expect(h.calls().filter(card => card.cardKind === 'result' && card.state === 'completed')).toHaveLength(1);
+    expect(h.prompts).toHaveLength(2);
+  });
+
   it('Agent 已停下、没有对外操作：自动按中断结束，结果卡写明原因并给「在原对话继续」；点了只发接续说明，不重放原请求', async () => {
     const h = await topic();
     await unconfirmedTurn(h);

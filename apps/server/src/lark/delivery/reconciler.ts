@@ -13,7 +13,7 @@ import { defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from
 import { boundLarkCardElements } from '../cards/layout.js';
 import { type LarkCardInput, type LarkCardService, LarkServiceError } from '../api/client.js';
 import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
-import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
+import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskEvents, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta } from '../cards/renderer-errors.js';
 import { larkCancellationStatusLabel, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
@@ -91,6 +91,44 @@ export function larkResultDeliveryIssues(mappings: ChannelMapping[]): LarkResult
     return [{ ...base, state: 'retrying', attempts: saved.final_delivery_attempts,
       ...(saved.final_delivery_retry_at ? { retryAt: new Date(saved.final_delivery_retry_at).toISOString() } : {}) }];
   });
+}
+
+// 旧版实时订阅可能把原执行的空结果发到了重跑卡。仅原地补齐本次执行，绝不另发消息。
+async function restoreMissingRetryOutput(input: Parameters<typeof performLarkCardReconcile>[0], mapping: ChannelMapping, saved: PersistedLarkCardTask) {
+  const { runtime, cardMappings, config } = input;
+  const { sessionId, externalId } = mapping;
+  const { runtime_task_id: taskId, retry_attempt_id: attemptId, final_elements: previous, final_card_input: card, final_message_id: messageId } = saved;
+  if (!taskId || !attemptId || !messageId || saved.app_id !== config.appId || card?.cardKind !== 'result'
+    || card.taskId !== externalId || card.sessionId !== sessionId || saved.final_attachment_message_id
+    || !previous?.some(item => item.element_id === 'result_missing') || previous.some(item => item.element_id === 'final_output')) return;
+  const current = async () => {
+    const task = await readLarkRuntimeTask(runtime, sessionId, taskId);
+    return task?.status === 'completed' && task.currentAttemptId === attemptId && !larkRecoveryNoticeExpired(Date.parse(task.updatedAt))
+      && runtime.getTaskManualRetry?.(sessionId, taskId)?.attemptId === attemptId;
+  };
+  if (!await current()) return;
+  const events = await loadLarkTaskEvents(runtime, sessionId, taskId, Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500), attemptId);
+  const output = renderLarkResultElements(events, { state: 'completed', chatType: saved.chat_type }).find(item => item.element_id === 'final_output');
+  if (!output || !await current()) return;
+  const elements = previous.map(item => item.element_id === 'result_missing' ? output : item);
+  const beforeSend = async () => {
+    const latest = await cardMappings.get(mapping.channel, externalId);
+    if (!latest || latest.extra !== mapping.extra || latest.sessionId !== sessionId || !await current()
+      || input.skipTask?.(externalId, sessionId, saved.turn ?? 0)) {
+      throw new LarkServiceError('LARK_WRITE_OBSOLETE', '重跑结果已不属于这张卡。', 409);
+    }
+  };
+  try {
+    await input.service.update({ ...card, state: 'completed', messageId, beforeSend, elements });
+  } catch (error) {
+    if (!isLarkMessageUnupdatable(error) && !deterministicDeliveryFailure(error)) throw error;
+    input.log.warn({ error, messageId }, '重跑结果卡无法原地补齐，保留原卡');
+    return;
+  }
+  const extra = JSON.stringify({ ...saved, final_elements: elements });
+  if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, extra)) throw new LarkServiceError('LARK_WRITE_OBSOLETE', '重跑结果卡的记录已更新。', 409);
+  mapping.extra = extra;
+  saved.final_elements = elements;
 }
 
 export async function performLarkCardReconcile(input: {
@@ -237,8 +275,11 @@ export async function performLarkCardReconcile(input: {
       // 旧版单卡结果已经交付，保留历史消息，不追发。
       if (alreadyDelivered && persisted.final_message_id && persisted.final_message_id === persisted.card_message_id) continue;
       if (alreadyDelivered) {
-        if (persisted.state === 'completed' && persisted.final_message_id && input.resultElements
-          && !await isTextReceipt(mapping, persisted, persisted.final_message_id)) await input.resultElements(mapping, persisted, persisted.final_message_id);
+        if (persisted.state === 'completed' && persisted.final_message_id && (input.resultElements || persisted.retry_attempt_id)
+          && !await isTextReceipt(mapping, persisted, persisted.final_message_id)) {
+          if (persisted.retry_attempt_id) await restoreMissingRetryOutput(input, mapping, persisted);
+          await input.resultElements?.(mapping, persisted, persisted.final_message_id);
+        }
         // 没有过程卡就没有可冻结的对象，直接收敛。
         if (!persisted.card_message_id) continue;
         const previous = previousElements ?? [];
@@ -405,9 +446,8 @@ export async function performLarkCardReconcile(input: {
       const recentLimit = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500);
       let events, steered: string | undefined;
       try {
-        const window = await loadLarkTaskWindow(runtime, mapping.sessionId, runtimeTask.id, recentLimit);
-        // 重跑与原执行有相同的 taskId，窗口可能同时包含两份原话和两次终态。
-        const current = persisted.retry_attempt_id ? window.filter(event => event.attemptId === runtimeTask.currentAttemptId) : window;
+        const current = await loadLarkTaskWindow(runtime, mapping.sessionId, runtimeTask.id, recentLimit,
+          persisted.retry_attempt_id ? runtimeTask.currentAttemptId ?? persisted.retry_attempt_id : undefined);
         events = eventsForRuntimeTask(current, runtimeTask.id);
         // 插话送达的这一轮没有自己的输出：重启后按账本里的插话结果写卡，不另存标记。
         steered = state === 'completed' ? larkTaskSteering(current, runtimeTask.id) : undefined;

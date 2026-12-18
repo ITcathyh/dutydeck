@@ -33,9 +33,9 @@ export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
 
 export async function loadLarkTaskEvents(
   runtime: { getEvents?(id: string): Promise<AgentEvent[]>; getRecentEvents?(id: string, limit: number): Promise<AgentEvent[]> },
-  sessionId: string, taskId: string, limit: number
+  sessionId: string, taskId: string, limit: number, attemptId?: string
 ) {
-  return eventsForRuntimeTask(await loadLarkTaskWindow(runtime, sessionId, taskId, limit), taskId);
+  return eventsForRuntimeTask(await loadLarkTaskWindow(runtime, sessionId, taskId, limit, attemptId), taskId);
 }
 
 const larkTaskWindowMaxEvents = 20_000;
@@ -43,9 +43,11 @@ const larkTaskWindowMaxEvents = 20_000;
 /** 含这一轮起止边界事件的窗口：插话结果就记在边界事件上。 */
 export async function loadLarkTaskWindow(
   runtime: { getEvents?(id: string): Promise<AgentEvent[]>; getRecentEvents?(id: string, limit: number): Promise<AgentEvent[]> },
-  sessionId: string, taskId: string, limit: number
+  sessionId: string, taskId: string, limit: number, attemptId?: string
 ) {
-  if (!runtime.getRecentEvents) return runtime.getEvents!(sessionId);
+  // 后台重跑沿用 taskId。先限定执行，再找原话和终态，避免读到第一次中断的那一轮。
+  const scoped = (events: AgentEvent[]) => attemptId ? events.filter(event => event.attemptId === attemptId) : events;
+  if (!runtime.getRecentEvents) return scoped(await runtime.getEvents!(sessionId));
   // A long streamed answer can span more events than the trace window. Expand
   // until the task boundary is present so the result cannot lose its beginning:
   // the acceptance event precedes every other event of the task, which also covers
@@ -53,8 +55,9 @@ export async function loadLarkTaskWindow(
   // A task with neither boundary in the session (legacy data) would otherwise read
   // the whole session on every lookup; past the cap a very long task loses its start.
   for (;;) {
-    const events = await runtime.getRecentEvents(sessionId, limit);
-    if (events.length < limit || limit >= larkTaskWindowMaxEvents || events.some(event => event.id === `accepted:${taskId}`
+    const window = await runtime.getRecentEvents(sessionId, limit);
+    const events = scoped(window);
+    if (window.length < limit || limit >= larkTaskWindowMaxEvents || events.some(event => event.id === `accepted:${taskId}`
       || (event.type === 'text' && (event.data as any)?.role === 'user' && (event.data as any)?.taskId === taskId))) return events;
     limit = Math.min(limit * 2, larkTaskWindowMaxEvents);
   }
