@@ -205,7 +205,37 @@ export async function notifyLarkTaskRecovery(input: {
 export const larkUnknownTaskNoticeKey = (appId: string, sessionId: string, taskId: string, target: string) =>
   `unknown_${createHash('sha256').update(JSON.stringify([appId, sessionId, taskId, target])).digest('hex').slice(0, 40)}`;
 export const larkUnknownTaskNoticeRecordKey = (key: string) => `lark.unknown_task.${key}`;
-export type LarkUnknownTaskNotice = { target: DeliveryTarget; markdown: string; messageId?: string; mention?: string; sentAt?: number; urgentAt?: string };
+export type LarkUnknownTaskNotice = { target: DeliveryTarget; markdown: string; messageId?: string; mention?: string; sentAt?: number; urgentAt?: string; closed?: boolean };
+
+/** 自动结束不会走按钮回调。只有账本确认是这一轮自动结束，才原地撤下对应提醒的操作。 */
+export async function closeQuietTaskNotice(input: {
+  runtime: Pick<LarkRecovery, 'inspectUnknownTask'>; service: LarkCardService; store?: ConfigRepository; beforeSend: LarkWriteGuard;
+  appId: string; sessionId: string; runtimeTaskId: string; taskId: string; taskName: string; turn: number; webBaseUrl?: string;
+}) {
+  const { store, appId, sessionId, runtimeTaskId, taskId, taskName, turn, beforeSend } = input;
+  if (!store?.compareAndSet) return;
+  const facts = await input.runtime.inspectUnknownTask?.(sessionId, runtimeTaskId);
+  if (!facts?.target || facts.actionable || !['interrupted', 'failed'].includes(facts.status)
+    || facts.resolution?.decisionId !== `lark_quiet:${taskId}:${turn}`) return;
+  const key = larkUnknownTaskNoticeKey(appId, sessionId, runtimeTaskId, facts.target);
+  await withExplicitFinalLock(store, key, async () => {
+    const recordKey = larkUnknownTaskNoticeRecordKey(key);
+    const raw = await store.get(recordKey);
+    if (!raw) return;
+    const notice = JSON.parse(raw) as LarkUnknownTaskNotice;
+    if (!notice.messageId || notice.closed) return;
+    await beforeSend();
+    try {
+      await input.service.update({ messageId: notice.messageId, taskId, taskName, sessionId, turn, beforeSend,
+        state: facts.status === 'failed' ? 'failed' : 'interrupted', readOnly: true, webBaseUrl: input.webBaseUrl,
+        capabilities: { canCancelQueued: false, canInterrupt: false, canRetry: false, canRefresh: false },
+        markdown: 'Agent 已经停下，这一轮已自动结束。无需再处理这张提醒卡。' });
+    } catch (error) {
+      if (!isLarkMessageUnupdatable(error)) throw error;
+    }
+    await store.compareAndSet!(recordKey, raw, JSON.stringify({ ...notice, closed: true }));
+  });
+}
 
 /** 插话投递结果未知时的回执：指向随后发到原话题的结果未知提醒卡（notifyLarkUnknownTask）和 Web 任务详情。 */
 export const larkSteeringUnknownNote = `这条指令可能已送达，也可能没有，不会自动重发。请在随后发出的「结果未知」提醒卡上选择${unknownTaskActionLabels.retry}、${unknownTaskActionLabels.completed}或${unknownTaskActionLabels.failed}，也可以在 Web 任务详情里处理。`;

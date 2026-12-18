@@ -374,12 +374,24 @@ describe('服务启动时按同样规则处理已有记录', () => {
     h.agentState.idle = false;
     await unconfirmedTurn(h);
     expect(JSON.parse(await h.repos.config.get('lark.redispatch.app.om_first.1') ?? '{}')).toMatchObject({ phase: 'held', redispatch: { running: true } });
+    const { sessionId } = await h.mapping();
+    const notice = h.unknownNotice();
+    const noticeIndex = h.service.reply.mock.calls.findIndex(([card]) => card === notice);
+    const { messageId } = await h.service.reply.mock.results[noticeIndex]!.value;
     await h.restart();
     await until(async () => (await h.tasks())[0]?.status === 'interrupted');
     await h.coordinator.reconcile(h.config);
     await until(async () => Boolean(await h.resultCard()));
     const result = (await h.resultCard())!;
     expect(JSON.stringify(result.card.elements)).toContain('Agent 已经停下，这一轮也没有做过可能对外生效的操作，已自动结束。');
+    expect(JSON.stringify(await h.runtime.getEvents(sessionId))).toContain('Agent 还没确认停下');
+    expect(JSON.stringify(result.card.elements)).not.toContain('Agent 还没确认停下');
+    expect(h.lastUpdate(messageId)).toMatchObject({ state: 'interrupted', readOnly: true, markdown: expect.stringContaining('已自动结束') });
+    expect(h.lastUpdate(messageId).capabilities?.unknownTaskTarget).toBeUndefined();
+    expect(await h.coordinator.handleAction(callbackValueOf(notice, 'resolve_retry'), 'ou_alice', { messageId, chatId: 'oc_group' }))
+      .toMatchObject({ type: 'warning' });
+    await h.coordinator.reconcile(h.config);
+    expect(h.service.update.mock.calls.filter(([card]) => card.messageId === messageId)).toHaveLength(1);
     expect(result.card.capabilities).toMatchObject({ canContinueInPlace: true });
     expect(h.prompts).toHaveLength(1);
   });

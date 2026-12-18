@@ -13,7 +13,8 @@ export function compactTraceEntries(events: AgentEvent[]): TraceEntry[] {
     if (event.type === 'status' && isChildDiagnostic(event.data)) event = { ...event, type: 'tool_result' };
     if (event.type === 'task' || event.type === 'completed' || event.type === 'status') continue;
     const data = event.data && typeof event.data === 'object' ? event.data as Record<string, any> : { value: event.data };
-    if (event.type === 'text' && data.role === 'user') continue;
+    // 恢复期间写给 Web 时间线的说明可能早已过期，不能拼进 Agent 的回答。
+    if (event.type === 'text' && (data.role === 'user' || data.source === 'lark_redispatch')) continue;
     // 账本只留每轮最近几屏的内容，更早的整屏帧只剩空壳（compacted），不是一段空白输出。
     if (event.type === 'raw_terminal' && data.compacted === true) continue;
     // 只有对象形态的 JSON 才可能是状态帧；普通终端文本不走 JSON.parse，免得每帧每条都抛一次异常。

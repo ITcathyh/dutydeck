@@ -4,7 +4,7 @@ import { planTerminalDelivery, type TerminalState } from '../coordinator/termina
 import type { ReplyPolish } from './reply-polish.js';
 import { explicitFinalTextReceiptReader, completeExplicitFinal, readConfirmedExplicitFinal, explicitFinalContext, hasExplicitFinal, withExplicitFinalLock } from './explicit-final.js';
 import { sleep } from '../../daemon/time.js';
-import { describeLarkTaskRecovery, notifyLarkTaskRecovery, verifiedLarkRecoveryOutput } from '../coordinator/task-recovery.js';
+import { closeQuietTaskNotice, describeLarkTaskRecovery, notifyLarkTaskRecovery, verifiedLarkRecoveryOutput } from '../coordinator/task-recovery.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { deferredConfirmationId } from '@dutydeck/shared';
@@ -192,6 +192,12 @@ export async function performLarkCardReconcile(input: {
       };
       // 独立提醒不依赖过程卡或结果投递状态；静默轮次、已交付结果和旧提醒都要收敛。
       if (persisted.runtime_task_id) try {
+        if (persisted.app_id === config.appId && persisted.recovery?.values.settled && !persisted.retry_attempt_id
+          && !larkRecoveryNoticeExpired(persisted.recovery.decided_at)) {
+          await closeQuietTaskNotice({ runtime, service, store: input.deliveryStore, beforeSend: beforeProcessSend,
+            appId: config.appId, sessionId: mapping.sessionId, runtimeTaskId: persisted.runtime_task_id,
+            taskId: mapping.externalId, taskName: persisted.task_name, turn: persisted.turn ?? 0, webBaseUrl: config.webBaseUrl });
+        }
         await notifyLarkTaskRecovery({ runtime, status: persisted.state, create: false,
           service, store: input.deliveryStore, log, appId: persisted.app_id, sessionId: mapping.sessionId,
           taskId: persisted.runtime_task_id, turn: persisted.turn, beforeSend: beforeProcessSend,
