@@ -124,7 +124,7 @@ export function cleanAbandonedTmuxCapture(directory: string, owner: string): voi
  * the cursor row keeps the spaces before the cursor. Native coordinates
  * are in terminal cells and refer to unjoined physical rows (-N).
  */
-export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: string, requireCursor = true, nativeCursor?: { column: number; physicalRow: string }): string | null {
+export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: string, requireCursor = true, nativeCursor?: { column: number; physicalRow: string }, onCursor?: (row: number) => void): string | null {
   const rows = (capture: string) => (capture.endsWith('\n') ? capture.slice(0, -1) : capture).split('\n');
   const partialRows = rows(partialAnsi);
   const fullRows = rows(fullCapture);
@@ -143,10 +143,11 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
     // Claude 2.1.337 draws its next-prompt suggestion in faint text to the right
     // of the cursor. A draft with the cursor moved to its start still has normal text.
     if (nativeCursor?.column !== 2 || nativeCursor.physicalRow !== capturedRow
-      || !/^(?:\x1b\[39m)?❯ \x1b\[2m[^\x00-\x1f\x7f]+$/u.test(ansiRow)
+      || !/^(?:\x1b\[39m)?❯ (?:\x1b\[2m[^\x00-\x1f\x7f]+| *)$/u.test(ansiRow)
       || stripVTControlCharacters(ansiRow) !== capturedRow
       || !matchingClaudeComposerBorders(fullRows[cursorRow - 1]?.trimEnd(), fullRows[cursorRow + 1]?.trimEnd())) return fullCapture;
     beforeCursor = '❯ ';
+    onCursor?.(cursorRow);
   } else if (nativeCursor) {
     const { column, physicalRow } = nativeCursor;
     if (stripVTControlCharacters(ansiRow) !== capturedRow || !capturedRow.endsWith(physicalRow)
@@ -162,6 +163,7 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
     if (!blankContinuation && (spaces < 0 || spaces > maxSpaces)) return null;
     const prefix = capturedRow.slice(0, capturedRow.length - physicalRow.length);
     beforeCursor = prefix + (blankContinuation ? '' : text + ' '.repeat(spaces));
+    onCursor?.(cursorRow);
   } else {
     return null;
   }

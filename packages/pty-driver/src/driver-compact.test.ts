@@ -705,6 +705,7 @@ describe('PTY Claude maintenance compaction', () => {
   it.each([
     ['mode footer', compactDraftWithStatusScreen],
     ['version notice', compactDraftWithStatusScreen.replace('⏵⏵ bypass permissions on (shift+tab to cycle)', '• updated to 2.1.351 · /changelog')],
+    ['feature notice', compactDraftWithStatusScreen.replace('⏵⏵ bypass permissions on (shift+tab to cycle)', '• 15 new features · /changelog')],
   ])('blocks final Enter and cleanup when only the composer status displays completion above the %s', async (_label, draft) => {
     (driver as any).timings.maintenanceTimeoutMs = 10_000;
     let clears = 0;

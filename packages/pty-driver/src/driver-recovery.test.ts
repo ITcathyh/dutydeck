@@ -125,6 +125,34 @@ tmuxDescribe('PtyCliDriver in-flight tmux turn recovery', () => {
     expect((await TmuxBackend.probeSession(f.name))).toBe('exists');
   });
 
+  it('submits once with a live tmux cursor and an unfamiliar Claude notice, then waits for the native receipt', async () => {
+    const f = fixture();
+    const backend = new TmuxBackend(f.name, { ownerId: f.ownerId });
+    const agent = config(f.cwd);
+    const border = '─'.repeat(120);
+    const pane = [border, '❯ ', border, '  model', '  context', '  Release highlights'].join('\r\n');
+    // Terminal echo paints what the driver types at the native cursor.
+    agent.args = ['-c', 'printf "%s\\033[2;3H" "$1"; IFS= read -r line; printf "received: %s\\n" "$line"; sleep 30', 'fixture', pane];
+    const events: NormalizedDriverEvent[] = [];
+    const adapter = { ...createCliAdapter('claude-code'), buildArgs: () => [] };
+    const driver = new PtyCliDriver({ agent, adapter, backend, sessionId, onEvent(event) { events.push(event); }, onExit() {} });
+    const enters = vi.spyOn(backend, 'sendSpecialKeys');
+    try {
+      await driver.start();
+      await waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('Release highlights'));
+      (driver as any).firstPromptSent = true;
+      const sent = driver.send('fixture prompt');
+      void sent.catch(() => {});
+      await Promise.race([sent, waitFor(async () => expect(await backend.captureCurrentScreen()).toContain('received: fixture prompt'))]);
+      const receiptPhases = () => events.filter(event => event.data?.state === 'input_receipt').map(event => event.data.phase);
+      await waitFor(() => expect(receiptPhases()).toEqual(['pending']));
+      appendFileSync(f.transcript, JSON.stringify({ type: 'user', sessionId: nativeId, timestamp: new Date().toISOString(),
+        message: { role: 'user', content: 'fixture prompt' } }) + '\n' + assistant('done'));
+      await waitFor(() => expect(receiptPhases()).toEqual(['pending', 'confirmed']));
+      expect(enters.mock.calls).toEqual([['Enter']]);
+    } finally { await driver.stop(); enters.mockRestore(); }
+  });
+
   it.each(['codex', 'claude-code', 'traex'].flatMap(adapterId => ['write', 'sendSpecialKeys'].map(method => ({ adapterId, method }))))(
     'rejects $adapterId submission when backend $method returns false without persisting success', async ({ adapterId, method }) => {
       const f = fixture();
