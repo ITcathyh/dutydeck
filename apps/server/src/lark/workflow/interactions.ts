@@ -14,6 +14,7 @@ import {
   clearTaskReportSafely,
   freeTextInputViolation,
   freeTextInputMaxLength,
+  latestTaskForPlan,
   cleanPermissionRejectReason,
   permissionRejectReasonMaxLength
 } from '@dutydeck/shared';
@@ -1255,8 +1256,7 @@ export class LarkWorkflowInteractions {
 
   private async planLive(record: LarkInteraction) {
     if (this.closed) return false;
-    const tasks = await this.runtime.getTasks?.(record.sessionId);
-    const latest = tasks?.reduce<typeof tasks[number] | undefined>((last, task) => !last || Date.parse(task.createdAt) >= Date.parse(last.createdAt) ? task : last, undefined);
+    const latest = latestTaskForPlan(await this.runtime.getTasks?.(record.sessionId) ?? []);
     return latest?.id === record.taskId && latest.status === 'completed';
   }
   /** 没有任务心跳时，在最近的计划提醒、截止或关闭重试时刻对账。 */

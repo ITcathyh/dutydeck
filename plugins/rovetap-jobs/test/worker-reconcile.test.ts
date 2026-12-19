@@ -159,6 +159,9 @@ describe('rovetap unknown submit: reconcile key and nextRunAt schedule', () => {
     await c.worker.kick(KEY);
     expect(pf.getProjectStatus).toHaveBeenCalledTimes(2);
     expect(c.store.getJob(KEY).nextRunAt).toBeGreaterThan(firstNextRunAt - 1);
+    expect(c.store.getJob(KEY).reconcileAttempts).toBe(2);
+    expect(c.store.getJob(KEY).replies.pending).toBeUndefined();
+    expect(c.sender.send).not.toHaveBeenCalled();
   });
 
   it('重启后新 worker 仍遵守磁盘上的 nextRunAt，到期才再次核对', async () => {

@@ -435,6 +435,17 @@ describe('Calm Workbench 首页与全部任务', () => {
     expect(screen.getByText('本轮已完成，改动与验证请在任务中检查。')).toBeTruthy();
   });
 
+  it('最近交付按更新时间显示前三个已完成的未归档任务', () => {
+    const delivered = ['1', '3', '2', '4'].map(id => ({ ...session(id, '/repo/delivery', 'completed'), name: `交付 ${id}` }));
+    const archived = { ...session('5', '/repo/archived', 'completed'), archivedAt: '2026-08-26T00:00:00Z' };
+    const queued = session('6', '/repo/queued', 'completed');
+    render(<WorkspaceOverview {...baseProps} sessions={[queued, ...delivered, archived]} summaries={{
+      '6': { sessionId: '6', taskId: 't6', prompt: '还有指令待执行', status: 'completed', queuedCount: 1, updatedAt: '' }
+    }}/>);
+    const rail = screen.getByRole('complementary', { name: '最近交付' });
+    expect(within(rail).getAllByRole('heading', { level: 3 }).map(heading => heading.textContent)).toEqual(['交付 4', '交付 3', '交付 2']);
+  });
+
   it('全部任务的搜索和项目筛选共同作用，清除筛选保留关键词，清除搜索恢复任务', async () => {
     const user = userEvent.setup(); const onViewChange = vi.fn();
     const sessions = [{ ...session('1', '/repo/alpha', 'idle'), name: '修复导航' }, { ...session('2', '/repo/beta', 'completed'), name: '整理文档' }];

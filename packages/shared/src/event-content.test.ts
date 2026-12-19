@@ -29,6 +29,15 @@ describe('bounded event content and evidence references', () => {
     expect(excess.at(-1)).toEqual({ type: 'text', text });
     expect(excess.filter(part => part.type !== 'text').length).toBeLessThanOrEqual(eventContentLimits.parts);
   });
+  it('counts placeholders at their own size when UTF-8 encoding or JSON escaping exceeds the part budget', () => {
+    const uri = 'file:///work/report.txt';
+    const oversized = ['字', '\n'].map(character => ({
+      type: 'resource', resource: { uri, text: character.repeat(eventContentLimits.partBytes / 2) },
+    }));
+    const small = { type: 'resource', resource: { uri, text: 'small' } };
+    const placeholder = { type: 'unsupported', originalType: 'resource', reason: 'content_budget' };
+    expect(normalizeEventContent([...oversized, small])).toEqual([placeholder, placeholder, small]);
+  });
   it('treats non-array persisted parts as no structured content without inventing parts', () => {
     const text = { type: 'text' as const, text: '合法正文' };
     expect(appendEventContent({ unexpected: true } as any, [text])).toEqual([text]);

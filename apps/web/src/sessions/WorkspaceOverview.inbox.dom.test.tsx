@@ -30,6 +30,34 @@ describe('WorkspaceOverview 待你决定', () => {
     expect(onRetry).toHaveBeenCalled();
   });
 
+  it('汇总刷新只暂时隐藏待处理事项，恢复后仍会按任务顺序清理所选会话', async () => {
+    const user = userEvent.setup();
+    const onBulkArchive = vi.fn();
+    const matter = { id: 'm', title: '关联任务', status: 'open' as const, sessionIds: ['3', '1'] };
+    const sessions = [
+      session('3', '/repo/member', 'completed', { matter }),
+      session('1', '/repo/waiting', 'waiting_for_permission', { matter }),
+      session('2', '/repo/done', 'completed')
+    ];
+    const { rerender } = render(<WorkspaceOverview {...props} sessions={sessions} inbox={inbox([])} onBulkArchive={onBulkArchive}/>);
+    await user.click(screen.getByRole('button', { name: '批量清理' }));
+    await user.click(screen.getByRole('checkbox', { name: '选择任务：done' }));
+    await user.click(screen.getByRole('checkbox', { name: '选择任务：关联任务' }));
+
+    const covered = inbox([item('permission:3:p', 'permission', '3', '关联任务待审批'), item('permission:2:p', 'permission', '2', '完成任务的旧待办')]);
+    rerender(<WorkspaceOverview {...props} sessions={[...sessions]} inbox={covered} onBulkArchive={onBulkArchive}/>);
+    expect(screen.queryByRole('checkbox', { name: '选择任务：关联任务' })).toBeNull();
+    expect(screen.getByText('没有需要恢复的任务')).toBeTruthy();
+    expect(screen.getByText('已选 1 个任务')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '清理所选任务' }));
+    expect(onBulkArchive).toHaveBeenLastCalledWith(['2']);
+
+    rerender(<WorkspaceOverview {...props} sessions={sessions} inbox={inbox([])} onBulkArchive={onBulkArchive}/>);
+    expect(screen.getByText('已选 2 个任务')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '清理所选任务' }));
+    expect(onBulkArchive).toHaveBeenLastCalledWith(['3', '1', '2']);
+  });
+
   it('只有「任务」页（非首页）不显示汇总；条目的「查看」走进入会话的回调', async () => {
     const onSelectAttention = vi.fn();
     const { rerender } = render(<WorkspaceOverview mode="home" {...props} onSelectAttention={onSelectAttention} inbox={inbox([item('plan:3:t', 'plan', '3', '整理依赖')])}/>);

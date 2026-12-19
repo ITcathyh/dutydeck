@@ -36,13 +36,12 @@ export function normalizeEventContent(value: unknown): EventContentPart[] {
       omitted = true;
       continue;
     }
-    const resourceMetadata = record(item?.resource);
-    const metadata = [item?.type, item?.mimeType, item?.uri, item?.name, item?.description, resourceMetadata?.uri, resourceMetadata?.mimeType];
+    const resource = record(item?.resource);
+    const metadata = [item?.type, item?.mimeType, item?.uri, item?.name, item?.description, resource?.uri, resource?.mimeType];
     let part: EventContentPart;
     if (type === 'image' && typeof item?.mimeType === 'string' && (typeof item.data === 'string' || typeof item.uri === 'string')) {
       part = { type, mimeType: short(item.mimeType)!, ...(string(item.data) !== undefined ? { data: item.data as string } : {}), ...(short(item.uri) !== undefined ? { uri: short(item.uri) } : {}) };
     } else if (type === 'resource') {
-      const resource = record(item?.resource);
       part = typeof resource?.uri === 'string' ? { type, resource: { uri: short(resource.uri)!, ...(short(resource.mimeType) ? { mimeType: short(resource.mimeType) } : {}), ...(string(resource.text) !== undefined ? { text: resource.text as string } : {}), ...(string(resource.blob) !== undefined ? { blob: resource.blob as string } : {}) } } : unsupported(type, 'invalid_content');
     } else if (type === 'resource_link' && typeof item?.uri === 'string') {
       part = { type, uri: short(item.uri)!, ...(short(item.name) ? { name: short(item.name) } : {}), ...(short(item.mimeType) ? { mimeType: short(item.mimeType) } : {}), ...(short(item.description) ? { description: short(item.description) } : {}) };
@@ -51,9 +50,14 @@ export function normalizeEventContent(value: unknown): EventContentPart[] {
     // Oversized URIs cannot silently turn into a reference to a different target.
     if (metadata.some(value => typeof value === 'string' && value.length > 2048)) part = unsupported(type, 'content_budget');
     // Reject giant strings before JSON encoding; UTF-8 bytes can only be larger.
-    const payload = part.type === 'image' ? part.data : part.type === 'resource' ? Math.max(part.resource.text?.length ?? 0, part.resource.blob?.length ?? 0) : undefined;
-    if ((typeof payload === 'number' ? payload : payload?.length ?? 0) > eventContentLimits.partBytes || encoder.encode(JSON.stringify(part)).byteLength > eventContentLimits.partBytes) part = unsupported(type, 'content_budget');
-    const size = encoder.encode(JSON.stringify(part)).byteLength + 1;
+    const payloadLength = part.type === 'image' ? part.data?.length ?? 0 : part.type === 'resource' ? Math.max(part.resource.text?.length ?? 0, part.resource.blob?.length ?? 0) : 0;
+    if (payloadLength > eventContentLimits.partBytes) part = unsupported(type, 'content_budget');
+    let partBytes = encoder.encode(JSON.stringify(part)).byteLength;
+    if (partBytes > eventContentLimits.partBytes) {
+      part = unsupported(type, 'content_budget');
+      partBytes = encoder.encode(JSON.stringify(part)).byteLength;
+    }
+    const size = partBytes + 1;
     if (bytes + size + 512 > eventContentLimits.totalBytes) {
       if (!omitted) parts.push(unsupported('remaining_non_text_content', 'content_budget'));
       omitted = true;

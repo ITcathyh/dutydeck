@@ -240,8 +240,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
     return actor;
   };
   const validateManagementActor = (f: SessionFence, taskId: string, actor: TaskRequestV1['actor']) => {
-    checkSession(f);
-    const current = session(f.sessionId);
+    const current = checkSession(f);
     validateActor({ namespace: 'runtime', sessionId: f.sessionId, actor }, current);
     if (current.source === 'work_item' && actor.kind === 'channel') {
       const accepted = getAcceptedTask(taskId);
@@ -292,12 +291,14 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
       || steeringBlockers(sessionId).length;
     const state = active ? 'thinking' : interrupted() ? 'interrupted' : 'idle';
     cached('UPDATE sessions SET state=?,updated_at=? WHERE id=?').run(state, timestamp(), sessionId);
+    return state;
   };
   const transitions = (f: SessionFence, t: ExecutionTask, a: TaskAttempt, settled = false) => {
-    saveAttempt(a); saveTask(t); sessionStatus(f.sessionId);
+    saveAttempt(a); saveTask(t);
+    const state = sessionStatus(f.sessionId);
     const prefix = `execution:${a.attemptId}:${a.revision}`;
     const events = [append(f, { id: `${prefix}:task`, type: 'task', data: { task: { id: t.id, status: t.status, revision: t.revision } } }, a, settled ? a.settlementId : undefined),
-      append(f, { id: `${prefix}:status`, type: 'status', data: { state: session(f.sessionId).state } }, a, settled ? a.settlementId : undefined)];
+      append(f, { id: `${prefix}:status`, type: 'status', data: { state } }, a, settled ? a.settlementId : undefined)];
     if (settled) events.push(append(f, { id: `${prefix}:settled`, type: 'completed', data: { outcome: a.outcome } }, a, a.settlementId));
     return result(f, t, a, events);
   };
@@ -450,9 +451,9 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         cached('INSERT INTO task_execution_commands VALUES (?,?,?)').run(key, serialized, json(value));
         return value;
       };
-      const attemptCommand = <T>(f: AttemptFence, key: string, input: unknown, work: () => T) => {
-        attemptScope(f);
-        return command(key, { sessionId: f.sessionId, runId: f.runId, taskId: f.taskId, attemptId: f.attemptId, input }, work);
+      const attemptCommand = <T>(f: AttemptFence, key: string, input: unknown, owner: ExecutionController, recovering: boolean, work: (pair: ReturnType<typeof attemptScope>) => T) => {
+        const pair = attemptScope(f);
+        return command(key, { sessionId: f.sessionId, runId: f.runId, taskId: f.taskId, attemptId: f.attemptId, input }, () => work(currentAttempt(f, owner, recovering, pair)));
       };
       const queuedTask = (f: SessionFence, taskId: string, expectedRevision: number) => {
         id.parse(taskId); revision.parse(expectedRevision);
@@ -685,8 +686,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         }); },
         markSubmissionPending(f, rawInput) { return write(owner => {
           const input=parse(intentSchema,rawInput);
-          return attemptCommand(f,`submission:${input.submissionId}`,input,() => {
-            const {t,a}=currentAttempt(f,owner);
+          return attemptCommand(f,`submission:${input.submissionId}`,input,owner,false,({t,a}) => {
             if(a.state!=='preparing' || a.submissionState!=='not_submitted') fail('ATTEMPT_NOT_PREPARING');
             requireInputOptions(t.id);
             workspaceIdentity(f.sessionId,true);
@@ -709,8 +709,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         }); },
         markSubmitted(f, rawReceipt) { return write(owner => {
           const receipt=parse(taskExecutionSchemas.receipt,rawReceipt);
-          return attemptCommand(f,`receipt:${receipt.submissionId}`,receipt,() => {
-            const {t,a}=currentAttempt(f,owner);
+          return attemptCommand(f,`receipt:${receipt.submissionId}`,receipt,owner,false,({t,a}) => {
             if(a.submission?.submissionId!==receipt.submissionId || a.submissionState!=='intent_recorded' || !['active','reconcile_required'].includes(a.state)) fail('SUBMISSION_SCOPE_CONFLICT');
             a.receipt=receipt;a.submissionState='acknowledged';touch(t,a);return transitions(f,t,a);
           });
@@ -722,8 +721,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           parse(taskExecutionSchemas.manual, evidence);
           if (evidence.decision.actor.kind !== 'installation_owner') fail('RECOVERY_OWNER_REQUIRED');
           validateManagementActor(f, f.taskId, evidence.decision.actor);
-          return attemptCommand(f, `settlement:${settlementId}`, { evidence, ...(verifiedOutputText !== undefined ? { verifiedOutputText } : {}) }, () => {
-            const { t, a } = currentAttempt(f, owner, true);
+          return attemptCommand(f, `settlement:${settlementId}`, { evidence, ...(verifiedOutputText !== undefined ? { verifiedOutputText } : {}) }, owner, true, ({ t, a }) => {
             if (reuseOwned) assertResources(f, undefined, owner); else assertResources(f, evidence.decision.resourceChecks);
             if (verifiedOutputText === undefined) return settle(f, t, a, settlementId, evidence);
             const eventId = `recovery_output_${hash(stable([f.sessionId, f.runId, f.taskId, f.attemptId, settlementId]))}`;
@@ -735,16 +733,14 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         settleAttempt(f, settlementId, evidence) { return write(owner => {
           id.parse(settlementId);
           if (evidence.kind === 'manual') validateManagementActor(f,f.taskId,parse(taskExecutionSchemas.manual,evidence).decision.actor);
-          return attemptCommand(f,`settlement:${settlementId}`,evidence,() => {
-            const {t,a}=currentAttempt(f,owner,evidence.kind==='manual');
+          return attemptCommand(f,`settlement:${settlementId}`,evidence,owner,evidence.kind==='manual',({t,a}) => {
             return settle(f,t,a,settlementId,evidence);
           });
         }); },
         settleCapacityRetry(f, settlementId, rawEvidence) { return write(owner => {
           id.parse(settlementId);
           const evidence = parse(taskExecutionSchemas.driverResult, rawEvidence);
-          return attemptCommand(f, `capacity:${settlementId}`, evidence, () => {
-            const { t, a } = currentAttempt(f, owner);
+          return attemptCommand(f, `capacity:${settlementId}`, evidence, owner, false, ({ t, a }) => {
             requireInputOptions(t.id);
             const accepted = getAcceptedTask(t.id);
             const ordinal = taskAttempts(t.id).filter(previous => previous.automaticRetry?.reason === 'codex_capacity').length + 1;
@@ -790,16 +786,14 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         }); },
         markReconcileRequired(f, rawReason) { return write(owner => {
           const reason=parse(taskExecutionSchemas.reconcile,rawReason);
-          return attemptCommand(f,`reconcile:${reason.reasonId}`,reason,() => {
-            const {t,a}=currentAttempt(f,owner);
+          return attemptCommand(f,`reconcile:${reason.reasonId}`,reason,owner,false,({t,a}) => {
             if(a.state==='settled' || a.submissionState==='not_submitted') fail('ATTEMPT_NOT_SUBMITTED');
             a.state='reconcile_required';a.reconcileReason=reason;t.status='reconcile_required';touch(t,a);return transitions(f,t,a);
           });
         }); },
         markOrphanedAttempt(f, rawReason) { return write(owner => {
           const reason = parse(taskExecutionSchemas.reconcile,rawReason);
-          return attemptCommand(f,`orphaned:${reason.reasonId}`,reason,() => {
-            const {t,a} = currentAttempt(f,owner,true);
+          return attemptCommand(f,`orphaned:${reason.reasonId}`,reason,owner,true,({t,a}) => {
             if (sameController(a.controller,owner)) fail('ATTEMPT_CONTROLLER_NOT_ORPHANED');
             if (a.submissionState === 'not_submitted' || !['preparing','active','reconcile_required'].includes(a.state)) fail('ATTEMPT_NOT_SUBMITTED');
             a.state='reconcile_required';a.reconcileReason=reason;t.status='reconcile_required';touch(t,a);
@@ -810,8 +804,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         }); },
         recoverAttempt(f, rawEvidence) { return write(owner => {
           const evidence=parse(taskExecutionSchemas.recovery,rawEvidence);
-          return attemptCommand(f,`recovery:${evidence.decisionId}`,evidence,() => {
-            const {t,a}=currentAttempt(f,owner,true);
+          return attemptCommand(f,`recovery:${evidence.decisionId}`,evidence,owner,true,({t,a}) => {
             if(evidence.kind==='unsubmitted_preparation') {
               if(a.state!=='preparing' || a.submissionState!=='not_submitted') fail('ATTEMPT_NOT_PREPARING');
               assertResources(f,evidence.safeResources);
@@ -838,9 +831,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           const decision=parse(decisionSchema,rawDecision);parse(checksSchema,safeResources);
           if(decision.action!=='retry' || decision.actor.kind==='unspecified' || decision.allowDuplicateEffects!==true || !same(decision.resourceChecks,safeResources)) fail('RECOVERY_DECISION_REQUIRED');
           validateManagementActor(f,f.taskId,decision.actor);
-          return attemptCommand(f,`decision:${decision.decisionId}`,{decision,safeResources},() => {
-            const {t,a}=currentAttempt(f,owner,true);
-            requireInputOptions(t.id);
+          return attemptCommand(f,`decision:${decision.decisionId}`,{decision,safeResources},owner,true,({t,a}) => {
+            const {digest:inputDigest}=requireInputOptions(t.id);
             if(reuseOwned) assertResources(f,undefined,owner); else assertResources(f,safeResources);
             if(session(f.sessionId).archivedAt) fail('SESSION_NOT_ACCEPTING');
             if(a.state==='settled' ? !['failed','interrupted','cancelled','unknown'].includes(a.outcome!) : a.state!=='reconcile_required') fail('ATTEMPT_NOT_RETRYABLE');
@@ -852,7 +844,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
               a.settlement={kind:'manual',outcome:'unknown',decision};
               t.status='reconcile_required';touch(t,a);priorEvents=transitions(f,t,a,true).events;
             }
-            const next:TaskAttempt={sessionId:f.sessionId,runId:f.runId,taskId:t.id,attemptId:makeId('attempt'),number:a.number+1,revision:1,state:'suspended',submissionState:'not_submitted',controller:owner,recoveryControllers:[],manualRetry:{causeAttemptId:a.attemptId,decisionId:decision.decisionId,inputDigest:requireInputOptions(t.id).digest},createdAt:timestamp(),updatedAt:timestamp()};
+            const next:TaskAttempt={sessionId:f.sessionId,runId:f.runId,taskId:t.id,attemptId:makeId('attempt'),number:a.number+1,revision:1,state:'suspended',submissionState:'not_submitted',controller:owner,recoveryControllers:[],manualRetry:{causeAttemptId:a.attemptId,decisionId:decision.decisionId,inputDigest},createdAt:timestamp(),updatedAt:timestamp()};
             t.currentAttemptId=next.attemptId;t.status='queued';t.queuePosition=nextPosition(f.sessionId,'back');t.revision++;t.updatedAt=timestamp();
             const committed=transitions(f,t,next);committed.events=[...priorEvents,...committed.events];return committed;
           });
@@ -900,8 +892,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         recordInterruptIntent(f, rawInput) { return write(owner => {
           const input = parse(taskExecutionSchemas.interruptIntent, rawInput);
           validateManagementActor(f,f.taskId,input.actor);
-          return attemptCommand(f, `queue:${input.operationId}`, { source: 'interrupt', input }, () => {
-            const { t, a } = currentAttempt(f, owner);
+          return attemptCommand(f, `queue:${input.operationId}`, { source: 'interrupt', input }, owner, false, ({ t, a }) => {
             if (!['preparing','active','reconcile_required'].includes(a.state)) fail('ATTEMPT_NOT_ACTIVE');
             const action = queueAction({sessionId:f.sessionId,runId:f.runId},t,'interrupt',{...input,interrupt:true},a);
             const actor = actorId(input.actor);
@@ -971,14 +962,14 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           const existing = resource(input.resourceId);
           if (existing && (!sameController(existing.controller, owner) || existing.stage !== 'pending' || existing.creationClosure)) fail('RESOURCE_CREATION_FINISHED');
           return command(`resource_create:${input.resourceId}`,{...f,input},()=>{
-            const cleanup = input.parentResourceId && resource(input.parentResourceId)?.operationScope?.kind === 'cleanup';
-            if ((session(f.sessionId).archivedAt || session(f.sessionId).state==='stopped') && !cleanup) fail('SESSION_NOT_ACCEPTING');
+            const parent = input.parentResourceId ? resource(input.parentResourceId) : undefined;
+            const cleanup = parent?.operationScope?.kind === 'cleanup';
+            const s = session(f.sessionId);
+            if ((s.archivedAt || s.state==='stopped') && !cleanup) fail('SESSION_NOT_ACCEPTING');
             if (cleanup && input.kind !== 'process') fail('RESOURCE_SCOPE_CONFLICT');
             if(input.parentResourceId) {
-              const parent=resource(input.parentResourceId);
               if(!parent || parent.kind!=='operation' || parent.stage!=='pending' || parent.creationClosure || parent.sessionId!==f.sessionId || parent.runId!==f.runId || !sameController(parent.controller,owner)) fail('RESOURCE_PARENT_CLOSED');
             } else assertResources(f,undefined,owner);
-            const parent = input.parentResourceId ? resource(input.parentResourceId) : undefined;
             if(parent?.operationScope?.kind==='submission') {
               const scope=parent.operationScope,a=attempt(scope.attemptId),t=task(scope.taskId);
               if(!a||!t||t.currentAttemptId!==a.attemptId||a.state!=='active'||a.submission?.submissionId!==scope.submissionId||a.submission.driverInstanceId!==parent.driverInstanceId||!sameController(a.controller,owner))fail('SUBMISSION_SCOPE_CONFLICT');

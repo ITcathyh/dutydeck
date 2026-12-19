@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
-  mapLimit, permissionRejectReasonMaxLength, readSessionTaskReport, sessionWorkspaceDirectory, workspaceName,
+  latestTaskForPlan, mapLimit, permissionRejectReasonMaxLength, readSessionTaskReport, sessionWorkspaceDirectory, workspaceName,
   type ConfigRepository, type InboxAction, type InboxItem, type InboxItemKind, type InboxResponse,
   type PermissionRequestData, type Session, type TaskRecord, type WorkItem
 } from '@dutydeck/shared';
@@ -77,7 +77,7 @@ export async function collectInbox(sources: InboxSources, sessions: Session[], o
     for (const task of tasks) if (!taskById.has(task.id)) taskById.set(task.id, task);
     const sessionLarkCards = larkCardsBySession.get(sid) ?? [];
     const latestTask = sessionLarkCards.some(card => card.kind === 'plan')
-      ? tasks.reduce<InboxTask | undefined>((last, item) => !last || Date.parse(item.createdAt) >= Date.parse(last.createdAt) ? item : last, undefined)
+      ? latestTaskForPlan(tasks)
       : undefined;
     const workspace = workspaceName(sessionWorkspaceDirectory(session));
     const sessionTitle = session.name?.trim() || oneLine([...tasks].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.prompt, 60) || workspace;

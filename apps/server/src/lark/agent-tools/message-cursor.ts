@@ -15,7 +15,7 @@ export class GroupMessageCursor {
     }
   }
 
-  static fromMessage(message: LarkChatMessage) {
+  static fromMessage(message: Pick<LarkChatMessage, 'createTime' | 'messageId'>) {
     return new GroupMessageCursor(Number(message.createTime) || 0, message.messageId);
   }
 

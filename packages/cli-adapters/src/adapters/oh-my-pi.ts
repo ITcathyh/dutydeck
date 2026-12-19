@@ -1,6 +1,6 @@
 import type { CliProfile } from '../profile.js';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
-import { isDutydeckSessionId, usableResumeId } from '../resume-id.js';
+import { nativeResumeCommand, usableResumeId } from '../resume-id.js';
 import { delay } from './input-settle.js';
 
 const BRACKETED_PASTE_START = '\x1b[200~';
@@ -151,12 +151,8 @@ export function createOhMyPiAdapter(): CliAdapter {
       composerDirty = false;
     },
 
-    buildResumeCommand(sessionId: string): string[] | null {
-      // OMP 的 `--resume` 吃的是 transcript **文件路径**，不是会话 id。
-      // dutydeck 的 `ses_<uuid>` 显然不是路径 → null，driver 改起新会话。
-      if (isDutydeckSessionId(sessionId)) return null;
-      return ['--resume', sessionId];
-    },
+    // OMP 的 `--resume` 吃的是 transcript 文件路径；Dutydeck 会话 ID 会被拒绝。
+    buildResumeCommand: nativeResumeCommand,
 
     busyPattern: /Working(?:\.\.\.|…)/,
   };

@@ -3,6 +3,7 @@ import { planQuery, queryKeys } from '../queries';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardList } from 'lucide-react';
+import { latestTaskForPlan } from '@dutydeck/shared';
 import { api, ApiError, type PlanAction, type Session, type Task } from '../api';
 import { toastStore } from '../ui/useToasts';
 import { Button } from '../ui/primitives';
@@ -14,7 +15,7 @@ const deadline = (at: string) => formatZhDateTime24h(at, 'Asia/Shanghai');
 export function PlanPanel({ session, tasks }: { session: Session; tasks: Task[] }) {
   const qc = useQueryClient();
   const [feedback, setFeedback] = useState('');
-  const latest = tasks.reduce<Task | undefined>((last, task) => !last || Date.parse(task.createdAt) >= Date.parse(last.createdAt) ? task : last, undefined);
+  const latest = latestTaskForPlan(tasks);
   const planning = Boolean(latest && /^\/plan(\s|$)/.test(latest.prompt.trim()));
   const plan = useQuery({ ...planQuery(session.id, latest?.id, latest?.status), enabled: planning && !session.archivedAt });
   const decide = useMutation({

@@ -16,6 +16,7 @@ import {
   type LarkGroupToolClient
 } from './tools.js';
 import { LarkServiceError, type LarkChatMessage } from '../api/client.js';
+import * as messageHelpers from './helpers.js';
 
 const repositories: Array<ReturnType<typeof createRepositories>> = [];
 afterEach(() => { for (const repository of repositories.splice(0)) repository.close(); });
@@ -894,6 +895,24 @@ describe('Agent group collaboration domain service', () => {
       expect(result.messages.map(m => m.messageId)).toEqual(['om_1', 'om_4']);
       expect(result.scanned).toBe(4);
       expect(result.truncated).toBeUndefined();
+    });
+
+    it('keeps empty queries inclusive and reuses rendered content for the response', async () => {
+      const first = message('om_a', '1000', '');
+      const second = message('om_b', '1000', '  Keep the case  ');
+      const sideQuestion = message('om_side', '2000', '/btw 怎么样');
+      const current = fakeClient({
+        listChatMessages: vi.fn(async () => ({ items: [second, sideQuestion, first], hasMore: false }))
+      });
+      const { tools, token } = await setup({ cli_current: current });
+      const baseline = await tools.messages(token);
+      const render = vi.spyOn(messageHelpers, 'renderMessageContent');
+      try {
+        const result = await tools.messages(token, { query: '' });
+        expect(result).toEqual({ ...baseline, scanned: 2 });
+        expect(result.messages.map(item => [item.messageId, item.content])).toEqual([['om_a', ''], ['om_b', 'Keep the case']]);
+        expect(render.mock.calls).toEqual([[second], [first]]);
+      } finally { render.mockRestore(); }
     });
 
     it.each([

@@ -510,6 +510,26 @@ describe('Runtime uses the execution ledger', () => {
     const reopened = createRepositories(h.path);
     try { expect(reopened.execution.getAttemptEvents(attempt.attemptId, { afterSequence: 0, limit: 200 }).find(event => event.id === saved.id)).toEqual(saved); } finally { reopened.close(); }
   });
+  it('includes assistant text before and after an image in the structured settlement digest', async () => {
+    const image = { type: 'image', mimeType: 'image/png', data: 'YWJj' };
+    const h = await fixture({}, async emit => {
+      emit({ type: 'text', data: { text: 'Before' } });
+      emit({ type: 'text', data: { parts: image } });
+      emit({ type: 'text', data: { text: 'After', parts: [] } });
+      emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+    });
+    const task = await h.runtime.send(h.session.id, 'make a report');
+    const attempt = h.repos.execution.getTaskExecution(task.id)!.currentAttempt!;
+    const saved = h.repos.execution.getAttemptEvents(attempt.attemptId).filter(event => event.type === 'text' && (event.data as { role?: string }).role !== 'user');
+    expect(saved).toHaveLength(3);
+    const [before, attachment, after] = saved;
+    const expected = canonicalExecutionJson([
+      { id: before!.id, sequence: before!.sequence, text: 'Before', parts: [] },
+      { id: attachment!.id, sequence: attachment!.sequence, text: '', parts: [image] },
+      { id: after!.id, sequence: after!.sequence, text: 'After', parts: [] },
+    ]);
+    expect(attempt.settlement).toMatchObject({ kind: 'driver_result', outcome: 'completed', outputDigest: createHash('sha256').update(expected, 'utf8').digest('hex') });
+  });
   it('keeps an unknown or oversized final content visible without certifying it as a complete answer', async () => {
     const h = await fixture({}, async emit => {
       emit({ type: 'text', data: { text: '', parts: [{ type: 'image', mimeType: 'image/png', data: 'a'.repeat(1024 * 1024) }] } });

@@ -58,6 +58,23 @@ describe('Web plan routes', () => {
     expect(await h.state()).toEqual({ state: 'none' });
   });
 
+  it('treats a later-listed ordinary task with the same creation time as superseding a plan', async () => {
+    const h = await harness();
+    await h.app.inject({ method: 'POST', url: `/api/sessions/${h.session.id}/plan`, payload: { prompt: '整理依赖' } });
+    await h.settle(1);
+    const [plan] = await h.runtime.getTasks(h.session.id);
+    expect(await h.state()).toMatchObject({ state: 'pending', taskId: plan!.id });
+
+    const tasks = vi.spyOn(h.runtime, 'getTasks').mockResolvedValue([plan!, { ...plan!, id: 'ordinary', prompt: '普通消息' }]);
+    try {
+      expect(await h.state()).toEqual({ state: 'none' });
+      const approval = await h.decide(plan!.id, { action: 'approve' });
+      expect(approval.statusCode).toBe(409);
+      expect(approval.json().error.code).toBe('PLAN_STALE');
+      expect(h.turns).toHaveLength(1);
+    } finally { tasks.mockRestore(); }
+  });
+
   it('re-plans on revision, runs nothing on cancel and accepts one decision per plan', async () => {
     const h = await harness();
     await h.app.inject({ method: 'POST', url: `/api/sessions/${h.session.id}/plan`, payload: { prompt: '整理依赖' } });

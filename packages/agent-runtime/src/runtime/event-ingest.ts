@@ -162,12 +162,16 @@ export class EventIngest {
     const error = this.turnErrors.get(ref.attemptId);
     const status = confirmation ? 'cancelled' : stopReason === 'cancelled' ? 'interrupted'
       : error || EventIngest.isTruncatedStopReason(stopReason) || !finalContent ? 'failed' : 'completed';
-    const text = events.filter(event => event.type === 'text').map(event => event.data as { role?: string; text?: unknown })
-      .filter(data => data.role !== 'user' && typeof data.text === 'string').map(data => data.text).join('');
     const messages = events.filter(event => event.type === 'text' && (event.data as { role?: string })?.role !== 'user');
-    const structured = messages.some(event => normalizeEventContent((event.data as { parts?: unknown })?.parts).some(part => part.type !== 'text'));
-    // Keep legacy text receipts stable; structured receipts cover the persisted content and its trusted event identity.
-    const output = structured ? canonicalExecutionJson(messages.map(event => ({ id: event.id, sequence: event.sequence, text: (event.data as { text?: unknown }).text ?? '', parts: normalizeEventContent((event.data as { parts?: unknown }).parts) }))) : text;
+    const structured = messages.some(event => (event.data as { parts?: unknown })?.parts != null)
+      ? messages.map(({ id, sequence, data }) => {
+        const { text, parts } = data as { text?: unknown; parts?: unknown };
+        return { id, sequence, text: text ?? '', parts: parts == null ? [] : normalizeEventContent(parts) };
+      }) : undefined;
+    // Keep legacy text receipts stable. Structured receipts cover the persisted content and its trusted event identity.
+    const output = structured?.some(message => message.parts.some(part => part.type !== 'text'))
+      ? canonicalExecutionJson(structured)
+      : messages.map(event => (event.data as { text?: unknown }).text).filter(text => typeof text === 'string').join('');
     return { status, stopReason, confirmation, outputDigest: createHash('sha256').update(output, 'utf8').digest('hex') } as const;
   }
   onDriverEvent(session: Session, generation: number) {

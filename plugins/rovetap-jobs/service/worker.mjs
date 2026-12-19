@@ -367,10 +367,11 @@ export class JobWorker {
       return;
     }
 
-    if (status.outcome === 'not_found') {
-      await this.mutateJob(sourceKey, (j, state) => {
-        j.stage = 'unknown';
-        j.reconcileAttempts = (j.reconcileAttempts ?? 0) + 1;
+    const notFound = status.outcome === 'not_found';
+    await this.mutateJob(sourceKey, (j, state) => {
+      j.stage = 'unknown';
+      j.reconcileAttempts = (j.reconcileAttempts ?? 0) + 1;
+      if (notFound) {
         // The "still checking" reminder is one durable outbound record. Only
         // outbound()'s first creation arms it (as 'pending'); an existing
         // record is NEVER reset to pending here — not 'sent' (would
@@ -378,17 +379,10 @@ export class JobWorker {
         // (definitive send rejection) nor 'sending' (its retry is governed by
         // the durable firstAttemptAt/UUID window in flushDueReplies).
         this.store.outbound(state, sourceKey, 'pending');
-        j.nextRunAt = Date.now() + this.backoff(j.reconcileAttempts);
-      });
-      await this.flushDueReplies(sourceKey);
-      return;
-    }
-
-    await this.mutateJob(sourceKey, (j) => {
-      j.stage = 'unknown';
-      j.reconcileAttempts = (j.reconcileAttempts ?? 0) + 1;
+      }
       j.nextRunAt = Date.now() + this.backoff(j.reconcileAttempts);
     });
+    if (notFound) await this.flushDueReplies(sourceKey);
   }
 
   async pollPhaseStep(sourceKey) {

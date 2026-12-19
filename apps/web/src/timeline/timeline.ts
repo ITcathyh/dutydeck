@@ -51,22 +51,40 @@ function warningText(event: TimelineEvent) {
   return text.replace(warningPrefix, '').trim();
 }
 
+const skipsTaskPrompt = (task: Task) => task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus);
+
+function appendMissingTaskPrompts(source: DockEvent[], tasks: Task[], projection?: {
+  oldest?: string;
+  cachedPrompt(id: string): DockEvent | undefined;
+}) {
+  if (!tasks.length) return;
+  const oldest = projection?.oldest;
+  const eventTaskIds = new Set<string>();
+  const legacyPrompts = new Map<string, number>();
+  for (const event of source) {
+    if (event.data?.role !== 'user') continue;
+    const { taskId, text } = event.data;
+    // The projector has historically matched explicit empty task IDs too.
+    if (taskId || projection) eventTaskIds.add(taskId);
+    if (!taskId) legacyPrompts.set(text, (legacyPrompts.get(text) ?? 0) + 1);
+  }
+  for (const task of tasks) {
+    if (skipsTaskPrompt(task) || eventTaskIds.has(task.id) || (oldest && task.createdAt < oldest)) continue;
+    const legacyCount = legacyPrompts.get(task.prompt) ?? 0;
+    if (legacyCount > 0) { legacyPrompts.set(task.prompt, legacyCount - 1); continue; }
+    const id = `task-event-${task.id}`;
+    const old = projection?.cachedPrompt(id);
+    source.push(old?.data.text === task.prompt ? old : { id, sequence: -1, type: 'text', timestamp: task.createdAt, data: { text: task.prompt, role: 'user', taskId: task.id } });
+  }
+}
+
 export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = []): TimelineEvent[] {
   const timeline: TimelineEvent[] = [];
   const toolIndexes = new Map<string, number>();
   const seenWarnings = new Set<string>();
-  const eventTaskIds = new Set(events.filter(event => event.data?.role === 'user' && event.data?.taskId).map(event => event.data.taskId));
-  const legacyPrompts = new Map<string, number>();
-  for (const event of events) if (event.data?.role === 'user' && !event.data?.taskId) legacyPrompts.set(event.data.text, (legacyPrompts.get(event.data.text) ?? 0) + 1);
-  const taskEvents: DockEvent[] = [];
-  for (const task of tasks) {
-    if (task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus)) continue;
-    if (eventTaskIds.has(task.id)) continue;
-    const legacyCount = legacyPrompts.get(task.prompt) ?? 0;
-    if (legacyCount > 0) { legacyPrompts.set(task.prompt, legacyCount - 1); continue; }
-    taskEvents.push({ id: `task-event-${task.id}`, sequence: -1, type: 'text', timestamp: task.createdAt, data: { text: task.prompt, role: 'user', taskId: task.id } });
-  }
-  const source = [...events, ...taskEvents].sort((left, right) => left.timestamp.localeCompare(right.timestamp) || left.sequence - right.sequence);
+  const source = [...events];
+  appendMissingTaskPrompts(source, tasks);
+  source.sort((left, right) => left.timestamp.localeCompare(right.timestamp) || left.sequence - right.sequence);
   appendTimeline(timeline, source, toolIndexes, seenWarnings);
   return timeline;
 }
@@ -300,7 +318,7 @@ export function createTimelineProjector() {
   let lastTasks: Task[] | undefined;
   let lastHasOlder = false;
   let entries: Cached[] = [];
-  let byTask = new Map<string, Task>();
+  let byTask: Map<string, Task> | undefined;
   let hasSyntheticPrompts = false;
   let lastResult: { timeline: TimelineEvent[]; timelineSections: TimelineSection[] };
   const result = () => {
@@ -317,7 +335,11 @@ export function createTimelineProjector() {
     }
     return lastResult = { timeline, timelineSections };
   };
-  const taskFor = (source: DockEvent[]) => !byTask.size ? undefined : byTask.get(source.find(event => event.data.role === 'user')?.data.steering?.target?.taskId ?? source.find(event => event.data.role === 'user')?.data.taskId ?? source.find(event => event.taskId || event.data.taskId)?.taskId ?? source.find(event => event.data.taskId)?.data.taskId);
+  const taskFor = (source: DockEvent[]) => {
+    if (!byTask) return;
+    const user = source.find(event => event.data.role === 'user');
+    return byTask.get(user?.data.steering?.target?.taskId ?? user?.data.taskId ?? source.find(event => event.taskId || event.data.taskId)?.taskId ?? source.find(event => event.data.taskId)?.data.taskId);
+  };
   return (events: DockEvent[], tasks: Task[] = [], hasOlder = false, delta?: { previousEvents?: DockEvent[]; changes?: DockEvent[] }) => {
     const changes = delta?.changes;
     const previous = entries.at(-1);
@@ -362,7 +384,7 @@ export function createTimelineProjector() {
     // Older pages only affect their new turns and the formerly partial first turn.
     // Legacy task synthesis and global warning/permission replacement use the full path.
     if (first && tasks === lastTasks && !hasSyntheticPrompts
-      && tasks.every(task => task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus) || task.createdAt >= lastEvents![0]!.timestamp || (hasOlder && task.createdAt < events[0]!.timestamp))
+      && tasks.every(task => skipsTaskPrompt(task) || task.createdAt >= lastEvents![0]!.timestamp || (hasOlder && task.createdAt < events[0]!.timestamp))
       && delta?.previousEvents === lastEvents && changes?.length
       && changes.every((event, index) => event.sequence < lastEvents![0]!.sequence
         && event.timestamp <= first.source[0]!.timestamp && (index === 0 || event.timestamp >= changes[index - 1]!.timestamp)
@@ -384,23 +406,14 @@ export function createTimelineProjector() {
       lastEvents = events; lastHasOlder = hasOlder;
       return result();
     }
-    byTask = new Map(tasks.map(task => [task.id, task]));
+    byTask = tasks.length ? new Map(tasks.map(task => [task.id, task])) : undefined;
     const source = [...events];
     // Missing legacy user messages are only synthesized inside the loaded range.
-    const oldest = hasOlder ? events[0]?.timestamp : undefined;
-    const taskIds = new Set(events.filter(event => event.data.role === 'user').map(event => event.data.taskId));
-    const legacy = new Map<string, number>();
-    for (const event of events) if (event.data.role === 'user' && !event.data.taskId) legacy.set(event.data.text, (legacy.get(event.data.text) ?? 0) + 1);
-    hasSyntheticPrompts = false;
-    for (const task of tasks) {
-      if (task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus) || taskIds.has(task.id) || (oldest && task.createdAt < oldest)) continue;
-      const count = legacy.get(task.prompt) ?? 0;
-      if (count) { legacy.set(task.prompt, count - 1); continue; }
-      hasSyntheticPrompts = true;
-      const id = `task-event-${task.id}`;
-      const old = cache.get(id)?.source[0];
-      source.push(old?.data.text === task.prompt ? old : { id, sequence: -1, type: 'text', timestamp: task.createdAt, data: { text: task.prompt, role: 'user', taskId: task.id } });
-    }
+    appendMissingTaskPrompts(source, tasks, {
+      oldest: hasOlder ? events[0]?.timestamp : undefined,
+      cachedPrompt: id => cache.get(id)?.source[0]
+    });
+    hasSyntheticPrompts = source.length > events.length;
     source.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.sequence - b.sequence);
     const permissions = new Map<string, DockEvent>();
     for (const event of source) if (event.type === 'permission_request') permissions.set(String(event.data.id), event);

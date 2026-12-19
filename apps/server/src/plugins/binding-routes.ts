@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { prepareSkillPrompt } from '../prompt/skill-delivery.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { RuntimeError, savePluginBindingSchema, type PluginBindingScope, pluginWebSlotKinds } from '@dutydeck/shared';
-import type { PluginHost } from './host.js';
+import type { ActivePlugin, PluginHost } from './host.js';
 import { pluginDeclaredCapabilities, pluginPermissionFootprint } from './manifest.js';
 import { hasPluginTaskCredentials } from './management-auth.js';
 import { scopeApplies } from './scope.js';
@@ -11,6 +11,17 @@ export interface PluginBindingRoutes {
   host: PluginHost;
   authorize(request: FastifyRequest): Promise<boolean>;
 }
+function pluginManagementDetails(host: PluginHost, { entry, plugin }: ActivePlugin) {
+  const tools = host.businessTools.listForPlugin(entry.name);
+  const hasCiProviders = host.ciProviders.list().some(item => item.plugin === entry.name);
+  const details = {
+    capabilities: pluginDeclaredCapabilities(plugin, tools, host.resultTools.listForPlugin(entry.name).length > 0, hasCiProviders),
+    permissions: pluginPermissionFootprint(plugin.manifest, tools),
+    slots: host.slotsForPlugin(entry.name)
+  };
+  return { details, hasCiProviders };
+}
+
 export function registerPluginBindingRoutes(app: FastifyInstance, options?: PluginBindingRoutes) {
   const authorized = async (request: FastifyRequest) => {
     if (!options || hasPluginTaskCredentials(request) || !await options.authorize(request)) throw new RuntimeError('PLUGIN_BINDING_FORBIDDEN', 'Installation administrator access is required', 403);
@@ -22,30 +33,43 @@ export function registerPluginBindingRoutes(app: FastifyInstance, options?: Plug
     if (!query.success) throw new RuntimeError('PLUGIN_BINDING_INVALID', 'Workspace lookup requires a package and workspaceRoot', 400);
     // Management lookup also returns disabled bindings; resolution for invocation would reject them.
     const selection = 'workspaceRoot' in query.data ? { selected: host.bindings.select(query.data.plugin, { cwd: query.data.workspaceRoot }) ?? null } : {};
-    return { ...selection, bindings: host.bindings.list(), packages: host.active.map(({ entry, plugin }) => { const tools = host.businessTools.listForPlugin(entry.name); return { name: entry.name, version: plugin.manifest.version, scope: entry.scope,
-      apiVersion: plugin.manifest.apiVersion ?? 'legacy', configSchema: plugin.manifest.bindingConfig ?? {}, requiredSkills: plugin.manifest.requiredSkills ?? [],
-      legacyGlobal: [...(plugin.agents.length ? ['agents'] : []), ...(host.ciProviders.list().some(item => item.plugin === entry.name) ? ['ci'] : [])],
-      capabilities: pluginDeclaredCapabilities(plugin, tools.map(tool => ({ kind: tool.kind })), host.resultTools.listForPlugin(entry.name).length > 0, host.ciProviders.list().some(item => item.plugin === entry.name)), permissions: pluginPermissionFootprint(plugin.manifest, tools.map(tool => ({ effect: tool.effect }))), slots: host.slotsForPlugin(entry.name),
-      service: plugin.service ? { mode: plugin.service.spec.mode, status: host.services.status(entry.name) } : undefined }; } ), diagnostics: host.diagnostics };
+    return {
+      ...selection,
+      bindings: host.bindings.list(),
+      packages: host.active.map(active => {
+        const { entry, plugin } = active;
+        const { details, hasCiProviders } = pluginManagementDetails(host, active);
+        return {
+          name: entry.name, version: plugin.manifest.version, scope: entry.scope,
+          apiVersion: plugin.manifest.apiVersion ?? 'legacy', configSchema: plugin.manifest.bindingConfig ?? {}, requiredSkills: plugin.manifest.requiredSkills ?? [],
+          legacyGlobal: [...(plugin.agents.length ? ['agents'] : []), ...(hasCiProviders ? ['ci'] : [])],
+          ...details,
+          service: plugin.service ? { mode: plugin.service.spec.mode, status: host.services.status(entry.name) } : undefined
+        };
+      }),
+      diagnostics: host.diagnostics
+    };
   });
   app.get('/api/plugins', async request => {
     const host = await authorized(request);
-    return { plugins: host.active.map(({ entry, plugin, builtin }) => { const tools = host.businessTools.listForPlugin(entry.name); return {
-      name: entry.name, version: plugin.manifest.version, scope: entry.scope, builtin,
-      enabled: builtin || host.store.get(entry.name).enabled,
-      capabilities: pluginDeclaredCapabilities(plugin, tools.map(tool => ({ kind: tool.kind })), host.resultTools.listForPlugin(entry.name).length > 0, host.ciProviders.list().some(item => item.plugin === entry.name)),
-      permissions: pluginPermissionFootprint(plugin.manifest, tools.map(tool => ({ effect: tool.effect }))),
-      slots: host.slotsForPlugin(entry.name),
-      service: plugin.service ? { mode: plugin.service.spec.mode, status: host.services.status(entry.name) } : undefined,
-      diagnostics: host.diagnostics.filter(item => item.plugin === entry.name)
-    }; }) };
+    return {
+      plugins: host.active.map(active => {
+        const { entry, plugin, builtin } = active;
+        return {
+          name: entry.name, version: plugin.manifest.version, scope: entry.scope, builtin,
+          enabled: builtin || host.store.get(entry.name).enabled,
+          ...pluginManagementDetails(host, active).details,
+          service: plugin.service ? { mode: plugin.service.spec.mode, status: host.services.status(entry.name) } : undefined,
+          diagnostics: host.diagnostics.filter(item => item.plugin === entry.name)
+        };
+      })
+    };
   });
   app.get<{ Params: { plugin: string } }>('/api/plugins/:plugin/capabilities', async request => {
     const host = await authorized(request);
     const active = host.active.find(item => item.entry.name === request.params.plugin);
     if (!active) throw new RuntimeError('PLUGIN_UNAVAILABLE', 'Plugin is not active in this scope', 404);
-    const tools = host.businessTools.listForPlugin(active.entry.name);
-    return { plugin: active.entry.name, capabilities: pluginDeclaredCapabilities(active.plugin, tools.map(tool => ({ kind: tool.kind })), host.resultTools.listForPlugin(active.entry.name).length > 0, host.ciProviders.list().some(item => item.plugin === active.entry.name)), permissions: pluginPermissionFootprint(active.plugin.manifest, tools.map(tool => ({ effect: tool.effect }))), slots: host.slotsForPlugin(active.entry.name) };
+    return { plugin: active.entry.name, ...pluginManagementDetails(host, active).details };
   });
   app.get<{ Params: { plugin: string } }>('/api/plugins/:plugin/diagnostics', async request => {
     const host = await authorized(request);

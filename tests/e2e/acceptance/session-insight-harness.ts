@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { mockCliInputSource } from '../../../scripts/mock-cli-input.mjs';
 import {
   REPO_ROOT,
   launchIsolatedTestServer,
@@ -107,12 +108,6 @@ if (client === 'claude') {
   );
 }
 
-// bracketed-paste 行收集（与 core mock-claude 同协议），submit 文本即 driver 逐字投递内容
-let buffer = '';
-let composedPrompt = '';
-let bracketedPaste = false;
-const pasteStart = '\\u001b[200~';
-const pasteEnd = '\\u001b[201~';
 const renderComposer = text => {
   if (client === 'claude') {
     process.stdout.write('\\u001b[2J\\u001b[HClaude Code v2.1.288 (mock)\\r\\n────────────────────────\\r\\n\\u276f ' + text.split('\\n').join('\\r\\n') + '\\r\\n────────────────────────\\r\\n⏵⏵ bypass permissions on (shift to cycle)\\u001b[7m \\u001b[0m');
@@ -178,44 +173,7 @@ function submitPrompt(rawPrompt) {
   }, 200);
 }
 
-if (process.stdin.isTTY) process.stdin.setRawMode(true);
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', chunk => {
-  buffer += chunk;
-  for (;;) {
-    if (bracketedPaste) {
-      const end = buffer.indexOf(pasteEnd);
-      if (end < 0) return;
-      composedPrompt += buffer.slice(0, end);
-      buffer = buffer.slice(end + pasteEnd.length);
-      bracketedPaste = false;
-      continue;
-    }
-    const start = buffer.indexOf(pasteStart);
-    const lineBreak = /[\\r\\n]/.exec(buffer);
-    if (start >= 0 && (!lineBreak || start < lineBreak.index)) {
-      composedPrompt += buffer.slice(0, start);
-      buffer = buffer.slice(start + pasteStart.length);
-      bracketedPaste = true;
-      continue;
-    }
-    if (!lineBreak) { renderComposer(composedPrompt + buffer); return; }
-    composedPrompt += buffer.slice(0, lineBreak.index);
-    const delimiter = lineBreak[0];
-    buffer = buffer.slice(lineBreak.index + delimiter.length);
-    if ((delimiter === '\\r' && buffer.startsWith('\\n')) || (delimiter === '\\n' && buffer.startsWith('\\r'))) buffer = buffer.slice(1);
-    if (composedPrompt.endsWith('\\\\')) {
-      composedPrompt = composedPrompt.slice(0, -1) + '\\n';
-      renderComposer(composedPrompt);
-      continue;
-    }
-    const prompt = composedPrompt;
-    composedPrompt = '';
-    submitPrompt(prompt);
-    if (!buffer) return;
-  }
-});
-process.stdin.resume();
+${mockCliInputSource}
 `;
 
   writeFileSync(cliPath, scriptContent, { mode: 0o755 });

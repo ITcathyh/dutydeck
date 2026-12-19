@@ -71,6 +71,7 @@ const sectionDot: Record<WorkbenchTaskSection, string> = {
   attention: 'bg-attention-solid', active: 'bg-info-solid', continue: 'bg-neutral-solid', recent: 'bg-success-solid'
 };
 const SECTION_PREVIEW = 5;
+const isSelectable = (session: Session) => !session.archivedAt && session.source !== 'work_item';
 const viewShortcutKeys = (view: WorkbenchView) => shortcutDefinitions.find(definition => definition.id === workbenchViewShortcutIds[view])?.keys;
 const sectionView: Record<WorkbenchTaskSection, WorkbenchView> = { attention: 'attention', active: 'active', continue: 'all', recent: 'completed' };
 const sectionCopy: Record<WorkbenchTaskSection, { title: string; description: string }> = {
@@ -188,7 +189,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
   const rawById = useMemo(() => new Map(rawSessions.map(session => [session.id, session])), [rawSessions]);
   const [matterId, setMatterId] = useState<string>();
   const [selecting, setSelecting] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedIds, setSelectedIds] = useState(() => new Set<string>());
   const home = mode === 'home' && view === 'all';
   const [localFilters, setLocalFilters] = useState<WorkspaceListFilters>({ query: '', project: '' });
   const { query, project } = home ? { query: '', project: '' } : filters ?? localFilters;
@@ -196,29 +197,45 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
     if (!filters) setLocalFilters(next);
     onFiltersChange?.(next);
   };
-  useEffect(() => { setSelecting(false); setSelectedIds([]); }, [view, mode, query, project]);
+  useEffect(() => { setSelecting(false); setSelectedIds(new Set()); }, [view, mode, query, project]);
   useEffect(() => {
-    setSelectedIds(current => current.filter(id => sessions.some(session => session.id === id && !session.archivedAt && session.source !== 'work_item')));
+    setSelectedIds(current => {
+      if (!current.size) return current;
+      const retained = new Set(sessions.filter(session => isSelectable(session) && current.has(session.id)).map(session => session.id));
+      return retained.size === current.size ? current : retained;
+    });
   }, [sessions]);
   const counts = workbenchCounts(sessions, summaries);
   const allOrdered = orderSessionsForWorkbench(sessions, view, summaries);
   const search = query.trim().toLocaleLowerCase();
-  // 权限、提问、等你决定的收尾报告、结果未知已在「待你决定」里逐条列出；总览首页不再让同一会话在下面再占一行。
-  const covered = home && inbox && !inbox.failed ? inboxCoveredSessionIds(inbox.items) : undefined;
-  const ordered = home ? (covered?.size ? allOrdered.filter(session => !(['decision', 'recovery'].includes(sessionAttention(session, summaries[session.id])) && (session.matter?.sessionIds ?? [session.id]).some(id => covered.has(id)))) : allOrdered) : allOrdered.filter(session => {
+  const ordered = home ? allOrdered : allOrdered.filter(session => {
     const members = session.matter ? session.matter.sessionIds.map(id => rawById.get(id)).filter((item): item is Session => Boolean(item)) : [session];
     return members.some(member => (!project || sessionWorkspaceName(member) === project) && (!search || [session.matter?.title, sessionDisplayName(member, summaries[member.id]?.prompt), sessionWorkspaceName(member), agents.find(agent => agent.id === member.agentId)?.name ?? member.agentId].join(' ').toLocaleLowerCase().includes(search)));
   });
-  const selectable = ordered.filter(session => !session.archivedAt && session.source !== 'work_item');
-  const selected = selectable.filter(session => selectedIds.includes(session.id)).map(session => session.id);
+  // 权限、提问、等你决定的收尾报告、结果未知已在「待你决定」里逐条列出；总览首页不再让同一会话在下面再占一行。
+  const covered = home && inbox && !inbox.failed ? inboxCoveredSessionIds(inbox.items) : undefined;
+  const bySection: Record<WorkbenchTaskSection, Session[]> = { attention: [], active: [], continue: [], recent: [] };
+  const selectable: Session[] = [];
+  for (const session of ordered) {
+    const section = workbenchTaskSection(session, summaries[session.id]);
+    if (section === 'attention' && covered?.size && (session.matter?.sessionIds ?? [session.id]).some(id => covered.has(id))) continue;
+    bySection[section].push(session);
+    if (isSelectable(session)) selectable.push(session);
+  }
+  const selected = selectable.filter(session => selectedIds.has(session.id));
   const allSelected = selectable.length > 0 && selected.length === selectable.length;
+  const toggleSelected = (id: string) => setSelectedIds(current => {
+    const next = new Set(current);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
   const createTask = createTaskAffordance({ agents, agentsLoading, onCreate, onPrepareAgents: onOpenAgentSetup });
   const sectionIds: WorkbenchTaskSection[] = home && !selecting ? ['attention', 'active', 'continue'] : ['attention', 'active', 'continue', 'recent'];
-  const sections = sectionIds.map(id => ({ id, sessions: ordered.filter(session => workbenchTaskSection(session, summaries[session.id]) === id) })).filter(section => section.sessions.length > 0 || (home && section.id === 'attention' && sessions.length > 0));
+  const sections = sectionIds.map(id => ({ id, sessions: bySection[id] })).filter(section => section.sessions.length > 0 || (home && section.id === 'attention' && sessions.length > 0));
   const pending = loading || agentsLoading;
   const canBulkArchive = Boolean(onBulkArchive) && !pending && view !== 'archived' && (selectable.length > 0 || selecting);
-  const deliveries = orderSessionsForWorkbench(sessions, 'completed', summaries).slice(0, 3);
-  const projects = [...new Set(rawSessions.map(sessionWorkspaceName))].sort();
+  const deliveries = home && !selecting ? bySection.recent.slice(0, 3) : [];
+  const projects = home ? [] : [...new Set(rawSessions.map(sessionWorkspaceName))].sort();
   const botStatusNeedsAttention = larkBotsFailed || (!larkBotsLoading && (larkBots.length === 0 || larkBots.some(bot => projectLarkBotStatus(bot, larkListeningDisabled, false, false).key !== 'listening')));
   const botsOverview = <LarkBotsOverview bots={larkBots} agents={agents} loading={larkBotsLoading} agentsLoading={agentsLoading} listeningDisabled={larkListeningDisabled} failed={larkBotsFailed} retrying={larkBotsRetrying} onRetry={() => onRetryLarkBots?.()} onOpenLarkSetup={onOpenLarkSetup} onOpenAgentSetup={onOpenAgentSetup} onManageBots={onManageBots}/>;
 
@@ -251,10 +268,10 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
 
       {canBulkArchive && !selecting && <div className="mb-2 flex justify-end" aria-label="批量清理任务"><Button variant="ghost" aria-label="批量清理" icon={<Archive size={15}/>} onClick={() => setSelecting(true)}>批量清理</Button></div>}
       {canBulkArchive && selecting && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md bg-muted px-2 py-1" aria-label="批量清理任务">
-        <label className="flex min-h-10 cursor-pointer items-center gap-2 px-2 text-caption text-secondary"><input type="checkbox" aria-label="全选当前视图" checked={allSelected} disabled={!selectable.length} ref={node => { if (node) node.indeterminate = selected.length > 0 && !allSelected; }} onChange={() => setSelectedIds(allSelected ? [] : selectable.map(session => session.id))} className="h-4 w-4 accent-action"/>全选当前视图</label>
+        <label className="flex min-h-10 cursor-pointer items-center gap-2 px-2 text-caption text-secondary"><input type="checkbox" aria-label="全选当前视图" checked={allSelected} disabled={!selectable.length} ref={node => { if (node) node.indeterminate = selected.length > 0 && !allSelected; }} onChange={() => setSelectedIds(new Set(allSelected ? [] : selectable.map(session => session.id)))} className="h-4 w-4 accent-action"/>全选当前视图</label>
         <span role="status" className="text-caption text-secondary">已选 {selected.length} 个任务</span>
-        <Button variant="danger" disabled={!selected.length} icon={<Archive size={15}/>} onClick={() => onBulkArchive?.(selected.flatMap(id => sessions.find(session => session.id === id)?.matter?.sessionIds ?? [id]))}>清理所选任务</Button>
-        <Button variant="ghost" onClick={() => { setSelecting(false); setSelectedIds([]); }}>退出多选</Button>
+        <Button variant="danger" disabled={!selected.length} icon={<Archive size={15}/>} onClick={() => onBulkArchive?.(selected.flatMap(session => session.matter?.sessionIds ?? [session.id]))}>清理所选任务</Button>
+        <Button variant="ghost" onClick={() => { setSelecting(false); setSelectedIds(new Set()); }}>退出多选</Button>
       </div>}
 
       {home && !selecting && inbox && <InboxPanel items={inbox.items} loading={inbox.loading} failed={inbox.failed} onRetry={inbox.onRetry} call={inbox.call} onSettled={inbox.onSettled} onOpen={onSelectAttention ?? onSelect}/>}
@@ -267,7 +284,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
             return <section key={section.id} aria-labelledby={`task-section-${section.id}`}>
               <div className="mb-3 flex items-center gap-2"><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${sectionDot[section.id]}`}/><h2 id={`task-section-${section.id}`} className="text-title font-semibold text-primary">{sectionCopy[section.id].title}</h2><span className="text-caption tabular-nums text-subtle">{section.sessions.length}</span></div><p className="sr-only">{sectionCopy[section.id].description}</p>
               <div className={section.id === 'attention' ? 'overflow-hidden rounded-lg border border-default bg-surface' : 'border-y border-default'}>
-                {rows.length ? rows.map(session => <TaskRow key={session.id} session={session} summary={summaries[session.id]} agent={agents.find(agent => agent.id === session.agentId)} section={section.id} onSelect={session.matter && session.matter.sessionIds.length > 1 ? () => setMatterId(session.matter!.id) : home && section.id === 'attention' ? onSelectAttention ?? onSelect : onSelect} selection={selecting ? { checked: selected.includes(session.id), disabled: session.source === 'work_item', onChange: () => setSelectedIds(current => current.includes(session.id) ? current.filter(id => id !== session.id) : [...current, session.id]) } : undefined}/>) : <EmptyState tone="positive" title={inbox && !inbox.failed && inbox.items.length > 0 ? '没有需要恢复的任务' : '需要你处理的事项已清空'} description="正在进行的任务会继续推进。"/>}
+                {rows.length ? rows.map(session => <TaskRow key={session.id} session={session} summary={summaries[session.id]} agent={agents.find(agent => agent.id === session.agentId)} section={section.id} onSelect={session.matter && session.matter.sessionIds.length > 1 ? () => setMatterId(session.matter!.id) : home && section.id === 'attention' ? onSelectAttention ?? onSelect : onSelect} selection={selecting ? { checked: isSelectable(session) && selectedIds.has(session.id), disabled: session.source === 'work_item', onChange: () => toggleSelected(session.id) } : undefined}/>) : <EmptyState tone="positive" title={inbox && !inbox.failed && inbox.items.length > 0 ? '没有需要恢复的任务' : '需要你处理的事项已清空'} description="正在进行的任务会继续推进。"/>}
                 {truncated && <button type="button" onClick={() => onViewChange(sectionView[section.id])} className="flex min-h-10 w-full items-center justify-center gap-2 border-t border-default px-3 py-2 text-caption text-action hover:bg-hover">查看全部 {section.sessions.length} 个{sectionCopy[section.id].title}的任务<ArrowRight aria-hidden="true" size={14}/></button>}
               </div>
             </section>;

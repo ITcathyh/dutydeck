@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { type PlanState, installationOwnerTaskActor, RuntimeError, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
+import { type PlanState, installationOwnerTaskActor, latestTaskForPlan, RuntimeError, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { planAgentPrompt, planApprovedPrompt, planDecisionWindowMs, planPrompt, planRevisePrompt, planTaskOf, planUnsupportedReason } from './plan-mode.js';
 
@@ -26,7 +26,7 @@ type PlanTask = { id: string; prompt: string; status: string; createdAt: string;
 
 /** 会话里最近一份计划的状态。GET 接口与「待处理」汇总共用同一套判定。 */
 export async function readPlanState(store: ConfigRepository, current: { id: string; source?: string }, tasks: PlanTask[]): Promise<PlanState> {
-  const latest = tasks.reduce<PlanTask | undefined>((last, task) => !last || Date.parse(task.createdAt) >= Date.parse(last.createdAt) ? task : last, undefined);
+  const latest = latestTaskForPlan(tasks);
   if (!latest || planTaskOf(latest.prompt) === undefined) return { state: 'none' };
   if (latest.status === 'queued' || latest.status === 'running') return { state: 'planning', taskId: latest.id };
   if (latest.status !== 'completed') return { state: 'none' };
@@ -49,8 +49,6 @@ export function registerPlanRoutes(app: FastifyInstance, runtime: DutydeckRuntim
     if (!found) throw new RuntimeError('SESSION_NOT_FOUND', 'Session is missing', 404);
     return found;
   };
-  const latestTask = async (id: string) => (await runtime.getTasks(id)).reduce<Awaited<ReturnType<typeof runtime.getTasks>>[number] | undefined>(
-    (last, task) => !last || Date.parse(task.createdAt) >= Date.parse(last.createdAt) ? task : last, undefined);
   const dispatchPlan = async (id: string, material: string, actor: string | undefined, key?: string) => {
     const current = await session(id);
     const reason = planUnsupportedReason(current, (await runtime.listAgents()).find(agent => agent.id === current.agentId));
@@ -77,7 +75,7 @@ export function registerPlanRoutes(app: FastifyInstance, runtime: DutydeckRuntim
     const authorized = await requireSessionExecution(request, request.params.id, boundary, policy);
     const current = await session(request.params.id);
     if (current.source === 'lark') throw new RuntimeError('PLAN_IN_LARK', '这份计划来自飞书，请在飞书的计划卡上批准、修改或取消。', 409);
-    const latest = await latestTask(current.id);
+    const latest = latestTaskForPlan(await runtime.getTasks(current.id));
     if (!latest || latest.id !== request.params.taskId || planTaskOf(latest.prompt) === undefined || latest.status !== 'completed') {
       throw new RuntimeError('PLAN_STALE', '会话里已经有更新的任务，这份计划不再能批准或修改。需要的话请重新先出计划。', 409);
     }

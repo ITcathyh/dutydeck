@@ -404,6 +404,7 @@ describe('task execution ledger',()=>{
   it('keeps submission and settlement idempotent, including an old revision, without duplicate events',async()=>{
     const {x,repos}=ready();const a=claimed(x);const active=x.markSubmissionPending(af(a),intent());
     expect(x.markSubmissionPending(af(a),intent()).replayed).toBe(true);
+    expect(()=>x.markSubmissionPending({...af(a),attemptId:'missing'},intent())).toThrow(/ATTEMPT_SCOPE_CONFLICT/);
     expect(()=>x.markSubmissionPending(af(a),{...intent(),inputDigest:hash('different')})).toThrow(/EXECUTION_OPERATION_CONFLICT/);
     const receipt={submissionId:'send',kind:'provider_accepted' as const,provider:'fixture',receiptRef:'remote:accepted',digest:hash('ack')};
     const acknowledged=x.markSubmitted(af(active.attempt!),receipt);
@@ -430,6 +431,7 @@ describe('task execution ledger',()=>{
     const retry=x.retryAttempt(af(reconciliation.attempt!),decision('retry','retry'),[]);
     expect(retry.session.state).toBe('idle');
     expect(retry.events.filter(event => event.type === 'status').map(event => event.data)).toEqual([{ state: 'interrupted' }, { state: 'idle' }]);
+    expect(retry.attempt!.manualRetry?.inputDigest).toBe(input().digest);
     expect(retry.attempt!.number).toBe(2);expect(retry.attempt!.state).toBe('suspended');expect(repos.execution.getTaskExecution(active.taskId)!.attempts[0]!.outcome).toBe('unknown');
     expect(repos.execution.getTaskExecution(active.taskId)!.attempts[0]!.settlement).toEqual({kind:'manual',outcome:'unknown',decision:decision('retry','retry')});
     const next=x.claimNext(f)!.attempt!;x.appendEvent(af(next),{id:'new-output',type:'text',data:{text:'new'},sourceId:'line1'});
@@ -542,6 +544,7 @@ describe('task execution ledger',()=>{
     accepted(x);expect(()=>x.claimNext(f)).toThrow(expect.objectContaining({code:'SESSION_RESOURCE_BLOCKED'}));
     x.creationFinished(f,'op',op.revision,'created');expect(repos.execution.getSessionResourceBlockers('s')).toEqual([]);
     expect(()=>x.beforeCreate(f,{resourceId:'late',kind:'process',parentResourceId:'op'})).toThrow(/RESOURCE_PARENT_CLOSED/);
+    expect(()=>x.beforeCreate(f,{resourceId:'late',kind:'process',parentResourceId:'missing'})).toThrow(/RESOURCE_PARENT_CLOSED/);
     expect(x.claimNext(f)!.attempt!.state).toBe('preparing');
   });
   it('does not finish or silently discard unknown pending creation under a newer claim',()=>{

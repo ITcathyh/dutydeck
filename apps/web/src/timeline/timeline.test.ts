@@ -76,6 +76,13 @@ describe('conversation timeline', () => {
     expect(buildTimeline([newEvent], tasks)).toHaveLength(1);
   });
 
+  it('preserves how each timeline handles explicitly empty task IDs', () => {
+    const events = [{ ...event(1, 'text', { text: 'sent', role: 'user', taskId: '' }), timestamp: '001' }];
+    const tasks: Task[] = [{ id: '', sessionId: 's1', prompt: 'saved', status: 'completed', createdAt: '002', updatedAt: '002' }];
+    expect(buildTimeline(events, tasks).map(item => item.data.text)).toEqual(['sentsaved']);
+    expect(createTimelineProjector()(events, tasks).timeline.map(item => item.data.text)).toEqual(['sent']);
+  });
+
   it('keeps queued and cancelled prompts out of the conversation timeline', () => {
     const tasks = [
       { id: 'queued', sessionId: 's1', prompt: 'later', status: 'queued', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
@@ -447,6 +454,26 @@ describe('incremental turn projection', () => {
     const tail = [{ id: 'tail', sequence: 50_000, timestamp: '999', type: 'text', data: { role: 'user', text: 'tail' } }] as DockEvent[];
     expect(createTimelineProjector()(tail, [old], true).timeline.some(event => event.data.text === 'old prompt')).toBe(false);
     expect(createTimelineProjector()(tail, [old], false).timeline.some(event => event.data.text === 'old prompt')).toBe(true);
+  });
+
+  it('matches a legacy message once within the loaded window and reuses unchanged synthesized prompts', () => {
+    const old: Task = { id: 'old', sessionId: 's1', prompt: 'repeat', status: 'completed', createdAt: '001', updatedAt: '001' };
+    const duplicate = { ...old, id: 'duplicate', createdAt: '004' };
+    const tasks = [old, { ...old, id: 'in-window', createdAt: '003' }, duplicate];
+    const events = [
+      { ...event(1, 'text', { text: 'repeat', role: 'user' }), timestamp: '002' },
+      { ...event(2, 'text', { text: 'next', role: 'user' }), timestamp: '005' }
+    ];
+    Object.freeze(events);
+    const project = createTimelineProjector();
+    const initial = project(events, tasks, true);
+    expect(initial.timeline.map(item => item.id)).toEqual(['e1', 'task-event-duplicate', 'e2']);
+    expect(initial.timeline.map(item => item.data.text)).toEqual(['repeat', 'repeat', 'next']);
+
+    const appended = [...events, { ...event(3, 'text', { text: 'answer' }), timestamp: '006' }];
+    expect(project(appended, tasks, true).timeline[1]).toBe(initial.timeline[1]);
+    const edited = project(appended, [tasks[0]!, tasks[1]!, { ...duplicate, prompt: 'edited' }], true);
+    expect(edited.timeline[1]?.data.text).toBe('edited');
   });
 });
 

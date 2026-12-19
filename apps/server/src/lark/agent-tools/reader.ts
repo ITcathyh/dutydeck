@@ -225,20 +225,30 @@ export async function isConfiguredPeer(ctx: AgentToolsReaderContext, appId: stri
   return peers.some(peer => peer.agentId && (peer.openId === senderOpenId || peer.memberId === senderOpenId));
 }
 
+type MessagePosition = Pick<LarkChatMessage, 'createTime' | 'messageId'>;
+
+function compareMessages(left: MessagePosition, right: MessagePosition) {
+  return Number(left.createTime) - Number(right.createTime) || left.messageId.localeCompare(right.messageId);
+}
+
+function normalizeMessage(message: LarkChatMessage, content: string): AgentGroupMessage {
+  return {
+    messageId: message.messageId,
+    messageType: message.messageType,
+    createTime: message.createTime,
+    sender: message.sender,
+    content,
+    mentions: message.mentions,
+    deleted: message.deleted,
+    updated: message.updated,
+    ...(message.threadId ? { threadId: message.threadId } : {})
+  };
+}
+
 async function normalizeMessages(items: LarkChatMessage[]): Promise<AgentGroupMessage[]> {
   const messages: AgentGroupMessage[] = [];
   for (const message of items) {
-    messages.push({
-      messageId: message.messageId,
-      messageType: message.messageType,
-      createTime: message.createTime,
-      sender: message.sender,
-      content: await renderMessageContent(message),
-      mentions: message.mentions,
-      deleted: message.deleted,
-      updated: message.updated,
-      ...(message.threadId ? { threadId: message.threadId } : {})
-    });
+    messages.push(normalizeMessage(message, await renderMessageContent(message)));
   }
   return messages;
 }
@@ -293,7 +303,7 @@ export async function messagesFor(
     if (!after) {
       const requestStartedAt = Date.now();
       const result = await ctx.authorized(context, 'messages', () => context.client.listChatMessages({ ...container, order: 'desc', pageSize: limit }));
-      const items = (await withoutSideMessages(result.items, context.appId, ctx.configs)).sort((left, right) => Number(left.createTime) - Number(right.createTime) || left.messageId.localeCompare(right.messageId));
+      const items = (await withoutSideMessages(result.items, context.appId, ctx.configs)).sort(compareMessages);
       const latest = items.at(-1);
       return { chatId: context.chatId, messages: await normalizeMessages(items), cursor: (latest ? GroupMessageCursor.fromMessage(latest) : GroupMessageCursor.at(requestStartedAt)).encode() };
     }
@@ -312,7 +322,7 @@ export async function messagesFor(
       if (!result.hasMore || !result.pageToken) break;
       pageToken = result.pageToken;
     }
-    items.sort((left, right) => Number(left.createTime) - Number(right.createTime) || left.messageId.localeCompare(right.messageId));
+    items.sort(compareMessages);
     const latest = items.at(-1);
     return { chatId: context.chatId, messages: await normalizeMessages(items), cursor: latest ? GroupMessageCursor.fromMessage(latest).encode() : input.after };
   }
@@ -322,13 +332,13 @@ export async function messagesFor(
     : [];
 
   const requestStartedAt = Date.now();
-  const items: LarkChatMessage[] = [];
+  const messages: AgentGroupMessage[] = [];
   let scannedCount = 0;
   let pageToken: string | undefined;
   let pageCount = 0;
   let lastHasMore = false;
 
-  for (let page = 0; page < 10 && items.length < limit; page++) {
+  for (let page = 0; page < 10 && messages.length < limit; page++) {
     pageCount++;
     const result = await ctx.authorized(context, 'messages', () => context.client.listChatMessages({
       ...container,
@@ -342,29 +352,27 @@ export async function messagesFor(
 
     for (const message of await withoutSideMessages(result.items, context.appId, ctx.configs)) {
       scannedCount++;
+      const content = await renderMessageContent(message);
       if (hasQuery) {
-        const content = await renderMessageContent(message);
         const lowerContent = content.toLowerCase();
-        if (!queryTerms.every(term => lowerContent.includes(term))) {
-          continue;
-        }
+        if (!queryTerms.every(term => lowerContent.includes(term))) continue;
       }
-      items.push(message);
-      if (items.length >= limit) break;
+      messages.push(normalizeMessage(message, content));
+      if (messages.length >= limit) break;
     }
 
-    if (items.length >= limit) break;
+    if (messages.length >= limit) break;
     if (!result.hasMore || !result.pageToken) break;
     pageToken = result.pageToken;
   }
 
-  items.sort((left, right) => Number(left.createTime) - Number(right.createTime) || left.messageId.localeCompare(right.messageId));
-  const latest = items.at(-1);
-  const isTruncated = hasQuery && pageCount === 10 && lastHasMore && items.length < limit;
+  messages.sort(compareMessages);
+  const latest = messages.at(-1);
+  const isTruncated = hasQuery && pageCount === 10 && lastHasMore && messages.length < limit;
 
   return {
     chatId: context.chatId,
-    messages: await normalizeMessages(items),
+    messages,
     cursor: (latest ? GroupMessageCursor.fromMessage(latest) : GroupMessageCursor.at(requestStartedAt)).encode(),
     ...(hasQuery ? { scanned: scannedCount } : {}),
     ...(isTruncated ? { truncated: true } : {})

@@ -47,8 +47,11 @@ describe('plan approval in the task detail', () => {
     expect(await screen.findByText(/正在出计划/)).toBeTruthy();
   });
 
-  it('does not ask the server when the latest turn is not a plan', async () => {
-    const { load } = mount([task('普通任务')], pending);
+  it.each([
+    { scenario: 'the latest turn is not a plan', tasks: [task('普通任务')] },
+    { scenario: 'a later-listed ordinary task has the same creation time as a plan', tasks: [task('/plan 整理依赖'), { ...task('普通任务'), id: 'task_2' }] }
+  ])('does not ask the server when $scenario', async ({ tasks }) => {
+    const { load } = mount(tasks, pending);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(load).not.toHaveBeenCalled();
     expect(screen.queryByRole('region', { name: '执行计划待批准' })).toBeNull();
