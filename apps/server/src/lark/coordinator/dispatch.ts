@@ -19,11 +19,11 @@ import { describeLarkTaskRecovery, larkAgentUnavailableText, verifiedLarkRecover
 import { type LarkLaunchOptions } from '../session/new-session.js';
 import { collectLarkTaskContext } from '../context/task-context.js';
 import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.js';
-import type { AgentEvent, Session, TaskRecord, ToolRiskPolicy } from '@dutydeck/shared';
+import type { AgentEvent, Session, TaskRecord, ToolCallData, ToolRiskPolicy } from '@dutydeck/shared';
 import { isBackgroundFollowup, RuntimeError, supportsRemoteApproval } from '@dutydeck/shared';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
-import { boundLarkCardElements } from '../cards/layout.js';
+import { boundLarkCardElements, larkLongTurnNoteId } from '../cards/layout.js';
 import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
 import { isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
@@ -52,6 +52,7 @@ export { larkTurnRequest, larkTurnRequestKey, larkCancelledBeforeSubmit } from '
 
 /** 过程卡没有新事件时只为刷新用时重绘，间隔放宽到这么久；有新事件仍按推送间隔刷新。 */
 const larkIdleProgressRefreshMs = 10_000;
+const longTurnToolCallThreshold = 80;
 
 export interface DispatchDependencies {
   cards: Pick<CoordinatorParts['cards'],
@@ -106,11 +107,13 @@ export class LarkCoordinatorDispatch {
     const card = new OnlineProcessCard({
       service: this.state.service, messageId,
       isCurrent: () => !this.state.stopped && task.turn === turn && task.cardMessageId === messageId,
-      frozen: task.progressFrozen, elements: task.event.chatType === 'group' ? larkGroupCachedErrorAlerts(elements) : elements,
+      frozen: task.progressFrozen, unupdatable: task.progressUnupdatable,
+      elements: task.event.chatType === 'group' ? larkGroupCachedErrorAlerts(elements) : elements,
       report: async delivery => {
         // The module invokes this only while this card/turn is current; mutations precede awaits.
         if (delivery.elements) task.lastSuccessfulElements = delivery.elements;
         if (delivery.frozen) task.progressFrozen = true;
+        if (delivery.unupdatable) task.progressUnupdatable = true;
         if (delivery.repaired) this.state.log.warn({ messageId, state: delivery.state }, '飞书卡片增量被拒绝，已保留上次成功内容并原地修补');
         if (delivery.error) {
           this.state.log.warn({ error: delivery.error, taskId: task.id, messageId }, '在线过程卡更新失败，等待后续更新或对账');
@@ -254,7 +257,8 @@ export class LarkCoordinatorDispatch {
       task.finalCardInput = undefined;
       task.lastSuccessfulElements = undefined;
       task.runtimeTaskId = undefined;
-      task.progressFrozen = undefined;
+      if (!launcherRecovery) task.progressUnupdatable = undefined;
+      task.progressFrozen = task.progressUnupdatable;
     }
     const { group, event, config } = task;
     // 群级呈现覆盖已由 groupManager.resolved() 折算进 config，这里直接读。
@@ -426,7 +430,8 @@ export class LarkCoordinatorDispatch {
       if (review && !resumeTask && !task.inbox?.sessionId && (!await verifyReview() || turnObsolete())) return;
       session = resumeTask ? (await this.state.runtime.getSession(resumeTask.sessionId))! : task.inbox?.sessionId ? (await this.state.runtime.getSession(task.inbox.sessionId))! : await this.parts.routing.sessionFor(group, config, event.chatId, event.chatType, task.scopeId, task.launchOptions,
         task.launchOptions && restoring && !review ? async () => (task.launchOptions = task.launchOptions!.automaticFallback
-          ? await this.validateFallbackRecovery(task, config, task.launchOptions!) : await this.parts.routing.validateNewSession(config, event, task.launchOptions!)) : undefined);
+          ? await this.validateFallbackRecovery(task, config, task.launchOptions!) : await this.parts.routing.validateNewSession(config, event, task.launchOptions!)) : undefined,
+        Boolean(task.inbox && !restoring && !launcherRecovery && !review && !continuation && planTask === undefined));
       if (!session) throw new LarkServiceError('LARK_SESSION_MISSING', '原任务会话已不存在，请重新发送目标。', 409);
       const lineage = task.matterLineage ?? task.inbox?.lineage ?? (await this.parts.core.inbox.lookup(config.appId, event.messageId))?.lineage;
       const sourceSessionId = lineage?.sessionId ?? task.inbox?.fallbackFromSessionId ?? task.inbox?.mergeFrom?.sessionId;
@@ -652,6 +657,25 @@ export class LarkCoordinatorDispatch {
     // 心跳据此判断上一帧送达之后会话里有没有新事件：流式文本并进上一条时条数不变，所以另记一个计数；
     // 同会话其他请求的事件也算，卡上的排队摘要跟着它们变。
     const frame: TurnCardFrame = { heartbeatActive: false, eventRevision: 0, renderedAt: 0 };
+    // 过程记录是滑动窗口。按运行时的调用 ID 去重，达到阈值后只保留提示状态。
+    const toolCallIds = new Set<string>();
+    const recordToolCall = (item: AgentEvent) => {
+      if (silentProgress || frame.longTurnToolCallCount || item.type !== 'tool_call' || isBackgroundFollowup(item)) return false;
+      const id = (item.data as ToolCallData | undefined)?.id;
+      if (!id) return false;
+      toolCallIds.add(id);
+      if (toolCallIds.size < longTurnToolCallThreshold) return false;
+      frame.longTurnToolCallCount = toolCallIds.size;
+      toolCallIds.clear();
+      return true;
+    };
+    if (resumeTask && !silentProgress) {
+      if (task.lastSuccessfulElements?.some(element => element.element_id === larkLongTurnNoteId)) {
+        frame.longTurnToolCallCount = longTurnToolCallThreshold;
+      } else {
+        for (const item of task.events) if (item.taskId === resumeTask.id && recordToolCall(item)) break;
+      }
+    }
     const processCard = task.cardMessageId ? this.processCard(task) : undefined;
     const presentation = { coordinator: this.state, parts: this.parts, task, session, config, event, currentTurn, taskTitle, cardContext, turnObsolete };
     const updateInput = { ...presentation, queuedTurns: this.queuedTurns, silentProgress, protocolNote, processCard, frame };
@@ -839,9 +863,13 @@ export class LarkCoordinatorDispatch {
         }
         return;
       }
+      const reachedToolCallThreshold = agentEvent.taskId === runtimeTaskId && recordToolCall(agentEvent);
       if (!active || settled) return;
       if (isLarkBackgroundSnapshot(agentEvent) && agentEvent.attemptId && activeAttemptId && agentEvent.attemptId !== activeAttemptId) return;
       appendEvent(agentEvent);
+      if (reachedToolCallThreshold && task.cardMessageId && !task.progressFrozen) {
+        void update('running').catch(error => this.state.log.warn({ error, taskId: task.id }, '更新长任务提示失败')).finally(scheduleHeartbeat);
+      }
       if (agentEvent.type === 'status' && (agentEvent.data as any)?.state === 'compaction' && !settling) void update('running').catch(error => this.state.log.warn({ error, taskId: task.id }, '更新上下文压缩进度失败'));
       const context = this.parts.core.interactionContext(task);
       if (context) void this.parts.core.workflows.observe(context, agentEvent, this.parts.core.workflowObserveOptions(task)).catch(error => this.state.log.error({ error, taskId: task.id }, '发送飞书工作请求失败'));
@@ -853,6 +881,13 @@ export class LarkCoordinatorDispatch {
       else receive(agentEvent);
     });
     try {
+      // 补上恢复时读历史事件与订阅之间的调用，订阅重复读到时由同一组 ID 去重。
+      if (previous?.currentAttemptId && !silentProgress && !frame.longTurnToolCallCount) {
+        const tools = await this.state.runtime.getAttemptToolEvents?.(session.id, previous.currentAttemptId).catch(error => {
+          this.state.log.warn({ error, taskId: task.id }, '恢复长任务工具次数失败');
+        });
+        for (const item of tools ?? []) if (recordToolCall(item)) break;
+      }
       // 重启后接上的任务没有开始时的指纹，共享目录里就不自动验证。
       if (!previous) {
         await contributors.captureWorkspace();

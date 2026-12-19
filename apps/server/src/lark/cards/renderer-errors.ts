@@ -22,7 +22,7 @@ export const isLarkCardContentRejected = (error: unknown): error is LarkServiceE
   && [230028, 230099].includes(error.upstreamCode);
 
 export const isLarkMessageUnupdatable = (error: unknown): error is LarkServiceError => error instanceof LarkServiceError
-  && [230012, 230030, 230031].includes(error.upstreamCode);
+  && [230011, 230012, 230030, 230031].includes(error.upstreamCode);
 
 const rejectedDeltaElement = (changedCount: number): LarkCardElement => ({
   tag: 'markdown',

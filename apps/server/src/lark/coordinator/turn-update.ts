@@ -11,7 +11,7 @@ import type { LarkScenarioRecallLine } from '../scenarios/recall.js';
 import type { Session } from '@dutydeck/shared';
 import { deferredConfirmationId } from '@dutydeck/shared';
 import { larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
-import { boundLarkCardElements } from '../cards/layout.js';
+import { boundLarkCardElements, larkLongTurnNoteId } from '../cards/layout.js';
 import { LarkServiceError } from '../api/client.js';
 import { LARK_LAUNCHER_RECOVERY_NOTE } from '../cards/alerts.js';
 import { renderLarkProcessElements } from '../cards/renderer.js';
@@ -41,6 +41,7 @@ export interface TurnCardFrame {
   eventRevision: number;
   renderedRevision?: number;
   renderedAt: number;
+  longTurnToolCallCount?: number;
 }
 
 interface TurnUpdateInput {
@@ -127,9 +128,13 @@ export async function updateTurnCard(
   if (recovery) elements = turnOptions?.approval ? [{ tag: 'markdown', element_id: 'queued_approval', content: turnOptions.approval.markdown }]
     : [{ tag: 'markdown', element_id: 'task_recovery', content: recovery.markdown }];
   if (!terminal) {
-    // 非终态帧固定追加三枚只 PATCH、不新消息的注记元素；终态帧一律不带。
+    // 非终态帧只在原卡追加注记；终态帧一律不带。
     // 排队摘要读取失败只丢本帧摘要，不影响心跳主链路。
     const frameNotes: LarkCardElement[] = [];
+    if (state === 'running' && frame.longTurnToolCallCount) frameNotes.push({
+      tag: 'markdown', element_id: larkLongTurnNoteId, text_size: 'notation', margin: '0px',
+      content: `本轮已达到 ${frame.longTurnToolCallCount} 次工具调用。可先问 Agent 已有哪些结论、还有哪些子任务在运行，再决定是否继续查找。`
+    });
     if (protocolNote) frameNotes.push({ tag: 'markdown', element_id: 'protocol_hint', content: protocolNote, text_size: 'notation', margin: '0px' });
     if (task.replayedNote && !recovery?.blocked) frameNotes.push({ tag: 'markdown', element_id: 'recovery_note', content: replayedRecoveryNote(), text_size: 'notation', margin: '0px' });
     if (task.redispatch) frameNotes.push({ tag: 'markdown', element_id: 'redispatch_note', content: larkRedispatchCardNote(task.redispatch), text_size: 'notation', margin: '0px' });
@@ -209,7 +214,7 @@ export async function updateTurnCard(
     messageId: task.cardMessageId!,
     permissionMode: larkPermissionMode(config),
     state,
-    ...(terminal && deferredConfirmationId(task.events, task.runtimeTaskId ?? task.id) ? { statusLabel: '等待确认' } : recovery ? { statusLabel: recovery.label } : task.state === 'interrupting' ? { statusLabel: '等待停止确认', actionState: 'interrupting' as const } : compacting ? { statusLabel: '正在压缩历史上下文' } : stalled ? { statusLabel: '可能卡住' } : {}),
+    ...(terminal && deferredConfirmationId(task.events, task.runtimeTaskId ?? task.id) ? { statusLabel: '已转提问，详见提问卡' } : recovery ? { statusLabel: recovery.label } : task.state === 'interrupting' ? { statusLabel: '等待停止确认', actionState: 'interrupting' as const } : compacting ? { statusLabel: '正在压缩历史上下文' } : stalled ? { statusLabel: '可能卡住' } : {}),
     ...(state === 'running' && task.quotaSwitch?.turn === currentTurn ? { statusLabel: '原任务限流，尚未交接' } : {}),
     ...(awaitingAnswer ? { awaitingAnswer: true } : {}),
     taskId: task.id,

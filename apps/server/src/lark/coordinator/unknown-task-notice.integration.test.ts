@@ -13,6 +13,7 @@ import { buildLarkCard } from '../cards/layout.js';
 import { createLarkCardService } from '../api/client.js';
 import { LarkContextBootstrap } from '../context/context-bootstrap.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
+import { resolveUnknownTask } from '../../tasks/resolution.js';
 
 /**
  * 结果未知的一轮：提醒卡（真实 Runtime + SQLite，按守护进程重启的顺序关停再打开）。
@@ -269,6 +270,55 @@ describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
     expect(h.notices()).toHaveLength(0);
     expect(h.current().service.send.mock.calls.filter(([input]) => isNotice(input))).toHaveLength(0);
     expect(h.prompts).toHaveLength(1);
+  });
+
+  it('原地展示两条待执行消息，重启后由 Web 重试并收尾旧提醒，独立结果只交付当前尝试', async () => {
+    const h = await unknownTopic();
+    const { sessionId, saved } = await h.mapping();
+    const taskId = saved.runtime_task_id!;
+    const target = valueOf(h.notice, 'resolve_retry').target as string;
+    const queue = async (id: string, text: string) => {
+      await h.current().coordinator.handle(message(id, text), h.config);
+      const inbox = new LarkTaskInbox(h.current().repos.config);
+      await until(async () => (await inbox.lookup(h.config.appId, id))?.state === 'accepted');
+      await h.current().coordinator.reconcile(h.config);
+    };
+    await queue('om_followup_1', '第一个后续问题');
+    expect(h.lastUpdate(h.noticeId)?.elements.at(-1).content).toContain('同一会话还有 1 条消息排队');
+    await queue('om_followup_2', '第二个后续问题');
+    expect(h.lastUpdate(h.noticeId)?.elements.at(-1).content).toContain('同一会话还有 2 条消息排队');
+    expect(h.lastUpdate(h.noticeId)?.elements.at(-1).content).toContain('当前这一轮的结果还未确认');
+    expect(valueOf(h.lastUpdate(h.noticeId), 'resolve_retry').target).toBe(target);
+    expect(h.notices()).toHaveLength(1);
+    expect(h.prompts).toHaveLength(1);
+
+    await h.restart();
+    expect(h.notices()).toHaveLength(0);
+    expect(h.lastUpdate(h.noticeId)).toBeUndefined();
+    expect(await h.current().runtime.getQueuedTaskPrompts(sessionId)).toHaveLength(2);
+    expect(h.prompts).toHaveLength(1);
+    h.current().coordinator.stop();
+    await resolveUnknownTask(h.current().runtime, { sessionId, taskId, target, action: 'retry', operator: { channel: 'web', id: 'fixture' } });
+    await until(async () => (await h.current().runtime.getTasks(sessionId)).every(task => task.status === 'completed'));
+    const beforeRestart = h.current().service;
+    await h.restart();
+    await h.current().coordinator.reconcile(h.config);
+    expect(h.lastUpdate(h.noticeId)).toMatchObject({ statusLabel: '已重新执行', readOnly: true, markdown: expect.stringContaining('Web 管理员') });
+    expect(valueOf(h.lastUpdate(h.noticeId), 'resolve_retry')).toBeUndefined();
+    expect(h.current().service.update.mock.calls.filter(([input]) => input.messageId === h.noticeId)).toHaveLength(1);
+    const [record] = await h.current().repos.config.list('lark.unknown_task.');
+    expect(JSON.parse(record!.value)).toMatchObject({ closed: true, messageId: h.noticeId });
+    const execution = h.current().repos.execution.getTaskExecution(taskId)!;
+    expect(execution.attempts.map(attempt => attempt.outcome)).toEqual(['unknown', 'completed']);
+    expect(execution.currentAttempt?.manualRetry?.causeAttemptId).toBe(target);
+    expect(h.prompts).toHaveLength(4);
+    expect(h.prompts.filter(sent => sent.prompt === h.prompts[0]!.prompt)).toHaveLength(2);
+    expect((await h.mapping()).saved).toMatchObject({ retry_attempt_id: execution.currentAttempt?.attemptId, final_delivery_state: 'delivered' });
+    const originalResults = [beforeRestart, h.current().service].flatMap(service => service.reply.mock.calls.map(([input]) => input))
+      .filter(input => input.taskId === 'om_first' && input.cardKind === 'result');
+    expect(originalResults).toHaveLength(1);
+    expect(originalResults[0].elements).toEqual(expect.arrayContaining([expect.objectContaining({ element_id: 'final_output', content: expect.stringContaining('重新做完了') })]));
+    expect(h.notices()).toHaveLength(0);
   });
 
   it('群里 @ 发起人放在提醒卡卡首；两档开关关闭或免打扰时段内的「需要你操作」档仍 @', async () => {

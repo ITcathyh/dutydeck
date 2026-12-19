@@ -4,7 +4,7 @@ import type { LarkSetupTarget } from '../../lib/app-route';
 import type { LarkBotConfig } from '../../api';
 import { buildLarkBotAppLink, projectLarkBotStatus } from '../lark-status';
 import type { BotDraft } from '../draft-store';
-import { Badge, Button, Card, IconButton } from '../../ui/primitives';
+import { Badge, Banner, Button, Card, IconButton } from '../../ui/primitives';
 
 export function BotHeaderCard({ currentDraft, updateCurrentDraft, activeBot, larkListeningDisabled, onOpenLarkSetup, setDeleteConfirmAppId }: {
   currentDraft: BotDraft;
@@ -68,6 +68,7 @@ export function BotHeaderCard({ currentDraft, updateCurrentDraft, activeBot, lar
           />
         </label>
       </div>
+      {activeBot.watchDeliveryWarning && <Banner tone="warning">{activeBot.watchDeliveryWarning}</Banner>}
     </Card>
   );
 }

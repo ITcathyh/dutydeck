@@ -8,6 +8,7 @@ export type CardUpdateOutcome = { delivered: boolean; messageId?: string; error?
 type CardDelivery = CardUpdateOutcome & {
   state: CardUpdate['state'];
   frozen: boolean;
+  unupdatable?: boolean;
   repaired?: boolean;
   elements?: LarkCardElement[];
 };
@@ -35,10 +36,12 @@ export class OnlineProcessCard {
     messageId: string;
     isCurrent: () => boolean;
     frozen?: boolean;
+    unupdatable?: boolean;
     elements?: LarkCardElement[];
     report: (delivery: CardDelivery) => Promise<void>;
   }) {
     this.frozen = Boolean(options.frozen);
+    this.unupdatable = Boolean(options.unupdatable);
     this.elements = options.elements;
   }
 
@@ -158,7 +161,8 @@ export class OnlineProcessCard {
     if (this.unupdatable || delivered && pending.terminal) this.frozen = true;
     // Reporting may persist shared task state. A failure there does not undo delivery.
     try {
-      await this.options.report({ ...outcome, state: pending.input.state, frozen: this.frozen, elements: this.elements, ...(repaired ? { repaired } : {}) });
+      await this.options.report({ ...outcome, state: pending.input.state, frozen: this.frozen, elements: this.elements,
+        ...(this.unupdatable ? { unupdatable: true } : {}), ...(repaired ? { repaired } : {}) });
     } catch { /* The reporting boundary owns persistence diagnostics and reconciliation. */ }
     return outcome;
   }

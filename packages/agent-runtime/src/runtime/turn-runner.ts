@@ -183,7 +183,7 @@ export class TurnRunner {
         // 驱动确认 prompt 没写入（PROMPT_NOT_WRITTEN）时，记过的提交意图不算提交：同样按未提交、可重试结算。
         const notWritten = failureCode === PROMPT_NOT_WRITTEN;
         if (unsubmitted && unsubmitted.state !== 'settled' && (unsubmitted.submissionState === 'not_submitted' || notWritten && unsubmitted.submissionState === 'intent_recorded') && !isTaskFenceRevocation(error)) {
-          await this.deps.emit(id, 'error', { message: errorMessage(error) }).catch(failure => this.deps.warnCaught('executeTask.publishFailure', id, failure));
+          await this.deps.emit(id, 'error', { message: errorMessage(error), ...(failureCode === 'START_FAILED' ? { code: failureCode } : {}) }).catch(failure => this.deps.warnCaught('executeTask.publishFailure', id, failure));
         }
         await this.mutations.write(id, async () => {
           const attempt = this.deps.repos.execution.getTaskExecution(task.id)?.attempts.find(item => item.attemptId === ref.attemptId);

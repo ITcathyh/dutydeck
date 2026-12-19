@@ -1,5 +1,5 @@
-// A Lark chat's first turn starts its terminal before the task exists. The task's
-// session-fixed blocks must still reach the Claude system prompt, not the composer.
+// A new Lark chat launches Claude for the accepted task, with its fixed blocks
+// in the system prompt and its task-specific text in the composer.
 // Real service (runtime, PTY provider, Lark listener) + synthetic Lark + fake Claude CLI.
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
+import { PtyCliDriver } from '@dutydeck/pty-driver';
 import { startLocalServer } from '../../service.js';
 import { PluginStore } from '../../plugins/store.js';
 
@@ -143,7 +144,7 @@ const fixedMarkers = {
   business_tools: 'tool list --summary --turn <本轮凭证>'
 };
 
-tmuxIt('delivers the first task\'s fixed blocks at launch for a new chat session and after /new', async () => {
+tmuxIt('launches Claude once for each fresh chat session and still uses the configured fallback on startup failure', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dd-sysprompt-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   // A private tmux server: the service's terminals never touch the host default socket.
@@ -166,7 +167,8 @@ tmuxIt('delivers the first task\'s fixed blocks at launch for a new chat session
   const repos = createRepositories(database, { newDatabaseAuthority: 'ledger_v1' });
   await repos.config.set('lark.bots', JSON.stringify([{
     appId, appSecret: 'synthetic', listening: true, name: 'Test bot', defaultAgentId: 'claude-code', workspace,
-    fullTrustConfirmed: true, riskControlMode: 'off', silentProgress: false, memoryEnabled: false, groupToolsEnabled: false,
+    fallbackAgentId: 'claude-spare',
+    fullTrustConfirmed: true, riskControlMode: 'off', silentProgress: true, memoryEnabled: false, groupToolsEnabled: false,
     adhdMode: true, preInjectPrompt: 'PRE_INJECT_CANARY 回答前先核对值班表。', allowedUsers: [{ openId: requester }]
   }]));
   repos.close();
@@ -181,6 +183,9 @@ tmuxIt('delivers the first task\'s fixed blocks at launch for a new chat session
     DUTYDECK_AGENTS_JSON: JSON.stringify([{
       id: 'claude-code', name: 'Fake Claude', command: runner, protocol: 'pty-cli', permissionMode: 'full-trust',
       env: { CLAUDE_CONFIG_DIR: join(root, 'claude'), FAKE_CLAUDE_LOG: log }, capabilities: { pause: false, resume: true }
+    }, {
+      id: 'claude-spare', adapterId: 'claude-code', name: 'Spare Claude', command: runner, protocol: 'pty-cli', permissionMode: 'full-trust',
+      env: { CLAUDE_CONFIG_DIR: join(root, 'claude'), FAKE_CLAUDE_LOG: log }, capabilities: { pause: false, resume: true }
     }])
   } });
   cleanups.push(() => server.close());
@@ -192,6 +197,11 @@ tmuxIt('delivers the first task\'s fixed blocks at launch for a new chat session
     await vi.waitFor(() => expect(records().filter(entry => entry.kind === 'submit')).toHaveLength(count), { timeout: 60_000, interval: 200 });
     const submit = records().filter(entry => entry.kind === 'submit').at(-1)!;
     const launch = records().find(entry => entry.kind === 'launch' && entry.pid === submit.pid)!;
+    await vi.waitFor(async () => {
+      const events = await server.runtime.getEvents('ses_' + submit.sessionId);
+      const receipts = events.filter(event => event.type === 'status' && event.data?.state === 'input_receipt');
+      expect(receipts.map(event => event.data.phase)).toEqual(['pending', 'confirmed']);
+    }, { timeout: 10_000 });
     return { launch: launch.systemPrompt!, typed: submit.prompt!, sessionId: submit.sessionId };
   };
   const expectLaunchCarriesFixedBlocks = ({ launch, typed }: { launch: string; typed: string }) => {
@@ -202,17 +212,33 @@ tmuxIt('delivers the first task\'s fixed blocks at launch for a new chat session
     // The per-turn credential line still reaches the composer.
     expect(typed).toMatch(/tool list --turn \S+/);
     expect(typed).toContain('第一个问题');
+    expect(launch).not.toContain('开始动手前发一句进展');
   };
 
-  platform.mention('om_first', '第一个问题');
+  const longRequest = '第一个问题\n\n保留空行和长行\n' + '值班记录和中文字符'.repeat(26);
+  platform.mention('om_first', longRequest);
   const first = await firstTurn(1);
   expectLaunchCarriesFixedBlocks(first);
+  expect(first.typed.endsWith(longRequest)).toBe(true);
+  expect(records().filter(entry => entry.kind === 'launch')).toHaveLength(1);
 
-  platform.mention('om_new', '/new');
-  await vi.waitFor(async () => expect((await server.runtime.listSessions()).filter(session => session.source === 'lark' && !session.archivedAt
-    && ['idle', 'running'].includes(session.state)).every(session => session.id.replace(/^ses_/, '') !== first.sessionId)).toBe(true), { timeout: 30_000 });
+  const reset = async (messageId: string, sessionId: string) => {
+    platform.mention(messageId, '/new');
+    await vi.waitFor(async () => expect((await server.runtime.listSessions()).filter(session => session.source === 'lark' && !session.archivedAt
+      && ['idle', 'running'].includes(session.state)).every(session => session.id.replace(/^ses_/, '') !== sessionId)).toBe(true), { timeout: 30_000 });
+  };
+  await reset('om_new', first.sessionId);
   platform.mention('om_second', '第一个问题 /new 之后');
   const second = await firstTurn(2);
   expect(second.sessionId).not.toBe(first.sessionId);
   expectLaunchCarriesFixedBlocks(second);
+  expect(records().filter(entry => entry.kind === 'launch')).toHaveLength(2);
+
+  await reset('om_new_again', second.sessionId);
+  const start = vi.spyOn(PtyCliDriver.prototype, 'start').mockRejectedValueOnce(new Error('fixture first launch failed'));
+  cleanups.push(() => { start.mockRestore(); });
+  platform.mention('om_fallback', '第一个问题 兜底后继续');
+  const fallback = await firstTurn(3);
+  expectLaunchCarriesFixedBlocks(fallback);
+  expect((await server.runtime.getSession('ses_' + fallback.sessionId))?.agentId).toBe('claude-spare');
 }, 150_000);

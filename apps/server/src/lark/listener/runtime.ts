@@ -92,7 +92,8 @@ export type LarkRuntimeReliability = {
     actor: { kind: 'installation_owner'; id: 'installation_owner' }): Promise<unknown>;
 };
 
-export type LarkRuntime = Required<LarkSessionControl & LarkExecution & LarkPermissionControl & LarkRecovery & LarkQueries & LarkRuntimeReliability>;
+export type LarkRuntime = Required<LarkSessionControl & LarkExecution & LarkPermissionControl & LarkRecovery & LarkQueries & LarkRuntimeReliability>
+  & { startForDispatch?: import('@dutydeck/runtime').DutydeckRuntime['startForDispatch'] };
 
 /** Older runtime adapters only expose a session task list. */
 export async function readLarkRuntimeTask(runtime: Pick<LarkQueries, 'getTask' | 'getTasks'>, sessionId: string, taskId: string) {

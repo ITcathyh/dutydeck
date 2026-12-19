@@ -45,6 +45,55 @@ export interface UsageLedgerEntry {
   usageRef?: string;
 }
 
+export type UsageTokens = Pick<UsageLedgerEntry, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>;
+export type UsageModelTokens = UsageTokens & { model?: string };
+
+const tokenFields = {
+  inputTokens: 'inputTokens', outputTokens: 'outputTokens',
+  cacheReadTokens: 'cachedReadTokens', cacheWriteTokens: 'cachedWriteTokens'
+} as const;
+const tokenKeys = Object.keys(tokenFields) as Array<keyof UsageTokens>;
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** A native split is usable only when every group has valid counts and all four token sums match the turn. */
+export function readUsageModelSplit(breakdown: unknown, byModel: unknown): { groups: UsageModelTokens[]; matchesTotal: boolean } {
+  const readTokens = (value: unknown): UsageTokens | undefined => {
+    const source = record(value);
+    if (!source) return undefined;
+    const tokens: UsageTokens = {};
+    for (const key of tokenKeys) {
+      const count = source[tokenFields[key]];
+      if (count === undefined) continue;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return undefined;
+      tokens[key] = count;
+    }
+    return Object.keys(tokens).length ? tokens : undefined;
+  };
+  const total = readTokens(breakdown);
+  const groups: UsageModelTokens[] = [];
+  for (const value of Array.isArray(byModel) ? byModel : []) {
+    const group = record(value);
+    const tokens = readTokens(group?.breakdown);
+    if (!tokens) continue;
+    const model = typeof group?.model === 'string' ? group.model.trim() : '';
+    groups.push({ ...tokens, ...(model ? { model } : {}) });
+  }
+  const matchesTotal = Boolean(total && Array.isArray(byModel) && groups.length > 0 && groups.length === byModel.length
+    && tokenKeys.every(key => groups.reduce((sum, group) => sum + (group[key] ?? 0), 0) === (total[key] ?? 0)));
+  return { groups, matchesTotal };
+}
+
+/** Native turn evidence for one counted attempt. The amount, when present, is the persisted turn total. */
+export interface UsageTurnModelBreakdown {
+  attemptId: string;
+  groups: UsageModelTokens[];
+  matchesTotal: boolean;
+  partial: boolean;
+  costUsd?: number;
+  costEstimated: boolean;
+}
+
 export interface UsageTotals {
   entries: number;
   /** Records reporting tokens; cost-only records are not token zeroes. */
@@ -99,6 +148,7 @@ export interface UsageTaskRow extends UsageTotals {
   lastRecordedAt: string;
   /** 其中来自子步骤的记录数。 */
   subStepEntries: number;
+  modelBreakdowns?: UsageTurnModelBreakdown[];
 }
 /** 明细查询里的精确匹配筛选；model 可取 usageUnknownModel。 */
 export interface UsageReportFilter { model?: string; agentId?: string; appId?: string; origin?: string }

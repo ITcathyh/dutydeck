@@ -25,6 +25,7 @@ const readUnreachable = storedReader(unreachableSchema);
 const rejectedSchema = z.object({ since: z.string().datetime(), attemptedAt: z.string().datetime(), ownerId: z.string().min(1),
   ownerIdType: z.enum(receiverTypes).optional(), upstreamCode: z.number().int(), scopes: z.array(z.string()) }).strict();
 const readRejected = storedReader(rejectedSchema);
+const watchAllowlistRemedy = '如需限制机器人访问，可在「重新绑定 / 更新凭据」中把「可使用机器人的成员」设为「指定成员」，填入已授权接收巡检的飞书成员姓名。保存时由当前应用解析 open_id，机器人的访问范围也会收窄。';
 const LARK_PERMISSION_DENIED_CODE = 99991672;
 /** 发送方确认消息没有发出（飞书按缺权限拒收），与超时等"可能已发出"的失败区分开。 */
 export class WatchDeliveryRejectedError extends Error {
@@ -155,7 +156,10 @@ export class DutydeckWatch {
         previous.set(prior.fingerprint, recovered);
       }
       await this.pruneRecovered(scope.appId, at);
+      const unreachableKey = prefix + 'unreachable';
+      const rawUnreachable = await this.options.store.get(unreachableKey);
       if (!scope.notify) {
+        if (rawUnreachable) await this.options.store.set(unreachableKey, '');
         rejected = await this.options.store.get(rejectedKey);
         await clearRejected();
         continue;
@@ -175,6 +179,7 @@ export class DutydeckWatch {
         }
         await this.options.store.set(notificationKey, JSON.stringify({ ...notification, status: 'unknown' }));
       };
+      let hadEarlierAttempt = false;
       const deliver = async (notification: z.infer<typeof notificationSchema>) => {
         const live = liveMembers(notification);
         if (live.length && notification.attemptedAt && Date.parse(at) - Date.parse(notification.attemptedAt) >= WATCH_NOTIFICATION_RETRY_MS) {
@@ -182,6 +187,7 @@ export class DutydeckWatch {
           return;
         }
         if (live.length) {
+          hadEarlierAttempt = Boolean(notification.attemptedAt);
           notification = { ...notification, attemptedAt: notification.attemptedAt ?? at };
           await this.options.store.set(notificationKey, JSON.stringify(notification));
           await this.options.send({ appId: scope.appId, ownerId: notification.ownerId, ...(notification.ownerIdType ? { ownerIdType: notification.ownerIdType } : {}),
@@ -195,8 +201,6 @@ export class DutydeckWatch {
         }
         await this.options.store.set(notificationKey, JSON.stringify({ ...notification, status: 'completed' }));
       };
-      const unreachableKey = prefix + 'unreachable';
-      const rawUnreachable = await this.options.store.get(unreachableKey);
       if (!scope.ownerId) {
         const unreachable = readUnreachable(rawUnreachable) ?? { since: at };
         const warn = pending.length > 0 && (!unreachable.warnedAt || Date.parse(at) - Date.parse(unreachable.warnedAt) >= WATCH_RECEIVER_WARN_MS);
@@ -221,6 +225,7 @@ export class DutydeckWatch {
         // or newly found issue cannot change an uncertain notification's identity.
         if (oldNotification?.status === 'pending') {
           if (oldNotification.ownerId === scope.ownerId && watchReceiverType(oldNotification.ownerId, oldNotification.ownerIdType) === watchReceiverType(scope.ownerId, scope.ownerIdType)) await deliver(oldNotification);
+          else if (oldNotification.attemptedAt) await markUnknown(oldNotification, liveMembers(oldNotification));
           else await this.options.store.set(notificationKey, JSON.stringify({ ...oldNotification, status: 'completed' }));
         }
         const unsent = pending.filter(f => { const current = previous.get(f.fingerprint); return !current?.notifiedAt && !current?.notificationUnknownAt; });
@@ -243,7 +248,7 @@ export class DutydeckWatch {
           const rawCurrent = await this.options.store.get(notificationKey);
           const current = rawCurrent ? notificationSchema.parse(JSON.parse(rawCurrent)) : undefined;
           // 这批更早的尝试可能已送达：仍按结果未知结掉，不重发；只有首次尝试就被拒才算确定没发出。
-          if (current?.attemptedAt && Date.parse(current.attemptedAt) < Date.parse(at)) await markUnknown(current, liveMembers(current));
+          if (current && hadEarlierAttempt) await markUnknown(current, liveMembers(current));
           // 确定没发出：结掉这批，成员不记已通知也不记结果未知，过了门槛后重新成批发送。
           else if (current) await this.options.store.set(notificationKey, JSON.stringify({ ...current, status: 'completed' }));
           this.options.warn({ appId: scope.appId, code: 'WATCH_DELIVERY_REJECTED', upstreamCode: error.upstreamCode, scopes: error.scopes },
@@ -275,24 +280,35 @@ export function startDutydeckWatch(watch: { run(): Promise<boolean | void> }, wa
   return async () => { stopped = true; clearTimeout(timer); await running; };
 }
 
+export function watchDeliveryWarning(appId: string, unreachable?: string | null, rejected?: string | null): string | undefined {
+  if (readUnreachable(unreachable)) {
+    return `巡检无人接收：${appId} 没有可私信的接收人。请核对应用创建记录或当前应用的允许名单。${watchAllowlistRemedy}`;
+  }
+  const value = readRejected(rejected);
+  if (!value) return undefined;
+  const type = watchReceiverType(value.ownerId, value.ownerIdType);
+  const code = value.upstreamCode ? `，错误码 ${value.upstreamCode}` : '';
+  const reason = `巡检私信被飞书拒绝：应用 ${appId} 缺 ${value.scopes.length ? value.scopes.join('，') : '所需权限'}（接收人类型 ${type}${code}）。`;
+  const remedy = type === 'user_id'
+    ? `请优先使用该应用中已授权接收巡检的 open_id。仍使用 user_id 时，请在飞书开放平台核对上述权限。${watchAllowlistRemedy}`
+    : '请在飞书开放平台核对该应用的权限和接收人可见范围。';
+  return reason + remedy + '同一接收人被拒后，间隔至少 24 小时才会再次尝试。';
+}
+
 export function checkWatchFindings(values: Readonly<Record<string, string | undefined>>, unavailable = false): DoctorCheck {
   const base = { id: 'watch.findings', label: '巡检发现' };
   if (unavailable) return { ...base, level: 'skip', detail: '数据库不可读，无法读取巡检发现' };
   const rows = Object.entries(values).flatMap(([key, value]) => key.startsWith(WATCH_PREFIX) && value ? [{ key, value }] : []);
   const findings = readWatchFindings(rows).filter(f => !f.recoveredAt).sort((a, b) => a.firstSeenAt.localeCompare(b.firstSeenAt));
-  /** 每个应用一条的标记记录（watch_findings/<appId>/<suffix>）。 */
-  const appMarkers = (suffix: string, describe: (appId: string, value: string) => string | undefined) => rows.flatMap(row => {
-    const appId = row.key.slice(WATCH_PREFIX.length, -suffix.length);
-    if (!row.key.endsWith(suffix) || !appId || appId.includes('/')) return [];
-    const line = describe(appId, row.value);
-    return line ? [line] : [];
+  const markerApps = new Set(rows.flatMap(row => {
+    const [, appId] = /^([^/]+)\/(unreachable|rejected)$/.exec(row.key.slice(WATCH_PREFIX.length)) ?? [];
+    return appId ? [appId] : [];
+  }));
+  const warnings = [...markerApps].flatMap(appId => {
+    const warning = watchDeliveryWarning(appId, values[`${WATCH_PREFIX}${appId}/unreachable`], values[`${WATCH_PREFIX}${appId}/rejected`]);
+    return warning ? [warning] : [];
   });
-  const unreachable = appMarkers('/unreachable', (appId, raw) => readUnreachable(raw) ? `巡检无人接收：${appId} 没有可私信的接收人（允许名单和应用创建人都没有），发现只记在这里；加入允许名单会让机器人只对名单里的人开放` : undefined);
-  const rejected = appMarkers('/rejected', (appId, raw) => {
-    const value = readRejected(raw);
-    return value ? `巡检私信被飞书拒绝：应用 ${appId} 缺 ${value.scopes.length ? value.scopes.join('，') : '所需权限'}；在开放平台开通后最多 24 小时内会重发` : undefined;
-  });
-  if (!findings.length && !unreachable.length && !rejected.length) return { ...base, level: 'ok', detail: '没有未恢复的巡检问题（启动约 5 分钟后首次检查）' };
-  return { ...base, level: 'warn', detail: [...unreachable, ...rejected, ...findings.map(f => `${f.title}；首次发现 ${f.firstSeenAt}；${f.location}${f.notificationUnknownAt ? '；巡检通知发送结果未知，不重复私信' : ''}`)].join('\n'),
+  if (!findings.length && !warnings.length) return { ...base, level: 'ok', detail: '没有未恢复的巡检问题（启动约 5 分钟后首次检查）' };
+  return { ...base, level: 'warn', detail: [...warnings, ...findings.map(f => `${f.title}；首次发现 ${f.firstSeenAt}；${f.location}${f.notificationUnknownAt ? '；巡检通知发送结果未知，请在飞书核对，系统不会重复私信' : ''}`)].join('\n'),
     remedy: '按每项位置查看会话或守护进程日志，处理后等待下一轮巡检确认恢复。', verify: 'dutydeck doctor --json' };
 }

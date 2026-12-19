@@ -310,6 +310,8 @@ export function boundLarkCardElements(elements: Array<Record<string, unknown>>):
 
 const withinCardLimits = (card: unknown, fields?: Record<string, unknown>) => larkCardRequestBytes(card, fields) <= larkCardSafeLimits.bytes && countCardComponents(card) <= larkCardSafeLimits.components;
 
+export const larkLongTurnNoteId = 'long_turn_note';
+
 export function buildLarkCard(input: LarkCardInput = {}, requestFields?: Record<string, unknown>) {
   const { cardBody, ...hostInput } = input;
   const base = buildDefaultLarkCard(cardBody ? { ...hostInput, elements: [] } : hostInput, requestFields);
@@ -468,7 +470,8 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     ? input.elements.filter((_, index) => index !== mentionElementIndex)
     : input.elements;
   const sourceMainElements: Array<Record<string, unknown>> = input.elements?.length
-    ? JSON.parse(JSON.stringify(rawElements))
+    ? JSON.parse(JSON.stringify(rawElements?.filter(element =>
+      element.element_id !== larkLongTurnNoteId || (isProcessCard && state === 'running'))))
     : [{ tag: 'markdown', content, text_align: 'left', text_size: 'normal_v2', margin: '0px' }];
   // Old persisted snapshots can still contain a Web-only instruction. Present
   // only an access path that this exact card actually offers.
@@ -528,7 +531,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     const omissionNotice = mainElements.find(element => element.element_id === 'trace_omission');
     const attentionElements = mainElements.filter(element => {
       const id = String(element.element_id ?? '');
-      return id.startsWith('risk_alert_') || id.startsWith('execution_alert_') || String(element.content ?? '').includes('原运行卡片未能更新');
+      return id === larkLongTurnNoteId || id.startsWith('risk_alert_') || id.startsWith('execution_alert_') || String(element.content ?? '').includes('原运行卡片未能更新');
     });
 
     if (!isProcessCard) {

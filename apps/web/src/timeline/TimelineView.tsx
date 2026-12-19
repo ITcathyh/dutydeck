@@ -1,3 +1,4 @@
+import { deferredQuestionLabels } from '@dutydeck/shared';
 import { historyPageQuery, tasksQuery } from '../queries';
 import { ArrowDown, MessageSquare } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useContext, type ReactNode } from 'react';
@@ -90,12 +91,13 @@ const TimelineBody = memo(function TimelineBody({ timelineSections, activeOutput
           assistantLabel={activeOutputLabel}
           onResolvePermission={onResolvePermission}
           resolvingPermissionId={resolvingPermissionId}
-        />{endTime}</div>
+        />{section.deferredQuestionStatus && <p className="text-caption text-subtle">{deferredQuestionLabels[section.deferredQuestionStatus]}</p>}{endTime}</div>
       : <div key={`activity-${section.hasAnswer ? 'settled' : 'active'}`} className="ui-timeline-time-target relative flow-root"><ActivityPanel
           groups={section.groups}
           hasAnswer={section.hasAnswer}
           taskStatus={section.taskStatus}
-          ongoing={section.isLatestTurn && awaitingAnswer}
+          deferredQuestionStatus={section.deferredQuestionStatus}
+          ongoing={section.isLatestTurn && awaitingAnswer && !section.deferredQuestionStatus}
           modelLabel={activeOutputLabel}
           startedAt={section.startedAt}
           completedAt={section.completedAt}
@@ -452,7 +454,8 @@ function HistoryTurn({ sessionId, summary, activeOutputLabel, requestedSource }:
   useEffect(() => { if (requested) setOpen(true); }, [requestedSource]);
   const detail = useHistoryDetail(sessionId, summary, open);
   const projector = useMemo(() => createTimelineProjector(), [summary.id, open]);
-  const tasks = useQuery({ ...tasksQuery(sessionId), enabled: open });
+  const tasks = useQuery({ ...tasksQuery(sessionId), enabled: open || summary.status === 'cancelled' && Boolean(summary.taskId) });
+  const questionStatus = summary.status === 'cancelled' ? tasks.data?.find(task => task.id === summary.taskId)?.deferredQuestionStatus : undefined;
   const { timeline } = useMemo(() => projector(detail.data ?? [], []), [projector, detail.data]);
   const timelineSections = useMemo(() => buildTimelineSections(timeline, tasks.data ?? [], false), [timeline, tasks.data]);
   const disclosures = useContext(TimelineDisclosureContext);
@@ -468,7 +471,7 @@ function HistoryTurn({ sessionId, summary, activeOutputLabel, requestedSource }:
   return <section data-history-summary={summary.id} className="ui-timeline-time-target relative my-4 border-b border-default pb-4">
     <div data-timeline-event={summary.id}>
       <div className="mb-2 whitespace-pre-wrap text-body text-primary">{summary.prompt.text || '历史执行记录'}{summary.prompt.truncated && <span className="text-caption text-subtle">（指令已截断，展开读取完整记录）</span>}</div>
-      <div className="mb-3 text-meta text-subtle">{labels[summary.status] ?? summary.status} · {summary.toolCount} 次工具调用 · 事件 {summary.firstSequence}–{summary.lastSequence}{summary.artifactReferences.length > 0 && ` · ${summary.artifactReferences.length} 个产物引用`}{summary.artifactReferencesTruncated && '（引用清单已截断，展开查看全部）'}</div>
+      <div className="mb-3 text-meta text-subtle">{questionStatus ? deferredQuestionLabels[questionStatus] : labels[summary.status] ?? summary.status} · {summary.toolCount} 次工具调用 · 事件 {summary.firstSequence}–{summary.lastSequence}{summary.artifactReferences.length > 0 && ` · ${summary.artifactReferences.length} 个产物引用`}{summary.artifactReferencesTruncated && '（引用清单已截断，展开查看全部）'}</div>
       {(!open || !detail.isSuccess) && summary.output.text && <div className="assistant-output markdown text-body text-primary"><MarkdownContent>{summary.output.text}</MarkdownContent></div>}
       {(!open || !detail.isSuccess) && summary.output.truncated && <p className="text-caption text-subtle">最终输出已截断；展开可读取完整内容。</p>}
     </div>

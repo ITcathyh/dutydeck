@@ -854,7 +854,8 @@ export class DutydeckRuntime {
     const projection = this.repos.execution.getTaskExecutionState(taskId);
     if (!projection?.currentAttempt || projection.task.sessionId !== sessionId) return;
     const retry = [...projection.attempts].reverse().find(attempt => attempt.manualRetry);
-    if (retry) return { attemptId: retry.attemptId, createdAt: retry.createdAt, status: projection.task.status, updatedAt: projection.task.updatedAt };
+    if (retry?.manualRetry) return { attemptId: retry.attemptId, causeAttemptId: retry.manualRetry.causeAttemptId,
+      createdAt: retry.createdAt, status: projection.task.status, updatedAt: projection.task.updatedAt };
   }
   getTaskRecovery(id: string, taskId: string) {
     return this.recovery.getTaskRecovery(id, taskId);
@@ -1227,6 +1228,10 @@ export class DutydeckRuntime {
 
   start(input: StartSessionInput): Promise<Session> {
     return this.sessionStarter.start(input);
+  }
+
+  startForDispatch(input: StartSessionInput): Promise<Session> {
+    return this.sessionStarter.start(input, true);
   }
 
   private kindForSource(source: Session['source']): SessionKindSpec | undefined {

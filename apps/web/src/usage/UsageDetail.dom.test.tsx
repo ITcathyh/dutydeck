@@ -86,7 +86,14 @@ describe('usage detail tab', () => {
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
     vi.spyOn(api, 'usageReport').mockResolvedValue(report);
     vi.spyOn(api, 'usageTasks').mockResolvedValue({ total: 2, tasks: [
-      task({ taskId: 'task_1', sessionId: 'ses_root', entries: 2, subStepEntries: 1, models: ['claude-opus-5-5', 'gpt-5-codex'] }),
+      task({ taskId: 'task_1', sessionId: 'ses_root', entries: 2, subStepEntries: 1, models: ['claude-opus-5-5', 'gpt-5-codex'],
+        modelBreakdowns: [
+          { attemptId: 'known', matchesTotal: true, partial: false, costEstimated: true, costUsd: 4,
+            groups: [{ model: 'claude-opus-5-5', inputTokens: 250, outputTokens: 0, cacheReadTokens: 22, cacheWriteTokens: 1 },
+              { model: 'gpt-5-codex', inputTokens: 100, outputTokens: 5 }] },
+          { attemptId: 'incomplete', matchesTotal: true, partial: true, costEstimated: false,
+            groups: [{ model: 'claude-opus-5-5', inputTokens: 4 }] }
+        ] }),
       task({ taskId: 'task_2', sessionId: 'ses_2', costUsd: 0, pricedEntries: 0, unavailable: 1, unknownCostEntries: 1, costCoverage: 0, models: [] })] });
     const { onOpenTask } = mount();
     await openDetail();
@@ -95,7 +102,14 @@ describe('usage detail tab', () => {
     expect(within(list).getByText(/含 1 条子步骤记录/)).toBeTruthy();
     expect(within(list).getByText(/费用未知 · 1 次/)).toBeTruthy();
     expect(within(list).queryByRole('button', { name: '下一页' })).toBeNull();
-    await userEvent.setup({ delay: null }).click(within(list).getByRole('button', { name: '打开任务 task_1' }));
+    const user = userEvent.setup({ delay: null });
+    await user.click(within(list).getByText('分型号用量'));
+    const [known] = within(list).getAllByRole('table', { name: '分型号 token' });
+    expect(within(known).getByRole('row', { name: 'claude-opus-5-5 250 0 22 1' })).toBeTruthy();
+    expect(within(known).getByRole('row', { name: 'gpt-5-codex 100 5 — —' })).toBeTruthy();
+    expect(within(list).getByText(/尝试 known · 账本估算 \$4\.00/)).toBeTruthy();
+    expect(within(list).getByText(/尝试 incomplete · 账本费用未知 · 原生用量不完整/)).toBeTruthy();
+    await user.click(within(list).getByRole('button', { name: '打开任务 task_1' }));
     expect(onOpenTask).toHaveBeenCalledWith('ses_root');
   });
 

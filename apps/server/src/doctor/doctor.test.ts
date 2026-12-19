@@ -1069,11 +1069,12 @@ describe('lark.memory', () => {
   });
 
   it('提取正在进行（未超过陈旧阈值）不标黄；陈旧的 running 照样标黄', () => {
-    const running = (minutesAgo: number) => JSON.stringify({ ...JSON.parse(stalledState), running: { kind: 'extraction', startedAt: new Date(now.getTime() - minutesAgo * 60_000).toISOString() } });
+    const running = (minutesAgo: number, kind = 'extraction') => JSON.stringify({ ...JSON.parse(stalledState), running: { kind, startedAt: new Date(now.getTime() - minutesAgo * 60_000).toISOString() } });
     const fresh = observe({ [key()]: running(1) });
     expect(fresh.level).toBe('ok');
     expect(fresh.detail).toContain('提取进行中');
     expect(observe({ [key()]: running(20) }).level).toBe('warn');
+    expect(observe({ [key()]: running(1, 'consolidation') }).level).toBe('warn');
   });
 
   it('旧的按群状态只剩迁移占位时忽略；关闭会话记忆的机器人不参与判断', () => {
@@ -1825,5 +1826,5 @@ it('doctor keeps one watch item and names the permission Lark rejected the direc
   const report = await runDoctor({ json: true }, deps({ databaseProbe: () => ({ exists: true, appliedVersion: 14, values }) }));
   const watch = report.checks.filter(check => check.id === 'watch.findings');
   expect(watch).toHaveLength(1);
-  expect(watch[0]).toMatchObject({ level: 'warn', detail: '巡检私信被飞书拒绝：应用 cli_watch 缺 contact:user.employee_id:readonly；在开放平台开通后最多 24 小时内会重发' });
+  expect(watch[0]).toMatchObject({ level: 'warn', detail: '巡检私信被飞书拒绝：应用 cli_watch 缺 contact:user.employee_id:readonly（接收人类型 open_id，错误码 99991672）。请在飞书开放平台核对该应用的权限和接收人可见范围。同一接收人被拒后，间隔至少 24 小时才会再次尝试。' });
 });

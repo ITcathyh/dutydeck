@@ -5,6 +5,8 @@ import {
   type PolicyAction,
   type PermissionRequestData,
   type AgentEvent,
+  type DeferredQuestionStatus,
+  deferredQuestionLabels,
   permissionDisplayText,
   permissionDisclosureNotice,
   permissionDetails,
@@ -100,6 +102,30 @@ export async function listPendingLarkDecisionCards(store: Pick<ConfigRepository,
   return (await store.list!(interactionPrefix)).map(row => JSON.parse(row.value) as LarkInteraction)
     .filter(record => (record.kind === 'plan' || record.kind === 'result') && record.state === 'pending');
 }
+export function deferredQuestionStatus(record: LarkInteraction, now = Date.now()): DeferredQuestionStatus | undefined {
+  if (record.kind !== 'ask' || !record.durable) return;
+  if (record.state === 'pending') return confirmationDeadline(record) <= now ? 'expired' : 'awaiting_answer';
+  if (record.state === 'resolving') return 'answer_received';
+  if (record.state === 'answered') return 'continued';
+  if (record.state === 'expired') return record.timedOutAt ? 'expired' : 'closed';
+}
+
+export async function readDeferredQuestionStatuses(
+  store: Pick<ConfigRepository, 'listByJsonField'>, appId: string, sessionId: string, taskIds: string[]
+): Promise<Map<string, DeferredQuestionStatus>> {
+  const states = new Map<string, DeferredQuestionStatus>();
+  const now = Date.now();
+  for (let i = 0; i < taskIds.length && store.listByJsonField; i += 500) {
+    const rows = await store.listByJsonField(prefix(appId), { field: 'taskId', values: taskIds.slice(i, i + 500), sessionId });
+    for (const row of rows) {
+      const record = JSON.parse(row.value) as LarkInteraction;
+      const status = deferredQuestionStatus(record, now);
+      if (record.appId === appId && record.sessionId === sessionId && status) states.set(record.taskId, status);
+    }
+  }
+  return states;
+}
+
 const stale = () => new LarkServiceError('LARK_INTERACTION_EXPIRED', '此操作已处理或失效。请发送 `/status` 查看任务状态，不要重复操作旧卡。', 409);
 /** Persisted cards identify a live waiter; history never recreates executable approvals. */
 export class LarkWorkflowInteractions {
@@ -253,6 +279,12 @@ export class LarkWorkflowInteractions {
     return handledBy === record.actorId ? { handledBy: undefined } : { handledBy, actorId: undefined };
   }
   private async expiryMessage(record: LarkInteraction) {
+    if (record.durable && record.timedOutAt) {
+      const where = isGroupChat(record.event.chatType) ? '在原对话 @机器人'
+        : record.event.threadId || (await readLarkConfig(this.store, record.appId, { readOnly: true }).catch(() => undefined))?.p2pMode === 'thread'
+          ? '在原话题' : '在这段私聊中';
+      return `已过期。此卡没有触发续跑。若要继续，请${where}发一条新消息，说明要继续的事项和你的选择。`;
+    }
     if (record.kind === 'ask' && record.adhdMode === true) return record.timedOutAt ? '已过期，未执行' : '已结束，未执行';
     // 超时的时刻就是截止时间：停机期间到期、重启后才补做的，也按截止时间写。
     if (record.timedOutAt && record.expiresAt) return `超时自动拒绝 · ${shanghaiClock(Date.parse(record.expiresAt))}\n\n超过 ${timeoutHours} 小时未处理，这次操作没有执行，不再接受批准；需要的话请重新发起。`;
@@ -353,13 +385,14 @@ export class LarkWorkflowInteractions {
   }
   private async closedMessage(record: LarkInteraction) {
     if (record.state === 'expired') return this.expiryMessage(record);
-    if (record.closeMessage && (record.state !== 'answered' || !record.answerLabel || record.closeMessage.startsWith(answerOutcome(record)))) return record.closeMessage;
+    if (record.closeMessage && !(record.durable && record.state === 'answered') && (record.state !== 'answered' || !record.answerLabel || record.closeMessage.startsWith(answerOutcome(record)))) return record.closeMessage;
     const actor = isGroupChat(record.event.chatType) && record.actorId ? renderGroupMention(record.actorId) : undefined;
     const outcome = record.kind === 'plan'
       ? ({ approved: '已批准', needs_changes: '已提修改意见', rejected: '已取消' } as Record<string, string>)[record.state]
       : ({ answered: answerOutcome(record), approved: '已允许', rejected: '已拒绝' } as Record<string, string>)[record.state];
     return [withRejectReason([outcome ?? '已处理', record.handledBy ? `已处理（经 ${record.handledBy}）` : undefined, actor, shanghaiClock(Date.parse(record.updatedAt))].filter(Boolean).join(' · '), record.state === 'rejected' ? record.rejectReason : undefined),
-      ...(record.kind === 'plan' ? [planClosedText(record)] : [])].join('\n\n');
+      ...(record.kind === 'plan' ? [planClosedText(record)] : []),
+      ...(record.durable && record.state === 'answered' ? ['**已继续** · 已提交下一轮，执行进度见后续消息。'] : [])].join('\n\n');
   }
   private async renderClosed(record: LarkInteraction, message: string) {
     if (!record.cardId || record.kind === 'result') return true;
@@ -391,12 +424,15 @@ export class LarkWorkflowInteractions {
       changed = true;
       record = await this.annotate(record, { closeMessage: message, closeAttempts: attempts,
         closeRetryAt: Date.now() + Math.min(60_000, 5_000 * 2 ** (attempts - 1)) });
-      // 差异提问关闭后不再投递正文。ADHD 提问终态只保留决定、操作人和时间。
-      const contentElements = record.kind === 'ask'
+      // 过期的持久提问保留问题，用户发新消息时能引用原上下文。
+      const contentElements = record.durable && record.state === 'expired' && record.timedOutAt
+        ? [questionElement('ask', record.question.slice(0, 6000))]
+        : record.kind === 'ask'
         ? record.adhdMode === true || record.diffDigest ? [] : record.askContentElements ?? [questionElement('ask', record.question.slice(0, 6000))]
         : [questionElement(record.kind, record.question)];
+      const questionStatus = deferredQuestionStatus(record);
       await this.service.update({ ...(record.kind === 'ask' && record.adhdMode === true ? { adhdMode: true } : {}), messageId: record.cardId!, taskId: record.id, taskName: record.taskName || (record.kind === 'ask' ? 'Agent 提问' : record.kind === 'plan' ? '执行计划' : '本次操作确认'),
-        permissionMode: 'ask', state: record.state === 'expired' ? 'interrupted' : 'completed', statusLabel: record.state === 'expired' ? record.timedOutAt ? '已过期' : '已失效'
+        permissionMode: 'ask', state: record.state === 'expired' ? 'interrupted' : 'completed', statusLabel: questionStatus ? deferredQuestionLabels[questionStatus] : record.state === 'expired' ? record.timedOutAt ? '已过期' : '已失效'
           : record.kind === 'plan' ? ({ approved: '已批准', needs_changes: '已提修改意见', rejected: '已取消' } as Partial<Record<LarkInteraction['state'], string>>)[record.state] ?? '已处理'
           : ({ answered: '已回答', approved: '已允许', rejected: '已拒绝' } as Partial<Record<LarkInteraction['state'], string>>)[record.state] ?? '已处理',
         readOnly: true, elements: [...intentElements(record), ...contentElements, { tag: 'markdown', content: message }] });
@@ -1041,7 +1077,7 @@ export class LarkWorkflowInteractions {
     const ended = await this.move(record, 'expired');
     await this.renderClosed(ended, '已结束，未执行');
   }
-  /** Register one structured question, without an HTTP waiter or a deadline. */
+  /** Register one structured question without keeping the original turn open. */
   async defer(context: LarkInteractionContext, input: RelayDeferredAsk, snapshot: NonNullable<LarkInteraction['durable']>['snapshot'], signal?: AbortSignal) {
     // A retry in the same original turn must not register another dependent question.
     const existing = (await this.listForTask(context.appId, context.taskId)).find(record => record.durable && record.sessionId === context.sessionId);
@@ -1054,7 +1090,10 @@ export class LarkWorkflowInteractions {
     return { status: 'deferred' as const, askId: record.id, reason: '确认已登记，等待用户点击后另起一轮；本轮结束，不执行依赖该确认的操作。' };
   }
   private confirmationElements(record: LarkInteraction, choices = record.durable!.choices, withFullTextNotice = false) {
+    const deadline = deadlineText(new Date(confirmationDeadline(record)));
     return [questionElement('ask', record.question),
+      { tag: 'markdown', element_id: 'workflow_confirmation_instructions',
+        content: `**待答复** · ${record.multiple ? '至少选择一项并提交' : '请选择一项'}。截止时间为 ${deadline}。过期后，请发新消息说明要继续的事项和你的选择。` } as LarkCardElement,
       ...(withFullTextNotice ? [{ tag: 'markdown', content: askFullTextNotice } as LarkCardElement] : []),
       ...(record.multiple ? [multipleChoiceForm(record, choices)] : singleChoiceElements(record, choices))];
   }
@@ -1108,8 +1147,8 @@ export class LarkWorkflowInteractions {
       const elements = record.askPendingElements ?? await this.degradeConfirmation(record);
       if (!record.askPendingElements) record = await this.annotate(record, { askPendingElements: elements });
       const card = await this.service.reply({ messageId: larkMessageAnchor(record.event),
-        ...(record.event.threadId ? { replyInThread: true } : {}), state: 'running', statusLabel: '待确认', awaitingHuman: true,
-        readOnly: true, adhdMode: true, taskId: record.id, taskName: record.taskName || '待确认', permissionMode: 'ask', elements,
+        ...(record.event.threadId ? { replyInThread: true } : {}), state: 'running', statusLabel: '待答复', awaitingHuman: true,
+        readOnly: true, adhdMode: true, taskId: record.id, taskName: record.taskName || '待答复', permissionMode: 'ask', elements,
         idempotencyKey: `workflow_${record.id}` });
       const bound = await this.bindCard(record, card.messageId);
       await this.annotate(bound, { deliveryRetryAt: undefined });
@@ -1157,10 +1196,11 @@ export class LarkWorkflowInteractions {
     } finally { this.confirming.delete(record.id); }
   }
   private async respondConfirmation(record: LarkInteraction, input: { actorId?: string; callback?: boolean; answer?: string; selected?: string[] }) {
+    if (record.state === 'expired') throw new LarkServiceError('LARK_CONFIRMATION_ENDED', await this.expiryMessage(record), 409);
     if (!input.callback) throw new LarkServiceError('LARK_CONFIRMATION_CLICK_REQUIRED', '请点击卡片选项。', 400);
     if (record.state === 'pending' && confirmationDeadline(record) <= Date.now()) {
-      await this.expireConfirmation(record);
-      throw new LarkServiceError('LARK_CONFIRMATION_ENDED', '已过期，未执行', 409);
+      const expired = await this.expireConfirmation(record);
+      throw new LarkServiceError('LARK_CONFIRMATION_ENDED', await this.expiryMessage(expired), 409);
     }
     if (!await this.live(record)) {
       if (record.state === 'pending') await this.renderClosed(await this.move(record, 'expired'), '已结束，未执行');
@@ -1176,7 +1216,8 @@ export class LarkWorkflowInteractions {
     const answerLabel = choices.filter(choice => selected.includes(choice.value ?? choice.label)).map(choice => choice.label).join('、');
     record = await this.move(record, 'resolving', input.actorId, { answerLabel,
       durable: { ...record.durable!, answer: selected.join('、'), selected } });
-    await this.finishConfirmation(record);
+    const finished = await this.finishConfirmation(record);
+    if (finished.state === 'expired') throw new LarkServiceError('LARK_CONFIRMATION_ENDED', await this.expiryMessage(finished), 409);
     return '已登记确认，Agent 将在原会话继续。';
   }
 

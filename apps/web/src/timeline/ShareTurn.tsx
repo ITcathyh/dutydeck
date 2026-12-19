@@ -137,8 +137,15 @@ const extraParts = (output: TurnFacts['output']) => {
   const parts = output?.parts;
   return Array.isArray(parts) ? parts.filter(part => part && typeof part === 'object' && (part as { type?: unknown }).type !== 'text') : [];
 };
-const missingOutputText = (status: string) => status === 'interrupted' || status === 'cancelled' ? '任务已中断，未产生最终输出。'
-  : status === 'unverified' || status === 'reconcile_required' ? '这一轮的执行结果未确认。' : 'Agent 未返回最终输出。';
+const deferredQuestionGuidance: Record<string, string> = {
+  awaiting_answer: '请回飞书原提问卡答复。',
+  answer_received: '答复已登记，等候续跑。',
+  continued: '已提交下一轮，执行进度见后续消息。',
+  expired: '若要继续，请回飞书原对话发一条新消息，说明要继续的事项和你的选择。',
+  closed: '提问已结束。'
+};
+const missingOutputText = (status: string) => deferredQuestionGuidance[status] ?? (status === 'interrupted' || status === 'cancelled' ? '任务已中断，未产生最终输出。'
+  : status === 'unverified' || status === 'reconcile_required' ? '这一轮的执行结果未确认。' : 'Agent 未返回最终输出。');
 
 function ShareConclusion({ facts, latest }: { facts: TurnFacts; latest: boolean }) {
   const share = useShare();

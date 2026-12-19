@@ -16,7 +16,7 @@ import { registerWorkspaceGroupRoutes, type WorkspaceGroupRouteOptions } from '.
 import { registerSessionNameRoutes, type SessionNameRouteOptions } from './workspace/session-name-routes.js';
 import { registerPlanRoutes, type PlanRouteOptions } from './tasks/plan-routes.js';
 import { registerInboxRoutes } from './work/inbox.js';
-import { listPendingLarkDecisionCards } from './lark/workflow/interactions.js';
+import { listPendingLarkDecisionCards, readDeferredQuestionStatuses } from './lark/workflow/interactions.js';
 import { z, ZodError } from 'zod';
 import { registerCollaborationRoutes, type CollaborationRouteOptions } from './collaboration/routes.js';
 import { AgentGroupToolError } from './lark/agent-tools/tools.js';
@@ -27,7 +27,7 @@ import Fastify, { type FastifyBaseLogger, type FastifyReply, type FastifyRequest
 import { open, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { extname, resolve, sep } from 'node:path';
-import { installationOwnerTaskActor, permissionModes, supportsCodexProfiles, RuntimeError, toPublicAgent, type AgentEvent, type ExecutionActor, type PermissionMode, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
+import { botAppIdOfSession, installationOwnerTaskActor, permissionModes, supportsCodexProfiles, RuntimeError, toPublicAgent, type AgentEvent, type ExecutionActor, type PermissionMode, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkRouteServices, mountLarkRoutes, type LarkRoutesOptions } from './lark/listener/routes.js';
 import { discoverAgentModels } from './models/agent-models.js';
@@ -762,7 +762,19 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   });
   app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
-    return runtime.getTasks(request.params.id);
+    const tasks = await runtime.getTasks(request.params.id);
+    const store = options.lark?.config;
+    if (!store?.listByJsonField) return tasks;
+    const candidates = tasks.filter(task => task.status === 'cancelled').map(task => task.id);
+    if (!candidates.length) return tasks;
+    const session = await runtime.getSession(request.params.id);
+    const appId = session && botAppIdOfSession(session);
+    if (!appId) return tasks;
+    const states = await readDeferredQuestionStatuses(store, appId, request.params.id, candidates);
+    return tasks.map(task => {
+      const deferredQuestionStatus = states.get(task.id);
+      return deferredQuestionStatus ? { ...task, deferredQuestionStatus } : task;
+    });
   });
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>('/api/sessions/:id/stream', async (request, reply) => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');

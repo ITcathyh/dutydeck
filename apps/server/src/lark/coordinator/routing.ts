@@ -193,11 +193,11 @@ export class LarkSessionRouting {
     for (const row of await this.state.workflowOptions.store.list?.(prefix) ?? []) (group.retiredSessionIds ??= new Set()).add(row.key.slice(prefix.length));
   }
 
-  async sessionFor(group: LarkGroup, config: StoredLarkConfig, chatId: string, chatType: LarkMessageEvent['chatType'], scopeId: string, launchOptions?: LarkLaunchOptions, beforeStart?: () => Promise<LarkLaunchOptions>) {
+  async sessionFor(group: LarkGroup, config: StoredLarkConfig, chatId: string, chatType: LarkMessageEvent['chatType'], scopeId: string, launchOptions?: LarkLaunchOptions, beforeStart?: () => Promise<LarkLaunchOptions>, startWithTask = false) {
     // 建会话期间把 promise 挂到 group 上：并发的 /new 需要等它落地，才能把这条
     // 刚建出来的会话一起停掉，而不是让它在 /new 之后变成一个没人管的新上下文。
     const pending = this.skipRetainedSessions(group, config.appId)
-      .then(() => resolveLarkSession(this.state.runtime, this.state.log, group, config, chatId, chatType, scopeId, this.state.cardMappings, launchOptions, beforeStart));
+      .then(() => resolveLarkSession(this.state.runtime, this.state.log, group, config, chatId, chatType, scopeId, this.state.cardMappings, launchOptions, beforeStart, startWithTask));
     const tracked = pending.catch(() => undefined);
     group.pendingSession = tracked;
     try { return await pending; }

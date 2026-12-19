@@ -5,9 +5,10 @@ import '../../../../tests/support/wait-for-defaults.js';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createClaudeCodeAdapter } from '@dutydeck/cli-adapters';
 import { createRepositories, currentProcessIdentity } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { agentConfigSchema, canonicalExecutionJson, type BoundExecutionRepository } from '@dutydeck/shared';
+import { agentConfigSchema, canonicalExecutionJson, DriverRecoveryError, type BoundExecutionRepository } from '@dutydeck/shared';
 import { LarkMemoryError } from './model.js';
 import { LarkMemoryStore } from './store.js';
 import { LarkMemoryProjection } from './view.js';
@@ -128,6 +129,110 @@ it('consumes verified blank completed turns so the next extraction reaches usefu
   expect((await h.store.getState(scope)).pendingTurns).toEqual([]);
   expect(h.prompts).toHaveLength(1); expect(h.prompts[0]).toContain('Useful material');
 });
+
+it('uses a new job for seven pending turns after a terminal preflight failure and applies once across restart', async () => {
+  const h = await harness('legacy');
+  const session = await h.runtime.start({ agentId: 'agent' });
+  const oldAnswer = '第一行  \n第二行 \n第三行  \n第四行 \n结论保留 \t';
+  const turns = [];
+  for (let i = 0; i < 7; i++) {
+    h.setOutputText(i === 0 ? oldAnswer : `第 ${i + 1} 轮回答`);
+    const source = await h.runtime.send(session.id, `第 ${i + 1} 轮问题`);
+    expect(source.status).toBe('completed');
+    const turn = { sessionId: session.id, taskId: source.id, senderKind: 'human' as const };
+    turns.push(turn);
+    await h.pipeline.onTurnCompleted(scope, turn);
+  }
+  const ids = turns.map(turn => turn.taskId);
+  h.setOutputText();
+  h.prompts.length = 0;
+  const writeInput = createClaudeCodeAdapter().writeInput;
+  const reachedViewport = new Error('reached viewport reservation after preflight');
+  const backend = { write: vi.fn(), beginExpandedInput: vi.fn(async () => { throw reachedViewport; }) };
+  const create = h.repos.memoryJobs.create.bind(h.repos.memoryJobs);
+  // Persist the equivalent of a job frozen by the previous version, with raw answer lines.
+  vi.spyOn(h.repos.memoryJobs, 'create').mockImplementationOnce(async job => {
+    const input = job.input as { prompt: string };
+    const legacyAnswer = input.prompt.match(/回答：\n\[逐行 JSON 字符串[^\n]+\n(?:".*"\n)+/);
+    expect(legacyAnswer).toBeTruthy();
+    input.prompt = input.prompt.replace(legacyAnswer![0], () => `回答：${oldAnswer.trimEnd()}\n`);
+    job.inputDigest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    await create(job);
+  });
+  h.setDuringSend(async () => { await writeInput(backend, h.prompts.at(-1)!); });
+  expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false, error: 'MEMORY_RUN_FAILED' });
+  const [failed] = await h.repos.memoryJobs.listScope(scope);
+  expect(failed).toMatchObject({ state: 'failed', kind: 'extraction' });
+  const [oldTask] = await h.runtime.getTasks(failed!.sessionId);
+  expect(h.repos.execution.getTaskExecution(oldTask!.id)?.currentAttempt).toMatchObject({
+    state: 'settled', submissionState: 'intent_recorded', outcome: 'failed', settlement: { kind: 'not_submitted' }
+  });
+  expect(backend.beginExpandedInput).not.toHaveBeenCalled();
+  expect(await h.repos.memoryJobs.findUnsettled(scope)).toBeUndefined();
+  expect((await h.store.getState(scope)).pendingTurns?.map(turn => turn.taskId)).toEqual(ids);
+  const extractionFailedAt = (await h.store.getState(scope)).lastFailureAt?.extraction;
+  expect(extractionFailedAt).toBeDefined();
+
+  h.setDuringSend(async () => {});
+  expect(await h.pipeline.runConsolidation(scope)).toMatchObject({ ok: true });
+  expect((await h.store.getState(scope)).lastFailureAt?.extraction).toBe(extractionFailedAt);
+
+  h.setDuringSend(async () => {
+    await expect(writeInput(backend, h.prompts.at(-1)!)).rejects.toBe(reachedViewport);
+    const frozen = (await h.repos.memoryJobs.findUnsettled(scope))!;
+    const input = frozen.input as { prompt: string; materials: Array<{ answer: string }> };
+    expect(input.materials[0]?.answer).toBe(oldAnswer);
+    expect(frozen.inputDigest).toBe(createHash('sha256').update(JSON.stringify(input)).digest('hex'));
+    expect(frozen.requests[0]).toMatchObject({ prompt: input.prompt, sourcePayload: { inputDigest: frozen.inputDigest } });
+    expect([...input.prompt.matchAll(/^### 轮次 (.+)$/gm)].map(match => match[1])).toEqual(ids);
+  });
+  h.setReply(() => ({ facts: ids.map((evidence, i) => ({ content: `团队约定 ${i + 1}`, topic: 'general', evidence })) } as any));
+  vi.spyOn(h.projection, 'writeVerified').mockResolvedValueOnce(false);
+  expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false, error: 'MEMORY_PROJECTION_FAILED' });
+  const applied = (await h.repos.memoryJobs.findUnsettled(scope))!;
+  expect(applied.id).not.toBe(failed!.id);
+  expect(applied.requests[0]?.key).not.toBe(failed!.requests[0]?.key);
+  expect(applied).toMatchObject({ state: 'applied', receipt: { consumedTaskIds: ids } });
+  expect((await h.store.getState(scope)).lastFailureAt?.extraction).toBeUndefined();
+  expect(backend.beginExpandedInput).toHaveBeenCalledOnce();
+  expect(backend.write).not.toHaveBeenCalled();
+  const entries = await h.store.list(scope);
+  expect(entries.filter(entry => ids.includes(entry.taskId!)).map(entry => entry.taskId).sort()).toEqual([...ids].sort());
+
+  const restarted = await h.restart();
+  await restarted.pipeline.recoverJobs(scope.appId);
+  for (const turn of turns) {
+    expect(await h.repos.memoryJobs.isConsumed(scope, turn.taskId)).toBe(true);
+    await restarted.pipeline.onTurnCompleted(scope, turn);
+  }
+  expect((await h.store.getState(scope)).pendingTurns).toEqual([]);
+  expect(await h.store.list(scope)).toEqual(entries);
+  expect((await h.repos.memoryJobs.get(scope, applied.id))?.receipt).toEqual(applied.receipt);
+  expect(await h.repos.memoryJobs.get(scope, failed!.id)).toEqual(failed);
+  expect(h.prompts.filter(prompt => prompt.includes('后台提取'))).toHaveLength(2);
+});
+
+it('retains the same extraction request and unconsumed turn when submission becomes unknown', async () => {
+  const h = await harness();
+  const session = await h.runtime.start({ agentId: 'agent' });
+  const source = await h.runtime.send(session.id, '待提取材料');
+  await h.pipeline.onTurnCompleted(scope, { sessionId: session.id, taskId: source.id, senderKind: 'human' });
+  h.prompts.length = 0;
+  h.setDuringSend(async () => { throw new DriverRecoveryError('fixture lost input confirmation', 'DRIVER_INPUT_UNCONFIRMED'); });
+  expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false, error: 'MEMORY_RECOVERY_REQUIRED' });
+  const pending = (await h.repos.memoryJobs.findUnsettled(scope))!;
+  expect(pending).toMatchObject({ kind: 'extraction', state: 'running', requests: [expect.any(Object)] });
+  const [task] = await h.runtime.getTasks(pending.sessionId);
+  expect(task?.status).toBe('reconcile_required');
+  expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false, error: 'MEMORY_RECOVERY_REQUIRED' });
+  expect(await h.repos.memoryJobs.listScope(scope)).toEqual([
+    expect.objectContaining({ id: pending.id, sessionId: pending.sessionId, inputDigest: pending.inputDigest, input: pending.input, requests: pending.requests })
+  ]);
+  expect(h.prompts).toHaveLength(1);
+  expect(await h.repos.memoryJobs.isConsumed(scope, source.id)).toBe(false);
+  expect((await h.store.getState(scope)).pendingTurns?.map(turn => turn.taskId)).toEqual([source.id]);
+});
+
 it.each(['legacy','optimized'] as const)('%s jobs apply noop receipts and choose their frozen session lifecycle', async mode => {
   const h = await harness(mode);
   const list = vi.spyOn(h.runtime, 'listSessions'), get = vi.spyOn(h.runtime, 'getSession');

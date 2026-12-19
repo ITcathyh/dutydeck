@@ -108,7 +108,7 @@ export class LarkCardReconciliation {
         return raw && (JSON.parse(raw) as { stale?: boolean }).stale ? larkStaleSettledNote : undefined;
       },
       ...(this.state.workflowOptions.loginLinks ? { detailLogin: true } : {}),
-      unknownTaskNotice: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig) => this.calls.notifyUnknownTask(config, mapping, saved, runtimeTask, effective),
+      unknownTaskNotice: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig, beforeSend) => this.calls.notifyUnknownTask(config, mapping, saved, runtimeTask, effective, beforeSend),
       // 呈现开关可以按群覆盖，对账必须按记录所属会话解析后再决定怎么补发，
       // 否则重启后群里的静默/只贴表情配置全部失效。解析失败退回 Bot 级配置。
       resolveConfig: async saved => {

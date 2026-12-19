@@ -10,7 +10,7 @@ import { createRepositories } from '@dutydeck/storage';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkResultDeliveryIssues, performLarkCardReconcile } from './reconciler.js';
-import { LarkServiceError } from '../api/client.js';
+import { createLarkCardService, LarkServiceError } from '../api/client.js';
 import type { LarkCardInput } from '../api/client.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI } from '../../bots/reaction-records.js';
@@ -614,6 +614,67 @@ describe('performLarkCardReconcile 异常边界与可靠性', () => {
 
     expect(round2Unresolved).toBe(0);
     expect(patchCalls).toBe(1); // 断言只 PATCH 一次
+  });
+
+  it('OpenAPI 230011 冻结过程卡，100 轮与重开 SQLite 均不更新，原请求仍收到独立结果', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-withdrawn-card-'));
+    const path = join(cwd, 'state.db');
+    let repos = createRepositories(path);
+    try {
+      const mapping = createMapping('map-withdrawn', 'om_request', 'session', { runtime_task_id: 'task', state: 'running', turn: 1,
+        chat_type: 'group', reply_message_id: 'om_request', last_successful_elements: [{ tag: 'markdown', element_id: 'agent_handoffs', content: '旧交接' }] });
+      await repos.channelMappings.save(mapping);
+      await repos.config.set('lark.delivery.handoff.cli_test.task.operation', JSON.stringify({ operation: 'operation', targetApp: 'peer', targetName: 'Helper', messageId: 'om_handoff',
+        scope: { app_id: config.appId, session_id: mapping.sessionId, runtime_task_id: 'task', chat_id: 'oc_test_chat', turn: 1, origin_message_id: mapping.externalId, attempt_id: 'attempt' } }));
+      const task: TaskRecord = { id: 'task', sessionId: mapping.sessionId, prompt: '请求', status: 'running', currentAttemptId: 'attempt', createdAt: mapping.createdAt, updatedAt: mapping.createdAt };
+      const runtime = { getTask: async () => task, getEvents: async () => [
+        { type: 'text', data: { role: 'user', taskId: 'task', text: '请求' } },
+        { id: 'answer', type: 'text', data: { text: '独立结果' } }
+      ] };
+      const patches: number[] = [];
+      const results: Array<string | undefined> = [];
+      const service = () => createLarkCardService({ LARK_APP_ID: config.appId, LARK_APP_SECRET: 'fake', LARK_API_RETRY_MAX_ATTEMPTS: '0' }, async (url, init) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'fake', expire: 7200 });
+        if (pathname.endsWith('/images')) return Response.json({ code: 0, data: { image_key: 'img_fake' } });
+        if (pathname === '/open-apis/im/v1/messages/om_card_om_request' && init?.method === 'PATCH') {
+          const code = patches.length === 0 ? 230020 : 230011;
+          patches.push(code);
+          return Response.json({ code }, { status: 400 });
+        }
+        if (pathname === '/open-apis/im/v1/messages/om_request/reply') {
+          results.push(JSON.parse(String(init?.body)).content);
+          return Response.json({ code: 0, data: { message_id: 'om_result' } });
+        }
+        if (pathname.endsWith('/reactions')) return Response.json({ code: 0, data: { reaction_id: 'reaction' } });
+        throw new Error(`Unexpected OpenAPI request ${init?.method} ${pathname}`);
+      });
+      let client = service();
+      const reconcile = () => performLarkCardReconcile({ runtime: runtime as any, service: client,
+        cardMappings: repos.channelMappings, deliveryStore: repos.config, config, channel: mapping.channel,
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
+      const saved = async () => JSON.parse((await repos.channelMappings.get(mapping.channel, mapping.externalId))!.extra!);
+      expect(await reconcile()).toBe(1);
+      expect(patches).toEqual([230020]);
+      expect(await saved()).not.toHaveProperty('progress_unupdatable');
+      expect(await reconcile()).toBe(1);
+      expect(await saved()).toMatchObject({ state: 'running', progress_frozen: true, progress_unupdatable: true });
+      expect(task.status).toBe('running');
+      for (let i = 0; i < 100; i++) expect(await reconcile()).toBe(1);
+
+      repos.close();
+      repos = createRepositories(path);
+      client = service();
+      expect(await reconcile()).toBe(1);
+      expect(results).toHaveLength(0);
+      task.status = 'completed';
+      expect(await reconcile()).toBe(0);
+      expect(await reconcile()).toBe(0);
+      expect(await saved()).toMatchObject({ state: 'completed', final_message_id: 'om_result', final_delivery_state: 'delivered', progress_unupdatable: true });
+      expect(task.status).toBe('completed');
+      expect(results).toEqual([expect.stringContaining('独立结果')]);
+      expect(patches).toEqual([230020, 230011]);
+    } finally { repos.close(); await rm(cwd, { recursive: true, force: true }); }
   });
 
   it('运行态连续多轮：running 首次 230031 -> 落库 freeze -> 下轮 running 不 PATCH -> runtime completed 只交付一次独立 result、随后不重发', async () => {

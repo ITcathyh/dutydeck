@@ -229,6 +229,8 @@ export interface SaveLarkConfigInput extends Partial<Omit<StoredLarkConfig, 'eve
 }
 
 export interface PublicLarkConfig {
+  /** 最近一次巡检记录的私信不可达原因及修复方式。 */
+  watchDeliveryWarning?: string;
   cardLinks?: LarkCardLink[];
   eventHandlers?: Array<Omit<LarkEventHandler, 'token'>>;
   eventHandlersError?: string;

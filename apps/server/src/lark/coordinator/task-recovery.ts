@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { AGENT_IDLE_TIMEOUT, AGENT_LOGIN_REQUIRED, isTerminalTaskStatus, unknownTaskActionLabels, type AgentEvent, type ConfigRepository, type UnknownTaskFacts } from '@dutydeck/shared';
-import { unknownTaskFactLines } from '../../tasks/resolution.js';
+import { describeUnknownTaskResolution, unknownTaskFactLines } from '../../tasks/resolution.js';
 import { withExplicitFinalLock } from '../delivery/explicit-final.js';
-import { sendLarkResult, type DeliveryTarget } from '../delivery/result-delivery.js';
+import { readConfirmedLarkResult, sendLarkResult, type DeliveryTarget } from '../delivery/result-delivery.js';
 import { larkRelaunchLabels, larkReplayLabels } from '../../bots/card/card-actions.js';
 import { isRestartInterruption, larkHeldReason, larkInterruptionSummary, type LarkHeldCause } from './turn-redispatch.js';
 import type { LarkCardInput, LarkCardService, LarkWriteGuard } from '../api/client.js';
@@ -205,35 +205,57 @@ export async function notifyLarkTaskRecovery(input: {
 export const larkUnknownTaskNoticeKey = (appId: string, sessionId: string, taskId: string, target: string) =>
   `unknown_${createHash('sha256').update(JSON.stringify([appId, sessionId, taskId, target])).digest('hex').slice(0, 40)}`;
 export const larkUnknownTaskNoticeRecordKey = (key: string) => `lark.unknown_task.${key}`;
-export type LarkUnknownTaskNotice = { target: DeliveryTarget; markdown: string; messageId?: string; mention?: string; sentAt?: number; urgentAt?: string; closed?: boolean };
+export type LarkUnknownTaskNotice = { target: DeliveryTarget; markdown: string; messageId?: string; mention?: string; sentAt?: number; urgentAt?: string; queued?: number; closed?: boolean; unupdatable?: boolean };
 
-/** 自动结束不会走按钮回调。只有账本确认是这一轮自动结束，才原地撤下对应提醒的操作。 */
-export async function closeQuietTaskNotice(input: {
-  runtime: Pick<LarkRecovery, 'inspectUnknownTask'>; service: LarkCardService; store?: ConfigRepository; beforeSend: LarkWriteGuard;
-  appId: string; sessionId: string; runtimeTaskId: string; taskId: string; taskName: string; turn: number; webBaseUrl?: string;
+const unknownTaskNoticeElements = (record: LarkUnknownTaskNotice, queued: number) => [
+  ...(record.mention ? [{ tag: 'markdown', element_id: 'group_mention', content: record.mention }] : []),
+  { tag: 'markdown', element_id: 'unknown_task_notice', content: record.markdown + (queued
+    ? `\n\n**同一会话还有 ${queued} 条消息排队。** 当前这一轮的结果还未确认，后续消息会等你选择处理方式后再按队列执行，无需重发。` : '') }
+];
+
+/** 按账本处理记录收尾，不因过程卡或独立结果的投递状态而跳过。 */
+export async function closeLarkUnknownTaskNotice(input: {
+  runtime: Pick<LarkRecovery, 'inspectUnknownTask'>; service: LarkCardService; store?: ConfigRepository; beforeSend?: LarkWriteGuard; log: { warn: (...args: any[]) => void };
+  appId: string; sessionId: string; runtimeTaskId: string; taskId: string; taskName: string; turn: number; webBaseUrl?: string; target?: string;
 }) {
   const { store, appId, sessionId, runtimeTaskId, taskId, taskName, turn, beforeSend } = input;
-  if (!store?.compareAndSet) return;
-  const facts = await input.runtime.inspectUnknownTask?.(sessionId, runtimeTaskId);
-  if (!facts?.target || facts.actionable || !['interrupted', 'failed'].includes(facts.status)
-    || facts.resolution?.decisionId !== `lark_quiet:${taskId}:${turn}`) return;
-  const key = larkUnknownTaskNoticeKey(appId, sessionId, runtimeTaskId, facts.target);
+  const inspect = input.runtime.inspectUnknownTask?.bind(input.runtime);
+  if (!store?.compareAndSet || !inspect) return;
+  const current = input.target ? undefined : await inspect(sessionId, runtimeTaskId);
+  if (current?.actionable) return;
+  const target = input.target ?? current?.target;
+  if (!target) return;
+  const key = larkUnknownTaskNoticeKey(appId, sessionId, runtimeTaskId, target);
   await withExplicitFinalLock(store, key, async () => {
     const recordKey = larkUnknownTaskNoticeRecordKey(key);
     const raw = await store.get(recordKey);
     if (!raw) return;
     const notice = JSON.parse(raw) as LarkUnknownTaskNotice;
-    if (!notice.messageId || notice.closed) return;
-    await beforeSend();
+    if (notice.closed) return;
+    const facts = current ?? await inspect(sessionId, runtimeTaskId, target);
+    const resolution = facts.resolution;
+    const terminal = isTerminalTaskStatus(facts.status) ? facts.status : undefined;
+    if (facts.actionable || !resolution && !terminal) return;
+    // The delivery receipt may have committed before the notice record got its message ID.
+    const messageId = notice.messageId ?? (await readConfirmedLarkResult(input.service, notice.target,
+      { idempotencyKey: key, elements: unknownTaskNoticeElements(notice, notice.queued ?? 0) }, input.log, store))?.messageId;
+    if (!messageId) return;
+    const quiet = resolution?.decisionId === `lark_quiet:${taskId}:${turn}`;
+    const next = resolution?.action === 'retry' ? '原请求已重新排队执行，进度见原来的任务卡。'
+      : resolution?.action === 'completed' || resolution?.action === 'failed' ? '这一轮不会再重发。' : '';
+    const state = resolution?.action === 'retry' ? 'queued' : resolution?.action === 'completed' || resolution?.action === 'failed' ? resolution.action : terminal ?? 'reconcile_required';
     try {
-      await input.service.update({ messageId: notice.messageId, taskId, taskName, sessionId, turn, beforeSend,
-        state: facts.status === 'failed' ? 'failed' : 'interrupted', readOnly: true, webBaseUrl: input.webBaseUrl,
+      await beforeSend?.();
+      if (!notice.unupdatable) await input.service.update({ messageId, taskId, taskName, sessionId, turn, beforeSend,
+        state, readOnly: true, webBaseUrl: input.webBaseUrl,
+        statusLabel: resolution && resolution.action !== 'other' ? `已${unknownTaskActionLabels[resolution.action]}` : '已处理',
         capabilities: { canCancelQueued: false, canInterrupt: false, canRetry: false, canRefresh: false },
-        markdown: 'Agent 已经停下，这一轮已自动结束。无需再处理这张提醒卡。' });
+        markdown: quiet ? 'Agent 已经停下，这一轮已自动结束。无需再处理这张提醒卡。'
+          : resolution ? `**${describeUnknownTaskResolution(resolution, true)}**${next ? `\n\n${next}` : ''}` : '这一轮已经结束。请查看结果消息或执行记录。' });
     } catch (error) {
       if (!isLarkMessageUnupdatable(error)) throw error;
     }
-    await store.compareAndSet!(recordKey, raw, JSON.stringify({ ...notice, closed: true }));
+    await store.compareAndSet!(recordKey, raw, JSON.stringify({ ...notice, messageId, closed: true }));
   });
 }
 
@@ -292,6 +314,8 @@ export async function notifyLarkUnknownTask(input: {
   mention?: string;
   /** 推荐「重新执行」与否；不给时按可能已对外生效处理，推荐先核对。 */
   replay?: LarkUnknownTaskReplay;
+  queued?: number;
+  beforeSend?: LarkWriteGuard;
 }) {
   const target = input.facts.target;
   if (!input.facts.actionable || !target) return undefined;
@@ -302,24 +326,39 @@ export async function notifyLarkUnknownTask(input: {
   return withExplicitFinalLock(store, key, async () => {
     let saved = await store.get(recordKey);
     if (!saved) {
-      const record: LarkUnknownTaskNotice = { target: input.target, markdown: larkUnknownTaskMarkdown(input.facts, input.replay), ...(input.mention ? { mention: input.mention } : {}) };
+      const record: LarkUnknownTaskNotice = { target: input.target, markdown: larkUnknownTaskMarkdown(input.facts, input.replay), queued: input.queued ?? 0, ...(input.mention ? { mention: input.mention } : {}) };
       await store.compareAndSet!(recordKey, saved, JSON.stringify(record));
       saved = await store.get(recordKey);
     }
     if (!saved) throw new Error('Unknown-task notification record was not saved');
     const record = JSON.parse(saved) as LarkUnknownTaskNotice;
-    if (record.messageId) return record.messageId;
     const webBaseUrl = input.webBaseUrl?.trim().replace(/\/$/, '');
-    const sent = await sendLarkResult(input.service, { ...record.target, allowReplyFallback: false }, {
+    const card = (queued: number) => ({
       taskId: input.messageTaskId, taskName: input.taskName, sessionId: input.sessionId, turn: input.turn,
       ...(input.agentName ? { agentName: input.agentName } : {}),
       state: 'reconcile_required', statusLabel: '结果未知',
       capabilities: { canCancelQueued: false, canInterrupt: false, canRetry: false, canRefresh: false, unknownTaskTarget: target,
         ...(webBaseUrl ? { webUrl: `${webBaseUrl}/sessions/${encodeURIComponent(input.sessionId)}` } : {}), ...(input.detailLogin && webBaseUrl ? { detailLogin: true } : {}) },
       ...(webBaseUrl ? { webBaseUrl } : {}),
-      elements: [...(record.mention ? [{ tag: 'markdown', element_id: 'group_mention', content: record.mention }] : []),
-        { tag: 'markdown', element_id: 'unknown_task_notice', content: record.markdown }],
-      idempotencyKey: key
+      elements: unknownTaskNoticeElements(record, queued),
+      beforeSend: input.beforeSend
+    } satisfies LarkCardInput);
+    if (record.closed) return;
+    if (record.messageId) {
+      const queued = input.queued ?? 0;
+      if (record.unupdatable || queued === (record.queued ?? 0)) return record.messageId;
+      try {
+        await input.beforeSend?.();
+        await input.service.update({ ...card(queued), messageId: record.messageId });
+        await store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, queued }));
+      } catch (error) {
+        if (!isLarkMessageUnupdatable(error)) throw error;
+        await store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, unupdatable: true }));
+      }
+      return record.messageId;
+    }
+    const sent = await sendLarkResult(input.service, { ...record.target, allowReplyFallback: false }, {
+      ...card(record.queued ?? 0), idempotencyKey: key
     }, input.log, store);
     await store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, messageId: sent.messageId, sentAt: Date.now() }));
     return sent.messageId;
@@ -338,7 +377,7 @@ export async function urgeLarkUnknownTask(input: {
   const recordKey = larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(input.appId, input.sessionId, input.runtimeTaskId, input.target));
   const saved = await input.store.get(recordKey);
   const record = saved ? JSON.parse(saved) as LarkUnknownTaskNotice : undefined;
-  if (!saved || !record?.messageId) return undefined;
+  if (!saved || !record?.messageId || record.closed) return undefined;
   if (record.sentAt === undefined) {
     await input.store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, sentAt: now }));
     return undefined;

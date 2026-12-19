@@ -17,6 +17,20 @@ describe('分享页状态', () => {
     expect(shareStatus({ state: 'running_tool', archivedAt: '2026-11-04T00:00:00Z' })).toEqual({ label: '已归档', tone: 'neutral' });
   });
 
+  it('uses the same deferred question state for live and historical sharing', () => {
+    const timestamp = local(14, 0);
+    const task: Task = { id: 'deferred', sessionId: 'session', status: 'cancelled', prompt: '核对 A',
+      createdAt: timestamp, updatedAt: timestamp, deferredQuestionStatus: 'awaiting_answer' };
+    const summary: HistoryTurnSummary = { id: task.id, taskId: task.id, status: task.status, timestamp,
+      firstSequence: 1, lastSequence: 1, prompt: { text: task.prompt, truncated: false },
+      output: { text: '', truncated: false }, toolCount: 0, artifactReferences: [] };
+    const sections = buildTimelineSections(buildTimeline([], [task]), [task]);
+    expect(liveTurnFacts(sections, false).status).toBe('awaiting_answer');
+    expect(summaryTurnFacts(summary, task).status).toBe('awaiting_answer');
+    expect(shareStatus({ state: 'idle' }, 'awaiting_answer')).toEqual({ label: '待答复', tone: 'waiting' });
+    expect(summaryTurnFacts(summary).status).toBe('cancelled');
+  });
+
   it('时间段按本地时区：完成写日期与起止，执行中只写开始，跨天带上第二个日期', () => {
     const now = Date.parse(local(15, 0));
     expect(formatTurnSpan(local(14, 37), local(14, 52), false, now)).toBe('11 月 4 日 14:37 — 14:52');

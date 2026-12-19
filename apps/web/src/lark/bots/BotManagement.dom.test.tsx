@@ -87,6 +87,21 @@ function stubStandardQueries(bot: LarkBotConfig = mockBot) {
 }
 
 describe('BotManagement component', () => {
+  it('shows the patrol delivery warning only for the selected bot', async () => {
+    const warning = '巡检无人接收，请核对当前应用的允许名单。';
+    const otherBot = { ...mockBot, appId: 'cli_watch_missing', name: '待配置机器人', watchDeliveryWarning: warning };
+    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [mockBot, otherBot], listeningDisabled: false });
+    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
+    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
+    const props = { onSelectBot: vi.fn(), onOpenLarkSetup: vi.fn(), onSelectGroup: vi.fn(), agents: mockAgents };
+    const view = renderWithClient(<BotManagement {...props} selectedAppId={otherBot.appId}/>);
+    expect(await screen.findByText(warning)).toBeTruthy();
+    view.unmount();
+    renderWithClient(<BotManagement {...props} selectedAppId={mockBot.appId}/>);
+    expect(await screen.findByRole('heading', { name: mockBot.name })).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+  });
+
   it('渲染 Bot 列表并展示选中的 Bot 详情与参与群聊', async () => {
     vi.spyOn(api, 'larkConfig').mockResolvedValue({
       configured: true,

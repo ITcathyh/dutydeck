@@ -116,16 +116,23 @@ describe('watch existing health signals', () => {
     expect((await h.collect())[0]?.signals).toEqual([]);
   });
   it('reports repeated memory job failures and stops after a successful job', async () => {
-    const h=fixture(); h.values.set('lark.memory.state.cli_test.groups',JSON.stringify({v:1,turnsSinceExtraction:0,turnsSinceConsolidation:0,lastFailureAt:{extraction:ago(60_000)}}));
+    const h=fixture();
+    const state = { v:1, turnsSinceExtraction:0, turnsSinceConsolidation:0, lastFailureAt:{extraction:ago(60_000)} };
+    h.values.set('lark.memory.state.cli_test.groups',JSON.stringify(state));
     const job = (id:string,state:'failed'|'settled') => ({id,state,kind:'extraction',scope:{appId:bot.appId,pool:'groups'}} as MemoryJob);
     h.jobs.push(job('one','failed')); expect((await h.collect())[0]?.signals).toEqual([]);
     h.jobs.push(job('two','failed')); expect((await h.collect())[0]?.signals[0]).toMatchObject({kind:'memory_failures',since:ago(60_000)});
+    h.jobs.push({...job('consolidated','settled'),kind:'consolidation'});
+    h.values.set('lark.memory.state.cli_test.groups', JSON.stringify({ ...state, lastRun: { kind: 'consolidation', ok: true, at: ago(1) } }));
+    expect((await h.collect())[0]?.signals).toEqual([expect.objectContaining({ kind:'memory_failures', title:'后台记忆提取连续失败' })]);
     h.jobs.push({...job('three','settled'),state:'applied',receipt:{appliedJobId:'three',consumedTaskIds:[],result:{},appliedAt:now.toISOString()}});
     expect((await h.collect())[0]?.signals).toEqual([]);
-    h.jobs[2]=job('three','settled'); expect((await h.collect())[0]?.signals).toEqual([]);
+    h.jobs[3]=job('three','settled'); expect((await h.collect())[0]?.signals).toEqual([]);
   });
   it('reuses doctor memory backlog criteria, skipping manual extraction and migrated pools', async () => {
-    const h=fixture(); h.values.set('lark.memory.state.cli_test.groups',JSON.stringify({v:1,pendingTurns:Array.from({length:20},()=>({senderKind:'human'}))}));
+    const h=fixture(); h.values.set('lark.memory.state.cli_test.groups',JSON.stringify({
+      v:1,pendingTurns:Array.from({length:20},()=>({senderKind:'human'})), running: { kind: 'consolidation', startedAt: ago(1) }
+    }));
     const stalled = (await h.collect())[0]?.signals.find(f=>f.kind==='memory_stalled');
     expect(stalled?.location).toBe('在对应群里 @ 机器人（会自动补跑），或让它整理记忆');
     expect((await h.collect([{...bot,memoryAutoExtract:false}]))[0]?.signals).toEqual([]);
@@ -397,6 +404,8 @@ describe('watch accuracy, receivers and runtime signals', () => {
     expect((await h.collect([open]))[0]?.ownerId).toBeUndefined();
     h.values.set('lark.app_creation.job_other', JSON.stringify({ id: 'job_other', appId: 'cli_other', status: 'completed' }));
     h.values.set('lark.app_creation_owner.job_other', JSON.stringify({ userId: 'u_other', tenantId: '1' }));
+    h.values.set('lark.app_creation.mismatched_key', JSON.stringify({ id: 'job_other', appId: bot.appId, status: 'completed' }));
+    expect(await resolveWatchReceiver(h.repos.config, open)).toBeUndefined();
     h.values.set('lark.app_creation.job', JSON.stringify({ id: 'job', appId: bot.appId, status: 'completed' }));
     h.values.set('lark.app_creation_owner.job', JSON.stringify({ userId: '6796811306012770306', tenantId: '1' }));
     expect(await resolveWatchReceiver(h.repos.config, open)).toEqual({ id: '6796811306012770306', type: 'user_id' });

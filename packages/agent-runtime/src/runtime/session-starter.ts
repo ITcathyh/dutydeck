@@ -14,7 +14,7 @@ interface SessionStarterDependencies {
   registry: Pick<DriverRegistry, 'capabilities'>;
   repos: Pick<RepositoryBundle, 'agents' | 'sessions' | 'artifacts' | 'execution'>;
   options: Pick<RuntimeHost, 'sessionKinds' | 'launch'>;
-  supervisor: Pick<DriverSupervisor, 'reconnect' | 'drivers' | 'stopDriver'>;
+  supervisor: Pick<DriverSupervisor, 'reconnect' | 'drivers' | 'stopDriver' | 'deferStart'>;
   workspaces: Pick<WorkspaceManager, 'root' | 'prepare'>;
   cleaningDirs: ReadonlyMap<string, string>;
   preparingWorkspaces: Map<string, Set<Owner>>;
@@ -48,11 +48,11 @@ interface SessionStarterDependencies {
 export class SessionStarter {
   constructor(private readonly mutations: RuntimeSessionMutations, private readonly deps: SessionStarterDependencies) {}
 
-  async start(input: StartSessionInput): Promise<Session> {
+  async start(input: StartSessionInput, startWithTask = false): Promise<Session> {
     this.deps.assertReady();
     const refusal = this.deps.kindForSource(input?.source)?.publicStartError?.();
     if (refusal) throw refusal;
-    return this.startSession(input);
+    return this.startSession(input, undefined, startWithTask);
   }
 
   private validateKind(spec: SessionKindSpec, id: string, input: StartSessionInput) {
@@ -217,7 +217,7 @@ export class SessionStarter {
     }
   }
 
-  private async startSession(input: StartSessionInput, owned?: { id: string; beforeStart: () => Promise<void> }): Promise<Session> {
+  private async startSession(input: StartSessionInput, owned?: { id: string; beforeStart: () => Promise<void> }, startWithTask = false): Promise<Session> {
     if (!input || typeof input !== 'object' || typeof input.agentId !== 'string' || !input.agentId.trim()) {
       throw new RuntimeError('INVALID_SESSION_INPUT', 'agentId must be a non-empty string', 400);
     }
@@ -269,6 +269,13 @@ export class SessionStarter {
       throw new RuntimeError('WORKSPACE_PREPARATION_FAILED', `Session ${session.id}: ${message}`, 422);
     }
     await this.mutations.wait(() => owned?.beforeStart() ?? Promise.resolve());
+    const launch = this.deps.options.launch;
+    if (startWithTask && capabilities.launchSystemPrompt && !input.nativeForkSessionId && !launch.driverFactory && !launch.ptyDriverFactory) {
+      // The first accepted task provides the fixed prompt and current authority at launch.
+      await this.deps.saveState(session, 'idle');
+      this.deps.supervisor.deferStart(session.id);
+      return this.deps.withSessionMetadata(session);
+    }
     await this.deps.saveState(session, 'starting');
     try {
       await this.deps.supervisor.reconnect(session, true, undefined, false, input.nativeForkSessionId, true);

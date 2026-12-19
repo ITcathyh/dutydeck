@@ -61,6 +61,29 @@ function DailyTrend({ from, to, rows }: { from: string; to: string; rows: UsageG
   </section>;
 }
 
+function TaskModelBreakdowns({ readings }: { readings: NonNullable<UsageTaskRow['modelBreakdowns']> }) {
+  const tokenText = (value: number | undefined) => value === undefined ? '—' : count(value);
+  return <details className="w-full text-caption text-secondary">
+    <summary className="cursor-pointer">分型号用量</summary>
+    {readings.map(reading => <div key={reading.attemptId} className="mt-2 space-y-1">
+      <p className="break-all">尝试 {reading.attemptId} · {reading.costUsd === undefined ? '账本费用未知' : `账本${reading.costEstimated ? '估算' : '费用'} ${usd(reading.costUsd)}`}
+        {!reading.matchesTotal ? ' · 分型号小计无法核对总量' : ''}
+        {reading.partial ? ' · 原生用量不完整' : ''}
+      </p>
+      {reading.groups.length > 0 && <div className="overflow-x-auto">
+        <table className="w-full text-left" aria-label="分型号 token">
+          <thead><tr><th scope="col">型号</th><th scope="col">输入</th><th scope="col">输出</th><th scope="col">缓存读取</th><th scope="col">缓存写入</th></tr></thead>
+          <tbody>{reading.groups.map((group, index) => <tr key={index}>
+            <th scope="row" className="break-all font-normal">{group.model ?? unknownModelLabel}</th>
+            <td>{tokenText(group.inputTokens)}</td><td>{tokenText(group.outputTokens)}</td>
+            <td>{tokenText(group.cacheReadTokens)}</td><td>{tokenText(group.cacheWriteTokens)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+    </div>)}
+  </details>;
+}
+
 function TaskList({ page, total, offset, setOffset, loading, botName, onOpenTask }: {
   page: UsageTaskRow[]; total: number; offset: number; setOffset(offset: number): void; loading: boolean; botName(appId?: string): string; onOpenTask?(sessionId: string): void;
 }) {
@@ -76,6 +99,7 @@ function TaskList({ page, total, offset, setOffset, loading, botName, onOpenTask
           </span>
         </span>
         <span className="text-caption text-secondary">{costText(task)} · {count(task.entries)} 次 · 输入 {count(task.inputTokens)} · 输出 {count(task.outputTokens)} token</span>
+        {task.modelBreakdowns?.length ? <TaskModelBreakdowns readings={task.modelBreakdowns}/> : null}
       </li>)}
     </ul> : <p className="text-caption text-secondary">{loading ? '正在读取…' : '这个范围内没有任务记录。'}</p>}
     {total > PAGE_SIZE && <div className="flex items-center gap-2">

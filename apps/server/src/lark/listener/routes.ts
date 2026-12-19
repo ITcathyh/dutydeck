@@ -27,6 +27,7 @@ import type { LarkMemoryPipeline } from '../../memory/pipeline.js';
 import { OpenPlatformConfigurationJobManager } from '../open-platform/jobs.js';
 import { isValidLarkAppId, larkSlashCommandDefinitions } from '../open-platform/configurator.js';
 import type { LoginLinkStore } from '../../auth/auth.js';
+import { WATCH_PREFIX, watchDeliveryWarning } from '../../doctor/watch.js';
 
 export type { LarkHookDraft } from '@dutydeck/shared';
 
@@ -234,7 +235,16 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
     listeningDisabled,
     policyIntegration: options.executionPolicy?.integrationMode ?? 'legacy_unmanaged',
   }));
-  app.get('/api/lark/config', async () => publicLarkConfigs(await readLarkConfigs(options.config, { includeUnavailable: true }), { activeAppIds: listener.activeAppIds, listeningDisabled }));
+  app.get('/api/lark/config', async () => {
+    const configs = publicLarkConfigs(await readLarkConfigs(options.config, { includeUnavailable: true }), { activeAppIds: listener.activeAppIds, listeningDisabled });
+    await Promise.all(configs.bots.map(async bot => {
+      const prefix = `${WATCH_PREFIX}${bot.appId}/`;
+      const [unreachable, rejected] = await Promise.all([options.config?.get(prefix + 'unreachable'), options.config?.get(prefix + 'rejected')]);
+      const warning = watchDeliveryWarning(bot.appId, unreachable, rejected);
+      if (warning) bot.watchDeliveryWarning = warning;
+    }));
+    return configs;
+  });
   app.post<{ Params: { appId: string } }>('/api/lark/bots/:appId/listener/sync', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const configs = await readLarkConfigs(options.config);

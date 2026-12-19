@@ -169,7 +169,7 @@ describe('claude pricing', () => {
     it('prices every model at its own rate and sums them', () => {
       const measured = measureUsage({ reading: { usageRef: 'claude:msg_9', model: 'claude-haiku-4-5 + claude-sonnet-5-5', breakdown: total, byModel: split('claude-haiku-4-5') }, freshTokens: true, model: 'claude-haiku-4-5 + claude-sonnet-5-5', pricing: defaultUsagePricing });
       expect(measured).toMatchObject({ costEstimated: true, dataStatus: 'estimated', inputTokens: 1500, outputTokens: 600, cacheReadTokens: 9000, cacheWriteTokens: 2000, pricingMatch: 'claude-sonnet-5-5 + claude-haiku-4-5' });
-      expect(measured.costUsd).toBeCloseTo(sonnet + (500 * 1 + 100 * 5) / 1_000_000);
+      expect(measured.costUsd).toBeCloseTo(sonnet + (500 * 1 + 100 * 5) / 1_000_000, 12);
     });
 
     it('is unpriced as a whole when one of the models has no rate', () => {
@@ -178,12 +178,45 @@ describe('claude pricing', () => {
       expect(measured.costUsd).toBeUndefined();
     });
 
-    it('uses the task model for a group that names none, and ignores the split once the tokens were already counted', () => {
+    it('leaves unnamed groups unpriced even with a task model, and ignores an already counted split', () => {
       const unnamed = split('claude-haiku-4-5').map((group, index) => index ? { breakdown: group.breakdown } : group);
       const measured = measureUsage({ reading: { usageRef: 'claude:msg_9', breakdown: total, byModel: unnamed }, freshTokens: true, model: 'claude-haiku-4-5', pricing: defaultUsagePricing });
-      expect(measured.costUsd).toBeCloseTo(sonnet + (500 * 1 + 100 * 5) / 1_000_000);
+      expect(measured).toMatchObject({ dataStatus: 'unpriced', unpricedReason: 'unknown_model', inputTokens: 1500 });
+      expect(measured.costUsd).toBeUndefined();
       expect(measureUsage({ reading: { usageRef: 'claude:msg_9', breakdown: total, byModel: unnamed }, freshTokens: false, model: 'claude-haiku-4-5', pricing: defaultUsagePricing }))
         .toEqual({ costEstimated: false, dataStatus: 'unavailable', pricingSource: 'none' });
+    });
+
+    it.each([
+      ['cache-read mismatch', { ...total, cachedReadTokens: 9001 }, split('claude-haiku-4-5')],
+      ['cache-write mismatch', { ...total, cachedWriteTokens: 1999 }, split('claude-haiku-4-5')],
+      ['incomplete grouping', total, split('claude-haiku-4-5').slice(0, 1)],
+      ['malformed group', total, [...split('claude-haiku-4-5'), { model: 'claude-opus-5-5' }]],
+      ['invalid total count', { ...total, outputTokens: Number.MAX_SAFE_INTEGER + 1 }, split('claude-haiku-4-5')],
+      ['invalid group count', total, [...split('claude-haiku-4-5'), { model: 'claude-opus-5-5', breakdown: { outputTokens: -1 } }]],
+    ])('keeps known aggregate tokens without estimating when there is a %s', (_label, breakdown, byModel) => {
+      const measured = measureUsage({ reading: { usageRef: 'claude:msg_9', breakdown, byModel }, freshTokens: true, model: 'claude-sonnet-5-5', pricing: defaultUsagePricing });
+      expect(measured).toMatchObject({ dataStatus: 'unpriced', unpricedReason: 'usage_incomplete', inputTokens: 1500, cacheReadTokens: breakdown.cachedReadTokens });
+      expect(measured.costUsd).toBeUndefined();
+      expect(measured.outputTokens).toBe(Number.isSafeInteger(breakdown.outputTokens) ? breakdown.outputTokens : undefined);
+    });
+
+    it('requires a model-specific rate for the split even where an aggregate fallback exists', () => {
+      const pricing = parseUsagePricing(JSON.stringify({
+        default: { inputPerMTok: 1, cachedInputPerMTok: 1, outputPerMTok: 1 },
+        models: [{ match: 'claude-sonnet-5-5', inputPerMTok: 2, cachedInputPerMTok: 0.1, outputPerMTok: 10, cacheWritePerMTok: 2.5 }]
+      }));
+      for (const [model, table] of [['gpt-5-unknown', defaultUsagePricing], ['claude-haiku-4-5', pricing]] as const) {
+        const measured = measureUsage({ reading: { usageRef: 'claude:msg_9', breakdown: total, byModel: split(model) }, freshTokens: true, pricing: table });
+        expect(measured).toMatchObject({ dataStatus: 'unpriced', unpricedReason: 'unknown_model', inputTokens: 1500 });
+        expect(measured.costUsd).toBeUndefined();
+      }
+    });
+
+    it('keeps the reported USD delta when the split cannot be reconciled', () => {
+      const measured = measureUsage({ reading: { usageRef: 'claude:msg_9', breakdown: total, byModel: [], cost: { amount: 5, currency: 'USD' } },
+        freshTokens: true, baselineCostUsd: 2, pricing: defaultUsagePricing });
+      expect(measured).toMatchObject({ dataStatus: 'reported', costUsd: 3, costEstimated: false, inputTokens: 1500 });
     });
   });
 
@@ -635,6 +668,54 @@ describe('usage report (drill-down)', () => {
     expect(rows.find(row => row.taskId === 't1')).toMatchObject({ sessionId: 'ses_root', entries: 2, subStepEntries: 1, models: ['claude-opus-5-5', 'gpt-5-codex'] });
     expect(rows.find(row => row.taskId === 't2')).toMatchObject({ entries: 3, unknownCostEntries: 2 });
     h.repos.close();
+  });
+
+  it('reads the original split on the filtered task page without recounting a replay or repricing history', async () => {
+    const h = harness({ parentOf: async () => ({ parentSessionId: root.id, parentTaskId: 'root' }) });
+    try {
+      await h.repos.sessions.save(root);
+      await h.repos.sessions.save(step);
+      const model = 'claude-haiku-4-5 + claude-sonnet-5-5';
+      const reading = (usageRef: string) => ({
+        state: 'turn_usage', usageRef, model,
+        breakdown: { inputTokens: 2_000_000, outputTokens: 0, cachedReadTokens: 4, cachedWriteTokens: 2 },
+        byModel: [
+          { model: 'claude-haiku-4-5', breakdown: { inputTokens: 1_000_000, outputTokens: 0, cachedReadTokens: 4 } },
+          { model: 'claude-sonnet-5-5', breakdown: { inputTokens: 1_000_000, outputTokens: 0, cachedWriteTokens: 2 } },
+        ],
+      });
+      const event = (target: Session, sequence: number, attemptId: string, taskId: string, data: unknown) =>
+        h.repos.events.append({ sessionId: target.id, id: `event_${sequence}`, sequence, attemptId, taskId, type: 'status', timestamp: at, data });
+
+      // Unrelated readings on the same attempt must never replace the event the ledger booked.
+      await event(step, 1, 'first', 'other-task', { ...reading('new-ref'), byModel: [] });
+      await event(step, 2, 'first', 'step', { ...reading('other-ref'), byModel: [] });
+      await event(step, 3, 'first', 'step', reading('new-ref'));
+      await h.ledger.record(step, { taskId: 'step', attemptId: 'first' }, reading('new-ref'));
+      await event(step, 4, 'first', 'step', { ...reading('new-ref'), byModel: [] });
+      await event(step, 5, 'duplicate', 'step', reading('new-ref'));
+      await h.ledger.record(step, { taskId: 'step', attemptId: 'duplicate' }, reading('new-ref'));
+
+      await event(root, 6, 'historical', 'old', reading('old-ref'));
+      await h.repos.usage.append({ id: 'usage_old', taskId: 'old', attemptId: 'historical', sessionId: root.id, agentId: root.agentId, category: 'explicit',
+        origin: 'web', recordedAt: new Date('2026-09-24T08:00:00').toISOString(), model, usageRef: 'old-ref', dataStatus: 'unpriced', costEstimated: false,
+        inputTokens: 2_000_000, outputTokens: 0, cacheReadTokens: 4, cacheWriteTokens: 2, unpricedReason: 'unknown_model' });
+
+      const query = { from: '2026-09-24', to: '2026-09-25', model };
+      const first = await h.ledger.tasks(query, { limit: 1, offset: 0 });
+      const next = await h.ledger.tasks(query, { limit: 1, offset: 1 });
+      expect(first).toMatchObject({ total: 2, tasks: [{ taskId: 'root', entries: 2, inputTokens: 2_000_000, costUsd: expect.closeTo(3.0000054, 10),
+        modelBreakdowns: [{ attemptId: 'first', matchesTotal: true, partial: false, costUsd: expect.closeTo(3.0000054, 10), costEstimated: true,
+          groups: [
+            { model: 'claude-haiku-4-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 4 },
+            { model: 'claude-sonnet-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheWriteTokens: 2 }
+          ] }] }] });
+      expect(next.tasks[0]).toMatchObject({ taskId: 'old', entries: 1, unknownCostEntries: 1, modelBreakdowns: [{ attemptId: 'historical', matchesTotal: true, costEstimated: false }] });
+      expect(next.tasks[0]?.modelBreakdowns?.[0]).not.toHaveProperty('costUsd');
+      expect((await h.ledger.tasks({ ...query, origin: 'web' }, { limit: 10, offset: 0 })).tasks.map(row => row.taskId)).toEqual(['old']);
+      const report = await h.ledger.report(query);
+      expect(report.totals).toMatchObject({ entries: 3, inputTokens: 4_000_000, costUsd: expect.closeTo(3.0000054, 10), unknownCostEntries: 2 });
+    } finally { h.repos.close(); }
   });
 
   it('defaults to the last 30 days and rejects malformed or inverted ranges', async () => {

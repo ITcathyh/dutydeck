@@ -4,14 +4,14 @@ import { planTerminalDelivery, type TerminalState } from '../coordinator/termina
 import type { ReplyPolish } from './reply-polish.js';
 import { explicitFinalTextReceiptReader, completeExplicitFinal, readConfirmedExplicitFinal, explicitFinalContext, hasExplicitFinal, withExplicitFinalLock } from './explicit-final.js';
 import { sleep } from '../../daemon/time.js';
-import { closeQuietTaskNotice, describeLarkTaskRecovery, notifyLarkTaskRecovery, verifiedLarkRecoveryOutput } from '../coordinator/task-recovery.js';
+import { closeLarkUnknownTaskNotice, describeLarkTaskRecovery, notifyLarkTaskRecovery, verifiedLarkRecoveryOutput } from '../coordinator/task-recovery.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { deferredConfirmationId } from '@dutydeck/shared';
 import type { ChannelMapping, ChannelMappingRepository, ConfigRepository, TaskRecord } from '@dutydeck/shared';
 import { defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements } from '../cards/layout.js';
-import { type LarkCardInput, type LarkCardService, LarkServiceError } from '../api/client.js';
+import { type LarkCardInput, type LarkCardService, type LarkWriteGuard, LarkServiceError } from '../api/client.js';
 import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
 import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskEvents, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
@@ -174,7 +174,7 @@ export async function performLarkCardReconcile(input: {
    * 给了它，结果未知的一轮就不再发下面那张没有按钮的恢复提醒。
    */
   /** 发结果未知提醒卡，返回已发出的提醒卡消息 ID（没发出时 undefined）。 */
-  unknownTaskNotice?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig) => Promise<string | undefined>;
+  unknownTaskNotice?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig, beforeSend: LarkWriteGuard) => Promise<string | undefined>;
   /** 只核对这些映射（externalId），按 ID 读；缺省读出全部映射。 */
   only?: ReadonlySet<string>;
   missingTaskWarnings?: Set<string>;
@@ -230,11 +230,16 @@ export async function performLarkCardReconcile(input: {
       };
       // 独立提醒不依赖过程卡或结果投递状态；静默轮次、已交付结果和旧提醒都要收敛。
       if (persisted.runtime_task_id) try {
-        if (persisted.app_id === config.appId && persisted.recovery?.values.settled && !persisted.retry_attempt_id
-          && !larkRecoveryNoticeExpired(persisted.recovery.decided_at)) {
-          await closeQuietTaskNotice({ runtime, service, store: input.deliveryStore, beforeSend: beforeProcessSend,
+        if (persisted.app_id === config.appId) {
+          const notice = { runtime, service, store: input.deliveryStore, log, beforeSend: beforeProcessSend,
             appId: config.appId, sessionId: mapping.sessionId, runtimeTaskId: persisted.runtime_task_id,
-            taskId: mapping.externalId, taskName: persisted.task_name, turn: persisted.turn ?? 0, webBaseUrl: config.webBaseUrl });
+            taskId: mapping.externalId, taskName: persisted.task_name, turn: persisted.turn ?? 0, webBaseUrl: config.webBaseUrl };
+          const retrySource = (retry ?? (persisted.retry_attempt_id
+            ? runtime.getTaskManualRetry?.(mapping.sessionId, persisted.runtime_task_id) : undefined))?.causeAttemptId;
+          if (retrySource && retrySource !== original.unknown_notice_target) await closeLarkUnknownTaskNotice({ ...notice, target: retrySource });
+          if (original.unknown_notice_target || original.state === 'reconcile_required' || original.recovery?.values.settled) {
+            await closeLarkUnknownTaskNotice({ ...notice, target: original.unknown_notice_target });
+          }
         }
         await notifyLarkTaskRecovery({ runtime, status: persisted.state, create: false,
           service, store: input.deliveryStore, log, appId: persisted.app_id, sessionId: mapping.sessionId,
@@ -281,7 +286,7 @@ export async function performLarkCardReconcile(input: {
           await input.resultElements?.(mapping, persisted, persisted.final_message_id);
         }
         // 没有过程卡就没有可冻结的对象，直接收敛。
-        if (!persisted.card_message_id) continue;
+        if (!persisted.card_message_id || persisted.progress_unupdatable) continue;
         const previous = previousElements ?? [];
         if (!savedPlan.closeProcess && !previous.some(element => element.element_id === 'agent_handoffs')) continue;
         const legacyElements = withAgentHandoffs(previous, { agentHandoffs: await handoffs() }, true);
@@ -316,7 +321,7 @@ export async function performLarkCardReconcile(input: {
           // 过程卡已被删除或过了可更新期：它永远不可能再收敛，重试只是每轮空打一次 API。
           // 结论早已作为另一条消息送达，这里不发任何卡片，就地记为已冻结即可。
           if (isLarkMessageUnupdatable(error)) {
-            const saved = await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, progress_frozen: true }));
+            const saved = await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, progress_frozen: true, progress_unupdatable: true }));
             if (saved) {
               log.info({ externalId: mapping.externalId, messageId: persisted.card_message_id }, '执行过程卡已不可更新，就地收敛不再重试');
             } else {
@@ -363,7 +368,7 @@ export async function performLarkCardReconcile(input: {
         if (interrupted?.kind === 'handled') continue;
         const hold = interrupted?.kind === 'hold' ? interrupted : undefined;
         const unknownNotice = runtimeTask.status === 'reconcile_required' && Boolean(input.unknownTaskNotice);
-        const noticeId = unknownNotice ? await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective)
+        const noticeId = unknownNotice ? await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective, beforeProcessSend)
           .catch(error => { retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); return undefined; }) : undefined;
         // 没有过程卡可画时按钮无处可放，说明里也不提。
         const cardless = Boolean(effective.silentProgress || persisted.progress_frozen || !persisted.card_message_id);
@@ -427,7 +432,7 @@ export async function performLarkCardReconcile(input: {
         } catch (error) {
           if (isLarkMessageUnupdatable(error)) {
             const saved = await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({
-              ...persisted, state, runtime_task_id: runtimeTask.id, recovery_read_only: !actionable, recovery_status_key: statusKey, progress_frozen: true
+              ...persisted, state, runtime_task_id: runtimeTask.id, recovery_read_only: !actionable, recovery_status_key: statusKey, progress_frozen: true, progress_unupdatable: true
             }));
             if (saved) {
               await notifyRecovery();
@@ -463,7 +468,7 @@ export async function performLarkCardReconcile(input: {
       if (state === 'completed' && !verifiedOutput && hasUnresolvedToolCalls(events)) state = 'failed';
       if (input.skipTask?.(mapping.externalId, mapping.sessionId, persisted.turn ?? 0)) continue;
       const completed = state === 'completed';
-      const quietNote = confirmation ? '等待确认' : completed ? undefined : await input.quietTerminalNote?.(mapping, persisted);
+      const quietNote = confirmation ? '已转提问，详见提问卡' : completed ? undefined : await input.quietTerminalNote?.(mapping, persisted);
       const elapsedSeconds = Math.max(0, (Date.parse(runtimeTask.updatedAt) - persisted.started_at) / 1_000);
       const cardMessageId = persisted.card_message_id;
       // 没有过程卡的轮次直接视为「过程已收敛」，只补结果这条腿。
@@ -529,7 +534,12 @@ export async function performLarkCardReconcile(input: {
             lastError = error;
           }
         }
-        if (!updated && isLarkMessageUnupdatable(lastError)) updated = true;
+        if (!updated && isLarkMessageUnupdatable(lastError)) {
+          const extra = JSON.stringify({ ...persisted, progress_frozen: true, progress_unupdatable: true });
+          if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, extra)) { unresolved++; return; }
+          mapping.extra = extra;
+          persisted.progress_unupdatable = persisted.progress_frozen = updated = true;
+        }
         let finalCardInput: LarkCardInput | undefined;
         let finalMessageId: string | undefined;
         let finalAttachmentMessageId: string | undefined;

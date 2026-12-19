@@ -1,5 +1,5 @@
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
-import { taskReportAttentionText, type TaskReport, isSupersededMatterSession, inboxKindLabels, type InboxItemKind } from '@dutydeck/shared';
+import { deferredQuestionLabels, taskReportAttentionText, type TaskReport, isSupersededMatterSession, inboxKindLabels, type InboxItemKind } from '@dutydeck/shared';
 import { escapeCardInline, markdownElement } from '../../bots/card/card-elements.js';
 
 export interface LarkTaskDashboardPendingApproval {
@@ -68,10 +68,11 @@ const MAX_TITLE_CHARS = 120;
 const MAX_WORKSPACE_CHARS = 120;
 const MAX_AGENT_CHARS = 64;
 
-const waitingStatuses = new Set(['waiting_for_permission', 'waiting_for_answer', 'failed', 'interrupted', 'reconcile_required', 'legacy_unresolved']);
+const waitingStatuses = new Set(['waiting_for_permission', 'waiting_for_answer', 'awaiting_answer', 'answer_received', 'failed', 'interrupted', 'reconcile_required', 'legacy_unresolved']);
 const runningStatuses = new Set(['queued', 'running', 'thinking', 'running_tool']);
 
 const statusLabels: Record<string, string> = {
+  ...deferredQuestionLabels,
   waiting_for_permission: '待审批',
   waiting_for_answer: '待回答',
   failed: '失败',

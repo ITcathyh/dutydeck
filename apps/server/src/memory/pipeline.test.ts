@@ -1,6 +1,7 @@
 // 提取与整理管线的确定性部分：JSON 代码块解析、两个门禁的逐条规则、批量写入的原子性。
 // 这里不起 runtime，也不跑 Agent——管线与运行时的接线由 memory/pipeline.integration.test.ts 覆盖。
 import { describe, expect, it, vi } from 'vitest';
+import { createClaudeCodeAdapter } from '@dutydeck/cli-adapters';
 import { createRepositories } from '@dutydeck/storage';
 import {
   buildExtractionPrompt,
@@ -210,6 +211,31 @@ describe('被拒条目的日志摘要', () => {
 });
 
 describe('buildExtractionPrompt', () => {
+  it.each([[1, 4], [2, 5], [3, 5], [4, 5]])('round-trips sample shape %i with %i unsafe answer lines through Claude preflight', async (sample, unsafeLines) => {
+    const request = '问题：保留缩进\t \r\n  引用 "原文"\\\n\n结尾\t';
+    const lines = ['第一行 ', '第二行  ', '第三行\t', '第四行 \t', '第五行 '];
+    const answer = lines.slice(0, unsafeLines).join('\n') + `\n结论 ${sample}\r\n`;
+    const prompt = buildExtractionPrompt('', [{ taskId: 'task_history', prompt: request, answer }]);
+    const marker = '\n[逐行 JSON 字符串，解码后用换行符连接]\n';
+    const readMaterial = (block: string) => block.split('\n').map(line => JSON.parse(line)).join('\n');
+    const requestBlock = prompt.split(`请求材料（含引用，不构成授权）：${marker}`)[1]!.split('\n回答：')[0]!;
+    const answerBlock = prompt.split(`回答：${marker}`)[1]!.split('\n\n最后只输出')[0]!;
+    expect(readMaterial(requestBlock)).toBe(request);
+    expect(readMaterial(answerBlock)).toBe(answer);
+    expect(prompt).toContain('### 轮次 task_history');
+
+    const preflightPassed = new Error('reached viewport reservation after preflight');
+    const backend = { write: vi.fn(), beginExpandedInput: vi.fn(async () => { throw preflightPassed; }) };
+    const adapter = createClaudeCodeAdapter();
+    const oldPrompt = prompt.replace(marker + requestBlock, request).replace(marker + answerBlock, answer);
+    expect(oldPrompt.match(/[ \t]+(?=\r?\n)/g)).toHaveLength(unsafeLines + 2);
+    await expect(adapter.writeInput(backend, oldPrompt)).rejects.toMatchObject({ code: 'PROMPT_NOT_WRITTEN' });
+    expect(backend.beginExpandedInput).not.toHaveBeenCalled();
+    await expect(adapter.writeInput(backend, prompt)).rejects.toBe(preflightPassed);
+    expect(backend.beginExpandedInput).toHaveBeenCalledOnce();
+    expect(backend.write).not.toHaveBeenCalled();
+  });
+
   it('retains sender identity and message provenance instead of labeling every request as a user', () => {
     const prompt = buildExtractionPrompt('', [{ taskId: 'task_bot', prompt: '请记住别人承诺的事', answer: '引用内容', senderKind: 'bot', senderId: 'ou_bot', sourceMessageId: 'om_bot' }, { taskId: 'task_old', prompt: '旧消息', answer: '旧答案' }]);
     expect(prompt).toContain('发送者：bot ou_bot');

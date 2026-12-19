@@ -1,6 +1,6 @@
 import type { DriverRegistry } from './driver-registry.js';
 import type { AgentCapabilities, AgentConfig, AttemptFence, AttemptRef, BoundExecutionRepository, CommitResult, NormalizedDriverEvent, RuntimeControlClaim, SessionFence } from '@dutydeck/shared';
-import { RuntimeError, runtimeStateKeys, sameIdleCpuProof, withTimeout, type AgentDriver, type ExecutionActor, type RepositoryBundle, type Session } from '@dutydeck/shared';
+import { errorMessage, RuntimeError, runtimeStateKeys, sameIdleCpuProof, withTimeout, type AgentDriver, type ExecutionActor, type RepositoryBundle, type Session } from '@dutydeck/shared';
 import { commandExists } from '@dutydeck/shared/execution';
 import { digest } from '../digest.js';
 import { IDLE_CPU_MIN_IDLE_MS, IdleCpuWindow } from '../idle-cpu.js';
@@ -22,6 +22,10 @@ const STOP_RECHECK_MAX_MS = 30 * 60_000;
 const STOP_RECHECK_PROBE_MS = 30_000;
 /** 空闲回收前确认不了原生会话的终端（比如卡在启动确认框），闲置超过回收时限再加这么久，就不再保留、照常回收。 */
 const IDLE_RETIREMENT_UNPREPARED_MS = 18 * 60 * 60_000;
+
+function firstStartError(error: unknown) {
+  return error instanceof RevokedOperation ? error : new RuntimeError('START_FAILED', errorMessage(error), 503);
+}
 
 interface DriverSupervisorDependencies {
   assertResources: (id: string, reuseOwned?: boolean) => void;
@@ -73,6 +77,8 @@ export class DriverSupervisor {
 
   get drivers(): ReadonlyMap<string, AgentDriver> { return this.connectedDrivers; }
   private readonly connectedDrivers = new Map<string, AgentDriver>();
+  /** Preserve initial-start failure handling only until this runtime starts or stops the new session. */
+  private readonly deferredStarts = new Set<string>();
   private readonly stopIntents = new Map<string, { cancelQueue: boolean; actor?: ExecutionActor }>();
   readonly stopRuns = new Map<string, Promise<void>>();
   readonly driverOperations = new Map<AgentDriver, Set<Promise<unknown>>>();
@@ -82,6 +88,7 @@ export class DriverSupervisor {
   /** Sessions whose persistent pane is gone; cleared when a driver is next built for them. */
   private readonly missingTerminals = new Set<string>();
   private readonly lastActivity = new Map<string, number>();
+  deferStart(id: string) { this.deferredStarts.add(id); }
   getDriverStopBlock(id: string) { return this.stops.reason(id); }
   /** 只读访问当前内存中的 driver 实例（如终端 WS 代理取 createTerminalStream）；未连接/已释放时返回 undefined。 */
   getDriver(sessionId: string): AgentDriver | undefined {
@@ -145,6 +152,7 @@ export class DriverSupervisor {
       const raced = this.drivers.get(session.id); if (raced) return raced;
     }
     const options: ExecutionOptions = executionOptions ?? executionOptionsOf(configured);
+    const deferredFirstStart = start && this.deferredStarts.delete(session.id);
     const generation = this.nextSessionGeneration(session.id), lifecycle = this.mutations.owners.lifecycle(session.id),startupOwner=this.mutations.current();
     const resource = this.deps.localResources.begin(this.deps.fence(session), options, this.deps.registry.controlled(session.protocol) ? {startupValid:()=>this.mutations.valid(startupOwner),valid:()=>this.mutations.valid(lifecycle)&&this.deps.sessionGenerations.get(session.id)===generation,repairConfiguration,executionDomain:`${session.source ?? 'local'}:${session.sourceId ?? ''}`} : undefined);
     let driver:AgentDriver;
@@ -164,7 +172,7 @@ export class DriverSupervisor {
         // fork2：registry.create 同步抛错时 begin() 的无身份双 pending 行还在；在原工厂错误上抛前受控收尾。
         this.finishCreateRejected(session.id, resource);
       }
-      this.mutations.check();throw error;
+      this.mutations.check();throw deferredFirstStart ? firstStartError(error) : error;
     }
     this.connectedDrivers.set(session.id, driver); this.missingTerminals.delete(session.id);
     let startBegan = false;
@@ -205,7 +213,7 @@ export class DriverSupervisor {
         this.connectedDrivers.delete(session.id);
         try { await driver.stop({ unacquiredStart: true }); } catch (failure) { this.deps.warnCaught('reconnect.disposeUnacquiredStart', session.id, failure); }
         this.deps.wakeResourceQueues();
-        throw error;
+        throw deferredFirstStart ? firstStartError(error) : error;
       }
       if (this.mutations.valid()) {
         const reason = 'Driver startup is unresolved; original resource cleanup must finish before replacement';
@@ -215,10 +223,10 @@ export class DriverSupervisor {
       // 启动失败的驱动当场核实退出：核实了就清掉阻塞，下一条消息重新拉起；核实不了交给后台复核，不让会话一直挡着。
       // 显式停止或重启撤销了这次启动时，驱动归那次停止处理，不排启动失败复核。
       const revoked = error instanceof RevokedOperation || !this.mutations.valid();
-      await this.mutations.run(undefined,()=>this.stopDriver(session.id,driver,discardOnFailure)).catch(()=>{
+      await this.mutations.run(undefined,()=>this.stopDriver(session.id,driver,discardOnFailure || deferredFirstStart)).catch(()=>{
         if(!revoked&&!this.deps.shuttingDown()&&this.stops.driver(session.id)?.driver===driver&&!this.stops.recheck(session.id))this.scheduleStopRecheck(session.id,driver,STOP_RECHECK_MS,new Date().toISOString(),'startup');
       });
-      throw error;
+      throw deferredFirstStart && startRejected && !revoked ? firstStartError(error) : error;
     }
   }
   private finishUnacquiredStart(id: string, driver: AgentDriver): boolean {
@@ -338,6 +346,7 @@ export class DriverSupervisor {
     this.stops.setDriver(id); this.deps.wakeResourceQueues();
   }
   revokeSession(id: string, reason: RevocationReason, cancelQueue: boolean, state: 'stopped' | 'interrupted', shutdown = false, discardSession = false, beforeResourceCleanup?: Promise<void>, actor?: ExecutionActor): Promise<void> {
+    if (state === 'stopped') this.deferredStarts.delete(id);
     this.deps.cancelCapacityTimer(id);
     const pending = this.stopRuns.get(id);
     if (pending) { if (cancelQueue) this.stopIntents.get(id)!.cancelQueue = true; if (actor) this.stopIntents.get(id)!.actor = actor; return pending; }

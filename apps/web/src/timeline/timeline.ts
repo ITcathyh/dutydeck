@@ -1,4 +1,4 @@
-import { appendEventContent, isBackgroundFollowup, isChildDiagnostic, isTerminalTaskStatus } from '@dutydeck/shared';
+import { appendEventContent, isBackgroundFollowup, isChildDiagnostic, isTerminalTaskStatus, type DeferredQuestionStatus } from '@dutydeck/shared';
 export { isChildDiagnostic };
 import type { DockEvent, Task } from '../api';
 
@@ -7,7 +7,7 @@ export type TimelineActivityGroup = { id: string; label: string; events: Timelin
 export type TimelineSection = (
   | { kind: 'event'; event: TimelineEvent; final: boolean }
   | { kind: 'activity'; id: string; groups: TimelineActivityGroup[]; hasAnswer: boolean; taskStatus: string; isLatestTurn: boolean; startedAt: string; completedAt?: string }
-) & { turnEndedAt?: string };
+) & { turnEndedAt?: string; deferredQuestionStatus?: DeferredQuestionStatus };
 
 const isActivity = (event: TimelineEvent) => event.type === 'thinking' || event.type === 'tool_call' || event.type === 'tool_result';
 // 运行时留在会话里的提醒（state=notice）在时间线上显示，其余状态事件不显示。
@@ -60,7 +60,7 @@ export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = []): Tim
   for (const event of events) if (event.data?.role === 'user' && !event.data?.taskId) legacyPrompts.set(event.data.text, (legacyPrompts.get(event.data.text) ?? 0) + 1);
   const taskEvents: DockEvent[] = [];
   for (const task of tasks) {
-    if (task.status === 'queued' || task.status === 'cancelled') continue;
+    if (task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus)) continue;
     if (eventTaskIds.has(task.id)) continue;
     const legacyCount = legacyPrompts.get(task.prompt) ?? 0;
     if (legacyCount > 0) { legacyPrompts.set(task.prompt, legacyCount - 1); continue; }
@@ -259,7 +259,14 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
     appendPendingThinking();
     flushActivity();
     const groups = pieces.flatMap(piece => piece.kind === 'group' ? [piece.group] : []);
-    if (!groups.length) return markTurnEnd(pieces.filter((piece): piece is Extract<Piece, { kind: 'event' }> => piece.kind === 'event'));
+    if (!groups.length) {
+      const sections: TimelineSection[] = pieces.filter(piece => piece.kind === 'event');
+      if (task?.deferredQuestionStatus) {
+        const last = sections.at(-1);
+        if (last) sections[sections.length - 1] = { ...last, deferredQuestionStatus: task.deferredQuestionStatus };
+      }
+      return markTurnEnd(sections);
+    }
     const firstGroupIndex = pieces.findIndex(piece => piece.kind === 'group');
     const lastGroup = groups.at(-1)!;
     const completedAt = terminal && task?.updatedAt
@@ -270,6 +277,7 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
     const activity: TimelineSection = {
       kind: 'activity', id: `activity-${groups[0]!.id}`, groups, hasAnswer,
       taskStatus,
+      ...(task?.deferredQuestionStatus ? { deferredQuestionStatus: task.deferredQuestionStatus } : {}),
       isLatestTurn: latestTurn && turnIndex === turns.length - 1,
       startedAt: userMessage?.timestamp ?? groups[0]!.startedAt,
       ...(completedAt ? { completedAt } : {})
@@ -354,7 +362,7 @@ export function createTimelineProjector() {
     // Older pages only affect their new turns and the formerly partial first turn.
     // Legacy task synthesis and global warning/permission replacement use the full path.
     if (first && tasks === lastTasks && !hasSyntheticPrompts
-      && tasks.every(task => task.status === 'queued' || task.status === 'cancelled' || task.createdAt >= lastEvents![0]!.timestamp || (hasOlder && task.createdAt < events[0]!.timestamp))
+      && tasks.every(task => task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus) || task.createdAt >= lastEvents![0]!.timestamp || (hasOlder && task.createdAt < events[0]!.timestamp))
       && delta?.previousEvents === lastEvents && changes?.length
       && changes.every((event, index) => event.sequence < lastEvents![0]!.sequence
         && event.timestamp <= first.source[0]!.timestamp && (index === 0 || event.timestamp >= changes[index - 1]!.timestamp)
@@ -385,7 +393,7 @@ export function createTimelineProjector() {
     for (const event of events) if (event.data.role === 'user' && !event.data.taskId) legacy.set(event.data.text, (legacy.get(event.data.text) ?? 0) + 1);
     hasSyntheticPrompts = false;
     for (const task of tasks) {
-      if (task.status === 'queued' || task.status === 'cancelled' || taskIds.has(task.id) || (oldest && task.createdAt < oldest)) continue;
+      if (task.status === 'queued' || (task.status === 'cancelled' && !task.deferredQuestionStatus) || taskIds.has(task.id) || (oldest && task.createdAt < oldest)) continue;
       const count = legacy.get(task.prompt) ?? 0;
       if (count) { legacy.set(task.prompt, count - 1); continue; }
       hasSyntheticPrompts = true;

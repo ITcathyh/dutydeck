@@ -26,14 +26,21 @@ export function composeMaintenance({ repos, env, log, channel, lifecycle }: Comp
           // tmux 查询只读；Herdr 或非终端会话 captureAbsence 不给证据，按终端仍在处理。
           terminalAbsent: async session => Boolean(await ptyProvider.retirement?.captureAbsence?.(session)) }),
       send: async input => {
-        const bots = await readLarkConfigs(repos.config, { readOnly: true });
-        const bot = bots.find(bot => bot.appId === input.appId);
-        const receiver = bot ? await resolveWatchReceiver(repos.config, bot) : undefined;
-        if (!bot || !bot.listening || receiver?.id !== input.ownerId || receiver.type !== watchReceiverType(input.ownerId, input.ownerIdType)) throw new Error('巡检机器人或接收人已变更');
+        const receiveIdType = watchReceiverType(input.ownerId, input.ownerIdType);
+        const currentBot = async () => {
+          const bots = await readLarkConfigs(repos.config, { readOnly: true });
+          const bot = bots.find(bot => bot.appId === input.appId);
+          const receiver = bot ? await resolveWatchReceiver(repos.config, bot) : undefined;
+          if (!bot?.listening || receiver?.id !== input.ownerId || receiver.type !== receiveIdType) throw new Error('巡检机器人或接收人已变更');
+          return bot;
+        };
+        const bot = await currentBot();
         try {
-          return await createLarkCardService(env, workbenchHttp.fetch, bot).send({
-            receiveId: receiver.id, receiveIdType: receiver.type,
-            markdown: input.text, taskName: '巡检发现', state: 'completed', readOnly: true, idempotencyKey: input.idempotencyKey
+          // 巡检按持久化批次重试；单次发送只进行一次请求，防止后一次权限拒绝盖掉前一次发送未知。
+          return await createLarkCardService({ ...env, LARK_API_RETRY_MAX_ATTEMPTS: '0' }, workbenchHttp.fetch, bot).send({
+            receiveId: input.ownerId, receiveIdType,
+            markdown: input.text, taskName: '巡检发现', state: 'completed', readOnly: true, idempotencyKey: input.idempotencyKey,
+            beforeSend: async () => { await currentBot(); }
           });
         } catch (error) {
           // 只有飞书确定拒收才不进入"结果未知"；其他失败可能已发出，保持原有重试。
