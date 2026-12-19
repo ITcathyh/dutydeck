@@ -12,5 +12,4 @@ export interface ExecutionRepositoryContext {
   session(sessionId: string): Session;
   task(taskId: string): ExecutionTask | undefined;
   attempt(attemptId: string): TaskAttempt | undefined;
-  attempts(sessionId: string): TaskAttempt[];
 }

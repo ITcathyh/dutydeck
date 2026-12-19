@@ -1232,12 +1232,16 @@ it.each(['fresh', 'upgrade'])('records the minimum reader for every migration on
 it('indexes pending task statuses when upgrading v55 without altering task rows or reader compatibility', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'open-task-index-')); temporaryDirectories.push(dir);
   const file = join(dir, 'test.db');
-  createRepositories(file).close();
   const db = new Database(file);
   try {
-    db.exec(`DROP INDEX tasks_open_status_session_created;
-      DELETE FROM schema_migrations WHERE version=56;
-      INSERT INTO sessions(id,agent_id,state,cwd,run_id,created_at,updated_at) VALUES('s','a','idle','/tmp','r','1','1')`);
+    db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, name TEXT, compatible_reader_version INTEGER)');
+    withMigrationTransaction(db, () => {
+      for (const m of migrations.filter(item => item.version <= 55)) {
+        m.up(db);
+        db.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?, ?)').run(m.version, 'old', m.name, m.compatibleReaderVersion ?? m.version);
+      }
+    });
+    db.exec("INSERT INTO sessions(id,agent_id,state,cwd,run_id,created_at,updated_at) VALUES('s','a','idle','/tmp','r','1','1')");
     const save = db.prepare("INSERT INTO tasks(id,session_id,prompt,status,created_at,updated_at) VALUES(?, 's', ?, ?, '1', '2')");
     for (const status of ['queued', 'running', 'reconcile_required', 'completed', 'failed', 'cancelled']) save.run(status, status, status);
     db.exec("INSERT INTO task_requests(task_id,namespace,session_id,request_key,request_digest) VALUES('queued','runtime','s','q','digest')");
@@ -1254,7 +1258,8 @@ it('indexes pending task statuses when upgrading v55 without altering task rows 
     try { expect((await reopened.tasks.listBySession('s')).map(row => row.id)).toEqual(before.tasks.map(row => (row as { id: string }).id)); }
     finally { reopened.close(); }
     expect(snapshot()).toEqual(before);
-    expect(readerVersions(db)).toEqual({ version: 56, required: 52, invalid: 0 });
+    expect(db.prepare('SELECT compatible_reader_version FROM schema_migrations WHERE version=56').pluck().get()).toBe(52);
+    expect(readerVersions(db)).toEqual({ version: latestSchemaVersion, required: Math.max(...migrations.map(m => m.compatibleReaderVersion ?? m.version)), invalid: 0 });
     expect(db.pragma('foreign_key_check')).toEqual([]);
     expect(db.pragma('index_list(tasks)')).toContainEqual(expect.objectContaining({ name: 'tasks_open_status_session_created', partial: 1 }));
   } finally { db.close(); }

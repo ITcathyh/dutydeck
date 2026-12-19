@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { api, type HistoryTurnPlace, type HistoryTurnSummary } from '../api';
+import { api, type HistoryTurnPlace, type HistoryTurnSummary, type Task } from '../api';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
 import { buildTimeline, buildTimelineSections, hasAnswerSince, type TimelineEvent, type TimelineSection } from './timeline';
 import { TimelineView } from './TimelineView';
@@ -50,6 +50,47 @@ it('keeps the earlier share rows aligned without remeasuring historical dates on
   vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ ...calendar, timeZone: calendar.timeZone === 'UTC' ? 'Etc/GMT-1' : 'UTC' });
   view.rerender(page([latest, next]));
   expect(momentWidth.mock.calls).toEqual([[today], [lastYear]]);
+});
+
+it('only renders the newly visible older share turn when scrolling by one row', () => {
+  const sessionId = 'share-overlapping-viewport';
+  const rowHeight = 56;
+  const state = getTimelineReadingState(sessionId, false);
+  state.disclosures.set('share-earlier', true);
+  const timestamp = '2025-06-01T00:00:00Z';
+  const tasks: Task[] = Array.from({ length: 120 }, (_, index) => ({
+    id: `task-${index}`, sessionId, prompt: `Prompt ${index}`, status: 'completed', createdAt: timestamp, updatedAt: timestamp
+  }));
+  const historyTurns: HistoryTurnSummary[] = tasks.map((task, index) => {
+    const id = `turn-${index}`;
+    state.heights.set(id, rowHeight);
+    return { id, taskId: task.id, firstSequence: index + 1, lastSequence: index + 1, timestamp, status: 'completed',
+      prompt: { text: task.prompt, truncated: false }, output: { text: '', truncated: false }, toolCount: 0, artifactReferences: [] };
+  });
+  const findTask = vi.spyOn(tasks, 'find');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={client}>
+    <ShareContext.Provider value={{ sessionId, tasks, title: 'Long share', modelLabel: 'Agent', status: { label: '已完成', tone: 'done' }, running: false, copied: false, copyConclusion() {} }}>
+      <TimelineView activeSessionId={sessionId} variant="share" historyTurns={historyTurns}
+        eventsLoading={false} timeline={[]} timelineSections={[]}
+        awaitingAnswer={false} hasOngoingActivity={false} latestUserIndex={-1} activeOutputLabel="Agent"/>
+    </ShareContext.Provider>
+  </QueryClientProvider>);
+  const scroll = view.container.querySelector<HTMLElement>('[data-timeline-scroll]')!;
+  const start = view.container.querySelector<HTMLElement>('.share-main > div[aria-hidden="true"]')!;
+  vi.spyOn(start, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, -scroll.scrollTop, 0, 0));
+  Object.defineProperties(scroll, { scrollHeight: { value: historyTurns.length * rowHeight }, clientHeight: { value: 960 } });
+  const mounted = () => [...view.container.querySelectorAll<HTMLElement>('[data-timeline-turn]')].map(turn => turn.dataset.timelineTurn);
+  scroll.scrollTop = 65 * rowHeight;
+  fireEvent.scroll(scroll);
+  const before = mounted();
+  findTask.mockClear();
+
+  scroll.scrollTop = 66 * rowHeight;
+  fireEvent.scroll(scroll);
+  expect(mounted().slice(0, -1)).toEqual(before.slice(1));
+  expect(mounted().at(-1)).not.toBe(before.at(-1));
+  expect(findTask).toHaveBeenCalledTimes(1);
 });
 
 describe('TimelineView complete history', () => {

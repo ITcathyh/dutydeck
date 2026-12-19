@@ -16,7 +16,7 @@ import { useHistoryDetail } from '../stream/useHistoryDetail';
 import { buildTimelineSections, createTimelineProjector } from './timeline';
 import { useTimelineDisclosure } from './timeline-disclosure';
 import { MarkdownContent } from './MarkdownContent';
-import { ShareTurn, type EarlierPlace } from './ShareTurn';
+import { ShareTurn, type EarlierTurns } from './ShareTurn';
 import { liveTurnFacts, turnMomentWidth, type MomentWidth } from './share-view';
 
 export type TimelineViewProps = {
@@ -371,13 +371,12 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
   const summaryWidth = useMemo(() => calendar ? widestTurnMoment(summaryTurns, earlierSummaryCount) : 'clock', [calendar, summaryTurns, earlierSummaryCount]);
   const earlierLiveCount = earlierCount - earlierSummaryCount;
   const earlierWidth = useMemo(() => calendar ? widestTurnMoment(liveTurns, earlierLiveCount, summaryWidth) : 'clock', [calendar, liveTurns, earlierLiveCount, summaryWidth]);
-  // Earlier turns outside the virtual viewport need no per-row display props.
-  const earlierPlaces = useMemo(() => {
-    if (!earlierCount) return [];
-    const through = Math.min(last, collapsed ? 1 : earlierCount);
-    return Array.from({ length: Math.max(0, through - first) }, (_, offset): EarlierPlace =>
-      ({ index: first + offset, count: earlierCount, lastAt: earlierLastAt, width: earlierWidth, open: earlierOpen, onToggle: setEarlierOpen }));
-  }, [first, last, collapsed, earlierCount, earlierLastAt, earlierWidth, earlierOpen, localDate, calendar, setEarlierOpen]);
+  // Keep these props stable as rows enter and leave the viewport. A date or
+  // time zone change also refreshes the shared group's localized labels.
+  const earlierTurns = useMemo<EarlierTurns>(() =>
+    ({ count: earlierCount, lastAt: earlierLastAt, width: earlierWidth, open: earlierOpen, onToggle: setEarlierOpen }),
+    [earlierCount, earlierLastAt, earlierWidth, earlierOpen, localDate, calendar, setEarlierOpen]);
+  const earlierEnd = collapsed ? 1 : earlierCount;
   const content = <>
     {eventsLoading
       ? <TimelineSkeleton/>
@@ -390,7 +389,8 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
               heights.set(row.id, height);
               const update = !collapsed && summaryIndex.has(row.id) ? setHistoryMeasureVersion : setMeasureVersion;
               update(version => version + 1);
-            }}>{share && activeSessionId ? <ShareTurn id={row.id} summary={row.summary} sections={row.sections} earlier={earlierPlaces[index]}/> : row.summary && activeSessionId ? <HistoryTurn sessionId={activeSessionId} summary={row.summary} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : row.place && historyPlaces && activeSessionId ? <PendingHistoryTurn sessionId={activeSessionId} places={historyPlaces} index={row.placeIndex!} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : <TimelineBody key={requestedSource && containsSource(row, requestedSource.sequence) ? requestedSource.requestId : undefined}
+            }}>{share && activeSessionId ? <ShareTurn id={row.id} summary={row.summary} sections={row.sections}
+              {...(first + index < earlierEnd ? { earlierTurns, earlierIndex: first + index } : { earlierTurns: undefined, earlierIndex: undefined })}/> : row.summary && activeSessionId ? <HistoryTurn sessionId={activeSessionId} summary={row.summary} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : row.place && historyPlaces && activeSessionId ? <PendingHistoryTurn sessionId={activeSessionId} places={historyPlaces} index={row.placeIndex!} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : <TimelineBody key={requestedSource && containsSource(row, requestedSource.sequence) ? requestedSource.requestId : undefined}
               timelineSections={row.sections} activeOutputLabel={activeOutputLabel}
               onResolvePermission={onResolvePermission} resolvingPermissionId={resolvingPermissionId}
               awaitingAnswer={awaitingAnswer && row.id === latestTurn?.id}

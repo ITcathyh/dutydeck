@@ -56,10 +56,13 @@ export function useHistoryTurnDetail(sessionId: string, summary: HistoryTurnSumm
  * 更早轮次在容器里的位置；lastAt 是最近一轮更早轮次的开始时间，用于收起时的那一行。
  * open 是两轮及以上时「更早 N 轮」的总开关，由时间线按会话保存，收起的轮次不进虚拟列表。
  */
-export type EarlierPlace = { index: number; count: number; lastAt?: string; width: MomentWidth; open: boolean; onToggle(open: boolean): void };
+export type EarlierTurns = { count: number; lastAt?: string; width: MomentWidth; open: boolean; onToggle(open: boolean): void };
+type EarlierPlace = EarlierTurns & { index: number };
 
-export const ShareTurn = memo(function ShareTurn({ id, summary, sections, earlier }: { id: string; summary?: HistoryTurnSummary; sections: TimelineSection[]; earlier?: EarlierPlace }) {
+export const ShareTurn = memo(function ShareTurn({ id, summary, sections, earlierTurns, earlierIndex }: { id: string; summary?: HistoryTurnSummary; sections: TimelineSection[] } &
+  ({ earlierTurns?: undefined; earlierIndex?: undefined } | { earlierTurns: EarlierTurns; earlierIndex: number })) {
   const expansion = useTimelineDisclosure(`share-turn:${id}`, false);
+  const earlier = earlierTurns && { ...earlierTurns, index: earlierIndex };
   return summary ? <HistoryShareTurn id={id} summary={summary} earlier={earlier} expansion={expansion}/> : <LiveShareTurn id={id} sections={sections} earlier={earlier} expansion={expansion}/>;
 });
 

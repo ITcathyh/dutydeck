@@ -10,7 +10,7 @@ import { fail, hash, json, legacyResourceId, parse, parseStored, receiptEvidence
 
 /** Resource readers, safety predicates and admission blockers of the execution ledger. */
 export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
-  const { db, cached, session, attempts } = ctx;
+  const { db, cached, session } = ctx;
 
   const validateResource = (value: unknown): DriverResource => {
     const r = parseStored(taskExecutionSchemas.resource, value);
@@ -283,7 +283,7 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
         OR EXISTS (SELECT 1 FROM task_steering_operations o WHERE o.session_id=s.id AND o.state IN ('pending','unknown'))
         OR EXISTS (SELECT 1 FROM driver_resources r WHERE r.session_id=s.id)
         OR EXISTS (SELECT 1 FROM configs c WHERE c.key='${runtimeStateKeys.driverStopBlock.prefix}'||s.id AND c.value!=''))`).all(sessionId) as Array<{id:string;config_key:string|null}>;
-    const occupied = candidates.filter(row => attempts(row.id).some(attempt => ['preparing','active','reconcile_required','legacy_unresolved'].includes(attempt.state))
+    const occupied = candidates.filter(row => cached("SELECT 1 FROM task_attempts WHERE session_id=? AND state IN ('preparing','active','reconcile_required','legacy_unresolved') LIMIT 1").get(row.id)
       || unresolvedUnknownTask(row.id) || steeringBlockers(row.id).length || externalBlockers(row.id).length
       || resources(row.id).some(resource => !resourceSafe(resource) && !retiredLegacyResourceSafe(resource) && !idleResourceSafe(resource,checks,owner)));
     if (new Set(occupied.map(row => row.id)).size >= 6 || binding && new Set(occupied.filter(row => row.config_key === binding.config_key).map(row => row.id)).size >= 3) fail('WORK_ITEM_CAPACITY_BLOCKED');

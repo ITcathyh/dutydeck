@@ -63,7 +63,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
     return { task: t, currentAttempt: t.currentAttemptId ? attempt(t.currentAttemptId) : undefined, attempts: taskAttempts(t.id), steering: taskSteering(t.id) };
   };
   const attempts = (sessionId: string) => cached('SELECT json FROM task_attempts WHERE session_id=? ORDER BY number,id').all(sessionId).map(row => rowJson<TaskAttempt>(row)!);
-  const ctx: ExecutionRepositoryContext = { db, control, cached, authority, requireLedger, session, task, attempt, attempts };
+  const ctx: ExecutionRepositoryContext = { db, control, cached, authority, requireLedger, session, task, attempt };
   const {
     resource, resources, assertChecks, steeringBlockers, unresolvedUnknownTask, resourceSafe, externalBlockers, blockers,
     workspaceIdentity, readRetirementReceipt, ordinaryTask, workspaceBlockers, assertWorkItemCapacity

@@ -137,7 +137,7 @@ describe('task execution ledger',()=>{
     expect(repos.execution.getUnresolvedTasks('s')).toEqual([]);
   });
   it('atomically limits work-item claims to six globally and three per work, retaining unknown and unproven stops', async () => {
-    const {x,repos}=ready();
+    const filename=disk(), {x,repos}=ready(filename);
     const directory=mkdtempSync(join(tmpdir(),'work-permits-'));dirs.push(directory);
     const groups=new Map<string,Array<{status:string;attempts:Array<{id:string;sessionId:string}>}>>();
     const fences:SessionFence[]=[];
@@ -159,17 +159,40 @@ describe('task execution ledger',()=>{
     const unknown=x.markReconcileRequired(af(submitted),{reasonId:'lost-receipt',code:'DISCONNECTED',evidenceRefs:[]}).attempt!;
     expect(unknown.state).toBe('reconcile_required');
     expect(()=>x.claimNext(fences[7]!)).toThrow(expect.objectContaining({code:'WORK_ITEM_CAPACITY_BLOCKED'}));
-    x.settleAttempt(af(first[1]!),'unsubmitted-stopped',{kind:'not_submitted',outcome:'cancelled',reason:'cancelled before send'});
+    const settled=x.settleAttempt(af(first[1]!),'unsubmitted-stopped',{kind:'not_submitted',outcome:'cancelled',reason:'cancelled before send'}).attempt!;
+    const history=new Database(filename);
+    try {
+      const task=history.prepare(`INSERT INTO tasks(id,session_id,prompt,status,created_at,updated_at,current_attempt_id)
+        VALUES(?,?,'historic','cancelled',?,?,?)`);
+      const attempt=history.prepare(`INSERT INTO task_attempts(id,task_id,session_id,run_id,number,revision,state,submission_state,json)
+        VALUES(?,?,?,?,1,?,'settled','not_submitted',?)`);
+      history.transaction(()=>{
+        for(let i=0;i<2000;i++) {
+          const taskId=`capacity-history-task-${i}`,attemptId=`capacity-history-attempt-${i}`;
+          task.run(taskId,settled.sessionId,settled.createdAt,settled.updatedAt,attemptId);
+          attempt.run(attemptId,taskId,settled.sessionId,settled.runId,settled.revision,JSON.stringify({...settled,taskId,attemptId}));
+        }
+      })();
+    } finally { history.close(); }
+    const checkWithoutDecodingHistory = <T>(check:()=>T) => {
+      const parse=vi.spyOn(JSON,'parse');
+      try {
+        const result=check();
+        const historyReads=parse.mock.calls.filter(([json])=>json.includes('"attemptId":"capacity-history-attempt-'));
+        expect(historyReads).toHaveLength(0);
+        return result;
+      } finally { parse.mockRestore(); }
+    };
     const resource=x.beforeCreate(fences[1]!,{resourceId:'stopped-without-proof',kind:'local_only'});
     const live=x.spawned(fences[1]!,resource.resourceId,resource.revision,{identityId:'unproven-driver',kind:'local_only',locator:{driver:'fixture'}});
     // No stop_block is present: the physical resource itself must retain the permit.
     expect(await repos.config.get(`runtime_driver_stop_block:${first[1]!.sessionId}`)).toBeUndefined();
-    expect(()=>x.claimNext(fences[7]!)).toThrow(expect.objectContaining({code:'WORK_ITEM_CAPACITY_BLOCKED'}));
+    checkWithoutDecodingHistory(()=>expect(()=>x.claimNext(fences[7]!)).toThrow(expect.objectContaining({code:'WORK_ITEM_CAPACITY_BLOCKED'})));
     const idle=x.observed(fences[1]!,live.resourceId,live.revision,{observationId:'old-idle',state:'live',identityId:'unproven-driver',observedAt:new Date().toISOString(),evidenceRef:'fixture:old-idle'});
     const changed=x.observed(fences[1]!,idle.resourceId,idle.revision,{observationId:'changed-resource',state:'unknown',identityId:'unproven-driver',observedAt:new Date().toISOString(),evidenceRef:'fixture:proof-revoked'});
     expect(()=>x.claimNext(fences[7]!,[{resourceId:idle.resourceId,expectedRevision:idle.revision,observationId:'old-idle'}])).toThrow(expect.objectContaining({code:'WORK_ITEM_CAPACITY_BLOCKED'}));
     x.observed(fences[1]!,changed.resourceId,changed.revision,{observationId:'confirmed-exit',state:'gone',identityId:'unproven-driver',observedAt:new Date().toISOString(),evidenceRef:'fixture:physical-exit'});
-    const replacement=x.claimNext(fences[7]!)!.attempt!;
+    const replacement=checkWithoutDecodingHistory(()=>x.claimNext(fences[7]!)!.attempt!);
     expect(replacement.number).toBe(1);
     expect(repos.execution.getTaskExecution(unknown.taskId)!.attempts).toHaveLength(1);
     expect([...first.slice(0,1),...first.slice(2),...second,replacement]).toHaveLength(6);

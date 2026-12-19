@@ -161,7 +161,7 @@ it('releases a share record when its containing earlier turn collapses, and relo
   const { client, wrapper } = setup();
   const loader = vi.spyOn(api, 'events').mockResolvedValue([body(1, 'complete answer')]);
   render(<ShareContext.Provider value={{ sessionId: 'share-collapse', title: 'latest question', modelLabel: 'Agent', status: { label: '已完成', tone: 'done' }, running: false, copied: false, copyConclusion() {} }}>
-    <ShareTurn id="earlier" summary={{ ...summary(), timestamp: '2026-01-01T00:00:00Z' }} sections={[]} earlier={{ index: 0, count: 1, width: 'clock', open: true, onToggle() {} }}/>
+    <ShareTurn id="earlier" summary={{ ...summary(), timestamp: '2026-01-01T00:00:00Z' }} sections={[]} earlierIndex={0} earlierTurns={{ count: 1, width: 'clock', open: true, onToggle() {} }}/>
   </ShareContext.Provider>, { wrapper });
   fireEvent.click(screen.getByRole('button', { name: /instruction/ }));
   fireEvent.click(screen.getByRole('button', { name: /^执行过程/ }));
