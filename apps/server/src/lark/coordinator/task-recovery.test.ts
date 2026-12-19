@@ -13,6 +13,15 @@ const recoveryRuntime = (status = 'reconcile_required', code = 'DRIVER_RESOURCE_
 }) as any;
 
 describe('durable task recovery notices', () => {
+  it('only lets the queued message move when the previous manual retry needs review', async () => {
+    const runtime = recoveryRuntime();
+    runtime.getTaskRecovery.mockResolvedValue({ status: 'queued', activeTaskId: 'previous', blockers: [{ code: 'PREVIOUS_RESULT_UNKNOWN' }] });
+    runtime.getTaskManualRetry = (_session: string, id: string) => id === 'previous' ? { attemptId: 'retry' } : undefined;
+    const result = await describeLarkTaskRecovery(runtime, 'session', 'queued', 'queued', undefined, { relaunch: true, continueInPlace: true });
+    expect(result).toMatchObject({ blocked: true, relaunch: true, continueInPlace: false });
+    expect(result.markdown).not.toContain('在原对话继续');
+  });
+
   it('retries a lost reply acknowledgement after reopening SQLite using the same destination, UUID and frozen payload', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'lark-recovery-'));
     const filename = join(directory, 'state.db');

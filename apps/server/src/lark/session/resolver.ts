@@ -581,6 +581,7 @@ export async function resolveLarkSession(
       sourceId
     };
     const session = startWithTask && !launchOptions && !automaticFallback && configuredAgent?.protocol === 'pty-cli'
+      && (configuredAgent.adapterId ?? configuredAgent.id) === 'claude-code'
       ? await runtime.start(input, true) : await runtime.start(input);
     if (larkPermissionMode(config) !== 'full-trust' && !await larkApprovalSupported(runtime, session)) {
       await runtime.stop?.(session.id);

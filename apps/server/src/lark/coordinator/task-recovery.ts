@@ -11,7 +11,7 @@ import type { LarkUrgentManager } from '../workflow/urgent.js';
 import type { LarkQueries, LarkRecovery } from '../listener/runtime.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 
-type RecoveryQueries = Pick<LarkQueries, 'getTask' | 'getTasks' | 'getTurnStall' | 'isQueueHeld'> & Pick<LarkRecovery, 'getTaskRecovery'>;
+type RecoveryQueries = Pick<LarkQueries, 'getTask' | 'getTasks' | 'getTurnStall' | 'isQueueHeld'> & Pick<LarkRecovery, 'getTaskRecovery' | 'getTaskManualRetry'>;
 
 const explanations: Record<string, string> = {
   DRIVER_RESOURCE_UNSAFE: '上一轮的 Agent 还没确认停下',
@@ -105,9 +105,12 @@ export async function describeLarkTaskRecovery(runtime: RecoveryQueries, session
   const label = needsReview ? '需要核对' : blocked ? '排队受阻' : stalled ? '可能卡住' : resolvedUnknown ? '已核对，结果未确认' : '排队中';
   const workspaceBlocked = blockers.some(block => block.code.startsWith('WORKSPACE_'));
   const workspaceOnly = status === 'queued' && blockers.length > 0 && blockers.every(block => block.external === true);
-  const relaunch = !workspaceOnly && options.relaunch === true && (blocked || stalled) && ['queued', 'reconcile_required', 'legacy_unresolved'].includes(status);
+  // 过程卡只标识轮次，不能代替重试后的新提醒来处理本次执行。未执行的排队消息仍可单独转交。
+  const pendingRetry = needsReview && runtime.getTaskManualRetry?.(sessionId, taskId);
+  const relaunch = !pendingRetry && !workspaceOnly && options.relaunch === true && (blocked || stalled) && ['queued', 'reconcile_required', 'legacy_unresolved'].includes(status);
   // 排在结果未知那一轮后面：可以把那一轮按没做完处理，这条接着在原对话里执行。
-  const continueInPlace = options.continueInPlace === true && status === 'queued' && blockers.some(block => block.code === 'PREVIOUS_RESULT_UNKNOWN');
+  const continueInPlace = options.continueInPlace === true && status === 'queued' && previousUnknown
+    && !(recovery?.activeTaskId && runtime.getTaskManualRetry?.(sessionId, recovery.activeTaskId));
   const continueHint = continueInPlace ? `也可以点「${larkReplayLabels.continue_in_place}」：上一轮按没做完处理，这条消息接着在原对话里执行。` : '';
   const relaunchHint = !relaunch ? '' : status === 'queued'
     ? `可以点「${larkRelaunchLabels.run_in_new_session}」：取消这条排队请求，在本话题的新会话里执行原文，之后本话题的消息也进入新会话。`

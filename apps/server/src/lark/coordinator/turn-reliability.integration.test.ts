@@ -250,6 +250,10 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     for (const action of Object.values(oldHeldCard)) {
       expect(await h.coordinator.handleAction(action, 'ou_alice', { messageId: saved.card_message_id!, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
     }
+    const relaunch = { action: 'rerun_in_new_session', task_id: 'om_first', turn: '1' };
+    expect(h.lastUpdate(saved.card_message_id!)).toMatchObject({ state: 'reconcile_required', readOnly: true });
+    expect(h.lastUpdate(saved.card_message_id!).capabilities?.canRelaunch).not.toBe(true);
+    expect(await h.coordinator.handleAction(relaunch, 'ou_alice', { messageId: saved.card_message_id!, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
     await h.restart();
     expect(h.unknownNotice()).toBeUndefined();
     expect(await h.runtime.inspectUnknownTask(sessionId, taskId)).toMatchObject({ actionable: true, target: second.target });
