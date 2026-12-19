@@ -281,6 +281,7 @@ describe('Claude composer ownership around the first terminal write', () => {
     ['two statusLine rows', box('', ['Context 18%', 'custom status'])],
     ['transient paste expansion hint', box().replace('? for shortcuts', 'paste again to expand')],
     ['version notice in place of the mode footer', updatedBox()],
+    ['feature count in place of the mode footer', updatedBox().replace('updated to 2.1.351', '15 new features')],
   ])('accepts the %s immediately before writing', async (_name, screen) => {
     const backend = new ComposerBackend(screen);
     backend.onWrite = data => {
@@ -573,6 +574,67 @@ describe('Claude composer ownership around the first terminal write', () => {
     await finish(writeClaudeFamilyInput(backend, 'first\nsecond'));
     expect(draft).toBe('first\nsecond');
     expect(backend.writes).toEqual(['first', '\\', 'Enter', 'second', 'Enter']);
+  });
+
+  it.each(['• 15 new features · /changelog', 'A new release is available', ''])(
+    'uses the live cursor and exact multiline draft when the mode footer changes to %j', async notice => {
+      const backend = new ComposerBackend();
+      let draft = '';
+      backend.onWrite = data => {
+        if (data === 'Enter' && !draft.endsWith('\\')) return;
+        draft = data === 'Enter' ? draft.slice(0, -1) + '\n' : draft + data;
+      };
+      backend.readScreen = (onCursor?: (row: number) => void) => {
+        if (!draft) return box();
+        const screen = updatedBox(draft).replace(/• updated.*/, notice);
+        onCursor?.(draft.split('\n').length + 2);
+        return '\nprevious answer\n' + screen;
+      };
+      const prompt = 'first\n' + 'x'.repeat(120);
+      const pending = writeClaudeFamilyInput(backend, prompt);
+      void pending.catch(() => {});
+      await finish(pending);
+      expect(draft).toBe(prompt);
+      expect(backend.writes).toEqual(['first', '\\', 'Enter', 'x'.repeat(96), 'x'.repeat(24), 'Enter']);
+    });
+
+  it.each([
+    ['a different draft', box('foreign')],
+    ['a silent edit', box('first!')],
+    ['a partial echo', box('firs').replace('? for shortcuts', 'Release highlights')],
+    ['a broken border', box('first').slice(1)],
+    ['a stale prompt', box('first') + '\n──────────\n❯ draft\n──────────'],
+    ['a permission request', box('first').replace('? for shortcuts', 'Permission required')],
+    ['a confirmation', box('first').replace('? for shortcuts', 'Press Enter to continue')],
+    ['a yes/no prompt', box('first').replace('? for shortcuts', 'Continue? (y/N)')],
+    ['a slash menu', box('first').replace('? for shortcuts', '/clear    Clear conversation')],
+    ['a selection', box('first').replace('? for shortcuts', '❯ 1. Yes')],
+    ['a held input', box('first').replace('? for shortcuts', 'Removed 1 invisible character · review and press Enter to send')],
+  ])('does not submit with a cursor and %s', async (_name, screen) => {
+    const backend = new ComposerBackend();
+    backend.readScreen = (onCursor?: (row: number) => void) => {
+      onCursor?.(1);
+      return backend.writes.length ? screen : box();
+    };
+    const outcome = writeClaudeFamilyInput(backend, 'first').catch(error => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await outcome).toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
+    expect(backend.writes).toEqual(['first']);
+  });
+
+  it('does not reuse cursor proof after a redraw moves or hides the cursor', async () => {
+    for (const row of [0, 3, undefined]) {
+      const backend = new ComposerBackend();
+      backend.readScreen = (onCursor?: (row: number) => void) => {
+        if (!backend.writes.length) onCursor?.(1);
+        else if (row !== undefined) onCursor?.(row);
+        return box(backend.writes.length ? 'first' : '').replace('? for shortcuts', 'Release highlights');
+      };
+      const outcome = writeClaudeFamilyInput(backend, 'first').catch(error => error);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await outcome).toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
+      expect(backend.writes).toEqual(['first']);
+    }
   });
 
   it('still requires an exact version notice and the current owned draft', () => {

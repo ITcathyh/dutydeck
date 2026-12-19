@@ -126,6 +126,21 @@ describe('tmux submission cursor capture', () => {
     expect(cleanTmuxSubmissionCapture(partial(ansi), full, false, cursor)).toBe(full);
   });
 
+  it('reports the logical input row only for a verified native cursor in this capture', () => {
+    const onCursor = vi.fn();
+    const empty = '❯ ';
+    const draft = '  next';
+    const capture = (row: string) => [border, empty + 'first', row, border, 'Release highlights', ''].join('\n');
+    cleanTmuxSubmissionCapture(partial(empty), full.replace(row, empty), false, { column: 2, physicalRow: empty }, onCursor);
+    expect(onCursor.mock.calls).toEqual([[1]]);
+    const partialDraft = [border, empty + 'first', draft, ''].join('\n');
+    for (const column of [4, 6]) {
+      cleanTmuxSubmissionCapture(partialDraft, capture(draft), true, { column, physicalRow: draft }, onCursor);
+    }
+    cleanTmuxSubmissionCapture(partialDraft, capture(draft), true, undefined, onCursor);
+    expect(onCursor.mock.calls).toEqual([[1], [2]]);
+  });
+
   it('recovers unpainted trailing spaces from the visible cursor within the composer width', () => {
     const row = '    输入', full = row + '\n──────────\n';
     expect(cleanTmuxSubmissionCapture(row + '\n', full, true, { column: 9, physicalRow: row })).toBe(row + ' \n──────────\n');

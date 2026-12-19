@@ -57,6 +57,13 @@ const mixedDroppedImageText = (count: number) => `另有 ${count} 个图片结�
 const finalOutput = (events: AgentEvent[]) => renderLarkResultElements(events).find(element => element.element_id === 'final_output');
 const finalContent = (events: AgentEvent[]) => finalOutput(events)?.content;
 
+it('恢复说明按来源排除，保留前后两段回答和 Agent 自己写的相同文字', () => {
+  const text = 'Agent 还没确认停下';
+  const note = assistant({ text, source: 'lark_redispatch' });
+  expect(finalContent([note])).toBeUndefined();
+  expect(finalContent([assistant({ text: '当时' }), note, assistant({ text })])).toBe('当时' + text);
+});
+
 it.each<[string, AgentEvent[], string, number]>([
   ['text→image', [assistant({ text: '结论' }), assistant({ text: '', parts: [image()] })], '结论', 1],
   ['image→text', [assistant({ text: '', parts: [image()] }), assistant({ text: '结论' })], '结论', 1],

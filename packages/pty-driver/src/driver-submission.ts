@@ -17,15 +17,15 @@ export interface SubmissionScreenHost {
   readonly sessionId: string;
 }
 
-export async function readSubmissionScreen(host: SubmissionScreenHost, target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false): Promise<string> {
+export async function readSubmissionScreen(host: SubmissionScreenHost, target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false, onCursor?: (row: number) => void): Promise<string> {
   // Read the active Codex pane. Old permission panels in scrollback do not
   // describe the current composer.
   const includeScrollback = host.adapterId !== 'codex';
   if (target.captureCurrentScreen) {
     const strictCursor = requireInputCursor && host.profile?.extensions?.strictCursor && target.captureInputSubmissionScreen !== undefined;
     let captured = strictCursor
-      ? await target.captureInputSubmissionScreen!()
-      : await target.captureCurrentScreen(includeScrollback);
+      ? await target.captureInputSubmissionScreen!(onCursor)
+      : await target.captureCurrentScreen(includeScrollback, onCursor);
     if (strictCursor && captured === null && allowCompactHiddenCursor && terminalScreens[target.kind].paneGeometry) {
       // Claude hides the hardware cursor on its exact slash menu. Only that
       // native command menu may use a plain fresh capture; an ordinary

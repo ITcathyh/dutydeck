@@ -1133,6 +1133,17 @@ export function restoreSession(sessionId: string) {
 });
 
 describe('Lark process/result 双卡布局（cardKind）', () => {
+  it('自动结束的结果卡使用恢复结论，不再建议让 Agent 总结一个没收到的请求', () => {
+    const note = { tag: 'markdown', element_id: 'recovery_note', content: 'Agent 已经停下，这一轮已自动结束。' };
+    const build = (elements: Array<Record<string, unknown>>) => buildLarkCard({ cardKind: 'result', state: 'interrupted', elements });
+    const missing = renderLarkResultElements([]);
+    expect(byId(build(missing), 'result_missing')).toBeDefined();
+    const card = build([...missing, note]);
+    expect(byId(card, 'result_missing')).toBeUndefined();
+    expect(byId(card, 'recovery_note')?.content).toBe(note.content);
+    expect(byId(build([note, ...renderLarkResultElements([makeEvent(1, 'text', { text: '已核对' })])]), 'final_output')?.content).toBe('已核对');
+  });
+
   const runningEvents: AgentEvent[] = [
     makeEvent(1, 'text', { role: 'assistant', text: '阶段 1：读取配置' }, t(1)),
     makeEvent(2, 'tool_call', { id: 't1', name: 'read', input: { path: 'config.json' }, status: 'running', startedAt: t(1) }, t(1)),

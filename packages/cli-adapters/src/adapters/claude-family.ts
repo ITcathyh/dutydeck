@@ -116,27 +116,30 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, colu
       if (writeAttempted) throw new DriverRecoveryError('Claude 输入框在本次写入后无法复核；提交结果未知，原进程已保留', 'DRIVER_INPUT_UNCONFIRMED');
       throw new PromptNotWrittenError('Claude 写入前需要读取当前输入框；本条消息没有写入。');
     }
-    const read = async () => {
-      try { return await backend.readScreen!(); }
+    const matchesScreen = async () => {
+      let cursorRow: number | undefined;
+      let screen: string;
+      try { screen = await backend.readScreen!(row => { cursorRow = row; }); }
       catch (error) {
         const detail = errorMessage(error);
         if (writeAttempted) throw new DriverRecoveryError(`Claude 输入框在本次写入后无法复核；提交结果未知，原进程已保留：${detail}`, 'DRIVER_INPUT_UNCONFIRMED');
         throw new PromptNotWrittenError(`Claude 写入前无法读取当前输入框；本条消息没有写入：${detail}`);
       }
+      return writeAttempted
+        ? ownedClaudeComposerWithWrap(screen, expectedDraft, final, cursorRow)
+        : emptyClaudeComposer(screen, cursorRow);
     };
-    let screen = await read();
+    let owned = await matchesScreen();
     if (!writeAttempted) {
-      if (!emptyClaudeComposer(screen)) {
+      if (!owned) {
         throw new PromptNotWrittenError('Claude 当前输入框不是空白，可能有人工草稿、/compact 或 slash 菜单；本条消息没有写入，请处理后重发。');
       }
       return;
     }
-    let owned = await ownedClaudeComposerWithWrap(screen, expectedDraft, final);
     const deadline = Date.now() + INPUT_ECHO_TIMEOUT_MS;
     while (!owned && Date.now() < deadline) {
       await delay(50);
-      screen = await read();
-      owned = await ownedClaudeComposerWithWrap(screen, expectedDraft, final);
+      owned = await matchesScreen();
     }
     if (!owned && backend.beginExpandedInput) {
       // 长草稿可能把输入框起始行滚出当前视口，而写入前的视口扩展可能未生效：
@@ -146,8 +149,7 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, colu
         const reflowDeadline = Date.now() + 1000;
         while (!owned && Date.now() < reflowDeadline) {
           await delay(50);
-          screen = await read();
-          owned = await ownedClaudeComposerWithWrap(screen, expectedDraft, final);
+          owned = await matchesScreen();
         }
       } finally {
         await restore?.();
@@ -214,9 +216,9 @@ export function pushClaudeFamilyBypassArgs(args: string[], permissionMode: Adapt
   );
 }
 
-const screenRows = (screen: string) => {
+const screenRows = (screen: string, cursorRow?: number) => {
   const rows = screen.replace(/\r/g, '').split('\n');
-  while (rows.length > 0 && rows[0]!.trim().length === 0) rows.shift();
+  while (cursorRow === undefined && rows.length > 0 && rows[0]!.trim().length === 0) rows.shift();
   while (rows.length > 0 && rows.at(-1)!.trim().length === 0) rows.pop();
   return rows;
 };
@@ -233,27 +235,36 @@ const emptyComposerLine = (lines: string[], index: number) => lines[index] === '
 const MODE_FOOTER_RE = /^(?:(?:⏵⏵|⏸) [a-z ]+ on\b|\? for shortcuts\b|paste again to expand\b)/;
 export function claudeModeFooterIndex(lines: string[]): number {
   const last = lines.at(-1) ?? '';
-  // Claude 2.1.351 的版本提示会短暂替换模式栏。
-  if (/^• updated to \d+\.\d+\.\d+ · \/changelog$/.test(last)) return lines.length - 1;
+  // 没有光标证据的画面只认已知页脚，包括替换模式栏的更新通知。
+  if (/^• (?:updated to \d+\.\d+\.\d+|\d+ new features?) · \/changelog$/.test(last)) return lines.length - 1;
   const footer = lines.length - (/^✔ /.test(last) || last === '✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code' ? 2 : 1);
   return MODE_FOOTER_RE.test(lines[footer] ?? '') ? footer : -1;
 }
-/**
- * 屏幕底部是当前的空输入框：分隔线、空的 ❯、同样的分隔线，之后可有最多两行自定义 statusLine，再接已识别的页脚。
- * 只认底部这一个框，历史里的 ❯、没提交的草稿、页脚之后的正文都不算。
- */
-function emptyComposerAtBottom(lines: string[]): boolean {
+// The verified tmux cursor is at the end of the last input row. Anchor the
+// box there even when Claude replaces the mode line with a transient notice.
+// Without that proof, a quoted box in history still needs a known footer.
+function composerBottom(lines: string[], cursorRow?: number): number {
   const footer = claudeModeFooterIndex(lines);
-  if (footer < 3) return false;
-  for (let statusRows = 0; statusRows <= 2; statusRows++) {
-    const border = footer - statusRows - 1;
-    if (border < 2 || !matchingClaudeComposerBorders(lines[border - 2], lines[border])
-      || !emptyComposerLine(lines, border - 1)) continue;
-    // A statusLine is display-only. Never skip a draft, menu, or confirmation
-    // while looking for the mode footer below the current composer.
-    return lines.slice(border + 1, footer).every(line => !/[❯›]|^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to (?:select|confirm)|Accessing workspace:|Quick safety check:|Security guide)\b/i.test(line));
+  const end = footer < 0 ? lines.length : footer;
+  const border = /^─{8,}$/;
+  let bottom = cursorRow === undefined ? footer - 1 : cursorRow + 1;
+  if (cursorRow === undefined) {
+    if (footer < 3) return -1;
+    while (bottom > footer - 3 && !border.test(lines[bottom]!)) bottom--;
   }
-  return false;
+  if (bottom < 2 || bottom >= end || !border.test(lines[bottom]!)) return -1;
+  // Up to two statusLine rows and, when the mode line is absent, one notice.
+  const status = lines.slice(bottom + 1, end);
+  if (status.length > (footer < 0 ? 3 : 2)) return -1;
+  if (status.some(line => /[❯›]|^─{8,}$|^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to (?:select|confirm)|Accessing workspace:|Quick safety check:|Security guide)\b/i.test(line))) return -1;
+  if (footer < 0 && status.some(line => /^\/[\w:-]+(?:\s|$)|\b(?:enter|esc|escape|confirm|select|approve|cancel|press|y\/n)\b|\?$/i.test(line))) return -1;
+  return bottom;
+}
+
+function emptyComposerAtBottom(lines: string[], cursorRow?: number): boolean {
+  const bottom = composerBottom(lines, cursorRow);
+  return bottom >= 2 && matchingClaudeComposerBorders(lines[bottom - 2], lines[bottom])
+    && emptyComposerLine(lines, bottom - 1);
 }
 
 function minimalComposer(lines: string[]): { observed: string; trailing: string[] } | undefined {
@@ -289,46 +300,40 @@ function ownedMinimalComposer(lines: string[], expected: string, final: boolean,
   return actualText === expectedText || !final && expectedText.startsWith(actualText);
 }
 
-function ownedComposerAtBottom(lines: string[], expected: string, final: boolean, rows = lines, wrapWidths?: number[]): boolean {
-  const footer = claudeModeFooterIndex(lines);
-  if (footer < 3) return false;
-  for (let statusRows = 0; statusRows <= 2; statusRows++) {
-    const bottom = footer - statusRows - 1;
-    if (bottom < 2 || !/^─{8,}$/.test(lines[bottom]!)) continue;
-    for (let top = bottom - 2; top >= 0; top--) {
-      if (!/^❯(?:\s|$)/.test(lines[top + 1] ?? '') || !matchingClaudeComposerBorders(lines[top], lines[bottom])) continue;
-      if (!lines.slice(bottom + 1, footer).every(line => !/[❯›]|^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to (?:select|confirm)|Accessing workspace:|Quick safety check:|Security guide)\b/i.test(line))) return false;
-      const draft = rows.slice(top + 1, bottom);
-      draft[0] = draft[0]!.replace(/^❯[  ]?/, '');
-      const nativeContinuationIndent = rows[top + 1]!.startsWith('❯ ');
-      if (nativeContinuationIndent) {
-        for (let index = 1; index < draft.length; index++) draft[index] = draft[index]!.replace(/^  /, '');
+function ownedComposerAtBottom(lines: string[], expected: string, final: boolean, rows = lines, wrapWidths?: number[], cursorRow?: number): boolean {
+  const bottom = composerBottom(lines, cursorRow);
+  for (let top = bottom - 2; top >= 0; top--) {
+    if (!/^❯(?:\s|$)/.test(lines[top + 1] ?? '') || !matchingClaudeComposerBorders(lines[top], lines[bottom])) continue;
+    const draft = rows.slice(top + 1, bottom);
+    draft[0] = draft[0]!.replace(/^❯[  ]?/, '');
+    const nativeContinuationIndent = rows[top + 1]!.startsWith('❯ ');
+    if (nativeContinuationIndent) {
+      for (let index = 1; index < draft.length; index++) draft[index] = draft[index]!.replace(/^  /, '');
+    }
+    let observed = draft.join('\n');
+    // These are renderer hints, not text that Dutydeck typed.
+    if (/^Try "[^"\r\n]+"$/.test(observed)) observed = '';
+    if (expected === '/compact' && observed === '/compact  <optional custom summarization instructions>') observed = '/compact';
+    // Only the soft-newline marker is presentation syntax. Spaces, tabs and
+    // hard newlines are semantic and must survive the comparison unchanged.
+    if (!final && observed === ' ') observed = '';
+    const actualText = canonical(observed), expectedText = canonical(expected);
+    const matches = (actual: string) => actual === expectedText || !final && (expectedText.startsWith(actual)
+      // A soft Enter can return before Claude paints the next blank row.
+      // Only this writer's exact trailing marker may stand for that pending
+      // newline during an intermediate read; final Enter never accepts it.
+      || expected.endsWith('\\\n') && actual === canonical(expected.slice(0, -1)));
+    // Intermediate reads may lag a chunk. The final Enter requires the
+    // complete owned draft: never an empty/prefix/suffix/paste-summary guess.
+    if (!(wrapWidths && nativeContinuationIndent && draft.length > 1) && matches(actualText)) return true;
+    if (wrapWidths && nativeContinuationIndent && draft.length > 1) {
+      const widths = wrapWidths.slice(top + 1, bottom);
+      const wrapColumn = (wrapWidths[top] ?? 0) - 2;
+      let wrapped = draft[0]!;
+      for (let index = 1; index < draft.length; index++) {
+        wrapped += (widths[index - 1]! >= wrapColumn ? '' : '\n') + draft[index];
       }
-      let observed = draft.join('\n');
-      // These are renderer hints, not text that Dutydeck typed.
-      if (/^Try "[^"\r\n]+"$/.test(observed)) observed = '';
-      if (expected === '/compact' && observed === '/compact  <optional custom summarization instructions>') observed = '/compact';
-      // Only the soft-newline marker is presentation syntax. Spaces, tabs and
-      // hard newlines are semantic and must survive the comparison unchanged.
-      if (!final && observed === ' ') observed = '';
-      const actualText = canonical(observed), expectedText = canonical(expected);
-      const matches = (actual: string) => actual === expectedText || !final && (expectedText.startsWith(actual)
-        // A soft Enter can return before Claude paints the next blank row.
-        // Only this writer's exact trailing marker may stand for that pending
-        // newline during an intermediate read; final Enter never accepts it.
-        || expected.endsWith('\\\n') && actual === canonical(expected.slice(0, -1)));
-      // Intermediate reads may lag a chunk. The final Enter requires the
-      // complete owned draft: never an empty/prefix/suffix/paste-summary guess.
-      if (!(wrapWidths && nativeContinuationIndent && draft.length > 1) && matches(actualText)) return true;
-      if (wrapWidths && nativeContinuationIndent && draft.length > 1) {
-        const widths = wrapWidths.slice(top + 1, bottom);
-        const wrapColumn = (wrapWidths[top] ?? 0) - 2;
-        let wrapped = draft[0]!;
-        for (let index = 1; index < draft.length; index++) {
-          wrapped += (widths[index - 1]! >= wrapColumn ? '' : '\n') + draft[index];
-        }
-        if (matches(canonical(wrapped))) return true;
-      }
+      if (matches(canonical(wrapped))) return true;
     }
   }
   return false;
@@ -368,19 +373,19 @@ export function ownedClaudeCompactMenu(screen: string): boolean {
 }
 
 /** Shared business/maintenance composer contract for Claude writers and driver guards. */
-export function ownedClaudeComposer(screen: string, expected: string, final = true, wrapWidths?: number[]): boolean {
-  const rows = screenRows(screen);
+export function ownedClaudeComposer(screen: string, expected: string, final = true, wrapWidths?: number[], cursorRow?: number): boolean {
+  const rows = screenRows(screen, cursorRow);
   const lines = rows.map(line => line.trim());
-  return ownedComposerAtBottom(lines, expected, final, rows, wrapWidths)
-    || ownedMinimalComposer(lines, expected, final, rows)
-    || expected === '/compact' && ownedClaudeCompactMenu(screen);
+  return ownedComposerAtBottom(lines, expected, final, rows, wrapWidths, cursorRow)
+    || cursorRow === undefined && (ownedMinimalComposer(lines, expected, final, rows)
+      || expected === '/compact' && ownedClaudeCompactMenu(screen));
 }
 
 /** Measure native physical rows before accepting hard newlines or full-width wraps. */
-export async function ownedClaudeComposerWithWrap(screen: string, expected: string, final = true): Promise<boolean> {
-  const rows = screenRows(screen);
+export async function ownedClaudeComposerWithWrap(screen: string, expected: string, final = true, cursorRow?: number): Promise<boolean> {
+  const rows = screenRows(screen, cursorRow);
   if (rows.length === 0) return false;
-  const synchronous = ownedClaudeComposer(screen, expected, final);
+  const synchronous = ownedClaudeComposer(screen, expected, final, undefined, cursorRow);
   if (synchronous && !expected.includes('\n')) return true;
   const nativeComposer = rows.some(row => row.startsWith('❯ '));
   if (!nativeComposer) return synchronous;
@@ -404,23 +409,23 @@ export async function ownedClaudeComposerWithWrap(screen: string, expected: stri
       }
       return width;
     });
-    return ownedClaudeComposer(screen, expected, final, widths);
+    return ownedClaudeComposer(screen, expected, final, widths, cursorRow);
   } finally {
     terminal.dispose();
   }
 }
 
-export function emptyClaudeComposer(screen: string): boolean {
-  const lines = screenLines(screen);
-  return emptyComposerAtBottom(lines) || emptyMinimalComposer(lines);
+export function emptyClaudeComposer(screen: string, cursorRow?: number): boolean {
+  const lines = screenRows(screen, cursorRow).map(line => line.trim());
+  return emptyComposerAtBottom(lines, cursorRow) || cursorRow === undefined && emptyMinimalComposer(lines);
 }
 
-function isComposerScreen(screen: string): boolean {
-  const lines = screenLines(screen);
+function isComposerScreen(screen: string, cursorRow?: number): boolean {
+  const lines = screenRows(screen, cursorRow).map(line => line.trim());
   const composerLine = (_line: string, index: number) => emptyComposerLine(lines, index);
   // Resuming long history can scroll the version banner out of capture-pane.
   // Accept only the complete current empty composer, never a lone historical prompt glyph.
-  const resumedComposer = emptyComposerAtBottom(lines);
+  const resumedComposer = emptyComposerAtBottom(lines, cursorRow);
   const choiceMenu = lines.some((line, index) => /^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to select)\b/i.test(line)
     && lines.slice(index + 1, index + 4).some(choice => /^❯\s+\S/.test(choice)));
   return lines.filter(composerLine).length === 1
@@ -504,7 +509,8 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
   let lastEnterAt = -Infinity;
   let screen = '';
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
-    screen = (await backend.readScreen());
+    let cursorRow: number | undefined;
+    screen = await backend.readScreen(row => { cursorRow = row; });
     const selection = trustSelection(screen, ctx.cwd);
     const trustScreen = selection !== undefined;
 
@@ -515,7 +521,7 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
     // The page can redraw while we poll. Never carry the authority granted
     // by an earlier render into a different or partially-rendered dialog.
     if (!trustScreen) {
-      if (isComposerScreen(screen)) return;
+      if (isComposerScreen(screen, cursorRow)) return;
       const dialog = blockingStartupDialog(screen);
       if (dialog) throw new Error(`Claude 启动停在“${dialog}”确认框，请在终端里选择后再发送任务。`);
       await delay(STARTUP_POLL_MS);

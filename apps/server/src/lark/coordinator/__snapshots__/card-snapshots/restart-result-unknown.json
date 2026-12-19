@@ -729,7 +729,7 @@
               }
             },
             "summary": {
-              "content": "Dutydeck 恢复：上一轮因服务重启中断，不确定是否做完"
+              "content": "失败 · 把登录修复推上去"
             }
           },
           "body": {
@@ -750,11 +750,10 @@
               },
               {
                 "tag": "markdown",
-                "element_id": "final_output",
-                "content": "**Dutydeck 恢复**：上一轮因服务重启中断，不确定是否做完。这一轮执行过 git push，可能已经对外生效，所以没有自动继续。需要在飞书原话题里处理：有「结果未知」提醒卡时用它，没有时在原任务卡上选择「在原对话继续」「重新执行」或「放弃」。",
-                "text_align": "left",
-                "text_size": "normal_v2",
-                "margin": "0px"
+                "element_id": "result_missing",
+                "content": "<text_tag color='orange'>结果不完整</text_tag>　Agent 未返回最终输出，可直接要求 Agent 总结本轮结论。",
+                "text_size": "normal",
+                "margin": "4px 0px"
               },
               {
                 "tag": "markdown",

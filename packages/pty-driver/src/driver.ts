@@ -2601,8 +2601,8 @@ export class PtyCliDriver implements AgentDriver {
     };
   }
 
-  private readSubmissionScreen(target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false): Promise<string> {
-    return readSubmissionScreen(this.submissionScreenHost, target, requireInputCursor, allowCompactHiddenCursor);
+  private readSubmissionScreen(target: SessionBackend & Partial<PtyLike>, requireInputCursor = false, allowCompactHiddenCursor = false, onCursor?: (row: number) => void): Promise<string> {
+    return readSubmissionScreen(this.submissionScreenHost, target, requireInputCursor, allowCompactHiddenCursor, onCursor);
   }
 
   private beginExpandedSubmissionInput(target: SessionBackend & Partial<PtyLike>, requestedColumns: number): Promise<() => Promise<void>> {
@@ -2678,11 +2678,11 @@ export class PtyCliDriver implements AgentDriver {
       // Input authorization always uses a fresh management read where the
       // backend offers one. Herdr ANSI is rendered before parsing, never
       // replaced by the asynchronous mirror.
-      readScreen: () => guarded(() => {
+      readScreen: onCursor => guarded(() => {
         if (this.adapter.id === 'codex' && (this.terminalWrites > 0 || !this.rawInputRecovered())) return '';
         return this.readSubmissionScreen(target,
           owner === 'maintenance-cleanup' || Boolean(submission.terminalWriteAttempted || submission.composerWritten),
-          owner === 'maintenance');
+          owner === 'maintenance', owner === 'turn' ? onCursor : undefined);
       }),
     };
     if (terminalScreens[target.kind].paneGeometry && target.getPaneSize) {

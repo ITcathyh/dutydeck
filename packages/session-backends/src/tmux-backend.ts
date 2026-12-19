@@ -497,9 +497,9 @@ export class TmuxBackend implements PersistentSessionBackend {
     return this.initialScreen?.data ?? null;
   }
 
-  async captureCurrentScreen(includeScrollback = false): Promise<string | null> {
+  async captureCurrentScreen(includeScrollback = false, onCursor?: (row: number) => void): Promise<string | null> {
     if (this.exited) return null;
-    if (includeScrollback) return this.captureSubmissionScreen(false);
+    if (includeScrollback) return this.captureSubmissionScreen(false, onCursor);
     try {
       return await runTmux(['capture-pane', '-p', '-J', '-t', this.sessionName]);
     } catch (error) {
@@ -508,11 +508,11 @@ export class TmuxBackend implements PersistentSessionBackend {
     }
   }
 
-  captureInputSubmissionScreen(): Promise<string | null> {
-    return this.captureSubmissionScreen(true);
+  captureInputSubmissionScreen(onCursor?: (row: number) => void): Promise<string | null> {
+    return this.captureSubmissionScreen(true, onCursor);
   }
 
-  private async captureSubmissionScreen(requireCursor: boolean): Promise<string | null> {
+  private async captureSubmissionScreen(requireCursor: boolean, onCursor?: (row: number) => void): Promise<string | null> {
     if (this.exited) return null;
     try {
       const cursorFormat = '#{cursor_y} #{cursor_flag} #{cursor_x}';
@@ -540,7 +540,7 @@ export class TmuxBackend implements PersistentSessionBackend {
       const suffix = `\n${marker} ${cursor}\n`;
       if (end < 0 || !full.endsWith(suffix)) return null;
       const physicalRow = full.slice(end + separator.length, -suffix.length);
-      return cleanTmuxSubmissionCapture(partial, full.slice(0, end + 1), requireCursor, { column: nativeCursorX, physicalRow });
+      return cleanTmuxSubmissionCapture(partial, full.slice(0, end + 1), requireCursor, { column: nativeCursorX, physicalRow }, onCursor);
     } catch (error) {
       this.warnCaught('captureSubmissionScreen', error);
       return null;

@@ -36,8 +36,8 @@ export interface AdapterSessionContext {
 /** 后端写接口的最小表面（PtyBackend/TmuxBackend 都满足） */
 export interface PtyLike {
   write(data: string): void | boolean | Promise<void | boolean>;
-  /** 当前已渲染的终端屏幕，供启动就绪和输入检查使用。 */
-  readScreen?(): string | Promise<string>;
+  /** 当前终端屏幕。能核实输入光标时，回调给出本次返回文本中从 0 起算的行号。 */
+  readScreen?(onCursor?: (row: number) => void): string | Promise<string>;
   /** Reserve a bounded input viewport before the first byte; returns the restore hook. */
   beginExpandedInput?(columns: number): Promise<() => Promise<void>>;
   sendText?(text: string): void | boolean | Promise<void | boolean>;

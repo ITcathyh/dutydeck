@@ -607,8 +607,9 @@ export class LarkCoordinatorDispatch {
     task.retryMaterialPrompt = materialPrompt;
     const initialState = resumeTask?.status === 'running' ? 'running' : 'queued';
     task.state = initialState;
+    const retry = resumeTask && this.state.runtime.getTaskManualRetry?.(session.id, resumeTask.id);
     task.events = resumeTask
-      ? await loadLarkTaskEvents(this.state.runtime, session.id, resumeTask.id, Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500))
+      ? await loadLarkTaskEvents(this.state.runtime, session.id, resumeTask.id, Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500), retry && (resumeTask.currentAttemptId ?? retry.attemptId))
       : [];
     if (!resumeTask) task.startedAt = Date.now();
     task.interruptRequested = false;
@@ -763,7 +764,7 @@ export class LarkCoordinatorDispatch {
       if (task.turn === currentTurn) task.requestUpdate = undefined;
     };
     this.state.turnCleanups.add(cleanup);
-    const finish = (state: 'completed' | 'failed' | 'interrupted' | 'cancelled') => {
+    const finish = (state: 'completed' | 'failed' | 'interrupted' | 'cancelled', attemptId?: string) => {
       if (settling || settled) return;
       settling = true;
       active = false;
@@ -773,7 +774,7 @@ export class LarkCoordinatorDispatch {
         if (runtimeTaskId) {
           try {
             const recentLimit = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500);
-            const persistedEvents = await loadLarkTaskEvents(this.state.runtime, session.id, runtimeTaskId, recentLimit);
+            const persistedEvents = await loadLarkTaskEvents(this.state.runtime, session.id, runtimeTaskId, recentLimit, retry && (attemptId ?? retry.attemptId));
             // 读事件期间用户可能已经重试；旧轮次不得改写新一轮的事件缓冲。
             if (turnObsolete()) return;
             // 自动批准（本会话允许、工作区规则）的标注只在内存里，重读的执行记录里没有，接回去。
@@ -831,7 +832,7 @@ export class LarkCoordinatorDispatch {
         } else if (record.status === 'completed' || record.status === 'failed' || record.status === 'interrupted' || record.status === 'cancelled') {
           const steering = (agentEvent.data as any)?.steering;
           if (record.status === 'completed' && steering?.outcome && task.steered !== steering.outcome) { task.steered = String(steering.outcome); task.steerNote = `${task.busySupplement ? '按补充当前任务处理。' : ''}${steeringOutcomeText(task.steered)}`; }
-          finish(record.status);
+          finish(record.status, agentEvent.attemptId ?? record.currentAttemptId ?? activeAttemptId);
         }
         return;
       }

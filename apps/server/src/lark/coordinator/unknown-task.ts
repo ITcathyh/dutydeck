@@ -115,7 +115,7 @@ export class LarkUnknownTaskRecovery {
       const saved = parseOptionalCardTask(mapping?.extra);
       const raw = mapping && saved?.runtime_task_id ? await store.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(appId, mapping.sessionId, saved.runtime_task_id, target))) : undefined;
       const notice = raw ? JSON.parse(raw) as LarkUnknownTaskNotice : undefined;
-      if (!mapping || !saved?.runtime_task_id || saved.app_id !== appId || saved.chat_id !== context.chatId || (saved.turn ?? 0) !== turn || notice?.messageId !== context.messageId) {
+      if (!mapping || !saved?.runtime_task_id || saved.app_id !== appId || saved.chat_id !== context.chatId || (saved.turn ?? 0) !== turn || notice?.messageId !== context.messageId || notice.closed) {
         return { type: 'warning', content: '此卡已失效，请在最新的卡片上操作' };
       }
       const card = { taskId, taskName: saved.task_name, turn, sessionId: mapping.sessionId };
