@@ -91,6 +91,7 @@ export type LarkTask = {
   /** 结果卡的整卡入参（不含 elements / 幂等键），供「运行验证」完成后原样重绘同一张卡。 */
   finalCardInput?: Record<string, unknown>;
   progressFrozen?: boolean;
+  progressUnupdatable?: boolean;
   interruptRequested?: boolean;
   requestUpdate?: (state: Exclude<LarkTaskState, 'interrupting'>, completed?: boolean) => Promise<void>;
   retryable?: boolean;

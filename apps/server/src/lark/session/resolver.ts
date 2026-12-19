@@ -444,7 +444,8 @@ export async function resolveLarkSession(
   scopeId: string,
   mappings: ChannelMappingRepository,
   launchOptions?: LarkLaunchOptions,
-  beforeStart?: () => Promise<LarkLaunchOptions>
+  beforeStart?: () => Promise<LarkLaunchOptions>,
+  startWithTask = false
 ): Promise<Session> {
   if (!config.defaultAgentId) throw new LarkServiceError('LARK_AGENT_CONFIG_REQUIRED', '机器人尚未配置默认 Agent，请在 Dutydeck 飞书设置的“Agent 与风险控制”中完成配置。', 409);
   if (!larkExecutionConfirmed(config)) throw new LarkServiceError('LARK_FULL_TRUST_CONFIRMATION_REQUIRED', '飞书无人值守任务尚未获得完全信任确认，请在 Dutydeck 飞书设置中确认后重试。', 409);
@@ -573,7 +574,7 @@ export async function resolveLarkSession(
       if (!hook.supported || !hook.installed || !hook.writable || hook.nativeReady === false) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', hook.reason ?? `Agent ${agentId} 尚未配置可写 Hook。`, 409);
     }
     const inheritModel = agentId === config.defaultAgentId && !launchOptions?.useAgentDefaults;
-    const session = await runtime.start({
+    const input = {
       ...(config.workspace ? { cwd: config.workspace } : {}),
       ...(inheritModel && config.defaultModel ? { model: config.defaultModel } : {}),
       ...(inheritModel && config.defaultReasoningEffort ? { reasoningEffort: config.defaultReasoningEffort } : {}),
@@ -583,7 +584,10 @@ export async function resolveLarkSession(
       permissionMode: larkPermissionMode(config),
       source: 'lark',
       sourceId
-    });
+    };
+    const session = startWithTask && !launchOptions && !automaticFallback && configuredAgent?.protocol === 'pty-cli'
+      && (configuredAgent.adapterId ?? configuredAgent.id) === 'claude-code'
+      ? await runtime.start(input, true) : await runtime.start(input);
     if (larkPermissionMode(config) !== 'full-trust' && !await larkApprovalSupported(runtime, session)) {
       await runtime.stop?.(session.id);
       throw larkApprovalUnsupported(config);

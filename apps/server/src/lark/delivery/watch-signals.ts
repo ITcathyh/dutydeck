@@ -64,7 +64,7 @@ export async function resolveWatchReceiver(config: ConfigRepository, bot: Stored
   if (listed) return { id: listed, type: listed.startsWith('on_') ? 'union_id' : 'open_id' };
   for (const row of await config.list?.('lark.app_creation.') ?? []) {
     const job = decode<{ id?: string; appId?: string }>(row.value);
-    if (job?.appId !== bot.appId || !job.id) continue;
+    if (job?.appId !== bot.appId || !job.id || row.key !== `lark.app_creation.${job.id}`) continue;
     const userId = decode<{ userId?: string }>(await config.get(`lark.app_creation_owner.${job.id}`))?.userId;
     if (userId) return { id: userId, type: 'user_id' };
   }

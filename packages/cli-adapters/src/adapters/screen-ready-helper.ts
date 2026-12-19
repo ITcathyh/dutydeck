@@ -86,6 +86,12 @@ const PATH_FOOTER = new RegExp(
   CODEX_WARNING_FOOTER.source +
   '$',
 );
+// Codex 0.177.3 adds fast after the reasoning effort on the model/path row.
+const CODEX_FAST_PATH_FOOTER = new RegExp(
+  '^gpt-\\d+(?:\\.\\d+)*(?:-[a-z0-9]+)* (?:default|none|minimal|low|medium|high|xhigh) fast · (?:\\/|~|…)[^\\s·]*' +
+  CODEX_WARNING_FOOTER.source + '$',
+  'i',
+);
 const DECORATION = /^[╰╯│╭╮─\-\s+=]+$|^\?\s+for\s+shortcuts$/i;
 
 // 信任页识别必须逐行锚定：同一屏里标题行（逐行锚定）和编号菜单行（›/❯ 开头的选项行）都出现，
@@ -110,7 +116,8 @@ export function isTrustPrompt(screen: string, cli: 'Codex' | 'TraeX'): boolean {
 }
 
 function isInitializedFooter(line: string, cli: 'Codex' | 'TraeX'): boolean {
-  return CONTEXT_FOOTER.test(line) || PATH_FOOTER.test(line) || (cli === 'Codex' && CODEX_WEEKLY_FOOTER.test(line));
+  return CONTEXT_FOOTER.test(line) || PATH_FOOTER.test(line)
+    || (cli === 'Codex' && (CODEX_WEEKLY_FOOTER.test(line) || CODEX_FAST_PATH_FOOTER.test(line)));
 }
 
 function codexDraftMatches(rows: string[], expected: string, boxColumns?: number): boolean {

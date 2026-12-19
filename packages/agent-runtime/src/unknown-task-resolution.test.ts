@@ -166,8 +166,13 @@ it.each((['failed', 'completed', 'retry', 'settle'] as const).flatMap(action =>
   await vi.waitFor(() => expect(h.runtime.inspectAgentQuiescence(h.session.id)).not.toBe('busy'));
   expect(h.runtime.inspectAgentQuiescence(h.session.id)).toBe('idle');
   h.succeed();
-  if (action === 'settle') await h.runtime.settleIdleAttempt(h.session.id, { taskId: h.first.id, decisionId: 'idle-settlement', outcome: 'failed', evidenceRefs: ['idle-screen'] }, owner);
-  else await h.runtime.resolveUnknownTask(h.session.id, await h.resolution(action), owner);
+  if (action === 'settle') {
+    const input = { taskId: h.first.id, decisionId: 'idle-settlement', outcome: 'failed' as const, evidenceRefs: ['idle-screen'] };
+    await expect(h.runtime.settleIdleAttempt(h.session.id, { ...input, attemptId: 'previous-attempt' }, owner))
+      .rejects.toMatchObject({ code: 'UNKNOWN_TASK_ALREADY_RESOLVED' });
+    expect(await h.status(h.first.id)).toBe('reconcile_required');
+    await h.runtime.settleIdleAttempt(h.session.id, input, owner);
+  } else await h.runtime.resolveUnknownTask(h.session.id, await h.resolution(action), owner);
   await vi.waitFor(async () => expect(await h.status(h.second.id)).toBe('completed'));
   if (action === 'retry') await vi.waitFor(async () => expect(await h.status(h.first.id)).toBe('completed'));
   else expect(await h.status(h.first.id)).toBe(action === 'settle' ? 'failed' : action);

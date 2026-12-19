@@ -19,6 +19,7 @@ export interface DriverCapabilities {
   persistentTerminal?: boolean;
   nativeFork?: boolean;
   remoteApproval?: boolean;
+  launchSystemPrompt?: boolean;
   permissionPosture: boolean;
   operations: readonly (keyof AgentDriver)[];
 }

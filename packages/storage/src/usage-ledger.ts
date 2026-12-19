@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { cachedStatement } from './statement-cache.js';
-import { codexTerminalUsageRefPrefix, usageCategories, usageUnknownModel, type UsageCap, type UsageCapScope, type UsageDimension, type UsageFilter, type UsageGroup, type UsageLedgerEntry, type UsageLedgerRepository, type UsageTaskPage, type UsageTaskRow, type UsageTotals } from '@dutydeck/shared';
+import { codexTerminalUsageRefPrefix, readUsageModelSplit, usageCategories, usageUnknownModel, type UsageCap, type UsageCapScope, type UsageDimension, type UsageFilter, type UsageGroup, type UsageLedgerEntry, type UsageLedgerRepository, type UsageTaskPage, type UsageTaskRow, type UsageTotals, type UsageTurnModelBreakdown } from '@dutydeck/shared';
 
 export function createUsageLedgerSchema(db: Database.Database): void {
   const categories = usageCategories.map(category => `'${category}'`).join(', ');
@@ -242,12 +242,38 @@ export function createUsageLedgerRepository(sqlite: Database.Database): UsageLed
       const { total } = sqlite.prepare(`SELECT COUNT(DISTINCT ${key}) AS total FROM usage_ledger ${sql}`).get(...values) as { total: number };
       const rows = sqlite.prepare(`SELECT ${key} AS task_id, MAX(COALESCE(root_session_id, session_id)) AS session_id, MAX(app_id) AS app_id, MAX(chat_id) AS chat_id,
         COALESCE(MAX(CASE WHEN root_task_id IS NULL THEN agent_id END), MAX(agent_id)) AS agent_id, COALESCE(MAX(CASE WHEN root_task_id IS NULL THEN origin END), MAX(origin)) AS origin,
-        json_group_array(DISTINCT model) AS models, MIN(recorded_at) AS first_recorded_at, MAX(recorded_at) AS last_recorded_at, SUM(CASE WHEN root_task_id IS NOT NULL THEN 1 ELSE 0 END) AS sub_step_entries, ${aggregates}
+        json_group_array(DISTINCT model) AS models, MIN(recorded_at) AS first_recorded_at, MAX(recorded_at) AS last_recorded_at, SUM(CASE WHEN root_task_id IS NOT NULL THEN 1 ELSE 0 END) AS sub_step_entries,
+        json_group_array(attempt_id) FILTER (WHERE usage_ref IS NOT NULL) AS usage_attempt_ids, ${aggregates}
         FROM usage_ledger ${sql} GROUP BY ${key} ORDER BY MAX(recorded_at) DESC, ${key} LIMIT ? OFFSET ?`).all(...values, page.limit, page.offset) as Array<LedgerRow & Record<string, any>>;
+      // Read the original turn evidence only for ledger entries on this filtered page. Take the first
+      // matching event, as a replay cannot replace the reading on an already booked attempt.
+      const attemptIds = rows.flatMap(row => JSON.parse(row.usage_attempt_ids) as string[]);
+      const splits = new Map<string, UsageTurnModelBreakdown[]>();
+      if (attemptIds.length) {
+        const readings = cachedStatement(sqlite, `SELECT COALESCE(l.root_task_id, l.task_id) AS rootTaskId, l.attempt_id AS attemptId,
+          l.cost_usd AS costUsd, l.cost_estimated AS costEstimated, e.data
+          FROM json_each(?) selected JOIN usage_ledger l ON l.attempt_id = selected.value
+          JOIN events e ON e.rowid = (SELECT turn.rowid FROM events turn INDEXED BY events_attempt_sequence
+            WHERE turn.attempt_id = l.attempt_id AND turn.session_id = l.session_id AND turn.task_id = l.task_id AND turn.type = 'status'
+              AND CASE WHEN json_valid(turn.data) THEN json_extract(turn.data, '$.state') = 'turn_usage'
+                AND json_extract(turn.data, '$.usageRef') = l.usage_ref END
+            ORDER BY turn.sequence LIMIT 1)
+          WHERE json_type(e.data, '$.byModel') IS NOT NULL ORDER BY l.recorded_at, l.attempt_id`)
+          .all(JSON.stringify(attemptIds)) as Array<{ rootTaskId: string; attemptId: string; costUsd: number | null; costEstimated: number; data: string }>;
+        for (const row of readings) {
+          const reading = JSON.parse(row.data) as { breakdown?: unknown; byModel?: unknown; partial?: unknown };
+          const split = { attemptId: row.attemptId, ...readUsageModelSplit(reading.breakdown, reading.byModel),
+            partial: reading.partial === true, costEstimated: row.costEstimated === 1, ...(row.costUsd !== null ? { costUsd: row.costUsd } : {}) };
+          const taskSplits = splits.get(row.rootTaskId);
+          if (taskSplits) taskSplits.push(split);
+          else splits.set(row.rootTaskId, [split]);
+        }
+      }
       return { total, tasks: rows.map(row => ({
         taskId: row.task_id, sessionId: row.session_id, ...(row.app_id ? { appId: row.app_id } : {}), ...(row.chat_id ? { chatId: row.chat_id } : {}),
         agentId: row.agent_id, origin: row.origin, models: (JSON.parse(row.models) as Array<string | null>).filter((model): model is string => model !== null).sort(),
-        firstRecordedAt: row.first_recorded_at, lastRecordedAt: row.last_recorded_at, subStepEntries: row.sub_step_entries ?? 0, ...totalsOf(row)
+        firstRecordedAt: row.first_recorded_at, lastRecordedAt: row.last_recorded_at, subStepEntries: row.sub_step_entries ?? 0, ...totalsOf(row),
+        ...(splits.has(row.task_id) ? { modelBreakdowns: splits.get(row.task_id) } : {})
       } satisfies UsageTaskRow)) };
     },
     async listCaps(): Promise<UsageCap[]> {

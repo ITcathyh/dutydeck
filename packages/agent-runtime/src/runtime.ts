@@ -854,7 +854,8 @@ export class DutydeckRuntime {
     const projection = this.repos.execution.getTaskExecutionState(taskId);
     if (!projection?.currentAttempt || projection.task.sessionId !== sessionId) return;
     const retry = [...projection.attempts].reverse().find(attempt => attempt.manualRetry);
-    if (retry) return { attemptId: retry.attemptId, createdAt: retry.createdAt, status: projection.task.status, updatedAt: projection.task.updatedAt };
+    if (retry?.manualRetry) return { attemptId: retry.attemptId, causeAttemptId: retry.manualRetry.causeAttemptId,
+      createdAt: retry.createdAt, status: projection.task.status, updatedAt: projection.task.updatedAt };
   }
   getTaskRecovery(id: string, taskId: string) {
     return this.recovery.getTaskRecovery(id, taskId);
@@ -994,7 +995,7 @@ export class DutydeckRuntime {
   confirmExecutionRecovery(id: string, raw: ExecutionRecoveryDecision, actor: ExecutionActor) {
     return this.recovery.confirmExecutionRecovery(id, raw, actor);
   }
-  settleIdleAttempt(id: string, input: { taskId: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] }, actor: ExecutionActor) {
+  settleIdleAttempt(id: string, input: { taskId: string; attemptId?: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] }, actor: ExecutionActor) {
     return this.recovery.settleIdleAttempt(id, input, actor);
   }
   inspectUnknownTask(id: string, taskId: string, target?: string): Promise<UnknownTaskFacts> {
@@ -1225,8 +1226,8 @@ export class DutydeckRuntime {
     return { runningTasks, restartBlockers: runningTasks - recoverableTasks, recoverableTasks };
   }
 
-  start(input: StartSessionInput): Promise<Session> {
-    return this.sessionStarter.start(input);
+  start(input: StartSessionInput, startWithTask = false): Promise<Session> {
+    return this.sessionStarter.start(input, startWithTask);
   }
 
   private kindForSource(source: Session['source']): SessionKindSpec | undefined {

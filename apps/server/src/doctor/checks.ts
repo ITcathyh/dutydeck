@@ -716,7 +716,7 @@ export interface LarkMemoryObservation {
 interface MemoryPoolState {
   pendingTurns?: Array<{ senderKind?: unknown } | null>;
   lastExtractionAt?: unknown;
-  running?: { startedAt?: unknown } | null;
+  running?: { kind?: unknown; startedAt?: unknown } | null;
   lastRun?: { ok?: unknown; error?: unknown } | null;
   migratedTo?: unknown;
 }
@@ -761,7 +761,7 @@ export function checkLarkMemory(observation: LarkMemoryObservation, now: Date): 
       const where = `${name}${pool === 'groups' ? '群共享池' : `聊天 ${pool}`}`;
       const human = (Array.isArray(state.pendingTurns) ? state.pendingTurns : []).filter(turn => turn?.senderKind !== 'bot').length;
       const startedAt = typeof state.running?.startedAt === 'string' ? Date.parse(state.running.startedAt) : Number.NaN;
-      const running = Number.isFinite(startedAt) && now.getTime() - startedAt < larkMemoryPipelineRules.staleRunningMs;
+      const running = state.running?.kind === 'extraction' && now.getTime() - startedAt < larkMemoryPipelineRules.staleRunningMs;
       const manual = bot.memoryAutoExtract === false;
       const lastSuccess = memoryTime(state.lastExtractionAt);
       if (!manual && !running && human >= larkMemoryPipelineRules.extractionTurns) {

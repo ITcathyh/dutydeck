@@ -128,13 +128,16 @@ describe('watch findings and notifications', () => {
     expect(h.send.mock.calls[1]?.[0]).toEqual(h.send.mock.calls[0]?.[0]);
     expect(h.findings().every(row => row.notifiedAt)).toBe(true);
   });
-  it('does not send recovered pending findings or a frozen notification to a former owner', async () => {
+  it('does not send recovered findings or resend an uncertain batch after the receiver changes', async () => {
     const h = fixture(); h.scope.signals = [signal()]; h.send.mockRejectedValueOnce(new Error('timeout'));
     await h.watch.run(); h.scope.signals = []; await h.watch.run();
     expect(h.send).toHaveBeenCalledTimes(1);
     h.scope.signals = [signal()]; h.send.mockRejectedValueOnce(new Error('timeout')); await h.watch.run();
-    h.scope.ownerId = 'ou_new'; await h.watch.run();
-    expect(h.send.mock.calls.at(-1)?.[0].ownerId).toBe('ou_new');
+    h.scope.ownerId = 'ou_new'; h.scope.signals.push(signal('new')); await h.watch.run();
+    expect(h.send).toHaveBeenCalledTimes(3);
+    expect(h.send.mock.calls.at(-1)?.[0]).toMatchObject({ ownerId: 'ou_new', text: expect.stringContaining('1 个新问题') });
+    expect(h.findings().find(finding => finding.objectId === 'task_1')).toMatchObject({ notificationUnknownAt: at });
+    expect(h.findings().find(finding => finding.objectId === 'new')).toMatchObject({ notifiedAt: at });
   });
   it('serializes overlapping runs', async () => {
     const h = fixture(); h.scope.signals = [signal()];
@@ -379,6 +382,12 @@ describe('watch direct messages rejected by Lark', () => {
     expect(h.rows.get(rejectedKey)).toBe('');
   });
 
+  it('clears the missing receiver marker when direct messages are turned off', async () => {
+    const h = fixture(); h.scope.ownerId = undefined; await h.watch.run();
+    h.scope.notify = false; await h.watch.run();
+    expect(checkWatchFindings(Object.fromEntries(h.rows)).level).toBe('ok');
+  });
+
   it('clears the marker when the receiver disappears, and does not rewrite it every run', async () => {
     const h = fixture(); h.scope.signals = [signal()]; h.send.mockRejectedValueOnce(rejection());
     await h.watch.run();
@@ -401,11 +410,14 @@ describe('watch direct messages rejected by Lark', () => {
   });
 
   it('drops the marker and sends right away when the receiver changes', async () => {
-    const h = fixture(); h.scope.signals = [signal()]; h.send.mockRejectedValueOnce(rejection());
+    const h = fixture(); h.scope.signals = [signal()]; h.scope.ownerId = 'creator'; h.scope.ownerIdType = 'user_id';
+    h.send.mockRejectedValueOnce(rejection());
     await h.watch.run();
-    h.scope.ownerId = 'ou_new'; await h.watch.run();
+    expect(checkWatchFindings(Object.fromEntries(h.rows)).detail).toContain('接收人类型 user_id，错误码 99991672');
+    h.scope.ownerId = 'ou_new'; h.scope.ownerIdType = 'open_id'; await h.watch.run(); await h.watch.run();
     expect(h.send).toHaveBeenCalledTimes(2);
-    expect(h.send.mock.calls[1]?.[0].ownerId).toBe('ou_new');
+    expect(h.send.mock.calls[1]?.[0]).toMatchObject({ ownerId: 'ou_new', ownerIdType: 'open_id' });
+    expect(h.findings()[0]?.notifiedAt).toBe(at);
     expect(h.rows.get(rejectedKey)).toBe('');
   });
 
@@ -443,7 +455,7 @@ describe('watch direct messages rejected by Lark', () => {
     expect(check.detail).toContain('巡检私信被飞书拒绝：应用 cli_test 缺 contact:user.employee_id:readonly');
     expect(checkWatchFindings({ [rejectedKey]: JSON.stringify({ ...JSON.parse(marker), scopes: [] }) }).detail).toContain('缺 所需权限');
     expect(checkWatchFindings({ [rejectedKey]: '', [WATCH_PREFIX + 'cli_other/rejected']: '{"since":"bad"}', [WATCH_PREFIX + 'cli_x/unreachable']: '' }).level).toBe('ok');
-    expect(checkWatchFindings({ [WATCH_PREFIX + 'cli_x/unreachable']: JSON.stringify({ since: at }) }).detail).toContain('加入允许名单会让机器人只对名单里的人开放');
+    expect(checkWatchFindings({ [WATCH_PREFIX + 'cli_x/unreachable']: JSON.stringify({ since: at }) }).detail).toContain('机器人的访问范围也会收窄');
     // 旧程序只按"键名 = 应用/指纹 且 schema 合法"读发现，被拒标记不会被当成发现。
     expect(readWatchFindings([{ key: rejectedKey, value: marker }, { key: rejectedKey, value: '' }])).toEqual([]);
   });

@@ -38,6 +38,7 @@ export const tasksQuery = (sessionId: string | undefined, { attempts, instance }
   retry: false,
   refetchInterval: query => {
     if (query.state.status === 'error') return false;
+    if (query.state.data?.some(task => task.deferredQuestionStatus === 'awaiting_answer' || task.deferredQuestionStatus === 'answer_received')) return 30_000;
     return attempts?.some(attempt => attempt.sessionId === sessionId && finishedTaskStatuses.includes(attempt.status)
       && !finishedTaskStatuses.includes(query.state.data?.find(task => task.id === attempt.taskId)?.status ?? '')) ? 5_000 : false;
   }

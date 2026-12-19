@@ -1,4 +1,4 @@
-import { isBackgroundFollowup } from '@dutydeck/shared';
+import { deferredQuestionLabels, isBackgroundFollowup } from '@dutydeck/shared';
 import type { HistoryTurnSummary, Session, Task } from '../api';
 import { isChildDiagnostic, toolCommand, toolDescription, type TimelineEvent, type TimelineSection } from './timeline';
 import { toolActionLabel, toolPresentation } from './tool-presentation';
@@ -12,6 +12,7 @@ export type ShareTone = 'done' | 'live' | 'waiting' | 'failed' | 'neutral';
 export type ShareStatus = { label: string; tone: ShareTone };
 
 export const turnStatusLabels: Record<string, string> = {
+  ...deferredQuestionLabels,
   completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断', unverified: '结果未确认',
   reconcile_required: '结果未确认', incomplete: '未完成', running: '执行中', queued: '排队中'
 };
@@ -30,6 +31,7 @@ export function shareStatus(session: Pick<Session, 'state' | 'archivedAt'>, turn
   }
   if (turnStatus === 'completed') return { label: '已完成', tone: 'done' };
   if (turnStatus === 'failed') return { label: '失败', tone: 'failed' };
+  if (turnStatus === 'awaiting_answer' || turnStatus === 'answer_received') return { label: deferredQuestionLabels[turnStatus], tone: 'waiting' };
   return { label: turnStatus ? turnStatusLabels[turnStatus] ?? '状态待确认' : '待开始', tone: 'neutral' };
 }
 
@@ -75,6 +77,7 @@ export function liveTurnFacts(sections: TimelineSection[], running: boolean): Tu
   const prompt = sections.find(isPrompt);
   const final = finalSection(sections);
   const activity = sections.find((section): section is Extract<TimelineSection, { kind: 'activity' }> => section.kind === 'activity');
+  const questionStatus = sections.find(section => section.deferredQuestionStatus)?.deferredQuestionStatus;
   const tools = activity?.groups.flatMap(group => group.events.filter(isTool)) ?? [];
   const spans = tools.flatMap((tool): ToolSpan[] => {
     const start = Date.parse(String(tool.data.startedAt ?? tool.timestamp));
@@ -86,7 +89,7 @@ export function liveTurnFacts(sections: TimelineSection[], running: boolean): Tu
   return {
     prompt: prompt?.kind === 'event' ? prompt.event.data.text : undefined,
     output: final?.event.data,
-    status: running ? 'running' : activity?.taskStatus ?? (final ? 'completed' : 'incomplete'),
+    status: running ? 'running' : questionStatus ?? activity?.taskStatus ?? (final ? 'completed' : 'incomplete'),
     startedAt: (prompt?.kind === 'event' ? prompt.event.timestamp : undefined) ?? activity?.startedAt ?? final?.event.timestamp,
     endedAt: running ? undefined : activity?.completedAt ?? final?.event.timestamp,
     toolCount: tools.length,
@@ -97,14 +100,14 @@ export function liveTurnFacts(sections: TimelineSection[], running: boolean): Tu
 }
 
 /** 用时：摘要带结束时间就用它，否则退回 task 的创建到更新。 */
-export function summaryTurnFacts(summary: HistoryTurnSummary, task?: Pick<Task, 'createdAt' | 'updatedAt'>): TurnFacts {
+export function summaryTurnFacts(summary: HistoryTurnSummary, task?: Pick<Task, 'createdAt' | 'updatedAt' | 'deferredQuestionStatus'>): TurnFacts {
   const origin = Date.parse(summary.timestamp);
   const activity = summary.activity && Number.isFinite(origin) ? summary.activity : undefined;
   return {
     prompt: summary.prompt.text,
     output: summary.output.text ? { text: summary.output.text } : undefined,
     outputTruncated: summary.output.truncated,
-    status: summary.status,
+    status: task?.deferredQuestionStatus ?? summary.status,
     startedAt: activity ? summary.timestamp : task?.createdAt ?? summary.timestamp,
     endedAt: activity?.endedAt ?? task?.updatedAt,
     toolCount: summary.toolCount,

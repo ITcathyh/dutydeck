@@ -18,6 +18,15 @@ describe('ActivityPanel 执行状态', () => {
     expect(screen.getByRole('status').textContent).toBe('这一轮的执行结果未确认。');
   });
 
+  it.each([['awaiting_answer', '待答复'], ['continued', '已继续'], ['expired', '已过期']] as const)(
+    'shows deferred question state %s on the original turn',
+    (deferredQuestionStatus, label) => {
+      const { container } = render(<ActivityPanel groups={groups} ongoing={false} taskStatus="cancelled" deferredQuestionStatus={deferredQuestionStatus} modelLabel="Codex"/>);
+      expect(container.querySelector('summary')!.textContent).toContain(label);
+      expect(container.textContent).not.toMatch(/已取消|未产生最终输出/);
+    }
+  );
+
   it('任务完成后默认收起工作过程，且支持通过属性与用户操作展开', () => {
     const completedGroups: TimelineActivityGroup[] = [
       { id: 'g1', label: '步骤1', startedAt: '2026-09-25T00:00:00.000Z', events: [{ id: 'e1', sequence: 1, type: 'tool_call', timestamp: '', data: { name: 'read' } }] },

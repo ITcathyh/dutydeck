@@ -22,6 +22,7 @@ export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvid
     capabilities(agent) {
       const remoteApproval = !!agent && supportsRemoteApproval({ ...agent, protocol: 'pty-cli' });
       return { persistentTerminal: true, permissionPosture: true, nativeFork: !!agent && supportsNativeFork(agent), remoteApproval,
+        launchSystemPrompt: Boolean(options?.systemPrompt && (agent?.adapterId ?? agent?.id) === 'claude-code'),
         operations: ['compact', 'checkpoint', 'canRecoverTurn', 'recover', 'isIdle', 'quiescence', 'hasBackgroundWork', 'backgroundWorkCleared',
           'confirmTranscriptSource', 'idleCpuProof', 'beginIdleCpuRetirement', 'prepareForIdleRetirement',
           'prepareForDaemonShutdown', 'drainExitedOutput', 'canDiscardUnacquiredStart', 'isDetachedForShutdown', 'processIds', 'isStopped',

@@ -146,6 +146,9 @@ export class LarkInboundStartup {
     const accepted = this.parts.runner.readAcceptedTurn(request, taskId);
     const runtimeTask = accepted.task;
     if (runtimeTask && !['running', 'queued'].includes(runtimeTask.status)) return;
+    // During retry, reconciliation first moves the mapping and clears the previous attempt's result receipt.
+    const retry = runtimeTask && this.state.runtime.getTaskManualRetry?.(sessionId, taskId);
+    if (retry && saved?.runtime_task_id === taskId && retry.attemptId !== saved.retry_attempt_id) return;
     if (!mappingMatches) {
       this.state.log.warn({ appId: config.appId, messageId: id, turn, taskId }, '飞书入站记录与卡片归属不符，等待核对');
       return false;

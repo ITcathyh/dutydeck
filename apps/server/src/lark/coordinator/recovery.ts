@@ -110,6 +110,7 @@ export class LarkCoordinatorRecovery {
     const inspection = await this.state.runtime.inspectExecutionRecovery!(sessionId, larkRecoveryOwner);
     const attempt = inspection.tasks.find(item => item.taskId === taskId)?.attempt;
     if (!attempt) throw new Error('原任务记录不存在。');
+    if (this.state.runtime.getTaskManualRetry?.(sessionId, taskId)) throw new Error('原执行已被重试，请按最新的提醒核对。');
     if (attempt.state === 'settled') return;
     try {
       await this.state.runtime.confirmExecutionRecovery!(sessionId, { runId: inspection.runId, taskId, attemptId: attempt.attemptId, expectedRevision: attempt.revision,
@@ -118,7 +119,7 @@ export class LarkCoordinatorRecovery {
       // 会话的驱动还连着（没重启过）：账本把它算作没停下的进程。驱动确认空闲时改由运行时按空闲收口，否则照旧报错。
       const settleIdle = this.state.runtime.settleIdleAttempt;
       if (!settleIdle || (error as { code?: unknown }).code !== 'SESSION_RESOURCE_BLOCKED') throw error;
-      await settleIdle.call(this.state.runtime, sessionId, { taskId, decisionId, outcome, evidenceRefs: [evidence] }, larkRecoveryOwner);
+      await settleIdle.call(this.state.runtime, sessionId, { taskId, attemptId: attempt.attemptId, decisionId, outcome, evidenceRefs: [evidence] }, larkRecoveryOwner);
     }
   }
 

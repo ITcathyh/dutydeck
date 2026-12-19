@@ -2,7 +2,7 @@ import type { AgentConfig, AgentEvent, ExecutionActor, ExecutionRecoveryDecision
 
 export interface LarkSessionControl {
   trackMatterSession?(sessionId: string, input: import('@dutydeck/shared').MatterSessionInput): Promise<void>;
-  start(input: { nativeForkSessionId?: string; agentId: string; cwd?: string; model?: string; reasoningEffort?: string; permissionMode?: PermissionMode; workspaceMode?: 'shared' | 'worktree'; source?: string; sourceId?: string }): Promise<Session>;
+  start(input: { nativeForkSessionId?: string; agentId: string; cwd?: string; model?: string; reasoningEffort?: string; permissionMode?: PermissionMode; workspaceMode?: 'shared' | 'worktree'; source?: string; sourceId?: string }, startWithTask?: boolean): Promise<Session>;
   resume?(id: string): Promise<Session>;
   /** 空闲时切换会话的模型 / 思考强度 / 名称；与 Web 的 PATCH /api/sessions/:id/config、/name 调同一组方法。 */
   setModel?(id: string, model: string): Promise<Session>;
@@ -88,7 +88,7 @@ export type LarkRuntimeReliability = {
   isRiskContinuation?(sessionId: string, taskId?: string): boolean;
   riskContinuationReady?(sessionId: string, approval?: { queued: boolean; expiresAt: number }): boolean | Promise<boolean>;
   inspectAgentQuiescence?(sessionId: string): 'idle' | 'busy' | 'unknown';
-  settleIdleAttempt?(sessionId: string, input: { taskId: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] },
+  settleIdleAttempt?(sessionId: string, input: { taskId: string; attemptId?: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] },
     actor: { kind: 'installation_owner'; id: 'installation_owner' }): Promise<unknown>;
 };
 

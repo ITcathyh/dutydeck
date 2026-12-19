@@ -27,11 +27,12 @@ const harness = async (kind: 'ask' | 'permission' | 'plan' = 'ask') => {
   const update = vi.fn(async () => ({}));
   const seed = vi.fn(async (_record: LarkInteraction) => undefined);
   const warn = vi.fn();
+  const confirmationAvailable = vi.fn(async () => true);
   const runtime = { getTasks: async () => [{ id: record.taskId, status: kind === 'plan' ? 'completed' : 'running', createdAt: new Date().toISOString() }],
     getPendingPermissions: async () => [permission], resolvePermission: vi.fn(async () => true) } as unknown as LarkRuntime;
   const make = () => {
     const workflow = new LarkWorkflowInteractions(repos.config, runtime, { update } as unknown as LarkCardService, undefined, async () => true,
-      { onConfirmation: seed, onPlanDecision: seed, confirmationAvailable: async () => true, log: { warn } });
+      { onConfirmation: seed, onPlanDecision: seed, confirmationAvailable, log: { warn } });
     Object.defineProperty(workflow, 'boot', { value: 'boot_one' });
     cleanups.push(() => workflow.close());
     return workflow;
@@ -39,7 +40,7 @@ const harness = async (kind: 'ask' | 'permission' | 'plan' = 'ask') => {
   const response = { appId: record.appId, chatId: record.event.chatId, actorId: 'ou_owner', requestId: record.id,
     action: kind === 'ask' ? 'answer' as const : kind === 'plan' ? 'plan_approve' as const : 'approve' as const,
     answer: '确认', callback: true, deferClose: true, cardId: record.cardId, generation: record.boot };
-  return { workflow: make(), make, repos, record, key, update, seed, warn, runtime, response };
+  return { workflow: make(), make, repos, record, key, update, seed, warn, runtime, response, confirmationAvailable };
 };
 
 it.each(['ask', 'permission', 'plan'] as const)('returns the %s Toast with persisted outcome and closes only after 1000ms', async kind => {
@@ -63,7 +64,18 @@ it('expires a delivered durable confirmation by timer at its deadline instead of
   await vi.advanceTimersByTimeAsync(2_001);
   expect((await h.workflow.list(h.record.appId))[0]).toMatchObject({ state: 'expired', timedOutAt: expect.any(String), cardClosedAt: expect.any(String) });
   expect(h.update).toHaveBeenCalledOnce();
-  expect(h.update.mock.calls[0]![0]).toMatchObject({ statusLabel: '已过期', elements: [{ tag: 'markdown', content: '已过期，未执行' }] });
+  expect(h.update.mock.calls[0]![0]).toMatchObject({ statusLabel: '已过期', elements: [
+    { tag: 'markdown', content: '继续吗？' },
+    { tag: 'markdown', content: expect.stringContaining('在原对话 @机器人发一条新消息') }
+  ] });
+  expect(h.seed).not.toHaveBeenCalled();
+});
+
+it('returns that the question ended when authority is lost before continuation', async () => {
+  const h = await harness();
+  h.confirmationAvailable.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await expect(h.workflow.respond(h.response)).rejects.toMatchObject({ code: 'LARK_CONFIRMATION_ENDED', message: '已结束，未执行' });
+  expect((await h.workflow.list(h.record.appId))[0]).toMatchObject({ state: 'expired' });
   expect(h.seed).not.toHaveBeenCalled();
 });
 

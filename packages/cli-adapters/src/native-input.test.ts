@@ -9,6 +9,10 @@ const traexVariants = JSON.parse(readFileSync(new URL('./fixtures/traex-startup/
 const traexDraft = (text: string) => traexReady.replace('❯ Find and fix a bug in @filename', `❯ ${text}`);
 const codexFrames = JSON.parse(readFileSync(new URL('./fixtures/codex-startup/0.177.3-composer.json', import.meta.url), 'utf8')) as Record<'clean' | 'draft' | 'menu' | 'wrapped' | 'folded', string>;
 const codexHint = 'Ask Codex to do anything';
+const codexFastFooter = 'GPT-6.2-Astra default fast · /fixture/repo';
+const withCodexFastFooter = (screen: string) => screen.replace('gpt-5 default · /fixture/repo', codexFastFooter);
+const codexFastScreen = withCodexFastFooter(codexFrames.clean);
+const codexXhighFastScreen = codexFastScreen.replace('default fast', 'xhigh fast');
 const codexDialog = ['A command needs permission to run', '› 1. Yes, proceed (y)',
   '  2. No, tell Codex what to do differently', 'Press enter to confirm or esc to cancel'].join('\n');
 const codexWarning = codexFrames.clean.replace('← for agents · ? for shortcuts', '⚠ 2 warnings · f2 to view');
@@ -54,7 +58,29 @@ it.each(['codex', 'traex'])('%s pastes one normalized message and preserves Unic
   } finally { vi.useRealTimers(); }
 });
 
-it.each([codexFrames.clean, codexWarning, ready])('Codex accepts a complete active composer during startup', async screen => {
+it('recognizes complete Codex fast footers after incomplete startup frames', () => {
+  const screens = [
+    codexFastScreen.replace(codexFastFooter, ''),
+    codexFastScreen.replace(codexFastFooter, 'GPT-6.2-Astra default fast ·'),
+    codexFastScreen,
+    codexXhighFastScreen,
+  ];
+  expect(screens.map(screen => isInputReady(screen, 'Codex'))).toEqual([false, false, true, true]);
+  expect(isInputReady(`› ${codexHint}\n${codexFastFooter}  ⚠ 1 warning · f2 to view`, 'Codex')).toBe(true);
+  expect(isInputReady(`❯ Ask TraeCode CLI\n${codexFastFooter}`, 'TraeX')).toBe(false);
+});
+
+it.each([
+  'custom-model default fast · /fixture/repo',
+  'GPT-6.2-Astra unknown fast · /fixture/repo',
+  'GPT-6.2-Astra default turbo · /fixture/repo',
+  'GPT-6.2-Astra default fast · /fixture/repo · unknown control',
+  'GPT-6.2-Astra default fast · /fixture/repo ⚠ 1 warning · f3 to view',
+])('Codex rejects an unrecognized fast footer: %s', footer => {
+  expect(isInputReady(codexFastScreen.replace(codexFastFooter, footer), 'Codex')).toBe(false);
+});
+
+it.each([codexFrames.clean, codexWarning, ready, codexFastScreen, codexXhighFastScreen])('Codex accepts a complete active composer during startup', async screen => {
   const write = vi.fn();
   await createCliAdapter('codex').prepareInput!({ readScreen: () => screen, write }, { sessionId: 'fixture' });
   expect(write).not.toHaveBeenCalled();
@@ -74,6 +100,12 @@ it.each([
   ['only the upper rule', codexNoBottom],
   ['mismatched rules', codexMismatched],
   ['nonempty boxed draft', codexFrames.folded],
+  ['a mismatched border above a fast footer', withCodexFastFooter(codexMismatched)],
+  ['a draft above a fast footer', withCodexFastFooter(codexFrames.draft)],
+  ['a slash command picker above a fast footer', withCodexFastFooter(codexFrames.menu)],
+  ['pending startup with a fast footer', `Resuming session…\n${codexFastScreen}`],
+  ['an approval above a fast footer', `${codexDialog}\n${codexFastScreen}`],
+  ['working status with a fast footer', `Working (esc to interrupt)\n${codexFastScreen}`],
 ])('Codex aborts without writing when it sees %s before paste', async (_kind, screen) => {
   const readScreen = vi.fn(() => screen);
   const write = vi.fn(), pasteText = vi.fn(), sendSpecialKeys = vi.fn();
@@ -94,10 +126,11 @@ it.each([
   ['a short hard break preserved exactly', 'foo\nbar', boxedDraft('foo\nbar')],
   ['folded large paste', foldedPrompt, codexFrames.folded],
   ['an ordinary numbered list in the legacy composer', legacyList, ready.replace(codexHint, legacyList.replaceAll('\n', '\n  '))],
-])('Codex rechecks its complete draft and submits once with %s', async (_kind, prompt, paintedDraft) => {
+  ['a multiline draft above a fast footer', 'foo\nbar', withCodexFastFooter(boxedDraft('foo\nbar')), codexFastScreen],
+])('Codex rechecks its complete draft and submits once with %s', async (_kind, prompt, paintedDraft, initialScreen = codexFrames.clean) => {
   vi.useFakeTimers();
   try {
-    let screen = codexFrames.clean;
+    let screen = initialScreen;
     const actions: string[] = [];
     const pending = createCliAdapter('codex').writeInput({
       readScreen() { actions.push('read'); return screen; },
@@ -125,10 +158,11 @@ it.each([
   ['legacy folder trust options above a stale footer', legacyTrustChoices, ready.replace(codexHint, legacyTrustChoices.replaceAll('\n', '\n  '))],
   ['legacy numbered choices with native confirmation controls', `${legacyList}\nenter confirm · esc cancel`,
     ready.replace(codexHint, `${legacyList.replaceAll('\n', '\n  ')}\n  enter confirm · esc cancel`)],
-])('Codex preserves the pane without Enter or repaste when it sees %s after paste', async (_kind, prompt, paintedDraft) => {
+  ['a changed draft above a fast footer', 'foo\nbar', withCodexFastFooter(boxedDraft('foo\nbar edited')), codexFastScreen],
+])('Codex preserves the pane without Enter or repaste when it sees %s after paste', async (_kind, prompt, paintedDraft, initialScreen = codexFrames.clean) => {
   vi.useFakeTimers();
   try {
-    const readScreen = vi.fn().mockReturnValueOnce(codexFrames.clean).mockReturnValue(paintedDraft);
+    const readScreen = vi.fn().mockReturnValueOnce(initialScreen).mockReturnValue(paintedDraft);
     const write = vi.fn(), pasteText = vi.fn(), sendSpecialKeys = vi.fn();
     const pending = expect(createCliAdapter('codex').writeInput({ readScreen, write, pasteText, sendSpecialKeys }, prompt))
       .rejects.toMatchObject({ name: 'DriverRecoveryError', code: 'DRIVER_INPUT_UNCONFIRMED' });

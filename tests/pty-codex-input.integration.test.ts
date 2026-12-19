@@ -12,6 +12,7 @@ import { PtyCliDriver } from '../packages/pty-driver/src/driver.js';
 
 const frames = JSON.parse(readFileSync(new URL('../packages/cli-adapters/src/fixtures/codex-startup/0.177.3-composer.json', import.meta.url), 'utf8')) as Record<'clean' | 'draft' | 'menu', string>;
 const nativeSession = '11111111-1111-4111-8111-111111111111';
+const activePane = [false, undefined]; // No scrollback or cursor callback for Codex.
 const turn = 'turn-fixture';
 const jsonl = (entry: unknown) => JSON.stringify(entry) + '\n';
 const nativeEvent = (type: string, data = {}) => ({
@@ -70,7 +71,7 @@ it('requires a native receipt and reads the active pane again for a later send',
   const h = await fixture();
   const task = await h.runtime.dispatch(h.session.id, 'large multiline example 123456789\n'.repeat(100));
   await vi.waitFor(() => expect(h.keys.mock.calls).toEqual([['Enter']]), { timeout: 6000 });
-  expect(h.capture.mock.calls).toEqual([[false], [false], [false]]);
+  expect(h.capture.mock.calls).toEqual([activePane, activePane, activePane]);
   expect(h.paste).toHaveBeenCalledOnce();
   expect(h.write).not.toHaveBeenCalled();
   expect(h.repos.execution.getTaskExecution(task.id)?.currentAttempt?.submissionState).toBe('intent_recorded');
@@ -93,7 +94,7 @@ it('requires a native receipt and reads the active pane again for a later send',
     state: 'settled', outcome: 'failed', submissionState: 'intent_recorded',
     settlement: { kind: 'not_submitted', submissionId: rejected.submission!.submissionId },
   });
-  expect(h.capture.mock.calls).toEqual([[false], [false], [false], [false]]);
+  expect(h.capture.mock.calls).toEqual([activePane, activePane, activePane, activePane]);
   expect(h.paste).toHaveBeenCalledOnce();
   expect(h.keys.mock.calls).toEqual([['Enter']]);
   expect(h.kill).not.toHaveBeenCalled();
@@ -106,7 +107,7 @@ it.each(['paste', 'Enter'])('leaves the Codex attempt unconfirmed when the backe
   const task = await h.runtime.send(h.session.id, 'exercise backend rejection');
   expect(task.status).toBe('reconcile_required');
   expect(h.paste.mock.calls).toEqual([[expect.stringContaining('exercise backend rejection')]]);
-  expect(h.capture.mock.calls).toEqual(operation === 'paste' ? [[false], [false]] : [[false], [false], [false]]);
+  expect(h.capture.mock.calls).toEqual(operation === 'paste' ? [activePane, activePane] : [activePane, activePane, activePane]);
   expect(h.keys.mock.calls).toEqual(operation === 'paste' ? [] : [['Enter']]);
   expect(h.write).not.toHaveBeenCalled();
   expect(h.kill).not.toHaveBeenCalled();
@@ -127,7 +128,7 @@ it.each([true, false])('keeps a pasted turn awaiting reconciliation when a picke
     submissionState: 'intent_recorded', reconcileReason: { code: 'DRIVER_INPUT_UNCONFIRMED' },
   });
   expect(h.repos.execution.getTaskExecution(queued.id)?.task.status).toBe('queued');
-  expect(h.capture.mock.calls).toEqual(capturePane ? [[false], [false], [false]] : []);
+  expect(h.capture.mock.calls).toEqual(capturePane ? [activePane, activePane, activePane] : []);
   expect(h.paste).toHaveBeenCalledOnce();
   expect(h.keys).not.toHaveBeenCalled();
   expect(h.write).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { executionTaskId } from '@dutydeck/storage/helpers';
-import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, type UsageCap, type UsageCapScope, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage } from '@dutydeck/shared';
+import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, readUsageModelSplit, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, type UsageCap, type UsageCapScope, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage, type UsageTokens } from '@dutydeck/shared';
 import { isLarkPerGroupMemoryPool, larkMemoryScopeOfPool } from '../memory/scope.js';
 
 export type { UsageReportQuery, UsageSummaryWindow } from '@dutydeck/shared';
@@ -89,24 +89,25 @@ export function withExtraPricing(base: UsagePricing, json?: string): UsagePricin
   };
 }
 
-interface Tokens { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
 /** Claude Code 会在型号后加 [1m]；Bedrock / Vertex 的型号带区域与厂商前缀、-v1:0 / @日期 后缀。统一成官方 API 型号名再匹配。 */
 function normalizeModelName(model: string | undefined) {
   const name = (model ?? '').trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
   const claude = name.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, '');
   return claude.startsWith('claude-') ? claude.replace(/-v\d+(?::\d+)?$/, '').replace(/@(\d{8})$/, '-$1') : name;
 }
-function matchesModel(name: string, prefix: string) {
+function matchesModel(name: string, prefix: string, strictModel = false) {
   if (name === prefix) return true;
   if (!name.startsWith(`${prefix}-`)) return false;
-  return !prefix.startsWith('claude-') || /^-(?:\d{8}|latest)$/.test(name.slice(prefix.length));
+  const suffix = name.slice(prefix.length);
+  if (prefix.startsWith('claude-')) return /^-(?:\d{8}|latest)$/.test(suffix);
+  return !strictModel || /^-\d{4}-\d{2}-\d{2}$/.test(suffix);
 }
-function priceSelection(pricing: UsagePricing, model: string | undefined, provider = 'unknown') {
+function priceSelection(pricing: UsagePricing, model: string | undefined, provider = 'unknown', strictModel = false) {
   const name = normalizeModelName(model);
   const matchesProvider = (rate: z.infer<typeof rateSchema>) => !rate.provider || rate.provider.toLowerCase() === provider.toLowerCase();
-  const matched = pricing.models.filter(entry => matchesProvider(entry) && matchesModel(name, entry.match.toLowerCase())).sort((a, b) => b.match.length - a.match.length)[0];
+  const matched = pricing.models.filter(entry => matchesProvider(entry) && matchesModel(name, entry.match.toLowerCase(), strictModel)).sort((a, b) => b.match.length - a.match.length)[0];
   const builtin = pricing.source === 'builtin';
-  const rate = matched ?? (!builtin && matchesProvider(pricing.default) ? pricing.default : undefined);
+  const rate = matched ?? (!strictModel && !builtin && matchesProvider(pricing.default) ? pricing.default : undefined);
   const pricingSource: UsageLedgerEntry['pricingSource'] = matched ? (builtin && !overlayEntries.has(matched) ? 'builtin_model' : 'custom_model') : rate ? 'custom_default' : 'unmatched';
   // Include the actual table in the hash: editing prices without a version bump
   // still leaves a distinct durable provenance key.
@@ -128,11 +129,13 @@ export function isRuntimeModelAlias(model: string): boolean {
   return /^[a-z]+$/.test(normalizeModelName(model));
 }
 
-export function estimateCostUsd(pricing: UsagePricing, model: string | undefined, tokens: Tokens, provider?: string): number | undefined {
-  const { rate } = priceSelection(pricing, model, provider);
+function costAtRate(rate: UsagePricing['default'] | undefined, tokens: UsageTokens): number | undefined {
   if (!rate || (tokens.cacheWriteTokens ?? 0) > 0 && rate.cacheWritePerMTok === undefined) return undefined;
   return ((tokens.inputTokens ?? 0) * rate.inputPerMTok + (tokens.cacheReadTokens ?? 0) * rate.cachedInputPerMTok
     + (tokens.outputTokens ?? 0) * rate.outputPerMTok + (tokens.cacheWriteTokens ?? 0) * (rate.cacheWritePerMTok ?? 0)) / 1_000_000;
+}
+export function estimateCostUsd(pricing: UsagePricing, model: string | undefined, tokens: UsageTokens, provider?: string): number | undefined {
+  return costAtRate(priceSelection(pricing, model, provider).rate, tokens);
 }
 
 /** 会话累计读数与上一次求差；读数变小说明 Agent 进程重启、累计从零开始，本次读数整体就是增量。 */
@@ -147,12 +150,12 @@ export interface UsageReading {
   /** ACP Agent 自己报告的当前型号（会话状态里的 currentModelId，如 codex 的 gpt-x[xhigh]）；任务、会话、Agent 都没配型号时才采用。 */
   runtimeModel?: unknown;
   usageRef?: unknown; breakdown?: Record<string, unknown>; cost?: { amount?: unknown; currency?: unknown };
-  /** 终端模式 Claude：一轮里有多个型号时，breakdown 总量按型号的拆分（每个型号按自己的单价估算）；model 缺省的组用任务型号。 */
-  byModel?: Array<{ model?: unknown; breakdown?: Record<string, unknown> }>;
+  /** 终端模式 Claude：原生数据按型号拆分的 token 读数，须与 breakdown 总量核对。 */
+  byModel?: unknown;
   /** 终端模式 Claude：本轮有部分用量读不到（子代理文件读失败或格式不认识），已读到的 token 只是下限，费用记为未知。 */
   partial?: unknown;
 }
-type Measured = Pick<UsageLedgerEntry, keyof Tokens | 'costUsd' | 'costEstimated' | 'dataStatus' | 'cumulativeCostUsd' | 'usageRef' | 'pricingSource' | 'pricingVersion' | 'pricingMatch' | 'unpricedReason'>;
+type Measured = Pick<UsageLedgerEntry, keyof UsageTokens | 'costUsd' | 'costEstimated' | 'dataStatus' | 'cumulativeCostUsd' | 'usageRef' | 'pricingSource' | 'pricingVersion' | 'pricingMatch' | 'unpricedReason'>;
 
 /**
  * 读数换算成一条记录的用量：token 只在这个 usageRef 第一次出现时计入（本轮增量直接累加）；
@@ -162,24 +165,24 @@ export function measureUsage(input: { reading?: UsageReading; freshTokens: boole
   const { reading } = input;
   const usageRef = typeof reading?.usageRef === 'string' ? reading.usageRef : undefined;
   const breakdown = input.freshTokens && usageRef && reading?.breakdown && typeof reading.breakdown === 'object' ? reading.breakdown : undefined;
-  const tokensOf = (source: Record<string, unknown>): Tokens => ({
-    inputTokens: finite(source.inputTokens), outputTokens: finite(source.outputTokens),
-    cacheReadTokens: finite(source.cachedReadTokens), cacheWriteTokens: finite(source.cachedWriteTokens)
-  });
-  const tokens: Tokens = breakdown ? tokensOf(breakdown) : {};
-  const groups = breakdown && Array.isArray(reading?.byModel) && reading.byModel.length > 1
-    ? reading.byModel.filter(group => group?.breakdown && typeof group.breakdown === 'object').map(group => ({
-      model: typeof group.model === 'string' && group.model.trim() ? group.model.trim() : input.model, tokens: tokensOf(group.breakdown!) }))
-    : undefined;
+  const split = breakdown && reading?.byModel !== undefined ? readUsageModelSplit(breakdown, reading.byModel) : undefined;
+  const count = (value: unknown) => split && !Number.isSafeInteger(value) ? undefined : finite(value);
+  const tokens: UsageTokens = breakdown ? {
+    inputTokens: count(breakdown.inputTokens), outputTokens: count(breakdown.outputTokens),
+    cacheReadTokens: count(breakdown.cachedReadTokens), cacheWriteTokens: count(breakdown.cachedWriteTokens)
+  } : {};
   const hasTokens = Object.values(tokens).some(value => value !== undefined);
   const currency = typeof reading?.cost?.currency === 'string' ? reading.cost.currency.toUpperCase() : 'USD';
   const cumulative = currency === 'USD' ? finite(reading?.cost?.amount) : undefined;
   const counted = hasTokens ? { ...tokens, usageRef } : {};
   if (cumulative !== undefined) return { ...counted, costUsd: cumulativeDelta(input.baselineCostUsd, cumulative), costEstimated: false, dataStatus: 'reported', cumulativeCostUsd: cumulative, pricingSource: 'reported' };
   if (hasTokens) {
-    // 多个型号的一轮：每个型号各按自己的单价估算再相加，任何一个估不出来，整轮就记为未定价。
-    const parts = (groups ?? [{ model: input.model, tokens }]).map(group => ({
-      ...priceSelection(input.pricing, group.model, input.provider), cost: estimateCostUsd(input.pricing, group.model, group.tokens, input.provider) }));
+    if (split && !split.matchesTotal) return { ...counted, pricingSource: 'none', costEstimated: false, dataStatus: 'unpriced', unpricedReason: 'usage_incomplete' };
+    // 原生分组只使用明确匹配的型号费率，任一组缺价时整轮费用未知。
+    const parts = (split?.groups ?? [{ ...tokens, model: input.model }]).map(group => {
+      const selected = priceSelection(input.pricing, group.model, input.provider, Boolean(split));
+      return { ...selected, cost: costAtRate(selected.rate, group) };
+    });
     const unpriced = parts.find(part => part.cost === undefined);
     const { rate, cost: _cost, ...selected } = unpriced ?? parts[0]!;
     const matches = [...new Set(parts.flatMap(part => part.pricingMatch ?? []))];

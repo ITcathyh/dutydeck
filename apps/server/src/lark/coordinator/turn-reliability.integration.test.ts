@@ -17,6 +17,8 @@ import { larkAgentAvailabilityLine } from '../commands/commands.js';
 import { larkAgentUnavailableReason } from '../session/agent-fallback.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
+import { larkResultKey, larkSilentResultAnchor } from '../delivery/result-delivery.js';
+import { resolveUnknownTask } from '../../tasks/resolution.js';
 
 /**
  * 执行可靠性（真实 Runtime + SQLite，只替换飞书服务）：
@@ -215,6 +217,80 @@ async function unconfirmedTurn(h: Topic, tools: NormalizedDriverEvent[] = []) {
 }
 
 describe('结果未知的一轮不锁住话题（A2）', () => {
+  it.each(['web', 'lark'])('从 %s 重跑再次结果未知时，只接受当前尝试的处理决定', async channel => {
+    const h = await topic();
+    h.agentState.idle = channel === 'lark';
+    await unconfirmedTurn(h, channel === 'lark' ? [push] : []);
+    const { sessionId, saved } = await h.mapping();
+    const taskId = saved.runtime_task_id!;
+    const notice = h.unknownNotice();
+    const target = notice.capabilities.unknownTaskTarget;
+    const retry = callbackValueOf(notice, 'resolve_retry');
+    const index = h.service.reply.mock.calls.findIndex(([card]) => card === notice);
+    const { messageId } = await h.service.reply.mock.results[index]!.value;
+    const click = () => h.coordinator.handleAction(retry, 'ou_alice', { messageId, chatId: 'oc_group' });
+    h.agentState.idle = true;
+    h.steps.push({ kind: 'unconfirmed', tools: [push] });
+    if (channel === 'web') {
+      await resolveUnknownTask(h.runtime, { sessionId, taskId, target, action: 'retry', operator: { channel, id: 'fixture' } });
+    } else {
+      expect(await click()).toMatchObject({ type: 'warning' });
+      expect(await click()).toMatchObject({ type: 'success' });
+    }
+    await until(async () => h.prompts.length === 2 && (await h.tasks())[0]?.status === 'reconcile_required');
+    await h.coordinator.reconcile(h.config);
+    await h.coordinator.reconcile(h.config);
+    const second = await h.runtime.inspectUnknownTask(sessionId, taskId);
+    expect(second.actionable).toBe(true);
+    expect(second.target).not.toBe(target);
+    const notices = h.service.reply.mock.calls.map(([card]) => card).filter(card => card.capabilities?.unknownTaskTarget);
+    expect(notices.map(card => card.capabilities.unknownTaskTarget)).toEqual([target, second.target]);
+    expect(JSON.stringify(notices[1].elements)).toContain('建议先核对');
+    expect(await click()).toMatchObject({ type: 'warning' });
+    for (const action of Object.values(oldHeldCard)) {
+      expect(await h.coordinator.handleAction(action, 'ou_alice', { messageId: saved.card_message_id!, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
+    }
+    const relaunch = { action: 'rerun_in_new_session', task_id: 'om_first', turn: '1' };
+    expect(h.lastUpdate(saved.card_message_id!)).toMatchObject({ state: 'reconcile_required', readOnly: true });
+    expect(h.lastUpdate(saved.card_message_id!).capabilities?.canRelaunch).not.toBe(true);
+    expect(await h.coordinator.handleAction(relaunch, 'ou_alice', { messageId: saved.card_message_id!, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
+    await h.restart();
+    expect(h.unknownNotice()).toBeUndefined();
+    expect(await h.runtime.inspectUnknownTask(sessionId, taskId)).toMatchObject({ actionable: true, target: second.target });
+    expect(h.prompts).toHaveLength(2);
+  });
+
+  it('同一进程从 Web 重跑时只交付新尝试的完成答复，不带旧答复和未结束的工具', async () => {
+    const h = await topic();
+    await unconfirmedTurn(h, [push, { type: 'text', data: { text: '旧答复' } }]);
+    const { sessionId, saved } = await h.mapping();
+    const taskId = saved.runtime_task_id!;
+    const facts = await h.runtime.inspectUnknownTask(sessionId, taskId);
+    const target = facts.target!;
+    expect(facts.actionable).toBe(true);
+    expect((await h.runtime.getEvents(sessionId)).filter(event => event.attemptId === target)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'text', data: expect.objectContaining({ text: '旧答复' }) }),
+      expect.objectContaining({ type: 'tool_call', data: expect.objectContaining({ name: 'Bash', status: 'running' }) })
+    ]));
+    // The unknown-result notice is itself a result card. Count all new deliveries after retry.
+    const priorCards = new Set(h.calls());
+    await resolveUnknownTask(h.runtime, { sessionId, taskId, target, action: 'retry', operator: { channel: 'web', id: 'fixture' } });
+    await until(async () => (await h.tasks())[0]?.status === 'completed');
+    await until(() => !h.coordinator.parts.state.tasks.get('om_first')?.requestUpdate);
+    await h.coordinator.reconcile(h.config);
+    await h.coordinator.reconcile(h.config);
+
+    const results = h.calls().filter(card => !priorCards.has(card) && card.taskId === 'om_first' && card.cardKind === 'result');
+    expect(results).toHaveLength(1);
+    expect(results[0].idempotencyKey).toBe(larkResultKey(`retry:${saved.card_message_id}:${(await h.tasks())[0]!.currentAttemptId}`));
+    expect(results[0]).toMatchObject({ state: 'completed', elements: expect.arrayContaining([
+      expect.objectContaining({ element_id: 'final_output', content: '已完成' })
+    ]) });
+    expect(JSON.stringify(results[0].elements)).not.toMatch(/旧答复|git push/);
+    expect((await h.mapping()).saved).toMatchObject({ retry_attempt_id: (await h.tasks())[0]?.currentAttemptId, final_delivery_state: 'delivered' });
+    expect(h.prompts).toHaveLength(2);
+  });
+
   it('人工重跑尚未完成时接回原话题，实时订阅读到重跑的答复，后续对账不重发', async () => {
     const h = await topic();
     h.config.silentProgress = true;
@@ -236,6 +312,9 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     finish();
     await until(async () => (await h.mapping()).saved.final_delivery_state === 'delivered');
     const result = (await h.resultCard())!;
+    const { saved } = await h.mapping();
+    const anchor = saved.card_message_id ?? larkSilentResultAnchor('om_first', saved.turn);
+    expect(result.card.idempotencyKey).toBe(larkResultKey(`retry:${anchor}:${(await h.tasks())[0]!.currentAttemptId}`));
     expect(result.card.elements).toContainEqual(expect.objectContaining({ element_id: 'final_output', content: '已完成' }));
     await h.coordinator.startReconciliation(h.config, 50);
     expect(h.calls().filter(card => card.cardKind === 'result' && card.state === 'completed')).toHaveLength(1);

@@ -499,12 +499,13 @@ export class RecoveryService {
    * 人工收口（confirmExecutionRecovery）要求执行进程都已停下，而连着的驱动正是这个会话接着要用的进程；
    * 这里只在驱动确认空闲、没有在途操作、除本会话可复用的驱动外没有不安全资源时，以安装者身份记一次收口，其余情况拒绝。
    */
-  async settleIdleAttempt(id: string, input: { taskId: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] }, actor: ExecutionActor) {
+  async settleIdleAttempt(id: string, input: { taskId: string; attemptId?: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] }, actor: ExecutionActor) {
     this.deps.assertReady(); this.requireRecoveryOwner(actor);
     return this.mutations.run(this.mutations.owners.ownerOf(id), async () => {
       const { session, driver } = await this.deps.active(id);
       const attempt = this.deps.repos.execution.getTaskExecution(input.taskId)?.currentAttempt;
       if (!attempt || attempt.sessionId !== id) throw new RuntimeError('TASK_NOT_FOUND', 'Task not found in this session', 404);
+      if (input.attemptId && input.attemptId !== attempt.attemptId) throw new RuntimeError('UNKNOWN_TASK_ALREADY_RESOLVED', 'The original attempt is no longer current', 409);
       if (attempt.state === 'settled' && attempt.settlement?.kind === 'manual' && attempt.settlement.decision.decisionId === input.decisionId) return { replayed: true };
       if (attempt.state !== 'reconcile_required') throw new RuntimeError('ATTEMPT_NOT_RECONCILE_REQUIRED', 'Only a result-unknown attempt can be settled here', 409);
       if (this.deps.recoveryInFlight(id) || !driver || this.deps.registry.method(driver, 'isDetachedForShutdown')?.() || !this.deps.registry.method(driver, 'isIdle')?.()) throw new RuntimeError('RECOVERY_EXECUTION_ACTIVE', 'The agent has not confirmed it is idle', 409);

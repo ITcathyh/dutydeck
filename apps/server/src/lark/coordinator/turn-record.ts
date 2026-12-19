@@ -35,6 +35,7 @@ export const turnRecordSchema = z.object({
   last_successful_elements: z.array(z.record(z.any())).optional(),
   recovery_read_only: z.boolean().optional(),
   recovery_status_key: z.string().optional(),
+  unknown_notice_target: z.string().optional(),
   relaunch_pending: z.boolean().optional(),
   chat_type: z.string().optional(),
   retry_attempt_id: z.string().optional(),
@@ -48,6 +49,7 @@ export const turnRecordSchema = z.object({
   final_elements: z.array(z.record(z.any())).optional(),
   final_card_input: z.record(z.unknown()).optional(),
   progress_frozen: z.boolean().optional(),
+  progress_unupdatable: z.boolean().optional(),
   turn: z.number().optional(),
   earlier_message_ids: z.array(z.string()).optional(),
   verification_auto: z.object({
@@ -103,6 +105,7 @@ function project(task: LarkTask, state: LarkTaskState, taskName: string): Persis
     ...(task.finalElements ? { final_elements: task.finalElements } : {}),
     ...(task.finalCardInput ? { final_card_input: task.finalCardInput } : {}),
     ...(task.progressFrozen ? { progress_frozen: true } : {}),
+    ...(task.progressUnupdatable ? { progress_unupdatable: true } : {}),
     ...(task.publishedProgress && task.publishedProgress.turn === task.turn && task.publishedProgress.cardId === task.cardMessageId
       && task.publishedProgress.taskId === task.runtimeTaskId ? { published_progress: task.publishedProgress } : {}),
     ...(task.lastSuccessfulElements?.length ? { last_successful_elements: task.lastSuccessfulElements } : {}),
@@ -188,6 +191,7 @@ export function fromRecord(saved: PersistedLarkCardTask, mapping: Mapping, confi
     ...(saved.final_attachment_message_id ? { finalAttachmentMessageId: saved.final_attachment_message_id } : {}),
     ...(saved.final_card_input ? { finalCardInput: saved.final_card_input } : {}),
     ...(saved.progress_frozen ? { progressFrozen: true } : {}),
+    ...(saved.progress_unupdatable ? { progressUnupdatable: true } : {}),
     ...(saved.published_progress ? { publishedProgress: saved.published_progress } : {}),
     ...(saved.last_successful_elements ? { lastSuccessfulElements: saved.last_successful_elements } : {}),
     ...(saved.verification_auto ? { autoVerification: saved.verification_auto } : {}),

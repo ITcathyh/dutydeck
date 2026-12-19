@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RelayAskBroker } from '@dutydeck/relay';
-import type { AgentConfig } from '@dutydeck/shared';
+import type { AgentConfig, NormalizedDriverEvent } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
@@ -42,6 +42,7 @@ async function harness(mode: HarnessMode = 'normal', configPatch: Partial<Stored
   let release: (() => void) | undefined;
   const gate = new Promise<void>(done => { release = done; });
   let sends = 0;
+  let emitDuringSend!: (event: NormalizedDriverEvent) => void;
   let markSendEntered!: () => void;
   const sendEntered = new Promise<void>(resolve => { markSendEntered = resolve; });
   const runtime = new DutydeckRuntime(repos, {
@@ -55,6 +56,7 @@ async function harness(mode: HarnessMode = 'normal', configPatch: Partial<Stored
         interrupt: async () => { if (mode === 'hang') release?.(); },
         send: async () => {
           sends++;
+          emitDuringSend = emit;
           markSendEntered();
           if (mode === 'delayed') await gate;
           if (mode === 'hang') {
@@ -136,7 +138,8 @@ async function harness(mode: HarnessMode = 'normal', configPatch: Partial<Stored
   }, { timeout: 5_000 }).then(saved => { void messageId; return saved; });
 
   return { repos, runtime, config, coordinator, createCoordinator, service, log, channel,
-    sentCards, cardsOfKind, completionReactions, statusReactions, mappings, settled, sendEntered, releaseGate: () => release?.() };
+    sentCards, cardsOfKind, completionReactions, statusReactions, mappings, settled, sendEntered,
+    emit: (event: NormalizedDriverEvent) => emitDuringSend(event), releaseGate: () => release?.() };
 }
 
 describe('完成时只贴表情（completionReactionOnly）', () => {
@@ -341,6 +344,64 @@ describe('中间进展静默（silentProgress）', () => {
     expect(h.cardsOfKind('result')).toHaveLength(1);
     expect(h.completionReactions()).toHaveLength(0);
     await vi.waitFor(() => expect(h.service.deleteReaction).toHaveBeenCalledExactlyOnceWith('om_both_fail', 'reaction_om_both_fail_OK'));
+  });
+});
+
+describe('长任务过程卡提示', () => {
+  it.each([false, true])('第 80 个唯一工具调用触发进展提示（silentProgress=%s）', async silentProgress => {
+    const h = await harness('delayed', { silentProgress, traceLimit: 1, compactTrace: true, pushIntervalMs: 500 });
+    await h.coordinator.handle(event('om_long', '做一件事'), h.config);
+    await h.sendEntered;
+
+    const call = (index: number) => ({ id: `tool_${index}`, name: 'Read', input: { path: 'test-fixture.txt' }, status: 'running' });
+    const result = (index: number) => h.emit({ type: 'tool_result', data: { ...call(index), status: 'completed', output: 'fixture' } });
+    const emitTools = (first: number, last: number) => {
+      for (let index = first; index <= last; index++) {
+        h.emit({ type: 'tool_call', data: { ...call(index), status: 'pending' } });
+        h.emit({ type: 'tool_call', data: call(index) });
+        result(index);
+      }
+    };
+    const updates = () => h.service.update.mock.calls.map(([input]) => input);
+    const hints = (input: Parameters<typeof buildLarkCard>[0]) => buildLarkCard(input).body.elements
+      .filter(element => element.element_id === 'long_turn_note');
+    const stage = async (text: string) => {
+      h.emit({ type: 'text', data: { text } });
+      return vi.waitFor(() => {
+        const update = updates().findLast(item => item.state === 'running' && JSON.stringify(item.elements).includes(text));
+        expect(update).toBeTruthy();
+        return update;
+      });
+    };
+
+    emitTools(1, 79);
+    if (!silentProgress) {
+      await stage('第一阶段已核查');
+      expect(updates().flatMap(hints)).toEqual([]);
+    }
+
+    h.emit({ type: 'tool_call', data: call(80) });
+    if (!silentProgress) await vi.waitFor(() => expect(hints(updates().at(-1))).toEqual([
+      expect.objectContaining({ content: '本轮已达到 80 次工具调用。可先问 Agent 已有哪些结论、还有哪些子任务在运行，再决定是否继续查找。' })
+    ]));
+    result(80);
+    emitTools(81, 128);
+
+    if (!silentProgress) {
+      const later = await stage('第二阶段已核查');
+      expect(hints(later)).toHaveLength(1);
+      expect(hints({ ...later, state: 'completed', resultFollows: true })).toEqual([]);
+    }
+    h.releaseGate();
+    const saved = await h.settled('om_long');
+
+    expect(saved).toMatchObject({ state: 'completed', final_delivery_state: 'delivered' });
+    expect(h.cardsOfKind('process')).toHaveLength(silentProgress ? 0 : 1);
+    expect(h.cardsOfKind('result')).toHaveLength(1);
+    expect(h.cardsOfKind('result')[0].elements.find((item: any) => item.element_id === 'final_output').content).toContain('工作已完成');
+    expect(h.sentCards().flatMap(hints)).toEqual([]);
+    expect(updates().filter(item => item.state === 'completed').flatMap(hints)).toEqual([]);
+    if (silentProgress) expect(updates()).toEqual([]);
   });
 });
 

@@ -175,7 +175,18 @@ export interface TaskRecord {
   /** 内部队列排序序号，仅对 status=queued 有序排列，不向 PublicTaskRecord 暴露。 */
   queuePosition?: number;
 }
-export type PublicTaskRecord = Omit<TaskRecord, 'executionContext' | 'queuePosition'> & { skillDeliveries?: SkillDeliveryMetadata[] };
+export type DeferredQuestionStatus = 'awaiting_answer' | 'answer_received' | 'continued' | 'expired' | 'closed';
+export const deferredQuestionLabels: Record<DeferredQuestionStatus, string> = {
+  awaiting_answer: '待答复',
+  answer_received: '已收到答复',
+  continued: '已继续',
+  expired: '已过期',
+  closed: '提问已结束'
+};
+export type PublicTaskRecord = Omit<TaskRecord, 'executionContext' | 'queuePosition'> & {
+  skillDeliveries?: SkillDeliveryMetadata[];
+  deferredQuestionStatus?: DeferredQuestionStatus;
+};
 export interface RunSummary {
   sessionId: string;
   taskId: string;

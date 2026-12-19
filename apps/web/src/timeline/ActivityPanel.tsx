@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { deferredQuestionLabels, type DeferredQuestionStatus } from '@dutydeck/shared';
 import { useTimelineDisclosure } from './timeline-disclosure';
 import { ChevronRight, CircleStop, CircleX, Layers, MessageSquare } from 'lucide-react';
 import type { TimelineActivityGroup } from './timeline';
@@ -12,6 +13,7 @@ export function ActivityPanel({
   ongoing,
   hasAnswer = false,
   taskStatus = 'running',
+  deferredQuestionStatus,
   modelLabel,
   startedAt,
   completedAt,
@@ -22,6 +24,7 @@ export function ActivityPanel({
   ongoing: boolean;
   hasAnswer?: boolean;
   taskStatus?: string;
+  deferredQuestionStatus?: DeferredQuestionStatus;
   modelLabel: string;
   startedAt?: string;
   completedAt?: string;
@@ -67,14 +70,16 @@ export function ActivityPanel({
   }, [groups, open]);
   const totalOps = useMemo(() => groups.reduce((acc, group) => acc + group.events.length, 0), [groups]);
   const elapsed = formatElapsed(elapsedMilliseconds(startedAt ?? groups[0]?.startedAt, ongoing ? undefined : completedAt ?? groups.at(-1)?.completedAt));
-  const interrupted = taskStatus === 'interrupted' || taskStatus === 'cancelled';
+  const interrupted = !deferredQuestionStatus && (taskStatus === 'interrupted' || taskStatus === 'cancelled');
   const failed = taskStatus === 'failed';
   // 执行结果没有确认（例如被服务重启切断）：既不是失败也不是完成，按未完成的样式标「结果未知」。
   const unknown = taskStatus === 'reconcile_required';
   const incomplete = taskStatus === 'incomplete' || unknown;
-  const statusLabel = ongoing ? '执行中' : interrupted ? '已取消' : failed ? '已失败' : unknown ? '结果未知' : incomplete ? '未完成' : '已完成';
-  const statusTone = ongoing ? 'text-info' : interrupted ? 'text-subtle' : failed ? 'text-danger' : incomplete ? 'text-warning' : 'text-success';
-  const missingFinal = !ongoing && !hasAnswer;
+  const statusLabel = deferredQuestionStatus ? deferredQuestionLabels[deferredQuestionStatus] : ongoing ? '执行中' : interrupted ? '已取消' : failed ? '已失败' : unknown ? '结果未知' : incomplete ? '未完成' : '已完成';
+  const waitingForAnswer = deferredQuestionStatus === 'awaiting_answer' || deferredQuestionStatus === 'answer_received';
+  const questionEnded = deferredQuestionStatus === 'expired' || deferredQuestionStatus === 'closed';
+  const statusTone = ongoing || waitingForAnswer ? 'text-info' : interrupted || questionEnded ? 'text-subtle' : failed ? 'text-danger' : incomplete ? 'text-warning' : 'text-success';
+  const missingFinal = !deferredQuestionStatus && !ongoing && !hasAnswer;
   const missingFinalText = interrupted ? '任务已中断，未产生最终输出。' : failed ? '任务执行失败，未产生最终输出。' : unknown ? '这一轮的执行结果未确认。' : 'Agent 未返回最终输出。';
 
   const metaLabel = stepText ? `${stepText} · ${totalOps} 次操作` : `${groups.length} 个阶段 · ${totalOps} 次操作`;
@@ -89,7 +94,7 @@ export function ActivityPanel({
       {groups.length > 0 && <span className="text-caption tabular-nums text-subtle">{metaLabel}</span>}
       <span className="whitespace-nowrap">{elapsed ? `${ongoing ? '已耗时' : '耗时'} ${elapsed}` : '查看执行过程'}</span>
       {/* 转圈是纯装饰：状态文案就在旁边，不传 label，避免读屏重复播报。 */}
-      {ongoing ? <span className="shrink-0 text-info-solid"><Spinner/></span> : <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${interrupted ? 'bg-neutral-solid' : failed ? 'bg-danger-solid' : incomplete ? 'bg-warning-solid' : 'bg-success-solid'}`}/>}<span className={`shrink-0 whitespace-nowrap text-caption ${statusTone}`}>{statusLabel}</span>
+      {ongoing ? <span className="shrink-0 text-info-solid"><Spinner/></span> : <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${waitingForAnswer ? 'bg-info-solid' : interrupted || questionEnded ? 'bg-neutral-solid' : failed ? 'bg-danger-solid' : incomplete ? 'bg-warning-solid' : 'bg-success-solid'}`}/>}<span className={`shrink-0 whitespace-nowrap text-caption ${statusTone}`}>{statusLabel}</span>
       <ChevronRight size={13} className="ml-auto shrink-0 text-subtle transition-transform group-open/turn:rotate-90"/>
     </summary>
     {open && <div className="pb-3 pl-5">
