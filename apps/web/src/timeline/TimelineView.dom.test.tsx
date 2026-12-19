@@ -52,6 +52,40 @@ it('keeps the earlier share rows aligned without remeasuring historical dates on
   expect(momentWidth.mock.calls).toEqual([[today], [lastYear]]);
 });
 
+it('updates the recent time in the collapsed share heading after a same-day time zone change', () => {
+  const sessionId = 'share-collapsed-time-zone';
+  const timestamp = '2026-12-30T17:00:00.000Z';
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-30T18:00:00.000Z'));
+  const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+  const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(17);
+  vi.spyOn(Date.prototype, 'getMinutes').mockReturnValue(0);
+  const timeZone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions');
+  const historyTurns: HistoryTurnSummary[] = [1, 2].map(sequence => ({
+    id: `summary-${sequence}`, firstSequence: sequence, lastSequence: sequence, timestamp, status: 'completed',
+    prompt: { text: `Prompt ${sequence}`, truncated: false }, output: { text: '', truncated: false }, toolCount: 0, artifactReferences: []
+  }));
+  const live: TimelineEvent = { id: 'live-prompt', sequence: 3, type: 'text', timestamp, data: { role: 'user', text: 'Live prompt' } };
+  const context = { sessionId, title: 'Share', modelLabel: 'Agent', status: { label: '执行中', tone: 'live' as const }, running: false, copied: false, copyConclusion() {} };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = (timeline: TimelineEvent[]) => <QueryClientProvider client={client}>
+    <ShareContext.Provider value={context}>
+      <TimelineView activeSessionId={sessionId} variant="share" historyTurns={historyTurns}
+        eventsLoading={false} timeline={timeline} timelineSections={buildTimelineSections(timeline)}
+        awaitingAnswer={false} hasOngoingActivity={false} latestUserIndex={0} activeOutputLabel="Agent"/>
+    </ShareContext.Provider>
+  </QueryClientProvider>;
+  const view = render(page([live]));
+  const header = screen.getByRole('button', { name: /更早 2 轮 · 最近 .*17:00/ });
+  expect(header.getAttribute('aria-expanded')).toBe('false');
+
+  offset.mockReturnValue(-60);
+  hours.mockReturnValue(18);
+  view.rerender(page([live, { ...event, sequence: 4, timestamp }]));
+  expect(screen.getByRole('button', { name: /更早 2 轮 · 最近 .*18:00/ })).toBe(header);
+  expect(header.getAttribute('aria-expanded')).toBe('false');
+  expect(timeZone).not.toHaveBeenCalled();
+});
+
 it('only renders the newly visible older share turn when scrolling by one row', () => {
   const sessionId = 'share-overlapping-viewport';
   const rowHeight = 56;

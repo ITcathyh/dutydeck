@@ -368,6 +368,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
   // when either the local day or the time zone changes.
   const localDate = earlierCount ? new Date().toDateString() : '';
   const calendar = localDate && !collapsed ? `${localDate} ${new Intl.DateTimeFormat().resolvedOptions().timeZone}` : '';
+  const collapsedMomentOffset = collapsed && earlierLastAt ? new Date(earlierLastAt).getTimezoneOffset() : undefined;
   const summaryWidth = useMemo(() => calendar ? widestTurnMoment(summaryTurns, earlierSummaryCount) : 'clock', [calendar, summaryTurns, earlierSummaryCount]);
   const earlierLiveCount = earlierCount - earlierSummaryCount;
   const earlierWidth = useMemo(() => calendar ? widestTurnMoment(liveTurns, earlierLiveCount, summaryWidth) : 'clock', [calendar, liveTurns, earlierLiveCount, summaryWidth]);
@@ -375,7 +376,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
   // time zone change also refreshes the shared group's localized labels.
   const earlierTurns = useMemo<EarlierTurns>(() =>
     ({ count: earlierCount, lastAt: earlierLastAt, width: earlierWidth, open: earlierOpen, onToggle: setEarlierOpen }),
-    [earlierCount, earlierLastAt, earlierWidth, earlierOpen, localDate, calendar, setEarlierOpen]);
+    [earlierCount, earlierLastAt, earlierWidth, earlierOpen, localDate, calendar, collapsedMomentOffset, setEarlierOpen]);
   const earlierEnd = collapsed ? 1 : earlierCount;
   const content = <>
     {eventsLoading
