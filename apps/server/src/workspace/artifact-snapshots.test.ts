@@ -185,6 +185,26 @@ it('validates all UTF-8 bytes while preserving BOM and UTF-16 preview behavior',
   }
 });
 
+it('verifies the entire stored snapshot across read boundaries while returning only its text prefix', async () => {
+  const f = await fixture();
+  const source = join(f.cwd, 'long.txt');
+  const block = 256 * 1024;
+  const text = '界'.repeat(artifactPreviewLimit + 1);
+  const bytes = Buffer.alloc(3 * block + 2, 'a');
+  bytes.write(text);
+  for (let index = 1; index <= 3; index++) bytes.write('🙂', index * block - index);
+  await writeFile(source, bytes);
+  const ref = await f.reference(source);
+  const snapshot = await f.snapshots.capture('s', ref);
+  expect(await f.snapshots.preview('s', snapshot.id)).toEqual({ snapshot, text: text.slice(0, artifactPreviewLimit), truncated: true });
+  await expect(f.snapshots.capture('s', ref)).resolves.toEqual(snapshot);
+  // Change a byte outside the returned text without changing the file size.
+  bytes[bytes.length - 1] = 0x62;
+  await writeFile(join(f.snapshots.directory, `${snapshot.id}.bin`), bytes);
+  await expect(f.snapshots.preview('s', snapshot.id)).rejects.toMatchObject({ code: 'ARTIFACT_INTEGRITY_FAILED' });
+  await expect(f.snapshots.capture('s', ref)).rejects.toMatchObject({ code: 'ARTIFACT_INTEGRITY_FAILED' });
+});
+
 it('serves real HTTP capture/preview/attachment bytes only with owner plus session access; share/task credentials and client paths are rejected', async () => {
   const f = await fixture(); await writeFile(join(f.cwd, 'report.html'), '<script>alert("x")</script>'); const ref = await f.reference('report.html', '中文\r\n"report".html');
   let sessionAllowed = true;

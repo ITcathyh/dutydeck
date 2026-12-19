@@ -56,13 +56,17 @@ describe('terminal screen window', () => {
     x.createSession(session('s'));
     const attempt = activeAttempt(x, 's', 'one');
     const total = TERMINAL_SCREENS_TO_KEEP + 10;
+    let originalRows: Record<string, unknown>[] = [];
+    const frameRows = sql.prepare<[], Record<string, unknown>>("SELECT rowid, * FROM events WHERE id GLOB 'frame-*' ORDER BY sequence");
     for (let index = 0; index < total; index++) {
-      x.appendEvent(af(attempt), { id: `frame-${index}`, type: 'raw_terminal', data: { text: `screen ${index}\n$ ls`, screen: true } });
+      const text = `screen ${index}\n$ ls` + (index < 10 && index % 2 === 0 ? '\n' + 'x'.repeat(1_300) : '');
+      x.appendEvent(af(attempt), { id: `frame-${index}`, type: 'raw_terminal', data: { text, screen: true }, raw: 'original frame', sourceId: `source-${index}` });
       if (index === 3) x.appendEvent(af(attempt), { id: 'stderr-line', type: 'raw_terminal', data: { text: 'npm warn deprecated' } });
       if (index === 4) x.appendEvent(af(attempt), { id: 'answer', type: 'text', data: { text: 'done' } });
+      if (index === 9) originalRows = frameRows.all();
     }
     // 重放同一帧不算新帧，不会再移出一帧。
-    x.appendEvent(af(attempt), { id: `frame-${total - 1}`, type: 'raw_terminal', data: { text: `screen ${total - 1}\n$ ls`, screen: true } });
+    x.appendEvent(af(attempt), { id: `frame-${total - 1}`, type: 'raw_terminal', data: { text: `screen ${total - 1}\n$ ls`, screen: true }, raw: 'original frame', sourceId: `source-${total - 1}` });
 
     const kept = Array.from({ length: total }, (_, index) => data(sql, `frame-${index}`) !== COMPACTED_TERMINAL_SCREEN);
     expect(kept.filter(Boolean)).toHaveLength(TERMINAL_SCREENS_TO_KEEP);
@@ -70,6 +74,7 @@ describe('terminal screen window', () => {
     expect(JSON.parse(data(sql, `frame-${total - 1}`))).toEqual({ text: `screen ${total - 1}\n$ ls`, screen: true });
     expect(JSON.parse(data(sql, 'stderr-line'))).toEqual({ text: 'npm warn deprecated' });
     expect(JSON.parse(data(sql, 'answer'))).toEqual({ text: 'done' });
+    expect(frameRows.all().slice(0, 10)).toEqual(originalRows.map(row => ({ ...row, data: COMPACTED_TERMINAL_SCREEN })));
     expect(contiguous(await sequences(repos, 's'))).toBe(true);
   });
 
@@ -92,7 +97,7 @@ describe('history retention', () => {
     x.createSession(session('acp', 'acp'));
     // 旧版本写的整屏帧没有 screen 标记；不带 attempt 的写到空闲会话 quiet。
     const frame = (attempt: TaskAttempt | undefined, id: string, days: number) => x.appendEvent(attempt ? af(attempt) : { sessionId: 'quiet', runId: 'r' },
-      { id, type: 'raw_terminal', data: { text: `${id}\n$` }, timestamp: ago(days) });
+      { id, type: 'raw_terminal', data: { text: `${id}\n$` + (id.endsWith('-1') ? '\n' + 'x'.repeat(1_300) : '') }, timestamp: ago(days) });
 
     // 已结束且超过 30 天：只留最后一帧。
     const done = activeAttempt(x, 's', 'done');
@@ -131,6 +136,8 @@ describe('history retention', () => {
     for (let revision = 1; revision <= ENTITY_VERSIONS_TO_KEEP + 5; revision++) version.run('chatty', revision - 1 || null, revision, ago(1));
     for (let revision = 1; revision <= 3; revision++) version.run('calm', revision - 1 || null, revision, ago(1));
 
+    const expired = sql.prepare<[], Record<string, unknown>>("SELECT rowid, * FROM events WHERE id IN ('old-1', 'old-2', 'idle-1', 'idle-2') ORDER BY rowid");
+    const expiredBefore = expired.all();
     const before = { s: await sequences(repos, 's'), quiet: await sequences(repos, 'quiet') };
     expect(await repos.retention.prune()).toEqual({ terminalFrames: 4, sessionStateCommands: 2, toolCalls: 1, entityVersions: 5 });
 
@@ -138,6 +145,7 @@ describe('history retention', () => {
     expect(['old-1', 'old-2', 'old-3'].map(compacted)).toEqual([true, true, false]);
     expect(['idle-1', 'idle-2', 'idle-3'].map(compacted)).toEqual([true, true, false]);
     expect(['recent-1', 'recent-2', 'unknown-1', 'unknown-2', 'acp-1', 'acp-2'].some(compacted)).toBe(false);
+    expect(expired.all()).toEqual(expiredBefore.map(row => ({ ...row, data: COMPACTED_TERMINAL_SCREEN })));
     expect(sql.prepare("SELECT id FROM task_execution_commands WHERE id LIKE 'session_state:%' ORDER BY id").pluck().all())
       .toEqual(['session_state:busy-old', 'session_state:done-recent', 'session_state:unknown-old']);
     expect(sql.prepare("SELECT id FROM task_execution_commands WHERE id NOT LIKE 'session_state:%' ORDER BY id").pluck().all()).toEqual(otherCommands);

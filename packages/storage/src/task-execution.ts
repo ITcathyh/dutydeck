@@ -284,9 +284,13 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
   };
   const result = (f: SessionFence, t?: ExecutionTask, a?: TaskAttempt, events: AgentEvent[] = [], replayed = false): CommitResult => ({ session: session(f.sessionId), ...(t ? { task: t } : {}), ...(a ? { attempt: a } : {}), events, replayed, blockers: [...blockers(f.sessionId), ...steeringBlockers(f.sessionId), ...(t ? inputBlockers(t) : [])] });
   const sessionStatus = (sessionId: string) => {
-    const all = attempts(sessionId);
-    const state = all.some(a => a.state === 'preparing' || a.state === 'active') ? 'thinking'
-      : all.some(a => a.state === 'reconcile_required' || a.state === 'legacy_unresolved' || a.outcome === 'unknown' && task(a.taskId)?.currentAttemptId === a.attemptId) || steeringBlockers(sessionId).length ? 'interrupted' : 'idle';
+    const active = cached("SELECT 1 FROM task_attempts WHERE session_id=? AND state IN ('preparing','active') LIMIT 1").get(sessionId);
+    const interrupted = () => cached("SELECT 1 FROM task_attempts WHERE session_id=? AND state IN ('reconcile_required','legacy_unresolved') LIMIT 1").get(sessionId)
+      // Settling a current attempt with an unknown outcome also sets the task to reconcile_required.
+      || cached(`SELECT 1 FROM tasks t JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
+        WHERE t.session_id=? AND t.status='reconcile_required' AND json_extract(a.json,'$.outcome')='unknown' LIMIT 1`).get(sessionId)
+      || steeringBlockers(sessionId).length;
+    const state = active ? 'thinking' : interrupted() ? 'interrupted' : 'idle';
     cached('UPDATE sessions SET state=?,updated_at=? WHERE id=?').run(state, timestamp(), sessionId);
   };
   const transitions = (f: SessionFence, t: ExecutionTask, a: TaskAttempt, settled = false) => {
@@ -467,8 +471,10 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           if (!same(identity, storedIdentity)) fail('QUEUE_ACTION_IDENTITY_CONFLICT');
           return existing;
         }
-        const active = target ?? attempts(f.sessionId).find(a => ['preparing', 'active', 'reconcile_required'].includes(a.state));
-        const q: QueueAction = { ...f, ...operation, source, taskId: t.id, revision: 1, state: operation.interrupt && active ? 'pending' : 'applied', ...(operation.interrupt && active ? { target: { taskId: active.taskId, attemptId: active.attemptId, runId: active.runId } } : {}) };
+        const active = operation.interrupt ? target ?? cached(`SELECT task_id AS taskId, id AS attemptId, run_id AS runId
+          FROM task_attempts INDEXED BY task_attempts_session_state WHERE session_id=? AND state IN ('preparing','active','reconcile_required')
+          ORDER BY number,id LIMIT 1`).get(f.sessionId) as QueueAction['target'] : undefined;
+        const q: QueueAction = { ...f, ...operation, source, taskId: t.id, revision: 1, state: active ? 'pending' : 'applied', ...(active ? { target: { taskId: active.taskId, attemptId: active.attemptId, runId: active.runId } } : {}) };
         insertAction(q); return q;
       };
       const settle = (f: AttemptFence, t: ExecutionTask, a: TaskAttempt, settlementId: string, evidence: Parameters<BoundExecutionRepository['settleAttempt']>[2]) => {

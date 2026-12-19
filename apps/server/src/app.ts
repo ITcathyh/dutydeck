@@ -27,6 +27,8 @@ import Fastify, { type FastifyBaseLogger, type FastifyReply, type FastifyRequest
 import { open, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { extname, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { installationOwnerTaskActor, permissionModes, supportsCodexProfiles, RuntimeError, toPublicAgent, type AgentEvent, type ExecutionActor, type PermissionMode, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkRouteServices, mountLarkRoutes, type LarkRoutesOptions } from './lark/listener/routes.js';
@@ -81,9 +83,11 @@ const webContentSecurityPolicy = "img-src 'self' data: blob:";
 const precompressedEncodings = [{ name: 'br', suffix: '.br' }, { name: 'gzip', suffix: '.gz' }] as const;
 const SESSION_STREAM_ACCESS_RECHECK_MS = 5_000;
 const SESSION_STREAM_CHUNK_CHARS = 16 * 1_024;
+const HISTORY_COMPRESSION_MAX_BYTES = 4 * 1024 * 1024;
+const gzipJson = promisify(gzip);
 /** Same extensions apps/web/vite-precompress.ts writes .br/.gz copies for; other files are served as is. */
 const PRECOMPRESSED_FILE = /\.(?:css|html|js|json|map|svg)$/;
-function acceptedPrecompressedEncodings(header: string | string[] | undefined) {
+function encodingWeights(header: string | string[] | undefined) {
   const weights = new Map<string, number>();
   for (const part of String(header ?? '').split(',')) {
     const [name, ...params] = part.trim().toLowerCase().split(';');
@@ -92,10 +96,45 @@ function acceptedPrecompressedEncodings(header: string | string[] | undefined) {
     const weight = quality === undefined ? 1 : Number(quality.slice(2));
     weights.set(name, Number.isFinite(weight) ? weight : 0);
   }
+  return weights;
+}
+
+function acceptedPrecompressedEncodings(header: string | string[] | undefined) {
+  const weights = encodingWeights(header);
   return precompressedEncodings
     .map(encoding => ({ ...encoding, weight: weights.get(encoding.name) ?? weights.get('*') ?? 0 }))
     .filter(encoding => encoding.weight > 0)
     .sort((left, right) => right.weight - left.weight);
+}
+
+function historyResponseCompression() {
+  let active = 0;
+  return async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+    if (reply.statusCode !== 200 || typeof payload !== 'string') return payload;
+
+    const vary = reply.getHeader('Vary');
+    reply.header('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+    if (request.headers.range !== undefined || active >= 2 || payload.length > HISTORY_COMPRESSION_MAX_BYTES) return payload;
+    const weights = encodingWeights(request.headers['accept-encoding']);
+    const quality = weights.get('gzip') ?? weights.get('*') ?? 0;
+    if (quality <= 0 || quality > 1 || quality < (weights.get('identity') ?? 0)) return payload;
+    const size = Buffer.byteLength(payload);
+    if (size < 16 * 1024 || size > HISTORY_COMPRESSION_MAX_BYTES) return payload;
+
+    // Leave capacity for other libuv work, and fall back to JSON without
+    // queueing requests when two compressions are already in flight.
+    active++;
+    try {
+      const compressed = await gzipJson(payload, { level: 1 });
+      if (compressed.length >= size) return payload;
+      reply.header('Content-Encoding', 'gzip');
+      return compressed;
+    } catch {
+      return payload;
+    } finally {
+      active--;
+    }
+  };
 }
 
 async function webFileSize(file: string) {
@@ -731,19 +770,20 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     if (parsed !== undefined && (parsed < 1 || parsed > 1_000)) throw new RuntimeError('INVALID_EVENT_LIMIT', 'limit must be an integer between 1 and 1000', 400);
     return parsed;
   };
-  app.get<{ Params: { id: string }; Querystring: { tail?: string } }>('/api/sessions/:id/history', async request => {
+  const historyResponse = { onSend: historyResponseCompression() };
+  app.get<{ Params: { id: string }; Querystring: { tail?: string } }>('/api/sessions/:id/history', historyResponse, async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
     const tail = parseEventCursor(request.query.tail, 'tail');
     if (tail !== undefined && (tail < 1 || tail > 1_000)) throw new RuntimeError('INVALID_HISTORY_TAIL', 'tail must be an integer between 1 and 1000', 400);
     return tail === undefined ? runtime.getHistoryOutline(request.params.id) : runtime.getHistoryOutline(request.params.id, { tail });
   });
-  app.get<{ Params: { id: string }; Querystring: { from?: string; through?: string } }>('/api/sessions/:id/history/turns', async request => {
+  app.get<{ Params: { id: string }; Querystring: { from?: string; through?: string } }>('/api/sessions/:id/history/turns', historyResponse, async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
     const from = parseEventCursor(request.query.from, 'from'), through = parseEventCursor(request.query.through, 'through');
     if (from === undefined || through === undefined || from > through) throw new RuntimeError('INVALID_HISTORY_RANGE', 'from and through must be sequences with from <= through', 400);
     return { turns: await runtime.getHistoryTurns(request.params.id, from, through) };
   });
-  app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; limit?: string; direction?: string } }>('/api/sessions/:id/events', async request => {
+  app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; limit?: string; direction?: string } }>('/api/sessions/:id/events', historyResponse, async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
     const { after, before, limit, direction } = request.query;
     if (direction !== undefined && direction !== 'forward' && direction !== 'backward') throw new RuntimeError('INVALID_EVENT_DIRECTION', `Unknown event direction: ${direction}`, 400);

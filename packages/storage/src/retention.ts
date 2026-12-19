@@ -29,11 +29,20 @@ const yieldTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 const isScreen = (data: string) => `CASE WHEN json_valid(${data}) THEN json_extract(${data},'$.screen') END = 1`;
 
+const terminalFrameBytes = 'length(CAST(data AS BLOB))';
+function compactTerminalFrame(db: Database.Database, id: string, bytes: number): number {
+  // Assigning the same rowid lets SQLite rebalance pages after shrinking a
+  // large frame. Keep the cheaper update for small frames to limit index writes.
+  const update = bytes >= 1024 ? 'UPDATE events SET rowid=rowid,data=? WHERE id=?' : 'UPDATE events SET data=? WHERE id=?';
+  return cachedStatement(db, update).run(COMPACTED_TERMINAL_SCREEN, id).changes;
+}
+
 /** 新帧写入后清空本轮倒数第 TERMINAL_SCREENS_TO_KEEP+1 帧；每帧只移出一帧，与写入同一事务。 */
 export function compactTerminalScreens(db: Database.Database, attemptId: string): void {
-  const evicted = cachedStatement(db, `SELECT id, data FROM events WHERE attempt_id=? AND type='raw_terminal' AND ${isScreen('data')}
-    ORDER BY sequence DESC LIMIT 1 OFFSET ?`).get(attemptId, TERMINAL_SCREENS_TO_KEEP) as { id: string; data: string } | undefined;
-  if (evicted && evicted.data !== COMPACTED_TERMINAL_SCREEN) cachedStatement(db, 'UPDATE events SET data=? WHERE id=?').run(COMPACTED_TERMINAL_SCREEN, evicted.id);
+  const evicted = cachedStatement(db, `SELECT id, CASE WHEN data<>? THEN ${terminalFrameBytes} END AS bytes
+    FROM events WHERE attempt_id=? AND type='raw_terminal' AND ${isScreen('data')}
+    ORDER BY sequence DESC LIMIT 1 OFFSET ?`).get(COMPACTED_TERMINAL_SCREEN, attemptId, TERMINAL_SCREENS_TO_KEEP) as { id: string; bytes: number | null } | undefined;
+  if (evicted?.bytes != null) compactTerminalFrame(db, evicted.id, evicted.bytes);
 }
 
 // 已结束：attempt 已结算，任务不在待核对，结算结果也不是"结果未知"。
@@ -75,7 +84,7 @@ export function createRetentionRepository(db: Database.Database, ledgerAuthority
       const terminalFrames = async () => {
         // SQLite orders equal index keys by rowid. Seek within the same scan span,
         // skipping all event types and rows whose frame body has already been cleared.
-        const candidates = cachedStatement(db, `SELECT e.id FROM events e INDEXED BY ${retainedTerminalEvents.name}
+        const candidates = cachedStatement(db, `SELECT e.id, ${terminalFrameBytes} AS bytes FROM events e INDEXED BY ${retainedTerminalEvents.name}
           WHERE ${retainedTerminalEvents.where} AND e.rowid>? AND e.rowid<=? AND e.timestamp<?
           AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=e.session_id AND s.protocol='pty-cli')
           AND CASE WHEN e.attempt_id IS NOT NULL
@@ -85,14 +94,13 @@ export function createRetentionRepository(db: Database.Database, ledgerAuthority
               AND EXISTS (SELECT 1 FROM events l WHERE l.session_id=e.session_id AND l.sequence>e.sequence AND l.attempt_id IS NULL AND l.type='raw_terminal') END
           ORDER BY e.rowid`);
         const hasOld = cachedStatement(db, 'SELECT 1 FROM events WHERE rowid>? AND rowid<=? AND timestamp<? LIMIT 1');
-        const compact = cachedStatement(db, 'UPDATE events SET data=? WHERE id=?');
         const last = (cachedStatement(db, 'SELECT COALESCE(MAX(rowid),0) AS n FROM events').get() as { n: number }).n;
         let changed = 0;
         // rowid 大致随时间递增：扫到一整段都比保留期新就停，其余留给下一轮。
         for (let after = 0; after < last && !stopped(); after += SCAN) {
           if (!hasOld.get(after, after + SCAN, cutoff)) break;
-          const ids = (candidates.all(after, after + SCAN, cutoff) as Array<{ id: string }>).map(row => row.id);
-          changed += await inBatches(ids, id => compact.run(COMPACTED_TERMINAL_SCREEN, id).changes);
+          const frames = candidates.all(after, after + SCAN, cutoff) as Array<{ id: string; bytes: number }>;
+          changed += await inBatches(frames, frame => compactTerminalFrame(db, frame.id, frame.bytes));
           await yieldTurn();
         }
         return changed;

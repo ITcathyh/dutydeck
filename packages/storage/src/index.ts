@@ -15,7 +15,7 @@ import { createConfigTransaction } from './config-transaction.js';
 export { assertBotProcessStartup, botProcessKey, botProcessMigrationKey, type BotProcessBinding } from './bot-process.js';
 export { memoryJobVersionDigest } from './memory-jobs.js';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
@@ -129,6 +129,9 @@ function backupBeforeV10(sqlite: Database.Database, filename: string) {
 function decodeEvent(row: typeof events.$inferSelect): AgentEvent {
   return { ...row, data: JSON.parse(row.data) } as AgentEvent;
 }
+
+type EventWindowRow = [id: string, sessionId: string, sequence: number, type: string, timestamp: string, data: string,
+  raw: string | null, taskId: string | null, attemptId: string | null, settlementId: string | null];
 
 type TaskRowLike = typeof tasks.$inferSelect | {
   id: string;
@@ -248,10 +251,12 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
   const recentEvents = once(() => db.select().from(events).where(eq(events.sessionId, sql.placeholder('sessionId'))).orderBy(desc(events.sequence)).limit(sql.placeholder('limit')).prepare());
   const eventWindows = new Map<string, ReturnType<typeof buildEventWindow>>();
   const buildEventWindow = (after: boolean, before: boolean, backward: boolean) => {
-    const filters = [eq(events.sessionId, sql.placeholder('sessionId'))];
-    if (after) filters.push(gt(events.sequence, sql.placeholder('afterSequence')));
-    if (before) filters.push(lt(events.sequence, sql.placeholder('beforeSequence')));
-    return db.select().from(events).where(and(...filters)).orderBy(backward ? desc(events.sequence) : asc(events.sequence)).limit(sql.placeholder('limit')).prepare();
+    // Read the API fields directly so decoding a page allocates just one object per event.
+    return sqlite.prepare<{ sessionId: string; afterSequence?: number; beforeSequence?: number; limit: number }, EventWindowRow>(`
+      SELECT id,session_id,sequence,type,timestamp,data,raw,task_id,attempt_id,settlement_id FROM events
+      WHERE session_id=@sessionId ${after ? 'AND sequence>@afterSequence' : ''} ${before ? 'AND sequence<@beforeSequence' : ''}
+      ORDER BY sequence ${backward ? 'DESC' : 'ASC'} LIMIT @limit
+    `).raw();
   };
   return {
     control, configReader, transaction,
@@ -315,6 +320,14 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       },
       async listBySession(sessionId) {
         return tasksBySession().all({ sessionId }).map(decodeTask);
+      },
+      async getPreviousTaskActivity(sessionId, taskId) {
+        const timestamps = cachedStatement(sqlite, `SELECT updated_at FROM tasks
+          WHERE session_id=? AND id<>? AND status IN ('completed','interrupted','failed')`).pluck();
+        let latest = -Infinity;
+        // Legacy timestamps may include offsets or other Date.parse-compatible formats.
+        for (const updatedAt of timestamps.all(sessionId, taskId) as string[]) latest = Math.max(latest, Date.parse(updatedAt));
+        return latest;
       },
       async listQueuedPrompts(sessionId) {
         return cachedStatement(sqlite, `SELECT t.id,t.prompt,CASE
@@ -498,7 +511,8 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         if (!query) eventWindows.set(shape, query = buildEventWindow(after, before, backward));
         const rows = query.all({ sessionId, afterSequence: options.afterSequence, beforeSequence: options.beforeSequence, limit });
         if (backward) rows.reverse();
-        return rows.map(decodeEvent);
+        return rows.map(([id, sessionId, sequence, type, timestamp, data, raw, taskId, attemptId, settlementId]) =>
+          ({ id, sessionId, sequence, type, timestamp, data: JSON.parse(data), raw, taskId, attemptId, settlementId }) as AgentEvent);
       }
     },
     config: {

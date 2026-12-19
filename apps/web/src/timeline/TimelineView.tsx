@@ -17,7 +17,7 @@ import { buildTimelineSections, createTimelineProjector } from './timeline';
 import { useTimelineDisclosure } from './timeline-disclosure';
 import { MarkdownContent } from './MarkdownContent';
 import { ShareTurn, type EarlierPlace } from './ShareTurn';
-import { liveTurnFacts, turnMomentWidth } from './share-view';
+import { liveTurnFacts, turnMomentWidth, type MomentWidth } from './share-view';
 
 export type TimelineViewProps = {
   fullWidth?: boolean;
@@ -122,6 +122,17 @@ function turnTops(turns: TimelineTurn[], heights: Map<string, number>, start = 0
   tops[0] = start;
   for (let index = 0; index < turns.length; index++) tops[index + 1] = tops[index]! + (heights.get(turns[index]!.id) ?? 180);
   return tops;
+}
+
+function widestTurnMoment(turns: TimelineTurn[], count: number, width: MomentWidth = 'clock') {
+  if (width === 'year') return width;
+  for (let index = 0; index < count; index++) {
+    const turn = turns[index]!;
+    const next = turnMomentWidth(turn.summary?.timestamp ?? liveTurnFacts(turn.sections, false).startedAt);
+    if (next === 'year') return next;
+    if (next === 'day') width = next;
+  }
+  return width;
 }
 
 export function TimelineView({ fullWidth = false, variant, header, aside, onScrollTop, historyTurns, historyPlaces, sourceEvents, activeSessionId, readingScopeKey = activeSessionId ?? 'empty', visible: isVisible = true, eventsLoading, onResolvePermission, resolvingPermissionId, timeline, timelineSections, awaitingAnswer, hasOngoingActivity, latestUserIndex, activeOutputLabel, density, footer, renderProgress, hasOlder, loadedEventCount, olderError, loadOlder }: TimelineViewProps) {
@@ -351,15 +362,22 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
   // 分享页：最新一轮以外的轮次都是「更早轮次」，在同一个容器里按时间排列；收起时那一行写最近一轮的时间。
   const earlierLast = share ? liveTurns.at(-2) ?? summaryTurns.at(liveTurns.length === 1 ? -1 : -2) : undefined;
   const earlierLastAt = useMemo(() => earlierLast && (earlierLast.summary?.timestamp ?? liveTurnFacts(earlierLast.sections, false).startedAt), [earlierLast]);
+  const earlierCount = share ? Math.max(0, turnCount - 1) : 0;
+  const earlierSummaryCount = Math.min(summaryTurns.length, earlierCount);
+  // Historical timestamps use the browser's calendar. Invalidate the width
+  // when either the local day or the time zone changes.
+  const localDate = earlierCount ? new Date().toDateString() : '';
+  const calendar = localDate && !collapsed ? `${localDate} ${new Intl.DateTimeFormat().resolvedOptions().timeZone}` : '';
+  const summaryWidth = useMemo(() => calendar ? widestTurnMoment(summaryTurns, earlierSummaryCount) : 'clock', [calendar, summaryTurns, earlierSummaryCount]);
+  const earlierLiveCount = earlierCount - earlierSummaryCount;
+  const earlierWidth = useMemo(() => calendar ? widestTurnMoment(liveTurns, earlierLiveCount, summaryWidth) : 'clock', [calendar, liveTurns, earlierLiveCount, summaryWidth]);
+  // Earlier turns outside the virtual viewport need no per-row display props.
   const earlierPlaces = useMemo(() => {
-    if (collapsed) return new Map<string, EarlierPlace>([[tailTurns[0]!.id,
-      { index: 0, count: turnCount - 1, lastAt: earlierLastAt, width: 'clock', open: earlierOpen, onToggle: setEarlierOpen }]]);
-    const earlier = share ? liveTurns.length ? summaryTurns.concat(liveTurns.slice(0, -1)) : summaryTurns.slice(0, -1) : noTurns;
-    const widths = new Set(earlier.map(turn => turnMomentWidth(turn.summary?.timestamp ?? liveTurnFacts(turn.sections, false).startedAt)));
-    const width = widths.has('year') ? 'year' : widths.has('day') ? 'day' : 'clock';
-    return new Map(earlier.map((turn, index): [string, EarlierPlace] => [turn.id,
-      { index, count: earlier.length, lastAt: earlierLastAt, width, open: earlierOpen, onToggle: setEarlierOpen }]));
-  }, [share, collapsed, turnCount, summaryTurns, liveTurns, tailTurns, earlierLastAt, earlierOpen, setEarlierOpen]);
+    if (!earlierCount) return [];
+    const through = Math.min(last, collapsed ? 1 : earlierCount);
+    return Array.from({ length: Math.max(0, through - first) }, (_, offset): EarlierPlace =>
+      ({ index: first + offset, count: earlierCount, lastAt: earlierLastAt, width: earlierWidth, open: earlierOpen, onToggle: setEarlierOpen }));
+  }, [first, last, collapsed, earlierCount, earlierLastAt, earlierWidth, earlierOpen, localDate, calendar, setEarlierOpen]);
   const content = <>
     {eventsLoading
       ? <TimelineSkeleton/>
@@ -367,12 +385,12 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
         ? <>
             {turnCount > 1 && !share && <TurnJumper summaryTurns={summaryTurns} liveTurns={liveTurns} onJump={jumpToTurn}/>}
             <div ref={listStartRef} aria-hidden="true" style={{ height: visible[0]?.top ?? 0 }}/>
-            {visible.map(row => <MeasuredTurn key={row.id} id={row.id} onMeasure={height => {
+            {visible.map((row, index) => <MeasuredTurn key={row.id} id={row.id} onMeasure={height => {
               if (heights.get(row.id) === height) return;
               heights.set(row.id, height);
               const update = !collapsed && summaryIndex.has(row.id) ? setHistoryMeasureVersion : setMeasureVersion;
               update(version => version + 1);
-            }}>{share && activeSessionId ? <ShareTurn id={row.id} summary={row.summary} sections={row.sections} earlier={earlierPlaces.get(row.id)}/> : row.summary && activeSessionId ? <HistoryTurn sessionId={activeSessionId} summary={row.summary} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : row.place && historyPlaces && activeSessionId ? <PendingHistoryTurn sessionId={activeSessionId} places={historyPlaces} index={row.placeIndex!} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : <TimelineBody key={requestedSource && containsSource(row, requestedSource.sequence) ? requestedSource.requestId : undefined}
+            }}>{share && activeSessionId ? <ShareTurn id={row.id} summary={row.summary} sections={row.sections} earlier={earlierPlaces[index]}/> : row.summary && activeSessionId ? <HistoryTurn sessionId={activeSessionId} summary={row.summary} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : row.place && historyPlaces && activeSessionId ? <PendingHistoryTurn sessionId={activeSessionId} places={historyPlaces} index={row.placeIndex!} activeOutputLabel={activeOutputLabel} requestedSource={requestedSource}/> : <TimelineBody key={requestedSource && containsSource(row, requestedSource.sequence) ? requestedSource.requestId : undefined}
               timelineSections={row.sections} activeOutputLabel={activeOutputLabel}
               onResolvePermission={onResolvePermission} resolvingPermissionId={resolvingPermissionId}
               awaitingAnswer={awaitingAnswer && row.id === latestTurn?.id}

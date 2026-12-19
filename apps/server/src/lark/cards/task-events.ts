@@ -9,6 +9,24 @@ const isTaskRunningEvent = (event: AgentEvent, taskId: string) => event.type ===
 export const isLarkBackgroundSnapshot = (event: AgentEvent) =>
   event.type === 'status' && (event.data as { state?: unknown } | undefined)?.state === 'background_work';
 
+/** Keep the live tail and the latest background snapshot if it lies outside the tail. */
+export function boundLarkTaskEvents(events: AgentEvent[], limit: number): AgentEvent[] {
+  const first = events.length - limit;
+  if (first <= 0) return events;
+  // A snapshot can be evicted only when it appears in the prefix being dropped.
+  for (let index = first - 1; index >= 0; index--) {
+    if (!isLarkBackgroundSnapshot(events[index]!)) continue;
+    for (let rest = first; rest < events.length; rest++) {
+      if (isLarkBackgroundSnapshot(events[rest]!)) return events.slice(first);
+    }
+    if (first === 1) return events;
+    const tail = events.slice(first - 1);
+    tail[0] = events[index]!;
+    return tail;
+  }
+  return events.slice(first);
+}
+
 export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
   let start = events.findIndex(event => event.type === 'text' && (event.data as any)?.role === 'user' && (event.data as any)?.taskId === taskId);
   // 用户原话在提交给 Agent 时才写入，提交前就失败的轮次没有这一条，改从它第一次进入运行的那条任务事件算起。

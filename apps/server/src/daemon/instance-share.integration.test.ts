@@ -60,6 +60,33 @@ async function world() {
 }
 
 describe('migrated bot sharing', () => {
+  it('forwards compressed history from the owning shard only for a valid share', async () => {
+    const events = Array.from({ length: 200 }, (_, i) => ({ sequence: i + 1, type: 'text', data: { text: 'history entry\n'.repeat(30) } }));
+    const secret = 'fixture-share-secret';
+    const peer = await buildApp({ getEventWindow: async () => events } as any, {
+      auth: { mode: 'local', localOnly: true, getToken: async () => '', getShareSecret: async () => secret }
+    });
+    const peerUrl = await peer.listen({ host: '127.0.0.1', port: 0 });
+    cleanup.push(() => peer.close());
+    const main = await buildApp({} as any, {
+      instances: [{ id: 'peer', name: 'Peer', url: peerUrl }],
+      auth: { mode: 'token', localOnly: false, getToken: async () => 'admin' }
+    });
+    const host = await main.listen({ host: '127.0.0.1', port: 0 });
+    cleanup.push(() => main.close());
+    const url = `${host}/api/instances/peer/sessions/ses_test/events?share=`;
+    const headers = { 'accept-encoding': 'gzip' };
+    const allowed = await fetch(url + signSessionShareToken(secret, 'ses_test'), { headers });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('content-encoding')).toBe('gzip');
+    expect(allowed.headers.get('vary')).toBe('Accept-Encoding');
+    expect(await allowed.json()).toEqual(events);
+    const denied = await fetch(url + signSessionShareToken(secret, 'another_session'), { headers });
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get('content-encoding')).toBeNull();
+    await denied.text();
+  });
+
   it('does not expose an older loopback peer that has no share enforcement', async () => {
     const oldPeer = Fastify();
     oldPeer.get('/api/sessions/:id', async () => ({ private: 'legacy data' }));

@@ -10,10 +10,11 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); vi.useRealTimers(); });
 const agent: AgentConfig = { id: 'mock', name: 'Mock', command: 'unused', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false };
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
-async function fixture(compact?: AgentDriver['compact'], emitCancellation = false) {
+async function fixture(compact?: AgentDriver['compact'], emitCancellation = false, legacyTaskReader = false) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-01T00:00:00Z'));
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
+  if (legacyTaskReader) delete repos.tasks.getPreviousTaskActivity;
   const order: string[] = [];
   let driver!: AgentDriver;
   const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), driverIdleTimeoutMs: 0, probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }), driverFactory: (_agent, _protocol, emit) => {
@@ -54,8 +55,8 @@ describe('idle compaction at serialized task activation', () => {
     const disabled = await h.dispatch('disabled'); await h.wait(disabled.id);
     expect(h.driver.compact).not.toHaveBeenCalled();
   });
-  it('uses prior actual task completion rather than Session.updatedAt', async () => {
-    const h = await fixture(async () => 'completed');
+  it.each([false, true])('uses prior actual task completion rather than Session.updatedAt (legacy reader: %s)', async legacyTaskReader => {
+    const h = await fixture(async () => 'completed', false, legacyTaskReader);
     vi.setSystemTime(new Date('2026-10-02T01:00:00Z'));
     await h.runtime.setModel(h.session.id, 'updated-model');
     const next = await h.dispatch('after config', 24); await h.wait(next.id);

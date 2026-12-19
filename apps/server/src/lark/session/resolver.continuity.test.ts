@@ -103,9 +103,27 @@ describe('findLarkThreadContinuation', () => {
     await expect(find([session()], [cardRow('om_task', rootTask())])).resolves.toMatchObject({ id: 'ses_old' });
   });
 
+  it('uses one session list and reads the mapped session again after looking up the launch binding', async () => {
+    const root = session();
+    const { runtime } = runtimeWith([root]);
+    const mappings = mappingsWith([cardRow('om_task', rootTask())]);
+    const continuation = () => findLarkThreadContinuation(runtime, config, reply(), 'thread:om_task', mappings);
+    await expect(continuation()).resolves.toBe(root);
+    expect(runtime.listSessions).toHaveBeenCalledTimes(1);
+    expect(runtime.getSession).toHaveBeenCalledExactlyOnceWith(root.id);
+
+    const getMapping = mappings.get.getMockImplementation()!;
+    mappings.get.mockImplementation(async (channel, id) => {
+      if (channel === 'lark-launch:cli_test') root.archivedAt = '2026-01-02T00:00:00.000Z';
+      return getMapping(channel, id);
+    });
+    await expect(continuation()).resolves.toBeUndefined();
+  });
+
   it.each([
     ['别人先在话题里说话', [session()], [cardRow('om_task', rootTask())], reply({ senderOpenId: 'ou_bob' }), {}],
     ['根消息没有任务卡', [session()], [], reply(), {}],
+    ['根消息的会话映射为空', [session()], [cardRow('om_task', rootTask(), '')], reply(), {}],
     ['根消息本身是话题里的任务', [session()], [cardRow('om_task', rootTask({ thread_id: 'omt_other', scope_id: 'thread:om_other' }))], reply(), {}],
     ['根任务不是按发送人作用域', [session()], [cardRow('om_task', rootTask({ scope_id: 'chat:oc_group' }))], reply(), {}],
     ['话题已有自己的会话', [session(), session({ id: 'ses_thread', sourceId: 'cli_test:oc_group:group:thread:om_task' })], [cardRow('om_task', rootTask())], reply(), {}],

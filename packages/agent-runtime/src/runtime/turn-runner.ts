@@ -109,8 +109,13 @@ export class TurnRunner {
       await this.recordPrompt(id, input.executionContext.agentPrompt, 'accepted_input', 'send', task.id, undefined, input.executionContext.promptDiagnostics);
       await this.recordPrompt(id, prompt, 'session_context', 'send', task.id, undefined, typeof assembled === 'string' ? undefined : assembled.diagnostics);
       const compactHours = input.executionContext.idleCompactHours;
-      const previousTasks = compactHours === undefined ? [] : await this.mutations.wait(() => this.deps.repos.tasks.listBySession(id));
-      const previousActivity = Math.max(...previousTasks.filter(item => item.id !== task.id && ['completed', 'interrupted', 'failed'].includes(item.status)).map(item => Date.parse(item.updatedAt)));
+      const previousActivity = compactHours === undefined ? -Infinity : await this.mutations.wait(async () => {
+        const tasks = this.deps.repos.tasks;
+        if (tasks.getPreviousTaskActivity) return tasks.getPreviousTaskActivity(id, task.id);
+        return (await tasks.listBySession(id)).reduce((latest, item) =>
+          item.id !== task.id && ['completed', 'interrupted', 'failed'].includes(item.status)
+            ? Math.max(latest, Date.parse(item.updatedAt)) : latest, -Infinity);
+      });
       const compactDue = compactHours !== undefined && Number.isFinite(previousActivity) && Date.now() - previousActivity >= compactHours * 3_600_000;
       const compact = async (submission?: import('@dutydeck/shared').DriverSubmission) => {
         if (!compactDue) return true;

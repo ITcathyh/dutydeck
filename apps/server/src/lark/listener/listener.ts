@@ -19,7 +19,7 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
 import { larkConfigurationStatus } from '../api/env-config.js';
 import { setLarkGateLog } from '../api/gate.js';
-import { getChatMode } from '../inbox/chat-mode.js';
+import { createLarkChatModeResolver, getChatMode } from '../inbox/chat-mode.js';
 import { larkCommandCapabilities } from '../commands/commands.js';
 import type { LarkMessageCoordinator } from '../coordinator/coordinator.js';
 import type { LarkMemoryStore } from '../../memory/store.js';
@@ -316,7 +316,7 @@ export class LarkLongConnectionListener implements LarkListener {
     const coordinatorModule = this.options.runtime ? await import('../coordinator/coordinator.js') : undefined;
     http.fetch.signal!.throwIfAborted();
     // 话题群种子消息需要按群形态路由：默认用带缓存的 getChatMode，也允许注入（测试/自定义路由）。
-    const chatModeResolver = this.options.chatModeResolver ?? ((appId: string, chatId: string) => getChatMode(appId, config.appSecret, chatId, {
+    const chatModeResolver = this.options.chatModeResolver ?? createLarkChatModeResolver((appId, chatId) => getChatMode(appId, config.appSecret, chatId, {
       domain,
       read: () => service.callOpenApi(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}?user_id_type=open_id`, { method: 'GET' })
     }));

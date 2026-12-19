@@ -62,7 +62,11 @@ it('replaces the real mounted observers previous data when four readers close', 
   vi.spyOn(api, 'events').mockImplementation(async (_id, range) => [body(range!.after! + 1, 'x'.repeat(1_000_000))]);
   const readers = [1, 2, 3, 4].map(sequence => renderHook(({ open }) => useHistoryTurnDetail('mounted', summary(sequence), [], open), { wrapper, initialProps: { open: true } }));
   await waitFor(() => readers.forEach(reader => expect(reader.result.current.query.data?.[0]?.data.text.length).toBe(1_000_000)), { interval: 10 });
-  readers.forEach(reader => reader.rerender({ open: false }));
+  const scans = vi.spyOn(client.getQueryCache(), 'findAll');
+  await act(async () => {
+    readers.forEach(reader => reader.rerender({ open: false }));
+  });
+  expect(scans).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['history-detail'] })).toHaveLength(0), { interval: 10 });
   readers.forEach(reader => {
     expect(reader.result.current.query.data).toBeUndefined();

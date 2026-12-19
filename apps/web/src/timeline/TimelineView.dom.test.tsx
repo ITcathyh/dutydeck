@@ -5,6 +5,7 @@ import { api, type HistoryTurnPlace, type HistoryTurnSummary } from '../api';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
 import { buildTimeline, buildTimelineSections, hasAnswerSince, type TimelineEvent, type TimelineSection } from './timeline';
 import { TimelineView } from './TimelineView';
+import { ShareContext } from './ShareTurn';
 import { getTimelineReadingState } from './timeline-reading-state';
 import * as shareView from './share-view';
 
@@ -12,6 +13,44 @@ const event: TimelineEvent = { id: 'e1', sequence: 1, type: 'text', timestamp: '
 const sections: TimelineSection[] = [{ kind: 'event', event, final: true }];
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('keeps the earlier share rows aligned without remeasuring historical dates on live turns', () => {
+  const sessionId = 'share-history-live';
+  getTimelineReadingState(sessionId, false).disclosures.set('share-earlier', true);
+  const today = new Date().toISOString();
+  const lastYear = `${new Date().getFullYear() - 1}-06-01T00:00:00.000Z`;
+  const historyTurns: HistoryTurnSummary[] = Array.from({ length: 500 }, (_, index) => ({
+    id: `history-${index}`, firstSequence: index + 1, lastSequence: index + 1, timestamp: index === 1 ? lastYear : today, status: 'completed',
+    prompt: { text: `prompt ${index}`, truncated: false }, output: { text: '', truncated: false }, toolCount: 0, artifactReferences: []
+  }));
+  const momentWidth = vi.spyOn(shareView, 'turnMomentWidth');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const latest: TimelineEvent = { id: 'live-501', sequence: 501, type: 'text', timestamp: new Date().toISOString(), data: { role: 'user', text: 'First live turn' } };
+  const next: TimelineEvent = { ...latest, id: 'live-502', sequence: 502, data: { role: 'user', text: 'Second live turn' } };
+  const page = (timeline: TimelineEvent[]) => <QueryClientProvider client={client}>
+    <ShareContext.Provider value={{ sessionId, title: 'Long share', modelLabel: 'Agent', status: { label: '执行中', tone: 'live' }, running: true, copied: false, copyConclusion() {} }}>
+      <TimelineView activeSessionId={sessionId} variant="share" historyTurns={historyTurns}
+        eventsLoading={false} timeline={timeline} timelineSections={buildTimelineSections(timeline)}
+        awaitingAnswer={false} hasOngoingActivity={false} latestUserIndex={-1} activeOutputLabel="Agent"/>
+    </ShareContext.Provider>
+  </QueryClientProvider>;
+  const view = render(page([latest]));
+  const header = screen.getByRole('button', { name: /更早 500 轮/ });
+  expect(header.getAttribute('aria-expanded')).toBe('true');
+  expect(view.container.querySelector('[data-timeline-event="history-0"] .share-earlier-time')?.getAttribute('data-width')).toBe('year');
+  expect(momentWidth.mock.calls).toEqual([[today], [lastYear]]);
+
+  momentWidth.mockClear();
+  view.rerender(page([latest, next]));
+  expect(screen.getByRole('button', { name: /更早 501 轮/ })).toBe(header);
+  expect(view.container.querySelector('[data-timeline-event="history-0"] .share-earlier-time')?.getAttribute('data-width')).toBe('year');
+  expect(momentWidth).not.toHaveBeenCalled();
+
+  const calendar = new Intl.DateTimeFormat().resolvedOptions();
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ ...calendar, timeZone: calendar.timeZone === 'UTC' ? 'Etc/GMT-1' : 'UTC' });
+  view.rerender(page([latest, next]));
+  expect(momentWidth.mock.calls).toEqual([[today], [lastYear]]);
+});
 
 describe('TimelineView complete history', () => {
   it('renders history without a manual pagination button', () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { sha256Hex as hash } from '../platform/hash.js';
 import { constants, realpathSync, statSync } from 'node:fs';
@@ -15,6 +15,9 @@ import { readBoundedBytes } from '../platform/bounded-file.js';
 export const artifactSnapshotPrefix = 'artifact.snapshot.';
 export const artifactSnapshotLimit = 20 * 1024 * 1024;
 export const artifactPreviewLimit = 16 * 1024;
+// One extra UTF-16 unit, a BOM and a partial final character.
+const previewPrefixBytes = 3 * (artifactPreviewLimit + 3);
+const snapshotReadChunkBytes = 256 * 1024;
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.string().min(1).max(1024);
 export const artifactSnapshotReferenceSchema = z.object({ taskId: identity, attemptId: identity, eventId: identity, sequence: z.number().int().nonnegative().safe(), partIndex: z.number().int().nonnegative().safe(), revision: identity }).strict();
@@ -65,12 +68,12 @@ async function openScoped(rootPath: string, target: string, source: boolean): Pr
     fail('ARTIFACT_UNSAFE_PATH', '无法安全读取文件：文件不存在、是链接或路径已变化。', 400);
   } finally { await Promise.all(handles.map(handle => handle.close())); }
 }
-async function stableBytes(file: FileHandle, limit = artifactSnapshotLimit): Promise<Buffer> {
+async function stableRead<T extends { length: number }>(file: FileHandle, limit: number, read: (allowance: number) => Promise<T>): Promise<T> {
   const before = await file.stat({ bigint: true });
   if (!before.isFile()) fail('ARTIFACT_NOT_REGULAR', '只能读取普通文件。');
   if (before.size > BigInt(limit)) fail('ARTIFACT_TOO_LARGE', '文件超过 20 MiB 快照上限。', 413);
   const size = Number(before.size);
-  const data = await readBoundedBytes(file, size + 1);
+  const data = await read(size + 1);
   // When the file grows during the read, check the limit without allocating a second buffer for its contents.
   if (data.length > limit ||
       (data.length > size && (await file.read(Buffer.alloc(1), 0, 1, limit)).bytesRead > 0)) {
@@ -79,6 +82,42 @@ async function stableBytes(file: FileHandle, limit = artifactSnapshotLimit): Pro
   const after = await file.stat({ bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || BigInt(data.length) !== after.size) fail('ARTIFACT_CHANGED', '读取期间文件发生变化，请重试。', 409);
   return data;
+}
+
+function stableBytes(file: FileHandle, limit = artifactSnapshotLimit): Promise<Buffer> {
+  return stableRead(file, limit, allowance => readBoundedBytes(file, allowance));
+}
+
+/** Verify every byte while retaining only the optional text preview. */
+function readSnapshotDigest(file: FileHandle, previewText: boolean) {
+  return stableRead(file, artifactSnapshotLimit, async allowance => {
+    const digest = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(Math.min(allowance, snapshotReadChunkBytes) + 4);
+    const prefix = Buffer.allocUnsafe(previewText ? Math.min(allowance, previewPrefixBytes) : 0);
+    let length = 0;
+    let carry = 0;
+    let text = previewText;
+    while (length < allowance) {
+      const { bytesRead } = await file.read(buffer, carry, Math.min(allowance - length, snapshotReadChunkBytes), length);
+      if (bytesRead === 0) break;
+      const bytes = buffer.subarray(carry, carry + bytesRead);
+      digest.update(bytes);
+      if (length < prefix.length) bytes.copy(prefix, length);
+      length += bytesRead;
+      if (text) {
+        const end = carry + bytesRead;
+        let split = end - 1;
+        while (split > Math.max(0, end - 4) && (buffer[split]! & 0xc0) === 0x80) split--;
+        // Keep the final multibyte character together across short reads.
+        if ((buffer[split]! & 0xc0) !== 0xc0) split = end;
+        text = isText(buffer.subarray(0, split));
+        carry = end - split;
+        buffer.copyWithin(0, split, end);
+      }
+    }
+    if (text && carry) text = isText(buffer.subarray(0, carry));
+    return { length, sha256: digest.digest('hex'), prefix: text ? prefix.subarray(0, length) : undefined };
+  });
 }
 
 export async function readScopedTextFile(filename: string, maxBytes: number) {
@@ -153,7 +192,7 @@ export class ArtifactSnapshots {
     const id = snapshotId(sessionId, input, sha256);
     const storageKey = artifactSnapshotPrefix + id;
     const existing = await this.repos.config.get(storageKey);
-    if (existing) { const snapshot = this.metadata(existing, id); await this.read(sessionId, id); return snapshot; }
+    if (existing) { const snapshot = this.metadata(existing, id); await this.verify(sessionId, id); return snapshot; }
     const parent = await open(this.dataDirectory, openFlags | constants.O_DIRECTORY).catch(() => fail('ARTIFACT_STORAGE_UNSAFE', '实例数据目录不可安全访问。', 409));
     let directory: FileHandle | undefined;
     try {
@@ -177,14 +216,14 @@ export class ArtifactSnapshots {
     if (!await this.repos.config.compareAndSet!(storageKey, undefined, JSON.stringify(metadata))) {
       const winner = await this.repos.config.get(storageKey);
       if (!winner) fail('ARTIFACT_STORAGE_CONFLICT', '快照记录已变化，请重试。', 409);
-      await this.read(sessionId, id);
+      await this.verify(sessionId, id);
       return this.metadata(winner, id);
     }
     // Publication never trusts a pre-existing blob, including a crashed writer's orphan.
-    await this.read(sessionId, id);
+    await this.verify(sessionId, id);
     return metadata;
   }
-  async read(sessionId: string, id: string): Promise<{ snapshot: ArtifactSnapshot; data: Buffer }> {
+  private async openSnapshot(sessionId: string, id: string) {
     await this.session(sessionId);
     if (!hex.safeParse(id).success) fail('ARTIFACT_NOT_FOUND', '快照不存在。', 404);
     const raw = await this.repos.config.get(artifactSnapshotPrefix + id);
@@ -192,18 +231,30 @@ export class ArtifactSnapshots {
     const snapshot = this.metadata(raw, id);
     if (snapshot.sessionId !== sessionId) fail('ARTIFACT_NOT_FOUND', '快照不属于此会话。', 404);
     const file = await openScoped(this.directory, join(this.directory, `${id}.bin`), false);
+    return { snapshot, file };
+  }
+  private checkIntegrity(snapshot: ArtifactSnapshot, length: number, sha256: string) {
+    if (length !== snapshot.size || sha256 !== snapshot.sha256) fail('ARTIFACT_INTEGRITY_FAILED', '快照文件与保存的摘要不一致，下载已拒绝。', 409);
+  }
+  private async verify(sessionId: string, id: string, preview = false) {
+    const { snapshot, file } = await this.openSnapshot(sessionId, id);
+    try {
+      const { length, sha256, prefix } = await readSnapshotDigest(file, preview && snapshot.mimeType === 'text/plain');
+      this.checkIntegrity(snapshot, length, sha256);
+      return { snapshot, prefix };
+    } finally { await file.close(); }
+  }
+  async read(sessionId: string, id: string): Promise<{ snapshot: ArtifactSnapshot; data: Buffer }> {
+    const { snapshot, file } = await this.openSnapshot(sessionId, id);
     let data: Buffer;
     try { data = await stableBytes(file); } finally { await file.close(); }
-    if (data.length !== snapshot.size || hash(data) !== snapshot.sha256) fail('ARTIFACT_INTEGRITY_FAILED', '快照文件与保存的摘要不一致，下载已拒绝。', 409);
+    this.checkIntegrity(snapshot, data.length, hash(data));
     return { snapshot, data };
   }
   async preview(sessionId: string, id: string) {
-    const { snapshot, data } = await this.read(sessionId, id);
-    if (snapshot.mimeType !== 'text/plain' || !isText(data)) return { snapshot, truncated: false };
-    // Allow three bytes per UTF-16 code unit, including one extra unit to detect
-    // truncation and three bytes each for a BOM and an incomplete final character.
-    const prefixBytes = 3 * (artifactPreviewLimit + 3);
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, prefixBytes), { stream: data.length > prefixBytes });
+    const { snapshot, prefix } = await this.verify(sessionId, id, true);
+    if (!prefix) return { snapshot, truncated: false };
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(prefix, { stream: snapshot.size > prefix.length });
     return { snapshot, text: text.slice(0, artifactPreviewLimit), truncated: text.length > artifactPreviewLimit };
   }
 }

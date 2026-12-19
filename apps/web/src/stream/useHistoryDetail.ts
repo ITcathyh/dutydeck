@@ -1,7 +1,33 @@
 import { historyDetailQuery, queryKeys } from '../queries';
 import { useEffect } from 'react';
-import { onlineManager, useQuery, useQueryClient } from '@tanstack/react-query';
+import { notifyManager, onlineManager, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { HistoryTurnSummary } from '../api';
+
+const pendingReleases = new WeakSet<QueryClient>();
+
+function scheduleRelease(client: QueryClient) {
+  if (pendingReleases.has(client)) return;
+  pendingReleases.add(client);
+  const release = () => {
+    pendingReleases.delete(client);
+    const cache = client.getQueryCache();
+    notifyManager.batch(() => {
+      for (const detail of cache.findAll({ queryKey: queryKeys.allHistoryDetails() })) {
+        if (detail.getObserversCount() === 0) cache.remove(detail);
+      }
+    });
+  };
+  // A viewport change mounts and unmounts many readers together. Wait for all
+  // their observers to switch before scanning the cache once.
+  queueMicrotask(() => {
+    if (onlineManager.isOnline()) { release(); return; }
+    const unsubscribe = onlineManager.subscribe(online => {
+      if (!online) return;
+      unsubscribe();
+      release();
+    });
+  });
+}
 
 /** Only completed, server-backed turn details use this cache; live events keep their own lifetime. */
 export function useHistoryDetail(sessionId: string, summary: HistoryTurnSummary | undefined, enabled: boolean) {
@@ -11,29 +37,8 @@ export function useHistoryDetail(sessionId: string, summary: HistoryTurnSummary 
   const query = useQuery(historyDetailQuery(sessionId, summary, reading));
 
   useEffect(() => {
-    let disposed = false;
-    const release = () => {
-      if (!onlineManager.isOnline()) return;
-      for (const detail of client.getQueryCache().findAll({ queryKey: queryKeys.allHistoryDetails() })) {
-        if (detail.getObserversCount() === 0) client.removeQueries({ queryKey: detail.queryKey, exact: true });
-      }
-    };
-    const unsubscribe = onlineManager.subscribe(online => {
-      if (!online) return;
-      release();
-      if (disposed) unsubscribe();
-    });
-    // useQuery detaches the old observer when its key changes. Run after that cleanup,
-    // including on unmount; removeQueries cancels the query so late responses cannot restore it.
-    queueMicrotask(release);
-    return () => {
-      disposed = true;
-      queueMicrotask(() => {
-        release();
-        // Leaving the page offline must not leave the retained copy resident forever.
-        if (onlineManager.isOnline()) unsubscribe();
-      });
-    };
+    scheduleRelease(client);
+    return () => scheduleRelease(client);
   }, [client, reading, sessionId, first, last]);
 
   return { ...query, data: reading ? query.data : undefined };

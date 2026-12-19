@@ -402,19 +402,24 @@ export async function findPersistedLarkSession(
  * 仍会被下一条普通消息选回来，「已结束当前会话」就成了假话。
  */
 export async function listPersistedLarkSessions(
-  runtime: Pick<LarkRuntime, 'listSessions'>,
+  runtime: Pick<LarkRuntime, 'listSessions'> & Partial<Pick<LarkRuntime, 'getSession'>>,
   config: StoredLarkConfig,
   chatId: string,
   chatType: LarkMessageEvent['chatType'],
   scopeId: string,
-  mappings: ChannelMappingRepository
+  mappings: ChannelMappingRepository,
+  targetId?: string
 ): Promise<Session[]> {
   if (!runtime.listSessions || !config.defaultAgentId) return [];
   const sourceId = larkSourceId(config, chatId, chatType, scopeId);
   const binding = await mappings.get(`lark-launch:${config.appId}`, sourceId);
   const launch = binding?.channel === `lark-launch:${config.appId}` && binding.externalId === sourceId ? binding : undefined;
-  const sessions = await runtime.listSessions();
-  return sessions.filter(session => larkSessionMatchesScope(session, launch ? config : routingRecoveryConfig(config, session), sourceId, launch?.sessionId));
+  const matches = (session: Session) => larkSessionMatchesScope(session, launch ? config : routingRecoveryConfig(config, session), sourceId, launch?.sessionId);
+  if (targetId && runtime.getSession) {
+    const target = await runtime.getSession(targetId);
+    return target?.id === targetId && matches(target) ? [target] : [];
+  }
+  return (await runtime.listSessions()).filter(session => (!targetId || session.id === targetId) && matches(session));
 }
 
 /** Draw only when a new primary session is needed; persisted bindings keep later turns sticky. */
@@ -636,7 +641,7 @@ export const takeLarkNewSessionNote = (session: Session) => {
  * 这个会话上的任务卡认回来。托管群、话题群（顶层本来就是话题作用域）与私聊都不涉及。
  */
 export async function findLarkThreadContinuation(
-  runtime: Pick<LarkRuntime, 'listSessions' | 'listAgents'>,
+  runtime: Pick<LarkRuntime, 'listSessions' | 'listAgents'> & Partial<Pick<LarkRuntime, 'getSession'>>,
   config: StoredLarkConfig,
   event: LarkMessageEvent,
   scopeId: string,
@@ -647,7 +652,7 @@ export async function findLarkThreadContinuation(
     || !rootId || !trimmed(event.threadId) || scopeId !== `thread:${rootId}`) return undefined;
   const channel = `lark-card:${config.appId}`;
   const root = await mappings.get(channel, rootId);
-  if (root?.channel !== channel || root.externalId !== rootId || !root.extra) return undefined;
+  if (root?.channel !== channel || root.externalId !== rootId || !root.extra || !root.sessionId) return undefined;
   const task = parseCardFields(root.extra);
   const owner = task?.sender_open_id;
   if (!task || task.app_id !== config.appId || task.chat_id !== event.chatId || task.chat_type !== 'group' || task.thread_id
@@ -655,8 +660,7 @@ export async function findLarkThreadContinuation(
   const threadSourceId = larkSourceId(config, event.chatId, 'group', scopeId);
   if ((await runtime.listSessions()).some(item => item.source === 'lark' && item.sourceId === threadSourceId && !item.archivedAt)) return undefined;
   // 与顶层消息复用会话同一份判据：会话结束了、配置或权限姿态对不上了，话题也不续接。
-  const session = (await listPersistedLarkSessions(runtime, config, event.chatId, 'group', task.scope_id, mappings))
-    .find(item => item.id === root.sessionId);
+  const [session] = await listPersistedLarkSessions(runtime, config, event.chatId, 'group', task.scope_id, mappings, root.sessionId);
   const mode = larkPermissionMode(config);
   if (!session || ['failed', 'stopped'].includes(session.state)
     || session.permissionMode !== mode || (mode !== 'full-trust' && !await larkApprovalSupported(runtime, session))) return undefined;

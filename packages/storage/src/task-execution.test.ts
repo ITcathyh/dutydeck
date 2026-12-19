@@ -248,6 +248,18 @@ describe('task execution ledger',()=>{
       }
       expect(repos.execution.getSessionExecutions('s')).toHaveLength(10000);
       expect(repos.execution.getUnresolvedTasks('s')).toEqual([]);
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        accepted(x, 'long-history');
+        const current = x.claimNext(f)!;
+        expect(current.session.state).toBe('thinking');
+        const next = x.acceptTask(f, request('interrupt-long-history', { mode: 'interrupt' }), input(), 'back');
+        expect(x.getPendingQueueActions(f)).toMatchObject([{ taskId: next.task!.id, target: { attemptId: current.attempt!.attemptId } }]);
+        const ended = x.settleAttempt(af(current.attempt!), 'long-history-settlement', { kind: 'not_submitted', outcome: 'cancelled', reason: 'fixture' });
+        expect(ended.session.state).toBe('idle');
+        expect(parse.mock.calls.length).toBeLessThan(100);
+        x.cancelQueued(f, next.task!.id, next.task!.revision, decision('cancel-long-history-interruption', 'cancel'));
+      } finally { parse.mockRestore(); }
       for (const patch of [{ sessionId: 'foreign' }, { runId: 'foreign' }, { taskId: 'foreign' }]) {
         expect(repos.execution.getAttempt({ ...af(settled), ...patch })).toBeUndefined();
       }
@@ -383,8 +395,11 @@ describe('task execution ledger',()=>{
   it('requires submitted uncertainty to reconcile and preserves separate output on explicit retry',()=>{
     const {x,repos}=ready();const active=x.markSubmissionPending(af(claimed(x)),intent()).attempt!;
     x.appendEvent(af(active),{id:'old-output',type:'text',data:{text:'old'},sourceId:'line1'});
-    const unknown=x.markReconcileRequired(af(active),{reasonId:'timeout',code:'TIMEOUT',evidenceRefs:['transport:closed']}).attempt!;
-    const retry=x.retryAttempt(af(unknown),decision('retry','retry'),[]);
+    const reconciliation=x.markReconcileRequired(af(active),{reasonId:'timeout',code:'TIMEOUT',evidenceRefs:['transport:closed']});
+    expect(reconciliation.session.state).toBe('interrupted');
+    const retry=x.retryAttempt(af(reconciliation.attempt!),decision('retry','retry'),[]);
+    expect(retry.session.state).toBe('idle');
+    expect(retry.events.filter(event => event.type === 'status').map(event => event.data)).toEqual([{ state: 'interrupted' }, { state: 'idle' }]);
     expect(retry.attempt!.number).toBe(2);expect(retry.attempt!.state).toBe('suspended');expect(repos.execution.getTaskExecution(active.taskId)!.attempts[0]!.outcome).toBe('unknown');
     expect(repos.execution.getTaskExecution(active.taskId)!.attempts[0]!.settlement).toEqual({kind:'manual',outcome:'unknown',decision:decision('retry','retry')});
     const next=x.claimNext(f)!.attempt!;x.appendEvent(af(next),{id:'new-output',type:'text',data:{text:'new'},sourceId:'line1'});

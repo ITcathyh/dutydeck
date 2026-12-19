@@ -729,6 +729,61 @@ describe('HTTP API boundary', () => {
     expect((await app.inject({ method: 'GET', url: '/api/sessions/s1/events?limit=20&direction=sideways' })).statusCode).toBe(400);
   });
 
+  it('compresses large history responses without changing JSON, HEAD or encoding preferences', async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({ sequence: i + 1, type: 'text', data: { text: '完整回复\n'.repeat(80) } }));
+    const app = await buildApp({
+      getEventWindow: async () => rows,
+      getHistoryOutline: async () => ({ highWaterMark: 200, turns: rows }),
+      getHistoryTurns: async () => rows
+    } as any);
+    apps.push(app);
+    const headers = { 'accept-encoding': 'gzip' };
+    for (const suffix of ['events?limit=200', 'history?tail=200', 'history/turns?from=1&through=200']) {
+      const url = `/api/sessions/s1/${suffix}`;
+      const plain = await app.inject({ url });
+      const zipped = await app.inject({ url, headers });
+      expect(zipped.statusCode).toBe(200);
+      expect(zipped.headers['content-encoding']).toBe('gzip');
+      expect(zipped.headers['content-length']).toBe(String(zipped.rawPayload.length));
+      expect(zipped.headers['content-type']).toBe(plain.headers['content-type']);
+      expect(gunzipSync(zipped.rawPayload).equals(plain.rawPayload)).toBe(true);
+      expect(zipped.rawPayload.length).toBeLessThan(plain.rawPayload.length);
+      expect(plain.headers.vary).toBe('Accept-Encoding');
+      expect(zipped.headers.vary).toBe(plain.headers.vary);
+      const head = await app.inject({ method: 'HEAD', url, headers });
+      expect(head.statusCode).toBe(200);
+      expect(head.rawPayload).toHaveLength(0);
+      for (const name of ['content-type', 'content-length', 'content-encoding', 'vary']) expect(head.headers[name]).toBe(zipped.headers[name]);
+    }
+
+    const url = '/api/sessions/s1/events';
+    for (const accept of ['', 'br', 'gzip;q=0, *;q=1', 'identity;q=.8, gzip;q=.5']) {
+      const response = await app.inject({ url, headers: { 'accept-encoding': accept } });
+      expect(response.headers['content-encoding'], accept).toBeUndefined();
+      expect(response.json()).toEqual(rows);
+    }
+    for (const accept of ['*', 'gzip;q=0.5, identity;q=0', 'GZIP;q=0.5, *;q=0']) {
+      const response = await app.inject({ url, headers: { 'accept-encoding': accept } });
+      expect(response.headers['content-encoding'], accept).toBe('gzip');
+    }
+    expect((await app.inject({ url, headers: { ...headers, range: 'bytes=0-7' } })).headers['content-encoding']).toBeUndefined();
+  });
+
+  it('keeps small history pages and failed authorization or validation responses uncompressed', async () => {
+    const getEventWindow = vi.fn(async () => []);
+    const app = await buildApp({ getEventWindow } as any, { executionPolicy: { authorize: async (_request, id) =>
+      id === 's1' ? { allowed: true, action: 'task.view_result', code: 'allowed', reason: '', source: 'owner' }
+        : { allowed: false, action: 'task.view_result', code: 'forbidden', reason: 'denied', source: 'integration' } } });
+    apps.push(app);
+    const headers = { 'accept-encoding': 'gzip' };
+    for (const [url, status] of [['/api/sessions/denied/events', 403], ['/api/sessions/s1/events?limit=-1', 400], ['/api/sessions/s1/events', 200]] as const) {
+      const response = await app.inject({ url, headers });
+      expect(response.statusCode).toBe(status);
+      expect(response.headers['content-encoding']).toBeUndefined();
+    }
+    expect(getEventWindow).toHaveBeenCalledOnce();
+  });
+
   it('serves the bundled Web UI while preserving API 404 responses', async () => {
     const webRoot = await mkdtemp(join(tmpdir(), 'dutydeck-web-')); tempDirectories.push(webRoot);
     await mkdir(join(webRoot, 'assets'));

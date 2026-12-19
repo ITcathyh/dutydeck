@@ -1,10 +1,29 @@
 import { expect, it, vi } from 'vitest';
 import { BACKGROUND_FOLLOWUP, type AgentEvent } from '@dutydeck/shared';
-import { eventsForRuntimeTask, loadLarkTaskEvents, steeringOutcomeText } from './task-events.js';
+import { boundLarkTaskEvents, eventsForRuntimeTask, loadLarkTaskEvents, steeringOutcomeText } from './task-events.js';
 import { renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements } from './renderer.js';
 
 const at = '2026-10-08T07:44:07.000Z';
 const task = (id: string, status: string): AgentEvent => ({ type: 'task', data: { task: { id, status } }, timestamp: at } as AgentEvent);
+
+it('keeps the same rolling live events and only the latest background snapshot outside the tail', () => {
+  const event = (sequence: number, background = false): AgentEvent => ({
+    id: `event-${sequence}`, sessionId: 'session', sequence, timestamp: at, type: background ? 'status' : 'text',
+    data: background ? { state: 'background_work' } : { text: `event ${sequence}` }
+  });
+  const rows = [event(1, true), event(2, true), event(3), event(4), event(5), event(6, true), event(7)];
+  let bounded: AgentEvent[] = [];
+  const history: AgentEvent[] = [];
+  for (const row of rows) {
+    history.push(row);
+    bounded.push(row);
+    bounded = boundLarkTaskEvents(bounded, 2);
+    const tail = history.slice(-2);
+    const snapshot = history.findLast(item => item.type === 'status');
+    expect(bounded).toEqual(snapshot && !tail.includes(snapshot) ? [snapshot, ...tail] : tail);
+  }
+  expect(boundLarkTaskEvents(rows.slice(0, 5), 2)).toEqual([rows[1], rows[3], rows[4]]);
+});
 
 it.each([
   ['injected', '已把这条内容送进正在执行的这一轮。Agent 是否采纳，请看这一轮的后续回复。'],

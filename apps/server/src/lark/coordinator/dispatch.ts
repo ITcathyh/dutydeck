@@ -25,7 +25,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements } from '../cards/layout.js';
 import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
-import { isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
+import { boundLarkTaskEvents, isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
 import { renderLarkProcessElements } from '../cards/renderer.js';
@@ -38,6 +38,7 @@ import { larkSourceId, materializeLarkResources, takeLarkNewSessionNote } from '
 import { larkForkReviewExpired } from '../session/fork.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkGroup, LarkTaskState, LarkTask } from './coordinator.js';
+import { isLarkWorkflowEvent } from '../workflow/interactions.js';
 import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
 import { planTaskOf, planUnsupportedReason } from '../../tasks/plan-mode.js';
 import { type LarkCommandPrompt, larkHumanTaskAllowed, sendTaskCard } from './core.js';
@@ -740,11 +741,7 @@ export class LarkCoordinatorDispatch {
       // Bound activity history after merging streamed text, so a long answer
       // also stays complete for runtimes without durable event retrieval.
       const maxBufferedEvents = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 20, 200);
-      if (task.events.length > maxBufferedEvents) {
-        const truncated = task.events.slice(-maxBufferedEvents);
-        const background = [...task.events].reverse().find(isLarkBackgroundSnapshot);
-        task.events = background && !truncated.includes(background) ? [background, ...truncated] : truncated;
-      }
+      task.events = boundLarkTaskEvents(task.events, maxBufferedEvents);
     };
 
     task.state = 'queued';
@@ -842,8 +839,10 @@ export class LarkCoordinatorDispatch {
       if (isLarkBackgroundSnapshot(agentEvent) && agentEvent.attemptId && activeAttemptId && agentEvent.attemptId !== activeAttemptId) return;
       appendEvent(agentEvent);
       if (agentEvent.type === 'status' && (agentEvent.data as any)?.state === 'compaction' && !settling) void update('running').catch(error => this.state.log.warn({ error, taskId: task.id }, '更新上下文压缩进度失败'));
-      const context = this.parts.core.interactionContext(task);
-      if (context) void this.parts.core.workflows.observe(context, agentEvent, this.parts.core.workflowObserveOptions(task)).catch(error => this.state.log.error({ error, taskId: task.id }, '发送飞书工作请求失败'));
+      if (isLarkWorkflowEvent(agentEvent)) {
+        const context = this.parts.core.interactionContext(task);
+        if (context) void this.parts.core.workflows.observe(context, agentEvent, this.parts.core.workflowObserveOptions(task)).catch(error => this.state.log.error({ error, taskId: task.id }, '发送飞书工作请求失败'));
+      }
       if (!settling) scheduleHeartbeat();
     };
     unsubscribe = this.state.runtime.subscribe(session.id, agentEvent => {

@@ -101,6 +101,14 @@ export async function listPendingLarkDecisionCards(store: Pick<ConfigRepository,
     .filter(record => (record.kind === 'plan' || record.kind === 'result') && record.state === 'pending');
 }
 const stale = () => new LarkServiceError('LARK_INTERACTION_EXPIRED', '此操作已处理或失效。请发送 `/status` 查看任务状态，不要重复操作旧卡。', 409);
+/** Only these runtime events can create or close a workflow card. */
+export function isLarkWorkflowEvent(event: AgentEvent): boolean {
+  if (event.type === 'permission_request') return true;
+  if (event.type !== 'text') return false;
+  const relay = (event.data as { relay?: unknown } | undefined)?.relay;
+  return relay === 'ask' || relay === 'answer';
+}
+
 /** Persisted cards identify a live waiter; history never recreates executable approvals. */
 export class LarkWorkflowInteractions {
   readonly boot = randomUUID();

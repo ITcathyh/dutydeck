@@ -26,7 +26,7 @@ const message = (id: string): LarkMessageEvent => ({
   mentions: [{ key: '@_user_1', name: 'Bot', openId: 'ou_bot' }]
 });
 
-async function harness(mode: 'dispatch' | 'send') {
+async function harness(mode: 'dispatch' | 'send', extraEvents: AgentEvent[] = []) {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-background-followup-'));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const config: StoredLarkConfig = { appId: 'cli_test', listening: true, appSecret: 'secret_test', name: 'TestBot', defaultAgentId: 'claude', workspace: directory, fullTrustConfirmed: true, riskControlMode: 'off' };
@@ -62,6 +62,7 @@ async function harness(mode: 'dispatch' | 'send') {
       emit(task('running'));
       emit(followup());
       emit(runLevelTool());
+      for (const event of extraEvents) emit(event);
       emit(turnAnswer('task_bg'));
       emit(followup());
       emit(task('completed'));
@@ -93,5 +94,20 @@ describe('live Lark card and background follow-ups', () => {
     await vi.waitFor(() => expect(terminal()).toContain('本轮回答'));
     expect(terminal()).toContain('run-level-step');
     expect(h.cards()).not.toContain('后台任务的后续回答');
+  });
+
+  it('only sends approval and relay events to workflow handling while preserving ordinary output', async () => {
+    const workflowEvents = [
+      agentEvent('permission_request', { id: 'permission', status: 'pending' }),
+      agentEvent('text', { relay: 'ask', askId: 'question' }),
+      agentEvent('text', { relay: 'answer', askId: 'question', handledBy: 'ou_alice' })
+    ];
+    const h = await harness('dispatch', workflowEvents);
+    const observe = vi.spyOn(h.coordinator.parts.core.workflows, 'observe');
+    await h.coordinator.handle(message('om_msg_workflow'), h.config);
+    await vi.waitFor(() => expect(h.calls().some(card => card.state === 'completed')).toBe(true));
+    expect(observe.mock.calls.map(([, event]) => event)).toEqual(workflowEvents);
+    expect(h.cards()).toContain('本轮回答');
+    expect(h.cards()).toContain('run-level-step');
   });
 });

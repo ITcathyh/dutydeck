@@ -18,6 +18,8 @@ export interface TaskRepository {
   listRunSummaries?(): Promise<RunSummary[]>;
   save(task: TaskRecord): Promise<void>;
   listBySession(sessionId: string): Promise<TaskRecord[]>;
+  /** Latest update of a previous completed, interrupted or failed task, in milliseconds as parsed by Date.parse. */
+  getPreviousTaskActivity?(sessionId: string, taskId: string): Promise<number>;
   getInboxTasks?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>>;
   /** Last two receipts, oldest first; same-time receipts retain storage insertion order. */
   listRecentBySession?(sessionId: string): Promise<TaskRecord[]>;

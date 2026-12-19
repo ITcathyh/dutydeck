@@ -9,7 +9,7 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
   }
 }));
 
-import { clearLarkChatModeCache, getCachedChatMode, getChatMode } from './chat-mode.js';
+import { clearLarkChatModeCache, createLarkChatModeResolver, getCachedChatMode, getChatMode } from './chat-mode.js';
 
 describe('getChatMode 群形态查询', () => {
   beforeEach(() => {
@@ -49,6 +49,25 @@ describe('getChatMode 群形态查询', () => {
     expect(getCachedChatMode('cli_a', 'oc_cache')).toBe('topic');
     await getChatMode('cli_a', 'secret', 'oc_cache', { forceRefresh: true });
     expect(chatGetMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares a cold chat-mode read within a listener, with unchanged expiry and separate chat and app keys', async () => {
+    vi.useFakeTimers();
+    try {
+      chatGetMock.mockResolvedValue({ code: 0, data: { chat_mode: 'topic' } });
+      const resolve = createLarkChatModeResolver((appId, chatId) => getChatMode(appId, 'secret', chatId));
+      const same = Array.from({ length: 20 }, () => resolve('cli_a', 'oc_shared'));
+      const otherChat = resolve('cli_a', 'oc_other');
+      const otherApp = resolve('cli_b', 'oc_shared');
+      expect(await Promise.all([...same, otherChat, otherApp])).toEqual(Array(22).fill('topic'));
+      expect(chatGetMock).toHaveBeenCalledTimes(3);
+      expect(await resolve('cli_a', 'oc_shared')).toBe('topic');
+      expect(chatGetMock).toHaveBeenCalledTimes(3);
+      chatGetMock.mockResolvedValue({ code: 0, data: { chat_mode: 'group' } });
+      vi.setSystemTime(Date.now() + 5 * 60 * 1000);
+      expect(await resolve('cli_a', 'oc_shared')).toBe('group');
+      expect(chatGetMock).toHaveBeenCalledTimes(4);
+    } finally { vi.useRealTimers(); }
   });
 
   it('appSecret 轮换后重建 client（forceRefresh 绕过缓存验证）', async () => {

@@ -98,3 +98,16 @@ export async function getChatMode(
 export function clearLarkChatModeCache(): void {
   chatModeCache.clear();
 }
+
+/** A listener shares cache misses only within its own authenticated connection. */
+export function createLarkChatModeResolver(readMode: (appId: string, chatId: string) => Promise<LarkChatMode>) {
+  const inFlight = new Map<string, Promise<LarkChatMode>>();
+  return (appId: string, chatId: string) => {
+    const key = JSON.stringify([appId, chatId]);
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+    const pending = readMode(appId, chatId).finally(() => { inFlight.delete(key); });
+    inFlight.set(key, pending);
+    return pending;
+  };
+}
