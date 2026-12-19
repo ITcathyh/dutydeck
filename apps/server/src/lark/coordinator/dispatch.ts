@@ -106,7 +106,7 @@ export class LarkCoordinatorDispatch {
     if (previous?.turn === turn && previous.messageId === messageId) return previous.card;
     const card = new OnlineProcessCard({
       service: this.state.service, messageId,
-      isCurrent: () => !this.state.stopped && task.turn === turn && task.cardMessageId === messageId,
+      isCurrent: (): boolean => !this.state.stopped && this.processCards.get(task)?.card === card && task.turn === turn && task.cardMessageId === messageId,
       frozen: task.progressFrozen, unupdatable: task.progressUnupdatable,
       elements: task.event.chatType === 'group' ? larkGroupCachedErrorAlerts(elements) : elements,
       report: async delivery => {
@@ -236,7 +236,8 @@ export class LarkCoordinatorDispatch {
     // 避免它在 await getEvents 期间被重试打断后，把 task.state 覆盖回终态。
     task.turn = (task.turn ?? 0) + 1;
     const currentTurn = task.turn;
-    const turnObsolete = () => this.state.stopped || task.turn !== currentTurn;
+    let retryHandedOff = false;
+    const turnObsolete = () => this.state.stopped || task.turn !== currentTurn || retryHandedOff;
     task.contextReadAbort?.abort(new DOMException('Lark turn was replaced', 'AbortError'));
     task.contextReadAbort = new AbortController();
     // 手动重试另建卡片；启动器失败自动换会话复用原过程卡。
@@ -681,7 +682,7 @@ export class LarkCoordinatorDispatch {
     const updateInput = { ...presentation, queuedTurns: this.queuedTurns, silentProgress, protocolNote, processCard, frame };
     const update = (state: Exclude<LarkTaskState, 'interrupting'>, terminalPlan?: ReturnType<typeof planTerminalDelivery>) =>
       updateTurnCard(updateInput, state, terminalPlan);
-    const delivery: TurnResultState = {};
+    const delivery: TurnResultState = { retryAttemptId: retry?.attemptId };
     const terminalInput = { ...presentation, contributors, planTask, restored: Boolean(restoring || resumeTask), update, clearAcknowledgement, delivery,
       fallback: {
         recoverFallbackSession: (...args: Parameters<LarkCoordinatorDispatch['recoverFallbackSession']>) => this.recoverFallbackSession(...args),
@@ -830,11 +831,26 @@ export class LarkCoordinatorDispatch {
     const receive = (agentEvent: AgentEvent) => {
       // 旧订阅可能在重试之后才送来事件（unsubscribe 发生在 cleanup，而 cleanup 排在
       // 终态交付之后）。这些事件属于上一轮，既不能推进新一轮状态，也不能混进它的缓冲。
-      if (turnObsolete() || settling || settled) return;
+      if (turnObsolete() || !runtimeTaskId) return;
       if (agentEvent.taskId && agentEvent.taskId !== runtimeTaskId) return;
       if (agentEvent.type === 'task') {
         const record = (agentEvent.data as any)?.task;
         if (!record || record.id !== runtimeTaskId) return;
+        // Web/提醒卡重跑会复用 runtimeTaskId 和飞书轮次。先让对账切换投递归属，
+        // 旧订阅不再读取或投递新执行的结果。
+        const nextRetry = record.status === 'queued' || task.state === 'reconcile_required'
+          ? this.state.runtime.getTaskManualRetry?.(session.id, runtimeTaskId) : undefined;
+        if (nextRetry && nextRetry.attemptId !== retry?.attemptId) {
+          retryHandedOff = true;
+          cleanup();
+          this.processCards.delete(task);
+          if (this.state.tasks.get(task.id) === task) this.state.tasks.delete(task.id);
+          void clearAcknowledgement();
+          void this.parts.cards.unpinTaskCard(task);
+          this.parts.reconcile.scheduleReconcile();
+          return;
+        }
+        if (settling || settled) return;
         if (record.status === 'running') {
           if (agentEvent.attemptId && activeAttemptId !== agentEvent.attemptId) {
             activeAttemptId = agentEvent.attemptId;
@@ -853,7 +869,7 @@ export class LarkCoordinatorDispatch {
           frame.heartbeatActive = false;
           task.state = record.status;
           void update(record.status)
-            .then(() => this.parts.cards.saveCardTask(task, record.status))
+            .then(() => { if (!turnObsolete()) return this.parts.cards.saveCardTask(task, record.status); })
             .catch(error => this.state.log.warn({ error, taskId: task.id, status: record.status }, '更新需要核对状态卡片失败'))
             .finally(() => this.parts.reconcile.scheduleReconcile());
         } else if (record.status === 'completed' || record.status === 'failed' || record.status === 'interrupted' || record.status === 'cancelled') {
@@ -863,8 +879,8 @@ export class LarkCoordinatorDispatch {
         }
         return;
       }
+      if (!active || settling || settled) return;
       const reachedToolCallThreshold = agentEvent.taskId === runtimeTaskId && recordToolCall(agentEvent);
-      if (!active || settled) return;
       if (isLarkBackgroundSnapshot(agentEvent) && agentEvent.attemptId && activeAttemptId && agentEvent.attemptId !== activeAttemptId) return;
       appendEvent(agentEvent);
       if (reachedToolCallThreshold && task.cardMessageId && !task.progressFrozen) {

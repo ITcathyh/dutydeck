@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { CoordinatorState } from './state.js';
 import { turnDecisionKey, TurnRecoveryDecisions } from './recovery-decision.js';
 import { closeLarkUnknownTaskNotice, larkUnknownTaskNoticeKey, larkUnknownTaskNoticeRecordKey, notifyLarkUnknownTask, urgeLarkUnknownTask, type LarkUnknownTaskNotice } from './task-recovery.js';
@@ -33,7 +34,8 @@ export class LarkUnknownTaskRecovery {
     const facts = await this.state.runtime.inspectUnknownTask?.(sessionId, runtimeTaskId);
     if (!facts?.actionable || !facts.target) return undefined;
     const raw = await this.state.workflowOptions.store.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(appId, sessionId, runtimeTaskId, facts.target)));
-    return raw ? (JSON.parse(raw) as LarkUnknownTaskNotice).messageId : undefined;
+    const notice = raw ? JSON.parse(raw) as LarkUnknownTaskNotice : undefined;
+    return notice?.closed ? undefined : notice?.messageId;
   }
 
   /**
@@ -47,13 +49,22 @@ export class LarkUnknownTaskRecovery {
     const facts = await this.state.runtime.inspectUnknownTask(mapping.sessionId, runtimeTask.id);
     if (!facts.actionable || !facts.target) return;
     const raw = await store.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(config.appId, mapping.sessionId, runtimeTask.id, facts.target)));
-    const sent = raw ? (JSON.parse(raw) as LarkUnknownTaskNotice).messageId : undefined;
+    const existing = raw ? JSON.parse(raw) as LarkUnknownTaskNotice : undefined;
+    if (existing?.closed) return;
+    const sent = existing?.messageId;
     if (!sent && await this.calls.staleTurn(mapping.sessionId, runtimeTask)) return;
     // Record which execution owns the notice before its first send. Even if the
     // process-card update fails or the agent recovers on its own, reconciliation can close it.
     if (saved.unknown_notice_target !== facts.target) {
-      const extra = JSON.stringify({ ...saved, unknown_notice_target: facts.target });
-      if (!await this.state.cardMappings.compareAndSetExtra(mapping.id, mapping.extra, extra)) return sent;
+      // Placing the turn on hold writes the recovery decision to this same row.
+      // Carry it forward, but never overwrite concurrent changes to the turn or card.
+      const current = await this.state.cardMappings.get(mapping.channel, mapping.externalId);
+      const latest = parseOptionalCardTask(current?.extra);
+      if (!current || !latest || current.id !== mapping.id || current.sessionId !== mapping.sessionId) return sent;
+      if (current.extra !== mapping.extra && !isDeepStrictEqual(latest, { ...parseOptionalCardTask(mapping.extra), recovery: latest.recovery })) return sent;
+      const extra = JSON.stringify({ ...latest, unknown_notice_target: facts.target });
+      if (!await this.state.cardMappings.compareAndSetExtra(mapping.id, current.extra, extra)) return sent;
+      saved.recovery = latest.recovery;
       mapping.extra = extra;
       saved.unknown_notice_target = facts.target;
     }
@@ -137,6 +148,7 @@ export class LarkUnknownTaskRecovery {
         return { type: 'warning', content: this.parts.core.requesterOnlyReason(effective, saved.sender_open_id, '处理这一轮') };
       }
       const facts = await runtime.inspectUnknownTask(mapping.sessionId, saved.runtime_task_id, target);
+      if (notice.closed && facts.actionable) return { type: 'warning', content: '这张提醒卡已撤回，请在原任务卡或 Web 查看处理方式' };
       if (!facts.actionable || notice.closed) {
         close();
         return { type: 'warning', content: facts.resolution ? `这一轮已经处理过：${describeUnknownTaskResolution(facts.resolution)}` : '这一轮已经不在结果未知状态，请发送 /status 查看最新状态' };

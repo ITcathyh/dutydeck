@@ -28,6 +28,7 @@ import type { LarkCoordinatorDispatch, DispatchDependencies } from './dispatch.j
 import type { TurnCardMetadata, updateTurnCard } from './turn-update.js';
 
 export interface TurnResultState {
+  retryAttemptId?: string;
   terminalDelivery?: Promise<void>;
   verifiedOutput?: AgentEvent;
 }
@@ -62,6 +63,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
   if (task.finalDeliveryState === 'failed' || task.finalDeliveredTurn === currentTurn && (task.finalMessageId || task.finalDeliveryState === 'reaction')) return Promise.resolve();
   if (delivery.terminalDelivery) return delivery.terminalDelivery;
   delivery.terminalDelivery = withExplicitFinalLock(coordinator.workflowOptions.store, task.runtimeTaskId ?? task.id, async () => {
+    if (turnObsolete()) return;
     // 启动器版本变化优先自动换一次会话；无法换新时不允许在旧会话重试。
     // 必须在 update(state) 之前，过程卡终态帧与结果卡才会一起隐藏「重试」。
     if (state === 'failed') {
@@ -85,7 +87,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     const cancellationStatusLabel = (state === 'interrupted' || state === 'cancelled') && runtimeTask?.interruptedByActor
       ? await larkCancellationStatusLabel(coordinator.service, runtimeTask.interruptedByActor, task.finalCardInput)
       : undefined;
-    const record = toRecord(task, state, taskTitle);
+    const record = { ...toRecord(task, state, taskTitle), retry_attempt_id: delivery.retryAttemptId };
     const finalContext = task.sessionId ? explicitFinalContext({ externalId: task.id, sessionId: task.sessionId }, record,
       runtimeTask?.currentAttemptId) : undefined;
     const reportElements = taskReportCardElements(task.runtimeTaskId ? await readTaskReportSafely(coordinator.workflowOptions.store, task.runtimeTaskId) : undefined);

@@ -18,6 +18,7 @@ import type { LarkMessageEvent } from '../listener/listener.js';
 import { LarkLongConnectionListener, LarkLongConnectionListenerPool } from '../listener/listener.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import { buildApp } from '../../app.js';
+import { larkRedispatchMaxAgeMs } from './turn-redispatch.js';
 import { runNativeAskHook } from '../../relay/native-ask-hook.js';
 import { RelayCapabilityRegistry } from '@dutydeck/relay';
 
@@ -138,7 +139,15 @@ async function harness(options: { deliveryFailures?: number; threaded?: boolean;
   };
   const elapseCloseDelay = () => vi.advanceTimersByTimeAsync(1_000);
   cleanups.push(async () => { await app?.close(); coordinator.stop(); broker.close(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); });
-  return { app, get repos() { return repos; }, get runtime() { return runtime; }, get broker() { return broker; }, service, log, rejectedIds, record, sessionId, owner, sends, save, click, defer, interactions, get config() { return config; }, get coordinator() { return coordinator; },
+  const webTask = async () => {
+    const response = await app!.inject({ method: 'GET', url: `/api/sessions/${sessionId}/tasks` });
+    expect(response.statusCode).toBe(200);
+    return response.json().find((task: { id: string }) => task.id === owner.taskId);
+  };
+  const dashboardTask = async () => (await coordinator.parts.intake.taskDashboardEntries(event('om_tasks', '/tasks'), config))
+    .find(task => task.taskId === owner.taskId);
+  const continuationInbox = () => new LarkTaskInbox(repos.config).lookup(config.appId, `confirmation_${record.id}`);
+  return { webTask, dashboardTask, continuationInbox, get repos() { return repos; }, get runtime() { return runtime; }, get broker() { return broker; }, service, log, rejectedIds, record, sessionId, owner, sends, save, click, defer, interactions, get config() { return config; }, get coordinator() { return coordinator; },
     restart: async () => { coordinator.stop(); coordinator = create(); await coordinator.initializeWorkflows(config); },
     restartService: async () => {
       coordinator.stop(); broker.close(); await runtime.shutdown(); repos.close();
@@ -491,13 +500,6 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
   it('projects waiting, continuation and expiry without changing the execution settlement', async () => {
     const h = await harness({ question: '已核对目标表，尚无同名事项。\n\n是否写入 A？' });
     const key = `lark.interaction.${h.config.appId}.${h.record.id}`;
-    const webTask = async () => {
-      const response = await h.app!.inject({ method: 'GET', url: `/api/sessions/${h.sessionId}/tasks` });
-      expect(response.statusCode).toBe(200);
-      return response.json().find((task: { id: string }) => task.id === h.owner.taskId);
-    };
-    const dashboard = async () => (await h.coordinator.parts.intake.taskDashboardEntries(event('om_tasks', '/tasks'), h.config))
-      .find(task => task.taskId === h.owner.taskId);
     const question = h.service.reply.mock.calls.find(([input]) => input.taskId === h.record.id)![0];
     expect(displayedText(question.elements)).toContain('已核对目标表，尚无同名事项。');
     const rows = [
@@ -506,17 +508,48 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     ] as const;
     for (const [patch, expected] of rows) {
       await h.repos.config.set(key, JSON.stringify({ ...h.record, ...patch }));
-      expect(await dashboard()).toMatchObject({ status: expected });
-      expect(await webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: expected });
-      expect(await webTask()).not.toHaveProperty('question');
+      expect(await h.dashboardTask()).toMatchObject({ status: expected });
+      expect(await h.webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: expected });
+      expect(await h.webTask()).not.toHaveProperty('question');
     }
     await h.repos.config.set(key, JSON.stringify(h.record));
     await h.click(); await h.waitConfirmed();
     await h.click();
-    expect(await dashboard()).toMatchObject({ status: 'continued' });
-    expect(await webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: 'continued' });
+    await vi.waitFor(async () => {
+      const receipt = await h.continuationInbox();
+      expect(receipt).toMatchObject({ state: 'accepted', taskId: expect.any(String) });
+      expect(await h.runtime.getTask(h.sessionId, receipt!.taskId!)).toBeDefined();
+    });
+    expect(await h.dashboardTask()).toMatchObject({ status: 'continued' });
+    expect(await h.webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: 'continued' });
     await vi.waitFor(() => expect(h.sends).toHaveLength(2));
     expect(await h.repos.config.list!(`lark.inbox.${h.config.appId}.confirmation_`)).toHaveLength(1);
+  });
+
+  it('shows a seeded answer as received and closes it if restart recovery never submitted a continuation', async () => {
+    const h = await harness();
+    vi.spyOn(h.coordinator.parts.intake, 'handle').mockResolvedValueOnce(undefined);
+    const toast = await h.click();
+    expect(toast).toMatchObject({ type: 'success', content: expect.stringContaining('已收到答复') });
+    await h.waitConfirmed();
+    const receipt = await h.continuationInbox();
+    expect(receipt).toMatchObject({ state: 'received' });
+    expect(receipt?.taskId).toBeUndefined();
+    expect(await h.dashboardTask()).toMatchObject({ status: 'answer_received' });
+    expect(await h.webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: 'answer_received' });
+    const close = h.service.update.mock.calls.find(([input]) => input.taskId === h.record.id)![0];
+    expect(close).toMatchObject({ statusLabel: '已收到答复' });
+    const body = displayedText(buildLarkCard(close).body);
+    expect(body).toContain('已收到答复');
+    expect(body).not.toContain('已继续');
+
+    vi.spyOn(Date, 'now').mockReturnValue(Number(receipt!.event.createTime) + larkRedispatchMaxAgeMs + 1);
+    await h.restart();
+    expect(await h.continuationInbox()).toMatchObject({ state: 'failed', reason: 'backlog_expired' });
+    expect(await h.dashboardTask()).toMatchObject({ status: 'closed' });
+    expect(await h.webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: 'closed' });
+    expect(await h.runtime.getTasks(h.sessionId)).toHaveLength(1);
+    expect(h.sends).toHaveLength(1);
   });
 
   it('rejects a click that arrives after the deadline but before reconcile', async () => {

@@ -353,7 +353,10 @@ export async function notifyLarkUnknownTask(input: {
         await store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, queued }));
       } catch (error) {
         if (!isLarkMessageUnupdatable(error)) throw error;
-        await store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, unupdatable: true }));
+        // A recalled notice no longer offers actions. Keep its receipt to prevent a second send.
+        const withdrawn = error.upstreamCode === 230011;
+        await store.compareAndSet!(recordKey, saved, JSON.stringify({ ...record, unupdatable: true, closed: withdrawn }));
+        if (withdrawn) return;
       }
       return record.messageId;
     }

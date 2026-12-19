@@ -139,7 +139,7 @@ const extraParts = (output: TurnFacts['output']) => {
 };
 const deferredQuestionGuidance: Record<string, string> = {
   awaiting_answer: '请回飞书原提问卡答复。',
-  answer_received: '答复已登记，等候续跑。',
+  answer_received: '已收到答复，后续进度见飞书原对话。',
   continued: '已提交下一轮，执行进度见后续消息。',
   expired: '若要继续，请回飞书原对话发一条新消息，说明要继续的事项和你的选择。',
   closed: '提问已结束。'

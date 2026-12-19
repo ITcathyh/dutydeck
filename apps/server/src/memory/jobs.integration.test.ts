@@ -207,7 +207,11 @@ it('uses a new job for seven pending turns after a terminal preflight failure an
   }
   expect((await h.store.getState(scope)).pendingTurns).toEqual([]);
   expect(await h.store.list(scope)).toEqual(entries);
-  expect((await h.repos.memoryJobs.get(scope, applied.id))?.receipt).toEqual(applied.receipt);
+  // Settled receipts retain just the entry IDs after the projection is verified.
+  const result = applied.receipt!.result as { added: Array<{ id: string }> };
+  expect((await h.repos.memoryJobs.get(scope, applied.id))?.receipt).toEqual({
+    ...applied.receipt, result: { ...result, added: result.added.map(({ id }) => ({ id })) }
+  });
   expect(await h.repos.memoryJobs.get(scope, failed!.id)).toEqual(failed);
   expect(h.prompts.filter(prompt => prompt.includes('后台提取'))).toHaveLength(2);
 });

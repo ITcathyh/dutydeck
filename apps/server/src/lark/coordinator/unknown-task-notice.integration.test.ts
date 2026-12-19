@@ -10,7 +10,7 @@ import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkMessageCoordinator, type PersistedLarkCardTask } from './coordinator.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
-import { createLarkCardService } from '../api/client.js';
+import { createLarkCardService, LarkServiceError } from '../api/client.js';
 import { LarkContextBootstrap } from '../context/context-bootstrap.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import { resolveUnknownTask } from '../../tasks/resolution.js';
@@ -272,20 +272,45 @@ describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
     expect(h.prompts).toHaveLength(1);
   });
 
+  it('提醒被撤回后保留回执，原过程卡恢复操作入口，重启也不重发', async () => {
+    const h = await unknownTopic();
+    const { saved } = await h.mapping();
+    const card = saved.card_message_id!;
+    const { coordinator, service, repos } = h.current();
+    service.update.mockImplementation(async input => {
+      if (input.messageId === h.noticeId) throw new LarkServiceError('LARK_OPENAPI_ERROR', 'withdrawn', 400, { upstreamCode: 230011 });
+      return { messageId: input.messageId };
+    });
+    await coordinator.handle(message('om_next', '下一条问题'), h.config);
+    const inbox = new LarkTaskInbox(repos.config);
+    await until(async () => (await inbox.lookup(h.config.appId, 'om_next'))?.state === 'accepted');
+    await coordinator.reconcile(h.config);
+    await coordinator.reconcile(h.config);
+    expect(h.lastUpdate(card)).toMatchObject({ readOnly: false, capabilities: { canReplay: true, canContinueInPlace: true } });
+    expect(service.update.mock.calls.filter(([input]) => input.messageId === h.noticeId)).toHaveLength(1);
+    expect(h.notices()).toHaveLength(1);
+    await h.restart();
+    expect(h.notices()).toHaveLength(0);
+    expect(h.lastUpdate(h.noticeId)).toBeUndefined();
+    expect(await h.status()).toBe('reconcile_required');
+    expect(h.prompts).toHaveLength(1);
+  });
+
   it('原地展示两条待执行消息，重启后由 Web 重试并收尾旧提醒，独立结果只交付当前尝试', async () => {
     const h = await unknownTopic();
     const { sessionId, saved } = await h.mapping();
     const taskId = saved.runtime_task_id!;
     const target = valueOf(h.notice, 'resolve_retry').target as string;
-    const queue = async (id: string, text: string) => {
-      await h.current().coordinator.handle(message(id, text), h.config);
+    // Two senders keep the ordinary same-sender message coalescing rule out of this queue.
+    const queue = async (id: string, text: string, senderOpenId: string) => {
+      await h.current().coordinator.handle({ ...message(id, text), senderOpenId }, h.config);
       const inbox = new LarkTaskInbox(h.current().repos.config);
       await until(async () => (await inbox.lookup(h.config.appId, id))?.state === 'accepted');
       await h.current().coordinator.reconcile(h.config);
     };
-    await queue('om_followup_1', '第一个后续问题');
+    await queue('om_followup_1', '第一个后续问题', 'ou_alice');
     expect(h.lastUpdate(h.noticeId)?.elements.at(-1).content).toContain('同一会话还有 1 条消息排队');
-    await queue('om_followup_2', '第二个后续问题');
+    await queue('om_followup_2', '第二个后续问题', 'ou_bob');
     expect(h.lastUpdate(h.noticeId)?.elements.at(-1).content).toContain('同一会话还有 2 条消息排队');
     expect(h.lastUpdate(h.noticeId)?.elements.at(-1).content).toContain('当前这一轮的结果还未确认');
     expect(valueOf(h.lastUpdate(h.noticeId), 'resolve_retry').target).toBe(target);

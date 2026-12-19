@@ -73,6 +73,7 @@ import { isLarkMessageUnupdatable, type LarkCardElement } from '../cards/rendere
 import { permissionIntent } from '../coordinator/permission-intent.js';
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
+import type { LarkInboxRecord } from '../inbox/task-inbox.js';
 import { buildLarkCard, larkCardRequestBytes, larkCardSafeLimits } from '../cards/layout.js';
 import { countCardComponents } from '../../bots/card/card-elements.js';
 import { sendLarkFile } from '../delivery/result-delivery.js';
@@ -102,25 +103,48 @@ export async function listPendingLarkDecisionCards(store: Pick<ConfigRepository,
   return (await store.list!(interactionPrefix)).map(row => JSON.parse(row.value) as LarkInteraction)
     .filter(record => (record.kind === 'plan' || record.kind === 'result') && record.state === 'pending');
 }
-export function deferredQuestionStatus(record: LarkInteraction, now = Date.now()): DeferredQuestionStatus | undefined {
+export function deferredQuestionStatus(record: LarkInteraction, continuation?: LarkInboxRecord, now = Date.now()): DeferredQuestionStatus | undefined {
   if (record.kind !== 'ask' || !record.durable) return;
   if (record.state === 'pending') return confirmationDeadline(record) <= now ? 'expired' : 'awaiting_answer';
-  if (record.state === 'resolving') return 'answer_received';
-  if (record.state === 'answered') return 'continued';
   if (record.state === 'expired') return record.timedOutAt ? 'expired' : 'closed';
+  if (record.state !== 'resolving' && record.state !== 'answered') return;
+  // The synthetic inbox seed acknowledges the answer. Only runtime admission assigns its task ID.
+  if (continuation?.workflowRequestId === record.id && continuation.appId === record.appId
+    && continuation.sessionId === record.sessionId && continuation.event.messageId === `confirmation_${record.id}`
+    && continuation.event.chatId === record.event.chatId && continuation.event.senderOpenId === record.actorId) {
+    if (continuation.taskId && continuation.taskId !== record.taskId) return 'continued';
+    if (continuation.state === 'failed' || continuation.state === 'ignored') return 'closed';
+  }
+  return 'answer_received';
+}
+
+export async function readDeferredQuestionContinuations(store: Pick<ConfigRepository, 'list'>, appId: string, sessionId?: string) {
+  // SQLite reads a single primary-key range containing only these synthetic requests.
+  const rows = await store.list?.(`lark.inbox.${appId}.confirmation_`) ?? [];
+  const receipts = new Map<string, LarkInboxRecord>();
+  for (const row of rows) {
+    const record = JSON.parse(row.value) as LarkInboxRecord;
+    if (record.workflowRequestId && (!sessionId || record.sessionId === sessionId)) receipts.set(record.workflowRequestId, record);
+  }
+  return receipts;
 }
 
 export async function readDeferredQuestionStatuses(
-  store: Pick<ConfigRepository, 'listByJsonField'>, appId: string, sessionId: string, taskIds: string[]
+  store: Pick<ConfigRepository, 'listByJsonField' | 'list'>, appId: string, sessionId: string, taskIds: string[]
 ): Promise<Map<string, DeferredQuestionStatus>> {
   const states = new Map<string, DeferredQuestionStatus>();
   const now = Date.now();
+  let continuations: Awaited<ReturnType<typeof readDeferredQuestionContinuations>> | undefined;
   for (let i = 0; i < taskIds.length && store.listByJsonField; i += 500) {
     const rows = await store.listByJsonField(prefix(appId), { field: 'taskId', values: taskIds.slice(i, i + 500), sessionId });
     for (const row of rows) {
       const record = JSON.parse(row.value) as LarkInteraction;
-      const status = deferredQuestionStatus(record, now);
-      if (record.appId === appId && record.sessionId === sessionId && status) states.set(record.taskId, status);
+      if (record.appId !== appId || record.sessionId !== sessionId) continue;
+      if (record.durable && (record.state === 'answered' || record.state === 'resolving')) {
+        continuations ??= await readDeferredQuestionContinuations(store, appId, sessionId);
+      }
+      const status = deferredQuestionStatus(record, continuations?.get(record.id), now);
+      if (status) states.set(record.taskId, status);
     }
   }
   return states;
@@ -392,7 +416,7 @@ export class LarkWorkflowInteractions {
       : ({ answered: answerOutcome(record), approved: '已允许', rejected: '已拒绝' } as Record<string, string>)[record.state];
     return [withRejectReason([outcome ?? '已处理', record.handledBy ? `已处理（经 ${record.handledBy}）` : undefined, actor, shanghaiClock(Date.parse(record.updatedAt))].filter(Boolean).join(' · '), record.state === 'rejected' ? record.rejectReason : undefined),
       ...(record.kind === 'plan' ? [planClosedText(record)] : []),
-      ...(record.durable && record.state === 'answered' ? ['**已继续** · 已提交下一轮，执行进度见后续消息。'] : [])].join('\n\n');
+      ...(record.durable && record.state === 'answered' ? ['**已收到答复** · 后续进度见原对话消息。'] : [])].join('\n\n');
   }
   private async renderClosed(record: LarkInteraction, message: string) {
     if (!record.cardId || record.kind === 'result') return true;
@@ -1218,7 +1242,7 @@ export class LarkWorkflowInteractions {
       durable: { ...record.durable!, answer: selected.join('、'), selected } });
     const finished = await this.finishConfirmation(record);
     if (finished.state === 'expired') throw new LarkServiceError('LARK_CONFIRMATION_ENDED', await this.expiryMessage(finished), 409);
-    return '已登记确认，Agent 将在原会话继续。';
+    return '已收到答复，后续进度见原对话消息。';
   }
 
   private async planLive(record: LarkInteraction) {

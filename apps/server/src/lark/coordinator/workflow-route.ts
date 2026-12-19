@@ -6,7 +6,7 @@ import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { describeLarkTaskRecovery } from './task-recovery.js';
 import type { LarkInteraction } from '../workflow/types.js';
-import { deferredQuestionStatus } from '../workflow/interactions.js';
+import { deferredQuestionStatus, readDeferredQuestionContinuations } from '../workflow/interactions.js';
 import { matchesLarkForkTopic, verifiedLarkForkRoot, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import { buildLarkTaskDashboard, buildPendingLarkTaskDashboard, type LarkTaskDashboardView, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from '../workflow/task-dashboard.js';
 import { collectInbox } from '../../work/inbox.js';
@@ -276,6 +276,7 @@ export class LarkWorkflowRoutes {
     const sessions = new Map<string, { session: Session; url: string }>();
     const interactions = await this.parts.core.workflows.list(config.appId);
     const deferred = new Map(interactions.filter(item => item.kind === 'ask' && item.durable).map(item => [item.taskId, item]));
+    let continuations: Awaited<ReturnType<typeof readDeferredQuestionContinuations>> | undefined;
     // Agent 显示名只查一次；查不到名字就退化成 agentId，绝不留空让读者猜是谁在跑。
     const agentNames = new Map((await this.state.runtime.listAgents?.().catch(() => []) ?? []).map(agent => [agent.id, agent.name] as const));
     for (const mapping of await this.state.cardMappings.list(larkCardChannel(config.appId))) {
@@ -292,9 +293,12 @@ export class LarkWorkflowRoutes {
       const taskReport = await this.state.runtime.getSessionTaskReport?.(mapping.sessionId);
       const pending = interactions.find(item => item.taskId === task.id && item.state === 'pending' && item.kind !== 'result' && item.boot === this.parts.core.workflows.boot);
       const result = interactions.find(item => item.taskId === task.id && item.kind === 'result');
-      const question = deferred.get(task.id);
-      const questionStatus = task.status === 'cancelled' && question?.sessionId === mapping.sessionId && question.turn === (saved.turn ?? 1)
-        ? deferredQuestionStatus(question) : undefined;
+      const candidate = deferred.get(task.id);
+      const question = task.status === 'cancelled' && candidate?.sessionId === mapping.sessionId && candidate.turn === (saved.turn ?? 1) ? candidate : undefined;
+      if (question?.state === 'answered' || question?.state === 'resolving') {
+        continuations ??= await readDeferredQuestionContinuations(this.state.workflowOptions.store, config.appId);
+      }
+      const questionStatus = question && deferredQuestionStatus(question, continuations?.get(question.id));
       const url = dashboardChatUrl(config, saved.chat_id, saved.thread_id);
       const privateGroupSummary = event.chatType !== 'group' && saved.chat_type === 'group';
       // 行内操作只认本进程内存里的活任务：重启后 tasks Map 为空，渲染不出按钮

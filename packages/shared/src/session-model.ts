@@ -178,7 +178,7 @@ export interface TaskRecord {
 export type DeferredQuestionStatus = 'awaiting_answer' | 'answer_received' | 'continued' | 'expired' | 'closed';
 export const deferredQuestionLabels: Record<DeferredQuestionStatus, string> = {
   awaiting_answer: '待答复',
-  answer_received: '答复已登记',
+  answer_received: '已收到答复',
   continued: '已继续',
   expired: '已过期',
   closed: '提问已结束'
