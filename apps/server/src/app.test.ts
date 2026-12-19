@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzip, gzipSync } from 'node:zlib';
 import { get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Writable } from 'node:stream';
 import { pino } from 'pino';
@@ -16,6 +16,10 @@ import { RuntimeError, type AgentConfig, type AgentDriver } from '@dutydeck/shar
 import { DutydeckRuntime } from '@dutydeck/runtime';
 
 vi.mock('node:fs/promises', async importOriginal => ({ ...await importOriginal<typeof import('node:fs/promises')>() }));
+vi.mock('node:zlib', async importOriginal => {
+  const zlib = await importOriginal<typeof import('node:zlib')>();
+  return { ...zlib, gzip: vi.fn(zlib.gzip) };
+});
 
 const apps: any[] = [];
 const tempDirectories: string[] = [];
@@ -757,12 +761,15 @@ describe('HTTP API boundary', () => {
     }
 
     const url = '/api/sessions/s1/events';
-    for (const accept of ['', 'br', 'gzip;q=0, *;q=1', 'identity;q=.8, gzip;q=.5']) {
+    for (const accept of [
+      '', 'br', 'gzip;q=0, *;q=1', 'identity;q=.8, gzip;q=.5',
+      'gzip ;q=0, *;q=1', 'identity ;q=1, gzip;q=.5', 'gzip; q = 0, *;q=1'
+    ]) {
       const response = await app.inject({ url, headers: { 'accept-encoding': accept } });
       expect(response.headers['content-encoding'], accept).toBeUndefined();
       expect(response.json()).toEqual(rows);
     }
-    for (const accept of ['*', 'gzip;q=0.5, identity;q=0', 'GZIP;q=0.5, *;q=0']) {
+    for (const accept of ['*', 'gzip;q=0.5, identity;q=0', 'GZIP ; q = 0.5, *;q=0']) {
       const response = await app.inject({ url, headers: { 'accept-encoding': accept } });
       expect(response.headers['content-encoding'], accept).toBe('gzip');
     }
@@ -782,6 +789,93 @@ describe('HTTP API boundary', () => {
       expect(response.headers['content-encoding']).toBeUndefined();
     }
     expect(getEventWindow).toHaveBeenCalledOnce();
+  });
+
+  it('compresses a small history page when the client accepts gzip and excludes identity', async () => {
+    const app = await buildApp({ getEventWindow: async () => [] } as any);
+    apps.push(app);
+    const url = '/api/sessions/s1/events';
+    for (const accept of ['gzip, identity;q=0', 'gzip, *;q=0']) {
+      const headers = { 'accept-encoding': accept };
+      const response = await app.inject({ url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-encoding']).toBe('gzip');
+      expect(response.rawPayload.length).toBeGreaterThan(2);
+      expect(gunzipSync(response.rawPayload).toString()).toBe('[]');
+      const head = await app.inject({ method: 'HEAD', url, headers });
+      expect(head.statusCode).toBe(200);
+      expect(head.rawPayload).toHaveLength(0);
+      for (const name of ['content-type', 'content-length', 'content-encoding', 'vary']) expect(head.headers[name]).toBe(response.headers[name]);
+    }
+    for (const headers of [
+      { 'accept-encoding': 'gzip, *;q=0, identity;q=1' },
+      { 'accept-encoding': 'gzip;q=0, *;q=1, identity;q=0' },
+      { 'accept-encoding': 'gzip, identity;q=0', range: 'bytes=0-1' }
+    ]) {
+      const response = await app.inject({ url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-encoding']).toBeUndefined();
+      expect(response.body).toBe('[]');
+    }
+  });
+
+  it('bounds gzip by the UTF-8 response size even when identity is excluded', async () => {
+    const maxBytes = 4 * 1024 * 1024;
+    // JSON framing is four bytes. A CJK character is three bytes in UTF-8.
+    const within = '界'.repeat((maxBytes - 4) / 3);
+    const over = within + 'a';
+    const app = await buildApp({ getEventWindow: async (id: string) => [id === 'within' ? within : over] } as any);
+    apps.push(app);
+    const headers = { 'accept-encoding': 'gzip, identity;q=0' };
+    const zipped = await app.inject({ url: '/api/sessions/within/events', headers });
+    const plain = await app.inject({ url: '/api/sessions/over/events', headers });
+    expect(zipped.statusCode).toBe(200);
+    expect(zipped.headers['content-encoding']).toBe('gzip');
+    const decoded = gunzipSync(zipped.rawPayload);
+    expect(decoded.length).toBe(maxBytes);
+    expect(decoded.equals(Buffer.from(JSON.stringify([within])))).toBe(true);
+    expect(plain.statusCode).toBe(200);
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.rawPayload.length).toBe(maxBytes + 1);
+    expect(plain.body === JSON.stringify([over])).toBe(true);
+  });
+
+  it('returns the original history while both compression slots are busy or when gzip fails', async () => {
+    const app = await buildApp({ getEventWindow: async () => [] } as any);
+    apps.push(app);
+    const request = { url: '/api/sessions/s1/events', headers: { 'accept-encoding': 'gzip, identity;q=0' } };
+    const compress = vi.mocked(gzip).mockClear();
+    const callbacks: Array<() => void> = [];
+    const hold = (...[payload, options, callback]: Parameters<typeof gzip>) => {
+      callbacks.push(() => callback(null, gzipSync(payload, options)));
+    };
+    compress.mockImplementationOnce(hold).mockImplementationOnce(hold);
+    const occupied = Promise.all([app.inject(request), app.inject(request)]);
+    try {
+      await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+      const overflow = await app.inject(request);
+      expect(overflow.statusCode).toBe(200);
+      expect(overflow.headers['content-encoding']).toBeUndefined();
+      expect(overflow.body).toBe('[]');
+      expect(compress).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const resume of callbacks) resume();
+    }
+    for (const response of await occupied) {
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-encoding']).toBe('gzip');
+      expect(gunzipSync(response.rawPayload).toString()).toBe('[]');
+    }
+    compress.mockImplementationOnce((_payload, _options, callback) => {
+      callback(new Error('gzip unavailable'), Buffer.alloc(0));
+    });
+    const failed = await app.inject(request);
+    expect(failed.statusCode).toBe(200);
+    expect(failed.headers['content-encoding']).toBeUndefined();
+    expect(failed.body).toBe('[]');
+    const recovered = await app.inject(request);
+    expect(recovered.headers['content-encoding']).toBe('gzip');
+    expect(gunzipSync(recovered.rawPayload).toString()).toBe('[]');
   });
 
   it('serves the bundled Web UI while preserving API 404 responses', async () => {

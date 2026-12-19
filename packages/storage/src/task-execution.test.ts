@@ -266,9 +266,16 @@ describe('task execution ledger',()=>{
       const plan = sql.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM task_attempts WHERE session_id=? AND state='legacy_unresolved' LIMIT 1").all('s');
       expect(JSON.stringify(plan)).toContain('task_attempts_session_state');
       expect(JSON.stringify(plan)).not.toContain('SCAN task_attempts');
-      const activePlan = sql.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM tasks WHERE session_id=? AND status IN ('queued','running') LIMIT 1").all('s');
-      expect(JSON.stringify(activePlan)).toContain('tasks_session_created');
-      expect(JSON.stringify(activePlan)).not.toContain('SCAN tasks');
+      const plans = vi.spyOn(Database.prototype, 'prepare');
+      try {
+        expect(repos.execution.hasQueuedOrRunningTasks('s', true)).toBe(false);
+        const approvalProbe = plans.mock.calls.find(([statement]) => statement.includes("status='running'") && statement.includes('approvalRequestId'))?.[0];
+        expect(approvalProbe).toBeDefined();
+        const approvalPlan = JSON.stringify(sql.prepare('EXPLAIN QUERY PLAN ' + approvalProbe).all('s', 's'));
+        expect(approvalPlan.match(/SEARCH tasks USING INDEX tasks_open_status_session_created \(status=\? AND session_id=\?\)/g)).toHaveLength(2);
+      } finally { plans.mockRestore(); }
+      const activePlan = sql.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM tasks WHERE session_id=? AND (status='queued' OR status='running') LIMIT 1").all('s');
+      expect(JSON.stringify(activePlan)).toContain('SEARCH tasks USING COVERING INDEX tasks_open_status_session_created (status=? AND session_id=?)');
       const unresolvedPlan = sql.prepare("EXPLAIN QUERY PLAN SELECT t.id,t.status FROM (SELECT task_id FROM task_attempts WHERE session_id=? AND state IN ('preparing','active','reconcile_required','legacy_unresolved') UNION SELECT task_id FROM task_steering_operations WHERE session_id=? AND state IN ('pending','unknown')) unresolved JOIN tasks t ON t.id=unresolved.task_id ORDER BY t.created_at,t.id").all('s','s');
       expect(JSON.stringify(unresolvedPlan)).toContain('task_attempts_session_state');
       expect(JSON.stringify(unresolvedPlan)).toContain('task_steering_session_state');

@@ -59,7 +59,8 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
   // admission. Only unresolved attempts (or missing ledger evidence) still hold it.
   const unresolvedUnknownTask = (sessionId: string) => cached(`SELECT t.id FROM tasks t
     LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
-    WHERE t.session_id=? AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled') LIMIT 1`).get(sessionId) as {id:string}|undefined;
+    WHERE t.session_id=? AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled')
+    ORDER BY t.created_at,t.rowid LIMIT 1`).get(sessionId) as {id:string}|undefined;
   const resourceSafe = (r: DriverResource, owner?: ExecutionController): boolean => {
     if (r.purpose === 'acp_native_context') return Boolean(r.nativeReplacement || r.stage === 'created' && r.identity);
     if (r.kind === 'operation') return r.stage === 'created' || r.stage === 'not_created' || Boolean(r.creationClosure);
@@ -188,15 +189,17 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
         )`).all(...ids) as Array<{session_id:string;taskId:string;attemptId:string;state:string}>) {
         unresolvedBySession.set(row.session_id,row);
       }
+      // Preserve the order from the original (session_id,created_at) index, including ties.
       const queuedBySession = new Map<string,{id:string}>(), unknownBySession = new Map<string,{id:string}>();
       const taskRows = cached(`WITH ids(session_id) AS (VALUES ${idValues})
         SELECT ids.session_id,'unknown' AS kind,u.id FROM ids JOIN tasks u ON u.rowid=(
           SELECT t.rowid FROM tasks t LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
-            WHERE t.session_id=ids.session_id AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled') LIMIT 1
+            WHERE t.session_id=ids.session_id AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled')
+            ORDER BY t.created_at,t.rowid LIMIT 1
         )`).all(...ids) as Array<{session_id:string;kind:'unknown'|'queued';id:string}>;
       if (preparation) taskRows.push(...cached(`WITH ids(session_id) AS (VALUES ${idValues})
         SELECT ids.session_id,'queued' AS kind,q.id FROM ids JOIN tasks q ON q.rowid=(
-          SELECT rowid FROM tasks WHERE session_id=ids.session_id AND status='queued' LIMIT 1
+          SELECT rowid FROM tasks WHERE session_id=ids.session_id AND status='queued' ORDER BY created_at,rowid LIMIT 1
         )`).all(...ids) as Array<{session_id:string;kind:'unknown'|'queued';id:string}>);
       for (const row of taskRows) {
         if (row.kind === 'queued') queuedBySession.set(row.session_id,{id:row.id});

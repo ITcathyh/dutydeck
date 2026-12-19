@@ -29,7 +29,6 @@ const yieldTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 const isScreen = (data: string) => `CASE WHEN json_valid(${data}) THEN json_extract(${data},'$.screen') END = 1`;
 
-const terminalFrameBytes = 'length(CAST(data AS BLOB))';
 function compactTerminalFrame(db: Database.Database, id: string, bytes: number): number {
   // Assigning the same rowid lets SQLite rebalance pages after shrinking a
   // large frame. Keep the cheaper update for small frames to limit index writes.
@@ -39,7 +38,7 @@ function compactTerminalFrame(db: Database.Database, id: string, bytes: number):
 
 /** 新帧写入后清空本轮倒数第 TERMINAL_SCREENS_TO_KEEP+1 帧；每帧只移出一帧，与写入同一事务。 */
 export function compactTerminalScreens(db: Database.Database, attemptId: string): void {
-  const evicted = cachedStatement(db, `SELECT id, CASE WHEN data<>? THEN ${terminalFrameBytes} END AS bytes
+  const evicted = cachedStatement(db, `SELECT id, CASE WHEN data<>? THEN octet_length(data) END AS bytes
     FROM events WHERE attempt_id=? AND type='raw_terminal' AND ${isScreen('data')}
     ORDER BY sequence DESC LIMIT 1 OFFSET ?`).get(COMPACTED_TERMINAL_SCREEN, attemptId, TERMINAL_SCREENS_TO_KEEP) as { id: string; bytes: number | null } | undefined;
   if (evicted?.bytes != null) compactTerminalFrame(db, evicted.id, evicted.bytes);
@@ -84,7 +83,7 @@ export function createRetentionRepository(db: Database.Database, ledgerAuthority
       const terminalFrames = async () => {
         // SQLite orders equal index keys by rowid. Seek within the same scan span,
         // skipping all event types and rows whose frame body has already been cleared.
-        const candidates = cachedStatement(db, `SELECT e.id, ${terminalFrameBytes} AS bytes FROM events e INDEXED BY ${retainedTerminalEvents.name}
+        const candidates = cachedStatement(db, `SELECT e.id, octet_length(e.data) AS bytes FROM events e INDEXED BY ${retainedTerminalEvents.name}
           WHERE ${retainedTerminalEvents.where} AND e.rowid>? AND e.rowid<=? AND e.timestamp<?
           AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=e.session_id AND s.protocol='pty-cli')
           AND CASE WHEN e.attempt_id IS NOT NULL

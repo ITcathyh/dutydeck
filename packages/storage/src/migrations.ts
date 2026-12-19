@@ -7,7 +7,7 @@ import { createMemoryConsumedTaskSchema, createMemoryJobSchema } from './memory-
 import { createWorkItemIndexSchema, refreshWorkItemIndexTriggers } from './work-item-index.js';
 import { createScheduleExecutionSchema } from './schedule-execution-migration.js'
 import Database from 'better-sqlite3'
-import { createTaskExecutionSchema } from './task-execution-migration.js'
+import { createTaskExecutionSchema, openTasksIndex } from './task-execution-migration.js'
 import { createBotConfigurationSchema } from './bot-configuration-migration.js'
 import { createCollaborationDutySchema, createCollaborationSchema } from './collaboration-migration.js'
 import { pruneScheduleEntityVersions } from './schedule-foundation.js'
@@ -686,6 +686,10 @@ export const migrations: Migration[] = [
     if (!tableExistsForMigration(db, 'configs')) return;
     db.exec(`CREATE INDEX ${larkInteractionTaskIndex.name} ON configs(${larkInteractionTaskIndex.field}) WHERE ${larkInteractionTaskIndex.where}`);
     db.exec(`CREATE INDEX ${larkPendingAskIndex.name} ON configs(key) WHERE ${larkPendingAskIndex.where}`);
+  } },
+  { version: 56, name: 'open_tasks_index', compatibleReaderVersion: 52, up(db) {
+    if (!tableExistsForMigration(db, 'tasks')) return;
+    db.exec(`CREATE INDEX ${openTasksIndex.name} ON tasks(status,session_id,created_at) WHERE ${openTasksIndex.where}`);
   } }
 ]
 

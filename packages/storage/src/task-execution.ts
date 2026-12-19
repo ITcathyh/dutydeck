@@ -371,9 +371,9 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
     }).deferred(); },
     hasQueuedOrRunningTasks(sessionId, excludeWaitingApprovals = false) {
       requireLedger();
-      if (excludeWaitingApprovals) return Boolean(cached(`SELECT 1 FROM tasks WHERE session_id=? AND
-        (status='running' OR (status='queued' AND json_extract(execution_context,'$.riskPolicy.approvalRequestId') IS NULL)) LIMIT 1`).get(sessionId));
-      return Boolean(cached("SELECT 1 FROM tasks WHERE session_id=? AND status IN ('queued','running') LIMIT 1").get(sessionId));
+      if (excludeWaitingApprovals) return Boolean(cached(`SELECT 1 FROM tasks WHERE (status='running' AND session_id=?)
+        OR (status='queued' AND session_id=? AND json_extract(execution_context,'$.riskPolicy.approvalRequestId') IS NULL) LIMIT 1`).get(sessionId, sessionId));
+      return Boolean(cached("SELECT 1 FROM tasks WHERE session_id=? AND (status='queued' OR status='running') LIMIT 1").get(sessionId));
     },
     getUnresolvedTasks(sessionId) {
       requireLedger();

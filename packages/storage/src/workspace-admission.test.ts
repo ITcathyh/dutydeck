@@ -495,7 +495,7 @@ it('preserves multi-row blocker ownership and order across candidate chunks', ()
   const insertTask=sql.prepare('INSERT INTO tasks(id,session_id,prompt,status,current_attempt_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)');
   const insertAttempt=sql.prepare('INSERT INTO task_attempts(id,task_id,session_id,run_id,number,revision,state,submission_state,json) VALUES(?,?,?,?,?,?,?,?,?)');
   const insertSteering=sql.prepare('INSERT INTO task_steering_operations(id,session_id,run_id,task_id,state,revision,json) VALUES(?,?,?,?,?,?,?)');
-  const statement=Object.getPrototypeOf(sql.prepare('SELECT 1')),originalAll=statement.all,batches:Array<{phase:string;source:string;rows:number}>=[];
+  const statement=Object.getPrototypeOf(sql.prepare('SELECT 1')),originalAll=statement.all,batches:Array<{phase:string;source:string;args:unknown[];rows:Array<{session_id:string;kind?:string;id?:string}>}>=[];
   let phase='read';
   try {
     sql.transaction(()=>{for(let i=0;i<40;i++) {
@@ -512,9 +512,9 @@ it('preserves multi-row blocker ownership and order across candidate chunks', ()
           insertAttempt.run(attemptId,taskId,id,runId,n+2,1,'legacy_unresolved','legacy_unknown','{}');
         }
       } else if(group===2) {
-        for(const n of [2,0,1])insertTask.run(`queued-task-${i}-${n}`,id,'queued','queued',null,String(n+1),String(n+1));
+        for(const n of [2,1,0])insertTask.run(`queued-task-${i}-${n}`,id,'queued','queued',null,n===2?'2':'1',n===2?'2':'1');
       } else if(group===3) {
-        for(const n of [2,0,1])insertTask.run(`unknown-task-${i}-${n}`,id,'unknown','reconcile_required',`missing-attempt-${i}-${n}`,String(n+1),String(n+1));
+        for(const n of [2,1,0])insertTask.run(`unknown-task-${i}-${n}`,id,'unknown','reconcile_required',`missing-attempt-${i}-${n}`,n===2?'2':'1',n===2?'2':'1');
       } else {
         for(const [n,state] of ['pending','unknown','pending'].entries()) {
           const taskId=`steering-task-${i}-${n}`;insertTask.run(taskId,id,'steering','cancelled',null,at,at);
@@ -527,14 +527,14 @@ it('preserves multi-row blocker ownership and order across candidate chunks', ()
       UNION SELECT session_id FROM task_steering_operations WHERE state IN ('pending','unknown')`).all() as Array<{session_id:string}>).map(row=>row.session_id);
     const expected=candidates.flatMap(id=>{
       const unresolved=sql.prepare(`SELECT task_id AS taskId,id AS attemptId FROM task_attempts WHERE session_id=? AND state IN ('preparing','active','reconcile_required','legacy_unresolved') LIMIT 1`).get(id) as {taskId:string;attemptId:string}|undefined;
-      const unknown=sql.prepare(`SELECT t.id FROM tasks t LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
+      const unknown=sql.prepare(`SELECT t.id FROM tasks t INDEXED BY tasks_session_created LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
         WHERE t.session_id=? AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled') LIMIT 1`).get(id) as {id:string}|undefined;
       const steering=sql.prepare("SELECT task_id FROM task_steering_operations WHERE session_id=? AND state IN ('pending','unknown')").all(id) as Array<{task_id:string}>;
       return unresolved||unknown||steering.length?[{code:'WORKSPACE_EXECUTION_BUSY',sessionId:id,
         ...(unresolved?{taskId:unresolved.taskId,attemptId:unresolved.attemptId}:unknown?{taskId:unknown.id}:{taskId:steering[0]!.task_id})}]:[];
     });
     expect(expected).toHaveLength(32);
-    statement.all=function(...args:unknown[]) { const rows=originalAll.apply(this,args);if(this.source.includes('WITH ids(session_id)'))batches.push({phase,source:this.source,rows:rows.length});return rows; };
+    statement.all=function(...args:unknown[]) { const rows=originalAll.apply(this,args);if(this.source.includes('WITH ids(session_id)'))batches.push({phase,source:this.source,args,rows:[...rows]});return rows; };
     expect(h.repos.execution.getTaskExecution(task.id)?.blockers).toEqual(expected);
     expect(h.repos.execution.getSessionExecutions(target.sessionId)[0]?.blockers).toEqual(expected);
     phase='claim';
@@ -544,44 +544,35 @@ it('preserves multi-row blocker ownership and order across candidate chunks', ()
     phase='prepare';
     expect(h.x.canPrepareWorkspace(cwd)).toBe(false);
     expect(batches.length).toBeGreaterThan(0);
-    expect(batches.every(row=>row.rows<=32)).toBe(true);
+    expect(batches.every(row=>row.rows.length<=32)).toBe(true);
     expect(batches.filter(row=>row.phase!=='prepare'&&row.source.includes("SELECT ids.session_id,'queued' AS kind"))).toEqual([]);
     expect(batches.some(row=>row.phase==='prepare'&&row.source.includes("SELECT ids.session_id,'queued' AS kind"))).toBe(true);
-    phase='direct';
-
-    for(const offset of [0,32]) {
-      const ids=Array.from({length:32},(_,i)=>offset+i).filter(i=>i<40).map(i=>`candidate-${String(i).padStart(2,'0')}`),values=ids.map(()=>'(?)').join(',');
-      const rows=sql.prepare(`WITH ids(session_id) AS (VALUES ${values})
-        SELECT ids.session_id,'unknown' AS kind,u.id FROM ids JOIN tasks u ON u.rowid=(
-          SELECT t.rowid FROM tasks t LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
-            WHERE t.session_id=ids.session_id AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled') LIMIT 1
-        )`).all(...ids) as Array<{session_id:string;kind:'unknown'|'queued';id:string}>;
-      rows.push(...sql.prepare(`WITH ids(session_id) AS (VALUES ${values})
-        SELECT ids.session_id,'queued' AS kind,q.id FROM ids JOIN tasks q ON q.rowid=(
-          SELECT rowid FROM tasks WHERE session_id=ids.session_id AND status='queued' LIMIT 1
-        )`).all(...ids) as Array<{session_id:string;kind:'unknown'|'queued';id:string}>);
-      expect(rows.length).toBeLessThanOrEqual(ids.length*2);
-      for(const [index,id] of ids.entries()) {
-        const originalUnknown=sql.prepare(`SELECT t.id FROM tasks t LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id
-          WHERE t.session_id=? AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled') LIMIT 1`).get(id) as {id:string}|undefined;
-        expect(rows.find(row=>row.session_id===id&&row.kind==='unknown')?.id).toBe(originalUnknown?.id);
-        if((offset+index)%5===2) {
-          const original=sql.prepare("SELECT id FROM tasks WHERE session_id=? AND status='queued' LIMIT 1").get(id) as {id:string};
-          expect(rows.find(row=>row.session_id===id&&row.kind==='queued')?.id).toBe(original.id);
-        }
+    const preparation = batches.filter(batch => batch.phase==='prepare');
+    for(const [kind,group] of [['queued',2],['unknown',3]] as const) {
+      const reads = preparation.filter(batch => batch.source.includes(`'${kind}' AS kind`));
+      const expectedRows = Array.from({length:8}, (_, index) => {
+        const i=index*5+group;
+        return {session_id:`candidate-${String(i).padStart(2,'0')}`,kind,id:`${kind}-task-${i}-1`};
+      });
+      if(kind==='queued') expectedRows.push({session_id:target.sessionId,kind,id:task.id});
+      expect(reads.flatMap(batch => batch.rows)).toEqual(expectedRows);
+      // First inserted is newest, and the two oldest rows were inserted in reverse ID order.
+      // Check the actual batched query uses a seek and retains the original oldest-row selection.
+      for(const batch of reads) {
+        const plan=JSON.stringify(sql.prepare('EXPLAIN QUERY PLAN '+batch.source).all(...batch.args));
+        expect(plan).toMatch(/SEARCH (?:t|tasks) USING (?:COVERING )?INDEX tasks_open_status_session_created \(status=\? AND session_id=\?\)/);
+        expect(plan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
       }
     }
-    const ids=Array.from({length:32},(_,i)=>`candidate-${String(i).padStart(2,'0')}`),marks=ids.map(()=>'?').join(','),values=ids.map(()=>'(?)').join(',');
-    for(const [query,index] of [
-      [`WITH ids(session_id) AS (VALUES ${values}) SELECT a.session_id,a.task_id AS taskId,a.id AS attemptId FROM ids JOIN task_attempts a ON a.rowid=(SELECT rowid FROM task_attempts WHERE session_id=ids.session_id AND state IN ('preparing','active','reconcile_required','legacy_unresolved') LIMIT 1)`,'task_attempts_session_state'],
-      [`WITH ids(session_id) AS (VALUES ${values}) SELECT ids.session_id,'unknown' AS kind,u.id FROM ids JOIN tasks u ON u.rowid=(SELECT t.rowid FROM tasks t LEFT JOIN task_attempts a ON a.id=t.current_attempt_id AND a.task_id=t.id WHERE t.session_id=ids.session_id AND t.status='reconcile_required' AND (a.id IS NULL OR a.state!='settled') LIMIT 1)`,'tasks_session_created'],
-      [`WITH ids(session_id) AS (VALUES ${values}) SELECT ids.session_id,'queued' AS kind,q.id FROM ids JOIN tasks q ON q.rowid=(SELECT rowid FROM tasks WHERE session_id=ids.session_id AND status='queued' LIMIT 1)`,'tasks_session_created'],
-      [`SELECT session_id,task_id FROM task_steering_operations WHERE session_id IN (${marks}) AND state IN ('pending','unknown')`,'task_steering_session_state']
-    ]) {
-      const plan=JSON.stringify(sql.prepare('EXPLAIN QUERY PLAN '+query).all(...ids));
-      expect(plan).toContain(index);
-      if(index!=='task_steering_session_state')expect(plan).toContain('CORRELATED');
+    for(const batch of preparation.filter(batch => batch.source.includes('FROM ids JOIN task_attempts a'))) {
+      const plan=JSON.stringify(sql.prepare('EXPLAIN QUERY PLAN '+batch.source).all(...batch.args));
+      expect(plan).toContain('task_attempts_session_state');
+      expect(plan).toContain('CORRELATED');
     }
+    const steeringPlan=sql.prepare("EXPLAIN QUERY PLAN SELECT session_id,task_id FROM task_steering_operations WHERE session_id IN (?,?) AND state IN ('pending','unknown')").all('candidate-04','candidate-09');
+    expect(JSON.stringify(steeringPlan)).toContain('task_steering_session_state');
+    const union=sql.prepare("EXPLAIN QUERY PLAN SELECT session_id FROM tasks WHERE status='reconcile_required' UNION SELECT session_id FROM tasks WHERE status='queued'").all();
+    expect(JSON.stringify(union).match(/SEARCH tasks USING COVERING INDEX tasks_open_status_session_created \(status=\?\)/g)).toHaveLength(2);
   } finally {statement.all=originalAll;sql.close();}
 });
 

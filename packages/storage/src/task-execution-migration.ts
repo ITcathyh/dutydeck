@@ -1,5 +1,11 @@
 import type Database from 'better-sqlite3';
 
+// Keep each status as an OR term so queries looking for a single status can use the partial index.
+export const openTasksIndex = {
+  name: 'tasks_open_status_session_created',
+  where: "status='queued' OR status='running' OR status='reconcile_required'"
+};
+
 /** Schema only. Business history is converted by execution.upgradeLegacy under maintenance. */
 export function createTaskExecutionSchema(db: Database.Database): void {
   db.exec(`

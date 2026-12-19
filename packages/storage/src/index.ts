@@ -251,7 +251,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
   const recentEvents = once(() => db.select().from(events).where(eq(events.sessionId, sql.placeholder('sessionId'))).orderBy(desc(events.sequence)).limit(sql.placeholder('limit')).prepare());
   const eventWindows = new Map<string, ReturnType<typeof buildEventWindow>>();
   const buildEventWindow = (after: boolean, before: boolean, backward: boolean) => {
-    // Read the API fields directly so decoding a page allocates just one object per event.
+    // Read API fields as tuples and construct the decoded event in one step.
     return sqlite.prepare<{ sessionId: string; afterSequence?: number; beforeSequence?: number; limit: number }, EventWindowRow>(`
       SELECT id,session_id,sequence,type,timestamp,data,raw,task_id,attempt_id,settlement_id FROM events
       WHERE session_id=@sessionId ${after ? 'AND sequence>@afterSequence' : ''} ${before ? 'AND sequence<@beforeSequence' : ''}

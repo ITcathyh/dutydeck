@@ -90,10 +90,11 @@ const PRECOMPRESSED_FILE = /\.(?:css|html|js|json|map|svg)$/;
 function encodingWeights(header: string | string[] | undefined) {
   const weights = new Map<string, number>();
   for (const part of String(header ?? '').split(',')) {
-    const [name, ...params] = part.trim().toLowerCase().split(';');
+    const [coding, ...params] = part.toLowerCase().split(';');
+    const name = coding?.trim();
     if (!name) continue;
-    const quality = params.map(param => param.trim()).find(param => param.startsWith('q='));
-    const weight = quality === undefined ? 1 : Number(quality.slice(2));
+    const quality = params.find(param => /^\s*q\s*=/.test(param));
+    const weight = quality === undefined ? 1 : Number(quality.slice(quality.indexOf('=') + 1));
     weights.set(name, Number.isFinite(weight) ? weight : 0);
   }
   return weights;
@@ -114,19 +115,23 @@ function historyResponseCompression() {
 
     const vary = reply.getHeader('Vary');
     reply.header('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+    // Keep the original 200 JSON for ranges and when compression would
+    // exceed capacity or fail, even if the client excludes identity.
     if (request.headers.range !== undefined || active >= 2 || payload.length > HISTORY_COMPRESSION_MAX_BYTES) return payload;
     const weights = encodingWeights(request.headers['accept-encoding']);
     const quality = weights.get('gzip') ?? weights.get('*') ?? 0;
-    if (quality <= 0 || quality > 1 || quality < (weights.get('identity') ?? 0)) return payload;
+    const identity = weights.get('identity');
+    if (quality <= 0 || quality > 1 || quality < (identity ?? 0)) return payload;
+    const requiresGzip = (identity ?? weights.get('*')) === 0;
     const size = Buffer.byteLength(payload);
-    if (size < 16 * 1024 || size > HISTORY_COMPRESSION_MAX_BYTES) return payload;
+    if (size > HISTORY_COMPRESSION_MAX_BYTES || (!requiresGzip && size < 16 * 1024)) return payload;
 
     // Leave capacity for other libuv work, and fall back to JSON without
     // queueing requests when two compressions are already in flight.
     active++;
     try {
       const compressed = await gzipJson(payload, { level: 1 });
-      if (compressed.length >= size) return payload;
+      if (!requiresGzip && compressed.length >= size) return payload;
       reply.header('Content-Encoding', 'gzip');
       return compressed;
     } catch {

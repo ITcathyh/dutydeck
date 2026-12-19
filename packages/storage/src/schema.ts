@@ -2,13 +2,16 @@ import { sql } from 'drizzle-orm';
 import { integer, sqliteTable, text, uniqueIndex, index, primaryKey } from 'drizzle-orm/sqlite-core';
 import { larkInteractionTaskIndex, larkPendingAskIndex } from './config-query.js';
 import { retainedTerminalEvents, statusEvents } from './event-indexes.js';
+import { openTasksIndex } from './task-execution-migration.js';
 
 const timestamps = { createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull() };
 export const agentConfigs = sqliteTable('agent_configs', { id: text('id').primaryKey(), json: text('json').notNull(), ...timestamps });
 export const machines = sqliteTable('machines', { id: text('id').primaryKey(), name: text('name').notNull(), metadata: text('metadata'), ...timestamps });
 export const projects = sqliteTable('projects', { id: text('id').primaryKey(), machineId: text('machine_id'), name: text('name').notNull(), cwd: text('cwd').notNull(), ...timestamps });
 export const sessions = sqliteTable('sessions', { id: text('id').primaryKey(), agentId: text('agent_id').notNull(), state: text('state').notNull(), cwd: text('cwd').notNull(), model: text('model'), reasoningEffort: text('reasoning_effort'), systemPrompt: text('system_prompt'), permissionMode: text('permission_mode').default('ask'), source: text('source'), sourceId: text('source_id'), archivedAt: text('archived_at'), protocol: text('protocol'), terminalBackend: text('terminal_backend'), runId: text('run_id').notNull(), error: text('error'), ...timestamps });
-export const tasks = sqliteTable('tasks', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), prompt: text('prompt').notNull(), status: text('status').notNull(), executionContext: text('execution_context'), interruptedByActor: text('interrupted_by_actor'), queuePosition: integer('queue_position'), currentAttemptId: text('current_attempt_id'), revision: integer('revision').notNull().default(1), digestVersion: text('digest_version').notNull().default('legacy_unverifiable'), ...timestamps });
+export const tasks = sqliteTable('tasks', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), prompt: text('prompt').notNull(), status: text('status').notNull(), executionContext: text('execution_context'), interruptedByActor: text('interrupted_by_actor'), queuePosition: integer('queue_position'), currentAttemptId: text('current_attempt_id'), revision: integer('revision').notNull().default(1), digestVersion: text('digest_version').notNull().default('legacy_unverifiable'), ...timestamps }, table => [
+  index(openTasksIndex.name).on(table.status, table.sessionId, table.createdAt).where(sql.raw(openTasksIndex.where))
+]);
 export const events = sqliteTable('events', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), sequence: integer('sequence').notNull(), type: text('type').notNull(), timestamp: text('timestamp').notNull(), data: text('data').notNull(), raw: text('raw'), taskId: text('task_id'), attemptId: text('attempt_id'), settlementId: text('settlement_id') }, table => [
   index('events_session_terminal').on(table.sessionId, table.sequence, table.taskId, table.attemptId, table.type).where(sql`${table.type} IN ('error','completed')`),
   index(statusEvents.name).on(table.sessionId, sql.raw(statusEvents.category), table.sequence).where(sql.raw(statusEvents.where)),

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentConfig, MemoryJob } from '@dutydeck/shared'
-import { createRepositories, latestSchemaVersion, PRE_V10_BACKUP_SUFFIX } from './index.js'
+import { createRepositories, latestSchemaVersion, PRE_V10_BACKUP_SUFFIX, readerVersions } from './index.js'
 import { allowEagerParticipation, migrations, runMigrations, withMigrationTransaction } from './migrations.js'
 import { createCiWebhookRepository } from './ci-webhook.js'
 import { createUsageLedgerRepository } from './usage-ledger.js'
@@ -1227,6 +1227,37 @@ it.each(['fresh', 'upgrade'])('records the minimum reader for every migration on
     if (template !== undefined) process.env.DUTYDECK_TEST_FRESH_SCHEMA_TEMPLATE = template;
     db.close();
   }
+});
+
+it('indexes pending task statuses when upgrading v55 without altering task rows or reader compatibility', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'open-task-index-')); temporaryDirectories.push(dir);
+  const file = join(dir, 'test.db');
+  createRepositories(file).close();
+  const db = new Database(file);
+  try {
+    db.exec(`DROP INDEX tasks_open_status_session_created;
+      DELETE FROM schema_migrations WHERE version=56;
+      INSERT INTO sessions(id,agent_id,state,cwd,run_id,created_at,updated_at) VALUES('s','a','idle','/tmp','r','1','1')`);
+    const save = db.prepare("INSERT INTO tasks(id,session_id,prompt,status,created_at,updated_at) VALUES(?, 's', ?, ?, '1', '2')");
+    for (const status of ['queued', 'running', 'reconcile_required', 'completed', 'failed', 'cancelled']) save.run(status, status, status);
+    db.exec("INSERT INTO task_requests(task_id,namespace,session_id,request_key,request_digest) VALUES('queued','runtime','s','q','digest')");
+    const snapshot = () => ({
+      tasks: db.prepare('SELECT * FROM tasks ORDER BY rowid').all(),
+      requests: db.prepare('SELECT * FROM task_requests ORDER BY rowid').all(),
+      taskReferences: db.pragma('foreign_key_list(task_requests)')
+    });
+    const before = snapshot();
+    expect(readerVersions(db)).toEqual({ version: 55, required: 52, invalid: 0 });
+
+    createRepositories(file).close();
+    const reopened = createRepositories(file, { onMigrated: () => { throw Error('unexpected migration'); } });
+    try { expect((await reopened.tasks.listBySession('s')).map(row => row.id)).toEqual(before.tasks.map(row => (row as { id: string }).id)); }
+    finally { reopened.close(); }
+    expect(snapshot()).toEqual(before);
+    expect(readerVersions(db)).toEqual({ version: 56, required: 52, invalid: 0 });
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    expect(db.pragma('index_list(tasks)')).toContainEqual(expect.objectContaining({ name: 'tasks_open_status_session_created', partial: 1 }));
+  } finally { db.close(); }
 });
 
 it('opens and inspects a compatible future schema without repairing or downgrading it', async () => {
