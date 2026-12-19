@@ -995,7 +995,7 @@ export class DutydeckRuntime {
   confirmExecutionRecovery(id: string, raw: ExecutionRecoveryDecision, actor: ExecutionActor) {
     return this.recovery.confirmExecutionRecovery(id, raw, actor);
   }
-  settleIdleAttempt(id: string, input: { taskId: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] }, actor: ExecutionActor) {
+  settleIdleAttempt(id: string, input: { taskId: string; attemptId?: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] }, actor: ExecutionActor) {
     return this.recovery.settleIdleAttempt(id, input, actor);
   }
   inspectUnknownTask(id: string, taskId: string, target?: string): Promise<UnknownTaskFacts> {
@@ -1226,12 +1226,8 @@ export class DutydeckRuntime {
     return { runningTasks, restartBlockers: runningTasks - recoverableTasks, recoverableTasks };
   }
 
-  start(input: StartSessionInput): Promise<Session> {
-    return this.sessionStarter.start(input);
-  }
-
-  startForDispatch(input: StartSessionInput): Promise<Session> {
-    return this.sessionStarter.start(input, true);
+  start(input: StartSessionInput, startWithTask = false): Promise<Session> {
+    return this.sessionStarter.start(input, startWithTask);
   }
 
   private kindForSource(source: Session['source']): SessionKindSpec | undefined {

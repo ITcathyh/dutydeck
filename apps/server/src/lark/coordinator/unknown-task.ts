@@ -73,7 +73,7 @@ export class LarkUnknownTaskRecovery {
     // 正文第一次落库后冻结，推荐只在这时算一次。推荐「重新执行」要同时满足：这一轮停下等人选（有 held 记录）、记录里没有可能对外生效的操作、
     // Agent 已确认停下，发卡前重读执行记录（不论原因码都要求工具记录可核对）也没有。插话、没有停下记录的一律不推荐。
     let replay: { safe: boolean; unsafeReason?: string; running?: boolean } | undefined;
-    if (!raw) {
+    if (!raw && !saved.retry_attempt_id) {
       const recorded = await this.decisions.get(turnDecisionKey('redispatch', config.appId, mapping.externalId, saved.turn ?? 0));
       const claim = recorded ? JSON.parse(recorded) as LarkRelaunchClaim : undefined;
       const held = claim?.phase === 'held' ? claim.redispatch : undefined;

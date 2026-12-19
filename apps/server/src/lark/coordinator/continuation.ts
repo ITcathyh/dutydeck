@@ -61,6 +61,8 @@ export class LarkTurnContinuation {
    */
   async redispatchInterruptedTurn(config: StoredLarkConfig, mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord): Promise<LarkInterruptedTurn | undefined> {
     if (await this.parts.core.isDeferredTask(mapping.sessionId, runtimeTask.id)) return { kind: 'handled' };
+    // 手动重跑复用飞书轮次。旧轮次的决定不能替新尝试结算，交给本次执行的独立提醒。
+    if (saved.retry_attempt_id || this.state.runtime.getTaskManualRetry?.(mapping.sessionId, runtimeTask.id)) return;
     const store = this.state.workflowOptions.store;
     if (!store.compareAndSet || !this.state.runtime.inspectExecutionRecovery || !this.state.runtime.confirmExecutionRecovery || !this.state.runtime.getEvents) return undefined;
     const turn = saved.turn ?? 0;
@@ -382,6 +384,9 @@ export class LarkTurnContinuation {
       const unresolved = await this.unresolvedTurns(mapping.sessionId);
       const own = unresolved.some(task => task.id === runtimeTask.id);
       const queued = runtimeTask.status === 'queued' && unresolved.length > 0;
+      if ((own || queued) && unresolved.some(task => this.state.runtime.getTaskManualRetry?.(mapping.sessionId, task.id))) {
+        return { type: 'warning', content: '重新执行后仍未确认结果，请在最新的提醒卡或 Web 处理。' };
+      }
       if (own || queued) held = { sessionId: mapping.sessionId, runtimeTaskId: own ? runtimeTask.id : unresolved.at(-1)!.id };
       if (!own && !queued && !['failed', 'interrupted'].includes(runtimeTask.status)) {
         return { type: 'warning', content: '这一轮现在不需要继续，请发送 /status 查看最新状态' };
@@ -473,6 +478,9 @@ export class LarkTurnContinuation {
       const saved = parseOptionalCardTask(mapping?.extra);
       if (!raw || !record?.redispatch || !mapping || !saved || record.chatId !== context.chatId || saved.card_message_id !== context.messageId || (saved.turn ?? 0) !== turn) {
         return { type: 'warning', content: '此卡已失效，请在最新的任务卡上操作' };
+      }
+      if (saved.retry_attempt_id || this.state.runtime.getTaskManualRetry?.(mapping.sessionId, record.runtimeTaskId)) {
+        return { type: 'warning', content: '这张卡对应的执行已被重试，请在最新的提醒卡或 Web 处理。' };
       }
       // 旧版本「放弃」不等账本结算就改了卡面：卡上已放弃、账本还停在结果未知时，再点「放弃」用同一个决定补记一次。
       const unsettledAbandon = record.phase === 'abandoned' && action === 'abandon_turn'
