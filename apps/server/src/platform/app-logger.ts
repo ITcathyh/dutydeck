@@ -8,7 +8,7 @@ import { serializeLogError } from './log-error.js';
  */
 export const appLoggerOptions = { serializers: {
   req: (request: FastifyRequest) => ({
-    method: request.method, url: request.url.startsWith('/api/plugin-results/') ? '/api/plugin-results/[redacted]' : request.url.replace(/([?&]share=)[^&#]*/g, '$1[redacted]'), host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort
+    method: request.method, url: request.url.startsWith('/api/plugin-results/') ? '/api/plugin-results/[redacted]' : /^(?:\/api)?\/credential-authorizations\//.test(request.url) ? '/credential-authorizations/[redacted]' : request.url.replace(/([?&]share=)[^&#]*/g, '$1[redacted]'), host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort
   }),
   error: serializeLogError
 } };

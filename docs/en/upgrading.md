@@ -2,6 +2,8 @@
 
 > [← Back to README](../../README.en.md) · [All docs](../../README.en.md#docs) · [简体中文](../zh/upgrading.md)
 
+- **Remove external-system identity rules before switching back to an older version.** Once a plugin binding contains `credentials` (identity per operation, writing as the machine owner), older versions cannot read the binding file and every plugin binding becomes unavailable. Before switching back, run `dutydeck settings plugin-binding set <plugin> --app <appId> [--chat <group id>] credentials=null` for each such binding. Installations that never saved these rules are unaffected.
+
 - **Older approval and schedule cards.** If an old approval lacks verified operation details, reject it and ask the Agent to issue a fresh request. Old workspace rules stay in the management list and need to be authorized again through a new, complete approval card before they can match automatically. If an old schedule card lacks a confirmation version or the plan changed, review the current plan and confirm again. Existing disable controls still work.
 - **Plugins with a `/btw` command.** A new installation or update must use a different name. If an already active plugin conflicts in the current scope, `/btw` prompts you to rename it. Eligible existing plugins still accept `/plugin-name:btw` under their existing permissions. Rename and update the plugin to use the built-in progress query.
 

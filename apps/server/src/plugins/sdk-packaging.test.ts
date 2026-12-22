@@ -23,6 +23,7 @@ export default definePlugin(api => {
  api.registerAction({ name:'write', description:'Write', version:'1', inputSchema:{type:'object',properties:{},additionalProperties:false}, resource, async execute(input, context) { return {receipt:context.actionId}; }, async reconcile(context) { return {status:'succeeded',receipt:context.original.id}; } });
  api.registerCiProvider({ id:'ci', displayName:'CI', matchRepository:() => undefined });
  api.registerResultTool({ name:'export', description:'Export', inputSchema:{ parse(input: unknown) { return input; } }, async execute() { return {files:[]}; } });
+ api.registerCredentialProvider({ id:'docs', async resolveCommand({args}) { return args[0] === 'docs' ? {operation:'create',resources:[String(args[1])],command:['/usr/bin/true']} : undefined; }, async issue(input) { return input.identity !== 'requester' ? {status:'issued',env:{DOCS_TOKEN:'synthetic-token'}} : {status:'issued',env:{DOCS_TOKEN:input.requester.openId},expiresAt:Date.now()+60000,grant:input.grant}; }, async beginAuthorization({redirectUri,state}) { return {url:redirectUri+'?state='+state}; }, async completeAuthorization({params}) { return {grant:{code:params.code ?? ''}}; } });
  api.registerScenarioProvider({ id:'docs', async context({binding}) { return {items:[],missing:[String(binding?.revision)]}; } });
 });
 if (PLUGIN_API_VERSION !== 1) throw new Error('unsupported');\n`);

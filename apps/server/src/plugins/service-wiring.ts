@@ -101,17 +101,19 @@ export function wirePlugins(host: PluginHost, deps: PluginWiringDeps) {
 
   const reviewPermission = hooks.has('permission.request')
     ? (session: Session, request: Parameters<PluginRuntimeHooks['reviewPermission']>[1]) => hooks.reviewPermission(session, request) : undefined;
+  const settledListeners = new Set<(taskId: string) => Promise<void>>();
   const onRuntimeEvent = async (event: RuntimeEvent) => {
     if (event.type === 'verification.completed' && hooks.has('verification.completed')) {
       await hooks.verificationCompleted(event.session, event.result);
     }
     if (event.type !== 'task.settled') return;
     const { session, task } = event;
+    for (const listener of settledListeners) await listener(task.id).catch(error => deps.log.warn({ taskId: task.id, error }, '本轮外部凭据收尾失败'));
     triggers.settled(task.id, task.status === 'completed' ? 'succeeded' : task.status === 'failed' ? 'failed' : task.status === 'cancelled' || task.status === 'interrupted' ? 'cancelled' : 'unknown');
     await hooks.taskCompleted(session, task).catch(error => deps.log.warn({ error }, '插件 task.completed hook 失败'));
     if (session.source === PLUGIN_TRIGGER_SOURCE) await deliverTriggerResult(session, task).catch(error => deps.log.warn({ taskId: task.id, error }, '插件触发器结果回投失败'));
   };
 
   const routes: PluginRouteOptions = { commands: host.commands, triggers };
-  return { hooks, triggers, reviewPermission, onRuntimeEvent, routes, dispose: async () => { for (const dispose of disposers) dispose(); await host.dispose(); } };
+  return { hooks, triggers, reviewPermission, onRuntimeEvent, onTaskSettled: (listener: (taskId: string) => Promise<void>) => { settledListeners.add(listener); }, routes, dispose: async () => { for (const dispose of disposers) dispose(); await host.dispose(); } };
 }

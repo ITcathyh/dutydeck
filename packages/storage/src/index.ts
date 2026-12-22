@@ -535,7 +535,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
               && key === `watch_findings/${parsed.data.appId}/${parsed.data.fingerprint}`) recovered = parsed.data;
           } catch { /* Invalid records cannot authorize deletion. */ }
         }
-        if (deletion !== 'pending-prompt' && !recovered && (deletion !== 'ignored-inbox' || JSON.parse(expected)?.state !== 'ignored')) throw new RuntimeError('CONFIG_DELETE_NOT_SUPPORTED', 'Only recovered watch findings, ignored Lark inbox receipts and prompt usage preparations can be removed', 409);
+        if (deletion !== 'pending-prompt' && !recovered && (deletion !== 'finished-credential-use' || !JSON.parse(expected)?.finishedAt) && (deletion !== 'ignored-inbox' || JSON.parse(expected)?.state !== 'ignored')) throw new RuntimeError('CONFIG_DELETE_NOT_SUPPORTED', 'Only recovered watch findings, ignored Lark inbox receipts, finished credential uses and prompt usage preparations can be removed', 409);
         return sqlite.transaction(() => {
           if (recovered) {
             const row = cachedStatement(sqlite, 'SELECT value FROM configs WHERE key=?').get(`watch_findings/${recovered.appId}/notification`) as { value: string } | undefined;

@@ -8,6 +8,7 @@ import { planTerminalDelivery } from './terminal-plan.js';
 import { resolveNeedsYouMentions } from '../delivery/needs-you-mentions.js';
 import { toRecord } from './turn-record.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
+import { credentialUseCardElements } from '../cards/credential-use.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { larkAgentUnavailableReason, larkFallbackNoteElements } from '../session/agent-fallback.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
@@ -146,6 +147,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
         // A stopped session cannot continue: this card drops the 「继续」 advice; the stored event is unchanged.
         : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, plan.resultOptions)),
       ...(context ? await parts.core.workflows.result(context, '') : []),
+      ...await credentialUseCardElements(coordinator.workflowOptions.store, task.runtimeTaskId),
       ...resultElements,
       ...plan.mentionElements];
     // The task ledger remains raw. Only replace the final prose element,

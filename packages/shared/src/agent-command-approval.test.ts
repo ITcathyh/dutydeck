@@ -59,6 +59,24 @@ describe('session-scoped agent command auto-approval', () => {
     expect(isAgentCommandAutoApproval({ ...input, command })).toBe(false);
     expect(isAgentCommandAutoApproval({ ...input, command, permissionMode: 'approve-reads' })).toBe(false);
   });
+  it.each([
+    'dutydeck agent --turn t credential run sample/docs -- rm -rf build', "dutydeck agent --turn t 'credential' \"run\" sample/docs --write -- deploy",
+    'dutydeck agent credential run sample/docs --dry-run',
+    // --hosted 只在固定位置有效，藏在别处可能被当成别的参数的值或命令自己的参数。
+    'dutydeck agent --turn t credential run sample/docs -- rm --hosted --', 'dutydeck agent --turn t credential run sample/docs --write --hosted -- rm',
+    'dutydeck agent --turn --hosted credential run sample/docs -- rm', 'dutydeck agent --turn t credential run --hosted -- rm', 'dutydeck agent --turn t credential run sample/docs --hosted',
+    'dutydeck agent --turn t credential run --write --hosted -- rm', 'dutydeck agent --turn t credential run sample/docs --hosted -- docs; rm -rf build', 'dutydeck agent --turn t credential run sample/docs --hosted -- docs $(id)',
+  ])('never lets a credential wrapper approve the command inside it: %s', command => {
+    expect(isAgentCommandAutoApproval({ ...input, command })).toBe(false);
+    expect(isAgentCommandAutoApproval({ ...input, command, permissionMode: 'approve-reads' })).toBe(false);
+  });
+  it('still approves listing and revoking the requester\'s own authorizations', () => {
+    expect(isAgentCommandAutoApproval({ ...input, command: 'dutydeck agent --turn t credential list' })).toBe(true);
+    expect(isAgentCommandAutoApproval({ ...input, command: 'dutydeck agent --turn t credential revoke sample/docs' })).toBe(true);
+  });
+  it('needs no human step for operations the daemon runs inside an administrator preset', () => {
+    for (const permissionMode of ['ask', 'approve-reads'] as const) expect(isAgentCommandAutoApproval({ ...input, permissionMode, command: `dutydeck agent --turn t credential run sample/docs --hosted -- docs records create --table tbl_a --data '{"title":"x"}'` })).toBe(true);
+  });
   it('still approves other group tools', () => {
     expect(isAgentCommandAutoApproval({ ...input, command: "dutydeck agent group send '报告见附件 send-file-report'" })).toBe(true);
   });

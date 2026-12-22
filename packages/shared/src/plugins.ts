@@ -1,5 +1,5 @@
 import type {
-  PluginHookInput, PluginHookOutput, CiProvider
+  PluginHookInput, PluginHookOutput, CiProvider, CredentialProvider
 } from '@dutydeck/plugin-sdk';
 import type { PluginQuery, PluginAction } from './plugin-tools.js';
 import type { PluginResultTool } from './plugin-results.js';
@@ -24,6 +24,13 @@ export type {
   CiProviderCall,
   CiProvider,
   CiWebhookRequest,
+  CredentialIdentityMode,
+  CredentialProviderDeclaration,
+  CredentialRequester,
+  CredentialCallContext,
+  CredentialIssueResult,
+  CredentialResolvedCommand,
+  CredentialProvider,
   PluginToolManual,
   PluginToolManuals,
   PluginPermissionEffect,
@@ -99,6 +106,21 @@ export const pluginWebSlotDeclarationSchema = z.object({
   elements: z.array(pluginWebSlotElementSchema).min(1).max(16)
 }).strict();
 
+export const credentialIdentityModes = ['bot', 'requester', 'read_bot_write_requester'] as const;
+/** 能改变命令加载什么代码、或冒充宿主会话的变量不许由凭据提供方注入。 */
+const reservedCredentialEnv = /^(?:PATH|NODE_OPTIONS|BASH_ENV|ENV|LD_.*|DYLD_.*|DUTYDECK_.*)$/;
+export const credentialProviderDeclarationSchema = z.object({
+  displayName: z.string().trim().min(1).max(40).regex(/^[^\r\n<>[\]()*_`]+$/, '不能包含换行或 Markdown 符号'),
+  description: z.string().trim().min(1).max(300).regex(/^[^\r\n]+$/, '只能写一行'),
+  identity: z.enum(credentialIdentityModes),
+  identityConfig: z.string().max(64).optional(),
+  env: z.array(z.string().max(64).regex(/^[A-Z][A-Z0-9_]*$/, '环境变量名只能用大写字母、数字和下划线').refine(name => !reservedCredentialEnv.test(name), '不能注入这个环境变量')).min(1).max(16),
+  operations: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), z.object({
+    label: z.string().trim().min(1).max(20).regex(/^[^\r\n<>[\]()*_`]+$/, '不能包含换行或 Markdown 符号'),
+    kind: z.enum(['read', 'write', 'restricted'])
+  }).strict()).refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 16, '操作类别要有 1 到 16 个').optional()
+}).strict();
+
 export const pluginManifestSchema = z.object({
   name: z.string().max(64).regex(pluginNamePattern, '必须是 kebab-case，例如 my-plugin'),
   version: z.string().min(1).max(64).optional(),
@@ -118,6 +140,8 @@ export const pluginManifestSchema = z.object({
   triggers: relativePath.optional(),
   hooks: relativePath.optional(),
   providers: relativePath.optional(),
+  /** 外部凭据提供方：键是提供方 id，实现由 providers 入口注册。 */
+  credentialProviders: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), credentialProviderDeclarationSchema).refine(value => Object.keys(value).length <= 16, '最多声明 16 个外部凭据提供方').optional(),
   /** 独立进程服务入口；宿主只使用活动 artifact 的路径启动。 */
   service: pluginServiceSchema.optional(),
   /** 场景包目录：每个 `<id>.json` 一个包（见 scenarios.ts）。只有声明式包的插件不需要信任确认。 */
@@ -130,6 +154,14 @@ export const pluginManifestSchema = z.object({
       if (field.enum.some(value => !schema.safeParse(value).success)) context.addIssue({ code: 'custom', path: ['bindingConfig', key, 'enum'], message: 'Enum values do not match the field type' });
     }
     if (field.default !== undefined && !pluginConfigValueSchema(field).safeParse(field.default).success) context.addIssue({ code: 'custom', path: ['bindingConfig', key, 'default'], message: 'Default does not match the field schema' });
+  }
+  for (const [id, declaration] of Object.entries(manifest.credentialProviders ?? {})) {
+    if (!manifest.providers) context.addIssue({ code: 'custom', path: ['credentialProviders', id], message: '声明外部凭据提供方时必须有 providers 入口' });
+    if (declaration.identityConfig === undefined) continue;
+    const field = manifest.bindingConfig?.[declaration.identityConfig];
+    if (field?.type !== 'string' || !field.enum?.length || field.enum.some(value => !(credentialIdentityModes as readonly unknown[]).includes(value))) {
+      context.addIssue({ code: 'custom', path: ['credentialProviders', id, 'identityConfig'], message: `必须指向 bindingConfig 里取值为 ${credentialIdentityModes.join('、')} 的字符串枚举` });
+    }
   }
   const slotIds = new Set<string>();
   for (const [index, slot] of (manifest.slots ?? []).entries()) {
@@ -215,6 +247,8 @@ export interface PluginApi {
   registerHookHandler(event: PluginHookEvent, handler: PluginHookHandler, options?: { timeout?: number; matcher?: string }): void;
   /** 本插件场景包里引用的 provider；只在信任确认之后加载时调用。 */
   registerScenarioProvider(provider: ScenarioProvider): void;
+  /** id 必须已在清单 credentialProviders 里声明。 */
+  registerCredentialProvider(provider: CredentialProvider): void;
 }
 
 const untrustedValueLimit = 20_000;

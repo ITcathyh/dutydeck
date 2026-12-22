@@ -44,7 +44,7 @@ my-plugin/
 | skills | 作为一个 skills 根目录加载 | 否 |
 | triggers | 外部系统通过 HTTP 触发一次任务（见下） | 否 |
 | hooks | 在任务生命周期的几个点执行你的命令（见下） | **是**（按事件分别确认，如 `hooks:task.received`） |
-| providers | 入口模块导出 `register(api)`，注册 CI 提供方、场景包 provider 或进程内 hook；模块加载和注册合计最多等 15 秒，超时跳过这个插件，忽略后续注册 | **是** |
+| providers | 入口模块导出 `register(api)`，注册 CI 提供方、场景包 provider、[外部凭据提供方](#credential-providers)或进程内 hook；模块加载和注册合计最多等 15 秒，超时跳过这个插件，忽略后续注册 | **是** |
 | service | 以独立进程运行包内服务；`manual` 按需启动，`auto` 随 Host 启动，停止与重启按请求顺序处理 | **是** |
 | scenarios | 场景包：群里出现某类消息时按包里写好的规则处理（见[怎么写场景包](#scenario-packs)）。包本身是 JSON，不执行代码；它引用的 provider 随 providers 一起确认 | 否 |
 
@@ -56,7 +56,7 @@ my-plugin/
 
 ## 信任确认
 
-agents、hooks、providers、service 会执行代码或命令，安装时要确认。daemon 只加载**已启用、且所有需确认能力都已确认**的插件。providers 的 15 秒期限只覆盖会让出事件循环的异步加载与注册；同步死循环无法由该计时器打断，必须终止进程，并依靠下次启动的隔离机制。
+agents、hooks、providers、service 会执行代码或命令，安装时要确认；声明了外部凭据提供方的插件还要确认 `credentials`。daemon 只加载**已启用、且所有需确认能力都已确认**的插件。providers 的 15 秒期限只覆盖会让出事件循环的异步加载与注册；同步死循环无法由该计时器打断，必须终止进程，并依靠下次启动的隔离机制。
 
 - 交互终端里会列出能力并询问；非交互环境必须加 `--yes`，否则拒绝并列出要确认的能力。
 - `plugin update` 时只有**新增**的能力按原规则重新确认。斜杠命令模板或查询映射、Agent 启动配置、hook 执行规格相对活动版本有变化时，输出会列出命令标识和前后 SHA-256 摘要，不回显完整新命令；交互终端会把这些变化当作需要重新信任的能力再问一次，拒绝则不写候选。非交互且未带 `--yes` 时只打印变化，不新增失败；`--yes` 行为不变。仅描述或参数提示变化不算执行内容变化；现有候选没有新的执行内容变化时不重复提问。JSON 结果的 `changes` 字段包含同一组摘要。
@@ -237,6 +237,124 @@ dutydeck settings bot set <appId> leaderSkill=leader-guide/leader
 ```
 
 想让 Leader 每次运行都带上的引用文件，写进清单的 `skillResources`；其余引用文件在 `SKILL.md` 里写明路径，Leader 需要时自己读（要求 Leader Agent 能读技能目录）。不做成插件也行：技能目录会跳过指向目录外的软链接，放在别处的指引，`leaderSkill` 直接填 `SKILL.md`（或其所在目录）的绝对路径；这种来源不内联 `skillResources`，同目录的引用文件由 Leader 按路径自己读。授权账本和决定记录由宿主在每次运行里提供，指引里不要让 Leader 自己维护文件。
+
+## 外部系统凭据：用谁的身份访问 <a id="credential-providers"></a>
+
+很多人共用一个机器人时，它访问外部系统不该都算在机器人主人名下。插件可以声明「外部凭据提供方」：Agent 要访问某个外部系统时，用 `credential run` 包住那一条命令，宿主按这一轮的请求人取一份短时凭据，只放进这条命令的环境变量，命令结束就作废。用户看到的流程见[飞书指南](lark.md#requester-credentials)。
+
+管理员在插件绑定里选择身份模式。需要按操作细分，或用某个人的身份代写时，见[按操作指定身份](#credential-owner-preset)：
+
+| 模式 | 读 | 写（命令带 `--write`） |
+|---|---|---|
+| `bot` | 机器人账号 | 机器人账号 |
+| `requester` | 请求人本人 | 请求人本人 |
+| `read_bot_write_requester` | 机器人账号 | 请求人本人 |
+
+示例 [requester-docs](../../examples/plugins/requester-docs/README.md) 对接一个虚构的文档系统，可以照着改。启用步骤：
+
+1. 安装插件并确认 `providers` 和 `credentials` 两项能力，再为机器人或群保存一份启用的[插件绑定](#插件绑定技能与作者-sdk)。没有启用绑定的群里不能用。
+2. 用到请求人身份时，机器人的 `webBaseUrl` 必须是可访问的 HTTPS 地址，并在同一个飞书应用的网页登录重定向地址里加上 `<webBaseUrl>/api/credential-authorizations/login/callback`。
+3. 在外部系统的 OAuth 应用里登记回跳地址 `<webBaseUrl>/api/credential-authorizations/provider/callback`。
+
+清单声明：
+
+```json
+{
+  "name": "my-docs", "version": "1.0.0", "apiVersion": 1, "providers": "dist/index.mjs",
+  "credentialProviders": {
+    "docs": {
+      "displayName": "文档系统",
+      "description": "查询和修改文档时使用；命令从 DOCS_TOKEN 读取令牌。",
+      "identity": "read_bot_write_requester",
+      "identityConfig": "identity_mode",
+      "env": ["DOCS_TOKEN", "DOCS_URL"]
+    }
+  },
+  "bindingConfig": {
+    "identity_mode": { "type": "string", "description": "用谁的身份", "enum": ["bot", "requester", "read_bot_write_requester"] }
+  }
+}
+```
+
+`identityConfig` 可省略，省略时固定用 `identity`。`env` 列出允许注入的变量名，`PATH`、`NODE_OPTIONS`、`LD_*`、`DUTYDECK_*` 等会改变命令行为的名字不允许。入口里用 `api.registerCredentialProvider(provider)` 注册同名提供方，类型见 `packages/plugin-sdk/src/index.ts`。声明和注册对不上时整个插件不加载。
+
+提供方要遵守的规则：
+
+- `issue` 返回这一次的凭据。用请求人身份时必须带 `expiresAt`，最长 24 小时；每个凭据值至少 8 个字符，否则没法可靠地从输出里抹掉。外部系统不再认这份授权时返回 `authorization_required`，宿主会删掉它并重新请本人授权。
+- 读写分开时，`access: 'read'` 必须给**只读**凭据。宿主不检查命令内容，Agent 漏写 `--write` 时，只有外部系统的权限能拦住写入。
+- 每次只会拿到当前请求人的授权内容，由宿主保存在密钥目录。自己不要缓存；一定要缓存时按请求人区分。宿主发现同一份凭据给了两个人时会拒绝。
+- 每次调用最多 20 秒，超时后 `signal` 会中止，请传给 `fetch`。刷新令牌在超时后才换好的，新令牌会丢，用户需要重新授权。
+- 抛出的错误内容不会给 Agent 或用户看，日志里只记提供方和失败的步骤。
+
+### 按操作指定身份与机器主人代写 <a id="credential-owner-preset"></a>
+
+优先给机器人账号开权限。暂时开不了时，例如一张共享表格的所有者不给机器人编辑权，请求人也不会逐个授权，可以让机器人在很窄的范围内，用某个人的身份代写。
+
+提供方声明了操作类别后，管理员可以在插件绑定里写明每类操作用谁的身份：
+
+| 身份 | 含义 |
+|---|---|
+| `bot` | 机器人账号 |
+| `requester` | 请求人本人，没授权过会私信本人 |
+| `owner` | 机器主人在本机的登录，只能操作预设的资源 |
+| `delegate` | 由凭据所有者本人确认过、允许别人代写的授权 |
+
+没有写的操作一律拒绝。一次执行只用一种身份，失败时不会换成另一种。
+
+机器主人的范围由安装管理员预设，保存即生效，默认不过期，之后写入不需要任何人确认：
+
+```bash
+dutydeck settings plugin-binding set requester-docs --app cli_bot --chat oc_a \
+  'credentials={"docs":{"operations":{"read":"bot","create":"owner","update":"owner"},"owner":{"openId":"ou_owner","resources":["tbl_shared"]}}}'
+```
+
+- `openId` 是机器主人在这个机器人下的 open_id，用于审计、结果卡，以及登录失效时私信说明。
+- `resources` 是资源的唯一标识，不支持通配符和网址。名单以外的资源会被拒绝。
+- 可选 `chats` 只允许列出的群触发。不写时沿用机器人现有的使用范围。
+- 可选 `allowAutomated: true` 允许定时任务和其他机器人触发，默认不允许。
+- 删除、修改表结构等高危操作不包含在「可写」里，要在 `operations` 里单独写明。
+- 停用时把 `owner` 里的 `enabled` 改成 `false`，或停用整个绑定，下一条命令起就会被拒绝。`credentials=null` 去掉整份规则。
+
+这种方式直接用本机已有的登录：插件在每次执行时去读，Dutydeck 不复制也不保存。所以不需要 `webBaseUrl`，也不用登记重定向地址。
+
+多人在同一话题里补充、插话时，写入照常进行。审计、结果卡和返回给 Agent 的信息会写明原请求人和中途补充的人。补充的人必须都能核实是真人，并且仍能使用这个机器人，否则拒绝。
+
+Web「插件与技能」的绑定表单里有相同的设置。这项配置归安装管理员：任务凭证调用接口会被拒绝，在 Agent 会话的 shell 里直接执行上面的命令也会被拒绝。后一道检查只看环境变量，拦得住误用，拦不住有意绕过，见[边界](#credential-boundary)。群管理员在飞书里没有修改入口。但能拿到 Web 登录的人就等同于安装管理员，包括通过任务卡「查看详情」拿到登录链接的人。
+
+本机登录失效时，操作会被拒绝，机器主人收到一条私信，恢复之前不会重复提醒。
+
+其他人的身份不能由管理员代开。把操作设为 `delegate` 后，由本人在飞书里提出，并在私信链接里确认，见[飞书指南](lark.md#credential-delegation)。同一资源的同一类操作只能有一个授权人。
+
+写了 `credentials` 的系统由宿主解析并执行命令，凭据不会交给 Agent 的进程。Agent 用 `credential run <外部系统> --hosted -- <命令>`，宿主只接受提供方认得的命令。标准输入、本地文件和 Agent 的环境变量都不会带过去；单条命令最长 60 秒，每路输出最多 1 MiB。
+
+提供方要这样支持：清单里声明 `operations`，并实现 `resolveCommand`。
+
+```json
+"operations": {
+  "read": { "label": "读取", "kind": "read" },
+  "create": { "label": "新增", "kind": "write" },
+  "delete": { "label": "删除", "kind": "restricted" }
+}
+```
+
+- `resolveCommand({ args })` 返回操作类别、涉及的全部资源，以及宿主要执行的命令。第一项必须是可执行文件的绝对路径。
+- 命令要用解析结果重新拼出来，不能原样转发 Agent 的参数。
+- 出现不认识或重复的参数、多余的词、内容里带了别的资源，或别名、短链换不成唯一标识时，返回 `undefined`，宿主会拒绝。
+- `identity` 为 `owner` 时，`issue` 先确认本机登录仍有效，失效返回 `authorization_required`。命令自己读取本机登录时 `env` 可以为空。
+
+### 边界：这不是沙箱 <a id="credential-boundary"></a>
+
+Agent 和 Dutydeck 用同一个系统用户运行。宿主能保证 `credential run` 按请求人取凭据、不把凭据写进会话环境、数据库、日志和卡片，但拦不住恶意命令绕开它，直接读取这台机器上主人自己的登录文件或 Dutydeck 的密钥目录；拿到凭据的命令也可以把它写到别处或发出去。输出抹除只能处理原文和常见编码。机器主人代写还有两处拦不住：
+
+- 能执行宿主机命令的 Agent 可以清掉会话环境变量，再运行管理员的命令行放宽预设，也可以直接改绑定文件。
+- 它也可以不经过 `credential run`，直接使用本机上的登录。
+
+建议：
+
+- 给共用机器人开启强制风控。要挡住 Agent 直接调用管理命令，可以在高危正则里加上 `\bdutydeck\s+settings\b`。它按命令文本匹配，换个写法仍可能绕过。
+- 不要在这台机器上保留主人个人的外部系统登录。确实要用机器主人代写时，换成权限只覆盖所需资源的账号或令牌。
+- 用独立的系统用户运行 Dutydeck。
+- 外部系统里只给最小权限，凭据有效期尽量短，并实现 `release` 在命令结束后立即作废。
 
 ## 插件服务
 

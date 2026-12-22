@@ -24,6 +24,7 @@ export const queryKeys = {
   schedules: () => ['schedule-foundation-list'] as const,
   projectMemories: () => ['projectMemories'] as const,
   pluginBindings: () => ['plugin-bindings'] as const,
+  credentialGrants: () => ['credential-grants'] as const,
   usageSummary: () => ['usage-summary'] as const,
   pluginCommands: (cwd?: string) => ['plugin-commands', cwd] as const,
   larkMemoryStatus: (appId?: string) => ['lark-memory-status', appId] as const,

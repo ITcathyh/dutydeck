@@ -4,6 +4,7 @@ import { appLoggerOptions, createAppLogger } from './platform/app-logger.js';
 import { registerConfigurationExplanationRoutes, type ConfigurationExplanationOptions } from './prompt/configuration-explanation.js';
 import { registerArtifactSnapshotRoutes, type ArtifactSnapshotRouteOptions } from './workspace/artifact-snapshot-routes.js';
 import { registerPluginBusinessToolRoutes, type PluginBusinessToolRoutes } from './plugins/tool-routes.js';
+import { registerPluginCredentialRoutes, type PluginCredentialRoutes } from './plugins/credential-routes.js';
 import { registerPluginBindingRoutes, type PluginBindingRoutes } from './plugins/binding-routes.js';
 import { registerPluginResultRoutes, type PluginResultRoutes } from './plugins/result-routes.js';
 import { readTaskAuthorization } from './tasks/authorization.js';
@@ -185,6 +186,7 @@ export interface BuildAppOptions {
   pluginBindings?: PluginBindingRoutes;
   pluginResults?: PluginResultRoutes;
   pluginBusinessTools?: PluginBusinessToolRoutes;
+  pluginCredentials?: PluginCredentialRoutes;
   configurationExplanation?: ConfigurationExplanationOptions;
   agentModelSettings?: AgentModelSettings;
   /** 会话实际启动用的 Agent 配置（机器人级模型设置、父会话继承），切换模型前按它探测可选值。 */
@@ -318,6 +320,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
         || pathname === '/api/auth/logout'
         || (options.pluginResults !== undefined && pathname.startsWith('/api/plugin-results/'))
         || (options.pluginBusinessTools !== undefined && ['/api/plugin-tools/list', '/api/plugin-tools/summary', '/api/plugin-tools/describe', '/api/plugin-tools/manual', '/api/plugin-tools/revision', '/api/plugin-tools/call', '/api/plugin-tools/reconcile', '/api/plugin-tools/mcp'].includes(pathname))
+        || (options.pluginCredentials !== undefined && pathname.startsWith('/api/credential-authorizations/'))
         || pathname.startsWith('/api/lark/agent-tools/')
         || isRelayCapabilityRequest(method, pathname)
         || pathname.startsWith('/api/hooks/')
@@ -330,6 +333,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   registerArtifactSnapshotRoutes(app, options.artifactSnapshots);
   registerPluginBindingRoutes(app, options.pluginBindings);
   if (options.pluginResults) registerPluginResultRoutes(app, options.pluginResults);
+  if (options.pluginCredentials) registerPluginCredentialRoutes(app, options.pluginCredentials);
   if (options.pluginBusinessTools) registerPluginBusinessToolRoutes(app, options.pluginBusinessTools);
   registerRecoveryRoutes(app, runtime, options.recovery);
   registerWorkspaceGroupRoutes(app, options.workspaceGroups);

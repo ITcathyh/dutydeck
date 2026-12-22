@@ -59,6 +59,8 @@ export interface PluginApi {
   registerQuery(query: PluginQuery | PluginChatQuery): void;
   registerAction(action: PluginAction): void;
   registerScenarioProvider(provider: ScenarioProvider): void;
+  /** id 必须已在清单 credentialProviders 里声明；声明了但没有注册时整个插件不加载。 */
+  registerCredentialProvider(provider: CredentialProvider): void;
   /** context.signal 在 handler 超过 timeout 时 abort；宿主不再等待结果，handler 应据此停止后台工作。 */
   registerHookHandler(event: PluginHookEvent, handler: (input: PluginHookInput, context: { signal: AbortSignal }) => PluginHookOutput | void | Promise<PluginHookOutput | void>, options?: { timeout?: number; matcher?: string }): void;
 }
@@ -228,6 +230,84 @@ export interface CiProvider {
     /** 不处理的事件返回 undefined；请求体无法解析时抛出带 statusCode 400 的错误。 */
     parse(request: CiWebhookRequest, context?: CiCallContext): CiWebhookEvent | undefined | Promise<CiWebhookEvent | undefined>;
   };
+}
+
+/**
+ * 访问外部系统时用谁的身份：`bot` 固定用机器人账号；`requester` 固定用本轮请求人本人的授权；
+ * `read_bot_write_requester` 读用机器人账号、写用请求人本人。
+ */
+export type CredentialIdentityMode = 'bot' | 'requester' | 'read_bot_write_requester';
+/** 清单 `credentialProviders` 的一项，键是提供方 id。 */
+export interface CredentialProviderDeclaration {
+  /** 给人看的外部系统名字，出现在私信、授权页和结果卡上。 */
+  displayName: string;
+  /** 告诉 Agent 什么时候该用它。 */
+  description: string;
+  identity: CredentialIdentityMode;
+  /** 可选：bindingConfig 里一个枚举字段的名字，取值为身份模式；让管理员按机器人或群选择，未设置时用 identity。 */
+  identityConfig?: string;
+  /** 允许注入的环境变量名。命令启动前先从继承环境里删掉这些名字，再写入本次的值。 */
+  env: string[];
+  /**
+   * 可选：操作类别，键是类别 id。声明后管理员可以按类别决定用谁的身份，命令由宿主代为执行，必须实现 resolveCommand。
+   * kind：read 只读；write 新增、修改；restricted 删除、改结构等，要单独写明才会开放。
+   */
+  operations?: Record<string, { label: string; kind: 'read' | 'write' | 'restricted' }>;
+}
+/** 宿主从本轮原始消息核实的请求人；不来自 Agent 参数或消息正文。 */
+export interface CredentialRequester { appId: string; openId: string }
+export interface CredentialCallContext {
+  binding: PluginBindingContext;
+  /** 超过宿主时限时 abort；请传给 fetch 等请求。 */
+  signal: AbortSignal;
+}
+export type CredentialIssueResult =
+  | {
+      status: 'issued';
+      /** 凭据值；命令输出里出现时宿主会抹掉，每个值至少 8 个字符。 */
+      env: Record<string, string>;
+      /** 不敏感的值，例如接口地址；不做脱敏。 */
+      publicEnv?: Record<string, string>;
+      /** 失效时间（毫秒时间戳）。用请求人身份时必填，且不得晚于 24 小时后。 */
+      expiresAt?: number;
+      /** 刷新令牌轮换后的新授权内容；宿主替换原来保存的那份。 */
+      grant?: JsonValue;
+    }
+  /** 外部系统已不认这份授权；宿主删除它并重新请本人授权。 */
+  | { status: 'authorization_required' };
+/** 一条命令要做什么。解析不出来、有歧义或带了不认识的参数时不要猜，返回 undefined。 */
+export interface CredentialResolvedCommand {
+  /** 清单 operations 里的类别 id。 */
+  operation: string;
+  /** 命令涉及的全部资源的唯一标识，宿主逐个与白名单精确比较。别名、短链换不成唯一标识时返回 undefined。 */
+  resources: string[];
+  /** 宿主实际执行的命令，第一项是可执行文件的绝对路径。用解析结果重新拼出来，不要原样转发 Agent 的参数。 */
+  command: string[];
+}
+/**
+ * 外部凭据提供方：负责一类外部系统。授权内容由宿主按请求人分开保存，提供方每次只拿到当前请求人的那一份；
+ * 提供方自己若要缓存，必须按 requester 区分。抛出的错误内容不会给 Agent 或用户看。
+ */
+export interface CredentialProvider {
+  id: string;
+  /** 声明了 operations 时必须实现。args 是 Agent 写的完整命令，第一项是命令名；按逐个参数给出，没有经过 shell。 */
+  resolveCommand?(input: CredentialCallContext & { args: readonly string[] }): Promise<CredentialResolvedCommand | undefined>;
+  /**
+   * `owner` 是机器主人在本机的登录：先确认登录仍有效，失效返回 authorization_required；命令自己读取本机登录时 env 可以为空。
+   * 有人授权代写时，requester 和 grant 是授权人的，不是发起这一轮的人的。
+   * `identity` 为 bot 时没有 requester 和 grant。读写分开的模式下，`access: 'read'` 必须给只读凭据，宿主不检查命令内容。 */
+  issue(input: CredentialCallContext & (
+    | { identity: 'bot' | 'owner'; access: 'read' | 'write' }
+    | { identity: 'requester'; access: 'read' | 'write'; requester: CredentialRequester; grant: JsonValue }
+  )): Promise<CredentialIssueResult>;
+  /** 返回外部系统的授权页地址；必须原样带上 state，并让它回跳到 redirectUri。pending 只在宿主内存里保存到回跳。 */
+  beginAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; redirectUri: string; state: string }): Promise<{ url: string; pending?: JsonValue }>;
+  /** 用回跳参数换取授权内容。account 是外部系统里的账号名，只给本人和安装管理员看。 */
+  completeAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; redirectUri: string; params: Readonly<Record<string, string>>; pending?: JsonValue }): Promise<{ grant: JsonValue; account?: string }>;
+  /** 用户撤销授权后通知外部系统；宿主已先删除本地保存的授权。 */
+  revokeAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; grant: JsonValue }): Promise<void>;
+  /** 命令结束或本轮结束后立即作废这次签发的凭据。 */
+  release?(input: CredentialCallContext & { env: Readonly<Record<string, string>> }): Promise<void>;
 }
 
 export interface PluginResultTool {

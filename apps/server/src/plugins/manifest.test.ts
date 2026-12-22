@@ -106,6 +106,20 @@ describe('loadPluginDirectory', () => {
     expect((await loadPluginDirectory(root)).capabilities).toEqual(['hooks:permission.request', 'hooks:notify', 'providers']);
   });
 
+  it('validates declared external credentials and asks for trust', async () => {
+    const declaration = { displayName: '文档系统', description: '读写文档', identity: 'requester', env: ['DOCS_TOKEN'] };
+    const bindingConfig = { mode: { type: 'string', description: '身份', enum: ['bot', 'requester'] }, other: { type: 'string', description: '别的', enum: ['bot', 'owner'] } };
+    const check = async (credentialProviders: unknown, providers: string | undefined = 'index.mjs') => {
+      await writePlugin(root, { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'docs', ...(providers ? { providers } : {}), bindingConfig, credentialProviders }), 'index.mjs': 'export default () => {}' });
+      return loadPluginDirectory(root);
+    };
+    expect((await check({ docs: { ...declaration, identityConfig: 'mode' } })).capabilities).toEqual(['providers', 'credentials']);
+    for (const env of ['PATH', 'NODE_OPTIONS', 'BASH_ENV', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'DUTYDECK_TOKEN', 'dutydeck_relay_token', 'A B']) await expect(check({ docs: { ...declaration, env: [env] } }), env).rejects.toThrow(PluginValidationError);
+    for (const bad of [{ docs: { ...declaration, identity: 'owner' } }, { docs: { ...declaration, env: [] } }, { docs: { ...declaration, identityConfig: 'missing' } }, { docs: { ...declaration, identityConfig: 'other' } },
+      { docs: { ...declaration, displayName: '[点这里](https://x.example)' } }, { docs: { ...declaration, description: '一行\n又一行' } }, { 'Bad Id': declaration }]) await expect(check(bad), JSON.stringify(bad)).rejects.toThrow(PluginValidationError);
+    await expect(check({ docs: declaration }, '')).rejects.toThrow(PluginValidationError);
+  });
+
   it('loads an isolated service entrypoint and marks it as trusted code', async () => {
     await writePlugin(root, {
       '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'service', service: { entry: 'service.mjs', mode: 'auto' } }),

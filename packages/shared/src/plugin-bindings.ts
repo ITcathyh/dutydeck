@@ -54,16 +54,39 @@ export function resolvePluginConfig(schema: PluginConfigSchema, config: Readonly
   return result;
 }
 
+/** 外部资源的唯一标识。只收精确值：不含通配符、空白、网址和非 ASCII 的形近字符。 */
+export const credentialResourceSchema = z.string().max(256).regex(/^[A-Za-z0-9](?:[A-Za-z0-9._:-]|\/(?!\/))*$/, '资源要写唯一标识，不能用网址、通配符或空格');
+/** 每类操作固定用一种身份：机器人账号、请求人本人、机器主人在本机的登录、由本人确认过的授权人。 */
+export const credentialOperationIdentities = ['bot', 'requester', 'owner', 'delegate'] as const;
+export type CredentialOperationIdentity = (typeof credentialOperationIdentities)[number];
+export const credentialPolicySchema = z.object({
+  operations: z.record(z.string().max(32), z.enum(credentialOperationIdentities)).refine(value => Object.keys(value).length > 0, '至少写明一类操作用谁的身份'),
+  /** 机器主人预设的代写范围，保存即生效。 */
+  owner: z.object({
+    enabled: z.boolean().default(true),
+    openId: z.string().regex(/^ou_[A-Za-z0-9_-]{1,64}$/, '要写机器主人在这个机器人下的 open_id'),
+    resources: z.array(credentialResourceSchema).min(1).max(200),
+    chats: z.array(z.string().regex(/^oc_[A-Za-z0-9_-]{1,64}$/)).min(1).max(100).optional(),
+    allowAutomated: z.boolean().default(false)
+  }).strict().optional()
+}).strict().superRefine((policy, context) => {
+  if (Object.values(policy.operations).includes('owner') && !policy.owner) context.addIssue({ code: 'custom', path: ['owner'], message: '有操作使用机器主人的身份时，要写明 open_id 和资源白名单' });
+});
+export type CredentialPolicy = z.infer<typeof credentialPolicySchema>;
+
 const pluginBindingInputObject = z.object({
   plugin: z.string().regex(/^[a-z][a-z0-9-]*$/).max(64),
   botAppId: z.string().min(1).max(128).optional(), workspaceRoot: z.string().min(1).max(4096).optional(), chatId: z.string().min(1).max(128).optional(),
   enabled: z.boolean().default(true),
   config: z.record(z.unknown()).default({}),
   secrets: z.record(key, z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)).default({}),
-  skills: z.array(pluginSkillRefSchema).max(16).default([])
+  skills: z.array(pluginSkillRefSchema).max(16).default([]),
+  /** 键是外部凭据提供方 id；写了就由宿主解析并执行命令。 */
+  credentials: z.record(z.string().max(64), credentialPolicySchema).optional()
 }).strict();
-const bindingTarget = (value: { botAppId?: string; chatId?: string; workspaceRoot?: string }, context: z.RefinementCtx) => {
+const bindingTarget = (value: { botAppId?: string; chatId?: string; workspaceRoot?: string; credentials?: unknown }, context: z.RefinementCtx) => {
   if (Boolean(value.botAppId) === Boolean(value.workspaceRoot) || value.chatId && !value.botAppId) context.addIssue({ code: 'custom', message: 'Choose a Bot/group or workspace target, not both' });
+  if (value.workspaceRoot && value.credentials) context.addIssue({ code: 'custom', path: ['credentials'], message: '外部系统身份只能按机器人或群设置' });
 };
 export const pluginBindingInputSchema = pluginBindingInputObject.superRefine(bindingTarget);
 export type PluginBindingInput = z.infer<typeof pluginBindingInputSchema>;

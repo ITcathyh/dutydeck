@@ -63,7 +63,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
     resourceRoot, webRoot, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
-  const { businessToolGrants, businessTools, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
+  const { businessToolGrants, businessTools, credentials, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
   const { collaboration, memoryStore } = groups;
   const { workbench, workItems, delegations, workInteractions, relayBroker, relayContinuation } = work;
   const { resolveInstallationPrincipal, authorizeInstallationManagement, foundationManagementAuthorizer, foundationExecution, legacyExecutionPolicy } = auth;
@@ -209,6 +209,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
       },
     },
     ...(businessTools ? { pluginBusinessTools: { service: businessTools, grants: businessToolGrants, origin: new URL(localLoopbackUrl(config.host, config.port)).origin, authorize: authorizeInstallationManagement } } : {}),
+    pluginCredentials: { service: credentials, authorize: authorizeInstallationManagement, log: { warn: (details, message) => log.warn(details, message) } },
     pluginResults: { service: pluginResultService, viewer: { repository: repos.pluginResults, identity: pluginResultIdentity, authorize: async delivery => { if (!pluginResultRegistry.get(`${delivery.plugin}/${delivery.tool}`, { botAppId: delivery.requester.tenant, cwd: String(delivery.target.cwd ?? '') })) throw new PluginResultError('RESULT_TOOL_UNAVAILABLE'); await pluginResultAdapter.assertDeliveryAuthorized(delivery); } } },
     workItems: { service: workItems, interactions: workInteractions, authorize: authorizeOwnerSession },
     ciHooks: { ...(ciWebhook ? { service: ciWebhook } : {}) },

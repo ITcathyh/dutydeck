@@ -12,14 +12,14 @@ export interface PluginResultIdentityOptions {
   accountsBase?: string; apiBase?: string;
 }
 export class LarkPluginResultIdentity implements PluginResultIdentity {
-  constructor(private readonly configs: ConfigRepository, private readonly options: PluginResultIdentityOptions = {}) {}
+  constructor(private readonly configs: ConfigRepository, private readonly options: PluginResultIdentityOptions = {}, private readonly callbackPath = '/api/plugin-results/oauth/callback') {}
   private async bot(tenant: string) { const bot=await readLarkConfig(this.configs,tenant); if (!bot) throw new PluginResultError('RESULT_IDENTITY_UNAVAILABLE'); return bot; }
   async redirectUri(tenant: string) {
     const bot=await this.bot(tenant);
     let url: URL;
     try { url=new URL(bot.webBaseUrl ?? ''); } catch { throw new PluginResultError('RESULT_WEB_URL_REQUIRED'); }
     if (url.username || url.password || url.search || url.hash || (url.protocol!=='https:' && !(this.options.allowLoopback && url.protocol==='http:' && ['127.0.0.1','localhost','[::1]'].includes(url.hostname)))) throw new PluginResultError('RESULT_WEB_URL_REQUIRED');
-    return `${url.href.replace(/\/$/,'')}/api/plugin-results/oauth/callback`;
+    return `${url.href.replace(/\/$/,'')}${this.callbackPath}`;
   }
   async authorize(tenant: string, redirectUri: string, state: string) {
     const bot=await this.bot(tenant);

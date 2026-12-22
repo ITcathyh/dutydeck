@@ -45,6 +45,11 @@ export class PluginBindings {
       if (!manifest) throw new RuntimeError('PLUGIN_UNAVAILABLE', 'Activate or repair the package before enabling its binding', 409);
       try { resolvePluginConfig(manifest.bindingConfig ?? {}, parsed.config, parsed.secrets); }
       catch (error) { throw new RuntimeError('PLUGIN_BINDING_INVALID', (error as Error).message, 400); }
+      for (const [id, policy] of Object.entries(parsed.credentials ?? {})) {
+        const operations = Object.hasOwn(manifest.credentialProviders ?? {}, id) ? manifest.credentialProviders![id]!.operations : undefined;
+        const unknown = operations ? Object.keys(policy.operations).filter(operation => !Object.hasOwn(operations, operation)) : [];
+        if (!operations || unknown.length) throw new RuntimeError('PLUGIN_BINDING_INVALID', operations ? `credentials.${id}: 没有这些操作类别：${unknown.join('、')}` : `credentials.${id}: 这个提供方不存在或没有声明操作类别`, 400);
+      }
       for (const reference of Object.values(parsed.secrets)) if (!reference.startsWith(`plugin.${parsed.plugin}.`)) throw new RuntimeError('PLUGIN_SECRET_NAMESPACE', 'Create this package credential with settings plugin-binding secret-set', 400);
       for (const [key, ref] of Object.entries(parsed.secrets)) if (this.readSecret(ref) === undefined) throw new RuntimeError('PLUGIN_SECRET_MISSING', `Secret reference for ${key} is unavailable`, 400);
     }
@@ -56,7 +61,7 @@ export class PluginBindings {
       const bindings = this.list();
       const id = pluginBindingId(parsed.plugin, parsed.botAppId, parsed.chatId, parsed.workspaceRoot);
       const previous = bindings.find(binding => binding.id === id);
-      if (!parsed.enabled && (!previous || !isDeepStrictEqual([parsed.config, parsed.secrets, parsed.skills], [previous.config, previous.secrets, previous.skills]))) throw new RuntimeError('PLUGIN_BINDING_INVALID', 'Disabling requires an existing exact target and unchanged configuration, secrets and skills', 400);
+      if (!parsed.enabled && (!previous || !isDeepStrictEqual([parsed.config, parsed.secrets, parsed.skills, parsed.credentials], [previous.config, previous.secrets, previous.skills, previous.credentials]))) throw new RuntimeError('PLUGIN_BINDING_INVALID', 'Disabling requires an existing exact target and unchanged configuration, secrets and skills', 400);
       if ((previous?.revision ?? 0) !== parsed.expectedRevision) throw new RuntimeError('PLUGIN_BINDING_CONFLICT', 'Binding changed; reload before saving', 409);
       const { expectedRevision, ...values } = parsed;
       const binding = { ...values, id, revision: expectedRevision + 1 };

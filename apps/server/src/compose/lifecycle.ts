@@ -6,7 +6,7 @@ const stopOrder = [
   ['insight'], ['historyRetention'], ['watch'], ['pluginResults'],
   ['workbench', 'workbenchHttp', 'workItems', 'delegations', 'leaderMode', 'automation', 'ciWebhook', 'pullRequests'],
   ['relayClose'], ['collaboration', 'relayFlush', 'http', 'runtime'],
-  ['capabilities'], ['database'], ['pluginDispose'],
+  ['capabilities', 'pluginCredentials'], ['database'], ['pluginDispose'],
 ] as const;
 type Phase = typeof stopOrder[number][number];
 const startOrder = ['watch', 'pluginResults', 'historyRetention', 'workItems', 'delegations', 'automation', 'collaboration'] as const satisfies readonly Phase[];

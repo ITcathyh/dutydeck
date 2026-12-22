@@ -71,7 +71,7 @@ export type {
 export { insightApi } from './api/insight';
 export { insightQueryKeys } from './queries/keys';
 export type { InsightEventFilters, InsightSummaryFilters } from './api/insight';
-export { pluginBindingsApi } from './api/plugins';
+export { credentialGrantsApi, pluginBindingsApi, type CredentialProviderView, type CredentialUseView } from './api/plugins';
 export type {
   AgentModel,
   AgentModelSettingsPatch,

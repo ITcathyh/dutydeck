@@ -105,7 +105,7 @@ let app: Awaited<ReturnType<typeof buildApp>>;
 beforeAll(async () => {
   // Construct the real router as in app.test.ts. Enable optional route groups without running handlers.
   app = await buildApp({} as Parameters<typeof buildApp>[0], {
-    auth: {}, plan: {}, agentModelSettings: {}, terminalSettings: {}, plugins: {},
+    auth: {}, plan: {}, agentModelSettings: {}, terminalSettings: {}, plugins: {}, pluginCredentials: {},
     lark: { env: {}, config: { get: async () => undefined }, groupManager: {}, listeningDisabled: true },
     automation: { service: {} }, workItems: { interactions: {} }, turnDiffs: {},
     memoryTools: {}, memoryManagement: {}, projectMemory: {}, usage: {}, workspaceApprovals: {},

@@ -89,3 +89,18 @@ export const herdrHelp = `${bindingHelp('dutydeck')}\nHerdr 侧边子任务：�
 后续在同一前缀后使用 session herdr -- <workspace|tab|pane|agent> <子命令>，沿用 Herdr CLI 参数并指定目标 ID；例如 pane split <root_pane_id> --direction right --cwd <目录> --no-focus。原生子命令帮助在 -- 后传 --help。
 外部 ACP/tmux 主 Agent 不是 Herdr pane：不设置 HERDR_ENV/HERDR_PANE_ID，不用 --current，不操作用户 default session。真实 Herdr 主 pane 可用 herdr pane current 核实身份及 --current。
 入口固定本会话路由，禁止 --session/--remote/--machine，不换 PATH 中其他 dutydeck。daemon 退出不会停止侧边任务；确认可中断后用 session herdr -- stop 停止专属 server（保留状态）。`;
+
+export const credentialHelp = `[Dutydeck 外部系统身份]
+访问管理员接入的外部系统时，用 credential run 包住那一条命令。身份由宿主按本轮请求人决定，不能指定别人，也不要使用这台机器上已有的登录。
+- credential list：可用的外部系统，读和写各用谁的身份（bot 是机器人账号，requester 是请求人本人），以及本人是否已授权。
+- credential run <外部系统> -- <命令> <参数>：只读操作。会改动数据时必须加 --write。命令直接执行，不经过 shell；需要管道或变量时用 -- sh -c '<脚本>'。
+- 凭据只在这一条命令的环境变量里，命令结束即作废。不要打印、保存或转交；输出里出现的凭据会被抹成 [REDACTED]。
+- 命令开始后，stdout、stderr 和退出码都是命令自己的。没有开始时 stdout 是 {"ok":false,"error":{...}}，退出码 1。
+- 返回 CREDENTIAL_AUTHORIZATION_REQUIRED 时命令没有执行：结束本轮，只回复「已私信你授权，完成后回复继续」，不要重试，也不要写出任何链接。
+- 返回 CREDENTIAL_REQUESTER_REQUIRED 时，这一轮不能用本人身份（定时、机器人触发、别人插话等；机器主人代写不受别人插话影响）：如实说明原因，不要换别的登录方式绕过。
+- 用户回复继续后，先核对之前哪些操作已经生效，再做没做完的部分，不要整段重跑。
+- credential list 里标了 hosted 的系统由宿主执行：credential run <外部系统> --hosted -- <命令> <参数>，--hosted 紧跟在系统名后面。宿主会解析这条命令，只接受该系统自己的命令和参数；不能用 shell、管道、环境变量、标准输入或本地文件。operations 写明每类操作用谁的身份：bot 机器人账号，requester 请求人本人，owner 机器主人，delegate 已授权代写的人。
+- 由宿主执行时，stderr 最后一行是 [dutydeck] {...}：requester 是提出要求的人，actingAs 是实际使用的身份，两者不要混淆。contributors 是中途插话补充的人。要在业务字段里填写提出人时用 requester；写入之前可从 credential list 的 requester 取得，有人插话时改看 askedBy。
+- 返回 CREDENTIAL_RESOURCE_DENIED、CREDENTIAL_OPERATION_DENIED、CREDENTIAL_DELEGATION_* 或 CREDENTIAL_IDENTITY_LOGIN_EXPIRED 时没有执行：如实说明一次原因就结束，不要改写命令、换资源或换别的登录去绕过。返回 CREDENTIAL_COMMAND_STOPPED 时结果未知，先核对再决定。
+- credential delegate：只有请求人主动要求「允许别人用我的身份写」时才用，把对方说的资源、有效期和群原样写进参数，本人在私信链接里确认后生效；续期就是用同样的资源再执行一次。credential undelegate <编号> 撤销其中一份。
+- credential revoke <外部系统>：请求人要求取消授权时使用，只影响本人自己的授权。`;

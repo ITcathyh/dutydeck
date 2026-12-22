@@ -42,6 +42,7 @@ export function registerPluginBindingRoutes(app: FastifyInstance, options?: Plug
         return {
           name: entry.name, version: plugin.manifest.version, scope: entry.scope,
           apiVersion: plugin.manifest.apiVersion ?? 'legacy', configSchema: plugin.manifest.bindingConfig ?? {}, requiredSkills: plugin.manifest.requiredSkills ?? [],
+          ...(plugin.manifest.credentialProviders ? { credentialProviders: plugin.manifest.credentialProviders } : {}),
           legacyGlobal: [...(plugin.agents.length ? ['agents'] : []), ...(hasCiProviders ? ['ci'] : [])],
           ...details,
           service: plugin.service ? { mode: plugin.service.spec.mode, status: host.services.status(entry.name) } : undefined

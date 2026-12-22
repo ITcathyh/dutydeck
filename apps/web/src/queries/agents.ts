@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { agentConfigApi, agentModelSettingsApi, api, pluginBindingsApi, terminalSettingsApi, workspaceApprovalRulesApi, type Session } from '../api';
+import { agentConfigApi, agentModelSettingsApi, api, credentialGrantsApi, pluginBindingsApi, terminalSettingsApi, workspaceApprovalRulesApi, type Session } from '../api';
 import { loadAgentModels, readCachedAgentModels } from '../agents/model-cache';
 import { queryKeys, agentModelsQueryKey } from './keys';
 import { fetchSkillCatalog } from '../api/skills';
@@ -70,4 +70,9 @@ export const approvalRulesQuery = () => queryOptions({
 export const pluginBindingsQuery = () => queryOptions({
   queryKey: queryKeys.pluginBindings(),
   queryFn: pluginBindingsApi.list
+});
+
+export const credentialGrantsQuery = () => queryOptions({
+  queryKey: queryKeys.credentialGrants(),
+  queryFn: credentialGrantsApi.overview
 });

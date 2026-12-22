@@ -44,7 +44,7 @@ Paths must stay inside the plugin directory. An explicitly declared path that do
 | skills | Loaded as one skills root | No |
 | triggers | An external system starts one task over HTTP (see below) | No |
 | hooks | Runs your commands at task lifecycle points (see below) | **Yes**, separately by event, such as `hooks:task.received` |
-| providers | The entry module exports `register(api)` to register CI providers, scenario providers or in-process hooks. Module loading and registration share a 15-second deadline; a timeout skips that plugin and ignores later registrations | **Yes** |
+| providers | The entry module exports `register(api)` to register CI providers, scenario providers, [credential providers](#credential-providers) or in-process hooks. Module loading and registration share a 15-second deadline; a timeout skips that plugin and ignores later registrations | **Yes** |
 | service | Runs a package service in a standalone process; `manual` starts on demand and `auto` starts with the Host, with ordered stop and restart handling | **Yes** |
 | scenarios | Scenario packs handle kinds of group messages according to declarative rules (see [Writing a scenario pack](#scenario-packs)). A pack is JSON and executes no code; any provider it references is confirmed with `providers` | No |
 
@@ -56,7 +56,7 @@ For a direct read-only command, `plugin test` checks only that its target query 
 
 ## Trust confirmation
 
-`agents`, `hooks`, `providers` and `service` execute code or commands and must be confirmed at install. The daemon loads only **enabled plugins whose required capabilities are all confirmed**. The providers 15-second deadline covers asynchronous loading and registration that yield to the event loop; it cannot interrupt a synchronous infinite loop, which requires process termination and the next-start quarantine mechanism.
+`agents`, `hooks`, `providers` and `service` execute code or commands and must be confirmed at install. A plugin that declares credential providers also needs `credentials` confirmed. The daemon loads only **enabled plugins whose required capabilities are all confirmed**. The providers 15-second deadline covers asynchronous loading and registration that yield to the event loop; it cannot interrupt a synchronous infinite loop, which requires process termination and the next-start quarantine mechanism.
 
 - An interactive terminal lists the capabilities and asks. A non-interactive install requires `--yes`; otherwise it refuses and lists the capabilities that need confirmation.
 - `plugin update` re-confirms only **newly added** capabilities under the original rule. When a slash-command template or query mapping, Agent launch configuration or hook execution specification differs from the active version, the output lists the command identifier and before/after SHA-256 digests, not the full replacement command. An interactive terminal treats those execution changes as capabilities requiring renewed trust and asks again; declining does not write the candidate. A non-interactive update without `--yes` only prints the changes and gains no new failure; `--yes` behaves as before. Description-only and argument-hint-only edits do not count as execution changes, and an existing candidate with no new execution changes is not prompted for again. JSON output exposes the same digests in `changes`.
@@ -237,6 +237,124 @@ dutydeck settings bot set <appId> leaderSkill=leader-guide/leader
 ```
 
 Reference files you want the Leader to receive on every run go into the manifest's `skillResources`; for the rest, name the path in `SKILL.md` and the Leader reads them itself when needed (the Leader Agent must be able to read the skill directory). A plugin is optional: skill directories skip symlinks that point outside them, so for a guide kept elsewhere put the absolute path of its `SKILL.md` (or directory) in `leaderSkill`; that source does not inline `skillResources`, and the Leader reads sibling reference files itself by path. The authorization ledger and the decision record are supplied by the host on each run, so the guide should not have the Leader maintain files for them.
+
+## External-system credentials: whose identity is used <a id="credential-providers"></a>
+
+When many people share one bot, its access to external systems should not all count as the bot owner. A plugin can declare a credential provider. The Agent wraps the one command that reaches the external system in `credential run`; the host obtains a short-lived credential for the requester of this turn, puts it only in that command's environment, and has it withdrawn when the command ends. For what users see, read the [Lark guide](lark.md#requester-credentials).
+
+The administrator chooses the identity mode in the plugin binding. For rules per operation, or writing as a specific person, see [Identity per operation](#credential-owner-preset):
+
+| Mode | Reads | Writes (command run with `--write`) |
+|---|---|---|
+| `bot` | Bot account | Bot account |
+| `requester` | The requester | The requester |
+| `read_bot_write_requester` | Bot account | The requester |
+
+The [requester-docs example](../../examples/plugins/requester-docs/README.md) connects a fictional docs system and can be adapted. To enable a provider:
+
+1. Install the plugin, confirm the `providers` and `credentials` capabilities, and save an enabled [plugin binding](#package-bindings-skills-and-author-sdk) for the bot or group. Without an enabled binding it cannot be used there.
+2. If the requester's identity is used, the bot's `webBaseUrl` must be a reachable HTTPS address, and the same Lark app's web login redirect list must include `<webBaseUrl>/api/credential-authorizations/login/callback`.
+3. Register `<webBaseUrl>/api/credential-authorizations/provider/callback` as the redirect address in the external system's OAuth app.
+
+Manifest declaration:
+
+```json
+{
+  "name": "my-docs", "version": "1.0.0", "apiVersion": 1, "providers": "dist/index.mjs",
+  "credentialProviders": {
+    "docs": {
+      "displayName": "Docs",
+      "description": "Use for reading and changing docs. The command reads its token from DOCS_TOKEN.",
+      "identity": "read_bot_write_requester",
+      "identityConfig": "identity_mode",
+      "env": ["DOCS_TOKEN", "DOCS_URL"]
+    }
+  },
+  "bindingConfig": {
+    "identity_mode": { "type": "string", "description": "Whose identity is used", "enum": ["bot", "requester", "read_bot_write_requester"] }
+  }
+}
+```
+
+`identityConfig` is optional; without it, `identity` always applies. `env` lists the variables that may be injected. Names that change how commands run, such as `PATH`, `NODE_OPTIONS`, `LD_*` and `DUTYDECK_*`, are rejected. Register the provider with the same id through `api.registerCredentialProvider(provider)`; types are in `packages/plugin-sdk/src/index.ts`. A mismatch between declaration and registration prevents the whole plugin from loading.
+
+Rules for provider authors:
+
+- `issue` returns the credential for this one use. With the requester's identity it must include `expiresAt`, at most 24 hours ahead. Every credential value needs at least 8 characters; shorter values cannot be reliably removed from output. Return `authorization_required` when the external system no longer accepts the authorization; the host deletes it and asks the person again.
+- In the split mode, `access: 'read'` must yield a **read-only** credential. The host does not inspect commands. If the Agent omits `--write`, only the external system's permissions stop the write.
+- A call receives only the current requester's authorization, which the host keeps in the secret directory. Do not cache. If you must, key the cache by requester. The host refuses a credential that was already given to someone else.
+- Each call has 20 seconds. After that `signal` aborts, so pass it to `fetch`. A refresh token rotated after the timeout is lost and the person has to authorize again.
+- Thrown error content is never shown to the Agent or users; the log records only the provider and the failed step.
+
+### Identity per operation and writing as the machine owner <a id="credential-owner-preset"></a>
+
+Prefer giving the bot account permission. When that is not possible for now, for example when the owner of a shared table will not grant the bot edit access and requesters will not authorize one by one, the bot can write as a specific person within a narrow scope.
+
+Once a provider declares operation classes, the administrator states in the plugin binding whose identity each class uses:
+
+| Identity | Meaning |
+|---|---|
+| `bot` | The bot account |
+| `requester` | The requester; asked privately if they have not authorized yet |
+| `owner` | The machine owner's login on this machine, limited to preset resources |
+| `delegate` | An authorization whose owner personally confirmed that others may write as them |
+
+Operations that are not listed are refused. One execution uses one identity and never falls back to another.
+
+The installation administrator presets the machine owner's scope. It takes effect when saved, does not expire by default, and later writes need nobody's confirmation:
+
+```bash
+dutydeck settings plugin-binding set requester-docs --app cli_bot --chat oc_a \
+  'credentials={"docs":{"operations":{"read":"bot","create":"owner","update":"owner"},"owner":{"openId":"ou_owner","resources":["tbl_shared"]}}}'
+```
+
+- `openId` is the machine owner's open_id under this bot. It is used for audit, the result card and the private notice when the login expires.
+- `resources` lists exact resource ids. Wildcards and URLs are not supported, and anything outside the list is refused.
+- Optional `chats` limits triggering to the listed groups. Without it, the bot's existing access applies.
+- Optional `allowAutomated: true` lets scheduled tasks and other bots trigger writes. The default is no.
+- High-risk operations such as deleting or changing table structure are not part of "writable" and must be listed in `operations` separately.
+- To stop, set `enabled` in `owner` to `false` or disable the whole binding; the next command is refused. `credentials=null` removes the rules.
+
+This mode uses the login that already exists on the machine. The plugin reads it for each execution, and Dutydeck neither copies nor stores it, so no `webBaseUrl` or redirect registration is needed.
+
+Writes continue when several people add to the same topic or steer the running turn. Audit, the result card and the information returned to the Agent name the original requester and those who added to it. Everyone who added must be a verifiable person who can still use this bot; otherwise the write is refused.
+
+The binding form under 插件与技能 (Plugins and skills) in the Web console has the same settings. They belong to the installation administrator: the API rejects task credentials, and running the command above directly in a shell inside an Agent session is refused. The latter check only looks at environment variables. It stops mistakes, not deliberate bypassing; see the [boundary](#credential-boundary). Group administrators have no way to change them in Lark. Anyone who can log in to the Web console counts as an installation administrator, including people who obtained a login link through "查看详情" (view details) on a task card.
+
+When the local login expires, operations are refused and the machine owner gets one private message, not repeated until the login works again.
+
+An administrator cannot grant anyone else's identity. Set the operation to `delegate`; the person then asks in Lark and confirms in a private link, see the [Lark guide](lark.md#credential-delegation). Each operation class on a resource can have only one such person.
+
+For systems with `credentials` rules, the host parses and runs the command itself, and the credential never reaches the Agent's processes. The Agent uses `credential run <system> --hosted -- <command>`, and the host accepts only commands the provider understands. Standard input, local files and the Agent's environment are not passed on. One command may run for 60 seconds and return up to 1 MiB per output stream.
+
+To support this, a provider declares `operations` in the manifest and implements `resolveCommand`.
+
+```json
+"operations": {
+  "read": { "label": "Read", "kind": "read" },
+  "create": { "label": "Create", "kind": "write" },
+  "delete": { "label": "Delete", "kind": "restricted" }
+}
+```
+
+- `resolveCommand({ args })` returns the operation class, every resource involved and the command the host should run. Its first item must be an absolute path to the executable.
+- Rebuild the command from what was parsed. Never forward the Agent's arguments as they are.
+- Return `undefined` for unknown or repeated options, extra words, payloads that name another resource, and aliases or short links that cannot be turned into the exact id. The host then refuses.
+- When `identity` is `owner`, `issue` first checks that the local login still works and returns `authorization_required` if not. `env` may be empty when the command reads the local login itself.
+
+### Boundary: this is not a sandbox <a id="credential-boundary"></a>
+
+The Agent and Dutydeck run as the same system user. The host ensures that `credential run` obtains credentials for the requester and keeps them out of the session environment, database, logs and cards. It cannot stop a malicious command from bypassing it and reading the owner's own login files or Dutydeck's secret directory on this machine, and a command that receives a credential can store or send it elsewhere. Output redaction covers the plain value and common encodings only. Two things remain possible with the machine owner's identity:
+
+- An Agent that can run host commands can clear the session variables and run the administrator CLI to widen the preset, or edit the binding file directly.
+- It can also use the login on this machine without going through `credential run`.
+
+Recommendations:
+
+- Turn on enforced risk control for shared bots. To stop an Agent from calling management commands directly, add `\bdutydeck\s+settings\b` to the high-risk pattern. It matches command text, so another spelling may still get past it.
+- Do not keep the owner's personal external-system logins on this machine. If you do need to write as the machine owner, use an account or token limited to the required resources.
+- Run Dutydeck as a dedicated system user.
+- Grant the minimum permissions in the external system, keep lifetimes short, and implement `release` so the credential is withdrawn as soon as the command ends.
 
 ## Plugin services
 

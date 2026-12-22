@@ -496,6 +496,7 @@ dutydeck schedule update schedule_xxx --session ses_xxx --at 2026-12-01T09:00   
 - **工具审批**：在 `ask` / `approve-reads` 下，已注入工具凭证的会话使用本会话的精确命令前缀执行单条 `dutydeck agent …` 时，Claude Code / Seed / Relay 终端模式和 ACP 会自动放行工具审批，并记录原因。拼接、重定向、展开等 shell 语法仍照常审批；`group send-file` 会把本地文件原样发到群里，始终要人工审批。`send-file` 只能发会话工作目录和系统临时目录下本会话的交付目录（`dutydeck-artifacts/<会话>`）里的文件，`.env`、私钥、凭据文件、Agent 会话记录、实例数据目录（数据库、密钥、附件等）和硬链接一律拒绝。高风险拦截和写操作确认卡照旧。其他终端 CLI 不支持这项精确放行。 Web 和飞书卡片审批共享执行端的最终回执；原审批卡按实际决定显示「已允许」「已拒绝」，真正过期或失效的请求保留相应状态。审批提交期间不会因待审批列表暂时隐藏请求而标成失效，服务重启后也会按持久回执补齐卡片。
 - **帮助**：`dutydeck agent --help` 开头是写给 Agent 的快速说明；每个子命令的 `--help` 有一行 `Risk`（`read` 只读、`write-confirm` 发确认卡、`write` 直接生效）和例子。帮助不需要服务或凭证。
 - **输出**：stdout 只有一个 JSON。成功 `{"ok":true,"data":...}`；失败 `{"ok":false,"error":{"code","message","hint"?,"params"?:[{"name","reason"}]}}`，退出码非 0。`params` 指出哪个参数不对，能给可选值时写在 `reason` 里。
+- **外部系统**：`credential list` 列出这里可用的外部系统和各自使用的身份；`credential run <外部系统> [--write] -- <命令> <参数>` 用本轮身份执行一条命令，会改动数据时必须加 `--write`；`credential revoke <外部系统>` 撤销请求人自己的授权。命令开始后，stdout、stderr 和退出码都是命令自己的，输出里的凭据替换成 `[REDACTED]`，命令留下的后台进程会被结束；没有开始时仍是上面的 JSON 错误，退出码 1。它能执行任意命令，所以不在自动放行范围内，审批和高危拦截按完整命令判断。列表里标了 `hosted` 的系统写成 `credential run <外部系统> --hosted -- <命令>`，由宿主解析并执行，只能做管理员开放的操作，所以会自动放行；stderr 最后一行 `[dutydeck] {...}` 写明请求人和实际使用的身份。`credential delegate <外部系统> --resource <资源标识>` 为请求人自己发起代写授权，本人在私信里确认后生效；`credential undelegate <编号>` 撤销。Windows 暂不支持。身份规则见[飞书指南](lark.md#requester-credentials)。
 - **查看**：`status`、`agents`、`tasks [--page]`、`queue`、`schedules`、`ci`，以及 `group`、`history`、`memory`、`work`、`collaborate` 的读取命令。结果直接交给 Agent，不在群里发卡；权限与这一轮的发起人在原话题自己发这条命令相同。飞书 `/btw` 进度查询须由本轮发起人本人在原话题发送。
 - **写入**：`session new/resume/fork`、`retry`、`plan --task`、`schedule create/enable/disable`、`queue cancel/top`、`access grant/revoke --member`、`pr open`、`ci wait/fix/cancel`、`repair` 在这一轮的请求消息下发确认卡，点「确认」后与对应的斜杠命令走同一条路执行。`group send`、`memory add` 等照旧直接生效。`schedule create/update` 不能设置计划的前置命令（`--condition-command`），它只能在 Web 计划面板或本机 `dutydeck schedule` 设置，见[通用定时任务](web-console.md)。写入命令都支持 `--dry-run`：只返回将要做什么、要不要确认、确认卡上写什么，不执行、不发卡。
 - **修订目标计划**：`work revise <目标编号> --file revision.json`，JSON 为 `{"expectedRevision":<show 返回的 revision>,"plan":{完整新计划},"reason":"原因"}`；`--dry-run` 由服务计算影响（保留、重跑、先停止、删除、新增），不改动目标。只收窄的修订直接生效，扩大范围或目标本身要求确认时记为待确认修订，等用户「确认修订」；在此之前目标按当前计划继续执行。规则见 [目标计划修订](web-console.md#work-plan-revision)；旧入口 `dutydeck work revise` 用法相同。
@@ -505,6 +506,19 @@ dutydeck schedule update schedule_xxx --session ses_xxx --at 2026-12-01T09:00   
 `dutydeck agent --turn "$TURN" settings show` 只读查看机器人常用设置；`dutydeck agent --turn "$TURN" settings set defaultAgentId=codex notifyQuietHours=22:00-08:00` 先发确认卡，机器人管理员点确认才保存。用户可以直接说「以后默认用 codex」「晚上十点到早上八点别推送」，让 Agent 代办。可改的只有默认 Agent、模型、推理强度、私聊模式（`p2pMode`）、群回复模式（`groupReplyMode`）、免打扰（`notifyQuietHours`）、两档通知 @（`notifyMentionAction` / `notifyMentionDone`）、忙时判断（`busyTriage`）和机器人互聊门禁（`botLoopGuard`）；权限、白名单和凭据不开放。免打扰留空可清除。群回复选择「自动」（或设置 `groupReplyMode=auto`）会清除已保存的显式覆盖，恢复默认自动路由；更新时省略的字段保持原值。群有单独覆盖时，`show` 仍返回机器人默认值；群回复模式为 `null` 表示尚未显式设置，沿用旧路由。
 
 确认权限与管理机器人设置的入口一致：托管群需要机器人管理权限（`channel_bot.update`），只有高风险操作授权不能确认；未托管时，需要明确的部署成员或邮箱名单，名单为空不能确认。确认卡绑定发卡时的配置版本；期间 Web 改过设置，旧卡会拒绝覆盖，需要重新提出变更。
+
+### 查看和撤销个人授权（`credential-grant`）<a id="credential-grant"></a>
+
+请求人授权外部系统后，安装管理员可以在本机查看和撤销，效果与 Web「插件与技能」页相同：
+
+```bash
+dutydeck credential-grant list          # 谁在哪个机器人下授权了哪个系统
+dutydeck credential-grant uses          # 最近 100 次使用：谁、哪个系统、用谁的身份、读或写、哪一轮、结果
+dutydeck credential-grant delegations   # 谁允许别人用自己的身份写哪些资源，何时到期
+dutydeck credential-grant revoke <id>   # 撤销 list 或 delegations 里的一份，对方需要重新授权
+```
+
+输出不含凭据和命令内容。插件停用或卸载后，留下的授权仍可在这里撤销。使用记录固定保留最近 5000 条，每小时清理一次；还在使用或任务没结束的不删。在 Agent 会话的 shell 里执行这组命令会被拒绝。
 
 ## 8. 自动只读巡检
 

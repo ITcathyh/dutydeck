@@ -44,6 +44,10 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (session.source !== 'lark') return session.source !== 'foundation_group_binding' && session.source !== 'schedule' && actorId === installationOwnerTaskActor;
     const { appId, chatId, chatType } = parseLarkSourceId(session.sourceId);
     if (!appId || !chatId) return false;
+    return authorizeActor({ appId, chatId, chatType, sessionId }, actorId, context, readOnly);
+  };
+  /** 这个人在这个聊天里能不能使用机器人；不依赖会话仍然存在。 */
+  const authorizeActor = async ({ appId, chatId, chatType, sessionId }: { appId: string; chatId: string; chatType?: string; sessionId?: string }, actorId: string, context?: AutomationDeliveryContext, readOnly = false) => {
     const config = await readLarkConfig(repos.config, appId, { readOnly });
     if (!config || !config.listening || !larkExecutionConfirmed(config)) return false;
     const owner = actorId === installationOwnerTaskActor;
@@ -426,5 +430,5 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     }, options.log, repos.config);
     return sent.messageId;
   };
-  return { authorize, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
+  return { authorize, authorizeActor, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
 }

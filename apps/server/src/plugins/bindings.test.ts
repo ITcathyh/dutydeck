@@ -19,6 +19,26 @@ async function fixture() {
   return { root, bindings, manifest, save, secrets };
 }
 
+describe('external identity policy in a binding', () => {
+  it('accepts exact resources for declared operations and refuses anything looser', async () => {
+    const f = await fixture();
+    const manifest = pluginManifestSchema.parse({ name: 'tickets', providers: 'index.mjs', credentialProviders: { api: { displayName: 'API', description: 'x', identity: 'bot', env: ['API_TOKEN'], operations: { create: { label: '新增', kind: 'write' }, delete: { label: '删除', kind: 'restricted' } } }, plain: { displayName: 'P', description: 'x', identity: 'bot', env: ['P_TOKEN'] } } });
+    const owner = { openId: 'ou_owner', resources: ['base1/tbl_a'] }, policy = { operations: { create: 'owner' }, owner };
+    const save = (credentials: any, extra: Record<string, unknown> = {}) => f.bindings.save({ plugin: 'tickets', botAppId: 'bot', enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0, credentials, ...extra } as any, manifest);
+    for (const bad of [
+      { other: policy }, { plain: policy }, { constructor: policy }, { api: { operations: { create: 'owner' } } }, { api: { ...policy, operations: { drop: 'owner' } } }, { api: { ...policy, operations: { create: 'anyone' } } }, { api: { ...policy, operations: {} } },
+      { api: { ...policy, owner: { ...owner, openId: 'someone' } } }, { api: { ...policy, owner: { ...owner, chats: [] } } }, { api: { ...policy, extra: true } },
+      ...['*', 'tbl_*', 'https://docs.example/t', 'a//b', 'tbl a', 'tbl_а', ''].map(resource => ({ api: { ...policy, owner: { ...owner, resources: [resource] } } })), { api: { ...policy, owner: { ...owner, resources: [] } } }
+    ]) expect(() => save(bad), JSON.stringify(bad)).toThrow();
+    expect(() => save({ api: policy }, { botAppId: undefined, workspaceRoot: f.root })).toThrow();
+    expect(f.bindings.list()).toEqual([]);
+    const { id, revision, ...input } = save({ api: policy });
+    expect(f.bindings.get(id)!.credentials).toEqual({ api: { operations: { create: 'owner' }, owner: { ...owner, enabled: true, allowAutomated: false } } });
+    // 停用绑定时不能顺手改范围。
+    expect(() => f.bindings.save({ ...input, enabled: false, credentials: { api: { ...policy, operations: { create: 'owner', delete: 'owner' } } } as any, expectedRevision: revision }, manifest)).toThrow('unchanged');
+  });
+});
+
 describe('package bindings', () => {
   it('isolates two group configurations and secret accessors, with immutable snapshots', async () => {
     const f = await fixture(); f.save('a', 'one', 'plugin.tickets.a'); f.save('b', 'two', 'plugin.tickets.b');
