@@ -128,6 +128,35 @@ describe('requester of the current turn', () => {
     }
   }, 40_000);
 
+  it('traces a continuation after an approval back to the original request and everybody who added to it', async () => {
+    const h = await harness();
+    // Bob 在原来那一轮插过话，随后以一次批准的续跑接着做；续跑消息由宿主写成 Alice 发的。
+    const continuation = await h.dispatch(`risk_approval_${h.task.id}`, 'ou_alice', 'wait for steering');
+    const bob = await h.dispatch('om_bob', 'ou_bob', 'accepted steering');
+    const { attemptId } = h.runtime.getActiveTaskContext(h.session.id)!;
+    await h.runtime.interrupt(h.session.id, h.task.id, 'ou_alice');
+    await vi.waitFor(() => { const active = h.runtime.getActiveTaskContext(h.session.id); expect(active?.attemptId && active.taskId === continuation.id).toBe(true); }, { timeout: 15_000 });
+    const resolve = () => h.turns.resolve(h.token, h.turnToken());
+    const executions = h.repos.execution.getSessionExecutions.bind(h.repos.execution);
+    const spy = vi.spyOn(h.repos.execution, 'getSessionExecutions').mockImplementation((...args) => executions(...args).map(item => item.task.id === bob.id
+      ? { ...item, steering: { taskId: bob.id, state: 'delivered', target: { taskId: h.task.id, attemptId } } as any } : item));
+    expect(await resolve()).toMatchObject({ refusal: expect.stringContaining('其他人的插话'), mixed: { requester: { openId: 'ou_alice' }, contributors: [{ openId: 'ou_bob' }], unverified: false } });
+    spy.mockRestore();
+    // 没有人插话的那种续跑，请求人仍是原请求人。
+    expect((await resolve()).requester).toEqual({ appId: 'cli_app', openId: 'ou_alice' });
+    // 原消息核实不了时，批准不会把它变成核实过的。
+    for (const [extra, event] of [[{}, { scenario: { id: 'digest' } }], [{ originalEvent: { senderOpenId: 'ou_bob', senderType: 'user' } }, {}], [{}, { senderType: 'app' }]] as const) {
+      await h.receive('om_alice', 'ou_alice', extra, event);
+      expect((await resolve()).requester, JSON.stringify([extra, event])).toBeUndefined();
+    }
+    await h.receive('om_alice', 'ou_alice');
+    // 找不到它接续的任务时拒绝，不把续跑消息本身当成谁发的请求。
+    const accepted = h.repos.execution.getAcceptedTask.bind(h.repos.execution);
+    vi.spyOn(h.repos.execution, 'getAcceptedTask').mockImplementation(id => id === h.task.id ? undefined : accepted(id));
+    const lost = await resolve();
+    expect(lost.requester).toBeUndefined(); expect(lost.refusal).toBeTruthy();
+  }, 40_000);
+
   it('gives nothing out once the turn is being stopped or has an outcome', async () => {
     const h = await harness();
     const session = (await h.repos.sessions.get(h.session.id))!;

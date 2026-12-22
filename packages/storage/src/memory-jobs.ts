@@ -129,7 +129,7 @@ export function createMemoryJobRepository(db: Database.Database, transaction = c
         const allowed = new Set([`lark.memory.${scope.appId}.${scope.pool}`, `lark.memory.state.${scope.appId}.${scope.pool}`]);
         const checkKeys = new Set([...allowed, `lark.memory.ignore.${scope.appId}.${scope.pool}`, 'lark.bots', 'lark.credentials']);
         for (const version of input.versions) {
-          if (!checkKeys.has(version.key)) throw new RuntimeError('MEMORY_SCOPE_INVALID', 'Memory transaction check outside scope', 403);
+          if (!checkKeys.has(version.key) && !version.key.startsWith(`lark.chat-facts.${scope.appId}.`)) throw new RuntimeError('MEMORY_SCOPE_INVALID', 'Memory transaction check outside scope', 403);
           if (!versionMatches(version, config.get(version.key))) throw new RuntimeError('MEMORY_CONCURRENT_CHANGE', 'Memory input or authorization changed', 409);
         }
         for (const write of input.writes) {

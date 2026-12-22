@@ -6,6 +6,7 @@ import type { PluginResultTool } from './plugin-results.js';
 import safeRegex from 'safe-regex2';
 import { z } from 'zod';
 import type { ScenarioProvider } from './scenarios.js';
+import { operationCategoryIdSchema } from './role-boundary.js';
 import { PLUGIN_API_VERSION, pluginConfigSchema, pluginSkillRefSchema, pluginTextResourceSchema, pluginConfigValueSchema } from './plugin-bindings.js';
 export type {
   PluginHookInput,
@@ -121,7 +122,7 @@ export const credentialProviderDeclarationSchema = z.object({
   identity: z.enum(credentialIdentityModes),
   identityConfig: z.string().max(64).optional(),
   env: z.array(z.string().max(64).regex(/^[A-Z][A-Z0-9_]*$/, '环境变量名只能用大写字母、数字和下划线').refine(name => !reservedCredentialEnv.test(name), '不能注入这个环境变量')).min(1).max(16),
-  operations: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), z.object({
+  operations: z.record(operationCategoryIdSchema, z.object({
     label: z.string().trim().min(1).max(20).regex(/^[^\r\n<>[\]()*_`]+$/, '不能包含换行或 Markdown 符号'),
     kind: z.enum(['read', 'write', 'restricted'])
   }).strict()).refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 16, '操作类别要有 1 到 16 个').optional()

@@ -14,6 +14,7 @@ import { pluginActivationBlockers, pluginHostLeases, pluginHostStates, validateP
 import { LocalFilePluginSecretResolver, LocalFileSecretProvider, secretDirectoryForDatabase } from '@dutydeck/secret-provider';
 import { defaultBuiltinPluginRoot, listBuiltinPlugins } from './builtin.js';
 import { loadPluginDirectory, reservedCommandNames, type LoadedPlugin } from './manifest.js';
+import { lateBuiltinCommandNames } from './reserved-commands.js';
 import { parsePluginScope } from './scope.js';
 import { clearPluginQuarantine, readPluginQuarantine } from './quarantine.js';
 import { writeFileAtomic } from '../platform/atomic-file.js';
@@ -176,12 +177,13 @@ export class PluginStore {
   /** 只有锁文件中已激活的旧包能继续用限定名。安装、候选校验均走完整保留表。 */
   async loadActiveDirectory(name: string, entry = this.get(name)) {
     const reservedCommands = reservedCommandNames();
-    reservedCommands.delete('btw');
+    for (const name of lateBuiltinCommandNames) reservedCommands.delete(name);
     const root = this.pluginDir(name, entry);
     const plugin = await loadPluginDirectory(root, { reservedCommands });
     const id = entry.active?.id;
-    if (plugin.commands.some(command => command.name === 'btw') && id && id !== 'legacy' && await treeDigest(root) !== id) {
-      throw new PluginStoreError('PLUGIN_ARTIFACT_CHANGED', '活动插件内容已变化，无法确认原有的 /btw 命令。请改名并更新插件。');
+    const late = plugin.commands.find(command => lateBuiltinCommandNames.includes(command.name));
+    if (late && id && id !== 'legacy' && await treeDigest(root) !== id) {
+      throw new PluginStoreError('PLUGIN_ARTIFACT_CHANGED', `活动插件内容已变化，无法确认原有的 /${late.name} 命令。请改名并更新插件。`);
     }
     return plugin;
   }

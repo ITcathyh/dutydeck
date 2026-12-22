@@ -1,3 +1,4 @@
+import { isTopicMuted } from '../session/topic-mute.js';
 import { relayDiffDigest, relayDiffSummary, type RelayAskChoice, type RelayAskBroker, type RelayDeferredAsk } from '@dutydeck/relay';
 import { renderGroupMention, isGroupChat, isBotSenderType } from '../../bots/card-mentions.js';
 import {
@@ -571,7 +572,8 @@ export class LarkWorkflowInteractions {
     if (pastDeadline(record, now)) return this.timeoutPermission(record);
     const remindAt = Date.parse(record.expiresAt) - larkPermissionTimeoutMs + larkPermissionReminderAfterMs;
     if (record.remindedAt || !record.cardId || now < remindAt) return record;
-    const approvers = await this.approvers(record);
+    // 话题静音时不发提醒，审批卡和 24 小时上限不受影响。
+    const approvers = await isTopicMuted(this.store, record.appId, record.event) ? [] : await this.approvers(record);
     if (approvers.length) {
       const mention = record.groupMention && isGroupChat(record.event.chatType) ? mentions(approvers) : '';
       try {

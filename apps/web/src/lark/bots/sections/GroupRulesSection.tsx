@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Plus, Search, Trash2 } from 'lucide-react';
-import { groupRuleStartsScenarios, maxGroupRules, participationLevelLabels, participationLevels, type GroupRuleOverview, type GroupRulesOverview, type LarkGroupRule, type ParticipationLevel, type ScenarioParam } from '@dutydeck/shared';
+import { colleagueInputModes, groupRuleStartsScenarios, maxGroupRules, participationLevelLabels, participationLevels, type ColleagueInputMode, type GroupRuleOverview, type GroupRulesOverview, type LarkGroupRule, type ParticipationLevel, type ScenarioParam } from '@dutydeck/shared';
 import { api, type LarkBotConfig } from '../../../api';
 import { errorMessage } from '../../../lib/errors';
 import { requestId } from '../../../lib/request-id';
@@ -20,6 +20,8 @@ const confirmationBadges: Record<GroupRuleOverview['confirmation']['state'], { t
   send_failed: { tone: 'danger', label: '确认卡没发出去' },
   owner_lost: { tone: 'danger', label: '场景包已停用' }
 };
+/** 与群聊页的单群设置共用同一套说法。 */
+export const colleagueInputLabels: Record<ColleagueInputMode, string> = { direct: '照常进入任务或排队', adopt: '发起人采纳后才进入任务' };
 const groupNames = (names: string[], count: number) => names.length ? `：${names.slice(0, 5).join('、')}${count > Math.min(5, names.length) ? ' 等' : ''}` : '';
 
 /** 外部群是否响应，和按群名批量套用的规则。与页面其他设置共用一份草稿和底部的保存按钮。 */
@@ -56,6 +58,13 @@ export function GroupRulesSection({ activeBot, currentDraft, updateCurrentDraft 
         <Select value={currentDraft.externalGroupAccess} onChange={event => updateCurrentDraft({ externalGroupAccess: event.target.value as BotDraft['externalGroupAccess'] })}>
           <option value="deny">不响应（默认）</option>
           <option value="allow">允许响应</option>
+        </Select>
+      </Field>
+
+      <Field htmlFor={botDetailFields.colleagueInput.anchor} label={botDetailFields.colleagueInput.label}
+        hint="选「发起人采纳后」时，任务正在执行期间，发起人和管理员以外的人在同一话题里说的话先列在一张建议卡上，发起人点「采纳」才送进任务。单个群可以在群聊页另行设置，也可以由群名规则给出。">
+        <Select value={currentDraft.colleagueInput} onChange={event => updateCurrentDraft({ colleagueInput: event.target.value as ColleagueInputMode })}>
+          {colleagueInputModes.map(mode => <option key={mode} value={mode}>{colleagueInputLabels[mode]}{mode === 'direct' ? '（默认）' : ''}</option>)}
         </Select>
       </Field>
 
@@ -159,6 +168,12 @@ function RuleEditor({ appId, rule, scenarios, members, onChange }: {
           {participationLevels.map(level => <option key={level} value={level}>{participationLevelLabels[level]}</option>)}
         </Select>
       </Field>
+      <Field label="任务执行中同事的话">
+        <Select value={rule.colleagueInput ?? ''} onChange={event => onChange({ colleagueInput: (event.target.value || undefined) as ColleagueInputMode | undefined })}>
+          <option value="">不设置</option>
+          {colleagueInputModes.map(mode => <option key={mode} value={mode}>{colleagueInputLabels[mode]}</option>)}
+        </Select>
+      </Field>
       <Field label="群指令" hint="进入这些群的判定与任务提示词，最多 8000 字。">
         <Textarea rows={3} maxLength={8000} value={rule.instructions ?? ''} placeholder="不设置" onChange={event => onChange({ instructions: event.target.value || undefined })} />
       </Field>
@@ -166,11 +181,12 @@ function RuleEditor({ appId, rule, scenarios, members, onChange }: {
         {limit('maxProactivePerHour', '每小时主动发言上限', 60)}
         {limit('maxDecisionsPerHour', '每小时判定上限', 500)}
       </div>
-      <Field label="允许其他群引用这些群的结论" hint="打开后，同一个机器人在其他群里能查到这些群已完成任务的结论、日期和群名。外部群不会共享；单个群可以在群聊页另设。">
+      <Field label="向其他群共享这些群的内容" hint="只共享结论：同一个机器人在其他群里能查到这些群已完成任务的结论、日期和群名。加上近期消息：还能搜到这些群最近的聊天原文和跟进事项。外部群不会共享；单个群可以在群聊页另设。">
         <Select value={rule.shareConclusions ?? ''} onChange={event => onChange({ shareConclusions: (event.target.value || undefined) as LarkGroupRule['shareConclusions'] })}>
           <option value="">不设置</option>
-          <option value="allow">允许</option>
-          <option value="deny">不允许</option>
+          <option value="deny">不共享</option>
+          <option value="allow">只共享结论</option>
+          <option value="messages">共享结论和近期消息</option>
         </Select>
       </Field>
       {(scenarios.length > 0 || missing.length > 0) && <fieldset className="space-y-3 border-t border-subtle pt-3">

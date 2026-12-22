@@ -76,7 +76,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
   const { workbench, workItems, delegations, workInteractions, relayBroker, relayContinuation } = work;
   const { resolveInstallationPrincipal, authorizeInstallationManagement, foundationManagementAuthorizer, foundationExecution, legacyExecutionPolicy } = auth;
   const { automation, automationIntegration, ciWebhook } = schedules;
-  const { larkResultDeliveryIssues, readLarkConfigs, larkAgentSessionBinding, larkMemoryScope, requestLarkTurnDiffReview } = channel;
+  const { larkResultDeliveryIssues, readLarkConfigs, larkAgentSessionBinding, requestLarkTurnDiffReview } = channel;
   const { authorizeSessionRequest, authorizeSessionRequests } = sessionAuthorization(runtime, workItems, groupManager, auth);
   const accountQuotas = createAccountQuotas(repos, { env, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), ownCredential: (agent, appId) => agentModelSettings.ownCredential(agent, appId) });
   type HttpRequest = import('fastify').FastifyRequest;
@@ -211,7 +211,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
         if (!binding) throw new RuntimeError('MEMORY_SCOPE_INVALID', '此会话没有飞书记忆池。', 400);
         const bot = (await readLarkConfigs(repos.config)).find(item => item.appId === binding.appId);
         if (!bot) throw new RuntimeError('MEMORY_SCOPE_INVALID', '机器人已不存在。', 404);
-        return larkMemoryScope(binding.appId, binding.chatId, binding.chatType, bot.groupMemoryScope);
+        return memoryStore.scopeFor(binding.appId, binding.chatId, binding.chatType, bot.groupMemoryScope);
       },
       authorize: async (request, sessionId) => {
         if (!await authorizeInstallationManagement(request)) throw new RuntimeError('MEMORY_OWNER_REQUIRED', '管理记忆需要安装管理员权限。', 403);

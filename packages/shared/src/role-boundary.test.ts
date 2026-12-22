@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { approvalRulesSchema, roleProfileSchema, type RoleProfileInput } from '@dutydeck/shared';
-import { commandPatternError, commandReason, matchOperationRules, operationOf, parseShellCommand, roleBoundaryReason, toolCategory } from '@dutydeck/shared/role-boundary';
+import { commandPatternError, commandReason, externalOperationName, matchOperationRules, operationOf, parseShellCommand, possibleOperationRules, roleBoundaryReason, toolCategory } from '@dutydeck/shared/role-boundary';
 import { boundaryDecision, secretGuardActive, secretGuardHookCommand, secretGuardScriptPath } from '@dutydeck/shared/secret-guard';
 
 const profile = (input: Partial<RoleProfileInput> = {}) => roleProfileSchema.parse({ id: 'reader', name: '只查询', ...input });
@@ -128,6 +128,12 @@ describe('profile tools', () => {
     expect(call(`${cli} agent --turn t credential run x -- recordctl get 1`, runner)).toBe('');
     expect(call(`${cli} agent --turn t credential run x -- recordctl delete 1`, runner)).not.toBe('');
     expect(call(`${cli} agent --turn t credential run x -- recordctl get 1`, { ...runner, tools: {} })).not.toBe('');
+    // --hosted 的命令由服务端执行，也由服务端按同一份档案判断；只认固定位置，其余照旧拒绝。
+    expect(call(`${cli} agent --turn t credential run a/x --hosted -- recordctl delete 1`)).toBe('');
+    for (const rest of ['agent --turn t credential run a/x -- recordctl delete --hosted --', 'agent --turn t credential run --hosted -- recordctl delete', 'agent --turn t credential run * --hosted -- recordctl delete', 'agent --turn t credential run a/x --write --hosted -- recordctl delete',
+      'agent --turn t credential run a/x --hosted recordctl', 'agent --turn t credential run a/x --hosted --', 'agent --turn --hosted credential run a/x -- recordctl', 'agent --turn t credential run a/x --hosted -- recordctl delete 1; rm x', 'agent --turn t credential run a/x --hosted -- recordctl delete 1 > /etc/x']) {
+      expect(call(`${cli} ${rest}`), rest).not.toBe('');
+    }
   });
 });
 
@@ -146,7 +152,40 @@ describe('operation categories', () => {
     for (const command of ['recordctl get 42', 'recordctl list', 'grep "recordctl delete" docs', 'otherctl delete 42', 'git log']) expect(matched(command), command).toEqual([]);
     const host = { prefixes: ['node /opt/deck/cli.js'], reads: [], writes: [] };
     expect(matched("node /opt/deck/cli.js session send '准备执行 recordctl delete 42'", host)).toEqual([]);
-    expect(matched('node /opt/deck/cli.js agent credential run x -- recordctl delete 42', host)).toEqual(['delete-records']);
+    // 外部系统的操作由服务端按同一份规则判断并确认，Hook 不再要一次确认；接在后面的命令照常判断。
+    expect(matched('node /opt/deck/cli.js agent credential run x -- recordctl delete 42', host)).toEqual([]);
+    expect(matched('node /opt/deck/cli.js agent --turn t credential run x --hosted -- recordctl delete 42 && recordctl delete 43', host)).toEqual(['delete-records']);
+    expect(matched('node /opt/deck/cli.js agent queue -- credential run x recordctl delete 42', host)).toEqual([]);
+    expect(matched('node /opt/other.js agent credential run x -- recordctl delete 42', host)).toEqual(['delete-records']);
+  });
+
+  it('matches an external operation by category, by name or by its command, and treats an unknown one as possibly any related category', () => {
+    const external = (operation: string | undefined, command = 'docs records list', declared = ['read', 'delete-records']) => ({ kind: 'tool' as const, name: externalOperationName('sample/docs', operation), text: command, ...(operation ? { category: operation } : {}),
+      external: { systemId: 'sample/docs', system: 'Docs', ...(operation ? { operation: { id: operation, label: operation } } : {}), resources: [], identity: { kind: 'bot', label: 'bot' }, command, declared } });
+    const ids = (list: Array<{ id: string }>) => list.map(rule => rule.id);
+    expect(ids(matchOperationRules(rules, external('delete-records')))).toEqual(['delete-records']);
+    expect(matchOperationRules(rules, external('read'))).toEqual([]);
+    expect(possibleOperationRules(rules, external('read'))).toEqual([]);
+    expect(ids(matchOperationRules(rules, external('read', "sh -c 'deployctl publish'")))).toEqual(['publish']);
+    expect(ids(matchOperationRules(rules, external(undefined, 'recordctl delete 1')))).toEqual(['delete-records']);
+    const named = approvalRulesSchema.parse([{ id: 'n', category: { id: 'n', name: 'N' }, tools: ['credential:sample/docs/read'], approvers: { roles: ['bot_admin'] } }]);
+    expect(ids(matchOperationRules(named, external('read')))).toEqual(['n']);
+    expect(ids(possibleOperationRules([...rules, ...named], external(undefined)))).toEqual(['delete-records', 'n']);
+    // 提供方没声明操作，或声明的都对不上：不知道是不是规则要管的，全部算上。
+    expect(ids(possibleOperationRules(rules, external(undefined, 'x', [])))).toEqual(['delete-records', 'publish']);
+    expect(ids(possibleOperationRules(rules, external(undefined, 'x', ['read'])))).toEqual(['delete-records', 'publish']);
+    expect(possibleOperationRules([], external(undefined))).toEqual([]);
+    expect(possibleOperationRules(rules, { })).toEqual([]);
+  });
+
+  it('allows an external operation only when the profile lists that system and operation', () => {
+    const denied = (operation: string | undefined, namedTools: string[]) => roleBoundaryReason({ profiles: [profile({ namedTools })] }, { tool_name: externalOperationName('sample/docs', operation), tool_input: {} }, { root: '/' });
+    expect(denied('read', ['credential:sample/docs/read'])).toBe('');
+    expect(denied('delete', ['credential:sample/docs/*'])).toBe('');
+    for (const listed of [[], ['credential:sample/docs/read'], ['credential:sample/other/*'], ['dutydeck:*'], ['sample/docs']]) expect(denied('delete', listed), String(listed)).toContain('credential:sample/docs/delete');
+    // 判断不出操作时，只有放开整个系统才算在名单里。
+    expect(denied(undefined, ['credential:sample/docs/read'])).toContain('无法识别的操作');
+    expect(denied(undefined, ['credential:sample/docs/*'])).toBe('');
   });
 
   it('matches tools by name or by the category a plugin declares, and returns every match in order', () => {
@@ -249,6 +288,10 @@ describe('guard hook with a boundary', () => {
     expect((await boundaryDecision({ boundary: { ...policy.boundary, gate: { url: 'http://127.0.0.1:1/other', turn: 't' } } }, event, '/'))!.reason).toContain('确认通道与当前会话不符');
     expect((await boundaryDecision(policy, { ...event, tool_input: { command: 'recordctl delete 1; deployctl publish' } }, '/'))!.reason).toContain('拆成几条命令');
     expect(await boundaryDecision(policy, { ...event, tool_input: { command: 'recordctl get 1' } }, '/')).toEqual({});
+    // credential run 由服务端解析后确认，Hook 不先要一次；同一行里接着的命令仍要确认。
+    const hosted = { boundary: { ...policy.boundary, host: { prefixes: ['node /opt/deck/cli.js'], reads: [], writes: ['credential.run'] } } }, run = 'node /opt/deck/cli.js agent --turn t credential run sample/docs';
+    for (const command of [`${run} --hosted -- recordctl delete 42`, `${run} --write -- recordctl delete 42`]) expect(await boundaryDecision(hosted, { ...event, tool_input: { command } }, '/')).toEqual({});
+    expect((await boundaryDecision({ boundary: { ...hosted.boundary, gate: undefined } }, { ...event, tool_input: { command: `${run} --hosted -- docs list; recordctl delete 42` } }, '/'))!.reason).toContain('需要指定的人确认');
     expect(seen).toHaveLength(count);
   });
 });

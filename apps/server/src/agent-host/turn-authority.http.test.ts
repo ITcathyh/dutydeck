@@ -78,7 +78,7 @@ it.each(scenarios)('preserves tool family HTTP responses for %s', async scenario
     await registerAgentRequestTools(app, { runtime, tools, automatedTask: () => scenario === 'automated',
       automation: { requestScheduleStop: async () => ({}) } as any, prepareDelivery: async () => {}, sendConfirmation: async () => {} });
     await registerCollaborationRoutes(app, { tools, runtime, service: { repositories: repos, get: async () => ({}) } } as any);
-    await registerLarkMemoryTools(app, { tools, runtime, store: { list: async () => [] } as any });
+    await registerLarkMemoryTools(app, { tools, runtime, store: { list: async () => [], scopeFor: async () => ({}) } as any });
     const actor = { kind: 'channel', id: active.actorId, appId: 'cli_bot' };
     vi.spyOn(repos.execution, 'getAcceptedTask').mockReturnValue({ request: { actor, sessionId: session.id, namespace: scenario === 'automated' ? 'schedule' : 'lark', key: 'message' },
       task: { sessionId: session.id, status: 'running', currentAttemptId: active.attemptId } } as any);

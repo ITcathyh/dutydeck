@@ -38,7 +38,23 @@ dutydeck start && dutydeck doctor
 
 ## 🔥 最近更新 <a id="whats-new"></a>
 
-<sub>2026 年 11 月</sub>
+<sub>2026 年 12 月</sub>
+
+| | 新能力 | 带来什么 |
+|:---:|---|---|
+| 🖥️ | [**多台机器，一个入口**](docs/zh/cli.md#nodes) | 其他机器主动连到主服务，不用开放端口；统一看任务、审批，派活时选机器 |
+| ⏳ | [**额度恢复后接着做**](docs/zh/lark.md#quota-resume) | 任务因额度用完中断，点一下就排到恢复后在原会话继续 |
+| 🧪 | [**多方案对比**](docs/zh/web-console.md#work-compare) | 同一个任务分给几个 Agent 各做一份，跑同样的验证，你挑一份合入 |
+| 📥 | [**接续终端会话**](docs/zh/agents.md#import-terminal-sessions) | 把终端里开的 Claude Code、Codex 会话接进来，在手机上继续 |
+| 🔑 | [**按人访问外部系统**](docs/zh/lark.md#requester-credentials) | 共用机器人按请求人本人、机器人或预设身份读写外部系统，每次都留记录 |
+| 🛂 | [**职责边界与确认人**](docs/zh/lark.md#role-profiles) | 限定机器人能用的工具和目录；发布、删除这类操作由指定的人确认 |
+| 📌 | [**待办巡检**](docs/zh/lark.md#followup-patrol) | 每周找出停滞、缺信息、反复出现却没人管的事，点一下写回待办表 |
+| 🔎 | [**查以前的结论**](docs/zh/lark.md#past-conclusions) | 同样的问题以前怎么处理的，直接附上来；其他群的要对方群同意共享 |
+| 🤝 | [**同事的建议先采纳**](docs/zh/lark.md#colleague-input) | 可选：别人在你的任务里插话，先列成建议，你采纳后才生效；话题可以[静音](docs/zh/lark.md#topic-mute) |
+| 🎙️ | [**语音派活**](docs/zh/lark.md#voice) | 可选：给机器人发语音，转成文字后照常执行 |
+
+<details>
+<summary>2026 年 11 月的更新</summary>
 
 | | 新能力 | 带来什么 |
 |:---:|---|---|
@@ -49,6 +65,8 @@ dutydeck start && dutydeck doctor
 | 🌙 | [**后台子任务状态区**](docs/zh/web-console.md#1-工作台全部任务与任务详情) | Agent 自己开的后台任务集中显示在时间线上方，跑完、失败、还在跑一眼分清 |
 | ✍️ | [**文字优化**](docs/zh/lark.md#文字优化默认关闭) | 可选：最终答复发出前由另一个 Agent 润色；代码、链接、数字被改动就退回原文 |
 | 🩺 | [**运维工具**](docs/zh/cli.md#logs) | `dutydeck logs` 看日志，`doctor` 查对外暴露风险，systemd socket 激活让重启期间的连接排队 |
+
+</details>
 
 ## 💡 为什么需要它 <a id="why"></a>
 
@@ -147,6 +165,23 @@ Leader 拆活、派给多个 Worker、验收，只把该你定的事推给你。
 📊 <b>用量与成本</b><br>
 按机器人、群或个人设月度上限（金额、token、任务次数），Web 上看费用明细和会话分析。<br>
 <sub>→ <a href="docs/zh/web-console.md#4-用量与成本">用量与成本</a></sub>
+</td>
+</tr>
+<tr>
+<td valign="top">
+🖥️ <b>多台机器</b> <img alt="新" src="https://img.shields.io/badge/%E6%96%B0-FF5A5F?style=flat-square"><br>
+其他机器连到主服务，统一查看、审批，派活时选机器；离线时不会改派或重复执行。<br>
+<sub>→ <a href="docs/zh/cli.md#nodes">连接其他机器</a></sub>
+</td>
+<td valign="top">
+🛂 <b>团队机器人的边界</b> <img alt="新" src="https://img.shields.io/badge/%E6%96%B0-FF5A5F?style=flat-square"><br>
+按人访问外部系统，限定工具和目录，重要操作由指定的人确认；外部群默认不响应。<br>
+<sub>→ <a href="docs/zh/lark.md#role-profiles">职责边界</a></sub>
+</td>
+<td valign="top">
+📌 <b>待办跟到关闭</b> <img alt="新" src="https://img.shields.io/badge/%E6%96%B0-FF5A5F?style=flat-square"><br>
+每周巡检待办，个人事项私信负责人，先预览再开始，没有变化就不打扰。<br>
+<sub>→ <a href="docs/zh/lark.md#followup-patrol">待办巡检</a></sub>
 </td>
 </tr>
 <tr>

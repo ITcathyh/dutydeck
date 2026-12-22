@@ -49,7 +49,6 @@ import { deliverLarkSessionNotice } from './lark/session/notice.js';
 import { createWorkbenchFetch } from './platform/workbench-fetch.js';
 import { LarkAgentToolsService } from './lark/agent-tools/tools.js';
 import { larkMemoryEnabled } from './memory/model.js';
-import { larkMemoryScope } from './memory/scope.js';
 import { LarkMemoryStore } from './memory/store.js';
 import { LarkMemoryProjection } from './memory/view.js';
 import { LarkMemoryPipeline } from './memory/pipeline.js';
@@ -75,7 +74,7 @@ import type { FastifyBaseLogger } from 'fastify';
 const channel = {
   readLarkConfigs, readLarkConfig, createLarkCardService,
   withClaudeAutoMemoryMarker, deliverLarkSessionNotice, LarkPluginResultIdentity,
-  LarkPluginResultAdapter, larkRequestAuthor, sendLarkPrivateText, LarkWorkbench, larkMemoryScope,
+  LarkPluginResultAdapter, larkRequestAuthor, sendLarkPrivateText, LarkWorkbench,
   larkMemoryEnabled, renderMemoryIndex, LarkMemoryStore,
   LarkMemoryProjection, LarkMemoryPipeline, larkAgentSessionBinding,
   larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError,

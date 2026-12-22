@@ -3,7 +3,7 @@ import { LarkMemoryError } from './model.js';
 
 /**
  * 一次记忆访问：`pool` 决定读写哪份账本，`chatId` 是发起访问的聊天（群池据此做懒迁移）。
- * 入口一律用 larkMemoryScope 按会话类型构造，不要手写 pool。
+ * 读写记忆的入口用 LarkMemoryStore.scopeFor 取得：它在 larkMemoryScope 之上把已确认的外部群固定到本群自己的池。
  */
 export interface LarkMemoryScope { appId: string; chatId: string; pool: string }
 
@@ -18,7 +18,7 @@ const perGroupPoolPrefix = 'group_';
 
 const memoryChatIdPattern = /^[A-Za-z0-9_-]{1,100}$/;
 /**
- * 入口一律用它按会话类型和机器人的群记忆范围构造 scope，不要手写 pool。
+ * 只按会话类型和机器人的群记忆范围算出 scope，不看是不是外部群；不要手写 pool。
  * 群 ID 会拼进池标识并用作视图目录名，不合法（含 `/`、`.` 等）直接拒绝，防路径穿越。
  */
 export function larkMemoryScope(appId: string, chatId: string, chatType: string, groupScope: LarkGroupMemoryScope = 'shared'): LarkMemoryScope {

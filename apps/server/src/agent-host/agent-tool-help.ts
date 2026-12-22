@@ -62,7 +62,7 @@ export const groupToolsHelp = (allowSend: boolean, command = 'dutydeck') => `${b
 - ${command} group messages --limit 20 [--after <cursor>] [--since <时间> --until <时间>] [--query '<关键词>']
 - ${command} group message <om_* message_id>
 - ${command} history list [--since <时间>] [--until <时间>] [--query '<关键词>'] [--limit 20]、${command} history show <taskId>：本聊天以前的任务请求与最终回答
-- （仅群聊）${command} group team-search '<关键词>'：检索同一机器人所在其他群的相关消息
+- （仅群聊）${command} group team-search '<关键词>'：检索同一机器人所在、并且共享了近期消息的其他群
 ${allowSend ? `- ${command} group send-file <path> [--reply-to <message_id> [--in-thread]] [--idempotency-key <key>] [--image]：文件须在本会话工作目录内，或 $TMPDIR/dutydeck-artifacts/<会话 ID>/ 下（会话 ID 见 group self）；不带 key 时只在本轮内去重` : ''}
 - ${command} group wait --after <cursor> [--timeout-ms 15000]
 ${allowSend ? `- ${command} group send <内容> [--to <Agent/成员名称、appId 或 openId>] [--reply-to <message_id> [--in-thread]] [--idempotency-key <key>]` : '- 当前机器人配置为只读：不要调用 group send。'}
@@ -72,7 +72,7 @@ ${allowSend ? `- ${command} group send <内容> [--to <Agent/成员名称、appI
 - messages 返回的消息列表中，合并转发（merge_forward）消息只显示占位提示和 message_id，不会自动展开。如需查看转发的具体内容，请调用 ${command} group message <message_id> 按 message_id 拉取。
 - 要翻较早的讨论，用 --since/--until 限定时间，再用 --query 过滤；结果带 truncated=true 时表示只扫描了 500 条，没扫到的部分不能推断为不存在。
 - 用户问以前、上次、之前讨论过的结论时，先用 history list --query '<关键词>' 找到本聊天以前的任务，再用 history show <taskId> 读原文；没找到时说明查过的时间和关键词，不要断定没讨论过。
-- 用户问其他群、别的群的信息时，用 group team-search '<关键词>'；仅开启了群参与的群可用，只返回和关键词有字面重合的条目，未能读取的来源不能推断成不存在。
+- 用户问其他群、别的群的信息时，用 group team-search '<关键词>'；仅开启了群参与的群可用，只查共享了近期消息的群，只返回和关键词有字面重合的条目；没查到不能推断成不存在。
 - ${allowSend ? `需要其他 Agent 协助时先调用 peers 或 bots；返回的机器人中，带 agentId 字段的是本 Dutydeck 实例管理的可协作 Agent，不带 agentId 的是群内其他机器人。需要 @群内人类用户时先调用 members。单次 Agent 交接用 group handoff，收到任务后用 group reply-agent；普通 send --to 只用于独立消息或人类目标；名称重名时使用 appId 或 openId，不要臆测。
 - 发送前先判断消息归属：正常最终答复直接输出，由运行时按会话设置交付；不要普通 send 再发一次。独立发送且需延续指定消息时，使用 send --reply-to <该消息的 om_* messageId> --in-thread；独立公告、新任务或不应归入原讨论的内容，使用 send 且不要传 --reply-to/--in-thread。不要因为“能回复”就机械回复，也不要把 omt_* threadId 当作 reply-to。
 - 示例：独立通知补充指定话题：${command} group send '发布窗口延长十分钟' --reply-to om_xxx --in-thread；另起消息：${command} group send '发布窗口已开启'。
@@ -103,5 +103,6 @@ export const credentialHelp = `[Dutydeck 外部系统身份]
 - credential list 里标了 hosted 的系统由宿主执行：credential run <外部系统> --hosted -- <命令> <参数>，--hosted 紧跟在系统名后面。宿主会解析这条命令，只接受该系统自己的命令和参数；不能用 shell、管道、环境变量、标准输入或本地文件。operations 写明每类操作用谁的身份：bot 机器人账号，requester 请求人本人，owner 机器主人，delegate 已授权代写的人。
 - 由宿主执行时，stderr 最后一行是 [dutydeck] {...}：requester 是提出要求的人，actingAs 是实际使用的身份，两者不要混淆。contributors 是中途插话补充的人。要在业务字段里填写提出人时用 requester；写入之前可从 credential list 的 requester 取得，有人插话时改看 askedBy。
 - 返回 CREDENTIAL_RESOURCE_DENIED、CREDENTIAL_OPERATION_DENIED、CREDENTIAL_DELEGATION_* 或 CREDENTIAL_IDENTITY_LOGIN_EXPIRED 时没有执行：如实说明一次原因就结束，不要改写命令、换资源或换别的登录去绕过。返回 CREDENTIAL_COMMAND_STOPPED 时结果未知，先核对再决定。
+- 返回 CREDENTIAL_APPROVAL_REQUIRED 时没有执行，这类操作要由指定的人确认：把返回的说明告诉用户并结束本轮，批准后会自动继续，不要重试或改写命令。返回 CREDENTIAL_BOUNDARY_DENIED 时，权限档案没有放行，告诉用户找管理员。
 - credential delegate：只有请求人主动要求「允许别人用我的身份写」时才用，把对方说的资源、有效期和群原样写进参数，本人在私信链接里确认后生效；续期就是用同样的资源再执行一次。credential undelegate <编号> 撤销其中一份。
 - credential revoke <外部系统>：请求人要求取消授权时使用，只影响本人自己的授权。`;

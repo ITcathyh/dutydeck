@@ -20,10 +20,12 @@ export function memoryContributor({ task, config, event, session, materialPrompt
       const allBots = await withLarkContextReadTimeout(readLarkConfigs(configStore, { readOnly: true }), '机器人配置读取');
       const peerBots = allBots.filter(b => b.appId !== appId && larkMemoryEnabled(b));
       if (peerBots.length === 0) return undefined;
+      const external = await memoryStore.isExternalGroup(appId, chatId);
       const peerResults = await withLarkContextReadTimeout(Promise.all(peerBots.map(async peerBot => {
         try {
           // 对端的群共享池里也有它在别的群记下的条目，下面只取本群的。只读：不替对端触发旧账本迁移。
-          const peerList = await memoryStore.peek(larkMemoryScope(peerBot.appId, chatId, 'group', peerBot.groupMemoryScope));
+          // 本机器人已确认是外部群时，对端还没读到标记也不读它的群共享池。
+          const peerList = await memoryStore.peek(await memoryStore.scopeFor(peerBot.appId, chatId, 'group', external ? 'per-group' : peerBot.groupMemoryScope));
           const botName = peerBot.name?.trim() || peerBot.displayName?.trim() || peerBot.appId;
           return { botName, peerList };
         } catch {
@@ -57,7 +59,7 @@ export function memoryContributor({ task, config, event, session, materialPrompt
       if (larkMemoryEnabled(config) && options.memory) {
         try {
           const { store } = options.memory;
-          const scope = larkMemoryScope(config.appId, event.chatId, event.chatType, config.groupMemoryScope);
+          const scope = await store.scopeFor(config.appId, event.chatId, event.chatType, config.groupMemoryScope);
           const shared = isLarkGroupMemoryPool(scope);
           // 没有注入任何条目也要记：本轮 Agent 保存的、后台从本轮提取的记忆都按这份记录找到记忆池。
           memoryTurn = { scope, ids: [] };

@@ -118,6 +118,10 @@ describe('loadPluginDirectory', () => {
     for (const bad of [{ docs: { ...declaration, identity: 'owner' } }, { docs: { ...declaration, env: [] } }, { docs: { ...declaration, identityConfig: 'missing' } }, { docs: { ...declaration, identityConfig: 'other' } },
       { docs: { ...declaration, displayName: '[点这里](https://x.example)' } }, { docs: { ...declaration, description: '一行\n又一行' } }, { 'Bad Id': declaration }]) await expect(check(bad), JSON.stringify(bad)).rejects.toThrow(PluginValidationError);
     await expect(check({ docs: declaration }, '')).rejects.toThrow(PluginValidationError);
+    // 操作编号和确认规则的类别编号用同一种格式，不合规时说清楚是哪一个、该怎么写。
+    const operation = { label: '删除', kind: 'restricted' };
+    await check({ docs: { ...declaration, operations: { 'delete-records': operation } } });
+    for (const id of ['delete_records', 'Delete', '1delete', '删除', 'a'.repeat(65)]) await expect(check({ docs: { ...declaration, operations: { [id]: operation } } }), id).rejects.toThrow(new RegExp(`credentialProviders\\.docs\\.operations\\.${id}：.*编号只能用小写字母、数字和连字符，以字母开头`));
   });
 
   it('loads an isolated service entrypoint and marks it as trusted code', async () => {

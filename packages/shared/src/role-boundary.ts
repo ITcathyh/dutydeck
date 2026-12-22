@@ -34,14 +34,31 @@ export const operationDeclarationSchema = z.object({
 }).strict();
 export type OperationDeclaration = z.infer<typeof operationDeclarationSchema>;
 
+/** 经宿主访问外部系统的一次操作；内容由宿主解析和核实，不接受 Agent 自报。 */
+export interface ExternalOperation {
+  /** `<插件>/<提供方>`。 */
+  systemId: string;
+  system: string;
+  /** 宿主解析出的操作；没有表示判断不出这条命令属于哪一类。 */
+  operation?: { id: string; label: string };
+  resources: string[];
+  /** 用谁的身份。 */
+  identity: { kind: string; openId?: string; label: string };
+  /** 要执行的那条命令，用来匹配按命令写的规则。 */
+  command: string;
+  /** 提供方声明过的全部操作编号；判断不出类别时据此找可能涉及的规则。 */
+  declared: string[];
+}
+
 /** 一次待判断的操作。command：在 cwd 执行 text；tool：以 text（参数的 JSON）调用名为 name 的工具。 */
 export interface OperationContent {
   kind: 'command' | 'tool';
   name: string;
   text: string;
   cwd: string;
-  /** 插件工具自己声明的类别 id。 */
+  /** 插件工具自己声明的类别 id；外部系统是操作编号。 */
   category?: string;
+  external?: ExternalOperation;
 }
 
 /** 确认人可以按群里的角色指定：机器人管理员、能处理本群或全部任务的成员、有本群高危授权的成员。 */
@@ -96,7 +113,7 @@ export const roleProfileSchema = z.object({
     network: z.boolean().default(false),
     subagent: z.boolean().default(false)
   }).strict().default({}),
-  /** MCP 工具、插件工具 id；`dutydeck:<命令>` 表示会改东西的 dutydeck agent 命令。 */
+  /** MCP 工具、插件工具 id；`dutydeck:<命令>` 表示会改东西的 dutydeck agent 命令；`credential:<外部系统>/<操作>` 表示访问外部系统。 */
   namedTools: toolPatterns.default([]),
   commands: commandPatterns.default([]),
   /** 绝对路径，或相对会话工作目录的路径；`.` 是整个工作目录。 */

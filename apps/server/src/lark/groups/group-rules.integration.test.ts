@@ -174,6 +174,23 @@ describe('规则怎么落到群上', () => {
     expect(await h.settings()).toMatchObject({ instructions: '本群指令', participation: 'eager' });
   });
 
+  it('任务执行中同事的话：本群单独设置、规则、机器人依次取值，改动后立即生效', async () => {
+    const { h } = await fixture();
+    const effective = async () => (await h.groups.resolved((await readLarkConfig(h.repos.config, appId))!, 'oc_duty')).colleagueInput ?? 'direct';
+    expect(await effective()).toBe('direct');
+    await h.config({ groupRules: [rule({ colleagueInput: 'adopt' })] });
+    expect(await effective()).toBe('adopt');
+    expect((await h.overview()).groupStatus.colleagueInput).toEqual({ effective: 'adopt' });
+    expect((await h.options('oc_duty', { ruleChoices: { colleagueInput: 'rule' } })).status).toBe(200);
+    // 单独设置后不再沿用之前「总是用规则」的选择。
+    expect((await h.options('oc_duty', { colleagueInput: 'direct' })).status).toBe(200);
+    expect(await effective()).toBe('direct');
+    expect((await h.overview()).groupStatus.colleagueInput).toEqual({ override: 'direct', effective: 'direct' });
+    expect((await h.options('oc_duty', { colleagueInput: 'inherit' })).status).toBe(200);
+    expect(await effective()).toBe('adopt');
+    expect((await h.options('oc_duty', { colleagueInput: 'ask' })).status).toBe(400);
+  });
+
   it('整张表单一起保存时，没改过的规则值不会被拷进本群；改成默认值也算本群自己设的', async () => {
     const { h } = await fixture();
     await h.config({ groupRules: [rule({ participation: 'selective', instructions: '规则指令', maxProactivePerHour: 1 })] });

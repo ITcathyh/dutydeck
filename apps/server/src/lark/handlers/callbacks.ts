@@ -30,6 +30,7 @@ const callbacks: ReadonlyArray<[string, 'present' | 'string' | 'download', Callb
   ['dutydeck_work_item', 'string', workItem],
   ['dutydeck_queued_task', 'string', queuedApproval],
   ['dutydeck_fork_review', 'string', forkReview],
+  ['dutydeck_suggestion', 'string', (ctx, { workflow, operatorOpenId, context }) => ctx.suggestionAction(workflow, operatorOpenId, context)],
   ['dutydeck_workflow', 'string', workflowAction],
   ['dockmux_workflow', 'string', workflowAction],
 ];

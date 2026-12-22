@@ -1,3 +1,4 @@
+import { isTopicMuted } from '../session/topic-mute.js';
 import { readQueueSummary } from './queue-summary.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
@@ -68,7 +69,7 @@ export interface DispatchDependencies {
     | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
-    | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile'>;
+    | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile' | 'suggestions'>;
   routing: Pick<CoordinatorParts['routing'],
     | 'forkReviewPlan' | 'newSessionHandoff' | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
 }
@@ -263,7 +264,10 @@ export class LarkCoordinatorDispatch {
       if (!launcherRecovery) task.progressUnupdatable = undefined;
       task.progressFrozen = task.progressUnupdatable;
     }
-    const { group, event, config } = task;
+    const { group, event } = task;
+    // 静音的话题里不发过程卡；已经有过程卡的那一轮照常更新到结束。
+    if (!task.cardMessageId && task.config.silentProgress !== true && await isTopicMuted(this.state.workflowOptions.store, task.config.appId, event)) task.config = { ...task.config, silentProgress: true };
+    const { config } = task;
     // 群级呈现覆盖已由 groupManager.resolved() 折算进 config，这里直接读。
     /** 中间进展静默：不新建过程卡、不刷进展帧；提问卡/审批卡与最终结果不受影响。 */
     const silentProgress = config.silentProgress === true;
@@ -840,6 +844,7 @@ export class LarkCoordinatorDispatch {
         await contributors.planDelivery(resolvedState);
         await deliverTerminal(resolvedState, resolvedState === 'completed').finally(cleanup);
         contributors.afterDelivery(resolvedState, runtimeTaskId);
+        if (runtimeTaskId) await this.parts.reconcile.suggestions.taskEnded(config, runtimeTaskId);
       })().catch(error => this.state.log.error({ error, taskId: task.id, runtimeTaskId }, '生成飞书任务终态失败'));
     };
     const receive = (agentEvent: AgentEvent) => {

@@ -257,7 +257,7 @@ export interface CredentialProviderDeclaration {
   /** 允许注入的环境变量名。命令启动前先从继承环境里删掉这些名字，再写入本次的值。 */
   env: string[];
   /**
-   * 可选：操作类别，键是类别 id。声明后管理员可以按类别决定用谁的身份，命令由宿主代为执行，必须实现 resolveCommand。
+   * 可选：操作类别，键是类别 id，只能用小写字母、数字和连字符，以字母开头；管理员为同一编号写了确认规则时，执行前要由指定的人确认。声明后管理员可以按类别决定用谁的身份，命令由宿主代为执行，必须实现 resolveCommand。
    * kind：read 只读；write 新增、修改；restricted 删除、改结构等，要单独写明才会开放。
    */
   operations?: Record<string, { label: string; kind: 'read' | 'write' | 'restricted' }>;
@@ -289,7 +289,10 @@ export interface CredentialResolvedCommand {
   operation: string;
   /** 命令涉及的全部资源的唯一标识，宿主逐个与白名单精确比较。别名、短链换不成唯一标识时返回 undefined。 */
   resources: string[];
-  /** 宿主实际执行的命令，第一项是可执行文件的绝对路径。用解析结果重新拼出来，不要原样转发 Agent 的参数。 */
+  /**
+   * 宿主实际执行的命令，第一项是可执行文件的绝对路径。用解析结果重新拼出来，不要原样转发 Agent 的参数。
+   * 退出码 0 表示成功，124 表示结果未知（例如请求发出后没有等到答复），其他值表示确定没有执行。
+   */
   command: string[];
 }
 /**
@@ -369,6 +372,7 @@ export interface FollowupCallContext {
 /**
  * 团队待办的外部来源。外部系统是状态的唯一来源，宿主只存链接、上次看到的状态和提醒记录。
  * 读取由提供方在进程内完成；写入只给出命令，由宿主按管理员写明的身份规则执行并记审计。
+ * 抛出的错误内容不会给用户看；配置有误等需要管理员处理的，在错误上加 `userMessage` 字符串，宿主会显示它（不要带凭据）。
  */
 export interface FollowupProvider {
   id: string;

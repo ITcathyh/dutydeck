@@ -1,5 +1,9 @@
 import type { LarkChatMessage } from '../api/client.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
+import { jsonSha256 } from '../../platform/hash.js';
+
+/** 一条消息此刻内容的指纹：发卡时记下，执行前再读一次原消息核对，改过或撤回的不执行。 */
+export const messageBodyDigest = (message: Pick<LarkChatMessage, 'messageType' | 'rawContent'>) => jsonSha256([message.messageType, message.rawContent]);
 
 /**
  * 飞书「修改」消息走的是富文本编辑器：一条原本的 text 消息保存后，REST 回读的

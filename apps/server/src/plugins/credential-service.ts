@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
-import { credentialResourceSchema, RuntimeError, serialByKey, withTimeout, type ConfigRepository, type CredentialPolicy, type CredentialRequester, type CredentialResolvedCommand, type JsonValue, type PluginBindingContext, type PluginBindingScope } from '@dutydeck/shared';
+import { credentialResourceSchema, RuntimeError, serialByKey, withTimeout, type ConfigRepository, type CredentialPolicy, type CredentialRequester, type CredentialResolvedCommand, type JsonValue, type OperationContent, type PluginBindingContext, type PluginBindingScope } from '@dutydeck/shared';
+import { externalOperationName } from '@dutydeck/shared/role-boundary';
 import { runGuardedCommand } from '../platform/guarded-command.js';
 import { rememberTemporarySecrets } from '../platform/secret-redaction.js';
 import { CredentialAuthorizations, type CredentialAuthorizationDeps } from './credential-authorization.js';
@@ -32,6 +33,17 @@ interface CredentialPlan {
   /** 登录失效提醒的编号；重新可用后清掉，下次失效才会再提醒。 */
   noticeId?: string;
 }
+/** 一个会话受到的约束：权限档案和按类别确认。两者都返回给人看的拒绝原因，允许时返回空。 */
+export interface CredentialBoundary {
+  /** 直接拒绝的原因。名单里的写法见 externalOperationName。 */
+  denied(operation: OperationContent): string | undefined;
+  /** 这次操作要不要指定的人确认。 */
+  needsApproval(operation: OperationContent): boolean;
+  /** 已经批准过这一次就放行，否则发确认卡并返回原因。 */
+  approve(operation: OperationContent): Promise<string | undefined>;
+}
+/** 单个参数写成 shell 能原样读回的样子，给确认人看，也用来匹配按命令写的规则。 */
+const shellWord = (value: string) => /^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 export interface CredentialServiceDeps {
   host: Pick<PluginHost, 'credentialProviders' | 'resolveBinding' | 'bindings'>;
   config: ConfigRepository;
@@ -43,6 +55,8 @@ export interface CredentialServiceDeps {
   /** 机器人现有准入：这个人在这个聊天里还能不能使用机器人。 */
   canUseBot(target: { appId: string; chatId: string; chatType: 'group' | 'p2p' }, openId: string): Promise<boolean>;
   personName(person: CredentialRequester): Promise<string | undefined>;
+  /** 会话没有绑定权限档案和确认规则时返回 undefined，不多做任何检查。 */
+  boundary?(turn: CredentialTurn, presented: string | undefined): Promise<CredentialBoundary | undefined>;
   /** 任务是否还没有结局。 */
   taskOpen(taskId: string): boolean;
   useLimit?: number;
@@ -52,6 +66,8 @@ export interface CredentialServiceDeps {
 }
 /** 由宿主执行完的结果；info 说明应谁的要求、用谁的身份。 */
 export interface HostedCredentialResult { hosted: { exitCode: number; stdout: string; stderr: string; timedOut?: boolean; info: Record<string, unknown> } }
+/** cwd 是 Agent 执行命令的目录，只在命令由 Agent 那边执行时有意义。 */
+export interface CredentialRunInput { provider: string; access: 'read' | 'write'; command?: string[]; hosted?: boolean; cwd?: string }
 export interface IssuedCredential { useId: string; env: Record<string, string>; publicEnv: Record<string, string>; clear: string[] }
 
 /**
@@ -109,24 +125,24 @@ export class PluginCredentialService {
     return own(saved.credentials) && Object.hasOwn(saved.credentials, entry.provider.id) ? saved.credentials[entry.provider.id] : undefined;
   }
 
-  async issue(token: string | undefined, presented: string | undefined, input: { provider: string; access: 'read' | 'write'; command?: string[]; hosted?: boolean }): Promise<IssuedCredential | HostedCredentialResult> {
-    return this.issueFor(await this.deps.turns.resolve(token, presented), input);
+  async issue(token: string | undefined, presented: string | undefined, input: CredentialRunInput): Promise<IssuedCredential | HostedCredentialResult> {
+    return this.issueFor(await this.deps.turns.resolve(token, presented), presented, input);
   }
 
   /**
    * 有人点了宿主发的卡片，由宿主执行一条写入命令。没有 Agent 轮次，操作人来自飞书的卡片回调；
-   * 身份规则、资源白名单、执行和审计与 Agent 的 --hosted 命令是同一条路，删除和改结构一律不执行。
+   * 身份规则、资源白名单、权限档案、类别确认、执行和审计与 Agent 的 --hosted 命令是同一条路，删除和改结构一律不执行。
    */
   async runForOperator(input: { provider: string; command: string[]; operator: CredentialRequester; origin: { chatId: string; chatType: 'group' | 'p2p' }; bindingChatId: string; reference: string; assertCurrent(): Promise<void> }) {
     const { operator, origin, reference } = input;
     const turn: CredentialTurn = { sessionId: 'followup', runId: reference, taskId: reference, attemptId: reference, botAppId: operator.appId, chatId: origin.chatId, chatType: origin.chatType, bindingChatId: input.bindingChatId, workspaceRoot: '' };
-    const result = await this.issueFor({ turn, requester: { appId: operator.appId, openId: operator.openId }, assertCurrent: input.assertCurrent },
+    const result = await this.issueFor({ turn, requester: { appId: operator.appId, openId: operator.openId }, assertCurrent: input.assertCurrent }, undefined,
       { provider: input.provider, access: 'write', command: input.command, hosted: true }, ['write']);
     if (!('hosted' in result)) throw new RuntimeError('CREDENTIAL_NOT_HOSTED', '这个外部系统不由宿主执行，没有写入。', 409);
     return result.hosted;
   }
 
-  private async issueFor(authority: CredentialAuthority, input: { provider: string; access: 'read' | 'write'; command?: string[]; hosted?: boolean }, kinds?: Array<'read' | 'write' | 'restricted'>): Promise<IssuedCredential | HostedCredentialResult> {
+  private async issueFor(authority: CredentialAuthority, presented: string | undefined, input: CredentialRunInput, kinds?: Array<'read' | 'write' | 'restricted'>): Promise<IssuedCredential | HostedCredentialResult> {
     const { turn, requester } = authority;
     const entry = this.select(input.provider, turn);
     const use: CredentialUse = { id: credentialUseId(this.now()), provider: entry.id, displayName: entry.declaration.displayName, access: input.access,
@@ -141,6 +157,7 @@ export class PluginCredentialService {
       plan = policy ? await this.planOperation(entry, binding, policy, authority, input.command ?? [], use, kinds)
         : this.planIdentity(entry, binding, authority, use.identity = credentialIdentityFor(credentialIdentityMode(entry, binding), input.access), input.access);
       const { source } = plan, grantId = 'grantId' in source ? source.grantId : undefined;
+      await this.checkBoundary(entry, binding, plan, authority, presented, input, use);
       const work = () => this.obtain(entry, binding, plan);
       issued = await (grantId ? serialByKey(this.locks, grantId, work) : work());
       live = { use, entry, binding, env: issued.env, controller: new AbortController(), ...(grantId ? { grantId } : {}), ...(plan.delegationId ? { delegationId: plan.delegationId } : {}) };
@@ -170,13 +187,51 @@ export class PluginCredentialService {
       if (this.live.has(use.id)) await this.settle(live, { result: 'failed' });
       throw new RuntimeError('CREDENTIAL_COMMAND_FAILED', tooLong ? '命令参数太长，没有执行。请分几次写入。' : '命令没能启动，没有执行。请联系管理员检查插件。', tooLong ? 400 : 502);
     }
+    // 124 是超时的惯用退出码：命令自己先超时、说不清外部系统有没有执行时也用它。
+    const timedOut = result.timedOut || result.exitCode === 124;
     // 执行期间本轮结束、授权被撤销或停服时，这次使用已经结算并中止了命令。
     if (!this.live.has(use.id)) throw new RuntimeError('CREDENTIAL_COMMAND_STOPPED', '执行中途这一轮结束了，或授权被撤销，命令已中止，结果未知。先到外部系统核对，不要直接重试。', 409);
     await this.settle(live, { result: result.exitCode === 0 ? 'succeeded' : 'failed', exitCode: result.exitCode });
-    return { hosted: { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, ...(result.timedOut ? { timedOut: true } : {}), info: {
+    return { hosted: { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, ...(timedOut ? { timedOut: true } : {}), info: {
       requester: use.requesterOpenId ? { openId: use.requesterOpenId, ...(use.requesterName ? { name: use.requesterName } : {}) } : '自动触发，没有请求人', ...(use.contributors?.length ? { contributors: use.contributors } : {}),
       identity: use.identity, ...(use.actingAs ? { actingAs: use.actingAs } : {}), operation: use.operation!.label, resources: use.resources!,
-      ...(result.timedOut ? { warning: '命令超时被中止，结果未知。先到外部系统核对，不要直接重试。' } : {}) } } };
+      ...(timedOut ? { warning: '命令超时或没有得到明确答复，结果未知。先到外部系统核对，不要直接重试。' } : {}) } } };
+  }
+
+  /**
+   * 权限档案和按类别确认，在取凭据之前判断。`--hosted` 免去的是工具审批，不是这一步。
+   * 不带约束的会话直接通过；其他检查都过了才发确认卡，免得批准之后才发现做不了。
+   */
+  private async checkBoundary(entry: RegisteredCredentialProvider, binding: PluginBindingContext, plan: CredentialPlan, authority: CredentialAuthority, presented: string | undefined, input: CredentialRunInput, use: CredentialUse): Promise<void> {
+    const { displayName, operations } = entry.declaration, args = input.command ?? [];
+    let boundary: CredentialBoundary | undefined;
+    try { boundary = await this.deps.boundary?.(authority.turn, presented); }
+    catch (error) { throw new RuntimeError('CREDENTIAL_BOUNDARY_DENIED', error instanceof RuntimeError ? error.message : '权限检查出错，按拒绝处理。没有执行。', 403); }
+    if (!boundary) return;
+    if (!args.length) throw new RuntimeError('CREDENTIAL_COMMAND_UNRECOGNIZED', '没有写明要执行的命令，没有执行。', 400);
+    // 不由宿主执行的命令也尽量解析出操作和资源；解析不了就按判断不出类别处理。
+    const resolved = plan.command ? { operation: use.operation!.id, resources: use.resources! } : operations && entry.provider.resolveCommand
+      ? await this.call(entry, 'resolveCommand', async signal => this.validCommand(operations, await entry.provider.resolveCommand!({ binding, signal, args: Object.freeze([...args]) }))).catch(() => undefined) : undefined;
+    const name = externalOperationName(entry.id, resolved?.operation);
+    const command = args.map(shellWord).join(' ');
+    const external = { systemId: entry.id, system: displayName, ...(resolved ? { operation: { id: resolved.operation, label: operations![resolved.operation]!.label } } : {}), resources: resolved?.resources ?? [],
+      identity: { kind: use.identity!, label: '' }, command, declared: Object.keys(operations ?? {}) };
+    const operation: OperationContent = { kind: 'tool', name, text: `credential run ${entry.id}${plan.command ? ' --hosted' : input.access === 'write' ? ' --write' : ''} -- ${command}`, cwd: plan.command ? '' : input.cwd ?? '',
+      ...(resolved ? { category: resolved.operation } : {}), external };
+    const denied = boundary.denied(operation);
+    if (denied) throw new RuntimeError('CREDENTIAL_BOUNDARY_DENIED', denied, 403);
+    if (!boundary.needsApproval(operation)) return;
+    // 本人还没授权时先请本人授权，不让确认人批准一件做不成的事。
+    if ('grantId' in plan.source && (await this.deps.grants.get(plan.source.grantId))?.status !== 'active') await plan.missing();
+    await authority.assertCurrent();
+    const reason = await boundary.approve({ ...operation, external: { ...external, identity: await this.describeIdentity(use, authority) } });
+    if (reason) throw new RuntimeError('CREDENTIAL_APPROVAL_REQUIRED', reason, 403);
+  }
+  private async describeIdentity(use: CredentialUse, { requester }: CredentialAuthority): Promise<NonNullable<OperationContent['external']>['identity']> {
+    const shown = (label: string, name?: string) => name ? `${label}（${name}）` : label;
+    if (use.identity === 'owner' || use.identity === 'delegate') return { kind: use.identity, openId: use.actingAs!.openId, label: shown(use.identity === 'owner' ? '机器主人' : '授权代写的人', use.actingAs!.name ?? use.actingAs!.openId) };
+    if (use.identity === 'requester') return { kind: 'requester', openId: requester!.openId, label: shown('请求人本人', await this.personName(requester!)) };
+    return { kind: 'bot', label: '机器人账号' };
   }
 
   /** 机器人账号或请求人本人。 */
@@ -231,7 +286,7 @@ export class PluginCredentialService {
   private async assertContributors(mixed: NonNullable<CredentialAuthority['mixed']>, turn: CredentialTurn, use: CredentialUse) {
     if (mixed.requester) { use.requesterOpenId = mixed.requester.openId; const name = await this.personName(mixed.requester); if (name) use.requesterName = name; }
     if (mixed.automated) use.automated = true;
-    use.contributors = await Promise.all(mixed.contributors.map(async person => { const name = await this.personName(person); return { openId: person.openId, ...(name ? { name } : {}) }; }));
+    use.contributors = await Promise.all(mixed.contributors.map(person => this.named(person)));
     if (mixed.unverified) throw new RuntimeError('CREDENTIAL_CONTRIBUTOR_DENIED', '这一轮并入的插话里，有人无法核实是真人本人发出的，没有执行。请需要操作的人单独发一条新消息。', 403);
     for (const person of mixed.contributors) {
       if (!await this.deps.canUseBot({ appId: turn.botAppId, chatId: turn.chatId, chatType: turn.chatType }, person.openId).catch(() => false)) {
@@ -263,6 +318,10 @@ export class PluginCredentialService {
     throw new RuntimeError('CREDENTIAL_IDENTITY_LOGIN_EXPIRED', `代写使用的身份登录已失效，没有执行。已通知身份所有者本人，恢复之前不要重试，也不要反复提示。`, 403);
   }
 
+  private async named(person: CredentialRequester) {
+    const name = await this.personName(person);
+    return { openId: person.openId, ...(name ? { name } : {}) };
+  }
   private readonly names = new Map<string, { name?: string; until: number }>();
   /** 只用于审计和展示；查不到就显示 open_id，不影响执行。 */
   private async personName({ appId, openId }: CredentialRequester): Promise<string | undefined> {
@@ -379,8 +438,7 @@ export class PluginCredentialService {
     const others = grants.filter(record => !providers.some(item => item.id === record.provider)).map(record => ({ id: record.provider, name: record.displayName }));
     const delegations = (await this.delegations.list()).filter(mine).map(({ id, provider, resources, operations, expiresAt }) => ({ id, provider, resources, operations: operations.map(item => item.label), expiresAt }));
     const name = requester && await this.personName(requester);
-    const describe = async (person: CredentialRequester) => { const known = await this.personName(person); return { openId: person.openId, ...(known ? { name: known } : {}) }; };
-    const askedBy = mixed && { ...(mixed.requester ? { requester: await describe(mixed.requester) } : {}), contributors: await Promise.all(mixed.contributors.map(describe)) };
+    const askedBy = mixed && { ...(mixed.requester ? { requester: await this.named(mixed.requester) } : {}), contributors: await Promise.all(mixed.contributors.map(person => this.named(person))) };
     return { ...(askedBy ? { askedBy } : {}), requester: requester ? { openId: requester.openId, ...(name ? { name } : {}) } : { unavailable: refusal }, providers,
       ...(delegations.length ? { myDelegations: delegations } : {}), ...(others.length ? { otherAuthorizations: others } : {}) };
   }

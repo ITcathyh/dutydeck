@@ -1,28 +1,28 @@
 import { larkMemoryEnabled } from '../../memory/model.js';
-import { isLarkGroupMemoryPool, isLarkPerGroupMemoryPool, larkMemoryScope } from '../../memory/scope.js';
+import { isLarkGroupMemoryPool, isLarkPerGroupMemoryPool } from '../../memory/scope.js';
 import { isLarkMemoryId, isLarkMemoryIgnoreRuleId } from '../../memory/content.js';
 import { renderLarkMemoryList } from '../memory/render.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import type { ChatCommandHandler, CommandContext } from './command-context.js';
 
-function memoryContext(ctx: CommandContext) {
+async function memoryContext(ctx: CommandContext) {
   const { config, event } = ctx;
   const memory = ctx.memory!;
-  const scope = larkMemoryScope(config.appId, event.chatId, event.chatType, config.groupMemoryScope);
+  const scope = await memory.scopeFor(config.appId, event.chatId, event.chatType, config.groupMemoryScope);
   const shared = isLarkGroupMemoryPool(scope);
   const perGroup = isLarkPerGroupMemoryPool(scope);
   const chatLabel = perGroup ? '本群' : '本聊天';
   return { memory, scope, shared, perGroup, chatLabel };
 }
 
-function memoryCommand(run: (ctx: CommandContext, memory: ReturnType<typeof memoryContext>) => Promise<'handled'>): ChatCommandHandler {
+function memoryCommand(run: (ctx: CommandContext, memory: Awaited<ReturnType<typeof memoryContext>>) => Promise<'handled'>): ChatCommandHandler {
   return async ctx => {
     if (!larkMemoryEnabled(ctx.config)) {
       await ctx.replyCard(`/${ctx.route.command} 未执行`, '本机器人已关闭会话记忆。', { failed: true });
       return 'handled';
     }
-    return run(ctx, memoryContext(ctx));
+    return run(ctx, await memoryContext(ctx));
   };
 }
 

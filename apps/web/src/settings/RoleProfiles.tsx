@@ -78,7 +78,7 @@ export function RoleProfiles() {
         <label key={key} className="flex items-center gap-2"><input type="checkbox" checked={draft.tools[key]} onChange={event => patch({ tools: { ...draft.tools, [key]: event.target.checked } })}/>{toolCategoryLabels[key]}</label>)}</fieldset>
       {draft.tools.execute && <Field label="允许的命令" hint="每行一条，写程序和子命令，例如 git log。解释器和能再执行别的命令的程序不能加入。"><Textarea rows={3} className="font-mono" value={draft.commands} onChange={event => patch({ commands: event.target.value })}/></Field>}
       {draft.tools.edit && <Field label="可写目录" hint="每行一个，绝对路径或相对工作目录的路径；写 . 表示整个工作目录。"><Textarea rows={2} className="font-mono" value={draft.writableDirs} onChange={event => patch({ writableDirs: event.target.value })}/></Field>}
-      <Field label="允许的 MCP 和插件工具" hint="每行一个工具名，结尾写 * 表示同一前缀；会改东西的 dutydeck 命令写成 dutydeck:命令。"><Textarea rows={2} className="font-mono" value={draft.namedTools} onChange={event => patch({ namedTools: event.target.value })}/></Field>
+      <Field label="允许的 MCP、插件工具和外部系统" hint="每行一个工具名，结尾写 * 表示同一前缀；会改东西的 dutydeck 命令写成 dutydeck:命令；外部系统写成 credential:外部系统/操作。"><Textarea rows={2} className="font-mono" value={draft.namedTools} onChange={event => patch({ namedTools: event.target.value })}/></Field>
       {save.error && <Banner tone="danger">{save.error.message}</Banner>}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={() => setDraft(undefined)}>取消</Button>

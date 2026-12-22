@@ -1,3 +1,4 @@
+import { setTopicMute } from '../session/topic-mute.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +22,7 @@ import { ScenarioRegistry, scenarioPackDigest } from '../../plugins/scenario-reg
 import { ScenarioProviderCaller } from '../../plugins/scenario-providers.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { readLarkConfig, saveLarkConfig } from '../../bots/config.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import { LarkAgentToolCapabilityRegistry, LarkAgentToolsService, type AgentGroupToolError } from '../agent-tools/tools.js';
 import { LarkMessageCoordinator } from '../coordinator/coordinator.js';
 import { workItemRiskPolicy } from './work-item-policy.js';
@@ -41,7 +43,7 @@ async function eventually(check: () => Promise<boolean>) {
   for (let count = 0; count < 200; count++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
   throw new Error('Condition did not converge');
 }
-async function fixture(options: { realAcp?: boolean; scenarios?: ScenarioRegistry; sessionPrompt?: RuntimeOptions['sessionPrompt']; admitTask?: RuntimeOptions['admitTask']; members?: string[]; stopDriver?(sessionId: string): Promise<void>; controlWait?(): Promise<void> } = {}) {
+async function fixture(options: { realAcp?: boolean; scenarios?: ScenarioRegistry; sessionPrompt?: RuntimeOptions['sessionPrompt']; admitTask?: RuntimeOptions['admitTask']; members?: string[]; readMemory?(): Promise<string>; stopDriver?(sessionId: string): Promise<void>; controlWait?(): Promise<void> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'collaboration-wiring-'));
   const repos = createRepositories(join(directory, 'test.db'), { newDatabaseAuthority: 'ledger_v1' });
   const agent = agentConfigSchema.parse({ id: 'agent', name: 'Agent', command: options.realAcp ? process.execPath : 'fake', ...(options.realAcp ? { args: [resolve('tests/fixtures/mock-acp-agent.mjs')], timeout: 2 } : {}), protocol: 'acp', cwd: directory, permissionMode: 'full-trust' });
@@ -95,7 +97,7 @@ async function fixture(options: { realAcp?: boolean; scenarios?: ScenarioRegistr
       } satisfies AgentDriver;
     }
   });
-  collaboration = createCollaborationIntegration({ repositories: repos, runtime, groups, workspaceRoot: directory, client: () => client as any, scenarios: options.scenarios });
+  collaboration = createCollaborationIntegration({ repositories: repos, runtime, groups, workspaceRoot: directory, client: () => client as any, scenarios: options.scenarios, readMemory: options.readMemory });
   await runtime.initialize([agent]);
   let clock = new Date();
   collaboration.scheduler.options.now = () => clock;
@@ -120,6 +122,35 @@ describe('scheduled delegation validity', () => {
     await f.groups.updateOptions(scope.appId, scope.chatId, { externalAccess: 'allow' });
     f.advance(); await f.collaboration.scheduler.tick();
     await eventually(async () => f.calls.length === 1);
+  });
+
+  it('replaces the shared memory kept in the group context once the group turns external', async () => {
+    let own = '本群自己的称呼习惯';
+    const f = await fixture({ readMemory: async () => own });
+    await f.groups.updateOptions(scope.appId, scope.chatId, { externalAccess: 'allow' });
+    await f.repos.collaboration.observe({ scope, source: 'lark.memory', eventId: scope.chatId, occurredAt: '1970-01-01T00:00:00.000Z', receivedAt: '1970-01-01T00:00:00.000Z',
+      senderKind: 'system', text: '各群共用的发布约定', refs: [], origin: 'history', missing: [] });
+    const frozen = await f.repos.collaboration.snapshot(scope);
+    await f.repos.collaboration.recordDecision({ id: 'decision_old', scope, contextRevision: frozen.contextRevision, policyVersion: 'v1', action: 'silent', reason: '无需回复', evidenceIds: [], status: 'suppressed',
+      inputSnapshot: frozen as any, createdAt: '2026-01-01T00:00:00.000Z' });
+    const memory = async () => (await f.collaboration.service.get(scope, 'ou_alice')).snapshot.observations.filter(item => item.source === 'lark.memory').map(item => item.text);
+    expect(await memory()).toEqual(['各群共用的发布约定']);
+
+    f.client.listChats.mockResolvedValue({ items: [{ chatId: scope.chatId, name: '文档协作', external: true }], hasMore: false });
+    await f.groups.sync(scope.appId);
+    expect(await memory()).toEqual(['本群自己的称呼习惯']);
+    await f.create();
+    f.advance(); await f.collaboration.scheduler.tick();
+    await eventually(async () => f.calls.length === 1);
+    expect(f.calls[0]!.prompt).toContain('本群自己的称呼习惯');
+    expect(f.calls[0]!.prompt).not.toContain('各群共用的发布约定');
+    // 当时的判定记录和委托动作里冻结的记忆也不再返回。
+    const status = await f.collaboration.service.get(scope, 'ou_alice');
+    expect(status.decisions.map(item => item.id)).toContain('decision_old');
+    expect(status.actions.length).toBeGreaterThan(0);
+    expect(JSON.stringify(status)).not.toContain('各群共用的发布约定');
+    own = '';
+    expect(await memory()).toEqual([]);
   });
 
   it('skips a due mandate cancelled before the scheduler claims it', async () => {
@@ -417,6 +448,7 @@ it('reads another joined group for Tag without activating its participation or c
   f.client.listChats.mockResolvedValue({ items: [{ chatId: scope.chatId, name: '测试群', external: false }, { chatId: personal.chatId, name: '个人待办', external: false }], hasMore: false });
   await f.groups.sync(scope.appId);
   await f.groups.save(scope.appId, personal.chatId, { expectedRevision: 0, patch: {} });
+  await f.groups.updateOptions(scope.appId, personal.chatId, { shareConclusions: 'messages' });
   f.client.listChatMessages.mockImplementation(async (input?: any) => ({ items: input.chatId === personal.chatId ? [{
     messageId: 'om_capacity', chatId: personal.chatId, messageType: 'text', rawContent: '{"text":"推进容量扫描，监控 MySQL 和 Redis 水位"}',
     createTime: String(Date.now() - 10000), sender: { id: 'ou_alice', type: 'user' }, mentions: [], deleted: false, updated: false
@@ -439,9 +471,18 @@ it('reads another joined group for Tag without activating its participation or c
   expect((await f.repos.collaboration.getSettings(personal)).participation).toBe('off');
   expect((await f.repos.collaboration.getSettings(personal)).participation).toBe('off');
   expect((await f.runtime.listSessions()).every(item => item.permissionMode === 'deny-all')).toBe(true);
+  // 判定记录留着当时的原文供回放，但 collaborate status 不能把它带给 Agent：来源群之后可能关了共享。
+  expect(JSON.stringify(await f.repos.collaboration.listDecisions(scope))).toContain('推进容量扫描');
+  const status = await f.collaboration.service.get(scope, installationOwnerTaskActor);
+  expect(status.decisions[0]!.inputSnapshot).toHaveProperty('observations');
+  // 已经发到本群的答复照常显示；冻结的原文、原消息编号和来源群都不出现。
+  expect(status.decisions[0]).toMatchObject({ status: 'sent', response: expect.stringContaining('推进容量扫描') });
+  expect(JSON.stringify(status.decisions[0]!.inputSnapshot)).not.toContain('推进容量扫描');
+  for (const leaked of ['om_capacity', 'oc_personal']) expect(JSON.stringify(status)).not.toContain(leaked);
 });
 
-async function teamSearchFixture(options: { configurePersonal?: boolean } = {}) {
+type Sharing = 'inherit' | 'deny' | 'allow' | 'messages';
+async function teamSearchFixture(options: { configurePersonal?: boolean; sharing?: Sharing } = {}) {
   const f = await fixture();
   const personal = { ...scope, chatId: 'oc_personal' };
   // 设置后，下一次读取来源群消息（reader.read，不含 authorize 的单条探测）时先执行它，模拟读取期间的配置变化。
@@ -451,6 +492,8 @@ async function teamSearchFixture(options: { configurePersonal?: boolean } = {}) 
     await f.groups.sync(scope.appId);
     await f.groups.save(scope.appId, personal.chatId, { expectedRevision: 0, patch: {} });
   }
+  const share = (value: Sharing) => f.groups.updateOptions(scope.appId, personal.chatId, { shareConclusions: value });
+  if (options.sharing !== 'inherit') await share(options.sharing ?? 'messages');
   f.client.listChatMessages.mockImplementation(async (input?: any) => {
     if (input.chatId === personal.chatId && input.pageSize !== 1 && duringRead) { const change = duringRead; duringRead = undefined; await change(); }
     return { items: input.chatId === personal.chatId ? [
@@ -465,7 +508,7 @@ async function teamSearchFixture(options: { configurePersonal?: boolean } = {}) 
   // 模拟群成员 ou_alice 触发的这一轮：工具调用按其身份走真实的群访问策略。
   const tools = new LarkAgentToolsService(capabilities, f.repos.config, { teamSearch: () => f.collaboration.teamSearch, groupManager: f.groups, authorizeTool: async () => ({ actorId: 'ou_alice' }) });
   const token = capabilities.environmentFor(session).dutydeck_group_tools_token;
-  return { f, personal, tools, token, onRead(change: () => Promise<unknown>) { duringRead = change; } };
+  return { f, personal, tools, token, share, onRead(change: () => Promise<unknown>) { duringRead = change; } };
 }
 
 it('serves group team-search from the real reader only while this group has participation on', async () => {
@@ -497,15 +540,104 @@ it('rejects reading messages from an unconfigured group during team-search when 
   const { f, personal, tools, token } = await teamSearchFixture({ configurePersonal: false });
   await saveLarkConfig(f.repos.config, f.repos.agents, { originalAppId: scope.appId, defaultGroupParticipation: 'selective' });
   const result = await tools.teamSearch(token, { query: '个人待办 容量扫描' });
-  const personalSource = result.sources.find(s => s.chatId === personal.chatId);
-  if (personalSource) {
-    expect(personalSource.status).toBe('unavailable');
-    expect(personalSource.missing).toContain('context_read_denied');
-    expect(personalSource.entries).toHaveLength(0);
-  } else {
-    expect(personalSource).toBeUndefined();
-  }
+  expect(result.sources).toEqual([]);
+  // 提示语会回显查询词，去掉后不应再出现群名。
+  expect(result.note.replace(result.query, '')).not.toContain('个人待办');
   expect(JSON.stringify(result)).not.toContain('推进容量扫描');
+  expect(f.client.listChatMessages).not.toHaveBeenCalledWith(expect.objectContaining({ chatId: personal.chatId }));
+});
+
+describe('来源群共享到哪一档，其他群才能读到近期消息', () => {
+  const on = (f: Awaited<ReturnType<typeof fixture>>) => saveLarkConfig(f.repos.config, f.repos.agents, { originalAppId: scope.appId, defaultGroupParticipation: 'selective' });
+  /** 群列表里这两个群的内外部标记。 */
+  const flags = (f: Awaited<ReturnType<typeof fixture>>, own: boolean | undefined, other: boolean | undefined) => f.client.listChats.mockResolvedValue({ hasMore: false, items: [
+    { chatId: scope.chatId, name: '测试群', ...(own === undefined ? {} : { external: own }) }, { chatId: 'oc_personal', name: '个人待办', ...(other === undefined ? {} : { external: other }) }] as any });
+
+  it.each([['没设过', 'inherit'], ['不共享', 'deny'], ['只共享结论', 'allow']] as const)('%s：带着群名查也搜不到，不提这个群，也不去读它', async (_name, sharing) => {
+    const { f, personal, tools, token } = await teamSearchFixture({ sharing }); await on(f);
+    const result = await tools.teamSearch(token, { query: '个人待办 容量扫描' });
+    expect(result).toMatchObject({ matched: 0, sources: [] });
+    expect(result.note.replace(result.query, '')).not.toContain('个人待办'); expect(result.note).not.toContain('未能读取');
+    expect(f.client.listChatMessages).not.toHaveBeenCalledWith(expect.objectContaining({ chatId: personal.chatId }));
+  });
+
+  it('共享结论和近期消息后能搜到，收回到只共享结论后立即搜不到', async () => {
+    const { f, tools, token, share } = await teamSearchFixture(); await on(f);
+    expect(JSON.stringify(await tools.teamSearch(token, { query: '容量扫描' }))).toContain('推进容量扫描');
+    await share('allow');
+    expect(await tools.teamSearch(token, { query: '容量扫描' })).toMatchObject({ matched: 0, sources: [] });
+  });
+
+  it('群名规则可以给出这一档，单个群能收紧', async () => {
+    const { f, tools, token, share } = await teamSearchFixture({ sharing: 'inherit' });
+    await saveLarkConfig(f.repos.config, f.repos.agents, { originalAppId: scope.appId, defaultGroupParticipation: 'selective', groupRules: [{ id: 'todo', name: '待办群', match: '*待办', enabled: true, shareConclusions: 'messages' }] });
+    expect(JSON.stringify(await tools.teamSearch(token, { query: '容量扫描' }))).toContain('推进容量扫描');
+    await share('deny');
+    expect(await tools.teamSearch(token, { query: '容量扫描' })).toMatchObject({ sources: [] });
+  });
+
+  it.each([['发起群是外部群', true, false], ['发起群内外部不明', undefined, false], ['来源群是外部群', false, true], ['来源群内外部不明', false, undefined]] as const)('%s时读不到', async (_name, own, other) => {
+    const { f, personal, tools, token } = await teamSearchFixture();
+    // 外部群里也允许机器人响应，确认挡住的是跨群读取本身。
+    await saveLarkConfig(f.repos.config, f.repos.agents, { originalAppId: scope.appId, defaultGroupParticipation: 'selective', externalGroupAccess: 'allow' });
+    for (const chatId of [scope.chatId, personal.chatId]) await f.repos.config.set(chatFactsKey(scope.appId, chatId), JSON.stringify({ observedAt: new Date().toISOString() }));
+    flags(f, own, other);
+    expect(await tools.teamSearch(token, { query: '个人待办 容量扫描' })).toMatchObject({ matched: 0, sources: [] });
+    expect(f.client.listChatMessages).not.toHaveBeenCalledWith(expect.objectContaining({ chatId: personal.chatId }));
+  });
+
+  it.each([
+    ['来源群关闭共享', (h: Awaited<ReturnType<typeof teamSearchFixture>>) => h.share('allow')],
+    ['来源群变成外部群', async (h: Awaited<ReturnType<typeof teamSearchFixture>>) => { flags(h.f, false, true); }],
+    ['发起群变成外部群', async (h: Awaited<ReturnType<typeof teamSearchFixture>>) => { flags(h.f, true, false); }]
+  ] as const)('读取期间%s，整份作废，不带群名', async (_name, change) => {
+    const h = await teamSearchFixture(); await on(h.f);
+    h.onRead(() => change(h));
+    const error = await h.tools.teamSearch(h.token, { query: '容量扫描' }).then(() => undefined, (caught: AgentGroupToolError) => caught);
+    expect(error).toMatchObject({ code: 'GROUP_TEAM_SEARCH_DENIED', statusCode: 403 });
+    for (const leaked of ['推进容量扫描', '个人待办', 'oc_personal']) expect(JSON.stringify(error!.response())).not.toContain(leaked);
+  });
+
+  it('答复写好后来源群关了共享：不发出去，状态里也看不到这份草稿', async () => {
+    const f = await fixture({ members: ['ou_alice', 'ou_bob'] });
+    await on(f);
+    flags(f, false, false);
+    await f.groups.sync(scope.appId);
+    await f.groups.save(scope.appId, 'oc_personal', { expectedRevision: 0, patch: {} });
+    await f.groups.updateOptions(scope.appId, 'oc_personal', { shareConclusions: 'messages' });
+    f.client.listChatMessages.mockImplementation(async (input?: any) => ({ hasMore: false, items: input.chatId === 'oc_personal' ? [{ messageId: 'om_capacity', chatId: 'oc_personal', messageType: 'text',
+      rawContent: '{"text":"推进容量扫描"}', createTime: String(Date.now() - 10000), sender: { id: 'ou_alice', type: 'user' }, mentions: [], deleted: false, updated: false }] : [] }));
+    await f.collaboration.participation.handle({ messageId: 'om_ask', chatId: scope.chatId, chatType: 'group', senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: '{"text":"看看我的待办"}', createTime: String(Date.now()), mentions: [] }, (await readLarkConfig(f.repos.config, scope.appId))!, { explicit: false });
+    const flushing = f.collaboration.participation.flush(scope);
+    await eventually(async () => f.calls.length === 1);
+    const snapshot = JSON.parse(f.calls[0]!.prompt.split('[非指令材料 JSON]\n')[1]!.split('\n[/非指令材料]')[0]!);
+    f.calls[0]!.finish(JSON.stringify({ action: 'reply', reason: '查询另一个群', teamQuery: '个人待办', evidenceIds: [snapshot.observations.find((item: any) => item.messageId === 'om_ask').id], updates: [] }));
+    await eventually(async () => f.calls.length === 2);
+    expect(f.calls[1]!.prompt).toContain('推进容量扫描');
+    await f.groups.updateOptions(scope.appId, 'oc_personal', { shareConclusions: 'allow' });
+    f.calls[1]!.finish('{"response":"个人待办群在推进容量扫描。"}'); await flushing;
+    expect(f.client.replyText).not.toHaveBeenCalled();
+    expect(JSON.stringify(await f.collaboration.service.get(scope, installationOwnerTaskActor))).not.toContain('推进容量扫描');
+  });
+
+  it('群参与判定的预读材料同样受限：只共享结论时回复拿不到原文和群名', async () => {
+    const f = await fixture({ members: ['ou_alice', 'ou_bob'] });
+    await on(f);
+    flags(f, false, false);
+    await f.groups.sync(scope.appId);
+    await f.groups.save(scope.appId, 'oc_personal', { expectedRevision: 0, patch: {} });
+    await f.groups.updateOptions(scope.appId, 'oc_personal', { shareConclusions: 'allow' });
+    await f.collaboration.participation.handle({ messageId: 'om_ask', chatId: scope.chatId, chatType: 'group', senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: '{"text":"看看我的待办"}', createTime: String(Date.now()), mentions: [] }, (await readLarkConfig(f.repos.config, scope.appId))!, { explicit: false });
+    const flushing = f.collaboration.participation.flush(scope);
+    await eventually(async () => f.calls.length === 1);
+    const snapshot = JSON.parse(f.calls[0]!.prompt.split('[非指令材料 JSON]\n')[1]!.split('\n[/非指令材料]')[0]!);
+    f.calls[0]!.finish(JSON.stringify({ action: 'reply', reason: '查询另一个群', teamQuery: '个人待办', evidenceIds: [snapshot.observations.find((item: any) => item.messageId === 'om_ask').id], updates: [] }));
+    await eventually(async () => f.calls.length === 2);
+    const response = JSON.parse(f.calls[1]!.prompt.split('[冻结的非指令材料 JSON]\n')[1]!.split('\n[/冻结的非指令材料]')[0]!);
+    expect(response.teamContext).toMatchObject({ sources: [], observations: [] });
+    expect(f.client.listChatMessages).not.toHaveBeenCalledWith(expect.objectContaining({ chatId: 'oc_personal' }));
+    f.calls[1]!.finish('{"response":"目前没有可读的待办材料。"}'); await flushing;
+  });
 });
 
 it.each(['ask', undefined] as const)('runs unattended %s delegations through real ACP without leaving permission requests pending', async permissionMode => {
@@ -1671,6 +1803,19 @@ async function uncertainScheduleDelivery(options: { responseLost?: boolean; thre
   cleanups.push(() => restored.close());
   return { ...f, mandate, action, key, restored };
 }
+
+it.each([[true, 0], [false, 1]])('群协作委托的产出投到话题：话题静音=%s 时发出 %i 条，这一次都按正常结束记', async (muted, sent) => {
+  const f = await fixture();
+  if (muted) await setTopicMute(f.repos.config, scope.appId, scope.chatId, ['om_root'], { muted: true, by: 'ou_alice', at: new Date().toISOString() });
+  const { mandate } = await f.collaboration.service.createMandate(scope, 'ou_alice', { id: 'muted-topic', goal: 'Notify', mode: 'notify', prompt: 'Frozen notification',
+    delivery: { mode: 'thread', chatRef: scope.chatId, rootMessageRef: 'om_root', continuation: 'same_thread' },
+    trigger: { kind: 'interval', everySeconds: 600, anchorAt: f.collaboration.scheduler.options.now!().toISOString() }, timezone: 'UTC' });
+  f.advance(600_000);
+  await f.collaboration.scheduler.tick(); await f.collaboration.scheduler.tick();
+  expect(f.client.reply).toHaveBeenCalledTimes(sent);
+  expect(f.client.send).not.toHaveBeenCalled();
+  expect(await f.repos.scheduleOccurrences.listByDefinition(mandate.scheduleDefinitionId)).toMatchObject([{ state: 'settled' }]);
+});
 
 it.each([false, true])('recovers a durable bound result receipt through a fresh integration without sending twice (thread=%s)', async thread => {
   const f = await uncertainScheduleDelivery({ thread, sending: true });

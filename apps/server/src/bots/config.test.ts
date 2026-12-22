@@ -312,7 +312,7 @@ describe('saveLarkConfig inheritance semantics', () => {
   it('rejects invalid enum values and still normalizes unrelated free-form input', async () => {
     const repository = createRepository();
     await saveLarkConfig(repository, undefined, { appId: 'cli_test', appSecret: 'secret', p2pMode: 'thread', brand: 'lark' });
-    for (const patch of [{ p2pMode: 'bogus' }, { brand: 'wechat' }]) await expect(saveLarkConfig(repository, undefined, { originalAppId: 'cli_test', ...patch } as never)).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
+    for (const patch of [{ p2pMode: 'bogus' }, { colleagueInput: 'ask' }, { brand: 'wechat' }]) await expect(saveLarkConfig(repository, undefined, { originalAppId: 'cli_test', ...patch } as never)).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
     await saveLarkConfig(repository, undefined, {
       originalAppId: 'cli_test', appId: 'cli_test', appSecret: 'secret',
       env: { A: 1 }, startupCommands: ['  '], displayName: '  '

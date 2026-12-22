@@ -12,9 +12,10 @@ const groupKey = (appId: string, chatId: string) => `${groupPrefix}${appId}.${ch
 /** 会话启动时就受约束的标记：策略文件丢失时 Hook 据此拒绝，而不是当作没有约束。 */
 export const roleBoundaryEnvKey = 'dutydeck_role_boundary';
 
-/** 一次操作的内容摘要：确认只对这份内容有效。命令不计工具名，同一条命令换个执行工具仍是同一件事。 */
-export const operationDigest = (operation: OperationContent) => createHash('sha256')
-  .update(JSON.stringify([operation.kind, operation.kind === 'tool' ? operation.name : '', operation.text, operation.cwd])).digest('hex');
+/** 一次操作的内容摘要：确认只对这份内容有效。命令不计工具名，同一条命令换个执行工具仍是同一件事；外部系统的操作还要算上资源和身份。 */
+export const operationDigest = ({ kind, name, text, cwd, external }: OperationContent) => createHash('sha256')
+  .update(JSON.stringify([kind, kind === 'tool' ? name : '', text, cwd,
+    ...(external ? [[external.systemId, external.operation?.id ?? '', [...external.resources].sort(), external.identity.kind, external.identity.openId ?? '']] : [])])).digest('hex');
 
 interface Scope { appId: string; chatId?: string }
 export interface EffectiveBoundary { profiles: RoleProfile[]; rules: ApprovalRule[]; mode: RoleEnforcementMode }
@@ -185,9 +186,9 @@ export function roleBoundaryPrompt(boundary: EffectiveBoundary): string {
       `- 读文件和搜索：${has(profile.tools.read)}；联网：${has(profile.tools.network)}；子 Agent：${has(profile.tools.subagent)}`,
       `- 执行命令：${profile.tools.execute && profile.commands.length ? `只能用 ${profile.commands.join('、')}，不要用子 shell、变量、通配符或包装命令` : '不可以'}`,
       `- 改文件：${profile.tools.edit && profile.writableDirs.length ? `只能在 ${profile.writableDirs.join('、')}` : '不可以'}`,
-      `- MCP 和插件工具：${profile.namedTools.length ? `只能用 ${profile.namedTools.join('、')}` : '不可以'}`
+      `- MCP、插件工具和外部系统：${profile.namedTools.length ? `只能用 ${profile.namedTools.join('、')}` : '不可以'}`
     ].join('\n')),
-    ...(boundary.rules.length ? [`下列操作执行前要由指定的人确认：${boundary.rules.map(rule => `「${rule.category.name}」（${[...rule.commands, ...rule.tools].join('、') || '由插件工具声明'}）`).join('；')}。直接执行即可，Dutydeck 会拦下并替你发确认卡；拦下后结束本轮，批准后会自动继续。`] : [])
+    ...(boundary.rules.length ? [`下列操作执行前要由指定的人确认：${boundary.rules.map(rule => `「${rule.category.name}」（${[...rule.commands, ...rule.tools].join('、') || '由插件声明'}）`).join('；')}。直接执行即可，Dutydeck 会拦下并替你发确认卡；拦下后结束本轮，批准后会自动继续。`] : [])
   ].join('\n');
 }
 

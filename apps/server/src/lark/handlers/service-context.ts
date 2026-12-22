@@ -92,6 +92,7 @@ export interface ButtonServices extends SharedHandlerServices {
   queuedSteerCapabilities: LarkCoordinatorDispatch['queuedSteerCapabilities'];
   refreshResultVerification(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   quotaResumeAction: LarkQuotaResume['action'];
+  suggestionAction: import('../coordinator/suggestions.js').LarkSuggestions['action'];
   relaunchCardAction(action: LarkRelaunchAction, taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   retryInFlight: Set<string>;
   runTurn(task: LarkTask): Promise<void>;

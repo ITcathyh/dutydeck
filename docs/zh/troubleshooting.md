@@ -197,6 +197,7 @@ SIGKILL 无法执行进程内退出处理，所以下一代先根据上一代缺
 - 飞书登录页报重定向地址错误：把 `<webBaseUrl>/api/credential-authorizations/login/callback` 加到该飞书应用的网页登录重定向地址。外部系统报同类错误时，登记 `<webBaseUrl>/api/credential-authorizations/provider/callback`。
 - 提示链接已失效：链接 30 分钟过期、只能用一次，Dutydeck 重启后也会失效。回到原话题让机器人重新执行一次。
 - 提示不是发起请求的人：浏览器登录的是另一个飞书账号，换成自己的账号再打开。
+- **`CREDENTIAL_APPROVAL_REQUIRED`**：这类操作要指定的人确认，没有执行。等确认人在私聊卡片上处理，批准后会自动继续。**`CREDENTIAL_BOUNDARY_DENIED`**：权限档案没有放行这个外部系统或操作，由管理员调整档案。见[权限档案和按类别确认](plugins.md#credential-approvals)。
 
 ### Q28: 提示 Agent 做不到在执行前拦截，或绑定的权限档案不存在？
 - **`ROLE_BOUNDARY_UNENFORCEABLE`**：机器人绑定了权限档案或确认规则，但这个 Agent 拦不住其中要求拦的工具，所以没有启动。换成 Claude Code，或按提示为 Codex 安装并信任拦截 Hook。也可以把「Agent 做不到拦截时」改成仍然启动，此时限制只写在提示词里。各 Agent 的情况见[各 Agent 能拦下什么](agents.md#role-enforcement)。

@@ -17,7 +17,7 @@ export const forget: CallbackHandler = async (ctx, { workflow, operatorOpenId, c
     if (!config?.listening) return { type: 'warning', content: '机器人已停用，无法删除记忆。' };
     if (!larkMemoryEnabled(config)) return { type: 'warning', content: '本机器人已关闭会话记忆。' };
     const turn = await ctx.memory.turn(turnSessionId, turnTaskId);
-    if (!turn) return { type: 'warning', content: `这张卡片的记忆记录已过期（每个会话只保留最近 ${larkMemoryLimits.turnsPerSession} 轮），请发送 /memory 查看，再用 /forget <编号> 删除。` };
+    if (!turn) return { type: 'warning', content: `这张卡片的记忆记录已过期（每个会话只保留最近 ${larkMemoryLimits.turnsPerSession} 轮）或不再可用，请发送 /memory 查看，再用 /forget <编号> 删除。` };
     if (turn.record.appId !== config.appId || turn.record.chatId !== context.chatId
       || ![...turn.injected, ...turn.written].some(entry => entry.id === memoryId)) {
       return { type: 'warning', content: '这条记忆不属于本卡片对应的任务，请发送 /memory 查看。' };

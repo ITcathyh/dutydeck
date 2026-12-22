@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError } from '@dutydeck/shared';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import { larkMemoryScope } from '../../memory/scope.js';
 import { LarkMemoryStore } from '../../memory/store.js';
 import { registerLarkMemoryTurnRoutes } from './turn-routes.js';
@@ -34,7 +35,7 @@ async function setup(options: { deny?: boolean } = {}) {
   const written = await store.add(groups, { content: '部署脚本在 scripts/deploy.sh', source: 'extraction', taskId: 'task_new', chatId: 'oc_group' });
   // 另一会话的记录不能从这个会话的详情里看到或删掉。
   await store.recordTurn(groups, { taskId: 'task_none', sessionId: 'ses_other', injected: [used.id] });
-  return { app, store, authorize, used, written };
+  return { app, repos, store, authorize, used, written };
 }
 
 describe('Web task detail memory routes', () => {
@@ -47,6 +48,15 @@ describe('Web task detail memory routes', () => {
     expect(turns[0]).toMatchObject({ taskId: 'task_pg', shared: false, perGroup: true, injected: [{ id: own.id }] });
     const shared = (await app.inject({ method: 'GET', url: '/api/sessions/ses_1/memory' })).json().turns[0];
     expect(shared).not.toHaveProperty('perGroup');
+  });
+
+  it('hides and protects shared memories of earlier turns once the group is marked external', async () => {
+    const { app, repos, store, used } = await setup();
+    await repos.config.set(chatFactsKey('cli_bot', 'oc_group'), JSON.stringify({ external: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    expect((await app.inject({ method: 'GET', url: '/api/sessions/ses_1/memory' })).json()).toEqual({ turns: [] });
+    const removed = await app.inject({ method: 'DELETE', url: `/api/sessions/ses_1/memory/task_new/entries/${used.id}` });
+    expect(removed.statusCode).toBe(404);
+    expect((await store.list(groups)).map(entry => entry.id)).toContain(used.id);
   });
 
   it('lists the memories each turn used and wrote, newest first, skipping turns of other sessions', async () => {

@@ -20,6 +20,8 @@ const catchUp = 3 * day;
 const resendWindow = 50 * minute;
 const groupGap = 5 * day;
 const closedDays = 90;
+/** 一次最多私信这么多人，其余的排到之后几周：积压很多时，第一次不会同时打扰所有人。 */
+const maxDirectPeople = 10;
 const maxDirectEntries = 6, maxGroupEntries = 8, maxListed = 8;
 const cardRetention = 90 * day;
 
@@ -38,6 +40,8 @@ export interface FollowupChannel {
   authorized(scope: CollaborationScope, openId: string): Promise<boolean>;
   /** 已经确认是内部群；外部群和还没查清的群都返回 false。 */
   internal(scope: CollaborationScope): Promise<boolean>;
+  /** 这个话题（根消息编号）是不是被静音了：静音时不主动发收尾卡。 */
+  topicMuted(scope: CollaborationScope, topicId: string): Promise<boolean>;
   chatName(scope: CollaborationScope): Promise<string | undefined>;
   personName(appId: string, openId: string): Promise<string | undefined>;
   send(card: FollowupCard): Promise<{ messageId: string }>;
@@ -262,7 +266,7 @@ export class FollowupPatrols {
     const owned = new Map(findings.flatMap(finding => { const openId = finding.kind === 'signal' ? undefined : this.ownerOf(settings, finding.item?.owner); return openId ? [[finding, openId] as const] : []; }));
     const people = [...new Set(owned.values())];
     const members = new Map(await mapLimit(people, 4, async openId => [openId, await this.channel.authorized(scope, openId)] as const));
-    const directs = new Map<string, { openId: string; name?: string; findings: FollowupFinding[]; more: number }>();
+    const directs = new Map<string, { openId: string; name?: string; findings: FollowupFinding[]; more: number; since: number }>();
     const entries: FollowupFinding[] = [], silent: FollowupListed[] = [], undelivered: FollowupListed[] = [];
     let mutedCount = 0, waiting = 0;
     for (const finding of findings) {
@@ -283,17 +287,21 @@ export class FollowupPatrols {
         continue;
       }
       if (now < next) { waiting++; continue; }
-      const direct = directs.get(openId) ?? { openId, ...(owner ? { name: owner } : {}), findings: [], more: 0 };
+      const direct = directs.get(openId) ?? { openId, ...(owner ? { name: owner } : {}), findings: [], more: 0, since: Infinity };
       if (direct.findings.length < maxDirectEntries) direct.findings.push(finding); else direct.more++;
+      direct.since = Math.min(direct.since, track?.remindedAt ? Date.parse(track.remindedAt) : 0);
       directs.set(openId, direct);
     }
+    // 没提醒过的人排在前面，其次是最久没提醒的；同样情况下保持事项的先后。
+    const queue = [...directs.values()].sort((a, b) => a.since - b.since), later = queue.slice(maxDirectPeople);
     const count = (check: (finding: FollowupFinding) => boolean) => findings.filter(check).length;
     const parts = [[count(item => item.staleForDays !== undefined || item.overdueDays !== undefined), '条很久没更新或已过期'], [count(item => item.missing.length > 0), '条信息不全'], [count(item => item.kind === 'signal'), '类问题反复出现却没有待办'], [count(item => item.kind === 'reopen'), '条关闭后又出现']] as const;
     const personal = [...directs.values()].reduce((sum, item) => sum + item.findings.length + item.more, 0) + waiting;
     const lead = [`这次共有 ${findings.length} 条需要跟进：${parts.filter(([value]) => value).map(([value, label]) => `${value} ${label}`).join('，')}。`,
       ...(personal ? [`其中 ${personal} 条由负责人在私信里处理，不在这里列出。`] : []),
+      ...(later.length ? [`一次最多私信 ${maxDirectPeople} 人，另外 ${later.length} 人排到之后几周。`] : []),
       ...(data.complete ? [] : ['来源这次没有读全，所以没有判断「反复出现」和「关闭后又出现」。'])];
-    return { tracks, directs: [...directs.values()], waiting, group: { title: '待办巡检汇总', lead, writable: source.option.writable, ...(data.priorities ? { priorities: data.priorities } : {}),
+    return { tracks, directs: queue.slice(0, maxDirectPeople), later: later.length, waiting, group: { title: '待办巡检汇总', lead, writable: source.option.writable, ...(data.priorities ? { priorities: data.priorities } : {}),
       entries: entries.slice(0, maxGroupEntries).map((finding, index) => this.entry(finding, index)), print: findings.filter(finding => !this.current(tracks.get(finding.key), finding)?.muted).map(finding => this.print(finding)).sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1),
       silent, mutedCount, undelivered: [...undelivered, ...entries.slice(maxGroupEntries).map(finding => ({ key: finding.key, title: finding.title, ...(finding.url ? { url: finding.url } : {}), note: '还没有人负责' }))] } };
   }
@@ -325,7 +333,7 @@ export class FollowupPatrols {
       tail: direct.more ? [`还有 ${direct.more} 条没有列出，下次继续。`] : [] });
   }
   private async previewCard(patrol: FollowupPatrol, source: FollowupSource, plan: Awaited<ReturnType<FollowupPatrols['plan']>>, findings: FollowupFinding[], run: string) {
-    const { group, directs } = plan, { settings, scope } = patrol, week = '一二三四五六日'[settings.weekday - 1];
+    const { group, directs, later } = plan, { settings, scope } = patrol, week = '一二三四五六日'[settings.weekday - 1];
     const chat = await this.channel.chatName(scope).catch(() => undefined) ?? '所选的群';
     const line = (finding: FollowupFinding) => `- ${plainText(finding.title, 60)}：${this.entry(finding, 0).reasons.join('')}`;
     return this.card(patrol, 'preview', run, { to: { openId: settings.responsible.openId }, title: '待办巡检预览', writable: false, entries: [],
@@ -336,8 +344,8 @@ export class FollowupPatrols {
         ...(source.option.note ? [source.option.note] : []),
         ...(findings.length ? group.lead.slice(0, 1) : ['现在没有发现需要跟进的事。'])],
       tail: [
-        ...directs.slice(0, 10).map(direct => `**会私信 ${plainText(direct.name ?? '负责人', 40)}（${direct.findings.length + direct.more} 条）**\n${direct.findings.slice(0, 3).map(line).join('\n')}${direct.findings.length + direct.more > 3 ? '\n- …' : ''}`),
-        ...(directs.length > 10 ? [`另外还会私信 ${directs.length - 10} 人。`] : []),
+        ...directs.map(direct => `**会私信 ${plainText(direct.name ?? '负责人', 40)}（${direct.findings.length + direct.more} 条）**\n${direct.findings.slice(0, 3).map(line).join('\n')}${direct.findings.length + direct.more > 3 ? '\n- …' : ''}`),
+        ...(later ? [`一次最多私信 ${maxDirectPeople} 人，另外 ${later} 人排到之后几周。`] : []),
         ...(group.entries.length ? [`**会在群里请人认领**\n${group.entries.map(entry => `- ${plainText(entry.title, 60)}：${entry.reasons.join('')}`).join('\n')}`] : []),
         ...this.lists(group)
       ] });
@@ -603,12 +611,13 @@ export class FollowupPatrols {
   async canPropose(scope: CollaborationScope) { return Boolean(await this.closingPatrol(scope)); }
 
   /** Agent 提交候选：发一张卡让人决定记不记；同一话题里同一件事只问一次。 */
-  async propose(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string }) {
+  async propose(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string; /** 所在话题的根消息或话题 ID，用来查静音。 */ topic?: string }) {
     const patrol = await this.closingPatrol(scope);
     if (!patrol) throw new RuntimeError('FOLLOWUP_CLOSING_UNAVAILABLE', '这个群没有开始运行的待办巡检，或机器人有多个巡检、不知道该记到哪一个。没有记录，请在回复里列出这些后续事项。', 409);
     const source = this.options.sources.resolve(patrol.settings.source, patrol.scope);
     if (!source.option.writable) throw new RuntimeError('FOLLOWUP_READ_ONLY', `「${source.option.name}」没有开放写入，没有记录。请在回复里列出这些后续事项。`, 409);
     if (items.some(item => item.dueDate && !isDate(item.dueDate))) throw invalid('日期不存在。');
+    if (origin.topic && await this.channel.topicMuted(scope, origin.topic)) throw new RuntimeError('FOLLOWUP_TOPIC_MUTED', '本话题已被静音，没有发确认卡，也没有记录。请在回复里列出这些后续事项。', 409);
     const asked = items.map(item => ({ item, id: jsonSha256([scope.chatId, origin.sessionId, normalized(item.title)]).slice(0, 40) }));
     const fresh: typeof asked = [];
     for (const candidate of asked) if (await this.store.ask(scope, candidate.id, this.iso())) fresh.push(candidate);

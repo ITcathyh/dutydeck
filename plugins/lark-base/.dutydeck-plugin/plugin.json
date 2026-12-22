@@ -1,0 +1,54 @@
+{
+  "name": "lark-base",
+  "version": "0.1.0",
+  "description": "飞书多维表格：按预设身份读取、新增和修改记录，并作为待办巡检的来源。通过本机已登录的 lark-cli 执行。",
+  "apiVersion": 1,
+  "providers": "index.mjs",
+  "credentialProviders": {
+    "base": {
+      "displayName": "飞书多维表格",
+      "description": "读取、新增或修改管理员配置好的多维表格记录时使用，必须加 --hosted。先运行 credential run lark-base/base --hosted -- base help 看全部写法，再用 base fields 看字段。",
+      "identity": "bot",
+      "env": ["LARK_BASE_CONTEXT"],
+      "operations": {
+        "read": { "label": "读取记录", "kind": "read" },
+        "create": { "label": "新增记录", "kind": "write" },
+        "update": { "label": "修改记录", "kind": "write" },
+        "delete": { "label": "删除记录", "kind": "restricted" },
+        "schema": { "label": "修改字段", "kind": "restricted" }
+      }
+    }
+  },
+  "bindingConfig": {
+    "base_token": { "type": "string", "required": true, "min": 1, "description": "多维表格的 token，即地址里 /base/ 后面那一段。放在知识库里的表格，要填表格自己的 token，不是知识库节点的。" },
+    "table_id": { "type": "string", "required": true, "min": 1, "description": "待办所在数据表的 ID，以 tbl 开头。" },
+    "title_field": { "type": "string", "required": true, "min": 1, "description": "标题字段：字段名或字段 ID。字段 ID 改名后仍有效。" },
+    "status_field": { "type": "string", "required": true, "min": 1, "description": "状态字段，单选或文本。" },
+    "open_values": { "type": "string_list", "required": true, "min": 1, "description": "表示「未完成」的状态取值。新增和重新打开时写第一个。" },
+    "done_values": { "type": "string_list", "required": true, "min": 1, "description": "表示「已完成」的状态取值。标记完成时写第一个。" },
+    "cancelled_values": { "type": "string_list", "description": "表示「不做了」的状态取值，标记不做时写第一个。不填就不能在卡片上标记不做。" },
+    "owner_field": { "type": "string", "description": "负责人字段，人员类型。" },
+    "due_field": { "type": "string", "description": "预计完成日字段，日期类型。" },
+    "priority_field": { "type": "string", "description": "优先级字段，单选或文本。填了就要同时填 priorities。" },
+    "priorities": { "type": "string_list", "description": "优先级的全部取值，从高到低。" },
+    "description_field": { "type": "string", "description": "说明字段，多行文本。操作记录追加在这里，不覆盖原内容。不填时只能读取，不能通过待办巡检写入。" },
+    "updated_field": { "type": "string", "description": "更新时间字段，「最后更新时间」或日期类型。不填就不能判断很久没更新。" },
+    "closed_field": { "type": "string", "description": "关闭时间字段，日期类型。" },
+    "url_field": { "type": "string", "description": "链接字段。不填时用 table_url 拼出记录地址。" },
+    "requester_field": { "type": "string", "description": "提出人字段，人员类型。没有这个字段时不填，提出人会写进说明。" },
+    "signal_keys_field": { "type": "string", "description": "待办表里记录「对应哪些信号」的字段，文本或多选。用来判断反复出现的信号有没有待办。" },
+    "signal_table_id": { "type": "string", "description": "反复出现的信号所在的数据表 ID，可以和 table_id 相同。不填就不统计信号。" },
+    "signal_base_token": { "type": "string", "description": "信号所在多维表格的 token。和 base_token 相同时不填。" },
+    "signal_group_field": { "type": "string", "description": "信号表里用来分组计数的字段，例如报警名称。" },
+    "signal_time_field": { "type": "string", "description": "信号表里的发生时间字段，日期或创建时间类型。" },
+    "signal_title_field": { "type": "string", "description": "信号表里给人看的标题字段。不填时用分组字段的值。" },
+    "table_url": { "type": "string", "description": "在浏览器里打开这张多维表格的地址，不含 ? 后面的部分，用来生成记录链接。" },
+    "read_as": { "type": "string", "enum": ["bot", "owner"], "default": "bot", "description": "待办巡检读取表格用谁的身份：bot 是机器人应用，owner 是机器主人。" },
+    "bot_config_dir": { "type": "string", "description": "lark-cli 里机器人应用的配置目录，绝对路径。必须是接入 Dutydeck 的同一个飞书应用，人员编号靠它换算。" },
+    "bot_profile": { "type": "string", "description": "lark-cli 里机器人应用的 profile 名。和 bot_config_dir 至少填一个。" },
+    "owner_config_dir": { "type": "string", "description": "机器主人登录 lark-cli 用的配置目录，绝对路径。不填时用 lark-cli 的默认目录。" },
+    "owner_profile": { "type": "string", "description": "机器主人登录 lark-cli 用的 profile 名。不填时用默认 profile。" },
+    "cli_path": { "type": "string", "description": "lark-cli 的绝对路径。不填时从服务的 PATH 里找。" }
+  },
+  "permissions": { "effects": ["read", "external_write"] }
+}
