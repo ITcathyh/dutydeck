@@ -81,4 +81,3 @@ export class NodeDispatchLedger {
     return this.outcome(entry);
   }
 }
-
