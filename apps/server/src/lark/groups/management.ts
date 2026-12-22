@@ -123,6 +123,24 @@ export class LarkGroupManager {
     return effective.access.mode !== 'disabled' && effective.groupTools.read.allowed;
   }
 
+  /** chat 是刚从平台读到的群列表条目。平台和本地记录有一个说是外部群就按外部群，都没说就是不明。 */
+  private async listedChatFacts(appId: string, chat: LarkChat): Promise<LarkChatFacts> {
+    const known = await readChatFacts(this.repos.config, appId, chat.chatId);
+    const external = chat.external || known?.external ? true : chat.external ?? known?.external;
+    return { name: chat.name, ...(external === undefined ? {} : { external }), ...(chat.chatMode === 'p2p' || known?.p2p ? { p2p: true as const } : {}), observedAt: this.now().toISOString() };
+  }
+  /** 其他群能不能读这个群的近期消息和跟进事项：群里允许读取上下文，而且共享开到了这一档。 */
+  async messagesShared(appId: string, chat: LarkChat): Promise<boolean> {
+    if (!await this.contextReadAllowed(appId, chat.chatId)) return false;
+    const config = await readLarkConfig(this.repos.config, appId), facts = await this.listedChatFacts(appId, chat);
+    return Boolean(config) && conclusionSharing(matchGroupRule(config!, facts).rule, await readGroupOptions(this.repos.config, appId, chat.chatId), facts).messages;
+  }
+  /** 这个群里能不能读其他群：只有确认是内部群才行。 */
+  async mayReadOtherGroups(appId: string, chat: LarkChat): Promise<boolean> {
+    const facts = await this.listedChatFacts(appId, chat);
+    return facts.external === false && !facts.p2p;
+  }
+
   /** A Bot-wide participation default authorizes inherited setup in verified joined groups. */
   async ensureParticipationGroup(appId: string, chatId: string): Promise<void> {
     const key = JSON.stringify([appId, chatId]);

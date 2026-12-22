@@ -1029,7 +1029,7 @@ describe('early participation admission and on-demand team reads', () => {
     const h = await harness();
     const listChats = vi.fn(async () => ({ items: Array.from({ length: 100 }, (_, i) => ({ chatId: `oc_${i}`, name: `群${i}`, external: false })), hasMore: false }));
     const remote = vi.fn(async () => ({ items: [], hasMore: false }));
-    const reader = new LarkTeamContextReader({ repository: h.repository, readConfig: async () => ({ ...config, groupToolsEnabled: true }), serviceFor: () => ({ listChats, listChatMessages: remote }), canRead: async () => true });
+    const reader = new LarkTeamContextReader({ repository: h.repository, readConfig: async () => ({ ...config, groupToolsEnabled: true }), serviceFor: () => ({ listChats, listChatMessages: remote }), canRead: async () => true, canSearch: async () => true });
     h.options.readTeamContext = (target, query) => reader.read(target, query);
     const observations = vi.spyOn(h.repository, 'listObservations'), followups = vi.spyOn(h.repository, 'listFollowups');
     h.decide.mockResolvedValue({ ...silent(), teamQuery: 'even an ignored silent query' });

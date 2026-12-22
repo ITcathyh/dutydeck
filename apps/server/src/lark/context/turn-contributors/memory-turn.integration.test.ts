@@ -19,6 +19,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../../bots/config.js';
+import { chatFactsKey } from '../../../bots/group-facts.js';
 import type { LarkMessageEvent } from '../../listener/listener.js';
 import { larkMemoryScope } from '../../../memory/scope.js';
 import { LarkMemoryStore } from '../../../memory/store.js';
@@ -197,6 +198,16 @@ describe('memory of each turn', () => {
     expect(JSON.stringify(redraw.elements)).toContain('工作已完成');
 
     expect(await h.coordinator.handleAction(value, 'ou_alice', context)).toMatchObject({ type: 'warning', content: `记忆 ${first} 已经删除过了。` });
+  });
+
+  it('refuses to delete a shared memory from an old card after the group is marked external', async () => {
+    const h = await harness({ allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }] });
+    const id = await h.remember('om_r1', '回复统一用中文');
+    const result = await h.runTask('om_task', '帮我看看这个接口');
+    await h.repos.config.set(chatFactsKey(h.config.appId, 'oc_group'), JSON.stringify({ external: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    expect(await h.coordinator.handleAction({ dutydeck_memory_forget: id, task_id: result.runtimeTaskId, session_id: result.sessionId }, 'ou_alice', { messageId: result.messageId, chatId: 'oc_group' }))
+      .toMatchObject({ type: 'warning', content: expect.stringContaining('不再可用') });
+    expect((await h.memoryStore.list(groupPool)).map(entry => entry.id)).toEqual([id]);
   });
 
   it('keeps the result card free of memory details even when many memories were used', async () => {

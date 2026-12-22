@@ -71,7 +71,7 @@ describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
   });
 });
 
-describe('本群结论能不能被其他群引用', () => {
+describe('其他群能看到本群的什么', () => {
   const allow = rule({ shareConclusions: 'allow' }), deny = rule({ shareConclusions: 'deny' });
   it.each([
     ['都没设：不共享', undefined, {}, facts(), false, 'bot'],
@@ -84,7 +84,17 @@ describe('本群结论能不能被其他群引用', () => {
     ['没确认内外部时不共享', undefined, { shareConclusions: 'allow' as const }, facts({ external: undefined }), false, 'group'],
     ['没读到过时不共享', undefined, { shareConclusions: 'allow' as const }, undefined, false, 'group']
   ])('%s', (_name, matched, options, known, shared, source) => {
-    expect(conclusionSharing(matched, options, known)).toMatchObject({ shared, source });
+    // 旧值 allow 只共享结论，不带近期消息。
+    expect(conclusionSharing(matched, options, known)).toMatchObject({ shared, messages: false, source });
+  });
+  it.each([
+    ['规则给出', rule({ shareConclusions: 'messages' }), {}, facts(), true, true],
+    ['本群单独打开', undefined, { shareConclusions: 'messages' as const }, facts(), true, true],
+    ['本群收紧到只共享结论', rule({ shareConclusions: 'messages' }), { shareConclusions: 'allow' as const }, facts(), true, false],
+    ['外部群', undefined, { shareConclusions: 'messages' as const }, facts({ external: true }), false, false],
+    ['没确认内外部', undefined, { shareConclusions: 'messages' as const }, facts({ external: undefined }), false, false]
+  ])('结论和近期消息都共享：%s', (_name, matched, options, known, shared, messages) => {
+    expect(conclusionSharing(matched, options, known)).toMatchObject({ shared, messages });
   });
 });
 

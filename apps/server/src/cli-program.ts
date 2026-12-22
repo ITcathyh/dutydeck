@@ -853,7 +853,8 @@ and reasoningOverride also accept inherit, clear or a plain value. roleChanges a
 principal ids from \`group members\`. scenarios takes {"<pack id>":{"enabled":true,"params":{...}}} or
 {"<pack id>":null}; params may list only the keys to change. Packs and their params are listed by \`group show\`.
 externalAccess overrides the bot's externalGroupAccess for this group. shareConclusions=allow lets other
-groups of the same bot look up conclusions of this group (off by default, never for external groups);
+groups of the same bot look up conclusions of this group; messages also lets them search its recent
+messages and follow-ups; deny (the default) shares nothing, and external groups never share.
 inherit follows the name rule. ruleChoices takes
 {"<item>":"own|rule|auto"}: own ignores the name rule, rule ignores the group's own value, auto uses the
 group's value when it has one. Items: participation, instructions, maxProactivePerHour, maxDecisionsPerHour,

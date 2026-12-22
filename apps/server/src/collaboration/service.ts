@@ -26,6 +26,8 @@ const updateMandateSchema = z.object({
 }).strict().refine(value => Object.keys(value).length > 1, 'A change is required');
 type PreparedCreateMandate = z.infer<typeof createMandateSchema> & { requesterId: string; delivery: CreateScheduleDefinitionInput['delivery'] };
 const bindingSchema = z.object({ kind: z.literal('collaboration'), mandateId: text, mandateRevision: z.number().int().positive(), executionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(), scope: z.object({ appId: text, chatId: text }).strict() }).strict();
+const withoutMemory = <T extends Record<string, unknown>>(snapshot: T): T => Array.isArray(snapshot.observations)
+  ? { ...snapshot, observations: snapshot.observations.filter(item => item?.source !== 'lark.memory') } : snapshot;
 export function scheduleMandateBinding(schedule: ScheduleDefinition) {
   if (schedule.sourceNamespace !== 'collaboration') return undefined;
   try { return bindingSchema.parse(JSON.parse(schedule.payloadRef)); } catch { return undefined; }
@@ -74,8 +76,15 @@ export class CollaborationService {
     // 默认 50 条的判定历史几小时后就只剩它们，真正的判定看不见了。闸门记录保留：
     // 那一条写着「为什么不再出声」，正是操作者要看的。
     const [snapshot, followups, records, allDecisions, allActions, activities, feedback, duty] = await Promise.all([repo.snapshot(scope), repo.listFollowups(scope), repo.listMandates(scope), repo.listDecisions(scope, DECISION_WINDOW_LIMIT), repo.listActions(scope, DECISION_WINDOW_LIMIT), repo.listActivities(scope), repo.listFeedback(scope), repo.getDuty(scope)]);
-    const decisions = allDecisions.filter(item => !isBotTurnRecord(item)).slice(0, 50);
-    const actions = markTruncated(allActions.slice(0, 50), allActions.length > 50 || allActions.truncated === true);
+    // 判定当时冻结的其他群原文不随状态返回，据此写好却没发出去的答复也一样：来源群之后可能关了共享。
+    // 回放直接读仓储，并重新核对权限。当时冻结的群记忆同样不返回：群可能已经确认是外部群，不能再看各群共用的记忆。
+    const decisions = allDecisions.filter(item => !isBotTurnRecord(item)).slice(0, 50).map(item => {
+      const { teamContext, ...inputSnapshot } = withoutMemory(item.inputSnapshot);
+      if (!teamContext) return { ...item, inputSnapshot };
+      const { response, ...decision } = item;
+      return { ...decision, inputSnapshot, ...(item.status === 'sent' && response !== undefined ? { response } : {}) };
+    });
+    const actions = markTruncated(allActions.slice(0, 50).map(item => item.payload.snapshot ? { ...item, payload: { ...item.payload, snapshot: withoutMemory(item.payload.snapshot as Record<string, unknown>) } } : item), allActions.length > 50 || allActions.truncated === true);
     const mandates = await Promise.all(records.map(async mandate => {
       const [schedule, watermark] = await Promise.all([
         this.repositories.scheduleDefinitions.get(mandate.scheduleDefinitionId),

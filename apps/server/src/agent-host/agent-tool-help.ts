@@ -62,7 +62,7 @@ export const groupToolsHelp = (allowSend: boolean, command = 'dutydeck') => `${b
 - ${command} group messages --limit 20 [--after <cursor>] [--since <时间> --until <时间>] [--query '<关键词>']
 - ${command} group message <om_* message_id>
 - ${command} history list [--since <时间>] [--until <时间>] [--query '<关键词>'] [--limit 20]、${command} history show <taskId>：本聊天以前的任务请求与最终回答
-- （仅群聊）${command} group team-search '<关键词>'：检索同一机器人所在其他群的相关消息
+- （仅群聊）${command} group team-search '<关键词>'：检索同一机器人所在、并且共享了近期消息的其他群
 ${allowSend ? `- ${command} group send-file <path> [--reply-to <message_id> [--in-thread]] [--idempotency-key <key>] [--image]：文件须在本会话工作目录内，或 $TMPDIR/dutydeck-artifacts/<会话 ID>/ 下（会话 ID 见 group self）；不带 key 时只在本轮内去重` : ''}
 - ${command} group wait --after <cursor> [--timeout-ms 15000]
 ${allowSend ? `- ${command} group send <内容> [--to <Agent/成员名称、appId 或 openId>] [--reply-to <message_id> [--in-thread]] [--idempotency-key <key>]` : '- 当前机器人配置为只读：不要调用 group send。'}
@@ -72,7 +72,7 @@ ${allowSend ? `- ${command} group send <内容> [--to <Agent/成员名称、appI
 - messages 返回的消息列表中，合并转发（merge_forward）消息只显示占位提示和 message_id，不会自动展开。如需查看转发的具体内容，请调用 ${command} group message <message_id> 按 message_id 拉取。
 - 要翻较早的讨论，用 --since/--until 限定时间，再用 --query 过滤；结果带 truncated=true 时表示只扫描了 500 条，没扫到的部分不能推断为不存在。
 - 用户问以前、上次、之前讨论过的结论时，先用 history list --query '<关键词>' 找到本聊天以前的任务，再用 history show <taskId> 读原文；没找到时说明查过的时间和关键词，不要断定没讨论过。
-- 用户问其他群、别的群的信息时，用 group team-search '<关键词>'；仅开启了群参与的群可用，只返回和关键词有字面重合的条目，未能读取的来源不能推断成不存在。
+- 用户问其他群、别的群的信息时，用 group team-search '<关键词>'；仅开启了群参与的群可用，只查共享了近期消息的群，只返回和关键词有字面重合的条目；没查到不能推断成不存在。
 - ${allowSend ? `需要其他 Agent 协助时先调用 peers 或 bots；返回的机器人中，带 agentId 字段的是本 Dutydeck 实例管理的可协作 Agent，不带 agentId 的是群内其他机器人。需要 @群内人类用户时先调用 members。单次 Agent 交接用 group handoff，收到任务后用 group reply-agent；普通 send --to 只用于独立消息或人类目标；名称重名时使用 appId 或 openId，不要臆测。
 - 发送前先判断消息归属：正常最终答复直接输出，由运行时按会话设置交付；不要普通 send 再发一次。独立发送且需延续指定消息时，使用 send --reply-to <该消息的 om_* messageId> --in-thread；独立公告、新任务或不应归入原讨论的内容，使用 send 且不要传 --reply-to/--in-thread。不要因为“能回复”就机械回复，也不要把 omt_* threadId 当作 reply-to。
 - 示例：独立通知补充指定话题：${command} group send '发布窗口延长十分钟' --reply-to om_xxx --in-thread；另起消息：${command} group send '发布窗口已开启'。

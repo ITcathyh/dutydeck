@@ -181,11 +181,12 @@ function RuleEditor({ appId, rule, scenarios, members, onChange }: {
         {limit('maxProactivePerHour', '每小时主动发言上限', 60)}
         {limit('maxDecisionsPerHour', '每小时判定上限', 500)}
       </div>
-      <Field label="允许其他群引用这些群的结论" hint="打开后，同一个机器人在其他群里能查到这些群已完成任务的结论、日期和群名。外部群不会共享；单个群可以在群聊页另设。">
+      <Field label="向其他群共享这些群的内容" hint="只共享结论：同一个机器人在其他群里能查到这些群已完成任务的结论、日期和群名。加上近期消息：还能搜到这些群最近的聊天原文和跟进事项。外部群不会共享；单个群可以在群聊页另设。">
         <Select value={rule.shareConclusions ?? ''} onChange={event => onChange({ shareConclusions: (event.target.value || undefined) as LarkGroupRule['shareConclusions'] })}>
           <option value="">不设置</option>
-          <option value="allow">允许</option>
-          <option value="deny">不允许</option>
+          <option value="deny">不共享</option>
+          <option value="allow">只共享结论</option>
+          <option value="messages">共享结论和近期消息</option>
         </Select>
       </Field>
       {(scenarios.length > 0 || missing.length > 0) && <fieldset className="space-y-3 border-t border-subtle pt-3">

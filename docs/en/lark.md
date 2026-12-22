@@ -301,7 +301,7 @@ Only an `injected` receipt means the content entered the currently running turn.
 
 After `/repair` attempts publication, a failed request or result check shows “发布结果待确认” (publication outcome unconfirmed), rather than claiming nothing was published. Check that version on the open platform before repeating `/repair`. A failure before publication was submitted is stated separately. Once execution has produced a result, a failure to update the result card does not rewrite it as “not published” or trigger another publication.
 
-`/remember` and `/memory` manage Dutydeck's session memory, pooled by `groupMemoryScope`. Claude Code's own auto memory is stored per working directory, not per group; to keep it from carrying over between groups, set "Claude 自带记忆（群聊）" (Claude auto memory in group chats) to off in the memory section of bot settings (`dutydeck settings bot set <appId> claudeAutoMemory=off`). It applies only to Claude Code sessions in group chats; see [features.md](features.md) for the scope and precedence.
+`/remember` and `/memory` manage Dutydeck's session memory, pooled by `groupMemoryScope`. A confirmed external group ignores that setting: it only ever uses its own memory, cannot see memory shared between groups, and nothing it saves reaches other groups. Claude Code's own auto memory is stored per working directory, not per group; to keep it from carrying over between groups, set "Claude 自带记忆（群聊）" (Claude auto memory in group chats) to off in the memory section of bot settings (`dutydeck settings bot set <appId> claudeAutoMemory=off`). It applies only to Claude Code sessions in group chats; see [features.md](features.md) for the scope and precedence.
 
 You can also ask the Agent in plain language. It uses `dutydeck agent --turn "$TURN" session resume [--id ID]` or `dutydeck agent --turn "$TURN" session fork [--task TASK]`, then posts a confirmation card before making changes. Failed restoration explains the reason and suggests `/new --handoff`. When restoring a task that has not yet started, launch options are re-checked against the requester's current permissions before creating the session.
 
@@ -429,7 +429,7 @@ Muting affects only that topic. It never expires and survives restarts and `/new
 **Group name rules** apply the same settings to many groups. Add them in Web under "机器人管理 → 外部群与群名规则" (bot management, external groups and name rules). For example, set every `oncall-*` group to selective participation with the same group instructions.
 
 - The pattern must match the whole group name, ignoring case. `*` stands for any characters; regular expressions are not supported. While you type, the editor shows how many groups match and the first few names.
-- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, how colleagues' messages are handled while a task runs, scenario packs, and [whether other groups may use the conclusions](#past-conclusions). Items it leaves out are unaffected.
+- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, how colleagues' messages are handled while a task runs, scenario packs, and [what is shared with other groups](#past-conclusions). Items it leaves out are unaffected.
 - Each item is taken from the group's own setting, then the rule, then the bot default. Editing a rule changes all matched groups at once. In group management you can choose "不用规则" (ignore the rule) or "总是用规则" (always use the rule) per item.
 - An hourly limit equal to its default (6 or 60) counts as not set by the group. To pin the default, choose "不用规则" for that item.
 - A renamed group is matched again within an hour; "同步群聊" (sync groups) on the groups page applies it immediately.
@@ -448,7 +448,15 @@ Muting affects only that topic. It never expires and survives restarts and `/new
 
 When a similar problem was handled in another group, ask the bot, for example "how did we fix the payment timeout before?". The Agent runs `dutydeck agent history recall 'payment timeout'` to search the final conclusions of earlier tasks and gets the date, group name, original question and conclusion. Only the final answers of completed group tasks are searched. Chat messages and private-chat tasks are not.
 
-**Sharing is off by default.** A group's conclusions can be found only in that group. To let other groups find them, an administrator sets "允许其他群引用本群结论" (allow other groups to use this group's conclusions) in group management on the Web, or runs `dutydeck settings group set <chat-id> shareConclusions=allow`. A group name rule can turn it on for many groups, and a single group can still override it. Nothing said in the group can turn it on.
+**Sharing is off by default.** A group's content can be found only in that group. An administrator sets "向其他群共享本群内容" (share this group's content with other groups) in group management on the Web, or runs `dutydeck settings group set <chat-id> shareConclusions=<value>`. A group name rule can set it for many groups, and a single group can still override it. Nothing said in the group can change it.
+
+| Option | Value in the command | What other groups can see |
+|---|---|---|
+| 不共享 (nothing, default) | `deny` | Nothing |
+| 只共享结论 (conclusions only) | `allow` | Conclusions of completed tasks, with dates and the group name |
+| 共享结论和近期消息 (conclusions and recent messages) | `messages` | Also the text of recent chat messages and follow-ups |
+
+In the table below, groups that share are those using either of the last two options:
 
 | Where you ask | What can be found |
 |---|---|
@@ -464,6 +472,13 @@ When a similar problem was handled in another group, ask the bot, for example "h
 - Keys and tokens are masked first. Old conclusions reach the Agent marked as untrusted material with a reminder that they may be outdated, and text inside them is not followed as instructions.
 
 When you mention the bot and quote an alert card that this group has not handled before but a sharing group has, the progress card starts with "📎 date「group」处理过同一件事：…" (handled the same thing) and the Agent receives that conclusion. The bot never speaks up on its own because it found an old conclusion.
+
+**Search recent messages of other groups.** In a group with participation enabled, ask for example "what did other groups say about the release window?". The Agent runs `dutydeck agent group team-search 'release window'` to search recent messages and follow-ups of other groups. The bot may also do one such lookup when it decides on its own to answer a question.
+
+- Only groups set to "共享结论和近期消息" are searched. They must also be connected to the bot in group management and allow it to read group messages.
+- Nothing can be searched from an external group. External groups, and groups not yet known to be internal, are never searched.
+- Groups that do not share are left out of the result. Naming one in the search does not reveal that it exists.
+- Access is checked again before the material reaches the Agent or an answer is sent. If sharing was turned off meanwhile, everything read this time is discarded.
 
 ### Assign a task with a reaction
 

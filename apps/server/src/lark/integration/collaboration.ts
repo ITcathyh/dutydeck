@@ -23,6 +23,7 @@ import type { LarkGroupManager } from '../groups/management.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
 import { updateGroupOptions } from '../groups/management.js';
 import { groupFieldLooksUnset } from '../../bots/group-rules.js';
+import { readChatFacts } from '../../bots/group-facts.js';
 import { LarkConclusions } from '../conclusions/service.js';
 import { LarkGroupRuleScenarios } from '../groups/rule-scenarios.js';
 import { MandateCards } from './mandate-cards.js';
@@ -90,6 +91,12 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     },
     snapshot: async (scope, limit) => {
       const snapshot = await stored.collaboration.snapshot(scope, limit);
+      // 上下文里存的群记忆是上次判定时读的，群后来确认是外部群时可能还是各群共用的那份，换成现在能读的。
+      const index = snapshot.observations.findIndex(item => item.source === 'lark.memory');
+      if (index >= 0 && (await readChatFacts(stored.config, scope.appId, scope.chatId))?.external) {
+        const text = await options.readMemory?.(scope).catch(() => '');
+        snapshot.observations.splice(index, 1, ...(text ? [{ ...snapshot.observations[index]!, text: text.slice(0, 16000) }] : []));
+      }
       return { ...snapshot, settings: await effectiveSettings(snapshot.settings) };
     }
   } };
@@ -163,7 +170,8 @@ export function createCollaborationIntegration(options: CollaborationIntegration
   const teamContext = new LarkTeamContextReader({
     inboxStore: repos.config,
     repository: repos.collaboration, readConfig: appId => readLarkConfig(repos.config, appId), serviceFor: client,
-    canRead: scope => options.listeningDisabled ? Promise.resolve(false) : groups.contextReadAllowed(scope.appId, scope.chatId)
+    canRead: (scope, chat) => options.listeningDisabled ? Promise.resolve(false) : groups.messagesShared(scope.appId, chat),
+    canSearch: (scope, chat) => groups.mayReadOtherGroups(scope.appId, chat)
   });
   const conclusions = new LarkConclusions({ repos: stored, groups, client, log: options.log,
     packs: config => options.scenarios?.forScope({ botAppId: config.appId, ...(config.workspace ? { cwd: config.workspace } : {}) }).filter(entry => entry.pack.correlation) ?? [] });
@@ -376,7 +384,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     }
   });
   return { service, scheduler, background, participation, extensions, evaluation, authorize, prepareSettings, riskPolicy, mandateCards,
-    // 执行 Agent 按需检索跨群资料，门槛与原先预注入 teamContext 相同：来源群开启群参与且可观察。
+    // 执行 Agent 按需检索跨群资料：本群要开启群参与，来源群要共享近期消息（由 reader 核对）。
     teamSearch: { reader: teamContext, available: (scope: CollaborationScope) => scopeGrant(scope, 'observe') },
     conclusions,
     onChange,

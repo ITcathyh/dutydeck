@@ -20,6 +20,7 @@ const memoryErrorLabels: Record<string, string> = {
   MEMORY_AGENT_UNSUPPORTED: '整理 Agent 起不了后台记忆会话',
   MEMORY_GATE_REJECTED: '整理方案没通过校验，未写入',
   INDEX_OVER_BUDGET: '整理后索引仍超出预算',
+  MEMORY_GROUP_EXTERNAL: '有群刚确认是外部群，本次处理已作废，稍后重做',
   MEMORY_WRITE_CONFLICT: '记忆写入冲突',
   MEMORY_LIMIT_REACHED: '记忆条数已达上限',
   MEMORY_TOPIC_LIMIT_REACHED: '记忆主题数已达上限',

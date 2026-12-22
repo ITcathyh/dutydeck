@@ -41,24 +41,29 @@ describe('群聊页的外部群与规则来源', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { colleagueInput: 'direct' }));
   });
 
-  it('内部群默认不共享结论，可以单独打开，或改回跟随规则', async () => {
-    const { update } = mount({ external: internal, conclusions: { shared: false, source: 'bot' } });
-    const select = screen.getByLabelText<HTMLSelectElement>('允许其他群引用本群结论');
-    expect(select.selectedOptions[0]!.textContent).toBe('跟随群名规则，没有规则时不允许（现在不允许）');
+  it('内部群默认不共享，可以只共享结论或加上近期消息，或改回跟随规则', async () => {
+    const { update } = mount({ external: internal, conclusions: { shared: false, messages: false, source: 'bot' } });
+    const select = screen.getByLabelText<HTMLSelectElement>('向其他群共享本群内容');
+    expect(select.selectedOptions[0]!.textContent).toBe('跟随群名规则，没有规则时不共享（现在不共享）');
     fireEvent.change(select, { target: { value: 'allow' } });
     await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { shareConclusions: 'allow' }));
+    fireEvent.change(select, { target: { value: 'messages' } });
+    await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { shareConclusions: 'messages' }));
     cleanup();
-    const shared = mount({ external: internal, conclusions: { shared: true, source: 'group', override: 'allow' } });
-    fireEvent.change(screen.getByLabelText('允许其他群引用本群结论'), { target: { value: 'inherit' } });
+    const shared = mount({ external: internal, conclusions: { shared: true, messages: false, source: 'group', override: 'allow' } });
+    fireEvent.change(screen.getByLabelText('向其他群共享本群内容'), { target: { value: 'inherit' } });
     await waitFor(() => expect(shared.update).toHaveBeenCalledWith('cli_a', 'oc_a', { shareConclusions: 'inherit' }));
   });
 
   it('规则打开共享时写明，外部群说明不会共享', () => {
-    mount({ external: internal, conclusions: { shared: true, source: 'rule' } });
-    expect(screen.getByText('跟随群名规则（现在允许）')).toBeTruthy();
+    mount({ external: internal, conclusions: { shared: true, messages: false, source: 'rule' } });
+    expect(screen.getByText('跟随群名规则（现在只共享结论）')).toBeTruthy();
     cleanup();
-    mount({ external: { state: 'external', denied: true }, conclusions: { shared: false, source: 'group', override: 'allow' } });
-    expect(screen.getByText(/外部群和还没确认的群不会共享结论/)).toBeTruthy();
+    mount({ external: internal, conclusions: { shared: true, messages: true, source: 'rule' } });
+    expect(screen.getByText('跟随群名规则（现在共享结论和近期消息）')).toBeTruthy();
+    cleanup();
+    mount({ external: { state: 'external', denied: true }, conclusions: { shared: false, messages: false, source: 'group', override: 'allow' } });
+    expect(screen.getByText(/外部群和还没确认的群不会共享任何内容/)).toBeTruthy();
   });
 
   it('状态未知时说明影响和处理办法', () => {

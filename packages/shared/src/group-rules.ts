@@ -10,8 +10,8 @@ export type ExternalGroupAccess = (typeof externalGroupAccessModes)[number];
 export const colleagueInputModes = ['direct', 'adopt'] as const;
 export type ColleagueInputMode = (typeof colleagueInputModes)[number];
 
-/** 其他群能不能引用本群的历史结论，缺省 deny。外部群设成 allow 也不共享。 */
-export const conclusionSharingModes = ['deny', 'allow'] as const;
+/** 其他群能看到本群的什么，缺省 deny：allow 只有历史结论，messages 再加上近期消息和跟进事项。外部群无论怎么设都不共享。 */
+export const conclusionSharingModes = ['deny', 'allow', 'messages'] as const;
 export type ConclusionSharing = (typeof conclusionSharingModes)[number];
 
 export const maxGroupRules = 50;
@@ -69,7 +69,7 @@ export const groupRuleSettingFields = ['participation', 'instructions', 'maxProa
 export const groupRuleFields = [...groupRuleSettingFields, 'colleagueInput', 'shareConclusions'] as const;
 export type GroupRuleField = (typeof groupRuleFields)[number] | `scenario:${string}`;
 export const groupRuleFieldLabels: Record<(typeof groupRuleFields)[number], string> = {
-  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话', shareConclusions: '允许其他群引用本群结论'
+  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话', shareConclusions: '向其他群共享本群内容'
 };
 const groupRuleFieldSchema = z.string().refine((key): key is GroupRuleField => Object.hasOwn(groupRuleFieldLabels, key)
   || key.startsWith('scenario:') && key.length <= 73 && scenarioPackIdPattern.test(key.slice('scenario:'.length)), '没有这一项规则设置');
@@ -116,9 +116,12 @@ export interface GroupRuleStatus {
   fields: GroupRuleFieldStatus[];
 }
 
-/** 本群的历史结论此刻能不能被其他群引用。 */
+/** 本群内容此刻能不能被其他群看到。 */
 export interface GroupConclusionSharingStatus {
+  /** 历史结论。 */
   shared: boolean;
+  /** 近期消息和跟进事项。 */
+  messages: boolean;
   /** 本群单独的设置，没有时跟随规则。 */
   override?: ConclusionSharing;
   source: GroupRuleValueSource;

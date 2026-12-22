@@ -10,6 +10,7 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../bots/config.js';
+import { chatFactsKey } from '../bots/group-facts.js';
 import type { LarkMessageEvent } from '../lark/listener/listener.js';
 import { larkMemoryScope } from './scope.js';
 import { LarkMemoryStore } from './store.js';
@@ -199,5 +200,89 @@ describe('Lark group memory scope through the coordinator', () => {
     expect(h.lastCardText()).toContain('共享池里的旧记忆');
     expect(h.lastCardText()).not.toContain('本群自己的新记忆');
     expect((await h.memoryStore.list(larkMemoryScope('cli_memory', 'oc_a', 'group', 'per-group'))).map(entry => entry.content)).toEqual(['本群自己的新记忆']);
+  });
+
+  const markExternal = (h: Awaited<ReturnType<typeof harness>>, chatId: string, external = true) =>
+    h.repos.config.set(chatFactsKey('cli_memory', chatId), JSON.stringify({ external, observedAt: '2026-01-01T00:00:00.000Z' }));
+  const contents = async (h: Awaited<ReturnType<typeof harness>>, groupScope?: 'per-group', chatId = 'oc_a') =>
+    (await h.memoryStore.list(larkMemoryScope('cli_memory', chatId, 'group', groupScope))).map(entry => entry.content);
+
+  it('external group: the mark switches every command and the prompt to the own pool at once, and shared memory is neither deleted nor copied', async () => {
+    const h = await harness();
+    await h.coordinator.handle(event('om_before', '/remember 内部的发布约定'), h.config);
+    await h.waitCards(1);
+    const sharedId = h.lastCardText().match(/mem_[0-9a-f]{8}/)![0];
+    await h.coordinator.handle(event('om_ask_before', '发布约定是什么'), h.config);
+    await h.waitPrompts(1);
+    expect(h.prompts[0]).toContain('内部的发布约定');
+
+    // 同一个进程、同一份机器人设置，只多了外部群标记。
+    await markExternal(h, 'oc_a');
+    const next = async (id: string, text: string, chatId = 'oc_a') => {
+      const before = h.cards.length;
+      await h.coordinator.handle(event(id, text, { chatId }), h.config);
+      await h.waitCards(before + 1);
+      await vi.waitFor(() => expect(h.lastCardText()).toContain('记'));
+      return h.lastCardText();
+    };
+    expect(await next('om_list', '/memory')).toContain('本群还没有保存的记忆');
+    expect(await next('om_forget', `/forget ${sharedId}`)).toContain('/forget 未执行');
+    expect(await next('om_add', '/remember 外部客户的称呼习惯')).toContain('已保存为本群独立记忆');
+    expect(await next('om_ignore', '/memory ignore 不要记报价')).toContain('已添加不许记规则');
+    // /status 的记忆行同样读本群池：群共享池最近的失败不出现在这里。
+    await h.memoryStore.updateState(larkMemoryScope('cli_memory', 'oc_b', 'group'), { lastFailureAt: { extraction: '2026-01-01T00:00:00.000Z' } });
+    expect(await next('om_status', '/status')).toContain('最近无失败');
+    expect(await next('om_status_b', '/status', 'oc_b')).toContain('最近失败');
+    expect(await h.memoryStore.listIgnoreRules(larkMemoryScope('cli_memory', 'oc_a', 'group'))).toEqual([]);
+
+    await h.coordinator.handle(event('om_ask_after', '发布约定和称呼习惯'), h.config);
+    await h.waitPrompts(2);
+    expect(h.prompts[1]).toContain('外部客户的称呼习惯');
+    expect(h.prompts[1]).not.toContain('内部的发布约定');
+
+    // 原有共用记忆原样保留，内部群照常使用，也看不到外部群的内容。
+    expect(await contents(h)).toEqual(['内部的发布约定']);
+    expect(await contents(h, 'per-group')).toEqual(['外部客户的称呼习惯']);
+    const other = await next('om_list_b', '/memory', 'oc_b');
+    expect(other).toContain('内部的发布约定');
+    expect(other).not.toContain('外部客户的称呼习惯');
+  });
+
+  it('external group: per-group setting stays on the same own pool', async () => {
+    const h = await harness();
+    const perGroup = await useScope(h, 'per-group');
+    await markExternal(h, 'oc_a');
+    await h.coordinator.handle(event('om_r', `/remember ${remembered}`), perGroup);
+    await h.waitCards(1);
+    expect(h.lastCardText()).toContain('已保存为本群独立记忆');
+    expect(await contents(h, 'per-group')).toEqual([remembered]);
+    expect(await contents(h)).toEqual([]);
+  });
+
+  it('groups marked internal keep following the bot setting', async () => {
+    const h = await harness();
+    await markExternal(h, 'oc_a', false);
+    await h.coordinator.handle(event('om_r', `/remember ${remembered}`), h.config);
+    await h.waitCards(1);
+    expect(h.lastCardText()).toContain('已保存为群共享记忆');
+    expect(await contents(h)).toEqual([remembered]);
+  });
+
+  it('external group: conventions another bot saved to its shared pool are not injected, its own-pool ones are', async () => {
+    const h = await harness();
+    // 对端机器人自己还没读到外部群标记，以本机器人已确认的为准。
+    const peer = { ...h.config, appId: 'cli_peer', name: 'Peer' };
+    await h.repos.config.set(larkBotsConfigKey, JSON.stringify([h.config, peer]));
+    const add = (groupScope: 'shared' | 'per-group', content: string) => h.memoryStore.add(larkMemoryScope('cli_peer', 'oc_a', 'group', groupScope),
+      { content, topic: 'conventions', source: 'user', chatId: 'oc_a' });
+    await add('shared', '对端共用池的发布约定'); await add('per-group', '对端本群池的发布约定');
+    await h.coordinator.handle(event('om_1', '发布约定'), h.config);
+    await h.waitPrompts(1);
+    expect(h.prompts[0]).toContain('对端共用池的发布约定');
+    await markExternal(h, 'oc_a');
+    await h.coordinator.handle(event('om_2', '发布约定'), h.config);
+    await h.waitPrompts(2);
+    expect(h.prompts[1]).toContain('对端本群池的发布约定');
+    expect(h.prompts[1]).not.toContain('对端共用池的发布约定');
   });
 });

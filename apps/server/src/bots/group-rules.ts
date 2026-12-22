@@ -47,11 +47,12 @@ export function colleagueInputStatus(config: Pick<StoredLarkConfig, 'colleagueIn
   return { ...(options.colleagueInput ? { override: options.colleagueInput } : {}), effective: colleagueInputField(rule, options).value ?? config.colleagueInput ?? 'direct' };
 }
 
-/** 本群结论能不能被其他群引用：本群自己设的 > 规则 > 不共享。外部群和还没确认内外部的群无论怎么设都不共享。 */
+/** 其他群能看到本群的什么：本群自己设的 > 规则 > 不共享。外部群和还没确认内外部的群无论怎么设都不共享。 */
 export function conclusionSharing(rule: LarkGroupRule | undefined, options: LarkGroupOptions, facts: LarkChatFacts | undefined): GroupConclusionSharingStatus {
   const { source } = ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options);
   const value = source === 'rule' ? rule!.shareConclusions : options.shareConclusions;
-  return { shared: value === 'allow' && facts?.external === false && !facts.p2p, source, ...(options.shareConclusions ? { override: options.shareConclusions } : {}) };
+  const internal = facts?.external === false && !facts.p2p;
+  return { shared: internal && (value === 'allow' || value === 'messages'), messages: internal && value === 'messages', source, ...(options.shareConclusions ? { override: options.shareConclusions } : {}) };
 }
 
 export interface AppliedGroupRule {

@@ -20,14 +20,14 @@ function setup(chats = [chat(origin.chatId), chat(source.chatId, '个人待办')
   const config = { appId: origin.appId, appSecret: 'synthetic', listening: true, groupToolsEnabled: true, fullTrustConfirmed: true, memoryEnabled: false } as StoredLarkConfig;
   const listChats = vi.fn(async (_token?: string): Promise<LarkChatsResult> => ({ items: chats, hasMore: false }));
   const listChatMessages = vi.fn(async (_input: unknown) => ({ items: [] as LarkChatMessage[], hasMore: false }));
-  const canRead = vi.fn(async (_scope: CollaborationScope) => true);
+  const canRead = vi.fn(async (_scope: CollaborationScope, _chat: LarkChat) => true), canSearch = vi.fn(async (_scope: CollaborationScope, _chat: LarkChat) => true);
   const readConfig = vi.fn(async () => config);
   const reader = new LarkTeamContextReader({ repository: repos.collaboration, readConfig,
-    serviceFor: () => ({ listChats, listChatMessages }), canRead, now });
+    serviceFor: () => ({ listChats, listChatMessages }), canRead, canSearch, now });
   const observe = (scope = source, eventId = 'om_old', text = '个人待办部署完成') => repos.collaboration.observe({ scope,
     source: 'lark.message', eventId, messageId: eventId, occurredAt: at, receivedAt: at, senderKind: 'human', senderId: 'ou_person',
     text, origin: 'live', refs: [eventId], missing: [] });
-  return { repos, config, reader, listChats, listChatMessages, canRead, readConfig, observe };
+  return { repos, config, reader, listChats, listChatMessages, canRead, canSearch, readConfig, observe };
 }
 
 describe('host team context reader', () => {
@@ -71,8 +71,8 @@ describe('host team context reader', () => {
     f.canRead.mockResolvedValue(false);
     const list = vi.spyOn(f.repos.collaboration, 'listObservations');
     const result = await f.reader.read(origin, '看看我的个人待办');
-    expect(result.observations).toEqual([]);
-    expect(result.sources).toEqual([{ scope: source, name: '个人待办', status: 'unavailable', missing: ['context_read_denied'] }]);
+    // 查询里写了群名也不说明这个群存在。
+    expect(result).toMatchObject({ sources: [], observations: [] });
     expect(list).not.toHaveBeenCalled(); expect(f.listChatMessages).not.toHaveBeenCalled();
   });
 
@@ -111,7 +111,7 @@ describe('host team context reader', () => {
     expect(JSON.stringify(result)).toBe(frozen);
     f.canRead.mockResolvedValue(false);
     expect(await f.reader.authorize(origin, result)).toBe(false);
-    f.canRead.mockResolvedValue(true); f.listChats.mockResolvedValue({ items: [], hasMore: false });
+    f.canRead.mockResolvedValue(true); f.listChats.mockResolvedValue({ items: [chat(origin.chatId)], hasMore: false });
     expect(await f.reader.authorize(origin, result)).toBe(false);
     expect(f.listChatMessages).toHaveBeenCalledTimes(2);
   });
@@ -141,9 +141,15 @@ describe('host team context reader', () => {
     const f = setup(); delete f.config.memoryEnabled;
     const result = await f.reader.read(origin, '个人待办');
     expect(result.observations.some(item => item.source === 'lark.team.memory')).toBe(false);
+    expect(await f.reader.authorize(origin, { ...result, sources: [], observations: [] })).toBe(true);
+    expect(f.listChats).toHaveBeenCalledTimes(1);
+    // 只剩来源群名时也要核对：群名同样只给共享了的群。
     const empty = { ...result, observations: [] };
     expect(await f.reader.authorize(origin, empty)).toBe(true);
-    expect(f.listChats).toHaveBeenCalledTimes(1);
+    expect(f.listChats).toHaveBeenCalledTimes(2);
+    f.canRead.mockResolvedValue(false);
+    expect(await f.reader.authorize(origin, empty)).toBe(false);
+    f.canRead.mockResolvedValue(true);
     expect(await f.reader.authorize(origin, { ...empty, sources: [{ ...result.sources[0]!, scope: origin }] })).toBe(false);
     expect(await f.reader.authorize(origin, { ...empty, sources: [{ ...result.sources[0]!, scope: { appId: 'cli_other', chatId: source.chatId } }] })).toBe(false);
   });
@@ -156,9 +162,32 @@ describe('host team context reader', () => {
   });
 });
 
+describe('发起群能不能读其他群', () => {
+  it.each([
+    ['发起群不能读其他群', (f: ReturnType<typeof setup>) => f.canSearch.mockResolvedValue(false)],
+    ['机器人不在发起群里', (f: ReturnType<typeof setup>) => f.listChats.mockResolvedValue({ items: [chat(source.chatId, '个人待办')], hasMore: false })]
+  ] as const)('%s时什么都不读，已读到的材料复核也不通过', async (_name, change) => {
+    const f = setup(); await f.observe();
+    const before = await f.reader.read(origin, '个人待办');
+    expect(before.observations).toHaveLength(1);
+    change(f); f.listChatMessages.mockClear();
+    expect(await f.reader.authorize(origin, before)).toBe(false);
+    f.config.appSecret = 'rotated'; // 群列表缓存按配置区分，换一份强制重读。
+    expect(await f.reader.read(origin, '个人待办')).toMatchObject({ sources: [], observations: [] });
+    expect(f.listChatMessages).not.toHaveBeenCalled();
+  });
+
+  it('复核读平台期间关闭共享，这次复核不通过', async () => {
+    const f = setup(); await f.observe();
+    const result = await f.reader.read(origin, '个人待办');
+    f.listChatMessages.mockImplementationOnce(async () => { f.canRead.mockResolvedValue(false); return { items: [], hasMore: false }; });
+    expect(await f.reader.authorize(origin, result)).toBe(false);
+  });
+});
+
 describe('team context cache and content recall', () => {
   it('finds content in the 50th unnamed group and reuses unchanged local results', async () => {
-    const f = setup(Array.from({ length: 100 }, (_, i) => chat(`oc_${String(i).padStart(3, '0')}`, `工作组${i}`)));
+    const f = setup([chat(origin.chatId), ...Array.from({ length: 100 }, (_, i) => chat(`oc_${String(i).padStart(3, '0')}`, `工作组${i}`))]);
     const target = { ...origin, chatId: 'oc_050' };
     await f.observe(target, 'om_target', '张三今天完成了容量评估');
     const observations = vi.spyOn(f.repos.collaboration, 'listObservations');
@@ -193,7 +222,7 @@ describe('team context cache and content recall', () => {
 
 describe('bounded team material cache', () => {
   it('skips oversized entries without truncating their search results and evicts by total bytes', async () => {
-    const f = setup(Array.from({ length: 12 }, (_, i) => chat(`oc_${i}`)));
+    const f = setup([chat(origin.chatId), ...Array.from({ length: 12 }, (_, i) => chat(`oc_${i}`))]);
     for (let group = 0; group < 12; group++) {
       for (let item = 0; item < (group === 11 ? 40 : 25); item++) {
         await f.observe({ ...origin, chatId: `oc_${group}` }, `om_${group}_${item}`, `needle${group} ${'x'.repeat(16000 - 20)}`);
