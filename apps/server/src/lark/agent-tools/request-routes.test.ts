@@ -458,3 +458,20 @@ it('checks the signed human turn before handing a risk request to the listener',
   expect((await f.agent('POST', 'risk/requests', data)).json()).toEqual({ pendingApproval: true, approvers: ['Admin'] });
   expect(handler).toHaveBeenCalledWith({ ...data, sessionId: f.group.id, actorId: 'ou_requester', taskId: 'task_example', turnToken: f.currentTurn() });
 });
+
+it('takes the requester and attempt of a guarded operation from the signed turn, never from the hook body', async () => {
+  const f = await setup();
+  f.setActive({ taskId: 'task_example', attemptId: 'attempt_example', actorId: 'ou_requester' });
+  const handler = vi.fn(async () => ({ decision: 'deny', reason: '等确认' }));
+  f.tools.commands.set('cli_bot', vi.fn(), undefined, undefined, handler);
+  const operation = { kind: 'command', name: 'Bash', text: 'npm publish', cwd: '/work' };
+  expect((await f.agent('POST', 'risk/operations', operation, 'old-turn')).statusCode).toBe(403);
+  for (const forged of [{ category: 'none' }, { attemptId: 'other' }, { actorId: 'ou_admin' }]) expect((await f.agent('POST', 'risk/operations', { ...operation, ...forged })).statusCode).toBe(400);
+  f.automated.add('task_example');
+  expect((await f.agent('POST', 'risk/operations', operation)).statusCode).toBe(403);
+  f.automated.clear();
+  expect(handler).not.toHaveBeenCalled();
+  expect((await f.agent('POST', 'risk/operations', { ...operation, useId: 'use', description: 'Publish\n the package' })).json()).toEqual({ decision: 'deny', reason: '等确认' });
+  expect(handler).toHaveBeenCalledWith({ sessionId: f.group.id, actorId: 'ou_requester', taskId: 'task_example', turnToken: f.currentTurn(), command: 'npm publish', summary: 'Publish the package',
+    operation: { ...operation, useId: 'use', attemptId: 'attempt_example' } });
+});

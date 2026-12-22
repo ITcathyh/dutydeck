@@ -7,6 +7,7 @@ import { isAbsolute } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  type ApproverRole,
   type ManagedGroupBot, type ManagedGroup, RuntimeError, canonicalExecutionJson, parseLarkSourceId, createGroupBindingInputSchema, createRoleAssignmentInputSchema, evaluatePolicyAction, installationOwnerTaskActor,
   groupBindingSchema, remoteChatFactValidity, resolveGroupEffectiveConfig, serialByKey, updateRoleAssignmentInputSchema,
   type ChannelBotFoundation, type ChannelBotGroupPolicy, type GroupBinding, type PolicyAction,
@@ -545,6 +546,24 @@ export class LarkGroupManager {
       if (openId) openIds.push(openId);
     }
     return openIds;
+  }
+
+  /** 按角色解析类别操作的确认人；chatId 缺省表示私聊，只有机器人管理员这一种角色可用。 */
+  async approverOpenIds(appId: string, chatId: string | undefined, role: ApproverRole): Promise<string[]> {
+    const config = await readLarkConfig(this.repos.config, appId);
+    const owner = config ? await this.owner(appId) : undefined;
+    if (!config || !owner) return [];
+    const now = this.now().toISOString();
+    const roles = role === 'bot_admin' ? (await this.repos.roleAssignments.listByScope(owner.channelBotId)).filter(item => item.role === 'admin')
+      : !chatId ? [] : (await this.detail(config, owner, chatId)).roles.filter(item => role === 'group_high_risk' ? item.actionGates.highRisk
+        : item.role === 'can_operate' && item.operateScope === 'group_runs');
+    const openIds = new Set<string>();
+    for (const item of roles) {
+      if (item.state !== 'active' || item.expiresAt && item.expiresAt <= now) continue;
+      const openId = parse<{ openId?: string }>(await this.repos.config.get(`lark.principal.${item.principalId}`))?.openId;
+      if (openId) openIds.add(openId);
+    }
+    return [...openIds];
   }
 
   private async runtimeDetail(config: StoredLarkConfig, owner: LiveOwner, chatId: string, propagateRefreshErrors = false) {

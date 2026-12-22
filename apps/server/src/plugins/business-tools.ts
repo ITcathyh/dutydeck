@@ -1,4 +1,4 @@
-import { canonicalExecutionJson, RuntimeError, type PluginAction, type PluginQuery, type PluginToolSchema } from '@dutydeck/shared';
+import { canonicalExecutionJson, operationCategoryIdSchema, RuntimeError, type PluginAction, type PluginQuery, type PluginToolSchema } from '@dutydeck/shared';
 import { scopeApplies, type PluginScopeContext } from './scope.js';
 
 const allowedKeys = new Set(['type', 'description', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'minLength', 'maxLength', 'minimum', 'maximum', 'minItems', 'maxItems']);
@@ -65,6 +65,7 @@ export class PluginBusinessToolRegistry {
   get revision(): number { return this.currentRevision; }
   register(plugin: string, scope: string, packageVersion: string, kind: 'query' | 'action', tool: PluginQuery | PluginAction) {
     if (!tool || !/^[a-z][a-z0-9_-]{0,63}$/.test(tool.name) || !tool.description?.trim() || tool.description.length > 1000 || !tool.version?.trim() || tool.version.length > 64 || typeof tool.execute !== 'function' || typeof tool.resource !== 'function' || tool.inputSchema?.type !== 'object') throw new Error('PLUGIN_TOOL_INVALID');
+    if (tool.operationCategory !== undefined && !operationCategoryIdSchema.safeParse(tool.operationCategory).success) throw new Error('PLUGIN_TOOL_INVALID');
     validateToolSchema(tool.inputSchema);
     const id = `${plugin}/${tool.name}`;
     if (this.entries.has(id)) throw new Error('PLUGIN_TOOL_DUPLICATE');

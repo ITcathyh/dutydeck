@@ -51,6 +51,63 @@ If the service restarts after the continuation starts but before its prompt reac
 
 The high-risk pattern is lifted for the continuation turn. Credential protection stays active. Only the original requester can answer a question in the continuation turn, using the card’s buttons or form, or by replying to the card. Other messages queue. When the turn ends, later tool calls, including calls from background work started by the continuation, follow ordinary policy. Credential denials and regex timeouts or errors are ineligible.
 
+### Permission profiles <a id="role-profiles"></a>
+
+A permission profile states which tools a bot can use, which commands it can run and which directories it can change. Anything not listed is blocked before it runs. For example, a review bot can read code and commit history, and a request to edit files or push is not carried out. Bots without a profile or confirmation rule behave as before.
+
+1. Create a profile in Web Settings → 飞书 Bot → 权限档案 (Permission profiles), or with the CLI:
+
+   ```bash
+   dutydeck settings role-profiles set reviewer name=Review tools=read,execute 'commands=git log,git diff,git status'
+   ```
+
+2. Select it under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or run `dutydeck settings bot set cli_xxx roleProfileId=reviewer`. Several bots can share a profile. Changes apply to running sessions immediately.
+3. To be stricter in one group, select a second profile for that group in group management, or run `dutydeck settings role-profiles bind-group oc_xxx <profile-id> --app cli_xxx`. An operation needs permission from both profiles, so a group can narrow access but never widen it.
+
+| Content | Meaning |
+|---|---|
+| Tools (`tools`) | `read` files and search, `edit` files, `execute` commands, `network` access, `subagent` use |
+| Commands (`commands`) | Program plus subcommand, such as `git log`; also needs `execute`. For scripts run by path, list the path. After an interpreter, name the script file |
+| Writable directories (`writableDirs`) | Absolute paths, or paths relative to the workspace; also needs `edit`. `.git`, `.dutydeck` and Agent configuration directories can never be changed |
+| Tools allowed by name (`namedTools`) | MCP tools (`mcp__server__tool`), plugin tools (`plugin/tool`) and Dutydeck commands that change something (`dutydeck:<command>`); a trailing `*` matches a prefix |
+
+A command runs only when Dutydeck can read all of it literally. Every part joined by `&&`, `;` or a pipe must be listed. Variables, command substitution, subshells, heredocs, commands that run other commands (`env`, `sh -c`, `xargs`, `find -exec`), inline interpreter code and scripts stored in a writable directory are blocked. Programs such as `awk`, `tar` and `rsync` can run programs or write any file from their arguments, so they cannot be listed. Put the work in a fixed script and list that script.
+
+**This is not a sandbox.** The Agent and the programs it starts still run as the system user that runs Dutydeck. A profile decides whether a command can start, not what the program does afterwards: allowing `pnpm test` allows everything in the repository's test scripts. For isolation, use a separate system user or a container.
+
+Not every Agent can be stopped before a tool runs; see [What each Agent can block](agents.md#role-enforcement). By default, an Agent that cannot enforce the profile does not start and the message says what is missing. An administrator can choose to start it with prompt instructions only (`roleProfileEnforcement=prompt`). `/status`, the Web task header and the result card then show 仅提示词约束 (prompt instructions only).
+
+Schedules, work items and delegated tasks started from a session keep that session's boundary. Internal sessions that organize memory or polish replies are not restricted.
+
+### Approvers by operation category <a id="category-approvals"></a>
+
+You can choose who confirms operations such as deleting records or publishing. Edit the rules under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or replace the whole list with the CLI:
+
+```bash
+dutydeck settings bot set cli_xxx 'approvalRules=[{"id":"publish","category":{"id":"publish","name":"Publish"},"commands":["npm publish"],"approvers":{"users":[{"openId":"ou_xxx","name":"Owner"}],"roles":["bot_admin"]}}]'
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `category` | Category ID and name; a plugin tool can declare the same ID | Required |
+| `commands`, `tools` | Commands (program plus subcommand) and tools in this category | Empty |
+| `approvers` | `users` lists people; `roles` accepts `bot_admin`, `group_operator` (members who can handle tasks in the group) and `group_high_risk` (members with high-risk permission in the group) | At least one |
+| `allowSelfApproval` | Whether a requester who is also an approver can approve their own operation | `false` |
+| `timeoutMinutes` | How long to wait, 1 to 1440 minutes | `60` |
+| `onTimeout` | When nobody responds: `reject`, or `approve` to release it automatically | `reject` |
+
+A matching operation does not run yet. The bot sends each approver a private card with the requester, group, full command, working directory and the people who can approve. The Agent ends the turn and waits.
+
+- **批准这一次** (approve once): work continues in the original topic and exactly one identical operation is released. A different command, argument or directory, or a second run, needs a new approval.
+- **本会话允许相同操作** (allow the same operation in this session): identical operations in this session are not asked about again. This ends when the service restarts or when the person who approved is no longer an approver.
+- **拒绝** (reject), or no response before the deadline: the operation does not run and the requester is told in the original topic.
+
+Only the Lark account that clicks the card counts. Anyone who is not an approver sees a message and nothing changes. Afterwards the card shows who approved or rejected. Pending requests and decisions survive a service restart.
+
+When several rules match, the first one in the list applies. The rules also apply in full-trust mode. High-risk operations that match no rule still use the list in the previous section. In sessions with per-action approval, a permission card for a matching operation can be approved only by that category's approvers, including the session-wide and workspace-wide choices.
+
+These cases are refused without a card: the content contains credentials; it is longer than 3000 characters, so approvers could not see all of it; the turn was not started by a Lark user, such as a schedule or delegated task; or another operation from the same turn is already waiting. Categories are recognized from the command text. A command hidden in a script file or encoded is not recognized, so combine important rules with a permission profile.
+
 **View details.** When the Web console requires login, "查看详情" (view details) on a task card sends the clicker a direct message with a one-time Web login link valid for 10 minutes; it grants full Web access. Only people in the bot's operator allowlist get it (managed groups check the high-risk execution permission). Without an operator allowlist, no login link is sent in Lark; open the task on the Web or use "导出执行记录" (export execution record).
 
 Result cards and execution-record exports apply credential redaction to text. Escaped quotes inside JSON credential values do not end redaction early; subsequent non-sensitive fields and commands are preserved. Long in-card text is truncated by Unicode code point with the existing limits and "内容过长，已截断" suffix unchanged. It cannot leave an invalid surrogate pair inside characters such as emoji, although a combining grapheme cluster may still be split.

@@ -157,6 +157,8 @@ curl -X POST http://127.0.0.1:4310/api/plugins/hello/triggers/ping \
 
 可信 provider 用公开 `@dutydeck/plugin-sdk` 的 `api.registerQuery` / `api.registerAction` 注册工具。必须声明可序列化的 JSON Schema、兼容版本和资源选择器；输入只支持 object、array、string、number、integer、boolean 及 SDK 列出的边界字段，object 必须关闭额外字段。查询返回模型可见 JSON；动作返回短回执。私有文件继续走下节受控结果接口。
 
+工具可以用 `operationCategory` 声明自己属于哪一类操作，例如 `operationCategory: 'delete-records'`（小写字母、数字和连字符，字母开头）。管理员为这个编号设置了[确认规则](lark.md#category-approvals)时，每次执行前都要由指定的人确认，并且只放行确认过的那份输入。没有对应规则时，这个声明不起作用。机器人绑定了[权限档案](lark.md#role-profiles)时，还要把 `插件/工具` 写进档案的 `namedTools`，否则返回 `PLUGIN_TOOL_BOUNDARY_DENIED`。
+
 安装和启用插件后，还要配置 Bot/群或精确工作区绑定，并由安装管理员单独授予工具权限。绑定业务配置不能扩大授权。授权按 `toolId`、`bindingId`、可信 actor、读写效果、资源及 invoke/reconcile 操作匹配，默认拒绝；资源 `*` 显式允许该工具的所有资源。示例授权：
 
 ```bash

@@ -8,6 +8,7 @@
 |---|---|---|
 | **Mobile & async dispatch** | Tied to a terminal; disconnects kill the run | Dispatch from Lark; runs in the background; results come back as cards |
 | **High-risk actions** | Either YOLO mode or constant prompts | "Allow once" / "Reject" buttons on the Lark card |
+| **Bots exceeding their role** | Prompt instructions only | [Permission profiles](lark.md#role-profiles) limit tools, commands and directories and block the rest before it runs; designated people confirm operations such as deleting or publishing |
 | **Dirty working tree** | Edits your current checkout | Optional **Git Worktree** from HEAD. Web sessions default to a worktree; Lark tasks default to the selected directory (see below) |
 | **Quality verification** | Agent claims "tests passed" | **The server runs the verification command** and records exit code, duration and a code fingerprint (Lark tasks, after you configure a command) |
 | **Team memory** | Context resets every session | **Persistent memory**, selective group participation, scheduled tasks |

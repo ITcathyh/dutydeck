@@ -147,6 +147,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
         : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, plan.resultOptions)),
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...resultElements,
+      ...await parts.core.boundaryElements(task.sessionId),
       ...plan.mentionElements];
     // The task ledger remains raw. Only replace the final prose element,
     // before the first provider attempt, and freeze it under its delivery key.

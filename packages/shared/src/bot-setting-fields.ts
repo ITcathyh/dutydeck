@@ -1,6 +1,7 @@
 import { collaborationParticipationModes, LEGACY_MENTION_POLICY } from './collaboration.js';
 import { riskControlModes } from './configuration-primitives.js';
 import { groupReplyModes, mentionPolicies } from './group-policy.js';
+import { roleEnforcementModes } from './role-boundary.js';
 import type { StoredLarkConfig } from './lark-config.js';
 
 /** Defaults describe stored settings. A sparse field may have a different display default. */
@@ -109,6 +110,9 @@ const settings = {
   highRiskAllowedEmails: 'list',
   highRiskPattern: 'string',
   riskControlMode: { kind: 'enum', values: riskControlModes, default: 'off', contextual: true },
+  roleProfileId: { ...text, contextual: true },
+  roleProfileEnforcement: { kind: 'enum', values: roleEnforcementModes, default: undefined, displayDefault: 'strict' },
+  approvalRules: 'json',
 } as const satisfies { [K in keyof StoredLarkConfig]?: (Field & { default: StoredLarkConfig[K] | undefined }) | ManualKind } & Record<CliOnlyKey, ManualKind>;
 
 type Settings = typeof settings;

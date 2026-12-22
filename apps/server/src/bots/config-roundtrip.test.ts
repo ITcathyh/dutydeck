@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ConfigRepository, SaveLarkConfigInput, StoredLarkConfig } from '@dutydeck/shared';
-import { larkBotsConfigKey, publicLarkConfig, readLarkConfigs, saveLarkConfig } from './config.js';
+import { larkBotsConfigKey, publicLarkConfig, readLarkConfig, readLarkConfigs, saveLarkConfig } from './config.js';
 
 const bot = { appId: 'cli_sample', appSecret: 'sample', riskControlMode: 'off' };
 function repository(raw: Record<string, unknown>): ConfigRepository {
@@ -89,4 +89,25 @@ it('reports the first invalid field when a patch contains several bad values', a
   const patch = (values: Record<string, unknown>) => saveLarkConfig(store, undefined, { originalAppId: bot.appId, ...values });
   await expect(patch({ decisionModel: false, responseModel: false })).rejects.toThrow('input.decisionModel.trim is not a function');
   await expect(patch({ replyPolishEnabled: 1, verificationCommand: false })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
+});
+
+it('round-trips, clears and validates the role boundary settings', async () => {
+  const store = repository({});
+  const patch = (values: Record<string, unknown>) => saveLarkConfig(store, undefined, { originalAppId: bot.appId, ...values });
+  const rule = { id: 'publish', category: { id: 'publish', name: '发布' }, commands: ['npm publish'], approvers: { roles: ['bot_admin'] } };
+  await patch({ roleProfileId: ' reviewer ', roleProfileEnforcement: 'prompt', approvalRules: [rule] });
+  const saved = (await readLarkConfig(store, bot.appId))!;
+  expect(saved).toMatchObject({ roleProfileId: 'reviewer', roleProfileEnforcement: 'prompt', approvalRules: [{ ...rule, tools: [], approvers: { users: [], roles: ['bot_admin'] }, allowSelfApproval: false, timeoutMinutes: 60, onTimeout: 'reject' }] });
+  await patch({ roleTitle: 'unrelated' });
+  expect(await readLarkConfig(store, bot.appId)).toMatchObject({ roleProfileId: 'reviewer', roleProfileEnforcement: 'prompt', approvalRules: saved.approvalRules });
+
+  const before = await store.get(larkBotsConfigKey);
+  for (const approvalRules of [[rule, rule], [{ ...rule, approvers: {} }], [{ ...rule, timeoutMinutes: 0 }], [{ ...rule, onTimeout: 'allow' }], [{ ...rule, commands: ['rm $(x)'] }],
+    [{ ...rule, approvers: { users: [{ openId: 'alice' }] } }]]) await expect(patch({ approvalRules }), JSON.stringify(approvalRules)).rejects.toMatchObject({ code: 'INVALID_APPROVAL_RULES' });
+  await expect(patch({ roleProfileEnforcement: 'loose' })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
+  expect(await store.get(larkBotsConfigKey)).toBe(before);
+
+  await patch({ roleProfileId: '', roleProfileEnforcement: 'strict', approvalRules: [] });
+  expect(await readLarkConfig(store, bot.appId)).toMatchObject({ roleProfileEnforcement: 'strict' });
+  for (const key of ['roleProfileId', 'approvalRules']) expect(JSON.parse((await store.get(larkBotsConfigKey))!)[0]).not.toHaveProperty(key);
 });

@@ -63,3 +63,32 @@ describe('coordinator auto-approval annotations', () => {
     } finally { instance.stop(); repos.close(); }
   });
 });
+
+/** 逐项审批的权限卡命中类别规则时，批准（含本会话、本工作区允许）只认这一类的确认人；没命中时照旧。 */
+describe('permission cards for a guarded category', () => {
+  it('lets only the category approvers approve, whatever the ordinary role says', async () => {
+    const repos = createRepositories(':memory:');
+    const approvalRules = [{ id: 'publish', category: { id: 'publish', name: '发布' }, commands: ['npm publish'], tools: ['mcp__records__delete'], approvers: { users: [{ openId: 'ou_owner', name: 'Owner' }, { openId: 'ou_alice', name: 'Alice' }], roles: [] } }];
+    await repos.config.set(larkBotsConfigKey, JSON.stringify([bot({ approvalRules } as never)]));
+    let request: any = { id: 'perm', title: 'Bash', operation: { command: 'npm publish --tag next' } };
+    const runtime = { getPendingPermissions: async () => [request], getTask: async () => ({ id: 'task_one', status: 'running' }) };
+    const authorize = vi.fn(async (_appId: string, _chatId: string, actor: string, action: string) => ({ allowed: actor === 'ou_admin', action }));
+    const instance = new TestLarkCoordinator(runtime as any, { getUserEmails: async () => [] } as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any, Math.random, 'ou_bot', undefined,
+      { get: async () => ({ sessionId: 'ses_one', extra: JSON.stringify({ app_id: 'cli_rules', chat_id: 'oc_group', runtime_task_id: 'task_one', turn: 1, sender_open_id: 'ou_alice', task_name: 'Bot', prompt: '', state: 'running', started_at: 1 }) }) } as any,
+      async () => 'group', undefined, { authorize, approverOpenIds: async () => [], highRiskOpenIds: async () => ['ou_admin'] } as any, { store: repos.config });
+    try {
+      const card = { ...record, kind: 'permission', nativeId: 'perm' } as LarkInteraction;
+      const approve = (actor: string) => instance.parts.core.authorizeInteraction(card, actor, 'high_risk.execute');
+      expect(await approve('ou_owner')).toBe(true);
+      for (const actor of ['ou_admin', 'ou_alice', 'ou_other']) expect(await approve(actor), actor).toBe(false);
+      for (const title of ['mcp__records__delete', 'Run npm publish now']) {
+        request = { id: 'perm', title };
+        expect(await approve('ou_admin'), title).toBe(false);
+        expect(await approve('ou_owner'), title).toBe(true);
+      }
+      request = { id: 'perm', title: 'Bash', operation: { command: 'npm test' } };
+      expect(await approve('ou_admin')).toBe(true);
+      expect(await approve('ou_owner')).toBe(false);
+    } finally { instance.stop(); repos.close(); }
+  });
+});

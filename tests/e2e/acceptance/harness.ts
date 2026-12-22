@@ -46,8 +46,8 @@ export function writeMockCli(binDir: string): string {
   writeFileSync(
     path,
     `#!/usr/bin/env node
-import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 if (process.argv.includes('--version')) {
@@ -77,6 +77,28 @@ if (releaseFile) {
 // 完整空 composer 沿用 claude-family.test.ts 实采底部结构，供同目录 idle 准入核验。
 process.stdout.write('Claude Code v2.1.267 (mock)' + (resumed ? ' (resumed)' : '') + '\\r\\n────────────────────────\\r\\n\\u276f\\r\\n────────────────────────\\r\\n⏵⏵ bypass permissions on (shift to cycle)');
 
+// [[run: <command>]] 模拟一次 Bash 工具调用，确认后的续跑按提示词代码块里的原文执行：
+// 先跑 --settings 里的 PreToolUse Hook，被拒绝就不执行，和真实 CLI 的顺序一致。
+const settingsArg = process.argv[process.argv.indexOf('--settings') + 1] ?? '';
+const runTools = prompt => {
+  const commands = [...prompt.matchAll(/\\[\\[run: (.+?)\\]\\]/g)].map(match => match[1]);
+  const approved = /请原样执行下面这一条命令[\\s\\S]*?\`\`\`text\\n([\\s\\S]*?)\\n\`\`\`/.exec(prompt)?.[1];
+  if (approved) commands.push(approved);
+  if (!commands.length) return '';
+  const settings = JSON.parse(settingsArg.trimStart().startsWith('{') ? settingsArg : readFileSync(settingsArg, 'utf8'));
+  const hooks = (settings.hooks?.PreToolUse ?? []).flatMap(group => group.hooks ?? []);
+  return commands.map((command, index) => {
+    const event = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: \`toolu_\${process.pid}_\${turn}_\${index}\`, cwd: process.cwd(), permission_mode: 'bypassPermissions' };
+    for (const hook of hooks) {
+      const result = spawnSync('/bin/sh', ['-c', hook.command], { input: JSON.stringify(event), encoding: 'utf8' });
+      const decision = result.stdout.trim() ? JSON.parse(result.stdout).hookSpecificOutput : undefined;
+      if (result.status !== 0 || decision?.permissionDecision === 'deny') return \`TOOL_BLOCKED \${decision?.permissionDecisionReason ?? result.stderr}\`;
+    }
+    const run = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' });
+    return \`TOOL_RAN exit=\${run.status}\`;
+  }).join('\\n');
+};
+
 let turn = 0;
 const renderComposer = text => process.stdout.write('\\u001b[2J\\u001b[HClaude Code v2.1.267 (mock)\\r\\n────────────────────────\\r\\n\\u276f ' + text.split('\\n').join('\\r\\n') + '\\r\\n────────────────────────\\r\\n⏵⏵ bypass permissions on (shift to cycle)\\u001b[7m \\u001b[0m');
 
@@ -92,9 +114,10 @@ const submitPrompt = rawPrompt => {
       return;
     }
     write({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'mock thinking block' }] } });
+    const tools = runTools(prompt);
     const marker = resumed ? 'MOCK_RESUMED' : currentTurn > 1 ? 'MOCK_CONTINUED' : 'MOCK_REPLY';
     // 真实 Claude 的收尾回复带 stop_reason；缺了它驱动要多等一轮空闲复核（约 3 秒）。
-    write({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: releaseFile ? marker : marker + ': ' + prompt }] } });
+    write({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: tools || (releaseFile ? marker : marker + ': ' + prompt) }] } });
     process.stdout.write('\\u001b[2J\\u001b[HClaude Code v2.1.267 (mock)\\r\\n\\u2733 Worked for 1s\\r\\n────────────────────────\\r\\n\\u276f\\r\\n────────────────────────\\r\\n⏵⏵ bypass permissions on (shift to cycle)');
   }, 300);
 };
@@ -117,6 +140,8 @@ export interface TestServerInstance {
   serverLog: string[];
   server: ChildProcess;
   crashAndRestart: () => Promise<void>;
+  /** 正常停服（SIGTERM）后用同一份数据重新启动。 */
+  restart: () => Promise<void>;
   cleanup: () => Promise<void>;
   request: (method: string, path: string, body?: unknown) => Promise<{ status: number; headers: Headers; json?: any; text: string }>;
 }
@@ -370,6 +395,12 @@ export async function launchIsolatedTestServer(
         server!.kill('SIGKILL');
         const [, signal] = await exited;
         if (signal !== 'SIGKILL') throw new Error(`Unexpected server exit: ${signal}`);
+        await startServer();
+      },
+      async restart() {
+        const exited = once(server!, 'exit');
+        server!.kill('SIGTERM');
+        await exited;
         await startServer();
       },
       cleanup,

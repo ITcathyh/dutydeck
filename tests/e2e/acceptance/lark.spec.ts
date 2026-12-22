@@ -1,4 +1,5 @@
 import { verifyLarkRestart } from './lark-restart';
+import { verifyRoleBoundary } from './lark-role-boundary';
 import { test } from './lark-fixture';
 
 test.describe('synthetic lark extended suite', () => {
@@ -10,6 +11,10 @@ test.describe('synthetic lark extended suite', () => {
       await verifyLarkRestart(reactionOnly, info);
     });
   }
+
+  test('role boundary: the hook blocks unlisted commands and a designated approver releases one operation', async ({}, info) => {
+    await verifyRoleBoundary(info);
+  });
 
   test('e2e-bot-settings: all settings persist and browser drafts save through both editors', async ({ runLarkScenario }) => {
     await runLarkScenario({ scriptName: 'e2e-bot-settings.mts' });

@@ -30,6 +30,8 @@ const entries = [
   ...keys('agent-model-settings', 'instance', ['dutydeck.agent_model.']),
   ...keys('agent-model-settings', 'bot', ['dutydeck.bot_agent_model.'], { ownerInKey: true }),
   ...keys('workspace', 'instance', ['workspace_organization:v1', 'project_memory:v1']),
+  ...keys('role-boundary', 'instance', ['role.profile.'], { shareOnSplit: true }),
+  ...keys('role-boundary', 'bot', ['role.boundary.group.'], { ownerInKey: true }),
   ...keys('lark/config', 'bot', ['lark.bots', 'lark.credentials']),
   ...keys('agent-runtime', 'session', [
     runtimeStateKeys.workspace.prefix, runtimeStateKeys.executionWorkspace.prefix, runtimeStateKeys.driverConfiguration.prefix,

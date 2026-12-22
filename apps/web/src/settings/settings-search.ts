@@ -14,7 +14,7 @@ export const modelSettingFields = {
 export const modelSettingAnchor = (agentId: string, key: keyof typeof modelSettingFields) => `model-${encodeURIComponent(agentId)}-${key}`;
 // Search also has destinations for credentials, compound inputs and model service settings.
 type SecondsKey<K extends BotSettingKey> = K extends `${infer N}Ms` ? `${N}Seconds` : never;
-type SearchKey = BotSettingKey | 'appId' | 'appSecret' | 'defaultAgentWeights' | 'highRiskPattern'
+type SearchKey = BotSettingKey | 'appId' | 'appSecret' | 'defaultAgentWeights' | 'highRiskPattern' | 'approvalRules'
   | 'workspaceAliases' | 'allowedUserNames' | 'allowedBotNames' | 'highRiskAllowedUserNames' | 'workerAgentIds'
   | 'modelBaseUrl' | 'modelAuthMode' | 'modelApiKey' | 'participationLevel'
   | SecondsKey<'urgentThresholdMs' | 'pinAfterMs'>;
@@ -104,7 +104,10 @@ export const botDetailFields = {
   leaderSkill: { label: 'Leader 指引', anchor: 'bot-leader-skill', parent: 'executionMode', keywords: 'leaderSkill 技能 skill' },
   adhdMode: { label: 'ADHD 友好输出', anchor: 'bot-adhd-mode', keywords: '回复方式' },
   roleTitle: { label: '角色名称', anchor: 'bot-role-title' },
-  roleScope: { label: '负责范围', anchor: 'bot-role-scope' }
+  roleScope: { label: '负责范围', anchor: 'bot-role-scope' },
+  roleProfileId: { label: '权限档案', anchor: 'bot-role-profile', keywords: '职责边界 工具 命令 目录 限制' },
+  roleProfileEnforcement: { label: 'Agent 做不到拦截时', anchor: 'bot-role-enforcement', parent: 'roleProfileId', keywords: '仅提示词约束 严格' },
+  approvalRules: { label: '按类别指定确认人', anchor: 'bot-approval-rules', keywords: '审批 确认 删除 发布' }
 } as const satisfies Partial<Record<SearchKey, SearchEntry>>;
 export type SettingsDestination = OverlayRoute | { kind: 'bot-settings'; appId: string; field: string };
 

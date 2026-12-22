@@ -211,6 +211,21 @@ Codex ACP 通过独立管道转发原生输出，读取长文档等大结果时�
 
 飞书邮箱准入与身份查询遇到已确认的账号无效、跨应用或不可见错误时，同一客户端最多缓存失败 60 秒，修复权限后可能需等待这段时间再试。机器人配置刷新或凭据更换会清除缓存；成功身份、限流、服务端错误、网络错误和超时不缓存，撤销权限仍会在后续查询时检查。
 
+### 各 Agent 能拦下什么 <a id="role-enforcement"></a>
+
+绑定[权限档案](lark.md#role-profiles)或[确认规则](lark.md#category-approvals)后，能不能真正拦住取决于 Agent 有没有执行前检查：
+
+| Agent | 能在执行前拦下 | 条件 |
+|---|---|---|
+| Claude Code，以及 `adapterId` 为 `claude-code` 的自定义 Agent；经 Dutydeck 启动的 ACP Claude | 全部工具 | 无，检查随启动参数带上 |
+| Codex 终端 | 执行命令、改文件、MCP 工具 | 完全信任模式；看图、联网搜索和子 Agent 拦不到 |
+| Codex ACP，以及其他权限模式的 Codex 终端 | 执行命令、改文件、MCP 工具 | 工作目录装好拦截 Hook，并在 Codex 里信任它 |
+| Cursor、Trae、Pi 和其他 Agent | 无 | 没有办法确认检查已经生效，按拦不住处理 |
+
+档案总是要求拦下执行命令、改文件和按名单放行的工具；读文件、联网和子 Agent 只在档案没有放开时才要求。所以 Codex 要在严格模式下使用，档案须放开 `read`、`network` 和 `subagent`。用 `dutydeck settings role-profiles agents --workspace <目录>` 查看本机每个 Agent 的实际情况。
+
+Codex 一行依据它公开的 Hook 行为，没有逐个版本实测。升级 Codex 后，先用一条应被拦下的命令确认拦截仍然生效。
+
 ### 按工作区记住的审批 <a id="workspace-approval-rules"></a>
 
 飞书审批卡上的「本工作区允许此类命令」把命令存成工作区规则（SQLite 表 `workspace_approval_rules`，记录机器人、创建人和创建时间），服务重启后仍生效。这张表随数据库 schema 升级加入；升级后旧版程序会拒绝打开这个数据库，回滚只能恢复部署前的数据库备份。不使用模型判断，只做确定性的命令文字匹配：

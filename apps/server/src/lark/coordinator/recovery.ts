@@ -21,7 +21,7 @@ export interface ReconcileDependencies {
   core: Pick<CoordinatorParts['core'],
     | 'applyReminderSettings' | 'authorizeFinalRelay' | 'currentAccess' | 'foreignActionConfirmed' | 'inbox'
     | 'isDeferredTask' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed' | 'pins' | 'requesterOnlyReason'
-    | 'requireExecution' | 'resolveSessionAgentName' | 'workflows'>;
+    | 'boundaryElements' | 'requireExecution' | 'resolveSessionAgentName' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvals' | 'handle' | 'recoverAcceptedCards' | 'scheduleTaskAgentPoll'>;
   routing: Pick<CoordinatorParts['routing'], 'sessionFor'>;
   runner: Pick<CoordinatorParts['runner'], 'runTurn'>;

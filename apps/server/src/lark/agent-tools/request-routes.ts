@@ -19,6 +19,9 @@ import { AgentCommandParamError, agentCommandUnavailable, agentActionCommand, la
 import type { SessionAutomationService } from '../../automation/session-automation.js';
 
 
+/** 拦截 Hook 提交的待确认操作；类别由服务端按当前规则判断，这里不接受自报。 */
+const operationSchema = z.object({ kind: z.enum(['command', 'tool']), name: z.string().max(300), text: z.string().max(64_000), cwd: z.string().max(4096),
+  description: z.string().transform(value => value.replace(/\s+/g, ' ').trim().slice(0, 200)).optional(), useId: z.string().max(200).optional() }).strict();
 const commandSchema = z.object({ command: z.string().trim().min(1).max(4000) }).strict();
 
 export interface AgentRequestToolsOptions {
@@ -57,6 +60,14 @@ export async function registerAgentRequestTools(app: FastifyInstance, options: A
       const body = z.object({ summary: z.string().trim().min(1).regex(/^[^\r\n]+$/, '请用一句话说明目的和原因'), command: z.string().min(1).refine(value => Boolean(value.trim())) }).strict().parse(request.body);
       await requireListener(request, appId);
       return options.tools.commands.riskRequest(appId, { ...turn, ...body, turnToken: String(request.headers['x-dutydeck-work-turn']) });
+    },
+    riskOperation: async request => {
+      const { appId, ...turn } = await turnContext(request);
+      const { useId, description, ...operation } = operationSchema.parse(request.body);
+      await requireListener(request, appId);
+      const attemptId = options.runtime.getActiveTaskContext(turn.sessionId)?.attemptId;
+      return options.tools.commands.riskRequest(appId, { ...turn, turnToken: String(request.headers['x-dutydeck-work-turn']),
+        command: operation.text, summary: description ?? '', operation: { ...operation, ...(useId ? { useId } : {}), attemptId } });
     },
     'schedule.stop-self': async request => {
       z.object({}).strict().parse(request.body ?? {});

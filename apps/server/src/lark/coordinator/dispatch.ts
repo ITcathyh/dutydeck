@@ -64,7 +64,7 @@ export interface DispatchDependencies {
     | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
     | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
-    | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
+    | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'continuableScope' | 'continueCause' | 'relaunchReady' | 'scheduleReconcile'>;
@@ -403,7 +403,7 @@ export class LarkCoordinatorDispatch {
     }
     const approvalId = task.inbox?.workflowRequestId;
     const continuation = approvalId && event.messageId === riskMessageId(approvalId) ? await readRiskApproval(this.state.workflowOptions.store, config.appId, approvalId) : undefined;
-    if (approvalId && event.messageId === riskMessageId(approvalId) && (!continuation || config.riskControlMode !== 'enforced' || !['approved','started'].includes(continuation.status)
+    if (approvalId && event.messageId === riskMessageId(approvalId) && (!continuation || !continuation.category && config.riskControlMode !== 'enforced' || !['approved','started'].includes(continuation.status)
       || continuation.status === 'approved' && continuation.expiresAt <= Date.now() || continuation.sessionId !== task.inbox?.sessionId || continuation.actorId !== event.senderOpenId)) return;
     const groupRisk = config.riskControlMode === 'enforced' && event.chatType === 'group' && config.managedGroup
       ? await this.state.groupManager?.authorize(config.appId, event.chatId, event.senderOpenId, 'high_risk.execute', group.sessionId, { taskRequesterOpenId: event.senderOpenId }) : undefined;
@@ -412,8 +412,9 @@ export class LarkCoordinatorDispatch {
     const actorEmail = actorEmails?.[0];
     const riskPolicy: ToolRiskPolicy | undefined = config.riskControlMode === 'enforced' ? {
       enabled: true,
-      authorized: continuation ? false : highRiskAuthorized,
-      ...(continuation ? { approvalRequestId: continuation.taskId } : {}),
+      authorized: continuation && !continuation.category ? false : highRiskAuthorized,
+      // 类别确认只放行一次内容相同的操作，由确认入口核对；这一轮的高危策略和普通轮次一样。
+      ...(continuation && !continuation.category ? { approvalRequestId: continuation.taskId } : {}),
       pattern: highRiskPattern,
       ...(actorEmail ? { actorEmail } : {}),
       reason: '当前飞书发送人不在高危操作允许名单中'

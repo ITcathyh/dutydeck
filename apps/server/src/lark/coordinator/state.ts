@@ -71,6 +71,8 @@ export class CoordinatorState {
       loginLinks?: Pick<LoginLinkStore, 'issue'>;
       /** 按工作区记住的审批规则（审批卡「本工作区允许此类命令」）。 */
       workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
+      /** 会话受到的职责边界，给 /status 和结果卡显示。 */
+      roleBoundaries?: Pick<import('../../policy/role-boundary.js').RoleBoundaries, 'summary'>;
       /** 见 LarkWorkflowInteractionsOptions.deferredCloseMs。 */
       deferredCloseMs?: number;
     },

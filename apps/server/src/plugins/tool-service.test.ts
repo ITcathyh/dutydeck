@@ -231,3 +231,42 @@ it('reads only optional logical manuals, rechecks grants and binding versions, a
     await expect(h.service.manual('tickets/close', 'guide')).rejects.toMatchObject({ code: 'PLUGIN_DISABLED' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+describe('role boundary around plugin tools', () => {
+  it('blocks actions and queries before execution, passing the exact input, call and declared category', async () => {
+    const h = await harness();
+    h.registry.register('records', 'bot:app', '1.0', 'action', { ...h.definition, name: 'purge', operationCategory: 'delete-records' });
+    const lookup = vi.fn(async () => ({ found: true }));
+    h.registry.register('lookup', 'bot:app', '1.0', 'query', { name: 'find', description: 'Find', version: '1', inputSchema: schema, resource: input => `ticket:${(input as any).ticket}`, execute: lookup });
+    await h.grants.set({ ...h.grant, id: 'purge', toolId: 'records/purge' });
+    await h.grants.set({ ...h.grant, id: 'find', toolId: 'lookup/find', effects: ['read'] });
+    const check = vi.fn(async (_identity: unknown, call: { tool: string }) => call.tool === 'tickets/close' ? undefined : '不在权限档案里');
+    const service = new PluginBusinessToolService(h.host, h.grants, h.ledger, h.authorities, 25, undefined, { check });
+    for (const tool of ['records/purge', 'lookup/find']) {
+      await expect(service.call(tool, { ticket: 'T-1' }, `call-${tool.length}`, undefined, 'turn')).rejects.toMatchObject({ code: 'PLUGIN_TOOL_BOUNDARY_DENIED', message: '不在权限档案里', statusCode: 403 });
+    }
+    expect(h.execute).not.toHaveBeenCalled(); expect(lookup).not.toHaveBeenCalled();
+    expect(check).toHaveBeenNthCalledWith(1, alice, { tool: 'records/purge', description: 'Close', input: '{"ticket":"T-1"}', callId: 'call-13', category: 'delete-records' }, 'turn');
+    expect(check.mock.calls[1]![1]).not.toHaveProperty('category');
+    expect(await service.call('tickets/close', { ticket: 'T-1' }, 'call')).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('runs a denied call once it is approved, and returns its receipt later without asking again', async () => {
+    const h = await harness();
+    let approved = false;
+    const check = vi.fn(async () => approved ? undefined : '等人确认');
+    const service = new PluginBusinessToolService(h.host, h.grants, h.ledger, h.authorities, 25, undefined, { check });
+    await expect(service.call('tickets/close', { ticket: 'T-1' }, 'call')).rejects.toMatchObject({ code: 'PLUGIN_TOOL_BOUNDARY_DENIED' });
+    approved = true;
+    const receipt = await service.call('tickets/close', { ticket: 'T-1' }, 'call');
+    expect(receipt).toMatchObject({ status: 'succeeded' });
+    approved = false;
+    expect(await service.call('tickets/close', { ticket: 'T-1' }, 'call')).toEqual(receipt);
+    expect(h.execute).toHaveBeenCalledOnce(); expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a malformed operation category when the tool registers', async () => {
+    const h = await harness();
+    expect(() => h.registry.register('bad', 'global', '1', 'action', { ...h.definition, operationCategory: 'Delete Records' })).toThrow('PLUGIN_TOOL_INVALID');
+  });
+});

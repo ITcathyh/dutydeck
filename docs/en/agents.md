@@ -174,6 +174,21 @@ Codex ACP forwards native output through separate pipes and waits for downstream
 
 Lark email admission and identity lookups cache confirmed invalid, cross-app or invisible-user failures for up to 60 seconds per client, so a permission repair may take that long to be retried. Bot configuration refreshes or credential changes clear the cache. Successful identities, rate limits, server errors, network errors and timeouts are not cached; subsequent lookups still check for revoked access.
 
+### What each Agent can block <a id="role-enforcement"></a>
+
+After you bind a [permission profile](lark.md#role-profiles) or [confirmation rule](lark.md#category-approvals), enforcement depends on whether the Agent checks a tool before running it:
+
+| Agent | Blocked before execution | Condition |
+|---|---|---|
+| Claude Code, custom Agents with `adapterId` `claude-code`, and ACP Claude started by Dutydeck | All tools | None; the check is part of the launch arguments |
+| Codex terminal | Commands, file edits, MCP tools | Full-trust mode; image viewing, web search and subagents are not covered |
+| Codex ACP, and Codex terminal in other permission modes | Commands, file edits, MCP tools | The workspace hook is installed and trusted in Codex |
+| Cursor, Trae, Pi and other Agents | Nothing | Dutydeck cannot confirm that a check is active, so it counts as not enforceable |
+
+A profile always requires blocking for commands, file edits and tools allowed by name. Reading, network access and subagents need it only when the profile does not allow them. To use Codex in strict mode, the profile must therefore allow `read`, `network` and `subagent`. Run `dutydeck settings role-profiles agents --workspace <dir>` to see the result for each Agent on this machine.
+
+The Codex rows follow its published hook behavior and have not been tested against every version. After upgrading Codex, try a command that should be blocked to confirm that enforcement still works.
+
 ### Workspace approval rules <a id="workspace-approval-rules"></a>
 
 The "本工作区允许此类命令" (allow this kind of command in this workspace) button on Lark approval cards saves the command as a workspace rule (SQLite table `workspace_approval_rules`, with bot, creator and creation time) that survives restarts. The table arrives with a database schema upgrade; afterwards older builds refuse to open the database, so rolling back means restoring the pre-deployment database backup. No model is involved; matching is deterministic on the command text:

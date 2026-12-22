@@ -108,7 +108,7 @@ beforeAll(async () => {
     auth: {}, plan: {}, agentModelSettings: {}, terminalSettings: {}, plugins: {},
     lark: { env: {}, config: { get: async () => undefined }, groupManager: {}, listeningDisabled: true },
     automation: { service: {} }, workItems: { interactions: {} }, turnDiffs: {},
-    memoryTools: {}, memoryManagement: {}, projectMemory: {}, usage: {}, workspaceApprovals: {},
+    memoryTools: {}, memoryManagement: {}, projectMemory: {}, usage: {}, workspaceApprovals: {}, roleBoundaries: {},
     collaboration: { service: { repositories: {} }, previewScenario: async () => ({}) },
   } as unknown as Parameters<typeof buildApp>[1]);
   await app.ready();

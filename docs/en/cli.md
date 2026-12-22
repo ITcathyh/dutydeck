@@ -87,6 +87,11 @@ dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":
 dutydeck settings usage set-cap 50 --app cli_xxx       # monthly USD cap
 dutydeck settings approval-rules list [--app cli_xxx] [--workspace .]  # workspace approval rules per bot (path compared by real path)
 dutydeck settings approval-rules remove war_xxx        # revoke a rule; the next matching command asks again
+dutydeck settings role-profiles list                   # permission profiles, who uses them, and group bindings
+dutydeck settings role-profiles set reviewer name=Review tools=read,execute 'commands=git log,git diff'  # create or change; omitted keys stay as they are
+dutydeck settings role-profiles bind-group oc_xxx reviewer --app cli_xxx   # narrow one group; use none as the profile ID to remove
+dutydeck settings role-profiles agents --workspace .   # what each Agent can block before execution
+dutydeck settings role-profiles remove reviewer        # only when no bot or group uses it
 dutydeck settings terminal-backend [tmux|herdr]
 
 # Access
@@ -378,6 +383,9 @@ Every key accepted by `dutydeck settings bot set <app-id> key=value ...` is list
 | `highRiskAllowedEmails` | People who may run high-risk commands, by email | Empty |
 | `highRiskPattern` | High-risk command regex; empty restores the built-in rule | Built-in rule |
 | `riskControlMode` | High-risk command control: `off`, `guidance` (warn only), `enforced` (block) | `off` |
+| `roleProfileId` | ID of the bound [permission profile](lark.md#role-profiles); empty removes it | Empty |
+| `roleProfileEnforcement` | When the Agent cannot block before execution: `strict` refuses to start, `prompt` starts with prompt instructions only | `strict` |
+| `approvalRules` | [Approver rules by category](lark.md#category-approvals), a JSON array that replaces the whole list; empty clears it | Empty |
 
 ## Changing a schedule's frequency
 

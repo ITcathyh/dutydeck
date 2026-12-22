@@ -15,7 +15,7 @@ import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkCardService, LarkServiceError, type LarkBotConfigInput, type LarkCardService, type LarkSendInput, type LarkUpdateInput } from '../api/client.js';
 import { larkConfigurationStatus } from '../api/env-config.js';
 import { detectUnusableOwnerEntries, type ContactLookup } from '../api/owner-identity.js';
-import { backfillBotPromptVersions, defaultHighRiskPattern, deleteLarkConfig, larkExecutionConfirmed, publicLarkConfigs, readLarkConfig, readLarkConfigs, resolveRiskControlModeInput, saveLarkConfig, type SaveLarkConfigInput } from '../../bots/config.js';
+import { backfillBotPromptVersions, defaultHighRiskPattern, deleteLarkConfig, larkExecutionConfirmed, publicLarkConfigs, readLarkConfig, readLarkConfigs, resolveRiskControlModeInput, roleBoundarySettings, saveLarkConfig, type SaveLarkConfigInput, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkLongConnectionListenerPool, type LarkListenerPool } from './listener.js';
 import { installLarkHook, larkHookStatus } from '../security/hooks.js';
 import { registerLarkAgentToolRoutes } from '../../agent-host/routes.js';
@@ -45,6 +45,8 @@ export interface LarkRoutesOptions {
   polishReply?: ReplyPolish;
   scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
   workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
+  /** 权限档案与类别确认规则；refresh 让正在执行的会话马上换成新边界。 */
+  roleBoundaries?: { service: import('../../policy/role-boundary.js').RoleBoundaries; refresh(): Promise<void> };
   clearBotModelSettings?: (appId: string) => Promise<void>;
   renameBotModelSettings?: (oldAppId: string, newAppId: string) => Promise<void>;
   participation?: LarkGroupParticipation;
@@ -187,7 +189,25 @@ export function createLarkRouteServices(log: FastifyInstance['log'], options: La
         if (!hook.supported || !hook.installed || !hook.writable || hook.nativeReady === false) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', `${agentId}: ${hook.reason ?? '请先为当前工作区的默认、兜底和分流 Agent 配置拦截 Hook，再保存强制风控设置。'}`, 409);
       }
     }
+    await checkRoleBoundary(input, existing, [input.defaultAgentId?.trim() || existing?.defaultAgentId, fallbackAgentId, ...weightsResult.data.map(row => row.agentId)]);
     return persistBotConfig(input);
+  }
+
+  /** 严格模式下绑定了边界，保存时就核对各个 Agent 能不能硬性拦截，不等到第一条消息才报错。 */
+  async function checkRoleBoundary(input: SaveLarkConfigRequest, existing: StoredLarkConfig | undefined, agentIds: Array<string | undefined>) {
+    const boundaries = options.roleBoundaries?.service;
+    if (!boundaries) return;
+    const settings = roleBoundarySettings(input, existing);
+    const appId = input.appId?.trim() || existing?.appId || '';
+    const boundary = await boundaries.effective({ appId }, settings);
+    if (!boundary || boundary.mode === 'prompt') return;
+    const workspace = input.workspace === undefined ? existing?.workspace : input.workspace.trim() || undefined;
+    const permissionMode = input.permissionMode ?? existing?.permissionMode;
+    for (const agentId of new Set(agentIds)) {
+      const agent = agentId ? await options.agents?.get(agentId) : undefined;
+      const problem = agent && await boundaries.enforcementProblem(boundary, agent, workspace, permissionMode);
+      if (problem) throw new LarkServiceError('ROLE_BOUNDARY_UNENFORCEABLE', problem, 409);
+    }
   }
 
   async function persistBotConfig(input: SaveLarkConfigRequest) {
@@ -199,6 +219,7 @@ export function createLarkRouteServices(log: FastifyInstance['log'], options: La
     if (renamedFrom && renamedTo && renamedTo !== renamedFrom) await options.renameBotModelSettings?.(renamedFrom, renamedTo);
     if (!listeningDisabled) await syncListeners();
     if (options.runtime) await options.groupManager?.refreshPolicies(options.runtime);
+    await options.roleBoundaries?.refresh();
     if (!options.service) service = undefined;
     return publicLarkConfigs(saved, { activeAppIds: listener.activeAppIds, listeningDisabled });
   }

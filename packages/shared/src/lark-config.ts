@@ -1,3 +1,4 @@
+import type { ApprovalRule, RoleEnforcementMode } from './role-boundary.js';
 import { z } from 'zod';
 import { agentWeightsSchema, type AgentWeight, type RiskControlMode } from './configuration-primitives.js';
 
@@ -193,6 +194,12 @@ export interface StoredLarkConfig {
   highRiskAllowedEmails: string[];
   highRiskPattern: string;
   riskControlMode: RiskControlMode;
+  /** 绑定的权限档案；不设就没有职责边界，与风险管控开关无关。 */
+  roleProfileId?: string;
+  /** 做不到硬性拦截的 Agent 怎么办，默认 strict：不启动。 */
+  roleProfileEnforcement?: RoleEnforcementMode;
+  /** 按操作类别指定确认人；没有规则匹配的高危操作仍走原来的允许名单。 */
+  approvalRules?: ApprovalRule[];
 }
 
 /** 保存时可传 null 清回默认值的字段。 */
@@ -324,6 +331,10 @@ export interface PublicLarkConfig {
   highRiskAllowedEmails: string[];
   highRiskPattern: string;
   riskControlMode: RiskControlMode;
+  roleProfileId?: string;
+  /** 后两项在旧版服务端的响应里没有。 */
+  roleProfileEnforcement?: RoleEnforcementMode;
+  approvalRules?: ApprovalRule[];
 }
 
 export interface PublicLarkConfigCollection {

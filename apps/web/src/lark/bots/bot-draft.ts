@@ -1,5 +1,6 @@
 import { formatZhDateTime24h } from '../../lib/format-time';
 import { botSettingDescriptors as fields, resolveParticipation } from '@dutydeck/shared';
+import { approvalRuleDraft } from './approval-rule-draft';
 import { draftFromBot } from './bot-settings-form';
 import type { Agent, LarkBotConfig } from '../../api';
 import type { BotDraft } from '../draft-store';
@@ -21,7 +22,10 @@ export function initialDraft(bot: LarkBotConfig): BotDraft {
     executionMode: bot.executionMode ?? fields.executionMode.displayDefault,
     leaderAgentId: bot.leaderAgentId ?? '',
     workerAgentIds: bot.workerAgentIds ?? [],
-    leaderSkill: bot.leaderSkill ?? ''
+    leaderSkill: bot.leaderSkill ?? '',
+    roleProfileId: bot.roleProfileId ?? '',
+    roleProfileEnforcement: bot.roleProfileEnforcement ?? fields.roleProfileEnforcement.displayDefault,
+    approvalRules: (bot.approvalRules ?? []).map(approvalRuleDraft)
   };
 }
 
@@ -30,8 +34,9 @@ export function hasDraftChanges(original: LarkBotConfig, draft: BotDraft): boole
   const base = initialDraft(original);
   const sortedIds = (ids: string[]) => [...ids].sort().join('\n');
   if (sortedIds(base.workerAgentIds) !== sortedIds(draft.workerAgentIds)) return true;
+  if (JSON.stringify(base.approvalRules) !== JSON.stringify(draft.approvalRules)) return true;
   return (Object.keys(base) as Array<keyof BotDraft>).some(
-    key => key !== 'baseRevision' && key !== 'workerAgentIds' && base[key] !== draft[key]
+    key => key !== 'baseRevision' && key !== 'workerAgentIds' && key !== 'approvalRules' && base[key] !== draft[key]
   );
 }
 
