@@ -1,4 +1,5 @@
 import type { SavePluginBinding } from '@dutydeck/shared';
+import { insideAgentSession } from './agent-session.js';
 import type { AgentModelSettingsPatch } from '../models/agent-model-settings.js';
 import { botSettingCliFields, type ScalarSettingCliKind, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
 import type { CollaborationRouteOptions } from '../collaboration/routes.js';
@@ -69,7 +70,7 @@ type FieldKind = ScalarSettingCliKind | 'string|null' | 'list' | 'users' | 'json
 type BotField = Exclude<keyof SaveLarkConfigRequest,
   'promptSource' | 'stage' | 'originalAppId' | 'expectedRevision' | 'appId' | 'appSecret' | 'name' | 'env' | 'startupCommands' | 'gateEnabled' | 'softGateEnabled' | 'hardGateEnabled' | 'hookTrustConfirmed'>;
 
-export const pluginBindingFields = { enabled: 'boolean', config: 'json', secrets: 'json', skills: 'list' } satisfies Record<Exclude<keyof SavePluginBinding, 'plugin' | 'botAppId' | 'chatId' | 'workspaceRoot' | 'expectedRevision'>, FieldKind>;
+export const pluginBindingFields = { enabled: 'boolean', config: 'json', secrets: 'json', skills: 'list', credentials: 'json' } satisfies Record<Exclude<keyof SavePluginBinding, 'plugin' | 'botAppId' | 'chatId' | 'workspaceRoot' | 'expectedRevision'>, FieldKind>;
 
 export const agentFields = { model: 'string', baseUrl: 'string', authMode: ['bearer', 'api-key'], clearApiKey: 'boolean' } satisfies Record<Exclude<keyof AgentModelSettingsPatch, 'apiKey'>, FieldKind>;
 export const agentConfigFields = { codexProfile: 'string|null' } satisfies Record<string, FieldKind>;
@@ -359,7 +360,10 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       const lookup = input.workspaceRoot ? `?${new URLSearchParams({ plugin, workspaceRoot: input.workspaceRoot })}` : '';
       const list = await request('GET', `/api/plugin-bindings${lookup}`) as { bindings: Array<SavePluginBinding & { revision: number }>; selected?: SavePluginBinding & { revision: number } | null };
       const current = input.workspaceRoot ? list.selected : list.bindings.find(binding => binding.plugin === plugin && binding.botAppId === input.appId && binding.chatId === input.chatId && binding.workspaceRoot === undefined);
-      return request('PUT', '/api/plugin-bindings', { plugin, botAppId: input.appId, chatId: input.chatId, workspaceRoot: current?.workspaceRoot ?? input.workspaceRoot, enabled: current?.enabled ?? true, config: current?.config ?? {}, secrets: current?.secrets ?? {}, skills: current?.skills ?? [], ...values, expectedRevision: expectedRevision(input) ?? current?.revision ?? 0 });
+      const credentials = 'credentials' in values ? values.credentials ?? undefined : current?.credentials;
+      // 用谁的身份访问外部系统只能由安装管理员决定。
+      if ((credentials || current?.credentials) && insideAgentSession()) throw new SettingsCliError('SETTINGS_OWNER_REQUIRED', '外部系统身份和代写范围只能由安装管理员在宿主机终端或 Web 修改，Agent 会话里不能改。');
+      return request('PUT', '/api/plugin-bindings', { plugin, botAppId: input.appId, chatId: input.chatId, workspaceRoot: current?.workspaceRoot ?? input.workspaceRoot, enabled: current?.enabled ?? true, config: current?.config ?? {}, secrets: current?.secrets ?? {}, skills: current?.skills ?? [], ...values, credentials, expectedRevision: expectedRevision(input) ?? current?.revision ?? 0 });
     }
     case 'instances': return request('GET', '/api/instances');
     case 'agents': return { agents: await request('GET', '/api/agents') };

@@ -999,6 +999,36 @@ describe('plugin bindings management parity', () => {
     authMode = 'local';
     allowed = false; for (const action of ['plugin-binding-list', 'plugin-binding-set', 'plugin-binding-explain'] as const) await expect(run(action)).rejects.toMatchObject({ code: 'PLUGIN_BINDING_FORBIDDEN' });
   });
+  it('lets only the installation administrator preset or widen whose identity writes to an external system', async () => {
+    const { PluginStore } = await import('../plugins/store.js');
+    const { createPluginManagementAuthorizer } = await import('../plugins/management-auth.js');
+    const directory = await mkdtemp(join(tmpdir(), 'dutydeck-credential-cli-')); cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    vi.stubEnv('HOME', directory); vi.stubEnv('dutydeck_group_tools_token', ''); vi.stubEnv('dutydeck_session_id', '');
+    const store = new PluginStore(join(directory, 'data')); await store.install(join(import.meta.dirname, '../../../../examples/plugins/requester-docs'), { yes: true });
+    store.secretProvider(true)!.writeExclusive('plugin.requester-docs.one', Buffer.from('synthetic-value'));
+    const host = await PluginHost.load({ dataDir: store.dataDir }); cleanups.push(() => host.dispose());
+    const app = await buildApp({} as any, { pluginBindings: { host, authorize: createPluginManagementAuthorizer({ authEnabled: true, mode: 'token', getToken: async () => 'synthetic-secret', getPasswordHash: async () => null }) } }); cleanups.push(() => app.close());
+    const run = (pairs: string[]) => runSettingsCli('plugin-binding-set', { ...target, pluginName: 'requester-docs', appId: 'bot', pairs }, { fetcher: bridge(app), readToken: () => 'synthetic-secret' });
+    const policy = (resources: string[], operations = { create: 'owner' } as Record<string, string>) => `credentials=${JSON.stringify({ docs: { operations, owner: { openId: 'ou_owner', resources } } })}`;
+    await run(['config={"endpoint":"https://docs.example","client_id":"a"}', 'secrets={"client_secret":"plugin.requester-docs.one"}', policy(['tbl_a'])]);
+    const saved = () => host.bindings.list()[0]!;
+    expect(saved().credentials!.docs!.owner!.resources).toEqual(['tbl_a']);
+    // 改别的设置时保留原范围。
+    await run(['skills=']); expect(saved().credentials!.docs!.owner!.resources).toEqual(['tbl_a']);
+    // Agent 会话里的 shell、会话凭证，以及没有安装管理员凭据的人（包括群管理员）都改不了。
+    for (const [name, value] of [['dutydeck_group_tools_token', 'v1.session'], ['dutydeck_session_id', 'ses_1']] as const) {
+      vi.stubEnv(name, value);
+      for (const pairs of [[policy(['tbl_a', 'tbl_b'])], ['credentials=null'], ['enabled=false']]) await expect(run(pairs)).rejects.toMatchObject({ code: 'SETTINGS_OWNER_REQUIRED' });
+      const program = createCliProgram('test').exitOverride();
+      for (const args of [['list'], ['revoke', 'id']]) await expect(program.parseAsync(['node', 'dutydeck', 'credential-grant', ...args])).rejects.toThrow('CREDENTIAL_MANAGEMENT_DENIED');
+      vi.stubEnv(name, '');
+    }
+    const { id: _id, revision, ...input } = saved();
+    const widened = { ...input, credentials: { docs: { operations: { create: 'owner', delete: 'owner' }, owner: { openId: 'ou_owner', resources: ['tbl_a', 'tbl_b'] } } }, expectedRevision: revision };
+    for (const headers of [{}, { authorization: 'Bearer v1.session' }, { authorization: 'Bearer group-admin' }, { authorization: 'Bearer synthetic-secret', 'x-dutydeck-work-turn': 'turn' }] as Array<Record<string, string>>) expect((await app.inject({ method: 'PUT', url: '/api/plugin-bindings', headers, payload: widened })).statusCode).toBe(403);
+    expect(saved().revision).toBe(revision);
+    await run(['credentials=null']); expect(saved().credentials).toBeUndefined();
+  });
   it('parses the local secret input descriptor without accepting plaintext value arguments', async () => {
     const handler = vi.fn(); const program = createCliProgram('test', { pluginBindingSecretSet: handler });
     await program.parseAsync(['node', 'dutydeck', 'settings', 'plugin-binding', 'secret-set', 'sample', 'group-a', '--value-fd', '3', '--database', '/tmp/test.db']);

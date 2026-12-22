@@ -1,6 +1,7 @@
 import { foundationCapabilitiesQuery, groupMatrixQuery, queryKeys, scheduleCapabilitiesQuery, schedulesQuery, secretRefsQuery, terminalSettingsQuery } from '../queries';
 import { globalSettingFields, focusSettingFieldWhenAvailable } from './settings-search';
 import { NodesPanel } from '../nodes/NodesPanel';
+import { CredentialGrantsPanel } from './CredentialGrantsPanel';
 import { PluginBindingsPanel } from './PluginBindingsPanel';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { AgentModelSettings } from '../agents/AgentModelSettings';
@@ -275,7 +276,7 @@ export function ControlCenterModal({
         {activeSection === 'lark' && <LarkSection agents={agents} legacyBots={legacyBots} larkListeningDisabled={larkListeningDisabled} larkBotsLoading={larkBotsLoading} larkBotsFailed={larkBotsFailed} larkBotsRetrying={larkBotsRetrying} onRetryLarkBots={onRetryLarkBots} capabilities={capabilities} matrix={matrix} secretRefs={secretRefs} channelBots={channelBots} availableLarkRefs={availableLarkRefs} createOpen={createOpen} setCreateOpen={setCreateOpen} displayName={displayName} setDisplayName={setDisplayName} externalAppId={externalAppId} setExternalAppId={setExternalAppId} brand={brand} setBrand={setBrand} createBot={createBot} onOpenLarkSetup={target => requestLeave(() => onOpenLarkSetup(target))}/>}
         {activeSection === 'groups' && <GroupsSection cells={cells} missingBindings={missingBindings} repositoriesWired={capabilities.data?.repositoriesWired === true} onOpenLarkSetup={() => requestLeave(onOpenLarkSetup)} onOpenGroups={() => requestLeave(onOpenGroups)}/>}
         {activeSection === 'automation' && <AutomationSection scheduleCount={scheduleCount} capabilities={scheduleCapabilities} onOpenSchedules={() => requestLeave(onOpenSchedules)}/>}
-        {activeSection === 'plugins' && <PluginBindingsPanel/>}
+        {activeSection === 'plugins' && <div className="space-y-8"><PluginBindingsPanel/><CredentialGrantsPanel/></div>}
         {activeSection === 'nodes' && <NodesPanel/>}
         {activeSection === 'experimental' && <ExperimentalSection enabled={experimental} onChange={setExperimental}/>}
       </div>

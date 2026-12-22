@@ -44,6 +44,18 @@ it('only allows compare-and-delete of prompt preparations, preserving versions a
 });
 
 
+it('only allows compare-and-delete of finished credential uses, never open ones or authorizations', async () => {
+  const config = setup();
+  const open = JSON.stringify({ id: 'u', result: 'issued' }), finished = JSON.stringify({ id: 'u', result: 'succeeded', finishedAt: '2026-11-01T01:00:00.000Z' });
+  const key = 'plugin.credentials.use.task.u';
+  await config.set(key, open);
+  await expect(config.remove!(key, open)).rejects.toMatchObject({ code: 'CONFIG_DELETE_NOT_SUPPORTED' });
+  // 读到旧内容后记录又变了：不删。
+  expect(await config.remove!(key, finished)).toBe(false); expect(await config.get(key)).toBe(open);
+  await config.set(key, finished); expect(await config.remove!(key, finished)).toBe(true); expect(await config.get(key)).toBeUndefined();
+  for (const other of ['plugin.credentials.grant.g', 'plugin.credentials.delegation.d']) { await config.set(other, finished); await expect(config.remove!(other, finished)).rejects.toMatchObject({ code: 'CONFIG_DELETE_NOT_SUPPORTED' }); }
+});
+
 const recoveredWatch = () => ({
   schemaVersion: 1, appId: 'cli_watch', fingerprint: 'a'.repeat(64), kind: 'result_delivery', objectId: 'message',
   title: '结果投递失败', since: '2026-11-01T01:00:00.000Z', location: 'dutydeck doctor',

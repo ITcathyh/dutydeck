@@ -1,0 +1,32 @@
+{
+  "name": "requester-docs",
+  "version": "1.0.0",
+  "description": "Example credential provider: read shared docs as a bot account, write them as the person who asked",
+  "apiVersion": 1,
+  "providers": "index.mjs",
+  "credentialProviders": {
+    "docs": {
+      "displayName": "示例文档系统",
+      "description": "查询和修改示例文档时使用；命令从 DOCS_URL 读取接口地址，从 DOCS_TOKEN 读取令牌。",
+      "identity": "read_bot_write_requester",
+      "identityConfig": "identity_mode",
+      "env": ["DOCS_TOKEN", "DOCS_URL"],
+      "operations": {
+        "read": { "label": "读取", "kind": "read" },
+        "create": { "label": "新增", "kind": "write" },
+        "update": { "label": "修改", "kind": "write" },
+        "delete": { "label": "删除", "kind": "restricted" },
+        "schema": { "label": "修改表结构", "kind": "restricted" }
+      }
+    }
+  },
+  "bindingConfig": {
+    "endpoint": { "type": "string", "description": "Docs API base URL (HTTPS, or HTTP on loopback)", "required": true },
+    "client_id": { "type": "string", "description": "OAuth client ID", "required": true },
+    "client_secret": { "type": "secret", "description": "OAuth client secret", "required": true },
+    "bot_token": { "type": "secret", "description": "Read-only token of the bot account" },
+    "owner_login_file": { "type": "string", "description": "Absolute path of the login file the docs CLI keeps for the machine owner; read for each command, never copied" },
+    "identity_mode": { "type": "string", "description": "Whose identity is used: bot account, the requester, or bot for reads and requester for writes", "enum": ["bot", "requester", "read_bot_write_requester"], "default": "read_bot_write_requester" }
+  },
+  "permissions": { "secrets": ["client_secret", "bot_token"], "effects": ["read", "external_write"] }
+}

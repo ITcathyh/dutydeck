@@ -1,7 +1,7 @@
 import { open } from 'node:fs/promises';
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import { untrustedNotice } from '@dutydeck/shared';
-import { collaborationHelp, groupToolsHelp, layeredWorkbenchHelp, memoryToolsHelp, workbenchHelp } from './agent-tool-help.js';
+import { collaborationHelp, credentialHelp, groupToolsHelp, layeredWorkbenchHelp, memoryToolsHelp, workbenchHelp } from './agent-tool-help.js';
 import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 
 export type Risk = 'read' | 'write-confirm' | 'write';
@@ -22,7 +22,9 @@ export const toolNeeds = {
   collaboration: { ...channelTurn, actor: 'active', groupTools: 'read', chat: 'group' },
   humanRequest: { ...channelTurn, actor: 'human-requester' },
   scheduledRequest: { ...channelTurn, actor: 'active', allowAutomated: true },
-  pluginResult: { ...channelTurn, actor: 'human-requester', groupTools: 'send' }
+  pluginResult: { ...channelTurn, actor: 'human-requester', groupTools: 'send' },
+  // The credential service decides per provider whether a verified human requester is required.
+  credential: { ...channelTurn }
 } as const;
 export type ToolNeed = (typeof toolNeeds)[keyof typeof toolNeeds];
 export interface Endpoint {
@@ -105,6 +107,7 @@ async function jsonInput(options: Options): Promise<Record<string, unknown>> {
   return body as Record<string, unknown>;
 }
 
+const commaList = (value: string) => value.split(',').map(item => item.trim()).filter(Boolean);
 const integer = (min: number, max?: number) => (value: string) => {
   const number = Number(value);
   if (!/^\d+$/.test(value) || number < min || (max !== undefined && number > max)) throw new InvalidArgumentError(max === undefined ? `要是不小于 ${min} 的整数` : `要是 ${min}-${max} 的整数`);
@@ -135,6 +138,7 @@ export const toolGroups: Record<string, [string, string?]> = {
   'session': ['Start, resume or fork conversations in this chat'],
   'access': ['Change who in this group may talk to the bot'],
   'pr': ['Pull requests of this conversation'],
+  'credential': ['Access external systems as the bot account or as the person who asked', credentialHelp],
   'settings': ['Show or propose common bot defaults and notification settings; changes need a bot admin confirmation'],
   'group': ['Read and send messages in the current Lark chat', groupToolsHelp(true, 'dutydeck agent')],
   'history': ['Review earlier tasks of this chat'],
@@ -476,6 +480,35 @@ export const toolTable: readonly AgentTool[] = [
     description: 'Delete a memory the user asked to forget',
     examples: ['memory remove mem_xxx'],
     configure: command => command.argument('<id>', 'Memory id (mem_*)') },
+  { name: 'credential.list', risk: 'read', need: toolNeeds.credential, method: 'GET', path: '/credentials',
+    description: 'List external systems available here and whether the requester has authorized them',
+    examples: ['credential list'] },
+  { name: 'credential.run', risk: 'write', need: toolNeeds.credential, method: 'POST', path: '/credentials/issue',
+    usage: 'run',
+    body: ([provider, command], o) => ({ provider, access: o.write ? 'write' : 'read', command, ...(o.hosted ? { hosted: true } : {}) }),
+    description: 'Run one command with a short-lived credential of an external system',
+    examples: ['credential run <外部系统> -- <查询命令> <参数>', 'credential run <外部系统> --write -- <修改命令> <参数>', 'credential run <外部系统> --hosted -- <命令> <参数>'],
+    configure: command => command.argument('<system>', 'External system id from credential list').argument('<command...>', 'Command and arguments after --')
+      .option('--write', 'The command changes data in the external system')
+      .option('--hosted', 'For systems listed with "hosted": the host parses and runs the command itself. Put it right after the system id') },
+  { name: 'credential.delegate', risk: 'write', need: toolNeeds.credential, method: 'POST', path: '/credentials/delegate',
+    body: ([provider], o) => ({ provider, resources: o.resource, operations: o.operation, restricted: o.restricted, days: o.days, chats: o.chat, ...(o.allowAutomated ? { allowAutomated: true } : {}) }),
+    description: 'Ask the requester to let others write as them; takes effect only after they confirm in a private link',
+    examples: ['credential delegate <外部系统> --resource <资源标识> --days 30 --chat current'],
+    configure: command => command.argument('<system>', 'External system id from credential list')
+      .requiredOption('--resource <ids>', 'Exact resource ids, comma separated', commaList).option('--operation <ids>', 'Operation ids, comma separated (default: all ordinary writes)', commaList)
+      .option('--restricted <ids>', 'High-risk operation ids such as delete, only when the person explicitly asks', commaList).option('--days <count>', 'Valid days (1-90, default 30)', integer(1, 90))
+      .option('--chat <ids>', 'Only these group ids may trigger it; "current" is this chat', commaList).option('--allow-automated', 'Also allow scheduled tasks and other bots') },
+  { name: 'credential.undelegate', risk: 'write', need: toolNeeds.credential, method: 'POST', path: '/credentials/undelegate',
+    body: ([id]) => ({ id }),
+    description: "Withdraw one of the requester's own delegations",
+    examples: ['credential undelegate <授权编号>'],
+    configure: command => command.argument('<id>', 'Delegation id from credential list') },
+  { name: 'credential.revoke', risk: 'write', need: toolNeeds.credential, method: 'POST', path: '/credentials/revoke',
+    body: ([provider]) => ({ provider }),
+    description: "Withdraw the requester's own authorization of an external system",
+    examples: ['credential revoke <外部系统>'],
+    configure: command => command.argument('<system>', 'External system id from credential list') },
   { name: 'work.list', risk: 'read', need: toolNeeds.work, method: 'GET', path: '/work-items',
     description: 'List goals and templates of this topic',
     examples: ['work list'] },
@@ -567,6 +600,7 @@ export const otherEndpoints = {
   collaborationSettings: { method: 'PATCH', path: '/collaboration/settings', need: toolNeeds.collaboration },
   collaborationReplay: { method: 'POST', path: '/collaboration/replay', need: toolNeeds.collaboration },
   collaborationBootstrap: { method: 'POST', path: '/collaboration/bootstrap', need: toolNeeds.collaboration },
+  credentialFinish: { method: 'POST', path: '/credentials/finish', need: toolNeeds.credential },
   pluginList: { method: 'GET', path: '/plugin-tools', need: toolNeeds.pluginResult },
   pluginCall: { method: 'POST', path: '/plugin-tools/:plugin/:tool', need: toolNeeds.pluginResult }
 } as const satisfies Record<string, Endpoint>;

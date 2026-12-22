@@ -61,7 +61,7 @@ export interface LoadedPlugin {
   scenarioWarnings: PluginIssue[];
   /** 经 schema 与静态命令/入口引用检查的受限声明式 Web 插槽。 */
   slots: PluginWebSlotDeclaration[];
-  /** 需要安装时确认的能力：agents、hooks:<event>、providers。为空即声明式插件。 */
+  /** 需要安装时确认的能力：agents、hooks:<event>、providers、service、credentials。为空即声明式插件。 */
   capabilities: string[];
 }
 
@@ -346,7 +346,7 @@ export async function loadPluginDirectory(rootInput: string, options: { reserved
     ...(skillsDir ? { skillsDir } : {}),
     ...(providersEntry ? { providersEntry } : {}),
     ...(service ? { service } : {}),
-    capabilities: pluginCapabilities(hooks, providersEntry, agents, service)
+    capabilities: [...pluginCapabilities(hooks, providersEntry, agents, service), ...(Object.keys(manifest.credentialProviders ?? {}).length ? ['credentials'] : [])]
   };
 }
 

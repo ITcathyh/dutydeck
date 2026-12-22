@@ -7,7 +7,8 @@
  */
 import { Command, CommanderError } from 'commander';
 import { AgentGroupToolCliError, AgentGroupToolHttpClient } from './http-client.js';
-import { AgentCliError, toolRequest, toolGroups, toolTable, toolsByName, type Risk, type Options } from './tool-table.js';
+import { runCredentialCommand } from './credential-run.js';
+import { AgentCliError, toolRequest, otherEndpoints, toolGroups, toolTable, toolsByName, type Risk, type Options } from './tool-table.js';
 export { AgentCliError };
 
 export type AgentCliRunner = (operation: string, args: unknown[], options: Options) => void | Promise<void>;
@@ -47,6 +48,7 @@ export const agentQuickstart = `QUICKSTART（给 Agent）
   dutydeck agent session fork [--task '<任务>']  带上下文在新话题开分身（先发确认卡）
   dutydeck agent session new --agent <编号> --task '<完整任务>'  换 Agent 重新做（先发确认卡；编号用 agents 查）
   dutydeck agent group messages --limit 20                     读本群或本话题最近的消息
+  dutydeck agent credential list                               可访问的外部系统，以及用谁的身份
   dutydeck agent history list --query '<关键词>'                查本聊天以前的任务和结论
 `;
 
@@ -75,6 +77,12 @@ export function agentCliErrorBody(error: unknown): Record<string, unknown> {
 
 export async function runAgentCli(operation: string, args: unknown[], options: Options, client: AgentCliClientOptions = {}, write = (text: string) => { process.stdout.write(text); }) {
   try {
+    // 命令一旦开始，输出和退出码都归命令本身；开始之前的失败仍按统一格式输出。
+    if (operation === 'credential.run' && !options.dryRun) {
+      process.exitCode = await runCredentialCommand(args, options, (name, body) => name === 'issue' ? runAgentOperation('credential.run', args, options, client)
+        : new AgentGroupToolHttpClient({ ...client, turn: options.turn }).call(otherEndpoints.credentialFinish, [], { body: JSON.stringify(body) }), client.env);
+      return;
+    }
     write(`${JSON.stringify({ ok: true, data: await runAgentOperation(operation, args, options, client) })}\n`);
   } catch (error) {
     write(`${JSON.stringify({ ok: false, error: agentCliErrorBody(error) })}\n`);

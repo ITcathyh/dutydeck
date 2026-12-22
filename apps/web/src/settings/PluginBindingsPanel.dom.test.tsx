@@ -124,3 +124,32 @@ it('installs the returned revision when the submitted draft is unchanged', async
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(save.mock.calls[1]?.[0].expectedRevision).toBe(2);
 });
+
+it('presets the machine owner scope per operation and keeps high-risk operations closed by default', async () => {
+  const operations = { read: { label: '读取', kind: 'read' as const }, create: { label: '新增', kind: 'write' as const }, delete: { label: '删除', kind: 'restricted' as const } };
+  vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({ bindings: [], diagnostics: [], packages: [{ name: 'sample', scope: 'global', apiVersion: 1, requiredSkills: [], legacyGlobal: [], configSchema: {}, credentialProviders: { docs: { displayName: '文档系统', description: '示例', operations }, plain: { displayName: '旧系统', description: '示例' } } }] });
+  const save = vi.spyOn(pluginBindingsApi, 'save').mockImplementation(async input => ({ binding: { ...input, id: 'binding', revision: 1 } }));
+  mountBindings();
+  fireEvent.change(await screen.findByLabelText('插件'), { target: { value: 'sample' } });
+  fireEvent.change(screen.getByLabelText('Bot App ID'), { target: { value: 'bot' } });
+  expect(screen.queryByText(/旧系统：/)).toBeNull();
+  fireEvent.click(screen.getByLabelText(/按操作指定身份/));
+  expect((screen.getByLabelText('读取用谁的身份') as HTMLSelectElement).value).toBe('bot');
+  expect((screen.getByLabelText('删除用谁的身份') as HTMLSelectElement).value).toBe('');
+  expect(screen.queryByLabelText('可代写的资源')).toBeNull();
+  fireEvent.change(screen.getByLabelText('新增用谁的身份'), { target: { value: 'owner' } });
+  expect(screen.getByText(/不会再逐次确认/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('机器主人的 open_id'), { target: { value: 'ou_owner' } });
+  fireEvent.change(screen.getByLabelText('可代写的资源'), { target: { value: 'tbl_a, ' } });
+  expect((screen.getByLabelText('可代写的资源') as HTMLInputElement).value).toBe('tbl_a, ');
+  fireEvent.change(screen.getByLabelText('可代写的资源'), { target: { value: 'tbl_a, tbl_b' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存绑定' }));
+  const owner = { enabled: true, openId: 'ou_owner', resources: ['tbl_a', 'tbl_b'], allowAutomated: false };
+  await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ credentials: { docs: { operations: { read: 'bot', create: 'owner' }, owner } } })));
+  // 停用只改开关，范围保留。
+  fireEvent.click(await screen.findByLabelText('启用机器主人代写')); fireEvent.click(screen.getByRole('button', { name: '保存绑定' }));
+  await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 1, credentials: { docs: { operations: { read: 'bot', create: 'owner' }, owner: { ...owner, enabled: false } } } })));
+  // 不再用机器主人的身份时，范围一并去掉。
+  fireEvent.change(screen.getByLabelText('新增用谁的身份'), { target: { value: '' } });
+  expect(screen.queryByLabelText('可代写的资源')).toBeNull();
+});

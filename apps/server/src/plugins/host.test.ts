@@ -142,6 +142,26 @@ describe('PluginHost', () => {
     expect(host.diagnostics).toEqual([{ plugin: 'b-ci', message: expect.stringContaining('PLUGIN_PROVIDER_REGISTRATION_FAILED') }]);
   });
 
+  it('registers external credential providers only when they match the manifest, and offers them where they are bound', async () => {
+    const plugin = (name: string, register: string, identity = 'requester') => writePlugin(join(temp, name), {
+      '.dutydeck-plugin/plugin.json': JSON.stringify({ name, providers: 'index.mjs', credentialProviders: { docs: { displayName: '文档系统', description: '读写文档', identity, env: ['DOCS_TOKEN'] } } }),
+      'index.mjs': `const issue = async () => ({ status: 'authorization_required' }), beginAuthorization = issue, completeAuthorization = issue;\nexport default api => { ${register} }` });
+    const full = 'issue, beginAuthorization, completeAuthorization';
+    const cases: Array<[string, string, string?]> = [['good', `api.registerCredentialProvider({ id: 'docs', ${full} })`], ['bot-only', `api.registerCredentialProvider({ id: 'docs', issue })`, 'bot'], ['missing', ''],
+      ['undeclared', `api.registerCredentialProvider({ id: 'docs', ${full} }); api.registerCredentialProvider({ id: 'other', ${full} })`], ['twice', `api.registerCredentialProvider({ id: 'docs', ${full} }); api.registerCredentialProvider({ id: 'docs', ${full} })`],
+      ['no-consent', `api.registerCredentialProvider({ id: 'docs', issue })`]];
+    for (const [name, register, identity] of cases) { await plugin(name, register, identity); await store.install(join(temp, name), { yes: true }); }
+    const host = await PluginHost.load({ dataDir, builtinRoot: join(temp, 'no-builtin') });
+    expect(host.credentialProviders.list().map(item => item.id).sort()).toEqual(['bot-only/docs', 'good/docs']);
+    expect(host.diagnostics.map(item => item.plugin).sort()).toEqual(['missing', 'no-consent', 'twice', 'undeclared']);
+    const context = { botAppId: 'cli_app', chatId: 'oc_chat', cwd: temp };
+    expect(host.availableCredentialProviders(context)).toEqual([]);
+    const manifest = host.active.find(item => item.entry.name === 'good')!.plugin.manifest;
+    host.bindings.save({ plugin: 'good', botAppId: 'cli_app', enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0 }, manifest);
+    expect(host.availableCredentialProviders(context).map(item => item.id)).toEqual(['good/docs']);
+    expect(host.availableCredentialProviders({ ...context, botAppId: 'cli_other' })).toEqual([]);
+  });
+
   it('bounds provider module evaluation, skips the stalled plugin and loads the next plugin', async () => {
     await writePlugin(join(temp, 'stalled'), { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'a-stalled', providers: 'index.mjs' }), 'index.mjs': 'await new Promise(() => {}); export default () => {};' });
     await writePlugin(join(temp, 'valid'), { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'b-valid', providers: 'index.mjs' }), 'index.mjs': 'await Promise.resolve(); export default async api => { await Promise.resolve(); api.registerHookHandler("notify", () => ({})); };' });

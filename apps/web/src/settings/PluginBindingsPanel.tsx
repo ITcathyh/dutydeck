@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PluginBinding, SavePluginBinding } from '@dutydeck/shared';
 import { pluginBindingsApi } from '../api';
+import { CredentialPolicyFields } from './CredentialPolicyFields';
 import { ConfigurationSources } from './ConfigurationExplanationPanel';
 import { Banner, Button, Card, Field, Input, Select, Spinner } from '../ui/primitives';
 
@@ -68,7 +69,7 @@ export function PluginBindingsPanel() {
     <div className="flex flex-wrap gap-2">{query.data?.bindings.map(binding => <Button key={binding.id} onClick={() => edit(binding)}>{binding.plugin} · {binding.chatId ?? binding.botAppId ?? binding.workspaceRoot} · r{binding.revision}{binding.enabled ? '' : '（停用）'}</Button>)}<Button onClick={() => { setDraft(empty()); setTarget('bot'); preview.reset(); }}>新建绑定</Button></div>
     <form className="space-y-3" onSubmit={event => { event.preventDefault(); save.mutate(draft); }}>
       <Field label="插件"><Select aria-label="插件" value={draft.plugin} onChange={event => { setDraft({ ...empty(), plugin: event.target.value }); setTarget('bot'); }}><option value="">选择插件</option>{draft.plugin && !selected && <option value={draft.plugin}>{draft.plugin}（加载失败或未安装）</option>}{query.data?.packages.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</Select></Field>
-      <Field label="绑定目标"><Select aria-label="绑定目标" value={target} onChange={event => { const next = event.target.value as typeof target; setTarget(next); setDraft({ ...draft, botAppId: next === 'workspace' ? undefined : '', chatId: next === 'group' ? '' : undefined, workspaceRoot: next === 'workspace' ? '' : undefined, expectedRevision: 0 }); }}><option value="bot">Bot 默认</option><option value="group">指定群</option><option value="workspace">Web 项目目录</option></Select></Field>
+      <Field label="绑定目标"><Select aria-label="绑定目标" value={target} onChange={event => { const next = event.target.value as typeof target; setTarget(next); setDraft({ ...draft, credentials: next === 'workspace' ? undefined : draft.credentials, botAppId: next === 'workspace' ? undefined : '', chatId: next === 'group' ? '' : undefined, workspaceRoot: next === 'workspace' ? '' : undefined, expectedRevision: 0 }); }}><option value="bot">Bot 默认</option><option value="group">指定群</option><option value="workspace">Web 项目目录</option></Select></Field>
       {target === 'workspace' ? <Field label="原项目绝对目录"><Input required aria-label="原项目绝对目录" value={draft.workspaceRoot ?? ''} onChange={event => setDraft({ ...draft, workspaceRoot: event.target.value, expectedRevision: 0 })}/></Field> : <Field label="Bot App ID"><Input required aria-label="Bot App ID" value={draft.botAppId ?? ''} onChange={event => setDraft({ ...draft, botAppId: event.target.value, expectedRevision: 0 })}/></Field>}
       {target === 'group' && <Field label="群 ID"><Input required aria-label="群 ID" value={draft.chatId ?? ''} onChange={event => setDraft({ ...draft, chatId: event.target.value, expectedRevision: 0 })}/></Field>}
       <label className="flex gap-2"><input type="checkbox" checked={draft.enabled} onChange={event => setDraft({ ...draft, enabled: event.target.checked })}/>启用此绑定</label>
@@ -88,6 +89,11 @@ export function PluginBindingsPanel() {
           {choices ? <Select aria-label={key} value={String(value)} onChange={event => update(event.target.value)}><option value="">请选择</option>{choices.map(item => <option key={String(item)} value={String(item)}>{String(item)}</option>)}</Select> : <Input aria-label={key} required={field.required} value={Array.isArray(value) ? value.join(',') : String(value)} onChange={event => update(event.target.value)}/>}
         </Field>;
       })}
+      {target !== 'workspace' && Object.entries(selected?.credentialProviders ?? {}).map(([id, provider]) => <CredentialPolicyFields key={id} provider={provider} value={draft.credentials?.[id]} onChange={policy => {
+        const next = { ...draft.credentials };
+        if (policy) next[id] = policy; else delete next[id];
+        setDraft({ ...draft, credentials: Object.keys(next).length ? next : undefined });
+      }}/>)}
       <Field label="额外必需技能（包名/技能名，以逗号分隔）"><Input aria-label="额外必需技能" value={draft.skills.join(',')} onChange={event => setDraft({ ...draft, skills: event.target.value.split(',').map(value => value.trim()).filter(Boolean) })}/></Field>
       {save.error && <Banner tone="danger">{save.error.message}</Banner>}
       <div className="flex gap-2"><Button type="submit" disabled={(!selected && draft.enabled) || save.isPending}>保存绑定</Button><Button type="button" disabled={!selected || preview.isPending} onClick={() => preview.mutate()}>解释已保存配置</Button></div>

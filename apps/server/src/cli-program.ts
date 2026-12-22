@@ -1,6 +1,7 @@
 import type { TaskCliInput } from './tasks/cli.js';
 import type { MemoryManagementCliInput } from './memory/management-cli.js';
 import { registerBusinessToolCli } from './plugins/tool-cli.js';
+import { registerCredentialGrantCli } from './plugins/credential-cli.js';
 import { registerPluginResultCli } from './plugins/result-cli.js';
 import { herdrHelp } from './agent-host/agent-tool-help.js';
 import type { RecoveryCliOptions, RecoveryOperation } from './tasks/recovery-cli.js';
@@ -1222,6 +1223,7 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
 
   registerPluginResultCli(program);
   registerBusinessToolCli(program);
+  registerCredentialGrantCli(program);
   return program
     .addHelpText('after', `
 Getting started:

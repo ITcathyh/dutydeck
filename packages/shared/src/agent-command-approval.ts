@@ -54,5 +54,11 @@ export function isAgentCommandAutoApproval(input: {
   const text = command.trim();
   if (!text.startsWith(prefix)) return false;
   const rest = text.slice(prefix.length);
-  return /^[ \t]+agent[ \t]+\S/.test(rest) && !unquotedWords(rest).some(word => approvalRequiredWords.has(word));
+  if (!/^[ \t]+agent[ \t]+\S/.test(rest)) return false;
+  const words = unquotedWords(rest);
+  // `credential run` starts an arbitrary command, so it is approved like that command would be. With --hosted nothing runs here:
+  // the daemon only performs operations an administrator opened. Match the exact position so no option can swallow the flag.
+  if (words[0] === 'agent' && words[1] === '--turn' && !words[2]?.startsWith('-') && words[3] === 'credential' && words[4] === 'run'
+    && !words[5]?.startsWith('-') && words[6] === '--hosted' && words[7] === '--') return true;
+  return !words.some(word => approvalRequiredWords.has(word)) && !(words.includes('credential') && words.includes('run'));
 }

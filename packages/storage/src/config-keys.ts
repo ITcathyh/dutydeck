@@ -1,7 +1,7 @@
 import { runtimeStateKeys } from '@dutydeck/shared';
 
 type Scope = 'instance' | 'bot' | 'session' | 'global';
-type Deletion = 'never' | 'pending-prompt' | 'recovered-finding' | 'ignored-inbox';
+type Deletion = 'never' | 'finished-credential-use' | 'pending-prompt' | 'recovered-finding' | 'ignored-inbox';
 export interface ConfigKey {
   prefix: string;
   owner: string;
@@ -48,7 +48,8 @@ const entries = [
   ...keys('collaboration', 'bot', ['collaboration.policy.']),
   ...keys('collaboration', 'bot', ['collaboration.mandate-card.'], { ownerInKey: true }),
   ...keys('token-efficiency', 'global', ['token_efficiency']),
-  ...keys('plugins', 'instance', ['plugin.tools.grant.', 'plugin.tools.action.']),
+  ...keys('plugins', 'instance', ['plugin.tools.grant.', 'plugin.tools.action.', 'plugin.credentials.grant.', 'plugin.credentials.delegation.', 'plugin.credentials.notice.']),
+  ...keys('plugins', 'instance', ['plugin.credentials.use.'], { deletion: 'finished-credential-use', retention: 'latest 5000 finished' }),
   ...keys('lark/prompt-versions', 'bot', ['bot_prompt_version/'], { ownerInKey: true }),
   ...keys('lark/prompt-versions', 'bot', ['bot_prompt_version/pending/'], { ownerInKey: true, deletion: 'pending-prompt' }),
   ...keys('lark/prompt-versions', 'session', ['bot_prompt_version/usage/']),

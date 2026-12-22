@@ -136,6 +136,39 @@ Recovery reminders update in place when a block clears, execution starts or the 
 
 When urgent reminders are enabled, concurrent checks within one bot share the same per-card and per-chat slots: each card is urged at most once, and each chat has an hourly urgent-push cap (3 by default, `urgentMaxPerHourPerChat`), so duplicates cannot go out; a failed urgent push releases its slot, allowing a retry on the next check.
 
+### Whose identity reaches external systems <a id="requester-credentials"></a>
+
+After an administrator connects a [credential provider](plugins.md#credential-providers), the bot reaches that system with the bot account or with your own authorization, depending on configuration. For example, with "bot account for reads, the requester for writes":
+
+1. You ask the bot to change a document but have never authorized it. The command does not run. The bot sends you an authorization link in a direct message, and the topic only says that you have been messaged. The link is valid for 30 minutes; triggering it again before you finish does not send another.
+2. Open the link, log in to Lark to confirm it is you, then authorize in the external system. The link is useless to anyone else.
+3. Reply "continue" in the original topic. Earlier commands are not replayed; the bot first checks how far it got.
+4. Tasks you start later use your authorization directly. The result card shows a line naming the system and whose identity was used, for example 「外部系统身份：文档系统用请求人本人（含写入）」.
+
+To withdraw, tell the bot to cancel your authorization for that system. You can also ask which systems you have authorized. The bot can only view and withdraw your own. Installation administrators can view and revoke everyone's under 插件与技能 (Plugins and skills) in the Web console or with [`dutydeck credential-grant`](cli.md#credential-grant).
+
+The requester is the message sender recorded by Lark; writing "I am someone else" in a message has no effect. The requester's identity is refused in the cases below, and never replaced by the owner's or the previous person's. Operations configured for the bot account still work.
+
+- Turns started by schedules, automatic follow-up, triggers, CI or work items. A schedule you created runs with nobody present to confirm, so it does not use your authorization.
+- The message came from another bot, was sent by a scenario rule on someone's behalf, or has no original record.
+- Somebody else's message was steered into the running turn. From then on it is unclear who asked for an operation; that person should send a new message.
+- The turn has ended, is stopping, or needs reconciliation.
+
+Queued messages are separate: each turn uses the authorization of the person who sent that message. Web and trigger sessions do not have this capability.
+
+#### Writing as a specific person <a id="credential-delegation"></a>
+
+Some systems cannot give the bot account permission for now. The administrator can choose whose identity each operation uses:
+
+- **Machine owner preset**: the administrator lists the writable resources and operations in advance. You simply ask; you do not authorize anything and nobody receives a confirmation. Other resources are refused, and so are deletion and structure changes unless listed separately.
+- **Personal delegation**: tell the bot, for example, "let everyone add and change rows in that table as me for 30 days". It sends you a private link. The page states the bot, system, resources, operations, validity and who can trigger it, and nothing takes effect until you log in and confirm. Neither an administrator nor anyone else can confirm for you. Validity is 1 to 90 days, 30 by default. You are reminded once before it ends, after which it stops. Ask the bot to withdraw it at any time, effective immediately. High-risk operations such as deletion must be requested explicitly and are listed separately on the page.
+
+The result card then names both people, for example 「外部系统身份：应 甲 的要求，用 乙 的身份访问文档系统（新增）」 (at A's request, with B's identity). The external system records B.
+
+Writing as someone is refused when it is unclear who asked. If somebody else steers the running turn, machine owner preset writes continue and the result card names who added to it; for a personal delegation, the person who needs the operation should send a new message. Scheduled tasks and other bots cannot trigger it by default; the preset or delegation can allow them separately. It is also refused when the delegating person can no longer use this bot or their login has expired. Rules and configuration are in the [plugin guide](plugins.md#credential-owner-preset).
+
+The Agent and Dutydeck run as the same system user, so this is not a sandbox. Administrators should read the [boundary and recommendations](plugins.md#credential-boundary) first.
+
 ## 2. Commands
 
 You don't have to remember these: tell the bot what you want ("redo this with codex", "show the status", "open this group to everyone") and the Agent runs the matching command for you. For read-only commands the Agent tells you the result in its answer instead of posting a card; commands that change something post a confirm card first and run after you click 确认. Say “停” to stop a task. Use the original approval card for tool permissions. To answer a question, use its card or quote it in your reply. During a restart, an Agent command waits up to 30 seconds for its bot’s listener. If the listener is disabled or startup fails, the command returns an error immediately.

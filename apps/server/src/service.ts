@@ -25,6 +25,8 @@ import { HerdrSessions } from './terminal/herdr.js';
 import { rememberSecretValues } from './platform/secret-redaction.js';
 import { dutydeckGroupToolsCommand } from './lark/agent-tools/tools.js';
 import { resolveExplicitFinalContext } from './lark/delivery/explicit-final.js';
+import { larkRequestAuthor } from './lark/inbox/task-inbox.js';
+import { sendLarkPrivateText } from './lark/delivery/private-text.js';
 import { larkResultDeliveryIssues } from './lark/delivery/reconciler.js';
 import { isAutomatedRequest } from './agent-host/automated-request.js';
 import { renderMemoryIndex } from './memory/view.js';
@@ -68,7 +70,7 @@ import type { FastifyBaseLogger } from 'fastify';
 const channel = {
   readLarkConfigs, readLarkConfig, createLarkCardService,
   withClaudeAutoMemoryMarker, deliverLarkSessionNotice, LarkPluginResultIdentity,
-  LarkPluginResultAdapter, LarkWorkbench, larkMemoryScope,
+  LarkPluginResultAdapter, larkRequestAuthor, sendLarkPrivateText, LarkWorkbench, larkMemoryScope,
   larkMemoryEnabled, renderMemoryIndex, LarkMemoryStore,
   LarkMemoryProjection, LarkMemoryPipeline, larkAgentSessionBinding,
   larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError,
@@ -208,7 +210,8 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const insightService = await composeInsight(context, workspaceOrganizationService, runtime, startupPhase);
     startupPhase('insight');
     const pluginResults = composePluginResults(context, {
-      pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy,
+      pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy, secrets: localSecretProvider,
+      canUseBot: (target, openId) => schedules.automationIntegration.authorizeActor(target, openId),
     });
     const schedules = composeAutomation(context, runtime, groupManager, workbenchHttp, pluginHost, pluginWiring, {
       workItems: () => workItems, delegations: () => delegations, awaitingAnswer: id => relayBroker.listPending(id).length > 0,

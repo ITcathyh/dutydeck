@@ -84,6 +84,19 @@ async function readInboxRecord(store: ConfigRepository, appId: string, messageId
   return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
 }
 
+/**
+ * 这条消息的真人作者；用来决定能不能动用本人的外部授权，宁可拒绝也不猜。
+ * 场景代发、原文出自别人而由他人确认或重发的，都返回 undefined；机器人发的单独标出。
+ */
+export async function larkRequestAuthor(store: ConfigRepository, appId: string, messageId: string): Promise<{ openId: string; bot: boolean } | undefined> {
+  const record = await readInboxRecord(store, appId, messageId);
+  if (!record || record.appId !== appId || record.event.scenario) return undefined;
+  const { senderOpenId, senderType } = record.event;
+  const original = record.originalEvent;
+  if (!senderOpenId || original && (original.senderOpenId !== senderOpenId || original.senderType !== senderType)) return undefined;
+  return senderType === 'user' ? { openId: senderOpenId, bot: false } : isBotSenderType(senderType) ? { openId: senderOpenId, bot: true } : undefined;
+}
+
 /** /fork and /agents review seed the inbox with the bot's message ID before the real thread ID is known. */
 export async function verifiedLarkForkRoot(store: ConfigRepository | undefined, origin: {
   appId: string; chatId: string; chatType: 'group' | 'p2p'; messageId: string; threadId?: string; scopeId?: string;
