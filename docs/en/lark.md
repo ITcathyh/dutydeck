@@ -251,6 +251,26 @@ Model scenarios such as Team FAQ require permission to read the group’s messag
 
 Triage uses the group decision Agent/model (`decisionAgentId` / `decisionModel`), falling back to the memory Agent/model and then the default Agent/model. Choose a cheap, fast model in those decision settings. The classifier handles Agent view/control commands as well as requests such as “check CI every day at 9 am” and “use codex by default”. Schedule requests immediately receive an enable card while the draft stays disabled. A request to keep following something until it is done (“check this PR every 30 minutes until it is merged, stop by Friday 18:00”) becomes `schedule create --until '<condition>' --deadline <Beijing time>`; the card shows both, the Agent disables the plan with stop-self once the condition is met, and a plan still running at the deadline is disabled with a notice in the original topic (see scheduled Agent tasks in [web-console.md](web-console.md)). Bot settings immediately receive an admin confirmation card and are not saved before approval. Both cards reply to the current message using its sender’s identity, without waiting in the task queue. Progress elapsed time is shown in seconds, minutes and seconds, or hours and minutes.
 
+### Group name rules and external groups <a id="group-rules"></a>
+
+**Group name rules** apply the same settings to many groups. Add them in Web under "机器人管理 → 外部群与群名规则" (bot management, external groups and name rules). For example, set every `oncall-*` group to selective participation with the same group instructions.
+
+- The pattern must match the whole group name, ignoring case. `*` stands for any characters; regular expressions are not supported. While you type, the editor shows how many groups match and the first few names.
+- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, and scenario packs. Items it leaves out are unaffected.
+- Each item is taken from the group's own setting, then the rule, then the bot default. Editing a rule changes all matched groups at once. In group management you can choose "不用规则" (ignore the rule) or "总是用规则" (always use the rule) per item.
+- An hourly limit equal to its default (6 or 60) counts as not set by the group. To pin the default, choose "不用规则" for that item.
+- A renamed group is matched again within an hour; "同步群聊" (sync groups) on the groups page applies it immediately.
+- Rules carry no member lists or permissions, so they never let anyone start tasks or approve high-risk operations. External groups, and groups not yet known to be internal, never use rules.
+- **Scenario packs need the owner's confirmation.** They start tasks on their own, so a rule that enables one must name an owner. After saving, the bot sends the owner a card in a private chat. The packs take effect once the owner confirms; tasks run in the owner's name and only in groups the owner is in. Changing the pattern, owner, packs or parameters requires a new confirmation, and the packs stop when the owner may no longer use the bot. Participation, instructions and limits start no tasks and apply as soon as an administrator saves them.
+
+`/status` in a group shows the matched rule, which settings come from it, and which the group set itself.
+
+**External groups** contain members of another tenant. By default the bot does not respond there: mentions, topic follow-ups, unmentioned messages, scenario packs, reactions, card buttons, schedules and delegations are all refused, and no welcome card is sent. When someone mentions the bot, it replies with one sentence saying it does not serve external groups, at most once a day per group.
+
+- Administrators can allow all external groups in the bot settings, or allow or block a single group in group management. Nothing said in the group can enable it.
+- When a group becomes external, the bot stops within an hour, or immediately once someone from another tenant sends a message or clicks a button.
+- If the bot cannot tell whether a group is external (usually because the app lacks permission to read group information), people from its own tenant keep working, people from other tenants are refused, and `/status` and `dutydeck doctor` report it.
+
 ### Assign a task with a reaction
 
 Search for “触发表情” (Trigger emoji) in the bot settings on the web. Pick a common emoji or enter a Lark emoji code such as `THUMBSUP` (👍). You can also run `dutydeck settings bot set <App ID> reactionTriggerEmoji=THUMBSUP`. The setting is off by default. Clear the field or run `dutydeck settings bot set <App ID> reactionTriggerEmoji=` to stop new triggers. The bot's acknowledgement, completion, failure and acceptance emoji are reserved.

@@ -36,12 +36,7 @@ export type LarkCommandPrompt = { lineage?: import('../inbox/task-inbox.js').Lar
 
 export const larkCardChannel = (appId: string) => `lark-card:${appId}`;
 
-/** 人类任务使用显式成员名单，旧配置只有邮箱名单时才按邮箱判断。托管群由群策略判断。 */
-export function larkHumanTaskAllowed(config: StoredLarkConfig, openId: string, emails: string[]): boolean {
-  const { allowedUsers, allowedEmails } = config;
-  if (allowedUsers?.length) return allowedUsers.some(user => user.openId === openId);
-  return !allowedEmails?.length || emails.some(email => allowedEmails.includes(email));
-}
+export { larkHumanTaskAllowed } from '../../bots/config.js';
 export type LarkRelaunchAction = 'run_in_new_session' | 'rerun_in_new_session';
 /**
  * 「在新会话中执行」的持久化认领，键按 App + 原消息 + 轮次：重复点击、重复投递、重启后的重复回调读到的都是这一条。
@@ -438,6 +433,7 @@ export class LarkCoordinatorCore {
    * 未配置任何白名单时维持「不限制」的既有默认；bot 身份（230001）按 peer bot 门处理。
    */
   async isStaticOperatorAllowed(config: StoredLarkConfig, operatorOpenId?: string, chatId?: string): Promise<boolean> {
+    if (chatId && (await this.state.groupManager?.externalStatus(config, chatId))?.denied) return false;
     const allowedUsers = config.allowedUsers ?? [];
     const allowedEmails = config.allowedEmails ?? [];
     const allowedBots = config.allowedBots ?? [];

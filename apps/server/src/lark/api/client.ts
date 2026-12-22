@@ -275,7 +275,7 @@ export class LarkCardService {
         name: String(item.name ?? '').trim() || chatId,
         ...(description ? { description } : {}),
         ...(ownerId ? { ownerId } : {}),
-        external: item.external === true,
+        ...(typeof item.external === 'boolean' ? { external: item.external } : {}),
         ...(chatMode ? { chatMode } : {}),
         ...(chatStatus ? { chatStatus } : {})
       }];
@@ -891,7 +891,7 @@ export class LarkCardService {
     const chatStatus = String(chat.chat_status ?? '').trim() || undefined;
     const name = typeof chat.name === 'string' ? chat.name : undefined;
     const description = typeof chat.description === 'string' ? chat.description : undefined;
-    return { ...(chatMode ? { chatMode } : {}), ...(chatStatus ? { chatStatus } : {}), ...(name ? { name } : {}), ...(description ? { description } : {}) };
+    return { ...(chatMode ? { chatMode } : {}), ...(chatStatus ? { chatStatus } : {}), ...(name ? { name } : {}), ...(description ? { description } : {}), ...(typeof chat.external === 'boolean' ? { external: chat.external } : {}) };
   }
 
   /** The tenant token implicitly identifies the bot whose membership is read. */

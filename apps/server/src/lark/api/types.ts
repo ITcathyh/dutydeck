@@ -128,7 +128,7 @@ export interface LarkApplicationIdentityCheck { verified: true; reportedAppId?: 
 /** 一条原生斜杠命令：command 不带前导斜杠，应用内唯一。 */
 export interface LarkSlashCommandDefinition { command: string; description: string }
 export interface LarkSlashCommandSyncResult { created: string[]; updated: string[] }
-export interface LarkChatPreflightInfo { chatMode?: string; chatStatus?: string; name?: string; description?: string }
+export interface LarkChatPreflightInfo { chatMode?: string; chatStatus?: string; name?: string; description?: string; external?: boolean }
 export interface LarkIdentityResolutionCheck { verified: true; sampleOpenId: string; sampleEmails: string[] }
 export interface LarkMessageResourceResult { data: Uint8Array; contentType?: string }
 export type LarkChatMemberType = 'user' | 'bot';
@@ -160,7 +160,8 @@ export interface LarkChat {
   name: string;
   description?: string;
   ownerId?: string;
-  external: boolean;
+  /** 平台没返回时缺省，不当作内部群。 */
+  external?: boolean;
   chatMode?: string;
   chatStatus?: string;
 }

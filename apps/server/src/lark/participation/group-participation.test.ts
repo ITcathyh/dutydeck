@@ -1530,7 +1530,7 @@ describe('多机器人群的接话人', () => {
     const run = async (ownsTopic: boolean) => {
       const h = await harness('selective');
       Object.assign(h.service, { listChatMembers: members(3, bots), getMessage: details({ om_alarm_1: 'cli_alarm' }) });
-      const groupManager = { resolved: async (current: StoredLarkConfig) => ({ ...current, mentionPolicy: 'topic' as const }), ownsTopic: vi.fn(async () => ownsTopic),
+      const groupManager = { resolved: async (current: StoredLarkConfig) => ({ ...current, mentionPolicy: 'topic' as const }), externalStatus: async () => ({ state: 'internal', denied: false }), ownsTopic: vi.fn(async () => ownsTopic),
         authorize: async () => ({ allowed: true }), hasActiveSession: async () => false, highRiskOpenIds: async () => [], recordRun: async () => {} };
       const coordinator = createTestLarkCoordinator(config, h.runtime as any, h.service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, Math.random, 'ou_bot', undefined, undefined,
         async () => 'group', undefined, groupManager as any, { participation: h.participation });

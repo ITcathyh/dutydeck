@@ -154,6 +154,27 @@ describe('BotManagement component', () => {
     await waitFor(() => expect((screen.getByLabelText('群里回复到哪') as HTMLSelectElement).value).toBe(''));
   });
 
+  it('群名规则改过才提交，没改时保存其他设置不带上它', async () => {
+    const user = userEvent.setup();
+    const rule = { id: 'duty', name: '值班群', match: '值班-*', enabled: true };
+    stubStandardQueries({ ...mockBot, groupRules: [rule] });
+    vi.spyOn(api, 'groupRules').mockResolvedValue({ rules: [], scenarios: [] });
+    const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...mockBot, groupRules: [rule], revision: 4 }], listeningDisabled: false });
+    renderWithClient(<BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
+    await user.selectOptions(await screen.findByLabelText('外部群里是否响应'), 'allow');
+    await user.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]![0]).toMatchObject({ externalGroupAccess: 'allow', expectedRevision: 3 });
+    expect(save.mock.calls[0]![0]).not.toHaveProperty('groupRules');
+    await user.click(await screen.findByRole('button', { name: '删除规则 1' }));
+    await user.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1]![0]).toMatchObject({ groupRules: [] });
+    // 没填完的规则不能提交。
+    await user.click(screen.getByRole('button', { name: '添加规则' }));
+    expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('修改配置后保存，带上 expectedRevision', async () => {
     const user = userEvent.setup();
     vi.spyOn(api, 'larkConfig').mockResolvedValue({

@@ -10,6 +10,7 @@ import type {
   CollaborationParticipationMode,
   CollaborationSettings as SharedCollaborationSettings,
   CollaborationSnapshot as SharedCollaborationSnapshot,
+  GroupScopeStatus,
   ScenarioBinding,
   ScenarioParam,
   ScenarioPreview,
@@ -62,6 +63,8 @@ export type CollaborationOverview = {
   duty?: CollaborationDuty;
   /** 对本 Bot 适用的场景包；旧版实例不返回。 */
   scenarios?: CollaborationScenario[];
+  /** 是不是外部群、命中哪条群名规则、每一项取自哪里；旧版实例不返回。 */
+  groupStatus?: GroupScopeStatus;
 };
 
 export type CreateCollaborationFollowupInput = {

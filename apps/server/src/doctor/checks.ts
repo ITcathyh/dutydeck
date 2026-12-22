@@ -16,6 +16,7 @@ import { isRuntimeModelAlias, modelHasPrice, type UsagePricing } from '../usage/
 import { larkMemoryEnabled } from '../memory/model.js';
 import { larkMemoryErrorLabel } from '../memory/labels.js';
 import { larkMemoryPipelineRules } from '../memory/pipeline.js';
+import { allChatFactsPrefix, externalGroupAllowed, parseChatFacts } from '../bots/group-facts.js';
 import { larkListenerStatusKey, type LarkListenerStatus } from '../bots/listener-status.js';
 import type {
   DatabaseProbeResult,
@@ -46,7 +47,7 @@ export const DOCTOR_CONFIG_KEYS = [larkBotsConfigKey, AUTH_TOKEN_CONFIG_KEY, lar
 const larkMemoryStatePrefix = 'lark.memory.state.';
 
 /** 体检按前缀读的键：会话记忆状态按「机器人 + 记忆池」分键，事先不知道有哪些池。 */
-export const DOCTOR_CONFIG_PREFIXES = [larkMemoryStatePrefix, WATCH_PREFIX] as const;
+export const DOCTOR_CONFIG_PREFIXES = [larkMemoryStatePrefix, WATCH_PREFIX, allChatFactsPrefix] as const;
 
 // ─── 1. node.version ─────────────────────────────────────────────────────────
 
@@ -699,6 +700,31 @@ export function checkLarkListener(botCount: number, daemonRunning: boolean, list
     remedy: '守护进程会自动重连：连上之后断线由飞书 SDK 自己重连；启动失败或 SDK 放弃重连后，第一次在 30 秒后，之后间隔翻倍，最长 5 分钟。按上面的错误检查 App Secret、网络和飞书开放平台的长连接订阅设置；修好后在 Web 面板重新保存一次这个机器人，会立即重连。',
     verify: 'dutydeck doctor --json'
   };
+}
+
+// ─── 7a. lark.external_groups ────────────────────────────────────────────────
+
+/**
+ * 读不到「是不是外部群」的群：这些群暂按内部群处理，只有发消息的人能看出来自别的租户时才拒绝。
+ * 全都读得到、或机器人本来就允许在外部群响应时不出这一项。
+ */
+export function checkLarkExternalGroups(raw: string | undefined, values: Readonly<Record<string, string | undefined>>): DoctorCheck | undefined {
+  let bots: Array<Partial<StoredLarkConfig> | null>;
+  try { bots = JSON.parse(raw ?? '[]'); } catch { return undefined; }
+  if (!Array.isArray(bots)) return undefined;
+  const affected = bots.flatMap(bot => {
+    if (!bot?.appId || bot.listening !== true || externalGroupAllowed(bot, {})) return [];
+    const count = Object.entries(values).filter(([key, value]) => {
+      const facts = key.startsWith(`${allChatFactsPrefix}${bot.appId}.`) ? parseChatFacts(value) : undefined;
+      return facts && !facts.p2p && facts.external === undefined;
+    }).length;
+    return count ? [`${bot.name?.trim() || bot.displayName?.trim() || '机器人'}（${bot.appId}）${count} 个群`] : [];
+  });
+  if (!affected.length) return undefined;
+  return { id: 'lark.external_groups', label: '外部群识别', level: 'warn',
+    detail: `读不到是不是外部群：${affected.join('、')}。这些群暂按内部群处理，其他租户的人发消息仍会被拒绝，但表情、定时和委托分辨不出外部群`,
+    remedy: '在飞书开放平台确认应用有「获取群组信息」权限（im:chat:readonly）并已发布版本，然后在 Dutydeck Web 的群聊页同步群列表。',
+    verify: 'dutydeck doctor --json' };
 }
 
 // ─── 7b. lark.memory ─────────────────────────────────────────────────────────

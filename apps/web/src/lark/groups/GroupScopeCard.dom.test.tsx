@@ -1,0 +1,56 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { GroupScopeStatus } from '@dutydeck/shared';
+import { api, ApiError, collaborationApi, type CollaborationOverview, type ManagedGroupBot } from '../../api';
+import { toastStore } from '../../ui/useToasts';
+import { GroupScopeCard } from './GroupScopeCard';
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); toastStore.clear(); });
+const internal = { state: 'internal' as const, denied: false };
+function mount(entry: Partial<ManagedGroupBot>, status?: GroupScopeStatus) {
+  const read = vi.spyOn(collaborationApi, 'getOverview');
+  if (status) read.mockResolvedValue({ groupStatus: status, scenarios: [{ id: 'alarm', title: '告警初筛' }] } as unknown as CollaborationOverview);
+  else read.mockRejectedValue(new ApiError('no binding', 'COLLABORATION_FORBIDDEN', 403));
+  const update = vi.spyOn(api, 'updateGroupOptions').mockResolvedValue({ options: {} });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const view = render(<QueryClientProvider client={client}><GroupScopeCard entry={{ appId: 'cli_a', roles: [], membership: 'member', validity: 'valid', applied: true, ...entry }} chatId="oc_a" botConfig={undefined} /></QueryClientProvider>);
+  return { update, view };
+}
+
+describe('群聊页的外部群与规则来源', () => {
+  it('内部群又没有规则、或旧服务端没返回时不显示', () => {
+    expect(mount({ external: internal }).view.container.textContent).toBe('');
+    cleanup();
+    expect(mount({}).view.container.textContent).toBe('');
+  });
+
+  it('还没建过绑定的外部群也能看到状态并单独放开', async () => {
+    const { update } = mount({ external: { state: 'external', denied: true } });
+    expect(screen.getByText('机器人在本群不响应')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('作为外部群时'), { target: { value: 'allow' } });
+    await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { externalAccess: 'allow' }));
+  });
+
+  it('状态未知时说明影响和处理办法', () => {
+    mount({ external: { state: 'unknown', denied: false } });
+    expect(screen.getByText(/暂按内部群处理/)).toBeTruthy();
+  });
+
+  it('列出命中的规则、每一项来自哪里，可以对单项不用规则；没确认的场景包写明原因', async () => {
+    const { update } = mount({ external: internal }, { external: internal, rule: { chatName: '值班-支付', rule: { id: 'duty', name: '值班群' }, fields: [
+      { field: 'participation', source: 'rule', inRule: true }, { field: 'instructions', source: 'group', inRule: true }, { field: 'maxDecisionsPerHour', source: 'bot' },
+      { field: 'scenario:alarm', source: 'rule', inRule: true, note: '等负责人确认' }
+    ] } });
+    expect(await screen.findByText('值班群')).toBeTruthy();
+    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      expect.stringContaining('接话方式来自规则'), expect.stringContaining('群指令本群自己设的'), expect.stringContaining('告警初筛规则已给出，还没生效等负责人确认')]);
+    fireEvent.change(screen.getByLabelText('接话方式用不用规则'), { target: { value: 'own' } });
+    await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { ruleChoices: { participation: 'own' } }));
+  });
+
+  it('没命中时给出原因', async () => {
+    mount({ external: internal }, { external: internal, rule: { reason: '群名没有命中任何规则。', fields: [] } });
+    expect(await screen.findByText(/没有套用群名规则。群名没有命中任何规则。/)).toBeTruthy();
+  });
+});

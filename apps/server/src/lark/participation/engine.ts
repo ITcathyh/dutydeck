@@ -74,6 +74,7 @@ export class LarkGroupParticipation {
       level: scope => this.level(scope), memberCounts: (...args) => this.facts.memberCounts(...args),
       explainSilence: (...args) => this.feedback.explainSilence(...args)
     });
+    options.groupRules?.attachCards(this.confirmations);
     this.botTurns = new BotTurnGuard(options, {
       isClosed: () => this.closed,
       track: operation => this.track(operation),
@@ -210,6 +211,8 @@ export class LarkGroupParticipation {
     const config = await this.options.readConfig(scope.appId, scope.chatId).catch(() => undefined);
     return resolveParticipation({ mentionPolicy: config?.mentionPolicy, participation: current.participation }).level;
   }
+
+  get groupRules() { return this.options.groupRules; }
 
   describe(scope: CollaborationScope): Promise<string> {
     return this.readers.describe(scope);
@@ -806,7 +809,8 @@ export class LarkGroupParticipation {
       const key = keyFor(scope);
       await serialByKey(this.scenarioChain, key, () => runDirectScenario({
         repository: this.options.repository, now: () => this.now(), dispatch: this.dispatchers.get(scope.appId), service: this.options.serviceFor(config),
-        level: () => this.level(scope), ...(this.options.log ? { log: this.options.log } : {})
+        level: () => this.level(scope), ...(this.options.log ? { log: this.options.log } : {}),
+        ...(this.options.groupRules ? { requesterUnavailable: (requesterId: string) => this.options.groupRules!.requesterUnavailable(scope, requesterId) } : {})
       }, { entry, scope, event, config, self: { appId: config.appId, ...(botOpenId ? { openId: botOpenId } : {}) }, sender: { appId, ...(event.senderOpenId ? { openId: event.senderOpenId } : {}) }, text,
         ...('dedupeKey' in matched && matched.dedupeKey ? { dedupeKey: matched.dedupeKey } : {}), ...('abstained' in matched ? { abstained: matched.abstained } : {}) }));
     }

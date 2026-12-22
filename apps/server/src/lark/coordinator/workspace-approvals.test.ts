@@ -16,7 +16,7 @@ describe('coordinator authorizeWorkspaceRule', () => {
     const botAdmin = vi.fn(async (_appId: string, actor: string) => managed ? managed.botAdmin(actor) : undefined);
     const service = { getUserEmails: vi.fn(async () => [] as string[]) };
     const instance = new TestLarkCoordinator({} as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any, Math.random, 'ou_bot', undefined, repos.channelMappings,
-      async () => 'group', undefined, { authorize, botAdmin, highRiskOpenIds: async () => [] } as any, { store: repos.config });
+      async () => 'group', undefined, { externalStatus: async () => ({ state: 'internal', denied: false }), authorize, botAdmin, highRiskOpenIds: async () => [] } as any, { store: repos.config });
     return { check: (actor: string) => instance.parts.core.authorizeWorkspaceRule(record, actor), authorize, botAdmin, close: () => { instance.stop(); repos.close(); } };
   };
 

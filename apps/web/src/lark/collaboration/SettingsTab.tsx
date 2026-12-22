@@ -16,6 +16,8 @@ export function SettingsTab({ ctl, overviewQuery, appId, chatId, botName }: {
   const { setSettingsDraft, settingsConflict, setSettingsConflict, settingsError, setSettingsError, settingsSuccess, setSettingsSuccess, currentSettings, draft, isSettingsDirty, saveSettingsMutation } = ctl;
   const queryClient = useQueryClient();
   const queryKey = queryKeys.collaboration(appId, chatId);
+  const ruleStatus = overviewQuery.data?.groupStatus?.rule;
+  const ruleName = ruleStatus?.fields.some(item => item.field === 'participation' && item.inRule && item.choice !== 'own') ? ruleStatus.rule?.name : undefined;
   return (
     <div className="space-y-4 pt-1">
       {settingsConflict && (
@@ -67,11 +69,11 @@ export function SettingsTab({ ctl, overviewQuery, appId, chatId, botName }: {
                   >
                     <div className="flex items-center justify-between">
                       <strong className="text-body font-medium text-primary">
-                        {mode === 'inherit' ? '跟随机器人默认' : participationLabels[mode].title}
+                        {mode === 'inherit' ? ruleName ? `跟随群名规则「${ruleName}」` : '跟随机器人默认' : participationLabels[mode].title}
                       </strong>
                       {selected && <Check size={16} className="text-action" />}
                     </div>
-                    <p className="mt-1 text-caption text-subtle">{mode === 'inherit' ? '机器人默认参与模式变化时，本群同步生效' : participationLabels[mode].desc}</p>
+                    <p className="mt-1 text-caption text-subtle">{mode === 'inherit' ? ruleName ? '规则改动后，本群同步生效' : '机器人默认参与模式变化时，本群同步生效' : participationLabels[mode].desc}</p>
                   </button>
                 );
               })}

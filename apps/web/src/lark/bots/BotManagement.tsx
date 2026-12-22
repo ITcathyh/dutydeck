@@ -7,6 +7,7 @@ import { useTextFilter } from '../useTextFilter';
 import { BotHeaderCard } from './BotHeaderCard';
 import { useBotData } from './useBotData';
 import { useBotDraft } from './useBotDraft';
+import { groupRulesProblem } from './bot-draft';
 import { deriveBotView } from './bot-view';
 import { useBotQueries } from './useBotQueries';
 import { useBotSave } from './useBotSave';
@@ -15,6 +16,7 @@ import { DefaultsSection } from './sections/DefaultsSection';
 import { LeaderSection } from './sections/LeaderSection';
 import { MemorySection } from './sections/MemorySection';
 import { RoleSection } from './sections/RoleSection';
+import { GroupRulesSection } from './sections/GroupRulesSection';
 import { GroupsSection } from './sections/GroupsSection';
 import { AccessSection } from './sections/AccessSection';
 import { queryKeys } from '../../queries';
@@ -189,6 +191,9 @@ export function BotManagement({
             {/* 区块：角色 */}
             <RoleSection currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} />
 
+            {/* 区块：外部群与群名规则 */}
+            <GroupRulesSection key={activeBot.appId} activeBot={activeBot} currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} />
+
             {/* 区块 2：参与的群聊 */}
             <GroupsSection activeBot={activeBot} botGroups={botGroups} onSelectGroup={onSelectGroup} />
 
@@ -208,6 +213,7 @@ export function BotManagement({
               className="sticky bottom-0 rounded-lg border border-default bg-surface p-4 shadow-card"
               dirty={isDirty}
               saving={savingThisBot}
+              error={groupRulesProblem(currentDraft.groupRules)}
               saveDisabled={!idleCompactHoursValid || Boolean(leaderError)}
               savedText="已保存。"
               hint="（执行设置用于新话题，权限立即生效）"

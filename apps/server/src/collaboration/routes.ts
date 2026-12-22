@@ -3,7 +3,7 @@ import { registerToolFamily } from '../agent-host/routes.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { RuntimeError, isRecord, collaborationScopeSchema, parseLarkSourceId, updateCollaborationSettingsRequestSchema, updateFollowupInputSchema, updateCollaborationDutyRequestSchema, type UpdateCollaborationDutyRequest, type UpdateCollaborationSettingsRequest, type CollaborationScope, type ScenarioPreview, type ScenarioPreviewInput } from '@dutydeck/shared';
+import { type GroupScopeStatus, RuntimeError, isRecord, collaborationScopeSchema, parseLarkSourceId, updateCollaborationSettingsRequestSchema, updateFollowupInputSchema, updateCollaborationDutyRequestSchema, type UpdateCollaborationDutyRequest, type UpdateCollaborationSettingsRequest, type CollaborationScope, type ScenarioPreview, type ScenarioPreviewInput } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { CollaborationService } from './service.js';
 import type { CollaborationEvaluation } from './evaluation.js';
@@ -29,6 +29,8 @@ export interface CollaborationRouteOptions {
   updateDuty?(scope: CollaborationScope, patch: UpdateCollaborationDutyRequest, actorId: string): Promise<unknown>;
   /** 群设置页列出的场景包和本群绑定，合进 GET 的结果，见 LarkGroupParticipation.scenarioOverview。 */
   scenarios?(scope: CollaborationScope): Promise<unknown[]>;
+  /** 是不是外部群、命中哪条群名规则、每一项取自哪里，合进 GET 的结果。 */
+  groupStatus?(scope: CollaborationScope): Promise<GroupScopeStatus | undefined>;
   previewScenario?(scope: CollaborationScope, id: string, input: ScenarioPreviewInput): Promise<ScenarioPreview>;
 }
 const feedbackSchema = z.object({ correction: z.string().trim().min(1).max(4000), expectedAction: z.enum(['silent', 'reply', 'act']).optional() }).strict();
@@ -80,7 +82,8 @@ export async function registerCollaborationRoutes(app: FastifyInstance, options:
     'collaborate.status': async (request: CollaborationRequest) => {
       const ctx = await context(request);
       const result = await options.service.get(ctx.scope, ctx.actorId);
-      return options.scenarios ? { ...result, scenarios: await options.scenarios(ctx.scope) } : result;
+      const [scenarios, groupStatus] = await Promise.all([options.scenarios?.(ctx.scope), options.groupStatus?.(ctx.scope)]);
+      return { ...result, ...(scenarios ? { scenarios } : {}), ...(groupStatus ? { groupStatus } : {}) };
     },
     'collaborationSettings': async (request: CollaborationRequest) => {
       const ctx = await context(request);

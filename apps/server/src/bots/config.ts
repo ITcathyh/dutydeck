@@ -6,7 +6,7 @@ import { parseCardLinks, readCardLinks } from './card-links.js';
 import { preparePromptVersions, type PromptSaveOrigin } from './prompt-versions.js';
 import { parseLarkEventHandlers, validateLarkEventConfiguration } from './event-handlers.js';
 import { parseCardActionForwarding } from './card-action-forwarding.js';
-import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
+import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
 import { isAbsolute } from 'node:path';
 import { hostname, userInfo } from 'node:os';
 import { LarkServiceError } from './errors.js';
@@ -44,6 +44,13 @@ export const larkPermissionMode = (config: Pick<StoredLarkConfig, 'permissionMod
 export const defaultLarkPermissionMode = (agent?: Parameters<typeof supportsRemoteApproval>[0]) =>
   !agent || supportsRemoteApproval(agent) ? 'ask' as const : 'full-trust' as const;
 export const larkExecutionConfirmed = (config: Pick<StoredLarkConfig, 'permissionMode' | 'fullTrustConfirmed'>) => larkPermissionMode(config) !== 'full-trust' || config.fullTrustConfirmed === true;
+
+/** 人类任务使用显式成员名单，旧配置只有邮箱名单时才按邮箱判断。托管群由群策略判断。 */
+export function larkHumanTaskAllowed(config: StoredLarkConfig, openId: string, emails: string[]): boolean {
+  const { allowedUsers, allowedEmails } = config;
+  if (allowedUsers?.length) return allowedUsers.some(user => user.openId === openId);
+  return !allowedEmails?.length || emails.some(email => allowedEmails.includes(email));
+}
 
 export const defaultLarkTraceLimit = botSettingDescriptors.traceLimit.default;
 export const defaultLarkIdleCompactHours = botSettingDescriptors.idleCompactHours.default;
@@ -160,6 +167,7 @@ const normalizeAgentIds = (value: unknown): string[] => Array.isArray(value)
 type InvalidLarkField = { raw: unknown; message: string };
 const invalidLarkFields = new WeakMap<StoredLarkConfig, Map<string, InvalidLarkField>>();
 const invalidEventHandlersMessage = '存储的 eventHandlers 无效；请提交合法配置或 null 后重启监听。';
+const invalidGroupRulesMessage = '存储的 groupRules 无效；请提交合法的群名规则或 null 后重启监听。';
 const invalidForwardingMessage = '存储的 cardActionForwarding 无效；请提交合法配置或 null 后重启监听。';
 
 /** 阻止该 Bot 监听启动的损坏配置错误（任意一个字段，按登记顺序）；无损坏时返回 undefined。 */
@@ -247,6 +255,8 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig> & LegacyRiskCon
     eventHandlersError = invalidEventHandlersMessage; eventHandlers = undefined;
     invalidFields.set('eventHandlers', { raw: parsed.eventHandlers, message: invalidEventHandlersMessage });
   }
+  const groupRules = larkGroupRulesSchema.safeParse(parsed.groupRules ?? []);
+  if (!groupRules.success) invalidFields.set('groupRules', { raw: parsed.groupRules, message: invalidGroupRulesMessage });
   const env = normalizeEnv(parsed.env);
   const startupCommands = normalizeStartupCommands(parsed.startupCommands);
   const reactionTriggerEmoji = normalizeTrimmedString(parsed.reactionTriggerEmoji);
@@ -256,6 +266,7 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig> & LegacyRiskCon
     ...(eventHandlers ? { eventHandlers } : {}),
     ...(cardActionForwardingError ? { cardActionForwardingError } : {}),
     ...(cardActionForwarding ? { cardActionForwarding } : {}),
+    ...(!groupRules.success ? { groupRulesError: invalidGroupRulesMessage } : groupRules.data.length ? { groupRules: groupRules.data } : {}),
     cardLinks: readCardLinks(parsed.cardLinks),
     appId: parsed.appId.trim(),
     revision: Number.isInteger(parsed.revision) && Number(parsed.revision) > 0 ? parsed.revision : 1,
@@ -346,6 +357,8 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
   ...(config.cardActionForwarding ? { cardActionForwarding: { owner: config.cardActionForwarding.owner, url: config.cardActionForwarding.url, ...(config.cardActionForwarding.legacyActions ? { legacyActions: config.cardActionForwarding.legacyActions } : {}) } } : {}),
   ...publicBotScalarFields(config),
   ...(config.cardActionForwardingError ? { cardActionForwardingError: config.cardActionForwardingError } : {}),
+  ...(config.groupRules ? { groupRules: config.groupRules } : {}),
+  ...(config.groupRulesError ? { groupRulesError: config.groupRulesError } : {}),
   configured: true,
   appId: config.appId,
   revision: config.revision ?? 1,
@@ -448,6 +461,15 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
   if (input.defaultGroupParticipation !== undefined && !collaborationParticipationModes.includes(input.defaultGroupParticipation)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', '默认群参与模式无效。', 400);
   }
+  if (input.externalGroupAccess !== undefined && !externalGroupAccessModes.includes(input.externalGroupAccess)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', '外部群设置必须为 deny（不响应）或 allow（响应）。', 400);
+  }
+  const submittedRules = input.groupRules === undefined ? undefined : larkGroupRulesSchema.safeParse(input.groupRules ?? []);
+  if (submittedRules?.success === false) {
+    const issue = submittedRules.error.issues[0];
+    throw new LarkServiceError('INVALID_LARK_CONFIG', `群名规则不正确：${issue ? `${issue.path.join('.')} ${issue.message}`.trim() : '格式不对'}`, 400);
+  }
+  const groupRules = submittedRules?.data ?? current?.groupRules ?? [];
   if (input.p2pMode !== undefined && !botSettingDescriptors.p2pMode.values.includes(input.p2pMode)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', '私聊模式必须为 chat 或 thread。', 400);
   }
@@ -584,6 +606,7 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
     ...scalars, ...workspaceSetting, ...agentOverrides, ...leader, ...modelSettings, ...verification, ...prompt,
     ...(eventHandlers ? { eventHandlers } : {}),
     ...(cardActionForwarding ? { cardActionForwarding } : {}),
+    ...(groupRules.length ? { groupRules } : {}),
     revision: (current?.revision ?? (current ? 1 : 0)) + 1,
     // 新建的 Bot 默认在自己接手的话题里免 @；已有 Bot 读出来时总带着自己的取值，这里不会改动它们。
     mentionPolicy: input.mentionPolicy ?? current?.mentionPolicy ?? NEW_BOT_MENTION_POLICY,

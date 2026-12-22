@@ -20,15 +20,21 @@ export function useParticipationLevel({ editingAppId, activeChatId, activeBotEnt
   const levelOverviewQuery = useQuery({ ...collaborationQuery(editingAppId, activeChatId), enabled: Boolean(editingAppId && activeChatId) });
   const groupSettings = levelOverviewQuery.data?.snapshot.settings;
   const botDefaultLevel = resolveParticipation({ mentionPolicy: botConfig?.mentionPolicy, participation: botConfig?.defaultGroupParticipation }).level;
+  // 命中的群名规则给了接话方式、本群又没选不用规则时，「跟随」跟的是规则，不是机器人默认。
+  const ruleStatus = levelOverviewQuery.data?.groupStatus?.rule;
+  const ruleField = ruleStatus?.fields.find(item => item.field === 'participation');
+  const ruleLevel = ruleField?.inRule && ruleField.choice !== 'own' ? botConfig?.groupRules?.find(rule => rule.id === ruleStatus?.rule?.id)?.participation : undefined;
+  const inherited = ruleLevel ? { level: ruleLevel, ruleName: ruleStatus!.rule!.name } : { level: botDefaultLevel };
   const groupLevelValue: ParticipationLevel | 'inherit' | '' = !groupSettings || !activeBotEntry ? ''
+    : ruleField?.source === 'rule' ? 'inherit'
     : activeBotEntry.binding?.routingOverride.mentionPolicy.mode !== 'set' && groupSettings.inheritParticipation ? 'inherit'
     : resolveParticipation({ mentionPolicy: activeBotEntry.effective?.routing.mentionPolicy.value as LarkBotConfig['mentionPolicy'], participation: groupSettings.participation }).level;
-  const showLevelSuccess = (variables: { appId: string; chatId: string; level: ParticipationLevel | 'inherit' }) => {
+  const showLevelSuccess = (variables: { appId: string; chatId: string; level: ParticipationLevel | 'inherit'; ruleName?: string }) => {
     toastStore.push({ kind: 'success', key: `level-${variables.appId}-${variables.chatId}`, title: '接话方式已更新',
-      description: variables.level === 'inherit' ? '本群跟随 Bot 默认。' : `${participationLevelLabels[variables.level]}：${participationLevelBehaviors[variables.level]}。` });
+      description: variables.level === 'inherit' ? variables.ruleName ? `本群跟随群名规则「${variables.ruleName}」。` : '本群跟随 Bot 默认。' : `${participationLevelLabels[variables.level]}：${participationLevelBehaviors[variables.level]}。` });
   };
   const levelMutation = useMutation({
-    mutationFn: async ({ appId, chatId, level, binding, settings }: { appId: string; chatId: string; groupKey?: string; level: ParticipationLevel | 'inherit'; binding?: GroupBinding; settings: CollaborationSettings }) => {
+    mutationFn: async ({ appId, chatId, level, binding, settings }: { appId: string; chatId: string; groupKey?: string; ruleName?: string; level: ParticipationLevel | 'inherit'; binding?: GroupBinding; settings: CollaborationSettings }) => {
       let routingSaved = false;
       try {
         const fields = level === 'inherit' ? undefined : participationLevelFields(level);
@@ -107,7 +113,7 @@ export function useParticipationLevel({ editingAppId, activeChatId, activeBotEnt
 
   return {
     groupSettings,
-    botDefaultLevel,
+    inherited,
     groupLevelValue,
     levelMutation
   };

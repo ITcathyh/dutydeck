@@ -135,6 +135,7 @@ describe('协调器的机器人回合额度', () => {
     const current = { ...config, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }],
       allowedBots: [{ openId: 'ou_allowed_bot', name: 'Allowed' }] };
     const groupManager = kind === 'managed' ? {
+      externalStatus: async () => ({ state: 'internal', denied: false }),
       resolved: async (snapshot: StoredLarkConfig) => ({ ...snapshot, managedGroup: { bindingId: 'binding', revision: 1 } }),
       authorize: async (_app: string, _chat: string, sender: string) => ({ allowed: sender === 'ou_allowed_bot', code: 'talk_required', reason: '测试群授权' }),
       recordRun: async () => {}
@@ -406,6 +407,7 @@ describe.each(['off', 'observe', 'selective'] as const)('机器人定向交接�
 describe('Tag托管群与引用工作流的机器人边界', () => {
   it.each([true, false])('托管群授权allowed=%s决定能否接入机器人任务', async allowed => {
     const groupManager = {
+      externalStatus: async () => ({ state: 'internal', denied: false }),
       resolved: vi.fn(async (current: StoredLarkConfig) => ({ ...current, managedGroup: { bindingId: 'binding', revision: 1 } })),
       authorize: vi.fn(async () => ({ allowed, code: allowed ? 'allowed' : 'talk_required', reason: '测试群授权' })),
       recordRun: vi.fn(async () => {})

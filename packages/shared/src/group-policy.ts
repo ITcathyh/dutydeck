@@ -1,3 +1,4 @@
+import type { GroupExternalStatus, GroupRuleStatus } from './group-rules.js';
 import { z } from 'zod';
 
 export const timestampSchema = z.string().datetime();
@@ -702,5 +703,8 @@ export interface ManagedGroupBot {
   appId: string; channelBotId?: string; binding?: GroupBinding; effective?: EffectiveGroupConfig;
   roles: RoleAssignment[]; membership: 'member' | 'not_member' | 'inaccessible' | 'unknown';
   validity: string; checkedAt?: string; applied: boolean; error?: string;
+  /** 旧服务端不返回。 */
+  external?: GroupExternalStatus;
+  rule?: GroupRuleStatus;
 }
 export interface ManagedGroup { key: string; chatId: string; name: string; bots: ManagedGroupBot[] }

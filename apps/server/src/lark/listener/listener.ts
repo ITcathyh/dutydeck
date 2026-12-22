@@ -160,6 +160,9 @@ export interface LarkMessageEvent {
   content: string;
   senderOpenId?: string;
   senderType?: string;
+  /** 发送人所在租户，和事件信封上本机器人所在的租户；不同就是外部人员。 */
+  senderTenantKey?: string;
+  tenantKey?: string;
   mentions: Array<{ key: string; name: string; openId?: string; mentionedType?: string }>;
   /**
    * direct 场景包命中后由群参与合成的请求：带已渲染的指令。这类事件以绑定确认人的身份、在来源消息的话题里发起，
@@ -276,12 +279,14 @@ export class LarkLongConnectionListener implements LarkListener {
     const domain = larkConfigurationStatus(this.options.env ?? process.env, config).baseUrl;
     const credentials = `${config.appId}\u0000${config.appSecret}\u0000${domain}`;
     if (this.listening && this.credentials === credentials) {
-      const participationChanged = this.config?.defaultGroupParticipation !== config.defaultGroupParticipation;
+      const participationChanged = this.config?.defaultGroupParticipation !== config.defaultGroupParticipation
+        || JSON.stringify(this.config?.groupRules ?? []) !== JSON.stringify(config.groupRules ?? []);
       this.service?.clearIdentityFailures();
       this.config = config;
       try { await this.coordinator?.startReconciliation(config); }
       catch (error) { this.log.warn({ error, appId: config.appId }, '飞书卡片终态对账刷新失败，继续保持消息监听'); }
       if (participationChanged) void this.options.participation?.refresh(config.appId).catch(error => this.log.warn({ error, appId: config.appId }, '默认群参与刷新失败'));
+      this.requestRuleConfirmations(config.appId);
       return;
     }
     const previousStop = this.stop();
@@ -422,6 +427,8 @@ export class LarkLongConnectionListener implements LarkListener {
           content: message.content,
           ...(event.sender?.sender_id?.open_id ? { senderOpenId: event.sender.sender_id.open_id } : {}),
           ...(event.sender?.sender_type ? { senderType: event.sender.sender_type } : {}),
+          ...(event.sender?.tenant_key ? { senderTenantKey: event.sender.tenant_key } : {}),
+          ...(event.tenant_key ? { tenantKey: event.tenant_key } : {}),
           mentions: (message.mentions ?? []).map(mention => ({ key: mention.key, name: mention.name, ...(mention.id.open_id ? { openId: mention.id.open_id } : {}), ...(mention.mentioned_type ? { mentionedType: mention.mentioned_type } : {}) }))
         }, this.config ?? config);
         // 欢迎独立于接收，存储失败穿透 SDK；远程欢迎失败不会改变已经落库的接收结果。
@@ -442,6 +449,8 @@ export class LarkLongConnectionListener implements LarkListener {
           const result = await coordinator?.handleAction(value, operatorOpenId, {
             messageId: event.context?.open_message_id ?? event.open_message_id ?? event.message_id,
             chatId: event.context?.open_chat_id ?? event.open_chat_id ?? event.chat_id,
+            ...(event.operator?.tenant_key ? { senderTenantKey: event.operator.tenant_key } : {}),
+            ...(event.tenant_key ?? raw?.header?.tenant_key ? { tenantKey: event.tenant_key ?? raw?.header?.tenant_key } : {}),
             // overflow 菜单：behaviors.value 全组共用，被点选项只在 action.option。
             // 传给主控做白名单门（目前只放行 'reject'），防 multi_url 等未证实项误触发回调。
             ...(event.action?.tag === 'overflow' ? { actionTag: 'overflow', option: event.action.option } : {})
@@ -456,8 +465,16 @@ export class LarkLongConnectionListener implements LarkListener {
         const chatId = typeof event?.chat_id === 'string' ? event.chat_id : '';
         this.log.info({ chatId, eventId: event?.event_id }, '收到飞书机器人入群事件');
         if (!chatId) return;
-        void this.options.participation?.bootstrap({ appId: config.appId, chatId }).catch(error => this.log.warn({ error, chatId }, '入群上下文初始化失败'));
-        this.welcome?.welcomeBotAdded(chatId).catch(error => {
+        void (async () => {
+          const groups = this.options.groupManager;
+          const at = Number(event?.create_time);
+          await groups?.noteBotAdded(config.appId, chatId, { ...(typeof event?.name === 'string' && event.name.trim() ? { name: event.name.trim() } : {}),
+            ...(typeof event?.external === 'boolean' ? { external: event.external } : {}), ...(at > 0 ? { at } : {}) });
+          // 外部群不响应时，入群也不发欢迎卡、不读群历史；有人 @ 时再说明，见 lark/coordinator/inbound.ts。
+          if ((await groups?.externalStatus(this.config ?? config, chatId))?.denied) return;
+          void this.options.participation?.bootstrap({ appId: config.appId, chatId }).catch(error => this.log.warn({ error, chatId }, '入群上下文初始化失败'));
+          await this.welcome?.welcomeBotAdded(chatId);
+        })().catch(error => {
           this.log.error({ error, chatId }, '处理飞书机器人入群欢迎失败');
         });
       },
@@ -539,12 +556,18 @@ export class LarkLongConnectionListener implements LarkListener {
       this.credentials = credentials;
       this.config = config;
       this.listening = true;
+      this.requestRuleConfirmations(config.appId);
     } catch (error) {
       throw new LarkServiceError('LARK_LISTENER_START_FAILED', `Failed to start Lark listener: ${error instanceof Error ? error.message : String(error)}`, 502);
     } finally {
       clearTimeout(connectionTimeout);
       http.fetch.signal!.removeEventListener('abort', abortStart);
     }
+  }
+
+  /** 群名规则里还没确认的场景包：给负责人发确认卡。监听着才发，不然卡片点了没反应。 */
+  private requestRuleConfirmations(appId: string) {
+    void this.options.participation?.groupRules?.requestConfirmations(appId).catch(error => this.log.warn({ error, appId }, '发送群名规则确认卡失败'));
   }
 
   /** 每个 WSClient 有自己的就绪信号和撤销句柄；回调只在它仍是当前连接时改动监听状态。 */

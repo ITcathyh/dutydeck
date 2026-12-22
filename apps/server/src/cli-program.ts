@@ -833,7 +833,7 @@ The directory list limits where sessions start and which are visible; it is not 
   withTarget(groupSettings.command('list').description('List synced groups and the binding of each bot')
     .option('--app <app-id>', 'Only groups of this bot'))
     .action((options, command) => runSettings('group-list', command, { appId: options.app }));
-  withTarget(groupSettings.command('show <chat-id>').description('Print a group binding, its effective settings, collaboration settings, duty and scenario packs')
+  withTarget(groupSettings.command('show <chat-id>').description('Print a group binding, its effective settings, collaboration settings, duty, scenario packs, external status and matched name rule')
     .option('--app <app-id>', 'Bot to show when several bots share the group'))
     .action((chatId, options, command) => runSettings('group-show', command, { chatId, appId: options.app }));
   withTarget(groupSettings.command('preview <chat-id> <scenario-id>').description('Preview scenario rules against recent group messages without enabling the scenario')
@@ -848,6 +848,10 @@ Object values take the JSON shape printed by \`group show\`. agentOverride, work
 and reasoningOverride also accept inherit, clear or a plain value. roleChanges and accessOverride use
 principal ids from \`group members\`. scenarios takes {"<pack id>":{"enabled":true,"params":{...}}} or
 {"<pack id>":null}; params may list only the keys to change. Packs and their params are listed by \`group show\`.
+externalAccess overrides the bot's externalGroupAccess for this group. ruleChoices takes
+{"<item>":"own|rule|auto"}: own ignores the name rule, rule ignores the group's own value, auto uses the
+group's value when it has one. Items: participation, instructions, maxProactivePerHour, maxDecisionsPerHour,
+scenario:<pack id>.
 alarm=<JSON> (the old flat alarm subscription) still works for one release and is converted to scenarios.alarm.`)
     .action((chatId, pairs, options, command) => runSettings('group-set', command, { chatId, pairs, appId: options.app }));
   withTarget(groupSettings.command('members <chat-id>').description('List group members with the principal ids used by accessOverride and roleChanges')
@@ -856,6 +860,12 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
     .action((chatId, options, command) => runSettings('group-members', command, { chatId, appId: options.app, pageToken: options.pageToken }));
   withTarget(groupSettings.command('sync <app-id>').description('Refresh the groups a bot is in; needed before configuring a new group'))
     .action((appId, _options, command) => runSettings('group-sync', command, { appId }));
+  withTarget(groupSettings.command('rules <app-id>').description('Print the name rules of a bot, their confirmation state and the groups each one currently covers; edit them with `bot set <app-id> groupRules=<JSON>`'))
+    .action((appId, _options, command) => runSettings('group-rules', command, { appId }));
+  withTarget(groupSettings.command('rule-preview <app-id> <pattern>').description('Show which groups a name pattern matches now (* is the only wildcard, whole name, case-insensitive)'))
+    .action((appId, pattern, _options, command) => runSettings('group-rule-preview', command, { appId, pattern }));
+  withTarget(groupSettings.command('rule-confirm <app-id> <rule-id>').description('Send the rule owner a new confirmation card for the scenario packs of a rule'))
+    .action((appId, ruleId, _options, command) => runSettings('group-rule-confirm', command, { appId, ruleId }));
 
   const usageSettings = settings.command('usage').description('Usage summary and monthly usage caps (dashboard: 用量)');
   withTarget(usageSettings.command('show').description('Print usage of this month and week, and the caps with what each has used'))

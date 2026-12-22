@@ -2927,6 +2927,7 @@ describe('Lark long connection listener 欢迎语', () => {
     let releaseGroup!: () => void;
     const groupReady = new Promise<void>(resolve => { releaseGroup = resolve; });
     const groupManager = {
+      noteBotAdded: vi.fn(async () => {}), externalStatus: async () => ({ state: 'internal', denied: false }),
       ensureParticipationGroup: vi.fn(() => groupReady),
       resolved: vi.fn(async (current: StoredLarkConfig) => ({ ...current, mentionPolicy: 'topic' as const })),
       groupAccess: vi.fn(async () => undefined)
@@ -2960,6 +2961,39 @@ describe('Lark long connection listener 欢迎语', () => {
       if (effectiveMode === 'selective') expect(card).toContain('OK');
       else expect(card).not.toContain('Tag 按需参与');
     } finally { releaseGroup(); listener.stop(); }
+  });
+
+  it('外部群入群时先记下事件里的名字和外部标记，不发欢迎卡也不读群历史', async () => {
+    const groupManager = { noteBotAdded: vi.fn(async () => {}), externalStatus: vi.fn(async () => ({ state: 'external', denied: true })),
+      ensureParticipationGroup: vi.fn(async () => {}), resolved: vi.fn(async (current: StoredLarkConfig) => current), groupAccess: vi.fn(async () => undefined) };
+    const participation = { recover: vi.fn(async () => {}), closeApp: vi.fn(), bootstrap: vi.fn(async () => {}), mode: vi.fn(async () => 'off') };
+    const { listener, handlers, posts } = await startHarness({ listenerOptions: {
+      groupManager: groupManager as unknown as LarkLongConnectionListenerOptions['groupManager'],
+      participation: participation as unknown as LarkLongConnectionListenerOptions['participation'] } });
+    try {
+      handlers['im.chat.member.bot.added_v1']!({ event_id: 'e_external', chat_id: 'oc_external', name: '客户群', external: true, create_time: '1700000000000' });
+      await vi.waitFor(() => expect(groupManager.externalStatus).toHaveBeenCalled());
+      expect(groupManager.noteBotAdded).toHaveBeenCalledExactlyOnceWith(config.appId, 'oc_external', { name: '客户群', external: true, at: 1_700_000_000_000 });
+      expect(groupManager.noteBotAdded.mock.invocationCallOrder[0]).toBeLessThan(groupManager.externalStatus.mock.invocationCallOrder[0]!);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(posts).toHaveLength(0);
+      expect(participation.bootstrap).not.toHaveBeenCalled();
+    } finally { listener.stop(); }
+  });
+
+  it('消息和按钮事件带上发送人与本机器人的租户', async () => {
+    const receive = vi.spyOn(LarkMessageCoordinator.prototype, 'receive').mockResolvedValue(undefined as never);
+    const handleAction = vi.spyOn(LarkMessageCoordinator.prototype, 'handleAction').mockResolvedValue({ type: 'success', content: 'ok' });
+    const runtime = { getSession: vi.fn(async () => session), subscribe: vi.fn(() => vi.fn()), listSessions: vi.fn(async () => []) };
+    const { listener, handlers } = await startHarness({ runtime });
+    try {
+      await handlers['im.message.receive_v1']!({ event_id: 'e_tenant', tenant_key: 'tenant_home', sender: { sender_id: { open_id: 'ou_guest' }, sender_type: 'user', tenant_key: 'tenant_other' },
+        message: { message_id: 'om_tenant', chat_id: 'oc_tenant', chat_type: 'group', message_type: 'text', content: '{"text":"hi"}', create_time: String(Date.now()) } });
+      await vi.waitFor(() => expect(receive).toHaveBeenCalled());
+      expect(receive.mock.calls[0]![0]).toMatchObject({ senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' });
+      await handlers['card.action.trigger']!({ event_id: 'e_card', tenant_key: 'tenant_home', operator: { open_id: 'ou_guest', tenant_key: 'tenant_other' }, context: { open_message_id: 'om_card', open_chat_id: 'oc_tenant' }, action: { value: { a: 1 } } });
+      expect(handleAction.mock.calls[0]![2]).toMatchObject({ chatId: 'oc_tenant', senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' });
+    } finally { listener.stop(); receive.mockRestore(); handleAction.mockRestore(); }
   });
 
   it.each([false, true])('normalizes registered card callbacks before routing, form merge and dedup (string=%s)', async asString => {

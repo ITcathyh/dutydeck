@@ -9,6 +9,7 @@ import { useParticipationLevel } from './useParticipationLevel';
 import { GroupList } from './GroupList';
 import { MasterDetailLayout } from '../MasterDetailLayout';
 import { useTextFilter } from '../useTextFilter';
+import { GroupScopeCard } from './GroupScopeCard';
 import { GroupBotEditor } from './GroupBotEditor';
 import { effectiveText } from './group-draft';
 import type { Agent, ManagedGroup, ManagedGroupBot } from '../../api';
@@ -255,6 +256,8 @@ export function GroupManagement({
               })}
             </div>
           </Card>
+
+          {activeBotEntry && <GroupScopeCard key={`${activeBotEntry.appId}:${activeGroup.chatId}`} entry={activeBotEntry} chatId={activeGroup.chatId} botConfig={botConfig} />}
 
           {/* 群内具体 Bot 的详细配置编辑器 */}
           {activeBotEntry && currentDraft && (

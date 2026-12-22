@@ -22,7 +22,9 @@ export class ParticipationScenarioAdmin {
   constructor(private readonly options: GroupParticipationOptions, private readonly scenarios: LarkScenarios) {}
 
   /** Web 改一个场景包的绑定：参数按包默认 → 已有绑定 → 这次的值合并校验，确认人和包版本沿用已有的。 */
-  webBinding(scope: CollaborationScope, config: StoredLarkConfig, id: string, value: { enabled: boolean; params?: Record<string, unknown> }, current?: ScenarioBinding): ScenarioBinding {
+  webBinding(scope: CollaborationScope, config: StoredLarkConfig, id: string, value: { enabled: boolean; params?: Record<string, unknown> }, effective?: ScenarioBinding): ScenarioBinding {
+    // 规则的负责人确认的是规则那份设置，不能顺带成为本群另一份设置的确认人。
+    const current = effective?.rule ? undefined : effective;
     const pack = this.scenarios.entries(config).find(entry => entry.pack.id === id)?.pack;
     if (!pack) throw new RuntimeError('COLLABORATION_SCENARIO_UNKNOWN', `没有可用的场景包 ${id}。`, 400);
     const { params, issues } = resolveScenarioParams(pack, current?.params, value.params);
@@ -96,7 +98,8 @@ export class ParticipationScenarioAdmin {
     const binding = duty.scenarios?.[pack.id];
     if (record.payload.enabled === false) {
       if (!binding?.enabled) return `本群本来就没开${pack.title}。`;
-      await repo.updateDuty(record.scope, { expectedRevision: duty.revision, scenarios: { [pack.id]: { ...binding, enabled: false } } }, operator);
+      const { rule: _rule, requesterId, ...own } = binding;
+      await repo.updateDuty(record.scope, { expectedRevision: duty.revision, scenarios: { [pack.id]: { ...own, ...(requesterId && !binding.rule ? { requesterId } : {}), enabled: false } } }, operator);
       return pack.confirm.disabledResult;
     }
     // 卡上记着发卡时的包版本；没记的（升级前的告警确认卡、早于这个字段的卡）按 1.0.0。期间包升了大版本就要在群里重新说一次。

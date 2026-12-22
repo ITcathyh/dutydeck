@@ -2,7 +2,7 @@ import { allowedHighRiskActor } from '../../policy/high-risk.js';
 import type { ReplyPolish } from '../delivery/reply-polish.js';
 import { CollaborationDelivery } from '../../collaboration/delivery.js';
 import { createHash } from 'node:crypto';
-import { canonicalExecutionJson, installationOwnerTaskActor, participationLevelFields, resolveParticipation, RuntimeError, type CollaborationRepository, type CollaborationScope, type ScheduleDelivery, type CollaborationSettings, type UpdateCollaborationSettingsInput, type PolicyAction, type RepositoryBundle, type ToolRiskPolicy } from '@dutydeck/shared';
+import { groupRuleFields, type GroupRuleField, canonicalExecutionJson, installationOwnerTaskActor, participationLevelFields, resolveParticipation, RuntimeError, type CollaborationRepository, type CollaborationScope, type ScheduleDelivery, type CollaborationSettings, type UpdateCollaborationSettingsInput, type PolicyAction, type RepositoryBundle, type ToolRiskPolicy } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { digest } from '@dutydeck/runtime/digest';
 import { CollaborationService, type CollaborationAuthorization } from '../../collaboration/service.js';
@@ -21,6 +21,9 @@ import { LarkTeamContextReader } from '../participation/team-context.js';
 import { larkExecutionConfirmed, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkGroupManager } from '../groups/management.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
+import { updateGroupOptions } from '../groups/management.js';
+import { groupFieldLooksUnset } from '../../bots/group-rules.js';
+import { LarkGroupRuleScenarios } from '../groups/rule-scenarios.js';
 import { MandateCards } from './mandate-cards.js';
 import type { ScenarioRegistry } from '../../plugins/scenario-registry.js';
 
@@ -44,19 +47,50 @@ export function createCollaborationIntegration(options: CollaborationIntegration
   const { repositories: stored, runtime, groups } = options;
   // Keep the saved group override distinct from the effective Bot default. All collaboration
   // consumers (including snapshots, bootstrap and management) use the same resolution.
-  const effectiveSettings = async (settings: CollaborationSettings, readOnly = false): Promise<CollaborationSettings> => settings.inheritParticipation
-    ? { ...settings, participation: resolveParticipation({ inheritParticipation: true, botDefaultParticipation: (await readLarkConfig(stored.config, settings.scope.appId, { readOnly }))?.defaultGroupParticipation }).participation }
-    : settings;
+  // 群名规则排在本群自己的设置之后、机器人默认之前；同样只在读取时合成，不写进群设置。
+  const effectiveSettings = async (settings: CollaborationSettings, readOnly = false): Promise<CollaborationSettings> => {
+    const config = await readLarkConfig(stored.config, settings.scope.appId, { readOnly });
+    const applied = config?.groupRules?.length ? await groups.groupRule(config, settings.scope.chatId, settings) : undefined;
+    const current = applied?.settings ?? settings;
+    if (applied?.mentionPolicy || !settings.inheritParticipation) return current;
+    return { ...current, participation: resolveParticipation({ inheritParticipation: true, botDefaultParticipation: config?.defaultGroupParticipation }).participation };
+  };
+  const client = options.client ?? ((config: StoredLarkConfig) => createLarkCardService(process.env, globalThis.fetch, config));
+  const ruleScenarios = new LarkGroupRuleScenarios({ config: stored.config, groups, registry: options.scenarios, readEmails: (config, openId) => client(config).getUserEmails(openId), log: options.log });
+  // 本群自己改过的项从此用本群的值，之前选的「跟随规则」作废。改成的值和没设过分不出来时（空指令、等于默认的上限）记下「不用规则」。
+  const ownFields = async (scope: CollaborationScope, own: Array<{ field: GroupRuleField; looksUnset?: boolean }>) => {
+    const config = own.length ? await readLarkConfig(stored.config, scope.appId, { readOnly: true }) : undefined;
+    if (!config?.groupRules?.length) return;
+    await updateGroupOptions(stored.config, scope.appId, scope.chatId, current => {
+      const choices = { ...current.ruleChoices };
+      for (const { field, looksUnset } of own) if (looksUnset) choices[field] = 'own'; else delete choices[field];
+      const { ruleChoices: _previous, ...rest } = current;
+      return { ...rest, ...(Object.keys(choices).length ? { ruleChoices: choices } : {}) };
+    });
+  };
   const repos: RepositoryBundle = { ...stored, collaboration: {
     ...stored.collaboration,
     getSettings: async scope => effectiveSettings(await stored.collaboration.getSettings(scope)),
-    updateSettings: async (scope, patch, actor) => effectiveSettings(await stored.collaboration.updateSettings(scope, patch, actor)),
+    updateSettings: async (scope, patch, actor) => {
+      const saved = await stored.collaboration.updateSettings(scope, patch, actor);
+      await ownFields(scope, groupRuleFields.filter(field => patch[field] !== undefined).map(field => ({ field, looksUnset: groupFieldLooksUnset(field, saved) })));
+      return effectiveSettings(saved);
+    },
+    getDuty: async scope => ruleScenarios.duty(await stored.collaboration.getDuty(scope)),
+    updateDuty: async (scope, patch, actor) => {
+      const scenarios = patch.scenarios && Object.fromEntries(Object.entries(patch.scenarios).map(([id, binding]) => {
+        const { rule: _rule, ...own } = binding ?? {};
+        return [id, binding ? own as typeof binding : null];
+      }));
+      const saved = await stored.collaboration.updateDuty(scope, { ...patch, ...(scenarios ? { scenarios } : {}) }, actor);
+      await ownFields(scope, Object.entries(scenarios ?? {}).flatMap(([id, binding]) => binding ? [{ field: `scenario:${id}` as const }] : []));
+      return ruleScenarios.duty(saved);
+    },
     snapshot: async (scope, limit) => {
       const snapshot = await stored.collaboration.snapshot(scope, limit);
       return { ...snapshot, settings: await effectiveSettings(snapshot.settings) };
     }
   } };
-  const client = options.client ?? ((config: StoredLarkConfig) => createLarkCardService(process.env, globalThis.fetch, config));
   const known = async (scope: CollaborationScope, readOnly = false) => {
     if (!readOnly) await groups.ensureParticipationGroup(scope.appId, scope.chatId);
     const config = await readLarkConfig(repos.config, scope.appId, { readOnly });
@@ -139,6 +173,21 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     authorizePreviewObservation: (scope, settings) => scopeGrant(scope, 'observe', () => settings, true),
     readTeamContext: (scope, query) => teamContext.read(scope, query),
     authorizeTeamContext: (scope, context) => teamContext.authorize(scope, context),
+    groupRules: {
+      attachCards: cards => ruleScenarios.attachCards(cards), requestConfirmations: appId => ruleScenarios.requestConfirmations(appId),
+      validate: (config, rules) => ruleScenarios.validate(config, rules), overview: appId => ruleScenarios.overview(appId), resend: (appId, ruleId) => ruleScenarios.resend(appId, ruleId),
+      status: async scope => {
+        const config = await readLarkConfig(stored.config, scope.appId, { readOnly: true });
+        if (!config) return undefined;
+        const [external, rule] = await Promise.all([groups.externalStatus(config, scope.chatId, { readOnly: true }), stored.collaboration.getDuty(scope).then(duty => ruleScenarios.status(scope, duty))]);
+        return { external, ...(rule ? { rule } : {}) };
+      },
+      requesterUnavailable: async (scope, requester) => {
+        await groups.ensureParticipationGroup(scope.appId, scope.chatId);
+        const decision = await groups.authorize(scope.appId, scope.chatId, requester, 'task.create');
+        return decision && !decision.allowed ? `群名规则的负责人不在本群，或在本群没有派活权限，任务没法以对方的名义发起。${decision.reason}` : undefined;
+      }
+    },
     // 发起人本人能对机器人说话就能处理自己的请求；替别人确认要本群操作员或管理员（run.interrupt 的现有授权）。
     canOperate: async (scope, operator, requester) => (await groups.authorize(scope.appId, scope.chatId, operator, 'run.interrupt', undefined, { taskRequesterOpenId: requester }).catch(() => undefined))?.allowed === true,
     // 档位写回两个底层字段：唤醒方式写群级覆盖，参与模式写本群设置。都写成本群自己的值，Bot 默认以后再变也不影响这个群。
@@ -160,15 +209,16 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     },
     listScopes: async appId => {
       const config = await readLarkConfig(repos.config, appId);
-      if (config?.listening && config.defaultGroupParticipation && config.defaultGroupParticipation !== 'off' && larkExecutionConfirmed(config)) {
+      const inherits = config?.defaultGroupParticipation && config.defaultGroupParticipation !== 'off';
+      if (config?.listening && (inherits || config.groupRules?.some(rule => rule.enabled)) && larkExecutionConfirmed(config)) {
         await groups.sync(appId);
       }
       const owner = await groups.owner(appId);
       if (!owner) return [];
       const bindings = await repos.groupBindings.listByChannelBot(owner.channelBotId);
-      const discovered = config?.defaultGroupParticipation && config.defaultGroupParticipation !== 'off'
-        ? await repos.remoteChatFacts.listByChannelBot(owner.channelBotId) : [];
-      return [...new Set([...bindings.map(binding => binding.externalChatId), ...discovered.filter(fact => fact.membershipState === 'member').map(fact => fact.externalChatId)])].map(chatId => ({ appId, chatId }));
+      const discovered = inherits ? await repos.remoteChatFacts.listByChannelBot(owner.channelBotId) : [];
+      const ruled = config ? [...(await groups.ruleGroups(config)).values()].flat().map(group => group.chatId) : [];
+      return [...new Set([...bindings.map(binding => binding.externalChatId), ...ruled, ...discovered.filter(fact => fact.membershipState === 'member').map(fact => fact.externalChatId)])].map(chatId => ({ appId, chatId }));
     },
     readGroupDescription: async (scope, config) => {
       const metadata = await client(config).getChatPreflightInfo(scope.chatId);
@@ -265,9 +315,23 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     onObservation: async () => { await scheduler.tick(); }
   });
   options.configureExtensions?.(extensions);
+  /**
+   * 设置页一次提交整张表单，里面有没改过、来自规则的值。照存就把规则内容拷进了这个群，以后改规则不再生效；
+   * 所以和当前生效值相同的项不存。提交的项全都没变时，是明确要把它们固定成本群自己的值，照存。
+   */
+  const ownPatch = async (scope: CollaborationScope, patch: UpdateCollaborationSettingsInput): Promise<UpdateCollaborationSettingsInput> => {
+    const config = await readLarkConfig(stored.config, scope.appId, { readOnly: true });
+    if (!config?.groupRules?.length) return patch;
+    const { settings } = await groups.groupRule(config, scope.chatId);
+    const kept = { ...patch };
+    for (const key of ['instructions', 'maxProactivePerHour', 'maxDecisionsPerHour'] as const) if (kept[key] === settings[key]) delete kept[key];
+    return Object.keys(kept).some(key => key !== 'expectedRevision') ? kept : patch;
+  };
   const policyKey = (scope: CollaborationScope, version: string) => `collaboration.policy.${digest([scope, version])}`;
-  const prepareSettings = async (scope: CollaborationScope, patch: UpdateCollaborationSettingsInput) => {
-    const current = await repos.collaboration.getSettings(scope);
+  const prepareSettings = async (scope: CollaborationScope, input: UpdateCollaborationSettingsInput) => {
+    const patch = await ownPatch(scope, input);
+    // 策略版本记的是本群自己的指令，和本群保存的设置比，不和规则合成后的比。
+    const current = await stored.collaboration.getSettings(scope);
     if (current.revision !== patch.expectedRevision) throw new RuntimeError('COLLABORATION_REVISION_CONFLICT', '群设置已变化，请重新加载。', 409);
     const instructions = patch.instructions ?? current.instructions;
     const version = patch.policyVersion ?? (instructions !== current.instructions ? `revision-${current.revision + 1}` : current.policyVersion);

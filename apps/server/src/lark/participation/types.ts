@@ -18,7 +18,7 @@ export interface GroupParticipationOptions {
   authorizePreviewObservation?(scope: CollaborationScope, settings: CollaborationSettings): Promise<boolean>;
   /** 规则层要读父消息和群成员，确认卡要发卡和刷新；缺这些能力时对应规则不触发、确认卡不可用。 */
   serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'listChatMessages' | 'sendText' | 'replyText' | 'addReaction' | 'deleteReaction' | 'listOwnReactions'>
-    & Partial<Pick<LarkCardService, 'getMessage' | 'getBotOpenId' | 'listChatMembers' | 'reply' | 'update'>>;
+    & Partial<Pick<LarkCardService, 'getMessage' | 'getBotOpenId' | 'listChatMembers' | 'reply' | 'update' | 'send'>>;
   readMemory?(scope: CollaborationScope): Promise<string>;
   readTeamContext?(scope: CollaborationScope, query: string): Promise<CollaborationTeamContext>;
   authorizeTeamContext?(scope: CollaborationScope, context: CollaborationTeamContext): Promise<boolean>;
@@ -36,6 +36,11 @@ export interface GroupParticipationOptions {
   applyLevel?(scope: CollaborationScope, level: ParticipationLevel, actorId: string): Promise<void>;
   /** 本群自 since 起判定与回复生成会话的用量：记账条数、已知费用、费用未知的条数。 */
   readParticipationUsage?(scope: CollaborationScope, since: string): Promise<{ entries: number; costUsd: number; unknown: number }>;
+  /** 群名规则和外部群：一个群的说明、规则里场景包的确认。没接线时按没有规则处理。 */
+  groupRules?: Pick<import('../groups/rule-scenarios.js').LarkGroupRuleScenarios, 'attachCards' | 'requestConfirmations' | 'validate' | 'overview' | 'resend'>
+    & { status(scope: CollaborationScope): Promise<import('@dutydeck/shared').GroupScopeStatus | undefined>;
+      /** 规则负责人此刻能不能在这个群起任务；不能时返回原因。 */
+      requesterUnavailable(scope: CollaborationScope, requesterOpenId: string): Promise<string | undefined> };
   /** 已加载的场景包；不给时没有任何场景包。 */
   scenarios?: ScenarioRegistry;
   now?: () => Date;

@@ -9,10 +9,13 @@ import { z } from 'zod';
 import {
   type ManagedGroupBot, type ManagedGroup, RuntimeError, canonicalExecutionJson, parseLarkSourceId, createGroupBindingInputSchema, createRoleAssignmentInputSchema, evaluatePolicyAction, installationOwnerTaskActor,
   groupBindingSchema, remoteChatFactValidity, resolveGroupEffectiveConfig, serialByKey, updateRoleAssignmentInputSchema,
+  updateLarkGroupOptionsSchema, withTimeout, type CollaborationSettings, type GroupExternalStatus, type GroupRulePreview, type LarkGroupOptions, type LarkGroupRule, matchesGroupName, type ConfigRepository,
   type ChannelBotFoundation, type ChannelBotGroupPolicy, type GroupBinding, type PolicyAction,
   type GroupPolicyTransactionContext, type PolicyDecision, type PresentationSettings, type RepositoryBundle, type RemoteChatFact, type RemoteIdentityFact, type RoleAssignment, type SecretRefMetadata, type Session, type ToolRiskPolicy
 } from '@dutydeck/shared';
 import { botPolicyFields, ownerKey, principalId, refreshBotProjection, type LiveOwner } from '../../bots/projection.js';
+import { chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
+import { applyGroupRule, matchGroupRule } from '../../bots/group-rules.js';
 import { defaultLarkTraceLimit, larkExecutionConfirmed, readLarkConfig, readLarkConfigs, readTransactionBot, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService, type LarkChat } from '../api/client.js';
 import { isLarkPermissionError } from '../agent-tools/history-permission.js';
@@ -28,9 +31,15 @@ const fingerprint = (config: StoredLarkConfig) => hash(`${config.brand ?? 'feish
 const groupFactTtlMs = 60 * 60_000;
 const groupSyncBatch = 200;
 /** 读到的群信息；undefined 表示机器人已不在群里。 */
-type ObservedChat = Pick<LarkChat, 'chatMode'> & { name?: string } | undefined;
+type ObservedChat = Pick<LarkChat, 'chatMode' | 'external'> & { name?: string } | undefined;
 /** 同时逐个核验的群数上限。再多就合并成一次全量列表，免得挤占应用的调用频率、让消息等到超时。 */
 const singleChatChecks = 4;
+/** 核对群名和外部标记最多让消息等这么久；没等到就用已知的，核对在后台继续。 */
+const chatFactsWaitMs = 5_000;
+/** 核对失败后这段时间内不再试，免得没权限的应用每条消息都多一次失败的查询。 */
+const chatFactsRetryMs = 5 * 60_000;
+/** 外部群不响应时，安装管理员在 Web 上仍能查看结果、停掉还在跑的任务。 */
+const externalOwnerActions = new Set<PolicyAction>(['task.view_result', 'terminal.read', 'run.interrupt', 'run.pause', 'queue.cancel']);
 const parse = <T>(value: string | undefined): T | undefined => value ? JSON.parse(value) as T : undefined;
 const deny = (action: PolicyAction, reason: string): PolicyDecision => ({ allowed: false, action, code: 'LARK_GROUP_POLICY_DENIED', reason, source: 'explicit_deny' });
 const buildRunContext = (session: Session, config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'chatId' | 'chatType' | 'senderOpenId'>, scopeId: string): RunContext | undefined => {
@@ -40,6 +49,7 @@ const buildRunContext = (session: Session, config: StoredLarkConfig, event: Pick
     sourceId: larkSourceId(config, event.chatId, event.chatType, scopeId), revision: config.managedGroup.revision, agentId: session.agentId, cwd: session.cwd, model: session.model, reasoningEffort: session.reasoningEffort
   };
 };
+const tenantRef = (tenantKey: string) => `remote_tenant_${hash(tenantKey)}`;
 const patchSchema = groupBindingSchema.pick({ agentOverride: true, workspaceOverride: true, modelOverride: true, reasoningOverride: true, routingOverride: true, accessOverride: true, groupToolsOverride: true, presentationOverride: true, oncall: true, state: true }).partial();
 export type GroupConfigPatch = z.infer<typeof patchSchema>;
 /** Bot 级呈现默认；群级 presentationOverride 逐字段覆盖它。 */
@@ -69,6 +79,8 @@ export class LarkGroupManager {
   private readonly checkedWhileListing = new Map<string, Map<string, ObservedChat>>();
   private readonly listings = new Map<string, number>();
   private readonly preparingParticipation = new Map<string, Promise<void>>();
+  private readonly readingFacts = new Map<string, Promise<void>>();
+  private readonly factFailures = new Map<string, number>();
   constructor(readonly repos: RepositoryBundle, private readonly options: {
     client?: (config: StoredLarkConfig) => LarkCardService;
     now?: () => Date;
@@ -100,7 +112,7 @@ export class LarkGroupManager {
     const config = await readLarkConfig(this.repos.config, appId);
     if (!config?.listening || !config.groupToolsEnabled || !larkExecutionConfirmed(config)) return false;
     const owner = await this.owner(appId);
-    if (!owner) return false;
+    if (!owner || (await this.externalStatus(config, chatId, { readOnly: true })).denied) return false;
     const bot = await this.repos.channelBots.get(owner.channelBotId);
     if (bot?.state === 'disabled') return false;
     const binding = await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId);
@@ -121,9 +133,11 @@ export class LarkGroupManager {
   }
   private async prepareParticipationGroup(appId: string, chatId: string) {
     const config = await this.config(appId);
-    if (!config.listening || !config.defaultGroupParticipation || config.defaultGroupParticipation === 'off' || !larkExecutionConfirmed(config)) return;
+    if (!config.listening || !larkExecutionConfirmed(config)) return;
+    const rule = await this.inheritedSetup(config, chatId);
+    if (!rule) return;
     const settings = await this.repos.collaboration.getSettings({ appId, chatId });
-    if (!settings.inheritParticipation && settings.participation === 'off') return;
+    if (!settings.inheritParticipation && settings.participation === 'off' && !rule.scenarios) return;
     let owner = await this.owner(appId);
     // Existing bindings, including disabled or unapproved ones, remain under group control.
     if (owner && await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId)) return;
@@ -134,6 +148,144 @@ export class LarkGroupManager {
     }
     if (!owner || await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId)) return;
     await this.save(appId, chatId, { expectedRevision: 0, patch: {} }, true);
+  }
+
+  /**
+   * 群名和是否外部群。超过一小时没核对就先核对；核对失败或没等到时沿用已知的。
+   * 有群绑定的群走单群核验，和绑定的有效期一起刷新；没有绑定的群只读一次群信息。
+   */
+  private async chatFacts(config: StoredLarkConfig, chatId: string, readOnly = false, waitMs = chatFactsWaitMs): Promise<LarkChatFacts | undefined> {
+    const { appId } = config;
+    const key = chatFactsKey(appId, chatId);
+    const known = await readChatFacts(this.repos.config, appId, chatId);
+    const current = (facts: LarkChatFacts | undefined) => facts?.p2p || facts && !facts.unread && Date.parse(facts.observedAt) > this.now().getTime() - groupFactTtlMs;
+    if (readOnly || current(known) || !chatId.startsWith('oc_') || (this.factFailures.get(key) ?? -Infinity) > this.now().getTime() - chatFactsRetryMs) return known;
+    let pending = this.readingFacts.get(key);
+    if (!pending) {
+      pending = this.readChatFactsOnce(config, chatId).then(async () => {
+        if (!current(await readChatFacts(this.repos.config, appId, chatId))) this.factFailures.set(key, this.now().getTime());
+      }).catch(async () => {
+        this.factFailures.set(key, this.now().getTime());
+        if (!known) await this.repos.config.compareAndSet?.(key, undefined, JSON.stringify({ unread: true, observedAt: this.now().toISOString() } satisfies LarkChatFacts));
+      }).finally(() => this.readingFacts.delete(key));
+      this.readingFacts.set(key, pending);
+    }
+    await withTimeout(pending, waitMs, () => new Error('chat facts timeout')).catch(() => undefined);
+    return readChatFacts(this.repos.config, appId, chatId);
+  }
+  private async readChatFactsOnce(config: StoredLarkConfig, chatId: string) {
+    const owner = await this.owner(config.appId);
+    if (owner && await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId)) return this.refreshChat(config.appId, chatId);
+    const info = await this.client(config).getChatPreflightInfo(chatId);
+    const before = await readChatFacts(this.repos.config, config.appId, chatId);
+    await this.repos.config.set(chatFactsKey(config.appId, chatId), JSON.stringify(this.observedFacts(info, before, this.now())));
+  }
+  /** 平台没给外部标记时保留上次的，不把已知的外部群改回未知。 */
+  private observedFacts(chat: NonNullable<ObservedChat>, before: LarkChatFacts | undefined, at: Date): LarkChatFacts {
+    if (chat.chatMode === 'p2p') return { p2p: true, observedAt: at.toISOString() };
+    const name = chat.name ?? before?.name, external = chat.external ?? before?.external;
+    return { ...(name ? { name } : {}), ...(external === undefined ? {} : { external }), observedAt: at.toISOString() };
+  }
+
+  /** 入群事件自带群名和外部标记，先记下来，新群第一条消息就能判断；比已有记录旧的事件不采用。 */
+  async noteBotAdded(appId: string, chatId: string, event: { name?: string; external?: boolean; at?: number }) {
+    if (event.external === undefined) return;
+    const at = new Date(event.at ?? this.now().getTime());
+    const before = await readChatFacts(this.repos.config, appId, chatId);
+    if (before && !before.unread && Date.parse(before.observedAt) >= at.getTime()) return;
+    await this.repos.config.set(chatFactsKey(appId, chatId), JSON.stringify(this.observedFacts({ name: event.name, external: event.external }, before, at)));
+  }
+
+  /** 发送人或点按钮的人是否来自别的租户；两边的租户标识缺一个就判断不了，返回 false。 */
+  private async isForeignTenant(appId: string, actor: { senderTenantKey?: string; tenantKey?: string } | undefined): Promise<boolean> {
+    if (!actor?.senderTenantKey) return false;
+    // 事件信封上的租户就是安装这个机器人的租户；没有时用同步群聊时记下的应用租户。
+    if (actor.tenantKey) return actor.senderTenantKey !== actor.tenantKey;
+    const owner = await this.owner(appId);
+    const own = owner && (await this.repos.remoteIdentityFacts.getByChannelBot(owner.channelBotId))?.tenantRef;
+    return Boolean(own) && own !== tenantRef(actor.senderTenantKey);
+  }
+
+  /**
+   * 这个群是不是外部群、此刻要不要因此不响应。所有入口共用这一处判断：消息和卡片按钮在最前面查，其余经 {@link authorize}。
+   * 群里出现别的租户的人就是外部群：不等下一次核对，当场改记录，之后的定时、委托也按外部群处理。
+   */
+  async externalStatus(config: StoredLarkConfig, chatId: string, options: { readOnly?: boolean; actor?: { senderTenantKey?: string; tenantKey?: string }; waitMs?: number } = {}): Promise<GroupExternalStatus> {
+    let facts = await this.chatFacts(config, chatId, options.readOnly, options.waitMs);
+    if (!facts?.p2p && !facts?.external && await this.isForeignTenant(config.appId, options.actor)) {
+      facts = this.observedFacts({ external: true }, facts, this.now());
+      await this.repos.config.set(chatFactsKey(config.appId, chatId), JSON.stringify(facts));
+    }
+    return groupExternalStatus(config, facts, await readGroupOptions(this.repos.config, config.appId, chatId));
+  }
+
+  /** 这个群此刻由哪条规则管、每一项取自哪里。settings 是本群自己保存的设置，不是合成后的。 */
+  async groupRule(config: StoredLarkConfig, chatId: string, settings?: CollaborationSettings, binding?: GroupBinding) {
+    const [facts, options] = await Promise.all([readChatFacts(this.repos.config, config.appId, chatId), readGroupOptions(this.repos.config, config.appId, chatId)]);
+    const { rule, reason } = matchGroupRule(config, facts);
+    const raw = settings ?? await this.repos.collaboration.getSettings({ appId: config.appId, chatId });
+    if (!binding) {
+      const owner = await this.owner(config.appId);
+      binding = owner && await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId);
+    }
+    return { ...applyGroupRule(raw, rule, options, binding?.routingOverride.mentionPolicy.mode === 'set'), rule, reason, chatName: facts?.name, options };
+  }
+
+  /** 没单独配置过的群该不该自动建绑定：机器人默认参与，或命中了群名规则。外部群不响应时不建。 */
+  private async inheritedSetup(config: StoredLarkConfig, chatId: string): Promise<Pick<LarkGroupRule, 'scenarios'> | undefined> {
+    if ((await this.externalStatus(config, chatId)).denied) return undefined;
+    const { rule } = matchGroupRule(config, await readChatFacts(this.repos.config, config.appId, chatId));
+    return rule ?? (config.defaultGroupParticipation && config.defaultGroupParticipation !== 'off' ? {} : undefined);
+  }
+
+  private async listFacts(appId: string): Promise<Map<string, LarkChatFacts>> {
+    const prefix = chatFactsPrefix(appId);
+    return new Map((await this.repos.config.list?.(prefix) ?? []).flatMap(row => {
+      const facts = parseChatFacts(row.value);
+      return facts && !facts.p2p ? [[row.key.slice(prefix.length), facts] as const] : [];
+    }));
+  }
+  /** 机器人还在里面的群。退群后名字记录还留着，要和群事实对一遍；没同步过的机器人没有群事实，只能用名字记录。 */
+  private async joinedFacts(appId: string) {
+    const facts = await this.listFacts(appId);
+    const owner = await this.owner(appId);
+    if (owner) for (const fact of await this.repos.remoteChatFacts.listByChannelBot(owner.channelBotId)) if (fact.membershipState !== 'member') facts.delete(fact.externalChatId);
+    return facts;
+  }
+
+  /** 每条规则此刻实际管着哪些群：前面的规则先占。 */
+  async ruleGroups(config: StoredLarkConfig): Promise<Map<string, Array<{ chatId: string; name: string }>>> {
+    const groups = new Map<string, Array<{ chatId: string; name: string }>>();
+    if (!config.groupRules?.length) return groups;
+    for (const [chatId, facts] of await this.joinedFacts(config.appId)) {
+      const { rule } = matchGroupRule(config, facts);
+      if (rule) groups.set(rule.id, [...groups.get(rule.id) ?? [], { chatId, name: facts.name! }]);
+    }
+    return groups;
+  }
+
+  /** 保存前看一个匹配式会命中哪些群，不看其他规则的先后。 */
+  async previewRule(appId: string, match: string): Promise<GroupRulePreview> {
+    await this.config(appId);
+    const facts = [...(await this.joinedFacts(appId)).values()];
+    const hits = facts.filter(item => item.name && matchesGroupName(match, item.name));
+    const names = hits.filter(item => item.external === false).map(item => item.name!).sort((a, b) => a.localeCompare(b));
+    return { count: names.length, names: names.slice(0, 20), total: facts.length, external: hits.filter(item => item.external).length, unknown: hits.filter(item => item.external === undefined).length };
+  }
+
+  /** 改一个群单独的设置：外部群放不放开、哪些项不用规则。只有管理端接口能调用，群里没有对应的说法。 */
+  async updateOptions(appId: string, chatId: string, body: unknown): Promise<LarkGroupOptions> {
+    const parsed = updateLarkGroupOptionsSchema.safeParse(body);
+    if (!parsed.success) throw new RuntimeError('INVALID_GROUP_OPTIONS', `群设置无效：${parsed.error.issues.map(issue => `${issue.path.join('.')} ${issue.message}`.trim()).join('；')}`, 400);
+    await this.config(appId);
+    const next = await updateGroupOptions(this.repos.config, appId, chatId, current => {
+      const { externalAccess, ruleChoices } = parsed.data;
+      const choices = Object.fromEntries(Object.entries({ ...current.ruleChoices, ...ruleChoices }).filter(([, choice]) => choice !== 'auto')) as LarkGroupOptions['ruleChoices'];
+      const access = externalAccess === undefined ? current.externalAccess : externalAccess === 'inherit' ? undefined : externalAccess;
+      return { ...(access ? { externalAccess: access } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
+    });
+    await this.options.onPolicyChanged?.();
+    return next;
   }
 
   private async ensureOwner(config: StoredLarkConfig) {
@@ -198,11 +350,18 @@ export class LarkGroupManager {
       const facts = new Map((await this.repos.remoteChatFacts.listByChannelBot(owner.channelBotId)).map(fact => [fact.externalChatId, fact]));
       const bindings = new Map((await this.repos.groupBindings.listByChannelBot(owner.channelBotId)).map(binding => [binding.externalChatId, binding]));
       const [roles, bot] = await Promise.all([this.repos.roleAssignments.listByChannelBot(owner.channelBotId), this.repos.channelBots.get(owner.channelBotId)]);
+      const chatFacts = await this.listFacts(config.appId);
+      const optionsPrefix = groupOptionsPrefix(config.appId);
+      const groupOptions = new Map((await this.repos.config.list?.(optionsPrefix) ?? []).map(row => [row.key.slice(optionsPrefix.length), parseGroupOptions(row.value)]));
       for (const chatId of new Set([...facts.keys(), ...bindings.keys()])) {
         const fact = facts.get(chatId);
         const key = `${config.brand ?? 'feishu'}:${identity?.tenantRef ?? config.appId}:${chatId}`;
         const group = groups.get(key) ?? { key, chatId, name: fact?.displayName ?? chatId, bots: [] };
-        group.bots.push(await this.detail(config, owner, chatId, { identity, roles, bot, fact, binding: bindings.get(chatId) }));
+        const known = chatFacts.get(chatId);
+        const { rule, reason } = matchGroupRule(config, known);
+        group.bots.push({ ...await this.detail(config, owner, chatId, { identity, roles, bot, fact, binding: bindings.get(chatId) }),
+          external: groupExternalStatus(config, known, groupOptions.get(chatId) ?? {}),
+          ...(config.groupRules?.length ? { rule: { ...(known?.name ? { chatName: known.name } : {}), ...(rule ? { rule: { id: rule.id, name: rule.name } } : { reason }), fields: [] } } : {}) });
         groups.set(key, group);
       }
     }
@@ -257,7 +416,7 @@ export class LarkGroupManager {
     const before = tx.remoteIdentityFacts.getByChannelBot(owner.channelBotId);
     return tx.remoteIdentityFacts.upsert({ id: before?.id ?? `live_identity_${hash(appId)}`, expectedRevision: before?.revision ?? 0, channelBotId: owner.channelBotId,
       credentialRefId: secret.id, credentialRevision: secret.revision, credentialFingerprint: fingerprint(config), appFingerprint: hash(appId),
-      botIdentityRef: `remote_bot_${hash(remote.botOpenId)}`, ...(remote.tenantKey ? { tenantRef: `remote_tenant_${hash(remote.tenantKey)}` } : {}), appIdMatch: true,
+      botIdentityRef: `remote_bot_${hash(remote.botOpenId)}`, ...(remote.tenantKey ? { tenantRef: tenantRef(remote.tenantKey) } : {}), appIdMatch: true,
       checkedAt: now.toISOString(), expiresAt: new Date(now.getTime() + groupFactTtlMs).toISOString() });
   }
 
@@ -266,6 +425,10 @@ export class LarkGroupManager {
     const before = tx.remoteChatFacts.getByNaturalKey(identity.channelBotId, chatId);
     if (!chat && before?.membershipState !== 'member') return;
     const at = now.toISOString();
+    if (chat) {
+      const key = chatFactsKey(appId, chatId);
+      tx.config.set(key, JSON.stringify(this.observedFacts(chat, parseChatFacts(tx.config.get(key)), now)));
+    }
     const fact = tx.remoteChatFacts.upsert({ id: before?.id ?? `live_chat_${hash(`${appId}\0${chatId}`)}`, expectedRevision: before?.revision ?? 0, channelBotId: identity.channelBotId, externalChatId: chatId,
       membershipState: chat ? 'member' : 'not_member', chatType: chat ? chat.chatMode === 'topic' ? 'topic_group' : 'group' : before!.chatType,
       ...(!chat && before?.displayName ? { displayName: before.displayName } : {}), observedAt: at, ...(chat ? { lastSuccessAt: at } : before?.lastSuccessAt ? { lastSuccessAt: before.lastSuccessAt } : {}),
@@ -410,7 +573,7 @@ export class LarkGroupManager {
     if (!parsed.success) throw new RuntimeError('INVALID_GROUP_CONFIG', `群配置字段或版本无效：${parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`, 400);
     const input = parsed.data;
     const config = await this.config(appId);
-    if (requireParticipationDefault && (!config.listening || !config.defaultGroupParticipation || config.defaultGroupParticipation === 'off')) {
+    if (requireParticipationDefault && (!config.listening || !await this.inheritedSetup(config, chatId))) {
       throw new RuntimeError('LARK_PARTICIPATION_DEFAULT_DISABLED', '机器人默认群参与已关闭。', 409);
     }
     const owner = await this.owner(appId);
@@ -555,7 +718,13 @@ export class LarkGroupManager {
     }
     return detail;
   }
-  async resolved(config: StoredLarkConfig, chatId: string, readOnly = false, propagateRefreshErrors = false) {
+  async resolved(config: StoredLarkConfig, chatId: string, readOnly = false, propagateRefreshErrors = false): Promise<StoredLarkConfig> {
+    const effective = await this.resolvedBinding(config, chatId, readOnly, propagateRefreshErrors);
+    if (!config.groupRules?.length) return effective;
+    const { mentionPolicy } = await this.groupRule(config, chatId);
+    return mentionPolicy ? { ...effective, mentionPolicy } : effective;
+  }
+  private async resolvedBinding(config: StoredLarkConfig, chatId: string, readOnly: boolean, propagateRefreshErrors: boolean): Promise<StoredLarkConfig> {
     const owner = await this.owner(config.appId);
     if (!owner) return config;
     const detail = readOnly ? await this.detail(config, owner, chatId) : await this.runtimeDetail(config, owner, chatId, propagateRefreshErrors);
@@ -594,13 +763,17 @@ export class LarkGroupManager {
     const config = await readLarkConfig(this.repos.config, appId, { readOnly: options.readOnly });
     if (!config) return deny(action, '此 Bot 已删除。');
     const owner = await this.owner(appId);
-    if (!owner) return undefined;
+    const externalDenial = async () => !(options.installationOwner && externalOwnerActions.has(action)) && (await this.externalStatus(config, chatId, { readOnly: options.readOnly })).denied
+      ? { ...deny(action, externalGroupDeniedReason), code: 'LARK_EXTERNAL_GROUP_DENIED' } : undefined;
     // Unmanaged chats have no binding to decide on; skip loading facts, roles and identity.
-    if (!await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId)) return undefined;
+    if (!owner || !await this.repos.groupBindings.getByNaturalKey(owner.channelBotId, chatId)) return externalDenial();
     const detail = options.readOnly ? await this.detail(config, owner, chatId) : await this.runtimeDetail(config, owner, chatId, options.propagateRefreshErrors);
     if (!detail.binding) return undefined;
     if (options.installationOwner && action === 'task.view_result') return { allowed: true, action, code: 'allowed_owner', reason: '安装管理员可查看任务记录。', source: 'owner' };
     if (!detail.applied) return deny(action, detail.error ?? '群配置已停用。');
+    // 上面刚核验过本群，外部标记随之更新，这里不会再多查一次。
+    const denied = await externalDenial();
+    if (denied) return denied;
     if (!openId && !options.installationOwner) return deny(action, '缺少当前 App 的成员身份。');
     const id = options.installationOwner ? 'principal_installation_owner' : principalId(appId, openId!);
     const isMember = options.installationOwner || options.memberObserved || options.readOnly || await this.isMember(config, chatId, openId!);
@@ -807,11 +980,32 @@ export class LarkGroupManager {
   }
 }
 
+/** 读改写同一个群的单独设置；并发修改时按最新值重算。 */
+export async function updateGroupOptions(repository: ConfigRepository, appId: string, chatId: string, change: (current: LarkGroupOptions) => LarkGroupOptions): Promise<LarkGroupOptions> {
+  const key = groupOptionsKey(appId, chatId);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const raw = await repository.get(key);
+    const next = change(parseGroupOptions(raw));
+    const value = JSON.stringify(next);
+    if (raw === value || raw === undefined && value === '{}') return next;
+    if (!repository.compareAndSet) { await repository.set(key, value); return next; }
+    if (await repository.compareAndSet(key, raw, value)) return next;
+  }
+  throw new RuntimeError('LARK_GROUP_OPTIONS_CONFLICT', '群设置正在被其他操作修改，请重试。', 409);
+}
+
 export async function registerLarkGroupManagementRoutes(app: FastifyInstance, manager?: LarkGroupManager) {
   const requireManager = () => { if (!manager) throw new RuntimeError('LARK_GROUP_MANAGEMENT_UNAVAILABLE', '群管理尚未接入当前服务。', 503); return manager; };
   app.get('/api/lark/management/groups', async (_request, reply) => { reply.header('Cache-Control', 'no-store'); return requireManager().groups(); });
   app.post<{ Params: { appId: string } }>('/api/lark/bots/:appId/sync-groups', async request => requireManager().sync(request.params.appId));
   app.get<{ Params: { appId: string; chatId: string }; Querystring: { pageToken?: string } }>('/api/lark/bots/:appId/groups/:chatId/members', async request => requireManager().members(request.params.appId, request.params.chatId, request.query.pageToken));
+  app.patch<{ Params: { appId: string; chatId: string } }>('/api/lark/bots/:appId/groups/:chatId/options', async request =>
+    ({ options: await requireManager().updateOptions(request.params.appId, request.params.chatId, request.body) }));
+  app.post<{ Params: { appId: string }; Body: { match?: unknown } }>('/api/lark/bots/:appId/group-rules/preview', async request => {
+    const match = z.string().trim().min(1).max(200).safeParse(request.body?.match);
+    if (!match.success) throw new RuntimeError('INVALID_GROUP_RULE', '请填写群名匹配，最多 200 个字符。', 400);
+    return requireManager().previewRule(request.params.appId, match.data);
+  });
   app.put<{ Params: { appId: string; chatId: string } }>('/api/lark/bots/:appId/groups/:chatId', async (request, reply) => {
     try { return await requireManager().save(request.params.appId, request.params.chatId, request.body); }
     catch (error) {

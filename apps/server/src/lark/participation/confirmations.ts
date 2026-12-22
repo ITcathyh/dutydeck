@@ -30,7 +30,7 @@ export function createParticipationConfirmations(options: GroupParticipationOpti
     serviceFor: config => {
       const service = options.serviceFor(config);
       if (!service.reply || !service.update) throw new RuntimeError('LARK_CARD_UNAVAILABLE', '当前连接不能发送卡片', 503);
-      return { reply: service.reply.bind(service), update: service.update.bind(service) };
+      return { reply: service.reply.bind(service), update: service.update.bind(service), ...(service.send ? { send: service.send.bind(service) } : {}) };
     } });
   cards.register(ACT_CONFIRM_KIND, {
     authorize: async (record, actor) => await context.dispatchAuthorizers.get(record.scope.appId)?.(record.scope, actor)

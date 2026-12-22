@@ -68,6 +68,7 @@ export * from './session-insight.js';
 export * from './session-insight-repository.js';
 export * from './plugins.js';
 export * from './scenarios.js';
+export * from './group-rules.js';
 
 export * from './plugin-tools.js';
 export * from './action-transition.js';

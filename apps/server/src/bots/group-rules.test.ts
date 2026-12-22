@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import { collaborationSettingsSchema, type CollaborationSettings, type LarkGroupRule } from '@dutydeck/shared';
+import { groupExternalStatus, type LarkChatFacts } from './group-facts.js';
+import { applyGroupRule, matchGroupRule } from './group-rules.js';
+
+const rule = (patch: Partial<LarkGroupRule> = {}): LarkGroupRule => ({ id: 'duty', name: '值班', match: '值班-*', enabled: true, ...patch });
+const facts = (patch: Partial<LarkChatFacts> = {}): LarkChatFacts => ({ name: '值班-支付', external: false, observedAt: '2026-12-01T00:00:00.000Z', ...patch });
+const raw = (patch: Partial<CollaborationSettings> = {}) => collaborationSettingsSchema.parse({
+  scope: { appId: 'cli_test', chatId: 'oc_test' }, revision: 1, participation: 'off', inheritParticipation: true, updatedAt: '2026-12-01T00:00:00.000Z', ...patch });
+const sources = (applied: ReturnType<typeof applyGroupRule>) => Object.fromEntries(applied.fields.map(item => [item.field, item.source]));
+
+describe('命中哪条规则', () => {
+  it('按顺序取第一条启用且匹配的', () => {
+    const rules = [rule({ id: 'off', enabled: false }), rule({ id: 'other', match: '项目-*' }), rule({ id: 'first' }), rule({ id: 'second', match: '*' })];
+    expect(matchGroupRule({ groupRules: rules }, facts()).rule?.id).toBe('first');
+    expect(matchGroupRule({ groupRules: rules }, facts({ name: '闲聊' })).rule?.id).toBe('second');
+  });
+  it.each([
+    ['外部群', facts({ external: true }), '外部群不套用'], ['没确认是不是外部群', facts({ external: undefined }), '还没确认'],
+    ['从没读到过', undefined, '还没确认'], ['不知道名字', facts({ name: undefined }), '名字'], ['不匹配', facts({ name: '闲聊' }), '没有命中']
+  ])('%s：不套规则并说明原因', (_name, known, reason) => {
+    const match = matchGroupRule({ groupRules: [rule()] }, known);
+    expect(match.rule).toBeUndefined();
+    expect(match.reason).toContain(reason);
+  });
+});
+
+describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
+  const full = rule({ participation: 'topic', instructions: '规则指令', maxProactivePerHour: 1, maxDecisionsPerHour: 2 });
+  it('本群都没设过时全部来自规则', () => {
+    const applied = applyGroupRule(raw(), full, {}, false);
+    expect(applied.settings).toMatchObject({ instructions: '规则指令', maxProactivePerHour: 1, maxDecisionsPerHour: 2, policyVersion: expect.stringMatching(/^rule-/) });
+    expect(applied.mentionPolicy).toBe('topic');
+    expect(new Set(Object.values(sources(applied)))).toEqual(new Set(['rule']));
+  });
+  it('本群设过的那一项用本群的，其余仍来自规则', () => {
+    const applied = applyGroupRule(raw({ instructions: '本群指令', policyVersion: 'revision-2' }), full, {}, false);
+    expect(applied.settings).toMatchObject({ instructions: '本群指令', policyVersion: 'revision-2', maxProactivePerHour: 1 });
+    expect(sources(applied)).toEqual({ participation: 'rule', instructions: 'group', maxProactivePerHour: 'rule', maxDecisionsPerHour: 'rule' });
+  });
+  it('唤醒方式和参与模式本群设过任意一个，接话方式就算本群自己的，不拼两半', () => {
+    for (const [settings, overridden] of [[raw(), true], [raw({ inheritParticipation: false, participation: 'selective' }), false]] as const) {
+      const applied = applyGroupRule(settings, full, {}, overridden);
+      expect(applied.mentionPolicy).toBeUndefined();
+      expect(applied.settings.participation).toBe(settings.participation);
+      expect(sources(applied).participation).toBe('group');
+    }
+  });
+  it('可以指定某一项不用规则，或忽略本群的值跟随规则', () => {
+    const own = applyGroupRule(raw(), full, { ruleChoices: { instructions: 'own', maxProactivePerHour: 'own' } }, false);
+    expect(own.settings).toMatchObject({ instructions: '', maxProactivePerHour: raw().maxProactivePerHour, maxDecisionsPerHour: 2 });
+    expect(sources(own)).toMatchObject({ instructions: 'bot', maxProactivePerHour: 'bot' });
+    const follow = applyGroupRule(raw({ instructions: '本群指令' }), full, { ruleChoices: { instructions: 'rule' } }, false);
+    expect(follow.settings.instructions).toBe('规则指令');
+  });
+  it('规则没给的项和没命中规则时原样返回', () => {
+    expect(applyGroupRule(raw(), rule(), {}, false).settings).toEqual(raw());
+    expect(applyGroupRule(raw(), undefined, { ruleChoices: { instructions: 'rule' } }, false).settings).toEqual(raw());
+  });
+});
+
+describe('外部群要不要响应', () => {
+  it.each([
+    [{}, facts({ external: true }), {}, 'external', true],
+    [{ externalGroupAccess: 'allow' as const }, facts({ external: true }), {}, 'external', false],
+    [{}, facts({ external: true }), { externalAccess: 'allow' as const }, 'external', false],
+    [{ externalGroupAccess: 'allow' as const }, facts({ external: true }), { externalAccess: 'deny' as const }, 'external', true],
+    [{}, facts(), { externalAccess: 'deny' as const }, 'internal', false],
+    [{}, facts({ external: undefined }), {}, 'unknown', false],
+    [{}, undefined, {}, 'unknown', false],
+    [{}, { p2p: true as const, observedAt: '2026-12-01T00:00:00.000Z' }, {}, 'internal', false]
+  ])('机器人 %j、事实 %j、单群 %j：%s，拒绝=%s', (config, known, options, state, denied) => {
+    expect(groupExternalStatus(config, known, options)).toMatchObject({ state, denied });
+  });
+});

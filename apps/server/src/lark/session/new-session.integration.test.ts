@@ -390,6 +390,7 @@ describe('Lark /new first-turn launch options', () => {
     }));
     let effective!: StoredLarkConfig;
     const groupManager = {
+      externalStatus: async () => ({ state: 'internal', denied: false }),
       resolved: vi.fn(async () => effective), ownsTopic: vi.fn(async () => false), authorize,
       recordRun: vi.fn(async () => {})
     };

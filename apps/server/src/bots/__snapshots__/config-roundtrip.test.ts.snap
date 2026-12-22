@@ -213,6 +213,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "compactTrace": true,
   "completionReactionOnly": false,
   "defaultGroupParticipation": "off",
+  "externalGroupAccess": "deny",
   "fullTrustConfirmed": false,
   "groupCardMention": true,
   "groupMemoryScope": "shared",

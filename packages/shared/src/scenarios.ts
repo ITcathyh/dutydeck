@@ -308,7 +308,9 @@ export const scenarioBindingSchema = z.object({
   /** 只能由群里的确认卡写入。 */
   requesterId: z.string().min(1).optional(),
   /** 只能由群里的确认卡写入；大版本和包不一致时绑定视为关闭。 */
-  packVersion: z.string().regex(versionPattern)
+  packVersion: z.string().regex(versionPattern),
+  /** 来自群名规则的绑定才有，读取时附上，不存进群设置。 */
+  rule: z.object({ id: z.string().min(1).max(64), name: z.string().min(1).max(60) }).strict().optional()
 }).strict();
 export type ScenarioBinding = z.infer<typeof scenarioBindingSchema>;
 

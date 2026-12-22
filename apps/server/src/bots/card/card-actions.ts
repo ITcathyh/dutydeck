@@ -707,6 +707,8 @@ export function parseLarkCardActionValue(value: unknown): LarkCardActionValue | 
  */
 export interface LarkConfirmValue { decision: 'confirm' | 'cancel'; confirmId: string; chatId: string }
 const maxConfirmIdLength = 128;
+/** 私聊发给某个人的确认卡不属于任何群，确认单记在 direct:<open_id> 名下。 */
+export const larkDirectConfirmPrefix = 'direct:ou_';
 
 export function buildLarkConfirmElements(input: { confirmId: string; chatId: string; body: string; pending: boolean; confirmLabel?: string }): LarkCardElement[] {
   const body: LarkCardElement = { tag: 'markdown', element_id: 'confirm_body', content: input.body, text_align: 'left', text_size: 'normal_v2', margin: '0px' };
@@ -727,6 +729,6 @@ export function parseLarkConfirmValue(value: unknown): LarkConfirmValue | undefi
   const decision = record.dutydeck_confirm;
   const confirmId = typeof record.confirm_id === 'string' ? record.confirm_id.trim() : '';
   const chatId = typeof record.chat_id === 'string' ? record.chat_id.trim() : '';
-  if (decision !== 'confirm' && decision !== 'cancel' || !confirmId || confirmId.length > maxConfirmIdLength || !chatId.startsWith('oc_')) return undefined;
+  if (decision !== 'confirm' && decision !== 'cancel' || !confirmId || confirmId.length > maxConfirmIdLength || !chatId.startsWith('oc_') && !chatId.startsWith(larkDirectConfirmPrefix)) return undefined;
   return { decision, confirmId, chatId };
 }

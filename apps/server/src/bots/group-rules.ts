@@ -1,0 +1,73 @@
+// 群名规则怎么落到一个群上：先按群名取第一条命中的规则，再逐项比较「本群自己设的 > 规则 > 机器人默认」。
+// 全是纯函数。规则内容不拷进群设置，每次读设置时现算，所以改规则、改群名后立即按新的结果生效。
+
+import {
+  collaborationSettingsSchema, type groupRuleFields, matchesGroupName, participationLevelFields,
+  type CollaborationSettings, type GroupRuleField, type GroupRuleFieldStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
+} from '@dutydeck/shared';
+import { sha256Hex } from '../platform/hash.js';
+import type { LarkChatFacts } from './group-facts.js';
+
+export interface GroupRuleMatch { rule?: LarkGroupRule; reason?: string }
+
+/** 命中的规则；没命中时说明原因。外部群、以及还没确认是不是外部群的群都不套规则。 */
+export function matchGroupRule(config: Pick<StoredLarkConfig, 'groupRules'>, facts: LarkChatFacts | undefined): GroupRuleMatch {
+  const rules = config.groupRules?.filter(rule => rule.enabled) ?? [];
+  if (!rules.length) return { reason: '没有启用的群名规则。' };
+  if (facts?.external) return { reason: '外部群不套用群名规则。' };
+  if (!facts || facts.external === undefined) return { reason: '还没确认这个群是不是外部群，暂不套用群名规则。' };
+  if (!facts.name) return { reason: '还不知道这个群的名字，暂不套用群名规则。' };
+  const rule = rules.find(item => matchesGroupName(item.match, facts.name!));
+  return rule ? { rule } : { reason: '群名没有命中任何规则。' };
+}
+
+const limitDefaults = {
+  maxProactivePerHour: collaborationSettingsSchema.shape.maxProactivePerHour.parse(undefined),
+  maxDecisionsPerHour: collaborationSettingsSchema.shape.maxDecisionsPerHour.parse(undefined)
+};
+
+/** 本群保存的设置里，这一项是不是和从没设过一样。参与强度有自己的继承标记，不靠取值判断。 */
+export function groupFieldLooksUnset(field: (typeof groupRuleFields)[number], raw: CollaborationSettings): boolean {
+  return field === 'participation' ? false : field === 'instructions' ? !raw.instructions.trim() : raw[field] === limitDefaults[field];
+}
+
+/** 一项的值取自哪里。groupHas：本群自己设过这一项。 */
+export function ruleFieldStatus(field: GroupRuleField, ruleHas: boolean, groupHas: boolean, options: LarkGroupOptions): GroupRuleFieldStatus {
+  const choice = options.ruleChoices?.[field];
+  const source = ruleHas && (choice === 'rule' || choice === undefined && !groupHas) ? 'rule' : groupHas ? 'group' : 'bot';
+  return { field, source, ...(ruleHas ? { inRule: true as const } : {}), ...(choice ? { choice } : {}) };
+}
+
+export interface AppliedGroupRule {
+  settings: CollaborationSettings;
+  /** 规则给出参与强度时的唤醒方式，优先于机器人默认。 */
+  mentionPolicy?: 'always' | 'topic';
+  fields: GroupRuleFieldStatus[];
+}
+
+/**
+ * 参与强度由唤醒方式和参与模式两个底层字段合成，两个里本群设过任意一个就算本群自己设了强度，不拿规则去拼另一半。
+ * 两个每小时上限没有「未设置」这个状态，等于默认值时按没设过算；要固定成默认值就把这一项选成不用规则。
+ */
+export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule | undefined, options: LarkGroupOptions, mentionOverridden: boolean): AppliedGroupRule {
+  const level = ruleFieldStatus('participation', rule?.participation !== undefined, !raw.inheritParticipation || mentionOverridden, options);
+  const instructions = ruleFieldStatus('instructions', rule?.instructions !== undefined, !groupFieldLooksUnset('instructions', raw), options);
+  const proactive = ruleFieldStatus('maxProactivePerHour', rule?.maxProactivePerHour !== undefined, !groupFieldLooksUnset('maxProactivePerHour', raw), options);
+  const decisions = ruleFieldStatus('maxDecisionsPerHour', rule?.maxDecisionsPerHour !== undefined, !groupFieldLooksUnset('maxDecisionsPerHour', raw), options);
+  const levelFields = level.source === 'rule' ? participationLevelFields(rule!.participation!) : undefined;
+  return {
+    settings: {
+      ...raw,
+      ...(levelFields ? { participation: levelFields.participation } : {}),
+      // 指令换了来源就是另一版策略：判定记录和回放靠 policyVersion 区分用的是哪份指令。
+      ...(instructions.source === 'rule' ? { instructions: rule!.instructions!, policyVersion: `rule-${sha256Hex(rule!.instructions!).slice(0, 16)}` } : {}),
+      ...(proactive.source === 'rule' ? { maxProactivePerHour: rule!.maxProactivePerHour! } : {}),
+      ...(decisions.source === 'rule' ? { maxDecisionsPerHour: rule!.maxDecisionsPerHour! } : {})
+    },
+    ...(levelFields ? { mentionPolicy: levelFields.mentionPolicy } : {}),
+    fields: [level, instructions, proactive, decisions]
+  };
+}
+
+/** 规则名和匹配式由管理员填写，放进卡片前去掉会被当成格式的字符；* 要照原样显示。 */
+export const plainRuleText = (text: string) => text.replace(/[<>\[\]`_~]/g, ' ').replace(/\*/g, '\\*').replace(/\s+/g, ' ').trim();

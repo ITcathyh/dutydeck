@@ -47,7 +47,7 @@ const harness = async (records: Array<{ event: LarkMessageEvent; state?: 'comman
     const claimed = (await previous.claim(config.appId, record.event))!;
     if (record.state) await previous.update(claimed, { state: record.state });
   }
-  const groupManager = { resolved: vi.fn(async (current: StoredLarkConfig) => current), authorize: vi.fn(async (_appId: string, chatId: string) => authorize(chatId)) };
+  const groupManager = { externalStatus: async () => ({ state: 'internal', denied: false }), resolved: vi.fn(async (current: StoredLarkConfig) => current), authorize: vi.fn(async (_appId: string, chatId: string) => authorize(chatId)) };
   const service = {
     addReaction: vi.fn(async () => ({ reactionId: 'reaction' })), deleteReaction: vi.fn(async () => {}),
     send: vi.fn(async (_input: any) => ({ messageId: 'om_notice' })), reply: vi.fn(async (_input: any) => ({ messageId: 'om_notice' }))
@@ -137,7 +137,7 @@ describe('启动恢复入站消息：单条失败不影响初始化和监听建�
       if (target.includes('/bot/v3/info')) return Response.json({ code: 0, bot: { open_id: 'ou_bot', app_name: 'Dutydeck' } });
       return Response.json({ code: 0, data: { message_id: 'om_x', reaction_id: 'r1' } });
     });
-    const groupManager = { resolved: vi.fn(async (current: StoredLarkConfig) => current), authorize: vi.fn(async () => { throw membersRejected(); }) };
+    const groupManager = { externalStatus: async () => ({ state: 'internal', denied: false }), resolved: vi.fn(async (current: StoredLarkConfig) => current), authorize: vi.fn(async () => { throw membersRejected(); }) };
     const runtime = { getSession: vi.fn(async () => undefined), listSessions: vi.fn(async () => []), subscribe: vi.fn(() => vi.fn()) };
     const listener = new LarkLongConnectionListener({ info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       { fetcher: fetcher as any, runtime: runtime as any, workflowStore: repos.config, groupManager: groupManager as any, chatModeResolver: async () => 'group' });

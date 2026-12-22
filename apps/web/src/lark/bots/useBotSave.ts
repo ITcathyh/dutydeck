@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { reconcileAfterSave } from '../draft-save';
 import { queryKeys } from '../../queries';
+import { sameGroupRules } from './bot-draft';
 import { saveBodyFromDraft } from './bot-settings-form';
 import { api, isApiConflict, type LarkBotConfig } from '../../api';
 import { useDraftStore, type BotDraft } from '../draft-store';
@@ -8,7 +9,7 @@ import { toastStore } from '../../ui/useToasts';
 import { errorMessage } from '../../lib/errors';
 
 /** 一次保存提交所固定下来的东西。见 saveMutation 的注释。 */
-type BotSaveVariables = { appId: string; draft: BotDraft; fullTrustConfirmed: boolean };
+type BotSaveVariables = { appId: string; draft: BotDraft; fullTrustConfirmed: boolean; rulesChanged: boolean };
 
 export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }: {
   activeBot: LarkBotConfig | undefined;
@@ -37,7 +38,7 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
     带着已经过期的 expectedRevision，撞出一个本不该有的 409。
   */
   const saveMutation = useMutation({
-    mutationFn: async ({ appId, draft, fullTrustConfirmed }: BotSaveVariables) => api.saveLarkConfig({
+    mutationFn: async ({ appId, draft, fullTrustConfirmed, rulesChanged }: BotSaveVariables) => api.saveLarkConfig({
       stage: 'agent',
       originalAppId: appId,
       appId,
@@ -48,6 +49,9 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
       groupReplyMode: draft.groupReplyMode || null,
       mentionPolicy: draft.mentionPolicy,
       defaultGroupParticipation: draft.defaultGroupParticipation,
+      externalGroupAccess: draft.externalGroupAccess,
+      // 没改规则就不提交：规则里的场景包被卸载后，改别的设置仍要能保存。
+      ...(rulesChanged ? { groupRules: draft.groupRules } : {}),
       roleTitle: draft.roleTitle,
       roleScope: draft.roleScope,
       adhdMode: draft.adhdMode,
@@ -71,6 +75,8 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
       });
       if (nextConfig) qc.setQueryData(queryKeys.larkConfig(), nextConfig);
       void qc.invalidateQueries({ queryKey: queryKeys.larkConfig() });
+      void qc.invalidateQueries({ queryKey: queryKeys.groupRules(appId) });
+      void qc.invalidateQueries({ queryKey: queryKeys.managementGroups() });
       toastStore.push({
         kind: 'success',
         key: `save-bot-${appId}`,
@@ -103,7 +109,7 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
   const idleCompactHoursValid = Boolean(currentDraft && currentDraft.idleCompactHours.trim() && Number.isSafeInteger(Number(currentDraft.idleCompactHours)) && Number(currentDraft.idleCompactHours) >= 1);
   const submitSave = () => {
     if (!activeBot || !currentDraft || !idleCompactHoursValid || leaderError) return;
-    saveMutation.mutate({ appId: activeBot.appId, draft: currentDraft, fullTrustConfirmed: activeBot.fullTrustConfirmed });
+    saveMutation.mutate({ appId: activeBot.appId, draft: currentDraft, fullTrustConfirmed: activeBot.fullTrustConfirmed, rulesChanged: !sameGroupRules(activeBot.groupRules, currentDraft.groupRules) });
   };
 
   /** 只有「正在保存的就是当前这个对象」时才显示忙碌态，否则切过去的 B 会跟着转圈。 */

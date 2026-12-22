@@ -657,6 +657,68 @@ async function dutyRuntime() {
   return { repos, scope, fetcher, dutyBodies, run: (action: SettingsAction, input: SettingsCliInput = {}) => runSettingsCli(action, { ...target, chatId: 'oc_duty', ...input }, { fetcher, readToken }) };
 }
 
+describe('settings CLI 外部群与群名规则', () => {
+  async function ruleRuntime(bound = true) {
+    const groupBot: Record<string, unknown> = { appId: 'cli_a', membership: 'member', validity: 'valid', roles: [], applied: bound, external: { state: 'external', denied: true }, ...(bound ? { binding: { revision: 1, state: 'staged' } } : {}) };
+    const groupStatus = { external: { state: 'internal', denied: false }, rule: { rule: { id: 'duty', name: '值班群' }, fields: [{ field: 'instructions', source: 'rule', inRule: true }] } };
+    const requests: Array<{ method: string; url: string; body: unknown }> = [];
+    const app = Fastify();
+    app.addHook('preHandler', async request => { requests.push({ method: request.method, url: request.url, body: request.body }); });
+    app.get('/api/lark/management/groups', async () => ({ groups: [{ key: 'k', chatId: 'oc_a', name: '群', bots: [groupBot] }] }));
+    app.get('/api/lark/groups/:appId/:chatId/collaboration', async (_request, reply) => bound
+      ? { snapshot: { settings: { revision: 0 } }, groupStatus } : reply.code(403).send({ error: { code: 'COLLABORATION_FORBIDDEN', message: 'no binding' } }));
+    app.patch('/api/lark/bots/:appId/groups/:chatId/options', async () => ({ options: {} }));
+    app.get('/api/lark/config', async () => ({ bots: [{ appId: 'cli_a', externalGroupAccess: 'deny', groupRules: [{ id: 'duty', name: '值班群', match: '值班-*', enabled: true }] }] }));
+    app.get('/api/lark/bots/:appId/group-rules', async () => ({ rules: [{ id: 'duty', confirmation: { state: 'not_required', message: '' }, matched: { count: 1, names: ['值班-支付'] } }], scenarios: [] }));
+    app.post('/api/lark/bots/:appId/group-rules/preview', async () => ({ count: 1, names: ['值班-支付'], total: 2, external: 0, unknown: 0 }));
+    app.post('/api/lark/bots/:appId/group-rules/:ruleId/confirmation', async () => ({ confirmation: { state: 'waiting', message: '' } }));
+    cleanups.push(() => app.close());
+    const fetcher = bridge(app);
+    return { requests, run: (action: SettingsAction, input: SettingsCliInput = {}) => runSettingsCli(action, { ...target, chatId: 'oc_a', ...input }, { fetcher, readToken }) };
+  }
+
+  it('群详情带上外部群状态、命中的规则和每一项的来源', async () => {
+    const { run } = await ruleRuntime();
+    expect(await run('group-show')).toMatchObject({ groupStatus: { external: { state: 'internal' }, rule: { rule: { name: '值班群' }, fields: [{ field: 'instructions', source: 'rule' }] } } });
+  });
+
+  it('没有绑定的外部群也能看状态、单独放开，不顺带建绑定', async () => {
+    const { run, requests } = await ruleRuntime(false);
+    expect(await run('group-show')).toMatchObject({ groupStatus: { external: { state: 'external', denied: true } } });
+    requests.length = 0;
+    expect(await run('group-set', { pairs: ['externalAccess=allow', 'ruleChoices={"participation":"own"}'] })).toMatchObject({ applied: ['options'] });
+    expect(requests.filter(item => item.method !== 'GET')).toEqual([{ method: 'PATCH', url: '/api/lark/bots/cli_a/groups/oc_a/options', body: { externalAccess: 'allow', ruleChoices: { participation: 'own' } } }]);
+    await expect(run('group-set', { pairs: ['externalAccess=ask'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
+  });
+
+  it('列出规则与命中的群、预览匹配、重发确认卡', async () => {
+    const { run, requests } = await ruleRuntime();
+    expect(await run('group-rules', { appId: 'cli_a' })).toMatchObject({ externalGroupAccess: 'deny', rules: [{ id: 'duty', match: '值班-*', matched: { count: 1 } }] });
+    expect(await run('group-rule-preview', { appId: 'cli_a', pattern: '值班-*' })).toMatchObject({ count: 1 });
+    expect(requests.at(-1)).toMatchObject({ url: '/api/lark/bots/cli_a/group-rules/preview', body: { match: '值班-*' } });
+    expect(await run('group-rule-confirm', { appId: 'cli_a', ruleId: 'duty' })).toMatchObject({ confirmation: { state: 'waiting' } });
+    const settings = vi.fn();
+    for (const [argv, action, input] of [
+      [['rules', 'cli_a'], 'group-rules', { appId: 'cli_a' }], [['rule-preview', 'cli_a', '值班-*'], 'group-rule-preview', { appId: 'cli_a', pattern: '值班-*' }], [['rule-confirm', 'cli_a', 'duty'], 'group-rule-confirm', { appId: 'cli_a', ruleId: 'duty' }]
+    ] as const) {
+      await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'group', ...argv]);
+      expect(settings).toHaveBeenLastCalledWith(action, expect.objectContaining(input));
+    }
+  });
+
+  it('机器人设置经真实保存接口读写，拒绝规则里夹带权限字段和未知取值', async () => {
+    const { repos, run } = await botRuntime();
+    const rules = [{ id: 'duty', name: '值班群', match: '值班-*', participation: 'selective' }];
+    expect((await run('bot-show', { appId: 'cli_a' })).bot).toMatchObject({ externalGroupAccess: 'deny' });
+    expect(await run('bot-set', { appId: 'cli_a', pairs: ['externalGroupAccess=allow', `groupRules=${JSON.stringify(rules)}`] })).toMatchObject({ bot: { externalGroupAccess: 'allow', groupRules: [{ ...rules[0], enabled: true }] } });
+    await expect(run('bot-set', { appId: 'cli_a', pairs: ['externalGroupAccess=ask'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
+    await expect(run('bot-set', { appId: 'cli_a', pairs: [`groupRules=${JSON.stringify([{ ...rules[0], highRiskAllowedUsers: [] }])}`] })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG' });
+    expect((await readLarkConfig(repos.config, 'cli_a'))?.groupRules).toHaveLength(1);
+    await run('bot-set', { appId: 'cli_a', pairs: ['groupRules=null'] });
+    expect(await readLarkConfig(repos.config, 'cli_a')).not.toHaveProperty('groupRules');
+  });
+});
+
 describe('settings CLI group duty against the real collaboration routes', () => {
   const sources = [{ appId: 'cli_source_a', name: '来源 A' }];
   const alarmOf = (result: Record<string, unknown>) => (result.collaboration as { scenarios: Array<{ id: string }> }).scenarios.find(item => item.id === 'alarm');
