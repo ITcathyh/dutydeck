@@ -1,0 +1,283 @@
+import { escapeRegExp, terminalCellWidth } from '@dutydeck/shared';
+import type { PtyLike } from '../types.js';
+import { delay } from './input-settle.js';
+import { isTraexBusyScreen } from './traex-footer.js';
+
+const STARTUP_POLL_MS = 100;
+const STARTUP_TIMEOUT_MS = 30_000;
+
+const LOADING = /^│\s*(?:model|directory):\s*loading\b/i;
+const LOADED_BANNER = /^│[ \t]+model:[ \t]+(?!loading\b)[^│\s][^│\r\n]*│[ \t]*\n│[ \t]+directory:[ \t]+(?!loading\b)[^│\s][^│\r\n]*│$/im;
+export const CODEX_BUSY_FOOTER = /^[ \t]*(?:(?:[•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏][ \t]*)?Working[^\r\n]{0,160}esc to interrupt\)?|esc to interrupt|Queued for capacity|Too many requests right now(?:\. You're in the queue.*)?)[ \t]*$/im;
+const STARTUP_PENDING = /^(?:Resuming(?: session)?(?:…|\.{3})?|Select permissions|Review hooks|Press enter to continue)$/i;
+const CODEX_BANNER = /^(?:Codex|│\s*>_ OpenAI Codex \(v[^\s()]+\)\s*│)$/i;
+const TRAEX_BANNER = /^(?:TraeX|TraeCode CLI)$/i;
+const CODEX_COMPOSER = /^[›»❯](?:[ \u00a0](?:Ask Codex to do anything)?)?$/;
+const CODEX_PROMPT = /^[›»❯](?:[ \u00a0]|$)/;
+const CODEX_RULE = /^─+$/;
+const CODEX_DIALOG = /^(?:A command needs permission to run|Approval required|Permission required|Do you want to (?:proceed|allow)|Press enter to (?:confirm|select|continue)|Enter(?:\/Esc)? (?:to )?(?:confirm|select|continue)|Question \d+\/\d+ \(\d+ unanswered\)|Hooks need review)(?:\b|$)/i;
+const CODEX_MENU_CONTROL = /(?:^| · )(?:enter (?:to )?(?:confirm|select|continue)|esc (?:to )?(?:cancel|quit|close))\b/i;
+const CODEX_MENU_OPTION = /^\d+\.\s+\S/;
+const CODEX_LEGACY_MENU_CHOICE = /^\d+\.\s+(?:Update now|Try new model|Use existing model|Review hooks|Approve and continue|Yes, proceed(?: \(y\))?)$/i;
+const CODEX_GRAPHEMES = new Intl.Segmenter();
+
+/**
+ * TraeX 输入框随机占位词列表（共 11 条）。
+ * 来源版本：
+ *  - 0.207.1-alpha.12 (~/.local/share/traex/current)
+ *  - 0.205.1-alpha.3 (~/.local/share/traex/releases/0.205.1-alpha.3-*)
+ * 从 traex 二进制 TUI 随机占位词表提取。
+ */
+export const TRAEX_PLACEHOLDERS = [
+  'Explain this codebase',
+  'Summarize recent commits',
+  'Implement {feature}',
+  'Find and fix a bug in @filename',
+  'Write tests for @filename',
+  'Improve documentation in @filename',
+  'Run /review on my current changes',
+  'Use /skills to list available skills',
+  'Check recently modified functions for compatibility',
+  'How many files have been modified?',
+  'Will this algorithm scale well?',
+] as const;
+
+const TRAEX_PLACEHOLDERS_PATTERN = TRAEX_PLACEHOLDERS.map(escapeRegExp).join('|');
+const TRAEX_COMPOSER = new RegExp(
+  `^[›❯]\\s*(?:Ask (?:Trae|TraeCode CLI)(?: to do anything)?|${TRAEX_PLACEHOLDERS_PATTERN})?$`,
+  'i',
+);
+
+// Only complete footer rows count as initialized evidence, never prose substrings.
+// TraeX 允许 `☢ Full Access (shift+tab to cycle) · ← for agents` 后缀；
+// Codex 允许用空白隔开的 `⚠ N warning(s) · f2 to view`。
+const TRAEX_ACCESS_FOOTER = /(?:\s+☢ Full Access \(shift\+tab to cycle\) · ← for agents)?/;
+// TraeX 0.210.1 renders these controls on their own row below model/path.
+const TRAEX_CONTROLS_FOOTER = /^☢ Full Access \(shift\+tab to cycle\) · (?:\? for shortcuts · )?← for agents$/;
+const CODEX_WARNING_FOOTER = /(?:\s+⚠ \d+ warnings? · f2 to view)?/;
+// Codex 0.169.0 places agent/shortcut controls and warnings on a separate row.
+const CODEX_CONTROLS_FOOTER = new RegExp('^← for agents · \\? for shortcuts' + CODEX_WARNING_FOOTER.source + '$');
+const CODEX_STANDALONE_WARNING = /^⚠ \d+ warnings? · f2 to view$/;
+// Codex 0.164.0 can omit both context usage and the workspace from its footer.
+const CODEX_WEEKLY_FOOTER = new RegExp(
+  '^[^\\s·]+(?: [^\\s·]+)? · weekly \\d+% left' + CODEX_WARNING_FOOTER.source + '$',
+  'i',
+);
+
+const CONTEXT_FOOTER = new RegExp(
+  '^(?:[^\\s·]+(?: [^\\s·]+)? · (?:(?:\\/|~|…)[^\\s·]* · )?)?' +
+  'Context \\d+% (?:left|used)(?: · weekly \\d+% left)?' +
+  '(?: · ⎇ [^\\s·]+)?' +
+  '(?: · (?:\\/|~|…)[^\\s·]*)?' +
+  TRAEX_ACCESS_FOOTER.source +
+  CODEX_WARNING_FOOTER.source +
+  '$|^(?:\\? for shortcuts\\s+)?\\d+% (?:context )?left$',
+  'i',
+);
+
+const PATH_FOOTER = new RegExp(
+  '^[^\\s·]+(?: [^\\s·]+)? · ' +
+  '(?:⎇ [^\\s·]+ · )?' +
+  '(?:\\/|~|…)[^\\s·]*' +
+  // Modern Codex replaces Ready/[Session] with its conversation title.
+  // Keep the model/path row anchored and exclude transient control states.
+  '(?: · (?!Working\\b|Resuming\\b|Queued\\b|Select permissions\\b|Review hooks\\b|Press enter\\b|Approval\\b)[^·\\r\\n⚠]+?)?' +
+  TRAEX_ACCESS_FOOTER.source +
+  CODEX_WARNING_FOOTER.source +
+  '$',
+);
+// Codex 0.177.3 adds fast after the reasoning effort on the model/path row.
+const CODEX_FAST_PATH_FOOTER = new RegExp(
+  '^gpt-\\d+(?:\\.\\d+)*(?:-[a-z0-9]+)* (?:default|none|minimal|low|medium|high|xhigh) fast · (?:\\/|~|…)[^\\s·]*' +
+  CODEX_WARNING_FOOTER.source + '$',
+  'i',
+);
+const DECORATION = /^[╰╯│╭╮─\-\s+=]+$|^\?\s+for\s+shortcuts$/i;
+
+// 信任页识别必须逐行锚定：同一屏里标题行（逐行锚定）和编号菜单行（›/❯ 开头的选项行）都出现，
+// 才算真正的目录信任确认页；只出现其中一种都不算。
+// 这样可以彻底避免未就绪画面（如 resume 期间）正文折行恰好出现 "Trust this folder?" 等标题文字时误判报错。
+const CODEX_TRUST_HEADING = /^Trust this folder\?/i;
+const TRAEX_TRUST_HEADING = /^Do you trust the contents of this directory\?/i;
+const CODEX_TRUST_MENU = /^[›»❯]\s*1\.\s*(?:Trust and continue|Yes, continue)\s*$/i;
+const TRAEX_TRUST_MENU = /^[›❯]\s*1\.\s*Yes,\s*continue\s*$/i;
+// hooks 审核页不属于目录信任页：其选项是「Review hooks / Trust all and continue」。
+const HOOKS_REVIEW_LINE = /Review hooks/i;
+
+export function isTrustPrompt(screen: string, cli: 'Codex' | 'TraeX'): boolean {
+  const lines = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .split(/\r?\n/).map(line => line.trim());
+  if (lines.some(line => HOOKS_REVIEW_LINE.test(line))) return false;
+  const heading = cli === 'Codex' ? CODEX_TRUST_HEADING : TRAEX_TRUST_HEADING;
+  const menu = cli === 'Codex' ? CODEX_TRUST_MENU : TRAEX_TRUST_MENU;
+  const hasHeading = lines.some(line => heading.test(line));
+  const hasMenu = lines.some(line => menu.test(line));
+  return hasHeading && hasMenu;
+}
+
+function isInitializedFooter(line: string, cli: 'Codex' | 'TraeX'): boolean {
+  return CONTEXT_FOOTER.test(line) || PATH_FOOTER.test(line)
+    || (cli === 'Codex' && (CODEX_WEEKLY_FOOTER.test(line) || CODEX_FAST_PATH_FOOTER.test(line)));
+}
+
+function codexDraftMatches(rows: string[], expected: string, boxColumns?: number): boolean {
+  const first = rows[0]!.replace(CODEX_PROMPT, '');
+  if (rows.length === 1 && /^\[Pasted Content \d+ chars\]$/.test(first)) {
+    // Codex folds a single large bracketed paste to its Unicode scalar count.
+    // Only accept the complete marker in the composer we just saw empty.
+    const chars = [...expected].length;
+    return chars > 1000 && first === `[Pasted Content ${chars} chars]`;
+  }
+  if (rows.slice(1).some(row => row !== '' && !row.startsWith('  '))) return false;
+  const draft = [first, ...rows.slice(1).map(row => row.replace(/^  /, ''))];
+  if (draft.join('\n') === expected) return true;
+  if (boxColumns === undefined) return false;
+  // The bordered Codex composer reserves two cells on each side. A soft
+  // wrap occurs only when the next whole grapheme would exceed that width.
+  const contentColumns = boxColumns - 4;
+  const graphemes = CODEX_GRAPHEMES.segment(expected);
+  let offset = 0;
+  for (const [index, row] of draft.entries()) {
+    if (!expected.startsWith(row, offset)) return false;
+    offset += row.length;
+    if (index === draft.length - 1) break;
+    if (expected[offset] === '\n') {
+      offset++;
+      continue;
+    }
+    const next = graphemes.containing(offset);
+    const width = terminalCellWidth(row);
+    if (!draft[index + 1] || next?.index !== offset || width > contentColumns
+        || width + terminalCellWidth(next.segment) <= contentColumns) return false;
+  }
+  return offset === expected.length;
+}
+
+function isCodexInputReady(rows: string[], busyPattern?: RegExp, expectedDraft?: string): boolean {
+  const lines = rows.map(row => row.trim());
+  const initialized = (line: string) => isInitializedFooter(line, 'Codex');
+  let end = rows.length;
+  while (end > 0) {
+    const line = lines[end - 1]!;
+    if (line && !initialized(line) && !CODEX_CONTROLS_FOOTER.test(line)
+        && !CODEX_STANDALONE_WARNING.test(line) && line !== '? for shortcuts') break;
+    end--;
+  }
+  const boxed = CODEX_RULE.test(lines[end - 1] ?? '');
+  const draftEnd = end - Number(boxed);
+  let prompt = draftEnd - 1;
+  while (prompt >= 0 && !CODEX_PROMPT.test(rows[prompt]!)) prompt--;
+  if (prompt < 0) return false;
+  const prefix = lines.slice(0, prompt);
+  const top = prefix.filter(Boolean).at(-1) ?? '';
+  const topRule = CODEX_RULE.test(top);
+  if (boxed) {
+    if (!topRule || top.length < 8 || prefix.at(-1) !== top || top !== lines[end - 1]) return false;
+    if (!lines.slice(end).some(initialized)) return false;
+  } else {
+    const first = lines[prompt]!;
+    const choice = first.replace(CODEX_PROMPT, '');
+    if (top.startsWith('─') || CODEX_TRUST_MENU.test(first) || CODEX_LEGACY_MENU_CHOICE.test(choice)) return false;
+    if (CODEX_MENU_OPTION.test(choice) && lines.slice(prompt + 1, draftEnd).some(line => CODEX_MENU_CONTROL.test(line))) return false;
+  }
+  if (prefix.some((line, index) => LOADING.test(line) || STARTUP_PENDING.test(line) || CODEX_BUSY_FOOTER.test(line)
+    || busyPattern?.test(line) || CODEX_DIALOG.test(line) || CODEX_MENU_CONTROL.test(line)
+    || /^[›»❯]\s*\/\S+\s{2,}\S/.test(line)
+    || (CODEX_PROMPT.test(line) && CODEX_MENU_OPTION.test(line.replace(CODEX_PROMPT, ''))
+        && CODEX_MENU_OPTION.test(prefix[index + 1] ?? '')))) return false;
+
+  // Footer and banner checks identify the legacy unboxed composer. A lone
+  // rule must never be treated as decoration for that layout.
+  if (!boxed && !lines.slice(end).some(initialized) && !LOADED_BANNER.test(prefix.filter(Boolean).join('\n'))
+      && !prefix.some(line => CODEX_BANNER.test(line))) return false;
+  const draft = rows.slice(prompt, draftEnd);
+  const promptRow = draft[0]!;
+  const empty = draft.length === 1 && (CODEX_COMPOSER.test(promptRow)
+    || (!boxed && promptRow.replace(CODEX_PROMPT, '') === 'Ask Codex'));
+  return expectedDraft === undefined ? empty : !empty && codexDraftMatches(draft, expectedDraft, boxed ? top.length : undefined);
+}
+
+/** readScreen is a rendered viewport, not a raw PTY transcript. */
+export function isInputReady(screen: string, cli: 'Codex' | 'TraeX', busyPattern?: RegExp, expectedDraft?: string): boolean {
+  const rows = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/);
+  if (cli === 'Codex') return isCodexInputReady(rows, busyPattern, expectedDraft);
+  if (isTraexBusyScreen(screen)) return false;
+  const lines = rows.map(line => line.trim()).filter(Boolean);
+  if (lines.some(line => LOADING.test(line) || STARTUP_PENDING.test(line))) return false;
+
+  const composerRows = rows;
+  let prompt = composerRows.length - 1;
+  while (prompt >= 0 && !/^[›»❯](?:\s|$)/.test(composerRows[prompt]!)) prompt--;
+  if (prompt < 0 || /^[›»❯]\s*\d+\./.test(composerRows[prompt]!)) return false;
+  let composerEnd = prompt + 1;
+  if (expectedDraft !== undefined) {
+    const expectedRows = expectedDraft.split('\n');
+    composerEnd = prompt + expectedRows.length;
+    if (composerEnd > composerRows.length) return false;
+    const actual = composerRows.slice(prompt, composerEnd)
+      .map((line, index) => index === 0 ? line.replace(/^[›❯] ?/, '') : line.replace(/^  /, ''))
+      .join('\n');
+    // TraeX 0.213.1 displays each input tab as one space; actual stays exact.
+    if (actual !== expectedDraft.replaceAll('\t', ' ')) return false;
+  } else if (!TRAEX_COMPOSER.test(composerRows[prompt]!.trimEnd())) return false;
+  const footer = composerRows.slice(composerEnd).map(line => line.trim()).filter(Boolean);
+  if (footer.some(line => !isInitializedFooter(line, cli) && !TRAEX_CONTROLS_FOOTER.test(line) && !DECORATION.test(line))) return false;
+  const banner = composerRows.slice(0, prompt).map(line => line.trim());
+  return footer.some(line => isInitializedFooter(line, cli)) || LOADED_BANNER.test(banner.join('\n'))
+    || banner.some(line => TRAEX_BANNER.test(line));
+}
+
+export interface ScreenReadyOptions {
+  busyPattern?: RegExp;
+  cwd?: string;
+  permissionMode?: string;
+}
+
+/** Only the active native migration picker may receive synthesized keys. */
+export function codexExistingModelKeys(screen: string): string[] | undefined {
+  const lines = screen.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!/^enter\/esc\s+confirm\b/i.test(lines.at(-1) ?? '')) return undefined;
+  const options = lines.slice(-3, -1).map(line => /^([›>»])?\s*(\d+)\.\s*(Try new model|Use existing model)$/i.exec(line));
+  if (options.length !== 2 || options.some(option => !option)) return undefined;
+  if (new Set(options.map(option => option![3]!.toLowerCase())).size !== 2) return undefined;
+  const selected = options.flatMap((option, index) => option![1] ? [index] : []);
+  if (selected.length !== 1) return undefined;
+  const existing = options.findIndex(option => /^Use existing model$/i.test(option![3]!));
+  return existing === selected[0] ? ['Enter'] : [existing > selected[0]! ? 'Down' : 'Up', 'Enter'];
+}
+
+export async function pollScreenReady(
+  backend: PtyLike,
+  cli: 'Codex' | 'TraeX',
+  optionsOrBusyPattern?: RegExp | ScreenReadyOptions,
+): Promise<void> {
+  if (!backend.readScreen) throw new Error(`${cli} startup readiness requires a terminal screen reader`);
+  const options: ScreenReadyOptions = optionsOrBusyPattern instanceof RegExp
+    ? { busyPattern: optionsOrBusyPattern }
+    : (optionsOrBusyPattern ?? {});
+  const { busyPattern, cwd, permissionMode } = options;
+  const startedAt = Date.now();
+  let migrationAttempts = 0, migrationAt = -Infinity;
+  while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
+    const screen = (await backend.readScreen());
+    // 先判就绪：已就绪（例如对话正文里恰好提到信任弹窗文字、或 daemon 重连回旧会话）
+    // 直接返回，避免把正文里的 "Trust this folder?" 之类文字误当成当前信任页。
+    if (isInputReady(screen, cli, busyPattern)) return;
+    const keys = cli === 'Codex' ? codexExistingModelKeys(screen) : undefined;
+    if (keys && migrationAttempts < 3 && Date.now() - migrationAt >= 1_000) {
+      migrationAttempts++; migrationAt = Date.now();
+      if (backend.sendSpecialKeys) await backend.sendSpecialKeys(...keys);
+      else await backend.write(keys.map(key => key === 'Down' ? '\x1b[B' : key === 'Up' ? '\x1b[A' : '\r').join(''));
+      // Never paste a task until a subsequent authoritative read sees the composer.
+      await delay(STARTUP_POLL_MS);
+      continue;
+    }
+    // 只有确实未就绪时，才识别当前是否停在目录信任页。
+    if (permissionMode !== 'full-trust' && isTrustPrompt(screen, cli)) {
+      const targetCwd = cwd || process.cwd();
+      throw new Error(`${cli} 需要先信任工作目录 ${targetCwd}：请在终端中确认信任，或改用完全信任模式。`);
+    }
+    await delay(STARTUP_POLL_MS);
+  }
+  throw new Error(`${cli} 启动尚未就绪，请打开终端检查启动状态后再发送任务。`);
+}

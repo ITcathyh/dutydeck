@@ -1,0 +1,40 @@
+{
+  "name": "@dutydeck/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js"
+    },
+    "./digest": {
+      "types": "./dist/digest.d.ts",
+      "development": "./src/digest.ts",
+      "import": "./dist/digest.js"
+    }
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts",
+    "dist",
+    "!dist/*.tsbuildinfo"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "tsc -b --force",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@dutydeck/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "acpx": "0.13.0",
+    "typescript": "5.8.3",
+    "vitest": "3.2.4"
+  }
+}

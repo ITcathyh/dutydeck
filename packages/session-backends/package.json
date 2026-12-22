@@ -1,0 +1,12 @@
+{
+  "name": "@dutydeck/session-backends",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "development": "./src/index.ts", "import": "./dist/index.js" } },
+  "scripts": { "build": "tsc -p tsconfig.json", "typecheck": "tsc -p tsconfig.json --noEmit" },
+  "dependencies": { "@dutydeck/shared": "workspace:*", "node-pty": "1.2.0-beta.15", "string-width": "4.2.3" },
+  "devDependencies": { "typescript": "5.8.3", "@types/node": "22.15.30" }
+}

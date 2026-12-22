@@ -1,0 +1,50 @@
+{
+  "name": "@dutydeck/acp-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "import": "./dist/index.js"
+    },
+    "./provider": { "types": "./dist/provider.d.ts", "development": "./src/provider.ts", "import": "./dist/provider.js" },
+    "./regex-timeout": {
+      "types": "./dist/regex-timeout.d.ts",
+      "development": "./src/regex-timeout.ts",
+      "import": "./dist/regex-timeout.js"
+    },
+    "./transcript-source": {
+      "types": "./dist/transcript-source.d.ts",
+      "development": "./src/transcript-source.ts",
+      "import": "./dist/transcript-source.js"
+    },
+    "./mock-agent": { "development": "./agents/mock-acp.mjs", "default": "./agents/mock-acp.mjs" },
+    "./claude-agent": { "development": "./agents/claude-acp.mjs", "default": "./agents/claude-acp.mjs" }
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts",
+    "dist",
+    "!dist/*.tsbuildinfo",
+    "agents"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "tsc -b --force",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.66.0",
+    "@dutydeck/shared": "workspace:*",
+    "acpx": "0.13.0"
+  },
+  "devDependencies": {
+    "typescript": "5.8.3",
+    "vitest": "3.2.4"
+  }
+}
