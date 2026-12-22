@@ -854,7 +854,9 @@ principal ids from \`group members\`. scenarios takes {"<pack id>":{"enabled":tr
 externalAccess overrides the bot's externalGroupAccess for this group. ruleChoices takes
 {"<item>":"own|rule|auto"}: own ignores the name rule, rule ignores the group's own value, auto uses the
 group's value when it has one. Items: participation, instructions, maxProactivePerHour, maxDecisionsPerHour,
-scenario:<pack id>.
+colleagueInput, scenario:<pack id>. colleagueInput overrides the bot's colleagueInput for this group: direct
+handles messages from other people as before while a task runs, adopt turns them into suggestions that only
+enter the task after its requester adopts them; inherit restores the rule or bot setting.
 alarm=<JSON> (the old flat alarm subscription) still works for one release and is converted to scenarios.alarm.`)
     .action((chatId, pairs, options, command) => runSettings('group-set', command, { chatId, pairs, appId: options.app }));
   withTarget(groupSettings.command('members <chat-id>').description('List group members with the principal ids used by accessOverride and roleChanges')

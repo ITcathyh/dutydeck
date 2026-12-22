@@ -19,7 +19,7 @@ import { larkScenarioAdoptionOf } from '../scenarios/legacy.js';
 import { isBotSenderType, renderGroupMention } from '../../bots/card-mentions.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageResource } from '../inbox/message-content.js';
-import { LarkServiceError, type LarkChatMessage } from '../api/client.js';
+import { LarkServiceError } from '../api/client.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';
 import { busyProgressSummary } from '../cards/tool-presentation.js';
 import { eventsForRuntimeTask, loadLarkTaskWindow } from '../cards/task-events.js';
@@ -27,11 +27,12 @@ import { type LarkCardElement } from '../cards/renderer-errors.js';
 import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
 import { resolveLarkPluginQuery } from '../commands/plugin-commands.js';
 import { clipCodePoints, escapeLarkPromptEcho } from './queue-summary.js';
-import { unwrapEditedTextContent } from '../inbox/edited-message.js';
+import { messageBodyDigest, unwrapEditedTextContent } from '../inbox/edited-message.js';
 import { inboundMessage } from '../inbox/inbound-message.js';
 import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { larkTaskAgentAllowlistConfigured, larkTaskAgentGuid } from '../inbox/task-agent.js';
+import { isTopicMuted } from '../session/topic-mute.js';
 import { larkGroupKey, larkSessionConfigKey, parsePrompt, resolveLarkScopeId } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkGroup, LarkTask } from './coordinator.js';
@@ -55,8 +56,6 @@ const LARK_IGNORED_PRUNE_INTERVAL_MS = 3_600_000;
 
 const reactionTaskConfirmKind = (appId: string) => `reaction_task.${appId}`;
 
-const reactionBodyDigest = (message: LarkChatMessage) => jsonSha256([message.messageType, message.rawContent]);
-
 export interface IntakeDependencies {
   cards: Pick<CoordinatorParts['cards'],
     | 'capabilitiesForTask' | 'refreshResultFeedback' | 'refreshResultMemory' | 'refreshResultVerification'
@@ -72,7 +71,7 @@ export interface IntakeDependencies {
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'cardTaskFor' | 'closeUnresolvedTurn' | 'continueInPlaceAction' | 'decisions' | 'interruptedTurnAction'
     | 'quotaResume' | 'recoverAutoVerifications' | 'relaunchCardAction' | 'restoreQueuedCardAction' | 'restoreVerifyCardAction'
-    | 'runtimeTaskContinueCause' | 'scheduleReconcile' | 'unknownTaskAction' | 'unresolvedTurns'>;
+    | 'runtimeTaskContinueCause' | 'scheduleReconcile' | 'suggestions' | 'unknownTaskAction' | 'unresolvedTurns'>;
   routing: Pick<CoordinatorParts['routing'],
     | 'closedScopeSessions' | 'findScopeSession' | 'forkReviewPlan' | 'newSessionHandoff' | 'pinSwitchedSession'
     | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
@@ -252,6 +251,7 @@ export class LarkCoordinatorInbound {
 
   handleEdited(event: LarkMessageEvent, config: StoredLarkConfig) {
     return this.enqueueInbound(event.chatId, async () => {
+      if (await this.parts.reconcile.suggestions.edited(config, event.messageId)) return;
       await this.parts.core.inbox.reopenIgnored(config.appId, event);
       const record = await this.parts.core.inbox.capture(config.appId, event);
       if (record) return this.recoverInbound(record, config);
@@ -272,7 +272,7 @@ export class LarkCoordinatorInbound {
         this.state.log.info({ appId: config.appId, messageId, actor }, '表情来源不是可处理的文本消息');
         return;
       }
-      const bodyDigest = reactionBodyDigest(message);
+      const bodyDigest = messageBodyDigest(message);
       const dedupeKey = jsonSha256([messageId, actor, bodyDigest]);
       const claimKey = `lark.reaction-trigger.${config.appId}.${dedupeKey}`;
       if (await store.get(claimKey)) return;
@@ -333,7 +333,7 @@ export class LarkCoordinatorInbound {
               && (error.code === 'LARK_MESSAGE_NOT_FOUND' || error.statusCode === 404 || error.upstreamCode === 230001)) return undefined;
             throw error;
           });
-        if (!original || original.deleted || original.messageId !== originalId || reactionBodyDigest(original) !== record.payload.bodyDigest) {
+        if (!original || original.deleted || original.messageId !== originalId || messageBodyDigest(original) !== record.payload.bodyDigest) {
           throw new LarkServiceError('LARK_REACTION_SOURCE_CHANGED', '原消息在发卡后被修改或撤回，没有开始处理。需要的话请取消表情后重新点一次。', 409);
         }
         const event: LarkMessageEvent = {
@@ -398,6 +398,9 @@ export class LarkCoordinatorInbound {
       throw new RuntimeError('LARK_CONFIRMATION_INPUT_CHANGED', '原消息已修改，请重新确认', 409);
     }
     if (persisted?.sideQuestion) return;
+    // 采纳建议后代发的请求：点按钮的人已经核过身份，按已受理处理，不再当成群里的新消息观察。
+    const adoptedSuggestion = persisted?.suggestion?.run === true;
+    if (adoptedSuggestion) adopted = true;
     if (persisted && !await this.parts.core.confirmationInputAllowed(persisted)) { await note('input_rejected'); return; }
     if (persisted) {
       if (persisted.state !== 'received' && !((captured || adopted) && persisted.state === 'unrouted') && !(adopted && persisted.state === 'ignored')) return;
@@ -494,11 +497,17 @@ export class LarkCoordinatorInbound {
     // 真人发言让同话题的机器人连续回合清零：判为不接的消息也算，所以在唤醒过滤之前做。
     const selfMessage = Boolean(this.state.botOpenId && event.senderOpenId === this.state.botOpenId);
     const groupParticipation = this.state.workflowOptions.participation;
-    if (event.chatType === 'group' && !botSender && !selfMessage && event.senderOpenId && !scenario && !recovering && !retrying
+    if (event.chatType === 'group' && !botSender && !selfMessage && event.senderOpenId && !scenario && !adoptedSuggestion && !recovering && !retrying
       && !this.state.handledMessages.has(event.messageId)) await groupParticipation?.noteHumanMessage(config.appId, event);
-    const participation = scenario || persisted?.workflowRequestId && persisted.event.messageId === riskMessageId(persisted.workflowRequestId) ? undefined : await this.state.workflowOptions.participation?.handle(event, config, { ...participationInput, botOpenId: this.state.botOpenId, trustedBot });
+    // 话题静音：没 @ 的消息不续聊、不判定、不起任务。@、斜杠命令、引用审批卡、回答提问，以及有人点确认的照常；静音前已接下的请求照常做完。
+    const muted = event.chatType === 'group' && await isTopicMuted(this.state.workflowOptions.store, config.appId, event);
+    if (muted && !mentionsBot && !quotedWorkflow && !recognizedCommand && !pendingAskContinuation && !persisted?.request && !retrying
+      && event.authorization?.via !== 'participation_confirmed' && !larkTaskAgentGuid(event.messageId)) { await note('topic_muted'); return; }
+    // 群参与接管的话题里，没 @ 的命令平时交给判定；静音后不再判定，直接执行，否则 /unmute 也没人理。
+    const mutedCommand = muted && recognizedCommand && Boolean(ownedTopic) && !botSender;
+    const participation = scenario || adoptedSuggestion || mutedCommand || persisted?.workflowRequestId && persisted.event.messageId === riskMessageId(persisted.workflowRequestId) ? undefined : await this.state.workflowOptions.participation?.handle(event, config, { ...participationInput, botOpenId: this.state.botOpenId, trustedBot });
     if (this.state.handledMessages.has(event.messageId)) return;
-    const wake = decideWake(wakeFacts, participation);
+    const wake = mutedCommand ? { wake: true as const, reason: 'continued_topic' as const, guardBotTurn: true } : decideWake(wakeFacts, participation);
     if (!wake.wake) { await note(wake.reason === 'not_addressed' && botSender ? 'bot_message' : wake.reason); return; }
     const participationWake = botSender && (event.authorization?.via === 'addressed' || event.authorization?.via === 'participation_act');
     // 群参与唤醒的机器人始终计数，定向 @ 按 botLoopGuard 配置。
@@ -680,7 +689,10 @@ export class LarkCoordinatorInbound {
         if (inbox) await this.parts.core.inbox.update(inbox, { state: 'accepted', ...((await this.parts.core.inbox.reload(inbox))?.reason !== 'command_rejected' ? { reason: 'command_handled' as const } : {}) });
         return;
       }
-      const busy = !hasMaterial && config.busyTriage === true && !(group.sessionId && this.state.runtime.isRiskContinuation?.(group.sessionId)) && !recovering && !inbox?.request && !commandRoute && !control
+      const colleague = inbox.request || commandRoute || larkTaskAgentGuid(event.messageId) ? undefined
+        : await this.parts.reconcile.suggestions.offer(event, config, { prompt, group, scopeId, inbox, addressed: mentionsBot });
+      if (colleague === 'offered') { await clearAcknowledgement(); return; }
+      const busy = !colleague && !hasMaterial && config.busyTriage === true && !(group.sessionId && this.state.runtime.isRiskContinuation?.(group.sessionId)) && !recovering && !inbox?.request && !commandRoute && !control
         && !prompt.trimStart().startsWith('/') && event.senderType === 'user' && event.senderOpenId
         && !quotedWorkflow && !scenario && !event.scenario && !larkTaskAgentGuid(event.messageId)
         ? await this.routeBusyMessage(event, config, prompt, group, scopeId).catch(error => {
@@ -709,7 +721,7 @@ export class LarkCoordinatorInbound {
         return;
       }
       // 空 @ 消息（仅 @ 机器人无文字）仍需创建任务，由 runTurn 拉取聊天记录做兜底意图判断。
-      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ? { busySupplement: busy } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement };
+      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ?? inbox.supplement ? { busySupplement: busy ?? inbox.supplement } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement };
       const finishHandoff = recovering ? this.parts.runner.restoreQuotaHandoff(task) : undefined;
       this.state.tasks.set(task.id, task);
       handedOff = true;

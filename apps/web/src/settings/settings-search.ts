@@ -97,6 +97,7 @@ export const botDetailFields = {
   mentionPolicy: { label: '群里怎样才唤醒', anchor: 'bot-mention' },
   defaultGroupParticipation: { label: '默认群参与模式', anchor: 'bot-default-group-participation' },
   externalGroupAccess: { label: '外部群里是否响应', anchor: 'bot-external-groups', keywords: '其他租户 跨公司 外部人员' },
+  colleagueInput: { label: '任务执行中同事的话', anchor: 'bot-colleague-input', keywords: '建议 采纳 插话 补充' },
   groupRules: { label: '群名规则', anchor: 'bot-group-rules', keywords: '批量 群配置 通配' },
   idleCompactEnabled: { label: '空闲后自动压缩上下文', anchor: 'bot-idle-compact' },
   idleCompactHours: { label: '空闲时长（小时）', anchor: 'bot-idle-hours' },

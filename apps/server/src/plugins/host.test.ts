@@ -25,24 +25,24 @@ describe('PluginHost', () => {
   });
   afterEach(async () => { vi.restoreAllMocks(); await rm(temp, { recursive: true, force: true }); });
 
-  it('keeps an existing scoped /plugin:btw across restarts, but rejects new installs and releases the short name on upgrade', async () => {
+  it.each(['btw', 'mute'])('keeps an existing scoped /plugin:%s across restarts, but rejects new installs and releases the short name on upgrade', async name => {
     const source = join(temp, 'side');
-    await writePlugin(source, { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'side' }), 'commands/btw.md': '旧模板 $ARGUMENTS' });
-    await expect(store.install(source)).rejects.toThrow('/btw 是 Dutydeck 内置命令');
+    await writePlugin(source, { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'side' }), [`commands/${name}.md`]: '旧模板 $ARGUMENTS' });
+    await expect(store.install(source)).rejects.toThrow(`/${name} 是 Dutydeck 内置命令`);
     const old = { name: 'side', source: { kind: 'local', spec: source }, resolved: {}, scope: 'bot:cli_allowed', enabled: true,
       trustedCapabilities: [], installedAt: '2026-01-01', updatedAt: '2026-01-01' };
-    await writePlugin(join(store.pluginsDir, 'side'), { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'side' }), 'commands/btw.md': '旧模板 $ARGUMENTS' });
+    await writePlugin(join(store.pluginsDir, 'side'), { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'side' }), [`commands/${name}.md`]: '旧模板 $ARGUMENTS' });
     await writeFile(join(store.pluginsDir, 'plugins.lock.json'), JSON.stringify({ version: 1, plugins: { side: old } }));
     for (let i = 0; i < 2; i++) {
       const host = await PluginHost.load({ dataDir });
       try {
         expect(host.diagnostics).toEqual([]);
-        expect(host.commands.expand('/btw 进度', { botAppId: 'cli_allowed' })).toBeUndefined();
-        expect(host.commands.expand('/side:btw 进度', { botAppId: 'cli_other' })).toBeUndefined();
-        expect(host.commands.expand('/side:btw 进度', { botAppId: 'cli_allowed' })).toBe('旧模板 进度');
+        expect(host.commands.expand(`/${name} 进度`, { botAppId: 'cli_allowed' })).toBeUndefined();
+        expect(host.commands.expand(`/side:${name} 进度`, { botAppId: 'cli_other' })).toBeUndefined();
+        expect(host.commands.expand(`/side:${name} 进度`, { botAppId: 'cli_allowed' })).toBe('旧模板 进度');
       } finally { await host.dispose(); }
     }
-    await rm(join(source, 'commands/btw.md'));
+    await rm(join(source, `commands/${name}.md`));
     await writePlugin(source, { 'commands/newname.md': '改名' });
     await store.update('side', { yes: true });
     await store.activate('side');

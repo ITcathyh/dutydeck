@@ -20,6 +20,7 @@ import type { LarkTurnRelaunch } from './relaunch.js';
 import type { LarkTurnContinuation } from './continuation.js';
 import type { LarkUnknownTaskRecovery } from './unknown-task.js';
 import type { LarkCoordinatorRecovery } from './recovery.js';
+import type { LarkSuggestions } from './suggestions.js';
 import type { LarkQuotaResume } from './quota-resume.js';
 
 /**
@@ -39,7 +40,7 @@ export class LarkCardReconciliation {
       & Pick<LarkTurnContinuation, 'redispatchInterruptedTurn' | 'staleTurn' | 'runtimeTaskEvents' | 'continueCause'>
       & Pick<LarkUnknownTaskRecovery, 'notifyUnknownTask'>
       & Pick<LarkCoordinatorRecovery, 'performReconcile'>
-      & { quotaResume(): LarkQuotaResume }
+      & { quotaResume(): LarkQuotaResume; suggestions(): LarkSuggestions }
   ) {}
 
   /** 连续没收敛又没有新事件的轮数，决定下一轮的间隔。 */
@@ -160,6 +161,7 @@ export class LarkCardReconciliation {
     }
     unresolved += await this.parts.intake.approvals.reconcile(config);
     unresolved += await this.calls.quotaResume().reconcile(config);
+    unresolved += await this.calls.suggestions().reconcile(config);
     unresolved += await timeLoop('lark.reconcile.interactions', this.state.log, () => this.parts.core.workflows.reconcile(config.appId), undefined, config.appId);
     let textReceiptReader: Awaited<ReturnType<typeof explicitFinalTextReceiptReader>> | undefined;
     for (const record of await this.parts.core.workflows.list(config.appId)) {

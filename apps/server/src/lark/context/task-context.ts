@@ -1,4 +1,4 @@
-import { isSideMessage, withoutSideMessages } from '../inbox/side-question.js';
+import { isSideMessage, isSideQuestionMessage, withoutSideMessages } from '../inbox/side-question.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { errorMessage as errorText, type ConfigRepository, type PromptPart } from '@dutydeck/shared';
 import { promptDigest } from '../../prompt/context.js';
@@ -421,7 +421,8 @@ async function collectReferencedParent(
     items = await parentRead;
     if (!items.length) throw new LarkServiceError('LARK_MESSAGE_NOT_FOUND', `Message ${parentId} not found`, 404);
     parent = items[0]!;
-    if (await isSideMessage(parent, input.selfAppId, input.inboxStore)) return;
+    // 发起这一轮的人自己引用了一条建议，就是要用它的内容。
+    if (await isSideQuestionMessage(parent, input.selfAppId, input.inboxStore)) return;
     if (parent.messageType === 'merge_forward') items = await withoutSideMessages(items, input.selfAppId, input.inboxStore);
   } catch (error) {
     signal?.throwIfAborted();

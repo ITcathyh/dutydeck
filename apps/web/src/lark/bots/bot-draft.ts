@@ -16,6 +16,7 @@ export function initialDraft(bot: LarkBotConfig): BotDraft {
     mentionPolicy: resolveParticipation({ mentionPolicy: bot.mentionPolicy }).mentionPolicy,
     defaultGroupParticipation: bot.defaultGroupParticipation ?? fields.defaultGroupParticipation.default,
     externalGroupAccess: bot.externalGroupAccess ?? fields.externalGroupAccess.default,
+    colleagueInput: bot.colleagueInput ?? fields.colleagueInput.default,
     groupRules: bot.groupRules ?? [],
     roleTitle: bot.roleTitle ?? '',
     roleScope: bot.roleScope ?? '',

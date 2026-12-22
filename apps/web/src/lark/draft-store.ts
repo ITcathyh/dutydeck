@@ -1,5 +1,5 @@
 import type { SharedBotDraft } from './bots/bot-settings-form';
-import type { ExternalGroupAccess, LarkGroupRule } from '@dutydeck/shared';
+import type { ColleagueInputMode, ExternalGroupAccess, LarkGroupRule } from '@dutydeck/shared';
 import { create, type StoreApi } from 'zustand';
 import type { RoleChange } from '../api';
 
@@ -40,6 +40,7 @@ export type BotDraft = SharedBotDraft & {
   mentionPolicy: 'always' | 'topic' | 'never' | 'ambient';
   defaultGroupParticipation: 'off' | 'observe' | 'selective' | 'eager';
   externalGroupAccess: ExternalGroupAccess;
+  colleagueInput: ColleagueInputMode;
   groupRules: LarkGroupRule[];
   roleTitle: string;
   roleScope: string;

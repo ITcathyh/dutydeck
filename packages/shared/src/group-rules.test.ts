@@ -35,6 +35,10 @@ describe('规则结构', () => {
     expect(larkGroupRulesSchema.safeParse([{ ...rule, regex: '.*' }]).success).toBe(false);
     expect(larkGroupRulesSchema.safeParse([{ ...rule, maxProactivePerHour: 61 }]).success).toBe(false);
   });
+  it('可以给出任务执行中同事的话怎么处理，只认两种取值', () => {
+    expect(larkGroupRulesSchema.safeParse([{ ...rule, colleagueInput: 'adopt' }]).success).toBe(true);
+    expect(larkGroupRulesSchema.safeParse([{ ...rule, colleagueInput: 'ask' }]).success).toBe(false);
+  });
   it('开了场景包必须有负责人；关着的不用', () => {
     const scenarios = { alarm: { enabled: true, params: {} } };
     expect(larkGroupRulesSchema.safeParse([{ ...rule, scenarios }]).success).toBe(false);
@@ -48,4 +52,7 @@ it('单群设置只认已知的项和取值', () => {
   expect(larkGroupOptionsSchema.safeParse({ ruleChoices: { allowedUsers: 'rule' } }).success).toBe(false);
   expect(updateLarkGroupOptionsSchema.safeParse({}).success).toBe(false);
   expect(updateLarkGroupOptionsSchema.safeParse({ externalAccess: 'inherit' }).success).toBe(true);
+  for (const colleagueInput of ['adopt', 'direct', 'inherit']) expect(updateLarkGroupOptionsSchema.safeParse({ colleagueInput }).success).toBe(true);
+  expect(updateLarkGroupOptionsSchema.safeParse({ colleagueInput: 'ask' }).success).toBe(false);
+  expect(larkGroupOptionsSchema.safeParse({ colleagueInput: 'inherit' }).success).toBe(false);
 });

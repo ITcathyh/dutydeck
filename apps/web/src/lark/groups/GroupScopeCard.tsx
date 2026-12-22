@@ -1,16 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { groupRuleFieldLabels, type GroupRuleField, type GroupRuleFieldStatus, type UpdateLarkGroupOptions } from '@dutydeck/shared';
+import { colleagueInputModes, groupRuleFieldLabels, type ColleagueInputMode, type GroupRuleField, type GroupRuleFieldStatus, type UpdateLarkGroupOptions } from '@dutydeck/shared';
 import { api, type CollaborationScenario, type LarkBotConfig, type ManagedGroupBot } from '../../api';
 import { errorMessage } from '../../lib/errors';
 import { collaborationQuery, queryKeys } from '../../queries';
 import { Badge, Banner, Card, Field, Select } from '../../ui/primitives';
 import { toastStore } from '../../ui/useToasts';
+import { colleagueInputLabels } from '../bots/sections/GroupRulesSection';
 
 const externalText = { internal: '内部群', external: '外部群', unknown: '还没确认是不是外部群' } as const;
 const sourceText = { group: '本群自己设的', rule: '来自规则', bot: '机器人默认' } as const;
 const fieldLabel = (field: GroupRuleField, scenarios: CollaborationScenario[]) => field.startsWith('scenario:')
   ? scenarios.find(item => `scenario:${item.id}` === field)?.title ?? field.slice('scenario:'.length)
   : groupRuleFieldLabels[field as keyof typeof groupRuleFieldLabels];
+
+/** 任务执行中，发起人以外的人说的话怎么处理。与下面的外部群、规则一样立即生效。 */
+function ColleagueInput({ status, disabled, onChoose }: { status: NonNullable<ManagedGroupBot['colleagueInput']>; disabled: boolean; onChoose(value: 'inherit' | ColleagueInputMode): void }) {
+  return <Card padding="md">
+    <Field label="任务执行中同事的话" hint="选「发起人采纳后」时，发起人和管理员以外的人在任务话题里说的话先列在建议卡上，发起人点「采纳」才送进任务。">
+      <Select value={status.override ?? 'inherit'} disabled={disabled} onChange={event => onChoose(event.target.value as 'inherit' | ColleagueInputMode)}>
+        <option value="inherit">跟随规则或机器人设置{status.override ? '' : `（现在是：${colleagueInputLabels[status.effective]}）`}</option>
+        {colleagueInputModes.map(mode => <option key={mode} value={mode}>{colleagueInputLabels[mode]}</option>)}
+      </Select>
+    </Field>
+  </Card>;
+}
 
 /** 本群是不是外部群、命中哪条群名规则、每一项的值取自哪里。这里的选择立即生效，不经过页面底部的保存。 */
 export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGroupBot; chatId: string; botConfig: LarkBotConfig | undefined }) {
@@ -28,11 +41,14 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
   });
   const rule = overview.data?.groupStatus?.rule ?? entry.rule;
   // 旧服务端不返回这两项；内部群又没有规则时没有需要说明的。
-  if (!external || external.state === 'internal' && !external.override && !rule) return null;
+  const colleagueInput = overview.data?.groupStatus?.colleagueInput ?? entry.colleagueInput;
+  const colleague = colleagueInput && <ColleagueInput status={colleagueInput} disabled={update.isPending} onChoose={value => update.mutate({ colleagueInput: value })} />;
+  if (!external || external.state === 'internal' && !external.override && !rule) return colleague ?? null;
   const scenarios = overview.data?.scenarios ?? [];
   const choose = (field: GroupRuleField, choice: string) => update.mutate({ ruleChoices: { [field]: choice as 'auto' | 'own' | 'rule' } });
   const shown = (rule?.fields ?? []).filter(item => item.inRule || item.source === 'group');
-  return (
+  return (<>
+    {colleague}
     <Card padding="md" className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-body font-semibold text-primary">外部群与群名规则</h3>
@@ -54,7 +70,7 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
         </ul>}
       </div>}
     </Card>
-  );
+  </>);
 }
 
 function RuleField({ item, label, disabled, onChoose }: { item: GroupRuleFieldStatus; label: string; disabled: boolean; onChoose(choice: string): void }) {

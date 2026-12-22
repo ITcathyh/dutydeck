@@ -1,6 +1,7 @@
+import { setTopicMute } from '../session/topic-mute.js';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { canonicalExecutionJson, installationOwnerTaskActor, type AttemptResultV1, type RepositoryBundle, type TaskRequestV1 } from '@dutydeck/shared';
+import { canonicalExecutionJson, installationOwnerTaskActor, type AttemptResultV1, type RepositoryBundle, type TaskRequestV1, writeTaskReport } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { createAutomationIntegration } from './automation.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
@@ -279,6 +280,46 @@ describe('automation service integration', () => {
     expect(button).toBeDefined();
     expect(button.text?.content).toBe('停用此计划');
     expect(button.behaviors?.[0]?.value).toEqual({ dutydeck_schedule_disable: 'automation1' });
+  });
+
+  describe('话题静音', () => {
+    const mute = (f: Awaited<ReturnType<typeof fixture>>, id: string) => setTopicMute(f.repos.config, 'cli_a', 'oc_chat', [id], { muted: true, by: 'ou_alice', at: new Date().toISOString() });
+    const target = (f: Awaited<ReturnType<typeof fixture>>, id = 'automation1') => f.repos.config.set(`automation.delivery-target.${id}`, JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_sched_thread', replyInThread: true }));
+
+    it.each([['completed', undefined, 0], ['failed', undefined, 1], ['completed', 'blocked', 1]] as const)('定时计划 %s、收尾报告 %s：发言 %i 次', async (status, report, sent) => {
+      const f = await fixture();
+      const result = f.settleTask(status, '巡检结果');
+      await f.repos.config.set('session_automation/schedule/automation1', JSON.stringify({ id: 'automation1', sessionId: 's1', name: '巡检', prompt: 'run' }));
+      await target(f);
+      await mute(f, 'om_sched_thread');
+      if (report) await writeTaskReport(f.repos.config, { schemaVersion: 1, taskId: result.taskId, sessionId: 's1', status: report, summary: '缺少发布权限', reportedAt: new Date().toISOString() });
+      await f.deliver('s1', result, 'occ1', 'automation1');
+      expect(f.client.reply).toHaveBeenCalledTimes(sent);
+    });
+
+    it('静音的是别的话题时照常发结果；停用说明在静音话题里照发', async () => {
+      const f = await fixture();
+      const result = f.settleTask('completed', '巡检结果');
+      await f.repos.config.set('session_automation/schedule/automation1', JSON.stringify({ id: 'automation1', sessionId: 's1', name: '巡检', prompt: 'run' }));
+      await target(f);
+      await mute(f, 'om_other');
+      await f.deliver('s1', result, 'occ1', 'automation1');
+      expect(f.client.reply).toHaveBeenCalledTimes(1);
+      await mute(f, 'om_sched_thread');
+      await f.onScheduleDisabled!({ id: 'automation1', sessionId: 's1', name: '巡检', generation: 2, actorId: 'ou_alice' } as any, '连续 3 次没做成');
+      expect(f.client.reply).toHaveBeenCalledTimes(2);
+    });
+
+    it('CI 通知只发失败的和带按钮的', async () => {
+      const f = await fixture();
+      await target(f, 'ci_1');
+      await mute(f, 'om_sched_thread');
+      expect(await f.notify('s1', 'ci_1', { key: 'a', title: 'CI 等待已结束', markdown: '已通过' })).toBeUndefined();
+      expect(f.client.reply).not.toHaveBeenCalled();
+      await f.notify('s1', 'ci_1', { key: 'b', title: 'CI 失败', markdown: '失败', failed: true });
+      await f.notify('s1', 'ci_1', { key: 'c', title: '需要你决定', markdown: '选一个', actions: [{ label: '停止跟进', value: { dutydeck_pr: 'x', op: 'stop' } }] });
+      expect(f.client.reply).toHaveBeenCalledTimes(2);
+    });
   });
 });
 

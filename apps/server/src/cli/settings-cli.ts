@@ -1,7 +1,7 @@
 import type { SavePluginBinding } from '@dutydeck/shared';
 import { insideAgentSession } from './agent-session.js';
 import type { AgentModelSettingsPatch } from '../models/agent-model-settings.js';
-import { botSettingCliFields, type ScalarSettingCliKind, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
+import { botSettingCliFields, type ScalarSettingCliKind, colleagueInputModes, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
 import type { CollaborationRouteOptions } from '../collaboration/routes.js';
 import type { GroupConfigPatch, ManagedGroup, ManagedGroupBot } from '../lark/groups/management.js';
 import type { SaveLarkConfigRequest } from '../lark/listener/routes.js';
@@ -104,7 +104,7 @@ const collaborationFields = {
 type DutyPatch = Parameters<NonNullable<CollaborationRouteOptions['updateDuty']>>[1];
 // scenarios 的参数由服务端按场景包声明校验，这里只保证顶层键齐全。
 const dutyFields = { responder: ['self', 'null'], scenarios: 'json' } satisfies Record<Exclude<keyof DutyPatch, 'expectedRevision'>, FieldKind>;
-const optionFields = { externalAccess: ['inherit', ...externalGroupAccessModes], ruleChoices: 'json' } satisfies Record<keyof UpdateLarkGroupOptions, FieldKind>;
+const optionFields = { externalAccess: ['inherit', ...externalGroupAccessModes], colleagueInput: ['inherit', ...colleagueInputModes], ruleChoices: 'json' } satisfies Record<keyof UpdateLarkGroupOptions, FieldKind>;
 export const groupFields = { ...bindingFields, roleChanges: 'json', ...collaborationFields, ...dutyFields, ...optionFields } satisfies Record<string, FieldKind>;
 /** 旧的 alarm=<JSON>（平铺的告警订阅）保留一个版本，转成 scenarios.alarm；不列在键表里。 */
 const legacyDutyFields = { alarm: 'json' } satisfies Record<string, FieldKind>;

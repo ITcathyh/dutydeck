@@ -1,4 +1,5 @@
 import { annotateDisposition, type Disposition } from '../inbox/disposition.js';
+import { isTopicMuted } from '../session/topic-mute.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { RuntimeError, serialByKey, COLLABORATION_LIST_LIMIT, DECISION_BUDGET_GATE, DECISION_WINDOW_LIMIT, USAGE_CAP_GATE, countDecisionUsage, listWindowIncomplete, type ListedItems } from '@dutydeck/shared';
 import { DECIDER_META_KEY, resolveParticipation } from '@dutydeck/shared';
@@ -481,6 +482,7 @@ export class LarkGroupParticipation {
     if (this.closed || slot.stopped || settings.participation === 'off') { await this.noteDisposition(scope, pending, 'participation_stale'); return; }
     const config = await this.options.readConfig(scope.appId, scope.chatId);
     if (!config?.listening) { await this.noteDisposition(scope, pending, 'listening_disabled'); return; }
+    if (await this.topicMuted(scope, pending)) return;
     // 规则层先判：不调模型，不占判定预算和成本上限。这一轮只查父消息、话题根和群成员（有缓存），
     // 要翻最近消息的规则放到闸门之后，免得预算用满时每条消息还去读一次群历史。
     const facts = await this.facts.ruleFacts(scope, pending, config, resolveParticipation({ mentionPolicy: config.mentionPolicy, participation: settings.participation }).level);
@@ -512,7 +514,7 @@ export class LarkGroupParticipation {
     const settings = await repo.getSettings(scope);
     if (this.closed || slot.stopped || settings.participation === 'off') return;
     const config = await this.options.readConfig(scope.appId, scope.chatId);
-    if (!config?.listening) return;
+    if (!config?.listening || await this.topicMuted(scope, pending)) return;
     const facts = await this.facts.ruleFacts(scope, pending, config, resolveParticipation({ mentionPolicy: config.mentionPolicy, participation: settings.participation }).level);
     const verdict = evaluateParticipationRules(ruleContextOf(pending.observation, ownedItems(await repo.listMandates(scope), []), botNamesOf(config), facts, config.roleScope));
     if (verdict?.action === 'addressed' && explicitRules.has(verdict.rule)) await this.decideByRule(scope, pending, slot, verdict, facts, undefined, config);
@@ -629,7 +631,7 @@ export class LarkGroupParticipation {
       return;
     }
     if (!await this.current(scope, snapshot, slot, true)) { await this.noteDisposition(scope, pending, 'participation_stale', id); await repo.updateDecision(scope, id, { status: 'suppressed' }); return; }
-    if (await this.trustRevoked(scope, pending, trigger, id)) return;
+    if (await this.trustRevoked(scope, pending, trigger, id) || await this.topicMuted(scope, pending, id)) return;
     const actions = await repo.listActions(scope, COLLABORATION_LIST_LIMIT);
     if (this.proactiveBudgetExhausted(actions, snapshot.settings.maxProactivePerHour)) { await this.noteDisposition(scope, pending, 'participation_reply_budget', id); await repo.updateDecision(scope, id, { status: 'suppressed' }); return; }
     // Keep uncertain/in-flight delivery deduplicated. A completed answer must not
@@ -699,6 +701,7 @@ export class LarkGroupParticipation {
           throw new RuntimeError('COLLABORATION_DELIVERY_SUPPRESSED', 'Context or authorization changed before delivery', 409);
         }
         const config = await this.options.readConfig(scope.appId, scope.chatId);
+        if (await this.topicMuted(scope, pending)) throw new RuntimeError('COLLABORATION_DELIVERY_SUPPRESSED', 'Topic muted before delivery', 409);
         if (this.closed || slot.stopped || !config?.listening) throw new RuntimeError('COLLABORATION_DELIVERY_SUPPRESSED', 'Listener stopped before delivery', 409);
         providerStarted = true;
         return this.options.serviceFor(config).replyText({ messageId: larkMessageAnchor(pending.event), replyInThread: true, text: response, idempotencyKey: actionId.slice(0, 50) });
@@ -746,9 +749,17 @@ export class LarkGroupParticipation {
     return true;
   }
 
+  /** 判定排队或进行期间话题被静音：不再判定、不回复、不起任务。返回 true 表示已挡下。 */
+  private async topicMuted(scope: CollaborationScope, pending: Pending, decisionId?: string): Promise<boolean> {
+    if (!this.options.inboxStore || !await isTopicMuted(this.options.inboxStore, scope.appId, pending.event)) return false;
+    await this.noteDisposition(scope, pending, 'topic_muted', decisionId);
+    if (decisionId) await this.options.repository.updateDecision(scope, decisionId, { status: 'suppressed' });
+    return true;
+  }
+
   private async dispatch(scope: CollaborationScope, pending: Pending, trigger: CollaborationObservation, snapshot: CollaborationSnapshot, evidenceIds: string[], id: string, slot: Slot, addressed = false, scenario?: LarkScenarioAdoption) {
     const repo = this.options.repository;
-    if (await this.trustRevoked(scope, pending, trigger, id)) return;
+    if (await this.trustRevoked(scope, pending, trigger, id) || await this.topicMuted(scope, pending, id)) return;
     const dispatch = this.dispatchers.get(scope.appId);
     if (!dispatch || !evidenceIds.includes(trigger.id) || !await this.current(scope, snapshot, slot, !addressed, addressed)
       || !addressed && this.proactiveBudgetExhausted(await repo.listActions(scope, COLLABORATION_LIST_LIMIT), snapshot.settings.maxProactivePerHour)) {

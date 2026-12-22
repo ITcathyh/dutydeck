@@ -50,6 +50,7 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
       mentionPolicy: draft.mentionPolicy,
       defaultGroupParticipation: draft.defaultGroupParticipation,
       externalGroupAccess: draft.externalGroupAccess,
+      colleagueInput: draft.colleagueInput,
       // 没改规则就不提交：规则里的场景包被卸载后，改别的设置仍要能保存。
       ...(rulesChanged ? { groupRules: draft.groupRules } : {}),
       roleTitle: draft.roleTitle,

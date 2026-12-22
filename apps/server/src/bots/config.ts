@@ -6,7 +6,7 @@ import { parseCardLinks, readCardLinks } from './card-links.js';
 import { preparePromptVersions, type PromptSaveOrigin } from './prompt-versions.js';
 import { parseLarkEventHandlers, validateLarkEventConfiguration } from './event-handlers.js';
 import { parseCardActionForwarding } from './card-action-forwarding.js';
-import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
+import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, colleagueInputModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
 import { isAbsolute } from 'node:path';
 import { hostname, userInfo } from 'node:os';
 import { LarkServiceError } from './errors.js';
@@ -463,6 +463,9 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
   }
   if (input.externalGroupAccess !== undefined && !externalGroupAccessModes.includes(input.externalGroupAccess)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', '外部群设置必须为 deny（不响应）或 allow（响应）。', 400);
+  }
+  if (input.colleagueInput !== undefined && !colleagueInputModes.includes(input.colleagueInput)) {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', '任务执行中同事的话必须为 direct（照常处理）或 adopt（发起人采纳后才进入任务）。', 400);
   }
   const submittedRules = input.groupRules === undefined ? undefined : larkGroupRulesSchema.safeParse(input.groupRules ?? []);
   if (submittedRules?.success === false) {

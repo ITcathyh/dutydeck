@@ -9,13 +9,13 @@ import { z } from 'zod';
 import {
   type ManagedGroupBot, type ManagedGroup, RuntimeError, canonicalExecutionJson, parseLarkSourceId, createGroupBindingInputSchema, createRoleAssignmentInputSchema, evaluatePolicyAction, installationOwnerTaskActor,
   groupBindingSchema, remoteChatFactValidity, resolveGroupEffectiveConfig, serialByKey, updateRoleAssignmentInputSchema,
-  updateLarkGroupOptionsSchema, withTimeout, type CollaborationSettings, type GroupExternalStatus, type GroupRulePreview, type LarkGroupOptions, type LarkGroupRule, matchesGroupName, type ConfigRepository,
+  updateLarkGroupOptionsSchema, withTimeout, type CollaborationSettings, type GroupExternalStatus, type GroupRulePreview, type GroupScopeStatus, type LarkGroupOptions, type LarkGroupRule, matchesGroupName, type ConfigRepository,
   type ChannelBotFoundation, type ChannelBotGroupPolicy, type GroupBinding, type PolicyAction,
   type GroupPolicyTransactionContext, type PolicyDecision, type PresentationSettings, type RepositoryBundle, type RemoteChatFact, type RemoteIdentityFact, type RoleAssignment, type SecretRefMetadata, type Session, type ToolRiskPolicy
 } from '@dutydeck/shared';
 import { botPolicyFields, ownerKey, principalId, refreshBotProjection, type LiveOwner } from '../../bots/projection.js';
 import { chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
-import { applyGroupRule, matchGroupRule } from '../../bots/group-rules.js';
+import { applyGroupRule, colleagueInputStatus, matchGroupRule } from '../../bots/group-rules.js';
 import { defaultLarkTraceLimit, larkExecutionConfirmed, readLarkConfig, readLarkConfigs, readTransactionBot, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService, type LarkChat } from '../api/client.js';
 import { isLarkPermissionError } from '../agent-tools/history-permission.js';
@@ -231,6 +231,12 @@ export class LarkGroupManager {
     return { ...applyGroupRule(raw, rule, options, binding?.routingOverride.mentionPolicy.mode === 'set'), rule, reason, chatName: facts?.name, options };
   }
 
+  /** 任务执行中同事的话在本群此刻怎么处理，供群设置页显示。 */
+  async colleagueInputStatus(config: StoredLarkConfig, chatId: string): Promise<NonNullable<GroupScopeStatus['colleagueInput']>> {
+    const [facts, options] = await Promise.all([readChatFacts(this.repos.config, config.appId, chatId), readGroupOptions(this.repos.config, config.appId, chatId)]);
+    return colleagueInputStatus(config, matchGroupRule(config, facts).rule, options);
+  }
+
   /** 没单独配置过的群该不该自动建绑定：机器人默认参与，或命中了群名规则。外部群不响应时不建。 */
   private async inheritedSetup(config: StoredLarkConfig, chatId: string): Promise<Pick<LarkGroupRule, 'scenarios'> | undefined> {
     if ((await this.externalStatus(config, chatId)).denied) return undefined;
@@ -279,10 +285,14 @@ export class LarkGroupManager {
     if (!parsed.success) throw new RuntimeError('INVALID_GROUP_OPTIONS', `群设置无效：${parsed.error.issues.map(issue => `${issue.path.join('.')} ${issue.message}`.trim()).join('；')}`, 400);
     await this.config(appId);
     const next = await updateGroupOptions(this.repos.config, appId, chatId, current => {
-      const { externalAccess, ruleChoices } = parsed.data;
-      const choices = Object.fromEntries(Object.entries({ ...current.ruleChoices, ...ruleChoices }).filter(([, choice]) => choice !== 'auto')) as LarkGroupOptions['ruleChoices'];
+      const { externalAccess, colleagueInput, ruleChoices } = parsed.data;
+      // 本群刚另设了这一项就用本群的值，之前选的「总是用规则」作废。
+      const { colleagueInput: _previous, ...others } = current.ruleChoices ?? {};
+      const kept = colleagueInput && colleagueInput !== 'inherit' ? others : current.ruleChoices;
+      const choices = Object.fromEntries(Object.entries({ ...kept, ...ruleChoices }).filter(([, choice]) => choice !== 'auto')) as LarkGroupOptions['ruleChoices'];
       const access = externalAccess === undefined ? current.externalAccess : externalAccess === 'inherit' ? undefined : externalAccess;
-      return { ...(access ? { externalAccess: access } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
+      const colleague = colleagueInput === undefined ? current.colleagueInput : colleagueInput === 'inherit' ? undefined : colleagueInput;
+      return { ...(access ? { externalAccess: access } : {}), ...(colleague ? { colleagueInput: colleague } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
     });
     await this.options.onPolicyChanged?.();
     return next;
@@ -361,6 +371,7 @@ export class LarkGroupManager {
         const { rule, reason } = matchGroupRule(config, known);
         group.bots.push({ ...await this.detail(config, owner, chatId, { identity, roles, bot, fact, binding: bindings.get(chatId) }),
           external: groupExternalStatus(config, known, groupOptions.get(chatId) ?? {}),
+          colleagueInput: colleagueInputStatus(config, rule, groupOptions.get(chatId) ?? {}),
           ...(config.groupRules?.length ? { rule: { ...(known?.name ? { chatName: known.name } : {}), ...(rule ? { rule: { id: rule.id, name: rule.name } } : { reason }), fields: [] } } : {}) });
         groups.set(key, group);
       }
@@ -720,9 +731,12 @@ export class LarkGroupManager {
   }
   async resolved(config: StoredLarkConfig, chatId: string, readOnly = false, propagateRefreshErrors = false): Promise<StoredLarkConfig> {
     const effective = await this.resolvedBinding(config, chatId, readOnly, propagateRefreshErrors);
-    if (!config.groupRules?.length) return effective;
-    const { mentionPolicy } = await this.groupRule(config, chatId);
-    return mentionPolicy ? { ...effective, mentionPolicy } : effective;
+    if (!config.groupRules?.length) {
+      const { colleagueInput } = await readGroupOptions(this.repos.config, config.appId, chatId);
+      return colleagueInput ? { ...effective, colleagueInput } : effective;
+    }
+    const { mentionPolicy, colleagueInput } = await this.groupRule(config, chatId);
+    return mentionPolicy || colleagueInput ? { ...effective, ...(mentionPolicy ? { mentionPolicy } : {}), ...(colleagueInput ? { colleagueInput } : {}) } : effective;
   }
   private async resolvedBinding(config: StoredLarkConfig, chatId: string, readOnly: boolean, propagateRefreshErrors: boolean): Promise<StoredLarkConfig> {
     const owner = await this.owner(config.appId);

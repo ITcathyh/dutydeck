@@ -2,8 +2,8 @@
 // 全是纯函数。规则内容不拷进群设置，每次读设置时现算，所以改规则、改群名后立即按新的结果生效。
 
 import {
-  collaborationSettingsSchema, type groupRuleFields, matchesGroupName, participationLevelFields,
-  type CollaborationSettings, type GroupRuleField, type GroupRuleFieldStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
+  collaborationSettingsSchema, type groupRuleSettingFields, matchesGroupName, participationLevelFields,
+  type CollaborationSettings, type ColleagueInputMode, type GroupRuleField, type GroupRuleFieldStatus, type GroupScopeStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
 } from '@dutydeck/shared';
 import { sha256Hex } from '../platform/hash.js';
 import type { LarkChatFacts } from './group-facts.js';
@@ -27,7 +27,7 @@ const limitDefaults = {
 };
 
 /** 本群保存的设置里，这一项是不是和从没设过一样。参与强度有自己的继承标记，不靠取值判断。 */
-export function groupFieldLooksUnset(field: (typeof groupRuleFields)[number], raw: CollaborationSettings): boolean {
+export function groupFieldLooksUnset(field: (typeof groupRuleSettingFields)[number], raw: CollaborationSettings): boolean {
   return field === 'participation' ? false : field === 'instructions' ? !raw.instructions.trim() : raw[field] === limitDefaults[field];
 }
 
@@ -38,10 +38,21 @@ export function ruleFieldStatus(field: GroupRuleField, ruleHas: boolean, groupHa
   return { field, source, ...(ruleHas ? { inRule: true as const } : {}), ...(choice ? { choice } : {}) };
 }
 
+function colleagueInputField(rule: LarkGroupRule | undefined, options: LarkGroupOptions) {
+  const status = ruleFieldStatus('colleagueInput', rule?.colleagueInput !== undefined, options.colleagueInput !== undefined, options);
+  return { status, value: status.source === 'rule' ? rule!.colleagueInput : status.source === 'group' ? options.colleagueInput : undefined };
+}
+/** 任务执行中同事的话在一个群里怎么处理：本群单独的设置，和此刻实际生效的值。 */
+export function colleagueInputStatus(config: Pick<StoredLarkConfig, 'colleagueInput'>, rule: LarkGroupRule | undefined, options: LarkGroupOptions): NonNullable<GroupScopeStatus['colleagueInput']> {
+  return { ...(options.colleagueInput ? { override: options.colleagueInput } : {}), effective: colleagueInputField(rule, options).value ?? config.colleagueInput ?? 'direct' };
+}
+
 export interface AppliedGroupRule {
   settings: CollaborationSettings;
   /** 规则给出参与强度时的唤醒方式，优先于机器人默认。 */
   mentionPolicy?: 'always' | 'topic';
+  /** 任务执行中同事的话：本群或规则给出的值；都没有时跟随机器人。 */
+  colleagueInput?: ColleagueInputMode;
   fields: GroupRuleFieldStatus[];
 }
 
@@ -54,6 +65,7 @@ export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule |
   const instructions = ruleFieldStatus('instructions', rule?.instructions !== undefined, !groupFieldLooksUnset('instructions', raw), options);
   const proactive = ruleFieldStatus('maxProactivePerHour', rule?.maxProactivePerHour !== undefined, !groupFieldLooksUnset('maxProactivePerHour', raw), options);
   const decisions = ruleFieldStatus('maxDecisionsPerHour', rule?.maxDecisionsPerHour !== undefined, !groupFieldLooksUnset('maxDecisionsPerHour', raw), options);
+  const colleague = colleagueInputField(rule, options);
   const levelFields = level.source === 'rule' ? participationLevelFields(rule!.participation!) : undefined;
   return {
     settings: {
@@ -65,7 +77,9 @@ export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule |
       ...(decisions.source === 'rule' ? { maxDecisionsPerHour: rule!.maxDecisionsPerHour! } : {})
     },
     ...(levelFields ? { mentionPolicy: levelFields.mentionPolicy } : {}),
-    fields: [level, instructions, proactive, decisions]
+    ...(colleague.value ? { colleagueInput: colleague.value } : {}),
+    // 这一项只在规则或本群给过值时列出。
+    fields: [level, instructions, proactive, decisions, ...(colleague.status.inRule || colleague.value ? [colleague.status] : [])]
   };
 }
 

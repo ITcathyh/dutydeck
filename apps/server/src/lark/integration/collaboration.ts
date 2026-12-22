@@ -2,7 +2,7 @@ import { allowedHighRiskActor } from '../../policy/high-risk.js';
 import type { ReplyPolish } from '../delivery/reply-polish.js';
 import { CollaborationDelivery } from '../../collaboration/delivery.js';
 import { createHash } from 'node:crypto';
-import { groupRuleFields, type GroupRuleField, canonicalExecutionJson, installationOwnerTaskActor, participationLevelFields, resolveParticipation, RuntimeError, type CollaborationRepository, type CollaborationScope, type ScheduleDelivery, type CollaborationSettings, type UpdateCollaborationSettingsInput, type PolicyAction, type RepositoryBundle, type ToolRiskPolicy } from '@dutydeck/shared';
+import { groupRuleSettingFields, type GroupRuleField, canonicalExecutionJson, installationOwnerTaskActor, participationLevelFields, resolveParticipation, RuntimeError, type CollaborationRepository, type CollaborationScope, type ScheduleDelivery, type CollaborationSettings, type UpdateCollaborationSettingsInput, type PolicyAction, type RepositoryBundle, type ToolRiskPolicy } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { digest } from '@dutydeck/runtime/digest';
 import { CollaborationService, type CollaborationAuthorization } from '../../collaboration/service.js';
@@ -25,6 +25,7 @@ import { updateGroupOptions } from '../groups/management.js';
 import { groupFieldLooksUnset } from '../../bots/group-rules.js';
 import { LarkGroupRuleScenarios } from '../groups/rule-scenarios.js';
 import { MandateCards } from './mandate-cards.js';
+import { readTopicMute } from '../session/topic-mute.js';
 import type { ScenarioRegistry } from '../../plugins/scenario-registry.js';
 
 export interface CollaborationIntegrationOptions {
@@ -73,7 +74,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     getSettings: async scope => effectiveSettings(await stored.collaboration.getSettings(scope)),
     updateSettings: async (scope, patch, actor) => {
       const saved = await stored.collaboration.updateSettings(scope, patch, actor);
-      await ownFields(scope, groupRuleFields.filter(field => patch[field] !== undefined).map(field => ({ field, looksUnset: groupFieldLooksUnset(field, saved) })));
+      await ownFields(scope, groupRuleSettingFields.filter(field => patch[field] !== undefined).map(field => ({ field, looksUnset: groupFieldLooksUnset(field, saved) })));
       return effectiveSettings(saved);
     },
     getDuty: async scope => ruleScenarios.duty(await stored.collaboration.getDuty(scope)),
@@ -179,8 +180,8 @@ export function createCollaborationIntegration(options: CollaborationIntegration
       status: async scope => {
         const config = await readLarkConfig(stored.config, scope.appId, { readOnly: true });
         if (!config) return undefined;
-        const [external, rule] = await Promise.all([groups.externalStatus(config, scope.chatId, { readOnly: true }), stored.collaboration.getDuty(scope).then(duty => ruleScenarios.status(scope, duty))]);
-        return { external, ...(rule ? { rule } : {}) };
+        const [external, colleagueInput, rule] = await Promise.all([groups.externalStatus(config, scope.chatId, { readOnly: true }), groups.colleagueInputStatus(config, scope.chatId), stored.collaboration.getDuty(scope).then(duty => ruleScenarios.status(scope, duty))]);
+        return { external, colleagueInput, ...(rule ? { rule } : {}) };
       },
       requesterUnavailable: async (scope, requester) => {
         await groups.ensureParticipationGroup(scope.appId, scope.chatId);
@@ -292,6 +293,8 @@ export function createCollaborationIntegration(options: CollaborationIntegration
         if (!await validateDelivery(input.scope, delivery, true)) throw new RuntimeError('COLLABORATION_DESTINATION_CONFLICT', '当前结果投递位置不属于授权群。', 403);
         return await deliveries.run(input.scope, input.actionId, async () => {
           await input.claimDispatch();
+          // 静音的话题里不发定时产出。记一个不是消息编号的回执，这一轮按已送达收尾。
+          if (delivery.mode === 'thread' && delivery.rootMessageRef && await readTopicMute(repos.config, input.scope.appId, input.scope.chatId, [delivery.rootMessageRef])) return { receipt: 'topic_muted' };
           // 产出是带暂停/停止按钮的卡片，用户在消息上就能管这个委托。
           const messageId = await mandateCards.deliver({ client: client(config), scope: input.scope, delivery, mandate: input.mandate, text: input.text, idempotencyKey: receipt.idempotencyKey, receiptIdentity: receipt.identity });
           return { receipt: messageId };

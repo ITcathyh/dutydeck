@@ -104,6 +104,19 @@ describe('外部群的每个入口', () => {
     expect(h.prompts).toEqual([]);
   });
 
+  it('开了「发起人采纳后才进入任务」也一样：话不变成建议，已发出的建议卡按钮不执行', async () => {
+    const h = await start({ configPatch: { colleagueInput: 'adopt' } });
+    await mark(h, false);
+    await at(h, 'om_1');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await mark(h, true);
+    await at(h, 'om_2', { senderOpenId: SCENARIO_MEMBER }); await h.settle('om_2');
+    expect(await h.repos.config.list!('lark.suggestions.')).toEqual([]);
+    const value = { dutydeck_suggestion: 'adopt', record: 'a'.repeat(32), item: 'om_2', version: 'x' };
+    expect(await h.coordinator.handleAction(value, SCENARIO_REQUESTER, { chatId: SCENARIO_CHAT, messageId: 'om_card' })).toEqual({ type: 'warning', content: externalGroupDeniedReason });
+    expect(h.prompts).toHaveLength(1);
+  });
+
   it('重启恢复没处理完的消息时同样拒绝，不补一句说明', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dutydeck-external-')); directories.push(directory);
     const h = await start({ directory });

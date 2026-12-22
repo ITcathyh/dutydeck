@@ -1,3 +1,4 @@
+import { setTopicMute } from '../session/topic-mute.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
@@ -1671,6 +1672,19 @@ async function uncertainScheduleDelivery(options: { responseLost?: boolean; thre
   cleanups.push(() => restored.close());
   return { ...f, mandate, action, key, restored };
 }
+
+it.each([[true, 0], [false, 1]])('群协作委托的产出投到话题：话题静音=%s 时发出 %i 条，这一次都按正常结束记', async (muted, sent) => {
+  const f = await fixture();
+  if (muted) await setTopicMute(f.repos.config, scope.appId, scope.chatId, ['om_root'], { muted: true, by: 'ou_alice', at: new Date().toISOString() });
+  const { mandate } = await f.collaboration.service.createMandate(scope, 'ou_alice', { id: 'muted-topic', goal: 'Notify', mode: 'notify', prompt: 'Frozen notification',
+    delivery: { mode: 'thread', chatRef: scope.chatId, rootMessageRef: 'om_root', continuation: 'same_thread' },
+    trigger: { kind: 'interval', everySeconds: 600, anchorAt: f.collaboration.scheduler.options.now!().toISOString() }, timezone: 'UTC' });
+  f.advance(600_000);
+  await f.collaboration.scheduler.tick(); await f.collaboration.scheduler.tick();
+  expect(f.client.reply).toHaveBeenCalledTimes(sent);
+  expect(f.client.send).not.toHaveBeenCalled();
+  expect(await f.repos.scheduleOccurrences.listByDefinition(mandate.scheduleDefinitionId)).toMatchObject([{ state: 'settled' }]);
+});
 
 it.each([false, true])('recovers a durable bound result receipt through a fresh integration without sending twice (thread=%s)', async thread => {
   const f = await uncertainScheduleDelivery({ thread, sending: true });

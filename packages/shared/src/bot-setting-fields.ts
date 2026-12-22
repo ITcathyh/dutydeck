@@ -1,7 +1,7 @@
 import { collaborationParticipationModes, LEGACY_MENTION_POLICY } from './collaboration.js';
 import { riskControlModes } from './configuration-primitives.js';
 import { groupReplyModes, mentionPolicies } from './group-policy.js';
-import { externalGroupAccessModes } from './group-rules.js';
+import { colleagueInputModes, externalGroupAccessModes } from './group-rules.js';
 import type { StoredLarkConfig } from './lark-config.js';
 
 /** Defaults describe stored settings. A sparse field may have a different display default. */
@@ -56,6 +56,7 @@ const settings = {
   defaultGroupParticipation: { kind: 'enum', values: collaborationParticipationModes, default: 'off' },
   externalGroupAccess: { kind: 'enum', values: externalGroupAccessModes, default: 'deny', legacyOptional: true },
   groupRules: 'json',
+  colleagueInput: { kind: 'enum', values: colleagueInputModes, default: 'direct', legacyOptional: true },
   reactionTriggerEmoji: { ...text, contextual: true },
   p2pMode: { kind: 'enum', values: ['chat', 'thread'], default: undefined, displayDefault: 'chat' },
   groupReplyMode: { kind: 'enum', values: groupReplyModes, default: undefined, clearable: 'null' },
