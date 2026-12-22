@@ -179,7 +179,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
     identityPreflight: { repositories: repos, authorize: foundationManagementAuthorizer, probe: identityPreflightProbe, now: options.identityPreflight?.now },
     schedule: { repositories: repos, authorize: foundationManagementAuthorizer, uiEntryReady: true, collaborationExecutorWired: true },
     workItemTools: { runtime, work: workItems, tools: agentTools, delegations },
-    agentRequests: { runtime, activeRiskApproval: (id, taskId, attempt) => runtime.isRiskApprovalActive(id, taskId, attempt), tools: agentTools, automation, automatedTask: isAutomatedTask, prepareDelivery: automationIntegration.prepareTaskDelivery, sendConfirmation: automationIntegration.sendScheduleRequest },
+    agentRequests: { runtime, activeRiskApproval: (id, taskId, attempt) => runtime.isRiskApprovalActive(id, taskId, attempt), tools: agentTools, automation, automatedTask: isAutomatedTask, prepareDelivery: automationIntegration.prepareTaskDelivery, sendConfirmation: automationIntegration.sendScheduleRequest, sendTransfer: automationIntegration.sendScheduleTransfer },
     // 与 coordinator 的记忆存储同一个 configs 仓库（listener 的 workflowStore 就是 repos.config）。
     memoryTools: { tools: agentTools, store: memoryStore, runtime },
     memoryManagement: {

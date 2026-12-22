@@ -1,6 +1,8 @@
 import { AutomationScheduler } from './scheduler.js';
 import { scheduleKey, type SessionAutomationServiceOptions } from './store.js';
+import type { AutomationInboundMessage, AutomationWaits } from './waits.js';
 import {
+  readStoredSessionSchedule,
   sessionScheduleSchema,
   type AutomationHistoryPage,
   type AutomationRunDetail,
@@ -18,6 +20,7 @@ import {
   type SessionSchedule,
   type SubscribeCiInput,
   type TaskRecord,
+  type ScheduleTransferInput,
   type UpdateSessionScheduleInput
 } from '@dutydeck/shared';
 
@@ -148,6 +151,35 @@ export class SessionAutomationService {
 
   subscribeCi(sessionId: string, rawInput: SubscribeCiInput, actorId?: string): Promise<PublicCiSubscription> {
     return this.scheduler.ci.subscribeCi(sessionId, rawInput, actorId);
+  }
+
+  /** 归本群的计划，不限话题。 */
+  listGroupSchedules(sessionId: string, actorId?: string): Promise<PublicSessionSchedule[]> {
+    return this.scheduler.store.listGroupSchedules(sessionId, actorId);
+  }
+
+  isGroupSchedule(scheduleId: string): Promise<boolean> {
+    return this.scheduler.ownership.isGroup(scheduleId);
+  }
+
+  async proposeTransfer(sessionId: string, id: string, input: ScheduleTransferInput, actorId: string): Promise<PublicSessionSchedule> {
+    await this.scheduler.ownership.propose(id, input, actorId);
+    return this.scheduler.store.getScheduleDefinition(sessionId, id, actorId);
+  }
+
+  /** 当事人身份由归属记录核对，所以一并返回计划：接手方此刻可能还没有按旧归属查看它的权限。 */
+  async decideTransfer(id: string, transferId: string, actorId: string, approve: boolean) {
+    const result = await this.scheduler.ownership.decide(id, transferId, actorId, approve);
+    return { result, schedule: await this.scheduler.store.publish((await this.scheduler.store.getRecord(scheduleKey(id), readStoredSessionSchedule))!.value) };
+  }
+
+  /** 会话里收到一条消息：命中等待时登记，不影响消息本身的处理。 */
+  observeMessage(message: AutomationInboundMessage): Promise<void> {
+    return this.scheduler.waits.observeMessage(message);
+  }
+
+  observeCiEvent(...args: Parameters<AutomationWaits['observeCiEvent']>): Promise<void> {
+    return this.scheduler.waits.observeCiEvent(...args);
   }
 
   cancelCi(sessionId: string, id: string, rawInput: { expectedRevision: number }, actorId?: string): Promise<PublicCiSubscription> {

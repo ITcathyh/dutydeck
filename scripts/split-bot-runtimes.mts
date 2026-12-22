@@ -149,6 +149,12 @@ export function inspect(db: DatabaseSync, database: string) {
       // The notice has no session ID; reuse the occurrence's full ownership checks.
       if (config.has(key)) return resolveConfig({ key, value: config.get(key) });
     }
+    // A schedule's wait and ownership records follow the schedule and its full ownership checks.
+    const companion = k.match(/^session_automation\/(?:wait|ownership)\/([^/]+)$/);
+    if (companion && value?.version === 1 && value.scheduleId === companion[1]) {
+      const key = `session_automation/schedule/${companion[1]}`;
+      if (config.has(key)) return resolveConfig({ key, value: config.get(key) });
+    }
     if (definition.ownerInKey) {
       const suffix = k.slice(definition.prefix.length);
       const delimiter = definition.prefix.slice(-1);

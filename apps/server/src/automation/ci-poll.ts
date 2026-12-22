@@ -19,7 +19,7 @@ import {
   type SubscribeCiInput,
   type TaskRequestV1
 } from '@dutydeck/shared';
-import { ciProviderLabel, CiProviderRegistry, resolveCiHead, type CiHead } from '../ci/providers.js';
+import { changeRequestLabel, ciProviderLabel, CiProviderRegistry, resolveCiHead, type CiHead } from '../ci/providers.js';
 import {
   CI_BINDING_GENERATION,
   ciKey,
@@ -94,6 +94,40 @@ export class AutomationCiPoll {
   /** 只在能查询构建状态的提供方里按 origin 匹配。 */
   ciHead(cwd: string, providerId?: string) {
     return resolveCiHead(cwd, this.providers, providerId, provider => typeof provider.getPipelineStatus === 'function');
+  }
+
+  /** 等 CI：能查询的和只推送结果的提供方都行，后者断线期间的结果补查不到。 */
+  waitHead(cwd: string) {
+    return resolveCiHead(cwd, this.providers, undefined, provider => typeof provider.getPipelineStatus === 'function' || Boolean(provider.webhook));
+  }
+
+  /** 等哪个合并请求：给了编号或链接就用它（必须属于当前仓库），否则用本会话正在跟进的那个。 */
+  async waitPullRequest(session: Session, reference?: string) {
+    const head = await resolveCiHead(session.cwd, this.providers, undefined, provider => typeof provider.getPullRequest === 'function' || Boolean(provider.webhook));
+    let number = Number(/^[#!]?(\d{1,9})$/.exec(reference ?? '')?.[1]);
+    if (reference && !number) {
+      let url: URL | undefined;
+      try { url = new URL(reference); } catch { url = undefined; }
+      const path = url?.pathname.toLowerCase() ?? '';
+      if (path.startsWith(`/${head.repository.slug.toLowerCase()}/`)) number = Number(/\/(\d{1,9})(?:\/|$)/.exec(path.slice(head.repository.slug.length + 1))?.[1]);
+      if (!number) throw new RuntimeError('SCHEDULE_WAIT_PR_INVALID', '合并请求要写编号，或当前仓库里的链接', 400);
+    }
+    if (!reference) {
+      const followed = (await this.automation.options.pullRequests?.listBySession(session.id) ?? []).filter(item => item.pullRequest && item.repository.toLowerCase() === head.repository.slug.toLowerCase());
+      number = (followed.filter(item => item.status === 'open').at(-1) ?? followed.at(-1))?.pullRequest?.number ?? NaN;
+      if (!number) throw new RuntimeError('SCHEDULE_WAIT_PR_REQUIRED', '本会话没有正在跟进的合并请求，请写明编号或链接', 400);
+    }
+    const polling = typeof head.provider.getPullRequest === 'function';
+    return { provider: head.provider.id, repository: head.repository, number, label: changeRequestLabel(head.provider, number), polling,
+      state: polling ? await this.pullRequestState(head.provider.id, head.repository, number) : undefined };
+  }
+
+  async pullRequestState(providerId: string, repository: CiRepository, number: number) {
+    const provider = this.providers.get(providerId);
+    if (typeof provider?.getPullRequest !== 'function') throw new RuntimeError('CI_PROVIDER_UNAVAILABLE', `CI 插件提供方 ${providerId} 没有加载`, 409);
+    const { state } = await provider.getPullRequest(repository, number);
+    if (!['open', 'merged', 'closed'].includes(state)) throw new RuntimeError('CI_PROVIDER_RESPONSE_INVALID', 'CI 提供方返回的合并请求状态不正确', 502);
+    return state;
   }
 
   async ciCondition(session: Session, input: { kind: 'ci_new_failure'; provider?: string; workflow?: string }) {

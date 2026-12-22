@@ -4,6 +4,7 @@ import { parseLarkSourceId, timeLoop } from '@dutydeck/shared';
 import { WorkItemService, readWorkItemStatus } from '../work/work-items.js';
 import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
 import { SessionAutomationService } from '../automation/session-automation.js';
+import type { LeaderDelegationService } from '../work/leader-delegation.js';
 import { CiWebhookService } from '../ci/webhook.js';
 import { PullRequestService } from '../ci/pull-requests.js';
 import { CiProviderRegistry } from '../ci/providers.js';
@@ -16,6 +17,7 @@ export function composeAutomation({ repos, env, log, lifecycle, channel }: Compo
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
   pluginHost: PluginHost | undefined, pluginWiring: ReturnType<typeof wirePlugins> | undefined, ports: {
     workItems(): WorkItemService;
+    delegations(): Pick<LeaderDelegationService, 'parentForSession'>;
     awaitingAnswer(id: string): boolean;
     mandateCards: NonNullable<SessionAutomationService['mandateCards']>;
   }) {
@@ -40,9 +42,14 @@ export function composeAutomation({ repos, env, log, lifecycle, channel }: Compo
       return appId ? (await readLarkConfig(repos.config, appId))?.verificationCommand?.trim() || undefined : undefined;
     },
     log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } });
-  const ciWebhook = ciProviders.list().some(({ provider }) => provider.webhook) ? new CiWebhookService({ repositories: repos, runtime, providers: ciProviders, onEvent: (providerId, event) => pullRequests.onWebhookEvent(providerId, event),
+  const ciWebhook = ciProviders.list().some(({ provider }) => provider.webhook) ? new CiWebhookService({ repositories: repos, runtime, providers: ciProviders, onEvent: async (providerId, event) => {
+      await automation.observeCiEvent(providerId, event);
+      return pullRequests.onWebhookEvent(providerId, event);
+    },
     prepareDelivery: automationIntegration.prepareDelivery, notify: notifyCi, log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } }) : undefined;
   const automation = new SessionAutomationService({ repositories: repos, runtime, ...automationIntegration, ciProviders, pullRequests, ...(ciWebhook ? { ciWebhook } : {}),
+    waitSources: { ...automationIntegration.waitSources,
+      parentSession: async id => (await ports.workItems().parentForSession(id) ?? await ports.delegations().parentForSession(id))?.parentSessionId },
     // 工作项服务与提问代理在下方创建；这里只在运行时调用。
     awaitingHuman: sessionId => runtime.getPendingPermissions(sessionId).length > 0 || ports.awaitingAnswer(sessionId),
     workTemplates: {

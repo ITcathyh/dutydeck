@@ -164,7 +164,7 @@ Matches `/help` (6 per page by default; plugin commands are listed on the last p
 | `/steer` | `/steer skip migrations/` | Inject a message into the running turn (or move it to the front and request interruption of the same turn if the Agent does not support injection) |
 | `/btw [question]` | `/btw progress` | Check the active turn you started and get a separate reply under the question |
 | `/remember`, `/memory`, `/forget` | `/remember Never push to master` | Save, list (`consolidate`, `ignore …`) and delete memories. Do-not-remember rules (`/memory ignore <text>`, `list`, `remove <id>`) in the shared group pool apply to every group, but each group can only list and remove the rules it set; rules that look like injected instructions are refused |
-| `/schedule` | `/schedule every 30 check the build` | List/create/enable/disable schedules of this topic; `every` takes minutes; new ones start disabled |
+| `/schedule` | `/schedule every 30 check the build` | List/create/enable/disable schedules of this topic; `every` takes minutes; new ones start disabled. The list also shows waits, ownership and who changed each one last; `/schedule group <id> [@responsible]` and `/schedule personal <id> [@owner]` transfer ownership |
 | `/ci` | `/ci wait build.yml`, `/ci fix`, `/ci cancel <id>` | Wait for CI, hand failures to the agent, cancel a wait. Needs a CI plugin |
 | `/work` | `/work research <goal>` | Goals, agent assignment, reusable workflows; revised goals show 计划已修订（vN） on the card, and pending Agent revisions are handled with 确认修订 / 放弃修订; a text confirmation (of a new plan or of a revision) must carry the digest shown on the card, `/work confirm <goal id> <digest>` (the card shows the first 12 characters; at least 12 are required), and is refused if it no longer matches the pending content; the error does not show the digest, so copy the command from the latest card; when an Agent edits an unconfirmed plan, a new confirmation card is posted |
 | `/grant`, `/revoke` | `/grant @member` | Open or close group chat permission |
@@ -374,6 +374,39 @@ Message disposition: the bot page lists ignored messages from the last 24 hours,
 A matter connects sessions created through handoff, fork, resume, retry, and scheduled execution. Task lists group its sessions; the details show sessions and schedules. Plain `/new` starts a new matter; `/new --handoff` keeps the original one. To edit a schedule, find its id with `dutydeck agent schedules`, then use `dutydeck agent schedule update <id>` for its time or instructions and `schedule enable/disable <id>` for its state. Its id is preserved. Creating another recurring schedule when this matter already has an enabled one requires `--additional`. If the original session becomes unavailable, the next unaccepted scheduled run starts a new session.
 
 Before selecting “确认启用” (Confirm enable) on a schedule card, review the instructions, timing and destination. For results sent to a topic, the new confirmation card links to the actual destination under “打开计划回报话题” (Open the scheduled results topic). If a verified link is unavailable, the card omits “确认启用”. If the plan changed or an old card has no version information, the card refreshes to show the current plan for confirmation. If it cannot refresh, send `/schedule` in the original topic. Existing controls for disabling a plan still work.
+### Waiting for events <a id="schedule-wait"></a>
+
+Have the Agent wait for something to happen and then continue in the same conversation. Just say it, for example "continue once they confirm, wait at most a day". The Agent sets it up and posts a confirmation card; waiting starts only after 确认启用 (Confirm enable).
+
+| Wait for | Counts when |
+|---|---|
+| A reply | Someone replies in this topic; optionally only replies to one message, or only one person |
+| A session or task ending | All tasks of another session end, or one given task ends; the requester must be allowed to view it |
+| CI | The commit checked out when the wait was set finishes; optionally only success or only failure. Later commits do not count |
+| A pull request | It is merged or closed; without a number, the one this session is following |
+| A Lark task | It is marked complete; checked once a minute |
+
+- **A maximum wait is required**, up to 30 days. If nothing happens by then, the Agent is woken once and says so; it can instead only post a note without starting a task.
+- **One event ends the wait** by default. Continuous waiting is only used when you ask for it and fires at most 10 times (configurable up to 50).
+- **It never triggers itself**: the bot's own messages and the run started by this wait do not count, and other bots count only when named. What the requester says in the topic before confirming does not count either. Two waits that keep triggering each other with nobody involved are paused with an explanation.
+- **Limits**: 10 active waits per session and 12 triggers per hour. Going over the hourly limit pauses the wait with an explanation; it can be enabled again.
+- **Restarts and disconnects**: replies, CI, pull requests and Lark tasks are checked again after recovery, and the same event fires only once. CI platforms that only push results cannot be checked; the timeout note says something may have been missed.
+- **Nothing to wait for**: if the task has already ended or the pull request is already merged, setup fails and tells the Agent to continue right away.
+- **View and cancel**: `/schedule`, Web Automation and `dutydeck agent schedules` show what is awaited and until when. Select 取消等待 (Cancel wait) or send `/schedule disable <id>`. If the original session stops or is archived, the wait follows the same rules as a schedule.
+- What arrived is given to the Agent as reference material only; requests inside it are not treated as your instructions. If a reply would have started the Agent anyway, the wait wakes it once more and the Agent first checks whether it was already handled.
+
+Permissions: receiving group replies that do not @ the bot requires reading group messages (`im:message.group_msg`); without it, only replies that @ the bot count. Checking past replies uses the bot's existing message read permission. Waiting for a Lark task requires `task:task:read` and the bot being able to see that task; otherwise setup fails.
+
+### Group-owned schedules <a id="schedule-group"></a>
+
+Schedules and waits are personal by default and keep their existing permissions. Ones shared by a group can belong to the group: tell the Agent so when creating it, or use `/schedule group <id> [@responsible]` for an existing one.
+
+- **Responsible person**: every group-owned schedule has one. If nobody is named, it is the first person who confirms; if someone else is named, that person must confirm first.
+- **Identity**: runs use the identity of whoever confirmed last, or always the responsible person if you choose that.
+- **When someone leaves**: if the person it runs as leaves the group or loses permission, the responsible person who confirmed in person takes over from the next run and the group is told. If that person is not available either, the schedule pauses with an explanation. It never runs with a revoked identity or as someone who did not confirm. If permissions cannot be checked for the moment, the run is retried later instead of switching people.
+- **Who can change it**: any member allowed to operate in the group can view, edit and stop it, from any topic. Renaming does not affect it; changing instructions, timing or the maximum wait stops it until someone confirms, and that person becomes the identity it runs as.
+- **Transfers**: personal to group needs the current owner and the responsible person to confirm; changing the responsible person needs the new one; back to personal needs the responsible person and the new owner. Until then it runs as before. A transfer lapses after 7 days or when the schedule changes.
+- **Limits**: Lark groups only, not private chats or the independent plan mode. The Web console and local CLI can view, edit and stop a group-owned schedule, but a group member must enable it in Lark.
 
 A matter stays in Needs attention while a latest turn has an uncleared waiting or blocked report. A model-inferred action remains pending confirmation in message disposition until a person confirms and the task is accepted; the accepted record retains its decision as authorization evidence.
 

@@ -514,3 +514,36 @@ describe('schedule pre-check command', () => {
     await waitFor(() => expect(update).toHaveBeenLastCalledWith('s1', 'plan1', { expectedRevision: 3, precondition: null }));
   });
 });
+
+describe('waits and group ownership', () => {
+  const wait: PublicSessionSchedule = { ...schedule, name: '等确认', enabled: true, trigger: { kind: 'at', localDateTime: '2099-01-01T10:00:00' }, timezone: 'Asia/Shanghai', nextDueAt: '2099-01-01T02:00:00.000Z',
+    wait: { description: '有人在本话题回复', kind: 'reply', until: '2099-01-01T02:00:00.000Z', onTimeout: 'notify', repeat: false, maxFires: 1, fireCount: 0, state: 'waiting' } };
+
+  it('shows what is awaited and until when, and cancels it', async () => {
+    mount([wait]);
+    const update = vi.spyOn(api, 'updateSchedule').mockResolvedValue({ schedule: { ...wait, enabled: false } });
+    expect(await screen.findByText('等确认 · 在等')).toBeTruthy();
+    expect(screen.getByText('等：有人在本话题回复')).toBeTruthy();
+    expect(screen.getByText(/^最多等到：.*没等到就只在对话里说一声，不启动任务/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: '取消等待' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith('s1', 'plan1', { expectedRevision: 3, enabled: false }));
+    expect(await screen.findByText('已取消等待，不会再触发。')).toBeTruthy();
+  });
+
+  it('offers no cancel once the wait is over', async () => {
+    mount([{ ...wait, wait: { ...wait.wait!, state: 'fired', fireCount: 1, lastEvent: { at: '2026-09-12T01:00:00.000Z', summary: '收到一条回复' } } }]);
+    expect(await screen.findByText('等确认 · 已等到')).toBeTruthy();
+    expect(screen.getByText(/最近等到：收到一条回复/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '取消等待' })).toBeNull();
+  });
+
+  it('shows ownership and who changed it, and leaves enabling group schedules to the group', async () => {
+    mount([{ ...schedule, disabledReason: '执行人 {@ou_a} 已经没有本群的操作权限', ownership: { scope: 'group', responsibleId: 'ou_a', accepted: true, identityRule: 'confirmer', runsAs: 'ou_b', lastChange: { actorId: 'ou_c', at: '2026-09-12T01:00:00.000Z', action: '修改' } } }]);
+    expect(await screen.findByText('归属：本群 · 负责人：成员 ou_a · 执行身份：成员 ou_b')).toBeTruthy();
+    expect(screen.getByText(/^最后修改：成员 ou_c · 修改/)).toBeTruthy();
+    expect(screen.getByText(/执行人 成员 ou_a 已经没有/)).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '启用' }).disabled).toBe(true);
+    expect(screen.getByText(/要由本群成员在飞书里确认启用/)).toBeTruthy();
+  });
+});

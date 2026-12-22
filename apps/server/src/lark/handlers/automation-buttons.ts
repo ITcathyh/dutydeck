@@ -1,5 +1,5 @@
 import { RuntimeError, parseLarkSourceId } from '@dutydeck/shared';
-import { scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion, type LarkScheduleTarget } from '../cards/schedule-command.js';
+import { scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion, scheduleTransferCard, type LarkScheduleTarget } from '../cards/schedule-command.js';
 import { sha256Hex } from '../../platform/hash.js';
 import { readLarkConfig } from '../../bots/config.js';
 import type { CallbackHandler } from './button-context.js';
@@ -37,8 +37,10 @@ export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorO
 
   const config = await readLarkConfig(ctx.store, appId);
   if (!config?.listening) return { type: 'warning', content: '机器人已停用，无法执行此操作。' };
-  if (!await ctx.isOperatorAllowed(config, operatorOpenId, context.chatId, scheduleRecord.sessionId)
-    || enabling && !await ctx.currentAccess(config, context.chatId, origin.chatType ?? 'group', operatorOpenId, 'task.view_result', scheduleRecord.sessionId)) {
+  // 归本群的计划看能不能在本群操作，不看来源任务是谁发起的。
+  const accessSession = await automation.isGroupSchedule(scheduleId) ? undefined : scheduleRecord.sessionId;
+  if (!await ctx.isOperatorAllowed(config, operatorOpenId, context.chatId, accessSession)
+    || enabling && !await ctx.currentAccess(config, context.chatId, origin.chatType ?? 'group', operatorOpenId, 'task.view_result', accessSession)) {
     return { type: 'warning', content: '当前账号没有操作此任务的权限。' };
   }
   const { sessionId } = scheduleRecord;
@@ -105,6 +107,24 @@ export const scheduleToggle: CallbackHandler = async (ctx, { workflow, operatorO
     }
     return { type: 'warning', content: error instanceof Error ? error.message : String(error) };
   }
+};
+
+/** 归属转移的确认：是不是当事人、此刻有没有权限，都由归属记录核对。 */
+export const scheduleTransfer: CallbackHandler = async (ctx, { workflow, operatorOpenId, context, key }) => {
+  const scheduleId = workflow[key] as string;
+  const automation = ctx.automation;
+  const { transfer, decision } = workflow;
+  if (!automation || !operatorOpenId || !context?.chatId || !ctx.reconcileConfig || typeof transfer !== 'string' || decision !== 'approve' && decision !== 'reject') return { type: 'error', content: '卡片已失效，请重新发起转移。' };
+  const schedule = await automation.getSchedule(scheduleId);
+  const origin = parseLarkSourceId(schedule && (await ctx.runtime.getSession(schedule.sessionId))?.sourceId);
+  if (!schedule || origin.appId !== ctx.reconcileConfig.appId || origin.chatId !== context.chatId) return { type: 'warning', content: '这张卡不属于这个计划。' };
+  if (!(await readLarkConfig(ctx.store, ctx.reconcileConfig.appId))?.listening) return { type: 'warning', content: '机器人已停用，无法执行此操作。' };
+  try {
+    const { result, schedule: current } = await automation.decideTransfer(scheduleId, transfer, operatorOpenId, decision === 'approve');
+    if (context.messageId) void ctx.service.update({ messageId: context.messageId, ...scheduleTransferCard(current, result === 'waiting' ? undefined : result) })
+      .catch(error => ctx.log.warn({ error, scheduleId }, '归属转移的确认卡未能更新'));
+    return { type: 'success', content: { done: '双方都已确认，转移生效。', waiting: '已记录你的确认，还差另一方确认。', rejected: '已取消这次转移，归属没有变。' }[result] };
+  } catch (error) { return { type: 'warning', content: error instanceof Error ? error.message : String(error) }; }
 };
 
 export const ciFix: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {

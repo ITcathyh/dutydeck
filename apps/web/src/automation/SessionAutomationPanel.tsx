@@ -2,7 +2,7 @@ import { formatLocalDateTime, formatZhDateTime24h } from '../lib/format-time';
 import { automationQuery, ciProvidersQuery, queryKeys, workTemplatesQuery } from '../queries';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { previewSessionSchedule, resolveScheduleDeadline, SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS, SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS, type AutomationDeliveryTarget, type PublicSchedulePrecondition, type CreateSessionScheduleInput, type UpdateSessionScheduleInput, type PublicSessionSchedule as SessionSchedule } from '@dutydeck/shared';
+import { previewSessionSchedule, renderScheduleMentions, resolveScheduleDeadline, SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS, SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS, type AutomationDeliveryTarget, type PublicSchedulePrecondition, type CreateSessionScheduleInput, type UpdateSessionScheduleInput, type PublicSessionSchedule as SessionSchedule } from '@dutydeck/shared';
 import { api, ApiError, type Session } from '../api';
 import { requestId } from '../lib/request-id';
 import { PlanHistory, automationTime } from './AutomationHistory';
@@ -12,7 +12,7 @@ import { Banner, Button, Field, Input, Select, Spinner, Textarea, Dialog } from 
 import { isSessionActionDisabled } from '../sessions/status';
 
 const ciLabels: Record<string, string> = { waiting: '等待构建', dispatching: '提交续作中', accepted: '已提交续作', completed: '续作已结束', cancelled: '已取消', expired: '已过期', stale_head: '提交已变化，等待停止', session_inactive: '会话已结束', revoked: '权限已撤销', error: '查询失败' };
-import { occurrenceRunLabel, runStateLabels } from './automation-display';
+import { disabledReasonText, occurrenceRunLabel, scheduleOwnershipLines, scheduleStateLabel, scheduleWaitLines, waitEnded } from './automation-display';
 export { runLabels } from './automation-display';
 
 /** UTC 时间换成指定时区的 datetime-local 输入值。 */
@@ -23,6 +23,7 @@ function localInputValue(value: string, timezone: string) {
 
 export function scheduleFollowUp(item: SessionSchedule): string[] {
   return [
+    ...scheduleWaitLines(item).slice(1), ...scheduleOwnershipLines(item),
     ...(item.workTemplate ? [`每次启动工作项模板 ${item.workTemplate.id}（版本 ${item.workTemplate.version}），以执行指令为目标`] : []),
     ...(item.completionCondition ? [`直到：${item.completionCondition}（达成后由 Agent 停用）`] : []),
     ...(item.deadlineAt ? [`截止：${automationTime(item.deadlineAt, item.timezone)}（到点仍未确认完成就自动停用并告知）`] : [])
@@ -47,12 +48,14 @@ function PreconditionDetails({ precondition, timezone }: { precondition: PublicS
 }
 
 export function scheduleNextExecution(item: SessionSchedule): string {
+  if (item.wait) return scheduleWaitLines(item)[0]!;
   if (!item.enabled) return '未启用，暂无下一次执行';
   if (!item.nextDueAt) return '无下一次执行';
   return `${new Date(item.nextDueAt).getTime() < Date.now() ? '原定执行（已逾期，等待处理）' : '下一次执行'}：${formatZhDateTime24h(item.nextDueAt, item.timezone)} · ${item.timezone}`;
 }
 
 export function scheduleRule(item: SessionSchedule): string {
+  if (item.wait) return `等：${renderScheduleMentions(item.wait.description)}`;
   const trigger = item.trigger;
   if (trigger.kind === 'at') return `仅一次 · ${trigger.localDateTime.replace('T', ' ')} · ${item.timezone}`;
   if (trigger.kind === 'interval') return `每 ${trigger.everySeconds / 60} 分钟 · ${item.timezone}`;
@@ -125,7 +128,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
   const providerName = (id?: string) => providers.data?.providers.find(item => item.id === id)?.displayName ?? id ?? 'CI';
   const subscribe = useMutation({ mutationFn: () => api.subscribeCi(session.id, { ...(workflow.trim() ? { workflow: workflow.trim() } : {}), ...(ciPrompt.trim() ? { prompt: ciPrompt.trim() } : {}), ttlSeconds: ttlHours * 3600 }), onSuccess: result => { setNotice(`已开始等待当前提交的 ${providerName(result.subscription.provider)}；续作开始前可取消等待。`); refresh(); } });
   const cancel = useMutation({ mutationFn: (input: { id: string; revision: number }) => api.cancelCi(session.id, input.id, input.revision), onSettled: refresh });
-  const toggle = useMutation({ mutationFn: (item: SessionSchedule) => api.updateSchedule(item.sessionId, item.id, { expectedRevision: item.revision, enabled: !item.enabled }), onSuccess: async (_result, item) => { await refresh(); setEnabling(undefined); setNotice(item.enabled ? '计划已停用，已保留内容与触发记录，可随时重新启用。' : '计划已启用。'); }, onError: refresh });
+  const toggle = useMutation({ mutationFn: (item: SessionSchedule) => api.updateSchedule(item.sessionId, item.id, { expectedRevision: item.revision, enabled: !item.enabled }), onSuccess: async (_result, item) => { await refresh(); setEnabling(undefined); setNotice(item.enabled ? item.wait ? '已取消等待，不会再触发。' : '计划已停用，已保留内容与触发记录，可随时重新启用。' : '计划已启用。'); }, onError: refresh });
   const run = useMutation({ mutationFn: (item: SessionSchedule) => {
     let request = runRequests.current.get(item.id);
     if (!request) { request = { expectedRevision: item.revision, idempotencyKey: requestId() }; runRequests.current.set(item.id, request); }
@@ -161,7 +164,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
     if (input.prompt !== editing.prompt) patch.prompt = input.prompt;
     if (input.timezone !== editing.timezone) patch.timezone = input.timezone;
     if (JSON.stringify(input.trigger) !== JSON.stringify(editing.trigger)) patch.trigger = input.trigger;
-    if (condition !== editing.condition.kind || condition === 'ci_new_failure' && conditionWorkflow.trim() !== (editing.condition.kind === 'ci_new_failure' ? editing.condition.workflow ?? '' : '')) patch.condition = input.condition;
+    if (condition !== editing.condition.kind || condition === 'ci_new_failure' && conditionWorkflow.trim() !== (editing.condition.kind === 'ci_new_failure' ? editing.condition.workflow ?? '' : '')) patch.condition = input.condition as UpdateSessionScheduleInput['condition'];
     if (misfirePolicy !== (editing.misfirePolicy ?? 'coalesce')) patch.misfirePolicy = misfirePolicy;
     if (input.maxLatenessSeconds !== editing.maxLatenessSeconds) patch.maxLatenessSeconds = input.maxLatenessSeconds ?? null;
     if (mode !== (editing.mode ?? 'session') && mode !== 'independent') patch.mode = mode;
@@ -171,7 +174,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
     const savedCheck = data?.preconditions?.[editing.id];
     if (input.precondition?.command !== savedCheck?.command || input.precondition && input.precondition.timeoutSeconds !== savedCheck?.timeoutSeconds) patch.precondition = input.precondition ?? null;
     return Object.keys(patch).length === 1 ? Promise.resolve({ schedule: editing }) : api.updateSchedule(editing.sessionId, editing.id, patch);
-  }, onSuccess: async () => { await refresh(); setNotice(editing ? '计划已更新。' : '计划已保存，点击「启用」后才会运行。'); setEditing(undefined); setName(''); setPrompt(''); setUntil(''); setDeadline(''); setTemplate(''); setCheckCommand(''); setCheckTimeout(String(SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS)); }, onError: refresh });
+  }, onSuccess: async () => { await refresh(); setNotice(editing ? editing.ownership?.scope === 'group' ? '计划已更新。改了执行内容时会先停下，由本群成员在飞书里确认后继续。' : '计划已更新。' : '计划已保存，点击「启用」后才会运行。'); setEditing(undefined); setName(''); setPrompt(''); setUntil(''); setDeadline(''); setTemplate(''); setCheckCommand(''); setCheckTimeout(String(SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS)); }, onError: refresh });
   const edit = (item: SessionSchedule) => {
     setMode(item.mode ?? 'session'); setMisfirePolicy(item.misfirePolicy ?? 'coalesce'); setLatenessMinutes(item.maxLatenessSeconds ? String(item.maxLatenessSeconds / 60) : '');
     setEditing(item); setName(item.name); setPrompt(item.prompt); setTimezone(item.timezone); setKind(item.trigger.kind); setCondition(item.condition.kind);
@@ -187,7 +190,8 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
   useEffect(() => {
     if (!initialScheduleId || openedSchedule.current === initialScheduleId) return;
     const item = data?.schedules.find(item => item.id === initialScheduleId);
-    if (item) { edit(item); openedSchedule.current = initialScheduleId; }
+    // 等待没有可在这里改的触发规则，只展示。
+    if (item) { if (!item.wait) edit(item); openedSchedule.current = initialScheduleId; }
   }, [initialScheduleId, data]);
   let preview = '';
   try { const input = buildInput(); const next = previewSessionSchedule({ ...input, id: editing?.id ?? 'preview' }, new Date()); preview = next ? automationTime(next.scheduledForUtc, timezone) : '没有后续时点'; } catch { preview = '填写完整有效的时间规则后显示预览'; }
@@ -249,20 +253,21 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
       </form>
     </details>}
     {data?.schedules.map(item => <div key={item.id} className="rounded-lg border border-default p-3 text-caption">
-      <div className="flex flex-wrap items-center justify-between gap-2"><strong>{item.name} · {data.runStates?.[item.id] ? runStateLabels[data.runStates[item.id]!] : item.enabled ? '已启用' : '已停用'}</strong>{data && <div className="flex flex-wrap gap-2">{canManageSchedule(item) && <><Button disabled={run.isPending} onClick={() => run.mutate(item)}>立即执行</Button><Button onClick={() => edit(item)}>编辑</Button></>}<Button disabled={toggle.isPending || (!item.enabled && !canManageSchedule(item))} onClick={() => { toggle.reset(); if (item.enabled) toggle.mutate(item); else setEnabling(item); }}>{item.enabled ? '停用' : '启用'}</Button><Button variant="danger" onClick={() => { remove.reset(); setDeleting(item); }}>删除</Button></div>}</div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><strong>{item.name} · {scheduleStateLabel(item, data.runStates?.[item.id])}</strong>{data && <div className="flex flex-wrap gap-2">{canManageSchedule(item) && <><Button disabled={run.isPending} onClick={() => run.mutate(item)}>立即执行</Button>{!item.wait && <Button onClick={() => edit(item)}>编辑</Button>}</>}{!waitEnded(item) && <Button disabled={toggle.isPending || (!item.enabled && (!canManageSchedule(item) || item.ownership?.scope === 'group'))} onClick={() => { toggle.reset(); if (item.enabled) toggle.mutate(item); else setEnabling(item); }}>{item.enabled ? item.wait ? '取消等待' : '停用' : '启用'}</Button>}<Button variant="danger" onClick={() => { remove.reset(); setDeleting(item); }}>删除</Button></div>}</div>
       <details className="mt-2"><summary className="cursor-pointer">执行指令与上下文</summary><p className="whitespace-pre-wrap break-words text-body text-secondary">{item.prompt}</p><p className="break-all text-subtle">{item.mode === 'independent' ? `独立计划 · 仅显式指令 · ${item.executionContext?.agentId ?? session.agentId} · ${item.executionContext?.cwd ?? '目录待核实'} · 协调范围：当前实例数据库` : item.mode === 'fresh' ? `每次新会话 · 不带聊天历史 · ${item.executionContext?.agentId ?? session.agentId} · ${item.executionContext?.cwd ?? session.cwd}` : `沿用任务上下文 · ${session.cwd}`}</p></details>
-      <p className="mt-2 text-secondary">{scheduleRule(item)}</p>
+      <p className="mt-2 break-words text-secondary">{scheduleRule(item)}</p>
+      {item.ownership?.scope === 'group' && !item.enabled && !waitEnded(item) && <p className="text-warning">归本群的计划要由本群成员在飞书里确认启用：发送 /schedule enable {item.id}</p>}
       {scheduleFollowUp(item).map(line => <p key={line} className="break-words text-secondary">{line}</p>)}
-      <details className="mt-1 text-subtle"><summary className="cursor-pointer">精确规则与执行条件</summary><p className="mt-1 break-all">{item.trigger.kind === 'cron' ? item.trigger.expression : item.trigger.kind === 'interval' ? `每 ${item.trigger.everySeconds} 秒，自 ${item.trigger.anchorAt} 起` : item.trigger.localDateTime}</p><p>{item.condition.kind === 'always' ? '每次到期执行' : `CI 新失败 · ${item.condition.provider}${item.condition.workflow ? ` · ${item.condition.workflow}` : ''}`}</p></details>
+      {!item.wait && <details className="mt-1 text-subtle"><summary className="cursor-pointer">精确规则与执行条件</summary><p className="mt-1 break-all">{item.trigger.kind === 'cron' ? item.trigger.expression : item.trigger.kind === 'interval' ? `每 ${item.trigger.everySeconds} 秒，自 ${item.trigger.anchorAt} 起` : item.trigger.localDateTime}</p><p>{item.condition.kind === 'always' ? '每次到期执行' : `CI 新失败 · ${item.condition.provider}${item.condition.workflow ? ` · ${item.condition.workflow}` : ''}`}</p></details>}
       {data.preconditions?.[item.id] && <PreconditionDetails precondition={data.preconditions[item.id]!} timezone={item.timezone}/>}
       <p className="text-secondary">{scheduleNextExecution(item)}</p>
-      <p className="text-subtle">{item.timezone} · {item.misfirePolicy === 'skip' ? '错过就跳过' : item.maxLatenessSeconds ? `错过后 ${item.maxLatenessSeconds / 60} 分钟内合并补一次` : '错过后最多补一次'}</p>
-      {item.disabledReason && <p className="text-warning">停用原因：{item.disabledReason === 'Session is no longer active' ? '来源任务已结束或归档' : item.disabledReason === 'Schedule authorization is no longer available' ? '计划执行权限已失效' : item.disabledReason} · {automationTime(item.disabledAt, item.timezone)}</p>}
+      {!item.wait && <p className="text-subtle">{item.timezone} · {item.misfirePolicy === 'skip' ? '错过就跳过' : item.maxLatenessSeconds ? `错过后 ${item.maxLatenessSeconds / 60} 分钟内合并补一次` : '错过后最多补一次'}</p>}
+      {item.disabledReason && <p className="text-warning">停用原因：{disabledReasonText(item.disabledReason)} · {automationTime(item.disabledAt, item.timezone)}</p>}
       {item.disableNotification && <p className="text-caption text-secondary">停用告知：{({ not_requested: '无需对外告知', pending: '等待发送', sending: '发送中', delivered: '已确认发送', error: '未发送成功，等待重试', unknown: '发送结果未知，等待核对' })[item.disableNotification.status]}{item.disableNotification.error ? ` · ${item.disableNotification.error}` : ''}</p>}
       <p className="break-all text-secondary">投递位置：{scheduleDelivery(data.deliveryTargets?.[item.id], session)}</p>
       <p className="mt-1 text-secondary">最近结果：{(() => { const latest = data.occurrences.filter(occurrence => occurrence.scheduleId === item.id).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc))[0]; return latest ? `${occurrenceRunLabel(latest)} · ${formatZhDateTime24h(latest.scheduledForUtc, item.timezone)} · ${item.timezone}` : '尚无触发记录'; })()}</p>
       <PlanHistory sessionId={item.sessionId} scheduleId={item.id} timezone={item.timezone}/>
-      {item.trigger.kind === 'at' && <p className="text-subtle">一次计划仅自动触发一次；是否执行成功请查看触发记录。</p>}
+      {item.trigger.kind === 'at' && !item.wait && <p className="text-subtle">一次计划仅自动触发一次；是否执行成功请查看触发记录。</p>}
     </div>)}
     {data && [...new Set(data.occurrences.filter(item => !data.schedules.some(schedule => schedule.id === item.scheduleId)).map(item => item.scheduleId))].map(id => <PlanHistory key={id} sessionId={data.occurrences.find(occurrence => occurrence.scheduleId === id)?.sessionId ?? session.id} scheduleId={id} timezone="UTC" label={`历史计划 ${id} 的运行记录（UTC）`}/>)}
     <Dialog open={Boolean(data) && Boolean(enabling) && (!readOnly || Boolean(enabling && canManageSchedule(enabling)))} onClose={() => setEnabling(undefined)} label="确认启用计划" size="md" role="alertdialog" closeOnEscape={!toggle.isPending} closeOnScrim={!toggle.isPending}>

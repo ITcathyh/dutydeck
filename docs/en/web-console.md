@@ -141,6 +141,7 @@ dutydeck schedule update schedule_xxx --session ses_xxx --condition-command ''
 ```
 
 `--deadline` accepts an ISO time with offset, or `YYYY-MM-DDTHH:mm` in the plan timezone. API create and update use the same field names (`null` clears on update); `deadlineAt` must carry an offset. `GET /api/sessions/:sessionId/automation` returns `runStates` and `preconditions` (each plan's pre-check command and latest result), and each item of `GET /api/automation/schedules` returns `runState`.
+**Waits and group-owned schedules.** [Waits](lark.md#schedule-wait) and [group-owned schedules](lark.md#schedule-group) set in Lark are listed here too. A wait shows what it is waiting for, until when, and whether it has happened; select 取消等待 (Cancel wait) to stop it. Schedules show their ownership, responsible person, the identity they run as, and who changed them last and when. The Web console shows member IDs rather than names. Waits cannot be edited here. Group-owned schedules can be edited and stopped in the Web console; changing what they run stops them until a group member confirms in Lark. Schedules returned by `GET /api/sessions/:sessionId/automation` and `GET /api/automation/schedules` include `wait` and `ownership`.
 
 ## Goal plan revisions <a id="work-plan-revision"></a>
 

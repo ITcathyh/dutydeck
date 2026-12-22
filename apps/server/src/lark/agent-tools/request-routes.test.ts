@@ -458,3 +458,43 @@ it('checks the signed human turn before handing a risk request to the listener',
   expect((await f.agent('POST', 'risk/requests', data)).json()).toEqual({ pendingApproval: true, approvers: ['Admin'] });
   expect(handler).toHaveBeenCalledWith({ ...data, sessionId: f.group.id, actorId: 'ou_requester', taskId: 'task_example', turnToken: f.currentTurn() });
 });
+
+describe('event waits and group ownership', () => {
+  it('turns --wait and --max-wait into a one-shot schedule and keeps the default conversation mode', async () => {
+    const f = await setup();
+    const before = Date.now();
+    const created = await f.agent('POST', 'schedules', { prompt: '按回复继续', wait: 'reply', target: 'om_question', from: 'ou_bob', maxWait: '8h', group: true, runAs: 'responsible', responsible: 'ou_carol' });
+    expect(created.statusCode).toBe(200);
+    const [, input, , receipt] = f.requestSchedule.mock.calls[0]!;
+    expect(input).toMatchObject({ trigger: { kind: 'at' }, wait: { kind: 'reply', messageId: 'om_question', fromOpenId: 'ou_bob' }, ownership: { scope: 'group', responsibleId: 'ou_carol', identityRule: 'responsible' } });
+    const until = Date.parse(`${(input.trigger as { localDateTime: string }).localDateTime}+08:00`);
+    expect(Math.abs(until - before - 8 * 3_600_000)).toBeLessThan(60_000);
+    expect(receipt!.newMode).toBeUndefined();
+  });
+
+  it.each([
+    [{ wait: 'reply' }, '--max-wait'],
+    [{ wait: 'reply', maxWait: '40d' }, '--max-wait'],
+    [{ wait: 'reply', maxWait: '8h', every: 5 }, '--every/--cron/--at'],
+    [{ wait: 'session', maxWait: '8h' }, '--target'],
+    [{ wait: 'ci', maxWait: '8h', from: 'ou_bob' }, '--from'],
+    [{ wait: 'ci', maxWait: '8h', result: 'merged' }, '--result'],
+    [{ wait: 'pr', maxWait: '8h', repeat: true }, '--repeat'],
+    [{ wait: 'reply', maxWait: '8h', target: 'not-a-message' }, '--target'],
+    [{ every: 5, onTimeout: 'notify' }, '--on-timeout'],
+    [{ every: 5, responsible: 'ou_bob' }, '--responsible']
+  ])('rejects %j and names the parameter', async (fields, name) => {
+    const f = await setup();
+    const response = await f.agent('POST', 'schedules', { prompt: '继续', ...fields });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain(name);
+    expect(f.requestSchedule).not.toHaveBeenCalled();
+  });
+
+  it('previews a wait without creating it', async () => {
+    const f = await setup();
+    const response = await f.agent('POST', 'schedules', { prompt: '继续', wait: 'ci', result: 'success', maxWait: '2h', dryRun: true });
+    expect(response.json()).toMatchObject({ dryRun: true, schedule: { wait: { kind: 'ci', result: 'success' } } });
+    expect(f.requestSchedule).not.toHaveBeenCalled();
+  });
+});

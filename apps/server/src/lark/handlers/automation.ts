@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
-import { executeScheduleCommand } from '../cards/schedule-command.js';
+import { executeScheduleCommand, proposeScheduleTransfer } from '../cards/schedule-command.js';
 import { buildPullRequestConfirmCard, buildPullRequestFollowCard } from '../cards/pull-request-card.js';
+import { RuntimeError } from '@dutydeck/shared';
+import type { LarkCardElement } from '../cards/renderer-errors.js';
 import type { ChatCommandHandler } from './command-context.js';
 
 export const handleWork: ChatCommandHandler = async (ctx) => {
@@ -21,13 +23,22 @@ export const handleSchedule: ChatCommandHandler = async (ctx) => {
   const { event, config, scopeId, group, sessionId, replyCard, route } = ctx;
   const automation = ctx.automation;
   if (!automation) throw new Error('当前服务未接入定时任务。');
-  if (!event.senderOpenId || !await ctx.isOperatorAllowed(config, event.senderOpenId, event.chatId, sessionId)) throw new Error('当前账号没有操作此任务的权限。');
+  // 没有本话题的权限、但能在本群操作的人，仍可管理归本群的计划；每个计划各自再核对一次。
+  const own = await ctx.isOperatorAllowed(config, event.senderOpenId, event.chatId, sessionId);
+  if (!event.senderOpenId || !own && !(sessionId && event.chatType === 'group' && await ctx.isOperatorAllowed(config, event.senderOpenId, event.chatId))) throw new Error('当前账号没有操作此任务的权限。');
   if (!sessionId && !route.args.length) {
     await replyCard('定时任务', '此话题暂无计划。发送 `/schedule every 分钟 指令` 创建停用的计划，再按回执核对并启用。');
     return 'handled';
   }
   const parentSessionId = sessionId ?? (await ctx.sessionFor(group, config, event.chatId, event.chatType, scopeId)).id;
-  await replyCard('定时任务', await executeScheduleCommand(automation, ctx.store, parentSessionId, route.argsText, event, config));
+  try {
+    const transfer = await proposeScheduleTransfer(automation, parentSessionId, route.argsText, event, ctx.botOpenId);
+    if (transfer) await replyCard('转移定时任务', transfer.elements[0]!.content as string, { elements: transfer.elements as LarkCardElement[] });
+    else await replyCard('定时任务', await executeScheduleCommand(automation, ctx.store, parentSessionId, route.argsText, event, config));
+  } catch (error) {
+    if (!own && error instanceof RuntimeError && error.code === 'SESSION_AUTOMATION_FORBIDDEN') throw new Error('当前账号没有操作此任务的权限。', { cause: error });
+    throw error;
+  }
   return 'handled';
 };
 

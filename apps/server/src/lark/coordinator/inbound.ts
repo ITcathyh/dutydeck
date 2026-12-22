@@ -27,6 +27,7 @@ import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
 import { resolveLarkPluginQuery } from '../commands/plugin-commands.js';
 import { clipCodePoints, escapeLarkPromptEcho } from './queue-summary.js';
 import { unwrapEditedTextContent } from '../inbox/edited-message.js';
+import { inboundMessage } from '../inbox/inbound-message.js';
 import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { larkTaskAgentAllowlistConfigured, larkTaskAgentGuid } from '../inbox/task-agent.js';
@@ -213,8 +214,17 @@ export class LarkCoordinatorInbound {
   async receive(event: LarkMessageEvent, config: StoredLarkConfig, trustedReplyMessageId?: string) {
     const record = await this.parts.core.inbox.capture(config.appId, event, trustedReplyMessageId);
     if (!record) return;
+    // 不论这条消息会不会触发任务，都让正在等回复的计划看一眼。
+    void this.observeReply(event, config);
     void this.enqueueInbound(record.event.chatId, () => this.recoverInbound(record, config))
       .catch(error => this.state.log.error({ error, messageId: event.messageId }, '处理已接收的飞书消息失败'));
+  }
+
+  private async observeReply(event: LarkMessageEvent, config: StoredLarkConfig) {
+    const { automation } = this.state.workflowOptions;
+    if (!automation?.observeMessage) return;
+    try { await automation.observeMessage(await inboundMessage(config.appId, event, this.state.botOpenId)); }
+    catch (error) { this.state.log.warn({ error, messageId: event.messageId }, '登记等待的回复失败，稍后补查'); }
   }
 
   private enqueueInbound(chatId: string, operation: () => Promise<void>) {

@@ -54,8 +54,11 @@ import type { PullRequestService } from '../ci/pull-requests.js';
 import { createHash } from 'node:crypto';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import { MattersService } from '../work/matters.js';
+import { waitKey } from './waits.js';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
+import type { AutomationWaitSources } from './waits.js';
+import type { Companion } from './ownership.js';
 
 export const SCHEDULE_PREFIX = 'session_automation/schedule/';
 export const OCCURRENCE_PREFIX = 'session_automation/occurrence/';
@@ -119,6 +122,10 @@ export interface SessionAutomationServiceOptions {
   repositories: AutomationRepositories;
   runtime: SessionAutomationRuntime;
   authorize?: (sessionId: string, actorId?: string) => AuthorizationResult | Promise<AuthorizationResult>;
+  /** 归本群的计划：只看这个人此刻能不能在计划所在的群里操作，不看来源任务是谁发起的。 */
+  authorizeGroup?: (sessionId: string, actorId?: string) => AuthorizationResult | Promise<AuthorizationResult>;
+  /** 事件条件需要访问外部平台的补查。 */
+  waitSources?: AutomationWaitSources;
   prepareDelivery?: (sessionId: string, automationId: string) => Promise<void>;
   /** 返回送达的消息编号时，计划连续没做成会改这条消息而不是另发。 */
   deliver?: (sessionId: string, result: AttemptResultV1, occurrenceId: string, sourceId: string, context?: AutomationDeliveryContext) => Promise<void | { messageId?: string }>;
@@ -342,7 +349,7 @@ function sameV2Binding(a: TaskBindingV2, b: TaskBindingV2) {
 
 type Dependencies = Pick<AutomationScheduler,
   'ci' | 'clock' | 'hasPendingOccurrence' | 'occurrences' | 'options' | 'preconditions'
-  | 'retireFreshSessions' | 'service' | 'watchSession'>;
+  | 'ownership' | 'retireFreshSessions' | 'service' | 'waits' | 'watchSession'>;
 
 export class AutomationStore {
   readonly quarantinedSchedules = new Set<string>();
@@ -370,6 +377,24 @@ export class AutomationStore {
   async requireAuthorized(sessionId: string, actorId?: string) {
     if (!this.automation.options.authorize) throw new RuntimeError('SESSION_AUTOMATION_AUTH_UNWIRED', 'Session automation authorization is not configured', 403);
     if (!isAllowed(await this.automation.options.authorize(sessionId, actorId))) throw new RuntimeError('SESSION_AUTOMATION_FORBIDDEN', 'Session automation access was denied', 403);
+  }
+
+  async requireGroupAuthorized(sessionId: string, actorId?: string) {
+    if (!this.automation.options.authorizeGroup || !isAllowed(await this.automation.options.authorizeGroup(sessionId, actorId))) throw new RuntimeError('SESSION_AUTOMATION_FORBIDDEN', 'Session automation access was denied', 403);
+  }
+
+  /** 个人计划看来源任务的权限；归本群的看本群操作权限。 */
+  async requireScheduleAuthorized(schedule: Pick<SessionSchedule, 'id' | 'sessionId'>, actorId?: string) {
+    if (await this.automation.ownership.isGroup(schedule.id)) await this.requireGroupAuthorized(schedule.sessionId, actorId);
+    else await this.requireAuthorized(schedule.sessionId, actorId);
+  }
+
+  /** 对外的计划：附上在等什么与归属；两者都没有的计划和以前一样。 */
+  async publish(schedule: SessionSchedule): Promise<PublicSessionSchedule> {
+    // 配套记录读不懂时照常列出计划本身，不让一条坏记录挡住整个列表。
+    const [wait, ownership] = await Promise.all([this.automation.waits.read(schedule.id).catch(() => undefined), this.automation.ownership.read(schedule.id).catch(() => undefined)]);
+    return { ...publicSchedule(schedule), ...(wait ? { wait: this.automation.waits.publicWait(schedule, wait.value) } : {}),
+      ...(ownership ? { ownership: this.automation.ownership.publicOwnership(schedule, ownership.value) } : {}) };
   }
 
   async requireSession(sessionId: string) {
@@ -457,15 +482,24 @@ export class AutomationStore {
   }
 
   async listBySession(sessionId: string, actorId?: string): Promise<SessionAutomationList> {
-    await this.requireAuthorized(sessionId, actorId);
+    // 本群成员看不了别人的任务时，仍能看到其中归本群的计划。
+    let groupOnly: RuntimeError | undefined;
+    try { await this.requireAuthorized(sessionId, actorId); }
+    catch (error) { if (!(error instanceof RuntimeError) || error.code !== 'SESSION_AUTOMATION_FORBIDDEN') throw error; groupOnly = error; await this.requireGroupAuthorized(sessionId, actorId); }
     const session = await this.requireSession(sessionId);
+    if (groupOnly) {
+      const schedules = await this.groupSchedules(sessionId);
+      if (!schedules.length) throw groupOnly;
+      return { schedules, subscriptions: [], occurrences: [] };
+    }
     const sessionIds = await this.matterSessionIds(sessionId, actorId);
     const [schedules, subscriptions, occurrences] = await Promise.all([
       this.listRecords(SCHEDULE_PREFIX, readStoredSessionSchedule, undefined, { field: 'sessionId', values: sessionIds }),
       this.listRecords(CI_PREFIX, value => ciSubscriptionSchema.parse(value), undefined, { field: 'sessionId', values: [sessionId] }),
       this.listRecords(OCCURRENCE_PREFIX, value => sessionScheduleOccurrenceSchema.parse(value), undefined, { field: 'sessionId', values: sessionIds })
     ]);
-    const publicSchedules = schedules.map(item => item.value).filter(item => sessionIds.includes(item.sessionId) && !item.deletedAt).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-MAX_RECORDS).map(publicSchedule);
+    const visibleSchedules = schedules.map(item => item.value).filter(item => sessionIds.includes(item.sessionId) && !item.deletedAt).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-MAX_RECORDS);
+    const publicSchedules = await Promise.all(visibleSchedules.map(item => this.publish(item)));
     const deliveryTargets: NonNullable<SessionAutomationList['deliveryTargets']> = {};
     await Promise.all(publicSchedules.map(async schedule => {
       const owner = schedule.sessionId === sessionId ? session : await this.automation.options.runtime.getSession(schedule.sessionId);
@@ -498,6 +532,28 @@ export class AutomationStore {
       subscriptions: subscriptions.map(item => item.value).filter(item => item.sessionId === sessionId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-MAX_RECORDS).map(publicSubscription),
       occurrences: occurrences.map(item => item.value).filter(item => sessionIds.includes(item.sessionId)).sort((a, b) => a.scheduledForUtc.localeCompare(b.scheduledForUtc)).slice(-MAX_RECORDS).map(publicOccurrence)
     };
+  }
+
+  private async groupSchedules(sessionId: string): Promise<PublicSessionSchedule[]> {
+    const records = await this.listRecords(SCHEDULE_PREFIX, readStoredSessionSchedule, undefined, { field: 'sessionId', values: [sessionId] });
+    const found: PublicSessionSchedule[] = [];
+    for (const { value } of records) if (value.sessionId === sessionId && !value.deletedAt && await this.automation.ownership.isGroup(value.id)) found.push(await this.publish(value));
+    return found.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** 与这个会话同一个机器人、同一个群里归本群的全部计划，不限话题。 */
+  async listGroupSchedules(sessionId: string, actorId?: string): Promise<PublicSessionSchedule[]> {
+    const origin = parseLarkSourceId((await this.requireSession(sessionId)).sourceId);
+    if (!origin.appId || origin.chatType !== 'group' || !this.automation.options.authorizeGroup) return [];
+    await this.requireGroupAuthorized(sessionId, actorId);
+    const sessions = new Set<string>();
+    for (const { value } of await this.automation.ownership.list()) {
+      if (value.scope !== 'group') continue;
+      const schedule = (await this.getRecord(scheduleKey(value.scheduleId), readStoredSessionSchedule))?.value;
+      const source = schedule && parseLarkSourceId((await this.automation.options.runtime.getSession(schedule.sessionId))?.sourceId);
+      if (source && source.appId === origin.appId && source.chatId === origin.chatId) sessions.add(schedule.sessionId);
+    }
+    return (await Promise.all([...sessions].map(id => this.groupSchedules(id)))).flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   /** 计划跟进到哪一步；history 按计划时间从新到旧。 */
@@ -551,7 +607,7 @@ export class AutomationStore {
     const input = createSessionScheduleInputSchema.parse(rawInput);
     const id = receipt ? receiptScheduleId(sessionId, actorId, receipt.key) : makeId('schedule');
     const existing = receipt ? await this.getRecord(scheduleKey(id), readStoredSessionSchedule) : undefined;
-    if (existing) return publicSchedule(existing.value);
+    if (existing) return this.publish(existing.value);
     await new MattersService(this.automation.options.repositories).session(sessionId, { title: input.prompt });
     await this.assertNameAvailable(sessionId, input.name);
     await this.assertMatterScheduleAvailable(sessionId, input, actorId);
@@ -601,10 +657,16 @@ export class AutomationStore {
       updatedAt: now
     });
     requireNextRun(schedule, this.automation.clock());
-    if (!await (input.precondition ? this.automation.preconditions.saveWithPrecondition(schedule.id, undefined, schedule, input.precondition) : this.createRecord(scheduleKey(schedule.id), schedule))) {
+    const companions: Companion[] = [];
+    if (input.wait) {
+      this.automation.waits.assertDefinition(schedule, Boolean(input.precondition));
+      companions.push({ key: waitKey(id), expected: undefined, value: JSON.stringify(await this.automation.waits.prepare(session, id, input.wait, actorId)) });
+    }
+    if (input.ownership) companions.push(this.automation.ownership.change(id, undefined, this.automation.ownership.prepare(session, id, schedule.mode, input.ownership, actorId), actorId, '创建')!);
+    if (!await this.saveSchedule(id, undefined, schedule, companions, input.precondition)) {
       if (receipt) {
         const saved = await this.getRecord(scheduleKey(id), readStoredSessionSchedule);
-        if (saved) return publicSchedule(saved.value);
+        if (saved) return this.publish(saved.value);
       }
       throw new RuntimeError('SESSION_AUTOMATION_CONFLICT', 'Schedule identifier already exists', 409);
     }
@@ -616,9 +678,19 @@ export class AutomationStore {
     if (schedule.mode === 'independent') {
       await this.automation.occurrences.executionSession(schedule);
       const current = await this.getRecord(scheduleKey(id), readStoredSessionSchedule);
-      return publicSchedule(current!.value);
+      return this.publish(current!.value);
     }
-    return publicSchedule(schedule);
+    return this.publish(schedule);
+  }
+
+  /** 计划与配套记录（前置命令、等待、归属、确认回执）一次写入：任一方在读之后变过就整体不写。 */
+  private async saveSchedule(id: string, expected: string | undefined, schedule: SessionSchedule, companions: Companion[], precondition?: CreateSessionScheduleInput['precondition'] | null, checks: Array<{ key: string; expected: string | undefined }> = []) {
+    const extra = [...companions, ...(precondition !== undefined ? [await this.automation.preconditions.companion(id, schedule, precondition)] : [])];
+    if (!extra.length && !checks.length) return this.requireStore().compareAndSet(scheduleKey(id), expected, JSON.stringify(schedule));
+    const store = this.requireStore();
+    if (!store.compareAndSetBatch) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'This schedule change requires atomic batch storage', 503);
+    return store.compareAndSetBatch([{ key: scheduleKey(id), expected }, ...checks, ...extra.map(({ key, expected }) => ({ key, expected }))],
+      [{ key: scheduleKey(id), value: JSON.stringify(schedule) }, ...extra.map(({ key, value }) => ({ key, value }))]);
   }
 
   /**
@@ -632,12 +704,20 @@ export class AutomationStore {
     // 聊天代建与飞书确认卡不开放前置命令：命令只由安装管理员在 Web 或本机 CLI 设置。
     if (input.precondition) throw new RuntimeError('SESSION_AUTOMATION_PRECONDITION_FORBIDDEN', 'Pre-check commands cannot be requested from chat; set them from the Web schedule panel or the local dutydeck schedule CLI', 400);
     const own = await this.getRecord(scheduleKey(receiptScheduleId(sessionId, actorId, receipt.key)), readStoredSessionSchedule);
-    if (own) return { schedule: publicSchedule(own.value) };
+    if (own) return { schedule: await this.publish(own.value) };
+    // 等待各等各的：名称被占用时自动加序号，不去改已有的计划。
+    if (input.wait) {
+      let name = input.name;
+      for (let index = 2; (await this.sameNameSchedules(sessionId, name, undefined, actorId)).length; index++) name = `${input.name.slice(0, 190)}（${index}）`;
+      return { schedule: await this.automation.service.createSchedule(sessionId, { ...input, name }, actorId, receipt) };
+    }
     await this.assertMatterScheduleAvailable(sessionId, input, actorId);
     // 兼容旧会话对停用同名计划的请求；修改生效循环计划须显式用 update。
     const [existing] = (await this.sameNameSchedules(sessionId, input.name, undefined, actorId))
       .sort((a, b) => Number(b.enabled) - Number(a.enabled) || b.updatedAt.localeCompare(a.updatedAt));
     if (!existing || input.additional) return { schedule: await this.automation.service.createSchedule(sessionId, input.mode || !receipt.newMode || !this.automation.options.runtime.startScheduleSession ? input : { ...input, mode: receipt.newMode }, actorId, receipt) };
+    if (await this.automation.waits.read(existing.id)) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_NAME_CONFLICT', `「${existing.name}」是一条等待，不能改成定时计划；请换一个名称`, 409);
+    if (input.ownership && !await this.automation.ownership.isGroup(existing.id)) throw new RuntimeError('SCHEDULE_OWNERSHIP_TRANSFER_REQUIRED', `已有同名的个人计划「${existing.name}」；要归本群请用 schedule transfer ${existing.id} --to group，或换一个名称新建`, 409);
     if (input.mode === 'independent' && existing.mode !== 'independent') throw new RuntimeError('SESSION_AUTOMATION_MODE_IMMUTABLE', 'An existing schedule cannot switch to independent mode', 409);
     // 兼容更新不改工作项模板：模板不一致时不静默保留或丢掉，让 Agent 显式改用 update 或换名称。
     if (input.workTemplate?.id !== existing.workTemplate?.id || input.workTemplate?.version !== existing.workTemplate?.version) {
@@ -657,7 +737,7 @@ export class AutomationStore {
     const changed = Object.keys(patch).length > 0;
     const schedule = changed
       ? await this.automation.service.updateSchedule(existing.sessionId, existing.id, { expectedRevision: existing.revision, ...patch, enabled: false }, actorId)
-      : publicSchedule(existing);
+      : await this.publish(existing);
     return { schedule, updated: { changed, wasEnabled: existing.enabled } };
   }
 
@@ -682,7 +762,7 @@ export class AutomationStore {
     if (!schedule || (schedule.value.mode !== 'independent' && schedule.value.mode !== 'fresh') || schedule.value.actorId !== actorId || !await this.ownsExecutionSession(schedule.value, session)) {
       throw new RuntimeError('INDEPENDENT_SCHEDULE_REVOKED', 'Independent schedule execution authority is unavailable', 403);
     }
-    await this.requireAuthorized(schedule.value.sessionId, actorId);
+    await this.requireScheduleAuthorized(schedule.value, actorId);
     return true;
   }
 
@@ -721,11 +801,11 @@ export class AutomationStore {
   }
 
   async getScheduleDefinition(sessionId: string, id: string, actorId?: string): Promise<PublicSessionSchedule> {
-    await this.requireAuthorized(sessionId, actorId);
+    await this.requireScheduleAuthorized({ id, sessionId }, actorId);
     await this.requireSession(sessionId);
     const stored = await this.getRecord(scheduleKey(id), readStoredSessionSchedule);
     if (!stored || stored.value.sessionId !== sessionId) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_NOT_FOUND', 'Session schedule not found', 404);
-    return publicSchedule(stored.value);
+    return this.publish(stored.value);
   }
 
   async getScheduleHistory(sessionId: string, id: string, actorId?: string): Promise<PublicSessionScheduleOccurrence[]> {
@@ -801,7 +881,7 @@ export class AutomationStore {
       }
       counts[health]++;
       const summary: AutomationScheduleSummary = {
-        engine: 'session', schedule: publicSchedule(schedule),
+        engine: 'session', schedule: await this.publish(schedule),
         session: { id: session.id, title: session.name ?? session.id, agentId: schedule.executionContext?.agentId ?? session.agentId, state: session.state, ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}) },
         health, runState: await this.runState(schedule, history), ...(latest ? { latestOccurrence: publicOccurrence(latest) } : {}), ...(blocker ? { blocker } : {}),
         ...(schedule.enabled && schedule.nextDueAt && schedule.nextDueAt < iso(this.automation.clock()) ? { overdue: { from: schedule.nextDueAt, to: iso(this.automation.clock()) } } : {})
@@ -871,7 +951,7 @@ export class AutomationStore {
 
   async updateSchedule(sessionId: string, id: string, rawInput: UpdateSessionScheduleInput, actorId?: string,
     confirmation?: { check: { key: string; expected: string }; receiptKey: string }): Promise<PublicSessionSchedule> {
-    await this.requireAuthorized(sessionId, actorId);
+    await this.requireScheduleAuthorized({ id, sessionId }, actorId);
     const session = await this.requireSession(sessionId);
     const input = updateSessionScheduleInputSchema.parse(rawInput);
     const stored = await this.getRecord(scheduleKey(id), readStoredSessionSchedule);
@@ -904,6 +984,12 @@ export class AutomationStore {
     if (input.condition) condition = input.condition.kind === 'always' ? input.condition : await this.automation.ci.ciCondition(session, input.condition);
     const now = this.automation.clock();
     const executionChanged = Object.keys(input).some(key => !['name', 'expectedRevision'].includes(key));
+    const ownership = await this.automation.ownership.read(id);
+    const group = ownership?.value.scope === 'group';
+    // 归群计划改了执行内容要重新确认：先停下，由点「确认启用」的人承担执行身份。
+    const enabled = group && executionChanged ? input.enabled === true : input.enabled;
+    const confirmed = group && enabled ? this.automation.ownership.confirm(ownership.value, actorId) : undefined;
+    const wait = await this.automation.waits.read(id);
     const candidate = {
       ...stored.value,
       ...(input.name !== undefined ? { name: input.name } : {}),
@@ -912,13 +998,13 @@ export class AutomationStore {
       ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
       ...(input.dstPolicy !== undefined ? { dstPolicy: input.dstPolicy } : {}),
       condition,
-      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
       ...(modeChanged ? { mode: input.mode, executionSessionId: undefined, executionContext: input.mode === 'fresh' ? freshExecutionContext(session) : undefined } : {}),
       // 没存模式的旧计划按 session 执行，但会被自动改成新会话；用户明确选了就记下来，之后不再自动改。
       ...(input.mode !== undefined && !modeChanged ? { mode: input.mode } : {}),
       revision: stored.value.revision + 1,
       generation: stored.value.generation + (executionChanged ? 1 : 0),
-      ...(executionChanged && actorId && stored.value.mode !== 'independent' ? { actorId } : {}),
+      ...(executionChanged && actorId && stored.value.mode !== 'independent' && (!group || enabled) ? { actorId } : {}),
       ...(input.misfirePolicy !== undefined ? { misfirePolicy: input.misfirePolicy } : {}),
       ...(input.maxLatenessSeconds !== undefined ? { maxLatenessSeconds: input.maxLatenessSeconds ?? undefined } : {}),
       ...followUp,
@@ -930,38 +1016,39 @@ export class AutomationStore {
       ...candidate,
       nextDueAt: executionChanged ? candidate.enabled ? requireNextRun(candidate, now).scheduledForUtc : undefined : stored.value.nextDueAt
     });
-    let saved: boolean;
-    if (confirmation) {
-      const store = this.requireStore();
-      if (!store.compareAndSetBatch || Object.keys(input).length !== 2) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Schedule confirmation requires atomic storage', 503);
-      saved = await store.compareAndSetBatch([
-        { key: scheduleKey(id), expected: stored.raw }, confirmation.check,
-        { key: confirmation.receiptKey, expected: undefined }
-      ], [
-        { key: scheduleKey(id), value: JSON.stringify(schedule) },
-        { key: confirmation.receiptKey, value: JSON.stringify({ name: schedule.name, nextDueAt: schedule.nextDueAt }) }
-      ]);
-    } else {
-      saved = await (input.precondition !== undefined ? this.automation.preconditions.saveWithPrecondition(id, stored.raw, schedule, input.precondition) : this.replace(scheduleKey(id), stored.raw, schedule));
+    const companions: Companion[] = [];
+    if (wait) {
+      this.automation.waits.assertDefinition(schedule, Boolean(input.precondition));
+      if (reenabled) {
+        await this.automation.waits.assertCapacity(sessionId, id);
+        companions.push({ key: waitKey(id), expected: wait.raw, value: JSON.stringify(this.automation.waits.activate(wait.value)) });
+      }
     }
+    const changed = this.automation.ownership.change(id, ownership, confirmed, actorId, reenabled ? '启用' : stored.value.enabled && input.enabled === false && Object.keys(input).length === 2 ? '停用' : '修改');
+    if (changed) companions.push(changed);
+    if (confirmation) {
+      if (Object.keys(input).length !== 2) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Schedule confirmation requires atomic storage', 503);
+      companions.push({ key: confirmation.receiptKey, expected: undefined, value: JSON.stringify({ name: schedule.name, nextDueAt: schedule.nextDueAt }) });
+    }
+    const saved = await this.saveSchedule(id, stored.raw, schedule, companions, input.precondition, confirmation ? [confirmation.check] : []);
     if (!saved) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Session schedule revision or confirmation target changed', 409);
     if (modeChanged) await this.automation.retireFreshSessions(schedule);
     if (schedule.enabled && !stored.value.enabled) await this.automation.occurrences.resetStreak(id);
-    return publicSchedule(schedule);
+    return this.publish(schedule);
   }
 
   async deleteSchedule(sessionId: string, id: string, rawInput: DeleteSessionScheduleInput, actorId?: string): Promise<PublicSessionSchedule> {
-    await this.requireAuthorized(sessionId, actorId);
+    await this.requireScheduleAuthorized({ id, sessionId }, actorId);
     await this.requireSession(sessionId);
     const input = deleteSessionScheduleInputSchema.parse(rawInput);
     const stored = await this.getRecord(scheduleKey(id), readStoredSessionSchedule);
     if (!stored || stored.value.sessionId !== sessionId) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_NOT_FOUND', 'Session schedule not found', 404);
     if (stored.value.revision !== input.expectedRevision) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Session schedule revision changed', 409);
-    if (stored.value.deletedAt) return publicSchedule(stored.value);
+    if (stored.value.deletedAt) return this.publish(stored.value);
     const now = iso(this.automation.clock());
     const deleted = readStoredSessionSchedule({ ...stored.value, revision: stored.value.revision + 1, generation: stored.value.generation + 1, enabled: false, nextDueAt: undefined, deletedAt: now, updatedAt: now });
     if (!await this.replace(scheduleKey(id), stored.raw, deleted)) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', 'Session schedule revision changed', 409);
-    return publicSchedule(deleted);
+    return this.publish(deleted);
   }
 
   /** 同一会话里未删除的计划按名称唯一；停用的也算，避免同名计划并存。 */

@@ -210,7 +210,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy,
     });
     const schedules = composeAutomation(context, runtime, groupManager, workbenchHttp, pluginHost, pluginWiring, {
-      workItems: () => workItems, awaitingAnswer: id => relayBroker.listPending(id).length > 0,
+      workItems: () => workItems, delegations: () => delegations, awaitingAnswer: id => relayBroker.listPending(id).length > 0,
       mandateCards: { callback: (...args) => collaboration.mandateCards.callback(...args) },
     });
     const { automationIntegration } = schedules;
