@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"06814eaa72a687539456e1aa11a09fdb3fb2ae8764d5ceb3af22fc76b65e2663"`;
+exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"5285108ccc5986e6d213411da55a50b48774243ae3d75b6e3acb394679fe4424"`;
 
 exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > runtime approval matcher 1`] = `
 {

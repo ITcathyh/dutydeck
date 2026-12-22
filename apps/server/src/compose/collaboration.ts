@@ -14,7 +14,7 @@ export function composeCollaboration({ config, env, options, log, lifecycle, rep
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
   usageLedger: UsageLedger, polishReply: ReplyPolish, scenarios: Awaited<ReturnType<typeof loadDaemonPlugins>>['scenarios']) {
   const { LarkMemoryStore, LarkMemoryProjection, LarkMemoryPipeline, readLarkConfigs, createLarkCardService,
-    larkMemoryEnabled, renderMemoryIndex, larkMemoryScope, createCollaborationIntegration } = channel;
+    larkMemoryEnabled, renderMemoryIndex, createCollaborationIntegration } = channel;
   const memoryRoot = config.databaseUrl === ':memory:'
     ? join(tmpdir(), 'dutydeck-memory')
     : join(dirname(resolve(config.databaseUrl)), 'memory');
@@ -26,12 +26,12 @@ export function composeCollaboration({ config, env, options, log, lifecycle, rep
     memoryRoot,
     { warn: (obj, msg) => log.warn(obj, msg) }
   );
-  // 协作作用域都是群：读本机器人的群记忆池（shared 时是各群共享池，来源是别的群的条目标「其他群」；per-group 时是本群的池）。
+  // 协作作用域都是群：读本机器人的群记忆池（shared 时是各群共享池，来源是别的群的条目标「其他群」；per-group 或外部群是本群的池）。
   let memoryReady = false;
   const readMemory = async (scope: CollaborationScope) => {
     if (!memoryReady) return '';
     const bot = (await readLarkConfigs(repos.config)).find(entry => entry.appId === scope.appId);
-    const memoryScope = larkMemoryScope(scope.appId, scope.chatId, 'group', bot?.groupMemoryScope);
+    const memoryScope = await memoryStore.scopeFor(scope.appId, scope.chatId, 'group', bot?.groupMemoryScope);
     return !bot || !larkMemoryEnabled(bot) ? '' : renderMemoryIndex(await memoryStore.list(memoryScope), await memoryStore.getState(memoryScope), { currentChatId: scope.chatId }).text;
   };
   const collaboration = createCollaborationIntegration({ polishReply, repositories: repos, runtime, groups: groupManager,

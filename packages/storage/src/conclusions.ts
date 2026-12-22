@@ -56,6 +56,8 @@ const pairs = (chars: string[]) => chars.slice(1).map((char, index) => chars[ind
 export function conclusionTokens(text: string): string[] {
   return runs(text).flatMap(run => cjk.test(run) ? [...pairs([...run]), [...run].at(-1)!] : [run]);
 }
+/** 一条结论写进全文索引的两列；索引不存原文，重建时也用它。 */
+export const conclusionIndexColumns = ({ title, summary }: { title: string; summary: string }): [string, string] => [conclusionTokens(title).join(' '), conclusionTokens(summary).join(' ')];
 function queryTokens(query: string): Array<{ text: string; prefix: boolean }> {
   const tokens = runs(query).flatMap(run => {
     const chars = [...run];
@@ -92,7 +94,7 @@ export function createConclusionRepository(db: Database.Database): ConclusionRep
           const id = cachedStatement(db, `INSERT INTO lark_conclusions(mapping_id,app_id,chat_id,session_id,message_id,task_id,thread_id,requester_id,started_at,title,summary)
             VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(mappingId, value.appId, value.chatId, value.sessionId, value.messageId, value.taskId ?? null, value.threadId ?? null,
             value.requesterId ?? null, value.startedAt, value.title, value.summary).lastInsertRowid;
-          cachedStatement(db, 'INSERT INTO lark_conclusions_fts(rowid,title,summary) VALUES (?,?,?)').run(id, conclusionTokens(value.title).join(' '), conclusionTokens(value.summary).join(' '));
+          cachedStatement(db, 'INSERT INTO lark_conclusions_fts(rowid,title,summary) VALUES (?,?,?)').run(id, ...conclusionIndexColumns(value));
           for (const key of keys) cachedStatement(db, 'INSERT INTO lark_conclusion_keys(conclusion_id,pack_id,match_key,fields_json) VALUES (?,?,?,?)').run(id, key.packId, key.match, JSON.stringify(key.fields));
         }
         cachedStatement(db, 'DELETE FROM lark_conclusion_queue WHERE seq=?').run(seq);

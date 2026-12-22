@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { groupRuleFieldLabels, type GroupRuleField, type GroupRuleFieldStatus, type UpdateLarkGroupOptions } from '@dutydeck/shared';
+import { groupRuleFieldLabels, type ConclusionSharing, type GroupRuleField, type GroupRuleFieldStatus, type UpdateLarkGroupOptions } from '@dutydeck/shared';
 import { api, type CollaborationScenario, type LarkBotConfig, type ManagedGroupBot } from '../../api';
 import { errorMessage } from '../../lib/errors';
 import { collaborationQuery, queryKeys } from '../../queries';
@@ -36,7 +36,7 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
   return (
     <Card padding="md" className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-body font-semibold text-primary">外部群、结论共享与群名规则</h3>
+        <h3 className="text-body font-semibold text-primary">外部群、内容共享与群名规则</h3>
         <Badge tone={external.state === 'internal' ? 'neutral' : 'warning'}>{externalText[external.state]}</Badge>
         {external.denied && <Badge tone="danger">机器人在本群不响应</Badge>}
       </div>
@@ -48,13 +48,14 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
           <option value="deny">在本群不响应</option>
         </Select>
       </Field>}
-      {conclusions && <Field label="允许其他群引用本群结论" hint={external.state === 'internal'
-        ? '打开后，同一个机器人在其他群里能查到本群已完成任务的结论、日期和群名；原话题链接只给本群成员。关闭后立即查不到。'
-        : '外部群和还没确认的群不会共享结论，这里的设置在确认为内部群后才起作用。'}>
-        <Select value={conclusions.override ?? 'inherit'} disabled={update.isPending} onChange={event => update.mutate({ shareConclusions: event.target.value as 'inherit' | 'deny' | 'allow' })}>
-          <option value="inherit">{fromRule ? '跟随群名规则' : '跟随群名规则，没有规则时不允许'}{!conclusions.override && `（现在${conclusions.shared ? '允许' : '不允许'}）`}</option>
-          <option value="allow">允许</option>
-          <option value="deny">不允许</option>
+      {conclusions && <Field label="向其他群共享本群内容" hint={external.state === 'internal'
+        ? '只共享结论：同一个机器人在其他群里能查到本群已完成任务的结论、日期和群名，原话题链接只给本群成员。加上近期消息：其他群还能搜到本群最近的聊天原文和跟进事项。关闭后立即查不到。'
+        : '外部群和还没确认的群不会共享任何内容，这里的设置在确认为内部群后才起作用。'}>
+        <Select value={conclusions.override ?? 'inherit'} disabled={update.isPending} onChange={event => update.mutate({ shareConclusions: event.target.value as 'inherit' | ConclusionSharing })}>
+          <option value="inherit">{fromRule ? '跟随群名规则' : '跟随群名规则，没有规则时不共享'}{!conclusions.override && `（现在${conclusions.messages ? '共享结论和近期消息' : conclusions.shared ? '只共享结论' : '不共享'}）`}</option>
+          <option value="deny">不共享</option>
+          <option value="allow">只共享结论</option>
+          <option value="messages">共享结论和近期消息</option>
         </Select>
       </Field>}
       {rule && <div className="space-y-2">

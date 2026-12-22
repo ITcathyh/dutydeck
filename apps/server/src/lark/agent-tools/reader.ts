@@ -553,7 +553,7 @@ export async function teamSearch(ctx: AgentToolsReaderContext, token: string | u
   }
   const read = sources.filter(source => source.status !== 'unavailable').map(source => source.name);
   const unread = sources.filter(source => source.status === 'unavailable').map(source => `${source.name}（${source.missing.join('、') || '原因未知'}）`);
-  const coverage = `已读来源：${read.join('、') || '无'}；未能读取的来源：${unread.join('、') || '无'}。每个来源只覆盖本地缓存与最近 50 条消息。`;
+  const coverage = `已读来源：${read.join('、') || '无'}${unread.length ? `；未能读取的来源：${unread.join('、')}` : ''}。只包含共享了近期消息的群，每个来源只覆盖本地缓存与最近 50 条消息。`;
   return {
     query, matched, ...(truncated ? { truncated: true } : {}), sources,
     note: !matched ? `没有找到与「${query}」有词面重合的条目。${coverage}未命中不代表其他群没有相关内容。`

@@ -209,7 +209,7 @@ dutydeck deploy prune --releases /path/to/releases
 - **历史数据保留**：服务每小时分批清理一次数据库里的历史数据，只动已结束的任务，未结束、结果未知和旧版待退役会话的数据不动：终端模式超过 30 天的轮次只留最后一屏的内容；旧版本存的会话状态快照和工具调用镜像超过 30 天删除；群策略、群绑定、群信息和角色的修订记录每项只留最近 20 条。事件记录本身不删，Web 历史仍然完整连续。已有旧库的终端输出存在缺口时，网页仍可展开历史轮次、原始日志和执行追踪，显示剩余记录；读取未到达请求终点或分页异常仍会报错，可重试。清理不做 VACUUM，数据库文件不会变小，腾出的空间留给后续写入复用；要缩小文件，按下面的[停机 VACUUM](#vacuum)步骤操作。`dutydeck doctor` 在空闲页占库文件三成以上且不少于 64MB 时提示一次，不会自动执行。
 - **手动清理** `deploy prune`：选项 `--releases/--runtime/--unit`、`--keep N`（默认 5）、`--dry-run`、`--include-unmarked`、`--json`。手工部署留下的记录（没有 `created_by: dutydeck deploy` 标记）默认不动，只有加 `--include-unmarked` 才会清，并且仍被进程引用或 1 小时内改过的会跳过。最近 1 小时内改过的 `.partial` 目录同样跳过（可能是正在进行的部署）。
 - **单 Bot 独立进程**：`dutydeck start --foreground --database /path/to/bot.db --bot-app-id cli_xxx`。
-- **拆分机器人数据**：`scripts/split-bot-runtimes.mts` 会把空闲终端状态、排队受阻和结果未知提醒、计划逾期提醒随所属会话迁入对应机器人的库；会话名称按完整会话 ID 分配。模型设置引用本地密钥文件时，预检会列出配置键并阻止拆分。未知或无法确认归属的记录仍会阻止拆分。在已运行 `pnpm build:packages` 的检出目录中，用 `node scripts/split-bot-runtimes.mts --help` 查看参数。
+- **拆分机器人数据**：`scripts/split-bot-runtimes.mts` 会把空闲终端状态、排队受阻和结果未知提醒、计划逾期提醒随所属会话迁入对应机器人的库；会话名称按完整会话 ID 分配。以前任务的结论只进所属机器人的库，拆分后照常能查到。模型设置引用本地密钥文件时，预检会列出配置键并阻止拆分。未知或无法确认归属的记录仍会阻止拆分。在已运行 `pnpm build:packages` 的检出目录中，用 `node scripts/split-bot-runtimes.mts --help` 查看参数。
 - **systemd 服务与数据库解析**：对直接以 `node cli.js` 启动的 unit，管理命令（`restart`、`status`、`deploy` 等）按 ExecStart 显式参数 > unit 环境变量 > `WorkingDirectory/.env` 解析目标数据库和监听地址；相对工作目录以 `WorkingDirectory` 为基准。unit 环境变量包括 `Environment=` 和 `EnvironmentFile=`，后者按 systemd 的引号与注释规则解析，并按顺序覆盖前者。缺少 `.env` 可继续，不可读或关键配置无效时拒绝操作；`EnvironmentFile=` 只有带 `-` 前缀且文件不存在时跳过，其他读不到的文件、相对路径或通配路径，以及无法解析的 `Environment=` 项，都会拒绝操作；数据库未配置时回落到 `<cwd>/.dutydeck/dutydeck.db`。部署备份和 schema 回滚检查使用同一实际数据库。`start --foreground` 仍读取守护状态，`deploy --runtime` 显式元数据继续优先。
 
 ### systemd socket 激活（重启不拒绝连接）<a id="socket-activation"></a>
@@ -339,7 +339,7 @@ dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limi
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'  # 改告警初筛的级别
 dutydeck settings bot set cli_xxx externalGroupAccess=allow   # 允许在所有外部群响应（默认 deny）
 dutydeck settings group set oc_xxx externalAccess=allow       # 只放开这一个外部群；inherit 恢复机器人设置
-dutydeck settings group set oc_xxx shareConclusions=allow     # 允许其他群引用本群结论；deny 不允许，inherit 跟随群名规则
+dutydeck settings group set oc_xxx shareConclusions=allow     # 向其他群只共享结论；messages 再加上近期消息，deny 不共享，inherit 跟随群名规则
 dutydeck settings group rule-preview cli_xxx '值班-*'          # 看一个群名匹配现在会命中哪些群
 dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"值班群","match":"值班-*","participation":"selective","instructions":"先给结论"}]'
 dutydeck settings group rules cli_xxx                         # 规则、负责人确认进度、每条规则正在管哪些群
@@ -351,7 +351,7 @@ dutydeck settings group rules cli_xxx                         # 规则、负责�
 
 群里的场景包用 `scenarios={"<包 id>":{"enabled":true|false,"params":{...}}}` 改，`params` 只写要改的键，`{"<包 id>":null}` 删掉这个包的绑定；`group show` 列出本群可用的包、参数和当前绑定。`direct` 模式的包（如告警初筛）要先在群里点确认卡开启过一次，之后才能用命令行或 Web 改。旧的 `alarm=<JSON>`（平铺的告警订阅）作为弃用别名保留一个版本，会转成 `scenarios.alarm`，输出里带弃用提示。
 
-`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions`（`allow` / `deny`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
+`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions`（`deny` / `allow` / `messages`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
 
 单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
 
@@ -465,7 +465,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `mentionPolicy` | 群里的唤醒方式：`always` / `topic` / `never` / `ambient` | 新建机器人为 `topic`；已存配置缺这个键时按 `always` |
 | `defaultGroupParticipation` | 群里不 @ 时的默认参与模式：`off` / `observe` / `selective` / `eager` | `off` |
 | `externalGroupAccess` | 外部群（有其他租户成员的群）里是否响应：`deny` / `allow`；单个群可另设 | `deny` |
-| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、结论共享和场景包 | 空 |
+| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、向其他群共享的内容和场景包 | 空 |
 | `p2pMode` | 私聊路由：`chat` 整段私聊一个会话，`thread` 每条顶层私聊一个话题 | `chat` |
 | `groupReplyMode` | 普通群回复模式：`chat` / `shared` / `new-topic` / `chat-topic`；`auto` 清除覆盖 | 自动路由 |
 | `idleCompactEnabled` | 会话空闲后自动压缩上下文 | `true`（Web 新建表单的默认值里没有这一项，由服务端补上） |
@@ -474,7 +474,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `groupToolsAllowSend` | 群工具可以发消息；要先开 `groupToolsEnabled` | `false` |
 | `memoryEnabled` | 会话记忆；`false` 时不注入记忆，相关命令和工具不可用 | `defaultGroupParticipation` 为 `selective` / `eager` 时开启，否则关闭 |
 | `memoryAutoExtract` | 后台自动提取和整理记忆；`false` 时只能用 `/memory consolidate` 手动触发 | `true` |
-| `groupMemoryScope` | 群聊记忆范围：`shared` 各群共用一个池，`per-group` 每群一个池；切换不迁移数据 | `shared` |
+| `groupMemoryScope` | 群聊记忆范围：`shared` 各群共用一个池，`per-group` 每群一个池；切换不迁移数据。外部群固定用本群的池 | `shared` |
 | `claudeAutoMemory` | 群聊里 Claude 自带的 auto memory：`inherit` 沿用 Claude 自己的设置，`off` 在开着会话记忆的机器人的群聊 Claude 家族会话里关闭（见 [features.md](features.md)） | `inherit` |
 | `memoryAgentId` | 跑记忆提取和整理的 Agent | 沿用 `defaultAgentId` |
 | `memoryModel` | 跑记忆提取和整理的模型 | 沿用 `defaultModel` |

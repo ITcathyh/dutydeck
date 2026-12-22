@@ -56,6 +56,17 @@ describe('机器人页的外部群与群名规则', () => {
     expect(view.draft().groupRules[0]!.maxProactivePerHour).toBeUndefined();
   });
 
+  it('规则可以给出共享哪些内容，三档都能选，也能改回不设置', async () => {
+    const view = mount(bot({ groupRules: [duty] }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const select = await screen.findByLabelText<HTMLSelectElement>('向其他群共享这些群的内容');
+    expect([...select.options].map(option => option.textContent)).toEqual(['不设置', '不共享', '只共享结论', '共享结论和近期消息']);
+    fireEvent.change(select, { target: { value: 'messages' } });
+    expect(view.draft().groupRules[0]!.shareConclusions).toBe('messages');
+    fireEvent.change(select, { target: { value: '' } });
+    expect(view.draft().groupRules[0]!.shareConclusions).toBeUndefined();
+  });
+
   it('开场景包要先指定负责人；按姓名查找后写入，参数里输入逗号不丢', async () => {
     const find = vi.spyOn(api, 'findGroupRuleOwner').mockResolvedValue({ owner: { openId: 'ou_owner', name: '示例成员' } });
     const view = mount(bot({ groupRules: [duty] }));

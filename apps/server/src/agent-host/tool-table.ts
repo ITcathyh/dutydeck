@@ -374,7 +374,7 @@ export const toolTable: readonly AgentTool[] = [
   { name: 'group.team-search', risk: 'read', need: toolNeeds.groupRead, method: 'GET', path: '/team-search',
     query: ([text]) => ({ query: text }),
     serve: (service, token, { query }) => untrusted('lark:team-search', service.teamSearch(token, { query: query.query })),
-    description: 'Search messages in other groups of this bot (needs group participation)',
+    description: 'Search recent messages of other groups that share them (needs group participation)',
     examples: ["group team-search '发布窗口'"],
     configure: command => command.argument('<query>', 'Keywords') },
   { name: 'group.wait', risk: 'read', need: toolNeeds.groupRead, method: 'GET', path: '/wait',

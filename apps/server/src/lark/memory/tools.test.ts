@@ -4,6 +4,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { RuntimeError, type Session } from '@dutydeck/shared';
 import { AgentGroupToolError, LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../agent-tools/tools.js';
 import { larkBotsConfigKey } from '../../bots/config.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import { larkGroupMemoryPool, larkMemoryScope } from '../../memory/scope.js';
 import { LarkMemoryStore } from '../../memory/store.js';
 import { larkMemoryKey } from '../../memory/model.js';
@@ -78,6 +79,26 @@ describe('Lark memory agent tools and the group memory scope', () => {
     const { app, groupSession, groupBSession, headers } = await setup();
     expect((await addAs(app, groupSession, headers, '各群共用的约定：提交信息用英文')).statusCode).toBe(200);
     expect((await listAs(app, groupBSession, headers)).map(entry => entry.content)).toEqual(['各群共用的约定：提交信息用英文']);
+  });
+});
+
+describe('Lark memory agent tools in an external group', () => {
+  it.each(['shared', 'per-group'] as const)('%s: reads, writes and removals use the own pool once the group is marked external', async groupMemoryScope => {
+    const { app, repos, store, groupSession, groupBSession, headers } = await setup({ groupMemoryScope });
+    const shared = await store.add(larkMemoryScope('cli_bot', 'oc_group', 'group'), { content: '各群共用的发布约定', topic: 'conventions', source: 'user', chatId: 'oc_group' });
+    const call = async (method: 'GET' | 'POST' | 'DELETE', path = '', payload?: Record<string, unknown>, target = groupSession) =>
+      app.inject({ method, url: `${larkMemoryToolsPath}${path}`, headers: headers(target), ...(payload ? { payload } : {}) });
+    const listed = async (path = '', target = groupSession) => ((await call('GET', path, undefined, target)).json().entries as Array<{ content: string }>).map(entry => entry.content);
+    // 没有外部群标记时按机器人设置。
+    expect(await listed()).toEqual(groupMemoryScope === 'shared' ? ['各群共用的发布约定'] : []);
+
+    await repos.config.set(chatFactsKey('cli_bot', 'oc_group'), JSON.stringify({ external: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    for (const path of ['', '/search?q=发布约定', '/topics/conventions']) expect(await listed(path)).toEqual([]);
+    expect((await call('DELETE', `/${shared.id}`)).statusCode).toBe(404);
+    expect((await call('POST', '', { content: '外部客户的称呼习惯', topic: 'conventions' })).statusCode).toBe(200);
+    expect(await listed()).toEqual(['外部客户的称呼习惯']);
+    expect(await listed('', groupBSession)).toEqual(groupMemoryScope === 'shared' ? ['各群共用的发布约定'] : []);
+    expect((await store.list(larkMemoryScope('cli_bot', 'oc_group', 'group'))).map(entry => entry.content)).toEqual(['各群共用的发布约定']);
   });
 });
 

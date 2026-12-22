@@ -6,6 +6,7 @@
  * 私聊之间、私聊与群池互不可见，避免把私聊里学到的偏好带进群里。
  * groupMemoryScope=per-group 时每个群各自一个池（池标识 `group_<chatId>`）；切换范围不迁移也不删除任何池，
  * 切回 shared 继续用原来的 `groups` 池。
+ * 已确认是外部群的群不看这个设置，固定用本群自己的池（见 scopeFor）；它以前记进群池的内容留在群池，不删除也不复制。
  *
  * 存储是 `configs` KV 里每个池一条 JSON（`lark.memory.<appId>.<pool>`），
  * 用 compareAndSet 做并发写入；删除只打墓碑不物理移除，保留「谁在何时删了什么」的账本，
@@ -16,7 +17,8 @@
  * memory-tools 负责暴露给 Agent 的 HTTP/CLI 面。
  */
 
-import { type LarkMemoryScope, isLarkGroupMemoryPool, isLarkGroupChatMemoryPool } from './scope.js';
+import { type LarkGroupMemoryScope, type LarkMemoryScope, isLarkGroupMemoryPool, isLarkGroupChatMemoryPool, larkMemoryScope } from './scope.js';
+import { chatFactsKey, parseChatFacts, readChatFacts } from '../bots/group-facts.js';
 import {
   type ConfigRepository,
   type MemoryJobVersion,
@@ -28,6 +30,7 @@ import {
 import {
   type LarkMemoryStoreOptions,
   type LarkMemoryEntry,
+  type LarkMemoryPendingTurn,
   larkMemoryKey,
   type AddLarkMemoryInput,
   LarkMemoryError,
@@ -67,6 +70,9 @@ import { relevance } from './text-relevance.js';
 
 const maxWriteAttempts = 5;
 
+/** 群共享池的作业里混有外部群的轮次：整个作业作废，轮次由管线挪到该群自己的池。 */
+export const externalSourceError = () => new LarkMemoryError('MEMORY_GROUP_EXTERNAL', '待处理的轮次来自外部群，不能写进各群共用的记忆。', 409);
+
 export class LarkMemoryStore {
   private readonly now: () => Date;
   private readonly newId: () => string;
@@ -81,6 +87,22 @@ export class LarkMemoryStore {
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? (() => `mem_${randomBytes(4).toString('hex')}`);
     this.onChange = options.onChange;
+  }
+
+  /** 本地是否已确认这个群是外部群；还没读到标记时为 false。 */
+  async isExternalGroup(appId: string, chatId: string): Promise<boolean> {
+    return (await readChatFacts(this.configs, appId, chatId))?.external === true;
+  }
+
+  /** 这次访问该用哪个池。外部群标记随时会变，每次访问都现取，不要缓存结果。 */
+  async scopeFor(appId: string, chatId: string, chatType: string, groupScope?: LarkGroupMemoryScope): Promise<LarkMemoryScope> {
+    return this.isolateExternal(larkMemoryScope(appId, chatId, chatType, groupScope));
+  }
+
+  /** 已确认的外部群不能用群共享池，换成本群自己的池；其余原样返回。 */
+  async isolateExternal(scope: LarkMemoryScope): Promise<LarkMemoryScope> {
+    return isLarkGroupMemoryPool(scope) && await this.isExternalGroup(scope.appId, scope.chatId)
+      ? larkMemoryScope(scope.appId, scope.chatId, 'group', 'per-group') : scope;
   }
 
   /** 当前有效（未删除）的记忆，按保存先后排列。 */
@@ -244,7 +266,13 @@ export class LarkMemoryStore {
     if (scope.appId !== job.scope.appId || scope.pool !== job.scope.pool) throw new LarkMemoryError('MEMORY_SCOPE_INVALID', '记忆作业不属于该池。', 403);
     if (job.receipt) return job;
     const stateKey = larkMemoryStateKey(scope);
+    // 群共享池：来源群的外部群标记和写入在同一事务里核对，处理期间才确认是外部群的内容不会写进来。
+    const turns = (job.input as { turns?: LarkMemoryPendingTurn[] } | null)?.turns ?? [];
+    const sourceKeys = isLarkGroupMemoryPool(scope) ? [...new Set(turns.flatMap(turn => turn.chatId ? [chatFactsKey(scope.appId, turn.chatId)] : []))] : [];
+    const readSources = () => Promise.all(sourceKeys.map(async key => ({ key, value: await this.configs.get(key) })));
     for (let attempt = 0; attempt < maxWriteAttempts; attempt++) {
+      const sources = await readSources();
+      if (sources.some(source => parseChatFacts(source.value)?.external)) throw externalSourceError();
       const stateRaw = await this.configs.get(stateKey);
       const state = parseLarkMemoryState(stateRaw);
       const { raw, stored } = await this.read(scope);
@@ -252,13 +280,14 @@ export class LarkMemoryStore {
       const nextState = { ...state, ...patch(state, planned.result), appliedJobId: job.id };
       try {
         const applied = await jobs.apply({ job, claimToken: job.claimToken,
-          versions: [...job.versions, { key: larkMemoryKey(scope), value: raw }, { key: stateKey, value: stateRaw }],
+          versions: [...job.versions, { key: larkMemoryKey(scope), value: raw }, { key: stateKey, value: stateRaw }, ...sources],
           writes: [{ key: larkMemoryKey(scope), value: JSON.stringify({ ...stored, entries: planned.entries }) }, { key: stateKey, value: JSON.stringify(nextState) }],
           consumedTaskIds, result: JSON.parse(JSON.stringify({ ...planned.result, lastRun: nextState.lastRun })) as JsonValue, appliedAt: this.now().toISOString() });
         this.notifyChange(scope);
         return applied;
       } catch (error) {
-        if (!(error instanceof RuntimeError) || error.code !== 'MEMORY_CONCURRENT_CHANGE' || await this.configs.get(stateKey) === stateRaw) throw error;
+        if (!(error instanceof RuntimeError) || error.code !== 'MEMORY_CONCURRENT_CHANGE') throw error;
+        if (await this.configs.get(stateKey) === stateRaw && JSON.stringify(await readSources()) === JSON.stringify(sources)) throw error;
       }
     }
     throw new LarkMemoryError('MEMORY_WRITE_CONFLICT', '记忆状态正在被并发修改。', 409);
@@ -454,7 +483,7 @@ export class LarkMemoryStore {
     return (await this.turns(sessionId, taskId))[0];
   }
 
-  /** 会话最近几轮的记忆，新的在前；给了 taskId 只取那一轮。 */
+  /** 会话最近几轮的记忆，新的在前；给了 taskId 只取那一轮。群后来确认是外部群时，它用过群共享池的轮次不再列出，也就不能从旧卡片删除共用记忆。 */
   async turns(sessionId: string, taskId?: string): Promise<LarkMemoryTurnView[]> {
     const records = parseLarkMemoryTurnRecords(await this.configs.get(larkMemoryTurnsKey(sessionId)))
       .filter(record => record.sessionId === sessionId && (!taskId || record.taskId === taskId)).reverse();
@@ -463,6 +492,7 @@ export class LarkMemoryStore {
     const views: LarkMemoryTurnView[] = [];
     for (const record of records) {
       const scope: LarkMemoryScope = { appId: record.appId, chatId: record.chatId, pool: record.pool };
+      if ((await this.isolateExternal(scope)).pool !== scope.pool) continue;
       const cacheKey = JSON.stringify(scope);
       const entries = ledgers.get(cacheKey) ?? await this.listAll(scope);
       ledgers.set(cacheKey, entries);

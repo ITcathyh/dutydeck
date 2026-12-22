@@ -689,8 +689,8 @@ describe('settings CLI 外部群与群名规则', () => {
     expect(await run('group-set', { pairs: ['externalAccess=allow', 'ruleChoices={"participation":"own"}'] })).toMatchObject({ applied: ['options'] });
     expect(requests.filter(item => item.method !== 'GET')).toEqual([{ method: 'PATCH', url: '/api/lark/bots/cli_a/groups/oc_a/options', body: { externalAccess: 'allow', ruleChoices: { participation: 'own' } } }]);
     requests.length = 0;
-    await run('group-set', { pairs: ['shareConclusions=allow'] }); await run('group-set', { pairs: ['shareConclusions=inherit'] });
-    expect(requests.filter(item => item.method !== 'GET').map(item => item.body)).toEqual([{ shareConclusions: 'allow' }, { shareConclusions: 'inherit' }]);
+    await run('group-set', { pairs: ['shareConclusions=allow'] }); await run('group-set', { pairs: ['shareConclusions=messages'] }); await run('group-set', { pairs: ['shareConclusions=inherit'] });
+    expect(requests.filter(item => item.method !== 'GET').map(item => item.body)).toEqual([{ shareConclusions: 'allow' }, { shareConclusions: 'messages' }, { shareConclusions: 'inherit' }]);
     await expect(run('group-set', { pairs: ['shareConclusions=yes'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     await expect(run('group-set', { pairs: ['externalAccess=ask'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
   });

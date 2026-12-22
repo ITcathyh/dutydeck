@@ -239,7 +239,7 @@ describe('live group configuration', () => {
     for (const group of groups) {
       expect(group.bots.map(bot => bot.appId)).toEqual(['cli_one', 'cli_two']);
       for (const bot of group.bots) {
-        expect(bot).toEqual({ ...expected.get(`${bot.appId}:${group.chatId}`), external: { state: 'internal', denied: false }, conclusions: { shared: false, source: 'bot' } });
+        expect(bot).toEqual({ ...expected.get(`${bot.appId}:${group.chatId}`), external: { state: 'internal', denied: false }, conclusions: { shared: false, messages: false, source: 'bot' } });
         expect(bot.roles).toHaveLength(1);
         expect(bot.applied).toBe(true);
       }
