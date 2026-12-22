@@ -499,7 +499,7 @@ export const toolTable: readonly AgentTool[] = [
     examples: ['credential list'] },
   { name: 'credential.run', risk: 'write', need: toolNeeds.credential, method: 'POST', path: '/credentials/issue',
     usage: 'run',
-    body: ([provider, command], o) => ({ provider, access: o.write ? 'write' : 'read', command, ...(o.hosted ? { hosted: true } : {}) }),
+    body: ([provider, command], o) => ({ provider, access: o.write ? 'write' : 'read', command, ...(o.hosted ? { hosted: true } : { cwd: process.cwd() }) }),
     description: 'Run one command with a short-lived credential of an external system',
     examples: ['credential run <外部系统> -- <查询命令> <参数>', 'credential run <外部系统> --write -- <修改命令> <参数>', 'credential run <外部系统> --hosted -- <命令> <参数>'],
     configure: command => command.argument('<system>', 'External system id from credential list').argument('<command...>', 'Command and arguments after --')

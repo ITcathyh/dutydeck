@@ -10,10 +10,12 @@ import Database from 'better-sqlite3';
 import { Command } from 'commander';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { LocalFileSecretProvider } from '@dutydeck/secret-provider';
-import type { AgentConfig } from '@dutydeck/shared';
+import { isAgentCommandAutoApproval, type AgentConfig, type ApprovalRule } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
+import { DutydeckRuntime } from '@dutydeck/runtime';
 import { lazyBundleForTest } from '../../../../tests/support/bundle-for-test.js';
 import { readLarkConfig } from '../bots/config.js';
+import { LarkAgentCommands } from '../lark/agent-tools/command.js';
 import { createLarkCardService } from '../lark/api/client.js';
 import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 import { startLocalServer } from '../service.js';
@@ -81,7 +83,7 @@ async function fakeDocs() {
   return { rows, expired, base, refresh, access, issued, writes };
 }
 
-async function harness(credentials?: Record<string, unknown>, webBaseUrl = true) {
+async function harness(credentials?: Record<string, unknown>, webBaseUrl = true, botConfig: Record<string, unknown> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'dutydeck-credential-')); cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const docs = await fakeDocs();
   const messages: Array<{ url: string; body: Record<string, any> }> = [];
@@ -93,6 +95,7 @@ async function harness(credentials?: Record<string, unknown>, webBaseUrl = true)
     const contact = /\/contact\/v3\/users\/ou_(\w+)/.exec(url)?.[1];
     if (contact) return void response.end(JSON.stringify({ code: 0, data: { user: { open_id: `ou_${contact}`, name: `成员${contact}` } } }));
     if (url.includes('/auth/')) return void response.end(JSON.stringify({ code: 0, tenant_access_token: 'synthetic', expire: 3600 }));
+    if (/\/members(?:\/|\?|$)/.test(url)) return void response.end(JSON.stringify({ code: 0, data: { items: ['alice', 'bob'].map(name => ({ member_id: `ou_${name}`, member_id_type: 'open_id' })), has_more: false } }));
     if (request.method !== 'GET') messages.push({ url, body });
     response.end(JSON.stringify({ code: 0, data: { message_id: `om_sent_${messages.length}`, chat_id: 'oc_team', items: [], has_more: false } }));
   }));
@@ -104,28 +107,38 @@ async function harness(credentials?: Record<string, unknown>, webBaseUrl = true)
   const secrets = new LocalFileSecretProvider(join(data, 'secrets'), { createDirectory: true });
   secrets.writeExclusive('plugin.requester-docs.client', Buffer.from(clientSecret)); secrets.writeExclusive('plugin.requester-docs.bot', Buffer.from(botToken)); const loginFile = join(dir, 'owner-login.json'); await writeFile(loginFile, JSON.stringify({ access_token: ownerToken }));
   await repos.config.set('lark.bots', JSON.stringify([{ appId: 'cli_team', appSecret: 'synthetic-secret', listening: true, workspace: dir, defaultAgentId: 'turn-agent', allowedUsers: [], allowedEmails: [],
-    groupToolsEnabled: true, groupToolsAllowSend: true, riskControlMode: 'off', permissionMode: 'full-trust', fullTrustConfirmed: true, ...(webBaseUrl ? { webBaseUrl: base } : {}) }]));
+    groupToolsEnabled: true, groupToolsAllowSend: true, riskControlMode: 'off', permissionMode: 'full-trust', fullTrustConfirmed: true, ...(webBaseUrl ? { webBaseUrl: base } : {}), ...botConfig }]));
   const agent: AgentConfig = { id: 'turn-agent', name: 'Turn', command: process.execPath, args: [resolve(import.meta.dirname, '../../../../tests/fixtures/turn-context-agent.mjs')], protocol: 'pipe', cwd: dir,
     env: { turn_agent_dir: turns }, permissionMode: 'full-trust', timeout: 90, capabilities: { pause: false, resume: true }, builtin: false };
   const env = { ...process.env, HOME: dir, NODE_ENV: 'test', DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: dir, DUTYDECK_PORT: new URL(base).port, DUTYDECK_HOST: '127.0.0.1',
     DUTYDECK_AGENTS_JSON: JSON.stringify([agent]), DUTYDECK_DISABLE_LARK_LISTENER: 'true', LARK_OPEN_API_BASE_URL: lark, LARK_API_QPS: '1000', LARK_API_BURST: '1000', LARK_API_RETRY_MAX_ATTEMPTS: '0' };
   const logs: unknown[] = [];
   const log = { info: (...args: unknown[]) => logs.push(args), warn: (...args: unknown[]) => logs.push(args), error: (...args: unknown[]) => logs.push(args) };
-  const server = await startLocalServer({ webRoot: dir, env, pluginResultIdentity: { allowLoopback: true, accountsBase: lark, apiBase: lark } });
+  const start = () => startLocalServer({ webRoot: dir, env, pluginResultIdentity: { allowLoopback: true, accountsBase: lark, apiBase: lark } });
+  let server = await start();
   const releaseAll = async () => { for (const name of await readdir(turns)) if (name.startsWith('turn-')) await writeFile(join(turns, name.replace('turn-', 'release-').replace('.json', '')), '1'); };
   cleanup.push(async () => { await releaseAll(); await server.close(); });
   const saved = await fetch(`${base}/api/plugin-bindings`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plugin: 'requester-docs', botAppId: 'cli_team', enabled: true,
     config: { endpoint: docs.base, client_id: 'client-a', owner_login_file: loginFile }, secrets: { client_secret: 'plugin.requester-docs.client', bot_token: 'plugin.requester-docs.bot' }, skills: [], ...(credentials ? { credentials } : {}), expectedRevision: 0 }) });
   expect(saved.status, await saved.clone().text()).toBe(200);
   const bot = (await readLarkConfig(repos.config, 'cli_team'))!;
-  const coordinator = new LarkMessageCoordinator(server.runtime, createLarkCardService(env, fetch, bot), log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config });
-  cleanup.push(() => coordinator.stop()); await coordinator.initializeWorkflows(bot);
+  const connect = async () => {
+    const next = new LarkMessageCoordinator(server.runtime, createLarkCardService(env, fetch, bot), log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config });
+    await next.initializeWorkflows(bot); return next;
+  };
+  let coordinator = await connect(); cleanup.push(() => coordinator.stop());
+  // 测试里长连接监听关着，由这里的协调器接收确认申请；匹配、发卡、审批和续跑都是真实代码。
+  const risk = vi.spyOn(LarkAgentCommands.prototype, 'riskRequest').mockImplementation(async (_appId, input) => coordinator.requestRiskApproval(input)); cleanup.push(() => risk.mockRestore());
+  const restart = async () => { await coordinator.stop(); await releaseAll(); await server.close(); server = await start(); coordinator = await connect(); };
   const seen = new Set<string>();
   /** 发一条群消息并等 Agent 收到这一轮。 */
   const ask = async (sender: string, text: string, extra: Record<string, unknown> = {}) => {
     const messageId = `om_${sender}_${seen.size}`;
     void coordinator.handle({ messageId, chatId: 'oc_team', chatType: 'group', senderOpenId: `ou_${sender}`, senderType: 'user', messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${text}` }),
       mentions: [{ key: '@_user_1', name: 'Bot', openId: 'ou_bot' }], ...extra }, bot);
+    return nextTurn();
+  };
+  const nextTurn = async () => {
     const name = await vi.waitFor(async () => { const found = (await readdir(turns)).find(file => file.startsWith('turn-') && !seen.has(file)); expect(found).toBeDefined(); return found!; }, { timeout: 15_000, interval: 50 });
     seen.add(name);
     const context = await vi.waitFor(async () => JSON.parse(await readFile(join(turns, name), 'utf8')) as { prompt: string; turn: string; env: Record<string, string> });
@@ -145,7 +158,10 @@ async function harness(credentials?: Record<string, unknown>, webBaseUrl = true)
     return fetch(`${base}/api/plugin-bindings`, { method: 'PUT', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ ...input, expectedRevision: revision }) });
   };
   const privateMessages = () => messages.filter(item => item.url.includes('receive_id_type=open_id'));
-  return { loginFile, rebind, base, database, dir, docs, messages, repos, logs, ask, agentCli, privateMessages, lark, server };
+  const approvalCards = () => privateMessages().filter(item => item.body.msg_type === 'interactive').map(item => ({ to: item.body.receive_id as string, id: `om_sent_${messages.indexOf(item) + 1}`, text: item.body.content as string,
+    taskId: /"risk_request":"([^"]+)"/.exec(item.body.content)?.[1] }));
+  const click = (card: { id: string; taskId?: string }, operator: string, decision = 'approve') => coordinator.handleAction({ risk_request: card.taskId, decision }, operator, { messageId: card.id });
+  return { nextTurn, restart, approvalCards, click, loginFile, rebind, base, database, dir, docs, messages, repos, logs, ask, agentCli, privateMessages, lark, server };
 }
 
 const request = (path: string) => ['-e', `fetch(process.env.DOCS_URL + '${path}', { headers: { authorization: 'Bearer ' + process.env.DOCS_TOKEN } }).then(async r => { console.log(r.status, await r.text()); console.error('token', process.env.DOCS_TOKEN); })`];
@@ -396,4 +412,119 @@ it('lets one person write as another only after that person confirms, and stops 
   expect(JSON.parse((await h.agentCli(withdraw, ['credential', 'undelegate', mine[0].id])).stdout).data).toEqual({ revoked: 1 });
   expect(codeOf(await h.agentCli(withdraw, create('tbl_shared')))).toBe('CREDENTIAL_DELEGATION_REQUIRED');
   expect(h.docs.rows).toHaveLength(1);
+}, 90_000);
+
+const deleteRule: ApprovalRule = { id: 'delete', category: { id: 'delete', name: '删除记录' }, commands: [], tools: [], approvers: { users: [{ openId: 'ou_first', name: 'First' }], roles: [] }, allowSelfApproval: false, timeoutMinutes: 30, onTimeout: 'reject' };
+const preset = { docs: { operations: { read: 'bot', create: 'owner', update: 'owner', delete: 'owner' }, owner: { openId: 'ou_owner', resources: ['tbl_shared'] } } };
+const remove = (record: string) => docs('records', 'delete', '--table', 'tbl_shared', '--record', record);
+
+it('still asks the designated person before a hosted operation that needs no tool approval, and runs it once across a restart', async () => {
+  const h = await harness(preset, false, { approvalRules: [deleteRule], roleProfileEnforcement: 'prompt' });
+  const turn = await h.ask('alice', '删掉重复的那行');
+  // 这条命令在逐项审批下自动通过工具审批。
+  const prefix = 'dutydeck';
+  expect(isAgentCommandAutoApproval({ permissionMode: 'ask', kind: 'execute', command: `${prefix} agent --turn ${turn.turn} ${remove('rec_1').join(' ')}`, env: { dutydeck_group_tools_command: prefix, dutydeck_group_tools_url: 'http://localhost/x', dutydeck_group_tools_token: 'v1.x' } })).toBe(true);
+
+  // 没有命中规则的新增照常直接写成功，不多出任何一步。
+  expect((await h.agentCli(turn, create('tbl_shared'))).code).toBe(0);
+  expect(h.privateMessages()).toEqual([]);
+
+  const refused = await h.agentCli(turn, remove('rec_1'));
+  expect(refused.code).toBe(1);
+  expect(JSON.parse(refused.stdout).error).toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED', message: expect.stringContaining('已请 First 确认') });
+  expect(h.docs.rows).toEqual(['POST tbl_shared owner {"title":"补一行"}']);
+  const [card] = h.approvalCards();
+  expect(h.approvalCards()).toHaveLength(1); expect(card!.to).toBe('ou_first');
+  for (const part of ['发起人：成员alice', '外部系统：示例文档系统', '操作：删除', '资源：tbl_shared', '使用的身份：机器主人（成员owner）', 'docs records delete --table tbl_shared --record rec_1']) expect(card!.text).toContain(part);
+  expect(card!.text).not.toContain('本会话允许');
+  expect(await h.click(card!, 'ou_alice')).toMatchObject({ type: 'warning' });
+
+  // 服务重启后仍能批准，在续跑里只执行一次。
+  await turn.finish();
+  await vi.waitFor(async () => expect((await h.repos.sessions.list())[0]!.state).toBe('idle'), { timeout: 15_000 });
+  await h.restart();
+  expect(await h.click(card!, 'ou_first')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准') });
+  const next = await h.nextTurn();
+  expect(next.prompt).toContain('credential run requester-docs/docs --hosted -- docs records delete --table tbl_shared --record rec_1');
+  // 换一条记录就是另一件事，要重新确认，不会用掉这次批准。
+  const deletes = () => h.docs.rows.filter(row => row.startsWith('DELETE'));
+  expect(codeOf(await h.agentCli(next, remove('rec_2')))).toBe('CREDENTIAL_APPROVAL_REQUIRED');
+  expect(deletes()).toEqual([]);
+  const done = await h.agentCli(next, remove('rec_1'));
+  expect(done, done.stdout).toMatchObject({ code: 0 });
+  // 续跑里的请求人仍是原请求人。
+  expect(infoOf(done)).toMatchObject({ requester: { openId: 'ou_alice' }, identity: 'owner', actingAs: { openId: 'ou_owner' }, operation: '删除', resources: ['tbl_shared'] });
+  expect(codeOf(await h.agentCli(next, remove('rec_1'))), 'an approval is not reusable').toBe('CREDENTIAL_APPROVAL_REQUIRED');
+  expect(deletes()).toEqual(['DELETE tbl_shared rec_1 owner {}']);
+  await next.finish();
+}, 120_000);
+
+it('does not run an approved operation once the preset was disabled, and refuses automated turns without asking', async () => {
+  const h = await harness(preset, false, { approvalRules: [deleteRule], roleProfileEnforcement: 'prompt' });
+  const turn = await h.ask('alice', '删掉');
+  expect(codeOf(await h.agentCli(turn, remove('rec_1')))).toBe('CREDENTIAL_APPROVAL_REQUIRED');
+  await turn.finish();
+  const [card] = h.approvalCards();
+  expect((await h.rebind(input => { input.credentials.docs.owner.enabled = false; })).status).toBe(200);
+  await h.click(card!, 'ou_first');
+  const next = await h.nextTurn();
+  expect(codeOf(await h.agentCli(next, remove('rec_1')))).toBe('CREDENTIAL_DELEGATION_DISABLED');
+  expect(h.docs.rows).toEqual([]);
+
+  // 换成允许自动触发的预设：另一个机器人发起的一轮仍不能申请确认，直接拒绝，不发卡。
+  expect((await h.rebind(input => { Object.assign(input.credentials.docs.owner, { enabled: true, allowAutomated: true }); })).status).toBe(200);
+  await next.finish();
+  const automated = await h.ask('bob', '自动清理');
+  for (const row of await h.repos.config.list!('lark.inbox.cli_team.')) {
+    const record = JSON.parse(row.value);
+    if (record.event.senderOpenId === 'ou_bob') await h.repos.config.set(row.key, JSON.stringify({ ...record, event: { ...record.event, senderType: 'app' } }));
+  }
+  expect((await h.agentCli(automated, create('tbl_shared'))).code).toBe(0);
+  const refused = JSON.parse((await h.agentCli(automated, remove('rec_1'))).stdout).error;
+  expect(refused).toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED', message: expect.stringContaining('不能申请确认') });
+  await automated.finish();
+  // 自动提交的一轮（与定时计划走同一判断）：没有命中规则的照预设执行，命中的直接拒绝。
+  const session = (await h.repos.sessions.list())[0]!;
+  await h.server.runtime.dispatch(session.id, '定时清理', 'queue', '定时清理', undefined, 'ou_alice', 'ci-webhook:nightly');
+  const scheduled = await h.nextTurn();
+  expect((await h.agentCli(scheduled, create('tbl_shared'))).code).toBe(0);
+  expect(JSON.parse((await h.agentCli(scheduled, remove('rec_1'))).stdout).error).toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED', message: expect.stringContaining('没有地方发确认卡') });
+  await scheduled.finish();
+  expect(h.approvalCards()).toHaveLength(1);
+  expect(h.docs.rows.filter(row => row.startsWith('DELETE'))).toEqual([]);
+}, 120_000);
+
+it('keeps a bot with a role profile inside the external systems and operations it lists', async () => {
+  const h = await harness(preset, false);
+  const profile = (namedTools: string[]) => fetch(`${h.base}/api/role-profiles`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ profile: { id: 'records', name: '记录助手', namedTools } }) });
+  expect((await profile(['credential:requester-docs/docs/create'])).status).toBe(200);
+  const bots = JSON.parse((await h.repos.config.get('lark.bots'))!);
+  await h.repos.config.set('lark.bots', JSON.stringify([{ ...bots[0], roleProfileId: 'records', roleProfileEnforcement: 'prompt' }]));
+  const turn = await h.ask('alice', '补一行');
+  expect((await h.agentCli(turn, create('tbl_shared'))).code).toBe(0);
+  for (const command of [remove('rec_1'), docs('records', 'list', '--table', 'tbl_shared')]) {
+    expect(JSON.parse((await h.agentCli(turn, command)).stdout).error).toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED', message: expect.stringContaining('权限档案「记录助手」') });
+  }
+  expect((await profile([])).status).toBe(200);
+  expect(codeOf(await h.agentCli(turn, create('tbl_shared')))).toBe('CREDENTIAL_BOUNDARY_DENIED');
+  expect(h.docs.rows).toHaveLength(1);
+  await turn.finish();
+}, 90_000);
+
+it('does not let somebody who added to the running turn confirm the operation', async () => {
+  const second = { ...deleteRule, approvers: { users: [{ openId: 'ou_first', name: 'First' }, { openId: 'ou_bob', name: 'Bob' }], roles: [] } };
+  const h = await harness({ docs: { operations: { read: 'bot', delete: 'bot' } } }, false, { approvalRules: [second], roleProfileEnforcement: 'prompt' });
+  const turn = await h.ask('alice', '清理一下');
+  const session = (await h.repos.sessions.list())[0]!, target = h.server.runtime.getActiveTaskContext(session.id)!;
+  // 示例 Agent 不接插话：Bob 的消息按真实格式收件、排队，再标成已经并入 Alice 这一轮。
+  await h.repos.config.set('lark.inbox.cli_team.om_bob_added', JSON.stringify({ appId: 'cli_team', event: { messageId: 'om_bob_added', chatId: 'oc_team', chatType: 'group', senderOpenId: 'ou_bob', senderType: 'user', messageType: 'text', content: '{}' } }));
+  const queued = await h.server.runtime.dispatch(session.id, '顺便把 rec_1 也删掉', 'queue', '顺便把 rec_1 也删掉', undefined, 'ou_bob', 'lark:cli_team:om_bob_added:1');
+  const read = DutydeckRuntime.prototype.getSessionExecutions;
+  const spy = vi.spyOn(DutydeckRuntime.prototype, 'getSessionExecutions').mockImplementation(function (this: DutydeckRuntime, id) {
+    return read.call(this, id).map(item => item.task.id === queued.id ? { ...item, steering: { taskId: queued.id, state: 'delivered', target: { taskId: target.taskId, attemptId: target.attemptId } } as any } : item);
+  }); cleanup.push(() => spy.mockRestore());
+  expect(JSON.parse((await h.agentCli(turn, remove('rec_1'))).stdout).error).toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED', message: expect.stringContaining('已请 First 确认') });
+  expect(h.approvalCards().map(card => card.to)).toEqual(['ou_first']);
+  expect(h.approvalCards()[0]!.text).toContain('中途补充的人：成员bob');
+  await turn.finish();
 }, 90_000);

@@ -12,10 +12,9 @@ import type { LocalFileSecretProvider } from '@dutydeck/secret-provider';
 import { PluginResultService } from '../plugins/result-service.js';
 import { PluginResultToolRegistry } from '../plugins/result-tools.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { isTerminalTaskStatus, timeLoop } from '@dutydeck/shared';
-import { matchOperationRules, roleBoundaryReason } from '@dutydeck/shared/role-boundary';
-import { isAutomatedRequest } from '../agent-host/automated-request.js';
+import { isTerminalTaskStatus, timeLoop, type OperationContent } from '@dutydeck/shared';
 import type { RoleBoundaries } from '../policy/role-boundary.js';
+import { credentialBoundary, sessionBoundary, type HostBoundaryDeps } from '../policy/host-boundary.js';
 import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
 import { TurnAuthority } from '../agent-host/turn-authority.js';
 import { RelayCapabilityRegistry } from '@dutydeck/relay';
@@ -57,23 +56,11 @@ export function composePluginResults({ repos, config, options, log, env, channel
   const { LarkPluginResultIdentity, LarkPluginResultAdapter, readLarkConfigs, createLarkCardService, larkRequestAuthor, sendLarkPrivateText } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
   const businessToolGrants = new PluginToolGrants(repos.config);
-  // 插件工具在宿主里执行，不依赖 Agent 的 Hook：档案名单和类别确认在这里硬性检查。
+  const boundaryDeps: HostBoundaryDeps = { roleBoundaries, sessions: repos.sessions, execution: repos.execution, riskRequest: (appId, request) => agentTools.commands.riskRequest(appId, request) };
   const toolBoundary: PluginToolBoundary = { check: async (identity, call, turn) => {
-    const session = await repos.sessions.get(identity.sessionId);
-    const boundary = session && await roleBoundaries.forSession(session);
-    if (!boundary) return undefined;
-    const denied = roleBoundaryReason({ profiles: boundary.profiles }, { tool_name: call.tool, tool_input: {} }, { root: session.cwd });
-    if (denied) return denied;
-    const operation = { kind: 'tool' as const, name: call.tool, text: call.input, cwd: '', ...(call.category ? { category: call.category } : {}) };
-    const [rule] = matchOperationRules(boundary.rules, operation);
-    if (!rule) return undefined;
-    const reject = (reason: unknown) => `「${rule.category.name}」需要指定的人确认：${typeof reason === 'string' && reason ? reason : '没有拿到批准。没有执行。'}`;
-    if (session.source !== 'lark' || identity.actor.kind !== 'channel' || !turn || isAutomatedRequest(repos.execution.getAcceptedTask(identity.taskId)?.request)) return reject('当前任务不是由飞书里的人直接发起的，没有地方发确认卡。没有执行，请告诉用户在飞书里直接发起这一步。');
-    try {
-      const result = await agentTools.commands.riskRequest(identity.actor.appId, { turnToken: turn, sessionId: identity.sessionId, taskId: identity.taskId, actorId: identity.actor.id,
-        command: call.input, summary: call.description, operation: { ...operation, useId: call.callId, attemptId: identity.attemptId } });
-      return result.decision === 'allow' || result.decision === 'unmatched' ? undefined : reject(result.reason);
-    } catch (error) { return reject(`${error instanceof Error ? error.message : String(error)} 没有执行。`); }
+    const boundary = await sessionBoundary(boundaryDeps, { ...identity, turn });
+    const operation: OperationContent = { kind: 'tool', name: call.tool, text: call.input, cwd: '', ...(call.category ? { category: call.category } : {}) };
+    return boundary && (boundary.denied(operation) ?? await boundary.approve(operation, call.callId, call.description));
   } };
   const businessTools = pluginHost ? new PluginBusinessToolService(pluginHost, businessToolGrants, new PluginToolLedger(repos.config), new TaskPluginToolIdentity(repos, relayCapabilities, capabilities, runtime), 30_000, pluginWiring?.hooks, toolBoundary) : undefined;
   const botClient = async (appId: string) => {
@@ -89,6 +76,7 @@ export function composePluginResults({ repos, config, options, log, env, channel
     notify: async (requester, text, idempotencyKey) => sendLarkPrivateText(await botClient(requester.appId), requester.openId, text, idempotencyKey),
     personName: async ({ appId, openId }) => (await (await botClient(appId)).getContactUser(openId, 'open_id', { sharedCircuit: false }))?.name,
     canUseBot,
+    boundary: (turn, presented) => credentialBoundary(boundaryDeps, turn, presented),
     taskOpen: taskId => { const task = repos.execution.getAcceptedTask(taskId)?.task; return Boolean(task && !isTerminalTaskStatus(task.status)); },
     log: loopLog
   });

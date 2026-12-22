@@ -66,7 +66,7 @@ export function BoundarySection({ currentDraft, updateCurrentDraft, activeBot, r
         return <fieldset key={index} aria-label={name} className="space-y-3 rounded-md border border-subtle p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="类别名称" hint="显示在确认卡上。"><Input value={rule.category.name} placeholder="例如：删除记录" onChange={event => patchRule(index, { category: { ...rule.category, name: event.target.value } })}/></Field>
-            <Field label="类别编号" hint="小写字母、数字和连字符。插件按这个编号声明操作类别。"><Input className="font-mono" value={rule.category.id} placeholder="例如：delete-records" onChange={event => patchRule(index, { category: { ...rule.category, id: event.target.value } })}/></Field>
+            <Field label="类别编号" hint="小写字母、数字和连字符。插件按这个编号声明操作类别，外部系统的操作编号相同时也由这条规则管。"><Input className="font-mono" value={rule.category.id} placeholder="例如：delete-records" onChange={event => patchRule(index, { category: { ...rule.category, id: event.target.value } })}/></Field>
             <Field label="属于这一类的命令" hint="每行一条，写程序和子命令。"><Textarea rows={2} className="font-mono" value={rule.commands} placeholder="kubectl delete" onChange={event => patchRule(index, { commands: event.target.value })}/></Field>
             <Field label="属于这一类的工具" hint="每行一个 MCP 工具名或插件工具编号；插件已声明类别时不用写。"><Textarea rows={2} className="font-mono" value={rule.tools} placeholder="mcp__records__delete" onChange={event => patchRule(index, { tools: event.target.value })}/></Field>
           </div>
@@ -76,7 +76,7 @@ export function BoundarySection({ currentDraft, updateCurrentDraft, activeBot, r
           <div className="flex flex-wrap gap-4 text-caption">{approverRoles.map(role => <label key={role} className="flex items-center gap-2">
             <input type="checkbox" checked={rule.roles.includes(role)} onChange={event => patchRule(index, { roles: event.target.checked ? [...rule.roles, role] : rule.roles.filter(item => item !== role) })}/>{roleLabels[role]}也能确认
           </label>)}
-            <label className="flex items-center gap-2"><input type="checkbox" checked={rule.allowSelfApproval} onChange={event => patchRule(index, { allowSelfApproval: event.target.checked })}/>发起人是确认人时可以批准自己的操作</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={rule.allowSelfApproval} onChange={event => patchRule(index, { allowSelfApproval: event.target.checked })}/>发起人或中途补充的人是确认人时，可以批准自己提出的操作</label>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="最多等多久（分钟）"><Input type="number" min={1} max={1440} value={rule.timeoutMinutes} onChange={event => patchRule(index, { timeoutMinutes: event.target.value })}/></Field>

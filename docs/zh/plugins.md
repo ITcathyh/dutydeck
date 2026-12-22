@@ -339,10 +339,24 @@ Web「插件与技能」的绑定表单里有相同的设置。这项配置归�
 }
 ```
 
+- 操作编号只能用小写字母、数字和连字符，以字母开头。它和[确认规则](lark.md#category-approvals)的类别编号是同一种写法，编号相同就由那条规则管。写错时插件不加载，并指出是哪一个。
 - `resolveCommand({ args })` 返回操作类别、涉及的全部资源，以及宿主要执行的命令。第一项必须是可执行文件的绝对路径。命令的退出码 0 表示成功，124 表示结果未知，其他值表示确定没有执行。
 - 命令要用解析结果重新拼出来，不能原样转发 Agent 的参数。
 - 出现不认识或重复的参数、多余的词、内容里带了别的资源，或别名、短链换不成唯一标识时，返回 `undefined`，宿主会拒绝。
 - `identity` 为 `owner` 时，`issue` 先确认本机登录仍有效，失效返回 `authorization_required`。命令自己读取本机登录时 `env` 可以为空。
+
+### 权限档案和按类别确认 <a id="credential-approvals"></a>
+
+机器人绑定了[权限档案](lark.md#role-profiles)，或管理员写了[确认规则](lark.md#category-approvals)时，`credential run` 在取凭据之前由宿主检查。没有写规则，或这次操作没有命中规则时，不会多出任何一步。
+
+- **权限档案**：把 `credential:<外部系统>/<操作>` 写进档案的 `namedTools`，例如 `credential:requester-docs/docs/create`；`credential:requester-docs/docs/*` 放开整个系统。没写的直接拒绝，返回 `CREDENTIAL_BOUNDARY_DENIED`。由 Agent 自己执行命令（不带 `--hosted`）时，档案里还要有 `dutydeck:credential.run` 和那条命令。
+- **确认规则**：规则的类别编号等于操作编号，`tools` 里写了上面的名字，或 `commands` 命中 `--` 后面的命令，都算命中。这次先不执行，返回 `CREDENTIAL_APPROVAL_REQUIRED`，确认卡私聊发给确认人，写明外部系统、操作、资源、用谁的身份、发起人和完整命令。
+- 批准只放行一次。系统、操作、资源、身份或命令有任何一项变化，都要重新确认。等待期间预设被停用、授权被撤销的，批准后也不会执行。取凭据失败时这次批准已经用掉，要再确认一次。
+- `--hosted` 只免去逐项审批模式下的工具审批，不免去这里的确认。
+- 不带 `--hosted` 时，宿主会先请提供方解析命令。解析不出是哪类操作，又没有命中 `commands` 时，只要机器人写了确认规则，就按需要确认处理，只读命令也一样。确认卡会写明没能判断；这种情况到期没人处理一律拒绝。给提供方声明 `operations` 并实现 `resolveCommand` 可以减少这类确认。
+- 不带 `--hosted` 时，确认的是 Agent 报给宿主的命令，凭据随后会进入它的进程。这能防误操作，拦不住存心谎报命令的 Agent。删除、改结构这类重要操作请写 `credentials` 规则，由宿主执行。
+- 定时、自动触发和其他机器人发起的一轮命中规则时直接拒绝，不发确认卡。[待办巡检](lark.md#followup-patrol)卡片上的按钮也一样：档案没有放行，或命中了规则、判断不出类别时，不写入，卡片上写明原因。
+- 中途插话补充的人默认不能批准，见[按类别指定确认人](lark.md#category-approvals)。
 
 ### 边界：这不是沙箱 <a id="credential-boundary"></a>
 

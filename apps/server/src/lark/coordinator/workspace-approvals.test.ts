@@ -71,7 +71,11 @@ describe('permission cards for a guarded category', () => {
     const approvalRules = [{ id: 'publish', category: { id: 'publish', name: '发布' }, commands: ['npm publish'], tools: ['mcp__records__delete'], approvers: { users: [{ openId: 'ou_owner', name: 'Owner' }, { openId: 'ou_alice', name: 'Alice' }], roles: [] } }];
     await repos.config.set(larkBotsConfigKey, JSON.stringify([bot({ approvalRules } as never)]));
     let request: any = { id: 'perm', title: 'Bash', operation: { command: 'npm publish --tag next' } };
-    const runtime = { getPendingPermissions: async () => [request], getTask: async () => ({ id: 'task_one', status: 'running' }) };
+    // 真实收件记录 + 按账本写法给出的任务；steering 是并入 task_one 的插话。
+    const steering: any[] = [], senders: Record<string, string> = { task_one: 'ou_alice', task_bob: 'ou_owner', task_bot: 'ou_robot' };
+    for (const [taskId, openId] of Object.entries(senders)) await repos.config.set(`lark.inbox.cli_rules.om_${taskId}`, JSON.stringify({ appId: 'cli_rules', event: { senderOpenId: openId, senderType: taskId === 'task_bot' ? 'app' : 'user' } }));
+    const runtime = { getPendingPermissions: async () => [request], getTask: async () => ({ id: 'task_one', status: 'running' }), getSessionExecutions: () => steering,
+      getAcceptedTask: (id: string) => senders[id] && { task: { id, sessionId: 'ses_one' }, request: { namespace: 'runtime', key: `lark:cli_rules:om_${id}:1`, actor: { kind: 'channel', appId: 'cli_rules', id: senders[id] } } } };
     const authorize = vi.fn(async (_appId: string, _chatId: string, actor: string, action: string) => ({ allowed: actor === 'ou_admin', action }));
     const instance = new TestLarkCoordinator(runtime as any, { getUserEmails: async () => [] } as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any, Math.random, 'ou_bot', undefined,
       { get: async () => ({ sessionId: 'ses_one', extra: JSON.stringify({ app_id: 'cli_rules', chat_id: 'oc_group', runtime_task_id: 'task_one', turn: 1, sender_open_id: 'ou_alice', task_name: 'Bot', prompt: '', state: 'running', started_at: 1 }) }) } as any,
@@ -86,6 +90,10 @@ describe('permission cards for a guarded category', () => {
         expect(await approve('ou_admin'), title).toBe(false);
         expect(await approve('ou_owner'), title).toBe(true);
       }
+      const added = (taskId: string) => steering.push({ steering: { taskId, state: 'delivered', target: { taskId: 'task_one', attemptId: 'attempt' } } });
+      // 中途插话的人和发起人一样，不能批准自己提出的操作；有核实不了的插话时谁都不能批准，拒绝不受影响。
+      added('task_bob'); expect(await approve('ou_owner')).toBe(false);
+      steering.length = 0; added('task_bot'); expect(await approve('ou_owner')).toBe(false);
       request = { id: 'perm', title: 'Bash', operation: { command: 'npm test' } };
       expect(await approve('ou_admin')).toBe(true);
       expect(await approve('ou_owner')).toBe(false);

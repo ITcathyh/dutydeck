@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { operationCategoryIdSchema } from './role-boundary.js';
 
 export { PLUGIN_API_VERSION } from '@dutydeck/plugin-sdk';
 export type { PluginBindingContext } from '@dutydeck/plugin-sdk';
@@ -60,7 +61,7 @@ export const credentialResourceSchema = z.string().max(256).regex(/^[A-Za-z0-9](
 export const credentialOperationIdentities = ['bot', 'requester', 'owner', 'delegate'] as const;
 export type CredentialOperationIdentity = (typeof credentialOperationIdentities)[number];
 export const credentialPolicySchema = z.object({
-  operations: z.record(z.string().max(32), z.enum(credentialOperationIdentities)).refine(value => Object.keys(value).length > 0, '至少写明一类操作用谁的身份'),
+  operations: z.record(operationCategoryIdSchema, z.enum(credentialOperationIdentities)).refine(value => Object.keys(value).length > 0, '至少写明一类操作用谁的身份'),
   /** 机器主人预设的代写范围，保存即生效。 */
   owner: z.object({
     enabled: z.boolean().default(true),

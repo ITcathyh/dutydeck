@@ -103,5 +103,6 @@ export const credentialHelp = `[Dutydeck 外部系统身份]
 - credential list 里标了 hosted 的系统由宿主执行：credential run <外部系统> --hosted -- <命令> <参数>，--hosted 紧跟在系统名后面。宿主会解析这条命令，只接受该系统自己的命令和参数；不能用 shell、管道、环境变量、标准输入或本地文件。operations 写明每类操作用谁的身份：bot 机器人账号，requester 请求人本人，owner 机器主人，delegate 已授权代写的人。
 - 由宿主执行时，stderr 最后一行是 [dutydeck] {...}：requester 是提出要求的人，actingAs 是实际使用的身份，两者不要混淆。contributors 是中途插话补充的人。要在业务字段里填写提出人时用 requester；写入之前可从 credential list 的 requester 取得，有人插话时改看 askedBy。
 - 返回 CREDENTIAL_RESOURCE_DENIED、CREDENTIAL_OPERATION_DENIED、CREDENTIAL_DELEGATION_* 或 CREDENTIAL_IDENTITY_LOGIN_EXPIRED 时没有执行：如实说明一次原因就结束，不要改写命令、换资源或换别的登录去绕过。返回 CREDENTIAL_COMMAND_STOPPED 时结果未知，先核对再决定。
+- 返回 CREDENTIAL_APPROVAL_REQUIRED 时没有执行，这类操作要由指定的人确认：把返回的说明告诉用户并结束本轮，批准后会自动继续，不要重试或改写命令。返回 CREDENTIAL_BOUNDARY_DENIED 时，权限档案没有放行，告诉用户找管理员。
 - credential delegate：只有请求人主动要求「允许别人用我的身份写」时才用，把对方说的资源、有效期和群原样写进参数，本人在私信链接里确认后生效；续期就是用同样的资源再执行一次。credential undelegate <编号> 撤销其中一份。
 - credential revoke <外部系统>：请求人要求取消授权时使用，只影响本人自己的授权。`;

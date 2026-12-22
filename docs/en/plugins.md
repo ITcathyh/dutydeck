@@ -339,10 +339,24 @@ To support this, a provider declares `operations` in the manifest and implements
 }
 ```
 
+- Operation IDs use lowercase letters, digits and hyphens and start with a letter. They share the format of category IDs in [confirmation rules](lark.md#category-approvals); a rule applies to the operation with the same ID. With an invalid ID the plugin does not load, and the error names it.
 - `resolveCommand({ args })` returns the operation class, every resource involved and the command the host should run. Its first item must be an absolute path to the executable. Exit code 0 means success, 124 means the outcome is unknown, and any other code means nothing was done.
 - Rebuild the command from what was parsed. Never forward the Agent's arguments as they are.
 - Return `undefined` for unknown or repeated options, extra words, payloads that name another resource, and aliases or short links that cannot be turned into the exact id. The host then refuses.
 - When `identity` is `owner`, `issue` first checks that the local login still works and returns `authorization_required` if not. `env` may be empty when the command reads the local login itself.
+
+### Permission profiles and category approvals <a id="credential-approvals"></a>
+
+When the bot is bound to a [permission profile](lark.md#role-profiles) or an administrator has written [confirmation rules](lark.md#category-approvals), the host checks `credential run` before it obtains a credential. Without rules, or when the operation matches none, nothing is added.
+
+- **Permission profile**: list `credential:<system>/<operation>` in the profile's `namedTools`, for example `credential:requester-docs/docs/create`; `credential:requester-docs/docs/*` allows the whole system. Anything else is refused with `CREDENTIAL_BOUNDARY_DENIED`. When the Agent runs the command itself (without `--hosted`), the profile must also list `dutydeck:credential.run` and that command.
+- **Confirmation rule**: a rule matches when its category ID equals the operation ID, when `tools` lists the name above, or when `commands` matches the command after `--`. The operation does not run, the call returns `CREDENTIAL_APPROVAL_REQUIRED`, and approvers receive a private card with the external system, operation, resources, identity, requester and full command.
+- An approval releases one run. Any change to the system, operation, resources, identity or command needs a new approval. If the preset is disabled or an authorization is withdrawn while waiting, the operation does not run after approval either. If obtaining the credential then fails, that approval is spent and a new one is needed.
+- `--hosted` skips only the tool approval of per-action approval mode, not this confirmation.
+- Without `--hosted`, the host first asks the provider to parse the command. If the operation cannot be determined and no `commands` entry matches, a bot that has confirmation rules asks for confirmation, even for a read. The card says that the operation could not be determined, and such a request is always refused when it times out. Declaring `operations` and implementing `resolveCommand` reduces these requests.
+- Without `--hosted`, approvers confirm the command the Agent reported, and the credential then enters the Agent's process. This prevents mistakes but cannot stop an Agent that deliberately misreports its command. For important operations such as deletion or structure changes, write `credentials` rules so that the host runs them.
+- Turns started by schedules, automation or another bot are refused when a rule matches. No card is sent. Buttons on [todo patrol](lark.md#followup-patrol) cards behave the same way: when the profile does not allow the write, a rule matches or the category cannot be determined, nothing is written and the card shows the reason.
+- People who added to the running turn cannot approve by default. See [category approvals](lark.md#category-approvals).
 
 ### Boundary: this is not a sandbox <a id="credential-boundary"></a>
 

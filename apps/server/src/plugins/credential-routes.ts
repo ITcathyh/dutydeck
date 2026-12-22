@@ -12,7 +12,7 @@ import { hasPluginTaskCredentials } from './management-auth.js';
 
 export interface PluginCredentialRoutes { service: PluginCredentialService; authorize(request: FastifyRequest): Promise<boolean>; log: { warn(details: Record<string, unknown>, message: string): void } }
 const providerId = z.string().min(1).max(129);
-const issueSchema = z.object({ provider: providerId, access: z.enum(['read', 'write']), hosted: z.boolean().default(false), command: z.array(z.string()).max(10_000).default([]) }).strict();
+const issueSchema = z.object({ provider: providerId, access: z.enum(['read', 'write']), hosted: z.boolean().default(false), command: z.array(z.string()).max(10_000).default([]), cwd: z.string().max(4096).optional() }).strict();
 const list = (max: number) => z.array(z.string().min(1).max(256)).min(1).max(max);
 const delegateSchema = z.object({ provider: providerId, resources: list(200), operations: list(16).optional(), restricted: list(16).optional(), days: z.number().int().min(1).max(90).default(30),
   chats: list(100).optional(), allowAutomated: z.boolean().default(false) }).strict();
