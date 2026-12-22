@@ -41,6 +41,7 @@ const entries = [
   ...keys('session-name', 'session', ['session_name:'], { ownerInKey: true }),
   ...keys('quota-resume', 'session', ['quota_resume.'], { ownerInKey: true }),
   ...keys('quota-resume', 'instance', ['quota_resume_slot.']),
+  ...keys('native-sessions', 'session', ['native_session_import:'], { ownerInKey: true }),
   ...keys('turn-diff', 'session', ['turn_diff.'], { ownerInKey: 'session-and-id' }),
   ...keys('plan-routes', 'session', ['plan.web.'], { ownerInKey: 'session-and-id' }),
   ...keys('tasks', 'session', ['task_authorization/', 'task_report/', 'client_audit/']),

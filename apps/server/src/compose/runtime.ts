@@ -27,11 +27,12 @@ import { createSessionPrompt, createSessionSystemPrompt } from '../prompt/sessio
 import { isFrozenCollaborationSession, promptTemplateVersion } from '../prompt/context.js';
 import { TurnAuthority } from '../agent-host/turn-authority.js';
 import { createTurnDiffObserver } from '../tasks/turn-diff.js';
-import { createPtyCliProvider } from '@dutydeck/pty-driver';
+import { createPtyCliProvider, type PtyCliDriverOptions } from '@dutydeck/pty-driver';
 import { RelayCapabilityRegistry } from '@dutydeck/relay';
 import { parseUsageBackgroundLimits, parseUsagePricing, UsageLedger, withExtraPricing } from '../usage/ledger.js';
 import { wirePlugins } from '../plugins/service-wiring.js';
 import type { ComposeContext } from './context.js';
+import type { NativeSessionImports } from '../native-sessions/service.js';
 import type { LarkGroupManager } from '../lark/groups/management.js';
 import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 
@@ -55,7 +56,16 @@ export function claudeResumeSource(repos: ComposeContext['repos'], sessionId: st
   return empty ? { ...latest, emptyInitialLaunch: true as const } : latest;
 }
 
-export function composeDrivers({ config, repos, env, log }: ComposeContext, herdr: HerdrSessions) {
+/** 导入的会话在 Claude 登记自己的进程之前没有运行中观察到的来源，用导入时的绑定续接。 */
+export function nativeResume(repos: ComposeContext['repos'], nativeSessions: NativeSessionImports, sessionId: string): Pick<PtyCliDriverOptions, 'claudeResumeSource' | 'imported'> {
+  const observed = claudeResumeSource(repos, sessionId);
+  return {
+    claudeResumeSource: observed && !('emptyInitialLaunch' in observed) ? observed : nativeSessions.claudeSource(sessionId) ?? observed,
+    imported: nativeSessions.driverOptions(sessionId, observed?.nativeSessionId ?? undefined),
+  };
+}
+
+export function composeDrivers({ config, repos, env, log }: ComposeContext, herdr: HerdrSessions, nativeSessions: NativeSessionImports) {
   const primaryHerdrBackend = (sessionId: string) => new HerdrBackend(herdr.nameFor(`primary:${sessionId}`), {
     binary: primaryHerdrBinary(env), stateFile: join(dirname(config.databaseUrl), 'terminal-sessions', `${herdr.nameFor(`primary:${sessionId}`)}.json`),
     ownerId: `dutydeck:${sessionId}`, processProbe: { identify: childProcessIdentity, observe: observeProcess }, env, log,
@@ -65,7 +75,8 @@ export function composeDrivers({ config, repos, env, log }: ComposeContext, herd
   let systemPrompt: ((sessionId: string) => Promise<SessionPromptBlock[] | undefined>) | undefined;
   const ptyProvider = createPtyCliProvider({
     herdrBackend: primaryHerdrBackend,
-    claudeResumeSource: sessionId => claudeResumeSource(repos, sessionId),
+    claudeResumeSource: sessionId => nativeResume(repos, nativeSessions, sessionId).claudeResumeSource,
+    importedSession: sessionId => nativeResume(repos, nativeSessions, sessionId).imported,
     systemPrompt: async sessionId => systemPrompt?.(sessionId),
   });
   return { terminalSettings, ptyProvider, bindSystemPrompt: (source: typeof systemPrompt) => { systemPrompt = source; } };

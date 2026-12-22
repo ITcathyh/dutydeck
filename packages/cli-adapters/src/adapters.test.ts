@@ -191,6 +191,18 @@ describe('codex', () => {
     expect(args).toContain('projects={"/tmp/ws"={trust_level="trusted"}}');
   });
 
+  it('导入的会话固定审批设置，不沿用原终端会话跳过权限的设置', () => {
+    const resume = { sessionId: SID, resume: true, resumeSessionId: 'codex-sid' }, pins = ['-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="workspace-write"'].join('\0');
+    const pinned = adapter.buildArgs({ ...resume, permissionMode: 'ask', pinPermissionMode: true });
+    expect(pinned.join('\0')).toContain(pins);
+    expect(pinned.indexOf('approval_policy="on-request"')).toBeLessThan(pinned.indexOf('resume'));
+    expect(adapter.buildArgs({ ...resume, permissionMode: 'ask' }).join('\0')).not.toContain(pins);
+    expect(adapter.buildArgs({ ...resume, ...FULL_TRUST, pinPermissionMode: true }).join('\0')).not.toContain(pins);
+    const claude = getCliAdapter('claude-code')!;
+    expect(claude.buildArgs({ ...resume, permissionMode: 'ask', pinPermissionMode: true }).join('\0')).toContain('--permission-mode\0default');
+    expect(claude.buildArgs({ ...resume, permissionMode: 'ask' })).not.toContain('--permission-mode');
+  });
+
   it('full-trust 且有会话目录时经 -c 注入凭据保护 hook，其余模式不注入', () => {
     const hook = (args: string[]) => args.find(arg => arg.startsWith('hooks.PreToolUse='));
     expect(hook(adapter.buildArgs({ sessionId: SID, ...FULL_TRUST, cwd: '/tmp/ws' }))).toBe(

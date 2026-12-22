@@ -4,7 +4,7 @@ import { createRuntimeStore } from 'acpx/runtime';
 import { inferAcpInsightClient } from '@dutydeck/acp-client/transcript-source';
 import { readCodexSessionUsage, readNativeTranscriptUsage, verifyTranscriptCheckpoint, realCwd, claudeProjectDirCandidates, claudeDataDir, codexHome, type NativeUsageSource } from '@dutydeck/pty-driver';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
-import { contextUsage, rateLimitWindow, taskExecutionSchemas, transcriptClientForAdapter, type AgentConfig, type RepositoryBundle, type Session, type SessionUsageSnapshot } from '@dutydeck/shared';
+import { contextUsage, isImportedSessionId, rateLimitWindow, taskExecutionSchemas, transcriptClientForAdapter, type AgentConfig, type RepositoryBundle, type Session, type SessionUsageSnapshot } from '@dutydeck/shared';
 
 /** 会话的原生记录属于哪个客户端；认不出来返回空值。 */
 export const usageClientOf = (session: Pick<Session, 'protocol'>, agent: AgentConfig) =>
@@ -89,7 +89,8 @@ export async function sessionUsageSnapshot(repos: RepositoryBundle, sessionId: s
         }
       }
     }
-    if (native?.nativeTokens) snapshot.nativeTokens = native.nativeTokens;
+    // 导入的会话文件里含导入前的用量，累计值不能算到 Dutydeck 会话头上。
+    if (native?.nativeTokens && !isImportedSessionId(sessionId)) snapshot.nativeTokens = native.nativeTokens;
     if (native?.context && (!snapshot.context || Date.parse(native.context.observedAt) > Date.parse(snapshot.context.observedAt))) snapshot.context = native.context;
     for (const key of ['fiveHour', 'sevenDay'] as const) {
       const window = native?.rateLimits?.[key];

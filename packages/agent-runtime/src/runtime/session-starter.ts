@@ -41,6 +41,7 @@ interface SessionStarterDependencies {
   startBackgroundSession(input: StartSessionInput, stableSessionId: string, beforeStart: () => Promise<void>): Promise<Session>;
   startMemorySession(input: StartSessionInput, stableSessionId: string, beforeStart: () => Promise<void>): Promise<Session>;
   startScheduleSession(input: StartSessionInput, stableSessionId: string, beforeStart: () => Promise<void>): Promise<Session>;
+  startImportedSession(input: StartSessionInput, stableSessionId: string): Promise<Session>;
   stop(id: string, actor?: ExecutionActor): Promise<void>;
 }
 
@@ -94,7 +95,7 @@ export class SessionStarter {
    * public entry point (re-validating) after waiting for a concurrent start of the same identity.
    */
   private async startStable(input: StartSessionInput, stableSessionId: string, beforeStart: () => Promise<void>, label: string,
-    reuse: (existing: Session, agent: AgentConfig) => Promise<Session>, retry: () => Promise<Session>): Promise<Session> {
+    reuse: (existing: Session, agent: AgentConfig) => Promise<Session>, retry: () => Promise<Session>, deferStart = false): Promise<Session> {
     await beforeStart();
     const pending = this.deps.backgroundStarts.get(stableSessionId);
     if (pending) { await pending; return retry(); }
@@ -105,7 +106,7 @@ export class SessionStarter {
     // Recheck after the asynchronous reads before reserving the stable identity.
     const raced = this.deps.backgroundStarts.get(stableSessionId);
     if (raced) { await raced; return retry(); }
-    const start = this.startSession(input, { id: stableSessionId, beforeStart });
+    const start = this.startSession(input, { id: stableSessionId, beforeStart, deferStart });
     this.deps.backgroundStarts.set(stableSessionId, start);
     try { return await start; } finally { if (this.deps.backgroundStarts.get(stableSessionId) === start) this.deps.backgroundStarts.delete(stableSessionId); }
   }
@@ -160,6 +161,14 @@ export class SessionStarter {
       await beforeStart();
       return current;
     }, () => this.deps.startScheduleSession(input, stableSessionId, beforeStart));
+  }
+
+  /** The caller has bound this identity to a native session. The Agent starts with the first task, not here. */
+  async startImportedSession(input: StartSessionInput, stableSessionId: string): Promise<Session> {
+    this.deps.assertReady();
+    if (!/^ses_import_[a-f0-9]{64}$/.test(stableSessionId)) throw new RuntimeError('INVALID_SESSION_INPUT', 'Invalid imported session identity', 400);
+    return this.startStable(input, stableSessionId, async () => {}, 'Imported', existing => this.deps.withSessionMetadata(existing),
+      () => this.deps.startImportedSession(input, stableSessionId), true);
   }
 
   /** A persisted stopped flag alone is not evidence that a previous process stopped. */
@@ -217,7 +226,7 @@ export class SessionStarter {
     }
   }
 
-  private async startSession(input: StartSessionInput, owned?: { id: string; beforeStart: () => Promise<void> }, startWithTask = false): Promise<Session> {
+  private async startSession(input: StartSessionInput, owned?: { id: string; beforeStart: () => Promise<void>; deferStart?: boolean }, startWithTask = false): Promise<Session> {
     if (!input || typeof input !== 'object' || typeof input.agentId !== 'string' || !input.agentId.trim()) {
       throw new RuntimeError('INVALID_SESSION_INPUT', 'agentId must be a non-empty string', 400);
     }
@@ -270,7 +279,7 @@ export class SessionStarter {
     }
     await this.mutations.wait(() => owned?.beforeStart() ?? Promise.resolve());
     const launch = this.deps.options.launch;
-    if (startWithTask && capabilities.launchSystemPrompt && !input.nativeForkSessionId && !launch.driverFactory && !launch.ptyDriverFactory) {
+    if (owned?.deferStart || startWithTask && capabilities.launchSystemPrompt && !input.nativeForkSessionId && !launch.driverFactory && !launch.ptyDriverFactory) {
       // The first accepted task provides the fixed prompt and current authority at launch.
       await this.deps.saveState(session, 'idle');
       this.deps.supervisor.deferStart(session.id);

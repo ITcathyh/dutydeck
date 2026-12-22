@@ -88,6 +88,21 @@ export function claudeHasConversation(path: string, id: string, cwd: string): bo
 function sessionFileCandidates(id: string, root: string, cwd: string): string[] {
   return claudeProjectDirCandidates(cwd, { CLAUDE_CONFIG_DIR: root }).map(dir => join(dir, `${id}.jsonl`));
 }
+/** A session the user started in their own terminal, in the shape a live observation records.
+ *  The caller has already established that this id is the one to resume. */
+export function claudeImportObservation(id: string, cwd: string, env: CliPathEnv): DriverTranscriptSourceObservation | undefined {
+  try {
+    if (!UUID.test(id)) return;
+    const root = realpath(claudeDataDir(env)), realCwd = realpath(cwd);
+    const present = sessionFileCandidates(id, root, realCwd).filter(candidate => regular(candidate));
+    const path = present[0];
+    // Copies under both project keys cannot be told apart.
+    if (present.length !== 1 || !path || !claudeHasConversation(path, id, realCwd)) return;
+    return { observationId: `import:${id}`, client: 'claude', launchKind: 'attached', proofKind: 'launch_observed',
+      capturedAt: new Date().toISOString(), dataRoot: root, cwd: realCwd, nativeSessionId: id, verifiedPath: path,
+      identityProof: fileProof(id, path, root, realCwd), streamIdentity: { kind: 'main', nativeAgentId: null } };
+  } catch { return undefined; }
+}
 /** Revalidate a durable, runtime-fenced observation before a cold launch.
  *  `verifiedPath` may name either candidate dir, so an observation recorded
  *  under the legacy untruncated key keeps resuming. */

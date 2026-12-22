@@ -86,7 +86,10 @@
 - 已有的 PR 也能交给会话跟进：飞书 `/pr follow <PR 链接或编号>`、Web「跟进已有的 PR」或 `dutydeck pr follow`。要求 PR 和会话工作区同一个仓库、工作区已检出 PR 分支、操作者有该会话的操作权限。
 - 需要装支持开 PR 的 CI 插件（仓库自带的 `plugins/github`），否则 `/pr` 回“开 PR 未配置”。
 
-### 8. CI 续作（插件提供）
+### 8. 接着终端里的会话做
+- 在自己终端里用 Claude Code 或 Codex 开的会话，可以在 Web 或用 `dutydeck session import` 导入，发下一条消息时带着原来的上下文继续。详见[导入本机终端会话](agents.md#import-terminal-sessions)。
+
+### 9. CI 续作（插件提供）
 - 核心不内置任何 CI 平台。GitHub Actions 和可配置代码托管 CI 是两个自带插件：`plugins/github`、`plugins/codebase`，装上后才有 `/ci`。
 - 构建失败时按规则交给 Agent 修复：单次故障最多 3 轮、同一报错指纹出现 2 次即停、推送前校验提交 SHA、不合入、不强制推送。
 - 详见[插件](plugins.md)一节的“CI 提供方”。

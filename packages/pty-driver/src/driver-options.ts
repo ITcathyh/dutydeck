@@ -24,12 +24,24 @@ export interface PtyCliDriverOptions {
   /** Last runtime-fenced live Claude selection, including an unresumable rotation. */
   claudeResumeSource?: import('@dutydeck/shared').DriverTranscriptSourceObservation & { emptyInitialLaunch?: true };
   nativeForkSessionId?: string;
+  /** The session continues one the user started in their own terminal. */
+  imported?: ImportedNativeSession;
   /** Composition root knows whether a relay answer is pending. */
   awaitingAnswer?: () => boolean;
   /** Overrides for product wait times; only tests shorten them. */
   timings?: PtyCliDriverTimings;
   /** Session-fixed prompt blocks, asked for at each launch the adapter can give a system prompt. */
   systemPrompt?: () => Promise<SessionPromptBlock[] | undefined>;
+}
+
+export interface ImportedNativeSession {
+  nativeSessionId: string;
+  /** False until a Dutydeck prompt reached the native session: the first one still carries the routing block and marker. */
+  introduced: boolean;
+  /** Do not let the CLI fall back to the permission mode the original terminal used. */
+  pinPermissionMode: boolean;
+  /** Runs right before a cold launch; throws when the original terminal may still be writing. */
+  beforeLaunch(): Promise<void>;
 }
 
 export interface PtyCliDriverTimings extends IdleTimings {

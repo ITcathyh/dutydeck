@@ -58,9 +58,9 @@ export function NewSessionModal({ initialAgentId, mode, onCreated, onSessionCrea
   return <NewSessionDialog {...props} creation={creation}/>;
 }
 
-type NewSessionDialogProps = Pick<NewSessionModalProps, 'open' | 'onClose' | 'onOpenAgentSetup' | 'agents' | 'capabilities'> & { creation: NewSessionCreation };
+type NewSessionDialogProps = Pick<NewSessionModalProps, 'open' | 'onClose' | 'onOpenAgentSetup' | 'agents' | 'capabilities'> & { creation: NewSessionCreation; onImport?(): void };
 
-export function NewSessionDialog({ open, onClose, onOpenAgentSetup, agents, capabilities, creation }: NewSessionDialogProps) {
+export function NewSessionDialog({ open, onClose, onOpenAgentSetup, onImport, agents, capabilities, creation }: NewSessionDialogProps) {
   const { mode, draft, selectedAgent, pending, update } = creation;
   const { agentId, cwd, workspaceMode, model, codexProfile, reasoningEffort, permissionMode, goal, createdSession } = draft;
   const legacyPtyUnsupported = isLegacyPtyAgent(selectedAgent);
@@ -165,6 +165,7 @@ export function NewSessionDialog({ open, onClose, onOpenAgentSetup, agents, capa
         </div>
       </Dialog.Body>
       <Dialog.Footer>
+        {onImport && !createdSession && <Button variant="ghost" className="mr-auto" onClick={onImport} disabled={pending}>导入终端会话</Button>}
         <Button variant="secondary" onClick={onClose} disabled={pending}>取消</Button>
         <Button type="submit" variant="primary" loading={pending} disabled={submitDisabled} className="min-w-24">{mode === 'schedule' ? '下一步：设置计划' : createdSession ? '重试发送' : '创建并执行'}</Button>
       </Dialog.Footer>

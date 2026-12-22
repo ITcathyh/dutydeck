@@ -342,6 +342,8 @@ export interface CodexTranscriptTailerOptions {
    *  resolution falls back to "newest rollout anywhere" and can attach a
    *  rollout from an unrelated project. See resolveCodexRolloutPath. */
   sessionId?: string;
+  /** Codex's own id when an import already bound it. */
+  nativeSessionId?: string;
   /** Poll interval in ms (default 300). */
   pollIntervalMs?: number;
   /** The environment the CLI child was spawned with (defaults to process.env);
@@ -363,7 +365,7 @@ export class CodexTranscriptTailer implements TranscriptEventSource {
   constructor(opts: CodexTranscriptTailerOptions) {
     const root = codexSessionsRoot(opts.env);
     this.children = new CodexChildLimits(root);
-    let cliSessionId: string | undefined;
+    let cliSessionId = opts.nativeSessionId;
     const locator = this.locator = opts.sessionId ? new CodexSessionIdLocator('codex', { sessionId: opts.sessionId, cwd: opts.cwd, env: opts.env }) : undefined;
     const nativeId = () => cliSessionId ??= locator?.resolve();
     this.usage = new CodexTurnUsage(nativeId);

@@ -31,6 +31,7 @@ import type { composeAutomation } from './automation.js';
 import type { composeCollaboration } from './collaboration.js';
 import type { LarkGroupManager } from '../lark/groups/management.js';
 import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
+import type { NativeSessionImports } from '../native-sessions/service.js';
 import type { LarkMemoryPipeline } from '../memory/pipeline.js';
 
 interface HttpDependencies {
@@ -49,6 +50,7 @@ interface HttpDependencies {
   terminalSettings: TerminalSettings;
   agentModelSettings: AgentModelSettings;
   herdr: HerdrSessions;
+  nativeSessions: NativeSessionImports;
   workspaceOrganizationService: WorkspaceOrganizationService;
   isAutomatedTask: (id: string) => boolean;
   inspectSecretRef: NonNullable<BuildAppOptions['foundation']>['inspectSecretRef'];
@@ -64,7 +66,7 @@ interface HttpDependencies {
 export async function composeHttp(context: ComposeContext, deps: HttpDependencies) {
   const { config, env, repos, options, log, channel, lifecycle } = context;
   const { auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager,
-    resourceRoot, webRoot, version, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
+    resourceRoot, webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
   const { businessToolGrants, businessTools, credentials, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
@@ -132,6 +134,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
     sessionNames: {
       authorize: hasInstallationPrincipal,
     },
+    nativeSessions: { service: nativeSessions, authorize: hasInstallationPrincipal },
     plan: { store: repos.config },
     quotaResume: { store: repos.config },
     webRoot,

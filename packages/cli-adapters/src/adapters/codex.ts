@@ -16,7 +16,7 @@ export function createCodexAdapter(): CliAdapter {
     id: 'codex',
     capabilities: { resume: true, nativeInputReceipt: true },
 
-    buildArgs({ resume, resumeSessionId, nativeForkSessionId, cwd, model, codexProfile, reasoningEffort, permissionMode }: AdapterSessionContext): string[] {
+    buildArgs({ resume, resumeSessionId, nativeForkSessionId, cwd, model, codexProfile, reasoningEffort, permissionMode, pinPermissionMode }: AdapterSessionContext): string[] {
       const usable = usableResumeId(nativeForkSessionId ?? resumeSessionId);
       const isRealResume = Boolean((resume || nativeForkSessionId) && usable);
 
@@ -40,6 +40,9 @@ export function createCodexAdapter(): CliAdapter {
           // 经 -c 注入的 hook 要靠上面的 --dangerously-bypass-hook-trust 才会执行，所以只在 full-trust 装；其余模式命令先经人确认。
           args.push('-c', `hooks.PreToolUse=[{matcher=${JSON.stringify(secretGuardToolMatcher)},hooks=[{type="command",command=${JSON.stringify(secretGuardHookCommand({ policyRoot: cwd }))},timeout=10}]}]`);
         }
+      }
+      if (pinPermissionMode && permissionMode !== 'full-trust') {
+        args.push('-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="workspace-write"');
       }
       if (codexProfile?.trim()) args.push('--profile', codexProfile.trim());
       if (model && model.trim()) {

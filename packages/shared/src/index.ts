@@ -56,6 +56,7 @@ export * from './usage.js';
 export * from './execution-recovery.js';
 
 export * from './session-name.js';
+export * from './native-session-import.js';
 export * from './background-kinds.js';
 export * from './session-kinds.js';
 export * from './session-notice-template.js';

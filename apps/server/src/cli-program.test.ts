@@ -433,6 +433,14 @@ describe('Dutydeck CLI', () => {
       }));
     });
 
+    it('parses session import with and without a native id', async () => {
+      const nativeSessions = vi.fn();
+      const run = (...args: string[]) => createCliProgram('0.0.6', { nativeSessions }).parseAsync(['node', 'dutydeck', 'session', 'import', ...args]);
+      await run('--limit', '5', '--json');
+      await run('native-1', '--agent', 'codex', '--confirm-exited');
+      expect(nativeSessions.mock.calls.map(([input]) => input)).toMatchObject([{ nativeSessionId: undefined, limit: '5', json: true }, { nativeSessionId: 'native-1', agentId: 'codex', confirmExited: true }]);
+    });
+
     it('parses session reset-name with session-id', async () => {
       const sessionNames = vi.fn();
       await createCliProgram('0.0.6', { sessionNames }).parseAsync([

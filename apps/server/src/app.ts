@@ -18,6 +18,7 @@ import { registerRecoveryRoutes, type RecoveryRouteOptions } from './tasks/recov
 import { registerWorkspaceGroupRoutes, type WorkspaceGroupRouteOptions } from './workspace/group-routes.js';
 import { registerSessionNameRoutes, type SessionNameRouteOptions } from './workspace/session-name-routes.js';
 import { registerQuotaResumeRoutes, type QuotaResumeRouteOptions } from './tasks/quota-resume-routes.js';
+import { registerNativeSessionRoutes, type NativeSessionRouteOptions } from './native-sessions/routes.js';
 import { registerPlanRoutes, type PlanRouteOptions } from './tasks/plan-routes.js';
 import { registerInboxRoutes } from './work/inbox.js';
 import { listPendingLarkDecisionCards, readDeferredQuestionStatuses } from './lark/workflow/interactions.js';
@@ -198,6 +199,7 @@ export interface BuildAppOptions {
   recovery?: RecoveryRouteOptions;
   workspaceGroups?: WorkspaceGroupRouteOptions;
   sessionNames?: SessionNameRouteOptions;
+  nativeSessions?: NativeSessionRouteOptions;
   /** 先出计划（/api/sessions/:id/plan*）；不传 = 不注册。 */
   plan?: PlanRouteOptions;
   quotaResume?: QuotaResumeRouteOptions;
@@ -346,6 +348,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   registerRecoveryRoutes(app, runtime, options.recovery);
   registerWorkspaceGroupRoutes(app, options.workspaceGroups);
   registerSessionNameRoutes(app, runtime, options.sessionNames);
+  registerNativeSessionRoutes(app, options.nativeSessions);
   if (options.plan) registerPlanRoutes(app, runtime, requireSessionExecution, options.plan);
   if (options.quotaResume) registerQuotaResumeRoutes(app, requireSessionExecution, options.quotaResume);
   if (options.terminal) registerTerminalRoutes(app, options.terminal);

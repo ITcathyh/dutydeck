@@ -84,6 +84,11 @@ it('reads bound Claude-family PTY transcripts from frozen roots, isolates sessio
     expect(result.own.entries).toBe(0); expect(result.subSteps.entries).toBe(0);
     expect((await app.inject('/api/sessions/two/usage')).json().snapshot.nativeTokens.totalTokens).toBe(1480);
     expect(await sessionUsageSnapshot(repos, 'unbound')).toEqual({});
+    // An imported session's transcript also holds usage from before the import; only its current context is reported.
+    await repos.sessions.save({ ...(await repos.sessions.get('one'))!, id: 'ses_import_a', runId: 'run-ses_import_a' });
+    sources.mockImplementation(id => id === 'ses_import_a' ? [source(id, 'native-claude', one)] : id === 'one' ? [source(id, 'native-claude', one)] : []);
+    const imported = await sessionUsageSnapshot(repos, 'ses_import_a');
+    expect(imported).toMatchObject({ context: { used: 116348 } }); expect(imported.nativeTokens).toBeUndefined();
     // Querying snapshots again never backfills historical pricing/ledger rows.
     expect((await app.inject('/api/sessions/one/usage')).json().snapshot.nativeTokens.totalTokens).toBe(117160);
     expect((await ledger.sessionUsage('one')).own.entries).toBe(0);

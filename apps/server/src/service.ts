@@ -4,6 +4,7 @@ import { composeCollaboration } from './compose/collaboration.js';
 import { composeWork } from './compose/work.js';
 import { composeAutomation } from './compose/automation.js';
 import { composeDrivers, composeRuntime } from './compose/runtime.js';
+import { NativeSessionImports } from './native-sessions/service.js';
 import { composePlugins, composePluginResults } from './compose/plugins.js';
 import { composeAgentTools, composeCapabilities } from './compose/agent-tools.js';
 import { composeAuth } from './compose/auth.js';
@@ -191,7 +192,8 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         previewCollaboration: (binding, actor) => collaboration.previewAuthorize(binding, actor, 'write'),
         teamSearch: () => collaboration.teamSearch,
       });
-    const drivers = composeDrivers(context, herdr);
+    const nativeSessions = new NativeSessionImports({ repos, env, start: (input, id) => runtime.startImportedSession(input, id), rename: (id, name) => runtime.setSessionName(id, name) });
+    const drivers = composeDrivers(context, herdr, nativeSessions);
     const { terminalSettings, ptyProvider } = drivers;
     const pluginWiring = composePlugins(context, pluginHost, workbenchHttp, { runtime: () => runtime, workItems: () => workItems });
     const execution = composeRuntime(context, {
@@ -239,7 +241,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const resourceRoot = larkResourceRoot(config.databaseUrl);
     const app = await composeHttp(context, {
       auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager, resourceRoot,
-      webRoot, version, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools, workbenchHttp,
+      webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools, workbenchHttp,
       memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe,
     });
     startupPhase('routes');

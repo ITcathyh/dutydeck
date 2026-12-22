@@ -228,6 +228,7 @@ export class PtyCliDriver implements AgentDriver {
    *  一旦确定就缓存——反查要扫目录，同一会话不该反复付这个钱。 */
   private cliSessionId: string | undefined;
   private claudeResumeSource?: PtyCliDriverOptions['claudeResumeSource'];
+  private readonly imported?: PtyCliDriverOptions['imported'];
   private claudeSourceConfirmed = true;
   private claudeNativeSelectionVerified = false;
   private idleRetirementArmed = false;
@@ -267,7 +268,8 @@ export class PtyCliDriver implements AgentDriver {
     this.spawnPermissionMode = this.planGuardActive ? sessionPermissionMode(opts.agent.env) : opts.agent.permissionMode;
     // 守卫脚本跟着任务走：上一个驱动留下的（daemon 在计划阶段之后重启）也按本次任务的模式改正。
     if (this.planGuardSupported) this.claudeSettings?.setPlanGuard(this.planGuardActive);
-    this.cliSessionId = opts.cliSessionId;
+    this.imported = opts.imported;
+    this.cliSessionId = opts.cliSessionId ?? opts.imported?.nativeSessionId;
     this.claudeResumeSource = this.profile?.extensions?.nativeSession ? opts.claudeResumeSource : undefined;
     this.optsNativeForkSessionId = opts.nativeForkSessionId;
     if (this.planGuardSupported) {
@@ -387,7 +389,14 @@ export class PtyCliDriver implements AgentDriver {
       await this.markReattached();
       return;
     }
-    const nativeSessionId = persistent ? this.resumableNativeSession() : undefined;
+    if (this.imported) {
+      await this.imported.beforeLaunch();
+      check();
+    }
+    const nativeSessionId = persistent || this.imported ? this.resumableNativeSession() : undefined;
+    if (this.imported && !nativeSessionId) {
+      throw new RuntimeError('NATIVE_SESSION_MISSING', '导入的原会话记录已不存在，或已无法确认，没有启动 Agent，以免丢掉之前的上下文。', 409);
+    }
     if (persistent && this.claudeResumeSource && !nativeSessionId && !this.canStartEmptyClaudeSession()) {
       throw new DriverRecoveryError('The current Claude session has no verified resumable conversation; refusing to resume an older context');
     }
@@ -1432,9 +1441,11 @@ export class PtyCliDriver implements AgentDriver {
    *  首轮注入也不该重来（会话上下文已经带着它了）。 */
   private async markResumed(): Promise<void> {
     this.started = true;
+    this.inputPrepared = false;
+    // 导入的会话还没收过 Dutydeck 的消息，上下文里没有路由块和会话指纹，下一条照首轮注入。
+    if (this.imported && !this.imported.introduced && !this.firstPromptSent) return;
     this.firstPromptSent = true;
     if (this.persistentBackend()) await this.persistentBackend()!.setMetadata('first_prompt_sent', 'true');
-    this.inputPrepared = false;
   }
 
   /** tmux reattach restores the exact first-prompt state saved on the owned
@@ -1573,6 +1584,7 @@ export class PtyCliDriver implements AgentDriver {
     if (this.claudeResumeSource) {
       return this.profile?.extensions?.nativeSession?.resume(this.claudeResumeSource, this.cwd, this.spawnEnv());
     }
+    if (this.imported && !this.profile?.extensions?.nativeSession) return this.imported.nativeSessionId;
     if (!this.adapter.buildResumeCommand || !this.profile?.automaticResume) return undefined;
     const found = resolveCliSessionId(this.adapter.id, {
       sessionId: this.sessionId, cwd: this.cwd, env: this.spawnEnv(), requireMarker: true,
@@ -2004,6 +2016,7 @@ export class PtyCliDriver implements AgentDriver {
       } : undefined;
     this.transcript = createTranscriptTailer(this.adapter.id, {
       cwd: this.cwd,
+      nativeSessionId: this.imported?.nativeSessionId,
       nativeSessionPath: this.claudeResumeSource && this.profile?.extensions?.nativeSession?.resume(this.claudeResumeSource, this.cwd, this.spawnEnv()) ? this.claudeResumeSource.verifiedPath ?? undefined : undefined,
       nativeSession: this.sampleClaudeNativeSession,
       onNativeSession: source => {
@@ -2554,6 +2567,7 @@ export class PtyCliDriver implements AgentDriver {
       codexProfile: this.agent.codexProfile,
       reasoningEffort: this.agent.reasoningEffort,
       permissionMode: this.spawnPermissionMode,
+      ...(this.imported?.pinPermissionMode ? { pinPermissionMode: true } : {}),
       env: this.agent.env,
       ...(this.planGuardSupported ? { planGuardCommand: this.claudeSettings?.planGuardCommand() } : {}),
     };

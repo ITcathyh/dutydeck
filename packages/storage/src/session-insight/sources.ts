@@ -23,7 +23,7 @@ function sourceFingerprint(observation: TranscriptSourceObservation): string {
   ]);
 }
 
-export function createInsightSourceMethods(db: Database.Database, control: OpenControl, core: InsightCore): Pick<SessionInsightRepository, 'bindSources' | 'appendHistoricalProof' | 'listSources'> {
+export function createInsightSourceMethods(db: Database.Database, control: OpenControl, core: InsightCore): Pick<SessionInsightRepository, 'bindSources' | 'appendHistoricalProof' | 'listSources' | 'listNativeSessionIds'> {
   const { getSessionRunId, ensureRefreshRow } = core;
   const readResourceRow = (resourceId: string): DriverResource | undefined => {
     const row = cachedStatement(db, 'SELECT json FROM driver_resources WHERE id = ?').get(resourceId) as
@@ -271,6 +271,11 @@ export function createInsightSourceMethods(db: Database.Database, control: OpenC
 
     appendHistoricalProof(proof: TranscriptSourceObservation): void {
       db.transaction(() => insertObservation(proof, false)).immediate();
+    },
+
+    listNativeSessionIds(): string[] {
+      return (db.prepare("SELECT DISTINCT json_extract(private_payload_json, '$.nativeSessionId') AS id FROM insight_sources").all() as Array<{ id: string | null }>)
+        .flatMap(row => row.id ? [row.id] : []);
     },
 
     listSources(sessionId: string): TranscriptSourceObservation[] {
