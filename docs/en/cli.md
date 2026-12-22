@@ -472,7 +472,9 @@ Lark card reconciliation treats a settled unknown-result card as done. While car
 
 ## Commands for external programs
 
-These commands connect as the local installation owner using the same instance discovery and authentication as `session list`. Each `task` command accepts `--url http://127.0.0.1:4310 --database /path/to/runtime.db` to select an exact instance. The database is opened only to read its access token; the URL must be local HTTP. Lists use the Web visibility filter. Origin enrichment runs at concurrency four with a shared three-second budget; tasks still return with known origin information when enrichment times out. Writes retain the existing authorization checks.
+`dutydeck session import` lists and imports Claude Code and Codex sessions from your local terminals. Add `--json` for JSON output; failures write `code` and `message` to stderr. It also connects as the local installation owner. See [Import terminal sessions](agents.md#import-terminal-sessions).
+
+The `task` commands below connect as the local installation owner using the same instance discovery and authentication as `session list`. Each `task` command accepts `--url http://127.0.0.1:4310 --database /path/to/runtime.db` to select an exact instance. The database is opened only to read its access token; the URL must be local HTTP. Lists use the Web visibility filter. Origin enrichment runs at concurrency four with a shared three-second budget; tasks still return with known origin information when enrichment times out. Writes retain the existing authorization checks.
 
 ```bash
 dutydeck task list --json --limit 50

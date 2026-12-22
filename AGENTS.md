@@ -5,7 +5,7 @@
 | 改动领域 | 入口与职责 |
 |---|---|
 | 服务与命令行 | `apps/server/src/cli-program.ts` 定义命令；`cli.ts` 处理调用；`service.ts` 组装服务，`compose/` 按领域接线；`cli/` 放不归属单个领域的命令实现（数据库、备份、设置、迁移等）；`daemon/` 管重启、部署和实例寻址；`doctor/` 管诊断与定时巡检 |
-| 服务端领域 | `apps/server/src/` 下按领域分目录，路由、命令和实现放在一起：`tasks/` 管任务结果、恢复、计划与轮次差异；`work/` 管工作项和主控模式；`collaboration/` 管多 Agent 协作与委派；`insight/` 管会话洞察分析；`ci/` 管代码托管 webhook 与合并请求；`relay/` 管 Agent 回传、提问和权限钩子；`usage/` 管用量账本与 token 统计；`workspace/` 管工作区、群组、审批和产物快照；`models/` 管 Agent 模型发现与设置 |
+| 服务端领域 | `apps/server/src/` 下按领域分目录，路由、命令和实现放在一起：`tasks/` 管任务结果、恢复、计划与轮次差异；`work/` 管工作项和主控模式；`collaboration/` 管多 Agent 协作与委派；`insight/` 管会话洞察分析；`ci/` 管代码托管 webhook 与合并请求；`relay/` 管 Agent 回传、提问和权限钩子；`usage/` 管用量账本与 token 统计；`workspace/` 管工作区、群组、审批和产物快照；`models/` 管 Agent 模型发现与设置；`native-sessions/` 管本机终端会话的列出、导入与续接绑定 |
 | 飞书与插件宿主 | `apps/server/src/lark/` 只放直接调用飞书的代码，按职责分子目录（如 `api/` 开放平台客户端、`listener/` 长连接与路由、`coordinator/` 把消息调度成任务、`cards/` 渲染卡片、`delivery/` 投递结果、`integration/` 把核心领域接到飞书）；其他模块需要飞书能力时由 `service.ts` 组装后经 `compose/` 注入。`bots/` 管机器人配置、卡片按钮协议和错误类型，`memory/` 管会话记忆，两者不依赖 `lark/`。`apps/server/src/plugins/` 管插件加载、绑定和工具 |
 | Web 工作台 | `apps/web/src/` 按功能分目录（会话、时间线、飞书、设置等），通用 UI 在 `ui/`（原语在 `ui/primitives/`）；API 客户端按领域放在 `api/`，统一从 `api.ts` 导出，实时流在 `stream/sse.ts`、`stream/useSessionStream.ts` |
 | 执行与恢复 | `packages/agent-runtime/`（包名 `@dutydeck/runtime`）管任务调度、执行账本、权限和恢复 |

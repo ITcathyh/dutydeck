@@ -19,6 +19,8 @@ export interface AdapterSessionContext {
    * 适配器不得因旧调用方漏传而默认追加 bypass 参数。
    */
   permissionMode?: PermissionMode;
+  /** 续接的是用户从自己终端导入的会话：非 full-trust 时显式给出审批设置，不让 CLI 沿用原会话的跳过权限模式。 */
+  pinPermissionMode?: boolean;
   locale?: string;
   /**
    * 会话 env（含 relay 注入的 `dutydeck_relay_url` / `_token` / `_command`）。

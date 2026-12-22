@@ -162,6 +162,8 @@ export interface SessionInsightRepository {
   appendHistoricalProof(proof: TranscriptSourceObservation): void;
 
   listSources(sessionId: string): TranscriptSourceObservation[];
+  /** 所有会话的来源观察里出现过的 CLI 原生会话编号，去重。 */
+  listNativeSessionIds(): string[];
 
   getState(sessionId: string): SessionInsightRefreshRecord;
 

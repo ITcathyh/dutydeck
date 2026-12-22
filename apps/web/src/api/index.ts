@@ -9,6 +9,7 @@ import { memoryRequests } from './memory';
 import { larkRequests } from './lark';
 import { usageRequests } from './usage';
 import { pluginRequests } from './plugins';
+import { nativeSessionRequests } from './native-sessions';
 
 export const api = {
   ...agentRequests,
@@ -21,5 +22,6 @@ export const api = {
   ...memoryRequests,
   ...larkRequests,
   ...usageRequests,
-  ...pluginRequests
+  ...pluginRequests,
+  ...nativeSessionRequests
 };

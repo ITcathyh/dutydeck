@@ -460,6 +460,7 @@ export class DutydeckRuntime {
       startBackgroundSession: (...args) => this.startBackgroundSession(...args),
       startMemorySession: (...args) => this.startMemorySession(...args),
       startScheduleSession: (...args) => this.startScheduleSession(...args),
+      startImportedSession: (...args) => this.startImportedSession(...args),
       stop: (...args) => this.stop(...args),
     });
     this.verificationAdmission = new VerificationAdmission(this.mutations, {
@@ -1266,6 +1267,11 @@ export class DutydeckRuntime {
   /** The schedule admission and frozen configuration must be durable before session birth. */
   startScheduleSession(input: StartSessionInput, stableSessionId: string, beforeStart: () => Promise<void>): Promise<Session> {
     return this.sessionStarter.startScheduleSession(input, stableSessionId, beforeStart);
+  }
+
+  /** Creates the session for an imported native conversation without starting its Agent. */
+  startImportedSession(input: StartSessionInput, stableSessionId: string): Promise<Session> {
+    return this.sessionStarter.startImportedSession(input, stableSessionId);
   }
 
   /** A persisted stopped flag alone is not evidence that a previous process stopped. */

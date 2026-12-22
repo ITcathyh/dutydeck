@@ -38,6 +38,7 @@ const entries = [
   ...keys('agent-runtime', 'session', [runtimeStateKeys.ptyRetirement.prefix, runtimeStateKeys.verification.prefix], { ownerInKey: 'session-and-id' }),
   ...keys('agent-runtime', 'session', [runtimeStateKeys.idleTerminal.prefix, runtimeStateKeys.notice.prefix]),
   ...keys('session-name', 'session', ['session_name:'], { ownerInKey: true }),
+  ...keys('native-sessions', 'session', ['native_session_import:'], { ownerInKey: true }),
   ...keys('turn-diff', 'session', ['turn_diff.'], { ownerInKey: 'session-and-id' }),
   ...keys('plan-routes', 'session', ['plan.web.'], { ownerInKey: 'session-and-id' }),
   ...keys('tasks', 'session', ['task_authorization/', 'task_report/', 'client_audit/']),

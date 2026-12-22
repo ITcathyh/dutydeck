@@ -311,6 +311,7 @@ describe('session insight live source binding', () => {
     // Re-append identical payload: idempotent, no revision bump.
     writer.appendObserved(obs);
     expect(repos.insight.listSources(sessionId)).toHaveLength(1);
+    expect(repos.insight.listNativeSessionIds()).toEqual([obs.nativeSessionId]);
     expect(repos.insight.getState(sessionId).bindingRevision).toBe(1);
   });
 

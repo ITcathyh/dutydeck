@@ -172,6 +172,24 @@ Claude Code / Seed / Relay / Genius 的终端默认带 `CLAUDE_CODE_DISABLE_MCP_
 
 示例中的 `64000` 是占位值，按所用模型或网关实际接受的输出上限填写。修改 `DUTYDECK_AGENTS_JSON` 后，按本节前面的说明重启对应的 Dutydeck 实例并新起 Claude 进程才会加载，已经运行的进程不受影响。Claude 自身的 `~/.claude/settings.json` 与项目 `.claude/settings.json` 的 `env` 也由 Claude 读取（见上文最佳实践），但 Agent `env` 能随 Agent 配置分发、按 Agent 分别设置，是 Dutydeck 下的推荐位置。ACP 路径不做这套 `CLAUDE_*`/`ANTHROPIC_*` 剥离，服务进程继承的同名变量在 ACP 下可能直接生效；仍统一推荐配在 Agent `env`，保证 PTY 与 ACP 两条路径行为一致。这与前面 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 窗口变量的片段配法，以及「要给各 Agent 分开账号，写在各自的 `env` 里，它始终生效」是同一条规则。
 
+### 导入本机终端会话 <a id="import-terminal-sessions"></a>
+
+你在自己的终端里用 Claude Code 或 Codex 开过的会话，可以导入 Dutydeck 继续。入口有两个：Web「创建新任务」弹窗左下角的「导入终端会话」，或命令行：
+
+```bash
+dutydeck session import                                # 列出最近的 30 个会话，--limit 最多 200
+dutydeck session import <原生会话编号>                   # 导入
+dutydeck session import <原生会话编号> --agent <agent-id> # 有多个可用 Agent 时指定由谁续接
+dutydeck session import <原生会话编号> --confirm-exited   # 判断不了原终端是否退出时，确认你已经退出
+```
+
+- **列表**：每项显示 Agent、工作目录、最后活动时间、截断后的首句任务和原终端状态。Dutydeck 自己启动的会话、子 Agent 和非交互运行（如 `claude -p`、`codex exec`）的记录不列出；损坏或无法识别的文件跳过并给出数量。只读取会话文件，不改写、不移动。
+- **导入后**：新建一个绑定原会话和原工作目录的 Dutydeck 会话，用首句任务命名。导入不会启动 Agent，也不消耗额度；你发下一条消息时，Agent 才带着原来的上下文启动。操作权限用该 Agent 当前的默认设置，不沿用原终端会话跳过权限的设置。同一个原会话重复导入，得到的是同一个 Dutydeck 会话；归档后可以再次导入。
+- **历史**：Web 会话页顶部的「导入前的对话」展示最近的对话文字，最多 40 条，更早的内容在原终端会话里。这些内容不算新一轮的输出，不计入用量和完成状态。
+- **先退出原终端**：两边同时写同一个会话会弄乱对话记录。原终端还在使用时拒绝导入，Dutydeck 不会替你结束它。判断不了时要求你确认已退出，常见于 macOS、容器内、多台机器共用主目录、同目录下开着另一个对不上编号的同类终端，以及 Codex 后台服务仍打开着会话文件。每次启动 Agent 前都会重新核对，导入后又在原终端打开它，消息会发送失败并说明原因。导入之后不要再从原终端继续这个会话，Dutydeck 拦不住终端那一侧。
+- **谁能用**：只有本机所有者，分享链接的访客、飞书成员都不行，Agent 会话里执行这条命令也会被拒绝。
+- **不支持**：原工作目录已不存在的会话不能导入，恢复目录后再试；只支持终端模式（`pty-cli`）的 Claude Code 与 Codex Agent，数据目录按 Agent 的 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` 查找。
+
 ### 先出计划时的 Git 命令 <a id="plan-git"></a>
 
 先出计划阶段的 Git 读取须用 `env GIT_ALLOW_PROTOCOL= git` 禁用全部传输协议，并显式禁用分页器、可选写锁、文件监视器、默认签名展示和自定义默认格式；差异读取还须关闭外部 diff 与文本转换。普通 `git status`、`git diff` 等未按下例调用的命令会被拦截，请使用：

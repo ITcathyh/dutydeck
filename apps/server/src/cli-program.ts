@@ -6,6 +6,7 @@ import { herdrHelp } from './agent-host/agent-tool-help.js';
 import type { RecoveryCliOptions, RecoveryOperation } from './tasks/recovery-cli.js';
 import type { WorkspaceGroupsAction } from './workspace/groups-cli.js';
 import type { SessionNamesAction } from './workspace/session-names-cli.js';
+import type { NativeSessionsCliInput } from './native-sessions/cli.js';
 import type { ScheduleCliAction, ScheduleCliInput, ScheduleRequestCliInput } from './automation/schedule-cli.js';
 import type { PullRequestCliAction, PullRequestCliInput } from './ci/pull-request-cli.js';
 import { pluginBindingFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './cli/settings-cli.js';
@@ -299,6 +300,7 @@ export interface CliHandlers extends SessionRelayCliHandlers {
     },
     options: WorkspaceGroupsCommandOptions
   ): void | Promise<void>;
+  nativeSessions?(input: NativeSessionsCliInput): void | Promise<void>;
   sessionNames?(
     action: SessionNamesAction,
     params: {
@@ -859,6 +861,17 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
     .option('--database <path>', 'Exact runtime database, opened read-only for its auth token')
     .option('--json', 'Print the result as JSON')
     .action((sessionId, options, command) => handlers.sessionNames?.('reset-name', { sessionId }, localRuntimeOptionsFrom(options, command)));
+
+  session.command('import [native-session-id]')
+    .description('List Claude Code and Codex sessions started in your own terminals, or import one by its native ID')
+    .option('--agent <id>', 'Terminal Agent that continues the session (default: the first matching one)')
+    .option('--confirm-exited', 'Confirm the original terminal has exited when Dutydeck cannot verify it')
+    .option('--limit <count>', 'Maximum sessions to list (1-200)')
+    .option('--url <url>', 'Exact local runtime URL; requires --database')
+    .option('--database <path>', 'Exact runtime database, opened read-only for its auth token')
+    .option('--json', 'Print the result as JSON')
+    .action((nativeSessionId, options, command) => handlers.nativeSessions?.({ nativeSessionId, agentId: options.agent, confirmExited: options.confirmExited,
+      limit: options.limit, json: options.json, ...localRuntimeOptionsFrom(options, command) }));
 
   session.command('herdr [args...]')
     .description('Prepare or operate the current session’s dedicated Herdr side workspace')

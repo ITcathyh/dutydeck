@@ -144,6 +144,24 @@ In Dutydeck this variable must be set in the `env` of the Agent object, delivere
 
 The `64000` in the example is a placeholder; fill in the output limit your model or gateway actually accepts. After editing `DUTYDECK_AGENTS_JSON`, restart the affected Dutydeck instance and launch a fresh Claude process as described earlier in this section for the change to load; processes already running are unaffected. The `env` blocks in Claude's own `~/.claude/settings.json` and project `.claude/settings.json` are also read by Claude (see the best-practice notes above), but the Agent `env` is the recommended place under Dutydeck because it travels with the Agent configuration and can be set per Agent. The ACP path does not perform this `CLAUDE_*` / `ANTHROPIC_*` stripping, so a same-named variable inherited from the service process may take effect directly under ACP. Set it in the Agent `env` anyway to keep the PTY and ACP paths consistent. This is the same placement rule as the `CLAUDE_CODE_MAX_CONTEXT_TOKENS` window fragment earlier in this section and the note that each Agent's separate account belongs in its own `env`, where it always applies.
 
+### Import terminal sessions <a id="import-terminal-sessions"></a>
+
+Sessions you started with Claude Code or Codex in your own terminal can be imported and continued in Dutydeck. Use **导入终端会话** (Import terminal session) at the bottom left of the Create Task dialog, or the command line:
+
+```bash
+dutydeck session import                                   # list the 30 most recent sessions; --limit goes up to 200
+dutydeck session import <native-session-id>                    # import one
+dutydeck session import <native-session-id> --agent <agent-id> # choose the Agent when several can continue it
+dutydeck session import <native-session-id> --confirm-exited   # confirm you have exited when Dutydeck cannot tell
+```
+
+- **List**: each entry shows the Agent, working directory, last activity, a shortened first message and the state of the original terminal. Sessions started by Dutydeck, subagents and non-interactive runs (such as `claude -p` and `codex exec`) are left out. Damaged or unrecognized files are skipped and counted. Session files are only read, never rewritten or moved.
+- **After importing**: Dutydeck creates a session bound to the original conversation and working directory, named after its first message. Importing does not start the Agent or use any quota; the Agent starts with its earlier context when you send the next message. Permissions follow the Agent's current default, not the original session's skip-permissions setting. Importing the same conversation again returns the same Dutydeck session; after archiving it, you can import again.
+- **History**: **导入前的对话** (Conversation before import) at the top of the Web session shows up to 40 recent messages; anything earlier stays in the original terminal session. None of it counts as output, usage or completion of a new turn.
+- **Exit the original terminal first**: two writers corrupt the conversation record. Import is refused while the original terminal is still using the session, and Dutydeck never ends that process for you. When it cannot tell, it asks you to confirm. This is common on macOS, inside containers, with a home directory shared by several machines, when a similar terminal it cannot match is open in the same directory, or when Codex's background service still holds the session file. The check runs again before every Agent launch: if you reopened the session in a terminal, the message fails with an explanation. Do not continue the session from the original terminal after importing; Dutydeck cannot stop that side.
+- **Who can use it**: only the local installation owner. Share-link visitors and Lark members cannot, and the command is refused inside an Agent session.
+- **Not supported**: a session whose working directory no longer exists cannot be imported until you restore the directory. Only terminal-mode (`pty-cli`) Claude Code and Codex Agents are supported; data directories follow each Agent's `CLAUDE_CONFIG_DIR` / `CODEX_HOME`.
+
 ### Git commands while planning <a id="plan-git"></a>
 
 Plan-first Git reads must use `env GIT_ALLOW_PROTOCOL= git` to disable all transport protocols, and explicitly disable the pager, optional write locks, filesystem monitor, default signature display and custom default formatting. Diff reads must also disable external diff and text conversion. Ordinary `git status`, `git diff` and similar calls that do not follow these examples are blocked. Use:

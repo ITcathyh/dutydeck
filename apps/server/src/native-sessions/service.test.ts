@@ -1,0 +1,286 @@
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCliAdapter } from '@dutydeck/cli-adapters';
+import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
+import { createDutydeckPersistentBackend, createPtyCliProvider, PtyCliDriver } from '@dutydeck/pty-driver';
+import { DutydeckRuntime } from '@dutydeck/runtime';
+import { agentConfigSchema, isImportedSessionId } from '@dutydeck/shared';
+import { childProcessIdentity, createRepositories, observeProcess } from '@dutydeck/storage';
+import { nativeResume } from '../compose/runtime.js';
+import { defaultDriverProviders } from '../driver-providers.js';
+import type { NativeProcess, ProcessSnapshot } from './processes.js';
+import { NativeSessionImports } from './service.js';
+
+const fixtures = {
+  claude: fileURLToPath(new URL('../../../../packages/pty-driver/src/fixtures/claude-native-session.mjs', import.meta.url)),
+  codex: fileURLToPath(new URL('./fake-codex.test-fixture.mjs', import.meta.url)),
+};
+const CLAUDE_ID = '11111111-1111-4111-8111-111111111111';
+const CODEX_ID = '01900000-2222-7222-8222-222222222222';
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
+const timings = { nativeDiscoveryRetryMs: 100, nativeObservationRetryMs: 100, quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 };
+
+let root: string, work: string, snapshot: ProcessSnapshot, stops: Array<() => Promise<void>>;
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'dd-import-')));
+  work = join(root, 'work'); mkdirSync(work);
+  snapshot = { complete: true, processes: [] };
+  stops = [];
+  vi.stubEnv('HOME', root); vi.stubEnv('TMUX_TMPDIR', root); vi.stubEnv('TMUX', undefined);
+});
+/** 只关本用例临时目录里的 tmux，不碰宿主默认的。 */
+function killTestTmux() {
+  try { execFileSync('tmux', ['-S', join(root, `tmux-${process.getuid!()}`, 'default'), 'kill-server'], { stdio: 'ignore' }); } catch { /* 没有留下终端 */ }
+}
+afterEach(async () => {
+  for (const stop of stops.splice(0).reverse()) await stop();
+  killTestTmux();
+  vi.unstubAllEnvs(); vi.restoreAllMocks();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const claudeRoot = () => join(root, '.claude'), codexRoot = () => join(root, '.codex');
+function writeClaude(id = CLAUDE_ID, { cwd = work, text = '把登录页改成两栏', extra = {}, before = [] as unknown[], mtime = Date.now() } = {}) {
+  const directory = claudeProjectDir(cwd, { CLAUDE_CONFIG_DIR: claudeRoot() }); mkdirSync(directory, { recursive: true });
+  const path = join(directory, `${id}.jsonl`), base = { sessionId: id, cwd, isSidechain: false, entrypoint: 'cli', timestamp: new Date(mtime).toISOString(), ...extra };
+  writeFileSync(path, jsonl([{ type: 'permission-mode', permissionMode: 'bypassPermissions', sessionId: id }, ...before,
+    { ...base, type: 'user', uuid: `${id}-u`, message: { role: 'user', content: text } },
+    { ...base, type: 'assistant', uuid: `${id}-a`, parentUuid: `${id}-u`, message: { id: `msg-${id}`, role: 'assistant', stop_reason: 'end_turn', usage: { input_tokens: 9000, output_tokens: 8000 }, content: [{ type: 'text', text: '原终端里的回答' }] } }]));
+  utimesSync(path, new Date(mtime), new Date(mtime));
+  return path;
+}
+function writeCodex(id = CODEX_ID, { cwd = work, source = 'cli' as unknown, text = '给接口补上分页', approval = 'never', mtime = Date.now() } = {}) {
+  const directory = join(codexRoot(), 'sessions', '2026', '01', '02'); mkdirSync(directory, { recursive: true });
+  const path = join(directory, `rollout-2026-01-02T03-04-05-${id}.jsonl`);
+  writeFileSync(path, jsonl([{ type: 'session_meta', payload: { id, cwd, source, base_instructions: { text: 'x'.repeat(100_000) } } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>cwd</environment_context>' }] } },
+    { type: 'turn_context', payload: { cwd, approval_policy: approval, sandbox_policy: { type: approval === 'never' ? 'danger-full-access' : 'workspace-write' } } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: 'old-turn' } },
+    { type: 'event_msg', payload: { type: 'user_message', turn_id: 'old-turn', message: text } },
+    { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'old-turn', last_agent_message: '原终端里的回答' } }]));
+  utimesSync(path, new Date(mtime), new Date(mtime));
+  return path;
+}
+const nativeProcess = (patch: Partial<NativeProcess>): NativeProcess => ({ pid: 4242, client: 'claude', args: ['claude'], cwd: work, transcripts: [], dutydeck: false, ...patch });
+
+const agents = () => (['claude-code', 'codex'] as const).map(id => agentConfigSchema.parse({ id, name: id === 'codex' ? 'Codex' : 'Claude Code', command: process.execPath, args: [], cwd: root,
+  env: { CLAUDE_CONFIG_DIR: claudeRoot(), CODEX_HOME: codexRoot(), FIXTURE_ROLLOUT: join(codexRoot(), 'sessions', '2026', '01', '02', `rollout-2026-01-02T03-04-05-${CODEX_ID}.jsonl`) },
+  permissionMode: 'ask', timeout: 30, protocol: 'pty-cli', capabilities: { resume: true } }));
+
+/** 真实 runtime、账本、驱动和 tmux；只有 CLI 是假的，启动参数由真实适配器生成。 */
+async function open() {
+  const repos = createRepositories(join(root, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
+  const runtime: DutydeckRuntime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(createPtyCliProvider({ herdrBackend: () => { throw new Error('unused'); }, claudeResumeSource: () => undefined })), cleanupIntervalMs: 0, driverIdleTimeoutMs: 0, workspaceRoot: join(root, 'workspaces'),
+    probe: () => ({ available: true, protocol: 'pty-cli', resume: true }),
+    ptyDriverFactory: (agent, _protocol, onEvent, onExit, sessionId) => {
+      const client = agent.id === 'codex' ? 'codex' as const : 'claude' as const, real = createCliAdapter(agent.id);
+      return new PtyCliDriver({ agent, sessionId, onEvent, onExit, timings, processProbe: { identify: childProcessIdentity, observe: observeProcess },
+        adapter: { ...real, prepareInput: undefined, prepareLaunch: undefined, systemPromptArgs: undefined, buildArgs: context => [fixtures[client], ...real.buildArgs(context)],
+          writeInput: async (backend, prompt) => { await backend.write(JSON.stringify({ prompt }) + '\r'); } },
+        backend: createDutydeckPersistentBackend(sessionId), ...nativeResume(repos, native, sessionId) });
+    } });
+  const native: NativeSessionImports = new NativeSessionImports({ repos, env: process.env, start: (input, id) => runtime.startImportedSession(input, id), rename: (id, name) => runtime.setSessionName(id, name), scan: async () => snapshot });
+  let closed = false;
+  const close = async () => { if (closed) return; closed = true; await runtime.shutdown(); repos.close(); };
+  stops.push(close);
+  await runtime.initialize(agents());
+  return { repos, runtime, native, close };
+}
+const launches = (client: 'claude' | 'codex'): Array<{ args: string[] }> => {
+  const path = join(client === 'claude' ? claudeRoot() : codexRoot(), 'launches.jsonl');
+  return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+};
+
+describe('列出本机终端会话', () => {
+  it('给出 Agent、目录、时间和截断的首句，跳过 Dutydeck 自己的、非交互的和损坏的文件', async () => {
+    const { native, runtime } = await open();
+    writeClaude(CLAUDE_ID, { text: `  第一行\n${'长'.repeat(300)}`, mtime: 5_000_000 });
+    writeCodex(CODEX_ID, { mtime: 6_000_000 });
+    writeClaude(uuid(1), { extra: { entrypoint: 'sdk-cli' } });
+    writeClaude(uuid(2), { text: '<dutydeck_session_id>ses_00000000-0000-4000-8000-00000000abcd</dutydeck_session_id>\n做点事' });
+    writeClaude(uuid(3), { extra: { isSidechain: true } });
+    writeCodex(uuid(4), { source: 'exec' }); writeCodex(uuid(5), { source: { subagent: 'review' } });
+    const project = claudeProjectDir(work, { CLAUDE_CONFIG_DIR: claudeRoot() });
+    writeFileSync(join(project, `${uuid(6)}.jsonl`), '{"type":"user","mess'); writeFileSync(join(project, `${uuid(7)}.jsonl`), '');
+    writeFileSync(join(codexRoot(), 'sessions', '2026', '01', '02', `rollout-2026-01-02T03-04-06-${uuid(8)}.jsonl`), 'not json\n');
+    const list = await native.list();
+    expect(list).toMatchObject({ skipped: 3, hasMore: false, supported: true });
+    expect(list.sessions).toEqual([
+      { client: 'codex', nativeSessionId: CODEX_ID, agents: [{ id: 'codex', name: 'Codex' }], cwd: work, directoryExists: true, lastActivityAt: new Date(6_000_000).toISOString(), title: '给接口补上分页', terminal: 'exited' },
+      { client: 'claude', nativeSessionId: CLAUDE_ID, agents: [{ id: 'claude-code', name: 'Claude Code' }], cwd: work, directoryExists: true, lastActivityAt: new Date(5_000_000).toISOString(), title: `第一行 ${'长'.repeat(116)}…`, terminal: 'exited' },
+    ]);
+    expect((await native.list(1)).hasMore).toBe(true);
+    const own = await runtime.start({ agentId: 'claude-code', cwd: work });
+    writeClaude(own.id.slice(4));
+    expect((await native.list()).sessions.map(item => item.nativeSessionId)).toEqual([CODEX_ID, CLAUDE_ID]);
+  }, 20_000);
+
+  it('大文件只读开头；列出和导入都不改写原文件', async () => {
+    const { native } = await open();
+    const path = writeClaude(), line = JSON.stringify({ type: 'assistant', sessionId: CLAUDE_ID, cwd: work, message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(1_000_000) }] } }) + '\n';
+    for (let index = 0; index < 60; index++) appendFileSync(path, line);
+    const before = statSync(path), used = process.memoryUsage().arrayBuffers;
+    expect((await native.list()).sessions).toMatchObject([{ nativeSessionId: CLAUDE_ID, title: '把登录页改成两栏' }]);
+    expect(process.memoryUsage().arrayBuffers - used).toBeLessThan(20 * 1024 * 1024);
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    expect((await native.history(session.id)).complete).toBe(false);
+    expect(statSync(path)).toMatchObject({ size: before.size, mtimeMs: before.mtimeMs, ino: before.ino });
+  }, 20_000);
+});
+
+describe('导入', () => {
+  it('不启动 Agent；重复和并发导入得到同一个会话，归档后才会新建', async () => {
+    const { native, runtime } = await open(); writeClaude();
+    const results = await Promise.all([1, 2, 3].map(() => native.import({ nativeSessionId: CLAUDE_ID })));
+    const id = results[0]!.session.id;
+    expect(isImportedSessionId(id)).toBe(true);
+    expect(results.map(result => [result.session.id, result.created])).toEqual([[id, true], [id, false], [id, false]]);
+    expect(results[0]!.session).toMatchObject({ state: 'idle', cwd: work, permissionMode: 'ask', agentId: 'claude-code', name: '把登录页改成两栏' });
+    expect(await runtime.listSessions()).toHaveLength(1);
+    expect(launches('claude')).toEqual([]);
+    expect((await native.list()).sessions).toMatchObject([{ nativeSessionId: CLAUDE_ID, importedSessionId: id }]);
+    await runtime.archive(id);
+    expect((await native.list()).sessions[0]).not.toHaveProperty('importedSessionId');
+    const again = await native.import({ nativeSessionId: CLAUDE_ID });
+    expect(again.created).toBe(true); expect(again.session.id).not.toBe(id);
+  }, 20_000);
+
+  it('原进程还在用这个会话时拒绝，不结束它；判断不了时要求明确确认', async () => {
+    const { native, runtime } = await open(); writeClaude(); writeCodex();
+    // Claude 自己登记的进程编号和启动时间对得上本机进程。
+    const stat = readFileSync(`/proc/${process.pid}/stat`, 'utf8'), procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    const record = join(claudeRoot(), 'sessions', `${process.pid}.json`); mkdirSync(join(claudeRoot(), 'sessions'));
+    const kill = vi.spyOn(process, 'kill');
+    writeFileSync(record, JSON.stringify({ pid: process.pid, procStart, sessionId: CLAUDE_ID, cwd: work }));
+    await expect(native.import({ nativeSessionId: CLAUDE_ID, confirmExited: true })).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING', statusCode: 409 });
+    snapshot.processes = [nativeProcess({ client: 'codex', args: ['codex'], cwd: '/elsewhere', transcripts: [`/x/rollout-2026-01-02T03-04-05-${CODEX_ID}.jsonl`] })];
+    await expect(native.import({ nativeSessionId: CODEX_ID, confirmExited: true })).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
+    expect((await native.list()).sessions.map(item => item.terminal)).toEqual(['running', 'running']);
+    expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);
+
+    // 启动时间对不上（编号被复用）等于原进程已退出；登记来自别的机器则判断不了。
+    writeFileSync(record, JSON.stringify({ pid: process.pid, procStart: '1', sessionId: CLAUDE_ID, cwd: work }));
+    snapshot.processes = [nativeProcess({ client: 'codex', args: ['codex', 'app-server'], transcripts: [`/x/rollout-2026-01-02T03-04-05-${CODEX_ID}.jsonl`] })];
+    expect((await native.list()).sessions.map(item => [item.client, item.terminal]).sort()).toEqual([['claude', 'exited'], ['codex', 'unknown']]);
+    writeFileSync(record, JSON.stringify({ pid: process.pid, procStart, pidDomain: 'linux:another-machine:pid:[1]', sessionId: CLAUDE_ID, cwd: work }));
+    for (const nativeSessionId of [CLAUDE_ID, CODEX_ID]) await expect(native.import({ nativeSessionId })).rejects.toMatchObject({ code: 'NATIVE_SESSION_UNVERIFIED' });
+    expect(await runtime.listSessions()).toEqual([]);
+    expect((await native.import({ nativeSessionId: CODEX_ID, confirmExited: true })).created).toBe(true);
+  }, 20_000);
+
+  it.each([
+    ['看不全本机进程', () => { snapshot.complete = false; }, 'unknown'],
+    ['同目录有对不上会话的 Claude 进程', () => { snapshot.processes = [nativeProcess({})]; }, 'unknown'],
+    ['读不到目录的 Claude 进程', () => { snapshot.processes = [nativeProcess({ cwd: undefined })]; }, 'unknown'],
+    ['命令行里写着这个会话', () => { snapshot.processes = [nativeProcess({ cwd: '/elsewhere', args: ['claude', '--resume', CLAUDE_ID] })]; }, 'running'],
+    ['别的目录里的 Claude 进程', () => { snapshot.processes = [nativeProcess({ cwd: '/elsewhere' })]; }, 'exited'],
+    ['Dutydeck 自己的 Claude 进程', () => { snapshot.processes = [nativeProcess({ dutydeck: true })]; }, 'exited'],
+    ['同目录的 Codex 进程', () => { snapshot.processes = [nativeProcess({ client: 'codex' })]; }, 'exited'],
+  ] as const)('%s', async (_name, arrange, state) => {
+    const { native } = await open(); writeClaude(); arrange();
+    expect((await native.list()).sessions[0]?.terminal).toBe(state);
+  });
+
+  it('目录不存在、非终端会话、Dutydeck 自己的会话和未知编号都拒绝，不留下会话', async () => {
+    const { native, runtime } = await open();
+    const gone = join(root, 'gone'); mkdirSync(gone); writeClaude(uuid(1), { cwd: gone }); rmSync(gone, { recursive: true });
+    writeCodex(uuid(2), { source: 'exec' });
+    writeCodex(uuid(3), { text: '<dutydeck_session_id>ses_00000000-0000-4000-8000-00000000abcd</dutydeck_session_id>\n做点事' });
+    expect((await native.list()).sessions).toMatchObject([{ nativeSessionId: uuid(1), directoryExists: false }]);
+    for (const [nativeSessionId, code] of [[uuid(1), 'NATIVE_SESSION_DIRECTORY_MISSING'], [uuid(2), 'NATIVE_SESSION_UNSUPPORTED'], [uuid(3), 'NATIVE_SESSION_MANAGED'],
+      [uuid(9), 'NATIVE_SESSION_NOT_FOUND'], ['../../etc/passwd', 'INVALID_NATIVE_SESSION']] as const) {
+      await expect(native.import({ nativeSessionId })).rejects.toMatchObject({ code });
+    }
+    writeClaude();
+    await expect(native.import({ nativeSessionId: CLAUDE_ID, agentId: 'codex' })).rejects.toMatchObject({ code: 'NATIVE_SESSION_NOT_FOUND' });
+    expect(await runtime.listSessions()).toEqual([]);
+  });
+
+  it('用首句给会话命名，过长时截断；再次导入不覆盖用户改过的名字', async () => {
+    const { native, runtime } = await open(); writeClaude(CLAUDE_ID, { text: '😀'.repeat(100) });
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    expect(session.name).toBe(`${'😀'.repeat(39)}…`);
+    await runtime.setSessionName(session.id, '我改的名字');
+    expect(await native.import({ nativeSessionId: CLAUDE_ID })).toMatchObject({ created: false });
+    expect((await runtime.listSessions())[0]!.name).toBe('我改的名字');
+  });
+
+  it('导入前的对话只作只读历史返回', async () => {
+    const { native, runtime } = await open(); const path = writeClaude(); writeCodex();
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID }), codex = await native.import({ nativeSessionId: CODEX_ID });
+    appendFileSync(path, jsonl([{ type: 'user', sessionId: CLAUDE_ID, cwd: work, message: { role: 'user', content: '导入之后写入的' } }]));
+    expect(await native.history(session.id)).toEqual({ client: 'claude', complete: true, messages: [{ role: 'user', text: '把登录页改成两栏' }, { role: 'assistant', text: '原终端里的回答' }] });
+    expect((await native.history(codex.session.id)).messages).toEqual([{ role: 'user', text: '给接口补上分页' }, { role: 'assistant', text: '原终端里的回答' }]);
+    expect((await runtime.getEvents(session.id)).filter(event => event.type !== 'status')).toEqual([]);
+    await expect(native.history('ses_00000000-0000-4000-8000-000000000000')).rejects.toMatchObject({ code: 'NATIVE_SESSION_NOT_IMPORTED' });
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('续接', () => {
+  it.each([
+    { client: 'claude' as const, id: CLAUDE_ID, write: () => writeClaude(), pinned: ['--permission-mode', 'default'] },
+    { client: 'codex' as const, id: CODEX_ID, write: () => writeCodex(), pinned: ['-c', 'approval_policy="on-request"', '-c', 'sandbox_mode="workspace-write"'] },
+  ])('$client：重启前后都接着同一个原生会话，历史不算进新一轮', async ({ client, id, write, pinned }) => {
+    const path = write();
+    const first = await open();
+    const { session } = await first.native.import({ nativeSessionId: id });
+    await first.close();
+    // 导入后还没发消息就重启，也要能续接。
+    const second = await open();
+    expect(launches(client)).toEqual([]);
+    const task = await second.runtime.send(session.id, '继续做下一步');
+    expect(task.status).toBe('completed');
+    const texts = async (handle: typeof second) => (await handle.runtime.getEvents(session.id)).filter(event => event.type === 'text' && (event.data as any).role !== 'user').map(event => (event.data as any).text);
+    expect(await texts(second)).toEqual(['ANSWER:继续做下一步']);
+    expect((await second.runtime.getEvents(session.id)).filter(event => event.type === 'completed')).toHaveLength(1);
+    expect(JSON.stringify((await second.runtime.getEvents(session.id)).filter(event => (event.data as any)?.state === 'turn_usage'))).not.toContain('9000');
+    // 第一条 Dutydeck 消息带会话指纹，之后不再重复。
+    expect(readFileSync(path, 'utf8').split(session.id).length - 1).toBe(1);
+    // 终端进程结束后冷启动，仍续接同一个原生会话。
+    await second.runtime.restart(session.id, { kind: 'installation_owner', id: 'installation_owner' });
+    expect((await second.runtime.send(session.id, '再来一步')).status).toBe('completed');
+    await second.close();
+    // 机器重启：服务关闭时留下的终端也没了，只能按绑定冷启动。
+    killTestTmux();
+    const third = await open();
+    expect((await third.runtime.send(session.id, '最后一步')).status).toBe('completed');
+    expect(await texts(third)).toEqual(['ANSWER:继续做下一步', 'ANSWER:再来一步', 'ANSWER:最后一步']);
+    expect(readFileSync(path, 'utf8').split(session.id).length - 1).toBe(1);
+    expect(launches(client).length).toBeGreaterThanOrEqual(2);
+    for (const { args } of launches(client)) {
+      expect(client === 'claude' ? args.slice(0, 2) : [args.find(arg => arg === 'resume'), args.at(-1)]).toEqual(client === 'claude' ? ['--resume', id] : ['resume', id]);
+      expect(args.join('\0')).toContain(pinned.join('\0'));
+      expect(args.filter(arg => arg.startsWith('--dangerously'))).toEqual([]);
+    }
+    expect((await third.native.list()).sessions).toMatchObject([{ nativeSessionId: id, importedSessionId: session.id }]);
+  }, 60_000);
+
+  it('导入后用户又回到原终端：发消息时拒绝启动，退出后重发成功', async () => {
+    writeClaude();
+    const { native, runtime } = await open();
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
+    const refused = await runtime.send(session.id, '第一次');
+    expect(refused.status).toBe('failed');
+    expect(launches('claude')).toEqual([]);
+    expect(JSON.stringify(await runtime.getEvents(session.id))).toContain('请先在原终端退出它');
+    snapshot.processes = [nativeProcess({})];
+    expect((await runtime.send(session.id, '第二次')).status).toBe('failed');
+    expect((await native.import({ nativeSessionId: CLAUDE_ID, confirmExited: true })).created).toBe(false);
+    expect((await runtime.send(session.id, '第三次')).status).toBe('completed');
+    expect(launches('claude')).toHaveLength(1);
+  }, 40_000);
+
+  it('原会话文件没了就拒绝，不改起空白会话', async () => {
+    const path = writeClaude(), { native, runtime } = await open();
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    rmSync(path);
+    expect((await runtime.send(session.id, '继续')).status).toBe('failed');
+    expect(launches('claude')).toEqual([]);
+  }, 20_000);
+});

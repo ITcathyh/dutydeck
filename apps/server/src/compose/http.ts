@@ -29,6 +29,7 @@ import type { composeAutomation } from './automation.js';
 import type { composeCollaboration } from './collaboration.js';
 import type { LarkGroupManager } from '../lark/groups/management.js';
 import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
+import type { NativeSessionImports } from '../native-sessions/service.js';
 import type { LarkMemoryPipeline } from '../memory/pipeline.js';
 
 interface HttpDependencies {
@@ -47,6 +48,7 @@ interface HttpDependencies {
   terminalSettings: TerminalSettings;
   agentModelSettings: AgentModelSettings;
   herdr: HerdrSessions;
+  nativeSessions: NativeSessionImports;
   workspaceOrganizationService: WorkspaceOrganizationService;
   isAutomatedTask: (id: string) => boolean;
   inspectSecretRef: NonNullable<BuildAppOptions['foundation']>['inspectSecretRef'];
@@ -60,7 +62,7 @@ interface HttpDependencies {
 
 export async function composeHttp({ config, env, repos, options, log, channel, lifecycle }: ComposeContext, deps: HttpDependencies) {
   const { auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager,
-    resourceRoot, webRoot, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
+    resourceRoot, webRoot, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
   const { businessToolGrants, businessTools, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
@@ -126,6 +128,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
     sessionNames: {
       authorize: hasInstallationPrincipal,
     },
+    nativeSessions: { service: nativeSessions, authorize: hasInstallationPrincipal },
     plan: { store: repos.config },
     webRoot,
     usage: { ledger: usageLedger, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), contexts: createSessionContexts(repos), authorize: hasInstallationPrincipal },

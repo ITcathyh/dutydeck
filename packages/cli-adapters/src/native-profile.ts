@@ -7,6 +7,8 @@ export interface ClaudeNativeSession {
 
 export interface CreateTranscriptTailerOptions {
   cwd: string;
+  /** Native id bound by an import; no marker lookup is needed to identify the transcript. */
+  nativeSessionId?: string;
   /** Verified live Claude process source; never a recency selector. */
   nativeSessionPath?: string;
   nativeSession?: () => ClaudeNativeSession | undefined;

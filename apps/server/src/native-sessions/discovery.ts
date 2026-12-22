@@ -1,0 +1,159 @@
+import { constants } from 'node:fs';
+import { open, readdir, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { claudeProjectDirCandidates, codexSessionsRoot } from '@dutydeck/cli-adapters/paths';
+import { claudeInputText, codexInputText, lastCodexSessionMarker } from '@dutydeck/pty-driver';
+import type { NativeSessionClient } from '@dutydeck/shared';
+
+export interface NativeSessionFile { client: NativeSessionClient; path: string; nativeSessionId: string; size: number; mtimeMs: number }
+export interface NativeSessionHead {
+  cwd: string;
+  title?: string;
+  /** 首句里带有 Dutydeck 会话指纹：它本来就是 Dutydeck 启动的。 */
+  dutydeckSessionId?: string;
+}
+/** ignored：不是终端里的交互会话，或还没有对话；unreadable：损坏或无法识别。 */
+export type NativeSessionDescription = NativeSessionHead | 'ignored' | 'unreadable';
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const nativeSessionIdPattern = new RegExp(`^${UUID}$`, 'i');
+const CLAUDE_FILE = new RegExp(`^(${UUID})\\.jsonl$`, 'i');
+const CODEX_FILE = new RegExp(`^rollout-.*?-(${UUID})(?:\\.\\d+)?\\.jsonl$`, 'i');
+const HEAD_CHUNK = 64 * 1024;
+/** 首句任务之前可能有很长的系统说明；超过这个范围还找不到就不再往后读。 */
+const HEAD_LIMIT = 1024 * 1024;
+const TITLE_LENGTH = 120;
+
+async function filesIn(directory: string, pattern: RegExp, client: NativeSessionClient): Promise<NativeSessionFile[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const files = await Promise.all(entries.map(async entry => {
+    const id = entry.isFile() ? pattern.exec(entry.name)?.[1] : undefined;
+    if (!id) return undefined;
+    const path = join(directory, entry.name);
+    // 列目录之后文件可能已被删除。
+    const info = await stat(path).catch(() => undefined);
+    return info ? { client, path, nativeSessionId: id.toLowerCase(), size: info.size, mtimeMs: info.mtimeMs } : undefined;
+  }));
+  return files.filter(file => file !== undefined);
+}
+
+async function directoriesBelow(root: string, depth: number): Promise<string[]> {
+  if (!depth) return [root];
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const nested = [];
+  for (const entry of entries) if (entry.isDirectory()) nested.push(...await directoriesBelow(join(root, entry.name), depth - 1));
+  return nested;
+}
+
+/** 数据目录下全部原生会话文件，最近活动的在前；只读目录和文件属性。 */
+export async function nativeSessionFiles(client: NativeSessionClient, dataRoot: string): Promise<NativeSessionFile[]> {
+  const directories = client === 'claude' ? await directoriesBelow(join(dataRoot, 'projects'), 1)
+    : await directoriesBelow(codexSessionsRoot({ CODEX_HOME: dataRoot }), 3);
+  const files: NativeSessionFile[] = [];
+  for (const directory of directories) files.push(...await filesIn(directory, client === 'claude' ? CLAUDE_FILE : CODEX_FILE, client));
+  return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+/** 从头逐块读出完整的 JSONL 记录；调用方找到需要的内容就停，读入量不随文件大小增长。 */
+async function* headRecords(path: string): AsyncGenerator<any> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    let pending = Buffer.alloc(0);
+    for (let position = 0; position < HEAD_LIMIT;) {
+      const chunk = Buffer.allocUnsafe(HEAD_CHUNK);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      if (!bytesRead) break;
+      position += bytesRead;
+      pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+      let start = 0;
+      for (let end = pending.indexOf(10); end >= 0; end = pending.indexOf(10, start)) {
+        const line = pending.toString('utf8', start, end);
+        start = end + 1;
+        let entry: unknown;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (entry && typeof entry === 'object') yield entry;
+      }
+      pending = pending.subarray(start);
+    }
+  } finally { await handle.close(); }
+}
+
+/** CLI 自己以用户身份写入的说明和斜杠命令记录，不是用户说的话。 */
+export const isNativeScaffolding = (text: string) =>
+  /^\s*(?:<\/?[a-z][a-z0-9_-]*(?:\s[^>]*)?>|# AGENTS\.md instructions|Caveat: The messages below)/i.test(text);
+
+function titleOf(text: string): string | undefined {
+  const characters = [...text.slice(0, TITLE_LENGTH * 8).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim()];
+  if (!characters.length) return undefined;
+  return characters.length > TITLE_LENGTH ? `${characters.slice(0, TITLE_LENGTH).join('')}…` : characters.join('');
+}
+
+async function describeClaude(file: NativeSessionFile): Promise<NativeSessionDescription> {
+  let parsed = false, conversation = false, cwd: string | undefined, title: string | undefined, dutydeckSessionId: string | undefined;
+  for await (const entry of headRecords(file.path)) {
+    parsed = true;
+    if (entry.type !== 'user' && entry.type !== 'assistant') continue;
+    if (entry.isSidechain === true || entry.entrypoint !== undefined && entry.entrypoint !== 'cli') return 'ignored';
+    if (typeof entry.sessionId !== 'string' || entry.sessionId.toLowerCase() !== file.nativeSessionId) continue;
+    conversation = true;
+    if (typeof entry.cwd === 'string') cwd ??= entry.cwd;
+    const text = claudeInputText(entry);
+    if (text === undefined) continue;
+    dutydeckSessionId ??= lastCodexSessionMarker(text)?.sessionId;
+    if (dutydeckSessionId) break;
+    if (!isNativeScaffolding(text)) title = titleOf(text);
+    if (cwd && title) break;
+  }
+  if (!parsed) return 'unreadable';
+  if (!conversation) return 'ignored';
+  // Claude 按启动目录存放会话，对不上时它自己也续接不了。
+  if (!cwd || !claudeProjectDirCandidates(cwd, { CLAUDE_CONFIG_DIR: dirname(dirname(dirname(file.path))) }).includes(dirname(file.path))) return 'unreadable';
+  return { cwd, title, dutydeckSessionId };
+}
+
+async function describeCodex(file: NativeSessionFile): Promise<NativeSessionDescription> {
+  let cwd: string | undefined, fallback: string | undefined, input = false;
+  for await (const entry of headRecords(file.path)) {
+    const payload = entry.payload;
+    if (cwd === undefined) {
+      const id = payload?.id ?? payload?.session_id;
+      if (entry.type !== 'session_meta' || typeof payload?.cwd !== 'string' || typeof id !== 'string' || id.toLowerCase() !== file.nativeSessionId) return 'unreadable';
+      // exec、IDE 和子 Agent 的会话不是用户在终端里开的。
+      if (payload.source !== undefined && payload.source !== 'cli') return 'ignored';
+      cwd = payload.cwd as string;
+      continue;
+    }
+    const text = codexInputText(entry);
+    if (text === undefined) {
+      if (input && entry.type === 'response_item' && payload?.type === 'message' && payload.role === 'assistant') break;
+      continue;
+    }
+    const dutydeckSessionId = lastCodexSessionMarker(text)?.sessionId;
+    if (dutydeckSessionId) return { cwd, dutydeckSessionId };
+    // 界面事件里的是用户原话；模型记录里还混着 CLI 注入的说明，只作兜底。
+    if (entry.type === 'event_msg') return { cwd, title: titleOf(text) };
+    if (isNativeScaffolding(text)) continue;
+    input = true;
+    fallback ??= titleOf(text);
+  }
+  return cwd === undefined ? 'unreadable' : input ? { cwd, title: fallback } : 'ignored';
+}
+
+export async function describeNativeSession(file: NativeSessionFile): Promise<NativeSessionDescription> {
+  try { return await (file.client === 'claude' ? describeClaude(file) : describeCodex(file)); }
+  catch { return 'unreadable'; }
+}
+
+/** 读取文件 end 之前最多 bytes 字节里的完整记录；partial 表示前面还有内容没读。 */
+export async function tailRecords(path: string, end: number, bytes: number): Promise<{ entries: any[]; partial: boolean }> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const start = Math.max(0, end - bytes);
+    const buffer = Buffer.alloc(end - start);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+    const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
+    if (start) lines.shift();
+    const entries = lines.flatMap(line => { try { const entry = JSON.parse(line); return entry && typeof entry === 'object' ? [entry] : []; } catch { return []; } });
+    return { entries, partial: start > 0 };
+  } finally { await handle.close(); }
+}

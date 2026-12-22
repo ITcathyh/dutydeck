@@ -522,7 +522,9 @@ dutydeck schedule update schedule_xxx --session ses_xxx --at 2026-12-01T09:00   
 
 ## 9. 给外部程序用的命令
 
-这些命令以本机安装者身份访问当前实例，沿用 `session list` 的实例定位与鉴权。需要指定实例时，每条 `task` 命令都接受 `--url http://127.0.0.1:4310 --database /path/to/runtime.db`；数据库只用于读取该实例的访问令牌，URL 必须是本机 HTTP 地址。列表沿用 Web 的可见性过滤；来源名称与链接最多并发查询 4 项，共用 3 秒预算，未及时取得时仍返回任务及已有来源信息。写操作仍经过原有权限检查。
+`dutydeck session import` 列出并导入你在本机终端里开的 Claude Code、Codex 会话，加 `--json` 输出 JSON，失败时 stderr 给出 `code` 和 `message`。同样以本机安装者身份访问当前实例，用法见[导入本机终端会话](agents.md#import-terminal-sessions)。
+
+下面的 `task` 命令以本机安装者身份访问当前实例，沿用 `session list` 的实例定位与鉴权。需要指定实例时，每条 `task` 命令都接受 `--url http://127.0.0.1:4310 --database /path/to/runtime.db`；数据库只用于读取该实例的访问令牌，URL 必须是本机 HTTP 地址。列表沿用 Web 的可见性过滤；来源名称与链接最多并发查询 4 项，共用 3 秒预算，未及时取得时仍返回任务及已有来源信息。写操作仍经过原有权限检查。
 
 ```bash
 dutydeck task list --json --limit 50
