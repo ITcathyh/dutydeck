@@ -13,6 +13,7 @@ export const queryKeys = {
   managementGroups: () => ['lark-management-groups'] as const,
   groupRules: (appId: string) => ['lark-group-rules', appId] as const,
   groupRulePreview: (appId: string, match: string) => ['lark-group-rule-preview', appId, match] as const,
+  followupPatrol: (appId: string, chatId: string) => ['lark-followup-patrol', appId, chatId] as const,
   agents: () => ['agents'] as const,
   nativeSessions: (limit: number) => ['native-sessions', currentInstance(), limit] as const,
   importedHistory: (sessionId: string) => ['imported-history', currentInstance(), sessionId] as const,

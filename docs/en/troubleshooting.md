@@ -138,3 +138,10 @@ If dispatch, send, or steering returns `OPERATION_REVOKED` or `DRIVER_STOP_UNVER
 - The Lark login page rejects the redirect address: add `<webBaseUrl>/api/credential-authorizations/login/callback` to that Lark app's web login redirect list. If the external system reports the same kind of error, register `<webBaseUrl>/api/credential-authorizations/provider/callback` there.
 - The link has expired: links last 30 minutes, work once and do not survive a Dutydeck restart. Ask the bot to run again in the original topic.
 - You are not the person who asked: the browser is logged in to another Lark account. Switch to your own and open the link again.
+
+**The todo patrol did nothing at its scheduled time.** <a id="followup-patrol"></a> Check the state and last result on the patrol card in group management, or run `dutydeck settings followup show <group id>`.
+- In preview: the responsible person has not clicked 「开始发到群里」 on the private card yet. If it never arrived, that person sends the bot a direct message first, then use 「重新预览」 (new preview).
+- No change: nothing new since last time, so nothing is sent again.
+- Quiet hours, paused notifications, an external group or a used-up cap: it continues by itself afterwards.
+- The source could not be read: check that the plugin is enabled, its binding is complete and the external system is reachable. Nobody was reminded from that run.
+- Paused: the responsible person left the group or lost permission. Choose another one and save.

@@ -61,6 +61,8 @@ export interface PluginApi {
   registerScenarioProvider(provider: ScenarioProvider): void;
   /** id 必须已在清单 credentialProviders 里声明；声明了但没有注册时整个插件不加载。 */
   registerCredentialProvider(provider: CredentialProvider): void;
+  /** 团队待办的外部来源；只在启用了绑定的机器人或群里可选。 */
+  registerFollowupProvider(provider: FollowupProvider): void;
   /** context.signal 在 handler 超过 timeout 时 abort；宿主不再等待结果，handler 应据此停止后台工作。 */
   registerHookHandler(event: PluginHookEvent, handler: (input: PluginHookInput, context: { signal: AbortSignal }) => PluginHookOutput | void | Promise<PluginHookOutput | void>, options?: { timeout?: number; matcher?: string }): void;
 }
@@ -308,6 +310,84 @@ export interface CredentialProvider {
   revokeAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; grant: JsonValue }): Promise<void>;
   /** 命令结束或本轮结束后立即作废这次签发的凭据。 */
   release?(input: CredentialCallContext & { env: Readonly<Record<string, string>> }): Promise<void>;
+}
+
+/** 外部系统里的人。openId 是对方在当前飞书应用下的 open_id，不知道就不给；管理员也可以在巡检设置里按 id 或名字对应。 */
+export interface FollowupPerson { id: string; name?: string; openId?: string }
+/**
+ * 外部系统里的一条待办。时间用 ISO 8601，日期用 YYYY-MM-DD；没有的字段不要给，也不要填猜测值。
+ * 任何一条不合格式，宿主都会放弃这一次读取，不会拿残缺数据去提醒人。
+ */
+export interface FollowupItem {
+  id: string;
+  title: string;
+  /** open 未完成；done 已完成；cancelled 决定不做。 */
+  status: 'open' | 'done' | 'cancelled';
+  url?: string;
+  owner?: FollowupPerson;
+  dueDate?: string;
+  /** 取值必须在 list 返回的 priorities 里。 */
+  priority?: string;
+  updatedAt?: string;
+  closedAt?: string;
+  /** 每次修改都会变的版本；不给时宿主按内容比较。 */
+  version?: string;
+  /** 这条待办对应哪些反复出现的信号。 */
+  signalKeys?: string[];
+  /** 关闭时的结论。 */
+  conclusion?: string;
+}
+/** 反复出现的信号，例如一类报警。key 对同一类信号保持不变。 */
+export interface FollowupSignal {
+  key: string;
+  title: string;
+  /** since 以来出现的次数，和出现过的天数。 */
+  count: number;
+  days: number;
+  lastAt: string;
+  url?: string;
+  conclusion?: string;
+}
+/** 宿主要写入的内容；只有新增和修改，没有删除。requestedBy 是点了按钮的人，由宿主核实。 */
+export type FollowupChange = { requestedBy: FollowupPerson } & (
+  /** dedupeKey 对同一次点击保持不变，外部系统支持时用来防止重复新增。 */
+  | { kind: 'create'; dedupeKey: string; title: string; description: string; owner?: FollowupPerson; dueDate?: string; priority?: string; signalKey?: string }
+  /** expectedVersion 是刚刚重新读到的版本；note 要追加到说明或评论里，不要覆盖原有内容。 */
+  | { kind: 'update'; id: string; expectedVersion?: string; status?: FollowupItem['status']; owner?: FollowupPerson; dueDate?: string; priority?: string; note: string }
+);
+export interface FollowupCallContext {
+  binding: PluginBindingContext;
+  /** 超过宿主时限时 abort；请传给 fetch 等请求。 */
+  signal: AbortSignal;
+}
+/**
+ * 团队待办的外部来源。外部系统是状态的唯一来源，宿主只存链接、上次看到的状态和提醒记录。
+ * 读取由提供方在进程内完成；写入只给出命令，由宿主按管理员写明的身份规则执行并记审计。
+ */
+export interface FollowupProvider {
+  id: string;
+  /** 给人看的名字，例如「团队待办表」。 */
+  displayName: string;
+  /**
+   * 全部未完成的待办，以及 closedSince 以来关闭的待办。没读全时 complete 给 false：宿主不会据此判断「没有对应的待办」。
+   * priorities 从高到低列出优先级的全部取值；没有这个字段的系统不要给。
+   */
+  list(input: FollowupCallContext & { closedSince: string }): Promise<{ items: FollowupItem[]; complete: boolean; priorities?: string[] }>;
+  /** 写入前重新读取这一条；已经不存在时返回 undefined。 */
+  get(input: FollowupCallContext & { id: string }): Promise<FollowupItem | undefined>;
+  /** 可选：since 以来反复出现的信号。 */
+  signals?(input: FollowupCallContext & { since: string }): Promise<{ signals: FollowupSignal[] }>;
+  /** 可选：没有时只提醒，不提供写入按钮。 */
+  write?: {
+    /** 同一个插件里声明了 operations 的凭据提供方 id；它的 resolveCommand 要能解析下面给出的命令。 */
+    credentialProvider: string;
+    /** 每个参数一项，第一项是命令名，和 Agent 自己写的命令同一格式。 */
+    command(change: FollowupChange, binding: PluginBindingContext): string[];
+    /** 从新增命令的标准输出里取出新待办的编号。 */
+    created(output: string): { id: string; url?: string } | undefined;
+    /** 外部系统有专门的「提出人」字段、且 command 会填写时给 true；否则宿主把提出人写进说明文字。 */
+    recordsRequester?: boolean;
+  };
 }
 
 export interface PluginResultTool {

@@ -81,8 +81,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
   const authorizeGroup = async (sessionId: string, actorId?: string) => {
     const session = await runtime.getSession(sessionId);
     const { appId, chatId, chatType } = parseLarkSourceId(session?.source === 'lark' ? session.sourceId : undefined);
-    const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
-    if (!actorId || !config || !chatId || chatType !== 'group' || !config.listening || !larkExecutionConfirmed(config)) return false;
+    return Boolean(actorId && appId && chatId && chatType === 'group') && authorizeMember({ appId: appId!, chatId: chatId! }, actorId!);
+  };
+  const authorizeMember = async ({ appId, chatId }: { appId: string; chatId: string }, actorId: string) => {
+    const config = await readLarkConfig(repos.config, appId);
+    if (!config || !config.listening || !larkExecutionConfirmed(config)) return false;
     const owner = actorId === installationOwnerTaskActor;
     const decision = await groups.authorize(config.appId, chatId, owner ? undefined : actorId, 'turn.append', undefined, { installationOwner: owner, propagateRefreshErrors: true });
     if (decision) return decision.allowed;
@@ -508,5 +511,5 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     }, options.log, repos.config);
     return sent.messageId;
   };
-  return { authorize, authorizeActor, authorizeGroup, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
+  return { authorize, authorizeActor, authorizeGroup, authorizeMember, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
 }

@@ -506,3 +506,53 @@ Bot pre-injected prompts now keep immutable versions when the text changes; exis
 Confirmation cards bind the original message content, attachment references and routing. Editing the message invalidates the old card with “原消息已修改，请重新确认”; send the request again for confirmation. The confirmer’s current permissions still apply, and a valid request is accepted once.
 
 Task reports and message dispositions are side records: read or cleanup failures warn while task acceptance, scheduling and settlement continue. If a matter lookup fails, schedules use the original session availability and execution snapshot; authorization, admission idempotency and unknown-result safeguards still apply.
+
+## Todo patrol <a id="followup-patrol"></a>
+
+Team todos tend to go stale, miss an owner or a date, or never get created for a problem that keeps coming back. The todo patrol looks through them once a week and lets the right person settle each one with a click. It follows fixed rules: no model is called and group chats are not scanned.
+
+Select a group under Group management (群聊管理) in the Web console and open the 待办巡检 card, or use `dutydeck settings followup`. Each group has at most one patrol.
+
+**What it checks**
+
+| Check | Finds | What people can do |
+|---|---|---|
+| Stale or overdue | Not updated for the configured number of days, or past the due date | The owner picks a new date, marks it done or drops it |
+| Incomplete | No owner, date or priority; a value is suggested | The owner fills it in with one click; items without an owner can be claimed in the group |
+| Recurring without a todo | Signals counted by the source, with count, days and any known conclusion | A todo is created only when someone claims it |
+| Back after closing | The same signal appears after the todo was closed | The owner reopens it, with the original conclusion shown |
+| End of a topic | Follow-ups someone promised in the topic that nobody recorded | The bot posts a card in the topic; 「记下」 creates the todo |
+
+The known conclusion currently comes from the source or from finished follow-ups of the same group. For the last check, the Agent working in the topic submits candidates; the host never guesses from keywords. When the topic's group has no patrol of its own and the bot has exactly one started patrol, the follow-up goes to that patrol's source. With several, nothing is guessed and the Agent lists the follow-ups in its reply. Nothing is recorded across groups when either group is external, or not yet confirmed as internal.
+
+**Preview first**
+
+1. After saving, the responsible person gets a private card showing which group gets the summary, who would be messaged and why.
+2. Until that person clicks 「开始发到群里」, nobody else is contacted and no todo is changed.
+3. Changing the source, responsible person, checks or people mapping later returns to preview and invalidates cards already sent. Changes to time and thresholds apply immediately.
+
+**No spam**
+
+- At most one summary per week in the group, and none when nothing changed.
+- Personal items go only to their owner, merged into one card of up to 6 items.
+- Unanswered reminders slow down from one week to two and then four. After several without a response (3 by default) the item stays only in the summary. Any change to the todo starts over.
+- Every item has 「这条别再提醒」 (stop reminding me).
+- Quiet hours, the external-group restriction, paused notifications and usage caps all apply. A run missed by less than three days is made up once; restarts and repeated triggers never send twice.
+
+**After a click**
+
+- One click writes the change, with no second confirmation. The operator comes from the Lark callback, and a private card only works for its recipient.
+- The todo is read again first. If someone changed it after the card was sent, the card is refreshed and asks for another click; nothing is overwritten.
+- The person who asked is recorded in the todo, or in its description when the external system has no such field. There is no delete.
+- When a write times out or the service restarts midway, the card says the outcome is unknown and asks you to check the external system first.
+
+**Where todos come from**
+
+Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
+
+When an owner in the source cannot be matched to a Lark account, add them to the people mapping. Items whose owner is unmatched, not in the group or cannot be messaged are only listed in the summary and never sent to someone else.
+
+**When something fails**
+
+- A timeout, an error or malformed data voids that run and reminds nobody. After three failed retries the responsible person gets one private message.
+- If the responsible person leaves the group or loses permission, the patrol pauses and says so in the group. Choose another person and preview again.

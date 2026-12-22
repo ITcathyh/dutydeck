@@ -80,7 +80,7 @@ export interface ConfigRepository {
   /** Atomically CAS a channel mapping and its accompanying config records. */
   compareAndSetMappingAndConfig?(mapping: { id: string; expected: string; extra: string },
     checks: Array<{ key: string; expected: string | undefined }>, writes: Array<{ key: string; value: string }>): Promise<boolean>;
-  /** CAS 删除已恢复巡检记录、state=ignored 飞书 Inbox 记录或 bot_prompt_version/pending/ 准备快照；其他配置键不可删除。 */
+  /** CAS 删除已恢复巡检记录、state=ignored 飞书 Inbox 记录、待办巡检的提醒记录与旧卡片，或 bot_prompt_version/pending/ 准备快照；其他配置键不可删除。 */
   remove?(key: string, expected: string): Promise<boolean>;
   list?(prefix: string): Promise<Array<{ key: string; value: string }>>;
 }

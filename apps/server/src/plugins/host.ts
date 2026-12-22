@@ -3,10 +3,11 @@ import { PluginBindings } from './bindings.js';
 import { errorMessage, RuntimeError, withTimeout, type PluginBinding, type PluginBindingScope, type PluginBindingContext } from '@dutydeck/shared';
 import { PluginResultToolRegistry } from './result-tools.js';
 import { checkCredentialProviders, CredentialProviderRegistry } from './credential-registry.js';
+import { checkFollowupProviders, type RegisteredFollowupProvider } from './followup-providers.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { pluginHookEvents, scenarioProviderIdPattern, scenarioProviderRefs, type AgentConfig, type CiProvider, type CredentialProvider, type PluginApi, type PluginHookEvent, type PluginTrigger, type PluginWebSlotDeclaration, type PluginWebSlotKind, type ScenarioProvider } from '@dutydeck/shared';
+import { pluginHookEvents, scenarioProviderIdPattern, scenarioProviderRefs, type AgentConfig, type CiProvider, type CredentialProvider, type FollowupProvider, type PluginApi, type PluginHookEvent, type PluginTrigger, type PluginWebSlotDeclaration, type PluginWebSlotKind, type ScenarioProvider } from '@dutydeck/shared';
 import { CiProviderRegistry } from '../ci/providers.js';
 import { LocalFilePluginSecretResolver } from '@dutydeck/secret-provider';
 import { prepareSkillPrompt } from '../prompt/skill-delivery.js';
@@ -80,6 +81,8 @@ export class PluginHost {
   readonly resultTools = new PluginResultToolRegistry();
   readonly businessTools = new PluginBusinessToolRegistry();
   readonly credentialProviders = new CredentialProviderRegistry();
+  /** 团队待办的外部来源，键是 `<插件>/<提供方>`。 */
+  readonly followupProviders = new Map<string, RegisteredFollowupProvider>();
   readonly services: PluginServiceSupervisor;
   /** 场景注册表总是存在，只有内置包时也一样。 */
   readonly scenarios = new ScenarioRegistry();
@@ -296,6 +299,7 @@ export class PluginHost {
         }
         const providers: CiProvider[] = [];
         const credentialProviders: CredentialProvider[] = [];
+        const followupProviders: FollowupProvider[] = [];
         const scenarioProviders = new Map<string, ScenarioProvider>();
         if (plugin.providersEntry) {
           providerCodeEvaluated = true;
@@ -311,6 +315,7 @@ export class PluginHost {
             registerResultTool: tool => { if (registering) resultTools.push(tool); },
             registerCiProvider: provider => { if (registering) providers.push(provider); },
             registerCredentialProvider: provider => { if (registering) credentialProviders.push(provider); },
+            registerFollowupProvider: provider => { if (registering) followupProviders.push(provider); },
             registerHookHandler: (event: PluginHookEvent, handler, options) => {
               if (!registering) return;
               if (!pluginHookEvents.includes(event)) throw new Error(`未知的 hook 事件：${event}`);
@@ -351,11 +356,13 @@ export class PluginHost {
         const checkedResults = new PluginResultToolRegistry();
         for (const tool of resultTools) checkedResults.register(entry.name, entry.scope, tool);
         const checkedCredentials = checkCredentialProviders(entry.name, entry.scope, plugin.manifest, credentialProviders);
+        const checkedFollowups = checkFollowupProviders(entry.name, entry.scope, plugin.manifest, followupProviders);
         const scenarios = this.resolveScenarios(entry.name, entry.scope, builtin, plugin, scenarioProviders, reservedScenarioIds);
         for (const provider of providers) this.ciProviders.register(entry.name, provider);
         for (const tool of resultTools) this.resultTools.register(entry.name, entry.scope, tool);
         for (const { kind, tool } of businessTools) this.businessTools.register(entry.name, entry.scope, plugin.manifest.version ?? 'unversioned', kind, tool);
         this.credentialProviders.add(checkedCredentials);
+        for (const provider of checkedFollowups) this.followupProviders.set(provider.id, provider);
         this.scenarios.add(scenarios);
         const slots = this.resolveSlots(entry.name, plugin, businessTools);
         registrations.push(...pluginRegistrations);
@@ -366,7 +373,7 @@ export class PluginHost {
           // 校验和自检只登记服务：服务进程自成进程组，校验 worker 退出时回收不到它。
           if (plugin.service.spec.mode === 'auto' && !validation) await this.services.start(entry.name);
         }
-        if (!builtin || plugin.commands.length || plugin.agents.length || plugin.skillsDir || plugin.triggers.size || pluginRegistrations.length || providers.length || resultTools.length || businessTools.length || checkedCredentials.length || plugin.service || slots.length) this.needsWiring = true;
+        if (!builtin || plugin.commands.length || plugin.agents.length || plugin.skillsDir || plugin.triggers.size || pluginRegistrations.length || providers.length || resultTools.length || businessTools.length || checkedCredentials.length || checkedFollowups.length || plugin.service || slots.length) this.needsWiring = true;
       } catch (error) {
         // Provider exceptions may include installation secrets or other private input.
         // Keep the package and registration stage, never its arbitrary error text.

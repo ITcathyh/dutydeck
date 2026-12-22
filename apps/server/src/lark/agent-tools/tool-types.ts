@@ -67,6 +67,8 @@ export interface LarkAgentToolsOptions {
   history?: TaskResultRepositories & { sessions: Pick<SessionRepository, 'list'>; tasks: Pick<TaskRepository, 'listBySession'>; channelMappings: Pick<ChannelMappingRepository, 'list'> };
   /** group team-search；群协作集成尚未就绪时返回 undefined。 */
   teamSearch?: () => { reader: Pick<LarkTeamContextReader, 'read' | 'authorize' | 'scorer'>; available(scope: CollaborationScope): Promise<boolean> } | undefined;
+  /** 本群有没有已开始的待办巡检，可以接收话题收尾时没记录的后续。 */
+  canProposeFollowups?(scope: CollaborationScope): Promise<boolean>;
   /** Stored Lark sessions are explicitly legacy_unmanaged during WP1b. */
   executionPolicy?: {
     integrationMode: 'legacy_unmanaged';

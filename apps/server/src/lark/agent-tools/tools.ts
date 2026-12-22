@@ -251,6 +251,7 @@ export class LarkAgentToolsService {
       work = await this.options.previewWork?.(session.id, task.actorId).catch(() => false) ?? false;
       collaboration = binding.chatType === 'group' && !collaborationSession && (await this.options.previewCollaboration?.(binding, task.actorId).catch(() => false) ?? false);
     }
+    const closing = collaboration && (await this.options.canProposeFollowups?.({ appId: binding.appId, chatId: binding.chatId }).catch(() => false) ?? false);
     const requested = !collaborationSession && task?.actorId && !this.options.automatedTask?.(task.taskId);
     const schedule = Boolean(requested && !collaboration && this.options.scheduleRequests);
     const commands = Boolean(requested && this.commands.has(binding.appId));
@@ -259,7 +260,7 @@ export class LarkAgentToolsService {
     const turn = task?.attemptId ? this.capabilities.finalTurnToken(session.id, task.taskId, task.attemptId) : undefined;
     return larkToolPromptParts(session, {
       command: this.options.groupToolsCommand ?? 'dutydeck', turn, config, collaborationSession, memory, read, discover, send,
-      finalDelivery, handoff: finalDelivery && binding.chatType === 'group', work, collaboration, schedule, commands, stopSelf
+      finalDelivery, handoff: finalDelivery && binding.chatType === 'group', work, collaboration, closing, schedule, commands, stopSelf
     });
   }
 

@@ -14,7 +14,11 @@ import { larkBotsConfigKey, readLarkConfig } from '../bots/config.js';
 import { LarkGroupManager } from '../lark/groups/management.js';
 import { LarkGroupParticipation } from '../lark/participation/group-participation.js';
 import { PluginHost } from '../plugins/host.js';
-import { botFields, fieldsHelp, groupFields, runSettingsCli, SettingsCliError, type SettingsAction, type SettingsCliInput } from './settings-cli.js';
+import { FollowupPatrols } from '../followup/patrol.js';
+import { registerFollowupRoutes } from '../followup/routes.js';
+import type { FollowupSource } from '../followup/sources.js';
+import { FollowupStore } from '../followup/store.js';
+import { botFields, fieldsHelp, followupFields, groupFields, runSettingsCli, SettingsCliError, type SettingsAction, type SettingsCliInput } from './settings-cli.js';
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); vi.unstubAllEnvs(); });
@@ -716,6 +720,45 @@ describe('settings CLI 外部群与群名规则', () => {
     expect((await readLarkConfig(repos.config, 'cli_a'))?.groupRules).toHaveLength(1);
     await run('bot-set', { appId: 'cli_a', pairs: ['groupRules=null'] });
     expect(await readLarkConfig(repos.config, 'cli_a')).not.toHaveProperty('groupRules');
+  });
+});
+
+describe('settings CLI 待办巡检', () => {
+  async function patrolRuntime() {
+    const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
+    const source: FollowupSource = { option: { id: 'local', name: '本群的跟进事项', writable: true, signals: false }, recordsRequester: false, read: async () => ({ items: [], complete: true, signals: [] }), get: async () => undefined, write: async () => ({}) };
+    const service = new FollowupPatrols({ store: new FollowupStore(repos.config), sources: { list: () => [source.option], resolve: () => source }, log: { warn: () => undefined },
+      channel: { apps: async () => ['cli_a'], gate: async () => ({ state: 'ok' }), quietUntil: async () => undefined, authorized: async (_scope, openId) => openId !== 'ou_outsider', chatName: async () => '群', personName: async () => undefined, send: async () => ({ messageId: 'om_1' }), update: async () => undefined, text: async () => undefined } });
+    cleanups.push(() => service.idle());
+    const app = Fastify(); cleanups.push(() => app.close());
+    app.setErrorHandler((error, _request, reply) => reply.code((error as RuntimeError).statusCode ?? 500).send({ error: { code: (error as RuntimeError).code, message: (error as Error).message } }));
+    app.get('/api/lark/management/groups', async () => ({ groups: [{ key: 'k', chatId: 'oc_a', name: '群', bots: [{ appId: 'cli_a' }, { appId: 'cli_b' }] }] }));
+    registerFollowupRoutes(app, { service, authorize: async () => true });
+    return (action: SettingsAction, input: SettingsCliInput = {}) => runSettingsCli(action, { ...target, chatId: 'oc_a', appId: 'cli_a', ...input }, { fetcher: bridge(app), readToken });
+  }
+  it('新建要写负责人；之后只改给出的键，其余保留；每个键都能写', async () => {
+    const run = await patrolRuntime();
+    expect(await run('followup-show')).toMatchObject({ patrol: { state: 'none', sources: [{ id: 'local' }] } });
+    await expect(run('followup-set', { pairs: ['time=09:30'] })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    await expect(run('followup-set', { pairs: [] })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    const values = { enabled: 'true', source: 'local', responsible: 'ou_admin', weekday: '5', time: '09:30', checks: 'stale,closing', staleDays: '20', signalWindowDays: '30', signalCount: '4', signalDays: '3', ignoreLimit: '2', owners: '{"alice":"ou_alice"}' } satisfies Record<keyof typeof followupFields, string>;
+    expect(await run('followup-set', { pairs: Object.entries(values).map(([key, value]) => `${key}=${value}`) })).toMatchObject({ patrol: { state: 'preview', revision: 1, settings: { responsible: { openId: 'ou_admin' }, weekday: 5, time: '09:30', checks: ['stale', 'closing'], staleDays: 20, signalWindowDays: 30, signalCount: 4, signalDays: 3, ignoreLimit: 2, owners: { alice: 'ou_alice' } } } });
+    expect(await run('followup-set', { pairs: ['staleDays=7'] })).toMatchObject({ patrol: { revision: 2, settings: { staleDays: 7, time: '09:30', owners: { alice: 'ou_alice' }, responsible: { openId: 'ou_admin' } } } });
+    expect(await run('followup-preview')).toMatchObject({ patrol: { state: 'preview' } });
+    expect(await run('followup-set', { pairs: ['enabled=false'] })).toMatchObject({ patrol: { state: 'off' } });
+    await expect(run('followup-preview')).rejects.toMatchObject({ code: 'FOLLOWUP_NOT_ENABLED' });
+  });
+  it('错误的键、取值、负责人和过期版本由同一套校验拒绝；命令行参数接对', async () => {
+    const run = await patrolRuntime(); await run('followup-set', { pairs: ['responsible=ou_admin'] });
+    await expect(run('followup-set', { pairs: ['stage=live'] })).rejects.toMatchObject({ code: 'SETTINGS_KEY_UNKNOWN' });
+    await expect(run('followup-set', { pairs: ['weekday=9'] })).rejects.toMatchObject({ code: 'FOLLOWUP_INVALID' });
+    await expect(run('followup-set', { pairs: ['responsible=ou_outsider'] })).rejects.toMatchObject({ code: 'FOLLOWUP_RESPONSIBLE_INVALID' });
+    await run('followup-set', { pairs: ['staleDays=7'] }); await expect(run('followup-set', { pairs: ['staleDays=8'], expectedRevision: '1' })).rejects.toMatchObject({ code: 'FOLLOWUP_REVISION_CONFLICT' });
+    await expect(run('followup-show', { appId: undefined })).rejects.toMatchObject({ code: 'SETTINGS_APP_REQUIRED' });
+    const settings = vi.fn();
+    for (const [argv, action, input] of [[['show', 'oc_a', '--app', 'cli_a'], 'followup-show', { chatId: 'oc_a', appId: 'cli_a' }], [['set', 'oc_a', 'time=09:30', '--expected-revision', '3'], 'followup-set', { chatId: 'oc_a', pairs: ['time=09:30'], expectedRevision: '3' }], [['preview', 'oc_a'], 'followup-preview', { chatId: 'oc_a' }]] as const) {
+      await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'followup', ...argv]); expect(settings).toHaveBeenLastCalledWith(action, expect.objectContaining(input));
+    }
   });
 });
 

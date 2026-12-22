@@ -770,6 +770,7 @@ export class LarkChatCommands {
       tasks: this.state.tasks,
       automation: this.state.workflowOptions.automation,
       participation: this.state.workflowOptions.participation,
+      followups: this.state.workflowOptions.followups,
       store: this.state.workflowOptions.store,
       workbench: this.state.workflowOptions.workbench,
       workflows: this.parts.core.workflows,

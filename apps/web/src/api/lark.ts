@@ -1,6 +1,8 @@
 import type { LegacyOptionalBotSetting } from '@dutydeck/shared';
 import type {
   BotPromptVersion,
+  FollowupPatrolSettingsInput,
+  FollowupPatrolView,
   GroupBinding,
   GroupRuleOverview,
   GroupRulePreview,
@@ -98,6 +100,9 @@ export const larkRequests = {
   findGroupRuleOwner: (appId: string, name: string) => send<{ owner: { openId: string; name: string } }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/owner`, { name }),
   resendGroupRuleConfirmation: (appId: string, ruleId: string) => send<{ confirmation: GroupRuleOverview['confirmation'] }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/${encodeURIComponent(ruleId)}/confirmation`, {}),
   updateGroupOptions: (appId: string, chatId: string, body: UpdateLarkGroupOptions) => send<{ options: LarkGroupOptions }>('PATCH', `/api/lark/bots/${encodeURIComponent(appId)}/groups/${encodeURIComponent(chatId)}/options`, body),
+  followupPatrol: (appId: string, chatId: string) => json<{ patrol: FollowupPatrolView }>(`/api/lark/groups/${encodeURIComponent(appId)}/${encodeURIComponent(chatId)}/followup-patrol`, { cache: 'no-store' }),
+  saveFollowupPatrol: (appId: string, chatId: string, body: { expectedRevision: number; settings: FollowupPatrolSettingsInput }) => send<{ patrol: FollowupPatrolView }>('PUT', `/api/lark/groups/${encodeURIComponent(appId)}/${encodeURIComponent(chatId)}/followup-patrol`, body),
+  previewFollowupPatrol: (appId: string, chatId: string) => send<{ patrol: FollowupPatrolView }>('POST', `/api/lark/groups/${encodeURIComponent(appId)}/${encodeURIComponent(chatId)}/followup-patrol/preview`, {}),
   deleteLarkConfig: (appId: string) => json<LarkConfig>(`/api/lark/config/${encodeURIComponent(appId)}`, { method: 'DELETE' }),
   managementGroups: () => json<{ groups: ManagedGroup[] }>('/api/lark/management/groups', { cache: 'no-store' }),
   syncGroups: (appId: string) => send<{ groups: ManagedGroup[]; error?: string }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/sync-groups`, {}),

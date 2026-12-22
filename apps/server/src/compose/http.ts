@@ -27,6 +27,7 @@ import { sessionAuthorization } from './auth.js';
 import type { composeRuntime } from './runtime.js';
 import type { composeWork } from './work.js';
 import type { composePluginResults } from './plugins.js';
+import type { composeFollowup } from './followup.js';
 import type { composeAutomation } from './automation.js';
 import type { composeCollaboration } from './collaboration.js';
 import type { LarkGroupManager } from '../lark/groups/management.js';
@@ -41,6 +42,7 @@ interface HttpDependencies {
   schedules: ReturnType<typeof composeAutomation>;
   groups: ReturnType<typeof composeCollaboration>;
   pluginResults: ReturnType<typeof composePluginResults>;
+  followups: ReturnType<typeof composeFollowup>;
   pluginHost?: PluginHost;
   pluginWiring?: ReturnType<typeof wirePlugins>;
   insightService?: SessionInsightService;
@@ -65,7 +67,7 @@ interface HttpDependencies {
 
 export async function composeHttp(context: ComposeContext, deps: HttpDependencies) {
   const { config, env, repos, options, log, channel, lifecycle } = context;
-  const { auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager,
+  const { auth, execution, groups, work, schedules, pluginResults, followups, pluginHost, pluginWiring, groupManager,
     resourceRoot, webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
@@ -143,6 +145,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
     collaboration: { service: collaboration.service, runtime, tools: agentTools, evaluation: collaboration.evaluation, extensions: collaboration.extensions,
       authorizeManagement: async request => await resolveInstallationPrincipal(request) ? installationOwnerTaskActor : undefined,
       bootstrap: scope => collaboration.participation.bootstrap(scope), prepareSettings: (scope, patch) => collaboration.prepareSettings(scope, patch), onChange: scope => collaboration.onChange(scope),
+      proposeFollowups: (scope, items, origin) => followups.patrols.propose(scope, items, origin),
       confirmMandate: (scope, actorId, body, origin) => collaboration.mandateCards.request(scope, actorId, body, origin),
       confirmMandateUpdate: (scope, actorId, id, body, origin) => collaboration.mandateCards.requestUpdate(scope, actorId, id, body, origin),
       updateDuty: (scope, patch, actorId) => collaboration.participation.updateDuty(scope, patch, actorId), scenarios: scope => collaboration.participation.scenarioOverview(scope),
@@ -153,6 +156,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       resourceRoot,
       fetcher: workbenchHttp.fetch,
       participation: collaboration.participation,
+      followups: followups.patrols,
       polishReply,
       usage: usageLedger,
       accountQuotas,
@@ -222,6 +226,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       },
     },
     ...(businessTools ? { pluginBusinessTools: { service: businessTools, grants: businessToolGrants, origin: new URL(localLoopbackUrl(config.host, config.port)).origin, authorize: authorizeInstallationManagement } } : {}),
+    followups: { service: followups.patrols, authorize: authorizeInstallationManagement },
     pluginCredentials: { service: credentials, authorize: authorizeInstallationManagement, log: { warn: (details, message) => log.warn(details, message) } },
     pluginResults: { service: pluginResultService, viewer: { repository: repos.pluginResults, identity: pluginResultIdentity, authorize: async delivery => { if (!pluginResultRegistry.get(`${delivery.plugin}/${delivery.tool}`, { botAppId: delivery.requester.tenant, cwd: String(delivery.target.cwd ?? '') })) throw new PluginResultError('RESULT_TOOL_UNAVAILABLE'); await pluginResultAdapter.assertDeliveryAuthorized(delivery); } } },
     workItems: { service: workItems, interactions: workInteractions, authorize: authorizeOwnerSession },

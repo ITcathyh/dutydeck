@@ -1,7 +1,7 @@
 import { runtimeStateKeys } from '@dutydeck/shared';
 
 type Scope = 'instance' | 'bot' | 'session' | 'global';
-type Deletion = 'never' | 'finished-credential-use' | 'pending-prompt' | 'recovered-finding' | 'ignored-inbox';
+type Deletion = 'never' | 'finished-credential-use' | 'pending-prompt' | 'recovered-finding' | 'ignored-inbox' | 'followup-record';
 export interface ConfigKey {
   prefix: string;
   owner: string;
@@ -48,6 +48,7 @@ const entries = [
   ...keys('leader-mode', 'session', ['leader_delegation:', 'leader_mode:']),
   ...keys('collaboration', 'bot', ['collaboration.policy.']),
   ...keys('collaboration', 'bot', ['collaboration.mandate-card.'], { ownerInKey: true }),
+  ...keys('followup', 'bot', ['followup.'], { ownerInKey: true, deletion: 'followup-record', retention: 'cards: 90 days; reminders: until handled' }),
   ...keys('token-efficiency', 'global', ['token_efficiency']),
   ...keys('plugins', 'instance', ['plugin.tools.grant.', 'plugin.tools.action.', 'plugin.credentials.grant.', 'plugin.credentials.delegation.', 'plugin.credentials.notice.']),
   ...keys('plugins', 'instance', ['plugin.credentials.use.'], { deletion: 'finished-credential-use', retention: 'latest 5000 finished' }),
