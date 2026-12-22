@@ -79,6 +79,34 @@ Not every Agent can be stopped before a tool runs; see [What each Agent can bloc
 
 Schedules, work items and delegated tasks started from a session keep that session's boundary. Internal sessions that organize memory or polish replies are not restricted.
 
+### Bot administrators <a id="bot-admins"></a>
+
+Once a bot is connected to group management (its groups have been synced), only people on this list count as bot administrators. Upgrading, syncing groups or adding someone to the member allowlist never creates one; the person who installed the bot has to be added too.
+
+In groups that contain both the bot and themselves, administrators can:
+
+- interrupt and stop other people's tasks, and change a task's Agent and directory;
+- change group settings, and authorize others with `/grant` and `/revoke`;
+- confirm bot settings proposed by an Agent;
+- assign work to other machines with `/node`.
+
+Approving high-risk operations and "本工作区允许此类命令" (allow such commands in this workspace) is a separate permission: tick it when adding the person, or click "允许批准高风险操作" next to them in the list. To take it back, remove the person and add them again. If the bot has a high-risk list, commands blocked by enforced risk control are still approved only by people on that list.
+
+View, add and remove administrators in Web under "机器人管理 → 机器人管理员", or from the command line:
+
+```sh
+dutydeck settings bot admin list cli_xxx
+dutydeck settings bot admin add cli_xxx name@example.com
+dutydeck settings bot admin add cli_xxx ou_xxx --high-risk   # also approve high-risk operations and remember workspace approvals
+dutydeck settings bot admin remove cli_xxx ou_xxx
+```
+
+- Only the installation administrator can view or change the list. It cannot be changed from an Agent session, and task credentials are always refused.
+- Each addition is checked with Lark: an open_id must belong to this bot's app, and an email must be complete and resolve to a person. If the person cannot be found, is not a human, or the app lacks contact permission, nothing is added and the reason is shown.
+- Removal takes effect immediately: the person's next click or command is no longer treated as an administrator's. Permissions granted separately in a group are unaffected.
+- With no administrators, Web and `dutydeck doctor` show a warning.
+- Bots not connected to group management do not use this list and still go by the member allowlist.
+
 ### Approvers by operation category <a id="category-approvals"></a>
 
 You can choose who confirms operations such as deleting records or publishing. Edit the rules under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or replace the whole list with the CLI:

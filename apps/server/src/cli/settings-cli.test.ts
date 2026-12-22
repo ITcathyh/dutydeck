@@ -110,6 +110,63 @@ function bridge(app: FastifyInstance) {
   });
 }
 
+describe('settings bot admin', () => {
+  async function adminRuntime() {
+    vi.stubEnv('dutydeck_group_tools_token', ''); vi.stubEnv('dutydeck_session_id', '');
+    const { createPluginManagementAuthorizer } = await import('../plugins/management-auth.js');
+    const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
+    await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_a', appSecret: 'fixture', listening: false, permissionMode: 'ask', defaultAgentId: 'codex' }]));
+    await repos.channelBots.create({ id: 'live/bot', channel: 'lark', externalAppId: 'cli_a', displayName: 'Bot', brand: 'feishu', state: 'staged' });
+    await repos.config.set('lark.live-owner.cli_a', JSON.stringify({ channelBotId: 'live/bot', activeGroups: [] }));
+    const manager = new LarkGroupManager(repos, { client: () => ({ getContactUser: async (openId: string) => openId === 'ou_bob' ? { openId, name: 'Bob' } : undefined, batchGetIdByEmail: async (email: string) => email === 'bob@example.test' ? 'ou_bob' : undefined }) as any });
+    const app = await buildApp({} as any, { lark: { env: { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }, config: repos.config, groupManager: manager,
+      authorizeOwner: createPluginManagementAuthorizer({ authEnabled: true, mode: 'token', getToken: async () => 'owner-token', getPasswordHash: async () => null }) } });
+    cleanups.push(() => app.close());
+    const run = (action: SettingsAction, user?: string, token = 'owner-token', highRisk = false) => runSettingsCli(action, { ...target, appId: 'cli_a', highRisk, ...(user ? { user } : {}) }, { fetcher: bridge(app), readToken: () => token });
+    return { manager, run };
+  }
+
+  it('lists, adds by open_id or email, and removes with the saved revision', async () => {
+    const { manager, run } = await adminRuntime();
+    expect(await run('bot-admin-list')).toEqual({ managed: true, admins: [] });
+    expect(await run('bot-admin-add', 'bob@example.test')).toMatchObject({ added: true, admin: { openId: 'ou_bob', name: 'Bob' } });
+    expect(await run('bot-admin-add', 'ou_bob')).toMatchObject({ added: false });
+    expect(await run('bot-admin-add', 'ou_bob', 'owner-token', true)).toMatchObject({ added: false, admin: { highRisk: true } });
+    expect(await manager.botAdmin('cli_a', 'ou_bob')).toBe(true);
+    await expect(run('bot-admin-add', 'ou_foreign')).rejects.toMatchObject({ code: 'LARK_USER_NOT_FOUND' });
+    await expect(run('bot-admin-add')).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    await expect(run('bot-admin-remove', 'ou_foreign')).rejects.toMatchObject({ code: 'SETTINGS_BOT_ADMIN_NOT_FOUND' });
+    expect(await run('bot-admin-remove', 'ou_bob')).toEqual({ removed: 'ou_bob', managed: true, admins: [] });
+    expect(await manager.botAdmin('cli_a', 'ou_bob')).toBe(false);
+  });
+
+  it('refuses changes from Agent sessions and requests without installation administrator credentials', async () => {
+    const { manager, run } = await adminRuntime();
+    await run('bot-admin-add', 'ou_bob');
+    for (const token of ['v1.session', 'group-admin']) for (const action of ['bot-admin-list', 'bot-admin-add', 'bot-admin-remove'] as const) await expect(run(action, 'ou_bob', token)).rejects.toMatchObject({ code: 'LARK_BOT_ADMINS_OWNER_REQUIRED' });
+    for (const name of ['dutydeck_group_tools_token', 'dutydeck_session_id']) {
+      vi.stubEnv(name, 'session');
+      for (const action of ['bot-admin-add', 'bot-admin-remove'] as const) await expect(run(action, 'ou_bob')).rejects.toMatchObject({ code: 'SETTINGS_OWNER_REQUIRED' });
+      expect(await run('bot-admin-list')).toMatchObject({ admins: [{ openId: 'ou_bob' }] });
+      vi.stubEnv(name, '');
+    }
+    expect(await manager.botAdmin('cli_a', 'ou_bob')).toBe(true);
+  });
+
+  it('maps the documented commands to the settings actions', async () => {
+    const settings = vi.fn(async () => {});
+    for (const [args, action, input] of [
+      [['list', 'cli_a'], 'bot-admin-list', { appId: 'cli_a' }],
+      [['add', 'cli_a', 'bob@example.test'], 'bot-admin-add', { appId: 'cli_a', user: 'bob@example.test', highRisk: false }],
+      [['add', 'cli_a', 'ou_bob', '--high-risk'], 'bot-admin-add', { appId: 'cli_a', user: 'ou_bob', highRisk: true }],
+      [['remove', 'cli_a', 'ou_bob'], 'bot-admin-remove', { appId: 'cli_a', user: 'ou_bob' }]
+    ] as const) {
+      await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'bot', 'admin', ...args]);
+      expect(settings).toHaveBeenLastCalledWith(action, expect.objectContaining(input));
+    }
+  });
+});
+
 async function botRuntime() {
   const repos = createRepositories(':memory:');
   cleanups.push(() => repos.close());

@@ -1,5 +1,8 @@
 import type { LegacyOptionalBotSetting } from '@dutydeck/shared';
 import type {
+  AddBotAdminInput,
+  BotAdmin,
+  BotAdminList,
   BotPromptVersion,
   FollowupPatrolSettingsInput,
   FollowupPatrolView,
@@ -95,6 +98,9 @@ export const larkRequests = {
   retryLarkAppCreation: (jobId: string, forceLogin = false) => send<LarkAppCreationJob>('POST', `/api/lark/apps/create/${encodeURIComponent(jobId)}/retry`, { forceLogin }),
   inspectLarkBot: (body: { appId: string; appSecret: string }) => send<{ appName: string; openId: string; avatarUrl?: string; activateStatus?: number }>('POST', '/api/lark/bot/inspect', body),
   saveLarkConfig: (body: SaveLarkConfigBody) => send<LarkConfig>('PUT', '/api/lark/config', body),
+  botAdmins: (appId: string) => json<BotAdminList>(`/api/lark/bots/${encodeURIComponent(appId)}/admins`, { cache: 'no-store' }),
+  addBotAdmin: (appId: string, body: AddBotAdminInput) => send<BotAdminList & { added: boolean; admin: BotAdmin }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/admins`, body),
+  removeBotAdmin: (appId: string, principalId: string, expectedRevision: number) => json<BotAdminList>(`/api/lark/bots/${encodeURIComponent(appId)}/admins/${encodeURIComponent(principalId)}?expectedRevision=${expectedRevision}`, { method: 'DELETE' }),
   groupRules: (appId: string) => json<GroupRulesOverview>(`/api/lark/bots/${encodeURIComponent(appId)}/group-rules`, { cache: 'no-store' }),
   previewGroupRule: (appId: string, match: string) => send<GroupRulePreview>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/preview`, { match }),
   findGroupRuleOwner: (appId: string, name: string) => send<{ owner: { openId: string; name: string } }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/owner`, { name }),

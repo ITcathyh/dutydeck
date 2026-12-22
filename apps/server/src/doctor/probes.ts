@@ -94,6 +94,12 @@ export const defaultDatabaseProbe: DatabaseProbe = (path, keys, prefixes = []) =
     } catch {
       // 没有 usage_ledger 表。
     }
+    try {
+      const rows = db.prepare("SELECT DISTINCT channel_bot_id AS id FROM role_assignments WHERE role = 'admin' AND group_binding_id IS NULL AND state = 'active' AND (expires_at IS NULL OR expires_at > ?)").all(new Date().toISOString()) as Array<{ id: string }>;
+      result.botsWithAdmin = rows.map(row => row.id);
+    } catch {
+      // 没有 role_assignments 表。
+    }
     return result;
   } catch (error) {
     return { exists: true, error: error instanceof Error ? error.message : String(error) };

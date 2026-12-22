@@ -310,7 +310,7 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 
 | 控制台模块 | CLI 命令 |
 |---|---|
-| 机器人设置 | `dutydeck settings bot list / show / set / add / remove / install-hook` |
+| 机器人设置 | `dutydeck settings bot list / show / set / add / remove / install-hook`；[机器人管理员](lark.md#bot-admins) `bot admin list / add / remove` |
 | 群聊协作策略 | `dutydeck settings group list / show / set / members / sync`；群名规则 `group rules / rule-preview / rule-confirm` |
 | 待办巡检 | `dutydeck settings followup show / set / preview <群 ID>` |
 | 实验草稿 Bot 与 SecretRef 引用 | `dutydeck settings channel-bot list / show / set` |

@@ -9,7 +9,7 @@ import { LarkAppCreationJobManager } from '../open-platform/app-creation.js';
 import { registerLarkAppCreationRoutes } from '../open-platform/app-creation-routes.js';
 import type { RelayAskBroker } from '@dutydeck/relay';
 import { registerLarkGroupManagementRoutes, type LarkGroupManager } from '../groups/management.js';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { type LarkHookDraft, agentWeightsSchema, larkGroupRulesSchema, larkHookDraftSchema, validateHighRiskPattern, type AgentRepository, type ChannelMappingRepository, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkCardService, LarkServiceError, type LarkBotConfigInput, type LarkCardService, type LarkSendInput, type LarkUpdateInput } from '../api/client.js';
@@ -56,6 +56,8 @@ export interface LarkRoutesOptions {
   automation?: import('../../automation/session-automation.js').SessionAutomationService;
   relayBroker?: RelayAskBroker;
   groupManager?: LarkGroupManager;
+  /** 只认安装管理员，任务凭证一律拒绝；缺省时机器人管理员名单不能查看或修改。 */
+  authorizeOwner?: (request: FastifyRequest) => Promise<boolean> | boolean;
   env?: NodeJS.ProcessEnv;
   service?: LarkCardService;
   config?: ConfigRepository;
@@ -249,7 +251,7 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
   const { listener, syncListeners, listeningDisabled, fetcher, env, openPlatformJobs, storedBot, resolveService, saveBotConfig, invalidateService } = services;
   if (options.config) app.get<{ Querystring: { appId?: string; messageId?: string; chatId?: string; since?: string } }>('/api/lark/inbox', request => queryDispositions(options.config!, request.query));
   await registerLarkAgentToolRoutes(app, options.agentTools);
-  await registerLarkGroupManagementRoutes(app, options.groupManager);
+  await registerLarkGroupManagementRoutes(app, options.groupManager, options.authorizeOwner);
   await registerLarkAppCreationRoutes(app, options.appCreationJobs ?? (options.config
     ? new LarkAppCreationJobManager({ config: options.config, agents: options.agents, fetcher })
     : undefined));

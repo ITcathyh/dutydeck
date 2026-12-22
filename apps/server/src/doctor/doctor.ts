@@ -51,6 +51,7 @@ import {
   DOCTOR_CONFIG_KEYS,
   DOCTOR_CONFIG_PREFIXES,
   checkLarkExternalGroups,
+  checkLarkBotAdmins,
   checkLarkVoice,
   TERMINAL_BACKEND_CONFIG_KEY,
   checkAccessPosture,
@@ -429,6 +430,8 @@ export async function runDoctor(
   }));
   const externalGroups = databaseUnreadable ? undefined : checkLarkExternalGroups(probe.values?.[larkBotsConfigKey], probe.values ?? {});
   if (externalGroups) checks.push(externalGroups);
+  const botAdmins = databaseUnreadable ? undefined : checkLarkBotAdmins(probe.values?.[larkBotsConfigKey], probe.values ?? {}, probe.botsWithAdmin);
+  if (botAdmins) checks.push(botAdmins);
   const voice = databaseUnreadable ? undefined : checkLarkVoice(probe.values?.[larkBotsConfigKey], () => ffmpegAvailable(env));
   if (voice) checks.push(voice);
   checks.push(checkLarkMemory(

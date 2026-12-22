@@ -17,6 +17,7 @@ import { LeaderSection } from './sections/LeaderSection';
 import { MemorySection } from './sections/MemorySection';
 import { RoleSection } from './sections/RoleSection';
 import { GroupRulesSection } from './sections/GroupRulesSection';
+import { BotAdminsSection } from './sections/BotAdminsSection';
 import { GroupsSection } from './sections/GroupsSection';
 import { AccessSection } from './sections/AccessSection';
 import { BoundarySection } from './sections/BoundarySection';
@@ -194,6 +195,9 @@ export function BotManagement({
 
             {/* 区块：外部群与群名规则 */}
             <GroupRulesSection key={activeBot.appId} activeBot={activeBot} currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} />
+
+            {/* 区块：机器人管理员（独立保存，不进草稿） */}
+            <BotAdminsSection key={`admins-${activeBot.appId}`} activeBot={activeBot} botGroups={botGroups} />
 
             {/* 区块 2：参与的群聊 */}
             <GroupsSection activeBot={activeBot} botGroups={botGroups} onSelectGroup={onSelectGroup} />

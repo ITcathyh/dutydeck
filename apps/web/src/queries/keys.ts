@@ -11,6 +11,7 @@ export const queryKeys = {
   larkConfig: () => ['lark-config'] as const,
   systemCapabilities: () => ['system-capabilities'] as const,
   managementGroups: () => ['lark-management-groups'] as const,
+  botAdmins: (appId: string) => ['lark-bot-admins', appId] as const,
   groupRules: (appId: string) => ['lark-group-rules', appId] as const,
   groupRulePreview: (appId: string, match: string) => ['lark-group-rule-preview', appId, match] as const,
   followupPatrol: (appId: string, chatId: string) => ['lark-followup-patrol', appId, chatId] as const,

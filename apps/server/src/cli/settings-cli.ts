@@ -1,7 +1,7 @@
 import type { SavePluginBinding } from '@dutydeck/shared';
 import { insideAgentSession } from './agent-session.js';
 import type { AgentModelSettingsPatch } from '../models/agent-model-settings.js';
-import { botSettingCliFields, type ScalarSettingCliKind, colleagueInputModes, conclusionSharingModes, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type RoleProfile, type StoredRoleProfile, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput, type FollowupPatrolSettings, type FollowupPatrolView } from '@dutydeck/shared';
+import { type BotAdminList, botSettingCliFields, type ScalarSettingCliKind, colleagueInputModes, conclusionSharingModes, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type RoleProfile, type StoredRoleProfile, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput, type FollowupPatrolSettings, type FollowupPatrolView } from '@dutydeck/shared';
 import type { CollaborationRouteOptions } from '../collaboration/routes.js';
 import type { GroupConfigPatch, ManagedGroup, ManagedGroupBot } from '../lark/groups/management.js';
 import type { SaveLarkConfigRequest } from '../lark/listener/routes.js';
@@ -21,6 +21,7 @@ export type SettingsAction =
   | 'instances' | 'agents' | 'agent-show' | 'agent-set'
   | 'bot-prompt-history' | 'bot-prompt-show' | 'bot-prompt-diff' | 'bot-prompt-rollback'
   | 'bot-list' | 'bot-show' | 'bot-add' | 'bot-set' | 'bot-remove' | 'bot-install-hook'
+  | 'bot-admin-list' | 'bot-admin-add' | 'bot-admin-remove'
   | 'channel-bot-list' | 'channel-bot-show' | 'channel-bot-set'
   | 'group-binding-list' | 'group-binding-show' | 'group-binding-add' | 'group-binding-set'
   | 'group-list' | 'group-show' | 'group-preview' | 'group-set' | 'group-members' | 'group-sync'
@@ -65,6 +66,9 @@ export interface SettingsCliInput {
   /** approval-rules：按工作区目录过滤（按真实路径比较），以及要撤销的规则 ID。 */
   workspace?: string;
   ruleId?: string;
+  /** bot admin：open_id，或添加时的完整邮箱。 */
+  user?: string;
+  highRisk?: boolean;
   /** role-profiles：权限档案编号。 */
   profileId?: string;
 }
@@ -213,6 +217,7 @@ const path = encodeURIComponent;
 const agentSettingsPath = (input: SettingsCliInput) => input.appId
   ? `/api/lark/bots/${path(required(input.appId, 'App ID'))}/agents/${path(required(input.agentId, 'Agent ID'))}/model-settings`
   : `/api/agents/${path(required(input.agentId, 'Agent ID'))}/model-settings`;
+const botAdminsPath = (input: SettingsCliInput) => `/api/lark/bots/${path(required(input.appId, 'App ID'))}/admins`;
 const agentConfigPath = (input: SettingsCliInput) => `/api/agents/${path(required(input.agentId, 'Agent ID'))}/config`;
 
 async function findBot(request: Request, appId: string) {
@@ -489,6 +494,17 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       await findBot(request, appId);
       const saved = await request('DELETE', `/api/lark/config/${path(appId)}`) as { bots: PublicBot[] };
       return { removed: appId, bots: saved.bots.map(bot => bot.appId) };
+    }
+    case 'bot-admin-list': return request('GET', botAdminsPath(input));
+    case 'bot-admin-add':
+    case 'bot-admin-remove': {
+      if (insideAgentSession()) throw new SettingsCliError('SETTINGS_OWNER_REQUIRED', '机器人管理员只能由安装管理员在宿主机终端或 Web 修改，Agent 会话里不能改。');
+      const user = required(input.user, action === 'bot-admin-add' ? 'open_id or email' : 'open_id');
+      if (action === 'bot-admin-add') return request('POST', botAdminsPath(input), { user, ...(input.highRisk ? { highRisk: true } : {}) });
+      const { admins } = await request('GET', botAdminsPath(input)) as BotAdminList;
+      const admin = admins.find(item => item.openId === user || item.principalId === user);
+      if (!admin) throw new SettingsCliError('SETTINGS_BOT_ADMIN_NOT_FOUND', `${user} is not an administrator of this bot; see \`dutydeck settings bot admin list ${input.appId}\``);
+      return { removed: user, ...await request('DELETE', `${botAdminsPath(input)}/${path(admin.principalId)}?expectedRevision=${admin.revision}`) };
     }
     case 'bot-install-hook': {
       const appId = required(input.appId, 'App ID');

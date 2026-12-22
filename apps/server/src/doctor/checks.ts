@@ -29,6 +29,8 @@ import type {
   PortProbeOutcome,
   TerminalBackendProbeResult
 } from './types.js';
+import { botAdminAbilities } from '@dutydeck/shared';
+import { ownerKey } from '../bots/projection.js';
 import type { EnvLocation } from '../daemon/env-location.js';
 import { terminalSettingsKey } from '../terminal/settings.js';
 
@@ -47,7 +49,7 @@ export const DOCTOR_CONFIG_KEYS = [larkBotsConfigKey, AUTH_TOKEN_CONFIG_KEY, lar
 const larkMemoryStatePrefix = 'lark.memory.state.';
 
 /** 体检按前缀读的键：会话记忆状态按「机器人 + 记忆池」分键，事先不知道有哪些池。 */
-export const DOCTOR_CONFIG_PREFIXES = [larkMemoryStatePrefix, WATCH_PREFIX, allChatFactsPrefix] as const;
+export const DOCTOR_CONFIG_PREFIXES = [larkMemoryStatePrefix, WATCH_PREFIX, allChatFactsPrefix, ownerKey('')] as const;
 
 // ─── 1. node.version ─────────────────────────────────────────────────────────
 
@@ -724,6 +726,26 @@ export function checkLarkExternalGroups(raw: string | undefined, values: Readonl
   return { id: 'lark.external_groups', label: '外部群识别', level: 'warn',
     detail: `读不到是不是外部群：${affected.join('、')}。这些群暂按内部群处理，其他租户的人发消息仍会被拒绝，但表情、定时和委托分辨不出外部群`,
     remedy: '在飞书开放平台确认应用有「获取群组信息」权限（im:chat:readonly）并已发布版本，然后在 Dutydeck Web 的群聊页同步群列表。',
+    verify: 'dutydeck doctor --json' };
+}
+
+// ─── 7a1. lark.bot_admins ────────────────────────────────────────────────────
+
+/** 已接入群管理但一个管理员都没有的机器人；没接入的按成员白名单判断，不提示。 */
+export function checkLarkBotAdmins(raw: string | undefined, values: Readonly<Record<string, string | undefined>>, botsWithAdmin: readonly string[] | undefined): DoctorCheck | undefined {
+  let bots: Array<Partial<StoredLarkConfig> | null>;
+  try { bots = JSON.parse(raw ?? '[]'); } catch { return undefined; }
+  if (!Array.isArray(bots) || !botsWithAdmin) return undefined;
+  const missing = bots.flatMap(bot => {
+    if (!bot?.appId || bot.listening !== true) return [];
+    let channelBotId: unknown;
+    try { channelBotId = (JSON.parse(values[ownerKey(bot.appId)] ?? 'null') as { channelBotId?: unknown } | null)?.channelBotId; } catch { return []; }
+    return typeof channelBotId === 'string' && !botsWithAdmin.includes(channelBotId) ? [`${bot.name?.trim() || bot.displayName?.trim() || '机器人'}（${bot.appId}）`] : [];
+  });
+  if (!missing.length) return undefined;
+  return { id: 'lark.bot_admins', label: '机器人管理员', level: 'warn',
+    detail: `还没有管理员：${missing.join('、')}。在飞书里没有人能以管理员身份${botAdminAbilities}，也没有人能记住工作区审批`,
+    remedy: '在 Dutydeck Web 的机器人页「机器人管理员」里添加，或在宿主机终端运行 dutydeck settings bot admin add <App ID> <open_id 或邮箱>。',
     verify: 'dutydeck doctor --json' };
 }
 

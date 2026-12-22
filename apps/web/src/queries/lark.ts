@@ -15,6 +15,12 @@ export const managementGroupsQuery = () => queryOptions({
   staleTime: 15_000
 });
 
+export const botAdminsQuery = (appId: string) => queryOptions({
+  queryKey: queryKeys.botAdmins(appId),
+  queryFn: () => api.botAdmins(appId),
+  staleTime: 15_000
+});
+
 export const groupRulesQuery = (appId: string) => queryOptions({
   queryKey: queryKeys.groupRules(appId),
   queryFn: () => api.groupRules(appId),

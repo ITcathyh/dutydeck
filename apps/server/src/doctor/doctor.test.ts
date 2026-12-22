@@ -18,6 +18,7 @@ import type {
   PortProbeOutcome
 } from './types.js';
 import { checkLarkMemory, larkBotsConfigKey, larkListenerStatusKey } from './checks.js';
+import { createRepositories } from '@dutydeck/storage';
 import { AUTH_TOKEN_CONFIG_KEY } from '../auth/auth.js';
 import { defaultDaemonDir, writeState } from '../daemon/daemon.js';
 
@@ -1424,6 +1425,24 @@ describe('默认探针（真实系统，仅限临时目录与本地端口）', (
       insert.run(old, 'kimi-k2.5', 'unpriced', 'unknown_model');
       writer.close();
       expect(defaultDatabaseProbe(file, []).unpricedUsageModels).toEqual(['claude-opus-5-6']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('数据库探针：只数生效、未过期、不限定群的管理员', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dutydeck-doctor-db-'));
+    try {
+      const file = join(root, 'dutydeck.db');
+      const repos = createRepositories(file);
+      const gates = { terminalWrite: false, highRisk: false, groupToolsSend: false };
+      for (const id of ['active', 'revoked', 'expired', 'operator']) await repos.channelBots.create({ id, channel: 'lark', externalAppId: `cli_${id}`, displayName: id, brand: 'feishu', state: 'staged' });
+      for (const [id, extra] of [['active', {}], ['revoked', {}], ['expired', { expiresAt: '2020-01-01T00:00:00.000Z' }], ['operator', { role: 'can_operate', operateScope: 'bot_runs' }]] as const) {
+        await repos.roleAssignments.create({ id, channelBotId: id, principalId: `principal_${'a'.repeat(64)}`, role: 'admin', operateScope: 'none', actionGates: gates, ...extra });
+      }
+      await repos.roleAssignments.update('revoked', { expectedRevision: 1, state: 'revoked' });
+      repos.close();
+      expect(defaultDatabaseProbe(file, []).botsWithAdmin).toEqual(['active']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

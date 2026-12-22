@@ -136,6 +136,8 @@ export async function createLarkManagementHarness(
         checkApplicationIdentity: async () => ({ verified: true, reportedAppId: appId, tenantKey: 'acceptance-tenant' }),
         listChats: async () => ({ items: [{ chatId: 'oc_project', name: '项目群', external: false }, { chatId: 'oc_oncall', name: '值班群', external: false }], hasMore: false }),
         listChatMembers: async () => ({ items: [...memberIds].map(openId => ({ memberId: openId, openId, memberType: 'user', name: openId === 'ou_alice' ? 'Alice' : 'Bob' })), hasMore: false, securityLimited: false }),
+        getContactUser: async (openId: string) => memberIds.has(openId) ? { openId, name: openId === 'ou_alice' ? 'Alice' : 'Bob' } : undefined,
+        batchGetIdByEmail: async (email: string) => email === 'bob@example.test' ? 'ou_bob' : undefined,
         getUserEmails: async () => [], listChatMessages: async () => ({ items: [], hasMore: false }),
         addReaction: async () => ({ reactionId: 'reaction' }), deleteReaction: async () => {},
         send: deliver('send'), reply: deliver('reply'), update: deliver('update'),
@@ -160,7 +162,7 @@ export async function createLarkManagementHarness(
       sessionNames: { authorize: async () => true },
       system: { directoryRoots: async () => workspaces },
       auth: { mode: 'local', localOnly: true, getToken: async () => null },
-      lark: { config: repositories.config, agents: repositories.agents, cardMappings: repositories.channelMappings, runtime, groupManager: manager, listeningDisabled: true, roleBoundaries: { service: roleBoundaries, refresh: async () => {} }, ...larkOptions },
+      lark: { config: repositories.config, agents: repositories.agents, cardMappings: repositories.channelMappings, runtime, groupManager: manager, authorizeOwner: () => true, listeningDisabled: true, roleBoundaries: { service: roleBoundaries, refresh: async () => {} }, ...larkOptions },
       executionPolicy: { authorize: async (_request, sessionId, _boundary, action) => await manager.authorizeSession(sessionId, action, true) ?? { allowed: true, action, code: 'local_owner', reason: 'Synthetic acceptance owner', source: 'owner' } }
     });
 
