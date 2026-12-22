@@ -11,7 +11,7 @@ import { LarkTaskInbox, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import type { LarkLaunchOptions } from '../session/new-session.js';
 import { LarkMemoryStore } from '../../memory/store.js';
 import { deferredConfirmationId, parseLarkSourceId } from '@dutydeck/shared';
-import type { PolicyAction } from '@dutydeck/shared';
+import type { ApprovalRule, PolicyAction } from '@dutydeck/shared';
 import { defaultHighRiskPattern, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { allowedHighRiskActor } from '../../policy/high-risk.js';
 import { LarkServiceError, type LarkCardService } from '../api/client.js';
@@ -22,7 +22,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { LarkPinManager } from './pin-manager.js';
 import { larkReplyContext } from '../session/resolver.js';
 import { larkCardFollowUpTitle } from '../../bots/card/card-actions.js';
-import { categoryApprovers, permissionCategoryRule, roleBoundaryResultElements } from './category-approvers.js';
+import { categoryApprovers, permissionCategoryRule, roleBoundaryResultElements, turnContributors } from './category-approvers.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import { escapeLarkPromptEcho } from './queue-summary.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -298,10 +298,15 @@ export class LarkCoordinatorCore {
     if (record.kind !== 'permission' || !config?.approvalRules?.length) return undefined;
     return permissionCategoryRule(config.approvalRules, (await this.state.runtime.getPendingPermissions?.(record.sessionId))?.find(item => item.id === record.nativeId));
   }
+  /** 命中类别规则时此刻能批准的人；有插话的人核实不了时谁都不能批准，只能拒绝。 */
+  private async ruleApprovers(record: LarkInteraction, config: StoredLarkConfig, rule: ApprovalRule) {
+    const { openIds, unverified } = await turnContributors(this.state, record);
+    return unverified ? new Map<string, string>() : categoryApprovers(this.state.groupManager, rule, config, record.event, record.event.senderOpenId, ...openIds);
+  }
   private async approverCandidates(record: LarkInteraction) {
     const config = await readLarkConfig(this.state.workflowOptions.store, record.appId);
     const rule = await this.permissionRule(record, config);
-    if (config && rule) return [...(await categoryApprovers(this.state.groupManager, rule, config, record.event, record.event.senderOpenId)).keys()];
+    if (config && rule) return [...(await this.ruleApprovers(record, config, rule)).keys()];
     return this.state.groupManager?.highRiskOpenIds(record.appId, record.event.chatId) ?? [];
   }
 
@@ -327,7 +332,7 @@ export class LarkCoordinatorCore {
     if (!task || (record.kind === 'result' || record.kind === 'plan' ? task.status !== 'completed' : task.status !== 'running')) return false;
     // 批准、本会话允许和本工作区允许都走 high_risk.execute；拒绝谁都可以按原来的权限点。
     const rule = action === 'high_risk.execute' ? await this.permissionRule(record, config) : undefined;
-    if (rule) return (await categoryApprovers(this.state.groupManager, rule, config, record.event, saved.sender_open_id)).has(actor);
+    if (rule) return (await this.ruleApprovers(record, config, rule)).has(actor);
     return this.currentAccess(config, saved.chat_id, record.event.chatType, actor, action, record.sessionId, saved.sender_open_id);
   }
 

@@ -1,0 +1,23 @@
+{
+  "name": "team-todos",
+  "version": "1.0.0",
+  "description": "Example followup provider: team todos and recurring signals kept in one local JSON file",
+  "apiVersion": 1,
+  "providers": "index.mjs",
+  "credentialProviders": {
+    "todos": {
+      "displayName": "示例团队待办",
+      "description": "新增或修改示例待办文件里的条目时使用。",
+      "identity": "bot",
+      "env": ["TODOS_FILE"],
+      "operations": {
+        "create": { "label": "新增待办", "kind": "write" },
+        "update": { "label": "修改待办", "kind": "write" }
+      }
+    }
+  },
+  "bindingConfig": {
+    "file": { "type": "string", "description": "Absolute path of the todo file (JSON)", "required": true }
+  },
+  "permissions": { "effects": ["read", "external_write"] }
+}

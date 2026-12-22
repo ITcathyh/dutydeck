@@ -1,5 +1,5 @@
 import type {
-  PluginHookInput, PluginHookOutput, CiProvider, CredentialProvider
+  PluginHookInput, PluginHookOutput, CiProvider, CredentialProvider, FollowupProvider
 } from '@dutydeck/plugin-sdk';
 import type { PluginQuery, PluginAction } from './plugin-tools.js';
 import type { PluginResultTool } from './plugin-results.js';
@@ -32,6 +32,12 @@ export type {
   CredentialIssueResult,
   CredentialResolvedCommand,
   CredentialProvider,
+  FollowupPerson,
+  FollowupItem,
+  FollowupSignal,
+  FollowupChange,
+  FollowupCallContext,
+  FollowupProvider,
   PluginToolManual,
   PluginToolManuals,
   PluginPermissionEffect,
@@ -250,6 +256,8 @@ export interface PluginApi {
   registerScenarioProvider(provider: ScenarioProvider): void;
   /** id 必须已在清单 credentialProviders 里声明。 */
   registerCredentialProvider(provider: CredentialProvider): void;
+  /** 团队待办的外部来源。 */
+  registerFollowupProvider(provider: FollowupProvider): void;
 }
 
 const untrustedValueLimit = 20_000;

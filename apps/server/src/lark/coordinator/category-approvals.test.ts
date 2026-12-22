@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { approvalRuleSchema, type ApprovalRule } from '@dutydeck/shared';
 import type { z } from 'zod';
@@ -24,8 +24,19 @@ async function fixture(rules = [rule()]) {
   const session = { id: sessionId, sourceId: `${appId}:${event.chatId}:group:${scopeId}`, source: 'lark', state: 'idle', cwd, agentId: 'example' };
   // 类别确认不依赖风险管控：全程保持关闭。
   const config = { appId, defaultAgentId: 'example', highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: '', riskControlMode: 'off', listening: true, approvalRules: rules } as unknown as StoredLarkConfig;
-  const accepted = new Map<string, unknown>();
-  const runtime = { getSession: async () => session, listSessions: async () => [session], getAcceptedTask: (id: string) => accepted.get(id), cancelQueued: vi.fn() };
+  const accepted = new Map<string, any>(), steering: unknown[] = [];
+  const getSessionExecutions = vi.fn(() => steering);
+  const runtime: Record<string, unknown> = { getSession: async () => session, listSessions: async () => [session], getAcceptedTask: (id: string) => accepted.get(id), getSessionExecutions, cancelQueued: vi.fn() };
+  /** 一条飞书消息和它派发的任务，写法与真实收件记录、执行账本一致。 */
+  const turn = async (taskId: string, messageId: string, openId = actorId, change: Record<string, unknown> = {}) => {
+    accepted.set(taskId, { task: { id: taskId, sessionId }, request: { namespace: 'runtime', key: `lark:${appId}:${messageId}:1`, actor: { kind: 'channel', appId, id: openId } } });
+    await repos.config.set(`lark.inbox.${appId}.${messageId}`, JSON.stringify({ appId, event: { ...event, messageId, senderOpenId: openId, ...change } }));
+  };
+  /** openId 在 target 那一轮中途插话。 */
+  const interject = async (openId: string, target = 'task_example', change: Record<string, unknown> = {}, state = 'delivered') => {
+    const id = `${openId}_${steering.length}`;
+    await turn(`task_${id}`, `om_${id}`, openId, change); steering.push({ steering: { taskId: `task_${id}`, state, target: { taskId: target, attemptId: 'attempt-1' } } });
+  };
   const service = { getUserEmails: async () => [], getContactUser: async (id: string) => ({ name: id === actorId ? 'Requester' : id }), getMessageLink: async () => 'https://example.com/message',
     getChatPreflightInfo: async () => ({ name: 'Example group' }), replyText: vi.fn(async (_input: { text: string }) => ({})),
     callOpenApi: vi.fn(async (_path: string, init: { method: string; body: Record<string, string> }) => ({ data: { message_id: init.method === 'POST' ? 'om_card_' + init.body.receive_id : undefined } })) };
@@ -36,17 +47,19 @@ async function fixture(rules = [rule()]) {
   const coordinator = () => new LarkRiskApprovals({ workflowOptions: { store: repos.config }, runtime, service, groupManager, cardMappings: repos.channelMappings, log } as unknown as CoordinatorState, resume);
   let approvals = coordinator();
   cleanup.push(async () => { repos.close(); await rm(cwd, { recursive: true, force: true }); });
-  const operate = (text = 'recordctl delete 42', options: { taskId?: string; useId?: string; attemptId?: string; cwd?: string; actorId?: string; description?: string } = {}) => approvals.operate({
+  const ensure = async (taskId: string) => { if (!accepted.has(taskId)) await turn(taskId, taskId === 'task_example' ? event.messageId : `om_${taskId}`); };
+  const operate = async (text = 'recordctl delete 42', options: { taskId?: string; useId?: string; attemptId?: string; cwd?: string; actorId?: string; description?: string } = {}) => { await ensure(options.taskId ?? 'task_example'); return approvals.operate({
     sessionId, taskId: options.taskId ?? 'task_example', actorId: options.actorId ?? actorId, turnToken: 'turn', command: text, summary: options.description ?? '删除重复记录',
-    operation: { kind: 'command', name: 'Bash', text, cwd: options.cwd ?? '/work/repo', useId: options.useId ?? 'use-1', attemptId: options.attemptId ?? 'attempt-1' } }, config, event, scopeId);
-  const request = (input: Pick<Parameters<LarkRiskApprovals['operate']>[0], 'taskId' | 'command' | 'summary' | 'operation'>) => approvals.operate({ sessionId, actorId, turnToken: 'turn', ...input }, config, event, scopeId);
-  return { request, config, session, runtime, service, groupManager, roles, log, resume, accepted, operate,
+    operation: { kind: 'command', name: 'Bash', text, cwd: options.cwd ?? '/work/repo', useId: options.useId ?? 'use-1', attemptId: options.attemptId ?? 'attempt-1' } }, config, event, scopeId); };
+  const request = async (input: Pick<Parameters<LarkRiskApprovals['operate']>[0], 'taskId' | 'command' | 'summary' | 'operation'>) => { await ensure(input.taskId); return approvals.operate({ sessionId, actorId, turnToken: 'turn', ...input }, config, event, scopeId); };
+  return { request, interject, turn, getSessionExecutions, config, session, runtime, service, groupManager, roles, log, resume, accepted, operate,
     click: (id: string | undefined, decision = 'approve', messageId = 'om_card_' + id) => approvals.decide(config, 'task_example', decision, id, { messageId }),
     record: (taskId = 'task_example') => readRiskApproval(repos.config, appId, taskId), reconcile: () => approvals.reconcile(config),
     /** 续跑任务已开始执行。 */
     async start() {
       const record = (await readRiskApproval(repos.config, appId, 'task_example'))!;
-      accepted.set(record.continuationTaskId, { task: { id: record.continuationTaskId, status: 'running' }, request: { key: `lark:${appId}:risk_approval_task_example:1` } });
+      await turn(record.continuationTaskId, 'risk_approval_task_example');
+      accepted.get(record.continuationTaskId).task.status = 'running';
       session.state = 'running';
       return record.continuationTaskId;
     },
@@ -170,7 +183,7 @@ it('resolves approvers by role and excludes the requester unless the rule allows
   const roles = { approvers: { roles: ['bot_admin', 'group_operator'] as Array<'bot_admin' | 'group_operator'> } };
   const h = await fixture([rule(roles)]);
   h.roles.bot_admin = ['ou_requester'];
-  expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('没有可以确认的人（设置的是机器人管理员、能处理本群任务的成员，发起人不能批准自己）') });
+  expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('没有可以确认的人（设置的是机器人管理员、能处理本群任务的成员，发起人和中途补充的人不能批准自己提出的操作）') });
   expect(h.service.callOpenApi).not.toHaveBeenCalled();
   h.roles.group_operator = ['ou_operator', 'ou_requester'];
   await h.operate();
@@ -215,8 +228,7 @@ it('does not treat another task or a forged content as the approved continuation
   const h = await fixture();
   await h.operate(); await h.click('ou_first');
   const taskId = await h.start();
-  h.accepted.set('task_forged', { request: { key: 'lark:cli_example:risk_approval_task_example:1' } });
-  h.accepted.set('task_plain', { request: { key: 'lark:cli_example:om_other:1' } });
+  await h.turn('task_forged', 'risk_approval_task_example'); await h.turn('task_plain', 'om_other');
   for (const other of ['task_forged', 'task_plain']) expect(await h.operate(undefined, { taskId: other })).toMatchObject({ decision: 'deny' });
   expect((await h.record())!.category!.consumed).toBeUndefined();
   expect(await h.operate(undefined, { taskId })).toEqual({ decision: 'allow' });
@@ -232,11 +244,12 @@ const externalCall = (h: Awaited<ReturnType<typeof fixture>>, changes: Record<st
 
 it('shows the external system, operation, exact resources, identity and people, and offers this one release only', async () => {
   const h = await fixture();
-  expect(await externalCall(h, { contributors: [{ openId: 'ou_second', name: 'Second' }] })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 First 确认') });
+  await h.interject('ou_second');
+  expect(await externalCall(h)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 First 确认') });
   // 中途补充的人也算提出要求的人，不能批准自己。
   expect(h.service.callOpenApi.mock.calls.map(([, init]) => init.body.receive_id)).toEqual(['ou_first']);
   const text = JSON.stringify(h.lastCard());
-  for (const part of ['发起人：Requester', '中途补充的人：Second', '操作类别：删除记录', '外部系统：文档系统', '操作：删除', '资源：tbl_shared', '使用的身份：机器主人（Owner）', 'docs records delete --table tbl_shared --record rec_1']) expect(text).toContain(part);
+  for (const part of ['发起人：Requester', '中途补充的人：ou_second', '操作类别：删除记录', '外部系统：文档系统', '操作：删除', '资源：tbl_shared', '使用的身份：机器主人（Owner）', 'docs records delete --table tbl_shared --record rec_1']) expect(text).toContain(part);
   expect(text).not.toContain('执行目录'); expect(text).not.toContain('没能判断');
   expect(buttons(h.lastCard())).toEqual(['批准这一次', '拒绝']);
   expect(await h.click('ou_second')).toMatchObject({ type: 'warning' });
@@ -272,4 +285,85 @@ it('explains an unrecognised operation on the card and never releases it by time
   await h.reconcile();
   expect((await h.record())!.status).toBe('expired');
   expect(h.resume).not.toHaveBeenCalled();
+});
+
+describe('people who add to the turn', () => {
+  const tool = (h: Awaited<ReturnType<typeof fixture>>) => h.request({ taskId: 'task_example', command: '{"id":42}', summary: '', operation: { kind: 'tool', name: 'records.delete', text: '{"id":42}', cwd: '', category: 'delete-records', useId: 'use-1', attemptId: 'attempt-1' } });
+  it.each([['a command', (h: Awaited<ReturnType<typeof fixture>>) => h.operate()], ['a plugin tool', tool]])('cannot approve %s they asked for, in the group of approvers or not', async (_kind, call) => {
+    const h = await fixture();
+    await h.interject('ou_second'); await h.interject('ou_second');
+    expect(await call(h)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 First 确认') });
+    expect(h.service.callOpenApi.mock.calls.map(([, init]) => init.body.receive_id)).toEqual(['ou_first']);
+    expect(JSON.stringify(h.lastCard())).toContain('中途补充的人：ou_second');
+    // 没有别的确认人时说清楚原因，不发卡。
+    const alone = await fixture([rule({ approvers: { users: [{ openId: 'ou_second', name: 'Second' }] } })]);
+    await alone.interject('ou_second');
+    expect(await call(alone)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('发起人和中途补充的人不能批准自己提出的操作') });
+    expect(alone.service.callOpenApi).not.toHaveBeenCalled();
+    // 规则允许本人确认时，插话的人也可以。
+    const self = await fixture([rule({ allowSelfApproval: true })]);
+    await self.interject('ou_second'); await call(self);
+    expect(await self.click('ou_second')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准') });
+  });
+
+  it('counts whoever joined after the card was sent, at the moment of the click', async () => {
+    const h = await fixture();
+    await h.operate();
+    await h.interject('ou_first');
+    for (const decision of ['approve', 'approve_session']) expect(await h.click('ou_first', decision)).toEqual({ type: 'warning', content: expect.stringContaining('你中途补充过这次任务的要求') });
+    expect((await h.record())!.status).toBe('pending');
+    expect(await h.click('ou_second')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准') });
+  });
+
+  it.each([['a bot', { senderType: 'app' }], ['a scenario', { scenario: { id: 'digest' } }], ['a message somebody else wrote', { senderOpenId: 'ou_third' }]])('sends no card when %s added to the turn, and does not approve once that happens', async (_kind, change) => {
+    const h = await fixture();
+    await h.interject('ou_other', 'task_example', change);
+    expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('无法核实是真人本人') });
+    expect(h.service.callOpenApi).not.toHaveBeenCalled(); expect(await h.record()).toBeUndefined();
+
+    const late = await fixture();
+    await late.operate(); await late.interject('ou_other', 'task_example', change);
+    expect(await late.click('ou_first')).toEqual({ type: 'warning', content: expect.stringContaining('核实不了是谁发出的消息') });
+    expect((await late.record())!.status).toBe('pending');
+    expect(await late.click('ou_first', 'reject')).toMatchObject({ type: 'info', content: expect.stringContaining('已拒绝') });
+  });
+
+  it('never releases by timeout once an unknown sender joined', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const h = await fixture([rule({ onTimeout: 'approve' })]);
+    await h.operate(); await h.interject('ou_other', 'task_example', { senderType: 'app' });
+    vi.setSystemTime(Date.now() + 31 * 60_000); await h.reconcile();
+    expect((await h.record())!.status).toBe('expired'); expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('follows a continuation back to the original task, and still releases what was approved', async () => {
+    const h = await fixture();
+    await h.interject('ou_second');
+    await h.operate(); await h.click('ou_first');
+    const taskId = await h.start();
+    expect(await h.operate(undefined, { taskId, attemptId: 'attempt-2' })).toEqual({ decision: 'allow' });
+    // 续跑里再申请一条：原任务里插话的人仍不能批准。
+    h.service.callOpenApi.mockClear();
+    expect(await h.operate('recordctl delete 43', { taskId, attemptId: 'attempt-2' })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 First 确认') });
+    expect((await h.record(taskId))!.recipients.map(user => user.openId)).toEqual(['ou_first']);
+  });
+
+  it('does not let a session grant cover an operation its holder asked for', async () => {
+    const h = await fixture();
+    await h.operate(); await h.click('ou_first', 'approve_session');
+    expect(await h.operate(undefined, { taskId: 'task_next' })).toEqual({ decision: 'allow' });
+    await h.interject('ou_first', 'task_mine');
+    expect(await h.operate(undefined, { taskId: 'task_mine' })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 Second 确认') });
+  });
+
+  it('ignores interjections that were not delivered, and looks nobody up when no rule applies', async () => {
+    const h = await fixture();
+    expect(await h.operate('recordctl get 42')).toEqual({ decision: 'unmatched' });
+    expect(h.getSessionExecutions).not.toHaveBeenCalled();
+    await h.interject('ou_second', 'task_example', {}, 'not_delivered'); await h.interject('ou_second', 'task_elsewhere');
+    expect(await h.operate()).toMatchObject({ reason: expect.stringContaining('已请 First、Second 确认') });
+    // 查不到账本时不当作没有人插话。
+    const blind = await fixture(); delete blind.runtime.getSessionExecutions;
+    expect(await blind.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('无法核实') });
+  });
 });

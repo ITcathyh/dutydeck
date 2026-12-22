@@ -92,23 +92,25 @@ dutydeck settings bot set cli_xxx 'approvalRules=[{"id":"publish","category":{"i
 | `category` | Category ID and name; a plugin tool can declare the same ID, and an external-system operation with the same ID belongs to it | Required |
 | `commands`, `tools` | Commands (program plus subcommand) and tools in this category | Empty |
 | `approvers` | `users` lists people; `roles` accepts `bot_admin`, `group_operator` (members who can handle tasks in the group) and `group_high_risk` (members with high-risk permission in the group) | At least one |
-| `allowSelfApproval` | Whether a requester who is also an approver can approve their own operation | `false` |
+| `allowSelfApproval` | Whether the requester, or someone who added to the running turn, can approve the operation they asked for when they are also an approver | `false` |
 | `timeoutMinutes` | How long to wait, 1 to 1440 minutes | `60` |
 | `onTimeout` | When nobody responds: `reject`, or `approve` to release it automatically | `reject` |
 
-A matching operation does not run yet. The bot sends each approver a private card with the requester, group, full command, working directory and the people who can approve. The Agent ends the turn and waits.
+A matching operation does not run yet. The bot sends each approver a private card with the requester, anyone who added to the running turn, the group, full command, working directory and the people who can approve. The Agent ends the turn and waits.
 
 - **批准这一次** (approve once): work continues in the original topic and exactly one identical operation is released. A different command, argument or directory, or a second run, needs a new approval.
 - **本会话允许相同操作** (allow the same operation in this session): identical operations in this session are not asked about again. This ends when the service restarts or when the person who approved is no longer an approver.
 - **拒绝** (reject), or no response before the deadline: the operation does not run and the requester is told in the original topic.
 
-For external systems reached through a [credential provider](plugins.md#credential-approvals), the card shows the system, operation, resources, identity and full command instead, and only a single run can be approved. People who added to the running turn are named on the card and, like the requester, cannot approve their own request by default.
+For external systems reached through a [credential provider](plugins.md#credential-approvals), the card shows the system, operation, resources, identity and full command instead, and only a single run can be approved.
+
+People who add to a running turn, like the requester, cannot approve the operation they asked for by default. This includes people who join after the card was sent: the list is checked again at the moment of the click. A turn that continues after an approval keeps the list of the original task. If a message whose sender cannot be verified joins after the card was sent, the operation can only be rejected, and it is not released automatically at the deadline.
 
 Only the Lark account that clicks the card counts. Anyone who is not an approver sees a message and nothing changes. Afterwards the card shows who approved or rejected. Pending requests and decisions survive a service restart.
 
 When several rules match, the first one in the list applies. The rules also apply in full-trust mode. High-risk operations that match no rule still use the list in the previous section. In sessions with per-action approval, a permission card for a matching operation can be approved only by that category's approvers, including the session-wide and workspace-wide choices.
 
-These cases are refused without a card: the content contains credentials; it is longer than 3000 characters, so approvers could not see all of it; the turn was not started by a Lark user, such as a schedule or delegated task; or another operation from the same turn is already waiting. Categories are recognized from the command text. A command hidden in a script file or encoded is not recognized, so combine important rules with a permission profile.
+These cases are refused without a card: the content contains credentials; it is longer than 3000 characters, so approvers could not see all of it; the turn was not started by a Lark user, such as a schedule or delegated task; a message added to the running turn cannot be verified as coming from a person, for example one sent by another bot; or another operation from the same turn is already waiting. Categories are recognized from the command text. A command hidden in a script file or encoded is not recognized, so combine important rules with a permission profile.
 
 **View details.** When the Web console requires login, "查看详情" (view details) on a task card sends the clicker a direct message with a one-time Web login link valid for 10 minutes; it grants full Web access. Only people in the bot's operator allowlist get it (managed groups check the high-risk execution permission). Without an operator allowlist, no login link is sent in Lark; open the task on the Web or use "导出执行记录" (export execution record).
 
@@ -614,3 +616,54 @@ Bot pre-injected prompts now keep immutable versions when the text changes; exis
 Confirmation cards bind the original message content, attachment references and routing. Editing the message invalidates the old card with “原消息已修改，请重新确认”; send the request again for confirmation. The confirmer’s current permissions still apply, and a valid request is accepted once.
 
 Task reports and message dispositions are side records: read or cleanup failures warn while task acceptance, scheduling and settlement continue. If a matter lookup fails, schedules use the original session availability and execution snapshot; authorization, admission idempotency and unknown-result safeguards still apply.
+
+## Todo patrol <a id="followup-patrol"></a>
+
+Team todos tend to go stale, miss an owner or a date, or never get created for a problem that keeps coming back. The todo patrol looks through them once a week and lets the right person settle each one with a click. It follows fixed rules: no model is called and group chats are not scanned.
+
+Select a group under Group management (群聊管理) in the Web console and open the 待办巡检 card, or use `dutydeck settings followup`. Each group has at most one patrol.
+
+**What it checks**
+
+| Check | Finds | What people can do |
+|---|---|---|
+| Stale or overdue | Not updated for the configured number of days, or past the due date | The owner picks a new date, marks it done or drops it |
+| Incomplete | No owner, date or priority; a value is suggested | The owner fills it in with one click; items without an owner can be claimed in the group |
+| Recurring without a todo | Signals counted by the source, with count, days and any known conclusion | A todo is created only when someone claims it |
+| Back after closing | The same signal appears after the todo was closed | The owner reopens it, with the original conclusion shown |
+| End of a topic | Follow-ups someone promised in the topic that nobody recorded | The bot posts a card in the topic; 「记下」 creates the todo |
+
+The known conclusion comes from the source, then from finished follow-ups of the same group, then from [past conclusions](#past-conclusions). The last kind is found by keyword and marked 「可能相关」 (possibly related); it covers the same range as asking in the group: this group plus the groups that allow it. For the last check, the Agent working in the topic submits candidates; the host never guesses from keywords. When the topic's group has no patrol of its own and the bot has exactly one started patrol, the follow-up goes to that patrol's source. With several, nothing is guessed and the Agent lists the follow-ups in its reply. Nothing is recorded across groups when either group is external, or not yet confirmed as internal.
+
+**Preview first**
+
+1. After saving, the responsible person gets a private card showing which group gets the summary, who would be messaged and why.
+2. Until that person clicks 「开始发到群里」, nobody else is contacted and no todo is changed.
+3. Changing the source, responsible person, checks or people mapping later returns to preview and invalidates cards already sent. Changes to time and thresholds apply immediately.
+
+**No spam**
+
+- At most one summary per week in the group, and none when nothing changed.
+- Personal items go only to their owner, merged into one card of up to 6 items.
+- Unanswered reminders slow down from one week to two and then four. After several without a response (3 by default) the item stays only in the summary. Any change to the todo starts over.
+- Every item has 「这条别再提醒」 (stop reminding me).
+- Quiet hours, the external-group restriction, paused notifications and usage caps all apply. A run missed by less than three days is made up once; restarts and repeated triggers never send twice.
+
+**After a click**
+
+- One click writes the change, with no second confirmation. The operator comes from the Lark callback, and a private card only works for its recipient.
+- Writes to an external system still follow [permission profiles](#role-profiles) and [confirmation rules](#category-approvals). The bot, the group with the button and the group that owns the patrol must all allow the write. When a profile does not allow it, or the operation needs a designated approver, nothing is written and no approval card is sent. The card shows the reason and the item stays open. Ask the bot in a topic to run an operation that needs approval.
+- The todo is read again first. If someone changed it after the card was sent, the card is refreshed and asks for another click; nothing is overwritten.
+- The person who asked is recorded in the todo, or in its description when the external system has no such field. There is no delete.
+- When a write times out or the service restarts midway, the card says the outcome is unknown and asks you to check the external system first.
+
+**Where todos come from**
+
+Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
+
+When an owner in the source cannot be matched to a Lark account, add them to the people mapping. Items whose owner is unmatched, not in the group or cannot be messaged are only listed in the summary and never sent to someone else.
+
+**When something fails**
+
+- A timeout, an error or malformed data voids that run and reminds nobody. After three failed retries the responsible person gets one private message.
+- If the responsible person leaves the group or loses permission, the patrol pauses and says so in the group. Choose another person and preview again.

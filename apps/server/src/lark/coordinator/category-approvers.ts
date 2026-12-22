@@ -2,7 +2,9 @@ import type { ApprovalRule, PermissionRequestData, RoleBoundarySummary } from '@
 import { matchOperationRules } from '@dutydeck/shared/role-boundary';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
+import { TurnPeople, type TurnContributors } from '../../agent-host/turn-people.js';
 import { larkCommandEcho } from '../commands/commands.js';
+import { larkRequestAuthor } from '../inbox/task-inbox.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CoordinatorState } from './state.js';
 
@@ -14,6 +16,13 @@ export async function categoryApprovers(groupManager: CoordinatorState['groupMan
   }
   if (!rule.allowSelfApproval) for (const id of requesterIds) if (id) names.delete(id);
   return names;
+}
+
+/** 这一轮（续跑时沿原任务算）中途补充的人，此刻的名单；只在规则命中后才查，只读本地记录。账本读不到时按核实不了处理。 */
+export async function turnContributors({ runtime, workflowOptions: { store } }: Pick<CoordinatorState, 'runtime' | 'workflowOptions'>, scope: { appId: string; sessionId: string; taskId: string }): Promise<TurnContributors> {
+  if (!runtime.getAcceptedTask || !runtime.getSessionExecutions) return { openIds: [], unverified: true };
+  return new TurnPeople({ getAcceptedTask: id => runtime.getAcceptedTask!(id), getSessionExecutions: id => runtime.getSessionExecutions!(id) },
+    (appId, messageId) => larkRequestAuthor(store, appId, messageId)).contributorsOf({ appId: scope.appId, sessionId: scope.sessionId, taskId: scope.taskId });
 }
 
 /** 逐项审批里的一条请求属于哪个操作类别；执行端没给出完整命令时按标题判断，不确定时宁可多认。 */

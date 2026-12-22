@@ -76,7 +76,7 @@ export function BoundarySection({ currentDraft, updateCurrentDraft, activeBot, r
           <div className="flex flex-wrap gap-4 text-caption">{approverRoles.map(role => <label key={role} className="flex items-center gap-2">
             <input type="checkbox" checked={rule.roles.includes(role)} onChange={event => patchRule(index, { roles: event.target.checked ? [...rule.roles, role] : rule.roles.filter(item => item !== role) })}/>{roleLabels[role]}也能确认
           </label>)}
-            <label className="flex items-center gap-2"><input type="checkbox" checked={rule.allowSelfApproval} onChange={event => patchRule(index, { allowSelfApproval: event.target.checked })}/>发起人是确认人时可以批准自己的操作</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={rule.allowSelfApproval} onChange={event => patchRule(index, { allowSelfApproval: event.target.checked })}/>发起人或中途补充的人是确认人时，可以批准自己提出的操作</label>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="最多等多久（分钟）"><Input type="number" min={1} max={1440} value={rule.timeoutMinutes} onChange={event => patchRule(index, { timeoutMinutes: event.target.value })}/></Field>

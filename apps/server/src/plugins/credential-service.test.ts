@@ -52,7 +52,7 @@ async function harness(provider: Partial<CredentialProvider> = {}, options: { id
   const boundary = { profiles: (options.boundary?.profiles ?? []).map(item => roleProfileSchema.parse(item)), rules: approvalRulesSchema.parse(options.boundary?.rules ?? []) };
   const approve = vi.fn(async (_operation: OperationContent): Promise<string | undefined> => '「删除」需要指定的人确认：已请 First 确认。');
   const readBoundary = vi.fn(async () => options.boundary && {
-    denied: (name: string) => roleBoundaryReason({ profiles: boundary.profiles }, { tool_name: name, tool_input: {} }, { root: '/' }) || undefined,
+    denied: ({ name }: { name: string }) => roleBoundaryReason({ profiles: boundary.profiles }, { tool_name: name, tool_input: {} }, { root: '/' }) || undefined,
     needsApproval: (operation: OperationContent) => [...matchOperationRules(boundary.rules, operation), ...possibleOperationRules(boundary.rules, operation)].length > 0, approve });
   const service = new PluginCredentialService({ boundary: readBoundary, host: { credentialProviders: registry, resolveBinding: async () => enabled ? { ...binding } : undefined, bindings: { get: () => saved } } as any,
     config: repos.config, turns, grants, notify, log: { warn: (...args) => { warnings.push(args); } }, timeoutMs: options.timeoutMs ?? 5_000, commandTimeoutMs: options.commandTimeoutMs, now: () => now++, canUseBot: async (_target, openId) => access && !barred.has(openId), taskOpen: taskId => openTasks.has(taskId), useLimit: 3, personName: async ({ openId }) => openId === 'ou_alice' ? 'Alice' : undefined,
@@ -456,16 +456,19 @@ it('never bothers an approver with something that cannot be done, and rechecks t
   expect(personal.approve.mock.calls[0]![0].external!.identity).toEqual({ kind: 'requester', openId: 'ou_alice', label: '请求人本人（Alice）' });
 });
 
-it('names the people who added to the turn, and refuses to ask when one of them is unknown', async () => {
-  const h = await harness({}, { policy: guarded, boundary: { rules: [deleteRule] } }); h.turnFor('alice', false);
-  h.authorities.alice!.mixed = { requester: person('alice'), contributors: [person('bob')], unverified: false };
-  await expect(h.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
-  expect(h.approve.mock.calls[0]![0].external!.contributors).toEqual([{ openId: 'ou_bob' }]);
+it('leaves the people who added to the turn to the approval step, and asks nothing when no rule applies', async () => {
+  // 插话的人能不能确认、核实不了时要不要发卡，由确认服务统一判断，见 lark/coordinator/category-approvals.test.ts。
   const bot = await harness({}, { policy: { operations: { read: 'bot', delete: 'bot' } }, boundary: { rules: [deleteRule] } }); bot.turnFor('alice', false);
   bot.authorities.alice!.mixed = { requester: person('alice'), contributors: [], unverified: true };
-  await expect(bot.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_CONTRIBUTOR_DENIED' });
   expect(await bot.act('alice', 'read', 'tbl_a')).toMatchObject({ exitCode: 0 });
   expect(bot.approve).not.toHaveBeenCalled();
+  await expect(bot.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
+  expect(bot.approve).toHaveBeenCalledOnce();
+  // 用机器主人的身份时，插话的人照旧要先核实。
+  const owner = await harness({}, { policy: guarded, boundary: { rules: [deleteRule] } }); owner.turnFor('alice', false);
+  owner.authorities.alice!.mixed = { requester: person('alice'), contributors: [], unverified: true };
+  await expect(owner.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_CONTRIBUTOR_DENIED' });
+  expect(owner.approve).not.toHaveBeenCalled();
 });
 
 it('judges a command the Agent runs itself by its resolved operation, then by command rules, and asks when neither is known', async () => {

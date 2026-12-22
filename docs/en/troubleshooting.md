@@ -150,3 +150,10 @@ If dispatch, send, or steering returns `OPERATION_REVOKED` or `DRIVER_STOP_UNVER
 - Longer than 60 seconds, nothing heard, or unreadable format: record again or send text.
 
 If a voice message in a group gets no reaction at all, check the wake rules in [Voice messages to text](lark.md#voice).
+
+**The todo patrol did nothing at its scheduled time.** <a id="followup-patrol"></a> Check the state and last result on the patrol card in group management, or run `dutydeck settings followup show <group id>`.
+- In preview: the responsible person has not clicked 「开始发到群里」 on the private card yet. If it never arrived, that person sends the bot a direct message first, then use 「重新预览」 (new preview).
+- No change: nothing new since last time, so nothing is sent again.
+- Quiet hours, paused notifications, an external group or a used-up cap: it continues by itself afterwards.
+- The source could not be read: check that the plugin is enabled, its binding is complete and the external system is reachable. Nobody was reminded from that run.
+- Paused: the responsible person left the group or lost permission. Choose another one and save.

@@ -192,6 +192,7 @@ interface LarkConnectionOptions {
   /** Setup temporary listeners only: also force termination when start() cleans up its own failed connection. */
   forceCloseOnStop?: boolean;
   participation?: LarkGroupParticipation;
+  followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
   usage?: import('../../usage/ledger.js').UsageLedger;
   automation?: SessionAutomationService;
   workbench?: import('../workflow/workbench.js').LarkWorkbench;
@@ -342,7 +343,7 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.executionPolicy,
       this.options.groupManager,
       { store: this.options.workflowStore, polishReply: this.options.polishReply, resourceRoot: this.options.resourceRoot, broker: this.options.relayBroker, automation: this.options.automation, workbench: this.options.workbench, memory: this.options.memory, participation: this.options.participation, usage: this.options.usage, accountQuotas: this.options.accountQuotas, loginLinks: this.options.loginLinks, saveBotConfig: this.options.saveBotConfig, scheduleRequests: this.options.scheduleRequests,
-        workspaceApprovals: this.options.workspaceApprovals, roleBoundaries: this.options.roleBoundaries, deferredCloseMs: this.options.deferredCloseMs },
+        workspaceApprovals: this.options.workspaceApprovals, roleBoundaries: this.options.roleBoundaries, followups: this.options.followups, deferredCloseMs: this.options.deferredCloseMs },
     ) : undefined;
     this.coordinator = coordinator;
     await coordinator?.initializeWorkflows(config);

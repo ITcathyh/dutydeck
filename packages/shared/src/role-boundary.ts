@@ -48,8 +48,6 @@ export interface ExternalOperation {
   command: string;
   /** 提供方声明过的全部操作编号；判断不出类别时据此找可能涉及的规则。 */
   declared: string[];
-  /** 中途插话补充的人：写在确认卡上，和发起人一样不能批准自己提出的操作。 */
-  contributors?: Array<{ openId: string; name?: string }>;
 }
 
 /** 一次待判断的操作。command：在 cwd 执行 text；tool：以 text（参数的 JSON）调用名为 name 的工具。 */

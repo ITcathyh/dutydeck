@@ -12,6 +12,7 @@ import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { LocalFileSecretProvider } from '@dutydeck/secret-provider';
 import { isAgentCommandAutoApproval, type AgentConfig, type ApprovalRule } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
+import { DutydeckRuntime } from '@dutydeck/runtime';
 import { lazyBundleForTest } from '../../../../tests/support/bundle-for-test.js';
 import { readLarkConfig } from '../bots/config.js';
 import { LarkAgentCommands } from '../lark/agent-tools/command.js';
@@ -507,5 +508,23 @@ it('keeps a bot with a role profile inside the external systems and operations i
   expect((await profile([])).status).toBe(200);
   expect(codeOf(await h.agentCli(turn, create('tbl_shared')))).toBe('CREDENTIAL_BOUNDARY_DENIED');
   expect(h.docs.rows).toHaveLength(1);
+  await turn.finish();
+}, 90_000);
+
+it('does not let somebody who added to the running turn confirm the operation', async () => {
+  const second = { ...deleteRule, approvers: { users: [{ openId: 'ou_first', name: 'First' }, { openId: 'ou_bob', name: 'Bob' }], roles: [] } };
+  const h = await harness({ docs: { operations: { read: 'bot', delete: 'bot' } } }, false, { approvalRules: [second], roleProfileEnforcement: 'prompt' });
+  const turn = await h.ask('alice', '清理一下');
+  const session = (await h.repos.sessions.list())[0]!, target = h.server.runtime.getActiveTaskContext(session.id)!;
+  // 示例 Agent 不接插话：Bob 的消息按真实格式收件、排队，再标成已经并入 Alice 这一轮。
+  await h.repos.config.set('lark.inbox.cli_team.om_bob_added', JSON.stringify({ appId: 'cli_team', event: { messageId: 'om_bob_added', chatId: 'oc_team', chatType: 'group', senderOpenId: 'ou_bob', senderType: 'user', messageType: 'text', content: '{}' } }));
+  const queued = await h.server.runtime.dispatch(session.id, '顺便把 rec_1 也删掉', 'queue', '顺便把 rec_1 也删掉', undefined, 'ou_bob', 'lark:cli_team:om_bob_added:1');
+  const read = DutydeckRuntime.prototype.getSessionExecutions;
+  const spy = vi.spyOn(DutydeckRuntime.prototype, 'getSessionExecutions').mockImplementation(function (this: DutydeckRuntime, id) {
+    return read.call(this, id).map(item => item.task.id === queued.id ? { ...item, steering: { taskId: queued.id, state: 'delivered', target: { taskId: target.taskId, attemptId: target.attemptId } } as any } : item);
+  }); cleanup.push(() => spy.mockRestore());
+  expect(JSON.parse((await h.agentCli(turn, remove('rec_1'))).stdout).error).toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED', message: expect.stringContaining('已请 First 确认') });
+  expect(h.approvalCards().map(card => card.to)).toEqual(['ou_first']);
+  expect(h.approvalCards()[0]!.text).toContain('中途补充的人：成员bob');
   await turn.finish();
 }, 90_000);

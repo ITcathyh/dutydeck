@@ -1406,6 +1406,11 @@ export class DutydeckRuntime {
     return this.repos.execution.getAcceptedTask(taskId);
   }
 
+  getSessionExecutions(sessionId: string) {
+    this.assertReady();
+    return this.repos.execution.getSessionExecutions(sessionId);
+  }
+
   getAcceptedTaskByKey(namespace: TaskRequestV1['namespace'], sessionId: string, key: string) {
     return this.getAcceptedTask(executionTaskId(namespace, sessionId, key));
   }
