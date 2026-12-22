@@ -5,5 +5,5 @@
 export const larkBuiltinCommandNames: readonly string[] = [
   'work', 'schedule', 'ci', 'pr', 'tasks', 'answer', 'approve', 'reject', 'remember', 'memory', 'forget', 'help', 'repair',
   'status', 'btw', 'cancel', 'stop', 'retry', 'new', 'resume', 'fork', 'model', 'effort', 'rename', 'agents', 'queue', 'steer',
-  'plan', 'grant', 'revoke',
+  'plan', 'grant', 'revoke', 'node',
 ];

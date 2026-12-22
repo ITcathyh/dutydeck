@@ -26,7 +26,7 @@ const entries = [
   ...keys('insight', 'instance', ['insight.instance_id']),
   ...keys('bot-process', 'instance', ['dutydeck.bot_process', 'dutydeck.bot_process_migration', 'dutydeck.bot_session_routes']),
   ...keys('lark/listener', 'instance', ['lark.listener.status']),
-  ...keys('nodes', 'instance', ['nodes.registry', 'nodes.dispatches', 'nodes.link.installation_id', 'nodes.link.dispatches']),
+  ...keys('nodes', 'instance', ['nodes.registry', 'nodes.dispatches', 'nodes.chat_tasks', 'nodes.link.installation_id', 'nodes.link.dispatches']),
   ...keys('terminal-settings', 'instance', ['dutydeck.terminal_backend']),
   ...keys('agent-model-settings', 'instance', ['dutydeck.agent_model.']),
   ...keys('agent-model-settings', 'bot', ['dutydeck.bot_agent_model.'], { ownerInKey: true }),

@@ -1,6 +1,7 @@
 import type { LarkTaskDashboardView } from '../workflow/task-dashboard.js';
 import type { SessionAutomationService } from '../../automation/session-automation.js';
 import type { FollowupPatrols } from '../../followup/patrol.js';
+import type { NodeChatTasks } from '../../nodes/chat-tasks.js';
 import type { UsageLedger } from '../../usage/ledger.js';
 import type { LarkCardActionState, LarkCardActionValue, LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
@@ -41,6 +42,7 @@ export interface SharedHandlerServices {
   tasks: Map<string, LarkTask>;
   automation: SessionAutomationService | undefined;
   participation: LarkGroupParticipation | undefined;
+  nodeTasks: NodeChatTasks | undefined;
   store: ConfigRepository;
   workbench: LarkWorkbench | undefined;
 }

@@ -153,7 +153,8 @@ export class LarkChatCommands {
       approval: true,
       memory: Boolean(this.state.workflowOptions.memory),
       groupPolicy: Boolean(this.state.groupManager),
-      plan: true
+      plan: true,
+      node: Boolean(this.state.workflowOptions.nodeTasks)
     };
   }
 
@@ -386,6 +387,7 @@ export class LarkChatCommands {
       automation: this.state.workflowOptions.automation,
       memoryOptions: this.state.workflowOptions.memory,
       participation: this.state.workflowOptions.participation,
+      nodeTasks: this.state.workflowOptions.nodeTasks,
       store: this.state.workflowOptions.store,
       usage: this.state.workflowOptions.usage,
       workbench: this.state.workflowOptions.workbench,
@@ -777,6 +779,7 @@ export class LarkChatCommands {
       automation: this.state.workflowOptions.automation,
       participation: this.state.workflowOptions.participation,
       followups: this.state.workflowOptions.followups,
+      nodeTasks: this.state.workflowOptions.nodeTasks,
       store: this.state.workflowOptions.store,
       workbench: this.state.workflowOptions.workbench,
       workflows: this.parts.core.workflows,
