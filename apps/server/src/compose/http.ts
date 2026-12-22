@@ -113,7 +113,8 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       };
     }
   };
-  const nodes = await composeNodes(context, runtime, version, authorizeInstallationManagement, () => app.server);
+  const nodes = await composeNodes(context, runtime, version, authorizeInstallationManagement, () => app.server,
+    { groupManager, usageLedger, fetcher: workbenchHttp.fetch, executionPolicy: legacyExecutionPolicy });
   const app = await buildApp(runtime, {
     loggerInstance: log,
     matters: repos.matters,
@@ -158,6 +159,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       fetcher: workbenchHttp.fetch,
       participation: collaboration.participation,
       followups: followups.patrols,
+      nodeTasks: nodes.chat,
       polishReply,
       usage: usageLedger,
       accountQuotas,

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { nodeDispatchInputSchema, nodeNameSchema, RuntimeError, type NodeLinkStatus } from '@dutydeck/shared';
 import { registerUpgradeRoute } from '../terminal/terminal-ws.js';
+import type { NodeChatTasks } from './chat-tasks.js';
 import type { NodeDispatchQueue } from './dispatches.js';
 import type { NodeHub } from './hub.js';
 import { joinRequestSchema, negotiateProtocol, NODE_CONNECT_PATH, NODE_JOIN_PATH } from './protocol.js';
@@ -13,9 +14,13 @@ export interface NodeRouteOptions {
   dispatches: NodeDispatchQueue;
   link: { start(): void; stop(): void; status(): NodeLinkStatus };
   authorize(request: FastifyRequest): Promise<boolean>;
+  /** 从飞书派给其他机器的任务。 */
+  chat?: Pick<NodeChatTasks, 'start' | 'close'>;
+  /** 不监听飞书的实例不更新飞书卡片。 */
+  chatEnabled?: boolean;
 }
 
-export function registerNodeRoutes(app: FastifyInstance, { registry, hub, dispatches, link, authorize }: NodeRouteOptions, reservedIds: string[]) {
+export function registerNodeRoutes(app: FastifyInstance, { registry, hub, dispatches, link, authorize, chat, chatEnabled }: NodeRouteOptions, reservedIds: string[]) {
   const owner = async (request: FastifyRequest) => {
     if (!await authorize(request)) throw new RuntimeError('NODE_OWNER_REQUIRED', '管理机器需要安装管理员权限。', 403);
   };
@@ -61,6 +66,6 @@ export function registerNodeRoutes(app: FastifyInstance, { registry, hub, dispat
     matches: request => request.url === NODE_CONNECT_PATH,
     handle: (request, socket, head) => hub.handleUpgrade(request, socket, head)
   });
-  app.addHook('onListen', async () => link.start());
-  app.addHook('preClose', async () => { link.stop(); hub.close(); });
+  app.addHook('onListen', async () => { link.start(); if (chatEnabled) chat?.start(); });
+  app.addHook('preClose', async () => { link.stop(); hub.close(); await chat?.close(); });
 }

@@ -117,6 +117,8 @@ export interface LarkCommandCapabilities {
   memory?: boolean;
   /** coordinator 持有群策略（LarkGroupManager）时为 true；/grant、/revoke 依赖它。 */
   groupPolicy?: boolean;
+  /** 接了多机器派活服务；/node 依赖它。 */
+  node?: boolean;
   /** 计划卡要用交互存储、入站记录和卡片映射；/plan 依赖它。 */
   plan?: boolean;
   getSession: boolean;
@@ -156,7 +158,7 @@ export function larkCommandCapabilities(runtime: unknown): LarkCommandCapabiliti
 // 命令注册表
 // ---------------------------------------------------------------------------
 
-export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'btw' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke' | 'mute' | 'unmute';
+export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'btw' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke' | 'mute' | 'unmute' | 'node';
 
 export interface LarkCommandDefinition {
   name: LarkCommandName;
@@ -332,6 +334,14 @@ export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
     mutating: true,
     requires: capabilities => capabilities.groupPolicy === true,
     unavailableReason: '当前机器人没有接入群策略（缺少群绑定管理），/revoke 无法修改任何授权，已停用。'
+  },
+  {
+    name: 'node', execute: async ctx => (await import('../handlers/nodes.js')).handleNode(ctx),
+    summary: '查看接入的其他机器、选一台派活，或继续交代本话题里派出去的任务；只有机器人管理员能用',
+    usage: '/node；/node <机器> [--cwd 目录] [--agent Agent] [--wait] -- <任务>；/node continue <要求>',
+    mutating: true,
+    requires: capabilities => capabilities.node === true,
+    unavailableReason: '当前服务没有接入多机器功能，/node 已停用。'
   }
 ];
 
@@ -498,13 +508,13 @@ const denyNotAllowlisted = (name: string) =>
   `当前账号不在机器人白名单中，无法执行 /${name}。请联系机器人管理员把你加入白名单后重试。`;
 
 /** 改权限、改会话记忆、回答或审批工具调用、发布应用：受信机器人也不能执行。 */
-const humanOnlyCommands: ReadonlySet<LarkCommandName> = new Set(['btw', 'grant', 'revoke', 'repair', 'answer', 'approve', 'reject', 'remember', 'forget']);
+const humanOnlyCommands: ReadonlySet<LarkCommandName> = new Set(['btw', 'grant', 'revoke', 'repair', 'answer', 'approve', 'reject', 'remember', 'forget', 'node']);
 
 const denyBotOperator = (name: string) =>
   `不受信的协作机器人不能执行 /${name}：改变会话状态的命令仅限白名单内的人类成员和受信机器人（在本机器人的机器人白名单里，或是同一 Dutydeck 托管、在本群开了群工具的机器人）。请改由人工在飞书中发送该命令。`;
 
 const denyHumanOnly = (name: string) =>
-  `/${name} 会改权限、记忆、审批或飞书应用，只能由白名单内的人类成员操作，机器人不能执行。请改由人工在飞书中发送该命令。`;
+  `/${name} 会改权限、记忆、审批或飞书应用，或操作其他机器，只能由白名单内的人类成员操作，机器人不能执行。请改由人工在飞书中发送该命令。`;
 
 const defaultUnavailable = (name: string) =>
   `当前 Dutydeck 运行时不支持 /${name}，已停用。`;

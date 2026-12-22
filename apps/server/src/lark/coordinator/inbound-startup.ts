@@ -84,6 +84,11 @@ export class LarkInboundStartup {
     // 瞬时失败的记录交还后在后台重试，不占着建连。
     for (const record of await this.parts.core.inbox.orphanedCommands(config.appId)) {
       try {
+        // 派给其他机器的任务已经落盘，会从记录里接着处理；提示重发反而会派出第二份。
+        if (this.state.workflowOptions.nodeTasks?.owns(config.appId, record.event.messageId)) {
+          await this.parts.core.inbox.update(record, { state: 'accepted', reason: 'command_handled' });
+          continue;
+        }
         await this.parts.core.inbox.update(record, { state: 'failed', error: '重启后无法确认命令是否完成；如未生效，请重新发送。' });
         const actor = record.event.senderOpenId;
         // 旧命令（larkRecoveryNoticeExpired）只记失败，不在群里回复。

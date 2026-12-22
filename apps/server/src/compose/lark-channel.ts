@@ -13,6 +13,7 @@ export function composeLarkChannel(log: FastifyBaseLogger, options: LarkRoutesOp
       : { workflowStore: options.config }),
     participation: options.participation,
     followups: options.followups,
+    nodeTasks: options.nodeTasks,
     polishReply: options.polishReply,
     usage: options.usage,
     accountQuotas: options.accountQuotas,

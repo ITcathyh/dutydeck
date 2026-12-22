@@ -5,6 +5,8 @@ import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { createRepositories } from '@dutydeck/storage';
+import { syntheticLark } from './e2e/acceptance/lark-restart.js';
 import { bundleCliForTest } from './support/bundle-for-test.js';
 
 /** 主服务和远端机器各是一个真实进程，各有自己的 HOME、数据库和端口；中间的转发器用来模拟断网。 */
@@ -23,14 +25,14 @@ async function freePort() {
   return port;
 }
 
-async function machine(label: string) {
+async function machine(label: string, larkUrl?: string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `dd-${label}-`)));
   const code = join(root, 'code'), callLog = join(root, 'agent-calls.jsonl');
   mkdirSync(code);
   const port = await freePort(), database = join(root, 'dutydeck.db'), url = `http://127.0.0.1:${port}`;
   const agent = { id: `${label}-agent`, name: `${label} agent`, command: process.execPath, args: [resolve('tests/fixtures/mock-acp-agent.mjs')], protocol: 'acp', cwd: code, permissionMode: 'ask', env: { HOME: root, mock_acp_call_log: callLog } };
   const env = { HOME: root, PATH: process.env.PATH, NODE_COMPILE_CACHE: join(dirname(cli), 'compile-cache'), DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: code, DUTYDECK_DAEMON_DIR: join(root, 'daemon'),
-    DUTYDECK_AGENTS_JSON: JSON.stringify([agent]), DUTYDECK_DISABLE_LARK_LISTENER: 'true' };
+    DUTYDECK_AGENTS_JSON: JSON.stringify([agent]), ...(larkUrl ? { LARK_OPEN_API_BASE_URL: larkUrl } : { DUTYDECK_DISABLE_LARK_LISTENER: 'true' }) };
   let child: ChildProcess | undefined;
   let output = '';
   const stop = async (signal: NodeJS.Signals = 'SIGTERM') => {
@@ -41,7 +43,7 @@ async function machine(label: string) {
   };
   cleanups.push(async () => { await stop('SIGKILL'); rmSync(root, { recursive: true, force: true }); });
   const start = async () => {
-    child = spawn(process.execPath, [cli, '--local-only', '--port', String(port), '--no-lark-listen'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(process.execPath, [cli, '--local-only', '--port', String(port), ...(larkUrl ? [] : ['--no-lark-listen'])], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     for (const stream of [child.stdout!, child.stderr!]) stream.on('data', chunk => { output += String(chunk); });
     await vi.waitFor(async () => { if (child!.exitCode !== null) throw new Error(output); expect((await fetch(`${url}/health/ready`)).ok).toBe(true); }, { timeout: 45_000, interval: 100 });
   };
@@ -157,3 +159,73 @@ it('joins a second machine, runs a task there, survives a lost connection and en
   expect(existsSync(join(remote.root, 'node-link.json'))).toBe(false);
   expect(main.output() + remote.output()).not.toContain(invite.json.code.split('.')[0]);
 }, 120_000);
+
+it('dispatches from Feishu, keeps one card through a lost connection and a restart, and approves over the tunnel', async () => {
+  const platform = await syntheticLark({ external: false });
+  cleanups.push(() => platform.close());
+  const main = await machine('main', platform.base), remote = await machine('remote');
+  const repos = createRepositories(main.database, { newDatabaseAuthority: 'ledger_v1' });
+  await repos.config.set('lark.bots', JSON.stringify([{ appId: 'cli_0000000000000001', appSecret: 'synthetic', listening: true, name: 'Test bot', defaultAgentId: 'main-agent', workspace: main.code, fullTrustConfirmed: true,
+    riskControlMode: 'off', memoryEnabled: false, groupToolsEnabled: false, groupCardMention: true, allowedUsers: [{ openId: 'ou_requester' }] }]));
+  repos.close();
+  await Promise.all([main.start(), remote.start()]);
+  const wire = await relay(main.port);
+  const wait = (check: () => Promise<void> | void) => vi.waitFor(check, { timeout: 40_000, interval: 100 });
+  const invite = await main.run(['node', 'invite', '--name', 'laptop', ...main.target]);
+  expect((await remote.run(['node', 'join', wire.url, '--allow-dir', remote.code, '--allow', 'tasks,approvals', '--code-fd', '0', '--database', remote.database], `${invite.json.code}\n`)).json.ok).toBe(true);
+  const online = () => wait(async () => expect((await main.api('GET', '/api/nodes')).json.nodes).toMatchObject([{ online: true, info: { agents: expect.arrayContaining([expect.objectContaining({ id: 'remote-agent' })]) } }]));
+  await online();
+  await wait(() => expect(platform.connections(), main.output().slice(-6000)).toBe(1));
+  const shown = () => JSON.stringify(platform.cards.map(card => card.content));
+  const buttons = (card = platform.cards[0]!) => { const found: any[] = []; JSON.stringify(card.content, (_key, value) => { if (value?.dutydeck_node) found.push(value); return value; }); return found; };
+
+  // 派活后等审批；同一条消息再送达一次不会多派，也不多发卡。
+  const command = '/node laptop --cwd code --agent remote-agent -- agent command permission: ls';
+  platform.mention('om_dispatch', command);
+  await wait(() => expect(shown(), main.output() + remote.output()).toContain('等待审批'));
+  expect(shown()).not.toContain(remote.root);
+  platform.mention('om_dispatch', command);
+
+  await wait(() => expect(platform.texts).toEqual([expect.stringContaining('<at user_id="ou_requester"></at> 机器「laptop」上的任务在等你处理 1 项审批')]));
+
+  // 断线显示状态未知；期间主服务重启，连回来后还是原来那张卡。
+  wire.cut();
+  await wait(() => expect(shown()).toContain('机器离线，状态未知'));
+  await main.stop();
+  await main.start();
+  await wait(() => expect(platform.connections()).toBe(2));
+  wire.restore();
+  await online();
+  await wait(() => expect(buttons().map(value => value.dutydeck_node)).toContain('approve'));
+  const approve = buttons().find(value => value.dutydeck_node === 'approve');
+  platform.click('ou_other', platform.cards[0]!.id, approve);
+  platform.click('ou_requester', platform.cards[0]!.id, approve);
+  platform.click('ou_requester', platform.cards[0]!.id, approve);
+  await wait(() => expect(shown()).toContain('已完成'));
+  await wait(() => expect(shown()).toContain('selected'));
+  expect(platform.cards).toHaveLength(1);
+  expect(remote.prompts()).toHaveLength(1);
+  // 等待和完成各提醒一次，断线和重启都没有多发。
+  await wait(() => expect(platform.texts.filter(text => text.includes('已完成'))).toHaveLength(1));
+  expect(platform.texts.filter(text => text.includes('在等你处理 1 项审批'))).toHaveLength(1);
+  expect(main.prompts()).toHaveLength(0);
+
+  // 续话接着同一个会话；普通消息仍由本机处理。
+  platform.mention('om_continue', '/node continue 再说一遍');
+  await wait(() => expect(remote.prompts()).toHaveLength(2));
+  expect((await remote.api('GET', '/api/sessions')).json).toHaveLength(1);
+  platform.mention('om_plain', '本机的问题');
+  await wait(() => expect(main.prompts()).toHaveLength(1));
+  expect(remote.prompts()).toHaveLength(2);
+
+  // 停止以那台机器的记录为准；不写目录时在卡片上列出开放目录的下一层。
+  const cardFor = (messageId: string) => { const card = platform.cards.find(item => item.target === messageId); expect(card).toBeDefined(); return card!; };
+  platform.mention('om_stop', '/node laptop --cwd code --agent remote-agent -- wait for steering');
+  await wait(() => { expect(remote.prompts()).toHaveLength(3); expect(JSON.stringify(cardFor('om_stop').content)).toContain('执行中'); });
+  platform.click('ou_requester', cardFor('om_stop').id, buttons(cardFor('om_stop')).find(value => value.dutydeck_node === 'stop'));
+  await wait(() => expect(JSON.stringify(cardFor('om_stop').content)).toContain('那台机器确认任务已经停止'));
+  mkdirSync(join(remote.code, 'service'));
+  platform.mention('om_pick', '/node laptop');
+  await wait(() => expect(JSON.stringify(cardFor('om_pick').content)).toContain('"content":"service"'));
+  expect(shown()).not.toContain(remote.root);
+}, 180_000);

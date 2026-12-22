@@ -62,6 +62,7 @@ import { loadDaemonPlugins } from './plugins/service-wiring.js';
 import { createAutomationIntegration } from './lark/integration/automation.js';
 import { createCollaborationIntegration } from './lark/integration/collaboration.js';
 import { createFollowupChannel } from './lark/integration/followup.js';
+import { createNodeChatChannel } from './lark/integration/node-tasks.js';
 import { collectWatchScopes, resolveWatchReceiver } from './lark/delivery/watch-signals.js';
 import { setLarkPluginCommands } from './lark/commands/plugin-commands.js';
 import { authorizeWorkItemAgent, authorizeWorkItemInteraction, workItemRiskPolicy } from './lark/integration/work-item-policy.js';
@@ -77,7 +78,7 @@ const channel = {
   larkMemoryEnabled, renderMemoryIndex, LarkMemoryStore,
   LarkMemoryProjection, LarkMemoryPipeline, larkAgentSessionBinding,
   larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError,
-  createAutomationIntegration, createCollaborationIntegration, createFollowupChannel, pruneLarkResourceDirectories,
+  createAutomationIntegration, createCollaborationIntegration, createFollowupChannel, createNodeChatChannel, pruneLarkResourceDirectories,
   readLarkResourceReferences, collectWatchScopes, resolveWatchReceiver,
   setLarkPluginCommands, authorizeWorkItemAgent, authorizeWorkItemInteraction,
   workItemRiskPolicy, leaderOriginMessage, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook

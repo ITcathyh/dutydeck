@@ -5,8 +5,8 @@
 export const larkBuiltinCommandNames: readonly string[] = [
   'work', 'schedule', 'ci', 'pr', 'tasks', 'answer', 'approve', 'reject', 'remember', 'memory', 'forget', 'help', 'repair',
   'status', 'mute', 'unmute', 'btw', 'cancel', 'stop', 'retry', 'new', 'resume', 'fork', 'model', 'effort', 'rename', 'agents', 'queue', 'steer',
-  'plan', 'grant', 'revoke',
+  'plan', 'grant', 'revoke', 'node',
 ];
 
 /** 后来才加的内置命令：升级前已启用的插件可能有同名命令，插件照常加载，只能用 `/插件名:命令` 调用，短名归内置命令。 */
-export const lateBuiltinCommandNames: readonly string[] = ['btw', 'mute', 'unmute'];
+export const lateBuiltinCommandNames: readonly string[] = ['btw', 'mute', 'unmute', 'node'];

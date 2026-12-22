@@ -365,6 +365,7 @@ dutydeck node revoke node-1a2b3c4d                   # disconnect now and invali
 - **When the connection drops**, running tasks show "机器离线，状态未知" (machine offline, state unknown). They are not marked failed and are not run again. The task keeps running on that machine, and the main service updates from its records after it reconnects.
 - **The dispatch id** makes a task run at most once. If a command reports that no answer arrived, retry with the `--key` it prints.
 - **Revoking a machine** does not stop its running tasks or delete its records. Tasks already sent without a result show "结果未知" (result unknown) on the main service.
+- **Dispatching from Lark**: bot administrators can use `/node` in a topic to pick a machine, dispatch, approve, stop and continue; see the [Lark guide](lark.md#node-tasks). Joined machines do not need an upgrade.
 
 ## Bot setting keys
 

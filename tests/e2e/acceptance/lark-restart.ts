@@ -14,7 +14,7 @@ const prompt = 'Summarize the restart test';
 const chatId = 'oc_restart';
 
 /** 本地假的开放平台：长连接推送消息和卡片点击，记下机器人发出的卡片与表情。 */
-export async function syntheticLark() {
+export async function syntheticLark(chat: { external?: boolean } = {}) {
   // The SDK registers the Feishu frame codec in its own protobufjs dependency.
   const sdkRequire = createRequire(require.resolve('@larksuiteoapi/node-sdk'));
   require('@larksuiteoapi/node-sdk');
@@ -42,7 +42,7 @@ export async function syntheticLark() {
     } else if (path.endsWith('/members/list')) {
       payload = { code: 0, data: { items: [{ member_id: 'ou_requester', member_id_type: 'open_id' }], has_more: false } };
     } else if (path.endsWith('/' + chatId)) {
-      payload = { code: 0, data: { chat_mode: 'group', name: 'Test group' } };
+      payload = { code: 0, data: { chat_mode: 'group', name: 'Test group', ...chat } };
     } else if (req.method === 'POST' && path.endsWith('/reactions')) {
       const target = path.split('/').at(-2)!;
       reactions.push({ target, emoji: body.reaction_type.emoji_type });

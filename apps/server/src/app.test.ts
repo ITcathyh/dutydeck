@@ -261,6 +261,12 @@ describe('HTTP API boundary', () => {
     expect((await app.inject({ method: 'DELETE', url: '/api/sessions/s1/queue/t1' })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: '/api/sessions/s1/queue/t1/steer' })).statusCode).toBe(200);
     for (const action of ['interrupt', 'pause', 'resume', 'stop', 'restart']) expect((await app.inject({ method: 'POST', url: `/api/sessions/s1/${action}` })).statusCode).toBe(200);
+    // 不带任务编号时停当前一轮；带了就只停那一轮。
+    expect(runtime.interrupt.mock.lastCall[1]).toBeUndefined();
+    expect((await app.inject({ method: 'POST', url: '/api/sessions/s1/interrupt', payload: { taskId: 'task_1' } })).statusCode).toBe(200);
+    expect(runtime.interrupt.mock.lastCall.slice(0, 2)).toEqual(['s1', 'task_1']);
+    expect((await app.inject({ method: 'POST', url: '/api/sessions/s1/interrupt', payload: { taskId: 1 } })).statusCode).toBe(400);
+    expect(runtime.interrupt).toHaveBeenCalledTimes(2);
     expect((await app.inject({ method: 'POST', url: '/api/sessions/s1/archive' })).statusCode).toBe(200);
     expect((await app.inject({ method: 'PUT', url: '/api/sessions/s1/permission-mode', payload: { mode: 'ask' } })).statusCode).toBe(404);
     expect(runtime.start).toHaveBeenCalledWith({ agentId: 'mock', model: 'model-selected-in-web', reasoningEffort: 'high' }); expect(runtime.dispatch).toHaveBeenCalledWith('s1', 'hello', 'queue', 'hello', undefined, undefined, undefined, undefined); expect(runtime.setModel).toHaveBeenCalledWith('s1', 'model-b'); expect(runtime.setReasoningEffort).toHaveBeenCalledWith('s1', 'high'); expect(runtime.cancelQueued).toHaveBeenCalledWith('s1', 't1', undefined); expect(runtime.steerQueued).toHaveBeenCalledWith('s1', 't1', undefined); expect(runtime.stop).toHaveBeenCalledOnce();
