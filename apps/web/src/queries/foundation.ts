@@ -19,6 +19,8 @@ export const instancesQuery = () => queryOptions({
   queryKey: queryKeys.instances(),
   queryFn: api.instances,
   staleTime: Infinity,
+  // 同机实例是静态配置；接入了其他机器时才需要跟踪它们是否在线。
+  refetchInterval: query => query.state.data?.instances?.some(item => item.kind === 'node') ? 5_000 : false,
   retry: false
 });
 

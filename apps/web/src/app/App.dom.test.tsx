@@ -16,6 +16,8 @@ import { shortcutDefinitions } from './useKeyboardShortcuts';
 import { toastStore } from '../ui/useToasts';
 import { EXPERIMENTAL_STORAGE_KEY, writeExperimental } from '../settings/experimental';
 import { SEND_OPERATIONS_STORAGE_KEY } from '../sessions/send-operations';
+import { MACHINE_OFFLINE_TEXT } from '../sessions/status';
+import { setInstance } from '../lib/instance';
 
 vi.mock('../stream/useSessionStream', () => ({ useSessionStream: () => ({ transport: 'open', content: 'ready' }) }));
 vi.mock('../terminal/TerminalView', () => ({ TerminalView: ({ sessionId }: { sessionId: string }) => <div>Terminal {sessionId}</div> }));
@@ -68,6 +70,7 @@ function renderApp() {
 
 afterEach(() => {
   cleanup();
+  setInstance(undefined);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   useDockStore.setState({ activeSessionId: undefined, rawVisible: false });
@@ -94,6 +97,24 @@ it('preserves sidebar visibility for persisted background sources', async () => 
   for (const { source } of backgroundKindCases.filter(row => row.hidden)) {
     expect(sidebar.queryByRole('button', { name: new RegExp(source) })).toBeNull();
   }
+});
+
+it('shows a busy task as unknown while its machine is offline and refreshes once it reconnects', async () => {
+  setInstance('node-1');
+  window.history.replaceState(null, '', '/instances/node-1/');
+  mockAppApi({ sessions: [session('s1', 'running_tool'), session('s2')], summaries: [summary('s1', '跑一半的任务'), summary('s2', '已结束的任务')] });
+  const instances = (online: boolean) => ({ instances: [{ id: 'node-1', name: '书房电脑', kind: 'node' as const, online }] });
+  vi.spyOn(api, 'instances').mockResolvedValue(instances(false));
+  const { client } = renderApp();
+  expect(await screen.findByText(/机器「书房电脑」离线，正在执行的任务状态未知/)).toBeTruthy();
+  const sidebar = within(screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' }));
+  expect(sidebar.getAllByText(MACHINE_OFFLINE_TEXT)).toHaveLength(1);
+  const before = vi.mocked(api.sessions).mock.calls.length;
+  vi.mocked(api.instances).mockResolvedValue(instances(true));
+  await act(async () => { await client.refetchQueries({ queryKey: ['instances'] }); });
+  await waitFor(() => expect(vi.mocked(api.sessions).mock.calls.length).toBeGreaterThan(before));
+  expect(screen.queryByText(/正在执行的任务状态未知/)).toBeNull();
+  expect(sidebar.queryByText(MACHINE_OFFLINE_TEXT)).toBeNull();
 });
 
 describe('App summary updates', () => {

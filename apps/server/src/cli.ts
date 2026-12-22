@@ -45,6 +45,7 @@ import { migrateLarkSecrets } from './cli/migrate-lark-secrets.js';
 import { SecretCliError, readSecretValue, runSecretList, runSecretRemove, runSecretRotate, runSecretSet, type SecretCliContext } from './cli/secret-cli.js';
 import { SettingsCliError, runSettingsCli } from './cli/settings-cli.js';
 import { ScheduleCliError, runScheduleCli, runScheduleRequest } from './automation/schedule-cli.js';
+import { NodeCliError, runNodeJoin, runNodeLeave, runNodeManage, runNodePermissions, runNodeStatus } from './nodes/cli.js';
 import { PullRequestCliError, runPullRequestCli } from './ci/pull-request-cli.js';
 import { DatabaseCliError, runDatabaseExecutionStatus, runDatabaseRetireLegacy, runDatabaseUpgradeExecution } from './cli/database-cli.js';
 import { IdentityPreflightCliError, runIdentityPreflightCli } from './policy/identity-preflight-cli.js';
@@ -557,6 +558,18 @@ async function main() {
     },
     schedule: async (action, id, input) => { output(await runScheduleCli(action, id, input)); },
     scheduleRequest: async input => { output(await runScheduleRequest(input)); },
+    node: async (action, args, input) => {
+      if (action === 'join') output(await runNodeJoin(args[0]!, input, { database: resolveCliDatabase(input.database),
+        readCode: async () => (await readSecretValue({ valueFd: input.codeFd }, { prompt: '加入口令（输入不回显）：' })).toString('utf8') }));
+      else if (action === 'permissions') output(await runNodePermissions(input, resolveCliDatabase(input.database)));
+      else if (action === 'leave') output(runNodeLeave(resolveCliDatabase(input.database)));
+      else if (action === 'status') output(await runNodeStatus(input, resolveCliDatabase(input.database)));
+      else {
+        let prompt = input.stdin ? '' : input.prompt;
+        if (input.stdin) for await (const chunk of process.stdin) prompt += chunk;
+        output(await runNodeManage(action, args, { ...input, prompt }));
+      }
+    },
     pullRequest: async (action, argument, input) => { output(await runPullRequestCli(action, argument, input)); },
     sessionHerdr: async args => { await runHerdrCli(args); },
     ...createSessionRelayCliHandlers(),
@@ -625,7 +638,7 @@ try {
   else if (error instanceof LegacyImportError || error instanceof LegacyImportCliError) {
     process.stderr.write(`${JSON.stringify({ ok: false, error: { code: error.code, message: error.message } })}\n`);
   }
-  else if (error instanceof TerminalSettingsCliError || error instanceof RecoveryCliError || error instanceof SecretCliError || error instanceof SecretProviderError || error instanceof IdentityPreflightCliError || error instanceof DatabaseCliError || error instanceof WorkspaceGroupsCliError || error instanceof SessionNamesCliError || error instanceof SettingsCliError || error instanceof ScheduleCliError || error instanceof PullRequestCliError) process.stderr.write(`${JSON.stringify({ ok: false, error: { code: error.code, message: error.message } })}\n`);
+  else if (error instanceof TerminalSettingsCliError || error instanceof RecoveryCliError || error instanceof SecretCliError || error instanceof SecretProviderError || error instanceof IdentityPreflightCliError || error instanceof DatabaseCliError || error instanceof WorkspaceGroupsCliError || error instanceof SessionNamesCliError || error instanceof SettingsCliError || error instanceof ScheduleCliError || error instanceof PullRequestCliError || error instanceof NodeCliError) process.stderr.write(`${JSON.stringify({ ok: false, error: { code: error.code, message: error.message } })}\n`);
   // setup 的三类错误自带中文说明和「该补哪个 flag」，直接原样呈现，不要压成 JSON 或堆栈。
   else if (error instanceof PromptUnavailableError || error instanceof PromptAbortedError || error instanceof InvalidWorkingDirectoryError) {
     process.stderr.write(`${error.message}\n`);

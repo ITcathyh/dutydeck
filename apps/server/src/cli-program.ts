@@ -7,6 +7,7 @@ import type { RecoveryCliOptions, RecoveryOperation } from './tasks/recovery-cli
 import type { WorkspaceGroupsAction } from './workspace/groups-cli.js';
 import type { SessionNamesAction } from './workspace/session-names-cli.js';
 import type { ScheduleCliAction, ScheduleCliInput, ScheduleRequestCliInput } from './automation/schedule-cli.js';
+import type { NodeCliInput, NodeManageAction } from './nodes/cli.js';
 import type { PullRequestCliAction, PullRequestCliInput } from './ci/pull-request-cli.js';
 import { pluginBindingFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './cli/settings-cli.js';
 import { addLegacyAgentCommands, addLegacyScheduleRequest } from './agent-host/legacy-cli.js';
@@ -218,6 +219,9 @@ export interface SessionNamesCommandOptions {
 /** App Secret 只从文件描述符读入，不出现在命令行参数里。 */
 export type SettingsCommandInput = Omit<SettingsCliInput, 'appSecret' | 'apiKey'> & { appSecretFd?: string; apiKeyFd?: string };
 
+/** 加入口令只从隐藏输入或文件描述符读，不出现在命令行参数里。 */
+export type NodeCommandInput = NodeCliInput & { codeFd?: string; stdin?: boolean };
+
 export interface CliHandlers extends SessionRelayCliHandlers {
   backup?(operation: 'create' | 'inspect' | 'restore', options: { database?: string; dataDir?: string; output?: string; archive?: string; target?: string }): void | Promise<void>;
   plugin?(action: PluginCliAction, args: string[], options: PluginCliOptions): void | Promise<void>;
@@ -285,6 +289,8 @@ export interface CliHandlers extends SessionRelayCliHandlers {
   settings?(action: SettingsAction, input: SettingsCommandInput): void | Promise<void>;
   schedule?(action: ScheduleCliAction, id: string | undefined, input: ScheduleCliInput): void | Promise<void>;
   scheduleRequest?(input: ScheduleRequestCliInput): void | Promise<void>;
+  /** 主服务侧（invite/list/rename/revoke/dispatch/cancel）与机器侧（join/leave/status/permissions）。 */
+  node?(action: NodeManageAction | 'join' | 'leave' | 'status' | 'permissions', args: string[], input: NodeCommandInput): void | Promise<void>;
   pullRequest?(action: PullRequestCliAction, argument: string | undefined, input: PullRequestCliInput): void | Promise<void>;
   sessionHerdr?(args: string[]): void | Promise<void>;
   databaseExecutionStatus?(options: DatabaseExecutionStatusCliOptions): void | Promise<void>;
@@ -684,6 +690,53 @@ Examples:
       .requiredOption('--session <id>', 'Session that owns the PR follow-up')
       .action((...args: unknown[]) => handlers.pullRequest?.(action, action === 'list' ? undefined : args[0] as string, (args.at(-1) as Command).optsWithGlobals()));
   }
+  const nodes = program.command('node').description('Connect other machines to this Dutydeck and dispatch tasks to them; every command prints JSON').addHelpText('after', `
+On the main service:
+  $ dutydeck node invite --name laptop          # one-time code, valid for 10 minutes
+  $ dutydeck node list
+  $ dutydeck node dispatch node-1a2b3c4d --agent codex --cwd /home/me/code/app --prompt "Fix the failing test"
+On the machine that joins (it dials out; no inbound port is opened):
+  $ dutydeck node join https://dutydeck.example.com --allow-dir ~/code --allow tasks
+
+Without --allow the main service can only read sessions inside the allowed directories.
+  tasks      create and continue tasks: Agents then run commands as your user on that machine
+  approvals  answer permission requests and use full-trust (requires tasks)
+  terminal   open session terminals and run verification commands
+The directory list limits where sessions start and which are visible; it is not a sandbox for the Agent.`);
+  const nodeTarget = (command: Command) => command
+    .option('--url <url>', 'Exact local runtime URL; requires --database')
+    .option('--database <path>', 'Exact runtime database, opened read-only for its auth token');
+  const runNode = (action: Parameters<NonNullable<CliHandlers['node']>>[0]) => (...args: unknown[]) =>
+    handlers.node?.(action, (args.slice(0, -2) as string[]), (args.at(-1) as Command).optsWithGlobals());
+  const collect = (value: string, previous: string[] = []) => [...previous, value];
+  nodeTarget(nodes.command('invite').description('Issue a one-time join code')).option('--name <name>', 'Name to give the machine; defaults to its host name').action(runNode('invite'));
+  nodeTarget(nodes.command('list').description('List machines, their status and the tasks dispatched to them')).action(runNode('list'));
+  nodeTarget(nodes.command('rename <node-id> <name>').description('Rename a machine')).action(runNode('rename'));
+  nodeTarget(nodes.command('revoke <node-id>').description('Remove a machine: disconnects it immediately and invalidates its credential')).action(runNode('revoke'));
+  nodeTarget(nodes.command('dispatch <node-id>').description('Create a task on a machine'))
+    .requiredOption('--agent <id>', 'Agent on that machine')
+    .option('--prompt <text>', 'Task goal').option('--stdin', 'Read the task goal from stdin')
+    .option('--cwd <path>', 'Directory on that machine; defaults to its first allowed directory')
+    .option('--permission-mode <mode>', 'ask, approve-reads, deny-all or full-trust; defaults to the Agent setting')
+    .option('--workspace <mode>', 'shared (default) or worktree')
+    .option('--model <model>', 'Model')
+    .option('--wait-online', 'If the machine is offline, queue the task until it reconnects')
+    .option('--key <key>', 'Reuse this id when retrying so the task runs at most once')
+    .action(runNode('dispatch'));
+  nodeTarget(nodes.command('cancel <dispatch-id>').description('Cancel a queued dispatch that has not been sent')).action(runNode('cancel'));
+  nodeTarget(nodes.command('join <main-url>').description('Connect this machine to a main service; the join code is read from hidden input or --code-fd'))
+    .option('--code-fd <fd>', 'Read the join code from this file descriptor (0 = stdin)')
+    .option('--allow-dir <path>', 'Directory the main service may use (repeatable, required)', collect)
+    .option('--allow <list>', 'Comma list of tasks, approvals, terminal; default: read-only')
+    .option('--name <name>', 'Name shown on the main service; ignored when the invite already has one')
+    .option('--insecure-http', 'Allow plain http to a non-loopback main service (trusted networks only)')
+    .action(runNode('join'));
+  nodeTarget(nodes.command('permissions').description('Show or change what this machine allows the main service to do'))
+    .option('--allow-dir <path>', 'Replace the allowed directories (repeatable)', collect)
+    .option('--allow <list>', 'Replace the allowed capabilities; an empty string means read-only')
+    .action(runNode('permissions'));
+  nodeTarget(nodes.command('status').description('Show whether this machine is connected to its main service')).action(runNode('status'));
+  nodeTarget(nodes.command('leave').description('Disconnect this machine and delete its credential')).action(runNode('leave'));
   withTarget(settings.command('explain').description('Explain saved configuration, current session and recorded task/attempt evidence (read-only)'))
     .requiredOption('--session <id>', 'Session to explain')
     .option('--task <id>', 'Accepted task snapshot and tool action evidence')

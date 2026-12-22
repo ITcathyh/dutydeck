@@ -180,7 +180,17 @@ export default function App() {
     };
   }, [mobileNavigationOpen]);
 
-  const sortedSessions = useMemo(() => [...(sessions.data ?? [])].sort((left, right) => (right.updatedAt ?? right.createdAt).localeCompare(left.updatedAt ?? left.createdAt)), [sessions.data]);
+  const currentNode = peerInstances.data?.instances?.find(item => item.kind === 'node' && item.id === currentInstance());
+  const nodeOffline = currentNode?.online === false;
+  // 机器重新连上后立即核对：断线期间的任务可能已经结束。
+  const wasNodeOffline = useRef(false);
+  useEffect(() => {
+    if (wasNodeOffline.current && !nodeOffline) void qc.invalidateQueries();
+    wasNodeOffline.current = nodeOffline;
+  }, [nodeOffline, qc]);
+  const sortedSessions = useMemo(() => (sessions.data ?? [])
+    .map(session => nodeOffline && !session.archivedAt && (busyStates.has(session.state) || session.state === 'waiting_for_answer') ? { ...session, state: 'machine_offline' } : session)
+    .sort((left, right) => (right.updatedAt ?? right.createdAt).localeCompare(left.updatedAt ?? left.createdAt)), [sessions.data, nodeOffline]);
   // 目标步骤（work_item）、飞书记忆提取（lark-memory）和文字优化都不是用户下达的任务：
   // 后者会以 .dutydeck/memory/<app>/<chat> 为工作区出现在侧栏，并以「已取消」挤进待你处理。
   // 直接打开链接仍能查看，active 取自 sortedSessions。
@@ -414,7 +424,8 @@ export default function App() {
         if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); setSidebarWidth(event.key === 'Home' ? 208 : 320); }
       }} style={{ left: `${sidebarWidth}px` }} className="fixed inset-y-0 z-sticky hidden w-2 -translate-x-1/2 cursor-col-resize touch-none rounded-sm hover:bg-action-soft focus-visible:bg-action-soft md:block"/>}
       <main aria-hidden={mobileNavigationOpen || undefined} inert={mobileNavigationOpen || undefined} className={`flex min-w-0 flex-1 flex-col bg-canvas ${showTabBar ? 'ui-tabbar-space' : ''} md:mb-2 md:mr-2 md:ml-main-inset md:overflow-hidden md:rounded-b-lg md:border md:border-t-0 md:border-default`}>
-      {route.kind !== 'not-found' && !blockingMainQueryFailures.length && staleMainQueryFailures.length > 0 && <div className="shrink-0 px-4 py-2"><Banner tone="warning" action={{ label: retryingMainQueries ? '重试中…' : '重试', busy: retryingMainQueries, onClick: () => void Promise.all(staleMainQueryFailures.map(failure => failure.retry())) }}><span className="block min-w-0 truncate" title={staleMainQueryFailures.map(failure => `${failure.label}：${failure.message}`).join('\n')}>部分数据可能不是最新：{staleMainQueryFailures.map(failure => failure.label).join('、')}</span></Banner></div>}
+      {currentNode && nodeOffline && <div className="shrink-0 px-4 py-2"><Banner tone="warning">机器「{currentNode.name}」离线，正在执行的任务状态未知。下面是断线前的内容；它重新连上后会自动更新，不会重复执行。</Banner></div>}
+      {route.kind !== 'not-found' && !nodeOffline && !blockingMainQueryFailures.length && staleMainQueryFailures.length > 0 && <div className="shrink-0 px-4 py-2"><Banner tone="warning" action={{ label: retryingMainQueries ? '重试中…' : '重试', busy: retryingMainQueries, onClick: () => void Promise.all(staleMainQueryFailures.map(failure => failure.retry())) }}><span className="block min-w-0 truncate" title={staleMainQueryFailures.map(failure => `${failure.label}：${failure.message}`).join('\n')}>部分数据可能不是最新：{staleMainQueryFailures.map(failure => failure.label).join('、')}</span></Banner></div>}
       {/*
         主区分派。机器人 / 群聊排在最前面：它们是用户刚点过的一级视图，
         任务列表加载失败或当前任务不存在都不该把这两块管理界面挡掉——

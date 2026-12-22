@@ -1,3 +1,5 @@
+import { registerNodeRoutes, type NodeRouteOptions } from './nodes/routes.js';
+import { NODE_JOIN_PATH } from './nodes/protocol.js';
 import { registerTaskRoutes, taskClient, auditTaskClient } from './tasks/routes.js';
 import { matterStatusForSessions, isSupersededMatterSession, cleanPermissionRejectReason, freeTextInputMaxBytes, freeTextInputViolation, permissionRejectReasonMaxLength } from '@dutydeck/shared';
 import { appLoggerOptions, createAppLogger } from './platform/app-logger.js';
@@ -227,6 +229,8 @@ export interface BuildAppOptions {
   terminal?: TerminalRouteOptions;
   /** 同机其他 Dutydeck 实例，dashboard 经 /api/instances/<id>/... 转发访问；不传 = 列表为空。 */
   instances?: PeerInstance[];
+  /** 主动连进来的远端机器，以及本机作为远端机器接入别的主服务；不传 = 不注册。 */
+  nodes?: NodeRouteOptions;
   /** 通用会话回传通道；不传 = 不注册 /api/relay/* */
   relay?: RelayRoutesOptions;
   /** WP1a offline management only. Production service wiring is deferred to WP1b. */
@@ -306,6 +310,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     //  - /api/lark/agent-tools/* 有自己的 Bearer 机制（agentGroupToolBearerToken），不重复门禁
     //  - relay send/ask 精确使用会话 HMAC；同一个 Authorization 头无法再放 access token
     //  - /api/hooks/* 是 CI 回调，路由自己校验令牌或签名、时间戳和 event-id
+    //  - 远端机器凭一次性口令加入时还没有登录凭据，路由自己校验口令
     //  - 飞书卡片回调（card.action.trigger）走长连接监听、不经 HTTP，天然不受影响
     const userExempt = options.auth.exempt;
     registerAuthMiddleware(app, {
@@ -323,6 +328,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
         || pathname.startsWith('/api/lark/agent-tools/')
         || isRelayCapabilityRequest(method, pathname)
         || pathname.startsWith('/api/hooks/')
+        || (options.nodes !== undefined && method === 'POST' && pathname === NODE_JOIN_PATH)
         || (options.plugins !== undefined && isPluginTriggerRequest(method, pathname))
         || userExempt?.(method, pathname) === true
     });
@@ -339,7 +345,10 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   if (options.plan) registerPlanRoutes(app, runtime, requireSessionExecution, options.plan);
   if (options.quotaResume) registerQuotaResumeRoutes(app, requireSessionExecution, options.quotaResume);
   if (options.terminal) registerTerminalRoutes(app, options.terminal);
-  await registerInstanceProxy(app, options.instances ?? [], options.terminal?.auth, options.lark?.config);
+  const nodes = options.nodes;
+  if (nodes) registerNodeRoutes(app, nodes, (options.instances ?? []).map(peer => peer.id));
+  await registerInstanceProxy(app, options.instances ?? [], options.terminal?.auth, options.lark?.config,
+    nodes && { list: () => nodes.hub.summaries(), connect: id => nodes.hub.connect(id) });
   registerRelayRoutes(app, { ...options.relay, runtime: options.relay?.runtime ?? runtime,
     authorize: async (request, sessionId, action) => { await requireSessionExecution(request, sessionId, 'session', action); } });
   await registerFoundationManagementRoutes(app, options.foundation);

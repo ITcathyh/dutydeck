@@ -36,6 +36,7 @@ import { loadConfigWithDiagnosticsAsync, resolveDatabaseUrl, type AppConfig } fr
 import { logDroppedAgents } from './models/agent-config-log.js';
 import { assertBotProcessStartup, createRepositories } from '@dutydeck/storage';
 import { larkResourceRoot, pruneLarkResourceDirectories, readLarkResourceReferences } from './lark/delivery/resource-retention.js';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createAppLogger } from './app.js';
 import { LarkWorkbench } from './lark/workflow/workbench.js';
@@ -230,11 +231,12 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     await relayBroker.refreshPending();
     startupPhase('sessions');
     const webRoot = options.webRoot ?? fileURLToPath(new URL('../public', import.meta.url));
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
     const memoryPipeline = await groups.recoverMemory();
     const resourceRoot = larkResourceRoot(config.databaseUrl);
     const app = await composeHttp(context, {
       auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager, resourceRoot,
-      webRoot, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools, workbenchHttp,
+      webRoot, version, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools, workbenchHttp,
       memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe,
     });
     startupPhase('routes');

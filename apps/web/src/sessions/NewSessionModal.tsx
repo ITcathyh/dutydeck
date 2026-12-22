@@ -1,4 +1,4 @@
-import { agentModelsQuery } from '../queries';
+import { agentModelsQuery, instancesQuery, nodesQuery } from '../queries';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
@@ -6,6 +6,9 @@ import type { Agent, PermissionMode, Session, Task } from '../api';
 import { permissionLabels } from './status';
 import { Banner, Button, Dialog, IconButton, Spinner, Textarea, Field } from '../ui/primitives';
 import { AgentSelect, CompactSelect } from '../ui/CompactSelect';
+import { currentInstance } from '../lib/instance';
+import { NodeTaskDialog } from '../nodes/NodeTaskDialog';
+import { nodeSessionPath } from '../nodes/node-display';
 import { DirectoryPicker } from '../ui/DirectoryPicker';
 import { isLegacyPtyAgent, sharedWorkspaceNotice, supportedPermissionModes, useNewSession, type NewSessionCreation } from './useNewSession';
 
@@ -69,7 +72,20 @@ export function NewSessionDialog({ open, onClose, onOpenAgentSetup, agents, capa
   useEffect(() => {
     if (!pending && !createdSession && !agentModels.isFetching && reasoningEffort && validReasoningEffort === false) update({ reasoningEffort: '' });
   }, [pending, createdSession, agentModels.isFetching, reasoningEffort, validReasoningEffort, update]);
+  // 从主服务的页面可以直接选另一台机器；已经在看某台机器时，新任务就在那台机器上。
+  const instances = useQuery({ ...instancesQuery(), enabled: open && mode === 'task' && !currentInstance() });
+  const hasNodes = Boolean(instances.data?.instances?.some(item => item.kind === 'node'));
+  const nodes = useQuery({ ...nodesQuery(), enabled: open && mode === 'task' && !currentInstance() && hasNodes });
+  const [machineId, setMachineId] = useState('');
   if (!open) return null;
+
+  const machines = nodes.data?.nodes ?? [];
+  const machine = createdSession ? undefined : machines.find(item => item.id === machineId);
+  const machineSelect = hasNodes && machines.length > 0 && !createdSession ? <SelectField label="机器">
+    <CompactSelect value={machine?.id ?? ''} options={[{ value: '', label: '主服务' }, ...machines.map(item => ({ value: item.id, label: item.name, meta: item.online ? undefined : '离线' }))]} placeholder="选择机器" disabledText="" disabled={pending} onChange={setMachineId}/>
+  </SelectField> : null;
+  if (machine) return <NodeTaskDialog node={machine} goal={goal} onGoalChange={value => update({ goal: value })} machineSelect={machineSelect} onClose={onClose}
+    onDispatched={dispatch => { if (dispatch.sessionId) window.location.assign(nodeSessionPath(dispatch.nodeId, dispatch.sessionId)); else onClose(); }}/>;
 
   if (!agents.length && !createdSession) return <Dialog open onClose={onClose} label="需要先准备 Agent" size="sm" closeOnEscape={!pending} closeOnScrim={!pending}>
     <Dialog.Header>
@@ -96,6 +112,7 @@ export function NewSessionDialog({ open, onClose, onOpenAgentSetup, agents, capa
       </Dialog.Header>
       <Dialog.Body>
         <div className="space-y-4">
+          {machineSelect}
           {mode === 'task' && <Field label="任务目标">
             <Textarea autoFocus={!focusConfirmation} required aria-label="任务目标" value={goal} disabled={pending} onChange={event => update({ goal: event.target.value })} rows={3} placeholder="例如：修复登录超时问题，补齐回归测试并通过构建" className="resize-y"/>
           </Field>}

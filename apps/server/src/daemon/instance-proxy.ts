@@ -1,6 +1,6 @@
 import { request as httpRequest, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
-import type { Readable } from 'node:stream';
+import type { Duplex, Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RuntimeError, type ConfigRepository } from '@dutydeck/shared';
@@ -14,6 +14,17 @@ import { CredentialSweep, registerUpgradeRoute, rejectUpgrade, terminalAccessMod
  * 转发时丢掉主服务的登录凭据，对方按本机请求放行，所以只支持以 --local-only 启动的实例。
  */
 export type PeerInstance = { id: string; name: string; url: string };
+
+/**
+ * 主动连进来的远端机器（nodes/）。转发规则与同机实例相同，只是字节走那台机器自己建立的连接；
+ * 对方在自己的机器上决定放行哪些接口。它的响应按不可信内容处理。
+ */
+export interface RemoteInstances {
+  list(): Array<{ id: string; name: string; online: boolean }>;
+  /** 开一条到那台机器的字节流；离线或繁忙时抛出可以直接回给用户的错误。 */
+  connect(id: string): Duplex;
+}
+type ProxyTarget = { name: string; url: URL; connect?: () => Duplex };
 
 const peerInstancesSchema = z.array(z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
@@ -54,15 +65,18 @@ export function rewriteSharedSessionProxyUrl(request: { url?: string; method?: s
   return url.replace(/^\/api\/shared-sessions\//, '/api/sessions/');
 }
 
-function proxyTarget(raw: string | undefined, peers: PeerInstance[]) {
+function proxyTarget(raw: string | undefined, peers: PeerInstance[], remotes?: RemoteInstances): ProxyTarget | undefined {
   const match = PROXY_PATH.exec(raw ?? '');
-  const peer = match && peers.find(item => item.id === match[1]);
-  if (!peer || !match) return undefined;
+  if (!match) return undefined;
+  const peer = peers.find(item => item.id === match[1]);
+  const remote = peer ? undefined : remotes?.list().find(item => item.id === match[1]);
+  if (!peer && !remote) return undefined;
+  const base = peer?.url ?? 'http://node.invalid';
   const path = `/api${match[2]}`;
-  const url = new URL(path, peer.url);
+  const url = new URL(path, base);
   // Do not authorize one path and forward a normalized traversal to another.
-  if (url.pathname !== path.split('?')[0] || url.hash || url.origin !== new URL(peer.url).origin) return undefined;
-  return { peer, url };
+  if (url.pathname !== path.split('?')[0] || url.hash || url.origin !== new URL(base).origin) return undefined;
+  return { name: (peer ?? remote)!.name, url, ...(remote ? { connect: () => remotes!.connect(remote.id) } : {}) };
 }
 
 export function isSharedInstanceRead(request: Pick<FastifyRequest, 'method' | 'url'>, peers: PeerInstance[]): boolean {
@@ -78,13 +92,20 @@ const DROPPED_REQUEST_HEADERS = new Set([...HOP_BY_HOP, ...PRIVATE_REQUEST_HEADE
 const DROPPED_UPGRADE_HEADERS = new Set(PRIVATE_REQUEST_HEADERS);
 // 对方的 Set-Cookie 会覆盖主服务同名的登录 cookie。
 const DROPPED_RESPONSE_HEADERS = new Set([...HOP_BY_HOP, 'set-cookie']);
+// 远端机器的内容会以主服务的地址出现在浏览器里：只放行展示数据需要的响应头，并禁止它当作网页执行。
+const REMOTE_RESPONSE_HEADERS = new Set(['content-type', 'content-length', 'content-encoding', 'content-disposition', 'cache-control', 'etag', 'vary', 'x-accel-buffering']);
+const REMOTE_UPGRADE_HEADERS = new Set(['connection', 'upgrade', 'sec-websocket-accept', 'sec-websocket-extensions', 'sec-websocket-protocol']);
+const remoteResponseHeaders = (headers: IncomingHttpHeaders) => ({
+  ...Object.fromEntries(Object.entries(headers).filter(([name]) => REMOTE_RESPONSE_HEADERS.has(name))),
+  'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox"
+});
 const UPSTREAM_TIMEOUT_MS = 30_000;
 const CREDENTIAL_RECHECK_MS = 5_000;
 
 const withoutHeaders = (headers: IncomingHttpHeaders, dropped: Set<string>) =>
   Object.fromEntries(Object.entries(headers).filter(([name, value]) => value !== undefined && !dropped.has(name)));
 
-export async function registerInstanceProxy(app: FastifyInstance, peers: PeerInstance[], auth: TerminalRouteAuth | undefined, config?: ConfigRepository): Promise<void> {
+export async function registerInstanceProxy(app: FastifyInstance, peers: PeerInstance[], auth: TerminalRouteAuth | undefined, config?: ConfigRepository, remotes?: RemoteInstances): Promise<void> {
   peers = peerInstancesSchema.parse(peers);
   const rawRoutes = await config?.get(BOT_SESSION_ROUTES_KEY);
   const routes = rawRoutes == null ? {} : sessionRoutesSchema.parse(JSON.parse(rawRoutes)).routes;
@@ -101,9 +122,12 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
     const instanceId = Object.prototype.hasOwnProperty.call(routes, sessionId) ? routes[sessionId] : undefined;
     if (instanceId) return reply.header('Cache-Control', 'no-store').redirect(`/instances/${instanceId}/${match[1]}/${encodeURIComponent(sessionId)}${match[3] ?? ''}`, 302);
   });
-  app.get('/api/instances', async () => ({ instances: peers.map(({ id, name }) => ({ id, name })) }));
-  if (!peers.length) return;
-  const target = (url: string | undefined) => proxyTarget(url, peers);
+  app.get('/api/instances', async () => ({ instances: [
+    ...peers.map(({ id, name }) => ({ id, name })),
+    ...(remotes?.list() ?? []).map(({ id, name, online }) => ({ id, name, kind: 'node' as const, online }))
+  ] }));
+  if (!peers.length && !remotes) return;
+  const target = (url: string | undefined) => proxyTarget(url, peers, remotes);
   let closing = false;
   const upgrades = new Set<() => void>();
   const forwards = new Set<() => void>();
@@ -127,11 +151,13 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
     scope.all('/api/instances/:id/*', async (request, reply) => {
       const upstreamTarget = target(request.raw.url);
       if (!upstreamTarget) throw new RuntimeError('INSTANCE_NOT_FOUND', `Unknown instance: ${(request.params as { id: string }).id}`, 404);
-      const { peer, url } = upstreamTarget;
+      const { name, url, connect } = upstreamTarget;
       if (closing) throw new RuntimeError('INSTANCE_PROXY_CLOSING', 'Instance proxy is closing', 503);
       const sharedRead = isSharedInstanceRead(request, peers);
       if (sharedRead) url.pathname = url.pathname.replace('/api/sessions/', '/api/shared-sessions/');
-      const upstream = httpRequest(url, { method: request.method, headers: withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS) });
+      // 先开流再接管响应：机器离线时照常返回结构化错误。
+      const stream = connect?.();
+      const upstream = httpRequest(url, { method: request.method, headers: withoutHeaders(request.headers, DROPPED_REQUEST_HEADERS), ...(stream ? { createConnection: () => stream } : {}) });
       reply.hijack();
       const body = request.body as Readable | undefined;
       let upstreamResponse: IncomingMessage | undefined;
@@ -156,7 +182,7 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
         upstreamResponse = response;
         if (closed) { response.destroy(); return; }
         // 对方要登录说明它不是 --local-only 启动的；原样回 401 会让浏览器以为主服务掉了登录。
-        reply.raw.writeHead(response.statusCode === 401 && !sharedRead ? 502 : response.statusCode ?? 502, withoutHeaders(response.headers, DROPPED_RESPONSE_HEADERS));
+        reply.raw.writeHead(response.statusCode === 401 && !sharedRead ? 502 : response.statusCode ?? 502, stream ? remoteResponseHeaders(response.headers) : withoutHeaders(response.headers, DROPPED_RESPONSE_HEADERS));
         // pipe() does not propagate a premature upstream close, including a
         // revoked share stream, to the browser. Normal end still drains fully.
         response.once('aborted', close).once('error', close);
@@ -166,7 +192,7 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
       upstream.on('error', () => {
         if (reply.raw.headersSent || reply.raw.destroyed) { reply.raw.destroy(); return; }
         reply.raw.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-        reply.raw.end(JSON.stringify({ error: { code: 'INSTANCE_UNAVAILABLE', message: `${peer.name} 无法连接` } }));
+        reply.raw.end(JSON.stringify({ error: { code: 'INSTANCE_UNAVAILABLE', message: `${name} 无法连接` } }));
       });
       if (body) body.pipe(upstream);
       else upstream.end();
@@ -197,7 +223,8 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
       bindCredential(close, request);
       socket.on('error', close).once('close', close);
       try {
-        upstream = httpRequest(upstreamTarget!.url, { method: 'GET', headers: withoutHeaders(request.headers, DROPPED_UPGRADE_HEADERS) });
+        const stream = upstreamTarget!.connect?.();
+        upstream = httpRequest(upstreamTarget!.url, { method: 'GET', headers: withoutHeaders(request.headers, DROPPED_UPGRADE_HEADERS), ...(stream ? { createConnection: () => stream } : {}) });
         upstream.setTimeout(UPSTREAM_TIMEOUT_MS, close);
       } catch {
         rejectUpgrade(socket, 502, 'Bad Gateway', 'instance unavailable');
@@ -212,7 +239,9 @@ export async function registerInstanceProxy(app: FastifyInstance, peers: PeerIns
         peerSocket = upgradedSocket;
         peerSocket.on('error', close).once('close', close);
         if (closing || closed || socket.destroyed) { peerSocket.destroy(); close(); return; }
-        const headerLines = response.rawHeaders.reduce((lines, value, index) => index % 2 ? `${lines}: ${value}\r\n` : `${lines}${value}`, '');
+        const headerLines = upstreamTarget!.connect
+          ? Object.entries(response.headers).filter(([name]) => REMOTE_UPGRADE_HEADERS.has(name)).map(([name, value]) => `${name}: ${String(value)}\r\n`).join('')
+          : response.rawHeaders.reduce((lines, value, index) => index % 2 ? `${lines}: ${value}\r\n` : `${lines}${value}`, '');
         socket.write(`HTTP/1.1 101 Switching Protocols\r\n${headerLines}\r\n`);
         if (peerHead.length) socket.write(peerHead);
         if (head.length) peerSocket.write(head);

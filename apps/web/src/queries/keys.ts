@@ -17,6 +17,7 @@ export const queryKeys = {
   workspaceGroups: () => ['workspace-groups'] as const,
   authStatus: () => ['auth-status'] as const,
   instances: () => ['instances'] as const,
+  nodes: () => ['nodes'] as const,
   foundationCapabilities: () => ['foundation-capabilities'] as const,
   groupMatrix: () => ['foundation-group-matrix'] as const,
   secretRefs: () => ['foundation-secret-refs'] as const,
