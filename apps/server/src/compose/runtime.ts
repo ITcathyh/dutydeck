@@ -114,7 +114,9 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     notify: async (target, text, idempotencyKey) => {
       const bot = (await readLarkConfigs(repos.config)).find(entry => entry.appId === target.appId);
       if (!bot?.appSecret) throw new Error('机器人凭证缺失，无法发送用量提醒');
-      await createLarkCardService(env, workbenchHttp.fetch, bot).sendText({ chatId: target.chatId, text, idempotencyKey });
+      const service = createLarkCardService(env, workbenchHttp.fetch, bot);
+      if ('chatId' in target) await service.sendText({ chatId: target.chatId, text, idempotencyKey });
+      else await service.sendDirectText({ openId: target.openId, text, idempotencyKey });
     },
     log: { warn: (details, message) => log.warn(details, message) }
   });

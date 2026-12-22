@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { cachedStatement } from './statement-cache.js';
-import { codexTerminalUsageRefPrefix, readUsageModelSplit, usageCategories, usageUnknownModel, type UsageCap, type UsageCapScope, type UsageDimension, type UsageFilter, type UsageGroup, type UsageLedgerEntry, type UsageLedgerRepository, type UsageTaskPage, type UsageTaskRow, type UsageTotals, type UsageTurnModelBreakdown } from '@dutydeck/shared';
+import { codexTerminalUsageRefPrefix, readUsageModelSplit, usageCategories, usageUnknownModel, type UsageCap, type UsageCapScope, type UsageCapTarget, type UsageTaskCountFilter, type UsageDimension, type UsageFilter, type UsageGroup, type UsageLedgerEntry, type UsageLedgerRepository, type UsageTaskPage, type UsageTaskRow, type UsageTotals, type UsageTurnModelBreakdown } from '@dutydeck/shared';
 
 export function createUsageLedgerSchema(db: Database.Database): void {
   const categories = usageCategories.map(category => `'${category}'`).join(', ');
@@ -90,15 +90,79 @@ export function migrateUsagePricing(db: Database.Database): void {
   createUsageLedgerSchema(db);
 }
 
+/** 上限增加 token 与次数两项指标、「某人在某机器人」范围；旧的金额上限和提醒认领原样保留。 */
+export function migrateUsageCapMetrics(db: Database.Database): void {
+  const columns = db.pragma('table_info(usage_caps)') as Array<{ name: string }>;
+  if (columns.some(column => column.name === 'actor_id')) return;
+  db.exec(`
+    ALTER TABLE usage_caps RENAME TO usage_caps_v56;
+    CREATE TABLE usage_caps (
+      scope TEXT NOT NULL CHECK (scope IN ('bot', 'group', 'user')),
+      app_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL DEFAULT '',
+      actor_id TEXT NOT NULL DEFAULT '',
+      monthly_cost_usd REAL CHECK (monthly_cost_usd > 0),
+      monthly_tokens INTEGER CHECK (monthly_tokens > 0),
+      monthly_tasks INTEGER CHECK (monthly_tasks > 0),
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (scope, app_id, chat_id, actor_id),
+      CHECK ((scope = 'group') = (chat_id <> '')),
+      CHECK ((scope = 'user') = (actor_id <> '')),
+      CHECK (monthly_cost_usd IS NOT NULL OR monthly_tokens IS NOT NULL OR monthly_tasks IS NOT NULL)
+    );
+    INSERT INTO usage_caps (scope, app_id, chat_id, monthly_cost_usd, updated_at) SELECT scope, app_id, chat_id, monthly_cost_usd, updated_at FROM usage_caps_v56 ORDER BY rowid;
+    DROP TABLE usage_caps_v56;
+
+    ALTER TABLE usage_cap_alerts RENAME TO usage_cap_alerts_v56;
+    CREATE TABLE usage_cap_alerts (
+      scope TEXT NOT NULL,
+      app_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL DEFAULT '',
+      actor_id TEXT NOT NULL DEFAULT '',
+      month TEXT NOT NULL,
+      metric TEXT NOT NULL DEFAULT 'cost',
+      threshold INTEGER NOT NULL,
+      notified_at TEXT NOT NULL,
+      PRIMARY KEY (scope, app_id, chat_id, actor_id, month, metric, threshold)
+    );
+    INSERT INTO usage_cap_alerts (scope, app_id, chat_id, month, threshold, notified_at) SELECT scope, app_id, chat_id, month, threshold, notified_at FROM usage_cap_alerts_v56 ORDER BY rowid;
+    DROP TABLE usage_cap_alerts_v56;
+
+    CREATE TABLE usage_task_admissions (
+      app_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      slot TEXT NOT NULL,
+      month TEXT NOT NULL,
+      chat_id TEXT NOT NULL DEFAULT '',
+      actor_id TEXT NOT NULL DEFAULT '',
+      admitted_at TEXT NOT NULL,
+      PRIMARY KEY (app_id, task_id)
+    );
+    CREATE INDEX usage_task_admissions_month ON usage_task_admissions(app_id, month);
+  `);
+}
+
+/**
+ * 占了名额但迟迟没有任务记录（插件拒收、拼装提示词失败、进程退出）的，超过这个时间不再计次。
+ * 正常接收在占用后几秒内写入任务记录。
+ */
+const taskClaimInFlightMs = 2 * 60_000;
+/** 一条名额算不算次数。取消的任务只有确实从未提交给执行端（含插话投递）才退还。 */
+const countedAdmission = `CASE
+  WHEN t.id IS NULL THEN a.admitted_at > @inFlightSince
+  WHEN t.status = 'cancelled' THEN EXISTS (SELECT 1 FROM task_attempts x WHERE x.task_id = t.id AND x.submission_state <> 'not_submitted')
+    OR EXISTS (SELECT 1 FROM task_steering_operations s WHERE s.task_id = t.id AND s.state <> 'not_delivered')
+  ELSE 1 END`;
+
 /** 不计入月度上限的记录，见 codexTerminalUsageRefPrefix。上限判定、提醒与 /status 都经 totals({ capCounted: true }) 共用这一条件。 */
 const capExcluded = `instr(usage_ref, '${codexTerminalUsageRefPrefix}') = 1`;
 /** 上限口径下的账本：不计入上限的记录保留 token，费用按未知、状态按无用量数据，与这些记录入账前一致。 */
-const capCountedLedger = `(SELECT recorded_at, app_id, chat_id, session_id, root_session_id, agent_id, origin, model, usage_ref, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+const capCountedLedger = `(SELECT recorded_at, app_id, chat_id, actor_id, session_id, root_session_id, agent_id, origin, model, usage_ref, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   CASE WHEN ${capExcluded} THEN NULL ELSE cost_usd END AS cost_usd, CASE WHEN ${capExcluded} THEN 0 ELSE cost_estimated END AS cost_estimated,
   CASE WHEN ${capExcluded} THEN 'unavailable' ELSE data_status END AS data_status FROM usage_ledger) AS usage_ledger`;
 
 interface LedgerRow { app_id: string | null; chat_id: string | null; actor_id: string | null; category: string | null; entries: number; token_entries: number | null; partial_token_entries: number | null; cost_usd: number | null; estimated_cost_usd: number | null; input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; unavailable: number | null; unpriced: number | null; priced_entries: number | null; cap_excluded_cost_usd: number | null }
-interface CapRow { scope: UsageCapScope; app_id: string; chat_id: string; monthly_cost_usd: number; updated_at: string }
+interface CapRow { scope: UsageCapScope; app_id: string; chat_id: string; actor_id: string; monthly_cost_usd: number | null; monthly_tokens: number | null; monthly_tasks: number | null; updated_at: string }
 
 const aggregates = `COUNT(*) AS entries, SUM(cost_usd) AS cost_usd, SUM(CASE WHEN cost_estimated = 1 THEN cost_usd END) AS estimated_cost_usd,
   SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_write_tokens) AS cache_write_tokens,
@@ -122,6 +186,7 @@ function where(filter: UsageFilter): { sql: string; values: string[] } {
   add('recorded_at < ?', filter.until);
   add('app_id = ?', filter.appId);
   add('chat_id = ?', filter.chatId);
+  add('actor_id = ?', filter.actorId);
   add('session_id = ?', filter.sessionId);
   add('root_session_id = ?', filter.rootSessionId);
   add('agent_id = ?', filter.agentId);
@@ -142,7 +207,9 @@ function totalsOf(row: LedgerRow): UsageTotals {
 }
 
 function capOf(row: CapRow): UsageCap {
-  return { scope: row.scope, appId: row.app_id, ...(row.chat_id ? { chatId: row.chat_id } : {}), monthlyCostUsd: row.monthly_cost_usd, updatedAt: row.updated_at };
+  return { scope: row.scope, appId: row.app_id, ...(row.chat_id ? { chatId: row.chat_id } : {}), ...(row.actor_id ? { actorId: row.actor_id } : {}),
+    ...(row.monthly_cost_usd !== null ? { monthlyCostUsd: row.monthly_cost_usd } : {}), ...(row.monthly_tokens !== null ? { monthlyTokens: row.monthly_tokens } : {}),
+    ...(row.monthly_tasks !== null ? { monthlyTasks: row.monthly_tasks } : {}), updatedAt: row.updated_at };
 }
 
 export function createUsageLedgerRepository(sqlite: Database.Database): UsageLedgerRepository {
@@ -150,7 +217,13 @@ export function createUsageLedgerRepository(sqlite: Database.Database): UsageLed
     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_estimated, data_status, cumulative_cost_usd, usage_ref)
     VALUES (@id, @recordedAt, @appId, @chatId, @sessionId, @taskId, @attemptId, @rootTaskId, @rootSessionId, @actorId, @category, @origin, @agentId, @model, @provider, @modelSource, @pricingSource, @pricingVersion, @pricingMatch, @unpricedReason,
     @inputTokens, @outputTokens, @cacheReadTokens, @cacheWriteTokens, @costUsd, @costEstimated, @dataStatus, @cumulativeCostUsd, @usageRef)`);
-  const chatKey = (scope: UsageCapScope, chatId?: string) => scope === 'bot' ? '' : chatId ?? '';
+  const capKey = (target: UsageCapTarget) => [target.scope, target.appId, target.scope === 'group' ? target.chatId ?? '' : '', target.scope === 'user' ? target.actorId ?? '' : ''] as const;
+  const inFlightSince = (now: Date) => new Date(now.getTime() - taskClaimInFlightMs).toISOString();
+  const holdsSlot = (appId: string, month: string, slot: string, now: Date) => Boolean(cachedStatement(sqlite, `SELECT 1 FROM usage_task_admissions a LEFT JOIN tasks t ON t.id = a.task_id
+    WHERE a.app_id = @appId AND a.month = @month AND a.slot = @slot AND ${countedAdmission}`).get({ appId, month, slot, inFlightSince: inFlightSince(now) }));
+  const countTasks = (filter: UsageTaskCountFilter, now: Date) => (cachedStatement(sqlite, `SELECT COUNT(DISTINCT a.slot) AS count FROM usage_task_admissions a LEFT JOIN tasks t ON t.id = a.task_id
+    WHERE a.app_id = @appId AND a.month = @month AND (@chatId IS NULL OR a.chat_id = @chatId) AND (@actorId IS NULL OR a.actor_id = @actorId) AND ${countedAdmission}`)
+    .get({ appId: filter.appId, month: filter.month, chatId: filter.chatId ?? null, actorId: filter.actorId ?? null, inFlightSince: inFlightSince(now) }) as { count: number }).count;
   return {
     async append(entry: UsageLedgerEntry): Promise<boolean> {
       const nullable = (value: unknown) => value ?? null;
@@ -277,24 +350,43 @@ export function createUsageLedgerRepository(sqlite: Database.Database): UsageLed
       } satisfies UsageTaskRow)) };
     },
     async listCaps(): Promise<UsageCap[]> {
-      return (cachedStatement(sqlite, 'SELECT * FROM usage_caps ORDER BY scope, app_id, chat_id').all() as CapRow[]).map(capOf);
+      return (cachedStatement(sqlite, 'SELECT * FROM usage_caps ORDER BY scope, app_id, chat_id, actor_id').all() as CapRow[]).map(capOf);
     },
     async setCap(cap): Promise<UsageCap> {
-      const updatedAt = new Date().toISOString();
-      cachedStatement(sqlite, `INSERT INTO usage_caps (scope, app_id, chat_id, monthly_cost_usd, updated_at) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(scope, app_id, chat_id) DO UPDATE SET monthly_cost_usd = excluded.monthly_cost_usd, updated_at = excluded.updated_at`)
-        .run(cap.scope, cap.appId, chatKey(cap.scope, cap.chatId), cap.monthlyCostUsd, updatedAt);
-      return { scope: cap.scope, appId: cap.appId, ...(cap.scope === 'group' && cap.chatId ? { chatId: cap.chatId } : {}), monthlyCostUsd: cap.monthlyCostUsd, updatedAt };
+      const [scope, appId, chatId, actorId] = capKey(cap);
+      const row: CapRow = { scope, app_id: appId, chat_id: chatId, actor_id: actorId, monthly_cost_usd: cap.monthlyCostUsd ?? null, monthly_tokens: cap.monthlyTokens ?? null, monthly_tasks: cap.monthlyTasks ?? null, updated_at: new Date().toISOString() };
+      cachedStatement(sqlite, `INSERT INTO usage_caps (scope, app_id, chat_id, actor_id, monthly_cost_usd, monthly_tokens, monthly_tasks, updated_at)
+        VALUES (@scope, @app_id, @chat_id, @actor_id, @monthly_cost_usd, @monthly_tokens, @monthly_tasks, @updated_at)
+        ON CONFLICT(scope, app_id, chat_id, actor_id) DO UPDATE SET monthly_cost_usd = excluded.monthly_cost_usd, monthly_tokens = excluded.monthly_tokens, monthly_tasks = excluded.monthly_tasks, updated_at = excluded.updated_at`)
+        .run(row);
+      return capOf(row);
     },
-    async deleteCap(scope, appId, chatId): Promise<boolean> {
-      return cachedStatement(sqlite, 'DELETE FROM usage_caps WHERE scope = ? AND app_id = ? AND chat_id = ?').run(scope, appId, chatKey(scope, chatId)).changes === 1;
+    async deleteCap(target): Promise<boolean> {
+      return cachedStatement(sqlite, 'DELETE FROM usage_caps WHERE scope = ? AND app_id = ? AND chat_id = ? AND actor_id = ?').run(...capKey(target)).changes === 1;
     },
-    async claimAlert(scope, appId, chatId, month, threshold): Promise<boolean> {
-      return cachedStatement(sqlite, 'INSERT OR IGNORE INTO usage_cap_alerts (scope, app_id, chat_id, month, threshold, notified_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(scope, appId, chatKey(scope, chatId), month, threshold, new Date().toISOString()).changes === 1;
+    async claimTask(claim, limits, now) {
+      const { appId, month, taskId, slot, chatId, actorId } = claim;
+      return sqlite.transaction((): { claimed: true } | { claimed: false; scope: UsageCapScope; used: number } => {
+        // 仍在计次的 slot（重复接收、同一条消息的重试）直接通过；过期的旧占用要重新过一遍上限。
+        if (!holdsSlot(appId, month, slot, now)) {
+          for (const { scope, limit } of limits) {
+            const used = countTasks({ appId, month, ...(scope === 'group' ? { chatId: chatId ?? '' } : {}), ...(scope === 'user' ? { actorId: actorId ?? '' } : {}) }, now);
+            if (used >= limit) return { claimed: false, scope, used };
+          }
+        }
+        cachedStatement(sqlite, `INSERT OR REPLACE INTO usage_task_admissions (app_id, task_id, slot, month, chat_id, actor_id, admitted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(appId, taskId, slot, month, chatId ?? '', actorId ?? '', now.toISOString());
+        return { claimed: true };
+      }).immediate();
     },
-    async releaseAlert(scope, appId, chatId, month, threshold): Promise<void> {
-      cachedStatement(sqlite, 'DELETE FROM usage_cap_alerts WHERE scope = ? AND app_id = ? AND chat_id = ? AND month = ? AND threshold = ?').run(scope, appId, chatKey(scope, chatId), month, threshold);
+    async hasTaskSlot(appId, month, slot, now) { return holdsSlot(appId, month, slot, now); },
+    async taskCount(filter, now) { return countTasks(filter, now); },
+    async claimAlert(target, month, metric, threshold): Promise<boolean> {
+      return cachedStatement(sqlite, 'INSERT OR IGNORE INTO usage_cap_alerts (scope, app_id, chat_id, actor_id, month, metric, threshold, notified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(...capKey(target), month, metric, threshold, new Date().toISOString()).changes === 1;
+    },
+    async releaseAlert(target, month, metric, threshold): Promise<void> {
+      cachedStatement(sqlite, 'DELETE FROM usage_cap_alerts WHERE scope = ? AND app_id = ? AND chat_id = ? AND actor_id = ? AND month = ? AND metric = ? AND threshold = ?').run(...capKey(target), month, metric, threshold);
     }
   };
 }

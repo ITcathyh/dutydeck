@@ -2,7 +2,7 @@ import { formatZhDateTime24h } from '../lib/format-time';
 import { managementGroupsQuery, queryKeys, usageSummaryQuery } from '../queries';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { UsageBackgroundBudget, UsageCap, UsageCategory } from '@dutydeck/shared';
+import type { UsageBackgroundBudget, UsageCapStatus, UsageCapTarget, UsageCategory } from '@dutydeck/shared';
 import { api, type LarkBotConfig, type UsageSummaryWindow, type UsageGroupResponse as UsageGroup } from '../api';
 import { Banner, Button, Card, EmptyState, Field, Input, Select, Spinner, Tabs } from '../ui/primitives';
 import { SessionInsightOverview } from '../insight/SessionInsightOverview';
@@ -106,56 +106,79 @@ function AutomaticBudget({ budget, bots, botName }: { budget?: UsageBackgroundBu
   </Card>;
 }
 
-function UsageCaps({ bots, caps, month, botName, chatName, groups }: { bots: LarkBotConfig[]; caps: UsageCap[]; month: UsageSummaryWindow; botName(appId?: string): string; chatName(chatId?: string): string; groups: Array<{ chatId: string; name: string; bots: Array<{ appId: string }> }> }) {
+type CapScope = UsageCapTarget['scope'];
+const limitFields = [
+  { key: 'monthlyCostUsd', label: '每月上限（美元）', step: '0.01', used: 'costUsd', text: (used: string, limit: string) => `本月 ${used} / 上限 ${limit}`, format: usd },
+  { key: 'monthlyTokens', label: '每月 token 上限', step: '1', used: 'tokens', text: (used: string, limit: string) => `token ${used} / 上限 ${limit}`, format: count },
+  { key: 'monthlyTasks', label: '每月任务次数上限', step: '1', used: 'tasks', text: (used: string, limit: string) => `任务 ${used} 次 / 上限 ${limit} 次`, format: count }
+] as const;
+const noAmounts = { monthlyCostUsd: '', monthlyTokens: '', monthlyTasks: '' };
+const capId = (cap: UsageCapTarget) => [cap.scope, cap.appId, cap.chatId ?? '', cap.actorId ?? ''].join(':');
+
+function UsageCaps({ bots, caps, month, botName, chatName, groups }: { bots: LarkBotConfig[]; caps: UsageCapStatus[]; month: UsageSummaryWindow; botName(appId?: string): string; chatName(chatId?: string): string; groups: Array<{ chatId: string; name: string; bots: Array<{ appId: string }> }> }) {
   const qc = useQueryClient();
-  const [scope, setScope] = useState<UsageCap['scope']>('bot');
+  const [scope, setScope] = useState<CapScope>('bot');
   const [pickedAppId, setAppId] = useState('');
   // 机器人列表可能在面板打开后才读到，未选择时跟随第一个。
   const appId = pickedAppId || bots[0]?.appId || '';
   const [chatId, setChatId] = useState('');
-  const [amount, setAmount] = useState('');
-  const formRef = useRef({ scope, appId, chatId, amount });
-  formRef.current = { scope, appId, chatId, amount };
+  const [actorId, setActorId] = useState('');
+  const [amounts, setAmounts] = useState<Record<keyof typeof noAmounts, string>>(noAmounts);
+  // 只有点「修改」载入的那个上限，留空才表示清除该项；直接新增时留空的项保持原值。
+  const [editing, setEditing] = useState('');
+  const formRef = useRef({ scope, appId, chatId, actorId, amounts });
+  formRef.current = { scope, appId, chatId, actorId, amounts };
   const refresh = () => void qc.invalidateQueries({ queryKey: queryKeys.usageSummary() });
   const save = useMutation({
-    mutationFn: (submitted: { input: Parameters<typeof api.setUsageCap>[0]; form: { scope: UsageCap['scope']; appId: string; chatId: string; amount: string } }) => api.setUsageCap(submitted.input),
+    mutationFn: (submitted: { input: Parameters<typeof api.setUsageCap>[0]; form: string }) => api.setUsageCap(submitted.input),
     onSuccess: (_result, submitted) => {
-      if (JSON.stringify(formRef.current) === JSON.stringify(submitted.form)) setAmount('');
+      if (JSON.stringify(formRef.current) === submitted.form) { setAmounts(noAmounts); setEditing(''); }
       refresh();
     }
   });
   const remove = useMutation({ mutationFn: api.deleteUsageCap, onSuccess: refresh });
-  // 与服务端上限判定同一口径：终端模式 Codex 的估算不计入上限。
-  const used = (cap: UsageCap) => { const row = cap.scope === 'bot' ? month.bots.find(row => row.appId === cap.appId) : month.chats.find(row => row.appId === cap.appId && row.chatId === cap.chatId); return Math.max(0, (row?.costUsd ?? 0) - (row?.capExcludedCostUsd ?? 0)); };
   // 可选的群：该 Bot 所在的群，加上本月在账本里出现过的群。
   const chatOptions = [...new Set([...groups.filter(group => group.bots.some(bot => bot.appId === appId)).map(group => group.chatId),
     ...month.chats.filter(row => row.appId === appId && row.chatId?.startsWith('oc_')).map(row => row.chatId!), ...(chatId ? [chatId] : [])])];
-  const monthlyCostUsd = Number(amount);
-  const ready = Boolean(appId) && monthlyCostUsd > 0 && (scope === 'bot' || Boolean(chatId));
-  const edit = (cap: UsageCap) => { setScope(cap.scope); setAppId(cap.appId); setChatId(cap.chatId ?? ''); setAmount(String(cap.monthlyCostUsd)); };
+  const actorOptions = month.actors.flatMap(row => row.actorId?.startsWith('ou_') ? [row.actorId] : []);
+  const target: UsageCapTarget = { scope, appId, ...(scope === 'group' ? { chatId } : {}), ...(scope === 'user' ? { actorId: actorId.trim() } : {}) };
+  const filled = limitFields.filter(field => amounts[field.key].trim());
+  const ready = Boolean(appId) && (scope !== 'group' || Boolean(chatId)) && (scope !== 'user' || actorId.trim().startsWith('ou_'))
+    && filled.length > 0 && filled.every(field => Number(amounts[field.key]) > 0 && (field.step !== '1' || Number.isInteger(Number(amounts[field.key]))));
+  const edit = (cap: UsageCapStatus) => {
+    setScope(cap.scope); setAppId(cap.appId); setChatId(cap.chatId ?? ''); setActorId(cap.actorId ?? ''); setEditing(capId(cap));
+    setAmounts({ monthlyCostUsd: String(cap.monthlyCostUsd ?? ''), monthlyTokens: String(cap.monthlyTokens ?? ''), monthlyTasks: String(cap.monthlyTasks ?? '') });
+  };
+  const capName = (cap: UsageCapStatus) => cap.scope === 'bot' ? `机器人 ${botName(cap.appId)}` : cap.scope === 'group' ? `群 ${chatName(cap.chatId)} · ${botName(cap.appId)}` : `成员 ${cap.actorId} · ${botName(cap.appId)}`;
 
-  return <Card as="section" padding="md" className="space-y-3" aria-label="月度成本上限">
-    <h3 className="text-body font-semibold">月度成本上限</h3>
-    <p className="text-caption text-secondary">默认不设上限。美元上限仅累计已知费用，未知费用不代表免费。本月用到上限的 75% 和 95% 时各在群里提醒一次，用满后第一次拒绝新任务时再通知一次；之后新任务在派发前被拒绝并说明原因，正在执行的任务不受影响。下月 1 日起重新计算。</p>
+  return <Card as="section" padding="md" className="space-y-3" aria-label="月度用量上限">
+    <h3 className="text-body font-semibold">月度用量上限</h3>
+    <p className="text-caption text-secondary">默认不设上限。每个上限可设金额、token、任务次数中的一项或几项，任一项用满后新任务在派发前被拒绝并说明原因，正在执行的任务不受影响。美元上限仅累计已知费用，未知费用不代表免费。token 按输入（不含缓存命中）、缓存写入和输出合计，不含缓存读取。任务次数按派发的任务计，编排子步骤、自动重试和恢复不重复计，排队时取消、没有发给 Agent 的退还。</p>
+    <p className="text-caption text-secondary">每项用到 75% 和 95% 时各提醒一次，用满后第一次拒绝新任务时再通知一次；群和机器人上限在群里提醒，个人上限只私信本人。下月 1 日起重新计算。</p>
     {(month.totals.unknownCostEntries ?? 0) > 0 && <Banner tone="warning">部分用量未知，上限可能不准：本月有 {count(month.totals.unknownCostEntries!)} 次任务的费用算不出来（缺单价或无用量数据），没有计入上限的已用金额。可在「明细」里按型号、来源查看是哪些任务。</Banner>}
     {caps.length ? <ul className="divide-y divide-subtle rounded-md border border-subtle bg-surface">
-      {caps.map(cap => <li key={`${cap.scope}:${cap.appId}:${cap.chatId ?? ''}`} className="flex flex-wrap items-center justify-between gap-2 p-3">
-        <span className="min-w-0 break-all text-body text-primary">{cap.scope === 'bot' ? `机器人 ${botName(cap.appId)}` : `群 ${chatName(cap.chatId)} · ${botName(cap.appId)}`}</span>
-        <span className="text-caption text-secondary">本月 {usd(used(cap))} / 上限 {usd(cap.monthlyCostUsd)}（{Math.floor(used(cap) / cap.monthlyCostUsd * 100 + 1e-6)}%）</span>
-        <span className="flex gap-2"><Button size="sm" onClick={() => edit(cap)}>修改</Button><Button size="sm" variant="danger" loading={remove.isPending && remove.variables?.appId === cap.appId && remove.variables?.chatId === cap.chatId} onClick={() => remove.mutate(cap)}>删除</Button></span>
+      {caps.map(cap => <li key={capId(cap)} className="flex flex-wrap items-center justify-between gap-2 p-3">
+        <span className="min-w-0 break-all text-body text-primary">{capName(cap)}</span>
+        <span className="flex flex-col text-caption text-secondary">{limitFields.map(field => {
+          const limit = cap[field.key];
+          return limit === undefined ? null : <span key={field.key}>{field.text(field.format(cap.used[field.used]), field.format(limit))}（{Math.floor(cap.used[field.used] / limit * 100 + 1e-6)}%）</span>;
+        })}</span>
+        <span className="flex gap-2"><Button size="sm" onClick={() => edit(cap)}>修改</Button><Button size="sm" variant="danger" loading={remove.isPending && remove.variables !== undefined && capId(remove.variables) === capId(cap)} onClick={() => remove.mutate(cap)}>删除</Button></span>
+        {cap.warnings.map(warning => <p key={warning} className="basis-full text-caption text-warning">{warning}</p>)}
       </li>)}
     </ul> : <p className="text-caption text-secondary">当前没有设置上限。</p>}
     {bots.length ? <form className="grid gap-3 sm:grid-cols-2" onSubmit={event => {
       event.preventDefault();
-      if (ready) {
-        const input = scope === 'bot' ? { scope, appId, monthlyCostUsd } : { scope, appId, chatId, monthlyCostUsd };
-        save.mutate({ input, form: { scope, appId, chatId, amount } });
-      }
+      if (!ready) return;
+      const limits = Object.fromEntries(limitFields.flatMap((field): Array<[string, number | null]> => amounts[field.key].trim() ? [[field.key, Number(amounts[field.key])]] : editing === capId(target) ? [[field.key, null]] : []));
+      save.mutate({ input: { ...target, ...limits }, form: JSON.stringify(formRef.current) });
     }}>
-      <Field label="范围"><Select value={scope} onChange={event => setScope(event.target.value as UsageCap['scope'])}><option value="bot">整个机器人</option><option value="group">单个群</option></Select></Field>
-      <Field label="机器人"><Select value={appId} onChange={event => { setAppId(event.target.value); setChatId(''); }}>{bots.map(bot => <option key={bot.appId} value={bot.appId}>{bot.name}</option>)}</Select></Field>
+      <Field label="范围"><Select value={scope} onChange={event => setScope(event.target.value as CapScope)}><option value="bot">整个机器人</option><option value="group">单个群</option><option value="user">单个成员</option></Select></Field>
+      <Field label="机器人"><Select value={appId} onChange={event => { setAppId(event.target.value); setChatId(''); setActorId(''); }}>{bots.map(bot => <option key={bot.appId} value={bot.appId}>{bot.name}</option>)}</Select></Field>
       {scope === 'group' && <Field label="群" hint={chatOptions.length ? undefined : '暂未发现该机器人所在的群'}><Select value={chatId} onChange={event => setChatId(event.target.value)}><option value="">选择群</option>{chatOptions.map(id => <option key={id} value={id}>{chatName(id)}</option>)}</Select></Field>}
-      <Field label="每月上限（美元）"><Input type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)}/></Field>
+      {scope === 'user' && <Field label="成员 open_id" hint="以 ou_ 开头，是这个机器人看到的 ID"><Input list="usage-cap-actors" value={actorId} onChange={event => setActorId(event.target.value)}/></Field>}
+      {scope === 'user' && <datalist id="usage-cap-actors">{actorOptions.map(id => <option key={id} value={id}/>)}</datalist>}
+      {limitFields.map(field => <Field key={field.key} label={field.label}><Input type="number" inputMode="decimal" min={field.step} step={field.step} value={amounts[field.key]} onChange={event => { const value = event.target.value; setAmounts(current => ({ ...current, [field.key]: value })); }}/></Field>)}
       <div className="flex items-end sm:col-span-2"><Button type="submit" variant="primary" disabled={!ready} loading={save.isPending}>保存上限</Button></div>
     </form> : <p className="text-caption text-secondary">尚未接入飞书机器人，暂无可设置上限的对象。</p>}
     {(save.error || remove.error) && <Banner tone="danger">{(save.error ?? remove.error)!.message}</Banner>}

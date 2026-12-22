@@ -802,6 +802,14 @@ describe('settings CLI requests', () => {
     await run(fetcher, 'usage-remove-cap', { appId: 'cli_a', chatId: 'oc_1' });
     expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/usage/caps?scope=group&appId=cli_a&chatId=oc_1'), expect.objectContaining({ method: 'DELETE' }));
     await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a', amount: 'ten' })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
+    fetcher.mockClear();
+    await run(fetcher, 'usage-set-cap', { appId: 'cli_a', userId: 'ou_1', tokens: '100000', tasks: 'none' });
+    expect(bodyOf(fetcher, 'PUT', '/api/usage/caps')).toEqual({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyTokens: 100000, monthlyTasks: null });
+    await run(fetcher, 'usage-remove-cap', { appId: 'cli_a', userId: 'ou_1' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/usage/caps?scope=user&appId=cli_a&actorId=ou_1'), expect.objectContaining({ method: 'DELETE' }));
+    await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a' })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a', tasks: '1.5' })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
+    await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a', chatId: 'oc_1', userId: 'ou_1', tasks: '1' })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_CONFLICT' });
   });
 
   it('lists workspace approval rules, optionally for one workspace, and revokes one by id', async () => {
@@ -850,6 +858,8 @@ describe('settings commands', () => {
     expect(settings).toHaveBeenLastCalledWith('bot-set', expect.objectContaining({ appId: 'cli_a', pairs: [], appSecretFd: '0', url: 'http://127.0.0.1:4401', database: '/tmp/bot.db' }));
     await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'usage', 'set-cap', '30', '--app', 'cli_a', '--chat', 'oc_1']);
     expect(settings).toHaveBeenLastCalledWith('usage-set-cap', expect.objectContaining({ amount: '30', appId: 'cli_a', chatId: 'oc_1' }));
+    await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'usage', 'set-cap', '--app', 'cli_a', '--user', 'ou_1', '--tokens', '5000', '--tasks', 'none']);
+    expect(settings).toHaveBeenLastCalledWith('usage-set-cap', expect.objectContaining({ amount: undefined, userId: 'ou_1', tokens: '5000', tasks: 'none' }));
     await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'approval-rules', 'list', '--app', 'cli_a', '--workspace', '/repo', '--instance', 'tag']);
     expect(settings).toHaveBeenLastCalledWith('approval-rule-list', expect.objectContaining({ appId: 'cli_a', workspace: '/repo', instance: 'tag' }));
     await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'approval-rules', 'remove', 'war_1']);

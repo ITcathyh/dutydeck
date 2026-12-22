@@ -1,6 +1,6 @@
 /**
  * 用量账本：每轮 Agent 执行（一个 attempt）记一条，按 Bot、群、触发人、来源汇总，
- * 并据此执行每个 Bot / 每个群的月度成本上限。
+ * 并据此执行每个 Bot / 每个群 / 某人在某 Bot 的月度上限（金额、token、任务次数）。
  */
 export const usageCategories = ['explicit', 'proactive', 'scheduled', 'background'] as const;
 /** explicit：群、私聊、Web 里人发起；proactive：群参与主动介入；scheduled：定时任务、持续委托；background：判定、记忆提取、回复生成等。 */
@@ -125,7 +125,7 @@ export const isCapExcludedUsage = (usageRef: string | undefined) => usageRef?.st
 /** model 筛选里表示「没有记下型号」的记录。 */
 export const usageUnknownModel = '__unknown__';
 /** since 含、until 不含（ISO 时刻）；model 可取 usageUnknownModel。 */
-export interface UsageFilter { since?: string; until?: string; appId?: string; chatId?: string; sessionId?: string; rootSessionId?: string; model?: string; agentId?: string; origin?: string;
+export interface UsageFilter { since?: string; until?: string; appId?: string; chatId?: string; actorId?: string; sessionId?: string; rootSessionId?: string; model?: string; agentId?: string; origin?: string;
   /** 按月度上限口径汇总：不计入上限的记录（见 codexTerminalUsageRefPrefix）费用按未知、无用量数据算。只作用于 totals。 */
   capCounted?: boolean }
 /** day 按 daemon 本地时区的日历日分组（YYYY-MM-DD），升序；其余按成本降序。 */
@@ -170,8 +170,20 @@ export interface UsageReport {
 }
 export interface UsageTaskPage { total: number; tasks: UsageTaskRow[] }
 
-export type UsageCapScope = 'bot' | 'group';
-export interface UsageCap { scope: UsageCapScope; appId: string; chatId?: string; monthlyCostUsd: number; updatedAt: string }
+/** user：某人在某个机器人上（actorId 是该机器人视角的 open_id）。 */
+export type UsageCapScope = 'bot' | 'group' | 'user';
+export type UsageCapMetric = 'cost' | 'tokens' | 'tasks';
+export interface UsageCapTarget { scope: UsageCapScope; appId: string; chatId?: string; actorId?: string }
+/** 金额、token、任务次数至少设一项，任一项用满即拒绝新任务。 */
+export interface UsageCap extends UsageCapTarget { monthlyCostUsd?: number; monthlyTokens?: number; monthlyTasks?: number; updatedAt: string }
+/** 本月按上限口径的已用量。unknownTokenEntries 是没有任何用量数据的轮次，partialTokenEntries 是只读到部分 token 的轮次。 */
+export interface UsageCapUsage { costUsd: number; tokens: number; tasks: number; unknownCostEntries: number; unpriced: number; unavailable: number; unknownTokenEntries: number; partialTokenEntries: number }
+export interface UsageCapStatus extends UsageCap { used: UsageCapUsage; warnings: string[] }
+/** token 上限的口径：输入（不含缓存命中）+ 缓存写入 + 输出；缓存读取不计。 */
+export const usageCapTokens = (totals: Pick<UsageTotals, 'inputTokens' | 'cacheWriteTokens' | 'outputTokens'>) => totals.inputTokens + totals.cacheWriteTokens + totals.outputTokens;
+/** 一个已派发的根任务占用的次数名额。slot 相同的任务只计一次（同一条飞书消息的自动换会话、兜底重试等）。 */
+export interface UsageTaskClaim { appId: string; month: string; taskId: string; slot: string; chatId?: string; actorId?: string }
+export interface UsageTaskCountFilter { appId: string; month: string; chatId?: string; actorId?: string }
 
 /** 未配置即关闭；启用后约束所有自动根任务的准入次数，不是美元预留。 */
 export interface UsageBackgroundLimits { defaultMonthlyTasks?: number; bots?: Record<string, number> }
@@ -197,11 +209,20 @@ export interface UsageLedgerRepository {
   /** 按根任务合并后的分页列表，最近的在前；各行合计等于同一筛选下的 totals。 */
   listTasks(filter: UsageFilter, page: { limit: number; offset: number }): Promise<UsageTaskPage>;
   listCaps(): Promise<UsageCap[]>;
+  /** 整行覆盖：没给的指标即清除。 */
   setCap(cap: Omit<UsageCap, 'updatedAt'>): Promise<UsageCap>;
-  deleteCap(scope: UsageCapScope, appId: string, chatId?: string): Promise<boolean>;
-  /** 每个上限、每个月、每个阈值只认领成功一次；发送失败时 release 让下一次重试。 */
-  claimAlert(scope: UsageCapScope, appId: string, chatId: string | undefined, month: string, threshold: number): Promise<boolean>;
-  releaseAlert(scope: UsageCapScope, appId: string, chatId: string | undefined, month: string, threshold: number): Promise<void>;
+  deleteCap(target: UsageCapTarget): Promise<boolean>;
+  /**
+   * 原子占用一次根任务名额：limits 里任一范围已满就不占用并返回那个范围；slot 已占过的直接通过。
+   * 不设上限时也照常记录，月中新设次数上限时能算上本月已派发的任务。
+   */
+  claimTask(claim: UsageTaskClaim, limits: Array<{ scope: UsageCapScope; limit: number }>, now: Date): Promise<{ claimed: true } | { claimed: false; scope: UsageCapScope; used: number }>;
+  hasTaskSlot(appId: string, month: string, slot: string, now: Date): Promise<boolean>;
+  /** 计次口径（按 slot 去重）：已接受的任务（从未提交给执行端就取消的退还），加上刚占用、还在接收中的。 */
+  taskCount(filter: UsageTaskCountFilter, now: Date): Promise<number>;
+  /** 每个上限、每个月、每个指标、每个阈值只认领成功一次；发送失败时 release 让下一次重试。 */
+  claimAlert(target: UsageCapTarget, month: string, metric: UsageCapMetric, threshold: number): Promise<boolean>;
+  releaseAlert(target: UsageCapTarget, month: string, metric: UsageCapMetric, threshold: number): Promise<void>;
 }
 
 /** 明细查询：from / to 是 daemon 本地时区的日历日（YYYY-MM-DD，含首尾两天），其余是精确匹配的筛选。 */

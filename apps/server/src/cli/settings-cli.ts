@@ -53,6 +53,9 @@ export interface SettingsCliInput {
   pattern?: string;
   prepare?: boolean;
   amount?: string;
+  userId?: string;
+  tokens?: string;
+  tasks?: string;
   pageToken?: string;
   yes?: boolean;
   /** approval-rules：按工作区目录过滤（按真实路径比较），以及要撤销的规则 ID。 */
@@ -308,7 +311,22 @@ async function setGroup(request: Request, input: SettingsCliInput) {
 
 function capTarget(input: SettingsCliInput): Record<string, string> {
   const appId = required(input.appId, '--app');
-  return input.chatId ? { scope: 'group', appId, chatId: input.chatId } : { scope: 'bot', appId };
+  if (input.chatId && input.userId) throw new SettingsCliError('SETTINGS_ARGUMENT_CONFLICT', '--chat and --user cannot be used together');
+  return input.userId ? { scope: 'user', appId, actorId: input.userId } : input.chatId ? { scope: 'group', appId, chatId: input.chatId } : { scope: 'bot', appId };
+}
+
+/** 没给的指标保持原值，`none` 清除这一项。 */
+function capLimits(input: SettingsCliInput): Record<string, number | null> {
+  const fields = [['monthlyCostUsd', input.amount, 'Monthly cap must be a number of US dollars'], ['monthlyTokens', input.tokens, '--tokens must be a whole number of tokens'], ['monthlyTasks', input.tasks, '--tasks must be a whole number of tasks']] as const;
+  const limits: Record<string, number | null> = {};
+  for (const [name, value, message] of fields) {
+    if (value === undefined) continue;
+    const parsed = value === 'none' ? null : Number(value);
+    if (!value.trim() || parsed !== null && (!Number.isFinite(parsed) || name !== 'monthlyCostUsd' && !Number.isInteger(parsed))) throw new SettingsCliError('SETTINGS_VALUE_INVALID', message);
+    limits[name] = parsed;
+  }
+  if (!Object.keys(limits).length) throw new SettingsCliError('SETTINGS_ARGUMENT_REQUIRED', 'Give at least one of <monthly-usd>, --tokens or --tasks');
+  return limits;
 }
 
 export async function runSettingsCli(action: SettingsAction, input: SettingsCliInput, dependencies: LocalRuntimeRequestDependencies = {}): Promise<Record<string, unknown>> {
@@ -465,11 +483,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
     }
     case 'group-sync': return request('POST', `/api/lark/bots/${path(required(input.appId, 'App ID'))}/sync-groups`, {});
     case 'usage-show': return request('GET', '/api/usage/summary');
-    case 'usage-set-cap': {
-      const monthlyCostUsd = Number(input.amount);
-      if (!input.amount?.trim() || !Number.isFinite(monthlyCostUsd)) throw new SettingsCliError('SETTINGS_VALUE_INVALID', 'Monthly cap must be a number of US dollars');
-      return { cap: await request('PUT', '/api/usage/caps', { ...capTarget(input), monthlyCostUsd }) };
-    }
+    case 'usage-set-cap': return { cap: await request('PUT', '/api/usage/caps', { ...capTarget(input), ...capLimits(input) }) };
     case 'usage-remove-cap': return request('DELETE', `/api/usage/caps?${new URLSearchParams(capTarget(input))}`);
     case 'approval-rule-list': {
       const query = new URLSearchParams({ ...(input.appId ? { app: input.appId } : {}), ...(input.workspace ? { workspace: resolve(input.workspace) } : {}) }).toString();

@@ -24,7 +24,7 @@ const report: UsageReport = {
   options: { models: ['claude-opus-5-5', 'gemini-3.8-flash', null], agentIds: ['claude-pty'], appIds: ['cli_a'], origins: ['lark_group'] }
 };
 const task = (patch: Partial<UsageTaskRow>): UsageTaskRow => ({ ...totals({ entries: 1, costUsd: 4, pricedEntries: 1, costCoverage: 1 }), taskId: 'task_1', sessionId: 'ses_1', appId: 'cli_a', agentId: 'claude-pty', origin: 'lark_group', models: ['claude-opus-5-5'], firstRecordedAt: '2026-09-23T02:00:00.000Z', lastRecordedAt: '2026-09-23T02:00:00.000Z', subStepEntries: 0, ...patch });
-const summary: UsageSummary = { backgroundBudget: { month: '2026-09', usage: [] }, caps: [{ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 10, updatedAt: '2026-09-25T00:00:00Z' }],
+const summary: UsageSummary = { backgroundBudget: { month: '2026-09', usage: [] }, caps: [{ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 10, updatedAt: '2026-09-25T00:00:00Z', used: { costUsd: 4, tokens: 0, tasks: 0, unknownCostEntries: 2, unpriced: 1, unavailable: 1, unknownTokenEntries: 0, partialTokenEntries: 0 }, warnings: [] }],
   month: { since: '2026-08-31T16:00:00.000Z', totals: totals({ entries: 3, costUsd: 4, unknownCostEntries: 2, unpriced: 1, unavailable: 1 }), bots: [], chats: [], actors: [], categories: [] },
   week: { since: '2026-09-18T00:00:00.000Z', totals: totals(), bots: [], chats: [], actors: [], categories: [] } };
 
@@ -192,11 +192,11 @@ describe('cost tab cap warning', () => {
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
     vi.spyOn(api, 'usageSummary').mockResolvedValue(summary);
     mount();
-    const caps = await screen.findByRole('region', { name: '月度成本上限' });
+    const caps = await screen.findByRole('region', { name: '月度用量上限' });
     expect(within(caps).getByText(/部分用量未知，上限可能不准：本月有 2 次任务的费用算不出来/)).toBeTruthy();
     cleanup();
     vi.spyOn(api, 'usageSummary').mockResolvedValue({ ...summary, month: { ...summary.month, totals: totals({ entries: 3, costUsd: 4 }) } });
     mount();
-    expect(within(await screen.findByRole('region', { name: '月度成本上限' })).queryByText(/部分用量未知/)).toBeNull();
+    expect(within(await screen.findByRole('region', { name: '月度用量上限' })).queryByText(/部分用量未知/)).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { executionTaskId } from '@dutydeck/storage/helpers';
-import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, readUsageModelSplit, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, type UsageCap, type UsageCapScope, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage, type UsageTokens } from '@dutydeck/shared';
+import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, readUsageModelSplit, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, usageCapTokens, type UsageCap, type UsageCapMetric, type UsageCapScope, type UsageCapStatus, type UsageCapTarget, type UsageCapUsage, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage, type UsageTokens } from '@dutydeck/shared';
 import { isLarkPerGroupMemoryPool, larkMemoryScopeOfPool } from '../memory/scope.js';
 
 export type { UsageReportQuery, UsageSummaryWindow } from '@dutydeck/shared';
@@ -239,14 +239,23 @@ export async function participationUsage(repo: Pick<RepositoryBundle['usage'], '
 export function usageMonthStart(now: Date) { return new Date(now.getFullYear(), now.getMonth(), 1); }
 const monthKey = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 const usd = (value: number) => `$${value.toFixed(2)}`;
-const capLabel = (scope: UsageCapScope) => scope === 'group' ? '本群' : '本机器人';
+const capLabel = (scope: UsageCapScope) => scope === 'group' ? '本群' : scope === 'user' ? '你在本机器人' : '本机器人';
+/** 从最具体的范围查起：个人、群、机器人。 */
+const capOrder: Record<UsageCapScope, number> = { user: 0, group: 1, bot: 2 };
+const count = (value: number) => value.toLocaleString('en-US');
+const metrics: Record<UsageCapMetric, { name: string; limit(cap: UsageCap): number | undefined; used(usage: UsageCapUsage): number; format(value: number): string }> = {
+  cost: { name: '成本', limit: cap => cap.monthlyCostUsd, used: usage => usage.costUsd, format: usd },
+  tokens: { name: 'token 用量', limit: cap => cap.monthlyTokens, used: usage => usage.tokens, format: count },
+  tasks: { name: '任务次数', limit: cap => cap.monthlyTasks, used: usage => usage.tasks, format: value => `${count(value)} 次` }
+};
+const allMetrics = Object.keys(metrics) as UsageCapMetric[];
 // 成本是多轮求差累加的浮点数，取整前留一点余量，避免 81% 显示成 80%。
 const percent = (spent: number, cap: number) => Math.floor(spent / cap * 100 + 1e-6);
 export const usageAlertThresholds = [75, 95] as const;
-/** 「已用满」通知的认领档位：与 75/95 共用认领表，每个上限每月第一次拒绝新任务时发一次。 */
+/** 「已用满」通知的认领档位：与 75/95 共用认领表，每个上限的每个指标每月第一次拒绝新任务时发一次。 */
 const usedUpThreshold = 100;
 const digestKey = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
-const alertKey = (cap: UsageCap, month: string, threshold: number) => `usage_alert_${digestKey([cap.scope, cap.appId, cap.chatId ?? '', month, threshold])}`;
+const alertKey = (cap: UsageCap, month: string, metric: UsageCapMetric, threshold: number) => `usage_alert_${digestKey([cap.scope, cap.appId, cap.chatId ?? '', cap.actorId ?? '', month, metric, threshold])}`;
 
 /** 本月有费用算不出来的记录（终端模式 Claude 读不到 token、模型没有单价）时，上限只覆盖了已知部分。 */
 export function unknownUsageNote(totals: Pick<UsageTotals, 'unknownCostEntries' | 'unavailable' | 'unpriced'>) {
@@ -254,10 +263,30 @@ export function unknownUsageNote(totals: Pick<UsageTotals, 'unknownCostEntries' 
     ? `注意：部分用量未知，上限可能不准（${totals.unknownCostEntries} 次任务的费用未知：${totals.unpriced} 次缺单价、${totals.unavailable} 次无用量数据，未计入已用金额）。`
     : '';
 }
+/** 读不到 token 的轮次不按 0 放过，在说明里讲清楚。 */
+export function unknownTokenNote({ unknownTokenEntries, partialTokenEntries }: Pick<UsageCapUsage, 'unknownTokenEntries' | 'partialTokenEntries'>) {
+  const parts = [...(unknownTokenEntries ? [`有 ${unknownTokenEntries} 次任务没有用量数据`] : []), ...(partialTokenEntries ? [`有 ${partialTokenEntries} 次任务只读到部分 token`] : [])];
+  return parts.length ? `注意：${parts.join('，')}，token 上限只按读到的数量计算，可能偏低。` : '';
+}
+const capNotes = (cap: UsageCap, usage: UsageCapUsage) => (cap.monthlyCostUsd !== undefined ? unknownUsageNote(usage) : '') + (cap.monthlyTokens !== undefined ? unknownTokenNote(usage) : '');
+export const unpricedCostCapWarning = '金额上限目前拦不住这些型号，建议改设次数或 token。';
+/** 判断「近期用量全部未定价」的时间窗口。 */
+const recentUsageMs = 30 * 86_400_000;
 
-/** 被上限拒绝时的说明：哪个上限、本月已用多少、谁能在哪里调高。 */
-export function capRefusal(cap: UsageCap, spent: number, unknownNote = '') {
-  return `${capLabel(cap.scope)}本月成本已达上限 ${usd(cap.monthlyCostUsd)}（已用 ${usd(spent)}），新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。${unknownNote}`;
+/** 被上限拒绝时的说明：哪个范围的哪一项、已用多少、何时重置、谁能在哪里调高。 */
+export function capRefusal(cap: UsageCap, usage: UsageCapUsage, exhausted: UsageCapMetric[]) {
+  const items = exhausted.map(metric => `${metrics[metric].name}已达上限 ${metrics[metric].format(metrics[metric].limit(cap)!)}（已用 ${metrics[metric].format(metrics[metric].used(usage))}）`);
+  return `${capLabel(cap.scope)}本月${items.join('，')}，新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。${capNotes(cap, usage)}`;
+}
+
+/** 设置上限的请求：没给的指标保持原值，null 清除。 */
+export interface UsageCapInput extends UsageCapTarget { monthlyCostUsd?: number | null; monthlyTokens?: number | null; monthlyTasks?: number | null }
+export type UsageNoticeTarget = { appId: string; chatId: string } | { appId: string; openId: string };
+/** 个人上限只私信本人；群上限发到该群；机器人上限发到这次用量所在的群或私聊。 */
+function noticeTarget(cap: UsageCap, chatId: string | undefined): UsageNoticeTarget | undefined {
+  if (cap.scope === 'user') return cap.actorId?.startsWith('ou_') ? { appId: cap.appId, openId: cap.actorId } : undefined;
+  const target = cap.scope === 'group' ? cap.chatId : chatId;
+  return target?.startsWith('oc_') ? { appId: cap.appId, chatId: target } : undefined;
 }
 
 interface Attribution { appId?: string; chatId?: string; actorId?: string; category: UsageCategory; origin: string; rootTaskId?: string; rootSessionId?: string }
@@ -270,7 +299,7 @@ export interface UsageLedgerOptions {
   parentOf?: (session: Session) => Promise<UsageParent | undefined>;
   /** 群参与判定为 act 后代为派发的消息。 */
   isProactive?: (appId: string, chatId: string, messageId: string) => Promise<boolean>;
-  notify?: (target: { appId: string; chatId: string }, text: string, idempotencyKey: string) => Promise<void>;
+  notify?: (target: UsageNoticeTarget, text: string, idempotencyKey: string) => Promise<void>;
   log?: { warn(object: unknown, message: string): void };
   now?: () => Date;
 }
@@ -345,28 +374,47 @@ export class UsageLedger {
         ...attribution, agentId: current.agentId, provider, modelSource, ...(model ? { model } : {}),
         ...measureUsage({ reading, freshTokens, baselineCostUsd, model, provider, pricing: this.pricing })
       };
-      if (await usage.append(entry)) void this.alert(entry).catch(error => this.options.log?.warn({ error, appId: entry.appId }, '用量上限提醒发送失败'));
+      if (await usage.append(entry) && entry.appId) {
+        this.alertLater({ appId: entry.appId, chatId: entry.chatId, actorId: entry.actorId }, [
+          ...(entry.costUsd && !isCapExcludedUsage(entry.usageRef) ? ['cost' as const] : []),
+          ...(usageCapTokens({ inputTokens: entry.inputTokens ?? 0, cacheWriteTokens: entry.cacheWriteTokens ?? 0, outputTokens: entry.outputTokens ?? 0 }) > 0 ? ['tokens' as const] : [])
+        ]);
+      }
     } catch (error) {
       this.options.log?.warn({ error, sessionId: session.id, taskId: attempt.taskId }, '用量记账失败');
     }
   }
 
-  private async capsFor(appId: string, chatId?: string): Promise<UsageCap[]> {
-    return (await this.repos.usage.listCaps()).filter(cap => cap.appId === appId && (cap.scope === 'bot' || cap.chatId === chatId));
+  private async capsFor(appId: string, chatId?: string, actorId?: string): Promise<UsageCap[]> {
+    return (await this.repos.usage.listCaps())
+      .filter(cap => cap.appId === appId && (cap.scope === 'bot' || (cap.scope === 'group' ? cap.chatId === chatId : cap.actorId === actorId)))
+      .sort((a, b) => capOrder[a.scope] - capOrder[b.scope]);
   }
-  /** 上限判定、75%/95% 提醒与 /status 共用的本月已用量：capCounted 让终端模式 Codex 的估算不计入上限，见 codexTerminalUsageRefPrefix。 */
-  private spent(scope: UsageCapScope, appId: string, chatId: string | undefined, since: Date) {
-    return this.repos.usage.totals({ since: since.toISOString(), appId, ...(scope === 'group' ? { chatId } : {}), capCounted: true });
+  /** 上限判定、75%/95% 提醒与 /status 共用的本月已用量：capCounted 让终端模式 Codex 的估算不计入金额上限，见 codexTerminalUsageRefPrefix。 */
+  private async used(target: UsageCapTarget): Promise<UsageCapUsage> {
+    const now = this.now();
+    const subject = { appId: target.appId, ...(target.scope === 'group' ? { chatId: target.chatId } : {}), ...(target.scope === 'user' ? { actorId: target.actorId } : {}) };
+    const [totals, tasks] = await Promise.all([this.repos.usage.totals({ since: usageMonthStart(now).toISOString(), ...subject, capCounted: true }),
+      this.repos.usage.taskCount({ ...subject, month: monthKey(now) }, now)]);
+    return { costUsd: totals.costUsd, tokens: usageCapTokens(totals), tasks, unknownCostEntries: totals.unknownCostEntries, unpriced: totals.unpriced, unavailable: totals.unavailable,
+      unknownTokenEntries: totals.entries - (totals.tokenEntries ?? 0), partialTokenEntries: totals.partialTokenEntries ?? 0 };
   }
 
-  /** runtime 的 admitTask 钩子：本月已用满 Bot 或群上限时拒绝新任务。子步骤属于已派发的根任务，不在这里拦。 */
+  /** runtime 的 admitTask 钩子：任一范围的上限用满时拒绝新任务。子步骤属于已派发的根任务，不在这里拦也不计次。 */
   async admit(session: Session, request: TaskRequestV1): Promise<void> {
     if (request.namespace === 'work_item' || session.source === 'work_item' || session.source === backgroundSource.leader) return;
     const scope = usageScopeOf(session);
     const appId = scope.appId ?? (request.actor.kind === 'channel' ? request.actor.appId : undefined);
-    const reason = appId ? await this.refusal(appId, scope.chatId, request) : undefined;
-    if (reason) throw new RuntimeError('USAGE_CAP_EXCEEDED', reason, 429);
     if (!appId) return;
+    // 判定、记忆提取等内部任务受金额与 token 上限约束，但不占任务次数。
+    const countsTask = classifyUsage(session, request, false).category !== 'background';
+    const taskId = executionTaskId(request.namespace, request.sessionId, request.key);
+    // 飞书任务的幂等键是 lark:<appId>:<messageId>:<turn>：同一条消息的自动换会话、兜底与重试只计一次。
+    const slot = request.key.startsWith('lark:') ? request.key.slice(0, request.key.lastIndexOf(':')) : taskId;
+    const held = countsTask && await this.repos.usage.hasTaskSlot(appId, monthKey(this.now()), slot, this.now());
+    const reason = await this.refusal(appId, scope.chatId, request, countsTask && !held);
+    if (reason) throw new RuntimeError('USAGE_CAP_EXCEEDED', reason, 429);
+    if (countsTask) await this.claimTask(appId, scope.chatId, { taskId, slot }, request);
     const limit = this.options.backgroundLimits?.bots?.[appId] ?? this.options.backgroundLimits?.defaultMonthlyTasks;
     if (limit === undefined) return;
     let proactive = false;
@@ -374,10 +422,21 @@ export class UsageLedger {
       proactive = await this.options.isProactive?.(appId, scope.chatId!, request.key.split(':').slice(2, -1).join(':')) ?? false;
     }
     if (classifyUsage(session, request, proactive).category === 'explicit') return;
-    const taskId = executionTaskId(request.namespace, request.sessionId, request.key);
     if (!await this.repos.usage.claimBackgroundTask(appId, monthKey(this.now()), taskId, limit)) {
       throw new RuntimeError('USAGE_BACKGROUND_CAP_EXCEEDED', this.automaticCapMessage(limit), 429);
     }
+  }
+
+  /** 次数名额在一个事务里核对并占用，并发派发也超不过上限。 */
+  private async claimTask(appId: string, chatId: string | undefined, ids: { taskId: string; slot: string }, request: TaskRequestV1) {
+    const actorId = request.actor.kind === 'channel' ? request.actor.id : undefined;
+    const caps = (await this.capsFor(appId, chatId, actorId)).filter(cap => cap.monthlyTasks !== undefined);
+    const claim = await this.repos.usage.claimTask({ appId, month: monthKey(this.now()), ...ids, chatId, actorId }, caps.map(cap => ({ scope: cap.scope, limit: cap.monthlyTasks! })), this.now());
+    if (!claim.claimed) {
+      const cap = caps.find(item => item.scope === claim.scope)!;
+      throw new RuntimeError('USAGE_CAP_EXCEEDED', this.refuse(cap, { ...await this.used(cap), tasks: claim.used }, ['tasks'], chatId, request), 429);
+    }
+    if (caps.length) this.alertLater({ appId, chatId, actorId }, ['tasks']);
   }
 
   /** Read-only early gate; admit still atomically claims the task allowance. */
@@ -393,67 +452,97 @@ export class UsageLedger {
   }
 
   /**
-   * 本月已用满时返回拒绝说明（群上限比 Bot 上限具体，先报群），没用满返回空。
-   * 群参与在判定前直接调用，其余经 admit。每次拒绝都在群里说明，见 explain。
+   * 本月已用满时返回拒绝说明，没用满返回空；依次查个人、群、机器人上限。没有请求人的调用（群参与判定前）只受群和机器人上限约束。
+   * countsTask 为 false 的内部任务不看次数。
    */
-  async refusal(appId: string, chatId?: string, request?: Pick<TaskRequestV1, 'namespace' | 'key'>): Promise<string | undefined> {
-    const since = usageMonthStart(this.now());
-    for (const cap of (await this.capsFor(appId, chatId)).sort((a, b) => a.scope === b.scope ? 0 : a.scope === 'group' ? -1 : 1)) {
-      const totals = await this.spent(cap.scope, cap.appId, cap.chatId, since);
-      if (totals.costUsd < cap.monthlyCostUsd) continue;
-      const reason = capRefusal(cap, totals.costUsd, unknownUsageNote(totals));
-      void this.explain(cap, chatId, reason, request).catch(error => this.options.log?.warn({ error, appId }, '用量上限说明发送失败'));
-      return reason;
+  async refusal(appId: string, chatId?: string, request?: Pick<TaskRequestV1, 'namespace' | 'key' | 'actor'>, countsTask = true): Promise<string | undefined> {
+    const actorId = request?.actor.kind === 'channel' ? request.actor.id : undefined;
+    for (const cap of await this.capsFor(appId, chatId, actorId)) {
+      const usage = await this.used(cap);
+      const exhausted = allMetrics.filter(metric => {
+        const limit = metrics[metric].limit(cap);
+        return limit !== undefined && metrics[metric].used(usage) >= limit && (metric !== 'tasks' || countsTask);
+      });
+      if (exhausted.length) return this.refuse(cap, usage, exhausted, chatId, request);
     }
     return undefined;
   }
 
+  private refuse(cap: UsageCap, usage: UsageCapUsage, exhausted: UsageCapMetric[], chatId: string | undefined, request?: Pick<TaskRequestV1, 'namespace' | 'key'>) {
+    const reason = capRefusal(cap, usage, exhausted);
+    void this.explain(cap, exhausted, chatId, reason, request).catch(error => this.options.log?.warn({ error, appId: cap.appId }, '用量上限说明发送失败'));
+    return reason;
+  }
+
   /**
-   * 群上限发到该群，Bot 上限发到这次被拒的群或私聊。每个上限每月第一次拒绝时发一条「已用满」通知；
-   * 之后定时任务（schedule / automation）每次被拒再说一次本次未执行，因为它本该在群里回报结果，其余请求由各自的入口说明。
+   * 通知发往哪里见 noticeTarget。每个上限的每个指标每月第一次拒绝时发一条「已用满」通知；
+   * 之后定时任务（schedule / automation）每次被拒再说一次本次未执行，因为它本该回报结果，其余请求由各自的入口说明。
    */
-  private async explain(cap: UsageCap, chatId: string | undefined, reason: string, request?: Pick<TaskRequestV1, 'namespace' | 'key'>) {
-    const target = cap.scope === 'group' ? cap.chatId : chatId;
-    if (!target?.startsWith('oc_') || !this.options.notify) return;
+  private async explain(cap: UsageCap, exhausted: UsageCapMetric[], chatId: string | undefined, reason: string, request?: Pick<TaskRequestV1, 'namespace' | 'key'>) {
+    const target = noticeTarget(cap, chatId);
+    if (!target || !this.options.notify) return;
     const month = monthKey(this.now());
-    if (await this.repos.usage.claimAlert(cap.scope, cap.appId, cap.chatId, month, usedUpThreshold)) {
-      try { await this.options.notify({ appId: cap.appId, chatId: target }, `用量提醒：${reason}`, alertKey(cap, month, usedUpThreshold)); }
+    const claimed: UsageCapMetric[] = [];
+    for (const metric of exhausted) if (await this.repos.usage.claimAlert(cap, month, metric, usedUpThreshold)) claimed.push(metric);
+    if (claimed.length) {
+      try { await this.options.notify(target, `用量提醒：${reason}`, alertKey(cap, month, claimed[0]!, usedUpThreshold)); }
       catch (error) {
-        await this.repos.usage.releaseAlert(cap.scope, cap.appId, cap.chatId, month, usedUpThreshold);
+        for (const metric of claimed) await this.repos.usage.releaseAlert(cap, month, metric, usedUpThreshold);
         throw error;
       }
       return;
     }
     if (request?.namespace === 'schedule' || request?.namespace === 'automation') {
-      await this.options.notify({ appId: cap.appId, chatId: target }, `定时任务本次未执行：${reason}`, `usage_blocked_${digestKey(request.key)}`);
+      await this.options.notify(target, `定时任务本次未执行：${reason}`, `usage_blocked_${digestKey([cap.scope, request.key])}`);
     }
   }
 
-  /** 用到上限的 75%、95% 各提醒一次：群上限发到该群，Bot 上限发到这次用量所在的群或私聊。 */
-  private async alert(entry: UsageLedgerEntry) {
-    if (!entry.appId || !entry.costUsd || isCapExcludedUsage(entry.usageRef) || !this.options.notify) return;
-    const now = this.now();
-    const month = monthKey(now);
-    for (const cap of await this.capsFor(entry.appId, entry.chatId)) {
-      const chatId = cap.scope === 'group' ? cap.chatId : entry.chatId;
-      if (!chatId?.startsWith('oc_')) continue;
-      const totals = await this.spent(cap.scope, cap.appId, cap.chatId, usageMonthStart(now));
-      const spent = totals.costUsd;
-      const claimed: number[] = [];
-      for (const threshold of usageAlertThresholds) {
-        if (spent >= cap.monthlyCostUsd * threshold / 100 && await this.repos.usage.claimAlert(cap.scope, cap.appId, cap.chatId, month, threshold)) claimed.push(threshold);
-      }
-      if (!claimed.length) continue;
-      const text = `用量提醒：${capLabel(cap.scope)}本月成本已用 ${usd(spent)}，达到月度上限 ${usd(cap.monthlyCostUsd)} 的 ${percent(spent, cap.monthlyCostUsd)}%。用满上限后新任务会被拒绝，正在执行的任务不受影响。${unknownUsageNote(totals)}`;
-      try { await this.options.notify({ appId: cap.appId, chatId }, text, alertKey(cap, month, claimed.at(-1)!)); }
-      catch (error) {
-        for (const threshold of claimed) await this.repos.usage.releaseAlert(cap.scope, cap.appId, cap.chatId, month, threshold);
-        throw error;
+  private alertLater(origin: { appId: string; chatId?: string; actorId?: string }, changed: UsageCapMetric[]) {
+    if (changed.length) void this.alert(origin, changed).catch(error => this.options.log?.warn({ error, appId: origin.appId }, '用量上限提醒发送失败'));
+  }
+
+  /** 每个指标用到上限的 75%、95% 各提醒一次。 */
+  private async alert(origin: { appId: string; chatId?: string; actorId?: string }, changed: UsageCapMetric[]) {
+    if (!this.options.notify) return;
+    const month = monthKey(this.now());
+    for (const cap of await this.capsFor(origin.appId, origin.chatId, origin.actorId)) {
+      const target = noticeTarget(cap, origin.chatId);
+      const watched = changed.filter(metric => metrics[metric].limit(cap) !== undefined);
+      if (!target || !watched.length) continue;
+      const usage = await this.used(cap);
+      for (const metric of watched) {
+        const { name, format } = metrics[metric];
+        const limit = metrics[metric].limit(cap)!, value = metrics[metric].used(usage);
+        const claimed: number[] = [];
+        for (const threshold of usageAlertThresholds) {
+          if (value >= limit * threshold / 100 && await this.repos.usage.claimAlert(cap, month, metric, threshold)) claimed.push(threshold);
+        }
+        if (!claimed.length) continue;
+        const note = metric === 'cost' ? unknownUsageNote(usage) : metric === 'tokens' ? unknownTokenNote(usage) : '';
+        const text = `用量提醒：${capLabel(cap.scope)}本月${name}已用 ${format(value)}，达到月度上限 ${format(limit)} 的 ${percent(value, limit)}%。用满上限后新任务会被拒绝，正在执行的任务不受影响。${note}`;
+        try { await this.options.notify(target, text, alertKey(cap, month, metric, claimed.at(-1)!)); }
+        catch (error) {
+          for (const threshold of claimed) await this.repos.usage.releaseAlert(cap, month, metric, threshold);
+          throw error;
+        }
       }
     }
   }
 
-  async summary(): Promise<{ month: UsageSummaryWindow; week: UsageSummaryWindow; caps: UsageCap[]; backgroundBudget: UsageBackgroundBudget }> {
+  /** 上限加上本月已用量和设置处要提示的问题。 */
+  private async capStatus(cap: UsageCap): Promise<UsageCapStatus> {
+    const used = await this.used(cap);
+    const warnings: string[] = [];
+    if (cap.monthlyCostUsd !== undefined) {
+      const recent = await this.repos.usage.totals({ since: new Date(this.now().getTime() - recentUsageMs).toISOString(), appId: cap.appId,
+        ...(cap.scope === 'group' ? { chatId: cap.chatId } : {}), ...(cap.scope === 'user' ? { actorId: cap.actorId } : {}), capCounted: true });
+      if (recent.entries > 0 && !recent.pricedEntries) warnings.push(unpricedCostCapWarning);
+    }
+    if (cap.monthlyTokens !== undefined && unknownTokenNote(used)) warnings.push(unknownTokenNote(used));
+    return { ...cap, used, warnings };
+  }
+
+  async summary(): Promise<{ month: UsageSummaryWindow; week: UsageSummaryWindow; caps: UsageCapStatus[]; backgroundBudget: UsageBackgroundBudget }> {
     const now = this.now();
     const window = async (since: Date): Promise<UsageSummaryWindow> => {
       const filter = { since: since.toISOString() };
@@ -461,7 +550,7 @@ export class UsageLedger {
         this.repos.usage.summarize('chatId', filter), this.repos.usage.summarize('actorId', filter), this.repos.usage.summarize('category', filter)]);
       return { since: filter.since, totals, bots, chats, actors, categories };
     };
-    return { month: await window(usageMonthStart(now)), week: await window(new Date(now.getTime() - 7 * 86_400_000)), caps: await this.repos.usage.listCaps(), backgroundBudget: { ...this.options.backgroundLimits, month: monthKey(now), usage: await this.repos.usage.backgroundTaskCounts(monthKey(now)) } };
+    return { month: await window(usageMonthStart(now)), week: await window(new Date(now.getTime() - 7 * 86_400_000)), caps: await Promise.all((await this.repos.usage.listCaps()).map(cap => this.capStatus(cap))), backgroundBudget: { ...this.options.backgroundLimits, month: monthKey(now), usage: await this.repos.usage.backgroundTaskCounts(monthKey(now)) } };
   }
 
   /** 用量明细：日趋势与按型号 / agent / 机器人 / 来源的分布，同一时间范围与筛选下各部分合计一致。 */
@@ -499,22 +588,44 @@ export class UsageLedger {
     return { own, subSteps };
   }
 
-  /** 飞书 /status 里的一行：当前 Bot 与当前群的本月用量和上限。 */
+  /** 飞书 /status 里的一行：当前 Bot 与当前群的本月用量和上限。群里看得到，所以不列个人上限。 */
   async describe(appId: string, chatId?: string): Promise<string> {
     const since = usageMonthStart(this.now());
     const caps = await this.capsFor(appId, chatId);
-    const part = async (scope: UsageCapScope) => {
-      const totals = await this.spent(scope, appId, chatId, since);
+    const part = async (scope: 'bot' | 'group') => {
+      const totals = await this.repos.usage.totals({ since: since.toISOString(), appId, ...(scope === 'group' ? { chatId } : {}), capCounted: true });
       const cap = caps.find(item => item.scope === scope);
       const estimated = totals.estimatedCostUsd > 0 ? `，含估算 ${usd(totals.estimatedCostUsd)}` : '';
-      const limit = cap ? `上限 ${usd(cap.monthlyCostUsd)}，已用 ${percent(totals.costUsd, cap.monthlyCostUsd)}%` : '未设上限';
+      const limit = cap?.monthlyCostUsd !== undefined ? `上限 ${usd(cap.monthlyCostUsd)}，已用 ${percent(totals.costUsd, cap.monthlyCostUsd)}%` : cap ? '未设金额上限' : '未设上限';
       const unknown = totals.unknownCostEntries ? `；另有 ${totals.unknownCostEntries} 次费用未知（${totals.unpriced} 次缺费率、${totals.unavailable} 次无用量），美元上限不覆盖这部分` : '';
-      return `${capLabel(scope)} ${usd(totals.costUsd)}（${limit}${estimated}）${unknown}`;
+      let others = '';
+      if (cap && (cap.monthlyTokens !== undefined || cap.monthlyTasks !== undefined)) {
+        const usage = await this.used(cap);
+        for (const metric of ['tokens', 'tasks'] as const) {
+          const max = metrics[metric].limit(cap);
+          if (max !== undefined) others += `；${metrics[metric].name} ${metrics[metric].format(metrics[metric].used(usage))}，上限 ${metrics[metric].format(max)}，已用 ${percent(metrics[metric].used(usage), max)}%`;
+        }
+        if (cap.monthlyTokens !== undefined && usage.unknownTokenEntries) others += `；有 ${usage.unknownTokenEntries} 次任务没有用量数据`;
+      }
+      return `${capLabel(scope)} ${usd(totals.costUsd)}（${limit}${estimated}）${unknown}${others}`;
     };
     return `**本月用量**：${[...(chatId ? [await part('group')] : []), await part('bot')].join(' · ')}`;
   }
 
+  /** 按范围合并指标后保存；一项都不剩时要求改用删除。 */
+  async setCap(input: UsageCapInput): Promise<UsageCapStatus> {
+    const target: UsageCapTarget = { scope: input.scope, appId: input.appId, ...(input.scope === 'group' ? { chatId: input.chatId } : {}), ...(input.scope === 'user' ? { actorId: input.actorId } : {}) };
+    const current = (await this.repos.usage.listCaps()).find(cap => cap.scope === target.scope && cap.appId === target.appId && cap.chatId === target.chatId && cap.actorId === target.actorId);
+    const next: Omit<UsageCap, 'updatedAt'> = { ...target };
+    for (const field of ['monthlyCostUsd', 'monthlyTokens', 'monthlyTasks'] as const) {
+      const value = input[field] === undefined ? current?.[field] : input[field];
+      if (value !== undefined && value !== null) next[field] = value;
+    }
+    if (next.monthlyCostUsd === undefined && next.monthlyTokens === undefined && next.monthlyTasks === undefined) {
+      throw new RuntimeError('USAGE_CAP_EMPTY', '金额、token、任务次数至少保留一项；要取消整个上限请删除它。', 400);
+    }
+    return this.capStatus(await this.repos.usage.setCap(next));
+  }
   listCaps() { return this.repos.usage.listCaps(); }
-  setCap(cap: Omit<UsageCap, 'updatedAt'>) { return this.repos.usage.setCap(cap); }
-  deleteCap(scope: UsageCapScope, appId: string, chatId?: string) { return this.repos.usage.deleteCap(scope, appId, chatId); }
+  deleteCap(target: UsageCapTarget) { return this.repos.usage.deleteCap(target); }
 }

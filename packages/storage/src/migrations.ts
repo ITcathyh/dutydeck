@@ -12,7 +12,7 @@ import { createBotConfigurationSchema } from './bot-configuration-migration.js'
 import { createCollaborationDutySchema, createCollaborationSchema } from './collaboration-migration.js'
 import { pruneScheduleEntityVersions } from './schedule-foundation.js'
 import { createCiWebhookAdmissionSchema, createCiWebhookSchema } from './ci-webhook.js'
-import { createUsageLedgerSchema, migrateUsagePricing } from './usage-ledger.js'
+import { createUsageLedgerSchema, migrateUsageCapMetrics, migrateUsagePricing } from './usage-ledger.js'
 import { createSessionInsightSchema } from './session-insight-migration.js'
 import { migrateLegacyDutyScenarios } from './scenario-legacy.js'
 import { retainedTerminalEvents, statusEvents } from './event-indexes.js'
@@ -690,7 +690,9 @@ export const migrations: Migration[] = [
   { version: 56, name: 'open_tasks_index', compatibleReaderVersion: 52, up(db) {
     if (!tableExistsForMigration(db, 'tasks')) return;
     db.exec(`CREATE INDEX ${openTasksIndex.name} ON tasks(status,session_id,created_at) WHERE ${openTasksIndex.where}`);
-  } }
+  } },
+  // 用量上限增加 token、任务次数与个人范围。旧代码读不了只设次数或 token 的行，不能声明兼容旧读者。
+  { version: 57, name: 'usage_cap_metrics', up: migrateUsageCapMetrics }
 ]
 
 export const latestSchemaVersion = migrations.at(-1)!.version

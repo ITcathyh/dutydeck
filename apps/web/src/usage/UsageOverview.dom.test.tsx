@@ -12,7 +12,8 @@ const window = (costUsd: number, since: string) => ({
   since, totals: totals({ entries: 2, costUsd, estimatedCostUsd: 0.2, inputTokens: 1000, outputTokens: 50 }),
   bots: [row({ appId: 'cli_a', costUsd })], chats: [row({ appId: 'cli_a', chatId: 'oc_1', costUsd })], actors: [row({ actorId: 'ou_1', costUsd })], categories: [row({ category: 'proactive', costUsd })]
 });
-const summary: UsageSummary = { backgroundBudget: { month: '2026-09', usage: [] }, month: window(3, '2026-08-31T16:00:00.000Z'), week: window(1.2, '2026-09-18T00:00:00.000Z'), caps: [{ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyCostUsd: 4, updatedAt: '2026-09-25T00:00:00Z' }] };
+const status = (patch: Partial<UsageSummary['caps'][number]['used']> = {}, warnings: string[] = []) => ({ used: { costUsd: 0, tokens: 0, tasks: 0, unknownCostEntries: 0, unpriced: 0, unavailable: 0, unknownTokenEntries: 0, partialTokenEntries: 0, ...patch }, warnings });
+const summary: UsageSummary = { backgroundBudget: { month: '2026-09', usage: [] }, month: window(3, '2026-08-31T16:00:00.000Z'), week: window(1.2, '2026-09-18T00:00:00.000Z'), caps: [{ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyCostUsd: 4, updatedAt: '2026-09-25T00:00:00Z', ...status({ costUsd: 3 }) }] };
 const bots = [{ configured: true, appId: 'cli_a', name: '值班 Bot', tabLabel: '值班 Bot', setupComplete: true }] as LarkBotConfig[];
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -39,7 +40,7 @@ describe('usage overview', () => {
     expect(await within(screen.getByRole('region', { name: '按群' })).findByText('研发群 · 值班 Bot')).toBeTruthy();
     expect(within(screen.getByRole('region', { name: '按触发人' })).getByText('ou_1')).toBeTruthy();
     expect(within(screen.getByRole('region', { name: '按来源' })).getByText('主动介入')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: '月度成本上限' })).getByText('本月 $3.00 / 上限 $4.00（75%）')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '月度用量上限' })).getByText('本月 $3.00 / 上限 $4.00（75%）')).toBeTruthy();
 
     await user.click(screen.getByRole('tab', { name: '近 7 天' }));
     expect(within(screen.getByRole('region', { name: '按机器人' })).getByText(/\$1\.20（含估算 \$0\.20）/)).toBeTruthy();
@@ -49,22 +50,22 @@ describe('usage overview', () => {
     const month = window(3, '2026-08-31T16:00:00.000Z');
     month.bots = [row({ appId: 'cli_a', costUsd: 3, capExcludedCostUsd: 1 })];
     month.chats = [row({ appId: 'cli_a', chatId: 'oc_1', costUsd: 3, capExcludedCostUsd: 1 })];
-    vi.spyOn(api, 'usageSummary').mockResolvedValue({ ...summary, month });
+    vi.spyOn(api, 'usageSummary').mockResolvedValue({ ...summary, month, caps: [{ ...summary.caps[0]!, ...status({ costUsd: 2 }) }] });
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
     mount();
     const byBot = await screen.findByRole('region', { name: '按机器人' });
     expect(within(byBot).getByText(/其中 \$1\.00 为终端模式 Codex 估算，不计入上限/)).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: '月度成本上限' })).getByText('本月 $2.00 / 上限 $4.00（50%）')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '月度用量上限' })).getByText('本月 $2.00 / 上限 $4.00（50%）')).toBeTruthy();
   });
 
   it('saves and deletes caps, then refreshes the summary', async () => {
     const read = vi.spyOn(api, 'usageSummary').mockResolvedValue(summary);
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    const save = vi.spyOn(api, 'setUsageCap').mockResolvedValue({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 20, updatedAt: '2026-09-25T00:00:00Z' });
+    const save = vi.spyOn(api, 'setUsageCap').mockResolvedValue({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 20, updatedAt: '2026-09-25T00:00:00Z', ...status() });
     const remove = vi.spyOn(api, 'deleteUsageCap').mockResolvedValue({ deleted: true });
     const user = userEvent.setup({ delay: null });
     mount();
-    const caps = await screen.findByRole('region', { name: '月度成本上限' });
+    const caps = await screen.findByRole('region', { name: '月度用量上限' });
     const submit = within(caps).getByRole('button', { name: '保存上限' }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     await user.type(within(caps).getByLabelText('每月上限（美元）'), '20');
@@ -127,13 +128,13 @@ describe('usage overview', () => {
     const save = vi.spyOn(api, 'setUsageCap').mockImplementation(async input => {
       calls += 1;
       if (calls === 1) await new Promise<void>(done => { finish = done; });
-      const cap = { ...input, updatedAt: '2026-09-25T00:00:00Z' };
+      const cap = { ...input, monthlyCostUsd: input.monthlyCostUsd!, monthlyTokens: undefined, monthlyTasks: undefined, updatedAt: '2026-09-25T00:00:00Z', ...status() };
       current = { ...current, caps: [cap] };
       return cap;
     });
     const user = userEvent.setup({ delay: null });
     mount();
-    const caps = await screen.findByRole('region', { name: '月度成本上限' });
+    const caps = await screen.findByRole('region', { name: '月度用量上限' });
     const input = within(caps).getByLabelText('每月上限（美元）');
     await user.type(input, '20');
     await user.click(within(caps).getByRole('button', { name: '保存上限' }));
@@ -156,17 +157,58 @@ describe('usage overview', () => {
     const save = vi.spyOn(api, 'setUsageCap').mockImplementation(() => new Promise(done => { finish = done; }));
     const user = userEvent.setup({ delay: null });
     mount();
-    const caps = await screen.findByRole('region', { name: '月度成本上限' });
+    const caps = await screen.findByRole('region', { name: '月度用量上限' });
     const input = within(caps).getByLabelText('每月上限（美元）');
     await user.type(input, '20');
     await user.click(within(caps).getByRole('button', { name: '保存上限' }));
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
     await user.click(within(caps).getByRole('button', { name: '修改' }));
     expect((input as HTMLInputElement).value).toBe('4');
-    finish({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 20, updatedAt: '2026-09-25T00:00:00Z' });
+    finish({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 20, updatedAt: '2026-09-25T00:00:00Z', ...status() });
     await screen.findByRole('button', { name: '保存上限' });
     expect((input as HTMLInputElement).value).toBe('4');
     expect((within(caps).getByLabelText('范围') as HTMLSelectElement).value).toBe('group');
+  });
+});
+
+describe('usage caps with tokens, tasks and people', () => {
+  const person = { scope: 'user' as const, appId: 'cli_a', actorId: 'ou_1', monthlyCostUsd: 4, monthlyTokens: 10_000, monthlyTasks: 5, updatedAt: '2026-09-25T00:00:00Z',
+    ...status({ costUsd: 1, tokens: 1200, tasks: 3 }, ['金额上限目前拦不住这些型号，建议改设次数或 token。']) };
+  const open = async (caps: UsageSummary['caps']) => {
+    vi.spyOn(api, 'usageSummary').mockResolvedValue({ ...summary, caps });
+    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
+    const save = vi.spyOn(api, 'setUsageCap').mockResolvedValue(person);
+    const user = userEvent.setup({ delay: null });
+    mount();
+    return { save, user, region: await screen.findByRole('region', { name: '月度用量上限' }) };
+  };
+
+  it('shows each configured metric of a person and the warning next to it', async () => {
+    const { region } = await open([person]);
+    expect(within(region).getByText('成员 ou_1 · 值班 Bot')).toBeTruthy();
+    expect(within(region).getByText('本月 $1.00 / 上限 $4.00（25%）')).toBeTruthy();
+    expect(within(region).getByText('token 1,200 / 上限 10,000（12%）')).toBeTruthy();
+    expect(within(region).getByText('任务 3 次 / 上限 5 次（60%）')).toBeTruthy();
+    expect(within(region).getByText('金额上限目前拦不住这些型号，建议改设次数或 token。')).toBeTruthy();
+  });
+
+  it('adds a task cap for one person, sending only the filled metric', async () => {
+    const { save, user, region } = await open([]);
+    await user.selectOptions(within(region).getByLabelText('范围'), 'user');
+    await user.type(within(region).getByLabelText('每月任务次数上限'), '8');
+    const submit = within(region).getByRole('button', { name: '保存上限' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await user.type(within(region).getByLabelText(/成员 open_id/), 'ou_9');
+    await user.click(submit);
+    expect(save).toHaveBeenCalledWith({ scope: 'user', appId: 'cli_a', actorId: 'ou_9', monthlyTasks: 8 });
+  });
+
+  it('clears a metric emptied while editing that cap', async () => {
+    const { save, user, region } = await open([person]);
+    await user.click(within(region).getByRole('button', { name: '修改' }));
+    await user.clear(within(region).getByLabelText('每月上限（美元）'));
+    await user.click(within(region).getByRole('button', { name: '保存上限' }));
+    expect(save).toHaveBeenCalledWith({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyCostUsd: null, monthlyTokens: 10_000, monthlyTasks: 5 });
   });
 });
 

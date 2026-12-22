@@ -1101,7 +1101,7 @@ describe('storage migrations', () => {
       const usage = createUsageLedgerRepository(db)
       expect(await usage.totals({ appId: 'app-v27', chatId: 'chat-v27' })).toMatchObject({ entries: 1, costUsd: 0.5, inputTokens: 100, outputTokens: 10 })
       expect(await usage.hasUsageRef('session-v27', 'request-v27')).toBe(true)
-      expect(await usage.claimAlert('group', 'app-v27', 'chat-v27', '2026-09', 75)).toBe(false)
+      expect(await usage.claimAlert({ scope: 'group', appId: 'app-v27', chatId: 'chat-v27' }, '2026-09', 'cost', 75)).toBe(false)
     } finally { db.close() }
   })
 

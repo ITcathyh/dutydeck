@@ -20,7 +20,16 @@ it('returns known costs, unknown coverage and automatic allowances through the o
     expect(result.json()).toMatchObject({ month: { totals: { costUsd: 0, unpriced: 1, unknownCostEntries: 1, pricedEntries: 0, costCoverage: 0 } }, backgroundBudget: { month: '2026-09', bots: { cli_a: 10 }, usage: [{ appId: 'cli_a', tasks: 1 }] } });
     const cap = await app.inject({ method: 'PUT', url: '/api/usage/caps', payload: { scope: 'bot', appId: 'cli_a', monthlyCostUsd: 5 } });
     expect(cap.statusCode).toBe(200);
-    expect(cap.json()).toMatchObject({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 5 });
+    expect(cap.json()).toMatchObject({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 5, warnings: ['金额上限目前拦不住这些型号，建议改设次数或 token。'] });
+    const put = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url: '/api/usage/caps', payload });
+    const person = { scope: 'user', appId: 'cli_a', actorId: 'ou_1' };
+    expect((await put({ ...person, monthlyTasks: 3, monthlyTokens: 1000 })).json()).toMatchObject({ ...person, monthlyTasks: 3, monthlyTokens: 1000, used: { tasks: 0, tokens: 0 } });
+    expect((await put({ ...person, monthlyTokens: null })).json()).not.toHaveProperty('monthlyTokens');
+    for (const payload of [{ ...person, monthlyTasks: null }, { ...person, actorId: 'somebody', monthlyTasks: 1 }, { ...person, monthlyTasks: 1.5 }, { ...person, monthlyTasks: 0 }, { scope: 'group', appId: 'cli_a', actorId: 'ou_1', monthlyTasks: 1 }]) {
+      expect((await put(payload)).statusCode, JSON.stringify(payload)).toBeGreaterThanOrEqual(400);
+    }
+    expect((await app.inject({ method: 'DELETE', url: '/api/usage/caps?scope=user&appId=cli_a&actorId=ou_1' })).json()).toEqual({ deleted: true });
+    expect((await app.inject('/api/usage/summary')).json().caps).toMatchObject([{ scope: 'bot' }]);
   } finally { await app.close(); repos.close(); }
 });
 

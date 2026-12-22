@@ -16,9 +16,15 @@ export interface UsageRouteOptions {
 const appId = z.string().trim().min(1).max(128);
 const botTarget = { scope: z.literal('bot'), appId };
 const groupTarget = { scope: z.literal('group'), appId, chatId: z.string().trim().regex(/^oc_/, '群 ID 以 oc_ 开头').max(128) };
-const monthlyCostUsd = z.number().positive().max(1_000_000);
-const capTarget = z.discriminatedUnion('scope', [z.object(botTarget).strict(), z.object(groupTarget).strict()]);
-const capBody = z.discriminatedUnion('scope', [z.object({ ...botTarget, monthlyCostUsd }).strict(), z.object({ ...groupTarget, monthlyCostUsd }).strict()]);
+const userTarget = { scope: z.literal('user'), appId, actorId: z.string().trim().regex(/^ou_/, '成员 ID 以 ou_ 开头').max(128) };
+// 没给的指标保持原值，null 清除。
+const limits = {
+  monthlyCostUsd: z.number().positive().max(1_000_000).nullable().optional(),
+  monthlyTokens: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+  monthlyTasks: z.number().int().positive().max(1_000_000_000).nullable().optional()
+};
+const capTarget = z.discriminatedUnion('scope', [z.object(botTarget).strict(), z.object(groupTarget).strict(), z.object(userTarget).strict()]);
+const capBody = z.discriminatedUnion('scope', [z.object({ ...botTarget, ...limits }).strict(), z.object({ ...groupTarget, ...limits }).strict(), z.object({ ...userTarget, ...limits }).strict()]);
 
 const day = z.string().trim().max(10).optional();
 const text = z.string().trim().min(1).max(256).optional();
@@ -48,14 +54,12 @@ export function registerUsageRoutes(app: FastifyInstance, options: UsageRouteOpt
 
   app.put('/api/usage/caps', async request => {
     await authorize(request);
-    const { monthlyCostUsd, ...target } = capBody.parse(request.body);
-    return options.ledger.setCap({ ...target, monthlyCostUsd });
+    return options.ledger.setCap(capBody.parse(request.body));
   });
 
   app.delete('/api/usage/caps', async request => {
     await authorize(request);
-    const target = capTarget.parse(request.query);
-    return { deleted: await options.ledger.deleteCap(target.scope, target.appId, target.scope === 'group' ? target.chatId : undefined) };
+    return { deleted: await options.ledger.deleteCap(capTarget.parse(request.query)) };
   });
 
   app.get<{ Params: { id: string } }>('/api/sessions/:id/usage', async request => {

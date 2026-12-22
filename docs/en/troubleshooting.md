@@ -12,7 +12,7 @@ If Lark history cannot be read, follow the message to check bot membership, visi
 - **The high-risk command pattern matches raw text; it is not a sandbox.** Quoting, backslashes, path prefixes or subshells (e.g. `"rm" -rf`, `\rm`, `/bin/rm`, `$(rm …)`, `git 'push'`) may get past it, and so does an option in between such as `git -C . push`. It narrows exposure, like credential protection.
 - Cursor terminal sessions with raw-screen output only may show an answer in playback but still be recorded as failed because normalized final text is unavailable.
 - The verification gate only applies to Lark tasks and needs a command configured.
-- Traex terminal mode reports no usage; Codex terminal mode records per-turn tokens and estimated cost but is not yet counted against caps. Caps don't apply to either; cost figures are estimates.
+- Traex terminal mode reports no usage; Codex terminal mode records per-turn tokens and estimated cost; its tokens count against token caps, its cost does not yet. Dollar caps don't apply to either, so use a task count cap; cost figures are estimates.
 - Plain token trigger auth has no timestamp or nonce and relies on HTTPS or an internal network; HMAC-signed requests carry a timestamp and a one-time nonce (see Plugins → Security).
 - Draft pages are hidden unless "experimental features" is turned on.
 

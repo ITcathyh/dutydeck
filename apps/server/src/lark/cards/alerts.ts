@@ -54,7 +54,10 @@ const larkPreDispatchErrors = new Set([
   '上下文读取超时或失败，Agent 尚未执行。请稍后重新发送请求。'
 ]);
 // Variable fields in these host notices are limited to amounts and counts.
-const usageRefusal = /^本(?:群|机器人)本月成本已达上限 \$\d+\.\d{2}（已用 \$\d+\.\d{2}），新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。(?:注意：部分用量未知，上限可能不准（\d+ 次任务的费用未知：\d+ 次缺单价、\d+ 次无用量数据，未计入已用金额）。)?$/u;
+// 用正则字面量的 source 拼接：打包产物不允许标签模板里出现中文。
+const usageItem = /(?:成本已达上限 \$\d+\.\d{2}（已用 \$\d+\.\d{2}）|token 用量已达上限 [\d,]+（已用 [\d,]+）|任务次数已达上限 [\d,]+ 次（已用 [\d,]+ 次）)/.source;
+const usageRefusalTail = /新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。(?:注意：部分用量未知，上限可能不准（\d+ 次任务的费用未知：\d+ 次缺单价、\d+ 次无用量数据，未计入已用金额）。)?(?:注意：(?:有 \d+ 次任务没有用量数据|有 \d+ 次任务只读到部分 token)(?:，有 \d+ 次任务只读到部分 token)?，token 上限只按读到的数量计算，可能偏低。)?/.source;
+const usageRefusal = new RegExp(`^(?:本群|本机器人|你在本机器人)本月${usageItem}(?:，${usageItem})*，${usageRefusalTail}$`, 'u');
 const backgroundUsageRefusal = /^本机器人本月自动任务已达 \d+ 次上限，新的后台、主动介入和定时任务暂停。显式请求与在途任务不受影响；安装管理员可调整自动任务月度次数配置。$/u;
 
 export function larkGroupErrorReason({ code, message, timeoutMinutes }: { code?: unknown; message?: unknown; timeoutMinutes?: unknown }): string {

@@ -1270,3 +1270,14 @@ it('publishes only allowlisted facts from successful serialized updates on the s
     expect(onPublishedProgress).toHaveBeenCalledTimes(3);
   } finally { client.close(); }
 });
+
+it('sends a direct text to one person by open id', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ code: 0, tenant_access_token: 'token', expire: 7200 }), { status: 200 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ code: 0, data: { message_id: 'om_direct' } }), { status: 200 }));
+  const service = createLarkCardService({ LARK_APP_ID: 'cli_direct', LARK_API_QPS: '10000', LARK_APP_SECRET: 'secret_test' }, fetcher as typeof fetch);
+  await service.sendDirectText({ openId: 'ou_person', text: '用量提醒', idempotencyKey: 'usage_alert_1' });
+  const [url, init] = fetcher.mock.calls.at(-1)!;
+  expect(String(url)).toContain('/open-apis/im/v1/messages?receive_id_type=open_id');
+  expect(JSON.parse(String(init!.body))).toEqual({ receive_id: 'ou_person', msg_type: 'text', content: JSON.stringify({ text: '用量提醒' }), uuid: 'usage_alert_1' });
+});

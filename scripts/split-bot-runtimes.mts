@@ -16,7 +16,7 @@ const MARKER = 'dutydeck.bot_process_migration';
 const sharedTables = new Set(['schema_migrations', 'agent_configs', 'machines', 'projects', 'execution_authority', 'configuration_authority']);
 const sessionTables = new Set(['sessions', 'tasks', 'events', 'tool_calls', 'permission_requests', 'errors', 'channel_mappings', 'task_requests', 'task_attempts', 'task_queue_actions', 'driver_resources', 'recovery_decisions']);
 const botTables = new Set(['channel_bot_policies', 'group_bindings', 'remote_chat_facts', 'remote_identity_facts', 'role_assignments', 'full_trust_confirmations', 'configuration_changes', 'configuration_versions']);
-const appTables = new Set(['collaboration_scopes', 'collaboration_settings', 'collaboration_observations', 'collaboration_bootstraps', 'collaboration_decisions', 'collaboration_feedbacks', 'usage_ledger', 'usage_background_admissions']);
+const appTables = new Set(['collaboration_scopes', 'collaboration_settings', 'collaboration_observations', 'collaboration_bootstraps', 'collaboration_decisions', 'collaboration_feedbacks', 'usage_ledger', 'usage_background_admissions', 'usage_task_admissions']);
 const entityTables: Record<string, string> = { channel_bot: 'channel_bots', secret_ref: 'secret_refs', channel_bot_policy: 'channel_bot_policies', group_binding: 'group_bindings', remote_chat_fact: 'remote_chat_facts', remote_identity_fact: 'remote_identity_facts', role_assignment: 'role_assignments' };
 const q = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const parse = (value: string): any => { try { return JSON.parse(value); } catch { return undefined; } };

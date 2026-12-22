@@ -2,6 +2,7 @@ import '../../../../tests/support/wait-for-defaults.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import type { Session, TaskRequestV1 } from '@dutydeck/shared';
+import { larkGroupErrorReason } from '../lark/cards/alerts.js';
 import { classifyUsage, usageScopeOf, cumulativeDelta, defaultUsagePricing, estimateCostUsd, measureUsage, parseUsagePricing, resolveUsageRange, UsageLedger, withExtraPricing, type UsageLedgerOptions } from './ledger.js';
 
 const at = '2026-09-25T00:00:00.000Z';
@@ -744,4 +745,140 @@ it('reuses unfiltered distributions and keeps date-range choices when selected f
     expect(empty.options).toEqual(full.options);
     expect(choices).toHaveBeenCalledTimes(1);
   } finally { h.repos.close(); }
+});
+
+describe('token, task and personal caps', () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const person = (id: string) => ({ kind: 'channel' as const, id, appId: 'cli_a' });
+  const ask = (key: string, id = 'ou_1') => request({ key: `lark:cli_a:${key}:1`, actor: person(id) });
+  const requests = { t: ask('t'), u2: ask('u2', 'ou_2') };
+  const tail = '新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。';
+
+  it('counts input, cache writes and output toward a token cap, leaves cache reads out and reports turns without usage', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    await h.ledger.setCap({ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyTokens: 1000 });
+    await h.ledger.record(group, { taskId: 't', attemptId: 'blind' });
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a1' }, { usageRef: 'a1', breakdown: { inputTokens: 500, cachedWriteTokens: 100, outputTokens: 199, cachedReadTokens: 50_000 } });
+    await settle();
+    await expect(h.ledger.admit(group, ask('om_1'))).resolves.toBeUndefined();
+    expect(h.notify.mock.calls.map(call => call[1])).toEqual([
+      '用量提醒：本群本月token 用量已用 799，达到月度上限 1,000 的 79%。用满上限后新任务会被拒绝，正在执行的任务不受影响。注意：有 1 次任务没有用量数据，token 上限只按读到的数量计算，可能偏低。'
+    ]);
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a2' }, { usageRef: 'a2', breakdown: { inputTokens: 201 } });
+    await settle();
+    const refused = `本群本月token 用量已达上限 1,000（已用 1,000），${tail}注意：有 1 次任务没有用量数据，有 1 次任务只读到部分 token，token 上限只按读到的数量计算，可能偏低。`;
+    await expect(h.ledger.admit(group, ask('om_2'))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED', message: refused });
+    // 群里的失败卡片原样展示这类说明。
+    expect(larkGroupErrorReason({ message: refused })).toBe(refused);
+    h.repos.close();
+  });
+
+  it('counts dispatched root tasks only, never exceeds the cap under concurrent dispatch and alerts tasks on their own', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 1, monthlyTasks: 4 });
+    // 子步骤与内部任务不占次数。
+    await h.ledger.admit({ ...group, source: 'work_item' }, request({ namespace: 'work_item', key: 'step' }));
+    await h.ledger.admit(session('ses_judge', 'lark-decision', 'cli_a:oc_1:decision'), request({ key: 'judge', actor: person('ou_1') }));
+    const results = await Promise.allSettled(Array.from({ length: 10 }, (_, index) => h.ledger.admit(group, ask(`om_${index}`))));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(4);
+    const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
+    const full = `本机器人本月任务次数已达上限 4 次（已用 4 次），${tail}`;
+    expect(rejected.reason).toMatchObject({ code: 'USAGE_CAP_EXCEEDED', message: full });
+    expect(larkGroupErrorReason({ message: full })).toBe(full);
+    // 同一条消息换会话或重试（turn 变了）不另计次，次数用满也放行。
+    const first = results.findIndex(result => result.status === 'fulfilled');
+    await expect(h.ledger.admit(group, request({ key: `lark:cli_a:om_${first}:2`, actor: person('ou_1') }))).resolves.toBeUndefined();
+    expect((await h.ledger.summary()).caps[0]!.used.tasks).toBe(4);
+    // 次数用满只拦计次的任务，内部任务（如回复润色）仍可执行。
+    await expect(h.ledger.admit(session('ses_polish', 'lark-reply-polish', 'cli_a:oc_1:polish'), request({ key: 'polish', actor: person('ou_1') }))).resolves.toBeUndefined();
+    await settle();
+    const texts = () => h.notify.mock.calls.map(call => String(call[1]));
+    expect(texts().filter(text => text.includes('任务次数已用'))).toHaveLength(1);
+    expect(texts().filter(text => text.startsWith(`用量提醒：${full}`))).toHaveLength(1);
+    // 同一上限的金额指标另外提醒，也另外发一次用满通知。
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a1' }, { usageRef: 'a1', cost: { amount: 1.5 } });
+    await settle();
+    expect(texts().filter(text => text.includes('本月成本已用 $1.50'))).toHaveLength(1);
+    await expect(h.ledger.admit(group, ask('om_more'))).rejects.toMatchObject({ message: `本机器人本月成本已达上限 $1.00（已用 $1.50），任务次数已达上限 4 次（已用 4 次），${tail}` });
+    await settle();
+    expect(texts().filter(text => text.startsWith('用量提醒：本机器人本月成本已达上限'))).toHaveLength(1);
+    h.repos.close();
+  });
+
+  it('limits one person without blocking others or unattributed runs, and keeps their numbers out of the group', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    await h.ledger.setCap({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyTasks: 1 });
+    await h.ledger.setCap({ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyTasks: 3 });
+    await h.ledger.admit(group, ask('om_1'));
+    const mine = `你在本机器人本月任务次数已达上限 1 次（已用 1 次），${tail}`;
+    await expect(h.ledger.admit(group, ask('om_2'))).rejects.toMatchObject({ message: mine });
+    expect(larkGroupErrorReason({ message: mine })).toBe(mine);
+    // 定时任务按创建人归属。
+    await expect(h.ledger.admit(group, request({ namespace: 'schedule', key: 'session-automation:schedule:occ_1', actor: person('ou_1') }))).rejects.toMatchObject({ message: mine });
+    await settle();
+    // 提醒、用满通知、定时任务未执行都只私信本人。
+    expect(h.notify.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const call of h.notify.mock.calls) expect(call[0]).toEqual({ appId: 'cli_a', openId: 'ou_1' });
+    // 别人、没有请求人的任务只受群和机器人上限约束。
+    await h.ledger.admit(group, ask('om_3', 'ou_2'));
+    await h.ledger.admit(group, request({ key: 'lark:cli_a:om_4:1' }));
+    expect(await h.ledger.refusal('cli_a', 'oc_1')).toContain('本群本月任务次数已达上限 3 次');
+    // 个人和群同时用满时先报个人。
+    await expect(h.ledger.admit(group, ask('om_5'))).rejects.toMatchObject({ message: mine });
+    await expect(h.ledger.admit(group, ask('om_6', 'ou_2'))).rejects.toMatchObject({ message: expect.stringContaining('本群本月任务次数已达上限 3 次') });
+    h.repos.close();
+  });
+
+  it('sums a person\'s money and tokens across chats', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    const direct = session('ses_dm', 'lark', 'cli_a:oc_dm:p2p');
+    await h.repos.sessions.save(direct);
+    await h.ledger.setCap({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyCostUsd: 1 });
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a1' }, { usageRef: 'a1', cost: { amount: 0.6 } });
+    await h.ledger.record(direct, { taskId: 't', attemptId: 'a2' }, { usageRef: 'a2', cost: { amount: 0.6 } });
+    await h.ledger.record(group, { taskId: 'u2', attemptId: 'b1' }, { usageRef: 'b1', cost: { amount: 5 } });
+    await expect(h.ledger.admit(direct, ask('om_1'))).rejects.toMatchObject({ message: `你在本机器人本月成本已达上限 $1.00（已用 $1.20），${tail}` });
+    await expect(h.ledger.admit(group, ask('om_2', 'ou_2'))).resolves.toBeUndefined();
+    h.repos.close();
+  });
+
+  it('starts over on the first day of the next local month', async () => {
+    let now = new Date('2026-09-30T23:59:59');
+    const h = harness({ requests, now: () => now });
+    await h.repos.sessions.save(group);
+    await h.ledger.setCap({ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyTasks: 1, monthlyTokens: 100 });
+    await h.ledger.admit(group, ask('om_1'));
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a1' }, { usageRef: 'a1', breakdown: { inputTokens: 100 } });
+    await expect(h.ledger.admit(group, ask('om_2'))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
+    now = new Date('2026-10-01T00:00:00');
+    await expect(h.ledger.admit(group, ask('om_3'))).resolves.toBeUndefined();
+    h.repos.close();
+  });
+
+  it('keeps omitted metrics, clears null ones and warns where a money cap cannot bite', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    const target = { scope: 'group' as const, appId: 'cli_a', chatId: 'oc_1' };
+    expect((await h.ledger.setCap({ ...target, monthlyCostUsd: 5 })).warnings).toEqual([]);
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a1' }, { usageRef: 'a1', breakdown: { inputTokens: 10, outputTokens: 1 } });
+    expect((await h.ledger.setCap({ ...target, monthlyTasks: 3 }))).toMatchObject({ monthlyCostUsd: 5, monthlyTasks: 3, used: { tokens: 11 },
+      warnings: ['金额上限目前拦不住这些型号，建议改设次数或 token。'] });
+    const cleared = await h.ledger.setCap({ ...target, monthlyCostUsd: null });
+    expect(cleared).toMatchObject({ monthlyTasks: 3, warnings: [] });
+    expect(cleared.monthlyCostUsd).toBeUndefined();
+    await expect(h.ledger.setCap({ ...target, monthlyTasks: null })).rejects.toMatchObject({ code: 'USAGE_CAP_EMPTY' });
+    await expect(h.ledger.setCap({ scope: 'bot', appId: 'cli_a' })).rejects.toMatchObject({ code: 'USAGE_CAP_EMPTY' });
+    // 有任何一条已计价的近期记录就不再提示。
+    await h.ledger.record(group, { taskId: 't', attemptId: 'a2' }, { usageRef: 'a2', cost: { amount: 0.1 } });
+    expect((await h.ledger.setCap({ ...target, monthlyCostUsd: 5 })).warnings).toEqual([]);
+    await h.ledger.record(group, { taskId: 't', attemptId: 'blind' });
+    expect((await h.ledger.setCap({ ...target, monthlyTokens: 100 })).warnings).toEqual(['注意：有 2 次任务没有用量数据，token 上限只按读到的数量计算，可能偏低。']);
+    expect((await h.ledger.summary()).caps).toEqual([expect.objectContaining({ monthlyTokens: 100, used: expect.objectContaining({ unknownTokenEntries: 2 }) })]);
+    expect(await h.ledger.describe('cli_a', 'oc_1')).toContain('；token 用量 11，上限 100，已用 11%；任务次数 0 次，上限 3 次，已用 0%；有 2 次任务没有用量数据');
+    h.repos.close();
+  });
 });

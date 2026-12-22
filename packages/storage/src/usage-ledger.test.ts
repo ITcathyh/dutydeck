@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { codexTerminalUsageRefPrefix, usageUnknownModel, type UsageLedgerEntry } from '@dutydeck/shared';
 import { createRepositories } from './index.js';
+import { createUsageLedgerSchema } from './usage-ledger.js';
 
 const entry = (patch: Partial<UsageLedgerEntry>): UsageLedgerEntry => ({
   id: `usage_${patch.attemptId ?? 'a1'}`, recordedAt: '2026-09-10T00:00:00.000Z', appId: 'cli_a', chatId: 'oc_1', sessionId: 'ses_1', taskId: 'task_1', attemptId: 'a1',
@@ -197,13 +198,19 @@ describe('usage ledger repository', () => {
         { scope: 'bot', appId: 'cli_a', monthlyCostUsd: 10 },
         { scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyCostUsd: 3 }
       ]);
-      expect(await repos.usage.claimAlert('group', 'cli_a', 'oc_1', '2026-09', 75)).toBe(true);
-      expect(await repos.usage.claimAlert('group', 'cli_a', 'oc_1', '2026-09', 75)).toBe(false);
-      expect(await repos.usage.claimAlert('group', 'cli_a', 'oc_1', '2026-10', 75)).toBe(true);
-      await repos.usage.releaseAlert('group', 'cli_a', 'oc_1', '2026-09', 75);
-      expect(await repos.usage.claimAlert('group', 'cli_a', 'oc_1', '2026-09', 75)).toBe(true);
-      expect(await repos.usage.deleteCap('group', 'cli_a', 'oc_1')).toBe(true);
-      expect(await repos.usage.deleteCap('group', 'cli_a', 'oc_1')).toBe(false);
+      const chat = { scope: 'group' as const, appId: 'cli_a', chatId: 'oc_1' };
+      expect(await repos.usage.claimAlert(chat, '2026-09', 'cost', 75)).toBe(true);
+      expect(await repos.usage.claimAlert(chat, '2026-09', 'cost', 75)).toBe(false);
+      expect(await repos.usage.claimAlert(chat, '2026-10', 'cost', 75)).toBe(true);
+      // 同一上限的另一个指标、另一个人各认各的。
+      expect(await repos.usage.claimAlert(chat, '2026-09', 'tasks', 75)).toBe(true);
+      expect(await repos.usage.claimAlert({ scope: 'user', appId: 'cli_a', actorId: 'ou_1' }, '2026-09', 'cost', 75)).toBe(true);
+      expect(await repos.usage.claimAlert({ scope: 'user', appId: 'cli_a', actorId: 'ou_2' }, '2026-09', 'cost', 75)).toBe(true);
+      await repos.usage.releaseAlert(chat, '2026-09', 'cost', 75);
+      expect(await repos.usage.claimAlert(chat, '2026-09', 'cost', 75)).toBe(true);
+      expect(await repos.usage.claimAlert(chat, '2026-09', 'tasks', 75)).toBe(false);
+      expect(await repos.usage.deleteCap(chat)).toBe(true);
+      expect(await repos.usage.deleteCap(chat)).toBe(false);
       expect(await repos.usage.listCaps()).toHaveLength(1);
     } finally { repos.close(); }
   });
@@ -306,4 +313,98 @@ it('distinct options match aggregate keys, preserve unknown models and see anoth
     expect(await reader.usage.listOptions(range)).toEqual({ models: ['model-a', 'model-b', null], agentIds: ['claude', 'codex'], appIds: ['cli_a'], origins: ['lark_group', 'web'] });
     expect(await reader.usage.listOptions({ ...range, model: 'missing' })).toEqual({ models: [], agentIds: [], appIds: [], origins: [] });
   } finally { reader.close(); writer.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+describe('usage caps and task slots', () => {
+  it('stores token and task caps and caps for one person, and filters totals by person', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      await repos.usage.setCap({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyTokens: 1000, monthlyTasks: 3 });
+      await repos.usage.setCap({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 1, monthlyTasks: 9 });
+      // 整行覆盖：没给的指标清除。
+      await repos.usage.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 8 });
+      expect((await repos.usage.listCaps()).map(({ updatedAt: _updatedAt, ...cap }) => cap)).toEqual([
+        { scope: 'bot', appId: 'cli_a', monthlyTasks: 8 },
+        { scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyTokens: 1000, monthlyTasks: 3 }
+      ]);
+      await expect(repos.usage.setCap({ scope: 'bot', appId: 'cli_b' })).rejects.toThrow(/CHECK/);
+      await expect(repos.usage.setCap({ scope: 'user', appId: 'cli_b', monthlyTasks: 1 })).rejects.toThrow(/CHECK/);
+      await repos.usage.append(entry({ attemptId: 'mine', inputTokens: 10 }));
+      await repos.usage.append(entry({ attemptId: 'theirs', actorId: 'ou_2', inputTokens: 100 }));
+      expect(await repos.usage.totals({ appId: 'cli_a', actorId: 'ou_1', capCounted: true })).toMatchObject({ entries: 1, inputTokens: 10 });
+    } finally { repos.close(); }
+  });
+
+  it('claims task slots atomically across scopes, once per task, and only returns slots that never reached the agent', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dutydeck-usage-tasks-'));
+    const path = join(directory, 'state.db');
+    const repos = createRepositories(path);
+    const db = new Database(path);
+    db.pragma('foreign_keys = OFF');
+    try {
+      const now = new Date('2026-09-25T08:00:00Z');
+      const later = new Date(now.getTime() + 3 * 60_000);
+      const claim = (taskId: string, limits: Array<{ scope: 'bot' | 'group' | 'user'; limit: number }> = [], at = now, patch: { chatId?: string; actorId?: string; month?: string; slot?: string } = {}) =>
+        repos.usage.claimTask({ appId: 'cli_a', month: '2026-09', taskId, slot: taskId, chatId: 'oc_1', actorId: 'ou_1', ...patch }, limits, at);
+      const count = (at = now, patch: { chatId?: string; actorId?: string; month?: string } = {}) => repos.usage.taskCount({ appId: 'cli_a', month: '2026-09', ...patch }, at);
+      const task = (id: string, status: string, submission?: string) => {
+        db.prepare("INSERT INTO tasks (id, session_id, prompt, status, created_at, updated_at) VALUES (?, 's', 'p', ?, 'now', 'now')").run(id, status);
+        if (submission) db.prepare("INSERT INTO task_attempts (id, task_id, session_id, run_id, number, revision, state, submission_state, json) VALUES (?, ?, 's', 'r', 1, 1, 'settled', ?, '{}')").run(`att_${id}`, id, submission);
+      };
+      expect(await claim('t1', [{ scope: 'bot', limit: 2 }])).toEqual({ claimed: true });
+      expect(await claim('t1', [{ scope: 'bot', limit: 1 }])).toEqual({ claimed: true });
+      expect(await claim('t2', [{ scope: 'group', limit: 9 }, { scope: 'bot', limit: 2 }])).toEqual({ claimed: true });
+      expect(await claim('t3', [{ scope: 'group', limit: 9 }, { scope: 'bot', limit: 2 }])).toEqual({ claimed: false, scope: 'bot', used: 2 });
+      // 别的群、别的人各数各的；被拒的没有占名额。
+      expect(await claim('t4', [{ scope: 'group', limit: 1 }, { scope: 'user', limit: 1 }], now, { chatId: 'oc_2', actorId: 'ou_2' })).toEqual({ claimed: true });
+      expect(await claim('t5', [{ scope: 'user', limit: 1 }], now, { chatId: 'oc_3', actorId: 'ou_2' })).toEqual({ claimed: false, scope: 'user', used: 1 });
+      expect([await count(), await count(now, { chatId: 'oc_1' }), await count(now, { actorId: 'ou_2' }), await count(now, { month: '2026-10' })]).toEqual([3, 2, 1, 0]);
+
+      // 同一个 slot 的另一次派发直接通过且不增加次数。
+      expect(await claim('t1-again', [{ scope: 'bot', limit: 1 }], now, { slot: 't1' })).toEqual({ claimed: true });
+      expect([await count(), await repos.usage.hasTaskSlot('cli_a', '2026-09', 't1', now), await repos.usage.hasTaskSlot('cli_a', '2026-10', 't1', now)]).toEqual([3, true, false]);
+      db.prepare("DELETE FROM usage_task_admissions WHERE task_id = 't1-again'").run();
+
+      task('t1', 'cancelled');
+      task('t2', 'cancelled', 'acknowledged');
+      // t4 一直没有任务记录：刚占用时算数，过了接收时间就退还。
+      expect([await count(), await count(later)]).toEqual([2, 1]);
+      // 过期的旧占用重新过一遍上限。
+      expect(await claim('t4', [{ scope: 'bot', limit: 1 }], later)).toEqual({ claimed: false, scope: 'bot', used: 1 });
+      task('t4', 'cancelled', 'not_submitted');
+      expect(await count(later)).toBe(1);
+      db.prepare("INSERT INTO task_steering_operations (id, session_id, run_id, task_id, state, revision, json) VALUES ('op', 's', 'r', 't1', 'abandoned', 1, '{}')").run();
+      expect(await count(later)).toBe(2);
+    } finally { db.close(); repos.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  it('upgrades money-only caps and alert claims from before, keeps them across reopen and leaves foreign keys intact', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dutydeck-usage-caps-'));
+    const path = join(directory, 'state.db');
+    try {
+      createRepositories(path).close();
+      // 按升级前的表结构还原：删掉新表与版本记录，装回旧定义和旧数据。
+      const old = new Database(path);
+      old.exec('DROP TABLE usage_caps; DROP TABLE usage_cap_alerts; DROP TABLE usage_task_admissions; DELETE FROM schema_migrations WHERE version = 57');
+      createUsageLedgerSchema(old);
+      old.exec("INSERT INTO usage_caps VALUES ('bot', 'cli_a', '', 5, '2026-09-01T00:00:00.000Z'), ('group', 'cli_a', 'oc_1', 2.5, '2026-09-02T00:00:00.000Z'); INSERT INTO usage_cap_alerts VALUES ('group', 'cli_a', 'oc_1', '2026-09', 75, '2026-09-03T00:00:00.000Z')");
+      old.close();
+      for (let open = 0; open < 2; open++) {
+        const repos = createRepositories(path);
+        try {
+          expect(await repos.usage.listCaps()).toEqual([
+            { scope: 'bot', appId: 'cli_a', monthlyCostUsd: 5, updatedAt: '2026-09-01T00:00:00.000Z' },
+            { scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyCostUsd: 2.5, updatedAt: '2026-09-02T00:00:00.000Z' }
+          ]);
+          expect(await repos.usage.claimAlert({ scope: 'group', appId: 'cli_a', chatId: 'oc_1' }, '2026-09', 'cost', 75)).toBe(false);
+        } finally { repos.close(); }
+      }
+      const db = new Database(path, { readonly: true });
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+      expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%_v56'").all()).toEqual([]);
+      expect(db.prepare('SELECT compatible_reader_version AS reader FROM schema_migrations WHERE version = 57').get()).toEqual({ reader: 57 });
+      db.close();
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
 });

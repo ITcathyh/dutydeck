@@ -492,6 +492,14 @@ export class LarkCardService {
     return { messageId, chatId: payload.data?.chat_id ?? chatId };
   }
 
+  /** 只发给一个人的文本消息，用于不该出现在群里的内容（个人用量上限通知）。 */
+  async sendDirectText(input: { openId: string; text: string; idempotencyKey?: string }): Promise<void> {
+    const openId = required(input.openId, 'openId');
+    await this.request('/open-apis/im/v1/messages?receive_id_type=open_id', {
+      body: { receive_id: openId, msg_type: 'text', content: JSON.stringify({ text: required(input.text, 'text') }), uuid: larkMessageUuid(input.idempotencyKey || undefined) }
+    });
+  }
+
   async replyText(input: LarkReplyTextInput): Promise<LarkMessageResult> {
     const uuid = larkMessageUuid(input.idempotencyKey || undefined);
     const messageId = required(input.messageId, 'messageId');

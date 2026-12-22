@@ -273,6 +273,7 @@ dutydeck settings bot set cli_xxx groupReplyMode=auto        # 清除群回复�
 dutydeck settings bot install-hook cli_xxx --prepare fallbackAgentId=codex-acp workspace=/path/to/workspace  # 按未保存配置准备 Hook
 dutydeck settings group set oc_xxx participation=selective   # 设置群聊按需参与
 dutydeck settings usage set-cap 50 --app cli_xxx             # 设置月度用量上限（美元）
+dutydeck settings usage set-cap --app cli_xxx --user ou_xxx --tasks 100 --tokens 5000000  # 限制某个人的次数和 token
 dutydeck settings approval-rules list --workspace .          # 查看本目录的工作区审批规则（按真实路径比较）
 dutydeck settings approval-rules remove war_xxx              # 撤销一条规则，下一条同类命令恢复弹卡
 dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limit 100

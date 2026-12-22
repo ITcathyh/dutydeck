@@ -804,17 +804,21 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
   withTarget(groupSettings.command('sync <app-id>').description('Refresh the groups a bot is in; needed before configuring a new group'))
     .action((appId, _options, command) => runSettings('group-sync', command, { appId }));
 
-  const usageSettings = settings.command('usage').description('Usage summary and monthly cost caps (dashboard: 用量)');
-  withTarget(usageSettings.command('show').description('Print usage of this month and week, and the caps'))
+  const usageSettings = settings.command('usage').description('Usage summary and monthly usage caps (dashboard: 用量)');
+  withTarget(usageSettings.command('show').description('Print usage of this month and week, and the caps with what each has used'))
     .action((_options, command) => runSettings('usage-show', command));
-  withTarget(usageSettings.command('set-cap <monthly-usd>').description('Set the monthly cost cap of a bot, or of one group with --chat')
+  withTarget(usageSettings.command('set-cap [monthly-usd]').description('Set monthly caps (US dollars, tokens, tasks) of a bot, of one group with --chat, or of one person with --user; limits you omit are kept, `none` removes one')
     .requiredOption('--app <app-id>', 'Bot')
-    .option('--chat <chat-id>', 'Group (oc_...)'))
-    .action((amount, options, command) => runSettings('usage-set-cap', command, { amount, appId: options.app, chatId: options.chat }));
-  withTarget(usageSettings.command('remove-cap').description('Remove the monthly cost cap of a bot, or of one group with --chat')
+    .option('--chat <chat-id>', 'Group (oc_...)')
+    .option('--user <open-id>', 'Person (ou_..., as seen by this bot)')
+    .option('--tokens <count>', 'Input (without cache reads) + cache write + output tokens per month, or none')
+    .option('--tasks <count>', 'Dispatched tasks per month, or none'))
+    .action((amount, options, command) => runSettings('usage-set-cap', command, { amount, appId: options.app, chatId: options.chat, userId: options.user, tokens: options.tokens, tasks: options.tasks }));
+  withTarget(usageSettings.command('remove-cap').description('Remove the monthly caps of a bot, of one group with --chat, or of one person with --user')
     .requiredOption('--app <app-id>', 'Bot')
-    .option('--chat <chat-id>', 'Group (oc_...)'))
-    .action((options, command) => runSettings('usage-remove-cap', command, { appId: options.app, chatId: options.chat }));
+    .option('--chat <chat-id>', 'Group (oc_...)')
+    .option('--user <open-id>', 'Person (ou_...)'))
+    .action((options, command) => runSettings('usage-remove-cap', command, { appId: options.app, chatId: options.chat, userId: options.user }));
   const approvalRules = settings.command('approval-rules').description('Commands allowed per bot and workspace from Lark approval cards (dashboard: Agent > 按工作区允许的命令); new rules are only created on a card');
   withTarget(approvalRules.command('list').description('List rules: bot, workspace (real path), command prefix, who created it and when')
     .option('--app <app-id>', 'Only this bot')

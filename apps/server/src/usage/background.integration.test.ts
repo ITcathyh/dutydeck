@@ -18,14 +18,15 @@ async function fixture() {
   let repos = createRepositories(dbPath, { newDatabaseAuthority: 'ledger_v1' });
   let ledger = new UsageLedger({ repositories: repos, backgroundLimits: { bots: { cli_a: 1 } } });
   const sent: string[] = [];
+  let held: Promise<void> | undefined;
   const agent: AgentConfig = { id: 'local', name: 'Local fixture', command: process.execPath, args: [], cwd: directory, env: {}, protocol: 'acp', model: 'unknown-model', permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false };
   const runtime = () => new DutydeckRuntime(repos, { providers: defaultDriverProviders(), cleanupIntervalMs: 0, probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }), admitTask: (session, input) => ledger.admit(session, input), recordUsage: (session, attempt, data) => ledger.record(session, attempt, data),
     driverFactory: (_agent, _protocol, emit) => ({ start: async () => {}, resume: async () => {}, stop: async () => {}, isStopped: async () => true, interrupt: async () => {}, send: async prompt => {
-      sent.push(prompt); emit({ type: 'text', data: { text: 'local fixture' } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } });
+      sent.push(prompt); await held; emit({ type: 'text', data: { text: 'local fixture' } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } });
     } }) });
   let active = runtime(); await active.initialize([agent]);
   cleanup.push(async () => { await active.shutdown(); repos.close(); await rm(directory, { recursive: true, force: true }); });
-  return { sent, get repos() { return repos; }, get ledger() { return ledger; }, get runtime() { return active; },
+  return { sent, hold() { let release!: () => void; held = new Promise(resolve => { release = resolve; }); return () => { held = undefined; release(); }; }, get repos() { return repos; }, get ledger() { return ledger; }, get runtime() { return active; },
     reopen: async () => { await active.shutdown(); repos.close(); repos = createRepositories(dbPath); ledger = new UsageLedger({ repositories: repos, backgroundLimits: { bots: { cli_a: 1 } } }); active = runtime(); await active.initialize([agent]); } };
 }
 
@@ -67,6 +68,31 @@ describe('automatic task allowance in the real Runtime admit chain', () => {
     const defaultOff = new UsageLedger({ repositories: h.repos });
     await expect(defaultOff.admit(session, request(session, 'scheduled', 'schedule'))).resolves.toBeUndefined();
     expect(await defaultOff.automaticRefusal('cli_a')).toBeUndefined();
+  });
+
+  it('holds a task cap across concurrent dispatch, returns the slot of a queued task cancelled before submission and survives restart', async () => {
+    const h = await fixture();
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 2 });
+    const session = await h.runtime.start({ agentId: 'local', source: 'lark', sourceId: 'cli_a:oc_group:group' });
+    const release = h.hold();
+    const dispatched = await Promise.allSettled(['one', 'two', 'three'].map(key => h.runtime.dispatch(session.id, key, 'queue', key, undefined, 'installation_owner', key)));
+    const accepted = dispatched.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    expect(accepted).toHaveLength(2);
+    expect(dispatched.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'USAGE_CAP_EXCEEDED' } });
+    await expect.poll(() => h.sent.length).toBe(1);
+    const queued = accepted.find(task => h.repos.execution.getTaskExecution(task.id)!.task.status === 'queued')!;
+    await h.runtime.cancelQueued(session.id, queued.id, 'installation_owner');
+    const used = async () => (await h.ledger.summary()).caps[0]!.used.tasks;
+    expect(await used()).toBe(1);
+    const replacement = await h.runtime.dispatch(session.id, 'four', 'queue', 'four', undefined, 'installation_owner', 'four');
+    expect(await used()).toBe(2);
+    release();
+    await expect.poll(() => h.repos.execution.getTaskExecution(replacement.id)!.task.status).toBe('completed');
+    await h.reopen();
+    // 同一请求重放不重复计次，也不受已用满影响；新请求仍被拒绝。
+    expect((await h.runtime.dispatch(session.id, 'four', 'queue', 'four', undefined, 'installation_owner', 'four')).id).toBe(replacement.id);
+    expect(await used()).toBe(2);
+    await expect(h.runtime.dispatch(session.id, 'five', 'queue', 'five', undefined, 'installation_owner', 'five')).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
   });
 
   it('validates explicit configuration without silently enabling a default', () => {

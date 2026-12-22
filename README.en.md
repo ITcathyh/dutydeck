@@ -61,7 +61,7 @@ Most coding agents only run in a terminal: you have to sit at your desk and a dr
 | **Quality** | <sub>Claims tests pass; maybe never ran</sub> | ✅ Server runs the verify command |
 | **Workspace** | <sub>Edits your current branch</sub> | ✅ Optional separate worktree |
 | **Teamwork** | <sub>One terminal, one agent; you split and chase the work</sub> | ✅ A Leader splits it across Workers and reviews before handing back |
-| **Cost** | <sub>You find out what it cost afterwards</sub> | ✅ Monthly caps per bot or group |
+| **Cost** | <sub>You find out what it cost afterwards</sub> | ✅ Monthly caps per bot, group or person |
 | **Restarts** | <sub>Process stops, work is gone</sub> | ✅ Recoverable tasks are kept |
 
 <p align="center">
@@ -145,7 +145,7 @@ Turns with an unknown outcome are never re-sent; a card asks you.<br>
 </td>
 <td valign="top">
 📊 <b>Usage and cost</b><br>
-Monthly caps per bot or group; costs and session analysis in the Web UI.<br>
+Monthly caps per bot, group or person (dollars, tokens, task count); costs and session analysis in the Web UI.<br>
 <sub>→ <a href="docs/en/web-console.md">Web workbench</a></sub>
 </td>
 </tr>
