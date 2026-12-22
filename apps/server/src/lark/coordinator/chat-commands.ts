@@ -20,6 +20,7 @@ import { larkResultDeliveryIssues } from '../delivery/reconciler.js';
 import { larkSessionDetailUrl } from '../cards/detail-link.js';
 import { clock } from '../context/group-task-context.js';
 import { isLarkCardActionAvailable, parseLarkCardActionValue } from '../../bots/card/card-actions.js';
+import { roleBoundaryStatusLine } from './category-approvers.js';
 import { larkAgentAvailabilityLine, larkCommandCapabilities, larkCommandEcho, larkHelpCardTitle, parseSlashCommand, routeLarkCommand, type LarkCommandRoute } from '../commands/commands.js';
 import { expandLarkPluginCommand, larkPluginCommandHelp, resolveLarkPluginQuery, callLarkPluginQuery, pluginQueryReplyText } from '../commands/plugin-commands.js';
 import { escapeLarkPromptEcho } from './queue-summary.js';
@@ -98,6 +99,7 @@ export class LarkChatCommands {
   /** 卡片「重试」正在认领的任务（task.id）。 */
   private readonly retryInFlight = new Set<string>();
   private readonly privateTaskDashboardRefreshes = new Map<string, (isCurrent: () => boolean) => Promise<void>>();
+  private readonly taskAnswerSubmissions = new Set<string>();
 
   private queuePrivateTaskDashboard(appId: string, messageId: string, refresh: (isCurrent: () => boolean) => Promise<void>) {
     const key = `${appId}:${messageId}`;
@@ -509,6 +511,9 @@ export class LarkChatCommands {
     if (session && session.agentId !== config.defaultAgentId) {
       lines.push(`**配置的 Agent**：${larkCommandEcho(configuredAgent, 64)}（下一个新会话生效）`);
     }
+    const boundary = session ? await this.state.workflowOptions.roleBoundaries?.summary(session).then(roleBoundaryStatusLine,
+      error => `**职责边界**：${larkCommandEcho(error instanceof Error ? error.message : String(error), 160)}`) : undefined;
+    if (boundary) lines.push(boundary);
     if (group) lines.push(groupWorkspaceStatus(config, session), groupExecutionBoundary);
     else {
       const workspace = session?.cwd ?? config.workspace;
@@ -737,6 +742,7 @@ export class LarkChatCommands {
       isDeferredTask: this.parts.core.isDeferredTask.bind(this.parts.core),
       pushTaskError: this.parts.core.pushTaskError.bind(this.parts.core),
       queuePrivateTaskDashboard: this.queuePrivateTaskDashboard.bind(this),
+      taskAnswerSubmissions: this.taskAnswerSubmissions,
       queuedSteerCapabilities: this.parts.runner.queuedSteerCapabilities.bind(this.parts.runner),
       refreshResultVerification: this.parts.cards.refreshResultVerification.bind(this.parts.cards),
       quotaResumeAction: this.parts.reconcile.quotaResume.action.bind(this.parts.reconcile.quotaResume),

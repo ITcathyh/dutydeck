@@ -169,6 +169,28 @@ describe('live group configuration', () => {
     expect(await manager.botAdmin('cli_unknown', 'ou_alice')).toBeUndefined();
   });
 
+  it('resolves category approvers by role, skipping expired, revoked and other-group assignments', async () => {
+    const owner = (await manager.owner('cli_one'))!;
+    const [alice, bob] = (await manager.members('cli_one', 'oc_one')).members;
+    const gates = { terminalWrite: false, highRisk: false, groupToolsSend: false };
+    const binding = (await save()).binding!;
+    await repos.roleAssignments.create({ id: 'bot_admin', channelBotId: owner.channelBotId, principalId: alice!.principalId, role: 'admin', operateScope: 'none', actionGates: gates, expiresAt: '2026-09-08T00:00:00.000Z' });
+    await repos.roleAssignments.create({ id: 'operator', channelBotId: owner.channelBotId, groupBindingId: binding.id, principalId: bob!.principalId, role: 'can_operate', operateScope: 'group_runs', actionGates: { ...gates, highRisk: true } });
+    const resolve = (role: 'bot_admin' | 'group_operator' | 'group_high_risk', chatId: string | undefined = 'oc_one') => manager.approverOpenIds('cli_one', chatId, role);
+    expect(await resolve('bot_admin')).toEqual(['ou_alice']);
+    expect(await manager.approverOpenIds('cli_one', undefined, 'bot_admin')).toEqual(['ou_alice']);
+    expect(await resolve('group_operator')).toEqual(['ou_bob']);
+    expect(await resolve('group_high_risk')).toEqual(['ou_bob']);
+    expect(await resolve('group_operator', 'oc_two')).toEqual([]);
+    expect(await manager.approverOpenIds('cli_one', undefined, 'group_operator')).toEqual([]);
+    expect(await manager.approverOpenIds('cli_unknown', 'oc_one', 'bot_admin')).toEqual([]);
+    const role = (await repos.roleAssignments.get('operator'))!;
+    await repos.roleAssignments.update(role.id, { expectedRevision: role.revision, state: 'revoked' });
+    expect(await resolve('group_operator')).toEqual([]);
+    time = new Date('2026-09-09T00:00:00.000Z');
+    expect(await resolve('bot_admin')).toEqual([]);
+  });
+
   it('recognizes a bot-level admin granted after more than 500 other role records', async () => {
     const owner = (await manager.owner('cli_one'))!;
     const alice = (await manager.members('cli_one', 'oc_one')).members[0]!;
@@ -217,7 +239,7 @@ describe('live group configuration', () => {
     for (const group of groups) {
       expect(group.bots.map(bot => bot.appId)).toEqual(['cli_one', 'cli_two']);
       for (const bot of group.bots) {
-        expect(bot).toEqual({ ...expected.get(`${bot.appId}:${group.chatId}`), external: { state: 'internal', denied: false } });
+        expect(bot).toEqual({ ...expected.get(`${bot.appId}:${group.chatId}`), external: { state: 'internal', denied: false }, conclusions: { shared: false, source: 'bot' } });
         expect(bot.roles).toHaveLength(1);
         expect(bot.applied).toBe(true);
       }

@@ -12,7 +12,8 @@ import { LarkGroupManager } from '../apps/server/src/lark/groups/management.js';
 import { readLarkConfig, saveLarkConfig } from '../apps/server/src/bots/config.js';
 import { type LarkMessageEvent } from '../apps/server/src/lark/listener/listener.js';
 import { LarkMessageCoordinator } from '../apps/server/src/lark/coordinator/coordinator.js';
-import { installLarkHook } from '../apps/server/src/lark/security/hooks.js';
+import { installLarkHook, larkHookStatus } from '../apps/server/src/lark/security/hooks.js';
+import { RoleBoundaries } from '../apps/server/src/policy/role-boundary.js';
 import type { LarkRoutesOptions } from '../apps/server/src/lark/listener/routes.js';
 
 export interface LarkManagementDelivery {
@@ -148,13 +149,18 @@ export async function createLarkManagementHarness(
       coordinators.set(appId, new LarkMessageCoordinator(runtime, client(appId), log, Math.random, `ou_bot_${appId}`, undefined, repositories.channelMappings, async () => 'group', undefined, manager, { store: repositories.config }));
     }
 
+    const roleBoundaries = new RoleBoundaries({
+      store: repositories.config, sessions: repositories.sessions, agents: repositories.agents,
+      originOf: async () => undefined, processGuarded: () => false, hookStatus: larkHookStatus
+    });
     app = await buildApp(runtime, {
+      roleBoundaries: { service: roleBoundaries, authorize: () => true, onChanged: async () => {} },
       webRoot,
       agentModelSettings: new AgentModelSettings(repositories, agents),
       sessionNames: { authorize: async () => true },
       system: { directoryRoots: async () => workspaces },
       auth: { mode: 'local', localOnly: true, getToken: async () => null },
-      lark: { config: repositories.config, agents: repositories.agents, cardMappings: repositories.channelMappings, runtime, groupManager: manager, listeningDisabled: true, ...larkOptions },
+      lark: { config: repositories.config, agents: repositories.agents, cardMappings: repositories.channelMappings, runtime, groupManager: manager, listeningDisabled: true, roleBoundaries: { service: roleBoundaries, refresh: async () => {} }, ...larkOptions },
       executionPolicy: { authorize: async (_request, sessionId, _boundary, action) => await manager.authorizeSession(sessionId, action, true) ?? { allowed: true, action, code: 'local_owner', reason: 'Synthetic acceptance owner', source: 'owner' } }
     });
 

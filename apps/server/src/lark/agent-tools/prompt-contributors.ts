@@ -20,7 +20,7 @@ ${delivery}`;
 
 /** 群工具的能力行，只列本轮确实可用的入口；消息范围、cursor、幂等键、交接格式等细节在 dutydeck agent group --help 里。 */
 export const larkGroupToolsPrompt = (allowSend: boolean, access = { read: true, discover: true }) => [
-  ...(access.read ? ['读取消息/任务历史：group messages/message、history list/show；回答以前讨论过的结论先查历史，查不到或结果标 truncated 时不等于不存在。跨群资料：group team-search。'] : []),
+  ...(access.read ? ['读取消息/任务历史：group messages/message、history list/show；回答以前讨论过的结论先查历史，查不到或结果标 truncated 时不等于不存在。以前处理过的同类问题（含其他群愿意共享的结论）：history recall。跨群资料：group team-search。'] : []),
   ...(access.discover ? ['发现成员/机器人：group peers/members/bots。'] : []),
   ...(allowSend ? ['发送独立消息/文件：group send/send-file。交付文件用 send-file；要接在某条消息下用 --reply-to <om_* message_id> --in-thread。'] : [])
 ].map((line, index) => index ? line : `[Dutydeck 飞书会话工具] ${line}`);

@@ -41,6 +41,7 @@ export function createTurnContributors(context: TurnContext) {
     async accepted(receipt: TurnReceipt) {
       const write = versions.accepted(receipt);
       if (write) await write;
+      await scenario.accepted(receipt);
       group.accepted(receipt);
     },
     attached: memory.attached,

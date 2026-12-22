@@ -107,7 +107,9 @@ export interface ButtonServices extends SharedHandlerServices {
   refreshResultMemory(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   repairInFlight: Set<string>;
   queuePrivateTaskDashboard(appId: string, messageId: string, refresh: (isCurrent: () => boolean) => Promise<void>): void;
-  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string): Promise<Record<string, any>[]>;
+  /** 正在批量作答的任务列表卡（appId:messageId）。 */
+  taskAnswerSubmissions: Set<string>;
+  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string, results?: string): Promise<Record<string, any>[]>;
   workflows: LarkWorkflowInteractions;
 }
 

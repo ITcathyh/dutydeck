@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { agentConfigApi, agentModelSettingsApi, api, credentialGrantsApi, pluginBindingsApi, terminalSettingsApi, workspaceApprovalRulesApi, type Session } from '../api';
+import { agentConfigApi, agentModelSettingsApi, api, credentialGrantsApi, pluginBindingsApi, roleProfilesApi, terminalSettingsApi, workspaceApprovalRulesApi, type Session } from '../api';
 import { loadAgentModels, readCachedAgentModels } from '../agents/model-cache';
 import { queryKeys, agentModelsQueryKey } from './keys';
 import { fetchSkillCatalog } from '../api/skills';
@@ -64,6 +64,18 @@ export const terminalSettingsQuery = () => queryOptions({
 export const approvalRulesQuery = () => queryOptions({
   queryKey: queryKeys.approvalRules(),
   queryFn: workspaceApprovalRulesApi.list,
+  retry: false
+});
+
+export const roleProfilesQuery = () => queryOptions({
+  queryKey: queryKeys.roleProfiles(),
+  queryFn: roleProfilesApi.list,
+  retry: false
+});
+
+export const roleProfileAgentsQuery = (workspace?: string) => queryOptions({
+  queryKey: queryKeys.roleProfileAgents(workspace),
+  queryFn: () => roleProfilesApi.agents(workspace),
   retry: false
 });
 

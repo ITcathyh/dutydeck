@@ -58,7 +58,7 @@ export class CoordinatorState {
       followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
       scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
       saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;
-      usage?: Pick<import('../../usage/ledger.js').UsageLedger, 'describe'>;
+      usage?: Pick<import('../../usage/ledger.js').UsageLedger, 'describe' | 'refusal'>;
       /** 会话所用账号的窗口用量，用在 /status。 */
       accountQuotas?: Pick<import('../../usage/accounts.js').AccountQuotas, 'forSession'>;
       store: ConfigRepository;
@@ -74,6 +74,8 @@ export class CoordinatorState {
       loginLinks?: Pick<LoginLinkStore, 'issue'>;
       /** 按工作区记住的审批规则（审批卡「本工作区允许此类命令」）。 */
       workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
+      /** 会话受到的职责边界，给 /status 和结果卡显示。 */
+      roleBoundaries?: Pick<import('../../policy/role-boundary.js').RoleBoundaries, 'summary'>;
       /** 见 LarkWorkflowInteractionsOptions.deferredCloseMs。 */
       deferredCloseMs?: number;
     },

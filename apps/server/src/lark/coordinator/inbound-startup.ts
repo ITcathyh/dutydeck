@@ -53,7 +53,8 @@ export class LarkInboundStartup {
 
   async requestRiskApproval(request: import('../agent-tools/command.js').LarkRiskRequest) {
     const { config, requested, scopeId } = await this.calls.agentCommandOrigin(request);
-    const result = await this.approvals.request(request, config, requested, scopeId);
+    const { operation } = request;
+    const result = operation ? await this.approvals.operate({ ...request, operation }, config, requested, scopeId) : await this.approvals.request(request, config, requested, scopeId);
     this.parts.reconcile.scheduleReconcile();
     return result;
   }

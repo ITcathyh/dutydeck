@@ -7,13 +7,14 @@
 import { SCENARIO_LIMITS, wrapUntrusted, type PromptPart } from '@dutydeck/shared';
 import type { RegisteredScenarioPack } from '../../plugins/scenario-registry.js';
 import { larkConclusionHeadline } from '../cards/status.js';
+import type { ConclusionReference } from '../conclusions/service.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { larkSessionDetailUrl } from '../cards/detail-link.js';
 import { parseCardTask } from '../coordinator/persisted-card-task.js';
 import { renderScenarioTemplate, sanitizeCardText, templateText } from './template.js';
 
 /** 一轮命中的上一轮：卡片行（存进卡片映射，对账重绘照它画）和注入 Agent 的指令与结论。 */
-export interface LarkScenarioRecall { packId: string; line: string; prompt: string; conclusion: string }
+export interface LarkScenarioRecall { packId: string; line: string; prompt: string; conclusion: string; /** 来自别的群时的出处。 */ reference?: ConclusionReference }
 /** 卡片映射里存的部分。 */
 export type LarkScenarioRecallLine = Pick<LarkScenarioRecall, 'packId' | 'line'>;
 
@@ -36,15 +37,17 @@ export function materialEntries(materialPrompt: string | undefined): Array<{ lab
 
 const monthDay = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' });
 
+export function larkTopicUrl(chatId: string, threadId: string, brand?: 'feishu' | 'lark') {
+  const url = new URL(`https://${brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn'}/client/thread/open`);
+  for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, chatId);
+  for (const key of ['open_thread_id', 'openthreadid']) url.searchParams.set(key, threadId);
+  url.searchParams.set('thread_position', '-1');
+  return url.toString();
+}
+
 /** 回到那一轮所在话题的链接：话题里用飞书 applink（手机可直接打开）；不在话题里时只能给 Web 详情页。 */
 export function recallUrl(saved: PersistedLarkCardTask, sessionId: string, brand?: 'feishu' | 'lark', webBaseUrl?: string) {
-  if (saved.thread_id?.trim()) {
-    const url = new URL(`https://${brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn'}/client/thread/open`);
-    for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, saved.chat_id);
-    for (const key of ['open_thread_id', 'openthreadid']) url.searchParams.set(key, saved.thread_id.trim());
-    url.searchParams.set('thread_position', '-1');
-    return url.toString();
-  }
+  if (saved.thread_id?.trim()) return larkTopicUrl(saved.chat_id, saved.thread_id.trim(), brand);
   const base = webBaseUrl?.trim().replace(/\/$/, '');
   return base ? larkSessionDetailUrl(base, sessionId) : undefined;
 }

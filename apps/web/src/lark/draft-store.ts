@@ -1,3 +1,5 @@
+import type { RoleEnforcementMode } from '@dutydeck/shared';
+import type { ApprovalRuleDraft } from './bots/approval-rule-draft';
 import type { SharedBotDraft } from './bots/bot-settings-form';
 import type { ExternalGroupAccess, LarkGroupRule } from '@dutydeck/shared';
 import { create, type StoreApi } from 'zustand';
@@ -45,10 +47,14 @@ export type BotDraft = SharedBotDraft & {
   roleScope: string;
   adhdMode: boolean;
   quotaAutoResume: boolean;
+  voiceTranscription: boolean;
   executionMode: 'single' | 'layered';
   leaderAgentId: string;
   workerAgentIds: string[];
   leaderSkill: string;
+  roleProfileId: string;
+  roleProfileEnforcement: RoleEnforcementMode;
+  approvalRules: ApprovalRuleDraft[];
 };
 
 /** 群内 Bot 的访问范围。与 shared 的 accessOverride.mode 一一对应，不另造取值。 */

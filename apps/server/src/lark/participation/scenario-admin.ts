@@ -6,6 +6,7 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import type { LarkScenarios } from '../scenarios/group-scenarios.js';
 import { findScenarioRecall, materialEntries, type LarkScenarioRecall } from '../scenarios/recall.js';
 import { renderScenarioTemplate, scenarioParamValues, scenarioSummary, templateText, type TemplateValues } from '../scenarios/template.js';
+import type { ConclusionViewer } from '../conclusions/service.js';
 import type { LarkConfirmRecord } from '../cards/confirm-cards.js';
 import { previewScenario } from '../scenarios/preview.js';
 import type { GroupParticipationOptions } from './types.js';
@@ -79,7 +80,7 @@ export class ParticipationScenarioAdmin {
     });
   }
   /** 这一轮材料关联到的上一轮（见 lark/scenarios/recall.ts）。correlation.scope 为 enabled 的包只在本群绑定开着时参与。 */
-  async scenarioRecall(scope: CollaborationScope, config: StoredLarkConfig, input: Omit<Parameters<typeof findScenarioRecall>[0], 'packs' | 'chatId' | 'log'>): Promise<LarkScenarioRecall | undefined> {
+  async scenarioRecall(scope: CollaborationScope, config: StoredLarkConfig, { viewer, ...input }: Omit<Parameters<typeof findScenarioRecall>[0], 'packs' | 'chatId' | 'log'> & { viewer?: ConclusionViewer }): Promise<LarkScenarioRecall | undefined> {
     const packs = this.scenarios.entries(config).filter(entry => entry.pack.correlation);
     if (!packs.length || !materialEntries(input.materialPrompt).length) return undefined;
     const duty = packs.some(entry => entry.pack.correlation!.scope === 'enabled') ? await this.options.repository.getDuty(scope) : undefined;
@@ -87,7 +88,11 @@ export class ParticipationScenarioAdmin {
       const binding = duty?.scenarios?.[pack.id];
       return pack.correlation!.scope === 'always' || Boolean(binding && scenarioBindingStatus(pack, binding) === 'enabled');
     });
-    return findScenarioRecall({ ...input, packs: applicable, chatId: scope.chatId, ...(this.options.log ? { log: this.options.log } : {}) });
+    const own = await findScenarioRecall({ ...input, packs: applicable, chatId: scope.chatId, ...(this.options.log ? { log: this.options.log } : {}) });
+    // 本群没有再看能引用的其他群；谁能看到什么由 conclusions 判断。
+    if (own || !viewer || !this.options.conclusions) return own;
+    return this.options.conclusions.recall({ appId: scope.appId, viewer, packs: applicable, materialPrompt: input.materialPrompt, before: input.before })
+      .catch(error => { this.options.log?.warn({ error }, '查其他群的历史结论失败，本轮不带'); return undefined; });
   }
   /** 场景包开关确认卡点了确认。legacyParams 是升级前的确认卡的 payload 转换（见 scenario-legacy.ts）。 */
   async applyScenarioConfirm(packId: string, record: LarkConfirmRecord, operator: string, legacyParams?: (payload: LarkConfirmRecord['payload']) => Record<string, unknown> | undefined): Promise<string> {

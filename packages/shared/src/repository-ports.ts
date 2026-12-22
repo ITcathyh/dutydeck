@@ -159,6 +159,7 @@ export interface RepositoryBundle {
   collaboration: import('./collaboration.js').CollaborationRepository;
   ciWebhook: import('./ci-webhook.js').CiWebhookRepository;
   usage: import('./usage.js').UsageLedgerRepository;
+  conclusions: import('./conclusions.js').ConclusionRepository;
   /** 历史数据保留期清理；分批执行，只动已结束任务的数据。 */
   retention: { prune(options?: { now?: number; signal?: AbortSignal }): Promise<HistoryRetentionResult> };
   control: import('./database-control.js').DatabaseControl;

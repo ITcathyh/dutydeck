@@ -245,6 +245,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "structuredAskCards": true,
   "traceLimit": 50,
   "urgentEnabled": false,
+  "voiceTranscription": false,
   "welcomeEnabled": true,
 }
 `;
@@ -259,11 +260,13 @@ exports[`preserves the stored, published and patched scalar settings through a d
 {
   "activeListening": false,
   "appSecret": "<absent>",
+  "approvalRules": [],
   "claudeAutoMemory": "inherit",
   "configured": true,
   "executionMode": "single",
   "name": "cli_sample",
   "replyPolishTimeoutMs": 60000,
+  "roleProfileEnforcement": "strict",
   "setupComplete": false,
   "tabLabel": "cli_sample",
   "workerAgentIds": [],
@@ -274,12 +277,14 @@ exports[`preserves the stored, published and patched scalar settings through a d
 {
   "activeListening": false,
   "appSecret": "<absent>",
+  "approvalRules": [],
   "claudeAutoMemory": "inherit",
   "configured": true,
   "executionMode": "single",
   "name": "cli_sample",
   "replyPolishTimeoutMs": 60000,
   "revision": 2,
+  "roleProfileEnforcement": "strict",
   "setupComplete": false,
   "tabLabel": "cli_sample",
   "workerAgentIds": [],

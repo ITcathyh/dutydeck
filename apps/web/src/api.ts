@@ -20,6 +20,8 @@ export { configurationApi, terminalSettingsApi } from './api/settings';
 export type { PeerInstance, SystemDirectoriesResult, SystemDirectoryEntry } from './api/settings';
 export { nodesApi } from './api/nodes';
 export { workspaceApprovalRulesApi } from './api/workspaces';
+export { roleProfilesApi } from './api/role-profiles';
+export type { RoleProfileGroup, RoleProfileRow } from './api/role-profiles';
 export type {
   LarkMemoryGroupStatus,
   LarkMemoryStatusResult,

@@ -49,8 +49,7 @@ export interface FollowupPatrolOptions {
   sources: Pick<FollowupSources, 'list' | 'resolve'>;
   channel: FollowupChannel;
   /**
-   * 反复出现的信号有没有现成结论。现在只查本群自己的事项；接入跨群历史结论时换掉这一个函数即可，
-   * 返回的内容会原样给群里的人看，跨群可见范围由实现方负责。
+   * 反复出现的信号有没有现成结论。返回的内容会原样给群里的人看，跨群可见范围由实现方负责。
    */
   findConclusion?(scope: CollaborationScope, signal: { key: string; title: string }): Promise<string | undefined>;
   log: { warn(details: Record<string, unknown>, message: string): void };

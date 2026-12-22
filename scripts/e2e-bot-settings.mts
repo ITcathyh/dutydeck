@@ -119,6 +119,8 @@ async function configurationMatrix() {
   const alice = [{ openId: 'ou_alice', name: 'Alice' }];
   const bob = [{ openId: 'ou_bob', name: 'Bob' }];
   const peer = [{ openId: 'ou_peer', name: 'Peer' }];
+  const approvalRule = { id: 'delete-records', category: { id: 'delete-records', name: '删除记录' }, commands: ['kubectl delete'], approvers: { users: bob } };
+  await cli('role-profile-set', { profileId: 'readonly', pairs: ['name=只读', 'tools=read'] });
   // Explicit cases, not generated from the implementation. New settings fail the
   // key equality assertion until their persistence/normalization is specified.
   const cases = {
@@ -130,15 +132,17 @@ async function configurationMatrix() {
     webBaseUrl: { value: ' https://deck.example.test/ ', expected: 'https://deck.example.test' }, webMobileReachable: { value: false }, displayName: { value: ' 设置验收 ', expected: '设置验收' }, brand: { value: 'lark' },
     defaultAgentId: { value: 'codex' }, fallbackAgentId: { value: 'codex-acp' }, fallbackModel: { value: ' gpt-6.1-sol ', expected: 'gpt-6.1-sol' }, defaultAgentWeights: { value: [{ agentId: 'codex', weight: 3 }, { agentId: 'claude', weight: 7 }] }, defaultModel: { value: 'project-model' }, defaultReasoningEffort: { value: 'high' },
     permissionMode: { value: 'approve-reads' }, fullTrustConfirmed: { value: true }, roleTitle: { value: ' 值班 ', expected: '值班' }, roleScope: { value: ' 配置验收 ', expected: '配置验收' }, preInjectPrompt: { value: ' 先核对证据 ', expected: '先核对证据' }, verificationCommand: { value: ' node --version ', expected: 'node --version' }, listening: { value: true },
-    mentionPolicy: { value: 'always' }, defaultGroupParticipation: { value: 'observe' }, externalGroupAccess: { value: 'allow' }, groupRules: { value: [{ id: 'duty', name: '值班群', match: ' 值班-* ', participation: 'selective', instructions: '先给结论' }], expected: [{ id: 'duty', name: '值班群', match: '值班-*', enabled: true, participation: 'selective', instructions: '先给结论' }] },
+    mentionPolicy: { value: 'always' }, defaultGroupParticipation: { value: 'observe' }, externalGroupAccess: { value: 'allow' }, groupRules: { value: [{ id: 'duty', name: '值班群', match: ' 值班-* ', participation: 'selective', instructions: '先给结论', shareConclusions: 'allow' }], expected: [{ id: 'duty', name: '值班群', match: '值班-*', enabled: true, participation: 'selective', instructions: '先给结论', shareConclusions: 'allow' }] },
     p2pMode: { value: 'thread' }, groupReplyMode: { value: 'chat-topic' }, idleCompactEnabled: { value: false }, idleCompactHours: { value: 48 }, groupToolsEnabled: { value: true }, groupToolsAllowSend: { value: true },
     memoryEnabled: { value: true }, memoryAutoExtract: { value: false }, groupMemoryScope: { value: 'per-group' }, claudeAutoMemory: { value: 'off' }, memoryAgentId: { value: 'agent_two' }, memoryModel: { value: 'review-model' }, busyTriage: { value: true }, botLoopGuard: { value: true }, decisionAgentId: { value: 'agent_two' }, decisionModel: { value: 'review-model' }, responseAgentId: { value: 'agent_one' }, responseModel: { value: 'project-model' },
     replyPolishAgentId: { value: 'agent_two' }, replyPolishModel: { value: 'review-model' }, replyPolishEnabled: { value: true }, replyPolishTimeoutMs: { value: 120000 },
     leaderAgentId: { value: 'agent_two' }, workerAgentIds: { value: ['agent_one'] }, executionMode: { value: 'layered' }, leaderSkill: { value: ' leader-guide ', expected: 'leader-guide' },
-    structuredAskCards: { value: false }, groupCardMention: { value: false }, pushIntervalMs: { value: 1700 }, traceLimit: { value: 17 }, hideTraceOnComplete: { value: false }, compactTrace: { value: false }, showAgentName: { value: true }, completionReactionOnly: { value: true }, silentProgress: { value: true }, adhdMode: { value: true }, quotaAutoResume: { value: true },
+    structuredAskCards: { value: false }, groupCardMention: { value: false }, pushIntervalMs: { value: 1700 }, traceLimit: { value: 17 }, hideTraceOnComplete: { value: false }, compactTrace: { value: false }, showAgentName: { value: true }, completionReactionOnly: { value: true }, silentProgress: { value: true }, adhdMode: { value: true }, quotaAutoResume: { value: true }, voiceTranscription: { value: true },
     urgentEnabled: { value: true }, urgentThresholdMs: { value: 120000 }, urgentMaxPerHourPerChat: { value: 2 }, notifyMentionAction: { value: false }, notifyMentionDone: { value: false }, notifyQuietHours: { value: '23:00-07:00' }, pinLongTasks: { value: true }, pinAfterMs: { value: 90000 },
     allowedUsers: { value: alice }, allowedUserNames: { value: ['Alice'], key: 'allowedUsers', expected: alice }, allowedEmails: { value: ['ALICE@EXAMPLE.TEST'], expected: ['alice@example.test'] }, allowedBots: { value: peer }, allowedBotNames: { value: ['Peer'], key: 'allowedBots', expected: peer }, peerBotsAllowed: { value: false },
-    highRiskAllowedUsers: { value: bob }, highRiskAllowedUserNames: { value: ['Bob'], key: 'highRiskAllowedUsers', expected: bob }, highRiskAllowedEmails: { value: ['BOB@EXAMPLE.TEST'], expected: ['bob@example.test'] }, highRiskPattern: { value: 'DUTYDECK_RISK_CANARY' }, riskControlMode: { value: 'enforced' }
+    highRiskAllowedUsers: { value: bob }, highRiskAllowedUserNames: { value: ['Bob'], key: 'highRiskAllowedUsers', expected: bob }, highRiskAllowedEmails: { value: ['BOB@EXAMPLE.TEST'], expected: ['bob@example.test'] }, highRiskPattern: { value: 'DUTYDECK_RISK_CANARY' }, riskControlMode: { value: 'enforced' },
+    roleProfileEnforcement: { value: 'prompt' }, roleProfileId: { value: 'readonly' },
+    approvalRules: { value: [approvalRule], expected: [{ ...approvalRule, tools: [], allowSelfApproval: false, timeoutMinutes: 60, onTimeout: 'reject', approvers: { ...approvalRule.approvers, roles: [] } }] }
   } satisfies Record<keyof typeof botFields, Case>;
   assert.deepEqual(Object.keys(cases).sort(), Object.keys(botFields).sort());
   for (const [key, scenario] of Object.entries(cases) as [string, Case][]) {
@@ -200,6 +204,13 @@ async function configurationMatrix() {
   for (const key of ['url', 'android_url', 'ios_url', 'pc_url']) {
     await rejected({ cardLinks: [{ label: 'Open task', url: 'https://client.example.test/task', [key]: 'https://client.example.test/' + 'x'.repeat(2048) }] }, 'INVALID_INPUT', 400);
   }
+  await rejected({ roleProfileId: 'missing' }, 'ROLE_PROFILE_MISSING', 409);
+  await rejected({ roleProfileEnforcement: 'loose' }, 'INVALID_LARK_CONFIG', 400);
+  // The Codex hook does not see reading, network or subagents, so strict mode must not accept it.
+  await rejected({ roleProfileEnforcement: 'strict' }, 'ROLE_BOUNDARY_UNENFORCEABLE', 409);
+  await rejected({ approvalRules: [{ ...approvalRule, approvers: { users: [], roles: [] } }] }, 'INVALID_APPROVAL_RULES', 400);
+  await rejected({ approvalRules: [approvalRule, approvalRule] }, 'INVALID_APPROVAL_RULES', 400);
+  await assert.rejects(cli('role-profile-remove', { profileId: 'readonly' }), { code: 'ROLE_PROFILE_IN_USE' });
   await rejected({ idleCompactHours: 0 }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ pushIntervalMs: 499 }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ reactionTriggerEmoji: 'OK' }, 'INVALID_LARK_CONFIG', 400);
@@ -222,11 +233,14 @@ async function configurationMatrix() {
   passed('invalid routing, full-trust consent, unsupported approval, layered prerequisites, ranges, regex and stale saves are rejected atomically');
 
   // Explicit clearing is different from omitting a field or submitting a default.
-  await set({ cardLinks: [], riskControlMode: 'off', executionMode: 'single', fallbackAgentId: '', defaultAgentWeights: [], reactionTriggerEmoji: '', roleTitle: '', roleScope: '', memoryAgentId: '', memoryModel: '', decisionAgentId: '', decisionModel: '', responseAgentId: '', responseModel: '', replyPolishEnabled: false, replyPolishTimeoutMs: null, replyPolishAgentId: '', replyPolishModel: '', workerAgentIds: [], leaderSkill: '', workspaceAliases: {}, urgentThresholdMs: null, urgentMaxPerHourPerChat: null, pinAfterMs: null, groupRules: null });
+  await set({ roleProfileId: '', approvalRules: [], roleProfileEnforcement: 'strict', cardLinks: [], riskControlMode: 'off', executionMode: 'single', fallbackAgentId: '', defaultAgentWeights: [], reactionTriggerEmoji: '', roleTitle: '', roleScope: '', memoryAgentId: '', memoryModel: '', decisionAgentId: '', decisionModel: '', responseAgentId: '', responseModel: '', replyPolishEnabled: false, replyPolishTimeoutMs: null, replyPolishAgentId: '', replyPolishModel: '', workerAgentIds: [], leaderSkill: '', workspaceAliases: {}, urgentThresholdMs: null, urgentMaxPerHourPerChat: null, pinAfterMs: null, groupRules: null });
   const cleared = await bot();
   assert.deepEqual(cleared.cardLinks, [], 'clear cardLinks');
+  assert.deepEqual(cleared.approvalRules, [], 'clear approvalRules');
+  assert.equal(cleared.roleProfileEnforcement, 'strict');
+  await cli('role-profile-remove', { profileId: 'readonly' });
   assert.equal(cleared.replyPolishTimeoutMs, 60000);
-  for (const key of ['fallbackAgentId', 'fallbackModel', 'defaultAgentWeights', 'reactionTriggerEmoji', 'roleTitle', 'roleScope', 'memoryAgentId', 'memoryModel', 'decisionAgentId', 'decisionModel', 'responseAgentId', 'responseModel', 'replyPolishAgentId', 'replyPolishModel', 'leaderSkill', 'workspaceAliases', 'urgentThresholdMs', 'urgentMaxPerHourPerChat', 'pinAfterMs', 'groupRules']) assert.equal(cleared[key], undefined, `clear ${key}`);
+  for (const key of ['roleProfileId', 'fallbackAgentId', 'fallbackModel', 'defaultAgentWeights', 'reactionTriggerEmoji', 'roleTitle', 'roleScope', 'memoryAgentId', 'memoryModel', 'decisionAgentId', 'decisionModel', 'responseAgentId', 'responseModel', 'replyPolishAgentId', 'replyPolishModel', 'leaderSkill', 'workspaceAliases', 'urgentThresholdMs', 'urgentMaxPerHourPerChat', 'pinAfterMs', 'groupRules']) assert.equal(cleared[key], undefined, `clear ${key}`);
   assert.deepEqual(cleared.workerAgentIds, []);
   await set({ permissionMode: 'ask', fullTrustConfirmed: false });
   assert.equal((await bot()).fullTrustConfirmed, false, 'explicit false revokes saved full-trust consent');
@@ -295,6 +309,27 @@ async function browserChecks() {
   assert.deepEqual(saved.groupRules.map(({ id: _id, ...rule }: any) => rule), [{ name: '项目群', match: '项目*', enabled: true, instructions: '先给结论' }]);
   passed('browser detail saves role, group rules, workspace, fallback, routing and presentation drafts through real HTTP');
 
+  await cli('role-profile-set', { profileId: 'reviewer', pairs: ['name=评审', 'tools=read'] });
+  await page.reload(); await openBot();
+  await page.getByLabel('权限档案', { exact: true }).selectOption('reviewer');
+  await page.getByLabel('Agent 做不到拦截时', { exact: true }).selectOption('prompt');
+  await page.getByRole('button', { name: '添加确认规则', exact: true }).click();
+  await page.getByLabel('类别名称', { exact: true }).fill('发布');
+  await page.getByLabel('类别编号', { exact: true }).fill('publish');
+  await page.getByLabel('属于这一类的命令', { exact: true }).fill('npm publish');
+  await page.getByLabel('确认人', { exact: true }).fill('ou_bob Bob');
+  await saveToApi();
+  const bounded = await bot();
+  assert.equal(bounded.roleProfileId, 'reviewer'); assert.equal(bounded.roleProfileEnforcement, 'prompt');
+  assert.deepEqual(bounded.approvalRules, [{ id: 'publish', category: { id: 'publish', name: '发布' }, commands: ['npm publish'], tools: [], approvers: { users: [{ openId: 'ou_bob', name: 'Bob' }], roles: ['bot_admin'] }, allowSelfApproval: false, timeoutMinutes: 60, onTimeout: 'reject' }]);
+  await page.getByLabel('权限档案', { exact: true }).selectOption('');
+  await page.getByLabel('Agent 做不到拦截时', { exact: true }).selectOption('strict');
+  await page.getByRole('button', { name: '删除 发布', exact: true }).click();
+  await saveToApi();
+  assert.equal((await bot()).roleProfileId, undefined); assert.deepEqual((await bot()).approvalRules, []);
+  passed('browser binds a permission profile and approval rule, then clears both');
+
+  await closeToasts(page);
   await page.getByLabel('角色名称', { exact: true }).fill('冲突草稿');
   await patch({ roleTitle: '并发服务端值' });
   const conflict = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/api/lark/config'));

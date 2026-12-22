@@ -340,8 +340,8 @@ describe('settings CLI against the real bot routes', () => {
   it('changes bot settings with typed values and the current revision, like the dashboard', async () => {
     const { repos, run } = await botRuntime();
     const before = (await run('bot-show', { appId: 'cli_a' })).bot as { revision: number };
-    const result = await run('bot-set', { appId: 'cli_a', pairs: ['adhdMode=true', 'quotaAutoResume=true', 'mentionPolicy=never', 'pinAfterMs=null', 'idleCompactHours=48', 'workerAgentIds=codex, claude-code', 'preInjectPrompt=先读 AGENTS.md'] });
-    expect(result.bot).toMatchObject({ appId: 'cli_a', revision: before.revision + 1, adhdMode: true, quotaAutoResume: true, mentionPolicy: 'never', idleCompactHours: 48, workerAgentIds: ['codex', 'claude-code'], preInjectPrompt: '先读 AGENTS.md' });
+    const result = await run('bot-set', { appId: 'cli_a', pairs: ['adhdMode=true', 'quotaAutoResume=true', 'voiceTranscription=true', 'mentionPolicy=never', 'pinAfterMs=null', 'idleCompactHours=48', 'workerAgentIds=codex, claude-code', 'preInjectPrompt=先读 AGENTS.md'] });
+    expect(result.bot).toMatchObject({ appId: 'cli_a', revision: before.revision + 1, adhdMode: true, quotaAutoResume: true, voiceTranscription: true, mentionPolicy: 'never', idleCompactHours: 48, workerAgentIds: ['codex', 'claude-code'], preInjectPrompt: '先读 AGENTS.md' });
     expect(result.bot).not.toHaveProperty('appSecret');
     expect(await readLarkConfig(repos.config, 'cli_a')).toMatchObject({ appSecret: 'secret-a', adhdMode: true, mentionPolicy: 'never' });
     expect((await run('bot-list')).bots).toEqual([expect.objectContaining({ appId: 'cli_a', defaultAgentId: 'codex', listening: false })]);
@@ -692,6 +692,10 @@ describe('settings CLI 外部群与群名规则', () => {
     requests.length = 0;
     expect(await run('group-set', { pairs: ['externalAccess=allow', 'ruleChoices={"participation":"own"}'] })).toMatchObject({ applied: ['options'] });
     expect(requests.filter(item => item.method !== 'GET')).toEqual([{ method: 'PATCH', url: '/api/lark/bots/cli_a/groups/oc_a/options', body: { externalAccess: 'allow', ruleChoices: { participation: 'own' } } }]);
+    requests.length = 0;
+    await run('group-set', { pairs: ['shareConclusions=allow'] }); await run('group-set', { pairs: ['shareConclusions=inherit'] });
+    expect(requests.filter(item => item.method !== 'GET').map(item => item.body)).toEqual([{ shareConclusions: 'allow' }, { shareConclusions: 'inherit' }]);
+    await expect(run('group-set', { pairs: ['shareConclusions=yes'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     await expect(run('group-set', { pairs: ['externalAccess=ask'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
   });
 
@@ -929,6 +933,24 @@ describe('settings CLI requests', () => {
     expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/workspace-approval-rules/war_1%2Fx'), expect.objectContaining({ method: 'DELETE' }));
     await expect(run(fetcher, 'approval-rule-remove')).rejects.toBeInstanceOf(SettingsCliError);
   });
+
+  it('creates and changes role profiles without dropping what was not mentioned', async () => {
+    const stored = { id: 'reader', name: 'Reader', tools: { read: true, edit: false, execute: false, network: false, subagent: false }, namedTools: ['mcp__records__get'], commands: [], writableDirs: [], revision: 3, updatedAt: '2026-01-01T00:00:00.000Z', usage: { bots: [], groups: [] } };
+    const fetcher = vi.fn(async (_url: URL | RequestInfo, _init?: RequestInit) => json({ profiles: [stored], groups: [] }));
+    const sent = () => JSON.parse(String(fetcher.mock.calls.at(-1)![1]!.body));
+    await run(fetcher, 'role-profile-set', { profileId: 'reader', pairs: ['tools=read,execute', 'commands=git log,git status'] });
+    expect(sent()).toEqual({ expectedRevision: 3, profile: { id: 'reader', name: 'Reader', tools: { read: true, edit: false, execute: true, network: false, subagent: false }, namedTools: ['mcp__records__get'], commands: ['git log', 'git status'], writableDirs: [] } });
+    await run(fetcher, 'role-profile-set', { profileId: 'fresh', pairs: ['writableDirs=out'] });
+    expect(sent()).toEqual({ expectedRevision: 0, profile: { id: 'fresh', name: 'fresh', writableDirs: ['out'] } });
+    await expect(run(fetcher, 'role-profile-set', { profileId: 'reader', pairs: ['tools=everything'] })).rejects.toThrow('Unknown tool category everything');
+    await expect(run(fetcher, 'role-profile-set', { profileId: 'reader', pairs: ['id=other'] })).rejects.toBeInstanceOf(SettingsCliError);
+    await run(fetcher, 'role-profile-bind-group', { appId: 'cli_a', chatId: 'oc_1', profileId: 'none' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/groups/cli_a/oc_1'), expect.objectContaining({ method: 'PUT', body: '{"profileId":null}' }));
+    await run(fetcher, 'role-profile-remove', { profileId: 'reader' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/reader'), expect.objectContaining({ method: 'DELETE' }));
+    await run(fetcher, 'role-profile-agents', { workspace: '/repo' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/agents?workspace=%2Frepo'), expect.objectContaining({ method: 'GET' }));
+  });
 });
 
 describe('settings commands', () => {
@@ -969,6 +991,11 @@ describe('settings commands', () => {
     expect(settings).toHaveBeenLastCalledWith('approval-rule-list', expect.objectContaining({ appId: 'cli_a', workspace: '/repo', instance: 'tag' }));
     await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'approval-rules', 'remove', 'war_1']);
     expect(settings).toHaveBeenLastCalledWith('approval-rule-remove', expect.objectContaining({ ruleId: 'war_1' }));
+    const profiles = (...args: string[]) => createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'role-profiles', ...args]);
+    await profiles('set', 'reader', 'tools=read', '--instance', 'tag');
+    expect(settings).toHaveBeenLastCalledWith('role-profile-set', expect.objectContaining({ profileId: 'reader', pairs: ['tools=read'], instance: 'tag' }));
+    await profiles('bind-group', 'oc_1', 'reader', '--app', 'cli_a');
+    expect(settings).toHaveBeenLastCalledWith('role-profile-bind-group', expect.objectContaining({ chatId: 'oc_1', profileId: 'reader', appId: 'cli_a' }));
   });
 
   it('registers group preview with draft parameters and the bot and runtime selectors', async () => {

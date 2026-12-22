@@ -13,13 +13,15 @@ const messageId = 'om_restart';
 const prompt = 'Summarize the restart test';
 const chatId = 'oc_restart';
 
-async function syntheticLark() {
+/** 本地假的开放平台：长连接推送消息和卡片点击，记下机器人发出的卡片与表情。 */
+export async function syntheticLark() {
   // The SDK registers the Feishu frame codec in its own protobufjs dependency.
   const sdkRequire = createRequire(require.resolve('@larksuiteoapi/node-sdk'));
   require('@larksuiteoapi/node-sdk');
   const frame = sdkRequire('protobufjs/minimal').roots.default.pbbp2.Frame;
   const { WebSocketServer } = sdkRequire('ws');
-  const cards: { id: string; target?: string; content: any }[] = [];
+  const cards: { id: string; target?: string; receiver?: string; content: any }[] = [];
+  const texts: string[] = [];
   const reactions: { target: string; emoji: string }[] = [];
   let base: string;
   const http = createServer(async (req, res) => {
@@ -47,8 +49,14 @@ async function syntheticLark() {
       payload = target === messageId ? { code: 0, data: { reaction_id: 'r_' + reactions.length } } : { code: 230001, msg: 'unknown message' };
     } else if (req.method === 'POST' && body.msg_type === 'interactive') {
       const id = 'om_card_' + (cards.length + 1);
-      cards.push({ id, target: path.endsWith('/reply') ? path.split('/').at(-2) : undefined, content: JSON.parse(body.content) });
+      cards.push({ id, target: path.endsWith('/reply') ? path.split('/').at(-2) : undefined, ...(body.receive_id ? { receiver: body.receive_id } : {}), content: JSON.parse(body.content) });
       payload = { code: 0, data: { message_id: id } };
+    } else if (req.method === 'PATCH' && path.includes('/im/v1/messages/') && body.content) {
+      const card = cards.find(item => item.id === path.split('/').at(-1));
+      if (card) card.content = JSON.parse(body.content);
+    } else if (req.method === 'POST' && body.msg_type === 'text') {
+      texts.push(JSON.parse(body.content).text);
+      payload = { code: 0, data: { message_id: 'om_text_' + texts.length } };
     }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
   });
@@ -58,17 +66,23 @@ async function syntheticLark() {
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');
   base = 'http://127.0.0.1:' + (http.address() as AddressInfo).port;
+  let sequence = 0;
+  const push = (eventType: string, event: unknown, id = `ev_${eventType}_${++sequence}`) => {
+    const body = { schema: '2.0', header: { event_id: id, event_type: eventType, app_id: appId }, event };
+    const headers = Object.entries({ type: 'event', message_id: id, sum: '1', seq: '0' }).map(([key, value]) => ({ key, value }));
+    const [client] = ws.clients;
+    client!.send(frame.encode({ SeqID: ++sequence, LogID: 1, service: 1, method: 1, headers, payload: Buffer.from(JSON.stringify(body)) }).finish());
+  };
   return {
-    base, cards, reactions,
+    base, cards, reactions, texts, push,
     connections: () => connections,
-    mention() {
-      const event = { schema: '2.0', header: { event_id: 'ev_restart', event_type: 'im.message.receive_v1', app_id: appId },
-        event: { sender: { sender_id: { open_id: 'ou_requester' }, sender_type: 'user' },
-          message: { message_id: messageId, chat_id: chatId, chat_type: 'group', message_type: 'text',
-            content: JSON.stringify({ text: '@_user_1 ' + prompt }), mentions: [{ key: '@_user_1', name: 'Test bot', id: { open_id: 'ou_bot' } }] } } };
-      const headers = Object.entries({ type: 'event', message_id: 'ev_restart', sum: '1', seq: '0' }).map(([key, value]) => ({ key, value }));
-      const [client] = ws.clients;
-      client!.send(frame.encode({ SeqID: 1, LogID: 1, service: 1, method: 1, headers, payload: Buffer.from(JSON.stringify(event)) }).finish());
+    mention(id = messageId, text = prompt) {
+      push('im.message.receive_v1', { sender: { sender_id: { open_id: 'ou_requester' }, sender_type: 'user' },
+        message: { message_id: id, chat_id: chatId, chat_type: 'group', message_type: 'text',
+          content: JSON.stringify({ text: '@_user_1 ' + text }), mentions: [{ key: '@_user_1', name: 'Test bot', id: { open_id: 'ou_bot' } }] } }, `ev_${id}`);
+    },
+    click(operator: string, cardId: string, value: unknown) {
+      push('card.action.trigger', { operator: { open_id: operator }, action: { tag: 'button', value }, context: { open_message_id: cardId, open_chat_id: chatId } });
     },
     async close() {
       for (const client of ws.clients) client.terminate();

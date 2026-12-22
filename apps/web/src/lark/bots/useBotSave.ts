@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { reconcileAfterSave } from '../draft-save';
 import { queryKeys } from '../../queries';
 import { sameGroupRules } from './bot-draft';
+import { approvalRuleFromDraft } from './approval-rule-draft';
 import { saveBodyFromDraft } from './bot-settings-form';
 import { api, isApiConflict, type LarkBotConfig } from '../../api';
 import { useDraftStore, type BotDraft } from '../draft-store';
@@ -56,10 +57,14 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
       roleScope: draft.roleScope,
       adhdMode: draft.adhdMode,
       quotaAutoResume: draft.quotaAutoResume,
+      voiceTranscription: draft.voiceTranscription,
       executionMode: draft.executionMode,
       leaderAgentId: draft.leaderAgentId,
       workerAgentIds: draft.workerAgentIds,
       leaderSkill: draft.leaderSkill,
+      roleProfileId: draft.roleProfileId,
+      roleProfileEnforcement: draft.roleProfileEnforcement,
+      approvalRules: draft.approvalRules.map(approvalRuleFromDraft),
       fullTrustConfirmed,
       // 用编辑起点的版本，不是当下 activeBot.revision：后者可能已被后台刷新
       // 成别人保存后的新版本，拿它提交会让 CAS 放行并静默覆盖对方的修改。

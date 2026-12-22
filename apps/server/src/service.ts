@@ -66,6 +66,7 @@ import { createFollowupChannel } from './lark/integration/followup.js';
 import { collectWatchScopes, resolveWatchReceiver } from './lark/delivery/watch-signals.js';
 import { setLarkPluginCommands } from './lark/commands/plugin-commands.js';
 import { authorizeWorkItemAgent, authorizeWorkItemInteraction, workItemRiskPolicy } from './lark/integration/work-item-policy.js';
+import { larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook } from './lark/security/hooks.js';
 import { leaderOriginMessage } from './lark/integration/leader-origin.js';
 import type { ShutdownPhases } from './daemon/shutdown-phases.js';
 import type { FastifyBaseLogger } from 'fastify';
@@ -80,7 +81,7 @@ const channel = {
   createAutomationIntegration, createCollaborationIntegration, createFollowupChannel, pruneLarkResourceDirectories,
   readLarkResourceReferences, collectWatchScopes, resolveWatchReceiver,
   setLarkPluginCommands, authorizeWorkItemAgent, authorizeWorkItemInteraction,
-  workItemRiskPolicy, leaderOriginMessage
+  workItemRiskPolicy, leaderOriginMessage, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook
 };
 export type ChannelBindings = typeof channel;
 
@@ -194,6 +195,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         previewCollaboration: (binding, actor) => collaboration.previewAuthorize(binding, actor, 'write'),
         teamSearch: () => collaboration.teamSearch,
         canProposeFollowups: scope => followups.patrols.canPropose(scope),
+        conclusions: () => collaboration.conclusions,
       });
     const nativeSessions = new NativeSessionImports({ repos, env, start: (input, id) => runtime.startImportedSession(input, id), rename: (id, name) => runtime.setSessionName(id, name) });
     const drivers = composeDrivers(context, herdr, nativeSessions);
@@ -215,7 +217,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const insightService = await composeInsight(context, workspaceOrganizationService, runtime, startupPhase);
     startupPhase('insight');
     const pluginResults = composePluginResults(context, {
-      pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy, secrets: localSecretProvider,
+      roleBoundaries: execution.roleBoundaries, agentTools, pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy, secrets: localSecretProvider,
       canUseBot: (target, openId) => schedules.automationIntegration.authorizeActor(target, openId),
     });
     const schedules = composeAutomation(context, runtime, groupManager, workbenchHttp, pluginHost, pluginWiring, {
@@ -228,7 +230,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     lifecycle.assembledCore();
     const groups = composeCollaboration(context, runtime, groupManager, workbenchHttp, usageLedger, polishReply, scenarios);
     const { collaboration } = groups;
-    const followups = composeFollowup(context, { pluginHost, credentials: pluginResults.credentials, groupManager, usageLedger, workbenchHttp, authorizeMember: automationIntegration.authorizeMember });
+    const followups = composeFollowup(context, { pluginHost, credentials: pluginResults.credentials, groupManager, usageLedger, workbenchHttp, conclusions: collaboration.conclusions, authorizeMember: automationIntegration.authorizeMember });
     startupPhase('integrations');
     await relayBroker.initialize();
     startupPhase('relay');

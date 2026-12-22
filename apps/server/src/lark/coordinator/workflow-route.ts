@@ -9,6 +9,7 @@ import type { LarkInteraction } from '../workflow/types.js';
 import { deferredQuestionStatus, readDeferredQuestionContinuations } from '../workflow/interactions.js';
 import { matchesLarkForkTopic, verifiedLarkForkRoot, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import { buildLarkTaskDashboard, buildPendingLarkTaskDashboard, type LarkTaskDashboardView, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from '../workflow/task-dashboard.js';
+import { taskAnswerField } from '../workflow/task-answers.js';
 import { collectInbox } from '../../work/inbox.js';
 import { mapLimit, parseLarkSourceId, timeLoop, type Session } from '@dutydeck/shared';
 import { isBotSenderType } from '../../bots/card-mentions.js';
@@ -46,6 +47,12 @@ function dashboardChatUrl(config: StoredLarkConfig, chatId: string, threadId?: s
   return url.toString();
 }
 
+/** 只有本人直接发的消息才可能是在回答提问。 */
+const mayAnswerAsk = (event: LarkMessageEvent): event is LarkMessageEvent & { senderOpenId: string } => Boolean(event.senderOpenId) && event.senderType === 'user'
+  // Ordinary topic replies point at the topic root. A different parent
+  // is an explicit quote and must retain its existing routing semantics.
+  && !(event.parentId && (!event.threadId || event.parentId !== event.rootId));
+
 export class LarkWorkflowRoutes {
   constructor(
     private readonly state: CoordinatorState,
@@ -71,15 +78,15 @@ export class LarkWorkflowRoutes {
       idempotencyKey: `workflow_reply_${event.replyKey ?? event.messageId}`.slice(0, 50) }, this.state.log);
   }
 
-  async taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view: LarkTaskDashboardView = 'all', openRequest?: string) {
-    if (view === 'pending' && event.chatType === 'p2p') return this.pendingTaskDashboard(event, config, page, openRequest);
+  async taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view: LarkTaskDashboardView = 'all', openRequest?: string, results?: string) {
+    if (view === 'pending' && event.chatType === 'p2p') return this.pendingTaskDashboard(event, config, page, openRequest, results);
     const { entries, sessions, interactions } = await this.taskDashboardData(event, config);
     const group = event.chatType === 'group';
     return buildLarkTaskDashboard(entries, page, undefined, event.chatId,
       group ? await this.taskDashboardDecisions(event, sessions, interactions) : [], !group).elements;
   }
 
-  private async pendingTaskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, openRequest?: string) {
+  private async pendingTaskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, openRequest?: string, results?: string) {
     const actor = event.senderOpenId;
     if (!actor) throw new LarkServiceError('LARK_IDENTITY_REQUIRED', '缺少当前成员身份。', 403);
     const workflows = this.parts.core.workflows;
@@ -138,12 +145,13 @@ export class LarkWorkflowRoutes {
           if (!current || current.cardId !== record.cardId || !await visible(current)) return undefined;
         }
         if (record.id !== openRequest && !await visible(record)) return undefined;
-        return row;
+        const answer = taskAnswerField(record);
+        return answer ? { ...row, answer } : row;
       } catch (error) { unreadable(error); return undefined; }
     })).filter(row => row !== undefined);
     rows.push(...await this.pendingWorkDecisions(event, config, actor, now, chatName, unreadable, openRequest));
     rows.sort((a, b) => (b.waitingMs ?? -1) - (a.waitingMs ?? -1) || a.requestId!.localeCompare(b.requestId!));
-    return buildPendingLarkTaskDashboard(rows, page, { partial, undelivered, openRequest }).elements;
+    return buildPendingLarkTaskDashboard(rows, page, { partial, undelivered, openRequest, results }).elements;
   }
 
   private async pendingWorkDecisions(event: LarkMessageEvent, config: StoredLarkConfig, actor: string, now: number,
@@ -448,23 +456,29 @@ export class LarkWorkflowRoutes {
     }
   }
 
-  async continuesPendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, durable = false): Promise<boolean> {
-    if (!event.senderOpenId || event.senderType !== 'user' || !['text', 'post', 'rich_text'].includes(event.messageType)
-      || event.parentId && (!event.threadId || event.parentId !== event.rootId)) return false;
+  async continuesPendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, durable = false, voice = false): Promise<boolean> {
+    if (!mayAnswerAsk(event) || !voice && !['text', 'post', 'rich_text'].includes(event.messageType)) return false;
     try {
-      const { prompt, resources } = await parsePrompt(event, this.state.botOpenId);
-      if (!prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
+      // 语音此时还没识别，只认不挑内容的提问：空串只有不带选项的提问接受。
+      let reply = '';
+      if (!voice) {
+        const { prompt, resources } = await parsePrompt(event, this.state.botOpenId);
+        if (!prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
+        reply = prompt;
+      }
       const scopeId = await resolveLarkScopeId(event, config, this.state.chatModeResolver);
-      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, prompt));
+      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, reply));
     } catch (error) { if (durable) throw error; return false; }
   }
 
+  /** 打字回复时可能收下这条语音的提问；内容要识别后才知道，由调用方用 acceptsReply 判定。 */
+  async voiceAskCandidates(event: LarkMessageEvent, config: StoredLarkConfig, scopeId: string) {
+    return mayAnswerAsk(event) ? this.pendingAskCandidates(event, config, scopeId) : [];
+  }
+
   async routePendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, resources: LarkMessageResource[], scope: { id: string; prompt?: string }, inbox: LarkInboxRecord | undefined, recovering: boolean): Promise<boolean> {
-    if (!event.senderOpenId || event.senderType !== 'user' || !['text', 'post', 'rich_text'].includes(event.messageType)
-      || !prompt.trim() || resources.length || parseSlashCommand(prompt)
-      // Ordinary topic replies point at the topic root. A different parent
-      // is an explicit quote and must retain its existing routing semantics.
-      || event.parentId && (!event.threadId || event.parentId !== event.rootId)) return false;
+    if (!mayAnswerAsk(event) || !['text', 'post', 'rich_text'].includes(event.messageType)
+      || !prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
     let requestId = inbox?.workflowRequestId;
     if (!requestId) {
       // Recovery must not reinterpret an old message as a reply to a new ask.

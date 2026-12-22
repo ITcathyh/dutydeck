@@ -15,3 +15,4 @@ export function secretGuardReason(finding: SecretGuardFinding): string;
 export function secretGuardScriptPath(): string;
 export function secretGuardHookCommand(options: { nodePath?: string; policyRoot: string }): string;
 export function secretGuardActive(options: { root: string; sessionId?: string }): boolean;
+export function boundaryDecision(policy: unknown, event: unknown, root: string): Promise<{ reason?: string; approved?: boolean } | undefined>;

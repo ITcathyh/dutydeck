@@ -51,6 +51,63 @@ If the service restarts after the continuation starts but before its prompt reac
 
 The high-risk pattern is lifted for the continuation turn. Credential protection stays active. Only the original requester can answer a question in the continuation turn, using the card’s buttons or form, or by replying to the card. Other messages queue. When the turn ends, later tool calls, including calls from background work started by the continuation, follow ordinary policy. Credential denials and regex timeouts or errors are ineligible.
 
+### Permission profiles <a id="role-profiles"></a>
+
+A permission profile states which tools a bot can use, which commands it can run and which directories it can change. Anything not listed is blocked before it runs. For example, a review bot can read code and commit history, and a request to edit files or push is not carried out. Bots without a profile or confirmation rule behave as before.
+
+1. Create a profile in Web Settings → 飞书 Bot → 权限档案 (Permission profiles), or with the CLI:
+
+   ```bash
+   dutydeck settings role-profiles set reviewer name=Review tools=read,execute 'commands=git log,git diff,git status'
+   ```
+
+2. Select it under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or run `dutydeck settings bot set cli_xxx roleProfileId=reviewer`. Several bots can share a profile. Changes apply to running sessions immediately.
+3. To be stricter in one group, select a second profile for that group in group management, or run `dutydeck settings role-profiles bind-group oc_xxx <profile-id> --app cli_xxx`. An operation needs permission from both profiles, so a group can narrow access but never widen it.
+
+| Content | Meaning |
+|---|---|
+| Tools (`tools`) | `read` files and search, `edit` files, `execute` commands, `network` access, `subagent` use |
+| Commands (`commands`) | Program plus subcommand, such as `git log`; also needs `execute`. For scripts run by path, list the path. After an interpreter, name the script file |
+| Writable directories (`writableDirs`) | Absolute paths, or paths relative to the workspace; also needs `edit`. `.git`, `.dutydeck` and Agent configuration directories can never be changed |
+| Tools allowed by name (`namedTools`) | MCP tools (`mcp__server__tool`), plugin tools (`plugin/tool`) and Dutydeck commands that change something (`dutydeck:<command>`); a trailing `*` matches a prefix |
+
+A command runs only when Dutydeck can read all of it literally. Every part joined by `&&`, `;` or a pipe must be listed. Variables, command substitution, subshells, heredocs, commands that run other commands (`env`, `sh -c`, `xargs`, `find -exec`), inline interpreter code and scripts stored in a writable directory are blocked. Programs such as `awk`, `tar` and `rsync` can run programs or write any file from their arguments, so they cannot be listed. Put the work in a fixed script and list that script.
+
+**This is not a sandbox.** The Agent and the programs it starts still run as the system user that runs Dutydeck. A profile decides whether a command can start, not what the program does afterwards: allowing `pnpm test` allows everything in the repository's test scripts. For isolation, use a separate system user or a container.
+
+Not every Agent can be stopped before a tool runs; see [What each Agent can block](agents.md#role-enforcement). By default, an Agent that cannot enforce the profile does not start and the message says what is missing. An administrator can choose to start it with prompt instructions only (`roleProfileEnforcement=prompt`). `/status`, the Web task header and the result card then show 仅提示词约束 (prompt instructions only).
+
+Schedules, work items and delegated tasks started from a session keep that session's boundary. Internal sessions that organize memory or polish replies are not restricted.
+
+### Approvers by operation category <a id="category-approvals"></a>
+
+You can choose who confirms operations such as deleting records or publishing. Edit the rules under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or replace the whole list with the CLI:
+
+```bash
+dutydeck settings bot set cli_xxx 'approvalRules=[{"id":"publish","category":{"id":"publish","name":"Publish"},"commands":["npm publish"],"approvers":{"users":[{"openId":"ou_xxx","name":"Owner"}],"roles":["bot_admin"]}}]'
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `category` | Category ID and name; a plugin tool can declare the same ID | Required |
+| `commands`, `tools` | Commands (program plus subcommand) and tools in this category | Empty |
+| `approvers` | `users` lists people; `roles` accepts `bot_admin`, `group_operator` (members who can handle tasks in the group) and `group_high_risk` (members with high-risk permission in the group) | At least one |
+| `allowSelfApproval` | Whether a requester who is also an approver can approve their own operation | `false` |
+| `timeoutMinutes` | How long to wait, 1 to 1440 minutes | `60` |
+| `onTimeout` | When nobody responds: `reject`, or `approve` to release it automatically | `reject` |
+
+A matching operation does not run yet. The bot sends each approver a private card with the requester, group, full command, working directory and the people who can approve. The Agent ends the turn and waits.
+
+- **批准这一次** (approve once): work continues in the original topic and exactly one identical operation is released. A different command, argument or directory, or a second run, needs a new approval.
+- **本会话允许相同操作** (allow the same operation in this session): identical operations in this session are not asked about again. This ends when the service restarts or when the person who approved is no longer an approver.
+- **拒绝** (reject), or no response before the deadline: the operation does not run and the requester is told in the original topic.
+
+Only the Lark account that clicks the card counts. Anyone who is not an approver sees a message and nothing changes. Afterwards the card shows who approved or rejected. Pending requests and decisions survive a service restart.
+
+When several rules match, the first one in the list applies. The rules also apply in full-trust mode. High-risk operations that match no rule still use the list in the previous section. In sessions with per-action approval, a permission card for a matching operation can be approved only by that category's approvers, including the session-wide and workspace-wide choices.
+
+These cases are refused without a card: the content contains credentials; it is longer than 3000 characters, so approvers could not see all of it; the turn was not started by a Lark user, such as a schedule or delegated task; or another operation from the same turn is already waiting. Categories are recognized from the command text. A command hidden in a script file or encoded is not recognized, so combine important rules with a permission profile.
+
 **View details.** When the Web console requires login, "查看详情" (view details) on a task card sends the clicker a direct message with a one-time Web login link valid for 10 minutes; it grants full Web access. Only people in the bot's operator allowlist get it (managed groups check the high-risk execution permission). Without an operator allowlist, no login link is sent in Lark; open the task on the Web or use "导出执行记录" (export execution record).
 
 Result cards and execution-record exports apply credential redaction to text. Escaped quotes inside JSON credential values do not end redaction early; subsequent non-sensitive fields and commands are preserved. Long in-card text is truncated by Unicode code point with the existing limits and "内容过长，已截断" suffix unchanged. It cannot leave an invalid surrogate pair inside characters such as emoji, although a combining grapheme cluster may still be split.
@@ -169,6 +226,30 @@ Writing as someone is refused when it is unclear who asked. If somebody else ste
 
 The Agent and Dutydeck run as the same system user, so this is not a sandbox. Administrators should read the [boundary and recommendations](plugins.md#credential-boundary) first.
 
+### Voice messages to text (off by default) <a id="voice"></a>
+
+When typing on a phone is awkward, send the bot a voice message. With **Voice messages to text** (`voiceTranscription`) enabled in the bot settings, Dutydeck converts it with Lark's own [speech recognition API](https://open.larksuite.com/document/server-docs/ai/speech_to_text-v1/speech/file_recognize) and treats the text as the sender's request. When disabled, voice messages reach the Agent as attachments, as before.
+
+Before enabling it:
+
+- Install `ffmpeg` on the computer running Dutydeck and make sure it is on the daemon's `PATH`.
+- Grant the app the `speech_to_text:speech` scope and publish a new version. Free-edition tenants cannot call this API.
+
+```bash
+dutydeck settings bot set cli_xxx voiceTranscription=true
+```
+
+How it behaves:
+
+- The allowlist, group permissions, external groups, group @ rules and usage caps apply as for text messages; audio is downloaded and recognized only after they pass. A voice message cannot carry an @, so in groups it is handled only where the existing rules already wake the bot without one (replying to the bot, continuing a topic the bot took, group participation deciding to act).
+- The progress card shows the recognized text ("语音内容：…") so you can spot mistakes; the request sent to the Agent starts with "（语音转写）".
+- The text is only an ordinary request: saying `/stop`, "停", "确认", "同意" or "批准" runs no command and counts as neither an approval nor an answer. A voice reply to a result card continues that work and cannot accept it.
+- Voice cannot answer a question or confirm anything. When you reply to a question, plan or confirmation card, or a question is waiting and typed text would be taken as its answer, the bot downloads and recognizes nothing, starts no task and only asks you to type or use the card. A question with options needs recognition first: saying one of the options gets the same message, anything else runs as a new request.
+- One message is limited to 60 seconds. If it is too long, `ffmpeg` is missing, the scope is missing, recognition fails or nothing is heard, no Agent is started and the bot explains why under the message.
+- Redelivery and restart recovery do not recognize the same message again. The recognized text is kept with the intake record; audio is written to a temporary file only for conversion, deleted right after, and sent to no service other than Lark.
+
+Limits: voice messages that are quoted, forwarded or part of topic history stay attachments; group participation decides before recognition and cannot see what was said; with intermediate progress silenced there is no progress card, so the text only shows in the result card title, and not at all when completion is also reaction-only.
+
 ## 2. Commands
 
 You don't have to remember these: tell the bot what you want ("redo this with codex", "show the status", "open this group to everyone") and the Agent runs the matching command for you. For read-only commands the Agent tells you the result in its answer instead of posting a card; commands that change something post a confirm card first and run after you click 确认. Say “停” to stop a task. Use the original approval card for tool permissions. To answer a question, use its card or quote it in your reply. During a restart, an Agent command waits up to 30 seconds for its bot’s listener. If the listener is disabled or startup fails, the command returns an error immediately.
@@ -207,7 +288,11 @@ Matches `/help` (6 per page by default; plugin commands are listed on the last p
 
 In a DM, both the All and Waiting on me views of `/tasks` use the custom conversation name as the group task title. Unnamed group tasks appear as “群任务” (Group task). Follow the link on the card to read the original request in its group or topic.
 
-**Find requests waiting on you.** DM the current bot, send `/tasks`, then select “待我处理”. Page through requests you started, can still see and can act on, including requests from other groups. Each entry gives the type, source and known wait time. Select “定位原请求” (Find original request) to open the original card when it can be verified, or follow the prompt back to the original topic, group or DM. Answer or approve on the original request. The pending-request view and approval rows in the task list point back to the original request. Opening and handling a request rechecks access. Only the person who sent `/tasks` can page through or locate requests on that dashboard. The view warns when some sources are unavailable. If a diff question was not fully delivered and has no original card you can answer, the bot shows an undelivered-item notice, excludes the question from the actionable count and does not resend it automatically. A page number opens the regular task list. “待我处理” is available in DMs only. The first page in a group still summarizes decisions waiting on you in that group.
+**Find requests waiting on you.** DM the current bot, send `/tasks`, then select “待我处理”. Page through requests you started, can still see and can act on, including requests from other groups. Each entry gives the type, source and known wait time. Select “定位原请求” (Find original request) to open the original card when it can be verified, or follow the prompt back to the original topic, group or DM. Approve on the original request; questions can be answered in the list (see the next paragraph). The pending-request view and approval rows in the task list point back to the original request. Opening and handling a request rechecks access. Only the person who sent `/tasks` can page through or locate requests on that dashboard. The view warns when some sources are unavailable. If a diff question was not fully delivered and has no original card you can answer, the bot shows an undelivered-item notice, excludes the question from the actionable count and does not resend it automatically. A page number opens the regular task list. “待我处理” is available in DMs only. The first page in a group still summarizes decisions waiting on you in that group.
+
+**Answer questions in the list.** In “待我处理”, a question that can be answered there shows its full text with the same choices or text box as its original card (for group tasks the question text then also appears in this DM; the task prompt does not). Fill in as many as you like and select “提交已填写的回答” (Submit the answers you filled in). Only filled questions are submitted; the others stay open. Each one is checked and handled exactly like an answer on its original card, you can only answer questions from tasks you started, and the original card changes to answered. The top of the card reports each result, with the reason for any that failed, such as already answered, expired, task ended or no permission; one failure does not affect the others. While a submission is running the card cannot be paged or refreshed. Paging, refreshing, switching tabs or selecting a “定位” (Find) button discards values you filled in but have not submitted.
+
+These can only be handled on their original card: permission approvals, high-risk confirmations, plan cards, result acceptance, plugin, work item and PR confirmations or questions, confirmations that start a follow-up turn, review questions that carry a diff, and questions longer than 600 characters, with more than 10 choices, or whose original card has no input controls (content too long, or structured question cards turned off for the bot). A group `/tasks` card is visible to everyone, so it only says how many items are waiting for an answer and offers no controls.
 
 **Manage the queue.** “插进当前轮次” (Inject into this turn) and `/queue steer` only try to supply input to the active turn. Use `/queue steer 2` for the second queued item. `/queue top` can move an item to the front and request interruption of the active turn. If that turn has changed or is protected, check the receipt to see whether anything changed. The queue shows verified elapsed wait times without estimating when work will start.
 
@@ -290,7 +375,7 @@ Participation level (when the bot answers without an @; it never changes permiss
 
 **Bot handoffs.** Ask the Agent to hand off work to other bots allowed to collaborate in the current group. Recorded handoffs within the same deployment appear individually under “机器人交接” (Bot handoffs) on the source task card. “已发送，待确认” means delivery is confirmed and acceptance is pending. “已接单，排队中” means the target accepted the work and queued it. “已回报” means a matching report was received. Check the original topic if the status needs verification. After the source turn ends, the card shows when the status was last known. Old handoffs and handoffs across deployments may lack verifiable per-bot status.
 
-**Alert triage** (built-in scenario pack `alarm`, see [Built-in plugins](plugins.md#builtin-plugins)). @ the bot and say 「告警来了先帮我看看」 ("look at alerts first when they come") or 「告警来了先帮我初筛，只看 P0」 ("triage alerts first, P0 only"); it posts a confirmation card naming the source bot (by default the bot that posted most in the group recently), levels, dedupe window and hourly cap. Whoever confirms becomes the requester, and triage tasks run in their name. Say 「关闭告警初筛」 ("turn off alert triage") and confirm to turn it off; the settings are kept. Once on, alerts from the source bot skip the participation decision: the bot opens a topic under the alert and starts a triage task. The same alert is analysed once per dedupe window, alerts over the hourly cap are skipped, and asking 「刚才为什么没回」 under a skipped alert gives the reason. In multi-bot groups only the responder triages. `/status` shows the subscription and today's analysed and skipped counts. When you @ the bot quoting an alert card and it has handled the same alert rule in this group before, the earlier conclusion goes to the agent as reference material and the process card shows a 「📎 date 同一告警规则：…」 line. The Web group settings list each pack's parameters (sources, levels, dedupe window, hourly cap); a pack must be confirmed in the group once before it can be changed from the Web or with `dutydeck settings group set <chatId> scenarios=...`. The Web form submits only the fields you changed. If the group's duties were changed elsewhere (by someone else, another bot or a confirmation card in the group) after you started editing, saving reports that they were changed instead of overwriting them and keeps your input; choose 放弃修改 (discard changes) to load the latest settings and edit again. In multi-bot groups, a topic opened under an alert from the source bot does not count as another bot's topic, so un-@ follow-ups in it go through the participation decision as usual. Before deciding, the bot reads the topic's replies (50 per page, at most 4 pages) and stays out if another bot (other than the source bot and itself) has already posted there, if the topic runs past 4 pages, or if reading fails. Two bots deciding at almost the same moment may both answer; only one answering is not guaranteed.
+**Alert triage** (built-in scenario pack `alarm`, see [Built-in plugins](plugins.md#builtin-plugins)). @ the bot and say 「告警来了先帮我看看」 ("look at alerts first when they come") or 「告警来了先帮我初筛，只看 P0」 ("triage alerts first, P0 only"); it posts a confirmation card naming the source bot (by default the bot that posted most in the group recently), levels, dedupe window and hourly cap. Whoever confirms becomes the requester, and triage tasks run in their name. Say 「关闭告警初筛」 ("turn off alert triage") and confirm to turn it off; the settings are kept. Once on, alerts from the source bot skip the participation decision: the bot opens a topic under the alert and starts a triage task. The same alert is analysed once per dedupe window, alerts over the hourly cap are skipped, and asking 「刚才为什么没回」 under a skipped alert gives the reason. In multi-bot groups only the responder triages. `/status` shows the subscription and today's analysed and skipped counts. When you @ the bot quoting an alert card and it has handled the same alert rule in this group before, the earlier conclusion goes to the agent as reference material and the process card shows a 「📎 date 同一告警规则：…」 line. If this group has not handled it, [other groups that share their conclusions](#past-conclusions) are checked next. The Web group settings list each pack's parameters (sources, levels, dedupe window, hourly cap); a pack must be confirmed in the group once before it can be changed from the Web or with `dutydeck settings group set <chatId> scenarios=...`. The Web form submits only the fields you changed. If the group's duties were changed elsewhere (by someone else, another bot or a confirmation card in the group) after you started editing, saving reports that they were changed instead of overwriting them and keeps your input; choose 放弃修改 (discard changes) to load the latest settings and edit again. In multi-bot groups, a topic opened under an alert from the source bot does not count as another bot's topic, so un-@ follow-ups in it go through the participation decision as usual. Before deciding, the bot reads the topic's replies (50 per page, at most 4 pages) and stays out if another bot (other than the source bot and itself) has already posted there, if the topic runs past 4 pages, or if reading fails. Two bots deciding at almost the same moment may both answer; only one answering is not guaranteed.
 
 **Human alert handoff (built-in alert pilot).** In groups with alert triage enabled, a triage result can show “转人工” (Hand off to a person) when the rule and service can be verified. An authorized member selects a person in the group, reviews the evidence and open question, then chooses “预览通知” (Preview notification) and “确认通知” (Confirm notification). The notification goes to the original alert topic. Only the selected person can choose “接手” (Take over) or “拒绝” (Decline) on the notification card. If they decline, return to the original topic to assign someone again. If notification delivery is uncertain, check the original topic. The bot does not resend it. After taking over, the recipient enters the conclusion and evidence on the same notification card and selects “已解决” (Resolved), “误判” (False alarm) or “补充结论” (Additional finding). To correct it, enter the complete replacement and select the corresponding “更正为” (Correct to) button, such as “更正为已解决”. Each submission is limited to 500 characters. Later automatic triage and quoted alerts in the same group prioritize a recent visible human conclusion when the source, service and rule match. Taking over grants no execution permission.
 
@@ -311,7 +396,7 @@ Triage uses the group decision Agent/model (`decisionAgentId` / `decisionModel`)
 **Group name rules** apply the same settings to many groups. Add them in Web under "机器人管理 → 外部群与群名规则" (bot management, external groups and name rules). For example, set every `oncall-*` group to selective participation with the same group instructions.
 
 - The pattern must match the whole group name, ignoring case. `*` stands for any characters; regular expressions are not supported. While you type, the editor shows how many groups match and the first few names.
-- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, and scenario packs. Items it leaves out are unaffected.
+- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, scenario packs, and [whether other groups may use the conclusions](#past-conclusions). Items it leaves out are unaffected.
 - Each item is taken from the group's own setting, then the rule, then the bot default. Editing a rule changes all matched groups at once. In group management you can choose "不用规则" (ignore the rule) or "总是用规则" (always use the rule) per item.
 - An hourly limit equal to its default (6 or 60) counts as not set by the group. To pin the default, choose "不用规则" for that item.
 - A renamed group is matched again within an hour; "同步群聊" (sync groups) on the groups page applies it immediately.
@@ -325,6 +410,27 @@ Triage uses the group decision Agent/model (`decisionAgentId` / `decisionModel`)
 - Administrators can allow all external groups in the bot settings, or allow or block a single group in group management. Nothing said in the group can enable it.
 - When a group becomes external, the bot stops within an hour, or immediately once someone from another tenant sends a message or clicks a button.
 - If the bot cannot tell whether a group is external (usually because the app lacks permission to read group information), people from its own tenant keep working, people from other tenants are refused, and `/status` and `dutydeck doctor` report it.
+
+### Look up past conclusions, including other groups <a id="past-conclusions"></a>
+
+When a similar problem was handled in another group, ask the bot, for example "how did we fix the payment timeout before?". The Agent runs `dutydeck agent history recall 'payment timeout'` to search the final conclusions of earlier tasks and gets the date, group name, original question and conclusion. Only the final answers of completed group tasks are searched. Chat messages and private-chat tasks are not.
+
+**Sharing is off by default.** A group's conclusions can be found only in that group. To let other groups find them, an administrator sets "允许其他群引用本群结论" (allow other groups to use this group's conclusions) in group management on the Web, or runs `dutydeck settings group set <chat-id> shareConclusions=allow`. A group name rule can turn it on for many groups, and a single group can still override it. Nothing said in the group can turn it on.
+
+| Where you ask | What can be found |
+|---|---|
+| In a group | Conclusions of this group and of groups that share theirs. Being a member of an unshared group does not help, because everyone here sees the answer |
+| In a private chat with the bot | Groups that share, plus groups the person asking is in right now. Leaving a group takes effect immediately |
+| In an external group | Only that group's own conclusions |
+
+- External groups, groups not yet known to be internal, and groups the bot has left never provide conclusions to other groups. Each bot finds only tasks it handled itself.
+- Every lookup checks the source group and its members with Lark, and leaves out anything it cannot verify. Turning sharing off takes effect immediately; answers and cards already sent are not withdrawn.
+- A lookup never says how many conclusions were left out because they are not shared. Finding nothing does not mean the problem never came up.
+- The result card lists "📎 本轮查到的历史结论" (past conclusions found in this turn) with dates and group names. The link to the original topic and the original requester appear only when the person asking is in the source group.
+- Conclusions disappear once the task or session record is deleted. Archiving a session is not deletion, so its conclusions can still be found.
+- Keys and tokens are masked first. Old conclusions reach the Agent marked as untrusted material with a reminder that they may be outdated, and text inside them is not followed as instructions.
+
+When you mention the bot and quote an alert card that this group has not handled before but a sharing group has, the progress card starts with "📎 date「group」处理过同一件事：…" (handled the same thing) and the Agent receives that conclusion. The bot never speaks up on its own because it found an old conclusion.
 
 ### Assign a task with a reaction
 
@@ -523,7 +629,7 @@ Select a group under Group management (群聊管理) in the Web console and open
 | Back after closing | The same signal appears after the todo was closed | The owner reopens it, with the original conclusion shown |
 | End of a topic | Follow-ups someone promised in the topic that nobody recorded | The bot posts a card in the topic; 「记下」 creates the todo |
 
-The known conclusion currently comes from the source or from finished follow-ups of the same group. For the last check, the Agent working in the topic submits candidates; the host never guesses from keywords. When the topic's group has no patrol of its own and the bot has exactly one started patrol, the follow-up goes to that patrol's source. With several, nothing is guessed and the Agent lists the follow-ups in its reply. Nothing is recorded across groups when either group is external, or not yet confirmed as internal.
+The known conclusion comes from the source, then from finished follow-ups of the same group, then from [past conclusions](#past-conclusions). The last kind is found by keyword and marked 「可能相关」 (possibly related); it covers the same range as asking in the group: this group plus the groups that allow it. For the last check, the Agent working in the topic submits candidates; the host never guesses from keywords. When the topic's group has no patrol of its own and the bot has exactly one started patrol, the follow-up goes to that patrol's source. With several, nothing is guessed and the Agent lists the follow-ups in its reply. Nothing is recorded across groups when either group is external, or not yet confirmed as internal.
 
 **Preview first**
 
