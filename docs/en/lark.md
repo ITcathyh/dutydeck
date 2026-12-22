@@ -69,7 +69,7 @@ A permission profile states which tools a bot can use, which commands it can run
 | Tools (`tools`) | `read` files and search, `edit` files, `execute` commands, `network` access, `subagent` use |
 | Commands (`commands`) | Program plus subcommand, such as `git log`; also needs `execute`. For scripts run by path, list the path. After an interpreter, name the script file |
 | Writable directories (`writableDirs`) | Absolute paths, or paths relative to the workspace; also needs `edit`. `.git`, `.dutydeck` and Agent configuration directories can never be changed |
-| Tools allowed by name (`namedTools`) | MCP tools (`mcp__server__tool`), plugin tools (`plugin/tool`) and Dutydeck commands that change something (`dutydeck:<command>`); a trailing `*` matches a prefix |
+| Tools allowed by name (`namedTools`) | MCP tools (`mcp__server__tool`), plugin tools (`plugin/tool`), Dutydeck commands that change something (`dutydeck:<command>`) and [operations on external systems](plugins.md#credential-approvals) (`credential:<system>/<operation>`); a trailing `*` matches a prefix |
 
 A command runs only when Dutydeck can read all of it literally. Every part joined by `&&`, `;` or a pipe must be listed. Variables, command substitution, subshells, heredocs, commands that run other commands (`env`, `sh -c`, `xargs`, `find -exec`), inline interpreter code and scripts stored in a writable directory are blocked. Programs such as `awk`, `tar` and `rsync` can run programs or write any file from their arguments, so they cannot be listed. Put the work in a fixed script and list that script.
 
@@ -89,7 +89,7 @@ dutydeck settings bot set cli_xxx 'approvalRules=[{"id":"publish","category":{"i
 
 | Field | Meaning | Default |
 |---|---|---|
-| `category` | Category ID and name; a plugin tool can declare the same ID | Required |
+| `category` | Category ID and name; a plugin tool can declare the same ID, and an external-system operation with the same ID belongs to it | Required |
 | `commands`, `tools` | Commands (program plus subcommand) and tools in this category | Empty |
 | `approvers` | `users` lists people; `roles` accepts `bot_admin`, `group_operator` (members who can handle tasks in the group) and `group_high_risk` (members with high-risk permission in the group) | At least one |
 | `allowSelfApproval` | Whether a requester who is also an approver can approve their own operation | `false` |
@@ -101,6 +101,8 @@ A matching operation does not run yet. The bot sends each approver a private car
 - **批准这一次** (approve once): work continues in the original topic and exactly one identical operation is released. A different command, argument or directory, or a second run, needs a new approval.
 - **本会话允许相同操作** (allow the same operation in this session): identical operations in this session are not asked about again. This ends when the service restarts or when the person who approved is no longer an approver.
 - **拒绝** (reject), or no response before the deadline: the operation does not run and the requester is told in the original topic.
+
+For external systems reached through a [credential provider](plugins.md#credential-approvals), the card shows the system, operation, resources, identity and full command instead, and only a single run can be approved. People who added to the running turn are named on the card and, like the requester, cannot approve their own request by default.
 
 Only the Lark account that clicks the card counts. Anyone who is not an approver sees a message and nothing changes. Afterwards the card shows who approved or rejected. Pending requests and decisions survive a service restart.
 
@@ -217,7 +219,7 @@ Queued messages are separate: each turn uses the authorization of the person who
 
 Some systems cannot give the bot account permission for now. The administrator can choose whose identity each operation uses:
 
-- **Machine owner preset**: the administrator lists the writable resources and operations in advance. You simply ask; you do not authorize anything and nobody receives a confirmation. Other resources are refused, and so are deletion and structure changes unless listed separately.
+- **Machine owner preset**: the administrator lists the writable resources and operations in advance. You simply ask; you do not authorize anything and nobody receives a confirmation, unless the administrator has also [named approvers](#category-approvals) for that kind of operation. Other resources are refused, and so are deletion and structure changes unless listed separately.
 - **Personal delegation**: tell the bot, for example, "let everyone add and change rows in that table as me for 30 days". It sends you a private link. The page states the bot, system, resources, operations, validity and who can trigger it, and nothing takes effect until you log in and confirm. Neither an administrator nor anyone else can confirm for you. Validity is 1 to 90 days, 30 by default. You are reminded once before it ends, after which it stops. Ask the bot to withdraw it at any time, effective immediately. High-risk operations such as deletion must be requested explicitly and are listed separately on the page.
 
 The result card then names both people, for example 「外部系统身份：应 甲 的要求，用 乙 的身份访问文档系统（新增）」 (at A's request, with B's identity). The external system records B.

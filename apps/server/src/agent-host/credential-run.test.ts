@@ -45,13 +45,13 @@ it('passes arguments verbatim, injects the credential only into the command and 
   const result = await h.run(['--write', '--', process.execPath, '-e', script, '--', '--write', '-x', 'a b', '$HOME;`id`'], { DOCS_TOKEN: 'owner-token-value', DOCS_URL: 'https://owner.example', DOCS_ACCOUNT: 'owner', KEEP: '1' }, 'piped');
   expect(result).toMatchObject({ code: 0, stderr: '' });
   expect(JSON.parse(result.stdout)).toEqual({ args: ['--write', '-x', 'a b', '$HOME;`id`'], input: 'piped', ok: true, url: 'https://docs.example', account: null, keep: '1' });
-  expect(h.calls).toEqual([{ path: '/issue', turn: 'turn-1', body: { provider: 'docs/api', access: 'write', command: expect.any(Array) } }, { path: '/finish', turn: 'turn-1', body: { useId: 'use-1', exitCode: 0 } }]);
+  expect(h.calls).toEqual([{ path: '/issue', turn: 'turn-1', body: { provider: 'docs/api', access: 'write', command: expect.any(Array), cwd: expect.stringMatching(/^\//) } }, { path: '/finish', turn: 'turn-1', body: { useId: 'use-1', exitCode: 0 } }]);
 });
 
 it('treats a command\'s own --write as an argument, not as the access level', async () => {
   const h = await harness();
   await h.run(['--', 'echo', '--write']);
-  expect(h.calls[0]!.body).toEqual({ provider: 'docs/api', access: 'read', command: ['echo', '--write'] });
+  expect(h.calls[0]!.body).toEqual({ provider: 'docs/api', access: 'read', command: ['echo', '--write'], cwd: expect.any(String) });
 });
 
 it('keeps the credential out of echoes, errors and truncated output, and keeps the exit code', async () => {

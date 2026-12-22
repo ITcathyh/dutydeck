@@ -318,11 +318,25 @@ function hostArguments(host, argv) {
   return undefined;
 }
 
+/** `credential run`：外部系统的操作类别由服务端解析后按同一份规则判断，这里不重复要求确认。 */
+const credentialRun = texts => {
+  const args = texts[0] === 'agent' ? texts.slice(texts[1] === '--turn' ? 3 : 1) : [];
+  return args[0] === 'credential' && args[1] === 'run';
+};
+/** 带 `--hosted` 的写法：命令交给服务端解析并执行，本机不启动任何程序。只认固定位置，藏在别处的不算。 */
+const hostedCredentialRun = argv => {
+  const texts = argv.map(word => word.text), at = texts[1] === '--turn' ? 3 : 1;
+  return credentialRun(texts) && texts.length > at + 5 && !texts[at + 2].startsWith('-') && texts[at + 3] === '--hosted' && texts[at + 4] === '--'
+    && !argv.slice(0, at + 5).some(word => word.glob);
+};
+
 /** Dutydeck 自己的命令：能查看的和管理员写进名单的可以用，其余拒绝；`--` 后面是另一条命令，照名单判断。 */
 function hostCommandReason(profile, argv, context) {
   const host = context.host;
   let rest = hostArguments(host, argv);
   if (!rest) return undefined;
+  // 和插件工具一样由服务端按同一份档案判断，名单里写 `credential:<外部系统>/<操作>`。
+  if (hostedCredentialRun(rest)) return allow;
   const separator = rest.findIndex(word => word.text === '--');
   if (separator >= 0) {
     const inner = rest.slice(separator + 1);
@@ -429,9 +443,10 @@ function commandMatches(command, pattern, host) {
   const expected = words(pattern);
   const parsed = parseShellCommand(command);
   if (parsed.error) return looseMatch(command, expected);
-  // Dutydeck 命令的参数是给人看的文字，不是要执行的内容；`--` 后面那条命令除外。
+  // Dutydeck 命令的参数是给人看的文字，不是要执行的内容；`--` 后面那条命令除外。credential run 整条由服务端判断。
   const segments = parsed.segments.map(({ words: argv }) => {
     const rest = hostArguments(host, argv);
+    if (rest && credentialRun(rest.map(word => word.text))) return [];
     const separator = rest?.findIndex(word => word.text === '--') ?? -1;
     return (rest ? separator < 0 ? [] : rest.slice(separator + 1) : argv).map(word => word.text);
   }).filter(texts => texts.length);
@@ -442,11 +457,23 @@ function commandMatches(command, pattern, host) {
   return nested && looseMatch(segments.flat().join(' '), expected);
 }
 
+/** 外部系统的操作在名单和规则里的写法。 */
+export const externalOperationName = (systemId, operation) => `credential:${systemId}/${operation ?? '无法识别的操作'}`;
+
 /** 这次操作命中的类别规则，按配置顺序。kind 是 command 或 tool；category 是插件工具自己声明的类别。 */
 export function matchOperationRules(rules, operation, host) {
   return (rules ?? []).filter(rule => operation.category !== undefined && rule.category.id === operation.category
     || (operation.kind === 'command' ? rule.commands.some(pattern => commandMatches(operation.text, pattern, host))
-      : rule.tools.some(pattern => matchesToolName(pattern, operation.name))));
+      : rule.tools.some(pattern => matchesToolName(pattern, operation.name)))
+    || operation.external !== undefined && rule.commands.some(pattern => commandMatches(operation.external.command, pattern, host)));
+}
+
+/** 判断不出外部系统操作属于哪一类时可能涉及的规则：先看提供方声明过的操作，都对不上就算全部。宁可多问。 */
+export function possibleOperationRules(rules, { external }) {
+  if (!external || external.operation) return [];
+  const related = (rules ?? []).filter(rule => external.declared.includes(rule.category.id)
+    || rule.tools.some(pattern => external.declared.some(id => matchesToolName(pattern, externalOperationName(external.systemId, id)))));
+  return related.length ? related : rules ?? [];
 }
 
 const stable = value => Array.isArray(value) ? value.map(stable)

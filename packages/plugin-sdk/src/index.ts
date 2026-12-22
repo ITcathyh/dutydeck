@@ -255,7 +255,7 @@ export interface CredentialProviderDeclaration {
   /** 允许注入的环境变量名。命令启动前先从继承环境里删掉这些名字，再写入本次的值。 */
   env: string[];
   /**
-   * 可选：操作类别，键是类别 id。声明后管理员可以按类别决定用谁的身份，命令由宿主代为执行，必须实现 resolveCommand。
+   * 可选：操作类别，键是类别 id，只能用小写字母、数字和连字符，以字母开头；管理员为同一编号写了确认规则时，执行前要由指定的人确认。声明后管理员可以按类别决定用谁的身份，命令由宿主代为执行，必须实现 resolveCommand。
    * kind：read 只读；write 新增、修改；restricted 删除、改结构等，要单独写明才会开放。
    */
   operations?: Record<string, { label: string; kind: 'read' | 'write' | 'restricted' }>;

@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LocalFileSecretProvider } from '@dutydeck/secret-provider';
-import { RuntimeError, type CredentialProvider } from '@dutydeck/shared';
+import { approvalRulesSchema, roleProfileSchema, RuntimeError, type CredentialProvider, type OperationContent } from '@dutydeck/shared';
+import { matchOperationRules, possibleOperationRules, roleBoundaryReason } from '@dutydeck/shared/role-boundary';
 import { createRepositories } from '@dutydeck/storage';
 import { redactTraceText } from '../platform/secret-redaction.js';
 import { CredentialGrants, credentialGrantId } from './credential-grants.js';
@@ -17,7 +18,7 @@ afterEach(async () => { for (const work of cleanup.splice(0).reverse()) await wo
 const person = (name: string) => ({ appId: 'cli_app', openId: `ou_${name}` });
 const later = () => Date.now() + 60_000;
 
-async function harness(provider: Partial<CredentialProvider> = {}, options: { identity?: 'bot' | 'requester' | 'read_bot_write_requester'; timeoutMs?: number; commandTimeoutMs?: number; webUrl?: boolean; policy?: any } = {}) {
+async function harness(provider: Partial<CredentialProvider> = {}, options: { identity?: 'bot' | 'requester' | 'read_bot_write_requester'; timeoutMs?: number; commandTimeoutMs?: number; webUrl?: boolean; policy?: any; boundary?: { profiles?: any[]; rules?: any[] } } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'credential-service-')); cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' }); cleanup.push(() => repos.close());
   const grants = new CredentialGrants(repos.config, new LocalFileSecretProvider(join(dir, 'secrets'), { createDirectory: true }));
@@ -47,14 +48,20 @@ async function harness(provider: Partial<CredentialProvider> = {}, options: { id
     return { ...found!, assertCurrent: check };
   } };
   const notify = vi.fn(async (_requester: unknown, _text: string) => undefined), warnings: unknown[] = [];
-  const service = new PluginCredentialService({ host: { credentialProviders: registry, resolveBinding: async () => enabled ? { ...binding } : undefined, bindings: { get: () => saved } } as any,
+  /** 真实的匹配规则；确认结果由测试决定。 */
+  const boundary = { profiles: (options.boundary?.profiles ?? []).map(item => roleProfileSchema.parse(item)), rules: approvalRulesSchema.parse(options.boundary?.rules ?? []) };
+  const approve = vi.fn(async (_operation: OperationContent): Promise<string | undefined> => '「删除」需要指定的人确认：已请 First 确认。');
+  const readBoundary = vi.fn(async () => options.boundary && {
+    denied: (name: string) => roleBoundaryReason({ profiles: boundary.profiles }, { tool_name: name, tool_input: {} }, { root: '/' }) || undefined,
+    needsApproval: (operation: OperationContent) => [...matchOperationRules(boundary.rules, operation), ...possibleOperationRules(boundary.rules, operation)].length > 0, approve });
+  const service = new PluginCredentialService({ boundary: readBoundary, host: { credentialProviders: registry, resolveBinding: async () => enabled ? { ...binding } : undefined, bindings: { get: () => saved } } as any,
     config: repos.config, turns, grants, notify, log: { warn: (...args) => { warnings.push(args); } }, timeoutMs: options.timeoutMs ?? 5_000, commandTimeoutMs: options.commandTimeoutMs, now: () => now++, canUseBot: async (_target, openId) => access && !barred.has(openId), taskOpen: taskId => openTasks.has(taskId), useLimit: 3, personName: async ({ openId }) => openId === 'ou_alice' ? 'Alice' : undefined,
     identity: { redirectUri: async () => { if (options.webUrl === false) throw new Error('no web url'); return 'https://desk.example/api/credential-authorizations/login/callback'; } } as any });
   const authorize = (name: string) => grants.save({ provider: 'docs/api', displayName: '文档系统', bindingId: 'binding-1' }, person(name), { owner: name, refresh: `refresh-${name}-secret` });
   const run = async (name: string, access: 'read' | 'write' = 'write') => await service.issue('t', name, { provider: 'docs/api', access }) as IssuedCredential;
   /** 由宿主执行：操作、资源（多个用 + 连接）、可选的脚本。 */
   const act = async (name: string, ...args: string[]) => (await service.issue('t', name, { provider: 'docs/api', access: 'read', hosted: true, command: ['docs', ...args] }) as HostedCredentialResult).hosted;
-  return { repos, grants, service, issue, release, revokeAuthorization, notify, warnings, turnFor, invalidTurns, barred, openTasks, authorities, saved, act, setAccess: (value: boolean) => { access = value; }, advance: (ms: number) => { now += ms; }, authorize, run, disable: () => { enabled = false; },
+  return { approve, readBoundary, repos, grants, service, issue, release, revokeAuthorization, notify, warnings, turnFor, invalidTurns, barred, openTasks, authorities, saved, act, setAccess: (value: boolean) => { access = value; }, advance: (ms: number) => { now += ms; }, authorize, run, disable: () => { enabled = false; },
     finish: (name: string, id: string, code = 0) => service.finish('t', name, id, code), uses: () => recentCredentialUses(repos.config) };
 }
 
@@ -405,4 +412,98 @@ it('keeps a fixed number of finished audit records and never touches those still
   h.openTasks.clear(); expect(await h.service.pruneUses()).toBe(1);
   expect((await h.uses()).map(use => use.taskId)).toEqual(['task-alice', 'task-alice', 'task-alice', 'task-busy']);
   await h.service.close(); expect((await h.uses()).at(-1)).toMatchObject({ taskId: 'task-busy', result: 'unreported' });
+});
+
+const deleteRule = { id: 'delete', category: { id: 'delete', name: '删除' }, approvers: { users: [{ openId: 'ou_first', name: 'First' }] } };
+const guarded = { operations: { read: 'bot', create: 'owner', delete: 'owner' }, owner: { enabled: true, openId: 'ou_owner', resources: ['tbl_a', 'tbl_b'] } };
+
+it('asks for confirmation after resolving the operation and before obtaining a credential, with everything the approver needs', async () => {
+  const h = await harness({}, { policy: guarded, boundary: { rules: [deleteRule] } }); h.turnFor('alice');
+  await expect(h.act('alice', 'delete', 'tbl_a+tbl_b', "it's")).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED', message: '「删除」需要指定的人确认：已请 First 确认。' });
+  expect(h.issue).not.toHaveBeenCalled();
+  const command = String.raw`docs delete tbl_a+tbl_b 'it'\''s'`;
+  expect(h.approve.mock.calls).toEqual([[{ kind: 'tool', name: 'credential:docs/api/delete', category: 'delete', cwd: '', text: `credential run docs/api --hosted -- ${command}`,
+    external: { systemId: 'docs/api', system: '文档系统', operation: { id: 'delete', label: '删除' }, resources: ['tbl_a', 'tbl_b'], identity: { kind: 'owner', openId: 'ou_owner', label: '机器主人（ou_owner）' },
+      command, declared: ['read', 'create', 'update', 'delete'] } }]]);
+  expect((await h.uses())[0]).toMatchObject({ result: 'refused', code: 'CREDENTIAL_APPROVAL_REQUIRED', operation: { id: 'delete' } });
+  h.approve.mockResolvedValueOnce(undefined);
+  expect(await h.act('alice', 'delete', 'tbl_a')).toMatchObject({ exitCode: 0 });
+  // 没有命中规则的操作不多一步：不问确认人，照常写成功。
+  h.approve.mockClear();
+  expect(await h.act('alice', 'create', 'tbl_a')).toMatchObject({ exitCode: 0, info: { identity: 'owner' } });
+  expect(h.approve).not.toHaveBeenCalled(); expect(h.notify).not.toHaveBeenCalled();
+});
+
+it('never bothers an approver with something that cannot be done, and rechecks the preset after approval', async () => {
+  const h = await harness({}, { policy: guarded, boundary: { rules: [deleteRule] } }); h.turnFor('alice'); h.approve.mockResolvedValue(undefined);
+  await expect(h.act('alice', 'delete', 'tbl_other')).rejects.toMatchObject({ code: 'CREDENTIAL_RESOURCE_DENIED' });
+  await expect(h.act('alice', 'update', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_OPERATION_DENIED' });
+  // 等确认期间预设被停用：批准不能让它再执行，也不会用掉这次批准。
+  h.saved.credentials = { api: { ...guarded, owner: { ...guarded.owner, enabled: false } } }; h.saved.revision++;
+  await expect(h.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_DELEGATION_DISABLED' });
+  expect(h.approve).not.toHaveBeenCalled();
+  h.saved.credentials = { api: guarded }; h.saved.revision++;
+  // 就在核对批准的那一刻配置变了，也不执行。
+  h.approve.mockImplementationOnce(async () => { h.saved.revision++; return undefined; });
+  await expect(h.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_PROVIDER_DISABLED' });
+  expect((await h.uses()).every(use => use.result === 'refused')).toBe(true);
+  // 本人还没授权时先请本人授权，不请确认人。
+  const personal = await harness({}, { policy: { operations: { delete: 'requester' } }, boundary: { rules: [deleteRule] } }); personal.turnFor('alice');
+  await expect(personal.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_AUTHORIZATION_REQUIRED' });
+  expect(personal.approve).not.toHaveBeenCalled();
+  await personal.authorize('alice');
+  await expect(personal.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
+  expect(personal.approve.mock.calls[0]![0].external!.identity).toEqual({ kind: 'requester', openId: 'ou_alice', label: '请求人本人（Alice）' });
+});
+
+it('names the people who added to the turn, and refuses to ask when one of them is unknown', async () => {
+  const h = await harness({}, { policy: guarded, boundary: { rules: [deleteRule] } }); h.turnFor('alice', false);
+  h.authorities.alice!.mixed = { requester: person('alice'), contributors: [person('bob')], unverified: false };
+  await expect(h.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
+  expect(h.approve.mock.calls[0]![0].external!.contributors).toEqual([{ openId: 'ou_bob' }]);
+  const bot = await harness({}, { policy: { operations: { read: 'bot', delete: 'bot' } }, boundary: { rules: [deleteRule] } }); bot.turnFor('alice', false);
+  bot.authorities.alice!.mixed = { requester: person('alice'), contributors: [], unverified: true };
+  await expect(bot.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_CONTRIBUTOR_DENIED' });
+  expect(await bot.act('alice', 'read', 'tbl_a')).toMatchObject({ exitCode: 0 });
+  expect(bot.approve).not.toHaveBeenCalled();
+});
+
+it('judges a command the Agent runs itself by its resolved operation, then by command rules, and asks when neither is known', async () => {
+  const byCommand = { id: 'publish', category: { id: 'publish', name: '发布' }, commands: ['deployctl publish'], approvers: { roles: ['bot_admin'] } };
+  const h = await harness({}, { identity: 'bot', boundary: { rules: [deleteRule, byCommand] } }); h.turnFor('alice');
+  const run = (command: string[], access: 'read' | 'write' = 'write') => h.service.issue('t', 'alice', { provider: 'docs/api', access, command, cwd: '/work/repo' });
+  expect(await run(['docs', 'create', 'tbl_a'])).toMatchObject({ env: { DOCS_TOKEN: expect.any(String) } });
+  expect(h.approve).not.toHaveBeenCalled(); h.issue.mockClear();
+  for (const command of [['docs', 'delete', 'tbl_a'], ['deployctl', 'publish'], ['sh', '-c', 'deployctl publish'], ['sh', '-c', 'docs create tbl_a'], ['docs', 'nonsense', 'tbl_a']]) {
+    await expect(run(command), command.join(' ')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
+  }
+  expect(h.issue).not.toHaveBeenCalled();
+  expect(h.approve.mock.calls.map(([operation]) => [operation.category, operation.external!.resources, operation.text, operation.cwd])).toEqual([
+    ['delete', ['tbl_a'], 'credential run docs/api --write -- docs delete tbl_a', '/work/repo'], [undefined, [], 'credential run docs/api --write -- deployctl publish', '/work/repo'],
+    [undefined, [], "credential run docs/api --write -- sh -c 'deployctl publish'", '/work/repo'], [undefined, [], "credential run docs/api --write -- sh -c 'docs create tbl_a'", '/work/repo'],
+    [undefined, [], 'credential run docs/api --write -- docs nonsense tbl_a', '/work/repo']]);
+  // Agent 自称只读不算数；没有报出命令时不发凭据。
+  await expect(run(['sh', '-c', 'x'], 'read')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
+  await expect(run([])).rejects.toMatchObject({ code: 'CREDENTIAL_COMMAND_UNRECOGNIZED' });
+  h.approve.mockResolvedValueOnce(undefined);
+  expect(await run(['docs', 'delete', 'tbl_a'])).toMatchObject({ env: { DOCS_TOKEN: expect.any(String) } });
+});
+
+it('refuses external systems and operations the role profile does not list, before asking anybody', async () => {
+  const profile = (...namedTools: string[]) => ({ id: 'p', name: '记录助手', namedTools });
+  const listed = await harness({}, { policy: guarded, boundary: { profiles: [profile('credential:docs/api/create')], rules: [deleteRule] } }); listed.turnFor('alice');
+  expect(await listed.act('alice', 'create', 'tbl_a')).toMatchObject({ exitCode: 0 });
+  listed.issue.mockClear();
+  for (const operation of ['read', 'delete']) await expect(listed.act('alice', operation, 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED', message: expect.stringContaining(`工具 credential:docs/api/${operation} 不在允许范围内`) });
+  expect(listed.issue).not.toHaveBeenCalled(); expect(listed.approve).not.toHaveBeenCalled();
+  // 没放行的系统不会先去打扰请求人授权；解析不出操作时要放开整个系统才行。
+  const personal = await harness({}, { identity: 'requester', boundary: { profiles: [profile('credential:docs/api/read')] } }); personal.turnFor('alice');
+  for (const command of [['docs', 'create', 'tbl_a'], ['sh', '-c', 'docs read tbl_a']]) await expect(personal.service.issue('t', 'alice', { provider: 'docs/api', access: 'write', command })).rejects.toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED' });
+  expect(personal.notify).not.toHaveBeenCalled();
+  // 群里再绑一份只会更严；档案读不出来时拒绝并说明。
+  const both = await harness({}, { policy: guarded, boundary: { profiles: [profile('credential:docs/api/*'), { ...profile('credential:docs/api/read'), id: 'q', name: '本群' }] } }); both.turnFor('alice');
+  expect(await both.act('alice', 'read', 'tbl_a')).toMatchObject({ exitCode: 0 });
+  await expect(both.act('alice', 'create', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED', message: expect.stringContaining('本群') });
+  both.readBoundary.mockRejectedValueOnce(new RuntimeError('ROLE_PROFILE_MISSING', '绑定的权限档案「p」不存在，已停止执行。', 409));
+  await expect(both.act('alice', 'read', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED', message: expect.stringContaining('已停止执行') });
 });

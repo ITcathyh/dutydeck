@@ -6,13 +6,13 @@ import { larkCommandEcho } from '../commands/commands.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { CoordinatorState } from './state.js';
 
-/** 这条规则此刻的确认人（open_id → 名字，按角色解析出的没有名字）：指定的人加上角色对应的人；发起人本人只有规则允许时才算。 */
-export async function categoryApprovers(groupManager: CoordinatorState['groupManager'], rule: ApprovalRule, config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'chatId' | 'chatType'>, requesterId: string | undefined) {
+/** 这条规则此刻的确认人（open_id → 名字，按角色解析出的没有名字）：指定的人加上角色对应的人；提出要求的人（发起人和中途补充的人）只有规则允许时才算。 */
+export async function categoryApprovers(groupManager: CoordinatorState['groupManager'], rule: ApprovalRule, config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'chatId' | 'chatType'>, ...requesterIds: Array<string | undefined>) {
   const names = new Map(rule.approvers.users.map(user => [user.openId, user.name]));
   for (const role of rule.approvers.roles) {
     for (const id of await groupManager?.approverOpenIds(config.appId, event.chatType === 'group' ? event.chatId : undefined, role) ?? []) if (!names.has(id)) names.set(id, '');
   }
-  if (!rule.allowSelfApproval && requesterId) names.delete(requesterId);
+  if (!rule.allowSelfApproval) for (const id of requesterIds) if (id) names.delete(id);
   return names;
 }
 

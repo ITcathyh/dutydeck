@@ -39,7 +39,8 @@ async function fixture(rules = [rule()]) {
   const operate = (text = 'recordctl delete 42', options: { taskId?: string; useId?: string; attemptId?: string; cwd?: string; actorId?: string; description?: string } = {}) => approvals.operate({
     sessionId, taskId: options.taskId ?? 'task_example', actorId: options.actorId ?? actorId, turnToken: 'turn', command: text, summary: options.description ?? '删除重复记录',
     operation: { kind: 'command', name: 'Bash', text, cwd: options.cwd ?? '/work/repo', useId: options.useId ?? 'use-1', attemptId: options.attemptId ?? 'attempt-1' } }, config, event, scopeId);
-  return { config, session, runtime, service, groupManager, roles, log, resume, accepted, operate,
+  const request = (input: Pick<Parameters<LarkRiskApprovals['operate']>[0], 'taskId' | 'command' | 'summary' | 'operation'>) => approvals.operate({ sessionId, actorId, turnToken: 'turn', ...input }, config, event, scopeId);
+  return { request, config, session, runtime, service, groupManager, roles, log, resume, accepted, operate,
     click: (id: string | undefined, decision = 'approve', messageId = 'om_card_' + id) => approvals.decide(config, 'task_example', decision, id, { messageId }),
     record: (taskId = 'task_example') => readRiskApproval(repos.config, appId, taskId), reconcile: () => approvals.reconcile(config),
     /** 续跑任务已开始执行。 */
@@ -219,4 +220,56 @@ it('does not treat another task or a forged content as the approved continuation
   for (const other of ['task_forged', 'task_plain']) expect(await h.operate(undefined, { taskId: other })).toMatchObject({ decision: 'deny' });
   expect((await h.record())!.category!.consumed).toBeUndefined();
   expect(await h.operate(undefined, { taskId })).toEqual({ decision: 'allow' });
+});
+
+const external = (changes: Record<string, unknown> = {}) => ({ systemId: 'sample/docs', system: '文档系统', operation: { id: 'delete-records', label: '删除' }, resources: ['tbl_shared'], identity: { kind: 'owner', openId: 'ou_owner', label: '机器主人（Owner）' },
+  command: 'docs records delete --table tbl_shared --record rec_1', declared: ['read', 'delete-records'], ...changes });
+const externalCall = (h: Awaited<ReturnType<typeof fixture>>, changes: Record<string, unknown> = {}, options: { taskId?: string; useId?: string; text?: string; cwd?: string } = {}) => {
+  const target = external(changes) as ReturnType<typeof external>, text = options.text ?? `credential run sample/docs --hosted -- ${target.command}`;
+  return h.request({ taskId: options.taskId ?? 'task_example', command: text, summary: '', operation: { kind: 'tool', name: 'credential:sample/docs/delete-records', text, cwd: options.cwd ?? '', ...(target.operation ? { category: target.operation.id } : {}),
+    external: target, useId: options.useId ?? 'use-1', attemptId: 'attempt-1' } });
+};
+
+it('shows the external system, operation, exact resources, identity and people, and offers this one release only', async () => {
+  const h = await fixture();
+  expect(await externalCall(h, { contributors: [{ openId: 'ou_second', name: 'Second' }] })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 First 确认') });
+  // 中途补充的人也算提出要求的人，不能批准自己。
+  expect(h.service.callOpenApi.mock.calls.map(([, init]) => init.body.receive_id)).toEqual(['ou_first']);
+  const text = JSON.stringify(h.lastCard());
+  for (const part of ['发起人：Requester', '中途补充的人：Second', '操作类别：删除记录', '外部系统：文档系统', '操作：删除', '资源：tbl_shared', '使用的身份：机器主人（Owner）', 'docs records delete --table tbl_shared --record rec_1']) expect(text).toContain(part);
+  expect(text).not.toContain('执行目录'); expect(text).not.toContain('没能判断');
+  expect(buttons(h.lastCard())).toEqual(['批准这一次', '拒绝']);
+  expect(await h.click('ou_second')).toMatchObject({ type: 'warning' });
+  expect(await h.click('ou_first', 'approve_session')).toEqual({ type: 'warning', content: '无法识别的操作，没有生效。' });
+  expect(await h.click('ou_first')).toMatchObject({ type: 'info' });
+  expect(riskContinuationText((await h.record())!)).toContain('dutydeck agent 命令（前面照常带上本轮的 --turn）');
+});
+
+it('releases an approved external operation once after a restart, and asks again when anything about it changes', async () => {
+  const h = await fixture();
+  await externalCall(h);
+  h.restart();
+  await h.click('ou_first');
+  const taskId = await h.start();
+  h.restart();
+  for (const changes of [{ resources: ['tbl_other'] }, { resources: ['tbl_shared', 'tbl_other'] }, { identity: { kind: 'bot', label: '机器人账号' } }, { identity: { kind: 'owner', openId: 'ou_other', label: '机器主人（Owner）' } }, { systemId: 'sample/other' }, { command: 'docs records delete --table tbl_shared --record rec_2' }]) {
+    expect(await externalCall(h, changes, { taskId }), JSON.stringify(changes)).toMatchObject({ decision: 'deny' });
+  }
+  expect((await h.record())!.category!.consumed).toBeUndefined();
+  const results = await Promise.all(['a', 'b', 'c'].map(useId => externalCall(h, {}, { taskId, useId })));
+  expect(results.filter(result => result.decision === 'allow')).toHaveLength(1);
+  h.restart();
+  expect(await externalCall(h, {}, { taskId, useId: 'd' })).toMatchObject({ decision: 'deny' });
+});
+
+it('explains an unrecognised operation on the card and never releases it by timeout', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const h = await fixture([rule({ onTimeout: 'approve' })]);
+  await externalCall(h, { operation: undefined, resources: [], command: 'sh -c x' }, { cwd: '/work/repo' });
+  const text = JSON.stringify(h.lastCard());
+  for (const part of ['没能判断这次操作属于哪一类', '操作：没能判断', '资源：没能判断', '执行目录：/work/repo', '自动拒绝']) expect(text).toContain(part);
+  vi.setSystemTime(Date.now() + 31 * 60_000);
+  await h.reconcile();
+  expect((await h.record())!.status).toBe('expired');
+  expect(h.resume).not.toHaveBeenCalled();
 });
