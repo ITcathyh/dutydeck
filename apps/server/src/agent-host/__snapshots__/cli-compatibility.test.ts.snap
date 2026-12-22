@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"977d0473992b74d5d349a0c5ec43be85f1e9c9db0b7fefa31f9355f3161a9dca"`;
+exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"111a97659efab535c9d55d33a5e4e00a32c8baf30e051458e75a59d1f103f68d"`;
 
 exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > runtime approval matcher 1`] = `
 {
@@ -76,6 +76,7 @@ exports[`preserves the complete help output and approval decision of each Agent 
   "agent --turn sample schedule disable": true,
   "agent --turn sample schedule enable": true,
   "agent --turn sample schedule stop-self": true,
+  "agent --turn sample schedule transfer": true,
   "agent --turn sample schedule update": true,
   "agent --turn sample schedules": true,
   "agent --turn sample session": true,

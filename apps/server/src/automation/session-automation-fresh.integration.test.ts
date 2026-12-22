@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentConfigSchema, type Session, type TaskRequestV1 } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { SessionAutomationService } from './session-automation.js';
+import { SessionAutomationService, type SessionAutomationServiceOptions } from './session-automation.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
@@ -28,7 +28,7 @@ const scheduleInput = {
  * 真实 SQLite + Runtime + 本地 JSONL Agent；gate 目录没有 release 时 Agent 停在当前轮。
  * lark：来源是飞书群、计划身份是群成员；web：来源是 Web 任务、计划身份是安装者，与 Web 路由提交和取消用的身份一致。
  */
-async function fixture(origin: 'lark' | 'web' = 'lark') {
+async function fixture(origin: 'lark' | 'web' = 'lark', sourceId = 'cli_app:oc_owner:root', extra: Partial<SessionAutomationServiceOptions> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'automation-fresh-integration-'));
   const gate = join(directory, 'gate');
   const sentLog = join(directory, 'sent.jsonl');
@@ -54,10 +54,10 @@ async function fixture(origin: 'lark' | 'web' = 'lark') {
     prepareTaskPrompt: async (_s, prompt) => ({ agentPrompt: prompt }),
     authorizeTask: (_session, task, phase) => service.authorizeTask(task, phase)
   });
-  service = new SessionAutomationService({ repositories: repos, runtime, authorize: async () => allowed.value, clock: () => new Date(clock.value) });
+  service = new SessionAutomationService({ repositories: repos, runtime, authorize: async () => allowed.value, clock: () => new Date(clock.value), ...extra });
   await runtime.initialize([agent]);
   const owner = origin === 'lark' ? 'ou_owner' : 'installation_owner';
-  const parent: Session = await runtime.start({ agentId: 'native', cwd: directory, ...(origin === 'lark' ? { source: 'lark', sourceId: 'cli_app:oc_owner:root' } : {}), permissionMode: 'ask' });
+  const parent: Session = await runtime.start({ agentId: 'native', cwd: directory, ...(origin === 'lark' ? { source: 'lark', sourceId } : {}), permissionMode: 'ask' });
   cleanup.push(async () => { await service.close(); await runtime.shutdown(); repos.close(); await rm(directory, { recursive: true, force: true }); });
   const sent = async () => existsSync(sentLog) ? (await readFile(sentLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string) : [];
   const occurrences = async () => (await repos.config.list('session_automation/occurrence/')).map(row => JSON.parse(row.value))
@@ -309,3 +309,21 @@ it.each(['find', 'links'] as const)('does not reopen or re-dispatch an accepted 
   expect(await f.repos.tasks.listBySession(f.parent.id)).toHaveLength(1);
   expect(await f.sent()).toEqual([scheduleInput.prompt]);
 }, 20_000);
+
+it('runs a group-owned wait in a new session when its executor cannot continue the original task', async () => {
+  const f = await fixture('lark', 'cli_app:oc_chat:group:thread:om_root', {
+    // 来源任务只有创建人能接着说；本群成员都能操作归群的计划。
+    authorize: async (_sessionId, actorId) => actorId === 'ou_owner',
+    authorizeGroup: async () => true
+  });
+  const { mode: _mode, trigger: _trigger, ...rest } = scheduleInput;
+  const created = await f.service.createSchedule(f.parent.id, { ...rest, mode: 'session', trigger: { kind: 'at', localDateTime: '2026-09-12T08:00:00' }, wait: { kind: 'reply' }, ownership: { scope: 'group' } }, 'ou_owner');
+  await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: 1, enabled: true }, 'ou_member');
+  await f.service.observeMessage({ appId: 'cli_app', chatId: 'oc_chat', messageId: 'om_answer', rootId: 'om_root', senderOpenId: 'ou_third', bot: false, self: false, at: '2026-09-12T00:00:40.000Z', text: '同意' });
+  await vi.waitFor(async () => { await f.service.tick(); expect((await f.occurrences())[0]?.runStatus).toBe('completed'); }, { timeout: 10_000, interval: 20 });
+  const [occurrence] = await f.occurrences();
+  expect(occurrence.executionSessionId).toMatch(/^ses_schedule_/);
+  expect(occurrence.actor).toMatchObject({ id: 'ou_member' });
+  expect((await f.sent()).join('')).toContain('同意');
+  expect((await f.repos.tasks.listBySession(f.parent.id))).toHaveLength(0);
+});

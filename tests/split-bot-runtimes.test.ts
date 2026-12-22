@@ -172,6 +172,7 @@ describe('offline bot partitions', () => {
     use(f.database,db=>{
       for(const [index,record] of schedules.entries()) db.prepare('INSERT INTO configs VALUES (?,?)').run('session_automation/overdue/occ-'+record.origin,
         JSON.stringify({version:1,status:['sending','sent','error'][index],attempts:index+1,updatedAt:'2026-10-26T00:00:00.000Z',...(index===2?{nextAttemptAt:'2026-10-26T00:01:00.000Z'}:{})}));
+      for(const record of schedules)for(const kind of ['wait','ownership']) db.prepare('INSERT INTO configs VALUES (?,?)').run('session_automation/'+kind+'/'+record.scheduleId,JSON.stringify({version:1,scheduleId:record.scheduleId}));
     });
     const repos=createRepositories(f.database),claim=repos.control.attachRuntime('notice-name-collision'),x=repos.execution.bind(claim);
     try {
@@ -187,7 +188,10 @@ describe('offline bot partitions', () => {
       keys.set('runtime_notice:workspace_blocked:'+state.sessionId,state.owner);
       for(const kind of ['overdue','abandoned']) keys.set('runtime_notice:unknown_task_'+kind+':'+state.attemptId,state.owner);
     }
-    for(const record of schedules)keys.set('session_automation/overdue/occ-'+record.origin,record.owner);
+    for(const record of schedules){
+      keys.set('session_automation/overdue/occ-'+record.origin,record.owner);
+      for(const kind of ['wait','ownership'])keys.set('session_automation/'+kind+'/'+record.scheduleId,record.owner);
+    }
     expect(split(f).blockers).toEqual([]);
     expect(createHash('sha256').update(readFileSync(f.database)).digest('hex')).toBe(hash);
     expect(existsSync(f.output)).toBe(false);
@@ -201,7 +205,7 @@ describe('offline bot partitions', () => {
   });
 
   it.each(['idle-orphan','idle-malformed','idle-cross-bot-resource','workspace-orphan','workspace-cross-bot-task','workspace-malformed',
-    'attempt-orphan','attempt-malformed','attempt-unknown-kind','attempt-extra-suffix','overdue-orphan','overdue-malformed','overdue-extra-suffix','overdue-cross-bot'])
+    'attempt-orphan','attempt-malformed','attempt-unknown-kind','attempt-extra-suffix','overdue-orphan','overdue-malformed','overdue-extra-suffix','overdue-cross-bot','companion-orphan','companion-mismatch'])
   ('refuses malformed, orphan or contradictory upstream notice evidence: %s',async mode=>{
     const base=await richBase();
     const f=await cloneRichBase(base);
@@ -221,6 +225,9 @@ describe('offline bot partitions', () => {
       } else if(mode.startsWith('attempt')){
         key='runtime_notice:unknown_task_'+(mode==='attempt-unknown-kind'?'future':'overdue')+':'+(mode==='attempt-orphan'?'missing':first.attemptId)+(mode==='attempt-extra-suffix'?':extra':'');
         value=mode==='attempt-malformed'?'{}':'sent';
+      } else if(mode.startsWith('companion')){
+        key='session_automation/ownership/'+(mode==='companion-orphan'?'missing':'partition-a');
+        value=JSON.stringify({version:1,scheduleId:mode==='companion-orphan'?'missing':'partition-b'});
       } else {
         key='session_automation/overdue/'+(mode==='overdue-orphan'?'missing':'occ-a')+(mode==='overdue-extra-suffix'?'/extra':'');
         value=JSON.stringify(mode==='overdue-malformed'?{version:1,status:'future',attempts:1,updatedAt:'now'}:{version:1,status:'sent',attempts:1,updatedAt:'2026-10-26T00:00:00.000Z'});

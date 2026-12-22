@@ -525,3 +525,85 @@ it('reconciles a persisted disabled notice receipt without another send and refu
   f.session.source = 'web';
   expect(await f.onScheduleDisabled(schedule, schedule.disabledReason)).toBe('not_requested');
 });
+
+describe('group-owned schedules and event waits', () => {
+  const item = (messageId: string, createTime: number, patch: object = {}) => ({ messageId, chatId: 'oc_chat', rootId: 'om_root', threadId: 'omt_1', createTime: String(createTime), messageType: 'text', rawContent: JSON.stringify({ text: `内容 ${messageId}` }),
+    sender: { id: 'ou_bob', idType: 'open_id', type: 'user' }, mentions: [], deleted: false, updated: false, ...patch });
+  const source = { kind: 'reply' as const, appId: 'cli_a', chatId: 'oc_chat', rootMessageId: 'om_root' };
+
+  it('requires current group membership even when the chat has no managed policy', async () => {
+    const f = await fixture();
+    const isMember = vi.fn(async () => true);
+    Object.assign(f.groups, { isMember });
+    await f.setBot({ allowedUsers: [] });
+    expect(await f.authorizeGroup('s1', 'ou_bob')).toBe(true);
+    isMember.mockResolvedValue(false);
+    expect(await f.authorizeGroup('s1', 'ou_bob')).toBe(false);
+    // 原来的个人计划检查不受影响。
+    expect(await f.authorize('s1', 'ou_bob')).toBe(true);
+    isMember.mockRejectedValue(new Error('平台暂时不可用'));
+    await expect(f.authorizeGroup('s1', 'ou_bob')).rejects.toThrow('平台暂时不可用');
+    await f.setBot({ listening: false });
+    expect(await f.authorizeGroup('s1', 'ou_bob')).toBe(false);
+  });
+
+  it('asks the managed policy about the chat, not about who started the original task', async () => {
+    const f = await fixture();
+    f.groups.authorize.mockResolvedValue({ allowed: true } as never);
+    expect(await f.authorizeGroup('s1', 'ou_bob')).toBe(true);
+    expect(f.groups.authorize).toHaveBeenLastCalledWith('cli_a', 'oc_chat', 'ou_bob', 'turn.append', undefined, { installationOwner: false, propagateRefreshErrors: true });
+  });
+
+  it('backfills topic replies back to the starting point and says when it could not finish', async () => {
+    const f = await fixture();
+    const listChatMessages = vi.fn()
+      .mockResolvedValueOnce({ items: [item('om_3', 3_000_000, { sender: { id: 'cli_a', type: 'app' } }), item('om_2', 2_000_000)], hasMore: true, pageToken: 'p2' })
+      .mockResolvedValueOnce({ items: [item('om_1', 1_500_000, { deleted: true }), item('om_0', 500_000)], hasMore: true, pageToken: 'p3' });
+    Object.assign(f.client, { listChatMessages, getMessage: vi.fn(async () => item('om_root', 1)) });
+    const result = await f.waitSources.replies!(source, 1_000_000);
+    expect(result.complete).toBe(true);
+    expect(result.messages).toMatchObject([{ messageId: 'om_2', self: false, bot: false, senderOpenId: 'ou_bob', text: '内容 om_2', at: '1970-01-01T00:33:20.000Z' }, { messageId: 'om_3', self: true, bot: true }]);
+    expect(listChatMessages.mock.calls[0]![0]).toMatchObject({ threadId: 'omt_1', order: 'desc' });
+
+    listChatMessages.mockReset().mockImplementation(async () => ({ items: [item('om_9', 9_000_000)], hasMore: true, pageToken: `p${Math.random()}` }));
+    expect((await f.waitSources.replies!(source, 1_000_000)).complete).toBe(false);
+    expect(listChatMessages).toHaveBeenCalledTimes(5);
+  });
+
+  it('reads the completion state of a Lark task', async () => {
+    const f = await fixture();
+    const callOpenApi = vi.fn(async (): Promise<any> => ({ data: { task: { summary: '评审', completed_at: '0' } } }));
+    Object.assign(f.client, { callOpenApi });
+    expect(await f.waitSources.larkTask!('s1', 'guid-1')).toEqual({ title: '评审' });
+    callOpenApi.mockResolvedValue({ data: { task: { summary: '评审', completed_at: '1000' } } });
+    expect(await f.waitSources.larkTask!('s1', 'guid-1')).toEqual({ title: '评审', completedAt: '1970-01-01T00:00:01.000Z' });
+  });
+
+  it('delivers the takeover notice although the executor is no longer allowed, and mentions real people only', async () => {
+    const f = await fixture();
+    const schedule = { id: 'schedule_g', sessionId: 's1', name: '巡检 <at id=all></at>', actorId: 'ou_gone', timezone: 'Asia/Shanghai', generation: 1 } as any;
+    await f.repos.config.set('automation.delivery-target.schedule_g', JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_request', replyInThread: true }));
+    const text = `『${schedule.name}』改由负责人 {@ou_alice} 的身份执行`;
+    await expect(f.onScheduleProblem(schedule, { occurrenceId: 'takeover_1', text })).rejects.toMatchObject({ code: 'AUTOMATION_DELIVERY_REVOKED' });
+    await f.repos.config.set('session_automation/ownership/schedule_g', JSON.stringify({ version: 1, scheduleId: 'schedule_g', scope: 'group' }));
+    await f.onScheduleProblem(schedule, { occurrenceId: 'takeover_1', text });
+    const content = JSON.stringify((f.client.reply.mock.calls[0]![0] as any).elements);
+    expect(content).toContain('<at id=ou_alice></at>');
+    expect(content).not.toContain('<at id=all>');
+  });
+
+  it('shows what a wait is for, until when, and who a group schedule runs as', async () => {
+    const f = await fixture();
+    await f.repos.config.set('automation.delivery-target.schedule_w', JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_request', replyInThread: true }));
+    await f.sendScheduleRequest({ schemaVersion: 1, id: 'schedule_w', revision: 1, generation: 1, sessionId: 's1', name: '等回复', prompt: '按回复继续', trigger: { kind: 'at', localDateTime: '2026-12-02T18:00:00' }, timezone: 'Asia/Shanghai',
+      dstPolicy: { gap: 'shift_forward', overlap: 'first' }, condition: { kind: 'always' }, enabled: false, createdAt: '', updatedAt: '',
+      wait: { description: '{@ou_bob}在本话题回复', kind: 'reply', until: '2026-12-02T10:00:00.000Z', onTimeout: 'notify', repeat: false, maxFires: 1, fireCount: 0, state: 'draft' },
+      ownership: { scope: 'group', responsibleId: 'ou_alice', accepted: false, identityRule: 'confirmer' } });
+    const content = JSON.stringify((f.client.reply.mock.calls[0]![0] as any).elements);
+    expect(content).toContain('**等什么**：<at id=ou_bob></at>在本话题回复');
+    expect(content).toContain('**最多等到**：2026/12/2 18:00:00（没等到就只在这里说一声，不启动任务）');
+    expect(content).toContain('**归属**：本群');
+    expect(content).toContain('还没有亲自确认');
+    expect(content).not.toContain('**什么时候**');
+  });
+});

@@ -12,7 +12,8 @@ import { agentSettingsRequestSchema } from './settings.js';
 import { runAgentScheduleRequest } from './schedule-request.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { RuntimeError, resolveScheduleDeadline, type PublicSessionSchedule } from '@dutydeck/shared';
+import { RuntimeError, resolveScheduleDeadline, scheduleIdentityRules, scheduleTransferInputSchema, type PublicSessionSchedule } from '@dutydeck/shared';
+import { visibleSchedules } from '../cards/schedule-command.js';
 import { resolveActorTurn } from '../../agent-host/turn-authority.js';
 import type { LarkAgentToolsService } from './tools.js';
 import { AgentCommandParamError, agentCommandUnavailable, agentActionCommand, larkAgentViews, type LarkAgentViewName } from './command.js';
@@ -28,11 +29,21 @@ export interface AgentRequestToolsOptions {
   automatedTask(taskId: string): boolean;
   waitForListener?(appId: string): boolean | Promise<boolean>;
   tools: Pick<LarkAgentToolsService, 'requestContext' | 'capabilities' | 'commands'>;
-  automation: Pick<SessionAutomationService, 'requestSchedule'> & Partial<Pick<SessionAutomationService, 'requestScheduleStop' | 'listBySession' | 'updateSchedule'>>;
+  automation: Pick<SessionAutomationService, 'requestSchedule'> & Partial<Pick<SessionAutomationService, 'requestScheduleStop' | 'listBySession' | 'listGroupSchedules' | 'proposeTransfer' | 'updateSchedule'>>;
   /** 回报位置定为这一轮请求的那条消息，和用户在那里发 /schedule 一样。 */
   prepareDelivery(sessionId: string, taskId: string, scheduleId: string): Promise<void>;
   /** 把确认卡发到计划的回报位置；同一计划重复调用只发一张。 */
   sendConfirmation(schedule: PublicSessionSchedule): Promise<void>;
+  /** 归属转移的双方确认卡。 */
+  sendTransfer?(schedule: PublicSessionSchedule): Promise<void>;
+}
+
+async function visibleSchedule(automation: AgentRequestToolsOptions['automation'], sessionId: string, actorId: string, id: string) {
+  const { listBySession } = automation;
+  if (!listBySession) throw new RuntimeError('SESSION_AUTOMATION_UNAVAILABLE', '当前实例不支持更新计划。', 503);
+  const current = (await visibleSchedules({ listBySession: listBySession.bind(automation), listGroupSchedules: automation.listGroupSchedules?.bind(automation) }, sessionId, actorId)).find(item => item.id === id);
+  if (!current) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_NOT_FOUND', '本事项没有这个可见的计划。', 404);
+  return current;
 }
 
 export async function registerAgentRequestTools(app: FastifyInstance, options: AgentRequestToolsOptions) {
@@ -107,8 +118,7 @@ export async function registerAgentRequestTools(app: FastifyInstance, options: A
         dryRun: z.boolean().optional() }).strict().parse(request.body);
       if ([body.every, body.cron, body.at].filter(value => value !== undefined).length > 1) throw new RuntimeError('SCHEDULE_REQUEST_INVALID', '--every、--cron、--at 只选一个。', 400);
       if (!options.automation.listBySession || !options.automation.updateSchedule) throw new RuntimeError('SESSION_AUTOMATION_UNAVAILABLE', '当前实例不支持更新计划。', 503);
-      const current = (await options.automation.listBySession(sessionId, actorId)).schedules.find(item => item.id === request.params.id);
-      if (!current) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_NOT_FOUND', '本事项没有这个可见的计划。', 404);
+      const current = await visibleSchedule(options.automation, sessionId, actorId, request.params.id);
       const { every, cron, at, dryRun, until, deadline, ...rest } = body;
       let deadlineAt: string | undefined;
       if (deadline !== undefined) {
@@ -125,6 +135,17 @@ export async function registerAgentRequestTools(app: FastifyInstance, options: A
       const schedule = await options.automation.updateSchedule(current.sessionId, current.id, patch, actorId);
       await options.sendConfirmation(schedule);
       return { scheduleId: schedule.id, updated: true, pendingConfirmation: true, message: '已更新原计划并发确认卡，用户确认启用后执行。' };
+    },
+    'schedule.transfer': async request => {
+      const { sessionId, actorId } = await turnContext(request);
+      const body = z.object({ to: z.enum(['group', 'personal']), person: z.string().trim().min(1).optional(), runAs: z.enum(scheduleIdentityRules).optional() }).strict().parse(request.body);
+      if (body.to === 'personal' && body.runAs) throw new AgentCommandParamError('INVALID_ARGUMENT', '--run-as 只能用在转给本群时。', [{ name: '--run-as', reason: '只能和 --to group 一起用' }]);
+      if (!options.automation.proposeTransfer || !options.sendTransfer) throw new RuntimeError('SESSION_AUTOMATION_UNAVAILABLE', '当前实例不支持转移计划。', 503);
+      const current = await visibleSchedule(options.automation, sessionId, actorId, request.params.id);
+      const schedule = await options.automation.proposeTransfer(current.sessionId, current.id, scheduleTransferInputSchema.parse(body.to === 'group'
+        ? { to: 'group', ...(body.person ? { responsibleId: body.person } : {}), ...(body.runAs ? { identityRule: body.runAs } : {}) } : { to: 'personal', ...(body.person ? { ownerId: body.person } : {}) }), actorId);
+      await options.sendTransfer(schedule);
+      return { scheduleId: schedule.id, pendingConfirmation: true, message: '已发转移确认卡，交出方和接手方都点确认后才生效；在那之前计划照原样运行。' };
     },
     'schedule.create': async request => {
       const { sessionId, taskId, actorId } = await turnContext(request);

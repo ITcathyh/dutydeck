@@ -11,7 +11,7 @@ import { ScheduleFoundationPanel } from './ScheduleFoundationPanel';
 import { scheduleNextExecution, scheduleRule, SessionAutomationPanel } from './SessionAutomationPanel';
 import { AutomationRunDetail } from './AutomationRunDetail';
 import { automationTime } from './AutomationHistory';
-import { runStateLabels } from './automation-display';
+import { disabledReasonText, runStateLabels, scheduleOwnershipLines, scheduleStateLabel, scheduleWaitLines } from './automation-display';
 
 const healthLabels = { blocked: '等待人工核对', queued: '等待执行资源', running: '正在执行', delivery: '等待结果投递', disabled: '已停用', ready: '等待到期', error: '需要处理错误' };
 const pageSize = 20;
@@ -104,12 +104,13 @@ export function AutomationOverview({ sessions, summaries = {}, onSelectSession, 
           {query.data && !query.isError && <>
             {!query.data.total && <EmptyState title="没有符合条件的会话定时计划" description="可调整筛选，或在当前实例创建计划。"/>}
             {query.data.items.map(item => <Card as="article" padding="sm" key={item.schedule.id} className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2"><strong className="break-words text-body">{item.schedule.name} · {item.schedule.enabled ? '已启用' : '已停用'}</strong><Button onClick={() => openPlan(source.id, item.session.id, item.schedule.id)}>查看 / 管理计划</Button></div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><strong className="break-words text-body">{item.schedule.name} · {scheduleStateLabel(item.schedule)}</strong><Button onClick={() => openPlan(source.id, item.session.id, item.schedule.id)}>查看 / 管理计划</Button></div>
               <p className="break-all text-caption text-subtle">{item.session.title || item.session.id} · {item.session.agentId} · {item.schedule.mode === 'independent' ? '独立计划，仅显式指令' : item.schedule.mode === 'fresh' ? '每次新会话，不带聊天历史' : '沿用任务上下文'}</p>
-              <p className="text-caption text-secondary">{scheduleRule(item.schedule)}</p>
+              <p className="break-words text-caption text-secondary">{scheduleRule(item.schedule)}</p>
               <PlanState item={item} instanceId={source.id}/>
               <p className="text-caption text-secondary">{scheduleNextExecution(item.schedule)}</p>
-              {item.schedule.disabledReason && <p className="text-caption text-warning">停用原因：{item.schedule.disabledReason === 'Session is no longer active' ? '来源任务已结束或归档' : item.schedule.disabledReason === 'Schedule authorization is no longer available' ? '计划执行权限已失效' : item.schedule.disabledReason}</p>}
+              {[...scheduleWaitLines(item.schedule).slice(1), ...scheduleOwnershipLines(item.schedule)].map(line => <p key={line} className="break-words text-caption text-secondary">{line}</p>)}
+              {item.schedule.disabledReason && <p className="text-caption text-warning">停用原因：{disabledReasonText(item.schedule.disabledReason)}</p>}
               <details className="text-caption"><summary className="cursor-pointer">指令与最近运行</summary><p className="whitespace-pre-wrap break-words py-2">{item.schedule.prompt}</p>{item.latestOccurrence ? <a className="text-link underline" href={`${instanceHomePath(source.id || undefined)}?${new URLSearchParams({ nav: 'automation', automationSession: item.session.id, schedule: item.schedule.id, run: item.latestOccurrence.id })}`}>查看最近运行 · {automationTime(item.latestOccurrence.scheduledForUtc, item.schedule.timezone)}</a> : <p>尚无触发记录</p>}</details>
             </Card>)}
             {query.data.total > pageSize && <div className="flex flex-wrap items-center gap-2"><Button disabled={!page} onClick={() => setPages({ ...pages, [source.id]: page - 1 })}>上一页</Button><span className="text-caption">{source.name} · 计划第 {page * pageSize + 1}–{Math.min((page + 1) * pageSize, query.data.total)} 条 / {query.data.total} 条</span><Button disabled={(page + 1) * pageSize >= query.data.total} onClick={() => setPages({ ...pages, [source.id]: page + 1 })}>下一页</Button></div>}

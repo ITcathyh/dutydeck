@@ -178,11 +178,13 @@ export const toolTable: readonly AgentTool[] = [
     configure: command => command.requiredOption('--summary <text>', 'What needs to happen and why')
       .requiredOption('--command <text>', 'Original command that was blocked') },
   { name: 'schedule.create', risk: 'write-confirm', need: toolNeeds.humanRequest, method: 'POST', path: '/schedules',
-    body: (_args, o) => ({ prompt: o.prompt, name: o.name, every: o.every, cron: o.cron, at: o.at, mode: o.mode, until: o.until, deadline: o.deadline, ...(o.additional ? { additional: true } : {}) }),
+    body: (_args, o) => ({ prompt: o.prompt, name: o.name, every: o.every, cron: o.cron, at: o.at, mode: o.mode, until: o.until, deadline: o.deadline, wait: o.wait, target: o.target, from: o.from, workflow: o.workflow, result: o.result,
+      maxWait: o.maxWait, onTimeout: o.onTimeout, repeat: o.repeat, maxFires: o.maxFires, group: o.group, responsible: o.responsible, runAs: o.runAs, ...(o.additional ? { additional: true } : {}) }),
     serverDryRun: true,
     description: 'Set up a schedule for the requester; it is created disabled and starts after they click 启用 on the card',
-    examples: ["schedule create --every 15 --prompt '看看这个话题有没有排查结论'", "schedule create --cron '0 9 * * 1-5' --prompt '汇总昨天的告警' --name 晨报", "schedule create --at 2026-10-17T10:00 --prompt '提醒我看发布结果'"],
-    help: '时间按北京时间；--every、--cron、--at 只选一个。--prompt 只写每次要做的事，不写频率。修改已有计划先用 schedules 查编号，再用 schedule update <编号>；启停用 schedule enable/disable <编号>。同事项已有生效循环计划时，确需再建才加 --additional。循环任务默认每次在新会话里执行；只有用户明确要求接着上次的对话做时才加 --mode session。用户要求一直跟进、直到某件事办完时，用 --until 写完成条件（有期限再加 --deadline），不要把停止条件只写进 --prompt。需要试跑就在本轮直接执行一次，不要建“测试任务”。不要用 crontab、后台 sleep 或循环脚本代替。',
+    examples: ["schedule create --every 15 --prompt '看看这个话题有没有排查结论'", "schedule create --cron '0 9 * * 1-5' --prompt '汇总昨天的告警' --name 晨报", "schedule create --at 2026-10-17T10:00 --prompt '提醒我看发布结果'",
+      "schedule create --wait reply --max-wait 1d --prompt '按对方的回复继续改方案'", "schedule create --wait ci --result success --max-wait 2h --on-timeout notify --prompt '发布说明发到这里'"],
+    help: '时间按北京时间；--every、--cron、--at 只选一个。--prompt 只写每次要做的事，不写频率。修改已有计划先用 schedules 查编号，再用 schedule update <编号>；启停用 schedule enable/disable <编号>。同事项已有生效循环计划时，确需再建才加 --additional。循环任务默认每次在新会话里执行；只有用户明确要求接着上次的对话做时才加 --mode session。用户要求一直跟进、直到某件事办完时，用 --until 写完成条件（有期限再加 --deadline），不要把停止条件只写进 --prompt。需要试跑就在本轮直接执行一次，不要建“测试任务”。不要用 crontab、后台 sleep 或循环脚本代替。\n要等某件事发生再继续时用 --wait 加 --max-wait，不写 --every、--cron、--at：reply 等本话题有人回复（--target 指定消息，--from 指定人）；session、task 等另一个会话或任务结束；ci 等当前提交的 CI；pr 等当前分支或 --target 指定的合并请求；lark-task 等飞书任务完成。缺省等到一次就结束；--repeat 每次都触发。想改最长等待时间用 schedule update <编号> --at；不等了用 schedule disable <编号>。\n计划缺省归发起人个人；用户明确要求归本群、大家一起管时才加 --group。',
     configure: command => command
       .option('--additional', '确需在本事项另建一个循环计划')
       .requiredOption('--prompt <text>', 'Complete instructions to execute each time')
@@ -192,7 +194,19 @@ export const toolTable: readonly AgentTool[] = [
       .option('--at <local-time>', 'Run once at YYYY-MM-DDTHH:mm, Asia/Shanghai time')
       .addOption(new Option('--mode <mode>', 'fresh (default for --every/--cron): run each time in a new conversation without this conversation\'s history; session (default for --at): run in this conversation with its history, only when the user asks to continue from the previous conversation').choices(['session', 'fresh']))
       .option('--until <condition>', '用户说「一直跟进直到…」时写完成条件；每次运行核对，达成后用 schedule stop-self 停用（仅循环计划）')
-      .option('--deadline <local-time>', '到这个北京时间（YYYY-MM-DDTHH:mm）仍未确认完成就自动停用并告知') },
+      .option('--deadline <local-time>', '到这个北京时间（YYYY-MM-DDTHH:mm）仍未确认完成就自动停用并告知')
+      .addOption(new Option('--wait <event>', '等这件事发生后在本对话里继续').choices(['reply', 'session', 'task', 'ci', 'pr', 'lark-task']))
+      .option('--target <id>', '要等的对象：消息、会话、任务、合并请求或飞书任务的编号')
+      .option('--from <open-id>', '只等这个人的回复')
+      .option('--workflow <name>', '只等这个 CI 工作流')
+      .addOption(new Option('--result <result>', 'ci 用 success 或 failed，pr 用 merged 或 closed；缺省任何结果都算').choices(['any', 'success', 'failed', 'merged', 'closed']))
+      .option('--max-wait <duration>', '最长等多久，例如 90m、8h、3d，不超过 30 天；使用 --wait 时必填')
+      .addOption(new Option('--on-timeout <action>', '到时没等到：wake 唤醒一次并说明（缺省），notify 只在对话里说一声').choices(['wake', 'notify']))
+      .option('--repeat', '每次等到都触发，直到最长等待时间；缺省只触发一次')
+      .option('--max-fires <count>', '持续等待最多触发几次，缺省 10', integer(1, 50))
+      .option('--group', '计划归本群所有，本群有操作权限的成员都能修改和停用')
+      .option('--responsible <open-id>', '归群计划的负责人；缺省为第一个点「确认启用」的人')
+      .addOption(new Option('--run-as <rule>', 'confirmer 用最近一次确认的人的身份执行（缺省）；responsible 始终用负责人的身份').choices(['confirmer', 'responsible'])) },
   { name: 'schedule.update', risk: 'write-confirm', need: toolNeeds.humanRequest, method: 'PATCH', path: '/schedules/:id',
     body: (_args, o) => ({ prompt: o.prompt, name: o.name, every: o.every, cron: o.cron, at: o.at, mode: o.mode, until: o.until, deadline: o.deadline }),
     serverDryRun: true,
@@ -208,6 +222,15 @@ export const toolTable: readonly AgentTool[] = [
       .addOption(new Option('--mode <mode>', 'session 沿用会话；fresh 每次新会话').choices(['session', 'fresh']))
       .option('--until <condition>', '完成条件；每次运行核对，达成后用 schedule stop-self 停用')
       .option('--deadline <local-time>', '截止的北京时间 YYYY-MM-DDTHH:mm；到点仍未确认完成就自动停用') },
+  { name: 'schedule.transfer', risk: 'write-confirm', need: toolNeeds.humanRequest, method: 'POST', path: '/schedules/:id/transfer',
+    body: (_args, o) => ({ to: o.to, person: o.person, runAs: o.runAs }),
+    description: '把计划转给本群、换负责人或转回个人；交出方和接手方都确认后生效',
+    examples: ['schedule transfer <编号> --to group', 'schedule transfer <编号> --to personal'],
+    configure: command => command
+      .argument('<id>', 'schedules 显示的计划编号')
+      .addOption(new Option('--to <scope>', 'group 归本群；personal 归个人').choices(['group', 'personal']).makeOptionMandatory())
+      .option('--person <open-id>', '接手的负责人或新所有者；缺省为本轮发起人')
+      .addOption(new Option('--run-as <rule>', '同 schedule create').choices(['confirmer', 'responsible'])) },
   { name: 'schedule.stop-self', risk: 'write', need: toolNeeds.scheduledRequest, method: 'POST', path: '/schedules/stop-self',
     body: () => ({}),
     description: 'Request disabling this scheduled task after its successful result is delivered',

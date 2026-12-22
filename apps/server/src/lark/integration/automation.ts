@@ -21,7 +21,11 @@ import { createLarkCardService, type LarkCardService } from '../api/client.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { renderLarkResultTextElements } from '../cards/renderer.js';
 import { sendLarkResult, readConfirmedLarkResult } from '../delivery/result-delivery.js';
-import { scheduleConfirmationKey, scheduleRequestCard, type LarkScheduleTarget } from '../cards/schedule-command.js';
+import { scheduleConfirmationKey, scheduleNoticeText, scheduleRequestCard, scheduleTransferCard, type LarkScheduleTarget } from '../cards/schedule-command.js';
+import { unwrapEditedTextContent } from '../inbox/edited-message.js';
+import { inboundMessage } from '../inbox/inbound-message.js';
+import { isGroupSchedule } from '../../automation/ownership.js';
+import type { AutomationInboundMessage, AutomationWaitSources } from '../../automation/waits.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { readTaskAttemptResult } from '../../tasks/results.js';
 import type { CiNotice } from '../../ci/webhook.js';
@@ -65,6 +69,30 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     catch { return false; }
     finally { context?.signal.removeEventListener('abort', abort); }
   };
+
+  /**
+   * 归本群的计划只看这个人此刻能不能在本群操作，不看来源任务是谁发起的；没有纳入管理的群也核对是否还在群里。
+   * 平台暂时查不到时抛错重试，不当作失去权限，否则一次网络抖动就会让计划换人或停用。
+   */
+  const authorizeGroup = async (sessionId: string, actorId?: string) => {
+    const session = await runtime.getSession(sessionId);
+    const { appId, chatId, chatType } = parseLarkSourceId(session?.source === 'lark' ? session.sourceId : undefined);
+    const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
+    if (!actorId || !config || !chatId || chatType !== 'group' || !config.listening || !larkExecutionConfirmed(config)) return false;
+    const owner = actorId === installationOwnerTaskActor;
+    const decision = await groups.authorize(config.appId, chatId, owner ? undefined : actorId, 'turn.append', undefined, { installationOwner: owner, propagateRefreshErrors: true });
+    if (decision) return decision.allowed;
+    if (owner) return true;
+    if (!await groups.isMember(config, chatId, actorId)) return false;
+    if (!(config.allowedUsers?.length || config.allowedEmails?.length)) return true;
+    if (config.allowedUsers?.some(user => user.openId === actorId)) return true;
+    return Boolean(config.allowedEmails?.length) && (await client(config).getUserEmails(actorId)).some(email => config.allowedEmails.includes(email));
+  };
+  const authorizeRun = async (schedule: Pick<SessionSchedule, 'id' | 'sessionId'>, actorId?: string, context?: AutomationDeliveryContext) =>
+    await isGroupSchedule(repos.config, schedule.id) ? authorizeGroup(schedule.sessionId, actorId) : authorize(schedule.sessionId, actorId, context);
+  /** 计划的状态说明：归本群的常常正是因为执行人失效才要说，所以只要求机器人在本群仍可用。 */
+  const authorizeNotice = async (schedule: SessionSchedule) =>
+    await isGroupSchedule(repos.config, schedule.id) ? authorizeGroup(schedule.sessionId, installationOwnerTaskActor) : authorize(schedule.sessionId, schedule.actorId);
 
   const prepareDelivery = async (sessionId: string, automationId: string) => {
     const session = await runtime.getSession(sessionId);
@@ -141,6 +169,54 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       idempotencyKey: `schedule_request_${createHash('sha256').update(`${schedule.revision > 1 ? `${schedule.id}:${schedule.revision}` : schedule.id}${requestId ? `:${requestId}` : ''}`).digest('hex').slice(0, 40)}`
     }, options.log, repos.config);
     await repos.config.compareAndSet?.(scheduleConfirmationKey(config.appId, sent.messageId), undefined, schedule.id);
+  };
+
+  /** 转移归属的确认卡：双方各自点确认，同一次转移只发一张。 */
+  const sendScheduleTransfer = async (schedule: PublicSessionSchedule) => {
+    const destination = await scheduleNoticeTarget(schedule, '自动任务缺少接收时保存的回报位置');
+    const transfer = schedule.ownership?.transfer;
+    if (!destination || !transfer) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '只能在飞书群里转移计划的归属', 409);
+    const { session, config, target } = destination;
+    await sendLarkResult(client(config), target, { ...scheduleTransferCard(schedule), sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
+      idempotencyKey: `schedule_transfer_${createHash('sha256').update(transfer.id).digest('hex').slice(0, 40)}` }, options.log, repos.config);
+  };
+
+  /** 事件条件的补查：断线、重启期间漏收的回复，以及飞书任务的完成状态。 */
+  const waitSources: AutomationWaitSources = {
+    async replies(source, sinceMs) {
+      const config = await readLarkConfig(repos.config, source.appId);
+      if (!config) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '原机器人已不可用', 409);
+      const service = client(config);
+      const root = source.messageId ?? source.rootMessageId;
+      const threadId = root ? (await service.getMessage(root)).threadId : undefined;
+      const messages: AutomationInboundMessage[] = [];
+      let pageToken: string | undefined;
+      // 话题按时间倒序翻到起点为止；最多翻 5 页，翻不完如实说明没有补全。
+      for (let page = 0; page < 5; page++) {
+        const result = await service.listChatMessages({ ...(threadId ? { threadId } : { chatId: source.chatId, startTime: Math.floor(sinceMs / 1_000) }), order: 'desc', pageToken });
+        let reached = false;
+        for (const item of result.items) {
+          const at = Number(item.createTime);
+          if (at < sinceMs) { reached = true; continue; }
+          if (item.deleted || !item.sender.id || item.chatId && item.chatId !== source.chatId) continue;
+          messages.push(await inboundMessage(source.appId, { messageId: item.messageId, chatId: source.chatId, chatType: 'group', rootId: item.rootId, parentId: item.parentId, threadId: item.threadId,
+            createTime: item.createTime, messageType: item.messageType, content: item.messageType === 'text' ? unwrapEditedTextContent(item.rawContent) : item.rawContent, senderOpenId: item.sender.id, senderType: item.sender.type,
+            mentions: item.mentions.map(mention => ({ key: mention.key ?? '', name: mention.name ?? '' })) }));
+        }
+        if (reached || !result.hasMore || !result.pageToken) return { messages: messages.reverse(), complete: true };
+        pageToken = result.pageToken;
+      }
+      return { messages: messages.reverse(), complete: false };
+    },
+    async larkTask(sessionId, taskGuid) {
+      const { appId } = parseLarkSourceId((await runtime.getSession(sessionId))?.sourceId);
+      const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
+      if (!config) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '只有飞书会话能等飞书任务', 400);
+      const task = (await client(config).callOpenApi(`/open-apis/task/v2/tasks/${encodeURIComponent(taskGuid)}?user_id_type=open_id`))?.data?.task;
+      if (!task) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '读不到这条飞书任务，请确认机器人能看到它', 404);
+      const completed = Number(task.completed_at);
+      return { ...(task.summary ? { title: String(task.summary) } : {}), ...(completed > 0 ? { completedAt: new Date(completed).toISOString() } : {}) };
+    }
   };
 
   const deliver = async (sessionId: string, result: AttemptResultV1, occurrenceId: string, sourceId: string, context?: AutomationDeliveryContext) => {
@@ -252,6 +328,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       throw new RuntimeError('AUTOMATION_RESULT_NOT_READY', '结果快照与权威 Attempt 事件流及摘要不符', 409);
     }
 
+    const isSchedule = Boolean(occRaw && occurrenceId !== sourceId);
     // 4. 校验原 App / chat 目标与权限（以真实核实后的 actor 为准）
     const actualActor = accepted.request.actor;
     const { appId, chatId } = parseLarkSourceId(session.sourceId);
@@ -263,7 +340,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       : actualActor.kind === 'channel'
         ? actualActor.id
         : undefined;
-    if (!await authorize(sessionId, actorId, context)) {
+    const authorized = () => isSchedule ? authorizeRun({ id: sourceId, sessionId }, actorId, context) : authorize(sessionId, actorId, context);
+    if (!await authorized()) {
       throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '自动任务的交付权限已撤销', 403);
     }
 
@@ -275,7 +353,6 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (!target || target.appId !== appId || target.chatId !== chatId) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '自动任务缺少接收时保存的回报位置', 409);
 
     // 6. 渲染与发送
-    const isSchedule = Boolean(occRaw && occurrenceId !== sourceId);
     let taskName = '自动续作结果';
     if (isSchedule) {
       const schedule = await SessionAutomationService.getSchedule(repos.config, sourceId);
@@ -303,7 +380,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const beforeSend = async () => {
       context?.signal.throwIfAborted();
       await context?.assertCurrent();
-      if (!await authorize(sessionId, actorId, context)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '自动任务的交付权限已撤销', 403);
+      if (!await authorized()) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '自动任务的交付权限已撤销', 403);
       await context?.assertCurrent();
       context?.signal.throwIfAborted();
     };
@@ -325,7 +402,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     } finally { context?.signal.removeEventListener('abort', abort); }
   };
   /** 计划的冻结回报位置；非飞书会话没有回报位置，返回 undefined。 */
-  const scheduleNoticeTarget = async (schedule: SessionSchedule, missing: string) => {
+  const scheduleNoticeTarget = async (schedule: Pick<SessionSchedule, 'id' | 'sessionId'>, missing: string) => {
     const session = await runtime.getSession(schedule.sessionId);
     if (!session) throw new RuntimeError('AUTOMATION_SESSION_MISSING', '自动任务的会话不存在', 404);
     if (session.source !== 'lark') return;
@@ -340,10 +417,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (!destination) return;
     const { session, config, target } = destination;
     const name = schedule.disableNotification?.name ?? schedule.name;
+    const wait = await repos.config.get(`session_automation/wait/${schedule.id}`);
     return { config, target, input: {
       state: 'failed' as const, readOnly: true, retryable: false, taskName: name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_disabled_notice', content: `定时计划『${name}』已停用：${schedule.disabledReason ?? 'Session is no longer active'}` }],
+      elements: [{ tag: 'markdown', element_id: 'schedule_disabled_notice', content: scheduleNoticeText(`${wait ? '等待' : '定时计划'}『${name}』已停用：${schedule.disabledReason ?? 'Session is no longer active'}`) }],
       idempotencyKey: `schedule_disabled_${createHash('sha256').update(`${schedule.id}_${schedule.disabledAt ?? schedule.generation}`).digest('hex').slice(0, 40)}`
     } };
   };
@@ -351,7 +429,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const notice = await disabledNotice(schedule);
     if (!notice) return 'not_requested' as const;
     const guard = async () => {
-      if (!await authorize(schedule.sessionId, schedule.actorId)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '停用告知的交付权限已撤销', 403);
+      if (!await authorizeNotice(schedule)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '停用告知的交付权限已撤销', 403);
       await beforeSend?.();
     };
     await sendLarkResult(client(notice.config), { ...notice.target, allowReplyFallback: false }, notice.input, options.log, repos.config, guard);
@@ -361,7 +439,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const destination = await scheduleNoticeTarget(schedule, '逾期提醒缺少冻结回报位置');
     if (!destination) return 'not_requested' as const;
     const { session, config, target } = destination;
-    if (!await authorize(schedule.sessionId, schedule.actorId)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '逾期提醒的交付权限已撤销', 403);
+    if (!await authorizeNotice(schedule)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '逾期提醒的交付权限已撤销', 403);
     const scheduledAt = new Date(notice.scheduledForUtc).toLocaleString('zh-CN', { timeZone: schedule.timezone, hour12: false });
     await sendLarkResult(client(config), { ...target, allowReplyFallback: false }, {
       state: 'failed', readOnly: true, retryable: false, taskName: schedule.name,
@@ -375,11 +453,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const destination = await scheduleNoticeTarget(schedule, '没做成提醒缺少冻结回报位置');
     if (!destination) return 'not_requested' as const;
     const { session, config, target } = destination;
-    if (!await authorize(schedule.sessionId, schedule.actorId)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '没做成提醒的交付权限已撤销', 403);
+    if (!await authorizeNotice(schedule)) throw new RuntimeError('AUTOMATION_DELIVERY_REVOKED', '没做成提醒的交付权限已撤销', 403);
     const card = {
       state: 'failed' as const, readOnly: true, retryable: false, taskName: schedule.name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_problem_notice', content: notice.text }]
+      elements: [{ tag: 'markdown', element_id: 'schedule_problem_notice', content: scheduleNoticeText(notice.text) }]
     };
     const sender = client(config);
     if (notice.messageId) {
@@ -426,5 +504,5 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     }, options.log, repos.config);
     return sent.messageId;
   };
-  return { authorize, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
+  return { authorize, authorizeGroup, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
 }

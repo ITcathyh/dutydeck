@@ -3203,7 +3203,7 @@ describe('schedule pre-check command', () => {
     const batch = vi.spyOn(h.repositories.config, 'compareAndSetBatch');
     const updated = await h.service.updateSchedule(h.session.id, created.id, { expectedRevision: created.revision, precondition: { command: 'test -f ready' } }, owner);
     expect(batch).toHaveBeenCalledOnce();
-    expect(batch.mock.calls[0]![1].map(write => write.key)).toEqual([`session_automation/schedule/${created.id}`, `session_automation/precondition/${created.id}`]);
+    expect(batch.mock.calls[0]![1].map(write => write.key)).toEqual([`session_automation/schedule/${created.id}`, `session_automation/ownership/${created.id}`, `session_automation/precondition/${created.id}`]);
     expect(await record()).toMatchObject({ scheduleRevision: updated.revision, command: 'test -f ready', timeoutSeconds: 15 });
 
     // 并发改动让计划修订号变了：两条记录都不写。

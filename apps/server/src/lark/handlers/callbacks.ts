@@ -2,7 +2,7 @@ import { alarmHandoff } from '../scenarios/alarm-handoff.js';
 import { confirm, queuedApproval, workflowAction } from './workflow-buttons.js';
 import { exportTrace } from './result-buttons.js';
 import { repair } from './access-buttons.js';
-import { scheduleToggle, ciFix, pullRequest, mandate, workItem } from './automation-buttons.js';
+import { scheduleToggle, scheduleTransfer, ciFix, pullRequest, mandate, workItem } from './automation-buttons.js';
 import { forkReview } from './fork-review.js';
 import { forget } from './memory-buttons.js';
 import { helpPage, taskPage } from './navigation-buttons.js';
@@ -16,6 +16,7 @@ const callbacks: ReadonlyArray<[string, 'present' | 'string' | 'download', Callb
   ['dutydeck_repair', 'present', repair],
   ['dutydeck_schedule_enable', 'string', scheduleToggle],
   ['dutydeck_schedule_disable', 'string', scheduleToggle],
+  ['dutydeck_schedule_transfer', 'string', scheduleTransfer],
   ['dutydeck_memory_forget', 'present', forget],
   ['dutydeck_help_page', 'present', helpPage],
   ['dutydeck_task_dashboard', 'present', taskPage],

@@ -147,7 +147,8 @@ async function testHarness(options: { managedGroup?: boolean; configPatch?: Part
   }
 
   const authorize = vi.fn(async () => true);
-  const automation = new SessionAutomationService({ repositories: repos, runtime, authorize });
+  const authorizeGroup = vi.fn(async () => true);
+  const automation = new SessionAutomationService({ repositories: repos, runtime, authorize, authorizeGroup });
 
   const coordinator = new LarkMessageCoordinator(
     runtime,
@@ -182,7 +183,7 @@ async function testHarness(options: { managedGroup?: boolean; configPatch?: Part
   };
   cleanups.push(stopAll);
 
-  return { cwd, repos, runtime, config, service, groupManager, automation, authorize, coordinator, saveConfig };
+  return { cwd, repos, runtime, config, service, groupManager, automation, authorize, authorizeGroup, coordinator, saveConfig };
 }
 
 describe('F2-14: 没配白名单时禁止执行 /repair', () => {
@@ -667,4 +668,78 @@ it('enables and disables a sibling session plan using its original authorization
   expect(await executeScheduleCommand(h.automation, h.repos.config, child.id, `enable ${created.id}`, event('om_enable_sibling', ''), h.config)).toContain('已启用');
   expect((await h.automation.getScheduleDefinition(source.id, created.id, 'ou_alice')).enabled).toBe(true);
   expect(await executeScheduleCommand(h.automation, h.repos.config, child.id, `disable ${created.id}`, event('om_disable_sibling', ''), h.config)).toContain('已停用');
+});
+
+describe('等待与归群计划', () => {
+  const at = () => new Date(Date.now() + 8 * 3_600_000).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai', hour12: false }).replace(' ', 'T');
+  async function setup(ownership = false, configPatch: Partial<StoredLarkConfig> = {}) {
+    const h = await testHarness({ configPatch: { allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }, { openId: 'ou_bob', name: 'Bob' }], ...configPatch } });
+    const session = await h.runtime.start({ agentId: 'mock', cwd: h.cwd, source: 'lark', sourceId: `${h.config.appId}:oc_group:group:thread:om_root` });
+    const wait = await h.automation.createSchedule(session.id, { name: '等确认', prompt: '按回复继续', trigger: { kind: 'at', localDateTime: at() }, timezone: 'Asia/Shanghai', dstPolicy: { gap: 'shift_forward', overlap: 'first' },
+      condition: { kind: 'always' }, wait: { kind: 'reply', fromOpenId: 'ou_bob' }, ...(ownership ? { ownership: { scope: 'group' as const } } : {}) }, 'ou_alice');
+    await h.repos.config.set(`automation.delivery-target.${wait.id}`, JSON.stringify({ appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true }));
+    const command = (id: string, text: string, sender = 'ou_alice', mentions = event('x', '').mentions) => executeScheduleCommand(h.automation, h.repos.config, session.id, text, event(id, `/schedule ${text}`, { senderOpenId: sender, mentions }), h.config);
+    return { ...h, session, wait, command };
+  }
+
+  it('/schedule 显示在等什么、等到什么时候，并能取消', async () => {
+    const h = await setup();
+    const draft = await h.command('om_1', '', 'ou_bob');
+    expect(draft).toContain('**未启用 · 等确认**');
+    await h.command('om_2', `enable ${h.wait.id}`);
+    const listed = await h.command('om_3', '', 'ou_bob');
+    expect(listed).toContain('**在等 · 等确认**');
+    expect(listed).toContain('**等什么**：你在本话题回复');
+    expect(listed).toContain('**最多等到**');
+    expect(listed).toContain('最后修改：Alice（启用');
+    expect(listed).toContain(`取消等待：\`/schedule disable ${h.wait.id}\``);
+    await h.command('om_4', `disable ${h.wait.id}`);
+    expect(await h.command('om_5', '')).toContain('**已停止 · 等确认**');
+  });
+
+  it('收到话题里的回复就登记，机器人自己发的不算，而且不挡住消息本身的处理', async () => {
+    const h = await setup();
+    await h.command('om_2', `enable ${h.wait.id}`);
+    const observe = vi.spyOn(h.automation, 'observeMessage');
+    const fires = async () => JSON.parse((await h.repos.config.get(`session_automation/wait/${h.wait.id}`))!).fireCount;
+    await h.coordinator.receive(event('om_self', '我自己说的', { senderOpenId: 'ou_bot', senderType: 'app', mentions: [], createTime: String(Date.now()) }), h.config);
+    await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+    expect(observe.mock.calls[0]![0]).toMatchObject({ self: true, bot: true });
+    expect(await fires()).toBe(0);
+    await h.coordinator.receive(event('om_answer', '可以', { senderOpenId: 'ou_bob', mentions: [], createTime: String(Date.now()) }), h.config);
+    await vi.waitFor(async () => expect(await fires()).toBe(1));
+    observe.mockRejectedValueOnce(new Error('storage down'));
+    await expect(h.coordinator.receive(event('om_more', '再说一句', { senderOpenId: 'ou_bob', mentions: [], createTime: String(Date.now()) }), h.config)).resolves.toBeUndefined();
+  });
+
+  it('没有原话题权限的本群成员能看到并停用归群计划，看不到个人计划', async () => {
+    const h = await setup(true);
+    await h.command('om_2', `enable ${h.wait.id}`);
+    h.authorize.mockImplementation(async (...args: unknown[]) => args[1] !== 'ou_bob');
+    const listed = await h.command('om_3', '', 'ou_bob');
+    expect(listed).toContain('归属：本群 · 负责人：Alice · 执行身份：Alice');
+    const other = await h.runtime.start({ agentId: 'mock', cwd: h.cwd, source: 'lark', sourceId: `${h.config.appId}:oc_group:group:thread:om_other` });
+    h.authorize.mockResolvedValue(true);
+    expect(await executeScheduleCommand(h.automation, h.repos.config, other.id, '', event('om_4', '/schedule', { senderOpenId: 'ou_bob' }), h.config)).toContain(h.wait.id);
+    expect(await executeScheduleCommand(h.automation, h.repos.config, other.id, `disable ${h.wait.id}`, event('om_5', '', { senderOpenId: 'ou_bob' }), h.config)).toContain('已停用');
+  });
+
+  it('/schedule group 发出双方确认卡，各自点确认后才生效', async () => {
+    const h = await setup();
+    await h.command('om_2', `enable ${h.wait.id}`);
+    await h.coordinator.handle(event('om_cmd', `@_user_1 /schedule group ${h.wait.id} @_user_2`, { mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }, { key: '@_user_2', name: 'Bob', openId: 'ou_bob' }] }), h.config);
+    await vi.waitFor(() => expect(h.service.reply.mock.calls.some(([input]) => JSON.stringify(input).includes('dutydeck_schedule_transfer'))).toBe(true));
+    const card = h.service.reply.mock.calls.map(([input]) => input).find(input => JSON.stringify(input).includes('dutydeck_schedule_transfer'));
+    expect(card.elements[0].content).toContain('转为本群所有，负责人是 <at id=ou_bob></at>');
+    const approve = card.elements.find((element: any) => element.element_id === 'schedule_transfer_approve').behaviors[0].value;
+    const context = { messageId: 'om_transfer_card', chatId: 'oc_group' };
+    expect(await h.coordinator.handleAction(approve, 'ou_carol', context)).toMatchObject({ type: 'warning', content: expect.stringContaining('本人') });
+    expect(await h.coordinator.handleAction(approve, 'ou_bob', { ...context, chatId: 'oc_elsewhere' })).toMatchObject({ type: 'warning' });
+    expect(await h.coordinator.handleAction(approve, 'ou_bob', context)).toMatchObject({ type: 'success', content: expect.stringContaining('还差另一方') });
+    expect(await h.automation.isGroupSchedule(h.wait.id)).toBe(false);
+    expect(await h.coordinator.handleAction(approve, 'ou_alice', context)).toMatchObject({ type: 'success', content: expect.stringContaining('生效') });
+    expect(await h.automation.isGroupSchedule(h.wait.id)).toBe(true);
+    await vi.waitFor(() => expect(JSON.stringify(h.service.update.mock.calls.at(-1))).toContain('现在归本群所有'));
+    expect(await h.coordinator.handleAction(approve, 'ou_alice', context)).toMatchObject({ type: 'warning' });
+  });
 });

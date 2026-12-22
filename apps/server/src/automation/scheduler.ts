@@ -24,6 +24,8 @@ import { AutomationDelivery, deliverySettled } from './delivery.js';
 import { AutomationCiPoll, DEFAULT_POLL_MS } from './ci-poll.js';
 import { acceptedActorId, OccurrenceRunner } from './occurrence-runner.js';
 import { AutomationRecovery } from './recovery.js';
+import { AutomationWaits } from './waits.js';
+import { AutomationOwnership } from './ownership.js';
 import type { SessionAutomationService } from './session-automation.js';
 import { z } from 'zod';
 import {
@@ -63,6 +65,8 @@ export class AutomationScheduler {
   readonly ci: AutomationCiPoll;
   readonly occurrences: OccurrenceRunner;
   readonly recovery: AutomationRecovery;
+  readonly waits: AutomationWaits;
+  readonly ownership: AutomationOwnership;
 
   readonly ownerId = makeId('automation');
   readonly clock: () => Date;
@@ -105,6 +109,8 @@ export class AutomationScheduler {
     this.ci = new AutomationCiPoll(this);
     this.occurrences = new OccurrenceRunner(this);
     this.recovery = new AutomationRecovery(this);
+    this.waits = new AutomationWaits(this);
+    this.ownership = new AutomationOwnership(this);
   }
 
   /** No schedule ID is accepted: only the current occurrence's durable host binding can request this. */
@@ -121,7 +127,7 @@ export class AutomationScheduler {
     const originSessionId = occurrence.sessionId;
     const session = await this.store.requireSession(originSessionId);
     if (acceptedActorId('Scheduled task', accepted, occurrence.admission, occurrence.actor, session) !== actorId) throw revoked();
-    await this.store.requireAuthorized(originSessionId, actorId);
+    await this.store.requireScheduleAuthorized({ id: occurrence.scheduleId, sessionId: originSessionId }, actorId);
     const schedule = (await this.store.getRecord(scheduleKey(occurrence.scheduleId), readStoredSessionSchedule))?.value;
     if (!schedule || schedule.sessionId !== originSessionId || !schedule.enabled || schedule.deletedAt || schedule.generation !== occurrence.generation || schedule.trigger.kind === 'at') throw revoked();
     const current = this.store.execution.getTaskExecutionState(taskId)?.task;
@@ -159,7 +165,7 @@ export class AutomationScheduler {
         try {
           assertAdmissionMatchesAccepted('Scheduled task', occurrence.admission, accepted);
           if (acceptedActorId('Scheduled task', accepted, occurrence.admission, occurrence.actor, session) !== request.actorId) throw new Error('actor changed');
-          await this.store.requireAuthorized(request.sessionId, request.actorId);
+          await this.store.requireScheduleAuthorized({ id: request.scheduleId, sessionId: request.sessionId }, request.actorId);
         }
         catch { await finish('rejected', 'authorization_revoked'); return; }
         const stopped = sessionScheduleSchema.parse({ ...schedule.value, revision: schedule.value.revision + 1, generation: schedule.value.generation + 1,
@@ -213,11 +219,14 @@ export class AutomationScheduler {
     await this.recovery.refreshAcceptedWork(parsed);
     await this.applyScheduleStops();
     if (this.closed) return;
-    const [schedules, occurrences, subscriptions] = await Promise.all([
+    const [schedules, occurrences, subscriptions, waits, ownerships] = await Promise.all([
       this.store.listRecords(SCHEDULE_PREFIX, readStoredSessionSchedule),
       this.store.listRecords(OCCURRENCE_PREFIX, value => sessionScheduleOccurrenceSchema.parse(value), parsed.occurrences, { field: 'runStatus', values: ['pending'] }),
-      this.store.listRecords(CI_PREFIX, value => ciSubscriptionSchema.parse(value), parsed.subscriptions, { field: 'status', values: ['waiting', 'dispatching', 'accepted'] })
+      this.store.listRecords(CI_PREFIX, value => ciSubscriptionSchema.parse(value), parsed.subscriptions, { field: 'status', values: ['waiting', 'dispatching', 'accepted'] }),
+      this.waits.records(),
+      this.ownership.list()
     ]);
+    const notices = new Map(ownerships.filter(item => item.value.notice).map(item => [item.value.scheduleId, item.value]));
     for (const item of occurrences) {
       if (this.closed) return;
       if (item.value.runStatus === 'pending' && (!item.value.leaseExpiresAt || new Date(item.value.leaseExpiresAt) <= this.clock())) await this.isolate(async () => {
@@ -233,10 +242,13 @@ export class AutomationScheduler {
       }
       await this.isolate(() => this.synchronizeLifecycle(item));
       await this.isolate(() => this.enforceDeadline(item.value));
+      if (waits.has(item.value.id)) await this.isolate(() => this.waits.advance(item.value.id));
       await this.isolate(() => this.planSchedule(item.value, timing));
       await this.isolate(() => this.occurrences.followUpOccurrence(item.value.id));
       await this.isolate(() => this.delivery.remindOverdue(item.value));
       await this.isolate(() => this.delivery.sendRunNotice(item.value));
+      const notice = notices.get(item.value.id);
+      if (notice) await this.isolate(() => this.ownership.sendNotice(item.value, notice));
     }
     for (const item of subscriptions) {
       if (this.closed) return;
@@ -355,6 +367,8 @@ export class AutomationScheduler {
       return;
     }
     if (!schedule.nextDueAt || new Date(schedule.nextDueAt) > this.clock() || await this.hasPendingOccurrence(schedule)) return;
+    // 等待到了最长时间：最后补查一次，按设置收尾；真没等到且要唤醒时才往下走。
+    if (await this.waits.expire(stored)) return;
     const id = occurrenceId(schedule, schedule.nextDueAt);
     const already = await this.store.getRecord(occurrenceKey(id), value => sessionScheduleOccurrenceSchema.parse(value));
     if (already) {

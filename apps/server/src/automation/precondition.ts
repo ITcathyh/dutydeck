@@ -88,7 +88,7 @@ export class AutomationPreconditions {
     if (!precondition?.command) return true;
     const manual = occurrence.triggerSource === 'manual';
     const timeoutSeconds = precondition.timeoutSeconds ?? SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS;
-    try { await this.automation.store.requireAuthorized(schedule.sessionId, occurrenceActorId(schedule, occurrence)); }
+    try { await this.automation.store.requireScheduleAuthorized(schedule, occurrenceActorId(schedule, occurrence)); }
     catch (error) {
       await this.automation.disableSchedule(scheduleStored);
       await this.automation.occurrences.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
@@ -219,14 +219,11 @@ export class AutomationPreconditions {
     if (hasPrecondition && condition.kind === 'ci_new_failure') throw new RuntimeError('SESSION_AUTOMATION_PRECONDITION_CONFLICT', 'A pre-check command cannot be combined with the CI new-failure condition', 400);
   }
 
-  /** 计划与前置命令记录一次写入：任一方在读之后变过就整体不写。 */
-  async saveWithPrecondition(id: string, expected: string | undefined, schedule: SessionSchedule, input: SchedulePreconditionInput | null) {
-    const store = this.automation.options.repositories.config;
-    if (!store.compareAndSetBatch) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Pre-check commands require atomic batch storage', 503);
-    const current = await store.get(preconditionKey(id));
+  /** 与计划同一次写入的前置命令记录。 */
+  async companion(id: string, schedule: SessionSchedule, input: SchedulePreconditionInput | null) {
+    const expected = await this.automation.options.repositories.config.get(preconditionKey(id));
     const record = preconditionSchema.parse({ version: 1, scheduleRevision: schedule.revision,
       ...(input ? { command: input.command, timeoutSeconds: input.timeoutSeconds ?? SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS } : {}), updatedAt: iso(this.automation.clock()) });
-    return store.compareAndSetBatch([{ key: scheduleKey(id), expected }, { key: preconditionKey(id), expected: current }],
-      [{ key: scheduleKey(id), value: JSON.stringify(schedule) }, { key: preconditionKey(id), value: JSON.stringify(record) }]);
+    return { key: preconditionKey(id), expected, value: JSON.stringify(record) };
   }
 }

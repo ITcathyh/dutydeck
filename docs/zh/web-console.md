@@ -212,6 +212,7 @@ dutydeck schedule update schedule_xxx --session ses_xxx --condition-command ''
 ```
 
 `--deadline` 接受带时区偏移的 ISO 时间，或按计划时区解释的 `YYYY-MM-DDTHH:mm`。API 的创建与更新字段同名（更新传 `null` 清除），`deadlineAt` 须带时区偏移；`GET /api/sessions/:sessionId/automation` 返回 `runStates` 和 `preconditions`（各计划的前置命令与最近一次结果），`GET /api/automation/schedules` 每项返回 `runState`。
+**等待事件与归本群的计划。** 在飞书里设的[等待](lark.md#schedule-wait)和[归本群的计划](lark.md#schedule-group)也列在这里：等待显示在等什么、最多等到什么时候、是否已等到，点「取消等待」停下；计划显示归属、负责人、当前执行身份，以及最后由谁在什么时候改过。Web 只显示成员编号，不查询姓名。等待的内容不在 Web 里编辑。归本群的计划可以在 Web 修改和停用，改了执行内容会先停下；重新启用要由本群成员在飞书里确认。`GET /api/sessions/:sessionId/automation` 和 `GET /api/automation/schedules` 返回的计划带 `wait` 与 `ownership`。
 
 ## 6. 实验功能（草稿页）
 “群与权限”策略页、定时任务页的导入草稿、设置里的“迁移与高级草稿”目前只保存草稿，不会生效或执行，所以默认隐藏。在「设置与接入 → 实验功能」打开“显示实验功能”后才显示。开关只保存在当前浏览器。

@@ -746,7 +746,7 @@ export class LarkGroupManager {
       managedGroup: { bindingId: detail.binding.id, revision: detail.binding.revision } } satisfies StoredLarkConfig;
   }
 
-  private async isMember(config: StoredLarkConfig, chatId: string, openId: string) {
+  async isMember(config: StoredLarkConfig, chatId: string, openId: string) {
     const tokens = new Set<string>();
     let pageToken: string | undefined;
     do {

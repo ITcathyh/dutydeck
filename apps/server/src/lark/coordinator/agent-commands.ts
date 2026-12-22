@@ -5,6 +5,7 @@ import type { LarkInboxRecord } from '../inbox/task-inbox.js';
 import { parseLarkNewSession } from '../session/new-session.js';
 import { pageLarkTaskDashboard } from '../workflow/task-dashboard.js';
 import { describeScheduleTrigger, RuntimeError } from '@dutydeck/shared';
+import { visibleSchedules } from '../cards/schedule-command.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { larkCommandEcho, parseSlashCommand, routeLarkCommand } from '../commands/commands.js';
 import { buildRepairConfirmCard } from './repair.js';
@@ -162,8 +163,9 @@ export class LarkAgentCommands {
       case 'queue':
         return { queued: (await this.state.runtime.getTasks?.(sessionId) ?? []).filter(task => task.status === 'queued').map((task, index) => ({ index: index + 1, taskId: task.id, prompt: task.prompt })) };
       case 'schedules':
-        return { schedules: automation ? (await automation.listBySession(sessionId, actorId)).schedules.map(item => ({ id: item.id, name: item.name, prompt: item.prompt, enabled: item.enabled,
-          when: describeScheduleTrigger(item.trigger, item.timezone), ...(item.nextDueAt ? { nextDueAt: item.nextDueAt } : {}) })) : [] };
+        return { schedules: automation ? (await visibleSchedules(automation, sessionId, actorId)).map(item => ({ id: item.id, name: item.name, prompt: item.prompt, enabled: item.enabled,
+          ...(item.wait ? { waitingFor: item.wait } : { when: describeScheduleTrigger(item.trigger, item.timezone), ...(item.nextDueAt ? { nextDueAt: item.nextDueAt } : {}) }),
+          ...(item.ownership ? { ownership: item.ownership } : {}) })) : [] };
       default: {
         const records = automation ? await automation.listBySession(sessionId, actorId) : undefined;
         return {

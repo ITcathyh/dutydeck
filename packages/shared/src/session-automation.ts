@@ -6,6 +6,7 @@ import {
   taskAdmissionV1Schema,
   type ExecutionActor,
 } from './task-execution.js';
+import { scheduleOwnershipInputSchema, scheduleWaitInputSchema, type PublicScheduleOwnership, type PublicScheduleWait } from './schedule-wait.js';
 
 const observedRunAttempts = z.array(z.object({ id: z.number().int().nonnegative(), attempt: z.number().int().positive() }).strict()).max(100);
 const timestamp = z.string().datetime({ offset: true });
@@ -164,9 +165,13 @@ export const createSessionScheduleInputSchema = z.object({
   completionCondition: completionConditionSchema.optional(),
   deadlineAt: timestamp.optional(),
   /** 只接受安装管理员（Web 计划面板、本机 `dutydeck schedule`）；Agent 与飞书入口一律拒绝。 */
-  precondition: schedulePreconditionInputSchema.optional()
+  precondition: schedulePreconditionInputSchema.optional(),
+  /** 事件条件：trigger 必须是 `at`，即最长等待时间；等到事件就提前触发。 */
+  wait: scheduleWaitInputSchema.optional(),
+  /** 归本群所有；省略为个人。 */
+  ownership: scheduleOwnershipInputSchema.optional()
 }).strict();
-export type CreateSessionScheduleInput = z.infer<typeof createSessionScheduleInputSchema>;
+export type CreateSessionScheduleInput = z.input<typeof createSessionScheduleInputSchema>;
 
 export const updateSessionScheduleInputSchema = z.object({
   expectedRevision: z.number().int().positive(),
@@ -357,7 +362,12 @@ export type SubscribeCiInput = z.input<typeof subscribeCiInputSchema>;
 export const cancelCiInputSchema = z.object({ expectedRevision: z.number().int().positive() }).strict();
 export type CancelCiInput = z.infer<typeof cancelCiInputSchema>;
 
-export type PublicSessionSchedule = Omit<SessionSchedule, 'actorId' | 'taskStartOccurrenceId' | 'pendingOccurrence'>;
+export type PublicSessionSchedule = Omit<SessionSchedule, 'actorId' | 'taskStartOccurrenceId' | 'pendingOccurrence'> & {
+  /** 事件条件；普通定时计划没有。 */
+  wait?: PublicScheduleWait;
+  /** 归属与最近一次修改；从未归群也没改过的计划没有，按个人看待。 */
+  ownership?: PublicScheduleOwnership;
+};
 export type PublicCiSubscription = Omit<
   CiSubscriptionV2,
   'actorId' | 'actor' | 'dispatchPrompt' | 'taskStartedAt' | 'leaseOwner' | 'leaseExpiresAt' | 'admission'

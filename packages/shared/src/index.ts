@@ -25,6 +25,7 @@ export * from './workspace-organization.js';
 export * from './verification.js';
 
 export * from './session-automation.js';
+export * from './schedule-wait.js';
 export * from './pull-requests.js';
 export * from './inbox.js';
 export * from './work-items.js';
