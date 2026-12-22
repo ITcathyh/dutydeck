@@ -5,6 +5,7 @@ import { repair } from './access-buttons.js';
 import { scheduleToggle, scheduleTransfer, ciFix, pullRequest, mandate, workItem } from './automation-buttons.js';
 import { forkReview } from './fork-review.js';
 import { forget } from './memory-buttons.js';
+import { followup } from './followup-buttons.js';
 import { helpPage, taskPage } from './navigation-buttons.js';
 import type { CallbackHandler } from './button-context.js';
 
@@ -18,6 +19,7 @@ const callbacks: ReadonlyArray<[string, 'present' | 'string' | 'download', Callb
   ['dutydeck_schedule_disable', 'string', scheduleToggle],
   ['dutydeck_schedule_transfer', 'string', scheduleTransfer],
   ['dutydeck_memory_forget', 'present', forget],
+  ['dutydeck_followup', 'string', followup],
   ['dutydeck_help_page', 'present', helpPage],
   ['dutydeck_task_dashboard', 'present', taskPage],
   ['dutydeck_ci_fix', 'string', ciFix],
@@ -26,6 +28,7 @@ const callbacks: ReadonlyArray<[string, 'present' | 'string' | 'download', Callb
   ['dutydeck_work_item', 'string', workItem],
   ['dutydeck_queued_task', 'string', queuedApproval],
   ['dutydeck_fork_review', 'string', forkReview],
+  ['dutydeck_suggestion', 'string', (ctx, { workflow, operatorOpenId, context }) => ctx.suggestionAction(workflow, operatorOpenId, context)],
   ['dutydeck_workflow', 'string', workflowAction],
   ['dockmux_workflow', 'string', workflowAction],
 ];

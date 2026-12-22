@@ -312,6 +312,7 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 |---|---|
 | 机器人设置 | `dutydeck settings bot list / show / set / add / remove / install-hook` |
 | 群聊协作策略 | `dutydeck settings group list / show / set / members / sync`；群名规则 `group rules / rule-preview / rule-confirm` |
+| 待办巡检 | `dutydeck settings followup show / set / preview <群 ID>` |
 | 实验草稿 Bot 与 SecretRef 引用 | `dutydeck settings channel-bot list / show / set` |
 | 实验草稿群绑定策略 | `dutydeck settings group-binding list / show / add / set` |
 | 月度用量上限 | `dutydeck settings usage show / set-cap / remove-cap` |
@@ -339,10 +340,14 @@ dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limi
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'  # 改告警初筛的级别
 dutydeck settings bot set cli_xxx externalGroupAccess=allow   # 允许在所有外部群响应（默认 deny）
 dutydeck settings group set oc_xxx externalAccess=allow       # 只放开这一个外部群；inherit 恢复机器人设置
+dutydeck settings group set oc_xxx colleagueInput=adopt       # 本群里同事的话由任务发起人采纳后才进入任务；inherit 恢复规则或机器人设置
 dutydeck settings group set oc_xxx shareConclusions=allow     # 向其他群只共享结论；messages 再加上近期消息，deny 不共享，inherit 跟随群名规则
 dutydeck settings group rule-preview cli_xxx '值班-*'          # 看一个群名匹配现在会命中哪些群
 dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"值班群","match":"值班-*","participation":"selective","instructions":"先给结论"}]'
 dutydeck settings group rules cli_xxx                         # 规则、负责人确认进度、每条规则正在管哪些群
+dutydeck settings followup show oc_xxx                        # 待办巡检的设置、状态、最近一次结果和可选来源
+dutydeck settings followup set oc_xxx responsible=ou_xxx weekday=1 time=10:00 staleDays=14  # 新建或修改；新建后先私信负责人预览
+dutydeck settings followup preview oc_xxx                     # 重新发一次预览；已经开始的会拒绝
 ```
 
 强制风控下更换工作区、默认 Agent、兜底或分流 Agent 时，先在机器人设置点「配置拦截 Hook」，再保存。Hook 检查和安装使用当前草稿的工作区及所有候选 Agent；安装只写 Hook 文件，不保存其他草稿，也不降低现有强制风控。CLI 的 `install-hook --prepare [key=value...]` 同样只准备文件，支持 `workspace`、`defaultAgentId`、`fallbackAgentId` 和 `defaultAgentWeights`；准备后再用 `bot set` 保存。省略 `--prepare` 且不传草稿参数时，沿用安装并保存高危正则/提醒模式的行为，已开启强制风控的机器人保持强制模式。保存失败会保留草稿，只有版本冲突才提示并发修改。
@@ -351,9 +356,9 @@ dutydeck settings group rules cli_xxx                         # 规则、负责�
 
 群里的场景包用 `scenarios={"<包 id>":{"enabled":true|false,"params":{...}}}` 改，`params` 只写要改的键，`{"<包 id>":null}` 删掉这个包的绑定；`group show` 列出本群可用的包、参数和当前绑定。`direct` 模式的包（如告警初筛）要先在群里点确认卡开启过一次，之后才能用命令行或 Web 改。旧的 `alarm=<JSON>`（平铺的告警订阅）作为弃用别名保留一个版本，会转成 `scenarios.alarm`，输出里带弃用提示。
 
-`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions`（`deny` / `allow` / `messages`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
+`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`（`direct` / `adopt`）、`shareConclusions`（`deny` / `allow` / `messages`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
 
-单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
+单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`、`shareConclusions` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
 
 `group preview <群 ID> <场景包 ID>` 用最近的群消息预演场景。省略 `--params` 时沿用已保存的参数和默认值，传入时只需写要覆盖的键。有多个机器人时用 `--app <App ID>` 指定，`--limit` 默认 50，最多 200。输出包含条数和逐条原因，场景设置及运行额度不变。读不到历史时输出权限提示。
 
@@ -465,7 +470,8 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `mentionPolicy` | 群里的唤醒方式：`always` / `topic` / `never` / `ambient` | 新建机器人为 `topic`；已存配置缺这个键时按 `always` |
 | `defaultGroupParticipation` | 群里不 @ 时的默认参与模式：`off` / `observe` / `selective` / `eager` | `off` |
 | `externalGroupAccess` | 外部群（有其他租户成员的群）里是否响应：`deny` / `allow`；单个群可另设 | `deny` |
-| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、向其他群共享的内容和场景包 | 空 |
+| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、同事的话怎么处理、向其他群共享的内容和场景包 | 空 |
+| `colleagueInput` | 任务执行中，发起人和管理员以外的人在同一话题里说的话：`direct` 照常排队或进入任务，`adopt` 先列为建议，[发起人采纳后才进入任务](lark.md#colleague-input)；群名规则和群设置可以覆盖 | `direct` |
 | `p2pMode` | 私聊路由：`chat` 整段私聊一个会话，`thread` 每条顶层私聊一个话题 | `chat` |
 | `groupReplyMode` | 普通群回复模式：`chat` / `shared` / `new-topic` / `chat-topic`；`auto` 清除覆盖 | 自动路由 |
 | `idleCompactEnabled` | 会话空闲后自动压缩上下文 | `true`（Web 新建表单的默认值里没有这一项，由服务端补上） |
@@ -575,7 +581,7 @@ dutydeck schedule update schedule_xxx --session ses_xxx --at 2026-12-01T09:00   
 - **输出**：stdout 只有一个 JSON。成功 `{"ok":true,"data":...}`；失败 `{"ok":false,"error":{"code","message","hint"?,"params"?:[{"name","reason"}]}}`，退出码非 0。`params` 指出哪个参数不对，能给可选值时写在 `reason` 里。
 - **外部系统**：`credential list` 列出这里可用的外部系统和各自使用的身份；`credential run <外部系统> [--write] -- <命令> <参数>` 用本轮身份执行一条命令，会改动数据时必须加 `--write`；`credential revoke <外部系统>` 撤销请求人自己的授权。命令开始后，stdout、stderr 和退出码都是命令自己的，输出里的凭据替换成 `[REDACTED]`，命令留下的后台进程会被结束；没有开始时仍是上面的 JSON 错误，退出码 1。它能执行任意命令，所以不在自动放行范围内，审批和高危拦截按完整命令判断。列表里标了 `hosted` 的系统写成 `credential run <外部系统> --hosted -- <命令>`，由宿主解析并执行，只能做管理员开放的操作，所以会自动放行；stderr 最后一行 `[dutydeck] {...}` 写明请求人和实际使用的身份。`credential delegate <外部系统> --resource <资源标识>` 为请求人自己发起代写授权，本人在私信里确认后生效；`credential undelegate <编号>` 撤销。Windows 暂不支持。身份规则见[飞书指南](lark.md#requester-credentials)。
 - **查看**：`status`、`agents`、`tasks [--page]`、`queue`、`schedules`、`ci`，以及 `group`、`history`、`memory`、`work`、`collaborate` 的读取命令。结果直接交给 Agent，不在群里发卡；权限与这一轮的发起人在原话题自己发这条命令相同。飞书 `/btw` 进度查询须由本轮发起人本人在原话题发送。
-- **写入**：`session new/resume/fork`、`retry`、`plan --task`、`schedule create/update/transfer/enable/disable`、`queue cancel/top`、`access grant/revoke --member`、`pr open`、`ci wait/fix/cancel`、`repair` 在这一轮的请求消息下发确认卡，点「确认」后与对应的斜杠命令走同一条路执行。`group send`、`memory add` 等照旧直接生效。`schedule create/update` 不能设置计划的前置命令（`--condition-command`），它只能在 Web 计划面板或本机 `dutydeck schedule` 设置，见[通用定时任务](web-console.md)。写入命令都支持 `--dry-run`：只返回将要做什么、要不要确认、确认卡上写什么，不执行、不发卡。
+- **写入**：`session new/resume/fork`、`retry`、`plan --task`、`schedule create/update/transfer/enable/disable`、`queue cancel/top`、`access grant/revoke --member`、`topic mute/unmute`、`pr open`、`ci wait/fix/cancel`、`repair` 在这一轮的请求消息下发确认卡，点「确认」后与对应的斜杠命令走同一条路执行。`group send`、`memory add` 等照旧直接生效。`schedule create/update` 不能设置计划的前置命令（`--condition-command`），它只能在 Web 计划面板或本机 `dutydeck schedule` 设置，见[通用定时任务](web-console.md)。写入命令都支持 `--dry-run`：只返回将要做什么、要不要确认、确认卡上写什么，不执行、不发卡。
 - **修订目标计划**：`work revise <目标编号> --file revision.json`，JSON 为 `{"expectedRevision":<show 返回的 revision>,"plan":{完整新计划},"reason":"原因"}`；`--dry-run` 由服务计算影响（保留、重跑、先停止、删除、新增），不改动目标。只收窄的修订直接生效，扩大范围或目标本身要求确认时记为待确认修订，等用户「确认修订」；在此之前目标按当前计划继续执行。规则见 [目标计划修订](web-console.md#work-plan-revision)；旧入口 `dutydeck work revise` 用法相同。
 - **任务归属**：读取、写入、最终交付和交接都校验本次执行的 `--turn`。缺失、旧任务或同任务旧尝试的凭证会被拒绝；晚到的旧请求不会改算到新任务和新请求人。帮助仍可离线查看。
 - **升级旧会话**：旧提示词里的无轮次工具调用不再接受。使用宿主在本轮提供的新命令前缀；上一轮的前缀不能跨轮复用。旧的群工具、历史和记忆入口可在顶层传入凭证，例如 `dutydeck --agent-turn "$TURN" group self`。

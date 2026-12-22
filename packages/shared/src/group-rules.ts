@@ -6,6 +6,10 @@ import { scenarioPackIdPattern, type ScenarioPack } from './scenarios.js';
 export const externalGroupAccessModes = ['deny', 'allow'] as const;
 export type ExternalGroupAccess = (typeof externalGroupAccessModes)[number];
 
+/** 任务正在执行时，发起人以外的人在话题里说的话怎么处理：direct 照常进入任务或排队，adopt 要发起人采纳后才进入任务。 */
+export const colleagueInputModes = ['direct', 'adopt'] as const;
+export type ColleagueInputMode = (typeof colleagueInputModes)[number];
+
 /** 其他群能看到本群的什么，缺省 deny：allow 只有历史结论，messages 再加上近期消息和跟进事项。外部群无论怎么设都不共享。 */
 export const conclusionSharingModes = ['deny', 'allow', 'messages'] as const;
 export type ConclusionSharing = (typeof conclusionSharingModes)[number];
@@ -28,6 +32,7 @@ export const larkGroupRuleSchema = z.object({
   instructions: z.string().trim().min(1).max(8000).optional(),
   maxProactivePerHour: z.number().int().min(0).max(60).optional(),
   maxDecisionsPerHour: z.number().int().min(0).max(500).optional(),
+  colleagueInput: z.enum(colleagueInputModes).optional(),
   shareConclusions: z.enum(conclusionSharingModes).optional(),
   scenarios: z.record(z.string().max(64).regex(scenarioPackIdPattern), z.object({ enabled: z.boolean(), params: z.record(z.unknown()).default({}) }).strict()).optional()
 }).strict();
@@ -58,11 +63,13 @@ export function matchesGroupName(pattern: string, name: string): boolean {
   return p === wanted.length;
 }
 
-/** 规则能给出、存在群协作设置里的几项；引用结论的开关存在 LarkGroupOptions，场景包按包单独算，写成 scenario:<包 id>。 */
-export const groupRuleFields = ['participation', 'instructions', 'maxProactivePerHour', 'maxDecisionsPerHour'] as const;
-export type GroupRuleField = (typeof groupRuleFields)[number] | 'shareConclusions' | `scenario:${string}`;
-export const groupRuleFieldLabels: Record<(typeof groupRuleFields)[number] | 'shareConclusions', string> = {
-  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', shareConclusions: '向其他群共享本群内容'
+/** 规则能给出、本群的值存在群参与设置里的几项。 */
+export const groupRuleSettingFields = ['participation', 'instructions', 'maxProactivePerHour', 'maxDecisionsPerHour'] as const;
+/** 规则能给出的几项；colleagueInput、shareConclusions 的本群值存在 LarkGroupOptions，场景包按包单独算，写成 scenario:<包 id>。 */
+export const groupRuleFields = [...groupRuleSettingFields, 'colleagueInput', 'shareConclusions'] as const;
+export type GroupRuleField = (typeof groupRuleFields)[number] | `scenario:${string}`;
+export const groupRuleFieldLabels: Record<(typeof groupRuleFields)[number], string> = {
+  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话', shareConclusions: '向其他群共享本群内容'
 };
 const groupRuleFieldSchema = z.string().refine((key): key is GroupRuleField => Object.hasOwn(groupRuleFieldLabels, key)
   || key.startsWith('scenario:') && key.length <= 73 && scenarioPackIdPattern.test(key.slice('scenario:'.length)), '没有这一项规则设置');
@@ -74,14 +81,16 @@ export type GroupRuleChoice = (typeof groupRuleChoices)[number];
 /** 一个群单独的设置，与机器人配置、群绑定分开保存。 */
 export const larkGroupOptionsSchema = z.object({
   externalAccess: z.enum(externalGroupAccessModes).optional(),
+  colleagueInput: z.enum(colleagueInputModes).optional(),
   shareConclusions: z.enum(conclusionSharingModes).optional(),
   ruleChoices: z.record(groupRuleFieldSchema, z.enum(groupRuleChoices)).optional()
 }).strict();
 export type LarkGroupOptions = z.infer<typeof larkGroupOptionsSchema>;
 
-/** 保存请求：externalAccess 传 inherit 恢复机器人设置，shareConclusions 传 inherit 改回跟随规则、没有规则时不共享；ruleChoices 传 auto 清掉那一项的选择。 */
+/** 保存请求：externalAccess、colleagueInput 传 inherit 恢复机器人设置（或规则），shareConclusions 传 inherit 改回跟随规则、没有规则时不共享；ruleChoices 传 auto 清掉那一项的选择。 */
 export const updateLarkGroupOptionsSchema = z.object({
   externalAccess: z.enum(['inherit', ...externalGroupAccessModes]).optional(),
+  colleagueInput: z.enum(['inherit', ...colleagueInputModes]).optional(),
   shareConclusions: z.enum(['inherit', ...conclusionSharingModes]).optional(),
   ruleChoices: z.record(groupRuleFieldSchema, z.enum(['auto', ...groupRuleChoices])).optional()
 }).strict().refine(input => Object.values(input).some(value => value !== undefined), { message: '至少改一项' });
@@ -119,7 +128,12 @@ export interface GroupConclusionSharingStatus {
 }
 
 /** 群设置页和 /status 用：是不是外部群，规则怎么落到这个群上。机器人没有规则时不带 rule。 */
-export interface GroupScopeStatus { external: GroupExternalStatus; rule?: GroupRuleStatus }
+export interface GroupScopeStatus {
+  external: GroupExternalStatus;
+  rule?: GroupRuleStatus;
+  /** 任务执行中同事的话在本群此刻怎么处理；override 是本群单独的设置。旧服务端不返回。 */
+  colleagueInput?: { override?: ColleagueInputMode; effective: ColleagueInputMode };
+}
 
 /** 规则里场景包的确认进度；没开场景包的规则保存后立即生效，不需要确认。 */
 export type GroupRuleConfirmationState = 'not_required' | 'waiting' | 'send_failed' | 'confirmed' | 'owner_lost';

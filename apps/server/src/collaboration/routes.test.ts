@@ -253,3 +253,16 @@ it('previews a scenario with the same management and scope checks as reading set
   expect((await post()).statusCode).toBe(200);
   expect(previewScenario).toHaveBeenCalledWith(scope, 'alarm', { params: { levels: ['P0'] } });
 });
+it('hands follow-up candidates of a finished topic to the host card with the session and thread of this turn', async () => {
+  const proposeFollowups = vi.fn(async () => ({ pendingConfirmation: true })), f = await fixture({ proposeFollowups }), url = '/api/lark/agent-tools/collaboration/followups/propose';
+  const send = (payload: object, headers: Record<string, string> = f.headers()) => f.app.inject({ method: 'POST', url, headers, payload });
+  const items = [{ title: '补上监控', ownerOpenId: 'ou_bob', dueDate: '2026-06-20' }];
+  expect((await send({ items })).json()).toMatchObject({ pendingConfirmation: true });
+  expect(proposeFollowups).toHaveBeenCalledWith(scope, items, { sessionId: 'session', taskId: 'task-one' });
+  // 群和请求人只认本轮凭证；没有内容、超出条数或夹带别的字段都拒绝。
+  for (const payload of [{ items: [] }, { items: Array(9).fill(items[0]) }, { items, chatId: 'oc_other' }, { items: [{ title: 'x', ownerOpenId: 'bob' }] }]) expect((await send(payload)).statusCode).toBe(400);
+  expect((await send({ items }, { authorization: 'Bearer management' })).statusCode).not.toBe(200);
+  f.endTask(); expect((await send({ items })).statusCode).toBe(403);
+  expect(proposeFollowups).toHaveBeenCalledTimes(1);
+  expect((await (await fixture()).app.inject({ method: 'POST', url, payload: { items } })).statusCode).not.toBe(200);
+});

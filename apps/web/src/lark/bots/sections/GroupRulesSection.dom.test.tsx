@@ -40,6 +40,20 @@ describe('机器人页的外部群与群名规则', () => {
     expect(hasDraftChanges(bot(), view.draft())).toBe(true);
   });
 
+  it('同事的话默认照常处理，机器人和单条规则都能改成先由发起人采纳', () => {
+    const view = mount(bot({ groupRules: [duty] }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const [forBot, forRule] = screen.getAllByLabelText('任务执行中同事的话') as HTMLSelectElement[];
+    expect([forBot!.value, forRule!.value]).toEqual(['direct', '']);
+    fireEvent.change(forBot!, { target: { value: 'adopt' } });
+    expect(view.draft().colleagueInput).toBe('adopt');
+    expect(hasDraftChanges(bot({ groupRules: [duty] }), view.draft())).toBe(true);
+    fireEvent.change(forRule!, { target: { value: 'direct' } });
+    expect(view.draft().groupRules[0]!.colleagueInput).toBe('direct');
+    fireEvent.change(forRule!, { target: { value: '' } });
+    expect(view.draft().groupRules[0]!.colleagueInput).toBeUndefined();
+  });
+
   it('新增规则：填写名称和匹配，预览命中数量与名字，没填完时不能保存', async () => {
     const view = mount(bot());
     fireEvent.click(screen.getByRole('button', { name: '添加规则' }));

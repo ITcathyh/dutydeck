@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collaborationSettingsSchema, type CollaborationSettings, type LarkGroupRule } from '@dutydeck/shared';
 import { groupExternalStatus, type LarkChatFacts } from './group-facts.js';
-import { applyGroupRule, conclusionSharing, matchGroupRule } from './group-rules.js';
+import { applyGroupRule, colleagueInputStatus, conclusionSharing, matchGroupRule } from './group-rules.js';
 
 const rule = (patch: Partial<LarkGroupRule> = {}): LarkGroupRule => ({ id: 'duty', name: '值班', match: '值班-*', enabled: true, ...patch });
 const facts = (patch: Partial<LarkChatFacts> = {}): LarkChatFacts => ({ name: '值班-支付', external: false, observedAt: '2026-12-01T00:00:00.000Z', ...patch });
@@ -52,6 +52,18 @@ describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
     expect(sources(own)).toMatchObject({ instructions: 'bot', maxProactivePerHour: 'bot' });
     const follow = applyGroupRule(raw({ instructions: '本群指令' }), full, { ruleChoices: { instructions: 'rule' } }, false);
     expect(follow.settings.instructions).toBe('规则指令');
+  });
+  it.each([
+    ['都没设过', {}, undefined, {}, 'direct', undefined], ['机器人开了', { colleagueInput: 'adopt' }, undefined, {}, 'adopt', undefined],
+    ['规则给出', {}, 'adopt', {}, 'adopt', 'rule'], ['规则关掉机器人开的', { colleagueInput: 'adopt' }, 'direct', {}, 'direct', 'rule'],
+    ['本群单独设置优先', {}, 'adopt', { colleagueInput: 'direct' }, 'direct', 'group'], ['指定跟随规则', {}, 'adopt', { colleagueInput: 'direct', ruleChoices: { colleagueInput: 'rule' } }, 'adopt', 'rule'],
+    ['指定不用规则', {}, 'adopt', { ruleChoices: { colleagueInput: 'own' } }, 'direct', 'bot']
+  ] as const)('任务执行中同事的话：%s', (_name, bot, given, options, effective, source) => {
+    const matched = given && rule({ colleagueInput: given });
+    expect(colleagueInputStatus(bot, matched, options).effective).toBe(effective);
+    const applied = applyGroupRule(raw(), matched, options, false);
+    expect(applied.colleagueInput ?? ('colleagueInput' in bot ? bot.colleagueInput : undefined) ?? 'direct').toBe(effective);
+    expect(sources(applied).colleagueInput).toBe(source);
   });
   it('规则没给的项和没命中规则时原样返回', () => {
     expect(applyGroupRule(raw(), rule(), {}, false).settings).toEqual(raw());

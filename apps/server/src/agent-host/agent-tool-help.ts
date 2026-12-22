@@ -36,6 +36,7 @@ export const collaborationHelp = (command: string) => `${bindingHelp(command)}\n
 - ${command} status：读取当前群的事项、持续委托、进展和版本。
 - ${command} followup-create --file <JSON文件>：{"id":"本轮稳定请求键","goal":"跟进目标","steps":[{"id":"part1","label":"待完成部分","status":"open"}]}。负责人、截止时间只写用户给出的内容；不自行编造。
 - ${command} followup-update <编号> --file <JSON文件>：{"expectedRevision":1,"progress":"新进展","steps":[...]}。部分完成只更新相应步骤；明确完成才设置status:"completed"。
+- ${command} propose-followups --file <JSON文件>：{"items":[{"title":"要做的事","detail":"谁在什么情况下答应的","ownerOpenId":"ou_…","dueDate":"YYYY-MM-DD"}]}。话题收尾时提交有人答应了、还没记录的后续，最多 8 条；宿主发卡，由用户决定记不记。负责人和日期只写话题里说过的。同一话题里同一件事只会问一次。
 - ${command} mandate-create --file <JSON文件>：{"id":"本轮稳定请求键","goal":"每天总结讨论","mode":"agent","prompt":"总结本群当天有来源的进展","condition":"always","trigger":{"kind":"cron","expression":"0 20 * * *"},"timezone":"Asia/Shanghai"}。固定内容提醒mode为notify；可关联followupId，用condition:"followup_open"或"no_progress"。一次性时间使用trigger:{"kind":"at","localDateTime":"YYYY-MM-DDTHH:mm:ss"}；定期使用interval/everySeconds/anchorAt。时间或范围含糊时问一次，信息够了就直接创建。创建不会立即生效：宿主会在原话题发确认卡，返回pendingConfirmation:true时只回一句「已发确认卡，请点确认」，不要再追问，也不要说已创建。
 - ${command} mandate-update <编号> --file <JSON文件>：带expectedRevision，调频改trigger；暂停通知设deliveryPaused:true；暂停执行status:"paused"，恢复"active"，取消"cancelled"。降低频率不取消事项，取消委托不等于完成事项。暂停、取消、暂停通知直接生效；改内容、时间、条件或恢复执行会在原话题发确认卡，返回pendingConfirmation:true时只回一句「已发确认卡，请点确认」，确认前委托按原设置继续。
 - ${command} feedback <决策编号> --file <JSON文件>：{"correction":"用户修订","expectedAction":"silent"}。

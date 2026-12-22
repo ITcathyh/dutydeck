@@ -1,0 +1,14 @@
+{
+  "name": "dutydeck-plugin-lark-base",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    ".dutydeck-plugin",
+    "index.mjs",
+    "config.mjs",
+    "command.mjs",
+    "lark.mjs",
+    "table.mjs",
+    "base-cli.mjs"
+  ]
+}

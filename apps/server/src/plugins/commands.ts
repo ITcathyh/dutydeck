@@ -1,4 +1,5 @@
 import type { PluginCommand } from './manifest.js';
+import { lateBuiltinCommandNames } from './reserved-commands.js';
 import { scopeApplies, type PluginScopeContext } from './scope.js';
 
 export interface RegisteredPluginCommand extends PluginCommand {
@@ -36,7 +37,7 @@ export class PluginCommandRegistry {
     this.commands = plugins.flatMap(plugin => plugin.commands.map(command => ({
       ...command, plugin: plugin.name, scope: plugin.scope,
       qualifiedName: `${plugin.name}:${command.name}`,
-      shortNameAvailable: command.name !== 'btw' && counts.get(command.name) === 1 && !AGENT_NATIVE_COMMANDS.has(command.name)
+      shortNameAvailable: !lateBuiltinCommandNames.includes(command.name) && counts.get(command.name) === 1 && !AGENT_NATIVE_COMMANDS.has(command.name)
     })));
   }
 

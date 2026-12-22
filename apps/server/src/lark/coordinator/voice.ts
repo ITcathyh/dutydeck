@@ -25,7 +25,7 @@ const transcodeFailures: Record<AudioTranscodeFailure, string> = {
 };
 
 /** 这条消息自带的语音附件。转写完成后附件从任务里去掉，所以重放、重试和审批续跑不会再识别一次。 */
-export function larkVoiceResource(task: LarkTask): (LarkMessageResource & { durationMs: number }) | undefined {
+export function larkVoiceResource(task: Pick<LarkTask, 'event' | 'resources'>): (LarkMessageResource & { durationMs: number }) | undefined {
   if (task.event.messageType !== 'audio') return undefined;
   let content: { file_key?: unknown; duration?: unknown };
   try { content = JSON.parse(task.event.content); } catch { return undefined; }
@@ -48,7 +48,7 @@ function recognitionFailure(error: unknown): string {
 }
 
 /** 调用方须先完成准入、唤醒和授权判断。失败时返回一句给发送人看的原因，不抛错。 */
-export async function transcribeLarkVoice(state: CoordinatorState, task: LarkTask, resource: LarkMessageResource & { durationMs: number }):
+export async function transcribeLarkVoice(state: CoordinatorState, task: Pick<LarkTask, 'event' | 'config' | 'prompt' | 'turn' | 'contextReadAbort' | 'voiceAnswers'>, resource: LarkMessageResource & { durationMs: number }):
   Promise<{ prompt: string } | { failure: string; reason: 'participation_usage_cap' | 'processing_failed' }> {
   const { event, config } = task;
   const signal = task.contextReadAbort!.signal;

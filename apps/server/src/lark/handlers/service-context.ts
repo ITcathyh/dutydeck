@@ -1,5 +1,6 @@
 import type { LarkTaskDashboardView } from '../workflow/task-dashboard.js';
 import type { SessionAutomationService } from '../../automation/session-automation.js';
+import type { FollowupPatrols } from '../../followup/patrol.js';
 import type { UsageLedger } from '../../usage/ledger.js';
 import type { LarkCardActionState, LarkCardActionValue, LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
@@ -78,6 +79,7 @@ export interface CommandServices extends SharedHandlerServices {
 }
 
 export interface ButtonServices extends SharedHandlerServices {
+  followups: Pick<FollowupPatrols, 'act'> | undefined;
   forkCommandServices(): CommandServices;
   forkReviewPlan: import('../coordinator/routing.js').LarkSessionRouting['forkReviewPlan'];
   capabilitiesForTask(task: LarkTask): LarkCardCapabilities;
@@ -88,6 +90,7 @@ export interface ButtonServices extends SharedHandlerServices {
   queuedSteerCapabilities: LarkCoordinatorDispatch['queuedSteerCapabilities'];
   refreshResultVerification(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   quotaResumeAction: LarkQuotaResume['action'];
+  suggestionAction: import('../coordinator/suggestions.js').LarkSuggestions['action'];
   relaunchCardAction(action: LarkRelaunchAction, taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   retryInFlight: Set<string>;
   runTurn(task: LarkTask): Promise<void>;

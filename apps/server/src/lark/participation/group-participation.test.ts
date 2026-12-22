@@ -1,4 +1,5 @@
 import { createTestLarkCoordinator, createTestLarkStorage } from '../coordinator/test-fixture.js';
+import { setTopicMute } from '../session/topic-mute.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../../tests/support/wait-for-defaults.js';
 import Database from 'better-sqlite3';
@@ -622,6 +623,26 @@ describe('group observation and selective participation through the coordinator'
     await h.coordinator.handle(message(), config); await h.participation.flush(scope);
     expect(h.service.replyText).not.toHaveBeenCalled(); expect((await h.repository.listDecisions(scope))[0]!.status).toBe('suppressed');
     expect(h.respond).not.toHaveBeenCalled(); expect(h.service.addReaction).not.toHaveBeenCalled();
+  });
+  it('话题静音后不判定；判定期间才静音的，不回复也不起任务', async () => {
+    const { workflowStore } = createTestLarkStorage(config);
+    const h = await harness('selective', { inboxStore: workflowStore });
+    const event = message('om_1', '大家觉得容量够吗？', { threadId: 'omt_topic', rootId: 'om_root' });
+    const set = (muted: boolean) => setTopicMute(workflowStore, scope.appId, scope.chatId, ['om_root', 'omt_topic'], { muted, by: 'ou_a', at: new Date().toISOString() });
+    h.decide.mockImplementation(async (_config, snapshot) => { await set(true); return reply(snapshot); });
+    await h.participation.handle(event, config, { explicit: false, botOpenId: 'ou_bot' });
+    await h.participation.flush(scope);
+    expect(h.decide).toHaveBeenCalledOnce();
+    expect(h.service.replyText).not.toHaveBeenCalled();
+    expect((await h.repository.listDecisions(scope))[0]).toMatchObject({ status: 'suppressed' });
+    await h.participation.handle({ ...event, messageId: 'om_2' }, config, { explicit: false, botOpenId: 'ou_bot' });
+    await h.participation.flush(scope);
+    expect(h.decide).toHaveBeenCalledOnce();
+    // 同一个群里没静音的话题照常。
+    h.decide.mockImplementation(async (_config, snapshot) => reply(snapshot));
+    await h.participation.handle({ ...event, messageId: 'om_3', threadId: 'omt_other', rootId: 'om_other' }, config, { explicit: false, botOpenId: 'ou_bot' });
+    await h.participation.flush(scope);
+    expect(h.service.replyText).toHaveBeenCalledOnce();
   });
   it('requests confirmation for act and only hands the confirmed message to execution once', async () => {
     const { workflowStore } = createTestLarkStorage(config);

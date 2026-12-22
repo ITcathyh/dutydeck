@@ -12,7 +12,9 @@ import {
   type ExecutionActor,
   type PublicSessionSchedule,
   type RepositoryBundle,
-  type SessionSchedule
+  type Session,
+  type SessionSchedule,
+  taskReportAttentionText
 } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { larkExecutionConfirmed, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
@@ -26,6 +28,7 @@ import { unwrapEditedTextContent } from '../inbox/edited-message.js';
 import { inboundMessage } from '../inbox/inbound-message.js';
 import { isGroupSchedule } from '../../automation/ownership.js';
 import type { AutomationInboundMessage, AutomationWaitSources } from '../../automation/waits.js';
+import { readTopicMute, scopeTopicIds } from '../session/topic-mute.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { readTaskAttemptResult } from '../../tasks/results.js';
 import type { CiNotice } from '../../ci/webhook.js';
@@ -81,8 +84,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
   const authorizeGroup = async (sessionId: string, actorId?: string) => {
     const session = await runtime.getSession(sessionId);
     const { appId, chatId, chatType } = parseLarkSourceId(session?.source === 'lark' ? session.sourceId : undefined);
-    const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
-    if (!actorId || !config || !chatId || chatType !== 'group' || !config.listening || !larkExecutionConfirmed(config)) return false;
+    return Boolean(actorId && appId && chatId && chatType === 'group') && authorizeMember({ appId: appId!, chatId: chatId! }, actorId!);
+  };
+  const authorizeMember = async ({ appId, chatId }: { appId: string; chatId: string }, actorId: string) => {
+    const config = await readLarkConfig(repos.config, appId);
+    if (!config || !config.listening || !larkExecutionConfirmed(config)) return false;
     const owner = actorId === installationOwnerTaskActor;
     const decision = await groups.authorize(config.appId, chatId, owner ? undefined : actorId, 'turn.append', undefined, { installationOwner: owner, propagateRefreshErrors: true });
     if (decision) return decision.allowed;
@@ -364,8 +370,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
         taskName = schedule.name.trim();
       }
     }
+    const report = isSchedule ? await readTaskReportSafely(repos.config, verifiedResult.taskId, options.log) : undefined;
+    // 静音的话题里，定时计划做成了就不发言；没做成、受阻或等人决定时照发。结果在网页会话里都能看到。
+    if (isSchedule && verifiedResult.outcome === 'completed' && !taskReportAttentionText(report) && await targetTopicMuted(session, target)) return;
     // 计划层记为没做成（收尾报了受阻或等人决定）时，结果卡上写明。
-    const elements = [...(isSchedule ? taskReportCardElements(await readTaskReportSafely(repos.config, verifiedResult.taskId, options.log)) : []),
+    const elements = [...(isSchedule ? taskReportCardElements(report) : []),
       ...renderLarkResultTextElements(verifiedResult.output.text)];
     if (isSchedule) {
       elements.push({
@@ -404,6 +413,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       }, options.log, repos.config, beforeSend);
       return { messageId: sent.messageId };
     } finally { context?.signal.removeEventListener('abort', abort); }
+  };
+  /** 回报位置所在的话题此刻有没有静音。普通群里回复某条消息开出的话题，根消息就是那条消息。 */
+  const targetTopicMuted = async (session: Pick<Session, 'sourceId'>, target: AutomationDeliveryTarget) => {
+    const { scope } = parseLarkSourceId(session.sourceId);
+    return Boolean(await readTopicMute(repos.config, target.appId, target.chatId, [...scopeTopicIds(scope.join(':')), target.replyMessageId]));
   };
   /** 计划的冻结回报位置；非飞书会话没有回报位置，返回 undefined。 */
   const scheduleNoticeTarget = async (schedule: Pick<SessionSchedule, 'id' | 'sessionId'>, missing: string) => {
@@ -486,6 +500,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const target = await readDeliveryTarget(sourceId);
     const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
     if (!target || !config || target.appId !== appId || target.chatId !== chatId) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '自动任务缺少接收时保存的回报位置', 409);
+    // 静音的话题里只发失败的、或带按钮等人处理的通知。
+    if (!notice.failed && !notice.action && !notice.actions?.length && await targetTopicMuted(session, target)) return undefined;
     const elements: Array<Record<string, unknown>> = [
       { tag: 'markdown', element_id: 'ci_notice', content: notice.markdown },
       ...(notice.output ? renderLarkResultTextElements(notice.output) : []),
@@ -508,5 +524,5 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     }, options.log, repos.config);
     return sent.messageId;
   };
-  return { authorize, authorizeActor, authorizeGroup, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
+  return { authorize, authorizeActor, authorizeGroup, authorizeMember, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
 }

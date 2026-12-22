@@ -6,7 +6,7 @@ export function authorizationLabel(record: TaskAuthorization): string {
   if (record.via === 'participation_confirmed') return `确认人 ${record.actorOpenId ?? '未记录'}${record.decisionId ? `（判断记录 ${record.decisionId}）` : ''}`;
   if (record.strength === 'inferred') return `推断${record.via === 'scenario_direct' ? '（管理员配置的场景规则）' : record.via === 'group_rule' ? '（群唤醒规则）' : ''}${record.decisionId ? `（判断记录 ${record.decisionId}）` : ''}`;
   const labels: Partial<Record<TaskAuthorization['via'], string>> = {
-    mention: '被 @', direct: '私聊', topic_followup: '话题续接', answer_reply: '回复提问', addressed: '规则识别的呼叫', command: '显式命令', task_channel: '飞书任务指派', schedule: '已授权的定时计划', automation: '已授权的自动跟进'
+    mention: '被 @', direct: '私聊', topic_followup: '话题续接', answer_reply: '回复提问', suggestion_adopted: '发起人采纳了同事的建议', addressed: '规则识别的呼叫', command: '显式命令', task_channel: '飞书任务指派', schedule: '已授权的定时计划', automation: '已授权的自动跟进'
   };
   return labels[record.via] ?? '明确授权';
 }

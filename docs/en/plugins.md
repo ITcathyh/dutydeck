@@ -44,7 +44,7 @@ Paths must stay inside the plugin directory. An explicitly declared path that do
 | skills | Loaded as one skills root | No |
 | triggers | An external system starts one task over HTTP (see below) | No |
 | hooks | Runs your commands at task lifecycle points (see below) | **Yes**, separately by event, such as `hooks:task.received` |
-| providers | The entry module exports `register(api)` to register CI providers, scenario providers, [credential providers](#credential-providers) or in-process hooks. Module loading and registration share a 15-second deadline; a timeout skips that plugin and ignores later registrations | **Yes** |
+| providers | The entry module exports `register(api)` to register CI providers, scenario providers, [credential providers](#credential-providers), [team todo sources](#followup-providers) or in-process hooks. Module loading and registration share a 15-second deadline; a timeout skips that plugin and ignores later registrations | **Yes** |
 | service | Runs a package service in a standalone process; `manual` starts on demand and `auto` starts with the Host, with ordered stop and restart handling | **Yes** |
 | scenarios | Scenario packs handle kinds of group messages according to declarative rules (see [Writing a scenario pack](#scenario-packs)). A pack is JSON and executes no code; any provider it references is confirmed with `providers` | No |
 
@@ -339,7 +339,7 @@ To support this, a provider declares `operations` in the manifest and implements
 }
 ```
 
-- `resolveCommand({ args })` returns the operation class, every resource involved and the command the host should run. Its first item must be an absolute path to the executable.
+- `resolveCommand({ args })` returns the operation class, every resource involved and the command the host should run. Its first item must be an absolute path to the executable. Exit code 0 means success, 124 means the outcome is unknown, and any other code means nothing was done.
 - Rebuild the command from what was parsed. Never forward the Agent's arguments as they are.
 - Return `undefined` for unknown or repeated options, extra words, payloads that name another resource, and aliases or short links that cannot be turned into the exact id. The host then refuses.
 - When `identity` is `owner`, `issue` first checks that the local login still works and returns `authorization_required` if not. `env` may be empty when the command reads the local login itself.
@@ -357,6 +357,56 @@ Recommendations:
 - Do not keep the owner's personal external-system logins on this machine. If you do need to write as the machine owner, use an account or token limited to the required resources.
 - Run Dutydeck as a dedicated system user.
 - Grant the minimum permissions in the external system, keep lifetimes short, and implement `release` so the credential is withdrawn as soon as the command ends.
+
+## Team todo sources <a id="followup-providers"></a>
+
+The [todo patrol](lark.md#followup-patrol) can read todos from an external system. Call `api.registerFollowupProvider` in `register(api)` and bind the plugin to the bot or group; the source then appears in the patrol settings.
+
+| Member | Required | Purpose |
+|---|---|---|
+| `list` | Yes | All open todos and the recently closed ones, and whether the list is complete |
+| `get` | Yes | Reads one todo again before a write; `undefined` when it no longer exists |
+| `signals` | No | Recently recurring signals: count, number of days, last time |
+| `write` | No | Turns one addition or change into a command; without it the patrol only reminds |
+
+- **Throw when a read fails and return `complete: false` when it is partial.** An empty list means there are no todos. One read may take up to 30 seconds. Error content is hidden from users by default; for problems an administrator must fix, set `userMessage` on the thrown error and it appears in the patrol status. Keep credentials out of it.
+- **Leave out fields you do not know.** If any item has a malformed time, date, status or priority, the host drops the whole read instead of reminding people from bad data.
+- **There is no separate write channel.** `write.credentialProvider` names a [credential provider](#credential-providers) of the same plugin that declares `operations`. Its `resolveCommand` parses the command from `write.command`, and the host runs it with the identity the administrator chose and records it. Only operations of kind `write` run; deletes and schema changes are always refused.
+- **Pass `expectedVersion` on** if the system supports conditional writes, so two people editing at once cannot overwrite each other.
+
+The [team-todos example](../../examples/plugins/team-todos/README.md) uses a local JSON file as the todo system. Try it as is or adapt it:
+
+```bash
+dutydeck plugin install ./examples/plugins/team-todos
+dutydeck settings plugin-binding set team-todos --app cli_bot --chat oc_a enabled=true \
+  'config={"file":"/absolute/path/todos.json"}' 'credentials={"todos":{"operations":{"create":"bot","update":"bot"}}}'
+dutydeck settings followup set oc_a --app cli_bot source=team-todos/todos responsible=ou_admin
+```
+
+### Shipped with the repository: Lark Base (lark-base) <a id="lark-base"></a>
+
+Install `plugins/lark-base` when a team keeps its todos in a Lark Base table. It does two things:
+
+- **Todo patrol source**: reads todos and recurring signals from the table, and one click on a card writes back to it.
+- **Agent access to the table**: people in the group can ask the bot to look up, add or change records.
+
+It reaches Lark through [`lark-cli`](https://github.com/larksuite/cli) (1.0.98 or a later 1.x release) installed and logged in on this machine, and stores no login itself. When the bot app can only view the table, let the bot app read and the machine owner's login write:
+
+```bash
+dutydeck plugin install ./plugins/lark-base
+dutydeck settings plugin-binding set lark-base --app cli_bot --chat oc_a enabled=true \
+  'config={"base_token":"<base token>","table_id":"<tbl...>","title_field":"Title","status_field":"Status","open_values":["Todo","Doing"],"done_values":["Done"],"owner_field":"Owner","due_field":"Due date","description_field":"Notes","updated_field":"Updated","bot_config_dir":"/absolute/path/bot-lark-cli"}' \
+  'credentials={"base":{"operations":{"read":"bot","create":"owner","update":"owner"},"owner":{"openId":"ou_owner","resources":["<base token>/<tbl...>"]}}}'
+dutydeck settings followup set oc_a --app cli_bot source=lark-base/todos responsible=ou_admin
+```
+
+The binding form on the Web plugins page accepts the same settings; separate multiple values with commas.
+
+- Additions and changes run directly under the rules above, with no confirmation card and no expiry. Deleting records and changing fields are refused unless listed in `operations`; creating tables, changing views and changing permissions are not supported.
+- The configuration names every field and status value. When one is wrong, the patrol status and the Agent's command output say which.
+- Lark open_ids differ per app. The plugin translates them between the bot app and the identity used for the table. When it cannot, it leaves the person field empty and names the person in the description.
+
+See the [lark-base README](../../plugins/lark-base/README.md) (Chinese) for every setting, how to prepare `lark-cli`, and the limits.
 
 ## Plugin services
 
