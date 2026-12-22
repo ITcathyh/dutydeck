@@ -575,7 +575,7 @@ When enforced risk control is on, use **配置拦截 Hook** in bot settings befo
 
 The save API strictly validates private-chat mode, group reply mode, group memory scope, Claude auto memory and app brand. Invalid values return `400 INVALID_LARK_CONFIG` and preserve saved values. `groupReplyMode=null` still clears the override; the CLI equivalent is `groupReplyMode=auto`.
 
-**Continue after quota recovery.** When a task fails because the account ran out of quota or was rate limited, and no fallback Agent took over, the result card handles three cases:
+<a id="quota-resume"></a>**Continue after quota recovery.** When a task fails because the account ran out of quota or was rate limited, and no fallback Agent took over, the result card handles three cases:
 
 | Error | Result card | What happens |
 |---|---|---|
