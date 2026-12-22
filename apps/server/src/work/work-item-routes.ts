@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { createWorkItemSchema, reviseWorkPlanSchema, RuntimeError } from '@dutydeck/shared';
+import { chooseComparisonSchema, createComparisonSchema, createWorkItemSchema, reviseWorkPlanSchema, RuntimeError } from '@dutydeck/shared';
 import type { SessionAutomationRouteOptions } from '../automation/session-automation-routes.js';
 import type { WorkItemService } from './work-items.js';
 import type { WorkItemInteractions } from './work-item-interactions.js';
@@ -44,6 +44,12 @@ export async function registerWorkItemRoutes(app: FastifyInstance, options: Work
     return { items: await options.service.listBySession(sid, who), templates: await options.service.listTemplates(sid, who) };
   });
   app.post<{ Params: Params }>(base, async request => options.service.create(request.params.sessionId, workInput(createWorkItemSchema, request.body), await actor(request, request.params.sessionId)));
+  app.post<{ Params: Params }>(`${base}/compare`, async request => options.service.createComparison(request.params.sessionId, workInput(createComparisonSchema, request.body), await actor(request, request.params.sessionId)));
+  app.post<{ Params: Params }>(`${base}/:id/choose`, async request => options.service.chooseComparison(request.params.sessionId, request.params.id, workInput(chooseComparisonSchema, request.body), await actor(request, request.params.sessionId)));
+  app.post<{ Params: Params }>(`${base}/:id/cleanup`, async request => {
+    const input = workInput(revisionInput, request.body);
+    return options.service.cleanupComparison(request.params.sessionId, request.params.id, input.expectedRevision, await actor(request, request.params.sessionId));
+  });
   app.get<{ Params: Params }>(`${base}/:id`, async request => options.service.get(request.params.sessionId, request.params.id, await actor(request, request.params.sessionId, true)));
   app.post<{ Params: Params }>(`${base}/:id/confirm`, async request => {
     const input = workInput(pendingRevisionInput, request.body);

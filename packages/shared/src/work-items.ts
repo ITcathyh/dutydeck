@@ -2,6 +2,7 @@ import type { PermissionRequestData } from './session-model.js';
 import { z } from 'zod';
 import type { AttemptResultV1 } from './task-execution.js';
 import { parseLarkSourceId } from './lark-source-id.js';
+import type { TurnDiffSummary } from './turn-diff.js';
 
 const stepId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
 export const workStepDefinitionSchema = z.object({
@@ -69,6 +70,52 @@ export const createWorkItemSchema = z.object({
   idempotencyKey: z.string().trim().min(1).max(200)
 }).strict();
 export type CreateWorkItemInput = z.infer<typeof createWorkItemSchema>;
+
+/** 多份对比：同一个改代码任务由 2～3 份独立尝试各做一遍。计划由服务端拼装，这里只收用户能决定的部分。 */
+export const createComparisonSchema = z.object({
+  goal: z.string().trim().min(1).max(32_000),
+  /** 一项对应一份尝试；同一个 Agent 可以出现多次。 */
+  agentIds: z.array(z.string().trim().min(1)).min(2).max(3),
+  verificationCommand: z.string().trim().min(1).max(4_000).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200)
+}).strict();
+export type CreateComparisonInput = z.infer<typeof createComparisonSchema>;
+export const chooseComparisonSchema = z.object({
+  expectedRevision: z.number().int().positive(),
+  stepId,
+  /** branch：把选中的改动放到一个新分支；apply：应用到源目录，不提交。 */
+  mode: z.enum(['branch', 'apply'])
+}).strict();
+export type ChooseComparisonInput = z.infer<typeof chooseComparisonSchema>;
+export interface WorkComparisonResult {
+  /** 这份尝试本身的结局；只有 completed 且记录到改动的才能选。 */
+  outcome: 'completed' | 'failed' | 'unknown' | 'not_started';
+  /** running 是验证命令已发起、结果还没记下；unverified 是验证期间代码变了，结果不能说明问题。 */
+  verification: 'running' | 'passed' | 'failed' | 'timed_out' | 'unverified' | 'unknown' | 'not_configured' | 'not_run';
+  /** 改动快照固定成的提交；选中后交付的就是它，工作目录后来的变化不算。 */
+  commit?: string;
+  /** 「查看改动」页对应的会话与指令。 */
+  diff?: { sessionId: string; taskId: string };
+  summary?: TurnDiffSummary;
+  files?: string[];
+  durationMs?: number;
+  /** 缺省即未知。 */
+  usage?: { inputTokens: number; outputTokens: number; costUsd?: number };
+  tradeoffs?: string;
+  note?: string;
+}
+export interface WorkComparison {
+  baselineCommit: string;
+  /** 发起时源目录里未提交的文件数；这些改动不带入任何一份尝试。 */
+  uncommittedFiles: number;
+  verificationCommand?: string;
+  /** 按步骤 ID；有记录且不在 running 的就不会再跑。 */
+  results: Record<string, WorkComparisonResult>;
+  /** 全部结果出齐后给出；没有可推荐的只给理由。 */
+  recommendation?: { stepId?: string; reason: string };
+  choice?: { stepId: string; mode: 'branch' | 'apply'; branch?: string; applied: boolean };
+  cleanup?: Array<{ stepId: string; removed: boolean; path?: string; reason?: string }>;
+}
 export const workReviewVerdictSchema = z.object({
   decision: z.enum(['accept', 'rework', 'stop']),
   reviewed: z.array(z.object({ stepId, attemptId: z.string().min(1), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).min(1).max(11),
@@ -112,6 +159,8 @@ export interface WorkItem {
   pendingRevision?: PendingWorkRevision;
   /** 被修订删除的步骤，保留尝试记录与子会话归属，不再参与调度。 */
   retiredSteps?: WorkStep[];
+  /** 多份对比目标：各步骤互相独立，一份失败或结果未知不影响其余，最后由人挑一份。 */
+  compare?: WorkComparison;
 }
 /**
  * 修订影响：keep 原样保留（含已完成结果）；rerun 作废结果后重跑；

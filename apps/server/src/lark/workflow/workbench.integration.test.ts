@@ -1,5 +1,7 @@
 import { defaultDriverProviders } from '../../driver-providers.js';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +26,7 @@ import { executeScheduleCommand } from '../cards/schedule-command.js';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
+const exists = (path: string) => stat(path).then(() => true, () => false);
 const message = (id: string, text: string, actor = 'ou_alice'): LarkMessageEvent => ({ messageId: id, chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root',
   senderOpenId: actor, senderType: 'user', messageType: 'text', content: JSON.stringify({ text }), mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }] });
 
@@ -47,15 +50,18 @@ async function fixture(mode: 'normal' | 'permission' | 'permissions' | 'held' | 
     probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
     authorizeTask: (session, task, phase) => work.authorizeTask(session, task, phase),
     authorizeExecution: async (id, actor) => { await work.authorizeExecution(id, actor); },
+    authorizeControl: async (id, actor) => { await work.authorizeControl(id, actor); },
     sessionEnvironment: session => capabilities.environmentFor(session),
     sessionPrompt: (session, prompt) => tools.promptForSession(session, prompt),
     driverFactory: (_config, _protocol, emit, _exit, sessionId) => ({
-      start: async () => {}, resume: async () => {}, interrupt: async () => releases.get(sessionId)?.(), stop: async () => releases.get(sessionId)?.(),
+      start: async () => {}, resume: async () => {}, interrupt: async () => releases.get(sessionId)?.(), stop: async () => releases.get(sessionId)?.(), isStopped: async () => true,
       isIdle: () => !busy.has(sessionId), hasBackgroundWork: () => false,
       send: async promptOrSubmission => {
         busy.add(sessionId);
         const prompt = typeof promptOrSubmission === 'string' ? promptOrSubmission : promptOrSubmission.prompt;
         prompts.push({ sessionId, prompt });
+        // 多份对比的尝试要在自己的独立目录里留下改动。
+        if (prompt.includes('取舍说明')) await writeFile(join((await repos.sessions.get(sessionId))!.cwd, 'feature.txt'), `${sessionId}\n`);
         if (mode === 'held' || mode === 'permission' || mode === 'terminal') {
           const wait = new Promise<void>(resolve => releases.set(sessionId, resolve));
           if (mode === 'permission') emit({ type: 'permission_request', data: { id: `permit_${sessionId}`, title: '读取指定文件', status: 'pending', operation: { source: 'acp_tool_call', kind: 'read', resource: 'config.json', disclosure: 'complete' } } });
@@ -235,6 +241,55 @@ describe('亮屏指纹与卡片元素（纯函数）', () => {
 });
 
 describe('Feishu workbench with real Runtime, SQLite and HTTP routes', () => {
+  it('/work compare：确认卡写明份数、Agent 和用量，只有发起人能开始、挑选和应用', async () => {
+    const f = await fixture();
+    const git = (...args: string[]) => promisify(execFile)('git', ['-C', f.directory, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args]);
+    await git('init');
+    await writeFile(join(f.directory, 'seed.txt'), 'baseline\n');
+    await git('add', 'seed.txt');
+    await git('commit', '-m', 'fixture');
+    // 群里的普通成员没有终端权限，自己写验证命令会被拒绝。
+    await f.coordinator.handle(message('om_verify', '/work compare --verify \'true\' -- 加功能'), f.config);
+    await vi.waitFor(() => expect(JSON.stringify(f.cards.at(-1)!.input)).toContain('没有让服务端执行自定义验证命令的权限'));
+    expect(await f.work.listBySession((await f.parent()).id, 'ou_alice')).toHaveLength(0);
+
+    await f.coordinator.handle(message('om_compare', '/work compare --agents alpha,beta -- 加功能'), f.config);
+    const item = await f.item();
+    expect(item).toMatchObject({ status: 'awaiting_confirmation', goal: '加功能' });
+    const cardWith = (operation: string) => f.cards.findLast(card => card.input.elements?.some((element: any) => element.behaviors?.[0]?.value?.dutydeck_work_item === operation));
+    const buttonValue = (card: { input: any }, operation: string, mode?: string) => card.input.elements
+      .map((element: any) => element.behaviors?.[0]?.value).find((value: any) => value?.dutydeck_work_item === operation && (!mode || value.mode === mode));
+    await vi.waitFor(() => expect(cardWith('confirm')).toBeDefined());
+    const preview = cardWith('confirm')!;
+    const text = JSON.stringify(preview.input.elements);
+    for (const expected of ['2 份独立尝试', '尝试 1：alpha', '尝试 2：beta', '大约是只做一次的 2 倍', '端口、数据库', '没有验证命令']) expect(text).toContain(expected);
+    expect(preview.input).toMatchObject({ statusLabel: '待确认', awaitingHuman: true });
+    await f.work.tick();
+    expect(f.prompts).toHaveLength(0);
+    const click = (card: { messageId: string }, value: any, actor: string) => f.coordinator.handleAction(value, actor, { messageId: card.messageId, chatId: 'oc_group' });
+    expect((await click(preview, buttonValue(preview, 'confirm'), 'ou_bob')).type).toBe('error');
+    expect((await click(preview, buttonValue(preview, 'confirm'), 'ou_alice')).type).toBe('success');
+
+    await vi.waitFor(async () => { await f.work.tick(); expect((await f.item()).status).toBe('waiting'); }, { timeout: 30_000 });
+    await vi.waitFor(async () => { await f.work.tick(); expect(cardWith('choose')).toBeDefined(); }, { timeout: 10_000 });
+    const result = cardWith('choose')!;
+    expect(result.input).toMatchObject({ statusLabel: '待你挑选', awaitingHuman: true });
+    const table = JSON.stringify(result.input.elements);
+    for (const expected of ['尝试 1 · alpha', '尝试 2 · beta', '1 个文件 +1 −0', '用量：未知', '没有验证命令，只按改动最小来推荐']) expect(table).toContain(expected);
+    expect(await exists(join(f.directory, 'feature.txt'))).toBe(false);
+
+    expect((await click(result, buttonValue(result, 'choose', 'apply'), 'ou_bob')).type).toBe('error');
+    expect(await exists(join(f.directory, 'feature.txt'))).toBe(false);
+    expect((await click(result, buttonValue(result, 'choose', 'apply'), 'ou_alice')).type).toBe('success');
+    expect(await exists(join(f.directory, 'feature.txt'))).toBe(true);
+    expect((await f.item()).status).toBe('completed');
+    await vi.waitFor(async () => { await f.work.tick(); expect(cardWith('cleanup')).toBeDefined(); });
+
+    await f.coordinator.handle(message('om_cleanup', `/work cleanup ${item.id}`), f.config);
+    expect((await f.item()).compare!.cleanup).toEqual([expect.objectContaining({ stepId: 'attempt_2', removed: false })]);
+    expect(JSON.stringify(f.cards.at(-1)!.input)).toContain('清理结果');
+  });
+
   it('starts one goal from Feishu, runs two independent Agents, joins and delivers to the originating topic', async () => {
     const f = await fixture();
     await f.coordinator.handle(message('om_goal', '/work research 比较两个方案'), f.config);

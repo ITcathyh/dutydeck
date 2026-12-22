@@ -195,7 +195,7 @@ export interface LarkCommandDefinition {
  *             私聊为自己的池），注入由 runTurn 完成。
  */
 export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
-  { name: 'work', execute: async ctx => (await import('../handlers/automation.js')).handleWork(ctx), summary: '查看目标、分配 Agent、回答步骤问题并复用工作流', usage: '/work；/work consult [--agents A,B] -- <问题>；/work research 目标；/work templates', mutating: true, requires: c => c.work === true, unavailableReason: '当前服务未接入目标工作台。' },
+  { name: 'work', execute: async ctx => (await import('../handlers/automation.js')).handleWork(ctx), summary: '查看目标、分配 Agent、多份对比、回答步骤问题并复用工作流', usage: '/work；/work compare [--agents A,B,C | --times N] [--verify \'命令\'] -- <任务>；/work consult [--agents A,B] -- <问题>；/work research 目标；/work templates', mutating: true, requires: c => c.work === true, unavailableReason: '当前服务未接入目标工作台。' },
   { name: 'schedule', execute: async ctx => (await import('../handlers/automation.js')).handleSchedule(ctx), summary: '查看、创建、启用或停用此话题的定时任务', usage: '/schedule；/schedule every 分钟 指令；/schedule enable 编号；/schedule disable 编号；/schedule group 编号 [@负责人]；/schedule personal 编号 [@所有者]', mutating: true, requires: c => c.schedule === true, unavailableReason: '当前服务未接入定时任务。' },
   { name: 'ci', execute: async ctx => (await import('../handlers/automation.js')).handleCi(ctx), summary: '等待当前提交的 CI（由已安装的 CI 插件提供）、按规则交给 Agent 修复失败、查看等待或取消续作', usage: '/ci；/ci wait [工作流]；/ci fix；/ci cancel <等待编号>', mutating: true, requires: c => c.ci === true,
     unavailableReason: 'CI 续作未配置：还没有安装 CI 插件。安装方法：dutydeck plugin install <CI 插件目录或包> --yes，按插件说明用 dutydeck plugin config 填好令牌或 webhook 密钥，再执行 dutydeck restart 生效。用 webhook 的插件，把平台的 webhook 指向本服务的 /api/hooks/<插件提供方>。' },

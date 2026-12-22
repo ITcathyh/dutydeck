@@ -3,11 +3,12 @@ import { LeaderDelegationService } from '../work/leader-delegation.js';
 import { LeaderModeService } from '../work/leader-mode.js';
 import { sha256Hex } from '../platform/hash.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
-import { workPlanConfirmationRequired } from '@dutydeck/shared';
+import { parseLarkSourceId, workPlanConfirmationRequired } from '@dutydeck/shared';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { WorkItemService } from '../work/work-items.js';
 import { WorkItemInteractions } from '../work/work-item-interactions.js';
+import { readLarkConfig } from '../bots/config.js';
 import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
 import type { createAutomationIntegration } from '../lark/integration/automation.js';
 import { createRelayAskStore } from '../relay/ask-store.js';
@@ -29,7 +30,13 @@ export function composeWork({ repos, config, env, log, lifecycle, channel }: Com
     prepareDelivery: (sessionId, id, key) => workbench.prepareDelivery(sessionId, id, key), deliver: item => workbench.deliver(item),
     // Leader 模式目标的新请求先排上代判，再按代判后的可见请求刷新卡片。
     notify: (item, actorId) => { leaderMode.observe(item); return workbench.notify(item, actorId); },
-    stepContext: (item, definition) => leaderMode.reviewContext(item, definition), answered: (workId, entry) => leaderMode.answered(workId, entry) });
+    stepContext: (item, definition) => leaderMode.reviewContext(item, definition), answered: (workId, entry) => leaderMode.answered(workId, entry),
+    // 多份对比：没指定命令时用话题所属机器人配置的验证命令；临时命令与直接操作终端同一道权限。
+    defaultVerificationCommand: async parent => {
+      const appId = parent.source === 'lark' ? parseLarkSourceId(parent.sourceId).appId : undefined;
+      return appId ? (await readLarkConfig(repos.config, appId))?.verificationCommand : undefined;
+    },
+    authorizeCommand: (sessionId, actorId) => authorizeInteraction(sessionId, actorId, 'terminal.write') });
   lifecycle.register('workItems', () => workItems.close());
   const delegations = new LeaderDelegationService({ repositories: repos, runtime, work: workItems, authorizeAgent: authorizeWorkAgent, leaderMessage: leaderOriginMessage,
     prepareDelivery: (sessionId, id, key) => workbench.prepareDelivery(sessionId, id, key), notice: (workId, text, key) => workbench.notice(workId, text, key),

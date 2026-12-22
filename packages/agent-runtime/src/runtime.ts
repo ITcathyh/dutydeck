@@ -1049,6 +1049,24 @@ export class DutydeckRuntime {
     return this.verificationAdmission.runVerification(id, input, actorId);
   }
 
+  /**
+   * 多份对比：步骤会话执行完即停止，`runVerification` 的准入不再适用。这里只在它自己的受管 worktree 里跑，
+   * 记录、超时、进程组回收、停止会话时中止都与交付前验证相同。调用方先证明执行进程已停止，并在 beforeCommand 里复核权限。
+   */
+  async runWorkItemVerification(id: string, input: VerificationCommandInput, beforeCommand: () => Promise<void>): Promise<VerificationResponse> {
+    this.assertReady();
+    const session = await this.repos.sessions.get(id);
+    if (session?.source !== this.options.sessionKinds.workItem.source) throw new RuntimeError('INVALID_WORK_SESSION', 'Not a work-item session', 409);
+    this.verificationAdmission.assertVerificationRecoverySafe(id);
+    const workspace = await this.workspaces.get(id);
+    if (workspace?.mode !== 'worktree' || workspace.state !== 'ready') throw new RuntimeError('WORKSPACE_NOT_READY', 'Verification requires the step\'s own worktree', 409);
+    await this.workspaces.validate(workspace);
+    if (this.verifyingSessions.has(id)) throw new RuntimeError('VERIFICATION_IN_PROGRESS', 'Verification is already running', 409);
+    this.verifyingSessions.add(id);
+    try { return await this.verifications.run(id, workspace.cwd, input, undefined, undefined, beforeCommand); }
+    finally { this.verifyingSessions.delete(id); }
+  }
+
   /** Client labels are audit metadata, never assistant output or execution transitions. */
   async recordClientAudit(sessionId: string, action: string, client: string) {
     return this.scoped(sessionId, async () => {

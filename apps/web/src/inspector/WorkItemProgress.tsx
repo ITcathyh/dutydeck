@@ -8,7 +8,7 @@ import { sessionPath } from '../lib/app-route';
 import { elapsedMilliseconds, formatElapsed } from '../timeline/tool-presentation';
 import { Badge, Banner, Button, Spinner } from '../ui/primitives';
 import { isSessionActionDisabled } from '../sessions/status';
-import { useWorkItems, useWorkItemRequests, workStatusLabels } from './workItemQueries';
+import { useWorkItems, useWorkItemRequests, workItemStatusLabel, workStatusLabels } from './workItemQueries';
 
 /**
  * 步骤耗时，一律标「约」。有任务记录时用任务的创建/最后更新时间（不含准备阶段，也不受之后补写的评审证据影响），
@@ -86,7 +86,7 @@ function GoalProgress({ item, session, agents, onOpen, onSelectSession }: { item
       <button type="button" aria-expanded={expanded} aria-controls={stepsId} aria-label={`${expanded ? '收起' : '展开'}目标：${item.title}`} className="flex min-h-10 min-w-0 flex-1 basis-full items-center sm:basis-auto gap-2 rounded text-left text-body font-semibold hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => setDisclosure({ status: item.status, expanded: !expanded })}>
         {expanded ? <ChevronDown size={16} className="shrink-0"/> : <ChevronRight size={16} className="shrink-0"/>}<span className="min-w-0 break-words [overflow-wrap:anywhere]">{item.title}</span>
       </button>
-      <Badge tone={item.status === 'completed' ? 'success' : item.status === 'failed' ? 'danger' : ['waiting', 'blocked'].includes(item.status) ? 'warning' : item.status === 'running' ? 'info' : 'neutral'}>{workStatusLabels[item.status]}</Badge>
+      <Badge tone={item.status === 'completed' ? 'success' : item.status === 'failed' ? 'danger' : ['waiting', 'blocked'].includes(item.status) ? 'warning' : item.status === 'running' ? 'info' : 'neutral'}>{workItemStatusLabel(item)}</Badge>
       <span className="text-caption text-secondary">完成 {completed}/{item.plan.steps.length} 步{skipped ? ` · 跳过 ${skipped} 步` : ''}</span>
       <Button size="sm" className="min-h-10" variant="ghost" onClick={onOpen}>{needsAction && !readOnly ? '查看详情 / 处理' : '查看详情'}</Button>
       {item.output && <Button size="sm" className="min-h-10" variant="ghost" onClick={onOpen}>查看成果</Button>}

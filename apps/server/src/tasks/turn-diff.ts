@@ -378,6 +378,11 @@ export async function readTurnDiffFile(gitDir: string, before: string, after: st
   return (await readTurnDiff(gitDir, before, after, { file: limit, total: limit }, timeoutMs, path)).files[0];
 }
 
+/** 为不是按轮次观察到的改动（多份对比里一份尝试相对起点的改动）写入同一种记录，复用「查看改动」页。 */
+export async function writeTurnDiffRecord(store: ConfigRepository, record: TurnDiffRecord): Promise<void> {
+  await store.set(turnDiffKey(record.sessionId, record.taskId), JSON.stringify(record));
+}
+
 export async function readTurnDiffRecord(store: ConfigRepository, sessionId: string, taskId: string): Promise<TurnDiffRecord | undefined> {
   const raw = await store.get(turnDiffKey(sessionId, taskId));
   if (!raw) return undefined;

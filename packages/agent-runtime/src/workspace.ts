@@ -212,7 +212,8 @@ export class WorkspaceManager {
     return cleaned;
   }
 
-  async prepare(sessionId: string, sourceCwd: string, mode: WorkspaceMode): Promise<SessionWorkspace> {
+  /** baseline 只影响首次建立受管 worktree 时固定的起点；缺省取源目录当时的 HEAD。 */
+  async prepare(sessionId: string, sourceCwd: string, mode: WorkspaceMode, baseline?: string): Promise<SessionWorkspace> {
     if (typeof sourceCwd !== 'string' || !sourceCwd.trim()) throw new RuntimeError('WORKSPACE_INVALID_SOURCE', 'Session cwd must be a non-empty string', 400);
     if (mode !== 'shared' && mode !== 'worktree') throw new RuntimeError('WORKSPACE_INVALID_MODE', 'Workspace mode must be shared or worktree', 400);
     const requestedSource = resolve(sourceCwd);
@@ -250,7 +251,7 @@ export class WorkspaceManager {
 
     try {
       if (mode === 'worktree' && !hasWorktreeIntent(preparing)) {
-        const fixedIntent = await this.discoverWorktreeIntent(preparing);
+        const fixedIntent = await this.discoverWorktreeIntent(preparing, baseline);
         await this.replace(fixedIntent, preparing);
         preparing = fixedIntent;
       }
@@ -291,13 +292,13 @@ export class WorkspaceManager {
     };
   }
 
-  private async discoverWorktreeIntent(record: SessionWorkspace): Promise<SessionWorkspace> {
+  private async discoverWorktreeIntent(record: SessionWorkspace, baseline?: string): Promise<SessionWorkspace> {
     const sourceRepoRoot = await canonical(await git(record.sourceCwd, ['rev-parse', '--show-toplevel']));
     const relativeCwd = relative(sourceRepoRoot, record.sourceCwd);
     if (relativeCwd.startsWith(`..${sep}`) || relativeCwd === '..' || isAbsolute(relativeCwd)) {
       throw new RuntimeError('WORKSPACE_INVALID_SOURCE', 'Session cwd is outside its Git repository', 422);
     }
-    const baselineCommit = await git(sourceRepoRoot, ['rev-parse', '--verify', 'HEAD^{commit}']);
+    const baselineCommit = await git(sourceRepoRoot, ['rev-parse', '--verify', `${baseline ?? 'HEAD'}^{commit}`]);
     const common = await git(sourceRepoRoot, ['rev-parse', '--git-common-dir']);
     const gitCommonDir = await canonical(isAbsolute(common) ? common : join(sourceRepoRoot, common));
     const branch = `dutydeck/session/${record.sessionId}`;

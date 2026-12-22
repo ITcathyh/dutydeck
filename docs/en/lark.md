@@ -199,7 +199,7 @@ Matches `/help` (6 per page by default; plugin commands are listed on the last p
 | `/remember`, `/memory`, `/forget` | `/remember Never push to master` | Save, list (`consolidate`, `ignore …`) and delete memories. Do-not-remember rules (`/memory ignore <text>`, `list`, `remove <id>`) in the shared group pool apply to every group, but each group can only list and remove the rules it set; rules that look like injected instructions are refused |
 | `/schedule` | `/schedule every 30 check the build` | List/create/enable/disable schedules of this topic; `every` takes minutes; new ones start disabled. The list also shows waits, ownership and who changed each one last; `/schedule group <id> [@responsible]` and `/schedule personal <id> [@owner]` transfer ownership |
 | `/ci` | `/ci wait build.yml`, `/ci fix`, `/ci cancel <id>` | Wait for CI, hand failures to the agent, cancel a wait. Needs a CI plugin |
-| `/work` | `/work research <goal>` | Goals, agent assignment, reusable workflows; revised goals show 计划已修订（vN） on the card, and pending Agent revisions are handled with 确认修订 / 放弃修订; a text confirmation (of a new plan or of a revision) must carry the digest shown on the card, `/work confirm <goal id> <digest>` (the card shows the first 12 characters; at least 12 are required), and is refused if it no longer matches the pending content; the error does not show the digest, so copy the command from the latest card; when an Agent edits an unconfirmed plan, a new confirmation card is posted |
+| `/work` | `/work research <goal>` | Goals, agent assignment, reusable workflows, several attempts to pick from ([`compare`](#work-compare)); revised goals show 计划已修订（vN） on the card, and pending Agent revisions are handled with 确认修订 / 放弃修订; a text confirmation (of a new plan or of a revision) must carry the digest shown on the card, `/work confirm <goal id> <digest>` (the card shows the first 12 characters; at least 12 are required), and is refused if it no longer matches the pending content; the error does not show the digest, so copy the command from the latest card; when an Agent edits an unconfirmed plan, a new confirmation card is posted |
 | `/grant`, `/revoke` | `/grant @member` | Open or close group chat permission |
 | `/repair` | `/repair` | Diagnose and fill missing Lark app scopes, events and card callbacks (asks to confirm; submits publication only after confirmation) |
 
@@ -256,6 +256,28 @@ When bare `/new` actually ends a worktree session and a valid Web address is con
   - The push URL checks are the same as for opening a PR.
   - A PR is followed by one session at a time: claiming again in the same session returns the existing record; another session must stop the existing follow-up first.
 - **After claiming**: comments already on the PR count as handled, only later comments are followed; trusted comments are decided as above (personal accounts of the owner, members or collaborators only). CI is checked from the PR's current head. Fixes go to the PR's own source branch, fast-forward only, never forced, and only for files already in the PR; if someone else pushes to the branch, follow-up stops instead of overwriting.
+
+### Several independent attempts, pick one (`/work compare`) <a id="work-compare"></a>
+
+For a hard change that one agent keeps getting wrong, run 2–3 independent attempts, check them with the same command, and pick one:
+
+```text
+/work compare [--agents A,B,C | --times N] [--verify '<command>'] -- <task>
+```
+
+- **Count and agents**: `--agents` takes 2–3 agent ids (repeats allowed); `--times` runs the topic's agent 2 or 3 times; with neither you get 2 attempts. The current directory must be in a Git repository that has a commit.
+- **Confirmation first**: the card states the number of attempts, the agent for each, the starting commit, the verification command, and that usage grows roughly with the number of attempts. Uncommitted changes in the source directory are **not** carried into any attempt; the card says how many files there are. To include them, cancel, commit, and start again.
+- **Independence**: every attempt starts from the same commit in its own worktree and session, and its prompt contains nothing from the others. The worktrees share one Git repository and sit in one parent directory, so this is process isolation, not a sandbox.
+- **One at a time**: tasks in one repository already run one at a time, so the total time is about the sum of the attempts, and other tasks in that repository wait.
+- **Verification**: after all attempts end, the same command runs in each attempt's directory, one after another (the bot's `verificationCommand` when you give none), for at most 15 minutes. A new worktree has no Git-ignored dependencies; put the install step in the command if needed. A command that changes non-ignored files is reported as inconclusive. `--verify` requires terminal write permission (plus high-risk authorization in a group with enforced risk control), checked again right before running.
+- **Comparison and recommendation**: each attempt lists its outcome, verification result, changed files with added/removed lines, duration, usage (「未知」 when unavailable), the agent's trade-off note and a diff link (needs a configured web address). The recommendation uses only two facts: whether verification passed, then the size of the change. With no command it goes by size and says it is unverified; with a command and no passing attempt there is no recommendation.
+- **Partial failure or unknown outcome**: the others are still compared and nothing is rerun. An outcome left unknown by a timeout or restart keeps the repository occupied: if some attempt already completed, the ones not yet started are marked as not started and the finished ones are compared; if none completed, the goal waits until you resolve that attempt in its execution record, or cancel. A verification interrupted by a restart is reported as unknown and not rerun.
+- **Picking**: use the card buttons or `/work choose <goal id> <attempt number> branch|apply`. Only the requester and the installation owner can. `branch` puts the change on a new branch `dutydeck/compare/<goal>-<number>` and leaves the source directory alone. `apply` writes it into the source directory without committing, only if the source commit and file contents still match the start; otherwise, or on a conflict, no file is changed. What you get is the content captured for the comparison, not later edits in that worktree.
+- **Cleanup**: unpicked worktrees and branches are kept. After picking, cancelling, or when nothing is selectable, use 「清理未选中的工作目录」 or `/work cleanup <goal id>`. It applies the same safety check as task workspace cleanup: uncommitted changes, untracked or ignored files, unpushed commits and unknown outcomes are kept, with the reason and path. A worktree whose agent did not commit is therefore kept; delete it yourself once you are sure (`git worktree remove --force <path>`).
+- **Cancel** stops every attempt and any running verification. State survives restarts and finished attempts are not run again.
+- **Resource conflicts are not handled**: ports, databases and caches are shared by all attempts.
+
+In the web console's goal panel, choose 「改代码：做几份独立尝试，比较后挑一个」 for the same behaviour.
 
 ## 3. Group participation
 
