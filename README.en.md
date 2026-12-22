@@ -38,7 +38,23 @@ Once `doctor` passes, open `http://127.0.0.1:4310`. Prerequisites and other inst
 
 ## 🔥 What's New <a id="whats-new"></a>
 
-<sub>November 2026</sub>
+<sub>December 2026</sub>
+
+| | New | What you get |
+|:---:|---|---|
+| 🖥️ | [**Several machines, one place**](docs/en/cli.md#nodes) | Other machines dial in to the main service, with no open ports; view tasks, approve and pick a machine when dispatching |
+| ⏳ | [**Continue after a quota reset**](docs/en/lark.md#quota-resume) | When a task stops because the quota ran out, one click schedules it to continue in the same session after the reset |
+| 🧪 | [**Compare attempts**](docs/en/web-console.md#work-compare) | Give one task to several agents, run the same checks on each result, and merge the one you pick |
+| 📥 | [**Import terminal sessions**](docs/en/agents.md#import-terminal-sessions) | Bring in Claude Code and Codex sessions started in a terminal and continue on your phone |
+| 🔑 | [**Per-person access to external systems**](docs/en/lark.md#requester-credentials) | A shared bot reads and writes external systems as the requester, as itself or as a preset identity, and every use is recorded |
+| 🛂 | [**Boundaries and approvers**](docs/en/lark.md#role-profiles) | Limit a bot's tools and directories; releases, deletions and similar operations need a named person's approval |
+| 📌 | [**Todo patrol**](docs/en/lark.md#followup-patrol) | Every week it finds todos that stalled, lack information or keep recurring with nobody on them; one click writes back |
+| 🔎 | [**Past conclusions**](docs/en/lark.md#past-conclusions) | Shows how the same problem was handled before; other groups' conclusions appear only if those groups share them |
+| 🤝 | [**Adopt colleagues' suggestions**](docs/en/lark.md#colleague-input) | Optional: what others say during your task is listed as a suggestion until you adopt it; topics can be [muted](docs/en/lark.md#topic-mute) |
+| 🎙️ | [**Dispatch by voice**](docs/en/lark.md#voice) | Optional: send the bot a voice message; it is transcribed and handled like text |
+
+<details>
+<summary>November 2026 updates</summary>
 
 | | New | What you get |
 |:---:|---|---|
@@ -49,6 +65,8 @@ Once `doctor` passes, open `http://127.0.0.1:4310`. Prerequisites and other inst
 | 🌙 | [**Background work panel**](docs/en/web-console.md) | Background tasks the agent starts itself sit above the timeline, so finished, failed and still-running work is easy to tell apart |
 | ✍️ | [**Reply polish**](docs/en/lark.md#reply-wording-polish-off-by-default) | Optional: a second agent rewords the final answer before it is sent; if code, links or numbers change, the original goes out instead |
 | 🩺 | [**Ops tooling**](docs/en/cli.md#logs) | `dutydeck logs` for recent logs, `doctor` flags risky exposure, and systemd socket activation queues connections during restarts |
+
+</details>
 
 ## 💡 Why Dutydeck <a id="why"></a>
 
@@ -147,6 +165,23 @@ Turns with an unknown outcome are never re-sent; a card asks you.<br>
 📊 <b>Usage and cost</b><br>
 Monthly caps per bot, group or person (dollars, tokens, task count); costs and session analysis in the Web UI.<br>
 <sub>→ <a href="docs/en/web-console.md">Web workbench</a></sub>
+</td>
+</tr>
+<tr>
+<td valign="top">
+🖥️ <b>Several machines</b> <img alt="NEW" src="https://img.shields.io/badge/NEW-FF5A5F?style=flat-square"><br>
+Other machines connect to the main service; view, approve and pick a machine in one place. Offline machines never cause a re-route or a second run.<br>
+<sub>→ <a href="docs/en/cli.md#nodes">Connect other machines</a></sub>
+</td>
+<td valign="top">
+🛂 <b>Boundaries for team bots</b> <img alt="NEW" src="https://img.shields.io/badge/NEW-FF5A5F?style=flat-square"><br>
+Per-person access to external systems, limited tools and directories, named approvers for key operations; external groups are off by default.<br>
+<sub>→ <a href="docs/en/lark.md#role-profiles">Boundaries</a></sub>
+</td>
+<td valign="top">
+📌 <b>Todos followed to the end</b> <img alt="NEW" src="https://img.shields.io/badge/NEW-FF5A5F?style=flat-square"><br>
+A weekly patrol messages each owner privately; it starts after a preview and stays quiet when nothing changed.<br>
+<sub>→ <a href="docs/en/lark.md#followup-patrol">Todo patrol</a></sub>
 </td>
 </tr>
 <tr>

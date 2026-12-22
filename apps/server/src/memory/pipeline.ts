@@ -16,6 +16,7 @@
  * 持久作业经 `applyJob` 在同一事务写入动作、消费轮次与结算回执。
  *
  * 状态、单飞与记忆会话都按记忆池：群共享池的一次提取可能混有多个群的轮次，每轮在 prompt 里标出来源群。
+ * 外部群的轮次不进群共享池：记账、开跑和写入前各核对一次，记账之后才确认是外部群的，挪到该群自己的池。
  * 复用的记忆会话里若有未决任务（例如 daemon 在运行中途重启留下的 reconcile_required），
  * 本次运行须先确认旧执行已恢复，未知运行继续阻塞；不会读取旧输出。
  */
@@ -26,10 +27,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { readTaskAttemptResult, type TaskResultRepositories } from '../tasks/results.js';
 import { backgroundSource, installationOwnerTaskActor, isTerminalTaskStatus, RuntimeError, type AgentCapabilities, type AcceptedTask, type ConfigRepository, type ExecutionRepository, type MemoryJob, type MemoryJobRepository, type StartSessionInput, type TaskRequestV1, type AgentConfig, type AgentEvent, type ExecutionActor, type Session, type TaskRecord, type StoredLarkConfig } from '@dutydeck/shared';
-import { isLarkGroupChatMemoryPool, isLarkGroupMemoryPool, larkMemoryScopeOfPool, type LarkMemoryScope } from './scope.js';
+import { isLarkGroupChatMemoryPool, isLarkGroupMemoryPool, larkMemoryScope, larkMemoryScopeOfPool, type LarkMemoryScope } from './scope.js';
 import { isLarkMemoryId, larkMemoryDedupeKey, looksLikeLarkMemoryCredential, looksLikeLarkMemoryInjection, matchesLarkMemoryIgnoreRule, normalizeLarkMemoryContent, normalizeLarkMemoryTopic } from './content.js';
 import { larkMemoryEnabled, larkMemoryFingerprint, LarkMemoryError, larkMemoryLimits, type LarkMemoryBatchStep, type LarkMemoryEntry, type LarkMemoryIgnoreRule, type LarkMemoryPendingTurn, type LarkMemoryState, type LarkMemoryStatus } from './model.js';
-import type { LarkMemoryStore } from './store.js';
+import { externalSourceError, type LarkMemoryStore } from './store.js';
 import { readTokenEfficiencyPolicy } from '../usage/token-efficiency.js';
 import { renderMemoryIndexMetadata, renderMemoryIndex, type LarkMemoryProjection } from './view.js';
 
@@ -393,6 +394,7 @@ export class LarkMemoryPipeline {
 
   /** 每个 completed 轮次记账一次，达到阈值时后台开跑；绝不阻塞调用方。 */
   async onTurnCompleted(scope: LarkMemoryScope, turn: { sessionId: string; taskId: string; senderId?: string; senderKind?: 'human' | 'bot'; sourceMessageId?: string }): Promise<void> {
+    scope = await this.options.store.isolateExternal(scope);
     const config = await this.options.readConfig(scope.appId);
     if (!config || !larkMemoryEnabled(config)) return;
 
@@ -624,6 +626,22 @@ export class LarkMemoryPipeline {
     return materials;
   }
 
+  /** 群共享池里待提取的外部群轮次挪到该群自己的池。先记入再移出，目标池按任务编号去重，中途退出重来不丢也不重复。 */
+  private async rerouteExternalTurns(scope: LarkMemoryScope): Promise<void> {
+    if (!isLarkGroupMemoryPool(scope)) return;
+    const moved = new Set<string>();
+    for (const { chatId, completedAt: _completedAt, ...turn } of (await this.options.store.getState(scope)).pendingTurns ?? []) {
+      if (!chatId || !await this.options.store.isExternalGroup(scope.appId, chatId)) continue;
+      await this.onTurnCompleted(larkMemoryScope(scope.appId, chatId, 'group', 'per-group'), turn);
+      moved.add(turn.taskId);
+    }
+    if (!moved.size) return;
+    await this.options.store.mutateState(scope, current => ({
+      pendingTurns: (current.pendingTurns ?? []).filter(turn => !moved.has(turn.taskId)),
+      turnsSinceExtraction: Math.max(0, current.turnsSinceExtraction - moved.size)
+    }));
+  }
+
   /** Frozen jobs survive restarts; only the accepted request identity may be replayed. */
   private async executeJob(scope: LarkMemoryScope, config: StoredLarkConfig, kind: 'extraction' | 'consolidation', actorId?: string, automatic = false): Promise<RunOutcome> {
     if (this.options.controlActorId !== installationOwnerTaskActor) throw new LarkMemoryError('MEMORY_ACTOR_REQUIRED', '缺少授权的后台安装者控制身份。', 403);
@@ -638,6 +656,7 @@ export class LarkMemoryPipeline {
         // Every old session must be demonstrably terminal before admitting a migrated job.
         const sessions = (await this.options.runtime.listSessions()).filter(session => session.source === backgroundSource.memory && [`${scope.appId}:${scope.pool}`, `${scope.appId}:${scope.pool}:memory`].includes(session.sourceId ?? ''));
         for (const session of sessions) await this.assertMemorySessionReady(session);
+        await this.rerouteExternalTurns(scope);
         const versions = await this.options.store.jobVersions(scope);
         const allEntries = await this.options.store.listAll(scope);
         const entries = allEntries.filter(entry => !entry.deletedAt);
@@ -683,6 +702,10 @@ export class LarkMemoryPipeline {
       }
       const input = job.input as unknown as { entries: LarkMemoryEntry[]; retiredContents?: string[]; state: LarkMemoryState; ignoreRules: LarkMemoryIgnoreRule[]; turns: LarkMemoryPendingTurn[]; materials: LarkMemoryTurnMaterial[]; now: string; prompt: string; verifiedMaxInputChars?: number; promptPolicyVersion?: 'legacy-v1' | 'optimized-v1'; actorId?: string; agentDigest: string; skip: boolean };
       kind = job.kind;
+      // 冻结之后群可能才确认是外部群；写入时 applyJob 还会在事务里再核对一次。
+      if (isLarkGroupMemoryPool(scope)) for (const turn of input.turns) {
+        if (turn.chatId && await this.options.store.isExternalGroup(scope.appId, turn.chatId)) throw externalSourceError();
+      }
       let plan: LarkMemoryBatchStep[] = [];
       let rejected = 0;
       const requiresModel = !input.skip && (kind === 'extraction' ? input.materials.length > 0 : input.entries.length > 0);
@@ -747,7 +770,7 @@ export class LarkMemoryPipeline {
       if (job && !job.receipt && !this.runContext.getStore()?.signal.aborted) {
         const code = errorCode(error);
         // Unknown startup/submission and unread results retain the same frozen job and requests.
-        const terminal = ['MEMORY_DISABLED','MEMORY_CONCURRENT_CHANGE','MEMORY_AGENT_NOT_FOUND','MEMORY_GATE_REJECTED',indexOverBudgetViolation,'MEMORY_INPUT_CAPACITY','MEMORY_AGENT_OUTPUT_INVALID','MEMORY_RUN_FAILED','MEMORY_RUN_TIMEOUT'].includes(code);
+        const terminal = ['MEMORY_GROUP_EXTERNAL','MEMORY_DISABLED','MEMORY_CONCURRENT_CHANGE','MEMORY_AGENT_NOT_FOUND','MEMORY_GATE_REJECTED',indexOverBudgetViolation,'MEMORY_INPUT_CAPACITY','MEMORY_AGENT_OUTPUT_INVALID','MEMORY_RUN_FAILED','MEMORY_RUN_TIMEOUT'].includes(code);
         // 未知执行只能等人核对，认领或版本被接管说明另有持有者，这些都不能靠次数放弃。
         const counted = !['MEMORY_RECOVERY_REQUIRED','MEMORY_CLAIM_LOST','MEMORY_JOB_CONFLICT'].includes(code);
         const failures = (job.failures ?? 0) + (counted ? 1 : 0);
@@ -762,7 +785,8 @@ export class LarkMemoryPipeline {
         if (terminal || exhausted) {
           try {
             // A run that did not finish leaves no reusable context, and its terminal may still hold a startup dialog.
-            if (job.mode === 'isolated' || exhausted || code === 'MEMORY_RUN_FAILED' || code === 'MEMORY_RUN_TIMEOUT') {
+            // 会话里已有外部群的材料，也不能再给群共享池续用。
+            if (job.mode === 'isolated' || exhausted || code === 'MEMORY_GROUP_EXTERNAL' || code === 'MEMORY_RUN_FAILED' || code === 'MEMORY_RUN_TIMEOUT') {
               const session = await this.options.runtime.getSession(job.sessionId);
               if (session && !session.archivedAt) {
                 await this.assertMemorySessionReady(session);

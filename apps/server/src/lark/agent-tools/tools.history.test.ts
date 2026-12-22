@@ -174,7 +174,7 @@ const observation = (id: string, text: string, overrides: Partial<CollaborationO
 const teamContext = (observations: CollaborationObservation[]): CollaborationTeamContext => ({
   query: '部署方案', searchedAt: at, observations, sources: [
     { scope: todo, name: '个人待办', status: 'partial', missing: ['recent_history_partial'] },
-    { scope: secret, name: '秘密群', status: 'unavailable', missing: ['context_read_denied'] }
+    { scope: secret, name: '秘密群', status: 'unavailable', missing: ['message_read_unavailable'] }
   ]
 });
 
@@ -242,10 +242,10 @@ describe('group team-search', () => {
     expect(result).toMatchObject({ query: '部署方案', matched: 2, sources: [
       { name: '个人待办', chatId: 'oc_todo', status: 'partial', missing: ['recent_history_partial'],
         entries: ['[09-21 11:00] ou_person(human): 部署方案 已确认', '[09-21 11:00] 事项: [open] 部署上线；进展：等待审批'] },
-      { name: '秘密群', chatId: 'oc_secret', status: 'unavailable', missing: ['context_read_denied'], entries: [] }
+      { name: '秘密群', chatId: 'oc_secret', status: 'unavailable', missing: ['message_read_unavailable'], entries: [] }
     ] });
     expect(result.truncated).toBeUndefined();
-    expect(result.note).toContain('未能读取的来源：秘密群（context_read_denied）');
+    expect(result.note).toContain('未能读取的来源：秘密群（message_read_unavailable）');
   });
 
   it('caps the result at 30 entries, 300 characters per body and 8000 characters in total', async () => {
@@ -264,7 +264,7 @@ describe('group team-search', () => {
     expect(result.matched).toBe(0);
     expect(result.sources.flatMap(source => source.entries)).toEqual([]);
     expect(result.note).toContain('已读来源：个人待办');
-    expect(result.note).toContain('未能读取的来源：秘密群（context_read_denied）');
+    expect(result.note).toContain('未能读取的来源：秘密群（message_read_unavailable）');
     expect(result.note).toContain('未命中不代表');
   });
 });

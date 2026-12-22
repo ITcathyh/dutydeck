@@ -68,7 +68,7 @@ export function MemorySection({ currentDraft, updateCurrentDraft, agents, active
             </label>
             <Field label="群记忆范围" hint={currentDraft.groupMemoryScope === 'per-group'
               ? '各群记忆互不可见：A 群里记下的内容不会出现在 B 群。切换不会迁移或删除已有记忆：原来各群共用的那份保留不动、暂时不再读取，切回「各群共用」后继续使用。'
-              : '各群共用同一份记忆：A 群里记下的内容，B 群也能看到。选「每个群各自一份」后各群记忆互不可见；切换不会迁移或删除已有记忆。'}>
+              : '各群共用同一份记忆：A 群里记下的内容，B 群也能看到。选「每个群各自一份」后各群记忆互不可见；切换不会迁移或删除已有记忆。外部群不受这项影响，固定只用本群自己的记忆。'}>
               <Select aria-label="群记忆范围" value={currentDraft.groupMemoryScope} onChange={e => updateCurrentDraft({ groupMemoryScope: e.target.value === 'per-group' ? 'per-group' : 'shared' })}>
                 <option value="shared">各群共用一份（默认）</option>
                 <option value="per-group">每个群各自一份（各群记忆互不可见）</option>

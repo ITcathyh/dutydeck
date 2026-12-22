@@ -210,6 +210,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "botLoopGuard": false,
   "busyTriage": false,
   "cardLinks": [],
+  "colleagueInput": "direct",
   "compactTrace": true,
   "completionReactionOnly": false,
   "defaultGroupParticipation": "off",

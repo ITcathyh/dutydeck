@@ -1,6 +1,6 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { createHash } from 'node:crypto';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../tests/support/wait-for-defaults.js';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,8 @@ import { createRepositories, currentProcessIdentity } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { agentConfigSchema, canonicalExecutionJson, DriverRecoveryError, type BoundExecutionRepository } from '@dutydeck/shared';
 import { LarkMemoryError } from './model.js';
+import { chatFactsKey } from '../bots/group-facts.js';
+import { larkMemoryScope } from './scope.js';
 import { LarkMemoryStore } from './store.js';
 import { LarkMemoryProjection } from './view.js';
 import { LarkMemoryPipeline, larkMemoryPipelineRules } from './pipeline.js';
@@ -732,4 +734,119 @@ it('freezes no credential values and keeps only recent finished jobs, stripped o
   expect(jobs.map(job => job.state)).toEqual(['settled', 'settled']);
   expect(JSON.stringify(jobs)).not.toMatch(/placeholder-secret|保留完整来源和日期/);
   expect(jobs.flatMap(job => job.requests.map(request => request.prompt))).toEqual(['', '']);
+});
+
+describe('groups confirmed external while their turns wait in the shared pool', () => {
+  const externalPool = larkMemoryScope('app', 'oc_ext', 'group', 'per-group');
+  const turnIds = (state: { pendingTurns?: Array<{ taskId: string }> }) => (state.pendingTurns ?? []).map(turn => turn.taskId);
+  /** 共用池里排着一个外部群轮次和一个内部群轮次；整理 Agent 每轮都给出一条事实。 */
+  async function queued(mode: 'legacy' | 'optimized' = 'optimized') {
+    const h = await harness(mode);
+    const session = await h.runtime.start({ agentId: 'agent' });
+    const turn = async (chatId: string, prompt: string) => {
+      const task = await h.runtime.send(session.id, prompt);
+      await h.pipeline.onTurnCompleted(larkMemoryScope('app', chatId, 'group'), { sessionId: session.id, taskId: task.id, senderKind: 'human' });
+      return task.id;
+    };
+    const external = await turn('oc_ext', '外部客户的报价材料');
+    const internal = await turn('oc_int', '内部的发布材料');
+    h.prompts.length = 0;
+    h.setReply(prompt => ({ facts: [[external, '外部客户的报价规则'], [internal, '内部的发布窗口']].filter(([id]) => prompt.includes(`### 轮次 ${id}`))
+      .map(([evidence, content]) => ({ content, topic: 'general', evidence })) }) as any);
+    const mark = () => h.repos.config.set(chatFactsKey('app', 'oc_ext'), JSON.stringify({ external: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    const contents = async (pool = scope) => (await h.store.list(pool)).map(entry => entry.content);
+    /** 作废的作业不丢轮次：退避过后重跑，外部群的归本群池，内部群的归共用池。 */
+    const settle = async (pipeline = h.pipeline) => {
+      await h.store.updateState(scope, { lastFailureAt: undefined });
+      expect(await pipeline.runExtraction(scope)).toMatchObject({ ok: true, added: 1 });
+      expect(await contents()).toEqual(['保留完整来源和日期。', '内部的发布窗口']);
+      expect(turnIds(await h.store.getState(scope))).toEqual([]);
+      expect(turnIds(await h.store.getState(externalPool))).toEqual([external]);
+      expect(await pipeline.runExtraction(externalPool)).toMatchObject({ ok: true, added: 1 });
+      expect(await contents(externalPool)).toEqual(['外部客户的报价规则']);
+      expect(await contents()).toEqual(['保留完整来源和日期。', '内部的发布窗口']);
+    };
+    return { ...h, external, internal, mark, contents, settle };
+  }
+
+  it('moves queued turns to the own pool before the run and extracts each group into its own place', async () => {
+    const h = await queued();
+    await h.mark();
+    await h.settle();
+    expect(h.prompts).toHaveLength(2);
+    expect(h.prompts[0]).not.toContain('外部客户的报价材料');
+    expect(h.prompts[1]).not.toContain('内部的发布材料');
+  });
+
+  it('records new turns of an external group in the own pool even when the caller passes the shared pool', async () => {
+    const h = await harness();
+    await h.repos.config.set(chatFactsKey('app', 'oc_ext'), JSON.stringify({ external: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    await h.pipeline.onTurnCompleted(larkMemoryScope('app', 'oc_ext', 'group'), { sessionId: 'ses', taskId: 'task_new' });
+    expect(turnIds(await h.store.getState(scope))).toEqual([]);
+    expect(turnIds(await h.store.getState(externalPool))).toEqual(['task_new']);
+  });
+
+  it('does not lose or duplicate a turn when the move stops between the two pools', async () => {
+    const h = await queued();
+    await h.mark();
+    const mutateState = h.store.mutateState.bind(h.store);
+    let failed = false;
+    vi.spyOn(h.store, 'mutateState').mockImplementation(async (target, updater, pending) => {
+      const next = await mutateState(target, updater, pending);
+      if (!failed && target.pool === externalPool.pool) { failed = true; throw new Error('fixture stopped after the turn was recorded'); }
+      return next;
+    });
+    expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false });
+    expect(turnIds(await h.store.getState(scope))).toEqual([h.external, h.internal]);
+    expect(turnIds(await h.store.getState(externalPool))).toEqual([h.external]);
+    await h.settle();
+  });
+
+  it.each(['legacy', 'optimized'] as const)('%s: discards a running job when the group turns external before the result is written', async mode => {
+    const h = await queued(mode);
+    h.setDuringSend(async () => { await h.mark(); });
+    expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false, error: 'MEMORY_GROUP_EXTERNAL' });
+    expect(await h.contents()).toEqual(['保留完整来源和日期。']);
+    const [job] = await h.repos.memoryJobs.listScope(scope);
+    expect(job).toMatchObject({ state: 'failed', error: 'MEMORY_GROUP_EXTERNAL' });
+    // 读过外部群材料的整理会话不再给共用池续用。
+    expect((await h.repos.sessions.get(job!.sessionId))?.archivedAt).toBeTruthy();
+    h.setDuringSend(async () => {});
+    await h.settle();
+    expect((await h.repos.memoryJobs.listScope(scope)).at(-1)!.sessionId).not.toBe(job!.sessionId);
+  });
+
+  it('rejects the write when the mark arrives between the last check and the commit', async () => {
+    const h = await queued();
+    const apply = h.repos.memoryJobs.apply.bind(h.repos.memoryJobs);
+    const spy = vi.spyOn(h.repos.memoryJobs, 'apply').mockImplementation(async input => { await h.mark(); return apply(input); });
+    expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false, error: 'MEMORY_GROUP_EXTERNAL' });
+    expect(await h.contents()).toEqual(['保留完整来源和日期。']);
+    spy.mockRestore();
+    await h.settle();
+  });
+
+  it('rechecks a frozen job after a restart instead of applying its stored result', async () => {
+    const h = await queued();
+    vi.spyOn(h.store, 'applyJob').mockRejectedValueOnce(new Error('fixture write failed'));
+    expect(await h.pipeline.runExtraction(scope)).toMatchObject({ ok: false });
+    const pending = (await h.repos.memoryJobs.findUnsettled(scope))!;
+    expect((pending.input as any).turns.map((turn: { taskId: string }) => turn.taskId)).toEqual([h.external, h.internal]);
+    await h.mark();
+    await h.store.updateState(scope, { lastFailureAt: undefined });
+    const { pipeline } = await h.restart();
+    await pipeline.recoverJobs('app');
+    expect(await h.repos.memoryJobs.get(scope, pending.id)).toMatchObject({ state: 'failed', error: 'MEMORY_GROUP_EXTERNAL' });
+    expect(await h.contents()).toEqual(['保留完整来源和日期。']);
+    await h.settle(pipeline);
+  });
+
+  it('keeps consolidating existing shared memory after its source group turned external', async () => {
+    const h = await harness();
+    const kept = await h.store.add(scope, { content: '变成外部群之前记下的约定', source: 'extraction', topic: 'general', chatId: 'oc_ext' });
+    await h.repos.config.set(chatFactsKey('app', 'oc_ext'), JSON.stringify({ external: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    expect(await h.pipeline.runConsolidation(scope)).toMatchObject({ ok: true });
+    expect((await h.store.list(scope)).map(entry => entry.id)).toContain(kept.id);
+    expect(await h.store.listAll(externalPool)).toEqual([]);
+  });
 });

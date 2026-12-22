@@ -11,8 +11,21 @@ export function sideQuestionText(text: string, hasResources: boolean) {
 
 type Message = Pick<LarkChatMessage, 'messageId' | 'messageType' | 'rawContent'>;
 
-/** 回执落库前也可能读到历史；此时按保留的命令和答复前缀排除。 */
+/** 这条消息被列为同事的建议：不论采纳与否，原消息都不进任务上下文；采纳的内容由发起人的请求带入。 */
+export async function isSuggestionMessage(messageId: string, appId: string, store: Pick<ConfigRepository, 'get'>) {
+  const raw = await store.get(`lark.inbox.${appId}.${messageId}`);
+  if (!raw?.includes('"suggestion":')) return false;
+  const { suggestion } = JSON.parse(raw);
+  return Boolean(suggestion && !suggestion.run);
+}
+
+/** 旁问和同事的建议都不进任务上下文。回执落库前也可能读到历史；此时按保留的命令和答复前缀排除。 */
 export async function isSideMessage(message: Message, appId?: string, store?: ConfigRepository) {
+  if (appId && store && await isSuggestionMessage(message.messageId, appId, store)) return true;
+  return isSideQuestionMessage(message, appId, store);
+}
+
+export async function isSideQuestionMessage(message: Message, appId?: string, store?: ConfigRepository) {
   if (appId && store) {
     const raw = await store.get(`lark.inbox.${appId}.${message.messageId}`);
     if (raw?.includes('"sideQuestion":') && JSON.parse(raw).sideQuestion) return true;

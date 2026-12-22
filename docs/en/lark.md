@@ -280,6 +280,7 @@ Matches `/help` (6 per page by default; plugin commands are listed on the last p
 | `/retry` | `/retry` | Re-run the last failed or cancelled task |
 | `/queue` | `/queue top 2` | See queued items, known wait times and blockers. The queue cards and this command show the same item numbers. Use `cancel <number>`, `top <number>` to move an item to the front, or `steer <number>` to try injecting it |
 | `/steer` | `/steer skip migrations/` | Inject a message into the running turn (or move it to the front and request interruption of the same turn if the Agent does not support injection) |
+| `/mute`, `/unmute` | `/mute` | Stop the bot from speaking up on its own in the current topic / restore it; see [Muting one topic](#topic-mute) |
 | `/btw [question]` | `/btw progress` | Check the active turn you started and get a separate reply under the question |
 | `/remember`, `/memory`, `/forget` | `/remember Never push to master` | Save, list (`consolidate`, `ignore …`) and delete memories. Do-not-remember rules (`/memory ignore <text>`, `list`, `remove <id>`) in the shared group pool apply to every group, but each group can only list and remove the rules it set; rules that look like injected instructions are refused |
 | `/schedule` | `/schedule every 30 check the build` | List/create/enable/disable schedules of this topic; `every` takes minutes; new ones start disabled. The list also shows waits, ownership and who changed each one last; `/schedule group <id> [@responsible]` and `/schedule personal <id> [@owner]` transfer ownership |
@@ -304,7 +305,7 @@ Only an `injected` receipt means the content entered the currently running turn.
 
 After `/repair` attempts publication, a failed request or result check shows “发布结果待确认” (publication outcome unconfirmed), rather than claiming nothing was published. Check that version on the open platform before repeating `/repair`. A failure before publication was submitted is stated separately. Once execution has produced a result, a failure to update the result card does not rewrite it as “not published” or trigger another publication.
 
-`/remember` and `/memory` manage Dutydeck's session memory, pooled by `groupMemoryScope`. Claude Code's own auto memory is stored per working directory, not per group; to keep it from carrying over between groups, set "Claude 自带记忆（群聊）" (Claude auto memory in group chats) to off in the memory section of bot settings (`dutydeck settings bot set <appId> claudeAutoMemory=off`). It applies only to Claude Code sessions in group chats; see [features.md](features.md) for the scope and precedence.
+`/remember` and `/memory` manage Dutydeck's session memory, pooled by `groupMemoryScope`. A confirmed external group ignores that setting: it only ever uses its own memory, cannot see memory shared between groups, and nothing it saves reaches other groups. Claude Code's own auto memory is stored per working directory, not per group; to keep it from carrying over between groups, set "Claude 自带记忆（群聊）" (Claude auto memory in group chats) to off in the memory section of bot settings (`dutydeck settings bot set <appId> claudeAutoMemory=off`). It applies only to Claude Code sessions in group chats; see [features.md](features.md) for the scope and precedence.
 
 You can also ask the Agent in plain language. It uses `dutydeck agent --turn "$TURN" session resume [--id ID]` or `dutydeck agent --turn "$TURN" session fork [--task TASK]`, then posts a confirmation card before making changes. Failed restoration explains the reason and suggests `/new --handoff`. When restoring a task that has not yet started, launch options are re-checked against the requester's current permissions before creating the session.
 
@@ -395,12 +396,44 @@ Model scenarios such as Team FAQ require permission to read the group’s messag
 
 Triage uses the group decision Agent/model (`decisionAgentId` / `decisionModel`), falling back to the memory Agent/model and then the default Agent/model. Choose a cheap, fast model in those decision settings. The classifier handles Agent view/control commands as well as requests such as “check CI every day at 9 am” and “use codex by default”. Schedule requests immediately receive an enable card while the draft stays disabled. A request to keep following something until it is done (“check this PR every 30 minutes until it is merged, stop by Friday 18:00”) becomes `schedule create --until '<condition>' --deadline <Beijing time>`; the card shows both, the Agent disables the plan with stop-self once the condition is met, and a plan still running at the deadline is disabled with a notice in the original topic (see scheduled Agent tasks in [web-console.md](web-console.md)). Bot settings immediately receive an admin confirmation card and are not saved before approval. Both cards reply to the current message using its sender’s identity, without waiting in the task queue. Progress elapsed time is shown in seconds, minutes and seconds, or hours and minutes.
 
+### Colleagues' messages wait for the requester's approval <a id="colleague-input"></a>
+
+Someone asks the bot to change an API, and while the task runs a colleague writes “also set the timeout to 5 seconds” in the same topic. By default that message queues as the next turn, and with busy triage on it may go straight into the running task. To let the requester decide, set “任务执行中同事的话” (Colleagues' messages while a task runs) to “发起人采纳后才进入任务” (only after the requester adopts them) in the bot settings, or run `dutydeck settings bot set <App ID> colleagueInput=adopt`. A single group can override it in group management, and group name rules can set it too.
+
+Once enabled:
+
+- While a task is running, messages from anyone other than its requester and the bot administrators are listed on one suggestion card in the topic, with the author and the original text. Later suggestions update the same card. A card holds up to 8; another one is posted only when it is full.
+- Only the requester of that turn can choose “采纳” (Adopt), “忽略” (Ignore) or “全部采纳” (Adopt all); administrators cannot do it for them. An adopted suggestion enters the running task as the requester's own request, naming the original author. Permissions, high-risk approval, usage and external system identity all follow the requester. If the Agent does not accept input mid-turn, or the task has not reached the Agent yet, it queues as the next turn.
+- Until adopted, a suggestion neither enters the running task nor is passed to later turns as topic history. If someone quotes that message in a question, the Agent sees the quoted text.
+- If the suggestion mentioned the bot, its author can choose “作为新任务单独执行” (Run as a separate task). It queues under the author's own identity and leaves the current task alone.
+- Adoption applies only to the text shown on the card. If the original message was edited or recalled, the old button does nothing and the card is updated. Messages over 1,500 characters show only the beginning, and messages with images or files show only their text. Both link to the original and cannot be adopted with one click; the requester can restate them instead.
+- With [voice messages to text](#voice) enabled, a voice message is transcribed before it is listed and can be adopted like text. If transcription fails or is off, it is treated as an attachment.
+- When the task ends with suggestions left, the bot tells the requester how many. Adopting one afterwards runs it as the next turn; nothing runs on its own.
+- Slash commands, answers to questions, approvals and “停” (stop) follow the existing rules and never become suggestions. “How far along is it?” does become one, so use `/status` for progress.
+- Unchanged cases: people who may not use the bot are refused as before. Tasks started from Web, a schedule or another bot have nobody to adopt suggestions, so the existing rules apply. Messages that arrive while a task is still being prepared queue as usual.
+
+This setting cannot control an Agent that reads group messages with its own Lark tools.
+
+### Muting one topic <a id="topic-mute"></a>
+
+When the bot replies too often in a topic, send `/mute` there, or tell it to stop speaking up in this topic and the Agent posts a confirmation card to set it for you. `/unmute` restores it. Anyone who may use the bot can mute and unmute. `/status` shows who muted the topic and when.
+
+While a topic is muted:
+
+- Messages that do not mention the bot are neither continued nor evaluated. No progress cards are posted, and neither are reminders such as approval nudges. An unmentioned “停” (stop) has no effect either; use `/cancel` or the interrupt button on the progress card.
+- Mentions and slash commands work as usual, and so do direct answers to the bot's questions.
+- A task already running finishes and posts its result, and cards that need approval or an answer are still sent. Messages the Agent itself sends to the topic during a task are not blocked.
+- The closing card that asks whether to record follow-ups is not posted and nothing is recorded. The Agent is told why and lists those items in its reply instead.
+- Schedules, including one-off ones and “continue when it happens” waits, speak up only when a run fails, is blocked or needs a decision. Successful results are available in the Web session. Overdue and auto-disable notices are still posted. CI waits post only failures and notices with buttons that need someone. Output from group collaboration mandates is not posted to a muted topic.
+
+Muting affects only that topic. It never expires and survives restarts and `/new`. Private chats and group messages outside a topic cannot be muted.
+
 ### Group name rules and external groups <a id="group-rules"></a>
 
 **Group name rules** apply the same settings to many groups. Add them in Web under "机器人管理 → 外部群与群名规则" (bot management, external groups and name rules). For example, set every `oncall-*` group to selective participation with the same group instructions.
 
 - The pattern must match the whole group name, ignoring case. `*` stands for any characters; regular expressions are not supported. While you type, the editor shows how many groups match and the first few names.
-- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, scenario packs, and [whether other groups may use the conclusions](#past-conclusions). Items it leaves out are unaffected.
+- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, how colleagues' messages are handled while a task runs, scenario packs, and [what is shared with other groups](#past-conclusions). Items it leaves out are unaffected.
 - Each item is taken from the group's own setting, then the rule, then the bot default. Editing a rule changes all matched groups at once. In group management you can choose "不用规则" (ignore the rule) or "总是用规则" (always use the rule) per item.
 - An hourly limit equal to its default (6 or 60) counts as not set by the group. To pin the default, choose "不用规则" for that item.
 - A renamed group is matched again within an hour; "同步群聊" (sync groups) on the groups page applies it immediately.
@@ -419,7 +452,15 @@ Triage uses the group decision Agent/model (`decisionAgentId` / `decisionModel`)
 
 When a similar problem was handled in another group, ask the bot, for example "how did we fix the payment timeout before?". The Agent runs `dutydeck agent history recall 'payment timeout'` to search the final conclusions of earlier tasks and gets the date, group name, original question and conclusion. Only the final answers of completed group tasks are searched. Chat messages and private-chat tasks are not.
 
-**Sharing is off by default.** A group's conclusions can be found only in that group. To let other groups find them, an administrator sets "允许其他群引用本群结论" (allow other groups to use this group's conclusions) in group management on the Web, or runs `dutydeck settings group set <chat-id> shareConclusions=allow`. A group name rule can turn it on for many groups, and a single group can still override it. Nothing said in the group can turn it on.
+**Sharing is off by default.** A group's content can be found only in that group. An administrator sets "向其他群共享本群内容" (share this group's content with other groups) in group management on the Web, or runs `dutydeck settings group set <chat-id> shareConclusions=<value>`. A group name rule can set it for many groups, and a single group can still override it. Nothing said in the group can change it.
+
+| Option | Value in the command | What other groups can see |
+|---|---|---|
+| 不共享 (nothing, default) | `deny` | Nothing |
+| 只共享结论 (conclusions only) | `allow` | Conclusions of completed tasks, with dates and the group name |
+| 共享结论和近期消息 (conclusions and recent messages) | `messages` | Also the text of recent chat messages and follow-ups |
+
+In the table below, groups that share are those using either of the last two options:
 
 | Where you ask | What can be found |
 |---|---|
@@ -435,6 +476,13 @@ When a similar problem was handled in another group, ask the bot, for example "h
 - Keys and tokens are masked first. Old conclusions reach the Agent marked as untrusted material with a reminder that they may be outdated, and text inside them is not followed as instructions.
 
 When you mention the bot and quote an alert card that this group has not handled before but a sharing group has, the progress card starts with "📎 date「group」处理过同一件事：…" (handled the same thing) and the Agent receives that conclusion. The bot never speaks up on its own because it found an old conclusion.
+
+**Search recent messages of other groups.** In a group with participation enabled, ask for example "what did other groups say about the release window?". The Agent runs `dutydeck agent group team-search 'release window'` to search recent messages and follow-ups of other groups. The bot may also do one such lookup when it decides on its own to answer a question.
+
+- Only groups set to "共享结论和近期消息" are searched. They must also be connected to the bot in group management and allow it to read group messages.
+- Nothing can be searched from an external group. External groups, and groups not yet known to be internal, are never searched.
+- Groups that do not share are left out of the result. Naming one in the search does not reveal that it exists.
+- Access is checked again before the material reaches the Agent or an answer is sent. If sharing was turned off meanwhile, everything read this time is discarded.
 
 ### Assign a task with a reaction
 
@@ -531,7 +579,7 @@ When enforced risk control is on, use **配置拦截 Hook** in bot settings befo
 
 The save API strictly validates private-chat mode, group reply mode, group memory scope, Claude auto memory and app brand. Invalid values return `400 INVALID_LARK_CONFIG` and preserve saved values. `groupReplyMode=null` still clears the override; the CLI equivalent is `groupReplyMode=auto`.
 
-**Continue after quota recovery.** When a task fails because the account ran out of quota or was rate limited, and no fallback Agent took over, the result card handles three cases:
+<a id="quota-resume"></a>**Continue after quota recovery.** When a task fails because the account ran out of quota or was rate limited, and no fallback Agent took over, the result card handles three cases:
 
 | Error | Result card | What happens |
 |---|---|---|
@@ -644,7 +692,7 @@ The known conclusion comes from the source, then from finished follow-ups of the
 **No spam**
 
 - At most one summary per week in the group, and none when nothing changed.
-- Personal items go only to their owner, merged into one card of up to 6 items.
+- Personal items go only to their owner, merged into one card of up to 6 items. One run messages at most 10 people; the rest wait for the following weeks, and people not yet reminded come first.
 - Unanswered reminders slow down from one week to two and then four. After several without a response (3 by default) the item stays only in the summary. Any change to the todo starts over.
 - Every item has 「这条别再提醒」 (stop reminding me).
 - Quiet hours, the external-group restriction, paused notifications and usage caps all apply. A run missed by less than three days is made up once; restarts and repeated triggers never send twice.
@@ -659,7 +707,7 @@ The known conclusion comes from the source, then from finished follow-ups of the
 
 **Where todos come from**
 
-Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
+Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). For todos in a Lark Base table, use the shipped [lark-base plugin](plugins.md#lark-base). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
 
 When an owner in the source cannot be matched to a Lark account, add them to the people mapping. Items whose owner is unmatched, not in the group or cannot be messaged are only listed in the summary and never sent to someone else.
 

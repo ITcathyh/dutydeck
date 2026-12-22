@@ -14,7 +14,7 @@ export const dispositionReasons = {
   identity_failed: '无法确认发送人身份', context_failed: '上下文读取失败', plan_unsupported: 'Agent 不支持先出计划',
   execution_denied: '机器人没有执行权限', duplicate_delivery: '重复投递，沿用首次处理',
   input_rejected: '输入确认未通过', parsing_failed: '消息解析失败', processing_failed: '请求处理失败',
-  workflow_handled: '已作为工作流交互处理', busy_supplement: '作为当前任务的补充处理', command_handled: '已作为命令处理'
+  workflow_handled: '已作为工作流交互处理', busy_supplement: '作为当前任务的补充处理', colleague_suggestion: '已列为建议，等本轮发起人采纳', topic_muted: '本话题已静音，没有 @ 的消息不处理', command_handled: '已作为命令处理'
 } as const;
 export const dispositionSchema = z.object({ schemaVersion: z.literal(1), reason: z.enum(Object.keys(dispositionReasons) as [keyof typeof dispositionReasons, ...(keyof typeof dispositionReasons)[]]), detail: z.string().max(500).optional(), decisionId: z.string().optional() }).strict();
 export type Disposition = z.infer<typeof dispositionSchema>;

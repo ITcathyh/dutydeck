@@ -126,6 +126,8 @@ const actions = {
   'queue.top': z.object({ index }).strict(),
   'access.grant': z.object({ members: z.array(text()).optional() }).strict(),
   'access.revoke': z.object({ members: z.array(text()).optional() }).strict(),
+  'topic.mute': z.object({}).strict(),
+  'topic.unmute': z.object({}).strict(),
   'pr.open': z.object({ title: text().optional() }).strict(),
   'ci.wait': z.object({ workflow: word.optional() }).strict(),
   'ci.fix': z.object({}).strict(),
@@ -189,6 +191,8 @@ export function agentActionCommand(action: string, input: unknown): { command: s
       if (p.members && (!members.length || members.some((name: string) => !name))) throw paramError('--member', '要填用户这条消息里 @ 过的人的名字，不能为空');
       return { command: [action === 'access.grant' ? '/grant' : '/revoke', ...members.map((name: string) => `@${name}`)].join(' '), members };
     }
+    case 'topic.mute': return { command: '/mute' };
+    case 'topic.unmute': return { command: '/unmute' };
     case 'pr.open': return { command: p.title ? `/pr ${p.title}` : '/pr' };
     case 'ci.wait': return { command: p.workflow ? `/ci wait ${p.workflow}` : '/ci wait' };
     case 'ci.fix': return { command: '/ci fix' };

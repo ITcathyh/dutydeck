@@ -11,7 +11,10 @@ interface ReaderOptions {
   inboxStore?: import('@dutydeck/shared').ConfigRepository;
   readConfig(appId: string): Promise<StoredLarkConfig | undefined>;
   serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'listChats' | 'listChatMessages'>;
-  canRead(scope: CollaborationScope): Promise<boolean>;
+  /** 来源群此刻愿不愿意给其他群读近期消息；chat 是刚读到的群列表条目。 */
+  canRead(scope: CollaborationScope, chat: LarkChat): Promise<boolean>;
+  /** 发起群此刻能不能读其他群。 */
+  canSearch(scope: CollaborationScope, chat: LarkChat): Promise<boolean>;
   now?: () => Date;
 }
 const sameScope = (a: CollaborationScope, b: CollaborationScope) => a.appId === b.appId && a.chatId === b.chatId;
@@ -105,21 +108,22 @@ export class LarkTeamContextReader {
     const config = await this.options.readConfig(originScope.appId);
     if (!enabled(config) || config.appId !== originScope.appId) return context;
     const score = relevance(context.query);
-    const candidates = [];
-    for (const chat of await this.joined(config)) {
+    const candidates = [], chats = await this.joined(config);
+    const origin = chats.find(chat => chat.chatId === originScope.chatId);
+    if (!origin || !await this.options.canSearch(originScope, origin)) return context;
+    for (const chat of chats) {
       if (chat.chatId === originScope.chatId) continue;
       const scope = { appId: originScope.appId, chatId: chat.chatId };
       let allowed = false;
-      try { allowed = await this.options.canRead(scope); } catch { /* Unverified sources have no readable material. */ }
+      try { allowed = await this.options.canRead(scope, chat); } catch { /* Unverified sources have no readable material. */ }
+      // 没共享的群不出现在结果里，查询里写了群名也不说明它存在。
+      if (!allowed) continue;
       let stored = { observations: [] as CollaborationObservation[], missing: [] as string[] };
-      if (allowed) {
-        try {
-          stored = await this.stored(scope, at, config);
-        } catch { stored.missing.push('stored_context_unavailable'); }
-      }
+      try {
+        stored = await this.stored(scope, at, config);
+      } catch { stored.missing.push('stored_context_unavailable'); }
       const named = Boolean(chat.name.trim() && context.query.toLowerCase().includes(chat.name.trim().toLowerCase()));
-      if (!allowed && !named) continue;
-      candidates.push({ chat, scope, allowed, ...stored, rank: (named ? 1_000_000 : 0) + score(chat.name)
+      candidates.push({ chat, scope, ...stored, rank: (named ? 1_000_000 : 0) + score(chat.name)
         + Math.max(0, ...stored.observations.map(item => score(item.text))) });
     }
     candidates.sort((a, b) => b.rank - a.rank || a.chat.chatId.localeCompare(b.chat.chatId));
@@ -127,7 +131,6 @@ export class LarkTeamContextReader {
       const source: CollaborationTeamContext['sources'][number] = { scope: candidate.scope, name: candidate.chat.name.slice(0, 256), status: 'complete', missing: [...candidate.missing] };
       context.sources.push(source);
       if (candidates.length > 8) source.missing.push('team_source_limit_reached');
-      if (!candidate.allowed) { source.status = 'unavailable'; source.missing.push('context_read_denied'); continue; }
       try {
         // A successful platform read is required even when local observations exist.
         const page = await this.options.serviceFor(config).listChatMessages({ chatId: candidate.scope.chatId, order: 'desc', pageSize: 50 });
@@ -171,19 +174,30 @@ export class LarkTeamContextReader {
       const config = await this.options.readConfig(originScope.appId);
       if (!enabled(config) || config.appId !== originScope.appId) return false;
       if (context.sources.some(source => source.scope.appId !== originScope.appId || source.scope.chatId === originScope.chatId)) return false;
-      if (!context.observations.length) return true;
-      const chats = new Set((await this.joined(config, true)).map(chat => chat.chatId));
+      if (!context.sources.length && !context.observations.length) return true;
+      const chats = new Map((await this.joined(config, true)).map(chat => [chat.chatId, chat]));
+      // 来源群名本身也算它的内容，没读到消息的来源同样要核对。
+      const visible = async () => {
+        const origin = chats.get(originScope.chatId);
+        if (!origin || !await this.options.canSearch(originScope, origin)) return false;
+        for (const { scope } of context.sources) {
+          const chat = chats.get(scope.chatId);
+          if (!chat || !await this.options.canRead(scope, chat)) return false;
+        }
+        return true;
+      };
+      if (!await visible()) return false;
       for (const item of context.observations) {
         const source = context.sources.find(source => sameScope(source.scope, item.scope));
         if (!source || source.status === 'unavailable' || item.scope.appId !== originScope.appId || item.scope.chatId === originScope.chatId) return false;
       }
       for (const source of context.sources) {
         if (!context.observations.some(item => sameScope(item.scope, source.scope))) continue;
-        if (!chats.has(source.scope.chatId) || !await this.options.canRead(source.scope)) return false;
         // Verify the platform's current read permission without changing frozen evidence.
         await this.options.serviceFor(config).listChatMessages({ chatId: source.scope.chatId, pageSize: 1, order: 'desc' });
       }
-      return true;
+      // 上面读平台期间可能关了共享。
+      return await visible();
     } catch { return false; }
   }
 }

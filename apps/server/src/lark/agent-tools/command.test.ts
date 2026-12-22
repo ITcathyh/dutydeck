@@ -324,6 +324,8 @@ describe('dutydeck agent 写入类', () => {
     expect(command('queue.top', { index: 2 })).toBe('/queue top 2');
     expect(agentActionCommand('access.grant', { members: ['@Bob', 'Carol'] })).toEqual({ command: '/grant @Bob @Carol', members: ['Bob', 'Carol'] });
     expect(command('access.revoke')).toBe('/revoke');
+    expect(command('topic.mute')).toBe('/mute');
+    expect(command('topic.unmute')).toBe('/unmute');
     expect(command('pr.open', { title: '修复登录' })).toBe('/pr 修复登录');
     expect(command('ci.wait', { workflow: 'build.yml' })).toBe('/ci wait build.yml');
     expect(command('ci.fix')).toBe('/ci fix');

@@ -584,6 +584,75 @@ it('partitions registered global, bot and session keys by their declared scope',
   }
 });
 
+/** 每个机器人两张结果卡：一张已整理成结论，一张还在排队。 */
+async function conclusions(f: Awaited<ReturnType<typeof fixture>>) {
+  const bots = [
+    { appId: 'cli_aaa', session: 'a', text: '支付超时是连接池打满，处理口令 alphaonly', pending: '库存对账延迟 alphapending' },
+    { appId: 'cli_bbb', session: 'b', text: '登录失败是证书过期，处理口令 bravoonly', pending: '搜索索引重建 bravopending' }
+  ];
+  const repos = createRepositories(f.database), time = '2026-01-01T00:00:00.000Z';
+  try {
+    // 夹具里原有的卡先整理掉，之后只剩这里登记的。
+    for (const entry of repos.conclusions.pending(100)) repos.conclusions.settle(entry);
+    for (const { appId, session, text, pending } of bots) {
+      const card = (kind: string, title: string) => repos.channelMappings.save({ id: `card_${kind}_${session}`, channel: `lark-card:${appId}`, externalId: `om_${kind}_${session}`, sessionId: session, extra: JSON.stringify({ task_name: title }), createdAt: time });
+      await card('done', text);
+      for (const entry of repos.conclusions.pending(100).filter(item => item.mappingId === `card_done_${session}`)) repos.conclusions.settle(entry,
+        { appId, chatId: `oc_${session}`, sessionId: session, messageId: `om_done_${session}`, taskId: `t_${session}`, startedAt: 1, title: '怎么处理', summary: text }, [{ packId: 'alarm', match: `match_${session}`, fields: { rule: `rule_${session}` } }]);
+      await card('queued', pending);
+      await repos.config.set(`lark.conclusion-refs.t_${session}`, JSON.stringify([{ group: '示例群', date: '2026-01-01' }]));
+      await repos.config.set(`lark.foreign-user.${appId}.ou_guest`, time);
+    }
+  } finally { repos.close(); }
+  return bots;
+}
+
+it('moves each bot past conclusions, their index and pending cards only into its own partition', async () => {
+  const f = await fixture(false), bots = await conclusions(f);
+  expect(split(f).blockers).toEqual([]);
+  split({ ...f, apply: true });
+  for (const bot of bots) {
+    const other = bots.find(item => item !== bot)!, file = join(f.output, bot.appId, 'dutydeck.db');
+    const bytes = readFileSync(file);
+    expect(bytes.includes(bot.text)).toBe(true);
+    // 另一方的整句、单词、两字词元、会话的关联键都不在文件里；全文索引的内部表也算。
+    for (const leaked of [other.text, other.pending, ...other.text.match(/[a-z]+only/g)!, ...other.pending.match(/[a-z]+pending/g)!, `match_${other.session}`, bot.session === 'a' ? '证书' : '连接']) expect(bytes.includes(leaked), leaked).toBe(false);
+    const repos = createRepositories(file);
+    try {
+      const find = (target: typeof bot, query: string) => repos.conclusions.search({ appId: target.appId, chatIds: ['oc_a', 'oc_b'], query, perChat: 5 }).map(item => item.summary);
+      const [chinese, word] = bot.session === 'a' ? ['连接池', 'alphaonly'] : ['证书过期', 'bravoonly'];
+      // 中文和英文都能查到，每条只出现一次。
+      expect(find(bot, chinese)).toEqual([bot.text]); expect(find(bot, word)).toEqual([bot.text]);
+      expect(find(other, bot.session === 'a' ? '证书过期' : '连接池')).toEqual([]);
+      expect(repos.conclusions.correlated({ appId: bot.appId, chatIds: [`oc_${bot.session}`], packId: 'alarm', match: `match_${bot.session}`, before: 2, limit: 5 })).toHaveLength(1);
+      // 没整理完的卡跟着走，启动后再整理；重新整理已有的一条也不会多出一份。
+      const queued = repos.conclusions.pending(100);
+      expect(queued.map(item => item.mapping?.id)).toEqual([`card_queued_${bot.session}`]);
+      const value = { appId: bot.appId, chatId: `oc_${bot.session}`, sessionId: bot.session, messageId: `om_queued_${bot.session}`, startedAt: 2, title: '怎么处理', summary: bot.pending };
+      repos.conclusions.settle(queued[0]!, value);
+      expect(find(bot, bot.pending)).toEqual([bot.pending]);
+      await repos.channelMappings.save((await repos.channelMappings.get(`lark-card:${bot.appId}`, `om_done_${bot.session}`))!);
+      repos.conclusions.settle(repos.conclusions.pending(1)[0]!, { ...value, messageId: `om_done_${bot.session}`, summary: bot.text });
+      expect(find(bot, word)).toEqual([bot.text]);
+      expect(await repos.config.get(`lark.conclusion-refs.t_${bot.session}`)).toBeTruthy(); expect(await repos.config.get(`lark.conclusion-refs.t_${other.session}`)).toBeUndefined();
+      expect(await repos.config.get(`lark.foreign-user.${bot.appId}.ou_guest`)).toBeTruthy(); expect(await repos.config.get(`lark.foreign-user.${other.appId}.ou_guest`)).toBeUndefined();
+    } finally { repos.close(); }
+  }
+  const web = readFileSync(join(f.output, 'web', 'dutydeck.db'));
+  for (const { text, pending } of bots) for (const leaked of [text, pending]) expect(web.includes(leaked)).toBe(false);
+  use(join(f.output, 'web', 'dutydeck.db'), db => { for (const table of ['lark_conclusions', 'lark_conclusion_keys', 'lark_conclusion_queue', 'lark_conclusions_fts_docsize']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n, table).toBe(0); });
+});
+
+it('leaves out conclusions whose card is gone and blocks one that points at another bot', async () => {
+  const f = await fixture(false); await conclusions(f);
+  use(f.database, db => db.exec("DELETE FROM channel_mappings WHERE id='card_done_a'"));
+  expect(split(f).blockers).toEqual([]);
+  expect(split(f).counts.lark_conclusions).toEqual({ source: 2, cli_bbb: 1 });
+  use(f.database, db => db.exec("UPDATE lark_conclusions SET app_id='cli_aaa' WHERE session_id='b'"));
+  expect(split(f).blockers).toEqual([expect.stringMatching(/^CROSS_SHARD_REFERENCE:lark_conclusions:/)]);
+  expect(() => split({ ...f, apply: true })).toThrow('MIGRATION_BLOCKED');
+});
+
 it('prints split usage with plain Node', () => {
   const result = spawnSync(process.execPath, ['scripts/split-bot-runtimes.mts', '--help'], { encoding: 'utf8' });
   expect(result.status, result.stderr).toBe(0);

@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"95378fe9869ca028ebff90e90cf38c494128f7ef5fe19c0494ed37166a62be73"`;
+exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"53038fe7f4436f198dbd79d09aaf1d17d4370458f2f6e4d3d7c00ca2e918216d"`;
 
 exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > runtime approval matcher 1`] = `
 {
@@ -96,6 +96,9 @@ exports[`preserves the complete help output and approval decision of each Agent 
   "agent --turn sample settings show": true,
   "agent --turn sample status": true,
   "agent --turn sample tasks": true,
+  "agent --turn sample topic": true,
+  "agent --turn sample topic mute": true,
+  "agent --turn sample topic unmute": true,
   "agent --turn sample work": true,
   "agent --turn sample work agents": true,
   "agent --turn sample work create": true,

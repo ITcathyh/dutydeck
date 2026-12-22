@@ -187,13 +187,15 @@ export class PluginCredentialService {
       if (this.live.has(use.id)) await this.settle(live, { result: 'failed' });
       throw new RuntimeError('CREDENTIAL_COMMAND_FAILED', tooLong ? '命令参数太长，没有执行。请分几次写入。' : '命令没能启动，没有执行。请联系管理员检查插件。', tooLong ? 400 : 502);
     }
+    // 124 是超时的惯用退出码：命令自己先超时、说不清外部系统有没有执行时也用它。
+    const timedOut = result.timedOut || result.exitCode === 124;
     // 执行期间本轮结束、授权被撤销或停服时，这次使用已经结算并中止了命令。
     if (!this.live.has(use.id)) throw new RuntimeError('CREDENTIAL_COMMAND_STOPPED', '执行中途这一轮结束了，或授权被撤销，命令已中止，结果未知。先到外部系统核对，不要直接重试。', 409);
     await this.settle(live, { result: result.exitCode === 0 ? 'succeeded' : 'failed', exitCode: result.exitCode });
-    return { hosted: { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, ...(result.timedOut ? { timedOut: true } : {}), info: {
+    return { hosted: { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, ...(timedOut ? { timedOut: true } : {}), info: {
       requester: use.requesterOpenId ? { openId: use.requesterOpenId, ...(use.requesterName ? { name: use.requesterName } : {}) } : '自动触发，没有请求人', ...(use.contributors?.length ? { contributors: use.contributors } : {}),
       identity: use.identity, ...(use.actingAs ? { actingAs: use.actingAs } : {}), operation: use.operation!.label, resources: use.resources!,
-      ...(result.timedOut ? { warning: '命令超时被中止，结果未知。先到外部系统核对，不要直接重试。' } : {}) } } };
+      ...(timedOut ? { warning: '命令超时或没有得到明确答复，结果未知。先到外部系统核对，不要直接重试。' } : {}) } } };
   }
 
   /**

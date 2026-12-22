@@ -16,9 +16,9 @@ export function parseOptionalCardTask(extra: string | null | undefined) {
   return extra ? parseCardTask(extra) : undefined;
 }
 
-// Only the host's approval continuation maps a synthetic task ID to the requester's original message.
+// Only host-generated turns (approval continuations, adopted suggestions) map a synthetic task ID to the real message they hang under.
 export function requestMessageId(externalId: string, saved: Pick<Partial<PersistedLarkCardTask>, 'anchor_message_id'>) {
-  const id = externalId.startsWith('risk_approval_') ? saved.anchor_message_id : externalId;
+  const id = /^(?:risk_approval_|suggest_)/.test(externalId) ? saved.anchor_message_id : externalId;
   return id?.startsWith('om_') ? id : undefined;
 }
 

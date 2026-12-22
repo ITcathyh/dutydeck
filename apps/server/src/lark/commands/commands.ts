@@ -156,7 +156,7 @@ export function larkCommandCapabilities(runtime: unknown): LarkCommandCapabiliti
 // 命令注册表
 // ---------------------------------------------------------------------------
 
-export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'btw' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke';
+export type LarkCommandName = 'work' | 'schedule' | 'ci' | 'pr' | 'help' | 'repair' | 'status' | 'btw' | 'cancel' | 'retry' | 'resume' | 'fork' | 'model' | 'effort' | 'rename' | 'new' | 'tasks' | 'answer' | 'approve' | 'reject' | 'remember' | 'memory' | 'forget' | 'agents' | 'queue' | 'steer' | 'plan' | 'grant' | 'revoke' | 'mute' | 'unmute';
 
 export interface LarkCommandDefinition {
   name: LarkCommandName;
@@ -228,6 +228,18 @@ export const larkCommandRegistry: readonly LarkCommandDefinition[] = [
     mutating: false,
     requires: capabilities => capabilities.getSession,
     unavailableReason: '当前 Dutydeck 运行时无法读取会话状态（缺少 getSession），/status 给不出真实状态，已停用。'
+  },
+  {
+    name: 'mute', execute: async ctx => (await import('../handlers/topic-mute.js')).handleMute(ctx),
+    summary: '让我在当前话题里别主动说话：没 @ 我的消息不接话，不发进度和提醒；正在跑的任务照常完成',
+    usage: '/mute',
+    mutating: true
+  },
+  {
+    name: 'unmute', execute: async ctx => (await import('../handlers/topic-mute.js')).handleUnmute(ctx),
+    summary: '解除当前话题的静音，恢复原来的接话方式',
+    usage: '/unmute',
+    mutating: true
   },
   {
     name: 'btw',

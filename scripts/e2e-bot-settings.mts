@@ -132,7 +132,7 @@ async function configurationMatrix() {
     webBaseUrl: { value: ' https://deck.example.test/ ', expected: 'https://deck.example.test' }, webMobileReachable: { value: false }, displayName: { value: ' 设置验收 ', expected: '设置验收' }, brand: { value: 'lark' },
     defaultAgentId: { value: 'codex' }, fallbackAgentId: { value: 'codex-acp' }, fallbackModel: { value: ' gpt-6.1-sol ', expected: 'gpt-6.1-sol' }, defaultAgentWeights: { value: [{ agentId: 'codex', weight: 3 }, { agentId: 'claude', weight: 7 }] }, defaultModel: { value: 'project-model' }, defaultReasoningEffort: { value: 'high' },
     permissionMode: { value: 'approve-reads' }, fullTrustConfirmed: { value: true }, roleTitle: { value: ' 值班 ', expected: '值班' }, roleScope: { value: ' 配置验收 ', expected: '配置验收' }, preInjectPrompt: { value: ' 先核对证据 ', expected: '先核对证据' }, verificationCommand: { value: ' node --version ', expected: 'node --version' }, listening: { value: true },
-    mentionPolicy: { value: 'always' }, defaultGroupParticipation: { value: 'observe' }, externalGroupAccess: { value: 'allow' }, groupRules: { value: [{ id: 'duty', name: '值班群', match: ' 值班-* ', participation: 'selective', instructions: '先给结论', shareConclusions: 'allow' }], expected: [{ id: 'duty', name: '值班群', match: '值班-*', enabled: true, participation: 'selective', instructions: '先给结论', shareConclusions: 'allow' }] },
+    mentionPolicy: { value: 'always' }, defaultGroupParticipation: { value: 'observe' }, externalGroupAccess: { value: 'allow' }, colleagueInput: { value: 'adopt' }, groupRules: { value: [{ id: 'duty', name: '值班群', match: ' 值班-* ', participation: 'selective', instructions: '先给结论', colleagueInput: 'adopt', shareConclusions: 'allow' }], expected: [{ id: 'duty', name: '值班群', match: '值班-*', enabled: true, participation: 'selective', instructions: '先给结论', colleagueInput: 'adopt', shareConclusions: 'allow' }] },
     p2pMode: { value: 'thread' }, groupReplyMode: { value: 'chat-topic' }, idleCompactEnabled: { value: false }, idleCompactHours: { value: 48 }, groupToolsEnabled: { value: true }, groupToolsAllowSend: { value: true },
     memoryEnabled: { value: true }, memoryAutoExtract: { value: false }, groupMemoryScope: { value: 'per-group' }, claudeAutoMemory: { value: 'off' }, memoryAgentId: { value: 'agent_two' }, memoryModel: { value: 'review-model' }, busyTriage: { value: true }, botLoopGuard: { value: true }, decisionAgentId: { value: 'agent_two' }, decisionModel: { value: 'review-model' }, responseAgentId: { value: 'agent_one' }, responseModel: { value: 'project-model' },
     replyPolishAgentId: { value: 'agent_two' }, replyPolishModel: { value: 'review-model' }, replyPolishEnabled: { value: true }, replyPolishTimeoutMs: { value: 120000 },
@@ -216,6 +216,7 @@ async function configurationMatrix() {
   await rejected({ reactionTriggerEmoji: 'OK' }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ traceLimit: 0 }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ externalGroupAccess: 'ask' }, 'INVALID_LARK_CONFIG', 400);
+  await rejected({ colleagueInput: 'ask' }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ groupRules: [{ id: 'duty', name: '值班群', match: '值班-*', allowedUsers: [{ openId: 'ou_bob' }] }] }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ highRiskPattern: '[' }, 'INVALID_HIGH_RISK_PATTERN', 400);
   await rejected({ permissionMode: 'full-trust', fullTrustConfirmed: false }, 'LARK_FULL_TRUST_CONFIRMATION_REQUIRED', 409);
@@ -291,6 +292,7 @@ async function browserChecks() {
   await page.getByRole('checkbox', { name: '空闲后自动压缩上下文', exact: true }).check();
   await page.getByRole('spinbutton', { name: '空闲时长（小时）', exact: true }).fill('72');
   await page.getByLabel('外部群里是否响应', { exact: true }).selectOption('allow');
+  await page.locator('#bot-colleague-input').selectOption('direct');
   await page.getByRole('button', { name: '添加规则', exact: true }).click();
   await expect(save()).toBeDisabled(); // 规则没填完不能保存。
   await page.getByPlaceholder('例如：值班群').fill('项目群');
@@ -306,6 +308,7 @@ async function browserChecks() {
   const expected = { roleTitle: '浏览器角色', roleScope: '浏览器负责范围', preInjectPrompt: '浏览器证据要求', workspace: harness!.workspaces[0], fallbackAgentId: 'codex-acp', fallbackModel: 'gpt-6.1-sol', p2pMode: 'chat', reactionTriggerEmoji: 'FISTBUMP', adhdMode: true, quotaAutoResume: true, busyTriage: true, idleCompactEnabled: true, idleCompactHours: 72, memoryEnabled: true, groupMemoryScope: 'shared', claudeAutoMemory: 'inherit', memoryAgentId: 'agent_two', memoryModel: 'review-model' };
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, saved[key]])), expected);
   assert.equal(saved.externalGroupAccess, 'allow');
+  assert.equal(saved.colleagueInput, 'direct');
   assert.deepEqual(saved.groupRules.map(({ id: _id, ...rule }: any) => rule), [{ name: '项目群', match: '项目*', enabled: true, instructions: '先给结论' }]);
   passed('browser detail saves role, group rules, workspace, fallback, routing and presentation drafts through real HTTP');
 

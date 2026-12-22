@@ -8,6 +8,7 @@ export { createConfigReader } from './config-reader.js';
 export { assertConfigWrite } from './config-write.js';
 export { configKeyDefinition } from './config-keys.js';
 export { assertBotProcessStartup } from './bot-process.js';
+export { conclusionIndexColumns } from './conclusions.js';
 
 export const LEGACY_RETIREMENT_NOTICE = '升级已结束旧会话，历史记录保留；原上下文未自动恢复，请用 /new 新建。';
 
