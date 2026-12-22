@@ -40,6 +40,8 @@ export interface FollowupChannel {
   authorized(scope: CollaborationScope, openId: string): Promise<boolean>;
   /** 已经确认是内部群；外部群和还没查清的群都返回 false。 */
   internal(scope: CollaborationScope): Promise<boolean>;
+  /** 这个话题（根消息编号）是不是被静音了：静音时不主动发收尾卡。 */
+  topicMuted(scope: CollaborationScope, topicId: string): Promise<boolean>;
   chatName(scope: CollaborationScope): Promise<string | undefined>;
   personName(appId: string, openId: string): Promise<string | undefined>;
   send(card: FollowupCard): Promise<{ messageId: string }>;
@@ -609,12 +611,13 @@ export class FollowupPatrols {
   async canPropose(scope: CollaborationScope) { return Boolean(await this.closingPatrol(scope)); }
 
   /** Agent 提交候选：发一张卡让人决定记不记；同一话题里同一件事只问一次。 */
-  async propose(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string }) {
+  async propose(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string; /** 所在话题的根消息或话题 ID，用来查静音。 */ topic?: string }) {
     const patrol = await this.closingPatrol(scope);
     if (!patrol) throw new RuntimeError('FOLLOWUP_CLOSING_UNAVAILABLE', '这个群没有开始运行的待办巡检，或机器人有多个巡检、不知道该记到哪一个。没有记录，请在回复里列出这些后续事项。', 409);
     const source = this.options.sources.resolve(patrol.settings.source, patrol.scope);
     if (!source.option.writable) throw new RuntimeError('FOLLOWUP_READ_ONLY', `「${source.option.name}」没有开放写入，没有记录。请在回复里列出这些后续事项。`, 409);
     if (items.some(item => item.dueDate && !isDate(item.dueDate))) throw invalid('日期不存在。');
+    if (origin.topic && await this.channel.topicMuted(scope, origin.topic)) throw new RuntimeError('FOLLOWUP_TOPIC_MUTED', '本话题已被静音，没有发确认卡，也没有记录。请在回复里列出这些后续事项。', 409);
     const asked = items.map(item => ({ item, id: jsonSha256([scope.chatId, origin.sessionId, normalized(item.title)]).slice(0, 40) }));
     const fresh: typeof asked = [];
     for (const candidate of asked) if (await this.store.ask(scope, candidate.id, this.iso())) fresh.push(candidate);

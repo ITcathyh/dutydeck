@@ -38,6 +38,10 @@ export interface LarkInboxRecord {
   turn?: number;
   workflowRequestId?: string;
   sideQuestion?: { questionId: string; scopeId?: string; sessionId?: string; turn?: number; receiptId?: string; replyId?: string; taskId?: string; attemptId?: string };
+  /** 同事的话已列为建议（card 是建议卡编号）：原文不进任何任务的上下文。run 表示这是采纳或单独执行后代发的请求，不受此限。 */
+  suggestion?: { card: string; run?: true };
+  /** 作为补充送进哪一次执行；那一次已经结束就按普通请求排队。 */
+  supplement?: { taskId: string; attemptId?: string };
   fallbackNote?: string;
   fallbackFromSessionId?: string;
   quotaSwitch?: { status: 'accepted' | 'cancelled'; turn: number; taskId: string; attemptId: string };
@@ -216,7 +220,7 @@ export class LarkTaskInbox {
    * boot 留空，handle 里的 claim 会像认领上个进程留下的记录一样认领它；进程在认领前退出时，
    * 重启后 recoverable 也会把它捞回来重放。返回 false 说明这条消息已经登记过。
    */
-  async seed(appId: string, event: LarkMessageEvent, request: NonNullable<LarkInboxRecord['request']>, target?: Pick<LarkInboxRecord, 'sessionId' | 'workflowRequestId' | 'lineage' | 'quotaResume'>): Promise<boolean> {
+  async seed(appId: string, event: LarkMessageEvent, request: NonNullable<LarkInboxRecord['request']>, target?: Pick<LarkInboxRecord, 'sessionId' | 'workflowRequestId' | 'lineage' | 'quotaResume' | 'suggestion' | 'supplement'>): Promise<boolean> {
     const record: LarkInboxRecord = { appId, event, boot: '', state: 'received', receivedAt: new Date().toISOString(), request, ...target };
     return this.store.compareAndSet!(prefix(appId) + event.messageId, undefined, JSON.stringify(record));
   }
@@ -253,7 +257,7 @@ export class LarkTaskInbox {
     if (!next) throw new Error('Lark inbox claim was lost');
     Object.assign(record, next);
   }
-  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
+  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
     // 同一认领的准备和 /new 可并发更新；串行合并字段，同时保留跨进程 CAS。
     const operation = (this.updates.get(record) ?? Promise.resolve()).then(async () => {
       const next = await this.mutateClaim(record, latest => {

@@ -44,7 +44,9 @@ export class LarkAgentCommands {
       if (saved?.runtime_task_id === request.taskId && saved.scope_id) { origin = { externalId: mapping.externalId, saved }; break; }
     }
     const messageId = origin && requestMessageId(origin.externalId, origin.saved);
-    const requested = messageId ? (await this.parts.core.inbox.lookup(current.appId, messageId))?.event : undefined;
+    // 采纳的建议挂在建议卡下面，卡片没有入站记录：用这一轮自己登记的请求，回复位置仍是那张卡。
+    const record = messageId ? await this.parts.core.inbox.lookup(current.appId, messageId) ?? await this.parts.core.inbox.lookup(current.appId, origin!.externalId) : undefined;
+    const requested = record && (record.event.messageId === messageId ? record.event : { ...record.event, messageId: messageId!, replyMessageId: undefined });
     if (!origin || !requested) throw new RuntimeError('AGENT_COMMAND_ORIGIN_MISSING', '找不到这一轮的飞书消息，不能代办命令。', 409);
     const { saved } = origin;
     const config = saved.chat_type === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(current, saved.chat_id) : current;

@@ -1,3 +1,4 @@
+import { setTopicMute } from '../session/topic-mute.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { permissionOperation, readTaskReport, writeTaskReport } from '@dutydeck/shared';
 import { createHash } from 'node:crypto';
@@ -1653,6 +1654,28 @@ describe('权限卡截止时间与自动拒绝', () => {
       expect(deadlineIndex).toBeGreaterThanOrEqual(0);
       expect(hintIndex).toBe(deadlineIndex + 1);
     } finally { repositories.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('话题静音时审批卡照发，满 30 分钟不发提醒，24 小时上限不变', async () => {
+    const { directory, repositories } = await openDatabase();
+    const at = Date.parse('2026-09-25T02:00:00.000Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+    try {
+      const { permissions, runtime, resolvePermission } = livePermissions('perm_muted');
+      const { service, reply } = makeService();
+      const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
+      const event = larkMessage({ senderOpenId: 'ou_requester', chatType: 'group', threadId: 'omt_topic', rootId: 'om_root' });
+      await setTopicMute(repositories.config, 'app_one', event.chatId, ['om_root', 'omt_topic'], { muted: true, by: 'ou_requester', at: new Date(at).toISOString() });
+      await workflow.observe(context({ event }), agentEvent('permission_request', permissions[0]));
+      expect(reply).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(at + 31 * minute);
+      await workflow.reconcile('app_one', 'task_one');
+      expect(reply).toHaveBeenCalledTimes(1);
+      expect(resolvePermission).not.toHaveBeenCalled();
+      clock.mockReturnValue(at + 24 * hour);
+      await workflow.reconcile('app_one', 'task_one');
+      expect(resolvePermission).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); repositories.close(); await rm(directory, { recursive: true, force: true }); }
   });
 
   it('写入 24 小时上限，满 30 分钟提醒一次且继续等待，到 24 小时才带原因经 runtime 拒绝并把原卡改成已过期，不另发消息', async () => {

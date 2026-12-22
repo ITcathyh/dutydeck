@@ -746,6 +746,7 @@ export class LarkChatCommands {
       queuedSteerCapabilities: this.parts.runner.queuedSteerCapabilities.bind(this.parts.runner),
       refreshResultVerification: this.parts.cards.refreshResultVerification.bind(this.parts.cards),
       quotaResumeAction: this.parts.reconcile.quotaResume.action.bind(this.parts.reconcile.quotaResume),
+      suggestionAction: this.parts.reconcile.suggestions.action.bind(this.parts.reconcile.suggestions),
       relaunchCardAction: this.parts.reconcile.relaunchCardAction.bind(this.parts.reconcile),
       retryInFlight: this.retryInFlight,
       runTurn: this.parts.runner.runTurn.bind(this.parts.runner),

@@ -32,6 +32,15 @@ describe('群聊页的外部群与规则来源', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { externalAccess: 'allow' }));
   });
 
+  it('可以单独设置本群同事的话怎么处理；没设过时写明现在生效的是哪种，内部群也显示', async () => {
+    const { update } = mount({ external: internal, colleagueInput: { effective: 'adopt' } });
+    const select = screen.getByLabelText('任务执行中同事的话') as HTMLSelectElement;
+    expect(select.value).toBe('inherit');
+    expect(select.selectedOptions[0]!.textContent).toContain('现在是：发起人采纳后才进入任务');
+    fireEvent.change(select, { target: { value: 'direct' } });
+    await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { colleagueInput: 'direct' }));
+  });
+
   it('内部群默认不共享结论，可以单独打开，或改回跟随规则', async () => {
     const { update } = mount({ external: internal, conclusions: { shared: false, source: 'bot' } });
     const select = screen.getByLabelText<HTMLSelectElement>('允许其他群引用本群结论');

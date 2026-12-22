@@ -1,3 +1,4 @@
+import { isSuggestionMessage } from '../inbox/side-question.js';
 import { DECISION_WINDOW_LIMIT } from '@dutydeck/shared';
 import { groupRuleFieldLabels, type GroupRuleField, type GroupRuleValueSource, deciderMetaOf, isDecisionGate, participationLevelLabels, participationLevelPhraseHint } from '@dutydeck/shared';
 import type { CollaborationScope, CollaborationSnapshot, CollaborationObservation, CollaborationDecision } from '@dutydeck/shared';
@@ -50,7 +51,10 @@ export class ParticipationReaders {
   /** 执行 Agent 只看本群最近材料：不读跨群消息，也不读群记忆（记忆由 coordinator 单独注入）。 */
   async readTaskContext(scope: CollaborationScope, input: GroupTaskContextRequest): Promise<GroupTaskContext | undefined> {
     if (!await withLarkContextReadTimeout(this.options.authorize(scope, undefined, 'observe'), '群上下文授权', teamContextTimeoutMs)) return undefined;
-    const snapshot = await this.options.repository.snapshot(scope, TASK_CONTEXT_WINDOW);
+    const read = await this.options.repository.snapshot(scope, TASK_CONTEXT_WINDOW);
+    const store = this.options.inboxStore;
+    const suggested = store ? await Promise.all(read.observations.map(item => item.messageId ? isSuggestionMessage(item.messageId, scope.appId, store) : false)) : [];
+    const snapshot = { ...read, observations: read.observations.filter((_, index) => !suggested[index]) };
     const { settings } = snapshot;
     if (settings.participation === 'off') return undefined;
     const level = await this.calls.level(scope, settings);

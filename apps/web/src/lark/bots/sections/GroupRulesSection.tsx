@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Plus, Search, Trash2 } from 'lucide-react';
-import { groupRuleStartsScenarios, maxGroupRules, participationLevelLabels, participationLevels, type GroupRuleOverview, type GroupRulesOverview, type LarkGroupRule, type ParticipationLevel, type ScenarioParam } from '@dutydeck/shared';
+import { colleagueInputModes, groupRuleStartsScenarios, maxGroupRules, participationLevelLabels, participationLevels, type ColleagueInputMode, type GroupRuleOverview, type GroupRulesOverview, type LarkGroupRule, type ParticipationLevel, type ScenarioParam } from '@dutydeck/shared';
 import { api, type LarkBotConfig } from '../../../api';
 import { errorMessage } from '../../../lib/errors';
 import { requestId } from '../../../lib/request-id';
@@ -20,6 +20,8 @@ const confirmationBadges: Record<GroupRuleOverview['confirmation']['state'], { t
   send_failed: { tone: 'danger', label: '确认卡没发出去' },
   owner_lost: { tone: 'danger', label: '场景包已停用' }
 };
+/** 与群聊页的单群设置共用同一套说法。 */
+export const colleagueInputLabels: Record<ColleagueInputMode, string> = { direct: '照常进入任务或排队', adopt: '发起人采纳后才进入任务' };
 const groupNames = (names: string[], count: number) => names.length ? `：${names.slice(0, 5).join('、')}${count > Math.min(5, names.length) ? ' 等' : ''}` : '';
 
 /** 外部群是否响应，和按群名批量套用的规则。与页面其他设置共用一份草稿和底部的保存按钮。 */
@@ -56,6 +58,13 @@ export function GroupRulesSection({ activeBot, currentDraft, updateCurrentDraft 
         <Select value={currentDraft.externalGroupAccess} onChange={event => updateCurrentDraft({ externalGroupAccess: event.target.value as BotDraft['externalGroupAccess'] })}>
           <option value="deny">不响应（默认）</option>
           <option value="allow">允许响应</option>
+        </Select>
+      </Field>
+
+      <Field htmlFor={botDetailFields.colleagueInput.anchor} label={botDetailFields.colleagueInput.label}
+        hint="选「发起人采纳后」时，任务正在执行期间，发起人和管理员以外的人在同一话题里说的话先列在一张建议卡上，发起人点「采纳」才送进任务。单个群可以在群聊页另行设置，也可以由群名规则给出。">
+        <Select value={currentDraft.colleagueInput} onChange={event => updateCurrentDraft({ colleagueInput: event.target.value as ColleagueInputMode })}>
+          {colleagueInputModes.map(mode => <option key={mode} value={mode}>{colleagueInputLabels[mode]}{mode === 'direct' ? '（默认）' : ''}</option>)}
         </Select>
       </Field>
 
@@ -157,6 +166,12 @@ function RuleEditor({ appId, rule, scenarios, members, onChange }: {
         <Select value={rule.participation ?? ''} onChange={event => onChange({ participation: (event.target.value || undefined) as ParticipationLevel | undefined })}>
           <option value="">不设置</option>
           {participationLevels.map(level => <option key={level} value={level}>{participationLevelLabels[level]}</option>)}
+        </Select>
+      </Field>
+      <Field label="任务执行中同事的话">
+        <Select value={rule.colleagueInput ?? ''} onChange={event => onChange({ colleagueInput: (event.target.value || undefined) as ColleagueInputMode | undefined })}>
+          <option value="">不设置</option>
+          {colleagueInputModes.map(mode => <option key={mode} value={mode}>{colleagueInputLabels[mode]}</option>)}
         </Select>
       </Field>
       <Field label="群指令" hint="进入这些群的判定与任务提示词，最多 8000 字。">

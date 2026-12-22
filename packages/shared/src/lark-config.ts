@@ -1,6 +1,6 @@
 import type { ApprovalRule, RoleEnforcementMode } from './role-boundary.js';
 import { z } from 'zod';
-import type { ExternalGroupAccess, LarkGroupRule } from './group-rules.js';
+import type { ColleagueInputMode, ExternalGroupAccess, LarkGroupRule } from './group-rules.js';
 import { agentWeightsSchema, type AgentWeight, type RiskControlMode } from './configuration-primitives.js';
 
 /** 飞书机器人配置的跨端契约：服务端存储形态、保存请求体与对外投影。 */
@@ -44,6 +44,8 @@ export interface StoredLarkConfig {
   defaultGroupParticipation?: 'off' | 'observe' | 'selective' | 'eager';
   /** 外部群里是否响应，缺省 deny。单群可另设（LarkGroupOptions.externalAccess）。 */
   externalGroupAccess?: ExternalGroupAccess;
+  /** 任务执行中，发起人以外的人说的话怎么处理，缺省 direct。单群可另设（LarkGroupOptions.colleagueInput），也可由群名规则给出。 */
+  colleagueInput?: ColleagueInputMode;
   /** 群名规则，按顺序取第一条命中的；外部群不套规则。 */
   groupRules?: LarkGroupRule[];
   groupRulesError?: string;
@@ -261,6 +263,7 @@ export interface PublicLarkConfig {
   reactionTriggerEmoji?: StoredLarkConfig['reactionTriggerEmoji'];
   defaultGroupParticipation?: StoredLarkConfig['defaultGroupParticipation'];
   externalGroupAccess: ExternalGroupAccess;
+  colleagueInput: ColleagueInputMode;
   groupRules?: LarkGroupRule[];
   groupRulesError?: string;
   configured: true;

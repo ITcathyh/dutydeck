@@ -223,6 +223,7 @@ export async function createAlarmHarness(options: AlarmHarnessOptions = {}) {
   const conclusions = options.conclusionClient && new LarkConclusions({ repos, groups: groupManager, client: options.conclusionClient, packs: () => scenarios.list().filter(entry => entry.pack.correlation) });
   const participation = new LarkGroupParticipation({
     repository: repos.collaboration,
+    inboxStore: repos.config,
     decider: {
       decide: async (config, snapshot, triggerId, facts) => {
         decideCalls.push(String(triggerId ?? snapshot.observations.at(-1)?.id ?? ''));

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const taskAuthorizationWays = ['mention', 'direct', 'topic_followup', 'answer_reply', 'participation_act', 'participation_confirmed', 'addressed', 'scenario_direct', 'command', 'task_channel', 'group_rule', 'schedule', 'automation'] as const;
+export const taskAuthorizationWays = ['mention', 'direct', 'topic_followup', 'answer_reply', 'participation_act', 'participation_confirmed', 'suggestion_adopted', 'addressed', 'scenario_direct', 'command', 'task_channel', 'group_rule', 'schedule', 'automation'] as const;
 export const taskAuthorizationSourceSchema = z.object({
   strength: z.enum(['explicit', 'inferred']),
   via: z.enum(taskAuthorizationWays),

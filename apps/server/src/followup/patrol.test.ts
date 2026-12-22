@@ -42,11 +42,11 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
     }
   };
   const messages: Sent[] = [], updates: FollowupCard[] = [], texts: Array<{ to: unknown; text: string }> = [];
-  const world = { external: new Set<string>(), members: new Set([admin, alice, bob]), quiet: undefined as number | undefined, gate: { state: 'ok' } as Awaited<ReturnType<FollowupChannel['gate']>>, send: undefined as ((card: FollowupCard) => void) | undefined, lookupFails: false };
+  const world = { external: new Set<string>(), muted: new Set<string>(), members: new Set([admin, alice, bob]), quiet: undefined as number | undefined, gate: { state: 'ok' } as Awaited<ReturnType<FollowupChannel['gate']>>, send: undefined as ((card: FollowupCard) => void) | undefined, lookupFails: false };
   const channel: FollowupChannel = {
     apps: async () => [scope.appId], gate: async () => world.gate, quietUntil: async () => world.quiet,
     authorized: async (_scope, openId) => { if (world.lookupFails) throw new Error('查不到'); return world.members.has(openId); },
-    internal: async ({ chatId }) => !world.external.has(chatId),
+    internal: async ({ chatId }) => !world.external.has(chatId), topicMuted: async (_scope, root) => world.muted.has(root),
     chatName: async () => '值班群', personName: async (_app, openId) => ({ [admin]: '管理员', [alice]: 'Alice', [bob]: 'Bob' })[openId],
     // 飞书按编号去重：同一编号只算一条消息。
     send: async card => { world.send?.(card); const existing = messages.find(item => item.id === card.id); if (existing) return existing; const sent = { ...structuredClone(card), messageId: `om_${messages.length + 1}` }; messages.push(sent); return sent; },
@@ -362,6 +362,13 @@ describe('话题收尾', () => {
   it('点「不用记」不写；关掉这项检查后不再接受', async () => {
     const h = setup(); await h.live(); h.clear(); await h.service.propose(scope, [{ title: '补监控' }], origin); await h.click(h.messages[0]!, 'skip', alice, '1'); expect(h.writes).toEqual([]);
     await h.save({ checks: ['stale'] }); await h.click(h.messages.at(-1)!, 'start', admin); expect(await h.service.canPropose(scope)).toBe(false);
+  });
+  it('话题静音时不发卡，告诉 Agent 在回复里列出；解除后可以再提，别的话题不受影响', async () => {
+    const h = setup(); await h.live(); h.clear(); h.world.muted.add('om_topic');
+    await expect(h.service.propose(scope, [{ title: '补监控' }], { ...origin, topic: 'om_topic' })).rejects.toMatchObject({ code: 'FOLLOWUP_TOPIC_MUTED', message: expect.stringContaining('请在回复里列出') });
+    expect(h.messages).toEqual([]);
+    expect(await h.service.propose(scope, [{ title: '写复盘' }], { ...origin, sessionId: 's2', replyTo: 'om_other', topic: 'om_other' })).toMatchObject({ asked: 1 });
+    h.world.muted.clear(); expect(await h.service.propose(scope, [{ title: '补监控' }], { ...origin, topic: 'om_topic' })).toMatchObject({ asked: 1 });
   });
   it('卡片没发出去时如实报错，之后还能再提', async () => {
     const h = setup(); await h.live(); h.clear(); h.world.send = () => { throw new FollowupSendError('没有权限', true); };

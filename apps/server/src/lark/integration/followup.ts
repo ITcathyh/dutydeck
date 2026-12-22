@@ -11,6 +11,7 @@ import { LarkServiceError } from '../../bots/errors.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { followupCardInput } from '../cards/followup-card.js';
 import type { LarkGroupManager } from '../groups/management.js';
+import { readTopicMute } from '../session/topic-mute.js';
 
 export interface FollowupChannelOptions {
   repositories: Pick<RepositoryBundle, 'config' | 'collaboration'>;
@@ -58,6 +59,7 @@ export function createFollowupChannel(options: FollowupChannelOptions): Followup
     quietUntil: async (appId, now) => larkQuietHoursEndAt((await readLarkConfig(repos.config, appId))?.notifyQuietHours, now),
     authorized,
     internal: async scope => (await groups.externalStatus(await bot(scope.appId), scope.chatId)).state === 'internal',
+    topicMuted: async (scope, topicId) => Boolean(await readTopicMute(repos.config, scope.appId, scope.chatId, [topicId])),
     chatName: async scope => (await client(await bot(scope.appId)).getChatPreflightInfo(scope.chatId)).name,
     personName: async (appId, openId) => (await client(await bot(appId)).getContactUser(openId, 'open_id', { sharedCircuit: false }))?.name,
     send: async card => {

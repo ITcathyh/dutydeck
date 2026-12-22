@@ -276,6 +276,7 @@ Matches `/help` (6 per page by default; plugin commands are listed on the last p
 | `/retry` | `/retry` | Re-run the last failed or cancelled task |
 | `/queue` | `/queue top 2` | See queued items, known wait times and blockers. The queue cards and this command show the same item numbers. Use `cancel <number>`, `top <number>` to move an item to the front, or `steer <number>` to try injecting it |
 | `/steer` | `/steer skip migrations/` | Inject a message into the running turn (or move it to the front and request interruption of the same turn if the Agent does not support injection) |
+| `/mute`, `/unmute` | `/mute` | Stop the bot from speaking up on its own in the current topic / restore it; see [Muting one topic](#topic-mute) |
 | `/btw [question]` | `/btw progress` | Check the active turn you started and get a separate reply under the question |
 | `/remember`, `/memory`, `/forget` | `/remember Never push to master` | Save, list (`consolidate`, `ignore …`) and delete memories. Do-not-remember rules (`/memory ignore <text>`, `list`, `remove <id>`) in the shared group pool apply to every group, but each group can only list and remove the rules it set; rules that look like injected instructions are refused |
 | `/schedule` | `/schedule every 30 check the build` | List/create/enable/disable schedules of this topic; `every` takes minutes; new ones start disabled. The list also shows waits, ownership and who changed each one last; `/schedule group <id> [@responsible]` and `/schedule personal <id> [@owner]` transfer ownership |
@@ -391,12 +392,44 @@ Model scenarios such as Team FAQ require permission to read the group’s messag
 
 Triage uses the group decision Agent/model (`decisionAgentId` / `decisionModel`), falling back to the memory Agent/model and then the default Agent/model. Choose a cheap, fast model in those decision settings. The classifier handles Agent view/control commands as well as requests such as “check CI every day at 9 am” and “use codex by default”. Schedule requests immediately receive an enable card while the draft stays disabled. A request to keep following something until it is done (“check this PR every 30 minutes until it is merged, stop by Friday 18:00”) becomes `schedule create --until '<condition>' --deadline <Beijing time>`; the card shows both, the Agent disables the plan with stop-self once the condition is met, and a plan still running at the deadline is disabled with a notice in the original topic (see scheduled Agent tasks in [web-console.md](web-console.md)). Bot settings immediately receive an admin confirmation card and are not saved before approval. Both cards reply to the current message using its sender’s identity, without waiting in the task queue. Progress elapsed time is shown in seconds, minutes and seconds, or hours and minutes.
 
+### Colleagues' messages wait for the requester's approval <a id="colleague-input"></a>
+
+Someone asks the bot to change an API, and while the task runs a colleague writes “also set the timeout to 5 seconds” in the same topic. By default that message queues as the next turn, and with busy triage on it may go straight into the running task. To let the requester decide, set “任务执行中同事的话” (Colleagues' messages while a task runs) to “发起人采纳后才进入任务” (only after the requester adopts them) in the bot settings, or run `dutydeck settings bot set <App ID> colleagueInput=adopt`. A single group can override it in group management, and group name rules can set it too.
+
+Once enabled:
+
+- While a task is running, messages from anyone other than its requester and the bot administrators are listed on one suggestion card in the topic, with the author and the original text. Later suggestions update the same card. A card holds up to 8; another one is posted only when it is full.
+- Only the requester of that turn can choose “采纳” (Adopt), “忽略” (Ignore) or “全部采纳” (Adopt all); administrators cannot do it for them. An adopted suggestion enters the running task as the requester's own request, naming the original author. Permissions, high-risk approval, usage and external system identity all follow the requester. If the Agent does not accept input mid-turn, or the task has not reached the Agent yet, it queues as the next turn.
+- Until adopted, a suggestion neither enters the running task nor is passed to later turns as topic history. If someone quotes that message in a question, the Agent sees the quoted text.
+- If the suggestion mentioned the bot, its author can choose “作为新任务单独执行” (Run as a separate task). It queues under the author's own identity and leaves the current task alone.
+- Adoption applies only to the text shown on the card. If the original message was edited or recalled, the old button does nothing and the card is updated. Messages over 1,500 characters show only the beginning, and messages with images or files show only their text. Both link to the original and cannot be adopted with one click; the requester can restate them instead.
+- With [voice messages to text](#voice) enabled, a voice message is transcribed before it is listed and can be adopted like text. If transcription fails or is off, it is treated as an attachment.
+- When the task ends with suggestions left, the bot tells the requester how many. Adopting one afterwards runs it as the next turn; nothing runs on its own.
+- Slash commands, answers to questions, approvals and “停” (stop) follow the existing rules and never become suggestions. “How far along is it?” does become one, so use `/status` for progress.
+- Unchanged cases: people who may not use the bot are refused as before. Tasks started from Web, a schedule or another bot have nobody to adopt suggestions, so the existing rules apply. Messages that arrive while a task is still being prepared queue as usual.
+
+This setting cannot control an Agent that reads group messages with its own Lark tools.
+
+### Muting one topic <a id="topic-mute"></a>
+
+When the bot replies too often in a topic, send `/mute` there, or tell it to stop speaking up in this topic and the Agent posts a confirmation card to set it for you. `/unmute` restores it. Anyone who may use the bot can mute and unmute. `/status` shows who muted the topic and when.
+
+While a topic is muted:
+
+- Messages that do not mention the bot are neither continued nor evaluated. No progress cards are posted, and neither are reminders such as approval nudges. An unmentioned “停” (stop) has no effect either; use `/cancel` or the interrupt button on the progress card.
+- Mentions and slash commands work as usual, and so do direct answers to the bot's questions.
+- A task already running finishes and posts its result, and cards that need approval or an answer are still sent. Messages the Agent itself sends to the topic during a task are not blocked.
+- The closing card that asks whether to record follow-ups is not posted and nothing is recorded. The Agent is told why and lists those items in its reply instead.
+- Schedules, including one-off ones and “continue when it happens” waits, speak up only when a run fails, is blocked or needs a decision. Successful results are available in the Web session. Overdue and auto-disable notices are still posted. CI waits post only failures and notices with buttons that need someone. Output from group collaboration mandates is not posted to a muted topic.
+
+Muting affects only that topic. It never expires and survives restarts and `/new`. Private chats and group messages outside a topic cannot be muted.
+
 ### Group name rules and external groups <a id="group-rules"></a>
 
 **Group name rules** apply the same settings to many groups. Add them in Web under "机器人管理 → 外部群与群名规则" (bot management, external groups and name rules). For example, set every `oncall-*` group to selective participation with the same group instructions.
 
 - The pattern must match the whole group name, ignoring case. `*` stands for any characters; regular expressions are not supported. While you type, the editor shows how many groups match and the first few names.
-- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, scenario packs, and [whether other groups may use the conclusions](#past-conclusions). Items it leaves out are unaffected.
+- Only the first matching rule applies. A rule can set the participation level, group instructions, hourly limits for proactive messages and decisions, how colleagues' messages are handled while a task runs, scenario packs, and [whether other groups may use the conclusions](#past-conclusions). Items it leaves out are unaffected.
 - Each item is taken from the group's own setting, then the rule, then the bot default. Editing a rule changes all matched groups at once. In group management you can choose "不用规则" (ignore the rule) or "总是用规则" (always use the rule) per item.
 - An hourly limit equal to its default (6 or 60) counts as not set by the group. To pin the default, choose "不用规则" for that item.
 - A renamed group is matched again within an hour; "同步群聊" (sync groups) on the groups page applies it immediately.

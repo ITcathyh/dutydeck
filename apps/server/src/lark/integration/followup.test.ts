@@ -6,6 +6,7 @@ import { buildLarkCard } from '../cards/layout.js';
 import { followupCardInput } from '../cards/followup-card.js';
 import { resolveCallback } from '../handlers/callbacks.js';
 import { createFollowupChannel } from './followup.js';
+import { setTopicMute } from '../session/topic-mute.js';
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -37,6 +38,11 @@ describe('能不能对外发', () => {
   it('只有确认是内部群才算内部群', async () => {
     const { channel, state } = await setup(); expect(await channel.internal(scope)).toBe(true);
     for (const external of ['external', 'unknown']) { state.external = external; expect(await channel.internal(scope)).toBe(false); }
+  });
+  it('静音按话题的根消息或话题 ID 查', async () => {
+    const { channel, repos } = await setup(); expect(await channel.topicMuted(scope, 'om_root')).toBe(false);
+    await setTopicMute(repos.config, scope.appId, scope.chatId, ['om_root', 'omt_topic'], { muted: true, by: 'ou_alice', at: new Date().toISOString() });
+    expect(await channel.topicMuted(scope, 'om_root')).toBe(true); expect(await channel.topicMuted(scope, 'omt_topic')).toBe(true); expect(await channel.topicMuted(scope, 'om_other')).toBe(false);
   });
   it('只处理正在监听的机器人；单机器人进程只处理自己那个', async () => {
     const { channel, options } = await setup(); expect(await channel.apps()).toEqual(['cli_a', 'cli_b']); expect(await createFollowupChannel({ ...options, onlyApp: 'cli_b' }).apps()).toEqual(['cli_b']);

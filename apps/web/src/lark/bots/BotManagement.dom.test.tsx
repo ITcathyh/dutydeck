@@ -162,9 +162,10 @@ describe('BotManagement component', () => {
     const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...mockBot, groupRules: [rule], revision: 4 }], listeningDisabled: false });
     renderWithClient(<BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
     await user.selectOptions(await screen.findByLabelText('外部群里是否响应'), 'allow');
+    await user.selectOptions(screen.getByLabelText('任务执行中同事的话'), 'adopt');
     await user.click(screen.getByRole('button', { name: '保存配置' }));
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
-    expect(save.mock.calls[0]![0]).toMatchObject({ externalGroupAccess: 'allow', expectedRevision: 3 });
+    expect(save.mock.calls[0]![0]).toMatchObject({ externalGroupAccess: 'allow', colleagueInput: 'adopt', expectedRevision: 3 });
     expect(save.mock.calls[0]![0]).not.toHaveProperty('groupRules');
     await user.click(await screen.findByRole('button', { name: '删除规则 1' }));
     await user.click(screen.getByRole('button', { name: '保存配置' }));
