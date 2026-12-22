@@ -339,7 +339,7 @@ Web「插件与技能」的绑定表单里有相同的设置。这项配置归�
 }
 ```
 
-- `resolveCommand({ args })` 返回操作类别、涉及的全部资源，以及宿主要执行的命令。第一项必须是可执行文件的绝对路径。
+- `resolveCommand({ args })` 返回操作类别、涉及的全部资源，以及宿主要执行的命令。第一项必须是可执行文件的绝对路径。命令的退出码 0 表示成功，124 表示结果未知，其他值表示确定没有执行。
 - 命令要用解析结果重新拼出来，不能原样转发 Agent 的参数。
 - 出现不认识或重复的参数、多余的词、内容里带了别的资源，或别名、短链换不成唯一标识时，返回 `undefined`，宿主会拒绝。
 - `identity` 为 `owner` 时，`issue` 先确认本机登录仍有效，失效返回 `authorization_required`。命令自己读取本机登录时 `env` 可以为空。
@@ -369,7 +369,7 @@ Agent 和 Dutydeck 用同一个系统用户运行。宿主能保证 `credential 
 | `signals` | 否 | 近期反复出现的信号：次数、出现天数、最近一次时间 |
 | `write` | 否 | 把一次新增或修改翻译成命令；没有时只提醒 |
 
-- **读失败要抛错，没读全要给 `complete: false`**。返回空列表会被当成「没有待办」。单次读取最多等 30 秒。
+- **读失败要抛错，没读全要给 `complete: false`**。返回空列表会被当成「没有待办」。单次读取最多等 30 秒。错误内容默认不给用户看；需要管理员处理的问题，在抛出的错误上加 `userMessage`，会显示在巡检状态里，不要带凭据。
 - **不知道的字段不要给**。任何一条的时间、日期、状态或优先级不合格式，宿主就放弃整次读取，不会拿残缺数据去提醒人。
 - **写入没有单独的通道**。`write.credentialProvider` 指向同一个插件里声明了 `operations` 的[凭据提供方](#credential-providers)，`write.command` 给出的命令由它的 `resolveCommand` 解析，再由宿主按管理员写明的身份执行并记审计。只执行 `kind` 为 `write` 的操作，删除和改结构一律拒绝。
 - **支持带版本写入的系统**，请把 `expectedVersion` 一起传过去，避免两个人同时修改时互相覆盖。
@@ -382,6 +382,31 @@ dutydeck settings plugin-binding set team-todos --app cli_bot --chat oc_a enable
   'config={"file":"/absolute/path/todos.json"}' 'credentials={"todos":{"operations":{"create":"bot","update":"bot"}}}'
 dutydeck settings followup set oc_a --app cli_bot source=team-todos/todos responsible=ou_admin
 ```
+
+### 仓库自带：飞书多维表格（lark-base） <a id="lark-base"></a>
+
+团队的待办放在一张飞书多维表格里时，安装 `plugins/lark-base`。它做两件事：
+
+- **待办巡检的来源**：从表里读待办和反复出现的信号，卡片上点一下就写回表格。
+- **Agent 读写这张表**：在群里让机器人查记录、新增或修改记录。
+
+它通过本机安装并登录好的 [`lark-cli`](https://github.com/larksuite/cli)（1.0.98 或更新的 1.x 版本）访问飞书，不保存任何登录信息。机器人应用对表格只有查看权限时，可以用机器人应用读、用机器主人的登录写：
+
+```bash
+dutydeck plugin install ./plugins/lark-base
+dutydeck settings plugin-binding set lark-base --app cli_bot --chat oc_a enabled=true \
+  'config={"base_token":"<base token>","table_id":"<tbl...>","title_field":"事项","status_field":"状态","open_values":["待处理","进行中"],"done_values":["已完成"],"owner_field":"负责人","due_field":"截止日期","description_field":"说明","updated_field":"更新时间","bot_config_dir":"/absolute/path/bot-lark-cli"}' \
+  'credentials={"base":{"operations":{"read":"bot","create":"owner","update":"owner"},"owner":{"openId":"ou_owner","resources":["<base token>/<tbl...>"]}}}'
+dutydeck settings followup set oc_a --app cli_bot source=lark-base/todos responsible=ou_admin
+```
+
+也可以在 Web「插件与技能」的绑定表单里填写同样的内容，多个取值用逗号分隔。
+
+- 新增和修改按上面的规则直接执行，没有确认卡，也不过期。删除记录、修改字段默认拒绝，要在 `operations` 里单独写明；建表、改视图和改权限不支持。
+- 字段对应和状态取值都由配置给出。填错时，巡检状态和 Agent 的命令结果会指出是哪一项。
+- 飞书的 open_id 按应用区分。插件会在机器人应用和表格所用身份之间换算，换不出来就不填人员字段，并在说明里写清楚是谁。
+
+全部配置项、`lark-cli` 的准备方法和限制见 [lark-base 说明](../../plugins/lark-base/README.md)。
 
 ## 插件服务
 
