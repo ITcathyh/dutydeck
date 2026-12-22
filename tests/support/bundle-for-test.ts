@@ -8,9 +8,10 @@ import { loadWorkspaceEntries } from '../../scripts/workspace-entries.mjs';
 
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const workspaceEntries = loadWorkspaceEntries();
-// Native addons, and acpx/runtime (which the server build also keeps external), stay outside the bundle. They are
+// Native addons, acpx/runtime (which the server build also keeps external) and the Feishu SDK (it reads its own
+// package.json from beside its files) stay outside the bundle. They are
 // imported by the absolute path the importing source resolves to, so the bundle loads them wherever it lives.
-const externalModules = new Set(['better-sqlite3', 'node-pty', 'acpx/runtime']);
+const externalModules = new Set(['better-sqlite3', 'node-pty', 'acpx/runtime', '@larksuiteoapi/node-sdk']);
 
 function packageRoot(path: string) {
   for (let directory = dirname(path); directory !== dirname(directory); directory = dirname(directory)) {

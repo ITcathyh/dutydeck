@@ -165,11 +165,18 @@ export class NodeHub {
     return dispatchOutcomeSchema.parse(await this.control(nodeId, NODE_DISPATCH_PATH, body, this.timing.dispatchTimeoutMs));
   }
 
-  private control(nodeId: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
+  private async control(nodeId: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
+    const { status, json } = await this.request(nodeId, 'POST', path, body, { timeoutMs });
+    if (status !== 200) throw new Error(`Node returned HTTP ${status}`);
+    return json;
+  }
+
+  /** 主服务自己调用那台机器开放的接口。返回内容由对方决定，使用前要按不可信内容校验。 */
+  request(nodeId: string, method: 'GET' | 'POST' | 'DELETE', path: string, body: unknown, { timeoutMs, maxBytes = CONTROL_RESPONSE_MAX_BYTES }: { timeoutMs: number; maxBytes?: number }): Promise<{ status: number; json: unknown }> {
     const stream = this.connect(nodeId);
     return new Promise((resolve, reject) => {
-      const payload = JSON.stringify(body);
-      const request = httpRequest(`http://node.invalid${path}`, { method: 'POST', createConnection: () => stream, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } });
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const request = httpRequest(`http://node.invalid${path}`, { method, createConnection: () => stream, ...(payload === undefined ? {} : { headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } }) });
       const deadline = setTimeout(() => request.destroy(new Error('Node request timed out')), timeoutMs);
       const fail = (error: Error) => { clearTimeout(deadline); request.destroy(); reject(error); };
       request.on('error', fail);
@@ -178,13 +185,14 @@ export class NodeHub {
         let size = 0;
         response.on('error', fail).on('data', (chunk: Buffer) => {
           size += chunk.length;
-          if (size > CONTROL_RESPONSE_MAX_BYTES) { fail(new Error('Node response is too large')); return; }
+          if (size > maxBytes) { fail(new Error('Node response is too large')); return; }
           chunks.push(chunk);
         });
         response.on('end', () => {
           clearTimeout(deadline);
-          if (response.statusCode !== 200) { reject(new Error(`Node returned HTTP ${response.statusCode}`)); return; }
-          try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch (error) { reject(error as Error); }
+          const status = response.statusCode!;
+          // 出错的响应不一定带 JSON，状态码仍要交给调用方。
+          try { resolve({ status, json: JSON.parse(Buffer.concat(chunks).toString()) }); } catch (error) { if (status >= 400) resolve({ status, json: undefined }); else reject(error as Error); }
         });
       });
       request.end(payload);

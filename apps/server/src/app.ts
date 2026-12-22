@@ -768,7 +768,9 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       await auditTaskClient(runtime, request.params.id, action, client);
       // 账本里的管理操作要有具名操作者；本机所有者以安装者身份记录，其余请求维持原样。
       const owner = decision?.source === 'owner';
-      const result = action === 'interrupt' ? await runtime.interrupt(request.params.id, undefined, owner ? installationOwnerTaskActor : undefined)
+      // 带上任务编号时只停这一轮：它刚好结束、下一轮已经开始时，不会误停下一轮。
+      const taskId = z.string().min(1).max(200).optional().parse((request.body as { taskId?: unknown } | undefined)?.taskId);
+      const result = action === 'interrupt' ? await runtime.interrupt(request.params.id, taskId, owner ? installationOwnerTaskActor : undefined)
         : action === 'pause' ? await runtime.pause(request.params.id, owner ? installationOwnerTaskActor : undefined)
         : action === 'resume' ? await runtime.resume(request.params.id)
         : await runtime[action](request.params.id, owner ? installationOwnerActor : undefined);

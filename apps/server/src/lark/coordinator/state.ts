@@ -56,6 +56,7 @@ export class CoordinatorState {
       polishReply?: ReplyPolish;
       participation?: LarkGroupParticipation;
       followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
+      nodeTasks?: import('../../nodes/chat-tasks.js').NodeChatTasks;
       scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
       saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;
       usage?: Pick<import('../../usage/ledger.js').UsageLedger, 'describe' | 'refusal'>;

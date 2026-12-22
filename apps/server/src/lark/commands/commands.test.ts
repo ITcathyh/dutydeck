@@ -807,6 +807,13 @@ describe('指挥命令的注册与能力门', () => {
     expect(routeLarkCommand('/revoke', context({ capabilities: capabilities({ groupPolicy: true }) }))).toMatchObject({ kind: 'intent', command: 'revoke' });
   });
 
+  it('/node 要接了多机器服务才能用，受信机器人也不能执行', () => {
+    expect(routeLarkCommand('/node', context({ capabilities: capabilities() }))).toMatchObject({ kind: 'unavailable', command: 'node' });
+    const caps = capabilities({ node: true });
+    expect(routeLarkCommand('/node laptop -- 任务', context({ capabilities: caps }))).toMatchObject({ kind: 'intent', command: 'node' });
+    for (const trusted of [true, false]) expect(routeLarkCommand('/node', context({ capabilities: caps, operator: { kind: 'bot', allowlisted: true, trusted } }))).toMatchObject({ kind: 'denied' });
+  });
+
   it('改授权与改队列的命令一律拒绝机器人发送者，只读的 /agents 不拒绝', () => {
     const caps = capabilities({ groupPolicy: true, steerQueued: true });
     for (const text of ['/grant', '/revoke', '/queue cancel 1', '/steer 改一下']) {
