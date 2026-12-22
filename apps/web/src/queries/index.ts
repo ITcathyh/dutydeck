@@ -3,6 +3,7 @@ export { queryKeys, agentModelsQueryKey, insightQueryKeys } from './keys';
 export * from './sessions';
 export * from './agents';
 export * from './foundation';
+export * from './nodes';
 export * from './history';
 export * from './work-items';
 export * from './lark';

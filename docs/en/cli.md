@@ -291,6 +291,61 @@ Old clients ignore the additional decision field. Corrupt legacy forwarding stil
   - For Claude Code terminal agents (including custom agents whose adapter is `claude-code`, such as ccflash) and ACP Claude launched by Dutydeck, the same check also enforces the high-risk pattern, so enforced mode needs no workspace hook. A custom ACP Claude must launch with the released `dist/agents/claude-acp.mjs`; an old copy made elsewhere does not include the check.
   - In every mode, Lark cards, results and group tool messages replace common secret formats (such as `sk-ant-`, `ghp_`, JWTs) and secret values from the service and agent environments with `[REDACTED]`. Lark card tags written by the agent in replies or approval requests (such as `<at id=all></at>`, `<text_tag>`, `<font>`) are shown as text; they do not mention anyone or render as colored tags.
 
+### Connecting other machines (`node`)<a id="nodes"></a>
+
+When you run Dutydeck on several machines, you can connect them to one main service, see them all from its web console or CLI, and choose which machine runs a task. The connected machine dials out to the main service and opens no inbound port. Several instances on the same host still use static peers, described above.
+
+The main service needs an https address the other machines can reach, for example behind a reverse proxy that allows WebSocket. Dutydeck must be running on the machine that joins.
+
+```bash
+# On the main service: issue a one-time code (valid for 10 minutes, usable once)
+dutydeck node invite --name laptop
+
+# On the machine that joins: paste the code when asked; --allow-dir is repeatable
+dutydeck node join https://dutydeck.example.com --allow-dir ~/code --allow tasks
+# In scripts, read the code from stdin instead of putting it in the arguments
+dutydeck node join https://dutydeck.example.com --allow-dir ~/code --code-fd 0 < code.txt
+
+dutydeck node status                      # is this machine connected
+dutydeck node permissions                 # show what is allowed
+dutydeck node permissions --allow ""      # back to read-only; --allow-dir replaces the whole list
+dutydeck node leave                       # disconnect and delete the local credential
+```
+
+**What joining hands over.** Only the connected machine decides what is allowed. The choice is stored there, and the main service cannot change it:
+
+| Setting | What the main service can do |
+|---|---|
+| `--allow-dir` only (default) | Read only: sessions inside these directories, including conversations, tool output, code changes, usage and saved artifacts, plus the host name, version, Agent list and the names of subdirectories |
+| `--allow tasks` | Create tasks, continue and stop sessions, and answer Agent questions. **Agents run commands as your system user on that machine** |
+| `--allow tasks,approvals` | Also approve permission requests, create and continue full-trust sessions, and clean up workspaces. With `tasks` alone, permission requests must be handled on that machine |
+| `--allow terminal` | Open session terminals and run verification commands. A terminal accepts input, so this is equivalent to a shell |
+
+- The directory list limits where tasks start and which sessions are visible. It is **not a sandbox**: an Agent running in an allowed directory can still read and write anything your user can. Before allowing `tasks`, treat the administrator of the main service as someone who can run commands on this machine.
+- Directories are compared by real path, so a symlink pointing outside the list is not included. Sessions outside the list do not exist as far as the main service can tell.
+- Settings, secrets, bots, deployment, share links, usage summaries and schedule management are not available to the main service. Use the machine itself for those.
+- If the main service is compromised, the attacker gets exactly what you allowed in the table above. Stay read-only or list only dedicated directories if that is not acceptable.
+
+**Credential.** The code is only exchanged for a credential. The credential is a private key generated on this machine and stored in `node-link.json` next to the database (mode 0600). It is never sent to the main service and is not part of database backups. Both sides verify each other on every connection. The credential is bound to this machine's database and does not work when copied elsewhere.
+
+**Plain http.** Unless the main service is on the same host, its address must start with `https://`. Add `--insecure-http` only on a network you trust: anyone who can see the traffic can read the task content and may be able to alter it.
+
+Manage machines and dispatch tasks on the main service. Every command prints JSON:
+
+```bash
+dutydeck node list                                   # machines, status, last seen, version, Agents, permissions and dispatches
+dutydeck node rename node-1a2b3c4d study
+dutydeck node dispatch node-1a2b3c4d --agent codex --cwd /home/me/code/app --prompt "Fix the failing test"
+dutydeck node dispatch node-1a2b3c4d --agent codex --stdin --wait-online < goal.md
+dutydeck node cancel <dispatch-id>                   # only before it has been sent
+dutydeck node revoke node-1a2b3c4d                   # disconnect now and invalidate the credential
+```
+
+- **When a machine is offline**, no task is created and the command says so. Only `--wait-online` queues the task until the machine reconnects, for at most 30 days and 50 tasks per machine. A task is never moved to another machine.
+- **When the connection drops**, running tasks show "机器离线，状态未知" (machine offline, state unknown). They are not marked failed and are not run again. The task keeps running on that machine, and the main service updates from its records after it reconnects.
+- **The dispatch id** makes a task run at most once. If a command reports that no answer arrived, retry with the `--key` it prints.
+- **Revoking a machine** does not stop its running tasks or delete its records. Tasks already sent without a result show "结果未知" (result unknown) on the main service.
+
 ## Bot setting keys
 
 Every key accepted by `dutydeck settings bot set <app-id> key=value ...` is listed below; `dutydeck settings bot show` prints the current values. Omitted keys keep their values. Booleans are `true` / `false`; lists accept comma-separated values or a JSON array. The default is what the server uses when a saved configuration lacks the key.

@@ -1,8 +1,8 @@
 import type { BrowserAuthState, ConfigurationExplanation, SkillReference } from '@dutydeck/shared';
 import { json, send } from './client';
 
-/** 同机其他 Dutydeck 实例，经主服务转发访问。 */
-export type PeerInstance = { id: string; name: string };
+/** 经主服务转发访问的其他实例：同机静态实例，或主动连进来的远端机器（kind 为 node，online 表示现在能否访问）。 */
+export type PeerInstance = { id: string; name: string; kind?: 'node'; online?: boolean };
 
 export type SystemDirectoryEntry = {
   name: string;

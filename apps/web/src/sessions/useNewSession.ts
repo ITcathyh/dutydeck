@@ -7,8 +7,8 @@ import { newSessionDrafts, type NewSessionDraft } from './new-session-drafts';
 import { requestId } from '../lib/request-id';
 import { toastStore } from '../ui/useToasts';
 
-export const isLegacyPtyAgent = (agent?: Agent) => agent?.protocol === 'pty';
-export const supportedPermissionModes = (agent?: Agent): PermissionMode[] =>
+export const isLegacyPtyAgent = (agent?: { protocol: string }) => agent?.protocol === 'pty';
+export const supportedPermissionModes = (agent?: { protocol: string }): PermissionMode[] =>
   isLegacyPtyAgent(agent) ? [] : agent?.protocol === 'pty-cli' ? ['ask', 'full-trust'] : ['ask', 'approve-reads', 'deny-all', 'full-trust'];
 
 function agentDefaults(agent?: Agent) {

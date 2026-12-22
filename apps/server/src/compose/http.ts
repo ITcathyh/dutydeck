@@ -18,6 +18,7 @@ import { RelayCapabilityRegistry } from '@dutydeck/relay';
 import { WorkspaceOrganizationService } from '../workspace/organization.js';
 import { SessionInsightService } from '../insight/service.js';
 import { wirePlugins } from '../plugins/service-wiring.js';
+import { composeNodes } from './nodes.js';
 import type { ComposeContext } from './context.js';
 import type { BuildAppOptions } from '../app.js';
 import type { composeAuth } from './auth.js';
@@ -56,11 +57,13 @@ interface HttpDependencies {
   memoryPipeline: LarkMemoryPipeline;
   resourceRoot: string;
   webRoot: string;
+  version: string;
 }
 
-export async function composeHttp({ config, env, repos, options, log, channel, lifecycle }: ComposeContext, deps: HttpDependencies) {
+export async function composeHttp(context: ComposeContext, deps: HttpDependencies) {
+  const { config, env, repos, options, log, channel, lifecycle } = context;
   const { auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager,
-    resourceRoot, webRoot, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
+    resourceRoot, webRoot, version, insightService, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
   const { businessToolGrants, businessTools, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
@@ -104,6 +107,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
       };
     }
   };
+  const nodes = await composeNodes(context, runtime, version, authorizeInstallationManagement, () => app.server);
   const app = await buildApp(runtime, {
     loggerInstance: log,
     matters: repos.matters,
@@ -170,6 +174,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
       authorize: (request, sessionId, action) => authorizeSessionRequest(request, sessionId, 'terminal', action),
     },
     instances: parsePeerInstances(env.DUTYDECK_INSTANCES_JSON),
+    nodes,
     relay: { runtime, capabilities: relayCapabilities, broker: relayBroker, herdr, continuation: relayContinuation,
       authorizeResult: async sessionId => {
         const decision = await groupManager.authorizeSession(sessionId, 'task.view_result', false, false, { propagateRefreshErrors: true });

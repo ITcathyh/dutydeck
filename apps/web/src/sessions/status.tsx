@@ -3,7 +3,9 @@ import type { Agent, InboxItem, PermissionMode, RunSummary, Session } from '../a
 // 展示层术语两级制：一条 Session 对用户叫「任务」，一条 TaskRecord 对用户叫「指令」。
 // 「任务运行」「运行」「会话」都不再作为 Session 的叫法出现在界面上。
 
+export const MACHINE_OFFLINE_TEXT = '机器离线，状态未知';
 export const stateLabels: Record<string, string> = {
+  machine_offline: MACHINE_OFFLINE_TEXT,
   created: '可继续', starting: '执行中', idle: '可继续', thinking: '执行中', running_tool: '执行中', waiting_for_permission: '等你审批', waiting_for_answer: '等你回答', interrupting: '正在取消', interrupted: '已中断', completed: '已完成', failed: '失败', stopped: '已停止'
 };
 
@@ -37,6 +39,8 @@ export function resolveStatusText(
         return '等你处理';
     }
   }
+  // 断线前的摘要也不再可信，先于其他判断。
+  if (target.state === 'machine_offline') return MACHINE_OFFLINE_TEXT;
   if (summary?.status === 'reconcile_required') return '等你核对';
   if (summary?.taskReport?.status === 'waiting') return '等你回答';
   const state = target.state ?? '';

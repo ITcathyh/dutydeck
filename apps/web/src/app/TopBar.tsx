@@ -18,7 +18,7 @@ export type TopBarProps = {
   onThemeChange(next: ThemePreference): void;
   /** 移动端抽屉打开时，顶栏和主区一起退出可交互树，否则 Tab 会走到遮罩背后。 */
   hidden?: boolean;
-  /** 同机其他 Dutydeck 实例；为空时不显示实例切换。 */
+  /** 同机其他 Dutydeck 实例和已接入的机器；为空时不显示实例切换。 */
   instances?: PeerInstance[];
   /** 与主区哪一条内容列对齐：列表页用 page，任务详情用 thread；机器人、群聊这类全宽主从布局用 full。 */
   align?: 'page' | 'thread' | 'full';
@@ -98,7 +98,7 @@ export function TopBar({ align = 'page', onOpenNavigation, onGoHome, onOpenSearc
     </button>
 
     {/*
-      实例切换只在主服务配了其他实例（DUTYDECK_INSTANCES_JSON）时出现。切换是整页跳转：
+      实例切换只在主服务配了其他实例（DUTYDECK_INSTANCES_JSON）或接入了其他机器时出现。切换是整页跳转：
       任务、机器人、群聊和用量全部换成该实例的数据，不保留上一个实例的缓存。
       -mt-1.5 抵消 CompactSelect 自带的上边距，让它与顶栏其他控件同高对齐。
 
@@ -106,7 +106,7 @@ export function TopBar({ align = 'page', onOpenNavigation, onGoHome, onOpenSearc
       所以桌面端给这里单独一层 z-dialog；窄屏不加，否则会穿透从左侧滑出的抽屉。
     */}
     {instances?.length && onInstanceChange ? <div className="-mt-1.5 w-36 shrink-0 sm:w-48 md:relative md:z-dialog">
-      <CompactSelect options={[{ value: '', label: '主服务' }, ...instances.map(item => ({ value: item.id, label: item.name }))]} value={instance ?? ''} placeholder="切换 Dutydeck 实例" disabledText="" onChange={value => onInstanceChange(value || undefined)}/>
+      <CompactSelect options={[{ value: '', label: '主服务' }, ...instances.map(item => ({ value: item.id, label: item.kind === 'node' && !item.online ? `${item.name}（离线）` : item.name }))]} value={instance ?? ''} placeholder="切换 Dutydeck 实例" disabledText="" onChange={value => onInstanceChange(value || undefined)}/>
     </div> : null}
 
     <div className="ml-auto flex min-w-0 items-center gap-1.5">

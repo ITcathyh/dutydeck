@@ -1,5 +1,6 @@
 import { foundationCapabilitiesQuery, groupMatrixQuery, queryKeys, scheduleCapabilitiesQuery, schedulesQuery, secretRefsQuery, terminalSettingsQuery } from '../queries';
 import { globalSettingFields, focusSettingFieldWhenAvailable } from './settings-search';
+import { NodesPanel } from '../nodes/NodesPanel';
 import { PluginBindingsPanel } from './PluginBindingsPanel';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { AgentModelSettings } from '../agents/AgentModelSettings';
@@ -16,6 +17,7 @@ import {
   ChevronRight,
   FlaskConical,
   KeyRound,
+  MonitorSmartphone,
   MessageSquare,
   Plus,
   Settings2,
@@ -31,7 +33,7 @@ import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
 export type SettingsLeaveGuard = (action: () => void) => boolean;
 
-export type ControlCenterSection = 'agents' | 'lark' | 'groups' | 'automation' | 'plugins' | 'experimental';
+export type ControlCenterSection = 'agents' | 'lark' | 'groups' | 'automation' | 'plugins' | 'nodes' | 'experimental';
 
 type Props = {
   open: boolean;
@@ -58,6 +60,7 @@ type Props = {
 const sections: Array<{ id: ControlCenterSection; label: string; description: string; Icon: typeof Bot }> = [
   { id: 'plugins', label: '插件与技能', description: '业务包绑定与生效解释', Icon: Settings2 },
   { id: 'agents', label: 'Agent', description: '准备本机执行者', Icon: Bot },
+  { id: 'nodes', label: '机器', description: '接入其他机器并派活', Icon: MonitorSmartphone },
   { id: 'lark', label: '飞书 Bot', description: '连接消息入口', Icon: MessageSquare },
   { id: 'groups', label: '群与权限', description: '群聊范围与操作权限', Icon: Users },
   { id: 'automation', label: '自动化', description: '任务计划与草稿', Icon: CalendarClock },
@@ -262,7 +265,7 @@ export function ControlCenterModal({
           {[
             { label: '本任务', ids: ['automation'] },
             { label: '机器人 / 群聊', ids: ['lark', 'groups'] },
-            { label: '实例与接入', ids: ['agents', 'plugins', 'experimental'] }
+            { label: '实例与接入', ids: ['agents', 'nodes', 'plugins', 'experimental'] }
           ].map(group => <div key={group.label}><h3 className="mb-1 px-3 text-caption font-semibold text-subtle">{group.label}</h3>{group.label === '本任务' && <p className="mb-2 px-3 text-caption text-secondary">目录、权限与模型在任务中查看；创建时可选择，影响该任务。</p>}<div className="grid grid-cols-2 gap-1 md:grid-cols-1">{visibleSections.filter(item => group.ids.includes(item.id)).map(item =>         <button key={item.id} type="button" data-dialog-initial-focus={activeSection === item.id ? '' : undefined} aria-current={activeSection === item.id ? 'page' : undefined} disabled={busy} onClick={() => { if (item.id !== activeSection) requestLeave(() => setSection(item.id)); }} className={`flex min-h-12 items-center gap-2 rounded-md px-3 text-left ${activeSection === item.id ? 'bg-surface text-primary shadow-card' : 'text-secondary hover:bg-hover'}`}><item.Icon size={15}/><span className="min-w-0"><strong className="block text-caption font-semibold">{item.label}</strong><span className="hidden truncate text-caption text-subtle md:block">{item.description}</span></span><ChevronRight size={13} className="ml-auto hidden md:block"/></button>)}</div></div>)}
         </nav>
       </aside>
@@ -273,6 +276,7 @@ export function ControlCenterModal({
         {activeSection === 'groups' && <GroupsSection cells={cells} missingBindings={missingBindings} repositoriesWired={capabilities.data?.repositoriesWired === true} onOpenLarkSetup={() => requestLeave(onOpenLarkSetup)} onOpenGroups={() => requestLeave(onOpenGroups)}/>}
         {activeSection === 'automation' && <AutomationSection scheduleCount={scheduleCount} capabilities={scheduleCapabilities} onOpenSchedules={() => requestLeave(onOpenSchedules)}/>}
         {activeSection === 'plugins' && <PluginBindingsPanel/>}
+        {activeSection === 'nodes' && <NodesPanel/>}
         {activeSection === 'experimental' && <ExperimentalSection enabled={experimental} onChange={setExperimental}/>}
       </div>
     </div>

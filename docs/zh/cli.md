@@ -129,6 +129,61 @@ DUTYDECK_INSTANCES_JSON='[{"id":"peer-a","name":"Peer A","url":"http://127.0.0.1
 
 这份列表只在主服务组装时读取一次。新增、删除 peer 或修改地址后，要重启主服务才会生效；peer 自己的地址变化也要同步改这里。peer 数据库路径不在这份 JSON 中，数据库变化不要求修改主服务实例列表。它是静态配置，不做动态发现，也不会因健康检查失败自动摘除实例；peer 暂时不可用时请求会报错，但配置仍保留。
 
+### 接入其他机器（`node`）<a id="nodes"></a>
+
+在几台机器上各自运行 Dutydeck 时，可以把它们接到一个主服务，在主服务的 Web 或命令行里统一查看，并选机器派活。由被接入的机器主动连到主服务，它不用开放任何端口。同一台机器上的多个实例仍用上面的静态 peer。
+
+主服务要有其他机器能访问的 https 地址，例如放在反向代理后面；反向代理要允许 WebSocket。被接入的机器上要运行着 Dutydeck。
+
+```bash
+# 主服务上：签发一次性口令（10 分钟内有效，只能用一次）
+dutydeck node invite --name laptop
+
+# 要接入的机器上：按提示粘贴口令；--allow-dir 可以写多次
+dutydeck node join https://dutydeck.example.com --allow-dir ~/code --allow tasks
+# 脚本里从标准输入读口令，不要写进命令行参数
+dutydeck node join https://dutydeck.example.com --allow-dir ~/code --code-fd 0 < code.txt
+
+dutydeck node status                      # 这台机器有没有连上
+dutydeck node permissions                 # 查看开放范围
+dutydeck node permissions --allow ""      # 改成只读；--allow-dir 会整体替换目录列表
+dutydeck node leave                       # 断开并删除本机凭据
+```
+
+**接入等于交出什么**。开放范围只由被接入的机器决定，保存在它本机，主服务改不了：
+
+| 设置 | 主服务能做什么 |
+|---|---|
+| 只写 `--allow-dir`（默认） | 只读：查看这些目录里的会话，包括对话、工具输出、代码改动、用量和已保存的产物，以及这台机器的主机名、版本、Agent 列表和这些目录下的子目录名 |
+| `--allow tasks` | 新建任务、继续和停止会话、回答 Agent 的提问。**Agent 会以你的系统用户身份在那台机器上执行命令** |
+| `--allow tasks,approvals` | 另外可以批准权限请求、新建和继续完全信任的会话、清理工作目录。只开 `tasks` 时，权限请求要回到那台机器上处理 |
+| `--allow terminal` | 打开会话终端、运行验证命令。终端可以直接输入，等于给出一个命令行 |
+
+- 目录列表限制任务从哪里开始、哪些会话能被看到，**不是沙箱**：在允许目录里运行的 Agent 仍能读写你这个用户能访问的其他文件。开放 `tasks` 之前，请把主服务的管理员当成能在这台机器上执行命令的人。
+- 目录按真实路径比较，指向列表之外的符号链接不算在内。列表之外的会话对主服务来说不存在。
+- 设置、密钥、机器人、部署、分享链接、用量汇总和定时计划的管理都不对主服务开放，请在那台机器上操作。
+- 主服务被攻破时，对方得到的就是上表里你开放的内容；不想承担就保持只读，或者只列出专用目录。
+
+**凭据**。口令只用来换取接入凭据。凭据是这台机器自己生成的私钥，保存在数据库旁边的 `node-link.json`（权限 0600），不会发给主服务，也不在数据库备份里。双方每次连接都会互相核对身份。凭据绑定这台机器的数据库，复制到别的机器上不能使用。
+
+**明文连接**。主服务不在本机时地址必须是 `https://`。只有确认网络可信时才加 `--insecure-http`：能看到这段流量的人可以读到任务内容，也可能篡改。
+
+在主服务上管理和派活，结果都是 JSON：
+
+```bash
+dutydeck node list                                   # 机器、在线状态、最近在线时间、版本、Agent、开放范围和派活记录
+dutydeck node rename node-1a2b3c4d 书房电脑
+dutydeck node dispatch node-1a2b3c4d --agent codex --cwd /home/me/code/app --prompt "修复失败的测试"
+dutydeck node dispatch node-1a2b3c4d --agent codex --stdin --wait-online < goal.md
+dutydeck node cancel <派活编号>                      # 只能取消还没发出的
+dutydeck node revoke node-1a2b3c4d                   # 立即断开，凭据失效
+```
+
+- **机器离线时**默认不创建任务，并提示离线。加 `--wait-online` 才会排队，等它上线后自动开始；最多等 30 天，每台机器最多排 50 项。任务不会自动改派到别的机器。
+- **断线时**正在执行的任务显示「机器离线，状态未知」，不算失败，也不重新执行。那台机器上的任务照常继续，重新连上后主服务按它的记录更新状态。
+- **派活编号**保证同一项任务最多执行一次。命令提示没有收到回应时，用提示里的 `--key` 重试，不会重复执行。
+- **移除机器**不会停止它上面正在执行的任务，也不删除它的记录；已经发出、还没有结果的任务在主服务上显示「结果未知」。
+
 ## 2. 版本发布与部署 (`deploy`)
 
 ```bash

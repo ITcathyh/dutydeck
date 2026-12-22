@@ -18,15 +18,15 @@ export interface SystemRoutesOptions {
   directoryRoots?: () => Promise<string[]>;
 }
 
-async function listDirectories(input: unknown, additionalRoots: string[]) {
+/** 列出 path 下的子目录，不越出 candidates；没给 path 时从第一个开始。 */
+export async function listDirectories(input: unknown, candidates: string[]) {
   if (input !== undefined && (typeof input !== 'string' || !isAbsolute(input) || input.includes('\0'))) {
     throw new RuntimeError('INVALID_DIRECTORY', '请输入服务器上的绝对目录路径。', 400);
   }
-  const candidates = [homedir(), process.cwd(), ...additionalRoots];
   const roots = [...new Set((await Promise.all(candidates.map(async root => {
     try { return await realpath(root); } catch { return undefined; }
   }))).filter((root): root is string => Boolean(root)))];
-  const path = await realpath(input as string | undefined ?? homedir());
+  const path = await realpath(input as string | undefined ?? candidates[0]!);
   const allowed = (candidate: string) => roots.some(root => isPathInside(candidate, root));
   if (!allowed(path)) throw new RuntimeError('DIRECTORY_OUTSIDE_ROOTS', '请选择主目录或已配置工作区内的目录。', 403);
   if (!(await stat(path)).isDirectory()) throw new RuntimeError('NOT_A_DIRECTORY', '所选路径不是目录。', 400);
@@ -69,7 +69,7 @@ export async function registerSystemRoutes(app: FastifyInstance, options: System
   app.get<{ Querystring: { path?: string } }>('/api/system/directories', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     try {
-      return await listDirectories(request.query.path, await options.directoryRoots?.() ?? []);
+      return await listDirectories(request.query.path, [homedir(), process.cwd(), ...await options.directoryRoots?.() ?? []]);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') throw new RuntimeError('DIRECTORY_NOT_FOUND', '目录不存在，请检查路径。', 404);

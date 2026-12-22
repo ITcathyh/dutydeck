@@ -57,6 +57,7 @@ const stateBadgeTone: Record<string, BadgeTone> = {
   interrupted: 'warning',
   created: 'neutral',
   idle: 'neutral',
+  machine_offline: 'neutral',
   completed: 'success'
 };
 
