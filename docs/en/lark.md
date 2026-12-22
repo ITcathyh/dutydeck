@@ -654,7 +654,7 @@ The known conclusion comes from the source, then from finished follow-ups of the
 
 **Where todos come from**
 
-Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
+Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). For todos in a Lark Base table, use the shipped [lark-base plugin](plugins.md#lark-base). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
 
 When an owner in the source cannot be matched to a Lark account, add them to the people mapping. Items whose owner is unmatched, not in the group or cannot be messaged are only listed in the summary and never sent to someone else.
 

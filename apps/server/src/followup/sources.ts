@@ -83,11 +83,16 @@ export class FollowupSources {
   }
 
   private async call<T>(entry: RegisteredFollowupProvider, stage: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const result = await callWithDeadline(work, this.options.timeoutMs ?? 30_000);
+    let reason = '';
+    const result = await callWithDeadline(signal => Promise.resolve().then(() => work(signal)).catch(error => {
+      // 配置项的名字带下划线，要原样留着；其余会被当成链接、标签或格式的字符去掉。
+      if (typeof error?.userMessage === 'string') reason = error.userMessage.replace(/\s+/gu, ' ').replace(/[<>[\]()*~`]/gu, '').trim().slice(0, 200);
+      throw error;
+    }), this.options.timeoutMs ?? 30_000);
     if (result.status === 'ok') return result.value;
-    // 插件抛出的内容可能带凭据或业务数据，只记阶段。
+    // 插件抛出的内容可能带凭据或业务数据，只记阶段；只有它写明可以给人看的说明才显示。
     this.options.log.warn({ provider: entry.id, stage, status: result.status }, '读取待办来源失败');
-    throw new RuntimeError('FOLLOWUP_SOURCE_FAILED', result.status === 'timeout' ? `「${entry.provider.displayName}」没有在限定时间内返回。` : `读取「${entry.provider.displayName}」失败。`, 502);
+    throw new RuntimeError('FOLLOWUP_SOURCE_FAILED', result.status === 'timeout' ? `「${entry.provider.displayName}」没有在限定时间内返回。` : `读取「${entry.provider.displayName}」失败${reason ? `：${reason}` : '。'}`, 502);
   }
 
   private plugin(entry: RegisteredFollowupProvider, scope: CollaborationScope): FollowupSource {
