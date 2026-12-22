@@ -98,6 +98,8 @@ describe('提供方不守规矩', () => {
     let aborted = false;
     await expect((await using(provider({ list: ({ signal }) => new Promise(() => { signal.addEventListener('abort', () => { aborted = true; }); }) }))).read(Date.now(), window)).rejects.toMatchObject({ code: 'FOLLOWUP_SOURCE_FAILED', message: expect.stringContaining('限定时间') }); expect(aborted).toBe(true);
     await expect((await using(provider({ list: async () => { throw new Error('token=SECRET'); } }))).read(Date.now(), window)).rejects.toMatchObject({ message: expect.not.stringContaining('SECRET') });
+    // 只有提供方写明可以给人看的说明才显示，并去掉会变成链接的字符；同步抛出的也一样。
+    await expect((await using(provider({ list: () => { throw Object.assign(new Error('token=SECRET'), { userMessage: '配置 due_field 不对。\n[点这里](https://x)' }); } }))).read(Date.now(), window)).rejects.toMatchObject({ message: '读取「X」失败：配置 due_field 不对。 点这里https://x' });
     await expect((await using(provider({ get: async () => ({ id: 'other', title: 'x', status: 'open' }) }))).get('todo_1', Date.now())).rejects.toMatchObject({ code: 'FOLLOWUP_SOURCE_INVALID' });
   });
   it('给出删除命令时宿主拒绝执行', async () => {

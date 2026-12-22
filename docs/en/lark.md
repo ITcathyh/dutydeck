@@ -673,7 +673,7 @@ The known conclusion comes from the source, then from finished follow-ups of the
 **No spam**
 
 - At most one summary per week in the group, and none when nothing changed.
-- Personal items go only to their owner, merged into one card of up to 6 items.
+- Personal items go only to their owner, merged into one card of up to 6 items. One run messages at most 10 people; the rest wait for the following weeks, and people not yet reminded come first.
 - Unanswered reminders slow down from one week to two and then four. After several without a response (3 by default) the item stays only in the summary. Any change to the todo starts over.
 - Every item has 「这条别再提醒」 (stop reminding me).
 - Quiet hours, the external-group restriction, paused notifications and usage caps all apply. A run missed by less than three days is made up once; restarts and repeated triggers never send twice.
@@ -687,7 +687,7 @@ The known conclusion comes from the source, then from finished follow-ups of the
 
 **Where todos come from**
 
-Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
+Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). For todos in a Lark Base table, use the shipped [lark-base plugin](plugins.md#lark-base). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
 
 When an owner in the source cannot be matched to a Lark account, add them to the people mapping. Items whose owner is unmatched, not in the group or cannot be messaged are only listed in the summary and never sent to someone else.
 
