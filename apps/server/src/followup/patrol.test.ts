@@ -154,6 +154,14 @@ describe('提醒频率', () => {
     h.clear(); h.data.items = [h.item('a')]; await h.week(3);
     expect(h.kinds()).toContain('direct');
   });
+  it('积压很多时一次最多私信 10 人，其余下周接着来，没提醒过的人优先', async () => {
+    const people = Array.from({ length: 23 }, (_, index) => `ou_p${index}`), h = setup(); for (const person of people) h.world.members.add(person);
+    h.data.items = people.map(person => h.item(person, { owner: { id: person, name: person, openId: person } }));
+    await h.save(); expect(h.messages[0]!.tail.join('\n')).toContain('另外 13 人排到之后几周'); await h.click(h.messages[0]!, 'start', admin);
+    const reached = () => h.messages.filter(card => card.kind === 'direct').map(card => (card.to as { openId: string }).openId);
+    const first = reached(); expect(new Set(first).size).toBe(10); expect(h.messages.at(-1)!.lead.join()).toContain('另外 13 人排到之后几周');
+    await h.week(1); expect(new Set(reached()).size).toBe(20); await h.week(2); expect(new Set(reached()).size).toBe(23); expect(reached()).toHaveLength(30);
+  });
   it('「别再提醒」之后不再私信也不计入变化；待办有改动后恢复', async () => {
     const h = setup(); h.data.items = [h.item('a')]; await h.live();
     const direct = h.messages.find(card => card.kind === 'direct')!;
