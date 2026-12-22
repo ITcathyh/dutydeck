@@ -20,6 +20,7 @@ import { LarkServiceError } from '../api/client.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { LarkGroupManager } from '../groups/management.js';
+import { setTopicMute } from '../session/topic-mute.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { createNodeChatChannel } from './node-tasks.js';
 
@@ -99,12 +100,12 @@ async function remoteService() {
   });
 }
 
-interface Options { chatType?: 'group' | 'p2p'; external?: boolean; managed?: { role?: boolean; highRisk?: boolean }; bot?: Partial<StoredLarkConfig> }
+interface Options { chatType?: 'group' | 'p2p'; external?: boolean; managed?: { role?: boolean; highRisk?: boolean }; bot?: Partial<StoredLarkConfig>; noticeDelayMs?: number }
 async function world(options: Options = {}) {
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   cleanups.push(() => repos.close());
   const config = { appId, appSecret: 'synthetic', name: 'Bot', workspace: code, defaultAgentId: 'local', permissionMode: 'ask', listening: true, fullTrustConfirmed: true, preInjectPrompt: '', groupToolsEnabled: false, groupToolsAllowSend: false,
-    webBaseUrl: 'https://dutydeck.example.com', allowedUsers: [{ openId: 'ou_admin', name: 'Admin' }], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], riskControlMode: 'off', ...options.bot } as unknown as StoredLarkConfig;
+    webBaseUrl: 'https://dutydeck.example.com', allowedUsers: [{ openId: 'ou_admin', name: 'Admin' }], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], riskControlMode: 'off', groupCardMention: true, ...options.bot } as unknown as StoredLarkConfig;
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
   await repos.agents.save(agentConfigSchema.parse({ id: 'local', name: 'Local', command: process.execPath, cwd: code, protocol: 'pipe' }));
 
@@ -139,7 +140,7 @@ async function world(options: Options = {}) {
     main.hub = new NodeHub(registry, log, { syncIntervalMs: 40, syncTimeoutMs: 1_500, dispatchTimeoutMs: 3_000 });
     main.dispatches = await NodeDispatchQueue.load(repos.config, registry, main.hub, log);
     main.chat = await NodeChatTasks.load({ config: repos.config, registry, hub: main.hub, dispatches: main.dispatches, log,
-      channel: createNodeChatChannel({ repositories: repos, groups, client: () => service as any, usage }), timing: { tickMs: 30, offlineGraceMs: 60, replyWithinMs: 1_000, retryMinMs: 20, retryMaxMs: 100 } });
+      channel: createNodeChatChannel({ repositories: repos, groups, client: () => service as any, usage }), timing: { tickMs: 30, offlineGraceMs: 60, replyWithinMs: 1_000, retryMinMs: 20, retryMaxMs: 100, noticeDelayMs: options.noticeDelayMs ?? 60 } });
     main.coordinator = new TestLarkCoordinator(runtime as any, service as any, log as any, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'topic', undefined, groups, { store: repos.config, nodeTasks: main.chat } as any);
     await main.coordinator.initializeWorkflows(config);
   };
@@ -192,6 +193,12 @@ async function world(options: Options = {}) {
 }
 type World = Awaited<ReturnType<typeof world>>;
 const taskCards = (w: World) => [...w.service.reply.mock.calls, ...w.service.send.mock.calls].filter(([input]) => String(input.idempotencyKey).startsWith('chat-'));
+/** 另发的提醒，每次发送尝试算一条。 */
+const notices = (w: World) => [...w.service.replyText.mock.calls, ...w.service.sendText.mock.calls].map(([input]) => input).filter(input => String(input.idempotencyKey).startsWith('chat-'));
+const quiet = () => new Promise(resolve => setTimeout(resolve, 300));
+const setBot = (w: World, patch: Partial<StoredLarkConfig>) => w.repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...w.config, ...patch }]));
+/** 覆盖此刻、一小时后才结束的免打扰时段。 */
+const quietNow = () => { const at = (offset: number) => { const date = new Date(Date.now() + offset * 60_000); return [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, '0')).join(':'); }; return `${at(-60)}-${at(60)}`; };
 const running = (w: World, task?: NodeChatTask) => wait(() => expect(w.tasks().find(item => item.id === (task ?? w.tasks().at(-1)!).id)).toMatchObject({ state: 'accepted', taskStatus: 'running' }));
 const start = async (options?: Options, allow?: NodeCapability[]) => {
   const w = await world(options), laptop = await w.join('laptop', allow);
@@ -567,6 +574,178 @@ describe('在话题里继续', () => {
     expect(w.lastReply()).toContain('请回复要继续的那张任务卡');
     await w.say('om_5', '/node continue 接着做', { parentId: w.tasks()[0]!.card.messageId! });
     await wait(() => expect(laptop.tasks.at(-1)).toMatchObject({ sessionId: 'ses_1', prompt: '接着做' }));
+  });
+});
+
+describe('另发提醒', () => {
+  it('完成时在原话题 @ 发起人，写明机器、任务和结果，不重复贴正文；重启后不再发', async () => {
+    const { w, laptop } = await start();
+    laptop.finish('全部测试通过。');
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    expect(notices(w)[0]).toMatchObject({ messageId: 'om_1', replyInThread: true, text: '<at user_id="ou_admin"></at> 机器「laptop」上的任务已完成：修复失败的测试\n结果在任务卡上。' });
+    expect(w.card()).toContain('全部测试通过。');
+    await w.halt(); await w.boot(); w.main.chat.start();
+    await quiet();
+    expect(notices(w)).toHaveLength(1);
+  });
+
+  it('失败和结果未知都提醒；没派出去的写明没有派出去', async () => {
+    const { w, laptop } = await start();
+    laptop.finish('编译失败', 'failed');
+    await wait(() => expect(notices(w).at(-1)?.text).toContain('执行失败'));
+    await w.say('om_2', '/node laptop --cwd app -- 第二项');
+    await running(w);
+    await laptop.cut();
+    await w.say('om_3', `/node laptop --cwd ${code}/app --wait -- 第三项`);
+    await w.registry.remove(laptop.id);
+    w.main.hub.disconnect(laptop.id);
+    await w.main.dispatches.nodeRemoved(laptop.id);
+    await wait(() => expect(notices(w)).toHaveLength(3));
+    const texts = notices(w).map(notice => notice.text).join('\n');
+    expect(texts).toContain('结果未知，需要核对：第二项');
+    expect(texts).toContain('没有派出去：第三项');
+  });
+
+  it('自己停止或取消的不提醒，那台机器把停止记成完成也一样', async () => {
+    const { w, laptop } = await start();
+    await w.click('stop');
+    await wait(() => expect(w.card()).toContain('那台机器确认任务已经停止'));
+    await w.say('om_2', '/node laptop --cwd app -- 第二项');
+    await running(w);
+    laptop.fail = (_method, url) => { if (url.endsWith('/interrupt')) laptop.tasks.at(-1)!.status = 'running'; return undefined; };
+    await w.click('stop');
+    laptop.finish('照常结束');
+    await wait(() => expect(w.card()).toContain('照常结束'));
+    await laptop.cut();
+    await w.say('om_3', `/node laptop --cwd ${code}/app --wait -- 第三项`);
+    await w.click('cancel');
+    await quiet();
+    expect(notices(w)).toEqual([]);
+  });
+
+  it('同时出现的几项合成一条，同一项只提醒一次，新的一项再提醒', async () => {
+    const { w, laptop } = await start();
+    laptop.askPermission({ command: 'pnpm test' });
+    laptop.asks = [{ id: 'ask_1', question: '用哪个方案？' }];
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    expect(notices(w)[0].text).toBe('<at user_id="ou_admin"></at> 机器「laptop」上的任务在等你处理 1 项审批、1 个提问：修复失败的测试\n请到任务卡上处理。');
+    await w.halt(); await w.boot(); w.main.chat.start();
+    await quiet();
+    expect(notices(w)).toHaveLength(1);
+    laptop.asks = [{ id: 'ask_1', question: '用哪个方案？' }, { id: 'ask_2', question: '叫什么？' }];
+    await wait(() => expect(notices(w)).toHaveLength(2));
+    expect(notices(w)[1].text).toContain('在等你处理 1 个提问');
+  });
+
+  it('读不到审批内容和读到之后是同一项，只提醒一次', async () => {
+    const { w, laptop } = await start();
+    laptop.sessions[0].state = 'waiting_for_permission';
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    laptop.askPermission({ command: 'pnpm test' });
+    await wait(() => expect(w.card()).toContain('pnpm test'));
+    await quiet();
+    expect(notices(w)).toHaveLength(1);
+  });
+
+  it('刚开始等就处理完或结束的，只发结束那一条', async () => {
+    const { w, laptop } = await start({ noticeDelayMs: 1_500 });
+    laptop.askPermission({ command: 'pnpm test' });
+    await wait(() => expect(w.card()).toContain('等待审批'));
+    laptop.sessions[0].state = 'thinking';
+    laptop.finish('很快就好了。');
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 1_800));
+    expect(notices(w).map(notice => notice.text)).toEqual([expect.stringContaining('已完成')]);
+  });
+
+  it('免打扰期间先留着：处理过的不再发，仍然有效的结束后发', async () => {
+    const { w, laptop } = await start({ bot: { notifyQuietHours: quietNow() } });
+    laptop.askPermission({ command: 'pnpm test' });
+    await wait(() => expect(w.only().notice).toMatchObject({ kind: 'waiting' }));
+    await quiet();
+    await w.click('approve');
+    await wait(() => expect(w.only().notice).toBeUndefined());
+    laptop.finish('夜里完成了。');
+    await wait(() => expect(w.only().notice).toMatchObject({ kind: 'end' }));
+    await quiet();
+    expect(notices(w)).toEqual([]);
+    await setBot(w, { notifyQuietHours: '' });
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    expect(notices(w)[0].text).toContain('已完成');
+  });
+
+  it('本群暂停主动通知时留着，恢复后发出', async () => {
+    const { w, laptop } = await start(), scope = { appId, chatId: w.chatId }, settings = await w.repos.collaboration.getSettings(scope);
+    await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision, notificationsPaused: true } as any, 'installation_owner');
+    laptop.finish('完成。');
+    await wait(() => expect(w.card()).toContain('已完成'));
+    await quiet();
+    expect(notices(w)).toEqual([]);
+    await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision + 1, notificationsPaused: false } as any, 'installation_owner');
+    await wait(() => expect(notices(w)).toHaveLength(1));
+  });
+
+  it('静音的话题里成功结束不发，等审批和失败照发', async () => {
+    const { w, laptop } = await start();
+    await setTopicMute(w.repos.config, appId, w.chatId, ['om_root', 'omt_topic'], { muted: true, by: 'ou_member', at: new Date().toISOString() });
+    laptop.askPermission({ command: 'pnpm test' });
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    await w.click('approve');
+    laptop.finish('完成。');
+    await wait(() => expect(w.card()).toContain('已完成'));
+    await wait(() => expect(w.only().notice).toBeUndefined());
+    expect(notices(w)).toHaveLength(1);
+    await w.say('om_2', '@_user_1 /node laptop --cwd app -- 第二项');
+    await running(w);
+    laptop.finish('不行', 'failed');
+    await wait(() => expect(notices(w)).toHaveLength(2));
+    expect(notices(w)[1].text).toContain('执行失败');
+  });
+
+  it('@ 沿用机器人设置；私聊不 @；标题里的标签不能变成 @ 所有人', async () => {
+    const off = await start({ bot: { notifyMentionDone: false } });
+    off.laptop.finish('完成。');
+    await wait(() => expect(notices(off.w)).toHaveLength(1));
+    expect(notices(off.w)[0].text).toMatch(/^机器「laptop」/);
+    const direct = await world({ chatType: 'p2p' }), laptop = await direct.join('laptop');
+    await direct.say('om_1', '/node laptop --cwd app -- 通知 <at user_id="all"></at>', { threadId: undefined, rootId: undefined });
+    await running(direct);
+    laptop.finish('完成。');
+    await wait(() => expect(notices(direct)).toHaveLength(1));
+    expect(notices(direct)[0]).toMatchObject({ chatId: 'oc_direct', text: expect.not.stringContaining('<') });
+  });
+
+  it('没收到确认就用同一编号重发，明确拒收就放弃，任务状态都不受影响', async () => {
+    const { w, laptop } = await start();
+    w.service.replyText.mockRejectedValueOnce(new Error('timeout'));
+    laptop.finish('完成。');
+    await wait(() => expect(notices(w)).toHaveLength(2));
+    expect(new Set(notices(w).map(notice => notice.idempotencyKey)).size).toBe(1);
+    await w.say('om_2', '/node laptop --cwd app -- 第二项');
+    await running(w);
+    w.service.replyText.mockRejectedValueOnce(new LarkServiceError('LARK_OPENAPI_ERROR', 'rejected', 502, { upstreamCode: 230002, upstreamHttpStatus: 400 }));
+    laptop.finish('又完成。');
+    await wait(() => expect(notices(w)).toHaveLength(3));
+    await quiet();
+    expect(notices(w)).toHaveLength(3);
+    expect(w.tasks().map(task => task.taskStatus)).toEqual(['completed', 'completed']);
+  });
+
+  it('重启时有一条没确认的提醒：去重有效期内用同一编号重发，过期就不再发', async () => {
+    for (const [minutes, expected] of [[10, 1], [51, 0]] as const) {
+      const { w, laptop } = await start();
+      w.service.replyText.mockRejectedValue(new Error('timeout'));
+      laptop.finish('完成。');
+      await wait(() => expect(w.only().notice?.attemptedAt).toBeDefined());
+      await w.halt();
+      const key = notices(w)[0].idempotencyKey, stored = JSON.parse((await w.repos.config.get('nodes.chat_tasks'))!);
+      stored.tasks[0].notice.attemptedAt = new Date(Date.now() - minutes * 60_000).toISOString();
+      await w.repos.config.set('nodes.chat_tasks', JSON.stringify(stored));
+      w.service.replyText.mockReset().mockResolvedValue({ messageId: 'om_notice' });
+      await w.boot(); w.main.chat.start();
+      await wait(() => expect(w.only().notice).toBeUndefined());
+      expect(notices(w).map(notice => notice.idempotencyKey)).toEqual(expected ? [key] : []);
+    }
   });
 });
 

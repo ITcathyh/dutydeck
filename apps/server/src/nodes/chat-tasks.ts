@@ -2,6 +2,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import { isTerminalTaskStatus, mapLimit, RuntimeError, serialByKey, sleep, type AgentEvent, type ConfigRepository, type NodeAgent, type NodeDispatchState, type NodeSummary, type PolicyAction, type TaskStatus } from '@dutydeck/shared';
 import { takeCodePoints } from '../bots/card/card-elements.js';
 import { jsonSha256 } from '../platform/hash.js';
+import { noticeOf, trackNotice, unannounced, type NodeChatNotice, type NodeChatNoticeRecord } from './chat-notices.js';
 import { permissionScope, shownText } from './chat-privacy.js';
 import type { NodeDispatchQueue } from './dispatches.js';
 import type { NodeHub } from './hub.js';
@@ -59,6 +60,9 @@ export interface NodeChatTask {
   resultClipped?: boolean;
   resultState?: 'pending' | 'ready' | 'missing';
   card: { messageId?: string; shown?: string };
+  notice?: NodeChatNoticeRecord;
+  /** 已经提醒过的等待事项。 */
+  notified?: string[];
   createdAt: string; updatedAt: string;
 }
 export interface NodeChatView {
@@ -77,6 +81,10 @@ export interface NodeChatChannel {
   /** 失败时抛 NodeCardError。 */
   send(view: NodeChatView): Promise<string>;
   update(view: NodeChatView): Promise<void>;
+  /** 这条提醒现在能不能发：hold 稍后再看，drop 不用发了。 */
+  noticeGate(place: NodeChatPlace, kind: NodeChatNotice['kind']): Promise<'send' | 'hold' | 'drop'>;
+  /** 在原话题另发一条简短提醒；失败时抛 NodeCardError。 */
+  notify(task: NodeChatTask, notice: NodeChatNotice, idempotencyKey: string): Promise<void>;
   /** 从那台机器的事件里取最终回答并脱敏；失败的任务取报错。 */
   outcome(read: (limit: number) => Promise<AgentEvent[]>, sessionId: string, taskId: string, status: TaskStatus): Promise<string | undefined>;
 }
@@ -96,9 +104,12 @@ export interface NodeChatAction {
 export interface NodeChatRequest {
   place: NodeChatPlace; requesterId: string; prompt?: string; nodeId?: string; cwd?: string; agent?: string; waitForNode?: boolean;
 }
-export interface NodeChatTiming { tickMs: number; offlineGraceMs: number; replyWithinMs: number; retryMinMs: number; retryMaxMs: number }
-/** 主服务重启后机器要几秒才重新连上，刚断开时先不改卡片。 */
-export const defaultNodeChatTiming: NodeChatTiming = { tickMs: 3_000, offlineGraceMs: 20_000, replyWithinMs: 2_000, retryMinMs: 3_000, retryMaxMs: 5 * 60_000 };
+export interface NodeChatTiming { tickMs: number; offlineGraceMs: number; replyWithinMs: number; retryMinMs: number; retryMaxMs: number; noticeDelayMs: number }
+/**
+ * offlineGraceMs：主服务重启后机器要几秒才重新连上，刚断开时先不改卡片。
+ * noticeDelayMs：等待持续这么久才提醒，几项一起说；很快就处理完或结束的不另外提醒。
+ */
+export const defaultNodeChatTiming: NodeChatTiming = { tickMs: 3_000, offlineGraceMs: 20_000, replyWithinMs: 2_000, retryMinMs: 3_000, retryMaxMs: 5 * 60_000, noticeDelayMs: 10_000 };
 
 const invalid = (message: string, code = 'NODE_CHAT_REFUSED') => new RuntimeError(code, message, 409);
 const tooLong = () => invalid('任务内容超过 10 万字，没有派活。请精简后重试。');
@@ -184,7 +195,9 @@ export class NodeChatTasks {
     return this.write(items => {
       const task = items.find(item => item.id === id);
       if (!task) throw invalid('这条任务的记录已经清理。');
-      Object.assign(task, patch, { updatedAt: new Date().toISOString() });
+      const before = { ...task }, at = new Date().toISOString();
+      Object.assign(task, patch, { updatedAt: at });
+      trackNotice(task, before, at);
       return structuredClone(task);
     });
   }
@@ -303,6 +316,30 @@ export class NodeChatTasks {
     if (!task.card.messageId && !await this.deliverCard(task, first)) return;
     await this.sync(id);
     await this.redraw(id);
+    await this.announce(id).catch(error => { this.retryLater(noticeRetry(id)); this.options.log.warn({ taskId: id, reason: messageOf(error) }, '发送远端任务的提醒失败，稍后重试'); });
+  }
+
+  /** 发出待发的提醒。先记下已尝试再发，没收到确认就用同一编号重发；发不出去不影响任务。 */
+  private async announce(id: string) {
+    const task = this.find(id), notice = task?.notice, message = task && noticeOf(task), retry = noticeRetry(id);
+    if (!task || !notice || !message || !this.retryDue(retry)) return;
+    const age = (at: string) => Date.now() - Date.parse(at);
+    const done = (notified = task.notified) => { this.cardRetry.delete(retry); return this.patch(id, { notice: undefined, notified }); };
+    if (notice.attemptedAt && age(notice.attemptedAt) > CARD_RESEND_MS) { await done(); return; }
+    // 完成的任务等回答取回来、卡片更新好再提醒，但不无限等。
+    if (!notice.attemptedAt && age(notice.at) < this.options.timing.noticeDelayMs && !(notice.kind === 'end' && nodeChatSettled(task))) return;
+    if (notice.kind === 'waiting' && !this.options.hub.isOnline(task.nodeId!)) return;
+    const items = notice.items ?? (notice.kind === 'waiting' ? unannounced(task) : []), notified = [...new Set([...task.notified ?? [], ...items])];
+    const gate = await this.options.channel.noticeGate(task.place, message.kind);
+    if (gate === 'hold') { this.retryLater(retry); return; }
+    if (gate === 'drop') { await done(notified); return; }
+    const sending = await this.patch(id, { notice: { ...notice, items, attemptedAt: notice.attemptedAt ?? new Date().toISOString() }, notified });
+    try { await this.options.channel.notify(sending, message, `${id}:${notice.kind}${items.length ? `:${jsonSha256(items)}` : ''}`); }
+    catch (error) {
+      if (!(error instanceof NodeCardError && error.definite)) throw error;
+      this.options.log.warn({ taskId: id, reason: error.message }, '远端任务的提醒被拒收，不再发送');
+    }
+    await done(notified);
   }
 
   /** 卡片确定送达之后才派活：不会有任务在跑、话题里却什么都看不到。 */
@@ -556,6 +593,7 @@ export class NodeChatTasks {
   }
 }
 
+const noticeRetry = (id: string) => `${id}:notice`;
 const pickOne = <T>(values: T[]): T | undefined => values.length === 1 ? values[0] : undefined;
 export const lastSegment = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path;
 const titleOf = (prompt: string | undefined) => Array.from((prompt ?? '').replace(/\s+/gu, ' ').trim()).slice(0, 200).join('');

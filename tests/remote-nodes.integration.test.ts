@@ -166,7 +166,7 @@ it('dispatches from Feishu, keeps one card through a lost connection and a resta
   const main = await machine('main', platform.base), remote = await machine('remote');
   const repos = createRepositories(main.database, { newDatabaseAuthority: 'ledger_v1' });
   await repos.config.set('lark.bots', JSON.stringify([{ appId: 'cli_0000000000000001', appSecret: 'synthetic', listening: true, name: 'Test bot', defaultAgentId: 'main-agent', workspace: main.code, fullTrustConfirmed: true,
-    riskControlMode: 'off', memoryEnabled: false, groupToolsEnabled: false, allowedUsers: [{ openId: 'ou_requester' }] }]));
+    riskControlMode: 'off', memoryEnabled: false, groupToolsEnabled: false, groupCardMention: true, allowedUsers: [{ openId: 'ou_requester' }] }]));
   repos.close();
   await Promise.all([main.start(), remote.start()]);
   const wire = await relay(main.port);
@@ -186,6 +186,8 @@ it('dispatches from Feishu, keeps one card through a lost connection and a resta
   expect(shown()).not.toContain(remote.root);
   platform.mention('om_dispatch', command);
 
+  await wait(() => expect(platform.texts).toEqual([expect.stringContaining('<at user_id="ou_requester"></at> 机器「laptop」上的任务在等你处理 1 项审批')]));
+
   // 断线显示状态未知；期间主服务重启，连回来后还是原来那张卡。
   wire.cut();
   await wait(() => expect(shown()).toContain('机器离线，状态未知'));
@@ -203,6 +205,9 @@ it('dispatches from Feishu, keeps one card through a lost connection and a resta
   await wait(() => expect(shown()).toContain('selected'));
   expect(platform.cards).toHaveLength(1);
   expect(remote.prompts()).toHaveLength(1);
+  // 等待和完成各提醒一次，断线和重启都没有多发。
+  await wait(() => expect(platform.texts.filter(text => text.includes('已完成'))).toHaveLength(1));
+  expect(platform.texts.filter(text => text.includes('在等你处理 1 项审批'))).toHaveLength(1);
   expect(main.prompts()).toHaveLength(0);
 
   // 续话接着同一个会话；普通消息仍由本机处理。

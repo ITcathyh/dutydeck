@@ -2,6 +2,7 @@
 // 那台机器返回的文字都是不可信内容：先脱敏、缩短路径，再按纯文本或受限 Markdown 展示。按钮只带编号，做什么以记录为准。
 import { permissionDisplayText, type NodeAgent, type NodeSummary } from '@dutydeck/shared';
 import { plainText } from '../../followup/checks.js';
+import type { NodeChatNotice } from '../../nodes/chat-notices.js';
 import { permissionScope, shownDirectory, shownText } from '../../nodes/chat-privacy.js';
 import type { NodeChatAction, NodeChatTask, NodeChatView } from '../../nodes/chat-tasks.js';
 import type { NodeWait } from '../../nodes/remote-session.js';
@@ -123,6 +124,16 @@ export function nodeTaskStatus({ task, online }: NodeChatView): Status {
   if (task.taskStatus === 'queued') return { state: 'queued', label: '排队中', text: '那台机器已经收下，前面还有任务在执行。' };
   if (task.waits.length) return { state: 'running', label: task.waits[0]!.kind === 'question' ? '等待回答' : '等待审批', text: '', human: true };
   return { state: 'running', label: '执行中', text: '' };
+}
+
+/** 提醒消息的正文。文本消息里的尖括号能拼出 @ 所有人，机器名和标题都要先清洗；详情留在卡片上。 */
+export function nodeTaskNoticeText(task: NodeChatTask, { kind, approvals, questions }: NodeChatNotice): string {
+  const waiting = [...(approvals ? [`${approvals} 项审批`] : []), ...(questions ? [`${questions} 个提问`] : [])].join('、');
+  const [what, where] = {
+    completed: ['已完成', '结果在任务卡上'], failed: ['执行失败', '原因在任务卡上'], unsent: ['没有派出去', '原因在任务卡上'],
+    unknown: ['结果未知，需要核对', '请查看任务卡'], waiting: [`在等你处理 ${waiting}`, '请到任务卡上处理']
+  }[kind];
+  return `机器「${safeLabel(task.nodeName ?? '', 80)}」上的任务${what}：${remoteText(task.title, task, 60)}\n${where}。`;
 }
 
 /** resultLimit：回答最多展示多少字；整张卡放不下时由调用方减小重画。 */

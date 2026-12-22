@@ -8,17 +8,22 @@ import type { UsageLedger } from '../../usage/ledger.js';
 import { larkExecutionConfirmed, readLarkConfig } from '../../bots/config.js';
 import { LarkServiceError } from '../../bots/errors.js';
 import { externalGroupDeniedReason } from '../../bots/group-facts.js';
+import { larkNotice, larkQuietHoursEndAt, type LarkNoticeKind } from '../../bots/notify-tier.js';
+import type { NodeChatNotice } from '../../nodes/chat-notices.js';
 import { buildLarkCard } from '../cards/layout.js';
-import { nodeTaskCardInput } from '../cards/node-task-card.js';
+import { nodeTaskCardInput, nodeTaskNoticeText } from '../cards/node-task-card.js';
 import { renderLarkCardElements } from '../cards/renderer.js';
 import { loadLarkTaskEvents } from '../cards/task-events.js';
 import type { LarkCardService } from '../api/client.js';
+import { isLarkReplyTargetUnavailable } from '../api/gate.js';
 import { sendTaskCard } from '../coordinator/core.js';
 import type { LarkGroupManager } from '../groups/management.js';
+import { larkReplyContext } from '../session/resolver.js';
+import { readTopicMute, scopeTopicIds, topicIds } from '../session/topic-mute.js';
 
 export interface NodeChatChannelOptions {
   repositories: Pick<RepositoryBundle, 'config' | 'collaboration'>;
-  groups: Pick<LarkGroupManager, 'externalStatus' | 'botAdmin' | 'authorize'>;
+  groups: Pick<LarkGroupManager, 'externalStatus' | 'botAdmin' | 'authorize' | 'resolved'>;
   client(config: StoredLarkConfig): LarkCardService;
   usage: Pick<UsageLedger, 'refusal'>;
   executionPolicy?: { authorize(boundary: 'listener' | 'session' | 'high_risk', action: PolicyAction): Promise<PolicyDecision> };
@@ -27,6 +32,7 @@ export interface NodeChatChannelOptions {
 const adminOnly = '只有机器人管理员能把任务派给其他机器。高危操作名单和发起人权限目前不会带到那台机器上，放开给其他成员等于绕过这个机器人的风险控制。';
 /** 飞书给出业务码就是明确拒收；没有业务码（超时、断线）或服务端出错时可能已经送达。 */
 const definite = (error: unknown) => error instanceof LarkServiceError && (Number.isFinite(error.upstreamCode) && !(Number(error.details?.upstreamHttpStatus) >= 500) || error.code === 'LARK_CARD_BUDGET_EXCEEDED');
+const noticeKinds: Record<NodeChatNotice['kind'], LarkNoticeKind> = { completed: 'result', failed: 'failure_receipt', unsent: 'failure_receipt', unknown: 'unknown_task_notice', waiting: 'permission_card' };
 const resultLimits = [MAX_RESULT_CHARS, 1_500, 400];
 
 export function createNodeChatChannel({ repositories: repos, groups, client, usage, executionPolicy }: NodeChatChannelOptions): NodeChatChannel {
@@ -82,6 +88,27 @@ export function createNodeChatChannel({ repositories: repos, groups, client, usa
     update: async view => {
       const config = await bot(view.task.place.appId);
       await client(config).update({ ...input(view, config.webBaseUrl), permissionMode: 'ask', messageId: view.task.card.messageId! });
+    },
+    noticeGate: async (place, kind) => {
+      const config = await readLarkConfig(repos.config, place.appId);
+      if (!config?.listening || larkQuietHoursEndAt(config.notifyQuietHours, Date.now()) !== undefined) return 'hold';
+      if (place.chatType === 'p2p') return 'send';
+      if ((await repos.collaboration.getSettings({ appId: place.appId, chatId: place.chatId })).notificationsPaused) return 'hold';
+      if (kind === 'completed' && await readTopicMute(repos.config, place.appId, place.chatId, [...topicIds(place), ...scopeTopicIds(place.scopeId)])) return 'drop';
+      const external = await groups.externalStatus(config, place.chatId);
+      return external.denied || external.state === 'external' ? 'drop' : external.state === 'internal' ? 'send' : 'hold';
+    },
+    notify: async (task, notice, idempotencyKey) => {
+      const { place, requesterId } = task, config = await bot(place.appId), service = client(config), event = anchor(place), group = place.chatType !== 'p2p';
+      const settings = group ? await groups.resolved(config, place.chatId) : config;
+      const { mention } = larkNotice(noticeKinds[notice.kind], settings, { chatType: place.chatType, senderOpenId: requesterId, senderType: 'user' });
+      const text = `${mention ? `<at user_id="${requesterId}"></at> ` : ''}${nodeTaskNoticeText(task, notice)}`;
+      const post = () => service.sendText({ chatId: place.chatId, text, idempotencyKey });
+      try {
+        // 原消息已撤回时回复不了，改为直接发到群里；其他失败可能已经送达，不换接口。
+        if (group) await service.replyText({ ...larkReplyContext(event), text, idempotencyKey }).catch(error => { if (!isLarkReplyTargetUnavailable(error)) throw error; return post(); });
+        else await post();
+      } catch (error) { throw new NodeCardError(error instanceof Error ? error.message : '发送失败', definite(error)); }
     },
     outcome: async (read, sessionId, taskId, status) => {
       const events = await loadLarkTaskEvents({ getRecentEvents: (_id, limit) => read(limit) }, sessionId, taskId, 500);
