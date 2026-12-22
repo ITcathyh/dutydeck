@@ -98,6 +98,7 @@ export class LarkChatCommands {
   /** 卡片「重试」正在认领的任务（task.id）。 */
   private readonly retryInFlight = new Set<string>();
   private readonly privateTaskDashboardRefreshes = new Map<string, (isCurrent: () => boolean) => Promise<void>>();
+  private readonly taskAnswerSubmissions = new Set<string>();
 
   private queuePrivateTaskDashboard(appId: string, messageId: string, refresh: (isCurrent: () => boolean) => Promise<void>) {
     const key = `${appId}:${messageId}`;
@@ -737,6 +738,7 @@ export class LarkChatCommands {
       isDeferredTask: this.parts.core.isDeferredTask.bind(this.parts.core),
       pushTaskError: this.parts.core.pushTaskError.bind(this.parts.core),
       queuePrivateTaskDashboard: this.queuePrivateTaskDashboard.bind(this),
+      taskAnswerSubmissions: this.taskAnswerSubmissions,
       queuedSteerCapabilities: this.parts.runner.queuedSteerCapabilities.bind(this.parts.runner),
       refreshResultVerification: this.parts.cards.refreshResultVerification.bind(this.parts.cards),
       quotaResumeAction: this.parts.reconcile.quotaResume.action.bind(this.parts.reconcile.quotaResume),
