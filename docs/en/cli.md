@@ -359,6 +359,7 @@ Every key accepted by `dutydeck settings bot set <app-id> key=value ...` is list
 | `completionReactionOnly` | On completion only react to the triggering message instead of sending a result card; group settings can override | `false` |
 | `silentProgress` | Suppress intermediate progress and keep only the final result; group settings can override | `false` |
 | `adhdMode` | ADHD-friendly output; adds the matching output instructions to every Lark task | `false` |
+| `quotaAutoResume` | When a task stops on an exhausted quota or rate limit, schedule it to continue in the same session after recovery without waiting for the requester to press the button; this spends quota automatically | `false` |
 | `urgentEnabled` | Send an in-app urgent notice for approval or question cards left unhandled, which shows as a strong alert on the recipient's phone | `false` |
 | `urgentThresholdMs` | How long a card stays unhandled before the urgent notice, at least 60000; `null` restores the default | 10 minutes |
 | `urgentMaxPerHourPerChat` | Maximum urgent notices per group per hour; `null` restores the default | `3` |

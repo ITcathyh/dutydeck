@@ -415,7 +415,8 @@ export class LarkTurnContinuation {
           const events = runtimeTask.status === 'failed' ? await this.runtimeTaskEvents(mapping.sessionId, runtimeTask.id) : [];
           const cause = own ? await this.closeUnresolvedTurn(config, mapping.sessionId, runtimeTask.id)
             : await this.continueCause(appId, taskId, turn, saved.scope_id, runtimeTask.status, events) ?? {};
-          await this.submitContinuation(config, saved, operatorOpenId, context.messageId, `${taskId}:${turn}`, cause, mapping.sessionId);
+          await this.submitContinuation(config, saved, { operator: operatorOpenId, anchorMessageId: context.messageId, label, idempotencyKey: `continue_${taskId}:${turn}`,
+            materialPrompt: larkContinuePrompt(cause), sourceSessionId: mapping.sessionId });
         }
       } catch (error) {
         await this.decisions.compareAndSet(key, claim, JSON.stringify({ phase: 'failed', boot: this.state.relaunchBoot })).catch(() => undefined);
@@ -436,19 +437,23 @@ export class LarkTurnContinuation {
   /**
    * 代发一句「继续」并交给原会话：与结果卡续问同一条路（代发消息、预登记入站记录、handle），
    * 入站记录里预先写好接续说明（materialPrompt），Agent 不会再读话题上下文，也不会收到原请求。
+   * messageId 是已经代发过的那条消息（重启后接着提交时沿用）；onEcho 在登记入站记录之前调用，抛错就不再提交。
    */
-  private async submitContinuation(config: StoredLarkConfig, saved: PersistedLarkCardTask, operator: string, anchorMessageId: string, digest: string, cause: LarkContinueCause, sourceSessionId: string) {
+  async submitContinuation(config: StoredLarkConfig, saved: PersistedLarkCardTask, input: { operator: string; anchorMessageId: string; label: string; idempotencyKey: string;
+    materialPrompt: string; sourceSessionId: string; messageId?: string; onEcho?(messageId: string): Promise<void>; quotaResume?: LarkInboxRecord['quotaResume'] }) {
     const prompt = '继续';
-    const echo = await this.state.service.replyText({ messageId: anchorMessageId, ...(saved.thread_id ? { replyInThread: true } : {}),
-      text: `「${larkReplayLabels.continue_in_place}」${prompt}`, idempotencyKey: `continue_${digest}`.slice(0, 50) });
+    const messageId = input.messageId ?? (await this.state.service.replyText({ messageId: input.anchorMessageId, ...(saved.thread_id ? { replyInThread: true } : {}),
+      text: `「${input.label}」${prompt}`, idempotencyKey: input.idempotencyKey.slice(0, 50) })).messageId;
+    await input.onEcho?.(messageId);
     const event: LarkMessageEvent = {
-      messageId: echo.messageId, chatId: saved.chat_id, chatType: saved.chat_type ?? 'group',
+      messageId, chatId: saved.chat_id, chatType: saved.chat_type ?? 'group',
       ...(saved.thread_id ? { threadId: saved.thread_id } : {}), createTime: String(Date.now()),
-      messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${prompt}` }), senderOpenId: operator, senderType: 'user',
+      messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${prompt}` }), senderOpenId: input.operator, senderType: 'user',
       mentions: [{ key: '@_user_1', name: config.name?.trim() || 'Dutydeck', ...(this.state.botOpenId ? { openId: this.state.botOpenId } : {}), mentionedType: 'bot' }]
     };
-    if (!await this.parts.core.inbox.seed(config.appId, event, { prompt, scopeId: saved.scope_id!, resources: [], materialPrompt: larkContinuePrompt(cause) }, { lineage: { sessionId: sourceSessionId, relation: 'retry' } })) return;
-    void this.parts.intake.handle(event, config).catch(error => this.state.log.error({ error, messageId: event.messageId }, '在原对话继续失败'));
+    if (!await this.parts.core.inbox.seed(config.appId, event, { prompt, scopeId: saved.scope_id!, resources: [], materialPrompt: input.materialPrompt },
+      { lineage: { sessionId: input.sourceSessionId, relation: 'retry' }, ...(input.quotaResume ? { quotaResume: input.quotaResume } : {}) })) return;
+    void this.parts.intake.handle(event, config).catch(error => this.state.log.error({ error, messageId: event.messageId }, `${input.label}失败`));
   }
 
   /** 原会话时间线上的说明，Web 上能看到重投次数与原因。写不进去只留日志，不影响重投本身。 */

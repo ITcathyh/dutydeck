@@ -42,6 +42,8 @@ export interface LarkInboxRecord {
   fallbackFromSessionId?: string;
   quotaSwitch?: { status: 'accepted' | 'cancelled'; turn: number; taskId: string; attemptId: string };
   lineage?: { sessionId: string; relation: import('@dutydeck/shared').MatterRelation; review?: true | import('../session/fork.js').LarkForkReview };
+  /** 额度恢复后自动续跑的一轮：它接着哪个会话的哪一次失败。派发前据此确认会话没换、没有新输入。 */
+  quotaResume?: { sessionId: string; taskId: string; attemptId: string };
   request?: { prompt: string; scopeId: string; resources: LarkMessageResource[]; materialPrompt?: string; launchOptions?: LarkLaunchOptions };
   /** Local attachment directories retained until this inbox and its task settle. */
   resourceDirectories?: string[];
@@ -201,7 +203,7 @@ export class LarkTaskInbox {
    * boot 留空，handle 里的 claim 会像认领上个进程留下的记录一样认领它；进程在认领前退出时，
    * 重启后 recoverable 也会把它捞回来重放。返回 false 说明这条消息已经登记过。
    */
-  async seed(appId: string, event: LarkMessageEvent, request: NonNullable<LarkInboxRecord['request']>, target?: Pick<LarkInboxRecord, 'sessionId' | 'workflowRequestId' | 'lineage'>): Promise<boolean> {
+  async seed(appId: string, event: LarkMessageEvent, request: NonNullable<LarkInboxRecord['request']>, target?: Pick<LarkInboxRecord, 'sessionId' | 'workflowRequestId' | 'lineage' | 'quotaResume'>): Promise<boolean> {
     const record: LarkInboxRecord = { appId, event, boot: '', state: 'received', receivedAt: new Date().toISOString(), request, ...target };
     return this.store.compareAndSet!(prefix(appId) + event.messageId, undefined, JSON.stringify(record));
   }

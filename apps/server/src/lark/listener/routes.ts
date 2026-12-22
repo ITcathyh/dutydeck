@@ -75,6 +75,8 @@ export interface LarkRoutesOptions {
     integrationMode: 'legacy_unmanaged';
     authorize(boundary: 'listener' | 'session' | 'high_risk', action: PolicyAction): Promise<PolicyDecision>;
   };
+  /** 会话所用账号的窗口用量，用在 /status。 */
+  accountQuotas?: Pick<import('../../usage/accounts.js').AccountQuotas, 'forSession'>;
   /** Web 要求登录时由服务端注入，卡片「查看详情」据此改为私信一次性登录链接。 */
   loginLinks?: LoginLinkStore;
 }

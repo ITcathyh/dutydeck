@@ -4,7 +4,11 @@ import { createRuntimeStore } from 'acpx/runtime';
 import { inferAcpInsightClient } from '@dutydeck/acp-client/transcript-source';
 import { readCodexSessionUsage, readNativeTranscriptUsage, verifyTranscriptCheckpoint, realCwd, claudeProjectDirCandidates, claudeDataDir, codexHome, type NativeUsageSource } from '@dutydeck/pty-driver';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
-import { contextUsage, rateLimitWindow, taskExecutionSchemas, transcriptClientForAdapter, type RepositoryBundle, type SessionUsageSnapshot } from '@dutydeck/shared';
+import { contextUsage, rateLimitWindow, taskExecutionSchemas, transcriptClientForAdapter, type AgentConfig, type RepositoryBundle, type Session, type SessionUsageSnapshot } from '@dutydeck/shared';
+
+/** 会话的原生记录属于哪个客户端；认不出来返回空值。 */
+export const usageClientOf = (session: Pick<Session, 'protocol'>, agent: AgentConfig) =>
+  session.protocol === 'pty-cli' || !session.protocol && agent.protocol === 'pty-cli' ? transcriptClientForAdapter(agent.adapterId ?? agent.id) : inferAcpInsightClient(agent);
 
 /** Recover measurements beyond the UI event window, with each quota window independent. */
 export async function sessionUsageSnapshot(repos: RepositoryBundle, sessionId: string, serverEnv: NodeJS.ProcessEnv = process.env): Promise<SessionUsageSnapshot> {
@@ -27,7 +31,7 @@ export async function sessionUsageSnapshot(repos: RepositoryBundle, sessionId: s
   const session = await repos.sessions.get(sessionId);
   const agent = session ? await repos.agents.get(session.agentId) : undefined;
   if (!session || !agent) return snapshot;
-  const client = session.protocol === 'pty-cli' || !session.protocol && agent.protocol === 'pty-cli' ? transcriptClientForAdapter(agent.adapterId ?? agent.id) : inferAcpInsightClient(agent);
+  const client = usageClientOf(session, agent);
   if (client !== 'codex' && client !== 'claude') return snapshot;
   try {
     const env = childEnvironment(serverEnv, agent.env, ...(session.protocol === 'pty-cli' ? [{ stripClaude: true }] : []));

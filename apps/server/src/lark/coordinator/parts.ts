@@ -25,6 +25,7 @@ export function createCoordinatorParts(...args: ConstructorParameters<typeof Coo
   const cards: LarkCoordinatorCards = new LarkCoordinatorCards(state, {
     core,
     get intake() { return intake; },
+    get reconcile() { return reconcile; },
   });
   const reconcile: LarkCoordinatorRecovery = new LarkCoordinatorRecovery(state, {
     core,

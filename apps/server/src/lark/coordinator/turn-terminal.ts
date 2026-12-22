@@ -135,6 +135,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     // 本轮有没有改这个仓库：「使用这个验证命令」按钮和 git 状态行都只在改了的时候才有意义。
     const cardAdditions = await contributors.inspectResult(state);
     // 计划卡不给续问、定时这些结果操作：它们和批准共用这张卡做下一轮的锚点。
+    // 先登记再取按钮：结果卡上的自动继续按钮读的就是这条登记。
+    const quotaElements = state === 'failed' ? await parts.reconcile.quotaResume.resultElements(task, config, task.events) : [];
     const resultActions = planTask === undefined ? await parts.cards.resultActionCapabilities(task, config, state) : {};
     const continueCause = await parts.reconcile.continueCause(config.appId, task.id, currentTurn, task.scopeId, state, task.events);
     const resultElements = await contributors.resultElements(state, cardAdditions, cardContext.workspace);
@@ -145,6 +147,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       ...(explicit ? [] : task.steered ? [{ tag: 'markdown', element_id: 'steer_note', content: task.steerNote ?? steeringOutcomeText(task.steered) }] : renderLarkResultElements(delivery.verifiedOutput ? [delivery.verifiedOutput]
         // A stopped session cannot continue: this card drops the 「继续」 advice; the stored event is unchanged.
         : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, plan.resultOptions)),
+      ...quotaElements,
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...resultElements,
       ...plan.mentionElements];

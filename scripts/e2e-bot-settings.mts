@@ -134,7 +134,7 @@ async function configurationMatrix() {
     memoryEnabled: { value: true }, memoryAutoExtract: { value: false }, groupMemoryScope: { value: 'per-group' }, claudeAutoMemory: { value: 'off' }, memoryAgentId: { value: 'agent_two' }, memoryModel: { value: 'review-model' }, busyTriage: { value: true }, botLoopGuard: { value: true }, decisionAgentId: { value: 'agent_two' }, decisionModel: { value: 'review-model' }, responseAgentId: { value: 'agent_one' }, responseModel: { value: 'project-model' },
     replyPolishAgentId: { value: 'agent_two' }, replyPolishModel: { value: 'review-model' }, replyPolishEnabled: { value: true }, replyPolishTimeoutMs: { value: 120000 },
     leaderAgentId: { value: 'agent_two' }, workerAgentIds: { value: ['agent_one'] }, executionMode: { value: 'layered' }, leaderSkill: { value: ' leader-guide ', expected: 'leader-guide' },
-    structuredAskCards: { value: false }, groupCardMention: { value: false }, pushIntervalMs: { value: 1700 }, traceLimit: { value: 17 }, hideTraceOnComplete: { value: false }, compactTrace: { value: false }, showAgentName: { value: true }, completionReactionOnly: { value: true }, silentProgress: { value: true }, adhdMode: { value: true },
+    structuredAskCards: { value: false }, groupCardMention: { value: false }, pushIntervalMs: { value: 1700 }, traceLimit: { value: 17 }, hideTraceOnComplete: { value: false }, compactTrace: { value: false }, showAgentName: { value: true }, completionReactionOnly: { value: true }, silentProgress: { value: true }, adhdMode: { value: true }, quotaAutoResume: { value: true },
     urgentEnabled: { value: true }, urgentThresholdMs: { value: 120000 }, urgentMaxPerHourPerChat: { value: 2 }, notifyMentionAction: { value: false }, notifyMentionDone: { value: false }, notifyQuietHours: { value: '23:00-07:00' }, pinLongTasks: { value: true }, pinAfterMs: { value: 90000 },
     allowedUsers: { value: alice }, allowedUserNames: { value: ['Alice'], key: 'allowedUsers', expected: alice }, allowedEmails: { value: ['ALICE@EXAMPLE.TEST'], expected: ['alice@example.test'] }, allowedBots: { value: peer }, allowedBotNames: { value: ['Peer'], key: 'allowedBots', expected: peer }, peerBotsAllowed: { value: false },
     highRiskAllowedUsers: { value: bob }, highRiskAllowedUserNames: { value: ['Bob'], key: 'highRiskAllowedUsers', expected: bob }, highRiskAllowedEmails: { value: ['BOB@EXAMPLE.TEST'], expected: ['bob@example.test'] }, highRiskPattern: { value: 'DUTYDECK_RISK_CANARY' }, riskControlMode: { value: 'enforced' }
@@ -237,7 +237,7 @@ async function configurationMatrix() {
 async function browserChecks() {
   const { chromium, expect } = await import('@playwright/test');
   // Start the UI with ordinary defaults; all preceding matrix assertions remain recorded.
-  await set({ permissionMode: 'ask', defaultAgentId: 'codex', listening: false, riskControlMode: 'off', memoryEnabled: false, adhdMode: false, busyTriage: false });
+  await set({ permissionMode: 'ask', defaultAgentId: 'codex', listening: false, riskControlMode: 'off', memoryEnabled: false, adhdMode: false, quotaAutoResume: false, busyTriage: false });
   browser = await chromium.launch({ headless: true });
   context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   if (process.env.CI) await context.tracing.start({ screenshots: true, snapshots: true });
@@ -264,6 +264,7 @@ async function browserChecks() {
   await page.locator('#bot-p2p-mode').selectOption('chat');
   await page.getByLabel('触发表情', { exact: true }).fill('FISTBUMP');
   await page.getByRole('checkbox', { name: 'ADHD 友好输出', exact: true }).check();
+  await page.getByRole('checkbox', { name: '额度恢复后总是自动继续', exact: true }).check();
   await page.getByRole('checkbox', { name: '忙时先判断', exact: true }).check();
   await page.getByRole('checkbox', { name: '启用会话记忆', exact: true }).check();
   await page.getByLabel('群记忆范围', { exact: true }).selectOption('shared');
@@ -278,7 +279,7 @@ async function browserChecks() {
   await expect(page.getByLabel('触发表情', { exact: true })).toHaveValue('FISTBUMP');
   await saveToApi();
   const saved = await bot();
-  const expected = { roleTitle: '浏览器角色', roleScope: '浏览器负责范围', preInjectPrompt: '浏览器证据要求', workspace: harness!.workspaces[0], fallbackAgentId: 'codex-acp', fallbackModel: 'gpt-6.1-sol', p2pMode: 'chat', reactionTriggerEmoji: 'FISTBUMP', adhdMode: true, busyTriage: true, idleCompactEnabled: true, idleCompactHours: 72, memoryEnabled: true, groupMemoryScope: 'shared', claudeAutoMemory: 'inherit', memoryAgentId: 'agent_two', memoryModel: 'review-model' };
+  const expected = { roleTitle: '浏览器角色', roleScope: '浏览器负责范围', preInjectPrompt: '浏览器证据要求', workspace: harness!.workspaces[0], fallbackAgentId: 'codex-acp', fallbackModel: 'gpt-6.1-sol', p2pMode: 'chat', reactionTriggerEmoji: 'FISTBUMP', adhdMode: true, quotaAutoResume: true, busyTriage: true, idleCompactEnabled: true, idleCompactHours: 72, memoryEnabled: true, groupMemoryScope: 'shared', claudeAutoMemory: 'inherit', memoryAgentId: 'agent_two', memoryModel: 'review-model' };
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, saved[key]])), expected);
   passed('browser detail saves role, workspace, fallback, routing and presentation drafts through real HTTP');
 

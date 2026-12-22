@@ -467,6 +467,11 @@ export class DriverSupervisor {
       .finally(() => this.pendingApprovalRetirements.delete(id));
   }
 
+  /** 立即结束空闲的 Agent 进程，会话与原生上下文保留；调用方按执行资源核对是否真的退出。 */
+  releaseIdleDriver(id: string, driver: AgentDriver, stillIdle: () => boolean) {
+    return this.retireIdleDriver(id, driver, Date.now(), 0, stillIdle);
+  }
+
   private async retireIdleDriver(sessionId: string, driver: AgentDriver, at: number, timeout: number, stillIdle?: () => boolean) {
     // Native background work counts as running for the restart drain too; it may stay silent past the timeout.
     // A stop-blocked driver belongs to its background recheck.

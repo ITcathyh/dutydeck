@@ -88,6 +88,7 @@ export type LarkRuntimeReliability = {
   isRiskContinuation?(sessionId: string, taskId?: string): boolean;
   riskContinuationReady?(sessionId: string, approval?: { queued: boolean; expiresAt: number }): boolean | Promise<boolean>;
   inspectAgentQuiescence?(sessionId: string): 'idle' | 'busy' | 'unknown';
+  prepareQuotaResume?: import('@dutydeck/runtime').DutydeckRuntime['prepareQuotaResume'];
   settleIdleAttempt?(sessionId: string, input: { taskId: string; attemptId?: string; decisionId: string; outcome: 'unknown' | 'interrupted' | 'failed'; evidenceRefs: string[] },
     actor: { kind: 'installation_owner'; id: 'installation_owner' }): Promise<unknown>;
 };

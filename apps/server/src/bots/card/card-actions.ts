@@ -25,7 +25,7 @@ export type LarkCardElement = Record<string, any>;
  * 回调型操作。查看详情平时是直接打开 webUrl 的链接，不是回调；
  * 只有 Web 要求登录时才是回调 detail（服务端给管理员私信一次性登录链接）。
  */
-export type LarkCardActionName = 'cancel' | 'interrupt' | 'retry' | 'refresh' | 'verify' | 'use_verification_command' | 'run_in_new_session' | 'rerun_in_new_session' | 'continue_in_place' | 'replay_turn' | 'abandon_turn' | 'ask_plain' | 'ask_reply' | 'ask_detail' | 'schedule_daily' | 'detail'
+export type LarkCardActionName = 'cancel' | 'interrupt' | 'retry' | 'refresh' | 'verify' | 'use_verification_command' | 'run_in_new_session' | 'rerun_in_new_session' | 'continue_in_place' | 'quota_resume' | 'quota_resume_cancel' | 'replay_turn' | 'abandon_turn' | 'ask_plain' | 'ask_reply' | 'ask_detail' | 'schedule_daily' | 'detail'
   | 'resolve_retry' | 'resolve_completed' | 'resolve_failed'
   | 'steer_promote'
   | 'steer_inject';
@@ -73,6 +73,11 @@ export interface LarkCardCapabilities {
    * 以及排在结果未知那一轮后面的排队消息（先把那一轮记为结果未知，再让这条在原对话里继续）。缺省即不给按钮。
    */
   canContinueInPlace?: boolean;
+  /**
+   * 额度或限流失败的一轮：offered 给「额度恢复后自动继续」（throttle 是没说恢复时间的限流），scheduled 给「取消自动继续」。
+   * coordinator 按这一轮的登记置位，缺省即不给按钮。
+   */
+  quotaResume?: 'offered' | 'offered_throttle' | 'scheduled';
   /**
    * 结果未知提醒卡上的「重新执行」「标为已完成」「标为失败」：值是卡上展示的那次执行（attemptId）或插话（operationId），
    * 随按钮回调带回，换过一次执行之后旧卡不会作用到新的执行上。缺省即不给按钮。
@@ -143,6 +148,8 @@ const clockTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 export const larkRelaunchLabels = { run_in_new_session: '在新会话中执行', rerun_in_new_session: '在新会话中重新执行' } as const;
 /** 重启切断那一轮的两个按钮文案，task-recovery.ts 的说明引用同一份。 */
 export const larkReplayLabels = { continue_in_place: '在原对话继续', replay_turn: '重新执行', abandon_turn: '放弃' } as const;
+/** 额度失败结果卡的按钮文案，卡上说明与代发消息引用同一份。 */
+export const larkQuotaResumeLabels = { reset: '额度恢复后自动继续', throttle: '稍后自动继续', cancel: '取消自动继续' } as const;
 /** 结果未知提醒卡的三个按钮，与 Web 同一组文案（tasks/resolution.ts）。 */
 export const larkResolveLabels = { resolve_retry: unknownTaskActionLabels.retry, resolve_completed: unknownTaskActionLabels.completed, resolve_failed: unknownTaskActionLabels.failed } as const;
 const maxTargetLength = 256;
@@ -339,6 +346,27 @@ const larkCardActionDefinitions: readonly LarkCardActionDefinition[] = [
     primary: false,
     // 结果卡上的结论不变，只是在同一会话开下一轮，与续问同口径。
     readOnlyReceipt: true
+  },
+  {
+    action: 'quota_resume',
+    elementId: 'quota_resume_schedule',
+    label: larkQuotaResumeLabels.reset,
+    dynamicLabel: capabilities => capabilities.quotaResume === 'offered_throttle' ? larkQuotaResumeLabels.throttle : larkQuotaResumeLabels.reset,
+    buttonType: 'primary_text',
+    icon: 'time_outlined',
+    states: ['failed'],
+    capable: capabilities => capabilities.quotaResume === 'offered' || capabilities.quotaResume === 'offered_throttle',
+    primary: true
+  },
+  {
+    action: 'quota_resume_cancel',
+    elementId: 'quota_resume_cancel',
+    label: larkQuotaResumeLabels.cancel,
+    buttonType: 'text',
+    icon: 'close-small_outlined',
+    states: ['failed'],
+    capable: capabilities => capabilities.quotaResume === 'scheduled',
+    primary: true
   },
   {
     action: 'replay_turn',

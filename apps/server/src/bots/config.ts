@@ -475,6 +475,9 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
   if (input.adhdMode !== undefined && typeof input.adhdMode !== 'boolean') {
     throw new LarkServiceError('INVALID_LARK_CONFIG', 'ADHD 友好输出开关必须为布尔值。', 400);
   }
+  if (input.quotaAutoResume !== undefined && typeof input.quotaAutoResume !== 'boolean') {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', '额度恢复后总是自动继续的开关必须为布尔值。', 400);
+  }
   if (input.idleCompactHours !== undefined && (!Number.isSafeInteger(input.idleCompactHours) || input.idleCompactHours < 1)) {
     throw new LarkServiceError('INVALID_LARK_CONFIG', '空闲时长必须是至少 1 小时的整数。', 400);
   }

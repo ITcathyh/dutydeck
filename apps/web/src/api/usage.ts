@@ -1,4 +1,5 @@
 import type {
+  AccountQuota,
   SessionUsageSnapshot,
   UsageBackgroundBudget,
   UsageCap,
@@ -28,6 +29,7 @@ export type UsageCapInput = { scope: 'bot'; appId: string; monthlyCostUsd: numbe
 export const usageRequests = {
   usageReport: (query: UsageReportQuery) => json<UsageReport>(`/api/usage/report?${usageQuery(query)}`, { cache: 'no-store' }),
   usageTasks: (query: UsageReportQuery & { limit: number; offset: number }) => json<UsageTaskPage>(`/api/usage/tasks?${usageQuery(query)}`, { cache: 'no-store' }),
+  usageAccounts: () => json<{ accounts: AccountQuota[] }>('/api/usage/accounts', { cache: 'no-store' }),
   usageSummary: () => json<UsageSummary>('/api/usage/summary', { cache: 'no-store' }),
   setUsageCap: (body: UsageCapInput) => send<UsageCap>('PUT', '/api/usage/caps', body),
   deleteUsageCap: ({ scope, appId, chatId }: Pick<UsageCap, 'scope' | 'appId' | 'chatId'>) => json<{ deleted: boolean }>(`/api/usage/caps?${new URLSearchParams({ scope, appId, ...(chatId ? { chatId } : {}) })}`, { method: 'DELETE' }),

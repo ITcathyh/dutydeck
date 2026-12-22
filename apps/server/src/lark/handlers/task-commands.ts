@@ -127,7 +127,11 @@ export const handleCancel: ChatCommandHandler = async (ctx) => {
   }
   const cancelledText = `已取消你的 ${cancelled} 条排队`;
   if (!running && !liveTurn) {
-    if (cancelled) await replyCard('/cancel 已受理', `**${cancelledText}。**\n\n这些请求不会再执行。`);
+    // 已排期的自动继续只会出现在会话空闲的时候：有新任务它就已经作废了。
+    const resume = sessionId ? await ctx.cancelSessionQuotaResume(config, event, sessionId) : undefined;
+    if (resume?.cancelled) await replyCard('/cancel 已受理', `**已取消自动继续${cancelled ? `，并${cancelledText.slice(1)}` : ''}。**\n\n额度恢复后不会自动执行。需要时回复「继续」接着做。`);
+    else if (resume && !cancelled) await replyCard('/cancel 未执行', resume.reason!, { failed: true });
+    else if (cancelled) await replyCard('/cancel 已受理', `**${cancelledText}。**\n\n这些请求不会再执行。`);
     else if (ownQueued.length) await replyCard('/cancel 未执行', '**你的排队请求没能取消，可能已经开始执行。**\n\n发送 `/status` 查看最新状态。', { failed: true });
     else await replyCard('/cancel 未执行', '**当前没有正在执行的一轮，也没有你排队的请求。**\n\n发送新的请求即可开始一轮执行。', { failed: true });
     return 'handled';

@@ -11,12 +11,13 @@ import { LarkCardReconciliation } from './reconciliation.js';
 import { LarkTurnRelaunch } from './relaunch.js';
 import { LarkTurnContinuation } from './continuation.js';
 import { LarkUnknownTaskRecovery } from './unknown-task.js';
+import { LarkQuotaResume } from './quota-resume.js';
 
 export { larkHeldActionFailure } from './held-action.js';
 
 export interface ReconcileDependencies {
   cards: Pick<CoordinatorParts['cards'],
-    | 'capabilitiesForTask' | 'mutatePendingVerifications' | 'refreshResultFeedback' | 'refreshResultVerification'
+    | 'capabilitiesForTask' | 'continuesSession' | 'mutatePendingVerifications' | 'refreshResultFeedback' | 'refreshResultNote' | 'refreshResultVerification'
     | 'restoredCardTask' | 'resultActionCapabilities' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
     | 'applyReminderSettings' | 'authorizeFinalRelay' | 'currentAccess' | 'foreignActionConfirmed' | 'inbox'
@@ -32,6 +33,8 @@ export class LarkCoordinatorRecovery {
   private readonly relaunch: LarkTurnRelaunch;
   private readonly continuation: LarkTurnContinuation;
   private readonly unknownTask: LarkUnknownTaskRecovery;
+  /** 额度失败的任务到点接着跑。 */
+  readonly quotaResume: LarkQuotaResume;
 
   constructor(private readonly state: CoordinatorState, parts: ReconcileDependencies) {
     this.decisions = new TurnRecoveryDecisions(state.workflowOptions.store, state.cardMappings, state.log);
@@ -42,7 +45,8 @@ export class LarkCoordinatorRecovery {
       notifyUnknownTask: (...args) => this.unknownTask.notifyUnknownTask(...args),
       runtimeTaskEvents: (...args) => this.continuation.runtimeTaskEvents(...args),
       continueCause: (...args) => this.continuation.continueCause(...args),
-      performReconcile: (...args) => this.performReconcile(...args)
+      performReconcile: (...args) => this.performReconcile(...args),
+      quotaResume: () => this.quotaResume
     });
     this.relaunch = new LarkTurnRelaunch(state, parts, this.decisions, {
       cardActionGate: (...args) => this.continuation.cardActionGate(...args)
@@ -56,6 +60,11 @@ export class LarkCoordinatorRecovery {
     this.unknownTask = new LarkUnknownTaskRecovery(state, parts, this.decisions, {
       staleTurn: (...args) => this.continuation.staleTurn(...args),
       replaySafety: (...args) => this.continuation.replaySafety(...args),
+      scheduleReconcile: (...args) => this.reconciliation.scheduleReconcile(...args)
+    });
+    this.quotaResume = new LarkQuotaResume(state, parts, {
+      cardActionGate: (...args) => this.continuation.cardActionGate(...args),
+      submitContinuation: (...args) => this.continuation.submitContinuation(...args),
       scheduleReconcile: (...args) => this.reconciliation.scheduleReconcile(...args)
     });
   }

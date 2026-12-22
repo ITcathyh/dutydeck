@@ -69,7 +69,7 @@ export interface IntakeDependencies {
     | 'taskDisplayPrompt' | 'taskTitle' | 'workflows'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'cardTaskFor' | 'closeUnresolvedTurn' | 'continueInPlaceAction' | 'decisions' | 'interruptedTurnAction'
-    | 'recoverAutoVerifications' | 'relaunchCardAction' | 'restoreQueuedCardAction' | 'restoreVerifyCardAction'
+    | 'quotaResume' | 'recoverAutoVerifications' | 'relaunchCardAction' | 'restoreQueuedCardAction' | 'restoreVerifyCardAction'
     | 'runtimeTaskContinueCause' | 'scheduleReconcile' | 'unknownTaskAction' | 'unresolvedTurns'>;
   routing: Pick<CoordinatorParts['routing'],
     | 'closedScopeSessions' | 'findScopeSession' | 'forkReviewPlan' | 'newSessionHandoff' | 'pinSwitchedSession'

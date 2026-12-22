@@ -9,6 +9,8 @@ export interface NativeTokenUsage {
   inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; totalTokens?: number;
 }
 export interface SessionUsageSnapshot { context?: ContextUsage; nativeTokens?: NativeTokenUsage; rateLimits?: { fiveHour?: RateLimitWindow; sevenDay?: RateLimitWindow }; error?: string }
+/** 一个 Agent 账号的窗口用量。agents 是确定共用这个账号的 Agent；appId：这个机器人单独配置了凭据。windows 里没有的窗口就是没有数据。 */
+export interface AccountQuota { client?: 'codex' | 'claude'; appId?: string; agents: Array<{ id: string; name: string }>; windows: { fiveHour?: RateLimitWindow; sevenDay?: RateLimitWindow } }
 const nonnegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 export function contextUsage(used: unknown, size: unknown, observedAt: string): ContextUsage | undefined {
   return nonnegative(used) && Number.isSafeInteger(used) && Number.isFinite(Date.parse(observedAt)) ? { used, ...(nonnegative(size) && Number.isSafeInteger(size) && size > 0 ? { size } : {}), observedAt } : undefined;

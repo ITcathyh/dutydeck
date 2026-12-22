@@ -2,6 +2,7 @@
 
 > [← Back to README](../../README.en.md) · [All docs](../../README.en.md#docs) · [简体中文](../zh/upgrading.md)
 
+- **Result cards for quota failures have an added note and button.** When a Lark task fails on an exhausted quota or rate limit, the card says when it recovers and offers 「额度恢复后自动继续」 (continue after quota recovery). If nobody presses it, nothing runs automatically, as before. Once pressed, Dutydeck ends the idle Claude process of that session so Claude does not also continue on its own; the session and its context are kept. With no turn running, `/cancel` and `/stop` cancel a scheduled continuation. Cards sent before the upgrade are unchanged.
 - **Older approval and schedule cards.** If an old approval lacks verified operation details, reject it and ask the Agent to issue a fresh request. Old workspace rules stay in the management list and need to be authorized again through a new, complete approval card before they can match automatically. If an old schedule card lacks a confirmation version or the plan changed, review the current plan and confirm again. Existing disable controls still work.
 - **Plugins with a `/btw` command.** A new installation or update must use a different name. If an already active plugin conflicts in the current scope, `/btw` prompts you to rename it. Eligible existing plugins still accept `/plugin-name:btw` under their existing permissions. Rename and update the plugin to use the built-in progress query.
 

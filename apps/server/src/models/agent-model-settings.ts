@@ -125,6 +125,12 @@ export class AgentModelSettings {
       };
     }));
   }
+  /** resolve 会不会换上单独配置的凭据，以及它属于哪一级。 */
+  async ownCredential(agent: AgentConfig, appId?: string): Promise<'bot' | 'agent' | undefined> {
+    if (!isClaudeCode(agent)) return undefined;
+    if (appId && (await this.read(agent.id, appId)).referenceKey) return 'bot';
+    return (await this.read(agent.id)).referenceKey ? 'agent' : undefined;
+  }
   async resolve(agent: AgentConfig, appId?: string): Promise<AgentConfig> {
     if (!isClaudeCode(agent)) return agent;
     const scoped = appId ? await this.read(agent.id, appId) : undefined;

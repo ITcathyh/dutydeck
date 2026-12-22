@@ -1138,3 +1138,12 @@ it('keeps a stored bot readable when an old optional card link exceeds the new U
   const [config] = await readLarkConfigs(repository);
   expect(config).toMatchObject({ appId: 'cli_legacy', cardLinks: [] });
 });
+
+it('额度恢复后总是自动继续：旧配置按关闭处理，打开后落库，非布尔值拒绝', async () => {
+  const repository = seedBots([{ appId: 'cli_quota', appSecret: 'secret' }]);
+  expect(publicLarkConfig((await readLarkConfigs(repository))[0]!).quotaAutoResume).toBe(false);
+  await saveLarkConfig(repository, undefined, { originalAppId: 'cli_quota', quotaAutoResume: true });
+  await saveLarkConfig(repository, undefined, { originalAppId: 'cli_quota', preInjectPrompt: 'hi' });
+  expect((await readLarkConfigs(repository))[0]).toMatchObject({ quotaAutoResume: true, preInjectPrompt: 'hi' });
+  await expect(saveLarkConfig(repository, undefined, { originalAppId: 'cli_quota', quotaAutoResume: 'on' as unknown as boolean })).rejects.toMatchObject({ code: 'INVALID_LARK_CONFIG', statusCode: 400 });
+});

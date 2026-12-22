@@ -336,8 +336,8 @@ describe('settings CLI against the real bot routes', () => {
   it('changes bot settings with typed values and the current revision, like the dashboard', async () => {
     const { repos, run } = await botRuntime();
     const before = (await run('bot-show', { appId: 'cli_a' })).bot as { revision: number };
-    const result = await run('bot-set', { appId: 'cli_a', pairs: ['adhdMode=true', 'mentionPolicy=never', 'pinAfterMs=null', 'idleCompactHours=48', 'workerAgentIds=codex, claude-code', 'preInjectPrompt=先读 AGENTS.md'] });
-    expect(result.bot).toMatchObject({ appId: 'cli_a', revision: before.revision + 1, adhdMode: true, mentionPolicy: 'never', idleCompactHours: 48, workerAgentIds: ['codex', 'claude-code'], preInjectPrompt: '先读 AGENTS.md' });
+    const result = await run('bot-set', { appId: 'cli_a', pairs: ['adhdMode=true', 'quotaAutoResume=true', 'mentionPolicy=never', 'pinAfterMs=null', 'idleCompactHours=48', 'workerAgentIds=codex, claude-code', 'preInjectPrompt=先读 AGENTS.md'] });
+    expect(result.bot).toMatchObject({ appId: 'cli_a', revision: before.revision + 1, adhdMode: true, quotaAutoResume: true, mentionPolicy: 'never', idleCompactHours: 48, workerAgentIds: ['codex', 'claude-code'], preInjectPrompt: '先读 AGENTS.md' });
     expect(result.bot).not.toHaveProperty('appSecret');
     expect(await readLarkConfig(repos.config, 'cli_a')).toMatchObject({ appSecret: 'secret-a', adhdMode: true, mentionPolicy: 'never' });
     expect((await run('bot-list')).bots).toEqual([expect.objectContaining({ appId: 'cli_a', defaultAgentId: 'codex', listening: false })]);

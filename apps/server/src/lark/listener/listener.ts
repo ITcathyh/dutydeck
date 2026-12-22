@@ -215,6 +215,8 @@ interface LarkConnectionOptions {
     integrationMode: 'legacy_unmanaged';
     authorize(boundary: 'listener' | 'session' | 'high_risk', action: PolicyAction): Promise<PolicyDecision>;
   };
+  /** 会话所用账号的窗口用量，用在 /status。 */
+  accountQuotas?: Pick<import('../../usage/accounts.js').AccountQuotas, 'forSession'>;
   /** Web 要求登录时提供；卡片「查看详情」改为给管理员私信一次性登录链接。 */
   loginLinks?: LoginLinkStore;
   /** Agent 代发命令（dutydeck agent、dutydeck command）的登记表：监听启动后把本机器人的处理器登记进去。 */
@@ -333,7 +335,7 @@ export class LarkLongConnectionListener implements LarkListener {
       chatModeResolver,
       this.options.executionPolicy,
       this.options.groupManager,
-      { store: this.options.workflowStore, polishReply: this.options.polishReply, resourceRoot: this.options.resourceRoot, broker: this.options.relayBroker, automation: this.options.automation, workbench: this.options.workbench, memory: this.options.memory, participation: this.options.participation, usage: this.options.usage, loginLinks: this.options.loginLinks, saveBotConfig: this.options.saveBotConfig, scheduleRequests: this.options.scheduleRequests,
+      { store: this.options.workflowStore, polishReply: this.options.polishReply, resourceRoot: this.options.resourceRoot, broker: this.options.relayBroker, automation: this.options.automation, workbench: this.options.workbench, memory: this.options.memory, participation: this.options.participation, usage: this.options.usage, accountQuotas: this.options.accountQuotas, loginLinks: this.options.loginLinks, saveBotConfig: this.options.saveBotConfig, scheduleRequests: this.options.scheduleRequests,
         workspaceApprovals: this.options.workspaceApprovals, deferredCloseMs: this.options.deferredCloseMs },
     ) : undefined;
     this.coordinator = coordinator;
