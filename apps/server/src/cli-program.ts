@@ -11,7 +11,8 @@ import type { NativeSessionsCliInput } from './native-sessions/cli.js';
 import type { ScheduleCliAction, ScheduleCliInput, ScheduleRequestCliInput } from './automation/schedule-cli.js';
 import type { NodeCliInput, NodeManageAction } from './nodes/cli.js';
 import type { PullRequestCliAction, PullRequestCliInput } from './ci/pull-request-cli.js';
-import { pluginBindingFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './cli/settings-cli.js';
+import { followupChecks } from '@dutydeck/shared';
+import { pluginBindingFields, followupFields, agentFields, agentConfigFields, botFields, channelBotFields, fieldsHelp, groupFields, groupBindingFields, groupBindingCreateFields, type SettingsAction, type SettingsCliInput } from './cli/settings-cli.js';
 import { addLegacyAgentCommands, addLegacyScheduleRequest } from './agent-host/legacy-cli.js';
 import { addAgentCommands } from './agent-host/agent-cli.js';
 import { addSessionRelayCommands, type SessionRelayCliHandlers } from './relay/session-relay-cli.js';
@@ -851,10 +852,12 @@ Object values take the JSON shape printed by \`group show\`. agentOverride, work
 and reasoningOverride also accept inherit, clear or a plain value. roleChanges and accessOverride use
 principal ids from \`group members\`. scenarios takes {"<pack id>":{"enabled":true,"params":{...}}} or
 {"<pack id>":null}; params may list only the keys to change. Packs and their params are listed by \`group show\`.
-externalAccess overrides the bot's externalGroupAccess for this group. ruleChoices takes
+externalAccess overrides the bot's externalGroupAccess for this group. shareConclusions=allow lets other
+groups of the same bot look up conclusions of this group (off by default, never for external groups);
+inherit follows the name rule. ruleChoices takes
 {"<item>":"own|rule|auto"}: own ignores the name rule, rule ignores the group's own value, auto uses the
 group's value when it has one. Items: participation, instructions, maxProactivePerHour, maxDecisionsPerHour,
-colleagueInput, scenario:<pack id>. colleagueInput overrides the bot's colleagueInput for this group: direct
+colleagueInput, shareConclusions, scenario:<pack id>. colleagueInput overrides the bot's colleagueInput for this group: direct
 handles messages from other people as before while a task runs, adopt turns them into suggestions that only
 enter the task after its requester adopts them; inherit restores the rule or bot setting.
 alarm=<JSON> (the old flat alarm subscription) still works for one release and is converted to scenarios.alarm.`)
@@ -871,6 +874,23 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
     .action((appId, pattern, _options, command) => runSettings('group-rule-preview', command, { appId, pattern }));
   withTarget(groupSettings.command('rule-confirm <app-id> <rule-id>').description('Send the rule owner a new confirmation card for the scenario packs of a rule'))
     .action((appId, ruleId, _options, command) => runSettings('group-rule-confirm', command, { appId, ruleId }));
+
+  const followupSettings = settings.command('followup').description('Todo patrol of a group: a weekly check of a todo source, sent to the group and to each owner (dashboard: 群聊 → 待办巡检)');
+  withTarget(followupSettings.command('show <chat-id>').description('Print the patrol settings, its state, the last run and the todo sources available in this group')
+    .option('--app <app-id>', 'Bot to use when several bots share the group'))
+    .action((chatId, options, command) => runSettings('followup-show', command, { chatId, appId: options.app }));
+  withTarget(followupSettings.command('set <chat-id> <key=value...>').description('Create or change the patrol; keys not given keep their values')
+    .option('--app <app-id>', 'Bot to use when several bots share the group')
+    .option('--expected-revision <number>', 'Reject a concurrent edit; defaults to the revision just read'))
+    .addHelpText('after', `${fieldsHelp(followupFields)}
+A new patrol needs responsible=<open_id>, the administrator who receives the preview. Nothing else is sent and no todo
+is changed until that person clicks 「开始发到群里」 in Lark. Changing source, responsible, checks or owners returns to preview.
+source is local (this group's follow-ups) or <plugin>/<provider> from \`followup show\`. weekday is 1 (Monday) to 7, time is HH:MM.
+checks takes any of ${followupChecks.join(',')}. owners maps a person id or name in the source to an open_id: {"alice":"ou_..."}.`)
+    .action((chatId, pairs, options, command) => runSettings('followup-set', command, { chatId, pairs, appId: options.app, expectedRevision: options.expectedRevision }));
+  withTarget(followupSettings.command('preview <chat-id>').description('Send the responsible administrator a new preview; refused once the patrol has started')
+    .option('--app <app-id>', 'Bot to use when several bots share the group'))
+    .action((chatId, options, command) => runSettings('followup-preview', command, { chatId, appId: options.app }));
 
   const usageSettings = settings.command('usage').description('Usage summary and monthly usage caps (dashboard: 用量)');
   withTarget(usageSettings.command('show').description('Print usage of this month and week, and the caps with what each has used'))
@@ -894,6 +914,25 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
     .action((options, command) => runSettings('approval-rule-list', command, { appId: options.app, workspace: options.workspace }));
   withTarget(approvalRules.command('remove <rule-id>').description('Revoke a rule; the next matching command asks for approval again'))
     .action((ruleId, _options, command) => runSettings('approval-rule-remove', command, { ruleId }));
+  const roleProfiles = settings.command('role-profiles').description('Reusable permission profiles for bots (dashboard: 飞书 > 权限档案); bind one with settings bot set <app-id> roleProfileId=<id>');
+  withTarget(roleProfiles.command('list').description('List profiles, the bots and groups using them, and group bindings'))
+    .action((_options, command) => runSettings('role-profile-list', command));
+  withTarget(roleProfiles.command('set <profile-id> <key=value...>').description('Create or change a profile; unset abilities stay denied').addHelpText('after', `
+Keys:
+  name=<text>             Shown when an operation is blocked
+  tools=<list>            Any of read,edit,execute,network,subagent (replaces the list)
+  commands=<list>         Allowed programs and subcommands, e.g. "git log,git status"
+  writableDirs=<list>     Directories that may be written, relative to the workspace or absolute
+  namedTools=<list>       MCP tools, plugin tools (plugin/tool) and dutydeck:<command>; a trailing * matches a prefix`))
+    .action((profileId, pairs, _options, command) => runSettings('role-profile-set', command, { profileId, pairs }));
+  withTarget(roleProfiles.command('remove <profile-id>').description('Delete a profile that no bot or group uses'))
+    .action((profileId, _options, command) => runSettings('role-profile-remove', command, { profileId }));
+  withTarget(roleProfiles.command('bind-group <chat-id> <profile-id>').description('Narrow a bot in one group with a second profile; use none to remove it')
+    .requiredOption('--app <app-id>', 'Bot'))
+    .action((chatId, profileId, options, command) => runSettings('role-profile-bind-group', command, { chatId, profileId, appId: options.app }));
+  withTarget(roleProfiles.command('agents').description('Show which tool categories each Agent can block before execution')
+    .option('--workspace <path>', 'Also check the hook installed in this workspace'))
+    .action((options, command) => runSettings('role-profile-agents', command, { workspace: options.workspace }));
 
   const task = program.command('task').description('Open task commands for external programs');
   for (const action of ['list', 'read', 'send', 'interrupt', 'decide', 'archive'] as const) {

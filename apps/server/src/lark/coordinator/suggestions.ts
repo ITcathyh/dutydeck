@@ -20,7 +20,8 @@ import { sendTaskCard } from './core.js';
 import { clipCodePoints } from './queue-summary.js';
 import type { LarkCoordinatorRecovery, ReconcileDependencies } from './recovery.js';
 import type { CoordinatorState } from './state.js';
-import { adoptable, adoptAllDigest, mutateSuggestions, openSuggestions, readSuggestions, suggestionFits, suggestionId, suggestionTextLimit,
+import { larkVoiceResource, transcribeLarkVoice } from './voice.js';
+import { adoptable, adoptAllDigest, transcribing, mutateSuggestions, openSuggestions, readSuggestions, suggestionFits, suggestionId, suggestionTextLimit,
   type SuggestionItem, type SuggestionRecord, type SuggestionRun } from './suggestion-store.js';
 import { larkRecoveryNoticeExpired } from './turn-redispatch.js';
 
@@ -40,6 +41,8 @@ type Original = Pick<SuggestionItem, 'text' | 'digest' | 'blocked'> & { name?: s
 export class LarkSuggestions {
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly renderFailures = new Map<string, number>();
+  /** 正在转写的语音（消息编号）。放在记录的处理队列之外，不挡采纳按钮和发起人的其他消息。 */
+  private readonly voices = new Set<string>();
   constructor(private readonly state: CoordinatorState, private readonly parts: ReconcileDependencies,
     private readonly calls: Pick<LarkCoordinatorRecovery, 'cardTaskFor' | 'scheduleReconcile'>) {}
   private get store() { return this.state.workflowOptions.store; }
@@ -68,16 +71,18 @@ export class LarkSuggestions {
     await this.parts.core.inbox.update(inbox, { suggestion: { card: suggestionId(config.appId, sessionId, running.id, 1) } });
     const original = await this.readOriginal(config, event.messageId, 5_000).catch(async error => {
       this.state.log.warn({ error, messageId: event.messageId }, '读取建议的原消息失败，先按收到的内容显示，采纳时再核对');
-      return this.describe(config, { messageType: event.messageType, content: event.content, digest: messageBodyDigest({ messageType: event.messageType, rawContent: event.content }), mentions: event.mentions });
+      return this.describe(config, { messageType: event.messageType, content: event.content, digest: bodyDigest({ messageType: event.messageType, rawContent: event.content }), mentions: event.mentions });
     });
     if (original === 'recalled') {
       await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'colleague_suggestion', detail: '原消息已撤回' });
       return 'offered';
     }
     const name = original.name ?? await larkMemberName(this.state.service, config, event.chatId, event.senderOpenId);
+    // 开了语音转文字的语音先占一个位置，转好后换成文字；没开时按附件处理。
+    if (config.voiceTranscription === true && event.messageType === 'audio') original.blocked = 'transcribing';
     const link = original.blocked ? await this.state.service.getMessageLink(event.messageId).catch(() => undefined) : undefined;
     const item: SuggestionItem = { id: event.messageId, senderOpenId: event.senderOpenId, ...(name ? { name } : {}), text: original.text, digest: original.digest,
-      ...(input.addressed ? { addressed: true } : {}), ...(original.blocked ? { blocked: original.blocked } : {}), ...(link ? { link } : {}), state: 'pending' };
+      ...(input.addressed ? { addressed: true } : {}), ...(original.blocked ? { blocked: original.blocked } : {}), ...(link ? { link } : {}), ...(original.blocked === 'transcribing' ? { voice: event.content } : {}), state: 'pending' };
     const record = await this.append(config, { chatId: event.chatId, sessionId, taskId: running.id, requester, scopeId,
       place: { messageId: event.messageId, ...(event.threadId ? { threadId: event.threadId } : {}), ...(event.rootId ? { rootId: event.rootId } : {}) } }, item);
     await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'colleague_suggestion', suggestion: { card: record.id } });
@@ -126,7 +131,7 @@ export class LarkSuggestions {
       throw error;
     }
     if (message.deleted) return 'recalled';
-    const described = await this.describe(config, { messageType: message.messageType, content: bodyOf(message), digest: messageBodyDigest(message), mentions: this.mentionsOf(config, message) });
+    const described = await this.describe(config, { messageType: message.messageType, content: bodyOf(message), digest: bodyDigest(message), mentions: this.mentionsOf(config, message) });
     return { ...described, message, ...(message.sender.name?.trim() ? { name: message.sender.name.trim() } : {}) };
   }
   private mentionsOf(config: StoredLarkConfig, message: LarkChatMessage): LarkMessageEvent['mentions'] {
@@ -149,11 +154,11 @@ export class LarkSuggestions {
 
   private async refresh(config: StoredLarkConfig, id: string, shown: SuggestionItem, now: Original | 'recalled') {
     const link = now !== 'recalled' && now.blocked ? await this.state.service.getMessageLink(shown.id).catch(() => undefined) : undefined;
-    return mutateSuggestions(this.store, config.appId, id, current => current && current.items.some(item => item.id === shown.id && item.state === 'pending' && item.digest === shown.digest)
+    return mutateSuggestions(this.store, config.appId, id, current => current && current.items.some(item => item.id === shown.id && item.state === 'pending' && item.digest === shown.digest) && (now === 'recalled' || now.digest !== shown.digest)
       ? { ...current, items: current.items.map(item => {
         if (item.id !== shown.id) return item;
         if (now === 'recalled') return { ...item, state: 'recalled' as const };
-        const { blocked: _blocked, link: _link, ...rest } = item;
+        const { blocked: _blocked, link: _link, voice: _voice, ...rest } = item;
         return { ...rest, text: now.text, digest: now.digest, ...(now.blocked ? { blocked: now.blocked } : {}), ...(link ? { link } : {}) };
       }) } : undefined);
   }
@@ -255,12 +260,13 @@ export class LarkSuggestions {
       try {
         let record = await readSuggestions(this.store, config.appId, id);
         if (!record || this.state.stopped) return true;
+        for (const item of record.items) if (transcribing(item)) void this.transcribe(config, record, item);
         for (const run of record.runs) if (!run.submitted) await this.submit(config, record, run);
         record = await this.noteEnded(config, record);
         await this.render(config, record);
         record = await readSuggestions(this.store, config.appId, id);
         if (record?.ended?.notice === 'due') await this.notifyEnded(config, record);
-        await mutateSuggestions(this.store, config.appId, id, current => current && current.status === 'open' && current.ended?.notice === 'done' && current.renderedRevision === current.revision && current.runs.every(run => run.submitted)
+        await mutateSuggestions(this.store, config.appId, id, current => current && current.status === 'open' && current.ended?.notice === 'done' && current.renderedRevision === current.revision && current.runs.every(run => run.submitted) && !current.items.some(transcribing)
           ? { ...current, status: 'closed' } : undefined, true);
         this.renderFailures.delete(id);
         return true;
@@ -271,6 +277,33 @@ export class LarkSuggestions {
         return failures >= maxRenderFailures;
       }
     });
+  }
+
+  /** 把一条语音建议转成文字；转不出来就写明，不能一键采纳。结果只写进还没处理的那一条，重启后由对账重新转。 */
+  private async transcribe(config: StoredLarkConfig, record: SuggestionRecord, item: SuggestionItem) {
+    if (this.voices.has(item.id)) return;
+    this.voices.add(item.id);
+    try {
+      const event: LarkMessageEvent = { ...this.eventAt(record, item.senderOpenId), messageId: item.id, replyMessageId: undefined, messageType: 'audio', content: item.voice ?? '' };
+      const { prompt, resources } = await parsePrompt(event, this.state.botOpenId);
+      const effective = await this.resolved(config, record.chatId);
+      const resource = effective.voiceTranscription === true ? larkVoiceResource({ event, resources }) : undefined;
+      const outcome = resource && await transcribeLarkVoice(this.state, { event, config: effective, prompt, turn: 1, contextReadAbort: new AbortController() }, resource)
+        .catch(error => { this.state.log.warn({ error, messageId: item.id }, '转写语音建议失败'); return undefined; });
+      if (this.state.stopped) return;
+      const full = outcome && 'prompt' in outcome ? outcome.prompt : '';
+      const text = clipCodePoints(full, suggestionTextLimit);
+      const saved = await mutateSuggestions(this.store, record.appId, record.id, current => current && current.items.some(old => old.id === item.id && transcribing(old))
+        ? { ...current, items: current.items.map(old => {
+          if (old.id !== item.id) return old;
+          const { blocked: _blocked, voice: _voice, ...rest } = old;
+          return { ...rest, text, ...(!full ? { blocked: 'voice' as const } : text !== full ? { blocked: 'truncated' as const } : {}) };
+        }) } : undefined);
+      if (saved) await this.advance(config, record.id);
+    } catch (error) {
+      this.state.log.warn({ error, messageId: item.id }, '保存语音建议的文字失败，稍后重试');
+      this.calls.scheduleReconcile();
+    } finally { this.voices.delete(item.id); }
   }
 
   private async noteEnded(config: StoredLarkConfig, record: SuggestionRecord): Promise<SuggestionRecord> {
@@ -353,4 +386,11 @@ export class LarkSuggestions {
 }
 
 const sourceOf = (original: Original, mentions: LarkMessageEvent['mentions']) => ({ messageType: original.message!.messageType, content: bodyOf(original.message!), mentions });
+/** 语音按文件编号认，不看原始内容里的其他字段；语音不能编辑，只会撤回。 */
+function bodyDigest(message: { messageType: string; rawContent: string }) {
+  if (message.messageType !== 'audio') return messageBodyDigest(message);
+  let key: unknown;
+  try { key = (JSON.parse(message.rawContent) as { file_key?: unknown }).file_key; } catch { /* 读不懂时按整段内容认 */ }
+  return typeof key === 'string' ? jsonSha256(['audio', key]) : messageBodyDigest(message);
+}
 const bodyOf = (message: LarkChatMessage) => message.messageType === 'text' ? unwrapEditedTextContent(message.rawContent) : message.rawContent;

@@ -12,7 +12,7 @@ afterEach(() => { if (previous === undefined) delete process.env[FRESH_SCHEMA_TE
 
 // applied_at records when each migration ran, so it differs between any two databases.
 const comparable = (db: Database.Database) => {
-  const schema = captureSchema(db)!;
+  const schema = captureSchema(db);
   return { ...schema, rows: schema.rows.map(entry => entry.table === 'schema_migrations'
     ? { ...entry, values: entry.values.map(row => row.map((value, index) => entry.columns[index] === 'applied_at' ? typeof value : value)) }
     : entry) };
@@ -27,7 +27,7 @@ const migrated = (template: boolean) => {
 it('the test-only fresh schema template reproduces every object and seed row of the real migrations', () => {
   const real = migrated(false), copied = migrated(true), again = migrated(true);
   try {
-    expect(captureSchema(real)!.tables.length + captureSchema(real)!.statements.length).toBeGreaterThan(100);
+    expect(captureSchema(real).tables.length + captureSchema(real).statements.length).toBeGreaterThan(100);
     expect(comparable(copied)).toEqual(comparable(real));
     expect(comparable(again)).toEqual(comparable(real));
     expect(copied.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all()).toEqual(migrations.map(migration => migration.version));

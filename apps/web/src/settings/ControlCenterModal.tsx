@@ -6,6 +6,7 @@ import { PluginBindingsPanel } from './PluginBindingsPanel';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { AgentModelSettings } from '../agents/AgentModelSettings';
 import { CodexProfileSettings } from '../agents/CodexProfileSettings';
+import { RoleProfiles } from './RoleProfiles';
 import { WorkspaceApprovalRules } from './WorkspaceApprovalRules';
 import { supportsModelServiceSettings } from '../agents/agent-model-support';
 import type { LarkSetupTarget } from '../lib/app-route';
@@ -389,6 +390,7 @@ function LarkSection({ agents, legacyBots, larkListeningDisabled, larkBotsLoadin
         const ready = status.key === 'listening';
         return <Card key={bot.appId} as="article" padding="md"><div className="flex flex-wrap items-center gap-2"><MessageSquare size={15} className="text-action"/><h4 className="text-body font-semibold text-primary">{bot.name}</h4>{statePill(status.label, ready ? 'ready' : 'blocked')}</div><div className="mt-3 grid gap-2 text-caption sm:grid-cols-3"><div className="rounded-md bg-muted p-2 text-subtle">默认 Agent<br/><strong className="text-primary">{agent?.name || bot.defaultAgentId?.trim() || '未选择'}</strong></div><div className="rounded-md bg-muted p-2 text-subtle">工作区<br/><strong className="block truncate text-primary" title={bot.workspace}>{bot.workspace || '使用 Agent 默认目录'}</strong></div><div className="rounded-md bg-muted p-2 text-subtle">消息监听<br/><strong className="text-primary">{status.label}</strong></div></div><Button variant="secondary" className="mt-3" onClick={() => onOpenLarkSetup({ appId: bot.appId })}>{ready ? '管理设置' : '继续设置'}</Button></Card>;
       })}</div>}
+    {legacyBots.length > 0 && <RoleProfiles/>}
 
     {experimental && <details className="mt-6 rounded-lg border border-default bg-muted p-4">
       <summary className="cursor-pointer text-caption font-semibold text-secondary">迁移与高级草稿</summary>

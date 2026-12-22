@@ -142,7 +142,7 @@ export const toolGroups: Record<string, [string, string?]> = {
   'credential': ['Access external systems as the bot account or as the person who asked', credentialHelp],
   'settings': ['Show or propose common bot defaults and notification settings; changes need a bot admin confirmation'],
   'group': ['Read and send messages in the current Lark chat', groupToolsHelp(true, 'dutydeck agent')],
-  'history': ['Review earlier tasks of this chat'],
+  'history': ['Review earlier tasks of this chat and past conclusions of groups that share theirs'],
   'memory': ['Read and maintain the long-term memory of this chat', memoryToolsHelp('dutydeck agent')],
   'work': ['Arrange multi-Agent goals, waits and reusable workflows', `${workbenchHelp('dutydeck agent work')}\n${layeredWorkbenchHelp('dutydeck agent work')}`],
   'collaborate': ['Group follow-ups and ongoing mandates', collaborationHelp('dutydeck agent collaborate')],
@@ -462,6 +462,13 @@ export const toolTable: readonly AgentTool[] = [
       .option('--offset <units>', 'UTF-16 offset', integer(0))
       .option('--length <units>', 'Page length in UTF-16 units (1-8000)', integer(1, 8_000))
       .option('--cursor <cursor>', 'Continue a page; exclusive with field/offset/length') },
+  { name: 'history.recall', risk: 'read', need: toolNeeds.groupRead, method: 'GET', path: '/history-recall',
+    query: ([text], o) => ({ query: text, limit: o.limit }),
+    serve: (service, token, { query }) => untrusted('dutydeck:past-conclusions', service.recall(token, { query: query.query, limit: numberFrom(query.limit) })),
+    description: 'Search past conclusions of this group and of groups that share theirs',
+    examples: ["history recall '支付 超时'"],
+    configure: command => command.argument('<query>', 'Keywords, space separated')
+      .option('--limit <count>', 'Maximum conclusions (1-10)', integer(1, 10), 5) },
   { name: 'memory.list', risk: 'read', need: toolNeeds.memory, method: 'GET', path: '/memory',
     query: (_args, o) => ({ topic: o.topic }),
     description: 'List memories with their ids',
@@ -576,6 +583,11 @@ export const toolTable: readonly AgentTool[] = [
     description: 'Update a follow-up',
     examples: [`collaborate followup-update <编号> --json '{"expectedRevision":1,"progress":"新进展"}'`],
     configure: command => jsonOptions(command).argument('<id>', 'Follow-up id') },
+  { name: 'collaborate.propose-followups', risk: 'write-confirm', need: toolNeeds.collaboration, method: 'POST', path: '/collaboration/followups/propose',
+    body: collaborationInput,
+    description: 'At the end of a topic, list the follow-ups people promised but nobody recorded; each is written only after someone confirms it on the card',
+    examples: [`collaborate propose-followups --json '{"items":[{"title":"补上发布前检查","detail":"谁在什么情况下答应的","ownerOpenId":"ou_xxx","dueDate":"2026-01-09"}]}'`],
+    configure: command => jsonOptions(command) },
   { name: 'collaborate.mandate-create', risk: 'write-confirm', need: toolNeeds.collaboration, method: 'POST', path: '/collaboration/mandates',
     body: collaborationCreate,
     description: 'Propose an ongoing mandate; it is created after the user confirms on the card',
@@ -603,6 +615,7 @@ export function getTool(name: string) {
 // Existing HTTP operations with a separate legacy or plugin CLI, or no CLI.
 export const otherEndpoints = {
   riskStatus: { method: 'GET', path: '/risk/status', need: toolNeeds.humanRequest },
+  riskOperation: { method: 'POST', path: '/risk/operations', need: toolNeeds.humanRequest },
   command: { method: 'POST', path: '/commands', need: toolNeeds.humanRequest },
   collaborationSettings: { method: 'PATCH', path: '/collaboration/settings', need: toolNeeds.collaboration },
   collaborationReplay: { method: 'POST', path: '/collaboration/replay', need: toolNeeds.collaboration },

@@ -18,6 +18,8 @@ interface SessionPromptSources {
   projectMemory: Pick<ProjectMemoryService, 'prompt'>;
   scheduleResult: SessionAutomationService['resultContext'];
   herdr: Pick<HerdrSessions, 'prompt'>;
+  /** 权限档案与类别确认规则的说明；没有绑定时为空。 */
+  roleBoundary?(session: Session): Promise<string | undefined>;
 }
 
 function pluginTools(session: Session, sources: SessionPromptSources, active?: ActiveTaskContext): PromptContributor {
@@ -70,6 +72,10 @@ async function hostAdditions(sources: SessionPromptSources, session: Session, ve
       return capability.merged ? [capability.merged] : [];
     } },
     host(10, () => [hostRule('dutydeck:task-report', taskReportHint(sources.command))]),
+    host(15, async () => {
+      const content = launch ? undefined : await sources.roleBoundary?.(session);
+      return content ? [{ kind: 'dynamic_context', trustScope: 'host:role_boundary', content, suffix: '\n\n' }] : [];
+    }),
     host(20, async () => {
       const content = launch ? undefined : await sources.projectMemory.prompt(session);
       return content ? [{ kind: 'dynamic_context', trustScope: 'memory:data', content }] : [];

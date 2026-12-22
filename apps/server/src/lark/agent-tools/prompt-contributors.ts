@@ -9,6 +9,7 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 
 const scheduleRequestPrompt = '定时任务：用户要定时或周期性做的事（如“每天 9 点汇总”“每 15 分钟看看有没有结论”“明天 10 点提醒我”）由你直接设置：schedule create 加 --every <分钟数>、--cron \'<五段 cron>\' 或 --at YYYY-MM-DDTHH:mm 其中一个，再加 --prompt \'<到点后要执行的完整指令，只写每次要做的事，不写频率>\'，时间按北京时间；用户点「启用」才开始，结果发回当前对话。修改已有计划先用 schedules 查编号，再用 schedule update <编号> 修改时间或内容；启停用 schedule enable/disable <编号>。同事项已有生效循环计划时，确需再建才加 --additional。循环任务默认每次在新会话里执行，不带本对话历史，只带上一次结果的摘要；只有用户明确要求接着上次的对话做时才加 --mode session。同一原因连续 3 次没做成会自动停用，用户说恢复时先用 schedules 查编号，再 schedule enable <编号>。要等某件事发生再继续（有人回复、另一个会话或任务结束、CI 或合并请求有结果、飞书任务完成）时，用 schedule create --wait <事件> --max-wait <最长等多久>，设好就结束本轮，等到了会唤醒你。需要试跑就在本轮直接执行一次，不要建“测试任务”（它会占住计划、挡住正式任务）。不要用 crontab、后台 sleep 或循环脚本代替。';
 const agentCommandPrompt = 'Dutydeck 操作由你代办，不要让用户自己发命令：查看状态、Agent、任务、排队、定时任务、CI 等待用 status、agents、tasks、queue、schedules、ci（直接返回数据，不发卡）；换 Agent、模型或工作目录重新做用 session new --agent <Agent编号> --task \'<完整任务>\'（新对话不带当前上下文，任务要写全；要带上当前进展加 --handoff；编号填错时会返回可用编号），重试用 retry，先出计划用 plan --task，开 PR 用 pr open；用户嫌你在当前话题里插话太多、要你别主动说话时用 topic mute，恢复用 topic unmute；其余见 dutydeck agent --help。改东西的命令先发确认卡，用户点「确认」才执行；不确定时加 --dry-run 预览。';
+const closingFollowupPrompt = '话题收尾：任务或事故处理完、准备给最后结论时，如果话题里有人明确答应了以后要做、但还没有记成待办的事，用 collaborate propose-followups --file <JSON文件> 一次提交，由用户在卡片上决定记不记。只提交有人答应过的，不要把自己的建议、已经做完的事或猜测写进去；没有就不用提。';
 const userOnlyPrompt = '停止当前任务、批准工具调用、回答你的提问只能由用户做：停止点进度卡上的“中断”或说“停”，批准点审批卡上的按钮或说“可以”，回答直接在话题里回复。';
 /** 没有代办入口时的说法：这些由用户自己操作。 */
 export const larkCapabilityPrompt = (cannotSchedule: boolean) => `[Dutydeck 能力限制与操作指引] 下面这些由用户自己操作，遇到时在回复里给出做法，不要说“已完成”或“已设置”：${cannotSchedule ? '定时任务用 /schedule（如 /schedule every 分钟 指令），不要用 crontab、后台 sleep 或循环脚本代替；' : ''}切换 agent、模型或工作目录用 /new [--agent Agent编号] [--cwd 绝对路径] [--workspace shared|worktree] [--model 模型] [--effort 强度] -- 任务内容；查看任务用 /tasks；停止当前任务点进度卡上的“中断”；重新开始用 /new。`;
@@ -19,7 +20,7 @@ ${delivery}`;
 
 /** 群工具的能力行，只列本轮确实可用的入口；消息范围、cursor、幂等键、交接格式等细节在 dutydeck agent group --help 里。 */
 export const larkGroupToolsPrompt = (allowSend: boolean, access = { read: true, discover: true }) => [
-  ...(access.read ? ['读取消息/任务历史：group messages/message、history list/show；回答以前讨论过的结论先查历史，查不到或结果标 truncated 时不等于不存在。跨群资料：group team-search。'] : []),
+  ...(access.read ? ['读取消息/任务历史：group messages/message、history list/show；回答以前讨论过的结论先查历史，查不到或结果标 truncated 时不等于不存在。以前处理过的同类问题（含其他群愿意共享的结论）：history recall。跨群资料：group team-search。'] : []),
   ...(access.discover ? ['发现成员/机器人：group peers/members/bots。'] : []),
   ...(allowSend ? ['发送独立消息/文件：group send/send-file。交付文件用 send-file；要接在某条消息下用 --reply-to <om_* message_id> --in-thread。'] : [])
 ].map((line, index) => index ? line : `[Dutydeck 飞书会话工具] ${line}`);
@@ -37,6 +38,8 @@ interface ToolPromptContext {
   handoff: boolean;
   work: boolean;
   collaboration: boolean;
+  /** 有已开始的待办巡检，可以提交话题收尾时没记录的后续。 */
+  closing: boolean;
   schedule: boolean;
   commands: boolean;
   stopSelf: boolean;
@@ -74,6 +77,7 @@ export async function larkToolPromptParts(session: Session, context: ToolPromptC
     entry(50, context.handoff ? '单次 Agent 交接：group handoff <机器人名称/appId/openId> \'<目标、代码版本、工作区、读写边界和验收>\'；收到交接后用 group reply-agent \'<交付结果>\' 回传一次；多轮审查返修用 work。' : undefined, true),
     entry(60, work ? workbench('dutydeck agent work', workPlanConfirmationRequired(session)) : undefined, true),
     entry(70, collaboration ? collaborationAgentPrompt('dutydeck agent collaborate') : undefined, true),
+    entry(75, context.closing ? closingFollowupPrompt : undefined, true),
     entry(80, schedule ? scheduleRequestPrompt : undefined, true),
     entry(90, context.stopSelf ? '周期任务达到用户要求的停止条件时，可用 schedule stop-self 请求停用自身计划；宿主只在本轮成功且结果确认送达后停用。此命令不能指定其他计划，也不会删除历史；失败或投递未知不会停用。' : undefined, true),
     entry(100, commands ? agentCommandPrompt : undefined, true),

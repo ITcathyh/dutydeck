@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { editTargets, matchOperationRules, operationOf, roleBoundaryReason, toolCategory } from './role-boundary.mjs';
 
 /**
  * 凭据保护：非管理员发起的这一轮里，Agent 的工具调用要读取或改动凭据、Agent 会话记录时拒绝。
@@ -14,6 +15,7 @@ import { Worker } from 'node:worker_threads';
  * 是否生效看本轮的会话策略文件（runtime 每轮写入 <cwd>/.dutydeck/security/sessions/<会话>.json）：
  * 风险管控开启且发起人不在高危操作允许名单时才拦，管理员和未开风险管控的机器人不受影响。
  * 同一个 hook 也按本轮策略里的高危正则拦截，所以带着它启动的 Agent 开强制拦截不用再装工作区 Hook。
+ * 机器人绑定了权限档案或类别确认规则时（策略里的 boundary），不管发起人有没有授权都按它检查，见 role-boundary.mjs。
  * 规则按文本匹配，换写法（脚本里拼路径、编码后读取）能绕过，所以它只是其中一层；发往飞书的文本另有脱敏。
  */
 
@@ -256,6 +258,61 @@ export async function liveRiskApproval(policy) {
   } catch { return false; }
 }
 
+const integrityLabels = new Set(['Dutydeck 数据目录', 'Agent 拦截 Hook 配置']);
+/** 写入或用命令触碰本轮策略文件、拦截 Hook 配置：改掉它们就能关掉下面的检查。 */
+function integrityFinding(event) {
+  const rules = pathRules.filter(([label]) => integrityLabels.has(label));
+  const input = event?.tool_input ?? event?.toolInput ?? {}, home = process.env.HOME || homedir();
+  const kind = toolCategory(event);
+  if (kind === 'execute') return match(rules, normalize(strings(input.command ?? input.cmd).join(' '), home));
+  if (kind !== 'edit') return undefined;
+  const cwd = typeof event?.cwd === 'string' && event.cwd ? event.cwd : process.cwd();
+  return editTargets(event).filter(path => typeof path === 'string').map(path => match(rules, normalize(resolve(cwd, path.replace(/^~(?=\/|$)/, home)), home))).find(Boolean);
+}
+
+const operationTimeoutMs = 4_000;
+/** 请宿主核对这次类别操作：确认人已批准这一次就放行，否则由宿主发确认卡并给出说明。拿不到明确答复一律拒绝。 */
+async function operationDecision(boundary, operation, rule, event) {
+  const denied = reason => ({ reason: `「${rule.category.name}」需要指定的人确认：${reason}` });
+  const gate = boundary.gate;
+  if (!gate) return denied('当前任务不是由飞书里的人直接发起的，没有地方发确认卡。没有执行，请告诉用户在飞书里直接发起这一步。');
+  try {
+    const address = process.env.dutydeck_group_tools_url + '/risk/operations';
+    if (address !== gate.url) return denied('确认通道与当前会话不符。没有执行。');
+    const useId = event?.tool_use_id ?? event?.toolUseId;
+    const response = await fetch(address, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(operationTimeoutMs),
+      headers: { authorization: 'Bearer ' + process.env.dutydeck_group_tools_token, 'x-dutydeck-work-turn': gate.turn, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...operation, ...(typeof useId === 'string' && useId ? { useId } : {}) }) });
+    const result = await response.json();
+    if (response.ok && result?.decision === 'allow') return { approved: true };
+    // 规则刚被管理员改掉，这次操作不再属于任何类别：交还给原来的高危检查和逐项审批。
+    if (response.ok && result?.decision === 'unmatched') return {};
+    const reason = response.ok ? result?.reason : result?.error?.message;
+    return denied(typeof reason === 'string' && reason ? reason : '没有拿到批准。没有执行。');
+  } catch { return denied('确认通道没有及时答复。没有执行；可以稍后原样再试一次，仍不行就告诉用户。'); }
+}
+
+/**
+ * 权限档案和类别规则对这次工具调用的裁决。没有绑定时返回 undefined；
+ * reason 表示拒绝；approved 表示确认人批准了这一次，不必再过高危正则。
+ */
+export async function boundaryDecision(policy, event, root) {
+  const boundary = policy?.boundary;
+  if (!boundary) return undefined;
+  const integrity = integrityFinding(event);
+  if (integrity) return { reason: secretGuardReason(integrity) };
+  const reason = roleBoundaryReason(boundary, event, { root: resolve(root) });
+  if (reason) return { reason };
+  const operation = operationOf(event);
+  if (!operation || riskRequestInvocation(event, policy.requestPrefix)) return {};
+  const [rule, ...others] = matchOperationRules(boundary.rules, operation, boundary.host);
+  if (!rule) return {};
+  if (others.length && new Set([rule, ...others].map(item => item.category.id)).size > 1 && operation.kind === 'command' && /[;&|\n]/.test(operation.text)) {
+    return { reason: `这条命令同时涉及${[...new Set([rule, ...others].map(item => `「${item.category.name}」`))].join('、')}，要由不同的人确认。没有执行，请拆成几条命令分别执行。` };
+  }
+  return operationDecision(boundary, operation, rule, event);
+}
+
 /** 高危拦截的统一说明，接在拦截原因后面：不回显命令，只告诉 Agent 不要绕过、该找谁。 */
 const highRiskBlockedSuffix = '没有执行。不要重试同一命令或换写法绕过，请让有高危授权的人确认。';
 /** 高危正则没能跑完（超时、语法错误、隔离线程失败）时的说明：按拒绝处理，但不是权限问题，找授权人没用。 */
@@ -309,6 +366,8 @@ export function secretGuardHookCommand({ nodePath = process.execPath, policyRoot
   const target = `${sessions}/"$dutydeck_session_id".json`;
   const traverse = [
     '[ -z "$dutydeck_session_id" ] && exit 0;',
+    // 启动时就受权限档案或类别规则约束的会话：策略文件不见了也要交给 Node 拒绝，不走快放。
+    `[ -n "$dutydeck_role_boundary" ] && { ${runNode}; exit 0; };`,
     `[ "\${#dutydeck_session_id}" -gt 128 ] && { ${runNode}; };`,
     `case $dutydeck_session_id in *[!A-Za-z0-9_-]*) ${runNode} ;; esac;`,
     `dutydeck_guard_path=${target};`,
@@ -331,15 +390,19 @@ export function secretGuardHookCommand({ nodePath = process.execPath, policyRoot
   return `${traverse} ${runNode}`;
 }
 
-/** 本轮要拦时返回策略：风险管控开启（enabled）且发起人未获授权。文件不存在放行，其他读取或解析错误向上抛出。 */
+/**
+ * 本轮要拦时返回策略：风险管控开启（enabled）且发起人未获授权（guarded），或绑定了权限档案、类别规则（boundary）。
+ * 文件不存在放行；启动时就受档案约束的会话例外，按出错处理。其他读取或解析错误向上抛出。
+ */
 function activePolicy(root, sessionId) {
   if (!sessionId) return undefined;
   if (!safeSessionComponent(sessionId)) throw new Error('invalid Dutydeck session id');
   let raw;
   try { raw = readFileSync(policyFile(root, sessionId), 'utf8'); }
-  catch (error) { if (error?.code === 'ENOENT') return undefined; throw error; }
+  catch (error) { if (error?.code === 'ENOENT' && !process.env.dutydeck_role_boundary) return undefined; throw error; }
   const policy = JSON.parse(raw);
-  return policy?.enabled === true && policy.authorized === false ? policy : undefined;
+  const guarded = policy?.enabled === true && policy.authorized === false;
+  return guarded || policy?.boundary ? { ...policy, guarded } : undefined;
 }
 
 /** 本轮策略是否要求凭据守卫。读取或解析失败按需要保护处理。 */
@@ -387,9 +450,20 @@ async function runHook() {
     return;
   }
   if (!policy) return;
-  const finding = secretGuardFinding(event);
-  const reason = finding ? secretGuardReason(finding) : await highRiskReason(policy, event, root, process.env.dutydeck_session_id);
-  if (!reason) return;
+  const finding = policy.guarded ? secretGuardFinding(event) : undefined;
+  let reason = finding ? secretGuardReason(finding) : '', approved = false;
+  if (!reason && policy.boundary) {
+    try { ({ reason = '', approved = false } = await boundaryDecision(policy, event, root)); }
+    catch { reason = 'Dutydeck 权限检查出错，已拦截，没有执行。'; }
+  }
+  if (!reason && !approved && policy.guarded) reason = await highRiskReason(policy, event, root, process.env.dutydeck_session_id);
+  if (!reason) {
+    // 确认人已逐字批准这一次，不再让发起人在逐项审批里重复确认；完全信任下 CLI 本来就不问。
+    if (approved && typeof event?.permission_mode === 'string' && event.permission_mode !== 'bypassPermissions') {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: '指定的确认人已批准这一次操作' } }));
+    }
+    return;
+  }
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
 }
 

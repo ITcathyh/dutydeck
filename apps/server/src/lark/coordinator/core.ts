@@ -22,6 +22,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { LarkPinManager } from './pin-manager.js';
 import { larkReplyContext } from '../session/resolver.js';
 import { larkCardFollowUpTitle } from '../../bots/card/card-actions.js';
+import { categoryApprovers, permissionCategoryRule, roleBoundaryResultElements } from './category-approvers.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import { escapeLarkPromptEcho } from './queue-summary.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -132,7 +133,7 @@ export class LarkCoordinatorCore {
     });
     this.workflows = new LarkWorkflowInteractions(workflowOptions.store, runtime, service, workflowOptions.broker,
       (record, actor, action) => this.authorizeInteraction(record, actor, action),
-      { log: this.state.log, deferredCloseMs: workflowOptions.deferredCloseMs, approverCandidates: record => this.state.groupManager?.highRiskOpenIds(record.appId, record.event.chatId) ?? Promise.resolve([]),
+      { log: this.state.log, deferredCloseMs: workflowOptions.deferredCloseMs, approverCandidates: record => this.approverCandidates(record),
         onPlanDecision: record => this.parts.cards.submitPlanDecision(record),
         onConfirmation: record => this.parts.cards.submitConfirmation(record), confirmationAvailable: (record, checkAccess) => this.confirmationAvailable(record, checkAccess),
         ...(workflowOptions.workspaceApprovals ? { workspaceApprovals: workflowOptions.workspaceApprovals, authorizeWorkspaceRule: (record, actor) => this.authorizeWorkspaceRule(record, actor) } : {}) });
@@ -286,6 +287,24 @@ export class LarkCoordinatorCore {
       event: original.event, taskName: original.event.messageId.startsWith('confirmation_') ? saved.task_name : larkTaskTitle(saved.prompt, config.name) }, input,
       { prompt: saved.prompt, cwd: session.cwd, scopeId: saved.scope_id }, context.signal);
   }
+  /** 只在仅提示词约束时有内容；读取失败不影响结果卡。 */
+  async boundaryElements(sessionId: string | undefined) {
+    const session = sessionId && this.state.workflowOptions.roleBoundaries ? await this.state.runtime.getSession(sessionId).catch(() => undefined) : undefined;
+    return roleBoundaryResultElements(session && await this.state.workflowOptions.roleBoundaries!.summary(session).catch(() => undefined));
+  }
+
+  /** 逐项审批命中类别规则时，能批准的人改由规则决定。 */
+  private async permissionRule(record: LarkInteraction, config: StoredLarkConfig | undefined) {
+    if (record.kind !== 'permission' || !config?.approvalRules?.length) return undefined;
+    return permissionCategoryRule(config.approvalRules, (await this.state.runtime.getPendingPermissions?.(record.sessionId))?.find(item => item.id === record.nativeId));
+  }
+  private async approverCandidates(record: LarkInteraction) {
+    const config = await readLarkConfig(this.state.workflowOptions.store, record.appId);
+    const rule = await this.permissionRule(record, config);
+    if (config && rule) return [...(await categoryApprovers(this.state.groupManager, rule, config, record.event, record.event.senderOpenId)).keys()];
+    return this.state.groupManager?.highRiskOpenIds(record.appId, record.event.chatId) ?? [];
+  }
+
   async authorizeInteraction(record: LarkInteraction, actor: string, action: PolicyAction) {
     const config = await readLarkConfig(this.state.workflowOptions.store, record.appId);
     if (!config?.listening || !record.event.senderOpenId) return false;
@@ -306,6 +325,9 @@ export class LarkCoordinatorCore {
       return listed && this.currentAccess(config, saved.chat_id, record.event.chatType, actor, 'high_risk.execute', record.sessionId, actor);
     }
     if (!task || (record.kind === 'result' || record.kind === 'plan' ? task.status !== 'completed' : task.status !== 'running')) return false;
+    // 批准、本会话允许和本工作区允许都走 high_risk.execute；拒绝谁都可以按原来的权限点。
+    const rule = action === 'high_risk.execute' ? await this.permissionRule(record, config) : undefined;
+    if (rule) return (await categoryApprovers(this.state.groupManager, rule, config, record.event, saved.sender_open_id)).has(actor);
     return this.currentAccess(config, saved.chat_id, record.event.chatType, actor, action, record.sessionId, saved.sender_open_id);
   }
 

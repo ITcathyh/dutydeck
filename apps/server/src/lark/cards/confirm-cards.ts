@@ -70,10 +70,10 @@ export class LarkConfirmCards {
     this.handlers.set(kind, handler);
   }
 
-  async isPendingReply(appId: string, chatId: string, parentId: string): Promise<boolean> {
+  async isPendingReply(appId: string, chatId: string, parentId: string, assumeWhenTruncated = true): Promise<boolean> {
     const actions = await this.options.repository.listActions({ appId, chatId });
     // 历史窗口不完整时保守跳过引用消息的判定，不能把旧的待确认卡当普通补充。
-    return actions.truncated === true || actions.some(action => action.kind.startsWith('confirm.')
+    return assumeWhenTruncated && actions.truncated === true || actions.some(action => action.kind.startsWith('confirm.')
       && action.status === 'intent' && action.receipt === parentId);
   }
 

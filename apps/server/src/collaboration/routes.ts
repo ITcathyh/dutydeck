@@ -3,7 +3,7 @@ import { registerToolFamily } from '../agent-host/routes.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { type GroupScopeStatus, RuntimeError, isRecord, collaborationScopeSchema, parseLarkSourceId, updateCollaborationSettingsRequestSchema, updateFollowupInputSchema, updateCollaborationDutyRequestSchema, type UpdateCollaborationDutyRequest, type UpdateCollaborationSettingsRequest, type CollaborationScope, type ScenarioPreview, type ScenarioPreviewInput } from '@dutydeck/shared';
+import { type GroupScopeStatus, RuntimeError, isRecord, collaborationScopeSchema, parseLarkSourceId, updateCollaborationSettingsRequestSchema, updateFollowupInputSchema, proposeFollowupsSchema, updateCollaborationDutyRequestSchema, type FollowupCandidate, type UpdateCollaborationDutyRequest, type UpdateCollaborationSettingsRequest, type CollaborationScope, type ScenarioPreview, type ScenarioPreviewInput } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { CollaborationService } from './service.js';
 import type { CollaborationEvaluation } from './evaluation.js';
@@ -31,6 +31,8 @@ export interface CollaborationRouteOptions {
   scenarios?(scope: CollaborationScope): Promise<unknown[]>;
   /** 是不是外部群、命中哪条群名规则、每一项取自哪里，合进 GET 的结果。 */
   groupStatus?(scope: CollaborationScope): Promise<GroupScopeStatus | undefined>;
+  /** Agent 提交话题收尾时没记录的后续；由宿主发卡确认，见 followup/patrol.ts。 */
+  proposeFollowups?(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string; topic?: string }): Promise<unknown>;
   previewScenario?(scope: CollaborationScope, id: string, input: ScenarioPreviewInput): Promise<ScenarioPreview>;
 }
 const feedbackSchema = z.object({ correction: z.string().trim().min(1).max(4000), expectedAction: z.enum(['silent', 'reply', 'act']).optional() }).strict();
@@ -45,7 +47,7 @@ function parse<S extends z.ZodTypeAny>(schema: S, value: unknown): z.output<S> {
 
 export async function registerCollaborationRoutes(app: FastifyInstance, options: CollaborationRouteOptions) {
   const repo = options.service.repositories.collaboration;
-  type Context = { scope: CollaborationScope; actorId: string; taskId?: string; origin?: { threadRootMessageId?: string } };
+  type Context = { scope: CollaborationScope; actorId: string; taskId?: string; sessionId?: string; origin?: { threadRootMessageId?: string; threadId?: string } };
   const managementContext = async (request: FastifyRequest): Promise<Context> => {
     const actorId = await options.authorizeManagement(request);
     if (!actorId) throw new RuntimeError('COLLABORATION_FORBIDDEN', '需要群管理权限。', 403);
@@ -58,7 +60,7 @@ export async function registerCollaborationRoutes(app: FastifyInstance, options:
     const session = await options.runtime.getSession(sessionId);
     const binding = session && larkAgentSessionBinding(session);
     if (!binding || binding.chatType !== 'group' || parseLarkSourceId(session?.sourceId).scope[0] === 'collaboration') throw new RuntimeError('COLLABORATION_SCOPE_REQUIRED', '请在群内的当前指令中管理委托。', 403);
-    return { scope: { appId: binding.appId, chatId: binding.chatId }, actorId, taskId, origin: binding.threadRootMessageId ? { threadRootMessageId: binding.threadRootMessageId } : {} };
+    return { scope: { appId: binding.appId, chatId: binding.chatId }, actorId, taskId, sessionId, origin: binding.threadRootMessageId ? { threadRootMessageId: binding.threadRootMessageId } : binding.threadId ? { threadId: binding.threadId } : {} };
   };
   const createInput = (context: Context, body: unknown) => {
     const input = parse(z.object({ id: z.string().trim().min(1).max(128) }).passthrough(), body);
@@ -100,6 +102,12 @@ export async function registerCollaborationRoutes(app: FastifyInstance, options:
     'collaborate.followup-update': async (request: CollaborationRequest) => {
       const ctx = await context(request); const result = await options.service.updateFollowup(ctx.scope, ctx.actorId, request.params.id, { ...parse(updateFollowupInputSchema, request.body), provenance: ctx.taskId ? 'inferred' : 'confirmed' });
       await changed(ctx.scope); return result;
+    },
+    'collaborate.propose-followups': async (request: CollaborationRequest) => {
+      const ctx = await context(request); await options.service.require(ctx.scope, ctx.actorId, 'write');
+      if (!ctx.taskId || !ctx.sessionId || !options.proposeFollowups) throw new RuntimeError('FOLLOWUP_CLOSING_UNAVAILABLE', '当前不能提交收尾事项。', 409);
+      const topic = ctx.origin?.threadRootMessageId ?? ctx.origin?.threadId;
+      return options.proposeFollowups(ctx.scope, parse(proposeFollowupsSchema, request.body).items, { sessionId: ctx.sessionId, taskId: ctx.taskId, ...(ctx.origin?.threadRootMessageId ? { replyTo: ctx.origin.threadRootMessageId } : {}), ...(topic ? { topic } : {}) });
     },
     'collaborate.mandate-create': async (request: CollaborationRequest) => {
       const ctx = await context(request);

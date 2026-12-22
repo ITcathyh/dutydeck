@@ -6,7 +6,8 @@ import { parseCardLinks, readCardLinks } from './card-links.js';
 import { preparePromptVersions, type PromptSaveOrigin } from './prompt-versions.js';
 import { parseLarkEventHandlers, validateLarkEventConfiguration } from './event-handlers.js';
 import { parseCardActionForwarding } from './card-action-forwarding.js';
-import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, collaborationParticipationModes, colleagueInputModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
+import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, approvalRulesSchema, collaborationParticipationModes, colleagueInputModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, roleEnforcementModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
+import { operationPatternError } from '@dutydeck/shared/role-boundary';
 import { isAbsolute } from 'node:path';
 import { hostname, userInfo } from 'node:os';
 import { LarkServiceError } from './errors.js';
@@ -14,6 +15,23 @@ import { parseLarkQuietHours } from './notify-tier.js';
 import { isReceiptReactionEmoji } from './reaction-records.js';
 import { isLarkGroupMemoryScope } from '../memory/scope.js';
 import { larkMemoryEnabled } from '../memory/model.js';
+
+/** 职责边界的三项设置合并后的取值；保存前的检查和保存用同一份。 */
+export function roleBoundarySettings(input: Pick<SaveLarkConfigInput, 'roleProfileId' | 'roleProfileEnforcement' | 'approvalRules'>, current?: Pick<StoredLarkConfig, 'roleProfileId' | 'roleProfileEnforcement' | 'approvalRules'>) {
+  const mode = input.roleProfileEnforcement ?? current?.roleProfileEnforcement ?? 'strict';
+  if (!roleEnforcementModes.includes(mode)) throw new LarkServiceError('INVALID_LARK_CONFIG', 'roleProfileEnforcement 只能是 strict 或 prompt。', 400);
+  const parsed = approvalRulesSchema.safeParse(input.approvalRules ?? current?.approvalRules ?? []);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    throw new LarkServiceError('INVALID_APPROVAL_RULES', `确认规则不正确（${issue.path.join('.') || '整体'}）：${issue.message}`, 400);
+  }
+  for (const rule of parsed.data) for (const pattern of rule.commands) {
+    const problem = operationPatternError(pattern);
+    if (problem) throw new LarkServiceError('INVALID_APPROVAL_RULES', `确认规则「${rule.category.name}」里的命令「${pattern}」不能用：${problem}`, 400);
+  }
+  const roleProfileId = input.roleProfileId === undefined ? current?.roleProfileId : input.roleProfileId?.trim() || undefined;
+  return { roleProfileId, roleProfileEnforcement: mode, approvalRules: parsed.data };
+}
 
 export const isLarkClaudeAutoMemory = (value: unknown): value is LarkClaudeAutoMemory => value === 'inherit' || value === 'off';
 
@@ -298,7 +316,10 @@ function normalizeStoredConfig(parsed: Partial<StoredLarkConfig> & LegacyRiskCon
     highRiskAllowedUsers: normalizeAllowedUsers(parsed.highRiskAllowedUsers),
     highRiskAllowedEmails: normalizeEmails(parsed.highRiskAllowedEmails),
     highRiskPattern: parsed.highRiskPattern?.trim() || defaultHighRiskPattern,
-    riskControlMode: normalizeRiskControlMode(parsed)
+    riskControlMode: normalizeRiskControlMode(parsed),
+    ...(parsed.roleProfileId ? { roleProfileId: parsed.roleProfileId } : {}),
+    ...(parsed.roleProfileEnforcement === 'prompt' ? { roleProfileEnforcement: 'prompt' as const } : {}),
+    ...(parsed.approvalRules?.length ? { approvalRules: approvalRulesSchema.parse(parsed.approvalRules) } : {})
   };
   if (invalidFields.size) invalidLarkFields.set(config, invalidFields);
   return config;
@@ -389,7 +410,10 @@ export const publicLarkConfig = (config: StoredLarkConfig, activeAppIds: Readonl
   highRiskAllowedUsers: config.highRiskAllowedUsers,
   highRiskAllowedEmails: config.highRiskAllowedEmails,
   highRiskPattern: config.highRiskPattern,
-  riskControlMode: config.riskControlMode
+  riskControlMode: config.riskControlMode,
+  ...(config.roleProfileId ? { roleProfileId: config.roleProfileId } : {}),
+  roleProfileEnforcement: config.roleProfileEnforcement ?? 'strict',
+  approvalRules: config.approvalRules ?? []
 });
 
 export const publicLarkConfigs = (configs: StoredLarkConfig[], runtime: { activeAppIds?: readonly string[]; listeningDisabled?: boolean } = {}): PublicLarkConfigCollection => {
@@ -500,6 +524,9 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
   if (input.adhdMode !== undefined && typeof input.adhdMode !== 'boolean') {
     throw new LarkServiceError('INVALID_LARK_CONFIG', 'ADHD 友好输出开关必须为布尔值。', 400);
   }
+  if (input.voiceTranscription !== undefined && typeof input.voiceTranscription !== 'boolean') {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', '语音消息转文字的开关必须为布尔值。', 400);
+  }
   if (input.quotaAutoResume !== undefined && typeof input.quotaAutoResume !== 'boolean') {
     throw new LarkServiceError('INVALID_LARK_CONFIG', '额度恢复后总是自动继续的开关必须为布尔值。', 400);
   }
@@ -566,6 +593,7 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
   const highRiskAllowedEmails = input.highRiskAllowedEmails === undefined ? current?.highRiskAllowedEmails ?? [] : normalizeEmails(input.highRiskAllowedEmails);
   const highRiskPattern = input.highRiskPattern === undefined ? current?.highRiskPattern ?? defaultHighRiskPattern : input.highRiskPattern.trim() || defaultHighRiskPattern;
   const riskControlMode = resolveRiskControlModeInput(input, current?.riskControlMode);
+  const { roleProfileId, roleProfileEnforcement, approvalRules } = roleBoundarySettings(input, current);
   if (!appId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'App ID is required', 400);
   if (!appSecret) throw new LarkServiceError('INVALID_LARK_CONFIG', 'App Secret is required', 400);
   if (input.stage === 'agent' && !defaultAgentId) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Default Agent is required', 400);
@@ -639,7 +667,10 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
     highRiskAllowedUsers,
     highRiskAllowedEmails,
     highRiskPattern,
-    riskControlMode
+    riskControlMode,
+    ...(roleProfileId ? { roleProfileId } : {}),
+    ...(roleProfileEnforcement === 'prompt' ? { roleProfileEnforcement } : {}),
+    ...(approvalRules.length ? { approvalRules } : {})
   };
   if (index >= 0) configs[index] = config;
   else configs.push(config);

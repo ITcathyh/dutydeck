@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentModelSettingsApi, api, ApiError, type Agent, type LarkBotConfig, type LarkConfig, type ManagedGroup } from '../../api';
+import { roleProfilesApi, agentModelSettingsApi, api, ApiError, type Agent, type LarkBotConfig, type LarkConfig, type ManagedGroup } from '../../api';
 import { resetDrafts, useDraftStore } from '../draft-store';
 import { LarkConfigModal } from './LarkConfigModal';
 import { BotManagement } from './BotManagement';
@@ -1330,6 +1330,54 @@ describe('BotManagement 角色设置', () => {
       roleScope: '',
       preInjectPrompt: '给出确定的根因和影响'
     })));
+  });
+});
+describe('BotManagement 职责边界与确认人', () => {
+  const profile = { id: 'readonly', name: '只读', tools: { read: true, edit: false, execute: false, network: false, subagent: false }, commands: [], writableDirs: [], namedTools: [], revision: 1, updatedAt: '2026-12-22T00:00:00.000Z', usage: { bots: [], groups: [] } };
+
+  it('绑定档案、添加确认规则后随机器人配置保存，并提示拦不全的 Agent', async () => {
+    const user = userEvent.setup({ delay: null });
+    stubStandardQueries();
+    vi.spyOn(roleProfilesApi, 'list').mockResolvedValue({ profiles: [profile], groups: [] });
+    vi.spyOn(roleProfilesApi, 'agents').mockResolvedValue({ agents: [{ agentId: mockBot.defaultAgentId!, name: '默认 Agent', enforceable: ['edit', 'execute', 'named'], note: '其余拦不到。' }, { agentId: 'unrelated', name: '无关 Agent', enforceable: [], note: '' }] });
+    const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...mockBot, revision: 4 }], listeningDisabled: false });
+    renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
+    const select = await screen.findByLabelText('权限档案');
+    await screen.findByRole('option', { name: '只读' });
+    await user.selectOptions(select, 'readonly');
+    expect(await screen.findByText(/默认 Agent：拦不住读文件和搜索、联网、子 Agent。其余拦不到。/)).toBeTruthy();
+    expect(screen.queryByText(/无关 Agent/)).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Agent 做不到拦截时'), 'prompt');
+
+    await user.click(screen.getByRole('button', { name: '添加确认规则' }));
+    await user.type(screen.getByLabelText('类别名称'), '删除记录');
+    await user.type(screen.getByLabelText('类别编号'), 'delete-records');
+    await user.type(screen.getByLabelText('属于这一类的命令'), 'kubectl delete\n');
+    await user.type(screen.getByLabelText('确认人'), 'ou_owner 负责人\nou_backup');
+    await user.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      roleProfileId: 'readonly',
+      roleProfileEnforcement: 'prompt',
+      approvalRules: [{ id: 'delete-records', category: { id: 'delete-records', name: '删除记录' }, commands: ['kubectl delete'], tools: [],
+        approvers: { users: [{ openId: 'ou_owner', name: '负责人' }, { openId: 'ou_backup', name: '' }], roles: ['bot_admin'] },
+        allowSelfApproval: false, timeoutMinutes: 60, onTimeout: 'reject' }]
+    })));
+  });
+
+  it('打开已有规则不算修改，删除后可以保存成空列表', async () => {
+    const user = userEvent.setup({ delay: null });
+    stubStandardQueries();
+    vi.spyOn(roleProfilesApi, 'list').mockResolvedValue({ profiles: [], groups: [] });
+    vi.spyOn(roleProfilesApi, 'agents').mockResolvedValue({ agents: [] });
+    const bot: LarkBotConfig = { ...mockBot, approvalRules: [{ id: 'r1', category: { id: 'publish', name: '发布' }, commands: ['npm publish'], tools: [], approvers: { users: [], roles: ['bot_admin'] }, allowSelfApproval: true, timeoutMinutes: 5, onTimeout: 'approve' }] };
+    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [bot], listeningDisabled: false });
+    const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...bot, revision: 4, approvalRules: [] }], listeningDisabled: false });
+    renderWithClient(<BotManagement selectedAppId={mockBot.appId} onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
+    await screen.findByRole('group', { name: '发布' });
+    expect(screen.queryByText(/有未保存的修改/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: '删除 发布' }));
+    await user.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ approvalRules: [] })));
   });
 });
 it('edits a custom Claude agent gateway for an existing bot and saves its model as the bot default', async () => {

@@ -10,6 +10,7 @@ import { GroupList } from './GroupList';
 import { MasterDetailLayout } from '../MasterDetailLayout';
 import { useTextFilter } from '../useTextFilter';
 import { GroupScopeCard } from './GroupScopeCard';
+import { FollowupPatrolCard } from './FollowupPatrolCard';
 import { GroupBotEditor } from './GroupBotEditor';
 import { effectiveText } from './group-draft';
 import type { Agent, ManagedGroup, ManagedGroupBot } from '../../api';
@@ -258,6 +259,8 @@ export function GroupManagement({
           </Card>
 
           {activeBotEntry && <GroupScopeCard key={`${activeBotEntry.appId}:${activeGroup.chatId}`} entry={activeBotEntry} chatId={activeGroup.chatId} botConfig={botConfig} />}
+
+          {activeBotEntry && <FollowupPatrolCard key={`followup:${activeBotEntry.appId}:${activeGroup.chatId}`} appId={activeBotEntry.appId} chatId={activeGroup.chatId} />}
 
           {/* 群内具体 Bot 的详细配置编辑器 */}
           {activeBotEntry && currentDraft && (

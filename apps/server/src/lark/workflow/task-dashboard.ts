@@ -1,6 +1,9 @@
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { deferredQuestionLabels, taskReportAttentionText, type TaskReport, isSupersededMatterSession, inboxKindLabels, type InboxItemKind } from '@dutydeck/shared';
-import { escapeCardInline, markdownElement } from '../../bots/card/card-elements.js';
+import { countCardComponents, escapeCardInline, markdownElement } from '../../bots/card/card-elements.js';
+import { buildLarkCard, larkCardRequestBytes, larkCardSafeLimits } from '../cards/layout.js';
+import { structuredCardBudgetHeadroomBytes } from './ask-cards.js';
+import { taskAnswerElements, type TaskAnswerField } from './task-answers.js';
 
 export interface LarkTaskDashboardPendingApproval {
   /** 供已授权的 Agent 只读查询使用。 */
@@ -55,6 +58,8 @@ export interface LarkTaskDashboardDecision {
   linkLabel?: string;
   /** 回到原会话的链接；没有就写「请在原会话处理」。 */
   url?: string;
+  /** 私聊「待我处理」里能直接作答的提问。审批类永远不带。 */
+  answer?: TaskAnswerField;
 }
 
 export interface LarkTaskDashboardResult {
@@ -343,42 +348,85 @@ function viewTabs(view: LarkTaskDashboardView) {
   };
 }
 
+const fitsOneCard = (elements: Array<Record<string, any>>) => {
+  const card = buildLarkCard({ state: 'completed', readOnly: true, taskName: '任务导航' });
+  card.body.elements.push(...elements);
+  return larkCardRequestBytes(card) <= larkCardSafeLimits.bytes - structuredCardBudgetHeadroomBytes
+    && countCardComponents(card) <= larkCardSafeLimits.components;
+};
+
 export function buildPendingLarkTaskDashboard(
-  decisions: LarkTaskDashboardDecision[], page: number, { partial, undelivered, openRequest }: {
+  decisions: LarkTaskDashboardDecision[], page: number, { partial, undelivered, openRequest, results }: {
     partial?: boolean; undelivered?: boolean; openRequest?: string;
+    /** 上一次批量作答逐条的结果。 */
+    results?: string;
   }
 ): LarkTaskDashboardResult {
-  const totalPages = Math.max(1, Math.ceil(decisions.length / MAX_DECISION_ROWS));
   const openIndex = openRequest === undefined ? -1 : decisions.findIndex(decision => decision.requestId === openRequest);
-  const currentPage = openIndex < 0 ? Math.min(totalPages, validPage(page)) : Math.floor(openIndex / MAX_DECISION_ROWS) + 1;
-  const elements: Array<Record<string, any>> = [
-    viewTabs('pending'),
-    markdownElement('task_dashboard_pending', decisions.length
-      ? `**待我处理** · 第 ${currentPage}/${totalPages} 页 · 已找到 ${decisions.length} 项`
-      : partial || undelivered ? '**待我处理**' : '暂无待你处理的请求。'),
-    ...(partial ? [markdownElement('task_dashboard_partial', '部分来源暂不可读，请稍后刷新。')] : []),
-    ...(undelivered ? [markdownElement('task_dashboard_undelivered', '部分请求尚未完整送达，暂不能作答。')] : [])
-  ];
-  const pageDecisions = decisions.slice((currentPage - 1) * MAX_DECISION_ROWS, currentPage * MAX_DECISION_ROWS);
-  pageDecisions.forEach((decision, index) => {
-    const url = validAppLink(decision.url);
-    const opened = openRequest !== undefined && openRequest === decision.requestId;
-    const summary = [
-      `${inboxKindLabels[decision.kind]} · ${escapeCardInline(compactText(decision.title, MAX_TITLE_CHARS, '未命名任务'))}`,
-      [decision.source && escapeCardInline(compactText(decision.source, MAX_TITLE_CHARS, '')),
-        decision.waitingMs === undefined ? undefined : `已等待 ${waitingText(decision.waitingMs)}`].filter(Boolean).join(' · '),
-      opened ? url && decision.linkLabel ? `[${decision.linkLabel}](${url})` : '原请求位置暂不可用，请在原会话处理。' : undefined
-    ].filter(Boolean).join('\n');
-    elements.push(markdownElement(`task_dashboard_decision_${index}`, summary));
-    if (!opened && decision.requestId) elements.push(dashboardButton('定位原请求', {
-      dutydeck_task_dashboard: 'open', view: 'pending', page: currentPage, request_id: decision.requestId
-    }));
+  const locateButton = (decision: LarkTaskDashboardDecision, currentPage: number, label: string) => dashboardButton(label, {
+    dutydeck_task_dashboard: 'open', view: 'pending', page: currentPage, request_id: decision.requestId!
   });
-  if (openRequest && openIndex < 0) {
-    elements.push(markdownElement('task_dashboard_unavailable', '该请求已处理、过期或当前不可查看。'));
+  const render = (pageDecisions: LarkTaskDashboardDecision[], currentPage: number, totalPages: number) => {
+    const elements: Array<Record<string, any>> = [
+      viewTabs('pending'),
+      ...(results ? [markdownElement('task_dashboard_results', results)] : []),
+      markdownElement('task_dashboard_pending', decisions.length
+        ? `**待我处理** · 第 ${currentPage}/${totalPages} 页 · 已找到 ${decisions.length} 项`
+        : partial || undelivered ? '**待我处理**' : '暂无待你处理的请求。'),
+      ...(partial ? [markdownElement('task_dashboard_partial', '部分来源暂不可读，请稍后刷新。')] : []),
+      ...(undelivered ? [markdownElement('task_dashboard_undelivered', '部分请求尚未完整送达，暂不能作答。')] : [])
+    ];
+    const summaryOf = (decision: LarkTaskDashboardDecision, number?: number) => {
+      const url = validAppLink(decision.url);
+      const opened = openRequest !== undefined && openRequest === decision.requestId;
+      return [
+        `${number ? `**${number}.** ` : ''}${inboxKindLabels[decision.kind]} · ${escapeCardInline(compactText(decision.title, MAX_TITLE_CHARS, '未命名任务'))}`,
+        [decision.source && escapeCardInline(compactText(decision.source, MAX_TITLE_CHARS, '')),
+          decision.waitingMs === undefined ? undefined : `已等待 ${waitingText(decision.waitingMs)}`].filter(Boolean).join(' · '),
+        opened ? url && decision.linkLabel ? `[${decision.linkLabel}](${url})` : '原请求位置暂不可用，请在原会话处理。' : undefined
+      ].filter(Boolean).join('\n');
+    };
+    const answerable = pageDecisions.filter(decision => decision.answer && decision.requestId);
+    if (answerable.length) {
+      elements.push({
+        tag: 'form', element_id: 'task_answer_form', name: 'task_answer_form', direction: 'vertical', vertical_spacing: '8px', margin: '0px',
+        elements: [
+          ...answerable.flatMap((decision, index) => [
+            { tag: 'markdown', content: summaryOf(decision, index + 1) },
+            ...taskAnswerElements(decision.requestId!, decision.answer!)
+          ]),
+          { tag: 'button', type: 'primary', text: { tag: 'plain_text', content: '提交已填写的回答' }, form_action_type: 'submit',
+            behaviors: [{ type: 'callback', value: { dutydeck_task_dashboard: 'answer', view: 'pending', page: currentPage,
+              items: answerable.map((decision, index) => ({ id: decision.requestId!, generation: decision.answer!.generation, number: index + 1 })) } }] }
+        ]
+      }, markdownElement('task_answer_notice', '只提交填了内容的题，没填的原样保留。翻页、刷新、切换标签或点定位按钮会清掉已填但还没提交的内容，请先提交。'), {
+        tag: 'column_set', element_id: 'task_answer_locate', flex_mode: 'flow',
+        columns: answerable.flatMap((decision, index) => openRequest === decision.requestId ? []
+          : [{ tag: 'column', width: 'auto', elements: [locateButton(decision, currentPage, `定位第 ${index + 1} 条原请求`)] }])
+      });
+    }
+    pageDecisions.filter(decision => !answerable.includes(decision)).forEach((decision, index) => {
+      elements.push(markdownElement(`task_dashboard_decision_${index}`, [summaryOf(decision),
+        decision.kind === 'question' ? '这条请到原卡回答。' : undefined].filter(Boolean).join('\n')));
+      if (openRequest !== decision.requestId && decision.requestId) elements.push(locateButton(decision, currentPage, '定位原请求'));
+    });
+    if (openRequest && openIndex < 0) {
+      elements.push(markdownElement('task_dashboard_unavailable', '该请求已处理、过期或当前不可查看。'));
+    }
+    elements.push(navigation(currentPage, totalPages, 'pending'));
+    return elements;
+  };
+  // 每页最多 5 项；带表单的题比一行摘要大得多，装不下就另起一页，单独一页也装不下的改为去原卡回答。
+  const pages: LarkTaskDashboardDecision[][] = [[]];
+  for (const decision of decisions) {
+    let current = pages.at(-1)!;
+    if (current.length === MAX_DECISION_ROWS || current.length && !fitsOneCard(render([...current, decision], 999, 999))) pages.push(current = []);
+    current.push(decision.answer && !current.length && !fitsOneCard(render([decision], 999, 999)) ? { ...decision, answer: undefined } : decision);
   }
-  elements.push(navigation(currentPage, totalPages, 'pending'));
-  return { elements, page: currentPage, totalPages };
+  const totalPages = pages.length;
+  const currentPage = openIndex < 0 ? Math.min(totalPages, validPage(page))
+    : pages.findIndex(rows => rows.some(decision => decision.requestId === openRequest)) + 1;
+  return { elements: render(pages[currentPage - 1]!, currentPage, totalPages), page: currentPage, totalPages };
 }
 
 export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkTaskDashboardEntry[] {
@@ -460,6 +508,9 @@ export function buildLarkTaskDashboard(
       sharedAgent && `Agent：${escapeCardInline(sharedAgent)}`]
       .filter(Boolean).join(' · ')
   ), ...decisionBlock];
+  const waitingAnswers = privateChat ? 0 : ordered.filter(item => item.entry.status === 'waiting_for_answer').length;
+  if (waitingAnswers) elements.push(markdownElement('task_dashboard_answer_hint',
+    `有 ${waitingAnswers} 项在等回答。群里的列表大家都能看到，这里不能作答：从任务右侧菜单返回原会话，或私聊机器人发送 \`/tasks\`，在「待我处理」里回答自己发起的提问。`));
   let lastGroup: DashboardGroup | undefined;
   pageEntries.forEach((item, index) => {
     if (item.group !== lastGroup) {

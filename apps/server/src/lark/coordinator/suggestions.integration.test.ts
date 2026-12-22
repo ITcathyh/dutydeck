@@ -4,6 +4,11 @@ import { atBot, colleagueHarness, message, type ColleagueHarness } from './colle
 import { suggestionTextLimit } from './suggestion-store.js';
 import { larkRequestAuthor } from '../inbox/task-inbox.js';
 import { LarkServiceError } from '../api/client.js';
+import { approvalRuleSchema } from '@dutydeck/shared';
+import { explicitFinalContext } from '../delivery/explicit-final.js';
+
+// 只替换 ffmpeg 转码；下载、识别、准入和卡片都走真实代码。
+vi.mock('../../platform/audio-transcode.js', async original => ({ ...await original<typeof import('../../platform/audio-transcode.js')>(), transcodeToPcm16k: vi.fn(async () => Buffer.alloc(32_000)) }));
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -242,6 +247,146 @@ describe('绑定当时显示的原文', () => {
     expect(h.service.reply.mock.calls.filter(([input]) => input.taskName === '同事的建议')).toHaveLength(2);
     expect((await h.suggestions()).map(record => record.items.length).sort()).toEqual([1, 8]);
     expect(await h.click(button(h, '采纳'), 'ou_alice')).toMatchObject({ type: 'success' });
+  });
+});
+
+describe('语音', () => {
+  const voice = (id: string, sender = 'ou_bob') => message(id, '', sender, { messageType: 'audio', content: JSON.stringify({ file_key: `file_${id}`, duration: 3000 }) });
+  const text = (h: ColleagueHarness) => h.textOf(h.suggestionCards().at(-1));
+
+  it('列出转写后的文字，发起人可以采纳；原消息还是那段语音，不算内容变了', async () => {
+    const send = steer();
+    const h = await start({ steer: send, config: { voiceTranscription: true } });
+    await h.say(voice('om_v'));
+    // 接口读回来的语音内容字段顺序和多出的字段可能与事件不同。
+    h.originals.get('om_v').rawContent = JSON.stringify({ duration: 3000, file_key: 'file_om_v', extra: 1 });
+    await vi.waitFor(() => expect(text(h)).toContain('（语音转写）把超时改成 5 秒。'));
+    expect(h.service.downloadMessageResource).toHaveBeenCalledTimes(1);
+    expect((await h.suggestions())[0]!.items[0]).not.toHaveProperty('voice');
+    expect(await h.tasks()).toHaveLength(1);
+    expect(await h.click(button(h, '采纳'), 'ou_alice')).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0]).toContain('采纳 乙 的建议：\n（语音转写）把超时改成 5 秒。');
+  });
+
+  it('正在转写时先占位、不能采纳，也不挡住其他建议；转写期间重启会重新转', async () => {
+    const h = await start({ config: { voiceTranscription: true } });
+    h.service.recognizeSpeech.mockImplementation(() => new Promise<string>(() => {}));
+    await h.say(voice('om_v'));
+    await h.say(message('om_c', '补日志', 'ou_carol'));
+    expect(text(h)).toContain('正在转成文字');
+    expect(h.buttons(h.suggestionCards().at(-1)).map(item => item.label)).toEqual(['忽略', '采纳', '忽略']);
+    const record = (await h.suggestions())[0]!;
+    expect(await h.click({ dutydeck_suggestion: 'adopt', record: record.id, item: 'om_v', version: record.items[0]!.digest }, 'ou_alice')).toMatchObject({ type: 'warning' });
+    expect(await h.click(button(h, '采纳'), 'ou_alice')).toMatchObject({ type: 'success' });
+    await vi.waitFor(async () => expect((await h.task('采纳 丙 的建议'))?.status).toBe('queued'));
+    h.service.recognizeSpeech.mockImplementation(async () => '把超时改成 5 秒');
+    await h.restart();
+    await vi.waitFor(() => expect(text(h)).toContain('（语音转写）把超时改成 5 秒'));
+    expect(h.buttons(h.suggestionCards().at(-1)).map(item => item.label)).toEqual(['采纳', '忽略']);
+  });
+
+  it('转写失败时写明并给原消息链接，不能采纳；没开语音转文字时按附件处理，不识别', async () => {
+    const h = await start({ config: { voiceTranscription: true } });
+    h.service.recognizeSpeech.mockRejectedValue(new LarkServiceError('LARK_OPENAPI_ERROR', '失败', 502));
+    await h.say(voice('om_v'));
+    await vi.waitFor(() => expect(text(h)).toContain('没有转成文字'));
+    expect(text(h)).toContain('https://example.test/message/om_v');
+    expect(h.buttons(h.suggestionCards().at(-1)).map(item => item.label)).toEqual(['忽略']);
+    const off = await start();
+    await off.say(voice('om_v'));
+    expect(text(off)).toContain('原消息带有图片、文件或卡片');
+    expect(off.service.recognizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it('撤回的语音不执行', async () => {
+    const h = await start({ config: { voiceTranscription: true } });
+    await h.say(voice('om_v'));
+    await vi.waitFor(() => expect(text(h)).toContain('（语音转写）'));
+    h.originals.get('om_v').deleted = true;
+    expect(await h.click(button(h, '采纳'), 'ou_alice')).toMatchObject({ type: 'warning', content: expect.stringContaining('撤回') });
+    expect(await h.tasks()).toHaveLength(1);
+  });
+
+  it('发起人自己的语音照常排成自己的一轮，不进建议卡', async () => {
+    const h = await start({ config: { voiceTranscription: true } });
+    await h.say(voice('om_v', 'ou_alice'));
+    await vi.waitFor(async () => expect((await h.task('（语音转写）把超时改成 5 秒'))?.status).toBe('queued'));
+    expect(h.suggestionCards()).toEqual([]);
+  });
+});
+
+describe('任务在等回答或等确认时', () => {
+  async function asking(config = {}) {
+    const h = await start({ config: { structuredAskCards: true, ...config } });
+    const outcome = h.broker.register({ sessionId: (await h.runtime.listSessions())[0]!.id, question: '版本号写什么？', timeoutMs: 60_000 });
+    const card = await vi.waitFor(async () => {
+      const row = (await h.repos.config.list!(`lark.interaction.${h.config.appId}.`)).map(item => JSON.parse(item.value)).find(item => item.kind === 'ask');
+      expect(row?.cardId).toBeTruthy();
+      return row.cardId as string;
+    });
+    return { h, outcome, card };
+  }
+
+  it.each([['文字', { messageType: 'text', content: '{"text":"v2"}' }], ['语音', { messageType: 'audio', content: '{"file_key":"file_v","duration":1000}' }]])('同事引用提问卡用%s回答：按提问的规则答复，不变成建议', async (_kind, patch) => {
+    const { h, card } = await asking({ voiceTranscription: true });
+    await h.say(message('om_b', '', 'ou_bob', { ...patch, parentId: card }));
+    await vi.waitFor(async () => expect((await h.inbox('om_b'))?.reason ?? h.service.replyText.mock.calls.length + h.cards.length).toBeTruthy());
+    expect(await h.suggestions()).toEqual([]);
+    expect(await h.tasks()).toHaveLength(1);
+    expect(h.broker.listPending()).toHaveLength(1);
+  });
+
+  it('发起人直接回复就是回答，同事没引用的话仍是建议', async () => {
+    const { h, outcome } = await asking();
+    await h.say(message('om_b', '我觉得写 v3', 'ou_bob'));
+    expect((await h.suggestions())[0]!.items).toHaveLength(1);
+    expect(h.broker.listPending()).toHaveLength(1);
+    await h.say(message('om_a2', 'v2', 'ou_alice'));
+    await expect(outcome).resolves.toMatchObject({ status: 'answered', answer: 'v2' });
+    expect((await h.suggestions())[0]!.items).toHaveLength(1);
+  });
+
+  it.each([['送进当前任务', true], ['作为下一轮', false]] as const)('采纳后（%s）做到要按类别确认的操作：发起人不能批自己，规则里的确认人能批，提建议的人没有额外权限', async (_kind, injected) => {
+    const rule = approvalRuleSchema.parse({ id: 'delete', category: { id: 'delete', name: '删除记录' }, commands: ['recordctl delete'], approvers: { users: [{ openId: 'ou_alice', name: '甲' }, { openId: 'ou_carol', name: '丙' }] }, timeoutMinutes: 30 });
+    const h = await start({ ...(injected ? { steer: steer() } : {}), config: { approvalRules: [rule] } });
+    await h.say(message('om_b', '把 42 号记录删掉', 'ou_bob'));
+    await h.click(button(h, '采纳'), 'ou_alice');
+    if (injected) await vi.waitFor(async () => expect((await h.task('采纳 乙 的建议'))?.status).toBe('completed'));
+    else { await h.finish(0); await h.running('采纳 乙 的建议'); }
+    const task = (await h.task(injected ? '修改接口' : '采纳 乙 的建议'))!;
+    const actor = h.runtime.getAcceptedTask(task.id)!.request!.actor as { id: string };
+    const result = await h.coordinator().requestRiskApproval({ sessionId: task.sessionId, taskId: task.id, actorId: actor.id, turnToken: 'turn', command: 'recordctl delete 42', summary: '删除记录',
+      operation: { kind: 'command', name: 'Bash', text: 'recordctl delete 42', cwd: '/work', useId: 'use-1', attemptId: task.currentAttemptId } } as any);
+    expect(result).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 丙 确认') });
+    expect(h.service.callOpenApi.mock.calls.map(([, init]) => init.body.receive_id)).toEqual(['ou_carol']);
+    expect(h.service.callOpenApi.mock.calls[0]![1].body.content).toContain('发起人：甲');
+    const click = (operator: string) => h.coordinator().handleAction({ risk_request: task.id, decision: 'approve' }, operator, { messageId: 'om_dm_ou_carol', chatId: 'oc_dm' });
+    for (const operator of ['ou_bob', 'ou_alice']) expect(await click(operator)).toMatchObject({ type: 'warning' });
+    expect(await click('ou_carol')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准 · 丙') });
+    // 批准后的续跑仍以发起人的身份执行，原样的那一次放行，换了内容要重新确认。
+    await h.finish(injected ? 0 : 1);
+    await h.running('批准了这一次「删除记录」操作');
+    const next = (await h.task('批准了这一次「删除记录」操作'))!;
+    expect(h.runtime.getAcceptedTask(next.id)!.request!.actor).toMatchObject({ id: 'ou_alice' });
+    const again = (text: string, useId: string) => h.coordinator().requestRiskApproval({ sessionId: next.sessionId, taskId: next.id, actorId: 'ou_alice', turnToken: 'turn', command: text, summary: '删除记录',
+      operation: { kind: 'command', name: 'Bash', text, cwd: '/work', useId, attemptId: next.currentAttemptId } } as any);
+    expect(await again('recordctl delete 42', 'use-2')).toMatchObject({ decision: 'allow' });
+    expect(await again('recordctl delete 43', 'use-3')).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 丙 确认') });
+  });
+
+  it('采纳后单独成轮时，Agent 能把最终结果发到建议卡下面', async () => {
+    const h = await start();
+    await h.say(message('om_b', '补日志', 'ou_bob'));
+    const card = h.suggestionCards().at(-1).messageId;
+    await h.click(button(h, '采纳'), 'ou_alice');
+    await h.finish(0); await h.running('采纳 乙 的建议');
+    const task = (await h.task('采纳 乙 的建议'))!;
+    const row = await vi.waitFor(async () => {
+      const found = (await h.repos.channelMappings.list(`lark-card:${h.config.appId}`)).find(item => item.extra && JSON.parse(item.extra).runtime_task_id === task.id);
+      expect(found).toBeTruthy(); return found!;
+    });
+    expect(explicitFinalContext(row, JSON.parse(row.extra!), task.currentAttemptId)?.scope).toMatchObject({ origin_message_id: card, reply_message_id: card, lark_task_id: row.externalId });
   });
 });
 

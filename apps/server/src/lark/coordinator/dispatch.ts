@@ -36,6 +36,7 @@ import { protocolModeNote } from '../cards/protocol-hints.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { larkTurnIdentityError, markLarkFirstCardUndelivered, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import { larkSourceId, materializeLarkResources, takeLarkNewSessionNote } from '../session/resolver.js';
+import { larkVoiceNote, larkVoiceResource, transcribeLarkVoice } from './voice.js';
 import { larkForkReviewExpired } from '../session/fork.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkGroup, LarkTaskState, LarkTask } from './coordinator.js';
@@ -65,7 +66,7 @@ export interface DispatchDependencies {
     | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
     | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
-    | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
+    | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile' | 'suggestions'>;
@@ -299,7 +300,7 @@ export class LarkCoordinatorDispatch {
     const cardContext: TurnCardMetadata = { cardLinks: config.cardLinks, beforeSend: beforeTurnSend, agentName: await this.parts.core.resolveAgentName(config), showAgentName: config.showAgentName === true, permissionMode: larkPermissionMode(config), ...(config.workspace ? { workspace: config.workspace } : {}), ...(config.adhdMode === true && task.id.startsWith('confirmation_') ? { adhdMode: true } : {}) };
     const clearAcknowledgement = () => this.parts.core.clearAcknowledgementReaction(task);
     /** 执行前就失败：结束待办记录、发失败卡、撤掉收到表情。inboxReason 缺省同 taskName。 */
-    const failBeforeRun = async (taskName: string, markdown: string, idempotencyKey: string, reason: 'access_denied' | 'context_failed' | 'plan_unsupported' | 'identity_failed', options: { inboxReason?: string; readOnly?: true } = {}) => {
+    const failBeforeRun = async (taskName: string, markdown: string, idempotencyKey: string, reason: 'access_denied' | 'context_failed' | 'plan_unsupported' | 'identity_failed' | 'participation_usage_cap' | 'processing_failed', options: { inboxReason?: string; readOnly?: true } = {}) => {
       if (launcherRecovery) throw new Error(taskName);
       task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
       if (task.inbox) await this.parts.core.inbox.update(task.inbox, { reason, detail: (options.inboxReason ?? taskName).slice(0, 500) });
@@ -363,11 +364,11 @@ export class LarkCoordinatorDispatch {
       catch (error) { await failContextRead(error); return; }
     }
     if (!restoring && !resumeTask && currentTurn === 1) await this.queuedTurns.mergeQueuedPredecessor(task);
-    const prompt = task.prompt;
+    let prompt = task.prompt;
     await this.parts.core.prepareConfirmationTitle(task);
     /** 先出计划的计划轮（请求原文以 /plan 开头）：只调研出计划，以 deny-all 运行，结果卡带计划操作。 */
     const planTask = planTaskOf(prompt);
-    const taskTitle = this.parts.core.taskTitle(task, planTask !== undefined ? `计划：${planTask}` : prompt);
+    let taskTitle = this.parts.core.taskTitle(task, planTask !== undefined ? `计划：${planTask}` : prompt);
     if (task.inbox?.request && task.inbox.request.prompt !== prompt) await this.parts.core.inbox.update(task.inbox, { request: { ...task.inbox.request, prompt } });
 
     let actorEmails: string[] | undefined;
@@ -407,7 +408,7 @@ export class LarkCoordinatorDispatch {
     }
     const approvalId = task.inbox?.workflowRequestId;
     const continuation = approvalId && event.messageId === riskMessageId(approvalId) ? await readRiskApproval(this.state.workflowOptions.store, config.appId, approvalId) : undefined;
-    if (approvalId && event.messageId === riskMessageId(approvalId) && (!continuation || config.riskControlMode !== 'enforced' || !['approved','started'].includes(continuation.status)
+    if (approvalId && event.messageId === riskMessageId(approvalId) && (!continuation || !continuation.category && config.riskControlMode !== 'enforced' || !['approved','started'].includes(continuation.status)
       || continuation.status === 'approved' && continuation.expiresAt <= Date.now() || continuation.sessionId !== task.inbox?.sessionId || continuation.actorId !== event.senderOpenId)) return;
     const groupRisk = config.riskControlMode === 'enforced' && event.chatType === 'group' && config.managedGroup
       ? await this.state.groupManager?.authorize(config.appId, event.chatId, event.senderOpenId, 'high_risk.execute', group.sessionId, { taskRequesterOpenId: event.senderOpenId }) : undefined;
@@ -416,8 +417,9 @@ export class LarkCoordinatorDispatch {
     const actorEmail = actorEmails?.[0];
     const riskPolicy: ToolRiskPolicy | undefined = config.riskControlMode === 'enforced' ? {
       enabled: true,
-      authorized: continuation ? false : highRiskAuthorized,
-      ...(continuation ? { approvalRequestId: continuation.taskId } : {}),
+      authorized: continuation && !continuation.category ? false : highRiskAuthorized,
+      // 类别确认只放行一次内容相同的操作，由确认入口核对；这一轮的高危策略和普通轮次一样。
+      ...(continuation && !continuation.category ? { approvalRequestId: continuation.taskId } : {}),
       pattern: highRiskPattern,
       ...(actorEmail ? { actorEmail } : {}),
       reason: '当前飞书发送人不在高危操作允许名单中'
@@ -430,6 +432,21 @@ export class LarkCoordinatorDispatch {
       }
       await this.parts.core.requireExecution('session', 'task.create');
       if (riskPolicy) await this.parts.core.requireExecution('high_risk', 'high_risk.execute');
+      // 语音消息：所有准入判断通过后才下载和识别；结果随收件记录保存，不保存音频。
+      const voice = config.voiceTranscription && !resumeTask ? larkVoiceResource(task) : undefined;
+      if (voice) {
+        const outcome = await transcribeLarkVoice(this.state, task, voice);
+        // 识别期间被 /cancel 或 /new 的请求按取消收口，不再回识别结果。
+        if (turnObsolete() || await supersededOrCancelled()) return;
+        if ('failure' in outcome) {
+          await failBeforeRun('语音消息未执行', withGroupMention(outcome.failure), `voice_${event.messageId}_${currentTurn}`, outcome.reason, { inboxReason: outcome.failure, readOnly: true });
+          return;
+        }
+        prompt = task.prompt = outcome.prompt;
+        task.resources = task.resources.filter(resource => resource.key !== voice.key);
+        taskTitle = this.parts.core.taskTitle(task, prompt);
+        if (task.inbox?.request) await this.parts.core.inbox.update(task.inbox, { request: { ...task.inbox.request, prompt, resources: task.resources } });
+      }
       // 附件下载与身份解析都可能很慢，期间用户可能已经 /new。此刻建会话等于把旧请求
       // 送进一个用户已经宣布结束的上下文，还会顺带创建一条新会话污染新上下文。
       if (await supersededOrCancelled() || !await this.parts.core.confirmationInputAllowed(task.inbox)) return;
@@ -568,7 +585,7 @@ export class LarkCoordinatorDispatch {
     // S8：replayed 置位后排队 PATCH 也带恢复注记；心跳帧的同名元素在 update() 内另拼。
     // 任务卡住时不写重启注记：它承诺「将继续跟踪执行进度」，卡住的任务没有进度可跟踪。
     const withCardNotes = (markdown: string, blocked = false): string =>
-      [markdown, legacyUpgradeNote, protocolNote, task.replayedNote && !blocked ? replayedRecoveryNote() : undefined,
+      [larkVoiceNote(task), markdown, legacyUpgradeNote, protocolNote, task.replayedNote && !blocked ? replayedRecoveryNote() : undefined,
         task.redispatch ? larkRedispatchCardNote(task.redispatch) : undefined, task.steerNote,
         task.launcherRecoveryNote ? LARK_LAUNCHER_RECOVERY_NOTE : task.newSessionNote,
         task.quoteFailureNote,

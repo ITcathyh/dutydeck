@@ -21,6 +21,8 @@ const settledLabels: Record<Exclude<SuggestionItem['state'], 'pending'>, string>
 };
 const blockedNotes: Record<NonNullable<SuggestionItem['blocked']>, string> = {
   truncated: `内容太长，上面只显示了前 ${suggestionTextLimit} 字，不能一键采纳。`,
+  transcribing: '这条语音正在转成文字，转好后才能采纳。',
+  voice: '这条语音没有转成文字，不能一键采纳。',
   attachment: '原消息带有图片、文件或卡片，这里只显示文字，不能一键采纳。'
 };
 
@@ -31,8 +33,9 @@ export function suggestionElements(record: SuggestionRecord, mention?: string): 
     : `**任务执行期间，同事提了 ${pending.length} 条建议。**\n发起人点「采纳」后才会送进任务；采纳前任务不会看到这些内容。`;
   const elements: LarkCardElement[] = [markdown(`${mention && pending.length ? `${mention}\n\n` : ''}${heading}`)];
   for (const item of pending) {
-    elements.push({ tag: 'hr' }, plain(`${suggestionAuthor(item)} 说：`), plain(item.text || '（没有文字内容）'));
-    if (item.blocked) {
+    elements.push({ tag: 'hr' }, plain(`${suggestionAuthor(item)} 说：`), plain(item.text || (item.blocked === 'transcribing' || item.blocked === 'voice' ? '（语音消息）' : '（没有文字内容）')));
+    if (item.blocked === 'transcribing') elements.push(markdown(blockedNotes.transcribing));
+    else if (item.blocked) {
       const link = safeLarkWebUrl(item.link);
       elements.push(markdown(`${blockedNotes[item.blocked]}请${link ? `[查看原消息](${link})` : '查看原消息'}后，自己把要点发给我。`));
     }
@@ -45,7 +48,7 @@ export function suggestionElements(record: SuggestionRecord, mention?: string): 
   if (pending.filter(adoptable).length > 1) elements.push({ tag: 'hr' }, row([button(record, 'adopt_all', `全部采纳（${pending.filter(adoptable).length} 条）`, adoptAllDigest(record))]));
   if (pending.some(item => item.addressed)) elements.push(markdown("<font color='grey'>「作为新任务单独执行」只有提出这条建议的人自己能点，当前任务结束后以提出人的身份执行。</font>"));
   const settled = record.items.filter(item => item.state !== 'pending');
-  if (settled.length) elements.push({ tag: 'hr' }, ...settled.map(item => plain(`${settledLabels[item.state as keyof typeof settledLabels]}：${suggestionAuthor(item)}「${larkCommandEcho(item.text, 40)}」`)));
+  if (settled.length) elements.push({ tag: 'hr' }, ...settled.map(item => plain(`${settledLabels[item.state as keyof typeof settledLabels]}：${suggestionAuthor(item)}「${larkCommandEcho(item.text || '没有文字的消息', 40)}」`)));
   return elements;
 }
 

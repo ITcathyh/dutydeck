@@ -26,6 +26,6 @@ export async function allowedHighRiskActor(
 /** Delegated work carries the actor's ordinary policy. An approval belongs to the original attempt only. */
 export function inheritedRiskPolicy(policy?: ToolRiskPolicy): ToolRiskPolicy | undefined {
   if (!policy) return undefined;
-  const { approvalRequestId, approvedAttempt, approvalCheckUrl, requestPrefix, ...ordinary } = policy;
+  const { approvalRequestId, approvedAttempt, approvalCheckUrl, requestPrefix, boundary, ...ordinary } = policy;
   return ordinary;
 }

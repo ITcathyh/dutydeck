@@ -1,5 +1,6 @@
 import type { LarkTaskDashboardView } from '../workflow/task-dashboard.js';
 import type { SessionAutomationService } from '../../automation/session-automation.js';
+import type { FollowupPatrols } from '../../followup/patrol.js';
 import type { UsageLedger } from '../../usage/ledger.js';
 import type { LarkCardActionState, LarkCardActionValue, LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
@@ -78,6 +79,7 @@ export interface CommandServices extends SharedHandlerServices {
 }
 
 export interface ButtonServices extends SharedHandlerServices {
+  followups: Pick<FollowupPatrols, 'act'> | undefined;
   forkCommandServices(): CommandServices;
   forkReviewPlan: import('../coordinator/routing.js').LarkSessionRouting['forkReviewPlan'];
   capabilitiesForTask(task: LarkTask): LarkCardCapabilities;
@@ -106,7 +108,9 @@ export interface ButtonServices extends SharedHandlerServices {
   refreshResultMemory(task: LarkTask, config: StoredLarkConfig): Promise<void>;
   repairInFlight: Set<string>;
   queuePrivateTaskDashboard(appId: string, messageId: string, refresh: (isCurrent: () => boolean) => Promise<void>): void;
-  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string): Promise<Record<string, any>[]>;
+  /** 正在批量作答的任务列表卡（appId:messageId）。 */
+  taskAnswerSubmissions: Set<string>;
+  taskDashboard(event: LarkMessageEvent, config: StoredLarkConfig, page: number, view?: LarkTaskDashboardView, openRequest?: string, results?: string): Promise<Record<string, any>[]>;
   workflows: LarkWorkflowInteractions;
 }
 

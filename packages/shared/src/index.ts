@@ -35,6 +35,7 @@ export * from './credential-redaction.js';
 export * from './agent-command-approval.js';
 export * from './workspace-approval-rules.js';
 export * from './remote-approval.js';
+export * from './role-boundary.js';
 export * from './cli-capabilities.js';
 export * from './claude-composer.js';
 export { default as terminalCellWidth } from 'string-width';
@@ -71,6 +72,8 @@ export * from './session-insight-repository.js';
 export * from './plugins.js';
 export * from './scenarios.js';
 export * from './group-rules.js';
+export * from './followup-patrol.js';
+export * from './conclusions.js';
 
 export * from './plugin-tools.js';
 export * from './action-transition.js';

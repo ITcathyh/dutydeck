@@ -3,7 +3,7 @@
 
 import {
   collaborationSettingsSchema, type groupRuleSettingFields, matchesGroupName, participationLevelFields,
-  type CollaborationSettings, type ColleagueInputMode, type GroupRuleField, type GroupRuleFieldStatus, type GroupScopeStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
+  type CollaborationSettings, type ColleagueInputMode, type GroupConclusionSharingStatus, type GroupRuleField, type GroupRuleFieldStatus, type GroupScopeStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
 } from '@dutydeck/shared';
 import { sha256Hex } from '../platform/hash.js';
 import type { LarkChatFacts } from './group-facts.js';
@@ -47,6 +47,13 @@ export function colleagueInputStatus(config: Pick<StoredLarkConfig, 'colleagueIn
   return { ...(options.colleagueInput ? { override: options.colleagueInput } : {}), effective: colleagueInputField(rule, options).value ?? config.colleagueInput ?? 'direct' };
 }
 
+/** 本群结论能不能被其他群引用：本群自己设的 > 规则 > 不共享。外部群和还没确认内外部的群无论怎么设都不共享。 */
+export function conclusionSharing(rule: LarkGroupRule | undefined, options: LarkGroupOptions, facts: LarkChatFacts | undefined): GroupConclusionSharingStatus {
+  const { source } = ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options);
+  const value = source === 'rule' ? rule!.shareConclusions : options.shareConclusions;
+  return { shared: value === 'allow' && facts?.external === false && !facts.p2p, source, ...(options.shareConclusions ? { override: options.shareConclusions } : {}) };
+}
+
 export interface AppliedGroupRule {
   settings: CollaborationSettings;
   /** 规则给出参与强度时的唤醒方式，优先于机器人默认。 */
@@ -79,7 +86,7 @@ export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule |
     ...(levelFields ? { mentionPolicy: levelFields.mentionPolicy } : {}),
     ...(colleague.value ? { colleagueInput: colleague.value } : {}),
     // 这一项只在规则或本群给过值时列出。
-    fields: [level, instructions, proactive, decisions, ...(colleague.status.inRule || colleague.value ? [colleague.status] : [])]
+    fields: [level, instructions, proactive, decisions, ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options), ...(colleague.status.inRule || colleague.value ? [colleague.status] : [])]
   };
 }
 

@@ -4,7 +4,7 @@
  * 两种都和在原话题里自己发这条命令走同一条路：授权、白名单、回执都不变（见 coordinator-inbound 的 agentCommand）。
  */
 import { z } from 'zod';
-import { RuntimeError } from '@dutydeck/shared';
+import { RuntimeError, type OperationContent } from '@dutydeck/shared';
 import { larkCommandMutates, larkCommandRegistry, parseSlashCommand, resolveLarkCommand, type ParsedSlashCommand } from '../commands/commands.js';
 
 /** 只能由用户自己做的：停止和插话针对 Agent 正在跑的这一轮，模型与思考强度只能在空闲时切换（Agent 代发时这一轮必在运行），批准和回答是用户对 Agent 的答复；记忆另有 dutydeck memory。 */
@@ -46,7 +46,9 @@ export const agentCommandUnavailable = (settings = false) => new RuntimeError('A
   settings ? '这个机器人的飞书监听没有在运行，现在不能代办设置。' : '这个机器人的飞书监听没有在运行，现在不能代办命令。', 503);
 
 /** 各机器人的消息处理器在监听启动时登记；Agent 工具按会话所属的机器人转过去。 */
-export type LarkRiskRequest = { turnToken: string; sessionId: string; taskId: string; actorId: string; command: string; summary: string };
+export type LarkRiskRequest = { turnToken: string; sessionId: string; taskId: string; actorId: string; command: string; summary: string;
+  /** 命中类别确认规则的一次操作：由拦截 Hook 或插件工具入口提交，command 是它的完整内容。 */
+  operation?: OperationContent & { useId?: string; attemptId?: string } };
 type RiskHandler = (request: LarkRiskRequest) => Promise<Record<string, unknown>>;
 
 export class LarkAgentCommands {

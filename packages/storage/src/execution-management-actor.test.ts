@@ -15,7 +15,8 @@ const actor: ExecutionActor = { kind: 'channel', id: 'alice', appId: 'appA' };
 const owner: ExecutionActor = { kind: 'installation_owner', id: 'installation_owner' };
 const hash = (value: unknown) => createHash('sha256').update(canonicalExecutionJson(value)).digest('hex');
 function rows(db: Database.Database): string {
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as Array<{ name: string }>;
+  // 全文索引的虚拟表和影子表没有 rowid，内容由 lark_conclusions 派生，不参与比较。
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'lark_conclusions_fts*' ORDER BY name").all() as Array<{ name: string }>;
   return JSON.stringify(tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY ${name === 'memory_consumed_tasks' ? 'app_id, pool, task_id' : 'rowid'}`).all()]));
 }
 function fixture(action: Action, source: 'lark' | 'work_item', originalActor: ExecutionActor = actor) {

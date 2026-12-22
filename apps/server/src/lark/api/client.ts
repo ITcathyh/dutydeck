@@ -1,4 +1,4 @@
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { LarkServiceError } from '../../bots/errors.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
@@ -689,6 +689,18 @@ export class LarkCardService {
         return { data, ...(contentType ? { contentType } : {}) };
       }, { env: this.config.env, signal, canRetry: () => this.budget()!.remaining > 0, onFailure: () => { this.budget()!.remaining--; } });
     });
+  }
+
+  /** 飞书语音识别：16 kHz 单声道 16 位 PCM，建议 60 秒以内；需要 speech_to_text:speech，免费版租户不可用。 */
+  async recognizeSpeech(pcm: Uint8Array, signal?: AbortSignal): Promise<string> {
+    const payload = await this.request('/open-apis/speech_to_text/v1/speech/file_recognize', {
+      body: { speech: { speech: Buffer.from(pcm).toString('base64') }, config: { file_id: randomBytes(8).toString('hex'), format: 'pcm', engine_type: '16k_auto' } },
+      // 租户没开通或被限频时不能连累发消息的熔断器。
+      sharedCircuit: false, ...(signal ? { signal } : {})
+    });
+    const text = payload.data?.recognition_text;
+    if (typeof text !== 'string') throw new LarkServiceError('INVALID_LARK_RESPONSE', '语音识别响应未包含 recognition_text。', 502);
+    return text.trim();
   }
 
   /** File-only disk API. Publish atomically; never assemble a large resource in memory. */

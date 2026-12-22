@@ -40,6 +40,7 @@ import type { ActiveTaskContext } from '@dutydeck/runtime';
 import { type PromptContributor, renderPromptParts, composePromptParts } from '../../prompt/composer.js';
 import { larkToolPromptParts } from './prompt-contributors.js';
 import { wait, send, sendFile, handoff, replyAgent } from './writer.js';
+import { recallConclusions } from './conclusions.js';
 import { resolve } from 'node:path';
 
 export type {
@@ -251,6 +252,7 @@ export class LarkAgentToolsService {
       work = await this.options.previewWork?.(session.id, task.actorId).catch(() => false) ?? false;
       collaboration = binding.chatType === 'group' && !collaborationSession && (await this.options.previewCollaboration?.(binding, task.actorId).catch(() => false) ?? false);
     }
+    const closing = collaboration && (await this.options.canProposeFollowups?.({ appId: binding.appId, chatId: binding.chatId }).catch(() => false) ?? false);
     const requested = !collaborationSession && task?.actorId && !this.options.automatedTask?.(task.taskId);
     const schedule = Boolean(requested && !collaboration && this.options.scheduleRequests);
     const commands = Boolean(requested && this.commands.has(binding.appId));
@@ -259,7 +261,7 @@ export class LarkAgentToolsService {
     const turn = task?.attemptId ? this.capabilities.finalTurnToken(session.id, task.taskId, task.attemptId) : undefined;
     return larkToolPromptParts(session, {
       command: this.options.groupToolsCommand ?? 'dutydeck', turn, config, collaborationSession, memory, read, discover, send,
-      finalDelivery, handoff: finalDelivery && binding.chatType === 'group', work, collaboration, schedule, commands, stopSelf
+      finalDelivery, handoff: finalDelivery && binding.chatType === 'group', work, collaboration, closing, schedule, commands, stopSelf
     });
   }
 
@@ -281,6 +283,10 @@ export class LarkAgentToolsService {
 
   historyTask(token: string | undefined, input: HistoryTaskInput) {
     return historyTask(this.operationContext, token, input);
+  }
+
+  recall(token: string | undefined, input: { query?: string; limit?: number }) {
+    return recallConclusions(this.operationContext, this.options.conclusions?.(), token, input);
   }
 
   teamSearch(token: string | undefined, input: { query?: string }) {

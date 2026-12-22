@@ -54,6 +54,8 @@ export interface ToolRiskPolicy {
   pattern: string;
   actorEmail?: string;
   reason?: string;
+  /** 权限档案与类别确认规则；与上面的高危名单各自独立生效，完全信任和已授权的人也受它约束。 */
+  boundary?: import('./role-boundary.js').RoleBoundary;
 }
 export interface AgentEvent<T = unknown> {
   taskId?: string;

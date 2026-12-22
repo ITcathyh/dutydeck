@@ -19,8 +19,10 @@ export interface SuggestionItem {
   digest: string;
   /** 对方明确 @ 了机器人：可以由对方自己作为新任务单独执行。 */
   addressed?: true;
-  /** 不能一键采纳的原因。 */
-  blocked?: 'truncated' | 'attachment';
+  /** 不能一键采纳的原因；transcribing 是语音还没转成文字，转好后去掉。 */
+  blocked?: 'truncated' | 'attachment' | 'transcribing' | 'voice';
+  /** 语音消息的原始内容，只在等着转成文字时保留。 */
+  voice?: string;
   link?: string;
   state: 'pending' | 'adopted' | 'ignored' | 'separate' | 'recalled';
 }
@@ -94,10 +96,13 @@ export async function openSuggestions(store: Store, appId: string): Promise<Sugg
   return rows.map(row => JSON.parse(row.value) as SuggestionRecord).filter(record => record.status === 'open');
 }
 
+/** 语音转成文字之前按上限预留位置。 */
+const reserved = (item: Pick<SuggestionItem, 'text' | 'blocked'>) => item.blocked === 'transcribing' ? suggestionTextLimit : item.text.length;
 /** 这张卡还放不放得下一条；同一条消息已经在里面时不算新增。 */
-export const suggestionFits = (record: SuggestionRecord | undefined, item: Pick<SuggestionItem, 'id' | 'text'>) => !record || record.items.some(old => old.id === item.id)
-  || record.items.length < pageItems && record.items.reduce((sum, old) => sum + old.text.length, item.text.length) <= pageChars;
+export const suggestionFits = (record: SuggestionRecord | undefined, item: Pick<SuggestionItem, 'id' | 'text' | 'blocked'>) => !record || record.items.some(old => old.id === item.id)
+  || record.items.length < pageItems && record.items.reduce((sum, old) => sum + reserved(old), reserved(item)) <= pageChars;
 
+export const transcribing = (item: SuggestionItem) => item.state === 'pending' && item.blocked === 'transcribing';
 export const adoptable = (item: SuggestionItem) => item.state === 'pending' && !item.blocked;
 /** 「全部采纳」绑定的内容：点击时此刻可采纳的条目和卡上显示的不一致就不执行。 */
 export const adoptAllDigest = (record: SuggestionRecord) => sha256Hex(JSON.stringify(record.items.filter(adoptable).map(item => [item.id, item.digest]))).slice(0, 16);

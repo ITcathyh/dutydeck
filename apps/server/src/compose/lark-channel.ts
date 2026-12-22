@@ -12,6 +12,7 @@ export function composeLarkChannel(log: FastifyBaseLogger, options: LarkRoutesOp
       ? { runtime: options.runtime, workflowStore: options.config, cardMappings: options.cardMappings }
       : { workflowStore: options.config }),
     participation: options.participation,
+    followups: options.followups,
     polishReply: options.polishReply,
     usage: options.usage,
     accountQuotas: options.accountQuotas,
@@ -29,6 +30,7 @@ export function composeLarkChannel(log: FastifyBaseLogger, options: LarkRoutesOp
     saveBotConfig,
     scheduleRequests: options.scheduleRequests,
     workspaceApprovals: options.workspaceApprovals,
+    roleBoundaries: options.roleBoundaries?.service,
     peerBotAuthorized: (appId, chatId, senderOpenId) => options.agentTools?.isConfiguredPeer(appId, chatId, senderOpenId) ?? Promise.resolve(false)
   });
   let listenerSyncTail: Promise<void> = Promise.resolve();

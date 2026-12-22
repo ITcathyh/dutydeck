@@ -28,7 +28,7 @@ function ColleagueInput({ status, disabled, onChoose }: { status: NonNullable<Ma
 /** 本群是不是外部群、命中哪条群名规则、每一项的值取自哪里。这里的选择立即生效，不经过页面底部的保存。 */
 export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGroupBot; chatId: string; botConfig: LarkBotConfig | undefined }) {
   const queryClient = useQueryClient();
-  const { appId, external } = entry;
+  const { appId, external, conclusions } = entry;
   const overview = useQuery(collaborationQuery(appId, chatId));
   const update = useMutation({
     mutationFn: (body: UpdateLarkGroupOptions) => api.updateGroupOptions(appId, chatId, body),
@@ -40,18 +40,19 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
     ])
   });
   const rule = overview.data?.groupStatus?.rule ?? entry.rule;
-  // 旧服务端不返回这两项；内部群又没有规则时没有需要说明的。
+  // 旧服务端不返回这几项；内部群又没有规则时没有需要说明的。
   const colleagueInput = overview.data?.groupStatus?.colleagueInput ?? entry.colleagueInput;
   const colleague = colleagueInput && <ColleagueInput status={colleagueInput} disabled={update.isPending} onChoose={value => update.mutate({ colleagueInput: value })} />;
-  if (!external || external.state === 'internal' && !external.override && !rule) return colleague ?? null;
+  if (!external || external.state === 'internal' && !external.override && !rule && !conclusions) return colleague ?? null;
   const scenarios = overview.data?.scenarios ?? [];
   const choose = (field: GroupRuleField, choice: string) => update.mutate({ ruleChoices: { [field]: choice as 'auto' | 'own' | 'rule' } });
-  const shown = (rule?.fields ?? []).filter(item => item.inRule || item.source === 'group');
+  const shown = (rule?.fields ?? []).filter(item => item.field !== 'shareConclusions' && (item.inRule || item.source === 'group'));
+  const fromRule = conclusions?.source === 'rule';
   return (<>
     {colleague}
     <Card padding="md" className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-body font-semibold text-primary">外部群与群名规则</h3>
+        <h3 className="text-body font-semibold text-primary">外部群、结论共享与群名规则</h3>
         <Badge tone={external.state === 'internal' ? 'neutral' : 'warning'}>{externalText[external.state]}</Badge>
         {external.denied && <Badge tone="danger">机器人在本群不响应</Badge>}
       </div>
@@ -61,6 +62,15 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
           <option value="inherit">跟随机器人设置（{botConfig?.externalGroupAccess === 'allow' ? '允许响应' : '不响应'}）</option>
           <option value="allow">允许在本群响应</option>
           <option value="deny">在本群不响应</option>
+        </Select>
+      </Field>}
+      {conclusions && <Field label="允许其他群引用本群结论" hint={external.state === 'internal'
+        ? '打开后，同一个机器人在其他群里能查到本群已完成任务的结论、日期和群名；原话题链接只给本群成员。关闭后立即查不到。'
+        : '外部群和还没确认的群不会共享结论，这里的设置在确认为内部群后才起作用。'}>
+        <Select value={conclusions.override ?? 'inherit'} disabled={update.isPending} onChange={event => update.mutate({ shareConclusions: event.target.value as 'inherit' | 'deny' | 'allow' })}>
+          <option value="inherit">{fromRule ? '跟随群名规则' : '跟随群名规则，没有规则时不允许'}{!conclusions.override && `（现在${conclusions.shared ? '允许' : '不允许'}）`}</option>
+          <option value="allow">允许</option>
+          <option value="deny">不允许</option>
         </Select>
       </Field>}
       {rule && <div className="space-y-2">

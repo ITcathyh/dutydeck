@@ -14,7 +14,11 @@ import { larkBotsConfigKey, readLarkConfig } from '../bots/config.js';
 import { LarkGroupManager } from '../lark/groups/management.js';
 import { LarkGroupParticipation } from '../lark/participation/group-participation.js';
 import { PluginHost } from '../plugins/host.js';
-import { botFields, fieldsHelp, groupFields, runSettingsCli, SettingsCliError, type SettingsAction, type SettingsCliInput } from './settings-cli.js';
+import { FollowupPatrols } from '../followup/patrol.js';
+import { registerFollowupRoutes } from '../followup/routes.js';
+import type { FollowupSource } from '../followup/sources.js';
+import { FollowupStore } from '../followup/store.js';
+import { botFields, fieldsHelp, followupFields, groupFields, runSettingsCli, SettingsCliError, type SettingsAction, type SettingsCliInput } from './settings-cli.js';
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); vi.unstubAllEnvs(); });
@@ -336,8 +340,8 @@ describe('settings CLI against the real bot routes', () => {
   it('changes bot settings with typed values and the current revision, like the dashboard', async () => {
     const { repos, run } = await botRuntime();
     const before = (await run('bot-show', { appId: 'cli_a' })).bot as { revision: number };
-    const result = await run('bot-set', { appId: 'cli_a', pairs: ['adhdMode=true', 'quotaAutoResume=true', 'mentionPolicy=never', 'pinAfterMs=null', 'idleCompactHours=48', 'workerAgentIds=codex, claude-code', 'preInjectPrompt=先读 AGENTS.md'] });
-    expect(result.bot).toMatchObject({ appId: 'cli_a', revision: before.revision + 1, adhdMode: true, quotaAutoResume: true, mentionPolicy: 'never', idleCompactHours: 48, workerAgentIds: ['codex', 'claude-code'], preInjectPrompt: '先读 AGENTS.md' });
+    const result = await run('bot-set', { appId: 'cli_a', pairs: ['adhdMode=true', 'quotaAutoResume=true', 'voiceTranscription=true', 'mentionPolicy=never', 'pinAfterMs=null', 'idleCompactHours=48', 'workerAgentIds=codex, claude-code', 'preInjectPrompt=先读 AGENTS.md'] });
+    expect(result.bot).toMatchObject({ appId: 'cli_a', revision: before.revision + 1, adhdMode: true, quotaAutoResume: true, voiceTranscription: true, mentionPolicy: 'never', idleCompactHours: 48, workerAgentIds: ['codex', 'claude-code'], preInjectPrompt: '先读 AGENTS.md' });
     expect(result.bot).not.toHaveProperty('appSecret');
     expect(await readLarkConfig(repos.config, 'cli_a')).toMatchObject({ appSecret: 'secret-a', adhdMode: true, mentionPolicy: 'never' });
     expect((await run('bot-list')).bots).toEqual([expect.objectContaining({ appId: 'cli_a', defaultAgentId: 'codex', listening: false })]);
@@ -688,6 +692,10 @@ describe('settings CLI 外部群与群名规则', () => {
     requests.length = 0;
     expect(await run('group-set', { pairs: ['externalAccess=allow', 'ruleChoices={"participation":"own"}'] })).toMatchObject({ applied: ['options'] });
     expect(requests.filter(item => item.method !== 'GET')).toEqual([{ method: 'PATCH', url: '/api/lark/bots/cli_a/groups/oc_a/options', body: { externalAccess: 'allow', ruleChoices: { participation: 'own' } } }]);
+    requests.length = 0;
+    await run('group-set', { pairs: ['shareConclusions=allow'] }); await run('group-set', { pairs: ['shareConclusions=inherit'] });
+    expect(requests.filter(item => item.method !== 'GET').map(item => item.body)).toEqual([{ shareConclusions: 'allow' }, { shareConclusions: 'inherit' }]);
+    await expect(run('group-set', { pairs: ['shareConclusions=yes'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     await expect(run('group-set', { pairs: ['externalAccess=ask'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     for (const value of ['adopt', 'inherit']) {
       await run('group-set', { pairs: [`colleagueInput=${value}`] });
@@ -724,6 +732,45 @@ describe('settings CLI 外部群与群名规则', () => {
     expect((await readLarkConfig(repos.config, 'cli_a'))?.groupRules).toHaveLength(1);
     await run('bot-set', { appId: 'cli_a', pairs: ['groupRules=null'] });
     expect(await readLarkConfig(repos.config, 'cli_a')).not.toHaveProperty('groupRules');
+  });
+});
+
+describe('settings CLI 待办巡检', () => {
+  async function patrolRuntime() {
+    const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
+    const source: FollowupSource = { option: { id: 'local', name: '本群的跟进事项', writable: true, signals: false }, recordsRequester: false, read: async () => ({ items: [], complete: true, signals: [] }), get: async () => undefined, write: async () => ({}) };
+    const service = new FollowupPatrols({ store: new FollowupStore(repos.config), sources: { list: () => [source.option], resolve: () => source }, log: { warn: () => undefined },
+      channel: { apps: async () => ['cli_a'], gate: async () => ({ state: 'ok' }), quietUntil: async () => undefined, authorized: async (_scope, openId) => openId !== 'ou_outsider', chatName: async () => '群', personName: async () => undefined, send: async () => ({ messageId: 'om_1' }), update: async () => undefined, text: async () => undefined } });
+    cleanups.push(() => service.idle());
+    const app = Fastify(); cleanups.push(() => app.close());
+    app.setErrorHandler((error, _request, reply) => reply.code((error as RuntimeError).statusCode ?? 500).send({ error: { code: (error as RuntimeError).code, message: (error as Error).message } }));
+    app.get('/api/lark/management/groups', async () => ({ groups: [{ key: 'k', chatId: 'oc_a', name: '群', bots: [{ appId: 'cli_a' }, { appId: 'cli_b' }] }] }));
+    registerFollowupRoutes(app, { service, authorize: async () => true });
+    return (action: SettingsAction, input: SettingsCliInput = {}) => runSettingsCli(action, { ...target, chatId: 'oc_a', appId: 'cli_a', ...input }, { fetcher: bridge(app), readToken });
+  }
+  it('新建要写负责人；之后只改给出的键，其余保留；每个键都能写', async () => {
+    const run = await patrolRuntime();
+    expect(await run('followup-show')).toMatchObject({ patrol: { state: 'none', sources: [{ id: 'local' }] } });
+    await expect(run('followup-set', { pairs: ['time=09:30'] })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    await expect(run('followup-set', { pairs: [] })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    const values = { enabled: 'true', source: 'local', responsible: 'ou_admin', weekday: '5', time: '09:30', checks: 'stale,closing', staleDays: '20', signalWindowDays: '30', signalCount: '4', signalDays: '3', ignoreLimit: '2', owners: '{"alice":"ou_alice"}' } satisfies Record<keyof typeof followupFields, string>;
+    expect(await run('followup-set', { pairs: Object.entries(values).map(([key, value]) => `${key}=${value}`) })).toMatchObject({ patrol: { state: 'preview', revision: 1, settings: { responsible: { openId: 'ou_admin' }, weekday: 5, time: '09:30', checks: ['stale', 'closing'], staleDays: 20, signalWindowDays: 30, signalCount: 4, signalDays: 3, ignoreLimit: 2, owners: { alice: 'ou_alice' } } } });
+    expect(await run('followup-set', { pairs: ['staleDays=7'] })).toMatchObject({ patrol: { revision: 2, settings: { staleDays: 7, time: '09:30', owners: { alice: 'ou_alice' }, responsible: { openId: 'ou_admin' } } } });
+    expect(await run('followup-preview')).toMatchObject({ patrol: { state: 'preview' } });
+    expect(await run('followup-set', { pairs: ['enabled=false'] })).toMatchObject({ patrol: { state: 'off' } });
+    await expect(run('followup-preview')).rejects.toMatchObject({ code: 'FOLLOWUP_NOT_ENABLED' });
+  });
+  it('错误的键、取值、负责人和过期版本由同一套校验拒绝；命令行参数接对', async () => {
+    const run = await patrolRuntime(); await run('followup-set', { pairs: ['responsible=ou_admin'] });
+    await expect(run('followup-set', { pairs: ['stage=live'] })).rejects.toMatchObject({ code: 'SETTINGS_KEY_UNKNOWN' });
+    await expect(run('followup-set', { pairs: ['weekday=9'] })).rejects.toMatchObject({ code: 'FOLLOWUP_INVALID' });
+    await expect(run('followup-set', { pairs: ['responsible=ou_outsider'] })).rejects.toMatchObject({ code: 'FOLLOWUP_RESPONSIBLE_INVALID' });
+    await run('followup-set', { pairs: ['staleDays=7'] }); await expect(run('followup-set', { pairs: ['staleDays=8'], expectedRevision: '1' })).rejects.toMatchObject({ code: 'FOLLOWUP_REVISION_CONFLICT' });
+    await expect(run('followup-show', { appId: undefined })).rejects.toMatchObject({ code: 'SETTINGS_APP_REQUIRED' });
+    const settings = vi.fn();
+    for (const [argv, action, input] of [[['show', 'oc_a', '--app', 'cli_a'], 'followup-show', { chatId: 'oc_a', appId: 'cli_a' }], [['set', 'oc_a', 'time=09:30', '--expected-revision', '3'], 'followup-set', { chatId: 'oc_a', pairs: ['time=09:30'], expectedRevision: '3' }], [['preview', 'oc_a'], 'followup-preview', { chatId: 'oc_a' }]] as const) {
+      await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'followup', ...argv]); expect(settings).toHaveBeenLastCalledWith(action, expect.objectContaining(input));
+    }
   });
 });
 
@@ -894,6 +941,24 @@ describe('settings CLI requests', () => {
     expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/workspace-approval-rules/war_1%2Fx'), expect.objectContaining({ method: 'DELETE' }));
     await expect(run(fetcher, 'approval-rule-remove')).rejects.toBeInstanceOf(SettingsCliError);
   });
+
+  it('creates and changes role profiles without dropping what was not mentioned', async () => {
+    const stored = { id: 'reader', name: 'Reader', tools: { read: true, edit: false, execute: false, network: false, subagent: false }, namedTools: ['mcp__records__get'], commands: [], writableDirs: [], revision: 3, updatedAt: '2026-01-01T00:00:00.000Z', usage: { bots: [], groups: [] } };
+    const fetcher = vi.fn(async (_url: URL | RequestInfo, _init?: RequestInit) => json({ profiles: [stored], groups: [] }));
+    const sent = () => JSON.parse(String(fetcher.mock.calls.at(-1)![1]!.body));
+    await run(fetcher, 'role-profile-set', { profileId: 'reader', pairs: ['tools=read,execute', 'commands=git log,git status'] });
+    expect(sent()).toEqual({ expectedRevision: 3, profile: { id: 'reader', name: 'Reader', tools: { read: true, edit: false, execute: true, network: false, subagent: false }, namedTools: ['mcp__records__get'], commands: ['git log', 'git status'], writableDirs: [] } });
+    await run(fetcher, 'role-profile-set', { profileId: 'fresh', pairs: ['writableDirs=out'] });
+    expect(sent()).toEqual({ expectedRevision: 0, profile: { id: 'fresh', name: 'fresh', writableDirs: ['out'] } });
+    await expect(run(fetcher, 'role-profile-set', { profileId: 'reader', pairs: ['tools=everything'] })).rejects.toThrow('Unknown tool category everything');
+    await expect(run(fetcher, 'role-profile-set', { profileId: 'reader', pairs: ['id=other'] })).rejects.toBeInstanceOf(SettingsCliError);
+    await run(fetcher, 'role-profile-bind-group', { appId: 'cli_a', chatId: 'oc_1', profileId: 'none' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/groups/cli_a/oc_1'), expect.objectContaining({ method: 'PUT', body: '{"profileId":null}' }));
+    await run(fetcher, 'role-profile-remove', { profileId: 'reader' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/reader'), expect.objectContaining({ method: 'DELETE' }));
+    await run(fetcher, 'role-profile-agents', { workspace: '/repo' });
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/agents?workspace=%2Frepo'), expect.objectContaining({ method: 'GET' }));
+  });
 });
 
 describe('settings commands', () => {
@@ -934,6 +999,11 @@ describe('settings commands', () => {
     expect(settings).toHaveBeenLastCalledWith('approval-rule-list', expect.objectContaining({ appId: 'cli_a', workspace: '/repo', instance: 'tag' }));
     await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'approval-rules', 'remove', 'war_1']);
     expect(settings).toHaveBeenLastCalledWith('approval-rule-remove', expect.objectContaining({ ruleId: 'war_1' }));
+    const profiles = (...args: string[]) => createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'role-profiles', ...args]);
+    await profiles('set', 'reader', 'tools=read', '--instance', 'tag');
+    expect(settings).toHaveBeenLastCalledWith('role-profile-set', expect.objectContaining({ profileId: 'reader', pairs: ['tools=read'], instance: 'tag' }));
+    await profiles('bind-group', 'oc_1', 'reader', '--app', 'cli_a');
+    expect(settings).toHaveBeenLastCalledWith('role-profile-bind-group', expect.objectContaining({ chatId: 'oc_1', profileId: 'reader', appId: 'cli_a' }));
   });
 
   it('registers group preview with draft parameters and the bot and runtime selectors', async () => {

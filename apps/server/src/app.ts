@@ -6,6 +6,7 @@ import { appLoggerOptions, createAppLogger } from './platform/app-logger.js';
 import { registerConfigurationExplanationRoutes, type ConfigurationExplanationOptions } from './prompt/configuration-explanation.js';
 import { registerArtifactSnapshotRoutes, type ArtifactSnapshotRouteOptions } from './workspace/artifact-snapshot-routes.js';
 import { registerPluginBusinessToolRoutes, type PluginBusinessToolRoutes } from './plugins/tool-routes.js';
+import { registerFollowupRoutes, type FollowupRoutesOptions } from './followup/routes.js';
 import { registerPluginCredentialRoutes, type PluginCredentialRoutes } from './plugins/credential-routes.js';
 import { registerPluginBindingRoutes, type PluginBindingRoutes } from './plugins/binding-routes.js';
 import { registerPluginResultRoutes, type PluginResultRoutes } from './plugins/result-routes.js';
@@ -57,6 +58,7 @@ import { registerSessionAutomationRoutes, type SessionAutomationRouteOptions } f
 import { registerIdentityPreflightRoutes, type IdentityPreflightRouteOptions } from './lark/open-platform/identity-preflight-routes.js';
 import { registerCiHookRoutes, type CiHookRouteOptions } from './ci/hook-routes.js';
 import { registerUsageRoutes, type UsageRouteOptions } from './usage/routes.js';
+import { registerRoleBoundaryRoutes, type RoleBoundaryRouteOptions } from './policy/role-boundary.js';
 import { registerWorkspaceApprovalRoutes, type WorkspaceApprovalRouteOptions } from './workspace/approvals.js';
 import { registerSessionInsightRoutes, type SessionInsightRouteOptions } from './insight/routes.js';
 import { isPluginTriggerRequest, registerPluginRoutes, type PluginRouteOptions } from './plugins/routes.js';
@@ -191,6 +193,7 @@ export interface BuildAppOptions {
   pluginResults?: PluginResultRoutes;
   pluginBusinessTools?: PluginBusinessToolRoutes;
   pluginCredentials?: PluginCredentialRoutes;
+  followups?: FollowupRoutesOptions;
   configurationExplanation?: ConfigurationExplanationOptions;
   agentModelSettings?: AgentModelSettings;
   /** 会话实际启动用的 Agent 配置（机器人级模型设置、父会话继承），切换模型前按它探测可选值。 */
@@ -207,6 +210,8 @@ export interface BuildAppOptions {
   usage?: UsageRouteOptions;
   /** 工作区审批规则的查看与撤销（/api/workspace-approval-rules）；不传 = 不注册。 */
   workspaceApprovals?: WorkspaceApprovalRouteOptions;
+  /** 权限档案的管理接口（/api/role-profiles*），以及会话详情里的职责边界；不传 = 不注册。 */
+  roleBoundaries?: RoleBoundaryRouteOptions;
   /**
    * 会话分析 API（/api/sessions/:id/insight*、/api/insights/*）。
    * 未提供或未提供 authorize 时所有分析路由 fail-closed（403）；
@@ -344,6 +349,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   registerPluginBindingRoutes(app, options.pluginBindings);
   if (options.pluginResults) registerPluginResultRoutes(app, options.pluginResults);
   if (options.pluginCredentials) registerPluginCredentialRoutes(app, options.pluginCredentials);
+  if (options.followups) registerFollowupRoutes(app, options.followups);
   if (options.pluginBusinessTools) registerPluginBusinessToolRoutes(app, options.pluginBusinessTools);
   registerRecoveryRoutes(app, runtime, options.recovery);
   registerWorkspaceGroupRoutes(app, options.workspaceGroups);
@@ -392,6 +398,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   if (options.projectMemory) registerProjectMemoryRoutes(app, options.projectMemory);
   if (options.collaboration) await registerCollaborationRoutes(app, options.collaboration);
   if (options.usage) registerUsageRoutes(app, options.usage, (request, sessionId) => requireSessionExecution(request, sessionId, 'session', 'task.view_result'));
+  if (options.roleBoundaries) registerRoleBoundaryRoutes(app, options.roleBoundaries);
   if (options.workspaceApprovals) registerWorkspaceApprovalRoutes(app, options.workspaceApprovals);
   // 无论是否提供 insight 选项都注册：缺 authorize/service 时由路由层 fail-closed，
   // 不依赖 service.ts 是否已接线，share 白名单也不包含分析路径。
@@ -621,7 +628,8 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     const session = await runtime.getSession(request.params.id);
     if (!session) return reply.code(404).send({ error: { code: 'SESSION_NOT_FOUND', message: 'Session not found' } });
     const sourceContext = await sessionSource(session);
-    return sourceContext ? { ...session, sourceContext } : session;
+    const roleBoundary = await options.roleBoundaries?.service.summary(session).catch(() => undefined);
+    return sourceContext || roleBoundary ? { ...session, ...(sourceContext ? { sourceContext } : {}), ...(roleBoundary ? { roleBoundary } : {}) } : session;
   });
   app.get<{ Params: { id: string } }>('/api/sessions/:id/capabilities', async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');

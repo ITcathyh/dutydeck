@@ -10,6 +10,10 @@ export type ExternalGroupAccess = (typeof externalGroupAccessModes)[number];
 export const colleagueInputModes = ['direct', 'adopt'] as const;
 export type ColleagueInputMode = (typeof colleagueInputModes)[number];
 
+/** 其他群能不能引用本群的历史结论，缺省 deny。外部群设成 allow 也不共享。 */
+export const conclusionSharingModes = ['deny', 'allow'] as const;
+export type ConclusionSharing = (typeof conclusionSharingModes)[number];
+
 export const maxGroupRules = 50;
 
 /**
@@ -29,6 +33,7 @@ export const larkGroupRuleSchema = z.object({
   maxProactivePerHour: z.number().int().min(0).max(60).optional(),
   maxDecisionsPerHour: z.number().int().min(0).max(500).optional(),
   colleagueInput: z.enum(colleagueInputModes).optional(),
+  shareConclusions: z.enum(conclusionSharingModes).optional(),
   scenarios: z.record(z.string().max(64).regex(scenarioPackIdPattern), z.object({ enabled: z.boolean(), params: z.record(z.unknown()).default({}) }).strict()).optional()
 }).strict();
 export type LarkGroupRule = z.infer<typeof larkGroupRuleSchema>;
@@ -60,13 +65,13 @@ export function matchesGroupName(pattern: string, name: string): boolean {
 
 /** 规则能给出、本群的值存在群参与设置里的几项。 */
 export const groupRuleSettingFields = ['participation', 'instructions', 'maxProactivePerHour', 'maxDecisionsPerHour'] as const;
-/** 规则能给出的几项；colleagueInput 的本群值存在 LarkGroupOptions，场景包按包单独算，写成 scenario:<包 id>。 */
-export const groupRuleFields = [...groupRuleSettingFields, 'colleagueInput'] as const;
+/** 规则能给出的几项；colleagueInput、shareConclusions 的本群值存在 LarkGroupOptions，场景包按包单独算，写成 scenario:<包 id>。 */
+export const groupRuleFields = [...groupRuleSettingFields, 'colleagueInput', 'shareConclusions'] as const;
 export type GroupRuleField = (typeof groupRuleFields)[number] | `scenario:${string}`;
 export const groupRuleFieldLabels: Record<(typeof groupRuleFields)[number], string> = {
-  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话'
+  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话', shareConclusions: '允许其他群引用本群结论'
 };
-const groupRuleFieldSchema = z.string().refine((key): key is GroupRuleField => (groupRuleFields as readonly string[]).includes(key)
+const groupRuleFieldSchema = z.string().refine((key): key is GroupRuleField => Object.hasOwn(groupRuleFieldLabels, key)
   || key.startsWith('scenario:') && key.length <= 73 && scenarioPackIdPattern.test(key.slice('scenario:'.length)), '没有这一项规则设置');
 
 /** 单群对某一项的选择：own 不用规则，rule 忽略本群自己的值、跟随规则。没记录时本群设过就用本群的，没设过才跟随规则。 */
@@ -77,14 +82,16 @@ export type GroupRuleChoice = (typeof groupRuleChoices)[number];
 export const larkGroupOptionsSchema = z.object({
   externalAccess: z.enum(externalGroupAccessModes).optional(),
   colleagueInput: z.enum(colleagueInputModes).optional(),
+  shareConclusions: z.enum(conclusionSharingModes).optional(),
   ruleChoices: z.record(groupRuleFieldSchema, z.enum(groupRuleChoices)).optional()
 }).strict();
 export type LarkGroupOptions = z.infer<typeof larkGroupOptionsSchema>;
 
-/** 保存请求：externalAccess、colleagueInput 传 inherit 恢复机器人设置（或规则）；ruleChoices 传 auto 清掉那一项的选择。 */
+/** 保存请求：externalAccess、colleagueInput 传 inherit 恢复机器人设置（或规则），shareConclusions 传 inherit 改回跟随规则、没有规则时不共享；ruleChoices 传 auto 清掉那一项的选择。 */
 export const updateLarkGroupOptionsSchema = z.object({
   externalAccess: z.enum(['inherit', ...externalGroupAccessModes]).optional(),
   colleagueInput: z.enum(['inherit', ...colleagueInputModes]).optional(),
+  shareConclusions: z.enum(['inherit', ...conclusionSharingModes]).optional(),
   ruleChoices: z.record(groupRuleFieldSchema, z.enum(['auto', ...groupRuleChoices])).optional()
 }).strict().refine(input => Object.values(input).some(value => value !== undefined), { message: '至少改一项' });
 export type UpdateLarkGroupOptions = z.infer<typeof updateLarkGroupOptionsSchema>;
@@ -107,6 +114,14 @@ export interface GroupRuleStatus {
   /** 为什么没有命中规则。 */
   reason?: string;
   fields: GroupRuleFieldStatus[];
+}
+
+/** 本群的历史结论此刻能不能被其他群引用。 */
+export interface GroupConclusionSharingStatus {
+  shared: boolean;
+  /** 本群单独的设置，没有时跟随规则。 */
+  override?: ConclusionSharing;
+  source: GroupRuleValueSource;
 }
 
 /** 群设置页和 /status 用：是不是外部群，规则怎么落到这个群上。机器人没有规则时不带 rule。 */

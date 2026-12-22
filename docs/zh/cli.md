@@ -312,10 +312,12 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 |---|---|
 | 机器人设置 | `dutydeck settings bot list / show / set / add / remove / install-hook` |
 | 群聊协作策略 | `dutydeck settings group list / show / set / members / sync`；群名规则 `group rules / rule-preview / rule-confirm` |
+| 待办巡检 | `dutydeck settings followup show / set / preview <群 ID>` |
 | 实验草稿 Bot 与 SecretRef 引用 | `dutydeck settings channel-bot list / show / set` |
 | 实验草稿群绑定策略 | `dutydeck settings group-binding list / show / add / set` |
 | 月度用量上限 | `dutydeck settings usage show / set-cap / remove-cap` |
 | 按工作区允许的命令（只能查看与撤销） | `dutydeck settings approval-rules list [--app <机器人>] [--workspace <目录>] / remove <规则 ID>` |
+| 权限档案 | `dutydeck settings role-profiles list / set / remove / bind-group / agents` |
 | 主终端后端 | `dutydeck settings terminal-backend [tmux\|herdr]` |
 | 工作区分组 | `dutydeck workspace-groups` |
 | 只读配置来源 | `dutydeck settings explain --session <session-id>` |
@@ -331,14 +333,21 @@ dutydeck settings usage set-cap 50 --app cli_xxx             # 设置月度用�
 dutydeck settings usage set-cap --app cli_xxx --user ou_xxx --tasks 100 --tokens 5000000  # 限制某个人的次数和 token
 dutydeck settings approval-rules list --workspace .          # 查看本目录的工作区审批规则（按真实路径比较）
 dutydeck settings approval-rules remove war_xxx              # 撤销一条规则，下一条同类命令恢复弹卡
+dutydeck settings role-profiles set reviewer name=评审 tools=read,execute 'commands=git log,git diff'  # 新建或修改权限档案，没写的保持不变
+dutydeck settings role-profiles bind-group oc_xxx reviewer --app cli_xxx   # 在一个群里再收紧；档案编号写 none 解除
+dutydeck settings role-profiles agents --workspace .         # 查看各 Agent 能在执行前拦下什么
 dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limit 100
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'  # 改告警初筛的级别
 dutydeck settings bot set cli_xxx externalGroupAccess=allow   # 允许在所有外部群响应（默认 deny）
 dutydeck settings group set oc_xxx externalAccess=allow       # 只放开这一个外部群；inherit 恢复机器人设置
 dutydeck settings group set oc_xxx colleagueInput=adopt       # 本群里同事的话由任务发起人采纳后才进入任务；inherit 恢复规则或机器人设置
+dutydeck settings group set oc_xxx shareConclusions=allow     # 允许其他群引用本群结论；deny 不允许，inherit 跟随群名规则
 dutydeck settings group rule-preview cli_xxx '值班-*'          # 看一个群名匹配现在会命中哪些群
 dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"值班群","match":"值班-*","participation":"selective","instructions":"先给结论"}]'
 dutydeck settings group rules cli_xxx                         # 规则、负责人确认进度、每条规则正在管哪些群
+dutydeck settings followup show oc_xxx                        # 待办巡检的设置、状态、最近一次结果和可选来源
+dutydeck settings followup set oc_xxx responsible=ou_xxx weekday=1 time=10:00 staleDays=14  # 新建或修改；新建后先私信负责人预览
+dutydeck settings followup preview oc_xxx                     # 重新发一次预览；已经开始的会拒绝
 ```
 
 强制风控下更换工作区、默认 Agent、兜底或分流 Agent 时，先在机器人设置点「配置拦截 Hook」，再保存。Hook 检查和安装使用当前草稿的工作区及所有候选 Agent；安装只写 Hook 文件，不保存其他草稿，也不降低现有强制风控。CLI 的 `install-hook --prepare [key=value...]` 同样只准备文件，支持 `workspace`、`defaultAgentId`、`fallbackAgentId` 和 `defaultAgentWeights`；准备后再用 `bot set` 保存。省略 `--prepare` 且不传草稿参数时，沿用安装并保存高危正则/提醒模式的行为，已开启强制风控的机器人保持强制模式。保存失败会保留草稿，只有版本冲突才提示并发修改。
@@ -347,9 +356,9 @@ dutydeck settings group rules cli_xxx                         # 规则、负责�
 
 群里的场景包用 `scenarios={"<包 id>":{"enabled":true|false,"params":{...}}}` 改，`params` 只写要改的键，`{"<包 id>":null}` 删掉这个包的绑定；`group show` 列出本群可用的包、参数和当前绑定。`direct` 模式的包（如告警初筛）要先在群里点确认卡开启过一次，之后才能用命令行或 Web 改。旧的 `alarm=<JSON>`（平铺的告警订阅）作为弃用别名保留一个版本，会转成 `scenarios.alarm`，输出里带弃用提示。
 
-`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`（`direct` / `adopt`）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
+`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`（`direct` / `adopt`）、`shareConclusions`（`allow` / `deny`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
 
-单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
+单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`、`shareConclusions` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
 
 `group preview <群 ID> <场景包 ID>` 用最近的群消息预演场景。省略 `--params` 时沿用已保存的参数和默认值，传入时只需写要覆盖的键。有多个机器人时用 `--app <App ID>` 指定，`--limit` 默认 50，最多 200。输出包含条数和逐条原因，场景设置及运行额度不变。读不到历史时输出权限提示。
 
@@ -461,7 +470,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `mentionPolicy` | 群里的唤醒方式：`always` / `topic` / `never` / `ambient` | 新建机器人为 `topic`；已存配置缺这个键时按 `always` |
 | `defaultGroupParticipation` | 群里不 @ 时的默认参与模式：`off` / `observe` / `selective` / `eager` | `off` |
 | `externalGroupAccess` | 外部群（有其他租户成员的群）里是否响应：`deny` / `allow`；单个群可另设 | `deny` |
-| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、同事的话怎么处理和场景包 | 空 |
+| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、同事的话怎么处理、结论共享和场景包 | 空 |
 | `colleagueInput` | 任务执行中，发起人和管理员以外的人在同一话题里说的话：`direct` 照常排队或进入任务，`adopt` 先列为建议，[发起人采纳后才进入任务](lark.md#colleague-input)；群名规则和群设置可以覆盖 | `direct` |
 | `p2pMode` | 私聊路由：`chat` 整段私聊一个会话，`thread` 每条顶层私聊一个话题 | `chat` |
 | `groupReplyMode` | 普通群回复模式：`chat` / `shared` / `new-topic` / `chat-topic`；`auto` 清除覆盖 | 自动路由 |
@@ -501,6 +510,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `silentProgress` | 中间进展完全静默，只保留最终结果；可被群设置覆盖 | `false` |
 | `adhdMode` | ADHD 友好输出，每轮飞书任务附加对应的输出要求 | `false` |
 | `quotaAutoResume` | 任务因额度用完或限流中断时，不等发起人点按钮，直接排期到恢复后在原会话接着做；会自动消耗额度 | `false` |
+| `voiceTranscription` | 语音消息用飞书语音识别转成文字后当普通请求处理；需要本机 `ffmpeg` 和 `speech_to_text:speech` 权限，见[语音消息转文字](lark.md#voice) | `false` |
 | `urgentEnabled` | 审批或提问卡长时间无人处理时发飞书应用内加急，收件人手机上会出现强提醒 | `false` |
 | `urgentThresholdMs` | 卡片发出多久仍无人处理才加急，至少 60000；`null` 恢复默认 | 10 分钟 |
 | `urgentMaxPerHourPerChat` | 每个群每小时最多加急几次；`null` 恢复默认 | `3` |
@@ -520,6 +530,9 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `highRiskAllowedEmails` | 按邮箱指定高危命令执行人 | 空 |
 | `highRiskPattern` | 高危命令正则；留空恢复内置规则 | 内置规则 |
 | `riskControlMode` | 高危命令风控：`off` 关闭、`guidance` 只提醒、`enforced` 强制拦截 | `off` |
+| `roleProfileId` | 绑定的[权限档案](lark.md#role-profiles)编号；留空解除 | 空 |
+| `roleProfileEnforcement` | Agent 做不到执行前拦截时：`strict` 不启动，`prompt` 仍启动但只在提示词里约束 | `strict` |
+| `approvalRules` | [按类别指定确认人](lark.md#category-approvals)的规则，JSON 数组，整体替换；留空清除 | 空 |
 
 ### 改定时计划的频率
 

@@ -16,6 +16,11 @@
       "development": "./runtime/secret-guard.mjs",
       "import": "./runtime/secret-guard.mjs"
     },
+    "./role-boundary": {
+      "types": "./runtime/role-boundary.d.mts",
+      "development": "./runtime/role-boundary.mjs",
+      "import": "./runtime/role-boundary.mjs"
+    },
     "./safe-git": {
       "types": "./runtime/safe-git.d.mts",
       "development": "./runtime/safe-git.mjs",

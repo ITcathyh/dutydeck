@@ -1,7 +1,7 @@
 import { runtimeStateKeys } from '@dutydeck/shared';
 
 type Scope = 'instance' | 'bot' | 'session' | 'global';
-type Deletion = 'never' | 'finished-credential-use' | 'pending-prompt' | 'recovered-finding' | 'ignored-inbox';
+type Deletion = 'never' | 'finished-credential-use' | 'pending-prompt' | 'recovered-finding' | 'ignored-inbox' | 'followup-record';
 export interface ConfigKey {
   prefix: string;
   owner: string;
@@ -31,6 +31,8 @@ const entries = [
   ...keys('agent-model-settings', 'instance', ['dutydeck.agent_model.']),
   ...keys('agent-model-settings', 'bot', ['dutydeck.bot_agent_model.'], { ownerInKey: true }),
   ...keys('workspace', 'instance', ['workspace_organization:v1', 'project_memory:v1']),
+  ...keys('role-boundary', 'instance', ['role.profile.'], { shareOnSplit: true }),
+  ...keys('role-boundary', 'bot', ['role.boundary.group.'], { ownerInKey: true }),
   ...keys('lark/config', 'bot', ['lark.bots', 'lark.credentials']),
   ...keys('agent-runtime', 'session', [
     runtimeStateKeys.workspace.prefix, runtimeStateKeys.executionWorkspace.prefix, runtimeStateKeys.driverConfiguration.prefix,
@@ -48,6 +50,7 @@ const entries = [
   ...keys('leader-mode', 'session', ['leader_delegation:', 'leader_mode:']),
   ...keys('collaboration', 'bot', ['collaboration.policy.']),
   ...keys('collaboration', 'bot', ['collaboration.mandate-card.'], { ownerInKey: true }),
+  ...keys('followup', 'bot', ['followup.'], { ownerInKey: true, deletion: 'followup-record', retention: 'cards: 90 days; reminders: until handled' }),
   ...keys('token-efficiency', 'global', ['token_efficiency']),
   ...keys('plugins', 'instance', ['plugin.tools.grant.', 'plugin.tools.action.', 'plugin.credentials.grant.', 'plugin.credentials.delegation.', 'plugin.credentials.notice.']),
   ...keys('plugins', 'instance', ['plugin.credentials.use.'], { deletion: 'finished-credential-use', retention: 'latest 5000 finished' }),
@@ -62,11 +65,12 @@ const entries = [
     'lark.relaunch_retained.', 'lark.settled.', 'lark.continue.', 'lark.result_follow_up.', 'lark.result_schedule.', 'lark.app_creation_by_app.',
     'lark.reaction-trigger.', 'lark.pr_proposal.', 'lark.task_dashboard.', 'lark.taskagent.', 'lark.fork_review.',
     'lark.schedule_confirmation.', 'lark.schedule_enable.',
-    'lark.chat-facts.', 'lark.group-options.', 'lark.group-rule-confirm.', 'lark.external-notice.',
+    'lark.chat-facts.', 'lark.group-options.', 'lark.group-rule-confirm.', 'lark.external-notice.', 'lark.foreign-user.',
     'lark.suggestions.', 'lark.topic-mute.'], { ownerInKey: true }),
   ...keys('lark', 'bot', ['lark.delivery.', 'lark.delivery_claim.', 'lark.reaction_claim.', 'lark.principal.', 'lark.app_creation.',
     'lark.app_creation_owner.', 'lark.explicit_final.', 'lark.send.', 'lark.reply_polish.', 'lark.unknown_task.', 'lark.recovery.']),
   ...keys('lark', 'session', ['lark.run-context.'], { ownerInKey: true }),
+  ...keys('lark/conclusions', 'session', ['lark.conclusion-refs.']),
   ...keys('lark', 'session', ['lark.artifact_delivery.'], { ownerInKey: 'session-and-id' }),
   ...keys('session-automation', 'session', ['session_automation/schedule/', 'session_automation/occurrence/', 'session_automation/ci/',
     'session_automation/task/', 'session_automation/stop_request/', 'session_automation/overdue/', 'session_automation/streak/',

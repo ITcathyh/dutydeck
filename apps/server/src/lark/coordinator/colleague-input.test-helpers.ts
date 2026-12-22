@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
+import { RelayAskBroker } from '@dutydeck/relay';
+import { createRelayAskStore } from '../../relay/ask-store.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { buildLarkCard } from '../cards/layout.js';
@@ -59,6 +61,9 @@ export async function colleagueHarness(options: { config?: Partial<StoredLarkCon
   const saveConfig = async (patch: Partial<StoredLarkConfig>) => { Object.assign(config, patch); await repos.config.set(larkBotsConfigKey, JSON.stringify([config])); };
   await saveConfig({});
 
+  const broker = new RelayAskBroker({ publish: async (id, input) => { await runtime.publishSessionEvent(id, 'text', { relay: input.kind, text: input.text, askId: input.askId }); } }, createRelayAskStore(repos.config));
+  await broker.initialize();
+
   let nextCard = 0;
   /** 发出和更新的每一帧卡片；messageId 是它所在的消息。 */
   const cards: any[] = [];
@@ -77,10 +82,14 @@ export async function colleagueHarness(options: { config?: Partial<StoredLarkCon
     getMessage: vi.fn(async (id: string) => originals.get(id) ?? { messageId: id, chatId: 'oc_group', messageType: 'text', rawContent: '{"text":""}', sender: { type: 'user' }, mentions: [], createTime: '0', deleted: false, updated: false }),
     getMessageItems: vi.fn(async (id: string) => originals.has(id) ? [originals.get(id)] : []),
     downloadMessageResource: vi.fn(async () => ({ data: new Uint8Array(), contentType: 'text/plain' })),
+    recognizeSpeech: vi.fn(async (_pcm: unknown): Promise<string> => '把超时改成 5 秒。'),
+    getContactUser: vi.fn(async (id: string) => ({ name: ({ ou_alice: '甲', ou_bob: '乙', ou_carol: '丙' } as Record<string, string>)[id] ?? id })),
+    getChatPreflightInfo: vi.fn(async () => ({ name: '示例群' })),
+    callOpenApi: vi.fn(async (_path: string, init: { method: string; body: Record<string, string> }) => ({ data: { message_id: init.method === 'POST' ? `om_dm_${init.body.receive_id}` : undefined } })),
     readDocument: vi.fn(async (url: string) => ({ url, title: '', text: '' }))
   };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const create = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config });
+  const create = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, broker });
   const live: TestLarkCoordinator[] = [];
   const start = async () => {
     live.at(-1)?.stop();
@@ -118,8 +127,8 @@ export async function colleagueHarness(options: { config?: Partial<StoredLarkCon
   };
   const click = (value: any, operator: string, card = suggestionCards().at(-1)) => coordinator().handleAction(value, operator, { messageId: card.messageId, chatId: 'oc_group' });
   const inbox = async (id: string) => { const raw = await repos.config.get(`lark.inbox.${config.appId}.${id}`); return raw ? JSON.parse(raw) as LarkInboxRecord : undefined; };
-  const close = async () => { for (const item of live) item.stop(); for (const done of turns) done(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); };
-  return { repos, runtime, config, saveConfig, service, cards, prompts, originals, log, coordinator, restart: start, say, tasks, task, running, suggestions, suggestionCards, textOf, buttons, click, inbox, close,
+  const close = async () => { for (const item of live) item.stop(); for (const done of turns) done(); broker.close(); await broker.flush(); await runtime.shutdown(); repos.close(); await rm(cwd, { recursive: true, force: true }); };
+  return { repos, runtime, broker, config, saveConfig, service, cards, prompts, originals, log, coordinator, restart: start, say, tasks, task, running, suggestions, suggestionCards, textOf, buttons, click, inbox, close,
     /** 让第 n 轮（从 0 起）做完。 */
     finish: (index: number) => vi.waitFor(() => { if (!turns[index]) throw new Error(`第 ${index} 轮还没开始`); turns[index]!(); }) };
 }

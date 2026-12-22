@@ -45,11 +45,13 @@ import { defaultAgentProbe, defaultDatabaseProbe, defaultPortProbe, defaultProce
 import { defaultTerminalBackendProbe } from './terminal-backend.js';
 import { agentsToProbe, checkDefaultAgents, checkDroppedAgents, readDefaultAgents } from './agent-checks.js';
 import { pluginDoctorChecks } from '../plugins/doctor.js';
+import { ffmpegAvailable } from '../platform/audio-transcode.js';
 import {
   AUTH_TOKEN_CONFIG_KEY,
   DOCTOR_CONFIG_KEYS,
   DOCTOR_CONFIG_PREFIXES,
   checkLarkExternalGroups,
+  checkLarkVoice,
   TERMINAL_BACKEND_CONFIG_KEY,
   checkAccessPosture,
   checkAccessToken,
@@ -427,6 +429,8 @@ export async function runDoctor(
   }));
   const externalGroups = databaseUnreadable ? undefined : checkLarkExternalGroups(probe.values?.[larkBotsConfigKey], probe.values ?? {});
   if (externalGroups) checks.push(externalGroups);
+  const voice = databaseUnreadable ? undefined : checkLarkVoice(probe.values?.[larkBotsConfigKey], () => ffmpegAvailable(env));
+  if (voice) checks.push(voice);
   checks.push(checkLarkMemory(
     databaseUnreadable ? { unavailable: true } : { ...(probe.values?.[larkBotsConfigKey] ? { raw: probe.values[larkBotsConfigKey] } : {}), ...(probe.values ? { values: probe.values } : {}) },
     new Date()
