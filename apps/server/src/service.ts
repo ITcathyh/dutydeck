@@ -192,6 +192,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         previewWork: (id, actor) => automationIntegration.previewAuthorize(id, actor),
         previewCollaboration: (binding, actor) => collaboration.previewAuthorize(binding, actor, 'write'),
         teamSearch: () => collaboration.teamSearch,
+        conclusions: () => collaboration.conclusions,
       });
     const nativeSessions = new NativeSessionImports({ repos, env, start: (input, id) => runtime.startImportedSession(input, id), rename: (id, name) => runtime.setSessionName(id, name) });
     const drivers = composeDrivers(context, herdr, nativeSessions);

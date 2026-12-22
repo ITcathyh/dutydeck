@@ -15,7 +15,8 @@ import { responderAnnouncementOf } from './group-responder.js';
 import { LarkScenarios, type ScenarioMatch } from '../scenarios/group-scenarios.js';
 import { runDirectScenario, type LarkScenarioAdoption } from '../scenarios/direct.js';
 import { SCENARIO_REF_PREFIX, freezeScenario, freezeScenarioSkills, humanScenarioMessage, modelScenarioExecution, scenarioContextLimits, type ModelScenarioExecution } from '../scenarios/model.js';
-import type { findScenarioRecall, LarkScenarioRecall } from '../scenarios/recall.js';
+import type { ConclusionViewer } from '../conclusions/service.js';
+import type { LarkScenarioRecall } from '../scenarios/recall.js';
 import type { LarkConfirmCards } from '../cards/confirm-cards.js';
 import { boundCollaborationSnapshot } from '../../collaboration/context.js';
 import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.js';
@@ -828,8 +829,12 @@ export class LarkGroupParticipation {
     return this.scenarioAdmin.scenarioOverview(scope);
   }
 
-  scenarioRecall(scope: CollaborationScope, config: StoredLarkConfig, input: Omit<Parameters<typeof findScenarioRecall>[0], 'packs' | 'chatId' | 'log'>): Promise<LarkScenarioRecall | undefined> {
+  scenarioRecall(scope: CollaborationScope, config: StoredLarkConfig, input: Parameters<ParticipationScenarioAdmin['scenarioRecall']>[2]): Promise<LarkScenarioRecall | undefined> {
     return this.scenarioAdmin.scenarioRecall(scope, config, input);
+  }
+  /** 来自别的群的结论此刻还能不能给这一轮用。 */
+  async recallStillVisible(appId: string, viewer: ConclusionViewer, recall: LarkScenarioRecall): Promise<boolean> {
+    return !recall.reference || await this.options.conclusions?.stillVisible(appId, viewer, recall.reference).catch(() => false) === true;
   }
 
   /** 记下规则层的结论；「在叫我」按一次显式 @ 交给执行路径，observe 模式只留记录。 */

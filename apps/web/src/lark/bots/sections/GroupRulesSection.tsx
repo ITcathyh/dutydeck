@@ -166,6 +166,13 @@ function RuleEditor({ appId, rule, scenarios, members, onChange }: {
         {limit('maxProactivePerHour', '每小时主动发言上限', 60)}
         {limit('maxDecisionsPerHour', '每小时判定上限', 500)}
       </div>
+      <Field label="允许其他群引用这些群的结论" hint="打开后，同一个机器人在其他群里能查到这些群已完成任务的结论、日期和群名。外部群不会共享；单个群可以在群聊页另设。">
+        <Select value={rule.shareConclusions ?? ''} onChange={event => onChange({ shareConclusions: (event.target.value || undefined) as LarkGroupRule['shareConclusions'] })}>
+          <option value="">不设置</option>
+          <option value="allow">允许</option>
+          <option value="deny">不允许</option>
+        </Select>
+      </Field>
       {(scenarios.length > 0 || missing.length > 0) && <fieldset className="space-y-3 border-t border-subtle pt-3">
         <legend className="sr-only">场景包</legend>
         <p className="text-caption text-subtle">场景包会自动起任务，以负责人的名义执行。保存后机器人私聊负责人，对方点了确认才生效；匹配、场景或参数改动后要重新确认。</p>

@@ -180,8 +180,8 @@ export class LarkCoordinatorInbound {
     if (inbox) await this.parts.core.inbox.update(inbox, { state: 'failed', error: reason });
   }
 
-  private async externalDenied(config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'chatId' | 'chatType' | 'senderTenantKey' | 'tenantKey'>, waitMs?: number) {
-    if (event.chatType === 'p2p') return false;
+  private async externalDenied(config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'chatId' | 'chatType' | 'senderOpenId' | 'senderTenantKey' | 'tenantKey'>, waitMs?: number) {
+    if (event.chatType === 'p2p') { await this.state.groupManager?.notePrivateSender(config.appId, event); return false; }
     return (await this.state.groupManager?.externalStatus(config, event.chatId, { actor: event, ...(waitMs === undefined ? {} : { waitMs }) }))?.denied ?? false;
   }
 

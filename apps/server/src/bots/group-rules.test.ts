@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collaborationSettingsSchema, type CollaborationSettings, type LarkGroupRule } from '@dutydeck/shared';
 import { groupExternalStatus, type LarkChatFacts } from './group-facts.js';
-import { applyGroupRule, matchGroupRule } from './group-rules.js';
+import { applyGroupRule, conclusionSharing, matchGroupRule } from './group-rules.js';
 
 const rule = (patch: Partial<LarkGroupRule> = {}): LarkGroupRule => ({ id: 'duty', name: '值班', match: '值班-*', enabled: true, ...patch });
 const facts = (patch: Partial<LarkChatFacts> = {}): LarkChatFacts => ({ name: '值班-支付', external: false, observedAt: '2026-12-01T00:00:00.000Z', ...patch });
@@ -26,7 +26,7 @@ describe('命中哪条规则', () => {
 });
 
 describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
-  const full = rule({ participation: 'topic', instructions: '规则指令', maxProactivePerHour: 1, maxDecisionsPerHour: 2 });
+  const full = rule({ participation: 'topic', instructions: '规则指令', maxProactivePerHour: 1, maxDecisionsPerHour: 2, shareConclusions: 'allow' });
   it('本群都没设过时全部来自规则', () => {
     const applied = applyGroupRule(raw(), full, {}, false);
     expect(applied.settings).toMatchObject({ instructions: '规则指令', maxProactivePerHour: 1, maxDecisionsPerHour: 2, policyVersion: expect.stringMatching(/^rule-/) });
@@ -36,7 +36,7 @@ describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
   it('本群设过的那一项用本群的，其余仍来自规则', () => {
     const applied = applyGroupRule(raw({ instructions: '本群指令', policyVersion: 'revision-2' }), full, {}, false);
     expect(applied.settings).toMatchObject({ instructions: '本群指令', policyVersion: 'revision-2', maxProactivePerHour: 1 });
-    expect(sources(applied)).toEqual({ participation: 'rule', instructions: 'group', maxProactivePerHour: 'rule', maxDecisionsPerHour: 'rule' });
+    expect(sources(applied)).toEqual({ participation: 'rule', instructions: 'group', maxProactivePerHour: 'rule', maxDecisionsPerHour: 'rule', shareConclusions: 'rule' });
   });
   it('唤醒方式和参与模式本群设过任意一个，接话方式就算本群自己的，不拼两半', () => {
     for (const [settings, overridden] of [[raw(), true], [raw({ inheritParticipation: false, participation: 'selective' }), false]] as const) {
@@ -56,6 +56,23 @@ describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
   it('规则没给的项和没命中规则时原样返回', () => {
     expect(applyGroupRule(raw(), rule(), {}, false).settings).toEqual(raw());
     expect(applyGroupRule(raw(), undefined, { ruleChoices: { instructions: 'rule' } }, false).settings).toEqual(raw());
+  });
+});
+
+describe('本群结论能不能被其他群引用', () => {
+  const allow = rule({ shareConclusions: 'allow' }), deny = rule({ shareConclusions: 'deny' });
+  it.each([
+    ['都没设：不共享', undefined, {}, facts(), false, 'bot'],
+    ['规则打开', allow, {}, facts(), true, 'rule'],
+    ['本群关闭优先于规则', allow, { shareConclusions: 'deny' as const }, facts(), false, 'group'],
+    ['本群打开优先于规则', deny, { shareConclusions: 'allow' as const }, facts(), true, 'group'],
+    ['本群设过但选了总是用规则', deny, { shareConclusions: 'allow' as const, ruleChoices: { shareConclusions: 'rule' as const } }, facts(), false, 'rule'],
+    ['选了不用规则又没单独设', allow, { ruleChoices: { shareConclusions: 'own' as const } }, facts(), false, 'bot'],
+    ['外部群打开了也不共享', allow, { shareConclusions: 'allow' as const }, facts({ external: true }), false, 'group'],
+    ['没确认内外部时不共享', undefined, { shareConclusions: 'allow' as const }, facts({ external: undefined }), false, 'group'],
+    ['没读到过时不共享', undefined, { shareConclusions: 'allow' as const }, undefined, false, 'group']
+  ])('%s', (_name, matched, options, known, shared, source) => {
+    expect(conclusionSharing(matched, options, known)).toMatchObject({ shared, source });
   });
 });
 

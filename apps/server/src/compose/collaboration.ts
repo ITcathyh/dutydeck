@@ -73,6 +73,8 @@ export function composeCollaboration({ config, env, options, log, lifecycle, rep
       void timeLoop('collaboration.tick', loopLog, () => collaboration.scheduler.tick()).catch(error => log.warn({ error }, '群委托轮询失败')); };
     collaborationTimer = setInterval(tickCollaboration, 5_000);
     collaborationTimer.unref(); tickCollaboration();
+    // 升级后第一次启动要整理全部已有结果卡，先在后台做，不让第一次查询等。
+    void collaboration.conclusions.sync().catch(error => log.warn({ error }, '整理历史结论失败，下次查询时再试'));
   };
   return { collaboration, memoryStore, recoverMemory, start: { collaboration: start } };
 }

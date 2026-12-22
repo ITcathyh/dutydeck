@@ -339,6 +339,7 @@ dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limi
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'  # 改告警初筛的级别
 dutydeck settings bot set cli_xxx externalGroupAccess=allow   # 允许在所有外部群响应（默认 deny）
 dutydeck settings group set oc_xxx externalAccess=allow       # 只放开这一个外部群；inherit 恢复机器人设置
+dutydeck settings group set oc_xxx shareConclusions=allow     # 允许其他群引用本群结论；deny 不允许，inherit 跟随群名规则
 dutydeck settings group rule-preview cli_xxx '值班-*'          # 看一个群名匹配现在会命中哪些群
 dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"值班群","match":"值班-*","participation":"selective","instructions":"先给结论"}]'
 dutydeck settings group rules cli_xxx                         # 规则、负责人确认进度、每条规则正在管哪些群
@@ -350,9 +351,9 @@ dutydeck settings group rules cli_xxx                         # 规则、负责�
 
 群里的场景包用 `scenarios={"<包 id>":{"enabled":true|false,"params":{...}}}` 改，`params` 只写要改的键，`{"<包 id>":null}` 删掉这个包的绑定；`group show` 列出本群可用的包、参数和当前绑定。`direct` 模式的包（如告警初筛）要先在群里点确认卡开启过一次，之后才能用命令行或 Web 改。旧的 `alarm=<JSON>`（平铺的告警订阅）作为弃用别名保留一个版本，会转成 `scenarios.alarm`，输出里带弃用提示。
 
-`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
+`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions`（`allow` / `deny`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
 
-单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
+单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`shareConclusions` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
 
 `group preview <群 ID> <场景包 ID>` 用最近的群消息预演场景。省略 `--params` 时沿用已保存的参数和默认值，传入时只需写要覆盖的键。有多个机器人时用 `--app <App ID>` 指定，`--limit` 默认 50，最多 200。输出包含条数和逐条原因，场景设置及运行额度不变。读不到历史时输出权限提示。
 
@@ -464,7 +465,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `mentionPolicy` | 群里的唤醒方式：`always` / `topic` / `never` / `ambient` | 新建机器人为 `topic`；已存配置缺这个键时按 `always` |
 | `defaultGroupParticipation` | 群里不 @ 时的默认参与模式：`off` / `observe` / `selective` / `eager` | `off` |
 | `externalGroupAccess` | 外部群（有其他租户成员的群）里是否响应：`deny` / `allow`；单个群可另设 | `deny` |
-| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限和场景包 | 空 |
+| `groupRules` | 群名规则（JSON 数组），按群名给一批群套用接话方式、群指令、每小时上限、结论共享和场景包 | 空 |
 | `p2pMode` | 私聊路由：`chat` 整段私聊一个会话，`thread` 每条顶层私聊一个话题 | `chat` |
 | `groupReplyMode` | 普通群回复模式：`chat` / `shared` / `new-topic` / `chat-topic`；`auto` 清除覆盖 | 自动路由 |
 | `idleCompactEnabled` | 会话空闲后自动压缩上下文 | `true`（Web 新建表单的默认值里没有这一项，由服务端补上） |

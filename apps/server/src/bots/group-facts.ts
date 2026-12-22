@@ -21,6 +21,9 @@ export const groupOptionsPrefix = (appId: string) => `lark.group-options.${appId
 export const groupOptionsKey = (appId: string, chatId: string) => groupOptionsPrefix(appId) + chatId;
 export const externalNoticeKey = (appId: string, chatId: string) => `lark.external-notice.${appId}.${chatId}`;
 
+/** 私聊过机器人的其他租户的人；只记这些人，查别的群的历史结论时据此拒绝。 */
+export const foreignUserKey = (appId: string, openId: string) => `lark.foreign-user.${appId}.${openId}`;
+
 export function parseChatFacts(raw: string | undefined): LarkChatFacts | undefined {
   try { const value = raw ? JSON.parse(raw) as LarkChatFacts : undefined; return typeof value?.observedAt === 'string' ? value : undefined; } catch { return undefined; }
 }

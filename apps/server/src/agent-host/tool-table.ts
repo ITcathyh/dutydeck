@@ -141,7 +141,7 @@ export const toolGroups: Record<string, [string, string?]> = {
   'credential': ['Access external systems as the bot account or as the person who asked', credentialHelp],
   'settings': ['Show or propose common bot defaults and notification settings; changes need a bot admin confirmation'],
   'group': ['Read and send messages in the current Lark chat', groupToolsHelp(true, 'dutydeck agent')],
-  'history': ['Review earlier tasks of this chat'],
+  'history': ['Review earlier tasks of this chat and past conclusions of groups that share theirs'],
   'memory': ['Read and maintain the long-term memory of this chat', memoryToolsHelp('dutydeck agent')],
   'work': ['Arrange multi-Agent goals, waits and reusable workflows', `${workbenchHelp('dutydeck agent work')}\n${layeredWorkbenchHelp('dutydeck agent work')}`],
   'collaborate': ['Group follow-ups and ongoing mandates', collaborationHelp('dutydeck agent collaborate')],
@@ -455,6 +455,13 @@ export const toolTable: readonly AgentTool[] = [
       .option('--offset <units>', 'UTF-16 offset', integer(0))
       .option('--length <units>', 'Page length in UTF-16 units (1-8000)', integer(1, 8_000))
       .option('--cursor <cursor>', 'Continue a page; exclusive with field/offset/length') },
+  { name: 'history.recall', risk: 'read', need: toolNeeds.groupRead, method: 'GET', path: '/history-recall',
+    query: ([text], o) => ({ query: text, limit: o.limit }),
+    serve: (service, token, { query }) => untrusted('dutydeck:past-conclusions', service.recall(token, { query: query.query, limit: numberFrom(query.limit) })),
+    description: 'Search past conclusions of this group and of groups that share theirs',
+    examples: ["history recall '支付 超时'"],
+    configure: command => command.argument('<query>', 'Keywords, space separated')
+      .option('--limit <count>', 'Maximum conclusions (1-10)', integer(1, 10), 5) },
   { name: 'memory.list', risk: 'read', need: toolNeeds.memory, method: 'GET', path: '/memory',
     query: (_args, o) => ({ topic: o.topic }),
     description: 'List memories with their ids',

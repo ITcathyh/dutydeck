@@ -15,8 +15,8 @@ import {
   type GroupPolicyTransactionContext, type PolicyDecision, type PresentationSettings, type RepositoryBundle, type RemoteChatFact, type RemoteIdentityFact, type RoleAssignment, type SecretRefMetadata, type Session, type ToolRiskPolicy
 } from '@dutydeck/shared';
 import { botPolicyFields, ownerKey, principalId, refreshBotProjection, type LiveOwner } from '../../bots/projection.js';
-import { chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
-import { applyGroupRule, matchGroupRule } from '../../bots/group-rules.js';
+import { chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, foreignUserKey, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
+import { applyGroupRule, conclusionSharing, matchGroupRule } from '../../bots/group-rules.js';
 import { defaultLarkTraceLimit, larkExecutionConfirmed, readLarkConfig, readLarkConfigs, readTransactionBot, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService, type LarkChat } from '../api/client.js';
 import { isLarkPermissionError } from '../agent-tools/history-permission.js';
@@ -207,6 +207,13 @@ export class LarkGroupManager {
     return Boolean(own) && own !== tenantRef(actor.senderTenantKey);
   }
 
+  /** 私聊不分内外部群，单独记下来自其他租户的人。 */
+  async notePrivateSender(appId: string, sender: { senderOpenId?: string; senderTenantKey?: string; tenantKey?: string }) {
+    if (!sender.senderOpenId || !await this.isForeignTenant(appId, sender)) return;
+    const key = foreignUserKey(appId, sender.senderOpenId);
+    if (!await this.repos.config.get(key)) await this.repos.config.set(key, this.now().toISOString());
+  }
+
   /**
    * 这个群是不是外部群、此刻要不要因此不响应。所有入口共用这一处判断：消息和卡片按钮在最前面查，其余经 {@link authorize}。
    * 群里出现别的租户的人就是外部群：不等下一次核对，当场改记录，之后的定时、委托也按外部群处理。
@@ -280,10 +287,14 @@ export class LarkGroupManager {
     if (!parsed.success) throw new RuntimeError('INVALID_GROUP_OPTIONS', `群设置无效：${parsed.error.issues.map(issue => `${issue.path.join('.')} ${issue.message}`.trim()).join('；')}`, 400);
     await this.config(appId);
     const next = await updateGroupOptions(this.repos.config, appId, chatId, current => {
-      const { externalAccess, ruleChoices } = parsed.data;
-      const choices = Object.fromEntries(Object.entries({ ...current.ruleChoices, ...ruleChoices }).filter(([, choice]) => choice !== 'auto')) as LarkGroupOptions['ruleChoices'];
+      const { externalAccess, ruleChoices, shareConclusions } = parsed.data;
+      const share = shareConclusions === undefined ? current.shareConclusions : shareConclusions === 'inherit' ? undefined : shareConclusions;
+      // 本群明确设过之后，之前选的「总是用规则」作废，和其他几项一致。
+      const { shareConclusions: chosen, ...others } = current.ruleChoices ?? {};
+      const kept = chosen && shareConclusions === undefined ? { ...others, shareConclusions: chosen } : others;
+      const choices = Object.fromEntries(Object.entries({ ...kept, ...ruleChoices }).filter(([, choice]) => choice !== 'auto')) as LarkGroupOptions['ruleChoices'];
       const access = externalAccess === undefined ? current.externalAccess : externalAccess === 'inherit' ? undefined : externalAccess;
-      return { ...(access ? { externalAccess: access } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
+      return { ...(access ? { externalAccess: access } : {}), ...(share ? { shareConclusions: share } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
     });
     await this.options.onPolicyChanged?.();
     return next;
@@ -361,7 +372,7 @@ export class LarkGroupManager {
         const known = chatFacts.get(chatId);
         const { rule, reason } = matchGroupRule(config, known);
         group.bots.push({ ...await this.detail(config, owner, chatId, { identity, roles, bot, fact, binding: bindings.get(chatId) }),
-          external: groupExternalStatus(config, known, groupOptions.get(chatId) ?? {}),
+          external: groupExternalStatus(config, known, groupOptions.get(chatId) ?? {}), conclusions: conclusionSharing(rule, groupOptions.get(chatId) ?? {}, known),
           ...(config.groupRules?.length ? { rule: { ...(known?.name ? { chatName: known.name } : {}), ...(rule ? { rule: { id: rule.id, name: rule.name } } : { reason }), fields: [] } } : {}) });
         groups.set(key, group);
       }

@@ -9,6 +9,7 @@ import { resolveNeedsYouMentions } from '../delivery/needs-you-mentions.js';
 import { toRecord } from './turn-record.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
 import { credentialUseCardElements } from '../cards/credential-use.js';
+import { conclusionReferenceElements } from '../conclusions/references.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { larkAgentUnavailableReason, larkFallbackNoteElements } from '../session/agent-fallback.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
@@ -151,6 +152,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       ...quotaElements,
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...await credentialUseCardElements(coordinator.workflowOptions.store, task.runtimeTaskId),
+      ...await conclusionReferenceElements(coordinator.workflowOptions.store, task.runtimeTaskId),
       ...resultElements,
       ...await parts.core.boundaryElements(task.sessionId),
       ...plan.mentionElements];
