@@ -47,6 +47,12 @@ function dashboardChatUrl(config: StoredLarkConfig, chatId: string, threadId?: s
   return url.toString();
 }
 
+/** 只有本人直接发的消息才可能是在回答提问。 */
+const mayAnswerAsk = (event: LarkMessageEvent): event is LarkMessageEvent & { senderOpenId: string } => Boolean(event.senderOpenId) && event.senderType === 'user'
+  // Ordinary topic replies point at the topic root. A different parent
+  // is an explicit quote and must retain its existing routing semantics.
+  && !(event.parentId && (!event.threadId || event.parentId !== event.rootId));
+
 export class LarkWorkflowRoutes {
   constructor(
     private readonly state: CoordinatorState,
@@ -450,23 +456,29 @@ export class LarkWorkflowRoutes {
     }
   }
 
-  async continuesPendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, durable = false): Promise<boolean> {
-    if (!event.senderOpenId || event.senderType !== 'user' || !['text', 'post', 'rich_text'].includes(event.messageType)
-      || event.parentId && (!event.threadId || event.parentId !== event.rootId)) return false;
+  async continuesPendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, durable = false, voice = false): Promise<boolean> {
+    if (!mayAnswerAsk(event) || !voice && !['text', 'post', 'rich_text'].includes(event.messageType)) return false;
     try {
-      const { prompt, resources } = await parsePrompt(event, this.state.botOpenId);
-      if (!prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
+      // 语音此时还没识别，只认不挑内容的提问：空串只有不带选项的提问接受。
+      let reply = '';
+      if (!voice) {
+        const { prompt, resources } = await parsePrompt(event, this.state.botOpenId);
+        if (!prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
+        reply = prompt;
+      }
       const scopeId = await resolveLarkScopeId(event, config, this.state.chatModeResolver);
-      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, prompt));
+      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, reply));
     } catch (error) { if (durable) throw error; return false; }
   }
 
+  /** 打字回复时可能收下这条语音的提问；内容要识别后才知道，由调用方用 acceptsReply 判定。 */
+  async voiceAskCandidates(event: LarkMessageEvent, config: StoredLarkConfig, scopeId: string) {
+    return mayAnswerAsk(event) ? this.pendingAskCandidates(event, config, scopeId) : [];
+  }
+
   async routePendingAsk(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, resources: LarkMessageResource[], scope: { id: string; prompt?: string }, inbox: LarkInboxRecord | undefined, recovering: boolean): Promise<boolean> {
-    if (!event.senderOpenId || event.senderType !== 'user' || !['text', 'post', 'rich_text'].includes(event.messageType)
-      || !prompt.trim() || resources.length || parseSlashCommand(prompt)
-      // Ordinary topic replies point at the topic root. A different parent
-      // is an explicit quote and must retain its existing routing semantics.
-      || event.parentId && (!event.threadId || event.parentId !== event.rootId)) return false;
+    if (!mayAnswerAsk(event) || !['text', 'post', 'rich_text'].includes(event.messageType)
+      || !prompt.trim() || resources.length || parseSlashCommand(prompt)) return false;
     let requestId = inbox?.workflowRequestId;
     if (!requestId) {
       // Recovery must not reinterpret an old message as a reply to a new ask.

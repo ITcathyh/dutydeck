@@ -226,6 +226,30 @@ Writing as someone is refused when it is unclear who asked. If somebody else ste
 
 The Agent and Dutydeck run as the same system user, so this is not a sandbox. Administrators should read the [boundary and recommendations](plugins.md#credential-boundary) first.
 
+### Voice messages to text (off by default) <a id="voice"></a>
+
+When typing on a phone is awkward, send the bot a voice message. With **Voice messages to text** (`voiceTranscription`) enabled in the bot settings, Dutydeck converts it with Lark's own [speech recognition API](https://open.larksuite.com/document/server-docs/ai/speech_to_text-v1/speech/file_recognize) and treats the text as the sender's request. When disabled, voice messages reach the Agent as attachments, as before.
+
+Before enabling it:
+
+- Install `ffmpeg` on the computer running Dutydeck and make sure it is on the daemon's `PATH`.
+- Grant the app the `speech_to_text:speech` scope and publish a new version. Free-edition tenants cannot call this API.
+
+```bash
+dutydeck settings bot set cli_xxx voiceTranscription=true
+```
+
+How it behaves:
+
+- The allowlist, group permissions, external groups, group @ rules and usage caps apply as for text messages; audio is downloaded and recognized only after they pass. A voice message cannot carry an @, so in groups it is handled only where the existing rules already wake the bot without one (replying to the bot, continuing a topic the bot took, group participation deciding to act).
+- The progress card shows the recognized text ("语音内容：…") so you can spot mistakes; the request sent to the Agent starts with "（语音转写）".
+- The text is only an ordinary request: saying `/stop`, "停", "确认", "同意" or "批准" runs no command and counts as neither an approval nor an answer. A voice reply to a result card continues that work and cannot accept it.
+- Voice cannot answer a question or confirm anything. When you reply to a question, plan or confirmation card, or a question is waiting and typed text would be taken as its answer, the bot downloads and recognizes nothing, starts no task and only asks you to type or use the card. A question with options needs recognition first: saying one of the options gets the same message, anything else runs as a new request.
+- One message is limited to 60 seconds. If it is too long, `ffmpeg` is missing, the scope is missing, recognition fails or nothing is heard, no Agent is started and the bot explains why under the message.
+- Redelivery and restart recovery do not recognize the same message again. The recognized text is kept with the intake record; audio is written to a temporary file only for conversion, deleted right after, and sent to no service other than Lark.
+
+Limits: voice messages that are quoted, forwarded or part of topic history stay attachments; group participation decides before recognition and cannot see what was said; with intermediate progress silenced there is no progress card, so the text only shows in the result card title, and not at all when completion is also reaction-only.
+
 ## 2. Commands
 
 You don't have to remember these: tell the bot what you want ("redo this with codex", "show the status", "open this group to everyone") and the Agent runs the matching command for you. For read-only commands the Agent tells you the result in its answer instead of posting a card; commands that change something post a confirm card first and run after you click 确认. Say “停” to stop a task. Use the original approval card for tool permissions. To answer a question, use its card or quote it in your reply. During a restart, an Agent command waits up to 30 seconds for its bot’s listener. If the listener is disabled or startup fails, the command returns an error immediately.

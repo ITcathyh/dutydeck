@@ -22,6 +22,7 @@ export function initialDraft(bot: LarkBotConfig): BotDraft {
     roleScope: bot.roleScope ?? '',
     adhdMode: bot.adhdMode ?? fields.adhdMode.default,
     quotaAutoResume: bot.quotaAutoResume ?? fields.quotaAutoResume.default,
+    voiceTranscription: bot.voiceTranscription ?? fields.voiceTranscription.default,
     executionMode: bot.executionMode ?? fields.executionMode.displayDefault,
     leaderAgentId: bot.leaderAgentId ?? '',
     workerAgentIds: bot.workerAgentIds ?? [],

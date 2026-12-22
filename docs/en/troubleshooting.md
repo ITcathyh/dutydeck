@@ -141,3 +141,11 @@ If dispatch, send, or steering returns `OPERATION_REVOKED` or `DRIVER_STOP_UNVER
 - You are not the person who asked: the browser is logged in to another Lark account. Switch to your own and open the link again.
 
 **The Agent cannot block tools before execution, or a bound permission profile is missing?** `ROLE_BOUNDARY_UNENFORCEABLE` means the bot has a permission profile or confirmation rule that this Agent cannot enforce, so it did not start. Switch to Claude Code, or install and trust the hook for Codex as the message describes. You can also allow it to start with prompt instructions only. See [What each Agent can block](agents.md#role-enforcement). `ROLE_PROFILE_MISSING` means the bound profile no longer exists; tasks stop instead of running without limits. Select a profile again in the bot or group settings. `ROLE_PROFILE_IN_USE` means a bot or group still uses the profile; remove the binding before deleting it.
+
+**A voice message to the bot was not handled.** Check that **Voice messages to text** is enabled in the bot settings; otherwise voice messages only reach the Agent as attachments. Then act on the reason the bot replied with:
+- `ffmpeg` is not installed: install it on the computer running Dutydeck and make sure it is on the daemon's `PATH` (a `systemd` service may differ from your shell). `dutydeck doctor` reports it when the setting is on and the current shell cannot find `ffmpeg`.
+- Missing speech recognition scope: grant `speech_to_text:speech` and publish the app.
+- Recognition keeps failing with a Lark error code: besides the scope, check that the tenant is not on the free edition.
+- Longer than 60 seconds, nothing heard, or unreadable format: record again or send text.
+
+If a voice message in a group gets no reaction at all, check the wake rules in [Voice messages to text](lark.md#voice).

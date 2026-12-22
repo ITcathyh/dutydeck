@@ -95,6 +95,7 @@ const settings = {
   silentProgress: { ...off, legacyOptional: true },
   adhdMode: { ...off, legacyOptional: true },
   quotaAutoResume: { ...off, legacyOptional: true },
+  voiceTranscription: { ...off, legacyOptional: true },
   urgentEnabled: { ...off, legacyOptional: true },
   urgentThresholdMs: { ...count, unit: 'ms', min: 60_000 },
   urgentMaxPerHourPerChat: count,

@@ -106,6 +106,7 @@ export const botDetailFields = {
   leaderSkill: { label: 'Leader 指引', anchor: 'bot-leader-skill', parent: 'executionMode', keywords: 'leaderSkill 技能 skill' },
   adhdMode: { label: 'ADHD 友好输出', anchor: 'bot-adhd-mode', keywords: '回复方式' },
   quotaAutoResume: { label: '额度恢复后总是自动继续', anchor: 'bot-quota-auto-resume', keywords: '限额 限流 续跑' },
+  voiceTranscription: { label: '语音消息转文字', anchor: 'bot-voice-transcription', keywords: '语音识别 录音 ffmpeg' },
   roleTitle: { label: '角色名称', anchor: 'bot-role-title' },
   roleScope: { label: '负责范围', anchor: 'bot-role-scope' },
   roleProfileId: { label: '权限档案', anchor: 'bot-role-profile', keywords: '职责边界 工具 命令 目录 限制' },

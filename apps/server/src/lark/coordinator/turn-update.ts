@@ -19,6 +19,7 @@ import { type LarkCardElement } from '../cards/renderer-errors.js';
 import { larkRedispatchCardNote } from './turn-redispatch.js';
 import { readQueueSummary, QUEUE_SUMMARY_ELEMENT_ID } from './queue-summary.js';
 import { replayedRecoveryNote } from './recovery-notes.js';
+import { larkVoiceNote } from './voice.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import type { LarkTaskState, LarkTask } from './coordinator.js';
 import { queuedAheadOf, type LarkQueuedTurns } from './queued-turns.js';
@@ -131,6 +132,8 @@ export async function updateTurnCard(
     // 非终态帧只在原卡追加注记；终态帧一律不带。
     // 排队摘要读取失败只丢本帧摘要，不影响心跳主链路。
     const frameNotes: LarkCardElement[] = [];
+    const voiceNote = larkVoiceNote(task);
+    if (voiceNote) frameNotes.push({ tag: 'markdown', element_id: 'voice_note', content: voiceNote, text_size: 'notation', margin: '0px' });
     if (state === 'running' && frame.longTurnToolCallCount) frameNotes.push({
       tag: 'markdown', element_id: larkLongTurnNoteId, text_size: 'notation', margin: '0px',
       content: `本轮已达到 ${frame.longTurnToolCallCount} 次工具调用。可先问 Agent 已有哪些结论、还有哪些子任务在运行，再决定是否继续查找。`
@@ -159,6 +162,7 @@ export async function updateTurnCard(
     if (frameNotes.length) {
       elements = [
         ...elements.filter(element => element.element_id !== 'protocol_hint'
+          && element.element_id !== 'voice_note'
           && element.element_id !== 'recovery_note'
           && element.element_id !== 'redispatch_note'
           && element.element_id !== 'steer_note'
