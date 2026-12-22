@@ -3,7 +3,7 @@
 
 import {
   collaborationSettingsSchema, type groupRuleFields, matchesGroupName, participationLevelFields,
-  type CollaborationSettings, type GroupRuleField, type GroupRuleFieldStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
+  type CollaborationSettings, type GroupConclusionSharingStatus, type GroupRuleField, type GroupRuleFieldStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
 } from '@dutydeck/shared';
 import { sha256Hex } from '../platform/hash.js';
 import type { LarkChatFacts } from './group-facts.js';
@@ -38,6 +38,13 @@ export function ruleFieldStatus(field: GroupRuleField, ruleHas: boolean, groupHa
   return { field, source, ...(ruleHas ? { inRule: true as const } : {}), ...(choice ? { choice } : {}) };
 }
 
+/** 本群结论能不能被其他群引用：本群自己设的 > 规则 > 不共享。外部群和还没确认内外部的群无论怎么设都不共享。 */
+export function conclusionSharing(rule: LarkGroupRule | undefined, options: LarkGroupOptions, facts: LarkChatFacts | undefined): GroupConclusionSharingStatus {
+  const { source } = ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options);
+  const value = source === 'rule' ? rule!.shareConclusions : options.shareConclusions;
+  return { shared: value === 'allow' && facts?.external === false && !facts.p2p, source, ...(options.shareConclusions ? { override: options.shareConclusions } : {}) };
+}
+
 export interface AppliedGroupRule {
   settings: CollaborationSettings;
   /** 规则给出参与强度时的唤醒方式，优先于机器人默认。 */
@@ -65,7 +72,7 @@ export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule |
       ...(decisions.source === 'rule' ? { maxDecisionsPerHour: rule!.maxDecisionsPerHour! } : {})
     },
     ...(levelFields ? { mentionPolicy: levelFields.mentionPolicy } : {}),
-    fields: [level, instructions, proactive, decisions]
+    fields: [level, instructions, proactive, decisions, ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options)]
   };
 }
 

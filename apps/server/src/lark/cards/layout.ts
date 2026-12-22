@@ -298,7 +298,7 @@ export function boundLarkCardElements(elements: Array<Record<string, unknown>>):
     const fallbackText = String((mainElements.find(element => element.element_id === 'final_output') as any)?.content
       ?? (mainElements.find(element => element.tag === 'markdown' && !meta.includes(element)) as any)?.content ?? '内容过长');
     return [
-      ...mainElements.filter(element => ['task_report', 'credential_use'].includes(String(element.element_id))),
+      ...mainElements.filter(element => ['task_report', 'credential_use', 'conclusion_refs'].includes(String(element.element_id))),
       ...meta,
       { tag: 'markdown', element_id: 'final_output', content: fallbackText.length > 4_000 ? `${takeCodePoints(fallbackText, 3_999)}…` : fallbackText, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
       { tag: 'markdown', element_id: 'dutydeck_snapshot_omission', content: "<font color='grey'>卡片内容超过本地安全预算，过程记录已收起。</font>", text_size: 'x-small', margin: '8px 0px 0px 0px' }
@@ -858,7 +858,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
   const controls = sourceMainElements.filter(hasCardControl);
   const fallbackCard = assemble([
     ...controls,
-    ...sourceMainElements.filter(element => ['task_report', 'credential_use'].includes(String(element.element_id))),
+    ...sourceMainElements.filter(element => ['task_report', 'credential_use', 'conclusion_refs'].includes(String(element.element_id))),
     ...sourceMainElements.filter(element => metaIds.has(String(element.element_id ?? ''))),
     { tag: 'markdown', content: fallbackText.length > 4_000 ? `${takeCodePoints(fallbackText, 3_999)}…` : fallbackText, text_align: 'left', text_size: 'normal_v2', margin: '0px' },
     { tag: 'markdown', element_id: 'dutydeck_fallback_omission', content: "<font color='grey'>卡片内容超过本地安全预算，过程记录已收起。</font>", text_size: 'x-small', margin: '8px 0px 0px 0px' }

@@ -26,6 +26,7 @@ import type { ParticipationDecider } from '../participation/readonly-decider.js'
 import type { ScenarioRegistry } from '../../plugins/scenario-registry.js';
 import { persistedRecallLine } from './legacy.js';
 import { builtinScenarioRegistry } from '../../plugins/builtin-scenarios.test-helpers.js';
+import { LarkConclusions, type LarkConclusionsOptions } from '../conclusions/service.js';
 import { LarkTaskInbox, type LarkInboxRecord } from '../inbox/task-inbox.js';
 
 export const SCENARIO_BOT = { appId: 'cli_scenario_bot', openId: 'ou_scenario_bot', name: 'Dock' } as const;
@@ -63,6 +64,8 @@ export interface AlarmHarnessOptions {
   permissionRequest?: (prompt: string) => { id: string; title: string } | undefined;
   /** 本机器人所在的其他群（同样登记、同样的参与模式），消息用 chatId 指定。 */
   extraChats?: string[];
+  /** 其他群的历史结论：用这份飞书群目录现查群状态和成员。 */
+  conclusionClient?: LarkConclusionsOptions['client'];
 }
 
 const defaultAnswer = () => '**判断**：待确认，样例数据不足以判断。\n\n证据：没查到。';
@@ -216,6 +219,8 @@ export async function createAlarmHarness(options: AlarmHarnessOptions = {}) {
     return authorize(...args);
   }) as typeof groupManager.authorize;
 
+  const scenarios = options.scenarios ?? await builtinScenarioRegistry();
+  const conclusions = options.conclusionClient && new LarkConclusions({ repos, groups: groupManager, client: options.conclusionClient, packs: () => scenarios.list().filter(entry => entry.pack.correlation) });
   const participation = new LarkGroupParticipation({
     repository: repos.collaboration,
     decider: {
@@ -232,7 +237,8 @@ export async function createAlarmHarness(options: AlarmHarnessOptions = {}) {
     serviceFor: () => service as any,
     listScopes: async () => chats.map(chatId => ({ appId: SCENARIO_BOT.appId, chatId })),
     readGroupDescription: async () => '告警场景群',
-    scenarios: options.scenarios ?? await builtinScenarioRegistry(),
+    scenarios,
+    ...(conclusions ? { conclusions } : {}),
     debounceMs: 10,
     ...(options.now ? { now: options.now } : {})
   });
@@ -256,7 +262,7 @@ export async function createAlarmHarness(options: AlarmHarnessOptions = {}) {
 
   const inbox = new LarkTaskInbox(repos.config);
   const harness = {
-    cwd, repos, runtime, coordinator, participation, groupManager, config, scope, service, messages,
+    cwd, repos, runtime, coordinator, participation, groupManager, conclusions, config, scope, service, messages,
     calls, prompts, dispatched, authorizations, decideCalls, decideSnapshots, statusAtDispatch, permissionResolutions,
     failNextDispatch(message = '派发失败（场景注入）') { dispatchFailure = message; },
     /** 之后读这个话题的消息都失败。 */

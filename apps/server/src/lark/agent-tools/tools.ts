@@ -40,6 +40,7 @@ import type { ActiveTaskContext } from '@dutydeck/runtime';
 import { type PromptContributor, renderPromptParts, composePromptParts } from '../../prompt/composer.js';
 import { larkToolPromptParts } from './prompt-contributors.js';
 import { wait, send, sendFile, handoff, replyAgent } from './writer.js';
+import { recallConclusions } from './conclusions.js';
 import { resolve } from 'node:path';
 
 export type {
@@ -281,6 +282,10 @@ export class LarkAgentToolsService {
 
   historyTask(token: string | undefined, input: HistoryTaskInput) {
     return historyTask(this.operationContext, token, input);
+  }
+
+  recall(token: string | undefined, input: { query?: string; limit?: number }) {
+    return recallConclusions(this.operationContext, this.options.conclusions?.(), token, input);
   }
 
   teamSearch(token: string | undefined, input: { query?: string }) {

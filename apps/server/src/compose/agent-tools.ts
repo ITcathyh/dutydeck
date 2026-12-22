@@ -32,7 +32,7 @@ export function composeAgentTools({ repos, config, env, options }: ComposeContex
     ChannelTools: typeof LarkAgentToolsService;
     privatePaths: typeof import('../lark/delivery/artifact-delivery.js').instancePrivatePaths;
     resolveFinal: typeof import('../lark/delivery/explicit-final.js').resolveExplicitFinalContext;
-  }, ports: Required<Pick<ToolOptions, 'polishReply' | 'previewWork' | 'previewCollaboration' | 'teamSearch'>> & {
+  }, ports: Required<Pick<ToolOptions, 'polishReply' | 'previewWork' | 'previewCollaboration' | 'teamSearch' | 'conclusions'>> & {
     activeTask: DutydeckRuntime['getActiveTaskContext'];
     authorizeTool: ReturnType<typeof createCollaborationIntegration>['background']['authorizeTool'];
   }) {
@@ -53,5 +53,6 @@ export function composeAgentTools({ repos, config, env, options }: ComposeContex
     groupManager,
     history: repos,
     teamSearch: ports.teamSearch,
+    conclusions: ports.conclusions,
   });
 }

@@ -117,7 +117,7 @@ it('runs the turn contributor hooks in dispatch, receipt and delivery order', as
   const h = await harness({}, new Promise<void>(resolve => { finish = resolve; }));
   const expected = [
     'scenario.beforeCard', 'group.readContext', 'memory.preparePrompt', 'scenario.preparePrompt', 'versions.preparePrompt',
-    'verification.captureWorkspace', 'git.captureWorkspace', 'versions.freezeRequest', 'versions.accepted', 'group.accepted',
+    'verification.captureWorkspace', 'git.captureWorkspace', 'versions.freezeRequest', 'versions.accepted', 'scenario.accepted', 'group.accepted',
     'memory.attached', 'group.settling', 'verification.planDelivery', 'git.inspectResult', 'verification.inspectResult',
     'git.decorateResult', 'diff.decorateResult', 'verification.afterDelivery', 'memory.afterDelivery',
   ];

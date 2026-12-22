@@ -60,3 +60,14 @@ export const ciWebhookEventTargets = sqliteTable('ci_webhook_event_targets', {
   eventKey: text('event_key').notNull().references(() => ciWebhookEvents.eventKey, { onDelete: 'cascade' }),
   subscriptionId: text('subscription_id').notNull(), state: text('state', { enum: ['pending', 'admitted', 'skipped'] }).notNull()
 }, table => [primaryKey({ columns: [table.eventKey, table.subscriptionId] })]);
+// 历史结论；全文索引 lark_conclusions_fts 是虚拟表，只在迁移里建，读写都在 conclusions.ts。
+export const larkConclusions = sqliteTable('lark_conclusions', {
+  id: integer('id').primaryKey(), mappingId: text('mapping_id').notNull().unique(), appId: text('app_id').notNull(), chatId: text('chat_id').notNull(), sessionId: text('session_id').notNull(),
+  messageId: text('message_id').notNull(), taskId: text('task_id'), threadId: text('thread_id'), requesterId: text('requester_id'), startedAt: integer('started_at').notNull(),
+  title: text('title').notNull(), summary: text('summary').notNull()
+}, table => [index('lark_conclusions_chat').on(table.appId, table.chatId)]);
+export const larkConclusionKeys = sqliteTable('lark_conclusion_keys', {
+  conclusionId: integer('conclusion_id').notNull().references(() => larkConclusions.id, { onDelete: 'cascade' }),
+  packId: text('pack_id').notNull(), matchKey: text('match_key').notNull(), fieldsJson: text('fields_json').notNull()
+}, table => [primaryKey({ columns: [table.conclusionId, table.packId] }), index('lark_conclusion_keys_match').on(table.packId, table.matchKey)]);
+export const larkConclusionQueue = sqliteTable('lark_conclusion_queue', { seq: integer('seq').primaryKey({ autoIncrement: true }), mappingId: text('mapping_id').notNull().unique() });

@@ -65,6 +65,8 @@ export interface LarkAgentToolsOptions {
   artifactPrivatePaths?: readonly string[];
   /** history list/show：只读会话、任务、执行账本和结果卡映射（显式最终答复的路由）。 */
   history?: TaskResultRepositories & { sessions: Pick<SessionRepository, 'list'>; tasks: Pick<TaskRepository, 'listBySession'>; channelMappings: Pick<ChannelMappingRepository, 'list'> };
+  /** history recall；群协作集成尚未就绪时返回 undefined。 */
+  conclusions?: () => Pick<import('../conclusions/service.js').LarkConclusions, 'search'> | undefined;
   /** group team-search；群协作集成尚未就绪时返回 undefined。 */
   teamSearch?: () => { reader: Pick<LarkTeamContextReader, 'read' | 'authorize' | 'scorer'>; available(scope: CollaborationScope): Promise<boolean> } | undefined;
   /** Stored Lark sessions are explicitly legacy_unmanaged during WP1b. */

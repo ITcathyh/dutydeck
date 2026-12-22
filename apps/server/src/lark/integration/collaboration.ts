@@ -23,6 +23,7 @@ import type { LarkGroupManager } from '../groups/management.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
 import { updateGroupOptions } from '../groups/management.js';
 import { groupFieldLooksUnset } from '../../bots/group-rules.js';
+import { LarkConclusions } from '../conclusions/service.js';
 import { LarkGroupRuleScenarios } from '../groups/rule-scenarios.js';
 import { MandateCards } from './mandate-cards.js';
 import type { ScenarioRegistry } from '../../plugins/scenario-registry.js';
@@ -163,12 +164,14 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     repository: repos.collaboration, readConfig: appId => readLarkConfig(repos.config, appId), serviceFor: client,
     canRead: scope => options.listeningDisabled ? Promise.resolve(false) : groups.contextReadAllowed(scope.appId, scope.chatId)
   });
+  const conclusions = new LarkConclusions({ repos: stored, groups, client, log: options.log,
+    packs: config => options.scenarios?.forScope({ botAppId: config.appId, ...(config.workspace ? { cwd: config.workspace } : {}) }).filter(entry => entry.pack.correlation) ?? [] });
   const deliveries = new CollaborationDelivery(repos.collaboration);
   const participation = new LarkGroupParticipation({
     inboxStore: repos.config,
     polishReply: options.polishReply,
     withDelivery: (scope, actionId, send) => deliveries.run(scope, actionId, send),
-    repository: roleParticipationRepo, decider, readConfig, serviceFor: client, readMemory: options.readMemory, usageRefusal: options.usageRefusal, log: options.log, scenarios: options.scenarios,
+    repository: roleParticipationRepo, decider, readConfig, serviceFor: client, readMemory: options.readMemory, usageRefusal: options.usageRefusal, log: options.log, scenarios: options.scenarios, conclusions,
     readPreviewSettings: async scope => roleParticipationSettings(await effectiveSettings(await stored.collaboration.getSettings(scope), true)),
     authorizePreviewObservation: (scope, settings) => scopeGrant(scope, 'observe', () => settings, true),
     readTeamContext: (scope, query) => teamContext.read(scope, query),
@@ -372,6 +375,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
   return { service, scheduler, background, participation, extensions, evaluation, authorize, prepareSettings, riskPolicy, mandateCards,
     // 执行 Agent 按需检索跨群资料，门槛与原先预注入 teamContext 相同：来源群开启群参与且可观察。
     teamSearch: { reader: teamContext, available: (scope: CollaborationScope) => scopeGrant(scope, 'observe') },
+    conclusions,
     onChange,
     async prune() {
       for (const bot of await repos.channelBots.list()) {
@@ -385,7 +389,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     },
     previewAuthorize,
     async close() {
-      const settled = await Promise.allSettled([scheduler.close(), participation.close()]);
+      const settled = await Promise.allSettled([scheduler.close(), participation.close(), conclusions.close()]);
       const errors = settled.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
       if (errors.length) throw new AggregateError(errors, 'Collaboration shutdown failed');
     }
