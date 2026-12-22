@@ -9,6 +9,7 @@ import { leaderReviewStepId, leaderReviewTitle } from '../../work/leader-delegat
 import type { WorkItemInteractions, WorkItemRequest } from '../../work/work-item-interactions.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
+import { comparisonPreviewElements, comparisonResultElements, parseLarkCompareCommand } from './comparison-card.js';
 import { patchLarkCard, sendLarkResult } from '../delivery/result-delivery.js';
 import { neutralizeCardTags, textFence } from '../../bots/card/card-elements.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
@@ -20,6 +21,8 @@ const originKey = (sessionId: string, key: string) => `workbench.origin.${digest
 const settledNoticeKey = (item: WorkItem, requests: WorkItemRequest[], decided = 0) => `${item.revision}\0${digest(JSON.stringify(requests))}\0${decided}`;
 interface Target { appId: string; chatId: string; replyMessageId: string; replyInThread: boolean }
 const labels: Record<string, string> = { awaiting_confirmation: '待确认', pending: '待执行', running: '执行中', waiting: '待你补充', completed: '已完成', failed: '执行失败', blocked: '需要处理', cancelling: '正在停止', cancelled: '已取消', skipped: '已跳过' };
+/** 多份对比停在「等待」时是等人挑一份，不是等补充。 */
+const statusLabel = (item: WorkItem) => item.compare && item.status === 'waiting' ? '待你挑选' : labels[item.status] ?? item.status;
 
 // 只有这些焦点态允许触发新消息；running/pending 等正常流转只允许 PATCH。
 // completed 不在此列：目标完成卡走独立的 deliver 通道，notify 对 completed 直接跳过。
@@ -74,6 +77,8 @@ const parseNoticeClaim = (value: string | undefined) => {
 
 export interface WorkItemElementOptions {
   privateChat?: boolean;
+  /** 多份对比结果里的「查看改动」链接用。 */
+  webBaseUrl?: string;
   /** agentId → 显示名（来自 runtime.listAgents）；缺失或与 id 相同则只显示 agentId。 */
   agentNames?: Record<string, string>;
   /** Leader 模式目标里 Leader 已经替用户定下、回给 Worker 的事：最近几条和总数。 */
@@ -302,8 +307,10 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
     };
   };
   const revised = (item.planVersion ?? 1) > 1 ? ` · 计划已修订（v${item.planVersion}）` : '';
+  const compare = item.compare;
+  const agentLabel = (agentId?: string) => agentLine(agentId).replace(/^ · /, '');
   const elements: Array<Record<string, any>> = [
-    { tag: 'markdown', content: `**${reviewStatusLabel(item) ?? labels[item.status] ?? item.status} · ${neutralizeCardTags(item.title)}**${revised}\n\n${neutralizeCardTags(item.goal.slice(0, 2000))}` }
+    { tag: 'markdown', content: `**${reviewStatusLabel(item) ?? statusLabel(item)} · ${neutralizeCardTags(item.title)}**${revised}\n\n${neutralizeCardTags(item.goal.slice(0, 2000))}` }
   ];
   const pending = item.pendingRevision;
   // 待确认修订不改变目标状态：先列出修订内容和确认入口，下面照常展示按当前计划执行的步骤。
@@ -327,6 +334,12 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
       action('confirm', '确认修订', { revision_digest: pending.digest }), action('discard', '放弃修订', { revision_digest: pending.digest }));
   }
   // 闸门：确认前只展示计划本身（分工、依赖、工作区），不展示执行期的重试/回答入口。
+  if (item.status === 'awaiting_confirmation' && compare) {
+    elements.push(...comparisonPreviewElements(item, agentLabel),
+      { tag: 'markdown', content: `文字确认：\`/work confirm ${item.id} ${workPlanDigest(item.plan).slice(0, DIGEST_PREFIX)}\`` },
+      action('confirm', '开始对比'), action('cancel', '取消'), action('show', '刷新目标'));
+    return elements;
+  }
   if (item.status === 'awaiting_confirmation') {
     const titles = new Map(item.plan.steps.map(definition => [definition.id, definition.title]));
     elements.push({ tag: 'markdown', content: '以下步骤尚未开始执行，确认后才会派发。' });
@@ -352,7 +365,7 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
         { dutydeck_work_item: 'answer', work_id: item.id, parent_session_id: item.parentSessionId, revision: item.revision, step_id: step.id }),
       action('retry', `重试：${definition.title}`, { step_id: step.id }));
     // 有待确认修订时重试会被拒绝，先确认或放弃修订。
-    if (step.status === 'failed' && item.status === 'failed' && !pending) elements.push(action('retry', `重试：${definition.title}`, { step_id: step.id }));
+    if (step.status === 'failed' && item.status === 'failed' && !pending && !compare) elements.push(action('retry', `重试：${definition.title}`, { step_id: step.id }));
   }
   const decided = options.leaderDecisions;
   if (decided?.total) elements.push({ tag: 'markdown', content: [
@@ -377,6 +390,7 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
         { dutydeck_work_item: 'respond', work_id: item.id, parent_session_id: item.parentSessionId, revision: item.revision, ...extra }));
     }
   }
+  if (compare) elements.push(...comparisonResultElements(item, agentLabel, action, options.webBaseUrl));
   if (item.error) elements.push({ tag: 'markdown', content: neutralizeCardTags(item.error.slice(0, 2000)) });
   if (item.output) elements.push({ tag: 'markdown', element_id: 'final_output', content: neutralizeCardTags(item.output.text) });
   elements.push(action('show', '刷新目标'));
@@ -504,10 +518,11 @@ export class LarkWorkbench {
       state: this.cardState(item),
       // 待确认不是「执行中」：换标题、去掉转圈图标、转成停下来等人的色带，卡头别和卡身说反话。
       ...(item.status === 'awaiting_confirmation' ? { statusLabel: '待确认', awaitingHuman: true } : {}),
+      ...(item.compare && item.status === 'waiting' ? { statusLabel: '待你挑选', awaitingHuman: true } : {}),
       ...(reviewStatusLabel(item) ? { statusLabel: reviewStatusLabel(item) } : {}),
       readOnly: true, retryable: false, taskId: item.id, taskName: item.title, sessionId: item.parentSessionId,
       // S7：有配置就透传 Web 出口，未配置时 buildLarkCard 不渲染，不做公网兜底。
-      webBaseUrl: config.webBaseUrl, elements: workItemElements(item, requests, { privateChat, agentNames: await this.agentNames(), leaderDecisions: this.options.leaderDecisions?.(item.id) })
+      webBaseUrl: config.webBaseUrl, elements: workItemElements(item, requests, { privateChat, webBaseUrl: config.webBaseUrl, agentNames: await this.agentNames(), leaderDecisions: this.options.leaderDecisions?.(item.id) })
     };
   }
 
@@ -643,7 +658,8 @@ export class LarkWorkbench {
     }
     // current 刚按同一身份 get 过（含授权），直接复用，不再重复授权和读库。
     const requests = this.interactions().pending(current);
-    if (item.status === 'running' && !item.steps.some(step => step.status === 'waiting') && !requests.length && !current.pendingRevision) return;
+    // 多份对比执行中带错误说明时（其余尝试在等人核对）要让人看到。
+    if (item.status === 'running' && !item.steps.some(step => step.status === 'waiting') && !requests.length && !current.pendingRevision && !(current.compare && current.error)) return;
     const settledKey = settledNoticeKey(current, requests, this.options.leaderDecisions?.(current.id)?.total);
     if (this.settledNotices.get(current.id) === settledKey) return;
     const encoded = await this.repos.config.get(`workbench.target.${item.id}`);
@@ -715,6 +731,12 @@ export class LarkWorkbench {
         const plan = consultWorkPlan(resolved.chosen);
         item = await this.work().create(sessionId, { goal: parsed.goal, plan, idempotencyKey: event.messageId }, actorId, false);
       }
+    } else if (action === 'compare') {
+      const allowed = await this.allowedAgents(sessionId, actorId, config);
+      const parsed = parseLarkCompareCommand(argsText.replace(/^compare\s*/i, ''), allowed, (await this.runtime.getSession(sessionId))?.agentId);
+      await this.recordOrigin(sessionId, event.messageId, event, config);
+      item = await this.work().createComparison(sessionId, { ...parsed, idempotencyKey: event.messageId }, actorId);
+      previewKey = `workbench.notice.${item.id}.${workNoticeFingerprint(item, [])}`;
     } else if (action === 'research') {
       const goal = argsText.replace(/^research\s*/i, '').trim();
       if (!goal) throw new RuntimeError('WORK_ITEM_GOAL_REQUIRED', '用法：/work research 研究目标', 400);
@@ -747,7 +769,7 @@ export class LarkWorkbench {
         await this.interactions().terminalInput(sessionId, id, { stepId: rest[0], taskId: rest[1], ...(action === 'input' ? { text: rest.slice(2).join(' ') } : { key: rest[2] }) }, actorId);
         text = `已向当前步骤发送${action === 'input' ? '文字' : '按键'}。\n\n\`/work terminal ${id} ${rest[0]}\``;
       }
-    } else if (id && ['show', 'confirm', 'discard', 'cancel', 'retry', 'answer', 'save', 'requests', 'respond'].includes(action!)) {
+    } else if (id && ['show', 'confirm', 'discard', 'cancel', 'retry', 'answer', 'save', 'requests', 'respond', 'choose', 'cleanup'].includes(action!)) {
       item = await this.work().get(sessionId, id, actorId);
       // 文字确认必须带卡片上显示的摘要（至少 12 位），确认的就是看到的那份：有待确认修订时比修订摘要，
       // 首次确认前比计划摘要；Agent 换了内容则拒绝。报错不回显当前摘要，免得没看卡片就照抄确认。
@@ -760,6 +782,12 @@ export class LarkWorkbench {
       if (action === 'discard') item = await this.work().discardRevision(sessionId, id, item.revision, actorId, pending ? revisionDigest : undefined);
       if (action === 'cancel') item = await this.work().cancel(sessionId, id, item.revision, actorId);
       if (action === 'retry') item = await this.work().retryStep(sessionId, id, rest[0] ?? '', item.revision, actorId);
+      if (action === 'choose') {
+        const [number, mode] = rest;
+        if (!/^[1-3]$/.test(number ?? '') || (mode !== 'branch' && mode !== 'apply')) throw new RuntimeError('WORK_ITEM_COMMAND_INVALID', `用法：/work choose ${id} 尝试编号 branch|apply`, 400);
+        item = await this.work().chooseComparison(sessionId, id, { expectedRevision: item.revision, stepId: `attempt_${number}`, mode }, actorId);
+      }
+      if (action === 'cleanup') item = await this.work().cleanupComparison(sessionId, id, item.revision, actorId);
       if (action === 'answer') item = await this.work().answer(sessionId, id, rest[0] ?? '', rest.slice(1).join(' '), item.revision, actorId);
       if (action === 'save') {
         const template = await this.work().saveTemplate(sessionId, id, rest.join(' '), actorId);
@@ -775,8 +803,8 @@ export class LarkWorkbench {
       }
     } else if (!action) {
       const items = await this.work().listBySession(sessionId, actorId);
-      text = '**Dutydeck 工作台**\n\n直接描述目标，让 Dutydeck 安排步骤、选择 Agent 并交付成果。\n\n' + (items.slice(0, 8).map(value => `**${labels[value.status]} · ${neutralizeCardTags(value.title)}**\n\`/work show ${value.id}\``).join('\n\n') || '此话题暂无目标。') + '\n\n双 Agent 会诊：`/work consult [--agents A,B] -- <问题>`\n快速开始：`/work research 研究目标`\n自己编排：`/work plan 第一步；第二步`（先出待确认卡）\n常用流程：`/work templates`\n定时与 CI：`/schedule`、`/ci`';
-    } else throw new RuntimeError('WORK_ITEM_COMMAND_INVALID', '用法：/work；/work consult [--agents A,B] -- <问题>；/work research 目标；/work plan 用分号分隔的多个步骤；/work show 编号；/work templates；/work run 流程编号 版本 目标；/work save 目标编号 名称；/work answer 目标编号 步骤编号 回答', 400);
+      text = '**Dutydeck 工作台**\n\n直接描述目标，让 Dutydeck 安排步骤、选择 Agent 并交付成果。\n\n' + (items.slice(0, 8).map(value => `**${statusLabel(value)} · ${neutralizeCardTags(value.title)}**\n\`/work show ${value.id}\``).join('\n\n') || '此话题暂无目标。') + '\n\n双 Agent 会诊：`/work consult [--agents A,B] -- <问题>`\n多份对比（改代码）：`/work compare [--agents A,B,C | --times N] [--verify \'命令\'] -- <任务>`\n快速开始：`/work research 研究目标`\n自己编排：`/work plan 第一步；第二步`（先出待确认卡）\n常用流程：`/work templates`\n定时与 CI：`/schedule`、`/ci`';
+    } else throw new RuntimeError('WORK_ITEM_COMMAND_INVALID', '用法：/work；/work compare [--agents A,B,C | --times N] [--verify \'命令\'] -- <任务>；/work consult [--agents A,B] -- <问题>；/work research 目标；/work plan 用分号分隔的多个步骤；/work show 编号；/work templates；/work run 流程编号 版本 目标；/work save 目标编号 名称；/work answer 目标编号 步骤编号 回答', 400);
     if (text) {
       await sendLarkResult(this.client(config), target, { state: 'completed', readOnly: true, retryable: false, taskId: event.messageId, taskName: 'Dutydeck 工作台',
         elements: [{ tag: 'markdown', element_id: 'final_output', content: text }], idempotencyKey: `work_${digest(event.messageId).slice(0, 40)}` }, this.options.log, this.repos.config);
@@ -819,6 +847,12 @@ export class LarkWorkbench {
     } else if (operation === 'discard') {
       await this.work().discardRevision(mapping.sessionId, item.id, Number(value.revision), actorId, digestBound ? value.revision_digest : undefined);
       toast = '已放弃修订，按原计划继续';
+    } else if (operation === 'choose') {
+      await this.work().chooseComparison(mapping.sessionId, item.id, { expectedRevision: Number(value.revision), stepId: String(value.step_id), mode: value.mode }, actorId);
+      toast = value.mode === 'apply' ? '改动已应用到源目录' : '改动已保留为分支';
+    } else if (operation === 'cleanup') {
+      await this.work().cleanupComparison(mapping.sessionId, item.id, Number(value.revision), actorId);
+      toast = '已按安全检查清理，结果见卡片';
     } else if (operation === 'cancel') {
       await this.work().cancel(mapping.sessionId, item.id, Number(value.revision), actorId);
     } else if (operation === 'retry') {

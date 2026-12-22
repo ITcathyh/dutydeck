@@ -101,7 +101,9 @@ export interface SessionSourceContext {
   initiator?: { id: string; name: string; type?: 'user' | 'bot' };
   originAvailable: boolean;
 }
-export interface StartSessionInput { nativeForkSessionId?: string; agentId: string; cwd?: string; model?: string; codexProfile?: string; reasoningEffort?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string; workspaceMode?: import('./workspace.js').WorkspaceMode; fallbackToShared?: boolean }
+export interface StartSessionInput { nativeForkSessionId?: string; agentId: string; cwd?: string; model?: string; codexProfile?: string; reasoningEffort?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string; workspaceMode?: import('./workspace.js').WorkspaceMode; fallbackToShared?: boolean;
+  /** 受管 worktree 固定从这个提交建出；只有内部编排入口采用，公开启动忽略。 */
+  workspaceBaseline?: string }
 export interface SendInput { prompt: string }
 export interface AgentCapabilities { protocol: Exclude<Protocol, 'auto'>; available: boolean; detail?: string; pause: boolean; resume: boolean }
 

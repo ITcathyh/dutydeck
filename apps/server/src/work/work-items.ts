@@ -1,10 +1,14 @@
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { inheritedRiskPolicy } from '../policy/high-risk.js';
 import { promptDigest } from '../prompt/context.js';
 import { sha256Hex as hash } from '../platform/hash.js';
-import { analyzeWorkPlanRevision, canonicalExecutionJson, errorMessage as errorText, now as time, canonicalPlanJson, createWorkItemSchema, reviseWorkPlanSchema, workRevisionConfirmationReasons, type ReviseWorkPlanInput, type WorkRevisionImpact, type WorkRevisionPreview, executionActorSchema, installationOwnerTaskActor, parseLarkSourceId, RuntimeError, serialByKey, timeLoop, type LoopTimingLog, taskAdmissionV1Schema, taskRequestV1Schema, workPlanSchema, workReviewVerdictSchema, type CreateWorkItemInput, type ExecutionActor, type PermissionMode, type RepositoryBundle, type Session, type TaskAdmissionV1, type TaskRecord, type TaskRequestV1, type ToolRiskPolicy, type PendingWorkRevision, type WorkItem, type WorkPlan, type WorkStep, type WorkTemplate } from '@dutydeck/shared';
+import { analyzeWorkPlanRevision, canonicalExecutionJson, chooseComparisonSchema, createComparisonSchema, type ChooseComparisonInput, type CreateComparisonInput, type WorkComparison, type WorkComparisonResult, errorMessage as errorText, now as time, canonicalPlanJson, createWorkItemSchema, reviseWorkPlanSchema, workRevisionConfirmationReasons, type ReviseWorkPlanInput, type WorkRevisionImpact, type WorkRevisionPreview, executionActorSchema, installationOwnerTaskActor, parseLarkSourceId, RuntimeError, serialByKey, timeLoop, type LoopTimingLog, taskAdmissionV1Schema, taskRequestV1Schema, workPlanSchema, workReviewVerdictSchema, type CreateWorkItemInput, type ExecutionActor, type PermissionMode, type RepositoryBundle, type Session, type TaskAdmissionV1, type TaskRecord, type TaskRequestV1, type ToolRiskPolicy, type PendingWorkRevision, type WorkItem, type WorkPlan, type WorkStep, type WorkTemplate } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { observeAdmittedTask, readWorkAttemptResult } from '../tasks/results.js';
+import { writeTurnDiffRecord } from '../tasks/turn-diff.js';
+import { applyCompareChange, captureAttempt, compareBranch, compareRef, comparisonPlan, createCompareBranch, dropCompareRefs, extractTradeoffs, readCompareBaseline, readSourceState, recommendComparison, selectableResult } from './comparison.js';
 
 const PREFIX = 'work_item:';
 const TEMPLATES = 'work_template:';
@@ -44,6 +48,16 @@ const pendingRevisionDigest = (revision: Pick<PendingWorkRevision, 'version' | '
 /** 首次确认时绑定的计划摘要：Agent 改过尚未确认的计划后，旧卡片和旧文字命令里的摘要随之失效。 */
 export const workPlanDigest = (plan: WorkPlan) => hash(canonicalPlanJson(plan));
 const settled = (step: WorkStep) => ['completed', 'skipped'].includes(step.status);
+/** 多份对比里一份尝试不会再推进的状态：它的结果（含失败、未知）可以进对比表了。 */
+const attemptOver = (step: WorkStep) => ['completed', 'failed', 'blocked', 'cancelled', 'skipped'].includes(step.status);
+const COMPARE_HELD = '有一份尝试结果未知，同一仓库在核对它之前不能开始其余尝试。到它的执行记录里核对后会自动继续；不想等可以取消。';
+/** 步骤出问题时让整个目标停下或失败。多份对比的各份互相独立，只记在自己的步骤上。 */
+const escalate = (item: WorkItem, status: 'blocked' | 'failed', message?: string) => {
+  if (item.compare) return;
+  item.status = status;
+  if (message !== undefined) item.error = message;
+};
+const COMPARE_VERIFICATION_TIMEOUT_SECONDS = 900;
 const fingerprint = (value: unknown) => hash(JSON.stringify(value));
 /** Tool commentary may precede a single, explicitly delimited final verdict. */
 function parseReview(text: string) {
@@ -88,6 +102,15 @@ interface StoredWork {
   promptPolicyVersion?: 'legacy-v1' | 'optimized-v1';
   /** 创建时是否要求人工确认；Agent 修订这类目标时同样需要确认。旧记录缺省时按父会话重新判定。 */
   confirmationRequired?: boolean;
+  /** 多份对比确认执行时源目录的状态，应用选中改动前核对。 */
+  compareSource?: { head: string; tree?: string };
+  /** 验证命令是发起人临时写的（不是机器人配置里的），执行前要再核对一次发起人的终端权限。 */
+  compareCommandByUser?: boolean;
+}
+interface ComparisonDraft {
+  /** 进幂等摘要的部分；起点提交不进，重投同一请求时源目录可能已经往前走了。 */
+  command?: string;
+  build(): Promise<WorkComparison>;
 }
 interface PlannedRevision { plan: WorkPlan; impact: WorkRevisionImpact; agents: Record<string, FrozenAgent>; reasons: string[]; unconfirmed: boolean }
 interface StoredTemplate { template: WorkTemplate; actorId: string }
@@ -104,6 +127,10 @@ export interface WorkItemServiceOptions {
   notify?: (item: WorkItem, actorId: string) => Promise<void>;
   /** 带审查策略的步骤启动时追加在提示词末尾的材料（Leader 模式的验收补充）；抛错时这一步记为失败。 */
   stepContext?: (item: WorkItem, definition: WorkPlan['steps'][number]) => Promise<string | undefined>;
+  /** 多份对比没有指定验证命令时沿用的命令（机器人配置的验证命令）。 */
+  defaultVerificationCommand?: (parent: Session) => Promise<string | undefined>;
+  /** 发起人能否让服务端执行一条自己写的命令；缺省只有安装者可以。 */
+  authorizeCommand?: (parentSessionId: string, actorId: string) => Promise<boolean>;
   /** 发起人回答了等待步骤。 */
   answered?: (workId: string, entry: { kind: 'wait'; question: string; answer: string; actorId?: string }) => Promise<void>;
   log?: LoopTimingLog;
@@ -224,7 +251,8 @@ export class WorkItemService {
         const workspace = await this.options.runtime.getWorkspace(sessionId);
         const reused = value.reworkWorkspaces?.[step.id];
         if (reused) await this.reworkWorkspace(value, step.id);
-        if (workspace && (workspace.cwd !== session.cwd || workspace.sourceCwd !== (reused?.cwd ?? value.cwd) || workspace.mode !== (reused ? 'shared' : definition.workspaceMode ?? 'shared'))) throw new Error('Child workspace changed');
+        if (workspace && (workspace.cwd !== session.cwd || workspace.sourceCwd !== (reused?.cwd ?? value.cwd) || workspace.mode !== (reused ? 'shared' : definition.workspaceMode ?? 'shared')
+          || value.item.compare && workspace.baselineCommit !== value.item.compare.baselineCommit)) throw new Error('Child workspace changed');
       }
     }
     catch (error) { throw new RuntimeError('WORK_ITEM_TASK_REVOKED', errorText(error), 403); }
@@ -267,7 +295,30 @@ export class WorkItemService {
    * admissionChecks 与首次写入原子核对，撤销来源后不再接纳尚未创建的目标；已有目标仍返回幂等结果。
    */
   async create(parentSessionId: string, input: CreateWorkItemInput, actorId?: string, confirmation?: boolean, parentTaskId?: string | null, admissionChecks?: Array<{ key: string; expected: string }>): Promise<WorkItem> {
-    input = createWorkItemSchema.parse(input);
+    return this.admit(parentSessionId, createWorkItemSchema.parse(input), actorId, confirmation, parentTaskId, admissionChecks);
+  }
+  /**
+   * 多份对比：同一任务做 2～3 份独立尝试，从同一个提交开始、各用独立 worktree。一律先等人确认（用量按份数成倍增加）。
+   * 验证命令取本次指定的，没有则取机器人配置的；本次指定的命令要有终端权限。
+   */
+  async createComparison(parentSessionId: string, input: CreateComparisonInput, actorId?: string): Promise<WorkItem> {
+    const { goal, agentIds, verificationCommand, idempotencyKey } = createComparisonSchema.parse(input);
+    const parent = await this.access(parentSessionId, actorId);
+    if (verificationCommand) await this.assertCommandAllowed(parentSessionId, actorId!);
+    const draft: ComparisonDraft = {
+      ...(verificationCommand ? { command: verificationCommand } : {}),
+      build: async () => {
+        const command = verificationCommand ?? (await this.options.defaultVerificationCommand?.(parent))?.trim();
+        return { ...await readCompareBaseline(parent.cwd), ...(command ? { verificationCommand: command } : {}), results: {} };
+      }
+    };
+    return this.admit(parentSessionId, { goal, plan: comparisonPlan(agentIds), idempotencyKey }, actorId, true, undefined, undefined, draft);
+  }
+  private async assertCommandAllowed(parentSessionId: string, actorId: string) {
+    const allowed = actorId === installationOwnerTaskActor || Boolean(await this.options.authorizeCommand?.(parentSessionId, actorId));
+    if (!allowed) throw new RuntimeError('WORK_ITEM_COMMAND_FORBIDDEN', '当前账号没有让服务端执行自定义验证命令的权限', 403);
+  }
+  private async admit(parentSessionId: string, input: CreateWorkItemInput, actorId: string | undefined, confirmation: boolean | undefined, parentTaskId: string | null | undefined, admissionChecks: Array<{ key: string; expected: string }> | undefined, comparison?: ComparisonDraft): Promise<WorkItem> {
     const parent = await this.access(parentSessionId, actorId);
     if (parent.archivedAt || ['stopped', 'failed'].includes(parent.state)) throw new RuntimeError('WORK_ITEM_PARENT_INACTIVE', 'Parent session is not runnable', 409);
     const gated = confirmation ?? Boolean(await this.options.requireConfirmation?.(parent));
@@ -275,7 +326,7 @@ export class WorkItemService {
     const id = workItemId(parentSessionId, actorId, input.idempotencyKey);
     return serialByKey(this.locks, id, async () => {
       const existing = await this.repos.config.get(PREFIX + id);
-      const inputHash = fingerprint(input);
+      const inputHash = fingerprint(comparison ? { ...input, comparison: comparison.command ?? null } : input);
       if (existing) {
         const record = JSON.parse(existing) as StoredWork;
         if (record.inputHash !== inputHash) throw new RuntimeError('WORK_ITEM_IDEMPOTENCY_CONFLICT', 'Request key already belongs to another plan', 409);
@@ -294,8 +345,9 @@ export class WorkItemService {
       const parentTask = taskId ? (await this.repos.tasks.listBySession(parentSessionId)).find(task => task.id === taskId) : undefined;
       const timestamp = time();
       const item: WorkItem = { id, parentSessionId, title: input.plan.title, goal: input.goal, revision: 1, status: gated ? 'awaiting_confirmation' : 'running', plan: input.plan, steps: input.plan.steps.map(step => ({ id: step.id, status: 'pending', attempts: [] })), createdAt: timestamp, updatedAt: timestamp, delivery: { status: this.options.deliver ? 'pending' : 'not_requested', attempts: 0 },
-        planVersion: 1, planHistory: [{ version: 1, plan: input.plan, createdAt: timestamp, source: 'create' }] };
-      const record: StoredWork = { item, actorId: actorId!, actor, inputHash, confirmationRequired: gated, parentFingerprint: this.parentFingerprint(parent), cwd: parent.cwd, agents, stoppedAttempts: [], riskPolicy: inheritedRiskPolicy(parentTask?.executionContext?.riskPolicy), promptPolicyVersion: parentTask?.executionContext?.promptPolicyVersion ?? 'legacy-v1', ...(taskId ? { parentTaskId: taskId } : {}) };
+        planVersion: 1, planHistory: [{ version: 1, plan: input.plan, createdAt: timestamp, source: 'create' }],
+        ...(comparison ? { compare: await comparison.build() } : {}) };
+      const record: StoredWork = { item, actorId: actorId!, actor, inputHash, confirmationRequired: gated, parentFingerprint: this.parentFingerprint(parent), cwd: parent.cwd, agents, stoppedAttempts: [], riskPolicy: inheritedRiskPolicy(parentTask?.executionContext?.riskPolicy), promptPolicyVersion: parentTask?.executionContext?.promptPolicyVersion ?? 'legacy-v1', ...(taskId ? { parentTaskId: taskId } : {}), ...(comparison?.command ? { compareCommandByUser: true } : {}) };
       await this.options.prepareDelivery?.(parentSessionId, id, input.idempotencyKey);
       await this.access(parentSessionId, actorId);
       if (admissionChecks) {
@@ -349,6 +401,7 @@ export class WorkItemService {
         return this.view(state.value);
       }
       await this.assertExecution(state.value);
+      if (state.value.item.compare) state.value.compareSource = await readSourceState(state.value.cwd);
       state.value.item.status = 'running';
       await this.write(state); return this.view(state.value);
     });
@@ -397,6 +450,15 @@ export class WorkItemService {
       step.status = 'cancelled';
       if (attempt && attempt.status !== 'completed') { attempt.status = 'cancelled'; attempt.updatedAt = time(); }
     }
+    // 多份对比里已结束的尝试也可能还挂着会话或正在跑验证，一并停掉。
+    if (state.value.item.compare) for (const step of state.value.item.steps) {
+      const attempt = last(step);
+      if (!attempt?.sessionId || !actor || state.value.stoppedAttempts.includes(attempt.id) || !await this.repos.sessions.get(attempt.sessionId)) continue;
+      let stopped = false;
+      try { stopped = await bounded(this.options.runtime.stopWorkItemSession(attempt.sessionId, actor), 10_000); } catch { /* Unknown resources remain blocked. */ }
+      if (stopped) state.value.stoppedAttempts.push(attempt.id);
+      else unresolved = true;
+    }
     state.value.item.status = unresolved ? 'blocked' : 'cancelled';
     state.value.item.error = unresolved ? 'Cancellation requires execution-resource reconciliation' : undefined;
     await this.write(state);
@@ -417,6 +479,7 @@ export class WorkItemService {
       const state = await this.owned(parentSessionId, id, actorId); this.revision(state, expectedRevision);
       // 有待确认修订时重试会改变修订影响的前提，先确认或放弃修订。
       if (state.value.item.pendingRevision) throw new RuntimeError('WORK_ITEM_REVISION_PENDING', 'Confirm or discard the pending plan revision before retrying a step', 409);
+      if (state.value.item.compare) throw new RuntimeError('WORK_ITEM_RETRY_UNSAFE', '多份对比里的尝试不单独重跑；需要时请重新发起一次对比', 409);
       const step = state.value.item.steps.find(step => step.id === stepId);
       if (!step || step.status !== 'failed' || countedAttempts(state.value.item, step).length >= 3 || ['cancelled', 'cancelling'].includes(state.value.item.status) || state.value.item.delivery.status === 'not_requested' && state.value.item.error?.startsWith('Cancellation')) throw new RuntimeError('WORK_ITEM_RETRY_UNSAFE', 'Only a settled failed step can be retried, at most three attempts', 409);
       await this.assertExecution(state.value);
@@ -488,6 +551,7 @@ export class WorkItemService {
   }
   private async planRevision(state: RecordState, input: WorkPlan, actorId: string, via: 'human' | 'agent'): Promise<PlannedRevision> {
     const record = state.value; const item = record.item;
+    if (item.compare) throw new RuntimeError('WORK_ITEM_REVISION_UNSAFE', '多份对比的计划不能修改；需要调整时取消后重新发起', 409);
     // 结果未知、取消中或已结束的目标不能修订：修订不能替代对未知执行的人工核对。
     if (!['awaiting_confirmation', 'running', 'waiting', 'failed'].includes(item.status)) throw new RuntimeError('WORK_ITEM_REVISION_UNSAFE', 'Only an unfinished work item without unresolved execution can be revised', 409);
     const plan = workPlanSchema.parse(input);
@@ -564,6 +628,7 @@ export class WorkItemService {
   async saveTemplate(parentSessionId: string, workId: string, name: string, actorId?: string): Promise<WorkTemplate> {
     if (!name.trim() || name.length > 200) throw new RuntimeError('WORK_TEMPLATE_NAME_INVALID', 'Template name must contain 1–200 characters');
     const { value } = await this.owned(parentSessionId, workId, actorId);
+    if (value.item.compare) throw new RuntimeError('WORK_TEMPLATE_UNSUPPORTED', '多份对比不能保存为流程模板', 409);
     // 没被人确认过的计划不能变成模板：否则以后 /work run 只让人看到模板名，绕过了预览。
     if (value.item.status === 'awaiting_confirmation') throw new RuntimeError('WORK_TEMPLATE_UNCONFIRMED', 'Confirm the plan before saving it as a reusable template', 409);
     const id = 'template_' + hash(JSON.stringify([parentSessionId, actorId, name.trim()]));
@@ -687,7 +752,7 @@ export class WorkItemService {
     const attempt = last(step)!;
     attempt.status = 'blocked'; attempt.blockReason = reason; attempt.error = message; attempt.updatedAt = time();
     step.status = 'blocked';
-    state.value.item.status = 'blocked'; state.value.item.error = message;
+    escalate(state.value.item, 'blocked', message);
     await this.write(state);
   }
   /** 返回本轮写完后的记录；取消分支由 cancelChildren 另行读写，返回 undefined 让调用方重读。 */
@@ -700,6 +765,9 @@ export class WorkItemService {
     if (record.item.status === 'cancelled') return record;
     if (record.item.status === 'blocked' && !await this.reconcileBlocked(state)) return record;
     if (record.item.status === 'completed') { this.scheduleDelivery(record.item.id); return record; }
+    const compare = record.item.compare;
+    // 对比结果已出齐，只等人挑选；之后不再执行任何东西，也不因父会话变化改状态。
+    if (compare && ['waiting', 'failed'].includes(record.item.status)) return record;
     await this.assertExecution(record);
     if (!record.actor) {
       const parent = await this.access(record.item.parentSessionId, record.actorId);
@@ -770,11 +838,11 @@ export class WorkItemService {
       if (step.status === 'running') await this.observeAttempt(state, step);
       this.reclaim(record, step);
     }
-    if (record.item.steps.some(step => step.status === 'blocked' || step.status === 'cancelled')) {
+    if (!compare && record.item.steps.some(step => step.status === 'blocked' || step.status === 'cancelled')) {
       record.item.status = 'blocked'; record.item.error = record.item.error ?? record.item.steps.find(step => step.status === 'blocked' || step.status === 'cancelled')?.attempts.at(-1)?.error ?? 'An execution requires reconciliation';
       await this.haltBlocked(state); await this.write(state); return record;
     }
-    if (record.item.steps.some(step => step.status === 'failed')) { if (record.item.status !== 'failed') { record.item.status = 'failed'; await this.write(state); } return record; }
+    if (!compare && record.item.steps.some(step => step.status === 'failed')) { if (record.item.status !== 'failed') { record.item.status = 'failed'; await this.write(state); } return record; }
     for (const definition of record.item.plan.steps) {
       const step = record.item.steps.find(step => step.id === definition.id)!;
       if (step.status !== 'pending' || !definition.dependsOn.every(id => settled(record.item.steps.find(step => step.id === id)!))) continue;
@@ -804,7 +872,12 @@ export class WorkItemService {
       record.admissions[attemptId] = { version: 1, kind: 'canonical', taskIdVersion: 'v1', taskId, request };
       step.status = 'running'; await this.write(state);
       await this.launch(state, step);
-      if (record.item.steps.some(step => step.status === 'blocked')) { await this.haltBlocked(state); await this.write(state); return record; }
+      if (!compare && record.item.steps.some(step => step.status === 'blocked')) { await this.haltBlocked(state); await this.write(state); return record; }
+    }
+    if (compare) {
+      await this.releaseHeldComparison(state);
+      if (record.item.steps.every(attemptOver)) this.effect('compare:' + id, () => this.evaluateComparison(id));
+      return record;
     }
     const output = record.item.steps.find(step => step.id === record.item.plan.outputStepId)!;
     if (output.status === 'completed') {
@@ -818,6 +891,23 @@ export class WorkItemService {
       if (status !== record.item.status) { record.item.status = status; await this.write(state); }
     }
     return record;
+  }
+  /**
+   * 同一仓库的任务逐个执行，一份结果未知的尝试会一直占着这个位置。已经有完成的尝试时，没开始的不再等，先比较已有的；
+   * 一份完成的都没有时继续等人核对。不替人处置那份未知的执行。
+   */
+  private async releaseHeldComparison(state: RecordState) {
+    const { item } = state.value;
+    const pending = item.steps.filter(step => step.status === 'pending');
+    const held = pending.length > 0 && !item.steps.some(step => step.status === 'running')
+      && item.steps.some(step => step.status === 'blocked' && this.repos.execution.getTaskExecution(last(step)!.taskId!)?.task.status === 'reconcile_required');
+    if (held && item.steps.some(step => step.status === 'completed')) {
+      for (const step of pending) step.status = 'skipped';
+      delete item.error;
+    } else if (held && item.error !== COMPARE_HELD) item.error = COMPARE_HELD;
+    else if (!held && item.error === COMPARE_HELD) delete item.error;
+    else return;
+    await this.write(state);
   }
   private async reworkWorkspace(record: StoredWork, stepId: string) {
     const reused = record.reworkWorkspaces?.[stepId];
@@ -901,7 +991,7 @@ export class WorkItemService {
       }
       const accepted = await bounded((async () => {
         const reused = await this.reworkWorkspace(record, step.id);
-        const session = await this.options.runtime.startWorkItemSession({ agentId: definition.agentId!, cwd: reused?.cwd ?? record.cwd, permissionMode: record.agents[definition.agentId!]!.permissionMode, workspaceMode: reused ? 'shared' : definition.workspaceMode ?? 'shared', source: 'work_item', sourceId: attempt.id }, attempt.sessionId!, async () => { await this.authorizeExecution(attempt.sessionId!, record.actorId); });
+        const session = await this.options.runtime.startWorkItemSession({ agentId: definition.agentId!, cwd: reused?.cwd ?? record.cwd, permissionMode: record.agents[definition.agentId!]!.permissionMode, workspaceMode: reused ? 'shared' : definition.workspaceMode ?? 'shared', ...(record.item.compare ? { workspaceBaseline: record.item.compare.baselineCommit } : {}), source: 'work_item', sourceId: attempt.id }, attempt.sessionId!, async () => { await this.authorizeExecution(attempt.sessionId!, record.actorId); });
         await this.authorizeExecution(session.id, record.actorId);
         const request = admission.request;
         if (!request) throw new RuntimeError('WORK_ITEM_ADMISSION_CONFLICT', 'Historical admission cannot be redispatched', 409);
@@ -922,7 +1012,7 @@ export class WorkItemService {
       attempt.error = errorText(error);
       attempt.status = 'blocked'; step.status = 'blocked';
       attempt.blockReason = error instanceof RuntimeError && ['WORK_ITEM_ADMISSION_CONFLICT', 'TASK_IDEMPOTENCY_CONFLICT'].includes(error.code) ? 'admission_conflict' : 'reconcile_required';
-      record.item.status = 'blocked'; record.item.error = attempt.error;
+      escalate(record.item, 'blocked', attempt.error);
       await this.write(state);
     }
   }
@@ -997,7 +1087,8 @@ export class WorkItemService {
         await this.blockAttempt(state, step, 'reconcile_required', `Task ${status} has no recorded attempt`); return;
       }
       attempt.status = 'cancelled'; attempt.updatedAt = time(); step.status = 'cancelled';
-      if (['cancelling', 'cancelled'].includes(record.item.status)) {
+      if (record.item.compare) attempt.error = '这份尝试在开始执行前被取消';
+      if (record.item.compare || ['cancelling', 'cancelled'].includes(record.item.status)) {
         await this.write(state);
         return;
       }
@@ -1020,7 +1111,7 @@ export class WorkItemService {
       const message = errorText(read.error);
       attempt.status = 'blocked'; attempt.blockReason = 'reconcile_required'; attempt.error = message; attempt.updatedAt = time();
       step.status = 'blocked';
-      state.value.item.status = 'blocked'; state.value.item.error = message;
+      escalate(state.value.item, 'blocked', message);
       await this.write(state); return;
     }
     if (read.status === 'contradiction') {
@@ -1057,7 +1148,7 @@ export class WorkItemService {
     if (result.outcome === 'completed') {
       if (!result.output.text.trim()) {
         attempt.status = 'failed'; attempt.error = 'No complete task-bounded generated result'; step.status = 'failed';
-        state.value.item.status = 'failed'; await this.write(state); return;
+        escalate(state.value.item, 'failed'); await this.write(state); return;
       }
       attempt.result = result; attempt.output = result.output; attempt.resultBoundary = 'verified'; attempt.status = 'completed'; step.status = 'completed';
       delete attempt.error; delete attempt.blockReason;
@@ -1066,7 +1157,7 @@ export class WorkItemService {
     if (result.outcome === 'failed') {
       delete attempt.blockReason;
       attempt.status = 'failed'; attempt.error = 'Agent execution failed; inspect child task evidence'; step.status = 'failed';
-      state.value.item.status = 'failed'; await this.write(state); return;
+      escalate(state.value.item, 'failed'); await this.write(state); return;
     }
     await this.blockAttempt(state, step, 'reconcile_required', `Execution ${result.outcome}; previous resources and external effects require reconciliation`);
   }
@@ -1127,6 +1218,169 @@ export class WorkItemService {
         attempt.error = state.value.stoppedAttempts.includes(attempt.id) ? 'Execution stopped because the parent work is blocked; inspect effects before retry' : 'Parent work is blocked; execution-resource stop could not be proven';
       }
     }
+  }
+
+  /** 对比阶段的写入：只在目标仍在执行时生效，取消或关闭之后迟到的结果丢弃。 */
+  private mutateComparison(id: string, change: (compare: WorkComparison, item: WorkItem) => void): Promise<boolean> {
+    return serialByKey(this.locks, id, async () => {
+      if (this.closed) return false;
+      const state = await this.read(id);
+      const item = state.value.item;
+      if (!item.compare || item.status !== 'running') return false;
+      change(item.compare, item);
+      await this.write(state);
+      return true;
+    });
+  }
+  /**
+   * 全部尝试结束后逐份固定改动并验证（一份一份来，避免几条验证命令抢同一批端口、数据库）。
+   * 每一步先落库再做下一步：重启后已有结果的不再处理，发起过的验证按它自己的记录认定，不重跑。
+   */
+  private async evaluateComparison(id: string) {
+    for (;;) {
+      if (this.closed) return;
+      const { value } = await this.read(id);
+      const compare = value.item.compare;
+      if (!compare || value.item.status !== 'running') return;
+      const step = value.item.steps.find(step => !compare.results[step.id] || compare.results[step.id]!.verification === 'running');
+      if (!step) break;
+      let result = compare.results[step.id];
+      if (!result) {
+        result = await this.collectAttempt(value, step);
+        if (!await this.mutateComparison(id, current => { current.results[step.id] = result!; })) return;
+      }
+      if (result.verification !== 'running') continue;
+      const verified = await this.verifyAttempt(value, step);
+      if (!await this.mutateComparison(id, current => { Object.assign(current.results[step.id]!, verified); })) return;
+    }
+    await this.mutateComparison(id, (compare, item) => {
+      const entries = item.steps.map(step => [step.id, compare.results[step.id]!] as [string, WorkComparisonResult]);
+      compare.recommendation = recommendComparison(entries, Boolean(compare.verificationCommand));
+      if (entries.some(([, result]) => selectableResult(result))) { item.status = 'waiting'; delete item.error; }
+      else { item.status = 'failed'; item.error = compare.recommendation.reason; }
+    });
+  }
+  private async collectAttempt(record: StoredWork, step: WorkStep): Promise<WorkComparisonResult> {
+    const compare = record.item.compare!;
+    const attempt = last(step);
+    const session = attempt?.sessionId ? await this.repos.sessions.get(attempt.sessionId) : undefined;
+    // 先等步骤结束时发起的回收做完，免得它的停止动作打断随后的验证。
+    if (attempt) await this.effects.get('reclaim:' + attempt.id);
+    let stopped = !session;
+    if (session && record.actor) {
+      try { stopped = await bounded(this.options.runtime.stopWorkItemSession(session.id, record.actor), 10_000); } catch { stopped = false; }
+    }
+    const outcome = step.status === 'skipped' ? 'not_started' : stopped && step.status === 'completed' ? 'completed' : step.status === 'failed' ? 'failed' : 'unknown';
+    const result: WorkComparisonResult = { outcome, verification: compare.verificationCommand ? 'not_run' : 'not_configured' };
+    if (!stopped) result.note = '无法确认执行进程已经停止，它的目录可能还在变化';
+    else if (outcome === 'not_started') result.note = '另一份尝试结果未知，占着这个仓库的执行位置，这一份没有开始';
+    else if (outcome !== 'completed') result.note = attempt?.error;
+    if (!session || !attempt?.taskId) return result;
+    const projection = this.repos.execution.getTaskExecutionState(attempt.taskId);
+    const startedAt = projection?.attempts.find(value => value.number === 1)?.createdAt;
+    if (startedAt) result.durationMs = Math.max(0, Date.parse(projection!.task.updatedAt) - Date.parse(startedAt));
+    const usage = await this.repos.usage.totals({ sessionId: session.id });
+    if (usage.entries && !usage.unavailable) result.usage = { inputTokens: usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens, outputTokens: usage.outputTokens, ...(usage.unknownCostEntries ? {} : { costUsd: usage.costUsd }) };
+    if (!stopped) return result;
+    if (outcome === 'completed' && attempt.output) result.tradeoffs = extractTradeoffs(attempt.output.text);
+    try {
+      const workspace = await this.options.runtime.getWorkspace(session.id);
+      if (workspace?.state !== 'ready') throw new Error('独立工作目录不可用');
+      const captured = await captureAttempt(workspace.cwd, compare.baselineCommit, compareRef(record.item.id, step.id));
+      result.commit = captured.commit; result.summary = captured.summary; result.files = captured.files;
+      await writeTurnDiffRecord(this.repos.config, { version: 1, sessionId: session.id, taskId: attempt.taskId, gitDir: captured.gitDir, before: captured.baselineTree, after: captured.tree, summary: captured.summary, startedAt: attempt.createdAt, finishedAt: attempt.updatedAt });
+      result.diff = { sessionId: session.id, taskId: attempt.taskId };
+    } catch (error) { result.note = `没能记录改动：${errorText(error)}`; }
+    if (compare.verificationCommand && selectableResult(result)) result.verification = 'running';
+    return result;
+  }
+  private async verifyAttempt(record: StoredWork, step: WorkStep): Promise<Pick<WorkComparisonResult, 'verification' | 'note'>> {
+    const sessionId = last(step)!.sessionId!;
+    const id = record.item.id;
+    const adopt = (status: string, error?: string): Pick<WorkComparisonResult, 'verification' | 'note'> => status === 'passed' || status === 'failed' || status === 'timed_out'
+      ? { verification: status }
+      : status === 'unverified' ? { verification: 'unverified', note: '验证过程中目录里的代码发生了变化，这次结果不能算数' }
+      : { verification: 'unknown', note: error ?? '验证被中断（例如服务重启），没有自动重跑' };
+    try {
+      const existing = (await this.options.runtime.getVerifications(sessionId))[0];
+      if (existing) return adopt(existing.status, existing.error);
+      const run = await this.options.runtime.runWorkItemVerification(sessionId, { command: record.item.compare!.verificationCommand!, timeoutSeconds: COMPARE_VERIFICATION_TIMEOUT_SECONDS }, async () => {
+        const { value } = await this.read(id);
+        await this.assertExecution(value);
+        if (value.compareCommandByUser) await this.assertCommandAllowed(value.item.parentSessionId, value.actorId);
+      });
+      return adopt(run.status, run.error);
+    } catch (error) { return { verification: 'unknown', note: `验证没有执行完：${errorText(error)}` }; }
+  }
+  /**
+   * 人挑定一份。交付的是对比时固定下来的那个提交。应用到源目录前要求源目录和开始时一致；
+   * 应用意图先落库，进程中断后不会再套第二次。
+   */
+  async chooseComparison(parentSessionId: string, id: string, input: ChooseComparisonInput, actorId?: string): Promise<WorkItem> {
+    const { expectedRevision, stepId, mode } = chooseComparisonSchema.parse(input);
+    return serialByKey(this.locks, id, async () => {
+      const state = await this.owned(parentSessionId, id, actorId); this.revision(state, expectedRevision);
+      const { item } = state.value; const compare = item.compare;
+      if (!compare) throw new RuntimeError('WORK_ITEM_NOT_COMPARISON', '这个目标不是多份对比', 409);
+      if (compare.choice) throw new RuntimeError('WORK_ITEM_ALREADY_CHOSEN', compare.choice.applied ? '已经选定过了' : '上一次应用被中断，结果未知。请先检查源目录里的改动，需要时用那份尝试的工作目录手动合并', 409);
+      if (item.status !== 'waiting') throw new RuntimeError('WORK_ITEM_NOT_CHOOSABLE', '对比结果还没出齐，或目标已经结束', 409);
+      const result = compare.results[stepId];
+      if (!selectableResult(result)) throw new RuntimeError('WORK_ITEM_NOT_CHOOSABLE', '这份尝试不能选：它没有正常完成，或没有任何改动', 409);
+      const branch = mode === 'branch' ? compareBranch(item.id, stepId) : undefined;
+      if (branch) await createCompareBranch(state.value.cwd, branch, result!.commit!);
+      else {
+        if (!this.options.runtime.canPrepareWorkItemWorkspace(state.value.cwd)) throw new RuntimeError('COMPARE_SOURCE_BUSY', '源目录里还有任务在执行，等它结束后再应用', 409);
+        compare.choice = { stepId, mode, applied: false };
+        await this.write(state);
+        try { await applyCompareChange(state.value.cwd, compare.baselineCommit, result!.commit!, state.value.compareSource ?? { head: compare.baselineCommit }); }
+        catch (error) { delete compare.choice; await this.write(state); throw error; }
+      }
+      compare.choice = { stepId, mode, ...(branch ? { branch } : {}), applied: true };
+      const title = item.plan.steps.find(step => step.id === stepId)!.title;
+      const text = branch ? `已选定「${title}」。改动在分支 ${branch} 上（起点 ${compare.baselineCommit.slice(0, 10)}），源目录没有改动。`
+        : `已选定「${title}」。改动已应用到源目录，尚未提交。`;
+      item.output = { text, digest: hash(text), stepId }; item.status = 'completed'; delete item.error;
+      await this.write(state); this.scheduleDelivery(item.id);
+      return this.view(state.value);
+    });
+  }
+  /**
+   * 人确认后清理没选中的独立工作目录。走已有的清理检查：有未提交改动、未推送提交或忽略文件的一律保留并说明原因；
+   * 结果未知的不归档也不清理。
+   */
+  async cleanupComparison(parentSessionId: string, id: string, expectedRevision: number, actorId?: string): Promise<WorkItem> {
+    return serialByKey(this.locks, id, async () => {
+      const state = await this.owned(parentSessionId, id, actorId); this.revision(state, expectedRevision);
+      const { item } = state.value; const compare = item.compare;
+      if (!compare) throw new RuntimeError('WORK_ITEM_NOT_COMPARISON', '这个目标不是多份对比', 409);
+      if (!['completed', 'cancelled', 'failed'].includes(item.status)) throw new RuntimeError('WORK_ITEM_NOT_CLEANABLE', '选定或取消之后才能清理', 409);
+      const actor = actorId === installationOwnerTaskActor ? { kind: 'installation_owner', id: installationOwnerTaskActor } satisfies ExecutionActor : state.value.actor;
+      const entries: NonNullable<WorkComparison['cleanup']> = [];
+      for (const step of item.steps) {
+        const sessionId = last(step)?.sessionId;
+        if (step.id === compare.choice?.stepId || !sessionId) continue;
+        const session = await this.repos.sessions.get(sessionId);
+        if (!session) continue;
+        const workspace = await this.options.runtime.getWorkspace(sessionId).catch(() => undefined);
+        const path = workspace?.repoRoot ?? session.cwd;
+        if (step.status === 'blocked' || compare.results[step.id]?.outcome === 'unknown') { entries.push({ stepId: step.id, removed: false, path, reason: '结果未知，请先在执行记录里核对' }); continue; }
+        try {
+          if (!session.archivedAt) await this.options.runtime.archive(sessionId, actor);
+          // 平台每轮往会话目录写的高危策略文件不是用户内容，归档后不再使用；不删它，跑过任务的目录永远过不了清理检查。
+          if (workspace?.mode === 'worktree') await rm(join(session.cwd, '.dutydeck', 'security', 'sessions', `${sessionId}.json`), { force: true });
+          const preview = await this.options.runtime.getWorkspaceCleanupPreview(sessionId);
+          if (!preview.cleanedAt) {
+            if (!preview.canClean) { entries.push({ stepId: step.id, removed: false, path, reason: preview.blockers.map(blocker => blocker.message).join('；') }); continue; }
+            await this.options.runtime.cleanWorkspace(sessionId, preview.fingerprint);
+          }
+          await dropCompareRefs(state.value.cwd, compareRef(item.id, step.id), workspace?.branch);
+          entries.push({ stepId: step.id, removed: true, path });
+        } catch (error) { entries.push({ stepId: step.id, removed: false, path, reason: errorText(error) }); }
+      }
+      compare.cleanup = entries;
+      await this.write(state);
+      return this.view(state.value);
+    });
   }
 
   private scheduleDelivery(id: string) {

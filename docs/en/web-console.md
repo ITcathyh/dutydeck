@@ -153,6 +153,10 @@ The **目标** panel in task details can revise the plan of an unfinished goal (
 - **Attempt limits**: attempts invalidated by an Agent revision (including one a person confirmed) still count toward the three attempts per step and the review rework rounds. Only a revision a person submitted resets those counts.
 - **Version history**: every applied plan is kept as a new version with an increasing number, its source (creation, human edit, Agent edit), who submitted or confirmed it (goal creator or installation administrator), time, reason and impact. Execution records of removed steps remain viewable. If the service restarts during a revision, the goal is entirely on the old plan or entirely on the new one.
 
+## Several attempts compared <a id="work-compare"></a>
+
+In the goal panel, create a goal with 「改代码：做几份独立尝试，比较后挑一个」, choose the number of attempts, an agent for each, and an optional verification command. Check the starting commit and the uncommitted-files notice, then press 「开始对比」. The result lists each attempt's verification, change (with a diff link), duration, usage and trade-off note; use 「保留为分支」 or 「应用到源目录」, then clean up the unpicked worktrees. Rules and limits match [`/work compare`](lark.md#work-compare) in Lark.
+
 ## Configuration sources and memory management <a id="configuration-and-memory"></a>
 
 Open **配置来源** in the task's Results inspector for saved Agent/Bot defaults, group resolver results and the current session. Select a historical task and attempt to inspect accepted execution options, recorded skill delivery metadata and existing plugin action evidence. New settings never fill gaps in historical records: missing fields remain `unknown`, and native CLI-owned MCP/Skills/private configuration remains `unverified`. Secret files are not scanned; environment values, secret bodies and tool bodies are excluded. Plugin settings also show readable sources under **解释已保存配置**. Tools still resolve bindings and authorization for every call.

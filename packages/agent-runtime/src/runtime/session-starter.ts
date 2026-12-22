@@ -173,7 +173,7 @@ export class SessionStarter {
     return !startupPending && this.deps.resourceBlockers(sessionId).length === 0;
   }
 
-  async prepareWorkspace(sessionId: string, sourceCwd: string, workspaceMode: WorkspaceResponse['mode'], beforePrepare?: () => Promise<void>): Promise<WorkspaceResponse> {
+  async prepareWorkspace(sessionId: string, sourceCwd: string, workspaceMode: WorkspaceResponse['mode'], beforePrepare?: () => Promise<void>, baseline?: string): Promise<WorkspaceResponse> {
     const canonicalSource = await this.mutations.wait(() => realpath(sourceCwd).catch(() => sourceCwd));
     const canonicalWorkspaceRoot = await this.mutations.wait(() => realpath(this.deps.workspaces.root).catch(() => this.deps.workspaces.root));
     this.mutations.check();
@@ -201,7 +201,7 @@ export class SessionStarter {
     try {
       await this.mutations.wait(() => beforePrepare?.() ?? Promise.resolve());
       this.mutations.check();
-      preparation = this.mutations.run(preparationOwner, () => this.deps.workspaces.prepare(sessionId, sourceCwd, workspaceMode));
+      preparation = this.mutations.run(preparationOwner, () => this.deps.workspaces.prepare(sessionId, sourceCwd, workspaceMode, baseline));
       this.deps.workspacePreparations.add(preparation);
       return await this.mutations.wait(preparation);
     } finally {
@@ -255,7 +255,7 @@ export class SessionStarter {
 
     let workspace: WorkspaceResponse;
     try {
-      workspace = await this.prepareWorkspace(session.id, sourceCwd, workspaceMode, owned?.beforeStart);
+      workspace = await this.prepareWorkspace(session.id, sourceCwd, workspaceMode, owned?.beforeStart, owned ? input.workspaceBaseline : undefined);
       Object.assign(session, await this.deps.finalizeWorkspace(session));
       session.workspaceSourceCwd = workspace.sourceCwd;
       await this.mutations.write(session.id, () => this.deps.repos.artifacts.ensureLocalProject(session.cwd));
