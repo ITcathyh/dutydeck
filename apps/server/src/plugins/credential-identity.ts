@@ -5,6 +5,8 @@ import { isAutomatedRequest } from '../agent-host/automated-request.js';
 export interface CredentialTurn {
   sessionId: string; runId: string; taskId: string; attemptId: string;
   botAppId: string; chatId: string; chatType: 'group' | 'p2p'; workspaceRoot: string;
+  /** 插件绑定按这个群找；不写就是 chatId。待办巡检的私信卡用它沿用巡检所在群的规则。 */
+  bindingChatId?: string;
 }
 export interface CredentialAuthority {
   turn: CredentialTurn;

@@ -31,4 +31,3 @@ export function requiredEnforcement(boundary: Pick<RoleBoundary, 'profiles' | 'r
 
 export const missingEnforcement = (boundary: Pick<RoleBoundary, 'profiles' | 'rules'>, enforcement: AgentEnforcement) =>
   requiredEnforcement(boundary).filter(category => !enforcement.enforceable.includes(category));
-

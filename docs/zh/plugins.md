@@ -44,7 +44,7 @@ my-plugin/
 | skills | 作为一个 skills 根目录加载 | 否 |
 | triggers | 外部系统通过 HTTP 触发一次任务（见下） | 否 |
 | hooks | 在任务生命周期的几个点执行你的命令（见下） | **是**（按事件分别确认，如 `hooks:task.received`） |
-| providers | 入口模块导出 `register(api)`，注册 CI 提供方、场景包 provider、[外部凭据提供方](#credential-providers)或进程内 hook；模块加载和注册合计最多等 15 秒，超时跳过这个插件，忽略后续注册 | **是** |
+| providers | 入口模块导出 `register(api)`，注册 CI 提供方、场景包 provider、[外部凭据提供方](#credential-providers)、[团队待办来源](#followup-providers)或进程内 hook；模块加载和注册合计最多等 15 秒，超时跳过这个插件，忽略后续注册 | **是** |
 | service | 以独立进程运行包内服务；`manual` 按需启动，`auto` 随 Host 启动，停止与重启按请求顺序处理 | **是** |
 | scenarios | 场景包：群里出现某类消息时按包里写好的规则处理（见[怎么写场景包](#scenario-packs)）。包本身是 JSON，不执行代码；它引用的 provider 随 providers 一起确认 | 否 |
 
@@ -357,6 +357,31 @@ Agent 和 Dutydeck 用同一个系统用户运行。宿主能保证 `credential 
 - 不要在这台机器上保留主人个人的外部系统登录。确实要用机器主人代写时，换成权限只覆盖所需资源的账号或令牌。
 - 用独立的系统用户运行 Dutydeck。
 - 外部系统里只给最小权限，凭据有效期尽量短，并实现 `release` 在命令结束后立即作废。
+
+## 团队待办来源 <a id="followup-providers"></a>
+
+[待办巡检](lark.md#followup-patrol)可以读外部系统里的待办。插件在 `register(api)` 里调用 `api.registerFollowupProvider`，并绑定到要用的机器人或群，设置页里就能选它。
+
+| 成员 | 必需 | 作用 |
+|---|---|---|
+| `list` | 是 | 返回全部未完成的待办和近期关闭的待办，以及是否读全 |
+| `get` | 是 | 写入前重新读一条；已经不存在时返回 `undefined` |
+| `signals` | 否 | 近期反复出现的信号：次数、出现天数、最近一次时间 |
+| `write` | 否 | 把一次新增或修改翻译成命令；没有时只提醒 |
+
+- **读失败要抛错，没读全要给 `complete: false`**。返回空列表会被当成「没有待办」。单次读取最多等 30 秒。
+- **不知道的字段不要给**。任何一条的时间、日期、状态或优先级不合格式，宿主就放弃整次读取，不会拿残缺数据去提醒人。
+- **写入没有单独的通道**。`write.credentialProvider` 指向同一个插件里声明了 `operations` 的[凭据提供方](#credential-providers)，`write.command` 给出的命令由它的 `resolveCommand` 解析，再由宿主按管理员写明的身份执行并记审计。只执行 `kind` 为 `write` 的操作，删除和改结构一律拒绝。
+- **支持带版本写入的系统**，请把 `expectedVersion` 一起传过去，避免两个人同时修改时互相覆盖。
+
+示例 [team-todos](../../examples/plugins/team-todos/README.md) 用一个本机 JSON 文件当待办系统，可以直接试，也可以照着改：
+
+```bash
+dutydeck plugin install ./examples/plugins/team-todos
+dutydeck settings plugin-binding set team-todos --app cli_bot --chat oc_a enabled=true \
+  'config={"file":"/absolute/path/todos.json"}' 'credentials={"todos":{"operations":{"create":"bot","update":"bot"}}}'
+dutydeck settings followup set oc_a --app cli_bot source=team-todos/todos responsible=ou_admin
+```
 
 ## 插件服务
 

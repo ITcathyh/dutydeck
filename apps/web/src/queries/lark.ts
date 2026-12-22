@@ -27,6 +27,14 @@ export const groupRulePreviewQuery = (appId: string, match: string) => queryOpti
   staleTime: 15_000
 });
 
+export const followupPatrolQuery = (appId: string, chatId: string) => queryOptions({
+  queryKey: queryKeys.followupPatrol(appId, chatId),
+  queryFn: () => api.followupPatrol(appId, chatId),
+  staleTime: 15_000,
+  // 刚保存或正在发送时，结果几秒后才有。
+  refetchInterval: query => { const patrol = query.state.data?.patrol; return patrol && (patrol.lastRun?.outcome === 'running' || patrol.state === 'preview' && !patrol.lastRun) ? 5_000 : false; }
+});
+
 export const groupMembersQuery = (appId: string | undefined, chatId: string | undefined) => queryOptions({
   queryKey: queryKeys.groupMembers(appId, chatId),
   queryFn: async () => {

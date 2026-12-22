@@ -90,6 +90,9 @@ dutydeck settings group set oc_xxx shareConclusions=allow   # let other groups u
 dutydeck settings group rule-preview cli_xxx 'oncall-*'      # groups a name pattern matches now
 dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"On-call","match":"oncall-*","participation":"selective","instructions":"Lead with the conclusion"}]'
 dutydeck settings group rules cli_xxx                        # rules, owner confirmation state and the groups each rule covers
+dutydeck settings followup show oc_xxx                       # todo patrol: settings, state, last run and available sources
+dutydeck settings followup set oc_xxx responsible=ou_xxx weekday=1 time=10:00 staleDays=14  # create or change; a new patrol first sends the responsible person a preview
+dutydeck settings followup preview oc_xxx                    # send a new preview; refused once the patrol has started
 dutydeck settings usage set-cap 50 --app cli_xxx       # monthly USD cap
 dutydeck settings usage set-cap --app cli_xxx --user ou_xxx --tasks 100 --tokens 5000000  # one person's tasks and tokens
 dutydeck settings approval-rules list [--app cli_xxx] [--workspace .]  # workspace approval rules per bot (path compared by real path)

@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"06814eaa72a687539456e1aa11a09fdb3fb2ae8764d5ceb3af22fc76b65e2663"`;
+exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > complete help including examples and inherited options 1`] = `"990f95ca942672b5916486ff3c93b17dbd459302dfbe7067252de32af6516c4b"`;
 
 exports[`preserves the complete help output and approval decision of each Agent command and legacy alias > runtime approval matcher 1`] = `
 {
@@ -38,6 +38,7 @@ exports[`preserves the complete help output and approval decision of each Agent 
   "agent --turn sample collaborate followup-update": true,
   "agent --turn sample collaborate mandate-create": true,
   "agent --turn sample collaborate mandate-update": true,
+  "agent --turn sample collaborate propose-followups": true,
   "agent --turn sample collaborate status": true,
   "agent --turn sample credential": true,
   "agent --turn sample credential delegate": true,

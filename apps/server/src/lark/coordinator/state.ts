@@ -55,6 +55,7 @@ export class CoordinatorState {
     readonly workflowOptions: {
       polishReply?: ReplyPolish;
       participation?: LarkGroupParticipation;
+      followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
       scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
       saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;
       usage?: Pick<import('../../usage/ledger.js').UsageLedger, 'describe' | 'refusal'>;
