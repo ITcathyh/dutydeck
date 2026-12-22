@@ -138,3 +138,11 @@ If dispatch, send, or steering returns `OPERATION_REVOKED` or `DRIVER_STOP_UNVER
 - The Lark login page rejects the redirect address: add `<webBaseUrl>/api/credential-authorizations/login/callback` to that Lark app's web login redirect list. If the external system reports the same kind of error, register `<webBaseUrl>/api/credential-authorizations/provider/callback` there.
 - The link has expired: links last 30 minutes, work once and do not survive a Dutydeck restart. Ask the bot to run again in the original topic.
 - You are not the person who asked: the browser is logged in to another Lark account. Switch to your own and open the link again.
+
+**A voice message to the bot was not handled.** Check that **Voice messages to text** is enabled in the bot settings; otherwise voice messages only reach the Agent as attachments. Then act on the reason the bot replied with:
+- `ffmpeg` is not installed: install it on the computer running Dutydeck and make sure it is on the daemon's `PATH` (a `systemd` service may differ from your shell). `dutydeck doctor` reports it when the setting is on and the current shell cannot find `ffmpeg`.
+- Missing speech recognition scope: grant `speech_to_text:speech` and publish the app.
+- Recognition keeps failing with a Lark error code: besides the scope, check that the tenant is not on the free edition.
+- Longer than 60 seconds, nothing heard, or unreadable format: record again or send text.
+
+If a voice message in a group gets no reaction at all, check the wake rules in [Voice messages to text](lark.md#voice).

@@ -130,6 +130,8 @@ export type LarkTask = {
   /** 意外新建会话（旧会话已结束或配置已变更）时的首卡注记；/new 主动开的新会话没有。 */
   newSessionNote?: string;
   quoteFailureNote?: string;
+  /** 语音消息到达时还有带选项的提问在等：识别出的文字打字发出会不会被收作答案。 */
+  voiceAnswers?: (text: string) => boolean;
   /** 排队时已被提到队首（/queue top、/steer 或排队卡按钮）：不再和后一条合并。 */
   promoted?: boolean;
   /** 排队卡上正显示着的那条审批（记录 id）；审批有了结果，心跳据此把排队卡改回普通说明。 */

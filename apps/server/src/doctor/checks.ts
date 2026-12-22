@@ -727,6 +727,22 @@ export function checkLarkExternalGroups(raw: string | undefined, values: Readonl
     verify: 'dutydeck doctor --json' };
 }
 
+// ─── 7a2. lark.voice ─────────────────────────────────────────────────────────
+
+/** 开了语音消息转文字但本机没有 ffmpeg 时提示；飞书侧的权限离线查不到，写在处理办法里。 */
+export function checkLarkVoice(raw: string | undefined, hasFfmpeg: () => boolean): DoctorCheck | undefined {
+  let bots: Array<Partial<StoredLarkConfig> | null>;
+  try { bots = JSON.parse(raw ?? '[]'); } catch { return undefined; }
+  if (!Array.isArray(bots)) return undefined;
+  const enabled = bots.flatMap(bot => bot?.appId && bot.listening === true && bot.voiceTranscription === true
+    ? [`${bot.name?.trim() || bot.displayName?.trim() || '机器人'}（${bot.appId}）`] : []);
+  if (!enabled.length || hasFfmpeg()) return undefined;
+  return { id: 'lark.voice', label: '语音消息转文字', level: 'warn',
+    detail: `已开启但当前终端的 PATH 里找不到 ffmpeg：${enabled.join('、')}。收到语音时不会启动 Agent`,
+    remedy: '在运行 Dutydeck 的电脑上安装 ffmpeg，并确认守护进程的 PATH 能找到它；应用还需要 speech_to_text:speech 权限（飞书免费版不支持）。不需要语音功能时在机器人设置里关掉。',
+    verify: 'ffmpeg -version' };
+}
+
 // ─── 7b. lark.memory ─────────────────────────────────────────────────────────
 
 export interface LarkMemoryObservation {

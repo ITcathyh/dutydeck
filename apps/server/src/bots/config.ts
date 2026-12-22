@@ -497,6 +497,9 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
   if (input.adhdMode !== undefined && typeof input.adhdMode !== 'boolean') {
     throw new LarkServiceError('INVALID_LARK_CONFIG', 'ADHD 友好输出开关必须为布尔值。', 400);
   }
+  if (input.voiceTranscription !== undefined && typeof input.voiceTranscription !== 'boolean') {
+    throw new LarkServiceError('INVALID_LARK_CONFIG', '语音消息转文字的开关必须为布尔值。', 400);
+  }
   if (input.quotaAutoResume !== undefined && typeof input.quotaAutoResume !== 'boolean') {
     throw new LarkServiceError('INVALID_LARK_CONFIG', '额度恢复后总是自动继续的开关必须为布尔值。', 400);
   }

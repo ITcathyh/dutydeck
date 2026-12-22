@@ -80,6 +80,19 @@ export function DefaultsSection({ currentDraft, updateCurrentDraft, agents, acti
         <p className="mt-1 text-caption text-subtle">任务因账号额度用完或限流而中断时，不等发起人点按钮，直接排期到恢复后在原会话接着做。会自动消耗额度；关闭时由发起人在结果卡上决定。</p>
       </div>
 
+      <div>
+        <label className="flex items-center gap-2 text-caption">
+          <input
+            type="checkbox"
+            id={botDetailFields.voiceTranscription.anchor}
+            checked={currentDraft.voiceTranscription}
+            onChange={event => updateCurrentDraft({ voiceTranscription: event.target.checked })}
+          />
+          <span>{botDetailFields.voiceTranscription.label}</span>
+        </label>
+        <p className="mt-1 text-caption text-subtle">发给机器人的语音用飞书语音识别转成文字，当作普通请求处理。需要运行机器人的电脑装有 ffmpeg，应用开通 speech_to_text:speech 权限（飞书免费版不支持）；单条不超过 60 秒。</p>
+      </div>
+
       {claudeModelSettings && <AgentModelSettings key={`${activeBot.appId}:${currentDraft.defaultAgentId}`} agentId={currentDraft.defaultAgentId} botAppId={activeBot.appId}/>}
 
       <DirectoryPicker

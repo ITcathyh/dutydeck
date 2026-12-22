@@ -42,6 +42,7 @@ import { LarkInboundStartup } from './inbound-startup.js';
 import { LarkWorkflowRoutes } from './workflow-route.js';
 import { LarkChatCommands, larkControlPhrase } from './chat-commands.js';
 import { LarkAgentCommands } from './agent-commands.js';
+import { larkVoiceCannotAnswer } from './voice.js';
 
 /** 命令回执的去向：不传时照常发卡；capture 时只记下、不发卡（dutydeck agent 的查看类），否则发卡的同时记下。 */
 export interface LarkCommandReceipts { capture: boolean; deliveryFailed?: boolean; notice?: string; cards: Array<{ title: string; markdown: string; failed: boolean; elements?: LarkCardElement[] }> }
@@ -475,7 +476,8 @@ export class LarkCoordinatorInbound {
       ? await this.state.groupManager.ownsTopic(config, event, topicScope) || Boolean(await this.threadContinuation(event, config, topicScope)) : false;
     // Observation precedes wake filtering and every visible acknowledgement.
     // 发起人在同一话题里直接回复仍在等待的提问就是在作答，不依赖群参与开关。
-    const pendingAskContinuation = Boolean(sideQuestion === undefined && !hasMaterial && !recovering && !explicit && await this.workflow.continuesPendingAsk(event, config, Boolean(captured)));
+    const voice = config.voiceTranscription === true && event.messageType === 'audio';
+    const pendingAskContinuation = Boolean(sideQuestion === undefined && !hasMaterial && !recovering && !explicit && await this.workflow.continuesPendingAsk(event, config, Boolean(captured), voice));
     const requestContinuation = Boolean(this.state.workflowOptions.participation && !recovering && !explicit && !pendingAskContinuation && await this.workflow.continuesOwnRequest(event, config, Boolean(captured)));
     const wakeFacts: WakeFacts = { chatType: event.chatType, botSender, trustedBot, mentionsBot, hasMentions: event.mentions.length > 0, quotedWorkflow: Boolean(quotedWorkflow), adopted, recovering,
       recognizedCommand, mentionPolicy, ownedTopic: Boolean(ownedTopic), directScenario: Boolean(scenario), pendingAskContinuation, requestContinuation };
@@ -618,6 +620,25 @@ export class LarkCoordinatorInbound {
         && event.senderType === 'user' && event.senderOpenId && event.senderOpenId === quotedWorkflow.event.senderOpenId
         && quotedWorkflow.taskId && this.state.runtime.isRiskContinuation?.(quotedWorkflow.sessionId, quotedWorkflow.taskId)
         && (!replyCommand || !resolveLarkCommand(replyCommand) || (replyCommand.name === 'answer' && replyCommand.args[0] === quotedWorkflow.id));
+      // 语音不能回答提问或确认：引用了这类卡片，或打字就会被收作答案时当场提示，不下载、不识别。
+      // 引用结果卡照常走下面的继续修改；带选项的提问要识别出文字后才知道，判定交给 task.voiceAnswers。
+      let voiceAnswers: LarkTask['voiceAnswers'];
+      if (voice && !inbox?.request) {
+        // 确认卡另存一处。历史读不全时这里不能当作命中，否则话题里的语音回复会全被拦下。
+        const card = quotedWorkflow ? quotedWorkflow.kind !== 'result'
+          : Boolean(event.parentId && await this.state.workflowOptions.participation?.confirmations?.isPendingReply(config.appId, event.chatId, event.parentId, false));
+        const asks = card || recovering || exclusive ? [] : await this.workflow.voiceAskCandidates(event, config, scopeId);
+        const accepts = (text: string) => asks.some(record => this.parts.core.workflows.acceptsReply(record, text));
+        if (card || accepts('')) {
+          if (allowBotResponse && !await allowBotResponse()) return;
+          // 先记为已处理：重投和重启恢复都不会再提示，也不会转去识别执行。
+          if (inbox) await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'workflow_handled' });
+          await this.workflow.workflowReply(event, config, larkVoiceCannotAnswer, { failed: true, taskName: '语音消息未执行' });
+          await clearAcknowledgement();
+          return;
+        }
+        if (asks.length) voiceAnswers = accepts;
+      }
       if (!inbox?.request && ((!hasMaterial || recognizedCommand) && (!exclusive || currentAskReply) && await this.workflow.routeWorkflow(event, config, commandText, workflowScope, undefined, allowBotResponse)
         || !hasMaterial && !exclusive && await this.workflow.routePendingAsk(event, config, prompt, resources, workflowScope, inbox, recovering))) {
         if (botTurnBlocked) return;
@@ -680,7 +701,7 @@ export class LarkCoordinatorInbound {
         if (inbox) await this.parts.core.inbox.update(inbox, { state: 'accepted', ...((await this.parts.core.inbox.reload(inbox))?.reason !== 'command_rejected' ? { reason: 'command_handled' as const } : {}) });
         return;
       }
-      const busy = !hasMaterial && config.busyTriage === true && !(group.sessionId && this.state.runtime.isRiskContinuation?.(group.sessionId)) && !recovering && !inbox?.request && !commandRoute && !control
+      const busy = !hasMaterial && !voice && config.busyTriage === true && !(group.sessionId && this.state.runtime.isRiskContinuation?.(group.sessionId)) && !recovering && !inbox?.request && !commandRoute && !control
         && !prompt.trimStart().startsWith('/') && event.senderType === 'user' && event.senderOpenId
         && !quotedWorkflow && !scenario && !event.scenario && !larkTaskAgentGuid(event.messageId)
         ? await this.routeBusyMessage(event, config, prompt, group, scopeId).catch(error => {
@@ -709,7 +730,7 @@ export class LarkCoordinatorInbound {
         return;
       }
       // 空 @ 消息（仅 @ 机器人无文字）仍需创建任务，由 runTurn 拉取聊天记录做兜底意图判断。
-      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ? { busySupplement: busy } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement };
+      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ? { busySupplement: busy } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement, ...(voiceAnswers ? { voiceAnswers } : {}) };
       const finishHandoff = recovering ? this.parts.runner.restoreQuotaHandoff(task) : undefined;
       this.state.tasks.set(task.id, task);
       handedOff = true;

@@ -193,6 +193,8 @@ export interface StoredLarkConfig {
   adhdMode?: boolean;
   /** 额度或限流失败的任务总是自动排期、到点在原会话接着做，默认关闭：每次都等发起人在结果卡上点按钮。 */
   quotaAutoResume?: boolean;
+  /** 语音消息用飞书语音识别转成文字后当普通请求处理，默认关闭；需要本机 ffmpeg 和 speech_to_text:speech 权限。 */
+  voiceTranscription?: boolean;
   allowedUsers: LarkAllowedUser[];
   allowedEmails: string[];
   allowedBots: LarkAllowedUser[];
@@ -330,6 +332,7 @@ export interface PublicLarkConfig {
   silentProgress: boolean;
   adhdMode: boolean;
   quotaAutoResume: boolean;
+  voiceTranscription: boolean;
   allowedUsers: LarkAllowedUser[];
   allowedEmails: string[];
   allowedBots: LarkAllowedUser[];

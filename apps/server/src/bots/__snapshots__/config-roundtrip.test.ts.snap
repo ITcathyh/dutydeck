@@ -245,6 +245,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "structuredAskCards": true,
   "traceLimit": 50,
   "urgentEnabled": false,
+  "voiceTranscription": false,
   "welcomeEnabled": true,
 }
 `;
