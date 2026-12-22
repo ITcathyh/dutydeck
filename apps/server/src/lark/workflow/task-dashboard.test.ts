@@ -2,7 +2,10 @@ import { groupLarkTasksByMatter } from './task-dashboard.js';
 import { describe, expect, it } from 'vitest';
 import { buildLarkTaskDashboard, buildPendingLarkTaskDashboard, type LarkTaskDashboardDecision, type LarkTaskDashboardEntry } from './task-dashboard.js';
 import { parseLarkCardActionValue } from '../../bots/card/card-actions.js';
-import { buildLarkCard } from '../cards/layout.js';
+import { buildLarkCard, larkCardRequestBytes, larkCardSafeLimits } from '../cards/layout.js';
+import { countCardComponents } from '../../bots/card/card-elements.js';
+import { taskAnswerField } from './task-answers.js';
+import type { LarkInteraction } from './types.js';
 
 const entry = (overrides: Partial<LarkTaskDashboardEntry> = {}): LarkTaskDashboardEntry => ({
   taskId: 'task_internal',
@@ -487,4 +490,56 @@ it('定位请求时使用实时排序，前面的请求处理后仍能回到原�
   expect(page).toBe(1);
   expect(JSON.stringify(elements)).toContain('[打开原请求卡片](https://applink.feishu.cn/example/request-4)');
   expect(elements.some(element => element.element_id === 'task_dashboard_unavailable')).toBe(false);
+});
+
+describe('待我处理里的作答表单', () => {
+  const record = (overrides: Partial<LarkInteraction> = {}) => ({
+    id: 'request', kind: 'ask', state: 'pending', boot: 'boot', cardId: 'om_card', question: '选哪个？',
+    askPendingElements: [{ tag: 'form', element_id: 'workflow_answer_form', elements: [{ tag: 'input', element_id: 'workflow_answer_input', name: 'answer' }] }],
+    ...overrides
+  }) as LarkInteraction;
+  const buttons = (count: number, label = '选项') => Array.from({ length: count }, (_, index) => ({ tag: 'button',
+    element_id: `workflow_answer_choice_${index}`, text: { tag: 'plain_text', content: `${label}${index}` },
+    behaviors: [{ type: 'callback', value: { answer: `v${index}` } }] }));
+
+  it('审批、计划、验收、待答复确认和差异复核一律没有可提交的控件，即使卡上带着作答元素', () => {
+    expect(taskAnswerField(record())?.control).toEqual({ type: 'text' });
+    for (const kind of ['permission', 'plan', 'result'] as const) expect(taskAnswerField(record({ kind }))).toBeUndefined();
+    expect(taskAnswerField(record({ durable: { choices: [], snapshot: {} } as never }))).toBeUndefined();
+    expect(taskAnswerField(record({ diffDigest: 'digest' }))).toBeUndefined();
+  });
+
+  it('原卡没给控件、没送达、问题过长或选项过多时只能回原卡', () => {
+    expect(taskAnswerField(record({ askPendingElements: [{ tag: 'markdown', content: '请引用本卡片回复你的答案。' }] }))).toBeUndefined();
+    expect(taskAnswerField(record({ cardId: undefined }))).toBeUndefined();
+    expect(taskAnswerField(record({ question: '长'.repeat(601) }))).toBeUndefined();
+    expect(taskAnswerField(record({ askPendingElements: buttons(10) }))?.control).toMatchObject({ type: 'single', other: false });
+    expect(taskAnswerField(record({ askPendingElements: buttons(11) }))).toBeUndefined();
+    expect(taskAnswerField(record({ askPendingElements: buttons(9, '很长的选项'.repeat(20)) }))).toBeUndefined();
+  });
+
+  it('内容多时按整卡上限分页，每页都发得出去，每条只出现一次', () => {
+    const options = Array.from({ length: 10 }, (_, index) => ({ text: { tag: 'plain_text', content: `选项${index}${'说'.repeat(70)}` }, value: `v${index}` }));
+    const decisions: LarkTaskDashboardDecision[] = Array.from({ length: 12 }, (_, index) => ({
+      requestId: `request${index}`, kind: 'question', title: '很长的标题'.repeat(20), source: '很长的群名'.repeat(20),
+      answer: { generation: 'boot', question: '问'.repeat(600), control: { type: 'multiple', options, other: true } }
+    }));
+    const results = `**本次提交**\n${Array.from({ length: 5 }, () => '结果'.repeat(60)).join('\n')}`;
+    const seen: string[] = [];
+    const { totalPages } = buildPendingLarkTaskDashboard(decisions, 1, { results });
+    expect(totalPages).toBeGreaterThan(3);
+    for (let page = 1; page <= totalPages; page++) {
+      const { elements } = buildPendingLarkTaskDashboard(decisions, page, { results });
+      const card = buildLarkCard({ state: 'completed', readOnly: true, taskName: '任务导航', elements });
+      expect(larkCardRequestBytes(card)).toBeLessThanOrEqual(larkCardSafeLimits.bytes);
+      expect(countCardComponents(card)).toBeLessThanOrEqual(larkCardSafeLimits.components);
+      const form = card.body.elements.find((element: any) => element.tag === 'form') as any;
+      expect(form).toBeTruthy();
+      seen.push(...form.elements.at(-1).behaviors[0].value.items.map((item: { id: string }) => item.id));
+    }
+    expect(seen).toEqual(decisions.map(decision => decision.requestId));
+    // 定位某条时翻到它所在的那一页。
+    const located = buildPendingLarkTaskDashboard(decisions, 1, { openRequest: 'request11' });
+    expect(located.page).toBe(located.totalPages);
+  });
 });

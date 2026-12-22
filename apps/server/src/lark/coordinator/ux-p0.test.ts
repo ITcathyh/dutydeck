@@ -35,6 +35,7 @@ import { buildRepairConfirmCard } from './repair.js';
 import { TERMINAL_PROTOCOL_NOTE } from '../cards/protocol-hints.js';
 import { replayedRecoveryNote } from './recovery-notes.js';
 import { reactionDedupeKey } from '../../bots/reaction-records.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import { LARK_COMMON_TENANT_SCOPES, LARK_REQUIRED_EVENTS } from '../open-platform/configurator.js';
 
@@ -794,6 +795,263 @@ describe('私聊 /tasks', () => {
     await vi.waitFor(() => expect(JSON.stringify(h.cards.get(dashboardId).elements)).toContain('暂无待你处理的请求'));
     expect(callbackValues(h.cards.get(dashboardId)).some(value => value.dutydeck_task_dashboard === 'open')).toBe(false);
     expect(h.resolvePermission).not.toHaveBeenCalled();
+  });
+});
+
+describe('私聊 /tasks 待我处理里批量回答', () => {
+  const dmPatch: Partial<LarkMessageEvent> = { chatId: 'oc_private', chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: [] };
+  const elementsOf = (node: unknown, out: Array<Record<string, any>> = []): Array<Record<string, any>> => {
+    if (Array.isArray(node)) for (const item of node) elementsOf(item, out);
+    else if (node && typeof node === 'object') {
+      out.push(node as Record<string, any>);
+      for (const value of Object.values(node)) elementsOf(value, out);
+    }
+    return out;
+  };
+
+  async function answering(options: { managedGroup?: boolean } = {}) {
+    const h = await harness('hang', { ...options, configPatch: { structuredAskCards: true, pushIntervalMs: 300 } });
+    const asked = [
+      { question: '发布用哪种方式？', choices: [{ label: '灰度发布', value: 'canary' }, { label: '全量发布', value: 'full' }] },
+      { question: '要跑哪些检查？', choices: [{ label: '单元测试' }, { label: '端到端' }], multiple: true },
+      { question: '版本号写什么？' }
+    ];
+    const outcomes: Promise<unknown>[] = [];
+    const asks: LarkInteraction[] = [];
+    for (const [index, input] of asked.entries()) {
+      const origin = event(`om_batch_${index}`, `群里的任务正文 ${index}`, { threadId: `omt_batch_${index}`, rootId: `om_batch_${index}` });
+      await h.coordinator.handle(origin, h.config);
+      await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(index + 1));
+      const sessionId = h.coordinator.parts.state.tasks.get(origin.messageId)!.sessionId!;
+      outcomes.push(h.broker.register({ sessionId, timeoutMs: 60_000, ...input }));
+      asks.push(await vi.waitFor(async () => {
+        const record = (await h.interactions()).find(item => item.kind === 'ask' && item.question === input.question);
+        expect(record?.cardId).toBeTruthy();
+        return record!;
+      }));
+    }
+    const dm = event('om_batch_dashboard', '/tasks', dmPatch);
+    await h.coordinator.handle(dm, h.config);
+    const [dashboardId, initial] = [...h.cards].find(([, card]) => card.taskId === dm.messageId)!;
+    const current = () => h.cards.get(dashboardId);
+    const text = () => JSON.stringify(current().elements);
+    const context = { messageId: dashboardId, chatId: dm.chatId };
+    const click = (value: Record<string, unknown>, actor = 'ou_alice') => h.coordinator.handleAction(value, actor, context);
+    const pendingTab = callbackValues(initial).find(value => value.view === 'pending')!;
+    await click(pendingTab);
+    await vi.waitFor(() => expect(text()).toContain('task_answer_form'));
+    const submitValue = () => callbackValues(current().elements).find(value => value.dutydeck_task_dashboard === 'answer')!;
+    const first = submitValue();
+    const values = (answers: Array<string | string[] | undefined>) => Object.fromEntries(answers.flatMap((answer, index) =>
+      answer === undefined ? [] : [[`a_${asks[index]!.id}`, answer]]));
+    const submit = (form: Record<string, unknown>, value: Record<string, unknown> = first, actor = 'ou_alice') =>
+      click({ ...value, form_value: form }, actor);
+    const settled = () => vi.waitFor(() => expect(text()).toContain('本次提交'));
+    return { h, asks, outcomes, current, text, click, pendingTab, first, values, submit, settled, dashboardId, context };
+  }
+
+  it('列出问题原文和原卡同样的题型，只提交填了的题，原卡同步变成已回答', async () => {
+    const t = await answering();
+    const form = elementsOf(t.current().elements).find(element => element.tag === 'form')!;
+    const controls = elementsOf(form).filter(element => ['select_static', 'multi_select_static', 'input'].includes(element.tag));
+    expect(controls.map(element => [element.tag, element.name])).toEqual([
+      ['select_static', `a_${t.asks[0]!.id}`], ['input', `o_${t.asks[0]!.id}`],
+      ['multi_select_static', `a_${t.asks[1]!.id}`], ['input', `o_${t.asks[1]!.id}`],
+      ['input', `a_${t.asks[2]!.id}`]
+    ]);
+    expect(controls.filter(element => 'initial_option' in element || 'initial_options' in element || 'default_value' in element || element.required)).toEqual([]);
+    for (const question of ['发布用哪种方式？', '要跑哪些检查？', '版本号写什么？', '测试甲群']) expect(t.text()).toContain(question);
+    expect(t.text()).not.toContain('群里的任务正文');
+    expect(t.text()).toContain('会清掉已填但还没提交的内容');
+    // 表单原样进入实际发出的卡。
+    expect(elementsOf(buildLarkCard(t.current())).some(element => element.tag === 'form')).toBe(true);
+
+    expect(await t.submit({ [`o_${t.asks[0]!.id}`]: '  ', [`a_${t.asks[2]!.id}`]: '' })).toEqual({ type: 'warning', content: '没有填写任何回答，什么都没有提交。' });
+    expect(t.h.broker.listPending()).toHaveLength(3);
+
+    expect(await t.submit(t.values(['canary', undefined, '2.4.0']))).toMatchObject({ type: 'success', content: expect.stringContaining('正在提交 2 条回答') });
+    await t.settled();
+    await expect(t.outcomes[0]).resolves.toMatchObject({ status: 'answered', answer: 'canary' });
+    await expect(t.outcomes[2]).resolves.toMatchObject({ status: 'answered', answer: '2.4.0' });
+    expect(t.h.broker.listPending()).toHaveLength(1);
+    expect(t.text()).toContain('成功 2 条，未成功 0 条');
+    expect(t.text()).toContain('第 1 条「发布用哪种方式？」：回答已送达原任务。');
+    expect(t.text()).toContain('已找到 1 项');
+    for (const index of [0, 2]) {
+      const original = t.h.cards.get(t.asks[index]!.cardId!);
+      expect(original.statusLabel).toBe('已回答');
+      expect(JSON.stringify(original.elements)).toContain('<at id=ou_alice></at>');
+    }
+    expect(t.h.cards.get(t.asks[1]!.cardId!).statusLabel).toBe('待回答');
+    // 同一张旧表单再交一次，只有第一次生效。
+    expect(await t.submit(t.values(['full']))).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.text()).toContain('第 1 条「发布用哪种方式？」：没有提交。你已经回答过了。'));
+    await expect(t.outcomes[0]).resolves.toMatchObject({ answer: 'canary' });
+  });
+
+  it('多选连同其他文字按原卡规则提交；单选同时填两处、伪造选项不提交，不影响其他题', async () => {
+    const t = await answering();
+    expect(await t.submit({ ...t.values(['canary', ['单元测试', '端到端']]), [`o_${t.asks[0]!.id}`]: '先观察一天', [`o_${t.asks[1]!.id}`]: '再跑类型检查' }))
+      .toMatchObject({ type: 'success' });
+    await t.settled();
+    expect(t.text()).toContain('第 1 条「发布用哪种方式？」：没有提交。既选了选项又填了其他答案');
+    await expect(t.outcomes[1]).resolves.toMatchObject({ answer: '所选项：单元测试、端到端\n补充文字：再跑类型检查' });
+    expect(t.h.broker.listPending()).toHaveLength(2);
+
+    const next = callbackValues(t.current().elements).find(value => value.dutydeck_task_dashboard === 'answer')!;
+    expect(await t.submit({ ...t.values(['forged']), [`a_${t.asks[2]!.id}`]: '2.4.0' }, next)).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.text()).toContain('提交的选项已失效'));
+    await expect(t.outcomes[2]).resolves.toMatchObject({ answer: '2.4.0' });
+    expect(t.h.broker.listPending()).toHaveLength(1);
+  });
+
+  it('原卡抢先回答或同时点击时只有第一次生效；提交进行中重复点击和翻页被挡住', async () => {
+    const t = await answering();
+    const original = (answer: string) => t.h.coordinator.handleAction(
+      { dutydeck_workflow: 'answer', request_id: t.asks[0]!.id, generation: t.asks[0]!.boot, answer }, 'ou_alice',
+      { messageId: t.asks[0]!.cardId!, chatId: 'oc_group' });
+    const answer = vi.spyOn(t.h.broker, 'answer');
+    expect(await original('full')).toMatchObject({ type: 'success' });
+    const [first, second, paging] = await Promise.all([
+      t.submit(t.values(['canary', undefined, '2.4.0'])), t.submit(t.values(['canary', undefined, '2.4.0'])), t.click(t.pendingTab)
+    ]);
+    expect(first).toMatchObject({ type: 'success' });
+    expect(second).toEqual({ type: 'warning', content: '上一批回答还在提交，请稍候。' });
+    expect(paging).toEqual({ type: 'warning', content: '上一批回答还在提交，请稍候。' });
+    await t.settled();
+    expect(t.text()).toContain('成功 1 条，未成功 1 条');
+    expect(t.text()).toContain('第 1 条「发布用哪种方式？」：没有提交。你已经回答过了。');
+    await expect(t.outcomes[0]).resolves.toMatchObject({ answer: 'full' });
+    await expect(t.outcomes[2]).resolves.toMatchObject({ answer: '2.4.0' });
+    expect(answer.mock.calls.filter(([id]) => id === t.asks[0]!.nativeId)).toHaveLength(1);
+
+    // 原卡与列表同时提交同一题。
+    const rest = callbackValues(t.current().elements).find(value => value.dutydeck_task_dashboard === 'answer')!;
+    const [fromList, fromCard] = await Promise.all([
+      t.submit({ [`a_${t.asks[1]!.id}`]: ['单元测试'] }, rest),
+      t.h.coordinator.handleAction({ dutydeck_workflow: 'answer', request_id: t.asks[1]!.id, generation: t.asks[1]!.boot, multiple: true,
+        form_value: { answer: ['端到端'] } }, 'ou_alice', { messageId: t.asks[1]!.cardId!, chatId: 'oc_group' })
+    ]);
+    expect(fromList).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.text()).toMatch(/第 \d 条「要跑哪些检查？」/));
+    await t.outcomes[1];
+    expect(answer.mock.calls.filter(([id]) => id === t.asks[1]!.nativeId)).toHaveLength(1);
+    const listWon = t.text().includes('「要跑哪些检查？」：回答已送达原任务');
+    expect(listWon).toBe((fromCard as { type: string }).type === 'error');
+  });
+
+  it('只认点击人：别人点击、夹带别人的提问、失去权限都不能答', async () => {
+    const t = await answering();
+    expect(await t.submit(t.values(['canary']), t.first, 'ou_bob')).toMatchObject({ type: 'warning', content: '请发送 /tasks 查看你自己的任务列表。' });
+    const bobTask = event('om_bob_task', 'Bob 的任务', { senderOpenId: 'ou_bob', threadId: 'omt_bob', rootId: 'om_bob_task' });
+    await t.h.coordinator.handle(bobTask, t.h.config);
+    await vi.waitFor(() => expect(t.h.send).toHaveBeenCalledTimes(4));
+    const sessionId = t.h.coordinator.parts.state.tasks.get(bobTask.messageId)!.sessionId!;
+    void t.h.broker.register({ sessionId, question: 'Bob 的问题', timeoutMs: 60_000 });
+    const bobs = await vi.waitFor(async () => {
+      const record = (await t.h.interactions()).find(item => item.question === 'Bob 的问题');
+      expect(record?.cardId).toBeTruthy();
+      return record!;
+    });
+    // ou_alice 是高风险审批人，原卡允许代答；列表不允许。
+    expect(await t.submit({ [`a_${bobs.id}`]: '代答' }, { ...t.first, items: [{ id: bobs.id, generation: bobs.boot, number: 1 }] })).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.text()).toContain('第 1 条：没有提交。没有权限，列表里只能回答自己发起的任务。'));
+    expect(t.text()).not.toContain('Bob 的问题');
+    expect(t.h.broker.listPending()).toHaveLength(4);
+
+    await t.h.saveConfig({ allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }], highRiskAllowedUsers: [] });
+    expect(await t.submit(t.values(['canary', undefined, '2.4.0']))).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.text()).toContain('成功 0 条，未成功 2 条'));
+    expect(t.text()).toContain('没有权限：当前账号无权操作此任务。');
+    expect(t.h.broker.listPending()).toHaveLength(4);
+  });
+
+  it('提交时任务已结束只报那一条，其他照常', async () => {
+    const t = await answering();
+    // 任务刚结束、原卡还没来得及收口：提问仍记为待答，以任务状态为准。
+    const read = t.h.runtime.getTask.bind(t.h.runtime);
+    vi.spyOn(t.h.runtime, 'getTask').mockImplementation(async (sessionId, taskId) => {
+      const task = await read(sessionId, taskId);
+      return task && sessionId === t.asks[0]!.sessionId ? { ...task, status: 'completed' as const } : task;
+    });
+    expect(await t.submit(t.values(['canary', undefined, '2.4.0']))).toMatchObject({ type: 'success' });
+    await t.settled();
+    expect(t.text()).toContain('第 1 条「发布用哪种方式？」：没有提交。任务已经结束。');
+    expect(t.text()).toContain('第 3 条「版本号写什么？」：回答已送达原任务。');
+    await expect(t.outcomes[2]).resolves.toMatchObject({ answer: '2.4.0' });
+  });
+
+  it('审批请求没有可提交的控件，伪造成回答提交也不会批准', async () => {
+    const h = await harness('permission', { configPatch: { structuredAskCards: true } });
+    await h.coordinator.handle(event('om_batch_permission', '等待审批的任务'), h.config);
+    const record = await vi.waitFor(async () => {
+      const found = (await h.interactions()).find(item => item.kind === 'permission' && item.cardId);
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    const dm = event('om_batch_permission_dashboard', '/tasks', dmPatch);
+    await h.coordinator.handle(dm, h.config);
+    const [dashboardId, initial] = [...h.cards].find(([, card]) => card.taskId === dm.messageId)!;
+    const context = { messageId: dashboardId, chatId: dm.chatId };
+    await h.coordinator.handleAction(callbackValues(initial).find(value => value.view === 'pending')!, 'ou_alice', context);
+    await vi.waitFor(() => expect(JSON.stringify(h.cards.get(dashboardId).elements)).toContain('定位原请求'));
+    expect(elementsOf(h.cards.get(dashboardId).elements).filter(element => ['form', 'input', 'select_static', 'multi_select_static'].includes(element.tag))).toEqual([]);
+
+    await h.coordinator.handleAction({ dutydeck_task_dashboard: 'answer', view: 'pending', page: 1,
+      items: [{ id: record.id, generation: record.boot, number: 1 }], form_value: { [`a_${record.id}`]: 'approve' } }, 'ou_alice', context);
+    await vi.waitFor(() => expect(JSON.stringify(h.cards.get(dashboardId).elements)).toContain('审批和确认只能在原卡上处理。'));
+    expect(h.resolvePermission).not.toHaveBeenCalled();
+    expect((await h.interactions()).find(item => item.id === record.id)?.state).toBe('pending');
+  });
+
+  it('群里的任务列表不提供作答控件，也不带问题原文', async () => {
+    const t = await answering();
+    await t.h.coordinator.handle(event('om_batch_group_list', '/tasks'), t.h.config);
+    const [groupId, card] = [...t.h.cards].find(([, item]) => item.taskId === 'om_batch_group_list')!;
+    expect(elementsOf(card.elements).filter(element => ['form', 'input', 'select_static', 'multi_select_static'].includes(element.tag))).toEqual([]);
+    expect(JSON.stringify(card.elements)).not.toMatch(/发布用哪种方式|版本号写什么/);
+    expect(JSON.stringify(card.elements)).toContain('这里不能作答');
+    expect(await t.h.coordinator.handleAction({ ...t.first, form_value: t.values(['canary']) }, 'ou_alice',
+      { messageId: groupId, chatId: 'oc_group' })).toMatchObject({ type: 'warning' });
+    expect(t.h.broker.listPending()).toHaveLength(3);
+  });
+
+  it('服务重启后旧列表卡提交给出明确原因', async () => {
+    const t = await answering();
+    const sessionIds = t.asks.map(record => record.sessionId);
+    t.h.coordinator.stop();
+    await Promise.all(sessionIds.map(id => t.h.broker.cancelSession(id, 'test daemon restart')));
+    const restored = t.h.createCoordinator();
+    try {
+      await restored.initializeWorkflows(t.h.config);
+      await restored.startReconciliation(t.h.config);
+      expect(await restored.handleAction({ ...t.first, form_value: t.values(['canary']) }, 'ou_alice', t.context)).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(t.text()).toContain('服务重启过，原任务不再等这个回答。'));
+      expect(t.text()).toContain('成功 0 条，未成功 1 条');
+    } finally { restored.stop(); }
+  });
+
+  it('群变成外部群后不再列出，旧列表卡也不能提交', async () => {
+    const t = await answering({ managedGroup: true });
+    await t.h.repos.config.set(chatFactsKey(t.h.config.appId, 'oc_group'), JSON.stringify({ name: '测试甲群', external: true, observedAt: new Date().toISOString() }));
+    expect(await t.submit(t.values(['canary']))).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.text()).toContain('成功 0 条，未成功 1 条'));
+    expect(t.text()).toContain('第 1 条：没有提交。没有权限');
+    expect(t.text()).not.toContain('发布用哪种方式');
+    expect(t.text()).toContain('暂无待你处理的请求');
+    expect(t.h.broker.listPending()).toHaveLength(3);
+  });
+
+  it('结果写不回列表卡时另发一张结果卡', async () => {
+    const t = await answering();
+    const write = t.h.service.update.getMockImplementation()!;
+    t.h.service.update.mockImplementation(async input => {
+      if (input.messageId === t.dashboardId) throw new Error('simulated update failure');
+      return write(input);
+    });
+    expect(await t.submit(t.values(['canary']))).toMatchObject({ type: 'success' });
+    await vi.waitFor(() => expect(t.h.service.reply).toHaveBeenCalledWith(expect.objectContaining({ messageId: t.dashboardId,
+      idempotencyKey: expect.stringContaining('task_answers_'), elements: [expect.objectContaining({ content: expect.stringContaining('成功 1 条') })] })));
   });
 });
 
