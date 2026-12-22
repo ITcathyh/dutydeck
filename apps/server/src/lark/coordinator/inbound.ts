@@ -240,8 +240,10 @@ export class LarkCoordinatorInbound {
   private async observeReply(event: LarkMessageEvent, config: StoredLarkConfig) {
     const { automation } = this.state.workflowOptions;
     if (!automation?.observeMessage) return;
-    try { await automation.observeMessage(await inboundMessage(config.appId, event, this.state.botOpenId)); }
-    catch (error) { this.state.log.warn({ error, messageId: event.messageId }, '登记等待的回复失败，稍后补查'); }
+    try {
+      if (await this.externalDenied(config, event)) return;
+      await automation.observeMessage(await inboundMessage(config.appId, event, this.state.botOpenId));
+    } catch (error) { this.state.log.warn({ error, messageId: event.messageId }, '登记等待的回复失败，稍后补查'); }
   }
 
   private enqueueInbound(chatId: string, operation: () => Promise<void>) {

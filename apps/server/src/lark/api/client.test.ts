@@ -840,7 +840,7 @@ describe('Lark card service', () => {
           items: [
             { chat_id: 'oc_dissolved_save', name: '解散保留群', chat_mode: 'group', chat_status: 'dissolved_save' },
             { chat_id: 'oc_dissolved', name: '已解散群', chat_mode: 'group', chat_status: 'dissolved' },
-            { chat_id: 'oc_normal', name: '正常群', chat_mode: 'group', chat_status: 'normal' },
+            { chat_id: 'oc_normal', name: '正常群', chat_mode: 'group', chat_status: 'normal', external: false },
             { chat_id: 'oc_missing', name: '无状态群', chat_mode: 'group' }
           ],
           has_more: false
@@ -850,8 +850,10 @@ describe('Lark card service', () => {
     const result = await service.listChats();
     expect(result.items).toEqual([
       { chatId: 'oc_normal', name: '正常群', chatMode: 'group', chatStatus: 'normal', external: false },
-      { chatId: 'oc_missing', name: '无状态群', chatMode: 'group', external: false }
+      // 平台没给外部标记时按未知处理，不当作内部群。
+      { chatId: 'oc_missing', name: '无状态群', chatMode: 'group' }
     ]);
+    expect(result.items[1]).not.toHaveProperty('external', false);
   });
 
   it('resolves member names without throwing when dissolved chats are present', async () => {

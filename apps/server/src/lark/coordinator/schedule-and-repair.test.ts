@@ -11,6 +11,8 @@ import type { AgentConfig } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { LarkGroupManager } from '../groups/management.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
+import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildRepairConfirmCard } from './repair.js';
@@ -710,6 +712,21 @@ describe('等待与归群计划', () => {
     await vi.waitFor(async () => expect(await fires()).toBe(1));
     observe.mockRejectedValueOnce(new Error('storage down'));
     await expect(h.coordinator.receive(event('om_more', '再说一句', { senderOpenId: 'ou_bob', mentions: [], createTime: String(Date.now()) }), h.config)).resolves.toBeUndefined();
+  });
+
+  it('外部群里的回复不登记为等到的事件，内部群照常登记', async () => {
+    const h = await testHarness({ managedGroup: true });
+    const observe = vi.spyOn(h.automation, 'observeMessage').mockResolvedValue(undefined);
+    const mark = (external: boolean) => h.repos.config.set(chatFactsKey(h.config.appId, 'oc_group'), JSON.stringify({ name: 'Test Group', external, observedAt: new Date().toISOString() }));
+    const inbox = new LarkTaskInbox(h.repos.config);
+    await mark(true);
+    await h.coordinator.receive(event('om_external', '可以', { senderOpenId: 'ou_bob', mentions: [] }), h.config);
+    await vi.waitFor(async () => expect(await inbox.lookup(h.config.appId, 'om_external')).toMatchObject({ reason: 'access_denied' }));
+    expect(observe).not.toHaveBeenCalled();
+    await mark(false);
+    await h.coordinator.receive(event('om_internal', '可以', { senderOpenId: 'ou_bob', mentions: [] }), h.config);
+    await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+    expect(observe.mock.calls[0]![0]).toMatchObject({ messageId: 'om_internal' });
   });
 
   it('没有原话题权限的本群成员能看到并停用归群计划，看不到个人计划', async () => {
