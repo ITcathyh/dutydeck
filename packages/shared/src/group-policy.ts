@@ -709,4 +709,11 @@ export interface ManagedGroupBot {
   rule?: GroupRuleStatus;
   colleagueInput?: GroupScopeStatus['colleagueInput'];
 }
+/** 机器人管理员能做什么；Web、诊断共用一套说法。 */
+export const botAdminAbilities = '打断和停止别人的任务、更换任务使用的 Agent 和目录、改群设置、给别人授权、确认 Agent 提出的机器人设置，以及在飞书里用 /node 给其他机器派活';
+/** 机器人级 admin 角色；openId 查不到时只有 principalId。 */
+export interface BotAdmin { principalId: string; openId?: string; name?: string; revision: number; expiresAt?: string; /** 另外允许批准高风险操作和记住工作区审批。 */ highRisk: boolean }
+export interface AddBotAdminInput { /** open_id 或完整邮箱。 */ user: string; highRisk?: boolean; /** 修改已有管理员时带上，名单已变则拒绝。 */ expectedRevision?: number }
+/** managed 为 false 表示机器人没接入群管理，管理员判断仍看成员白名单。 */
+export interface BotAdminList { managed: boolean; admins: BotAdmin[] }
 export interface ManagedGroup { key: string; chatId: string; name: string; bots: ManagedGroupBot[] }

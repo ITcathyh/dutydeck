@@ -79,6 +79,7 @@ dutydeck settings bot show cli_xxx
 dutydeck settings bot set cli_xxx adhdMode=true
 dutydeck settings bot set cli_xxx notifyQuietHours=22:00-08:00
 dutydeck settings bot set cli_xxx groupReplyMode=auto
+dutydeck settings bot admin list cli_xxx  # also add / remove; see lark.md#bot-admins
 dutydeck settings group set oc_xxx participation=selective
 dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limit 100
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'

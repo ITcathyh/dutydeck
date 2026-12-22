@@ -4,7 +4,7 @@ import { sha256Hex as hash } from '../../platform/hash.js';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   type ApproverRole,
@@ -23,6 +23,7 @@ import { isLarkPermissionError } from '../agent-tools/history-permission.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { larkSourceId } from '../session/resolver.js';
 import { discoverAgentModels } from '../../models/agent-models.js';
+import { activeAdminRoles, BotAdmins, registerBotAdminRoutes } from './bot-admins.js';
 
 export type { ManagedGroupBot, ManagedGroup } from '@dutydeck/shared';
 interface RunContext { activeOpenId?: string; appId: string; chatId: string; bindingId: string; principalId: string; openId: string; sourceId: string; revision: number; agentId: string; cwd: string; model?: string; reasoningEffort?: string }
@@ -82,6 +83,8 @@ export class LarkGroupManager {
   private readonly preparingParticipation = new Map<string, Promise<void>>();
   private readonly readingFacts = new Map<string, Promise<void>>();
   private readonly factFailures = new Map<string, number>();
+  /** 机器人管理员名单的查看与增删。 */
+  readonly admins: BotAdmins;
   constructor(readonly repos: RepositoryBundle, private readonly options: {
     client?: (config: StoredLarkConfig) => LarkCardService;
     now?: () => Date;
@@ -89,7 +92,9 @@ export class LarkGroupManager {
     env?: NodeJS.ProcessEnv;
     fetcher?: typeof globalThis.fetch;
     onBackgroundSyncError?: (error: unknown, appId: string) => void;
-  } = {}) {}
+  } = {}) {
+    this.admins = new BotAdmins({ repos, client: config => this.client(config), now: () => this.now(), onChanged: async () => { await options.onPolicyChanged?.(); } });
+  }
 
   private now() { return this.options.now?.() ?? new Date(); }
   private client(config: StoredLarkConfig) { return this.options.client?.(config) ?? createLarkCardService(this.options.env ?? process.env, this.options.fetcher ?? globalThis.fetch, config); }
@@ -710,7 +715,7 @@ export class LarkGroupManager {
     if (!config || !openId.startsWith('ou_')) return undefined;
     if (!await this.isMember(config, chatId, openId)) return undefined;
     const id = principalId(appId, openId);
-    await this.repos.config.set(`lark.principal.${id}`, JSON.stringify({ appId, openId, name: openId }));
+    await this.registerPrincipal(id, appId, openId);
     return id;
   }
 
@@ -723,13 +728,18 @@ export class LarkGroupManager {
     if (!owner) return undefined;
     if ((await this.repos.channelBots.get(owner.channelBotId))?.state === 'disabled') return false;
     const id = principalId(appId, openId);
-    const now = this.now().toISOString();
-    return (await this.repos.roleAssignments.listByScope(owner.channelBotId)).some(role =>
-      role.role === 'admin' && role.principalId === id && role.state === 'active' && (!role.expiresAt || role.expiresAt > now));
+    return (await activeAdminRoles(this.repos, owner.channelBotId, this.now())).some(role => role.principalId === id);
+  }
+
+  /** 登记成员身份；已登记过的不覆盖，否则会把已知姓名写回 open_id。 */
+  private async registerPrincipal(id: string, appId: string, openId: string) {
+    const key = `lark.principal.${id}`;
+    const known = parse<{ appId?: string; openId?: string }>(await this.repos.config.get(key));
+    if (known?.appId !== appId || known.openId !== openId) await this.repos.config.set(key, JSON.stringify({ appId, openId, name: openId }));
   }
 
   /**
-   * 本群被显式授予高风险审批门的成员 open_id，只供审批卡挑选 @ 对象；
+   * 本群或机器人级被显式授予高风险审批门的成员 open_id，只供审批卡挑选 @ 对象；
    * 某人此刻能不能批准，仍由调用方按审批时的同一道判断逐个确认。
    */
   async highRiskOpenIds(appId: string, chatId: string): Promise<string[]> {
@@ -737,7 +747,7 @@ export class LarkGroupManager {
     const owner = config ? await this.owner(appId) : undefined;
     if (!config || !owner) return [];
     const now = this.now().toISOString();
-    const principals = new Set((await this.detail(config, owner, chatId)).roles
+    const principals = new Set([...(await this.detail(config, owner, chatId)).roles, ...await activeAdminRoles(this.repos, owner.channelBotId, this.now())]
       .filter(role => role.state === 'active' && role.actionGates.highRisk && (!role.expiresAt || role.expiresAt > now)).map(role => role.principalId));
     const openIds: string[] = [];
     for (const id of principals) {
@@ -837,16 +847,15 @@ export class LarkGroupManager {
     const isMember = options.installationOwner || options.memberObserved || options.readOnly || await this.isMember(config, chatId, openId!);
     if (!isMember) return deny(action, '无法确认当前账号仍在此群中。');
     if (openId && !options.readOnly) {
-      const principalKey = `lark.principal.${id}`;
-      const principal = JSON.stringify({ appId, openId, name: openId });
-      if (await this.repos.config.get(principalKey) !== principal) await this.repos.config.set(principalKey, principal);
+      await this.registerPrincipal(id, appId, openId);
     }
     const effective = detail.effective!;
     if (effective.access.mode === 'disabled') return deny(action, '此群已禁止发起和操作任务。');
     const run = sessionId ? parse<RunContext>(await this.repos.config.get(runKey(sessionId))) : undefined;
     if (run && (run.appId !== appId || run.chatId !== chatId || run.bindingId !== detail.binding.id)) return deny(action, '任务不属于当前 Bot 和群。');
     const now = this.now().toISOString();
-    const assignments = [...detail.roles];
+    // detail.roles 只有本群的角色；机器人管理员不限定群，要一并参与判断。
+    const assignments = [...detail.roles, ...await activeAdminRoles(this.repos, owner.channelBotId, this.now())];
     // Default talk grants permit operating one's own tasks, never another member's tasks.
     const emailAllowed = !options.readOnly && config.allowedEmails.length && openId ? (await this.client(config).getUserEmails(openId)).some(email => config.allowedEmails.includes(email)) : false;
     const botDefaultAllowed = config.allowedUsers.some(user => user.openId === openId) || Boolean(emailAllowed);
@@ -1052,8 +1061,9 @@ export async function updateGroupOptions(repository: ConfigRepository, appId: st
   throw new RuntimeError('LARK_GROUP_OPTIONS_CONFLICT', '群设置正在被其他操作修改，请重试。', 409);
 }
 
-export async function registerLarkGroupManagementRoutes(app: FastifyInstance, manager?: LarkGroupManager) {
+export async function registerLarkGroupManagementRoutes(app: FastifyInstance, manager?: LarkGroupManager, authorizeOwner?: (request: FastifyRequest) => Promise<boolean> | boolean) {
   const requireManager = () => { if (!manager) throw new RuntimeError('LARK_GROUP_MANAGEMENT_UNAVAILABLE', '群管理尚未接入当前服务。', 503); return manager; };
+  registerBotAdminRoutes(app, () => requireManager().admins, authorizeOwner);
   app.get('/api/lark/management/groups', async (_request, reply) => { reply.header('Cache-Control', 'no-store'); return requireManager().groups(); });
   app.post<{ Params: { appId: string } }>('/api/lark/bots/:appId/sync-groups', async request => requireManager().sync(request.params.appId));
   app.get<{ Params: { appId: string; chatId: string }; Querystring: { pageToken?: string } }>('/api/lark/bots/:appId/groups/:chatId/members', async request => requireManager().members(request.params.appId, request.params.chatId, request.query.pageToken));

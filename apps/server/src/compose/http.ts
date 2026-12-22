@@ -177,6 +177,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       agentTools,
       executionPolicy: legacyExecutionPolicy,
       groupManager,
+      authorizeOwner: authorizeInstallationManagement,
       memory: {
         store: memoryStore,
         pipeline: memoryPipeline

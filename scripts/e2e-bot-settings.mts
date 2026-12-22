@@ -252,6 +252,18 @@ async function configurationMatrix() {
   passed('explicit clears remove optional overrides, thresholds, aliases and stale fallback models');
 }
 
+async function adminChecks() {
+  await request('POST', `/api/lark/bots/${appId}/sync-groups`, {});
+  assert.deepEqual(await cli('bot-admin-list'), { managed: true, admins: [] });
+  assert.equal((await cli('bot-admin-add', { user: 'bob@example.test' })).admin.openId, 'ou_bob');
+  assert.equal((await cli('bot-admin-add', { user: 'ou_bob' })).added, false);
+  await assert.rejects(cli('bot-admin-add', { user: 'ou_foreign' }), { code: 'LARK_USER_NOT_FOUND' });
+  assert.equal(await harness!.manager.botAdmin(appId, 'ou_bob'), true);
+  assert.deepEqual((await cli('bot-admin-remove', { user: 'ou_bob' })).admins, []);
+  assert.equal(await harness!.manager.botAdmin(appId, 'ou_bob'), false);
+  passed('bot administrators are added by email or open_id, rejected when unknown to the app, and lose access on removal');
+}
+
 async function browserChecks() {
   const { chromium, expect } = await import('@playwright/test');
   // Start the UI with ordinary defaults; all preceding matrix assertions remain recorded.
@@ -429,6 +441,7 @@ async function browserChecks() {
 try {
   harness = await boot();
   await configurationMatrix();
+  await adminChecks();
   if (!apiOnly) await browserChecks();
   await rejected({ groupReplyMode: 'reply' }, 'INVALID_LARK_CONFIG', 400);
   await rejected({ p2pMode: 'reply' }, 'INVALID_LARK_CONFIG', 400);

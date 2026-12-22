@@ -807,6 +807,15 @@ The directory list limits where sessions start and which are visible; it is not 
     .addHelpText('after', fieldsHelp({ workspace: 'string', defaultAgentId: 'string', fallbackAgentId: 'string', defaultAgentWeights: 'json' }))
     .action((appId, pairs, options, command) => runSettings('bot-install-hook', command, { appId, pairs, pattern: options.pattern, prepare: options.prepare === true }));
 
+  const botAdminSettings = botSettings.command('admin').description('机器人管理员（dashboard: 机器人管理员）；只有安装管理员能改，Agent 会话里不能改');
+  withTarget(botAdminSettings.command('list <app-id>').description('查看机器人管理员'))
+    .action((appId, _options, command) => runSettings('bot-admin-list', command, { appId }));
+  withTarget(botAdminSettings.command('add <app-id> <open-id-or-email>').description('添加机器人管理员；open_id 必须属于这个机器人的飞书应用')
+    .option('--high-risk', '同时允许批准高风险操作和记住工作区审批；对已有管理员执行会补上这项授权'))
+    .action((appId, user, options, command) => runSettings('bot-admin-add', command, { appId, user, highRisk: options.highRisk === true }));
+  withTarget(botAdminSettings.command('remove <app-id> <open-id>').description('移除机器人管理员，立即生效'))
+    .action((appId, user, _options, command) => runSettings('bot-admin-remove', command, { appId, user }));
+
   const channelBotSettings = settings.command('channel-bot').description('Foundation draft bot settings and SecretRef selection (dashboard: 群配置与权限)');
   withTarget(channelBotSettings.command('list').description('List foundation bot IDs and credential metadata'))
     .action((_options, command) => runSettings('channel-bot-list', command));

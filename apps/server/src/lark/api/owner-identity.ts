@@ -81,9 +81,9 @@ const normalizeMobileEntry = (entry: string) => entry.trim().replace(/[\s-]/g, '
  */
 const isMobileEntry = (entry: string) => /^(?:\+\d{6,15}|1\d{10})$/.test(normalizeMobileEntry(entry));
 /** 完整邮箱（含 @ 和域名），区分"完整邮箱"与"邮箱前缀"。 */
-const isEmailEntry = (entry: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry.trim());
+export const isEmailEntry = (entry: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry.trim());
 
-const isDefinitiveUserIdCode = (code: number | undefined): boolean =>
+export const isDefinitiveUserIdCode = (code: number | undefined): boolean =>
   code !== undefined && DEFINITIVE_USER_ID_CODES.has(code);
 
 /**

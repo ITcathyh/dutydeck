@@ -79,6 +79,34 @@ Not every Agent can be stopped before a tool runs; see [What each Agent can bloc
 
 Schedules, work items and delegated tasks started from a session keep that session's boundary. Internal sessions that organize memory or polish replies are not restricted.
 
+### Bot administrators <a id="bot-admins"></a>
+
+Once a bot is connected to group management (its groups have been synced), only people on this list count as bot administrators. Upgrading, syncing groups or adding someone to the member allowlist never creates one; the person who installed the bot has to be added too.
+
+In groups that contain both the bot and themselves, administrators can:
+
+- interrupt and stop other people's tasks, and change a task's Agent and directory;
+- change group settings, and authorize others with `/grant` and `/revoke`;
+- confirm bot settings proposed by an Agent;
+- assign work to other machines with `/node`.
+
+Approving high-risk operations and "本工作区允许此类命令" (allow such commands in this workspace) is a separate permission: tick it when adding the person, or click "允许批准高风险操作" next to them in the list. To take it back, remove the person and add them again. If the bot has a high-risk list, commands blocked by enforced risk control are still approved only by people on that list.
+
+View, add and remove administrators in Web under "机器人管理 → 机器人管理员", or from the command line:
+
+```sh
+dutydeck settings bot admin list cli_xxx
+dutydeck settings bot admin add cli_xxx name@example.com
+dutydeck settings bot admin add cli_xxx ou_xxx --high-risk   # also approve high-risk operations and remember workspace approvals
+dutydeck settings bot admin remove cli_xxx ou_xxx
+```
+
+- Only the installation administrator can view or change the list. It cannot be changed from an Agent session, and task credentials are always refused.
+- Each addition is checked with Lark: an open_id must belong to this bot's app, and an email must be complete and resolve to a person. If the person cannot be found, is not a human, or the app lacks contact permission, nothing is added and the reason is shown.
+- Removal takes effect immediately: the person's next click or command is no longer treated as an administrator's. Permissions granted separately in a group are unaffected.
+- With no administrators, Web and `dutydeck doctor` show a warning.
+- Bots not connected to group management do not use this list and still go by the member allowlist.
+
 ### Approvers by operation category <a id="category-approvals"></a>
 
 You can choose who confirms operations such as deleting records or publishing. Edit the rules under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or replace the whole list with the CLI:
@@ -390,7 +418,7 @@ Once [other machines have joined](cli.md#nodes) the main service, a bot administ
 - **Stop**: press 「停止任务」. The result is whatever that machine reports. If no confirmation arrives, the card says the outcome is uncertain and nothing is retried automatically.
 - **Continue**: only `/node continue` reaches that machine, in the same session. Ordinary messages in the topic are still handled locally. If the topic has several remote tasks, reply to the card you want to continue.
 
-**Who can use it**: bot administrators only, by the same rule as creating [workspace approval rules](agents.md). A bot connected to group management accepts only bot-level admins (admin roles not scoped to a group), not group admins. A bot without group management uses its access allowlist; if that is empty, nobody can use the command. This is checked again for the command and for every button press. Approving also needs high-risk permission in the group (in DMs and without group management, membership of the high-risk list). Other members are refused because the high-risk list and the requester's permissions are not carried to the other machine. Collaborating bots cannot run it. It is not available in external groups, or when Dutydeck cannot tell whether a group is external.
+**Who can use it**: bot administrators only, by the same rule as creating [workspace approval rules](agents.md). A bot connected to group management accepts only people on its [bot administrator](#bot-admins) list, not group admins. A bot without group management uses its access allowlist; if that is empty, nobody can use the command. This is checked again for the command and for every button press. Approving also needs high-risk permission in the group (in DMs and without group management, membership of the high-risk list). Other members are refused because the high-risk list and the requester's permissions are not carried to the other machine. Collaborating bots cannot run it. It is not available in external groups, or when Dutydeck cannot tell whether a group is external.
 
 **What the group sees**: the machine name, the last segment of the directory, the start of the task, the final answer and the operation awaiting approval. Full directories appear only in a DM with the bot. Recognized credentials are removed from the answer, known directories are shortened, and at most 4000 characters are shown. If an approval involves a path outside the known directories, the group does not see the full path and cannot approve it.
 
