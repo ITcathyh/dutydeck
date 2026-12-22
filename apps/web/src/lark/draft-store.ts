@@ -41,6 +41,7 @@ export type BotDraft = SharedBotDraft & {
   roleTitle: string;
   roleScope: string;
   adhdMode: boolean;
+  quotaAutoResume: boolean;
   executionMode: 'single' | 'layered';
   leaderAgentId: string;
   workerAgentIds: string[];

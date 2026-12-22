@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { RuntimeError } from '@dutydeck/shared';
 import type { ContextUsage, SessionUsageSnapshot } from '@dutydeck/shared';
+import type { AccountQuotas } from './accounts.js';
 import type { UsageLedger } from './ledger.js';
 
 export interface UsageRouteOptions {
@@ -9,6 +10,8 @@ export interface UsageRouteOptions {
   snapshot?(sessionId: string): Promise<SessionUsageSnapshot>;
   /** 会话列表摘要附带的最近上下文占用（全部会话一次取出），只读已有用量事件。 */
   contexts?(): Promise<ReadonlyMap<string, ContextUsage>>;
+  /** 各 Agent 账号的窗口用量。 */
+  accounts?: Pick<AccountQuotas, 'list'>;
   /** 安装管理员校验；汇总与上限跨所有 Bot，未授权一律 403。 */
   authorize(request: FastifyRequest): Promise<boolean> | boolean;
 }
@@ -39,6 +42,11 @@ export function registerUsageRoutes(app: FastifyInstance, options: UsageRouteOpt
   app.get('/api/usage/summary', async request => {
     await authorize(request);
     return options.ledger.summary();
+  });
+
+  app.get('/api/usage/accounts', async request => {
+    await authorize(request);
+    return { accounts: await options.accounts?.list() ?? [] };
   });
 
   app.get('/api/usage/report', async request => {

@@ -27,6 +27,8 @@ export {
 } from './session-insight-source.js';
 
 export type { PtyRetirementControl } from '@dutydeck/shared';
+/** 见 DutydeckRuntime.prepareQuotaResume。 */
+export type QuotaResumeReadiness = 'ready' | 'busy' | 'background' | 'continued' | 'superseded' | 'ended' | 'unresolved';
 export interface TaskRequestMaterial {
   agentPrompt?: string;
   riskPolicy?: ToolRiskPolicy;

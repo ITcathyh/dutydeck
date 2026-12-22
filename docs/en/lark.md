@@ -154,7 +154,7 @@ Matches `/help` (6 per page by default; plugin commands are listed on the last p
 | `/plan` | `/plan make auth stateless` | Plan first (read-only), run after approval on the card |
 | `/pr` | `/pr fix login timeout`; `/pr follow <PR link or number>` | Push this session's changes to a new `dutydeck/` branch and open a PR (confirmation card first), or claim an existing PR; then follow up on CI and reviews. Needs a CI plugin that can open PRs |
 | `/tasks` | `/tasks 2` | Browse tasks, progress and recent results. In a DM, switch between “全部” (All) and “待我处理” (Waiting on me). In a group, the list covers that group |
-| `/status` | `/status` | Show the Agent, workspace, run state, queue and monthly usage. In a group, the status shows a workspace label or “Current workspace” and the workspace mode when available. Open the authorized Web details page to see the execution environment. An independent workspace only isolates the working directory |
+| `/status` | `/status` | Show the Agent, workspace, run state, queue, monthly usage, the current account's quota windows and any scheduled continuation. In a group, the status shows a workspace label or “Current workspace” and the workspace mode when available. Open the authorized Web details page to see the execution environment. An independent workspace only isolates the working directory |
 | `/agents` | `/agents` | Available agents and the bot's default. Eligible source requesters can choose “开新话题复核” (Start review in a new topic) |
 | `/approve`, `/reject` | quote the original approval card and reply `/approve` or `/reject` | Tool approval decisions in Lark require the original card. Approval also needs complete operation details and current authorization |
 | `/answer` | quote the question card and reply with the answer | Also `/answer <question id> <answer>` |
@@ -345,6 +345,22 @@ While a quota-related switch is pending, the original requester can send `/stop`
 When enforced risk control is on, use **配置拦截 Hook** in bot settings before saving a new workspace, primary, fallback or weighted Agent. Status checks and installation use the current draft workspace and every candidate. Preparation writes hook files only: it preserves the draft and the saved risk control mode. The CLI equivalent is `dutydeck settings bot install-hook <app-id> --prepare fallbackAgentId=codex-acp workspace=/path/to/workspace`, followed by `bot set` to save. Draft arguments also accept `defaultAgentId` and `defaultAgentWeights`. Without `--prepare` or draft arguments, installation retains its existing pattern/guidance save behavior, while already-enforced bots remain enforced. Save failures keep the draft; only revision conflicts display a concurrent-edit warning.
 
 The save API strictly validates private-chat mode, group reply mode, group memory scope, Claude auto memory and app brand. Invalid values return `400 INVALID_LARK_CONFIG` and preserve saved values. `groupReplyMode=null` still clears the override; the CLI equivalent is `groupReplyMode=auto`.
+
+**Continue after quota recovery.** When a task fails because the account ran out of quota or was rate limited, and no fallback Agent took over, the result card handles three cases:
+
+| Error | Result card | What happens |
+|---|---|---|
+| Gives a reset time (up to 8 days away) | Shows the time and the 「额度恢复后自动继续」 (continue after quota recovery) button | Scheduled only after the requester presses it; within a few minutes after the reset the work continues from its existing progress in the same session |
+| Rate limited, no time given | Shows the 「稍后自动继续」 (continue later) button | After the requester presses it, Dutydeck tries after 2, 5 and 15 minutes, then stops |
+| Quota exhausted with no reset time, or a billing or sign-in problem | Explanation only | Never continues automatically; someone has to act |
+
+Once scheduled, the card shows the expected time and a 「取消自动继续」 (cancel) button; `/status`, `/tasks` and the Web session page show it too. Pressing cancel, sending `/cancel` or `/stop`, sending any new message in the session, and stopping, archiving or replacing the session all cancel it. To continue, Dutydeck posts 「继续」 in the original thread on behalf of the original requester; permissions and high-risk rules are checked again at that moment, and nothing runs if the requester has lost access. Turns with an unconfirmed result or with background work still running are never continued automatically. When several tasks of one Agent are due, one starts per minute. Schedules survive a restart; one that came due while the service was down runs once afterwards, unless it is more than a day late. If the limit is hit again right after the reset, Dutydeck stops instead of looping. Plan turns (`/plan`) and sessions created on the Web are not supported.
+
+To always schedule without waiting for the button, turn on 「额度恢复后总是自动继续」 for the bot:
+
+```sh
+dutydeck settings bot set cli_xxx quotaAutoResume=true
+```
 
 **Claude Code gateway and API key.** In step 2 of bot registration, choose Claude Code, expand “模型服务配置” (model service settings), enter the gateway URL, auth mode and key, then save the model service settings before completing registration. Existing bots have the same panel beside their default Agent settings. Enter the gateway model ID in the bot's default model field. Built-in Claude Code and custom Agents with `adapterId: "claude"` or `"claude-code"` (such as ccflash) are supported. The gateway must implement the Anthropic Messages API.
 

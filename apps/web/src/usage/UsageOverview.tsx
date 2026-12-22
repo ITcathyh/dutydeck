@@ -7,6 +7,7 @@ import { api, type LarkBotConfig, type UsageSummaryWindow, type UsageGroupRespon
 import { Banner, Button, Card, EmptyState, Field, Input, Select, Spinner, Tabs } from '../ui/primitives';
 import { SessionInsightOverview } from '../insight/SessionInsightOverview';
 import { count, usageText, usd } from './usageFormat';
+import { AccountQuotas } from './AccountQuotas';
 import { UsageDetail } from './UsageDetail';
 import { QueryErrorBanner } from '../ui/QueryErrorBanner';
 
@@ -79,6 +80,7 @@ export function UsageOverview({ bots, initialView = 'cost', onViewChange, onOpen
       <p className="text-caption text-secondary">{usageText(window.totals)}</p>
       <p className="text-caption text-subtle">优先采用 Agent 上报费用；只有 token 且费率完整时估算。未知型号、缺缓存写入费率和 PTY 无用量均不能视为免费。覆盖率按有完整费用的记录数计算，未计价部分不受美元上限完整约束。编排子步骤归到发起任务所在的群。</p>
     </Card>
+    <AccountQuotas botName={botName}/>
     {!window.totals.entries ? <EmptyState title="暂无用量记录" description="任务执行完一轮后会在这里出现。"/> : <>
       <UsageList title="按机器人" rows={window.bots} label={row => botName(row.appId)}/>
       <UsageList title="按群" rows={window.chats} label={row => row.chatId ? `${chatName(row.chatId)} · ${botName(row.appId)}` : '不在群内（Web 任务、后台记忆等）'}/>

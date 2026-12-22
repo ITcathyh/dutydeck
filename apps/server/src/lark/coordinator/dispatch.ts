@@ -67,7 +67,7 @@ export interface DispatchDependencies {
     | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
-    | 'continuableScope' | 'continueCause' | 'relaunchReady' | 'scheduleReconcile'>;
+    | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile'>;
   routing: Pick<CoordinatorParts['routing'],
     | 'forkReviewPlan' | 'newSessionHandoff' | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
 }
@@ -912,6 +912,16 @@ export class LarkCoordinatorDispatch {
       await contributors.freezeRequest();
       if (review && !previous && !await verifyReview(session)) { cleanup(); return; }
       if (turnObsolete()) { cleanup(); return; }
+      if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
+      const quotaRefusal = previous ? undefined : await this.parts.reconcile.quotaResume.refusalBeforeDispatch(task, session);
+      if (turnObsolete()) { cleanup(); return; }
+      if (quotaRefusal) {
+        this.parts.core.pushTaskError(task, `没有自动继续：${quotaRefusal}。需要时回复「继续」接着做。`);
+        task.state = 'cancelled'; task.retryable = false;
+        await this.failPendingInbox(task, '自动继续在执行前取消');
+        await deliverTerminal('cancelled', false);
+        cleanup(); return;
+      }
       if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
       task.submissionStarted = true;
       const idleCompactHours = config.idleCompactEnabled !== false ? config.idleCompactHours ?? defaultLarkIdleCompactHours : undefined;

@@ -185,6 +185,8 @@ export interface StoredLarkConfig {
   silentProgress: boolean;
   /** ADHD 友好输出，默认关闭；打开后每轮飞书任务在用户请求前注入 larkAdhdModePrompt。 */
   adhdMode?: boolean;
+  /** 额度或限流失败的任务总是自动排期、到点在原会话接着做，默认关闭：每次都等发起人在结果卡上点按钮。 */
+  quotaAutoResume?: boolean;
   allowedUsers: LarkAllowedUser[];
   allowedEmails: string[];
   allowedBots: LarkAllowedUser[];
@@ -316,6 +318,7 @@ export interface PublicLarkConfig {
   completionReactionOnly: boolean;
   silentProgress: boolean;
   adhdMode: boolean;
+  quotaAutoResume: boolean;
   allowedUsers: LarkAllowedUser[];
   allowedEmails: string[];
   allowedBots: LarkAllowedUser[];

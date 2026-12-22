@@ -8,7 +8,7 @@ import { type SessionKindSpec, clearTaskReportSafely, readSessionTaskReportRefer
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { AgentCapabilities, AgentConfig, AttemptActivity, AgentDriver, AgentEvent, EventType, EventWindowOptions, HistoryOutlineQuery, PermissionMode, PermissionRequestData, PromptPart, PublicTaskRecord, RepositoryBundle, RuntimeControlClaim, Session, SkillDeliveryMetadata, StartSessionInput, TaskExecutionContext, TaskRecord, ToolRiskPolicy, VerificationCommandInput, VerificationResponse, WorkspaceCleanupPreview, WorkspaceCleanupResult, WorkspaceResponse } from '@dutydeck/shared';
-import { canonicalExecutionJson, taskRequestV1Schema, makeId, now, errorMessage, RuntimeError, sessionNameConfigKey, normalizeSessionName, redactCredentialText } from '@dutydeck/shared';
+import { canonicalExecutionJson, taskRequestV1Schema, makeId, now, errorMessage, isBackgroundFollowup, RuntimeError, sessionNameConfigKey, normalizeSessionName, redactCredentialText } from '@dutydeck/shared';
 import { sleep, warnCaught } from '@dutydeck/shared';
 import { ProcessTreeCpu, commandExists, executionTaskId } from '@dutydeck/shared/execution';
 import { DriverRegistry } from './runtime/driver-registry.js';
@@ -31,7 +31,7 @@ import { SessionLifecycle } from './runtime/lifecycle.js';
 import { SessionStarter } from './runtime/session-starter.js';
 import { VerificationAdmission } from './runtime/verification-admission.js';
 import { WorkspaceCleanup } from './runtime/workspace-cleanup.js';
-import type { RuntimeOptions, SteeringResult, TaskRequestMaterial, TurnStall } from './index.js';
+import type { QuotaResumeReadiness, RuntimeOptions, SteeringResult, TaskRequestMaterial, TurnStall } from './index.js';
 
 /** 自更新的 CLI 原地替换可执行文件期间命令短暂不存在；找不到命令时等这么久再看一次。 */
 const COMMAND_SWAP_WAIT_MS = 3_000;
@@ -963,6 +963,46 @@ export class DutydeckRuntime {
       this.warnCaught('riskContinuationReady', id, error);
       return false;
     }
+  }
+
+  /**
+   * 额度失败的一轮现在能不能由 Dutydeck 在原会话接着做。只认账本：这一轮由驱动确认失败结束，之后会话没有新任务，也没有后台工作或后台输出。
+   * takeOver：先结束空闲的 Agent 进程（会话与原生上下文保留）。订阅登录的 Claude 会在额度重置后自己续跑，进程确认退出后才不会各做一遍。
+   * superseded 有新输入；ended 会话已停止或归档；unresolved 结果未确认；continued Agent 自己又有了输出；background 还有后台工作；busy 暂时不空闲，可稍后再问。
+   */
+  async prepareQuotaResume(id: string, { taskId, attemptId }: AttemptRef, takeOver: boolean): Promise<QuotaResumeReadiness> {
+    const session = await this.repos.sessions.get(id);
+    if (!session || session.archivedAt || session.state === 'stopped') return 'ended';
+    const verdict = (): Exclude<QuotaResumeReadiness, 'ready'> | undefined => {
+      const executions = this.repos.execution.getSessionExecutions(id);
+      const failed = executions.find(item => item.task.id === taskId);
+      const attempt = failed?.currentAttempt;
+      if (attempt && attempt.attemptId !== attemptId) return 'superseded';
+      if (!failed || failed.task.status !== 'failed' || attempt?.state !== 'settled' || attempt.outcome !== 'failed' || attempt.settlement?.kind !== 'driver_result') return 'unresolved';
+      // 同一毫秒内收到的两条无法用时间分先后，按有新输入处理。
+      if (executions.some(item => item.task.id !== taskId && item.task.createdAt >= failed.task.createdAt)) return 'superseded';
+      if (this.shuttingDown || this.recoveryInFlight(id) || this.scheduler.sessionHeld(id) || this.humanWaits.awaitingAnswer(id) || this.humanWaits.pendingPermissionCount(id)
+        || this.repos.execution.getUnresolvedTasks(id).length) return 'busy';
+      return undefined;
+    };
+    const first = verdict(); if (first) return first;
+    const settledAt = this.repos.execution.getTaskExecution(taskId)!.currentAttempt!.updatedAt;
+    const continued = async () => (await this.repos.events.listRecent(id, 200)).some(event => isBackgroundFollowup(event) && event.timestamp >= settledAt);
+    if (await continued()) return 'continued';
+    if (!this.supervisor.drivers.has(id) && !this.recovery.executionProcessesGone(id)) {
+      await this.recovery.observeAbandonedResources(session);
+      await this.recovery.retireDetachedPty(session);
+      // 服务重启后还活着的持久终端：接回来才知道有没有后台工作，也才能确认它退出。
+      if (!this.recovery.executionProcessesGone(id)) await this.supervisor.getTerminalDriver(id);
+    }
+    const driver = this.supervisor.drivers.get(id);
+    if (driver) {
+      if (this.registry.method(driver, 'hasBackgroundWork')?.()) return 'background';
+      if (!this.registry.foregroundIdle(driver)) return 'busy';
+      if (takeOver) await this.supervisor.releaseIdleDriver(id, driver, () => !verdict() && this.supervisor.drivers.get(id) === driver && this.registry.foregroundIdle(driver));
+    }
+    if ((!driver || takeOver) && !this.recovery.executionProcessesGone(id)) return verdict() ?? 'busy';
+    return verdict() ?? (await continued() ? 'continued' : 'ready');
   }
 
   /**

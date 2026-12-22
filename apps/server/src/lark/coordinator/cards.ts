@@ -64,6 +64,7 @@ interface CardDependencies {
     | 'isStaticOperatorAllowed' | 'pins' | 'requireExecution' | 'resolveSessionAgentName' | 'taskTitle'
     | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'handle'>;
+  reconcile: Pick<CoordinatorParts['reconcile'], 'quotaResume'>;
 }
 
 export class LarkCoordinatorCards {
@@ -337,9 +338,10 @@ export class LarkCoordinatorCards {
 
   /**
    * 结果卡续问行的能力：一键续问与「每天 HH:MM 自动执行」。结果卡投递、对账补发、验证与验收重绘
-   * 和回调端都从这里取，渲染出的按钮与后端接受的点击因此是同一个判断。只有已完成的卡才有续问行。
+   * 和回调端都从这里取，渲染出的按钮与后端接受的点击因此是同一个判断。只有已完成的卡才有续问行；失败的卡只可能有自动继续的按钮。
    */
-  async resultActionCapabilities(task: LarkTask, config: StoredLarkConfig, state: string): Promise<Pick<LarkCardCapabilities, 'canFollowUp' | 'dailySchedule'>> {
+  async resultActionCapabilities(task: LarkTask, config: StoredLarkConfig, state: string): Promise<Pick<LarkCardCapabilities, 'canFollowUp' | 'dailySchedule' | 'quotaResume'>> {
+    if (state === 'failed') return this.parts.reconcile.quotaResume.capabilities(task);
     if (state !== 'completed') return {};
     let continues = false;
     try { continues = await this.continuesSession(task, config); }
@@ -360,7 +362,7 @@ export class LarkCoordinatorCards {
    * 这张卡所属的会话此刻还能不能接着问：会话还在、没被 /new 结束，而且正是在原位置再发一句时
    * 会复用的那一条。配置变了会换新会话，那时「重新说一遍上面的结论」就没有上文了。
    */
-  private async continuesSession(task: LarkTask, config: StoredLarkConfig) {
+  async continuesSession(task: LarkTask, config: StoredLarkConfig) {
     if (!task.sessionId || !task.scopeId) return false;
     const session = await this.state.runtime.getSession(task.sessionId);
     if (!session || ['failed', 'stopped'].includes(session.state) || session.archivedAt) return false;
@@ -759,6 +761,17 @@ export class LarkCoordinatorCards {
       capabilities: { ...this.capabilitiesForTask(task), canVerify: capable }
     });
     return { element: renderLarkVerificationElement({ command, latest, canRun, ...(auto ? { auto } : {}) }), canRun, capabilities: { canVerify: canRun } };
+  }
+
+  /** 换掉结果卡上的一条说明并按最新登记重画按钮，其余内容和按钮照原样保留。没有结果卡或结果是纯文本时不动。 */
+  async refreshResultNote(task: LarkTask, config: StoredLarkConfig, note: LarkCardElement) {
+    if (!task.finalCardInput || !task.finalMessageId || !task.finalElements) return;
+    const elements = task.finalElements.map(item => item.element_id === note.element_id ? note : item);
+    const { quotaResume: _previous, ...capabilities } = (task.finalCardInput as { capabilities?: LarkCardCapabilities }).capabilities ?? this.capabilitiesForTask(task);
+    await this.state.service.update({ ...task.finalCardInput, messageId: task.finalMessageId, elements,
+      capabilities: { ...capabilities, ...await this.resultActionCapabilities(task, config, String(task.finalCardInput.state)) } });
+    task.finalElements = elements;
+    await this.saveCardTask(task).catch(error => this.state.log.warn({ error, taskId: task.id }, '结果卡说明已更新，持久化待对账补齐'));
   }
 
   /** 验证跑完后原样重绘同一张结果卡，只整行替换验证状态，不改写已交付的结论。 */

@@ -10,6 +10,14 @@ export const usageSummaryQuery = () => queryOptions({
   refetchIntervalInBackground: false
 });
 
+export const usageAccountsQuery = () => queryOptions({
+  queryKey: queryKeys.usageAccounts(),
+  queryFn: api.usageAccounts,
+  retry: false,
+  refetchInterval: 60_000,
+  refetchIntervalInBackground: false
+});
+
 export const usageReportQuery = (query: UsageReportQuery) => queryOptions({
   queryKey: queryKeys.usageReport(query),
   queryFn: () => api.usageReport(query),

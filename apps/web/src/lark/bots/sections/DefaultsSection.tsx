@@ -67,6 +67,19 @@ export function DefaultsSection({ currentDraft, updateCurrentDraft, agents, acti
         <Input id="bot-fallback-model" value={currentDraft.fallbackModel} onChange={event => updateCurrentDraft({ fallbackModel: event.target.value })} placeholder="留空使用兜底 Agent 默认模型"/>
       </div>}
 
+      <div>
+        <label className="flex items-center gap-2 text-caption">
+          <input
+            type="checkbox"
+            id={botDetailFields.quotaAutoResume.anchor}
+            checked={currentDraft.quotaAutoResume}
+            onChange={event => updateCurrentDraft({ quotaAutoResume: event.target.checked })}
+          />
+          <span>{botDetailFields.quotaAutoResume.label}</span>
+        </label>
+        <p className="mt-1 text-caption text-subtle">任务因账号额度用完或限流而中断时，不等发起人点按钮，直接排期到恢复后在原会话接着做。会自动消耗额度；关闭时由发起人在结果卡上决定。</p>
+      </div>
+
       {claudeModelSettings && <AgentModelSettings key={`${activeBot.appId}:${currentDraft.defaultAgentId}`} agentId={currentDraft.defaultAgentId} botAppId={activeBot.appId}/>}
 
       <DirectoryPicker

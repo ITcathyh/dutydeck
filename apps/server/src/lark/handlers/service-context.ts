@@ -4,6 +4,7 @@ import type { UsageLedger } from '../../usage/ledger.js';
 import type { LarkCardActionState, LarkCardActionValue, LarkCardCapabilities } from '../../bots/card/card-actions.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
 import type { LarkCoordinatorDispatch } from '../coordinator/dispatch.js';
+import type { LarkQuotaResume } from '../coordinator/quota-resume.js';
 import type { LarkCommandCapabilities } from '../commands/commands.js';
 import type { LarkCommandPrompt, LarkRelaunchAction } from '../coordinator/core.js';
 import type { LarkGroup, LarkTask } from '../coordinator/coordinator.js';
@@ -46,6 +47,7 @@ export interface SharedHandlerServices {
 export interface CommandServices extends SharedHandlerServices {
   absorbQueuedTask(task: LarkTask, markdown: string, statusLabel: string, actorId?: string): Promise<boolean>;
   botOpenId: string | undefined;
+  cancelSessionQuotaResume: LarkQuotaResume['cancelForSession'];
   cancelPreparingTurns(group: LarkGroup, senderOpenId: string | undefined): Promise<number>;
   cancelUndeliveredRetries(group: LarkGroup): void;
   clearAcknowledgementReaction(task: Pick<LarkTask, 'event' | 'acknowledgement'>): Promise<void>;
@@ -85,6 +87,7 @@ export interface ButtonServices extends SharedHandlerServices {
   pushTaskError(task: LarkTask, message: string): void;
   queuedSteerCapabilities: LarkCoordinatorDispatch['queuedSteerCapabilities'];
   refreshResultVerification(task: LarkTask, config: StoredLarkConfig): Promise<void>;
+  quotaResumeAction: LarkQuotaResume['action'];
   relaunchCardAction(action: LarkRelaunchAction, taskId: string, turn: number | undefined, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult>;
   retryInFlight: Set<string>;
   runTurn(task: LarkTask): Promise<void>;

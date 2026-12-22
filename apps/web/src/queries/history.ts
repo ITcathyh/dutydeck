@@ -50,6 +50,14 @@ export const planQuery = (sessionId: string, taskId?: string, status?: string) =
   retry: false
 });
 
+export const quotaResumeQuery = (sessionId: string) => queryOptions({
+  queryKey: queryKeys.quotaResume(sessionId),
+  queryFn: () => api.quotaResume(sessionId),
+  retry: false,
+  refetchInterval: 30_000,
+  refetchIntervalInBackground: false
+});
+
 export const unknownTasksQuery = (sessionId: string, pending: string) => queryOptions({
   queryKey: queryKeys.unknownTasks(sessionId, pending),
   queryFn: () => api.unknownTasks(sessionId),

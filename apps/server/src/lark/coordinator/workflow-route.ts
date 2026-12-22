@@ -306,6 +306,7 @@ export class LarkWorkflowRoutes {
       const liveTask = this.state.tasks.get(mapping.externalId);
       const recovery = ['queued', 'reconcile_required', 'legacy_unresolved'].includes(task.status)
         ? await describeLarkTaskRecovery(this.state.runtime, mapping.sessionId, task.id, task.status) : undefined;
+      const quotaResume = task.status === 'failed' ? await this.parts.reconcile.quotaResume.describe(session.id, task.id) : undefined;
       const matter = this.state.runtime.getMatter?.(session.id);
       const title = privateGroupSummary ? privateGroupTaskTitle(session) : session.name ? `${session.name} · ${saved.task_name}` : saved.task_name;
       sessions.set(session.id, { session, url });
@@ -315,6 +316,7 @@ export class LarkWorkflowRoutes {
         ? pending.kind === 'ask' ? 'waiting_for_answer' : 'waiting_for_permission' : task.status),
         updatedAt: questionStatus ? question!.updatedAt : task.updatedAt, url,
         ...(questionStatus === 'awaiting_answer' ? { detail: '请在原提问卡答复。' } : {}),
+        ...(quotaResume ? { detail: quotaResume } : {}),
         ...(recovery ? { ...(!privateGroupSummary ? { detail: recovery.markdown } : {}), blocked: recovery.blocked } : {}),
         ...(liveTask ? {
           actionTaskId: mapping.externalId,

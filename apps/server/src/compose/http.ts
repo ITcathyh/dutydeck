@@ -3,6 +3,7 @@ import { ArtifactSnapshots } from '../workspace/artifact-snapshots.js';
 import { PluginHost } from '../plugins/host.js';
 import { PluginResultError } from '../plugins/result-service.js';
 import { AgentModelSettings } from '../models/agent-model-settings.js';
+import { createAccountQuotas } from '../usage/accounts.js';
 import { createSessionContexts } from '../usage/session-context.js';
 import { sessionUsageSnapshot } from '../usage/session-usage.js';
 import { TerminalSettings } from '../terminal/settings.js';
@@ -70,6 +71,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
   const { automation, automationIntegration, ciWebhook } = schedules;
   const { larkResultDeliveryIssues, readLarkConfigs, larkAgentSessionBinding, larkMemoryScope, requestLarkTurnDiffReview } = channel;
   const { authorizeSessionRequest, authorizeSessionRequests } = sessionAuthorization(runtime, workItems, groupManager, auth);
+  const accountQuotas = createAccountQuotas(repos, { env, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), ownCredential: (agent, appId) => agentModelSettings.ownCredential(agent, appId) });
   type HttpRequest = import('fastify').FastifyRequest;
   const hasInstallationPrincipal = async (request: HttpRequest) => Boolean(await resolveInstallationPrincipal(request));
   const authorizeSessionResult = async (request: HttpRequest, sessionId: string) =>
@@ -127,8 +129,9 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
       authorize: hasInstallationPrincipal,
     },
     plan: { store: repos.config },
+    quotaResume: { store: repos.config },
     webRoot,
-    usage: { ledger: usageLedger, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), contexts: createSessionContexts(repos), authorize: hasInstallationPrincipal },
+    usage: { ledger: usageLedger, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), contexts: createSessionContexts(repos), accounts: accountQuotas, authorize: hasInstallationPrincipal },
     ...(workspaceApprovals ? { workspaceApprovals: { service: workspaceApprovals, authorize: hasInstallationPrincipal } } : {}),
     collaboration: { service: collaboration.service, runtime, tools: agentTools, evaluation: collaboration.evaluation, extensions: collaboration.extensions,
       authorizeManagement: async request => await resolveInstallationPrincipal(request) ? installationOwnerTaskActor : undefined,
@@ -144,6 +147,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
       participation: collaboration.participation,
       polishReply,
       usage: usageLedger,
+      accountQuotas,
       automation,
       scheduleRequests: { prepareDelivery: automationIntegration.prepareMessageDelivery, sendConfirmation: automationIntegration.sendScheduleRequest },
       workspaceApprovals,

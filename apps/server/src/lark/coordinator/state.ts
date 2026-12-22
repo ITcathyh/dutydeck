@@ -58,6 +58,8 @@ export class CoordinatorState {
       scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
       saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;
       usage?: Pick<import('../../usage/ledger.js').UsageLedger, 'describe'>;
+      /** 会话所用账号的窗口用量，用在 /status。 */
+      accountQuotas?: Pick<import('../../usage/accounts.js').AccountQuotas, 'forSession'>;
       store: ConfigRepository;
       resourceRoot?: string;
       broker?: RelayAskBroker;

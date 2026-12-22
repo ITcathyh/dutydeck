@@ -103,6 +103,7 @@ export const botDetailFields = {
   workerAgentIds: { label: 'Worker Agent（最多 8 个）', anchor: 'bot-worker-agents', parent: 'executionMode' },
   leaderSkill: { label: 'Leader 指引', anchor: 'bot-leader-skill', parent: 'executionMode', keywords: 'leaderSkill 技能 skill' },
   adhdMode: { label: 'ADHD 友好输出', anchor: 'bot-adhd-mode', keywords: '回复方式' },
+  quotaAutoResume: { label: '额度恢复后总是自动继续', anchor: 'bot-quota-auto-resume', keywords: '限额 限流 续跑' },
   roleTitle: { label: '角色名称', anchor: 'bot-role-title' },
   roleScope: { label: '负责范围', anchor: 'bot-role-scope' }
 } as const satisfies Partial<Record<SearchKey, SearchEntry>>;

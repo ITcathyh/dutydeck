@@ -14,6 +14,7 @@ import type { TerminalSettings } from './terminal/settings.js';
 import { registerRecoveryRoutes, type RecoveryRouteOptions } from './tasks/recovery-routes.js';
 import { registerWorkspaceGroupRoutes, type WorkspaceGroupRouteOptions } from './workspace/group-routes.js';
 import { registerSessionNameRoutes, type SessionNameRouteOptions } from './workspace/session-name-routes.js';
+import { registerQuotaResumeRoutes, type QuotaResumeRouteOptions } from './tasks/quota-resume-routes.js';
 import { registerPlanRoutes, type PlanRouteOptions } from './tasks/plan-routes.js';
 import { registerInboxRoutes } from './work/inbox.js';
 import { listPendingLarkDecisionCards, readDeferredQuestionStatuses } from './lark/workflow/interactions.js';
@@ -195,6 +196,7 @@ export interface BuildAppOptions {
   sessionNames?: SessionNameRouteOptions;
   /** 先出计划（/api/sessions/:id/plan*）；不传 = 不注册。 */
   plan?: PlanRouteOptions;
+  quotaResume?: QuotaResumeRouteOptions;
   collaboration?: CollaborationRouteOptions;
   usage?: UsageRouteOptions;
   /** 工作区审批规则的查看与撤销（/api/workspace-approval-rules）；不传 = 不注册。 */
@@ -335,6 +337,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   registerWorkspaceGroupRoutes(app, options.workspaceGroups);
   registerSessionNameRoutes(app, runtime, options.sessionNames);
   if (options.plan) registerPlanRoutes(app, runtime, requireSessionExecution, options.plan);
+  if (options.quotaResume) registerQuotaResumeRoutes(app, requireSessionExecution, options.quotaResume);
   if (options.terminal) registerTerminalRoutes(app, options.terminal);
   await registerInstanceProxy(app, options.instances ?? [], options.terminal?.auth, options.lark?.config);
   registerRelayRoutes(app, { ...options.relay, runtime: options.relay?.runtime ?? runtime,

@@ -15,6 +15,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { larkExecutionIdentity, larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkServiceError } from '../api/client.js';
 import { type LarkCardElement } from '../cards/renderer-errors.js';
+import { accountQuotaLine } from '../../usage/accounts.js';
 import { larkResultDeliveryIssues } from '../delivery/reconciler.js';
 import { larkSessionDetailUrl } from '../cards/detail-link.js';
 import { clock } from '../context/group-task-context.js';
@@ -340,6 +341,7 @@ export class LarkChatCommands {
     return {
       absorbQueuedTask: this.parts.runner.absorbQueuedTask.bind(this.parts.runner),
       botOpenId: this.state.botOpenId,
+      cancelSessionQuotaResume: this.parts.reconcile.quotaResume.cancelForSession.bind(this.parts.reconcile.quotaResume),
       cancelPreparingTurns: this.parts.runner.cancelPreparingTurns.bind(this.parts.runner),
       cancelUndeliveredRetries: this.calls.cancelUndeliveredRetries.bind(this),
       cardMappings: this.state.cardMappings,
@@ -557,6 +559,12 @@ export class LarkChatCommands {
         this.state.log.warn({ error, sessionId }, '读取任务队列失败');
       }
     }
+    if (session) {
+      const quota = await this.state.workflowOptions.accountQuotas?.forSession(session).catch(error => { this.state.log.warn({ error, sessionId }, '读取账号额度失败'); return undefined; });
+      if (quota) lines.push(accountQuotaLine(quota));
+    }
+    const resume = await this.parts.reconcile.quotaResume.describe(sessionId).catch(error => { this.state.log.warn({ error, sessionId }, '读取自动继续状态失败'); return undefined; });
+    if (resume) lines.push(resume);
     // 结果没送达的轮次：任务本身已经结束，只是结论没能发到飞书，读者在群里看不到它。
     try {
       const issues = larkResultDeliveryIssues((await this.state.cardMappings.list(larkCardChannel(config.appId))).filter(mapping => mapping.sessionId === sessionId));
@@ -731,6 +739,7 @@ export class LarkChatCommands {
       queuePrivateTaskDashboard: this.queuePrivateTaskDashboard.bind(this),
       queuedSteerCapabilities: this.parts.runner.queuedSteerCapabilities.bind(this.parts.runner),
       refreshResultVerification: this.parts.cards.refreshResultVerification.bind(this.parts.cards),
+      quotaResumeAction: this.parts.reconcile.quotaResume.action.bind(this.parts.reconcile.quotaResume),
       relaunchCardAction: this.parts.reconcile.relaunchCardAction.bind(this.parts.reconcile),
       retryInFlight: this.retryInFlight,
       runTurn: this.parts.runner.runTurn.bind(this.parts.runner),

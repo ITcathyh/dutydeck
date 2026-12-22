@@ -51,6 +51,7 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
       roleTitle: draft.roleTitle,
       roleScope: draft.roleScope,
       adhdMode: draft.adhdMode,
+      quotaAutoResume: draft.quotaAutoResume,
       executionMode: draft.executionMode,
       leaderAgentId: draft.leaderAgentId,
       workerAgentIds: draft.workerAgentIds,

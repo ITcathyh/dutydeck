@@ -20,6 +20,7 @@ import type { LarkTurnRelaunch } from './relaunch.js';
 import type { LarkTurnContinuation } from './continuation.js';
 import type { LarkUnknownTaskRecovery } from './unknown-task.js';
 import type { LarkCoordinatorRecovery } from './recovery.js';
+import type { LarkQuotaResume } from './quota-resume.js';
 
 /**
  * 对账没收敛又没有新事件时的最长间隔。剩下的多是等人处理的卡（结果未知、待确认）和结果重发（自身退避到 5 分钟）；
@@ -38,6 +39,7 @@ export class LarkCardReconciliation {
       & Pick<LarkTurnContinuation, 'redispatchInterruptedTurn' | 'staleTurn' | 'runtimeTaskEvents' | 'continueCause'>
       & Pick<LarkUnknownTaskRecovery, 'notifyUnknownTask'>
       & Pick<LarkCoordinatorRecovery, 'performReconcile'>
+      & { quotaResume(): LarkQuotaResume }
   ) {}
 
   /** 连续没收敛又没有新事件的轮数，决定下一轮的间隔。 */
@@ -129,7 +131,9 @@ export class LarkCardReconciliation {
         // 按同一错误事件补上，补发的结果卡才不带「重试」。
         if (isLarkLauncherVersionChanged(events)) restored.retryable = false;
         const cause = await this.calls.continueCause(config.appId, mapping.externalId, saved.turn ?? 0, saved.scope_id, saved.state, events);
-        return { elements: [...cause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(cause) }] : [], ...verification.element ? [verification.element] : []],
+        // 先登记再取按钮：capabilities 读的就是这条登记。
+        const quota = saved.state === 'failed' ? await this.calls.quotaResume().resultElements(restored, effective, events) : [];
+        return { elements: [...quota, ...cause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(cause) }] : [], ...verification.element ? [verification.element] : []],
           cardInput: { ...(effective.adhdMode === true ? { adhdMode: true } : {}), capabilities: { ...this.parts.cards.capabilitiesForTask(restored), ...verification.capabilities, ...await this.parts.cards.resultActionCapabilities(restored, effective, saved.state),
             ...cause ? { canContinueInPlace: true } : {} } } };
       }
@@ -155,6 +159,7 @@ export class LarkCardReconciliation {
       } catch (error) { unresolved++; this.reconcileAuthorizationRetry = true; this.state.log.warn({ error, messageId: mapping.externalId }, '授权依据补记待重试'); }
     }
     unresolved += await this.parts.intake.approvals.reconcile(config);
+    unresolved += await this.calls.quotaResume().reconcile(config);
     unresolved += await timeLoop('lark.reconcile.interactions', this.state.log, () => this.parts.core.workflows.reconcile(config.appId), undefined, config.appId);
     let textReceiptReader: Awaited<ReturnType<typeof explicitFinalTextReceiptReader>> | undefined;
     for (const record of await this.parts.core.workflows.list(config.appId)) {

@@ -235,6 +235,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "pinLongTasks": false,
   "preInjectPrompt": "",
   "pushIntervalMs": 1000,
+  "quotaAutoResume": false,
   "replyPolishEnabled": false,
   "revision": 1,
   "riskControlMode": "off",

@@ -432,6 +432,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `completionReactionOnly` | 完成时只对触发消息贴表情，不发结果卡；可被群设置覆盖 | `false` |
 | `silentProgress` | 中间进展完全静默，只保留最终结果；可被群设置覆盖 | `false` |
 | `adhdMode` | ADHD 友好输出，每轮飞书任务附加对应的输出要求 | `false` |
+| `quotaAutoResume` | 任务因额度用完或限流中断时，不等发起人点按钮，直接排期到恢复后在原会话接着做；会自动消耗额度 | `false` |
 | `urgentEnabled` | 审批或提问卡长时间无人处理时发飞书应用内加急，收件人手机上会出现强提醒 | `false` |
 | `urgentThresholdMs` | 卡片发出多久仍无人处理才加急，至少 60000；`null` 恢复默认 | 10 分钟 |
 | `urgentMaxPerHourPerChat` | 每个群每小时最多加急几次；`null` 恢复默认 | `3` |
