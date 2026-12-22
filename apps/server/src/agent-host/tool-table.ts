@@ -596,6 +596,7 @@ export function getTool(name: string) {
 // Existing HTTP operations with a separate legacy or plugin CLI, or no CLI.
 export const otherEndpoints = {
   riskStatus: { method: 'GET', path: '/risk/status', need: toolNeeds.humanRequest },
+  riskOperation: { method: 'POST', path: '/risk/operations', need: toolNeeds.humanRequest },
   command: { method: 'POST', path: '/commands', need: toolNeeds.humanRequest },
   collaborationSettings: { method: 'PATCH', path: '/collaboration/settings', need: toolNeeds.collaboration },
   collaborationReplay: { method: 'POST', path: '/collaboration/replay', need: toolNeeds.collaboration },

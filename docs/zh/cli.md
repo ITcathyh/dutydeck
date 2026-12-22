@@ -316,6 +316,7 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 | 实验草稿群绑定策略 | `dutydeck settings group-binding list / show / add / set` |
 | 月度用量上限 | `dutydeck settings usage show / set-cap / remove-cap` |
 | 按工作区允许的命令（只能查看与撤销） | `dutydeck settings approval-rules list [--app <机器人>] [--workspace <目录>] / remove <规则 ID>` |
+| 权限档案 | `dutydeck settings role-profiles list / set / remove / bind-group / agents` |
 | 主终端后端 | `dutydeck settings terminal-backend [tmux\|herdr]` |
 | 工作区分组 | `dutydeck workspace-groups` |
 | 只读配置来源 | `dutydeck settings explain --session <session-id>` |
@@ -331,6 +332,9 @@ dutydeck settings usage set-cap 50 --app cli_xxx             # 设置月度用�
 dutydeck settings usage set-cap --app cli_xxx --user ou_xxx --tasks 100 --tokens 5000000  # 限制某个人的次数和 token
 dutydeck settings approval-rules list --workspace .          # 查看本目录的工作区审批规则（按真实路径比较）
 dutydeck settings approval-rules remove war_xxx              # 撤销一条规则，下一条同类命令恢复弹卡
+dutydeck settings role-profiles set reviewer name=评审 tools=read,execute 'commands=git log,git diff'  # 新建或修改权限档案，没写的保持不变
+dutydeck settings role-profiles bind-group oc_xxx reviewer --app cli_xxx   # 在一个群里再收紧；档案编号写 none 解除
+dutydeck settings role-profiles agents --workspace .         # 查看各 Agent 能在执行前拦下什么
 dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limit 100
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'  # 改告警初筛的级别
 dutydeck settings bot set cli_xxx externalGroupAccess=allow   # 允许在所有外部群响应（默认 deny）
@@ -518,6 +522,9 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `highRiskAllowedEmails` | 按邮箱指定高危命令执行人 | 空 |
 | `highRiskPattern` | 高危命令正则；留空恢复内置规则 | 内置规则 |
 | `riskControlMode` | 高危命令风控：`off` 关闭、`guidance` 只提醒、`enforced` 强制拦截 | `off` |
+| `roleProfileId` | 绑定的[权限档案](lark.md#role-profiles)编号；留空解除 | 空 |
+| `roleProfileEnforcement` | Agent 做不到执行前拦截时：`strict` 不启动，`prompt` 仍启动但只在提示词里约束 | `strict` |
+| `approvalRules` | [按类别指定确认人](lark.md#category-approvals)的规则，JSON 数组，整体替换；留空清除 | 空 |
 
 ### 改定时计划的频率
 

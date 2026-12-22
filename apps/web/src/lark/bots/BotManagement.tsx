@@ -19,6 +19,7 @@ import { RoleSection } from './sections/RoleSection';
 import { GroupRulesSection } from './sections/GroupRulesSection';
 import { GroupsSection } from './sections/GroupsSection';
 import { AccessSection } from './sections/AccessSection';
+import { BoundarySection } from './sections/BoundarySection';
 import { queryKeys } from '../../queries';
 import { botDetailFields, focusSettingFieldWhenAvailable } from '../../settings/settings-search';
 import type { LarkSetupTarget } from '../../lib/app-route';
@@ -207,6 +208,9 @@ export function BotManagement({
               hook={hook}
               save={save}
             />
+
+            {/* 区块 4：职责边界与确认人 */}
+            <BoundarySection currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} activeBot={activeBot} routingAgentIds={hook.routingAgentIds} />
 
             {/* 底部保存条 */}
             <SaveBar

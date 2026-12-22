@@ -152,6 +152,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...await credentialUseCardElements(coordinator.workflowOptions.store, task.runtimeTaskId),
       ...resultElements,
+      ...await parts.core.boundaryElements(task.sessionId),
       ...plan.mentionElements];
     // The task ledger remains raw. Only replace the final prose element,
     // before the first provider attempt, and freeze it under its delivery key.

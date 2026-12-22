@@ -104,6 +104,12 @@ interface ToolDefinition {
   inputSchema: PluginToolSchema;
   /** Pure selector. Must return the exact resource on which execute operates. */
   resource(input: unknown, binding: PluginToolBinding): string;
+  /**
+   * Operation category id, for example `delete-records` (lowercase letters, digits and hyphens, starting with a letter).
+   * When an administrator has a confirmation rule for this category, the host asks the designated approvers
+   * before every execution and runs the tool only for the exact approved input. Without a matching rule it has no effect.
+   */
+  operationCategory?: string;
 }
 export interface PluginQuery extends ToolDefinition {
   commandOutput?: never;

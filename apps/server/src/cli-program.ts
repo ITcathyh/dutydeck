@@ -892,6 +892,25 @@ alarm=<JSON> (the old flat alarm subscription) still works for one release and i
     .action((options, command) => runSettings('approval-rule-list', command, { appId: options.app, workspace: options.workspace }));
   withTarget(approvalRules.command('remove <rule-id>').description('Revoke a rule; the next matching command asks for approval again'))
     .action((ruleId, _options, command) => runSettings('approval-rule-remove', command, { ruleId }));
+  const roleProfiles = settings.command('role-profiles').description('Reusable permission profiles for bots (dashboard: 飞书 > 权限档案); bind one with settings bot set <app-id> roleProfileId=<id>');
+  withTarget(roleProfiles.command('list').description('List profiles, the bots and groups using them, and group bindings'))
+    .action((_options, command) => runSettings('role-profile-list', command));
+  withTarget(roleProfiles.command('set <profile-id> <key=value...>').description('Create or change a profile; unset abilities stay denied').addHelpText('after', `
+Keys:
+  name=<text>             Shown when an operation is blocked
+  tools=<list>            Any of read,edit,execute,network,subagent (replaces the list)
+  commands=<list>         Allowed programs and subcommands, e.g. "git log,git status"
+  writableDirs=<list>     Directories that may be written, relative to the workspace or absolute
+  namedTools=<list>       MCP tools, plugin tools (plugin/tool) and dutydeck:<command>; a trailing * matches a prefix`))
+    .action((profileId, pairs, _options, command) => runSettings('role-profile-set', command, { profileId, pairs }));
+  withTarget(roleProfiles.command('remove <profile-id>').description('Delete a profile that no bot or group uses'))
+    .action((profileId, _options, command) => runSettings('role-profile-remove', command, { profileId }));
+  withTarget(roleProfiles.command('bind-group <chat-id> <profile-id>').description('Narrow a bot in one group with a second profile; use none to remove it')
+    .requiredOption('--app <app-id>', 'Bot'))
+    .action((chatId, profileId, options, command) => runSettings('role-profile-bind-group', command, { chatId, profileId, appId: options.app }));
+  withTarget(roleProfiles.command('agents').description('Show which tool categories each Agent can block before execution')
+    .option('--workspace <path>', 'Also check the hook installed in this workspace'))
+    .action((options, command) => runSettings('role-profile-agents', command, { workspace: options.workspace }));
 
   const task = program.command('task').description('Open task commands for external programs');
   for (const action of ['list', 'read', 'send', 'interrupt', 'decide', 'archive'] as const) {

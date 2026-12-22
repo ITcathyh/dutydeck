@@ -131,6 +131,7 @@ export const BUILD_OUTPUTS = [
   'dist/agents/codex-permission-bridge.mjs',
   'dist/agents/child-environment.mjs',
   'dist/agents/secret-guard.mjs',
+  'dist/agents/role-boundary.mjs',
   'dist/agents/launcher-process.mjs',
   'public/index.html'
 ] as const;

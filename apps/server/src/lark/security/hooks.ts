@@ -8,7 +8,7 @@ import { secretGuardScriptPath } from '@dutydeck/shared/secret-guard';
 import { codexHookReadiness } from './codex-hook-readiness.js';
 import { LarkServiceError } from '../api/client.js';
 
-const guardVersion = 'dutydeck-high-risk-guard-v7';
+const guardVersion = 'dutydeck-high-risk-guard-v8';
 
 type HookAgentId = 'codex' | 'claude' | 'trae' | 'cursor' | 'pi';
 type HookAdapter = {
@@ -87,15 +87,25 @@ let event;
 try { event = JSON.parse(input); } catch { process.exit(2); }
 const root = process.env.DUTYDECK_POLICY_ROOT || event.cwd || process.cwd();
 let policy;
-try { policy = JSON.parse(readFileSync(join(root, '.dutydeck', 'security', 'sessions', sessionId + '.json'), 'utf8')); } catch { process.exit(0); }
-if (!policy.enabled || policy.authorized) process.exit(0);
+const deny = reason => { ${deny} process.exit(0); };
+try { policy = JSON.parse(readFileSync(join(root, '.dutydeck', 'security', 'sessions', sessionId + '.json'), 'utf8')); }
+catch { if (process.env.dutydeck_role_boundary) deny('Dutydeck 无法读取本轮的权限档案，已拦截，没有执行。'); process.exit(0); }
+const guarded = policy.enabled && !policy.authorized;
+if (!guarded && !policy.boundary) process.exit(0);
 // 凭据保护：和 Agent 进程级 hook 同一套规则，Codex 走 ACP 时只有这里能拦；规则模块加载失败按拒绝处理。
-// 高危拦截的原因也用这个模块拼：模块没加载成功时 secretReason 非空，走不到那一步。
+// 高危拦截的原因也用这个模块拼：模块没加载成功时已按凭据保护拦下。
 let guard;
 const secretReason = await import(${JSON.stringify(pathToFileURL(secretGuardScriptPath()).href)})
-  .then(module => { guard = module; const finding = guard.secretGuardFinding(event); return finding ? guard.secretGuardReason(finding) : ''; })
+  .then(module => { guard = module; const finding = guarded && guard.secretGuardFinding(event); return finding ? guard.secretGuardReason(finding) : ''; })
   .catch(() => 'Dutydeck 凭据保护规则加载失败，已拦截');
-if (!secretReason && (!policy.pattern || guard.riskRequestInvocation(event, policy.requestPrefix) || await guard.liveRiskApproval(policy))) process.exit(0);
+if (secretReason) deny(secretReason);
+// 权限档案和类别确认规则不看发起人有没有高危授权。
+if (policy.boundary) {
+  const decision = await guard.boundaryDecision(policy, event, root).catch(() => ({ reason: 'Dutydeck 权限检查出错，已拦截，没有执行。' }));
+  if (decision.reason) deny(decision.reason);
+  if (decision.approved) process.exit(0);
+}
+if (!guarded || (!policy.pattern || guard.riskRequestInvocation(event, policy.requestPrefix) || await guard.liveRiskApproval(policy))) process.exit(0);
 const values = [];
 const flatten = value => {
   if (typeof value === 'string') values.push(value);
@@ -105,7 +115,7 @@ const flatten = value => {
 flatten({ tool_name: event.tool_name || event.toolName, tool_input: event.tool_input || event.toolInput, command: event.command });
 const regexWorker = "const { parentPort, workerData } = require('node:worker_threads'); try { parentPort.postMessage({ matched: new RegExp(workerData.pattern, 'i').test(workerData.input) }); } catch (error) { parentPort.postMessage({ error: error instanceof Error ? error.message : String(error) }); }";
 let matchError = '';
-const risky = secretReason ? true : await new Promise(resolve => {
+const risky = await new Promise(resolve => {
   const worker = new Worker(regexWorker, { eval: true, workerData: { pattern: policy.pattern, input: values.join('\\n') } });
   let settled = false;
   const finish = value => { if (settled) return; settled = true; clearTimeout(timer); worker.removeAllListeners(); void worker.terminate(); resolve(value); };
@@ -115,9 +125,8 @@ const risky = secretReason ? true : await new Promise(resolve => {
   worker.once('exit', code => { if (code !== 0) { matchError = '高危正则匹配的隔离线程异常退出：' + code; finish(true); } });
 });
 if (!risky) process.exit(0);
-if (!secretReason && !matchError) guard.recordRiskDenial(root, sessionId, policy, event);
-const reason = secretReason || (matchError ? guard.highRiskCheckFailedReason(matchError) : guard.highRiskBlockedReason(String(policy.reason || '当前飞书发送人无权执行高危操作'), policy.requestPrefix));
-${deny}
+if (!matchError) guard.recordRiskDenial(root, sessionId, policy, event);
+deny(matchError ? guard.highRiskCheckFailedReason(matchError) : guard.highRiskBlockedReason(String(policy.reason || '当前飞书发送人无权执行高危操作'), policy.requestPrefix));
 `;
 }
 
@@ -145,16 +154,24 @@ export default function (pi: any) {
     if (!sessionId) return undefined;
     const root = process.env.DUTYDECK_POLICY_ROOT || ctx?.cwd || process.cwd();
     let policy: any;
-    try { policy = JSON.parse(readFileSync(join(root, '.dutydeck', 'security', 'sessions', sessionId + '.json'), 'utf8')); } catch { return undefined; }
-    if (!policy.enabled || policy.authorized) return undefined;
+    try { policy = JSON.parse(readFileSync(join(root, '.dutydeck', 'security', 'sessions', sessionId + '.json'), 'utf8')); } catch { return process.env.dutydeck_role_boundary ? { block: true, reason: 'Dutydeck 无法读取本轮的权限档案，已拦截，没有执行。' } : undefined; }
+    const guarded = policy.enabled && !policy.authorized;
+    if (!guarded && !policy.boundary) return undefined;
+    const call = { tool_name: event.toolName, tool_input: event.input, cwd: ctx?.cwd || process.cwd(), tool_use_id: event.toolCallId };
     // 凭据保护：和命令类 Hook 同一套规则（含本会话策略文件和 Hook 配置的路径保护）；规则模块加载失败按拒绝处理。
     // 高危拦截的原因也用这个模块拼：模块没加载成功时已在上面按凭据保护拦下。
     let guard: any;
     const secretReason = await import(${JSON.stringify(pathToFileURL(secretGuardScriptPath()).href)})
-      .then(module => { guard = module; const finding = guard.secretGuardFinding({ tool_name: event.toolName, tool_input: event.input, cwd: ctx?.cwd || process.cwd() }); return finding ? guard.secretGuardReason(finding) : ''; })
+      .then(module => { guard = module; const finding = guarded && guard.secretGuardFinding(call); return finding ? guard.secretGuardReason(finding) : ''; })
       .catch(() => 'Dutydeck 凭据保护规则加载失败，已拦截');
     if (secretReason) return { block: true, reason: secretReason };
-    if (!policy.pattern || guard.riskRequestInvocation({ tool_name: event.toolName, tool_input: event.input }, policy.requestPrefix)
+    // 权限档案和类别确认规则不看发起人有没有高危授权。
+    if (policy.boundary) {
+      const decision = await guard.boundaryDecision(policy, call, root).catch(() => ({ reason: 'Dutydeck 权限检查出错，已拦截，没有执行。' }));
+      if (decision.reason) return { block: true, reason: decision.reason };
+      if (decision.approved) return undefined;
+    }
+    if (!guarded || !policy.pattern || guard.riskRequestInvocation({ tool_name: event.toolName, tool_input: event.input }, policy.requestPrefix)
       || await guard.liveRiskApproval(policy)) return undefined;
     const result = await matches(policy.pattern, JSON.stringify({ tool_name: event.toolName, tool_input: event.input }));
     if (!result.risky) return undefined;

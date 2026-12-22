@@ -228,6 +228,7 @@ interface LarkConnectionOptions {
   saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;
   /** 按工作区记住的审批规则（审批卡「本工作区允许此类命令」）。 */
   workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
+  roleBoundaries?: Pick<import('../../policy/role-boundary.js').RoleBoundaries, 'summary'>;
   /** 见 LarkWorkflowInteractionsOptions.deferredCloseMs。 */
   deferredCloseMs?: number;
 }
@@ -341,7 +342,7 @@ export class LarkLongConnectionListener implements LarkListener {
       this.options.executionPolicy,
       this.options.groupManager,
       { store: this.options.workflowStore, polishReply: this.options.polishReply, resourceRoot: this.options.resourceRoot, broker: this.options.relayBroker, automation: this.options.automation, workbench: this.options.workbench, memory: this.options.memory, participation: this.options.participation, usage: this.options.usage, accountQuotas: this.options.accountQuotas, loginLinks: this.options.loginLinks, saveBotConfig: this.options.saveBotConfig, scheduleRequests: this.options.scheduleRequests,
-        workspaceApprovals: this.options.workspaceApprovals, deferredCloseMs: this.options.deferredCloseMs },
+        workspaceApprovals: this.options.workspaceApprovals, roleBoundaries: this.options.roleBoundaries, deferredCloseMs: this.options.deferredCloseMs },
     ) : undefined;
     this.coordinator = coordinator;
     await coordinator?.initializeWorkflows(config);

@@ -20,6 +20,7 @@ import { larkResultDeliveryIssues } from '../delivery/reconciler.js';
 import { larkSessionDetailUrl } from '../cards/detail-link.js';
 import { clock } from '../context/group-task-context.js';
 import { isLarkCardActionAvailable, parseLarkCardActionValue } from '../../bots/card/card-actions.js';
+import { roleBoundaryStatusLine } from './category-approvers.js';
 import { larkAgentAvailabilityLine, larkCommandCapabilities, larkCommandEcho, larkHelpCardTitle, parseSlashCommand, routeLarkCommand, type LarkCommandRoute } from '../commands/commands.js';
 import { expandLarkPluginCommand, larkPluginCommandHelp, resolveLarkPluginQuery, callLarkPluginQuery, pluginQueryReplyText } from '../commands/plugin-commands.js';
 import { escapeLarkPromptEcho } from './queue-summary.js';
@@ -509,6 +510,9 @@ export class LarkChatCommands {
     if (session && session.agentId !== config.defaultAgentId) {
       lines.push(`**配置的 Agent**：${larkCommandEcho(configuredAgent, 64)}（下一个新会话生效）`);
     }
+    const boundary = session ? await this.state.workflowOptions.roleBoundaries?.summary(session).then(roleBoundaryStatusLine,
+      error => `**职责边界**：${larkCommandEcho(error instanceof Error ? error.message : String(error), 160)}`) : undefined;
+    if (boundary) lines.push(boundary);
     if (group) lines.push(groupWorkspaceStatus(config, session), groupExecutionBoundary);
     else {
       const workspace = session?.cwd ?? config.workspace;

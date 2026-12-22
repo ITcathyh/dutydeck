@@ -64,6 +64,7 @@ import { createCollaborationIntegration } from './lark/integration/collaboration
 import { collectWatchScopes, resolveWatchReceiver } from './lark/delivery/watch-signals.js';
 import { setLarkPluginCommands } from './lark/commands/plugin-commands.js';
 import { authorizeWorkItemAgent, authorizeWorkItemInteraction, workItemRiskPolicy } from './lark/integration/work-item-policy.js';
+import { larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook } from './lark/security/hooks.js';
 import { leaderOriginMessage } from './lark/integration/leader-origin.js';
 import type { ShutdownPhases } from './daemon/shutdown-phases.js';
 import type { FastifyBaseLogger } from 'fastify';
@@ -78,7 +79,7 @@ const channel = {
   createAutomationIntegration, createCollaborationIntegration, pruneLarkResourceDirectories,
   readLarkResourceReferences, collectWatchScopes, resolveWatchReceiver,
   setLarkPluginCommands, authorizeWorkItemAgent, authorizeWorkItemInteraction,
-  workItemRiskPolicy, leaderOriginMessage
+  workItemRiskPolicy, leaderOriginMessage, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook
 };
 export type ChannelBindings = typeof channel;
 
@@ -212,7 +213,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const insightService = await composeInsight(context, workspaceOrganizationService, runtime, startupPhase);
     startupPhase('insight');
     const pluginResults = composePluginResults(context, {
-      pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy, secrets: localSecretProvider,
+      roleBoundaries: execution.roleBoundaries, agentTools, pluginHost, pluginWiring, runtime, capabilities, relayCapabilities, groupManager, workbenchHttp, legacyExecutionPolicy, secrets: localSecretProvider,
       canUseBot: (target, openId) => schedules.automationIntegration.authorizeActor(target, openId),
     });
     const schedules = composeAutomation(context, runtime, groupManager, workbenchHttp, pluginHost, pluginWiring, {

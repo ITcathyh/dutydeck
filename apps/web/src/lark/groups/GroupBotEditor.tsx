@@ -10,6 +10,7 @@ import { ExecutionSection } from './sections/ExecutionSection';
 import { TriggerSection } from './sections/TriggerSection';
 import { PresentationSection } from './sections/PresentationSection';
 import { RolesSection } from './sections/RolesSection';
+import { GroupRoleProfile } from './sections/GroupRoleProfile';
 import { ToolsSection } from './sections/ToolsSection';
 import type { Agent, LarkBotConfig, ManagedGroupBot } from '../../api';
 import { Button, SaveBar } from '../../ui/primitives';
@@ -73,6 +74,9 @@ export function GroupBotEditor({ currentDraft, activeGroup, activeBotEntry, acti
 
       {/* 3. 成员操作角色与授权 (can_talk / can_operate) */}
       <RolesSection currentDraft={currentDraft} activeBotEntry={activeBotEntry} rolesOpen={rolesOpen} setRolesOpen={setRolesOpen} queries={queries} roles={roles} />
+
+      {/* 本群的权限档案：只能在机器人的档案上再收紧，改动立即保存 */}
+      {activeChatId && <GroupRoleProfile key={`${activeBotEntry.appId}:${activeChatId}`} appId={activeBotEntry.appId} chatId={activeChatId} botProfileId={botConfig?.roleProfileId} />}
 
       {/* 4. 高级群工具覆盖 */}
       <ToolsSection currentDraft={currentDraft} updateDraft={updateDraft} advancedOpen={advancedOpen} setAdvancedOpen={setAdvancedOpen} queries={queries} />

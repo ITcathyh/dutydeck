@@ -1,7 +1,7 @@
 import type { SavePluginBinding } from '@dutydeck/shared';
 import { insideAgentSession } from './agent-session.js';
 import type { AgentModelSettingsPatch } from '../models/agent-model-settings.js';
-import { botSettingCliFields, type ScalarSettingCliKind, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
+import { botSettingCliFields, type ScalarSettingCliKind, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type RoleProfile, type StoredRoleProfile, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
 import type { CollaborationRouteOptions } from '../collaboration/routes.js';
 import type { GroupConfigPatch, ManagedGroup, ManagedGroupBot } from '../lark/groups/management.js';
 import type { SaveLarkConfigRequest } from '../lark/listener/routes.js';
@@ -26,7 +26,8 @@ export type SettingsAction =
   | 'group-list' | 'group-show' | 'group-preview' | 'group-set' | 'group-members' | 'group-sync'
   | 'group-rules' | 'group-rule-preview' | 'group-rule-confirm'
   | 'usage-show' | 'usage-set-cap' | 'usage-remove-cap'
-  | 'approval-rule-list' | 'approval-rule-remove';
+  | 'approval-rule-list' | 'approval-rule-remove'
+  | 'role-profile-list' | 'role-profile-set' | 'role-profile-remove' | 'role-profile-bind-group' | 'role-profile-agents';
 
 export interface SettingsCliInput {
   sessionId?: string;
@@ -63,6 +64,8 @@ export interface SettingsCliInput {
   /** approval-rules：按工作区目录过滤（按真实路径比较），以及要撤销的规则 ID。 */
   workspace?: string;
   ruleId?: string;
+  /** role-profiles：权限档案编号。 */
+  profileId?: string;
 }
 
 type FieldKind = ScalarSettingCliKind | 'string|null' | 'list' | 'users' | 'json' | 'override';
@@ -71,6 +74,10 @@ type BotField = Exclude<keyof SaveLarkConfigRequest,
   'promptSource' | 'stage' | 'originalAppId' | 'expectedRevision' | 'appId' | 'appSecret' | 'name' | 'env' | 'startupCommands' | 'gateEnabled' | 'softGateEnabled' | 'hardGateEnabled' | 'hookTrustConfirmed'>;
 
 export const pluginBindingFields = { enabled: 'boolean', config: 'json', secrets: 'json', skills: 'list', credentials: 'json' } satisfies Record<Exclude<keyof SavePluginBinding, 'plugin' | 'botAppId' | 'chatId' | 'workspaceRoot' | 'expectedRevision'>, FieldKind>;
+
+/** tools 在命令行里写成类别列表，提交前转成开关。 */
+export const roleProfileFields = { name: 'string', tools: 'list', commands: 'list', writableDirs: 'list', namedTools: 'list' } satisfies Record<Exclude<keyof RoleProfile, 'id'>, FieldKind>;
+const profileTools = ['read', 'edit', 'execute', 'network', 'subagent'] as const satisfies ReadonlyArray<keyof RoleProfile['tools']>;
 
 export const agentFields = { model: 'string', baseUrl: 'string', authMode: ['bearer', 'api-key'], clearApiKey: 'boolean' } satisfies Record<Exclude<keyof AgentModelSettingsPatch, 'apiKey'>, FieldKind>;
 export const agentConfigFields = { codexProfile: 'string|null' } satisfies Record<string, FieldKind>;
@@ -454,7 +461,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
     case 'bot-set': {
       const appId = required(input.appId, 'App ID');
       if (!input.pairs?.length && !input.appSecret) throw new SettingsCliError('SETTINGS_ARGUMENT_REQUIRED', 'Pass at least one key=value or --app-secret-fd');
-      const fields = parsePairs((input.pairs ?? []).map(pair => pair === 'cardLinks=' ? 'cardLinks=[]' : pair), botFields, 'dutydeck settings bot set --help');
+      const fields = parsePairs((input.pairs ?? []).map(pair => pair === 'cardLinks=' || pair === 'approvalRules=' ? `${pair}[]` : pair), botFields, 'dutydeck settings bot set --help');
       const larkStage = input.appSecret !== undefined || larkStageFields.some(key => key in fields);
       if (larkStage) larkStageOnly(fields, 'a brand, App Secret or member list change');
       const bot = await findBot(request, appId);
@@ -516,5 +523,23 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       return request('GET', `/api/workspace-approval-rules${query ? `?${query}` : ''}`);
     }
     case 'approval-rule-remove': return request('DELETE', `/api/workspace-approval-rules/${path(required(input.ruleId, 'Rule ID'))}`);
+    case 'role-profile-list': return request('GET', '/api/role-profiles');
+    case 'role-profile-set': {
+      const id = required(input.profileId, 'Profile ID');
+      const { tools, ...fields } = parsePairs(input.pairs ?? [], roleProfileFields, 'dutydeck settings role-profiles set --help') as { tools?: string[] } & Record<string, unknown>;
+      const unknown = tools?.filter(tool => !(profileTools as readonly string[]).includes(tool)) ?? [];
+      if (unknown.length) throw new SettingsCliError('SETTINGS_VALUE_INVALID', `Unknown tool category ${unknown.join(', ')}; use ${profileTools.join(', ')}`);
+      const { profiles } = await request('GET', '/api/role-profiles') as { profiles: Array<StoredRoleProfile & { usage?: unknown }> };
+      const existing = profiles.find(profile => profile.id === id);
+      const { revision = 0, updatedAt: _updatedAt, usage: _usage, ...current } = existing ?? {} as Partial<StoredRoleProfile & { usage?: unknown }>;
+      return request('POST', '/api/role-profiles', { expectedRevision: revision, profile: { name: id, ...current, ...fields, id,
+        ...(tools ? { tools: Object.fromEntries(profileTools.map(tool => [tool, tools.includes(tool)])) } : {}) } });
+    }
+    case 'role-profile-remove': return request('DELETE', `/api/role-profiles/${path(required(input.profileId, 'Profile ID'))}`);
+    case 'role-profile-bind-group': {
+      const profileId = required(input.profileId, 'Profile ID');
+      return request('PUT', `/api/role-profiles/groups/${path(required(input.appId, 'App ID'))}/${path(required(input.chatId, 'Chat ID'))}`, { profileId: profileId === 'none' ? null : profileId });
+    }
+    case 'role-profile-agents': return request('GET', `/api/role-profiles/agents${input.workspace ? `?${new URLSearchParams({ workspace: resolve(input.workspace) })}` : ''}`);
   }
 }

@@ -10,6 +10,10 @@ import type { PluginRuntimeHooks } from './integration.js';
 
 export interface PluginToolAuthority { identity: PluginToolIdentity; assertCurrent(): Promise<void> }
 export interface PluginToolAuthorityResolver { resolve(token?: string, turn?: string): Promise<PluginToolAuthority> }
+/** 权限档案与类别确认：返回拒绝原因，允许时返回空。callId 相同视为同一次调用。 */
+export interface PluginToolBoundary {
+  check(identity: PluginToolIdentity, call: { tool: string; description: string; input: string; callId: string; category?: string }, turn?: string): Promise<string | undefined>;
+}
 export interface PluginToolHost {
   businessTools: PluginBusinessToolRegistry;
   toolManuals?(plugin: string): { root: string; version: string; manuals: PluginToolManuals } | undefined;
@@ -27,7 +31,7 @@ export class PluginBusinessToolService {
   private readonly reconcileInFlight = new Set<string>();
   private readonly executionOwner = randomUUID();
   private readonly reconcileOwner = randomUUID();
-  constructor(readonly host: PluginToolHost, readonly grants: PluginToolGrants, readonly ledger: PluginToolLedger, readonly authorities: PluginToolAuthorityResolver, private readonly timeoutMs = 30_000, private readonly runtimeHooks?: PluginRuntimeHooks) {}
+  constructor(readonly host: PluginToolHost, readonly grants: PluginToolGrants, readonly ledger: PluginToolLedger, readonly authorities: PluginToolAuthorityResolver, private readonly timeoutMs = 30_000, private readonly runtimeHooks?: PluginRuntimeHooks, private readonly boundary?: PluginToolBoundary) {}
   private async toolCompleted(identity: PluginToolIdentity, payload: Record<string, unknown>, bindingRevision: number) {
     try { await this.runtimeHooks?.deliveryCompleted(identity, payload, bindingRevision); } catch { /* hooks are observers and cannot alter the tool result */ }
   }
@@ -131,7 +135,14 @@ export class PluginBusinessToolService {
       await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'denied' }, binding.revision);
       throw new RuntimeError('PLUGIN_TOOL_DENIED', 'Plugin hook denied this tool call', 403);
     }
+    const assertBoundary = async () => {
+      const reason = await this.boundary?.check(authority.identity, { tool: id, description: entry.tool.description, input: encoded, callId, ...(entry.tool.operationCategory ? { category: entry.tool.operationCategory } : {}) }, turn);
+      if (!reason) return;
+      await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'denied' }, binding.revision);
+      throw new RuntimeError('PLUGIN_TOOL_BOUNDARY_DENIED', reason, 403);
+    };
     if (entry.kind === 'query') {
+      await assertBoundary();
       let output: JsonValue;
       try {
         const result = await this.bounded(signal => entry.tool.execute(frozenInput, { identity: pluginIdentity(authority.identity), binding, signal }));
@@ -153,6 +164,8 @@ export class PluginBusinessToolService {
       this.compatible(action, entry, binding);
       if (action.status !== 'intent') return receipt(action);
     }
+    // 放在账本之后：已执行过的调用重取回执不再要求确认；没获准的停在 intent，没有对外发送。
+    await assertBoundary();
     await this.guard(authority, id, entry, binding, resource, 'invoke');
     const claimed = await this.ledger.claimExecution(action, this.executionOwner);
     // A failed CAS means another caller won the durable sender lease (or the

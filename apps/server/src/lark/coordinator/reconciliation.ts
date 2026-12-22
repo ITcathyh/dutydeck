@@ -133,7 +133,7 @@ export class LarkCardReconciliation {
         const cause = await this.calls.continueCause(config.appId, mapping.externalId, saved.turn ?? 0, saved.scope_id, saved.state, events);
         // 先登记再取按钮：capabilities 读的就是这条登记。
         const quota = saved.state === 'failed' ? await this.calls.quotaResume().resultElements(restored, effective, events) : [];
-        return { elements: [...quota, ...cause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(cause) }] : [], ...verification.element ? [verification.element] : []],
+        return { elements: [...quota, ...cause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(cause) }] : [], ...verification.element ? [verification.element] : [], ...await this.parts.core.boundaryElements(mapping.sessionId)],
           cardInput: { ...(effective.adhdMode === true ? { adhdMode: true } : {}), capabilities: { ...this.parts.cards.capabilitiesForTask(restored), ...verification.capabilities, ...await this.parts.cards.resultActionCapabilities(restored, effective, saved.state),
             ...cause ? { canContinueInPlace: true } : {} } } };
       }

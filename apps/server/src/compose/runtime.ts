@@ -13,7 +13,7 @@ import { LeaderDelegationService } from '../work/leader-delegation.js';
 import { createAcceptPrompt, DutydeckRuntime, RuntimeEventBus } from '@dutydeck/runtime';
 import { childProcessIdentity, observeProcess } from '@dutydeck/storage';
 import { defaultDriverProviders } from '../driver-providers.js';
-import { channelExecutionAppId, dutydeckSessionKinds, renderSessionNotice, backgroundKindFor, COLLABORATION_LIST_LIMIT, RuntimeError, type Session, type SessionPromptBlock } from '@dutydeck/shared';
+import { channelExecutionAppId, dutydeckSessionKinds, renderSessionNotice, backgroundKindFor, COLLABORATION_LIST_LIMIT, RuntimeError, type Session, type SessionPromptBlock, type ToolRiskPolicy } from '@dutydeck/shared';
 import { dirname, join } from 'node:path';
 import { WorkItemService } from '../work/work-items.js';
 import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
@@ -34,6 +34,8 @@ import { wirePlugins } from '../plugins/service-wiring.js';
 import type { ComposeContext } from './context.js';
 import type { NativeSessionImports } from '../native-sessions/service.js';
 import type { LarkGroupManager } from '../lark/groups/management.js';
+import { RoleBoundaries, roleBoundaryPrompt } from '../policy/role-boundary.js';
+import { toolTable } from '../agent-host/tool-table.js';
 import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 
 /** A first terminal may exit with a partial draft before Claude creates its transcript. */
@@ -110,7 +112,7 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
   deps: RuntimeDependencies, ports: RuntimePorts) {
   const { pluginHost, pluginWiring, groupManager, workbenchHttp, capabilities, relayCapabilities, herdr,
     agentTools, agentModelSettings, isAutomatedTask, drivers: { terminalSettings, ptyProvider, bindSystemPrompt } } = deps;
-  const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice, workItemRiskPolicy } = channel;
+  const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice, workItemRiskPolicy, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook } = channel;
   // 用量账本：runtime 每轮交来读数、派发新任务前查月度上限。子步骤的根任务取自下方的工作项与 Leader 委托。
   const usageLedger = new UsageLedger({
     repositories: repos,
@@ -146,14 +148,38 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
       return request && !isAutomatedRequest(request) && request.actor.kind === 'channel' ? request.actor.id : undefined;
     }
   }) : undefined;
+  const roleBoundaries = new RoleBoundaries({
+    store: repos.config, sessions: repos.sessions, agents: repos.agents,
+    originOf: async id => await ports.schedules().automation.sourceSessionId(id)
+      ?? (await ports.workItems().parentForSession(id) ?? await ports.delegations().parentForSession(id))?.parentSessionId,
+    processGuarded: processGuardedAgent, hookStatus: larkHookStatus, upgradeHook: upgradeInstalledLarkHook
+  });
+  const hostCommands = { reads: [...toolTable.filter(tool => tool.risk === 'read').map(tool => tool.name), 'risk.request'],
+    writes: toolTable.filter(tool => tool.risk !== 'read' && tool.name !== 'risk.request').map(tool => tool.name) };
   // claudeAutoMemory 的会话标记要读机器人配置（异步），所以放在这里而不是同步的 sessionEnvironment。
-  const sessionAgentConfig = async (agent: import('@dutydeck/shared').AgentConfig, session: Session) => withClaudeAutoMemoryMarker(
+  const sessionAgentConfig = async (agent: import('@dutydeck/shared').AgentConfig, session: Session) => roleBoundaries.markAgent(await withClaudeAutoMemoryMarker(
     await agentModelSettings.resolveForSession(agent, session, async id => await ports.workItems().parentForSession(id) ?? await ports.delegations().parentForSession(id)),
-    session, appId => readLarkConfig(repos.config, appId, { readOnly: true }));
+    session, appId => readLarkConfig(repos.config, appId, { readOnly: true })), session);
   const sessionPromptSources: Parameters<typeof createSessionPrompt>[0] = {
     channelTools: (session, active) => agentTools.toolPromptContributor(session, { active }),
     plugins: pluginHost, tokens: capabilities, isAutomatedTask, command: options.groupToolsCommand ?? 'dutydeck',
-    projectMemory, scheduleResult: session => ports.schedules().automation.resultContext(session), herdr
+    projectMemory, scheduleResult: session => ports.schedules().automation.resultContext(session), herdr,
+    roleBoundary: async session => { const boundary = await roleBoundaries.forSession(session); return boundary && roleBoundaryPrompt(boundary); }
+  };
+  const baseRiskPolicy: (sessionId: string, fallback?: ToolRiskPolicy) => Promise<ToolRiskPolicy | undefined> = async (sessionId, fallback) => {
+    const scheduleSource = await ports.schedules().automation.sourceSessionId(sessionId);
+    if (scheduleSource) return groupManager.riskPolicy(scheduleSource, fallback);
+    const background = await ports.collaboration().riskPolicy(sessionId, fallback);
+    if (background) return background.policy;
+    const binding = await ports.workItems().parentForSession(sessionId) ?? await ports.delegations().parentForSession(sessionId);
+    if (binding) return workItemRiskPolicy(repos, groupManager, binding.parentSessionId, binding.actorId, fallback, env, workbenchHttp.fetch, capturedRiskPolicy(repos, binding.parentTaskId));
+    const active = runtime.getActiveTaskContext(sessionId);
+    if (!active?.attemptId) return groupManager.riskPolicy(sessionId, fallback);
+    const session = await repos.sessions.get(sessionId);
+    if (session?.source !== 'lark') return groupManager.riskPolicy(sessionId, fallback);
+    const host = capabilities.environmentFor(session);
+    return groupManager.riskPolicy(sessionId, fallback, { ...active, token: capabilities.finalTurnToken(sessionId, active.taskId, active.attemptId),
+      command: host.dutydeck_group_tools_command!, url: host.dutydeck_group_tools_url! });
   };
   const events = new RuntimeEventBus();
   const observeTurn = createTurnDiffObserver(repos.config, { log: { warn: (details, message) => log.warn(details, message) } });
@@ -173,7 +199,8 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     matterSummary: id => matters.summary(id),
     sessionKinds: dutydeckSessionKinds, renderNotice: renderSessionNotice,
     launchContext: {
-      configureAgent: sessionAgentConfig, acpxCommand: config.acpxCommand,
+      // 拦不住档案要求的 Agent 在这里就不启动进程，各种会话的启动和重连都经过它。
+      configureAgent: async (agent, session) => { await roleBoundaries.assertEnforceable(session, undefined, agent); return sessionAgentConfig(agent, session); }, acpxCommand: config.acpxCommand,
       terminalBackend: () => terminalSettings.current(),
       environment: session => backgroundKindFor(session.source)?.injectHost === false ? {} : ({ ...capabilities.environmentFor(session), ...relayCapabilities.environmentFor(session.id), ...herdr.environmentFor(session.id),
         ...(session.protocol === 'pty-cli' && isFrozenCollaborationSession(session) ? { dutydeck_frozen_materials: 'true' } : {}) }),
@@ -208,21 +235,24 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
         await ports.schedules().ciWebhook?.authorizeTask(task, phase);
         await ports.schedules().pullRequests.authorizeTask(task, phase);
         await ports.workItems().authorizeTask(session, task, phase);
+        if (phase === 'prepare') {
+          const input = repos.execution.getAcceptedTask(task.id)?.input;
+          await roleBoundaries.assertEnforceable(session, input?.version === 2 ? input.executionOptions.permissionMode : undefined);
+        }
       },
-      riskPolicy: async (sessionId, fallback) => {
-        const scheduleSource = await ports.schedules().automation.sourceSessionId(sessionId);
-        if (scheduleSource) return groupManager.riskPolicy(scheduleSource, fallback);
-        const background = await ports.collaboration().riskPolicy(sessionId, fallback);
-        if (background) return background.policy;
-        const binding = await ports.workItems().parentForSession(sessionId) ?? await ports.delegations().parentForSession(sessionId);
-        if (binding) return workItemRiskPolicy(repos, groupManager, binding.parentSessionId, binding.actorId, fallback, env, workbenchHttp.fetch, capturedRiskPolicy(repos, binding.parentTaskId));
-        const active = runtime.getActiveTaskContext(sessionId);
-        if (!active?.attemptId) return groupManager.riskPolicy(sessionId, fallback);
+      riskPolicy: async (sessionId, previous) => {
+        // 驱动会把上一次的结果当作回退值传回来；边界每次都按当前配置重算，不沿用旧的。
+        const { boundary: _stale, ...fallback } = previous ?? {} as ToolRiskPolicy;
+        const policy = await baseRiskPolicy(sessionId, previous && fallback);
         const session = await repos.sessions.get(sessionId);
-        if (session?.source !== 'lark') return groupManager.riskPolicy(sessionId, fallback);
-        const host = capabilities.environmentFor(session);
-        return groupManager.riskPolicy(sessionId, fallback, { ...active, token: capabilities.finalTurnToken(sessionId, active.taskId, active.attemptId),
-          command: host.dutydeck_group_tools_command!, url: host.dutydeck_group_tools_url! });
+        const host = session && backgroundKindFor(session.source)?.injectHost !== false ? capabilities.environmentFor(session) : {};
+        const active = runtime.getActiveTaskContext(sessionId);
+        const human = session?.source === 'lark' && active?.attemptId && active.actorId && !isAutomatedTask(active.taskId)
+          && repos.execution.getAcceptedTask(active.taskId)?.request?.actor.kind === 'channel';
+        return roleBoundaries.attach(session, policy, {
+          ...(host.dutydeck_group_tools_command ? { host: { prefixes: [host.dutydeck_group_tools_command], ...hostCommands } } : {}),
+          ...(human && host.dutydeck_group_tools_url ? { gate: { url: `${host.dutydeck_group_tools_url}/risk/operations`, turn: capabilities.finalTurnToken(sessionId, active.taskId, active.attemptId!) } } : {})
+        });
       },
     },
     promptAssembler: {
@@ -250,6 +280,15 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     awaitingAnswer: ports.awaitingAnswer,
     log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]), info: (data, message) => log.info(data, message) }
   });
+  /** 改了档案、规则或绑定后，正在执行的轮次马上换成新边界；空闲会话在下一轮开始时重算。 */
+  const refreshRoleBoundaries = async () => {
+    for (const session of await runtime.listSessions()) {
+      const active = runtime.getActiveTaskContext(session.id);
+      if (!active) continue;
+      await runtime.setRiskPolicy(session.id, repos.execution.getAcceptedTask(active.taskId)?.input?.executionContext.riskPolicy)
+        .catch(error => log.warn({ error, sessionId: session.id }, '刷新职责边界失败，下一轮开始时重算'));
+    }
+  };
   lifecycle.register('runtime', () => runtime.shutdown());
   // A Claude terminal launched for a turn receives that turn's session-fixed blocks as its system prompt.
   const sessionSystemPrompt = createSessionSystemPrompt(sessionPromptSources);
@@ -260,5 +299,5 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     const context = active ? repos.execution.getAcceptedTask(active.taskId)?.input?.executionContext : undefined;
     return sessionSystemPrompt(session, context, active);
   });
-  return { runtime, sessionAgentConfig, usageLedger, workspaceApprovals, projectMemory };
+  return { runtime, roleBoundaries, refreshRoleBoundaries, sessionAgentConfig, usageLedger, workspaceApprovals, projectMemory };
 }

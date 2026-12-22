@@ -68,7 +68,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
   const { auth, execution, groups, work, schedules, pluginResults, pluginHost, pluginWiring, groupManager,
     resourceRoot, webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
-  const { runtime, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
+  const { runtime, roleBoundaries, refreshRoleBoundaries, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
   const { businessToolGrants, businessTools, credentials, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
   const { collaboration, memoryStore } = groups;
   const { workbench, workItems, delegations, workInteractions, relayBroker, relayContinuation } = work;
@@ -139,6 +139,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
     quotaResume: { store: repos.config },
     webRoot,
     usage: { ledger: usageLedger, snapshot: sessionId => sessionUsageSnapshot(repos, sessionId, env), contexts: createSessionContexts(repos), accounts: accountQuotas, authorize: hasInstallationPrincipal },
+    roleBoundaries: { service: roleBoundaries, authorize: hasInstallationPrincipal, onChanged: refreshRoleBoundaries },
     ...(workspaceApprovals ? { workspaceApprovals: { service: workspaceApprovals, authorize: hasInstallationPrincipal } } : {}),
     collaboration: { service: collaboration.service, runtime, tools: agentTools, evaluation: collaboration.evaluation, extensions: collaboration.extensions,
       authorizeManagement: async request => await resolveInstallationPrincipal(request) ? installationOwnerTaskActor : undefined,
@@ -159,6 +160,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       automation,
       scheduleRequests: { prepareDelivery: automationIntegration.prepareMessageDelivery, sendConfirmation: automationIntegration.sendScheduleRequest },
       workspaceApprovals,
+      roleBoundaries: { service: roleBoundaries, refresh: refreshRoleBoundaries },
       workbench,
       relayBroker,
       env,

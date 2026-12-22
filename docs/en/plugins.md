@@ -157,6 +157,8 @@ curl -X POST http://127.0.0.1:4310/api/plugins/hello/triggers/ping \
 
 Trusted providers register `api.registerQuery` / `api.registerAction` using the public `@dutydeck/plugin-sdk`. Each tool declares a serializable JSON Schema, compatibility version and resource selector. The supported schema subset is object, array, string, number, integer and boolean with the SDK's listed bounds; objects must reject additional properties. Queries return model-visible JSON; actions return short receipts. Private files use the separate controlled-result interface below.
 
+A tool can declare its operation category with `operationCategory`, for example `operationCategory: 'delete-records'` (lowercase letters, digits and hyphens, starting with a letter). When an administrator has a [confirmation rule](lark.md#category-approvals) for that ID, a designated person confirms every execution and only the confirmed input is released. Without a matching rule the declaration has no effect. If the bot is bound to a [permission profile](lark.md#role-profiles), also list `plugin/tool` in the profile's `namedTools`; otherwise the call returns `PLUGIN_TOOL_BOUNDARY_DENIED`.
+
 Installation and enablement require a separate Bot/group or exact workspace binding, plus explicit installation-owner grants. Business configuration cannot increase permission. Grants match toolId, bindingId, trusted actor, effect, resource and invoke/reconcile operation; default is deny. Resource `*` explicitly grants every resource for that tool. For example:
 
 ```bash
