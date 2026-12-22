@@ -84,6 +84,11 @@ dutydeck settings group preview oc_xxx alarm --params '{"levels":["P0"]}' --limi
 dutydeck settings group set oc_xxx 'scenarios={"alarm":{"enabled":true,"params":{"levels":["P0","P1"]}}}'
 #   params lists only the keys to change; {"<pack id>":null} removes a binding; `group show` lists packs and params.
 #   A direct pack must be confirmed in the group once first. alarm=<JSON> is a deprecated alias kept for one release.
+dutydeck settings bot set cli_xxx externalGroupAccess=allow  # respond in every external group (default: deny)
+dutydeck settings group set oc_xxx externalAccess=allow      # allow this external group only; inherit restores the bot setting
+dutydeck settings group rule-preview cli_xxx 'oncall-*'      # groups a name pattern matches now
+dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"On-call","match":"oncall-*","participation":"selective","instructions":"Lead with the conclusion"}]'
+dutydeck settings group rules cli_xxx                        # rules, owner confirmation state and the groups each rule covers
 dutydeck settings usage set-cap 50 --app cli_xxx       # monthly USD cap
 dutydeck settings approval-rules list [--app cli_xxx] [--workspace .]  # workspace approval rules per bot (path compared by real path)
 dutydeck settings approval-rules remove war_xxx        # revoke a rule; the next matching command asks again
@@ -94,6 +99,10 @@ dutydeck auth password set [--generate]   # browser login password
 dutydeck auth token [--rotate]            # token for CLI/scripts/API
 dutydeck auth share-key rotate
 ```
+
+`groupRules` replaces the whole list; the first matching rule in array order applies and `null` clears it. Keys per rule: `id` (letters, digits, `-`, `_`; keep it stable), `name`, `match`, `enabled`, `owner` (`{"openId":"ou_...","name":"..."}`), `participation` (`mention` / `topic` / `selective` / `eager`), `instructions`, `maxProactivePerHour`, `maxDecisionsPerHour` and `scenarios` (`{"<pack id>":{"enabled":true,"params":{...}}}`). Member lists, permissions and any other key are rejected. A rule that enables a scenario pack needs an `owner`; the bot sends that person a confirmation card in a private chat. Resend a missing or expired card with `group rule-confirm <app-id> <rule-id>`.
+
+For a single group, `group set <chat-id> 'ruleChoices={"<item>":"own|rule|auto"}'` decides whether an item uses the rule: `own` ignores the rule, `rule` always uses it, and `auto` restores the default (the group's own value if it has one, otherwise the rule). Items are `participation`, `instructions`, `maxProactivePerHour`, `maxDecisionsPerHour` and `scenario:<pack id>`. `groupStatus` in `group show` reports whether the group is external, which rule matched, and whether each value comes from the group, the rule or the bot. See [Group name rules and external groups](lark.md#group-rules).
 
 `settings group preview <chat-id> <scenario-id>` checks recent group messages against the scenario. Use `--params` to override individual parameters for this run. Omitted parameters use the saved values or package defaults. Use `--app <app-id>` if several bots share the group. The sample defaults to 50 messages and is capped at 200. The command returns counts and per-message reasons without saving the draft or consuming live quota. It prints permission guidance if the bot cannot read history.
 
@@ -322,6 +331,8 @@ Every key accepted by `dutydeck settings bot set <app-id> key=value ...` is list
 | `listening` | Whether the bot connects to Lark and receives messages | `false` |
 | `mentionPolicy` | How the bot is woken in groups: `always` / `topic` / `never` / `ambient` | `topic` for new bots; `always` when a saved configuration lacks the key |
 | `defaultGroupParticipation` | Default participation when not mentioned in a group: `off` / `observe` / `selective` / `eager` | `off` |
+| `externalGroupAccess` | Whether to respond in external groups (groups with members of another tenant): `deny` / `allow`; a group can override it | `deny` |
+| `groupRules` | Group name rules (JSON array): participation, instructions, hourly limits and scenario packs for groups matched by name | Empty |
 | `p2pMode` | Direct-message routing: `chat` uses one session for the whole DM, `thread` opens a topic per top-level message | `chat` |
 | `groupReplyMode` | Reply mode in ordinary groups: `chat` / `shared` / `new-topic` / `chat-topic`; `auto` clears the override | Automatic routing |
 | `idleCompactEnabled` | Compact the context after a session has been idle | `true` (not among the Web new-bot form defaults; the server fills it in) |

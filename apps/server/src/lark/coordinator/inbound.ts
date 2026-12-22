@@ -2,6 +2,7 @@ import { answerSideQuestion } from './side-question.js';
 import { isSideMessage, sideQuestionText, sideReplyPrefix } from '../inbox/side-question.js';
 import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
+import { externalGroupDeniedReason, externalNoticeKey } from '../../bots/group-facts.js';
 import type { ButtonResult, ButtonSource } from '../handlers/button-context.js';
 import { riskMessageId, type LarkRiskApprovals } from './risk-approvals.js';
 import { annotateDisposition, type Disposition } from '../inbox/disposition.js';
@@ -175,6 +176,22 @@ export class LarkCoordinatorInbound {
       idempotencyKey: `input_denied_${event.messageId}`.slice(0, 50)
     }, this.state.log).catch(error => this.state.log.warn({ error, messageId: event.messageId }, '发送未执行回执失败'));
     if (inbox) await this.parts.core.inbox.update(inbox, { state: 'failed', error: reason });
+  }
+
+  private async externalDenied(config: StoredLarkConfig, event: Pick<LarkMessageEvent, 'chatId' | 'chatType' | 'senderTenantKey' | 'tenantKey'>, waitMs?: number) {
+    if (event.chatType === 'p2p') return false;
+    return (await this.state.groupManager?.externalStatus(config, event.chatId, { actor: event, ...(waitMs === undefined ? {} : { waitMs }) }))?.denied ?? false;
+  }
+
+  /** 外部群里有人 @ 时说明一次为什么不响应；同一个群一天最多一次，记录落库，重启后也不重复。 */
+  private async explainExternalGroup(event: LarkMessageEvent, config: StoredLarkConfig) {
+    const { store } = this.state.workflowOptions;
+    try {
+      const key = externalNoticeKey(config.appId, event.chatId);
+      const last = await store.get(key);
+      if (last && Date.now() - Date.parse(last) < 24 * 3_600_000 || !await store.compareAndSet?.(key, last, new Date().toISOString())) return;
+      await this.state.service.replyText({ messageId: larkMessageAnchor(event), ...(event.threadId ? { replyInThread: true } : {}), text: externalGroupDeniedReason, idempotencyKey: `external_${event.messageId}`.slice(0, 50) });
+    } catch (error) { this.state.log.warn({ error, chatId: event.chatId, messageId: event.messageId }, '说明外部群不响应失败'); }
   }
 
   /** Confirmation checks the clicker's current task permissions, never the original sender's. */
@@ -394,6 +411,13 @@ export class LarkCoordinatorInbound {
     const mentionsBot = this.state.botOpenId ? event.mentions.some(mention => mention.openId === this.state.botOpenId) : event.mentions.some(mention => mention.mentionedType === 'bot');
     if (this.state.stopped) return;
     const botSender = isBotSenderType(event.senderType);
+    // 外部群的消息在这里全部挡住：@、话题续聊、没 @ 的判定、场景包来源消息和重启恢复都走这个入口，之后不再观察、不再判定。
+    if (await this.externalDenied(config, event)) {
+      await note('access_denied', externalGroupDeniedReason);
+      if (mentionsBot && !botSender && !recovering) await this.explainExternalGroup(event, config);
+      if (persisted?.state === 'received') await this.parts.core.inbox.update(persisted, { state: 'failed', error: externalGroupDeniedReason });
+      return;
+    }
     let helpOnly = false;
     let recognizedCommand = false;
     let sideQuestion: string | undefined;
@@ -884,6 +908,14 @@ export class LarkCoordinatorInbound {
   }
 
   handleAction(value: unknown, operatorOpenId?: string, context?: ButtonSource): Promise<ButtonResult> {
-    return this.chatCommands.handleAction(value, operatorOpenId, context);
+    const appId = this.state.reconcileConfig?.appId;
+    if (!context?.chatId || !this.state.groupManager || !appId) return this.chatCommands.handleAction(value, operatorOpenId, context);
+    return this.externalActionDenied(appId, { ...context, chatId: context.chatId }).then(denied => denied
+      ? { type: 'warning' as const, content: externalGroupDeniedReason } : this.chatCommands.handleAction(value, operatorOpenId, context));
+  }
+  /** 回调要在 3 秒内答复，核对群信息只等 1 秒；没等到就用已知的结果，后台继续核对。 */
+  private async externalActionDenied(appId: string, { chatId, senderTenantKey, tenantKey }: ButtonSource & { chatId: string }) {
+    const config = await readLarkConfig(this.state.workflowOptions.store, appId);
+    return Boolean(config) && this.externalDenied(config!, { chatType: 'group', chatId, senderTenantKey, tenantKey }, 1_000);
   }
 }

@@ -89,7 +89,7 @@ async function harness(existing?: { directory: string; exit: Promise<ChildExit> 
   const coordinators: LarkMessageCoordinator[] = [];
   const createCoordinator = (options: { groupManager?: any; executionPolicy?: any; participation?: any } = {}) => {
     const coordinator = new LarkMessageCoordinator(runtime as any, service as any, log, Math.random, 'ou_bot', undefined, repositories.channelMappings,
-      async () => 'group', options.executionPolicy, options.groupManager ? { recordRun: vi.fn(async () => {}), ...options.groupManager } : undefined, { store: repositories.config, participation: options.participation });
+      async () => 'group', options.executionPolicy, options.groupManager ? { externalStatus: async () => ({ state: 'internal', denied: false }), recordRun: vi.fn(async () => {}), ...options.groupManager } : undefined, { store: repositories.config, participation: options.participation });
     coordinators.push(coordinator); return coordinator;
   };
   cleanups.push(async () => { coordinators.forEach(coordinator => coordinator.stop()); repositories.close(); await rm(directory, { recursive: true, force: true }); });
@@ -102,7 +102,7 @@ it('the registered SDK handler returns after SQLite receipt while slow permissio
   const h = await harness();
   let release!: () => void;
   const permission = new Promise<void>(resolve => { release = resolve; });
-  const groupManager = { resolved: vi.fn(async () => { await permission; return config; }), authorize: vi.fn(async () => undefined) };
+  const groupManager = { externalStatus: async () => ({ state: 'internal', denied: false }), resolved: vi.fn(async () => { await permission; return config; }), authorize: vi.fn(async () => undefined) };
   const fetcher = vi.fn(async (input: string | URL | Request) => {
     const url = String(input);
     const data = url.includes('/tenant_access_token/') ? { code: 0, tenant_access_token: 'synthetic', expire: 7200 }

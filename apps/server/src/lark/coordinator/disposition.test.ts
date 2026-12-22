@@ -10,6 +10,7 @@ it.each([
  const config = {appId:'cli_test',appSecret:'test',listening:true,mentionPolicy:'always',permissionMode:'ask',botLoopGuard:reason === 'bot_loop_guard',allowedUsers:[],allowedEmails:[],riskControlMode:'off'} as any;
  await repos.config.set('lark.bots',JSON.stringify([config]));
  const groupManager = reason === 'access_denied' || reason === 'group_unbound' ? {
+   externalStatus: async () => ({ state: 'internal', denied: false }),
    resolved: async () => { if (reason === 'group_unbound') throw Object.assign(new Error('未绑定'),{code:'LARK_GROUP_NOT_APPLIED'}); return config; },
    authorize: async () => ({allowed:false,code:'talk_required',reason:'没有权限'})
  } : undefined;

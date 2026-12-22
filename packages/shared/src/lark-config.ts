@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ExternalGroupAccess, LarkGroupRule } from './group-rules.js';
 import { agentWeightsSchema, type AgentWeight, type RiskControlMode } from './configuration-primitives.js';
 
 /** 飞书机器人配置的跨端契约：服务端存储形态、保存请求体与对外投影。 */
@@ -40,6 +41,11 @@ export interface StoredLarkConfig {
   mentionPolicy?: 'always' | 'topic' | 'never' | 'ambient';
   reactionTriggerEmoji?: string;
   defaultGroupParticipation?: 'off' | 'observe' | 'selective' | 'eager';
+  /** 外部群里是否响应，缺省 deny。单群可另设（LarkGroupOptions.externalAccess）。 */
+  externalGroupAccess?: ExternalGroupAccess;
+  /** 群名规则，按顺序取第一条命中的；外部群不套规则。 */
+  groupRules?: LarkGroupRule[];
+  groupRulesError?: string;
   /** Runtime-only resolved group context; never serialized in the Bot configuration. */
   managedGroup?: { bindingId: string; revision: number; principalId?: string };
   appId: string;
@@ -203,9 +209,11 @@ type LarkConfigClearableFields = 'groupReplyMode' | 'urgentThresholdMs' | 'urgen
  * groupReplyMode 传 null 恢复自动选择；urgentThresholdMs（≥ 60000）、urgentMaxPerHourPerChat（≥ 1 的整数）、
  * pinAfterMs（≥ 1000）、traceLimit、replyPolishTimeoutMs 传 null 清回模块默认。字符串字段归一化时 trim，空白串视为清除或未配置。
  */
-export interface SaveLarkConfigInput extends Partial<Omit<StoredLarkConfig, 'eventHandlers' | 'eventHandlersError' | 'cardActionForwarding' | 'cardActionForwardingError' | 'revision' | 'managedGroup' | 'webMobileReachable' | LarkConfigClearableFields>> {
+export interface SaveLarkConfigInput extends Partial<Omit<StoredLarkConfig, 'eventHandlers' | 'eventHandlersError' | 'cardActionForwarding' | 'cardActionForwardingError' | 'groupRules' | 'groupRulesError' | 'revision' | 'managedGroup' | 'webMobileReachable' | LarkConfigClearableFields>> {
   eventHandlers?: Array<Omit<LarkEventHandler, 'token'> & { token?: string }> | null;
   cardActionForwarding?: CardActionForwarding | null;
+  /** 整份替换；空数组或 null 清空。 */
+  groupRules?: LarkGroupRule[] | null;
   expectedRevision?: number;
   stage?: 'lark' | 'agent';
   originalAppId?: string;
@@ -241,6 +249,9 @@ export interface PublicLarkConfig {
   mentionPolicy?: StoredLarkConfig['mentionPolicy'];
   reactionTriggerEmoji?: StoredLarkConfig['reactionTriggerEmoji'];
   defaultGroupParticipation?: StoredLarkConfig['defaultGroupParticipation'];
+  externalGroupAccess: ExternalGroupAccess;
+  groupRules?: LarkGroupRule[];
+  groupRulesError?: string;
   configured: true;
   credentialUnavailable?: true;
   appId: string;

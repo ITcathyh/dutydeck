@@ -255,6 +255,7 @@ it('captures own-runs permission for the new requester and their work item in a 
   const owner = h.original.senderOpenId;
   const actor = 'ou_admin';
   const manager = { resolved: async (config: StoredLarkConfig) => ({ ...config, managedGroup: { bindingId: 'example', revision: 1 } }),
+    externalStatus: async () => ({ state: 'internal', denied: false }),
     recordRun: vi.fn(), authorize: vi.fn(async (_app, _chat, id, action, _session, options) =>
       ({ allowed: action !== 'high_risk.execute' || id === (options?.taskRequesterOpenId ?? owner) })) };
   Object.assign(h.coordinator.parts.state, { groupManager: manager });

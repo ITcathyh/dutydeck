@@ -1,5 +1,5 @@
 import { DECISION_WINDOW_LIMIT } from '@dutydeck/shared';
-import { deciderMetaOf, isDecisionGate, participationLevelLabels, participationLevelPhraseHint } from '@dutydeck/shared';
+import { groupRuleFieldLabels, type GroupRuleField, type GroupRuleValueSource, deciderMetaOf, isDecisionGate, participationLevelLabels, participationLevelPhraseHint } from '@dutydeck/shared';
 import type { CollaborationScope, CollaborationSnapshot, CollaborationObservation, CollaborationDecision } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import { larkMemoryEnabled } from '../../memory/model.js';
@@ -10,6 +10,7 @@ import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.
 import { renderGroupTaskContext, TASK_CONTEXT_WINDOW, type GroupTaskContext, type GroupTaskContextRequest } from '../context/group-task-context.js';
 import { activeModes } from './scenario-admin.js';
 import { talkingBots } from './intents.js';
+import { plainRuleText } from '../../bots/group-rules.js';
 import type { GroupParticipationOptions } from './types.js';
 import { teamContextTimeoutMs } from './types.js';
 import type { LarkGroupParticipation } from './engine.js';
@@ -91,8 +92,28 @@ export class ParticipationReaders {
       ...(roleLine ? [roleLine] : []),
       [line, ...(active ? [`生效中的持续委托 ${active} 个`] : []), ...(settings.notificationsPaused ? ['主动通知已暂停'] : [])].join(' · '),
       ...(scopeLine ? [scopeLine] : []),
+      ...await this.scopeLines(scope),
       ...await this.dutyLines(scope, decisionsToday, config)
     ].join('\n\n');
+  }
+
+  /** /status 的外部群和群名规则两行：只在有需要说明的情况时出现。 */
+  private async scopeLines(scope: CollaborationScope): Promise<string[]> {
+    const status = await this.options.groupRules?.status(scope).catch(() => undefined);
+    if (!status) return [];
+    const lines: string[] = [];
+    if (status.external.state === 'unknown') lines.push('**外部群**：还没读到本群是不是外部群，暂按内部群处理，其他租户的人发消息会被拒绝。请管理员确认应用有「获取群组信息」权限');
+    if (status.external.state === 'external' && !status.external.denied) lines.push('**外部群**：本群有其他租户的成员，管理员已允许我在这里响应');
+    const { rule } = status;
+    if (rule) {
+      const title = (field: GroupRuleField) => field.startsWith('scenario:') ? this.calls.scenarios.pack(field.slice('scenario:'.length))?.title ?? field.slice('scenario:'.length) : groupRuleFieldLabels[field as keyof typeof groupRuleFieldLabels];
+      const named = (source: GroupRuleValueSource) => rule.fields.filter(item => item.source === source && !item.note).map(item => title(item.field)).join('、');
+      const notes = [...new Set(rule.fields.flatMap(item => item.note ? [item.note] : []))];
+      lines.push(rule.rule
+        ? [`**群名规则**：命中「${plainRuleText(rule.rule.name)}」`, ...(named('rule') ? [`来自规则：${named('rule')}`] : []), ...(named('group') ? [`本群自己设的：${named('group')}`] : []), ...notes].join('；')
+        : `**群名规则**：没有套用。${rule.reason ?? ''}`);
+    }
+    return lines;
   }
 
   /** /status 的分工行：接话人（多机器人群或已指定时）和每个有绑定的场景包。 */

@@ -1,6 +1,6 @@
 import type { SavePluginBinding } from '@dutydeck/shared';
 import type { AgentModelSettingsPatch } from '../models/agent-model-settings.js';
-import { botSettingCliFields, type ScalarSettingCliKind, collaborationParticipationModes, isRecord, supportsCodexProfiles, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
+import { botSettingCliFields, type ScalarSettingCliKind, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput } from '@dutydeck/shared';
 import type { CollaborationRouteOptions } from '../collaboration/routes.js';
 import type { GroupConfigPatch, ManagedGroup, ManagedGroupBot } from '../lark/groups/management.js';
 import type { SaveLarkConfigRequest } from '../lark/listener/routes.js';
@@ -23,6 +23,7 @@ export type SettingsAction =
   | 'channel-bot-list' | 'channel-bot-show' | 'channel-bot-set'
   | 'group-binding-list' | 'group-binding-show' | 'group-binding-add' | 'group-binding-set'
   | 'group-list' | 'group-show' | 'group-preview' | 'group-set' | 'group-members' | 'group-sync'
+  | 'group-rules' | 'group-rule-preview' | 'group-rule-confirm'
   | 'usage-show' | 'usage-set-cap' | 'usage-remove-cap'
   | 'approval-rule-list' | 'approval-rule-remove';
 
@@ -81,7 +82,7 @@ export const botFields = botSettingCliFields satisfies Record<BotField, FieldKin
 // 服务端在两个步骤都校验最终应用下的身份，stage 只选择设置流程。
 const larkStageFields = ['brand', 'allowedUserNames', 'allowedBotNames', 'allowedUsers', 'allowedEmails', 'allowedBots'];
 
-// 群设置分三处保存：群绑定、群协作、接话分工；一条 set 命令按键分发。
+// 群设置分四处保存：群绑定、群协作、接话分工、外部群与规则选择；一条 set 命令按键分发。
 const bindingFields = {
   state: ['staged', 'disabled', 'needs_review', 'archived'], oncall: 'boolean',
   agentOverride: 'override', workspaceOverride: 'override', modelOverride: 'override', reasoningOverride: 'override',
@@ -99,7 +100,8 @@ const collaborationFields = {
 type DutyPatch = Parameters<NonNullable<CollaborationRouteOptions['updateDuty']>>[1];
 // scenarios 的参数由服务端按场景包声明校验，这里只保证顶层键齐全。
 const dutyFields = { responder: ['self', 'null'], scenarios: 'json' } satisfies Record<Exclude<keyof DutyPatch, 'expectedRevision'>, FieldKind>;
-export const groupFields = { ...bindingFields, roleChanges: 'json', ...collaborationFields, ...dutyFields } satisfies Record<string, FieldKind>;
+const optionFields = { externalAccess: ['inherit', ...externalGroupAccessModes], ruleChoices: 'json' } satisfies Record<keyof UpdateLarkGroupOptions, FieldKind>;
+export const groupFields = { ...bindingFields, roleChanges: 'json', ...collaborationFields, ...dutyFields, ...optionFields } satisfies Record<string, FieldKind>;
 /** 旧的 alarm=<JSON>（平铺的告警订阅）保留一个版本，转成 scenarios.alarm；不列在键表里。 */
 const legacyDutyFields = { alarm: 'json' } satisfies Record<string, FieldKind>;
 const legacyAlarmParams = ['sources', 'levels', 'dedupeHours', 'maxPerHour'];
@@ -263,8 +265,13 @@ const collaborationPath = (appId: string, chatId: string) => `/api/lark/groups/$
 async function showGroup(request: Request, chatId: string, appId?: string) {
   const { group, bot } = await findGroup(request, chatId, appId);
   // scenarios 是对本机器人适用的场景包：参数说明、本群绑定、是否过期。旧版实例不返回。
-  const overview = await request('GET', collaborationPath(bot.appId, chatId)) as { snapshot: { settings: unknown }; duty?: unknown; scenarios?: unknown[] };
-  return { group: { chatId: group.chatId, name: group.name }, bot, collaboration: { settings: overview.snapshot.settings, duty: overview.duty, scenarios: overview.scenarios } };
+  const overview = await (request('GET', collaborationPath(bot.appId, chatId)) as Promise<{ snapshot: { settings: unknown }; duty?: unknown; scenarios?: unknown[]; groupStatus?: GroupScopeStatus }>)
+    // 没有绑定的群没有协作设置可看；外部群默认不建绑定，仍要能看到它是不是外部群。
+    .catch(error => { if (bot.binding || !(error instanceof SettingsCliError) || error.code !== 'COLLABORATION_FORBIDDEN') throw error; });
+  // groupStatus：是不是外部群、命中哪条群名规则、每一项的值取自本群、规则还是机器人。
+  const groupStatus = overview?.groupStatus ?? (bot.external && { external: bot.external, ...(bot.rule ? { rule: bot.rule } : {}) });
+  return { group: { chatId: group.chatId, name: group.name }, bot, ...(groupStatus ? { groupStatus } : {}),
+    ...(overview ? { collaboration: { settings: overview.snapshot.settings, duty: overview.duty, scenarios: overview.scenarios } } : {}) };
 }
 
 async function setGroup(request: Request, input: SettingsCliInput) {
@@ -274,6 +281,7 @@ async function setGroup(request: Request, input: SettingsCliInput) {
   const { roleChanges, ...patch } = pick(values, { ...bindingFields, roleChanges: true });
   const settings = pick(values, collaborationFields);
   const duty = pick(values, dutyFields);
+  const options = pick(values, optionFields);
   const warnings: string[] = [];
   if (Object.hasOwn(values, 'alarm')) {
     duty.scenarios = scenariosWithLegacyAlarm(duty.scenarios, values.alarm);
@@ -282,12 +290,18 @@ async function setGroup(request: Request, input: SettingsCliInput) {
   const { bot } = await findGroup(request, chatId, input.appId);
   const applied: string[] = [];
   try {
+    // 先放开或关闭外部群、先定用不用规则，再存其余设置。
+    if (Object.keys(options).length) {
+      await request('PATCH', `/api/lark/bots/${path(bot.appId)}/groups/${path(chatId)}/options`, options);
+      applied.push('options');
+    }
+    const collaborates = Object.keys(settings).length > 0 || Object.keys(duty).length > 0;
     // 群协作和接话要求群已有绑定；还没有时先按机器人默认值建一个，与在 dashboard 保存群配置相同。
-    if (Object.keys(patch).length || roleChanges !== undefined || !bot.binding) {
+    if (Object.keys(patch).length || roleChanges !== undefined || !bot.binding && collaborates) {
       await request('PUT', `/api/lark/bots/${path(bot.appId)}/groups/${path(chatId)}`, { expectedRevision: bot.binding?.revision ?? 0, patch, ...(roleChanges !== undefined ? { roleChanges } : {}) });
       applied.push('binding');
     }
-    if (Object.keys(settings).length || Object.keys(duty).length) {
+    if (collaborates) {
       const base = collaborationPath(bot.appId, chatId);
       const overview = await request('GET', base) as { snapshot: { settings: { revision: number } }; duty?: { revision: number } };
       if (Object.keys(settings).length) {
@@ -464,6 +478,14 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       return request('GET', `/api/lark/bots/${path(bot.appId)}/groups/${path(chatId)}/members${input.pageToken ? `?pageToken=${path(input.pageToken)}` : ''}`);
     }
     case 'group-sync': return request('POST', `/api/lark/bots/${path(required(input.appId, 'App ID'))}/sync-groups`, {});
+    case 'group-rules': {
+      const bot = await findBot(request, required(input.appId, 'App ID'));
+      // confirmation 是负责人确认到哪一步，matched 是此刻实际由这条规则管的群。
+      const { rules, scenarios } = await request('GET', `/api/lark/bots/${path(bot.appId)}/group-rules`) as GroupRulesOverview;
+      return { externalGroupAccess: bot.externalGroupAccess ?? 'deny', rules: (bot.groupRules as LarkGroupRule[] | undefined ?? []).map(rule => ({ ...rule, ...rules.find(item => item.id === rule.id) })), scenarios };
+    }
+    case 'group-rule-preview': return request('POST', `/api/lark/bots/${path(required(input.appId, 'App ID'))}/group-rules/preview`, { match: required(input.pattern, 'Pattern') });
+    case 'group-rule-confirm': return request('POST', `/api/lark/bots/${path(required(input.appId, 'App ID'))}/group-rules/${path(required(input.ruleId, 'Rule ID'))}/confirmation`, {});
     case 'usage-show': return request('GET', '/api/usage/summary');
     case 'usage-set-cap': {
       const monthlyCostUsd = Number(input.amount);

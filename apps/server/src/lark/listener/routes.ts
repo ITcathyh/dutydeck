@@ -10,7 +10,7 @@ import { registerLarkAppCreationRoutes } from '../open-platform/app-creation-rou
 import type { RelayAskBroker } from '@dutydeck/relay';
 import { registerLarkGroupManagementRoutes, type LarkGroupManager } from '../groups/management.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { type LarkHookDraft, agentWeightsSchema, larkHookDraftSchema, validateHighRiskPattern, type AgentRepository, type ChannelMappingRepository, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
+import { type LarkHookDraft, agentWeightsSchema, larkGroupRulesSchema, larkHookDraftSchema, validateHighRiskPattern, type AgentRepository, type ChannelMappingRepository, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkCardService, LarkServiceError, type LarkBotConfigInput, type LarkCardService, type LarkSendInput, type LarkUpdateInput } from '../api/client.js';
 import { larkConfigurationStatus } from '../api/env-config.js';
@@ -187,6 +187,9 @@ export function createLarkRouteServices(log: FastifyInstance['log'], options: La
         if (!hook.supported || !hook.installed || !hook.writable || hook.nativeReady === false) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', `${agentId}: ${hook.reason ?? '请先为当前工作区的默认、兜底和分流 Agent 配置拦截 Hook，再保存强制风控设置。'}`, 409);
       }
     }
+    // 场景包是否存在、参数对不对要问已加载的插件；结构由 saveLarkConfig 校验。
+    const rules = larkGroupRulesSchema.safeParse(input.groupRules ?? []);
+    if (rules.success && appId) options.participation?.groupRules?.validate({ appId, workspace: input.workspace === undefined ? existing?.workspace : input.workspace.trim() || undefined }, rules.data);
     return persistBotConfig(input);
   }
 
@@ -385,6 +388,25 @@ export async function registerLarkRoutes(app: FastifyInstance, options: LarkRout
       return larkError(reply, error);
     }
   });
+  const groupRules = () => {
+    if (!options.participation?.groupRules) throw new LarkServiceError('LARK_GROUP_RULES_UNAVAILABLE', '当前服务不能管理群名规则。', 503);
+    return options.participation.groupRules;
+  };
+  app.get<{ Params: { appId: string } }>('/api/lark/bots/:appId/group-rules', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return groupRules().overview(request.params.appId);
+  });
+  // 按姓名找规则负责人，和成员名单一样从机器人所在的群里找；重名或找不到时报错，不猜。
+  app.post<{ Params: { appId: string }; Body: { name?: unknown } }>('/api/lark/bots/:appId/group-rules/owner', async request => {
+    const name = typeof request.body?.name === 'string' ? request.body.name.trim() : '';
+    if (!name) throw new LarkServiceError('INVALID_INPUT', '请填写负责人姓名。', 400);
+    const config = await readLarkConfig(options.config, request.params.appId);
+    if (!config) throw new LarkServiceError('LARK_BOT_NOT_FOUND', '此机器人已被删除。', 404);
+    const [owner] = await createLarkCardService(env, fetcher, config).resolveChatUsersByNames([name]);
+    return { owner };
+  });
+  app.post<{ Params: { appId: string; ruleId: string } }>('/api/lark/bots/:appId/group-rules/:ruleId/confirmation', async request =>
+    ({ confirmation: await groupRules().resend(request.params.appId, request.params.ruleId) }));
   app.put<{ Body: SaveLarkConfigRequest }>('/api/lark/config', async (request, reply) => {
     try {
       return await saveBotConfig(request.body ?? {});

@@ -1,4 +1,4 @@
-import { type ParticipationLevel, participationLevelBehaviors, participationLevelLabels, participationLevels } from '@dutydeck/shared';
+import { type ParticipationLevel, participationLevelBehaviors, participationLevelFields, participationLevelLabels, participationLevels } from '@dutydeck/shared';
 import type { useGroupSave } from '../useGroupSave';
 import type { useParticipationLevel } from '../useParticipationLevel';
 import { mentionPolicyLabels, replyModeLabels } from '../group-draft';
@@ -17,7 +17,7 @@ export function TriggerSection({ currentDraft, updateDraft, botConfig, activeBot
   level: ReturnType<typeof useParticipationLevel>;
 }) {
   const { editingAppId, isDirty } = save;
-  const { groupSettings, botDefaultLevel, groupLevelValue, levelMutation } = level;
+  const { groupSettings, inherited, groupLevelValue, levelMutation } = level;
   return (
     <div className="space-y-4 border-t border-subtle pt-4">
       <h4 className="text-body font-semibold text-primary">触发与回复</h4>
@@ -31,15 +31,15 @@ export function TriggerSection({ currentDraft, updateDraft, botConfig, activeBot
           disabled={!groupSettings || isDirty || levelMutation.isPending}
           onChange={e => {
             if (!editingAppId || !activeChatId || !groupSettings) return;
-            levelMutation.mutate({ appId: editingAppId, chatId: activeChatId, groupKey: activeGroupKey, level: e.target.value as ParticipationLevel | 'inherit', binding: activeBotEntry.binding, settings: groupSettings });
+            levelMutation.mutate({ appId: editingAppId, chatId: activeChatId, groupKey: activeGroupKey, ...(inherited.ruleName ? { ruleName: inherited.ruleName } : {}), level: e.target.value as ParticipationLevel | 'inherit', binding: activeBotEntry.binding, settings: groupSettings });
           }}
         >
           {!groupSettings && <option value="">读取中…</option>}
-          <option value="inherit">跟随 Bot 默认（{participationLevelLabels[botDefaultLevel]}）</option>
+          <option value="inherit">{inherited.ruleName ? `跟随群名规则「${inherited.ruleName}」` : '跟随 Bot 默认'}（{participationLevelLabels[inherited.level]}）</option>
           {participationLevels.map(level => <option key={level} value={level}>{participationLevelLabels[level]}</option>)}
         </Select>
         <p className="mt-1 text-meta text-subtle">
-          {groupLevelValue && groupLevelValue !== 'inherit' ? `${participationLevelBehaviors[groupLevelValue]}。` : groupLevelValue === 'inherit' ? `${participationLevelBehaviors[botDefaultLevel]}。` : ''}
+          {groupLevelValue && groupLevelValue !== 'inherit' ? `${participationLevelBehaviors[groupLevelValue]}。` : groupLevelValue === 'inherit' ? `${participationLevelBehaviors[inherited.level]}。` : ''}
           {isDirty ? '先保存或放弃本群的其他修改，再切换接话方式。' : '选择后立即生效，同时改写本群的唤醒方式和参与模式。'}
         </p>
       </div>
@@ -72,7 +72,7 @@ export function TriggerSection({ currentDraft, updateDraft, botConfig, activeBot
             {Object.entries(mentionPolicyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select>
           <p className="mt-1 text-meta text-subtle">
-            当前生效：{mentionPolicyLabels[activeBotEntry.effective?.routing.mentionPolicy.value ?? ''] ?? '按现有默认行为'}
+            当前生效：{mentionPolicyLabels[(groupLevelValue === 'inherit' && inherited.ruleName ? participationLevelFields(inherited.level).mentionPolicy : activeBotEntry.effective?.routing.mentionPolicy.value) ?? ''] ?? '按现有默认行为'}
           </p>
         </div>
       </div>

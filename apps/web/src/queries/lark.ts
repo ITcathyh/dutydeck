@@ -15,6 +15,18 @@ export const managementGroupsQuery = () => queryOptions({
   staleTime: 15_000
 });
 
+export const groupRulesQuery = (appId: string) => queryOptions({
+  queryKey: queryKeys.groupRules(appId),
+  queryFn: () => api.groupRules(appId),
+  staleTime: 15_000
+});
+
+export const groupRulePreviewQuery = (appId: string, match: string) => queryOptions({
+  queryKey: queryKeys.groupRulePreview(appId, match),
+  queryFn: () => api.previewGroupRule(appId, match),
+  staleTime: 15_000
+});
+
 export const groupMembersQuery = (appId: string | undefined, chatId: string | undefined) => queryOptions({
   queryKey: queryKeys.groupMembers(appId, chatId),
   queryFn: async () => {

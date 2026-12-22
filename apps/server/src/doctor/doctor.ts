@@ -49,6 +49,7 @@ import {
   AUTH_TOKEN_CONFIG_KEY,
   DOCTOR_CONFIG_KEYS,
   DOCTOR_CONFIG_PREFIXES,
+  checkLarkExternalGroups,
   TERMINAL_BACKEND_CONFIG_KEY,
   checkAccessPosture,
   checkAccessToken,
@@ -424,6 +425,8 @@ export async function runDoctor(
     ...(status.unregisteredForeground ? { unregisteredForeground: true } : {}),
     now: new Date()
   }));
+  const externalGroups = databaseUnreadable ? undefined : checkLarkExternalGroups(probe.values?.[larkBotsConfigKey], probe.values ?? {});
+  if (externalGroups) checks.push(externalGroups);
   checks.push(checkLarkMemory(
     databaseUnreadable ? { unavailable: true } : { ...(probe.values?.[larkBotsConfigKey] ? { raw: probe.values[larkBotsConfigKey] } : {}), ...(probe.values ? { values: probe.values } : {}) },
     new Date()

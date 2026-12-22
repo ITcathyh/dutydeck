@@ -107,6 +107,21 @@ async function fixture(options: { realAcp?: boolean; scenarios?: ScenarioRegistr
 }
 
 describe('scheduled delegation validity', () => {
+  it('does not run or deliver a delegation once the group turns external, and resumes after an administrator allows it', async () => {
+    const f = await fixture();
+    await f.create();
+    f.client.listChats.mockResolvedValue({ items: [{ chatId: scope.chatId, name: '文档协作', external: true }], hasMore: false });
+    await f.groups.sync(scope.appId);
+    expect(await f.collaboration.authorize(scope, 'ou_alice', 'execute')).toBe(false);
+    expect(await f.collaboration.authorize(scope, 'ou_alice', 'deliver')).toBe(false);
+    f.advance(); await f.collaboration.scheduler.tick();
+    expect(f.calls).toHaveLength(0);
+    expect(f.client.send).not.toHaveBeenCalled();
+    await f.groups.updateOptions(scope.appId, scope.chatId, { externalAccess: 'allow' });
+    f.advance(); await f.collaboration.scheduler.tick();
+    await eventually(async () => f.calls.length === 1);
+  });
+
   it('skips a due mandate cancelled before the scheduler claims it', async () => {
     const f = await fixture();
     const { mandate } = await f.create();

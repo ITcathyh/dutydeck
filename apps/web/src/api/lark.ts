@@ -2,15 +2,20 @@ import type { LegacyOptionalBotSetting } from '@dutydeck/shared';
 import type {
   BotPromptVersion,
   GroupBinding,
+  GroupRuleOverview,
+  GroupRulePreview,
+  GroupRulesOverview,
   LarkAppCreationJob,
   LarkAppSetupStatus,
   LarkHookDraft,
   LarkHookStatus,
+  LarkGroupOptions,
   ManagedGroup,
   ManagedGroupBot,
   PublicLarkConfig,
   PublicLarkConfigCollection,
-  SaveLarkConfigInput
+  SaveLarkConfigInput,
+  UpdateLarkGroupOptions
 } from '@dutydeck/shared';
 import { json, send } from './client';
 
@@ -88,6 +93,11 @@ export const larkRequests = {
   retryLarkAppCreation: (jobId: string, forceLogin = false) => send<LarkAppCreationJob>('POST', `/api/lark/apps/create/${encodeURIComponent(jobId)}/retry`, { forceLogin }),
   inspectLarkBot: (body: { appId: string; appSecret: string }) => send<{ appName: string; openId: string; avatarUrl?: string; activateStatus?: number }>('POST', '/api/lark/bot/inspect', body),
   saveLarkConfig: (body: SaveLarkConfigBody) => send<LarkConfig>('PUT', '/api/lark/config', body),
+  groupRules: (appId: string) => json<GroupRulesOverview>(`/api/lark/bots/${encodeURIComponent(appId)}/group-rules`, { cache: 'no-store' }),
+  previewGroupRule: (appId: string, match: string) => send<GroupRulePreview>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/preview`, { match }),
+  findGroupRuleOwner: (appId: string, name: string) => send<{ owner: { openId: string; name: string } }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/owner`, { name }),
+  resendGroupRuleConfirmation: (appId: string, ruleId: string) => send<{ confirmation: GroupRuleOverview['confirmation'] }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/group-rules/${encodeURIComponent(ruleId)}/confirmation`, {}),
+  updateGroupOptions: (appId: string, chatId: string, body: UpdateLarkGroupOptions) => send<{ options: LarkGroupOptions }>('PATCH', `/api/lark/bots/${encodeURIComponent(appId)}/groups/${encodeURIComponent(chatId)}/options`, body),
   deleteLarkConfig: (appId: string) => json<LarkConfig>(`/api/lark/config/${encodeURIComponent(appId)}`, { method: 'DELETE' }),
   managementGroups: () => json<{ groups: ManagedGroup[] }>('/api/lark/management/groups', { cache: 'no-store' }),
   syncGroups: (appId: string) => send<{ groups: ManagedGroup[]; error?: string }>('POST', `/api/lark/bots/${encodeURIComponent(appId)}/sync-groups`, {}),

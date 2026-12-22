@@ -136,6 +136,7 @@ export async function composeHttp({ config, env, repos, options, log, channel, l
       confirmMandate: (scope, actorId, body, origin) => collaboration.mandateCards.request(scope, actorId, body, origin),
       confirmMandateUpdate: (scope, actorId, id, body, origin) => collaboration.mandateCards.requestUpdate(scope, actorId, id, body, origin),
       updateDuty: (scope, patch, actorId) => collaboration.participation.updateDuty(scope, patch, actorId), scenarios: scope => collaboration.participation.scenarioOverview(scope),
+      groupStatus: async scope => collaboration.participation.groupRules?.status(scope),
       previewScenario: (scope, id, input) => collaboration.participation.previewScenario(scope, id, input) },
     system: { directoryRoots: async () => [...config.agents.map(agent => agent.cwd).filter((cwd): cwd is string => Boolean(cwd)), ...(await readLarkConfigs(repos.config)).map(bot => bot.workspace).filter((cwd): cwd is string => Boolean(cwd))] },
     lark: {

@@ -18,7 +18,7 @@ type Editing = { revision: number; base: Draft; value: Draft };
 const listItems = (text: string) => [...new Set(text.split(/[,，\n]+/).map(item => item.trim()).filter(Boolean))];
 
 /** integer 显示成数字，string_list、bot_list 用逗号分隔（bot_list 只显示 appId）。没有绑定时用包的默认值。 */
-function paramText(param: ScenarioParam, value: unknown): string {
+export function paramText(param: ScenarioParam, value: unknown): string {
   if (param.type === 'integer') return String(typeof value === 'number' ? value : param.default);
   const list = Array.isArray(value) ? value : param.type === 'string_list' ? param.default : [];
   return list.map(item => param.type === 'bot_list' ? (item as { appId: string }).appId : String(item)).join(', ');
@@ -48,7 +48,7 @@ function changedScenarioPacks(scenarios: CollaborationScenario[], saved: Draft, 
 }
 
 /** 输入框文字转成参数值；bot_list 的名字只用于展示，沿用已有绑定里的。取值范围由服务端按包的声明校验。 */
-function paramValue(param: ScenarioParam, text: string, current: unknown): unknown {
+export function paramValue(param: ScenarioParam, text: string, current: unknown): unknown {
   if (param.type === 'integer') return Number(text);
   if (param.type === 'string_list') return listItems(text);
   const names = new Map(Array.isArray(current) ? current.map((item: { appId: string; name?: string }) => [item.appId, item.name]) : []);

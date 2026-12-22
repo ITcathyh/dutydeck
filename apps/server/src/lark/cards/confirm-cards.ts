@@ -8,7 +8,7 @@
 
 import { jsonSha256 as digest } from '../../platform/hash.js';
 import type { CollaborationAction, CollaborationRepository, CollaborationScope, ScenarioPreview } from '@dutydeck/shared';
-import { buildLarkConfirmElements, parseLarkConfirmValue, type LarkCardElement } from '../../bots/card/card-actions.js';
+import { buildLarkConfirmElements, larkDirectConfirmPrefix, parseLarkConfirmValue, type LarkCardElement } from '../../bots/card/card-actions.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { buildLarkCard } from './layout.js';
 import type { LarkCardService, LarkReplyInput } from '../api/client.js';
@@ -21,6 +21,8 @@ export interface LarkConfirmRequest {
   scope: CollaborationScope;
   /** 发起人 open_id。 */
   requesterId: string;
+  /** 私聊发给这个人，不回复任何消息；scope.chatId 写 direct:<open_id>。 */
+  directTo?: string;
   /** 卡片回复到哪条消息下；同一条消息同一种类只发一张卡。 */
   replyTo: { messageId: string; threadId?: string };
   title: string;
@@ -39,6 +41,8 @@ export interface LarkConfirmHandler {
   /** 两个按钮都仅限发起人，过期时也先检查身份。 */
   requesterOnly?: boolean;
   successLabel?: string;
+  /** 过期后告诉操作人怎么重新来，缺省让他在群里重新说一次。 */
+  expiredHint?: string;
   /** 操作人能否确认；不能时返回给操作人看的原因。 */
   authorize(record: LarkConfirmRecord, operatorOpenId: string): Promise<true | string>;
   /** 执行变更，返回写回卡片的一句结果。 */
@@ -47,7 +51,7 @@ export interface LarkConfirmHandler {
 export interface LarkConfirmCardsOptions {
   repository: CollaborationRepository;
   readConfig(appId: string, chatId?: string): Promise<StoredLarkConfig | undefined>;
-  serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'reply' | 'update'>;
+  serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'reply' | 'update'> & Partial<Pick<LarkCardService, 'send'>>;
   now?: () => Date;
   /** 确认单有效期，默认 24 小时。 */
   ttlMs?: number;
@@ -93,7 +97,10 @@ export class LarkConfirmCards {
         state: 'running', readOnly: true, retryable: false, ...(config.adhdMode && input.kind === 'participation_act' ? { adhdMode: true } : {}), taskName: input.title, statusLabel: '待确认', awaitingHuman: true,
         elements: buildLarkConfirmElements({ confirmId: id, chatId: input.scope.chatId, body: input.summary, pending: true, ...(input.confirmLabel ? { confirmLabel: input.confirmLabel } : {}) }), idempotencyKey: id.slice(0, 50) };
       if (input.preview) cardInput.elements = previewElements(cardInput, await input.preview());
-      const card = await this.options.serviceFor(config).reply(cardInput);
+      const service = this.options.serviceFor(config);
+      if (input.directTo && !service.send) throw new Error('当前连接不能发送私聊卡片');
+      const { messageId: _messageId, replyInThread: _replyInThread, ...direct } = cardInput;
+      const card = input.directTo ? await service.send!({ ...direct, receiveId: input.directTo, receiveIdType: 'open_id' }) : await service.reply(cardInput);
       const saved = await repo.updateAction(input.scope, id, { expectedRevision: begun.action.revision, status: 'intent', receipt: card.messageId });
       return recordOf(saved);
     } catch (error) {
@@ -108,7 +115,8 @@ export class LarkConfirmCards {
     const parsed = parseLarkConfirmValue(value);
     if (!parsed) return undefined;
     const scope = { appId, chatId: parsed.chatId };
-    if (context.chatId && context.chatId !== parsed.chatId) return { type: 'warning', content: '这张确认卡已失效。' };
+    // 私聊卡的确认单不记私聊会话 id，由下面的卡片消息 id 和操作人核对。
+    if (context.chatId && context.chatId !== parsed.chatId && !parsed.chatId.startsWith(larkDirectConfirmPrefix)) return { type: 'warning', content: '这张确认卡已失效。' };
     const repo = this.options.repository;
     const action = await repo.getAction(scope, parsed.confirmId).catch(() => undefined);
     const record = action && recordOf(action);
@@ -121,7 +129,7 @@ export class LarkConfirmCards {
     if (handler.requesterOnly && operatorOpenId !== record.requesterId) return { type: 'warning', content: '只有发起人能操作这张确认卡。' };
     if (handler.requesterOnly && !record.cardMessageId) return { type: 'warning', content: '确认卡正在登记，请稍后重试。' };
     if (Date.parse(record.expiresAt) <= this.now().getTime()) {
-      await this.finish(action, record, 'suppressed', '已过期', `${record.summary}\n\n这张卡已过期，没有改动。需要的话请重新说一次。`);
+      await this.finish(action, record, 'suppressed', '已过期', `${record.summary}\n\n这张卡已过期，没有改动。${handler.expiredHint ?? '需要的话请重新说一次。'}`);
       return { type: 'warning', content: '这张确认卡已过期，没有改动。' };
     }
     if (parsed.decision === 'cancel') {

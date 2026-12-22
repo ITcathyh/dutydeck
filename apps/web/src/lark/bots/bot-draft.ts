@@ -1,5 +1,5 @@
 import { formatZhDateTime24h } from '../../lib/format-time';
-import { botSettingDescriptors as fields, resolveParticipation } from '@dutydeck/shared';
+import { botSettingDescriptors as fields, groupRuleStartsScenarios, resolveParticipation, type LarkGroupRule } from '@dutydeck/shared';
 import { draftFromBot } from './bot-settings-form';
 import type { Agent, LarkBotConfig } from '../../api';
 import type { BotDraft } from '../draft-store';
@@ -15,6 +15,8 @@ export function initialDraft(bot: LarkBotConfig): BotDraft {
     groupReplyMode: bot.groupReplyMode ?? '',
     mentionPolicy: resolveParticipation({ mentionPolicy: bot.mentionPolicy }).mentionPolicy,
     defaultGroupParticipation: bot.defaultGroupParticipation ?? fields.defaultGroupParticipation.default,
+    externalGroupAccess: bot.externalGroupAccess ?? fields.externalGroupAccess.default,
+    groupRules: bot.groupRules ?? [],
     roleTitle: bot.roleTitle ?? '',
     roleScope: bot.roleScope ?? '',
     adhdMode: bot.adhdMode ?? fields.adhdMode.default,
@@ -25,13 +27,26 @@ export function initialDraft(bot: LarkBotConfig): BotDraft {
   };
 }
 
+/** 规则还不能保存的原因；参数取值由服务端按场景包校验。 */
+export function groupRuleProblem(rule: LarkGroupRule): string | undefined {
+  if (!rule.name.trim()) return '请填写规则名称。';
+  if (!rule.match.trim()) return '请填写群名匹配。';
+  if (groupRuleStartsScenarios(rule) && !rule.owner) return '开了场景包的规则要指定负责人。';
+}
+export function groupRulesProblem(rules: LarkGroupRule[]): string | undefined {
+  const index = rules.findIndex(groupRuleProblem);
+  return index < 0 ? undefined : `第 ${index + 1} 条群名规则：${groupRuleProblem(rules[index]!)}`;
+}
+
+export const sameGroupRules = (left: LarkGroupRule[] | undefined, right: LarkGroupRule[]) => JSON.stringify(left ?? []) === JSON.stringify(right);
+
 export function hasDraftChanges(original: LarkBotConfig, draft: BotDraft): boolean {
   // baseRevision 不参与比较：它是元数据，不是用户改的字段。
   const base = initialDraft(original);
   const sortedIds = (ids: string[]) => [...ids].sort().join('\n');
-  if (sortedIds(base.workerAgentIds) !== sortedIds(draft.workerAgentIds)) return true;
+  if (sortedIds(base.workerAgentIds) !== sortedIds(draft.workerAgentIds) || !sameGroupRules(base.groupRules, draft.groupRules)) return true;
   return (Object.keys(base) as Array<keyof BotDraft>).some(
-    key => key !== 'baseRevision' && key !== 'workerAgentIds' && base[key] !== draft[key]
+    key => key !== 'baseRevision' && key !== 'workerAgentIds' && key !== 'groupRules' && base[key] !== draft[key]
   );
 }
 

@@ -132,6 +132,8 @@ export interface DirectRunDeps {
   dispatch?: (event: LarkMessageEvent, config: StoredLarkConfig) => Promise<void>;
   service: Pick<LarkCardService, 'replyText'> & Partial<Pick<LarkCardService, 'getMessage'>>;
   level(): Promise<ParticipationLevel>;
+  /** 绑定来自群名规则时，负责人此刻能不能在这个群起任务；不能时返回原因。单群确认过的绑定不查，照旧由入站授权判断。 */
+  requesterUnavailable?(requesterId: string): Promise<string | undefined>;
   log?: { warn(details: unknown, message: string): void };
 }
 export interface DirectRunInput {
@@ -163,7 +165,10 @@ export async function runDirectScenario(deps: DirectRunDeps, input: DirectRunInp
   // 参数按当前包解析，缺的取默认值，和匹配时（LarkScenarios.open）同一口径；不合法时按没开处理。
   const resolved = resolveScenarioParams(pack, stored.params);
   if (resolved.issues.length) return;
-  const binding = { ...stored, params: resolved.params };
+  // 规则的负责人不一定在每个群里：起不了任务就按缺确认人记一条，不先在群里回开场白再报没权限。
+  const unavailable = stored.rule && stored.requesterId ? await deps.requesterUnavailable?.(stored.requesterId) : undefined;
+  const { requesterId, ...confirmed } = stored;
+  const binding = { ...confirmed, ...(requesterId && !unavailable ? { requesterId } : {}), params: resolved.params };
   const now = deps.now();
   // 去重和每小时上限只看本包窗口内起了任务的记录，单独查，不和群里其他判定记录抢条数。正常配额下读得全，截断时按 window_incomplete 跳过。
   const limits = scenarioDirectLimits(pack, binding.params);
@@ -179,7 +184,7 @@ export async function runDirectScenario(deps: DirectRunDeps, input: DirectRunInp
   const record: ScenarioRecordSnapshot = { packId: pack.id, version: pack.version, digest: entry.digest, outcome, dedupeKey: decided.dedupeKey, sourceAppId: decided.sourceAppId,
     window: { truncated: window.truncated, ...(window.oldestReadAt ? { oldestReadAt: window.oldestReadAt } : {}) } };
   await repo.recordDecision({ id, scope, contextRevision: 0, policyVersion: scenarioPolicyVersion(pack.id, pack.version), action: started ? 'act' : 'silent',
-    reason: input.abstained ? `${directReason(pack, outcome)}：${input.abstained}`.slice(0, 2000) : directReason(pack, outcome),
+    reason: input.abstained ? `${directReason(pack, outcome)}：${input.abstained}`.slice(0, 2000) : outcome === 'no_requester' && unavailable ? unavailable : directReason(pack, outcome),
     evidenceIds: [], status: started ? 'candidate' : 'suppressed', createdAt: now.toISOString(),
     inputSnapshot: { gate: SCENARIO_RECORD, scenario: record, [DECIDER_META_KEY]: meta } });
   if (!started) return;

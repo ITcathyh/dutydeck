@@ -774,7 +774,7 @@ describe('恢复和分身确认卡不跨会话执行', () => {
     await h.coordinator.handle(event('om_new', '/new'), h.config);
     const current = await h.current(event('om_next', '当前任务'));
     const authorize = vi.fn(async (_app: string, _chat: string, actor: string, action: string) => ({ allowed: action !== 'run.resume' || actor === 'ou_alice' }));
-    Object.assign(h.coordinator.parts.state, { groupManager: { resolved: async (config: any) => ({ ...config, managedGroup: { bindingId: 'binding', revision: 1 } }), authorize } });
+    Object.assign(h.coordinator.parts.state, { groupManager: { externalStatus: async () => ({ state: 'internal', denied: false }), resolved: async (config: any) => ({ ...config, managedGroup: { bindingId: 'binding', revision: 1 } }), authorize } });
     await h.coordinator.agentCommand({ ...current, command: `/resume ${old.sessionId}` });
     const card = h.repliesTo('om_next').find(input => input.taskName === '待确认的操作')!;
     const cardId = [...h.cards].find(([, value]) => value === card)![0];
@@ -821,6 +821,7 @@ async function settingsHarness(managed = false) {
   save = persist;
   const turn = await h.current();
   if (managed) Object.assign(h.coordinator.parts.state, { groupManager: {
+    externalStatus: async () => ({ state: 'internal', denied: false }),
     resolved: async (config: any) => ({ ...config, defaultAgentId: 'group-agent', defaultModel: 'group-model', notifyMentionDone: false }),
     authorize: async (_app: string, _chat: string, operator: string, action: string) => ({ allowed: action !== 'channel_bot.update' || operator === 'ou_alice' })
   } });

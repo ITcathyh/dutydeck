@@ -1046,6 +1046,25 @@ describe('GroupManagement 保存期间切换对象与继续编辑', () => {
       expect(saveBinding.mock.invocationCallOrder[0]).toBeLessThan(updateSettings.mock.invocationCallOrder[0]!);
     });
 
+    it('命中的群名规则给了接话方式时，「跟随」写明跟的是规则；选了不用规则就跟随机器人', async () => {
+      vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: mockGroups });
+      stubBaseQueries();
+      const { bots } = await api.larkConfig();
+      vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, listeningDisabled: false, bots: bots.map(bot => ({ ...bot, groupRules: [{ id: 'duty', name: '值班群', match: '*', enabled: true, participation: 'selective' as const }] })) });
+      const status = (choice?: 'own') => ({ external: { state: 'internal' as const, denied: false }, rule: { rule: { id: 'duty', name: '值班群' },
+        fields: [{ field: 'participation' as const, source: choice ? 'bot' as const : 'rule' as const, inRule: true as const, ...(choice ? { choice } : {}) }] } });
+      const read = vi.spyOn(collaborationApi, 'getOverview').mockResolvedValue({ ...overview('selective', true), groupStatus: status() });
+      const ui = () => renderWithClient(<GroupManagement selectedChatId="oc_chat_1" selectedAppId="cli_dev" onSelectGroup={() => {}} onNavigateToBot={() => {}} agents={mockAgents} />);
+      const view = ui();
+      expect(await screen.findByRole('option', { name: '跟随群名规则「值班群」（按需）' })).toBeTruthy();
+      expect((screen.getByRole('combobox', { name: '接话方式' }) as HTMLSelectElement).value).toBe('inherit');
+      view.unmount();
+      read.mockResolvedValue({ ...overview('off', true), groupStatus: status('own') });
+      ui();
+      await waitFor(() => expect((screen.getByRole('combobox', { name: '接话方式' }) as HTMLSelectElement).value).toBe('inherit'));
+      expect(screen.getByRole('option', { name: '跟随 Bot 默认（只在 @ 时）' })).toBeTruthy();
+    });
+
     it('本群还有没保存的修改时先不让切换', async () => {
       const user = userEvent.setup();
       stubBaseQueries();
