@@ -37,7 +37,7 @@ export function BotAdminsSection({ activeBot, botGroups }: { activeBot: LarkBotC
     onSettled: settle
   });
   const admins = data?.admins ?? [];
-  const known = new Map([...activeBot.allowedUsers, ...activeBot.highRiskAllowedUsers, ...(members.data?.members ?? [])].map(person => [person.openId, person.name || person.openId]));
+  const known = new Map([...(activeBot.allowedUsers ?? []), ...(activeBot.highRiskAllowedUsers ?? []), ...(members.data?.members ?? [])].map(person => [person.openId, person.name || person.openId]));
   for (const admin of admins) if (admin.openId) known.delete(admin.openId);
 
   return (
