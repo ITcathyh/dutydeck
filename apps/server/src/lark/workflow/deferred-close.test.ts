@@ -66,7 +66,8 @@ it('expires a delivered durable confirmation by timer at its deadline instead of
   expect(h.update).toHaveBeenCalledOnce();
   expect(h.update.mock.calls[0]![0]).toMatchObject({ statusLabel: '已过期', elements: [
     { tag: 'markdown', content: '继续吗？' },
-    { tag: 'markdown', content: expect.stringContaining('在原对话 @机器人发一条新消息') }
+    { tag: 'markdown', content: expect.stringContaining('在原对话 @机器人发一条新消息') },
+    { tag: 'button', text: { content: '重新发起' } }
   ] });
   expect(h.seed).not.toHaveBeenCalled();
 });

@@ -17,8 +17,11 @@ export const truncate = (value: unknown, limit: number) => {
   return `${characters.slice(0, limit).join('').trimEnd()}\n…（内容过长，已截断）`;
 };
 
+/** 工具步骤里的命令：脱敏，再去掉只对 Agent 有用的本轮参数（脱敏后是 `agent --turn [REDACTED]`）。 */
+export const redactToolText = (text: string) => redactTraceText(text).replace(/\bagent --turn(?:=|\s+)\[REDACTED\]\s+/g, 'agent ');
+
 export const redactTraceValue = (value: unknown, seen = new WeakSet<object>(), depth = 0): unknown => {
-  if (typeof value === 'string') return redactTraceText(value);
+  if (typeof value === 'string') return redactToolText(value);
   if (!value || typeof value !== 'object') return value;
   if (depth >= 12) return '[REDACTED: nested value]';
   if (seen.has(value)) return '[REDACTED: circular value]';

@@ -9,7 +9,7 @@ import { larkQuietSettledNote, larkStaleSettledNote } from './task-recovery.js';
 import { timeLoop, type ChannelMapping, type ChannelMappingRepository, type TaskRecord } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import { larkPendingVerificationKey, parseLarkPendingVerifications } from './auto-verification.js';
-import { isLarkLauncherVersionChanged } from '../cards/alerts.js';
+import { isLarkLauncherVersionChanged, isLarkRetryFutile } from '../cards/alerts.js';
 import { performLarkCardReconcile } from '../delivery/reconciler.js';
 import { type LarkCardActionState } from '../../bots/card/card-actions.js';
 import { planTaskOf } from '../../tasks/plan-mode.js';
@@ -40,7 +40,7 @@ export class LarkCardReconciliation {
     private readonly calls:
       & Pick<LarkTurnRelaunch, 'relaunchReady'>
       & Pick<LarkTurnContinuation, 'redispatchInterruptedTurn' | 'staleTurn' | 'continueCause'>
-      & Pick<LarkUnknownTaskRecovery, 'notifyUnknownTask'>
+      & Pick<LarkUnknownTaskRecovery, 'notifyUnknownTask' | 'blockingTurn'>
       & Pick<LarkCoordinatorRecovery, 'performReconcile'>
       & { quotaResume(): LarkQuotaResume; suggestions(): LarkSuggestions }
   ) {}
@@ -114,6 +114,7 @@ export class LarkCardReconciliation {
         return raw && (JSON.parse(raw) as { stale?: boolean }).stale ? larkStaleSettledNote : undefined;
       },
       ...(this.state.workflowOptions.loginLinks ? { detailLogin: true } : {}),
+      blockingTurn: sessionId => this.calls.blockingTurn(config, sessionId),
       unknownTaskNotice: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig, beforeSend) => this.calls.notifyUnknownTask(config, mapping, saved, runtimeTask, effective, beforeSend),
       // 呈现开关可以按群覆盖，对账必须按记录所属会话解析后再决定怎么补发，
       // 否则重启后群里的静默/只贴表情配置全部失效。解析失败退回 Bot 级配置。
@@ -134,9 +135,9 @@ export class LarkCardReconciliation {
         const restored = this.parts.cards.restoredCardTask(effective, mapping, saved);
         const verification = await this.parts.cards.verificationView(restored, effective, saved.state as LarkCardActionState);
         const events = saved.state === 'failed' ? resultEvents : [];
-        // 旧对话启动器版本变化在旧会话重试必败：重启重建的任务没有内存里的 retryable 标记，
+        // 旧对话启动器版本变化、找不到原对话等在旧会话重试必败：重启重建的任务没有内存里的 retryable 标记，
         // 按同一错误事件补上，补发的结果卡才不带「重试」。
-        if (isLarkLauncherVersionChanged(events)) restored.retryable = false;
+        if (isLarkRetryFutile(events)) restored.retryable = false;
         const cause = await this.calls.continueCause(config.appId, mapping.externalId, saved.turn ?? 0, saved.scope_id, saved.state, events);
         // 先登记再取按钮：capabilities 读的就是这条登记。
         const quota = saved.state === 'failed' ? await this.calls.quotaResume().resultElements(restored, effective, events) : [];

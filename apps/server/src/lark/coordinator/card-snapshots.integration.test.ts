@@ -535,7 +535,7 @@ describe('飞书卡片快照（入站事件驱动真实链路）', () => {
     const task = h.say('请检查配置是否可读');
     const safe = (cardId: string) => {
       const card = h.textOf(cardId);
-      expect(card).toContain('执行所需的文件或目录权限不足（EACCES）');
+      expect(card).toContain('Agent 没有权限访问需要的文件或目录');
       expect(card).not.toMatch(/\/synthetic\/|svc-owner/);
       return card;
     };

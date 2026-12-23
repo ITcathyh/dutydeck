@@ -50,10 +50,9 @@ export function credentialUseSummary(uses: CredentialUse[]): string | undefined 
   for (const use of uses) {
     if (use.result === 'refused' || !use.identity) continue;
     const acting = use.actingAs;
-    const requester = use.requesterOpenId ? use.requesterName ?? use.requesterOpenId : '自动触发的任务';
     const id = `${use.provider} ${use.identity} ${acting ? `${acting.openId} ${use.requesterOpenId}` : ''}`;
     const item = seen.get(id) ?? { write: false, operations: new Set<string>(), contributors: new Set<string>(), text: acting
-      ? (contributors: string[]) => `应 ${requester} 的要求${contributors.length ? `（${contributors.join('、')} 中途补充）` : ''}，用 ${acting.name ?? acting.openId} 的身份访问${use.displayName}`
+      ? (contributors: string[]) => `${use.requesterOpenId ? `应 ${use.requesterName ?? use.requesterOpenId} 的要求` : '任务自动触发'}${contributors.length ? `（${contributors.join('、')} 中途补充）` : ''}，用 ${acting.name ?? acting.openId} 的身份访问${use.displayName}`
       : () => `${use.displayName}用${use.identity === 'bot' ? '机器人账号' : '请求人本人'}` };
     for (const person of use.contributors ?? []) item.contributors.add(person.name ?? person.openId);
     item.write ||= use.access === 'write';

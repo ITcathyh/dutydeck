@@ -22,7 +22,7 @@ import { deferredConfirmationId } from '@dutydeck/shared';
 import { claudeUsageLimitMayContinue, claudeUsageLimitWithoutContinue } from '@dutydeck/pty-driver';
 import { LarkServiceError } from '../api/client.js';
 import { steeringOutcomeText } from '../cards/task-events.js';
-import { isLarkLauncherVersionChanged } from '../cards/alerts.js';
+import { isLarkLauncherVersionChanged, isLarkRetryFutile } from '../cards/alerts.js';
 import { larkAgentResultImages, larkCancellationStatusLabel, renderLarkResultElements } from '../cards/renderer.js';
 import { deliverLarkStatusReaction, isLarkFinalContentAuditRejected, larkResultPresentation, sendLarkResult } from '../delivery/result-delivery.js';
 import type { LarkTaskState, LarkTask } from './coordinator.js';
@@ -84,6 +84,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       task.retryable = false;
       if (await fallback.recoverLauncherSession(task, restored)) return;
     }
+    if (state === 'failed' && isLarkRetryFutile(task.events)) task.retryable = false;
     const confirmation = deferredConfirmationId(task.events, task.runtimeTaskId ?? task.id);
     // 中断时也要读：账本上记了操作人的是有人主动停下的，不贴失败表情。
     const runtimeTask = task.sessionId && task.runtimeTaskId

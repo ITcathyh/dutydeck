@@ -24,31 +24,82 @@ export function isLarkLauncherVersionChanged(events: AgentEvent[]): boolean {
     && String((event.data as { message?: unknown } | undefined)?.message ?? '').startsWith(LARK_LAUNCHER_VERSION_CHANGED_CODE));
 }
 
-const larkGroupErrorFallback = 'Agent 执行未完全成功，请在有权访问的 Dutydeck Web 查看诊断。';
-const larkQuotaWait = 'Claude 上游限流或额度已用尽。请等额度恢复后再重发，或换用其他模型。';
+// 每条都写清「有没有执行」和「下一步做什么」：读者多半在手机上，打不开终端和 Web。只放固定文案，不带原始报错。
+const askOrRetry = '可以重试，也可以先问它做到了哪一步。';
+const larkGroupErrorFallback = `这次没有做完，可能已经做了一部分。${askOrRetry}还是不行，请联系管理员。`;
+export const larkNotDelivered = '这条消息没有送进 Agent，没有执行，可以直接重试。';
+const startFailed = 'Agent 没有启动成功，这条消息没有执行，可以直接重试；还是不行，请联系管理员。';
+const idleStopped = (minutes?: number) => `${minutes ? `${minutes} 分钟` : 'Agent 长时间'}没有任何输出，已停止。前面的步骤可能已经做过，回复「继续」可以接着做。`;
+const quotaWait = (who: string) => `${who}的额度用完了，或者请求太频繁，这次没有做完。请等额度恢复后再重发，也可以换一个模型。`;
+const loginExpired = (who: string) => `${who}的登录失效了，这次没有做完。请联系管理员重新登录，然后重试。`;
+const modelUnavailable = '模型服务暂时不可用，这次没有做完。请稍后重试。';
+const larkQuotaWait = quotaWait('Claude ');
 const larkQuotaContinue = 'Claude 额度已用完。重置后回复「继续」让它接着做，请勿重发原消息。';
-const larkOverload529 = '模型服务返回 529：当前负载过高，请稍后重试';
 const larkGroupErrorReasons = new Map([
-  ['EACCES', '执行所需的文件或目录权限不足（EACCES）。'],
-  ['EPERM', '执行环境拒绝了此操作（EPERM）。'],
-  ['ENOENT', '执行所需的文件或目录不存在（ENOENT）。'],
-  ['WORKSPACE_NOT_FOUND', '工作目录不可用。'],
-  ['WORKSPACE_UNAVAILABLE', '工作目录不可用。'],
-  ['AGENT_LOGIN_REQUIRED', 'Agent 未登录，请重新登录后重试。'],
-  ['AGENT_NOT_FOUND', '配置的 Agent 不存在。'],
-  ['AGENT_UNAVAILABLE', 'Agent 当前不可用，请在有权访问的 Dutydeck Web 查看诊断。'],
-  ['PROMPT_NOT_WRITTEN', '请求尚未送给 Agent，可以重试。'],
-  ['DRIVER_INPUT_UNCONFIRMED', '无法确认请求是否送达 Agent，请先核对执行记录。'],
-  ['codex_capacity', 'Codex 当前模型容量已满，请稍后重试或切换模型。'],
-  ['claude_context_too_long', '本会话上下文已超出模型上限。请用 /new 开新会话（可用 --handoff 交接）。'],
-  ['claude_api_model_not_found', 'Claude 拒绝了此模型，请检查 Agent 配置或 /new 的 --model 参数。'],
-  ['claude_api_invalid_request', 'Claude 拒绝了这次请求，请检查 Agent 配置。'],
-  ['claude_api_overloaded', 'Claude 上游负载过高，请稍后重发。'],
-  ['claude_api_server_error', 'Claude 上游暂时不可用，请稍后重发。']
+  ['EACCES', 'Agent 没有权限访问需要的文件或目录，这次没有做完。请联系管理员检查权限，然后重试。'],
+  ['EPERM', '这台机器不允许 Agent 做这个操作，这次没有做完。请联系管理员检查权限，然后重试。'],
+  ['ENOENT', 'Agent 需要的文件或目录不存在，这次没有做完。请检查要处理的文件还在不在，然后重试。'],
+  ['WORKSPACE_NOT_FOUND', '工作目录不可用，这条消息没有执行。请联系管理员处理。'],
+  ['WORKSPACE_UNAVAILABLE', '工作目录不可用，这条消息没有执行。请联系管理员处理。'],
+  ['AGENT_LOGIN_REQUIRED', 'Agent 没有登录，这条消息没有处理。请联系管理员重新登录，然后重试。'],
+  ['AGENT_NOT_FOUND', '机器人配置的 Agent 不存在，这条消息没有执行。请联系管理员修改配置。'],
+  ['AGENT_UNAVAILABLE', 'Agent 现在用不了，这条消息没有执行。请稍后重试；还是不行，请联系管理员。'],
+  ['PROMPT_NOT_WRITTEN', larkNotDelivered],
+  ['START_FAILED', startFailed],
+  ['DRIVER_INPUT_UNCONFIRMED', '不确定这条消息有没有送到 Agent。请先看看它有没有开始做，没有再重试。'],
+  ['PTY_RECOVERY_DEFERRED', '服务重启后没能接回这一轮，不确定有没有做完。请先问它做到了哪一步，再决定要不要重试。'],
+  ['provider_no_model_reply', `Agent 没有给出回复，前面的步骤可能已经做过。${askOrRetry}`],
+  ['codex_capacity', 'Codex 当前模型的使用人数已满，这次没有做完。请稍后重试，也可以换一个模型。'],
+  ['claude_context_too_long', '这个对话太长，模型读不下了，重试也没有用。发送 /new --handoff 开一个新对话，会带上前面的要点。'],
+  ['claude_api_model_not_found', 'Claude 不支持现在选的模型，这次没有执行。请换一个模型，或联系管理员修改配置。'],
+  ['claude_api_invalid_request', 'Claude 没有接受这次请求，重试也没有用。请联系管理员检查 Agent 配置。'],
+  ['claude_api_overloaded', '模型服务现在太忙，这次没有做完。请稍后重试。'],
+  ['claude_api_server_error', modelUnavailable]
 ]);
 
+/** 按原文认出的失败。原文写给开发机前的人看（打开终端、处理草稿），群聊和私聊都换成手机上能照做的说法。 */
+const larkKnownFailures: ReadonlyArray<[RegExp, string]> = [
+  [/^Claude 启动停在“.*”确认框/u, 'Agent 启动时停在一个需要人工确认的页面，这条消息没有执行。请联系管理员处理后再重试。'],
+  [/启动尚未就绪/u, startFailed],
+  [/^这条消息太长，终端输入框放不下/u, '这条消息太长，没有送进 Agent，没有执行。请拆成几条，或把内容存成文件再发。'],
+  [/^上下文压缩还没结束/u, 'Agent 还在整理前面的对话，这条消息没有执行。请稍后重试；一直这样，发送 /new 开一个新对话再发。'],
+  [/^当前终端.*凭据守卫/u, '这个对话的安全检查没有准备好，这条消息没有执行。发送 /new 开一个新对话，再发一次。'],
+  [/^Claude 当前输入框不是空白/u, '这条消息没有送进 Agent，没有执行。Agent 的输入框里还有别的内容，可以稍后重试；还是不行，发送 /new 开一个新对话再发。'],
+  [/(?:没有|尚?未)写入/u, larkNotDelivered],
+  [/refusing to (?:resume an older context|reuse its id for a fresh launch)$/, '找不到原来的对话，这条消息没有执行。发送 /new 开一个新对话，再发一次；之前聊过的内容不会带过去。'],
+  [/^Claude 未产生模型回复/u, larkGroupErrorReasons.get('provider_no_model_reply')!],
+  [/^取消排队任务失败/u, '没能取消这条排队的消息，它可能已经开始执行。发送 /status 可以查看现在的状态。'],
+  [/^中断任务失败/u, '没能停下这次任务，它可能还在执行。请稍后再点一次「中断」；还是不行，请联系管理员。'],
+  [/^The operation was aborted due to timeout$/, `等待超时，这次没有做完，可能已经做了一部分。${askOrRetry}`]
+];
+/** 在原对话里原样重试一定还会失败的原因，卡上不给「重试」：文案已经写了该换新对话或改消息。 */
+const larkFutileRetry = [/^这条消息太长，终端输入框放不下/u, /^当前终端.*凭据守卫/u, /refusing to (?:resume an older context|reuse its id for a fresh launch)$/];
+export function isLarkRetryFutile(events: AgentEvent[]): boolean {
+  if (isLarkLauncherVersionChanged(events)) return true;
+  const last = [...events].reverse().find(event => event.type === 'error')?.data as { code?: unknown; message?: unknown } | undefined;
+  return last?.code === 'claude_context_too_long' || last?.code === 'claude_api_invalid_request' || isLarkRetryFutileMessage(String(last?.message ?? ''));
+}
+export const isLarkRetryFutileMessage = (message: string) => larkFutileRetry.some(pattern => pattern.test(message.trim()));
+/** 启动失败的原文里认得出的原因；认不出返回 undefined。 */
+export const larkStartFailureReason = (message: string) => larkKnownFailure(message.trim());
+const larkKnownFailure = (message: string) => larkKnownFailures.find(([pattern]) => pattern.test(message))?.[1];
+
+/** 模型服务自己报的错：只看状态码和类别，不看其余内容。 */
+function larkProviderFailure(code: string | undefined, detailCode: unknown, text: string): string | undefined {
+  const status = /^(?:模型服务返回\s*|API Error:\s*)(?:Request rejected\s*\()?(\d{3})(?=\D|$)/i.exec(text)?.[1];
+  if (code !== 'CLI_PROGRAM_STATUS_ERROR' && code !== 'ACP_PROVIDER_TERMINAL_ERROR' && status !== '529') return undefined;
+  const kind = typeof detailCode === 'string' ? detailCode : '';
+  if (status === '429' || /^(?:usage_limit_exceeded|rate_limit)(?:$|[:_])/i.test(kind)) return quotaWait('模型');
+  if (status === '401' || status === '403' || /^(?:access|auth)(?:$|[:_])/i.test(kind)) return loginExpired('Agent ');
+  if (status === '529' || /^overloaded(?:$|[:_])/i.test(kind)) return larkGroupErrorReasons.get('claude_api_overloaded');
+  if (status?.startsWith('5') || /^server_error(?:$|[:_])/i.test(kind)) return modelUnavailable;
+  return undefined;
+}
+
 // Match complete host notices so appended diagnostics never reach group cards.
+export const larkRetryFailed = '重试没有成功，请稍后再试；还是不行，请联系管理员。';
 const larkPreDispatchErrors = new Set([
+  larkNotDelivered, larkRetryFailed,
   personalCapNotice, personalCapUndelivered,
   '这条请求没有执行：期间收到了 /new。请在新会话中重新发送。',
   '这条请求没有执行：会话因启动器更新已自动更换。请在新会话中重新发送。',
@@ -62,13 +113,12 @@ const usageRefusalTail = /新任务不再执行，正在执行的任务不受影
 const usageRefusal = new RegExp(`^(?:本群|本机器人)本月${usageItem}(?:，${usageItem})*，${usageRefusalTail}$`, 'u');
 const backgroundUsageRefusal = /^本机器人本月自动任务已达 \d+ 次上限，新的后台、主动介入和定时任务暂停。显式请求与在途任务不受影响；安装管理员可调整自动任务月度次数配置。$/u;
 
-export function larkGroupErrorReason({ code, message, timeoutMinutes }: { code?: unknown; message?: unknown; timeoutMinutes?: unknown }): string {
+export function larkGroupErrorReason({ code, message, timeoutMinutes, detailCode }: { code?: unknown; message?: unknown; timeoutMinutes?: unknown; detailCode?: unknown }): string {
   const text = typeof message === 'string' ? message.trim() : '';
   const reason = typeof code === 'string' ? code : /^([A-Z][A-Z0-9_]+)(?=\s|:|$)/.exec(text)?.[1];
   if (reason === LARK_LAUNCHER_VERSION_CHANGED_CODE) return larkLauncherVersionChangedHint;
   if (reason === 'AGENT_IDLE_TIMEOUT') {
-    return Number.isSafeInteger(timeoutMinutes) && Number(timeoutMinutes) > 0
-      ? `${timeoutMinutes} 分钟没有任何输出，已停止。` : 'Agent 长时间没有任何输出，已停止。';
+    return idleStopped(Number.isSafeInteger(timeoutMinutes) && Number(timeoutMinutes) > 0 ? Number(timeoutMinutes) : undefined);
   }
   if (reason === 'claude_api_rate_limit' || reason === 'claude_api_billing_error') {
     // The active and stopped-session versions of this hint share the same
@@ -78,22 +128,24 @@ export function larkGroupErrorReason({ code, message, timeoutMinutes }: { code?:
     }
     return larkQuotaWait;
   }
-  if (reason === 'rate_limit' || reason === 'usage_limit_exceeded') return '模型服务限流或额度已用尽，请等额度恢复后重试。';
+  if (reason === 'rate_limit' || reason === 'usage_limit_exceeded') return quotaWait('模型');
   if (reason && /^claude_api_(?:authentication_failed|oauth_org_not_allowed|account_on_hold|verification_required|cloud_credential_error)$/.test(reason)) {
-    return 'Claude 登录或凭据已失效，请重新登录或检查凭据配置。';
+    return loginExpired('Claude ');
   }
   if (larkPreDispatchErrors.has(text) || usageRefusal.test(text) || backgroundUsageRefusal.test(text)) return text;
-  if (/^(?:模型服务返回\s*529|API Error:\s*529)(?=\D|$)/i.test(text)) return larkOverload529;
-  return (reason && larkGroupErrorReasons.get(reason)) || larkGroupErrorFallback;
+  return larkKnownFailure(text) ?? larkProviderFailure(reason, detailCode, text)
+    ?? (reason && larkGroupErrorReasons.get(reason)) ?? larkGroupErrorFallback;
 }
 
 /** Old card frames can be written again during recovery or content-audit repair. */
 export function larkGroupCachedErrorAlerts(elements?: LarkCardElement[]): LarkCardElement[] | undefined {
   return elements?.map(element => /^execution_alert_\d+$/.test(String(element.element_id))
-    && !safeCachedErrorReasons.has(element.content)
+    && !safeCachedErrorReasons.has(element.content) && !idleStoppedText.test(String(element.content))
     ? { ...element, content: larkGroupErrorReason({ message: element.content }) } : element);
 }
-const safeCachedErrorReasons = new Set([...larkGroupErrorReasons.values(), larkQuotaWait, larkQuotaContinue, larkLauncherVersionChangedHint]);
+const safeCachedErrorReasons = new Set([...larkGroupErrorReasons.values(), ...larkKnownFailures.map(([, text]) => text), larkGroupErrorFallback,
+  larkQuotaWait, larkQuotaContinue, larkLauncherVersionChangedHint, quotaWait('模型'), loginExpired('Claude '), loginExpired('Agent ')]);
+const idleStoppedText = /^(?:\d+ 分钟|Agent 长时间)没有任何输出，已停止。前面的步骤可能已经做过，回复「继续」可以接着做。$/u;
 // 失败已经由卡片顶部的红色色带和状态行说清楚了，这里再挂一个「执行异常」标签加一句
 // 「需要关注」，是把同一件事说到第四遍，而且「需要关注」没有说明要关注什么。
 // 这一行唯一值得占位置的是失败原因本身，图标承担「这是异常」的语义。
@@ -107,7 +159,7 @@ export const errorAlert = (entry: TraceEntry, index: number, chatType?: string):
   content: chatType === 'group' ? larkGroupErrorReason(entry.data)
     : String(entry.data.message ?? '').startsWith(LARK_LAUNCHER_VERSION_CHANGED_CODE)
     ? larkLauncherVersionChangedHint
-    : escapeCardInline(truncateTrace(entry.data.message, 1_500)) || 'Agent 执行未完全成功',
+    : larkKnownFailure(String(entry.data.message ?? '').trim()) ?? (escapeCardInline(truncateTrace(entry.data.message, 1_500)) || '这次没有做完，Agent 没有说明原因。'),
   text_size: 'normal', margin: '6px 0px 8px 0px',
   icon: { tag: 'standard_icon', token: 'warning_outlined', color: 'red' }
 });

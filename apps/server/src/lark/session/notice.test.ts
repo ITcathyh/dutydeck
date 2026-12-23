@@ -66,8 +66,12 @@ describe('runtime session notices in Lark', () => {
     await h.deliver(lark, notice({ kind: 'workspace_blocked', taskId: 'task_blocked', sessionIds: ['ses_holder'] }));
     expect(h.client.replyText).not.toHaveBeenCalled();
     await h.repos.config.set('automation.delivery-target.schedule-1', JSON.stringify({ appId: 'app', chatId: 'oc_report', replyMessageId: 'om_schedule', replyInThread: true }));
-    await h.deliver(session({ id: 'ses_schedule', source: 'schedule', sourceId: 'schedule-1' }), notice({ id: 'notice_3', kind: 'workspace_blocked', taskId: 'task_scheduled', sessionIds: ['ses_holder'] }));
+    await h.deliver(session({ id: 'ses_schedule', source: 'schedule', sourceId: 'schedule-1' }), notice({ id: 'notice_3', kind: 'workspace_blocked', taskId: 'task_scheduled', sessionIds: ['ses_holder'],
+      message: '挡住它的是会话 ses_holder：用 `dutydeck recovery inspect <会话 ID>` 查看' }));
     expect(h.client.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_schedule', replyInThread: true, text: expect.stringContaining('/sessions/ses_holder') }));
+    // 发到飞书的说明不带管理命令和会话编号。
+    expect(h.client.replyText).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/^这条消息还没有开始执行：/) }));
+    expect(h.client.replyText).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('dutydeck recovery') }));
     await h.deliver(session({ id: 'ses_web' }), notice({ id: 'notice_4' }));
     await h.deliver(session({ id: 'ses_unbound_schedule', source: 'schedule', sourceId: 'schedule-unknown' }), notice({ id: 'notice_5' }));
     expect(h.client.replyText).toHaveBeenCalledTimes(1); expect(h.client.sendText).not.toHaveBeenCalled();

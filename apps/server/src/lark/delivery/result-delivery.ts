@@ -437,7 +437,7 @@ export const isLarkFinalContentAuditRejected = (error: unknown) => error instanc
   && ([230022, 230028, 11312, 11248].includes(error.upstreamCode)
     || error.upstreamCode === 18054 && /sensitive|audit|敏感|审[核计]/i.test(error.message));
 
-const contentAuditNotice = '本轮结果被飞书内容安全审核拒收，原文不会自动重发。请在有权访问的工作台查看结果；如需发送到聊天，请先脱敏。';
+const contentAuditNotice = '这次的结果没有通过飞书的内容安全审核，没有发出来，也不会自动重发。可以让我去掉敏感内容后再发一次，或者请管理员在 Web 上查看原文。';
 
 async function notifyContentAudit(service: LarkCardService, target: DeliveryTarget, key: string,
   log: DeliveryLog, store?: ConfigRepository, beforeSend?: LarkWriteGuard) {

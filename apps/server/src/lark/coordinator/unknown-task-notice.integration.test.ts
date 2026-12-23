@@ -29,10 +29,12 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 const silentLog = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
-function cardService(prefix: string) {
+function cardService(prefix: string, reject?: (input: any) => Error | undefined) {
   let issued = 0;
   const byKey = new Map<string, string>();
   const deliver = async (input: any) => {
+    const rejected = reject?.(input);
+    if (rejected) throw rejected;
     const existing = input.idempotencyKey ? byKey.get(input.idempotencyKey) : undefined;
     if (existing) return { messageId: existing };
     const messageId = `${prefix}_card_${++issued}`;
@@ -70,8 +72,9 @@ const buttonsOf = (card: any) => {
 };
 const valueOf = (card: any, elementId: string) => buttonsOf(card).find(button => button.element_id === elementId)?.behaviors?.find((item: any) => item.type === 'callback')?.value;
 const isNotice = (input: any) => input?.elements?.some((element: any) => element.element_id === 'unknown_task_notice');
+const isRecoveryNotice = (input: any) => input?.elements?.some((element: any) => element.element_id === 'task_recovery_notice');
 
-async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { earlierCompleted?: LarkMessageEvent; groupManager?: any; beforeNotice?: () => void; untilNotice?: (daemon: { service: ReturnType<typeof cardService> }) => boolean } = {}) {
+async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { earlierCompleted?: LarkMessageEvent; groupManager?: any; reject?: (input: any) => Error | undefined; beforeNotice?: () => void; untilNotice?: (daemon: { service: ReturnType<typeof cardService> }) => boolean } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-unknown-'));
   const path = join(cwd, 'state.db');
   const agent: AgentConfig = { id: 'unknown-fixture', name: 'Fixture', command: 'unused', args: [], protocol: 'acp', cwd, env: {},
@@ -109,7 +112,7 @@ async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { ea
     if (!boots) await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
     const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), driverIdleTimeoutMs: 0, probe, driverFactory: factory });
     await runtime.initialize([agent]);
-    const service = cardService(`p${++boots}`);
+    const service = cardService(`p${++boots}`, options.reject);
     const coordinator = new LarkMessageCoordinator(runtime, service as any, silentLog(), Math.random, 'ou_bot',
       undefined, repos.channelMappings, undefined, undefined, options.groupManager, { store: repos.config });
     await coordinator.initializeWorkflows(config);
@@ -277,6 +280,36 @@ describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
     expect(h.notices()).toHaveLength(0);
     expect(h.current().service.send.mock.calls.filter(([input]) => isNotice(input))).toHaveLength(0);
     expect(h.prompts).toHaveLength(1);
+  });
+
+  it.each([{ silentProgress: true }, {}])('同一件事只有一张「结果未知」卡；排在后面的消息写明在等哪一条并链接到它（%o）', async patch => {
+    const h = await unknownTopic(patch);
+    const sent = () => [...h.current().service.reply.mock.calls, ...h.current().service.send.mock.calls].map(([input]) => input as any);
+    await h.current().coordinator.reconcile(h.config);
+    expect(sent().filter(isRecoveryNotice)).toHaveLength(0);
+    await h.current().coordinator.handle(message('om_next', '下一条问题'), h.config);
+    const inbox = new LarkTaskInbox(h.current().repos.config);
+    await until(async () => (await inbox.lookup(h.config.appId, 'om_next'))?.state === 'accepted');
+    await h.current().coordinator.reconcile(h.config);
+    const queued = () => JSON.stringify([...sent().filter(isRecoveryNotice), ...h.current().service.update.mock.calls.map(([input]) => input).filter((input: any) => input.taskId === 'om_next')]);
+    await until(() => queued().includes('整理本周报警并回复群里'));
+    expect(queued()).toContain(`messageId=${h.noticeId}`);
+    expect(queued()).toContain('排队受阻');
+    expect(queued()).not.toContain('dutydeck recovery');
+    expect(sent().filter(isRecoveryNotice)).toHaveLength(patch.silentProgress ? 1 : 0);
+    expect(h.notices()).toHaveLength(1);
+  });
+
+  it('没有过程卡时「结果未知」卡被飞书明确拒收，改发一条文字提醒，不让人漏掉', async () => {
+    const h = await unknownTopic({ silentProgress: true }, {
+      reject: input => isNotice(input) ? new LarkServiceError('LARK_OPENAPI_ERROR', 'invalid card', 502, { upstreamCode: 230099, upstreamHttpStatus: 400 }) : undefined,
+      untilNotice: ({ service }) => service.reply.mock.calls.some(([input]) => isRecoveryNotice(input))
+    });
+    await h.current().coordinator.reconcile(h.config);
+    const recovery = h.current().service.reply.mock.calls.map(([input]: any) => input).filter(isRecoveryNotice);
+    expect(recovery).toHaveLength(1);
+    expect(JSON.stringify(recovery[0])).toContain('不确定');
+    expect(JSON.stringify(recovery[0])).not.toContain('dutydeck recovery');
   });
 
   it('提醒被撤回后保留回执，原过程卡恢复操作入口，重启也不重发', async () => {

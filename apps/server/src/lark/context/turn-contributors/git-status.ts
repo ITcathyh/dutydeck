@@ -5,8 +5,8 @@ export function gitStatusContributor({ session }: TurnContext) {
   let codeSignatureBefore: string | undefined;
   return {
     async captureWorkspace() { codeSignatureBefore = await readGitCodeSignature(session.cwd); },
-    async inspectResult(state, result) {
-      result.changedCode = state === 'completed' && codeSignatureBefore !== undefined
+    async inspectResult(_state, result) {
+      result.changedCode = codeSignatureBefore !== undefined
         && await readGitCodeSignature(session.cwd) !== codeSignatureBefore;
     },
     async decorateResult(state, result, workspace) {

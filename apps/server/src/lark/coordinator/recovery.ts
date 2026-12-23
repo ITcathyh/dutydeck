@@ -47,6 +47,7 @@ export class LarkCoordinatorRecovery {
       staleTurn: (...args) => this.continuation.staleTurn(...args),
       notifyUnknownTask: (...args) => this.unknownTask.notifyUnknownTask(...args),
       continueCause: (...args) => this.continuation.continueCause(...args),
+      blockingTurn: (...args) => this.unknownTask.blockingTurn(...args),
       performReconcile: (...args) => this.performReconcile(...args),
       quotaResume: () => this.quotaResume,
       suggestions: () => this.suggestions
@@ -63,6 +64,7 @@ export class LarkCoordinatorRecovery {
     this.unknownTask = new LarkUnknownTaskRecovery(state, parts, this.decisions, {
       staleTurn: (...args) => this.continuation.staleTurn(...args),
       replaySafety: (...args) => this.continuation.replaySafety(...args),
+      cardTaskFor: (...args) => this.continuation.cardTaskFor(...args),
       scheduleReconcile: (...args) => this.reconciliation.scheduleReconcile(...args)
     });
     this.quotaResume = new LarkQuotaResume(state, parts, {
@@ -145,6 +147,10 @@ export class LarkCoordinatorRecovery {
 
   /** 这条消息的话题能不能「在原对话继续」：要有人能续聊的 scope（不是单条消息）和入站记录。 */
   continuableScope(task: LarkTask) { return Boolean(task.scopeId && !task.scopeId.startsWith('message:')); }
+
+  blockingTurn(config: StoredLarkConfig, sessionId: string) {
+    return this.unknownTask.blockingTurn(config, sessionId);
+  }
 
   unresolvedTurns(sessionId: string) {
     return this.continuation.unresolvedTurns(sessionId);

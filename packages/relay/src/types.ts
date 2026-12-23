@@ -41,6 +41,15 @@ export interface RelayPublishInput {
   choices?: RelayAskChoice[];
   /** 选项是否允许多选；仅在 choices 存在时有意义 */
   multiple?: boolean;
+  /** 一次问多题：各题的题目和选项；text 是拼好的可读全文 */
+  questions?: RelayAskQuestion[];
+}
+
+/** 一次问多题时的一题 */
+export interface RelayAskQuestion {
+  question: string;
+  choices: RelayAskChoice[];
+  multiple?: boolean;
 }
 
 /** 结构化提问选项：value 缺省时以 label 作为最终答案文本 */
@@ -95,6 +104,10 @@ export interface RelayAskRecord {
   choices?: RelayAskChoice[];
   /** 是否多选；缺省/false 为单选，仅在 choices 存在时有意义 */
   multiple?: boolean;
+  /** 一次问多题，与 choices 互斥；question 是拼好的可读全文，不认识这个字段的消费方按自由文本提问处理 */
+  questions?: RelayAskQuestion[];
+  /** 多题逐题作答时每题的答案，与 questions 一一对应；用一段文字统一回复时没有，只有 answer */
+  answers?: string[];
 }
 
 export interface RelayAskStore {

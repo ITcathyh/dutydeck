@@ -5,7 +5,7 @@
  */
 export function larkHeldActionFailure(action: string, error: unknown, noticeSent: boolean) {
   const code = (error as { code?: unknown } | undefined)?.code;
-  const admin = '一直不行的话请管理员用 `dutydeck recovery` 核对。';
+  const admin = '一直不行的话请管理员核对。';
   if (code === 'RECOVERY_EXECUTION_ACTIVE') return `没能${action}：Agent 可能还在执行。请等它停下后再点${noticeSent ? '；如果它一直没反应，可以用下方提醒卡处理（Agent 状态认不出时会先停掉它）' : ''}。`;
   if (code === 'DRIVER_STOP_UNVERIFIED') return `没能${action}：没能确认 Agent 进程已经退出，这个会话暂时不能接新消息。后台会定时复核，确认退出后自动恢复，之后再点一次即可。`;
   if (code === 'SESSION_RESOURCE_BLOCKED' || code === 'RESOURCE_OBSERVATION_CONFLICT' || code === 'RESOURCE_OBSERVATION_REQUIRED') {

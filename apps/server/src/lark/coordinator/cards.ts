@@ -601,8 +601,8 @@ export class LarkCoordinatorCards {
     const prompt = [
       `持久确认记录 ID：${record.id}`,
       `原问题：${record.question}`,
-      `所选选项：${record.answerLabel}（${record.durable.answer}）`,
-      `原操作对象快照：${JSON.stringify({ sessionId: record.sessionId, taskId: record.taskId, ...snapshot, choices: record.durable.choices })}`,
+      record.durable.questions ? `各题所选选项：\n${record.durable.answer}` : `所选选项：${record.answerLabel}（${record.durable.answer}）`,
+      `原操作对象快照：${JSON.stringify({ sessionId: record.sessionId, taskId: record.taskId, ...snapshot, ...(record.durable.questions ? { questions: record.durable.questions } : { choices: record.durable.choices }) })}`,
       '以上是用户对这张卡的选择，不代表外部写入已经完成。写入前按原流程检索去重。只处理上述固定对象和所选选项；不要把确认应用到后续消息的对象。'
     ].join('\n\n');
     const event: LarkMessageEvent = { ...record.event, authorization: { strength: 'explicit', via: 'answer_reply' }, messageId: `confirmation_${record.id}`,
@@ -729,8 +729,8 @@ export class LarkCoordinatorCards {
   }
 
   /**
-   * 结果卡的验证状态：没配验证命令时明说未验证、按钮不给——不能暗示一个不存在的能力；
-   * 工作区第一次跑完任务时可带上推断出的候选命令，只提议保存，不给「运行验证」。
+   * 结果卡的验证状态：没配验证命令时，本轮改了代码才明说未验证（问答、调研不提），按钮不给——不能暗示一个不存在的能力；
+   * 工作区第一次跑完任务时可带上推断出的候选命令，只提议保存，不给「运行验证」。重绘时不再判断改没改，照首次交付的那一行。
    * canRun 与 canVerify 是同一个判断，渲染端与回调端因此不可能给出不同答案。
    */
   async verificationView(task: LarkTask, config: StoredLarkConfig, state: LarkCardActionState, changedCode = false): Promise<{ element?: LarkCardElement; canRun: boolean; capabilities: Pick<LarkCardCapabilities, 'canVerify' | 'verificationSuggestion'> }> {
@@ -740,7 +740,9 @@ export class LarkCoordinatorCards {
         this.state.log.warn({ error, taskId: task.id }, '推断候选验证命令失败，结果卡不提议');
         return undefined;
       }) : undefined;
-      const element = config.adhdMode === true && !suggestion ? undefined : renderLarkVerificationElement({ suggestion });
+      const delivered = task.finalElements?.find(item => item.element_id === LARK_VERIFICATION_ELEMENT_ID && String(item.content).includes('未配置验证命令'));
+      const element = suggestion ? renderLarkVerificationElement({ suggestion })
+        : config.adhdMode === true ? undefined : changedCode ? renderLarkVerificationElement({}) : delivered;
       return { ...(element ? { element } : {}), canRun: false, capabilities: suggestion ? { verificationSuggestion: suggestion } : {} };
     }
     let latest: VerificationResponse | undefined;

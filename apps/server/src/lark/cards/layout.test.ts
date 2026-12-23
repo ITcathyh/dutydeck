@@ -391,7 +391,7 @@ describe('Lark card layout renderer->bound->build integration', () => {
       makeEvent(1, 'error', { message: 'Claude 启动尚未就绪，请打开终端处理启动确认后再发送任务。' }),
     ], config, true);
     const card = buildLarkCard({ state: 'failed', elements });
-    expect(byId(card, 'execution_alert_0').content).toContain('Claude 启动尚未就绪');
+    expect(byId(card, 'execution_alert_0').content).toContain('Agent 没有启动成功，这条消息没有执行');
     expect(byId(card, 'result_missing')).toBeUndefined();
   });
 
@@ -501,6 +501,14 @@ export function restoreSession(sessionId: string) {
     expect(rendered).not.toContain('scoped_turn_secret');
     expect(rendered).toContain('[REDACTED]');
     expect(rendered).toContain('dutydeck collaborate');
+  });
+
+  it('过程卡里的 Agent 命令不显示只对 Agent 有用的本轮参数', () => {
+    const command = `/opt/cli.js agent --turn v1.${'a'.repeat(43)} group send 你好`;
+    const rendered = JSON.stringify(buildLarkCard({ state: 'completed', elements: renderLarkCardElements(
+      [makeEvent(1, 'tool_call', { id: 'send', name: 'Bash', input: { command }, status: 'completed' })], { ...config, hideTraceOnComplete: false }, true) }));
+    expect(rendered).toContain('agent group send 你好');
+    expect(rendered).not.toMatch(/--turn|REDACTED/);
   });
 
   it('8. budget bounds on multi-group cards: assert input exceeds snapshot limits, then assert bounded limits and key data preservation', () => {

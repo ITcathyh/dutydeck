@@ -372,7 +372,7 @@ describe('结果未知的一轮不锁住话题（A2）', () => {
     await until(async () => (await h.repos.channelMappings.get('lark-card:app', 'om_second')) !== undefined
       && h.calls().some(input => input.taskId === 'om_second' && input.capabilities?.canContinueInPlace));
     const queued = h.calls().filter(input => input.taskId === 'om_second' && input.capabilities?.canContinueInPlace).at(-1);
-    expect(queued.markdown).toContain('上一轮还不确定是否做完，为避免重复执行，不会自动开始。');
+    expect(queued.markdown).toMatch(/正在等「.+」这一条，它还不确定是否做完，为避免重复执行，不会自动开始。请先到\[它的卡片\]\(.+\)上选择怎么处理那一条/u);
     expect(queued.markdown).toContain('也可以点「在原对话继续」');
     expect(h.prompts).toHaveLength(1);
 

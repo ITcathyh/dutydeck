@@ -1,5 +1,5 @@
 import { isTopicMuted } from '../session/topic-mute.js';
-import { relayDiffDigest, relayDiffSummary, type RelayAskChoice, type RelayAskBroker, type RelayDeferredAsk } from '@dutydeck/relay';
+import { relayAskGroupAnswerText, relayDiffDigest, relayDiffSummary, type RelayAskChoice, type RelayAskQuestion, type RelayAskBroker, type RelayDeferredAsk } from '@dutydeck/relay';
 import { renderGroupMention, isGroupChat, isBotSenderType } from '../../bots/card-mentions.js';
 import {
   type ConfigRepository,
@@ -70,7 +70,9 @@ import {
   askChoiceLabels,
   askFullTextNotice,
   structuredCardBudgetHeadroomBytes,
-  askFullText
+  askFullText,
+  askChoiceName,
+  groupAnswerForm
 } from './ask-cards.js';
 import { isLarkMessageUnupdatable, type LarkCardElement } from '../cards/renderer-errors.js';
 import { permissionIntent } from '../coordinator/permission-intent.js';
@@ -90,11 +92,27 @@ export { countCardComponents } from '../../bots/card/card-elements.js';
 const matchChoice = (choices: RelayAskChoice[], text: string, visibleOnly = false) => {
   const reply = text.trim().toLowerCase();
   if (visibleOnly) {
-    const matches = choices.filter((item, index) => item.label.trim().toLowerCase() === reply || String(index + 1) === reply);
+    const matches = choices.filter((item, index) => [item.label.trim(), askChoiceName(item.label), String(index + 1)].some(candidate => candidate.toLowerCase() === reply));
     return matches.length === 1 ? matches[0]!.value ?? matches[0]!.label : undefined;
   }
-  const choice = choices.find((item, index) => [item.label, item.value ?? item.label, String(index + 1)].some(candidate => candidate.trim().toLowerCase() === reply));
+  const choice = choices.find((item, index) => [item.label, item.value ?? item.label, String(index + 1)].some(candidate => candidate.trim().toLowerCase() === reply))
+    ?? choices.find(item => askChoiceName(item.label).toLowerCase() === reply);
   return choice ? choice.value ?? choice.label : undefined;
+};
+/** 多题表单的逐题答案；有题没答或选项不对时抛错，卡保持待回答。withOther=false 的卡没有文字输入，带了也不采纳。 */
+const groupAnswers = (questions: RelayAskQuestion[], group: Array<{ selected: string[]; other: string }>, withOther: boolean, text = (choice: RelayAskChoice) => choice.value ?? choice.label) => {
+  const filled = questions.map((question, index) => {
+    const values = question.choices.map(choice => choice.value ?? choice.label);
+    const selected = [...new Set(group[index]?.selected ?? [])];
+    const other = withOther ? group[index]?.other.trim() ?? '' : '';
+    if (selected.some(value => !values.includes(value)) || !question.multiple && selected.length > 1) throw new LarkServiceError('LARK_ANSWER_CHOICE_INVALID', '提交的选项已失效，请重新选择，或引用本卡片直接回复答案。', 400);
+    if (other && freeTextInputViolation(other, freeTextInputMaxLength)) throw new LarkServiceError('LARK_ANSWER_TOO_LONG', `第 ${index + 1} 题的其他答案不能超过 ${freeTextInputMaxLength} 个字符。`, 400);
+    const picked = question.choices.filter(choice => selected.includes(choice.value ?? choice.label)).map(text).join('、');
+    return picked && other ? `所选项：${picked}\n补充文字：${other}` : picked || other;
+  });
+  const missing = filled.flatMap((answer, index) => answer ? [] : [index + 1]);
+  if (missing.length) throw new LarkServiceError('LARK_ANSWER_EMPTY', `第 ${missing.join('、')} 题还没有回答，请填完再提交。`, 400);
+  return filled;
 };
 /** 这句话对不对得上某个选项。 */
 export const matchesAskChoice = (choices: RelayAskChoice[], text: string) => matchChoice(choices, text) !== undefined;
@@ -109,7 +127,8 @@ export async function listPendingLarkDecisionCards(store: Pick<ConfigRepository,
     .filter(record => (record.kind === 'plan' || record.kind === 'result') && record.state === 'pending');
 }
 export function deferredQuestionStatus(record: LarkInteraction, continuation?: LarkInboxRecord, now = Date.now()): DeferredQuestionStatus | undefined {
-  if (record.kind !== 'ask' || !record.durable) return;
+  // 重新发起过的旧确认不再代表这条任务的状态，以新的那条为准。
+  if (record.kind !== 'ask' || !record.durable || record.reissuedAs) return;
   if (record.state === 'pending') return confirmationDeadline(record) <= now ? 'expired' : 'awaiting_answer';
   if (record.state === 'expired') return record.timedOutAt ? 'expired' : 'closed';
   if (record.state !== 'resolving' && record.state !== 'answered') return;
@@ -322,6 +341,8 @@ export class LarkWorkflowInteractions {
       const where = isGroupChat(record.event.chatType) ? '在原对话 @机器人'
         : record.event.threadId || (await readLarkConfig(this.store, record.appId, { readOnly: true }).catch(() => undefined))?.p2pMode === 'thread'
           ? '在原话题' : '在这段私聊中';
+      if (record.reissuedAs) return '已过期，没有执行。已经重新发起，请在新的确认卡上选择。';
+      if (record.reissuable) return `已过期，没有执行。点「重新发起」会按原来的内容再出一张确认卡，选了才会执行；也可以${where}发一条新消息，说明要继续的事项和你的选择。`;
       return `已过期。此卡没有触发续跑。若要继续，请${where}发一条新消息，说明要继续的事项和你的选择。`;
     }
     if (record.kind === 'ask' && record.adhdMode === true) return record.timedOutAt ? '已过期，未执行' : '已结束，未执行';
@@ -466,6 +487,7 @@ export class LarkWorkflowInteractions {
       // 过期的持久提问保留问题，用户发新消息时能引用原上下文。
       const contentElements = record.durable && record.state === 'expired' && record.timedOutAt
         ? [questionElement('ask', record.question.slice(0, 6000))]
+        : record.durable?.questions && record.state === 'answered' ? [questionElement('ask', record.durable.shownAnswer!.slice(0, 6000))]
         : record.kind === 'ask'
         ? record.adhdMode === true || record.diffDigest ? [] : record.askContentElements ?? [questionElement('ask', record.question.slice(0, 6000))]
         : [questionElement(record.kind, record.question)];
@@ -474,7 +496,8 @@ export class LarkWorkflowInteractions {
         permissionMode: 'ask', state: record.state === 'expired' ? 'interrupted' : 'completed', statusLabel: questionStatus ? deferredQuestionLabels[questionStatus] : record.state === 'expired' ? record.timedOutAt ? '已过期' : '已失效'
           : record.kind === 'plan' ? ({ approved: '已批准', needs_changes: '已提修改意见', rejected: '已取消' } as Partial<Record<LarkInteraction['state'], string>>)[record.state] ?? '已处理'
           : ({ answered: '已回答', approved: '已允许', rejected: '已拒绝' } as Partial<Record<LarkInteraction['state'], string>>)[record.state] ?? '已处理',
-        readOnly: true, elements: [...intentElements(record), ...contentElements, { tag: 'markdown', content: message }] });
+        readOnly: true, elements: [...intentElements(record), ...contentElements, { tag: 'markdown', content: message },
+        ...(record.state === 'expired' && record.reissuable && !record.reissuedAs ? [button(record, 'reissue', '重新发起')] : [])] });
       await this.annotate(record, { cardClosedAt: new Date().toISOString() });
       this.closedCards.add(key);
       return true;
@@ -721,9 +744,9 @@ export class LarkWorkflowInteractions {
     kind: LarkInteraction['kind'],
     nativeId: string,
     question: string,
-    structured?: Pick<LarkInteraction, 'structured' | 'multiple' | 'expiresAt' | 'remindedAt' | 'diffDigest' | 'permissionDigest' | 'sessionAllowKey' | 'groupMention' | 'intent' | 'adhdMode' | 'durable'>
+    structured?: Pick<LarkInteraction, 'structured' | 'multiple' | 'expiresAt' | 'remindedAt' | 'diffDigest' | 'permissionDigest' | 'sessionAllowKey' | 'groupMention' | 'intent' | 'adhdMode' | 'durable'>,
+    id = this.interactionId(context, kind, nativeId)
   ) {
-    const id = this.interactionId(context, kind, nativeId);
     const record: LarkInteraction = {
       ...context, id, kind, nativeId, question, boot: this.boot, state: 'pending',
       updatedAt: new Date().toISOString(), ...(structured ?? {})
@@ -804,6 +827,7 @@ export class LarkWorkflowInteractions {
     let askChoices: RelayAskChoice[] | undefined;
     let diff: string | undefined, diffDigest: string | undefined;
     let askMultiple = false;
+    let askQuestions: RelayAskQuestion[] | undefined;
     let expiresAt: string | undefined;
     let remindedAt: string | undefined;
     let approvalDigest: string | undefined;
@@ -817,6 +841,7 @@ export class LarkWorkflowInteractions {
       diff = ask.diff; diffDigest = relayDiffDigest(ask);
       askChoices = Array.isArray(ask.choices) ? ask.choices : undefined;
       askMultiple = ask.multiple === true;
+      askQuestions = ask.questions;
       expiresAt = ask.expiresAt;
     } else if (event.type === 'permission_request' && data.status === 'pending' && this.runtime.resolvePermission && this.runtime.getPendingPermissions) {
       const request = (await this.runtime.getPendingPermissions(context.sessionId)).find(item => item.id === data.id);
@@ -885,7 +910,7 @@ export class LarkWorkflowInteractions {
     // 不能写死下标——群 @ 开启时它前面还会插入 group_mention，下标会错位覆盖问题正文。
     const hintElement: LarkCardElement = { tag: 'markdown', content: kind === 'ask'
       ? (structuredOn
-        ? structuredChoices ? '点选下方选项提交；也可引用本卡片直接回复你的答案。' : '在下方填写答案并点击提交；也可引用本卡片直接回复你的答案。'
+        ? askQuestions ? '填完全部题目后一次提交；也可引用本卡片，用一段话一起回答。' : structuredChoices ? '点选下方选项提交；也可引用本卡片直接回复你的答案。' : '在下方填写答案并点击提交；也可引用本卡片直接回复你的答案。'
         : '请引用本卡片回复你的答案。')
       : !record.permissionDigest ? '请拒绝或填写拒绝说明。' : [record.sessionAllowKey && requesterApproves
         ? '「允许本次」只处理这一条请求；「本会话允许此命令」仅允许目录、资源与命令完全相同的后续请求，服务重启后失效。'
@@ -927,7 +952,10 @@ export class LarkWorkflowInteractions {
     // 候选按优先级排：先带「其他」输入，放不下再退回只有选项的版本。ADHD 提问卡只保留问题、选项和必要说明，不加输入。
     let structuredCandidates: { parts: LarkCardElement[]; withOther: boolean }[] = [];
     if (structuredOn && kind === 'ask') {
-      if (record.structured && structuredChoices) {
+      if (askQuestions) {
+        structuredCandidates = [...(record.adhdMode !== true ? [{ parts: [groupAnswerForm(record, askQuestions, true)], withOther: true }] : []),
+          { parts: [groupAnswerForm(record, askQuestions, false)], withOther: false }];
+      } else if (record.structured && structuredChoices) {
         const plain = record.multiple ? [multipleChoiceForm(record, structuredChoices)] : singleChoiceElements(record, structuredChoices);
         const extended = record.multiple ? [multipleChoiceForm(record, structuredChoices, true)] : [...plain, otherAnswerForm(record)];
         structuredCandidates = [...(!diff && record.adhdMode !== true ? [{ parts: extended, withOther: true }] : []), { parts: plain, withOther: false }];
@@ -982,9 +1010,12 @@ export class LarkWorkflowInteractions {
           elements.push(...controls);
           contentElements = this.withinAskCardBudget([displayed, ...fullTextParts]) ? [displayed, ...fullTextParts] : [displayed];
         } else {
-          const structuredFit = structuredCandidates.find(candidate => this.withinAskCardBudget([...elements, ...candidate.parts], safeWebBaseUrl));
+          // 多题的题目都写在表单里，卡首只写有几题；放不下表单时仍按全文走下面的文字回答。
+          const envelope = askQuestions ? elements.map(element => element === displayedQuestion ? questionElement(kind, `有 ${askQuestions.length} 个问题需要你回答`) : element) : elements;
+          const structuredFit = structuredCandidates.find(candidate => this.withinAskCardBudget([...envelope, ...candidate.parts], safeWebBaseUrl));
           if (structuredFit) {
-            if (structuredFit.withOther) hintElement.content = '点选下方选项提交，或在「其他」里填写后提交；也可引用本卡片直接回复你的答案。';
+            if (askQuestions) elements.splice(0, elements.length, ...envelope);
+            if (structuredFit.withOther && !askQuestions) hintElement.content = '点选下方选项提交，或在「其他」里填写后提交；也可引用本卡片直接回复你的答案。';
             elements.push(...structuredFit.parts);
           } else {
             hintElement.content = '请引用本卡片回复你的答案。';
@@ -1139,19 +1170,30 @@ export class LarkWorkflowInteractions {
   async defer(context: LarkInteractionContext, input: RelayDeferredAsk, snapshot: NonNullable<LarkInteraction['durable']>['snapshot'], signal?: AbortSignal) {
     // A retry in the same original turn must not register another dependent question.
     const existing = (await this.listForTask(context.appId, context.taskId)).find(record => record.durable && record.sessionId === context.sessionId);
+    // 几题放不进一张卡：在登记之前退回，由提问方改为逐题。
+    if (!existing && input.questions && !this.withinAskCardBudget(this.groupConfirmationElements({ id: 'x'.repeat(24), boot: this.boot, adhdMode: true } as LarkInteraction, input.questions, Date.now()))) {
+      throw new LarkServiceError('LARK_CONFIRMATION_TOO_LARGE', '问题和选项过长，请逐个提问。', 400);
+    }
     if (!existing && signal?.aborted) throw new LarkServiceError('LARK_CONFIRMATION_ENDED', '已结束，未执行', 409);
     const record = existing ?? (await this.create(context, 'ask', `deferred_${context.taskId}`, input.question, {
-      adhdMode: true, structured: true, ...(input.multiple ? { multiple: true } : {}), durable: { choices: input.choices, snapshot },
+      adhdMode: true, structured: true, ...(input.multiple ? { multiple: true } : {}), durable: { choices: input.choices, ...(input.questions ? { questions: input.questions } : {}), snapshot },
       expiresAt: new Date(Date.now() + larkPermissionTimeoutMs).toISOString()
     })).record;
     if (record.state === 'pending') await this.deliverConfirmation(record).catch(error => this.log?.warn({ error, requestId: record.id }, 'Delivering durable confirmation failed; reconcile will retry'));
     return { status: 'deferred' as const, askId: record.id, reason: '确认已登记，等待用户点击后另起一轮；本轮结束，不执行依赖该确认的操作。' };
   }
+  private groupConfirmationElements(record: LarkInteraction, questions: RelayAskQuestion[], deadline: number) {
+    return [questionElement('ask', `有 ${questions.length} 个问题需要你回答`),
+      { tag: 'markdown', element_id: 'workflow_confirmation_instructions',
+        content: `**待答复** · 每题都要选，选完一起提交。截止时间为 ${deadlineText(new Date(deadline))}。过期后不会执行，可以在卡上重新发起。` } as LarkCardElement,
+      groupAnswerForm(record, questions, false)];
+  }
   private confirmationElements(record: LarkInteraction, choices = record.durable!.choices, withFullTextNotice = false) {
+    if (record.durable!.questions) return this.groupConfirmationElements(record, record.durable!.questions, confirmationDeadline(record));
     const deadline = deadlineText(new Date(confirmationDeadline(record)));
     return [questionElement('ask', record.question),
       { tag: 'markdown', element_id: 'workflow_confirmation_instructions',
-        content: `**待答复** · ${record.multiple ? '至少选择一项并提交' : '请选择一项'}。截止时间为 ${deadline}。过期后，请发新消息说明要继续的事项和你的选择。` } as LarkCardElement,
+        content: `**待答复** · ${record.multiple ? '至少选择一项并提交' : '请选择一项'}。截止时间为 ${deadline}。过期后不会执行，可以在卡上重新发起。` } as LarkCardElement,
       ...(withFullTextNotice ? [{ tag: 'markdown', content: askFullTextNotice } as LarkCardElement] : []),
       ...(record.multiple ? [multipleChoiceForm(record, choices)] : singleChoiceElements(record, choices))];
   }
@@ -1233,9 +1275,29 @@ export class LarkWorkflowInteractions {
   }
   /** 过了截止时间仍没人点：按已过期结案并收卡，不回放原请求。 */
   private async expireConfirmation(record: LarkInteraction) {
-    const expired = await this.move(record, 'expired', undefined, { timedOutAt: new Date().toISOString() });
+    const expired = await this.move(record, 'expired', undefined, { timedOutAt: new Date().toISOString(), reissuable: true });
     await this.renderClosed(expired, await this.expiryMessage(expired));
     return expired;
+  }
+  /** 过期的确认按原来的问题、选项和操作对象再出一张新卡：不执行，不带旧选择，24 小时重新计。同一张旧卡只能发起一次。 */
+  private async reissueConfirmation(record: LarkInteraction, input: { actorId?: string; callback?: boolean }) {
+    if (!input.callback || !record.durable || !record.reissuable || record.state !== 'expired') throw stale();
+    const repeated = '已经重新发起过，请在新的确认卡上选择。';
+    if (record.reissuedAs) return repeated;
+    if (!await this.live(record)) throw new LarkServiceError('LARK_CONFIRMATION_ENDED', '原来的对话已经结束，不能重新发起。请发一条新消息，说明要继续的事项和你的选择。', 409);
+    if (!input.actorId || !await this.authorize(record, input.actorId, 'run.interrupt')) throw new LarkServiceError('LARK_INTERACTION_DENIED', '当前账号无权重新发起这张确认卡。', 403);
+    const { appId, sessionId, taskId, taskName, turn, event, question, multiple } = record;
+    const { choices, questions, snapshot } = record.durable;
+    // 新确认的 ID 由旧的决定：并发点击、点到一半重启都只会有这一条。先建新的，再把旧的标成已发起。
+    const { record: next, created } = await this.create({ appId, sessionId, taskId, ...(taskName ? { taskName } : {}), turn, event }, 'ask', `reissue_${record.id}`, question, {
+      adhdMode: true, structured: true, ...(multiple ? { multiple } : {}), durable: { choices, ...(questions ? { questions } : {}), snapshot },
+      expiresAt: new Date(Date.now() + larkPermissionTimeoutMs).toISOString()
+    }, createHash('sha256').update(`reissue\0${record.id}`).digest('hex').slice(0, 24));
+    const closed = await this.annotate(record, { reissuedAs: next.id, cardClosedAt: undefined, closeAttempts: 0, closeRetryAt: undefined });
+    await this.renderClosed(closed, await this.expiryMessage(closed));
+    if (!created) return repeated;
+    void this.deliverConfirmation(next).catch(error => this.log?.warn({ error, requestId: next.id }, 'Delivering reissued confirmation failed; reconcile will retry'));
+    return '已重新发起，请在新的确认卡上选择。';
   }
   private async finishConfirmation(record: LarkInteraction) {
     if (this.confirming.has(record.id)) return record;
@@ -1254,7 +1316,7 @@ export class LarkWorkflowInteractions {
       return answered;
     } finally { this.confirming.delete(record.id); }
   }
-  private async respondConfirmation(record: LarkInteraction, input: { actorId?: string; callback?: boolean; answer?: string; selected?: string[] }) {
+  private async respondConfirmation(record: LarkInteraction, input: { actorId?: string; callback?: boolean; answer?: string; selected?: string[]; group?: Array<{ selected: string[]; other: string }> }) {
     if (record.state === 'expired') throw new LarkServiceError('LARK_CONFIRMATION_ENDED', await this.expiryMessage(record), 409);
     if (!input.callback) throw new LarkServiceError('LARK_CONFIRMATION_CLICK_REQUIRED', '请点击卡片选项。', 400);
     if (record.state === 'pending' && confirmationDeadline(record) <= Date.now()) {
@@ -1267,12 +1329,21 @@ export class LarkWorkflowInteractions {
     }
     if (!input.actorId || !await this.authorize(record, input.actorId, 'run.interrupt')) throw new LarkServiceError('LARK_INTERACTION_DENIED', '当前账号无权确认。', 403);
     if (record.state !== 'pending') return '已登记，请勿重复确认。';
+    const { questions } = record.durable!;
+    if (questions) {
+      const answers = groupAnswers(questions, input.group ?? [], false);
+      record = await this.move(record, 'resolving', input.actorId, { durable: { ...record.durable!, answer: relayAskGroupAnswerText(questions, answers),
+        shownAnswer: relayAskGroupAnswerText(questions, groupAnswers(questions, input.group ?? [], false, choice => askChoiceName(choice.label))) } });
+      const finished = await this.finishConfirmation(record);
+      if (finished.state === 'expired') throw new LarkServiceError('LARK_CONFIRMATION_ENDED', await this.expiryMessage(finished), 409);
+      return '已收到答复，后续进度见原对话消息。';
+    }
     const selected = record.multiple ? [...new Set(input.selected ?? [])] : [input.answer?.trim() ?? ''];
     const choices = record.durable!.choices;
     if (!selected.length || selected.some(value => !choices.some(choice => (choice.value ?? choice.label) === value))) {
       throw new LarkServiceError('LARK_ANSWER_CHOICE_INVALID', '请选择卡片上的选项。', 400);
     }
-    const answerLabel = choices.filter(choice => selected.includes(choice.value ?? choice.label)).map(choice => choice.label).join('、');
+    const answerLabel = choices.filter(choice => selected.includes(choice.value ?? choice.label)).map(choice => askChoiceName(choice.label)).join('、');
     record = await this.move(record, 'resolving', input.actorId, { answerLabel,
       durable: { ...record.durable!, answer: selected.join('、'), selected } });
     const finished = await this.finishConfirmation(record);
@@ -1359,10 +1430,15 @@ export class LarkWorkflowInteractions {
     }
     return pending;
   }
+  private askQuestions(record: LarkInteraction) { return this.broker?.get(record.nativeId)?.questions; }
   askChoices(record: LarkInteraction): RelayAskChoice[] { return this.broker?.get(record.nativeId)?.choices ?? []; }
-  /** 不引用卡片的直接回复算不算这条提问的回答：带选项的只认对得上某个选项的文字，自由作答照旧都算。 */
-  acceptsReply(record: LarkInteraction, text: string) {
+  /**
+   * 不引用卡片的直接回复算不算这条提问的回答：带选项的只认对得上某个选项的文字，自由作答照旧都算。
+   * 一次问多题的，私聊或 @ 机器人说的话整段算作统一回复；群里没 @ 的话（addressed=false）可能是同事间的讨论，不算。
+   */
+  acceptsReply(record: LarkInteraction, text: string, addressed = true) {
     if (record.diffDigest) return false;
+    if (this.askQuestions(record)) return addressed;
     const choices = this.askChoices(record);
     return !choices.length || matchesAskChoice(choices, text);
   }
@@ -1374,7 +1450,7 @@ export class LarkWorkflowInteractions {
     catch { return false; }
     return true;
   }
-  async respond(input: { appId: string; chatId: string; actorId?: string; requestId: string; action: 'answer' | 'approve' | 'reject' | 'accept' | 'changes' | 'allow_session' | 'allow_workspace' | 'plan_approve' | 'plan_revise' | 'plan_cancel'; answer?: string; reason?: string; selected?: string[]; other?: string; cardId?: string; generation?: string; callback?: boolean; deferClose?: boolean }): Promise<string> {
+  async respond(input: { appId: string; chatId: string; actorId?: string; requestId: string; action: 'answer' | 'reissue' | 'approve' | 'reject' | 'accept' | 'changes' | 'allow_session' | 'allow_workspace' | 'plan_approve' | 'plan_revise' | 'plan_cancel'; answer?: string; reason?: string; selected?: string[]; other?: string; group?: Array<{ selected: string[]; other: string }>; cardId?: string; generation?: string; callback?: boolean; deferClose?: boolean }): Promise<string> {
     if (!input.deferClose) return this.respondNow(input);
     const key = prefix(input.appId) + input.requestId;
     const entry = this.deferredCloses.get(key) ?? { active: 0, timer: undefined };
@@ -1409,9 +1485,10 @@ export class LarkWorkflowInteractions {
     if (record.diffDigest && (input.cardId !== record.cardId || input.other !== undefined || input.callback &&
       !record.askPendingElements?.some(element => element.element_id === 'workflow_answer_form' || element.element_id === 'workflow_answer_choice_0'))) throw stale();
     if (input.callback && (input.cardId !== record.cardId || input.generation !== record.boot)) throw stale();
-    const expectedKind = input.action === 'answer' ? 'ask' : ['approve', 'reject', 'allow_session', 'allow_workspace'].includes(input.action) ? 'permission' : input.action.startsWith('plan_') ? 'plan' : 'result';
+    const expectedKind = input.action === 'answer' || input.action === 'reissue' ? 'ask' : ['approve', 'reject', 'allow_session', 'allow_workspace'].includes(input.action) ? 'permission' : input.action.startsWith('plan_') ? 'plan' : 'result';
     if (record.kind !== expectedKind) throw stale();
     this.requireContinuationRequester(record, input.actorId);
+    if (input.action === 'reissue') return this.reissueConfirmation(record, input);
     if (record.durable) return this.respondConfirmation(record, input);
     if (input.action === 'allow_session') {
       if (!record.sessionAllowKey) throw new LarkServiceError('LARK_SESSION_ALLOW_UNAVAILABLE', '这条命令不能设为本会话允许，请点「允许本次」。', 400);
@@ -1479,11 +1556,16 @@ export class LarkWorkflowInteractions {
     // 结构化卡只接受选项集合内的提交值：单选值来自按钮 value，多选值来自表单 form_value。
     // 校验在 resolving CAS 之前，失败时卡片保持 pending，读者仍可引用卡片回复。
     let answerText = '';
+    let answers: string[] | undefined;
     let echo = '';
     if (input.action === 'answer') {
       // 严格选项校验只约束卡片回调：按钮/表单的提交值必须是渲染过的选项，防止伪造 value。
       // 普通提问仍接收自由文本，差异提问只能引用原卡选择可见选项。
-      if (record.structured && input.callback) {
+      const questions = this.askQuestions(record);
+      if (questions && input.callback) {
+        answers = groupAnswers(questions, input.group ?? [], record.adhdMode !== true);
+        answerText = relayAskGroupAnswerText(questions, answers);
+      } else if (record.structured && input.callback) {
         const values = (this.broker?.get(record.nativeId)?.choices ?? []).map(choice => choice.value ?? choice.label);
         const invalidChoice = () => new LarkServiceError('LARK_ANSWER_CHOICE_INVALID', '提交的选项已失效，请点选卡片上的最新选项，或引用本卡片直接回复答案。', 400);
         // 「其他」文字只有带输入框的普通提问卡才会提交；ADHD 提问卡只收选项，带了也不采纳。
@@ -1519,7 +1601,7 @@ export class LarkWorkflowInteractions {
     if (rejectReasonText && freeTextInputViolation(rejectReasonText, permissionRejectReasonMaxLength)) throw new LarkServiceError('LARK_REASON_TOO_LONG', `拒绝说明不能超过 ${permissionRejectReasonMaxLength} 个字符。`, 400);
     const rejectReason = rejectReasonText ? rejectReasonSummary(rejectReasonText) : undefined;
     const answerLabel = record.kind === 'ask' && record.adhdMode === true
-      ? (this.broker?.get(record.nativeId)?.choices ?? []).filter(choice => (input.selected ?? [answerText]).includes(choice.value ?? choice.label)).map(choice => choice.label).join('、') || undefined
+      ? (this.broker?.get(record.nativeId)?.choices ?? []).filter(choice => (input.selected ?? [answerText]).includes(choice.value ?? choice.label)).map(choice => askChoiceName(choice.label)).join('、') || undefined
       : undefined;
     if (record.kind === 'permission' && input.action !== 'reject') {
       const request = (await this.runtime.getPendingPermissions?.(record.sessionId))?.find(item => item.id === record.nativeId);
@@ -1535,7 +1617,7 @@ export class LarkWorkflowInteractions {
     record = await this.move(record, 'resolving', input.actorId);
     try {
       // The authoritative broker/runtime repeats the single-consumer and liveness check.
-      if (input.action === 'answer') await this.broker!.answer(record.nativeId, answerText, { sessionId: record.sessionId, handledBy: input.actorId, ...(record.diffDigest ? { diffDigest: record.diffDigest } : {}),
+      if (input.action === 'answer') await this.broker!.answer(record.nativeId, answerText, { sessionId: record.sessionId, handledBy: input.actorId, ...(answers ? { answers } : {}), ...(record.diffDigest ? { diffDigest: record.diffDigest } : {}),
         beforeClaim: async () => {
           this.requireContinuationRequester(record, input.actorId!);
           if (record.diffDigest) await this.checkDiffDelivery(record);

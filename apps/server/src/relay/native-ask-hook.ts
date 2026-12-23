@@ -1,6 +1,6 @@
 import type { Readable } from 'node:stream';
-import type { RelayClientOptions } from '@dutydeck/relay';
-import { runSessionAsk } from './cli.js';
+import { RelayCliError, relayAskDefaultTimeoutMs, relayAskExitCodes, relayAskGroupText, type RelayAskQuestion, type RelayClientOptions } from '@dutydeck/relay';
+import { runSessionAsk, type RelayAskResult } from './cli.js';
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -8,6 +8,17 @@ const object = (value: unknown): value is Record<string, unknown> =>
 const deny = (reason: string) => JSON.stringify({ hookSpecificOutput: {
   hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,
 } });
+
+/** 一次发出全部题目的上限：在这以内，一张飞书卡放得下所有题的选项和输入框（见 lark/workflow/ask-group.test.ts）；超过就逐题问。 */
+export const nativeAskGroupLimits = { bytes: 5 * 1024, choices: 20 };
+const fitsOneCard = (questions: RelayAskQuestion[]) => questions.length > 1
+  && Buffer.byteLength(JSON.stringify(questions)) <= nativeAskGroupLimits.bytes
+  && questions.reduce((total, item) => total + item.choices.length, 0) <= nativeAskGroupLimits.choices;
+
+/** 用户没有逐题选，只回了一段话：原文放在第一题，其余指向它，由 Agent 自己对应，不替用户补选。 */
+const groupReply = (questions: RelayAskQuestion[], text: string): Array<[string, string]> => questions.map((item, index) => [item.question,
+  index ? '用户没有单独回答这一题，见第一题里的统一回复。'
+    : `用户没有逐题选择，而是对这 ${questions.length} 个问题统一回复：\n${text}\n\n（请按原文对应到各题；没有明确回答到的题不要代替用户选择，需要时再问一次。）`]);
 
 /** Claude invokes this command with a structured AskUserQuestion payload on stdin.
  * Other tools and sessions without relay credentials retain their native behavior.
@@ -23,7 +34,7 @@ export async function runNativeAskHook(payload: unknown, options: RelayClientOpt
   if (!Array.isArray(questions) || !questions.length || questions.length > 4) {
     return deny('无法转换提问格式。请用本会话的 dutydeck session ask 重新向用户提问，不要代替用户选择。');
   }
-  const parsed: Array<{ question: string; choices: Array<{ label: string; description?: string }>; multiple: boolean }> = [];
+  const parsed: RelayAskQuestion[] = [];
   for (const question of questions) {
     if (!object(question) || typeof question.question !== 'string' || !question.question.trim()
       || question.question.length > 20_000 || !Array.isArray(question.options)
@@ -39,26 +50,39 @@ export async function runNativeAskHook(payload: unknown, options: RelayClientOpt
     }
     if (new Set(choices.map(choice => choice.label.trim())).size !== choices.length
       || parsed.some(previous => previous.question === question.question)) return deny('问题或选项重复，请拆开重新提问。');
-    parsed.push({ question: question.question, choices, multiple: question.multiSelect === true });
+    parsed.push({ question: question.question, choices, ...(question.multiSelect === true ? { multiple: true } : {}) });
   }
   const answers: Array<[string, string]> = [];
+  const unanswered = (result: RelayAskResult) => {
+    if (result.status === 'deferred') {
+      const reason = `确认已登记（${result.askId}），等待用户点击后另起一轮；本轮停止，不执行依赖该确认的操作，也不继续后续问题。`;
+      return JSON.stringify({ continue: false, stopReason: `deferred:${result.askId} ${reason}`,
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+    }
+    return result.status === 'answered' && result.answer?.trim() ? undefined : deny(result.status === 'expired'
+      ? '飞书提问已过期，尚未获得用户答案。请说明需要用户补充什么，或重新发起提问；不要自行选择。'
+      : '提问已取消或会话已结束，尚未获得完整答案。请停止依赖该答案的操作。');
+  };
   try {
-    // Ask one question at a time so an ordinary topic reply has one clear target.
-    for (const question of parsed) {
+    // 几道题放得进一张卡就一次问完，时限按题数累加（不超过本 hook 的总时限）；服务端不收（升级期间的旧服务、内容过长）时没有登记任何提问，改为逐题。
+    const together = fitsOneCard(parsed) ? await runSessionAsk(relayAskGroupText(parsed), {
+      questions: parsed, timeout: String(parsed.length * relayAskDefaultTimeoutMs / 1000)
+    }, options).catch(error => {
+      if (error instanceof RelayCliError && error.exitCode === relayAskExitCodes.usage) return undefined;
+      throw error;
+    }) : undefined;
+    if (together) {
+      const stopped = unanswered(together);
+      if (stopped) return stopped;
+      answers.push(...together.answers?.length === parsed.length
+        ? parsed.map((item, index): [string, string] => [item.question, together.answers![index]!]) : groupReply(parsed, together.answer!));
+    } else for (const question of parsed) {
       const result = await runSessionAsk(question.question, {
         choices: JSON.stringify(question.choices), multiple: question.multiple, questionBody: question.question,
       }, options);
-      if (result.status === 'deferred') {
-        const reason = `确认已登记（${result.askId}），等待用户点击后另起一轮；本轮停止，不执行依赖该确认的操作，也不继续后续问题。`;
-        return JSON.stringify({ continue: false, stopReason: `deferred:${result.askId} ${reason}`,
-          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-      }
-      if (result.status !== 'answered' || !result.answer?.trim()) {
-        return deny(result.status === 'expired'
-          ? '飞书提问已过期，尚未获得用户答案。请说明需要用户补充什么，或重新发起提问；不要自行选择。'
-          : '提问已取消或会话已结束，尚未获得完整答案。请停止依赖该答案的操作。');
-      }
-      answers.push([question.question, result.answer]);
+      const stopped = unanswered(result);
+      if (stopped) return stopped;
+      answers.push([question.question, result.answer!]);
     }
     return JSON.stringify({ hookSpecificOutput: {
       hookEventName: 'PreToolUse', permissionDecision: 'allow',

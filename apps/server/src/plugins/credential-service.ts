@@ -151,7 +151,7 @@ export class PluginCredentialService {
     const turn: CredentialTurn = { sessionId: 'followup', runId: reference, taskId: reference, attemptId: reference, botAppId: operator.appId, chatId: origin.chatId, chatType: origin.chatType, bindingChatId: input.bindingChatId, workspaceRoot: '' };
     const result = await this.issueFor({ turn, requester: { appId: operator.appId, openId: operator.openId }, assertCurrent: input.assertCurrent }, undefined,
       { provider: input.provider, access: 'write', command: input.command, hosted: true }, ['write']);
-    if (!('hosted' in result)) throw new RuntimeError('CREDENTIAL_NOT_HOSTED', '这个外部系统不由宿主执行，没有写入。', 409);
+    if (!('hosted' in result)) throw new RuntimeError('CREDENTIAL_NOT_HOSTED', '这个外部系统不支持在卡片上直接写入，没有写入。', 409);
     return result.hosted;
   }
 

@@ -137,7 +137,8 @@ describe('F1-5: 启动失败卡展示与重试按钮', () => {
     const replyInput2 = h.service.reply.mock.calls[1]![0];
     expect(replyInput2.state).toBe('failed');
     expect(replyInput2.turn).toBe(2);
-    expect(replyInput2.markdown).toContain('Dutydeck Web');
+    expect(replyInput2.markdown).toContain('这条消息没有执行，可以直接重试');
+    expect(replyInput2.markdown).not.toContain('Web');
     expect(JSON.stringify(buildLarkCard(replyInput1)) + JSON.stringify(buildLarkCard(replyInput2))).not.toMatch(/service-account|\/synthetic\//);
 
     const card = buildLarkCard(replyInput2);

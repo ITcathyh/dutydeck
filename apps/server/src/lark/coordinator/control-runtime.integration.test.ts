@@ -129,7 +129,7 @@ describe('Feishu controls with real Runtime, SQLite and PTY driver', () => {
     // 没有入站记录与持久化认领时转不了新会话：不渲染按钮，正文也不提。
     expect(card.capabilities).not.toHaveProperty('canRelaunch');
     expect(card.markdown).not.toContain('在新会话中');
-    expect(card.markdown).toContain('管理员可以用 `dutydeck recovery` 命令核对');
+    expect(card.markdown).toContain('可以请管理员核对');
     // 排队受阻显示为「已中断」；没有停下的时刻就不写时长，不再显示一直累加的「排队等待」。
     const blocked = buildLarkCard(card) as any;
     expect(blocked.header.text_tag_list[0].text.content).toBe('已中断');

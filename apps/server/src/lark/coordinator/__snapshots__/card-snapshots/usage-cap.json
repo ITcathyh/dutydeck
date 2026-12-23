@@ -303,18 +303,6 @@
                 }
               },
               {
-                "tag": "markdown",
-                "element_id": "verification_status",
-                "content": "**平台验证**　<text_tag color='grey'>未验证</text_tag>　未配置验证命令，尚无平台执行记录。",
-                "text_size": "notation",
-                "margin": "4px 0px 0px 0px",
-                "icon": {
-                  "tag": "standard_icon",
-                  "token": "info_outlined",
-                  "color": "grey"
-                }
-              },
-              {
                 "tag": "column_set",
                 "flex_mode": "none",
                 "horizontal_spacing": "8px",
@@ -431,7 +419,7 @@
             "elements": [
               {
                 "tag": "markdown",
-                "content": "**Agent**：mock\n\n**Agent 状态**：可用\n\n**工作区**：当前工作区（共享工作区）\n\nAgent 使用部署环境的访问权限。独立工作区只隔离工作目录。完整环境和诊断请在有权访问的 Dutydeck Web 详情中查看。\n\n**运行状态**：idle\n\n**执行中的运行**：0 个　**待执行指令**：0 条　**需要核对**：0 条\n\n**最近一轮**：failed\n\n**本月用量**：本群 $1.50（上限 $1.00，已用 150%） · 本机器人 $1.50（未设上限）",
+                "content": "**Agent**：mock\n\n**Agent 状态**：可用\n\n**工作区**：当前工作区（共享工作区）\n\nAgent 使用部署环境的访问权限。独立工作区只隔离工作目录。需要了解详细环境，请联系管理员。\n\n**运行状态**：idle\n\n**执行中的运行**：0 个　**待执行指令**：0 条　**需要核对**：0 条\n\n**最近一轮**：failed\n\n**本月用量**：本群 $1.50（上限 $1.00，已用 150%） · 本机器人 $1.50（未设上限）",
                 "text_align": "left",
                 "text_size": "normal_v2",
                 "margin": "0px"

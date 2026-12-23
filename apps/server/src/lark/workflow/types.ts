@@ -1,5 +1,5 @@
 import type { LarkMessageEvent, ListenerLog } from '../listener/listener.js';
-import type { RelayAskChoice } from '@dutydeck/relay';
+import type { RelayAskChoice, RelayAskQuestion } from '@dutydeck/relay';
 import type { LarkPlanDecision } from '../coordinator/plan-flow.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
 import type { LarkUrgentManager } from './urgent.js';
@@ -37,7 +37,13 @@ export interface LarkInteraction extends LarkInteractionContext {
   /** Persisted confirmation, detached from the original relay waiter and boot. */
   deliveryAttempts?: number;
   deliveryRetryAt?: number;
-  durable?: { choices: RelayAskChoice[]; snapshot: { prompt: string; cwd: string; scopeId: string }; answer?: string; selected?: string[] };
+  durable?: { choices: RelayAskChoice[]; snapshot: { prompt: string; cwd: string; scopeId: string }; answer?: string; selected?: string[]; questions?: RelayAskQuestion[];
+    /** 一次问多题时，收卡后显示的各题选择。 */
+    shownAnswer?: string };
+  /** 持久确认过期时写入：过期卡带「重新发起」。升级前已过期的记录没有，不给按钮。 */
+  reissuable?: boolean;
+  /** 「重新发起」后新确认的 ID；有它就不能再发起第二次。 */
+  reissuedAs?: string;
   /** structured=true 时是否多选；缺省/false 为单选 */
   multiple?: boolean;
   /** 已加急时间戳（ISO 字符串），每条卡片最多加急一次 */

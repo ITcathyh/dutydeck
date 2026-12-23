@@ -81,10 +81,11 @@ export async function updateTurnCard(
   // 排队卡的重绘与首张排队卡同一口径：前面还有几条排队；紧排在执行中那一轮后面时给插队按钮或审批说明。
   const queueTasks = state === 'queued' && task.sessionId && coordinator.runtime.getTasks ? await coordinator.runtime.getTasks(task.sessionId).catch(() => undefined) : undefined;
   const queuedAhead = queueTasks && queuedAheadOf(queueTasks, task.runtimeTaskId);
+  const blockingTurn = parts.reconcile.blockingTurn(config, session.id);
   const recovery = task.sessionId && task.runtimeTaskId && ['queued', 'reconcile_required', 'legacy_unresolved'].includes(state)
     ? await describeLarkTaskRecovery(coordinator.runtime, task.sessionId, task.runtimeTaskId, state, queuedAhead,
       { relaunch: await parts.reconcile.relaunchReady(config.appId, task.id, state, task.turn), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
-        continueInPlace: parts.reconcile.continuableScope(task) }) : undefined;
+        continueInPlace: parts.reconcile.continuableScope(task), blockingTurn }) : undefined;
   const notifyRecovery = async () => {
     if (!task.sessionId || !task.runtimeTaskId) return;
     const noticeTaskId = task.runtimeTaskId;
@@ -93,8 +94,8 @@ export async function updateTurnCard(
     const create = (!task.cardMessageId || silentProgress || task.progressFrozen || withheldFrame)
       && state !== 'reconcile_required';
     try {
-      return await notifyLarkTaskRecovery({
-        runtime: coordinator.runtime, status: state, create,
+      const notice = await notifyLarkTaskRecovery({
+        runtime: coordinator.runtime, status: state, create, leaveUnknownToCard: true, blockingTurn,
         service: coordinator.service, store: coordinator.workflowOptions.store, log: coordinator.log, appId: config.appId,
         sessionId: task.sessionId, taskId: noticeTaskId, turn: currentTurn,
         beforeSend: async () => {
@@ -109,6 +110,7 @@ export async function updateTurnCard(
         target: { chatId: event.chatId, ...(event.chatType === 'group'
           ? { replyMessageId: larkMessageAnchor(event), replyInThread: Boolean(event.threadId?.trim()) } : {}) }
       });
+      if (notice && 'leftToCard' in notice) parts.reconcile.scheduleReconcile();
     } catch (error) {
       coordinator.log.warn({ error, taskId: task.id }, '恢复提醒更新失败，等待对账');
       parts.reconcile.scheduleReconcile();

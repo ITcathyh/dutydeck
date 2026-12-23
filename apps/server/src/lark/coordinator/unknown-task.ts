@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { CoordinatorState } from './state.js';
 import { turnDecisionKey, TurnRecoveryDecisions } from './recovery-decision.js';
-import { closeLarkUnknownTaskNotice, larkUnknownTaskNoticeKey, larkUnknownTaskNoticeRecordKey, notifyLarkUnknownTask, urgeLarkUnknownTask, type LarkUnknownTaskNotice } from './task-recovery.js';
+import { closeLarkUnknownTaskNotice, larkUnknownTaskNoticeKey, larkUnknownTaskNoticeRecordKey, notifyLarkUnknownTask, urgeLarkUnknownTask, type LarkBlockingTurn, type LarkUnknownTaskNotice } from './task-recovery.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { describeUnknownTaskResolution, resolveUnknownTask, type UnknownTaskRuntime } from '../../tasks/resolution.js';
@@ -13,11 +13,12 @@ import { parseOptionalCardTask, persistedReplyTarget } from './persisted-card-ta
 import { larkCardChannel, type LarkRelaunchClaim } from './core.js';
 import type { ReconcileDependencies } from './recovery.js';
 import { larkHeldActionFailure } from './held-action.js';
+import { larkMessageUrl } from '../cards/detail-link.js';
 import type { LarkTurnContinuation } from './continuation.js';
 import type { LarkCardReconciliation } from './reconciliation.js';
 
 /** resolveUnknownTask（tasks/resolution.ts）已经改写成中文说明的错误码。 */
-const unknownTaskResolvedMessages = new Set(['UNKNOWN_TASK_ALREADY_RESOLVED', 'RECOVERY_EXECUTION_ACTIVE', 'SESSION_RESOURCE_BLOCKED', 'SESSION_ARCHIVED', 'SESSION_NOT_ACCEPTING']);
+const unknownTaskResolvedMessages = new Set(['UNKNOWN_TASK_ALREADY_RESOLVED', 'RECOVERY_EXECUTION_ACTIVE', 'SESSION_ARCHIVED', 'SESSION_NOT_ACCEPTING']);
 
 export class LarkUnknownTaskRecovery {
   constructor(
@@ -25,7 +26,7 @@ export class LarkUnknownTaskRecovery {
     private readonly parts: ReconcileDependencies,
     private readonly decisions: TurnRecoveryDecisions,
     private readonly calls:
-      & Pick<LarkTurnContinuation, 'staleTurn' | 'replaySafety'>
+      & Pick<LarkTurnContinuation, 'staleTurn' | 'replaySafety' | 'cardTaskFor'>
       & Pick<LarkCardReconciliation, 'scheduleReconcile'>
   ) {}
 
@@ -36,6 +37,16 @@ export class LarkUnknownTaskRecovery {
     const raw = await this.state.workflowOptions.store.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(appId, sessionId, runtimeTaskId, facts.target)));
     const notice = raw ? JSON.parse(raw) as LarkUnknownTaskNotice : undefined;
     return notice?.closed ? undefined : notice?.messageId;
+  }
+
+  /** 挡在排队消息前面、结果未知的那一条：标题，和处理它的卡片（有提醒卡就是提醒卡，否则是它的任务卡）。不是从飞书发起的返回 undefined。 */
+  blockingTurn(config: Pick<StoredLarkConfig, 'appId' | 'brand'>, sessionId: string) {
+    return async (runtimeTaskId: string): Promise<LarkBlockingTurn | undefined> => {
+      const { saved } = await this.calls.cardTaskFor(config.appId, sessionId, runtimeTaskId);
+      if (!saved) return undefined;
+      const messageId = await this.unknownNoticeId(config.appId, sessionId, runtimeTaskId) ?? saved.card_message_id;
+      return { title: saved.task_name, ...(messageId ? { url: larkMessageUrl(saved.chat_id, messageId, config.brand) } : {}) };
+    };
   }
 
   /**

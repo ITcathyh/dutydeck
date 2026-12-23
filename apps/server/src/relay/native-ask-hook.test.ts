@@ -29,12 +29,15 @@ afterEach(async () => {
 });
 
 describe('native Claude questions over the session relay', () => {
-  it('executes the generated native hook as a real subprocess and returns exact answers to Claude', async () => {
+  // refuse=true：服务端不收多题（升级期间的旧服务、内容过长），改为逐题。
+  it.each([false, true])('executes the generated native hook as a real subprocess and returns exact answers to Claude (one by one: %s)', async refuse => {
     const received: any[] = [];
     const storedAskIds: string[] = [];
     const repositories = createRepositories(':memory:');
     const broker = new RelayAskBroker({ publish: async (_session, event) => {
-      if (event.kind === 'ask') await broker.answer(event.askId!, event.multiple ? '代码、文档' : '稍后再继续');
+      if (event.kind !== 'ask') return;
+      if (event.questions) await broker.answer(event.askId!, '逐题回答', { answers: ['代码、文档', '稍后再继续'] });
+      else await broker.answer(event.askId!, event.multiple ? '代码、文档' : '稍后再继续');
     } }, createRelayAskStore(repositories.config));
     const guard = targetGuard(request => request.method === 'POST' && request.url === '/api/relay/sessions/self/ask');
     guards.push(guard);
@@ -44,9 +47,14 @@ describe('native Claude questions over the session relay', () => {
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       let body: any;
       try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { request.socket.destroy(); return; }
+      if (body.questions && refuse) {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: 'RELAY_INVALID_ASK', message: '不支持' } }));
+        return;
+      }
       received.push({ url: request.url, token: request.headers.authorization, ...body });
       const result = await broker.register({ sessionId: 'ses_native', question: body.question, questionBody: body.questionBody,
-        choices: body.choices as RelayAskChoice[], multiple: body.multiple });
+        choices: body.choices as RelayAskChoice[], multiple: body.multiple, questions: body.questions });
       storedAskIds.push(result.askId);
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(result));
@@ -74,6 +82,14 @@ describe('native Claude questions over the session relay', () => {
         ...payload.tool_input, answers: { '要检查哪些项？': '代码、文档', '下一步？': '稍后再继续' },
       },
     } });
+    if (!refuse) {
+      expect(received).toEqual([{ url: '/api/relay/sessions/self/ask', token: 'Bearer fixture-token', requestId: expect.any(String), timeoutMs: 600_000,
+        question: '请一起回答下面 2 个问题：\n\n1. 要检查哪些项？（可多选）\n   - 代码：检查实现\n   - 文档：检查说明\n\n2. 下一步？\n   - 继续\n   - 暂停',
+        questions: [{ question: '要检查哪些项？', choices: [{ label: '代码', description: '检查实现' }, { label: '文档', description: '检查说明' }], multiple: true },
+          { question: '下一步？', choices: [{ label: '继续' }, { label: '暂停' }] }] }]);
+      expect(broker.listPending()).toHaveLength(0);
+      return;
+    }
     expect(received).toEqual([
       { url: '/api/relay/sessions/self/ask', token: 'Bearer fixture-token', requestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/), question: '要检查哪些项？', questionBody: '要检查哪些项？',
         choices: [{ label: '代码', description: '检查实现' }, { label: '文档', description: '检查说明' }], multiple: true },
@@ -88,6 +104,23 @@ describe('native Claude questions over the session relay', () => {
     ]);
     expect(broker.get(storedAskIds[0]!)!.question).not.toContain('检查实现');
     expect(broker.listPending()).toHaveLength(0);
+  });
+
+  it('keeps a free-text reply to several questions whole and tells the Agent not to fill the gaps', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: 'answered', answer: '先看代码，其他你定' })));
+    const { answers } = JSON.parse(await runNativeAskHook(payload, { env, fetcher })).hookSpecificOutput.updatedInput;
+    expect(Object.keys(answers)).toEqual(['要检查哪些项？', '下一步？']);
+    expect(answers['要检查哪些项？']).toContain('对这 2 个问题统一回复：\n先看代码，其他你定');
+    expect(answers['要检查哪些项？']).toContain('不要代替用户选择');
+    expect(answers['下一步？']).toContain('见第一题里的统一回复');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks one by one when the questions cannot fit one card', async () => {
+    const long = { ...payload, tool_input: { questions: [{ ...payload.tool_input.questions[0]!, question: '背景'.repeat(2_000) }, payload.tool_input.questions[1]!] } };
+    const fetcher = vi.fn(async (_url: any, _init?: any) => new Response(JSON.stringify({ status: 'answered', answer: '继续' })));
+    await runNativeAskHook(long, { env, fetcher });
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(init.body).questions)).toEqual([undefined, undefined]);
   });
 
   it.each(['expired', 'cancelled'])('does not approve an unanswered native question: %s', async status => {

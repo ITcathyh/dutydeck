@@ -1654,22 +1654,22 @@ describe('Lark message coordinator', () => {
   it.each([
     {
       label: '中断成功', action: 'interrupt' as const, initialStatus: 'running' as const,
-      toast: '正在取消任务', errorText: '中断任务失败',
+      toast: '正在取消任务', errorText: '没能停下这次任务',
       settle: (f: ReturnType<typeof dispatchFixture>) => f.releaseInterrupt()
     },
     {
       label: '中断失败', action: 'interrupt' as const, initialStatus: 'running' as const,
-      toast: '正在取消任务', errorText: '中断任务失败',
+      toast: '正在取消任务', errorText: '没能停下这次任务',
       settle: (f: ReturnType<typeof dispatchFixture>) => f.rejectInterrupt(new Error('interrupt exploded'))
     },
     {
       label: '排队取消成功', action: 'cancel' as const, initialStatus: 'queued' as const,
-      toast: '正在取消排队任务', errorText: '取消排队任务失败',
+      toast: '正在取消排队任务', errorText: '没能取消这条排队的消息',
       settle: (f: ReturnType<typeof dispatchFixture>) => f.releaseInterrupt()
     },
     {
       label: '排队取消失败', action: 'cancel' as const, initialStatus: 'queued' as const,
-      toast: '正在取消排队任务', errorText: '取消排队任务失败',
+      toast: '正在取消排队任务', errorText: '没能取消这条排队的消息',
       settle: (f: ReturnType<typeof dispatchFixture>) => f.rejectInterrupt(new Error('cancel exploded'))
     }
   ])('dispatch 模式：迟到的$label 续跑不得改写已经重试出来的新一轮', async ({ action, initialStatus, toast, errorText, settle }) => {

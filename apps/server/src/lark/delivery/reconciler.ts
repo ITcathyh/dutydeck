@@ -5,7 +5,7 @@ import { resolveNeedsYouMentions } from './needs-you-mentions.js';
 import type { ReplyPolish } from './reply-polish.js';
 import { explicitFinalTextReceiptReader, completeExplicitFinal, readConfirmedExplicitFinal, explicitFinalContext, hasExplicitFinal, withExplicitFinalLock } from './explicit-final.js';
 import { sleep } from '../../daemon/time.js';
-import { closeLarkUnknownTaskNotice, describeLarkTaskRecovery, notifyLarkTaskRecovery, verifiedLarkRecoveryOutput } from '../coordinator/task-recovery.js';
+import { closeLarkUnknownTaskNotice, describeLarkTaskRecovery, notifyLarkTaskRecovery, verifiedLarkRecoveryOutput, type LarkBlockingTurn } from '../coordinator/task-recovery.js';
 import { readTaskReportSafely } from '@dutydeck/shared';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { deferredConfirmationId } from '@dutydeck/shared';
@@ -197,6 +197,8 @@ export async function performLarkCardReconcile(input: {
    */
   /** 发结果未知提醒卡，返回已发出的提醒卡消息 ID（没发出时 undefined）。 */
   unknownTaskNotice?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, runtimeTask: TaskRecord, effective: StoredLarkConfig, beforeSend: LarkWriteGuard) => Promise<string | undefined>;
+  /** 找出挡在排队消息前面的那一条（见 describeLarkTaskRecovery 的 options.blockingTurn）。 */
+  blockingTurn?: (sessionId: string) => (taskId: string) => Promise<LarkBlockingTurn | undefined>;
   /** 只核对这些映射（externalId），按 ID 读；缺省读出全部映射。 */
   only?: ReadonlySet<string>;
   missingTaskWarnings?: Set<string>;
@@ -393,18 +395,22 @@ export async function performLarkCardReconcile(input: {
         if (interrupted?.kind === 'handled') continue;
         const hold = interrupted?.kind === 'hold' ? interrupted : undefined;
         const unknownNotice = runtimeTask.status === 'reconcile_required' && Boolean(input.unknownTaskNotice);
+        // 带按钮的提醒卡被飞书明确拒收：没有过程卡时改发一条文字提醒，不让人漏掉。
+        let noticeRejected = false;
         const noticeId = unknownNotice ? await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective, beforeProcessSend)
-          .catch(error => { retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); return undefined; }) : undefined;
+          .catch(error => { noticeRejected = deterministicDeliveryFailure(error); retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); return undefined; }) : undefined;
         // 没有过程卡可画时按钮无处可放，说明里也不提。
         const cardless = Boolean(effective.silentProgress || persisted.progress_frozen || !persisted.card_message_id);
         // 停下等人选的一轮已有提醒卡：按钮只留在提醒卡上，过程卡只读、指向它；提醒卡没发出去时过程卡照旧给按钮。
         const noticeBelow = Boolean(hold && noticeId && !cardless);
+        const blockingTurn = input.blockingTurn?.(mapping.sessionId);
         const recovery = ['queued', 'reconcile_required', 'legacy_unresolved'].includes(runtimeTask.status)
           ? await describeLarkTaskRecovery(runtime, mapping.sessionId, runtimeTask.id, runtimeTask.status, undefined, {
             relaunch: !hold && await input.relaunchReady?.(mapping.externalId, runtimeTask.status, persisted.turn ?? 0) === true,
             ...(hold ? { interrupted: { ...hold, buttons: !cardless && !noticeBelow, ...(noticeBelow ? { noticeBelow: true } : {}) } } : {}),
             // 排在结果未知那一轮后面的排队消息：卡上给「在原对话继续」，按钮要能找到有人能续聊的话题。
             ...(!cardless && persisted.scope_id && !persisted.scope_id.startsWith('message:') ? { continueInPlace: true } : {}),
+            ...(blockingTurn ? { blockingTurn } : {}),
             ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }) : undefined;
         const state = runtimeTask.status === 'reconcile_required' || runtimeTask.status === 'legacy_unresolved'
           ? runtimeTask.status : runtimeTask.status === 'queued' ? 'queued' : 'running';
@@ -419,11 +425,11 @@ export async function performLarkCardReconcile(input: {
         const agentHandoffs = cardless ? [] : await handoffs();
         const statusKey = JSON.stringify([state, recovery?.markdown, canCancel, ...(noticeBelow ? [noticeId] : []), ...agentHandoffs]);
         const notifyRecovery = async () => {
-          if (unknownNotice || !recovery?.blocked || await input.staleTurn?.(mapping.sessionId, runtimeTask)) return undefined;
+          if (unknownNotice && !noticeRejected || !recovery?.blocked || await input.staleTurn?.(mapping.sessionId, runtimeTask)) return undefined;
           const recoveryMention = larkNotice('task_recovery_notice', effective,
             { chatType: persisted.chat_type, senderOpenId: persisted.sender_open_id, senderType: persisted.sender_type }).mention;
           return notifyLarkTaskRecovery({
-            runtime, status: runtimeTask.status, ...(hold ? { interrupted: hold } : {}), beforeSend: beforeProcessSend,
+            runtime, status: runtimeTask.status, ...(hold ? { interrupted: hold } : {}), ...(blockingTurn ? { blockingTurn } : {}), beforeSend: beforeProcessSend,
             service, store: input.deliveryStore, log, appId: persisted.app_id,
             sessionId: mapping.sessionId, taskId: runtimeTask.id, turn: persisted.turn,
             externalDenied: async () => await input.externalDenied?.(persisted) ?? false,

@@ -32,6 +32,6 @@ export function larkFallbackNoteForChat(note: string | undefined, chatType: stri
   const switched = /^(Agent [\w.-]+ 不可用，已切换到兜底 Agent [\w.-]+|已切换到兜底 Agent [\w.-]+|主 Agent 不可用，自动切换到兜底 Agent [\w.-]+)(?=[（。])/.exec(note)?.[1];
   if (switched) return `${switched}。`;
   const failed = /^兜底 Agent ([\w.-]+) 启动失败(?=[：。]|$)/.exec(note)?.[1];
-  return failed ? `兜底 Agent ${failed} 启动失败，请在有权访问的 Dutydeck Web 查看诊断。`
-    : 'Agent 切换详情请在有权访问的 Dutydeck Web 查看。';
+  return failed ? `兜底 Agent ${failed} 启动失败，请联系管理员处理。`
+    : '已处理 Agent 切换。需要了解原因，请联系管理员。';
 }
