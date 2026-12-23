@@ -169,13 +169,39 @@ export function tailRecords(path: string, end: number, bytes: number): Promise<T
   return withFile(path, handle => tailOf(handle, end, bytes));
 }
 
-/** 同上，但先在同一个已打开的文件上核对会话编号：路径上的文件可能已换成别的会话。 */
-export function sessionTail(file: Pick<NativeSessionFile, 'client' | 'path' | 'nativeSessionId' | 'size'>, bytes: number): Promise<Tail | 'mismatch'> {
+/**
+ * 同上，但先在同一个已打开的文件上核对会话编号：路径上的文件可能已换成别的会话。
+ * 读出的记录也逐条核对，不属于这个会话的略过，mixed 表示略过了内容。
+ */
+export function sessionTail(file: Pick<NativeSessionFile, 'client' | 'path' | 'nativeSessionId' | 'size'>, bytes: number): Promise<Tail & { mixed: boolean } | 'mismatch'> {
   return withFile(file.path, async handle => {
-    for await (const entry of headRecords(handle)) {
-      if (file.client === 'codex') return codexSessionId(entry) === file.nativeSessionId ? tailOf(handle, file.size, bytes) : 'mismatch';
-      if (claudeSessionId(entry) === file.nativeSessionId) return tailOf(handle, file.size, bytes);
-    }
-    return 'mismatch';
+    const own = await ownSessionIds(file, handle);
+    if (!own) return 'mismatch';
+    const { entries, partial } = await tailOf(handle, file.size, bytes);
+    let foreign = false;
+    const kept = entries.filter(entry => {
+      const id = file.client === 'codex' ? codexSessionId(entry) : claudeSessionId(entry);
+      // Claude 每条消息都写着编号；Codex 只在会话说明里写，它之后的内容都属于那个会话。
+      if (id !== undefined) foreign = !own.has(id);
+      else if (file.client === 'claude') foreign = false;
+      return !foreign;
+    });
+    return { entries: kept, partial, mixed: kept.length < entries.length };
   });
+}
+
+/** 这份记录里算作本会话的编号；第一个编号对不上时返回空。Codex 分叉出的会话在开头还带着上级会话的说明，继承来的对话也算本会话。 */
+async function ownSessionIds(file: Pick<NativeSessionFile, 'client' | 'nativeSessionId'>, handle: FileHandle): Promise<Set<string> | undefined> {
+  const own = new Set<string>();
+  for await (const entry of headRecords(handle)) {
+    if (file.client === 'claude') {
+      if (claudeSessionId(entry) === file.nativeSessionId) return own.add(file.nativeSessionId);
+      continue;
+    }
+    const id = codexSessionId(entry);
+    if (!own.size && id !== file.nativeSessionId) return undefined;
+    if (id) own.add(id);
+    if (codexInputText(entry) !== undefined) break;
+  }
+  return own.size ? own : undefined;
 }

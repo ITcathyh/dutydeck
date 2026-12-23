@@ -43,4 +43,6 @@ export interface ImportedSessionHistory {
   complete: boolean;
   /** 原路径上的文件已经不是导入的那个会话，不展示任何内容。 */
   mismatch?: true;
+  /** 记录里夹着别的会话的内容，已略过。 */
+  mixed?: true;
 }

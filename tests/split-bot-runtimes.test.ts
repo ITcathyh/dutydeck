@@ -297,11 +297,12 @@ describe('offline bot partitions', () => {
     for (const [shard, expected] of [['cli_aaa', [original[0]]], ['cli_bbb', [original[1]]], ['web', []]] as const) {
       expect(use(join(f.output, shard, 'dutydeck.db'), db => db.prepare('SELECT * FROM usage_background_admissions').all())).toEqual(expected);
     }
+    const at = new Date('2026-09-26T00:01:30Z');
     const repos = createRepositories(join(f.output, 'cli_aaa/dutydeck.db'));
     try {
-      expect(await repos.usage.backgroundTaskCounts('2026-09')).toEqual([{ appId: 'cli_aaa', tasks: 1 }]);
-      expect(await repos.usage.claimBackgroundTask('cli_aaa', '2026-09', 'root-a', 1)).toBe(true);
-      expect(await repos.usage.claimBackgroundTask('cli_aaa', '2026-09', 'new-root', 1)).toBe(false);
+      expect(await repos.usage.backgroundTaskCounts('2026-09', at)).toEqual([{ appId: 'cli_aaa', tasks: 1 }]);
+      expect(await repos.usage.claimBackgroundTask('cli_aaa', '2026-09', 'root-a', 1, at)).toBe(true);
+      expect(await repos.usage.claimBackgroundTask('cli_aaa', '2026-09', 'new-root', 1, at)).toBe(false);
     } finally { repos.close(); }
   });
 

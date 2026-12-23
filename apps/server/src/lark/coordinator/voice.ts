@@ -55,7 +55,7 @@ export async function transcribeLarkVoice(state: CoordinatorState, task: Pick<La
   const failed = (failure: string) => ({ failure, reason: 'processing_failed' as const });
   // 这里只读地核对用量上限，次数仍由派发时占用。
   const refusal = await state.workflowOptions.usage?.refusal(config.appId, event.chatId, { namespace: 'runtime', key: larkTurnRequestKey(config.appId, event.messageId, task.turn),
-    actor: event.senderOpenId ? { kind: 'channel', appId: config.appId, id: event.senderOpenId } : { kind: 'unspecified' } });
+    actor: event.senderOpenId ? { kind: 'channel', appId: config.appId, id: event.senderOpenId } : { kind: 'unspecified' } }, true, event.chatType === 'p2p' ? 'private' : 'shared');
   if (refusal) return { failure: refusal, reason: 'participation_usage_cap' };
   if (resource.durationMs > voiceMaxSeconds * 1000) return failed(tooLong);
   let audio: Uint8Array;

@@ -11,6 +11,7 @@ import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkServiceError } from '../../bots/errors.js';
+import { personalCapNotice, UsageLedger } from '../../usage/ledger.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import '../../../../../tests/support/wait-for-defaults.js';
 
@@ -383,5 +384,16 @@ describe('飞书语音消息转文字', () => {
     await h.settled('om_temp');
     const input = (await readFile(join(h.cwd, 'bin', 'seen'), 'utf8')).trim();
     await expect(readdir(join(input, '..'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([['p2p', '你在本机器人本月任务次数已达上限 1 次'], ['group', personalCapNotice]] as const)('个人次数用满后在 %s 里发语音：私聊直接说明用量，群里只说达到个人上限', async (chatType, expected) => {
+    const h = await setup();
+    const ledger = new UsageLedger({ repositories: h.repos, notify: async () => {} });
+    await ledger.setCap({ scope: 'user', appId: 'cli_voice', actorId: 'ou_member', monthlyTasks: 1 });
+    await ledger.admitWorkItem({ id: 'ses_1', source: 'lark', sourceId: 'cli_voice:oc_any:p2p' } as any, 'used', { kind: 'channel', appId: 'cli_voice', id: 'ou_member' });
+    h.usage.refusal.mockImplementation((...args: any[]) => (ledger.refusal as any)(...args));
+    await h.coordinator.handle(voice('om_cap', { chatType, chatId: chatType === 'p2p' ? 'oc_dm' : 'oc_group', ...(chatType === 'group' ? { mentions: [{ openId: 'ou_bot', name: 'Bot', key: '@_user_1' }] as any } : {}) }), h.config);
+    await vi.waitFor(() => expect(h.cardText()).toContain(expected));
+    expect(h.prompts).toEqual([]);
   });
 });

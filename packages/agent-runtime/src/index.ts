@@ -60,6 +60,8 @@ export interface RuntimeOptions {
   authorizeTask?: (session: Session, task: TaskRecord, phase: 'prepare' | 'submit') => Promise<void>;
   /** 新任务接收前的准入检查（如月度成本上限），抛错即拒绝；按幂等键重放已接收的任务不经过这里。 */
   admitTask?: (session: Session, request: TaskRequestV1) => Promise<void>;
+  /** admitTask 开始之后、任务写入账本之前失败时调用，撤销准入时的占用；不应抛错。 */
+  releaseTask?: (request: TaskRequestV1) => Promise<void>;
   /**
    * 一轮的用量读数：ACP 驱动的 status/turn_usage 事件带读数，completed 事件不带（没有读数的驱动据此记为无数据）。
    * 在事件落库之后调用，失败不影响本轮；求差、估算、归类都由宿主负责。

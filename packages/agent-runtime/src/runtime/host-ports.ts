@@ -12,6 +12,7 @@ export interface ExecutionPolicy {
   channelAppId?: (session: Session) => string | undefined;
   authorize(request: Authorization): Promise<void | (() => Promise<void>)>;
   admit?: RuntimeOptions['admitTask'];
+  release?: RuntimeOptions['releaseTask'];
   reviewPermission?: RuntimeOptions['reviewPermission'];
   riskPolicy?: RuntimeOptions['resolveRiskPolicy'];
 }
@@ -92,7 +93,7 @@ export function runtimeHost(options: RuntimeOptions) {
         default: return options.authorizeTask?.(request.session, request.task, request.phase);
       }
     },
-    admit: options.admitTask, reviewPermission: options.reviewPermission,
+    admit: options.admitTask, release: options.releaseTask, reviewPermission: options.reviewPermission,
     get riskPolicy() { return options.resolveRiskPolicy; }
   };
   const prompts: PromptAssembler = options.promptAssembler ?? {

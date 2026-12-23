@@ -77,7 +77,8 @@ export function createNodeChatChannel({ repositories: repos, groups, client, usa
       if (action === 'high_risk.execute' && !decision && !await allowedHighRiskActor(config, openId, id => client(config).getUserEmails(id))) return '你不在这个机器人的高危操作名单里，不能批准。';
       const policy = await executionPolicy?.authorize(action === 'high_risk.execute' ? 'high_risk' : 'listener', action);
       if (policy && !policy.allowed) return policy.reason;
-      return action === 'task.create' ? usage.refusal(place.appId, place.chatId, { namespace: 'lark', key: place.messageId, actor: { kind: 'channel', appId: place.appId, id: openId } }) : undefined;
+      return action === 'task.create' ? usage.refusal(place.appId, place.chatId, { namespace: 'lark', key: place.messageId, actor: { kind: 'channel', appId: place.appId, id: openId } },
+        true, place.chatType === 'p2p' ? 'private' : 'shared') : undefined;
     },
     paused: async place => place.chatType !== 'p2p' && (await repos.collaboration.getSettings({ appId: place.appId, chatId: place.chatId })).notificationsPaused,
     digest: view => jsonSha256(buildLarkCard(input(view, 'https://web.invalid'))),

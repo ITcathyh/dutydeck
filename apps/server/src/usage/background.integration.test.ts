@@ -18,15 +18,15 @@ async function fixture() {
   let repos = createRepositories(dbPath, { newDatabaseAuthority: 'ledger_v1' });
   let ledger = new UsageLedger({ repositories: repos, backgroundLimits: { bots: { cli_a: 1 } } });
   const sent: string[] = [];
-  let held: Promise<void> | undefined;
+  let held: Promise<void> | undefined; let refuse: (() => void) | undefined;
   const agent: AgentConfig = { id: 'local', name: 'Local fixture', command: process.execPath, args: [], cwd: directory, env: {}, protocol: 'acp', model: 'unknown-model', permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false };
-  const runtime = () => new DutydeckRuntime(repos, { providers: defaultDriverProviders(), cleanupIntervalMs: 0, probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }), admitTask: (session, input) => ledger.admit(session, input), recordUsage: (session, attempt, data) => ledger.record(session, attempt, data),
+  const runtime = () => new DutydeckRuntime(repos, { providers: defaultDriverProviders(), cleanupIntervalMs: 0, probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }), admitTask: async (session, input) => { await ledger.admit(session, input); refuse?.(); }, releaseTask: input => ledger.release(input), recordUsage: (session, attempt, data) => ledger.record(session, attempt, data),
     driverFactory: (_agent, _protocol, emit) => ({ start: async () => {}, resume: async () => {}, stop: async () => {}, isStopped: async () => true, interrupt: async () => {}, send: async prompt => {
       sent.push(prompt); await held; emit({ type: 'text', data: { text: 'local fixture' } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } });
     } }) });
   let active = runtime(); await active.initialize([agent]);
   cleanup.push(async () => { await active.shutdown(); repos.close(); await rm(directory, { recursive: true, force: true }); });
-  return { sent, hold() { let release!: () => void; held = new Promise(resolve => { release = resolve; }); return () => { held = undefined; release(); }; }, get repos() { return repos; }, get ledger() { return ledger; }, get runtime() { return active; },
+  return { sent, refuseWith(message?: string) { refuse = message ? () => { throw new Error(message); } : undefined; }, hold() { let release!: () => void; held = new Promise(resolve => { release = resolve; }); return () => { held = undefined; release(); }; }, get repos() { return repos; }, get ledger() { return ledger; }, get runtime() { return active; },
     reopen: async () => { await active.shutdown(); repos.close(); repos = createRepositories(dbPath); ledger = new UsageLedger({ repositories: repos, backgroundLimits: { bots: { cli_a: 1 } } }); active = runtime(); await active.initialize([agent]); } };
 }
 
@@ -68,6 +68,39 @@ describe('automatic task allowance in the real Runtime admit chain', () => {
     const defaultOff = new UsageLedger({ repositories: h.repos });
     await expect(defaultOff.admit(session, request(session, 'scheduled', 'schedule'))).resolves.toBeUndefined();
     expect(await defaultOff.automaticRefusal('cli_a')).toBeUndefined();
+  });
+
+  it('returns both allowances at once when a task passes the caps but is never accepted', async () => {
+    const h = await fixture();
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 1 });
+    const session = await h.runtime.start({ agentId: 'local', source: 'lark', sourceId: 'cli_a:oc_group:group' });
+    const scheduled = (key: string) => h.runtime.dispatchRequest({ ...request(session, key, 'schedule'), actor: { kind: 'installation_owner', id: 'installation_owner' } });
+    h.refuseWith('plugin refused');
+    await expect(scheduled('first')).rejects.toThrow('plugin refused');
+    h.refuseWith();
+    expect((await h.ledger.summary()).caps[0]!.used.tasks).toBe(0);
+    expect(await h.ledger.automaticRefusal('cli_a')).toBeUndefined();
+    const accepted = await scheduled('second');
+    await expect.poll(() => h.repos.execution.getTaskExecution(accepted.id)!.task.status).toBe('completed');
+    // 已接收的任务不因重复的退还请求丢掉名额。
+    await h.ledger.release(request(session, 'second', 'schedule'));
+    expect((await h.ledger.summary()).caps[0]!.used.tasks).toBe(1);
+    expect(await h.ledger.automaticRefusal('cli_a')).toContain('已达 1 次上限');
+  });
+
+  it('stops counting an automatic allowance whose task never got recorded before a restart', async () => {
+    const h = await fixture();
+    const session = await h.runtime.start({ agentId: 'local', source: 'lark', sourceId: 'cli_a:oc_group:group' });
+    let now = new Date();
+    const open = () => new UsageLedger({ repositories: h.repos, backgroundLimits: { bots: { cli_a: 1 } }, now: () => now });
+    await open().admit(session, request(session, 'lost', 'schedule'));
+    await h.reopen();
+    expect(await open().automaticRefusal('cli_a')).toContain('已达 1 次上限');
+    now = new Date(now.getTime() + 3 * 60_000);
+    expect(await open().automaticRefusal('cli_a')).toBeUndefined();
+    await open().admit(session, request(session, 'next', 'schedule'));
+    // 过期的占用重新来过时要重新核对上限。
+    await expect(open().admit(session, request(session, 'lost', 'schedule'))).rejects.toMatchObject({ code: 'USAGE_BACKGROUND_CAP_EXCEEDED' });
   });
 
   it('holds a task cap across concurrent dispatch, returns the slot of a queued task cancelled before submission and survives restart', async () => {

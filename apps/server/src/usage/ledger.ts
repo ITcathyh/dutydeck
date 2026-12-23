@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { executionTaskId } from '@dutydeck/storage/helpers';
-import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, readUsageModelSplit, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, usageCapTokens, type UsageCap, type UsageCapMetric, type UsageCapScope, type UsageCapStatus, type UsageCapTarget, type UsageCapUsage, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage, type UsageTokens } from '@dutydeck/shared';
+import { type UsageReportQuery, type UsageSummaryWindow, backgroundKindFor, backgroundSource, canonicalExecutionJson, errorMessage, isCapExcludedUsage, makeId, parseLarkSourceId, readUsageModelSplit, RuntimeError, type UsageBackgroundLimits, type UsageBackgroundBudget, type AttemptRef, type RepositoryBundle, type Session, type TaskRequestV1, usageCapTokens, type UsageCap, type UsageCapMetric, type UsageCapScope, type UsageCapStatus, type UsageCapTarget, type UsageCapUsage, type UsageCategory, type UsageLedgerEntry, type UsageTotals, type UsageFilter, type UsageReport, type UsageTaskPage, type UsageTokens } from '@dutydeck/shared';
 import { isLarkPerGroupMemoryPool, larkMemoryScopeOfPool } from '../memory/scope.js';
 
 export type { UsageReportQuery, UsageSummaryWindow } from '@dutydeck/shared';
@@ -352,9 +352,13 @@ export class UsageLedger {
       const parent = await this.options.parentOf?.(session);
       const parentSession = parent ? await this.repos.sessions.get(parent.parentSessionId) : undefined;
       if (parent && parentSession) {
-        const root = await this.attribute(parentSession, parent.parentTaskId, depth + 1);
+        // 工作项可以在别人的任务执行期间发起：这时来源会话只用来确定群和机器人，用量记在工作项发起人名下，不并进别人的任务。
+        const rootRequest = parent.parentTaskId ? this.repos.execution.getAcceptedTask(parent.parentTaskId)?.request : undefined;
+        const shared = !(session.source === 'work_item' && request && rootRequest && canonicalExecutionJson(request.actor) !== canonicalExecutionJson(rootRequest.actor));
+        const parentTaskId = shared ? parent.parentTaskId : undefined;
+        const root = await this.attribute(parentSession, parentTaskId, depth + 1);
         return { ...root, actorId: root.actorId ?? actorId, origin: session.source === 'work_item' ? 'work_item' : 'leader',
-          rootTaskId: root.rootTaskId ?? parent.parentTaskId, rootSessionId: root.rootSessionId ?? parentSession.id };
+          rootTaskId: root.rootTaskId ?? parentTaskId, rootSessionId: root.rootSessionId ?? parentSession.id };
       }
     }
     const scope = await this.scopeOf(session);
@@ -443,7 +447,13 @@ export class UsageLedger {
     await this.reserve(appId, scope.chatId, { taskId, slot }, request, { countsTask, audience, automaticLimit });
   }
 
-  /** 没有根任务的工作项（独立发起的多份对比）开始执行前：按工作项编号占用一次，各份共用。 */
+  /** runtime 的 releaseTask 钩子：通过了准入却没有被接收的任务立即退还次数。已有任务记录的不受影响；没来得及退还的（进程退出）按计次口径过期。 */
+  async release(request: TaskRequestV1): Promise<void> {
+    await this.repos.usage.releaseTask(executionTaskId(request.namespace, request.sessionId, request.key))
+      .catch(error => this.options.log?.warn({ error, sessionId: request.sessionId }, '退还任务次数失败'));
+  }
+
+  /** 不共用根任务次数的工作项（独立发起的多份对比）开始执行前：按工作项编号占用一次，各份共用。 */
   async admitWorkItem(session: Session, workId: string, actor: TaskRequestV1['actor']): Promise<void> {
     const scope = await this.scopeOf(session);
     if (!scope.appId) return;
@@ -457,7 +467,7 @@ export class UsageLedger {
     const reason = await this.refusal(appId, chatId, request, countsTask && !held, audience);
     if (reason) throw new RuntimeError('USAGE_CAP_EXCEEDED', reason, 429);
     if (countsTask) await this.claimTask(appId, chatId, ids, request, audience, automaticLimit);
-    else if (automaticLimit !== undefined && !await this.repos.usage.claimBackgroundTask(appId, monthKey(this.now()), ids.taskId, automaticLimit)) throw this.automaticCapError(automaticLimit);
+    else if (automaticLimit !== undefined && !await this.repos.usage.claimBackgroundTask(appId, monthKey(this.now()), ids.taskId, automaticLimit, this.now())) throw this.automaticCapError(automaticLimit);
   }
 
   /** 次数名额（自动任务连同自动任务名额）在一个事务里核对并占用，并发派发也超不过上限，被拒时两边都不占。 */
@@ -477,7 +487,7 @@ export class UsageLedger {
   async automaticRefusal(appId: string): Promise<string | undefined> {
     const limit = this.options.backgroundLimits?.bots?.[appId] ?? this.options.backgroundLimits?.defaultMonthlyTasks;
     if (limit === undefined) return undefined;
-    const used = (await this.repos.usage.backgroundTaskCounts(monthKey(this.now()))).find(row => row.appId === appId)?.tasks ?? 0;
+    const used = (await this.repos.usage.backgroundTaskCounts(monthKey(this.now()), this.now())).find(row => row.appId === appId)?.tasks ?? 0;
     return used >= limit ? this.automaticCapMessage(limit) : undefined;
   }
 
@@ -590,7 +600,7 @@ export class UsageLedger {
         this.repos.usage.summarize('chatId', filter), this.repos.usage.summarize('actorId', filter), this.repos.usage.summarize('category', filter)]);
       return { since: filter.since, totals, bots, chats, actors, categories };
     };
-    return { month: await window(usageMonthStart(now)), week: await window(new Date(now.getTime() - 7 * 86_400_000)), caps: await Promise.all((await this.repos.usage.listCaps()).map(cap => this.capStatus(cap))), backgroundBudget: { ...this.options.backgroundLimits, month: monthKey(now), usage: await this.repos.usage.backgroundTaskCounts(monthKey(now)) } };
+    return { month: await window(usageMonthStart(now)), week: await window(new Date(now.getTime() - 7 * 86_400_000)), caps: await Promise.all((await this.repos.usage.listCaps()).map(cap => this.capStatus(cap))), backgroundBudget: { ...this.options.backgroundLimits, month: monthKey(now), usage: await this.repos.usage.backgroundTaskCounts(monthKey(now), now) } };
   }
 
   /** 用量明细：日趋势与按型号 / agent / 机器人 / 来源的分布，同一时间范围与筛选下各部分合计一致。 */
