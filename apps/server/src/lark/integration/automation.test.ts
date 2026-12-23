@@ -488,6 +488,19 @@ describe('Agent schedule request delivery', () => {
     expect(await f.repos.config.get('automation.delivery-target.schedule_other')).toBeUndefined();
   });
 
+  it('attaches a schedule created from the dashboard or CLI to the latest message of a private chat', async () => {
+    const f = await fixture();
+    f.runtime.getSession.mockResolvedValue({ ...f.session, sourceId: 'cli_a:oc_p2p:p2p' });
+    const card = (id: string, createdAt: string, extra = {}) => f.repos.channelMappings.save({ id: `lark-card:cli_a:${id}`, channel: 'lark-card:cli_a', externalId: id, sessionId: 's1', createdAt,
+      extra: JSON.stringify({ app_id: 'cli_a', chat_id: 'oc_p2p', chat_type: 'p2p', ...extra }) });
+    await card('om_first', '2026-10-16T09:00:00.000Z');
+    await card('om_latest', '2026-10-16T10:00:00.000Z');
+    // 群卡片缺回复位置时仍不猜。
+    await card('om_group', '2026-10-16T11:00:00.000Z', { chat_type: 'group' });
+    await f.prepareDelivery('s1', 'schedule_cli');
+    expect(JSON.parse((await f.repos.config.get('automation.delivery-target.schedule_cli'))!)).toEqual({ appId: 'cli_a', chatId: 'oc_p2p', replyMessageId: 'om_latest', replyInThread: false });
+  });
+
   it('reports to the requesting message in private chats, whose card records carry no reply_message_id', async () => {
     const f = await fixture();
     f.runtime.getSession.mockResolvedValue({ ...f.session, sourceId: 'cli_a:oc_p2p:p2p' });

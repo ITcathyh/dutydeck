@@ -137,8 +137,10 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       for (const mapping of mappings) {
         let saved: PersistedLarkCardTask;
         try { saved = JSON.parse(mapping.extra ?? 'null'); } catch { continue; }
-        if (saved?.app_id !== appId || saved.chat_id !== chatId || !saved.reply_message_id?.startsWith('om_')) continue;
-        target = { appId, chatId, replyMessageId: saved.reply_message_id, replyInThread: saved.reply_in_thread === true };
+        // 私聊的卡片记录不写 reply_message_id，记录的 externalId 就是那条请求消息；群里缺了就不猜。
+        const replyMessageId = saved?.reply_message_id ?? (saved?.chat_type === 'p2p' ? mapping.externalId : undefined);
+        if (saved?.app_id !== appId || saved.chat_id !== chatId || !replyMessageId?.startsWith('om_')) continue;
+        target = { appId, chatId, replyMessageId, replyInThread: saved.reply_in_thread === true };
         break;
       }
       if (!target || !repos.config.compareAndSet) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '无法确认原话题的结果回报位置', 409);
