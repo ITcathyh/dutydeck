@@ -228,6 +228,15 @@ export function sessionErrorSummary(error?: string): string | undefined {
   return characters.length <= errorSummaryLimit ? redacted : `${characters.slice(0, errorSummaryLimit - 1).join('')}…`;
 }
 
+/** 总览里这一行的现状：正在问的问题优先；结论只在这一轮确实结束后展示。 */
+export function sessionNowLine(session: Session, summary?: RunSummary): { question: boolean; text: string } | undefined {
+  if (session.archivedAt) return;
+  if (summary?.questionExcerpt) return { question: true, text: summary.questionExcerpt };
+  if (!summary?.answerExcerpt || summary.queuedCount > 0 || activeStates.has(session.state) || session.state.startsWith('waiting_for_')
+    || session.state === 'failed' || session.state === 'interrupted') return;
+  return { question: false, text: summary.answerExcerpt };
+}
+
 export function attentionReasonForSession(session: Session, summary?: RunSummary): string {
   const report = taskReportAttentionText(summary?.taskReport);
   if (report) return report;

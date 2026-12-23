@@ -19,6 +19,7 @@ import { useTimelineDisclosure } from './timeline-disclosure';
 import { MarkdownContent } from './MarkdownContent';
 import { ShareTurn, type EarlierTurns } from './ShareTurn';
 import { liveTurnSections, turnMomentWidth, type MomentWidth } from './share-view';
+import { useResultShownRef } from '../sessions/unread-results';
 
 export type TimelineViewProps = {
   fullWidth?: boolean;
@@ -486,11 +487,13 @@ function HistoryTurn({ sessionId, summary, activeOutputLabel, requestedSource }:
     return () => cancelAnimationFrame(frame);
   }, [requestedSource, detail.isSuccess, target]);
   const labels: Record<string, string> = { completed: '已完成', failed: '已失败', cancelled: '已取消', interrupted: '已中断', unverified: '结果未确认' };
+  // 收起状态下这里就是该轮的最终答复。
+  const outputRef = useResultShownRef<HTMLDivElement>(summary.status === 'completed' && summary.output.text ? summary.taskId ?? undefined : undefined);
   return <section data-history-summary={summary.id} className="ui-timeline-time-target relative my-4 border-b border-default pb-4">
     <div data-timeline-event={summary.id}>
       <div className="mb-2 whitespace-pre-wrap text-body text-primary">{summary.prompt.text || '历史执行记录'}{summary.prompt.truncated && <span className="text-caption text-subtle">（指令已截断，展开读取完整记录）</span>}</div>
       <div className="mb-3 text-meta text-subtle">{questionStatus ? deferredQuestionLabels[questionStatus] : labels[summary.status] ?? summary.status} · {summary.toolCount} 次工具调用 · 事件 {summary.firstSequence}–{summary.lastSequence}{summary.artifactReferences.length > 0 && ` · ${summary.artifactReferences.length} 个产物引用`}{summary.artifactReferencesTruncated && '（引用清单已截断，展开查看全部）'}</div>
-      {(!open || !detail.isSuccess) && summary.output.text && <div className="assistant-output markdown text-body text-primary"><MarkdownContent>{summary.output.text}</MarkdownContent></div>}
+      {(!open || !detail.isSuccess) && summary.output.text && <div ref={outputRef} className="assistant-output markdown text-body text-primary"><MarkdownContent>{summary.output.text}</MarkdownContent></div>}
       {(!open || !detail.isSuccess) && summary.output.truncated && <p className="text-caption text-subtle">最终输出已截断；展开可读取完整内容。</p>}
     </div>
     <button className="my-2 min-h-10 text-caption text-info" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起完整记录' : '展开完整记录'}</button>

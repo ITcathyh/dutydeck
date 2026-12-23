@@ -371,3 +371,36 @@ it('does not generate a retry key or automatically retry steer after an unknown 
 beforeEach(() => { vi.spyOn(api, 'sessionHistory').mockResolvedValue({ turns: [], highWaterMark: 0, liveAfter: 0 }); });
 
 vi.mock('../api/skills', async () => { const { api } = await import('../api'); return { fetchSkillCatalog: async (...args: Parameters<typeof api.skills>) => ({ skills: await api.skills(...args), diagnostics: [], partial: false }) }; });
+
+it.each([
+  ['acp', 'steer', '立即插话'],
+  ['pty-cli', 'queue', '加入队列']
+] as const)('applies the remembered 插话 default for a %s agent', async (protocol, mode, label) => {
+  unrelatedApi();
+  vi.spyOn(api, 'agents').mockResolvedValue([{ id: 'codex', name: 'Codex', protocol, permissionMode: 'full-trust' }]);
+  ControlledEventSource.instances = [];
+  vi.stubGlobal('EventSource', ControlledEventSource);
+  localStorage.setItem('dutydeck.send-default', 'steer');
+  window.history.replaceState(null, '', '/sessions/s1');
+  const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
+  let sentBody: unknown;
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input, 'http://localhost');
+    if (url.pathname === '/api/sessions') return response([session]);
+    if (url.pathname === '/api/sessions/summaries' || url.pathname === '/api/sessions/s1/events' || url.pathname === '/api/sessions/s1/tasks') return response([]);
+    if (url.pathname === '/api/sessions/s1/send') {
+      sentBody = JSON.parse(String(init?.body));
+      return response({ accepted: true, task: queued }, 202);
+    }
+    throw new Error(`Unexpected fetch ${input}`);
+  }));
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
+  const input = await screen.findByRole('textbox', { name: '消息' });
+  await waitFor(() => expect(client!.isFetching()).toBe(0));
+  fireEvent.change(input, { target: { value: queued.prompt } });
+  expect(screen.queryByText(/当前 Agent 不支持插话/) !== null).toBe(mode === 'queue');
+  await userEvent.click(screen.getByRole('button', { name: label }));
+  await waitFor(() => expect(sentBody).toMatchObject({ mode }));
+  localStorage.removeItem('dutydeck.send-default');
+});

@@ -164,3 +164,12 @@ describe('SessionRow 上下文占用徽标', () => {
     expect(screen.queryByTestId('context-badge')).toBeNull();
   });
 });
+
+describe('SessionRow 未读标记', () => {
+  it('有未看结果时读屏能读到，没有时不出现', () => {
+    const { rerender } = render(<SessionRow session={makeSession('completed')} active={false} onSelect={() => {}} unread/>);
+    expect(screen.getByRole('button', { name: /有未看的结果/ })).toBeTruthy();
+    rerender(<SessionRow session={makeSession('completed')} active={false} onSelect={() => {}}/>);
+    expect(screen.queryByText('有未看的结果')).toBeNull();
+  });
+});

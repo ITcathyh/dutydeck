@@ -198,7 +198,15 @@ export interface RunSummary {
   status: TaskRecord['status'];
   queuedCount: number;
   updatedAt: string;
+  /** 最近一次带最终答复的已完成轮次；未读标记按它的事件序号推进。 */
+  result?: { taskId: string; attemptId?: string; sequence: number; at: string };
+  /** 最近一轮最终答复的第一句；该轮之后有失败、中断或正在执行的轮次时不带。 */
+  answerExcerpt?: string;
+  /** 正在等用户回答的提问的第一句。 */
+  questionExcerpt?: string;
 }
+/** 存储层给出的原始行：尚未按服务端凭据脱敏，只在服务端内部使用，接口返回前换成摘录。 */
+export interface RunSummaryRecord extends RunSummary { answerLine?: string; questionLine?: string }
 
 export interface EventWindowOptions {
   afterSequence?: number;

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Agent, InboxItem, LarkBotConfig, Session } from '../api';
 import { attentionReasonForSession, nextActionForState, workbenchViewLabels, workbenchViewOrder } from './workspace-model';
 import { WorkspaceOverview, type WorkspaceListFilters } from './WorkspaceOverview';
+import { observeResults, resetUnreadResults } from './unread-results';
 
 const agents: Agent[] = [{ id: 'codex', name: 'Codex', protocol: 'acp', permissionMode: 'full-trust' }];
 const session = (id: string, cwd: string, state: string): Session => ({ id, cwd, state, agentId: 'codex', runId: `run-${id}`, createdAt: `2026-08-2${id}T00:00:00Z`, updatedAt: `2026-08-2${id}T00:00:00Z` });
@@ -659,5 +660,31 @@ describe('总览首屏顺序与飞书接入面板异常感知', () => {
 
     // 协作入口在任务列表项之后
     expect(inboxHeading.compareDocumentPosition(botAside) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('WorkspaceOverview 现状与未读', () => {
+  const summary = (sessionId: string, extra: object = {}) => ({ sessionId, taskId: `t-${sessionId}`, prompt: `任务 ${sessionId}`, status: 'completed' as const, queuedCount: 0, updatedAt: '2026-08-21T00:00:00Z', ...extra });
+
+  it('任务行和最近交付展示结论或正在问的问题，没有时保持原样', () => {
+    const sessions = [session('1', '/repo/a', 'completed'), session('2', '/repo/b', 'waiting_for_answer'), session('3', '/repo/c', 'completed'), session('4', '/repo/d', 'thinking')];
+    const summaries = { '1': summary('1', { answerExcerpt: '登录超时已经修复。' }), '2': summary('2', { questionExcerpt: '发布到哪个环境？', answerExcerpt: '上一轮的结论。' }), '3': summary('3'), '4': summary('4', { answerExcerpt: '上一轮的结论。' }) };
+    render(<WorkspaceOverview {...baseProps} sessions={sessions} summaries={summaries}/>);
+    const rail = screen.getByRole('complementary', { name: '最近交付' });
+    expect(within(rail).getByText('登录超时已经修复。')).toBeTruthy();
+    expect(within(rail).getByText('本轮已完成，改动与验证请在任务中检查。')).toBeTruthy();
+    expect(screen.getByText('问：发布到哪个环境？')).toBeTruthy();
+    // 执行中和等回答时不拿上一轮的结论充数
+    expect(screen.queryByText('上一轮的结论。')).toBeNull();
+  });
+
+  it('未看过的结果带读屏可读的标记', () => {
+    localStorage.clear(); resetUnreadResults();
+    const result = (sequence: number) => ({ taskId: 't', sequence, at: `2026-08-2${sequence}T00:00:00Z` });
+    observeResults([summary('1', { result: result(1) }), summary('2', { result: result(1) })]);
+    const summaries = { '1': summary('1', { result: result(2) }), '2': summary('2', { result: result(1) }) };
+    render(<WorkspaceOverview {...baseProps} mode="tasks" sessions={[session('1', '/repo/a', 'completed'), session('2', '/repo/b', 'completed')]} summaries={summaries}/>);
+    expect(screen.getAllByText('有未看的结果')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /有未看的结果/ }).textContent).toContain('任务 1');
   });
 });

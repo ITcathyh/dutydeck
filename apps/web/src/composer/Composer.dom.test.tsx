@@ -483,6 +483,17 @@ describe('Composer 浮层缺陷回归', () => {
     expect(screen.queryByText('插话到当前这一轮')).toBeNull();
   });
 
+  it('在发送模式菜单里设默认方式，只提供排队和插话', async () => {
+    const user = userEvent.setup();
+    const onDefaultModeChange = vi.fn();
+    render(<Composer {...baseProps} state="thinking" value="补充要求" defaultMode="queue" onDefaultModeChange={onDefaultModeChange}/>);
+    await user.click(screen.getByRole('button', { name: /排队/ }));
+    const group = screen.getByRole('group', { name: '执行中发消息默认' });
+    expect([...group.querySelectorAll('button')].map(button => [button.textContent, button.getAttribute('aria-pressed')])).toEqual([['排队', 'true'], ['插话', 'false']]);
+    await user.click(group.querySelectorAll('button')[1]!);
+    expect(onDefaultModeChange).toHaveBeenCalledWith('steer');
+  });
+
   it('发送模式菜单响应 Escape（旧实现两个都不听）', async () => {
     const user = userEvent.setup();
     render(<Composer {...baseProps} state="thinking" value="补充要求"/>);

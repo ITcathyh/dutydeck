@@ -60,8 +60,9 @@ export const runSummariesQuery = () => queryOptions({
 export const inboxQuery = () => queryOptions({
   queryKey: queryKeys.inbox(),
   queryFn: api.inbox,
-  refetchInterval: 15_000,
-  refetchIntervalInBackground: false,
+  // 标签页标题靠它更新：后台也继续拉，但放慢。
+  refetchInterval: () => document.visibilityState === 'hidden' ? 60_000 : 15_000,
+  refetchIntervalInBackground: true,
   retry: false
 });
 

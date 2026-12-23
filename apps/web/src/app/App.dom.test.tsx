@@ -18,6 +18,7 @@ import { EXPERIMENTAL_STORAGE_KEY, writeExperimental } from '../settings/experim
 import { SEND_OPERATIONS_STORAGE_KEY } from '../sessions/send-operations';
 import { MACHINE_OFFLINE_TEXT } from '../sessions/status';
 import { setInstance } from '../lib/instance';
+import { resetUnreadResults } from '../sessions/unread-results';
 
 vi.mock('../stream/useSessionStream', () => ({ useSessionStream: () => ({ transport: 'open', content: 'ready' }) }));
 vi.mock('../terminal/TerminalView', () => ({ TerminalView: ({ sessionId }: { sessionId: string }) => <div>Terminal {sessionId}</div> }));
@@ -2294,4 +2295,41 @@ it('hides internal wording sessions from the user task list', async () => {
   renderApp();
   await screen.findAllByText('主要用户任务');
   expect(screen.queryByText('内部文字优化')).toBeNull();
+});
+
+describe('App 未读结果与标签页标题', () => {
+  beforeEach(() => resetUnreadResults());
+  const item = (id: string) => ({ id, kind: 'question' as const, sessionId: id, sessionTitle: id, workspace: 'repo', title: '要继续吗？', createdAt: '2026-11-08T00:00:00Z', waitingMs: 1, actions: [] });
+
+  it('有需要处理的事项时标签标题带数量，处理完恢复', async () => {
+    document.title = 'Dutydeck';
+    mockAppApi();
+    vi.spyOn(api, 'inbox').mockResolvedValue({ generatedAt: '2026-11-08T00:00:00Z', items: [item('a'), item('b')] });
+    const { client, unmount } = renderApp();
+    await waitFor(() => expect(document.title).toBe('(2) Dutydeck'));
+    await act(async () => { client.setQueryData(['inbox'], { generatedAt: '2026-11-08T00:00:01Z', items: [] }); });
+    await waitFor(() => expect(document.title).toBe('Dutydeck'));
+    await act(async () => { client.setQueryData(['inbox'], { generatedAt: '2026-11-08T00:00:02Z', items: [item('a')] }); });
+    await waitFor(() => expect(document.title).toBe('(1) Dutydeck'));
+    unmount();
+    expect(document.title).toBe('Dutydeck');
+  });
+
+  it('打开会话并显示出最终答复后才算看过', async () => {
+    window.localStorage.setItem('dutydeck:view:v1:@local:seen-results', JSON.stringify({ since: '2026-08-01T00:00:00Z', seen: { s1: 1, s2: 1 } }));
+    const result = (id: string) => ({ taskId: `task-${id}`, sequence: 5, at: '2026-08-30T00:00:05Z' });
+    const task = { id: 'task-s1', sessionId: 's1', prompt: '第一个任务', status: 'completed', createdAt: '2026-08-30T00:00:00Z', updatedAt: '2026-08-30T00:00:05Z' };
+    mockAppApi({ sessions: [session('s1', 'completed'), session('s2', 'completed')], summaries: ['s1', 's2'].map(id => ({ ...summary(id, id === 's1' ? '第一个任务' : '第二个任务'), result: result(id) })), events: [
+      { id: 'u', sequence: 1, type: 'text', timestamp: '2026-08-30T00:00:01Z', taskId: task.id, data: { role: 'user', text: task.prompt } },
+      { id: 'a', sequence: 2, type: 'text', timestamp: '2026-08-30T00:00:02Z', taskId: task.id, data: { text: '这是最终答复。' } }
+    ] });
+    vi.mocked(api.tasks).mockImplementation(async id => id === 's1' ? [task] : []);
+    renderApp();
+    const navigation = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
+    await waitFor(() => expect(within(navigation).getAllByText('有未看的结果')).toHaveLength(2));
+    await user.click(within(navigation).getByRole('button', { name: /第一个任务/ }));
+    await screen.findByRole('article', { name: 'Codex 最终输出' });
+    await waitFor(() => expect(within(navigation).getAllByText('有未看的结果')).toHaveLength(1));
+    expect(within(navigation).getByRole('button', { name: /第二个任务/ }).textContent).toContain('有未看的结果');
+  });
 });
