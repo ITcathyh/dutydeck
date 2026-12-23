@@ -44,6 +44,24 @@ function groupLines(schedule: PublicSessionSchedule, person: (id: string) => str
     `**用谁的身份执行**：${ownership.identityRule === 'responsible' ? '始终用负责人的身份' : `最近一次点「确认启用」的人${schedule.enabled && ownership.runsAs ? `，现在是${person(ownership.runsAs)}` : ''}；此人失去本群权限后由负责人接手`}`];
 }
 
+/** 点确认就是认可的那份执行内容：启用确认卡与转移卡写的完全一样，正文放不下时另附可展开的全文。 */
+function executionLines(schedule: PublicSessionSchedule, person: (id: string) => string) {
+  const characters = Array.from(schedule.prompt.trim());
+  const { condition, workTemplate } = schedule;
+  return [`**做什么**：${escapeCardInline(characters.length > 140 ? characters.slice(0, 139).join('') + '…' : characters.join(''))}`,
+    ...(schedule.wait ? waitLines(schedule, person) : [`**什么时候**：${describeScheduleTrigger(schedule.trigger, schedule.timezone)}`]),
+    `**时区**：${escapeCardInline(schedule.timezone)}`,
+    ...(condition.kind === 'ci_new_failure' ? [`**条件**：${escapeCardInline(condition.repository.slug)} 的提交 ${condition.headSha.slice(0, 12)} 出现新的失败构建时才执行`] : []),
+    ...(schedule.completionCondition ? [`**直到**：${escapeCardInline(schedule.completionCondition)}（达成后自动停用）`] : []),
+    ...(schedule.deadlineAt ? [`**截止**：${cardTime(schedule.deadlineAt, schedule.timezone)}（到点仍未完成就停用并告知）`] : []),
+    // 飞书里没写模式的旧循环计划也是每次开新会话。
+    workTemplate ? `**工作项模板**：${escapeCardInline(workTemplate.id)}（版本 ${workTemplate.version}），每次按模板启动一个工作项`
+      : `**怎么执行**：${schedule.mode === 'independent' ? '在这个计划专用的工作区里' : schedule.mode === 'fresh' || !schedule.mode && schedule.trigger.kind !== 'at' ? '每次开新会话' : '接着原来的会话'}`];
+}
+
+const promptPanel = (schedule: PublicSessionSchedule, elementId: string) => Array.from(schedule.prompt.trim()).length > 140
+  ? [collapsiblePanel(elementId, { tag: 'plain_text', content: '完整任务正文' }, [{ tag: 'div', text: { tag: 'plain_text', content: schedule.prompt.trim() } }])] : [];
+
 const waitStates = { draft: '未启用', waiting: '在等', fired: '已等到', timed_out: '到时没等到', stopped: '已停止' } as const;
 
 /** 转移归属的确认卡：说清楚转给谁、之后用谁的身份执行、还差谁确认。 */
@@ -52,7 +70,6 @@ export function scheduleTransferCard(schedule: PublicSessionSchedule, outcome?: 
   const at = (id: string) => renderGroupMention(id) ?? id;
   const name = escapeCardInline(schedule.name);
   const wasGroup = schedule.ownership?.scope === 'group';
-  const prompt = Array.from(schedule.prompt.trim());
   const content = outcome === 'done' ? `「${name}」现在归${wasGroup ? '本群' : '个人'}所有。`
     : outcome === 'rejected' ? `「${name}」的转移已取消，归属和执行身份都没有变。`
     : !transfer ? `「${name}」的这次转移已经结束或过期。`
@@ -61,14 +78,13 @@ export function scheduleTransferCard(schedule: PublicSessionSchedule, outcome?: 
         : transfer.identityRule === 'responsible' ? '生效后始终用负责人的身份执行；本群有操作权限的成员都能修改和停用。'
           : wasGroup ? '生效后用新负责人的身份执行。' : '生效后先用原所有者的身份执行，原所有者失去本群权限时由负责人接手；本群有操作权限的成员都能修改和停用。',
       `还差 ${transfer.waitingFor.map(at).join('、')} 本人确认。全部确认之前，计划照原来的归属和身份继续运行。`,
-      `**做什么**：${escapeCardInline(prompt.slice(0, 300).join(''))}${prompt.length > 300 ? '…' : ''}`].join('\n');
+      ...executionLines(schedule, at)].join('\n');
   const button = (decision: 'approve' | 'reject', label: string, type: string) => ({ tag: 'button', element_id: `schedule_transfer_${decision}`, text: { tag: 'plain_text', content: label }, type,
     behaviors: [{ type: 'callback', value: { dutydeck_schedule_transfer: schedule.id, transfer: transfer!.id, decision } }], margin: '0px' });
   return { taskId: schedule.id, taskName: schedule.name || '定时计划', readOnly: true, retryable: false,
     ...(transfer ? { state: 'running' as const, statusLabel: '等待双方确认', awaitingHuman: true } : { state: 'completed' as const, statusLabel: outcome === 'done' ? '已转移' : '已结束' }),
     elements: [{ tag: 'markdown', element_id: 'schedule_transfer', content },
-      // 点确认就是认可现在的内容，正文放不下时要能看全。
-      ...(transfer && prompt.length > 300 ? [collapsiblePanel('schedule_transfer_prompt', { tag: 'plain_text', content: '完整任务正文' }, [{ tag: 'div', text: { tag: 'plain_text', content: schedule.prompt.trim() } }])] : []), ...(transfer ? [button('approve', '确认转移', 'primary'), button('reject', '不转移', 'default')] : [])] };
+      ...(transfer ? [...promptPanel(schedule, 'schedule_transfer_prompt'), button('approve', '确认转移', 'primary'), button('reject', '不转移', 'default')] : [])] };
 }
 
 /**
@@ -91,9 +107,6 @@ export async function scheduleNameConflictNotice(error: unknown, automation: Pic
  * 没启用时给「确认启用」，启用后给「停用」；按钮带 card: 'request'，回调据此只重绘这张卡。
  */
 export function scheduleRequestCard(schedule: PublicSessionSchedule, target: LarkScheduleTarget, targetLink?: string): LarkCardInput & { elements: Array<Record<string, unknown>> } {
-  const prompt = schedule.prompt.trim();
-  const characters = Array.from(prompt);
-  const summary = characters.length > 140 ? characters.slice(0, 139).join('') + '…' : prompt;
   const person = (id: string) => renderGroupMention(id) ?? id;
   const { wait } = schedule;
   const ended = wait && ['fired', 'timed_out'].includes(wait.state) ? wait : undefined;
@@ -105,11 +118,7 @@ export function scheduleRequestCard(schedule: PublicSessionSchedule, target: Lar
     ...(ended ? { state: 'completed' as const, statusLabel: waitStates[ended.state] } : schedule.enabled ? { state: 'completed' as const, statusLabel: wait ? '正在等' : '已启用' } : { state: 'running' as const, statusLabel: '未启用', awaitingHuman: true }),
     elements: [
       { tag: 'markdown', element_id: 'schedule_request', content: [
-        `**做什么**：${escapeCardInline(summary)}`,
-        ...(wait ? waitLines(schedule, person) : [`**什么时候**：${describeScheduleTrigger(schedule.trigger, schedule.timezone)}`]),
-        `**时区**：${escapeCardInline(schedule.timezone)}`,
-        ...(schedule.completionCondition ? [`**直到**：${escapeCardInline(schedule.completionCondition)}（达成后自动停用）`] : []),
-        ...(schedule.deadlineAt ? [`**截止**：${new Date(schedule.deadlineAt).toLocaleString('zh-CN', { timeZone: schedule.timezone, hour12: false })}（到点仍未完成就停用并告知）`] : []),
+        ...executionLines(schedule, person),
         `**发到哪**：${target.replyInThread ? link ? `[打开计划回报话题](${link})` : '暂时无法获取计划回报话题链接' : '本会话'}`,
         ...groupLines(schedule, person),
         ended ? `这条等待已经结束${ended.lastEvent ? `：${escapeCardInline(ended.lastEvent.summary)}` : ''}。`
@@ -120,9 +129,7 @@ export function scheduleRequestCard(schedule: PublicSessionSchedule, target: Lar
       ...(!ended && (schedule.enabled || canConfirm) ? [{ tag: 'button', element_id: 'schedule_request_toggle', text: { tag: 'plain_text', content: schedule.enabled ? wait ? '取消等待' : '停用' : '确认启用' }, type: schedule.enabled ? 'default' : 'primary',
         behaviors: [{ type: 'callback', value: schedule.enabled ? { dutydeck_schedule_disable: schedule.id, card: 'request' }
           : { dutydeck_schedule_enable: schedule.id, card: 'request', revision: schedule.revision, delivery: scheduleTargetVersion(target), ...(link ? { targetLinkShown: true } : {}) } }], margin: '0px' }] : []),
-      ...(characters.length > 140 ? [collapsiblePanel('schedule_request_prompt', { tag: 'plain_text', content: '完整任务正文' }, [
-        { tag: 'div', text: { tag: 'plain_text', content: prompt } }
-      ])] : [])
+      ...promptPanel(schedule, 'schedule_request_prompt')
     ]
   };
 }
@@ -153,7 +160,8 @@ export async function proposeScheduleTransfer(automation: SessionAutomationServi
   return scheduleTransferCard(await automation.proposeTransfer(existing.sessionId, id, action === 'group' ? { to: 'group', ...(target ? { responsibleId: target } : {}) } : { to: 'personal', ...(target ? { ownerId: target } : {}) }, event.senderOpenId!));
 }
 
-export async function executeScheduleCommand(automation: SessionAutomationService, store: ConfigRepository | undefined, sessionId: string, text: string, event: LarkMessageEvent, config: StoredLarkConfig) {
+/** 返回回执文字；归群计划要先核对内容才能启用时，返回待确认的计划，由调用方发确认卡。 */
+export async function executeScheduleCommand(automation: SessionAutomationService, store: ConfigRepository | undefined, sessionId: string, text: string, event: LarkMessageEvent, config: StoredLarkConfig): Promise<string | { confirm: PublicSessionSchedule }> {
   const [action, id, ...rest] = text.trim().split(/\s+/).filter(Boolean);
   if (!action) {
     const items = await visibleSchedules(automation, sessionId, event.senderOpenId);
@@ -192,7 +200,11 @@ export async function executeScheduleCommand(automation: SessionAutomationServic
   if (['enable', 'disable'].includes(action) && id && !rest.length) {
     const existing = (await visibleSchedules(automation, sessionId, event.senderOpenId)).find(item => item.id === id);
     if (!existing) throw new RuntimeError('SCHEDULE_NOT_FOUND', '当前话题没有此计划', 404);
-    schedule = await automation.updateSchedule(existing.sessionId, id, { expectedRevision: existing.revision, enabled: action === 'enable' }, event.senderOpenId);
+    try { schedule = await automation.updateSchedule(existing.sessionId, id, { expectedRevision: existing.revision, enabled: action === 'enable' }, event.senderOpenId); }
+    catch (error) {
+      if (error instanceof RuntimeError && error.code === 'SCHEDULE_CONFIRMATION_REQUIRED') return { confirm: existing };
+      throw error;
+    }
     return `「${schedule.name}」${schedule.enabled ? '已启用' : '已停用'}。${schedule.nextDueAt ? `\n下一次：${schedule.nextDueAt}` : ''}`;
   }
   throw new RuntimeError('SCHEDULE_COMMAND_INVALID', '用法：/schedule；/schedule every 分钟 指令；/schedule enable 编号；/schedule disable 编号；/schedule group 编号 [@负责人]；/schedule personal 编号 [@所有者]', 400);

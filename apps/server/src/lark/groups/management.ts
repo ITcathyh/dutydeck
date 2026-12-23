@@ -913,7 +913,8 @@ export class LarkGroupManager {
     const session = await this.repos.sessions.get(sessionId);
     const { appId, chatId, chatType } = parseLarkSourceId(session?.sourceId);
     if (session?.source !== 'lark' || !appId || !chatId || chatType !== 'group') return undefined;
-    return this.authorize(appId, chatId, undefined, action, sessionId, { ...options, installationOwner, readOnly });
+    const owner = installationOwner || actorId === installationOwnerTaskActor;
+    return this.authorize(appId, chatId, owner ? undefined : actorId, action, sessionId, { ...options, installationOwner: owner, readOnly, ...(actorId && !owner ? { taskRequesterOpenId: actorId } : {}) });
   }
 
   async prepareTurn(sessionId: string, actorId?: string): Promise<(() => Promise<void>) | undefined> {
@@ -988,7 +989,9 @@ export class LarkGroupManager {
       fallback = base;
     }
     const accepted = active && this.repos.execution.getAcceptedTask(active.taskId);
-    const { policy, restricted } = await this.baseRiskPolicy(sessionId, accepted?.input?.executionContext.riskPolicy ?? fallback, actorId);
+    const captured = accepted?.input?.executionContext.riskPolicy;
+    // 聊天入口受理时已按发送人算好；计划、CI 续作等没经过聊天入口的任务没有，按这一轮的发起人现算。
+    const { policy, restricted } = await this.baseRiskPolicy(sessionId, captured ?? fallback, actorId, accepted && !captured ? active?.actorId : undefined);
     if (restricted || !policy?.enabled || !active?.actorId || !active.attemptId || accepted?.request?.actor.kind !== 'channel'
       || accepted.request.actor.id !== active.actorId || accepted.task.sessionId !== sessionId || !accepted.request.key.startsWith('lark:')) return policy;
     const session = await this.repos.sessions.get(sessionId);
@@ -1031,11 +1034,23 @@ export class LarkGroupManager {
     return { ...policy, authorized: false, approvedAttempt: active.token, approvalCheckUrl: active.url + '/risk/status' };
   }
 
-  private async baseRiskPolicy(sessionId: string, fallback?: ToolRiskPolicy, actorId?: string): Promise<{ policy?: ToolRiskPolicy; restricted?: boolean }> {
+  /** 会话没有群管理记录（没纳入管理的群、私聊）时，按这个人算机器人自己的风控。机器人没开风控时返回 undefined。 */
+  private async botRiskPolicy(sessionId: string, actorId: string): Promise<ToolRiskPolicy | undefined> {
+    const session = await this.repos.sessions.get(sessionId);
+    const { appId } = parseLarkSourceId(session?.source === 'lark' ? session.sourceId : undefined);
+    const config = appId ? await readLarkConfig(this.repos.config, appId) : undefined;
+    if (config?.riskControlMode !== 'enforced') return undefined;
+    const allowedByBot = !config.allowedBots?.some(bot => bot.openId === actorId) && await allowedHighRiskActor(config, actorId, id => this.client(config).getUserEmails(id));
+    const decision = await this.authorizeSession(sessionId, 'high_risk.execute', false, false, { actorId });
+    return { enabled: true, authorized: allowedByBot && decision?.allowed !== false, pattern: config.highRiskPattern, reason: '这次任务的执行人没有高风险操作授权。' };
+  }
+
+  private async baseRiskPolicy(sessionId: string, fallback?: ToolRiskPolicy, actorId?: string, unscopedActorId = actorId): Promise<{ policy?: ToolRiskPolicy; restricted?: boolean }> {
     const run = parse<RunContext>(await this.repos.config.get(runKey(sessionId)));
     if (!run) {
-      const decision = await this.authorizeSession(sessionId, 'turn.append');
-      return decision && !decision.allowed ? { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: decision.reason } } : { policy: fallback };
+      const decision = await this.authorizeSession(sessionId, 'turn.append', false, false, { actorId });
+      return decision && !decision.allowed ? { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: decision.reason } }
+        : { policy: unscopedActorId && await this.botRiskPolicy(sessionId, unscopedActorId) || fallback };
     }
     const actor = actorId ?? run.activeOpenId;
     if (!actor) return { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: '等待当前任务身份验证。' } };

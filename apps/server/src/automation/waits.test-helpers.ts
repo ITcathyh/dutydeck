@@ -91,8 +91,14 @@ export async function waitFixture(options: { status?: StatusMock; providers?: Re
   const create = async (wait: ScheduleWaitInput, extra: Record<string, unknown> = {}, sessionId = main.id, actor = 'ou_alice') => state.service.createSchedule(sessionId, {
     name: `等待 ${++sequence}`, prompt: '接着做后面的事', trigger: { kind: 'at', localDateTime: until }, timezone: 'Asia/Shanghai', dstPolicy: { gap: 'shift_forward', overlap: 'first' },
     condition: { kind: 'always' }, mode: 'session', wait, ...extra } as never, actor);
-  const enable = async (id: string, actor = 'ou_alice', sessionId = main.id) => {
-    const { revision } = await state.service.getScheduleDefinition(sessionId, id, actor);
+  /** 归群计划从确认卡启用（卡上带着看到的版本），其余直接启用。 */
+  const enable = async (id: string, actor = 'ou_alice', sessionId = main.id, seen?: number) => {
+    const { revision, ownership } = await state.service.getScheduleDefinition(sessionId, id, actor);
+    if (ownership?.scope === 'group') {
+      const check = { key: `automation.delivery-target.${id}`, expected: '{}' };
+      await repositories.config.compareAndSet!(check.key, undefined, check.expected);
+      return state.service.confirmScheduleEnable(sessionId, id, seen ?? revision, actor, { check, receiptKey: `lark.schedule_enable.cli_app.${++sequence}` });
+    }
     return state.service.updateSchedule(sessionId, id, { expectedRevision: revision, enabled: true }, actor);
   };
   const arm = async (wait: ScheduleWaitInput, extra: Record<string, unknown> = {}, sessionId = main.id) => {

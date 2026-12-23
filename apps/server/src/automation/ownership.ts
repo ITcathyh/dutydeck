@@ -37,6 +37,13 @@ export async function isGroupSchedule(store: Pick<ConfigRepository, 'get'>, sche
 /** 归群计划这次能不能执行：可以就带上（可能已换成负责人的）计划，不行就说明原因。 */
 export type EnsuredIdentity = { stored: Stored<SessionSchedule>; refused?: undefined } | { refused: { code: string; status: number; reason: string } };
 
+/** 确认名单最多留 100 人；超出时先去掉最早的，但负责人和执行人的确认始终保留，否则他们会被当成没确认过。 */
+function confirmers(ids: string[], keep: Array<string | undefined>) {
+  const unique = [...new Set(ids)];
+  let excess = unique.length - 100;
+  return unique.filter(id => keep.includes(id) || excess-- <= 0);
+}
+
 type Dependencies = Pick<AutomationScheduler, 'clock' | 'disableSchedule' | 'options' | 'store' | 'warn'>;
 
 export class AutomationOwnership {
@@ -82,15 +89,17 @@ export class AutomationOwnership {
   /**
    * 归群计划点「确认启用」：确认的人从此承担执行身份。负责人没亲自确认过之前只有他能启用；
    * 约定用负责人身份执行的，始终只有他能启用。Web 安装管理员不是群成员，不能替群里确认。
+   * shown：是从写着当前版本内容的确认卡上点的。不是的话，只有确认过这份内容的人才能直接启用。
    */
-  confirm(record: ScheduleOwnershipRecord, actorId?: string): ScheduleOwnershipRecord {
+  confirm(record: ScheduleOwnershipRecord, actorId: string | undefined, shown: boolean): ScheduleOwnershipRecord {
     if (record.scope !== 'group') return record;
     if (!actorId || actorId === installationOwnerTaskActor) throw new RuntimeError('SCHEDULE_OWNERSHIP_MEMBER_REQUIRED', '归本群的计划要由本群成员在飞书里确认启用；这里可以查看、修改和停用', 403);
     if (record.responsibleId && record.responsibleId !== actorId && (!record.acceptedAt || record.identityRule === 'responsible')) {
       throw new RuntimeError('SCHEDULE_OWNERSHIP_RESPONSIBLE_REQUIRED', '这个计划需要负责人本人确认后才能启用', 403);
     }
+    if (!shown && !this.confirmedBy(record, actorId)) throw new RuntimeError('SCHEDULE_CONFIRMATION_REQUIRED', '启用后会用你的身份执行，请先在确认卡上核对现在的内容再点「确认启用」', 409);
     const responsible = !record.responsibleId || record.responsibleId === actorId;
-    return { ...record, responsibleId: record.responsibleId ?? actorId, content: { ...record.content, confirmedBy: [...new Set([...record.content.confirmedBy, actorId])].slice(-100) }, ...(responsible ? { acceptedAt: record.acceptedAt ?? iso(this.automation.clock()) } : {}) };
+    return { ...record, responsibleId: record.responsibleId ?? actorId, content: { ...record.content, confirmedBy: confirmers([...record.content.confirmedBy, actorId], [record.responsibleId, actorId]) }, ...(responsible ? { acceptedAt: record.acceptedAt ?? iso(this.automation.clock()) } : {}) };
   }
 
   /** 修改计划时一并写入的归属记录；没有归属记录且没有操作人的旧路径不写。 */
@@ -215,7 +224,7 @@ export class AutomationOwnership {
     const record = scheduleOwnershipRecordSchema.parse({ ...ownership.value, scope: transfer.to, transfer: undefined, notice: undefined,
       responsibleId: transfer.to === 'group' ? transfer.targetId : undefined, acceptedAt: transfer.to === 'group' ? now : undefined, identityRule: transfer.identityRule,
       // 双方在转移卡上确认的就是现在的内容；发起之后内容变过的转移已经作废。
-      content: { ...ownership.value.content, confirmedBy: transfer.to === 'group' ? [...new Set([...group ? ownership.value.content.confirmedBy : [], ...parties.map(item => item.actorId)])].slice(-100) : [] },
+      content: { ...ownership.value.content, confirmedBy: transfer.to === 'group' ? confirmers([...group ? ownership.value.content.confirmedBy : [], ...parties.map(item => item.actorId)], [transfer.targetId, executor]) : [] },
       lastChange: { actorId, at: now, action: transfer.to === 'personal' ? '转回个人' : group ? '更换负责人' : '转给本群' } });
     if (!await this.commit(stored, next, ownership, record)) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', '计划刚刚被改过，请重试', 409);
     return 'done';

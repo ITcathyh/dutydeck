@@ -339,7 +339,9 @@ it('runs a group-owned wait in a new session when its executor cannot continue t
   });
   const { mode: _mode, trigger: _trigger, ...rest } = scheduleInput;
   const created = await f.service.createSchedule(f.parent.id, { ...rest, mode: 'session', trigger: { kind: 'at', localDateTime: '2026-09-12T08:00:00' }, wait: { kind: 'reply' }, ownership: { scope: 'group' } }, 'ou_owner');
-  await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: 1, enabled: true }, 'ou_member');
+  const target = { key: `automation.delivery-target.${created.id}`, expected: '{}' };
+  await f.repos.config.set(target.key, target.expected);
+  await f.service.confirmScheduleEnable(f.parent.id, created.id, 1, 'ou_member', { check: target, receiptKey: 'lark.schedule_enable.cli_app.member' });
   await f.service.observeMessage({ appId: 'cli_app', chatId: 'oc_chat', messageId: 'om_answer', rootId: 'om_root', senderOpenId: 'ou_third', bot: false, self: false, at: '2026-09-12T00:00:40.000Z', text: '同意' });
   await vi.waitFor(async () => { await f.service.tick(); expect((await f.occurrences())[0]?.runStatus).toBe('completed'); }, { timeout: 10_000, interval: 20 });
   const [occurrence] = await f.occurrences();

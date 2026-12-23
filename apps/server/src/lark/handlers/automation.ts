@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { executeScheduleCommand, proposeScheduleTransfer } from '../cards/schedule-command.js';
+import { executeScheduleCommand, proposeScheduleTransfer, scheduleConfirmationKey, scheduleRequestCard, type LarkScheduleTarget } from '../cards/schedule-command.js';
 import { buildPullRequestConfirmCard, buildPullRequestFollowCard } from '../cards/pull-request-card.js';
-import { RuntimeError } from '@dutydeck/shared';
+import { RuntimeError, type PublicSessionSchedule } from '@dutydeck/shared';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
-import type { ChatCommandHandler } from './command-context.js';
+import type { ChatCommandHandler, CommandContext } from './command-context.js';
 
 export const handleWork: ChatCommandHandler = async (ctx) => {
   const { event, config, scopeId, group, sessionId, replyCard, route, acknowledgement } = ctx;
@@ -18,6 +18,16 @@ export const handleWork: ChatCommandHandler = async (ctx) => {
   await ctx.clearAcknowledgementReaction({ event, acknowledgement });
   return 'handled';
 };
+
+/** 归群计划的启用确认卡：带着现在的版本，点「确认启用」时内容变过就作废重画。 */
+async function replyScheduleConfirmation({ store, service, config, replyCard }: CommandContext, schedule: PublicSessionSchedule) {
+  const target = JSON.parse(await store.get(`automation.delivery-target.${schedule.id}`) ?? 'null') as LarkScheduleTarget | null;
+  if (!target?.replyMessageId?.startsWith('om_')) throw new Error('找不到这个计划的回报位置，不能在这里启用。');
+  const link = target.replyInThread ? await service.getMessageLink(target.replyMessageId).catch(() => undefined) : undefined;
+  const { elements } = scheduleRequestCard(schedule, target, link);
+  const sent = await replyCard('确认启用定时任务', elements[0]!.content as string, { elements: elements as LarkCardElement[] });
+  if (sent) await store.compareAndSet?.(scheduleConfirmationKey(config.appId, sent.messageId), undefined, schedule.id);
+}
 
 export const handleSchedule: ChatCommandHandler = async (ctx) => {
   const { event, config, scopeId, group, sessionId, replyCard, route } = ctx;
@@ -34,7 +44,11 @@ export const handleSchedule: ChatCommandHandler = async (ctx) => {
   try {
     const transfer = await proposeScheduleTransfer(automation, parentSessionId, route.argsText, event, ctx.botOpenId);
     if (transfer) await replyCard('转移定时任务', transfer.elements[0]!.content as string, { elements: transfer.elements as LarkCardElement[] });
-    else await replyCard('定时任务', await executeScheduleCommand(automation, ctx.store, parentSessionId, route.argsText, event, config));
+    else {
+      const result = await executeScheduleCommand(automation, ctx.store, parentSessionId, route.argsText, event, config);
+      if (typeof result === 'string') await replyCard('定时任务', result);
+      else await replyScheduleConfirmation(ctx, result.confirm);
+    }
   } catch (error) {
     if (!own && error instanceof RuntimeError && error.code === 'SESSION_AUTOMATION_FORBIDDEN') throw new Error('当前账号没有操作此任务的权限。', { cause: error });
     throw error;

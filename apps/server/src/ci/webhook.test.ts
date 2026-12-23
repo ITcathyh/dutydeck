@@ -648,6 +648,29 @@ describe('CI 事件交给等待', () => {
     expect(f.ciWebhook.listPendingEvents()).toHaveLength(0);
   });
 
+  it('恢复时先把事件交给等待，再处理普通订阅，不让等待排在慢的派发后面', async () => {
+    const observeWaits = vi.fn(async () => {});
+    const f = await fixture({ durable: true, observeWaits });
+    observeWaits.mockRejectedValueOnce(new Error('exit'));
+    f.runtime.getSession.mockRejectedValueOnce(new Error('exit before target admission'));
+    await f.post(f.pipeline(await f.repo.head(), 'success', [], 'both-pending'));
+    expect(f.ciWebhook.listPendingEvents()[0]?.targets).toHaveLength(2);
+    const restored = await f.restart();
+    await restored.tick();
+    expect(f.runtime.dispatch).toHaveBeenCalledTimes(1);
+    expect(observeWaits.mock.invocationCallOrder[1]).toBeLessThan(f.runtime.dispatch.mock.invocationCallOrder[0]!);
+  });
+
+  it('事件时间换不成有效日期时按没给时间处理，不影响接收；没有签名时间的仍按重放拒绝', async () => {
+    const observeWaits = vi.fn(async (_provider: string, _event: unknown, _receivedAt: number) => {});
+    const f = await fixture({ observeWaits });
+    const event = { ...f.pipeline(await f.repo.head(), 'success', [], 'nanoseconds'), timestamp: 1_790_000_000_000_000 };
+    expect(await f.post(event)).toMatchObject({ statusCode: 202, body: { accepted: true } });
+    expect(observeWaits.mock.calls[0]![1]).not.toHaveProperty('occurredAt', expect.any(Number));
+    const unsigned = await f.service.receive('fake', { rawBody: Buffer.from(JSON.stringify({ ...event, id: 'unsigned' })), headers: { 'x-test-token': secret } });
+    expect(unsigned).toMatchObject({ statusCode: 401, body: { error: { code: 'WEBHOOK_TIMESTAMP_EXPIRED' } } });
+  });
+
   it('平台重投同一事件时，没交成的立刻补交，已交成的不再交', async () => {
     const observeWaits = vi.fn(async () => {});
     const f = await fixture({ durable: true, observeWaits });

@@ -127,7 +127,7 @@ export function acceptedActorId(label: AutomationTaskLabel, accepted: AcceptedTa
 }
 
 type Dependencies = Pick<AutomationScheduler,
-  'advanceSchedule' | 'ci' | 'clock' | 'closed' | 'delivery' | 'disableSchedule' | 'freshReservation'
+  'advanceSchedule' | 'ci' | 'clock' | 'closed' | 'delivery' | 'disableForActor' | 'disableSchedule' | 'freshReservation'
   | 'hasPendingOccurrence' | 'materializeOccurrence' | 'options' | 'ownerId' | 'ownership' | 'preconditions' | 'recovery'
   | 'store' | 'waits' | 'warn' | 'watchSession'>;
 
@@ -222,6 +222,12 @@ export class OccurrenceRunner {
     }
     const actor = resolveAutomationActor(session, group || stored.value.mode === 'independent' || stored.value.mode === 'fresh' ? stored.value.actorId : actorId);
     if (!actor) throw new RuntimeError('SESSION_AUTOMATION_FORBIDDEN', 'Schedule actor domain cannot be verified', 403);
+    const runner = actor.kind === 'unspecified' ? undefined : actor.id;
+    const unreadable = await this.automation.waits.unreadable(stored.value, runner);
+    if (unreadable) {
+      const own = await this.automation.disableForActor(stored, runner, unreadable);
+      throw new RuntimeError('SCHEDULE_WAIT_TARGET_UNAVAILABLE', own ? unreadable : `${unreadable}，这次没有执行；自动等待不受影响`, 403);
+    }
     const reserved = sessionScheduleSchema.parse({ ...stored.value, ...this.automation.freshReservation(stored.value, manualId),
       pendingOccurrence: { id: manualId, generation: stored.value.generation, scheduledForUtc: iso(this.automation.clock()), triggerSource: 'manual', actor } });
     if (!await this.automation.store.replace(scheduleKey(id), stored.raw, reserved)) {
@@ -297,7 +303,7 @@ export class OccurrenceRunner {
           // 这一轮已按原执行人受理，不能中途换人；归群计划只换掉之后的执行身份，继续排下一次。
           if (await this.automation.ownership.isGroup(schedule.value.id)) {
             if (!(await this.automation.ownership.ensureIdentity(schedule)).refused) await this.recordOutcome(occurrence, { key: 'identity:replaced', kind: 'environment', reason: '开始前执行人失去了本群的操作权限，这一次没有执行，之后改由负责人执行' });
-          } else await this.automation.disableSchedule(schedule);
+          } else await this.automation.disableForActor(schedule, actorId);
           await this.finishOccurrence(occurrenceStored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
         }
         throw new RuntimeError('SESSION_AUTOMATION_TASK_REVOKED', 'Scheduled task authorization was revoked', 403);
@@ -486,9 +492,10 @@ export class OccurrenceRunner {
       return;
     }
     // 等待的提示词带着目标的标题和输出：确定由谁执行之后、拼提示词之前，按此刻的权限再核一次。
-    const unreadable = await this.automation.waits.unreadable(scheduleStored.value, occurrenceActorId(scheduleStored.value, occurrence));
+    const runner = occurrenceActorId(scheduleStored.value, occurrence);
+    const unreadable = await this.automation.waits.unreadable(scheduleStored.value, runner);
     if (unreadable) {
-      await this.automation.disableSchedule(scheduleStored, unreadable);
+      await this.automation.disableForActor(scheduleStored, runner, unreadable);
       await this.finishOccurrence({ raw: stored.raw, value: occurrence }, { conditionStatus: 'error', runStatus: 'error', error: renderScheduleMentions(unreadable) });
       return;
     }
@@ -529,7 +536,7 @@ export class OccurrenceRunner {
     const actorId = occurrence.triggerSource === 'manual' && occurrence.actor?.kind !== 'unspecified' ? occurrence.actor?.id : schedule.actorId;
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
-      await this.automation.disableSchedule(scheduleStored);
+      await this.automation.disableForActor(scheduleStored, actorId);
       await this.finishOccurrence({ raw: stored.raw, value: occurrence }, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return;
     }
@@ -595,7 +602,7 @@ export class OccurrenceRunner {
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
       const currentSchedule = await this.automation.store.getRecord(scheduleKey(schedule.id), readStoredSessionSchedule);
-      if (currentSchedule?.value.generation === schedule.generation) await this.automation.disableSchedule(currentSchedule);
+      if (currentSchedule?.value.generation === schedule.generation) await this.automation.disableForActor(currentSchedule, actorId);
       await this.finishOccurrence(working, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return;
     }
@@ -674,7 +681,7 @@ export class OccurrenceRunner {
     };
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
-      await this.automation.disableSchedule(scheduleStored);
+      await this.automation.disableForActor(scheduleStored, actorId);
       await this.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return;
     }

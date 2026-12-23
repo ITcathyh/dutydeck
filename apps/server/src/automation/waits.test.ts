@@ -2,9 +2,28 @@ import { RuntimeError } from '@dutydeck/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ciStatus, ciProviders, TEST_CI_REMOTE } from '../ci/provider.test-helpers.js';
 import { CiProviderRegistry } from '../ci/providers.js';
-import { cleanup, waitFixture } from './waits.test-helpers.js';
+import { CiWebhookService } from '../ci/webhook.js';
+import { cleanup, cleanups, waitFixture } from './waits.test-helpers.js';
 
 afterEach(cleanup);
+
+/** 只推送结果的平台，事件走真实的 webhook 接收、落盘和补交；handOff 决定这次交接成不成。 */
+async function pushFixture() {
+  const providers = new CiProviderRegistry();
+  providers.register('push-only', { id: 'push-ci', displayName: 'Push CI', matchRepository: (remote: string) => remote === TEST_CI_REMOTE ? { owner: 'octo', name: 'repo', slug: 'octo/repo' } : undefined,
+    webhook: { verify: () => true, parse: (request: { rawBody: Buffer }) => JSON.parse(request.rawBody.toString()) } } as never);
+  const state: { webhook?: CiWebhookService; handOff: () => void } = { handOff: () => {} };
+  const ciWebhook = new Proxy({}, { get: (_target, key) => { const value = (state.webhook as any)?.[key]; return typeof value === 'function' ? value.bind(state.webhook) : value; } });
+  const f = await waitFixture({ providers, extra: { ciWebhook: ciWebhook as never } });
+  state.webhook = new CiWebhookService({ repositories: f.repositories, runtime: { getSession: async () => undefined } as never, providers, clock: () => new Date(f.now.value), log: { warn: () => {} },
+    observeWaits: async (provider, event, receivedAt) => { state.handOff(); await f.service.observeCiEvent(provider, event, receivedAt); } });
+  cleanups.push(() => state.webhook!.close());
+  const headSha = await f.git();
+  let sequence = 0;
+  const push = (patch: Record<string, unknown> = {}) => state.webhook!.receive('push-ci', { headers: {}, rawBody: Buffer.from(JSON.stringify({ kind: 'pipeline', repository: 'octo/repo', headSha, state: 'success', runId: `run-${++sequence}`, eventId: `event-${sequence}`, ...patch })) });
+  const failing = () => { state.handOff = () => { throw new Error('service exited before the wait recorded it'); }; };
+  return { ...f, get service() { return f.service; }, webhook: state.webhook, headSha, push, failing, recover: () => { state.handOff = () => {}; } };
+}
 
 describe('waiting for a reply', () => {
   it('wakes the original session once with the reply as untrusted material and then ends', async () => {
@@ -197,6 +216,34 @@ describe('waiting for a session or task to end', () => {
     }
   });
 
+  it('keeps a private task out of Web tasks as well, but not out of its own private chat', async () => {
+    const steps = new Map([['ses_step', 'ses_private']]);
+    const f = await waitFixture({ extra: { canViewTask: async () => true, waitSources: { parentSession: async id => steps.get(id) } } });
+    const task = f.humanTask(f.session('ses_private', 'cli_app:oc_alice_p2p:p2p').id, '私聊提示词');
+    const web = f.session('ses_web', 'web', 'web');
+    await expect(f.create({ kind: 'task_end', taskId: task.id }, {}, web.id, 'installation_owner')).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE' });
+    await expect(f.create({ kind: 'session_end', sessionId: 'ses_private' }, {}, web.id, 'installation_owner')).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE' });
+    f.session('ses_step', 'attempt_1', 'work_item');
+    await expect(f.create({ kind: 'task_end', taskId: task.id }, {}, 'ses_step')).resolves.toMatchObject({ wait: { state: 'draft' } });
+    // Web 任务等群里的任务或别的 Web 任务不受影响。
+    const group = f.humanTask(f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other').id);
+    await expect(f.create({ kind: 'task_end', taskId: group.id }, {}, web.id, 'installation_owner')).resolves.toMatchObject({ wait: { state: 'draft' } });
+  });
+
+  it('refuses only the manual run when whoever clicked may not receive the content', async () => {
+    const f = await waitFixture({ extra: { canViewTask: async () => true } });
+    const task = f.humanTask(f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other').id);
+    const direct = f.session('ses_direct', 'cli_app:oc_alice_p2p:p2p');
+    const wait = await f.arm({ kind: 'task_end', taskId: task.id }, {}, direct.id);
+    await expect(f.service.runSchedule(direct.id, wait.id, { expectedRevision: (await f.view(wait.id, direct.id)).revision, idempotencyKey: 'manual' }, 'installation_owner'))
+      .rejects.toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE', statusCode: 403, message: expect.stringContaining('自动等待不受影响') });
+    expect(f.dispatched).toHaveLength(0);
+    expect(await f.view(wait.id, direct.id)).toMatchObject({ enabled: true });
+    f.settle(task.id, '群里的结果');
+    await f.tick();
+    expect(f.dispatched).toMatchObject([{ sessionId: direct.id, actor: 'ou_alice', prompt: expect.stringContaining('群里的结果') }]);
+  });
+
   it('judges a step of a goal by the conversation the goal belongs to', async () => {
     const parents: Record<string, string> = {};
     const f = await waitFixture({ extra: { waitSources: { parentSession: async id => parents[id] } } });
@@ -312,6 +359,89 @@ describe('waiting for CI, pull requests and Lark tasks', () => {
     await f.tick();
     expect(f.dispatched).toHaveLength(1);
     expect(f.dispatched[0]!.prompt).toContain('CI 失败');
+  });
+
+  it('hands over a result stored before the deadline before it may report a timeout, even right after a restart', async () => {
+    const f = await pushFixture();
+    const wait = await f.arm({ kind: 'ci', result: 'success', onTimeout: 'notify' });
+    f.now.value = new Date('2026-09-12T07:59:00.000Z');
+    f.failing();
+    expect(await f.push()).toMatchObject({ statusCode: 202 });
+    await f.restart();
+    // 还交不过去时既不说没等到，也不丢掉它。
+    f.now.value = new Date('2026-09-12T08:01:00.000Z');
+    await f.tick();
+    expect(await f.view(wait.id)).toMatchObject({ enabled: true, wait: { state: 'waiting' } });
+    expect(f.notices).toEqual([]);
+    f.recover();
+    await f.tick();
+    expect(f.dispatched).toMatchObject([{ prompt: expect.stringContaining('CI 已通过') }]);
+    expect(f.notices).toEqual([]);
+    expect(f.repositories.ciWebhook.listPendingEvents()).toEqual([]);
+  });
+
+  it('is not kept open by a stored result that belongs to another commit or came too late', async () => {
+    const f = await pushFixture();
+    const wait = await f.arm({ kind: 'ci', result: 'success', onTimeout: 'notify' });
+    f.failing();
+    await f.push({ headSha: 'b'.repeat(40) });
+    f.now.value = new Date('2026-09-12T08:01:00.000Z');
+    await f.push();
+    await f.tick();
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'timed_out' });
+  });
+
+  it.each(['notify', 'wake'] as const)('does not lose a result that is recorded at the very moment the wait is being closed (%s)', async onTimeout => {
+    const f = await pushFixture();
+    const wait = await f.arm({ kind: 'ci', result: 'success', onTimeout });
+    f.now.value = new Date('2026-09-12T08:01:00.000Z');
+    const { config } = f.repositories;
+    let raced = false;
+    const race = async () => {
+      if (raced) return;
+      raced = true;
+      await f.service.observeCiEvent('push-ci', { kind: 'pipeline', repository: 'octo/repo', headSha: f.headSha, state: 'success', pipelineId: '9', occurredAt: Date.parse('2026-09-12T07:59:59.000Z') });
+    };
+    const closes = (writes: Array<{ value: string }>) => writes.some(item => item.value.includes('timedOutAt'));
+    const batch = config.compareAndSetBatch!.bind(config), single = config.compareAndSet!.bind(config);
+    vi.spyOn(config, 'compareAndSetBatch').mockImplementation(async (checks, writes, project) => { if (closes(writes)) await race(); return batch(checks, writes, project); });
+    vi.spyOn(config, 'compareAndSet').mockImplementation(async (key, expected, value) => { if (closes([{ value }])) await race(); return single(key, expected, value); });
+    await f.tick(); await f.tick();
+    expect(raced).toBe(true);
+    expect(f.dispatched).toMatchObject([{ prompt: expect.stringContaining('CI 已通过') }]);
+    expect((await f.view(wait.id)).wait).toMatchObject({ fireCount: 1 });
+  });
+
+  it('ignores a result this host had already received when the wait began, but not one that was only delivered late', async () => {
+    const f = await pushFixture();
+    const wait = await f.arm({ kind: 'ci', result: 'any' });
+    await f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, enabled: false }, 'ou_alice');
+    f.failing();
+    await f.push();
+    f.now.value = new Date('2026-09-12T00:01:00.000Z');
+    // 重新构建后再等：取消过的重新启用，或者新设一条。
+    await f.enable(wait.id);
+    await f.arm({ kind: 'ci', result: 'success' });
+    f.recover();
+    await f.webhook.tick();
+    await f.tick();
+    expect(f.dispatched).toHaveLength(0);
+    // 设等待之前就跑完、之后才第一次送到的照常算。
+    await f.push({ occurredAt: Date.parse('2026-09-12T00:00:00.000Z') });
+    await f.tick();
+    expect(f.dispatched.length).toBeGreaterThan(0);
+  });
+
+  it.each([1_757_635_200_000_000_000, 1_757_635_200_000_000, 9e15])('uses the time of receipt when a stored event carries an impossible time (%s)', async occurredAt => {
+    const f = await pushFixture();
+    await f.arm({ kind: 'ci', result: 'success' });
+    const event = { kind: 'pipeline', repository: 'octo/repo', headSha: f.headSha, state: 'success', pipelineId: '1', occurredAt };
+    f.repositories.ciWebhook.acceptEvent({ eventKey: 'broken-time', providerId: 'push-ci', payloadJson: JSON.stringify(event), targets: ['schedule_waits'], now: f.now.value.getTime(), expiresAt: f.now.value.getTime() + 86_400_000 });
+    f.now.value = new Date('2026-09-12T00:05:00.000Z');
+    await f.webhook.tick();
+    await f.tick();
+    expect(f.repositories.ciWebhook.listPendingEvents()).toEqual([]);
+    expect(f.dispatched).toMatchObject([{ prompt: expect.stringContaining('2026/9/12 08:00:00') }]);
   });
 
   it('refuses to wait for one workflow on a provider that cannot say which workflow finished', async () => {
@@ -437,6 +567,22 @@ describe('timeouts, limits and definition', () => {
     await f.restart(); await f.tick();
     expect(f.dispatched).toHaveLength(4);
     expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting', fireCount: 4 });
+  });
+
+  it('never repeats a reply that a later backfill reads again, however many piled up', async () => {
+    let missed: Array<Record<string, unknown>> = [];
+    const f = await waitFixture({ extra: { waitSources: { replies: async () => ({ messages: missed as never, complete: false }) } } });
+    const wait = await f.arm({ kind: 'reply', repeat: true, maxFires: 15 });
+    f.now.value = new Date('2026-09-12T00:01:00.000Z');
+    missed = Array.from({ length: 201 }, (_, index) => f.message({ text: `第 ${index} 条。` }) as never);
+    await f.restart(); await f.tick();
+    for (let round = 0; round < 12 && f.dispatched[round]; round++) { f.settle(f.dispatched[round]!.id); await f.tick(); await f.tick(); }
+    expect(f.dispatched).toHaveLength(11);
+    // 一小时的次数上限过去之后，重启再补查同一段历史。
+    await f.advance(70);
+    await f.restart(); await f.tick();
+    expect(f.dispatched).toHaveLength(11);
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting', fireCount: 11 });
   });
 
   it('wakes once at the deadline and says nothing happened', async () => {
