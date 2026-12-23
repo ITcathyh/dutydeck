@@ -32,4 +32,5 @@ Without `credentials` the patrol only reminds people and shows no buttons that w
 - `list` returns every open item and the ones closed since `closedSince`. If you could not read all of them, return `complete: false`; throw when the read failed. Never return an empty list for a failure.
 - Leave out what the source does not know. A made-up date or owner turns into a wrong reminder.
 - `write.command` only describes the change. The host runs it through `resolveCommand`, with the identity the administrator chose, and records it. There is no delete.
+- Writes are serialized with a lock in `<file>.lock.sqlite`. The operating system releases it when a write is killed, so nothing has to be cleaned up.
 - Pass `expectedVersion` to the external system if it supports conditional writes. The host already reads the item again just before writing.

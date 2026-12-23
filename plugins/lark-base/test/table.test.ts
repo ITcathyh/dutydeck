@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error 插件是纯 JS，没有类型声明
 import { resolveBaseCommand } from '../command.mjs';
 // @ts-expect-error 同上
-import { parseConfig } from '../config.mjs';
+import { parseConfig, targetOf } from '../config.mjs';
 // @ts-expect-error 同上
 import { withLark } from '../lark.mjs';
 // @ts-expect-error 同上
@@ -112,6 +112,19 @@ describe('从巡检卡片写入', () => {
     expect(followup({ kind: 'update', id: 'recGone1', expectedVersion: 'x', note: 'x' })).toMatchObject({ code: 1, stderr: expect.stringContaining('不在了') });
     expect(await record('recOpen1')).toMatchObject({ fldNote: '别人刚写的', fldStatus: ['待处理'] }); expect(await calls('+record-upsert')).toHaveLength(0);
   });
+  it.each([['bot', '机器人应用读、主人写'], ['owner', '都用主人']])('核对版本之后别人又补了说明（read_as=%s，%s）：接在最新内容后面，不覆盖', async read_as => {
+    const { get, followup, change, record } = await setup({}, { read_as }), item = await get('recOpen1');
+    await change(state => { state.editAfterGet = { app: read_as, record: 'recOpen1', fields: { fldNote: '原来的说明\n别人刚补的' } }; });
+    expect(followup({ kind: 'update', id: 'recOpen1', expectedVersion: item.version, status: 'done', note: '这次的记录' }).code).toBe(0);
+    expect(await record('recOpen1')).toMatchObject({ fldNote: '原来的说明\n别人刚补的\n这次的记录', fldStatus: ['已完成'] });
+  });
+  it('认领时负责人填不上：确定没有写入并说明；重新打开时只提醒', async () => {
+    const { get, followup, change, record, calls } = await setup(); await change(state => { delete (state.people.Bob as Record<string, unknown>).owner; });
+    const item = await get('recOpen1'), base = { kind: 'update', id: 'recOpen1', expectedVersion: item.version, owner: bob, note: '认领' };
+    expect(followup(base)).toMatchObject({ code: 1, stderr: expect.stringMatching(/没能对应到「Bob」.*没有写入/) }); expect(await calls('+record-upsert')).toHaveLength(0);
+    expect(followup({ ...base, status: 'open' })).toMatchObject({ code: 0, output: { warnings: [expect.stringContaining('负责人')] } }); expect((await record('recOpen1'))!.fldNote).toContain('负责人：Bob（没能对应');
+    const without = await setup({}, { owner_field: undefined }), other = await without.get('recOpen1'); expect(without.followup({ ...base, expectedVersion: other.version })).toMatchObject({ code: 1, stderr: expect.stringContaining('owner_field') });
+  });
   it('新增：带上信号和链接；人员换不出来就不填，在说明里写清楚', async () => {
     const { followup, record, change } = await setup();
     const created = followup({ kind: 'create', dedupeKey: 'k', title: '--title=x', description: '来自讨论', owner: bob, dueDate: '2026-12-31', priority: 'P0', signalKey: '队列积压' });
@@ -155,7 +168,18 @@ describe('Agent 的命令', () => {
     const { output } = hosted(['base', 'create', '--data', JSON.stringify({ 事项: '-x\n"y"', 状态: '进行中', 负责人: [{ id: 'ou_bot_bob' }], 截止日期: '2026-12-31 10:00' })]);
     expect(await record(output.id)).toMatchObject({ fldTitle: '-x\n"y"', fldStatus: ['进行中'], fldOwner: ['on_bob'] });
     expect(hosted(['base', 'update', '--record', output.id, '--data', '{"负责人":null,"次数":2}']).code).toBe(0); expect(await record(output.id)).toMatchObject({ fldCount: 2, fldTitle: '-x\n"y"' });
-    expect(hosted(['base', 'check']).output).toMatchObject({ ok: true });
+  });
+  it('检查只用获准的身份读，并申报实际读的全部表', async () => {
+    const { hosted, calls, raw } = await setup({}, { read_as: 'owner' });
+    expect(hosted(['base', 'check'], 'bot').output).toMatchObject({ ok: true, identity: 'bot', followupReadsAs: 'owner' }); expect(new Set((await calls()).filter(call => call.app !== 'default').map(call => call.app))).toEqual(new Set(['bot']));
+    expect(resolveBaseCommand(['base', 'check'], parseConfig(raw))).toMatchObject({ operation: 'read', resources: [`${base}/${table}`, `${base}/${signalTable}`] });
+    const { hosted: other, raw: without, calls: used } = await setup({}, { signal_table_id: undefined, signal_group_field: undefined, signal_time_field: undefined }); expect(resolveBaseCommand(['base', 'check'], parseConfig(without))).toMatchObject({ resources: [`${base}/${table}`] });
+    expect(other(['base', 'check'], 'owner').output).toMatchObject({ ok: true, identity: 'owner' }); expect((await used('+record-list')).map(call => call.app)).toEqual(['owner']);
+  });
+  it('换表、换读取身份或换字段算另一份数据；只改链接和程序位置不算', async () => {
+    const { raw } = await setup(), before = targetOf(raw);
+    for (const patch of [{ table_url: 'https://example.invalid/base/other' }, { url_field: '说明' }, { cli_path: '/opt/lark-cli' }]) expect(targetOf({ ...raw, ...patch })).toBe(before);
+    for (const patch of [{ table_id: 'tblOther01' }, { signal_table_id: 'tblOther01' }, { read_as: 'owner' }, { owner_config_dir: '/other' }, { owner_field: '提出人' }]) expect(targetOf({ ...raw, ...patch })).not.toBe(before);
   });
   it('类型不符、不存在的字段或选项、只读字段、对不上的人都不写', async () => {
     const { hosted, calls } = await setup();

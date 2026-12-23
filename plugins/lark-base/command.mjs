@@ -5,7 +5,7 @@ const cli = fileURLToPath(new URL('./base-cli.mjs', import.meta.url));
 /** 只读检查；配置有问题时它会指出是哪一项。 */
 export const checkCommand = { operation: 'read', resources: ['config'], command: [process.execPath, cli, 'check', '{}'] };
 export const help = `用法（都要通过 credential run lark-base/base --hosted -- 执行）：
-  base check                                  检查登录、字段对应和读取是否正常
+  base check                                  用读取记录的身份，检查登录、字段对应和读取是否正常
   base fields [--table <表>]                  字段名、类型和选项
   base list [--field <字段>]... [--filter <JSON>] [--sort <JSON>] [--limit 1-200] [--offset <数字>] [--table <表>]
   base get --record <rec...> [--field <字段>]... [--table <表>]
@@ -23,7 +23,8 @@ export const help = `用法（都要通过 credential run lark-base/base --hoste
 /** 每个命令需要（!）和可选的参数。 */
 const commands = {
   help: { operation: 'read', options: {} },
-  check: { operation: 'read', options: {} },
+  // 检查会读信号表，和待办表一起申报。
+  check: { operation: 'read', options: {}, signals: true },
   fields: { operation: 'read', options: { table: 'table' } },
   list: { operation: 'read', options: { table: 'table', field: 'names', filter: 'filter', sort: 'sort', limit: 'limit', offset: 'offset' } },
   get: { operation: 'read', options: { table: 'table', record: 'record!', field: 'names' } },
@@ -76,7 +77,7 @@ const parsers = {
 export function resolveBaseCommand(args, config) {
   const [program, action, ...rest] = args;
   if (program !== 'base' || !Object.hasOwn(commands, action)) return undefined;
-  const { operation, options } = commands[action], values = {};
+  const { operation, options, signals } = commands[action], values = {};
   for (let index = 0; index < rest.length; index++) {
     const match = /^--([a-z]+)(?:=([\s\S]*))?$/.exec(rest[index]);
     if (!match || !Object.hasOwn(options, match[1])) return undefined;
@@ -96,5 +97,5 @@ export function resolveBaseCommand(args, config) {
   const { table: _table, field, ...input } = values;
   const request = { target: { base: target.base, table: target.table }, ...input, ...(field === undefined ? {} : Array.isArray(field) ? { fields: field } : { field }), ...(action === 'list' ? { limit: values.limit ?? 100, offset: values.offset ?? 0 } : {}) };
   // 由核对过的内容重新拼出，不转发原来的参数。
-  return { operation: kind, resources: [resourceOf(target)], command: [process.execPath, cli, action, JSON.stringify(request)] };
+  return { operation: kind, resources: [...new Set([target, ...(signals && config.signals ? [config.signals] : [])].map(resourceOf))], command: [process.execPath, cli, action, JSON.stringify(request)] };
 }
