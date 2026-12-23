@@ -160,6 +160,10 @@ export class LarkQueuedTurns {
         if (steering.task.status === 'reconcile_required') return unknown;
         const status = steering.outcome === 'injected' ? await this.steeringPermissionStatus(sessionId, steering.target, running) : 'confirmed-none';
         reason = steeringOutcomeText(steering.outcome, status);
+        if (steering.outcome === 'injected') {
+          const live = [...this.state.tasks.values()].find(item => item.sessionId === sessionId && item.runtimeTaskId === target.id);
+          if (live) live.steeredInto = steering.target?.taskId ?? running?.id;
+        }
         if (steering.outcome === 'injected' || steering.outcome === 'startedNewTurn') return { steered: steering.outcome, note: reason };
         if (steering.outcome !== 'unsupported') return unchanged(`${reason}未插话，也未提升。`);
       } else reason = authorized ? '当前 Agent 不支持插话。' : '当前没有正在执行的一轮可以插话。';
@@ -237,7 +241,7 @@ export class LarkQueuedTurns {
   }
 
   /** absorbQueuedTask 的前半：只取消，卡片留给 rewriteAbsorbedCard。取消成功返回 true。 */
-  private async cancelQueuedInPlace(task: LarkTask, actorId?: string): Promise<boolean> {
+  async cancelQueuedInPlace(task: LarkTask, actorId?: string): Promise<boolean> {
     if (task.state !== 'queued' || !task.sessionId || !task.runtimeTaskId || !this.state.runtime.cancelQueued) return false;
     const turn = task.turn;
     const previous = { finalMessageId: task.finalMessageId, finalDeliveryState: task.finalDeliveryState, finalDeliveredTurn: task.finalDeliveredTurn };
@@ -258,11 +262,11 @@ export class LarkQueuedTurns {
     return true;
   }
 
-  /** absorbQueuedTask 的后半：把已取消的排队卡原位改成一句说明，并记下映射。 */
-  private async rewriteAbsorbedCard(task: LarkTask, markdown: string, statusLabel: string) {
+  /** absorbQueuedTask 的后半：把已取消的排队卡原位改成一句说明，并记下映射。群现在不许响应时不改群里的卡。 */
+  async rewriteAbsorbedCard(task: LarkTask, markdown: string, statusLabel: string) {
     if (!task.sessionId) return;
     const turn = task.turn;
-    if (task.cardMessageId) {
+    if (task.cardMessageId && !await this.parts.core.externalGroupDenied(task.config.appId, task.event.chatId, task.event.chatType)) {
       const card = this.calls.processCard(task);
       const webBaseUrl = task.config.webBaseUrl?.trim().replace(/\/$/, '');
       await card.rewriteReceipt({
@@ -293,7 +297,7 @@ export class LarkQueuedTurns {
     const sessionId = previous?.sessionId;
     if (sessionId && this.state.runtime.isRiskContinuation?.(sessionId) || task.id.startsWith('risk_approval_') || previous?.id.startsWith('risk_approval_')) return;
     if (!previous || !sessionId || !previous.runtimeTaskId || previous.state !== 'queued' || previous.turn !== 1 || previous.steer || previous.busySupplement || task.busySupplement || previous.promoted
-      || previous.redispatch || previous.epoch !== task.epoch || !task.event.senderOpenId || previous.event.senderOpenId !== task.event.senderOpenId
+      || previous.withdrawn || this.state.recalledMessages.has(previous.id) || previous.redispatch || previous.epoch !== task.epoch || !task.event.senderOpenId || previous.event.senderOpenId !== task.event.senderOpenId
       || task.group.sessionId !== sessionId || task.group.retiredSessionIds?.has(sessionId) || task.launchOptions || task.redispatch
       || !this.state.runtime.getTasks || !this.state.runtime.cancelQueued) return;
     // 两条都得是人发的普通文字：命令、附件和机器人消息各自成一轮。

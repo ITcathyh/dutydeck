@@ -17,6 +17,8 @@ export class CoordinatorState {
   readonly groups = new Map<string, LarkGroup>();
   readonly tasks = new Map<string, LarkTask>();
   readonly handledMessages = new Set<string>();
+  /** 本进程收到过撤回事件的消息。撤回可能先于消息本身到达，也可能落在处理途中，各检查点都看它。 */
+  readonly recalledMessages = new Set<string>();
   reconcileTimer?: NodeJS.Timeout;
   reconcileRun?: Promise<number>;
   reconcileConfig?: StoredLarkConfig;

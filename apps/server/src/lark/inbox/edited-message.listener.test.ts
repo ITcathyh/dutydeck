@@ -122,6 +122,29 @@ describe('registered im.message.updated_v1 handler', () => {
   });
 });
 
+it.each(['group', 'p2p'] as const)('请求还没开始执行时，%s 里没 @ 的修改也交给协调器', async mode => {
+  const h = await harness([detail({ mentions: [], body: { content: '{"text":"新内容"}' } })], mode);
+  const awaits = vi.spyOn(LarkMessageCoordinator.prototype, 'awaitsEdit').mockReturnValue(true);
+  await h.update(notification);
+  expect(awaits).toHaveBeenCalledWith('om_edit');
+  expect(h.handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: 'om_edit', senderOpenId: 'ou_original', content: '{"text":"新内容"}', mentions: [] }), expect.anything());
+});
+
+it('撤回事件只把平台给的消息和会话编号交给协调器；谁撤回的不影响；缺编号时忽略', async () => {
+  const h = await harness();
+  const recalled = vi.spyOn(LarkMessageCoordinator.prototype, 'recalled').mockResolvedValue();
+  const handler = sdk.handlers['im.message.recalled_v1']!;
+  for (const recall_type of ['message_owner', 'group_owner', 'group_manager', 'enterprise_manager']) {
+    await handler({ message_id: 'om_edit', chat_id: 'oc_1', recall_time: '1700000000', recall_type });
+  }
+  expect(recalled.mock.calls.map(([message]) => message)).toEqual(Array(4).fill({ messageId: 'om_edit', chatId: 'oc_1' }));
+  await handler({ chat_id: 'oc_1' });
+  expect(recalled).toHaveBeenCalledTimes(4);
+  // 落库失败要让平台重推，不能吞掉。
+  recalled.mockRejectedValueOnce(new Error('store down'));
+  await expect(handler({ message_id: 'om_edit', chat_id: 'oc_1' })).rejects.toThrow('store down');
+});
+
 it('routes human reaction additions only and leaves deletions silent', async () => {
   const h = await harness();
   await h.listener.start({ ...config, reactionTriggerEmoji: 'THUMBSUP' });

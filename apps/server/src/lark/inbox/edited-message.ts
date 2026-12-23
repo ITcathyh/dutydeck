@@ -41,6 +41,8 @@ export interface BuildEditedMessageEventInput {
   /** 现有群形态查询；失败时调用方让其抛出，绝不猜测 chatType。 */
   resolveChatType: (appId: string, chatId: string) => Promise<'topic' | 'group' | 'p2p'>;
   appId: string;
+  /** 缺省必须 @ 本机器人；这条消息的请求还没开始执行时不要求，由协调器决定怎么处理。 */
+  requireMention?: boolean;
   /** 事件信封上的租户，即安装这个机器人的租户。 */
   tenantKey?: string;
 }
@@ -61,7 +63,7 @@ export async function buildEditedMessageEvent(input: BuildEditedMessageEventInpu
   // 必须显式 @ 当前 bot。消息读取接口把被 @ 的机器人报成 app_id，实时事件里才是 open_id，两种都认；其它身份域不算。
   const isSelf = (mention: LarkChatMessage['mentions'][number]) => Boolean(mention.id)
     && (mention.idType === 'open_id' && mention.id === botOpenId || mention.idType === 'app_id' && mention.id === appId);
-  if (!detail.mentions.some(isSelf)) return undefined;
+  if (input.requireMention !== false && !detail.mentions.some(isSelf)) return undefined;
   const chatMode = await resolveChatType(appId, chatId);
   return {
     messageId: detail.messageId,

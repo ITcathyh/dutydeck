@@ -69,6 +69,8 @@ export const LARK_REQUIRED_EVENTS = [
   'im.chat.member.bot.added_v1',
   'im.message.updated_v1',
   'im.message.reaction.created_v1',
+  // 撤回还没执行的消息就不再执行；存量应用同样靠 /repair 增量补上。
+  'im.message.recalled_v1',
 ] as const;
 const REQUIRED_CALLBACK = 'card.action.trigger';
 const LONG_CONNECTION_MODE = 4;

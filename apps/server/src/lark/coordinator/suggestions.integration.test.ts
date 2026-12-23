@@ -231,6 +231,21 @@ describe('绑定当时显示的原文', () => {
     expect(await h.tasks()).toHaveLength(1);
   });
 
+  it('收到撤回事件：还没处理的建议标成已撤回，不能再采纳；已经采纳的不受影响', async () => {
+    const h = await start();
+    await h.say(message('om_b', '把超时改成 5 秒', 'ou_bob'));
+    await h.say(message('om_c', '顺便加个日志', 'ou_carol'));
+    const [adopt, other] = h.buttons(h.suggestionCards().at(-1)).filter(item => item.label === '采纳').map(item => item.value);
+    expect(await h.click(other!, 'ou_alice')).toMatchObject({ type: 'success' });
+    await vi.waitFor(async () => expect((await h.task('顺便加个日志'))?.status).toBe('queued'));
+    for (const id of ['om_b', 'om_c']) await h.coordinator().recalled({ messageId: id, chatId: 'oc_group' }, h.config);
+    await vi.waitFor(async () => expect((await h.suggestions())[0]!.items.map(item => item.state)).toEqual(['recalled', 'adopted']));
+    await vi.waitFor(() => expect(h.buttons(h.suggestionCards().at(-1)).some(item => item.label === '采纳')).toBe(false));
+    expect(await h.click(adopt!, 'ou_alice')).toMatchObject({ type: 'info' });
+    expect((await h.task('顺便加个日志'))?.status).toBe('queued');
+    expect(await h.task('把超时改成 5 秒')).toBeUndefined();
+  });
+
   it('暂时读不到原消息：不执行，建议保留', async () => {
     const h = await start();
     await h.say(message('om_b', '把超时改成 5 秒', 'ou_bob'));
@@ -421,6 +436,23 @@ describe('作为新任务单独执行', () => {
     expect(h.runtime.getAcceptedTask(task.id)?.request?.actor).toMatchObject({ id: 'ou_bob' });
     expect(send).not.toHaveBeenCalled();
     expect(await h.tasks()).toHaveLength(2);
+  });
+});
+
+describe('单独执行的请求随原消息变化', () => {
+  it('还在排队时，原消息修改就换成新内容，撤回就不执行', async () => {
+    const h = await start();
+    const original = message('om_b', '@_user_1 查一下另一个报错', 'ou_bob', atBot);
+    await h.say(original);
+    await h.click(button(h, '作为新任务'), 'ou_bob');
+    await vi.waitFor(async () => expect((await h.task('查一下另一个报错'))?.status).toBe('queued'));
+    await vi.waitFor(() => expect(h.coordinator().awaitsEdit('om_b')).toBe(true));
+    await h.coordinator().handleEdited({ ...original, content: JSON.stringify({ text: '@_user_1 查一下登录报错' }) }, h.config);
+    await vi.waitFor(async () => expect((await h.task('查一下登录报错'))?.status).toBe('queued'));
+    expect((await h.task('查一下另一个报错'))?.status).toBe('cancelled');
+    await h.coordinator().recalled({ messageId: 'om_b', chatId: 'oc_group' }, h.config);
+    await vi.waitFor(async () => expect((await h.task('查一下登录报错'))?.status).toBe('cancelled'));
+    expect(h.prompts).toHaveLength(1);
   });
 });
 

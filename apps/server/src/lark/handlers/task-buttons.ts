@@ -194,6 +194,7 @@ const retry: TaskButtonHandler = async (ctx, input) => {
     task.event = retryEvent;
     task.config = effectiveConfig;
     task.cancelRequested = undefined;
+    task.withdrawn = undefined;
     task.recovered = undefined;
     // 生命周期字段在 runTurn 递增 turn 后再重置，避免上一轮在途的
     // 过程更新或结果发送把旧消息 ID 写进新一轮。

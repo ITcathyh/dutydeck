@@ -39,6 +39,21 @@ This applies to the final prose of successful ordinary tasks, early plain-text f
 
 **Claude background work.** When the card has verified information for this turn, it shows background work that is running, failed, complete or awaiting confirmation. Expand “后台任务详情” (Background work details) to see the status of subagents, background commands or monitors. Counts that apply to the whole session are labeled as such. After the main turn ends, the timestamp shows when the status was last known. A delivery receipt confirms whether the result was sent.
 
+<a id="recall-edit"></a>**Recalling or editing a message you just sent.** While a request has not started, recall or edit the original message directly; no command is needed.
+
+| What you do | Not started yet (downloading attachments, queued, queue blocked) | Already running |
+|---|---|---|
+| Recall (by you, the group owner or an administrator) | It does not run. The task card changes in place to 「原消息已撤回，这条没有执行」 (recalled, not run), with no separate result card | It keeps running. The progress card says the original message was recalled; press 「中断」 (interrupt) or reply 「停」 (stop) to end it |
+| Edit (by the author) | The new content runs instead, in the same queue position, and the card says so. Images and other attachments can be added or removed | Nothing changes and no reminder is sent |
+
+- Some edits do not take effect: turning the message into a slash command or a control phrase such as 「停」 or 「继续」, removing the mention of the bot, mentioning only someone else, or clearing the text. The earlier content still runs and the card gives the reason. Messages that were commands, `/plan` requests, voice messages or requests started from a confirmation card cannot be changed by editing either, and recalling a command that already took effect does not undo it.
+- Your permissions are checked again when the content is replaced. If you no longer have access, neither version runs and the card says so. If the task ahead ends at the very moment of the replacement, a later message may run first.
+- When several messages in a row were merged into one turn, recalling one removes only its content, and editing one updates the merged content.
+- A message already steered into the running turn cannot be taken back; that turn's progress card says so. Colleague suggestions waiting for approval and reaction confirmation cards become invalid when the source message is recalled; adopted or confirmed ones run as usual.
+- With progress cards turned off, recalls and edits still work, but there is no card in the chat to say so.
+- For recalls made while the service was down, Dutydeck checks the original message once after a restart for requests that have not started. If the message cannot be read, the request runs as usual.
+- Recalls need the `im.message.recalled_v1` event. New apps subscribe automatically. For an existing app, an admin runs `/repair` with the bot and waits for the new version to take effect; the existing scopes are enough. Without the subscription, recalled messages still run, as before.
+
 **Result cards only.** When creating a bot or binding an existing Lark app, turn on 「群里只留结果卡」 (result cards only) in the 「选择 Agent 并启用」 (select and enable Agent) step. It defaults to off. When enabled, ordinary tasks in groups and DMs skip the progress card. You can follow progress on the Web. Approvals and questions still get their own cards, and group settings can override this choice. If you also enable completion reactions only, an ordinary successful task ends with just a reaction.
 
 ### High-risk operation approval
@@ -606,6 +621,21 @@ After Web creation or automatic configuration, check the publication, message re
 If you close the dialog during creation, reopen 新增机器人 (Add bot) in the same browser tab and instance to keep following it; other instances never pick it up. 重新连接 (Reconnect) only checks progress and never starts another creation. If the current instance has no record of the creation, choose 重新提交本次创建 (resubmit with the same request ID, to avoid a duplicate on the same instance) or 放弃此记录 (clear this page's record without cancelling a creation already under way). A record left by an older page version that the current instance cannot find can only be discarded; check its progress on the instance that started it.
 
 Once an app version has been submitted, a later login expiry or status-read failure shows its version ID and “publication outcome unconfirmed”, and blocks another submission. Check that original version on the Lark open platform. Only failures known to have happened before submission remain retryable.
+
+<a id="p2p-menu"></a>**Common commands as a direct-message menu (optional).** Fixed buttons can sit below the input box in a direct message with the bot; pressing one sends the command, so there is no typing on a phone. The menu is configured in the Lark developer console; Dutydeck does not create it.
+
+1. Open the bot's app in the [Lark developer console](https://open.larksuite.com/app), find the bot's custom menu under Add Features > Bot and turn it on.
+2. Add the items one by one. Choose the action that sends a text message and enter a command from the table below.
+3. Create and publish a new version; the menu appears once it is approved.
+
+| Item name (your choice) | Message | What it does |
+|---|---|---|
+| My tasks | `/tasks` | Lists running tasks and items waiting for you |
+| Status | `/status` | Shows the current session and progress |
+| Stop | `/stop` | Interrupts the current turn and cancels your own queued requests |
+| New session | `/new` | Ends the current context and starts over |
+
+The custom menu only shows in direct messages; type commands as usual in groups. Do not choose the action that pushes an event: Dutydeck does not handle menu events, so nothing would happen.
 
 **CLI**:
 ```bash

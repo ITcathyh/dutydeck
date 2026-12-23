@@ -130,6 +130,35 @@ describe('reaction task confirmation', () => {
     }
   });
 
+  it('收到原消息的撤回事件：待确认卡收回，不带原文；重复事件和之后的点击都不再执行', async () => {
+    const h = await harness();
+    await h.trigger();
+    const [record] = await h.records();
+    await h.coordinator.recalled({ messageId, chatId: h.scope.chatId }, h.config);
+    await expect.poll(async () => (await h.records())[0]?.status, { interval: 5 }).toBe('suppressed');
+    const updates = () => h.calls.filter(call => call.method === 'update');
+    await expect.poll(() => updates().length, { interval: 5 }).toBe(1);
+    expect(updates()[0]!.input).toMatchObject({ messageId: record!.receipt, statusLabel: '已失效' });
+    expect(JSON.stringify(updates()[0]!.input)).toContain('原消息已撤回，没有开始处理');
+    expect(JSON.stringify(updates()[0]!.input)).not.toContain(text);
+    await h.coordinator.recalled({ messageId, chatId: h.scope.chatId }, h.config);
+    await expect(h.click(record!)).resolves.toMatchObject({ type: 'info' });
+    expect(updates()).toHaveLength(1);
+    expect(h.prompts).toEqual([]);
+  });
+
+  it('已经确认开始的是确认人的请求：原消息撤回不取消它', async () => {
+    const h = await harness();
+    await h.trigger();
+    const [record] = await h.records();
+    await h.click(record!);
+    await expect.poll(() => h.prompts.length, { interval: 5 }).toBe(1);
+    await h.coordinator.recalled({ messageId, chatId: h.scope.chatId }, h.config);
+    await h.settle((await h.mappings())[0]!.externalId);
+    expect((await h.records())[0]?.status).toBe('succeeded');
+    expect(h.prompts).toHaveLength(1);
+  });
+
   it('accepts live reaction and confirmation actors when the group member list is unavailable', async () => {
     const h = await harness();
     const lookup = vi.spyOn(h.groupManager as unknown as { isMember(): Promise<boolean> }, 'isMember')

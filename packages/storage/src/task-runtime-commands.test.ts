@@ -64,6 +64,28 @@ describe('Runtime ledger commands', () => {
     expect(x.acceptTask(f, request('v2', { model: 'A' }), input({ ...options, model: 'later-default' }), 'back').accepted.input).toEqual(first.accepted.input);
   });
 
+  it('accepts a replacement in the queue place of a cancelled task and falls back to the end for anything else', () => {
+    const { x, db } = open();
+    const cancel = (task: any) => x.cancelQueued(f, task.id, task.revision, { decisionId: `cancel_${task.id}`, actor: { kind: 'installation_owner', id: 'installation_owner' }, action: 'cancel', evidenceRefs: ['test'], resourceChecks: [] });
+    const [first, second, third] = ['first', 'second', 'third'].map((key, index) => {
+      const task = queued(x, key);
+      db.prepare('UPDATE tasks SET created_at=? WHERE id=?').run(`2026-01-01T00:00:0${index}.000Z`, task.id);
+      return task;
+    });
+    // Still queued: the request joins the end instead of sharing a place.
+    const early = x.acceptTask(f, request('early'), input(), { inPlaceOf: second.id }).task;
+    cancel(second);
+    const replacement = x.acceptTask(f, request('second-edited'), input(), { inPlaceOf: second.id }).task;
+    expect(replacement).toMatchObject({ status: 'queued', queuePosition: second.queuePosition, createdAt: '2026-01-01T00:00:01.000Z' });
+    const unknown = x.acceptTask(f, request('unknown'), input(), { inPlaceOf: 'task_missing' }).task;
+    const order = () => db.prepare("SELECT id FROM tasks WHERE status='queued' ORDER BY queue_position,created_at,rowid").all().map((row: any) => row.id);
+    expect(order()).toEqual([first.id, replacement.id, third.id, early.id, unknown.id]);
+    // Claimed but never submitted still counts as never executed.
+    const a = x.claimNext(f).attempt;
+    x.settleAttempt({ ...f, taskId: first.id, attemptId: a.attemptId, expectedRevision: a.revision }, 'settled', { kind: 'not_submitted', outcome: 'cancelled', reason: 'test' });
+    expect(x.acceptTask(f, request('first-edited'), input(), { inPlaceOf: first.id }).task.queuePosition).toBe(first.queuePosition);
+  });
+
   it('preserves historical V1 JSON and digest, replays it, and blocks a new submission or retry without options', () => {
     const { x, repos, db } = open(); const task = queued(x); const legacy = input({}, 1); const raw = JSON.stringify(legacy);
     db.prepare('UPDATE task_requests SET accepted_json=? WHERE task_id=?').run(raw, task.id);

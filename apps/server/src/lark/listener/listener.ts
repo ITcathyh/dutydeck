@@ -500,6 +500,14 @@ export class LarkLongConnectionListener implements LarkListener {
         this.log.info({ appId: config.appId, taskGuid: typeof event?.task_guid === 'string' ? event.task_guid : undefined }, '收到飞书任务指派人变更事件，触发即时认领');
         coordinator.handleTaskAssigneesUpdate(this.config ?? config);
       },
+      // 原消息被撤回：还没执行的不再执行，已经开始的只在过程卡上说明。事件里只认消息编号。
+      // 存量应用需先经 /repair 增量订阅该事件并发布通过审核后才能收到；没订阅时行为和以前一样。
+      'im.message.recalled_v1': (event: any) => {
+        const messageId = typeof event?.message_id === 'string' ? event.message_id : '';
+        if (!coordinator || !messageId) return;
+        this.log.info({ messageId, chatId: event.chat_id, recallType: event.recall_type }, '收到飞书消息撤回事件');
+        return coordinator.recalled({ messageId, ...(typeof event.chat_id === 'string' ? { chatId: event.chat_id } : {}) }, this.config ?? config);
+      },
       // 消息「修改」事件：解决「原消息发出时没 @ 本 bot（从未触发任务），用户编辑补 @」。
       // 事件 payload 的正文/mentions 不可靠，一律只取 message_id 回读权威消息；原作者、
       // 正文、mentions、话题字段全部以详情为准，编辑操作者绝不进入事件。是否已触发由
@@ -524,6 +532,8 @@ export class LarkLongConnectionListener implements LarkListener {
           try {
             editedEvent = await buildEditedMessageEvent({
               eventMessageId, detail, botOpenId, appId: config.appId,
+              // 请求还没开始执行：去掉 @、私聊或话题续聊里没 @ 的修改也要让它知道。
+              requireMention: !coordinator.awaitsEdit(eventMessageId),
               resolveChatType: chatModeResolver,
               ...(typeof event.tenant_key === 'string' && event.tenant_key ? { tenantKey: event.tenant_key } : {})
             });
