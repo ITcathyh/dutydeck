@@ -34,6 +34,15 @@ export async function isNonGitWorkspace(cwd: string): Promise<boolean> {
   return gitRaw(cwd, ['rev-parse', '--show-toplevel'], 15_000, true).then(root => !root, () => false);
 }
 
+/** The directory belongs to a Git repository whose current commit does not contain it, so a new worktree would not either. */
+export async function isUncommittedDirectory(cwd: string): Promise<boolean> {
+  try {
+    const path = (await gitRaw(cwd, ['rev-parse', '--show-prefix'])).replace(/\/?\n$/, '');
+    // Lists a directory or a submodule, checked out or not. Any other Git error stays on the normal preparation path.
+    return path !== '' && !await gitRaw(cwd, ['ls-tree', '-d', '--full-tree', 'HEAD', '--', path]);
+  } catch { return false; }
+}
+
 async function canonical(path: string): Promise<string> {
   return realpath(path);
 }

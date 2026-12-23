@@ -765,6 +765,33 @@ describe('在话题里继续', () => {
     expect(laptop.tasks).toEqual([]);
   });
 
+  it.each(['group', 'p2p'] as const)('从提醒或任务卡开的话题：里面派过活就接着那台机器，没派过才接着根消息那项任务（%s）', async chatType => {
+    const w = await world({ chatType }), laptop = await w.join('laptop'), desktop = await w.join('desktop');
+    await w.say('om_1', '/node laptop --cwd app -- 第一项', { threadId: undefined, rootId: undefined });
+    await running(w);
+    laptop.finish('第一项完成。');
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    const reminder = [...w.cards.entries()].find(([, input]) => input.idempotencyKey === notices(w)[0].idempotencyKey)![0], card = w.only().card.messageId!;
+    await wait(() => expect(w.only().notice).toBeUndefined());
+    // 从 laptop 的完成提醒开话题，在里面派给 desktop。
+    const underReminder = { threadId: 'omt_reminder', rootId: reminder, parentId: reminder };
+    await w.say('om_2', '/node desktop --cwd app -- 第二项', underReminder);
+    await wait(() => expect(desktop.tasks.at(-1)).toMatchObject({ prompt: '第二项', status: 'running' }));
+    await wait(() => expect(w.tasks().at(-1)!.sessionId).toBeTruthy());
+    desktop.finish('第二项完成。');
+    await w.say('om_3', '/node continue 接着第二项', underReminder);
+    await wait(() => expect(desktop.tasks.at(-1), w.lastReply()).toMatchObject({ prompt: '接着第二项', status: 'running' }));
+    // 从 laptop 的任务卡开话题，里面没派过活。
+    await w.say('om_4', '/node continue 接着第一项', { threadId: 'omt_card', rootId: card, parentId: card });
+    await wait(() => expect(laptop.tasks.at(-1), w.lastReply()).toMatchObject({ prompt: '接着第一项', status: 'running' }));
+    laptop.finish('接着做完了。');
+    // 明确引用任务卡时只认它，不看话题里的任务。
+    await w.say('om_5', '/node continue 回到第一项', { ...underReminder, parentId: card });
+    await wait(() => expect(laptop.tasks.at(-1), w.lastReply()).toMatchObject({ prompt: '回到第一项' }));
+    expect(laptop.tasks.map(task => task.prompt)).toEqual(['第一项', '接着第一项', '回到第一项']);
+    expect(desktop.tasks.map(task => task.prompt)).toEqual(['第二项', '接着第二项']);
+  });
+
   it('重发被明确拒绝后只查状态，不再发送；一直查不到就显示结果未知并停下', async () => {
     for (const cause of ['too-large', 'failing'] as const) {
       const { w, laptop } = await start();
@@ -782,7 +809,9 @@ describe('在话题里继续', () => {
       await laptop.restore();
       await wait(() => expect(w.card()).toContain('结果未知'));
       expect(w.card()).toContain('请到那台机器上');
-      expect(count('/send')).toBe(1);
+      // 连接恰好又断、没等到回答的那次可以再发；收到拒绝之后就不再发。
+      const sends = await Promise.allSettled(requests.mock.results.filter((_, index) => requests.mock.calls[index]![2].endsWith('/send')).map(result => result.value));
+      expect(sends.filter(result => result.status === 'fulfilled')).toHaveLength(1);
       const lookups = count('/tasks');
       await quiet();
       expect(count('/tasks')).toBe(lookups);

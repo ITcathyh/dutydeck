@@ -282,17 +282,21 @@ export class NodeChatTasks {
     const inChat = this.items.filter(task => task.place.appId === place.appId && task.place.chatId === place.chatId);
     const here = inChat.filter(task => task.nodeId && task.state !== 'choosing');
     const [reference] = request.quoted;
-    const about = (task: NodeChatTask) => task.card.messageId === reference || Boolean(task.noticeIds?.includes(reference!));
-    let related = reference ? inChat.filter(about) : [];
+    // 话题里的普通消息，父消息就是话题的根消息，不算引用。
+    const quoting = Boolean(reference) && (!place.threadId || reference !== place.rootId);
+    // 普通消息先接本话题里的任务，话题里没有时再看根消息是不是任务卡或提醒。
+    // 明确引用了别的消息时只认它，认不出就问，不按话题另挑一个会话。
+    let related = quoting || !place.threadId ? [] : here.filter(task => task.place.threadId === place.threadId || task.place.messageId === reference);
     if (reference && !related.length) {
-      if (await this.options.config.get(clearedMessageKey(place.appId, reference))) throw invalid('这张任务卡的记录已经清理，不能接着它继续。请到那台机器的会话里继续，或用 /node 重新派活。');
-      // 话题里的普通消息，父消息就是话题的根消息，不算引用。明确引用了别的消息时只认它，认不出就问，不按话题另挑一个会话。
-      if (!place.threadId || reference !== place.rootId) {
+      related = inChat.filter(task => task.card.messageId === reference || task.noticeIds?.includes(reference));
+      if (!related.length && await this.options.config.get(clearedMessageKey(place.appId, reference))) throw invalid('这张任务卡的记录已经清理，不能接着它继续。请到那台机器的会话里继续，或用 /node 重新派活。');
+      if (!related.length && quoting) {
         related = inChat.filter(task => task.place.messageId === reference);
         if (!related.length) throw invalid('认不出你回复的这条消息属于哪台机器，没有发送。请回复话题里能正常更新的任务卡，再发送 /node continue <要求>；找不到时请到那台机器的会话里继续。');
       }
     }
-    if (!related.length) related = here.filter(task => task.place.scopeId === place.scopeId || task.place.messageId === reference);
+    // 私聊默认整段共用一个会话，不在话题里时按会话范围找。
+    if (!related.length) related = here.filter(task => task.place.scopeId === place.scopeId);
     if (!related.length) throw invalid('这个话题里还没有派给其他机器的任务。请先用 /node 选一台机器派活。');
     const sessions = related.filter(task => task.sessionId);
     if (!sessions.length) throw invalid('上一项任务还没有被那台机器确认收下，现在不能接着交代。');
