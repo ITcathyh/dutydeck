@@ -4,8 +4,11 @@ import { relayCommandFrom, relayEnabled, relayPermissionHookTimeoutSeconds } fro
 import { backgroundKindFor, DriverRecoveryError, errorMessage, matchingClaudeComposerBorders, PromptNotWrittenError } from '@dutydeck/shared';
 import { claudeVersionAtLeast, probeClaudeCodeVersion, probeClaudeHookFailureBlock, secretGuardHookCommand, secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { delay, INPUT_ECHO_TIMEOUT_MS, waitForInputEcho, waitForQuietScreen } from './input-settle.js';
+import { runSafeGit, safeGitEnvironment } from '@dutydeck/shared/safe-git';
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
 
 const require = createRequire(import.meta.url);
 
@@ -511,21 +514,55 @@ function trustPageRows(screen: string): string[] | undefined {
   if (/^─+$/.test(lines[0] ?? '')) lines.shift();
   return TRUST_PAGE_TITLE.test(lines[0] ?? '') && lines.at(-1) === 'enter to confirm · esc to cancel' ? lines : undefined;
 }
-/** 只认会话目录本身的信任页。目录后面多一行提醒、换了选项或说明的都不认，留给人看。 */
-function folderTrustSelection(screen: string, cwd: string | undefined): 'No, exit' | 'Yes, I trust this folder' | undefined {
+interface TrustPage { repository: boolean; directories: string[]; selection: 'No, exit' | 'Yes, I trust this folder' }
+/** 逐项核对整页。目录后面多一行提醒、换了选项或说明的都不认，留给人看。 */
+function trustPage(screen: string): TrustPage | undefined {
   const lines = trustPageRows(screen);
-  if (!cwd || lines?.[0] !== 'Trust this folder?') return undefined;
-  const body = lines.slice(1, -3), choices = lines.slice(-3, -1);
+  const repository = lines?.[0] === 'Trust this repository?';
+  if (!lines || !repository && lines[0] !== 'Trust this folder?') return undefined;
+  const body = lines.slice(1, -3), [no, yes] = lines.slice(-3, -1);
   const explanationStart = body.findIndex(line => line.startsWith('Files here can run code without asking.'));
-  // 放不下的目录折成多行，每行前面画一道竖线。
-  if (explanationStart < 1 || body.slice(0, explanationStart).map(line => line.replace(/^│\s*/, '')).join('') !== cwd
+  if (explanationStart < 1
     || !/^Files here can run code without asking\. Learn more(?:: https:\/\/code\.claude\.com\/docs\/en\/permissions)?$/.test(body.slice(explanationStart).join(' '))) return undefined;
-  if (choices[0] === '❯ No, exit' && choices[1] === 'Yes, I trust this folder') return 'No, exit';
-  if (choices[0] === 'No, exit' && choices[1] === '❯ Yes, I trust this folder') return 'Yes, I trust this folder';
-  return undefined;
+  const approval = repository ? 'Yes, I trust this repository' : 'Yes, I trust this folder';
+  const selection = no === '❯ No, exit' && yes === approval ? 'No, exit' : no === 'No, exit' && yes === `❯ ${approval}` ? 'Yes, I trust this folder' : undefined;
+  // 放不下的目录折成多行，每行前面画一道竖线。
+  return selection && { repository, directories: body.slice(0, explanationStart).map(line => line.replace(/^│\s*/, '')), selection };
+}
+
+const TRUST_GIT_TIMEOUT_MS = 5_000;
+/** 会话目录所属的主仓库根目录，由 Git 解析；linked 表示会话目录在关联的 worktree 里。裸仓库没有根目录，按解析不出处理。 */
+async function sessionRepository(cwd: string): Promise<{ cwd: string; root: string; linked: boolean } | undefined> {
+  const resolved = await realpath(cwd);
+  const env = safeGitEnvironment(process.env, { GIT_OPTIONAL_LOCKS: '0' });
+  const locate = async (directory: string) => {
+    const { stdout } = await runSafeGit(['-C', directory], ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'], { env, timeout: TRUST_GIT_TIMEOUT_MS });
+    const paths = stdout.replace(/\n$/, '').split('\n');
+    if (paths.length !== 3) throw new Error('Unexpected git rev-parse output');
+    const [top, gitDir, common] = await Promise.all(paths.map(path => realpath(path)));
+    return { top: top!, gitDir: gitDir!, common: common! };
+  };
+  const session = await locate(resolved);
+  if (resolved !== session.top && !resolved.startsWith(`${session.top}/`)) return undefined;
+  if (session.gitDir === session.common) return { cwd: resolved, root: session.top, linked: false };
+  // worktree 的公共 Git 目录是 <主仓库>/.git；再从那里解析一次，确认它确实是主仓库的根目录。
+  const root = dirname(session.common), main = await locate(root);
+  return main.top === root && main.gitDir === session.common && main.common === session.common ? { cwd: resolved, root, linked: true } : undefined;
+}
+/** 页面上的仓库就是会话目录所属的主仓库，worktree 页的「Opened from」就是会话目录。解析失败、超时、对不上都算没确认。 */
+async function confirmsSessionRepository(directories: string[], cwd: string): Promise<boolean> {
+  const session = await Promise.race([sessionRepository(cwd).catch(() => undefined), delay(TRUST_GIT_TIMEOUT_MS).then(() => undefined)]);
+  if (!session) return false;
+  if (!session.linked) return directories.join('') === session.root;
+  return directories.some((_row, index) => directories.slice(0, index).join('') === session.root
+    && directories.slice(index).join('') === `Opened from ${session.cwd}`);
 }
 /** 会话目录在仓库的子目录或 worktree 里时，这一页要信任的是整个仓库（可能还包含家目录），范围大于会话目录。 */
-const repositoryTrustPage = (screen: string) => /^Trust this repository\b/.test(trustPageRows(screen)?.[0] ?? '');
+function repositoryTrustError(title: string, permissionMode: AdapterSessionContext['permissionMode']): Error {
+  const scope = title !== 'Trust this repository?' ? '整个仓库和你的家目录，Dutydeck 不会替你同意'
+    : permissionMode === 'full-trust' ? '整个仓库，没能确认它就是本会话目录所属的仓库' : '整个仓库，不只是本会话的目录';
+  return new Error(`Claude 停在目录信任页，要信任的是${scope}，这条消息没有执行。请打开终端核对页面上的目录，选择同意后重新发送；同一个仓库只需确认一次。`);
+}
 
 /** 启动超时时最后一屏的类别，只用于报错提示处理办法，不带屏幕原文。 */
 function startupScreenCategory(screen: string): '目录信任页未能核对' | '空白' | '未识别' {
@@ -538,8 +575,9 @@ function startupScreenCategory(screen: string): '目录信任页未能核对' | 
 /**
  * Claude (2.1.267, reworded in 2.1.357) may ask whether a newly-entered cwd is trusted even when
  * bypass permissions is supplied. This is deliberately narrow: only the
- * observed workspace-trust dialog for this exact cwd is accepted, and only
- * full-trust is allowed to choose its affirmative option.
+ * observed workspace-trust dialog for this exact cwd, or for the repository Git
+ * resolves for it, is accepted, and only full-trust is allowed to choose its
+ * affirmative option.
  */
 export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSessionContext): Promise<void> {
   if (!backend.readScreen) {
@@ -550,17 +588,28 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
   let lastDownAt = -Infinity;
   let lastEnterAt = -Infinity;
   let screen = '';
+  let confirmedDirectories: string | undefined;
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
     let cursorRow: number | undefined;
     screen = await backend.readScreen(row => { cursorRow = row; });
-    const selection = trustSelection(screen, ctx.cwd) ?? folderTrustSelection(screen, ctx.cwd);
+    const repositoryTitle = trustPageRows(screen)?.[0]?.match(/^Trust this repository\b.*/)?.[0];
+    if (repositoryTitle && (ctx.permissionMode !== 'full-trust' || repositoryTitle !== 'Trust this repository?')) throw repositoryTrustError(repositoryTitle, ctx.permissionMode);
+    const page = trustPage(screen);
+    if (page?.repository) {
+      const directories = JSON.stringify(page.directories);
+      if (directories !== confirmedDirectories) {
+        if (!ctx.cwd || !await confirmsSessionRepository(page.directories, ctx.cwd)) throw repositoryTrustError(repositoryTitle!, ctx.permissionMode);
+        // Git 解析期间画面可能变了：重新读屏，仍是同一页才按键。
+        confirmedDirectories = directories;
+        continue;
+      }
+    }
+    const selection = trustSelection(screen, ctx.cwd)
+      ?? (page && (page.repository || page.directories.join('') === ctx.cwd) ? page.selection : undefined);
     const trustScreen = selection !== undefined;
 
     if (trustScreen && ctx.permissionMode !== 'full-trust') {
       throw new Error('Claude 正在确认此目录是否可信（目录信任页），这条消息没有执行。请通过终端确认目录，选择同意后重新发送。');
-    }
-    if (repositoryTrustPage(screen)) {
-      throw new Error('Claude 停在目录信任页，要信任的是整个仓库，不只是本会话的目录，Dutydeck 不会替你同意，这条消息没有执行。请打开终端核对仓库目录，选择同意后重新发送；同一个仓库只需确认一次。');
     }
 
     // The page can redraw while we poll. Never carry the authority granted
@@ -588,6 +637,9 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
     }
     await delay(STARTUP_POLL_MS);
   }
+  // 仓库信任页多了或少了内容，或按键一直没生效：说清楚要信任的范围。
+  const title = trustPageRows(screen)?.[0];
+  if (title === 'Trust this repository?') throw repositoryTrustError(title, ctx.permissionMode);
   throw new Error(`Claude 启动尚未就绪（最后屏幕：${startupScreenCategory(screen)}），请打开终端处理启动确认后再发送任务。`);
 }
 

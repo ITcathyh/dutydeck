@@ -1,0 +1,15 @@
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ │ /workspace/samples/long/a-repository-with-a-very-long-name-that-goes-past-the-right-edge/of-the-terminal/so-that-c
+ │ laude-has-to-wrap-it-somehow/main
+ │ Opened from /workspace/samples/long/a-repository-with-a-very-long-name-that-goes-past-the-right-edge/of-the-termin
+ │ al/so-that-claude-has-to-wrap-it-somehow/linked
+
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel
