@@ -135,6 +135,11 @@ describe('scheduled delegation validity', () => {
       inputSnapshot: frozen as any, createdAt: '2026-01-01T00:00:00.000Z' });
     const memory = async () => (await f.collaboration.service.get(scope, 'ou_alice')).snapshot.observations.filter(item => item.source === 'lark.memory').map(item => item.text);
     expect(await memory()).toEqual(['各群共用的发布约定']);
+    // 还没确认内外部时同样换成现在能读的，那份只含本群记下的。
+    const factsKey = chatFactsKey(scope.appId, scope.chatId), confirmed = (await f.repos.config.get(factsKey))!;
+    await f.repos.config.set(factsKey, JSON.stringify({ unread: true, observedAt: new Date().toISOString() }));
+    expect(await memory()).toEqual(['本群自己的称呼习惯']);
+    await f.repos.config.set(factsKey, confirmed);
 
     f.client.listChats.mockResolvedValue({ items: [{ chatId: scope.chatId, name: '文档协作', external: true }], hasMore: false });
     await f.groups.sync(scope.appId);

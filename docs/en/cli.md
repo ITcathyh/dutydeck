@@ -411,7 +411,7 @@ Every key accepted by `dutydeck settings bot set <app-id> key=value ...` is list
 | `groupToolsAllowSend` | Let group tools send messages; requires `groupToolsEnabled` | `false` |
 | `memoryEnabled` | Session memory; `false` injects no memory and disables the related commands and tools | On when `defaultGroupParticipation` is `selective` / `eager`, otherwise off |
 | `memoryAutoExtract` | Extract and consolidate memory in the background; `false` leaves only manual `/memory consolidate` | `true` |
-| `groupMemoryScope` | Group memory scope: `shared` is one pool for all groups, `per-group` one pool per group; switching does not migrate data. External groups always use their own pool | `shared` |
+| `groupMemoryScope` | Group memory scope: `shared` is one pool for all groups, `per-group` one pool per group; switching does not migrate data. External groups always use their own pool; groups not yet known to be internal see only their own entries | `shared` |
 | `claudeAutoMemory` | Claude's own auto memory in group chats: `inherit` follows Claude's own settings, `off` turns it off for Claude-family sessions in group chats of a bot with session memory on (see [features.md](features.md)) | `inherit` |
 | `memoryAgentId` | Agent that extracts and consolidates memory | Same as `defaultAgentId` |
 | `memoryModel` | Model that extracts and consolidates memory | Same as `defaultModel` |
@@ -554,7 +554,7 @@ dutydeck agent schedule transfer schedule_xxx --to group                        
 
 `dutydeck agent --turn "$TURN" settings show` reads common bot settings. `dutydeck agent --turn "$TURN" settings set defaultAgentId=codex notifyQuietHours=22:00-08:00` sends a confirmation card and saves only after a bot admin confirms. Users can simply ask “use codex by default” or “mute notifications from 10 pm to 8 am”. The whitelist contains only `defaultAgentId`, `defaultModel`, `defaultReasoningEffort`, `p2pMode`, `groupReplyMode`, `notifyQuietHours`, `notifyMentionAction`, `notifyMentionDone`, `busyTriage`, and `botLoopGuard`. Permissions, allowlists and credentials are excluded. An empty quiet-hours value clears the window. Choosing "automatic" (or setting `groupReplyMode=auto`) clears an explicit override and restores default routing; omitted fields in an update patch keep their values. `show` returns bot defaults even when a group has overrides; a `null` group reply mode means no explicit setting and preserves legacy routing.
 
-Confirmation requires bot settings management permission (`channel_bot.update`) in managed groups; high-risk operation permission alone is insufficient. Elsewhere, an explicit deployment member/email allowlist is required; an empty allowlist cannot confirm. Cards bind the configuration revision when proposed. A later Web edit makes an old card fail instead of overwriting newer settings.
+Confirmation requires bot settings management permission (`channel_bot.update`) in managed groups; high-risk operation permission alone is insufficient. In private chats and unmanaged groups, only [administrators](lark.md#bot-admins) can confirm once the bot has any; with no administrator, an explicit deployment member/email allowlist is required and an empty allowlist cannot confirm. "使用这个验证命令" (use this verification command) on result cards follows the same administrator rule. Cards bind the configuration revision when proposed. A later Web edit makes an old card fail instead of overwriting newer settings.
 
 ### Inspect and revoke personal authorizations (`credential-grant`) <a id="credential-grant"></a>
 

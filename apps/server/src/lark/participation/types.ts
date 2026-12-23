@@ -42,7 +42,7 @@ export interface GroupParticipationOptions {
       /** 规则负责人此刻能不能在这个群起任务；不能时返回原因。 */
       requesterUnavailable(scope: CollaborationScope, requesterOpenId: string): Promise<string | undefined> };
   /** 其他群的历史结论；没接线时场景关联只看本群。 */
-  conclusions?: Pick<import('../conclusions/service.js').LarkConclusions, 'recall' | 'stillVisible'>;
+  conclusions?: Pick<import('../conclusions/service.js').LarkConclusions, 'recall' | 'stillVisible' | 'recheck'>;
   /** 已加载的场景包；不给时没有任何场景包。 */
   scenarios?: ScenarioRegistry;
   now?: () => Date;

@@ -847,6 +847,8 @@ export class LarkGroupParticipation {
   async recallStillVisible(appId: string, viewer: ConclusionViewer, recall: LarkScenarioRecall): Promise<boolean> {
     return !recall.reference || await this.options.conclusions?.stillVisible(appId, viewer, recall.reference).catch(() => false) === true;
   }
+  /** 结果卡列出历史结论前重新核对来源群用。 */
+  get conclusions() { return this.options.conclusions; }
 
   /** 记下规则层的结论；「在叫我」按一次显式 @ 交给执行路径，observe 模式只留记录。 */
   private async decideByRule(scope: CollaborationScope, pending: Pending, slot: Slot, verdict: RuleVerdict, facts: RuleFacts, full?: CollaborationSnapshot, config?: StoredLarkConfig) {

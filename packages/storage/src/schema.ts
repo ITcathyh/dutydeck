@@ -64,8 +64,8 @@ export const ciWebhookEventTargets = sqliteTable('ci_webhook_event_targets', {
 export const larkConclusions = sqliteTable('lark_conclusions', {
   id: integer('id').primaryKey(), mappingId: text('mapping_id').notNull().unique(), appId: text('app_id').notNull(), chatId: text('chat_id').notNull(), sessionId: text('session_id').notNull(),
   messageId: text('message_id').notNull(), taskId: text('task_id'), threadId: text('thread_id'), requesterId: text('requester_id'), startedAt: integer('started_at').notNull(),
-  title: text('title').notNull(), summary: text('summary').notNull()
-}, table => [index('lark_conclusions_chat').on(table.appId, table.chatId)]);
+  title: text('title').notNull(), summary: text('summary').notNull(), keysPending: integer('keys_pending').notNull().default(0)
+}, table => [index('lark_conclusions_chat').on(table.appId, table.chatId), index('lark_conclusions_session').on(table.sessionId), index('lark_conclusions_task').on(table.taskId), index('lark_conclusions_keys_pending').on(table.id).where(sql`${table.keysPending}=1`)]);
 export const larkConclusionKeys = sqliteTable('lark_conclusion_keys', {
   conclusionId: integer('conclusion_id').notNull().references(() => larkConclusions.id, { onDelete: 'cascade' }),
   packId: text('pack_id').notNull(), matchKey: text('match_key').notNull(), fieldsJson: text('fields_json').notNull()

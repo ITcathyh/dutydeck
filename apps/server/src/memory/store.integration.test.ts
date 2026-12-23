@@ -12,6 +12,7 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../bots/config.js';
+import { chatFactsKey } from '../bots/group-facts.js';
 import type { LarkMessageEvent } from '../lark/listener/listener.js';
 import { larkMemoryScope } from './scope.js';
 import { LarkMemoryStore } from './store.js';
@@ -53,6 +54,8 @@ async function harness() {
     fullTrustConfirmed: true, preInjectPrompt: '', structuredAskCards: false, groupCardMention: false, groupToolsEnabled: false, groupToolsAllowSend: false, pushIntervalMs: 1_000, hideTraceOnComplete: false,
     allowedUsers: [], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'dangerous', riskControlMode: 'off' };
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
+  // 已确认是内部群：没确认时只看得到本群的条目，见「还没确认内外部的群」。
+  for (const appId of ['cli_memory', 'cli_bot_a', 'cli_bot_b']) for (const chatId of ['oc_group', 'oc_group_b', 'oc_other_group']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
   let nextCard = 0;
   const cards: Array<Record<string, unknown>> = [];
   const createCard = async (input: Record<string, unknown>) => { cards.push(input); return { messageId: `om_card_${++nextCard}` }; };

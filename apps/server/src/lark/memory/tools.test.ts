@@ -41,6 +41,7 @@ async function setup(options: { actorId?: string; memoryEnabled?: boolean | null
     ...(options.memoryEnabled === null ? {} : { memoryEnabled: options.memoryEnabled ?? true }),
     ...(options.groupMemoryScope ? { groupMemoryScope: options.groupMemoryScope } : {})
   }]));
+  for (const chatId of ['oc_group', 'oc_group_b', 'oc_group_2']) await repos.config.set(chatFactsKey('cli_bot', chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
   const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
   const tools = new LarkAgentToolsService(capabilities, repos.config, {});
   const store = new LarkMemoryStore(repos.config);
@@ -83,6 +84,21 @@ describe('Lark memory agent tools and the group memory scope', () => {
 });
 
 describe('Lark memory agent tools in an external group', () => {
+  it('还没确认内外部的群：列出、搜索、按主题查看和删除都只涉及本群的条目，写入仍进共享池并记来源群', async () => {
+    const { app, repos, store, groupSession, headers } = await setup();
+    const shared = larkMemoryScope('cli_bot', 'oc_group_b', 'group');
+    const foreign = await store.add(shared, { content: '其他群的发布约定', topic: 'conventions', source: 'user', chatId: 'oc_group_b' });
+    await repos.config.set(chatFactsKey('cli_bot', 'oc_group'), JSON.stringify({ name: '新群', observedAt: '2026-01-01T00:00:00.000Z' }));
+    const call = (method: 'GET' | 'POST' | 'DELETE', path = '', payload?: Record<string, unknown>) =>
+      app.inject({ method, url: `${larkMemoryToolsPath}${path}`, headers: headers(groupSession), ...(payload ? { payload } : {}) });
+    const paths = ['', '/search?q=发布约定', '/topics/conventions'];
+    for (const path of paths) expect((await call('GET', path)).json().entries).toEqual([]);
+    expect((await call('DELETE', `/${foreign.id}`)).statusCode).toBe(404);
+    expect((await call('POST', '', { content: '本群的发布约定', topic: 'conventions' })).json().entry).toMatchObject({ chatId: 'oc_group' });
+    for (const path of paths) expect(((await call('GET', path)).json().entries as Array<{ content: string }>).map(entry => entry.content)).toEqual(['本群的发布约定']);
+    expect((await store.list(shared)).map(entry => entry.content)).toEqual(['其他群的发布约定', '本群的发布约定']);
+  });
+
   it.each(['shared', 'per-group'] as const)('%s: reads, writes and removals use the own pool once the group is marked external', async groupMemoryScope => {
     const { app, repos, store, groupSession, groupBSession, headers } = await setup({ groupMemoryScope });
     const shared = await store.add(larkMemoryScope('cli_bot', 'oc_group', 'group'), { content: '各群共用的发布约定', topic: 'conventions', source: 'user', chatId: 'oc_group' });

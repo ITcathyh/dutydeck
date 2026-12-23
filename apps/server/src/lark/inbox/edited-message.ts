@@ -41,6 +41,8 @@ export interface BuildEditedMessageEventInput {
   /** 现有群形态查询；失败时调用方让其抛出，绝不猜测 chatType。 */
   resolveChatType: (appId: string, chatId: string) => Promise<'topic' | 'group' | 'p2p'>;
   appId: string;
+  /** 事件信封上的租户，即安装这个机器人的租户。 */
+  tenantKey?: string;
 }
 
 /**
@@ -49,7 +51,7 @@ export interface BuildEditedMessageEventInput {
  * 关键身份约束：sender 永远取详情里的**原作者**，编辑操作者不进入事件。
  */
 export async function buildEditedMessageEvent(input: BuildEditedMessageEventInput): Promise<LarkMessageEvent | undefined> {
-  const { eventMessageId, detail, botOpenId, resolveChatType, appId } = input;
+  const { eventMessageId, detail, botOpenId, resolveChatType, appId, tenantKey } = input;
   if (detail.messageId !== eventMessageId) return undefined;
   if (detail.deleted) return undefined;
   const chatId = detail.chatId;
@@ -73,6 +75,9 @@ export async function buildEditedMessageEvent(input: BuildEditedMessageEventInpu
     content: detail.messageType === 'text' ? unwrapEditedTextContent(detail.rawContent) : detail.rawContent,
     senderOpenId: detail.sender.id,
     senderType: detail.sender.type,
+    // 原作者的租户：编辑补 @ 和直接 @ 一样要认出外部群里的人。
+    ...(detail.sender.tenantKey ? { senderTenantKey: detail.sender.tenantKey } : {}),
+    ...(tenantKey ? { tenantKey } : {}),
     mentions: detail.mentions.map(mention => ({
       key: mention.key ?? '',
       name: mention.name ?? '',

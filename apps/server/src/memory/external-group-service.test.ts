@@ -30,6 +30,7 @@ it('switches the group context memory and the Web memory pool to the own pool as
   await repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: 'cli_bot', appSecret: 'synthetic', name: 'Bot', defaultAgentId: 'fake', memoryEnabled: true, listening: false }]));
   const store = new LarkMemoryStore(repos.config);
   await store.add(larkMemoryScope('cli_bot', 'oc_ext', 'group'), { content: '各群共用的发布约定', source: 'user', chatId: 'oc_ext' });
+  await store.add(larkMemoryScope('cli_bot', 'oc_else', 'group'), { content: '别的群的报价规则', source: 'user', chatId: 'oc_else' });
   await store.add(larkMemoryScope('cli_bot', 'oc_ext', 'group', 'per-group'), { content: '本群自己的称呼习惯', source: 'user', chatId: 'oc_ext' });
   configureRuntime.mockImplementationOnce(options => {
     options.launchContext!.probe = () => ({ protocol: 'acp', available: true, pause: false, resume: true });
@@ -47,9 +48,12 @@ it('switches the group context memory and the Web memory pool to the own pool as
       const body = await response.json() as { scope: string; entries: Array<{ content: string }> };
       return { scope: body.scope, entries: body.entries.map(entry => entry.content) };
     };
-    // 还没确认内外部：按机器人设置用各群共用的记忆。
+    // 还没确认内外部：仍用各群共用的记忆，群上下文只带本群记下的；安装管理员管理的仍是整个池。
     expect(await context()).toContain('各群共用的发布约定');
-    expect(await pool()).toEqual({ scope: '机器人共享群池', entries: ['各群共用的发布约定'] });
+    expect(await context()).not.toContain('别的群的报价规则');
+    expect(await pool()).toEqual({ scope: '机器人共享群池', entries: ['各群共用的发布约定', '别的群的报价规则'] });
+    await repos.config.set(chatFactsKey('cli_bot', 'oc_ext'), JSON.stringify({ external: false, observedAt: at }));
+    expect(await context()).toContain('别的群的报价规则');
 
     await repos.config.set(chatFactsKey('cli_bot', 'oc_ext'), JSON.stringify({ external: true, observedAt: at }));
     expect(await context()).toContain('本群自己的称呼习惯');

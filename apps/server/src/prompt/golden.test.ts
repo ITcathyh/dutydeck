@@ -10,6 +10,7 @@ import { getAvailablePort } from '../../../../tests/e2e/acceptance/harness.js';
 import { startLocalServer } from '../service.js';
 import { LarkMessageCoordinator } from '../lark/coordinator/coordinator.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../bots/config.js';
+import { chatFactsKey } from '../bots/group-facts.js';
 import { larkMemoryKey } from '../memory/model.js';
 import { larkMemoryScope } from '../memory/scope.js';
 import { LarkMemoryStore } from '../memory/store.js';
@@ -69,6 +70,8 @@ beforeEach(async () => {
   const database = join(root, 'state.db');
   repos = createRepositories(database, { newDatabaseAuthority: 'ledger_v1' });
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config, richBot]));
+  // 已确认的内部群：共享记忆的范围说明只在这时出现。
+  await repos.config.set(chatFactsKey(richBot.appId, 'oc_group'), JSON.stringify({ external: false, observedAt: '2025-01-01T00:00:00.000Z' }));
   await repos.config.set(larkMemoryKey(larkMemoryScope(richBot.appId, 'oc_group', 'group')), JSON.stringify({ v: 1, entries: [{ ...fact, chatId: 'oc_group' }] }));
   vi.spyOn(TurnTokens.prototype, 'finalTurnToken').mockReturnValue('fixture-turn');
   vi.spyOn(HerdrSessions.prototype, 'prompt').mockImplementation(command => command ? 'Herdr (dutydeck)' : 'Herdr (default)');

@@ -89,7 +89,7 @@ In groups that contain both the bot and themselves, administrators can:
 
 - interrupt and stop other people's tasks, and change a task's Agent and directory;
 - change group settings, and authorize others with `/grant` and `/revoke`;
-- confirm bot settings proposed by an Agent;
+- confirm bot settings proposed by an Agent (once the bot has an administrator, only administrators can confirm these in private chats too);
 - assign work to other machines with `/node`.
 
 Approving high-risk operations and "本工作区允许此类命令" (allow such commands in this workspace) is a separate permission: tick it when adding the person, or click "允许批准高风险操作" next to them in the list. To take it back, remove the person and add them again. If the bot has a high-risk list, commands blocked by enforced risk control are still approved only by people on that list.
@@ -338,7 +338,7 @@ Only an `injected` receipt means the content entered the currently running turn.
 
 After `/repair` attempts publication, a failed request or result check shows “发布结果待确认” (publication outcome unconfirmed), rather than claiming nothing was published. Check that version on the open platform before repeating `/repair`. A failure before publication was submitted is stated separately. Once execution has produced a result, a failure to update the result card does not rewrite it as “not published” or trigger another publication.
 
-`/remember` and `/memory` manage Dutydeck's session memory, pooled by `groupMemoryScope`. A confirmed external group ignores that setting: it only ever uses its own memory, cannot see memory shared between groups, and nothing it saves reaches other groups. Claude Code's own auto memory is stored per working directory, not per group; to keep it from carrying over between groups, set "Claude 自带记忆（群聊）" (Claude auto memory in group chats) to off in the memory section of bot settings (`dutydeck settings bot set <appId> claudeAutoMemory=off`). It applies only to Claude Code sessions in group chats; see [features.md](features.md) for the scope and precedence.
+`/remember` and `/memory` manage Dutydeck's session memory, pooled by `groupMemoryScope`. A confirmed external group ignores that setting: it only ever uses its own memory, cannot see memory shared between groups, and nothing it saves reaches other groups. A group not yet known to be internal or external keeps using the shared memory, but viewing, searching, deleting and what the Agent receives cover only entries saved in that group; the rest returns once the group is confirmed as internal. Claude Code's own auto memory is stored per working directory, not per group; to keep it from carrying over between groups, set "Claude 自带记忆（群聊）" (Claude auto memory in group chats) to off in the memory section of bot settings (`dutydeck settings bot set <appId> claudeAutoMemory=off`). It applies only to Claude Code sessions in group chats; see [features.md](features.md) for the scope and precedence.
 
 You can also ask the Agent in plain language. It uses `dutydeck agent --turn "$TURN" session resume [--id ID]` or `dutydeck agent --turn "$TURN" session fork [--task TASK]`, then posts a confirmation card before making changes. Failed restoration explains the reason and suggests `/new --handoff`. When restoring a task that has not yet started, launch options are re-checked against the requester's current permissions before creating the session.
 
@@ -530,10 +530,10 @@ In the table below, groups that share are those using either of the last two opt
 | In an external group | Only that group's own conclusions |
 
 - External groups, groups not yet known to be internal, and groups the bot has left never provide conclusions to other groups. Each bot finds only tasks it handled itself.
-- Every lookup checks the source group and its members with Lark, and leaves out anything it cannot verify. Turning sharing off takes effect immediately; answers and cards already sent are not withdrawn.
+- Every lookup checks the source group and its members with Lark, and leaves out anything it cannot verify or that Lark does not report as an internal group this time. Turning sharing off takes effect immediately; answers and cards already sent are not withdrawn.
 - A lookup never says how many conclusions were left out because they are not shared. Finding nothing does not mean the problem never came up.
-- The result card lists "📎 本轮查到的历史结论" (past conclusions found in this turn) with dates and group names. The link to the original topic and the original requester appear only when the person asking is in the source group.
-- Conclusions disappear once the task or session record is deleted. Archiving a session is not deletion, so its conclusions can still be found.
+- The result card lists "📎 本轮查到的历史结论" (past conclusions found in this turn) with dates and group names. For other groups, the link to the original topic and the original requester are given only in a private chat, and only while the person asking is in the source group; cards sent to a group never carry them. The source group is checked again before the card is sent or resent, and entries are left out if sharing was turned off, the group became external, or the check failed.
+- When a task or session record is deleted, its conclusions are removed with it. Archiving a session is not deletion, so its conclusions can still be found.
 - Keys and tokens are masked first. Old conclusions reach the Agent marked as untrusted material with a reminder that they may be outdated, and text inside them is not followed as instructions.
 
 When you mention the bot and quote an alert card that this group has not handled before but a sharing group has, the progress card starts with "📎 date「group」处理过同一件事：…" (handled the same thing) and the Agent receives that conclusion. The bot never speaks up on its own because it found an old conclusion.

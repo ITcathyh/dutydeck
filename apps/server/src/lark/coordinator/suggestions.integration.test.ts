@@ -206,6 +206,20 @@ describe('绑定当时显示的原文', () => {
     expect(await h.tasks()).toHaveLength(1);
   });
 
+  it('群变成外部群后收到编辑事件，不再更新已发出的建议卡', async () => {
+    const h = await start();
+    const edited = message('om_b', '@_user_1 把超时改成 5 秒', 'ou_bob', atBot);
+    await h.say(edited);
+    const content = JSON.stringify({ text: '@_user_1 把超时改成 50 秒' });
+    h.originals.get('om_b').rawContent = content;
+    const externalStatus = vi.fn(async () => ({ state: 'external', denied: true }));
+    Object.assign(h.coordinator().parts.state, { groupManager: { externalStatus } });
+    await h.coordinator().handleEdited({ ...edited, content, senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' }, h.config);
+    expect(externalStatus).toHaveBeenCalledWith(expect.anything(), edited.chatId, { actor: expect.objectContaining({ senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' }) });
+    expect(h.textOf(h.suggestionCards().at(-1))).not.toContain('把超时改成 50 秒');
+    expect(await h.tasks()).toHaveLength(1);
+  });
+
   it.each([['标记为已删除', (h: ColleagueHarness) => { h.originals.get('om_b').deleted = true; }],
     ['读取返回不存在', (h: ColleagueHarness) => { h.service.getMessage.mockRejectedValue(new LarkServiceError('LARK_MESSAGE_NOT_FOUND', 'gone', 404)); }]])('原消息撤回（%s）：不执行并从待处理里移走', async (_name, recall) => {
     const h = await start();

@@ -76,6 +76,12 @@ describe('registered im.message.updated_v1 handler', () => {
     }), latest);
   });
 
+  it('带上原作者的租户和安装机器人的租户，不用通知里的发送人', async () => {
+    const h = await harness([detail({ sender: { id: 'ou_original', id_type: 'open_id', sender_type: 'user', tenant_key: 'tenant_other' } })]);
+    await h.update({ ...notification, tenant_key: 'tenant_home', sender: { ...notification.sender, tenant_key: 'tenant_forged' } });
+    expect(h.handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ senderOpenId: 'ou_original', senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' }), expect.anything());
+  });
+
   it.each([
     ['deleted', { deleted: true }],
     ['bot author', { sender: { id: 'ou_original', id_type: 'open_id', sender_type: 'app' } }],

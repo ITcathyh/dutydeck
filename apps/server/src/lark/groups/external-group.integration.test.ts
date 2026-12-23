@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import '../../../../../tests/support/wait-for-defaults.js';
 import { chatFactsKey, externalGroupDeniedReason, groupOptionsKey } from '../../bots/group-facts.js';
+import { buildEditedMessageEvent } from '../inbox/edited-message.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { createAlarmHarness, SCENARIO_BOT, SCENARIO_CHAT, SCENARIO_MEMBER, SCENARIO_REQUESTER, type AlarmHarness, type AlarmHarnessOptions } from '../scenarios/pack.test-helpers.js';
@@ -154,6 +155,23 @@ describe('放开、未知和内部群', () => {
     await at(h, 'om_4', { tenantKey: 'tenant_home', senderTenantKey: 'tenant_home' }); await h.settle('om_4');
     expect(h.prompts).toHaveLength(2);
     expect(JSON.parse((await h.repos.config.get(chatFactsKey(appId, SCENARIO_CHAT)))!)).toMatchObject({ external: true, name: '客户群' });
+  });
+
+  it('别的租户的人编辑原消息补 @ 也拒绝并把群记为外部群；本租户的人补 @ 照常处理', async () => {
+    const h = await start();
+    await mark(h, undefined);
+    const edited = async (messageId: string, tenantKey: string) => {
+      h.fromUser({ messageId, text: '看下这个', mentionBot: true });
+      const detail = await h.service.getMessage(messageId);
+      const event = await buildEditedMessageEvent({ eventMessageId: messageId, detail: { ...detail, sender: { ...detail.sender, tenantKey } }, botOpenId: SCENARIO_BOT.openId, appId, tenantKey: 'tenant_home', resolveChatType: async () => 'group' });
+      await h.coordinator.handleEdited(event!, h.config); await h.settle(messageId);
+    };
+    await edited('om_home', 'tenant_home');
+    expect(h.prompts).toHaveLength(1);
+    await edited('om_foreign', 'tenant_other');
+    expect(h.prompts).toHaveLength(1);
+    expect(texts(h)).toEqual([externalGroupDeniedReason]);
+    expect(JSON.parse((await h.repos.config.get(chatFactsKey(appId, SCENARIO_CHAT)))!)).toMatchObject({ external: true });
   });
 
   it('按钮点击人来自别的租户时拒绝', async () => {

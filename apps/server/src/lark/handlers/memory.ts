@@ -93,7 +93,7 @@ export const handleMemory = memoryCommand(async ({ event, replyCard, route, memo
     memory.getState(scope),
     pipeline ? pipeline.status(scope) : memory.status(scope)
   ]);
-  const result = renderLarkMemoryList(byTopic, state, { page, shared, perGroup, currentChatId: event.chatId, status });
+  const result = renderLarkMemoryList(byTopic, state, { page, shared, perGroup, ownOnly: scope.ownOnly, currentChatId: event.chatId, status });
   if (page !== undefined && page > result.totalPages) {
     await replyCard('/memory 未执行', `**页码超出范围，共 ${result.totalPages} 页。**\n\n发送 \`/memory 1\` 查看第一页。`, { failed: true });
     return 'handled';

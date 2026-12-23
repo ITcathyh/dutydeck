@@ -16,6 +16,7 @@ import { LarkLongConnectionListenerPool } from '../listener/listener.js';
 import { deleteLarkConfig, readLarkConfigs, readLarkConfig, saveLarkConfig } from '../../bots/config.js';
 import { resolveLarkSession } from '../session/resolver.js';
 import { LarkServiceError } from '../api/client.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 
 describe('live group configuration', () => {
@@ -26,6 +27,7 @@ describe('live group configuration', () => {
   let members: string[];
   let listChats: ReturnType<typeof vi.fn>;
   let checkBotInChat: ReturnType<typeof vi.fn>;
+  let chatInfo: ReturnType<typeof vi.fn>;
   let chatStatus: string;
   let chatMode: string | undefined;
   const chatNames: Record<string, string> = { oc_one: '项目群', oc_two: '值班群', oc_new: '新群' };
@@ -44,9 +46,10 @@ describe('live group configuration', () => {
     listChats = vi.fn(async () => ({ items: [{ chatId: 'oc_one', name: '项目群', external: false }, { chatId: 'oc_two', name: '值班群', external: false }], hasMore: false }));
     chatStatus = 'normal'; chatMode = undefined;
     checkBotInChat = vi.fn(async (chatId: string) => ['oc_one', 'oc_two'].includes(chatId));
+    chatInfo = vi.fn(async (chatId: string) => ({ name: chatNames[chatId], chatStatus, chatMode }));
     manager = new LarkGroupManager(repos, { now: () => time, client: config => ({
       checkBotInChat,
-      getChatPreflightInfo: async (chatId: string) => ({ name: chatNames[chatId], chatStatus, chatMode }),
+      getChatPreflightInfo: chatInfo,
       getBotInfo: async () => ({ appName: config.appId, openId: `ou_bot_${config.appId}` }),
       checkApplicationIdentity: async () => ({ verified: true, reportedAppId: config.appId, tenantKey: 'synthetic-tenant' }),
       listChats,
@@ -504,6 +507,46 @@ describe('live group configuration', () => {
     releaseList();
     expect((await syncing).groups.find(group => group.chatId === 'oc_one')?.name).toBe('新名字');
     expect((await manager.explain('cli_one', 'oc_one'))?.applied).toBe(true);
+  });
+
+  it.each(['列表同步', '单群核验'] as const)('%s读取期间别的租户的人发言，不会被读到的旧「内部群」盖掉；之后的同步再读到内部群才改回来', async kind => {
+    await save();
+    const facts = async () => JSON.parse((await repos.config.get(chatFactsKey('cli_one', 'oc_one')))!);
+    const config = (await readLarkConfig(repos.config, 'cli_one'))!;
+    const tick = () => { time = new Date(time.getTime() + 1_000); };
+    let release!: () => void;
+    const stale = () => new Promise<any>(resolve => { release = () => resolve(kind === '列表同步' ? { items: [{ chatId: 'oc_one', name: '项目群', external: false }], hasMore: false } : { name: '项目群', chatStatus: 'normal', external: false }); });
+    time = new Date(time.getTime() + 3_600_001);
+    if (kind === '列表同步') listChats.mockImplementationOnce(stale);
+    // 单群核验之后会在后台补一次列表，让它停住，免得更新的读取结果混进来。
+    else { chatInfo.mockImplementationOnce(stale); listChats.mockImplementationOnce(() => new Promise(() => {})); }
+    const reading = kind === '列表同步' ? manager.sync('cli_one') : manager.externalStatus(config, 'oc_one');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    tick();
+    const foreign = { senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' };
+    const spoke = manager.externalStatus(config, 'oc_one', { actor: foreign, readOnly: true });
+    expect((await spoke).denied).toBe(true);
+    tick(); release(); await reading;
+    expect(await facts()).toMatchObject({ external: true, name: '项目群' });
+    expect((await manager.externalStatus(config, 'oc_one', { readOnly: true })).denied).toBe(true);
+    if (kind === '单群核验') return;
+
+    tick();
+    listChats.mockResolvedValueOnce({ items: [{ chatId: 'oc_one', name: '改过的名字', external: false }], hasMore: false });
+    await manager.sync('cli_one');
+    expect(await facts()).toMatchObject({ external: false, name: '改过的名字' });
+  });
+
+  it('跨群读消息要求群列表这次明确返回内部群，本地记的内部群不算，本地记的外部群照样否决', async () => {
+    const item = (external?: boolean) => ({ chatId: 'oc_one', name: '项目群', ...(external === undefined ? {} : { external }) }) as any;
+    await saveLarkConfig(repos.config, repos.agents, { originalAppId: 'cli_one', listening: true });
+    await save(); await manager.updateOptions('cli_one', 'oc_one', { shareConclusions: 'messages' });
+    const allowed = async (external?: boolean) => [await manager.mayReadOtherGroups('cli_one', item(external)), await manager.messagesShared('cli_one', item(external))];
+    expect(await allowed(false)).toEqual([true, true]);
+    expect(await allowed()).toEqual([false, false]);
+    expect(await allowed(true)).toEqual([false, false]);
+    await repos.config.set(chatFactsKey('cli_one', 'oc_one'), JSON.stringify({ name: '项目群', external: true, observedAt: time.toISOString() }));
+    expect(await allowed(false)).toEqual([false, false]);
   });
 
   it('shares one full listing when many groups need verification at once', async () => {

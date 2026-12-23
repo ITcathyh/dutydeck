@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { ChannelMapping, Conclusion, ConclusionKey, ConclusionRepository } from '@dutydeck/shared';
 import { cachedStatement } from './statement-cache.js';
 
-/** v58：历史结论、关联键、全文索引和待整理表。触发器只登记映射编号，不解析内容，也不碰全文索引。 */
+/** v58：历史结论、关联键、全文索引和待整理表。结果卡变化时触发器只登记映射编号，不解析内容；任务或会话删除时直接清掉它的结论、关联键和索引。 */
 export function createConclusionSchema(db: Database.Database): void {
   db.exec(`
     CREATE TABLE lark_conclusions (
@@ -17,9 +17,13 @@ export function createConclusionSchema(db: Database.Database): void {
       requester_id TEXT,
       started_at INTEGER NOT NULL,
       title TEXT NOT NULL,
-      summary TEXT NOT NULL
+      summary TEXT NOT NULL,
+      keys_pending INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX lark_conclusions_chat ON lark_conclusions(app_id, chat_id);
+    CREATE INDEX lark_conclusions_session ON lark_conclusions(session_id);
+    CREATE INDEX lark_conclusions_task ON lark_conclusions(task_id);
+    CREATE INDEX lark_conclusions_keys_pending ON lark_conclusions(id) WHERE keys_pending=1;
     CREATE TABLE lark_conclusion_keys (
       conclusion_id INTEGER NOT NULL REFERENCES lark_conclusions(id) ON DELETE CASCADE,
       pack_id TEXT NOT NULL,
@@ -30,8 +34,12 @@ export function createConclusionSchema(db: Database.Database): void {
     CREATE INDEX lark_conclusion_keys_match ON lark_conclusion_keys(pack_id, match_key);
     CREATE VIRTUAL TABLE lark_conclusions_fts USING fts5(title, summary, content='', contentless_delete=1, tokenize='unicode61');
     CREATE TABLE lark_conclusion_queue (seq INTEGER PRIMARY KEY AUTOINCREMENT, mapping_id TEXT NOT NULL UNIQUE);
+    CREATE TRIGGER lark_conclusion_delete AFTER DELETE ON lark_conclusions BEGIN DELETE FROM lark_conclusions_fts WHERE rowid=OLD.id; END;
   `);
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_mappings'").get()) return;
+  const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  if (tableExists('tasks')) db.exec('CREATE TRIGGER lark_conclusion_task_delete AFTER DELETE ON tasks BEGIN DELETE FROM lark_conclusions WHERE task_id=OLD.id; END');
+  if (tableExists('sessions')) db.exec('CREATE TRIGGER lark_conclusion_session_delete AFTER DELETE ON sessions BEGIN DELETE FROM lark_conclusions WHERE session_id=OLD.id; END');
+  if (!tableExists('channel_mappings')) return;
   const enqueue = (row: 'NEW' | 'OLD') => `BEGIN
       DELETE FROM lark_conclusion_queue WHERE mapping_id=${row}.id;
       INSERT INTO lark_conclusion_queue(mapping_id) VALUES (${row}.id);
@@ -76,28 +84,40 @@ const present = `EXISTS (SELECT 1 FROM channel_mappings m WHERE m.id=c.mapping_i
 const conclusion = ({ taskId, threadId, requesterId, ...row }: Row): Conclusion => ({ ...row, ...(taskId ? { taskId } : {}), ...(threadId ? { threadId } : {}), ...(requesterId ? { requesterId } : {}) });
 
 export function createConclusionRepository(db: Database.Database): ConclusionRepository {
+  const insertKeys = (id: number | bigint, keys: ConclusionKey[]) => {
+    for (const key of keys) cachedStatement(db, 'INSERT INTO lark_conclusion_keys(conclusion_id,pack_id,match_key,fields_json) VALUES (?,?,?,?)').run(id, key.packId, key.match, JSON.stringify(key.fields));
+  };
   return {
     pending(limit) {
       const rows = cachedStatement(db, `SELECT q.seq, q.mapping_id AS mappingId, m.id, m.channel, m.external_id AS externalId, m.session_id AS sessionId, m.extra, m.created_at AS createdAt
         FROM lark_conclusion_queue q LEFT JOIN channel_mappings m ON m.id=q.mapping_id ORDER BY q.seq LIMIT ?`).all(limit) as Array<{ seq: number; mappingId: string; id: string | null } & Omit<ChannelMapping, 'id'>>;
       return rows.map(({ seq, mappingId, id, ...mapping }) => ({ seq, mappingId, ...(id ? { mapping: { id, ...mapping } } : {}) }));
     },
-    settle({ seq, mappingId }, value, keys = []) {
+    settle({ seq, mappingId }, value, keys = [], keysPending = false) {
       db.transaction(() => {
-        const previous = cachedStatement(db, 'SELECT id FROM lark_conclusions WHERE mapping_id=?').get(mappingId) as { id: number } | undefined;
-        if (previous) {
-          cachedStatement(db, 'DELETE FROM lark_conclusions_fts WHERE rowid=?').run(previous.id);
-          cachedStatement(db, 'DELETE FROM lark_conclusion_keys WHERE conclusion_id=?').run(previous.id);
-          cachedStatement(db, 'DELETE FROM lark_conclusions WHERE id=?').run(previous.id);
-        }
-        if (value) {
-          const id = cachedStatement(db, `INSERT INTO lark_conclusions(mapping_id,app_id,chat_id,session_id,message_id,task_id,thread_id,requester_id,started_at,title,summary)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(mappingId, value.appId, value.chatId, value.sessionId, value.messageId, value.taskId ?? null, value.threadId ?? null,
-            value.requesterId ?? null, value.startedAt, value.title, value.summary).lastInsertRowid;
+        cachedStatement(db, 'DELETE FROM lark_conclusions WHERE mapping_id=?').run(mappingId);
+        // 任务或会话删了、结果卡还在的，不再写回来。
+        if (value && cachedStatement(db, 'SELECT EXISTS (SELECT 1 FROM sessions WHERE id=?) AND (? IS NULL OR EXISTS (SELECT 1 FROM tasks WHERE id=?))').pluck().get(value.sessionId, value.taskId ?? null, value.taskId ?? null)) {
+          const id = cachedStatement(db, `INSERT INTO lark_conclusions(mapping_id,app_id,chat_id,session_id,message_id,task_id,thread_id,requester_id,started_at,title,summary,keys_pending)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(mappingId, value.appId, value.chatId, value.sessionId, value.messageId, value.taskId ?? null, value.threadId ?? null,
+            value.requesterId ?? null, value.startedAt, value.title, value.summary, Number(keysPending)).lastInsertRowid;
           cachedStatement(db, 'INSERT INTO lark_conclusions_fts(rowid,title,summary) VALUES (?,?,?)').run(id, ...conclusionIndexColumns(value));
-          for (const key of keys) cachedStatement(db, 'INSERT INTO lark_conclusion_keys(conclusion_id,pack_id,match_key,fields_json) VALUES (?,?,?,?)').run(id, key.packId, key.match, JSON.stringify(key.fields));
+          insertKeys(id, keys);
         }
         cachedStatement(db, 'DELETE FROM lark_conclusion_queue WHERE seq=?').run(seq);
+      }).immediate();
+    },
+    keysPending(limit) {
+      return cachedStatement(db, `SELECT m.id, m.channel, m.external_id AS externalId, m.session_id AS sessionId, m.extra, m.created_at AS createdAt
+        FROM lark_conclusions c JOIN channel_mappings m ON m.id=c.mapping_id WHERE c.keys_pending=1 AND ${present} ORDER BY RANDOM() LIMIT ?`).all(limit) as ChannelMapping[];
+    },
+    saveKeys(mappingId, keys) {
+      db.transaction(() => {
+        const id = cachedStatement(db, `SELECT c.id FROM lark_conclusions c WHERE c.mapping_id=? AND ${present}`).pluck().get(mappingId) as number | undefined;
+        if (id === undefined) return;
+        cachedStatement(db, 'DELETE FROM lark_conclusion_keys WHERE conclusion_id=?').run(id);
+        insertKeys(id, keys);
+        cachedStatement(db, 'UPDATE lark_conclusions SET keys_pending=0 WHERE id=?').run(id);
       }).immediate();
     },
     chats(appId) {
@@ -109,8 +129,8 @@ export function createConclusionRepository(db: Database.Database): ConclusionRep
       const match = tokens.map(token => `"${token.text}"${token.prefix ? '*' : ''}`).join(' OR ');
       const rows = cachedStatement(db, `WITH hits AS MATERIALIZED (SELECT rowid AS id, bm25(lark_conclusions_fts, 3.0, 1.0) AS score FROM lark_conclusions_fts WHERE lark_conclusions_fts MATCH ?),
         visible AS MATERIALIZED (SELECT c.id, h.score, ROW_NUMBER() OVER (PARTITION BY c.chat_id ORDER BY h.score, c.started_at DESC) AS place
-          FROM hits h JOIN lark_conclusions c ON c.id=h.id WHERE c.app_id=? AND c.chat_id IN (SELECT value FROM json_each(?)))
-        SELECT ${columns} FROM visible v JOIN lark_conclusions c ON c.id=v.id WHERE v.place<=? AND ${present} ORDER BY v.score, c.started_at DESC LIMIT 600`)
+          FROM hits h JOIN lark_conclusions c ON c.id=h.id WHERE c.app_id=? AND c.chat_id IN (SELECT value FROM json_each(?)) AND ${present})
+        SELECT ${columns} FROM visible v JOIN lark_conclusions c ON c.id=v.id WHERE v.place<=? ORDER BY v.score, c.started_at DESC LIMIT 600`)
         .all(match, appId, JSON.stringify(chatIds), perChat * 3) as Row[];
       // 只碰巧含一个常用词的不算命中：至少一半的查询词要出现。
       const taken = new Map<string, number>();
