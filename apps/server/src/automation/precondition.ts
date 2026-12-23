@@ -5,6 +5,7 @@ import {
   CLAIM_TTL_MS,
   clipTail,
   errorCode,
+  isPermissionDenied,
   errorMessage,
   iso,
   occurrenceActorId,
@@ -91,6 +92,7 @@ export class AutomationPreconditions {
     const actorId = occurrenceActorId(schedule, occurrence);
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
+      if (!isPermissionDenied(error)) throw error;
       await this.automation.disableForActor(scheduleStored, actorId);
       await this.automation.occurrences.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return false;

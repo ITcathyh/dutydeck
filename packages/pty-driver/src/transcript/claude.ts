@@ -117,6 +117,8 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
   /** Type of this turn's latest model activity, ranked as the runtime ranks it. */
   private lastActivity: NormalizedDriverEvent['type'] | undefined;
   private inputUuid: string | undefined;
+  /** A business input was handed to the terminal and its native record has not been read yet. */
+  private awaitingInput = false;
   private readonly inputEntries = new Set<string>();
   /** Records of turns Claude started itself from a session scheduled task (CronCreate). */
   private readonly scheduledEntries = new Set<string>();
@@ -307,6 +309,12 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
             this.inputError = this.inputUuid ? this.turnError : undefined;
           }
           return undefined;
+        }
+        // Before it records a new input, Claude closes an interrupted turn with a
+        // synthetic "No response requested." record. That belongs to the earlier
+        // turn; it is no failure of the input still being submitted.
+        if ((this.awaitingInput || this.restoringTurn) && entry.type === 'assistant' && entry.message?.model === '<synthetic>') {
+          return backgroundEvent ? [backgroundEvent] : undefined;
         }
         const events = decorateMemory(mapClaudeEntry(entry));
         const activity = events?.filter(event => ['text', 'thinking', 'tool_call', 'tool_result'].includes(event.type)).at(-1);
@@ -617,6 +625,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
     this.terminalScope = false; this.turnTerminal = false; this.terminalUuids.clear(); this.restoringTurn = false;
     this.receiptEntry = undefined;
     this.inputUuid = undefined; this.inputEntries.clear(); this.inputError = undefined;
+    this.awaitingInput = true;
     this.locator?.wake();
     return this.tailer.waitForInput(prompt, signal);
   }
@@ -636,7 +645,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
   }
   hasRecoveredInput(): boolean { return this.recoveredInput && this.terminalScope; }
   private bindInput(entry: any): void {
-    this.receiptEntry = entry;
+    this.receiptEntry = entry; this.awaitingInput = false;
     this.durationComplete = false; this.inputAssistantSeen = false;
     this.terminalPosition = undefined; this.recoveredInput = false;
     this.terminalScope = true; this.turnTerminal = false; this.terminalUuids.clear();

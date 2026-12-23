@@ -259,6 +259,37 @@ describe('schedule trigger errors', () => {
   }, 40_000);
 });
 
+describe('a run that could not start', () => {
+  it('counts one start timeout as one miss, says when it runs next, and pauses only after three in a row', async () => {
+    const f = await fixture();
+    const created = await f.service.createSchedule(f.parent.id, { ...scheduleInput, mode: 'fresh' }, f.owner);
+    await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: created.revision, enabled: true }, f.owner);
+    vi.spyOn(f.runtime, 'startScheduleSession').mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    await f.runMinute(1, 1);
+    await vi.waitFor(() => expect(f.onScheduleProblem).toHaveBeenCalledOnce());
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: true });
+    expect(f.onScheduleDisabled).not.toHaveBeenCalled();
+    expect(f.onScheduleProblem.mock.calls[0]![1].text).toBe('定时计划『Daily rebase』这次没跑起来：启动时等待超时，没能开始执行。下次 2026/9/12 00:02:00 再跑。');
+    await f.runMinute(2, 2);
+    await vi.waitFor(() => expect(f.onScheduleProblem).toHaveBeenCalledTimes(2));
+    expect(f.onScheduleProblem.mock.calls[1]![1]).toMatchObject({ messageId: 'om_notice', text: expect.stringContaining('已连续 2 次没做成') });
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: true });
+    await f.runMinute(3, 3);
+    await vi.waitFor(async () => { await f.service.tick(); expect(f.onScheduleDisabled).toHaveBeenCalledOnce(); });
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: false, disabledReason: '连续 3 次没做成（启动时等待超时，没能开始执行）' });
+  }, 40_000);
+
+  it('still disables at once when the schedule can no longer run at all', async () => {
+    const f = await fixture();
+    const created = await f.service.createSchedule(f.parent.id, { ...scheduleInput, mode: 'fresh' }, f.owner);
+    await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: created.revision, enabled: true }, f.owner);
+    vi.spyOn(f.runtime, 'startScheduleSession').mockRejectedValue(new RuntimeError('INDEPENDENT_SCHEDULE_REVOKED', 'Independent schedule changed before workspace creation', 403));
+    await f.runMinute(1, 1);
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: false });
+    expect(f.onScheduleProblem).not.toHaveBeenCalled();
+  }, 30_000);
+});
+
 describe('agent-reported outcomes', () => {
   it('records a blocked report as not done, edits the first result card on repeats, and pauses after three', async () => {
     const f = await fixture();

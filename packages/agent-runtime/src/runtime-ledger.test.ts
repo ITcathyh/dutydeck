@@ -95,6 +95,7 @@ describe('Runtime uses the execution ledger', () => {
     expect(attempt).toMatchObject({ state: 'settled', outcome: 'failed', submissionState: 'intent_recorded',
       settlement: { kind: 'not_submitted', outcome: 'failed', submissionId: attempt.submission!.submissionId } });
     expect((await h.repos.events.list(h.session.id)).some(event => event.type === 'error' && String((event.data as { message?: unknown }).message).includes('启动尚未就绪'))).toBe(true);
+    expect((await h.repos.events.list(h.session.id)).find(event => event.type === 'error')?.data).toMatchObject({ code: 'PROMPT_NOT_WRITTEN' });
     // Nothing is left unknown, so the session keeps accepting work.
     expect((await h.runtime.send(h.session.id, 'next')).status).toBe('completed');
   });

@@ -40,6 +40,10 @@ export interface PtyLike {
   write(data: string): void | boolean | Promise<void | boolean>;
   /** 当前终端屏幕。能核实输入光标时，回调给出本次返回文本中从 0 起算的行号。 */
   readScreen?(onCursor?: (row: number) => void): string | Promise<string>;
+  /** 可见光标所在那一行的文字；光标被隐藏时为 null，终端给不出光标位置时为 undefined。 */
+  readCursorRow?(): Promise<string | null | undefined>;
+  /** 记一条不影响执行的诊断日志。 */
+  note?(message: string, details: Record<string, unknown>): void;
   /** Reserve a bounded input viewport before the first byte; returns the restore hook. */
   beginExpandedInput?(columns: number, rows: number): Promise<() => Promise<void>>;
   sendText?(text: string): void | boolean | Promise<void | boolean>;

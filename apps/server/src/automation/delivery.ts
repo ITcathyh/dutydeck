@@ -94,21 +94,25 @@ export class AutomationDelivery {
   /**
    * 防重叠规则下，一次触发卡住（一直排队不开始，或一直不结束）就不再生成后续触发，而且不会有任何动静。
    * 它超过一个周期（至少 10 分钟，从这次触发建出算起）仍未结束时，在计划的回报位置提醒一次；周期按计划自己的触发规则算，一次性计划没有周期，不提醒。
+   * 已经停下等人处理（blocked）的不会自己好：停下满 10 分钟就提醒，不等满一个周期，一次性计划也提醒。
    */
   async remindOverdue(schedule: SessionSchedule) {
     const pending = schedule.pendingOccurrence;
-    if (!this.automation.options.onScheduleOverdue || !pending || !schedule.enabled || schedule.deletedAt) return;
+    // 一次性计划开始执行时就标为停用，按代际确认之后没有被改动或手动停用。
+    if (!this.automation.options.onScheduleOverdue || !pending || schedule.deletedAt
+      || !schedule.enabled && !(schedule.trigger.kind === 'at' && schedule.generation === pending.generation)) return;
+    const now = this.automation.clock();
+    // 触发建出不会早于计划时间：没到最短时限的不必读记录。
+    if (now.getTime() < new Date(pending.scheduledForUtc).getTime() + OVERDUE_MIN_MS) return;
     let next: string | undefined;
     try { next = previewSessionSchedule(schedule, new Date(pending.scheduledForUtc))?.scheduledForUtc; }
     catch { return; }
-    if (!next) return;
-    const now = this.automation.clock();
-    const period = Math.max(new Date(next).getTime() - new Date(pending.scheduledForUtc).getTime(), OVERDUE_MIN_MS);
-    // 触发建出不会早于计划时间：没到这个点的不必读记录。
-    if (now.getTime() < new Date(pending.scheduledForUtc).getTime() + period) return;
+    const period = next ? Math.max(new Date(next).getTime() - new Date(pending.scheduledForUtc).getTime(), OVERDUE_MIN_MS) : Infinity;
     const occurrence = await this.automation.store.getRecord(occurrenceKey(pending.id), value => sessionScheduleOccurrenceSchema.parse(value));
     if (!occurrence || !openRunStatuses.has(occurrence.value.runStatus)) return;
-    if (now.getTime() < new Date(occurrence.value.createdAt).getTime() + period) return;
+    const blocked = occurrence.value.runStatus === 'blocked';
+    if (now.getTime() < new Date(occurrence.value.createdAt).getTime() + period
+      && !(blocked && now.getTime() >= new Date(occurrence.value.updatedAt).getTime() + OVERDUE_MIN_MS)) return;
     const key = overdueKey(pending.id);
     const prior = await this.automation.store.getRecord(key, value => overdueNoticeSchema.parse(value));
     const staleSending = prior?.value.status === 'sending' && now.getTime() - Date.parse(prior.value.updatedAt) >= OVERDUE_SENDING_TIMEOUT_MS;
@@ -117,7 +121,7 @@ export class AutomationDelivery {
     const sending = { version: 1, status: 'sending', attempts, updatedAt: iso(now) };
     if (!await (prior ? this.automation.store.replace(key, prior.raw, sending) : this.automation.store.createRecord(key, sending))) return;
     let failed = false;
-    try { await this.automation.options.onScheduleOverdue(schedule, { occurrenceId: pending.id, scheduledForUtc: pending.scheduledForUtc, reason: await this.overdueReason(migrateOccurrence(occurrence.value)) }); }
+    try { await this.automation.options.onScheduleOverdue(schedule, { occurrenceId: pending.id, scheduledForUtc: pending.scheduledForUtc, reason: await this.overdueReason(migrateOccurrence(occurrence.value)), ...(blocked ? { blocked } : {}) }); }
     catch { failed = true; }
     await this.automation.store.replace(key, JSON.stringify(sending), overdueNoticeSchema.parse({
       version: 1, status: failed ? 'error' : 'sent', attempts, updatedAt: iso(this.automation.clock()),
@@ -127,7 +131,7 @@ export class AutomationDelivery {
 
   /** 从触发记录和任务状态取卡点；取不到就只说还没开始或还没结束。 */
   private async overdueReason(occurrence: SessionScheduleOccurrenceV2) {
-    const unknown = '上一轮结果未知，等人确认处理';
+    const unknown = '这一轮结果未知，等人确认处理';
     if (occurrence.runStatus === 'blocked') return occurrence.blockReason === 'admission_conflict' ? '任务受理冲突，等人处理' : unknown;
     const task = occurrence.taskId ? await this.automation.options.repositories.tasks.get?.(occurrence.taskId) : undefined;
     if (occurrence.taskId && this.automation.store.execution.getTaskExecutionState(occurrence.taskId)?.attempts.some(attempt => attempt.state === 'reconcile_required' || attempt.state === 'legacy_unresolved')) return unknown;
@@ -144,11 +148,13 @@ export class AutomationDelivery {
   }
 
   private problemText(schedule: SessionSchedule, streak: RunStreak) {
-    const next = schedule.enabled && schedule.nextDueAt
+    const next = schedule.trigger.kind === 'at' ? '这是一次性计划，不会自动再跑。' : schedule.enabled && schedule.nextDueAt
       ? `下次 ${new Date(schedule.nextDueAt).toLocaleString('zh-CN', { timeZone: schedule.timezone, hour12: false })} 再跑。` : '';
+    // 执行过但失败、受阻或等人决定的是「没做成」，其余是没能开始。
+    const missed = /^(result|report):/.test(streak.reasonKey ?? '') ? '没做成' : '没跑起来';
     return streak.count > 1
       ? `定时计划『${schedule.name}』已连续 ${streak.count} 次没做成：${streak.reason}。${next}`
-      : `定时计划『${schedule.name}』这次没跑起来：${streak.reason}。${next}`;
+      : `定时计划『${schedule.name}』这次${missed}：${streak.reason}。${next}`;
   }
 
   /** 把计划最近一次没做成的说明发到原话题；有上一条就改它。发送失败按 1、2 分钟退避，最多 NOTICE_MAX_ATTEMPTS 次。 */

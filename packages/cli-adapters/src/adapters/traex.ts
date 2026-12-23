@@ -3,7 +3,7 @@ import { traeHome } from '../cli-paths.js';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
 import { DriverRecoveryError, errorMessage, PromptNotWrittenError } from '@dutydeck/shared';
 import { isDutydeckSessionId, usableResumeId } from '../resume-id.js';
-import { isInputReady, pollScreenReady } from './screen-ready-helper.js';
+import { isInputReady, pollScreenReady, readEmptyComposer } from './screen-ready-helper.js';
 import { buildCwdTrustArgs } from './cwd-trust.js';
 import { pasteAndSubmit, delay } from './input-settle.js';
 import { isTraexBusyScreen } from './traex-footer.js';
@@ -110,7 +110,7 @@ async function confirmTraexComposer(backend: PtyLike): Promise<void> {
     if (isTraexQuestionScreen(screen)) {
       throw new PromptNotWrittenError('TraeX has a native question waiting for an answer; prompt was not written');
     }
-    if (isInputReady(screen, 'TraeX', TRAEX_ACTIVE_BUSY_PATTERN)) return;
+    if (await readEmptyComposer(backend, screen, 'TraeX', TRAEX_ACTIVE_BUSY_PATTERN)) return;
     if (Date.now() >= deadline) throw new PromptNotWrittenError('TraeX has no ready composer; prompt was not written');
     await delay(100);
   }

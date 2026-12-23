@@ -70,7 +70,9 @@ export function renderLarkCardElements(
   const finalText = [retainedFinalText, droppedImageText].filter(Boolean).join('\n\n');
   const activityEntries = entries.filter(entry => entry !== finalMessage || !finalFollowsActivity);
   const permissionEntries = activityEntries.filter(entry => entry.type === 'permission_request');
-  const errorEntries = activityEntries.filter(entry => entry.type === 'error');
+  // 任务已经答完：中途报过、可重试且已恢复的错只留在过程里，不再压在结论上面。
+  const recovered = view === 'result' && resultOptions.state === 'completed';
+  const errorEntries = activityEntries.filter(entry => entry.type === 'error' && !(recovered && entry.data?.retryable === true));
   const traceEntries = activityEntries.filter(entry => entry.type !== 'permission_request' && entry.type !== 'error');
   // 先全量分组，再只展示最近五组有效活动。traceLimit 控制上游取样/对账规模，
   // 不控制卡片视觉密度；否则默认 50 会把运行态重新变成日志墙。

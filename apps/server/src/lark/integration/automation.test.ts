@@ -588,6 +588,24 @@ it('posts a Chinese overdue reminder with the reason to the frozen topic, once p
   expect(f.client.reply).toHaveBeenCalledOnce();
 });
 
+it('does not mistake a failed platform lookup for lost access when a personal schedule is checked', async () => {
+  const f = await fixture();
+  await f.setBot({ allowedUsers: [], allowedEmails: ['bob@example.com'] });
+  expect(await f.authorize('s1', 'ou_bob')).toBe(false);
+  expect(f.groups.authorize).toHaveBeenLastCalledWith('cli_a', 'oc_chat', 'ou_bob', 'turn.append', 's1', expect.objectContaining({ propagateRefreshErrors: true }));
+  f.client.getUserEmails.mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  await expect(f.authorize('s1', 'ou_bob')).rejects.toThrow('timeout');
+  expect(await f.authorizeActor({ appId: 'cli_a', chatId: 'oc_chat', chatType: 'group' }, 'ou_bob')).toBe(false);
+});
+
+it('says a run did not finish when it already stopped to wait for a person', async () => {
+  const f = await fixture();
+  const schedule: any = { id: 'sch_slow', sessionId: 's1', name: '每日部署', timezone: 'Asia/Shanghai', actorId: 'ou_alice' };
+  await f.repos.config.set('automation.delivery-target.sch_slow', JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_original', replyInThread: true }));
+  await f.onScheduleOverdue(schedule, { occurrenceId: 'occ_blocked', scheduledForUtc: '2026-10-28T16:00:00.000Z', reason: '这一轮结果未知，等人确认处理', blocked: true });
+  expect(JSON.stringify((f.client.reply.mock.calls[0]![0] as any).elements)).toContain('2026/10/29 00:00:00 的那次触发没跑成：这一轮结果未知，等人确认处理');
+});
+
 it('reconciles a persisted disabled notice receipt without another send and refuses missing evidence', async () => {
   const f = await fixture();
   const schedule: any = { id: 'notice', sessionId: 's1', name: 'Frozen name', actorId: 'ou_alice', disabledAt: '2026-10-26T00:00:00.000Z', disabledReason: 'Session is no longer active' };

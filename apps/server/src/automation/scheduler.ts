@@ -372,7 +372,10 @@ export class AutomationScheduler {
     const id = occurrenceId(schedule, schedule.nextDueAt);
     const already = await this.store.getRecord(occurrenceKey(id), value => sessionScheduleOccurrenceSchema.parse(value));
     if (already) {
-      if (!openRunStatuses.has(already.value.runStatus)) await this.advanceSchedule(schedule, schedule.nextDueAt);
+      if (!openRunStatuses.has(already.value.runStatus)) {
+        await this.occurrences.recordMisfireSkip(migrateOccurrence(already.value));
+        await this.advanceSchedule(schedule, schedule.nextDueAt);
+      }
       return;
     }
     const lateBy = timing.observedAt.getTime() - new Date(schedule.nextDueAt).getTime();
@@ -395,7 +398,10 @@ export class AutomationScheduler {
     if (restored) await this.retireFreshSessions(schedule);
     const occurrence = await this.materializeOccurrence(schedule);
     if (occurrence.created && occurrence.value.runStatus === 'pending') await this.occurrences.processOccurrence(occurrence);
-    if (!openRunStatuses.has(occurrence.value.runStatus)) await this.advanceSchedule(schedule, schedule.nextDueAt!);
+    if (!openRunStatuses.has(occurrence.value.runStatus)) {
+      await this.occurrences.recordMisfireSkip(migrateOccurrence(occurrence.value));
+      await this.advanceSchedule(schedule, schedule.nextDueAt!);
+    }
   }
 
   async advanceSchedule(schedule: SessionSchedule, due: string) {

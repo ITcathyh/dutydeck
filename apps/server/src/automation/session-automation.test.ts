@@ -2492,6 +2492,37 @@ describe('overdue schedule reminders', () => {
     expect(doneNotice).not.toHaveBeenCalled();
   });
 
+  it('tells the topic within ten minutes that an unknown result holds the schedule, for one-off schedules too', async () => {
+    const onScheduleOverdue = vi.fn(async () => {});
+    const h = await fixture({ onScheduleOverdue });
+    await enable(h, { ...scheduleInput, name: 'Weekly', trigger: { kind: 'interval' as const, everySeconds: 604_800, anchorAt: '2026-09-05T00:10:00.000Z' } });
+    at(h, '00:10:01');
+    await h.service.tick();
+    h.settleAttempt1UnknownThenAttempt2Completes((await h.repositories.tasks.listBySession(h.session.id))[0]!.id, 'unused', false);
+    at(h, '00:12:00');
+    await h.service.tick();
+    at(h, '00:21:00');
+    await h.service.tick();
+    expect(onScheduleOverdue).not.toHaveBeenCalled();
+    at(h, '00:22:01');
+    await h.service.tick();
+    await h.service.tick();
+    expect(onScheduleOverdue).toHaveBeenCalledTimes(1);
+    expect(onScheduleOverdue).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ blocked: true, reason: expect.stringContaining('结果未知') }));
+
+    const onceNotice = vi.fn(async () => {});
+    const once = await fixture({ onScheduleOverdue: onceNotice });
+    await enable(once, { ...scheduleInput, name: 'Once', trigger: { kind: 'at' as any, localDateTime: '2026-09-12T08:01' } as any });
+    at(once, '00:01:01');
+    await once.service.tick();
+    once.settleAttempt1UnknownThenAttempt2Completes((await once.repositories.tasks.listBySession(once.session.id))[0]!.id, 'unused', false);
+    at(once, '00:02:00');
+    await once.service.tick();
+    at(once, '00:12:01');
+    await once.service.tick();
+    expect(onceNotice).toHaveBeenCalledTimes(1);
+  });
+
   it('never reminds sooner than ten minutes for short periods, and skips one-off and disabled schedules', async () => {
     const onScheduleOverdue = vi.fn(async () => {});
     const h = await fixture({ onScheduleOverdue });
@@ -3232,4 +3263,107 @@ it.each([false, true])('observes the settlement sample with historical boundary 
   expect(stored.runtimeAttemptId).toBe(expected.attemptId);
   expect(stored.result).toEqual(historical ? undefined : expected);
   expect(stored.blockReason).toBe(historical ? 'legacy_output_unresolved' : undefined);
+});
+
+describe('missed run notices', () => {
+  const at = (h: Awaited<ReturnType<typeof fixture>>, time: string) => { h.now.value = new Date(`2026-09-12T${time}.000Z`); };
+  const problems = () => vi.fn(async (_schedule: unknown, notice: { text: string; messageId?: string }) => ({ messageId: notice.messageId ?? 'om_notice' }));
+  async function enable(h: Awaited<ReturnType<typeof fixture>>, input: Record<string, unknown> = {}) {
+    const created = await h.service.createSchedule(h.session.id, { ...scheduleInput, ...input } as typeof scheduleInput, 'ou_owner');
+    return h.service.updateSchedule(h.session.id, created.id, { expectedRevision: 1, enabled: true }, 'ou_owner');
+  }
+
+  it('says so once when a run was skipped for being too late, without counting towards the automatic pause', async () => {
+    const onScheduleProblem = problems();
+    const h = await fixture({ onScheduleProblem });
+    const schedule = await enable(h, { misfirePolicy: 'skip', trigger: { kind: 'interval', everySeconds: 3600, anchorAt: '2026-09-12T00:00:00.000Z' } });
+    for (const [index, time] of ['01:30:00', '02:30:00', '03:30:00', '04:30:00'].entries()) {
+      at(h, time);
+      await h.service.tick(); await h.service.tick();
+      expect(onScheduleProblem).toHaveBeenCalledTimes(index + 1);
+    }
+    expect(h.dispatches).toHaveLength(0);
+    expect(onScheduleProblem.mock.calls[0]![1].text).toBe('定时计划『Every minute』这次没跑起来：到点时服务没在运行或正忙，晚了 30 分钟才处理，按计划的补跑设置跳过。下次 2026/9/12 10:00:00 再跑。');
+    expect(onScheduleProblem.mock.calls[3]![1]).toMatchObject({ messageId: 'om_notice', text: expect.stringContaining('已连续 4 次没做成') });
+    expect(await h.service.getScheduleDefinition(h.session.id, schedule.id, 'ou_owner')).toMatchObject({ enabled: true });
+  });
+
+  it('does not announce a skip that was already settled before this version', async () => {
+    const onScheduleProblem = problems();
+    const h = await fixture({ onScheduleProblem });
+    const schedule = await enable(h, { misfirePolicy: 'skip', trigger: { kind: 'interval', everySeconds: 3600, anchorAt: '2026-09-12T00:00:00.000Z' } });
+    at(h, '01:30:00');
+    await h.service.tick();
+    await h.repositories.config.set(`session_automation/streak/${schedule.id}`, JSON.stringify({ version: 1, count: 0, updatedAt: h.now.value.toISOString() }));
+    onScheduleProblem.mockClear();
+    at(h, '01:40:00');
+    await h.service.tick();
+    expect(onScheduleProblem).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed run when no result card will be sent for it, and leaves carded failures to the card', async () => {
+    const onScheduleProblem = problems();
+    const deliver = vi.fn(async () => {});
+    const h = await fixture({ onScheduleProblem, deliver });
+    await enable(h, { trigger: { kind: 'interval', everySeconds: 3600, anchorAt: '2026-09-12T00:00:00.000Z' } });
+    at(h, '01:00:01');
+    await h.service.tick();
+    h.settleTask(h.dispatches[0]!.id, 'failed', '出错了');
+    await h.service.tick();
+    await vi.waitFor(() => expect(deliver).toHaveBeenCalledOnce());
+    expect(onScheduleProblem).not.toHaveBeenCalled();
+
+    const silent = problems();
+    const uncarded = await fixture({ onScheduleProblem: silent });
+    await enable(uncarded, { name: 'Once', trigger: { kind: 'at', localDateTime: '2026-09-12T08:01' } });
+    at(uncarded, '00:01:01');
+    await uncarded.service.tick();
+    uncarded.settleTask(uncarded.dispatches[0]!.id, 'failed', '出错了');
+    await uncarded.service.tick();
+    await vi.waitFor(() => expect(silent).toHaveBeenCalledOnce());
+    expect(silent.mock.calls[0]![1].text).toBe('定时计划『Once』这次没做成：执行失败。这是一次性计划，不会自动再跑。');
+  });
+
+  it('says so when the watched commit changed after the run was queued', async () => {
+    const onScheduleProblem = problems();
+    const responses: CiPipelineStatus[] = [];
+    const h = await fixture({ onScheduleProblem, status: vi.fn(async () => responses.shift()!) as StatusMock });
+    const head = (await run('git', ['-C', h.cwd, 'rev-parse', 'HEAD'])).stdout.trim();
+    responses.push(ciStatus(head, [{ id: 10, conclusion: 'success' }]), ciStatus(head, [{ id: 11, conclusion: 'failure' }]));
+    await enable(h, { condition: { kind: 'ci_new_failure' } });
+    at(h, '00:01:01');
+    await h.service.tick();
+    expect(h.dispatches).toHaveLength(1);
+    await run('git', ['-C', h.cwd, 'commit', '--allow-empty', '-qm', 'next']);
+    await expect(h.service.authorizeTask(h.dispatches[0]!, 'submit')).rejects.toMatchObject({ code: 'SESSION_AUTOMATION_TASK_STALE_HEAD' });
+    await h.service.tick();
+    expect(onScheduleProblem).toHaveBeenCalledOnce();
+    expect(onScheduleProblem.mock.calls[0]![1].text).toContain('当前提交已经变了');
+  });
+
+  it('keeps the schedule and tries again when the permission check itself fails, and disables it when access is denied', async () => {
+    const onScheduleProblem = problems();
+    const state: { mode: 'ok' | 'throw' | 'deny' } = { mode: 'ok' };
+    const h = await fixture({ onScheduleProblem, extra: { authorize: async () => {
+      if (state.mode === 'throw') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      return state.mode === 'ok';
+    } } });
+    const schedule = await enable(h);
+    state.mode = 'throw';
+    at(h, '00:01:01');
+    await h.service.tick();
+    state.mode = 'ok';
+    expect(await h.service.getScheduleDefinition(h.session.id, schedule.id, 'ou_owner')).toMatchObject({ enabled: true });
+    expect(h.dispatches).toHaveLength(0);
+    at(h, '00:01:40');
+    await h.service.tick();
+    expect(h.dispatches).toHaveLength(1);
+    h.settleTask(h.dispatches[0]!.id);
+    await h.service.tick();
+    state.mode = 'deny';
+    at(h, '00:02:01');
+    await h.service.tick();
+    state.mode = 'ok';
+    expect(await h.service.getScheduleDefinition(h.session.id, schedule.id, 'ou_owner')).toMatchObject({ enabled: false });
+  });
 });

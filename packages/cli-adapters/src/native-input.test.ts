@@ -76,8 +76,12 @@ it.each([
   'GPT-6.2-Astra default turbo · /fixture/repo',
   'GPT-6.2-Astra default fast · /fixture/repo · unknown control',
   'GPT-6.2-Astra default fast · /fixture/repo ⚠ 1 warning · f3 to view',
-])('Codex rejects an unrecognized fast footer: %s', footer => {
-  expect(isInputReady(codexFastScreen.replace(codexFastFooter, footer), 'Codex')).toBe(false);
+])('Codex recognizes the boxed composer whatever its footer says: %s', footer => {
+  const screen = codexFastScreen.replace(codexFastFooter, footer);
+  expect(isInputReady(screen, 'Codex')).toBe(true);
+  expect(isInputReady(screen.replace(codexHint, 'unsent draft'), 'Codex')).toBe(false);
+  expect(isInputReady(screen.replace(codexHint, '1. Yes, proceed (y)'), 'Codex')).toBe(false);
+  expect(isInputReady(`${codexDialog}\n${screen}`, 'Codex')).toBe(false);
 });
 
 it.each([codexFrames.clean, codexWarning, ready, codexFastScreen, codexXhighFastScreen])('Codex accepts a complete active composer during startup', async screen => {

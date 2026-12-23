@@ -121,14 +121,15 @@ it('prepares input on the captured Codex controls footer with or without warning
   }
 });
 
-it('keeps Codex controls from authorizing drafts, menus, pending startup or unknown footers', () => {
+it('keeps Codex controls from authorizing drafts, menus, pending startup or a footer without status', () => {
   for (const prompt of ['› unsent draft', '› 1. Trust and continue', '» 1. Update now']) {
     expect(isInputReady(codexControlsScreen.replace('› Ask Codex to do anything', prompt), 'Codex'), prompt).toBe(false);
   }
   for (const pending of ['Review hooks', 'Select permissions', 'Resuming session…', 'Working (esc to interrupt)', 'Queued for capacity']) {
     expect(isInputReady(pending + '\n' + codexControlsScreen, 'Codex'), pending).toBe(false);
   }
-  expect(isInputReady(codexControlsScreen.replace('← for agents', 'unknown control'), 'Codex')).toBe(false);
+  // 不认识的底部文字不影响就绪，模型那一行缺失仍算没加载好。
+  expect(isInputReady(codexControlsScreen.replace('← for agents', 'unknown control'), 'Codex')).toBe(true);
   expect(isInputReady(codexControlsScreen + 'Approval required\n', 'Codex')).toBe(false);
   expect(isInputReady(codexControlsScreen.replace(/^.*GPT-6-Astra xhigh.*\n/m, ''), 'Codex')).toBe(false);
 });
@@ -203,5 +204,7 @@ it('accepts the 0.213.1 owned composer without a shortcuts segment in its contro
   expect(isInputReady(screen, 'TraeX', traex.busyPattern, 'actual draft')).toBe(true);
   expect(isInputReady(screen, 'TraeX', traex.busyPattern, 'different draft')).toBe(false);
   expect(isInputReady(screen.replace('actual draft', '1. Yes, continue'), 'TraeX', traex.busyPattern, 'actual draft')).toBe(false);
-  expect(isInputReady(screen.replace('← for agents', 'unknown control'), 'TraeX', traex.busyPattern, 'actual draft')).toBe(false);
+  // 草稿夹在两条横线之间，下面多出不认识的文字不影响核对；像菜单的文字仍不放行。
+  expect(isInputReady(screen.replace('← for agents', 'unknown control'), 'TraeX', traex.busyPattern, 'actual draft')).toBe(true);
+  expect(isInputReady(screen.replace('← for agents', 'enter confirm'), 'TraeX', traex.busyPattern, 'actual draft')).toBe(false);
 });

@@ -277,7 +277,7 @@ export class AutomationRecovery {
     if (settlingNow) {
       let runStatus: SessionScheduleOccurrenceV2['runStatus'] = result.outcome === 'completed' ? 'completed' : result.outcome === 'cancelled' ? 'interrupted' : result.outcome === 'interrupted' ? 'interrupted' : 'failed';
       // Agent 收尾报了受阻或等人决定：执行账本照旧是完成，计划层记这次没做成。
-      let problem: { key: string; kind: 'result'; reason: string } | undefined;
+      let problem: { key: string; kind: 'result' | 'error'; reason: string } | undefined;
       if (runStatus === 'completed') {
         const report = await readTaskReport(this.automation.options.repositories.config, result.taskId).catch(() => undefined);
         if (report?.status === 'blocked' || report?.status === 'waiting') {
@@ -285,6 +285,8 @@ export class AutomationRecovery {
           problem = { key: `report:${report.status}`, kind: 'result', reason: report.status === 'waiting' ? `等你决定：${report.question}` : `受阻：${report.summary}` };
         }
       } else if (runStatus === 'failed') problem = { key: 'result:failed', kind: 'result', reason: '执行失败' };
+      // 结果卡会说明第一次没做成；这次不发卡（例如结果未知后由人确认失败）时，改由 sendRunNotice 说一句。
+      if (problem && working.value.delivery.status === 'not_requested') problem.kind = 'error';
       const streak = runStatus !== 'interrupted' && value.triggerSource !== 'manual' ? await this.automation.occurrences.recordOutcome(value, problem) : undefined;
       const settled = sessionScheduleOccurrenceV2Schema.parse({
         ...working.value,

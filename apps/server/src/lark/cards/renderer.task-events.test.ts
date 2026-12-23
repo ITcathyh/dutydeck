@@ -265,3 +265,12 @@ it('后台任务结束后的回答不算这一轮的进展、结论或导出内�
   expect(exported).toContain('本轮回答');
   expect(exported).not.toContain('后台任务的后续回答');
 });
+
+it('leaves an error the Agent recovered from out of a completed result card', () => {
+  const event = (sequence: number, type: AgentEvent['type'], data: unknown): AgentEvent => ({ id: `event-${sequence}`, sessionId: 'session', sequence, timestamp: at, type, data });
+  const events = [event(1, 'error', { message: '上游暂时不可用', retryable: true }), event(2, 'text', { text: '完整结论' })];
+  const ids = (state: string) => renderLarkResultElements(events, { state, chatType: 'group' }).map(element => element.element_id);
+  expect(ids('completed')).toEqual(['final_output']);
+  expect(ids('failed')).toEqual(['execution_alert_0', 'final_output']);
+  expect(renderLarkRecordExport(events)).toContain('上游暂时不可用');
+});

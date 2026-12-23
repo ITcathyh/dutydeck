@@ -29,6 +29,7 @@ import { scheduleConfirmationKey, scheduleNoticeText, scheduleRequestCard, sched
 import { unwrapEditedTextContent } from '../inbox/edited-message.js';
 import { inboundMessage } from '../inbox/inbound-message.js';
 import { isGroupSchedule } from '../../automation/ownership.js';
+import type { ScheduleOverdueNotice } from '../../automation/store.js';
 import type { AutomationInboundMessage, AutomationWaitSources } from '../../automation/waits.js';
 import { readTopicMute, scopeTopicIds } from '../session/topic-mute.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
@@ -53,17 +54,18 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (session.source !== 'lark') return session.source !== 'foundation_group_binding' && session.source !== 'schedule' && actorId === installationOwnerTaskActor;
     const { appId, chatId, chatType } = parseLarkSourceId(session.sourceId);
     if (!appId || !chatId) return false;
-    return authorizeActor({ appId, chatId, chatType, sessionId }, actorId, context, readOnly);
+    // 平台暂时查不到时抛错，由计划稍后重新核对；当作失去权限会让一次超时停用整个计划。
+    return authorizeActor({ appId, chatId, chatType, sessionId }, actorId, context, readOnly, !readOnly);
   };
-  /** 这个人在这个聊天里能不能使用机器人；不依赖会话仍然存在。 */
-  const authorizeActor = async ({ appId, chatId, chatType, sessionId }: { appId: string; chatId: string; chatType?: string; sessionId?: string }, actorId: string, context?: AutomationDeliveryContext, readOnly = false) => {
+  /** 这个人在这个聊天里能不能使用机器人；不依赖会话仍然存在。propagate 时平台查询失败抛错，否则按没有权限处理。 */
+  const authorizeActor = async ({ appId, chatId, chatType, sessionId }: { appId: string; chatId: string; chatType?: string; sessionId?: string }, actorId: string, context?: AutomationDeliveryContext, readOnly = false, propagate = false) => {
     const config = await readLarkConfig(repos.config, appId, { readOnly });
     if (!config || !config.listening || !larkExecutionConfirmed(config)) return false;
     const owner = actorId === installationOwnerTaskActor;
     // Unlike beginTurn, this checks the captured actor without switching the
     // identity used by a turn that may already be running in this session.
     if (chatType === 'group') {
-      const decision = await groups.authorize(appId, chatId, owner ? undefined : actorId, 'turn.append', sessionId, { installationOwner: owner, readOnly });
+      const decision = await groups.authorize(appId, chatId, owner ? undefined : actorId, 'turn.append', sessionId, { installationOwner: owner, readOnly, ...(propagate ? { propagateRefreshErrors: true } : {}) });
       if (decision) return decision.allowed;
     }
     if (owner) return true;
@@ -75,7 +77,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const abort = () => directory.close?.();
     context?.signal.addEventListener('abort', abort, { once: true });
     try { return (await directory.getUserEmails(actorId)).some(email => config.allowedEmails.includes(email)); }
-    catch { return false; }
+    catch (error) { if (propagate) throw error; return false; }
     finally { context?.signal.removeEventListener('abort', abort); }
   };
 
@@ -480,8 +482,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     };
     await sendLarkResult(client(notice.config), { ...notice.target, allowReplyFallback: false }, notice.input, options.log, repos.config, guard);
   };
-  /** 某次触发超过一个周期还没开始或没结束：在计划的原话题提醒一次，说明卡点。 */
-  const onScheduleOverdue = async (schedule: SessionSchedule, notice: { occurrenceId: string; scheduledForUtc: string; reason: string }) => {
+  /** 某次触发超过一个周期还没开始或没结束，或已经停下等人处理：在计划的原话题提醒一次，说明卡点。 */
+  const onScheduleOverdue = async (schedule: SessionSchedule, notice: ScheduleOverdueNotice) => {
     const destination = await scheduleNoticeTarget(schedule, '逾期提醒缺少冻结回报位置');
     if (!destination) return 'not_requested' as const;
     const { session, config, target } = destination;
@@ -490,7 +492,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     await sendLarkResult(client(config), { ...target, allowReplyFallback: false }, {
       state: 'failed', readOnly: true, retryable: false, taskName: schedule.name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_overdue_notice', content: `定时计划『${schedule.name}』${scheduledAt} 的那次触发超过一个周期还没结束：${notice.reason}。\n\n它结束或被处理之前，这个计划不会再生成新的触发。` }],
+      elements: [{ tag: 'markdown', element_id: 'schedule_overdue_notice', content: `定时计划『${schedule.name}』${scheduledAt} 的那次触发${notice.blocked ? '没跑成' : '超过一个周期还没结束'}：${notice.reason}。\n\n它结束或被处理之前，这个计划不会再生成新的触发。` }],
       idempotencyKey: `schedule_overdue_${createHash('sha256').update(notice.occurrenceId).digest('hex').slice(0, 40)}`
     }, options.log, repos.config);
   };
