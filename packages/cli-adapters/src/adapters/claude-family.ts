@@ -108,17 +108,18 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
     throw new PromptNotWrittenError('Claude 硬换行前的尾随空白无法在最终输入视图中完整核对；本条消息没有写入。');
   }
   // 末尾的反斜杠会让提交用的 Enter 变成换行，末尾的 @ 会留着文件补全列表；补一个空格隔开，Claude 记录消息时会去掉它。
-  if (/(?:\\|@\S*)$/.test(prompt.slice(-CLAUDE_INPUT_CHUNK_BYTES))) prompt += ' ';
+  const padded = /(?:\\|@\S*)$/.test(prompt.slice(-CLAUDE_INPUT_CHUNK_BYTES));
+  if (padded) prompt += ' ';
   const expand = () => expandForDraft(backend, prompt);
   const restoreViewport = await expand();
   try {
-    await writeClaudeFamilyInputBody(backend, prompt, expand);
+    await writeClaudeFamilyInputBody(backend, prompt, expand, padded);
   } finally {
     await restoreViewport?.();
   }
 }
 
-async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expand: () => Promise<() => Promise<void>> | undefined): Promise<void> {
+async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expand: () => Promise<() => Promise<void>> | undefined, padded: boolean): Promise<void> {
   const processKey = backend.processKey ?? backend;
   const isFirstWrite = !firstWriteSeen.has(processKey);
   if (isFirstWrite) await delay(200);
@@ -144,9 +145,10 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expa
         if (writeAttempted) throw new DriverRecoveryError(`Claude 输入框在本次写入后无法复核；提交结果未知，原进程已保留：${detail}`, 'DRIVER_INPUT_UNCONFIRMED');
         throw new PromptNotWrittenError(`Claude 写入前无法读取当前输入框；本条消息没有写入：${detail}`);
       }
-      return writeAttempted
-        ? ownedClaudeComposerWithWrap(screen, expectedDraft, final, cursorRow)
-        : emptyClaudeComposer(screen, cursorRow);
+      if (!writeAttempted) return emptyClaudeComposer(screen, cursorRow);
+      return await ownedClaudeComposerWithWrap(screen, expectedDraft, final, cursorRow)
+        // 没有光标的后端（Herdr、裸 PTY）读不到行尾空格：只有上面补的那一个可以缺，它先于 Enter 送达，次序不会变。
+        || final && padded && cursorRow === undefined && expectedDraft.endsWith(' ') && await ownedClaudeComposerWithWrap(screen, expectedDraft.slice(0, -1), true);
     };
     let owned = await matchesScreen();
     const deadline = Date.now() + INPUT_ECHO_TIMEOUT_MS;
@@ -251,12 +253,12 @@ export function ownsClaudeDraft(screen: string, prompt: string): boolean {
 
 /** 清掉停在输入框里的自己的草稿，只按一次 Ctrl-C（空闲且有草稿时它只清空输入框）。不能确认是自己的、或没清干净，返回 false。 */
 export async function discardClaudeDraft(backend: PtyLike, prompt: string, busy: (screen: string) => boolean): Promise<boolean> {
-  if (!backend.readScreen || !backend.sendSpecialKeys) return false;
+  if (!backend.readScreen) return false;
   const restore = await expandForDraft(backend, prompt);
   try {
     const screen = await backend.readScreen();
     if (busy(screen) || !ownsClaudeDraft(screen, prompt)) return false;
-    await backend.sendSpecialKeys('C-c');
+    await (backend.sendSpecialKeys ? backend.sendSpecialKeys('C-c') : backend.write('\x03'));
     const deadline = Date.now() + 3_000;
     while (Date.now() < deadline) {
       await delay(100);

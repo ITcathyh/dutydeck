@@ -933,6 +933,35 @@ describe('Claude composer ownership around the first terminal write', () => {
     expect(backend.writes).toEqual(['first', 'Enter']);
   });
 
+  // Herdr and a bare PTY report no cursor and drop blanks at the end of a row.
+  it.each(['看一下 @lisi', '目录是 C:\\', '第一行\n看一下 @lisi'])('submits a message ending in a mention or backslash when the screen cannot show the space typed after it: %j', async prompt => {
+    const backend = new ComposerBackend();
+    let draft = '';
+    backend.onWrite = data => { draft += data === 'Enter' ? '\n' : data; backend.screen = box(draft.replace(/\\\n/g, '\n')).replace(/[^\S\n]+$/gm, ''); };
+    await finish(writeClaudeFamilyInput(backend, prompt));
+    expect(backend.writes.filter(data => data !== 'Enter').join('')).toBe(`${prompt.replace('\n', '\\')} `);
+    expect(backend.writes.at(-1)).toBe('Enter');
+  });
+
+  it.each(['看一下 @lis', '看一下 @lisi 等等', '看一下 @lisi\n'])('never submits without a cursor when the draft is %j instead of the typed mention', async shown => {
+    const backend = new ComposerBackend();
+    backend.onWrite = () => { backend.screen = box(shown); };
+    const outcome = writeClaudeFamilyInput(backend, '看一下 @lisi').catch(error => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await outcome).toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
+    expect(backend.writes).not.toContain('Enter');
+  });
+
+  it('still requires the space after a mention when the cursor can prove it', async () => {
+    const backend = new ComposerBackend();
+    backend.readScreen = (onCursor?: (row: number) => void) => { onCursor?.(1); return backend.screen; };
+    backend.onWrite = () => { backend.screen = box('看一下 @lisi'); };
+    const outcome = writeClaudeFamilyInput(backend, '看一下 @lisi').catch(error => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await outcome).toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
+    expect(backend.writes).not.toContain('Enter');
+  });
+
   describe('clearing its own draft', () => {
     const prompt = '[用户请求]\n看一下 @docs/a.md\n\tif (a\\b) 结束';
     const idle = () => false;
@@ -964,6 +993,16 @@ describe('Claude composer ownership around the first terminal write', () => {
       expect(await done).toBe(true);
       expect(finishedAt - start).toBeGreaterThanOrEqual(1_200);
       expect(backend.writes).toEqual(['C-c']);
+    });
+
+    it('sends the Ctrl-C byte on a backend without named keys', async () => {
+      const backend = new ComposerBackend(box('[用户请求]'));
+      Object.assign(backend, { sendSpecialKeys: undefined });
+      backend.onWrite = data => { if (data === '\x03') backend.screen = box(); };
+      const done = discardClaudeDraft(backend, prompt, idle);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await done).toBe(true);
+      expect(backend.writes).toEqual(['\x03']);
     });
 
     it('leaves the terminal alone when Claude is busy or the draft is not ours', async () => {
