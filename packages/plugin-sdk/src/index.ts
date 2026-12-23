@@ -358,7 +358,11 @@ export interface FollowupSignal {
   conclusion?: string;
 }
 /** 宿主要写入的内容；只有新增和修改，没有删除。requestedBy 是点了按钮的人，由宿主核实。 */
-export type FollowupChange = { requestedBy: FollowupPerson } & (
+export type FollowupChange = {
+  requestedBy: FollowupPerson;
+  /** 点的人要自己负责（认领）：负责人写不进去时按失败处理，不要新增或修改。 */
+  ownerRequired?: true;
+} & (
   /** dedupeKey 对同一次点击保持不变，外部系统支持时用来防止重复新增。 */
   | { kind: 'create'; dedupeKey: string; title: string; description: string; owner?: FollowupPerson; dueDate?: string; priority?: string; signalKey?: string }
   /** expectedVersion 是刚刚重新读到的版本；note 要追加到说明或评论里，不要覆盖原有内容。 */
@@ -396,10 +400,12 @@ export interface FollowupProvider {
   write?: {
     /** 同一个插件里声明了 operations 的凭据提供方 id；它的 resolveCommand 要能解析下面给出的命令。 */
     credentialProvider: string;
-    /** 每个参数一项，第一项是命令名，和 Agent 自己写的命令同一格式。 */
+    /** 每个参数一项，第一项是命令名，和 Agent 自己写的命令同一格式。能提前看出配置不全时在这里抛错（可带 `userMessage`），宿主就不会执行。 */
     command(change: FollowupChange, binding: PluginBindingContext): string[];
     /** 从新增命令的标准输出里取出新待办的编号。 */
     created(output: string): { id: string; url?: string } | undefined;
+    /** 可选：标题写进外部系统之后的样子。写入时会改动某些字符的来源要实现，否则宿主认不出已经有同样的一条。 */
+    title?(title: string): string;
     /** 可选：从命令结果里取出要给点按钮的人看的一句话：没写成的原因，或写成了但哪些内容没写上。不要带凭据。 */
     notice?(result: { exitCode: number; stdout: string; stderr: string }): string | undefined;
     /** 外部系统有专门的「提出人」字段、且 command 会填写时给 true；否则宿主把提出人写进说明文字。 */

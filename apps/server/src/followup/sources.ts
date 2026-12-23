@@ -1,6 +1,6 @@
 // 待办来源：没接外部系统时用本群的「跟进事项」，其余来自插件。读取在这里核对格式和时限；
 // 外部系统的写入只经凭据服务执行，这里不直接写。
-import { localFollowupSource, RuntimeError, type CollaborationFollowup, type CollaborationRepository, type CollaborationScope, type CredentialRequester, type FollowupChange, type FollowupItem, type FollowupSourceOption, type PluginBinding } from '@dutydeck/shared';
+import { localFollowupSource, RuntimeError, type CollaborationFollowup, type CollaborationRepository, type CollaborationScope, type CredentialRequester, type FollowupChange, type FollowupItem, type FollowupSourceOption, type PluginBinding, type PluginBindingContext } from '@dutydeck/shared';
 import { jsonSha256 } from '../platform/hash.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { RegisteredFollowupProvider } from '../plugins/followup-providers.js';
@@ -29,6 +29,12 @@ export interface FollowupSource {
   /** 读写的是哪份数据：绑定编号加上影响读写的配置。配置有误、算不出来时没有。 */
   target?: string;
   recordsRequester: boolean;
+  /** 写入可能要用点按钮的人自己的授权：没授权时先私信本人，授权后要再点一次。 */
+  personal?: boolean;
+  /** 标题写进来源之后的样子，比较是不是同一件事时用。 */
+  storedTitle?(title: string): string;
+  /** 不用读来源就能发现的配置问题在这里抛出。 */
+  check?(change: FollowupChange): Promise<void>;
   read(now: number, window: { signalDays: number; closedDays: number }): Promise<FollowupSourceData>;
   get(id: string, now: number): Promise<FollowupItem | undefined>;
   write(change: FollowupChange, writer: FollowupWriter): Promise<FollowupWriteResult>;
@@ -112,10 +118,28 @@ export class FollowupSources {
   private plugin(entry: RegisteredFollowupProvider, scope: CollaborationScope): FollowupSource {
     const { provider } = entry, target = { botAppId: scope.appId, chatId: scope.chatId };
     const name = provider.displayName;
+    const selected = this.options.host!.bindings.select(entry.plugin, target), policy = provider.write && selected?.credentials?.[provider.write.credentialProvider];
+    const expected = this.target(entry, selected);
+    const unchanged = (context: PluginBindingContext) => { const now = this.options.host!.bindings.select(entry.plugin, target); return now?.id === context.bindingId && now.revision === context.revision ? now : undefined; };
+    /** 交给插件的这份配置，必须就是算出 target 的那一份：等待期间换了表再换回来，也不会把另一张表的内容当成这张的。 */
     const binding = async () => {
-      const current = await this.options.host!.resolveBinding(entry.plugin, target).catch(() => undefined);
-      if (!current) throw new RuntimeError('FOLLOWUP_SOURCE_DISABLED', `「${name}」在本群没有启用，或配置不完整。`, 409);
-      return current;
+      const context = await this.options.host!.resolveBinding(entry.plugin, target).catch(() => undefined);
+      if (!context) throw new RuntimeError('FOLLOWUP_SOURCE_DISABLED', `「${name}」在本群没有启用，或配置不完整。`, 409);
+      const used = unchanged(context);
+      if (!used || this.target(entry, used) !== expected) throw new RuntimeError('FOLLOWUP_SOURCE_CHANGED', `「${name}」的配置刚刚改过。`, 409);
+      return context;
+    };
+    const build = async (change: FollowupChange) => {
+      if (!provider.write || !policy) throw new RuntimeError('FOLLOWUP_READ_ONLY', `「${name}」没有开放写入，请到原系统处理。`, 409);
+      const context = await binding();
+      try {
+        const command = provider.write.command(change, context);
+        if (!Array.isArray(command) || !command.length || command.some(part => typeof part !== 'string')) throw new Error();
+        return { context, command, write: provider.write };
+      } catch (error) {
+        const reason = typeof (error as { userMessage?: unknown })?.userMessage === 'string' ? shown((error as { userMessage: string }).userMessage) : '';
+        throw new RuntimeError('FOLLOWUP_CHANGE_UNSUPPORTED', reason ? `「${name}」不能写入：${reason}` : `「${name}」不支持这样修改。`, 409);
+      }
     };
     const checked = <T>(parse: () => T): T => {
       try { return parse(); } catch {
@@ -123,9 +147,10 @@ export class FollowupSources {
         throw new RuntimeError('FOLLOWUP_SOURCE_INVALID', `「${name}」返回的数据格式不对，这次读取作废，没有据此提醒任何人。`, 502);
       }
     };
-    const selected = this.options.host!.bindings.select(entry.plugin, target), policy = provider.write && selected?.credentials?.[provider.write.credentialProvider];
     return {
-      target: this.target(entry, selected),
+      target: expected, personal: Object.values(policy?.operations ?? {}).includes('requester'),
+      ...(provider.write?.title ? { storedTitle: (title: string) => { try { return String(provider.write!.title!(title)); } catch { return title; } } } : {}),
+      check: async change => { await build(change); },
       option: { id: entry.id, name, writable: Boolean(policy), signals: Boolean(provider.signals),
         ...(policy ? {} : { note: provider.write ? '管理员还没有写明写入用谁的身份，目前只提醒，不能在卡片上直接修改。' : '这个来源只能读取，不能在卡片上直接修改。' }) },
       recordsRequester: provider.write?.recordsRequester === true,
@@ -140,13 +165,13 @@ export class FollowupSources {
         return item ? checked(() => { const parsed = parseSourceItem(item, now); if (parsed.id !== id) throw new Error(); return parsed; }) : undefined;
       },
       write: async (change, writer) => {
-        const { write } = provider;
-        if (!write || !policy) throw new RuntimeError('FOLLOWUP_READ_ONLY', `「${name}」没有开放写入，请到原系统处理。`, 409);
-        const context = await binding();
-        let command: string[];
-        try { command = write.command(change, context); if (!Array.isArray(command) || !command.length || command.some(part => typeof part !== 'string')) throw new Error(); }
-        catch { throw new RuntimeError('FOLLOWUP_CHANGE_UNSUPPORTED', `「${name}」不支持这样修改，没有写入。`, 409); }
-        const result = await this.options.credentials.runForOperator({ provider: `${entry.plugin}/${write.credentialProvider}`, command, bindingChatId: scope.chatId, ...writer });
+        const { context, command, write } = await build(change);
+        const result = await this.options.credentials.runForOperator({ provider: `${entry.plugin}/${write.credentialProvider}`, command, bindingChatId: scope.chatId, ...writer,
+          assertCurrent: async () => {
+            await writer.assertCurrent();
+            // 上面的核对要问飞书，可能等了一会儿；写入身份和目标以这一刻的配置为准。
+            if (!unchanged(context)) throw new RuntimeError('FOLLOWUP_CHANGED', `「${name}」的配置刚刚改过，没有写入。`, 409);
+          } });
         let notice = '';
         try { notice = shown(write.notice?.(result) ?? ''); } catch { /* 没有说明时用下面的固定文字 */ }
         if (result.timedOut) throw new FollowupUnknownResult(notice || unknownResult);

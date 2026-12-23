@@ -41,7 +41,7 @@ async function harness(bot: Record<string, unknown> = {}) {
     boundary: (turn, presented) => credentialBoundary({ roleBoundaries, sessions: repos.sessions, execution: repos.execution, riskRequest }, turn, presented) });
   const sources = new FollowupSources({ host, credentials, collaboration: repos.collaboration, log });
   const cards = new Map<string, FollowupCard & { messageId: string }>(), clock = { now: new Date().setHours(10, 1, 0, 0) }; // 每周汇总在周一 10:00
-  const channel: FollowupChannel = { apps: async () => [scope.appId], gate: async () => ({ state: 'ok' }), quietUntil: async () => undefined, authorized: async () => true, internal: async () => true, chatName: async () => '值班群', personName: async () => 'Alice',
+  const channel: FollowupChannel = { apps: async () => [scope.appId], gate: async () => ({ state: 'ok' }), quietUntil: async () => undefined, authorized: async () => true, open: async () => true, internal: async () => true, chatName: async () => '值班群', personName: async () => 'Alice',
     send: async card => { const sent = { ...structuredClone(card), messageId: `om_${cards.size + 1}` }; cards.set(card.id, sent); return sent; }, update: async card => { cards.set(card.id, { ...structuredClone(card), messageId: cards.get(card.id)!.messageId }); }, text: async () => undefined };
   const patrols = new FollowupPatrols({ store: new FollowupStore(repos.config), sources, channel, log, now: () => clock.now, replyWithinMs: 10_000 });
   const click = async (card: FollowupCard, action: string, by: string, entry?: string) => {

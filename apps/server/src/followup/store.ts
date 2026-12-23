@@ -9,6 +9,8 @@ const scoped = (kind: string, scope: CollaborationScope) => `${prefix}${scope.ap
 
 export interface FollowupTrack {
   key: string; url?: string;
+  /** 这条提醒属于哪份数据；换了表之后，同样的编号不是同一件事。 */
+  target?: string;
   /** 上次提醒时看到的版本和状态；变了说明有人处理过，从头开始算。 */
   version?: string; status?: string;
   remindedAt?: string;
@@ -23,6 +25,8 @@ export interface FollowupEntry {
   /** 为什么提醒，每行一句。 */
   reasons: string[];
   itemId?: string; version?: string; signalKey?: string;
+  /** 发卡时负责人在来源里的编号；换了人之后，不能只凭重名认成同一个人。 */
+  ownerId?: string;
   missing: FollowupMissing[];
   dueDate?: string;
   suggested: { dueDate?: string; priority?: string };
@@ -52,7 +56,9 @@ export interface FollowupCard {
   tracked?: boolean;
   /** 预览卡：已经点过开始。 */
   started?: boolean;
-  /** 收尾卡：这张卡问到的事项；没能送达时据此撤销「已经问过」。 */
+  /** 整张卡的说明：点了之后没能执行的原因。 */
+  notice?: string;
+  /** 收尾卡：这张卡问到的事项，和 entries 一一对应。 */
   asked?: string[];
   createdAt: string;
 }
@@ -79,6 +85,8 @@ export interface FollowupPatrol {
   failureNoticed?: boolean;
   previewPrint?: string; groupPrint?: string; groupSentAt?: string;
   lastRun?: FollowupRunSummary;
+  /** 别的群提交、没有顺利写进来的后续。原因不告诉对方，只给本群的管理员看。 */
+  submissions?: Array<{ at: string; title: string; by: string; reason: string }>;
 }
 
 const parse = <T>(raw: string | undefined): T | undefined => raw ? JSON.parse(raw) as T : undefined;
@@ -102,19 +110,20 @@ export class FollowupStore {
   async patrols(appId: string) { return (await this.rows<FollowupPatrol>(`${prefix}${appId}.patrol.`)).map(row => row.value); }
   changePatrol(scope: CollaborationScope, change: (current: FollowupPatrol | undefined) => FollowupPatrol | undefined) { return this.change(scoped('patrol', scope), change); }
 
-  private trackKey(scope: CollaborationScope, key: string) { return `${scoped('track', scope)}.${jsonSha256(key).slice(0, 40)}`; }
-  async tracks(scope: CollaborationScope) { return new Map((await this.rows<FollowupTrack>(`${scoped('track', scope)}.`)).map(row => [row.value.key, row.value])); }
-  setTrack(scope: CollaborationScope, track: FollowupTrack) { return this.config.set(this.trackKey(scope, track.key), JSON.stringify(track)); }
-  async removeTrack(scope: CollaborationScope, key: string) {
-    const id = this.trackKey(scope, key), raw = await this.config.get(id);
-    if (raw) await this.config.remove?.(id, raw);
+  private trackKey(scope: CollaborationScope, target: string | undefined, key: string) { return `${scoped('track', scope)}.${jsonSha256([target ?? null, key]).slice(0, 40)}`; }
+  /** 提醒次数和「别再提醒」只对记下时的那份数据有效。 */
+  async tracks(scope: CollaborationScope, target: string | undefined) { return new Map((await this.rows<FollowupTrack>(`${scoped('track', scope)}.`)).filter(row => row.value.target === target).map(row => [row.value.key, row.value])); }
+  setTrack(scope: CollaborationScope, target: string | undefined, track: Omit<FollowupTrack, 'target'>) { return this.config.set(this.trackKey(scope, target, track.key), JSON.stringify({ ...track, target })); }
+  /** 给了 seen 时，只删没有再变过的那条：等待期间可能有人刚点了「别再提醒」。 */
+  async removeTrack(scope: CollaborationScope, target: string | undefined, key: string, seen?: FollowupTrack) {
+    const id = this.trackKey(scope, target, key), raw = await this.config.get(id);
+    if (raw && (!seen || raw === JSON.stringify(seen))) await this.config.remove?.(id, raw);
   }
+  /** 清掉旧数据留下的提醒记录；它们已经不起作用，中途退出也没关系。 */
+  async dropOldTracks(scope: CollaborationScope, target: string | undefined) { for (const row of await this.rows<FollowupTrack>(`${scoped('track', scope)}.`)) if (row.value.target !== target) await this.config.remove?.(row.key, row.raw); }
 
-  /** 换了来源或换了表：旧数据的提醒次数和「别再提醒」不能算到新数据上。 */
-  async forgetTracks(scope: CollaborationScope) { for (const row of await this.rows(`${scoped('track', scope)}.`)) await this.config.remove?.(row.key, row.raw); }
-
-  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。只对记下时的那份数据有效：换了表之后编号可能相同。 */
-  async links(scope: CollaborationScope, target: string | undefined) { return new Map((await this.rows<{ signalKey: string; itemId: string; target?: string }>(`${scoped('link', scope)}.`)).filter(row => row.value.target === target).map(row => [row.value.signalKey, row.value.itemId])); }
+  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。只对记下时的那份数据有效：换了表之后编号可能相同；几个群用同一份数据时互相认得。 */
+  async links(appId: string, target: string | undefined) { return (await this.rows<{ signalKey: string; itemId: string; target?: string }>(`${prefix}${appId}.link.`)).filter(row => row.value.target === target).map(({ value }) => [value.signalKey, value.itemId] as const); }
   link(scope: CollaborationScope, signalKey: string, itemId: string, target: string | undefined) { return this.config.set(`${scoped('link', scope)}.${jsonSha256([target ?? null, signalKey]).slice(0, 40)}`, JSON.stringify({ signalKey, itemId, target })); }
 
   private cardKey(appId: string, id: string) { return `${prefix}${appId}.card.${id}`; }
@@ -126,14 +135,13 @@ export class FollowupStore {
     return this.change<FollowupCard>(this.cardKey(appId, id), current => current && change(current));
   }
 
-  private askedKey(scope: CollaborationScope, id: string) { return `${prefix}${scope.appId}.asked.${id}`; }
-  /** 同一话题里同一件事只问一次。记下由哪张卡来问：那张卡没有存下来（中途退出），就不算问过。 */
-  async asked(scope: CollaborationScope, id: string) {
-    const record = parse<{ card?: string }>(await this.config.get(this.askedKey(scope, id)));
-    return Boolean(record && (!record.card || await this.card(scope.appId, record.card)));
+  private askedKey(appId: string, id: string) { return `${prefix}${appId}.asked.${id}`; }
+  /** 这件事上次是由哪张卡问的；那张卡没有存下来（中途退出）时没有。 */
+  async askedCard(appId: string, id: string) {
+    const record = parse<{ card?: string }>(await this.config.get(this.askedKey(appId, id)));
+    return record?.card ? this.card(appId, record.card) : undefined;
   }
-  ask(scope: CollaborationScope, id: string, at: string, card: string) { return this.config.set(this.askedKey(scope, id), JSON.stringify({ at, card })); }
-  async unask(scope: CollaborationScope, id: string) { const raw = await this.config.get(this.askedKey(scope, id)); if (raw) await this.config.remove?.(this.askedKey(scope, id), raw); }
+  ask(appId: string, id: string, at: string, card: string) { return this.config.set(this.askedKey(appId, id), JSON.stringify({ at, card })); }
 
   async prune(appId: string, before: string) {
     const [cards, asked] = await Promise.all([this.rows<FollowupCard>(`${prefix}${appId}.card.`), this.rows<{ at: string }>(`${prefix}${appId}.asked.`)]);

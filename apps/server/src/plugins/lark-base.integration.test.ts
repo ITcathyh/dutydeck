@@ -65,12 +65,20 @@ it('认领时负责人填不上，卡片能看到原因；新增时没写上的�
   const { fake, source, bind } = await setup(), now = Date.now(), target = source().target;
   await fake.change(state => { delete (state.people.Alice as Record<string, unknown>).owner; state.tables[resource]!.records.recFree1 = { fldTitle: '没人管的', fldStatus: ['待处理'] }; });
   const item = (await source().get('recFree1', now))!;
-  await expect(source().write({ kind: 'update', id: 'recFree1', expectedVersion: item.version!, owner: alice, note: '认领', requestedBy: alice }, writer)).rejects.toMatchObject({ code: 'FOLLOWUP_WRITE_FAILED', message: expect.stringMatching(/没能对应到「Alice」.*没有写入/) });
+  await expect(source().write({ kind: 'update', id: 'recFree1', expectedVersion: item.version!, owner: alice, ownerRequired: true, note: '认领', requestedBy: alice }, writer)).rejects.toMatchObject({ code: 'FOLLOWUP_WRITE_FAILED', message: expect.stringMatching(/没能对应到「Alice」.*没有写入/) });
   expect(await source().write({ kind: 'create', dedupeKey: 'k', title: '新的', description: '', owner: alice, requestedBy: alice }, writer)).toMatchObject({ id: expect.any(String), warning: '负责人没有写进字段，已写进说明。' });
   await fake.change(state => { state.ignore = ['截止日期']; });
   await expect(source().write({ kind: 'update', id: 'recFree1', expectedVersion: item.version!, dueDate: '2026-12-31', note: 'x', requestedBy: alice }, writer)).rejects.toMatchObject({ constructor: FollowupUnknownResult, message: expect.stringContaining('截止日期') });
   await bind({ config: { ...fake.config, table_url: 'https://example.invalid/base/other' } }); expect(source().target).toBe(target);
   await bind({ config: { ...fake.config, table_id: signalTable } }); expect(source().target).not.toBe(target);
+});
+
+it('说明字段没有配置时，不读表就能发现；比较标题用写进表格之后的样子', async () => {
+  const { fake, bind, source } = await setup(), create = { kind: 'create' as const, dedupeKey: 'k', title: '补监控 <at user_id=x>', description: '', requestedBy: alice };
+  const { id } = await source().write(create, writer); expect((await source().get(id!, Date.now()))!.title).toBe(source().storedTitle!(create.title)); await expect(source().check!(create)).resolves.toBeUndefined();
+  await bind({ config: { ...fake.config, description_field: undefined } }); const before = (await fake.calls()).length;
+  for (const work of [() => source().check!(create), () => source().write(create, writer)]) await expect(work()).rejects.toMatchObject({ code: 'FOLLOWUP_CHANGE_UNSUPPORTED', message: expect.stringContaining('description_field') });
+  expect(await fake.calls()).toHaveLength(before);
 });
 
 it('检查命令要读信号表时，信号表也要在代写范围里', async () => {

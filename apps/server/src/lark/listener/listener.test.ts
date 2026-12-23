@@ -3009,7 +3009,8 @@ describe('Lark long connection listener 欢迎语', () => {
         } };
         await handlers['card.action.trigger']!(event);
         await handlers['card.action.trigger']!(event);
-        expect(handleAction).toHaveBeenLastCalledWith({ ...value, ...(form ? { form_value: form } : {}) }, 'ou_real', { messageId: 'om_card', chatId: 'oc_real' });
+        expect(handleAction).toHaveBeenLastCalledWith({ ...value, ...(form ? { form_value: form } : {}) }, 'ou_real', { receivedAt: expect.any(Number), messageId: 'om_card', chatId: 'oc_real' });
+        const { receivedAt } = handleAction.mock.lastCall![2]!; expect(Date.now() - receivedAt!).toBeLessThan(60_000); expect(receivedAt!).toBeLessThanOrEqual(Date.now());
       }
       expect(handleAction).toHaveBeenCalledTimes(4);
       await handlers['card.action.trigger']!({ event_id: 'behavior', operator: { open_id: 'ou_real' }, action: { behaviors: [{ value: JSON.stringify({ action: 'cancel', task_id: 'om_behavior' }) }] } });

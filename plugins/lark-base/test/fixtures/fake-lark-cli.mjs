@@ -62,8 +62,12 @@ if (command === '+record-list' || command === '+record-get') {
   writeFileSync(output.replace('.ndjson', '.manifest.json'), '{}');
   // 模拟别人在这个应用读完一条记录之后马上改了它。
   if (command === '+record-get' && state.editAfterGet?.app === app) { Object.assign(table.records[state.editAfterGet.record], state.editAfterGet.fields); delete state.editAfterGet; save(); }
+  const columns = Object.fromEntries(shown.map(({ id, name, type }) => [name, { field_id: id, field_type: type }]));
+  // 模拟别人在这个应用读完一条记录之后马上改了字段名；hideColumn 模拟返回里没有这一列的信息。
+  if (command === '+record-get' && state.renameAfterGet?.app === app) { table.fields.find(item => item.id === state.renameAfterGet.field).name = state.renameAfterGet.name; delete state.renameAfterGet; save(); }
+  if (command === '+record-get' && state.hideColumn?.app === app) for (const [name, column] of Object.entries(columns)) if (column.field_id === state.hideColumn.field) delete columns[name];
   print({ manifest_version: 'v1', format: 'ndjson', base_token: flag('base-token'), table_id: flag('table-id'), timezone: 'Asia/Shanghai', records_count: rows.length, page_count: 1, has_more: more, ...(more ? { next_offset: offset + rows.length } : {}),
-    record_file: output, columns: Object.fromEntries(shown.map(({ id, name, type }) => [name, { field_id: id, field_type: type }])) });
+    record_file: output, columns });
 }
 if (command === '+record-upsert') {
   const text = flag('json'), body = JSON.parse(text.startsWith('@') ? readFileSync(text.slice(1), 'utf8') : text), id = flag('record-id') ?? `recNew${Object.keys(table.records).length + 1}`;

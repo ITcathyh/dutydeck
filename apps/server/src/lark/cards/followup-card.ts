@@ -45,5 +45,5 @@ export function followupCardInput(card: FollowupCard, compact = false): LarkCard
   const waiting = card.kind === 'preview' ? !card.started : card.entries.some(entry => entry.state === 'open');
   return { taskName: card.title, readOnly: true, retryable: false, state: waiting && card.kind !== 'group' ? 'running' : 'completed',
     statusLabel: card.kind === 'preview' ? card.started ? '已开始' : '只有你能看到' : card.kind === 'group' ? '每周汇总' : waiting ? '等你确认' : '已处理', ...(waiting && card.kind !== 'group' ? { awaitingHuman: true } : {}),
-    elements: [markdownElement('followup_lead', card.lead.join('\n\n')), ...entries, ...(tail.length ? [{ tag: 'hr', element_id: 'followup_tail_hr' }, markdownElement('followup_tail', tail.join('\n\n'))] : []), ...start] };
+    elements: [markdownElement('followup_lead', card.lead.join('\n\n')), ...entries, ...(card.notice ? [markdownElement('followup_notice', `<font color='orange'>${plainText(card.notice, 300)}</font>`)] : []), ...(tail.length ? [{ tag: 'hr', element_id: 'followup_tail_hr' }, markdownElement('followup_tail', tail.join('\n\n'))] : []), ...start] };
 }

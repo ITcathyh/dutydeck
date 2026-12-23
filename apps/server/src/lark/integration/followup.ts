@@ -58,6 +58,7 @@ export function createFollowupChannel(options: FollowupChannelOptions): Followup
     },
     quietUntil: async (appId, now) => larkQuietHoursEndAt((await readLarkConfig(repos.config, appId))?.notifyQuietHours, now),
     authorized,
+    open: async scope => !await externalDenied(await bot(scope.appId), scope.chatId),
     internal: async scope => (await groups.externalStatus(await bot(scope.appId), scope.chatId)).state === 'internal',
     topicMuted: async (scope, topicId) => Boolean(await readTopicMute(repos.config, scope.appId, scope.chatId, [topicId])),
     chatName: async scope => (await client(await bot(scope.appId)).getChatPreflightInfo(scope.chatId)).name,
