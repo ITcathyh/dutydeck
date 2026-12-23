@@ -53,6 +53,8 @@ export class IdleDetector {
   private readonly programStatusEvictedBusy = new Set<string>();
   private programStatusTimer: ReturnType<typeof setTimeout> | undefined;
   private programStatusLog?: (mode: 'osc7501' | 'screen', reason: string) => void;
+  /** Claude 2.1.357 opens a child record per background shell and never closes it; the transcript tracks those instead. */
+  private readonly trackedElsewhere?: (id: string) => boolean;
 
   enableProgramStatus(log: (mode: 'osc7501' | 'screen', reason: string) => void): void {
     this.programStatusEnabled = true;
@@ -146,8 +148,8 @@ export class IdleDetector {
 
   private hasBusyProgramStatus(): boolean {
     if (this.programStatusEvictedBusy.size) return true;
-    for (const record of this.programStatusRecords.values()) {
-      if (record.state === 'working' || record.state === 'blocked') return true;
+    for (const [id, record] of this.programStatusRecords) {
+      if (record.state === 'blocked' || record.state === 'working' && !(id && this.trackedElsewhere?.(id))) return true;
     }
     return false;
   }
@@ -203,7 +205,8 @@ export class IdleDetector {
   private readonly quiescenceMs: number;
   private readonly spinnerGuardMs: number;
 
-  constructor(patterns: IdlePatterns, timings: IdleTimings = {}) {
+  constructor(patterns: IdlePatterns, timings: IdleTimings = {}, trackedElsewhere?: (id: string) => boolean) {
+    this.trackedElsewhere = trackedElsewhere;
     this.quiescenceMs = timings.quiescenceMs ?? QUIESCENCE_MS;
     this.spinnerGuardMs = timings.spinnerGuardMs ?? SPINNER_GUARD_MS;
     this.completionPattern = patterns.completionPattern;

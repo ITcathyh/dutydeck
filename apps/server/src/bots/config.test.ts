@@ -1088,6 +1088,7 @@ describe('Agent name badge preference', () => {
 describe('boolean bot settings normalization', () => {
   it.each([
     { setting: 'busyTriage', appId: 'cli_busy', unrelatedPrompt: 'keep' },
+    { setting: 'steerOwnMessages', appId: 'cli_steer', unrelatedPrompt: 'keep' },
     { setting: 'botLoopGuard', appId: 'cli_loop', unrelatedPrompt: 'keep setting' }
   ] as const)('$setting normalizes to off by default, persists changes, and rejects non-boolean API input', async ({ setting, appId, unrelatedPrompt }) => {
     const repository = seedBots([{ appId, appSecret: 'secret', listening: false }]);

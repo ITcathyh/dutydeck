@@ -69,6 +69,7 @@ export const botSettingFields = {
   groupToolsEnabled: {label: '启用 Agent 群协作工具', step: 2, anchor: 'lark-switch-group-tools'},
   groupToolsAllowSend: {label: '允许 Agent 发消息与 @交接', step: 2, anchor: 'lark-switch-group-send', parent: 'groupToolsEnabled'},
   busyTriage: {label: '忙时先判断', step: 2, anchor: 'lark-switch-busy-triage'},
+  steerOwnMessages: {label: '执行中自己再发的话直接送进当前任务', step: 2, anchor: 'lark-switch-steer-own', keywords: '插话 补充 排队 steer'},
   botLoopGuard: {label: '机器人互聊门禁（默认关闭）', step: 2, anchor: 'lark-switch-bot-loop-guard'},
   memoryEnabled: {label: '启用会话记忆', step: 2, anchor: 'lark-switch-memory'},
   memoryAutoExtract: {label: '自动提取与整理', step: 2, anchor: 'lark-switch-memory-auto', parent: 'memoryEnabled'},

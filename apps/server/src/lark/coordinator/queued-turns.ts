@@ -23,7 +23,7 @@ import type { LarkCoordinatorDispatch } from './dispatch.js';
 /** 去掉首尾空白与标点：「先停一下！」「可以。」这类短句按字面判断，不看标点。 */
 const trimPunctuation = (text: string) => text.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '');
 /** 叫停类的话：排队卡把「中断当前这一轮，先做这条」排到最前。只调按钮顺序，不自动中断。 */
-const isStopRequest = (text: string) => /^(?:停|先停|停下|别做了|算了|不用了|stop)/i.test(trimPunctuation(text));
+export const isStopRequest = (text: string) => /^(?:停|先停|停下|别做了|算了|不用了|stop)/i.test(trimPunctuation(text));
 
 /** 排在这条前面的排队项数（runtime.getTasks 按收到顺序，与 /queue 编号同源）；列表里找不到这条时不作数。 */
 export const queuedAheadOf = (tasks: TaskRecord[], taskId?: string) => {

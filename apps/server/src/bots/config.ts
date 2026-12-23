@@ -486,6 +486,7 @@ async function saveLarkConfigUnlocked(repository: ConfigRepository | undefined, 
     throw new LarkServiceError('INVALID_LARK_CONFIG', '该表情已用于机器人的接单、完成、失败或验收回执，请选择其他表情。', 400);
   }
   if (input.busyTriage !== undefined && typeof input.busyTriage !== 'boolean') throw new LarkServiceError('INVALID_LARK_CONFIG', 'busyTriage 必须为布尔值。', 400);
+  if (input.steerOwnMessages !== undefined && typeof input.steerOwnMessages !== 'boolean') throw new LarkServiceError('INVALID_LARK_CONFIG', 'steerOwnMessages 必须为布尔值。', 400);
   if (input.botLoopGuard !== undefined && typeof input.botLoopGuard !== 'boolean') throw new LarkServiceError('INVALID_LARK_CONFIG', 'botLoopGuard 必须为布尔值。', 400);
   if (input.showAgentName !== undefined && typeof input.showAgentName !== 'boolean') throw new LarkServiceError('INVALID_LARK_CONFIG', 'showAgentName 必须为布尔值。', 400);
   if (input.welcomeEnabled !== undefined && typeof input.welcomeEnabled !== 'boolean') throw new LarkServiceError('INVALID_LARK_CONFIG', 'welcomeEnabled 必须为布尔值。', 400);

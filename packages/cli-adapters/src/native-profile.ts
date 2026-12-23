@@ -83,6 +83,16 @@ export interface TranscriptEventSource {
   /** Arm after flush(), before writing. Only a new authorized user record in
    * this session can confirm input; abort/stop never converts unknown into accepted. */
   waitForInput?(prompt: string, signal: AbortSignal): Promise<void>;
+  /** Follow one message typed while the bound turn runs. Arm after flush(), before writing. `queued`: Claude
+   * holds the exact text in its own queue; `joined`: it became part of this turn. Rejects only on abort/stop. */
+  trackSteering?(text: string, signal: AbortSignal): { readonly queued: boolean; readonly joined: Promise<void> };
+  /** Human input the CLI queued during this turn and has not used yet; it will still run after the turn's end marker. */
+  hasQueuedInput?(): boolean;
+  /** Queued or steered input started a new native turn that this turn now continues on. `steered` is its text when
+   * trackSteering() armed it, and undefined for input somebody typed in the terminal. */
+  onInputContinued?(cb: (steered?: string) => void): void;
+  /** Whether this native task id is a shell command the session runs in the background. */
+  isBackgroundShell?(id: string): boolean;
   /** Maintenance-only /compact evidence; never creates or completes a business turn. */
   compactionNativeSession?(): string | undefined;
   waitForCompaction?(observation: TranscriptCompactionObservation): Promise<'completed' | 'failed'>;

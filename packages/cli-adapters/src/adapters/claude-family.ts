@@ -78,6 +78,15 @@ const firstWriteSeen = new WeakSet<object>();
 /** 进程首次写入时，开头这几次写入落在 Ink 启动渲染期，间隔放长到 80ms；之后与平常一样 30ms。 */
 const FIRST_WRITE_SETTLE_WRITES = 8;
 
+/** 能完整显示这段草稿、不折行的终端大小。 */
+export function claudeDraftViewport(draft: string): { columns: number; rows: number } {
+  const lines = draft.split('\n');
+  // 非 ASCII 字符按两列算，是显示宽度的上限。
+  const columns = lines.reduce((max, line) => Math.max(max, line.length + (line.match(/[^\x00-\x7f]/g)?.length ?? 0) + 6), 0);
+  // The composer shows at most half of the screen's rows; anything above that scrolls out of the check.
+  return { columns, rows: lines.length * 2 + 20 };
+}
+
 /** Claude 家族的输入时序：分块键入 + soft-newline，最后一个 Enter 才提交。 */
 export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): Promise<void> {
   prompt = prompt.replace(/\r\n?/g, '\n');
@@ -94,11 +103,8 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
   if (/(?:\\|@\S*)$/.test(prompt.slice(-CLAUDE_INPUT_CHUNK_BYTES))) prompt += ' ';
   // Claude wraps at word boundaries and can hide the space at a visual line break.
   // Leave room for the full logical line and the native composer margins.
-  const lines = prompt.split('\n');
-  // 非 ASCII 字符按两列算，是显示宽度的上限。
-  const columns = lines.reduce((max, line) => Math.max(max, line.length + (line.match(/[^\x00-\x7f]/g)?.length ?? 0) + 6), 0);
-  // The composer shows at most half of the screen's rows; anything above that scrolls out of the check.
-  const expand = () => backend.beginExpandedInput?.(columns, lines.length * 2 + 20);
+  const { columns, rows } = claudeDraftViewport(prompt);
+  const expand = () => backend.beginExpandedInput?.(columns, rows);
   const restoreViewport = await expand();
   try {
     await writeClaudeFamilyInputBody(backend, prompt, expand);
@@ -240,11 +246,14 @@ const emptyComposerLine = (lines: string[], index: number) => lines[index] === '
  * 右侧可能并排「Not logged in · Run /login」「new task? /clear to save …」；粘贴后还可能出现瞬时的 paste again to expand。
  */
 const MODE_FOOTER_RE = /^(?:(?:⏵⏵|⏸) [a-z ]+ on\b|\? for shortcuts\b|paste again to expand\b)/;
+/** 模式栏下面可能再叠几行通知：更新成功或失败、用量快到上限（2.1.357）、刚删掉输入框内容后的找回提示。 */
+const BELOW_FOOTER_RE = /^(?:✔ .*|✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai\/claude-code|You've used \d+% of your .+ limit\b.*|Ctrl\+Y to paste deleted text)$/;
 export function claudeModeFooterIndex(lines: string[]): number {
   const last = lines.at(-1) ?? '';
   // 没有光标证据的画面只认已知页脚，包括替换模式栏的更新通知。
   if (/^• (?:updated to \d+\.\d+\.\d+|\d+ new features?) · \/changelog$/.test(last)) return lines.length - 1;
-  const footer = lines.length - (/^✔ /.test(last) || last === '✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code' ? 2 : 1);
+  let footer = lines.length - 1;
+  while (BELOW_FOOTER_RE.test(lines[footer] ?? '')) footer--;
   return MODE_FOOTER_RE.test(lines[footer] ?? '') ? footer : -1;
 }
 // The verified tmux cursor is at the end of the last input row. Anchor the
@@ -589,7 +598,7 @@ export function createClaudeFamilyAdapter(id: string): CliAdapter {
   let systemPrompt: ClaudeSystemPromptSupport | undefined;
   return {
     id,
-    capabilities: { resume: true, nativeInputReceipt: true, ...(id === 'claude-code' ? { programStatus: true } : {}) },
+    capabilities: { resume: true, nativeInputReceipt: true, ...(id === 'claude-code' ? { programStatus: true, midTurnInput: true } : {}) },
 
     async prepareLaunch(ctx: AdapterSessionContext, env: Record<string, string>): Promise<void> {
       // Only upstream Claude Code has verified onFailure and system-prompt

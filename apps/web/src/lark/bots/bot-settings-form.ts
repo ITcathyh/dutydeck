@@ -6,7 +6,7 @@ const agentFields = [
   'defaultAgentId', 'fallbackAgentId', 'fallbackModel', 'defaultModel', 'defaultReasoningEffort', 'preInjectPrompt',
   'replyPolishEnabled', 'replyPolishAgentId', 'replyPolishModel', 'reactionTriggerEmoji', 'listening',
   'groupToolsEnabled', 'groupToolsAllowSend', 'memoryEnabled', 'memoryAutoExtract', 'groupMemoryScope', 'claudeAutoMemory',
-  'memoryAgentId', 'memoryModel', 'decisionAgentId', 'decisionModel', 'busyTriage', 'botLoopGuard',
+  'memoryAgentId', 'memoryModel', 'decisionAgentId', 'decisionModel', 'busyTriage', 'steerOwnMessages', 'botLoopGuard',
   'responseAgentId', 'responseModel', 'riskControlMode'
 ] as const satisfies readonly BotSettingKey[];
 type AgentField = typeof agentFields[number];
@@ -26,6 +26,7 @@ export function draftFromBot(bot?: LarkBotConfig): SharedBotDraft {
     listening: bot?.listening ?? true,
     memoryEnabled: bot?.memoryEnabled ?? (bot?.defaultGroupParticipation === 'selective'),
     busyTriage: bot?.busyTriage === true,
+    steerOwnMessages: bot?.steerOwnMessages === true,
     botLoopGuard: bot?.botLoopGuard === true,
     replyPolishTimeoutSeconds: String((bot?.replyPolishTimeoutMs ?? fields.replyPolishTimeoutMs.displayDefault) / 1000)
   };

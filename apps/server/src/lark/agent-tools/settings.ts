@@ -8,7 +8,7 @@ import { parseLarkQuietHours } from '../../bots/notify-tier.js';
 export const agentSettingsRequestSchema = z.object({ pairs: z.array(z.string()).min(1), dryRun: z.boolean().optional() }).strict();
 
 export const agentSettingsKeys = ['defaultAgentId', 'defaultModel', 'defaultReasoningEffort', 'p2pMode', 'groupReplyMode',
-  'notifyQuietHours', 'notifyMentionAction', 'notifyMentionDone', 'busyTriage', 'botLoopGuard'] as const;
+  'notifyQuietHours', 'notifyMentionAction', 'notifyMentionDone', 'busyTriage', 'steerOwnMessages', 'botLoopGuard'] as const;
 const fields = Object.fromEntries(agentSettingsKeys.map(key => [key, botFields[key]]));
 
 export function parseAgentSettings(pairs: string[]): SaveLarkConfigInput {

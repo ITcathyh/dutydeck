@@ -128,6 +128,8 @@ export interface StoredLarkConfig {
   decisionAgentId?: string;
   decisionModel?: string;
   busyTriage?: boolean;
+  /** 执行中，本轮发起人自己再发的普通文字直接送进当前这一轮，默认关闭。 */
+  steerOwnMessages?: boolean;
   /** 防止机器人互相对话的回合门禁，默认关闭。 */
   botLoopGuard?: boolean;
   /** 群回复独立选型；缺省沿用 memory，再回落 default。 */
@@ -307,6 +309,7 @@ export interface PublicLarkConfig {
   decisionAgentId?: string;
   decisionModel?: string;
   busyTriage?: boolean;
+  steerOwnMessages?: boolean;
   botLoopGuard: boolean;
   responseAgentId?: string;
   responseModel?: string;

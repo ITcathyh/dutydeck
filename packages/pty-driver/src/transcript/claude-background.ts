@@ -381,6 +381,7 @@ export class ClaudeBackgroundTasks {
       ...(this.inputId ? { nativeInputId: this.inputId } : {}), ...(this.inputEnded ? { nativeInputEnded: true } : {}), tasks
     };
   }
+  isShell(id: string): boolean { return this.tasks.get(id)?.kind === 'shell'; }
   isNotificationContinuation(): boolean { return this.notification; }
   /** A monitor deadline alone cannot establish that its native process has stopped. */
   cleared(): boolean {

@@ -1431,6 +1431,18 @@ it('defaults busy triage off and saves the enabled bot setting', async () => {
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ busyTriage: true })));
 });
 
+it('defaults steering own messages off and saves the enabled bot setting', async () => {
+  const user = userEvent.setup();
+  stubStandardQueries();
+  const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue({ configured: true, bots: [{ ...mockBot, steerOwnMessages: true }], listeningDisabled: false });
+  renderWithClient(<BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents}/>);
+  const toggle = await screen.findByRole('checkbox', { name: '执行中自己再发的话直接送进当前任务' }) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  await user.click(toggle);
+  await user.click(screen.getByRole('button', { name: '保存配置' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ steerOwnMessages: true })));
+});
+
 
 it('saves and clears the fallback Agent and model with the bot draft revision', async () => {
   const user = userEvent.setup();

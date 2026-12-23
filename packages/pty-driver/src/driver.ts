@@ -8,11 +8,13 @@ import {
   RuntimeError,
   makeId,
   sameIdleCpuProof,
+  sleep,
   warnCaught,
   type DiagnosticLog,
   type AgentConfig,
   type PermissionMode,
   type DriverPermissionDecision,
+  type DriverSteeringOutcome,
   type AgentIdleTimeoutData,
   type AgentDriver,
   type DriverIdleCpuProof,
@@ -157,7 +159,15 @@ export class PtyCliDriver implements AgentDriver {
   /** The adapter can await between paste chunks and its final Enter. Every
    * write travels through this identity-bound guard so a detached driver
    * cannot leave a delayed submit key in a surviving tmux pane. */
-  private activeSubmission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean } | undefined;
+  private activeSubmission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean; steering?: true; submitAttempted?: boolean } | undefined;
+  /** A steered message from its first check until native evidence places it: the turn must not complete meanwhile. */
+  private steering: AbortController | undefined;
+  /** A stopped steered message is being taken out of the composer; the next prompt needs it empty. */
+  private withdrawingInput = false;
+  private queuedInputTimer: ReturnType<typeof setTimeout> | undefined;
+  private queuedInputExpired = false;
+  /** 只有原生记录能证明插话去向的适配器才有。 */
+  steer?: AgentDriver['steer'];
   /** Maintenance is deliberately not a business turn. Its object identity is
    * the ownership fence across async flushes, cancellation and reconnects. */
   private maintenanceActive: {
@@ -182,6 +192,14 @@ export class PtyCliDriver implements AgentDriver {
   private maintenanceExitResolve: (() => void) | undefined;
   private readonly maintenanceExit = new Promise<false>(resolve => { this.maintenanceExitResolve = () => resolve(false); });
   private maintenanceGeneration = 0;
+  private static readonly STEERING_ANSWER_MS = 25_000;
+  /** A message already in Claude's own queue needs no longer wait than this; the chat holds later messages back meanwhile. */
+  private static readonly STEERING_QUEUED_MS = 8_000;
+  /** Claude 在输入框重绘途中会短暂读不到完整输入框，一个字都没写之前可以重试这么久。 */
+  private static readonly STEERING_COMPOSER_MS = 3_000;
+  /** Claude dequeues within milliseconds of a turn's end; a message still queued this long after the turn went idle will not run. */
+  private static readonly QUEUED_INPUT_HOLD_MS = 5_000;
+  private static readonly HANDED_BACK_MS = 1_000;
   private static readonly MAINTENANCE_TIMEOUT_MS = 5 * 60_000;
   private static readonly MAINTENANCE_IDLE_GRACE_MS = 15_000;
   /** Cancellation invalidates the turn stamp after any in-flight metadata
@@ -274,6 +292,7 @@ export class PtyCliDriver implements AgentDriver {
     this.cliSessionId = opts.cliSessionId ?? opts.imported?.nativeSessionId;
     this.claudeResumeSource = this.profile?.extensions?.nativeSession ? opts.claudeResumeSource : undefined;
     this.optsNativeForkSessionId = opts.nativeForkSessionId;
+    if (this.adapter.capabilities.midTurnInput) this.steer = prompt => this.steerTurn(prompt);
     if (this.planGuardSupported) {
       this.requestPermission = request => this.requestHookPermission(request);
       this.resolvePermission = async (id, approved, reason) => this.resolveHookPermission(id, approved, reason);
@@ -683,6 +702,7 @@ export class PtyCliDriver implements AgentDriver {
       this.awaitingRecoveryTranscript = false;
       this.clearRenderedCompletion();
       this.clearProgramStatusDrain();
+      this.clearQueuedInputHold();
       this.clearBackgroundHold();
       this.transcript?.resetBackgroundWork?.();
       // An earlier turn's unreported error must not fail this one.
@@ -790,15 +810,172 @@ export class PtyCliDriver implements AgentDriver {
       if (this.activeSubmission === submission) this.activeSubmission = undefined;
     }
     // A CLI can paint its final screen before persisting the user receipt.
-    // Re-drive completion after releasing the submission hold, even if there
-    // are no more PTY bytes. All current-screen/busy guards still apply.
-    this.recoverProgramStatusFromTranscript();
-    this.checkRenderedCompletion();
-    if (this.idleDetector?.programStatusTerminal()) this.idleDetector.fireIdle();
+    this.redriveCompletion();
 
     // 与 AcpxAdapter 语义对齐：send() 等本轮结束（completed）才 resolve，
     // runtime 在 send resolve 后立即判定终态。driver 退出则 reject。
     return completion!;
+  }
+
+  /** Re-check completion after releasing a hold, even if there are no more PTY bytes. All current-screen/busy guards still apply. */
+  private redriveCompletion(): void {
+    this.recoverProgramStatusFromTranscript();
+    this.checkRenderedCompletion();
+    if (this.idleDetector?.programStatusTerminal()) this.idleDetector.fireIdle();
+  }
+
+  /** The running turn accepts more input: nothing on screen, in a hook or in this driver is waiting for a person or for another write. */
+  private acceptsSteering(): boolean {
+    return !this.stopped && this.turnActive && !this.interruptPending && !this.maintenanceActive && !this.maintenanceUnknown
+      && (this.turnInputConfirmed || this.transcript?.hasRecoveredInput?.() === true)
+      && this.terminalWrites === 0 && this.hookPermissions.size === 0 && this.humanWaits.size === 0 && !this.awaitingAnswer?.()
+      && !this.idleDetector?.programStatusBlock() && !this.screenWaitsForHuman();
+  }
+
+  /**
+   * 把一条消息键入正在执行的轮次。Claude 先放进自己的队列，再并入当前轮；当前轮刚好结束时它自己接着执行，
+   * 这时本轮延续到新的原生输入上（见 onInputContinued）。只有原生记录能证明送达：
+   * 一个字没写或已确认删掉的返回 promptRequired，写了却没有证据的按结果未知抛出，不重发。
+   */
+  private async steerTurn(prompt: string): Promise<DriverSteeringOutcome> {
+    const transcript = this.transcript;
+    if (!transcript?.trackSteering) return 'unsupported';
+    let text = terminalSafePrompt(prompt);
+    if (this.steering || this.activeSubmission || !this.acceptsSteering()) return 'promptRequired';
+    try {
+      text = this.profile?.extensions?.cleanPrompt?.(text, prompt) ?? text;
+      const secretActive = this.secretGuardRequired();
+      if (this.planGuardActive || secretActive) this.assertGuardWiring(secretActive);
+    } catch (error) { this.warnCaught('steer.precheck', error); return 'promptRequired'; }
+    // Claude runs these as a command or a shell line; they are never read as a message.
+    if (/^\s*[/!]/.test(text)) return 'promptRequired';
+    this.noteInput();
+    const startedAt = Date.now(), controller = new AbortController(), backend = this.backend;
+    const submission: NonNullable<PtyCliDriver['activeSubmission']> = { receiptAbort: controller, businessInputStarted: true, steering: true };
+    this.steering = controller;
+    this.activeSubmission = submission;
+    let typed = '';
+    let tracked: ReturnType<NonNullable<TranscriptEventSource['trackSteering']>> | undefined;
+    try {
+      await transcript.flush();
+      tracked = transcript.trackSteering(text, controller.signal);
+      // best-effort: observe rejection until the wait below consumes it.
+      void tracked.joined.catch(() => {});
+      // A working CLI repaints all the time, so there is no quiet screen to wait for: every key is checked against the composer instead.
+      const { lastOutputAt: _, ...terminal } = this.submissionBackend(submission);
+      const write = terminal.sendText ?? terminal.write;
+      const target: PtyLike = { ...terminal, sendText: data => { typed += data; return write(data); },
+        sendSpecialKeys: (...keys) => { typed += '\n'; return terminal.sendSpecialKeys ? terminal.sendSpecialKeys(...keys) : terminal.write('\r'); } };
+      for (;;) {
+        try { await this.adapter.writeInput(target, text); break; }
+        catch (error) {
+          if (submission.cancelError || submission.terminalWriteAttempted || Date.now() - startedAt >= PtyCliDriver.STEERING_COMPOSER_MS) throw error;
+          await sleep(100);
+        }
+      }
+      this.recordPrompt(text, 'pty_input', undefined, 'steer');
+    } catch (error) {
+      this.warnCaught('steer.write', error);
+      const unsent = !submission.terminalWriteAttempted || !submission.submitAttempted && await this.eraseSteeringDraft(backend, typed);
+      this.endSteering(controller);
+      if (unsent) return 'promptRequired';
+      throw new DriverRecoveryError('插话写入终端后无法确认是否提交；结果未知，原轮继续执行，未自动重发', 'DRIVER_INPUT_UNCONFIRMED');
+    } finally { if (this.activeSubmission === submission) this.activeSubmission = undefined; }
+    // Typing a long message may use up the budget; its queue record still needs a moment to reach the disk.
+    const remaining = Math.max(2_000, startedAt + (this.timings.steeringAnswerMs ?? PtyCliDriver.STEERING_ANSWER_MS) - Date.now());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const within = (ms: number) => Promise.race([tracked.joined, new Promise<void>(resolve => { clearTimeout(timer); timer = setTimeout(resolve, ms); timer.unref(); })]);
+    try {
+      let joined = false;
+      void tracked.joined.then(() => { joined = true; }, () => {});
+      const settling = Math.min(remaining, PtyCliDriver.STEERING_QUEUED_MS);
+      await within(settling);
+      if (!joined && !tracked.queued) await within(remaining - settling);
+      // Once queued, Claude either merges the message into this turn or runs it next, and this turn follows it either way.
+      if (joined || tracked.queued) return 'injected';
+      throw new DriverRecoveryError('插话已写入终端，但 Claude 的会话记录里没有对应的接收记录；结果未知，原轮继续执行，未自动重发', 'DRIVER_INPUT_UNCONFIRMED');
+    } finally {
+      clearTimeout(timer);
+      this.endSteering(controller);
+    }
+  }
+
+  private endSteering(controller: AbortController): void {
+    if (this.steering !== controller) return;
+    this.steering = undefined;
+    if (!this.turnActive || this.stopped) return;
+    if (!this.completeInputError()) this.redriveCompletion();
+  }
+
+  /**
+   * 插话草稿留在输入框里会挡住后面的消息：只在输入框仍是自己的内容时逐行删掉，读到空输入框才算删净。
+   * appearMs：草稿可能过一会儿才出现（Claude 把刚停下的消息退回输入框），空输入框要保持这么久才算数。
+   */
+  private async eraseSteeringDraft(backend: SessionBackend, draft: string, appearMs = 0): Promise<boolean> {
+    const target = backend as SessionBackend & Partial<PtyLike>, extensions = this.profile?.extensions;
+    if (!extensions?.ownsDraft || !extensions.draftViewport) return false;
+    let restore: (() => Promise<void>) | undefined;
+    try {
+      const { columns, rows } = extensions.draftViewport(draft);
+      if (terminalScreens[target.kind].paneGeometry && target.getPaneSize) restore = await this.beginExpandedSubmissionInput(target, columns, rows);
+      let emptyUntil = Date.now() + appearMs;
+      const deadline = emptyUntil + 3_000 + draft.split('\n').length * 300;
+      while (Date.now() < deadline) {
+        if (this.stopped || this.backend !== backend || this.terminalWrites > 0) return false;
+        const screen = await this.readSubmissionScreen(target);
+        if (this.adapter.isIdleScreen?.(screen)) { if (Date.now() >= emptyUntil) return true; }
+        else if (await extensions.ownsDraft(screen, draft)) { emptyUntil = 0; await target.write('\x15'); }
+        await sleep(100);
+      }
+    } catch (error) { this.warnCaught('steer.eraseDraft', error); }
+    finally { await restore?.().catch(error => this.warnCaught('steer.restoreViewport', error)); }
+    return false;
+  }
+
+  /** Claude answered queued input with its own native turn: this turn now waits for that input's result, usage and end marker. */
+  private continueTurn(steered?: string): void {
+    if (!this.turnActive) return;
+    this.turnHasTranscriptResult = false;
+    this.awaitingTranscriptResult = false;
+    this.transcriptTerminalWaitAt = undefined;
+    this.lastProgressAt = Date.now();
+    this.clearRenderedCompletion(); this.clearProgramStatusRecovery(); this.clearProgramStatusDrain(); this.clearQueuedInputHold();
+    // An interrupt stops only the native turn it hits; Claude then runs its queue at once. The stop covers that input too.
+    if (this.interruptPending) void this.stopContinuedInput(steered).catch(error => this.warnCaught('continueTurn.interrupt', error));
+  }
+
+  /** Claude hands a message back to the composer when it is stopped before any answer. Withdraw our own; a person's text stays theirs. */
+  private async stopContinuedInput(steered: string | undefined): Promise<void> {
+    const backend = this.backend;
+    this.withdrawingInput = steered !== undefined;
+    try {
+      await backend.interrupt();
+      if (steered !== undefined) await this.eraseSteeringDraft(backend, steered, PtyCliDriver.HANDED_BACK_MS);
+    } finally {
+      this.withdrawingInput = false;
+      if (this.turnActive && !this.stopped) this.redriveCompletion();
+    }
+  }
+
+  /** The turn's end marker can precede the queued message Claude is about to run. */
+  private holdForQueuedInput(): boolean {
+    if (this.queuedInputExpired || !this.transcript?.hasQueuedInput?.()) return false;
+    if (!this.queuedInputTimer) {
+      this.queuedInputTimer = setTimeout(() => {
+        this.queuedInputTimer = undefined;
+        this.queuedInputExpired = true;
+        this.idleDetector?.reset();
+        this.idleDetector?.fireIdle();
+      }, PtyCliDriver.QUEUED_INPUT_HOLD_MS);
+      this.queuedInputTimer.unref();
+    }
+    return true;
+  }
+
+  private clearQueuedInputHold(): void {
+    if (this.queuedInputTimer) clearTimeout(this.queuedInputTimer);
+    this.queuedInputTimer = undefined;
+    this.queuedInputExpired = false;
   }
 
   async compact(): Promise<'completed' | 'failed' | 'unsupported' | 'cancelled'> {
@@ -1128,11 +1305,11 @@ export class PtyCliDriver implements AgentDriver {
     await Promise.race([maintenance.terminalInterrupt, this.maintenanceExit]);
   }
 
-  private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input', systemPrompt?: PromptAssemblyData['systemPrompt']) {
+  private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input', systemPrompt?: PromptAssemblyData['systemPrompt'], mode: PromptAssemblyData['mode'] = 'send') {
     const data: PromptAssemblyData = {
       state: 'prompt_assembly', version: 1, stage,
       source: stage === 'pty_routing' ? 'pty.session_context_and_marker' : 'pty.adapter_input',
-      mode: 'send', phase: 'written', chars: prompt.length, charUnit: 'utf16_code_units',
+      mode, phase: 'written', chars: prompt.length, charUnit: 'utf16_code_units',
       sha256: createHash('sha256').update(prompt, 'utf8').digest('hex'),
       ...(systemPrompt?.length ? { systemPrompt } : {})
     };
@@ -1310,7 +1487,8 @@ export class PtyCliDriver implements AgentDriver {
       await this.requestMaintenanceInterrupt(maintenance);
       return;
     }
-    this.cancelActiveSubmission(interruptError);
+    // A steered message Claude already took is stopped with the turn it belongs to, not abandoned here.
+    this.cancelActiveSubmission(interruptError, false);
     await this.submissionMetadata;
     if (this.superseded(backend, generation) || (this.turnReject && this.turnReject !== turn)) return;
     if (this.persistentBackend()) {
@@ -1851,7 +2029,7 @@ export class PtyCliDriver implements AgentDriver {
       staticBusyPattern: this.adapter.staticBusyPattern,
       staticBusyClearPattern: this.adapter.staticBusyClearPattern,
       readyPattern: this.adapter.readyPattern,
-    }, this.timings);
+    }, this.timings, id => this.transcript?.isBackgroundShell?.(id) === true);
     let completing = false, idleAgain = false;
     this.programStatusNativeTerminalSeen = undefined;
     this.programStatusBusyWatermark = undefined;
@@ -1902,6 +2080,12 @@ export class PtyCliDriver implements AgentDriver {
         await this.verifyPendingTranscriptLaunches();
         if (backend !== this.backend || this.stopped || !this.turnActive || this.turnResolve !== resolve) return;
         if (!this.idleDetector?.programStatusAllowsIdle()) return;
+        // A message can enter the turn while the checks above are awaiting.
+        if (this.steering || this.activeSubmission || this.withdrawingInput || this.holdForQueuedInput()) {
+          this.idleDetector.reset();
+          this.idleDetector.seedReadyEvidence();
+          return;
+        }
         // A fallback during flush retires the old OSC completion and its
         // screen exemptions. The fallback's screen timer owns the next check.
         if (source === 'program-status' && !this.idleDetector.programStatusTerminal()) return;
@@ -1952,6 +2136,7 @@ export class PtyCliDriver implements AgentDriver {
         }
         this.clearBackgroundHold();
         this.clearProgramStatusDrain();
+        this.clearQueuedInputHold();
         this.turnActive = false;
         this.clearTurnDeadline();
         // The runtime fails a turn whose last step is not text but has no
@@ -2190,6 +2375,7 @@ export class PtyCliDriver implements AgentDriver {
         // as model output. A newly read error must retry the same idle guard.
         this.retryIdleFromTranscript();
       });
+      this.transcript.onInputContinued?.(steered => { if (backend === this.backend && !this.stopped) this.continueTurn(steered); });
       this.transcript.start();
     }
   }
@@ -2246,7 +2432,7 @@ export class PtyCliDriver implements AgentDriver {
   }
 
   private completeInputError(): boolean {
-    if (!this.idleDetector?.programStatusAllowsIdle()) return false;
+    if (!this.idleDetector?.programStatusAllowsIdle() || this.steering || this.transcript?.hasQueuedInput?.()) return false;
     if (!this.turnActive || !(this.turnInputConfirmed || this.transcript?.hasRecoveredInput?.()) || this.interruptPending) return false;
     const error = this.transcript?.takeInputError?.();
     const cancelled = this.transcript?.takeInputCancellation?.() ?? false;
@@ -2398,6 +2584,7 @@ export class PtyCliDriver implements AgentDriver {
       this.rawTerminalTimer = undefined;
     }
     this.clearRenderedCompletion();
+    this.clearQueuedInputHold();
     this.clearBackgroundHold();
     this.clearGraceRetry();
   }
@@ -2642,7 +2829,7 @@ export class PtyCliDriver implements AgentDriver {
   /** Wrap the intentionally-small adapter PTY surface per submission. The
    * real Claude adapter awaits between its keyed chunks and Enter, so
    * checking only before writeInput is insufficient after daemon detach. */
-  private submissionBackend(submission: { cancelError?: Error; pending?: Promise<unknown>; writesSettled?: boolean; wiringGeneration?: number; composerWritten?: boolean; submitted?: boolean; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; terminalWrites?: number }, owner: 'turn' | 'maintenance' | 'maintenance-cleanup' = 'turn'): PtyLike {
+  private submissionBackend(submission: { cancelError?: Error; pending?: Promise<unknown>; writesSettled?: boolean; wiringGeneration?: number; composerWritten?: boolean; submitted?: boolean; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; terminalWrites?: number; steering?: true; submitAttempted?: boolean }, owner: 'turn' | 'maintenance' | 'maintenance-cleanup' = 'turn'): PtyLike {
     const target = this.backend as SessionBackend & Partial<PtyLike>;
     const check = () => {
       if (owner !== 'maintenance-cleanup' && submission.cancelError) throw submission.cancelError;
@@ -2680,10 +2867,13 @@ export class PtyCliDriver implements AgentDriver {
           // terminal. Only this point authorizes a later maintenance Ctrl-C.
           maintenance.terminalWriteAttempted = true;
         }
+        // The turn can end, or start waiting for a person, between two keys.
+        if (submission.steering && terminalInput && !this.acceptsSteering()) throw new Error('The running turn no longer accepts this steered message');
         if (owner === 'turn' && terminalInput && submission.businessInputStarted) {
           submission.terminalWriteAttempted = true;
           submission.terminalWrites = (submission.terminalWrites ?? 0) + 1;
         }
+        if (finalEnter) submission.submitAttempted = true;
         const result = await write();
         check();
         if (result === false) throw new DriverRecoveryError('PTY backend rejected input; original process preserved', 'DRIVER_RESULT_UNKNOWN');
@@ -2738,7 +2928,8 @@ export class PtyCliDriver implements AgentDriver {
     this.turnReject = null;
   }
 
-  private cancelActiveSubmission(error: Error): void {
+  private cancelActiveSubmission(error: Error, abandonSteering = true): void {
+    if (abandonSteering) this.steering?.abort(error);
     if (this.activeSubmission) {
       this.cancelSubmission(this.activeSubmission, error);
       this.activeSubmission = undefined;

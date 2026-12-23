@@ -40,7 +40,7 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     setDraft(current => ({ ...current, [key]: typeof value === 'function' ? (value as (current: Draft[K]) => Draft[K])(current[key]) : value })), []);
   // 机器人名称只读展示，不计入未保存改动。
   const { name, ...draftValues } = draft;
-  const { appId, appSecret, workspace, webBaseUrl, verificationCommand, notifyQuietHours, urgentThresholdSeconds, urgentMaxPerHourPerChat, pinAfterSeconds, pushIntervalMs, traceLimit, defaultAgentWeights, defaultModel, permissionMode, preInjectPrompt, decisionAgentId, decisionModel, responseAgentId, responseModel, groupMemoryScope, claudeAutoMemory, memoryAgentId, memoryModel, riskControlMode, highRiskPattern, webMobileReachable, structuredAskCards, compactTrace, showAgentName, groupCardMention, notifyMentionAction, notifyMentionDone, completionReactionOnly, silentProgress, urgentEnabled, pinLongTasks, peerBotsAllowed, listening, groupToolsEnabled, groupToolsAllowSend, busyTriage, botLoopGuard, memoryEnabled, memoryAutoExtract, workspaceAliasRows, restrictUsers, allowedUserNames, allowedBotNames, defaultAgentId, fallbackAgentId, defaultReasoningEffort, highRiskAllowedUserNames, fallbackModel, fullTrustConfirmed } = draftValues;
+  const { appId, appSecret, workspace, webBaseUrl, verificationCommand, notifyQuietHours, urgentThresholdSeconds, urgentMaxPerHourPerChat, pinAfterSeconds, pushIntervalMs, traceLimit, defaultAgentWeights, defaultModel, permissionMode, preInjectPrompt, decisionAgentId, decisionModel, responseAgentId, responseModel, groupMemoryScope, claudeAutoMemory, memoryAgentId, memoryModel, riskControlMode, highRiskPattern, webMobileReachable, structuredAskCards, compactTrace, showAgentName, groupCardMention, notifyMentionAction, notifyMentionDone, completionReactionOnly, silentProgress, urgentEnabled, pinLongTasks, peerBotsAllowed, listening, groupToolsEnabled, groupToolsAllowSend, busyTriage, steerOwnMessages, botLoopGuard, memoryEnabled, memoryAutoExtract, workspaceAliasRows, restrictUsers, allowedUserNames, allowedBotNames, defaultAgentId, fallbackAgentId, defaultReasoningEffort, highRiskAllowedUserNames, fallbackModel, fullTrustConfirmed } = draftValues;
   const destination = field && Object.hasOwn(botSettingFields, field) ? botSettingFields[field as BotSettingField] : undefined;
   const [hydratedVersion, setHydratedVersion] = useState(0);
   const [baseline, setBaseline] = useState<string>();
@@ -325,6 +325,7 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     groupToolsEnabled,
     groupToolsAllowSend,
     busyTriage,
+    steerOwnMessages,
     botLoopGuard,
     draftValues,
     setDraft,

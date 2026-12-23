@@ -22,13 +22,15 @@ export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvid
     resourceProtocol: 'local',
     retirement: options && createPtyRetirementControl(processProbe, session => options.herdrBackend(session.id)),
     capabilities(agent) {
+      const adapterId = agent?.adapterId ?? agent?.id;
       const remoteApproval = !!agent && supportsRemoteApproval({ ...agent, protocol: 'pty-cli' });
       return { persistentTerminal: true, permissionPosture: true, nativeFork: !!agent && supportsNativeFork(agent), remoteApproval,
-        launchSystemPrompt: Boolean(options?.systemPrompt && (agent?.adapterId ?? agent?.id) === 'claude-code'),
+        launchSystemPrompt: Boolean(options?.systemPrompt && adapterId === 'claude-code'),
         operations: ['compact', 'checkpoint', 'canRecoverTurn', 'recover', 'isIdle', 'quiescence', 'hasBackgroundWork', 'backgroundWorkCleared',
           'confirmTranscriptSource', 'idleCpuProof', 'beginIdleCpuRetirement', 'prepareForIdleRetirement',
           'prepareForDaemonShutdown', 'drainExitedOutput', 'canDiscardUnacquiredStart', 'isDetachedForShutdown', 'processIds', 'isStopped',
           'subscribeTranscriptSource', 'createTerminalStream', 'persistentTerminalIdentity', 'attachTerminal', 'systemPromptOutdated',
+          ...(adapterId === 'claude-code' ? ['steer'] as const : []),
           ...(remoteApproval ? ['requestPermission', 'resolvePermission', 'setPermissionMode'] as const : [])] };
     },
     create({ agent, session, context, onEvent, onExit, log, awaitingAnswer }) {

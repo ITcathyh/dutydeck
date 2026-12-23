@@ -243,6 +243,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "riskControlMode": "off",
   "showAgentName": false,
   "silentProgress": false,
+  "steerOwnMessages": false,
   "structuredAskCards": true,
   "traceLimit": 50,
   "urgentEnabled": false,

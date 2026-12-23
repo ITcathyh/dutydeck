@@ -4,7 +4,7 @@ import { secretGuardActive } from '@dutydeck/shared/secret-guard';
 import { matchingClaudeComposerBorders, PromptNotWrittenError } from '@dutydeck/shared';
 import { ClaudeSettings } from './claude-settings.js';
 import { claudeSafePrompt } from './claude-prompt.js';
-import { claudeModeFooterIndex, ownedClaudeComposer, ownedClaudeCompactMenu } from './claude-family.js';
+import { claudeDraftViewport, claudeModeFooterIndex, ownedClaudeComposer, ownedClaudeComposerWithWrap, ownedClaudeCompactMenu } from './claude-family.js';
 import { ClaudeNativeSessionResolver, claudeResumeFromObservation, hasPinnedSession } from './claude-native-session.js';
 
 /** Claude 终端子进程的默认环境，Agent env 里的同名值优先。
@@ -67,6 +67,8 @@ export const claudeExtensions: CliExtensions = {
     const cleaned = claudeInputExtensions.cleanPrompt(text, original).replace(/\t/g, '    ').replace(/(?<![^\S\n])[^\S\n]+\n/g, '\n');
     return original ? claudeInputExtensions.cleanPrompt(cleaned.trimEnd(), original) : cleaned;
   },
+  draftViewport: claudeDraftViewport,
+  ownsDraft: (screen, draft) => ownedClaudeComposerWithWrap(screen, draft, false),
   permissions: { secretGuardActive },
   compact: { statusBlocks, ownsComposer: ownedClaudeComposer, ownsMenu: ownedClaudeCompactMenu },
   nativeSession: {

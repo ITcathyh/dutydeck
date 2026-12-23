@@ -487,6 +487,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `memoryAgentId` | 跑记忆提取和整理的 Agent | 沿用 `defaultAgentId` |
 | `memoryModel` | 跑记忆提取和整理的模型 | 沿用 `defaultModel` |
 | `busyTriage` | 忙时先判断：执行中问进度由宿主直接回复，补充当前任务会尝试插话；关闭时照常排队 | `false` |
+| `steerOwnMessages` | 执行中自己再发的话直接送进当前任务：任务发起人再发的普通文字不经过模型判断，直接送进当前这一轮；送不进去时照常排队 | `false` |
 | `reactionTriggerEmoji` | 飞书触发表情类型，例如 `THUMBSUP`。留空关闭，不可使用机器人回执表情。 | 未设置 |
 | `botLoopGuard` | 机器人互聊门禁，防止机器人之间来回对话 | `false` |
 | `decisionAgentId` | 群里判断要不要接话的 Agent | 沿用 `memoryAgentId`，再回落 `defaultAgentId` |
@@ -601,7 +602,7 @@ dutydeck agent schedule transfer schedule_xxx --to group                        
 
 `--wait` 可选 `reply`、`session`、`task`、`ci`、`pr`、`lark-task`，与 `--every`、`--cron`、`--at` 互斥，必须带 `--max-wait`（如 `90m`、`8h`、`3d`）。加 `--repeat` 每次等到都触发，`--max-fires` 限制次数。本机 `dutydeck schedule create` 可用 `--input '{"wait":{"kind":"task_end","taskId":"task_xxx"}}'` 加 `--at` 设置同样的等待；`dutydeck schedule list/show` 的 JSON 带 `wait` 和 `ownership` 字段。
 
-`dutydeck agent --turn "$TURN" settings show` 只读查看机器人常用设置；`dutydeck agent --turn "$TURN" settings set defaultAgentId=codex notifyQuietHours=22:00-08:00` 先发确认卡，机器人管理员点确认才保存。用户可以直接说「以后默认用 codex」「晚上十点到早上八点别推送」，让 Agent 代办。可改的只有默认 Agent、模型、推理强度、私聊模式（`p2pMode`）、群回复模式（`groupReplyMode`）、免打扰（`notifyQuietHours`）、两档通知 @（`notifyMentionAction` / `notifyMentionDone`）、忙时判断（`busyTriage`）和机器人互聊门禁（`botLoopGuard`）；权限、白名单和凭据不开放。免打扰留空可清除。群回复选择「自动」（或设置 `groupReplyMode=auto`）会清除已保存的显式覆盖，恢复默认自动路由；更新时省略的字段保持原值。群有单独覆盖时，`show` 仍返回机器人默认值；群回复模式为 `null` 表示尚未显式设置，沿用旧路由。
+`dutydeck agent --turn "$TURN" settings show` 只读查看机器人常用设置；`dutydeck agent --turn "$TURN" settings set defaultAgentId=codex notifyQuietHours=22:00-08:00` 先发确认卡，机器人管理员点确认才保存。用户可以直接说「以后默认用 codex」「晚上十点到早上八点别推送」，让 Agent 代办。可改的只有默认 Agent、模型、推理强度、私聊模式（`p2pMode`）、群回复模式（`groupReplyMode`）、免打扰（`notifyQuietHours`）、两档通知 @（`notifyMentionAction` / `notifyMentionDone`）、忙时判断（`busyTriage`）、自己再发的话直接送进当前任务（`steerOwnMessages`）和机器人互聊门禁（`botLoopGuard`）；权限、白名单和凭据不开放。免打扰留空可清除。群回复选择「自动」（或设置 `groupReplyMode=auto`）会清除已保存的显式覆盖，恢复默认自动路由；更新时省略的字段保持原值。群有单独覆盖时，`show` 仍返回机器人默认值；群回复模式为 `null` 表示尚未显式设置，沿用旧路由。
 
 确认权限与管理机器人设置的入口一致：托管群需要机器人管理权限（`channel_bot.update`），只有高风险操作授权不能确认；私聊和未托管的群里，机器人设过[管理员](lark.md#bot-admins)就只有管理员能确认；一名管理员都没有时，需要明确的部署成员或邮箱名单，名单为空不能确认。结果卡上的「使用这个验证命令」同样只认管理员。确认卡绑定发卡时的配置版本；期间 Web 改过设置，旧卡会拒绝覆盖，需要重新提出变更。
 

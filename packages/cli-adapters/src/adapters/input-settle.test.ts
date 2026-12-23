@@ -662,9 +662,10 @@ describe('Claude composer ownership around the first terminal write', () => {
     expect(ownedClaudeComposer(updatedBox('first').replace('[model] │ workspace', 'Enter to confirm'), 'first')).toBe(false);
   });
 
-  it('continues a multiline write when the updater reports failure below the mode footer', async () => {
+  it.each(['✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code', "You've used 88% of your weekly limit · resets 8am (Etc/UTC)",
+    '✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code\n   Ctrl+Y to paste deleted text'])('continues a multiline write with a notice below the mode footer: %s', async text => {
     const backend = new ComposerBackend();
-    const notice = '\n   ✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai/claude-code';
+    const notice = `\n   ${text}`;
     let draft = '';
     backend.onWrite = data => {
       draft += data === 'Enter' ? '\n' : data;
@@ -672,7 +673,7 @@ describe('Claude composer ownership around the first terminal write', () => {
     };
     await finish(writeClaudeFamilyInput(backend, 'first\nsecond'));
     expect(backend.writes).toEqual(['first', '\\', 'Enter', 'second', 'Enter']);
-    expect(ownedClaudeComposer(box('first') + notice + ' Extra text', 'first')).toBe(false);
+    if (text.endsWith('claude-code')) expect(ownedClaudeComposer(box('first') + notice + ' Extra text', 'first')).toBe(false);
   });
 
   it('accepts the native non-breaking prompt separator without trimming the draft', async () => {

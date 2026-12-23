@@ -53,4 +53,6 @@ export interface PtyCliDriverTimings extends IdleTimings {
   /** Test-only bounds for maintenance observation and post-interrupt composer recovery. */
   maintenanceTimeoutMs?: number;
   maintenanceIdleGraceMs?: number;
+  /** When steer() answers from the evidence it has; below the runtime's own 30s acknowledgement deadline. */
+  steeringAnswerMs?: number;
 }
