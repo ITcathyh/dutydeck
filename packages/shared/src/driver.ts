@@ -67,6 +67,8 @@ export interface PromptAssemblyData {
   sources?: import('./index.js').PromptSourceDiagnostics;
   /** pty_input only: session-fixed blocks left out of the typed text because the live process received them as its system prompt. */
   systemPrompt?: Array<{ kind: string; chars: number; sha256: string }>;
+  /** pty_input only: host material attached by the CLI's prompt hook instead of being typed. sha256 covers the parts joined by newlines. */
+  hookContext?: { parts: number; chars: number; sha256: string };
 }
 
 export interface TranscriptCursor { path?: string; offset: number }
@@ -82,7 +84,7 @@ export class DriverRecoveryError extends Error {
   constructor(message: string, readonly code?: string) { super(message); this.name = 'DriverRecoveryError'; }
 }
 
-/** 驱动确认 prompt 一个字都还没写入就失败了（启动没就绪、停在目录信任页）：运行时按未提交结算为失败、可重试，不记结果未知。 */
+/** 驱动确认 prompt 没有交给 Agent 执行就失败了（启动没就绪、停在目录信任页，或写了一半已清空、被 CLI 的钩子拦下）：运行时按未提交结算为失败、可重试，不记结果未知。 */
 export const PROMPT_NOT_WRITTEN = 'PROMPT_NOT_WRITTEN';
 export class PromptNotWrittenError extends Error {
   readonly code = PROMPT_NOT_WRITTEN;
@@ -138,7 +140,8 @@ export function sameIdleCpuProof(a: DriverIdleCpuProof, b: DriverIdleCpuProof): 
     && a.inputRevision === b.inputRevision && a.nativeSessionId === b.nativeSessionId;
 }
 
-/** segments slice the same prompt; a driver may leave out fixed segments its live process already received at launch. */
+/** segments slice the same prompt; a driver may leave out fixed segments its live process already received at launch,
+ * and may deliver everything but the request segments through the CLI's own prompt hook. */
 export interface DriverSendOptions { segments?: import('./index.js').PromptSegment[] }
 
 export interface AgentDriver {

@@ -107,7 +107,7 @@ export function createSessionPrompt(sources: SessionPromptSources): PromptAssemb
     if (context?.promptDiagnostics?.fallbackReason && !result.diagnostics.fallbackReason) result.diagnostics.fallbackReason = context.promptDiagnostics.fallbackReason;
     // Only a prompt rendered exactly from its parts can be sliced; deduplicated or fallback prompts are typed whole.
     const segments: PromptSegment[] | undefined = result.prompt === renderPromptParts(parts) ? promptSegments(expand(parts)) : undefined;
-    return { ...result, ...(segments?.some(segment => segment.fixed) ? { segments } : {}) };
+    return { ...result, ...(segments && segments.length > 1 ? { segments } : {}) };
   };
 }
 

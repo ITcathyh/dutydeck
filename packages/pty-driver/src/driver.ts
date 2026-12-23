@@ -38,7 +38,8 @@ import { buildSessionMarker, resolveCliSessionId } from './session-id/index.js';
 import { realpathSync, statSync } from 'node:fs';
 import { claudeDataDir } from '@dutydeck/cli-adapters/paths';
 import { createHash, randomUUID } from 'node:crypto';
-import type { TerminalLaunchSettings, LaunchSystemPrompt, NativeSessionResolver } from '@dutydeck/cli-adapters';
+import { promptContextScriptFile } from '@dutydeck/cli-adapters/claude-terminal';
+import type { TerminalLaunchSettings, LaunchSystemPrompt, NativeSessionResolver, PromptHookOutcome, StagedPromptContext } from '@dutydeck/cli-adapters';
 export { claudeSafePrompt } from '@dutydeck/cli-adapters/claude-terminal';
 import { TranscriptSourceTracker, freezeTranscriptSource, verifyLaunchedTranscriptAsync } from './transcript-source.js';
 import type { PtyCliDriverOptions, PtyCliDriverTimings } from './driver-options.js';
@@ -46,8 +47,33 @@ import {
   DEFAULT_COLS, DEFAULT_ROWS, RAW_TERMINAL_THROTTLE_MS, isTurnOutputLine, maintenancePromptNotWritten, mergedEnv, omitDeliveredSegments,
   planPhaseDenyReason, renderSystemPrompt, screenText, sessionPermissionMode, sha256, terminalSafePrompt, type TurnEcho,
 } from './driver-helpers.js';
+import { planPromptContext } from './prompt-context.js';
 import { beginExpandedSubmissionInput, readSubmissionScreen, type SubmissionScreenHost } from './driver-submission.js';
 export type { PtyCliDriverOptions, PtyCliDriverTimings } from './driver-options.js';
+
+/** One send(): its writes, cancellation and what is known about the final Enter. */
+interface TurnSubmission {
+  cancelError?: Error;
+  pending?: Promise<unknown>;
+  receiptAbort?: AbortController;
+  businessInputStarted?: boolean;
+  terminalWriteAttempted?: boolean;
+  submitted?: boolean;
+  /** Set right before the final Enter leaves this process: from here on the prompt may be running. */
+  finalEnterIssued?: boolean;
+  /** Typed into the running turn instead of starting one. */
+  steering?: true;
+  /** Clearing our own draft reads the screen without cursor proof: an open completion menu hides the cursor. */
+  discarding?: boolean;
+  /** Last check before the final Enter; throwing keeps the prompt provably unsubmitted. */
+  beforeFinalEnter?: () => void;
+  terminalWrites?: number;
+  writeMs?: number;
+  checkMs?: number;
+}
+
+/** What is typed for one prompt, and the host material its hook attaches. */
+interface TurnInput { prompt: string; routingPrefix?: string; context?: string[] }
 
 /**
  * PtyCliDriver = cli-adapters + session-backends + idle-detector + transcript
@@ -159,7 +185,7 @@ export class PtyCliDriver implements AgentDriver {
   /** The adapter can await between paste chunks and its final Enter. Every
    * write travels through this identity-bound guard so a detached driver
    * cannot leave a delayed submit key in a surviving tmux pane. */
-  private activeSubmission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean; steering?: true; submitAttempted?: boolean } | undefined;
+  private activeSubmission: TurnSubmission | undefined;
   /** A steered message from its first check until native evidence places it: the turn must not complete meanwhile. */
   private steering: AbortController | undefined;
   /** A stopped steered message is being taken out of the composer; the next prompt needs it empty. */
@@ -168,6 +194,8 @@ export class PtyCliDriver implements AgentDriver {
   private queuedInputExpired = false;
   /** 只有原生记录能证明插话去向的适配器才有。 */
   steer?: AgentDriver['steer'];
+  /** 这个进程的提交钩子出过错：之后的消息都改为全部键入。 */
+  private promptContextFailed = false;
   /** Maintenance is deliberately not a business turn. Its object identity is
    * the ownership fence across async flushes, cancellation and reconnects. */
   private maintenanceActive: {
@@ -464,7 +492,7 @@ export class PtyCliDriver implements AgentDriver {
       reasoningEffort: this.agent.reasoningEffort,
       permissionMode: this.spawnPermissionMode,
       env: this.agent.env,
-      ...(this.planGuardSupported ? { planGuardCommand: this.claudeSettings?.planGuardCommand() } : {}),
+      ...(this.planGuardSupported ? { planGuardCommand: this.claudeSettings?.planGuardCommand(), promptContextCommands: this.claudeSettings?.promptContextCommands() } : {}),
     }), ...systemPrompt?.args ?? []]);
     this.started = true;
     const spawnEnv = this.spawnEnv();
@@ -627,37 +655,41 @@ export class PtyCliDriver implements AgentDriver {
     // 进程启动时已作为系统提示交付、内容没变的固定块不再键入；回执和记录都以实际键入的文本为准。
     const delivered = this.claudeSettings?.launchGuardWiring()?.systemPrompt;
     const typed = omitDeliveredSegments(prompt, options?.segments, delivered);
-    let finalPrompt = terminalSafePrompt(typed.text);
-    let routingPrefix: string | undefined;
     const isFirstPrompt = !this.firstPromptSent;
-    if (isFirstPrompt) {
-      // 首轮 prompt 前注入路由块：适配器有定制 injectSessionContext 时优先使用，
-      // 否则用默认 DUTYDECK_SHELL_HINTS 块——教 CLI 自己正跑在无人值守桥接会话里。
-      // 启动时已交付同样内容的路由块只留会话指纹。
-      let block = this.routingBlock();
-      if (block && delivered?.some(entry => entry.digest === sha256(block))) {
-        typed.omitted.unshift({ kind: 'dutydeck_routing', chars: block.length, sha256: sha256(block) });
-        block = '';
-      }
+    // 首轮 prompt 前注入路由块：适配器有定制 injectSessionContext 时优先使用，
+    // 否则用默认 DUTYDECK_SHELL_HINTS 块——教 CLI 自己正跑在无人值守桥接会话里。
+    // 启动时已交付同样内容的路由块只留会话指纹。
+    let routing = isFirstPrompt ? this.routingBlock() : '';
+    if (routing && delivered?.some(entry => entry.digest === sha256(routing))) {
+      typed.omitted.unshift({ kind: 'dutydeck_routing', chars: routing.length, sha256: sha256(routing) });
+      routing = '';
+    }
+    const clean = (text: string, original: string) => {
+      const safe = terminalSafePrompt(text);
+      return this.profile?.extensions?.cleanPrompt?.(safe, original) ?? safe;
+    };
+    const compose = (body: string, block: string): TurnInput => {
+      const prompt = clean(body, body);
+      if (!isFirstPrompt) return { prompt };
       // 会话指纹：CLI 会把提交的 prompt 文本落盘（claude jsonl / codex
       // history.jsonl / grok prompt_history.jsonl / opencode part 表），
       // 这个标记因此成为「dutydeck 会话 ↔ CLI 原生 session id」的反查锚点。
       // 必须在首轮就注入，resume 时才有东西可查。见 session-id/marker.ts。
       const marker = buildSessionMarker(this.sessionId);
-      const prefix = block ? `${block.replace(/\n$/, '')}\n${marker}` : marker;
-      routingPrefix = terminalSafePrompt(`${prefix}\n`);
-    }
-    const cleanPrompt = this.profile?.extensions?.cleanPrompt;
-    if (cleanPrompt) {
-      finalPrompt = cleanPrompt(finalPrompt, typed.text);
-      if (routingPrefix !== undefined) routingPrefix = cleanPrompt(routingPrefix, '');
-    }
-    if (routingPrefix !== undefined) finalPrompt = `${routingPrefix}${finalPrompt}`;
+      const routingPrefix = clean(`${block ? `${block.replace(/\n$/, '')}\n${marker}` : marker}\n`, '');
+      return { prompt: `${routingPrefix}${prompt}`, routingPrefix };
+    };
+    // 全部内容都键入的写法：没有提交钩子的旧进程、其他 CLI，以及钩子出错后的重发都用它。
+    const complete = compose(typed.text, routing);
+    const withContext = (): TurnInput | undefined => {
+      const plan = typed.segments && planPromptContext([...(routing ? [{ text: `${routing}\n\n` }] : []), ...typed.segments], text => clean(text, ''));
+      return plan && { ...compose(plan.body, ''), context: plan.parts };
+    };
     let rejectWrite!: (error: Error) => void;
     const writeCancelled = new Promise<never>((_, reject) => {
       this.turnWriteReject = rejectWrite = reject;
     });
-    const submission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean; terminalWrites?: number } = {};
+    const submission: TurnSubmission = {};
     this.activeSubmission = submission;
     const inputBackend = this.backend, generation = this.wiringGeneration;
     const check = () => {
@@ -668,6 +700,7 @@ export class PtyCliDriver implements AgentDriver {
     let rejectTurn: ((error: Error) => void) | undefined;
     let receiptPending = false;
     let receiptTimer: ReturnType<typeof setTimeout> | undefined;
+    let staged: StagedPromptContext | undefined;
     try {
       // Startup confirmation is outside a turn: a static confirmation menu
       // must never be mistaken for an idle, completed agent response.
@@ -691,7 +724,7 @@ export class PtyCliDriver implements AgentDriver {
       this.turnHasOutput = false;
       // 原生回执的 CLI 完成前必须等到转录结果，回显不会让它提前完成。
       this.turnEcho = this.adapter.capabilities.nativeInputReceipt ? undefined
-        : { seen: new Set(this.snapshot?.viewportText().split('\n').map(screenText)), prompt: screenText(finalPrompt) };
+        : { seen: new Set(this.snapshot?.viewportText().split('\n').map(screenText)), prompt: screenText(complete.prompt) };
       this.clearGraceRetry();
       this.turnHasTranscriptResult = false;
       this.turnInputConfirmed = false;
@@ -719,33 +752,72 @@ export class PtyCliDriver implements AgentDriver {
       // it never becomes an unhandled process-level rejection.
       // best-effort: observe rejection while the turn owns the completion result.
       void completion.catch(() => {});
-      let receipt: Promise<void> | undefined;
-      if (this.adapter.capabilities.nativeInputReceipt) {
-        const transcript = this.transcript;
-        if (!transcript?.waitForInput) throw new DriverRecoveryError('Native input receipt is unavailable; original process preserved');
-        await Promise.race([transcript.flush(), writeCancelled]);
+      let contextUnavailable = false, retyped = false;
+      for (;;) {
+        // Nothing to wait for on processes without the hook: they start typing at once, as before.
+        const usable = !contextUnavailable && typed.segments ? this.promptContextReady() : false;
+        const contextual = (typeof usable === 'boolean' ? usable : await Promise.race([usable, writeCancelled])) ? withContext() : undefined;
         check();
-        submission.receiptAbort = new AbortController();
-        receipt = transcript.waitForInput(finalPrompt, submission.receiptAbort.signal);
-        // best-effort: observe rejection before a caller starts waiting for the receipt.
-        void receipt.catch(() => {});
-      }
-      // Register the completion waiter before writeInput: an in-memory/mock
-      // backend may synchronously emit a completion marker from write().
-      submission.businessInputStarted = true;
-      const writeStartedAt = Date.now();
-      await Promise.race([this.adapter.writeInput(this.submissionBackend(submission), finalPrompt), writeCancelled]);
-      await Promise.race([submission.pending, writeCancelled]);
-      submission.submitted = true;
-      check();
-      this.log?.info?.({
-        sessionId: this.sessionId, adapter: this.adapter.id, bytes: Buffer.byteLength(finalPrompt, 'utf8'), lines: finalPrompt.split('\n').length,
-        writes: submission.terminalWrites ?? 0, durationMs: Date.now() - writeStartedAt,
-        ...(typed.omitted.length ? { systemPromptBlocks: typed.omitted.length, systemPromptChars: typed.omitted.reduce((sum, block) => sum + block.chars, 0) } : {}),
-      }, '终端提示词已写入');
-      if (routingPrefix !== undefined) this.recordPrompt(routingPrefix, 'pty_routing');
-      this.recordPrompt(finalPrompt, 'pty_input', typed.omitted);
-      if (receipt) {
+        staged = contextual && this.stagePromptContext(contextual.prompt, contextual.context!);
+        const input = staged ? contextual! : complete;
+        const finalPrompt = input.prompt;
+        let receipt: Promise<void> | undefined;
+        let hooks: Promise<PromptHookOutcome> | undefined;
+        let inputsBefore: number | undefined;
+        if (this.adapter.capabilities.nativeInputReceipt) {
+          const transcript = this.transcript;
+          if (!transcript?.waitForInput) throw new DriverRecoveryError('Native input receipt is unavailable; original process preserved');
+          await Promise.race([transcript.flush(), writeCancelled]);
+          check();
+          inputsBefore = transcript.submittedInputs?.();
+          submission.receiptAbort = new AbortController();
+          receipt = transcript.waitForInput(finalPrompt, submission.receiptAbort.signal);
+          hooks = transcript.waitForPromptHooks?.({ prompt: finalPrompt, context: staged ? input.context! : [] }, submission.receiptAbort.signal);
+          // best-effort: observe rejection before a caller starts waiting for the receipt.
+          void receipt.catch(() => {}); void hooks?.catch(() => {});
+        }
+        // Register the completion waiter before writeInput: an in-memory/mock
+        // backend may synchronously emit a completion marker from write().
+        submission.businessInputStarted = true;
+        submission.beforeFinalEnter = staged && (() => {
+          if (staged!.intact()) return;
+          contextUnavailable = true;
+          throw new DriverRecoveryError('随消息附带的材料文件不见了，提交前已停下', 'DRIVER_INPUT_UNCONFIRMED');
+        });
+        submission.terminalWrites = submission.writeMs = submission.checkMs = 0;
+        const writeStartedAt = Date.now();
+        try {
+          await Promise.race([this.adapter.writeInput(this.submissionBackend(submission), finalPrompt), writeCancelled]);
+          await Promise.race([submission.pending, writeCancelled]);
+        } catch (error) {
+          check();
+          // 最后一次 Enter 没有发出，消息就没有执行：清掉自己的草稿重写一次；认不准或清不掉时仍按结果未知处理。
+          if (!submission.terminalWriteAttempted || submission.finalEnterIssued || !(error instanceof DriverRecoveryError)
+            || !await Promise.race([this.discardOwnDraft(submission, finalPrompt, inputsBefore), writeCancelled])) throw error;
+          check();
+          this.log?.warn({ sessionId: this.sessionId, adapter: this.adapter.id, bytes: Buffer.byteLength(finalPrompt, 'utf8'), writes: submission.terminalWrites, retry: !retyped, reason: error.message },
+            '终端提示词没有写完，已清空输入框，消息没有提交');
+          submission.receiptAbort?.abort(new Error('Prompt was not submitted'));
+          staged?.release(); staged = undefined;
+          if (retyped) throw new PromptNotWrittenError('消息两次都没能完整写进 Claude 的输入框，已清空，Claude 没有收到。可以直接重发；一直这样请发 /new 开新会话。');
+          retyped = true;
+          continue;
+        }
+        submission.submitted = true;
+        check();
+        const durationMs = Date.now() - writeStartedAt, writeMs = submission.writeMs, checkMs = submission.checkMs;
+        const contextText = staged ? input.context!.join('\n') : undefined;
+        this.log?.info?.({
+          sessionId: this.sessionId, adapter: this.adapter.id, bytes: Buffer.byteLength(finalPrompt, 'utf8'), lines: finalPrompt.split('\n').length,
+          writes: submission.terminalWrites, durationMs, waitMs: Math.max(0, durationMs - writeMs - checkMs), checkMs, writeMs,
+          ...(contextText === undefined ? {} : { contextBytes: Buffer.byteLength(contextText, 'utf8'), contextParts: input.context!.length }),
+          ...(retyped || contextUnavailable ? { retyped: true } : {}),
+          ...(typed.omitted.length ? { systemPromptBlocks: typed.omitted.length, systemPromptChars: typed.omitted.reduce((sum, block) => sum + block.chars, 0) } : {}),
+        }, '终端提示词已写入');
+        if (input.routingPrefix !== undefined) this.recordPrompt(input.routingPrefix, 'pty_routing');
+        this.recordPrompt(finalPrompt, 'pty_input', typed.omitted, contextText === undefined ? undefined
+          : { parts: input.context!.length, chars: contextText.length, sha256: sha256(contextText) });
+        if (!receipt) break;
         receiptPending = true;
         this.emitEvent({ type: 'status', data: { state: 'input_receipt', phase: 'pending' } });
         receiptTimer = setTimeout(() => {
@@ -759,13 +831,38 @@ export class PtyCliDriver implements AgentDriver {
           this.cancelSubmission(submission, error); this.turnWriteReject?.(error);
         }, 90_000);
         receiptTimer.unref();
-        await Promise.race([receipt, writeCancelled]);
+        // 回执确认消息被受理，hooks 确认材料真的附上；被钩子拦下的消息不会有回执。
+        const outcome = await Promise.race([hooks ? hooks.then(async result => { if (result.state !== 'blocked') await receipt; return result; }) : receipt.then(() => undefined), writeCancelled]);
         check();
+        clearTimeout(receiptTimer);
         receiptPending = false;
+        if (outcome?.state === 'blocked') {
+          const ours = staged !== undefined && outcome.reason.includes(promptContextScriptFile);
+          submission.receiptAbort?.abort(new Error('Prompt was blocked by a hook'));
+          staged?.release(); staged = undefined;
+          submission.submitted = submission.finalEnterIssued = false;
+          const cleared = await Promise.race([this.discardOwnDraft(submission, finalPrompt, inputsBefore), writeCancelled]);
+          check();
+          this.log?.warn({ sessionId: this.sessionId, adapter: this.adapter.id, ours, cleared }, 'Claude 的提交钩子拦下了消息，没有执行');
+          this.promptContextFailed ||= ours;
+          if (ours && cleared) { contextUnavailable = true; continue; }
+          submission.terminalWriteAttempted = false;
+          throw new PromptNotWrittenError(ours ? '附带材料没能送达，Claude 没有执行这条消息；输入框没能自动清空，请在终端里清空后重发。'
+            : `Claude 的 UserPromptSubmit 钩子拦下了这条消息，没有执行。${cleared ? '' : '草稿还留在终端输入框里，重发前请先清空。'}`);
+        }
+        if (staged && outcome?.state === 'missing') {
+          // Claude 已经在缺材料的情况下开始执行：停下它，按结果未知交给人核对，这个进程之后不再用钩子送材料。
+          this.promptContextFailed = true;
+          staged.release(); staged = undefined;
+          await inputBackend.interrupt();
+          throw new DriverRecoveryError('Claude 收到了消息，但没有收到随消息附带的材料，已请求中断；这一轮的结果未知', 'DRIVER_INPUT_UNCONFIRMED');
+        }
         this.emitEvent({ type: 'status', data: { state: 'input_receipt', phase: 'confirmed' } });
         this.turnInputConfirmed = true;
         this.completeInputError();
+        break;
       }
+      staged?.release(); staged = undefined;
       const persistent = this.persistentBackend();
       if (isFirstPrompt && persistent) {
         this.submissionMetadata = this.submissionMetadata.then(() => persistent.setMetadata('first_prompt_sent', 'true')).catch(error => this.warnCaught('submit.firstPromptMetadata', error));
@@ -788,6 +885,8 @@ export class PtyCliDriver implements AgentDriver {
       const err = submission.businessInputStarted && submission.terminalWriteAttempted && caught instanceof PromptNotWrittenError
         ? new DriverRecoveryError('Claude 输入框在首个业务字节写入后无法复核；提交结果未知，原进程已保留，未自动重发', 'DRIVER_INPUT_UNCONFIRMED')
         : caught;
+      // 结果未知时草稿可能还停在输入框里：材料留到过期，有人在终端按下 Enter 时仍会附上。
+      if (!(err instanceof DriverRecoveryError)) staged?.release();
       const codexPasteUnknown = this.adapter.id === 'codex' && submission.terminalWriteAttempted
         && err instanceof DriverRecoveryError && err.code === 'DRIVER_INPUT_UNCONFIRMED';
       if ((receiptPending || codexPasteUnknown) && this.wiringGeneration === generation && this.activeSubmission === submission) {
@@ -851,7 +950,7 @@ export class PtyCliDriver implements AgentDriver {
     if (/^\s*[/!]/.test(text)) return 'promptRequired';
     this.noteInput();
     const startedAt = Date.now(), controller = new AbortController(), backend = this.backend;
-    const submission: NonNullable<PtyCliDriver['activeSubmission']> = { receiptAbort: controller, businessInputStarted: true, steering: true };
+    const submission: TurnSubmission = { receiptAbort: controller, businessInputStarted: true, steering: true };
     this.steering = controller;
     this.activeSubmission = submission;
     let typed = '';
@@ -873,10 +972,10 @@ export class PtyCliDriver implements AgentDriver {
           await sleep(100);
         }
       }
-      this.recordPrompt(text, 'pty_input', undefined, 'steer');
+      this.recordPrompt(text, 'pty_input', undefined, undefined, 'steer');
     } catch (error) {
       this.warnCaught('steer.write', error);
-      const unsent = !submission.terminalWriteAttempted || !submission.submitAttempted && await this.eraseSteeringDraft(backend, typed);
+      const unsent = !submission.terminalWriteAttempted || !submission.finalEnterIssued && await this.eraseSteeringDraft(backend, typed);
       this.endSteering(controller);
       if (unsent) return 'promptRequired';
       throw new DriverRecoveryError('插话写入终端后无法确认是否提交；结果未知，原轮继续执行，未自动重发', 'DRIVER_INPUT_UNCONFIRMED');
@@ -1305,13 +1404,57 @@ export class PtyCliDriver implements AgentDriver {
     await Promise.race([maintenance.terminalInterrupt, this.maintenanceExit]);
   }
 
-  private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input', systemPrompt?: PromptAssemblyData['systemPrompt'], mode: PromptAssemblyData['mode'] = 'send') {
+  /** 当前进程能不能靠提交钩子收材料：启动时挂了钩子，且 SessionStart 证明钩子确实会跑（用户或组织设置可能整体关掉）。 */
+  private promptContextReady(): boolean | Promise<boolean> {
+    const settings = this.claudeSettings;
+    const state = this.promptContextFailed ? 'unwired' : settings?.promptContextState() ?? 'unwired';
+    return state === 'wired' ? this.waitForPromptContextHook(settings!) : state === 'ready';
+  }
+
+  /** SessionStart 和输入框就绪几乎同时发生，差一点时等一等。 */
+  private async waitForPromptContextHook(settings: TerminalLaunchSettings): Promise<boolean> {
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      await sleep(50);
+      if (settings.promptContextState() === 'ready') return true;
+    }
+    this.promptContextFailed = true;
+    this.log?.warn({ sessionId: this.sessionId, adapter: this.adapter.id }, 'Claude 没有执行 Dutydeck 的钩子（可能被设置关掉），附带材料改为逐字键入');
+    return false;
+  }
+
+  /** 把本轮材料交给提交钩子，只在 Claude 提交 prompt 这条正文时附上。写不成返回 undefined，调用方改为全部键入。 */
+  private stagePromptContext(prompt: string, parts: readonly string[]): StagedPromptContext | undefined {
+    try { return this.claudeSettings?.stagePromptContext(prompt, parts); }
+    catch (error) { this.warnCaught('stagePromptContext', error); return undefined; }
+  }
+
+  /** 清掉停在输入框里的自己的草稿。前后都核对转录里没有多出用户输入：多出来就说明有内容已经被提交。 */
+  private async discardOwnDraft(submission: TurnSubmission, prompt: string, inputsBefore: number | undefined): Promise<boolean> {
+    if (!this.adapter.discardDraft || inputsBefore === undefined) return false;
+    const unsubmitted = async () => { await this.transcript?.flush(); return this.transcript?.submittedInputs?.() === inputsBefore; };
+    // The rejected write must not poison the queue the cleanup keys go through.
+    submission.pending = submission.pending?.catch(() => {});
+    submission.discarding = true;
+    try {
+      const busy = (screen: string) => this.profile?.extensions?.compact?.statusBlocks(this.adapter, screen.split('\n').map(line => line.trimEnd()), false) ?? true;
+      if (!await unsubmitted() || !await this.adapter.discardDraft(this.submissionBackend(submission), prompt, busy) || !await unsubmitted()) return false;
+      submission.terminalWriteAttempted = false;
+      return true;
+    } catch (error) {
+      this.warnCaught('discardOwnDraft', error);
+      return false;
+    } finally { submission.discarding = false; }
+  }
+
+  private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input', systemPrompt?: PromptAssemblyData['systemPrompt'], hookContext?: PromptAssemblyData['hookContext'], mode: PromptAssemblyData['mode'] = 'send') {
     const data: PromptAssemblyData = {
       state: 'prompt_assembly', version: 1, stage,
       source: stage === 'pty_routing' ? 'pty.session_context_and_marker' : 'pty.adapter_input',
       mode, phase: 'written', chars: prompt.length, charUnit: 'utf16_code_units',
       sha256: createHash('sha256').update(prompt, 'utf8').digest('hex'),
-      ...(systemPrompt?.length ? { systemPrompt } : {})
+      ...(systemPrompt?.length ? { systemPrompt } : {}),
+      ...(hookContext ? { hookContext } : {})
     };
     // A diagnostic callback cannot turn a completed adapter write into failure.
     try { this.emitEvent({ type: 'status', data }); } catch { /* best-effort: this event is diagnostic and submission continues. */ }
@@ -1590,6 +1733,7 @@ export class PtyCliDriver implements AgentDriver {
   private buildResumeArgs(resumeSessionId: string, fragment: string[]): string[] {
     const args = this.adapter.buildArgs({
       ...this.sessionContext(),
+      ...(this.planGuardSupported ? { promptContextCommands: this.claudeSettings?.promptContextCommands() } : {}),
       resume: true,
       resumeSessionId,
     });
@@ -2829,7 +2973,7 @@ export class PtyCliDriver implements AgentDriver {
   /** Wrap the intentionally-small adapter PTY surface per submission. The
    * real Claude adapter awaits between its keyed chunks and Enter, so
    * checking only before writeInput is insufficient after daemon detach. */
-  private submissionBackend(submission: { cancelError?: Error; pending?: Promise<unknown>; writesSettled?: boolean; wiringGeneration?: number; composerWritten?: boolean; submitted?: boolean; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; terminalWrites?: number; steering?: true; submitAttempted?: boolean }, owner: 'turn' | 'maintenance' | 'maintenance-cleanup' = 'turn'): PtyLike {
+  private submissionBackend(submission: { cancelError?: Error; pending?: Promise<unknown>; writesSettled?: boolean; wiringGeneration?: number; composerWritten?: boolean; submitted?: boolean } & TurnSubmission, owner: 'turn' | 'maintenance' | 'maintenance-cleanup' = 'turn'): PtyLike {
     const target = this.backend as SessionBackend & Partial<PtyLike>;
     const check = () => {
       if (owner !== 'maintenance-cleanup' && submission.cancelError) throw submission.cancelError;
@@ -2869,12 +3013,18 @@ export class PtyCliDriver implements AgentDriver {
         }
         // The turn can end, or start waiting for a person, between two keys.
         if (submission.steering && terminalInput && !this.acceptsSteering()) throw new Error('The running turn no longer accepts this steered message');
-        if (owner === 'turn' && terminalInput && submission.businessInputStarted) {
+        if (owner === 'turn' && finalEnter) {
+          submission.beforeFinalEnter?.();
+          submission.finalEnterIssued = true;
+        }
+        const typing = owner === 'turn' && terminalInput && submission.businessInputStarted;
+        if (typing) {
           submission.terminalWriteAttempted = true;
           submission.terminalWrites = (submission.terminalWrites ?? 0) + 1;
         }
-        if (finalEnter) submission.submitAttempted = true;
+        const writeStartedAt = Date.now();
         const result = await write();
+        if (typing) submission.writeMs = (submission.writeMs ?? 0) + Date.now() - writeStartedAt;
         check();
         if (result === false) throw new DriverRecoveryError('PTY backend rejected input; original process preserved', 'DRIVER_RESULT_UNKNOWN');
         if (owner === 'turn' && finalEnter) submission.submitted = true;
@@ -2895,13 +3045,14 @@ export class PtyCliDriver implements AgentDriver {
       submitInput: () => guarded(() => target.sendSpecialKeys ? target.sendSpecialKeys!('Enter') : target.write('\r'), owner === 'maintenance' ? 'enter' : undefined, true, owner === 'turn'),
       lastOutputAt: () => { check(); return this.lastOutputAt; },
       processKey: target,
+      noteCheck: ms => { submission.checkMs = (submission.checkMs ?? 0) + ms; },
       // Input authorization always uses a fresh management read where the
       // backend offers one. Herdr ANSI is rendered before parsing, never
       // replaced by the asynchronous mirror.
       readScreen: onCursor => guarded(() => {
         if (this.adapter.id === 'codex' && (this.terminalWrites > 0 || !this.rawInputRecovered())) return '';
         return this.readSubmissionScreen(target,
-          owner === 'maintenance-cleanup' || Boolean(submission.terminalWriteAttempted || submission.composerWritten),
+          owner === 'maintenance-cleanup' || Boolean((submission.terminalWriteAttempted || submission.composerWritten) && !submission.discarding),
           owner === 'maintenance', owner === 'turn' ? onCursor : undefined);
       }),
     };
@@ -2949,6 +3100,7 @@ export class PtyCliDriver implements AgentDriver {
 
   private spawnBackend(backend: SessionBackend, env: Record<string, string>) {
     this.backendAcquisitionPossible = true;
+    this.promptContextFailed = false;
     return backend.spawn(this.agent.command, this.lastArgs, {
       cwd: this.cwd, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, env, programStatus: this.usesProgramStatus,
     });

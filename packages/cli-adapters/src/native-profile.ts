@@ -70,6 +70,9 @@ export interface TranscriptCompactionObservation {
   submitted?(): boolean;
 }
 
+/** delivered: the prompt was accepted with every context text; blocked: a hook stopped it and it never ran; missing: it ran without some of them. */
+export type PromptHookOutcome = { state: 'delivered' } | { state: 'missing' } | { state: 'blocked'; reason: string };
+
 /** A live source of normalized driver events, backed by a CLI transcript. */
 export interface TranscriptEventSource {
   start(): void;
@@ -93,6 +96,10 @@ export interface TranscriptEventSource {
   onInputContinued?(cb: (steered?: string) => void): void;
   /** Whether this native task id is a shell command the session runs in the background. */
   isBackgroundShell?(id: string): boolean;
+  /** Arm together with waitForInput: how the CLI's own prompt hooks treated this submission. Only Claude records it. */
+  waitForPromptHooks?(submission: { prompt: string; context: readonly string[] }, signal: AbortSignal): Promise<PromptHookOutcome>;
+  /** Business inputs recorded so far; unchanged after a flush means nothing was submitted in between. */
+  submittedInputs?(): number;
   /** Maintenance-only /compact evidence; never creates or completes a business turn. */
   compactionNativeSession?(): string | undefined;
   waitForCompaction?(observation: TranscriptCompactionObservation): Promise<'completed' | 'failed'>;

@@ -35,6 +35,7 @@ import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { claudeProjectDir, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { JsonlTailer, type TranscriptCursor, type TranscriptEventSource, type TranscriptPosition, type TranscriptCompactionObservation } from './tail.js';
 import { claudeInputText, claudePastedText, normalizeInputText } from './input-receipt.js';
+import { ClaudePromptHooks } from './claude-prompt-hook.js';
 import { ClaudeSubagentReader } from './claude-subagents.js';
 import { ClaudeBackgroundTasks } from './claude-background.js';
 import { ClaudeSessionTranscriptLocator, resolveClaudeTranscriptPath } from './claude-locator.js';
@@ -98,6 +99,8 @@ const COMPACTION_EVIDENCE_IDS_MAX = 20_000;
 
 export class ClaudeTranscriptTailer implements TranscriptEventSource {
   private readonly tailer: JsonlTailer;
+  private readonly promptHooks = new ClaudePromptHooks();
+  private inputCount = 0;
   private readonly locator?: ClaudeSessionTranscriptLocator;
   private backgroundWork = 0;
   private backgroundReported = false;
@@ -207,6 +210,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
           Array.isArray(entry?.message?.content) && entry.message.content.some((block: any) => block.type === 'tool_use' && block.name === 'CronCreate')) this.nativeScheduleSeen = true;
         const nativeInput = claudeInputText(entry) !== undefined && entry.isSidechain !== true;
         const notification = entry.turnOrigin === 'task_notification' || entry.origin?.kind === 'task-notification';
+        if (nativeInput) this.inputCount++;
         if (nativeInput && !notification) { this.observedInputId = entry.uuid; this.memoryCalls.clear(); this.backgroundReported = false; }
         // A scheduled-task turn answers no business input: its prose is a
         // run-level follow-up, and it neither confirms, scopes nor ends a receipt.
@@ -331,6 +335,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         return backgroundEvent ? [...events ?? [], backgroundEvent] : events;
       },
       observeEntry: (entry, baseline, position) => {
+        this.promptHooks.observe(entry, baseline);
         if (!baseline) this.observeQueuedInput(entry);
         this.observeCompaction(entry, baseline, position);
       },
@@ -706,6 +711,8 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
     this.locator?.wake();
     return this.tailer.waitForInput(prompt, signal);
   }
+  waitForPromptHooks(submission: { prompt: string; context: readonly string[] }, signal: AbortSignal) { return this.promptHooks.wait(submission, signal); }
+  submittedInputs(): number { return this.inputCount; }
   backgroundWorkCleared(): boolean { return this.tailer.hasCompleteHistory() && !this.nativeScheduleSeen && this.backgroundCountValid && this.backgroundReported && this.pendingBackgroundWork() === 0 && this.backgroundTasks.cleared(); }
   pendingBackgroundWork(): number { return Math.max(this.backgroundWork, this.backgroundReported ? this.backgroundTasks.snapshot().count : 0); }
   hasIndependentBackgroundWork(): boolean { return this.backgroundWork === 0 && this.backgroundTasks.independent(); }

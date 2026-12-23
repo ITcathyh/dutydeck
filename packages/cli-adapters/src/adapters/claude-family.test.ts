@@ -513,6 +513,28 @@ describe('Claude guard failure capability', () => {
     }
   });
 
+  it.each([
+    ['claude-code', '2.1.295', true],
+    ['claude-code', '2.1.220', false],
+    ['seed', '2.1.323', false],
+    ['relay', '2.1.323', false],
+  ])('attaches message material by hook only where a failed hook can stop the message: %s %s', async (id, version, supported) => {
+    const directory = temp();
+    const command = fakeClaude(directory, version);
+    const adapter = createClaudeFamilyAdapter(id);
+    const context = { sessionId: 'ses_context', command, cwd: directory, permissionMode: 'full-trust' as const };
+    await adapter.prepareLaunch?.(context, { ...process.env } as Record<string, string>);
+    const promptContextCommands = { ready: 'ready-command', submit: ['part 1', 'part 2'] };
+    for (const resume of [false, true]) {
+      const args = adapter.buildArgs({ ...context, promptContextCommands, ...(resume ? { resume, resumeSessionId: 'ses_context' } : {}) });
+      const { hooks } = JSON.parse(args[args.indexOf('--settings') + 1]!);
+      expect(hooks.SessionStart?.[0].hooks.map((hook: { command: string }) => hook.command)).toEqual(supported ? ['ready-command'] : undefined);
+      expect(hooks.UserPromptSubmit?.[0].hooks.map((hook: { command: string; onFailure: string }) => [hook.command, hook.onFailure]))
+        .toEqual(supported ? [['part 1', 'block'], ['part 2', 'block']] : undefined);
+    }
+    expect(adapter.discardDraft !== undefined).toBe(id === 'claude-code');
+  });
+
   it('caches the bounded capability probe for subsequent launches', async () => {
     const directory = temp();
     const count = join(directory, 'probe-count');

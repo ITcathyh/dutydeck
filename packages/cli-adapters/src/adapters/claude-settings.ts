@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { shellQuote as quote } from '@dutydeck/shared';
 import { secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { claudePlanGuardMatcher } from './claude-family.js';
 import { planGuardScript } from './plan-guard.js';
-import type { LaunchSystemPrompt } from '../profile.js';
+import { promptContextHooks, promptContextKey, promptContextScript, promptContextScriptFile, promptContextTtlMs } from './prompt-context.js';
+import type { LaunchSystemPrompt, StagedPromptContext } from '../profile.js';
 
 const planGuardFile = 'plan-guard.mjs';
 const planGuardActiveFile = 'plan-guard-active';
@@ -19,6 +20,8 @@ interface LaunchGuardWiring {
   secretGuard: boolean;
   /** 本次启动作为系统提示交付的固定块；接管存活进程时据此决定哪些块不再键入。 */
   systemPrompt?: LaunchSystemPrompt;
+  /** 本次启动挂了附带材料的 hook：SessionStart 写下的就绪文件名。旧版本启动的进程没有，全部内容照旧键入。 */
+  promptContext?: string;
 }
 
 /** 旧版本写的记录没有此字段；字段损坏时按没交付处理，不影响守卫记录本身。 */
@@ -76,11 +79,31 @@ function hasGuardHook(settings: Record<string, unknown>, expectedMatcher: string
   }));
 }
 
+const promptContextFlag = (part: number) => `prompt-context-${part}`;
+/** v1 是正文匹配方式的版本：以后改了匹配方式就换一个，接管旧进程时照旧键入全部内容。 */
+const promptContextReadyFile = /prompt-context-v1-[0-9a-f-]{36}\.ready/;
+
+/** 附带材料的 hook 是否完整：每段各一个，都要求失败时拦下消息。返回就绪文件名。 */
+function wiredPromptContext(settings: Record<string, unknown> | undefined, directory: string): string | undefined {
+  if (!object(settings?.hooks)) return undefined;
+  const commands = (event: string, block: boolean) => {
+    const groups = (settings.hooks as Record<string, unknown>)[event];
+    return (Array.isArray(groups) ? groups : []).flatMap(group => object(group) && Array.isArray(group.hooks) ? group.hooks : [])
+      .flatMap(hook => object(hook) && hook.type === 'command' && typeof hook.command === 'string' && (!block || hook.onFailure === 'block') ? [hook.command] : []);
+  };
+  const submit = commands('UserPromptSubmit', true);
+  const script = quote(join(directory, promptContextScriptFile));
+  for (let part = 1; part <= promptContextHooks; part++) if (!submit.some(command => command.endsWith(`${script} ${part}`))) return undefined;
+  return commands('SessionStart', false).flatMap(command => command.includes(directory) ? promptContextReadyFile.exec(command)?.[0] ?? [] : [])[0];
+}
+
 /** The session directory survives daemon detach so an adopted pane keeps its settings. */
 export class ClaudeSettings {
   private readonly directory: string;
   private readonly files = new Set<string>();
   private launchGuard?: LaunchGuardWiring;
+  /** 待取走的附带材料：正文摘要到段数。 */
+  private readonly staged = new Map<string, number>();
 
   constructor(sessionId: string, private readonly enabled = true) {
     const key = createHash('sha256').update(sessionId).digest('hex');
@@ -90,7 +113,10 @@ export class ClaudeSettings {
         this.assertPrivateDirectory();
         for (const file of readdirSync(this.directory)) {
           if (file === launchGuardFile) continue;
-          this.files.add(join(this.directory, file));
+          const path = join(this.directory, file);
+          // 上次服务中途退出时没送出的附带材料，过期就清掉；没过期的留给仍停在输入框里的那条消息。
+          if (/^prompt-context-[0-9a-f]{64}-\d+\.json$/.test(file) && lstatSync(path).mtimeMs < Date.now() - promptContextTtlMs) rmSync(path, { force: true });
+          this.files.add(path);
         }
         const launch = this.readLaunchGuard();
         if (launch.state === 'valid') this.launchGuard = launch.wiring;
@@ -168,6 +194,59 @@ export class ClaudeSettings {
     this.files.add(activePath);
   }
 
+  /**
+   * 附带材料的 hook 命令，每次启动生成一组。ready 挂在 SessionStart：它写下就绪文件，证明这个进程真的会跑我们的 hook
+   * （用户或组织设置可能整体关掉 hook）。没有待送材料时 submit 只花一次 test。
+   */
+  promptContextCommands(nodePath = process.execPath): { ready: string; submit: string[] } {
+    this.ensurePrivateDirectory();
+    const script = join(this.directory, promptContextScriptFile);
+    writeFileSync(script, promptContextScript(), { mode: 0o600 });
+    const ready = join(this.directory, `prompt-context-v1-${randomUUID()}.ready`);
+    this.files.add(script);
+    this.files.add(ready);
+    return {
+      ready: `umask 077; test -d ${quote(this.directory)} && : > ${quote(ready)}; exit 0`,
+      submit: Array.from({ length: promptContextHooks }, (_, index) =>
+        `test -e ${quote(join(this.directory, promptContextFlag(index + 1)))} || exit 0; ${quote(nodePath)} ${quote(script)} ${index + 1}`),
+    };
+  }
+
+  /** wired：当前进程启动时挂了附带材料的 hook；ready：这个进程已实际跑过我们的 hook。 */
+  promptContextState(): 'unwired' | 'wired' | 'ready' {
+    const file = this.launchGuard?.promptContext;
+    return !file ? 'unwired' : existsSync(join(this.directory, file)) ? 'ready' : 'wired';
+  }
+
+  /** 把随 prompt 送达的各段材料写好，等 Claude 提交这条正文时取走。正文或段数用不了时返回 undefined。 */
+  stagePromptContext(prompt: string, parts: readonly string[], ttlMs = promptContextTtlMs): StagedPromptContext | undefined {
+    const key = promptContextKey(prompt);
+    if (!parts.length || parts.length > promptContextHooks || this.staged.has(key)) return undefined;
+    this.ensurePrivateDirectory();
+    const paths = parts.map((_, index) => join(this.directory, `prompt-context-${key}-${index + 1}.json`));
+    const release = () => {
+      if (!this.staged.delete(key)) return;
+      for (const path of paths) { rmSync(path, { force: true }); this.files.delete(path); }
+      for (let part = 1; part <= promptContextHooks; part++) {
+        if ([...this.staged.values()].some(count => count >= part)) continue;
+        const flag = join(this.directory, promptContextFlag(part));
+        rmSync(flag, { force: true }); this.files.delete(flag);
+      }
+    };
+    this.staged.set(key, parts.length);
+    try {
+      parts.forEach((text, index) => {
+        rmSync(paths[index]!, { force: true });
+        writeFileSync(paths[index]!, JSON.stringify({ expiresAt: Date.now() + ttlMs, text }), { mode: 0o600, flag: 'wx' });
+        this.files.add(paths[index]!);
+        const flag = join(this.directory, promptContextFlag(index + 1));
+        writeFileSync(flag, '', { mode: 0o600 });
+        this.files.add(flag);
+      });
+    } catch (error) { release(); throw error; }
+    return { intact: () => parts.every((_, index) => existsSync(paths[index]!) && existsSync(join(this.directory, promptContextFlag(index + 1)))), release };
+  }
+
   writeSystemPrompt(content: string): string {
     this.ensurePrivateDirectory();
     const path = join(this.directory, `system-prompt-${randomUUID()}.md`);
@@ -181,6 +260,7 @@ export class ClaudeSettings {
     if (!this.enabled) return;
     const { value } = settingsArgs(launchArgs);
     const settings = value === undefined ? undefined : readSettings(value, cwd);
+    const promptContext = wiredPromptContext(settings, this.directory);
     const wired = (matcher: string, markers: string[]) => settings !== undefined && hasGuardHook(settings, matcher, markers, failureBlock);
     this.launchGuard = {
       id: randomUUID(),
@@ -188,6 +268,7 @@ export class ClaudeSettings {
       planGuard: wired(claudePlanGuardMatcher, [join(this.directory, planGuardFile)]),
       secretGuard: wired(secretGuardToolMatcher, ['secret-guard.mjs', 'DUTYDECK_POLICY_ROOT=', quote(cwd)]),
       ...(systemPrompt?.length ? { systemPrompt } : {}),
+      ...(promptContext ? { promptContext } : {}),
     };
     this.ensurePrivateDirectory();
     writeFileSync(join(this.directory, launchGuardFile), JSON.stringify(this.launchGuard), { mode: 0o600 });
@@ -247,7 +328,8 @@ export class ClaudeSettings {
       if (!object(parsed) || typeof parsed.id !== 'string' || !parsed.id
         || typeof parsed.failureBlock !== 'boolean' || typeof parsed.planGuard !== 'boolean' || typeof parsed.secretGuard !== 'boolean') return { state: 'invalid' };
       const systemPrompt = parseLaunchSystemPrompt(parsed.systemPrompt);
-      return { state: 'valid', wiring: { id: parsed.id, failureBlock: parsed.failureBlock, planGuard: parsed.planGuard, secretGuard: parsed.secretGuard, ...(systemPrompt ? { systemPrompt } : {}) } };
+      return { state: 'valid', wiring: { id: parsed.id, failureBlock: parsed.failureBlock, planGuard: parsed.planGuard, secretGuard: parsed.secretGuard, ...(systemPrompt ? { systemPrompt } : {}),
+        ...(typeof parsed.promptContext === 'string' && promptContextReadyFile.test(parsed.promptContext) && !parsed.promptContext.includes('/') ? { promptContext: parsed.promptContext } : {}) } };
     } catch { return { state: 'invalid' }; }
   }
 

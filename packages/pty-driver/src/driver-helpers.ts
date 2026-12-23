@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 import type { PermissionMode, PromptAssemblyData, PromptSegment, SessionPromptBlock } from '@dutydeck/shared';
 import type { LaunchSystemPrompt } from '@dutydeck/cli-adapters';
+import { joinSegments } from './prompt-context.js';
 
 /** 计划阶段（deny-all）里 CLI 弹出的工具确认一律拒绝，不发审批卡。 */
 export const planPhaseDenyReason = '先出计划阶段不执行需要确认的操作，已被 Dutydeck 拒绝。请把这一步写进计划，等用户批准后再执行。';
@@ -27,25 +28,16 @@ export function renderSystemPrompt(blocks: readonly SessionPromptBlock[]): strin
 }
 
 /** 去掉进程启动时已作为系统提示交付、内容未变的固定段；拼回去对不上原文时原样键入。 */
-export function omitDeliveredSegments(prompt: string, segments: readonly PromptSegment[] | undefined, delivered: LaunchSystemPrompt | undefined): { text: string; omitted: NonNullable<PromptAssemblyData['systemPrompt']> } {
+export function omitDeliveredSegments(prompt: string, segments: readonly PromptSegment[] | undefined, delivered: LaunchSystemPrompt | undefined): { text: string; omitted: NonNullable<PromptAssemblyData['systemPrompt']>; segments?: Array<PromptSegment & { omitted?: boolean }> } {
   const digests = new Set(delivered?.map(block => block.digest));
-  if (!segments || !digests.size || segments.map(segment => segment.text).join('') !== prompt) return { text: prompt, omitted: [] };
+  if (!segments || segments.map(segment => segment.text).join('') !== prompt) return { text: prompt, omitted: [] };
   const omitted: NonNullable<PromptAssemblyData['systemPrompt']> = [];
-  let text = '';
-  let gap = false;
-  for (const segment of segments) {
-    if (segment.fixed && digests.has(segment.fixed.digest)) {
-      omitted.push({ kind: segment.fixed.kind, chars: delivered!.find(block => block.digest === segment.fixed!.digest)!.chars, sha256: segment.fixed.digest });
-      gap = true;
-      continue;
-    }
-    // Where a block was left out, keep exactly one blank line between its neighbours.
-    if (gap) text = text ? `${text.replace(/\n+$/, '')}\n\n${segment.text.replace(/^\n+/, '')}` : segment.text.replace(/^\n+/, '');
-    else text += segment.text;
-    gap = false;
-  }
-  if (gap) text = text.replace(/\n+$/, '');
-  return omitted.length ? { text, omitted } : { text: prompt, omitted };
+  const kept = segments.map(segment => {
+    if (!segment.fixed || !digests.has(segment.fixed.digest)) return segment;
+    omitted.push({ kind: segment.fixed.kind, chars: delivered!.find(block => block.digest === segment.fixed!.digest)!.chars, sha256: segment.fixed.digest });
+    return { ...segment, omitted: true };
+  });
+  return omitted.length ? { text: joinSegments(kept).text, omitted, segments: kept } : { text: prompt, omitted, segments: kept };
 }
 
 /** 屏幕行和提示词按同一口径比较：框线当空白，连续空白折成一个。 */

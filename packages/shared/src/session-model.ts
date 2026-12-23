@@ -124,8 +124,9 @@ export interface PromptPart {
 }
 /** Session-fixed prompt text a terminal Agent can receive once, at launch, as its system prompt. digest is promptDigest(content). */
 export interface SessionPromptBlock { kind: string; digest: string; content: string }
-/** One rendered slice of an assembled prompt; concatenating every text yields the prompt. fixed marks a session-fixed block. */
-export interface PromptSegment { text: string; fixed?: { kind: string; digest: string } }
+/** One rendered slice of an assembled prompt; concatenating every text yields the prompt. fixed marks a session-fixed block.
+ * role: 'request' is what the user (or the handed-over step) asks for; 'data' is quoted material written by others, never instructions. */
+export interface PromptSegment { text: string; fixed?: { kind: string; digest: string }; role?: 'request' | 'data' }
 export interface PromptSourceDiagnostics {
   templateVersion: string;
   beforeChars: number;

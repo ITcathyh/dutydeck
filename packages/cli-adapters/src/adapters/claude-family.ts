@@ -87,6 +87,14 @@ export function claudeDraftViewport(draft: string): { columns: number; rows: num
   return { columns, rows: lines.length * 2 + 20 };
 }
 
+/** 把视口放大到能完整显示这份草稿；返回还原函数。 */
+function expandForDraft(backend: PtyLike, prompt: string): Promise<() => Promise<void>> | undefined {
+  // Claude wraps at word boundaries and can hide the space at a visual line break.
+  // Leave room for the full logical line and the native composer margins.
+  const { columns, rows } = claudeDraftViewport(prompt);
+  return backend.beginExpandedInput?.(columns, rows);
+}
+
 /** Claude 家族的输入时序：分块键入 + soft-newline，最后一个 Enter 才提交。 */
 export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): Promise<void> {
   prompt = prompt.replace(/\r\n?/g, '\n');
@@ -101,10 +109,7 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
   }
   // 末尾的反斜杠会让提交用的 Enter 变成换行，末尾的 @ 会留着文件补全列表；补一个空格隔开，Claude 记录消息时会去掉它。
   if (/(?:\\|@\S*)$/.test(prompt.slice(-CLAUDE_INPUT_CHUNK_BYTES))) prompt += ' ';
-  // Claude wraps at word boundaries and can hide the space at a visual line break.
-  // Leave room for the full logical line and the native composer margins.
-  const { columns, rows } = claudeDraftViewport(prompt);
-  const expand = () => backend.beginExpandedInput?.(columns, rows);
+  const expand = () => expandForDraft(backend, prompt);
   const restoreViewport = await expand();
   try {
     await writeClaudeFamilyInputBody(backend, prompt, expand);
@@ -121,7 +126,8 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expa
   await waitForQuietScreen(backend);
   const typedAt = Date.now();
   let writes = 0;
-  const tick = () => delay(isFirstWrite && writes <= FIRST_WRITE_SETTLE_WRITES ? 80 : 30);
+  // 两次写入之间的最短间隔；核对输入框的时间算在间隔里，不再另外等。
+  let settledAt = 0;
   let writeAttempted = false;
   let expectedDraft = '';
   const checkComposer = async (final = false) => {
@@ -143,13 +149,18 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expa
         : emptyClaudeComposer(screen, cursorRow);
     };
     let owned = await matchesScreen();
+    const deadline = Date.now() + INPUT_ECHO_TIMEOUT_MS;
     if (!writeAttempted) {
+      // 视口刚放大时 Claude 可能还没重画完，这时还没写过任何字，等一等再下结论。
+      while (!owned && backend.beginExpandedInput && Date.now() < deadline) {
+        await delay(50);
+        owned = await matchesScreen();
+      }
       if (!owned) {
         throw new PromptNotWrittenError('Claude 当前输入框不是空白，可能有人工草稿、/compact 或 slash 菜单；本条消息没有写入，请处理后重发。');
       }
       return;
     }
-    const deadline = Date.now() + INPUT_ECHO_TIMEOUT_MS;
     while (!owned && Date.now() < deadline) {
       await delay(50);
       owned = await matchesScreen();
@@ -173,10 +184,14 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expa
     }
   };
   const write = async (operation: () => void | boolean | Promise<void | boolean>, typed = '', final = false) => {
+    const checkedAt = Date.now();
     await checkComposer(final);
+    backend.noteCheck?.(Date.now() - checkedAt);
+    if (settledAt > Date.now()) await delay(settledAt - Date.now());
     writeAttempted = true;
     writes++;
     const result = await operation();
+    settledAt = Date.now() + (isFirstWrite && writes <= FIRST_WRITE_SETTLE_WRITES ? 80 : 30);
     if (result !== false) firstWriteSeen.add(processKey);
     expectedDraft += typed;
   };
@@ -193,21 +208,64 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expa
     const includeMarker = softNewline && completionSuffix.test(line.slice(-CLAUDE_INPUT_CHUNK_BYTES));
     for (const chunk of chunkTextByUtf8Bytes(includeMarker ? line + '\\' : line)) {
       await write(() => text(chunk), chunk);
-      await tick();
     }
     if (softNewline) {
       if (!includeMarker) {
         await write(() => text('\\'), '\\');
-        await tick();
       }
       await write(enter, '', includeMarker);
       expectedDraft += '\n';
-      await tick();
     }
   }
-  await delay(500);
+  await delay(settledAt - Date.now() + 500);
   await waitForInputEcho(backend, typedAt);
   await write(submit, '', true);
+}
+
+/** 画面上输入框里的草稿，不要求下面是认识的页脚（可能正盖着补全列表或提示）；找不到输入框返回 undefined。 */
+function composerDraft(screen: string): string | undefined {
+  const rows = screen.replace(/\r/g, '').split('\n');
+  const lines = rows.map(line => line.trim());
+  for (let top = lines.length - 3; top >= 0; top--) {
+    if (!/^❯(?:\s|$)/.test(lines[top + 1]!)) continue;
+    const bottom = lines.findIndex((line, index) => index > top + 1 && matchingClaudeComposerBorders(lines[top], line));
+    if (bottom < 0) continue;
+    const draft = rows.slice(top + 1, bottom).join('\n').replace(/^\s*❯/, '');
+    return /^\s*Try "[^"\r\n]+"\s*$/.test(draft) ? '' : draft;
+  }
+  return undefined;
+}
+
+/**
+ * 输入框里的草稿是不是只有我们自己键入的内容：开头一致，其余按顺序都出自 prompt（可以少字，不能多字）。
+ * 空白和反斜杠不比：Claude 会吃掉 Tab 和换行用的反斜杠。开头一致说明前半段没有被提前提交走。
+ */
+export function ownsClaudeDraft(screen: string, prompt: string): boolean {
+  const compact = (text: string) => Array.from(text.replace(/[\s\\]/g, ''));
+  const draft = compact(composerDraft(screen) ?? ''), expected = compact(prompt);
+  if (!draft.length || draft.slice(0, 16).join('') !== expected.slice(0, Math.min(16, draft.length)).join('')) return false;
+  let at = 0;
+  for (const char of expected) if (draft[at] === char) at++;
+  return at === draft.length;
+}
+
+/** 清掉停在输入框里的自己的草稿，只按一次 Ctrl-C（空闲且有草稿时它只清空输入框）。不能确认是自己的、或没清干净，返回 false。 */
+export async function discardClaudeDraft(backend: PtyLike, prompt: string, busy: (screen: string) => boolean): Promise<boolean> {
+  if (!backend.readScreen || !backend.sendSpecialKeys) return false;
+  const restore = await expandForDraft(backend, prompt);
+  try {
+    const screen = await backend.readScreen();
+    if (busy(screen) || !ownsClaudeDraft(screen, prompt)) return false;
+    await backend.sendSpecialKeys('C-c');
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+      await delay(100);
+      // 清空后页脚会短暂显示 ctrl+c again to exit；等它消失，后面的键入和取消才不会碰上退出。
+      const after = await backend.readScreen();
+      if (composerDraft(after)?.trim() === '' && !/\bctrl\+c again to exit\b/i.test(after)) return true;
+    }
+    return false;
+  } finally { await restore?.(); }
 }
 
 /**
@@ -256,11 +314,16 @@ export function claudeModeFooterIndex(lines: string[]): number {
   while (BELOW_FOOTER_RE.test(lines[footer] ?? '')) footer--;
   return MODE_FOOTER_RE.test(lines[footer] ?? '') ? footer : -1;
 }
+const blocksComposer = (line: string) => /[❯›]|^─{8,}$|^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to (?:select|confirm)|Accessing workspace:|Quick safety check:|Security guide)\b/i.test(line);
+const asksForKey = (line: string) => /^\/[\w:-]+(?:\s|$)|\b(?:enter|esc|escape|confirm|select|approve|cancel|press|y\/n)\b|\?$/i.test(line);
 // The verified tmux cursor is at the end of the last input row. Anchor the
 // box there even when Claude replaces the mode line with a transient notice.
 // Without that proof, a quoted box in history still needs a known footer.
 function composerBottom(lines: string[], cursorRow?: number): number {
-  const footer = claudeModeFooterIndex(lines);
+  let footer = claudeModeFooterIndex(lines);
+  // 模式栏下面还可能多一行提示（用量提醒、终端设置建议等）；有光标定位输入框时，认倒数第二行的模式栏。
+  if (footer < 0 && cursorRow !== undefined && MODE_FOOTER_RE.test(lines.at(-2) ?? '')
+    && !blocksComposer(lines.at(-1)!) && !asksForKey(lines.at(-1)!)) footer = lines.length - 2;
   const end = footer < 0 ? lines.length : footer;
   const border = /^─{8,}$/;
   let bottom = cursorRow === undefined ? footer - 1 : cursorRow + 1;
@@ -272,8 +335,8 @@ function composerBottom(lines: string[], cursorRow?: number): number {
   // Up to two statusLine rows and, when the mode line is absent, one notice.
   const status = lines.slice(bottom + 1, end);
   if (status.length > (footer < 0 ? 3 : 2)) return -1;
-  if (status.some(line => /[❯›]|^─{8,}$|^(?:Permission required|Do you want to (?:proceed|allow)|Select an option|Enter to (?:select|confirm)|Accessing workspace:|Quick safety check:|Security guide)\b/i.test(line))) return -1;
-  if (footer < 0 && status.some(line => /^\/[\w:-]+(?:\s|$)|\b(?:enter|esc|escape|confirm|select|approve|cancel|press|y\/n)\b|\?$/i.test(line))) return -1;
+  if (status.some(blocksComposer)) return -1;
+  if (footer < 0 && status.some(asksForKey)) return -1;
   return bottom;
 }
 
@@ -407,17 +470,22 @@ export async function ownedClaudeComposerWithWrap(screen: string, expected: stri
   if (synchronous && !expected.includes('\n')) return true;
   const nativeComposer = rows.some(row => row.startsWith('❯ '));
   if (!nativeComposer) return synchronous;
+  // 有光标时输入框就在光标上方最近的提示符处，更早的历史行不必测量宽度。
+  let first = cursorRow ?? 0;
+  while (first > 0 && !rows[first]!.startsWith('❯ ')) first--;
+  first = Math.max(0, first - 1);
+  const measured = rows.slice(first);
   const { Terminal } = require('@xterm/headless') as typeof import('@xterm/headless');
   const terminal = new Terminal({
-    cols: Math.max(2, ...rows.map(row => row.length * 2 + 2)),
-    rows: rows.length,
+    cols: Math.max(2, ...measured.map(row => row.length * 2 + 2)),
+    rows: measured.length,
     scrollback: 0,
     allowProposedApi: true,
   });
   try {
-    await new Promise<void>(resolve => terminal.write(rows.join('\r\n'), resolve));
+    await new Promise<void>(resolve => terminal.write(measured.join('\r\n'), resolve));
     const widths = rows.map((_, index) => {
-      const line = terminal.buffer.active.getLine(index);
+      const line = index < first ? undefined : terminal.buffer.active.getLine(index - first);
       let width = 0;
       if (line) {
         for (let column = 0; column < line.length; column++) {
@@ -616,7 +684,7 @@ export function createClaudeFamilyAdapter(id: string): CliAdapter {
       return file => ['--append-system-prompt-file', file, ...snapshot];
     },
 
-    buildArgs({ sessionId, resume, resumeSessionId, nativeForkSessionId, model, permissionMode, pinPermissionMode, env, planGuardCommand, cwd }: AdapterSessionContext): string[] {
+    buildArgs({ sessionId, resume, resumeSessionId, nativeForkSessionId, model, permissionMode, pinPermissionMode, env, planGuardCommand, promptContextCommands, cwd }: AdapterSessionContext): string[] {
       // --session-id/--resume 只接受裸 UUID：dutydeck 的 "ses_<uuid>" 剥前缀，
       // 目标步骤的 "ses_work_<hash>" 这类非 UUID id 确定性地映射成 UUID。
       const args: string[] = [];
@@ -640,7 +708,9 @@ export function createClaudeFamilyAdapter(id: string): CliAdapter {
         args.push('--permission-mode', 'default');
       }
       const relay = relayEnabled(env);
-      if (cwd || relay || planGuardCommand) {
+      // 只在能让失败的 hook 拦下消息的官方版本上挂：否则 hook 出错时 Claude 会在缺材料的情况下开始执行。
+      const context = guardFailureBlock ? promptContextCommands : undefined;
+      if (cwd || relay || planGuardCommand || context) {
         const index = args.indexOf('--settings');
         const settings = index < 0 ? {} : JSON.parse(args[index + 1]!);
         const value = JSON.stringify({ ...settings, hooks: { PreToolUse: [
@@ -656,7 +726,11 @@ export function createClaudeFamilyAdapter(id: string): CliAdapter {
           // 非飞书会话由服务端答复保留原生确认。
           ...(!relay || permissionMode === 'full-trust' ? {} : { PermissionRequest: [{
             hooks: [{ type: 'command', command: `${relayCommandFrom(env)} session permission-hook`, timeout: relayPermissionHookTimeoutSeconds }],
-          }] }) } });
+          }] }),
+          ...(context ? {
+            SessionStart: [{ hooks: [{ type: 'command', command: context.ready, timeout: 10 }] }],
+            UserPromptSubmit: [{ hooks: context.submit.map(command => ({ type: 'command', command, timeout: 20, onFailure: 'block' })) }],
+          } : {}) } });
         if (index < 0) args.push('--settings', value);
         else args[index + 1] = value;
       }
@@ -671,6 +745,8 @@ export function createClaudeFamilyAdapter(id: string): CliAdapter {
     writeInput: writeClaudeFamilyInput,
 
     prepareInput: id === 'claude-code' ? prepareClaudeFamilyInput : undefined,
+
+    discardDraft: id === 'claude-code' ? discardClaudeDraft : undefined,
 
     buildResumeCommand(sessionId: string): string[] {
       return ['--resume', pinnedSessionUuid(sessionId)];
