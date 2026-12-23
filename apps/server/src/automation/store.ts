@@ -104,8 +104,8 @@ export interface SessionAutomationRuntime {
   subscribe?(sessionId: string, listener: (event: AgentEvent) => void): () => void;
 }
 
-/** 某次触发超过一个周期还没开始或没结束；reason 是能取到的卡点说明。 */
-export interface ScheduleOverdueNotice { occurrenceId: string; scheduledForUtc: string; reason: string }
+/** 某次触发超过一个周期还没开始或没结束；blocked 表示已经停下等人处理，不等满一个周期就说。reason 是能取到的卡点说明。 */
+export interface ScheduleOverdueNotice { occurrenceId: string; scheduledForUtc: string; reason: string; blocked?: boolean }
 
 export interface AutomationDeliveryContext {
   signal: AbortSignal;
@@ -176,6 +176,8 @@ export function errorMessage(error: unknown): string {
 }
 
 export const errorCode = (error: unknown) => error instanceof RuntimeError ? error.code : 'DISPATCH_FAILED';
+/** 核对结果是没有权限；核对本身没做成（平台超时、网络断开）不算，稍后再核对，不能因此停用计划。 */
+export const isPermissionDenied = (error: unknown) => error instanceof RuntimeError && error.statusCode === 403;
 export function clipTail(text: string, limit: number) {
   const flat = text.trim();
   return flat.length > limit ? `…${flat.slice(-limit)}` : flat;

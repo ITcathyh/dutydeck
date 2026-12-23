@@ -494,16 +494,40 @@ function trustSelection(screen: string, cwd: string | undefined): 'No, exit' | '
     || choices.filter(choice => choice.selected).length !== 1) return undefined;
   return choices.find(choice => choice.selected)!.label as 'No, exit' | 'Yes, I trust this folder';
 }
+
+const TRUST_PAGE_TITLE = /^Trust this .+\?$/;
+/** 2.1.357 起的信任页：标题在最上面（tmux 画面多一行分隔线），操作提示在最下面，中间才是目录、说明和选项。 */
+function trustPageRows(screen: string): string[] | undefined {
+  const lines = screenLines(screen).filter(Boolean);
+  if (/^─+$/.test(lines[0] ?? '')) lines.shift();
+  return TRUST_PAGE_TITLE.test(lines[0] ?? '') && lines.at(-1) === 'enter to confirm · esc to cancel' ? lines : undefined;
+}
+/** 只认会话目录本身的信任页。目录后面多一行提醒、换了选项或说明的都不认，留给人看。 */
+function folderTrustSelection(screen: string, cwd: string | undefined): 'No, exit' | 'Yes, I trust this folder' | undefined {
+  const lines = trustPageRows(screen);
+  if (!cwd || lines?.[0] !== 'Trust this folder?') return undefined;
+  const body = lines.slice(1, -3), choices = lines.slice(-3, -1);
+  const explanationStart = body.findIndex(line => line.startsWith('Files here can run code without asking.'));
+  // 放不下的目录折成多行，每行前面画一道竖线。
+  if (explanationStart < 1 || body.slice(0, explanationStart).map(line => line.replace(/^│\s*/, '')).join('') !== cwd
+    || !/^Files here can run code without asking\. Learn more(?:: https:\/\/code\.claude\.com\/docs\/en\/permissions)?$/.test(body.slice(explanationStart).join(' '))) return undefined;
+  if (choices[0] === '❯ No, exit' && choices[1] === 'Yes, I trust this folder') return 'No, exit';
+  if (choices[0] === 'No, exit' && choices[1] === '❯ Yes, I trust this folder') return 'Yes, I trust this folder';
+  return undefined;
+}
+/** 会话目录在仓库的子目录或 worktree 里时，这一页要信任的是整个仓库（可能还包含家目录），范围大于会话目录。 */
+const repositoryTrustPage = (screen: string) => /^Trust this repository\b/.test(trustPageRows(screen)?.[0] ?? '');
+
 /** 启动超时时最后一屏的类别，只用于报错提示处理办法，不带屏幕原文。 */
 function startupScreenCategory(screen: string): '目录信任页未能核对' | '空白' | '未识别' {
   // 认不出的信任页和已认出但自动确认按键没生效的信任页，都要用户去终端确认目录。
-  if (screenLines(screen).includes('Accessing workspace:')) return '目录信任页未能核对';
+  if (screenLines(screen).some(line => line === 'Accessing workspace:' || TRUST_PAGE_TITLE.test(line))) return '目录信任页未能核对';
   if (!screen.replace(/\s/g, '')) return '空白';
   return '未识别';
 }
 
 /**
- * Claude 2.1.267 may ask whether a newly-entered cwd is trusted even when
+ * Claude (2.1.267, reworded in 2.1.357) may ask whether a newly-entered cwd is trusted even when
  * bypass permissions is supplied. This is deliberately narrow: only the
  * observed workspace-trust dialog for this exact cwd is accepted, and only
  * full-trust is allowed to choose its affirmative option.
@@ -520,11 +544,14 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
     let cursorRow: number | undefined;
     screen = await backend.readScreen(row => { cursorRow = row; });
-    const selection = trustSelection(screen, ctx.cwd);
+    const selection = trustSelection(screen, ctx.cwd) ?? folderTrustSelection(screen, ctx.cwd);
     const trustScreen = selection !== undefined;
 
     if (trustScreen && ctx.permissionMode !== 'full-trust') {
-      throw new Error('Claude 正在确认此目录是否可信，请通过终端确认目录后再发送任务。');
+      throw new Error('Claude 正在确认此目录是否可信（目录信任页），这条消息没有执行。请通过终端确认目录，选择同意后重新发送。');
+    }
+    if (repositoryTrustPage(screen)) {
+      throw new Error('Claude 停在目录信任页，要信任的是整个仓库，不只是本会话的目录，Dutydeck 不会替你同意，这条消息没有执行。请打开终端核对仓库目录，选择同意后重新发送；同一个仓库只需确认一次。');
     }
 
     // The page can redraw while we poll. Never carry the authority granted

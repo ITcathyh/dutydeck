@@ -29,6 +29,8 @@ export const TURN_SNAPSHOT_TIMEOUT_MS = 5_000;
  * - 2000 个文件：未忽略的 node_modules、构建目录或把整个 $HOME 当仓库时才会到这个数，diff 页也看不过来。
  */
 export const TURN_SNAPSHOT_UNTRACKED_LIMITS = { fileBytes: 20 * 1024 * 1024, totalBytes: 50 * 1024 * 1024, files: 2_000 };
+/** 到时限后再等这么久让被杀掉的 git 退出，正常情况下由出错的那一步自己说明原因。 */
+const SNAPSHOT_EXIT_GRACE_MS = 500;
 /** 分享链接有效期，与 git gc 清理无引用对象的默认期限（两周）一致。 */
 export const TURN_DIFF_LINK_TTL_MS = 14 * 24 * 3_600_000;
 /** diff 页单个文件、整页显示的上限；超过的文件只显示占位，整页超出时后面的文件只列名字。 */
@@ -61,6 +63,8 @@ const snapshotPathspec = ['--', '.', ':(exclude,glob)**/.dutydeck/**'];
 /** 未跟踪文件超过上限时返回原因，没超过返回 undefined。 */
 /** 快照没拍的原因：kind 供调用方分支，message 是给人看的中文说明。 */
 export type SnapshotSkip = { kind: 'untracked_count' | 'untracked_file_size' | 'untracked_total_size' | 'timeout' | 'error'; file?: string; message: string };
+
+type SnapshotOptions = { limits?: typeof TURN_SNAPSHOT_UNTRACKED_LIMITS; onSkip?: (skip: SnapshotSkip) => void };
 
 async function untrackedOverLimit(top: string, timeout: number, limits: typeof TURN_SNAPSHOT_UNTRACKED_LIMITS, config: readonly string[]): Promise<SnapshotSkip | undefined> {
   const paths = (await git(['ls-files', '-o', '--exclude-standard', '-z', ...snapshotPathspec], { cwd: top, timeout, config })).split('\0').filter(Boolean);
@@ -104,7 +108,24 @@ async function adoptObjects(from: string, to: string) {
  * 给 cwd 所在仓库的整个工作区拍快照，返回公共 git 目录和树 ID；失败、超时或未跟踪文件超过上限时返回 undefined，
  * 不是 git 仓库以外的原因交给 onSkip 记日志。
  */
-export async function snapshotWorkingTree(cwd: string, timeoutMs = TURN_SNAPSHOT_TIMEOUT_MS, options: { limits?: typeof TURN_SNAPSHOT_UNTRACKED_LIMITS; onSkip?: (skip: SnapshotSkip) => void } = {}): Promise<{ gitDir: string; tree: string } | undefined> {
+export async function snapshotWorkingTree(cwd: string, timeoutMs = TURN_SNAPSHOT_TIMEOUT_MS, options: SnapshotOptions = {}): Promise<{ gitDir: string; tree: string } | undefined> {
+  // 磁盘繁忙时，被杀掉的 git 和文件操作都可能几分钟才返回（出现过 5 秒时限等了 8 分钟）；这一轮不等它们，到时限就放弃。
+  const progress = { stage: '定位仓库' };
+  let reported = false;
+  const onSkip = (skip: SnapshotSkip) => { if (!reported) { reported = true; options.onSkip?.(skip); } };
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => {
+      onSkip({ kind: 'timeout', message: `${progress.stage}失败：超过 ${timeoutMs} 毫秒时限，不再等待` });
+      resolve(undefined);
+    }, timeoutMs + SNAPSHOT_EXIT_GRACE_MS);
+  });
+  try {
+    return await Promise.race([takeSnapshot(cwd, timeoutMs, { ...options, onSkip }, progress), late]);
+  } finally { clearTimeout(timer); }
+}
+
+async function takeSnapshot(cwd: string, timeoutMs: number, options: SnapshotOptions, progress: { stage: string }): Promise<{ gitDir: string; tree: string } | undefined> {
   const deadline = Date.now() + timeoutMs;
   // 每一步开始前都核对时限：子进程的超时只管单个命令，几步加起来不能超过这一次快照的时限。
   const remaining = () => {
@@ -113,13 +134,12 @@ export async function snapshotWorkingTree(cwd: string, timeoutMs = TURN_SNAPSHOT
     return left;
   };
   let scratch: string | undefined;
-  let stage = '定位仓库';
   try {
     const [top, index, gitDir] = (await git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-path', 'index', '--git-common-dir'], { cwd, timeout: remaining() })).trim().split('\n');
     if (!top || !index || !gitDir) return undefined;
-    stage = '读取 git 配置';
+    progress.stage = '读取 git 配置';
     const config = await safeGitConfigFor(['-C', top], { env: safeGitEnvironment(process.env), timeout: remaining() });
-    stage = '检查未跟踪文件';
+    progress.stage = '检查未跟踪文件';
     const overLimit = await untrackedOverLimit(top, remaining(), options.limits ?? TURN_SNAPSHOT_UNTRACKED_LIMITS, config);
     if (overLimit) { options.onSkip?.(overLimit); return undefined; }
     scratch = await mkdtemp(join(tmpdir(), 'dutydeck-turn-diff-'));
@@ -135,7 +155,7 @@ export async function snapshotWorkingTree(cwd: string, timeoutMs = TURN_SNAPSHOT
     await mkdir(join(ownObjects, 'info'), { recursive: true });
     await writeFile(join(ownObjects, 'info', 'alternates'), `${objects}\n`);
     const env = safeGitEnvironment(process.env, { GIT_INDEX_FILE: tempIndex, GIT_OBJECT_DIRECTORY: ownObjects, GIT_OPTIONAL_LOCKS: '0' });
-    stage = '写入快照';
+    progress.stage = '写入快照';
     await git(['add', '-A', ...snapshotPathspec], { cwd: top, env, timeout: remaining(), config });
     const tree = (await git(['write-tree'], { cwd: top, env, timeout: remaining(), config })).trim();
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return undefined;
@@ -143,9 +163,9 @@ export async function snapshotWorkingTree(cwd: string, timeoutMs = TURN_SNAPSHOT
     return { gitDir, tree };
   } catch (error) {
     // 不是 git 仓库不算异常，不记。
-    if (stage !== '定位仓库') {
+    if (progress.stage !== '定位仓库') {
       const timedOut = Date.now() >= deadline;
-      options.onSkip?.({ kind: timedOut ? 'timeout' : 'error', message: `${stage}失败：${timedOut ? `超过 ${timeoutMs} 毫秒时限` : error instanceof Error ? error.message.split('\n')[0] : String(error)}` });
+      options.onSkip?.({ kind: timedOut ? 'timeout' : 'error', message: `${progress.stage}失败：${timedOut ? `超过 ${timeoutMs} 毫秒时限` : error instanceof Error ? error.message.split('\n')[0] : String(error)}` });
     }
     return undefined;
   } finally {

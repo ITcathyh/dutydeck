@@ -1,0 +1,13 @@
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ │ /workspace/samples/long/a-directory-with-a-very-long-name-that-goes-past-the-right-edge/of-the-terminal/so-that-cl
+ │ aude-has-to-wrap-it-somehow/project
+
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel

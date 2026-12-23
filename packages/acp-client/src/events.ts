@@ -63,7 +63,7 @@ export function normalizeAcpxEvent(input: unknown): NormalizedDriverEvent | unde
     return { type: 'status', data: { state: 'usage', used: update.used, size: update.size, breakdown: event.breakdown, cost: update.cost, ...(rateLimits ? { rateLimits } : {}) } };
   }
   if (kind === 'available_commands_update') return { type: 'status', data: { state: 'commands', availableCommands: event.availableCommands ?? update.availableCommands ?? [] } };
-  if (kind === 'error') return { type: 'error', data: { message: event.message ?? event.error?.message ?? 'Agent error', detail: event } };
+  if (kind === 'error') return { type: 'error', data: { message: event.message ?? event.error?.message ?? 'Agent error', detail: event, ...(event.retryable === true ? { retryable: true } : {}) } };
   if (kind === 'done' || kind === 'completed' || kind === 'result' || event.result?.stopReason) return { type: 'completed', data: { stopReason: event.stopReason ?? event.result?.stopReason ?? 'end_turn' } };
   if (kind === 'status') return { type: 'status', data: { state: event.text ?? event.state ?? 'running', ...event } };
   return { type: 'raw_terminal', data: { text: JSON.stringify(input) }, raw: JSON.stringify(input) };

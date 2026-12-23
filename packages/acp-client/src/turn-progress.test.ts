@@ -130,6 +130,13 @@ describe('ACP meaningful progress and human wait', () => {
     expect(h.events.some(event => event.type === 'completed')).toBe(false);
   });
 
+  it('keeps the retryable mark of a provider error, and only an explicit one', () => {
+    expect(normalizeAcpxEvent({ type: 'error', message: 'upstream busy', retryable: true })).toMatchObject({ type: 'error', data: { message: 'upstream busy', retryable: true } });
+    for (const event of [{ type: 'error', message: 'denied' }, { type: 'error', message: 'denied', retryable: 'true' }, { type: 'error', message: 'denied', retryable: false }]) {
+      expect(normalizeAcpxEvent(event)!.data).not.toHaveProperty('retryable');
+    }
+  });
+
   it('keeps the real legacy provider error text indistinguishable from an assistant quotation', () => {
     const text = '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The model requires a newer version of Codex."}}\n\n';
     expect(normalizeAcpxEvent({ type: 'text_delta', text })).toEqual({ type: 'text', data: { text } });

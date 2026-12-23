@@ -33,6 +33,7 @@ import {
   ciKey,
   CLAIM_TTL_MS,
   errorCode,
+  isPermissionDenied,
   errorMessage,
   freezeAdmission,
   freshExecutionContext,
@@ -69,6 +70,11 @@ const STREAK_PAUSE = 3;
 const SESSION_UNAVAILABLE_CODES = new Set(['OPERATION_REVOKED', 'DRIVER_STOP_UNVERIFIED', 'DRIVER_STOP_BLOCKED', 'SESSION_NOT_ACTIVE', 'SESSION_STOPPING', 'SESSION_RESOURCE_BLOCKED']);
 /** Agent 命令或运行环境暂不可用：本次漏跑，保留计划等下一正常日程，不换会话重放也不按连续失败停用。 */
 const ENVIRONMENT_UNAVAILABLE_CODES = new Set(['AGENT_UNAVAILABLE']);
+/** 计划本身已经不能再跑（授权撤销、冻结的执行环境变了）：立即停用。其余开会话失败只算这一次没做成。 */
+const SCHEDULE_UNUSABLE_CODES = new Set(['INDEPENDENT_SCHEDULE_REVOKED', 'INDEPENDENT_SCHEDULE_UNAVAILABLE', 'INDEPENDENT_CONTEXT_CHANGED']);
+const START_TIMEOUT = 'START_TIMEOUT';
+/** 触发出错归到哪一类原因：连续次数按它累计。 */
+const triggerErrorCode = (error: unknown) => error instanceof Error && error.name === 'TimeoutError' ? START_TIMEOUT : errorCode(error);
 const RETRY_OCCURRENCE_PREFIX = 'occ_retry_';
 /**
  * 换新会话重跑前计划原来的模式：重跑要借 fresh 模式开会话，下一次触发前按这里改回去。
@@ -82,7 +88,7 @@ const freshRetrySchema = z.object({
 const errorReasons: Record<string, string> = {
   OPERATION_REVOKED: '执行会话被锁住了', DRIVER_STOP_UNVERIFIED: '执行会话上次没能确认已停下', DRIVER_STOP_BLOCKED: '执行会话上次没能确认已停下',
   SESSION_NOT_ACTIVE: '执行会话已不可用', SESSION_STOPPING: '执行会话正在停止', SESSION_RESOURCE_BLOCKED: '执行会话的终端还没收干净',
-  AGENT_UNAVAILABLE: 'Agent 环境暂不可用'
+  AGENT_UNAVAILABLE: 'Agent 环境暂不可用', [START_TIMEOUT]: '启动时等待超时，没能开始执行'
 };
 
 /** 有完成条件的循环计划：每次运行在指令后附上完成条件与截止时间，告知 Agent 达成时用 stop-self 请求停用。 */
@@ -102,7 +108,7 @@ function retryOccurrenceId(original: string) {
 }
 /** CI 条件出错时在原话题里给的原因。 */
 function conditionErrorReason(error: string | undefined) {
-  return error?.startsWith('CI repository or HEAD changed')
+  return error?.startsWith('CI repository or HEAD changed') || error?.startsWith('Scheduled task CI HEAD changed')
     ? '工作区的仓库或当前提交已经变了，这条计划盯的还是创建时那个提交的 CI，请按新提交重新设置'
     : `检查 CI 失败：${(error ?? '未知错误').slice(0, 160)}`;
 }
@@ -299,6 +305,7 @@ export class OccurrenceRunner {
       const actorId = acceptedActorId('Scheduled task', accepted, occurrence.admission, occurrence.actor, origin);
       try { await this.automation.store.requireScheduleAuthorized(schedule.value, actorId); }
       catch (error) {
+        if (!isPermissionDenied(error)) throw error;
         if (!started) {
           // 这一轮已按原执行人受理，不能中途换人；归群计划只换掉之后的执行身份，继续排下一次。
           if (await this.automation.ownership.isGroup(schedule.value.id)) {
@@ -315,10 +322,12 @@ export class OccurrenceRunner {
         try { resolved = await this.automation.ci.ciHead(session!.cwd, condition.provider); }
         catch (error) {
           await this.finishOccurrence(occurrenceStored, { conditionStatus: 'invalidated', runStatus: 'invalidated', error: errorMessage(error) });
+          await this.recordConditionError(occurrence, errorMessage(error));
           throw new RuntimeError('SESSION_AUTOMATION_TASK_STALE_HEAD', 'Scheduled task CI HEAD is unavailable before execution', 409);
         }
         if (!sameHead(resolved, condition.provider, condition.repository, condition.headSha)) {
           await this.finishOccurrence(occurrenceStored, { conditionStatus: 'invalidated', runStatus: 'invalidated', error: 'Scheduled task CI HEAD changed before execution' });
+          await this.recordConditionError(occurrence, 'Scheduled task CI HEAD changed before execution');
           throw new RuntimeError('SESSION_AUTOMATION_TASK_STALE_HEAD', 'Scheduled task CI HEAD changed before execution', 409);
         }
       }
@@ -511,20 +520,18 @@ export class OccurrenceRunner {
     try { sessionMaybe = schedule.mode === 'independent' || schedule.mode === 'fresh' ? await this.executionSession(schedule) : origin; }
     catch (error) {
       const accepted = occurrence.admission && this.automation.store.execution.getAcceptedTask(occurrence.admission.taskId);
-      if (error instanceof RuntimeError && ENVIRONMENT_UNAVAILABLE_CODES.has(error.code)) {
-        this.automation.warn({ scheduleId: schedule.id, occurrenceId: occurrence.id, sessionId: schedule.executionSessionId, code: error.code }, '定时触发时 Agent 环境暂不可用');
-        // 已接受的任务仍按原账本对账；只有确认未接受才记录这次环境漏跑。
-        if (!accepted) await this.noteTriggerError(schedule.id, occurrence.id, error.code);
-      } else {
-        // 新会话暂时开不出来不停用计划：记为触发出错，由 followUpOccurrence 重跑一次或在原话题说明。
-        const unavailable = !accepted && error instanceof RuntimeError && SESSION_UNAVAILABLE_CODES.has(error.code);
-        if (unavailable) {
-          this.automation.warn({ scheduleId: schedule.id, occurrenceId: occurrence.id, sessionId: schedule.executionSessionId, code: error.code }, '定时触发时执行会话暂不可用');
-          await this.noteTriggerError(schedule.id, occurrence.id, error.code);
-        } else await this.automation.disableSchedule(scheduleStored, errorMessage(error));
+      const code = triggerErrorCode(error);
+      if (SCHEDULE_UNUSABLE_CODES.has(code) || isPermissionDenied(error)) await this.automation.disableSchedule(scheduleStored, errorMessage(error));
+      else {
+        this.automation.warn({ scheduleId: schedule.id, occurrenceId: occurrence.id, sessionId: schedule.executionSessionId, code },
+          ENVIRONMENT_UNAVAILABLE_CODES.has(code) ? '定时触发时 Agent 环境暂不可用' : '定时触发时执行会话暂不可用');
+        // 已接受的任务仍按原账本对账；只有确认未接受才记为这次没做成，由 followUpOccurrence 重跑一次或在原话题说明。
+        if (!accepted && occurrence.triggerSource !== 'manual') await this.noteTriggerError(schedule.id, occurrence.id, code);
       }
       await this.finishOccurrence(stored, { conditionStatus: 'error', runStatus: accepted ? 'blocked' : 'error',
         ...(accepted ? { blockReason: 'admission_conflict' as const } : {}), error: errorMessage(error) });
+      // 先排好下一次，原话题的说明才能写对时间。
+      if (!accepted && occurrence.triggerSource !== 'manual') await this.automation.advanceSchedule(schedule, occurrence.scheduledForUtc);
       return;
     }
     if (!isSessionRunnable(sessionMaybe)) {
@@ -536,6 +543,7 @@ export class OccurrenceRunner {
     const actorId = occurrence.triggerSource === 'manual' && occurrence.actor?.kind !== 'unspecified' ? occurrence.actor?.id : schedule.actorId;
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
+      if (!isPermissionDenied(error)) throw error;
       await this.automation.disableForActor(scheduleStored, actorId);
       await this.finishOccurrence({ raw: stored.raw, value: occurrence }, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return;
@@ -601,6 +609,7 @@ export class OccurrenceRunner {
     }
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
+      if (!isPermissionDenied(error)) throw error;
       const currentSchedule = await this.automation.store.getRecord(scheduleKey(schedule.id), readStoredSessionSchedule);
       if (currentSchedule?.value.generation === schedule.generation) await this.automation.disableForActor(currentSchedule, actorId);
       await this.finishOccurrence(working, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
@@ -609,9 +618,7 @@ export class OccurrenceRunner {
     if (conditionStatus !== 'passed') {
       await this.finishOccurrence(working, { conditionStatus, runStatus: conditionStatus === 'skipped' ? 'skipped' : conditionStatus === 'invalidated' ? 'invalidated' : 'error', ...(conditionError ? { error: conditionError } : {}), admission: undefined });
       // 条件查不了（例如工作区换了提交）算一次没做成：在原话题说明，连续 STREAK_PAUSE 次自动停用。
-      if (conditionStatus === 'error' && occurrence.triggerSource !== 'manual') {
-        await this.recordOutcome(working.value, { key: 'condition:error', kind: 'error', reason: conditionErrorReason(conditionError) });
-      }
+      if (conditionStatus === 'error') await this.recordConditionError(working.value, conditionError);
       if (occurrence.triggerSource !== 'manual') await this.automation.advanceSchedule(schedule, occurrence.scheduledForUtc);
       return;
     }
@@ -681,6 +688,7 @@ export class OccurrenceRunner {
     };
     try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
+      if (!isPermissionDenied(error)) throw error;
       await this.automation.disableForActor(scheduleStored, actorId);
       await this.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return;
@@ -763,8 +771,8 @@ export class OccurrenceRunner {
       accepted: id => this.markOccurrenceAccepted(stored, id),
       conflict: error => this.finishOccurrence(stored, { runStatus: 'blocked', blockReason: 'admission_conflict', error }),
       failed: async error => {
-        this.automation.warn({ scheduleId: occurrence.scheduleId, occurrenceId: occurrence.id, sessionId: request.sessionId, code: errorCode(error) }, '定时触发派发失败');
-        if (occurrence.triggerSource !== 'manual') await this.noteTriggerError(occurrence.scheduleId, occurrence.id, errorCode(error));
+        this.automation.warn({ scheduleId: occurrence.scheduleId, occurrenceId: occurrence.id, sessionId: request.sessionId, code: triggerErrorCode(error) }, '定时触发派发失败');
+        if (occurrence.triggerSource !== 'manual') await this.noteTriggerError(occurrence.scheduleId, occurrence.id, triggerErrorCode(error));
         await this.finishOccurrence(stored, { runStatus: 'error', error: errorMessage(error) });
       }
     });
@@ -961,6 +969,17 @@ export class OccurrenceRunner {
       return next;
     }
     return undefined;
+  }
+
+  private async recordConditionError(occurrence: SessionScheduleOccurrenceV2, error: string | undefined) {
+    if (occurrence.triggerSource !== 'manual') await this.recordOutcome(occurrence, { key: 'condition:error', kind: 'error', reason: conditionErrorReason(error) });
+  }
+
+  /** 迟到太久、按补跑设置跳过的触发：在原话题说一句，同环境问题一样不计入自动停用。 */
+  async recordMisfireSkip(occurrence: SessionScheduleOccurrenceV2) {
+    if (occurrence.runStatus !== 'skipped' || !occurrence.misfire) return;
+    const minutes = Math.max(1, Math.round((Date.parse(occurrence.misfire.to) - Date.parse(occurrence.misfire.from)) / 60_000));
+    await this.recordOutcome(occurrence, { key: 'misfire:skipped', kind: 'environment', reason: `到点时服务没在运行或正忙，晚了 ${minutes >= 120 ? `${Math.round(minutes / 60)} 小时` : `${minutes} 分钟`}才处理，按计划的补跑设置跳过` });
   }
 
   /** 停用后重新启用：之前的连续没做成不再累计。 */

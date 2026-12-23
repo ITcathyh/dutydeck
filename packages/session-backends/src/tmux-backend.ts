@@ -508,6 +508,21 @@ export class TmuxBackend implements PersistentSessionBackend {
     }
   }
 
+  /** 可见光标所在物理行的文字；光标被隐藏时为 null，读不到时为 undefined。 */
+  async readCursorRow(): Promise<string | null | undefined> {
+    if (this.exited) return undefined;
+    try {
+      const [state, ...rows] = (await runTmux([
+        'display-message', '-p', '-t', this.sessionName, '#{cursor_y} #{cursor_flag}', ';', 'capture-pane', '-p', '-t', this.sessionName,
+      ])).split('\n');
+      const match = /^(\d+) ([01])$/.exec(state!);
+      return match ? match[2] === '1' ? rows[Number(match[1])] : null : undefined;
+    } catch (error) {
+      this.warnCaught('readCursorRow', error);
+      return undefined;
+    }
+  }
+
   captureInputSubmissionScreen(onCursor?: (row: number) => void): Promise<string | null> {
     return this.captureSubmissionScreen(true, onCursor);
   }

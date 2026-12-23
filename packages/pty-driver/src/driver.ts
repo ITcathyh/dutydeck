@@ -6,6 +6,7 @@ import {
   PromptNotWrittenError,
   isBackgroundFollowup,
   RuntimeError,
+  errorMessage,
   makeId,
   sameIdleCpuProof,
   warnCaught,
@@ -25,7 +26,7 @@ import {
   type TerminalStream,
 } from '@dutydeck/shared';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '@dutydeck/cli-adapters';
-import { buildDutydeckRoutingBlock, getCliProfile } from '@dutydeck/cli-adapters';
+import { buildDutydeckRoutingBlock, getCliProfile, StartupNotReadyError } from '@dutydeck/cli-adapters';
 import { ProgramStatusFramingStream, processIdentityKey, terminalScreens, PtyBackend, type PersistentSessionBackend, type SessionBackend, type ProcessProbe } from '@dutydeck/session-backends';
 import { TerminalSnapshot } from './terminal-snapshot.js';
 import { IdleDetector } from './idle-detector.js';
@@ -74,6 +75,7 @@ export class PtyCliDriver implements AgentDriver {
   private readonly claudeSettings?: TerminalLaunchSettings;
   private readonly systemPromptSource?: PtyCliDriverOptions['systemPrompt'];
   private launchArgs(generated: string[]): string[] {
+    this.generatedArgs = generated;
     return this.claudeSettings?.args(this.agent.args, generated, this.cwd, this.agent.env) ?? [...this.agent.args, ...generated];
   }
   /** CLI 启动用的权限模式；任务以 deny-all（先出计划的第一阶段）运行时它仍是会话本身的模式。 */
@@ -84,6 +86,10 @@ export class PtyCliDriver implements AgentDriver {
   private planGuardActive: boolean;
 
   private started = false;
+  /** 最近一次启动时适配器给出的参数（不含 agent.args），原样重启时用。 */
+  private generatedArgs: string[] = [];
+  /** 由本驱动启动（不是接回）的终端。 */
+  private launchedBackend?: SessionBackend;
   private backendAcquisitionPossible = false;
   /** The last terminal probe gave no answer, so a surviving terminal may still belong to this session. */
   private terminalProbeInconclusive = false;
@@ -640,7 +646,7 @@ export class PtyCliDriver implements AgentDriver {
     });
     const submission: { cancelError?: Error; pending?: Promise<unknown>; receiptAbort?: AbortController; businessInputStarted?: boolean; terminalWriteAttempted?: boolean; submitted?: boolean; terminalWrites?: number } = {};
     this.activeSubmission = submission;
-    const inputBackend = this.backend, generation = this.wiringGeneration;
+    let inputBackend = this.backend, generation = this.wiringGeneration;
     const check = () => {
       if (submission.cancelError) throw submission.cancelError;
       if (this.stopped || this.activeSubmission !== submission || this.backend !== inputBackend || this.wiringGeneration !== generation) throw new Error('PTY submission cancelled by lifecycle change');
@@ -654,10 +660,8 @@ export class PtyCliDriver implements AgentDriver {
       // must never be mistaken for an idle, completed agent response.
       if (!this.inputPrepared) {
         if (this.adapter.prepareInput) {
-          // 启动确认还没写 prompt：它自己失败（没就绪、停在目录信任页）按未写入报给运行时；打断与生命周期取消仍是原错误。
-          const prepared = Promise.resolve().then(() => this.adapter.prepareInput!(this.submissionBackend(submission), this.sessionContext()))
-            .catch(error => { throw new PromptNotWrittenError(error instanceof Error ? error.message : String(error)); });
-          await Promise.race([prepared, writeCancelled]);
+          await this.prepareStartup(submission, writeCancelled);
+          inputBackend = this.backend; generation = this.wiringGeneration;
         }
         check();
         this.inputPrepared = true;
@@ -799,6 +803,36 @@ export class PtyCliDriver implements AgentDriver {
     // 与 AcpxAdapter 语义对齐：send() 等本轮结束（completed）才 resolve，
     // runtime 在 send resolve 后立即判定终态。driver 退出则 reject。
     return completion!;
+  }
+
+  /**
+   * 首轮写入前等 CLI 就绪。启动确认还没写 prompt：它自己失败（没就绪、停在目录信任页）按未写入报给运行时；打断与生命周期取消仍是原错误。
+   * 画面空白、停在加载或认不出时，换一个终端再试一次：只换本驱动启动的、没收过人工输入的终端，这时一个业务字节都没写过。
+   */
+  private async prepareStartup(submission: { cancelError?: Error }, cancelled: Promise<never>): Promise<void> {
+    const prepare = () => Promise.race([
+      Promise.resolve().then(() => this.adapter.prepareInput!(this.submissionBackend(submission), this.sessionContext())), cancelled,
+    ]);
+    let restarted = false;
+    try {
+      try { await prepare(); }
+      catch (error) {
+        if (submission.cancelError || this.stopped || !(error instanceof StartupNotReadyError) || !error.restartable
+          || this.launchedBackend !== this.backend || this.rawWriteBarrier) throw error;
+        this.log?.warn({ sessionId: this.sessionId, adapter: this.adapter.id, reason: error.message }, '终端启动后没有就绪，还没有写入任何内容，自动重启终端再试一次');
+        restarted = true;
+        await this.respawn(this.generatedArgs).catch(failure => {
+          // 旧终端已经收掉、新终端没起来：下一次发送重新启动。
+          this.started = false;
+          throw failure;
+        });
+        if (submission.cancelError) throw submission.cancelError;
+        await prepare();
+      }
+    } catch (error) {
+      if (submission.cancelError || this.stopped) throw error;
+      throw new PromptNotWrittenError(`${errorMessage(error)}${restarted ? '（已自动重启终端再试过一次）' : ''}`);
+    }
   }
 
   async compact(): Promise<'completed' | 'failed' | 'unsupported' | 'cancelled'> {
@@ -2718,6 +2752,8 @@ export class PtyCliDriver implements AgentDriver {
     if (terminalScreens[target.kind].paneGeometry && target.getPaneSize) {
       proxy.beginExpandedInput = (columns, rows) => guarded(() => this.beginExpandedSubmissionInput(target, columns, rows));
     }
+    if (target.readCursorRow) proxy.readCursorRow = () => guarded(() => target.readCursorRow!());
+    proxy.note = (message, details) => this.log?.info?.({ sessionId: this.sessionId, adapter: this.adapter.id, ...details }, message);
     if (target.sendText) proxy.sendText = text => guarded(() => target.sendText!(text), owner === 'maintenance' ? 'text' : undefined, true);
     if (target.sendSpecialKeys) proxy.sendSpecialKeys = (...keys) => guarded(() => target.sendSpecialKeys!(...keys), owner === 'maintenance' ? keys.includes('Enter') ? 'enter' : 'text' : undefined, true);
     if (target.pasteText) proxy.pasteText = text => guarded(() => target.pasteText!(text), owner === 'maintenance' ? 'text' : undefined, true);
@@ -2758,6 +2794,7 @@ export class PtyCliDriver implements AgentDriver {
 
   private spawnBackend(backend: SessionBackend, env: Record<string, string>) {
     this.backendAcquisitionPossible = true;
+    this.launchedBackend = backend;
     return backend.spawn(this.agent.command, this.lastArgs, {
       cwd: this.cwd, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, env, programStatus: this.usesProgramStatus,
     });

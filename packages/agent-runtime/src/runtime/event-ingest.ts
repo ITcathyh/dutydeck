@@ -65,7 +65,8 @@ export class EventIngest {
   /** Attempts whose last in-turn event flush has run: a later event error can no longer fail them, nor the next turn. */
   private readonly eventFlushedAttempts = new Set<string>();
   private readonly driverStopReasons = new Map<string, string>();
-  private readonly turnErrors = new Map<string, string>();
+  /** 本轮报过的错。可重试的只记最后一条的序号：之后又答完了就不算失败。 */
+  private readonly turnErrors = new Map<string, { recoverableAfter: number } | 'fatal'>();
   private enqueueDriverEvent(session: Session, event: NormalizedDriverEvent, generation: number, token: Owner) {
     const ref = this.mutations.attemptRefs.get(token) ?? this.deps.fence(session);
     const eventId = event.sourceId ? this.driverEventId(ref, event.sourceId) : makeId('evt');
@@ -125,6 +126,12 @@ export class EventIngest {
     void settled.then(() => { if (this.exitDrainAdmissions.get(sessionId) === admission) this.exitDrainAdmissions.delete(sessionId); });
     return settled;
   }
+  /** 可重试的报错之后，本轮又有模型正文并以正常结束标记收尾：报错留在记录里，这一轮按完成算。 */
+  private recovered(attemptId: string, finalSequence: number): boolean {
+    const error = this.turnErrors.get(attemptId);
+    return typeof error === 'object' && finalSequence > error.recoverableAfter
+      && this.completedTurns.has(attemptId) && ['end_turn', 'stop_sequence'].includes(this.driverStopReasons.get(attemptId) ?? '');
+  }
   private static isTruncatedStopReason(reason?: string) {
     return reason === 'max_tokens' || reason === 'truncated';
   }
@@ -145,7 +152,7 @@ export class EventIngest {
       const id = (event.data as { id?: unknown }).id;
       if (typeof id === 'string' && id && !missingToolCallIds.has(id) && !firstToolCall.has(id)) firstToolCall.set(id, index);
     }
-    let finalContent = false;
+    let finalSequence = 0;
     for (let index = events.length - 1; index >= 0; index--) {
       const event = events[index]!;
       if (event.type === 'thinking' || event.type === 'tool_result') break;
@@ -155,13 +162,13 @@ export class EventIngest {
         if (first === undefined || first === index || settledToolStatus(data.status)) break;
         continue;
       }
-      if (event.type === 'text' && (event.data as { role?: string })?.role !== 'user' && eventHasContent(event.data as { text?: unknown; parts?: unknown })) finalContent = true;
+      if (event.type === 'text' && (event.data as { role?: string })?.role !== 'user' && eventHasContent(event.data as { text?: unknown; parts?: unknown })) finalSequence ||= event.sequence;
     }
     const confirmation = deferredConfirmationId(events, ref.taskId);
     const stopReason = confirmation ? `deferred:${confirmation}` : this.driverStopReasons.get(ref.attemptId) ?? 'end_turn';
-    const error = this.turnErrors.get(ref.attemptId);
+    const failed = this.turnErrors.has(ref.attemptId) && !this.recovered(ref.attemptId, finalSequence);
     const status = confirmation ? 'cancelled' : stopReason === 'cancelled' ? 'interrupted'
-      : error || EventIngest.isTruncatedStopReason(stopReason) || !finalContent ? 'failed' : 'completed';
+      : failed || EventIngest.isTruncatedStopReason(stopReason) || !finalSequence ? 'failed' : 'completed';
     const messages = events.filter(event => event.type === 'text' && (event.data as { role?: string })?.role !== 'user');
     const structured = messages.some(event => (event.data as { parts?: unknown })?.parts != null)
       ? messages.map(({ id, sequence, data }) => {
@@ -281,7 +288,9 @@ export class EventIngest {
       && ((data.state === 'program_status' || data.state === 'program_status_fallback') && data.source === 'osc7501' || data.state === 'turn_timeout')) {
       await this.deps.humanWaits.recordProgramStatus(session, scope, data);
     } else if (event.type === 'error') {
-      if (scope && isAttemptRef(scope)) this.turnErrors.set(scope.attemptId, data.message);
+      if (scope && isAttemptRef(scope) && data.message && this.turnErrors.get(scope.attemptId) !== 'fatal') {
+        this.turnErrors.set(scope.attemptId, data.retryable === true ? { recoverableAfter: stored.sequence } : 'fatal');
+      }
       await this.deps.noteAgentFailure(session.agentId, data);
       // best-effort: the canonical driver event has already been persisted.
       await this.deps.artifact('saveError', session.id, data.message, data.detail).catch(() => {});

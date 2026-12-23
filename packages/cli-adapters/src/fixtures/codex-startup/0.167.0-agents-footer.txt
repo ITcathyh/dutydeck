@@ -1,0 +1,10 @@
+ >_ OpenAI Codex (v0.167.0)
+ /fixture/repo
+ permissions: YOLO mode
+
+ Tip: When worktree support is available, use /worktree to start or continue a conversation in a separate Git worktree.
+
+
+› Ask Codex to do anything
+
+ GPT-6-Astra xhigh · weekly 80% left · ← for agents ⚠ 3 warnings · f2 to view
