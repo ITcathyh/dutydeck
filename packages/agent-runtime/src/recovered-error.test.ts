@@ -53,3 +53,12 @@ it.each([
 ] as const)('does not hide a failed turn when %s', async (_label, events, status) => {
   for (const protocol of ['acp', 'pty-cli'] as const) expect((await run(protocol, [...events])).status, protocol).toBe(status);
 });
+
+it('does not move the last error back when an earlier one is replayed after a newer one', async () => {
+  const at = (sourceId: string): NormalizedDriverEvent => ({ ...retryable, sourceId });
+  for (const protocol of ['acp', 'pty-cli'] as const) {
+    expect(await run(protocol, [at('error-1'), text('写到一半'), at('error-2'), at('error-1'), end('end_turn')]), protocol)
+      .toMatchObject({ status: 'failed', errors: ['上游暂时不可用', '上游暂时不可用'] });
+    expect(await run(protocol, [at('error-1'), at('error-2'), at('error-1'), text('完整结论'), end('end_turn')]), protocol).toMatchObject({ status: 'completed' });
+  }
+});

@@ -914,7 +914,7 @@ describe('SessionAutomation historical capacity-result recovery', () => {
     return { h, delivered, taskId, first, successor, key, blocked };
   }
 
-  async function reopen(h: Awaited<ReturnType<typeof fixture>>, deliver: NonNullable<Parameters<typeof fixture>[0]>['deliver']) {
+  async function reopen(h: Awaited<ReturnType<typeof fixture>>, deliver: NonNullable<Parameters<typeof fixture>[0]>['deliver'], onScheduleProblem?: () => Promise<void>) {
     await h.service.close();
     claims.get(h.repositories)!.release();
     claims.delete(h.repositories);
@@ -922,7 +922,7 @@ describe('SessionAutomation historical capacity-result recovery', () => {
     const repositories = createRepositories(h.database, { newDatabaseAuthority: 'ledger_v1' });
     cleanups.push(() => { claims.get(repositories)?.release(); repositories.close(); });
     const runtime = ledgerRuntime(repositories, h.session);
-    const service = new SessionAutomationService({ repositories, runtime, deliver, authorize: async () => true,
+    const service = new SessionAutomationService({ repositories, runtime, deliver, onScheduleProblem, authorize: async () => true,
       clock: () => new Date(h.now.value),
       ciProviders: ciProviders(vi.fn(async () => { throw new Error('Recovery must not reread CI materials'); }) as StatusMock) });
     cleanups.push(() => service.close());
@@ -968,6 +968,17 @@ describe('SessionAutomation historical capacity-result recovery', () => {
       expect(next.status).toBe('waiting');
     }
     expect(delivered).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('tells the thread once about a recovered schedule failure (result card available: %s)', async withCard => {
+    const { h, delivered, taskId, key } = await historical('schedule');
+    h.settleTask(taskId, 'failed', 'could not finish');
+    const problem = vi.fn(async () => {});
+    const fresh = await reopen(h, withCard ? delivered : undefined, problem);
+    for (let tick = 0; tick < 3; tick++) await fresh.service.tick();
+    if (withCard) await vi.waitFor(async () => expect(JSON.parse((await fresh.repositories.config.get(key))!).delivery.status).toBe('delivered'));
+    expect(JSON.parse((await fresh.repositories.config.get(key))!)).toMatchObject({ runStatus: 'failed' });
+    expect([delivered.mock.calls.length, problem.mock.calls.length]).toEqual(withCard ? [1, 0] : [0, 1]);
   });
 
   it.each((['schedule', 'ci'] as const).flatMap(kind => [

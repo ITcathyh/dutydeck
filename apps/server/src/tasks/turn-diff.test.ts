@@ -560,4 +560,27 @@ describe('turn diff snapshots', () => {
     expect(await readTurnDiffRecord(store, 'session_1', 'task_3')).toBeUndefined();
     expect((await listTurnDiffRecords(store, 'session_1')).map(record => record.taskId)).toEqual(['task_1']);
   });
+
+  it('records nothing for a retry whose start snapshot failed, instead of measuring from the previous attempt', async () => {
+    const { dir } = await repo();
+    const store = memoryStore();
+    const session = { id: 'session_1', cwd: dir };
+    const observe = createTurnDiffObserver(store);
+    await observe(session, 'task_1', 'start');
+    await writeFile(join(dir, 'first-attempt.txt'), 'one\n');
+    await observe(session, 'task_1', 'end');
+    expect(await listTurnDiffRecords(store, 'session_1')).toHaveLength(1);
+    // 两次执行之间用户自己改了文件；重试开始时快照没拍成。
+    await writeFile(join(dir, 'edited-by-user.txt'), 'two\n');
+    await createTurnDiffObserver(store, { limits: { fileBytes: 1, totalBytes: 1, files: 0 } })(session, 'task_1', 'start');
+    await writeFile(join(dir, 'second-attempt.txt'), 'three\n');
+    await observe(session, 'task_1', 'end');
+    expect(await readTurnDiffRecord(store, 'session_1', 'task_1')).toBeUndefined();
+    expect(await listTurnDiffRecords(store, 'session_1')).toEqual([]);
+    // 再重试一次、快照正常时照常记录，只算这一次的改动。
+    await observe(session, 'task_1', 'start');
+    await writeFile(join(dir, 'third-attempt.txt'), 'four\n');
+    await observe(session, 'task_1', 'end');
+    expect(await readTurnDiffRecord(store, 'session_1', 'task_1')).toMatchObject({ summary: { files: 1, additions: 1, deletions: 0 } });
+  });
 });

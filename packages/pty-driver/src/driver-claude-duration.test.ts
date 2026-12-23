@@ -100,3 +100,27 @@ it.each([false, true])('settles the original output at the next input boundary w
   expect(h.events.filter(event => event.type === 'text').map(event => event.data.text)).toEqual(['ORIGINAL']);
   expect(h.events.filter(event => event.type === 'error').map(event => event.data.code)).toEqual(originalError ? ['claude_api_authentication_failed'] : []);
 });
+
+// Claude 2.1.357 的真实记录：每次截断后自己补一条 meta 消息接着写；连续截断到上限时以一条合成的错误记录结束，没有 turn_duration。
+const cutOff = (count: number) => Array.from({ length: count }, (_, index) => [
+  { type: 'assistant', uuid: `cut-${index}`, parentUuid: index ? `resume-${index - 1}` : 'input',
+    message: { id: `cut-message-${index}`, role: 'assistant', stop_reason: 'max_tokens', content: [{ type: 'text', text: `PART_${index}` }] } },
+  { type: 'user', uuid: `resume-${index}`, parentUuid: `cut-${index}`, isMeta: true, message: { role: 'user', content: 'Output token limit hit. Resume directly.' } },
+]).flat();
+it('reports an error when Claude gives up on an answer that keeps hitting the output limit', async () => {
+  const h = await fixture('');
+  h.append(...cutOff(4).slice(0, -1), { type: 'assistant', uuid: 'gave-up', parentUuid: 'cut-3', isApiErrorMessage: true, error: 'max_output_tokens', apiError: 'max_output_tokens',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: response exceeded the output token maximum.' }] } });
+  h.output(frame('done')); await vi.advanceTimersByTimeAsync(3_000); await h.pending;
+  const kinds = h.events.filter(event => ['text', 'error', 'completed'].includes(event.type)).map(event => event.type);
+  expect(kinds).toEqual(['text', 'text', 'text', 'text', 'error', 'completed']);
+  expect(h.events.find(event => event.type === 'error')?.data).toMatchObject({ code: 'claude_api_max_output_tokens', retryable: false, message: expect.stringContaining('内容不完整') });
+});
+it('keeps waiting through a cut-off answer and completes normally once Claude has continued it', async () => {
+  const h = await fixture('');
+  h.append(...cutOff(1)); await vi.advanceTimersByTimeAsync(3_000); expect(h.completed()).toHaveLength(0);
+  h.append(block('rest', 'resume-0', 'REST'), duration('rest')); h.output(frame('done'));
+  await vi.advanceTimersByTimeAsync(3_000); await h.pending;
+  expect(h.events.filter(event => event.type === 'text').map(event => event.data.text)).toEqual(['PART_0', 'REST']);
+  expect(h.events.filter(event => event.type === 'error')).toEqual([]); expect(h.completed()).toHaveLength(1);
+});

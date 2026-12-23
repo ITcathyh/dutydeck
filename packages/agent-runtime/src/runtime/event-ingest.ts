@@ -289,7 +289,10 @@ export class EventIngest {
       await this.deps.humanWaits.recordProgramStatus(session, scope, data);
     } else if (event.type === 'error') {
       if (scope && isAttemptRef(scope) && data.message && this.turnErrors.get(scope.attemptId) !== 'fatal') {
-        this.turnErrors.set(scope.attemptId, data.retryable === true ? { recoverableAfter: stored.sequence } : 'fatal');
+        // 重放的旧错误拿回原来的序号，不能把位置往前移：否则两个错误之间的文字会被当成后一个错误之后的正式回答。
+        const previous = this.turnErrors.get(scope.attemptId);
+        const after = typeof previous === 'object' ? previous.recoverableAfter : 0;
+        this.turnErrors.set(scope.attemptId, data.retryable === true ? { recoverableAfter: Math.max(after, stored.sequence) } : 'fatal');
       }
       await this.deps.noteAgentFailure(session.agentId, data);
       // best-effort: the canonical driver event has already been persisted.
