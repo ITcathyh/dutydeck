@@ -47,7 +47,7 @@ export const CLAUDE_INPUT_CHUNK_BYTES = 96;
 // A pause after a partial slash command can paint a suggestion past the cursor.
 // Keep the slash name and its following delimiter together whenever they fit.
 // An unfinished @mention does the same: its file list replaces the footer and stays until the mention ends.
-const completionSuffix = /(?:^|[\s。、？！])(\/[\w.:-]*)$|(@\S*)$/u;
+const completionSuffix = /(?:^|[\s。、？！])(\/[\w.:-]*|@[^\s。、？！]*)$/u;
 
 /** 按 UTF-8 字节预算切分，不切断 Unicode 码位。 */
 export function chunkTextByUtf8Bytes(text: string, maxBytes: number = CLAUDE_INPUT_CHUNK_BYTES): string[] {
@@ -60,7 +60,7 @@ export function chunkTextByUtf8Bytes(text: string, maxBytes: number = CLAUDE_INP
   for (const char of text) {
     const charBytes = Buffer.byteLength(char, 'utf8');
     if (chunk && chunkBytes + charBytes > maxBytes) {
-      const match = chunk.match(completionSuffix), suffix = match?.[1] ?? match?.[2] ?? '';
+      const suffix = chunk.match(completionSuffix)?.[1] ?? '';
       const carry = Buffer.byteLength(suffix) + charBytes <= maxBytes ? suffix : '';
       chunks.push(chunk.slice(0, chunk.length - carry.length));
       chunk = carry;

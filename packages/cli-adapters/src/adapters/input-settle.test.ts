@@ -413,7 +413,7 @@ describe('Claude composer ownership around the first terminal write', () => {
 
   it.each([0, 20, 60, 88])('never pauses on an unfinished @mention, whose file list would hide the footer, after %i characters', async prefixLength => {
     const backend = new ComposerBackend();
-    const prompt = `${'x'.repeat(prefixLength)} @_user_1 你好 @值班人\n请@alice 看下\ncc @某机器人`;
+    const prompt = `${'x'.repeat(prefixLength)} @_user_1请先核对最近一次上线后的群聊记录再把结果整理好发到群里。@_user_2 你好 @值班人\n请@alice 看下\ncc @某机器人`;
     let draft = '';
     const submitted: string[] = [];
     backend.onWrite = data => {
@@ -421,7 +421,7 @@ describe('Claude composer ownership around the first terminal write', () => {
       else if (draft.endsWith('\\')) draft = draft.slice(0, -1) + '\n';
       else submitted.push(draft.trimEnd());
       // Claude replaces the footer with matching files until the mention is finished.
-      backend.screen = /@[^\s\\]*$/.test(draft) ? box(draft).replace('? for shortcuts', '    + a.md\n    + b.md\n    + c.md\n    + d.md') : box(draft);
+      backend.screen = /(?:^|[\s。、？！])@[^\s。、？！\\]*$/.test(draft) ? box(draft).replace('? for shortcuts', '    + a.md\n    + b.md\n    + c.md\n    + d.md') : box(draft);
     };
     const pending = writeClaudeFamilyInput(backend, prompt);
     void pending.catch(() => {});
