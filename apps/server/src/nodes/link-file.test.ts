@@ -30,6 +30,17 @@ it('gives each database in a directory its own credential, however the database 
   expect(nodeLinkFile(alias)).toBe(nodeLinkFile(second));
 });
 
+it('keeps the credential in the same place when the linked database is created later', () => {
+  const real = join(root, 'data', 'real.db'), alias = join(root, 'alias.db'), second = join(root, 'second.db');
+  mkdirSync(join(root, 'data'));
+  symlinkSync('data/real.db', alias);
+  symlinkSync(alias, second);
+  const before = [nodeLinkFile(alias), nodeLinkFile(second), nodeLinkFile(real)];
+  writeFileSync(real, '');
+  expect(before).toEqual(Array(3).fill(nodeLinkFile(real)));
+  expect(nodeLinkFile(alias)).toBe(nodeLinkFile(real));
+});
+
 it('refuses a credential file that is a symbolic link', () => {
   const target = join(root, 'elsewhere.json'), file = join(root, 'node-link.json');
   writeNodeLink(target, config());

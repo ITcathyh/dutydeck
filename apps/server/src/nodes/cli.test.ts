@@ -67,6 +67,18 @@ describe('joining from the command line', () => {
     expect(readNodeLink(nodeLinkFile(database))).toBeUndefined();
   });
 
+  it('works with long database names, and checks that the credential can be written before the code is used', async () => {
+    database = join(directory, `${'d'.repeat(227)}.db`);
+    expect(await join_('https://main.example.com')).toMatchObject({ nodeId: 'node-1a2b3c4d' });
+    const fetcher = joined(), readCode = vi.fn(async () => code);
+    for (const path of [join(directory, `${'d'.repeat(247)}.db`), join(directory, 'missing', 'dutydeck.db')]) {
+      database = path;
+      await expect(join_('https://main.example.com', {}, fetcher, readCode)).rejects.toMatchObject({ code: 'NODE_CREDENTIAL_UNWRITABLE' });
+    }
+    expect(readCode).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('refuses to replace an existing connection, and checks the arguments', async () => {
     await expect(join_('https://main.example.com', { allowDir: [] })).rejects.toMatchObject({ code: 'NODE_ARGUMENT_INVALID' });
     await expect(join_('https://main.example.com', { allow: 'everything' })).rejects.toMatchObject({ code: 'NODE_ARGUMENT_INVALID' });
@@ -131,6 +143,26 @@ describe('naming the instance with --url', () => {
     expect(await runNodePermissions({ url, database, allow: 'tasks' }, database, serving(database, 'installation-a'))).toMatchObject({ allow: ['tasks'] });
     expect(await runNodeLeave({ url, database }, database, serving(database, 'installation-a'))).toMatchObject({ left: true });
     expect(existsSync(nodeLinkFile(database))).toBe(false);
+  });
+
+  it('treats an empty --url or --database as a mistake, not as "use the default instance"', async () => {
+    await create(database, 'installation-a');
+    await join_('https://main.example.com', { allow: 'tasks' });
+    const before = readNodeLink(nodeLinkFile(database)), service = serving(database, 'installation-a'), readCode = vi.fn(async () => code);
+    for (const target of [{ url: '' }, { url: '', database }, { url, database: '' }, { database: '' }, { url: ' ', database }]) {
+      for (const run of [() => runNodeLeave(target, database, service), () => runNodePermissions({ ...target, allow: '' }, database, service), () => runNodeStatus(target, database, service),
+        () => runNodeManage('revoke', ['node-1'], target, service), () => runNodeJoin('https://main.example.com', { ...target, allowDir: [directory] }, { database: join(directory, 'new.db'), readCode, runtime: service })]) {
+        await expect(run()).rejects.toMatchObject({ code: 'NODE_ARGUMENT_INVALID' });
+      }
+    }
+    expect(readCode).not.toHaveBeenCalled();
+    expect(readNodeLink(nodeLinkFile(database))).toEqual(before);
+  });
+
+  it('accepts a relative --database that the command line has already resolved', async () => {
+    await create(database, 'installation-a');
+    await join_('https://main.example.com');
+    expect(await runNodePermissions({ url, database: 'dutydeck.db', allow: 'tasks' }, database, serving(database, 'installation-a'))).toMatchObject({ allow: ['tasks'] });
   });
 
   it('checks the instance before the join code is read', async () => {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fstatSync, fsyncSync, constants, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, fsyncSync, constants, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -19,11 +19,15 @@ export type NodeLinkConfig = z.infer<typeof nodeLinkConfigSchema>;
 export type NodeLinkPolicy = Pick<NodeLinkConfig, 'directories' | 'allow'>;
 
 /** 接入凭据放在数据库旁边的单独文件里，不进数据库，数据库备份不会带走它。文件名带上数据库名，同一目录里的几个实例互不影响。 */
-export function nodeLinkFile(databaseUrl: string) {
-  let database = resolve(databaseUrl);
-  // 首次启动前就接入时数据库还不存在。
-  try { database = realpathSync(database); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  return `${database}.node-link.json`;
+export const nodeLinkFile = (databaseUrl: string) => `${databaseFile(resolve(databaseUrl))}.node-link.json`;
+/** 首次启动前就接入时数据库还不存在：先按链接指向的位置算，建好之后得到的仍是同一个路径。 */
+function databaseFile(path: string): string {
+  const existing = <T>(read: () => T, absent: string[]) => { try { return read(); } catch (error) { if (absent.includes((error as NodeJS.ErrnoException).code!)) return undefined; throw error; } };
+  const real = existing(() => realpathSync(path), ['ENOENT']);
+  if (real) return real;
+  const parent = existing(() => realpathSync(dirname(path)), ['ENOENT']) ?? dirname(path);
+  const target = existing(() => readlinkSync(path), ['ENOENT', 'EINVAL']);
+  return target === undefined ? join(parent, basename(path)) : databaseFile(resolve(parent, target));
 }
 /** 服务和命令行各自算出，相同才说明用的是同一个数据库文件：安装编号区分不同的库，文件编号区分同一个库的副本。 */
 export function databaseIdentity(database: string, installationId: string) {
@@ -42,8 +46,19 @@ export function readNodeLink(file: string): NodeLinkConfig | undefined {
   } finally { closeSync(descriptor); }
 }
 
+/** 名字长度固定：数据库文件名较长时，临时文件不能比凭据文件更早碰到系统的长度上限。 */
+const temporaryFile = (file: string) => join(dirname(file), `.node-link-${randomBytes(6).toString('hex')}.tmp`);
+/** 口令只能用一次，兑换之前先确认凭据写得进去。 */
+export function assertNodeLinkWritable(file: string) {
+  // 文件名太长时这里就会报错；还没有这个文件是正常的。
+  lstatSync(file, { throwIfNoEntry: false });
+  const temporary = temporaryFile(file);
+  closeSync(openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
+  rmSync(temporary);
+}
+
 export function writeNodeLink(file: string, config: NodeLinkConfig) {
-  const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  const temporary = temporaryFile(file);
   const descriptor = openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
   try {
     try { writeFileSync(descriptor, `${JSON.stringify(nodeLinkConfigSchema.parse(config), null, 2)}\n`); fsyncSync(descriptor); }

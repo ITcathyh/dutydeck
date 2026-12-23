@@ -26,6 +26,8 @@ export interface NodeSyncListener {
 
 /** 那台机器在查派活账本之前就拒绝了请求的格式，再发多少次都一样。 */
 export class DispatchUnreadable extends Error {}
+/** 回应超过上限；同一个请求再发多少次也读不下来。 */
+export class ResponseTooLarge extends Error { constructor() { super('Node response is too large'); } }
 
 interface Connection { nodeId: string; tunnel: Tunnel; seenAt: number; savedAt: number; info?: string; timer?: NodeJS.Timeout }
 
@@ -188,7 +190,7 @@ export class NodeHub {
         let size = 0;
         response.on('error', fail).on('data', (chunk: Buffer) => {
           size += chunk.length;
-          if (size > maxBytes) { fail(new Error('Node response is too large')); return; }
+          if (size > maxBytes) { fail(new ResponseTooLarge()); return; }
           chunks.push(chunk);
         });
         response.on('end', () => {

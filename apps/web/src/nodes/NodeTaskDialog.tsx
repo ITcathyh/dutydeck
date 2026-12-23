@@ -17,7 +17,7 @@ type Props = {
   goal: string;
   onGoalChange(goal: string): void;
   /** 新建任务里的机器选择；从机器列表打开时不需要。 */
-  machineSelect?: ReactNode;
+  machineSelect?(disabled: boolean): ReactNode;
   onClose(): void;
   onDispatched(dispatch: NodeDispatch): void;
 };
@@ -71,7 +71,7 @@ export function NodeTaskDialog({ node, goal, onGoalChange, machineSelect, onClos
         <span className="ml-auto"><IconButton label="关闭" onClick={onClose} disabled={pending}><X size={16}/></IconButton></span>
       </Dialog.Header>
       <Dialog.Body><div className="space-y-4">
-        {machineSelect}
+        {machineSelect?.(pending)}
         {!info ? <Banner tone="warning">「{node.name}」还没有连上过，暂时不知道它有哪些 Agent 和目录。请先在那台机器上启动 Dutydeck。</Banner>
           : !info.allow.includes('tasks') ? <Banner tone="warning">「{node.name}」只允许查看，不允许主服务新建任务。需要时在那台机器上运行 <code>dutydeck node permissions --allow tasks</code>。</Banner>
           : agents.length === 0 ? <Banner tone="warning">「{node.name}」上没有可用的 Agent。请先在那台机器上安装并登录。</Banner>

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import { isTerminalTaskStatus, mapLimit, nodeDispatchInputSchema, RuntimeError, type ConfigRepository, type NodeDispatch, type NodeDispatchInput } from '@dutydeck/shared';
-import { DispatchUnreadable, type NodeHub } from './hub.js';
+import { DispatchUnreadable, ResponseTooLarge, type NodeHub } from './hub.js';
 import type { NodeRegistry } from './registry.js';
 import { DISPATCH_RETENTION_MS, MAX_SYNC_DISPATCHES, type DispatchOutcome } from './protocol.js';
 import { RemoteRefused, RemoteSession } from './remote-session.js';
@@ -80,17 +80,26 @@ export class NodeDispatchQueue {
     return item && this.publicView(item);
   }
 
+  private async archived(id: string): Promise<StoredDispatch | undefined> {
+    const stored = await this.config.get(ARCHIVE_PREFIX + id);
+    return stored ? { ...JSON.parse(stored), prompt: '' } as StoredDispatch : undefined;
+  }
+  /** 包括已经归档的。 */
+  async lookup(id: string): Promise<NodeDispatch | undefined> {
+    const item = this.items.find(candidate => candidate.id === id) ?? await this.archived(id);
+    return item && this.publicView(item);
+  }
+
   /** 返回时可能仍是 delivering：机器启动 Agent 较慢时不让调用方一直等。编号用过就返回原来那项的去向，不管过了多久。 */
   async create(nodeId: string, request: NodeDispatchInput, waitForNode: boolean, waitMs = 10_000): Promise<NodeDispatch> {
     const input = checkedInput(request), fingerprint = dispatchFingerprint(input);
     const existing = await this.update(async items => {
       const node = this.registry.find(nodeId);
       if (!node) throw new RuntimeError('NODE_NOT_FOUND', '没有这台机器，可能已经被移除。', 404);
-      const archived = items.some(item => item.id === input.id) ? undefined : await this.config.get(ARCHIVE_PREFIX + input.id);
-      const used = archived ? { ...JSON.parse(archived), prompt: input.prompt.slice(0, PROMPT_PREVIEW_CHARS) } as StoredDispatch : items.find(item => item.id === input.id);
+      const used = items.find(item => item.id === input.id) ?? await this.archived(input.id);
       if (used) {
         if (used.nodeId !== nodeId || used.fingerprint !== fingerprint) throw new RuntimeError('NODE_DISPATCH_CONFLICT', '这个派活编号已经用于另一项任务，请重新提交。', 409);
-        return used;
+        return { ...used, prompt: input.prompt.slice(0, PROMPT_PREVIEW_CHARS) };
       }
       if (!waitForNode && !this.hub.isOnline(nodeId)) throw new RuntimeError('NODE_OFFLINE', `机器「${node.name}」现在离线，没有创建任务。可以选择等它上线后自动开始，或改派到别的机器。`, 409);
       if (items.filter(item => item.nodeId === nodeId && waiting(item)).length >= MAX_WAITING_PER_NODE) throw new RuntimeError('NODE_QUEUE_FULL', `机器「${node.name}」已有 ${MAX_WAITING_PER_NODE} 项任务在等待，请先取消一些。`, 409);
@@ -109,8 +118,8 @@ export class NodeDispatchQueue {
 
   /** 只有还没发出的能取消；已发出的要等机器回应，之后在它的会话里停止。 */
   async cancel(id: string): Promise<NodeDispatch> {
-    await this.update(items => {
-      const item = items.find(candidate => candidate.id === id);
+    await this.update(async items => {
+      const item = items.find(candidate => candidate.id === id) ?? await this.archived(id);
       if (!item) throw new RuntimeError('NODE_DISPATCH_NOT_FOUND', '没有这条派活记录。', 404);
       if (item.state === 'cancelled') return;
       if (item.state !== 'queued' || this.sending.has(id)) throw new RuntimeError('NODE_DISPATCH_ALREADY_SENT', '这项任务已经发给那台机器，不能在这里取消。请打开对应会话停止它。', 409);
@@ -118,7 +127,7 @@ export class NodeDispatchQueue {
       item.updatedAt = new Date().toISOString();
       delete item.input;
     });
-    return this.get(id)!;
+    return (await this.lookup(id))!;
   }
 
   async nodeRemoved(nodeId: string) {
@@ -166,10 +175,10 @@ export class NodeDispatchQueue {
       if (!sessionId || !taskId) return;
       try {
         const taskStatus = await new RemoteSession(this.hub, nodeId, sessionId).taskStatus(taskId).catch(error => {
-          if (error instanceof RemoteRefused && error.code === 'SESSION_NOT_FOUND') return undefined;
+          if (error instanceof ResponseTooLarge || error instanceof RemoteRefused && error.code === 'SESSION_NOT_FOUND') return undefined;
           throw error;
         });
-        if (this.unfinished(nodeId, id)) await this.patch(id, taskStatus ? { taskStatus } : { state: 'unknown', error: '那台机器上找不到这项任务了，结果未知，请到那台机器上查看。' });
+        if (this.unfinished(nodeId, id)) await this.patch(id, taskStatus ? { taskStatus } : { state: 'unknown', error: '从那台机器上查不到这项任务了，结果未知，请到那台机器上查看。' });
       } catch (error) { this.log.warn({ dispatchId: id, reason: error instanceof Error ? error.message : String(error) }, '补查派活状态失败，下次同步时再查'); }
     });
     this.rechecking.delete(nodeId);

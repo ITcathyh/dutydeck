@@ -64,10 +64,13 @@ const notAllowed = () => new RuntimeError('NODE_NOT_ALLOWED', '这台机器没�
 const capabilityRequired = (capability: NodeCapability) => new RuntimeError('NODE_CAPABILITY_REQUIRED',
   `这台机器没有允许主服务${nodeCapabilityLabels[capability]}。需要时请在那台机器上运行 dutydeck node permissions 开放 ${capability}。`, 403);
 
-/** 派活时写明的独立工作目录建不出来就不执行，不改用原目录。建会话之前先查：准备失败的会话会挡住同一目录后面的任务。 */
+/** 派活时写明的独立工作目录建不出来就不执行，不改用原目录。建会话之前先查：准备失败的会话会挡住同一仓库后面的任务。 */
 async function requireWorktreeSource(cwd: string) {
-  try { await runSafeGit(['-C', cwd], ['rev-parse', '--verify', 'HEAD^{commit}'], { env: safeGitEnvironment(process.env), timeout: 15_000 }); }
+  const git = async (...args: string[]) => (await runSafeGit(['-C', cwd], args, { env: safeGitEnvironment(process.env), timeout: 15_000 })).stdout.trim();
+  try { await git('rev-parse', '--verify', 'HEAD^{commit}'); }
   catch { throw new RuntimeError('NODE_WORKTREE_UNAVAILABLE', `任务没有执行：「${cwd}」建不出独立工作目录（worktree），它不是 Git 仓库，或还没有任何提交。需要直接使用这个目录时，去掉 worktree 再派活。`, 422); }
+  // 新的工作目录只有提交过的内容，所选子目录也要在那个提交里。
+  if (await git('cat-file', '-t', 'HEAD:./').catch(() => undefined) !== 'tree') throw new RuntimeError('NODE_WORKTREE_UNAVAILABLE', `任务没有执行：「${cwd}」还没有提交到 Git，独立工作目录（worktree）里不会有它。请先提交，或去掉 worktree 直接使用这个目录。`, 422);
 }
 
 /**

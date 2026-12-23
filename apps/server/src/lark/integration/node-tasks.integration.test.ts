@@ -355,6 +355,20 @@ describe('卡片上的表单', () => {
     expect(laptop.tasks).toHaveLength(1);
   });
 
+  it('没人填的卡片到期就清理，不用等别的任务写入；卡片被撤回后不再尝试更新', async () => {
+    const w = await world(), laptop = await w.join('laptop');
+    await w.say('om_1', '/node -- 任务');
+    w.service.update.mockImplementation(async () => { throw new LarkServiceError('LARK_OPENAPI_ERROR', 'withdrawn', 502, { upstreamCode: 230011, upstreamHttpStatus: 400 }); });
+    await w.click('pick', { node: laptop.id });
+    await quiet();
+    expect(w.service.update).toHaveBeenCalledTimes(1);
+    await reboot(w, () => {});
+    await quiet();
+    expect(w.service.update).toHaveBeenCalledTimes(1);
+    await reboot(w, task => { task.updatedAt = ago(25); });
+    await wait(() => expect(w.tasks()).toEqual([]));
+  });
+
   it('目录太长时说明没有派活，不会一直重试', async () => {
     const w = await world(), laptop = await w.join('laptop');
     await w.say('om_1', `/node laptop --cwd /${'a'.repeat(4096)} -- 任务`);
@@ -582,6 +596,32 @@ describe('断线、重启和移除', () => {
     expect(JSON.stringify([...w.service.replyText.mock.calls, ...w.replies()])).not.toContain('请重新发送');
   });
 
+  it('没有监听飞书期间任务已经完成并归档，恢复后卡片直接显示结果，不停在排队', async () => {
+    const w = await world(), laptop = await w.join('laptop');
+    await laptop.cut();
+    await w.say('om_1', `/node laptop --cwd ${code}/app --wait -- 任务`);
+    await wait(() => expect(w.card()).toContain('上线后自动开始'));
+    const { id } = w.only();
+    await wait(() => expect(w.main.dispatches.get(id)).toMatchObject({ state: 'queued' }));
+    // 只跑派活队列，不启动飞书一侧。
+    await w.halt(); await w.boot();
+    await laptop.restore();
+    await wait(() => expect(w.main.dispatches.get(id)).toMatchObject({ taskStatus: 'running' }));
+    laptop.finish('早就完成了。');
+    await wait(() => expect(w.main.dispatches.get(id)).toMatchObject({ taskStatus: 'completed' }));
+    await w.halt();
+    const stored = JSON.parse((await w.repos.config.get('nodes.dispatches'))!);
+    stored.dispatches[0].updatedAt = ago(31 * 24);
+    await w.repos.config.set('nodes.dispatches', JSON.stringify(stored));
+    await w.boot();
+    await w.main.dispatches.create(laptop.id, { id: 'other-task', agentId: 'codex', prompt: '另一项', cwd: code }, true, 0);
+    expect(w.main.dispatches.get(id)).toBeUndefined();
+    expect(w.only().state).toBe('queued');
+    w.main.chat.start();
+    await wait(() => expect(w.card()).toContain('早就完成了。'));
+    expect(laptop.tasks.map(task => task.prompt)).toEqual(['任务', '另一项']);
+  });
+
   it('机器被移除：还没发出的算取消，已经在执行的结果未知', async () => {
     const { w, laptop } = await start();
     await laptop.cut();
@@ -696,6 +736,58 @@ describe('在话题里继续', () => {
     // 没有指明卡片时照旧接着话题里剩下的那一项。
     await w.say('om_6', '/node continue 继续修改');
     await wait(() => expect(desktop.tasks).toHaveLength(2));
+  });
+
+  it('回复一条认不出属于哪台机器的消息时不挑别的会话；回复提醒、命令，或没有引用时照常接着做', async () => {
+    const w = await world(), laptop = await w.join('laptop'), desktop = await w.join('desktop');
+    const send = w.service.reply.getMockImplementation()!;
+    // laptop 的卡片飞书已经展示，但发送回执一直没收到。
+    w.service.reply.mockImplementation(async input => { const sent = await send(input); if (String(input.idempotencyKey).startsWith('chat-') && w.tasks()[0]!.id === input.idempotencyKey) throw new Error('timeout'); return sent; });
+    await w.say('om_1', '/node laptop --cwd app -- 第一项');
+    const lost = [...w.cards.entries()].find(([, input]) => input.idempotencyKey === w.only().id)![0];
+    await w.say('om_2', '/node desktop --cwd app -- 第二项');
+    await running(w);
+    await w.say('om_3', '/node continue 继续修改', { parentId: lost });
+    expect(w.lastReply()).toContain('认不出');
+    // 不在话题里直接回复时，被回复的消息同时是根消息。
+    await w.say('om_4', '/node continue 继续修改', { parentId: lost, rootId: lost, threadId: undefined });
+    expect(w.lastReply()).toContain('认不出');
+    expect([laptop.tasks.length, desktop.tasks.length]).toEqual([0, 1]);
+    desktop.finish('第二项完成。');
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    const reminder = [...w.cards.entries()].find(([, input]) => input.idempotencyKey === notices(w)[0].idempotencyKey)![0];
+    await wait(() => expect(w.tasks()[1]!.notice).toBeUndefined());
+    await w.say('om_5', '/node continue 回复提醒', { parentId: reminder });
+    await w.say('om_6', '/node continue 回复命令', { parentId: 'om_2' });
+    // 话题里的普通消息，父消息就是话题的根消息，不算引用。
+    await w.say('om_7', '/node continue 普通消息', { parentId: 'om_root' });
+    await wait(() => expect(desktop.tasks.map(task => task.prompt)).toEqual(['第二项', '回复提醒', '回复命令', '普通消息']));
+    expect(laptop.tasks).toEqual([]);
+  });
+
+  it('重发被明确拒绝后只查状态，不再发送；一直查不到就显示结果未知并停下', async () => {
+    for (const cause of ['too-large', 'failing'] as const) {
+      const { w, laptop } = await start();
+      laptop.finish('第一轮完成。');
+      await wait(() => expect(w.card()).toContain('第一轮完成。'));
+      laptop.fail = (_method, url) => url.endsWith('/send') ? 'drop' : undefined;
+      await w.say('om_2', '/node continue 再补一个测试');
+      await wait(() => expect(laptop.tasks).toHaveLength(2));
+      await laptop.cut();
+      if (cause === 'too-large') laptop.tasks[0]!.prompt = 'x'.repeat(9 * 1024 * 1024);
+      laptop.fail = cause === 'failing' ? (_method, url) => url.endsWith('/tasks') ? 'drop' : undefined : undefined;
+      writeNodeLink(laptop.file, { ...readNodeLink(laptop.file)!, allow: [] });
+      const requests = vi.spyOn(w.main.hub, 'request');
+      const count = (suffix: string) => requests.mock.calls.filter(call => call[2].endsWith(suffix)).length;
+      await laptop.restore();
+      await wait(() => expect(w.card()).toContain('结果未知'));
+      expect(w.card()).toContain('请到那台机器上');
+      expect(count('/send')).toBe(1);
+      const lookups = count('/tasks');
+      await quiet();
+      expect(count('/tasks')).toBe(lookups);
+      expect(laptop.tasks).toHaveLength(2);
+    }
   });
 
   it('话题里没有远端任务，或有几个会话分不清时，说明原因，不猜', async () => {
@@ -831,6 +923,26 @@ describe('另发提醒', () => {
     await wait(() => expect(notices(w)).toHaveLength(1));
     await quiet();
     expect(notices(w)).toHaveLength(1);
+  });
+
+  it('暂停期间又有很多任务结束，也不会挤掉还没发出的提醒', async () => {
+    const { w, laptop } = await start(), scope = { appId, chatId: w.chatId }, settings = await w.repos.collaboration.getSettings(scope);
+    await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision, notificationsPaused: true } as any, 'installation_owner');
+    laptop.finish('完成。');
+    await wait(() => expect(w.card()).toContain('已完成'));
+    const first = w.only().id;
+    await w.halt();
+    const stored = JSON.parse((await w.repos.config.get('nodes.chat_tasks'))!);
+    const others = Array.from({ length: 205 }, (_, index) => ({ ...stored.tasks[0], id: `chat-other-${index}`, notice: undefined, card: {}, updatedAt: new Date().toISOString() }));
+    stored.tasks[0].updatedAt = stored.tasks[0].notice.at = ago(25);
+    await w.repos.config.set('nodes.chat_tasks', JSON.stringify({ ...stored, tasks: [...stored.tasks, ...others] }));
+    await w.boot();
+    w.main.chat.start();
+    await w.say('om_2', '/node');
+    expect(w.tasks().length).toBeLessThan(205);
+    expect(w.tasks().map(task => task.id)).toContain(first);
+    await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision + 1, notificationsPaused: false } as any, 'installation_owner');
+    await wait(() => expect(notices(w)).toHaveLength(1));
   });
 
   it('静音的话题里成功结束不发，等审批和失败照发', async () => {

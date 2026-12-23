@@ -159,6 +159,37 @@ it('keeps the id of an unconfirmed task when the dialog is closed and opened aga
   expect(ids()[4]).not.toBe(ids()[3]);
 });
 
+it('restores the unconfirmed task when switching to another machine and back, and locks the choice while submitting', async () => {
+  nodes = [node(), node({ id: 'node-00000002', name: '台式机' })];
+  let attempt = 0, answer = () => {};
+  const base = globalThis.fetch as unknown as (url: string, init?: RequestInit) => Promise<Response>;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && ++attempt === 2) await new Promise<void>(resolve => { answer = resolve; });
+    return base(url, init);
+  });
+  reply = (method, url) => { if (method !== 'POST' || !url.endsWith('/dispatches')) return undefined; if (attempt === 1) throw new TypeError('network lost'); return { status: 202, body: dispatch({ state: 'delivering', sessionId: undefined }) }; };
+  openModal();
+  fireEvent.change(screen.getByLabelText('任务目标'), { target: { value: '修复测试' } });
+  await chooseMachine(/笔记本/);
+  fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: '/home/me/code/sub' } });
+  fireEvent.click(screen.getByRole('button', { name: '创建并执行' }));
+  await screen.findByText('network lost');
+  cleanup();
+  const { onClose } = openModal();
+  const choose = async (from: RegExp, to: RegExp) => { fireEvent.click(await screen.findByRole('button', { name: from })); fireEvent.click(await screen.findByRole('option', { name: to })); };
+  await choose(/主服务/, /台式机/);
+  expect((screen.getByLabelText(/工作目录/) as HTMLInputElement).value).toBe('');
+  await choose(/台式机/, /笔记本/);
+  expect((screen.getByLabelText(/工作目录/) as HTMLInputElement).value).toBe('/home/me/code/sub');
+  fireEvent.click(screen.getByRole('button', { name: '创建并执行' }));
+  await waitFor(() => expect(attempt).toBe(2));
+  expect((screen.getByRole('button', { name: /笔记本/ }) as HTMLButtonElement).disabled).toBe(true);
+  answer();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  const posts = calls.filter(call => call.method === 'POST');
+  expect(posts[1]).toEqual(posts[0]);
+});
+
 it('starts a new task when the unconfirmed one turns out to have been cancelled', async () => {
   let attempt = 0;
   reply = (method, url) => method === 'POST' && url.endsWith('/dispatches') ? { status: 202, body: dispatch({ state: ++attempt === 1 ? 'cancelled' : 'delivering', sessionId: undefined, taskStatus: undefined }) } : undefined;

@@ -5,7 +5,7 @@ import { ZodError } from 'zod';
 import { nodeCapabilities, nodeDispatchInputSchema, nodeDispatchStates, RuntimeError, type NodeCapability, type NodeDispatch, type NodeLinkStatus, type NodeSummary } from '@dutydeck/shared';
 import { readConfigValue } from '../auth/access-token.js';
 import { executeLocalRuntimeRequest, type LocalRuntimeRequestDependencies } from '../cli/local-runtime-request.js';
-import { assertTransportAllowed, databaseIdentity, isLoopbackUrl, mainEndpoint, nodeLinkFile, readNodeLink, resolveAllowedDirectories, writeNodeLink } from './link-file.js';
+import { assertNodeLinkWritable, assertTransportAllowed, databaseIdentity, isLoopbackUrl, mainEndpoint, nodeLinkFile, readNodeLink, resolveAllowedDirectories, writeNodeLink } from './link-file.js';
 import { createKeyPair, INSTALLATION_KEY, joinResponseSchema, NODE_JOIN_PATH, nodeProtocol, parseJoinCode, publicKeyFingerprint } from './protocol.js';
 
 export class NodeCliError extends Error {
@@ -27,13 +27,19 @@ const localRequest = <T>(input: NodeCliInput, dependencies: LocalRuntimeRequestD
   createError: (code, message) => new NodeCliError(code, message)
 }, dependencies) as Promise<T>;
 
+/** 脚本里变量没取到值时会传空字符串，不能当成没写而落到默认实例上。 */
+function assertNamedTarget(input: NodeCliInput) {
+  for (const name of ['url', 'database'] as const) if (input[name] !== undefined && !input[name].trim()) argument(`--${name} 是空的，没有做任何改动。请写明目标，或去掉这个选项。`);
+}
+
 /** 用 --url 指名实例时，改本机凭据前先核实那个服务用的就是这个数据库；否则会改到同一台机器上的另一个实例。 */
 async function assertSameInstance(input: NodeCliInput, database: string, dependencies: LocalRuntimeRequestDependencies = {}) {
-  if (!input.url) return;
+  assertNamedTarget(input);
+  if (input.url === undefined) return;
   const unverified = (reason: string) => new NodeCliError('NODE_INSTANCE_UNVERIFIED', `没有做任何改动：${reason}请核对 --url 和 --database；只想改这个数据库时可以去掉 --url。`);
   let same: boolean;
   try {
-    const { databaseIdentity: served } = await localRequest<{ databaseIdentity?: string }>(input, dependencies, 'GET', '/api/nodes');
+    const { databaseIdentity: served } = await localRequest<{ databaseIdentity?: string }>({ url: input.url, database: input.database === undefined ? undefined : database }, dependencies, 'GET', '/api/nodes');
     const installationId = readConfigValue(database, INSTALLATION_KEY);
     same = Boolean(served && installationId) && served === databaseIdentity(database, installationId!);
   } catch (error) {
@@ -45,6 +51,7 @@ async function assertSameInstance(input: NodeCliInput, database: string, depende
 
 /** 在主服务所在机器上运行：签发口令、查看、改名、移除、派活。 */
 export async function runNodeManage(action: NodeManageAction, args: string[], input: NodeCliInput, dependencies: LocalRuntimeRequestDependencies = {}): Promise<object> {
+  assertNamedTarget(input);
   const request = <T>(method: string, endpoint: string, body?: unknown) => localRequest<T>(input, dependencies, method, endpoint, body);
   const path = `/api/nodes/${encodeURIComponent(args[0] ?? '')}`;
   switch (action) {
@@ -100,6 +107,8 @@ export async function runNodeJoin(url: string, input: NodeCliInput, context: { d
   try { base = new URL(url); } catch { return argument('主服务地址不是有效的 URL'); }
   try { assertTransportAllowed(base, input.insecureHttp === true); }
   catch (error) { throw new NodeCliError((error as RuntimeError).code, (error as RuntimeError).message); }
+  try { assertNodeLinkWritable(file); }
+  catch (error) { throw new NodeCliError('NODE_CREDENTIAL_UNWRITABLE', `凭据写不到 ${file}，加入口令还没有使用。请检查目录是否存在、能不能写，或数据库文件名是否太长。原因：${error instanceof Error ? error.message : String(error)}`); }
   const code = parseJoinCode(await context.readCode());
   if (!code) throw new NodeCliError('NODE_JOIN_CODE_INVALID', '加入口令的格式不对，请完整复制主服务给出的 code。');
   const keys = createKeyPair();
@@ -141,11 +150,12 @@ export async function runNodeLeave(input: NodeCliInput, database: string, depend
 }
 
 export async function runNodeStatus(input: NodeCliInput, database: string, dependencies: LocalRuntimeRequestDependencies = {}): Promise<object> {
+  assertNamedTarget(input);
   const config = readNodeLink(nodeLinkFile(database));
   if (!config) return { joined: false };
   const saved = { joined: true, url: config.url, nodeId: config.nodeId, name: config.name, directories: config.directories, allow: config.allow };
   try {
-    const { link } = await localRequest<{ link: NodeLinkStatus }>(input, dependencies, 'GET', '/api/nodes');
+    const { link } = await localRequest<{ link: NodeLinkStatus }>({ ...input, database: input.database === undefined ? undefined : database }, dependencies, 'GET', '/api/nodes');
     return { ...saved, state: link.state ?? 'connecting', ...(link.error ? { error: link.error } : {}) };
   } catch { return { ...saved, state: 'service-unavailable', error: '本机的 Dutydeck 服务没有运行或没有响应，暂时连不上主服务。' }; }
 }
