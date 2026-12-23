@@ -337,6 +337,27 @@ describe('HTTP API boundary', () => {
     expect(runtime.getTasks).not.toHaveBeenCalled(); expect(runtime.listSessions).not.toHaveBeenCalled();
   });
 
+  it('returns redacted excerpts only for viewable sessions and never the raw lines', async () => {
+    const row = { sessionId: 's1', taskId: 't1', prompt: 'goal', status: 'completed', queuedCount: 0, updatedAt: '1' };
+    const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123';
+    const rows = [
+      { ...row, answerLine: `**已修复**，密钥是 ${secret}。` },
+      { ...row, sessionId: 'hidden', answerLine: '不可见会话的结论。', questionLine: '不可见的提问？' }
+    ];
+    const runtime = { listRunSummaries: vi.fn(async () => rows), getTasks: vi.fn(), listSessions: vi.fn() };
+    const asks = [
+      { sessionId: 's1', question: '第二个问题：要不要部署？', createdAt: '2026-01-01T00:00:02.000Z' },
+      { sessionId: 's1', question: '## 请确认\n\n第一个问题：发布到哪个环境？', createdAt: '2026-01-01T00:00:01.000Z' },
+      { sessionId: 'hidden', question: '不可见的提问？', createdAt: '2026-01-01T00:00:00.000Z' }
+    ];
+    const app = await buildApp(runtime as any, { relay: { broker: { listPending: () => asks, setContinuationChecker: () => {}, close: () => {} } } as any,
+      executionPolicy: { authorize: async (_request: unknown, id: string) => ({ allowed: id === 's1' }) } as any }); apps.push(app);
+    const response = await app.inject({ method: 'GET', url: '/api/sessions/summaries' });
+    expect(response.json()).toEqual([{ ...row, answerExcerpt: '已修复，密钥是 [REDACTED]。', questionExcerpt: '第一个问题：发布到哪个环境？' }]);
+    expect(response.body).not.toContain(secret);
+    expect(response.body).not.toContain('不可见');
+  });
+
   it('revalidates the complete session list after session metadata and access checks', async () => {
     const session = { id: 's1', agentId: 'codex', state: 'idle', cwd: '/project', runId: 'run1', name: 'First', updatedAt: '1' };
     const runtime = { listSessions: async () => [session] };

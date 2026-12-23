@@ -11,6 +11,7 @@ import { DutydeckIcon } from '../ui/DutydeckIcon';
 import { IconButton, Skeleton } from '../ui/primitives';
 import { RemoteAccessLogout } from '../app/AuthGate';
 import { SessionRow } from './SessionRow';
+import { useUnreadResults } from './unread-results';
 import { SidebarNav, type SidebarNavGroup } from '../app/SidebarNav';
 import { useExperimental } from '../settings/experimental';
 import { useViewPreference } from '../lib/view-preferences';
@@ -106,7 +107,8 @@ export function SessionList({ open, collapsed = false, onToggleCollapsed, onClos
   const createTask = createTaskAffordance({ agents, agentsLoading, onCreate: onNewSession, onPrepareAgents: onOpenControlCenter });
   const hiddenOnMobile = !desktop && !open;
   const selectRow = useCallback((id: string) => { onSelect(id); onClose(); }, [onSelect, onClose]);
-  const sessionRow = (session: Session, key: string) => <SessionRow key={key} session={session} summary={summaries[session.id]} agent={agents.find(item => item.id === session.agentId)}
+  const isUnread = useUnreadResults();
+  const sessionRow = (session: Session, key: string) => <SessionRow key={key} session={session} unread={isUnread(session.id, summaries[session.id]?.result)} summary={summaries[session.id]} agent={agents.find(item => item.id === session.agentId)}
     botName={larkBots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} active={activeSessionId === session.id} onSelect={selectRow}
     pinned={pinRank(session) === 0} onTogglePin={session.archivedAt || session.source === 'work_item' ? undefined : togglePin}/>;
 

@@ -8,6 +8,7 @@ import { ToolCard } from './ToolCard';
 import { EventContent } from './EventContent';
 import { PermissionCard } from './PermissionCard';
 import { formatTurnMoment } from './share-view';
+import { useResultShownRef } from '../sessions/unread-results';
 
 export function TimelineTimestamp({ timestamp, label, className, tabIndex }: { timestamp?: string; label: string; className: string; tabIndex?: number }) {
   const formatted = formatTurnMoment(timestamp);
@@ -43,6 +44,11 @@ function UserMessage({ id, text, timestamp, steered = false }: { id: string; tex
   </div></div>;
 }
 
+function FinalAnswer({ event, assistantLabel }: { event: TimelineEvent; assistantLabel: string }) {
+  const ref = useResultShownRef<HTMLElement>(event.attemptId ?? event.taskId ?? event.data.taskId);
+  return <article ref={ref} aria-label={`${assistantLabel} 最终输出`} className="assistant-output markdown ui-timeline-item my-4 max-w-[78ch] text-body text-primary"><EventContent data={event.data}/></article>;
+}
+
 export function TimelineItem({ event, final = false, assistantLabel = 'Agent', onResolvePermission, resolvingPermissionId }: { event: TimelineEvent; final?: boolean; assistantLabel?: string; onResolvePermission?(permissionId: string, approved: boolean, reason?: string): void | Promise<unknown>; resolvingPermissionId?: string }) {
   if (event.type === 'tool_call' || event.type === 'tool_result') return <ToolCard event={event}/>;
   if (event.type === 'permission_request') return <PermissionCard event={event} onResolve={onResolvePermission} resolving={resolvingPermissionId === String(event.data.id ?? event.id)}/>;
@@ -72,6 +78,6 @@ export function TimelineItem({ event, final = false, assistantLabel = 'Agent', o
     <div className="mb-1 text-caption text-subtle">后台任务结果</div>
     <EventContent data={event.data}/>
   </article>;
-  if (final) return <article aria-label={`${assistantLabel} 最终输出`} className="assistant-output markdown ui-timeline-item my-4 max-w-[78ch] text-body text-primary"><EventContent data={event.data}/></article>;
+  if (final) return <FinalAnswer event={event} assistantLabel={assistantLabel}/>;
   return <article className="assistant-output markdown ui-timeline-item my-5 max-w-[78ch] text-body text-primary"><EventContent data={event.data}/></article>;
 }

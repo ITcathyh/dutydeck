@@ -6,6 +6,7 @@ import type { SendMode } from '../composer/Composer';
 import { busyStates } from './status';
 import { buildPrompt, getModelReadiness, splitPromptFileReferences } from '../composer/composer-utils';
 import { acknowledgeComposerDraft, readComposerDraft, updateComposerDraft, useComposerDraft } from '../composer/composer-draft';
+import { effectiveSendMode, useBusySendDefault, writeBusySendDefault, type BusySendDefault } from '../composer/send-default';
 import type { EventWindow } from '../stream/event-history';
 import { classifyInboxFailure } from '../inbox/inbox-model';
 import { currentInstance } from '../lib/instance';
@@ -40,9 +41,11 @@ const steeringToast = ({ outcome, error }: SteeringResult, task: Task) => {
 export type SendFailure = { sessionId: string; message: string; retry: boolean };
 
 export function useSessionActions(activeSessionId: string | undefined, {
-  active, tasks, selectSession, setActionError, setSendFailure
+  active, steerable = false, tasks, selectSession, setActionError, setSendFailure
 }: {
   active?: Session;
+  /** 当前 Agent 能否插话。 */
+  steerable?: boolean;
   tasks: { data?: Task[] };
   selectSession(id?: string): void;
   setActionError: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -54,7 +57,10 @@ export function useSessionActions(activeSessionId: string | undefined, {
   const composerDraft = useComposerDraft(activeSessionId);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const pendingSends = useIsMutating({ mutationKey: ['composer-send'], predicate: mutation => (mutation.state.variables as { sessionId?: string } | undefined)?.sessionId === activeSessionId });
-  const { text: prompt, references: composerReferences, mode: sendMode, planFirst } = composerDraft.draft;
+  const { text: prompt, references: composerReferences, planFirst } = composerDraft.draft;
+  const defaultSendMode = useBusySendDefault();
+  const { mode: sendMode, steerUnavailable } = effectiveSendMode(composerDraft.draft, defaultSendMode, steerable);
+  const changeDefaultSendMode = (mode: BusySendDefault) => { writeBusySendDefault(mode); composerDraft.update({ followDefault: true }); };
   // queue/interrupt 的未确认操作只在同一标签页内跨刷新保留，另一标签页视为新请求。
   const sendOperations = useRef<SendOperationStore | null>(null);
   const sendOperationStore = sendOperations.current ??= new SendOperationStore();
@@ -223,7 +229,7 @@ export function useSessionActions(activeSessionId: string | undefined, {
   const act = async (action: string) => { try { setActionError(undefined); await api.action(activeSessionId!, action); } catch (error) { setActionError(errorMessage(error)); } };
 
   return {
-    composerDraft, composerInput, prompt, composerReferences, sendMode, planFirst, pendingSends,
+    composerDraft, composerInput, prompt, composerReferences, sendMode, steerUnavailable, defaultSendMode, changeDefaultSendMode, planFirst, pendingSends,
     archiveConfirm, setArchiveConfirm, bulkArchiveIds, setBulkArchiveIds, retryQueuedEdits,
     send, submit, act, cancelQueued, cancelQueueTask, steerQueued, injectQueued, archive, bulkArchive,
     restart, resolvePermission, resolveActivePermission, pickComposerFile, activeModels, refreshModels,

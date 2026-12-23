@@ -7,6 +7,7 @@ export { backupSqlite, withOfflineDatabase, BACKUP_SCHEMA_VERSION } from './offl
 import { readHistoryOutline, readHistoryTurns } from './event-history.js';
 import { latestUsageSequence, usageFields } from './event-indexes.js';
 import { listConfigByJsonField, listConfigJsonFields, listPendingLarkAsks } from './config-query.js';
+import { createRunSummaryReader } from './run-summary.js';
 import { createPluginResultRepository } from './plugin-results.js';
 import { createMemoryJobRepository } from './memory-jobs.js';
 import { createWorkItemIndexRepository } from './work-item-index.js';
@@ -250,6 +251,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     sql`${events.type} = 'permission_request'`,
     sql`CASE WHEN json_valid(${events.data}) THEN json_extract(${events.data}, '$.id') END = ${sql.placeholder('nativeId')}`)).orderBy(desc(events.sequence)).limit(1).prepare());
   const recentEvents = once(() => db.select().from(events).where(eq(events.sessionId, sql.placeholder('sessionId'))).orderBy(desc(events.sequence)).limit(sql.placeholder('limit')).prepare());
+  const readRunSummaries = createRunSummaryReader(sqlite);
   const eventWindows = new Map<string, ReturnType<typeof buildEventWindow>>();
   const buildEventWindow = (after: boolean, before: boolean, backward: boolean) => {
     // Read API fields as tuples and construct the decoded event in one step.
@@ -288,25 +290,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       }
     },
     tasks: {
-      async listRunSummaries() {
-        // SQLite's default TRIM only removes ASCII spaces; match JS trim so a
-        // whitespace-only first task never hides the first meaningful prompt.
-        const whitespace = '\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
-        return cachedStatement(sqlite, `WITH grouped AS (
-          SELECT session_id, MIN(created_at) AS first_created_at,
-            MAX(COALESCE(NULLIF(updated_at,''),created_at)) AS latest,
-            SUM(status='queued') AS queued
-          FROM tasks WHERE status != 'cancelled' AND length(trim(prompt, ?)) > 0
-          GROUP BY session_id
-        ) SELECT g.session_id AS sessionId,t.id AS taskId,trim(t.prompt, ?) AS prompt,t.status,
-            g.latest AS updatedAt,g.queued AS queuedCount
-          FROM grouped g JOIN tasks t ON t.rowid = (
-            SELECT rowid FROM tasks
-            WHERE session_id=g.session_id AND created_at=g.first_created_at
-              AND status != 'cancelled' AND length(trim(prompt, ?)) > 0
-            ORDER BY rowid LIMIT 1
-          ) ORDER BY g.session_id`).all(whitespace, whitespace, whitespace) as import('@dutydeck/shared').RunSummary[];
-      },
+      async listRunSummaries() { return readRunSummaries(); },
       async get(id) {
         const row = taskById().get({ id });
         return row ? decodeTask(row) : undefined;

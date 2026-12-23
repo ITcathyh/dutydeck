@@ -17,8 +17,10 @@ import {
   workbenchTaskSection,
   workbenchViewLabels,
   workbenchViewOrder,
-  sessionWorkspaceName
+  sessionWorkspaceName,
+  sessionNowLine
 } from './workspace-model';
+import { useUnreadResults } from './unread-results';
 import { fallbackRunTitle, sessionDisplayName } from './run-summary';
 import { Badge, Button, Card, EmptyState, Skeleton, StatusBadge } from '../ui/primitives';
 import { createTaskAffordance } from './status';
@@ -81,7 +83,13 @@ const sectionCopy: Record<WorkbenchTaskSection, { title: string; description: st
   recent: { title: '已完成', description: '本轮已完成，改动与验证分别检查' }
 };
 
-function TaskRow({ session, summary, agent, section, onSelect, selection }: {
+/** 未读标记：视觉上只是一个小圆点，读屏读文字。 */
+function UnreadDot() {
+  return <><span aria-hidden="true" className="mr-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-action align-middle"/><span className="sr-only">有未看的结果</span></>;
+}
+
+function TaskRow({ session, summary, agent, section, unread, onSelect, selection }: {
+  unread?: boolean;
   session: Session;
   summary?: RunSummary;
   agent?: Agent;
@@ -94,6 +102,7 @@ function TaskRow({ session, summary, agent, section, onSelect, selection }: {
   const queuedCommands = summary?.queuedCount ?? 0;
   const title = sessionDisplayName(session, summary?.prompt, fallbackRunTitle(session.source));
   const attention = sessionAttention(session, summary);
+  const now = sessionNowLine(session, summary);
   const checkboxLabel = sessionDisplayName(session, summary?.prompt, sessionWorkspaceName(session));
   return <div className={`flex border-t border-default first:border-t-0 ${section === 'attention' ? 'bg-surface' : ''}`}>
     {selection && <label className="flex min-h-10 min-w-10 shrink-0 cursor-pointer items-center justify-center pl-2" title={selection.disabled ? '此步骤由目标管理，请从原目标处理' : undefined}>
@@ -108,7 +117,8 @@ function TaskRow({ session, summary, agent, section, onSelect, selection }: {
     {/* 徽标文案与归档优先判据都来自 effectiveStatus，由 StatusBadge 单点消费；这里不再拼配色字符串。 */}
     <span className="mt-0.5 shrink-0 sm:mt-0"><StatusBadge session={session} summary={summary}/></span>
     <span className="min-w-0 flex-1">
-      <strong className="line-clamp-2 text-body font-medium text-primary sm:line-clamp-none sm:block sm:truncate" title={title}>{title}</strong>
+      <strong className="line-clamp-2 text-body font-medium text-primary sm:line-clamp-none sm:block sm:truncate" title={title}>{unread && <UnreadDot/>}{title}</strong>
+      {now && <span className="mt-1 line-clamp-2 break-words text-caption text-secondary sm:line-clamp-1">{now.question ? `问：${now.text}` : now.text}</span>}
       <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-secondary">
         {session.matter && session.matter.sessionIds.length > 1 && <><span>{session.matter.sessionIds.length} 个会话</span><span aria-hidden="true">·</span></>}<span>{sessionWorkspaceName(session)}</span><span aria-hidden="true">·</span><span>{agent?.name ?? session.agentId}</span>
         {section === 'attention' && <><span aria-hidden="true">·</span><span className="font-medium text-primary"><span>{attention === 'decision' ? '需要决定' : '需要恢复'}</span> · <span>{attentionReasonForSession(session, summary)}</span></span></>}
@@ -206,6 +216,8 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
     });
   }, [sessions]);
   const counts = workbenchCounts(sessions, summaries);
+  const isUnread = useUnreadResults();
+  const unread = (session: Session) => (session.matter?.sessionIds ?? [session.id]).some(id => isUnread(id, summaries[id]?.result));
   const allOrdered = orderSessionsForWorkbench(sessions, view, summaries);
   const search = query.trim().toLocaleLowerCase();
   const ordered = home ? allOrdered : allOrdered.filter(session => {
@@ -284,7 +296,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
             return <section key={section.id} aria-labelledby={`task-section-${section.id}`}>
               <div className="mb-3 flex items-center gap-2"><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${sectionDot[section.id]}`}/><h2 id={`task-section-${section.id}`} className="text-title font-semibold text-primary">{sectionCopy[section.id].title}</h2><span className="text-caption tabular-nums text-subtle">{section.sessions.length}</span></div><p className="sr-only">{sectionCopy[section.id].description}</p>
               <div className={section.id === 'attention' ? 'overflow-hidden rounded-lg border border-default bg-surface' : 'border-y border-default'}>
-                {rows.length ? rows.map(session => <TaskRow key={session.id} session={session} summary={summaries[session.id]} agent={agents.find(agent => agent.id === session.agentId)} section={section.id} onSelect={session.matter && session.matter.sessionIds.length > 1 ? () => setMatterId(session.matter!.id) : home && section.id === 'attention' ? onSelectAttention ?? onSelect : onSelect} selection={selecting ? { checked: isSelectable(session) && selectedIds.has(session.id), disabled: session.source === 'work_item', onChange: () => toggleSelected(session.id) } : undefined}/>) : <EmptyState tone="positive" title={inbox && !inbox.failed && inbox.items.length > 0 ? '没有需要恢复的任务' : '需要你处理的事项已清空'} description="正在进行的任务会继续推进。"/>}
+                {rows.length ? rows.map(session => <TaskRow key={session.id} session={session} unread={unread(session)} summary={summaries[session.id]} agent={agents.find(agent => agent.id === session.agentId)} section={section.id} onSelect={session.matter && session.matter.sessionIds.length > 1 ? () => setMatterId(session.matter!.id) : home && section.id === 'attention' ? onSelectAttention ?? onSelect : onSelect} selection={selecting ? { checked: isSelectable(session) && selectedIds.has(session.id), disabled: session.source === 'work_item', onChange: () => toggleSelected(session.id) } : undefined}/>) : <EmptyState tone="positive" title={inbox && !inbox.failed && inbox.items.length > 0 ? '没有需要恢复的任务' : '需要你处理的事项已清空'} description="正在进行的任务会继续推进。"/>}
                 {truncated && <button type="button" onClick={() => onViewChange(sectionView[section.id])} className="flex min-h-10 w-full items-center justify-center gap-2 border-t border-default px-3 py-2 text-caption text-action hover:bg-hover">查看全部 {section.sessions.length} 个{sectionCopy[section.id].title}的任务<ArrowRight aria-hidden="true" size={14}/></button>}
               </div>
             </section>;
@@ -294,8 +306,8 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
         {home && !selecting && <aside aria-label="最近交付" className="ui-workbench-rail">
           <h2 className="mb-4 text-caption font-medium text-subtle">最近交付</h2>
           {deliveries.length ? deliveries.map(session => <div key={session.id} className="mb-6 border-b border-default pb-5 last:mb-0 last:border-0">
-            <StatusBadge session={session} summary={summaries[session.id]}/><h3 className="mt-3 text-body font-semibold text-primary">{sessionDisplayName(session, summaries[session.id]?.prompt, fallbackRunTitle(session.source))}</h3>
-            <p className="mt-2 text-caption text-secondary">{sessionWorkspaceName(session)} · {formatRelativeTime(session.updatedAt || session.createdAt)}</p><p className="mt-2 text-caption text-subtle">本轮已完成，改动与验证请在任务中检查。</p>
+            <StatusBadge session={session} summary={summaries[session.id]}/><h3 className="mt-3 break-words text-body font-semibold text-primary">{unread(session) && <UnreadDot/>}{sessionDisplayName(session, summaries[session.id]?.prompt, fallbackRunTitle(session.source))}</h3>
+            <p className="mt-2 text-caption text-secondary">{sessionWorkspaceName(session)} · {formatRelativeTime(session.updatedAt || session.createdAt)}</p><p className="mt-2 line-clamp-3 break-words text-caption text-subtle">{sessionNowLine(session, summaries[session.id])?.text ?? '本轮已完成，改动与验证请在任务中检查。'}</p>
             <Button variant="secondary" className="mt-3" iconEnd={<ArrowRight size={14}/>} onClick={() => onOpenChanges ? onOpenChanges(session.id) : onSelect(session.id)}>{onOpenChanges ? '检查交付' : '查看任务'}</Button>
           </div>) : <p className="text-caption text-secondary">新的交付会出现在这里。</p>}
         </aside>}

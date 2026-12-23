@@ -93,3 +93,4 @@ export * from './skills.js';
 export * from './turn-diff.js';
 
 export type * from './driver-provider.js';
+export * from './excerpt.js';

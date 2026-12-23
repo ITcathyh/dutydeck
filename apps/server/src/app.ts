@@ -23,6 +23,7 @@ import { registerNativeSessionRoutes, type NativeSessionRouteOptions } from './n
 import { registerPlanRoutes, type PlanRouteOptions } from './tasks/plan-routes.js';
 import { registerInboxRoutes } from './work/inbox.js';
 import { listPendingLarkDecisionCards, readDeferredQuestionStatuses } from './lark/workflow/interactions.js';
+import { publicRunSummaries } from './tasks/run-excerpt.js';
 import { z, ZodError } from 'zod';
 import { registerCollaborationRoutes, type CollaborationRouteOptions } from './collaboration/routes.js';
 import { AgentGroupToolError } from './lark/agent-tools/tools.js';
@@ -597,7 +598,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       return sendRevalidatedJson(request, reply, summaries);
     };
     if (typeof runtime.listRunSummaries === 'function') {
-      const summaries = await runtime.listRunSummaries();
+      const summaries = publicRunSummaries(await runtime.listRunSummaries(), options.relay?.broker?.listPending());
       if (!options.executionPolicy) return respond(summaries);
       return respond(await filterViewable(request, summaries, summary => summary.sessionId));
     }

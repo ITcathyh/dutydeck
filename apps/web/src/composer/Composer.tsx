@@ -37,10 +37,14 @@ function useAutoResizeTextarea(value: string, ref: RefObject<HTMLTextAreaElement
   }, [value, ref]);
 }
 
-export function Composer({ planFirst = false, onPlanFirstChange, state, session, value, references, sending, mode, queuedTasks, retryQueuedEdits = [], cancellingTaskId, steeringTaskId, injectingTaskId, steerable, blockingPermissionId, rejectingPermission, onRejectPermission, skills, skillCatalogStatus, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, filePicker, modelReadiness, switchingModel, switchingReasoningEffort, refreshingModels, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onEditQueued, onSteerQueued, onInjectQueued, onPickFile, onModelChange, onReasoningEffortChange, onRefreshModels, onShowStatus, onRestart, onCreateTask, onOpenHelp, inputRef }: {
+export function Composer({ planFirst = false, onPlanFirstChange, defaultMode, onDefaultModeChange, steerUnavailable, state, session, value, references, sending, mode, queuedTasks, retryQueuedEdits = [], cancellingTaskId, steeringTaskId, injectingTaskId, steerable, blockingPermissionId, rejectingPermission, onRejectPermission, skills, skillCatalogStatus, models, reasoningEfforts, currentModel, currentReasoningEffort, advertisedCommands, filePicker, modelReadiness, switchingModel, switchingReasoningEffort, refreshingModels, onChange, onReferencesChange, onModeChange, onSubmit, onInterrupt, onCancelQueued, onEditQueued, onSteerQueued, onInjectQueued, onPickFile, onModelChange, onReasoningEffortChange, onRefreshModels, onShowStatus, onRestart, onCreateTask, onOpenHelp, inputRef }: {
   state: string; session?: Pick<Session, 'state' | 'archivedAt' | 'source'>; value: string; references: ComposerReference[]; sending: boolean; mode: SendMode; queuedTasks: Task[]; retryQueuedEdits?: Task[]; cancellingTaskId?: string; steeringTaskId?: string;
   /** 先出计划：打开时这条消息让 Agent 只调研出计划，批准后才执行。未传 onPlanFirstChange 时不显示开关。 */
   planFirst?: boolean; onPlanFirstChange?(value: boolean): void;
+  /** 执行中发消息的默认方式；未传 onDefaultModeChange 时不显示设置。 */
+  defaultMode?: 'queue' | 'steer'; onDefaultModeChange?(mode: 'queue' | 'steer'): void;
+  /** 本该插话但当前 Agent 不支持，已改为排队。 */
+  steerUnavailable?: boolean;
   /** 当前 Agent 可能支持插话（ACP）；为假时不提供「插话」。 */
   injectingTaskId?: string; steerable?: boolean; onInjectQueued?(taskId: string): void;
   /** 当前一轮停在这条审批上：排队指令标为被审批阻塞，并可直接拒绝它。 */
@@ -98,8 +102,6 @@ export function Composer({ planFirst = false, onPlanFirstChange, state, session,
   */
   const modeTriggerVisible = busy && Boolean(value.trim());
   useEffect(() => { if (!modeTriggerVisible) setModeOpen(false); }, [modeTriggerVisible]);
-
-  useEffect(() => { if (mode === 'steer' && !steerable) onModeChange('queue'); }, [mode, onModeChange, steerable]);
 
   const slashTrigger = usePopoverTrigger(commandPanel, 'menu');
   const modelsTrigger = usePopoverTrigger(panel === 'models', 'listbox');
@@ -213,7 +215,7 @@ export function Composer({ planFirst = false, onPlanFirstChange, state, session,
 
       <ReferenceChips references={references} onChange={onReferencesChange}/>
 
-      {busy && <p className={`px-2.5 py-1 text-caption ${mode === 'interrupt' ? 'text-warning' : 'text-subtle'}`}>{mode === 'interrupt' ? '将停止当前执行并发送这条指令；正在进行的操作会被打断，已有改动保留。' : mode === 'steer' && steerable ? '补充给当前这一轮；不会停止当前执行。' : '本轮完成后，按队列顺序执行。'}</p>}
+      {busy && <p className={`px-2.5 py-1 text-caption ${mode === 'interrupt' ? 'text-warning' : 'text-subtle'}`}>{mode === 'interrupt' ? '将停止当前执行并发送这条指令；正在进行的操作会被打断，已有改动保留。' : mode === 'steer' && steerable ? '补充给当前这一轮；不会停止当前执行。' : steerUnavailable ? '当前 Agent 不支持插话，改为排队：本轮完成后执行。' : '本轮完成后，按队列顺序执行。'}</p>}
       <textarea
         ref={textarea}
         {...imeCompositionHandlers}
@@ -221,7 +223,7 @@ export function Composer({ planFirst = false, onPlanFirstChange, state, session,
         value={value}
         onChange={event => { onChange(event.target.value); if (panel !== 'file' && panel !== 'models' && panel !== 'reasoning') setPanel(undefined); }}
         onKeyDown={keyboard}
-        placeholder={planFirst ? '描述要完成的目标；Agent 先出计划，你批准后才执行' : busy ? '补充要求；默认在本轮完成后执行' : '描述要完成的目标、范围和验收要求（Enter 发送，Shift + Enter 换行）'}
+        placeholder={planFirst ? '描述要完成的目标；Agent 先出计划，你批准后才执行' : busy ? mode === 'steer' && steerable ? '补充要求；默认插进当前这一轮' : '补充要求；默认在本轮完成后执行' : '描述要完成的目标、范围和验收要求（Enter 发送，Shift + Enter 换行）'}
         rows={1}
         className="max-h-48 min-h-16 w-full resize-none overflow-y-auto border-0 bg-transparent px-2.5 py-2 text-body text-primary outline-none placeholder:text-subtle focus-visible:outline-none"
       />
@@ -276,6 +278,10 @@ export function Composer({ planFirst = false, onPlanFirstChange, state, session,
             {steerable && <button type="button" onClick={() => { onModeChange('steer'); setModeOpen(false); }} className="flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 py-2 text-body text-secondary hover:bg-hover"><MessageSquarePlus size={14}/>插话到当前这一轮</button>}
             <button type="button" onClick={() => { onModeChange('queue'); setModeOpen(false); }} className="flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 py-2 text-body text-secondary hover:bg-hover"><ListEnd size={14}/>排队发送</button>
             <button type="button" onClick={() => { onModeChange('interrupt'); setModeOpen(false); }} className="flex min-h-10 w-full items-center gap-2 rounded-md px-2.5 py-2 text-body text-secondary hover:bg-warning-soft hover:text-warning"><Zap size={14}/>停止当前执行并发送</button>
+            {onDefaultModeChange && <div role="group" aria-label="执行中发消息默认" className="mt-1 flex flex-wrap items-center gap-1 border-t border-default px-2.5 pt-1.5 text-caption text-subtle">
+              <span aria-hidden="true" className="mr-auto">执行中默认</span>
+              {(['queue', 'steer'] as const).map(value => <button key={value} type="button" aria-pressed={defaultMode === value} onClick={() => { onDefaultModeChange(value); setModeOpen(false); }} className={`min-h-9 rounded px-2 font-medium transition-colors ${defaultMode === value ? 'bg-muted text-primary' : 'hover:bg-hover hover:text-secondary'}`}>{value === 'queue' ? '排队' : '插话'}</button>)}
+            </div>}
           </Popover>
 
           {busy && !value.trim() && !references.length

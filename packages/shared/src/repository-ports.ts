@@ -1,5 +1,5 @@
 import type { AgentConfig } from './agent-config.js';
-import type { ToolCallData, PermissionRequestData, AgentEvent, TaskConversationEvent, Session, TaskRecord, RunSummary, EventWindowOptions, ChannelMapping, HistoryRetentionResult } from './session-model.js';
+import type { ToolCallData, PermissionRequestData, AgentEvent, TaskConversationEvent, Session, TaskRecord, RunSummaryRecord, EventWindowOptions, ChannelMapping, HistoryRetentionResult } from './session-model.js';
 import type { SecretRefMetadata, CreateSecretRefInput, UpdateSecretRefInput, ChannelBotFoundation, CreateChannelBotInput, UpdateChannelBotInput, ChannelBotFoundationReadiness } from './foundation-types.js';
 
 export interface AgentRepository {
@@ -15,7 +15,7 @@ export interface SessionRepository {
 }
 
 export interface TaskRepository {
-  listRunSummaries?(): Promise<RunSummary[]>;
+  listRunSummaries?(): Promise<RunSummaryRecord[]>;
   save(task: TaskRecord): Promise<void>;
   listBySession(sessionId: string): Promise<TaskRecord[]>;
   /** Latest update of a previous completed, interrupted or failed task, in milliseconds as parsed by Date.parse. */

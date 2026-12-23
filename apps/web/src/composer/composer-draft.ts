@@ -4,9 +4,10 @@ import type { SendMode } from './Composer';
 import { currentInstance } from '../lib/instance';
 import { requestId } from '../lib/request-id';
 
-export type ComposerDraft = { text: string; references: ComposerReference[]; mode: SendMode; planFirst: boolean; revision: number; identity?: string };
+/** followDefault：这条草稿没单独选过发送方式，跟随浏览器里的默认；旧草稿没有它，沿用保存的 mode。 */
+export type ComposerDraft = { text: string; references: ComposerReference[]; mode: SendMode; followDefault?: boolean; planFirst: boolean; revision: number; identity?: string };
 const prefix = 'dutydeck:composer:v1:';
-const empty: ComposerDraft = { text: '', references: [], mode: 'queue', planFirst: false, revision: 0 };
+const empty: ComposerDraft = { text: '', references: [], mode: 'queue', followDefault: true, planFirst: false, revision: 0 };
 const drafts = new Map<string, ComposerDraft>();
 const persistedDrafts = new Map<string, string>();
 const legacyDrafts = new Set<string>();
@@ -68,7 +69,10 @@ function save(key: string, draft: ComposerDraft) {
 
 export function updateComposerDraft(key: string, patch: Partial<Omit<ComposerDraft, 'revision' | 'identity'>>) {
   const current = readComposerDraft(key);
-  save(key, { ...current, ...patch, revision: current.revision + 1 });
+  const next = { ...current, ...patch, revision: current.revision + 1 };
+  // 单独选过发送方式后，这条草稿不再跟随默认。
+  if (patch.mode !== undefined) delete next.followDefault;
+  save(key, next);
 }
 
 /** Acknowledgements retire only this tab's known bodies, never the shared current-version pointer. */
