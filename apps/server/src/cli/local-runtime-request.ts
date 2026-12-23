@@ -71,6 +71,9 @@ export async function executeLocalRuntimeRequest(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     redirect: 'error',
     signal
+  }).catch(error => {
+    if (!signal.aborted || method === 'GET') throw error;
+    throw createError(errorSpec.requestFailed, 'The runtime did not answer within 15 seconds. The change may already have taken effect: read the current state before trying again');
   });
 
   let result: any;

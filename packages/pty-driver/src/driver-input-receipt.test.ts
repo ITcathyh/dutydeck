@@ -364,6 +364,14 @@ it('removes the Claude 2.1.295 invisible codepoint classes and normalizes its ex
   expect(phases()).toEqual(['pending', 'confirmed']);
 });
 
+it('drops blanks before a line break that pasted text often carries, then submits and matches the receipt', async () => {
+  const { pending } = await arm('先看这条  \n再看这条\t\n\n  保留行首和行内  空格  ');
+  expect(prompts[0]!.endsWith('先看这条\n再看这条\n\n  保留行首和行内  空格  ')).toBe(true);
+  receipt(prompts[0]!); answer(); output(screen(finalScreen));
+  await vi.advanceTimersByTimeAsync(1_000); await pending;
+  expect(phases()).toEqual(['pending', 'confirmed']);
+});
+
 it('preserves ordinary Chinese, English, emoji sequences and combining text semantics', async () => {
   const { pending } = await arm('中文 English 👩‍💻 👨‍👩‍👧‍👦 ❤️ é');
   expect(prompts[0]!.endsWith('中文 English 👩‍💻 👨‍👩‍👧‍👦 ❤️ é')).toBe(true);

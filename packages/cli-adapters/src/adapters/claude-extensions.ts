@@ -46,7 +46,8 @@ export const claudeInputExtensions = {
   settings: (sessionId: string) => new ClaudeSettings(sessionId),
   spawnEnv: (env: Record<string, string>) => ({ ...claudeChildEnvDefaults, ...claudeAutoMemoryOffDefaults(env), ...env }),
   cleanPrompt(text: string, original: string) {
-    const cleaned = claudeSafePrompt(text);
+    // 换行前的空格写进终端后和补齐的空白分不清，无法核对；粘贴的内容常带，去掉不影响意思。
+    const cleaned = claudeSafePrompt(text).replace(/(?<![ \t])[ \t]+\n/g, '\n');
     if (original.length && !cleaned.length) throw new PromptNotWrittenError('Claude 输入在清理不可见字符后为空；没有写入终端，也没有创建回执等待。');
     return cleaned;
   },
