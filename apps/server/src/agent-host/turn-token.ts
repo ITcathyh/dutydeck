@@ -22,14 +22,20 @@ export class AgentGroupToolError extends Error {
 export class TurnTokens {
   constructor(protected readonly signingSecret = randomBytes(32).toString('base64url')) {}
 
+  private turnDigest(sessionId: string, taskId: string, attemptId: string) {
+    return createHmac('sha256', this.signingSecret).update(`dutydeck-final-turn-v1\0${sessionId}\0${taskId}\0${attemptId}`).digest();
+  }
+
+  /** 模型要逐字抄写它，所以只取 128 位，抄错的机会更少。 */
   finalTurnToken(sessionId: string, taskId: string, attemptId: string) {
-    return createHmac('sha256', this.signingSecret).update(`dutydeck-final-turn-v1\0${sessionId}\0${taskId}\0${attemptId}`).digest('base64url');
+    return this.turnDigest(sessionId, taskId, attemptId).subarray(0, 16).toString('base64url');
   }
 
   private matchesTurn(sessionId: string, taskId: string, attemptId: string, presented?: string) {
-    const expected = Buffer.from(this.finalTurnToken(sessionId, taskId, attemptId));
     const actual = Buffer.from(typeof presented === 'string' ? presented : '');
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
+    // 升级时仍在执行的一轮，提示词里还是原来的完整长度。
+    return [this.finalTurnToken(sessionId, taskId, attemptId), this.turnDigest(sessionId, taskId, attemptId).toString('base64url')]
+      .some(token => actual.length === token.length && timingSafeEqual(actual, Buffer.from(token)));
   }
 
   assertFinalTurn(sessionId: string, taskId: string, attemptId: string, presented?: string) {
@@ -41,7 +47,7 @@ export class TurnTokens {
   }
 
   assertWorkbenchTurn(sessionId: string, taskId: string, attemptId: string | undefined, presented?: string) {
-    if (!attemptId || !this.matchesTurn(sessionId, taskId, attemptId, presented)) throw new AgentGroupToolError('WORK_ITEM_TURN_EXPIRED', '工具凭证不属于当前任务尝试，请使用本轮提供的完整 agent --turn 命令前缀。', 403);
+    if (!attemptId || !this.matchesTurn(sessionId, taskId, attemptId, presented)) throw new AgentGroupToolError('WORK_ITEM_TURN_EXPIRED', '工具凭证不属于当前任务尝试：可能抄错了字符，或用了之前某一轮的。凭证没有失效，不要换别的办法，请从本轮消息开头逐字重新复制完整的 agent --turn 命令前缀再试。', 403);
   }
 }
 

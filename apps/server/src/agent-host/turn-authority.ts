@@ -144,7 +144,7 @@ export class TurnAuthority extends TurnTokens {
     try {
       const turn = this.resolveTurn(sessionId, active, presented, larkAgentSessionBinding(session));
       return { session, ...turn };
-    } catch { throw new RuntimeError('PLUGIN_TOOL_TURN_EXPIRED', 'Use the current task attempt token', 403); }
+    } catch (error) { throw new RuntimeError('PLUGIN_TOOL_TURN_EXPIRED', error instanceof Error ? error.message : 'Use the current task attempt token', 403); }
   }
 
   close() {
