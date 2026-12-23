@@ -107,6 +107,17 @@ function usageError(error: CommanderError, path: string, command: Command): Agen
   return new AgentCliError(name === '<命令>' ? 'UNKNOWN_COMMAND' : 'INVALID_ARGUMENT', `${name}：${reason}`, [{ name, reason }], hint);
 }
 
+/** 要执行的命令必须整个写在第一个 `--` 后面：权限检查按它判断执行什么，Commander 本身不要求写。 */
+function assertCommandSeparator(command: Command) {
+  let root = command;
+  while (root.parent) root = root.parent;
+  // Commander 的类型没有声明 rawArgs；它只在解析入口（根命令）上。
+  const { rawArgs } = root as Command & { rawArgs: string[] };
+  if (rawArgs.indexOf('--') !== rawArgs.length - (command.processedArgs[1] as string[]).length - 1) {
+    throw new AgentCliError('INVALID_ARGUMENT', '要执行的命令必须写在 -- 后面，-- 不能省略。', [{ name: '--', reason: '必填' }], '写成 credential run <外部系统> [--write] -- <命令> <参数>。');
+  }
+}
+
 /** 挂到 dutydeck 命令树上；run 收到操作名（如 session.new）、位置参数和选项。 */
 export function addAgentCommands(program: Command, run: AgentCliRunner) {
   const agent = program.command('agent')
@@ -143,6 +154,7 @@ export function addAgentCommands(program: Command, run: AgentCliRunner) {
     command.addHelpText('after', `\nRisk: ${riskLabels[risk]}\n\nExamples:\n${examples.map(example => `  $ dutydeck agent ${example}`).join('\n')}${help ? `\n\n${help}` : ''}`);
     command.action((...values: unknown[]) => {
       const self = values.at(-1) as Command;
+      if (tool.name === 'credential.run') assertCommandSeparator(self);
       return run(tool.name, self.processedArgs, { ...self.opts(), turn: agent.opts().turn });
     });
     tool.configure?.(command);

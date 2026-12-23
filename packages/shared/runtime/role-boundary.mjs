@@ -55,7 +55,7 @@ const commandText = event => {
 // ---- 命令解析 ----------------------------------------------------------
 
 /**
- * 只认能逐字确定含义的命令：普通单词、单双引号、反斜杠转义、`&& || ; |` 与换行、写明目标的重定向。
+ * 只认能逐字确定含义的命令：普通单词、单双引号、反斜杠转义、行尾反斜杠续行、`&& || ; |` 与换行、写明目标的重定向。
  * 变量、命令替换、子 shell、花括号、heredoc、注释等一律解析失败，由调用方拒绝。
  */
 export function parseShellCommand(command) {
@@ -100,7 +100,7 @@ export function parseShellCommand(command) {
         if (inner === '$' || inner === '`') return fail('含有变量或命令替换');
         if (inner === '\\') {
           const escaped = command[index + 1];
-          if (escaped === '\n') return fail('含有续行');
+          if (escaped === '\n') { index++; continue; }
           if (escaped === '"' || escaped === '\\' || escaped === '$' || escaped === '`') { word.text += escaped; index++; continue; }
         }
         word.text += inner;
@@ -109,7 +109,9 @@ export function parseShellCommand(command) {
       continue;
     }
     if (char === '\\') {
-      if (next === undefined || next === '\n') return fail('含有续行');
+      if (next === undefined) return fail('反斜杠后面没有内容');
+      // 续行：shell 先删掉反斜杠和换行再分词，所以不结束当前单词。
+      if (next === '\n') { index++; continue; }
       start().text += next; word.bare = false; index++; continue;
     }
     if (char === '$' || char === '`') return fail('含有变量或命令替换');
@@ -225,6 +227,7 @@ const sedScript = /^(?:(?:\d+|\$)?(?:,(?:\d+|\$))?p|s\/(?:[^/\\\n]|\\.)*\/(?:[^/
 const networkPrograms = new Set(words('curl nc ncat netcat telnet ftp sftp http https xh websocat dig nslookup host ping'));
 /** 只改写参数指到的文件的程序：每个路径都要在可写目录里。cp 的来源只需要读。 */
 const writePrograms = new Set(words('cp mv rm mkdir rmdir touch tee ln chmod truncate unlink'));
+const chmodOption = /^-(?:[cfvRhHLP]+|-(?:changes|quiet|silent|verbose|recursive|(?:no-)?preserve-root|(?:no-)?dereference))$/;
 
 const protectedDirectories = new Set(['.git', '.dutydeck', '.claude', '.codex', '.cursor', '.trae', '.pi', '.mcp.json']);
 
@@ -275,8 +278,9 @@ function segmentReason(profile, argv, context) {
   const entry = listedCommand(profile, argv, context);
   if (!entry) return pathProgram(program) ? '按路径指定的程序不在允许的命令里' : '这条命令不在允许的命令里';
   const args = argv.slice(1);
-  const script = pathProgram(program) ? program : isInterpreter(name) && args[0]?.text !== '-m' ? args[0]?.text : undefined;
-  if (script !== undefined) {
+  // 解释器按路径写时，它自己和它加载的脚本都要看。
+  for (const script of [pathProgram(program) ? program : undefined, isInterpreter(name) && args[0]?.text !== '-m' ? args[0]?.text : undefined]) {
+    if (script === undefined) continue;
     const target = realTarget(resolve(context.cwd ?? '/', script));
     if (!target) return '无法确定脚本的真实位置';
     if (profile.tools.edit && profile.writableDirs.some(directory => { const real = realTarget(expandDirectory(directory, context.root)); return real && inside(real, target); })) return '脚本在可写目录里，内容可能被改过';
@@ -296,7 +300,8 @@ function segmentReason(profile, argv, context) {
     if (['cp', 'mv', 'ln'].includes(name) && texts.some(text => /^-[a-zA-Z]*[tST]|^--t|^--su/.test(text))) return `请把 ${name} 的目标写在最后`;
     const end = texts.indexOf('--');
     let paths = args.filter((word, index) => end >= 0 && index > end || !word.text.startsWith('-'));
-    if (name === 'chmod') paths = paths.slice(1);
+    // `-w`、`-rwx` 这类权限也以 - 开头；只有选项都认识时，第一个参数才是权限，否则剩下的全按文件检查。
+    if (name === 'chmod' && texts.slice(0, end < 0 ? undefined : end).every(text => !text.startsWith('-') || chmodOption.test(text))) paths = paths.slice(1);
     if (paths.some(word => word.glob)) return '要改的文件里有通配符，请逐个写明';
     if (name === 'cp') {
       if (!profile.tools.read) return '读取文件不在允许范围内';
@@ -330,6 +335,12 @@ const hostedCredentialRun = argv => {
     && !argv.slice(0, at + 5).some(word => word.glob);
 };
 
+/** 本机执行的写法：`--` 前只能有一个系统名和认识的开关，否则 CLI 当成命令启动的词会漏过检查。CLI 同样拒绝。 */
+const localCredentialRun = texts => {
+  const before = texts.slice(texts[1] === '--turn' ? 5 : 3, texts.indexOf('--'));
+  return texts.includes('--') && before.filter(text => !['--write', '--dry-run', '--hosted'].includes(text)).length === 1 && before.some(text => !text.startsWith('-'));
+};
+
 /** Dutydeck 自己的命令：能查看的和管理员写进名单的可以用，其余拒绝；`--` 后面是另一条命令，照名单判断。 */
 function hostCommandReason(profile, argv, context) {
   const host = context.host;
@@ -337,6 +348,8 @@ function hostCommandReason(profile, argv, context) {
   if (!rest) return undefined;
   // 和插件工具一样由服务端按同一份档案判断，名单里写 `credential:<外部系统>/<操作>`。
   if (hostedCredentialRun(rest)) return allow;
+  const all = rest.map(word => word.text);
+  if (credentialRun(all) && !localCredentialRun(all) && all.slice(all[1] === '--turn' ? 5 : 3).join(' ') !== '--help') return 'credential run 要写成 credential run <外部系统> [--write] -- <命令>，-- 不能省略';
   const separator = rest.findIndex(word => word.text === '--');
   if (separator >= 0) {
     const inner = rest.slice(separator + 1);
@@ -363,7 +376,7 @@ export function commandReason(profile, command, { cwd, root, host }) {
   const parsed = parseShellCommand(command);
   if (parsed.error) return `无法判断这条命令会做什么（${parsed.error}）`;
   const context = { cwd, root, host };
-  let moved = false;
+  let moved = false, before;
   for (const segment of parsed.segments) {
     for (const item of segment.redirects) {
       if (item.target.glob) return '重定向目标里有通配符';
@@ -377,10 +390,16 @@ export function commandReason(profile, command, { cwd, root, host }) {
       const hosted = hostCommandReason(profile, segment.words, context);
       const reason = hosted ?? (profile.tools.execute ? segmentReason(profile, segment.words, context) : '执行命令不在允许范围内');
       if (reason) return reason;
-      if (segment.words[0].text === 'cd') { context.cwd = context.cwd && resolve(context.cwd, segment.words[1].text); moved = true; }
+      if (segment.words[0].text === 'cd') {
+        // 接在 || 后面的 cd 可能被跳过，管道里的 cd 在子 shell 里执行，都不能当作已经切换。
+        const skippable = before === '||' || before === '|' || before === '|&';
+        context.cwd = context.cwd && !skippable ? resolve(context.cwd, segment.words[1].text) : undefined;
+        moved = true;
+      }
     }
     // 只有 && 能保证前面的 cd 成功；其他分隔符之后不再知道当前目录。
     if (moved && segment.operator !== '&&') context.cwd = undefined;
+    before = segment.operator;
   }
   return allow;
 }
@@ -388,12 +407,13 @@ export function commandReason(profile, command, { cwd, root, host }) {
 const strings = value => typeof value === 'string' ? [value]
   : Array.isArray(value) ? value.flatMap(strings) : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
 
-/** 改文件的工具要改哪些文件；补丁按每个文件头取。 */
+/** 改文件的工具要改哪些文件：看它写明的文件参数；只有补丁工具才看补丁正文里的文件头，别的工具正文里的补丁只是内容。 */
 export function editTargets(event) {
   const input = event?.tool_input ?? event?.toolInput ?? {};
+  const named = ['file_path', 'notebook_path', 'path', 'filePath', 'target_file'].map(key => input[key]).filter(value => value !== undefined);
+  if (String(event?.tool_name ?? event?.toolName ?? '').toLowerCase() !== 'apply_patch') return named;
   const patches = strings(input).filter(text => text.includes('*** Begin Patch'));
-  if (patches.length) return patches.flatMap(text => [...text.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)].map(match => match[1].trim()));
-  return ['file_path', 'notebook_path', 'path', 'filePath', 'target_file'].map(key => input[key]).filter(value => value !== undefined);
+  return [...named, ...patches.flatMap(text => [...text.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)].map(match => match[1].trim()))];
 }
 
 function profileReason(profile, event, context) {
@@ -428,11 +448,20 @@ export function roleBoundaryReason(boundary, event, { root }) {
 
 // ---- 操作类别 ----------------------------------------------------------
 
-const looseTokens = text => text.replace(/['"\\]/g, '').split(/[\s;&|()<>`{}$=,]+/).filter(Boolean);
-const containsInOrder = (list, expected) => { let index = 0; for (const item of list) if (item === expected[index]) index++; return index >= expected.length; };
+/** 行尾的反斜杠可能是续行（前后是一个词），也可能在注释或引号里（前后是两个词）；按文本找时两种都算，用它标出位置。 */
+const joint = '\x01';
+const looseTokens = text => text.replace(/\\+\n/g, joint).replace(/['"\\]/g, '').split(/[\s;&|()<>`{}$=,]+/).filter(Boolean);
+/** 单词本身、或它在续行处拆开后任意相邻几段拼起来，等于要找的词。 */
+const looseWord = (token, expected) => token.split(joint).some((_, start, parts) => {
+  for (let end = start, text = ''; end < parts.length && text.length <= expected.length; end++) if ((text += parts[end]) === expected) return true;
+  return false;
+});
+const containsInOrder = (list, expected, same = (item, word) => item === word) => { let index = 0; for (const item of list) if (index < expected.length && same(item, expected[index])) index++; return index >= expected.length; };
 const looseMatch = (text, pattern) => {
   const tokens = looseTokens(text);
-  return tokens.some((token, index) => basename(token) === basename(pattern[0]) && containsInOrder(tokens.slice(index + 1), pattern.slice(1)));
+  // 从第一次出现的程序名往后找，已经包含从后面几次出现往后找的结果。
+  const first = tokens.findIndex(token => looseWord(basename(token), basename(pattern[0])));
+  return first >= 0 && containsInOrder(tokens.slice(first + 1), pattern.slice(1), looseWord);
 };
 
 /**

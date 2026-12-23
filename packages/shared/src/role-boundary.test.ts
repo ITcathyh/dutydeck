@@ -65,6 +65,54 @@ describe('profile command list', () => {
     for (const command of ['rm -rf .', `rm -rf ${root}`, `mv ${root} /tmp/x`, 'rm -rf .dutydeck', 'cat a > .claude/settings.json', 'cat a > .GIT/config']) expect(commandReason(whole, command, { cwd: root, root }), command).not.toBe('');
     expect(commandReason(whole, 'cat a > src.ts', { cwd: root, root })).toBe('');
   });
+
+  it('joins continued lines the way the shell does', () => {
+    for (const command of ['git log \\\n  --oneline \\\n  -20', 'git sta\\\ntus', 'grep "a\\\nb" x', 'git log |\\\n  sort', 'ls \\\n']) expect(run(command), command).toBe('');
+    for (const command of ['git \\\npush', 'git pu\\\nsh', 'ls \\\n; rm x', 'cat a \\\n> b', 'r\\\nm x', "'git\\\n' log", 'ls \\\\\nrm x', 'ls # x \\\nrm x']) expect(run(command), command).not.toBe('');
+  });
+
+  it('follows cd only when it certainly ran and succeeded', () => {
+    const root = workspace();
+    const input = profile({ tools: { read: true, edit: true, execute: true }, writableDirs: ['out'], commands: ['cat', 'ls', 'true', 'git log', './out/../scripts/a.sh'] });
+    const check = (command: string) => commandReason(input, command, { cwd: root, root });
+    for (const command of ['cd out && cat ../a > b', 'true && cd out && cat ../a > b', 'ls; cd out && cat ../a > b', 'ls\ncd out && cat ../a > b', 'ls || true && cd out && cat ../a > b', 'ls | cat && cd out && cat ../a > b', 'cd . && cd out && cat ../a > b',
+      `true || cd out && cat a > ${root}/out/b`, 'true || cd out && git log']) expect(check(command), command).toBe('');
+    for (const command of ['true || cd out && cat a > b', 'true ||\ncd out && cat a > b', 'ls | cd out && cat a > b', 'ls |& cd out && cat a > b', 'cd out | cat && cat a > b', 'cd out & cat a > b', 'cd out; cat a > b', 'cd out || cat a > b',
+      'cd out && ls || cat a > b', 'true || cd out && cd . && cat a > b']) expect(check(command), command).not.toBe('');
+  });
+
+  it('refuses a script the Agent may have changed, however its interpreter is written', () => {
+    const root = workspace();
+    const commands = ['/usr/bin/python3 out/report.py', 'python3 out/report.py', '/usr/bin/python3 scripts/report.py', 'python3 scripts/report.py', '/usr/bin/python3 -m pytest'];
+    const input = profile({ tools: { read: true, edit: true, execute: true }, writableDirs: ['out'], commands });
+    const check = (command: string, which = input) => commandReason(which, command, { cwd: root, root });
+    for (const command of ['/usr/bin/python3 out/report.py', 'python3 out/report.py', `/usr/bin/python3 ${root}/out/report.py --day 1`]) expect(check(command), command).toContain('可写目录');
+    for (const command of ['/usr/bin/python3 scripts/report.py --day 1', 'python3 scripts/report.py', '/usr/bin/python3 -m pytest']) expect(check(command), command).toBe('');
+    // 不能改文件的档案里，目录写了也不会被改。
+    expect(check('/usr/bin/python3 out/report.py', { ...input, tools: { ...input.tools, edit: false } })).toBe('');
+  });
+
+  it('checks every file chmod changes, whichever way the mode is written', () => {
+    const root = workspace();
+    const input = profile({ tools: { edit: true, execute: true }, writableDirs: ['out'], commands: ['chmod'] });
+    const check = (args: string) => commandReason(input, `chmod ${args}`, { cwd: root, root });
+    for (const args of ['644 out/a', '-R 755 out/a out/b', '-w out/a', '+x out/a', 'u+x,g-w out/a', '--recursive 755 out/a', '-- -w out/a', '-Rv u=rw out/a', 'out/a -w']) expect(check(args), args).toBe('');
+    for (const args of ['644 a', '-w a', '-rwx a', '-x out/a a', '-Rw a', '-R -w a', 'a -w', '-w -- a', '-- -w a', '--reference=out/a b', '--reference out/a b', '-R 755 a', '-w out/*', '-u=r a']) expect(check(args), args).not.toBe('');
+  });
+
+  it('leaves everyday commands alone', () => {
+    const root = workspace();
+    const daily = profile({ tools: { read: true, edit: true, execute: true }, writableDirs: ['out'], commands: ['git status', 'git log', 'git diff', 'git add', 'git commit', 'git fetch', 'git rev-parse', 'pnpm test', 'pnpm exec', 'pnpm typecheck', 'pnpm install', 'python3 -m pytest', 'python3 scripts/report.py',
+      'node scripts/build.mjs', 'ls', 'cat', 'grep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'find', 'sed', 'jq', 'echo', 'printf', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'chmod', 'tee', 'true'] });
+    for (const command of [
+      'git status --short', 'git log --oneline -20 | head -5', 'git diff --stat HEAD~1 -- src', "git add src/a.ts && git commit -m 'fix: x'", "git commit -m 'fix: x\n\n第二段说明'", 'git fetch origin && git rev-parse origin/main',
+      'pnpm install --frozen-lockfile', 'pnpm typecheck 2>&1 | tail -20', 'pnpm exec vitest run src/a.test.ts --maxWorkers=4', 'pnpm test \\\n  --filter web \\\n  --reporter dot',
+      'python3 -m pytest -q tests', 'python3 scripts/report.py --day 1 | jq .', 'node scripts/build.mjs --watch',
+      'cd src && ls -la', 'cd src && git log --oneline | head -3', `cd ${root} && pnpm test`, 'cd src; ls', 'cd src\ngit status\nls', 'ls src || true', 'true || ls && git status',
+      'git status\ngit diff\npnpm typecheck\n', 'mkdir -p out/logs && pnpm test > out/logs/test.log 2>&1', 'cd out && touch a && chmod +x a', 'cat a.json | jq .name | sort | uniq -c', 'rg -n "foo|bar" src | wc -l', "sed -n '1,40p' src/a.ts", 'find . -name "*.ts" | head',
+      "echo '*** Begin Patch' | tee out/note.txt", 'cp src/a.ts out/a.ts && mv out/a.ts out/b.ts', 'printf "%s\\n" done'
+    ]) expect(commandReason(daily, command, { cwd: root, root }), command).toBe('');
+  });
 });
 
 describe('profile tools', () => {
@@ -107,6 +155,21 @@ describe('profile tools', () => {
     expect(reason({ tools: { edit: true } }, 'Write', { file_path: join(root, 'out/a') }, root)).toContain('可写目录');
   });
 
+  it('goes by the file a tool names, not by a patch quoted in what it writes', () => {
+    const root = workspace();
+    const input = { tools: { edit: true }, writableDirs: ['out'] };
+    const example = '*** Begin Patch\n*** Update File: out/a\n@@\n-x\n+y\n*** End Patch', elsewhere = example.replace('out/a', 'src/a');
+    for (const [tool, field] of [['Write', 'content'], ['Edit', 'new_string'], ['write_file', 'content']] as const) {
+      expect(reason(input, tool, { file_path: 'src/doc.md', [field]: example }, root), tool).toContain('可写目录');
+      expect(reason(input, tool, { file_path: 'out/doc.md', [field]: elsewhere }, root), tool).toBe('');
+      expect(reason(input, tool, { [field]: example }, root), tool).toContain('没有写明要改的文件');
+    }
+    expect(reason(input, 'apply_patch', { input: example }, root)).toBe('');
+    for (const patch of [{ input: elsewhere }, { patch: `${example}\n${elsewhere}` }, { path: 'src/a', input: example }, { command: ['apply_patch', elsewhere] }]) expect(reason(input, 'apply_patch', patch, root), JSON.stringify(patch)).toContain('可写目录');
+    // 补丁经 shell 执行时按命令判断，heredoc 一律拒绝。
+    expect(reason({ ...input, tools: { edit: true, execute: true }, commands: ['apply_patch'] }, 'Bash', { command: `apply_patch <<'EOF'\n${example}\nEOF` }, root)).toContain('heredoc');
+  });
+
   it('lets a second profile only narrow the first', () => {
     const wide = profile({ id: 'wide', name: '全部', tools: { read: true, execute: true }, commands: ['git log', 'git push'] });
     const narrow = profile({ id: 'narrow', name: '本群', tools: { read: true, execute: true, network: true }, commands: ['git log', 'ls'] });
@@ -128,6 +191,11 @@ describe('profile tools', () => {
     expect(call(`${cli} agent --turn t credential run x -- recordctl get 1`, runner)).toBe('');
     expect(call(`${cli} agent --turn t credential run x -- recordctl delete 1`, runner)).not.toBe('');
     expect(call(`${cli} agent --turn t credential run x -- recordctl get 1`, { ...runner, tools: {} })).not.toBe('');
+    // 本机执行时 -- 后面才是命令；省略它，或在它前面多写一个词，CLI 会把那个词当程序启动。
+    for (const rest of ['x -- recordctl get 1', 'x --write -- recordctl get 1', '--write x -- recordctl get 1', 'x --dry-run -- recordctl get 1', '--help']) expect(call(`${cli} agent --turn t credential run ${rest}`, runner), rest).toBe('');
+    for (const rest of ['x recordctl delete 1', 'x recordctl get 1', 'x rm -rf y', 'x --write rm y', 'x rm y -- recordctl get 1', 'x rm -- recordctl get 1', '-- x recordctl get 1', 'x', '', 'x --other rm -- recordctl get 1', 'x rm --help']) {
+      for (const input of [runner, { ...runner, tools: {} }, { ...runner, namedTools: ['dutydeck:*'] }]) expect(call(`${cli} agent --turn t credential run ${rest}`, input), rest).not.toBe('');
+    }
     // --hosted 的命令由服务端执行，也由服务端按同一份档案判断；只认固定位置，其余照旧拒绝。
     expect(call(`${cli} agent --turn t credential run a/x --hosted -- recordctl delete 1`)).toBe('');
     for (const rest of ['agent --turn t credential run a/x -- recordctl delete --hosted --', 'agent --turn t credential run --hosted -- recordctl delete', 'agent --turn t credential run * --hosted -- recordctl delete', 'agent --turn t credential run a/x --write --hosted -- recordctl delete',
@@ -147,6 +215,21 @@ describe('operation categories', () => {
   it.each(['recordctl delete 42', 'recordctl --env prod delete 42', '/opt/bin/recordctl delete 42', 'sudo recordctl delete 42', 'ls && recordctl delete 42', "sh -c 'recordctl delete 42'", 'echo 42 | xargs recordctl delete', 'echo "recordctl delete 42" | sh',
     'recordctl $(echo) delete 42', "rec''ordctl delete 42", 'recordctl \\\n delete 42', 'R=1 recordctl delete 42', 'find . -exec recordctl delete x +', '$(recordctl delete 42)', 'python3 -c "run(\'recordctl delete 42\')"', 'env -- recordctl delete 42'
   ])('recognises %j', command => { expect(matched(command)).toEqual(['delete-records']); });
+
+  it('recognises a command whose words are continued on the next line, whatever surrounds it', () => {
+    for (const command of ['recordctl del\\\nete 42', 'rec\\\nordctl delete 42', 'recordctl \\\n  del\\\nete \\\n 42', '/opt/bin/rec\\\nordctl delete 42', 'recordctl "del\\\nete" 42', 'recordctl del\\\n\\\nete 42',
+      // 解析不了的整条按文本找
+      'recordctl del\\\nete $ID', 'X=$(recordctl del\\\nete 42)', "cat <<'EOF'\nit's\nEOF\nrecordctl del\\\nete 42", "sh <<'EOF'\nrecordctl del\\\nete 42\nEOF", "sh -c 'recordctl del\\\nete 42'", 'sh -c "recordctl del\\\\\nete 42"',
+      // 注释里的行尾反斜杠不是续行，下一行是新命令
+      '# note\\\nrecordctl del\\\nete 42', "# don't \\\nrecordctl del\\\nete 42", 'echo a\\\\\nrecordctl del\\\nete 42 $X'
+    ]) expect(matched(command), command).toEqual(['delete-records']);
+  });
+
+  it('does not ask about everyday multi-line commands', () => {
+    for (const command of ['git log \\\n  --oneline \\\n  -20', 'recordctl get \\\n  42', 'recordctl list \\\n  --all $X', "cat > notes.md <<'EOF'\n# 说明\n第一行 \\\n第二行\nEOF", 'cat <<EOF > a.sh\npnpm test \\\n  --filter web\nEOF', "python3 - <<'PY'\nprint('a\\\\\\nb')\nPY",
+      'for f in *.ts; do\n  echo "$f" \\\n    | wc -c\ndone', '# 先看状态\ngit status\npnpm typecheck', 'cd src && pnpm exec vitest run \\\n  a.test.ts', 'docker run \\\n  -e A=$A \\\n  image', "git commit -m \"$(cat <<'EOF'\nfix: x\n\n说明 \\\n继续\nEOF\n)\""
+    ]) expect(matched(command), command).toEqual([]);
+  });
 
   it('ignores other commands and text that is only quoted to Dutydeck', () => {
     for (const command of ['recordctl get 42', 'recordctl list', 'grep "recordctl delete" docs', 'otherctl delete 42', 'git log']) expect(matched(command), command).toEqual([]);
@@ -212,6 +295,7 @@ describe('operation categories', () => {
 it('parses only commands whose words are certain', () => {
   expect(parseShellCommand(`a 'b c' "d\\"e" f\\ g`).segments![0]!.words.map(word => word.text)).toEqual(['a', 'b c', 'd"e', 'f g']);
   expect(parseShellCommand('a "$x"').error).toBeTruthy();
+  expect(parseShellCommand(`a\\\nb "c\\\nd" 'e\\\nf'`).segments![0]!.words.map(word => word.text)).toEqual(['ab', 'cd', 'e\\\nf']);
 });
 
 describe('guard hook with a boundary', () => {
@@ -259,6 +343,14 @@ describe('guard hook with a boundary', () => {
       expect(hook(root, event).output?.permissionDecision, JSON.stringify(event)).toBe('deny');
     }
     expect(hook(root, { tool_name: 'Write', tool_input: { file_path: 'src/a.ts' } }).output).toBeUndefined();
+  });
+
+  it('checks the real target of a file whose content quotes a patch', () => {
+    const root = setup({ enabled: false, boundary: { mode: 'strict', profiles: [], rules: [] } });
+    const content = '*** Begin Patch\n*** Update File: src/a.ts\n*** End Patch';
+    expect(hook(root, { tool_name: 'Write', tool_input: { file_path: '.claude/settings.json', content } }).output?.permissionDecision).toBe('deny');
+    expect(hook(root, { tool_name: 'Write', tool_input: { file_path: 'docs/patch.md', content: content.replace('src/a.ts', '.claude/settings.json') } }).output).toBeUndefined();
+    expect(hook(root, { tool_name: 'Bash', tool_input: { command: `apply_patch <<'EOF'\n${content.replace('src/a.ts', '.claude/settings.json')}\nEOF` } }).output?.permissionDecision).toBe('deny');
   });
 
   it('asks the host about each categorised operation and refuses without a clear approval', async () => {

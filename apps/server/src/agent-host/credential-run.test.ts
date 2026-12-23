@@ -92,6 +92,17 @@ it('asks for nothing on a dry run or without a command', async () => {
   expect(h.calls).toEqual([]);
 });
 
+it('refuses a command that is not entirely after --, without asking for a credential', async () => {
+  const h = await harness();
+  for (const args of [['touch', 'started.txt'], ['--write', 'touch', 'started.txt'], ['touch', '--', 'started.txt'], ['touch', 'started.txt', '--', 'true'], ['--dry-run', 'touch', 'started.txt']]) {
+    const result = await h.run(args);
+    expect(result.code, args.join(' ')).toBe(1);
+    expect(JSON.parse(result.stdout).error, args.join(' ')).toMatchObject({ code: 'INVALID_ARGUMENT', params: [{ name: '--', reason: '必填' }] });
+  }
+  expect(h.calls).toEqual([]);
+  await expect(readFile(join(h.dir, 'started.txt'))).rejects.toThrow();
+});
+
 it('reports a missing command as exit code 127', async () => {
   const h = await harness();
   expect((await h.run(['--', 'no-such-command-for-dutydeck'])).code).toBe(127);
