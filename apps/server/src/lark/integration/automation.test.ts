@@ -611,13 +611,50 @@ describe('group-owned schedules and event waits', () => {
     expect(listChatMessages).toHaveBeenCalledTimes(5);
   });
 
-  it('reads the completion state of a Lark task', async () => {
+  it('reads the completion state of a Lark task with GET, and only for its creator, assignee or follower', async () => {
     const f = await fixture();
-    const callOpenApi = vi.fn(async (): Promise<any> => ({ data: { task: { summary: '评审', completed_at: '0' } } }));
-    Object.assign(f.client, { callOpenApi });
-    expect(await f.waitSources.larkTask!('s1', 'guid-1')).toEqual({ title: '评审' });
-    callOpenApi.mockResolvedValue({ data: { task: { summary: '评审', completed_at: '1000' } } });
-    expect(await f.waitSources.larkTask!('s1', 'guid-1')).toEqual({ title: '评审', completedAt: '1970-01-01T00:00:01.000Z' });
+    const task = { summary: '评审', completed_at: '0', creator: { id: 'ou_creator', type: 'user' }, members: [{ id: 'ou_alice', type: 'user', role: 'assignee' }, { id: 'ou_follower', type: 'user', role: 'follower' }, { id: 'cli_a', type: 'app', role: 'assignee' }] };
+    const requests: Array<{ method?: string; path: string }> = [];
+    const fetcher = vi.fn(async (url: any, init?: any) => {
+      const path = new URL(String(url)).pathname + new URL(String(url)).search;
+      if (path.includes('/tenant_access_token/')) return Response.json({ code: 0, tenant_access_token: 't', expire: 7200 });
+      requests.push({ method: init?.method, path });
+      return Response.json({ code: 0, data: { task } });
+    });
+    const integration = createAutomationIntegration(f.repos, f.runtime as any, f.groups as any, { client: config => createLarkCardService({}, fetcher as any, config), log: { warn: vi.fn() } });
+    const read = integration.waitSources.larkTask!;
+    for (const actor of ['ou_creator', 'ou_alice', 'ou_follower']) expect(await read('s1', 'guid-1', actor)).toEqual({ title: '评审' });
+    expect(requests[0]).toEqual({ method: 'GET', path: '/open-apis/task/v2/tasks/guid-1?user_id_type=open_id' });
+    task.completed_at = '1000';
+    expect(await read('s1', 'guid-1', 'ou_alice')).toEqual({ title: '评审', completedAt: '1970-01-01T00:00:01.000Z' });
+    for (const actor of ['ou_bob', 'cli_a', installationOwnerTaskActor, undefined]) {
+      const error = await read('s1', 'guid-1', actor).then(() => undefined, failure => failure);
+      expect(error).toMatchObject({ code: 'SCHEDULE_WAIT_LARK_TASK_FORBIDDEN' });
+      expect(error.message).not.toContain('评审');
+    }
+  });
+
+  it('judges whether someone may see a task like the task view: group members for group tasks, the owner for Web tasks', async () => {
+    const f = await fixture();
+    const isMember = vi.fn(async () => true);
+    Object.assign(f.groups, { isMember });
+    // 纳入管理的群：按「查看任务」判断，不要求能接着这个任务说话。
+    f.groups.authorize.mockResolvedValue({ allowed: true } as never);
+    expect(await f.canViewTask('s1', 'ou_bob')).toBe(true);
+    expect(f.groups.authorize).toHaveBeenLastCalledWith('cli_a', 'oc_chat', 'ou_bob', 'task.view_result', 's1', { installationOwner: false, propagateRefreshErrors: true });
+    f.groups.authorize.mockResolvedValue({ allowed: false } as never);
+    expect(await f.canViewTask('s1', 'ou_alice')).toBe(false);
+    // 没有纳入管理的群：机器人名单加群成员。
+    f.groups.authorize.mockResolvedValue(undefined);
+    expect(await f.canViewTask('s1', 'ou_alice')).toBe(true);
+    expect(await f.canViewTask('s1', 'ou_bob')).toBe(false);
+    isMember.mockResolvedValue(false);
+    expect(await f.canViewTask('s1', 'ou_alice')).toBe(false);
+    isMember.mockRejectedValue(new Error('平台暂时不可用'));
+    await expect(f.canViewTask('s1', 'ou_alice')).rejects.toThrow('平台暂时不可用');
+    f.session.source = 'web';
+    expect(await f.canViewTask('s1', 'ou_alice')).toBe(false);
+    expect(await f.canViewTask('s1', installationOwnerTaskActor)).toBe(true);
   });
 
   it('delivers the takeover notice although the executor is no longer allowed, and mentions real people only', async () => {

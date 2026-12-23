@@ -18,7 +18,9 @@ async function groupFixture(ownership: Record<string, unknown> | null = {}) {
     if (next) { f.settle(next.id); await f.tick(); }
     return next;
   };
-  return { ...f, get service() { return f.service; }, id: created.id, definition, update, runNext };
+  let manualRuns = 0;
+  const manual = async (actor: string) => f.service.runSchedule(f.main.id, created.id, { expectedRevision: (await definition()).revision, idempotencyKey: `manual-${++manualRuns}` }, actor);
+  return { ...f, get service() { return f.service; }, id: created.id, definition, update, runNext, manual };
 }
 
 describe('personal schedules', () => {
@@ -41,6 +43,35 @@ describe('personal schedules', () => {
     f.now.value = new Date('2026-09-12T00:05:00.000Z');
     await f.update({ prompt: '换个检查方式' }, 'ou_bob');
     expect((await f.definition()).ownership).toEqual({ scope: 'personal', lastChange: { actorId: 'ou_bob', at: '2026-09-12T00:05:00.000Z', action: '修改' } });
+  });
+});
+
+describe('personal schedules from before the upgrade', () => {
+  // 旧版本没有归属记录；升级后改过一次的只多一条「最后由谁改过」，里面没有确认信息。
+  const records = { 'no ownership record': undefined, 'a personal record without confirmations': { version: 1, scope: 'personal', identityRule: 'confirmer', lastChange: { actorId: 'ou_alice', at: '2026-09-11T00:00:00.000Z', action: '修改' } } };
+  it.each(Object.entries(records))('keep running on time and by hand with %s', async (_label, record) => {
+    const f = await waitFixture();
+    const at = '2026-09-11T00:00:00.000Z';
+    const id = 'schedule_before_upgrade';
+    await f.repositories.config.set(`session_automation/schedule/${id}`, JSON.stringify({ schemaVersion: 1, id, revision: 3, generation: 3, sessionId: f.main.id, actorId: 'ou_alice', ...hourly,
+      enabled: true, nextDueAt: '2026-09-12T01:00:00.000Z', createdAt: at, updatedAt: at }));
+    if (record) await f.repositories.config.set(`session_automation/ownership/${id}`, JSON.stringify({ ...record, scheduleId: id }));
+    await f.restart();
+    await f.advance(60);
+    expect(f.dispatched).toMatchObject([{ actor: 'ou_alice', prompt: '检查一次' }]);
+    f.settle(f.dispatched[0]!.id);
+    await f.advance(60);
+    expect(f.dispatched).toHaveLength(2);
+    f.settle(f.dispatched[1]!.id);
+    await f.tick();
+    await f.service.runSchedule(f.main.id, id, { expectedRevision: (await f.view(id)).revision, idempotencyKey: 'manual' }, 'installation_owner');
+    expect(f.dispatched).toHaveLength(3);
+    // 改了内容也不用别人确认：个人计划照原来的规则由修改的人承担。
+    f.settle(f.dispatched[2]!.id);
+    await f.tick();
+    await f.service.updateSchedule(f.main.id, id, { expectedRevision: (await f.view(id)).revision, prompt: '检查两次' }, 'ou_alice');
+    await f.advance(60);
+    expect(f.dispatched[3]).toMatchObject({ actor: 'ou_alice', prompt: '检查两次' });
   });
 });
 
@@ -87,17 +118,59 @@ describe('group-owned schedules', () => {
     expect(await f.runNext()).toMatchObject({ actor: 'ou_carol', prompt: expect.stringContaining('改成检查两次') });
   });
 
-  it('are taken over by the accepted responsible person when the executor leaves, and say so once', async () => {
+  it('are taken over by the responsible person who confirmed the same content when the executor leaves, and say so once', async () => {
     const f = await groupFixture();
     await f.update({ enabled: true }, 'ou_bob');
-    await f.update({ prompt: '检查两次' }, 'ou_alice');
+    await f.update({ enabled: false }, 'ou_alice');
     await f.update({ enabled: true }, 'ou_alice');
     expect(await f.runNext()).toMatchObject({ actor: 'ou_alice' });
     f.members.delete('ou_alice');
     expect(await f.runNext()).toMatchObject({ actor: 'ou_bob' });
-    expect(await f.definition()).toMatchObject({ enabled: true, ownership: { runsAs: 'ou_bob', lastChange: { action: '接手执行' } } });
+    expect(await f.definition()).toMatchObject({ enabled: true, ownership: { runsAs: 'ou_bob', confirmed: true, lastChange: { action: '接手执行' } } });
     await f.runNext();
     expect(f.notices.filter(item => item.text.includes('改由负责人'))).toEqual([{ kind: 'problem', text: expect.stringContaining('{@ou_bob}') }]);
+  });
+
+  it('pause and ask the responsible person instead of running, as them, content they never confirmed', async () => {
+    const f = await groupFixture();
+    await f.update({ enabled: true }, 'ou_bob');
+    await f.update({ prompt: '改成需要更高权限的操作' }, 'ou_alice');
+    await f.update({ enabled: true }, 'ou_alice');
+    f.members.delete('ou_alice');
+    await f.runNext();
+    await f.tick();
+    expect(f.dispatched).toHaveLength(0);
+    expect(await f.definition()).toMatchObject({ enabled: false, disabledReason: expect.stringMatching(/负责人 \{@ou_bob\} 还没有确认过现在的内容/) });
+    expect(f.notices).toEqual([{ kind: 'disabled', text: expect.stringContaining('{@ou_bob}') }]);
+    // 手动执行同样不能借负责人的身份。
+    await expect(f.manual('ou_bob')).rejects.toMatchObject({ code: 'SCHEDULE_CONTENT_UNCONFIRMED' });
+    expect(f.dispatched).toHaveLength(0);
+    await f.update({ enabled: true }, 'ou_bob');
+    expect(await f.runNext()).toMatchObject({ actor: 'ou_bob', prompt: expect.stringContaining('更高权限') });
+  });
+
+  it.each([{ prompt: '改成检查两次' }, { trigger: { kind: 'interval', everySeconds: 7_200, anchorAt: '2026-09-12T00:00:00.000Z' } }, { completionCondition: '全部完成' }])('cannot be started by hand after an unconfirmed change: %j', async patch => {
+    const f = await groupFixture();
+    await f.update({ enabled: true }, 'ou_alice');
+    expect((await f.definition()).ownership).toMatchObject({ confirmed: true });
+    await f.update(patch, 'installation_owner');
+    expect(await f.definition()).toMatchObject({ enabled: false, ownership: { runsAs: 'ou_alice', confirmed: false } });
+    for (const actor of ['installation_owner', 'ou_alice', 'ou_carol']) await expect(f.manual(actor)).rejects.toMatchObject({ code: 'SCHEDULE_CONTENT_UNCONFIRMED' });
+    expect(f.dispatched).toHaveLength(0);
+    await f.update({ enabled: true }, 'ou_carol');
+    await f.manual('installation_owner');
+    expect(f.dispatched).toMatchObject([{ actor: 'ou_carol' }]);
+  });
+
+  it('can still be started by hand while merely stopped or renamed after someone confirmed them', async () => {
+    const f = await groupFixture();
+    await expect(f.manual('installation_owner')).rejects.toMatchObject({ code: 'SCHEDULE_CONTENT_UNCONFIRMED' });
+    await f.update({ enabled: true }, 'ou_alice');
+    await f.update({ name: '新名字' }, 'ou_bob');
+    await f.update({ enabled: false }, 'ou_bob');
+    expect(await f.definition()).toMatchObject({ enabled: false, ownership: { confirmed: true } });
+    await f.manual('installation_owner');
+    expect(f.dispatched).toMatchObject([{ actor: 'ou_alice' }]);
   });
 
   it('pause and explain when both the executor and the responsible person are gone', async () => {
@@ -148,16 +221,25 @@ describe('group-owned schedules', () => {
     await expect(f.service.createSchedule(f.main.id, { ...hourly, ownership: { scope: 'group' } }, 'installation_owner')).rejects.toMatchObject({ code: 'SCHEDULE_OWNERSHIP_MEMBER_REQUIRED' });
   });
 
-  it('also apply to waits: the responsible person carries on when the creator has left', async () => {
+  it('also apply to waits: only a responsible person who confirmed the same content carries on', async () => {
     const f = await waitFixture();
     const wait = await f.create({ kind: 'reply' }, { ownership: { scope: 'group' } });
     await f.enable(wait.id, 'ou_bob');
-    const { revision } = await f.view(wait.id);
-    await f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: revision, prompt: '改一下要求' }, 'ou_alice');
+    await f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, enabled: false }, 'ou_alice');
     await f.enable(wait.id, 'ou_alice');
     f.members.delete('ou_alice');
     await f.observe(f.message({ senderOpenId: 'ou_carol' }));
-    expect(f.dispatched).toMatchObject([{ actor: 'ou_bob', prompt: expect.stringContaining('改一下要求') }]);
+    expect(f.dispatched).toMatchObject([{ actor: 'ou_bob' }]);
+
+    f.members.add('ou_alice');
+    const changed = await f.create({ kind: 'reply' }, { ownership: { scope: 'group' } });
+    await f.enable(changed.id, 'ou_bob');
+    await f.service.updateSchedule(f.main.id, changed.id, { expectedRevision: (await f.view(changed.id)).revision, prompt: '改一下要求' }, 'ou_alice');
+    await f.enable(changed.id, 'ou_alice');
+    f.members.delete('ou_alice');
+    await f.observe(f.message({ senderOpenId: 'ou_carol' }));
+    expect(f.dispatched).toHaveLength(1);
+    expect(await f.view(changed.id)).toMatchObject({ enabled: false, disabledReason: expect.stringContaining('还没有确认过现在的内容') });
   });
 });
 
@@ -176,6 +258,12 @@ describe('ownership transfer', () => {
     await expect(f.service.decideTransfer(f.id, transfer, 'ou_alice', true)).rejects.toMatchObject({ code: 'SCHEDULE_TRANSFER_STALE' });
     f.members.delete('ou_alice');
     expect(await f.runNext()).toMatchObject({ actor: 'ou_bob' });
+    // 双方在转移时确认的是当时的内容；之后别人改过，负责人就不再自动接手。
+    await f.update({ prompt: '换个检查方式' }, 'ou_carol');
+    await f.update({ enabled: true }, 'ou_carol');
+    f.members.delete('ou_carol');
+    expect(await f.runNext()).toBeUndefined();
+    expect(await f.definition()).toMatchObject({ enabled: false, disabledReason: expect.stringContaining('{@ou_bob}') });
   });
 
   it('goes back to one person with the responsible person and the new owner both agreeing', async () => {

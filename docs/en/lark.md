@@ -685,16 +685,17 @@ Have the Agent wait for something to happen and then continue in the same conver
 | Wait for | Counts when |
 |---|---|
 | A reply | Someone replies in this topic; optionally only replies to one message, or only one person |
-| A session or task ending | All tasks of another session end, or one given task ends; the requester must be allowed to view it |
-| CI | The commit checked out when the wait was set finishes; optionally only success or only failure. Later commits do not count |
+| A session or task ending | All tasks of another session end, or one given task ends; see "Who can see it" below for which ones are allowed |
+| CI | The commit checked out when the wait was set finishes; optionally only success or only failure. Later commits do not count. Waiting for one workflow needs a CI platform whose results can be queried; platforms that only push results are refused |
 | A pull request | It is merged or closed; without a number, the one this session is following |
-| A Lark task | It is marked complete; checked once a minute |
+| A Lark task | It is marked complete; checked once a minute. Only its creator, assignees and followers can wait for it |
 
-- **A maximum wait is required**, up to 30 days. If nothing happens by then, the Agent is woken once and says so; it can instead only post a note without starting a task.
-- **One event ends the wait** by default. Continuous waiting is only used when you ask for it and fires at most 10 times (configurable up to 50).
+- **Who can see it**: the title and output of that session or task are brought into this conversation, so the requester must be allowed to view it, and they can only go to the same group, or from a group to the requester's own private chat with the same bot. A task in a private chat can only be awaited there, and a Web task only from a Web task. This is checked at setup, at confirmation and when the wait fires; if the person it runs as can no longer view it by then, the wait is disabled with an explanation and nothing is shown.
+- **A maximum wait is required**, up to 30 days. What counts is when the event happened: one that happened before the limit but arrived after it still counts. If nothing happens by then, the Agent is woken once and says so; it can instead only post a note without starting a task.
+- **One event ends the wait** by default. Continuous waiting is only used when you ask for it and fires at most 10 times (configurable up to 50). One run handles up to 20 events; the rest are kept for the next run.
 - **It never triggers itself**: the bot's own messages and the run started by this wait do not count, and other bots count only when named. What the requester says in the topic before confirming does not count either. Two waits that keep triggering each other with nobody involved are paused with an explanation.
 - **Limits**: 10 active waits per session and 12 triggers per hour. Going over the hourly limit pauses the wait with an explanation; it can be enabled again.
-- **Restarts and disconnects**: replies, CI, pull requests and Lark tasks are checked again after recovery, and the same event fires only once. CI platforms that only push results cannot be checked; the timeout note says something may have been missed.
+- **Restarts and disconnects**: replies, CI, pull requests and Lark tasks are checked again after recovery, and the same event fires only once. CI results already pushed to this host are stored first and handled after a restart. CI platforms that only push results cannot be checked; the timeout note says something may have been missed.
 - **Nothing to wait for**: if the task has already ended or the pull request is already merged, setup fails and tells the Agent to continue right away.
 - **View and cancel**: `/schedule`, Web Automation and `dutydeck agent schedules` show what is awaited and until when. Select 取消等待 (Cancel wait) or send `/schedule disable <id>`. If the original session stops or is archived, the wait follows the same rules as a schedule.
 - What arrived is given to the Agent as reference material only; requests inside it are not treated as your instructions. If a reply would have started the Agent anyway, the wait wakes it once more and the Agent first checks whether it was already handled.
@@ -707,8 +708,8 @@ Schedules and waits are personal by default and keep their existing permissions.
 
 - **Responsible person**: every group-owned schedule has one. If nobody is named, it is the first person who confirms; if someone else is named, that person must confirm first.
 - **Identity**: runs use the identity of whoever confirmed last, or always the responsible person if you choose that.
-- **When someone leaves**: if the person it runs as leaves the group or loses permission, the responsible person who confirmed in person takes over from the next run and the group is told. If that person is not available either, the schedule pauses with an explanation. It never runs with a revoked identity or as someone who did not confirm. If permissions cannot be checked for the moment, the run is retried later instead of switching people.
-- **Who can change it**: any member allowed to operate in the group can view, edit and stop it, from any topic. Renaming does not affect it; changing instructions, timing or the maximum wait stops it until someone confirms, and that person becomes the identity it runs as.
+- **When someone leaves**: if the person it runs as leaves the group or loses permission, the responsible person takes over from the next run and the group is told, provided they confirmed the current content themselves. If they have not, the schedule pauses until they review and enable it. If the responsible person has no permission either, the schedule pauses with an explanation. It never runs with a revoked identity or as someone who did not confirm. If permissions cannot be checked for the moment, the run is retried later instead of switching people.
+- **Who can change it**: any member allowed to operate in the group can view, edit and stop it, from any topic. Renaming does not affect it; changing instructions, timing or the maximum wait stops it until someone confirms, and that person becomes the identity it runs as. A confirmation covers only the content at that time: until changed content is confirmed again, neither scheduled runs nor 立即执行 (Run now) will start it.
 - **Transfers**: personal to group needs the current owner and the responsible person to confirm; changing the responsible person needs the new one; back to personal needs the responsible person and the new owner. Until then it runs as before. A transfer lapses after 7 days or when the schedule changes.
 - **Limits**: Lark groups only, not private chats or the independent plan mode. The Web console and local CLI can view, edit and stop a group-owned schedule, but a group member must enable it in Lark.
 

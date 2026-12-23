@@ -30,9 +30,9 @@ export async function waitFixture(options: { status?: StatusMock; providers?: Re
   const archived = new Set<string>();
   const notices: Array<{ kind: 'disabled' | 'problem'; text: string }> = [];
 
-  const session = (id: string, sourceId = 'cli_app:oc_chat:group:thread:om_root'): Session => {
-    ledger.createSession({ id, runId: `run_${id}`, agentId: 'codex', cwd, state: 'idle', source: 'lark', sourceId, permissionMode: 'ask', createdAt: START, updatedAt: START });
-    return { id, agentId: 'codex', state: 'idle', cwd, runId: `run_${id}`, source: 'lark', sourceId, permissionMode: 'ask', createdAt: START, updatedAt: START };
+  const session = (id: string, sourceId = 'cli_app:oc_chat:group:thread:om_root', source = 'lark'): Session => {
+    ledger.createSession({ id, runId: `run_${id}`, agentId: 'codex', cwd, state: 'idle', source, sourceId, permissionMode: 'ask', createdAt: START, updatedAt: START });
+    return { id, agentId: 'codex', state: 'idle', cwd, runId: `run_${id}`, source, sourceId, permissionMode: 'ask', createdAt: START, updatedAt: START };
   };
   const accept = (request: TaskRequestV1) => {
     const actorId = request.actor.kind === 'unspecified' ? undefined : request.actor.id;

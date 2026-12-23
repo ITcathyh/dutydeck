@@ -52,6 +52,7 @@ export function scheduleTransferCard(schedule: PublicSessionSchedule, outcome?: 
   const at = (id: string) => renderGroupMention(id) ?? id;
   const name = escapeCardInline(schedule.name);
   const wasGroup = schedule.ownership?.scope === 'group';
+  const prompt = Array.from(schedule.prompt.trim());
   const content = outcome === 'done' ? `「${name}」现在归${wasGroup ? '本群' : '个人'}所有。`
     : outcome === 'rejected' ? `「${name}」的转移已取消，归属和执行身份都没有变。`
     : !transfer ? `「${name}」的这次转移已经结束或过期。`
@@ -60,12 +61,14 @@ export function scheduleTransferCard(schedule: PublicSessionSchedule, outcome?: 
         : transfer.identityRule === 'responsible' ? '生效后始终用负责人的身份执行；本群有操作权限的成员都能修改和停用。'
           : wasGroup ? '生效后用新负责人的身份执行。' : '生效后先用原所有者的身份执行，原所有者失去本群权限时由负责人接手；本群有操作权限的成员都能修改和停用。',
       `还差 ${transfer.waitingFor.map(at).join('、')} 本人确认。全部确认之前，计划照原来的归属和身份继续运行。`,
-      `**做什么**：${escapeCardInline(Array.from(schedule.prompt.trim()).slice(0, 300).join(''))}`].join('\n');
+      `**做什么**：${escapeCardInline(prompt.slice(0, 300).join(''))}${prompt.length > 300 ? '…' : ''}`].join('\n');
   const button = (decision: 'approve' | 'reject', label: string, type: string) => ({ tag: 'button', element_id: `schedule_transfer_${decision}`, text: { tag: 'plain_text', content: label }, type,
     behaviors: [{ type: 'callback', value: { dutydeck_schedule_transfer: schedule.id, transfer: transfer!.id, decision } }], margin: '0px' });
   return { taskId: schedule.id, taskName: schedule.name || '定时计划', readOnly: true, retryable: false,
     ...(transfer ? { state: 'running' as const, statusLabel: '等待双方确认', awaitingHuman: true } : { state: 'completed' as const, statusLabel: outcome === 'done' ? '已转移' : '已结束' }),
-    elements: [{ tag: 'markdown', element_id: 'schedule_transfer', content }, ...(transfer ? [button('approve', '确认转移', 'primary'), button('reject', '不转移', 'default')] : [])] };
+    elements: [{ tag: 'markdown', element_id: 'schedule_transfer', content },
+      // 点确认就是认可现在的内容，正文放不下时要能看全。
+      ...(transfer && prompt.length > 300 ? [collapsiblePanel('schedule_transfer_prompt', { tag: 'plain_text', content: '完整任务正文' }, [{ tag: 'div', text: { tag: 'plain_text', content: schedule.prompt.trim() } }])] : []), ...(transfer ? [button('approve', '确认转移', 'primary'), button('reject', '不转移', 'default')] : [])] };
 }
 
 /**

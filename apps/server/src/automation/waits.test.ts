@@ -169,6 +169,96 @@ describe('waiting for a session or task to end', () => {
     expect(await f.view(wait.id)).toMatchObject({ enabled: false, disabledReason: expect.stringContaining('没有权限') });
   });
 
+  it('keeps a private task out of every other chat, whoever asks', async () => {
+    const f = await waitFixture();
+    const secret = f.humanTask(f.session('ses_private', 'cli_app:oc_alice_p2p:p2p').id, '私聊里的机密内容');
+    const topic = f.session('ses_private_topic', 'cli_app:oc_alice_p2p:p2p:thread:om_other');
+    for (const target of [{ kind: 'task_end' as const, taskId: secret.id }, { kind: 'session_end' as const, sessionId: 'ses_private' }]) for (const actor of ['ou_bob', 'ou_alice', 'installation_owner']) {
+      const error = await f.create(target, {}, f.main.id, actor).then(() => undefined, failure => failure);
+      expect(error).toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE' });
+      expect(error.message).not.toContain('机密');
+    }
+    await f.arm({ kind: 'task_end', taskId: secret.id }, {}, topic.id);
+    f.settle(secret.id, '私聊结果');
+    await f.tick();
+    expect(f.dispatched).toMatchObject([{ sessionId: topic.id, prompt: expect.stringContaining('私聊结果') }]);
+  });
+
+  it('lets a member follow a group task from another topic or from their own private chat, but not from another group or bot', async () => {
+    const f = await waitFixture();
+    const task = f.humanTask(f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other').id);
+    const direct = f.session('ses_direct', 'cli_app:oc_alice_p2p:p2p');
+    await expect(f.create({ kind: 'task_end', taskId: task.id })).resolves.toMatchObject({ wait: { state: 'draft' } });
+    await expect(f.create({ kind: 'task_end', taskId: task.id }, {}, direct.id)).resolves.toMatchObject({ wait: { state: 'draft' } });
+    for (const sourceId of ['cli_app:oc_elsewhere:group:thread:om_x', 'cli_other:oc_chat:group:thread:om_root']) {
+      const elsewhere = f.session(`ses_at_${sourceId}`, sourceId);
+      await expect(f.create({ kind: 'task_end', taskId: task.id }, {}, elsewhere.id)).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE' });
+    }
+  });
+
+  it('judges a step of a goal by the conversation the goal belongs to', async () => {
+    const parents: Record<string, string> = {};
+    const f = await waitFixture({ extra: { waitSources: { parentSession: async id => parents[id] } } });
+    f.session('ses_private', 'cli_app:oc_alice_p2p:p2p'); f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other');
+    parents.ses_private_step = 'ses_private'; parents.ses_group_step = 'ses_topic';
+    const step = (id: string) => f.humanTask(f.session(id, `work_${id}`, 'work_item').id);
+    await expect(f.create({ kind: 'task_end', taskId: step('ses_private_step').id })).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE' });
+    await expect(f.create({ kind: 'task_end', taskId: step('ses_group_step').id })).resolves.toMatchObject({ wait: { state: 'draft' } });
+  });
+
+  it('checks again when someone enables it and when it is about to fire', async () => {
+    const blind = new Set<string>();
+    const f = await waitFixture({ extra: { canViewTask: async (_sessionId, actorId) => !blind.has(actorId!) } });
+    const task = f.humanTask(f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other').id);
+    const wait = await f.create({ kind: 'task_end', taskId: task.id });
+    blind.add('ou_bob');
+    await expect(f.enable(wait.id, 'ou_bob')).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_TARGET_UNAVAILABLE' });
+    expect(await f.view(wait.id)).toMatchObject({ enabled: false });
+    await f.enable(wait.id);
+
+    // 记录里的目标不管怎么来的，触发前都按此刻的归属再核一次。
+    const secret = f.humanTask(f.session('ses_private', 'cli_app:oc_alice_p2p:p2p').id, '私聊提示词');
+    const key = `session_automation/wait/${wait.id}`;
+    const record = JSON.parse((await f.repositories.config.get(key))!);
+    await f.repositories.config.set(key, JSON.stringify({ ...record, source: { kind: 'task_end', taskId: secret.id, sessionId: 'ses_private' } }));
+    f.settle(secret.id, '私聊结果');
+    await f.tick();
+    expect(f.dispatched).toHaveLength(0);
+    expect(await f.view(wait.id)).toMatchObject({ enabled: false, disabledReason: expect.stringContaining('没有权限') });
+  });
+
+  it('does not hand the result to a responsible person who cannot see the task', async () => {
+    const blind = new Set<string>();
+    const f = await waitFixture({ extra: { canViewTask: async (_sessionId, actorId) => !blind.has(actorId!) } });
+    const task = f.humanTask(f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other').id);
+    const wait = await f.create({ kind: 'task_end', taskId: task.id }, { ownership: { scope: 'group' } });
+    await f.enable(wait.id, 'ou_bob');
+    await f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, enabled: false }, 'ou_alice');
+    await f.enable(wait.id, 'ou_alice');
+    // 执行人离开、负责人接手，但负责人已经看不了这个任务。
+    f.members.delete('ou_alice');
+    blind.add('ou_bob');
+    f.settle(task.id, '不该看到的内容');
+    await f.tick(); await f.tick();
+    expect(f.dispatched).toHaveLength(0);
+    expect(await f.view(wait.id)).toMatchObject({ enabled: false });
+  });
+
+  it('keeps waiting when the permission check itself fails', async () => {
+    let failing = false;
+    const f = await waitFixture({ extra: { canViewTask: async () => { if (failing) throw new Error('平台暂时不可用'); return true; } } });
+    const task = f.humanTask(f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_other').id);
+    const wait = await f.arm({ kind: 'task_end', taskId: task.id });
+    failing = true;
+    f.settle(task.id, '跑完了');
+    await f.advance(1);
+    expect(f.dispatched).toHaveLength(0);
+    failing = false;
+    expect(await f.view(wait.id)).toMatchObject({ enabled: true });
+    await f.advance(1);
+    expect(f.dispatched[0]!.prompt).toContain('跑完了');
+  });
+
   it('breaks a loop of two sessions waiting for each other', async () => {
     const f = await waitFixture();
     const other = f.session('ses_other');
@@ -223,6 +313,32 @@ describe('waiting for CI, pull requests and Lark tasks', () => {
     expect(f.dispatched[0]!.prompt).toContain('CI 失败');
   });
 
+  it('refuses to wait for one workflow on a provider that cannot say which workflow finished', async () => {
+    const providers = new CiProviderRegistry();
+    providers.register('push-only', { id: 'push-ci', displayName: 'Push CI', matchRepository: (remote: string) => remote === TEST_CI_REMOTE ? { owner: 'octo', name: 'repo', slug: 'octo/repo' } : undefined, webhook: { verify: () => true, parse: () => undefined } } as never);
+    const f = await waitFixture({ providers });
+    await f.git();
+    await expect(f.create({ kind: 'ci', workflow: 'deploy', result: 'success' })).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_CI_WORKFLOW_UNSUPPORTED', message: expect.stringContaining('Push CI') });
+    await expect(f.create({ kind: 'ci', result: 'success' })).resolves.toMatchObject({ wait: { state: 'draft' } });
+  });
+
+  it('counts a pushed result by when it happened, not by when it was handed over', async () => {
+    const providers = new CiProviderRegistry();
+    providers.register('push-only', { id: 'push-ci', displayName: 'Push CI', matchRepository: (remote: string) => remote === TEST_CI_REMOTE ? { owner: 'octo', name: 'repo', slug: 'octo/repo' } : undefined, webhook: { verify: () => true, parse: () => undefined } } as never);
+    const f = await waitFixture({ providers });
+    const headSha = await f.git();
+    await f.arm({ kind: 'ci', result: 'success' });
+    const late = await f.arm({ kind: 'ci', result: 'failed', onTimeout: 'notify' });
+    const event = { kind: 'pipeline' as const, repository: 'octo/repo', headSha };
+    // 截止是 08:00；08:30 恢复时才拿到两个事件：一个发生在截止前，一个在截止后。
+    f.now.value = new Date('2026-09-12T08:30:00.000Z');
+    await f.service.observeCiEvent('push-ci', { ...event, state: 'success', pipelineId: '1', occurredAt: Date.parse('2026-09-12T07:50:00.000Z') });
+    await f.service.observeCiEvent('push-ci', { ...event, state: 'failed', pipelineId: '2' }, Date.parse('2026-09-12T08:10:00.000Z'));
+    await f.tick();
+    expect(f.dispatched).toMatchObject([{ prompt: expect.stringContaining('CI 已通过') }]);
+    expect((await f.view(late.id)).wait).toMatchObject({ state: 'timed_out', fireCount: 0 });
+  });
+
   it('says in the timeout note that a push-only provider may have been missed', async () => {
     const providers = new CiProviderRegistry();
     providers.register('push-only', { id: 'push-ci', displayName: 'Push CI', matchRepository: (remote: string) => remote === TEST_CI_REMOTE ? { owner: 'octo', name: 'repo', slug: 'octo/repo' } : undefined, webhook: { verify: () => true, parse: () => undefined } } as never);
@@ -265,6 +381,51 @@ describe('waiting for CI, pull requests and Lark tasks', () => {
 });
 
 describe('timeouts, limits and definition', () => {
+  it('ignores replies sent after the deadline even when the service was down at the deadline', async () => {
+    const replies = vi.fn(async () => ({ messages: [] as ReturnType<typeof f.message>[], complete: true }));
+    const f = await waitFixture({ extra: { waitSources: { replies } } });
+    const wait = await f.arm({ kind: 'reply', onTimeout: 'notify' });
+    await f.tick();
+    const late = f.message({ at: '2026-09-12T08:10:00.000Z', text: '截止之后的回复' });
+    replies.mockResolvedValue({ messages: [late], complete: true });
+    f.now.value = new Date('2026-09-12T08:30:00.000Z');
+    await f.restart();
+    await f.observe(late);
+    await f.tick();
+    expect(f.dispatched).toHaveLength(0);
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'timed_out', fireCount: 0 });
+  });
+
+  it('ignores a task that only ended after the deadline', async () => {
+    const f = await waitFixture();
+    const task = f.humanTask(f.session('ses_other').id);
+    const wait = await f.arm({ kind: 'task_end', taskId: task.id, onTimeout: 'notify' });
+    // 账本用真实时间记结束时间，远晚于用例里的截止时间。
+    f.now.value = new Date('2026-09-12T08:30:00.000Z');
+    f.settle(task.id, '截止之后才跑完');
+    await f.tick();
+    expect(f.dispatched).toHaveLength(0);
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'timed_out' });
+  });
+
+  it('hands every reply that piled up during a run to later runs instead of dropping the rest', async () => {
+    const f = await waitFixture();
+    const wait = await f.arm({ kind: 'reply', repeat: true, maxFires: 5 });
+    await f.observe(f.message({ text: '第 0 条。' }));
+    for (let index = 1; index <= 45; index++) await f.service.observeMessage(f.message({ text: `第 ${index} 条。` }));
+    await f.tick();
+    expect(f.dispatched).toHaveLength(1);
+    for (let round = 0; round < 3; round++) { f.settle(f.dispatched[round]!.id); await f.tick(); await f.tick(); }
+    expect(f.dispatched).toHaveLength(4);
+    const seen = f.dispatched.map(item => [...item.prompt.matchAll(/第 (\d+) 条。/g)].map(match => Number(match[1])));
+    expect(seen.map(item => item.length)).toEqual([1, 20, 20, 5]);
+    expect(seen.flat()).toEqual(Array.from({ length: 46 }, (_, index) => index));
+    f.settle(f.dispatched[3]!.id);
+    await f.restart(); await f.tick();
+    expect(f.dispatched).toHaveLength(4);
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting', fireCount: 4 });
+  });
+
   it('wakes once at the deadline and says nothing happened', async () => {
     const f = await waitFixture();
     const wait = await f.arm({ kind: 'reply' });

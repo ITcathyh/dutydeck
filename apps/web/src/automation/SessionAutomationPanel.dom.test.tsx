@@ -450,6 +450,18 @@ it('allows a frozen matter plan to run after its source is archived', async () =
   await waitFor(() => expect(run).toHaveBeenCalledWith(session.id, schedule.id, expect.objectContaining({ expectedRevision: schedule.revision })));
 });
 
+it('blocks running a group-owned plan by hand until a member confirmed its current content', async () => {
+  const ownership = { scope: 'group' as const, responsibleId: 'ou_alice', accepted: true, identityRule: 'confirmer' as const, runsAs: 'ou_alice' };
+  mount([{ ...schedule, id: 'changed', name: '改过', ownership: { ...ownership, confirmed: false } }, { ...schedule, id: 'stopped', name: '只是停用', ownership: { ...ownership, confirmed: true } }]);
+  const run = vi.spyOn(api, 'runSchedule').mockResolvedValue({ occurrence: {} as PublicSessionScheduleOccurrence });
+  const [changed, stopped] = await screen.findAllByRole('button', { name: '立即执行' }) as HTMLButtonElement[];
+  expect(changed!.disabled).toBe(true);
+  expect(stopped!.disabled).toBe(false);
+  expect(screen.getAllByText(/当前内容还没有本群成员确认/)).toHaveLength(1);
+  await userEvent.click(stopped!);
+  await waitFor(() => expect(run).toHaveBeenCalledWith(session.id, 'stopped', expect.anything()));
+});
+
 describe('follow-up until done', () => {
   it('shows the run state, completion condition and deadline of a plan', async () => {
     mount([{ ...schedule, completionCondition: 'PR 已合并', deadlineAt: '2026-12-01T15:00:00.000Z', outcome: { kind: 'deadline_reached', at: '2026-12-01T15:00:00.000Z' } }], [testCi], [], session, { plan1: 'deadline_reached' });

@@ -2,6 +2,7 @@ import type { AutomationScheduler } from './scheduler.js';
 import { createHash } from 'node:crypto';
 import {
   describeScheduleWait,
+  installationOwnerTaskActor,
   isTerminalTaskStatus,
   parseLarkSourceId,
   readStoredSessionSchedule,
@@ -9,6 +10,7 @@ import {
   resolveScheduleDeadline,
   RuntimeError,
   SCHEDULE_WAIT_DEFAULT_REPEAT_FIRES,
+  SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE,
   SCHEDULE_WAIT_MAX_FIRES_PER_HOUR,
   SCHEDULE_WAIT_MAX_PER_SESSION,
   SCHEDULE_WAIT_MAX_SECONDS,
@@ -53,7 +55,8 @@ export interface AutomationInboundMessage {
 /** 需要访问外部平台的补查，由集成层注入；没有注入的来源不能补查。 */
 export interface AutomationWaitSources {
   replies?(source: Reply, sinceMs: number): Promise<{ messages: AutomationInboundMessage[]; complete: boolean }>;
-  larkTask?(sessionId: string, taskGuid: string): Promise<{ title?: string; completedAt?: string }>;
+  /** 只有这条任务的创建人、负责人或关注人能读，其他人抛 SCHEDULE_WAIT_LARK_TASK_FORBIDDEN。 */
+  larkTask?(sessionId: string, taskGuid: string, actorId?: string): Promise<{ title?: string; completedAt?: string }>;
   /** 子任务会话所属的上级会话：按上级会话判断能不能看。 */
   parentSession?(sessionId: string): Promise<string | undefined>;
 }
@@ -67,9 +70,23 @@ function matchesReply(source: Reply, message: AutomationInboundMessage) {
   return !message.threadId;
 }
 
+/**
+ * 收结果的聊天能不能看到目标的内容：同一个聊天可以；群里的任务还可以带到设等待的人自己的私聊（他能不能看另外核对）；
+ * 私聊的任务只能留在原私聊，别的群也不行。Web 任务只有安装管理员能看，只能在 Web 任务里等。
+ */
+function readableIn(target: Session, receiver: Session, actorId?: string) {
+  if (receiver.source !== 'lark') return true;
+  if (target.source !== 'lark') return false;
+  const from = parseLarkSourceId(target.sourceId), to = parseLarkSourceId(receiver.sourceId);
+  if (!from.appId || !from.chatId || from.appId !== to.appId) return false;
+  return from.chatId === to.chatId || from.chatType === 'group' && to.chatType === 'p2p' && actorId !== installationOwnerTaskActor;
+}
+
 type Dependencies = Pick<AutomationScheduler,
   'ci' | 'clock' | 'closed' | 'disableSchedule' | 'freshReservation' | 'hasPendingOccurrence' | 'isolate' | 'materializeOccurrence'
   | 'occurrences' | 'options' | 'retireFreshSessions' | 'service' | 'store' | 'warn' | 'watchSession'>;
+
+const unavailableTarget = () => new RuntimeError('SCHEDULE_WAIT_TARGET_UNAVAILABLE', '找不到要等的会话或任务，或者它的内容不能带到这里。你要有权查看它；群里的任务只能在本群或你自己的私聊里等，私聊里的任务只能在原私聊里等', 404);
 
 export class AutomationWaits {
   /** 本进程已经补查过的等待：重启后的第一轮扫描一定补查一次。 */
@@ -132,11 +149,45 @@ export class AutomationWaits {
     if (active >= SCHEDULE_WAIT_MAX_PER_SESSION) throw new RuntimeError('SCHEDULE_WAIT_LIMIT', `每个会话最多同时等 ${SCHEDULE_WAIT_MAX_PER_SESSION} 件事，请先取消不需要的等待`, 409);
   }
 
-  private async authorizeTarget(sessionId: string, actorId?: string) {
-    try { await this.store.requireAuthorized(sessionId, actorId); return; } catch { /* 子任务会话按上级会话判断。 */ }
-    const parent = await this.automation.service.sourceSessionId(sessionId) ?? await this.automation.options.waitSources?.parentSession?.(sessionId);
-    if (!parent) throw new RuntimeError('SCHEDULE_WAIT_TARGET_UNAVAILABLE', '找不到要等的会话或任务，或者你没有查看它的权限', 404);
-    await this.store.requireAuthorized(parent, actorId);
+  /** 子任务和计划的执行会话按所属的上级会话判断。 */
+  private async rootSession(sessionId: string): Promise<Session | undefined> {
+    let session = await this.automation.options.runtime.getSession(sessionId);
+    for (let depth = 0; session && session.source !== 'lark' && depth < 8; depth++) {
+      const parent = await this.automation.service.sourceSessionId(session.id) ?? await this.automation.options.waitSources?.parentSession?.(session.id);
+      if (!parent) break;
+      session = await this.automation.options.runtime.getSession(parent);
+    }
+    return session;
+  }
+
+  /** 等待会把目标的标题和输出带进设等待的聊天：执行的人和收结果的聊天都要能看。不区分原因，免得借此探听别人的任务。 */
+  private async assertTarget(sessionId: string, targetId: string, actorId?: string) {
+    const target = await this.rootSession(targetId), receiver = await this.rootSession(sessionId);
+    const { canViewTask } = this.automation.options;
+    const canView = async (id: string) => canViewTask ? canViewTask(id, actorId) : this.store.requireAuthorized(id, actorId).then(() => true, error => {
+      if (error instanceof RuntimeError && error.statusCode === 403) return false;
+      throw error;
+    });
+    if (!target || !receiver || !readableIn(target, receiver, actorId) || !await canView(target.id)) throw unavailableTarget();
+  }
+
+  /** 启用时：承担执行身份的人此刻要能看到在等的内容。 */
+  async assertReadable(schedule: Pick<SessionSchedule, 'sessionId'>, record: ScheduleWaitRecord, actorId?: string) {
+    const { source } = record;
+    // 目标已经不存在时没有内容可看，由补查按「已经不存在」收尾。
+    if (source.kind !== 'session_end' && source.kind !== 'task_end' || !await this.automation.options.runtime.getSession(source.sessionId)) return;
+    await this.assertTarget(schedule.sessionId, source.sessionId, actorId);
+  }
+
+  /** 触发时同样核对；看不了时返回停用原因。平台暂时查不到则抛错，稍后重试。 */
+  async unreadable(schedule: SessionSchedule, actorId?: string): Promise<string | undefined> {
+    const record = (await this.read(schedule.id))?.value;
+    if (!record) return undefined;
+    try { await this.assertReadable(schedule, record, actorId); return undefined; }
+    catch (error) {
+      if (error instanceof RuntimeError && error.code === 'SCHEDULE_WAIT_TARGET_UNAVAILABLE') return '执行人或本对话已经没有权限查看要等的任务';
+      throw error;
+    }
   }
 
   /** 解析并冻结来源；已经发生的事直接拒绝，让 Agent 当场继续，不白等一轮。 */
@@ -168,7 +219,7 @@ export class AutomationWaits {
       }
       case 'session_end': {
         if (input.sessionId === session.id) throw new RuntimeError('SCHEDULE_WAIT_SELF', '不能等本会话自己结束', 400);
-        await this.authorizeTarget(input.sessionId, actorId);
+        await this.assertTarget(session.id, input.sessionId, actorId);
         const target = await this.store.requireSession(input.sessionId);
         const tasks = await this.automation.options.repositories.tasks.listBySession(target.id);
         if (target.archivedAt) throw met('要等的会话已经归档，不用等');
@@ -177,16 +228,19 @@ export class AutomationWaits {
       }
       case 'task_end': {
         const task = await this.automation.options.repositories.tasks.get?.(input.taskId);
-        if (!task) throw new RuntimeError('SCHEDULE_WAIT_TARGET_UNAVAILABLE', '找不到要等的会话或任务，或者你没有查看它的权限', 404);
+        if (!task) throw unavailableTarget();
         if (task.sessionId === session.id) throw new RuntimeError('SCHEDULE_WAIT_SELF', '不能等本会话自己的任务结束', 400);
-        await this.authorizeTarget(task.sessionId, actorId);
+        await this.assertTarget(session.id, task.sessionId, actorId);
         if (isTerminalTaskStatus(task.status)) throw met('要等的任务已经结束，不用等，直接继续即可');
         return { source: { kind: 'task_end', taskId: task.id, sessionId: task.sessionId, ...title(task.prompt) } };
       }
       case 'ci': {
         const head = await this.automation.ci.waitHead(session.cwd);
+        const polling = typeof head.provider.getPipelineStatus === 'function';
+        // 只推送的平台给出的事件里没有工作流标识，分不清是哪个工作流的结果，宁可不接受也不提前触发。
+        if (input.workflow && !polling) throw new RuntimeError('SCHEDULE_WAIT_CI_WORKFLOW_UNSUPPORTED', `${head.provider.displayName} 只推送构建结果，不说明是哪个工作流，不能只等「${input.workflow}」。请去掉工作流，改为等这个提交的任意一次构建结果`, 400);
         return { source: { kind: 'ci', provider: head.provider.id, providerName: head.provider.displayName, repository: head.repository, headSha: head.headSha,
-          ...(input.workflow ? { workflow: input.workflow } : {}), result: input.result, polling: typeof head.provider.getPipelineStatus === 'function' } };
+          ...(input.workflow ? { workflow: input.workflow } : {}), result: input.result, polling } };
       }
       case 'pull_request': {
         const { state, ...source } = await this.automation.ci.waitPullRequest(session, input.pullRequest);
@@ -196,7 +250,7 @@ export class AutomationWaits {
       case 'lark_task': {
         const read = this.automation.options.waitSources?.larkTask;
         if (!read) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '当前会话不能查询飞书任务', 400);
-        const task = await read(session.id, input.taskGuid);
+        const task = await read(session.id, input.taskGuid, actorId);
         if (task.completedAt) throw met('这条飞书任务已经完成，不用等，直接继续即可');
         return { source: { kind: 'lark_task', taskGuid: input.taskGuid, ...title(task.title) } };
       }
@@ -236,7 +290,9 @@ export class AutomationWaits {
 
   private async poll(schedule: SessionSchedule, record: ScheduleWaitRecord): Promise<{ events: ScheduleWaitEvent[]; ignored?: string[]; incomplete?: string }> {
     const source = record.source;
-    const now = iso(this.automation.clock());
+    // 平台没给发生时间的，按查到的时刻算；到期后的最后一次补查分不清先后，按截止前已经发生算。
+    const until = this.deadline(schedule);
+    const now = [iso(this.automation.clock()), until].sort()[0]!;
     switch (source.kind) {
       case 'reply': {
         const read = this.automation.options.waitSources?.replies;
@@ -246,7 +302,7 @@ export class AutomationWaits {
       }
       case 'session_end': {
         const session = await this.automation.options.runtime.getSession(source.sessionId);
-        if (!session || session.archivedAt) return { events: [{ key: `session:${source.sessionId}:closed`, at: now, summary: '要等的会话已经归档或不存在', chain: [] }] };
+        if (!session || session.archivedAt) return { events: [{ key: `session:${source.sessionId}:closed`, at: session?.archivedAt && session.archivedAt > record.armedAt ? session.archivedAt : now, summary: '要等的会话已经归档或不存在', chain: [] }] };
         this.automation.watchSession(source.sessionId);
         const tasks = await this.automation.options.repositories.tasks.listBySession(source.sessionId);
         const latest = tasks.filter(task => task.updatedAt >= record.armedAt).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)).at(-1);
@@ -280,8 +336,9 @@ export class AutomationWaits {
       case 'lark_task': {
         const read = this.automation.options.waitSources?.larkTask;
         if (!read) return { events: [], incomplete: '当前实例不能查询飞书任务' };
-        const task = await read(schedule.sessionId, source.taskGuid);
-        return { events: task.completedAt ? [{ key: `lark_task:${source.taskGuid}`, at: now, summary: '飞书任务已完成', chain: [], ...(task.title ? { text: task.title.slice(0, 1_000) } : {}) }] : [] };
+        // 标题是设等待的人带进来的，由他负责；他不再是任务的相关人时停下。
+        const task = await read(schedule.sessionId, source.taskGuid, record.requestedBy);
+        return { events: task.completedAt ? [{ key: `lark_task:${source.taskGuid}`, at: task.completedAt > record.armedAt ? task.completedAt : record.armedAt, summary: '飞书任务已完成', chain: [], ...(task.title ? { text: task.title.slice(0, 1_000) } : {}) }] : [] };
       }
     }
   }
@@ -290,15 +347,19 @@ export class AutomationWaits {
     return { key: `pull_request:${source.repository.slug}:${source.number}:${state}`, at, summary: `${source.label} 已${state === 'merged' ? '合并' : '关闭'}`, chain: [] };
   }
 
-  /** 先把事件落盘再处理：之后崩溃、断线或执行槽被占用都不会丢，也不会因推送与补查各来一次而重复。 */
-  private enqueue(scheduleId: string, events: ScheduleWaitEvent[], ignored: string[] = [], patch: Partial<ScheduleWaitRecord> = {}) {
-    return this.mutate(scheduleId, value => {
+  /**
+   * 先把事件落盘再处理：之后崩溃、断线或执行槽被占用都不会丢，也不会因推送与补查各来一次而重复。
+   * 只收截止时间之前发生的；一次触发装不下的留在队列里，还能触发几次就最多留几次的量。
+   */
+  private enqueue(schedule: SessionSchedule, events: ScheduleWaitEvent[], ignored: string[] = [], patch: Partial<ScheduleWaitRecord> = {}) {
+    const until = this.deadline(schedule), now = iso(this.automation.clock());
+    const dated = events.map(item => item.at > now ? { ...item, at: now } : item).filter(item => item.at <= until);
+    return this.mutate(schedule.id, value => {
       const known = new Set([...value.handled, ...value.queued.map(item => item.key)]);
-      const fresh = events.filter(item => !known.has(item.key) && item.at >= value.armedAt && known.add(item.key));
+      const fresh = dated.filter(item => !known.has(item.key) && item.at >= value.armedAt && known.add(item.key));
       const skipped = ignored.filter(key => !known.has(key));
       if (!fresh.length && !skipped.length && !Object.keys(patch).length) return undefined;
-      const queued = [...value.queued, ...fresh];
-      return { ...value, ...patch, queued: queued.slice(0, 20), handled: [...value.handled, ...skipped, ...queued.slice(20).map(item => item.key)].slice(-200) };
+      return { ...value, ...patch, queued: [...value.queued, ...fresh].slice(0, Math.max(0, value.maxFires - value.fireCount) * SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE), handled: [...value.handled, ...skipped].slice(-200) };
     });
   }
 
@@ -307,15 +368,6 @@ export class AutomationWaits {
     const now = this.automation.clock();
     const local = record.source.kind === 'session_end' || record.source.kind === 'task_end';
     if (!local && !force && this.checked.has(record.scheduleId) && record.nextCheckAt && record.nextCheckAt > iso(now)) return record;
-    if (record.source.kind === 'session_end' || record.source.kind === 'task_end') {
-      try { await this.authorizeTarget(record.source.sessionId, stored.value.actorId); }
-      catch {
-        if (await this.automation.options.runtime.getSession(record.source.sessionId)) {
-          await this.automation.disableSchedule(stored, `已没有权限查看要等的内容：${describeScheduleWait(record.source)}`);
-          return undefined;
-        }
-      }
-    }
     const next = plus(now, record.source.kind === 'reply' ? REPLY_CHECK_MS : REMOTE_CHECK_MS);
     this.checked.add(record.scheduleId);
     try {
@@ -323,10 +375,14 @@ export class AutomationWaits {
       const patch: Partial<ScheduleWaitRecord> = local ? {} : { nextCheckAt: next, ...(incomplete
         ? { checkError: incomplete.slice(0, 300), uncheckedSince: record.uncheckedSince ?? record.checkedAt ?? record.armedAt }
         : { checkedAt: iso(now), checkError: undefined, uncheckedSince: undefined }) };
-      return (await this.enqueue(record.scheduleId, events, ignored, patch))?.value;
+      return (await this.enqueue(stored.value, events, ignored, patch))?.value;
     } catch (error) {
+      if (error instanceof RuntimeError && error.code === 'SCHEDULE_WAIT_LARK_TASK_FORBIDDEN') {
+        await this.automation.disableSchedule(stored, '设等待的人已经不是这条飞书任务的创建人、负责人或关注人');
+        return undefined;
+      }
       this.automation.warn({ scheduleId: record.scheduleId, kind: record.source.kind }, '等待的事件这次没查成');
-      return (await this.enqueue(record.scheduleId, [], [], { nextCheckAt: next, checkError: errorMessage(error).slice(0, 300), uncheckedSince: record.uncheckedSince ?? record.checkedAt ?? record.armedAt }))?.value;
+      return (await this.enqueue(stored.value, [], [], { nextCheckAt: next, checkError: errorMessage(error).slice(0, 300), uncheckedSince: record.uncheckedSince ?? record.checkedAt ?? record.armedAt }))?.value;
     }
   }
 
@@ -383,7 +439,7 @@ export class AutomationWaits {
     if (!stored || !wait?.value.queued.length || !stored.value.enabled || stored.value.deletedAt || !stored.value.nextDueAt || this.finished(wait.value)) return;
     const schedule = stored.value;
     if (await this.automation.hasPendingOccurrence(schedule)) return;
-    const events = wait.value.queued;
+    const events = wait.value.queued.slice(0, SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE);
     const chain = events.map(item => item.chain).sort((a, b) => b.length - a.length)[0]!;
     if (chain.filter(id => id === scheduleId).length >= CHAIN_REPEAT_LIMIT) {
       await this.automation.disableSchedule(stored, '它和别的等待在互相触发，中间没有人参与，已暂停。确认不会再循环后可以重新启用');
@@ -401,7 +457,7 @@ export class AutomationWaits {
     const restored = await this.automation.occurrences.restoreAfterFreshRetry(schedule);
     const reserved = sessionScheduleSchema.parse({ ...schedule, ...restored ?? this.automation.freshReservation(schedule, id), ...(last ? { nextDueAt: undefined } : {}),
       pendingOccurrence: { id, generation: schedule.generation, scheduledForUtc: now, misfireDecision: { action: 'run' } } });
-    const record = scheduleWaitRecordSchema.parse({ ...wait.value, queued: [], handled: [...wait.value.handled, ...events.map(item => item.key)].slice(-200),
+    const record = scheduleWaitRecordSchema.parse({ ...wait.value, queued: wait.value.queued.slice(events.length), handled: [...wait.value.handled, ...events.map(item => item.key)].slice(-200),
       fires: [...wait.value.fires, { occurrenceId: id, at: now, events, chain }].slice(-20), fireCount: wait.value.fireCount + 1, updatedAt: now });
     if (!await config.compareAndSetBatch([{ key: scheduleKey(scheduleId), expected: stored.raw }, { key: waitKey(scheduleId), expected: wait.raw }],
       [{ key: scheduleKey(scheduleId), value: JSON.stringify(reserved) }, { key: waitKey(scheduleId), value: JSON.stringify(record) }])) return;
@@ -431,37 +487,44 @@ export class AutomationWaits {
     return lines.join('\n');
   }
 
+  /** 命中且还在收事件的等待：被取消或暂停的不再收；还没确认启用的先攒着。 */
   private async active(match: (source: ScheduleWaitSource) => boolean) {
-    return (await this.list()).map(item => item.value).filter(item => !this.finished(item) && match(item.source));
+    const found: Array<{ record: ScheduleWaitRecord; schedule: SessionSchedule }> = [];
+    for (const { value: record } of await this.list()) {
+      if (this.finished(record) || !match(record.source)) continue;
+      const schedule = (await this.store.getRecord(scheduleKey(record.scheduleId), readStoredSessionSchedule))?.value;
+      if (schedule && !schedule.deletedAt && (schedule.enabled || !record.activatedAt)) found.push({ record, schedule });
+    }
+    return found;
   }
 
   /** 会话里收到一条消息。只登记命中的等待，不影响消息本身的处理。 */
   async observeMessage(message: AutomationInboundMessage) {
     let queued = false;
-    for (const record of await this.active(source => source.kind === 'reply' && matchesReply(source, message))) {
-      const schedule = (await this.store.getRecord(scheduleKey(record.scheduleId), readStoredSessionSchedule))?.value;
-      // 被取消或暂停的不再收；还没确认启用的先攒着。
-      if (!schedule || schedule.deletedAt || !schedule.enabled && record.activatedAt) continue;
+    for (const { record, schedule } of await this.active(source => source.kind === 'reply' && matchesReply(source, message))) {
       const event = this.replyEvent(record.source as Reply, record, message);
-      if (event) { await this.enqueue(record.scheduleId, [event]); queued ||= schedule.enabled; }
+      if (event) { await this.enqueue(schedule, [event]); queued ||= schedule.enabled; }
     }
     if (queued) void this.automation.service.tick().catch(() => { console.warn('SESSION_AUTOMATION_WAKE_FAILED', 'message'); });
   }
 
-  /** 代码平台的 webhook：能查询的马上查一次，只能推送的直接登记。 */
-  async observeCiEvent(provider: string, event: { kind: 'pipeline' | 'merge_request'; repository: string; headSha?: string; mrIid?: number; state: string; pipelineId?: string; url?: string }) {
+  /** 代码平台的 webhook：能查询的马上查一次，只能推送的直接登记。同一事件重复交来只算一次；receivedAt 是宿主收到它的时刻，重启后补交时早于现在。 */
+  async observeCiEvent(provider: string, event: { kind: 'pipeline' | 'merge_request'; repository: string; headSha?: string; mrIid?: number; state: string; pipelineId?: string; url?: string; occurredAt?: number }, receivedAt = this.automation.clock().getTime()) {
     const now = iso(this.automation.clock());
+    const happened = iso(new Date(event.occurredAt ?? receivedAt));
     const same = (source: { provider: string; repository: { slug: string } }) => source.provider === provider && source.repository.slug.toLowerCase() === event.repository.toLowerCase();
     let changed = false;
-    for (const record of await this.active(source => source.kind === 'ci' ? event.kind === 'pipeline' && same(source) && source.headSha === event.headSha
+    for (const { record, schedule } of await this.active(source => source.kind === 'ci' ? event.kind === 'pipeline' && same(source) && source.headSha === event.headSha
       : source.kind === 'pull_request' && event.kind === 'merge_request' && same(source) && source.number === event.mrIid)) {
       const source = record.source as Extract<ScheduleWaitSource, { kind: 'ci' | 'pull_request' }>;
       if (source.polling) { await this.mutate(record.scheduleId, value => ({ ...value, nextCheckAt: now })); changed = true; continue; }
+      // 设等待之前就跑完、之后才送到的结果仍然算数，否则会白等到截止。
+      const at = happened > record.armedAt ? happened : record.armedAt;
       const state = event.state === 'merge' ? 'merged' as const : event.state === 'close' ? 'closed' as const : undefined;
-      const found = source.kind === 'pull_request' ? state && ['any', state].includes(source.state) ? this.pullRequestEvent(source, state, now) : undefined
+      const found = source.kind === 'pull_request' ? state && ['any', state].includes(source.state) ? this.pullRequestEvent(source, state, at) : undefined
         : ['success', 'failed'].includes(event.state) && ['any', event.state].includes(source.result)
-          ? { key: `ci:${source.headSha}:${event.pipelineId ?? event.state}`.slice(0, 300), at: now, summary: `CI ${event.state === 'success' ? '已通过' : '失败'}`, chain: [], ...(event.url ? { text: event.url } : {}) } : undefined;
-      if (found) { await this.enqueue(record.scheduleId, [found]); changed = true; }
+          ? { key: `ci:${source.headSha}:${event.pipelineId ?? event.state}`.slice(0, 300), at, summary: `CI ${event.state === 'success' ? '已通过' : '失败'}`, chain: [], ...(event.url ? { text: event.url } : {}) } : undefined;
+      if (found) { await this.enqueue(schedule, [found]); changed = true; }
     }
     if (changed) void this.automation.service.tick().catch(() => { console.warn('SESSION_AUTOMATION_WAKE_FAILED', 'ci'); });
   }
