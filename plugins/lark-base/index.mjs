@@ -1,5 +1,5 @@
 import { checkCommand, resolveBaseCommand } from './command.mjs';
-import { BaseError, connectionFor, parseConfig } from './config.mjs';
+import { BaseError, connectionFor, parseConfig, targetOf } from './config.mjs';
 import { withLark } from './lark.mjs';
 import { countSignals, getTodo, listTodos } from './table.mjs';
 
@@ -33,11 +33,18 @@ export default function register(api) {
     list: input => reading(input, (lark, config) => listTodos(lark, config, input.closedSince)),
     get: input => reading(input, (lark, config) => getTodo(lark, config, input.id)),
     signals: input => reading(input, async (lark, config) => ({ signals: await countSignals(lark, config, input.since) })),
+    target: targetOf,
     // 不声明 recordsRequester：有没有「提出人」字段由每份配置决定，宿主统一写进说明。
     write: {
       credentialProvider: 'base',
       command: change => ['base', 'followup', '--change', JSON.stringify(change)],
-      created: output => JSON.parse(output)
+      created: output => JSON.parse(output),
+      // base-cli 的错误输出只有一句给人看的说明，不含凭据和记录内容。
+      notice: ({ exitCode, stdout, stderr }) => {
+        if (exitCode) return stderr.trim().split('\n').at(-1);
+        const { warnings } = JSON.parse(stdout);
+        return warnings.length ? `${warnings.join('；')}。` : undefined;
+      }
     }
   });
 }

@@ -1,16 +1,15 @@
 /** The command the host runs: `todos-cli.mjs <create|update> <json>`, with TODOS_FILE in its environment. */
 import { randomUUID } from 'node:crypto';
-import { rename, rm, writeFile } from 'node:fs/promises';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { rename, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { readTodos, versionOf } from './todos.mjs';
 
-const [operation, text] = process.argv.slice(2), { id, data } = JSON.parse(text), file = process.env.TODOS_FILE, lock = `${file}.lock`;
+const [operation, text] = process.argv.slice(2), { id, data } = JSON.parse(text), file = process.env.TODOS_FILE;
 const fail = message => { console.error(message); process.exitCode = 1; };
 
-for (let attempt = 0; ; attempt++) {
-  try { await writeFile(lock, String(process.pid), { flag: 'wx' }); break; }
-  catch (error) { if (error.code !== 'EEXIST' || attempt >= 50) throw error; await sleep(100); }
-}
+// One writer at a time. The operating system releases this lock when the process ends, even if it was killed, so it is never left behind.
+const lock = new DatabaseSync(`${file}.lock.sqlite`);
+lock.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
 try {
   const todos = await readTodos(file), now = new Date().toISOString();
   const { expectedVersion, note, signalKey, dedupeKey, ...fields } = data;
@@ -35,4 +34,4 @@ try {
     await rename(next, file);
     console.log(JSON.stringify({ id: item.id, ...(item.url ? { url: item.url } : {}) }));
   }
-} finally { await rm(lock, { force: true }); }
+} finally { lock.close(); }

@@ -1,6 +1,7 @@
 // 待办来源：没接外部系统时用本群的「跟进事项」，其余来自插件。读取在这里核对格式和时限；
 // 外部系统的写入只经凭据服务执行，这里不直接写。
-import { localFollowupSource, RuntimeError, type CollaborationFollowup, type CollaborationRepository, type CollaborationScope, type CredentialRequester, type FollowupChange, type FollowupItem, type FollowupSourceOption } from '@dutydeck/shared';
+import { localFollowupSource, RuntimeError, type CollaborationFollowup, type CollaborationRepository, type CollaborationScope, type CredentialRequester, type FollowupChange, type FollowupItem, type FollowupSourceOption, type PluginBinding } from '@dutydeck/shared';
+import { jsonSha256 } from '../platform/hash.js';
 import type { PluginHost } from '../plugins/host.js';
 import type { RegisteredFollowupProvider } from '../plugins/followup-providers.js';
 import type { PluginCredentialService } from '../plugins/credential-service.js';
@@ -18,11 +19,15 @@ export interface FollowupWriter {
   /** 拿到凭据之后、真正执行之前再核对一次巡检仍然有效。 */
   assertCurrent(): Promise<void>;
 }
-/** ok 为 false 时确定没有写成；结果未知时抛 FollowupUnknownResult。 */
-export interface FollowupWriteResult { id?: string; url?: string }
+/** 确定没有写成时抛 RuntimeError；结果未知时抛 FollowupUnknownResult。warning 说明写成了但哪些内容没写上。 */
+export interface FollowupWriteResult { id?: string; url?: string; warning?: string }
+/** message 直接给点按钮的人看。 */
 export class FollowupUnknownResult extends Error {}
+export const unknownResult = '写入结果未知，请先到原系统核对，不要重复操作。';
 export interface FollowupSource {
   option: FollowupSourceOption;
+  /** 读写的是哪份数据：绑定编号加上影响读写的配置。配置有误、算不出来时没有。 */
+  target?: string;
   recordsRequester: boolean;
   read(now: number, window: { signalDays: number; closedDays: number }): Promise<FollowupSourceData>;
   get(id: string, now: number): Promise<FollowupItem | undefined>;
@@ -40,7 +45,10 @@ const dayMs = 24 * 60 * 60_000;
 const localPriorities = ['高', '中', '低'];
 /** 用户只填日期；本群事项存的是时刻，取当天本地时间的结束。 */
 const dueAt = (date: string) => new Date(`${date}T23:59:00`).toISOString();
-const appended = (current: string, line: string) => `${current ? `${current}\n` : ''}${line}`.slice(-8000);
+const progressLimit = 8000;
+/** 给人看的插件说明：压成一行，去掉会被当成链接、标签或格式的字符。配置项的名字带下划线，要原样留着。 */
+const shown = (text: string) => text.replace(/\s+/gu, ' ').replace(/[<>[\]()*~`]/gu, '').trim().slice(0, 200);
+const sorted = (value: Record<string, unknown>) => Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1);
 
 function localItem(row: CollaborationFollowup): FollowupItem {
   const priority = row.fields.priority;
@@ -56,7 +64,7 @@ export class FollowupSources {
   private local(scope: CollaborationScope): FollowupSource {
     const { collaboration } = this.options;
     return {
-      option: { id: localFollowupSource, name: '本群的跟进事项', writable: true, signals: false }, recordsRequester: false,
+      option: { id: localFollowupSource, name: '本群的跟进事项', writable: true, signals: false }, target: localFollowupSource, recordsRequester: false,
       read: async now => parseSourceData({ items: (await collaboration.listFollowups(scope)).map(localItem), complete: true, priorities: localPriorities }, undefined, now),
       get: async id => { const row = await collaboration.getFollowup(scope, id); return row && localItem(row); },
       write: async (change, { operator, assertCurrent }) => {
@@ -74,10 +82,12 @@ export class FollowupSources {
         const row = await collaboration.getFollowup(scope, change.id);
         if (!row) throw new RuntimeError('FOLLOWUP_ITEM_GONE', '这条事项已经不在了，没有写入。', 404);
         const conflict = (error: unknown) => { throw error instanceof RuntimeError && error.statusCode === 409 ? new RuntimeError('FOLLOWUP_CHANGED', '刚刚有人改过这条，没有写入。请再点一次。', 409) : error; };
-        await collaboration.updateFollowup(scope, change.id, { expectedRevision: Number(change.expectedVersion ?? row.revision), provenance: 'confirmed', progress: appended(row.progress, change.note),
+        // 进展写不下时保留原内容，只是不追加这次的操作记录。
+        const progress = `${row.progress ? `${row.progress}\n` : ''}${change.note}`, fits = progress.length <= progressLimit;
+        await collaboration.updateFollowup(scope, change.id, { expectedRevision: Number(change.expectedVersion ?? row.revision), provenance: 'confirmed', ...(fits ? { progress } : {}),
           ...(change.status ? { status: change.status === 'open' ? 'open' : change.status === 'done' ? 'completed' : 'cancelled' } : {}),
           ...(owner ? { ownerId: owner } : {}), ...(change.dueDate ? { dueAt: dueAt(change.dueDate) } : {}), ...(Object.keys(fields).length ? { fields: { ...row.fields, ...fields } } : {}) }, operator.openId).catch(conflict);
-        return { id: change.id };
+        return { id: change.id, ...(fits ? {} : { warning: '进展已经写满，这次的操作记录没有追加。' }) };
       }
     };
   }
@@ -85,14 +95,18 @@ export class FollowupSources {
   private async call<T>(entry: RegisteredFollowupProvider, stage: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     let reason = '';
     const result = await callWithDeadline(signal => Promise.resolve().then(() => work(signal)).catch(error => {
-      // 配置项的名字带下划线，要原样留着；其余会被当成链接、标签或格式的字符去掉。
-      if (typeof error?.userMessage === 'string') reason = error.userMessage.replace(/\s+/gu, ' ').replace(/[<>[\]()*~`]/gu, '').trim().slice(0, 200);
+      if (typeof error?.userMessage === 'string') reason = shown(error.userMessage);
       throw error;
     }), this.options.timeoutMs ?? 30_000);
     if (result.status === 'ok') return result.value;
     // 插件抛出的内容可能带凭据或业务数据，只记阶段；只有它写明可以给人看的说明才显示。
     this.options.log.warn({ provider: entry.id, stage, status: result.status }, '读取待办来源失败');
     throw new RuntimeError('FOLLOWUP_SOURCE_FAILED', result.status === 'timeout' ? `「${entry.provider.displayName}」没有在限定时间内返回。` : `读取「${entry.provider.displayName}」失败${reason ? `：${reason}` : '。'}`, 502);
+  }
+
+  private target({ provider }: RegisteredFollowupProvider, binding: PluginBinding | undefined): string | undefined {
+    if (!binding) return undefined;
+    try { return jsonSha256([binding.id, provider.target ? provider.target(binding.config) : [sorted(binding.config), sorted(binding.secrets)]]); } catch { return undefined; }
   }
 
   private plugin(entry: RegisteredFollowupProvider, scope: CollaborationScope): FollowupSource {
@@ -109,8 +123,9 @@ export class FollowupSources {
         throw new RuntimeError('FOLLOWUP_SOURCE_INVALID', `「${name}」返回的数据格式不对，这次读取作废，没有据此提醒任何人。`, 502);
       }
     };
-    const policy = provider.write && this.options.host!.bindings.select(entry.plugin, target)?.credentials?.[provider.write.credentialProvider];
+    const selected = this.options.host!.bindings.select(entry.plugin, target), policy = provider.write && selected?.credentials?.[provider.write.credentialProvider];
     return {
+      target: this.target(entry, selected),
       option: { id: entry.id, name, writable: Boolean(policy), signals: Boolean(provider.signals),
         ...(policy ? {} : { note: provider.write ? '管理员还没有写明写入用谁的身份，目前只提醒，不能在卡片上直接修改。' : '这个来源只能读取，不能在卡片上直接修改。' }) },
       recordsRequester: provider.write?.recordsRequester === true,
@@ -132,11 +147,14 @@ export class FollowupSources {
         try { command = write.command(change, context); if (!Array.isArray(command) || !command.length || command.some(part => typeof part !== 'string')) throw new Error(); }
         catch { throw new RuntimeError('FOLLOWUP_CHANGE_UNSUPPORTED', `「${name}」不支持这样修改，没有写入。`, 409); }
         const result = await this.options.credentials.runForOperator({ provider: `${entry.plugin}/${write.credentialProvider}`, command, bindingChatId: scope.chatId, ...writer });
-        if (result.timedOut) throw new FollowupUnknownResult('写入超时，结果未知。');
-        if (result.exitCode !== 0) throw new RuntimeError('FOLLOWUP_WRITE_FAILED', `「${name}」没有接受这次修改。`, 502);
-        if (change.kind !== 'create') return {};
-        try { const created = write.created(result.stdout); if (created && typeof created.id === 'string' && created.id) return { id: created.id, ...(/^https?:\/\/[^\s<>()[\]]+$/.test(created.url ?? '') ? { url: created.url } : {}) }; } catch { /* 写入已经成功，只是拿不到编号。 */ }
-        return {};
+        let notice = '';
+        try { notice = shown(write.notice?.(result) ?? ''); } catch { /* 没有说明时用下面的固定文字 */ }
+        if (result.timedOut) throw new FollowupUnknownResult(notice || unknownResult);
+        if (result.exitCode !== 0) throw new RuntimeError('FOLLOWUP_WRITE_FAILED', `「${name}」没有接受这次修改${notice ? `：${notice}` : '。'}`, 502);
+        const warning = notice ? { warning: notice } : {};
+        if (change.kind !== 'create') return warning;
+        try { const created = write.created(result.stdout); if (created && typeof created.id === 'string' && created.id) return { id: created.id, ...(/^https?:\/\/[^\s<>()[\]]+$/.test(created.url ?? '') ? { url: created.url } : {}), ...warning }; } catch { /* 写入已经成功，只是拿不到编号。 */ }
+        return warning;
       }
     };
   }

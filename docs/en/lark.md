@@ -736,13 +736,13 @@ Select a group under Group management (群聊管理) in the Web console and open
 | Back after closing | The same signal appears after the todo was closed | The owner reopens it, with the original conclusion shown |
 | End of a topic | Follow-ups someone promised in the topic that nobody recorded | The bot posts a card in the topic; 「记下」 creates the todo |
 
-The known conclusion comes from the source, then from finished follow-ups of the same group, then from [past conclusions](#past-conclusions). The last kind is found by keyword and marked 「可能相关」 (possibly related); it covers the same range as asking in the group: this group plus the groups that allow it. For the last check, the Agent working in the topic submits candidates; the host never guesses from keywords. When the topic's group has no patrol of its own and the bot has exactly one started patrol, the follow-up goes to that patrol's source. With several, nothing is guessed and the Agent lists the follow-ups in its reply. Nothing is recorded across groups when either group is external, or not yet confirmed as internal.
+The known conclusion comes from the source, then from finished follow-ups of the same group, then from [past conclusions](#past-conclusions). The last kind is found by keyword and marked 「可能相关」 (possibly related); it covers the same range as asking in the group: this group plus the groups that allow it. For the last check, the Agent working in the topic submits candidates; the host never guesses from keywords. When the topic's group has its own patrol, only that one counts: if it is still in preview, turned off or has this check disabled, no card is posted. When the group has none and the bot has exactly one started patrol, the follow-up goes to that patrol's source and the card names that group. With several, nothing is guessed and the Agent lists the follow-ups in its reply. After recording across groups the card only says 「已提交」 (submitted): it does not reveal whether the same todo already existed and shows no link. Nothing is recorded across groups when either group is external, or not yet confirmed as internal.
 
 **Preview first**
 
 1. After saving, the responsible person gets a private card showing which group gets the summary, who would be messaged and why.
 2. Until that person clicks 「开始发到群里」, nobody else is contacted and no todo is changed.
-3. Changing the source, responsible person, checks or people mapping later returns to preview and invalidates cards already sent. Changes to time and thresholds apply immediately.
+3. Changing the source, responsible person, checks or people mapping later returns to preview and invalidates cards already sent. Pointing the plugin binding at another table or reading identity does the same, and a new preview is sent within about a minute. Changes to time and thresholds apply immediately.
 
 **No spam**
 
@@ -754,17 +754,19 @@ The known conclusion comes from the source, then from finished follow-ups of the
 
 **After a click**
 
-- One click writes the change, with no second confirmation. The operator comes from the Lark callback, and a private card only works for its recipient.
+- One click writes the change, with no second confirmation. The operator comes from the Lark callback, and a private card only works for its recipient. Once a todo is handed over, the previous owner's card can no longer change it.
 - Writes to an external system still follow [permission profiles](#role-profiles) and [confirmation rules](#category-approvals). The bot, the group with the button and the group that owns the patrol must all allow the write. When a profile does not allow it, or the operation needs a designated approver, nothing is written and no approval card is sent. The card shows the reason and the item stays open. Ask the bot in a topic to run an operation that needs approval.
 - The todo is read again first. If someone changed it after the card was sent, the card is refreshed and asks for another click; nothing is overwritten.
+- Before adding a todo the patrol looks for the same one, and additions to one source run one at a time. When the source could not be read completely nothing is added; check the external system instead.
+- Claiming fails, with the reason on the card, when the owner cannot be filled in. For other changes the card lists anything that was not written.
 - The person who asked is recorded in the todo, or in its description when the external system has no such field. There is no delete.
 - When a write times out or the service restarts midway, the card says the outcome is unknown and asks you to check the external system first.
 
 **Where todos come from**
 
-Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). For todos in a Lark Base table, use the shipped [lark-base plugin](plugins.md#lark-base). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
+Without an external system the patrol uses the group's own follow-ups, which can be edited from the card but provide no recurring signals. When the progress text of a follow-up is full, its status still changes and the existing text is kept; only the new activity note is left out. An external system needs a plugin that provides a todo source; see [Plugins](plugins.md#followup-providers). For todos in a Lark Base table, use the shipped [lark-base plugin](plugins.md#lark-base). The external system stays authoritative: Dutydeck only keeps links, the last state it saw and reminder records. The administrator states in the plugin binding whose identity writes; until then the patrol only reminds.
 
-When an owner in the source cannot be matched to a Lark account, add them to the people mapping. Items whose owner is unmatched, not in the group or cannot be messaged are only listed in the summary and never sent to someone else.
+When an owner in the source cannot be matched to a Lark account, add them to the people mapping by id or name. A Lark account given by the source takes precedence. If the mapping by id names a different person, neither is messaged and an administrator has to check. Items whose owner is unmatched, not in the group (including people who left just before sending) or cannot be messaged are only listed in the summary and never sent to someone else.
 
 **When something fails**
 

@@ -60,6 +60,8 @@ if (command === '+record-list' || command === '+record-get') {
   if (!/^[\w-]+\.ndjson$/.test(output)) fail({ type: 'validation', subtype: 'invalid_argument', message: 'unsafe output path' });
   writeFileSync(output, rows.map(row => `${JSON.stringify(row)}\n`).join(''));
   writeFileSync(output.replace('.ndjson', '.manifest.json'), '{}');
+  // 模拟别人在这个应用读完一条记录之后马上改了它。
+  if (command === '+record-get' && state.editAfterGet?.app === app) { Object.assign(table.records[state.editAfterGet.record], state.editAfterGet.fields); delete state.editAfterGet; save(); }
   print({ manifest_version: 'v1', format: 'ndjson', base_token: flag('base-token'), table_id: flag('table-id'), timezone: 'Asia/Shanghai', records_count: rows.length, page_count: 1, has_more: more, ...(more ? { next_offset: offset + rows.length } : {}),
     record_file: output, columns: Object.fromEntries(shown.map(({ id, name, type }) => [name, { field_id: id, field_type: type }])) });
 }

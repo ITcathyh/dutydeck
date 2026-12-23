@@ -67,4 +67,9 @@ export function connectionFor(config, identity) {
   if (!connection) throw invalid('bot_config_dir', '这个操作用机器人应用的身份，但没有写明它在 lark-cli 里的配置目录或 bot_profile。');
   return connection;
 }
+/** 影响读写哪份数据、用谁的登录读写的配置。链接怎么拼、lark-cli 装在哪里不算。 */
+export function targetOf(raw) {
+  const { todo, signals, fields: { url: _url, ...fields }, status, priorities, readAs, connections } = parseConfig(raw);
+  return JSON.stringify([todo, signals, fields, status, priorities, readAs, ['bot', 'owner'].map(name => [connections[name]?.dir, connections[name]?.profile])]);
+}
 export const resourceOf = ({ base, table }) => `${base}/${table}`;

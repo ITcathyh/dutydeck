@@ -19,7 +19,8 @@ function resolveTodosCommand(args) {
   try { data = JSON.parse(rest.at(-1)); } catch { return undefined; }
   if (id === '' || !data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !writable.includes(key))) return undefined;
   // Rebuilt from what was understood; the original arguments are never passed on.
-  return { operation, resources: [resource], command: [process.execPath, cli, operation, JSON.stringify({ ...(id ? { id } : {}), data })] };
+  // The flag is only needed before Node 22.13, where node:sqlite is not enabled by default.
+  return { operation, resources: [resource], command: [process.execPath, '--experimental-sqlite', '--no-warnings', cli, operation, JSON.stringify({ ...(id ? { id } : {}), data })] };
 }
 
 export default function register(api) {

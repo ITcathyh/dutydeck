@@ -1,8 +1,10 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CredentialPolicy, FollowupChange, FollowupItem, FollowupProvider } from '@dutydeck/shared';
+import { RuntimeError, type CredentialPolicy, type FollowupChange, type FollowupItem, type FollowupProvider } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { CredentialGrants } from '../plugins/credential-grants.js';
 import { PluginCredentialService } from '../plugins/credential-service.js';
@@ -82,6 +84,28 @@ describe('示例插件：本地文件里的团队待办', () => {
     await source.write(change, writer()); expect((await read()).items[0].status).toBe('done');
     expect((await uses())[0]).toMatchObject({ identity: 'owner', requesterOpenId: 'ou_alice', actingAs: { openId: 'ou_owner' }, result: 'succeeded' });
   });
+  it('已经有同样的待办时停在执行之前：没有权限的照样按没有权限拒绝，看不出有没有', async () => {
+    const { sources, read, uses } = await setup({ todos: { operations: { create: 'owner' }, owner: { openId: 'ou_owner', resources: ['todos'], chats: ['oc_team'] } } } as never), source = sources.resolve('team-todos/todos', scope);
+    const change: FollowupChange = { kind: 'create', dedupeKey: 'k1', title: '补上重试', description: '', requestedBy }, assertCurrent = async () => { throw new RuntimeError('FOLLOWUP_DUPLICATE', '已有', 409); };
+    await expect(source.write(change, writer({ assertCurrent, origin: { chatId: 'oc_elsewhere', chatType: 'group' } }))).rejects.toMatchObject({ code: 'CREDENTIAL_CHAT_DENIED' });
+    await expect(source.write(change, writer({ assertCurrent }))).rejects.toMatchObject({ code: 'FOLLOWUP_DUPLICATE' }); expect((await read()).items).toHaveLength(3);
+    expect((await uses()).map(use => use.result)).toEqual(['refused', 'refused']);
+  });
+  it('换了文件就是另一份数据；只改谁能写不算', async () => {
+    const { sources, bind, file } = await setup(), target = () => sources.resolve('team-todos/todos', scope).target, before = target(); expect(before).toBeTruthy();
+    await bind({ credentials: { todos: { operations: { create: 'bot' } } } }); expect(target()).toBe(before);
+    await bind({ config: { file: `${file}.other` } }); expect(target()).not.toBe(before);
+  });
+  it('同时写入依次执行；写入中途被强制结束后，后面的写入不受影响', async () => {
+    const { sources, file, read, host } = await setup(), source = sources.resolve('team-todos/todos', scope), create = (key: string) => source.write({ kind: 'create', dedupeKey: key, title: key, description: '', requestedBy }, writer());
+    await Promise.all(['a', 'b', 'c', 'd'].map(create)); expect((await read()).items).toHaveLength(7);
+    // 换成管道文件，让命令拿到锁之后停在读文件这一步。
+    const { command } = (await host.credentialProviders.get('team-todos/todos', { botAppId: scope.appId, chatId: scope.chatId })!.provider.resolveCommand!({ binding: {} as never, signal: new AbortController().signal, args: ['todos', 'create', '--data', '{"title":"x"}'] }))!;
+    await rename(file, `${file}.saved`); execFileSync('mkfifo', [file]);
+    const child = spawn(command[0]!, command.slice(1), { env: { TODOS_FILE: file }, stdio: 'ignore' }), pipe = await open(file, 'w'); // 命令打开读端之后这里才返回
+    child.kill('SIGKILL'); await once(child, 'exit'); await pipe.close(); await rename(`${file}.saved`, file);
+    await create('e'); expect((await read()).items).toHaveLength(8);
+  }, 30_000);
   it('文件读不了或内容不对时报错，不当成没有待办；绑定停用后来源不可用', async () => {
     const { sources, file, bind, log } = await setup(), source = sources.resolve('team-todos/todos', scope);
     await writeFile(file, '{"items":[{"id":"1","title":"x","status":"open","updatedAt":"1970-01-01T00:00:00Z"}]}'); await expect(source.read(Date.now(), window)).rejects.toMatchObject({ code: 'FOLLOWUP_SOURCE_INVALID' });
@@ -111,7 +135,7 @@ describe('提供方不守规矩', () => {
   it('注册时核对形状：写入必须指向同一插件里声明了操作类别的凭据提供方', () => {
     const manifest = { credentialProviders: { ok: { operations: {} }, bare: {} } } as never, write = { credentialProvider: 'ok', command: () => [], created: () => undefined };
     expect(checkFollowupProviders('p', 'global', manifest, [provider({ write })])).toMatchObject([{ id: 'p/x' }]);
-    for (const bad of [provider({ id: '../x' }), provider({ displayName: ' ' }), provider({ get: undefined as never }), provider({ write: { ...write, credentialProvider: 'bare' } }), provider({ write: { ...write, credentialProvider: 'missing' } }), undefined as never]) expect(() => checkFollowupProviders('p', 'global', manifest, [bad])).toThrow('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
+    for (const bad of [provider({ id: '../x' }), provider({ displayName: ' ' }), provider({ get: undefined as never }), provider({ target: 'x' as never }), provider({ write: { ...write, notice: 'x' as never } }), provider({ write: { ...write, credentialProvider: 'bare' } }), provider({ write: { ...write, credentialProvider: 'missing' } }), undefined as never]) expect(() => checkFollowupProviders('p', 'global', manifest, [bad])).toThrow('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
     expect(() => checkFollowupProviders('p', 'global', manifest, [provider(), provider()])).toThrow();
   });
 });
@@ -128,5 +152,11 @@ describe('本群的跟进事项', () => {
     await source.write({ kind: 'update', id: id!, expectedVersion: closed.version, status: 'open', note: '重新打开', requestedBy }, writer());
     expect(await repos.collaboration.getFollowup(scope, id!)).toMatchObject({ status: 'open', fields: { signalKey: 'queue' }, progress: '来自讨论\n已完成\n重新打开', updatedBy: 'ou_alice' });
     expect(await source.read(now, window)).toMatchObject({ complete: true, items: [{ id }], signals: [] });
+  });
+  it('进展快写满时不删原来的内容：状态照常改，并说明操作记录没有追加', async () => {
+    const { sources, repos } = await setup(), source = sources.resolve('local', scope), progress = `最早的背景${'长'.repeat(7_990)}`;
+    const { id } = await source.write({ kind: 'create', dedupeKey: 'full', title: '补监控', description: progress, requestedBy }, writer());
+    expect(await source.write({ kind: 'update', id: id!, status: 'done', note: '2026-06-10 Alice 在飞书确认：已完成。', requestedBy }, writer())).toEqual({ id, warning: expect.stringContaining('没有追加') });
+    expect(await repos.collaboration.getFollowup(scope, id!)).toMatchObject({ status: 'completed', progress });
   });
 });

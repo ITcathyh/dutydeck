@@ -38,6 +38,8 @@ export interface FollowupCard {
   /** 所属巡检。收尾卡可能发在别的群，见 to。 */
   scope: CollaborationScope;
   generation: number;
+  /** 发卡时来源读写的是哪份数据；之后换了表，这张卡就失效。 */
+  target?: string;
   kind: 'preview' | 'direct' | 'group' | 'closing';
   to: { openId: string } | { chatId: string; replyTo?: string };
   title: string; lead: string[]; entries: FollowupEntry[]; tail: string[];
@@ -50,6 +52,8 @@ export interface FollowupCard {
   tracked?: boolean;
   /** 预览卡：已经点过开始。 */
   started?: boolean;
+  /** 收尾卡：这张卡问到的事项；没能送达时据此撤销「已经问过」。 */
+  asked?: string[];
   createdAt: string;
 }
 export interface FollowupListed { key: string; title: string; url?: string; owner?: string; note?: string }
@@ -59,6 +63,8 @@ export interface FollowupPatrol {
   revision: number;
   /** 来源、负责人、人员对应或检查项变了才加一；旧卡随之失效，并回到预览。 */
   generation: number;
+  /** 预览时来源读写的是哪份数据；管理员换了表就重新预览。 */
+  target?: string;
   stage: 'preview' | 'live' | 'paused';
   pausedReason?: string;
   /** 早于它的计划时刻不补跑。 */
@@ -104,9 +110,12 @@ export class FollowupStore {
     if (raw) await this.config.remove?.(id, raw);
   }
 
-  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。 */
-  async links(scope: CollaborationScope) { return new Map((await this.rows<{ signalKey: string; itemId: string }>(`${scoped('link', scope)}.`)).map(row => [row.value.signalKey, row.value.itemId])); }
-  link(scope: CollaborationScope, signalKey: string, itemId: string) { return this.config.set(`${scoped('link', scope)}.${jsonSha256(signalKey).slice(0, 40)}`, JSON.stringify({ signalKey, itemId })); }
+  /** 换了来源或换了表：旧数据的提醒次数和「别再提醒」不能算到新数据上。 */
+  async forgetTracks(scope: CollaborationScope) { for (const row of await this.rows(`${scoped('track', scope)}.`)) await this.config.remove?.(row.key, row.raw); }
+
+  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。只对记下时的那份数据有效：换了表之后编号可能相同。 */
+  async links(scope: CollaborationScope, target: string | undefined) { return new Map((await this.rows<{ signalKey: string; itemId: string; target?: string }>(`${scoped('link', scope)}.`)).filter(row => row.value.target === target).map(row => [row.value.signalKey, row.value.itemId])); }
+  link(scope: CollaborationScope, signalKey: string, itemId: string, target: string | undefined) { return this.config.set(`${scoped('link', scope)}.${jsonSha256([target ?? null, signalKey]).slice(0, 40)}`, JSON.stringify({ signalKey, itemId, target })); }
 
   private cardKey(appId: string, id: string) { return `${prefix}${appId}.card.${id}`; }
   card(appId: string, id: string) { return this.config.get(this.cardKey(appId, id)).then(raw => parse<FollowupCard>(raw)); }
@@ -118,8 +127,12 @@ export class FollowupStore {
   }
 
   private askedKey(scope: CollaborationScope, id: string) { return `${prefix}${scope.appId}.asked.${id}`; }
-  /** 同一话题里同一件事只问一次；第一次返回 true。 */
-  async ask(scope: CollaborationScope, id: string, at: string) { return this.config.compareAndSet!(this.askedKey(scope, id), undefined, JSON.stringify({ at })); }
+  /** 同一话题里同一件事只问一次。记下由哪张卡来问：那张卡没有存下来（中途退出），就不算问过。 */
+  async asked(scope: CollaborationScope, id: string) {
+    const record = parse<{ card?: string }>(await this.config.get(this.askedKey(scope, id)));
+    return Boolean(record && (!record.card || await this.card(scope.appId, record.card)));
+  }
+  ask(scope: CollaborationScope, id: string, at: string, card: string) { return this.config.set(this.askedKey(scope, id), JSON.stringify({ at, card })); }
   async unask(scope: CollaborationScope, id: string) { const raw = await this.config.get(this.askedKey(scope, id)); if (raw) await this.config.remove?.(this.askedKey(scope, id), raw); }
 
   async prune(appId: string, before: string) {

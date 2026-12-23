@@ -3,12 +3,12 @@
 // 归群所有的规则和定时计划一致：一个群一份，由负责人本人在飞书里确认后才对外生效；改了读什么、提醒谁就回到预览；
 // 负责人失去本群权限时暂停并说明。它不跑 Agent，所以不进会话的定时计划，只有自己的一份进度记录。
 import {
-  followupCheckLabels, followupPatrolSettingsSchema, mapLimit, RuntimeError, serialByKey, sleep, withTimeout,
+  followupCheckLabels, followupPatrolSettingsSchema, localFollowupSource, mapLimit, RuntimeError, serialByKey, sleep, withTimeout,
   type CollaborationScope, type FollowupCandidate, type FollowupChange, type FollowupItem, type FollowupPatrolSettings, type FollowupPatrolSettingsInput, type FollowupPatrolView, type FollowupPerson, type FollowupRunSummary
 } from '@dutydeck/shared';
 import { jsonSha256 } from '../platform/hash.js';
 import { evaluateFollowups, isDate, itemVersion, localDate, plainText, scheduledAt, shortTitle, type FollowupFinding, type FollowupSourceData } from './checks.js';
-import { FollowupUnknownResult, type FollowupSource, type FollowupSources, type FollowupWriteResult } from './sources.js';
+import { FollowupUnknownResult, unknownResult, type FollowupSource, type FollowupSources, type FollowupWriteResult } from './sources.js';
 import type { FollowupCard, FollowupEntry, FollowupListed, FollowupPatrol, FollowupStore, FollowupTrack } from './store.js';
 
 const minute = 60_000, day = 24 * 60 * minute;
@@ -69,6 +69,11 @@ const messageOf = (error: unknown) => error instanceof RuntimeError ? error.mess
 export class FollowupPatrols {
   private readonly runs = new Map<string, Promise<unknown>>();
   private readonly cardUpdates = new Map<string, Promise<unknown>>();
+  /** 同一来源的新增、同一条待办的修改依次执行：后一个能看到前一个的结果。不同群可能用同一张表，所以按来源而不是按群排。 */
+  private readonly changes = new Map<string, Promise<unknown>>();
+  private readonly proposals = new Map<string, Promise<unknown>>();
+  /** 还没确认送达的收尾卡（卡片编号 → 机器人），轮询时接着发。 */
+  private readonly closing = new Map<string, string>();
   /** 本进程正在写入的条目；重启后还停在「写入中」的，结果就是未知。 */
   private readonly writing = new Set<string>();
   private readonly background = new Set<Promise<unknown>>();
@@ -105,8 +110,9 @@ export class FollowupPatrols {
     const parsed = followupPatrolSettingsSchema.safeParse(input);
     if (!parsed.success) throw invalid(parsed.error.issues.map(issue => `${issue.path.join('.')}：${issue.message}`).join('；'));
     const settings = parsed.data;
+    let target: string | undefined, swapped = false;
     if (settings.enabled) {
-      this.options.sources.resolve(settings.source, scope);
+      target = this.options.sources.resolve(settings.source, scope).target;
       const allowed = await this.channel.authorized(scope, settings.responsible.openId).catch(() => undefined);
       if (allowed === false) throw invalid('这位负责人不在本群，或不能在本群使用这个机器人。请换一位。', 'FOLLOWUP_RESPONSIBLE_INVALID');
     }
@@ -115,17 +121,38 @@ export class FollowupPatrols {
       if ((current?.revision ?? 0) !== expectedRevision) throw new RuntimeError('FOLLOWUP_REVISION_CONFLICT', '巡检设置刚刚被改过，请刷新后重试。', 409);
       const what = ({ source, responsible, owners, checks }: FollowupPatrolSettings) => JSON.stringify([source, responsible.openId, Object.entries(owners).sort(), checks]);
       // 改了读什么、查什么、提醒谁，或原来已暂停，都要重新预览；时间和阈值可以直接生效。
-      const renew = !current || current.stage === 'paused' || what(current.settings) !== what(settings);
+      const moved = settings.enabled && target !== undefined && current?.target !== target;
+      const renew = !current || current.stage === 'paused' || what(current.settings) !== what(settings) || moved;
+      swapped = current !== undefined && (moved || current.settings.source !== settings.source);
       const reschedule = renew || !current.settings.enabled || current.settings.weekday !== settings.weekday || current.settings.time !== settings.time;
       const { run, retry: _retry, pausedReason: _reason, pending, ...rest } = current ?? { version: 1 as const, scope, stage: 'preview' as const, armedAt: at, generation: 0, revision: 0 } as FollowupPatrol;
       return { ...rest, scope, settings, revision: expectedRevision + 1, generation: rest.generation + (renew ? 1 : 0), stage: renew ? 'preview' : rest.stage,
+        ...(settings.enabled ? { target } : {}),
+        // 旧汇总上的按钮已经失效，内容没变也要重新发一张。
+        ...(renew ? { groupPrint: undefined } : {}),
         armedAt: reschedule ? at : rest.armedAt,
         ...(!settings.enabled ? {} : renew ? { pending: { kind: 'preview' as const, id: at } } : pending ? { pending } : {}),
         // 关掉再打开、或中途改设置时，没发完的那次不接着发。
         ...(!renew && run && settings.enabled ? { run } : {}) };
     });
+    if (swapped) await this.store.forgetTracks(scope);
     if (settings.enabled) this.detach(this.runScope(scope));
     return this.view(scope);
+  }
+
+  /** 来源现在读写的是哪份数据；来源不可用或配置有误时没有。 */
+  private targetOf(patrol: FollowupPatrol) { try { return this.options.sources.resolve(patrol.settings.source, patrol.scope).target; } catch { return undefined; } }
+  /** 管理员在插件绑定里换了表：和改巡检设置一样回到预览，旧卡失效，旧表的提醒记录不带过来。 */
+  private async retarget(patrol: FollowupPatrol): Promise<FollowupPatrol | undefined> {
+    const target = this.targetOf(patrol), id = this.iso();
+    if (target === undefined || target === patrol.target) return patrol;
+    const next = await this.store.changePatrol(patrol.scope, current => {
+      if (!current || current.generation !== patrol.generation || current.revision !== patrol.revision) return undefined;
+      const { run: _run, retry: _retry, groupPrint: _print, ...rest } = current;
+      return { ...rest, target, generation: current.generation + 1, stage: 'preview', pending: { kind: 'preview', id } };
+    });
+    await this.store.forgetTracks(patrol.scope);
+    return next;
   }
 
   /** 重新发一次预览。已经开始的巡检不退回预览。 */
@@ -135,7 +162,7 @@ export class FollowupPatrols {
       if (!current?.settings.enabled) throw new RuntimeError('FOLLOWUP_NOT_ENABLED', '本群没有开启待办巡检。', 409);
       if (current.stage === 'live') throw new RuntimeError('FOLLOWUP_ALREADY_LIVE', '巡检已经开始发到群里，不需要再预览。改来源、负责人或检查项后会自动重新预览。', 409);
       const { run: _run, retry: _retry, pausedReason: _reason, ...rest } = current;
-      return { ...rest, stage: 'preview', generation: current.generation + (current.stage === 'paused' ? 1 : 0), pending: { kind: 'preview', id } };
+      return { ...rest, stage: 'preview', ...(current.stage === 'paused' ? { generation: current.generation + 1, groupPrint: undefined } : {}), pending: { kind: 'preview', id } };
     });
     if (next) this.detach(this.runScope(scope));
     return this.view(scope);
@@ -148,15 +175,19 @@ export class FollowupPatrols {
     if (now - this.prunedAt > day) { this.prunedAt = now; for (const appId of apps) await this.store.prune(appId, this.iso(now - cardRetention)); }
     for (const appId of apps) {
       if (!this.recovered.has(appId)) { this.recovered.add(appId); await this.recover(appId); }
+      for (const [id, owner] of [...this.closing]) if (owner === appId) await this.resumeClosing(appId, id).catch(error => this.options.log.warn({ error, cardId: id }, '话题收尾卡没能接着发'));
       for (const patrol of await this.store.patrols(appId)) {
         await this.runScope(patrol.scope).catch(error => this.options.log.warn({ error, scope: patrol.scope }, '待办巡检运行失败'));
       }
     }
   }
-  /** 上次停服时还在写入的条目不重做：标成结果未知，请人去原系统核对。 */
+  /** 上次停服时还在写入的条目不重做：标成结果未知，请人去原系统核对。没确认送达的收尾卡接着发。 */
   private async recover(appId: string) {
-    for (const card of await this.store.cards(appId)) for (const entry of card.entries) {
-      if (entry.state === 'writing' && !this.writing.has(`${card.id} ${entry.id}`)) await this.settle(card, entry.id, { state: 'unknown', note: '服务中途重启，写入结果未知。请先到原系统核对，不要重复操作。' });
+    for (const card of await this.store.cards(appId)) {
+      if (card.kind === 'closing' && (card.status === 'pending' || card.status === 'sending')) this.closing.set(card.id, appId);
+      for (const entry of card.entries) {
+        if (entry.state === 'writing' && !this.writing.has(`${card.id} ${entry.id}`)) await this.settle(card, entry.id, { state: 'unknown', note: '服务中途重启，写入结果未知。请先到原系统核对，不要重复操作。' });
+      }
     }
   }
   runScope(scope: CollaborationScope): Promise<void> { return serialByKey(this.runs, scopeKey(scope), () => this.run(scope)); }
@@ -175,7 +206,9 @@ export class FollowupPatrols {
   }
 
   private async run(scope: CollaborationScope): Promise<void> {
-    const patrol = await this.store.patrol(scope), now = this.now();
+    const saved = await this.store.patrol(scope), now = this.now();
+    if (!saved?.settings.enabled || saved.stage === 'paused') return;
+    const patrol = await this.retarget(saved);
     if (!patrol?.settings.enabled || patrol.stage === 'paused') return;
     const at = scheduledAt(patrol.settings, now), period = this.iso(at);
     const scheduled = at >= Date.parse(patrol.armedAt) && now - at < catchUp && patrol.period !== period;
@@ -193,7 +226,9 @@ export class FollowupPatrols {
       source = this.options.sources.resolve(patrol.settings.source, scope);
       data = await source.read(now, { signalDays: patrol.settings.signalWindowDays, closedDays });
     } catch (error) { return this.failed(patrol, scheduled ? period : undefined, messageOf(error)); }
-    const links = await this.store.links(scope);
+    // 读的途中换了表：这份数据可能来自新表，下次轮询先重新预览。
+    if (this.targetOf(patrol) !== patrol.target) return this.note(scope, 'running', '待办来源的配置刚刚改过，稍后重新核对。');
+    const links = await this.store.links(scope, patrol.target);
     for (const [signalKey, itemId] of links) {
       const item = data.items.find(candidate => candidate.id === itemId);
       if (item && !item.signalKeys?.includes(signalKey)) item.signalKeys = [...item.signalKeys ?? [], signalKey];
@@ -225,8 +260,8 @@ export class FollowupPatrols {
       }
       run.group = plan.group;
     }
-    const saved = await this.store.changePatrol(scope, current => current?.generation === patrol.generation && current.settings.enabled ? { ...current, run, lastRun: { at: this.iso(), outcome: 'running', message: '正在发送。' } } : undefined);
-    if (saved?.run?.id === run.id) await this.deliver(scope, saved);
+    const planned = await this.store.changePatrol(scope, current => current?.generation === patrol.generation && current.settings.enabled ? { ...current, run, lastRun: { at: this.iso(), outcome: 'running', message: '正在发送。' } } : undefined);
+    if (planned?.run?.id === run.id) await this.deliver(scope, planned);
   }
 
   private async pause(patrol: FollowupPatrol, message: string) {
@@ -253,17 +288,21 @@ export class FollowupPatrols {
       .catch(error => this.options.log.warn({ error, scope }, '待办巡检失败说明没能私信给负责人'));
   }
 
-  private ownerOf(settings: FollowupPatrolSettings, owner: FollowupPerson | undefined): string | undefined {
-    if (!owner) return undefined;
-    const mapped = [owner.id, owner.name].find(key => key !== undefined && Object.hasOwn(settings.owners, key));
-    return mapped ? settings.owners[mapped] : /^ou_[A-Za-z0-9_-]+$/.test(owner.openId ?? '') ? owner.openId : undefined;
+  /** 来源给出了账号就以它为准；没有时才看人员对应，先按编号、再按名字（可能重名）。编号对应的和来源给出的不是同一个人时，两个都不用。 */
+  private ownerOf(settings: FollowupPatrolSettings, owner: FollowupPerson | undefined): { openId?: string; conflict?: boolean } {
+    if (!owner) return {};
+    const mapped = (key: string | undefined) => key !== undefined && Object.hasOwn(settings.owners, key) ? settings.owners[key] : undefined;
+    const known = /^ou_[A-Za-z0-9_-]+$/.test(owner.openId ?? '') ? owner.openId : undefined, byId = mapped(owner.id);
+    if (known && byId && known !== byId) return { conflict: true };
+    const openId = known ?? byId ?? mapped(owner.name);
+    return openId ? { openId } : {};
   }
   /** 天数每天都在变，不算变化；只看有哪些事、为什么提醒。 */
   private print(finding: FollowupFinding) { return [finding.key, finding.kind, finding.staleForDays !== undefined, finding.overdueDays !== undefined, finding.missing]; }
 
   private async plan(patrol: FollowupPatrol, source: FollowupSource, data: FollowupSourceData, findings: FollowupFinding[]) {
     const { scope, settings } = patrol, now = this.now(), tracks = await this.store.tracks(scope);
-    const owned = new Map(findings.flatMap(finding => { const openId = finding.kind === 'signal' ? undefined : this.ownerOf(settings, finding.item?.owner); return openId ? [[finding, openId] as const] : []; }));
+    const owned = new Map(findings.flatMap(finding => { const { openId } = finding.kind === 'signal' ? {} : this.ownerOf(settings, finding.item?.owner); return openId ? [[finding, openId] as const] : []; }));
     const people = [...new Set(owned.values())];
     const members = new Map(await mapLimit(people, 4, async openId => [openId, await this.channel.authorized(scope, openId)] as const));
     const directs = new Map<string, { openId: string; name?: string; findings: FollowupFinding[]; more: number; since: number }>();
@@ -276,7 +315,7 @@ export class FollowupPatrols {
       const listed = (note: string): FollowupListed => ({ key: finding.key, title: finding.title, ...(finding.url ? { url: finding.url } : {}), ...(owner ? { owner } : {}), note });
       if (!openId) {
         // 有负责人但对不上飞书账号时，不能让别人在群里直接认领走。
-        if (finding.item?.owner) undelivered.push(listed('没有对应到飞书账号'));
+        if (finding.item?.owner) undelivered.push(listed(this.ownerOf(settings, finding.item.owner).conflict ? '人员对应和来源给出的飞书账号不是同一个人，请管理员核对' : '没有对应到飞书账号'));
         else entries.push(finding);
         continue;
       }
@@ -324,8 +363,8 @@ export class FollowupPatrols {
       ...(item ? { itemId: item.id, version: itemVersion(item), ...(item.dueDate ? { dueDate: item.dueDate } : {}) } : {}), ...(signal ? { signalKey: signal.key } : {}),
       ...(finding.kind === 'signal' ? { description: [`由待办巡检建议立项：${reasons.join('')}`, ...(finding.url ? [`来源：${finding.url}`] : [])].join('\n') } : {}) };
   }
-  private card(patrol: FollowupPatrol, kind: FollowupCard['kind'], key: unknown, fields: Pick<FollowupCard, 'to' | 'title' | 'lead' | 'entries' | 'tail' | 'writable'> & Partial<Pick<FollowupCard, 'priorities'>>): FollowupCard {
-    return { version: 1, id: jsonSha256(['followup', patrol.scope, patrol.generation, kind, key]).slice(0, 40), scope: patrol.scope, generation: patrol.generation, kind, status: 'pending', createdAt: this.iso(), ...fields };
+  private card(patrol: FollowupPatrol, kind: FollowupCard['kind'], key: unknown, fields: Pick<FollowupCard, 'to' | 'title' | 'lead' | 'entries' | 'tail' | 'writable'> & Partial<Pick<FollowupCard, 'priorities' | 'asked'>>): FollowupCard {
+    return { version: 1, id: jsonSha256(['followup', patrol.scope, patrol.generation, kind, key]).slice(0, 40), scope: patrol.scope, generation: patrol.generation, ...(patrol.target ? { target: patrol.target } : {}), kind, status: 'pending', createdAt: this.iso(), ...fields };
   }
   private directCard(patrol: FollowupPatrol, source: FollowupSource, data: FollowupSourceData, direct: { openId: string; findings: FollowupFinding[]; more: number }, run: string) {
     return this.card(patrol, 'direct', [run, direct.openId], { to: { openId: direct.openId }, title: `你有 ${direct.findings.length + direct.more} 条待办需要确认`, writable: source.option.writable, ...(data.priorities ? { priorities: data.priorities } : {}),
@@ -361,10 +400,10 @@ export class FollowupPatrols {
     const cards: FollowupCard[] = [];
     for (const id of [...run.preview ? [run.preview.card] : [], ...run.directs]) {
       if (!await live()) return;
-      const card = await this.sendCard(scope.appId, id);
+      const card = await this.held(scope.appId, id) ?? await this.sendCard(scope.appId, id);
       if (card) cards.push(card);
     }
-    if (cards.some(card => card.status === 'sending')) return this.note(scope, 'running', '有消息没有确认是否送达，稍后核对后继续。');
+    if (cards.some(card => card.status === 'pending' || card.status === 'sending')) return this.note(scope, 'running', '有私信还没发出，或没有确认是否送达，稍后核对后继续。');
     const failed = cards.filter(card => card.status !== 'sent');
     if (run.preview) {
       const message = failed.length ? `预览没能私信给负责人：${failed[0]!.error ?? '飞书没有确认收到。'}` : '预览已私信给负责人，等本人点「开始发到群里」。';
@@ -389,6 +428,19 @@ export class FollowupPatrols {
       else { outcome = 'failed'; message = `${told}；汇总没能发到群里：${sent?.error ?? '飞书没有确认收到。'}`; }
     }
     await this.finish(scope, run.generation, run.period, outcome, message, extra);
+  }
+
+  /**
+   * 计划定下之后可能过了很久才发，每张私信发出前再核对收件人。
+   * 已经不在群里的取消；暂时查不到的留着下次再发，一天都查不到就放弃，不拖住整次汇总。可以发时返回 undefined。
+   */
+  private async held(appId: string, id: string): Promise<FollowupCard | undefined> {
+    const card = await this.store.card(appId, id);
+    if (card?.kind !== 'direct' || !('openId' in card.to) || card.status !== 'pending' && card.status !== 'sending') return undefined;
+    let allowed: boolean;
+    try { allowed = await this.channel.authorized(card.scope, card.to.openId); }
+    catch { if (this.now() - Date.parse(card.createdAt) < day) return card; allowed = false; }
+    return allowed ? undefined : this.store.changeCard(appId, id, current => ({ ...current, status: current.status === 'sending' ? 'unknown' : 'failed', error: '收件人已不在本群，或不能使用机器人。' }));
   }
 
   /** 发一张卡。结果不明时只在飞书去重有效的时间内用同一编号重发，之后记为未知，不再发第二张。 */
@@ -433,12 +485,21 @@ export class FollowupPatrols {
     if ('openId' in card.to && card.to.openId !== operatorOpenId) return { type: 'warning', content: '这张卡片只有收到它的人能操作。' };
     const patrol = await this.store.patrol(card.scope);
     if (!patrol || patrol.generation !== card.generation || !patrol.settings.enabled || patrol.stage === 'paused') return { type: 'warning', content: '这个巡检已停用或改过设置，这张卡片不再有效，请以最新的为准。' };
+    // 来源不可用时留给后面的写入去说明原因。
+    const target = this.targetOf(patrol);
+    if (target !== undefined && target !== card.target) {
+      this.detach(this.runScope(card.scope));
+      return { type: 'warning', content: '待办来源的配置改过，这张卡片不再有效。机器人会重新把预览发给巡检负责人。' };
+    }
     const place = 'chatId' in card.to ? { appId, chatId: card.to.chatId } : card.scope;
     let allowed: boolean;
     try { allowed = await this.channel.authorized(place, operatorOpenId); }
     catch { return { type: 'warning', content: '暂时无法确认你的权限，请稍后重试。' }; }
     if (!allowed) return { type: 'warning', content: '你现在不能在这个群里使用机器人，没有执行。' };
-    if (place.chatId !== card.scope.chatId && !await this.bothInternal(place, card.scope)) return { type: 'warning', content: '外部群的后续不能记到别的群的来源里，没有执行。' };
+    if (place.chatId !== card.scope.chatId) {
+      if (await this.store.patrol(place)) return { type: 'warning', content: '这个群现在有自己的待办巡检，后续不再记到别的群的来源里，没有执行。' };
+      if (!await this.bothInternal(place, card.scope)) return { type: 'warning', content: '外部群的后续不能记到别的群的来源里，没有执行。' };
+    }
     // 发送结果曾经不明，但对方已经点到了，说明已经送达。
     if (!card.messageId) card = (await this.store.changeCard(appId, card.id, current => ({ ...current, status: 'sent', messageId: context.messageId! })))!;
     if (action === 'start') return card.kind === 'preview' ? this.start(patrol, card) : { type: 'error', content: '无法识别这个操作。' };
@@ -449,6 +510,11 @@ export class FollowupPatrols {
     if (entry.state === 'writing') return { type: 'info', content: '正在写入，请稍等。' };
     if (entry.state !== 'open') return { type: 'info', content: entry.note ?? '这条已经处理过了。' };
     if (action === 'mute') {
+      const track = (await this.store.tracks(card.scope)).get(entry.key);
+      if (entry.version && track?.version && track.version !== entry.version) {
+        await this.settle(card, entry.id, { state: 'gone', note: '这条待办后来有改动，请以最新的提醒为准。' });
+        return { type: 'info', content: '这条待办后来有改动，请以最新的提醒为准。' };
+      }
       await this.store.setTrack(card.scope, { key: entry.key, ...(entry.url ? { url: entry.url } : {}), ...(entry.version ? { version: entry.version } : {}), unanswered: 0, muted: true });
       await this.settle(card, entry.id, { state: 'muted', note: entry.version ? '不再提醒。这条待办有改动后会恢复。' : '不再提醒。' });
       return { type: 'success', content: '好的，这条不再提醒。' };
@@ -510,21 +576,38 @@ export class FollowupPatrols {
     }));
   }
 
-  private async write(patrol: FollowupPatrol, card: FollowupCard, entry: FollowupEntry, input: { action: FollowupAction; dueDate?: string; priority?: string }, openId: string): Promise<FollowupToast> {
+  private write(patrol: FollowupPatrol, card: FollowupCard, entry: FollowupEntry, input: { action: FollowupAction; dueDate?: string; priority?: string }, openId: string): Promise<FollowupToast> {
+    const { source } = patrol.settings;
+    return serialByKey(this.changes, JSON.stringify([source === localFollowupSource ? scopeKey(patrol.scope) : source, entry.itemId ?? null]), () => this.apply(patrol, card, entry, input, openId));
+  }
+  private async apply(patrol: FollowupPatrol, card: FollowupCard, entry: FollowupEntry, input: { action: FollowupAction; dueDate?: string; priority?: string }, openId: string): Promise<FollowupToast> {
     const { scope, settings } = patrol, now = this.now(), { action } = input;
+    const chatId = 'chatId' in card.to ? card.to.chatId : scope.chatId;
+    // 别的群替这份来源记后续时，那个群的人不一定能看这份待办：有没有同样的、链接是什么都不说。
+    const foreign = chatId !== scope.chatId;
     const back = async (note: string, patch: Partial<FollowupEntry> = {}): Promise<FollowupToast> => { await this.settle(card, entry.id, { state: 'open', note, ...patch }); return { type: 'warning', content: note }; };
-    let source: FollowupSource, current: FollowupItem | undefined;
+    let source: FollowupSource, current: FollowupItem | undefined, existing: FollowupItem | undefined;
     try {
       source = this.options.sources.resolve(settings.source, scope);
+      if (source.target !== card.target) return back('待办来源的配置刚刚改过，没有写入。');
       if (entry.itemId) {
         current = await source.get(entry.itemId, now);
         if (!current) { await this.settle(card, entry.id, { state: 'gone', note: '这条待办已经不在了，没有写入。' }); return { type: 'warning', content: '这条待办已经不在了，没有写入。' }; }
+        if ('openId' in card.to) {
+          const { openId: owner } = this.ownerOf(settings, current.owner);
+          if (current.owner && !owner) return back('暂时对不上这条待办现在的负责人，没有写入。请稍后重试，或到原系统处理。');
+          if (owner !== card.to.openId) {
+            await this.settle(card, entry.id, { state: 'gone', note: '这条待办已经不由你负责，没有写入。' });
+            return { type: 'warning', content: '这条待办已经不由你负责，没有写入。' };
+          }
+        }
         if (itemVersion(current) !== entry.version) return this.refresh(settings, card, entry, current);
       } else {
-        const { items } = await source.read(now, { signalDays: settings.signalWindowDays, closedDays });
-        const existing = items.find(item => item.status === 'open' && (entry.signalKey && item.signalKeys?.includes(entry.signalKey) || normalized(item.title) === normalized(entry.title)));
-        if (existing) {
-          if (entry.signalKey) await this.store.link(scope, entry.signalKey, existing.id);
+        const { items, complete } = await source.read(now, { signalDays: settings.signalWindowDays, closedDays });
+        existing = items.find(item => item.status === 'open' && (entry.signalKey && item.signalKeys?.includes(entry.signalKey) || normalized(item.title) === normalized(entry.title)));
+        if (!complete && (foreign || !existing)) return back('这次没有读全来源里的待办，不能确认有没有同样的一条，没有新增。请到原系统里确认，需要时直接在那里添加。');
+        if (existing && !foreign) {
+          if (entry.signalKey) await this.store.link(scope, entry.signalKey, existing.id, card.target);
           await this.settle(card, entry.id, { state: 'done', note: '已经有一条同样的待办，没有重复新增。', ...(existing.url ? { url: existing.url } : {}) });
           return { type: 'info', content: '已经有一条同样的待办，没有重复新增。' };
         }
@@ -538,29 +621,35 @@ export class FollowupPatrols {
     let result: FollowupWriteResult;
     try {
       result = await source.write(change, { operator: { appId: scope.appId, openId, ...(name ? { name } : {}) }, reference: `followup_${card.id}_${entry.id}`,
-        origin: 'chatId' in card.to ? { chatId: card.to.chatId, chatType: 'group' } : { chatId: scope.chatId, chatType: 'group' },
+        origin: { chatId, chatType: 'group' },
         assertCurrent: async () => {
           const latest = await this.store.patrol(scope);
           if (!latest?.settings.enabled || latest.stage !== 'live' || latest.generation !== patrol.generation) throw new RuntimeError('FOLLOWUP_CHANGED', '巡检刚刚停用或改过设置，没有写入。', 409);
+          if (this.targetOf(latest) !== card.target) throw new RuntimeError('FOLLOWUP_CHANGED', '待办来源的配置刚刚改过，没有写入。', 409);
+          // 走到这里说明身份和权限都已核对；已经有同样的一条，就停在执行之前。
+          if (existing) throw new RuntimeError('FOLLOWUP_DUPLICATE', '已经有一条同样的待办。', 409);
         } });
     } catch (error) {
-      if (error instanceof FollowupUnknownResult || error instanceof RuntimeError && error.code === 'CREDENTIAL_COMMAND_STOPPED') {
-        await this.settle(card, entry.id, { state: 'unknown', note: '写入结果未知，请先到原系统核对，不要重复操作。' });
-        return { type: 'error', content: '写入结果未知，请先到原系统核对，不要重复操作。' };
+      if (existing && error instanceof RuntimeError && error.code === 'FOLLOWUP_DUPLICATE') result = {};
+      else if (error instanceof FollowupUnknownResult || error instanceof RuntimeError && error.code === 'CREDENTIAL_COMMAND_STOPPED') {
+        const note = error instanceof FollowupUnknownResult ? error.message : unknownResult;
+        await this.settle(card, entry.id, { state: 'unknown', note });
+        return { type: 'error', content: note };
       }
       // 能说清原因的都是确定没有写成；其余由调用方按未知处理。
-      if (error instanceof RuntimeError) return back(error.message);
-      throw error;
+      else if (error instanceof RuntimeError) return back(error.message);
+      else throw error;
     }
     const linked = result.id ?? entry.itemId;
-    if (entry.signalKey && linked) await this.store.link(scope, entry.signalKey, linked);
+    if (entry.signalKey && linked) await this.store.link(scope, entry.signalKey, linked, card.target);
     // 新增成功却拿不到编号：没法对应回这类信号，先不再提醒，免得重复立项。
     if (entry.kind === 'signal' && !linked) await this.store.setTrack(scope, { key: entry.key, unanswered: 0, muted: true });
     else await this.store.removeTrack(scope, entry.key);
     const done = { keep: '已更新', done: '已标记完成', drop: '已标记不做', claim: entry.kind === 'signal' ? '已立项' : '已认领', reopen: '已重新打开', record: '已记下' }[action as 'keep' | 'done' | 'drop' | 'claim' | 'reopen' | 'record'];
-    const text = `${done}${change.dueDate ? `，预计 ${change.dueDate} 完成` : ''}（${plainText(who, 40)}）。`;
-    await this.settle(card, entry.id, { state: 'done', note: text, ...(result.url ? { url: result.url } : {}) });
-    return { type: 'success', content: text };
+    const warning = foreign ? '' : result.warning ?? '';
+    const text = `${foreign ? '已提交' : done}${change.dueDate ? `，预计 ${change.dueDate} 完成` : ''}（${plainText(who, 40)}）。${warning}`;
+    await this.settle(card, entry.id, { state: 'done', note: text, ...(result.url && !foreign ? { url: result.url } : {}) });
+    return { type: warning ? 'warning' : 'success', content: text };
   }
 
   /** 发卡之后别人改过：不写，把这条换成最新情况；已经没问题了就直接收掉。 */
@@ -601,26 +690,48 @@ export class FollowupPatrols {
   // ---- 话题收尾 ----
 
   private async bothInternal(...scopes: CollaborationScope[]) { return (await Promise.all(scopes.map(scope => this.channel.internal(scope).catch(() => false)))).every(Boolean); }
-  /** 收尾候选记到哪个巡检：本群自己的优先，否则用这个机器人唯一一个已开始的；跨群时两边都要确认是内部群。 */
+  /** 收尾候选记到哪个巡检：本群有自己的就只看它，没开始或没开这一项就不记；本群没有时用这个机器人唯一一个已开始的，两边都要确认是内部群。 */
   private async closingPatrol(scope: CollaborationScope): Promise<FollowupPatrol | undefined> {
-    const live = (await this.store.patrols(scope.appId)).filter(patrol => patrol.settings.enabled && patrol.stage === 'live' && patrol.settings.checks.includes('closing'));
-    const own = live.find(patrol => patrol.scope.chatId === scope.chatId);
-    if (own || live.length !== 1) return own;
+    const patrols = await this.store.patrols(scope.appId), own = patrols.find(patrol => patrol.scope.chatId === scope.chatId);
+    const live = (own ? [own] : patrols).filter(patrol => patrol.settings.enabled && patrol.stage === 'live' && patrol.settings.checks.includes('closing'));
+    if (own || live.length !== 1) return own && live[0];
     return await this.bothInternal(scope, live[0]!.scope) ? live[0] : undefined;
   }
   async canPropose(scope: CollaborationScope) { return Boolean(await this.closingPatrol(scope)); }
 
+  /** 发收尾卡。没确认送达的记下来，轮询时用同一编号接着发；最终没送达就撤销「已经问过」，以后还能再问。 */
+  private async sendClosing(appId: string, id: string): Promise<FollowupCard | undefined> {
+    const card = await this.sendCard(appId, id);
+    if (card?.status === 'sending') this.closing.set(id, appId); else this.closing.delete(id);
+    if (card?.status === 'failed' || card?.status === 'unknown') for (const asked of card.asked ?? []) await this.store.unask(card.scope, asked);
+    return card;
+  }
+  /** 上次没发完的收尾卡：巡检还在、话题没静音才接着发；条件一时不满足就等下次，隔了太久就不再问。 */
+  private async resumeClosing(appId: string, id: string): Promise<void> {
+    const card = await this.store.card(appId, id);
+    if (!card || !('chatId' in card.to)) { this.closing.delete(id); return; }
+    const { to, scope } = card, place = { appId, chatId: to.chatId }, foreign = place.chatId !== scope.chatId, patrol = await this.store.patrol(scope), now = this.now();
+    const valid = patrol?.settings.enabled && patrol.stage === 'live' && patrol.generation === card.generation && this.targetOf(patrol) === card.target
+      && now - Date.parse(card.createdAt) < catchUp && !(foreign && await this.store.patrol(place)) && !(to.replyTo && await this.channel.topicMuted(place, to.replyTo));
+    if (!valid) await this.store.changeCard(appId, id, current => current.status === 'pending' || current.status === 'sending' ? { ...current, status: current.status === 'sending' ? 'unknown' : 'failed', error: '没能及时发出，已经不适合再问。' } : undefined);
+    else if (await this.channel.quietUntil(appId, now) !== undefined || (await this.channel.gate(scope, patrol.settings.responsible.openId)).state !== 'ok' || foreign && !await this.bothInternal(place, scope)) return;
+    await this.sendClosing(appId, id);
+  }
+
   /** Agent 提交候选：发一张卡让人决定记不记；同一话题里同一件事只问一次。 */
-  async propose(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string; /** 所在话题的根消息或话题 ID，用来查静音。 */ topic?: string }) {
+  propose(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string; /** 所在话题的根消息或话题 ID，用来查静音。 */ topic?: string }) {
+    return serialByKey(this.proposals, `${scope.appId} ${origin.sessionId}`, () => this.ask(scope, items, origin));
+  }
+  private async ask(scope: CollaborationScope, items: FollowupCandidate[], origin: { sessionId: string; taskId: string; replyTo?: string; topic?: string }) {
     const patrol = await this.closingPatrol(scope);
-    if (!patrol) throw new RuntimeError('FOLLOWUP_CLOSING_UNAVAILABLE', '这个群没有开始运行的待办巡检，或机器人有多个巡检、不知道该记到哪一个。没有记录，请在回复里列出这些后续事项。', 409);
+    if (!patrol) throw new RuntimeError('FOLLOWUP_CLOSING_UNAVAILABLE', '这个群的待办巡检没有开始、没有开启话题收尾，或机器人在别的群有多个巡检、不知道该记到哪一个。没有记录，请在回复里列出这些后续事项。', 409);
     const source = this.options.sources.resolve(patrol.settings.source, patrol.scope);
     if (!source.option.writable) throw new RuntimeError('FOLLOWUP_READ_ONLY', `「${source.option.name}」没有开放写入，没有记录。请在回复里列出这些后续事项。`, 409);
     if (items.some(item => item.dueDate && !isDate(item.dueDate))) throw invalid('日期不存在。');
     if (origin.topic && await this.channel.topicMuted(scope, origin.topic)) throw new RuntimeError('FOLLOWUP_TOPIC_MUTED', '本话题已被静音，没有发确认卡，也没有记录。请在回复里列出这些后续事项。', 409);
     const asked = items.map(item => ({ item, id: jsonSha256([scope.chatId, origin.sessionId, normalized(item.title)]).slice(0, 40) }));
     const fresh: typeof asked = [];
-    for (const candidate of asked) if (await this.store.ask(scope, candidate.id, this.iso())) fresh.push(candidate);
+    for (const candidate of asked) if (!fresh.some(item => item.id === candidate.id) && !await this.store.asked(scope, candidate.id)) fresh.push(candidate);
     if (!fresh.length) return { pendingConfirmation: true, message: '这些事项在本话题里已经问过了，没有再发卡。' };
     const entries = await mapLimit(fresh, 4, async ({ item }, index): Promise<FollowupEntry> => {
       const member = item.ownerOpenId ? await this.channel.authorized(scope, item.ownerOpenId).catch(() => false) : false;
@@ -629,13 +740,16 @@ export class FollowupPatrols {
         ...(member ? { owner: { openId: item.ownerOpenId!, ...(name ? { name } : {}) } } : {}),
         reasons: [...item.detail ? [plainText(item.detail, 300)] : [], `负责人：${member ? plainText(name ?? '已指定', 40) : '点「记下」的人'}${item.dueDate ? `；预计完成日：${item.dueDate}` : ''}`] };
     });
-    const card = await this.store.addCard(this.card(patrol, 'closing', [scope.chatId, origin.taskId, fresh.map(item => item.id)], { to: { chatId: scope.chatId, ...(origin.replyTo ? { replyTo: origin.replyTo } : {}) }, title: '这些后续要不要记下来',
-      writable: true, entries, lead: [`讨论里提到了下面这些后续，还没有记录。点「记下」会直接写进「${source.option.name}」。`], tail: [] }));
-    const sent = await this.sendCard(scope.appId, card.id);
-    if (sent?.status === 'failed') {
-      for (const { id } of fresh) await this.store.unask(scope, id);
-      throw new RuntimeError('FOLLOWUP_CARD_FAILED', '确认卡没有发出去，没有记录。请在回复里列出这些后续事项。', 502);
-    }
+    // 写进别的群的来源时写明是哪个群，免得点的人以为记在本群。
+    const foreign = scope.chatId !== patrol.scope.chatId, name = source.option.id === localFollowupSource && foreign ? '跟进事项' : source.option.name;
+    const where = foreign ? `「${plainText(await this.channel.chatName(patrol.scope).catch(() => undefined) ?? '另一个群', 60)}」群的「${name}」` : `「${name}」`;
+    const at = this.iso(), draft = this.card(patrol, 'closing', [scope.chatId, origin.taskId, fresh.map(item => item.id), at], { asked: fresh.map(item => item.id), to: { chatId: scope.chatId, ...(origin.replyTo ? { replyTo: origin.replyTo } : {}) }, title: '这些后续要不要记下来',
+      writable: true, entries, lead: [`讨论里提到了下面这些后续，还没有记录。点「记下」会直接写进${where}。`], tail: [] });
+    // 先记下由哪张卡来问，再存卡：中途退出时，要么卡还在、重启后接着发，要么卡没存下来、不算问过。
+    for (const id of draft.asked!) await this.store.ask(scope, id, at, draft.id);
+    const sent = await this.sendClosing(scope.appId, (await this.store.addCard(draft)).id);
+    if (sent?.status === 'failed') throw new RuntimeError('FOLLOWUP_CARD_FAILED', '确认卡没有发出去，没有记录。请在回复里列出这些后续事项。', 502);
+    if (sent?.status !== 'sent') return { pendingConfirmation: true, asked: fresh.length, message: '确认卡还没有确认送达，机器人稍后会自动核对。不要说已经记录，也不要再提交。' };
     return { pendingConfirmation: true, asked: fresh.length, message: '已发卡片，由群里的人决定记不记。不要说已经记录，也不要再追问。' };
   }
 }

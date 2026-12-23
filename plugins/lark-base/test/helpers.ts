@@ -31,7 +31,7 @@ export const records = () => ({
   recBlank: { fldStatus: ['待处理'], fldUpdated: ago(1) }
 });
 
-export interface State { version?: string; pageSize?: number; ignore?: string[]; faults?: Record<string, unknown[]>; apps: Record<string, Record<string, unknown>>; people: typeof people; tables: Record<string, { fields: Array<Record<string, unknown>>; records: Record<string, Record<string, unknown>> }> }
+export interface State { version?: string; pageSize?: number; ignore?: string[]; editAfterGet?: { app: string; record: string; fields: Record<string, unknown> }; faults?: Record<string, unknown[]>; apps: Record<string, Record<string, unknown>>; people: typeof people; tables: Record<string, { fields: Array<Record<string, unknown>>; records: Record<string, Record<string, unknown>> }> }
 
 /** 一个装着假 lark-cli 的目录：bot 应用对表只读，owner 应用可写，两边的 open_id 不同。 */
 export async function fakeLark(patch: Partial<State> = {}) {

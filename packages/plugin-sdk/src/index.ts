@@ -387,6 +387,11 @@ export interface FollowupProvider {
   get(input: FollowupCallContext & { id: string }): Promise<FollowupItem | undefined>;
   /** 可选：since 以来反复出现的信号。 */
   signals?(input: FollowupCallContext & { since: string }): Promise<{ signals: FollowupSignal[] }>;
+  /**
+   * 可选：由绑定里填写的配置（没填的项不补默认值）算出读写的是哪份数据、怎么读。结果变了，宿主就让已发的卡片失效并重新预览。
+   * 只影响展示或程序位置的配置不要算进去。不实现时，配置有任何改动都算变了。
+   */
+  target?(config: Readonly<Record<string, unknown>>): string;
   /** 可选：没有时只提醒，不提供写入按钮。 */
   write?: {
     /** 同一个插件里声明了 operations 的凭据提供方 id；它的 resolveCommand 要能解析下面给出的命令。 */
@@ -395,6 +400,8 @@ export interface FollowupProvider {
     command(change: FollowupChange, binding: PluginBindingContext): string[];
     /** 从新增命令的标准输出里取出新待办的编号。 */
     created(output: string): { id: string; url?: string } | undefined;
+    /** 可选：从命令结果里取出要给点按钮的人看的一句话：没写成的原因，或写成了但哪些内容没写上。不要带凭据。 */
+    notice?(result: { exitCode: number; stdout: string; stderr: string }): string | undefined;
     /** 外部系统有专门的「提出人」字段、且 command 会填写时给 true；否则宿主把提出人写进说明文字。 */
     recordsRequester?: boolean;
   };

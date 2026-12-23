@@ -381,12 +381,14 @@ The [todo patrol](lark.md#followup-patrol) can read todos from an external syste
 | `list` | Yes | All open todos and the recently closed ones, and whether the list is complete |
 | `get` | Yes | Reads one todo again before a write; `undefined` when it no longer exists |
 | `signals` | No | Recently recurring signals: count, number of days, last time |
-| `write` | No | Turns one addition or change into a command; without it the patrol only reminds |
+| `target` | No | Derives from the binding configuration which data is read and written. When the result changes, the patrol returns to preview and old cards stop working; without it, any configuration change counts |
+| `write` | No | Turns one addition or change into a command; without it the patrol only reminds. The optional `notice` takes one sentence for the person who clicked from the command result: why nothing was written, or what was left out |
 
 - **Throw when a read fails and return `complete: false` when it is partial.** An empty list means there are no todos. One read may take up to 30 seconds. Error content is hidden from users by default; for problems an administrator must fix, set `userMessage` on the thrown error and it appears in the patrol status. Keep credentials out of it.
 - **Leave out fields you do not know.** If any item has a malformed time, date, status or priority, the host drops the whole read instead of reminding people from bad data.
 - **There is no separate write channel.** `write.credentialProvider` names a [credential provider](#credential-providers) of the same plugin that declares `operations`. Its `resolveCommand` parses the command from `write.command`, and the host runs it with the identity the administrator chose and records it. Only operations of kind `write` run; deletes and schema changes are always refused.
 - **Pass `expectedVersion` on** if the system supports conditional writes, so two people editing at once cannot overwrite each other.
+- **Exit with a failure when a claim cannot fill in the owner.** Succeeding with only a note would make the card say the todo was claimed.
 
 The [team-todos example](../../examples/plugins/team-todos/README.md) uses a local JSON file as the todo system. Try it as is or adapt it:
 
@@ -418,7 +420,7 @@ The binding form on the Web plugins page accepts the same settings; separate mul
 
 - Additions and changes run directly under the rules above, with no confirmation card and no expiry. Deleting records and changing fields are refused unless listed in `operations`; creating tables, changing views and changing permissions are not supported.
 - The configuration names every field and status value. When one is wrong, the patrol status and the Agent's command output say which.
-- Lark open_ids differ per app. The plugin translates them between the bot app and the identity used for the table. When it cannot, it leaves the person field empty and names the person in the description.
+- Lark open_ids differ per app. The plugin translates them between the bot app and the identity used for the table. When it cannot, it leaves the person field empty and names the person in the description; a claim is refused instead, and the card says why.
 
 See the [lark-base README](../../plugins/lark-base/README.md) (Chinese) for every setting, how to prepare `lark-cli`, and the limits.
 
