@@ -44,6 +44,8 @@ export interface LarkGroupToolClient {
 
 export interface LarkAgentToolsOptions {
   polishReply?: ReplyPolish;
+  /** --final 的结果卡显示本地图片；缺省时图片保持文字。 */
+  resultImages?: import('../delivery/result-images.js').LarkResultImageUploads;
   authorizeTool?: (sessionId: string, action: 'group_tools.read' | 'group_tools.discover' | 'group_tools.send' | 'memory') => Promise<{ actorId: string } | void>;
   /** Local previews must not request external grants or mutate authorization state. */
   previewTool?: LarkAgentToolsOptions['authorizeTool'];

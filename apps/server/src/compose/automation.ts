@@ -20,10 +20,11 @@ export function composeAutomation({ repos, env, log, lifecycle, channel }: Compo
     delegations(): Pick<LeaderDelegationService, 'parentForSession'>;
     awaitingAnswer(id: string): boolean;
     mandateCards: NonNullable<SessionAutomationService['mandateCards']>;
+    resultImages: import('../lark/delivery/result-images.js').LarkResultImageUploads;
   }) {
   const { createLarkCardService, readLarkConfig, createAutomationIntegration } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
-  const automationIntegration = createAutomationIntegration(repos, runtime, groupManager, { env, client: config => createLarkCardService(env, workbenchHttp.fetch, config), log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } });
+  const automationIntegration = createAutomationIntegration(repos, runtime, groupManager, { env, client: config => createLarkCardService(env, workbenchHttp.fetch, config), resultImages: ports.resultImages, log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } });
   // CI 平台全部来自插件；没有 CI 插件时注册表为空，/ci 与 Web 提示「未安装 CI 插件」。
   const ciProviders = pluginHost?.ciProviders ?? new CiProviderRegistry();
   // 插件 notify hook 拒绝时不发这条 CI 通知。

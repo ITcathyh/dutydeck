@@ -43,6 +43,7 @@ const larkError = (reply: FastifyReply, error: unknown) => {
 
 export interface LarkRoutesOptions {
   polishReply?: ReplyPolish;
+  resultImages?: import('../delivery/result-images.js').LarkResultImageUploads;
   scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
   workspaceApprovals?: import('../workflow/types.js').LarkWorkspaceApprovals;
   /** 权限档案与类别确认规则；refresh 让正在执行的会话马上换成新边界。 */

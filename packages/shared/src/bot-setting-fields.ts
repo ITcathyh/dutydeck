@@ -91,6 +91,7 @@ const settings = {
   traceLimit: { ...count, default: 50 },
   hideTraceOnComplete: on,
   compactTrace: { ...on, legacyOptional: true },
+  resultCardImages: { ...on, legacyOptional: true },
   showAgentName: { ...off, legacyOptional: true },
   completionReactionOnly: { ...off, legacyOptional: true },
   silentProgress: { ...off, legacyOptional: true },

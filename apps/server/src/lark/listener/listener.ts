@@ -198,6 +198,7 @@ interface LarkConnectionOptions {
   automation?: SessionAutomationService;
   workbench?: import('../workflow/workbench.js').LarkWorkbench;
   polishReply?: ReplyPolish;
+  resultImages?: import('../delivery/result-images.js').LarkResultImageUploads;
   resourceRoot?: string;
   relayBroker?: RelayAskBroker;
   groupManager?: LarkGroupManager;
@@ -343,7 +344,7 @@ export class LarkLongConnectionListener implements LarkListener {
       chatModeResolver,
       this.options.executionPolicy,
       this.options.groupManager,
-      { store: this.options.workflowStore, polishReply: this.options.polishReply, resourceRoot: this.options.resourceRoot, broker: this.options.relayBroker, automation: this.options.automation, workbench: this.options.workbench, memory: this.options.memory, participation: this.options.participation, usage: this.options.usage, accountQuotas: this.options.accountQuotas, loginLinks: this.options.loginLinks, saveBotConfig: this.options.saveBotConfig, scheduleRequests: this.options.scheduleRequests,
+      { store: this.options.workflowStore, polishReply: this.options.polishReply, resultImages: this.options.resultImages, resourceRoot: this.options.resourceRoot, broker: this.options.relayBroker, automation: this.options.automation, workbench: this.options.workbench, memory: this.options.memory, participation: this.options.participation, usage: this.options.usage, accountQuotas: this.options.accountQuotas, loginLinks: this.options.loginLinks, saveBotConfig: this.options.saveBotConfig, scheduleRequests: this.options.scheduleRequests,
         workspaceApprovals: this.options.workspaceApprovals, roleBoundaries: this.options.roleBoundaries, followups: this.options.followups, nodeTasks: this.options.nodeTasks, deferredCloseMs: this.options.deferredCloseMs },
     ) : undefined;
     this.coordinator = coordinator;

@@ -779,9 +779,10 @@ export class LarkCoordinatorDispatch {
     }
     if (turnObsolete() || await closePreparedTurn()) return;
     await contributors.preparePrompt();
+    const resultImages = planTask === undefined && await this.state.workflowOptions.resultImages?.permitted(config, session, session.permissionMode, riskPolicy);
     const { agentPrompt, promptParts } = await composeLarkDispatchPrompt({
       session, config, event, ...contributors.prompt,
-      silentProgress, approvedContinuation: Boolean(continuation), highRiskPattern: riskControlEnabled && !highRiskAuthorized && !continuation ? highRiskPattern : undefined,
+      silentProgress, ...(resultImages ? { resultImages } : {}), approvedContinuation: Boolean(continuation), highRiskPattern: riskControlEnabled && !highRiskAuthorized && !continuation ? highRiskPattern : undefined,
       redispatch: task.redispatch, plan: planTask !== undefined, materialPrompt, materialParts
     });
 

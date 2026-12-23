@@ -10,6 +10,15 @@ export const larkReceiveIdTypes = ['open_id', 'union_id', 'user_id', 'email', 'c
 export type LarkReceiveIdType = (typeof larkReceiveIdTypes)[number];
 export type LarkWriteGuard = () => void | Promise<void>;
 
+export interface LarkResultImages {
+  /** 正文里写的图片目标 → 飞书图片编号。 */
+  keys: Record<string, string>;
+  /** Agent 直接返回的图片，显示在正文之后。 */
+  agent: string[];
+  /** 没能显示的张数。 */
+  missing: number;
+}
+
 export interface LarkCardInput {
   cardLinks?: LarkCardLink[];
   /** Observe every failed provider attempt, including failures hidden by retries. */
@@ -41,6 +50,10 @@ export interface LarkCardInput {
   elements?: Array<Record<string, unknown>>;
   /** 结论「需要你」行点名、且已核对在群里的人的 open_id：卡上渲染成真正的 @，不在名单里的只显示姓名。 */
   needsYouMentions?: string[];
+  /** 结论里的本地图片和 Agent 返回的图片已上传到飞书的编号；只影响卡面，elements 仍是原文。 */
+  resultImages?: LarkResultImages;
+  /** 带图片或表格组件的卡被飞书拒收过：这份结果只用纯 Markdown 显示。 */
+  plainResult?: boolean;
   retryable?: boolean;
   loadingImageKey?: string;
   idempotencyKey?: string;

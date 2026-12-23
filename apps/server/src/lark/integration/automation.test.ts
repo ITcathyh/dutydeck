@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalExecutionJson, installationOwnerTaskActor, type AttemptResultV1, type RepositoryBundle, type TaskRequestV1, writeTaskReport } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
+import { buildLarkCard } from '../cards/layout.js';
 import { createAutomationIntegration } from './automation.js';
 import { deliverableStatuses, externalGroup, internalGroup } from '../coordinator/colleague-input.test-helpers.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
@@ -120,6 +121,17 @@ describe('automation service integration', () => {
     expect(f.client.reply).toHaveBeenCalledOnce();
     expect(JSON.stringify(f.client.reply.mock.calls)).toContain('safe capacity result');
     expect(JSON.parse((await f.repos.config.get('session_automation/occurrence/occ1'))!).runtimeAttemptId).toBe(source.runtimeAttemptId);
+  });
+
+  it('shows local images on a scheduled result, checked against the task that produced it', async () => {
+    const f = await fixture();
+    const result = f.settleTask('completed', '巡检完成\n\n![大盘](./board.png)');
+    await f.repos.config.set('automation.delivery-target.automation1', JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_original', replyInThread: true }));
+    const forTask = vi.fn(async () => () => async () => ({ keys: { './board.png': 'img_v3_board' }, agent: [], missing: 0 }));
+    const integration = createAutomationIntegration(f.repos, f.runtime as any, f.groups as any, { client: () => f.client as any, resultImages: { forTask }, log: { warn: vi.fn() } });
+    await integration.deliver('s1', result, 'occ1', 'automation1');
+    expect(forTask).toHaveBeenCalledExactlyOnceWith(f.client, expect.objectContaining({ appId: 'cli_a' }), 's1', result.taskId);
+    expect(JSON.stringify(buildLarkCard(f.client.reply.mock.calls[0]![0]))).toContain('![大盘](img_v3_board)');
   });
 
   it('delivers an audited manual successor while preserving the first admission', async () => {

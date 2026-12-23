@@ -507,6 +507,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `traceLimit` | 过程卡最多保留的记录条数；`null` 恢复默认 | `50` |
 | `hideTraceOnComplete` | 任务完成后收起过程卡的记录；精简过程卡开启时对过程卡不生效 | `true`（Web 新建表单的默认值里没有这一项，由服务端补上） |
 | `compactTrace` | 精简过程卡，各阶段只显示一行 | `true` |
+| `resultCardImages` | 结果卡上传并显示结论引用的本地图片；只在完全信任的轮次生效，见[附件读取与结果投递](lark.md#result-images) | `true` |
 | `showAgentName` | 卡片标题栏显示 Agent 简称 | `false` |
 | `completionReactionOnly` | 完成时只对触发消息贴表情，不发结果卡；可被群设置覆盖 | `false` |
 | `silentProgress` | 中间进展完全静默，只保留最终结果；可被群设置覆盖 | `false` |

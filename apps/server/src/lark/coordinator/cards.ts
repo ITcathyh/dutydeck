@@ -1,3 +1,4 @@
+import { larkResultPresentation } from '../delivery/result-delivery.js';
 import type { LarkNoticePlace } from '../groups/external-withhold.js';
 import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
@@ -225,7 +226,7 @@ export class LarkCoordinatorCards {
       ...resultElements.filter(item => !isLarkTurnMemoryElement(item) && !['workflow_accept', 'workflow_changes', 'workflow_result_status', LARK_VERIFICATION_ELEMENT_ID].includes(String(item.element_id))),
       ...(verification.element ? [verification.element] : []),
       ...await this.parts.core.workflows.result(record, record.cardId, saved.final_attachment_message_id ? [saved.final_attachment_message_id] : undefined)];
-    await this.state.service.update({ cardLinks: config.cardLinks, sessionId: mapping.sessionId, cardKind: 'result', ...(config.adhdMode === true ? { adhdMode: true } : {}), messageId: record.cardId, taskId: mapping.externalId, taskName: saved.task_name, state: 'completed', readOnly: true, elements,
+    await this.state.service.update({ cardLinks: config.cardLinks, sessionId: mapping.sessionId, cardKind: 'result', ...larkResultPresentation(saved.final_card_input ?? {}), ...(config.adhdMode === true ? { adhdMode: true } : {}), messageId: record.cardId, taskId: mapping.externalId, taskName: saved.task_name, state: 'completed', readOnly: true, elements,
       capabilities: { ...this.capabilitiesForTask(restored), ...verification.capabilities, ...await this.resultActionCapabilities(restored, config, saved.state) },
       agentName: await this.parts.core.resolveSessionAgentName(config, mapping.sessionId), showAgentName: config.showAgentName === true, turn: saved.turn });
     const latest = await this.state.cardMappings.get(larkCardChannel(config.appId), mapping.externalId);

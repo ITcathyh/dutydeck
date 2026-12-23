@@ -55,6 +55,7 @@ export const botSettingFields = {
   webMobileReachable: {label: '手机能打开这个地址', step: 1, anchor: 'lark-switch-web-mobile'},
   structuredAskCards: {label: '结构化问答卡片（默认开启）', step: 1, anchor: 'lark-switch-structured-ask'},
   compactTrace: {label: '精简过程卡（默认开启）', step: 1, anchor: 'lark-switch-compact-trace'},
+  resultCardImages: {label: '结果卡显示图片（默认开启）', step: 1, anchor: 'lark-switch-result-images', keywords: '截图 上传图片'},
   showAgentName: {label: '卡片显示 Agent 名称（默认关闭）', step: 1, anchor: 'lark-switch-agent-name'},
   groupCardMention: {label: '群卡片 @ 发起人（默认开启）', step: 1, anchor: 'lark-switch-group-mention'},
   notifyMentionAction: {label: '需要你操作的消息 @ 发起人（默认开启）', step: 1, anchor: 'lark-switch-notify-action', parent: 'groupCardMention'},

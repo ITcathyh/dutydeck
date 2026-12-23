@@ -18,8 +18,8 @@ import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../card
 import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskEvents, loadLarkTaskWindow, steeringOutcomeText, terminalTaskStates } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta } from '../cards/renderer-errors.js';
-import { larkCancellationStatusLabel, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
-import { deliverLarkStatusReaction, readConfirmedLarkResult, sendLarkResult } from './result-delivery.js';
+import { larkAgentResultImages, larkCancellationStatusLabel, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
+import { deliverLarkStatusReaction, larkResultPresentation, readConfirmedLarkResult, sendLarkResult } from './result-delivery.js';
 import { RECOVERY_TRACKING_NOTE } from '../coordinator/recovery-notes.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
@@ -154,6 +154,7 @@ export async function performLarkCardReconcile(input: {
   channel: string;
   deliveryStore?: ConfigRepository;
   polishReply?: ReplyPolish;
+  resultImages?: import('./result-images.js').LarkResultImageUploads;
   /** Registered confirmations own the original request, including crashes before its host marker. */
   deferredTask?(sessionId: string, taskId: string): Promise<boolean>;
   authorizeFinalRelay?: (scope: import('./explicit-final.js').ExplicitFinalScope, actorId: string) => Promise<void>;
@@ -593,7 +594,9 @@ export async function performLarkCardReconcile(input: {
             // 发起人是机器人时同样不 @ 回去：刷屏事故里最容易触发的恰好是重启对账这条路。
             const mention = plan.mention;
             const decoration = !receiptOnly ? await input.terminalDecoration?.(mapping, { ...persisted, runtime_task_id: runtimeTask.id, state }, effective, events) : undefined;
-            const resultBody = explicit ? [] : steered ? [{ tag: 'markdown', element_id: 'steer_note', content: steeringOutcomeText(steered) }] : renderLarkResultElements(verifiedOutput ? [verifiedOutput] : events, plan.resultOptions);
+            const answer = verifiedOutput ? [verifiedOutput] : events;
+            const images = await input.resultImages?.forTask(service, effective, mapping.sessionId, runtimeTask.id, explicit || steered ? [] : larkAgentResultImages(answer));
+            const resultBody = explicit ? [] : steered ? [{ tag: 'markdown', element_id: 'steer_note', content: steeringOutcomeText(steered) }] : renderLarkResultElements(answer, { ...plan.resultOptions, agentImagesOnCard: Boolean(images) });
             const prose = resultBody.find(element => element.element_id === 'final_output');
             if (plan.polish
               && typeof prose?.content === 'string' && input.polishReply) {
@@ -645,7 +648,8 @@ export async function performLarkCardReconcile(input: {
                 persisted.final_card_input = anchored.final_card_input;
                 mapping.extra = extra;
               }
-              const result = await completeExplicitFinal(input.deliveryStore, service, finalContext, finalCardInput, elements, beforeSend, input.authorizeFinalRelay ?? (async () => { throw new LarkServiceError('FINAL_RELAY_REVOKED', '回传恢复缺少授权检查。', 403); })) ?? await sendLarkResult(service, plan.target, { ...finalCardInput, elements, idempotencyKey: plan.key }, log, input.deliveryStore, beforeSend);
+              const result = await completeExplicitFinal(input.deliveryStore, service, finalContext, finalCardInput, elements, beforeSend, input.authorizeFinalRelay ?? (async () => { throw new LarkServiceError('FINAL_RELAY_REVOKED', '回传恢复缺少授权检查。', 403); }), images) ?? await sendLarkResult(service, plan.target, { ...finalCardInput, elements, idempotencyKey: plan.key }, log, input.deliveryStore, beforeSend, { images });
+              finalCardInput = { ...finalCardInput, ...larkResultPresentation(result) };
               receiptDeliveryFailure = 'deliveryFailure' in result && typeof result.deliveryFailure === 'string' ? result.deliveryFailure : undefined;
               textReceipt = 'textReceipt' in result && result.textReceipt === true;
               if (textReceipt) finalCardInput = undefined;

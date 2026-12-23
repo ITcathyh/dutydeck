@@ -185,26 +185,18 @@ describe('separate process and complete result messages', () => {
     expect(service.send).not.toHaveBeenCalled();
   });
 
-  it('moves a result with more tables than one card allows into the .md attachment', async () => {
-    const text = ['结论：六张对比表。', ...Array.from({ length: 6 }, (_, index) => table(index + 1))].join('\n\n');
-    const service = { uploadFile: vi.fn(async (_input: any) => 'file_tables'), sendFile: vi.fn(async (_input: any) => ({ messageId: 'om_file' })),
-      send: vi.fn(async (_input: any) => ({ messageId: 'om_summary' })) };
+  it.each([[6, 4], [5, 4]])('keeps a result with %i tables on the card, turning the ones over the limit into row lists', async (total, kept) => {
+    const text = [`结论：${total} 张对比表。`, ...Array.from({ length: total }, (_, index) => table(index + 1))].join('\n\n');
+    const service = { uploadFile: vi.fn(), sendFile: vi.fn(), send: vi.fn(async (_input: any) => ({ messageId: 'om_result' })) };
     const result = await sendLarkResult(service as any, { chatId: 'oc_group' }, input(text), log);
-    expect(result).toMatchObject({ messageId: 'om_summary', attachmentMessageId: 'om_file' });
-    expect(Buffer.from(service.uploadFile.mock.calls[0]![0].data).toString('utf8')).toBe(text);
+    expect(result.attachmentMessageId).toBeUndefined();
+    expect(service.uploadFile).not.toHaveBeenCalled();
     const card = buildLarkCard(service.send.mock.calls[0]![0]);
-    expect(JSON.stringify(card)).toContain('正文开头节选（非完整结论）');
-    expect(JSON.stringify(card)).toContain('result_attachment');
-  });
-
-  it('moves a result into the attachment when one Markdown component would hold more than four tables', async () => {
-    const text = ['五张表：', ...Array.from({ length: 5 }, (_, index) => table(index + 1))].join('\n\n');
-    expect(text.length).toBeLessThan(800);
-    const service = { uploadFile: vi.fn(async (_input: any) => 'file_tables'), sendFile: vi.fn(async (_input: any) => ({ messageId: 'om_file' })),
-      send: vi.fn(async (_input: any) => ({ messageId: 'om_summary' })) };
-    const result = await sendLarkResult(service as any, { chatId: 'oc_group' }, input(text), log);
-    expect(result.attachmentMessageId).toBe('om_file');
-    expect(service.uploadFile).toHaveBeenCalledOnce();
+    expect(tableCount(card)).toBe(kept);
+    for (let n = kept + 1; n <= total; n++) expect(JSON.stringify(card)).toContain(`- **第 ${n} 项**；值：${n}`);
+    expect(JSON.stringify(card)).not.toContain('正文开头节选（非完整结论）');
+    // 落库的仍是原始 Markdown。
+    expect(result.elements.find(item => item.element_id === 'final_output')?.content).toBe(text);
   });
 
   it('keeps five tables on the card when the opening and folded parts each hold at most four', async () => {

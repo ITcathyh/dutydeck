@@ -13,7 +13,7 @@ import { modelScenarioInjection, type ModelScenarioExecution } from '../scenario
 import { scenarioRecallInjection } from '../scenarios/recall.js';
 import { larkRedispatchAgentNote } from '../coordinator/turn-redispatch.js';
 
-const larkResultGuidance = (silentProgress: boolean) => `[飞书结果说明] 读者多在手机上看。第一句给结论或需要读者执行的动作：做事类写做成了什么、还差什么，排查类写根因或判断；数字、时间范围和明细放到后面，不用开场白或过程话开头。${silentProgress ? '' : '开始动手前发一句进展说明这一轮打算怎么做，只说这一次，不写进最终答复；直接回答时不写。'}之后按需给证据、影响、下一步和交付入口。等待用户操作或外部批准时写明尚未完成，不把本轮结束写成目标完成。需要用户操作时单独写一行「需要你：…」。要等的是群里另一个人而不是本轮发起人、且已知其 open_id 时，在这一行写成「需要你：@姓名(ou_xxx) …」，系统核对他在群里后会 @ 他；不知道 open_id 就只写姓名，不要编造。用户要求转述或结果需要协同时，再附一段可直接转发的短文。不要在结果里给本机路径链接（手机上点不开）。用户明确指定的格式优先。`;
+const larkResultGuidance = (silentProgress: boolean, resultImages: boolean) => `[飞书结果说明] 读者多在手机上看。第一句给结论或需要读者执行的动作：做事类写做成了什么、还差什么，排查类写根因或判断；数字、时间范围和明细放到后面，不用开场白或过程话开头。${silentProgress ? '' : '开始动手前发一句进展说明这一轮打算怎么做，只说这一次，不写进最终答复；直接回答时不写。'}之后按需给证据、影响、下一步和交付入口。等待用户操作或外部批准时写明尚未完成，不把本轮结束写成目标完成。需要用户操作时单独写一行「需要你：…」。要等的是群里另一个人而不是本轮发起人、且已知其 open_id 时，在这一行写成「需要你：@姓名(ou_xxx) …」，系统核对他在群里后会 @ 他；不知道 open_id 就只写姓名，不要编造。用户要求转述或结果需要协同时，再附一段可直接转发的短文。不要在结果里给本机路径链接（手机上点不开）。${resultImages ? '想让用户直接看到截图时，在最终答复里用 Markdown 图片语法引用工作目录里的文件，例如 ![登录页](./login.png)。' : ''}用户明确指定的格式优先。`;
 
 export const memoryUnavailablePrompt = '[Dutydeck 会话记忆状态] 会话记忆读取超时或失败，本轮未注入记忆；不要把未读到的内容判断为不存在。';
 
@@ -39,6 +39,8 @@ interface DispatchPromptInput {
   scenarioExecution?: ModelScenarioExecution;
   groupInstructions: string;
   silentProgress: boolean;
+  /** 这一轮的结果卡会自动上传正文引用的图片。 */
+  resultImages?: boolean;
   highRiskPattern?: string;
   approvedContinuation?: boolean;
   redispatch?: LarkTask['redispatch'];
@@ -77,7 +79,7 @@ export async function composeLarkDispatchPrompt(input: DispatchPromptInput) {
     channel(60, 'host_rules', () => formatRolePrompt(config), 'role'),
     channel(70, 'host_rules', () => groupInstructions ? `[Dutydeck 群长期指令 · 管理者配置]\n${groupInstructions}` : undefined, 'group_instructions'),
     channel(80, 'host_rules', () => config.preInjectPrompt?.trim() ? `[Dutydeck 预注入 Prompt]\n${config.preInjectPrompt.trim()}` : undefined, 'pre_inject'),
-    channel(90, 'dynamic_context', () => larkResultGuidance(input.silentProgress), 'result_guidance'),
+    channel(90, 'dynamic_context', () => larkResultGuidance(input.silentProgress, input.resultImages === true), 'result_guidance'),
     channel(100, 'host_rules', () => config.adhdMode ? larkAdhdModePrompt : undefined, 'adhd_mode'),
     channel(110, 'host_rules', () => input.approvedContinuation ? `${credentialRule}\n${implementationRule}。`
       : input.highRiskPattern === undefined ? undefined : securityPrompt(input.highRiskPattern, config.riskControlMode === 'enforced')),

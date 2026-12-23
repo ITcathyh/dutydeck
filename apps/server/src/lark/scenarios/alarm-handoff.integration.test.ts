@@ -98,7 +98,7 @@ async function prepare() {
 
 it.each([
   ['oversized text', '延时明细'.repeat(8000)],
-  ['too many tables', Array.from({ length: 6 }, (_, i) => '| 指标 | 值 |\n| --- | --- |\n| 延时 | ' + i + ' |\n\n' + '采样说明'.repeat(50)).join('\n\n')]
+  ['oversized text with too many tables', Array.from({ length: 6 }, (_, i) => '| 指标 | 值 |\n| --- | --- |\n| 延时 | ' + i + ' |\n\n' + '采样说明'.repeat(700)).join('\n\n')]
 ])('opens the handoff from the delivered summary when triage moves to a file (%s)', async (_reason, details) => {
   const output = answer() + '\n\n' + details;
   await start(false, () => output);

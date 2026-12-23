@@ -32,7 +32,7 @@ export function composeAgentTools({ repos, config, env, options }: ComposeContex
     ChannelTools: typeof LarkAgentToolsService;
     privatePaths: typeof import('../lark/delivery/artifact-delivery.js').instancePrivatePaths;
     resolveFinal: typeof import('../lark/delivery/explicit-final.js').resolveExplicitFinalContext;
-  }, ports: Required<Pick<ToolOptions, 'polishReply' | 'previewWork' | 'previewCollaboration' | 'teamSearch' | 'conclusions' | 'canProposeFollowups'>> & {
+  }, ports: Required<Pick<ToolOptions, 'polishReply' | 'resultImages' | 'previewWork' | 'previewCollaboration' | 'teamSearch' | 'conclusions' | 'canProposeFollowups'>> & {
     activeTask: DutydeckRuntime['getActiveTaskContext'];
     authorizeTool: ReturnType<typeof createCollaborationIntegration>['background']['authorizeTool'];
   }) {
@@ -44,6 +44,7 @@ export function composeAgentTools({ repos, config, env, options }: ComposeContex
     scheduleRequests: true,
     automatedTask: isAutomatedTask,
     polishReply: ports.polishReply,
+    resultImages: ports.resultImages,
     finalTaskContext: async (binding, task) => resolveFinal(await repos.channelMappings.list(`lark-card:${binding.appId}`), binding, task),
     authorizeTool: ports.authorizeTool,
     previewTool: (sessionId, action) => ports.authorizeTool(sessionId, action, true),

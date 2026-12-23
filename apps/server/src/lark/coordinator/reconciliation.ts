@@ -103,6 +103,7 @@ export class LarkCardReconciliation {
       },
       deliveryStore: this.state.workflowOptions.store,
       polishReply: this.state.workflowOptions.polishReply,
+      resultImages: this.state.workflowOptions.resultImages,
       deferredTask: (sessionId, taskId) => this.parts.core.isDeferredTask(sessionId, taskId),
       authorizeFinalRelay: (scope, actorId) => this.parts.core.authorizeFinalRelay(scope, actorId),
       relaunchReady: (taskId, status, turn) => this.calls.relaunchReady(config.appId, taskId, status, turn),

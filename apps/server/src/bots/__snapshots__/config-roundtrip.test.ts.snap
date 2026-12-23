@@ -239,6 +239,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "pushIntervalMs": 1000,
   "quotaAutoResume": false,
   "replyPolishEnabled": false,
+  "resultCardImages": true,
   "revision": 1,
   "riskControlMode": "off",
   "showAgentName": false,
