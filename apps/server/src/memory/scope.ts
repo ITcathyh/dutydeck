@@ -3,9 +3,14 @@ import { LarkMemoryError } from './model.js';
 
 /**
  * 一次记忆访问：`pool` 决定读写哪份账本，`chatId` 是发起访问的聊天（群池据此做懒迁移）。
- * 读写记忆的入口用 LarkMemoryStore.scopeFor 取得：它在 larkMemoryScope 之上把已确认的外部群固定到本群自己的池。
+ * 给群里看或给 Agent 用的入口用 LarkMemoryStore.scopeFor 取得：它在 larkMemoryScope 之上把已确认的外部群固定到本群自己的池，
+ * 并把还没确认内外部的群限制为只看本群的条目。
  */
-export interface LarkMemoryScope { appId: string; chatId: string; pool: string }
+export interface LarkMemoryScope {
+  appId: string; chatId: string; pool: string;
+  /** 用群共享池，但还没确认本群是内部群：只能看到和删除本群记下的条目。写入不变，仍记来源群。 */
+  ownOnly?: true;
+}
 
 /** 群共享池的标识；飞书 chat_id 都是 oc_ / ou_ 开头，不会与它冲突。 */
 export const larkGroupMemoryPool = 'groups';

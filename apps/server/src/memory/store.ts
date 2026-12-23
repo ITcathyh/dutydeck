@@ -7,6 +7,7 @@
  * groupMemoryScope=per-group 时每个群各自一个池（池标识 `group_<chatId>`）；切换范围不迁移也不删除任何池，
  * 切回 shared 继续用原来的 `groups` 池。
  * 已确认是外部群的群不看这个设置，固定用本群自己的池（见 scopeFor）；它以前记进群池的内容留在群池，不删除也不复制。
+ * 还没确认内外部的群照常用群池，免得来回换池像是丢了记忆，但只看得到本群记下的条目，确认是内部群后恢复。
  *
  * 存储是 `configs` KV 里每个池一条 JSON（`lark.memory.<appId>.<pool>`），
  * 用 compareAndSet 做并发写入；删除只打墓碑不物理移除，保留「谁在何时删了什么」的账本，
@@ -70,6 +71,9 @@ import { relevance } from './text-relevance.js';
 
 const maxWriteAttempts = 5;
 
+/** 来源没记录的条目可能是跨群合并来的，按其他群的处理。 */
+const visibleIn = (scope: LarkMemoryScope, entry: LarkMemoryEntry) => !scope.ownOnly || entry.chatId === scope.chatId;
+
 /** 群共享池的作业里混有外部群的轮次：整个作业作废，轮次由管线挪到该群自己的池。 */
 export const externalSourceError = () => new LarkMemoryError('MEMORY_GROUP_EXTERNAL', '待处理的轮次来自外部群，不能写进各群共用的记忆。', 409);
 
@@ -94,9 +98,13 @@ export class LarkMemoryStore {
     return (await readChatFacts(this.configs, appId, chatId))?.external === true;
   }
 
-  /** 这次访问该用哪个池。外部群标记随时会变，每次访问都现取，不要缓存结果。 */
+  /** 这次访问该用哪个池、能看到哪些条目。外部群标记随时会变，每次访问都现取，不要缓存结果。 */
   async scopeFor(appId: string, chatId: string, chatType: string, groupScope?: LarkGroupMemoryScope): Promise<LarkMemoryScope> {
-    return this.isolateExternal(larkMemoryScope(appId, chatId, chatType, groupScope));
+    return this.limitUnconfirmed(await this.isolateExternal(larkMemoryScope(appId, chatId, chatType, groupScope)));
+  }
+
+  private async limitUnconfirmed(scope: LarkMemoryScope): Promise<LarkMemoryScope> {
+    return isLarkGroupMemoryPool(scope) && (await readChatFacts(this.configs, scope.appId, scope.chatId))?.external !== false ? { ...scope, ownOnly: true } : scope;
   }
 
   /** 已确认的外部群不能用群共享池，换成本群自己的池；其余原样返回。 */
@@ -105,13 +113,13 @@ export class LarkMemoryStore {
       ? larkMemoryScope(scope.appId, scope.chatId, 'group', 'per-group') : scope;
   }
 
-  /** 当前有效（未删除）的记忆，按保存先后排列。 */
+  /** 这次访问看得到的有效（未删除）记忆，按保存先后排列。 */
   async list(scope: LarkMemoryScope): Promise<LarkMemoryEntry[]> {
     const { stored } = await this.read(scope);
-    return stored.entries.filter(entry => !entry.deletedAt);
+    return stored.entries.filter(entry => !entry.deletedAt && visibleIn(scope, entry));
   }
 
-  /** 返回含墓碑的全部记忆条目。 */
+  /** 返回整个池含墓碑的全部记忆条目，不看 ownOnly；只给后台整理、落盘视图和安装管理员的管理入口用。 */
   async listAll(scope: LarkMemoryScope): Promise<LarkMemoryEntry[]> {
     const { stored } = await this.read(scope);
     return stored.entries;
@@ -167,7 +175,7 @@ export class LarkMemoryStore {
   async remove(scope: LarkMemoryScope, id: string, deletedBy?: string): Promise<LarkMemoryEntry | undefined> {
     let removed: LarkMemoryEntry | undefined;
     await this.mutate(scope, entries => {
-      const outcome = this.removeFrom(entries, id, deletedBy);
+      const outcome = entries.some(entry => entry.id === id && visibleIn(scope, entry)) ? this.removeFrom(entries, id, deletedBy) : undefined;
       removed = outcome?.removed;
       return outcome?.entries;
     });
@@ -491,10 +499,10 @@ export class LarkMemoryStore {
     const ledgers = new Map<string, LarkMemoryEntry[]>();
     const views: LarkMemoryTurnView[] = [];
     for (const record of records) {
-      const scope: LarkMemoryScope = { appId: record.appId, chatId: record.chatId, pool: record.pool };
+      const scope = await this.limitUnconfirmed({ appId: record.appId, chatId: record.chatId, pool: record.pool });
       if ((await this.isolateExternal(scope)).pool !== scope.pool) continue;
       const cacheKey = JSON.stringify(scope);
-      const entries = ledgers.get(cacheKey) ?? await this.listAll(scope);
+      const entries = ledgers.get(cacheKey) ?? (await this.listAll(scope)).filter(entry => visibleIn(scope, entry));
       ledgers.set(cacheKey, entries);
       const byId = new Map(entries.map(entry => [entry.id, entry]));
       const injected = new Set(record.injected);

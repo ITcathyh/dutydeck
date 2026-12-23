@@ -2,9 +2,10 @@
 // - 群里查：本群的，加上「向其他群共享本群内容」开着（任一档）的群的。回答整个群都看得到，提问人是来源群成员也不放宽。
 // - 私聊里查：已打开共享的，加上提问人此刻是成员的群的。
 // - 外部群、没确认内外部的群、机器人已不在里面的群都不返回；外部群里只能查到本群自己的。
+// - 群里的回答整个群都看得到，所以其他群的原话题链接和发起人只在私聊里给，而且提问人此刻要是来源群成员。
 // 群状态和成员身份都在返回前向飞书现查，查不到按不能看处理。没返回的不说明有多少，免得泄露存在。
 
-import { withTimeout, type Conclusion, type ConfigRepository, type RepositoryBundle } from '@dutydeck/shared';
+import { withTimeout, type Conclusion, type ConclusionKey, type ConfigRepository, type RepositoryBundle } from '@dutydeck/shared';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { foreignUserKey, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
 import { conclusionSharing, matchGroupRule } from '../../bots/group-rules.js';
@@ -18,13 +19,15 @@ import { conclusionKey, conclusionOf } from './record.js';
 
 /** 谁在哪里查。requester 是这一轮核实过的发起人。 */
 export interface ConclusionViewer { chatId: string; group: boolean; requester?: string }
-/** 可以给出去的一条历史结论。requester 和 url 只在提问人此刻看得到原话题时才有。 */
+/** 可以给出去的一条历史结论。requester 和 url 只在看到回答的人都看得到原话题时才有。 */
 export interface ConclusionReference { chatId: string; group: string; date: string; title: string; summary: string; requester?: string; url?: string }
 interface Source { chatId: string; name: string; members?: Map<string, string> }
 
 const settleBatch = 50;
 /** 一次查询最多现查这么多个群、最多花这么久；没查完的按不能看处理。 */
 const sourceLimit = 30, sourcesAtOnce = 5, sourceTimeoutMs = 8_000, syncTimeoutMs = 5_000;
+/** 有场景关联键没算出来时，隔这么久再补。 */
+const keysRetryMs = 10 * 60_000;
 /** 日期按北京时间，和场景关联一致。 */
 const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 
@@ -40,6 +43,7 @@ export interface LarkConclusionsOptions {
 export class LarkConclusions {
   private syncing?: Promise<void>;
   private closed = false;
+  private keysRetryAt = 0;
   constructor(private readonly options: LarkConclusionsOptions) {}
 
   /** 把改动过的结果卡整理成结论。同时只跑一份；没整理完的由仓储挡住，不会返回旧内容。 */
@@ -48,30 +52,46 @@ export class LarkConclusions {
   async close() { this.closed = true; await this.syncing?.catch(() => undefined); }
   private async settlePending() {
     const { conclusions, config } = this.options.repos;
-    const packs = new Map<string, readonly RegisteredScenarioPack[]>(), failed = new Set<string>();
+    const packs = new Map<string, readonly RegisteredScenarioPack[]>();
+    /** 一个包超时或出错后，同一批里这个机器人的结论不再等它；没算全的记下来以后补，关键词照常能查到。 */
+    const correlate = async (found: ReturnType<typeof conclusionOf>, failed: Set<string>) => {
+      const keys: ConclusionKey[] = [];
+      let complete = true;
+      if (!found?.material) return { keys, complete };
+      const { appId } = found.conclusion;
+      if (!packs.has(appId)) { const bot = await readLarkConfig(config, appId, { readOnly: true }); packs.set(appId, bot ? this.options.packs?.(bot) ?? [] : []); }
+      for (const pack of packs.get(appId)!) {
+        const id = JSON.stringify([appId, pack.pack.id]);
+        if (failed.has(id)) { complete = false; continue; }
+        try { const key = await conclusionKey(pack, found.material); if (key) keys.push(key); }
+        catch (error) { failed.add(id); complete = false; this.options.log?.warn({ appId, scenario: pack.pack.id, error }, '场景关联键没算出来，稍后再补'); }
+      }
+      return { keys, complete };
+    };
     for (;;) {
-      const entries = conclusions.pending(settleBatch);
+      const entries = conclusions.pending(settleBatch), failed = new Set<string>();
       for (const entry of entries) {
         const found = entry.mapping && conclusionOf(entry.mapping);
-        const keys = [];
-        if (found?.material) {
-          const { appId } = found.conclusion;
-          if (!packs.has(appId)) { const bot = await readLarkConfig(config, appId, { readOnly: true }); packs.set(appId, bot ? this.options.packs?.(bot) ?? [] : []); }
-          for (const pack of packs.get(appId)!) {
-            // 一个包超时或出错后这一批不再等它，只是这些结论不能按场景关联到，关键词仍能查到。
-            if (failed.has(pack.pack.id)) continue;
-            try { const key = await conclusionKey(pack, found.material); if (key) keys.push(key); }
-            catch (error) { failed.add(pack.pack.id); this.options.log?.warn({ scenario: pack.pack.id, error }, '场景关联键没算出来，历史结论不带这个场景的关联'); }
-          }
-        }
-        try { conclusions.settle(entry, found?.conclusion, keys); }
+        const { keys, complete } = await correlate(found, failed);
+        try { conclusions.settle(entry, found?.conclusion, keys, !complete); }
         catch (error) {
           // 一条写不进去不能挡住后面的。
           this.options.log?.warn({ error, mappingId: entry.mappingId }, '历史结论没存成，跳过这一条');
           conclusions.settle(entry);
         }
       }
-      if (entries.length < settleBatch || this.closed) return;
+      if (this.closed) return;
+      if (entries.length < settleBatch) break;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    while (Date.now() >= this.keysRetryAt) {
+      const mappings = conclusions.keysPending(settleBatch), failed = new Set<string>();
+      for (const mapping of mappings) {
+        const { keys, complete } = await correlate(conclusionOf(mapping), failed);
+        if (complete) conclusions.saveKeys(mapping.id, keys);
+      }
+      if (failed.size) this.keysRetryAt = Date.now() + keysRetryMs;
+      if (mappings.length < settleBatch || this.closed) return;
       await new Promise<void>(resolve => setImmediate(resolve));
     }
   }
@@ -103,10 +123,23 @@ export class LarkConclusions {
 
   /** 发给 Agent 之前再核对一次来源群：排队期间可能关了共享、有人退群。 */
   async stillVisible(appId: string, viewer: ConclusionViewer, reference: Pick<ConclusionReference, 'chatId' | 'url'>): Promise<boolean> {
+    const source = await this.recheck(appId, viewer, reference.chatId);
+    return Boolean(source && (!reference.url || source.link));
+  }
+
+  /** 查到过的来源群此刻还能不能提；link 表示还能不能附原话题链接。不能提或核对不了时返回 undefined。 */
+  async recheck(appId: string, viewer: ConclusionViewer, chatId: string): Promise<{ link: boolean } | undefined> {
+    if (viewer.group && chatId === viewer.chatId) return { link: true };
     const config = await readLarkConfig(this.options.repos.config, appId, { readOnly: true });
-    if (!config || !await this.canLookOutside(config, viewer)) return false;
-    const source = await withTimeout(this.source(config, viewer, reference.chatId), sourceTimeoutMs).catch(() => undefined);
-    return Boolean(source && (!reference.url || viewer.requester && source.members?.has(viewer.requester)));
+    if (!config) return undefined;
+    const [outside, source] = await Promise.all([this.canLookOutside(config, viewer),
+      withTimeout(this.source(config, viewer, chatId), sourceTimeoutMs).catch(() => undefined)]);
+    return outside && source ? { link: this.readable(viewer, source) } : undefined;
+  }
+
+  /** 看到回答的人是不是都看得到原话题：在来源群里问，或者来源群成员在私聊里问。 */
+  private readable(viewer: ConclusionViewer, { chatId, members }: Source): boolean {
+    return (!viewer.group || chatId === viewer.chatId) && Boolean(viewer.requester && members?.has(viewer.requester));
   }
 
   /** 只按本地记录粗筛要现查的群，不作为放行依据。 */
@@ -133,14 +166,14 @@ export class LarkConclusions {
     return conclusionSharing(matchGroupRule(config, facts).rule, await readGroupOptions(this.options.repos.config, config.appId, chatId), facts).shared;
   }
 
-  /** 现查：机器人还在群里、群没解散、群名和是不是外部群。 */
+  /** 现查：机器人还在群里、群没解散、群名和是不是外部群。这次没明确返回内部群就不算内部群，本地记录只用来否决。 */
   private async liveFacts(config: StoredLarkConfig, chatId: string): Promise<LarkChatFacts | undefined> {
-    const client = this.options.client(config);
+    const client = this.options.client(config), at = Date.now();
     const [member, info] = await Promise.all([client.checkBotInChat(chatId), client.getChatPreflightInfo(chatId)]);
     if (!member || info.chatMode === 'p2p' || info.chatStatus && info.chatStatus !== 'normal') return undefined;
-    await this.options.groups.noteBotAdded(config.appId, chatId, info);
+    await this.options.groups.noteBotAdded(config.appId, chatId, { name: info.name, external: info.external, at });
     const known = await readChatFacts(this.options.repos.config, config.appId, chatId);
-    const name = info.name ?? known?.name, external = info.external ?? known?.external;
+    const name = info.name ?? known?.name, external = known?.external || info.external;
     return { ...(name ? { name } : {}), ...(external === undefined ? {} : { external }), observedAt: new Date().toISOString() };
   }
 
@@ -158,7 +191,8 @@ export class LarkConclusions {
     const own = viewer.group && chatId === viewer.chatId;
     const [facts, members] = await Promise.all([
       own ? readChatFacts(this.options.repos.config, config.appId, chatId) : this.liveFacts(config, chatId),
-      this.members(config, chatId).catch(error => { this.options.log?.warn({ error, chatId }, '读取群成员失败，按不是成员处理'); return undefined; })
+      // 群里查别的群时不给链接和发起人，用不着成员名单。
+      viewer.group && !own ? undefined : this.members(config, chatId).catch(error => { this.options.log?.warn({ error, chatId }, '读取群成员失败，按不是成员处理'); return undefined; })
     ]);
     if (!own && !await this.allowed(config.appId, viewer, chatId, facts, members)) return undefined;
     return { chatId, name: facts?.name ?? (own ? '本群' : '其他群'), ...(members ? { members } : {}) };
@@ -188,9 +222,9 @@ export class LarkConclusions {
       if (hits.filter(hit => sources.has(hit.chatId)).length >= limit) break;
     }
     return hits.filter(hit => sources.has(hit.chatId)).slice(0, limit).map(hit => {
-      const { name, members } = sources.get(hit.chatId)!;
-      // 提问人看不到原话题时，只说日期和群名。
-      const readable = Boolean(viewer.requester && members?.has(viewer.requester));
+      const source = sources.get(hit.chatId)!, { name, members } = source;
+      // 有人看不到原话题时，只说日期和群名。
+      const readable = this.readable(viewer, source);
       const requester = readable && hit.requesterId ? members!.get(hit.requesterId) : undefined;
       const url = readable && hit.threadId ? larkTopicUrl(hit.chatId, hit.threadId, config.brand) : undefined;
       return { chatId: hit.chatId, group: sanitizeCardText(name), date: day.format(hit.startedAt), title: hit.title, summary: hit.summary, ...(requester ? { requester: sanitizeCardText(requester) } : {}), ...(url ? { url } : {}) };

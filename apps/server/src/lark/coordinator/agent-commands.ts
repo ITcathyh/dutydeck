@@ -220,7 +220,7 @@ export class LarkAgentCommands {
         if (!config?.listening) return '只有机器人管理员能确认。';
         const managed = record.payload.chat_type === 'group'
           ? await this.state.groupManager?.authorize(config.appId, record.scope.chatId, operator, 'channel_bot.update') : undefined;
-        return (managed ? managed.allowed : (await this.parts.core.isRepairOperatorAllowed(config, operator)).allowed)
+        return (managed?.allowed ?? await this.state.groupManager?.settingsAdmin(config.appId, operator) ?? (await this.parts.core.isRepairOperatorAllowed(config, operator)).allowed)
           ? true : '只有机器人管理员能确认。';
       },
       apply: async record => {

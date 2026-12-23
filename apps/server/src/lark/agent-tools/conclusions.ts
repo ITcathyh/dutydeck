@@ -17,6 +17,6 @@ export async function recallConclusions(ctx: AgentToolsWriterContext, conclusion
   const found = await conclusions.search(context.appId, { chatId: context.chatId, group: context.chatType === 'group', ...(requester ? { requester } : {}) }, query, limit);
   // 现查期间这一轮可能已经结束或失去授权，交付前再核对一次。
   await ctx.context(token, 'group_tools.read');
-  if (turn && found.length) await recordConclusionReferences(ctx.configs, turn.taskId, found);
+  if (turn && found.length) await recordConclusionReferences(ctx.configs, turn.taskId, found, requester);
   return { query, conclusions: found.map(({ chatId: _chatId, summary, title, ...item }) => ({ ...item, question: title, conclusion: summary, citation: conclusionCitation(item) })), note };
 }

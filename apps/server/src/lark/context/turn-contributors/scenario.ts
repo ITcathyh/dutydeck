@@ -39,7 +39,7 @@ export function scenarioContributor(ctx: TurnContext, prompt: TurnPrompt) {
     },
     async accepted(receipt: TurnReceipt) {
       const reference = task.scenarioRecall?.reference;
-      if (reference) await recordConclusionReferences(options.store, receipt.id, [reference]).catch(error => { log.warn({ error, taskId: task.id }, '记录引用的历史结论失败，结果卡不列出'); });
+      if (reference) await recordConclusionReferences(options.store, receipt.id, [reference], viewer.requester).catch(error => { log.warn({ error, taskId: task.id }, '记录引用的历史结论失败，结果卡不列出'); });
     },
     async handoffButton() {
       return alarmButton(ctx).catch(error => { log.warn({ error, taskId: task.id }, '无法核实告警，跳过转人工入口'); return undefined; });

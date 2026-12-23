@@ -52,6 +52,8 @@ async function harness() {
     fullTrustConfirmed: true, preInjectPrompt: '', structuredAskCards: false, groupCardMention: false, groupToolsEnabled: false, groupToolsAllowSend: false, pushIntervalMs: 1_000, hideTraceOnComplete: false,
     allowedUsers: [], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'dangerous', riskControlMode: 'off' };
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
+  // 已确认是内部群：没确认时只看得到本群的条目，见「还没确认内外部的群」。
+  for (const appId of ['cli_memory']) for (const chatId of ['oc_a', 'oc_b']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
   let nextCard = 0;
   const cards: Array<Record<string, unknown>> = [];
   const createCard = async (input: Record<string, unknown>) => { cards.push(input); return { messageId: `om_card_${++nextCard}` }; };
@@ -246,6 +248,41 @@ describe('Lark group memory scope through the coordinator', () => {
     const other = await next('om_list_b', '/memory', 'oc_b');
     expect(other).toContain('内部的发布约定');
     expect(other).not.toContain('外部客户的称呼习惯');
+  });
+
+  it('还没确认内外部的群：仍用共享池，/memory、/forget 和提示词只涉及本群的条目，确认是内部群后恢复', async () => {
+    const h = await harness();
+    await h.coordinator.handle(event('om_a', '/remember 内部的发布约定'), h.config);
+    await h.waitCards(1);
+    const foreignId = h.lastCardText().match(/mem_[0-9a-f]{8}/)![0];
+    // 跨群合并来的条目没有来源群，也不能给看。
+    await h.memoryStore.add(larkMemoryScope('cli_memory', 'oc_a', 'group'), { content: '几个群合并出的发布规则', source: 'consolidation' });
+    await h.repos.config.set(chatFactsKey('cli_memory', 'oc_b'), JSON.stringify({ unread: true, observedAt: '2026-01-01T00:00:00.000Z' }));
+    const next = async (id: string, text: string) => {
+      const before = h.cards.length;
+      await h.coordinator.handle(event(id, text, { chatId: 'oc_b' }), h.config);
+      await h.waitCards(before + 1);
+      return JSON.stringify(h.cards.slice(before));
+    };
+    const empty = await next('om_b_empty', '/memory');
+    expect(empty).toContain('本群还没有保存的记忆');
+    expect(empty).toContain('还没确认本群是不是外部群');
+    expect(await next('om_b_forget', `/forget ${foreignId}`)).toContain('/forget 未执行');
+    expect(await next('om_b_add', '/remember 本群的发布窗口')).toContain('已保存为群共享记忆');
+    const listed = await next('om_b_list', '/memory');
+    expect(listed).toContain('本群记下的记忆，共 1 条'); expect(listed).toContain('本群的发布窗口');
+    for (const hidden of ['内部的发布约定', '几个群合并出的发布规则']) expect(listed).not.toContain(hidden);
+    await h.coordinator.handle(event('om_b_ask', '发布约定、规则和窗口是什么', { chatId: 'oc_b' }), h.config);
+    await h.waitPrompts(1);
+    expect(h.prompts[0]).toContain('本群的发布窗口');
+    for (const hidden of ['内部的发布约定', '几个群合并出的发布规则', '各群共享的记忆']) expect(h.prompts[0]).not.toContain(hidden);
+
+    // 池没换：三条都在共享池里，确认后马上都看得到，写入时记的来源群也没变。
+    expect(await contents(h)).toEqual(['内部的发布约定', '几个群合并出的发布规则', '本群的发布窗口']);
+    expect((await h.memoryStore.list(larkMemoryScope('cli_memory', 'oc_b', 'group'))).at(-1)).toMatchObject({ chatId: 'oc_b' });
+    await markExternal(h, 'oc_b', false);
+    const restored = await next('om_b_after', '/memory');
+    expect(restored).toContain('本机器人所在各群共享，共 3 条记忆'); expect(restored).toContain('内部的发布约定');
   });
 
   it('external group: per-group setting stays on the same own pool', async () => {

@@ -442,6 +442,8 @@ export class LarkCoordinatorCore {
     if (this.state.groupManager && chatId) {
       const decision = await this.state.groupManager.authorize(config.appId, chatId, operatorOpenId, action, sessionId, { taskRequesterOpenId });
       if (decision) return decision.allowed;
+      const admin = action === 'channel_bot.update' && operatorOpenId ? await this.state.groupManager.settingsAdmin(config.appId, operatorOpenId) : undefined;
+      if (admin !== undefined) return admin;
     }
     return this.isStaticOperatorAllowed(config, operatorOpenId, chatId);
   }

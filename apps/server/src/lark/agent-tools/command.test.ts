@@ -805,7 +805,8 @@ describe('恢复和分身确认卡不跨会话执行', () => {
   });
 });
 
-async function settingsHarness(managed = false) {
+async function settingsHarness(managed = false, place: Partial<LarkMessageEvent> = {}) {
+  const chatId = place.chatId ?? 'oc_group';
   let save!: (input: any) => Promise<unknown>;
   const h = await harness({ saveBotConfig: (input: any) => save(input) });
   const app = Fastify();
@@ -821,17 +822,17 @@ async function settingsHarness(managed = false) {
     return response.json();
   });
   save = persist;
-  const turn = await h.current();
+  const turn = await h.current({ ...event('om_1', '帮我看看'), ...place });
   if (managed) Object.assign(h.coordinator.parts.state, { groupManager: {
     externalStatus: async () => ({ state: 'internal', denied: false }),
     resolved: async (config: any) => ({ ...config, defaultAgentId: 'group-agent', defaultModel: 'group-model', notifyMentionDone: false }),
     authorize: async (_app: string, _chat: string, operator: string, action: string) => ({ allowed: action !== 'channel_bot.update' || operator === 'ou_alice' })
   } });
   const request = (pairs?: string[], extra: Record<string, unknown> = {}) => h.coordinator.agentSettings({ ...turn, action: pairs ? 'set' : 'show', ...(pairs ? { pairs } : {}), ...extra });
-  const record = async () => (await h.repos.collaboration.listActions({ appId: h.config.appId, chatId: 'oc_group' })).find(action => action.kind === `confirm.agent_settings.${h.config.appId}`)!;
+  const record = async () => (await h.repos.collaboration.listActions({ appId: h.config.appId, chatId })).find(action => action.kind === `confirm.agent_settings.${h.config.appId}`)!;
   const confirm = async (operator = 'ou_alice') => {
     const action = await record();
-    return h.coordinator.handleAction({ dutydeck_confirm: 'confirm', confirm_id: action.id, chat_id: 'oc_group' }, operator, { chatId: 'oc_group', messageId: action.receipt });
+    return h.coordinator.handleAction({ dutydeck_confirm: 'confirm', confirm_id: action.id, chat_id: chatId }, operator, { chatId, messageId: action.receipt });
   };
   return { ...h, app, request, record, confirm, persist, sync, refreshPolicies };
 }
@@ -928,6 +929,42 @@ describe('Agent common bot settings', () => {
     await h.repos.config.set(larkBotsConfigKey, JSON.stringify([h.config]));
     expect(await h.confirm()).toMatchObject({ type: 'warning' });
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it('私聊里确认：设过机器人管理员就只认管理员，白名单里的人不行；一个管理员都没有时仍按白名单', async () => {
+    const h = await settingsHarness(false, { chatId: 'oc_dm', chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: [] });
+    const manager = new LarkGroupManager(h.repos, { client: () => ({
+      getBotInfo: async () => ({ appName: h.config.appId, openId: 'ou_bot' }),
+      checkApplicationIdentity: async () => ({ verified: true, reportedAppId: h.config.appId, tenantKey: 'synthetic-tenant' }),
+      listChats: async () => ({ items: [], hasMore: false }),
+      getContactUser: async (openId: string) => ({ openId, name: openId })
+    }) as any });
+    Object.assign(h.coordinator.parts.state, { groupManager: manager });
+    // 白名单里只有 alice。没接入群管理、接入了但没设管理员，都还是白名单说了算。
+    await h.request(['busyTriage=true']);
+    expect(await h.confirm('ou_bob')).toMatchObject({ type: 'warning', content: '只有机器人管理员能确认。' });
+    await manager.sync(h.config.appId);
+    expect(await h.confirm('ou_bob')).toMatchObject({ type: 'warning' });
+
+    const { admin } = await manager.admins.add(h.config.appId, { user: 'ou_bob' });
+    expect(await h.confirm('ou_alice')).toMatchObject({ type: 'warning', content: '只有机器人管理员能确认。' });
+    // 结果卡上「使用这个验证命令」改的也是整个机器人的设置，同一个判断；停自己的任务不受影响。
+    const allowed = (openId: string, action?: 'channel_bot.update') => h.coordinator.parts.core.isOperatorAllowed(h.config, openId, 'oc_dm', undefined, undefined, action);
+    expect([await allowed('ou_alice', 'channel_bot.update'), await allowed('ou_bob', 'channel_bot.update'), await allowed('ou_alice')]).toEqual([false, true, true]);
+    expect(h.persist).not.toHaveBeenCalled();
+    // 撤掉最后一名管理员后回到白名单，不会没人能确认。
+    await manager.admins.remove(h.config.appId, admin.principalId, admin.revision);
+    expect(await h.confirm('ou_bob')).toMatchObject({ type: 'warning' });
+    await manager.admins.add(h.config.appId, { user: 'ou_bob' });
+    expect(await h.confirm('ou_bob')).toMatchObject({ type: 'success' });
+    expect(h.persist).toHaveBeenCalledTimes(1);
+  });
+
+  it('私聊里没有管理员的机器人：白名单里的人能确认', async () => {
+    const h = await settingsHarness(false, { chatId: 'oc_dm', chatType: 'p2p', threadId: undefined, rootId: undefined, mentions: [] });
+    Object.assign(h.coordinator.parts.state, { groupManager: new LarkGroupManager(h.repos) });
+    await h.request(['busyTriage=true']);
+    expect(await h.confirm('ou_alice')).toMatchObject({ type: 'success' });
   });
 
   it('rejects stale confirmation revisions and preserves the newer Web settings', async () => {

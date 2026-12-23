@@ -6,6 +6,7 @@ import type { LarkMemoryEntry, LarkMemorySource, LarkMemoryState, LarkMemoryStat
 // ---------------------------------------------------------------------------
 
 const maxListedContentChars = 200;
+const ownOnlyNote = '还没确认本群是不是外部群，暂时只显示本群记下的内容。';
 
 const clip = (text: string, limit: number) => {
   const flat = text.replace(/\s*\n\s*/g, ' ');
@@ -63,12 +64,12 @@ export function renderLarkMemoryStatus(status: LarkMemoryStatus): string {
 /**
  * /memory 的 markdown 正文：按主题分页。
  * 将主题 × 条目拉平成有序序列，按每页 ≤ 30 条且 ≤ 6 个主题切页；跨页主题在续页标题标注（续）。
- * perGroup 时是本群独立池：标题说明各群互不可见。shared 时是群共享池：标题说明共享，来源不是 currentChatId 的条目标「其他群」；给了 status 时在页脚前附后台运行状态。
+ * ownOnly 时本群用群共享池、但还没确认是不是外部群，只列本群的条目。perGroup 时是本群独立池：标题说明各群互不可见。shared 时是群共享池：标题说明共享，来源不是 currentChatId 的条目标「其他群」；给了 status 时在页脚前附后台运行状态。
  */
 export function renderLarkMemoryList(
   byTopic: Map<string, LarkMemoryEntry[]>,
   state: LarkMemoryState,
-  options?: { page?: number; pageSize?: number; shared?: boolean; perGroup?: boolean; currentChatId?: string; status?: LarkMemoryStatus }
+  options?: { page?: number; pageSize?: number; shared?: boolean; perGroup?: boolean; ownOnly?: boolean; currentChatId?: string; status?: LarkMemoryStatus }
 ): { text: string; page: number; totalPages: number } {
   let totalEntries = 0;
   for (const group of byTopic.values()) totalEntries += group.length;
@@ -76,7 +77,7 @@ export function renderLarkMemoryList(
   if (totalEntries === 0) {
     return {
       text: [
-        options?.shared ? '**本机器人所在各群还没有共享的记忆。**' : options?.perGroup ? '**本群还没有保存的记忆（各群记忆互不可见）。**' : '**本聊天还没有保存的记忆。**',
+        options?.ownOnly ? `**本群还没有保存的记忆。**\n\n${ownOnlyNote}` : options?.shared ? '**本机器人所在各群还没有共享的记忆。**' : options?.perGroup ? '**本群还没有保存的记忆（各群记忆互不可见）。**' : '**本聊天还没有保存的记忆。**',
         '发送 `/remember <内容>` 保存一条；Agent 也会在你要求“记住”时自动保存。',
         ...statusBlock
       ].join('\n\n'),
@@ -159,11 +160,13 @@ export function renderLarkMemoryList(
   }
 
   const text = [
-    options?.shared
-      ? `**本机器人所在各群共享，共 ${totalEntries} 条记忆 · 上次整理 ${lastConsolidation}**`
-      : options?.perGroup
-        ? `**本群独立记忆（各群记忆互不可见），共 ${totalEntries} 条 · 上次整理 ${lastConsolidation}**`
-        : `**本聊天共 ${totalEntries} 条记忆 · 上次整理 ${lastConsolidation}**`,
+    options?.ownOnly
+      ? `**本群记下的记忆，共 ${totalEntries} 条 · 上次整理 ${lastConsolidation}**\n\n${ownOnlyNote}`
+      : options?.shared
+        ? `**本机器人所在各群共享，共 ${totalEntries} 条记忆 · 上次整理 ${lastConsolidation}**`
+        : options?.perGroup
+          ? `**本群独立记忆（各群记忆互不可见），共 ${totalEntries} 条 · 上次整理 ${lastConsolidation}**`
+          : `**本聊天共 ${totalEntries} 条记忆 · 上次整理 ${lastConsolidation}**`,
     '',
     topicBlocks.join('\n\n'),
     '',

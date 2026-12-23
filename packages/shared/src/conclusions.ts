@@ -24,8 +24,12 @@ export interface ConclusionKey { packId: string; match: string; fields: Record<s
  */
 export interface ConclusionRepository {
   pending(limit: number): Array<{ seq: number; mappingId: string; mapping?: ChannelMapping }>;
-  /** 写入或删掉这条映射的结论，并清掉这次登记；期间又有新改动时登记保留。 */
-  settle(entry: { seq: number; mappingId: string }, conclusion?: Conclusion, keys?: ConclusionKey[]): void;
+  /** 写入或删掉这条映射的结论，并清掉这次登记；期间又有新改动时登记保留。keysPending 表示关联键没算全，之后要补。 */
+  settle(entry: { seq: number; mappingId: string }, conclusion?: Conclusion, keys?: ConclusionKey[], keysPending?: boolean): void;
+  /** 关联键还没算全的结论对应的映射，随机取：总是算不出来的几条不会一直占着位置。 */
+  keysPending(limit: number): ChannelMapping[];
+  /** 补上关联键；结论已删或映射又改过时不写。 */
+  saveKeys(mappingId: string, keys: ConclusionKey[]): void;
   /** 这个机器人有结论的群。 */
   chats(appId: string): string[];
   /** 按关键词查，最相关的在前；每个群最多 perChat 条。 */

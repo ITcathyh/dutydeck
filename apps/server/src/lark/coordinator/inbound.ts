@@ -252,7 +252,8 @@ export class LarkCoordinatorInbound {
 
   handleEdited(event: LarkMessageEvent, config: StoredLarkConfig) {
     return this.enqueueInbound(event.chatId, async () => {
-      if (await this.parts.reconcile.suggestions.edited(config, event.messageId)) return;
+      // 外部群不更新已发出的建议卡，交给下面和普通消息一样拒绝并说明。
+      if (!await this.externalDenied(config, event) && await this.parts.reconcile.suggestions.edited(config, event.messageId)) return;
       await this.parts.core.inbox.reopenIgnored(config.appId, event);
       const record = await this.parts.core.inbox.capture(config.appId, event);
       if (record) return this.recoverInbound(record, config);

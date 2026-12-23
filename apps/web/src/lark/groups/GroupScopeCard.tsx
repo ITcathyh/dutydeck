@@ -65,7 +65,7 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
         </Select>
       </Field>}
       {conclusions && <Field label="向其他群共享本群内容" hint={external.state === 'internal'
-        ? '只共享结论：同一个机器人在其他群里能查到本群已完成任务的结论、日期和群名，原话题链接只给本群成员。加上近期消息：其他群还能搜到本群最近的聊天原文和跟进事项。关闭后立即查不到。'
+        ? '只共享结论：同一个机器人在其他群里能查到本群已完成任务的结论、日期和群名，原话题链接只在本群里、或本群成员和机器人私聊时给。加上近期消息：其他群还能搜到本群最近的聊天原文和跟进事项。关闭后立即查不到。'
         : '外部群和还没确认的群不会共享任何内容，这里的设置在确认为内部群后才起作用。'}>
         <Select value={conclusions.override ?? 'inherit'} disabled={update.isPending} onChange={event => update.mutate({ shareConclusions: event.target.value as 'inherit' | ConclusionSharing })}>
           <option value="inherit">{fromRule ? '跟随群名规则' : '跟随群名规则，没有规则时不共享'}{!conclusions.override && `（现在${conclusions.messages ? '共享结论和近期消息' : conclusions.shared ? '只共享结论' : '不共享'}）`}</option>

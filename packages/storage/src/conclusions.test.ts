@@ -76,6 +76,45 @@ describe('结论随结果卡映射变化', () => {
     expect([h.find('结论内容').length, correlated()]).toEqual([0, 0]);
   });
 
+  it.each([['会话', "DELETE FROM sessions WHERE id='ses_1'"], ['任务', "DELETE FROM tasks WHERE id='task_1'"]])('%s删除时原文、关联键和索引一起清掉，结果卡还在也不会再写回来', async (_name, statement) => {
+    const h = open();
+    h.raw.prepare("INSERT INTO tasks(id,session_id,prompt,status,created_at,updated_at) VALUES ('task_1','ses_1','p','completed','x','x')").run();
+    await h.mapping('om_1'); await h.mapping('om_2');
+    const settle = () => h.settleAll(id => ({ summary: '结论内容', taskId: 'task_1', messageId: id }), [{ packId: 'alarm', match: 'k', fields: { title: 'k' } }]);
+    settle();
+    const left = () => ['SELECT COUNT(*) FROM lark_conclusions', 'SELECT COUNT(*) FROM lark_conclusion_keys', `SELECT COUNT(*) FROM lark_conclusions_fts WHERE lark_conclusions_fts MATCH '"结论"'`].map(sql => h.raw.prepare(sql).pluck().get());
+    expect(left()).toEqual([2, 2, 2]);
+    h.raw.exec(statement);
+    expect(left()).toEqual([0, 0, 0]);
+    // 结果卡后来又被改过：整理时原对象已经不在，不写。
+    await h.repos.channelMappings.compareAndSetExtra('lark:om_1', '{}', '{"v":2}'); settle();
+    expect(left()[0]).toBe(0); expect(h.repos.conclusions.pending(10)).toEqual([]);
+  });
+
+  it('失效的结论不占排名：最近几条的结果卡改过还没整理，仍能查到更早的那条', async () => {
+    const h = open();
+    const ids = ['om_old', ...Array.from({ length: 4 }, (_, index) => `om_new${index}`)];
+    for (const id of ids) await h.mapping(id);
+    h.settleAll(id => ({ summary: '同样的结论', startedAt: ids.indexOf(id) + 1 }));
+    // 映射改了还没整理：结论仍在表里，但这时不能返回。
+    for (const id of ids.slice(1)) await h.repos.channelMappings.compareAndSetExtra(`lark:${id}`, '{}', '{"v":2}');
+    expect(h.repos.conclusions.search({ appId: 'cli_a', chatIds: ['oc_a'], query: '同样的结论', perChat: 1 }).map(item => item.messageId)).toEqual(['om_old']);
+  });
+
+  it('关联键没算全的结论单独记着：关键词照常查到，补上后按关联键也能查到；映射又改过就不补', async () => {
+    const h = open();
+    await h.mapping('om_1'); await h.mapping('om_2');
+    for (const entry of h.repos.conclusions.pending(10)) h.repos.conclusions.settle(entry, { appId: 'cli_a', chatId: 'oc_a', sessionId: 'ses_1', messageId: entry.mapping!.externalId, startedAt: 1, title: '', summary: '结论内容' }, [], true);
+    expect(h.find('结论内容').sort()).toEqual(['om_1', 'om_2']);
+    expect(h.repos.conclusions.keysPending(10).map(item => item.externalId).sort()).toEqual(['om_1', 'om_2']);
+    expect(h.repos.conclusions.keysPending(1)).toHaveLength(1);
+    await h.mapping('om_2', '{"v":2}');
+    for (const id of ['om_1', 'om_2']) h.repos.conclusions.saveKeys(`lark:${id}`, [{ packId: 'alarm', match: 'k', fields: { title: 'k' } }]);
+    expect(h.repos.conclusions.keysPending(10)).toEqual([]);
+    expect(h.repos.conclusions.correlated({ appId: 'cli_a', chatIds: ['oc_a'], packId: 'alarm', match: 'k', before: 10, limit: 5 }).map(item => item.messageId)).toEqual(['om_1']);
+    expect(h.raw.prepare('SELECT COUNT(*) FROM lark_conclusion_keys').pluck().get()).toBe(1);
+  });
+
   it('只在给定的机器人和群里查；关联键要相同且更早', async () => {
     const h = open();
     const chats: Record<string, Partial<Conclusion>> = { om_a: { chatId: 'oc_a', startedAt: 5 }, om_b: { chatId: 'oc_b', startedAt: 7 }, om_other: { appId: 'cli_b', chatId: 'oc_a', startedAt: 6 } };
@@ -96,6 +135,7 @@ it('升级已有数据：历史结果卡进入待整理表，外键完整，旧�
   const db = new Database(':memory:'); databases.push(db);
   try {
     const cut = migrations.findIndex(item => item.name === 'lark_conclusions');
+    expect(migrations.slice(cut - 2, cut + 1).map(item => item.version)).toEqual([56, 57, 58]);
     db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, name TEXT)');
     withMigrationTransaction(db, () => { for (const migration of migrations.slice(0, cut)) { migration.up(db); } });
     const save = db.prepare("INSERT INTO channel_mappings(id,channel,external_id,session_id,extra,created_at) VALUES (?,?,?,'ses_1','{}','x')");
@@ -110,6 +150,37 @@ it('升级已有数据：历史结果卡进入待整理表，外键完整，旧�
     const fresh = new Database(':memory:'); databases.push(fresh);
     runMigrations(fresh); runMigrations(fresh);
     expect(fresh.prepare("SELECT COUNT(*) FROM schema_migrations WHERE name='lark_conclusions' AND compatible_reader_version<version").pluck().get()).toBe(1);
+  } finally { if (template !== undefined) process.env[FRESH_SCHEMA_TEMPLATE_ENV] = template; }
+});
+
+it('从 56 升级已有数据：跑完 57、58 后旧数据都在，重复打开不变，外键完整，删除任务和会话会清掉升级后整理出的结论', async () => {
+  const template = process.env[FRESH_SCHEMA_TEMPLATE_ENV]; delete process.env[FRESH_SCHEMA_TEMPLATE_ENV];
+  const directory = mkdtempSync(join(tmpdir(), 'dutydeck-conclusions-')); directories.push(directory);
+  const file = join(directory, 'state.db');
+  try {
+    const old = new Database(file);
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, name TEXT)');
+    withMigrationTransaction(old, () => { for (const migration of migrations.filter(item => item.version <= 56)) { migration.up(old); old.prepare('INSERT INTO schema_migrations(version,applied_at,name) VALUES (?,?,?)').run(migration.version, 'x', migration.name); } });
+    old.exec('UPDATE schema_migrations SET compatible_reader_version=version');
+    for (const id of ['ses_1', 'ses_2']) {
+      old.prepare("INSERT INTO sessions(id,agent_id,state,cwd,run_id,created_at,updated_at) VALUES (?,'a','idle','/tmp','r','x','x')").run(id);
+      old.prepare("INSERT INTO tasks(id,session_id,prompt,status,created_at,updated_at) VALUES (?,?,'p','completed','x','x')").run(`task_${id}`, id);
+      old.prepare("INSERT INTO channel_mappings(id,channel,external_id,session_id,extra,created_at) VALUES (?,'lark-card:cli_a',?,?,'{}','x')").run(`lark:${id}`, `om_${id}`, id);
+    }
+    old.close();
+    const version = () => { const db = new Database(file); try { return [db.prepare('SELECT MAX(version) FROM schema_migrations').pluck().get(), db.pragma('foreign_key_check'), db.pragma('integrity_check', { simple: true }), db.prepare('SELECT COUNT(*) FROM tasks').pluck().get()]; } finally { db.close(); } };
+    let repos = createRepositories(file);
+    for (const entry of repos.conclusions.pending(10)) repos.conclusions.settle(entry, { appId: 'cli_a', chatId: 'oc_a', sessionId: entry.mapping!.sessionId, taskId: `task_${entry.mapping!.sessionId}`, messageId: entry.mapping!.externalId, startedAt: 1, title: '', summary: '升级前的结论' });
+    repos.close();
+    expect(version()).toEqual([migrations.at(-1)!.version, [], 'ok', 2]);
+    repos = createRepositories(file); databases.push(repos);
+    const found = () => repos.conclusions.search({ appId: 'cli_a', chatIds: ['oc_a'], query: '升级前', perChat: 5 }).map(item => item.messageId).sort();
+    expect(repos.conclusions.pending(10)).toEqual([]);
+    expect(found()).toEqual(['om_ses_1', 'om_ses_2']);
+    const raw = new Database(file); databases.push(raw);
+    raw.exec("DELETE FROM tasks WHERE id='task_ses_1'"); expect(found()).toEqual(['om_ses_2']);
+    raw.exec("DELETE FROM sessions WHERE id='ses_2'"); expect(found()).toEqual([]);
+    expect(raw.prepare('SELECT COUNT(*) FROM lark_conclusions').pluck().get()).toBe(0);
   } finally { if (template !== undefined) process.env[FRESH_SCHEMA_TEMPLATE_ENV] = template; }
 });
 

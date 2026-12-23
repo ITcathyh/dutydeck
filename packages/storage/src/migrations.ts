@@ -694,7 +694,7 @@ export const migrations: Migration[] = [
   } },
   // 用量上限增加 token、任务次数与个人范围。旧代码读不了只设次数或 token 的行，不能声明兼容旧读者。
   { version: 57, name: 'usage_cap_metrics', up: migrateUsageCapMetrics },
-  // 只新增旧代码不读写的表；旧代码写映射时由触发器登记到待整理表，换回新代码后补上。
+  // 只新增旧代码不读写的表；旧代码写映射、删任务或会话时由触发器登记和清理，换回新代码后补上。
   { version: 58, name: 'lark_conclusions', compatibleReaderVersion: 57, up: createConclusionSchema }
 ]
 

@@ -34,6 +34,7 @@ import type { LarkGroupManager } from '../lark/groups/management.js';
 import type { LarkAgentToolsService } from '../lark/agent-tools/tools.js';
 import type { NativeSessionImports } from '../native-sessions/service.js';
 import type { LarkMemoryPipeline } from '../memory/pipeline.js';
+import { larkMemoryScope } from '../memory/scope.js';
 
 interface HttpDependencies {
   auth: Awaited<ReturnType<typeof composeAuth>>;
@@ -212,7 +213,8 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
         if (!binding) throw new RuntimeError('MEMORY_SCOPE_INVALID', '此会话没有飞书记忆池。', 400);
         const bot = (await readLarkConfigs(repos.config)).find(item => item.appId === binding.appId);
         if (!bot) throw new RuntimeError('MEMORY_SCOPE_INVALID', '机器人已不存在。', 404);
-        return memoryStore.scopeFor(binding.appId, binding.chatId, binding.chatType, bot.groupMemoryScope);
+        // 安装管理员管的是整个池，不受「还没确认内外部的群只看本群条目」限制。
+        return memoryStore.isolateExternal(larkMemoryScope(binding.appId, binding.chatId, binding.chatType, bot.groupMemoryScope));
       },
       authorize: async (request, sessionId) => {
         if (!await authorizeInstallationManagement(request)) throw new RuntimeError('MEMORY_OWNER_REQUIRED', '管理记忆需要安装管理员权限。', 403);

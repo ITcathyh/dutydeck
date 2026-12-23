@@ -71,7 +71,7 @@ export function memoryContributor({ task, config, event, session, materialPrompt
           const sharedEntries = event.chatType === 'group' ? await peerGroupMemories(config.appId, event.chatId, entries) : undefined;
 
           const index = renderMemoryIndex(entries, state, { ...(shared ? { currentChatId: event.chatId } : {}), sharedEntries, query: materialPrompt.slice(0, 2_000), budget: relevantMemoryBudget });
-          prompt.memoryBlock = renderLarkMemoryInjection(index.text, { shared });
+          prompt.memoryBlock = renderLarkMemoryInjection(index.text, { shared: shared && !scope.ownOnly });
           if (prompt.memoryBlock) memoryTurn.ids = index.ids;
         } catch (error) {
           log.warn({ error, appId: config.appId, chatId: event.chatId, taskId: task.id }, '读取飞书会话记忆失败，本轮不注入记忆');

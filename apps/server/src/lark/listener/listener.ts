@@ -523,7 +523,8 @@ export class LarkLongConnectionListener implements LarkListener {
           try {
             editedEvent = await buildEditedMessageEvent({
               eventMessageId, detail, botOpenId, appId: config.appId,
-              resolveChatType: chatModeResolver
+              resolveChatType: chatModeResolver,
+              ...(typeof event.tenant_key === 'string' && event.tenant_key ? { tenantKey: event.tenant_key } : {})
             });
           } catch (error) {
             // 群形态查询失败等：不猜测 chatType，不触发。

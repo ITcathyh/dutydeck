@@ -27,6 +27,7 @@ import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { permissionOperation, RuntimeError, type AgentConfig } from '@dutydeck/shared';
 import { LarkGroupManager } from '../groups/management.js';
 import { larkBotsConfigKey, larkExecutionIdentity, type StoredLarkConfig } from '../../bots/config.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { LarkServiceError, type LarkChatMessage, type LarkReplyTextInput } from '../api/client.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -338,6 +339,8 @@ describe('/agents 开新话题复核', () => {
       hold: prompt => prompt.includes('保持源任务运行') && !prompt.includes('独立复核交接材料') ? holding.promise : undefined });
     cleanups.push(() => holding.resolve());
     const otherGroupMemory = '示例业务系统的另一群共享记忆';
+    // 已确认是内部群，才看得到其他群的共享记忆。
+    await h.repos.config.set(chatFactsKey(h.config.appId, 'oc_group'), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
     await h.memory!.add(larkMemoryScope(h.config.appId, 'oc_other_group', 'group'), { content: otherGroupMemory, source: 'user', topic: 'conventions', chatId: 'oc_other_group' });
     h.release();
     await h.dispatch('om_previous', '原始任务背景');

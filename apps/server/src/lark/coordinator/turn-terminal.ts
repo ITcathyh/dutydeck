@@ -152,7 +152,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       ...quotaElements,
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...await credentialUseCardElements(coordinator.workflowOptions.store, task.runtimeTaskId),
-      ...await conclusionReferenceElements(coordinator.workflowOptions.store, task.runtimeTaskId),
+      ...await conclusionReferenceElements(coordinator.workflowOptions.store, coordinator.workflowOptions.participation?.conclusions, { appId: config.appId, chatId: event.chatId, group: event.chatType === 'group' }, task.runtimeTaskId),
       ...resultElements,
       ...await parts.core.boundaryElements(task.sessionId),
       ...plan.mentionElements];

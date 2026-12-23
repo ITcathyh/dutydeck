@@ -91,9 +91,9 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     },
     snapshot: async (scope, limit) => {
       const snapshot = await stored.collaboration.snapshot(scope, limit);
-      // 上下文里存的群记忆是上次判定时读的，群后来确认是外部群时可能还是各群共用的那份，换成现在能读的。
+      // 上下文里存的群记忆是上次判定时读的，可能是各群共用的那份；没确认是内部群时换成现在能读的。
       const index = snapshot.observations.findIndex(item => item.source === 'lark.memory');
-      if (index >= 0 && (await readChatFacts(stored.config, scope.appId, scope.chatId))?.external) {
+      if (index >= 0 && (await readChatFacts(stored.config, scope.appId, scope.chatId))?.external !== false) {
         const text = await options.readMemory?.(scope).catch(() => '');
         snapshot.observations.splice(index, 1, ...(text ? [{ ...snapshot.observations[index]!, text: text.slice(0, 16000) }] : []));
       }
