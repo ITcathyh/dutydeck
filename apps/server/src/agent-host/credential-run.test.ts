@@ -103,6 +103,16 @@ it('refuses a command that is not entirely after --, without asking for a creden
   await expect(readFile(join(h.dir, 'started.txt'))).rejects.toThrow();
 });
 
+it('prints help for -h as for --help, without asking for a credential', async () => {
+  const h = await harness();
+  for (const args of [['-h'], ['--help'], ['--', 'echo', '-h']]) {
+    const result = await h.run(args);
+    expect(result.code, args.join(' ')).toBe(0);
+    if (args[0] === '--') expect(result.stdout).toBe('-h\n'); else expect(result.stdout).toContain('Risk: write');
+  }
+  expect(h.calls.filter(call => call.path === '/issue')).toHaveLength(1);
+});
+
 it('reports a missing command as exit code 127', async () => {
   const h = await harness();
   expect((await h.run(['--', 'no-such-command-for-dutydeck'])).code).toBe(127);

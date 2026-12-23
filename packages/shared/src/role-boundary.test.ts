@@ -100,6 +100,19 @@ describe('profile command list', () => {
     for (const args of ['644 a', '-w a', '-rwx a', '-x out/a a', '-Rw a', '-R -w a', 'a -w', '-w -- a', '-- -w a', '--reference=out/a b', '--reference out/a b', '-R 755 a', '-w out/*', '-u=r a']) expect(check(args), args).not.toBe('');
   });
 
+  it('only reads the file whose mode or time is copied', () => {
+    const root = workspace();
+    const input = profile({ tools: { read: true, edit: true, execute: true }, writableDirs: ['out'], commands: ['chmod', 'touch', 'truncate'] });
+    const check = (command: string, which = input) => commandReason(which, command, { cwd: root, root });
+    const allowed = ['chmod --reference README.md out/a', 'chmod --reference=README.md out/a out/b', 'chmod -R --reference README.md out/a', 'chmod out/a --reference README.md', 'chmod --reference README.md -- out/a', 'touch -r README.md out/a', 'touch --reference README.md out/a', 'truncate -r README.md out/a'];
+    for (const command of allowed) {
+      expect(check(command), command).toBe('');
+      expect(check(command, { ...input, tools: { ...input.tools, read: false } }), command).toContain('读取文件不在允许范围内');
+    }
+    for (const command of ['chmod --reference README.md a', 'chmod --reference README.md out/a b', 'chmod --reference out/a README.md', 'chmod --reference=out/a README.md', 'chmod --reference -- a out/b', 'chmod --reference README.md -- a', 'chmod -- --reference README.md out/a', 'chmod --reference src/* out/a', 'chmod -r README.md out/a', 'chmod --reference out/a --reference out/b c',
+      'touch -r README.md a', 'touch -r out/a out/b c', 'touch -d -r README.md out/a', 'touch -d --reference README.md', 'touch out/a -d -r README.md', 'truncate -s -r README.md', 'truncate -r README.md a']) expect(check(command), command).not.toBe('');
+  });
+
   it('leaves everyday commands alone', () => {
     const root = workspace();
     const daily = profile({ tools: { read: true, edit: true, execute: true }, writableDirs: ['out'], commands: ['git status', 'git log', 'git diff', 'git add', 'git commit', 'git fetch', 'git rev-parse', 'pnpm test', 'pnpm exec', 'pnpm typecheck', 'pnpm install', 'python3 -m pytest', 'python3 scripts/report.py',
@@ -191,9 +204,11 @@ describe('profile tools', () => {
     expect(call(`${cli} agent --turn t credential run x -- recordctl get 1`, runner)).toBe('');
     expect(call(`${cli} agent --turn t credential run x -- recordctl delete 1`, runner)).not.toBe('');
     expect(call(`${cli} agent --turn t credential run x -- recordctl get 1`, { ...runner, tools: {} })).not.toBe('');
+    for (const rest of ['--help', '-h', 'queue --help', 'queue -h', 'credential -h']) expect(call(`${cli} agent --turn t ${rest}`), rest).toBe('');
+    for (const rest of ['queue cancel -h', 'group send -h']) expect(call(`${cli} agent --turn t ${rest}`), rest).not.toBe('');
     // 本机执行时 -- 后面才是命令；省略它，或在它前面多写一个词，CLI 会把那个词当程序启动。
-    for (const rest of ['x -- recordctl get 1', 'x --write -- recordctl get 1', '--write x -- recordctl get 1', 'x --dry-run -- recordctl get 1', '--help']) expect(call(`${cli} agent --turn t credential run ${rest}`, runner), rest).toBe('');
-    for (const rest of ['x recordctl delete 1', 'x recordctl get 1', 'x rm -rf y', 'x --write rm y', 'x rm y -- recordctl get 1', 'x rm -- recordctl get 1', '-- x recordctl get 1', 'x', '', 'x --other rm -- recordctl get 1', 'x rm --help']) {
+    for (const rest of ['x -- recordctl get 1', 'x --write -- recordctl get 1', '--write x -- recordctl get 1', 'x --dry-run -- recordctl get 1', '--help', '-h', 'x --help', 'x -h', '--write -h']) expect(call(`${cli} agent --turn t credential run ${rest}`, runner), rest).toBe('');
+    for (const rest of ['x recordctl delete 1', 'x recordctl get 1', 'x rm -rf y', 'x --write rm y', 'x rm y -- recordctl get 1', 'x rm -- recordctl get 1', '-- x recordctl get 1', 'x', '', 'x --other rm -- recordctl get 1', 'x rm --help', 'x rm -h', '-h x rm', 'x -h -- rm y', '-h -- rm y']) {
       for (const input of [runner, { ...runner, tools: {} }, { ...runner, namedTools: ['dutydeck:*'] }]) expect(call(`${cli} agent --turn t credential run ${rest}`, input), rest).not.toBe('');
     }
     // --hosted 的命令由服务端执行，也由服务端按同一份档案判断；只认固定位置，其余照旧拒绝。
@@ -223,6 +238,27 @@ describe('operation categories', () => {
       // 注释里的行尾反斜杠不是续行，下一行是新命令
       '# note\\\nrecordctl del\\\nete 42', "# don't \\\nrecordctl del\\\nete 42", 'echo a\\\\\nrecordctl del\\\nete 42 $X'
     ]) expect(matched(command), command).toEqual(['delete-records']);
+  });
+
+  it('treats a quoted heredoc as text only when nothing in the command could run it', () => {
+    const body = '示例：\nrecordctl del\\\nete 42\nrecordctl delete 43\n';
+    for (const command of [`cat <<'EOF' > notes.md\n${body}EOF`, `cat > notes.md <<"EOF"\n${body}EOF\n`, `tee notes.md <<'EOF'\n${body}EOF`, `cat <<'EOF' | tee notes.md\n${body}EOF`, `cat <<-'EOF' > notes.md\n${body}\tEOF`,
+      `mkdir -p docs && cat <<'EOF' > docs/a.md\n${body}EOF\ncat <<'END' > docs/b.md\nEOF\n${body}END\nls docs`, `cat <<'A' - <<'B'\n${body}A\n${body}B`
+    ]) expect(matched(command), command).toEqual([]);
+    for (const command of [
+      // 正文会被执行，或者写出去以后在同一条命令里可能被执行
+      `sh <<'EOF'\n${body}EOF`, `bash -s <<'EOF'\n${body}EOF`, `ssh host <<'EOF'\n${body}EOF`, `python3 - <<'EOF'\n${body}EOF`, `cat <<'EOF' | sh\n${body}EOF`, `cat <<'EOF' |\n${body}EOF\nsh`, `sudo tee x <<'EOF'\n${body}EOF`,
+      `cat <<'EOF' > a.sh\n${body}EOF\nsh a.sh`, `cat <<'EOF' > a.sh\n${body}EOF\n./a.sh`, `cat <<'EOF' > a.sh && . ./a.sh\n${body}EOF`, `tee >(sh) <<'EOF'\n${body}EOF`, `$(cat <<'EOF'\n${body}EOF\n)`, `PATH=. cat <<'EOF'\n${body}EOF`, `cat() { sh; }; cat <<'EOF'\n${body}EOF`,
+      // 分隔符没有引号时 shell 会展开正文
+      `cat <<EOF > notes.md\n${body}EOF`,
+      // 看着像 heredoc，其实后面几行是命令
+      `echo "<<'EOF'"\n${body}EOF`, `echo '<<"EOF"'\n${body}EOF`, `ls # <<'EOF'\n${body}EOF`, `ls \\<<'EOF'\n${body}`, `cat <<<'EOF'\n${body}EOF`, `cat <<'EOF'\nx\nEOF\n${body}`, `cat <<'EO'F\nx\nEOF\n${body}EO`, `cat <<'EOF'\nx\n EOF\n${body}`, `cat <<-'EOF'\nx\n\tEOF\n${body}EOF`,
+      `cat <<'EOF' "a\nEOF\nb"\n${body}EOF`, `cat <<'EOF' \\\n> x\n${body}EOF`,
+      // 接在正文后面的命令照常判断
+      `cat <<'EOF' > notes.md\nx\nEOF\nrecordctl delete 1`, `cat <<'EOF' > notes.md && recordctl delete 1\nx\nEOF`
+    ]) expect(matched(command), command).toEqual(['delete-records']);
+    // 权限档案仍然不接受 heredoc。
+    expect(commandReason(profile({ tools: { read: true, execute: true }, commands: ['cat'] }), "cat <<'EOF'\nx\nEOF", { cwd: '/', root: '/' })).toContain('heredoc');
   });
 
   it('does not ask about everyday multi-line commands', () => {

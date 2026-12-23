@@ -58,12 +58,15 @@ const commandText = event => {
  * 只认能逐字确定含义的命令：普通单词、单双引号、反斜杠转义、行尾反斜杠续行、`&& || ; |` 与换行、写明目标的重定向。
  * 变量、命令替换、子 shell、花括号、heredoc、注释等一律解析失败，由调用方拒绝。
  */
-export function parseShellCommand(command) {
+export const parseShellCommand = command => parseCommand(command);
+const quotedHeredoc = /<<(-?)[ \t]*(['"])([A-Za-z0-9_.-]+)\2(?=[\s;&|<>]|$)/y;
+/** heredocs 为真时跳过分隔符带引号的 heredoc：正文原样作为输入，不参与分词。确定不了正文从哪开始、到哪结束的仍算失败。 */
+function parseCommand(command, { heredocs = false } = {}) {
   const fail = reason => ({ error: reason });
   if (typeof command !== 'string' || !command.trim()) return fail('没有命令内容');
   if (/[\0-\x08\x0b-\x1f\x7f]/.test(command)) return fail('含有控制字符');
   const segments = [];
-  let words = [], redirects = [], word, redirect;
+  let words = [], redirects = [], word, redirect, pending = [];
   const start = () => word ??= { text: '', bare: true, glob: false };
   const endWord = () => {
     if (!word) return undefined;
@@ -83,11 +86,23 @@ export function parseShellCommand(command) {
   for (let index = 0; index < command.length; index++) {
     const char = command[index], next = command[index + 1];
     if (char === ' ' || char === '\t') { endWord(); continue; }
-    if (char === '\n') { const error = endSegment('\n'); if (error) return fail(error); continue; }
+    if (char === '\n') {
+      const error = endSegment('\n'); if (error) return fail(error);
+      for (const { tabs, delimiter } of pending) {
+        for (let line; line !== delimiter;) {
+          if (index + 1 >= command.length) return fail('heredoc 没有结束');
+          const end = command.indexOf('\n', index + 1), stop = end < 0 ? command.length : end;
+          line = command.slice(index + 1, stop); if (tabs) line = line.replace(/^\t+/, '');
+          index = stop;
+        }
+      }
+      pending = []; continue;
+    }
     if (/\s/.test(char)) return fail('含有特殊空白字符');
     if (char === "'") {
       const end = command.indexOf("'", index + 1);
       if (end < 0) return fail('引号没有闭合');
+      if (pending.length && command.slice(index, end).includes('\n')) return fail('heredoc 所在的行没有结束');
       start().text += command.slice(index + 1, end); word.bare = false;
       index = end; continue;
     }
@@ -98,9 +113,10 @@ export function parseShellCommand(command) {
         const inner = command[index];
         if (inner === '"') { closed = true; break; }
         if (inner === '$' || inner === '`') return fail('含有变量或命令替换');
+        if (inner === '\n' && pending.length) return fail('heredoc 所在的行没有结束');
         if (inner === '\\') {
           const escaped = command[index + 1];
-          if (escaped === '\n') { index++; continue; }
+          if (escaped === '\n' && !pending.length) { index++; continue; }
           if (escaped === '"' || escaped === '\\' || escaped === '$' || escaped === '`') { word.text += escaped; index++; continue; }
         }
         word.text += inner;
@@ -111,7 +127,7 @@ export function parseShellCommand(command) {
     if (char === '\\') {
       if (next === undefined) return fail('反斜杠后面没有内容');
       // 续行：shell 先删掉反斜杠和换行再分词，所以不结束当前单词。
-      if (next === '\n') { index++; continue; }
+      if (next === '\n') { if (pending.length) return fail('heredoc 所在的行没有结束'); index++; continue; }
       start().text += next; word.bare = false; index++; continue;
     }
     if (char === '$' || char === '`') return fail('含有变量或命令替换');
@@ -135,6 +151,9 @@ export function parseShellCommand(command) {
       if (word?.bare && /^\d+$/.test(word.text)) word = undefined; else endWord();
       if (redirect) return fail('重定向没有写明目标');
       if (char === '<') {
+        quotedHeredoc.lastIndex = index;
+        const heredoc = heredocs && quotedHeredoc.exec(command);
+        if (heredoc) { pending.push({ tabs: heredoc[1] === '-', delimiter: heredoc[3] }); index = quotedHeredoc.lastIndex - 1; continue; }
         if (next === '<' || next === '>') return fail('含有 heredoc 或读写重定向');
         if (next === '&') index++;
         redirect = { mode: 'read', duplicate: next === '&' };
@@ -154,6 +173,7 @@ export function parseShellCommand(command) {
   }
   const error = endSegment('');
   if (error) return fail(error);
+  if (pending.length) return fail('heredoc 没有正文');
   if (!segments.length) return fail('没有命令内容');
   return { segments };
 }
@@ -229,6 +249,9 @@ const networkPrograms = new Set(words('curl nc ncat netcat telnet ftp sftp http 
 const writePrograms = new Set(words('cp mv rm mkdir rmdir touch tee ln chmod truncate unlink'));
 const chmodOption = /^-(?:[cfvRhHLP]+|-(?:changes|quiet|silent|verbose|recursive|(?:no-)?preserve-root|(?:no-)?dereference))$/;
 
+/** 照抄另一个文件的权限或时间；touch、truncate 的其他选项也带值，所以只认写在最前面的。 */
+const referenceOptions = { chmod: ['--reference'], touch: ['--reference', '-r'], truncate: ['--reference', '-r'] };
+
 const protectedDirectories = new Set(['.git', '.dutydeck', '.claude', '.codex', '.cursor', '.trae', '.pi', '.mcp.json']);
 
 /** 真实路径：逐级找到存在的祖先再拼回剩余部分；末端是悬空链接时返回 undefined。 */
@@ -299,7 +322,20 @@ function segmentReason(profile, argv, context) {
   if (writePrograms.has(name)) {
     if (['cp', 'mv', 'ln'].includes(name) && texts.some(text => /^-[a-zA-Z]*[tST]|^--t|^--su/.test(text))) return `请把 ${name} 的目标写在最后`;
     const end = texts.indexOf('--');
-    let paths = args.filter((word, index) => end >= 0 && index > end || !word.text.startsWith('-'));
+    // 参考文件只是读取，从要检查的参数里去掉；其余参数照旧逐个检查。
+    const targets = [...args];
+    if (referenceOptions[name]) {
+      if (!profile.tools.read && texts.slice(0, end < 0 ? undefined : end).some(text => text.startsWith('--reference'))) return '读取文件不在允许范围内';
+      for (;;) {
+        const at = targets.findIndex(word => word.text === '--' || referenceOptions[name].includes(word.text));
+        if (at < 0 || targets[at].text === '--' || at > 0 && name !== 'chmod') break;
+        const [, reference] = targets.splice(at, 2);
+        if (!profile.tools.read) return '读取文件不在允许范围内';
+        if (reference?.glob) return '参考文件里有通配符，请写明是哪个文件';
+      }
+    }
+    const operands = targets.findIndex(word => word.text === '--');
+    let paths = targets.filter((word, index) => operands >= 0 && index > operands || !word.text.startsWith('-'));
     // `-w`、`-rwx` 这类权限也以 - 开头；只有选项都认识时，第一个参数才是权限，否则剩下的全按文件检查。
     if (name === 'chmod' && texts.slice(0, end < 0 ? undefined : end).every(text => !text.startsWith('-') || chmodOption.test(text))) paths = paths.slice(1);
     if (paths.some(word => word.glob)) return '要改的文件里有通配符，请逐个写明';
@@ -341,6 +377,13 @@ const localCredentialRun = texts => {
   return texts.includes('--') && before.filter(text => !['--write', '--dry-run', '--hosted'].includes(text)).length === 1 && before.some(text => !text.startsWith('-'));
 };
 
+const helpFlags = ['--help', '-h'];
+/** 只看帮助：没有 `--`，除了系统名也没有别的词，所以没有可执行的命令。 */
+const credentialRunHelp = texts => {
+  const rest = texts.slice(texts[1] === '--turn' ? 5 : 3);
+  return !rest.includes('--') && rest.some(text => helpFlags.includes(text)) && rest.filter(text => !text.startsWith('-')).length <= 1;
+};
+
 /** Dutydeck 自己的命令：能查看的和管理员写进名单的可以用，其余拒绝；`--` 后面是另一条命令，照名单判断。 */
 function hostCommandReason(profile, argv, context) {
   const host = context.host;
@@ -349,7 +392,7 @@ function hostCommandReason(profile, argv, context) {
   // 和插件工具一样由服务端按同一份档案判断，名单里写 `credential:<外部系统>/<操作>`。
   if (hostedCredentialRun(rest)) return allow;
   const all = rest.map(word => word.text);
-  if (credentialRun(all) && !localCredentialRun(all) && all.slice(all[1] === '--turn' ? 5 : 3).join(' ') !== '--help') return 'credential run 要写成 credential run <外部系统> [--write] -- <命令>，-- 不能省略';
+  if (credentialRun(all) && !localCredentialRun(all) && !credentialRunHelp(all)) return 'credential run 要写成 credential run <外部系统> [--write] -- <命令>，-- 不能省略';
   const separator = rest.findIndex(word => word.text === '--');
   if (separator >= 0) {
     const inner = rest.slice(separator + 1);
@@ -364,7 +407,7 @@ function hostCommandReason(profile, argv, context) {
   if (texts[0] === 'session' && ['send', 'report', 'ask', 'ask-result', 'ask-wait'].includes(texts[1]) && !texts.some(text => text.startsWith('--diff'))) return allow;
   if (texts[0] !== 'agent') return 'Dutydeck 的这条命令不在允许范围内';
   const args = texts.slice(texts[1] === '--turn' ? 3 : 1);
-  if (!args.length || ['help', '--help'].includes(args[0]) || args[1] === '--help') return allow;
+  if (!args.length || ['help', ...helpFlags].includes(args[0]) || helpFlags.includes(args[1])) return allow;
   const pair = `${args[0]}.${args[1]}`;
   const command = host.reads.includes(pair) || host.writes.includes(pair) ? pair : args[0];
   if (host.reads.includes(command)) return allow;
@@ -464,14 +507,22 @@ const looseMatch = (text, pattern) => {
   return first >= 0 && containsInOrder(tokens.slice(first + 1), pattern.slice(1), looseWord);
 };
 
+/** 只读写文本、不会把输入或文件当命令执行的程序。 */
+const textPrograms = new Set(words('cat tee echo ls mkdir cd'));
+/** 整条命令只由上面的程序组成时，带引号的 heredoc 正文只是文本；掺了别的程序就可能执行刚写出的文件，仍按文本找。 */
+const parseTextCommand = command => {
+  const parsed = parseCommand(command, { heredocs: true });
+  return parsed.segments?.every(({ words: [program] }) => program && textPrograms.has(program.text)) ? parsed : undefined;
+};
+
 /**
  * 命令是否属于某个类别。这里宁可多认：子命令前后夹着选项也算，包在 sudo、sh -c、xargs、脚本解释器里的按文本找，
  * 解析不了的整条按文本找。写在脚本文件里或编码过的命令认不出来，要靠权限档案的默认拒绝。
  */
 function commandMatches(command, pattern, host) {
   const expected = words(pattern);
-  const parsed = parseShellCommand(command);
-  if (parsed.error) return looseMatch(command, expected);
+  const strict = parseShellCommand(command), parsed = strict.error ? parseTextCommand(command) : strict;
+  if (!parsed) return looseMatch(command, expected);
   // Dutydeck 命令的参数是给人看的文字，不是要执行的内容；`--` 后面那条命令除外。credential run 整条由服务端判断。
   const segments = parsed.segments.map(({ words: argv }) => {
     const rest = hostArguments(host, argv);
