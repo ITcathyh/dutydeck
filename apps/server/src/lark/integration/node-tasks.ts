@@ -13,6 +13,7 @@ import type { NodeChatNotice } from '../../nodes/chat-notices.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { nodeTaskCardInput, nodeTaskNoticeText } from '../cards/node-task-card.js';
 import { renderLarkCardElements } from '../cards/renderer.js';
+import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import { loadLarkTaskEvents } from '../cards/task-events.js';
 import type { LarkCardService } from '../api/client.js';
 import { isLarkReplyTargetUnavailable } from '../api/gate.js';
@@ -87,7 +88,8 @@ export function createNodeChatChannel({ repositories: repos, groups, client, usa
     },
     update: async view => {
       const config = await bot(view.task.place.appId);
-      await client(config).update({ ...input(view, config.webBaseUrl), permissionMode: 'ask', messageId: view.task.card.messageId! });
+      try { await client(config).update({ ...input(view, config.webBaseUrl), permissionMode: 'ask', messageId: view.task.card.messageId! }); }
+      catch (error) { if (isLarkMessageUnupdatable(error)) throw new NodeCardError(error.message, true); throw error; }
     },
     noticeGate: async (place, kind) => {
       const config = await readLarkConfig(repos.config, place.appId);
@@ -106,8 +108,7 @@ export function createNodeChatChannel({ repositories: repos, groups, client, usa
       const post = () => service.sendText({ chatId: place.chatId, text, idempotencyKey });
       try {
         // 原消息已撤回时回复不了，改为直接发到群里；其他失败可能已经送达，不换接口。
-        if (group) await service.replyText({ ...larkReplyContext(event), text, idempotencyKey }).catch(error => { if (!isLarkReplyTargetUnavailable(error)) throw error; return post(); });
-        else await post();
+        return (group ? await service.replyText({ ...larkReplyContext(event), text, idempotencyKey }).catch(error => { if (!isLarkReplyTargetUnavailable(error)) throw error; return post(); }) : await post()).messageId;
       } catch (error) { throw new NodeCardError(error instanceof Error ? error.message : '发送失败', definite(error)); }
     },
     outcome: async (read, sessionId, taskId, status) => {

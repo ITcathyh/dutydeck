@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import { connect as netConnect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -506,6 +506,16 @@ describe('dispatching tasks', () => {
     git('commit', '-q', '--allow-empty', '-m', 'initial');
     expect(await submit(body('dispatch-3', { workspaceMode: 'worktree', cwd: join(allowed, 'app') }))).toMatchObject({ state: 'accepted', workspaceMode: 'worktree' });
     expect(await submit(body('dispatch-4'))).toMatchObject({ state: 'accepted', workspaceMode: 'shared' });
+    // 还没提交的子目录不会出现在新的工作目录里；提交之后就可以。
+    const scratch = join(allowed, 'app', 'scratch');
+    mkdirSync(scratch);
+    writeFileSync(join(scratch, 'note.txt'), 'x');
+    const sessions = node.local.sessions.length;
+    expect(await submit(body('dispatch-5', { workspaceMode: 'worktree', cwd: scratch }))).toMatchObject({ state: 'failed', error: expect.stringContaining('还没有提交') });
+    expect(node.local.sessions).toHaveLength(sessions);
+    git('add', '.');
+    git('commit', '-q', '-m', 'scratch');
+    expect(await submit(body('dispatch-6', { workspaceMode: 'worktree', cwd: scratch }))).toMatchObject({ state: 'accepted', workspaceMode: 'worktree' });
   });
 
   it('stops resending a request the machine cannot read, and does not call an earlier unconfirmed one failed', async () => {

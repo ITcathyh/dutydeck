@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ConfigRepository, NodeDispatchInput, TaskStatus } from '@dutydeck/shared';
 import { NodeDispatchQueue } from './dispatches.js';
-import type { NodeHub } from './hub.js';
+import { ResponseTooLarge, type NodeHub } from './hub.js';
 import { NodeDispatchLedger } from './node-dispatches.js';
 import type { NodeRegistry } from './registry.js';
 
@@ -50,6 +50,8 @@ it('never runs a dispatch id again after its details were cleaned up, and still 
   expect(await main.submit(input('dispatch-1', 'secret goal'))).toMatchObject({ id: 'dispatch-1', state: 'accepted', sessionId: 's1', taskId: 't1', taskStatus: 'completed' });
   await expect(main.submit(input('dispatch-1', 'another goal'))).rejects.toMatchObject({ code: 'NODE_DISPATCH_CONFLICT' });
   expect(remote.tasks.map(task => task.key)).toEqual(['dispatch-1', 'dispatch-2']);
+  // 归档的任务早就发出去了，不能说成已取消。
+  await expect(main.queue.cancel('dispatch-1')).rejects.toMatchObject({ code: 'NODE_DISPATCH_ALREADY_SENT' });
   // 主服务换过库时，由那台机器自己认出旧编号。
   const rebuilt = await mainService(remote);
   expect(await rebuilt.submit(input('dispatch-1', 'secret goal'))).toMatchObject({ taskId: 't1', taskStatus: 'completed' });
@@ -89,6 +91,15 @@ it('looks a task up by its session when the machine lost the dispatch record, an
   main.lookup.status = 200;
   remote.tasks.splice(1);
   await vi.waitFor(async () => { await main.sync(); expect(main.queue.get('dispatch-1')).toMatchObject({ state: 'accepted', taskStatus: 'completed' }); expect(main.queue.get('dispatch-2')).toMatchObject({ state: 'unknown', error: expect.stringContaining('结果未知') }); });
+});
+
+it('stops asking when the task list is too long to read', async () => {
+  const remote = machine(), main = await mainService(remote);
+  await main.submit(input('dispatch-1'));
+  remote.state.forgotten = true;
+  main.hub.request = async () => { throw new ResponseTooLarge(); };
+  await main.sync();
+  await vi.waitFor(() => expect(main.queue.get('dispatch-1')).toMatchObject({ state: 'unknown' }));
 });
 
 it('keeps the last known state when the machine no longer has the session, instead of showing it as queued', async () => {

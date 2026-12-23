@@ -163,6 +163,7 @@ it('joins a second machine, runs a task there, survives a lost connection and en
   // 地址指向另一个实例时不动本机凭据；核实是同一个实例才删除。
   expect((await remote.run(['node', 'leave', '--url', main.url, '--database', remote.database])).json.error.code).toBe('NODE_INSTANCE_UNVERIFIED');
   expect((await remote.run(['node', 'leave', '--url', main.url])).json.error.code).toBe('NODE_DATABASE_REQUIRED');
+  expect((await remote.run(['node', 'leave', '--url', ''])).json.error.code).toBe('NODE_ARGUMENT_INVALID');
   expect(existsSync(`${remote.database}.node-link.json`)).toBe(true);
   expect((await remote.run(['node', 'leave', ...remote.target])).json).toMatchObject({ left: true });
   expect(existsSync(`${remote.database}.node-link.json`)).toBe(false);

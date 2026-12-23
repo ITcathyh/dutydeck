@@ -6,13 +6,13 @@ import { jsonSha256 } from '../platform/hash.js';
 import { noticeOf, trackNotice, unannounced, type NodeChatNotice, type NodeChatNoticeRecord } from './chat-notices.js';
 import { permissionScope, shownText } from './chat-privacy.js';
 import type { NodeDispatchQueue } from './dispatches.js';
-import type { NodeHub } from './hub.js';
+import { ResponseTooLarge, type NodeHub } from './hub.js';
 import type { NodeRegistry } from './registry.js';
 import { RemoteRefused, remoteDirectories, RemoteSession, type NodeWait } from './remote-session.js';
 
 const TASKS_KEY = 'nodes.chat_tasks';
-/** 记录清理后，飞书里的旧卡片还在：留下它原来对应哪台机器的哪个会话，回复它时才不会接到别的会话上。 */
-const clearedCardKey = (appId: string, messageId: string) => `nodes.chat_card.${appId}.${messageId}`;
+/** 记录清理后，飞书里的旧卡片和提醒还在：留下它们原来对应哪台机器的哪个会话，回复时才不会接到别的会话上。 */
+const clearedMessageKey = (appId: string, messageId: string) => `nodes.chat_card.${appId}.${messageId}`;
 const DRAFT_RETENTION_MS = 24 * 60 * 60_000;
 const SETTLED_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const MAX_SETTLED = 200;
@@ -21,6 +21,7 @@ const CARD_RESEND_MS = 50 * 60_000;
 /** 卡片一直改不动（例如消息被撤回）时，状态再有变化前不再重试。 */
 const CARD_RETRY_MS = 24 * 60 * 60_000;
 const MAX_RESULT_ATTEMPTS = 5;
+const MAX_VERIFY_ATTEMPTS = 5;
 /** 一张卡片最多展示这么长的回答，更长的到会话里看。 */
 export const MAX_RESULT_CHARS = 4_000;
 /** 与派活接口的上限一致。 */
@@ -57,6 +58,8 @@ export interface NodeChatTask {
   fullTrust?: boolean;
   waits: NodeWait[];
   stopRequested?: boolean;
+  /** 续话重发时被明确拒绝的原因。有它就不再发送，只查之前那次有没有执行。 */
+  resendRefused?: string;
   error?: string;
   /** 最近一次操作的结果说明。 */
   note?: string;
@@ -64,8 +67,11 @@ export interface NodeChatTask {
   result?: string;
   resultClipped?: boolean;
   resultState?: 'pending' | 'ready' | 'missing';
-  card: { messageId?: string; shown?: string };
+  /** gone：飞书明确说这张卡不能再更新（例如已撤回）。 */
+  card: { messageId?: string; shown?: string; gone?: true };
   notice?: NodeChatNoticeRecord;
+  /** 已经发出的提醒消息，用户可能直接回复它们。 */
+  noticeIds?: string[];
   /** 已经提醒过的等待事项。 */
   notified?: string[];
   createdAt: string; updatedAt: string;
@@ -85,11 +91,12 @@ export interface NodeChatChannel {
   digest(view: NodeChatView): string;
   /** 失败时抛 NodeCardError。 */
   send(view: NodeChatView): Promise<string>;
+  /** 卡片已经不能更新时抛 definite 的 NodeCardError。 */
   update(view: NodeChatView): Promise<void>;
   /** 这条提醒现在能不能发：hold 稍后再看，drop 不用发了。 */
   noticeGate(place: NodeChatPlace, kind: NodeChatNotice['kind']): Promise<'send' | 'hold' | 'drop'>;
-  /** 在原话题另发一条简短提醒；失败时抛 NodeCardError。 */
-  notify(task: NodeChatTask, notice: NodeChatNotice, idempotencyKey: string): Promise<void>;
+  /** 在原话题另发一条简短提醒，返回消息编号；失败时抛 NodeCardError。 */
+  notify(task: NodeChatTask, notice: NodeChatNotice, idempotencyKey: string): Promise<string>;
   /** 从那台机器的事件里取最终回答并脱敏；失败的任务取报错。 */
   outcome(read: (limit: number) => Promise<AgentEvent[]>, sessionId: string, taskId: string, status: TaskStatus): Promise<string | undefined>;
 }
@@ -140,6 +147,7 @@ export class NodeChatTasks {
   private readonly offlineSince = new Map<string, number>();
   private readonly cardRetry = new Map<string, { count: number; at: number }>();
   private readonly resultAttempts = new Map<string, number>();
+  private readonly verifyAttempts = new Map<string, number>();
   private timer?: NodeJS.Timeout;
   private stopped = false;
 
@@ -182,14 +190,20 @@ export class NodeChatTasks {
   owns(appId: string, messageId: string) { return Boolean(this.find(NodeChatTasks.id(appId, messageId))); }
   list(): readonly NodeChatTask[] { return this.items; }
 
+  /** 到期要清理的记录。还没发出的提醒只受保留时间限制，不会被较新的任务挤掉。 */
+  private static expired(items: readonly NodeChatTask[]): Set<NodeChatTask> {
+    const older = (task: NodeChatTask, ms: number) => Date.parse(task.updatedAt) < Date.now() - ms;
+    const settled = items.filter(nodeChatSettled).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    return new Set([...settled.filter(task => !task.notice).slice(MAX_SETTLED), ...settled.filter(task => older(task, SETTLED_RETENTION_MS)), ...items.filter(task => task.state === 'choosing' && older(task, DRAFT_RETENTION_MS))]);
+  }
+
   private write<T>(change: (items: NodeChatTask[]) => T): Promise<T> {
     const run = this.saving.then(async () => {
-      const now = Date.now(), draft = structuredClone(this.items);
+      const draft = structuredClone(this.items);
       const result = change(draft);
-      const settled = draft.filter(nodeChatSettled).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-      const expired = new Set([...settled.slice(MAX_SETTLED), ...settled.filter(task => Date.parse(task.updatedAt) < now - SETTLED_RETENTION_MS), ...draft.filter(task => task.state === 'choosing' && Date.parse(task.updatedAt) < now - DRAFT_RETENTION_MS)]);
+      const expired = NodeChatTasks.expired(draft);
       const kept = draft.filter(task => !expired.has(task));
-      for (const { place, card, nodeId, nodeName, sessionId } of expired) if (card.messageId) await this.options.config.set(clearedCardKey(place.appId, card.messageId), JSON.stringify({ nodeId, nodeName, sessionId }));
+      for (const { place, card, noticeIds = [], nodeId, nodeName, sessionId } of expired) for (const messageId of [...card.messageId ? [card.messageId] : [], ...noticeIds]) await this.options.config.set(clearedMessageKey(place.appId, messageId), JSON.stringify({ nodeId, nodeName, sessionId }));
       await this.options.config.set(TASKS_KEY, JSON.stringify({ version: 1, tasks: kept }));
       this.items = kept;
       return result;
@@ -267,13 +281,18 @@ export class NodeChatTasks {
     if (prompt.length > MAX_PROMPT_CHARS) throw tooLong();
     const inChat = this.items.filter(task => task.place.appId === place.appId && task.place.chatId === place.chatId);
     const here = inChat.filter(task => task.nodeId && task.state !== 'choosing');
-    const quoted = inChat.filter(task => task.card.messageId && request.quoted.includes(task.card.messageId));
-    // 离得最近的那张任务卡说了算；它的记录已经清理时不能改接话题里的另一个会话。
-    for (const messageId of request.quoted) {
-      if (quoted.some(task => task.card.messageId === messageId)) break;
-      if (await this.options.config.get(clearedCardKey(place.appId, messageId))) throw invalid('这张任务卡的记录已经清理，不能接着它继续。请到那台机器的会话里继续，或用 /node 重新派活。');
+    const [reference] = request.quoted;
+    const about = (task: NodeChatTask) => task.card.messageId === reference || Boolean(task.noticeIds?.includes(reference!));
+    let related = reference ? inChat.filter(about) : [];
+    if (reference && !related.length) {
+      if (await this.options.config.get(clearedMessageKey(place.appId, reference))) throw invalid('这张任务卡的记录已经清理，不能接着它继续。请到那台机器的会话里继续，或用 /node 重新派活。');
+      // 话题里的普通消息，父消息就是话题的根消息，不算引用。明确引用了别的消息时只认它，认不出就问，不按话题另挑一个会话。
+      if (!place.threadId || reference !== place.rootId) {
+        related = inChat.filter(task => task.place.messageId === reference);
+        if (!related.length) throw invalid('认不出你回复的这条消息属于哪台机器，没有发送。请回复话题里能正常更新的任务卡，再发送 /node continue <要求>；找不到时请到那台机器的会话里继续。');
+      }
     }
-    const related = quoted.length ? quoted : here.filter(task => task.place.scopeId === place.scopeId || request.quoted.includes(task.place.messageId));
+    if (!related.length) related = here.filter(task => task.place.scopeId === place.scopeId || task.place.messageId === reference);
     if (!related.length) throw invalid('这个话题里还没有派给其他机器的任务。请先用 /node 选一台机器派活。');
     const sessions = related.filter(task => task.sessionId);
     if (!sessions.length) throw invalid('上一项任务还没有被那台机器确认收下，现在不能接着交代。');
@@ -316,6 +335,8 @@ export class NodeChatTasks {
   // ---- 推进 ----
 
   async tick() {
+    // 平时随其他写入一起清理；一直没有写入时在这里清。
+    if (NodeChatTasks.expired(this.items).size) await this.write(() => {});
     const cardDue = (task: NodeChatTask) => {
       if (!task.card.messageId) return !nodeChatSettled(task);
       // 机器刚断开时先不重画表单，免得它马上连回来却清掉了正在填的内容。
@@ -348,7 +369,7 @@ export class NodeChatTasks {
     const task = this.find(id), notice = task?.notice, message = task && noticeOf(task), retry = noticeRetry(id);
     if (!task || !notice || !message || !this.retryDue(retry)) return;
     const age = (at: string) => Date.now() - Date.parse(at);
-    const done = (notified = task.notified) => { this.cardRetry.delete(retry); return this.patch(id, { notice: undefined, notified }); };
+    const done = (notified = task.notified, noticeIds = task.noticeIds) => { this.cardRetry.delete(retry); return this.patch(id, { notice: undefined, notified, noticeIds }); };
     if (notice.attemptedAt && age(notice.attemptedAt) > CARD_RESEND_MS) { await done(); return; }
     // 完成的任务等回答取回来、卡片更新好再提醒，但不无限等。
     if (!notice.attemptedAt && age(notice.at) < this.options.timing.noticeDelayMs && !(notice.kind === 'end' && nodeChatSettled(task))) return;
@@ -358,12 +379,13 @@ export class NodeChatTasks {
     if (gate === 'hold') { this.retryLater(retry); return; }
     if (gate === 'drop') { await done(notified); return; }
     const sending = await this.patch(id, { notice: { ...notice, items, attemptedAt: notice.attemptedAt ?? new Date().toISOString() }, notified });
-    try { await this.options.channel.notify(sending, message, `${id}:${notice.kind}${items.length ? `:${jsonSha256(items)}` : ''}`); }
+    let noticeIds = task.noticeIds;
+    try { noticeIds = [...noticeIds ?? [], await this.options.channel.notify(sending, message, `${id}:${notice.kind}${items.length ? `:${jsonSha256(items)}` : ''}`)]; }
     catch (error) {
       if (!(error instanceof NodeCardError && error.definite)) throw error;
       this.options.log.warn({ taskId: id, reason: error.message }, '远端任务的提醒被拒收，不再发送');
     }
-    await done(notified);
+    await done(notified, noticeIds);
   }
 
   /** 卡片确定送达之后才派活：不会有任务在跑、话题里却什么都看不到。 */
@@ -394,13 +416,22 @@ export class NodeChatTasks {
 
   private async redraw(id: string) {
     const task = this.find(id);
-    if (!task?.card.messageId || !this.retryDue(id)) return;
+    if (!task?.card.messageId || task.card.gone || !this.retryDue(id)) return;
     const view = this.view(task), shown = this.options.channel.digest(view);
     if (shown === task.card.shown) return;
     try { await this.options.channel.update(view); }
-    catch (error) { this.retryLater(id); this.options.log.warn({ taskId: id, reason: messageOf(error) }, '更新远端任务卡失败，稍后重试'); return; }
+    catch (error) {
+      if (error instanceof NodeCardError && error.definite) await this.patchCard(id, { gone: true });
+      else this.retryLater(id);
+      this.options.log.warn({ taskId: id, reason: messageOf(error) }, error instanceof NodeCardError && error.definite ? '远端任务卡已经不能更新，不再重试' : '更新远端任务卡失败，稍后重试');
+      return;
+    }
     this.cardRetry.delete(id);
-    await this.write(items => { const item = items.find(candidate => candidate.id === id); if (item) item.card.shown = shown; });
+    await this.patchCard(id, { shown });
+  }
+  /** 只改卡片的显示情况，不算任务有变化。 */
+  private patchCard(id: string, card: Partial<NodeChatTask['card']>) {
+    return this.write(items => { const item = items.find(candidate => candidate.id === id); if (item) Object.assign(item.card, card); });
   }
 
   /** 按派活队列和那台机器的记录更新状态。读不到时保持原样，不推断结果。 */
@@ -413,7 +444,8 @@ export class NodeChatTasks {
     if (!this.options.hub.isOnline(task.nodeId!)) return;
     const remote = this.remote(task), taskId = task.taskId!;
     try {
-      const status = isTerminalTaskStatus(task.taskStatus) ? task.taskStatus : await remote.taskStatus(taskId);
+      const status = isTerminalTaskStatus(task.taskStatus) ? task.taskStatus : await remote.taskStatus(taskId).catch(error => { if (error instanceof ResponseTooLarge) return 'unreadable' as const; throw error; });
+      if (status === 'unreadable') { await this.patch(id, { state: 'unknown', waits: [], error: '那台机器上这个会话的历史太长，这里读不到任务状态。结果未知，请到那台机器上查看。' }); return; }
       if (!status) throw new RemoteRefused(404, 'TASK_NOT_FOUND', '');
       const patch: Partial<NodeChatTask> = { taskStatus: status, waits: [] };
       if (status === 'running') {
@@ -465,20 +497,22 @@ export class NodeChatTasks {
 
   private async handOver(task: NodeChatTask): Promise<NodeChatTask> {
     const { dispatches, registry } = this.options;
-    if (!dispatches.get(task.id)) {
+    // 没有监听飞书期间，任务可能已经完成并归档。
+    let record = await dispatches.lookup(task.id);
+    if (!record) {
       // 之前交出去过、队列里却没有了，不能当作没执行再派一次。
       if (!registry.find(task.nodeId!)) return this.lost(task);
       if (task.state !== 'queued') return this.patch(task.id, { state: 'unknown', prompt: undefined, error: '主服务上没有这次派活的记录了，结果未知，请到那台机器上查看。' });
       const refused = await this.options.channel.refusal(task.place, task.requesterId, 'task.create');
       if (refused) return this.patch(task.id, { state: 'failed', prompt: undefined, error: `没有派活：${refused}` });
       // 派活时在线、卡片发出后才断开的，也留在队列里等它上线；卡片上能取消。
-      try { await dispatches.create(task.nodeId!, { id: task.id, agentId: task.agentId!, prompt: task.prompt!, cwd: task.cwd! }, true, 0); }
+      try { record = await dispatches.create(task.nodeId!, { id: task.id, agentId: task.agentId!, prompt: task.prompt!, cwd: task.cwd! }, true, 0); }
       catch (error) {
         if (!(error instanceof RuntimeError)) throw error;
         return this.patch(task.id, { state: 'failed', prompt: undefined, error: error.message });
       }
     }
-    const { state, sessionId, taskId, taskStatus, error } = dispatches.get(task.id)!;
+    const { state, sessionId, taskId, taskStatus, error } = record;
     const patch: Partial<NodeChatTask> = { sessionId, taskId, error, ...(state === 'accepted' ? accepted(taskStatus) : { state }), ...(state === 'queued' ? {} : { prompt: undefined }) };
     await this.change(task, patch);
     return this.find(task.id)!;
@@ -488,6 +522,7 @@ export class NodeChatTasks {
   private async sendContinuation(task: NodeChatTask): Promise<NodeChatTask> {
     if (!this.options.registry.find(task.nodeId!)) return this.lost(task);
     if (!this.options.hub.isOnline(task.nodeId!)) return task;
+    if (task.resendRefused !== undefined) return this.verifySent(task);
     const resent = task.state === 'delivering';
     if (!resent) {
       const refused = await this.options.channel.refusal(task.place, task.requesterId, 'task.create');
@@ -500,15 +535,26 @@ export class NodeChatTasks {
     } catch (error) {
       if (!(error instanceof RemoteRefused)) throw error;
       if (!resent) return this.patch(task.id, { state: 'failed', prompt: undefined, error: error.message });
-      return this.verifySent(task, error.message);
+      return this.verifySent(await this.patch(task.id, { resendRefused: error.message }));
     }
   }
-  /** 之前发出过、没收到确认：这次被拒绝不代表那次没有执行。任务编号由会话和幂等键算出，直接到会话里找。 */
-  private async verifySent(task: NodeChatTask, refusal: string): Promise<NodeChatTask> {
+  /** 之前发出过、没收到确认：这次被拒绝不代表那次没有执行。任务编号由会话和幂等键算出，直接到会话里找；一直查不到就如实说不知道。 */
+  private async verifySent(task: NodeChatTask): Promise<NodeChatTask> {
     const taskId = executionTaskId('runtime', task.sessionId!, task.id);
-    const status = await this.remote(task).taskStatus(taskId).catch(error => { if (error instanceof RemoteRefused) return undefined; throw error; });
+    let status: TaskStatus | undefined;
+    try { status = await this.remote(task).taskStatus(taskId); }
+    catch (error) {
+      if (!(error instanceof RemoteRefused || error instanceof ResponseTooLarge)) {
+        // 查询途中断线不算，等它重新连上再查。
+        if (!this.options.hub.isOnline(task.nodeId!)) return task;
+        const attempts = (this.verifyAttempts.get(task.id) ?? 0) + 1;
+        this.verifyAttempts.set(task.id, attempts);
+        if (attempts < MAX_VERIFY_ATTEMPTS) throw error;
+      }
+    }
+    this.verifyAttempts.delete(task.id);
     return this.patch(task.id, status ? { ...accepted(status), taskId, prompt: undefined }
-      : { state: 'unknown', prompt: undefined, error: `之前已经发给那台机器、没有收到确认，现在核对又被拒绝，不确定有没有执行。请先打开会话查看，再决定要不要重发。拒绝原因：${refusal}` });
+      : { state: 'unknown', prompt: undefined, error: `之前已经发给那台机器、没有收到确认，再次发送又被拒绝，查不到那次有没有执行。结果未知，请到那台机器上查看，再决定要不要重发。拒绝原因：${task.resendRefused}` });
   }
 
   // ---- 卡片按钮 ----
@@ -567,7 +613,7 @@ export class NodeChatTasks {
     }
     if (input.nodeId !== task.nodeId || input.formVersion !== (task.formVersion ?? 0)) {
       this.cardRetry.delete(task.id);
-      await this.write(items => { const item = items.find(candidate => candidate.id === task.id); if (item) item.card.shown = undefined; });
+      await this.patchCard(task.id, { shown: undefined });
       return { type: 'warning', content: '机器或选项已经换过，你看到的是旧表单，没有派活。请按更新后的卡片重新选择再提交。' };
     }
     const cwd = task.options?.directories[input.directory ?? -1], agent = task.options?.agents[input.agent ?? -1];
@@ -584,7 +630,7 @@ export class NodeChatTasks {
     if (task.state === 'delivering') return { type: 'warning', content: '任务已经发给那台机器、还没收到确认，现在不能取消。确认后再停止。' };
     if (task.state === 'choosing' || task.state === 'queued') {
       // 派活队列自己判定有没有发出：已经发出的会拒绝。
-      if (this.options.dispatches.get(task.id)) await this.options.dispatches.cancel(task.id);
+      if (await this.options.dispatches.lookup(task.id)) await this.options.dispatches.cancel(task.id);
       await this.patch(task.id, { state: 'cancelled', prompt: undefined, options: undefined, note: undefined });
       return { type: 'success', content: '已取消，任务没有发出。' };
     }

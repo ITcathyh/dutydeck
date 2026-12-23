@@ -62,6 +62,7 @@ After identifying an unregistered foreground service, `dutydeck update` refuses 
 - **A version is too old**: upgrade the side named in the message; the machine then connects by itself.
 - **“机器离线，状态未知”** (machine offline, state unknown): the task may still be running there. Do not dispatch it again. Wait for the machine to reconnect, or check on the machine itself.
 - **The credential file is too permissive**: run `chmod 600` on `<database file name>.node-link.json` as the message says.
+- **The credential cannot be written** (`NODE_CREDENTIAL_UNWRITABLE`): the join code has not been used. Make sure the database directory exists and is writable and the database file name is not too long, then retry with the same code.
 - **The instance cannot be verified** (`NODE_INSTANCE_UNVERIFIED`): the service at `--url` did not answer, or it does not use the database given by `--database`. The credential was not changed. Check both options; if the service is not running, drop `--url` and give only `--database`.
 
 **Claude Code / CCFlash finished, but the Lark card reports missing tool results?** Older versions could interpret historical API request snapshots in CLI logs as current tool calls. After upgrading, these snapshots neither enter the execution timeline nor acknowledge the current prompt. Actual tool calls without results still cause a failure status.
