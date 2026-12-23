@@ -59,6 +59,7 @@ interface HttpDependencies {
   inspectSecretRef: NonNullable<BuildAppOptions['foundation']>['inspectSecretRef'];
   identityPreflightProbe: NonNullable<BuildAppOptions['identityPreflight']>['probe'];
   polishReply: ReplyPolish;
+  resultImages: import('../lark/delivery/result-images.js').LarkResultImageUploads;
   workbenchHttp: ReturnType<typeof createWorkbenchFetch>;
   memoryPipeline: LarkMemoryPipeline;
   resourceRoot: string;
@@ -70,7 +71,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
   const { config, env, repos, options, log, channel, lifecycle } = context;
   const { auth, execution, groups, work, schedules, pluginResults, followups, pluginHost, pluginWiring, groupManager,
     resourceRoot, webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
-    workbenchHttp, memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
+    workbenchHttp, memoryPipeline, polishReply, resultImages, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, roleBoundaries, refreshRoleBoundaries, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
   const { businessToolGrants, businessTools, credentials, pluginResultIdentity, pluginResultRegistry, pluginResultAdapter, pluginResultService } = pluginResults;
   const { collaboration, memoryStore } = groups;
@@ -162,6 +163,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       followups: followups.patrols,
       nodeTasks: nodes.chat,
       polishReply,
+      resultImages,
       usage: usageLedger,
       accountQuotas,
       automation,

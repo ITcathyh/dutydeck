@@ -54,6 +54,8 @@ export class CoordinatorState {
     readonly groupManager: LarkGroupManager | undefined,
     readonly workflowOptions: {
       polishReply?: ReplyPolish;
+      /** 结果卡显示本地图片；缺省时图片保持文字。 */
+      resultImages?: import('../delivery/result-images.js').LarkResultImageUploads;
       participation?: LarkGroupParticipation;
       followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
       nodeTasks?: import('../../nodes/chat-tasks.js').NodeChatTasks;

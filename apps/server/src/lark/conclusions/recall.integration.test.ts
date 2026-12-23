@@ -14,8 +14,8 @@ const alarm = (service = 'demo.orders') => JSON.stringify({ text: `[critical] �
 const open: AlarmHarness[] = [], directories: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const h of open.splice(0)) await h.close(); for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
 
-/** 表格太多、卡上放不下的结果：先传附件，再发结果卡。 */
-const longAnswer = Array.from({ length: 6 }, (_, index) => `| 项 | 值 |\n| --- | --- |\n| ${index} | 已扩容 |`).join('\n\n');
+/** 卡上放不下的结果：先传附件，再发结果卡。 */
+const longAnswer = Array.from({ length: 6 }, (_, index) => `| 项 | 值 |\n| --- | --- |\n| ${index} | ${'已扩容'.repeat(700)} |`).join('\n\n');
 async function start(options: { otherMembers?: string[]; directory?: string; long?: boolean; onAnswer?: () => void } = {}) {
   const members: Record<string, string[]> = { [SCENARIO_CHAT]: [SCENARIO_MEMBER], [other]: options.otherMembers ?? [SCENARIO_MEMBER] };
   const h = await createAlarmHarness({ extraChats: [other], bots: [monitor], ...(options.directory ? { directory: options.directory } : {}),

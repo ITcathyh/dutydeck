@@ -186,6 +186,8 @@ export interface StoredLarkConfig {
    * 精简模式下 hideTraceOnComplete 对过程卡不再生效（各阶段退化为一行标题 markdown）。
    */
   compactTrace?: boolean;
+  /** 结果卡自动上传并显示结论引用的本地图片，默认开启；只在发文件不需要审批的会话里生效。 */
+  resultCardImages?: boolean;
   /** 卡片标题栏显示 Agent 简称，默认关闭。 */
   showAgentName?: boolean;
   /** 完成时只对触发消息贴表情，不再发结果卡，默认关闭。可被群级 presentationOverride 覆盖。 */
@@ -337,6 +339,7 @@ export interface PublicLarkConfig {
   hideTraceOnComplete: boolean;
   /** 精简过程卡，默认开启；旧服务端/未归一化配置缺省时按开启处理。 */
   compactTrace: boolean;
+  resultCardImages: boolean;
   showAgentName: boolean;
   completionReactionOnly: boolean;
   silentProgress: boolean;

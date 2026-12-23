@@ -9,7 +9,7 @@ import { serialByKey, type ConfigRepository, type ChannelMapping } from '@dutyde
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { parseCardFields, requestMessageId } from '../coordinator/persisted-card-task.js';
 import { checkedConclusionReferences } from '../conclusions/references.js';
-import { isLarkFinalContentAuditRejected, recordLarkResultAuditRejection, prepareLarkResult, readConfirmedLarkResult, sendLarkResult, sendLarkDeliveryText, type DeliveryTarget } from './result-delivery.js';
+import { isLarkFinalContentAuditRejected, recordLarkResultAuditRejection, larkResultPresentation, prepareLarkResult, readConfirmedLarkResult, sendLarkResult, sendLarkDeliveryText, withResultPresentation, type DeliveryTarget, type LarkResultImageUpload } from './result-delivery.js';
 import { LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from '../api/client.js';
 import type { LarkAgentSessionBinding } from '../agent-tools/tools.js';
 
@@ -24,6 +24,7 @@ export interface ExplicitFinalReceipt {
   /** Text receipts must never be used as a card-update or acceptance-workflow target. */
   textReceipt?: true;
   deliveryFailure?: string;
+  resultImages?: LarkCardInput['resultImages']; plainResult?: boolean;
 }
 type Elements = Array<Record<string, any>>;
 const relayIntentSchema = z.object({ target_id: z.string().min(1), sender_id: z.string().min(1), actor_id: z.string().min(1), text: z.string().min(1).max(22_000), provider_uuid: z.string().min(1).max(50), handoff: z.literal(true).optional() }).strict();
@@ -33,6 +34,8 @@ interface FinalRecord {
   version: 1; status: 'pending' | 'failed' | 'delivered'; scope: ExplicitFinalScope; content: string; polished_content?: string; needs_you_mentions?: string[]; provider_uuid: string;
   delivery_mode?: ExplicitFinalDelivery['mode']; relay?: z.infer<typeof relayRecordSchema>; revision?: number;
   task_name: string; card_body?: FinalCardBody; first_attempt_at?: number; audit_rejected?: boolean; delivery_unknown?: boolean; message_id?: string; attachment_message_id?: string; elements?: Elements;
+  /** 送达那张卡用的图片编号和是否退回了纯 Markdown，收尾重绘要保持一致。 */
+  presentation?: Pick<LarkCardInput, 'resultImages' | 'plainResult'>;
 }
 const locks = new WeakMap<ConfigRepository, Map<string, Promise<unknown>>>();
 export async function withExplicitFinalLock<T>(store: ConfigRepository | undefined, taskId: string, action: () => Promise<T>): Promise<T> {
@@ -182,7 +185,7 @@ export async function readConfirmedExplicitFinal(store: ConfigRepository | undef
     message_id: receipt.messageId, elements: receipt.elements, attachment_message_id: receipt.attachmentMessageId });
   return receipt;
 }
-async function deliverPublication(store: ConfigRepository, service: LarkCardService, record: FinalRecord, beforeSend?: LarkWriteGuard) {
+async function deliverPublication(store: ConfigRepository, service: LarkCardService, record: FinalRecord, beforeSend?: LarkWriteGuard, images?: LarkResultImageUpload) {
   if (record.message_id) return record;
   if (record.first_attempt_at === undefined) {
     record = { ...record, first_attempt_at: Date.now() };
@@ -218,7 +221,8 @@ async function deliverPublication(store: ConfigRepository, service: LarkCardServ
     if (record.audit_rejected || await store.get(`lark.delivery.${record.provider_uuid}.audit_rejected`)) {
       await sendLarkResult(strictService, targetFor(record.scope), { state: 'running', elements: [], idempotencyKey: record.provider_uuid }, log, store, beforeSend);
     }
-    const prepared = await prepareLarkResult(strictService, targetFor(record.scope), finalInput(record), log, store, beforeSend);
+    const input = await withResultPresentation(finalInput(record), store, images, beforeSend);
+    const prepared = await prepareLarkResult(strictService, targetFor(record.scope), input, log, store, beforeSend);
     // A delivered (including cached) attachment makes this a partial delivery:
     // keep its intent retryable if the summary fails, never start a second result.
     attachmentMessageId = prepared.attachmentMessageId;
@@ -238,14 +242,14 @@ async function deliverPublication(store: ConfigRepository, service: LarkCardServ
   if (!sent.messageId?.trim()) throw new Error('Explicit final provider returned no message ID');
   // 答复卡被拒收后由 sendLarkResult 改成了节选加附件：附件在这次发送里产生。
   attachmentMessageId ??= sent.attachmentMessageId;
-  const receipt: FinalRecord = { ...record, status: record.relay?.status === 'pending' ? 'pending' : 'delivered', message_id: sent.messageId, elements: sent.elements,
+  const receipt: FinalRecord = { ...record, status: record.relay?.status === 'pending' ? 'pending' : 'delivered', message_id: sent.messageId, elements: sent.elements, presentation: larkResultPresentation(sent),
     ...(attachmentMessageId ? { attachment_message_id: attachmentMessageId } : {}) };
   await saveRecord(store, receipt);
   return receipt;
 }
 async function deliver(store: ConfigRepository, service: LarkCardService, record: FinalRecord, beforeSend?: LarkWriteGuard,
-  beforeRelay?: (scope: ExplicitFinalScope, actorId: string) => Promise<void>) {
-  if (record.delivery_mode !== 'reply-agent') record = await deliverPublication(store, service, record, beforeSend);
+  beforeRelay?: (scope: ExplicitFinalScope, actorId: string) => Promise<void>, images?: LarkResultImageUpload) {
+  if (record.delivery_mode !== 'reply-agent') record = await deliverPublication(store, service, record, beforeSend, images);
   if (record.relay?.status === 'pending') {
     if (!record.first_attempt_at) { record = { ...record, first_attempt_at: Date.now() }; await saveRecord(store, record); }
     const relay = record.relay!;
@@ -286,7 +290,7 @@ async function deliver(store: ConfigRepository, service: LarkCardService, record
 }
 // Caller holds the per-store/task lock, including authority/current-attempt checks.
 export async function sendExplicitFinal(store: ConfigRepository, service: LarkCardService, context: ExplicitFinalContext, content: string, beforeSend?: LarkWriteGuard, cardBody?: FinalCardBody, delivery: ExplicitFinalDelivery = { mode: 'publish' }, polish?: (text: string) => Promise<string>,
-  resolveMentions?: (text: string) => Promise<string[]>) {
+  resolveMentions?: (text: string) => Promise<string[]>, images?: LarkResultImageUpload) {
   if (delivery.mode !== 'publish') delivery = { ...delivery, relay: relayIntentSchema.parse(delivery.relay) };
   let record = await readRecord(store, context.scope, true);
   if (record && ((record.delivery_mode ?? 'publish') !== delivery.mode || JSON.stringify(record.relay && relayIntent(record.relay)) !== JSON.stringify(delivery.relay) || record.content !== content || JSON.stringify(record.card_body) !== JSON.stringify(cardBody))) throw Object.assign(new Error('本轮已提交不同的最终答复，不能覆盖。'), { code: 'FINAL_CONTENT_CONFLICT', statusCode: 409 });
@@ -300,11 +304,12 @@ export async function sendExplicitFinal(store: ConfigRepository, service: LarkCa
     record = { ...record, status: 'pending' };
     await saveRecord(store, record);
   }
-  const receipt = await deliver(store, service, record, beforeSend);
+  const receipt = await deliver(store, service, record, beforeSend, undefined, images);
   return receiptFor(receipt);
 }
 export async function completeExplicitFinal(store: ConfigRepository | undefined, service: LarkCardService, context: ExplicitFinalContext | undefined,
-  input: LarkCardInput, decoration: Elements, beforeSend?: LarkWriteGuard, beforeRelay?: (scope: ExplicitFinalScope, actorId: string) => Promise<void>): Promise<ExplicitFinalReceipt | undefined> {
+  input: LarkCardInput, decoration: Elements, beforeSend?: LarkWriteGuard, beforeRelay?: (scope: ExplicitFinalScope, actorId: string) => Promise<void>,
+  images?: LarkResultImageUpload): Promise<ExplicitFinalReceipt | undefined> {
   if (!store || !context) return;
   const record = await readRecord(store, context.scope);
   if (!record || !authoritative(record, input.state ?? 'completed')) return;
@@ -314,11 +319,12 @@ export async function completeExplicitFinal(store: ConfigRepository | undefined,
       idempotencyKey: `final_failure_${digest(record.scope).slice(0, 32)}` }, store, beforeSend);
     return { messageId: notice.messageId, elements: [{ tag: 'markdown', element_id: 'explicit_final_failure', content: deliveryFailure }], textReceipt: true, deliveryFailure };
   }
-  const receipt = await deliver(store, service, record, beforeSend, beforeRelay);
+  const receipt = await deliver(store, service, record, beforeSend, beforeRelay, images);
+  const presentation = receipt.presentation ?? {};
   if (receipt.delivery_mode === 'reply-agent') return receiptFor(receipt);
   const elements = [...decoration.filter(item => item.element_id === 'task_report'), ...decoration.filter(item => item.element_id === 'group_mention'), ...receipt.elements!,
     ...decoration.filter(item => !['group_mention', 'task_report'].includes(String(item.element_id)))];
-  const prepared = await prepareLarkResult(service, targetFor(context.scope), { ...input, beforeSend,
+  const prepared = await prepareLarkResult(service, targetFor(context.scope), { ...input, ...presentation, beforeSend,
     elements, ...(receipt.needs_you_mentions?.length ? { needsYouMentions: receipt.needs_you_mentions } : {}), ...(receipt.card_body ? { cardBody: { ...receipt.card_body, elements } } : {}), idempotencyKey: receipt.provider_uuid }, log, store, beforeSend);
   const { cardBody } = prepared.input, checked = await checkedConclusionReferences(prepared.input.elements);
   const card = { ...prepared.input, elements: checked, ...(cardBody ? { cardBody: { ...cardBody, elements: cardBody.elements === prepared.input.elements ? checked : await checkedConclusionReferences(cardBody.elements) } } : {}) };
@@ -335,6 +341,6 @@ export async function completeExplicitFinal(store: ConfigRepository | undefined,
     }, log, store, beforeSend);
     return { ...status, attachmentMessageId: receipt.attachment_message_id ?? prepared.attachmentMessageId };
   }
-  return { messageId: receipt.message_id!, elements: card.elements,
+  return { messageId: receipt.message_id!, elements: card.elements, ...presentation,
     attachmentMessageId: prepared.attachmentMessageId ?? receipt.attachment_message_id };
 }

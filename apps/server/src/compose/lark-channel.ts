@@ -15,6 +15,7 @@ export function composeLarkChannel(log: FastifyBaseLogger, options: LarkRoutesOp
     followups: options.followups,
     nodeTasks: options.nodeTasks,
     polishReply: options.polishReply,
+    resultImages: options.resultImages,
     usage: options.usage,
     accountQuotas: options.accountQuotas,
     automation: options.automation,

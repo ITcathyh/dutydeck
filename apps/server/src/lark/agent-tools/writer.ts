@@ -169,8 +169,9 @@ export async function send(ctx: AgentToolsWriterContext, token: string | undefin
         const stillActive = ctx.options.workbenchTask?.(fresh.sessionId);
         if (stillActive?.taskId !== active.taskId || stillActive.attemptId !== active.attemptId) throw new AgentGroupToolError('FINAL_TURN_EXPIRED', '任务轮次已结束。', 403);
       };
+      const images = cardBody || input.delivery === 'reply-agent' ? undefined : await ctx.options.resultImages?.forTask(current.client, current.config, current.sessionId, task.taskId);
       return ctx.authorized(current, scope.reply_message_id ? 'reply' : 'send', () => sendExplicitFinal(ctx.configs, current.client as LarkCardService, target, content, beforeSend, cardBody, delivery, ctx.options.polishReply && (text => ctx.options.polishReply!(current.config, text, `explicit:${task.taskId}:${task.attemptId}`, current.chatId)),
-        text => resolveNeedsYouMentions(current.client as LarkCardService, current.config, { chatId: scope.chat_id, chatType: scope.chat_type }, text)));
+        text => resolveNeedsYouMentions(current.client as LarkCardService, current.config, { chatId: scope.chat_id, chatType: scope.chat_type }, text), images));
     });
   }
   if (content.length > 20_000) throw new AgentGroupToolError('INVALID_GROUP_MESSAGE', 'content 不能超过 20000 个字符。', 400);

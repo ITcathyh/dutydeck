@@ -1054,9 +1054,10 @@ describe('LarkConfigModal 实验卡片开关', () => {
     await user.click(screen.getByRole('switch', { name: '结构化问答卡片（默认开启）' }));
     await user.click(screen.getByRole('switch', { name: '群卡片 @ 发起人（默认开启）' }));
     await user.click(screen.getByRole('switch', { name: '精简过程卡（默认开启）' }));
+    await user.click(screen.getByRole('switch', { name: '结果卡显示图片（默认开启）' }));
     await user.click(screen.getByRole('button', { name: '下一步' }));
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
-    expect(save.mock.calls[0]![0]).toMatchObject({ stage: 'lark', structuredAskCards: false, groupCardMention: false, compactTrace: false });
+    expect(save.mock.calls[0]![0]).toMatchObject({ stage: 'lark', structuredAskCards: false, groupCardMention: false, compactTrace: false, resultCardImages: false });
   });
 });
 

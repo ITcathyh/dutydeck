@@ -15,6 +15,7 @@ import {
 import { larkElapsedLabel, larkUserStatus, larkStoppedAtLabel, larkConclusionHeadline } from './status.js';
 import { larkSessionDetailUrl } from './detail-link.js';
 import { needsYouLine, needsYouRequest, renderNeedsYouMentions } from './needs-you.js';
+import { codeFenceTracker, limitMarkdownTables, splitTableComponents, tableComponentSource } from './result-tables.js';
 
 // header 的 template 是整条卡宽的饱和色块，一张卡上最重的一块颜色，也是在群里滚动时
 // 唯一能不读字就分出来的东西：蓝=在跑、绿=跑完、红=失败、灰=排队或已取消。
@@ -132,40 +133,69 @@ const foldCurrentRecords = (group: Record<string, unknown> | undefined): Record<
   };
 };
 
-const foldLongResult = (element: Record<string, unknown>): Array<Record<string, unknown>> => {
-  if (element.element_id !== 'final_output' || typeof element.content !== 'string') return [element];
-  const parts = splitLongResult(element.content);
-  if (!parts) return [element];
-  const [head, rest] = parts;
+const foldLongResult = (element: Record<string, unknown>, [head = '', rest]: string[], tableComponents: boolean): Array<Record<string, unknown>> => {
+  const exposed = { ...element, content: head };
+  const shown = tableComponents ? splitTableComponents(exposed) : [exposed];
+  if (rest === undefined) return shown;
   const restChars = countCodePoints(rest.trim());
   const approx = (restChars >= 1_000 ? Math.round(restChars / 100) * 100 : Math.max(10, Math.round(restChars / 10) * 10)).toLocaleString('en-US');
   return [
-    { ...element, content: head },
+    ...shown,
+    // 表格组件不能放进折叠面板，这一段里的表格保持 Markdown。
     collapsiblePanel('final_output_more', { tag: 'markdown', content: `<font color='grey'>其余内容 · 约 ${approx} 字</font>`, text_size: 'notation' },
       [{ ...element, element_id: 'final_output_rest', content: rest }])
   ];
 };
 
+/** 只改写正文里的文字：代码块和行内代码原样保留。 */
+const mapResultProse = (text: string, map: (prose: string, wholeLine: boolean) => string) => {
+  const fenced = codeFenceTracker();
+  return text.split('\n').map(line => {
+    if (fenced(line)) return line;
+    let output = '', cursor = 0;
+    for (const code of line.matchAll(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g)) {
+      output += map(line.slice(cursor, code.index), false) + code[0];
+      cursor = code.index + code[0].length;
+    }
+    return output + map(line.slice(cursor), cursor === 0);
+  }).join('\n');
+};
+const markdownImage = /!\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"\n]*")?\s*\)/g;
+const remoteImage = (target: string) => /^https?:\/\//i.test(target);
+
+/** 正文里引用的、既不是网址也不是飞书图片编号的图片目标，去重后按出现顺序返回。 */
+export const larkResultLocalImages = (text: string): string[] => {
+  const targets = new Set<string>();
+  if (text.includes('](')) mapResultProse(text, prose => {
+    for (const [, , target] of prose.matchAll(markdownImage)) if (!target!.startsWith('img_') && !remoteImage(target!)) targets.add(target!);
+    return prose;
+  });
+  return [...targets];
+};
+
 /**
  * 飞书卡片的 Markdown 图片只认上传后的 img_ key，目标是网址或本地路径时整张卡会被拒收（200570）。
- * 结果卡上把这类图片语法改成普通链接（网址）或文字（其他）。
+ * 结果卡上把已上传的本地图片换成图片编号，其余图片语法改成普通链接（网址）或文字（其他）。
+ * 飞书只在电脑上悬停时显示图片说明，所以单独成行的图片把说明另写在下面一行。
  * 指向本机路径的链接（目标以 / ~ file:// 开头，或没有协议且不是 http(s)）在手机上点不开，
  * 降级为行内代码文字；http(s) 与 mailto: 这类带协议的链接不变。
  * 代码块和行内代码里的原样保留。只改卡面：落库的结果元素和附件仍是原文。
  */
-export const larkCardResultMarkdown = (text: string) => {
+export const larkCardResultMarkdown = (text: string, imageKeys: Record<string, string> = {}) => {
   if (!text.includes('](')) return text;
-  let inFence = false;
   const localTarget = (target: string) => /^(?:[/~]|file:\/\/)/i.test(target) || (!/^[a-z][a-z0-9+.-]*:/i.test(target) && !target.startsWith('//'));
-  return text.split('\n').map(line => {
-    if (/^\s*(?:```|~~~)/.test(line)) { inFence = !inFence; return line; }
-    if (inFence) return line;
-    return line.split(/(`[^`]*`)/).map((part, index) => index % 2 ? part : part
-      .replace(/!\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"\n]*")?\s*\)/g,
-        (image, alt: string, target: string) => target.startsWith('img_') ? image : /^https?:\/\//i.test(target) ? `[${alt || target}](${target})` : alt || target)
-      .replace(/(?<!!)\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"\n]*")?\s*\)/g,
-        (link, label: string, target: string) => localTarget(target) ? `\`${(label || target).replaceAll('`', "'")}\`` : link)).join('');
-  }).join('\n');
+  return mapResultProse(text, (prose, wholeLine) => prose
+    .replace(markdownImage, (image, alt: string, target: string, offset: number) => {
+      if (target.startsWith('img_')) return image;
+      if (Object.hasOwn(imageKeys, target)) {
+        const lead = prose.slice(0, offset);
+        const alone = wholeLine && /^\s*(?:(?:[-*+]|\d+[.)])\s+)?$/.test(lead) && !prose.slice(offset + image.length).trim();
+        return `![${alt}](${imageKeys[target]})${alone && alt ? `\n${' '.repeat(lead.length)}<font color='grey'>${alt}</font>` : ''}`;
+      }
+      return remoteImage(target) ? `[${alt || target}](${target})` : alt || target;
+    })
+    .replace(/(?<!!)\[([^\]\n]*)\]\(\s*([^)\s]+)(?:\s+"[^"\n]*")?\s*\)/g,
+      (link, label: string, target: string) => localTarget(target) ? `\`${(label || target).replaceAll('`', "'")}\`` : link));
 };
 
 /** 结论里以「需要你：」开头的行：卡上单独渲染成醒目块，不留在正文里（代码块里的不算）。 */
@@ -184,16 +214,39 @@ export const larkCardNeedsYou = (text: string): { body: string; needs: string[] 
   // 整段结论都是「需要你」行时保持原样：不能让结论正文变空。
   return body ? { body, needs } : { body: text, needs: [] };
 };
-/** 结果卡上结论正文实际展示的文字：卡面改写之后，再拿掉「需要你：」行。 */
-export const larkCardShownResult = (text: string, mentions?: readonly string[]) => larkCardNeedsYou(renderNeedsYouMentions(larkCardResultMarkdown(text), mentions)).body;
-
-/** 卡上实际展示的完整结论：开头一段加上折叠里的其余部分。 */
-export const larkCardFinalOutputText = (elements: Array<Record<string, unknown>>) => {
-  const head = elements.find(element => element.element_id === 'final_output');
-  if (typeof head?.content !== 'string') return undefined;
-  const rest = findCardElement(elements, 'final_output_rest');
-  return head.content + (typeof rest?.content === 'string' ? rest.content : '');
+type ResultPresentation = Pick<LarkCardInput, 'needsYouMentions' | 'resultImages' | 'plainResult'>;
+/** 结论的卡面写法：开头一段和折叠段（短结论只有一段），以及拿出来单独显示的「需要你：」行。 */
+const larkCardResultParts = (text: string, input: ResultPresentation) => {
+  const { body, needs } = larkCardNeedsYou(renderNeedsYouMentions(larkCardResultMarkdown(text, input.plainResult ? undefined : input.resultImages?.keys), input.needsYouMentions));
+  return { parts: limitMarkdownTables(splitLongResult(body) ?? [body]), needs };
 };
+/** 结果卡上结论正文实际展示的文字：卡面改写之后，再拿掉「需要你：」行、把超限的表格改成列表。 */
+export const larkCardShownResult = (text: string, input: ResultPresentation = {}) => larkCardResultParts(text, input).parts.join('');
+
+/** 正文之后的图片区：Agent 直接返回的图片，以及还有几张没显示（没传上去、退回了文字，或节选里没有）。 */
+const resultImageElements = ({ resultImages: images, plainResult }: ResultPresentation, shown: string): Array<Record<string, unknown>> => {
+  if (!images) return [];
+  const agent = plainResult ? [] : images.agent;
+  const missing = images.missing + images.agent.length - agent.length + [...new Set(Object.values(images.keys))].filter(key => !shown.includes(key)).length;
+  return [
+    ...(agent.length ? [{ tag: 'markdown', element_id: 'result_images', content: agent.map(key => `![Agent 返回的图片](${key})`).join('\n\n'), margin: '0px' }] : []),
+    ...(missing ? [{ tag: 'markdown', element_id: 'result_images_note', content: `<font color='grey'>有 ${missing} 张图片没有显示在卡片上，可到 Web 工作台或会话的工作目录里查看。</font>`, text_size: 'notation', margin: '0px' }] : [])
+  ];
+};
+
+/** 卡上实际展示的完整结论：开头一段（换成表格组件的按原 Markdown 算）加上折叠里的其余部分。认不出来源的表格按缺失处理。 */
+export const larkCardFinalOutputText = (elements: Array<Record<string, unknown>>) => {
+  const shown = elements.filter(element => /^final_(?:output(?:_\d+)?|table_\d+)$/.test(String(element.element_id ?? '')))
+    .map(element => element.tag === 'table' ? tableComponentSource(element) : element.content);
+  if (!shown.length || shown.some(text => typeof text !== 'string')) return undefined;
+  const rest = findCardElement(elements, 'final_output_rest');
+  return shown.join('') + (typeof rest?.content === 'string' ? rest.content : '');
+};
+
+/** 卡上用了上传的图片或表格组件：被平台拒收时还可以退回纯 Markdown 重发。 */
+export const larkCardHasRichResult = (input: LarkCardInput, elements: Array<Record<string, unknown>>) => !input.plainResult
+  && (Boolean(input.resultImages && (Object.keys(input.resultImages.keys).length || input.resultImages.agent.length))
+    || elements.some(element => element.tag === 'table' && tableComponentSource(element) !== undefined));
 
 const cardFieldLimits = {
   taskName: 160,
@@ -518,6 +571,7 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       ]
     }] : [brandBadge];
   };
+  let tableComponents = isResultCard && input.plainResult !== true;
   const arrange = (sourceElements: Array<Record<string, unknown>>) => {
     const waitingForApproval = state === 'running' && hasPendingApproval(sourceElements);
     const hasRecoveryNote = isResultCard && sourceElements.some(element => element.element_id === 'recovery_note');
@@ -615,12 +669,12 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
       // 结果卡的长文只露出开头，其余收进折叠面板：群里一条消息不该占满好几屏。
       // 「需要你：」开头的行从正文里拿出来，单独放在结论下面的醒目块里。
       let needs: string[] = [];
-      const shownFinal = isResultCard ? finalElements.map(element => {
-        if (element.element_id !== 'final_output' || typeof element.content !== 'string') return element;
-        const shown = larkCardNeedsYou(renderNeedsYouMentions(larkCardResultMarkdown(element.content), input.needsYouMentions));
+      const shownFinal = isResultCard ? finalElements.flatMap(element => {
+        if (element.element_id !== 'final_output' || typeof element.content !== 'string') return [element];
+        const shown = larkCardResultParts(element.content, input);
         needs = shown.needs;
-        return { ...element, content: shown.body };
-      }).flatMap(foldLongResult) : finalElements;
+        return [...foldLongResult(element, shown.parts, tableComponents), ...resultImageElements(input, shown.parts.join(''))];
+      }) : finalElements;
       const needsBlock = needs.length ? [{
         tag: 'interactive_container', element_id: 'need_you', behaviors: [], background_style: 'attention_bg', has_border: false,
         corner_radius: '8px', padding: '8px 10px 8px 10px', margin: '0px', direction: 'vertical', vertical_spacing: '2px',
@@ -849,6 +903,8 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
   for (;;) {
     const card = assemble(mainElements);
     if (withinLimits(card)) return card;
+    // 表格组件比同一份 Markdown 占得多：先退回 Markdown，再裁别的内容。
+    if (tableComponents) { tableComponents = false; continue; }
     if (!trimOldestTraceGroup(mainElements, omission)) break;
   }
   const fallbackText = String((sourceMainElements.find(element => element.element_id === 'final_output') as Record<string, unknown> | undefined)?.content
@@ -923,7 +979,7 @@ export function larkCardRequestBody(input: LarkCardInput, fields: Record<string,
   const output = input.elements?.find(element => element.element_id === 'final_output')?.content;
   // 配置中的 Agent 名称等字段可能比投递预检更长；最终正文不能在这里静默变成节选。
   const lostResult = input.cardKind === 'result' && !input.cardBody && typeof output === 'string'
-    && larkCardFinalOutputText(card.body.elements) !== larkCardShownResult(output, input.needsYouMentions);
+    && larkCardFinalOutputText(card.body.elements) !== larkCardShownResult(output, input);
   const body = { ...fields, content: JSON.stringify(card) };
   // 兜底卡可能只保留按钮。原申请或改动正文丢失时，禁止发出仍可提交决定的卡。
   const lostDisclosure = input.elements?.some(element => typeof element.element_id === 'string' && /^(workflow_permission_details|workflow_diff_details)/.test(element.element_id)

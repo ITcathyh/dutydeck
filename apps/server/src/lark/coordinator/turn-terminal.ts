@@ -23,8 +23,8 @@ import { claudeUsageLimitMayContinue, claudeUsageLimitWithoutContinue } from '@d
 import { LarkServiceError } from '../api/client.js';
 import { steeringOutcomeText } from '../cards/task-events.js';
 import { isLarkLauncherVersionChanged } from '../cards/alerts.js';
-import { larkCancellationStatusLabel, renderLarkResultElements } from '../cards/renderer.js';
-import { deliverLarkStatusReaction, isLarkFinalContentAuditRejected, sendLarkResult } from '../delivery/result-delivery.js';
+import { larkAgentResultImages, larkCancellationStatusLabel, renderLarkResultElements } from '../cards/renderer.js';
+import { deliverLarkStatusReaction, isLarkFinalContentAuditRejected, larkResultPresentation, sendLarkResult } from '../delivery/result-delivery.js';
 import type { LarkTaskState, LarkTask } from './coordinator.js';
 import type { LarkDispatchFallback } from './dispatch-fallback.js';
 
@@ -157,6 +157,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     const quotaElements = state === 'failed' ? await parts.reconcile.quotaResume.resultElements(task, config, task.events) : [];
     const resultActions = planTask === undefined ? await parts.cards.resultActionCapabilities(task, config, state) : {};
     const continueCause = await parts.reconcile.continueCause(config.appId, task.id, currentTurn, task.scopeId, state, task.events);
+    const answer = delivery.verifiedOutput ? [delivery.verifiedOutput] : task.events;
+    const images = await coordinator.workflowOptions.resultImages?.forTask(coordinator.service, config, task.sessionId, task.runtimeTaskId, explicit || task.steered ? [] : larkAgentResultImages(answer));
     const resultElements = await contributors.resultElements(state, cardAdditions, cardContext.workspace);
     const elements = [
       ...reportElements,
@@ -164,7 +166,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       ...(continueCause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(continueCause) }] : []),
       ...(explicit ? [] : task.steered ? [{ tag: 'markdown', element_id: 'steer_note', content: task.steerNote ?? steeringOutcomeText(task.steered) }] : renderLarkResultElements(delivery.verifiedOutput ? [delivery.verifiedOutput]
         // A stopped session cannot continue: this card drops the 「继续」 advice; the stored event is unchanged.
-        : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, plan.resultOptions)),
+        : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, { ...plan.resultOptions, agentImagesOnCard: Boolean(images) })),
       ...quotaElements,
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...await credentialUseCardElements(coordinator.workflowOptions.store, task.runtimeTaskId),
@@ -219,7 +221,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
         }
         catch (error) { task.finalDeliveryFirstFailedAt = undefined; throw error; }
       }
-      result = await completeExplicitFinal(coordinator.workflowOptions.store, coordinator.service, finalContext, resultCardInput, elements, beforeSend, (scope, actorId) => parts.core.authorizeFinalRelay(scope, actorId)) ?? await sendLarkResult(coordinator.service, plan.target, { ...resultCardInput, elements, idempotencyKey: plan.key }, coordinator.log, coordinator.workflowOptions.store, beforeSend);
+      result = await completeExplicitFinal(coordinator.workflowOptions.store, coordinator.service, finalContext, resultCardInput, elements, beforeSend, (scope, actorId) => parts.core.authorizeFinalRelay(scope, actorId), images) ?? await sendLarkResult(coordinator.service, plan.target, { ...resultCardInput, elements, idempotencyKey: plan.key }, coordinator.log, coordinator.workflowOptions.store, beforeSend, { images });
     } catch (error) {
       if (!isExternalResultWithheld(error)) throw error;
       await withhold();
@@ -234,7 +236,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     task.finalDeliveryError = deliveryFailure;
     task.finalDeliveredTurn = currentTurn;
     task.finalElements = result.elements;
-    task.finalCardInput = textReceipt ? undefined : resultCardInput;
+    task.finalCardInput = textReceipt ? undefined : { ...resultCardInput, ...larkResultPresentation(result) };
     if (deliveryFailure) { await parts.cards.saveCardTask(task, state); return; }
     if (!textReceipt && context) await parts.core.workflows.result(context, result.messageId, result.attachmentMessageId ? [result.attachmentMessageId] : undefined).catch(error => {
       coordinator.log.warn({ error, taskId: task.id }, '结果已送达，验收绑定等待对账补齐');

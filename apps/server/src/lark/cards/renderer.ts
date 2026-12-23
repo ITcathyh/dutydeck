@@ -28,7 +28,27 @@ import { groupToolEntries, unresolvedFailureFlags, toolPresentation } from './to
 import type { LarkCardService } from '../api/client.js';
 
 const visibleTraceGroupLimit = 5;
-type RenderOptions = { state?: string; agentName?: string; chatType?: string };
+type RenderOptions = { state?: string; agentName?: string; chatType?: string;
+  /** Agent 返回的图片会上传到结果卡（见 delivery/result-images.ts）：正文不再写「未随卡投递」。 */
+  agentImagesOnCard?: boolean };
+/** 最后一段答复，以及它是不是在所有活动之后。 */
+const lastAnswer = (entries: TraceEntry[]) => {
+  const lastIndex = (predicate: (entry: TraceEntry) => boolean) => {
+    for (let index = entries.length - 1; index >= 0; index--) if (predicate(entries[index]!)) return index;
+    return -1;
+  };
+  const index = lastIndex(entry => entry.type === 'text' && entry.data.role !== 'user');
+  // final 文本必须位于最后一次**活动**之后：工具调用前的阶段描述不得提升为 final_output，
+  // 未决的 permission_request / error 也必须继续挡住提升。
+  // raw_terminal 例外——它是屏幕回显，不是活动。PTY 形态的 Agent 给出最终答复之后，
+  // 屏幕上必然还会再吐一个提示符；把它算作活动会让真实答复失去 final 资格，
+  // 而 hideTraceOnComplete 默认隐去 trace，用户最终一个字都看不到。
+  return index > lastIndex(entry => entry.type !== 'text' && entry.type !== 'raw_terminal' && !isChildDiagnostic(entry.data)) ? entries[index] : undefined;
+};
+const imageParts = (entry: TraceEntry | undefined): any[] => (Array.isArray(entry?.data.parts) ? entry.data.parts : []).filter((part: any) => part?.type === 'image');
+/** 最终答复里 Agent 直接返回的图片；只有引用、没有字节的也列出来，由上传方计入没显示。 */
+export const larkAgentResultImages = (events: AgentEvent[]): Array<{ data?: string }> => imageParts(lastAnswer(compactTraceEntries(events)))
+  .map(part => typeof part.data === 'string' ? { data: part.data } : {});
 export function renderLarkCardElements(
   events: AgentEvent[],
   config: Pick<StoredLarkConfig, 'traceLimit' | 'hideTraceOnComplete' | 'compactTrace'>,
@@ -40,27 +60,15 @@ export function renderLarkCardElements(
   const effectiveLastActivityAt = events.at(-1)?.timestamp;
   const compact = config.compactTrace === true;
   const entries = compactTraceEntries(events);
-  const lastIndex = (predicate: (entry: TraceEntry) => boolean) => {
-    for (let index = entries.length - 1; index >= 0; index--) if (predicate(entries[index]!)) return index;
-    return -1;
-  };
-  const finalMessageIndex = completed ? lastIndex(entry => entry.type === 'text' && entry.data.role !== 'user') : -1;
-  // final 文本必须位于最后一次**活动**之后：工具调用前的阶段描述不得提升为 final_output，
-  // 未决的 permission_request / error 也必须继续挡住提升。
-  // raw_terminal 例外——它是屏幕回显，不是活动。PTY 形态的 Agent 给出最终答复之后，
-  // 屏幕上必然还会再吐一个提示符；把它算作活动会让真实答复失去 final 资格，
-  // 而 hideTraceOnComplete 默认隐去 trace，用户最终一个字都看不到。
-  const lastActivityIndex = lastIndex(entry => entry.type !== 'text' && entry.type !== 'raw_terminal' && !isChildDiagnostic(entry.data));
-  const finalFollowsActivity = finalMessageIndex > lastActivityIndex;
-  const finalMessage = finalMessageIndex >= 0 && finalFollowsActivity ? entries[finalMessageIndex] : undefined;
+  const finalMessage = completed ? lastAnswer(entries) : undefined;
   const idleTimeout = view === 'result' ? larkIdleTimeout(events) : undefined;
   const preservedMemoryText = completed ? memoryFinalText(events, entries) : undefined;
   const finalRawText = view === 'result' ? redactTraceText(preservedMemoryText ?? String(finalMessage?.data.text ?? '')).trim() : truncateTrace(preservedMemoryText ?? finalMessage?.data.text, 6_000);
   const finalParts = Array.isArray(finalMessage?.data.parts) ? finalMessage.data.parts : [];
-  const finalImageCount = finalParts.filter((part: any) => part?.type === 'image').length;
+  const finalImageCount = imageParts(finalMessage).length;
   const finalDroppedImageCount = finalParts.filter((part: any) => part?.type === 'unsupported' && part.originalType === 'image' && part.reason === 'content_budget').length;
-  const retainedFinalText = finalImageCount
-    ? finalRawText ? `${finalRawText}\n\n另有 ${finalImageCount} 个图片结果未随卡投递，请在 Web 工作台查看图片详情或引用。`
+  const retainedFinalText = finalImageCount && resultOptions.agentImagesOnCard ? finalRawText || `Agent 返回了 ${finalImageCount} 张图片。`
+    : finalImageCount ? finalRawText ? `${finalRawText}\n\n另有 ${finalImageCount} 个图片结果未随卡投递，请在 Web 工作台查看图片详情或引用。`
       : `Agent 返回了 ${finalImageCount} 个图片结果；飞书卡片不附带图片，请在 Web 工作台查看图片详情或引用。`
     : finalRawText;
   const droppedImageText = finalDroppedImageCount
@@ -68,7 +76,7 @@ export function renderLarkCardElements(
       : `Agent 返回了 ${finalDroppedImageCount} 个图片结果，但图片超过保存上限，图片内容未保留。`
     : '';
   const finalText = [retainedFinalText, droppedImageText].filter(Boolean).join('\n\n');
-  const activityEntries = entries.filter(entry => entry !== finalMessage || !finalFollowsActivity);
+  const activityEntries = entries.filter(entry => entry !== finalMessage);
   const permissionEntries = activityEntries.filter(entry => entry.type === 'permission_request');
   const errorEntries = activityEntries.filter(entry => entry.type === 'error');
   const traceEntries = activityEntries.filter(entry => entry.type !== 'permission_request' && entry.type !== 'error');

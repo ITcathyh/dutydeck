@@ -5,8 +5,10 @@ import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI, reactionDedupeKey, t
 import { resultRoute, type DeliveryTarget } from './result-route.js';
 import { larkFailureKind } from '../api/gate.js';
 import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
-import { buildLarkCard, larkCardFinalOutputText, larkCardNeedsYou, larkCardShownResult } from '../cards/layout.js';
+import { buildLarkCard, larkCardFinalOutputText, larkCardHasRichResult, larkCardNeedsYou, larkCardShownResult } from '../cards/layout.js';
+import { larkCardTableLimits, markdownTables } from '../cards/result-tables.js';
 import { LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from '../api/client.js';
+import type { LarkResultImages } from '../api/types.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { larkTaskAgentGuid } from '../inbox/task-agent.js';
 import { checkedConclusionReferences } from '../conclusions/references.js';
@@ -321,24 +323,11 @@ export async function sendLarkFile(
   result => typeof result?.messageId === 'string' && Boolean(result.messageId.trim()), options);
 }
 
+/** 退回纯 Markdown 重发时内容变了，换一个 UUID。 */
+const plainResultKey = (key: string) => `result_t_${createHash('sha256').update(key).digest('hex').slice(0, 40)}`;
+const plainMarkKey = (key: string) => `lark.delivery.${key}.plain`;
 const downgradedResultKey = (key: string) => `result_d_${createHash('sha256').update(key).digest('hex').slice(0, 40)}`;
 
-// 飞书卡片的表格上限：单个 Markdown 组件最多 4 个表格，整张卡最多 5 个表格组件。官方没写 Markdown 表格是否计入整卡上限，
-// 外部项目报告超过时同样被拒收（230099 / ErrCode 11310），这里按计入处理。
-const larkCardTableLimits = { markdown: 4, card: 5 } as const;
-const markdownTableDelimiter = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
-/** 表头行后面紧跟分隔行（| --- |）算一个表格；代码块里的不算。 */
-const markdownTableCount = (text: string) => {
-  let inFence = false;
-  let previous = '';
-  let count = 0;
-  for (const line of text.split('\n')) {
-    if (/^\s*(?:```|~~~)/.test(line)) inFence = !inFence;
-    else if (!inFence && previous.includes('|') && line.includes('|') && markdownTableDelimiter.test(line)) count++;
-    previous = inFence ? '' : line;
-  }
-  return count;
-};
 /** 卡上每个 Markdown 组件、以及整张卡（开头段和折叠段一起算）的表格数都在上限内。 */
 const withinTableLimits = (elements: unknown) => {
   let total = 0;
@@ -348,7 +337,7 @@ const withinTableLimits = (elements: unknown) => {
     const record = value as Record<string, unknown>;
     if (record.tag === 'table') total++;
     if (record.tag === 'markdown' && typeof record.content === 'string') {
-      const count = markdownTableCount(record.content);
+      const count = markdownTables(record.content).length;
       if (count > larkCardTableLimits.markdown) return false;
       total += count;
     }
@@ -359,6 +348,31 @@ const withinTableLimits = (elements: unknown) => {
 /** 结果卡被平台按卡片内容拒收：230099 卡片内容创建失败（表格超限、非法图片等），230025 超过消息体积上限。 */
 const isLarkResultCardRejected = (error: unknown) => error instanceof LarkServiceError
   && (error.code === 'LARK_CARD_BUDGET_EXCEEDED' || [230099, 230025].includes(error.upstreamCode));
+
+type ResultInput = LarkCardInput & { elements: Array<Record<string, any>>; idempotencyKey: string };
+/** 上传结论里的图片：没有可传的图片时返回 undefined；beforeSend 拒绝时抛出原错误，其余失败计入 missing。 */
+export type LarkResultImageUpload = (content: string, key: string) => ((beforeSend?: LarkWriteGuard) => Promise<LarkResultImages>) | undefined;
+const validImages = (value: LarkResultImages) => Boolean(value?.keys && typeof value.keys === 'object' && Array.isArray(value.agent) && Number.isInteger(value.missing));
+
+/**
+ * 补上这份结果已经定下来的卡面写法。图片编号在第一次投递前冻结，重试、重启补发读同一份：
+ * 不重复上传，同一个 UUID 的内容也不会前后不一。
+ */
+export async function withResultPresentation<T extends ResultInput>(input: T, store?: ConfigRepository, images?: LarkResultImageUpload, beforeSend?: LarkWriteGuard): Promise<T> {
+  const output = input.elements.find(element => element.element_id === 'final_output')?.content;
+  if (input.cardBody || typeof output !== 'string') return input;
+  const key = `lark.delivery.${input.idempotencyKey}.images`;
+  const upload = input.resultImages ? undefined : images?.(output, input.idempotencyKey);
+  const resultImages = input.resultImages ?? (upload ? await delivered(store, key, () => upload(beforeSend), validImages) : await savedResultImages(store, key));
+  const plainResult = input.plainResult || Boolean(await store?.get(plainMarkKey(input.idempotencyKey)));
+  return { ...input, ...(resultImages ? { resultImages } : {}), ...(plainResult ? { plainResult } : {}) };
+}
+async function savedResultImages(store: ConfigRepository | undefined, key: string) {
+  try {
+    const saved = JSON.parse(await store?.get(key) ?? 'null') as LarkResultImages | null;
+    return saved && validImages(saved) ? saved : undefined;
+  } catch { return undefined; }
+}
 
 /** forceAttachment：整卡已被平台拒收，这次直接走「节选 + 附件」，节选卡换一个 UUID（内容不同）。 */
 export async function prepareLarkResult(
@@ -380,7 +394,7 @@ export async function prepareLarkResult(
   // 拿走了「需要你：」行，按改写后的文字比。
   // 表格数超过飞书上限的卡一定会被拒收，同样按放不下处理。
   const fits = !forceAttachment && (!output || typeof output === 'string'
-    && larkCardFinalOutputText(card.body.elements as Array<Record<string, unknown>>) === larkCardShownResult(output, input.needsYouMentions) && withinTableLimits(card.body.elements));
+    && larkCardFinalOutputText(card.body.elements as Array<Record<string, unknown>>) === larkCardShownResult(output, input) && withinTableLimits(card.body.elements));
   let attachmentMessageId: string | undefined;
   if (forceAttachment) resultInput.idempotencyKey = downgradedResultKey(input.idempotencyKey);
   if (!fits) {
@@ -447,11 +461,16 @@ export async function recordLarkResultAuditRejection(service: LarkCardService, t
   await notifyContentAudit(service, target, key, log, store, beforeSend);
 }
 
+/** 重绘这张卡时要原样带上 resultImages 和 plainResult，见 larkResultPresentation。 */
+export type SentLarkResult = { messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string } & Pick<LarkCardInput, 'resultImages' | 'plainResult'>;
+export const larkResultPresentation = ({ resultImages, plainResult }: Pick<LarkCardInput, 'resultImages' | 'plainResult'>) =>
+  ({ ...(resultImages ? { resultImages } : {}), ...(plainResult ? { plainResult } : {}) });
+
 export async function sendLarkResult(
   service: LarkCardService, target: DeliveryTarget,
   input: LarkCardInput & { elements: Array<Record<string, any>>; idempotencyKey: string },
-  log: DeliveryLog, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {}
-): Promise<{ messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string }> {
+  log: DeliveryLog, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions & { images?: LarkResultImageUpload } = {}
+): Promise<SentLarkResult> {
   beforeSend ??= input.beforeSend;
   const auditKey = `lark.delivery.${input.idempotencyKey}.audit_rejected`;
   const previous = await store?.get(auditKey);
@@ -461,14 +480,30 @@ export async function sendLarkResult(
   }
   try {
     const route = resultRoute(service, target, input.idempotencyKey, store);
-    const prepared = await prepareLarkResult(service, target, input, log, store, beforeSend, false, route);
-    try { return await sendPreparedLarkResult(service, target, prepared, log, route, store, beforeSend, options); }
-    catch (error) {
-      const output = input.elements.find(element => element.element_id === 'final_output')?.content;
-      if (prepared.attachmentMessageId || typeof output !== 'string' || !output || !isLarkResultCardRejected(error)) throw error;
-      log.warn({ error, idempotencyKey: input.idempotencyKey }, '结果卡被飞书拒收，改为正文节选加附件发送');
-      return await sendPreparedLarkResult(service, target, await prepareLarkResult(service, target, input, log, store, beforeSend, true, route), log, route, store, beforeSend, options);
+    const { images, ...concurrency } = options;
+    input = await withResultPresentation(input, store, images, beforeSend);
+    const attempt = async (forceAttachment: boolean) => {
+      const prepared = await prepareLarkResult(service, target, input, log, store, beforeSend, forceAttachment, route);
+      try { return { sent: { ...await sendPreparedLarkResult(service, target, prepared, log, route, store, beforeSend, concurrency), ...larkResultPresentation(input) } }; }
+      catch (error) {
+        const output = input.elements.find(element => element.element_id === 'final_output')?.content;
+        if (prepared.attachmentMessageId || typeof output !== 'string' || !output || !isLarkResultCardRejected(error)) throw error;
+        return { error, prepared };
+      }
+    };
+    const first = await attempt(false);
+    if (first.sent) return first.sent;
+    if (larkCardHasRichResult(input, buildLarkCard(first.prepared.input).body.elements as Array<Record<string, unknown>>)) {
+      log.warn({ error: first.error, idempotencyKey: input.idempotencyKey }, '带图片或表格组件的结果卡被飞书拒收，改用纯 Markdown 重发');
+      await store?.set(plainMarkKey(input.idempotencyKey), '1');
+      input = { ...input, plainResult: true };
+      const plain = await attempt(false);
+      if (plain.sent) return plain.sent;
     }
+    log.warn({ error: first.error, idempotencyKey: input.idempotencyKey }, '结果卡被飞书拒收，改为正文节选加附件发送');
+    const downgraded = await attempt(true);
+    if (downgraded.sent) return downgraded.sent;
+    throw downgraded.error;
   } catch (error) {
     if (isLarkFinalContentAuditRejected(error)) {
       // Persist rejection before the notice: restart reconciliation never resends the rejected body.
@@ -486,8 +521,9 @@ export async function readConfirmedLarkResult(
 ): Promise<{ messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string } | undefined> {
   if (!store || await store.get(`lark.delivery.${input.idempotencyKey}.audit_rejected`)) return;
   const missing = () => { throw new LarkServiceError('LARK_RESULT_RECEIPT_MISSING', '完整结果尚无已确认回执。', 409); };
+  input = await withResultPresentation(input, store);
   for (const fallback of [false, true]) {
-    const key = fallback ? downgradedResultKey(input.idempotencyKey) : input.idempotencyKey;
+    const key = sentResultKey(input, fallback ? downgradedResultKey(input.idempotencyKey) : input.idempotencyKey);
     if (!await store.get(`lark.delivery.${key}.summary`)) continue;
     try {
       const prepared = await prepareLarkResult(service, { ...target, allowReplyFallback: false }, input, log, store, missing, fallback);
@@ -506,12 +542,14 @@ export async function readConfirmedLarkResult(
   }
 }
 
+const sentResultKey = (input: Pick<LarkCardInput, 'plainResult'>, key: string) => input.plainResult ? plainResultKey(key) : key;
+
 async function sendPreparedLarkResult(
   service: LarkCardService, target: DeliveryTarget, prepared: Awaited<ReturnType<typeof prepareLarkResult>>,
   log: DeliveryLog, route: ReturnType<typeof resultRoute>, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {}
 ): Promise<{ messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string }> {
   const { attachmentMessageId } = prepared;
-  const elements = await checkedConclusionReferences(prepared.input.elements), resultInput = { ...prepared.input, elements };
+  const elements = await checkedConclusionReferences(prepared.input.elements), resultInput = { ...prepared.input, elements, idempotencyKey: sentResultKey(prepared.input, prepared.input.idempotencyKey) };
   const sent = await delivered(store, `lark.delivery.${resultInput.idempotencyKey}.summary`, () => route(async messageId => {
     if (typeof service.reply !== 'function') throw new Error('Result delivery requires reply support');
     await beforeSend?.();

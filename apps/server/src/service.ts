@@ -19,6 +19,7 @@ import { assertDatabaseNotQuarantined } from '@dutydeck/storage';
 import { larkAgentSessionBinding } from './lark/agent-tools/tools.js';
 import { withClaudeAutoMemoryMarker } from './lark/memory/claude-auto-memory.js';
 import { instancePrivatePaths } from './lark/delivery/artifact-delivery.js';
+import { LarkResultImageUploads } from './lark/delivery/result-images.js';
 import { LarkPluginResultAdapter } from './lark/delivery/plugin-result-delivery.js';
 import { LarkPluginResultIdentity, type PluginResultIdentityOptions } from './lark/delivery/plugin-result-identity.js';
 import { AgentModelSettings } from './models/agent-model-settings.js';
@@ -189,9 +190,11 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const groupManager: LarkGroupManager = new LarkGroupManager(repos, { env, fetcher: workbenchHttp.fetch, onBackgroundSyncError: (error, appId) => log.warn({ error, appId }, '后台同步群列表失败，下次重新核验群身份时再试'), onPolicyChanged: (): Promise<void> => groupManager.refreshPolicies(runtime) });
     const isAutomatedTask = (taskId: string) => isAutomatedRequest(repos.execution.getAcceptedTask(taskId)?.request);
     const polishReply: ReplyPolish = (...args) => replyPolisher.polish(...args);
+    const resultImages = new LarkResultImageUploads({ privatePaths: instancePrivatePaths(config.databaseUrl), log: { warn: (details, message) => log.warn(details, message) },
+      runtime: { getSession: id => runtime.getSession(id), getAcceptedTask: id => runtime.getAcceptedTask(id) }, boundaryOf: session => execution.roleBoundaries.forSession(session) });
     const agentTools = composeAgentTools(context, capabilities, groupManager, legacyExecutionPolicy, isAutomatedTask,
       { ChannelTools: LarkAgentToolsService, privatePaths: instancePrivatePaths, resolveFinal: resolveExplicitFinalContext }, {
-        polishReply, activeTask: id => runtime.getActiveTaskContext(id),
+        polishReply, resultImages, activeTask: id => runtime.getActiveTaskContext(id),
         authorizeTool: (id, action, preview) => collaboration.background.authorizeTool(id, action, preview),
         previewWork: (id, actor) => automationIntegration.previewAuthorize(id, actor),
         previewCollaboration: (binding, actor) => collaboration.previewAuthorize(binding, actor, 'write'),
@@ -223,6 +226,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       canUseBot: (target, openId) => schedules.automationIntegration.authorizeActor(target, openId),
     });
     const schedules = composeAutomation(context, runtime, groupManager, workbenchHttp, pluginHost, pluginWiring, {
+      resultImages,
       workItems: () => workItems, delegations: () => delegations, awaitingAnswer: id => relayBroker.listPending(id).length > 0,
       mandateCards: { callback: (...args) => collaboration.mandateCards.callback(...args) },
     });
@@ -250,7 +254,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const app = await composeHttp(context, {
       auth, execution, groups, work, schedules, pluginResults, followups, pluginHost, pluginWiring, groupManager, resourceRoot,
       webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools, workbenchHttp,
-      memoryPipeline, polishReply, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe,
+      memoryPipeline, polishReply, resultImages, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe,
     });
     startupPhase('routes');
     logDroppedAgents(log, droppedAgents);

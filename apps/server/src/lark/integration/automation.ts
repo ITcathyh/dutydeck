@@ -40,6 +40,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
   env?: NodeJS.ProcessEnv;
   /** Return a dedicated client per call; delivery cancellation closes its client. */
   client?: (config: StoredLarkConfig) => LarkCardService;
+  /** 定时和自动续作的结果卡显示本地图片；缺省时图片保持文字。 */
+  resultImages?: Pick<import('../delivery/result-images.js').LarkResultImageUploads, 'forTask'>;
   log: { warn: (...args: any[]) => void };
 }) {
   type AutomationDeliveryTarget = LarkScheduleTarget;
@@ -427,6 +429,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     };
     try {
       await beforeSend();
+      const images = await options.resultImages?.forTask(sender, config, executionSessionId, verifiedResult.taskId);
       const sent = await sendLarkResult(sender, target, {
         state: verifiedResult.outcome === 'completed' ? 'completed' : ['interrupted', 'cancelled'].includes(verifiedResult.outcome) ? 'interrupted' : 'failed',
         readOnly: true,
@@ -438,7 +441,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
         webBaseUrl: config.webBaseUrl,
         elements,
         idempotencyKey
-      }, options.log, repos.config, beforeSend);
+      }, options.log, repos.config, beforeSend, { images });
       return { messageId: sent.messageId };
     } finally { context?.signal.removeEventListener('abort', abort); }
   };

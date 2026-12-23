@@ -436,6 +436,7 @@ Every key accepted by `dutydeck settings bot set <app-id> key=value ...` is list
 | `traceLimit` | Maximum entries kept on the trace card; `null` restores the default | `50` |
 | `hideTraceOnComplete` | Collapse the trace card entries when the task finishes; has no effect on the trace card when compact traces are on | `true` (not among the Web new-bot form defaults; the server fills it in) |
 | `compactTrace` | Compact trace card, one line per phase | `true` |
+| `resultCardImages` | Upload and show local images referenced in the conclusion on result cards; only for full-trust turns, see [Images on result cards](lark.md#result-images) | `true` |
 | `showAgentName` | Show the Agent's short name in the card header | `false` |
 | `completionReactionOnly` | On completion only react to the triggering message instead of sending a result card; group settings can override | `false` |
 | `silentProgress` | Suppress intermediate progress and keep only the final result; group settings can override | `false` |

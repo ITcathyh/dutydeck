@@ -47,7 +47,7 @@ export type Draft = SharedBotDraft & {
   urgentThresholdSeconds: string; urgentMaxPerHourPerChat: string; pinAfterSeconds: string; pushIntervalMs: number; traceLimit: string;
   defaultAgentWeights: AgentWeight[]; permissionMode: 'ask' | 'approve-reads' | 'full-trust';
   webMobileReachable: boolean;
-  structuredAskCards: boolean; compactTrace: boolean; showAgentName: boolean; groupCardMention: boolean; notifyMentionAction: boolean;
+  structuredAskCards: boolean; compactTrace: boolean; resultCardImages: boolean; showAgentName: boolean; groupCardMention: boolean; notifyMentionAction: boolean;
   notifyMentionDone: boolean; completionReactionOnly: boolean; silentProgress: boolean; urgentEnabled: boolean; pinLongTasks: boolean;
   peerBotsAllowed: boolean;
   workspaceAliasRows: WorkspaceAliasRow[];
@@ -86,6 +86,7 @@ export function wizardDraft(bot: LarkBotConfig | undefined, agents: Agent[], oth
     webMobileReachable: bot?.webMobileReachable !== false,
     structuredAskCards: bot?.structuredAskCards ?? fields.structuredAskCards.default,
     compactTrace: bot?.compactTrace ?? fields.compactTrace.default,
+    resultCardImages: bot?.resultCardImages ?? fields.resultCardImages.default,
     showAgentName: bot?.showAgentName ?? fields.showAgentName.default,
     groupCardMention: bot?.groupCardMention ?? fields.groupCardMention.default,
     notifyMentionAction: bot?.notifyMentionAction ?? fields.notifyMentionAction.default,
