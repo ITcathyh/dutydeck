@@ -8,7 +8,7 @@ import type { CredentialProvider } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { CredentialAuthorizations } from './credential-authorization.js';
 import { CredentialDelegations } from './credential-delegations.js';
-import { CredentialGrants, credentialGrantId } from './credential-grants.js';
+import { CredentialGrants, credentialGrantId, credentialConfigDigest } from './credential-grants.js';
 import { registerPluginCredentialRoutes } from './credential-routes.js';
 
 const cleanup: Array<() => unknown> = [];
@@ -25,7 +25,8 @@ async function harness(provider: Partial<CredentialProvider> = {}) {
   const entry = { id: 'docs/api', plugin: 'docs', scope: 'global', declaration: { displayName: '文档系统', description: '示例', identity: 'requester' as const, env: ['DOCS_TOKEN'] },
     provider: { id: 'api', issue: async () => ({ status: 'authorization_required' }), beginAuthorization: async ({ state }: any) => ({ url: `https://docs.example/authorize?state=${state}`, pending: { verifier: `pkce-${state}` } }), completeAuthorization, ...provider } as CredentialProvider };
   const links: Array<{ to: string; token: string }> = [];
-  const delegations = new CredentialDelegations(repos.config, grants, () => now), config: Record<string, unknown> = { endpoint: 'https://a.example' };
+  const config: Record<string, unknown> = { endpoint: 'https://a.example' };
+  const delegations = new CredentialDelegations(repos.config, grants, () => now, async () => credentialConfigDigest(entry.declaration, { config }));
   const make = () => new CredentialAuthorizations({ grants, delegations, now: () => now, binding: async () => ({ bindingId: 'b', config: { ...config } }) as any, call: async (_entry, _stage, work) => work(new AbortController().signal),
     notify: async (requester, text) => { links.push({ to: requester.openId, token: /credential-authorizations\/([A-Za-z0-9_-]{43})/.exec(text)![1]! }); },
     identity: { redirectUri: async () => `${base}/api/credential-authorizations/login/callback`, authorize: (_app: string, _redirect: string, state: string) => state, exchange: async (_app: string, _redirect: string, code: string) => ({ tenant: 'cli_app', subject: `ou_${code}` }) } as any });

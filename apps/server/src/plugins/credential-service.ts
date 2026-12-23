@@ -86,7 +86,10 @@ export class PluginCredentialService {
   private readonly now: () => number;
   constructor(private readonly deps: CredentialServiceDeps) {
     this.now = deps.now ?? Date.now;
-    this.delegations = new CredentialDelegations(deps.config, deps.grants, this.now);
+    this.delegations = new CredentialDelegations(deps.config, deps.grants, this.now, async ({ provider, bindingId }) => {
+      const target = await this.savedBinding(provider, bindingId);
+      return target && credentialConfigDigest(target.entry.declaration, target.binding);
+    });
     this.authorizations = new CredentialAuthorizations({ grants: deps.grants, delegations: this.delegations, identity: deps.identity, notify: deps.notify, now: this.now,
       binding: (entry, bindingId, scope) => this.currentBinding(entry, scope, bindingId), call: (entry, stage, work) => this.call(entry, stage, work) });
   }
@@ -110,6 +113,14 @@ export class PluginCredentialService {
     if (!binding || this.deps.host.credentialProviders.get(entry.id, scope) !== entry) throw new RuntimeError('CREDENTIAL_PROVIDER_DISABLED', `管理员还没有在这里启用「${entry.declaration.displayName}」。`, 403);
     if (expected && binding.bindingId !== expected) throw new RuntimeError('CREDENTIAL_PROVIDER_DISABLED', `「${entry.declaration.displayName}」的配置已经变化，请重新执行。`, 409);
     return binding;
+  }
+
+  /** 不在某一轮里时，按绑定编号读出提供方和它现在的配置；停用、卸载或配置不完整时没有。 */
+  private async savedBinding(provider: string, bindingId: string): Promise<{ entry: RegisteredCredentialProvider; binding: PluginBindingContext } | undefined> {
+    const saved = this.deps.host.bindings.get(bindingId), scope = saved && { botAppId: saved.botAppId, chatId: saved.chatId, cwd: saved.workspaceRoot };
+    const entry = scope && this.deps.host.credentialProviders.get(provider, scope);
+    const binding = entry && await this.currentBinding(entry, scope, bindingId).catch(() => undefined);
+    return binding && { entry, binding };
   }
 
   private scope(turn: CredentialTurn): PluginBindingScope { return { botAppId: turn.botAppId, chatId: turn.bindingChatId ?? turn.chatId, cwd: turn.workspaceRoot }; }
@@ -269,7 +280,7 @@ export class PluginCredentialService {
     if (requester) { const name = await this.personName(requester); if (name) use.requesterName = name; }
     if (identity === 'bot' || identity === 'requester') return { ...this.planIdentity(entry, binding, authority, identity, use.access), command: resolved.command };
 
-    const delegation = identity === 'delegate' ? await this.delegations.find({ bindingId: binding.bindingId, provider: entry.id, configDigest: credentialConfigDigest(entry.declaration, binding) }, resolved.operation, resolved.resources) : undefined;
+    const delegation = identity === 'delegate' ? await this.delegations.find({ bindingId: binding.bindingId, provider: entry.id }, resolved.operation, resolved.resources) : undefined;
     if (identity === 'delegate' && !delegation) throw new RuntimeError('CREDENTIAL_DELEGATION_REQUIRED', `「${displayName}」的 ${resolved.resources.join('、')} 没有人授权代写「${label}」，没有执行。需要有权限的人本人让机器人发起授权。`, 403);
     const range = delegation ?? policy.owner!, person: CredentialRequester = { appId: turn.botAppId, openId: range.openId };
     if (!delegation && !policy.owner!.enabled) throw new RuntimeError('CREDENTIAL_DELEGATION_DISABLED', `机器主人已停用对「${displayName}」的代写，没有执行。`, 403);
@@ -490,7 +501,7 @@ export class PluginCredentialService {
     const scope: CredentialDelegationScope = { provider: entry.id, displayName, bindingId: binding.bindingId, appId: turn.botAppId, resources: [...new Set(input.resources)],
       operations: chosen.map(id => ({ id, label: declared[id]!.label, restricted: declared[id]!.kind === 'restricted' })), days: input.days,
       ...(chats ? { chats: [...new Set(chats)] } : {}), allowAutomated: input.allowAutomated, chatId: turn.chatId, chatType: turn.chatType };
-    await this.delegations.assertFree(scope, requester.openId, credentialConfigDigest(entry.declaration, binding));
+    await this.delegations.assertFree(scope, requester.openId);
     await authority.assertCurrent();
     await this.authorizations.request(entry, binding.bindingId, credentialGrantId(entry.id, binding.bindingId, requester), this.scope(turn), requester, scope);
     return { sent: true, message: '已私信本人确认，确认后才生效。' };
@@ -542,13 +553,11 @@ export class PluginCredentialService {
   private async revoke(record: CredentialGrantRecord): Promise<number> {
     const loaded = await this.deps.grants.revoke(record.id), ended = await this.delegations.endWith(record);
     await Promise.all([...this.live.values()].filter(live => live.grantId === record.id).map(live => this.settle(live, { result: 'unreported' })));
-    const saved = this.deps.host.bindings.get(record.bindingId);
-    const entry = this.deps.host.credentialProviders.list().find(item => item.id === record.provider);
-    if (!loaded || !saved || !entry?.provider.revokeAuthorization) return ended;
-    const requester: CredentialRequester = { appId: record.appId, openId: record.openId };
-    const binding = await this.currentBinding(entry, { botAppId: saved.botAppId, chatId: saved.chatId, cwd: saved.workspaceRoot }, record.bindingId).catch(() => undefined);
+    const target = loaded && await this.savedBinding(record.provider, record.bindingId);
+    if (!target?.entry.provider.revokeAuthorization) return ended;
+    const { entry, binding } = target, requester: CredentialRequester = { appId: record.appId, openId: record.openId };
     // 只通知当初签发它的外部系统；管理员换过地址后，旧令牌不发给新地址。
-    if (binding && record.configDigest === credentialConfigDigest(entry.declaration, binding)) await this.call(entry, 'revokeAuthorization', signal => entry.provider.revokeAuthorization!({ binding, signal, requester, grant: loaded.grant })).catch(() => undefined);
+    if (record.configDigest === credentialConfigDigest(entry.declaration, binding)) await this.call(entry, 'revokeAuthorization', signal => entry.provider.revokeAuthorization!({ binding, signal, requester, grant: loaded!.grant })).catch(() => undefined);
     return ended;
   }
 
