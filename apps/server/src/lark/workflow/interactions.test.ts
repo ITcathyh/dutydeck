@@ -13,7 +13,7 @@ import { DutydeckRuntime } from '@dutydeck/runtime';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { WorkspaceApprovals } from '../../workspace/approvals.js';
 import { buildLarkCard, larkCardRequestBody, larkCardSafeLimits } from '../cards/layout.js';
-import { createLarkCardService } from '../api/client.js';
+import { createLarkCardService, LarkServiceError } from '../api/client.js';
 import { defaultHighRiskPattern, larkBotsConfigKey } from '../../bots/config.js';
 import { LarkWorkflowInteractions, countCardComponents } from './interactions.js';
 import { larkPermissionTimeoutReason } from './permission-policy.js';
@@ -2918,6 +2918,113 @@ it('does not send another persistent Ask card after a platform response is lost 
     expect(await broker.result('ses_one', 'unknown-card')).toMatchObject({ status: 'pending' });
     expect(await workflow.list('app_one')).toHaveLength(1);
   } finally { workflow?.close(); broker.close(); await broker.flush(); repos.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+describe('持久提问发卡失败后能不能再发', () => {
+  const circuitOpen = () => new LarkServiceError('LARK_CIRCUIT_OPEN', '熔断中', 503);
+  const failures: Array<[string, () => Error, boolean]> = [
+    ['熔断中，请求没有发出', circuitOpen, true],
+    ['超时，结果未知', () => new LarkServiceError('LARK_NETWORK_ERROR', 'no response', 502), false],
+    ['平台 5xx，结果未知', () => new LarkServiceError('LARK_OPENAPI_ERROR', 'unavailable', 502, { upstreamHttpStatus: 503 }), false],
+    ['发送前核对时提问已失效', () => new LarkServiceError('LARK_INTERACTION_STALE', 'stale', 409), false]
+  ];
+  it.each(failures.flatMap(([name, error, again]) => [false, true].map(restart => ({ name, error, again, restart }))))('$name（重启=$restart）：再发=$again', async ({ error, again, restart }) => {
+    const { directory, filename, repositories } = await openDatabase({ file: true });
+    let repos = repositories;
+    let broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repos.config));
+    let workflow: LarkWorkflowInteractions | undefined;
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const waiting = broker.register({ sessionId: 'ses_one', requestId: 'retry-card', question: 'Continue?' });
+      await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1));
+      const id = broker.listPending()[0]!.id;
+      const { runtime } = makeRuntime([runningTask()], []);
+      const { service, reply } = makeService();
+      const boot = () => new LarkWorkflowInteractions(repos.config, runtime, service, broker, async () => true);
+      const observe = () => workflow!.observe(context(), agentEvent('text', { relay: 'ask', askId: id }));
+      reply.mockRejectedValueOnce(error());
+      workflow = boot();
+      await expect(observe()).rejects.toThrow(error().message);
+      expect(reply).toHaveBeenCalledTimes(1);
+      if (restart) {
+        workflow.close(); broker.close(); await broker.flush(); await waiting; repos.close();
+        repos = createRepositories(filename); broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repos.config));
+        await broker.initialize();
+        workflow = boot();
+        await workflow.initialize('app_one');
+      } else {
+        // 进程内失败后先歇 5 秒，这期间的心跳不发。
+        await observe();
+        expect(reply).toHaveBeenCalledTimes(1);
+        const later = Date.now() + 6_000;
+        now.mockImplementation(() => later);
+      }
+      await observe();
+      await observe();
+      expect(reply).toHaveBeenCalledTimes(again ? 2 : 1);
+      expect(new Set(reply.mock.calls.map(([input]) => input.idempotencyKey)).size).toBe(1);
+      const records = await workflow.list('app_one');
+      expect(records).toHaveLength(1);
+      if (again) expect(records[0]).toMatchObject({ state: 'pending', cardId: expect.any(String) });
+      else expect(records[0]!.cardId).toBeUndefined();
+      expect(await broker.result('ses_one', 'retry-card')).toMatchObject({ status: 'pending' });
+    } finally { now.mockRestore(); workflow?.close(); broker.close(); await broker.flush(); repos.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('第一次请求结果未知、退避期间同一应用熔断（真实客户端）：不当成没发出，不再发第二张', async () => {
+    const { repositories, directory } = await openDatabase();
+    const broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repositories.config));
+    const now = vi.spyOn(Date, 'now');
+    let workflow: LarkWorkflowInteractions | undefined;
+    try {
+      void broker.register({ sessionId: 'ses_one', requestId: 'mid-retry', question: 'Continue?' });
+      await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1));
+      const id = broker.listPending()[0]!.id;
+      const sends: string[] = [];
+      const client = createLarkCardService({ LARK_APP_ID: 'cli_mid_retry', LARK_APP_SECRET: 'fake', LARK_API_RETRY_MAX_ATTEMPTS: '1', LARK_API_RETRY_BASE_MS: '300' }, async url => {
+        const path = new URL(String(url)).pathname;
+        if (path.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'fake', expire: 7200 });
+        if (path.endsWith('/reply')) sends.push(path);
+        return Response.json({ code: 1 }, { status: 503 });
+      });
+      workflow = new LarkWorkflowInteractions(repositories.config, makeRuntime([runningTask()], []).runtime, client, broker, async () => true);
+      const observe = () => workflow!.observe(context(), agentEvent('text', { relay: 'ask', askId: id }));
+      const first = observe().catch(error => error);
+      await vi.waitFor(() => expect(sends).toHaveLength(1));
+      for (let i = 0; i < 8; i++) await client.getChatPreflightInfo('oc_other').catch(() => undefined);
+      expect((await client.getChatPreflightInfo('oc_other').catch(error => error)).code).toBe('LARK_CIRCUIT_OPEN');
+      expect((await first).code).toBe('LARK_OPENAPI_ERROR');
+      expect((await workflow.list('app_one'))[0]).toMatchObject({ relayDeliveryStartedAt: expect.any(String) });
+      const later = Date.now() + 60_000;
+      now.mockImplementation(() => later);
+      const sent = sends.length;
+      await observe();
+      expect(sends).toHaveLength(sent);
+    } finally { now.mockRestore(); workflow?.close(); broker.close(); await broker.flush(); repositories.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('全文附件已送达、卡片因熔断没有发出：重试只补卡片，不再传一次附件', async () => {
+    const { repositories, directory } = await openDatabase();
+    const broker = new RelayAskBroker({ publish: async () => {} }, createRelayAskStore(repositories.config));
+    const now = vi.spyOn(Date, 'now');
+    let workflow: LarkWorkflowInteractions | undefined;
+    try {
+      void broker.register({ sessionId: 'ses_one', requestId: 'long-card', question: '长'.repeat(40_000) });
+      await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1));
+      const id = broker.listPending()[0]!.id;
+      const { service, reply } = makeService();
+      vi.mocked(service.replyFile).mockResolvedValue({ messageId: 'om_full', chatId: 'oc_chat' });
+      reply.mockRejectedValueOnce(circuitOpen());
+      workflow = new LarkWorkflowInteractions(repositories.config, makeRuntime([runningTask()], []).runtime, service, broker, async () => true);
+      const observe = () => workflow!.observe(context(), agentEvent('text', { relay: 'ask', askId: id }));
+      await expect(observe()).rejects.toThrow('熔断中');
+      const later = Date.now() + 6_000;
+      now.mockImplementation(() => later);
+      await observe();
+      expect(reply).toHaveBeenCalledTimes(2);
+      expect(service.replyFile).toHaveBeenCalledTimes(1);
+    } finally { now.mockRestore(); workflow?.close(); broker.close(); await broker.flush(); repositories.close(); await rm(directory, { recursive: true, force: true }); }
+  });
 });
 
 describe('diff questions', () => {

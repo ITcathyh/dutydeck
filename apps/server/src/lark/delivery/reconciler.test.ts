@@ -156,6 +156,51 @@ describe('performLarkCardReconcile 异常边界与可靠性', () => {
     }
   });
 
+  describe('旧重跑空卡补正文前核对外部群', () => {
+    const blankRetry = (externalDenied: () => Promise<boolean>) => {
+      const cardMappings = createMemoryChannelMappingRepo([createMapping('map', 'om_request', 'session', {
+        runtime_task_id: 'task', state: 'completed', retry_attempt_id: 'second', progress_frozen: true, chat_type: 'group',
+        final_message_id: 'om_result', final_delivery_state: 'delivered', final_card_input: { cardKind: 'result', taskId: 'om_request', sessionId: 'session' },
+        final_elements: [{ element_id: 'result_missing' }]
+      })]);
+      const now = new Date().toISOString();
+      const getEvents = vi.fn(async () => [{ attemptId: 'second', type: 'text', data: { role: 'user', taskId: 'task', text: '原请求' } },
+        { attemptId: 'second', type: 'text', data: { text: '机密正文' } }, { attemptId: 'second', type: 'task', data: { task: { id: 'task', status: 'completed' } } }]);
+      const runtime = { getTaskManualRetry: () => ({ attemptId: 'second', createdAt: now, status: 'completed', updatedAt: now }),
+        getTask: async () => ({ id: 'task', currentAttemptId: 'second', status: 'completed', updatedAt: now }), getEvents };
+      // 与真实客户端一样，写平台前先过 beforeSend。
+      const written: any[] = [];
+      const service = { send: vi.fn(), reply: vi.fn(), update: vi.fn(async (input: any) => { await input.beforeSend?.(); written.push(input); return { messageId: input.messageId }; }) };
+      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      return { service, written, getEvents, log, saved: () => JSON.parse(cardMappings.mappings[0]!.extra!), reconcile: () => performLarkCardReconcile({ runtime: runtime as any, service: service as any, cardMappings,
+        config, channel: 'lark-card:cli_test', log, externalDenied }) };
+    };
+
+    it.each([['补之前就不许响应', [true]], ['准备好、写平台前一刻才不许响应', [false, true]]])('%s：正文不进群，记为已处理；再对账和重新放行都不补', async (_name, answers) => {
+      let denied = true;
+      const queue = [...answers];
+      const h = blankRetry(async () => queue.shift() ?? denied);
+      expect(await h.reconcile()).toBe(0);
+      expect(h.written).toEqual([]);
+      expect(h.saved()).toMatchObject({ retry_output_withheld: 'second', final_delivery_state: 'delivered', final_elements: [{ element_id: 'result_missing' }] });
+      const reads = h.getEvents.mock.calls.length;
+      expect(await h.reconcile()).toBe(0);
+      denied = false;
+      expect(await h.reconcile()).toBe(0);
+      expect(h.getEvents).toHaveBeenCalledTimes(reads);
+      expect(h.written).toEqual([]);
+      expect(h.service.send).not.toHaveBeenCalled(); expect(h.service.reply).not.toHaveBeenCalled();
+    });
+
+    it('内部群、身份未知或查询失败（都返回不拦）：照常补一次正文', async () => {
+      const h = blankRetry(async () => false);
+      for (let round = 0; round < 2; round++) expect(await h.reconcile()).toBe(0);
+      expect(h.written).toHaveLength(1);
+      expect(h.written[0]).toMatchObject({ messageId: 'om_result', elements: [{ element_id: 'final_output', content: '机密正文' }] });
+      expect(h.saved()).not.toHaveProperty('retry_output_withheld');
+    });
+  });
+
   it.each(['missing', 'stale', 'replaced'])('重跑记录缺失、过期或已被更新的重跑取代时不补发（%s）', async reason => {
     const cardMappings = createMemoryChannelMappingRepo([createMapping('map', 'om_request', 'session', {
       runtime_task_id: 'task', state: 'interrupted', progress_frozen: true, final_message_id: 'om_old', final_delivery_state: 'delivered'
