@@ -468,7 +468,8 @@ export class AutomationScheduler {
     }));
   }
 
-  async disableSchedule(stored: { raw: string; value: SessionSchedule }, reason = 'Schedule authorization is no longer available', outcome?: SessionSchedule['outcome']): Promise<boolean> {
+  async disableSchedule(stored: { raw: string; value: SessionSchedule }, reason = 'Schedule authorization is no longer available', outcome?: SessionSchedule['outcome'],
+    companion?: { key: string; expected: string; value: string }): Promise<boolean> {
     if (!stored.value.enabled) return false;
     const disabled = sessionScheduleSchema.parse({
       ...stored.value,
@@ -482,6 +483,15 @@ export class AutomationScheduler {
       ...(this.options.onScheduleDisabled ? { disableNotification: { status: 'pending', attempts: 0, name: stored.value.name, updatedAt: iso(this.clock()) } } : {}),
       updatedAt: iso(this.clock())
     });
-    return await this.store.replace(scheduleKey(stored.value.id), stored.raw, disabled);
+    if (!companion) return await this.store.replace(scheduleKey(stored.value.id), stored.raw, disabled);
+    const { compareAndSetBatch } = this.store.requireStore();
+    if (!compareAndSetBatch) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Event waits require atomic batch storage', 503);
+    return await compareAndSetBatch.call(this.store.requireStore(), [{ key: scheduleKey(stored.value.id), expected: stored.raw }, { key: companion.key, expected: companion.expected }],
+      [{ key: scheduleKey(stored.value.id), value: JSON.stringify(disabled) }, { key: companion.key, value: companion.value }]);
+  }
+
+  /** 某个人没有权限时停用计划：只有计划自己的执行人失效才停。别人手动运行时失去权限，只影响那一次。 */
+  async disableForActor(stored: { raw: string; value: SessionSchedule }, actorId: string | undefined, reason?: string): Promise<boolean> {
+    return actorId === stored.value.actorId && await this.disableSchedule(stored, reason);
   }
 }

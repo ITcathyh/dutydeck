@@ -4,7 +4,7 @@ import { executionTaskId } from '@dutydeck/storage/helpers';
 import { z } from 'zod';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { changeRequestLabel, ciProviderLabel, git, resolveCiBranchHead, type CiProviderRegistry } from './providers.js';
-import { assertContinuationTask, codeBlock, errorMessage, isRunnable, iso, short, SingleFlight, unboundContinuationSource } from './common.js';
+import { assertContinuationTask, codeBlock, errorMessage, eventTime, isRunnable, iso, short, SingleFlight, unboundContinuationSource } from './common.js';
 import { readTaskOutput } from '../tasks/results.js';
 
 const SUBSCRIPTION_PREFIX = 'ci_webhook/subscription/';
@@ -179,7 +179,7 @@ function normalizeEvent(event: CiWebhookEvent): CiEvent | undefined {
     operator: operatorName(event.operator),
     failures: normalizeFailures(event.failures),
     eventId: text(event.eventId, 200),
-    occurredAt: typeof event.occurredAt === 'number' && Number.isFinite(event.occurredAt) && event.occurredAt > 0 ? event.occurredAt : undefined
+    occurredAt: eventTime(event.occurredAt)
   };
 }
 
@@ -433,7 +433,9 @@ export class CiWebhookService {
     if (!event) return { statusCode: 202, body: { accepted: false, ignored: 'unsupported_event' } };
     if (!isActionable(event)) return { statusCode: 202, body: { accepted: false, ignored: 'state_not_handled' } };
     // 签名带时间时用签名时间，否则用事件自带的时间（提供方声明它只是排序用的除外）；都没有只靠 event-id 去重。
-    const occurredAt = verified.signedAt ?? (parsed?.timeIsAdvisory === true ? undefined : event.occurredAt);
+    // 换不成日期的事件时间也要过这道窗口，不能因为后面改用收到的时间就绕开。
+    const claimedAt = typeof parsed?.occurredAt === 'number' && parsed.occurredAt > 0 ? parsed.occurredAt : undefined;
+    const occurredAt = verified.signedAt ?? (parsed?.timeIsAdvisory === true ? undefined : claimedAt);
     if (occurredAt !== undefined && Math.abs(this.clock().getTime() - occurredAt) > webhookTimestampToleranceMs) return reject(401, 'WEBHOOK_TIMESTAMP_EXPIRED', '事件时间超出 5 分钟窗口，按重放拒绝');
     const eventId = event.eventId || `body:${createHash('sha256').update(request.rawBody).digest('hex')}`;
     const eventKey = createHash('sha256').update(`${provider.id}\0${eventId}`).digest('hex').slice(0, 32);
@@ -459,6 +461,20 @@ export class CiWebhookService {
       await this.options.observeWaits?.(providerId, event, receivedAt);
       await this.skipTarget({ eventKey, subscriptionId: WAITS_TARGET });
     } catch (error) { this.options.log?.warn({ error, eventKey }, 'CI 事件没能交给等待，稍后重试'); }
+  }
+
+  /** 已经收到、还没交给等待的事件。 */
+  pendingWaitEvents() {
+    return this.options.repositories.ciWebhook.listPendingEvents().filter(item => item.targets.includes(WAITS_TARGET))
+      .map(item => ({ ...item, event: JSON.parse(item.payloadJson) as CiEvent }));
+  }
+
+  /** 补交给等待。等待在报「没等到」之前也会先调这里。 */
+  async deliverPendingWaits() {
+    for (const item of this.pendingWaitEvents()) {
+      if (this.closed) return;
+      await this.handOffToWaits(item.event, item);
+    }
   }
 
   private matches(value: CiWebhookSubscription, event: CiEvent, providerId: string) {
@@ -677,10 +693,12 @@ export class CiWebhookService {
   }
 
   private async runTick() {
+    // 先交给等待：普通订阅要逐个派发任务，不能让有截止时间的等待排在后面。
+    await this.deliverPendingWaits();
     for (const event of this.options.repositories.ciWebhook.listPendingEvents()) {
       for (const subscriptionId of event.targets) {
         if (this.closed) return;
-        if (subscriptionId === WAITS_TARGET) { await this.handOffToWaits(JSON.parse(event.payloadJson) as CiEvent, event); continue; }
+        if (subscriptionId === WAITS_TARGET) continue;
         try { await this.handleEvent(JSON.parse(event.payloadJson) as CiEvent, event.eventKey, event.providerId, subscriptionId, { eventKey: event.eventKey, subscriptionId }); }
         catch (error) { this.options.log?.warn({ error, eventKey: event.eventKey, subscriptionId }, 'CI 待接纳事件恢复失败'); }
       }

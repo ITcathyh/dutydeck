@@ -465,7 +465,11 @@ describe('startLocalServer 真实 seam：群身份 commit 由 Runtime 短序列�
     }
   }, 60_000);
 
-  it('计划在新会话里执行时按执行人判断高危权限，不借用原话题最后操作的人', async () => {
+  // 升级前就有的循环计划：fresh 模式、机器人没开风控、执行人就是话题里的操作人，没有归属记录。照常到点执行。
+  it.each([
+    { label: '纳入管理的群', managed: true, enforced: true, mode: 'fresh' }, { label: '没纳入管理的群', managed: false, enforced: true, mode: 'fresh' },
+    { label: '没纳入管理的群、接着原会话执行', managed: false, enforced: true, mode: 'session' }, { label: '机器人没开风控的旧计划', managed: false, enforced: false, mode: 'fresh' }
+  ])('计划执行时按执行人判断高危权限，不借用原话题最后操作的人（$label）', async ({ managed, enforced, mode }) => {
     const root = await mkdtemp(join(tmpdir(), 'dutydeck-schedule-risk-'));
     await writeFile(join(root, 'release'), 'ready');
     const database = join(root, 'dutydeck.db');
@@ -483,7 +487,7 @@ describe('startLocalServer 真实 seam：群身份 commit 由 Runtime 短序列�
         env: {
           ...process.env, NODE_ENV: 'test', DUTYDECK_HOST: '127.0.0.1', DUTYDECK_PORT: String(port),
           DUTYDECK_DEFAULT_CWD: root, DUTYDECK_DATABASE_URL: database, DUTYDECK_AUTH: 'false',
-          DUTYDECK_DISABLE_LARK_LISTENER: 'true', LARK_OPEN_API_BASE_URL: fake.baseUrl,
+          DUTYDECK_DISABLE_LARK_LISTENER: 'true', DUTYDECK_AUTOMATION_TICK_MS: '200', LARK_OPEN_API_BASE_URL: fake.baseUrl,
           DUTYDECK_AGENTS_JSON: JSON.stringify([{
             id: 'lifecycle-agent', name: 'Lifecycle Agent', command: process.execPath,
             args: [resolve('tests/fixtures/acp-lifecycle-agent.mjs')], protocol: 'acp', cwd: root, permissionMode: 'full-trust',
@@ -498,30 +502,31 @@ describe('startLocalServer 真实 seam：群身份 commit 由 Runtime 短序列�
         return result;
       };
       await http('/api/lark/config', 'PUT', { stage: 'agent', appId: APP, appSecret: 'seam-secret', defaultAgentId: 'lifecycle-agent', workspace: root, permissionMode: 'ask' });
-      await http(`/api/lark/bots/${APP}/sync-groups`, 'POST');
-      await http(`/api/lark/bots/${APP}/groups/${CHAT}`, 'PUT', { expectedRevision: 0, patch: { accessOverride: { mode: 'all_chat_members' } } });
+      if (managed) await http(`/api/lark/bots/${APP}/sync-groups`, 'POST');
+      if (managed) await http(`/api/lark/bots/${APP}/groups/${CHAT}`, 'PUT', { expectedRevision: 0, patch: { accessOverride: { mode: 'all_chat_members' } } });
       const origin = await server.runtime.start({ agentId: 'lifecycle-agent', cwd: root, source: 'lark', sourceId: `${APP}:${CHAT}:group:thread:om_root` });
       // 原话题最后一次由安装管理员操作，有高危权限。
-      await server.runtime.send(origin.id, '管理员的任务', undefined, undefined, installationOwnerTaskActor);
+      await server.runtime.send(origin.id, '话题里的任务', undefined, undefined, enforced ? installationOwnerTaskActor : BOB_MEMBER);
 
       const store = createRepositories(database);
-      const results: Array<{ sessionId: string; authorized?: boolean }> = [];
+      const results: Array<{ sessionId: string; policy?: { enabled: boolean; authorized: boolean } }> = [];
       const riskPolicy = LarkGroupManager.prototype.riskPolicy;
       vi.spyOn(LarkGroupManager.prototype, 'riskPolicy').mockImplementation(async function (this: LarkGroupManager, ...args: Parameters<typeof riskPolicy>) {
         const policy = await riskPolicy.apply(this, args);
-        results.push({ sessionId: args[0], authorized: policy?.authorized });
+        results.push({ sessionId: args[0], policy });
         return policy;
       });
       try {
         const bots = JSON.parse((await store.config.get('lark.bots'))!);
-        await store.config.set('lark.bots', JSON.stringify([{ ...bots[0], listening: true, fullTrustConfirmed: true, riskControlMode: 'enforced', highRiskPattern: 'rm' }]));
+        await store.config.set('lark.bots', JSON.stringify([{ ...bots[0], listening: true, fullTrustConfirmed: true, riskControlMode: enforced ? 'enforced' : 'off', highRiskPattern: 'rm', highRiskAllowedUsers: managed ? [] : [{ openId: 'ou_carol', name: 'Carol' }] }]));
         await store.config.set('automation.delivery-target.schedule_risk', JSON.stringify({ appId: APP, chatId: CHAT, replyMessageId: 'om_root', replyInThread: true }));
         const at = new Date().toISOString();
-        await store.config.set('session_automation/schedule/schedule_risk', JSON.stringify({ schemaVersion: 1, id: 'schedule_risk', revision: 1, generation: 1, sessionId: origin.id, actorId: BOB_MEMBER,
-          name: '巡检', prompt: '清理一次', trigger: { kind: 'interval', everySeconds: 86_400, anchorAt: '2026-01-01T00:00:00.000Z' }, timezone: 'UTC', dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'always' }, mode: 'fresh',
-          executionContext: { cwd: root, agentId: 'lifecycle-agent', permissionMode: 'full-trust', contextMode: 'prompt_only' }, enabled: false, createdAt: at, updatedAt: at }));
         results.length = 0;
-        await http(`/api/sessions/${origin.id}/automation/schedules/schedule_risk/run`, 'POST', { expectedRevision: 1, idempotencyKey: 'manual-risk' });
+        await store.config.set('session_automation/schedule/schedule_risk', JSON.stringify({ schemaVersion: 1, id: 'schedule_risk', revision: 1, generation: 1, sessionId: origin.id, actorId: BOB_MEMBER,
+          name: '巡检', prompt: '清理一次', trigger: { kind: 'interval', everySeconds: 86_400, anchorAt: '2026-01-01T00:00:00.000Z' }, timezone: 'UTC', dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'always' }, mode,
+          ...(mode === 'fresh' ? { executionContext: { cwd: root, agentId: 'lifecycle-agent', permissionMode: 'full-trust', contextMode: 'prompt_only' } } : {}),
+          ...(enforced && mode === 'fresh' ? { enabled: false } : { enabled: true, nextDueAt: new Date(Date.now() - 1_000).toISOString() }), createdAt: at, updatedAt: at }));
+        if (enforced && mode === 'fresh') await http(`/api/sessions/${origin.id}/automation/schedules/schedule_risk/run`, 'POST', { expectedRevision: 1, idempotencyKey: 'manual-risk' });
         await vi.waitFor(async () => {
           const [run] = await store.config.list!('session_automation/occurrence/');
           const taskId = run && JSON.parse(run.value).taskId;
@@ -529,8 +534,15 @@ describe('startLocalServer 真实 seam：群身份 commit 由 Runtime 短序列�
         }, { timeout: 20_000, interval: 50 });
         const runs = results.filter(item => item.sessionId === origin.id);
         expect(runs.length).toBeGreaterThan(0);
-        expect(runs.every(item => item.authorized === false)).toBe(true);
-        expect(JSON.parse((await store.config.get(runKey(origin.id)))!).activeOpenId).toBe(installationOwnerTaskActor);
+        if (mode === 'fresh') expect(runs.every(item => enforced ? item.policy?.authorized === false : item.policy === undefined)).toBe(true);
+        else expect(runs).toContainEqual({ sessionId: origin.id, policy: expect.objectContaining({ enabled: true, authorized: false, pattern: 'rm' }) });
+        if (managed) expect(JSON.parse((await store.config.get(runKey(origin.id)))!).activeOpenId).toBe(installationOwnerTaskActor);
+        if (!enforced) {
+          const saved = JSON.parse((await store.config.get('session_automation/schedule/schedule_risk'))!);
+          expect(saved).toMatchObject({ enabled: true, actorId: BOB_MEMBER, mode: 'fresh' });
+          expect(Date.parse(saved.nextDueAt)).toBeGreaterThan(Date.now());
+          expect(await store.config.get('session_automation/ownership/schedule_risk')).toBeUndefined();
+        }
       } finally { store.close(); }
     } finally {
       await server?.close();

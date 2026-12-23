@@ -10,7 +10,7 @@ async function groupFixture(ownership: Record<string, unknown> | null = {}) {
   const f = await waitFixture();
   const created = await f.service.createSchedule(f.main.id, { ...hourly, ...(ownership ? { ownership: { scope: 'group', ...ownership } } : {}) } as never, 'ou_alice');
   const definition = (actor = 'installation_owner') => f.service.getScheduleDefinition(f.main.id, created.id, actor);
-  const update = async (patch: Record<string, unknown>, actor: string) => f.service.updateSchedule(f.main.id, created.id, { expectedRevision: (await definition()).revision, ...patch }, actor);
+  const update = async (patch: Record<string, unknown>, actor: string) => Object.keys(patch).join() === 'enabled' && patch.enabled ? f.enable(created.id, actor) : f.service.updateSchedule(f.main.id, created.id, { expectedRevision: (await definition()).revision, ...patch }, actor);
   const runNext = async () => {
     const before = f.dispatched.length;
     await f.advance(60);
@@ -44,6 +44,18 @@ describe('personal schedules', () => {
     await f.update({ prompt: '换个检查方式' }, 'ou_bob');
     expect((await f.definition()).ownership).toEqual({ scope: 'personal', lastChange: { actorId: 'ou_bob', at: '2026-09-12T00:05:00.000Z', action: '修改' } });
   });
+});
+
+it('a person who loses access while running someone else\'s personal schedule by hand does not stop it', async () => {
+  let left = 1;
+  const f = await waitFixture({ extra: { authorize: async (_sessionId, actorId) => actorId !== 'ou_bob' || left-- > 0 } });
+  const created = await f.service.createSchedule(f.main.id, hourly as never, 'ou_alice');
+  await f.enable(created.id);
+  const run = await f.service.runSchedule(f.main.id, created.id, { expectedRevision: (await f.view(created.id)).revision, idempotencyKey: 'manual' }, 'ou_bob');
+  expect(run).toMatchObject({ runStatus: 'error' });
+  expect(await f.view(created.id)).toMatchObject({ enabled: true });
+  await f.advance(60);
+  expect(f.dispatched).toMatchObject([{ actor: 'ou_alice' }]);
 });
 
 describe('personal schedules from before the upgrade', () => {
@@ -82,6 +94,40 @@ describe('group-owned schedules', () => {
     await f.update({ enabled: true }, 'ou_bob');
     expect((await f.definition()).ownership).toMatchObject({ scope: 'group', responsibleId: 'ou_bob', accepted: true, runsAs: 'ou_bob', lastChange: { actorId: 'ou_bob', action: '启用' } });
     expect(await f.runNext()).toMatchObject({ actor: 'ou_bob' });
+  });
+
+  it('are only confirmed from a card that shows the current content, however they are enabled', async () => {
+    const f = await groupFixture();
+    const direct = async (actor: string) => f.service.updateSchedule(f.main.id, f.id, { expectedRevision: (await f.definition()).revision, enabled: true }, actor);
+    const unseen = { code: 'SCHEDULE_CONFIRMATION_REQUIRED' };
+    await expect(direct('ou_alice')).rejects.toMatchObject(unseen);
+    const shown = (await f.definition()).revision;
+    await f.update({ prompt: '别人刚改过的内容' }, 'ou_bob');
+    await expect(f.enable(f.id, 'ou_alice', f.main.id, shown)).rejects.toMatchObject({ code: 'SESSION_AUTOMATION_REVISION_CONFLICT' });
+    expect(await f.definition()).toMatchObject({ enabled: false, ownership: { confirmed: false } });
+    await f.enable(f.id, 'ou_alice');
+    // 确认过同一份内容的人停用后可以直接重新启用；没确认过的人、以及内容又改过之后都不行。
+    await f.update({ enabled: false }, 'ou_bob');
+    await expect(direct('ou_bob')).rejects.toMatchObject(unseen);
+    expect(await direct('ou_alice')).toMatchObject({ enabled: true });
+    await f.update({ completionCondition: '全部完成' }, 'ou_bob');
+    await expect(direct('ou_alice')).rejects.toMatchObject(unseen);
+    await expect(f.service.updateSchedule(f.main.id, f.id, { expectedRevision: (await f.definition()).revision, prompt: '改完直接启用', enabled: true }, 'ou_alice')).rejects.toMatchObject(unseen);
+  });
+
+  it('keep the confirmation of the responsible person however many members confirm later', async () => {
+    const f = await groupFixture();
+    await f.update({ enabled: true }, 'ou_alice');
+    for (let index = 0; index < 101; index++) {
+      const member = `ou_member${index}`;
+      f.members.add(member);
+      await f.update({ enabled: false }, 'ou_bob');
+      await f.update({ enabled: true }, member);
+    }
+    expect((await f.definition()).ownership).toMatchObject({ runsAs: 'ou_member100', confirmed: true });
+    f.members.delete('ou_member100');
+    expect(await f.runNext()).toMatchObject({ actor: 'ou_alice' });
+    expect(await f.definition()).toMatchObject({ enabled: true });
   });
 
   it('need the named responsible person to confirm first', async () => {

@@ -11,6 +11,9 @@ export const SCHEDULE_WAIT_DEFAULT_REPEAT_FIRES = 10;
 const MAX_FIRES = 50;
 /** 一次触发最多交给 Agent 的事件数；多出来的留在队列里，等下一次触发。 */
 export const SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE = 20;
+const MAX_EVENTS = MAX_FIRES * SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE;
+/** 记住多少件处理过的事：要盖住一条等待能处理的全部事件，补查重读同一段历史时才不会再触发一次。 */
+export const SCHEDULE_WAIT_MAX_HANDLED = 2 * MAX_EVENTS;
 
 const timestamp = z.string().datetime({ offset: true });
 const messageId = z.string().regex(/^om_[A-Za-z0-9_-]+$/);
@@ -71,7 +74,7 @@ export const scheduleWaitRecordSchema = z.object({
   armedAt: timestamp, activatedAt: timestamp.optional(),
   /** 设等待的人：确认启用之前他自己在话题里说的话（改主意、补充要求）不算等到。 */
   requestedBy: z.string().optional(),
-  queued: z.array(scheduleWaitEventSchema).max(MAX_FIRES * SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE), handled: z.array(z.string()).max(200),
+  queued: z.array(scheduleWaitEventSchema).max(MAX_EVENTS), handled: z.array(z.string()).max(SCHEDULE_WAIT_MAX_HANDLED),
   fires: z.array(z.object({ occurrenceId: z.string(), at: timestamp, events: z.array(scheduleWaitEventSchema).max(SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE), chain: z.array(z.string()).max(20) }).strict()).max(20),
   fireCount: z.number().int().nonnegative(),
   timedOutAt: timestamp.optional(),

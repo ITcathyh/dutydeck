@@ -992,6 +992,20 @@ describe('live group configuration', () => {
     expect(JSON.parse((await repos.config.get(`lark.run-context.${session.id}`))!).activeOpenId).toBe('ou_alice');
   });
 
+  it.each(['group', 'p2p'])('judges a scheduled run in an unmanaged %s chat by the person it runs as, and changes nothing while risk control is off', async chatType => {
+    const origin: Session = { id: `unmanaged-${chatType}`, agentId: 'agent_one', cwd: dir, source: 'lark', sourceId: `cli_one:oc_unmanaged:${chatType}`, state: 'idle', runId: 'run', createdAt: time.toISOString(), updatedAt: time.toISOString() };
+    await repos.sessions.save(origin);
+    const fallback = { enabled: true, authorized: true, pattern: 'kept' };
+    expect(await manager.riskPolicy(origin.id, undefined, undefined, 'ou_alice')).toBeUndefined();
+    expect(await manager.riskPolicy(origin.id, fallback, undefined, 'ou_alice')).toEqual(fallback);
+    await saveLarkConfig(repos.config, repos.agents, { originalAppId: 'cli_one', riskControlMode: 'enforced', highRiskPattern: 'rm', highRiskAllowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] });
+    expect(await manager.riskPolicy(origin.id, undefined, undefined, 'ou_alice')).toMatchObject({ enabled: true, authorized: false, pattern: 'rm' });
+    expect(await manager.riskPolicy(origin.id, undefined, undefined, 'ou_bob')).toMatchObject({ enabled: true, authorized: true, pattern: 'rm' });
+    expect(await manager.riskPolicy(origin.id, undefined, undefined, 'installation_owner')).toMatchObject({ authorized: true });
+    // 没有指明执行人的旧路径不变。
+    expect(await manager.riskPolicy(origin.id)).toBeUndefined();
+  });
+
   it('never grants a running legacy Agent the identity of a newly recorded queued sender', async () => {
     const session: Session = { id: 'activation-tools', agentId: 'agent_one', cwd: dir, source: 'lark', sourceId: 'cli_one:oc_one:group:chat:oc_one', state: 'thinking', runId: 'run', createdAt: time.toISOString(), updatedAt: time.toISOString() };
     await repos.sessions.save(session);

@@ -45,6 +45,9 @@ export async function unboundContinuationSource(repositories: ContinuationReposi
   return await matchesContinuationRequest(request, runtime, task.sessionId, { id: task.id, prompt: task.prompt, key: request.key, actorId }) ? match[1] : undefined;
 }
 
+/** 平台给的事件时间（毫秒）；换不成四位年份的日期（例如误传了微秒、纳秒）时返回 undefined，由调用方改用收到的时间。 */
+export const eventTime = (value: unknown): number | undefined => typeof value === 'number' && value > 0 && value <= Date.UTC(9999, 11, 31) ? value : undefined;
+
 /** 同一时刻只跑一轮：上一轮没结束时返回同一个 Promise，结束后清掉。 */
 export class SingleFlight {
   current?: Promise<void>;

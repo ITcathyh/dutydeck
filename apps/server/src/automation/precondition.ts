@@ -63,7 +63,7 @@ function preconditionSummary(status: Pick<PreconditionStatus, 'outcome' | 'exitC
 }
 
 type Dependencies = Pick<AutomationScheduler,
-  'advanceSchedule' | 'clock' | 'closed' | 'disableSchedule' | 'occurrences' | 'options' | 'ownerId' | 'store'
+  'advanceSchedule' | 'clock' | 'closed' | 'disableForActor' | 'occurrences' | 'options' | 'ownerId' | 'store'
   | 'warn'>;
 
 export class AutomationPreconditions {
@@ -88,9 +88,10 @@ export class AutomationPreconditions {
     if (!precondition?.command) return true;
     const manual = occurrence.triggerSource === 'manual';
     const timeoutSeconds = precondition.timeoutSeconds ?? SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS;
-    try { await this.automation.store.requireScheduleAuthorized(schedule, occurrenceActorId(schedule, occurrence)); }
+    const actorId = occurrenceActorId(schedule, occurrence);
+    try { await this.automation.store.requireScheduleAuthorized(schedule, actorId); }
     catch (error) {
-      await this.automation.disableSchedule(scheduleStored);
+      await this.automation.disableForActor(scheduleStored, actorId);
       await this.automation.occurrences.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
       return false;
     }

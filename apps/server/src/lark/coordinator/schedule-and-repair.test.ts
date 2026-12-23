@@ -17,7 +17,7 @@ import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildRepairConfirmCard } from './repair.js';
 import { SessionAutomationService } from '../../automation/session-automation.js';
-import { executeScheduleCommand, scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion } from '../cards/schedule-command.js';
+import { executeScheduleCommand, scheduleConfirmationKey, scheduleRequestCard, scheduleTargetVersion, scheduleTransferCard } from '../cards/schedule-command.js';
 
 // mock 开放平台发布会话，避免触网
 vi.mock('../open-platform/session.js', () => ({ connectLarkOpenPlatformSession: vi.fn() }));
@@ -729,9 +729,54 @@ describe('等待与归群计划', () => {
     expect(observe.mock.calls[0]![0]).toMatchObject({ messageId: 'om_internal' });
   });
 
+  it('/schedule enable 归群计划时，没确认过现在内容的人先拿到写着当前内容的确认卡，点了才启用', async () => {
+    const h = await setup(true);
+    const enable = (id: string, sender = 'ou_alice') => h.coordinator.handle(event(id, `@_user_1 /schedule enable ${h.wait.id}`, { senderOpenId: sender }), h.config);
+    const cards = () => h.service.reply.mock.calls.map(([input], index) => ({ input, index })).filter(({ input }) => JSON.stringify(input).includes('dutydeck_schedule_enable'));
+    const state = () => h.automation.getScheduleDefinition(h.session.id, h.wait.id);
+    const toggle = (card: any) => card.elements.find((element: any) => element.element_id === 'schedule_request_toggle').behaviors[0].value;
+    await enable('om_e1');
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    expect(await state()).toMatchObject({ enabled: false, ownership: { confirmed: false } });
+    const first = cards()[0]!;
+    const messageId = (await h.service.reply.mock.results[first.index]!.value).messageId;
+    await vi.waitFor(async () => expect(await h.repos.config.get(scheduleConfirmationKey(h.config.appId, messageId))).toBe(h.wait.id));
+
+    // 看卡期间别人改了内容：旧卡作废，原位换成现在的内容。
+    await h.automation.updateSchedule(h.session.id, h.wait.id, { expectedRevision: (await state()).revision, prompt: '别人改过的要求' }, 'ou_bob');
+    expect(await h.coordinator.handleAction(toggle(first.input), 'ou_alice', { messageId, chatId: 'oc_group' })).toMatchObject({ type: 'warning', content: expect.stringContaining('重新确认') });
+    expect(await state()).toMatchObject({ enabled: false });
+    const redrawn = h.service.update.mock.calls.at(-1)![0];
+    expect(JSON.stringify(redrawn.elements)).toContain('别人改过的要求');
+    expect(await h.coordinator.handleAction(toggle(redrawn), 'ou_alice', { messageId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
+    expect(await state()).toMatchObject({ enabled: true, ownership: { runsAs: 'ou_alice', confirmed: true } });
+
+    // 确认过同一份内容的人停用后可以直接启用；另一个人仍要先看卡。
+    await h.command('om_e2', `disable ${h.wait.id}`);
+    expect(await h.command('om_e3', `enable ${h.wait.id}`)).toContain('已启用');
+    await h.command('om_e4', `disable ${h.wait.id}`);
+    await enable('om_e5', 'ou_bob');
+    await vi.waitFor(() => expect(cards()).toHaveLength(2));
+    expect(await state()).toMatchObject({ enabled: false });
+  });
+
+  it('转移卡和启用确认卡写的是同一份执行内容', () => {
+    const schedule = { schemaVersion: 1, id: 'schedule_same', revision: 4, generation: 3, sessionId: 's1', name: '跟进', prompt: `先看一遍。${'长正文'.repeat(80)}末尾要求`, trigger: { kind: 'interval', everySeconds: 900, anchorAt: '2026-01-01T00:00:00.000Z' }, timezone: 'Asia/Shanghai',
+      dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'always' }, mode: 'fresh', completionCondition: '全部合并', deadlineAt: '2026-12-01T10:00:00.000Z', enabled: false, createdAt: '', updatedAt: '',
+      ownership: { scope: 'personal', transfer: { id: 't1', to: 'group', targetId: 'ou_bob', identityRule: 'confirmer', waitingFor: ['ou_bob'], expiresAt: '2026-12-09T00:00:00.000Z' } } } as any;
+    const target = { appId: 'cli_test_app', chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true };
+    for (const card of [scheduleTransferCard(schedule), scheduleRequestCard(schedule, target, 'https://example.test/m')]) {
+      const text = JSON.stringify(card.elements);
+      for (const part of ['末尾要求', '**什么时候**：每 15 分钟', '**直到**：全部合并', '**截止**：2026/12/1 18:00:00', '**怎么执行**：每次开新会话']) expect(text).toContain(part);
+    }
+    const template = { ...schedule, workTemplate: { id: 'release', version: 3 } };
+    for (const card of [scheduleTransferCard(template), scheduleRequestCard(template, target, 'https://example.test/m')]) expect(JSON.stringify(card.elements)).toContain('**工作项模板**：release（版本 3）');
+  });
+
   it('没有原话题权限的本群成员能看到并停用归群计划，看不到个人计划', async () => {
     const h = await setup(true);
-    await h.command('om_2', `enable ${h.wait.id}`);
+    const target = `automation.delivery-target.${h.wait.id}`;
+    await h.automation.confirmScheduleEnable(h.session.id, h.wait.id, h.wait.revision, 'ou_alice', { check: { key: target, expected: (await h.repos.config.get(target))! }, receiptKey: 'lark.schedule_enable.cli_test_app.setup' });
     h.authorize.mockImplementation(async (...args: unknown[]) => args[1] !== 'ou_bob');
     const listed = await h.command('om_3', '', 'ou_bob');
     expect(listed).toContain('归属：本群 · 负责人：Alice · 执行身份：Alice');

@@ -995,7 +995,7 @@ export class AutomationStore {
     const enabled = group && executionChanged ? input.enabled === true : input.enabled;
     const contentChanged = Object.keys(input).some(key => !['name', 'expectedRevision', 'enabled'].includes(key));
     const revised = group && contentChanged ? this.automation.ownership.revise(ownership.value) : undefined;
-    const owned = group && enabled ? this.automation.ownership.confirm(revised ?? ownership.value, actorId) : revised;
+    const owned = group && enabled ? this.automation.ownership.confirm(revised ?? ownership.value, actorId, Boolean(confirmation)) : revised;
     const wait = await this.automation.waits.read(id);
     const candidate = {
       ...stored.value,
