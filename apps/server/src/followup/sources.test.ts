@@ -96,6 +96,23 @@ describe('示例插件：本地文件里的团队待办', () => {
     await bind({ credentials: { todos: { operations: { create: 'bot' } } } }); expect(target()).toBe(before);
     await bind({ config: { file: `${file}.other` } }); expect(target()).not.toBe(before);
   });
+  it('读取途中换了表又换回来：不把另一份数据的内容当成这一份的', async () => {
+    const { sources, bind, file, host } = await setup(), source = sources.resolve('team-todos/todos', scope), other = `${file}.other`; await writeFile(other, JSON.stringify({ items: [{ id: 'todo_1', title: '另一份里的', status: 'open' }] }));
+    const real = host.resolveBinding.bind(host), switched = async (...args: Parameters<typeof real>) => { await bind({ config: { file: other } }); const context = await real(...args); await bind({ config: { file } }); return context; };
+    for (const work of [() => source.read(Date.now(), window), () => source.get('todo_1', Date.now())]) { vi.spyOn(host, 'resolveBinding').mockImplementationOnce(switched as never); await expect(work()).rejects.toMatchObject({ code: 'FOLLOWUP_SOURCE_CHANGED' }); }
+    expect((await source.read(Date.now(), window)).items[0]).toMatchObject({ title: '补上重试' });
+  });
+  it('执行前最后一次核对期间换了表：不写', async () => {
+    const { sources, bind, file, read } = await setup(), source = sources.resolve('team-todos/todos', scope);
+    await expect(source.write({ kind: 'update', id: 'todo_1', status: 'done', note: 'x', requestedBy }, writer({ assertCurrent: async () => { await bind({ config: { file: `${file}.other` } }); } }))).rejects.toMatchObject({ code: 'FOLLOWUP_CHANGED' });
+    expect((await read()).items[0].status).toBe('open');
+  });
+  it('认领带着「必须写上负责人」也能执行', async () => {
+    const { sources, read } = await setup(), source = sources.resolve('team-todos/todos', scope), item = (await source.get('todo_1', Date.now()))!;
+    await source.write({ kind: 'update', id: 'todo_1', expectedVersion: item.version, owner: requestedBy, ownerRequired: true, note: '认领', requestedBy }, writer());
+    const { id } = await source.write({ kind: 'create', dedupeKey: 'k1', title: '立项', description: '', owner: requestedBy, ownerRequired: true, requestedBy }, writer());
+    const { items } = await read(); expect(items.find((entry: { id: string }) => entry.id === id)).toMatchObject({ owner: { id: 'alice' } }); expect(JSON.stringify(items)).not.toContain('ownerRequired');
+  });
   it('同时写入依次执行；写入中途被强制结束后，后面的写入不受影响', async () => {
     const { sources, file, read, host } = await setup(), source = sources.resolve('team-todos/todos', scope), create = (key: string) => source.write({ kind: 'create', dedupeKey: key, title: key, description: '', requestedBy }, writer());
     await Promise.all(['a', 'b', 'c', 'd'].map(create)); expect((await read()).items).toHaveLength(7);
@@ -135,7 +152,7 @@ describe('提供方不守规矩', () => {
   it('注册时核对形状：写入必须指向同一插件里声明了操作类别的凭据提供方', () => {
     const manifest = { credentialProviders: { ok: { operations: {} }, bare: {} } } as never, write = { credentialProvider: 'ok', command: () => [], created: () => undefined };
     expect(checkFollowupProviders('p', 'global', manifest, [provider({ write })])).toMatchObject([{ id: 'p/x' }]);
-    for (const bad of [provider({ id: '../x' }), provider({ displayName: ' ' }), provider({ get: undefined as never }), provider({ target: 'x' as never }), provider({ write: { ...write, notice: 'x' as never } }), provider({ write: { ...write, credentialProvider: 'bare' } }), provider({ write: { ...write, credentialProvider: 'missing' } }), undefined as never]) expect(() => checkFollowupProviders('p', 'global', manifest, [bad])).toThrow('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
+    for (const bad of [provider({ id: '../x' }), provider({ displayName: ' ' }), provider({ get: undefined as never }), provider({ target: 'x' as never }), provider({ write: { ...write, notice: 'x' as never } }), provider({ write: { ...write, title: 'x' as never } }), provider({ write: { ...write, credentialProvider: 'bare' } }), provider({ write: { ...write, credentialProvider: 'missing' } }), undefined as never]) expect(() => checkFollowupProviders('p', 'global', manifest, [bad])).toThrow('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
     expect(() => checkFollowupProviders('p', 'global', manifest, [provider(), provider()])).toThrow();
   });
 });

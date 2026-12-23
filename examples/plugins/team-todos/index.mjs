@@ -54,7 +54,8 @@ export default function register(api) {
       credentialProvider: 'todos',
       recordsRequester: true,
       command(change) {
-        const { kind, id, ...data } = change;
+        // Owners are always written here, so a claim cannot lose its owner.
+        const { kind, id, ownerRequired: _ownerRequired, ...data } = change;
         return kind === 'create' ? ['todos', 'create', '--data', JSON.stringify(data)] : ['todos', 'update', '--id', id, '--data', JSON.stringify(data)];
       },
       created: output => JSON.parse(output)

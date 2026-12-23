@@ -48,7 +48,7 @@ function change(text) {
   if (!isObject(value)) return undefined;
   const string = (max, min = 1) => item => typeof item === 'string' && item.length >= min && item.length <= max;
   const person = item => isObject(item) && string(256)(item.id) && Object.keys(item).every(key => ['id', 'name', 'openId'].includes(key) && string(256, 0)(item[key]));
-  const shared = { kind: () => true, requestedBy: person }, optional = { owner: person, dueDate: item => string(10)(item) && isDay(item), priority: string(64) };
+  const shared = { kind: () => true, requestedBy: person }, optional = { ownerRequired: item => item === true, owner: person, dueDate: item => string(10)(item) && isDay(item), priority: string(64) };
   const shapes = {
     create: [{ ...shared, title: string(2000), description: string(100_000, 0) }, { ...optional, dedupeKey: string(256), signalKey: string(256) }],
     update: [{ ...shared, id: item => string(64)(item) && recordPattern.test(item), note: string(100_000), expectedVersion: string(256) }, { ...optional, status: item => ['open', 'done', 'cancelled'].includes(item) }]

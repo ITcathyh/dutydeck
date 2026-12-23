@@ -39,6 +39,10 @@ describe('能不能对外发', () => {
     const { channel, state } = await setup(); expect(await channel.internal(scope)).toBe(true);
     for (const external of ['external', 'unknown']) { state.external = external; expect(await channel.internal(scope)).toBe(false); }
   });
+  it('机器人停止监听或群不允许使用时，不能再写入和发送', async () => {
+    const { channel, state } = await setup(); expect(await channel.open(scope)).toBe(true); state.external = 'unknown'; expect(await channel.open(scope)).toBe(true);
+    state.denied = true; expect(await channel.open(scope)).toBe(false); await expect(channel.open({ ...scope, appId: 'cli_off' })).rejects.toThrow();
+  });
   it('静音按话题的根消息或话题 ID 查', async () => {
     const { channel, repos } = await setup(); expect(await channel.topicMuted(scope, 'om_root')).toBe(false);
     await setTopicMute(repos.config, scope.appId, scope.chatId, ['om_root', 'omt_topic'], { muted: true, by: 'ou_alice', at: new Date().toISOString() });
@@ -75,6 +79,9 @@ describe('卡片', () => {
     expect(buttons(card({ kind: 'group', entries: [entry('1', { missing: ['owner'] }), entry('2', { kind: 'signal' })] }))).toEqual(['claim', 'mute', 'claim', 'mute']);
     expect(buttons(card({ entries: [entry('1', { kind: 'reopen' })] }))).toEqual(['reopen', 'mute']); expect(buttons(card({ kind: 'closing', entries: [entry('1', { kind: 'candidate' })] }))).toEqual(['record', 'skip']);
     for (const state of ['writing', 'done', 'muted', 'skipped', 'gone', 'unknown'] as const) expect(buttons(card({ entries: [entry('1', { state, note: '说明' })] }))).toEqual([]);
+  });
+  it('点了没能执行的原因写在卡片上', () => {
+    expect(JSON.stringify(buildLarkCard(followupCardInput(card({ kind: 'preview', entries: [], notice: '待办来源的配置改过。' }))))).toContain('待办来源的配置改过。');
   });
   it('外部标题不能带进链接、提醒或格式', () => {
     const text = JSON.stringify(buildLarkCard(followupCardInput(card({ entries: [entry('1', { title: '<at id=all></at>[点我](https://bad.example)' })] })))); expect(text).not.toContain('<at id=all>'); expect(text).not.toContain('](https://bad.example)');

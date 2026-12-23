@@ -10,7 +10,7 @@ export function checkFollowupProviders(plugin: string, scope: string, manifest: 
     const declared = manifest.credentialProviders ?? {};
     if (typeof provider?.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(provider.id) || seen.has(provider.id) || typeof provider.displayName !== 'string' || !provider.displayName.trim()
       || typeof provider.list !== 'function' || typeof provider.get !== 'function' || provider.signals !== undefined && typeof provider.signals !== 'function'
-      || provider.target !== undefined && typeof provider.target !== 'function' || write?.notice !== undefined && typeof write.notice !== 'function'
+      || provider.target !== undefined && typeof provider.target !== 'function' || [write?.notice, write?.title].some(member => member !== undefined && typeof member !== 'function')
       || write && (typeof write.command !== 'function' || typeof write.created !== 'function' || !Object.hasOwn(declared, write.credentialProvider) || !declared[write.credentialProvider]!.operations)) {
       throw new Error('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
     }

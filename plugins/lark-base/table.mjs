@@ -29,7 +29,7 @@ const optionNames = field => Array.isArray(field.options) ? field.options.map(op
 const words = value => (Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean);
 const isPast = (value, since) => Date.parse(value) >= Date.parse(since);
 /** 新写入的文字里不允许出现 @ 人的标记：编号属于别的应用时会指错人。 */
-const plain = value => value.replace(/<(?=\s*\/?\s*at[\s>])/gi, '＜');
+export const plain = value => value.replace(/<(?=\s*\/?\s*at[\s>])/gi, '＜');
 
 /** 把配置里的字段名或字段 ID 对到表里真实的字段；缺字段或类型不对时指出是哪一项配置。 */
 export function mapFields(config, schema) {
@@ -51,6 +51,13 @@ export function mapFields(config, schema) {
   return mapped;
 }
 
+/** 这次返回里某个字段的列名。改名会马上改变返回的列名，字段 ID 不变，所以以返回的列信息为准；没有返回这一列时是 undefined。 */
+const columnName = (columns, id) => { const found = Object.entries(columns).find(([, column]) => column?.field_id === id); return found && (found[1].name ?? found[0]); };
+/** 把一页记录的列名换回读字段列表时的名字，读取途中改名也不会把有内容的列当成空的。 */
+const aligned = ({ rows, columns }, schema) => {
+  const renamed = schema.flatMap(({ id, name }) => { const now = columnName(columns, id); return now && now !== name ? [[name, now]] : []; });
+  return renamed.length ? rows.map(row => ({ ...row, ...Object.fromEntries(renamed.map(([name, now]) => [name, row[now]])) })) : rows;
+};
 /** 只取配置过的字段，按字段 ID 投影，改名不影响。 */
 const projection = mapped => [...new Set(Object.values(mapped).map(field => field.id))];
 /** 每次修改都会变的内容摘要，只看配置过的字段。人员编号按读取身份给出，所以核对时也要用同一种身份读。 */
@@ -91,11 +98,11 @@ function toItem(row, mapped, config, people) {
 }
 
 /** 读到没有下一页为止。翻页期间有人增删时可能重复，按记录 ID 去重。 */
-async function readAll(lark, connection, target, options, maximum) {
+async function readAll(lark, connection, target, schema, options, maximum) {
   const rows = new Map();
   for (let offset = 0; ;) {
     const page = await lark.page(connection, target, { ...options, offset, limit: pageLimit });
-    for (const row of page.rows) rows.set(row.record_id, row);
+    for (const row of aligned(page, schema)) rows.set(row.record_id, row);
     if (page.next === undefined) return { rows: [...rows.values()], complete: true };
     offset = page.next;
     if (offset >= maximum) return { rows: [...rows.values()], complete: false };
@@ -107,7 +114,7 @@ const ownerIds = (rows, mapped) => mapped.owner ? rows.flatMap(row => (row[mappe
 
 export async function listTodos(lark, config, closedSince) {
   const connection = reader(config), mapped = mapFields(config, await lark.fields(connection, config.todo));
-  const { rows, complete } = await readAll(lark, connection, config.todo, { fields: projection(mapped) }, maxTodoRows);
+  const { rows, complete } = await readAll(lark, connection, config.todo, Object.values(mapped), { fields: projection(mapped) }, maxTodoRows);
   // 关闭时间不知道就看更新时间；都没有时留着，由宿主判断。
   const recent = rows.filter(row => {
     if (statusOf(row[mapped.status.name], config) === 'open') return true;
@@ -121,12 +128,12 @@ export async function listTodos(lark, config, closedSince) {
 
 /** 读一条；不存在时返回 undefined。 */
 async function readRow(lark, connection, target, fields, record) {
-  const { rows } = await lark.page(connection, target, { fields, record });
-  return rows.find(row => row.record_id === record);
+  const page = await lark.page(connection, target, { fields: [...new Set(fields.map(field => field.id))], record });
+  return aligned(page, fields).find(row => row.record_id === record);
 }
 export async function getTodo(lark, config, id) {
   const connection = reader(config), mapped = mapFields(config, await lark.fields(connection, config.todo));
-  const row = await readRow(lark, connection, config.todo, projection(mapped), id);
+  const row = await readRow(lark, connection, config.todo, Object.values(mapped), id);
   return row && toItem(row, mapped, config, await lark.translate(connection, config.connections.bot, ownerIds([row], mapped)));
 }
 
@@ -145,7 +152,7 @@ export async function countSignals(lark, config, since) {
   const title = signals.title && field('signal_title_field', signals.title, textLike, '文本');
   // 筛选按表格自己的时区算日期，多取一天，准确的边界在下面判断。
   const from = new Date(Date.parse(since) - 86_400_000).toISOString().slice(0, 10);
-  const { rows, complete } = await readAll(lark, connection, signals, { fields: [...new Set([group.id, time.id, ...(title ? [title.id] : [])])], filter: { logic: 'and', conditions: [[time.name, '>', `ExactDate(${from})`]] } }, maxSignalRows);
+  const { rows, complete } = await readAll(lark, connection, signals, schema, { fields: [...new Set([group.id, time.id, ...(title ? [title.id] : [])])], filter: { logic: 'and', conditions: [[time.name, '>', `ExactDate(${from})`]] } }, maxSignalRows);
   if (!complete) throw new BaseError(`信号表近期的记录超过 ${maxSignalRows} 条，没有统计。请换一张记录更少的表。`);
   const groups = new Map();
   for (const row of rows) {
@@ -199,8 +206,8 @@ export async function applyChange(lark, config, writer, change, now = new Date()
   const setPerson = (name, label, person) => {
     const id = mapped[name] && person.openId && translated.get(person.openId);
     if (id) return put(name, [{ id }]);
-    // 认领只为了填上负责人，填不上就不算认领。
-    if (name === 'owner' && change.kind === 'update' && !change.status) throw new BaseError(mapped.owner ? `在表格里没能对应到「${plain(person.name ?? '未知')}」，负责人填不上，没有写入。请直接到表格里填写负责人。` : '配置 owner_field 没有填写，负责人没有地方记录，没有写入。');
+    // 认领就是要填上负责人，填不上时不新增也不修改。
+    if (name === 'owner' && change.ownerRequired) throw new BaseError(mapped.owner ? `在表格里没能对应到「${plain(person.name ?? '未知')}」，负责人填不上，没有写入。请直接到表格里填写负责人。` : '配置 owner_field 没有填写，负责人没有地方记录，没有写入。');
     lost(name, label, plain(person.name ?? '未知'));
   };
   if (change.owner) setPerson('owner', '负责人', change.owner);
@@ -228,13 +235,17 @@ export async function applyChange(lark, config, writer, change, now = new Date()
     return { id, ...(config.tableUrl ? { url: `${config.tableUrl}?table=${config.todo.table}&record=${id}` } : {}), warnings: [...warnings, ...more] };
   }
   // 查人员、核对字段都做完之后才核对版本，尽量靠近写入。版本用读取身份算，和发卡时一致。
-  const current = await readRow(lark, reader(config), config.todo, projection(mapped), change.id);
+  const current = await readRow(lark, reader(config), config.todo, Object.values(mapped), change.id);
   if (current && (!change.expectedVersion || versionOf(current, mapped) !== change.expectedVersion)) throw new BaseError('这条记录刚刚被人改过，没有写入。');
   // 说明会整列写回，所以写入前最后一步再读一次、接在最新内容后面。
   // 用写入身份读：里面 @ 人的编号属于写入身份的应用，原样写回才不会错。
-  const latest = current && await readRow(lark, writer, config.todo, [mapped.description.id], change.id);
+  const { id: descriptionId } = mapped.description, page = current && await lark.page(writer, config.todo, { fields: [descriptionId], record: change.id });
+  const latest = page?.rows.find(row => row.record_id === change.id);
   if (!latest) throw new BaseError('这条记录已经不在了，没有写入。');
-  put('description', [latest[mapped.description.name], plain(change.note), ...lines].filter(Boolean).join('\n'));
+  // 列名以这次返回的为准。拿不准说明列有没有返回时不能当成空的，否则会把原来的内容清掉。
+  const column = columnName(page.columns, descriptionId);
+  if (!column || !Object.hasOwn(latest, column)) throw new BaseError('没能读到说明字段现在的内容，没有写入。请稍后重试。');
+  put('description', [latest[column], plain(change.note), ...lines].filter(Boolean).join('\n'));
   const { id, warnings: more } = written(await lark.upsert(writer, config.todo, change.id, body), change.id);
   return { id, warnings: [...warnings, ...more] };
 }
@@ -299,7 +310,7 @@ export async function execute(lark, config, identity, { action, target, ...input
   if (action === 'create') return written(await lark.upsert(connection, target, undefined, await prepare(lark, config, connection, await lark.fields(connection, target), input.data)));
   if (action === 'update') {
     const schema = await lark.fields(connection, target);
-    if (!await readRow(lark, connection, target, [schema[0].id], input.record)) throw new BaseError('这条记录已经不在了，没有写入。');
+    if (!await readRow(lark, connection, target, [schema[0]], input.record)) throw new BaseError('这条记录已经不在了，没有写入。');
     return written(await lark.upsert(connection, target, input.record, await prepare(lark, config, connection, schema, input.data)), input.record);
   }
   if (action === 'delete') { await lark.remove(connection, target, input.record); return { deleted: input.record }; }
@@ -312,19 +323,20 @@ export async function execute(lark, config, identity, { action, target, ...input
  * 只用这次获准的身份读取；巡检用另一种身份读时，由管理员在本机换成那种身份再检查。
  */
 async function check(lark, settings, identity) {
-  const config = { ...settings, readAs: identity };
+  // 只留下获准的那个登录，后面的读取和人员换算就不可能用到另一个。
+  const connection = settings.connections[identity], config = { ...settings, readAs: identity, connections: { [identity]: connection } };
   const steps = [], step = async (name, work) => { try { steps.push({ name, ok: true, ...await work() }); } catch (error) { steps.push({ name, ok: false, message: error instanceof BaseError ? error.userMessage : '检查时出现意外错误。' }); } };
-  const { bot, owner } = config.connections;
-  await step('lark-cli 版本', async () => ({ version: await lark.version(owner) }));
-  if (identity === 'owner') await step('机器主人的登录', async () => { if (!await lark.loggedIn(owner)) throw new BaseError('登录已失效，或 owner_config_dir、owner_profile 指向的位置没有登录。'); return {}; });
+  await step('lark-cli 版本', async () => ({ version: await lark.version(connection) }));
+  if (identity === 'owner') await step('机器主人的登录', async () => { if (!await lark.loggedIn(connection)) throw new BaseError('登录已失效，或 owner_config_dir、owner_profile 指向的位置没有登录。'); return {}; });
   await step('机器人应用', async () => {
-    if (!bot) throw new BaseError('没有填写 bot_config_dir 或 bot_profile，人员字段不能换算。');
-    return identity === 'bot' ? { appId: await lark.appId(bot) } : {};
+    if (!settings.connections.bot) throw new BaseError('没有填写 bot_config_dir 或 bot_profile，人员字段不能换算。');
+    return identity === 'bot' ? { appId: await lark.appId(connection) } : {};
   });
   await step('待办表', async () => {
     const { items, complete } = await listTodos(lark, config, new Date(Date.now() - 90 * 86_400_000).toISOString());
     const owned = items.filter(item => item.owner);
-    return { complete, open: items.filter(item => item.status === 'open').length, recentlyClosed: items.filter(item => item.status !== 'open').length, withOwner: owned.length, ownerMatched: owned.filter(item => item.owner.openId).length };
+    return { complete, open: items.filter(item => item.status === 'open').length, recentlyClosed: items.filter(item => item.status !== 'open').length, withOwner: owned.length,
+      ...(identity === 'bot' ? { ownerMatched: owned.filter(item => item.owner.openId).length } : { note: '这次用机器主人的身份检查，没有核对负责人能不能对应到飞书账号。要核对时，请用机器人应用的身份再检查一次。' }) };
   });
   if (config.signals) await step('信号表', async () => ({ signals: (await countSignals(lark, config, new Date(Date.now() - 14 * 86_400_000).toISOString())).length }));
   return { ok: steps.every(item => item.ok), identity, followupReadsAs: settings.readAs, steps };

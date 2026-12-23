@@ -1,7 +1,7 @@
 import { checkCommand, resolveBaseCommand } from './command.mjs';
 import { BaseError, connectionFor, parseConfig, targetOf } from './config.mjs';
 import { withLark } from './lark.mjs';
-import { countSignals, getTodo, listTodos } from './table.mjs';
+import { countSignals, getTodo, listTodos, plain } from './table.mjs';
 
 const usable = binding => { try { return parseConfig(binding.config); } catch (error) { if (error instanceof BaseError) return undefined; throw error; } };
 const reading = ({ binding, signal }, work) => {
@@ -37,7 +37,13 @@ export default function register(api) {
     // 不声明 recordsRequester：有没有「提出人」字段由每份配置决定，宿主统一写进说明。
     write: {
       credentialProvider: 'base',
-      command: change => ['base', 'followup', '--change', JSON.stringify(change)],
+      command: (change, binding) => {
+        const { fields } = parseConfig(binding.config);
+        if (!fields.description) throw new BaseError('配置 description_field 没有填写，操作说明和提出人没有地方记录。');
+        if (change.ownerRequired && !fields.owner) throw new BaseError('配置 owner_field 没有填写，负责人没有地方记录。');
+        return ['base', 'followup', '--change', JSON.stringify(change)];
+      },
+      title: plain,
       created: output => JSON.parse(output),
       // base-cli 的错误输出只有一句给人看的说明，不含凭据和记录内容。
       notice: ({ exitCode, stdout, stderr }) => {

@@ -386,13 +386,14 @@ The [todo patrol](lark.md#followup-patrol) can read todos from an external syste
 | `get` | Yes | Reads one todo again before a write; `undefined` when it no longer exists |
 | `signals` | No | Recently recurring signals: count, number of days, last time |
 | `target` | No | Derives from the binding configuration which data is read and written. When the result changes, the patrol returns to preview and old cards stop working; without it, any configuration change counts |
-| `write` | No | Turns one addition or change into a command; without it the patrol only reminds. The optional `notice` takes one sentence for the person who clicked from the command result: why nothing was written, or what was left out |
+| `write` | No | Turns one addition or change into a command; without it the patrol only reminds. The optional `notice` takes one sentence for the person who clicked from the command result: why nothing was written, or what was left out. Implement `title` when a title is stored differently from what was given: it returns the stored form, which the host uses to recognise the same todo |
 
 - **Throw when a read fails and return `complete: false` when it is partial.** An empty list means there are no todos. One read may take up to 30 seconds. Error content is hidden from users by default; for problems an administrator must fix, set `userMessage` on the thrown error and it appears in the patrol status. Keep credentials out of it.
 - **Leave out fields you do not know.** If any item has a malformed time, date, status or priority, the host drops the whole read instead of reminding people from bad data.
 - **There is no separate write channel.** `write.credentialProvider` names a [credential provider](#credential-providers) of the same plugin that declares `operations`. Its `resolveCommand` parses the command from `write.command`, and the host runs it with the identity the administrator chose and records it. Only operations of kind `write` run; deletes and schema changes are always refused.
 - **Pass `expectedVersion` on** if the system supports conditional writes, so two people editing at once cannot overwrite each other.
-- **Exit with a failure when a claim cannot fill in the owner.** Succeeding with only a note would make the card say the todo was claimed.
+- **When `ownerRequired` is true, exit with a failure if the owner cannot be written**, and neither add nor change anything. Claims carry it, including those that create a todo; succeeding with only a note would make the card say the todo was claimed.
+- **Throw in `write.command` when the configuration is too incomplete to write**, and name the missing setting in `userMessage`. The host also calls it before looking for an equal todo, so it must not read the external system or have side effects.
 
 The [team-todos example](../../examples/plugins/team-todos/README.md) uses a local JSON file as the todo system. Try it as is or adapt it:
 
