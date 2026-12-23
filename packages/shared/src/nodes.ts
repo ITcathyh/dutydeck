@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { permissionModes } from './configuration-primitives.js';
-import { workspaceModes } from './workspace.js';
+import { workspaceModes, type WorkspaceMode } from './workspace.js';
 import type { TaskStatus } from './task-execution.js';
 
 /**
@@ -54,9 +54,10 @@ export type NodeDispatchInput = z.infer<typeof nodeDispatchInputSchema>;
 
 /**
  * queued：还没发出，等机器上线；delivering：已发出、没收到确认，重新连上后用同一个编号再问一次；
- * accepted：那台机器已建好任务，进展看 taskStatus；unknown：机器已移除，结果查不到了。
+ * accepted：那台机器已建好任务，进展看 taskStatus；unknown：可能执行过，但结果查不到了。
  */
-export type NodeDispatchState = 'queued' | 'delivering' | 'accepted' | 'failed' | 'cancelled' | 'unknown';
+export const nodeDispatchStates = ['queued', 'delivering', 'accepted', 'failed', 'cancelled', 'unknown'] as const;
+export type NodeDispatchState = (typeof nodeDispatchStates)[number];
 export interface NodeDispatch {
   id: string;
   nodeId: string;
@@ -69,6 +70,8 @@ export interface NodeDispatch {
   sessionId?: string;
   taskId?: string;
   taskStatus?: TaskStatus;
+  /** 实际用的工作区方式；那台机器建好会话后才有。 */
+  workspaceMode?: WorkspaceMode;
   error?: string;
   createdAt: string;
   updatedAt: string;

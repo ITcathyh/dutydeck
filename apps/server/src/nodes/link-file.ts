@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, fstatSync, fsyncSync, constants, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, fstatSync, fsyncSync, constants, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -18,8 +18,18 @@ export const nodeLinkConfigSchema = z.object({
 export type NodeLinkConfig = z.infer<typeof nodeLinkConfigSchema>;
 export type NodeLinkPolicy = Pick<NodeLinkConfig, 'directories' | 'allow'>;
 
-/** 接入凭据放在数据库旁边的单独文件里，不进数据库，数据库备份不会带走它。 */
-export const nodeLinkFile = (databaseUrl: string) => join(dirname(resolve(databaseUrl)), 'node-link.json');
+/** 接入凭据放在数据库旁边的单独文件里，不进数据库，数据库备份不会带走它。文件名带上数据库名，同一目录里的几个实例互不影响。 */
+export function nodeLinkFile(databaseUrl: string) {
+  let database = resolve(databaseUrl);
+  // 首次启动前就接入时数据库还不存在。
+  try { database = realpathSync(database); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  return `${database}.node-link.json`;
+}
+/** 服务和命令行各自算出，相同才说明用的是同一个数据库文件：安装编号区分不同的库，文件编号区分同一个库的副本。 */
+export function databaseIdentity(database: string, installationId: string) {
+  const { dev, ino } = statSync(database, { bigint: true });
+  return createHash('sha256').update(JSON.stringify([installationId, String(dev), String(ino)])).digest('hex');
+}
 
 export function readNodeLink(file: string): NodeLinkConfig | undefined {
   let descriptor: number;

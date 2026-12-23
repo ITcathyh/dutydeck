@@ -63,7 +63,7 @@ function formElements(task: NodeChatTask, online: boolean): Element[] {
     markdownElement('node_directory_label', '在哪个目录里工作'), select('directory', '选择目录', labels, directory),
     markdownElement('node_agent_label', '交给哪个 Agent'), select('agent', '选择 Agent', options.agents.slice(0, 50).map(agentLabel), agent),
     ...(task.prompt ? [] : [{ tag: 'input', element_id: 'node_prompt', name: 'prompt', input_type: 'multiline_text', max_length: 1000, required: true, placeholder: plain('要交给那台机器的任务') }]),
-    { tag: 'button', element_id: 'node_submit', name: 'node_submit', type: 'primary', text: plain(submit), form_action_type: 'submit', behaviors: [{ type: 'callback', value: value(task, 'submit', online ? {} : { wait: '1' }) }] }
+    { tag: 'button', element_id: 'node_submit', name: 'node_submit', type: 'primary', text: plain(submit), form_action_type: 'submit', behaviors: [{ type: 'callback', value: value(task, 'submit', { node: task.nodeId!, form: String(task.formVersion ?? 0), ...(online ? {} : { wait: '1' }) }) }] }
   ] }] : [markdownElement('node_no_agent', '那台机器上没有可用的 Agent。')]),
   row('node_draft_actions', [button('node_back', '换一台机器', value(task, 'machines')), button('node_cancel', '取消', value(task, 'cancel'), 'text')])];
 }

@@ -14,20 +14,22 @@ export interface NodeRouteOptions {
   dispatches: NodeDispatchQueue;
   link: { start(): void; stop(): void; status(): NodeLinkStatus };
   authorize(request: FastifyRequest): Promise<boolean>;
+  /** 命令行据此核对这个地址上的服务用的是不是它要改的数据库。 */
+  databaseIdentity?: string;
   /** 从飞书派给其他机器的任务。 */
   chat?: Pick<NodeChatTasks, 'start' | 'close'>;
   /** 不监听飞书的实例不更新飞书卡片。 */
   chatEnabled?: boolean;
 }
 
-export function registerNodeRoutes(app: FastifyInstance, { registry, hub, dispatches, link, authorize, chat, chatEnabled }: NodeRouteOptions, reservedIds: string[]) {
+export function registerNodeRoutes(app: FastifyInstance, { registry, hub, dispatches, link, authorize, databaseIdentity, chat, chatEnabled }: NodeRouteOptions, reservedIds: string[]) {
   const owner = async (request: FastifyRequest) => {
     if (!await authorize(request)) throw new RuntimeError('NODE_OWNER_REQUIRED', '管理机器需要安装管理员权限。', 403);
   };
   const manage = { onRequest: owner };
   app.get('/api/nodes', manage, async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return { nodes: hub.summaries(), dispatches: dispatches.list(), link: link.status() };
+    return { nodes: hub.summaries(), dispatches: dispatches.list(), link: link.status(), databaseIdentity };
   });
   app.post('/api/nodes/join-codes', manage, async (request, reply) => {
     const { name } = z.object({ name: nodeNameSchema.optional() }).strict().parse(request.body ?? {});

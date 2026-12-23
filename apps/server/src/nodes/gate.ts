@@ -6,6 +6,7 @@ import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { z, ZodError } from 'zod';
 import { nodeCapabilityLabels, permissionModes, RuntimeError, workspaceModes, type ConfigRepository, type InboxResponse, type NodeAgent, type NodeCapability, type NodeInfo, type PublicAgent, type RunSummary, type Session, type TaskStatus } from '@dutydeck/shared';
+import { runSafeGit, safeGitEnvironment } from '@dutydeck/shared/safe-git';
 import { rejectUpgrade } from '../terminal/terminal-ws.js';
 import { listDirectories } from '../workspace/system-routes.js';
 import { allowedPath, type NodeLinkPolicy } from './link-file.js';
@@ -49,6 +50,8 @@ type SessionInput = z.infer<typeof sessionInputSchema>;
 
 export interface NodeGateOptions {
   policy(): NodeLinkPolicy;
+  /** 当前接入的身份：每次接入主服务都不同，派活账本按它分开。 */
+  linkId(): string;
   version: string;
   config: ConfigRepository;
   /** 本机服务的回环地址与访问凭据；凭据只在本机这一跳使用，不发给主服务。 */
@@ -61,6 +64,12 @@ const notAllowed = () => new RuntimeError('NODE_NOT_ALLOWED', '这台机器没�
 const capabilityRequired = (capability: NodeCapability) => new RuntimeError('NODE_CAPABILITY_REQUIRED',
   `这台机器没有允许主服务${nodeCapabilityLabels[capability]}。需要时请在那台机器上运行 dutydeck node permissions 开放 ${capability}。`, 403);
 
+/** 派活时写明的独立工作目录建不出来就不执行，不改用原目录。建会话之前先查：准备失败的会话会挡住同一目录后面的任务。 */
+async function requireWorktreeSource(cwd: string) {
+  try { await runSafeGit(['-C', cwd], ['rev-parse', '--verify', 'HEAD^{commit}'], { env: safeGitEnvironment(process.env), timeout: 15_000 }); }
+  catch { throw new RuntimeError('NODE_WORKTREE_UNAVAILABLE', `任务没有执行：「${cwd}」建不出独立工作目录（worktree），它不是 Git 仓库，或还没有任何提交。需要直接使用这个目录时，去掉 worktree 再派活。`, 422); }
+}
+
 /**
  * 远端机器的门。主服务发来的每个请求都先在这里按本机设置检查，再由本机重新发给自己的服务；
  * 主服务即使被攻破，也只能做这里放行的事。
@@ -72,17 +81,18 @@ export class NodeGate {
   constructor(private readonly options: NodeGateOptions) {
     this.ledger = new NodeDispatchLedger(options.config, {
       createSession: async input => {
-        const created = await this.refusable(async () => this.local<Session>('POST', '/api/sessions', await this.checkedSessionInput({
-          agentId: input.agentId, cwd: input.cwd, permissionMode: input.permissionMode, model: input.model,
-          workspaceMode: input.workspaceMode, ...(input.workspaceMode === 'worktree' ? { fallbackToShared: true } : {})
-        })));
-        return created.id;
+        const { id, workspaceMode } = await this.refusable(async () => {
+          const checked = await this.checkedSessionInput({ agentId: input.agentId, cwd: input.cwd, permissionMode: input.permissionMode, model: input.model, workspaceMode: input.workspaceMode });
+          if (checked.workspaceMode === 'worktree') await requireWorktreeSource(checked.cwd!);
+          return this.local<Session>('POST', '/api/sessions', checked);
+        });
+        return { id, workspaceMode };
       },
       send: async (sessionId, prompt, idempotencyKey) => (await this.refusable(() => this.local<{ task: { id: string } }>('POST', `/api/sessions/${sessionId}/send`, { prompt, mode: 'queue', idempotencyKey }))).task.id,
       // 会话已被本机清理时只是查不到状态，不能让整次同步失败。
       taskStatus: async (sessionId, taskId) => (await this.local<Array<{ id: string; status: TaskStatus }>>('GET', `/api/sessions/${sessionId}/tasks`).catch(error => { if (error instanceof RuntimeError && !TRANSIENT_CODES.has(error.code)) return []; throw error; }))
         .find(task => task.id === taskId)?.status
-    });
+    }, () => options.linkId());
     this.server = createServer({ maxHeaderSize: 16 * 1024 }, (request, response) => {
       this.handle(request, response).catch(error => {
         if (response.headersSent) { response.destroy(); return; }

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import { connect as netConnect, type AddressInfo } from 'node:net';
@@ -86,7 +87,11 @@ async function startLocalService(override?: RequestListener) {
       send(request.url === '/api/inbox' ? { generatedAt: '', items } : items);
       return;
     }
-    if (request.url === '/api/sessions') { const input = JSON.parse(body) as { cwd: string }; send(add(`ses_new${sessions.length}`, input.cwd)); return; }
+    if (request.url === '/api/sessions') {
+      const input = JSON.parse(body) as { cwd: string; workspaceMode?: 'shared' | 'worktree'; fallbackToShared?: boolean };
+      send(add(`ses_new${sessions.length}`, input.cwd, { workspaceMode: input.fallbackToShared ? 'shared' : input.workspaceMode ?? 'shared' }));
+      return;
+    }
     const sent = /^\/api\/sessions\/([^/]+)\/send$/.exec(request.url!);
     if (sent) {
       const { idempotencyKey: key, prompt } = JSON.parse(body);
@@ -114,7 +119,7 @@ async function startNode(main: Main, allow: NodeCapability[] = [], options: { co
   const config = options.config ?? memoryConfig();
   const file = nodeLinkFile(database);
   const link: NodeLink = new NodeLink({ file, installationId: options.installationId ?? 'installation-0001', log, timing: { fileCheckMs: 30, retryMinMs: 20, retryMaxMs: 60, silenceMs: 3_000 } }, () => gate);
-  const gate = new NodeGate({ policy: () => link.policy(), version: '1.2.3', config, localUrl: () => local.url, localToken: async () => LOCAL_TOKEN,
+  const gate = new NodeGate({ policy: () => link.policy(), linkId: () => link.id(), version: '1.2.3', config, localUrl: () => local.url, localToken: async () => LOCAL_TOKEN,
     sessions: { getSession: async id => local.sessions.find(item => item.id === id), listSessions: async () => local.sessions } });
   link.start();
   cleanups.push(() => link.stop());
@@ -484,6 +489,37 @@ describe('dispatching tasks', () => {
     expect(await submit(node.id, body('dispatch-3', { permissionMode: 'full-trust' }))).toMatchObject({ state: 'failed', error: expect.stringContaining('approvals') });
     expect(await submit(readOnly.id, body('dispatch-4'))).toMatchObject({ state: 'failed', error: expect.stringContaining('tasks') });
     expect(node.local.tasks).toHaveLength(0);
+  });
+
+  it('refuses a worktree task it cannot isolate instead of running it in the original directory, and reports the directory mode used', async () => {
+    const main = await startMain();
+    const node = await startNode(main, ['tasks']);
+    await online(main, node.id);
+    const submit = async (input: object) => (await main.request('POST', `/api/nodes/${node.id}/dispatches`, input)).json;
+    expect(await submit(body('dispatch-1', { workspaceMode: 'worktree' }))).toMatchObject({ state: 'failed', error: expect.stringContaining('独立工作目录') });
+    const git = (...args: string[]) => execFileSync('git', ['-C', join(allowed, 'app'), '-c', 'user.name=User', '-c', 'user.email=user@example.com', ...args], { stdio: 'ignore' });
+    git('init', '-q');
+    expect(await submit(body('dispatch-2', { workspaceMode: 'worktree', cwd: join(allowed, 'app') }))).toMatchObject({ state: 'failed', error: expect.stringContaining('还没有任何提交') });
+    // 连会话都不能建：准备失败的会话会挡住同一目录后面的任务。
+    expect(node.local.sessions.filter(item => item.id.startsWith('ses_new'))).toEqual([]);
+    expect(node.local.tasks).toHaveLength(0);
+    git('commit', '-q', '--allow-empty', '-m', 'initial');
+    expect(await submit(body('dispatch-3', { workspaceMode: 'worktree', cwd: join(allowed, 'app') }))).toMatchObject({ state: 'accepted', workspaceMode: 'worktree' });
+    expect(await submit(body('dispatch-4'))).toMatchObject({ state: 'accepted', workspaceMode: 'shared' });
+  });
+
+  it('stops resending a request the machine cannot read, and does not call an earlier unconfirmed one failed', async () => {
+    const main = await startMain();
+    const node = await startNode(main, ['tasks']);
+    await online(main, node.id);
+    const dispatch = main.hub.dispatch.bind(main.hub);
+    const broken = (body: any) => ({ ...body, input: { ...body.input, unexpected: true } });
+    const sent = vi.spyOn(main.hub, 'dispatch').mockImplementation((id, value) => dispatch(id, broken(value)));
+    expect((await main.request('POST', `/api/nodes/${node.id}/dispatches`, body('dispatch-1'))).json).toMatchObject({ state: 'failed', error: expect.stringContaining('没有执行') });
+    expect(sent).toHaveBeenCalledTimes(1);
+    sent.mockImplementationOnce(async (id, value) => { await dispatch(id, value); throw new Error('connection lost'); });
+    await main.request('POST', `/api/nodes/${node.id}/dispatches`, body('dispatch-2'));
+    await settledState(main, 'dispatch-2', { state: 'unknown', error: expect.stringContaining('不确定') });
   });
 
   it('says the machine is offline, queues only on request, and starts the task on that machine when it returns', async () => {

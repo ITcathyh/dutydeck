@@ -21,8 +21,11 @@ export const defaultHubTiming: NodeHubTiming = { syncIntervalMs: 10_000, syncTim
 /** 派活队列需要的两个时机：同步时要问哪些任务，以及同步完成后接着投递排队的任务。 */
 export interface NodeSyncListener {
   unsettled(nodeId: string): string[];
-  synced(nodeId: string, outcomes: DispatchOutcome[]): Promise<void>;
+  synced(nodeId: string, outcomes: DispatchOutcome[], asked: string[]): Promise<void>;
 }
+
+/** 那台机器在查派活账本之前就拒绝了请求的格式，再发多少次都一样。 */
+export class DispatchUnreadable extends Error {}
 
 interface Connection { nodeId: string; tunnel: Tunnel; seenAt: number; savedAt: number; info?: string; timer?: NodeJS.Timeout }
 
@@ -139,7 +142,10 @@ export class NodeHub {
     if (!current()) return;
     if (!this.registry.find(nodeId)) { connection.tunnel.close(); return; }
     try {
-      const response = syncResponseSchema.parse(await this.control(nodeId, NODE_SYNC_PATH, { dispatches: this.listener?.unsettled(nodeId) ?? [] }, this.timing.syncTimeoutMs));
+      const asked = this.listener?.unsettled(nodeId) ?? [];
+      const { status, json } = await this.request(nodeId, 'POST', NODE_SYNC_PATH, { dispatches: asked }, { timeoutMs: this.timing.syncTimeoutMs });
+      if (status !== 200) throw new Error(`Node returned HTTP ${status}`);
+      const response = syncResponseSchema.parse(json);
       if (!current()) return;
       connection.seenAt = Date.now();
       const info = JSON.stringify(response.info);
@@ -148,7 +154,7 @@ export class NodeHub {
         connection.info = info;
         connection.savedAt = connection.seenAt;
       }
-      await this.listener?.synced(nodeId, response.dispatches);
+      await this.listener?.synced(nodeId, response.dispatches, asked);
     } catch (error) {
       if (!current()) return;
       // 并发已满说明连接还在用，只是这一轮没排上；其余情况按断线处理。
@@ -162,13 +168,10 @@ export class NodeHub {
   }
 
   async dispatch(nodeId: string, body: unknown): Promise<DispatchOutcome> {
-    return dispatchOutcomeSchema.parse(await this.control(nodeId, NODE_DISPATCH_PATH, body, this.timing.dispatchTimeoutMs));
-  }
-
-  private async control(nodeId: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
-    const { status, json } = await this.request(nodeId, 'POST', path, body, { timeoutMs });
+    const { status, json } = await this.request(nodeId, 'POST', NODE_DISPATCH_PATH, body, { timeoutMs: this.timing.dispatchTimeoutMs });
+    if (status === 400 || status === 413) throw new DispatchUnreadable(`Node returned HTTP ${status}`);
     if (status !== 200) throw new Error(`Node returned HTTP ${status}`);
-    return json;
+    return dispatchOutcomeSchema.parse(json);
   }
 
   /** 主服务自己调用那台机器开放的接口。返回内容由对方决定，使用前要按不可信内容校验。 */

@@ -30,6 +30,7 @@ export class NodeLink {
   private get timing() { return this.options.timing ?? defaultLinkTiming; }
 
   policy(): NodeLinkPolicy { return this.config ?? { directories: [], allow: [] }; }
+  id() { return this.config?.nodeId ?? ''; }
 
   status(): NodeLinkStatus {
     if (!this.config) return { joined: false, ...(this.error ? { error: this.error } : {}) };

@@ -92,7 +92,7 @@ it('joins a second machine, runs a task there, survives a lost connection and en
   const joinArgs = ['node', 'join', wire.url, '--allow-dir', remote.code, '--allow', 'tasks,approvals', '--code-fd', '0', '--database', remote.database];
   const joined = await remote.run(joinArgs, `${invite.json.code}\n`);
   expect(joined.json).toMatchObject({ ok: true, name: 'laptop', directories: [remote.code], allow: ['tasks', 'approvals'] });
-  expect(statSync(join(remote.root, 'node-link.json')).mode & 0o777).toBe(0o600);
+  expect(statSync(`${remote.database}.node-link.json`).mode & 0o777).toBe(0o600);
   expect((await remote.run(joinArgs, invite.json.code)).json.error.code).toBe('NODE_ALREADY_JOINED');
   const id: string = joined.json.nodeId;
   const node = async () => (await main.api('GET', '/api/nodes')).json.nodes.find((item: { id: string }) => item.id === id);
@@ -101,7 +101,7 @@ it('joins a second machine, runs a task there, survives a lost connection and en
 
   // 在远端建任务：等审批，经主服务批准，流式收到结果
   const dispatched = await main.run(['node', 'dispatch', id, '--agent', 'remote-agent', '--cwd', remote.code, '--prompt', 'agent command permission: ls', '--key', 'dispatch-first', ...main.target]);
-  expect(dispatched.json, main.output() + remote.output()).toMatchObject({ ok: true, dispatch: { state: 'accepted' } });
+  expect(dispatched.json, main.output() + remote.output()).toMatchObject({ ok: true, dispatch: { state: 'accepted', workspaceMode: 'shared' } });
   const { sessionId } = dispatched.json.dispatch;
   const base = `/api/instances/${id}/sessions/${sessionId}`;
   const dispatch = async (key: string) => (await main.api('GET', '/api/nodes')).json.dispatches.find((item: { id: string }) => item.id === key);
@@ -124,6 +124,11 @@ it('joins a second machine, runs a task there, survives a lost connection and en
   expect(remote.prompts()).toHaveLength(1);
   expect(main.prompts()).toHaveLength(0);
   expect((await main.api('GET', '/api/sessions')).json).toEqual([]);
+
+  // 目录不是 Git 仓库：写明要独立工作目录的任务不执行，不会改到原目录里去做。
+  const isolated = await main.run(['node', 'dispatch', id, '--agent', 'remote-agent', '--cwd', remote.code, '--workspace', 'worktree', '--prompt', 'edit files', '--key', 'dispatch-isolated', ...main.target]);
+  expect(isolated.json.dispatch).toMatchObject({ state: 'failed', error: expect.stringContaining('独立工作目录') });
+  expect(remote.prompts()).toHaveLength(1);
 
   // 断线：正在执行的任务保持原状，新任务排队；重连后按远端账本对账，不重复执行
   await main.run(['node', 'dispatch', id, '--agent', 'remote-agent', '--prompt', 'agent command permission: pwd', '--key', 'dispatch-running', ...main.target]);
@@ -155,8 +160,12 @@ it('joins a second machine, runs a task there, survives a lost connection and en
   expect((await main.api('GET', base)).status).toBe(404);
   await wait(async () => expect((await remote.run(['node', 'status', ...remote.target])).json).toMatchObject({ state: 'connecting', error: expect.stringContaining('主服务不认识这台机器') }));
   expect((await main.api('GET', '/api/nodes')).json.nodes).toEqual([]);
-  expect((await remote.run(['node', 'leave', '--database', remote.database])).json).toMatchObject({ left: true });
-  expect(existsSync(join(remote.root, 'node-link.json'))).toBe(false);
+  // 地址指向另一个实例时不动本机凭据；核实是同一个实例才删除。
+  expect((await remote.run(['node', 'leave', '--url', main.url, '--database', remote.database])).json.error.code).toBe('NODE_INSTANCE_UNVERIFIED');
+  expect((await remote.run(['node', 'leave', '--url', main.url])).json.error.code).toBe('NODE_DATABASE_REQUIRED');
+  expect(existsSync(`${remote.database}.node-link.json`)).toBe(true);
+  expect((await remote.run(['node', 'leave', ...remote.target])).json).toMatchObject({ left: true });
+  expect(existsSync(`${remote.database}.node-link.json`)).toBe(false);
   expect(main.output() + remote.output()).not.toContain(invite.json.code.split('.')[0]);
 }, 120_000);
 

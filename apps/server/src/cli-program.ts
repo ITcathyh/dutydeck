@@ -709,7 +709,7 @@ Without --allow the main service can only read sessions inside the allowed direc
 The directory list limits where sessions start and which are visible; it is not a sandbox for the Agent.`);
   const nodeTarget = (command: Command) => command
     .option('--url <url>', 'Exact local runtime URL; requires --database')
-    .option('--database <path>', 'Exact runtime database, opened read-only for its auth token');
+    .option('--database <path>', 'Exact runtime database; join, permissions and leave change the credential stored next to it');
   const runNode = (action: Parameters<NonNullable<CliHandlers['node']>>[0]) => (...args: unknown[]) =>
     handlers.node?.(action, (args.slice(0, -2) as string[]), (args.at(-1) as Command).optsWithGlobals());
   const collect = (value: string, previous: string[] = []) => [...previous, value];
@@ -722,7 +722,7 @@ The directory list limits where sessions start and which are visible; it is not 
     .option('--prompt <text>', 'Task goal').option('--stdin', 'Read the task goal from stdin')
     .option('--cwd <path>', 'Directory on that machine; defaults to its first allowed directory')
     .option('--permission-mode <mode>', 'ask, approve-reads, deny-all or full-trust; defaults to the Agent setting')
-    .option('--workspace <mode>', 'shared (default) or worktree')
+    .option('--workspace <mode>', 'shared (default) or worktree; worktree fails instead of falling back when it cannot be created')
     .option('--model <model>', 'Model')
     .option('--wait-online', 'If the machine is offline, queue the task until it reconnects')
     .option('--key <key>', 'Reuse this id when retrying so the task runs at most once')

@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRepositories } from '@dutydeck/storage';
 import { createCliProgram, type CliHandlers } from '../cli-program.js';
 import { runNodeJoin, runNodeLeave, runNodeManage, runNodePermissions, runNodeStatus } from './cli.js';
-import { nodeLinkFile, readNodeLink } from './link-file.js';
-import { createJoinCode, createKeyPair } from './protocol.js';
+import { databaseIdentity, nodeLinkFile, readNodeLink } from './link-file.js';
+import { createJoinCode, createKeyPair, INSTALLATION_KEY } from './protocol.js';
 
 let directory: string;
 let database: string;
@@ -57,7 +58,7 @@ describe('joining from the command line', () => {
     expect(readCode).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
     expect(await join_('http://main.example.com', { insecureHttp: true })).toMatchObject({ warning: expect.stringContaining('明文') });
-    runNodeLeave(database);
+    await runNodeLeave({}, database);
     expect(await join_('http://127.0.0.1:4310')).not.toHaveProperty('warning');
   });
 
@@ -90,9 +91,54 @@ describe('managing this machine', () => {
     const status = await runNodeStatus({ url: 'http://127.0.0.1:1', database }, database, { readToken: () => undefined, fetcher: async () => { throw new Error('refused'); } });
     expect(status).toMatchObject({ joined: true, name: 'laptop', state: 'service-unavailable' });
     expect(JSON.stringify(status)).not.toContain(readNodeLink(nodeLinkFile(database))!.privateKey);
-    runNodeLeave(database);
+    await runNodeLeave({}, database);
     expect(readNodeLink(nodeLinkFile(database))).toBeUndefined();
-    expect(() => runNodeLeave(database)).toThrow(expect.objectContaining({ code: 'NODE_NOT_JOINED' }));
+    await expect(runNodeLeave({}, database)).rejects.toMatchObject({ code: 'NODE_NOT_JOINED' });
+  });
+
+  it('changes only the named database when two instances share a directory', async () => {
+    const other = join(directory, 'other.db');
+    await join_('https://main.example.com', { allow: 'tasks' });
+    await expect(runNodePermissions({ allow: 'tasks,approvals' }, other)).rejects.toMatchObject({ code: 'NODE_NOT_JOINED' });
+    await expect(runNodeLeave({}, other)).rejects.toMatchObject({ code: 'NODE_NOT_JOINED' });
+    expect(readNodeLink(nodeLinkFile(database))).toMatchObject({ allow: ['tasks'] });
+  });
+});
+
+describe('naming the instance with --url', () => {
+  const url = 'http://127.0.0.1:1';
+  const create = async (path: string, installationId: string) => { const repositories = createRepositories(path); await repositories.config.set(INSTALLATION_KEY, installationId); repositories.close(); };
+  /** 那个地址上的服务：回答它自己用的是哪个数据库。 */
+  const serving = (path: string, installationId: string) => ({ readState: () => undefined, fetcher: (async () => Response.json({ nodes: [], dispatches: [], databaseIdentity: databaseIdentity(path, installationId) })) as typeof fetch });
+
+  it('refuses to touch the credential unless that service uses this very database', async () => {
+    const other = join(directory, 'other.db'), copy = join(directory, 'copy.db');
+    await create(database, 'installation-a');
+    await create(other, 'installation-b');
+    copyFileSync(database, copy);
+    await join_('https://main.example.com');
+    const before = readNodeLink(nodeLinkFile(database));
+    const silent = { readState: () => undefined, fetcher: (async () => { throw new Error('refused'); }) as typeof fetch };
+    const older = { readState: () => undefined, fetcher: (async () => Response.json({ nodes: [], dispatches: [] })) as typeof fetch };
+    for (const service of [serving(other, 'installation-b'), serving(copy, 'installation-a'), silent, older]) {
+      await expect(runNodeLeave({ url, database }, database, service)).rejects.toMatchObject({ code: 'NODE_INSTANCE_UNVERIFIED' });
+      await expect(runNodePermissions({ url, database, allow: 'tasks' }, database, service)).rejects.toMatchObject({ code: 'NODE_INSTANCE_UNVERIFIED' });
+    }
+    // 只写地址、没写数据库：不能拿当前环境里的库顶替。
+    await expect(runNodeLeave({ url }, database, serving(database, 'installation-a'))).rejects.toMatchObject({ code: 'NODE_DATABASE_REQUIRED' });
+    await expect(runNodePermissions({ url, allow: 'tasks' }, database, serving(database, 'installation-a'))).rejects.toMatchObject({ code: 'NODE_DATABASE_REQUIRED' });
+    expect(readNodeLink(nodeLinkFile(database))).toEqual(before);
+    expect(await runNodePermissions({ url, database, allow: 'tasks' }, database, serving(database, 'installation-a'))).toMatchObject({ allow: ['tasks'] });
+    expect(await runNodeLeave({ url, database }, database, serving(database, 'installation-a'))).toMatchObject({ left: true });
+    expect(existsSync(nodeLinkFile(database))).toBe(false);
+  });
+
+  it('checks the instance before the join code is read', async () => {
+    const readCode = vi.fn(async () => code);
+    await create(database, 'installation-a');
+    await expect(runNodeJoin('https://main.example.com', { url, database, allowDir: [join(directory, 'code')] }, { database, readCode, fetcher: joined(), runtime: serving(database, 'installation-b') })).rejects.toMatchObject({ code: 'NODE_INSTANCE_UNVERIFIED' });
+    expect(readCode).not.toHaveBeenCalled();
+    expect(existsSync(nodeLinkFile(database))).toBe(false);
   });
 });
 
@@ -105,6 +151,20 @@ describe('dispatching from the command line', () => {
     const error = await runNodeManage('dispatch', ['node-1'], { ...target, database }, { readToken: () => undefined, fetcher }).catch(cause => cause);
     expect(error).toMatchObject({ code: 'NODE_DISPATCH_UNCONFIRMED' });
     expect(error.message).toContain(`--key ${sent}`);
+  });
+
+  it('does not report success without a usable receipt, and keeps the id to retry with', async () => {
+    const receipts: Array<(id: string) => Response> = [() => new Response('{"id":"dis', { status: 202 }), () => Response.json({}, { status: 202 }), () => Response.json({ id: 'another-id', state: 'accepted' }, { status: 202 }),
+      id => Response.json({ id, state: 'done' }, { status: 202 }), () => new Response('Bad Gateway', { status: 502 })];
+    for (const receipt of receipts) {
+      let sent = '';
+      const fetcher: typeof fetch = async (_url, init) => { sent = JSON.parse(String(init!.body)).id; return receipt(sent); };
+      const error = await runNodeManage('dispatch', ['node-1'], { ...target, database }, { readToken: () => undefined, fetcher }).catch(cause => cause);
+      expect(error).toMatchObject({ code: 'NODE_DISPATCH_UNCONFIRMED' });
+      expect(error.message).toContain(`--key ${sent}`);
+    }
+    const fetcher: typeof fetch = async () => Response.json({ error: { code: 'NODE_OFFLINE', message: 'offline' } }, { status: 409 });
+    await expect(runNodeManage('dispatch', ['node-1'], { ...target, database }, { readToken: () => undefined, fetcher })).rejects.toMatchObject({ code: 'NODE_OFFLINE' });
   });
 
   it('checks the task before contacting the service', async () => {
