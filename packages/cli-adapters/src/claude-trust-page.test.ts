@@ -11,7 +11,7 @@ const rule = '─'.repeat(120);
 const composer = ['▐▛███▛█   Claude Code v2.1.357', rule, '❯\u00a0', rule, '  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents'].join('\n');
 const select = (screen: string) => screen.replace(' ❯ No, exit\n   Yes', '   No, exit\n ❯ Yes');
 
-async function prepare(screen: string, directory: string, permissionMode: 'ask' | 'approve-reads' | 'full-trust', onKey?: (backend: { screen: string }, key: string) => void) {
+async function prepare(screen: string, directory: string, permissionMode: 'ask' | 'approve-reads' | 'full-trust') {
   vi.useFakeTimers();
   try {
     const keys: string[] = [];
@@ -19,8 +19,7 @@ async function prepare(screen: string, directory: string, permissionMode: 'ask' 
       screen, write: (data: string) => { keys.push(data); }, readScreen: () => backend.screen,
       sendSpecialKeys: (...sent: string[]) => {
         keys.push(...sent);
-        if (onKey) onKey(backend, sent[0]!);
-        else if (sent[0] === 'Down') backend.screen = select(backend.screen);
+        if (sent[0] === 'Down') backend.screen = select(backend.screen);
         else if (sent[0] === 'Enter') backend.screen = composer;
       },
     } satisfies PtyLike & { screen: string };
@@ -55,16 +54,38 @@ describe('Claude Code 2.1.357 trust page', () => {
     }
   });
 
+  // full-trust 下核对仓库归属的用例在 claude-trust-repository.test.ts，用真实仓库。
   it.each([
     ['a repository above the session folder', page('repository-from-subdirectory'), '/workspace/sample-repo/sub'],
+    ['the repository of a submodule', page('repository-from-submodule-subdirectory'), '/workspace/sample-repo/vendor/lib/inner'],
     ['the main repository of a worktree', page('repository-from-worktree'), '/workspace/sample-worktree'],
-    ['a repository that includes the home folder', page('repository-with-home'), '/home/user/sample-project'],
-  ])('never confirms trust for %s, and says why', async (_label, screen, directory) => {
-    for (const mode of ['full-trust', 'ask'] as const) for (const shown of [screen, select(screen)]) {
+    ['a wrapped repository path', page('repository-from-worktree-wrapped'), '/workspace/other'],
+  ])('leaves %s to a person outside full-trust, and names the scope', async (_label, screen, directory) => {
+    for (const mode of ['ask', 'approve-reads'] as const) for (const shown of [screen, select(screen)]) {
       const result = await prepare(shown, directory, mode);
       expect(result.keys).toEqual([]);
-      expect(result.early).toBe('Claude 停在目录信任页，要信任的是整个仓库，不只是本会话的目录，Dutydeck 不会替你同意，这条消息没有执行。请打开终端核对仓库目录，选择同意后重新发送；同一个仓库只需确认一次。');
+      expect(result.early).toBe('Claude 停在目录信任页，要信任的是整个仓库，不只是本会话的目录，这条消息没有执行。请打开终端核对页面上的目录，选择同意后重新发送；同一个仓库只需确认一次。');
     }
+  });
+
+  it('never confirms trust that includes the home folder', async () => {
+    for (const mode of ['full-trust', 'ask'] as const) for (const shown of [page('repository-with-home'), select(page('repository-with-home'))]) {
+      const result = await prepare(shown, '/home/user/sample-project', mode);
+      expect(result.keys).toEqual([]);
+      expect(result.early).toContain('要信任的是整个仓库和你的家目录，Dutydeck 不会替你同意，这条消息没有执行。');
+    }
+  });
+
+  it.each([
+    ['an extra row', (screen: string) => screen.replace('permissions\n', 'permissions\n Yes lets it pre-approve tools, add folders and run header commands.\n')],
+    ['another approval choice', (screen: string) => screen.replace('Yes, I trust this repository', 'Yes, I trust this repository and its submodules')],
+    ['another refusal choice', (screen: string) => screen.replace('No, exit', 'No, continue without trusting the repository')],
+    ['neither choice marked', (screen: string) => screen.replace('❯', ' ')],
+    ['both choices marked', (screen: string) => screen.replace('   Yes, I', ' ❯ Yes, I')],
+  ])('full-trust presses nothing on a repository page with %s, and still names the scope', async (_label, change) => {
+    const result = await prepare(change(page('repository-from-subdirectory')), '/workspace/sample-repo/sub', 'full-trust');
+    expect(result.keys).toEqual([]);
+    expect(result.outcome).toContain('要信任的是整个仓库，没能确认它就是本会话目录所属的仓库，这条消息没有执行。');
   });
 
   it.each([
@@ -84,11 +105,5 @@ describe('Claude Code 2.1.357 trust page', () => {
     const result = await prepare(screen, cwd, 'full-trust');
     expect(result).toMatchObject({ keys: [], early: 'pending' });
     expect(result.outcome).toBe('Claude 启动尚未就绪（最后屏幕：目录信任页未能核对），请打开终端处理启动确认后再发送任务。');
-  });
-
-  it('does not press Enter when the page changes to a wider scope after Down', async () => {
-    const result = await prepare(page('folder'), cwd, 'full-trust', backend => { backend.screen = select(page('repository-from-worktree')); });
-    expect(result.keys).toEqual(['Down']);
-    expect(result.early).toContain('要信任的是整个仓库');
   });
 });
