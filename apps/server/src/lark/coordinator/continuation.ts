@@ -218,10 +218,10 @@ export class LarkTurnContinuation {
     return { protocol: session.protocol, transcript: Boolean(agent && TRANSCRIPT_ADAPTER_IDS.includes(agent.adapterId ?? agent.id)) };
   }
 
-  /** 某一轮 runtime 任务的事件切片：从最近的窗口往前扩到这一轮开头，不读整段会话历史。 */
+  /** 某一轮 runtime 任务的事件切片：从最近的窗口往前扩到这一轮开头，不读整段会话历史。后台重跑沿用任务编号，只取最近那次重跑的。 */
   async runtimeTaskEvents(sessionId: string, taskId: string): Promise<AgentEvent[]> {
     if (!this.state.runtime.getRecentEvents && !this.state.runtime.getEvents) return [];
-    return loadLarkTaskEvents(this.state.runtime, sessionId, taskId, 500);
+    return loadLarkTaskEvents(this.state.runtime, sessionId, taskId, 500, this.state.runtime.getTaskManualRetry?.(sessionId, taskId)?.attemptId);
   }
 
   private agentQuiet(sessionId: string) { return this.state.runtime.inspectAgentQuiescence?.(sessionId) === 'idle'; }

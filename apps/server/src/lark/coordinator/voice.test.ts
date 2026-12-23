@@ -300,6 +300,38 @@ describe('飞书语音消息转文字', () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
+  it.each([['同意。', true], ['帮我查一下别的事', false]])('识别期间重启，识别出「%s」：仍按收到语音时在等的提问判断', async (transcript, hinted) => {
+    const h = await setup({ transcript });
+    waiting(h.coordinator);
+    const choices = vi.spyOn(h.broker, 'get').mockReturnValue({ choices: [{ label: '同意' }, { label: '拒绝' }] } as any);
+    h.service.recognizeSpeech.mockImplementationOnce(() => new Promise<never>(() => {}));
+    await h.coordinator.handle(voice('om_choice_restart'), h.config);
+    await vi.waitFor(() => expect(h.service.recognizeSpeech).toHaveBeenCalledTimes(1));
+    h.coordinator.stop();
+    // 提问在重启期间已经结束：判断依据是落库的那一份，不是此刻的提问。
+    choices.mockReturnValue(undefined);
+    await h.restarted().handle((await h.inbox('om_choice_restart')).event, h.config, true);
+    await h.settled('om_choice_restart');
+    if (hinted) {
+      await vi.waitFor(() => expect(h.cardText()).toContain(hint));
+      expect(h.dispatch).not.toHaveBeenCalled();
+    } else await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+  });
+
+  it.each([['之前', -1_000, true], ['之后', 60_000, false]])('还没判断就重启：只对收到语音%s发出的提问给提示', async (_name, offset, hinted) => {
+    const h = await setup();
+    const event = voice('om_early_restart');
+    const receivedAt = new Date().toISOString();
+    await h.repos.config.set('lark.inbox.cli_voice.om_early_restart', JSON.stringify({ appId: 'cli_voice', event, boot: 'previous', state: 'received', receivedAt }));
+    h.coordinator.stop();
+    const next = h.restarted();
+    vi.spyOn(workflowsOf(next), 'pendingAsks').mockResolvedValue([{ kind: 'ask', id: 'request_1', nativeId: 'ask_1', sessionId: 'session_1', state: 'pending', event: voice('om_origin'), cardCreatedAt: new Date(Date.parse(receivedAt) + offset).toISOString() }]);
+    await next.handle(event, h.config, true);
+    await h.settled('om_early_restart');
+    if (hinted) await expectHintOnly(h, 'om_early_restart');
+    else await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+  });
+
   it('开关关闭时语音引用回复提问卡仍按原来的卡片处理', async () => {
     const h = await setup({ config: { voiceTranscription: false } });
     const respond = quoting(h.coordinator, 'ask');

@@ -76,6 +76,8 @@ export async function updateTurnCard(
   // still report queued, but must never repaint an executing card backwards.
   if (state === 'queued' && task.state === 'running') return Promise.resolve({ delivered: false } as CardUpdateOutcome);
   const terminal = state === 'completed' || state === 'failed' || state === 'interrupted' || state === 'cancelled';
+  // 执行期间群变成不许响应的外部群：不再把过程刷进群里，等终态帧收口。
+  if (!terminal && await parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType, true)) return { delivered: false };
   // 排队卡的重绘与首张排队卡同一口径：前面还有几条排队；紧排在执行中那一轮后面时给插队按钮或审批说明。
   const queueTasks = state === 'queued' && task.sessionId && coordinator.runtime.getTasks ? await coordinator.runtime.getTasks(task.sessionId).catch(() => undefined) : undefined;
   const queuedAhead = queueTasks && queuedAheadOf(queueTasks, task.runtimeTaskId);
@@ -176,6 +178,7 @@ export async function updateTurnCard(
       .catch(error => { coordinator.log.warn({ error, taskId: task.id }, '读取交接回执失败'); return []; });
     elements = withAgentHandoffs(elements, { agentHandoffs }, terminal);
   }
+  if (terminalPlan?.processElements) elements = [...terminalPlan.processElements];
   if (task.launcherRecoveryNote) elements.push({ tag: 'markdown', element_id: 'launcher_recovery_note', content: LARK_LAUNCHER_RECOVERY_NOTE });
   let awaitingAnswer = false;
   if (task.state === 'running' && task.sessionId) {

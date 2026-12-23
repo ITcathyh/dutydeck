@@ -44,6 +44,7 @@ import { LarkWorkflowRoutes } from './workflow-route.js';
 import { LarkChatCommands, larkControlPhrase } from './chat-commands.js';
 import { LarkAgentCommands } from './agent-commands.js';
 import { larkVoiceCannotAnswer } from './voice.js';
+import { matchesAskChoice } from '../workflow/interactions.js';
 
 /** 命令回执的去向：不传时照常发卡；capture 时只记下、不发卡（dutydeck agent 的查看类），否则发卡的同时记下。 */
 export interface LarkCommandReceipts { capture: boolean; deliveryFailed?: boolean; notice?: string; cards: Array<{ title: string; markdown: string; failed: boolean; elements?: LarkCardElement[] }> }
@@ -460,6 +461,16 @@ export class LarkCoordinatorInbound {
       await this.rejectIncoming(event, config, error instanceof Error ? error.message : '群配置尚未生效。', isExplicitWake({ chatType: event.chatType, botSender, trustedBot: false, mentionsBot, quotedWorkflow: Boolean(quotedWorkflow), adopted }));
       return;
     }
+    // 重启前已决定列为同事建议、还没写进建议卡：接着列，不再走唤醒和命令判断，任何情况下都不当成普通请求执行。
+    if (persisted?.state === 'received' && persisted.suggestion?.target && !persisted.request) {
+      const allowed = event.senderOpenId && await this.parts.core.currentAccess(config, event.chatId, event.chatType, event.senderOpenId, 'task.create', undefined, event.senderOpenId);
+      const inbox = await this.parts.core.inbox.claim(config.appId, event);
+      if (!inbox) return;
+      this.state.handledMessages.add(event.messageId);
+      if (allowed) await this.parts.reconcile.suggestions.resume(config, inbox);
+      else await this.parts.core.inbox.update(inbox, { state: 'failed', reason: 'access_denied', error: '当前账号没有此群的任务访问权限。' });
+      return;
+    }
     // 受信机器人没 @ 的消息和真人一样交给群参与判定。核对同伴要读群成员，只在结论有用时查：
     // 被群参与受理的消息，或按需、积极档里没 @ 的消息。@ 本机器人的命令在命令路由里另行核对。
     const ambientBotMode = botSender && event.chatType === 'group' && !adopted && !mentionsBot
@@ -631,14 +642,15 @@ export class LarkCoordinatorInbound {
         && (!replyCommand || !resolveLarkCommand(replyCommand) || (replyCommand.name === 'answer' && replyCommand.args[0] === quotedWorkflow.id));
       // 语音不能回答提问或确认：引用了这类卡片，或打字就会被收作答案时当场提示，不下载、不识别。
       // 引用结果卡照常走下面的继续修改；带选项的提问要识别出文字后才知道，判定交给 task.voiceAnswers。
-      let voiceAnswers: LarkTask['voiceAnswers'];
+      let askChoices = inbox.voiceAskChoices;
       if (voice && !inbox?.request) {
         // 确认卡另存一处。历史读不全时这里不能当作命中，否则话题里的语音回复会全被拦下。
         const card = quotedWorkflow ? quotedWorkflow.kind !== 'result'
           : Boolean(event.parentId && await this.state.workflowOptions.participation?.confirmations?.isPendingReply(config.appId, event.chatId, event.parentId, false));
-        const asks = card || recovering || exclusive ? [] : await this.workflow.voiceAskCandidates(event, config, scopeId);
-        const accepts = (text: string) => asks.some(record => this.parts.core.workflows.acceptsReply(record, text));
-        if (card || accepts('')) {
+        // 恢复时只看收到这条语音之前就发出的提问，不拿旧语音对后来的提问。
+        const asks = card || exclusive || askChoices ? [] : (await this.workflow.voiceAskCandidates(event, config, scopeId))
+          .filter(record => !record.diffDigest && (!recovering || Date.parse(record.cardCreatedAt ?? '') <= Date.parse(inbox.receivedAt ?? '')));
+        if (card || asks.some(record => this.parts.core.workflows.acceptsReply(record, ''))) {
           if (allowBotResponse && !await allowBotResponse()) return;
           // 先记为已处理：重投和重启恢复都不会再提示，也不会转去识别执行。
           if (inbox) await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'workflow_handled' });
@@ -646,8 +658,12 @@ export class LarkCoordinatorInbound {
           await clearAcknowledgement();
           return;
         }
-        if (asks.length) voiceAnswers = accepts;
+        if (asks.length) {
+          askChoices = asks.map(record => this.parts.core.workflows.askChoices(record));
+          await this.parts.core.inbox.update(inbox, { voiceAskChoices: askChoices });
+        }
       }
+      const voiceAnswers: LarkTask['voiceAnswers'] = voice && askChoices ? text => askChoices!.some(choices => matchesAskChoice(choices, text)) : undefined;
       if (!inbox?.request && ((!hasMaterial || recognizedCommand) && (!exclusive || currentAskReply) && await this.workflow.routeWorkflow(event, config, commandText, workflowScope, undefined, allowBotResponse)
         || !hasMaterial && !exclusive && await this.workflow.routePendingAsk(event, config, prompt, resources, workflowScope, inbox, recovering))) {
         if (botTurnBlocked) return;

@@ -2,6 +2,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { notifyHandoffReceipt } from '../delivery/agent-handoff.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
+import { externalResultWithheld, externalResultWithheldReason, isExternalResultWithheld } from '../../bots/group-facts.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { planTerminalDelivery } from './terminal-plan.js';
@@ -13,7 +14,7 @@ import { conclusionReferenceElements } from '../conclusions/references.js';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { larkAgentUnavailableReason, larkFallbackNoteElements } from '../session/agent-fallback.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
-import { completeExplicitFinal, explicitFinalContext, hasExplicitFinal, withExplicitFinalLock } from '../delivery/explicit-final.js';
+import { completeExplicitFinal, explicitFinalContext, hasExplicitFinal, readConfirmedExplicitFinal, withExplicitFinalLock } from '../delivery/explicit-final.js';
 import type { createTurnContributors } from '../context/turn-contributors/index.js';
 import { larkQuietSettledNote } from './task-recovery.js';
 import type { AgentEvent, Session } from '@dutydeck/shared';
@@ -95,7 +96,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       runtimeTask?.currentAttemptId) : undefined;
     const reportElements = taskReportCardElements(task.runtimeTaskId ? await readTaskReportSafely(coordinator.workflowOptions.store, task.runtimeTaskId) : undefined);
     const explicit = await hasExplicitFinal(coordinator.workflowOptions.store, finalContext, state);
-    const plan = planTerminalDelivery(record, task.id, config, { state, agentName: cardContext.agentName, now: Date.now(), explicit,
+    const withheld = await parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType);
+    const plan = planTerminalDelivery(record, task.id, config, { state, withheld, agentName: cardContext.agentName, now: Date.now(), explicit,
       quiet: Boolean(confirmation), hasReport: reportElements.length > 0, steered: Boolean(task.steered),
       interruptedByUser: Boolean(task.interruptRequested || runtimeTask?.interruptedByActor) });
     if (turnObsolete()) return;
@@ -127,6 +129,20 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       await parts.cards.saveCardTask(task, state);
       return;
     }
+    /** 不发进群里，私信发起人，并按投递失败收口，对账不再补发。Agent 早先已自己发出最终答复的，按已送达记。 */
+    const withhold = async () => {
+      const published = await readConfirmedExplicitFinal(coordinator.workflowOptions.store, coordinator.service, finalContext);
+      if (!published) await parts.core.notifyResultWithheld(record, task.id, task.sessionId, plan.key);
+      if (turnObsolete()) return;
+      task.finalMessageId = published?.messageId;
+      task.finalAttachmentMessageId = published?.attachmentMessageId;
+      task.finalElements = published?.elements;
+      task.finalDeliveryState = published ? 'delivered' : 'failed';
+      task.finalDeliveryError = published ? undefined : externalResultWithheldReason;
+      task.finalDeliveredTurn = currentTurn;
+      await parts.cards.saveCardTask(task, state);
+    };
+    if (plan.kind === 'withheld') { await withhold(); return; }
     // 插话送达的这一轮没有自己的输出，也就没有可验收的结果。
     const context = completed && !task.steered ? parts.core.interactionContext(task) : undefined;
     // P0-4：完成/失败/被中断的独立新消息在群聊开启时 @ 发起人；超长结果转文件消息时
@@ -188,19 +204,27 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       if (turnObsolete() || task.sessionId !== session.id) {
         throw new LarkServiceError('LARK_WRITE_OBSOLETE', '飞书结果已失去当前轮次归属。', 409);
       }
+      if (await parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType)) throw externalResultWithheld();
     };
-    await beforeSend();
-    // 名称解析（包括失败后的旧文案回退）随首次投递冻结，重试与重启补偿不再查通讯录。
-    if ((state === 'interrupted' || state === 'cancelled') && runtimeTask?.interruptedByActor) task.finalCardInput = resultCardInput;
-    if (task.finalDeliveryFirstFailedAt === undefined) {
-      task.finalDeliveryFirstFailedAt = Date.now();
-      try {
-        const anchor = await parts.cards.saveCardTask(task, state);
-        if (!anchor.saved) throw new Error(anchor.reason);
+    let result: Awaited<ReturnType<typeof sendLarkResult>> | NonNullable<Awaited<ReturnType<typeof completeExplicitFinal>>>;
+    try {
+      await beforeSend();
+      // 名称解析（包括失败后的旧文案回退）随首次投递冻结，重试与重启补偿不再查通讯录。
+      if ((state === 'interrupted' || state === 'cancelled') && runtimeTask?.interruptedByActor) task.finalCardInput = resultCardInput;
+      if (task.finalDeliveryFirstFailedAt === undefined) {
+        task.finalDeliveryFirstFailedAt = Date.now();
+        try {
+          const anchor = await parts.cards.saveCardTask(task, state);
+          if (!anchor.saved) throw new Error(anchor.reason);
+        }
+        catch (error) { task.finalDeliveryFirstFailedAt = undefined; throw error; }
       }
-      catch (error) { task.finalDeliveryFirstFailedAt = undefined; throw error; }
+      result = await completeExplicitFinal(coordinator.workflowOptions.store, coordinator.service, finalContext, resultCardInput, elements, beforeSend, (scope, actorId) => parts.core.authorizeFinalRelay(scope, actorId)) ?? await sendLarkResult(coordinator.service, plan.target, { ...resultCardInput, elements, idempotencyKey: plan.key }, coordinator.log, coordinator.workflowOptions.store, beforeSend);
+    } catch (error) {
+      if (!isExternalResultWithheld(error)) throw error;
+      await withhold();
+      return;
     }
-    const result = await completeExplicitFinal(coordinator.workflowOptions.store, coordinator.service, finalContext, resultCardInput, elements, beforeSend, (scope, actorId) => parts.core.authorizeFinalRelay(scope, actorId)) ?? await sendLarkResult(coordinator.service, plan.target, { ...resultCardInput, elements, idempotencyKey: plan.key }, coordinator.log, coordinator.workflowOptions.store, beforeSend);
     if (turnObsolete()) return;
     task.finalAttachmentMessageId = result.attachmentMessageId;
     task.finalMessageId = result.messageId;

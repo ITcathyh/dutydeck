@@ -6,6 +6,7 @@ import type { LarkMessageResource } from './message-content.js';
 import type { LarkContextCursor } from '../context/task-context.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkRedispatchInfo } from '../coordinator/turn-redispatch.js';
+import type { RelayAskChoice } from '@dutydeck/relay';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 
 export const larkTurnIdentityError = '这条消息的执行记录对不上，系统没有自动重发。请在网页控制台核对这一轮。';
@@ -18,6 +19,8 @@ export function larkConfirmationInputDigest(event: LarkMessageEvent): string {
   const { senderOpenId: _actor, senderType: _kind, authorization: _authorization, scenario: _scenario, triage: _triage, replyMessageId: _reply, ...input } = event;
   return createHash('sha256').update(stableStringify(input)).digest('hex');
 }
+/** 决定列为建议时就定下的去向：写进建议卡之前重启的话，恢复后仍列到这里，不当成普通请求执行。 */
+export interface LarkSuggestionTarget { sessionId: string; taskId: string; requester: string; scopeId: string; addressed?: true }
 export interface LarkInboxRecord {
   reason?: Disposition['reason'];
   detail?: string;
@@ -39,7 +42,9 @@ export interface LarkInboxRecord {
   workflowRequestId?: string;
   sideQuestion?: { questionId: string; scopeId?: string; sessionId?: string; turn?: number; receiptId?: string; replyId?: string; taskId?: string; attemptId?: string };
   /** 同事的话已列为建议（card 是建议卡编号）：原文不进任何任务的上下文。run 表示这是采纳或单独执行后代发的请求，不受此限。 */
-  suggestion?: { card: string; run?: true };
+  suggestion?: { card: string; run?: true; target?: LarkSuggestionTarget };
+  /** 收到这条语音时，发送人还有哪些带选项的提问在等回答（各自的选项）。识别结果对得上就只提示打字，重启后沿用这份判断。 */
+  voiceAskChoices?: RelayAskChoice[][];
   /** 作为补充送进哪一次执行；那一次已经结束就按普通请求排队。 */
   supplement?: { taskId: string; attemptId?: string };
   fallbackNote?: string;
@@ -260,7 +265,7 @@ export class LarkTaskInbox {
     if (!next) throw new Error('Lark inbox claim was lost');
     Object.assign(record, next);
   }
-  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
+  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'voiceAskChoices' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
     // 同一认领的准备和 /new 可并发更新；串行合并字段，同时保留跨进程 CAS。
     const operation = (this.updates.get(record) ?? Promise.resolve()).then(async () => {
       const next = await this.mutateClaim(record, latest => {

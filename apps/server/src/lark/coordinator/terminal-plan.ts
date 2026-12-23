@@ -13,6 +13,8 @@ export type TerminalState = 'completed' | 'failed' | 'interrupted' | 'cancelled'
 type TerminalFacts = {
   state: TerminalState; agentName?: string; now: number; explicit?: boolean; quiet?: boolean; hasReport?: boolean; steered?: boolean;
   interruptedByUser?: boolean; receiptOnly?: boolean; resultDue?: boolean;
+  /** 群此刻是不许响应的外部群：不发结果，过程卡收尾时也不带内容。 */
+  withheld?: boolean;
 };
 
 /** Both executors use the effective group settings and the same visible message anchor. */
@@ -21,7 +23,7 @@ export function planTerminalDelivery(record: PersistedLarkCardTask, messageId: s
   const delivered = record.final_delivery_state === 'reaction' || record.final_delivery_state === 'delivered' && Boolean(record.final_message_id);
   const reactionOnly = completed && !facts.explicit && !facts.hasReport && !record.fallback_note && larkCompletionReactionOnly(config, record.prompt, messageId);
   const kind = facts.quiet ? 'quiet' : delivered ? 'delivered' : facts.receiptOnly ? 'receipt_only'
-    : facts.resultDue === false || record.final_delivery_state === 'failed' ? 'wait' : reactionOnly ? 'reaction' : 'result';
+    : facts.resultDue === false || record.final_delivery_state === 'failed' ? 'wait' : reactionOnly ? 'reaction' : facts.withheld ? 'withheld' : 'result';
   const resultAnchor = record.card_message_id ?? larkSilentResultAnchor(messageId, record.turn);
   const anchor = persistedMessageAnchor(record, messageId);
   const mention = larkNotice('result', config, {
@@ -30,7 +32,7 @@ export function planTerminalDelivery(record: PersistedLarkCardTask, messageId: s
   const reaction = kind === 'reaction' || kind === 'result' && facts.state !== 'cancelled' && !facts.interruptedByUser && !larkTaskAgentGuid(messageId)
     ? { appId: record.app_id, messageId: anchor, completed } : undefined;
   return {
-    kind, reaction, resultOptions: { state: facts.state, agentName: facts.agentName, chatType: record.chat_type ?? 'group' },
+    kind, reaction, ...(facts.withheld ? { processElements: [{ tag: 'markdown', element_id: 'external_group', content: '这个群现在有其他租户的成员，按当前设置，过程和结果不在这里显示。' }] } : {}), resultOptions: { state: facts.state, agentName: facts.agentName, chatType: record.chat_type ?? 'group' },
     target: record.anchor_message_id !== undefined && record.chat_type === 'p2p' ? { chatId: record.chat_id } : { ...persistedReplyTarget(record), ...processReplyCandidate(record, config.appId) },
     closeProcess: Boolean(record.card_message_id) && !record.progress_frozen,
     resultFollows: !(completed && config.completionReactionOnly) && (kind === 'result' || kind === 'delivered' && record.final_delivery_state === 'delivered'),

@@ -22,7 +22,7 @@ export const message = (id: string, text: string, senderOpenId = 'ou_alice', pat
 });
 export const atBot = { mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }] };
 
-export async function colleagueHarness(options: { config?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; onSend?: (emit: (event: any) => void) => void } = {}) {
+export async function colleagueHarness(options: { config?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; onSend?: (emit: (event: any) => void) => void; groupManager?: any } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-colleague-input-'));
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   const prompts: string[] = [];
@@ -89,7 +89,7 @@ export async function colleagueHarness(options: { config?: Partial<StoredLarkCon
     readDocument: vi.fn(async (url: string) => ({ url, title: '', text: '' }))
   };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const create = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, undefined, { store: repos.config, broker });
+  const create = () => new TestLarkCoordinator(runtime, service as any, log, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'group', undefined, options.groupManager, { store: repos.config, broker });
   const live: TestLarkCoordinator[] = [];
   const start = async () => {
     live.at(-1)?.stop();

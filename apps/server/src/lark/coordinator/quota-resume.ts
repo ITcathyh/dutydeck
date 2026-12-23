@@ -73,14 +73,18 @@ export class LarkQuotaResume {
       || task.quotaSessionStopped || task.quotaSwitch || task.inbox?.lineage?.review || /^(?:confirmation_|risk_approval_)/.test(task.event.messageId)
       // 计划轮靠只读权限拦写操作，续跑的一轮没有这层限制。
       || planTaskOf(task.prompt) !== undefined) return [];
+    const attemptId = (await readLarkRuntimeTask(this.state.runtime, sessionId, runtimeTaskId))?.currentAttemptId;
+    // 同一个任务可能执行过多次：只看最近这次执行自己的报错，登记的也是这次执行。
+    events = events.filter(event => !attemptId || !event.attemptId || event.attemptId === attemptId);
     const failure = quotaFailureOf(events);
     if (!failure) return [];
     if (failure.kind === 'manual') return [text(manualNotes[failure.reason])];
     const session = await this.state.runtime.getSession(sessionId);
-    const attemptId = (await readLarkRuntimeTask(this.state.runtime, sessionId, runtimeTaskId))?.currentAttemptId;
     if (!session || !attemptId) return [];
     const current = await readQuotaResume(this.store, sessionId);
     if (current?.record.taskId === runtimeTaskId && current.record.attemptId === attemptId) return [this.note(current.record)];
+    // 每个会话只有一条登记。旧任务的结果卡可能晚于新任务才补发，不能拿它盖掉新任务的登记。
+    if (await this.superseded(sessionId, runtimeTaskId)) return [text(`**没有安排自动继续**\n\n${cancelNotes.superseded}。需要时回复「继续」接着做。`)];
     const previous = current?.record.status === 'started' && current.record.resumeMessageId === task.id && task.turn === 1 ? current.record : undefined;
     const ordinal = (previous?.ordinal ?? 0) + 1;
     const repeated = previous && failure.kind === 'reset' && !events.some(larkFallbackHasActivity);
@@ -96,6 +100,13 @@ export class LarkQuotaResume {
     if (!await writeQuotaResume(this.store, current?.raw, record)) return [];
     if (record.status === 'waiting') this.calls.scheduleReconcile();
     return [this.note(record)];
+  }
+
+  /** 这个会话在它之后有没有别的任务；先后与 runtime.prepareQuotaResume 同一口径。 */
+  private async superseded(sessionId: string, taskId: string): Promise<boolean> {
+    const tasks = await this.state.runtime.getTasks?.(sessionId) ?? [];
+    const own = tasks.find(task => task.id === taskId);
+    return Boolean(own && tasks.some(task => task.id !== taskId && task.createdAt >= own.createdAt));
   }
 
   /** 恢复时间之后再加少量随机延后；点按钮时已经过了恢复时间的，很快就续。 */
@@ -164,7 +175,7 @@ export class LarkQuotaResume {
         if (!await this.parts.core.isInterruptOperatorAllowed(effective, operator, saved.chat_id, record.sessionId, record.requester)) {
           return { type: 'warning', content: this.parts.core.requesterOnlyReason(effective, record.requester, '取消自动继续') };
         }
-        if (!await cancelQuotaResume(this.store, record.sessionId, '有人点了取消')) return stale;
+        if (!await cancelQuotaResume(this.store, record.sessionId, '有人点了取消', record.id)) return stale;
         this.calls.scheduleReconcile();
         return { type: 'success', content: '已取消自动继续' };
       }
@@ -210,7 +221,7 @@ export class LarkQuotaResume {
     if (!await this.parts.core.isInterruptOperatorAllowed(config, event.senderOpenId, event.chatId, sessionId, record.requester)) {
       return { cancelled: false, reason: this.parts.core.requesterOnlyReason(config, record.requester, '取消自动继续') };
     }
-    if (!await cancelQuotaResume(this.store, sessionId, '收到了 /cancel')) return undefined;
+    if (!await cancelQuotaResume(this.store, sessionId, '收到了 /cancel', record.id)) return undefined;
     this.calls.scheduleReconcile();
     return { cancelled: true };
   }

@@ -38,7 +38,7 @@ export class LarkCardReconciliation {
     private readonly decisions: TurnRecoveryDecisions,
     private readonly calls:
       & Pick<LarkTurnRelaunch, 'relaunchReady'>
-      & Pick<LarkTurnContinuation, 'redispatchInterruptedTurn' | 'staleTurn' | 'runtimeTaskEvents' | 'continueCause'>
+      & Pick<LarkTurnContinuation, 'redispatchInterruptedTurn' | 'staleTurn' | 'continueCause'>
       & Pick<LarkUnknownTaskRecovery, 'notifyUnknownTask'>
       & Pick<LarkCoordinatorRecovery, 'performReconcile'>
       & { quotaResume(): LarkQuotaResume; suggestions(): LarkSuggestions }
@@ -123,12 +123,13 @@ export class LarkCardReconciliation {
           return config;
         }
       },
+      externalDenied: saved => this.parts.core.externalGroupDenied(saved.app_id, saved.chat_id, saved.chat_type),
+      notifyWithheld: (mapping, saved, key) => this.parts.core.notifyResultWithheld(saved, mapping.externalId, mapping.sessionId, key),
       resultElements: (mapping, saved, cardId, created) => this.reconciledResult(mapping, saved, cardId, created),
-      terminalDecoration: async (mapping, saved, effective) => {
+      terminalDecoration: async (mapping, saved, effective, resultEvents) => {
         const restored = this.parts.cards.restoredCardTask(effective, mapping, saved);
         const verification = await this.parts.cards.verificationView(restored, effective, saved.state as LarkCardActionState);
-        const events = saved.state === 'failed' && saved.runtime_task_id
-          ? await this.calls.runtimeTaskEvents(mapping.sessionId, saved.runtime_task_id) : [];
+        const events = saved.state === 'failed' ? resultEvents : [];
         // 旧对话启动器版本变化在旧会话重试必败：重启重建的任务没有内存里的 retryable 标记，
         // 按同一错误事件补上，补发的结果卡才不带「重试」。
         if (isLarkLauncherVersionChanged(events)) restored.retryable = false;

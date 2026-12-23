@@ -48,6 +48,8 @@ export interface LarkInteraction extends LarkInteractionContext {
   targetUserId?: string;
   /** permission 无人处理满 30 分钟后的提醒已发出的时间戳，每条审批最多提醒一次 */
   remindedAt?: string;
+  /** 群是不许响应的外部群、卡没有发进去，已私信发起人的时间戳；每张卡只说一次 */
+  withheldAt?: string;
   /** permission 超过 24 小时上限仍无人处理、已自动拒绝的时间戳；expired 状态下据此区分「已过期」与「已失效」 */
   timedOutAt?: string;
   /** 审批卡顶部那句「要做什么」，由工具类别和参数确定性生成；升级前的记录没有 */
@@ -93,6 +95,8 @@ export interface LarkWorkflowInteractionsOptions {
   /** 计划卡上批准或提修改意见后，以操作人身份提交下一轮；重复调用必须幂等（重启后会补调） */
   onPlanDecision?: (record: LarkInteraction) => Promise<void>;
   onConfirmation?: (record: LarkInteraction) => Promise<void>;
+  /** 发卡前问一次：群此刻是不许响应的外部群时私信发起人并返回 true，这张卡不发进群里。 */
+  withhold?: (record: LarkInteraction) => Promise<boolean>;
   /** checkAccess=false 时只看本地状态（对账用），不查群成员。 */
   confirmationAvailable?: (record: LarkInteraction, checkAccess?: boolean) => Promise<boolean>;
   urgentManager?: LarkUrgentManager;
