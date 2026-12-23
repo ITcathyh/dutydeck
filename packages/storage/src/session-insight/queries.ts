@@ -9,6 +9,31 @@ function encodeCursor(value: unknown): string {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
+function summaryFilters(options: Omit<SessionInsightSummaryRawOptions, 'limit' | 'cursor'>) {
+  const conditions: string[] = [];
+  const params: string[] = [];
+  if (!options.includeArchived) conditions.push('s.archived_at IS NULL');
+  for (const [column, value, operator] of [
+    ['s.agent_id', options.agentId, '='], ['s.id', options.sessionId, '='],
+    ['s.created_at', options.from, '>='], ['s.created_at', options.to, '<']
+  ] as const) {
+    if (value) { conditions.push(`${column} ${operator} ?`); params.push(value); }
+  }
+  return { conditions, params, where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '' };
+}
+
+// runtime 从 runtime_workspace:<sid> 记录派生 workspaceSourceCwd；仅回传已 parse 的
+// sourceCwd 字符串事实，无法解析时为 null（由 runtime 权威，storage 不猜列、不回退 cwd）。
+function readWorkspaceSourceCwd(workspaceJson: string | null): string | null {
+  if (!workspaceJson) return null;
+  try {
+    const sourceCwd = (JSON.parse(workspaceJson) as { sourceCwd?: unknown } | null)?.sourceCwd;
+    return typeof sourceCwd === 'string' && sourceCwd.length > 0 ? sourceCwd : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createInsightQueryMethods(db: Database.Database): Pick<SessionInsightRepository, 'listEvents' | 'listSummaryRows' | 'readSummaryCatalog' | 'readTransaction' | 'readHostEvidenceRaw'> {
   /**
    * 同步读取一个 session 的任务原始行（含 ledger_v1 已核验请求与当前 attempt 原始 JSON）。
@@ -140,27 +165,7 @@ export function createInsightQueryMethods(db: Database.Database): Pick<SessionIn
           fail('INSIGHT_INVALID_PAGINATION', `limit must be an integer in [1, ${SESSION_INSIGHT_LIMITS.maxSummaryRowsPerPageMax}]`, 400);
         }
 
-        const conditions: string[] = [];
-        const params: unknown[] = [];
-        if (!options.includeArchived) {
-          conditions.push('s.archived_at IS NULL');
-        }
-        if (options.agentId) {
-          conditions.push('s.agent_id = ?');
-          params.push(options.agentId);
-        }
-        if (options.sessionId) {
-          conditions.push('s.id = ?');
-          params.push(options.sessionId);
-        }
-        if (options.from) {
-          conditions.push('s.created_at >= ?');
-          params.push(options.from);
-        }
-        if (options.to) {
-          conditions.push('s.created_at < ?');
-          params.push(options.to);
-        }
+        const { conditions, params, where } = summaryFilters(options);
         // cursor 绑定本次 filter，防止换筛选条件后复用游标跨集合翻页。
         const filterKey = JSON.stringify([
           options.includeArchived ?? false,
@@ -170,7 +175,6 @@ export function createInsightQueryMethods(db: Database.Database): Pick<SessionIn
           options.to ?? null
         ]);
 
-        const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
         const totalRow = db.prepare(`SELECT COUNT(*) AS c FROM sessions s ${where}`).get(...params) as {
           c: number;
         };
@@ -267,19 +271,7 @@ export function createInsightQueryMethods(db: Database.Database): Pick<SessionIn
             sessionId: row.session_id,
             agentId: row.agent_id,
             cwd: row.cwd,
-            // runtime 从 runtime_workspace:<sid> 记录派生 workspaceSourceCwd；仅回传已 parse 的
-            // sourceCwd 字符串事实，无法解析时为 null（由 runtime 权威，storage 不猜列、不回退 cwd）。
-            workspaceSourceCwd: (() => {
-              if (!row.workspace_json) return null;
-              try {
-                const record = JSON.parse(row.workspace_json) as { sourceCwd?: unknown };
-                return typeof record.sourceCwd === 'string' && record.sourceCwd.length > 0
-                  ? record.sourceCwd
-                  : null;
-              } catch {
-                return null;
-              }
-            })(),
+            workspaceSourceCwd: readWorkspaceSourceCwd(row.workspace_json),
             model: row.model,
             source: row.source,
             sourceId: row.source_id,
@@ -313,16 +305,7 @@ export function createInsightQueryMethods(db: Database.Database): Pick<SessionIn
 
     readSummaryCatalog(options = {}): SessionInsightSummaryCatalogRow[] {
       return db.transaction(() => {
-        const conditions: string[] = [];
-        const params: string[] = [];
-        if (!options.includeArchived) conditions.push('s.archived_at IS NULL');
-        for (const [column, value, operator] of [
-          ['s.agent_id', options.agentId, '='], ['s.id', options.sessionId, '='],
-          ['s.created_at', options.from, '>='], ['s.created_at', options.to, '<']
-        ] as const) {
-          if (value) { conditions.push(`${column} ${operator} ?`); params.push(value); }
-        }
-        const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+        const { where, params } = summaryFilters(options);
         const rows = db.prepare(`SELECT s.id AS sessionId,s.agent_id AS agentId,s.cwd,
             s.source,s.source_id AS sourceId,s.archived_at AS archivedAt,s.created_at AS createdAt,
             COALESCE(r.state,'idle') AS refreshState,r.error_code AS errorCode,r.last_checked_at AS lastCheckedAt,
@@ -348,15 +331,8 @@ export function createInsightQueryMethods(db: Database.Database): Pick<SessionIn
           tasks.push({ acceptedRequest: task.requestJson ? JSON.parse(task.requestJson) : null });
         }
         return rows.map(({ workspaceJson, snapshotId, summaryJson, manifestJson, ...row }) => {
-          let workspaceSourceCwd: string | null = null;
-          if (workspaceJson) {
-            try {
-              const record = JSON.parse(workspaceJson) as { sourceCwd?: unknown };
-              if (typeof record.sourceCwd === 'string' && record.sourceCwd.length > 0) workspaceSourceCwd = record.sourceCwd;
-            } catch { /* Invalid runtime workspace metadata has no source directory. */ }
-          }
           return {
-            ...row, workspaceSourceCwd, tasks: tasksBySession.get(row.sessionId) ?? [],
+            ...row, workspaceSourceCwd: readWorkspaceSourceCwd(workspaceJson), tasks: tasksBySession.get(row.sessionId) ?? [],
             ...(snapshotId && summaryJson && manifestJson ? { snapshot: {
               snapshotId, summary: JSON.parse(summaryJson) as SessionInsightSummary,
               manifest: JSON.parse(manifestJson) as SessionInsightManifest

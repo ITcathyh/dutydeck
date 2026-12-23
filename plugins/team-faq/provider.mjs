@@ -36,7 +36,7 @@ export function splitSections(markdown, fallbackTitle) {
   let fence;
   const flush = () => {
     const text = current.lines.join('\n').trim();
-    if (text || current.heading) sections.push({ heading: current.heading ?? fallbackTitle, text });
+    if (text) sections.push({ heading: current.heading ?? fallbackTitle, text });
   };
   for (const line of markdown.split(/\r?\n/)) {
     const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -49,7 +49,7 @@ export function splitSections(markdown, fallbackTitle) {
     else current.lines.push(line);
   }
   flush();
-  return sections.filter(section => section.text);
+  return sections;
 }
 
 /** 命中的关键字在标题里按 3 倍计，在正文里每个关键字最多计 5 次。 */
@@ -131,7 +131,7 @@ export function createRunbookProvider({ docsDir } = {}) {
       const candidates = [];
       const seen = new Set();
       let aborted = signal?.aborted ?? false;
-      for (const [fileIndex, doc] of docs.entries()) {
+      for (const doc of docs) {
         if (aborted || signal?.aborted) { aborted = true; missing.push(`${doc}：未读取（已中止）`); continue; }
         let result;
         try { result = await readDoc(realRoot, doc, signal); }
@@ -146,10 +146,10 @@ export function createRunbookProvider({ docsDir } = {}) {
         seen.add(result.real);
         const fileTitle = doc.replace(/\\/g, '/');
         splitSections(result.content, fileTitle.replace(/^.*\//, '').replace(/\.(md|markdown)$/i, '')).forEach((section, index) => {
-          candidates.push({ id: `${fileTitle}#${index}`, title: `${fileTitle} · ${section.heading}`, text: section.text, fileIndex, index, score: scoreSection(section, keywords) });
+          candidates.push({ id: `${fileTitle}#${index}`, title: `${fileTitle} · ${section.heading}`, text: section.text, score: scoreSection(section, keywords) });
         });
       }
-      const ranked = candidates.filter(section => section.score > 0).sort((a, b) => b.score - a.score || a.fileIndex - b.fileIndex || a.index - b.index);
+      const ranked = candidates.filter(section => section.score > 0).sort((a, b) => b.score - a.score);
       return { items: fitBudget(ranked, maxChars), missing };
     }
   };

@@ -1,5 +1,5 @@
 import type { CliProfile } from '../profile.js';
-import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
+import type { AdapterSessionContext, CliAdapter } from '../types.js';
 import { submitPrompt } from './input-settle.js';
 
 export function createAidenAdapter(): CliAdapter {
@@ -18,9 +18,7 @@ export function createAidenAdapter(): CliAdapter {
       return args;
     },
 
-    async writeInput(backend: PtyLike, prompt: string): Promise<void> {
-      await submitPrompt(backend, prompt);
-    },
+    writeInput: submitPrompt,
 
     buildResumeCommand(sessionId: string): string[] {
       return ['--resume', sessionId];

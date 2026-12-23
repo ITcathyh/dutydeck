@@ -144,17 +144,21 @@ export const utf8ExcerptSchema = z
 // 4. Metric 契约 (第 4.2 节)
 // ============================================================================
 
+const metricFields = {
+  quality: z.enum(insightQualityLevels),
+  status: z.enum(insightMetricStatuses),
+  evidenceCount: zSafeIntNonNegative,
+  missingCount: zSafeIntNonNegative,
+  reasonCodes: z.array(z.string()).default([])
+};
+
 /**
  * 计数/Token 类指标：必须为非负 Safe Integer 或 null。null 与 0 严格不同。
  */
 export const countMetricSchema = z
   .object({
     value: zSafeIntNonNegative.nullable(),
-    quality: z.enum(insightQualityLevels),
-    status: z.enum(insightMetricStatuses),
-    evidenceCount: zSafeIntNonNegative,
-    missingCount: zSafeIntNonNegative,
-    reasonCodes: z.array(z.string()).default([])
+    ...metricFields
   })
   .strict();
 export type CountMetric = z.infer<typeof countMetricSchema>;
@@ -169,51 +173,39 @@ export const continuousMetricSchema = z
       .nonnegative()
       .refine(n => Number.isFinite(n), { message: 'Must be a finite non-negative number' })
       .nullable(),
-    quality: z.enum(insightQualityLevels),
-    status: z.enum(insightMetricStatuses),
-    evidenceCount: zSafeIntNonNegative,
-    missingCount: zSafeIntNonNegative,
-    reasonCodes: z.array(z.string()).default([])
+    ...metricFields
   })
   .strict();
 export type ContinuousMetric = z.infer<typeof continuousMetricSchema>;
 
 export type Metric = CountMetric | ContinuousMetric;
 
-export function createCountMetric(params: {
+interface CreateMetricParams {
   value: number | null;
   quality: Quality;
   status: MetricStatus;
   evidenceCount?: number;
   missingCount?: number;
   reasonCodes?: string[];
-}): CountMetric {
-  return countMetricSchema.parse({
-    value: params.value,
-    quality: params.quality,
-    status: params.status,
-    evidenceCount: params.evidenceCount ?? (params.value !== null ? 1 : 0),
-    missingCount: params.missingCount ?? (params.value === null ? 1 : 0),
-    reasonCodes: params.reasonCodes ?? []
-  });
 }
 
-export function createContinuousMetric(params: {
-  value: number | null;
-  quality: Quality;
-  status: MetricStatus;
-  evidenceCount?: number;
-  missingCount?: number;
-  reasonCodes?: string[];
-}): ContinuousMetric {
-  return continuousMetricSchema.parse({
+function metricWithDefaults(params: CreateMetricParams) {
+  return {
     value: params.value,
     quality: params.quality,
     status: params.status,
     evidenceCount: params.evidenceCount ?? (params.value !== null ? 1 : 0),
     missingCount: params.missingCount ?? (params.value === null ? 1 : 0),
     reasonCodes: params.reasonCodes ?? []
-  });
+  };
+}
+
+export function createCountMetric(params: CreateMetricParams): CountMetric {
+  return countMetricSchema.parse(metricWithDefaults(params));
+}
+
+export function createContinuousMetric(params: CreateMetricParams): ContinuousMetric {
+  return continuousMetricSchema.parse(metricWithDefaults(params));
 }
 
 // ============================================================================
@@ -657,6 +649,14 @@ export const hostEvidenceSnapshotSchema = z
   .strict();
 export type HostEvidenceSnapshot = z.infer<typeof hostEvidenceSnapshotSchema>;
 
+const keyEvidenceEventIdsSchema = z
+  .object({
+    failures: z.array(z.string()),
+    slowCalls: z.array(z.string()),
+    highTokenDeltas: z.array(z.string())
+  })
+  .strict();
+
 export const sessionInsightSourceSummarySchema = z
   .object({
     sourceKey: z.string().min(1),
@@ -670,13 +670,7 @@ export const sessionInsightSourceSummarySchema = z
     coverage: analysisCoverageSchema,
     relationship: fileRelationshipSchema,
     aggregation: fileAggregationSchema,
-    keyEvidenceEventIds: z
-      .object({
-        failures: z.array(z.string()),
-        slowCalls: z.array(z.string()),
-        highTokenDeltas: z.array(z.string())
-      })
-      .strict()
+    keyEvidenceEventIds: keyEvidenceEventIdsSchema
   })
   .strict();
 export type SessionInsightSourceSummary = z.infer<typeof sessionInsightSourceSummarySchema>;
@@ -694,13 +688,7 @@ export const sessionInsightSummarySchema = z
     aggregateMetrics: fileMetricsSchema,
     qualityOverview: z.enum(['recorded', 'derived_or_estimated', 'unavailable']),
     sources: z.array(sessionInsightSourceSummarySchema).min(1),
-    keyEvidenceEventIds: z
-      .object({
-        failures: z.array(z.string()),
-        slowCalls: z.array(z.string()),
-        highTokenDeltas: z.array(z.string())
-      })
-      .strict(),
+    keyEvidenceEventIds: keyEvidenceEventIdsSchema,
     pulseBuckets: z.array(pulseBucketSchema).default([])
   })
   .strict();
@@ -727,6 +715,16 @@ export type SessionInsightManifestSourceEntry = z.infer<
   typeof sessionInsightManifestSourceEntrySchema
 >;
 
+const snapshotVersionsSchema = z
+  .object({
+    schemaVersion: zSafeIntPositive,
+    engineVersion: z.string().min(1),
+    parserVersion: z.string().min(1),
+    metricVersion: z.string().min(1),
+    redactionVersion: z.string().min(1)
+  })
+  .strict();
+
 export const sessionInsightManifestSchema = z
   .object({
     snapshotId: z.string().min(1),
@@ -736,15 +734,7 @@ export const sessionInsightManifestSchema = z
     scopeVersion: z.string().min(1).default('primary_verified_v1'),
     hostEvidenceDigest: sha256HexSchema,
     sources: z.array(sessionInsightManifestSourceEntrySchema),
-    versions: z
-      .object({
-        schemaVersion: zSafeIntPositive,
-        engineVersion: z.string().min(1),
-        parserVersion: z.string().min(1),
-        metricVersion: z.string().min(1),
-        redactionVersion: z.string().min(1)
-      })
-      .strict()
+    versions: snapshotVersionsSchema
   })
   .strict();
 export type SessionInsightManifest = z.infer<typeof sessionInsightManifestSchema>;
@@ -762,15 +752,7 @@ export const sessionInsightSnapshotRecordSchema = z
     snapshotId: z.string().min(1),
     sessionId: z.string().min(1),
     cacheKey: sha256HexSchema,
-    versions: z
-      .object({
-        schemaVersion: zSafeIntPositive,
-        engineVersion: z.string().min(1),
-        parserVersion: z.string().min(1),
-        metricVersion: z.string().min(1),
-        redactionVersion: z.string().min(1)
-      })
-      .strict(),
+    versions: snapshotVersionsSchema,
     summary: sessionInsightSummarySchema,
     manifest: sessionInsightManifestSchema,
     hostEvidence: hostEvidenceSnapshotSchema,
@@ -919,16 +901,20 @@ export const metricCoverageEntrySchema = z
 export type MetricCoverageEntry = z.infer<typeof metricCoverageEntrySchema>;
 export type MetricCoverage = Record<string, MetricCoverageEntry>;
 
+const summaryStatsFields = {
+  candidateSessions: zSafeIntNonNegative,
+  withSnapshot: zSafeIntNonNegative,
+  withoutSnapshot: zSafeIntNonNegative,
+  partialSnapshots: zSafeIntNonNegative,
+  failedRefreshes: zSafeIntNonNegative,
+  staleSnapshots: zSafeIntNonNegative,
+  freshnessUnknown: zSafeIntNonNegative
+};
+
 export const summaryGroupRowSchema = z
   .object({
     groupKey: z.string(),
-    candidateSessions: zSafeIntNonNegative,
-    withSnapshot: zSafeIntNonNegative,
-    withoutSnapshot: zSafeIntNonNegative,
-    partialSnapshots: zSafeIntNonNegative,
-    failedRefreshes: zSafeIntNonNegative,
-    staleSnapshots: zSafeIntNonNegative,
-    freshnessUnknown: zSafeIntNonNegative,
+    ...summaryStatsFields,
     includedCount: zSafeIntNonNegative,
     excludedCount: zSafeIntNonNegative,
     excludedReasons: z.record(zSafeIntNonNegative),
@@ -965,13 +951,7 @@ export type SummarySessionRow = z.infer<typeof summarySessionRowSchema>;
 
 export const sessionInsightSummaryResponseSchema = z
   .object({
-    candidateSessions: zSafeIntNonNegative,
-    withSnapshot: zSafeIntNonNegative,
-    withoutSnapshot: zSafeIntNonNegative,
-    partialSnapshots: zSafeIntNonNegative,
-    failedRefreshes: zSafeIntNonNegative,
-    staleSnapshots: zSafeIntNonNegative,
-    freshnessUnknown: zSafeIntNonNegative,
+    ...summaryStatsFields,
     groups: z.array(summaryGroupRowSchema),
     sessions: z.array(summarySessionRowSchema),
     nextCursor: z.string().nullable()

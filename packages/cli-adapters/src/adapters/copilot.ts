@@ -1,5 +1,5 @@
 import type { CliProfile } from '../profile.js';
-import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
+import type { AdapterSessionContext, CliAdapter } from '../types.js';
 import { nativeResumeCommand, usableResumeId } from '../resume-id.js';
 import { submitPrompt } from './input-settle.js';
 
@@ -38,12 +38,10 @@ export function createCopilotAdapter(): CliAdapter {
       return args;
     },
 
-    async writeInput(backend: PtyLike, prompt: string): Promise<void> {
-      // Copilot 的 Ink TUI 行为同 Gemini/OpenCode：TextInput 组件有异步启动期，
-      // 该窗口内的写入可能被静默丢弃；输入框渲染完成后 sendText + Enter 可靠。
-      // 没有 cursor 那种 bracketed-paste 折叠，所以走最简单的 write+Enter。
-      await submitPrompt(backend, prompt);
-    },
+    // Copilot 的 Ink TUI 行为同 Gemini/OpenCode：TextInput 组件有异步启动期，
+    // 该窗口内的写入可能被静默丢弃；输入框渲染完成后 sendText + Enter 可靠。
+    // 没有 cursor 那种 bracketed-paste 折叠，所以走最简单的 write+Enter。
+    writeInput: submitPrompt,
 
     /** Copilot 会话完全由 CLI 自己管，dutydeck 的 sessionId 钉不成它的会话 id，
      *  且没有任何 cliSessionId 捕获机制——「缺 id」是常态。收到 dutydeck 的

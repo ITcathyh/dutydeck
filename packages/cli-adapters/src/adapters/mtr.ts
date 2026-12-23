@@ -1,5 +1,5 @@
 import type { CliProfile } from '../profile.js';
-import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
+import type { AdapterSessionContext, CliAdapter } from '../types.js';
 import { submitPrompt } from './input-settle.js';
 
 /** mtr 原生会话 id 形态：`ses_` + 纯字母数字。dutydeck 的 `ses_<uuid>` 带连字符，
@@ -44,9 +44,7 @@ export function createMtrAdapter(): CliAdapter {
       return args;
     },
 
-    async writeInput(backend: PtyLike, prompt: string): Promise<void> {
-      await submitPrompt(backend, prompt);
-    },
+    writeInput: submitPrompt,
 
     buildResumeCommand(sessionId: string): string[] {
       return ['--session', nativeSessionId(sessionId)];

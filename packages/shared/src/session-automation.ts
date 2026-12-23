@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { previewNextSchedule, type ScheduleDefinition, scheduleTriggerSchema, storedScheduleTriggerSchema, scheduleDstGapPolicies, scheduleDstOverlapPolicies } from './schedule-foundation.js';
+import { previewNextSchedule, type ScheduleDefinition, scheduleTriggerSchema, storedScheduleTriggerSchema, scheduleDefinitionSchema } from './schedule-foundation.js';
 import {
   attemptResultV1Schema,
   executionActorSchema,
@@ -123,7 +123,7 @@ export const sessionScheduleSchema = z.object({
   outcome: z.object({ kind: z.enum(['completed', 'deadline_reached']), at: timestamp }).strict().optional(),
   trigger: scheduleTriggerSchema,
   timezone: z.string().min(1).max(100),
-  dstPolicy: z.object({ gap: z.enum(scheduleDstGapPolicies), overlap: z.enum(scheduleDstOverlapPolicies) }).strict(),
+  dstPolicy: scheduleDefinitionSchema.shape.dstPolicy,
   condition: sessionScheduleConditionSchema,
   enabled: z.boolean(),
   deletedAt: timestamp.optional(),
@@ -156,7 +156,7 @@ export const createSessionScheduleInputSchema = z.object({
   prompt: z.string().trim().min(1).max(20_000),
   trigger: scheduleTriggerSchema,
   timezone: z.string().min(1).max(100),
-  dstPolicy: z.object({ gap: z.enum(scheduleDstGapPolicies), overlap: z.enum(scheduleDstOverlapPolicies) }).strict(),
+  dstPolicy: scheduleDefinitionSchema.shape.dstPolicy,
   condition: scheduleConditionInputSchema,
   mode: z.enum(sessionScheduleModes).optional(),
   misfirePolicy: z.enum(['skip', 'coalesce']).optional(),
@@ -179,7 +179,7 @@ export const updateSessionScheduleInputSchema = z.object({
   prompt: z.string().trim().min(1).max(20_000).optional(),
   trigger: scheduleTriggerSchema.optional(),
   timezone: z.string().min(1).max(100).optional(),
-  dstPolicy: z.object({ gap: z.enum(scheduleDstGapPolicies), overlap: z.enum(scheduleDstOverlapPolicies) }).strict().optional(),
+  dstPolicy: scheduleDefinitionSchema.shape.dstPolicy.optional(),
   condition: scheduleConditionInputSchema.optional(),
   enabled: z.boolean().optional(),
   /** 只能在 `session` 与 `fresh` 之间切换；`independent` 创建后不可切换。 */

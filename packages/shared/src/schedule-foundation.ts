@@ -79,7 +79,7 @@ export const updateScheduleDefinitionInputSchema = z.object({
   description: z.string().max(2_000).nullable().optional(),
   trigger: scheduleTriggerSchema.optional(),
   timezone: z.string().min(1).max(100).optional(),
-  dstPolicy: z.object({ gap: z.enum(scheduleDstGapPolicies), overlap: z.enum(scheduleDstOverlapPolicies) }).strict().optional(),
+  dstPolicy: scheduleDefinitionSchema.shape.dstPolicy.optional(),
   delivery: scheduleDeliverySchema.optional(),
   cwdRef: z.string().min(1).nullable().optional(),
   payloadRef: z.string().min(1).optional(),
@@ -260,40 +260,39 @@ function isValidTimezone(timezone: string): boolean {
   catch { return false; }
 }
 
-interface LocalParts { year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: number }
-const weekdayByShort: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+interface LocalParts { year: number; month: number; day: number; hour: number; minute: number; second: number }
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function zonedParts(date: Date, timezone: string): LocalParts {
   let formatter = formatters.get(timezone);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
     });
     formatters.set(timezone, formatter);
   }
   const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
-  return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour), minute: Number(parts.minute), second: Number(parts.second), weekday: weekdayByShort[parts.weekday ?? 'Sun'] ?? 0 };
+  return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour), minute: Number(parts.minute), second: Number(parts.second) };
 }
 
-function localEpoch(parts: Omit<LocalParts, 'weekday'>): number {
+function localEpoch(parts: LocalParts): number {
   const date = new Date(0);
   date.setUTCFullYear(parts.year, parts.month - 1, parts.day);
   date.setUTCHours(parts.hour, parts.minute, parts.second, 0);
   return date.getTime();
 }
-function parseLocal(value: string): Omit<LocalParts, 'weekday'> {
+function parseLocal(value: string): LocalParts {
   const [date = '', time = ''] = value.split('T');
   const [year, month, day] = date.split('-').map(Number);
   const [hour, minute, second = 0] = time.split(':').map(Number);
   return { year: year!, month: month!, day: day!, hour: hour!, minute: minute!, second: second! };
 }
-function sameLocal(left: Omit<LocalParts, 'weekday'>, right: LocalParts): boolean {
+function sameLocal(left: LocalParts, right: LocalParts): boolean {
   return left.year === right.year && left.month === right.month && left.day === right.day && left.hour === right.hour && left.minute === right.minute && left.second === right.second;
 }
 
-function localOffsets(parts: Omit<LocalParts, 'weekday'>, timezone: string): number[] {
+function localOffsets(parts: LocalParts, timezone: string): number[] {
   const naive = localEpoch(parts);
   const offsets = new Set<number>();
   for (let minutes = -2_160; minutes <= 2_160; minutes += 30) {
@@ -303,7 +302,7 @@ function localOffsets(parts: Omit<LocalParts, 'weekday'>, timezone: string): num
   }
   return [...offsets];
 }
-function resolveLocal(parts: Omit<LocalParts, 'weekday'>, timezone: string, offsets = localOffsets(parts, timezone)): Date[] {
+function resolveLocal(parts: LocalParts, timezone: string, offsets: number[]): Date[] {
   const naive = localEpoch(parts);
   return offsets
     .map(offset => new Date(naive - offset))
@@ -311,12 +310,12 @@ function resolveLocal(parts: Omit<LocalParts, 'weekday'>, timezone: string, offs
     .sort((left, right) => left.getTime() - right.getTime());
 }
 
-function label(parts: Omit<LocalParts, 'weekday'>): string {
+function label(parts: LocalParts): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}:${pad(parts.second)}`;
 }
 
-function resolveWithDst(parts: Omit<LocalParts, 'weekday'>, definition: ScheduleDefinition, offsets = localOffsets(parts, definition.timezone)): SchedulePreview | undefined {
+function resolveWithDst(parts: LocalParts, definition: ScheduleDefinition, offsets = localOffsets(parts, definition.timezone)): SchedulePreview | undefined {
   let candidates = resolveLocal(parts, definition.timezone, offsets);
   let resolution: SchedulePreview['dstResolution'] = 'exact';
   let resolvedParts = parts;
@@ -356,13 +355,10 @@ function parseCron(expression: string): CronMatcher {
   if (fields.length !== 5) throw new Error('Cron expressions must contain five fields');
   return { minute: cronField(fields[0]!, 0, 59), hour: cronField(fields[1]!, 0, 23), day: cronField(fields[2]!, 1, 31), month: cronField(fields[3]!, 1, 12), weekday: cronField(fields[4]!, 0, 7, true), dayWildcard: fields[2]!.startsWith('*'), weekdayWildcard: fields[4]!.startsWith('*') };
 }
-function cronMatches(matcher: CronMatcher, parts: LocalParts): boolean {
-  const date = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
-  const weekday = date.getUTCDay();
-  const dayMatch = matcher.day.has(parts.day);
-  const weekdayMatch = matcher.weekday.has(weekday);
-  const calendarDay = (matcher.dayWildcard || matcher.weekdayWildcard) ? dayMatch && weekdayMatch : dayMatch || weekdayMatch;
-  return matcher.minute.has(parts.minute) && matcher.hour.has(parts.hour) && matcher.month.has(parts.month) && calendarDay;
+function cronMatchesDay(matcher: CronMatcher, year: number, month: number, day: number): boolean {
+  const dayMatch = matcher.day.has(day);
+  const weekdayMatch = matcher.weekday.has(new Date(Date.UTC(year, month - 1, day)).getUTCDay());
+  return (matcher.dayWildcard || matcher.weekdayWildcard) ? dayMatch && weekdayMatch : dayMatch || weekdayMatch;
 }
 
 export function previewNextSchedule(definition: ScheduleDefinition, after = new Date()): SchedulePreview | undefined {
@@ -392,11 +388,10 @@ export function previewNextSchedule(definition: ScheduleDefinition, after = new 
       const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
       for (let day = 1; day <= days; day++) {
         if (year === afterLocal.year && month === afterLocal.month && day < afterLocal.day) continue;
-        const local: LocalParts = { year, month, day, hour: hours[0]!, minute: minutes[0]!, second: 0, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
-        if (!cronMatches(matcher, local)) continue;
-        const offsets = localOffsets({ ...local, hour: 12 }, definition.timezone);
+        if (!cronMatchesDay(matcher, year, month, day)) continue;
+        const offsets = localOffsets({ year, month, day, hour: 12, minute: minutes[0]!, second: 0 }, definition.timezone);
         for (const hour of hours) for (const minute of minutes) {
-          const candidate = { ...local, hour, minute }, naive = localEpoch(candidate);
+          const candidate = { year, month, day, hour, minute, second: 0 }, naive = localEpoch(candidate);
           // Start at the beginning of the local day so a still-future second
           // overlap occurrence is considered even after its first wall time.
           if (offsets.every(offset => naive - offset <= after.getTime())) continue;

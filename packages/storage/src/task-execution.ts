@@ -8,6 +8,7 @@ import {
   type SessionFence, type TaskAttempt, type TaskRequestV1, type NativeContextSelection, type NativeContextRef, type NativeContextBinding,
   type SteeringOperation, type TaskExecutionReadContext
 } from '@dutydeck/shared';
+import { createConfigReader } from './config-reader.js';
 import { assertConfigWrite } from './config-write.js';
 import { cachedStatement } from './statement-cache.js';
 import type { OpenControl } from './database-control.js';
@@ -29,6 +30,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
   // Hot-path statements are prepared once, on first use: the repository can be built before migrations create its tables.
   const statement = (sql: string) => { let prepared: Database.Statement | undefined; return () => (prepared ??= db.prepare(sql)); };
   const cached = (sql: string) => cachedStatement(db, sql);
+  const configReader = createConfigReader(db);
   const authorityRow = statement('SELECT authority FROM execution_authority WHERE id=1');
   const authority = () => (authorityRow().get() as { authority: 'legacy' | 'ledger_v1' }).authority;
   const requireLedger = () => { if (authority() !== 'ledger_v1') fail('EXECUTION_AUTHORITY_LEGACY'); };
@@ -156,8 +158,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
     return n;
   };
   const nativeSelection = (sessionId: string): NativeContextSelection | undefined => {
-    const row = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.nativeContext.key(sessionId)) as {value:string} | undefined;
-    return row?.value ? parse(runtimeStateKeys.nativeContext.value, JSON.parse(row.value)) : undefined;
+    const stored = configReader.get(runtimeStateKeys.nativeContext.key(sessionId));
+    return stored ? parse(runtimeStateKeys.nativeContext.value, JSON.parse(stored)) : undefined;
   };
   const nativeResource = (sessionId: string, ref: NativeContextRef) => {
     parse(taskExecutionSchemas.nativeContextRefSchema, ref);
@@ -168,8 +170,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
     return r;
   };
   const nextNativeRevision = (sessionId:string) => {
-    const row=cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.nativeContext.revisionKey(sessionId)) as {value:string}|undefined;
-    const value=row?Number(row.value):0;if(!Number.isSafeInteger(value)||value<0||value===Number.MAX_SAFE_INTEGER)fail('NATIVE_CONTEXT_REVISION_INVALID');return value+1;
+    const stored=configReader.get(runtimeStateKeys.nativeContext.revisionKey(sessionId));
+    const value=stored!==undefined?Number(stored):0;if(!Number.isSafeInteger(value)||value<0||value===Number.MAX_SAFE_INTEGER)fail('NATIVE_CONTEXT_REVISION_INVALID');return value+1;
   };
   const saveNativeSelection = (sessionId: string, selection: NativeContextSelection) => {
     for (const [key, value] of [
@@ -191,9 +193,9 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
   /** current=false 表示计划已换到新会话、这个旧 fresh 会话因未结束的工作被保留（未归档、计划未删除）。 */
   const scheduleScope = (s: Session): { origin: Session; actorId: string; current: boolean } => {
     if (!s.sourceId || !/^ses_schedule_[a-f0-9]{64}$/.test(s.id)) fail('SCHEDULE_EXECUTION_SCOPE_INVALID');
-    const row = cached('SELECT value FROM configs WHERE key=?').get(`session_automation/schedule/${s.sourceId}`) as {value:string}|undefined;
+    const stored = configReader.get(`session_automation/schedule/${s.sourceId}`);
     let value: {schemaVersion?:unknown;id?:unknown;sessionId?:unknown;executionSessionId?:unknown;mode?:unknown;actorId?:unknown;deletedAt?:unknown};
-    try { value = JSON.parse(row?.value ?? 'null'); } catch { fail('SCHEDULE_EXECUTION_SCOPE_INVALID'); }
+    try { value = JSON.parse(stored ?? 'null'); } catch { fail('SCHEDULE_EXECUTION_SCOPE_INVALID'); }
     if (!value || value.schemaVersion !== 1 || value.id !== s.sourceId || (value.mode !== 'independent' && value.mode !== 'fresh')
       || typeof value.sessionId !== 'string' || value.sessionId === s.id || typeof value.actorId !== 'string' || !value.actorId) fail('SCHEDULE_EXECUTION_SCOPE_INVALID');
     const current = value.executionSessionId === s.id;
@@ -700,8 +702,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
               if (selection.runId !== f.runId || !input.nativeContextRef || !same(input.nativeContextRef,selection.context)) fail('NATIVE_CONTEXT_SELECTION_CONFLICT');
               const native = nativeResource(f.sessionId,selection.context);
               if (!native.nativeBindings?.some(b => b.proofId === input.contextProofId && b.runId === f.runId && b.driverInstanceId === input.driverInstanceId && sameController(b.controller,owner))) fail('NATIVE_CONTEXT_PROOF_REQUIRED');
-              const configuration = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.driverConfiguration.key(f.sessionId)) as {value:string} | undefined;
-              if (configuration?.value) fail('DRIVER_CONFIGURATION_UNKNOWN');
+              const configuration = configReader.get(runtimeStateKeys.driverConfiguration.key(f.sessionId));
+              if (configuration) fail('DRIVER_CONFIGURATION_UNKNOWN');
             } else if (input.nativeContextRef || input.contextProofId) fail('NATIVE_CONTEXT_SELECTION_CONFLICT');
             a.submission=input;a.submissionController=owner;a.submissionState='intent_recorded';a.state='active';touch(t,a);
             return transitions(f,t,a);
@@ -874,10 +876,10 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         }); },
         finalizeSessionWorkspace(rawFence, rawProof) { return write(() => {
           const f = readFence(rawFence); const proof = parse(taskExecutionSchemas.workspaceProof, rawProof);
-          const row = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.workspace.key(f.sessionId)) as { value: string } | undefined;
-          if (!row || hash(row.value) !== proof.workspaceDigest) fail('WORKSPACE_PROOF_CONFLICT');
+          const stored = configReader.get(runtimeStateKeys.workspace.key(f.sessionId));
+          if (stored === undefined || hash(stored) !== proof.workspaceDigest) fail('WORKSPACE_PROOF_CONFLICT');
           let decoded: unknown;
-          try { decoded = JSON.parse(row.value); } catch { fail('WORKSPACE_PROOF_CONFLICT'); }
+          try { decoded = JSON.parse(stored); } catch { fail('WORKSPACE_PROOF_CONFLICT'); }
           const ready = parse(taskExecutionSchemas.workspaceProjection, decoded);
           if (ready.sessionId !== f.sessionId || ready.revision !== proof.workspaceRevision) fail('WORKSPACE_PROOF_CONFLICT');
           const current = session(f.sessionId);
@@ -1005,8 +1007,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
               const selection = nativeSelection(f.sessionId);
               if (!selection || selection.runId !== f.runId || selection.revision !== scope.selectionRevision || !same(selection.context,scope.context)) fail('NATIVE_CONTEXT_SELECTION_CONFLICT');
               nativeResource(f.sessionId,scope.context); assertResources(f,undefined,owner);
-              const configuration = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.driverConfiguration.key(f.sessionId)) as {value:string} | undefined;
-              if (configuration?.value && !scope.repairConfiguration) fail('DRIVER_CONFIGURATION_UNKNOWN');
+              const configuration = configReader.get(runtimeStateKeys.driverConfiguration.key(f.sessionId));
+              if (configuration && !scope.repairConfiguration) fail('DRIVER_CONFIGURATION_UNKNOWN');
             } else assertResources(f,undefined,owner);
             const source = control.creationSource(db, claim);
             const r: DriverResource = { ...f, resourceId: input.resourceId, kind: 'operation',
@@ -1033,8 +1035,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         assertDriverSubmission(rawFence,rawInput) {return write(owner=>{
           const f=readFence(rawFence),input=parse(taskExecutionSchemas.driverSubmission,rawInput),a=attempt(input.attemptId),t=task(input.taskId);
           if(!a||!t||a.taskId!==input.taskId||t.currentAttemptId!==a.attemptId||a.sessionId!==f.sessionId||a.runId!==f.runId||a.state!=='active'||a.submission?.submissionId!==input.submissionId||a.submission.inputDigest!==input.inputDigest||a.submission.driverInstanceId!==input.driverInstanceId||!sameController(a.controller,owner))fail('SUBMISSION_SCOPE_CONFLICT');
-          const configuration=cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.driverConfiguration.key(f.sessionId)) as {value:string}|undefined;
-          if(configuration?.value)fail('DRIVER_CONFIGURATION_UNKNOWN');
+          const configuration=configReader.get(runtimeStateKeys.driverConfiguration.key(f.sessionId));
+          if(configuration)fail('DRIVER_CONFIGURATION_UNKNOWN');
         });},
         authorizeNativeContextControl(rawFence,actor) { return write(()=>{validateNativeActor(readFence(rawFence),actor);}); },
         confirmRecoveredNativeContext(rawFence,resourceId,expectedRevision,rawIdentity) { return write(()=>{
@@ -1055,11 +1057,11 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         clearVerifiedStopBlock(rawFence, expectedValue) { return write(() => {
           const f = readFence(rawFence);
           const key = runtimeStateKeys.driverStopBlock.key(f.sessionId);
-          const row = cached('SELECT value FROM configs WHERE key=?').get(key) as { value: string } | undefined;
-          if (!row?.value) return false;
-          if (row.value !== expectedValue) fail('DRIVER_STOP_BLOCK_CONFLICT');
+          const stored = configReader.get(key);
+          if (!stored) return false;
+          if (stored !== expectedValue) fail('DRIVER_STOP_BLOCK_CONFLICT');
           let block: { sessionId?: string; runId?: string };
-          try { block = JSON.parse(row.value); if (!block || typeof block !== 'object') fail('DRIVER_STOP_BLOCK_INVALID'); } catch { fail('DRIVER_STOP_BLOCK_INVALID'); }
+          try { block = JSON.parse(stored); if (!block || typeof block !== 'object') fail('DRIVER_STOP_BLOCK_INVALID'); } catch { fail('DRIVER_STOP_BLOCK_INVALID'); }
           if (block.sessionId !== f.sessionId || block.runId !== f.runId) fail('SESSION_RUN_CONFLICT');
           // No ownership-based live exemption: every old physical resource must be proven gone.
           const unsafe = blockers(f.sessionId).filter(item => item.code !== 'DRIVER_STOP_BLOCKED');
@@ -1198,8 +1200,8 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         }); },
         adoptIdleTmux(rawFence,resourceId,expectedRevision,receipt,rawObservation) { return write(owner => {
           const f=readFence(rawFence), s=session(f.sessionId), observation=parse(observationSchema,rawObservation);
-          const stored=cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.idleTerminal.key(f.sessionId)) as {value:string}|undefined;
-          if (!stored || stored.value!==receipt) fail('IDLE_TERMINAL_RECEIPT_CHANGED');
+          const stored=configReader.get(runtimeStateKeys.idleTerminal.key(f.sessionId));
+          if (stored===undefined || stored!==receipt) fail('IDLE_TERMINAL_RECEIPT_CHANGED');
           const proof=JSON.parse(receipt), r=resource(resourceId), parent=r?.parentResourceId && resource(r.parentResourceId);
           if (s.protocol!=='pty-cli' || s.terminalBackend!=='tmux' || s.permissionMode!=='full-trust' || s.archivedAt
             || !['idle','completed','interrupted'].includes(s.state) || proof.runId!==f.runId || proof.resourceId!==resourceId

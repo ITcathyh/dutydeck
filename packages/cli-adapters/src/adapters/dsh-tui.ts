@@ -1,5 +1,5 @@
 import type { CliProfile } from '../profile.js';
-import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
+import type { AdapterSessionContext, CliAdapter } from '../types.js';
 import { submitPrompt } from './input-settle.js';
 
 /**
@@ -38,9 +38,7 @@ export function createDshTuiAdapter(): CliAdapter {
       return args;
     },
 
-    async writeInput(backend: PtyLike, prompt: string): Promise<void> {
-      await submitPrompt(backend, prompt);
-    },
+    writeInput: submitPrompt,
 
     // TUI 的 PromptInput 用 `❯ ` 作提示符（turn 进行中变暗但仍在）。它一直可见，
     // 所以单靠 readyPattern 无法判定 idle —— 真正的完成信号是静默（turn 结束时

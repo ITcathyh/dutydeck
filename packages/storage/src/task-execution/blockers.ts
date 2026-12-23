@@ -2,6 +2,7 @@ import {
   backgroundSource, dutydeckSessionKinds, runtimeStateKeys, taskExecutionSchemas,
   type DriverResource, type ExecutionBlocker, type ExecutionController, type LegacyRetirementReceipt, type ResourceCheckRef
 } from '@dutydeck/shared';
+import { createConfigReader } from '../config-reader.js';
 import { assertConfigWrite } from '../config-write.js';
 import { resolveExecutionWorkspace, type ExecutionWorkspaceIdentity } from '../execution-workspace.js';
 import { LEGACY_RETIREMENT_NOTICE } from '../helpers.js';
@@ -11,6 +12,7 @@ import { fail, hash, json, legacyResourceId, parse, parseStored, receiptEvidence
 /** Resource readers, safety predicates and admission blockers of the execution ledger. */
 export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
   const { db, cached, session } = ctx;
+  const configReader = createConfigReader(db);
 
   const validateResource = (value: unknown): DriverResource => {
     const r = parseStored(taskExecutionSchemas.resource, value);
@@ -96,14 +98,14 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
   const workspaceIdentity = (sessionId: string, freeze = false): ExecutionWorkspaceIdentity => {
     const current = resolveExecutionWorkspace(session(sessionId).cwd);
     const key = runtimeStateKeys.executionWorkspace.key(sessionId);
-    const stored = cached('SELECT value FROM configs WHERE key=?').get(key) as { value: string } | undefined;
-    if (stored && !same(JSON.parse(stored.value), current)) fail('WORKSPACE_RESOURCE_IDENTITY_CHANGED');
-    const workspace = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.workspace.key(sessionId)) as { value: string } | undefined;
-    if (workspace) {
-      const value = JSON.parse(workspace.value);
+    const stored = configReader.get(key);
+    if (stored !== undefined && !same(JSON.parse(stored), current)) fail('WORKSPACE_RESOURCE_IDENTITY_CHANGED');
+    const workspace = configReader.get(runtimeStateKeys.workspace.key(sessionId));
+    if (workspace !== undefined) {
+      const value = JSON.parse(workspace);
       if (value.gitCommonDir && current.key !== `git:${value.gitCommonDir}`) fail('WORKSPACE_RESOURCE_IDENTITY_CHANGED');
     }
-    if (!stored && freeze) {
+    if (stored === undefined && freeze) {
       const value = json(current);
       assertConfigWrite(db, key, value);
       cached('INSERT INTO configs(key,value) VALUES(?,?)').run(key, value);
@@ -121,8 +123,8 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
       && ['lifecycle','strict-context-restore'].includes(parent.operationScope?.kind ?? ''));
   };
   const readRetirementReceipt = (sessionId: string): LegacyRetirementReceipt | undefined => {
-    const row = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.legacyRetirement.key(sessionId)) as { value: string } | undefined;
-    return row ? parse(runtimeStateKeys.legacyRetirement.value, JSON.parse(row.value)) : undefined;
+    const stored = configReader.get(runtimeStateKeys.legacyRetirement.key(sessionId));
+    return stored !== undefined ? parse(runtimeStateKeys.legacyRetirement.value, JSON.parse(stored)) : undefined;
   };
   const retiredLegacyResourceSafe = (r: DriverResource): boolean => {
     if (r.kind !== 'legacy' || r.resourceId !== legacyResourceId(r.sessionId) || r.stage !== 'unknown'
@@ -252,9 +254,9 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
         let other: ExecutionWorkspaceIdentity;
         try { other = workspaceIdentity(otherId, freeze); }
         catch {
-          const frozen = cached('SELECT value FROM configs WHERE key=?').get(runtimeStateKeys.executionWorkspace.key(otherId)) as {value:string}|undefined;
+          const frozen = configReader.get(runtimeStateKeys.executionWorkspace.key(otherId));
           let knownKey: string | undefined, knownPath: string | undefined;
-          try { const known = frozen ? JSON.parse(frozen.value) : undefined; knownKey = known?.key; knownPath = known?.cwd?.path; } catch { /* Corrupt identity remains unknown. */ }
+          try { const known = frozen !== undefined ? JSON.parse(frozen) : undefined; knownKey = known?.key; knownPath = known?.cwd?.path; } catch { /* Corrupt identity remains unknown. */ }
           if (directoryOnly ? knownPath && knownPath !== identity.cwd.path : knownKey && knownKey !== identity.key) continue;
           result.push({code:'WORKSPACE_RESOURCE_UNVERIFIABLE',sessionId:otherId});continue;
         }
