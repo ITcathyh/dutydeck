@@ -51,7 +51,7 @@ function executionLines(schedule: PublicSessionSchedule, person: (id: string) =>
   return [`**做什么**：${escapeCardInline(characters.length > 140 ? characters.slice(0, 139).join('') + '…' : characters.join(''))}`,
     ...(schedule.wait ? waitLines(schedule, person) : [`**什么时候**：${describeScheduleTrigger(schedule.trigger, schedule.timezone)}`]),
     `**时区**：${escapeCardInline(schedule.timezone)}`,
-    ...(condition.kind === 'ci_new_failure' ? [`**条件**：${escapeCardInline(condition.repository.slug)} 的提交 ${condition.headSha.slice(0, 12)} 出现新的失败构建时才执行`] : []),
+    ...(condition.kind === 'ci_new_failure' ? [`**条件**：${escapeCardInline(condition.repository.slug)} 的提交 ${condition.headSha.slice(0, 12)} ${condition.workflow ? `在工作流「${escapeCardInline(condition.workflow)}」` : ''}出现新的失败构建时才执行`] : []),
     ...(schedule.completionCondition ? [`**直到**：${escapeCardInline(schedule.completionCondition)}（达成后自动停用）`] : []),
     ...(schedule.deadlineAt ? [`**截止**：${cardTime(schedule.deadlineAt, schedule.timezone)}（到点仍未完成就停用并告知）`] : []),
     // 飞书里没写模式的旧循环计划也是每次开新会话。

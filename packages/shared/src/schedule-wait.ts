@@ -78,6 +78,8 @@ export const scheduleWaitRecordSchema = z.object({
   fires: z.array(z.object({ occurrenceId: z.string(), at: timestamp, events: z.array(scheduleWaitEventSchema).max(SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE), chain: z.array(z.string()).max(20) }).strict()).max(20),
   fireCount: z.number().int().nonnegative(),
   timedOutAt: timestamp.optional(),
+  /** 结束之后改过内容、还没重新启用：现在的内容需要启用，不再显示上一次的结果。启用时清掉。 */
+  revisedAt: timestamp.optional(),
   checkedAt: timestamp.optional(), nextCheckAt: timestamp.optional(),
   /** 补查没做成的原因；到期说明里会写明这段时间可能漏掉。 */
   checkError: z.string().max(300).optional(), uncheckedSince: timestamp.optional(),

@@ -125,8 +125,10 @@ export class AutomationWaits {
     const last = record.fires.at(-1);
     const event = last?.events.at(-1);
     const expired = schedule.outcome?.kind === 'deadline_reached';
-    const state = record.timedOutAt || expired && !record.fireCount ? 'timed_out' : schedule.enabled && schedule.nextDueAt ? 'waiting'
-      : record.fireCount && (expired || !schedule.disabledReason) ? 'fired' : record.activatedAt ? 'stopped' : 'draft';
+    // 只看现在的内容还需不需要启用：触发过但没用完次数的、结束后又改过内容的，都还能启用。
+    const ended = schedule.enabled || !record.revisedAt;
+    const state = ended && (record.timedOutAt || expired && !record.fireCount) ? 'timed_out' : schedule.enabled && schedule.nextDueAt ? 'waiting'
+      : ended && record.fireCount && (expired || record.fireCount >= record.maxFires && (schedule.enabled || !schedule.disabledReason)) ? 'fired' : record.activatedAt ? 'stopped' : 'draft';
     return { description: describeScheduleWait(record.source), kind: record.source.kind, until: this.deadline(schedule), onTimeout: record.onTimeout,
       repeat: record.repeat, maxFires: record.maxFires, fireCount: record.fireCount, state,
       ...(event ? { lastEvent: { at: event.at, summary: event.summary } } : {}), ...(record.checkError ? { checkError: record.checkError } : {}) };
@@ -146,7 +148,7 @@ export class AutomationWaits {
     const records = (await this.list()).filter(item => item.value.sessionId === sessionId && item.value.scheduleId !== exceptId);
     let active = 0;
     for (const { value } of records) {
-      const schedule = (await this.store.getRecord(scheduleKey(value.scheduleId), readStoredSessionSchedule))?.value;
+      const schedule = await this.store.readableSchedule(value.scheduleId);
       if (schedule && !schedule.deletedAt && (schedule.enabled && schedule.nextDueAt || !value.activatedAt && Date.parse(this.deadline(schedule)) > this.automation.clock().getTime())) active++;
     }
     if (active >= SCHEDULE_WAIT_MAX_PER_SESSION) throw new RuntimeError('SCHEDULE_WAIT_LIMIT', `每个会话最多同时等 ${SCHEDULE_WAIT_MAX_PER_SESSION} 件事，请先取消不需要的等待`, 409);
@@ -264,8 +266,14 @@ export class AutomationWaits {
   activate(record: ScheduleWaitRecord): ScheduleWaitRecord {
     const now = iso(this.automation.clock());
     const fresh = !record.activatedAt;
-    return scheduleWaitRecordSchema.parse({ ...record, activatedAt: now, nextCheckAt: undefined, updatedAt: now,
+    return scheduleWaitRecordSchema.parse({ ...record, activatedAt: now, revisedAt: undefined, nextCheckAt: undefined, updatedAt: now,
       ...(fresh ? {} : { armedAt: now, queued: [], handled: [...record.handled, ...record.queued.map(item => item.key)].slice(-SCHEDULE_WAIT_MAX_HANDLED), fireCount: 0, timedOutAt: undefined, checkedAt: undefined, checkError: undefined, uncheckedSince: undefined }) });
+  }
+
+  /** 已经结束的等待改了内容时，配套记录要跟着改成什么：仍启用的从现在重新等，停用的记下需要重新启用。 */
+  revise(schedule: SessionSchedule, record: ScheduleWaitRecord): ScheduleWaitRecord | undefined {
+    if (!this.finished(record) && schedule.outcome?.kind !== 'deadline_reached') return undefined;
+    return schedule.enabled ? this.activate(record) : { ...record, revisedAt: iso(this.automation.clock()) };
   }
 
   /** 引起一个任务的计划链：任务不是计划触发的就是空，说明中间有人或别的来源参与。 */
@@ -434,7 +442,11 @@ export class AutomationWaits {
       await this.automation.disableSchedule(stored, `到 ${until} 仍没等到：${describeScheduleWait(record.source)}。${this.gapNote(record, stored.value.timezone)}没有启动任务`, { kind: 'deadline_reached', at }, { key: waitKey(record.scheduleId), expected: raw, value: JSON.stringify(closed) });
       return true;
     }
-    return !await this.store.replace(waitKey(record.scheduleId), raw, closed);
+    // 补查期间改过计划（例如延长了等待时间）就不写，下一轮按新内容重新看。
+    const config = this.store.requireStore();
+    if (!config.compareAndSetBatch) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Event waits require atomic batch storage', 503);
+    return !await config.compareAndSetBatch([{ key: scheduleKey(record.scheduleId), expected: stored.raw }, { key: waitKey(record.scheduleId), expected: raw }],
+      [{ key: waitKey(record.scheduleId), value: JSON.stringify(closed) }]);
   }
 
   private formatTime(value: string, timezone: string) { return `${new Date(value).toLocaleString('zh-CN', { timeZone: timezone, hour12: false })}（${timezone}）`; }
@@ -507,7 +519,7 @@ export class AutomationWaits {
     const found: Array<{ record: ScheduleWaitRecord; schedule: SessionSchedule }> = [];
     for (const { value: record } of await this.list()) {
       if (this.finished(record) || !match(record.source)) continue;
-      const schedule = (await this.store.getRecord(scheduleKey(record.scheduleId), readStoredSessionSchedule))?.value;
+      const schedule = await this.store.readableSchedule(record.scheduleId);
       if (schedule && !schedule.deletedAt && (schedule.enabled || !record.activatedAt)) found.push({ record, schedule });
     }
     return found;

@@ -760,6 +760,56 @@ describe('等待与归群计划', () => {
     expect(await state()).toMatchObject({ enabled: false });
   });
 
+  it('归群的持续等待触发过一次后再修改，确认卡和刷新后的旧卡都能重新启用', async () => {
+    const h = await setup();
+    const created = await h.automation.createSchedule(h.session.id, { name: '持续等回复', prompt: '每条回复都处理', trigger: { kind: 'at', localDateTime: at() }, timezone: 'Asia/Shanghai', dstPolicy: { gap: 'shift_forward', overlap: 'first' },
+      condition: { kind: 'always' }, wait: { kind: 'reply', fromOpenId: 'ou_bob', repeat: true }, ownership: { scope: 'group' } }, 'ou_alice');
+    await h.repos.config.set(`automation.delivery-target.${created.id}`, JSON.stringify({ appId: h.config.appId, chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true }));
+    const state = () => h.automation.getScheduleDefinition(h.session.id, created.id);
+    const button = (card: any) => card.elements.find((element: any) => element.element_id === 'schedule_request_toggle')?.behaviors[0].value;
+    const cards = () => h.service.reply.mock.calls.map(([input], index) => ({ input, index })).filter(({ input }) => JSON.stringify(input).includes('schedule_request'));
+    const enable = async (id: string) => {
+      const before = cards().length;
+      await h.coordinator.handle(event(id, `@_user_1 /schedule enable ${created.id}`), h.config);
+      await vi.waitFor(() => expect(cards()).toHaveLength(before + 1));
+      const { input, index } = cards().at(-1)!;
+      const { messageId } = await h.service.reply.mock.results[index]!.value;
+      await vi.waitFor(async () => expect(await h.repos.config.get(scheduleConfirmationKey(h.config.appId, messageId))).toBe(created.id));
+      return { input, messageId };
+    };
+    const first = await enable('om_w1');
+    expect(await h.coordinator.handleAction(button(first.input), 'ou_alice', { messageId: first.messageId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
+    await h.automation.observeMessage({ appId: h.config.appId, chatId: 'oc_group', messageId: 'om_answer', rootId: 'om_root', senderOpenId: 'ou_bob', bot: false, self: false, at: new Date().toISOString(), text: '可以' });
+    await h.automation.tick();
+    expect((await state()).wait).toMatchObject({ fireCount: 1, state: 'waiting' });
+    await h.automation.updateSchedule(h.session.id, created.id, { expectedRevision: (await state()).revision, prompt: '改过一次的正文', enabled: false }, 'ou_alice');
+    const second = await enable('om_w2');
+    expect(JSON.stringify(second.input.elements)).toContain('改过一次的正文');
+    expect(button(second.input)).toMatchObject({ dutydeck_schedule_enable: created.id });
+    expect(await h.command('om_list', '')).toContain(`\`/schedule enable ${created.id}\``);
+
+    // 看卡期间又延长了时间：旧卡刷新成现在的内容，仍然给按钮。
+    const later = new Date(Date.now() + 20 * 3_600_000).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai', hour12: false }).replace(' ', 'T');
+    await h.automation.updateSchedule(h.session.id, created.id, { expectedRevision: (await state()).revision, trigger: { kind: 'at', localDateTime: later } }, 'ou_bob');
+    expect(await h.coordinator.handleAction(button(second.input), 'ou_alice', { messageId: second.messageId, chatId: 'oc_group' })).toMatchObject({ type: 'warning', content: expect.stringContaining('重新确认') });
+    const redrawn = h.service.update.mock.calls.at(-1)![0];
+    expect(button(redrawn)).toMatchObject({ dutydeck_schedule_enable: created.id });
+    expect(await h.coordinator.handleAction(button(redrawn), 'ou_alice', { messageId: second.messageId, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
+    expect(await state()).toMatchObject({ enabled: true, wait: { state: 'waiting', fireCount: 0 } });
+  });
+
+  it('确认卡和转移卡写明 CI 条件只看哪个工作流', () => {
+    const cards = (workflow?: string) => {
+      const schedule = { schemaVersion: 1, id: 'schedule_ci', revision: 4, generation: 3, sessionId: 's1', name: '跟进构建', prompt: '看失败原因', trigger: { kind: 'interval', everySeconds: 900, anchorAt: '2026-01-01T00:00:00.000Z' }, timezone: 'Asia/Shanghai',
+        dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'ci_new_failure', provider: 'github', ...(workflow ? { workflow } : {}), repository: { owner: 'octo', name: 'repo', slug: 'octo/repo' }, headSha: 'a'.repeat(40), observedRunIds: [] }, mode: 'fresh', enabled: false, createdAt: '', updatedAt: '',
+        ownership: { scope: 'personal', transfer: { id: 't1', to: 'group', targetId: 'ou_bob', identityRule: 'confirmer', waitingFor: ['ou_bob'], expiresAt: '2026-12-09T00:00:00.000Z' } } } as any;
+      return [scheduleTransferCard(schedule), scheduleRequestCard(schedule, { appId: 'cli_test_app', chatId: 'oc_group', replyMessageId: 'om_request', replyInThread: true }, 'https://example.test/m')].map(card => JSON.stringify(card.elements));
+    };
+    for (const text of cards('build')) expect(text).toContain('工作流「build」');
+    for (const text of cards('test')) expect(text).toContain('工作流「test」');
+    for (const text of cards()) { expect(text).toContain('出现新的失败构建时才执行'); expect(text).not.toContain('工作流「'); }
+  });
+
   it('转移卡和启用确认卡写的是同一份执行内容', () => {
     const schedule = { schemaVersion: 1, id: 'schedule_same', revision: 4, generation: 3, sessionId: 's1', name: '跟进', prompt: `先看一遍。${'长正文'.repeat(80)}末尾要求`, trigger: { kind: 'interval', everySeconds: 900, anchorAt: '2026-01-01T00:00:00.000Z' }, timezone: 'Asia/Shanghai',
       dstPolicy: { gap: 'skip', overlap: 'first' }, condition: { kind: 'always' }, mode: 'fresh', completionCondition: '全部合并', deadlineAt: '2026-12-01T10:00:00.000Z', enabled: false, createdAt: '', updatedAt: '',
