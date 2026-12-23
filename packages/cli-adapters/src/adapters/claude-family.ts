@@ -46,7 +46,8 @@ export const CLAUDE_INPUT_CHUNK_BYTES = 96;
 
 // A pause after a partial slash command can paint a suggestion past the cursor.
 // Keep the slash name and its following delimiter together whenever they fit.
-const slashSuffix = /(?:^|[\s。、？！])(\/[\w.:-]*)$/u;
+// An unfinished @mention does the same: its file list replaces the footer and stays until the mention ends.
+const completionSuffix = /(?:^|[\s。、？！])(\/[\w.:-]*)$|(@\S*)$/u;
 
 /** 按 UTF-8 字节预算切分，不切断 Unicode 码位。 */
 export function chunkTextByUtf8Bytes(text: string, maxBytes: number = CLAUDE_INPUT_CHUNK_BYTES): string[] {
@@ -59,11 +60,11 @@ export function chunkTextByUtf8Bytes(text: string, maxBytes: number = CLAUDE_INP
   for (const char of text) {
     const charBytes = Buffer.byteLength(char, 'utf8');
     if (chunk && chunkBytes + charBytes > maxBytes) {
-      const suffix = chunk.match(slashSuffix)?.[1] ?? '';
-      const carry = suffix.length + charBytes <= maxBytes ? suffix : '';
+      const match = chunk.match(completionSuffix), suffix = match?.[1] ?? match?.[2] ?? '';
+      const carry = Buffer.byteLength(suffix) + charBytes <= maxBytes ? suffix : '';
       chunks.push(chunk.slice(0, chunk.length - carry.length));
       chunk = carry;
-      chunkBytes = carry.length; // The carried slash name contains only ASCII.
+      chunkBytes = Buffer.byteLength(carry);
     }
     chunk += char;
     chunkBytes += charBytes;
@@ -89,8 +90,8 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
   if (/[^\S\n]\n/.test(prompt)) {
     throw new PromptNotWrittenError('Claude 硬换行前的尾随空白无法在最终输入视图中完整核对；本条消息没有写入。');
   }
-  // 末尾的反斜杠会让提交用的 Enter 变成换行；补一个空格隔开，Claude 记录消息时会去掉它。
-  if (prompt.endsWith('\\')) prompt += ' ';
+  // 末尾的反斜杠会让提交用的 Enter 变成换行，末尾的 @ 会留着文件补全列表；补一个空格隔开，Claude 记录消息时会去掉它。
+  if (/(?:\\|@\S*)$/.test(prompt.slice(-CLAUDE_INPUT_CHUNK_BYTES))) prompt += ' ';
   // Claude wraps at word boundaries and can hide the space at a visual line break.
   // Leave room for the full logical line and the native composer margins.
   const lines = prompt.split('\n');
@@ -183,7 +184,7 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expa
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const softNewline = i < lines.length - 1;
-    const includeMarker = softNewline && slashSuffix.test(line);
+    const includeMarker = softNewline && completionSuffix.test(line.slice(-CLAUDE_INPUT_CHUNK_BYTES));
     for (const chunk of chunkTextByUtf8Bytes(includeMarker ? line + '\\' : line)) {
       await write(() => text(chunk), chunk);
       await tick();
