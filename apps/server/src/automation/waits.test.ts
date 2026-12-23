@@ -766,6 +766,17 @@ describe('timeouts, limits and definition', () => {
       await f.restart();
       await f.advance(2);
       expect(f.dispatched).toHaveLength(2);
+      f.settle(f.dispatched[1]!.id);
+      await f.tick();
+      // 又打开并启用后改了内容，还没确认就再次完成：确认时明确拒绝，不把停用期间的事当成刚等到。
+      finished = false;
+      await update({ prompt: '改过的要求', enabled: false });
+      await f.enable(wait.id);
+      await update({ prompt: '又改了一次', enabled: false });
+      finished = true;
+      await expect(f.enable(wait.id)).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_ALREADY_MET' });
+      await f.advance(2);
+      expect(f.dispatched).toHaveLength(2);
     }
   });
 

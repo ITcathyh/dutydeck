@@ -272,12 +272,10 @@ export class AutomationWaits {
       ...(fresh ? {} : { armedAt: now, queued: [], handled: reopenable.has(record.source.kind) ? [] : [...record.handled, ...record.queued.map(item => item.key)].slice(-SCHEDULE_WAIT_MAX_HANDLED), fireCount: 0, timedOutAt: undefined, checkedAt: undefined, checkError: undefined, uncheckedSince: undefined }) });
   }
 
-  /** 重新启用之前：等到过的那件事现在还是完成状态，就直接拒绝，不重复执行，也不让人白等。 */
+  /** 重新启用是从现在重新等：要等的对象此刻已经完成就直接拒绝，不把停用期间的事当成刚等到，也不让人白等。只推送的平台查不到，不拦。 */
   async assertRearmable(schedule: SessionSchedule, record: ScheduleWaitRecord) {
-    const known = new Set([...record.handled, ...record.queued.map(item => item.key)]);
-    if (!known.size || !reopenable.has(record.source.kind) && record.source.kind !== 'task_end') return;
-    const { events } = await this.poll(schedule, record);
-    if (events.some(event => known.has(event.key))) throw new RuntimeError('SCHEDULE_WAIT_ALREADY_MET', `没有启用：${describeScheduleWait(record.source)}，这件事上次已经等到，现在还是这个状态。${record.source.kind === 'task_end' ? '' : '等它重新打开后再启用，或者'}直接继续即可`, 409);
+    if (!record.activatedAt || !reopenable.has(record.source.kind) && record.source.kind !== 'task_end') return;
+    if ((await this.poll(schedule, record)).events.length) throw new RuntimeError('SCHEDULE_WAIT_ALREADY_MET', `没有启用：${describeScheduleWait(record.source)}，这件事已经发生，现在还是这个状态。${record.source.kind === 'task_end' ? '' : '等它重新打开后再启用，或者'}直接继续即可`, 409);
   }
 
   /** 已经结束的等待改了内容时，配套记录要跟着改成什么：仍启用的从现在重新等，停用的记下需要重新启用。 */

@@ -554,7 +554,8 @@ describe('/agents 开新话题复核', () => {
     expect(await h.coordinator.handleAction(preview.confirm, 'ou_alice', preview.context)).toMatchObject({ type: 'success' });
     await vi.waitFor(() => expect(h.receiptNamed('分身未启动')).toBeDefined());
     expect((await h.runtime.getTasks(source))[0]?.status).toBe('running');
-    expect((await h.runtime.listSessions()).find(session => session.id !== source)?.state).toBe('failed');
+    // 留下准备失败的会话会挡住同一仓库后面的任务。
+    expect((await h.runtime.listSessions()).map(session => session.id)).toEqual([source]);
 
     const dm = { chatType: 'p2p', chatId: 'oc_private', threadId: undefined, rootId: undefined, mentions: [] };
     await h.coordinator.handle(event('om_private_task', '整段私聊任务', dm), h.config);
@@ -1232,8 +1233,7 @@ describe('恢复已关闭会话与并行分身', () => {
     expect(h.markdownOf(h.lastReceipt())).toContain('https://example.test/message/');
     expect({ ...(await h.runtime.getSession(id)), updatedAt: undefined }).toEqual({ ...source, updatedAt: undefined });
     expect((await h.runtime.getTasks(id)).map(task => ({ ...task, updatedAt: undefined }))).toEqual(tasks.map(task => ({ ...task, updatedAt: undefined })));
-    const child = (await h.runtime.listSessions()).find(s => s.id !== id)!;
-    expect(child.state).toBe('failed'); expect(await h.runtime.getTasks(child.id)).toHaveLength(0);
+    expect((await h.runtime.listSessions()).map(session => session.id)).toEqual([id]);
   });
 
   it('整段私聊和非原请求人的分身请求明确拒绝', async () => {
