@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { registerCiHookRoutes } from './hook-routes.js';
 import { CiProviderRegistry } from './providers.js';
-import { CiWebhookService, failureFingerprint, type CiNotice } from './webhook.js';
+import { CiWebhookService, failureFingerprint, type CiNotice, type CiWebhookServiceOptions } from './webhook.js';
 
 const run = promisify(execFile);
 const secret = 'hook-secret-for-tests';
@@ -76,7 +76,7 @@ async function repository() {
   return { cwd, head: () => git('rev-parse', 'HEAD'), commit };
 }
 
-async function fixture(options: { autoFix?: boolean; providerId?: string; durable?: boolean } = {}) {
+async function fixture(options: { autoFix?: boolean; providerId?: string; durable?: boolean; observeWaits?: CiWebhookServiceOptions['observeWaits'] } = {}) {
   const repo = await repository();
   const now = { value: Date.parse('2026-09-25T08:00:00.000Z') };
   const session: Session = { id: 'ses_ci', agentId: 'codex', state: 'idle', cwd: repo.cwd, runId: 'run_1', source: 'lark', sourceId: 'cli_app:oc_chat:group', createdAt: '2026-09-25T00:00:00.000Z', updatedAt: '2026-09-25T00:00:00.000Z' };
@@ -105,7 +105,7 @@ async function fixture(options: { autoFix?: boolean; providerId?: string; durabl
   providers.register('fake-plugin', fakeProvider(providerId));
   const createService = () => new CiWebhookService({
     repositories: { config, ciWebhook, tasks: { get: async (id: string) => tasks.get(id), save: async () => {}, listBySession: async () => [] }, execution: { getTaskExecution: () => undefined, getAttemptEvents: () => [], getAcceptedTask: () => undefined } as any },
-    runtime, providers, notify, clock: () => new Date(now.value)
+    runtime, providers, notify, clock: () => new Date(now.value), ...(options.observeWaits ? { observeWaits: options.observeWaits } : {})
   });
   let service = createService();
   const restart = async () => {
@@ -630,6 +630,38 @@ describe('插件化之前的订阅记录', () => {
   });
 });
 
+
+describe('CI 事件交给等待', () => {
+  it('接收后、登记到等待前服务退出：重启后补交，之后不再重复', async () => {
+    const observeWaits = vi.fn(async (_provider: string, _event: unknown, _receivedAt: number) => {});
+    const f = await fixture({ durable: true, observeWaits });
+    observeWaits.mockRejectedValueOnce(new Error('exit before the wait recorded it'));
+    const receivedAt = f.now.value;
+    expect(await f.post(f.pipeline(await f.repo.head(), 'success', [], 'for-waits'))).toMatchObject({ statusCode: 202, body: { accepted: true, matched: 1 } });
+    const restored = await f.restart();
+    f.now.value += 10 * 60_000;
+    await restored.tick();
+    expect(observeWaits).toHaveBeenCalledTimes(2);
+    expect(observeWaits.mock.calls[1]).toEqual(['fake', expect.objectContaining({ kind: 'pipeline', state: 'success' }), receivedAt]);
+    await restored.tick();
+    expect(observeWaits).toHaveBeenCalledTimes(2);
+    expect(f.ciWebhook.listPendingEvents()).toHaveLength(0);
+  });
+
+  it('平台重投同一事件时，没交成的立刻补交，已交成的不再交', async () => {
+    const observeWaits = vi.fn(async () => {});
+    const f = await fixture({ durable: true, observeWaits });
+    observeWaits.mockRejectedValueOnce(new Error('storage busy'));
+    const event = f.pipeline(await f.repo.head(), 'success', [], 'redelivered');
+    await f.post(event);
+    expect(await f.post(event)).toMatchObject({ statusCode: 200, body: { duplicate: true } });
+    expect(observeWaits).toHaveBeenCalledTimes(2);
+    await f.post(event);
+    expect(observeWaits).toHaveBeenCalledTimes(2);
+    expect(await f.post({ ...event, status: 'failed' })).toMatchObject({ statusCode: 409 });
+    expect(observeWaits).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('CI admitted-event recovery across SQLite reopen', () => {
   it('recovers before the first target and never adds a later subscription to the frozen event', async () => {

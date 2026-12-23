@@ -884,10 +884,10 @@ export class LarkGroupManager {
     else await this.repos.config.set(runKey(session.id), JSON.stringify(value));
   }
 
-  async authorizeSession(sessionId: string, action: PolicyAction, installationOwner = false, readOnly = false, options: { propagateRefreshErrors?: boolean } = {}) {
+  async authorizeSession(sessionId: string, action: PolicyAction, installationOwner = false, readOnly = false, { actorId, ...options }: { propagateRefreshErrors?: boolean; actorId?: string } = {}) {
     const run = parse<RunContext>(await this.repos.config.get(runKey(sessionId)));
     if (run) {
-      const actor = run.activeOpenId;
+      const actor = actorId ?? run.activeOpenId;
       const owner = installationOwner || actor === installationOwnerTaskActor;
       return this.authorize(run.appId, run.chatId, owner ? undefined : actor, action, sessionId, { ...options, installationOwner: owner, readOnly, ...(actor && !owner ? { taskRequesterOpenId: actor } : {}) });
     }
@@ -961,14 +961,15 @@ export class LarkGroupManager {
     await commit?.();
   }
 
-  async riskPolicy(sessionId: string, fallback?: ToolRiskPolicy, active?: { taskId: string; attemptId?: string; actorId?: string; token: string; command: string; url: string }): Promise<ToolRiskPolicy | undefined> {
+  /** actorId：计划在单独的会话里执行时的实际执行人。只借用原话题的机器人和群，不看也不改话题当前的操作人。 */
+  async riskPolicy(sessionId: string, fallback?: ToolRiskPolicy, active?: { taskId: string; attemptId?: string; actorId?: string; token: string; command: string; url: string }, actorId?: string): Promise<ToolRiskPolicy | undefined> {
     // A parent, scheduler or old driver may supply a previously resolved fallback. Live grants never travel through it.
     if (fallback) {
       const { approvedAttempt: _grant, requestPrefix: _prefix, approvalCheckUrl: _url, ...base } = fallback;
       fallback = base;
     }
     const accepted = active && this.repos.execution.getAcceptedTask(active.taskId);
-    const { policy, restricted } = await this.baseRiskPolicy(sessionId, accepted?.input?.executionContext.riskPolicy ?? fallback);
+    const { policy, restricted } = await this.baseRiskPolicy(sessionId, accepted?.input?.executionContext.riskPolicy ?? fallback, actorId);
     if (restricted || !policy?.enabled || !active?.actorId || !active.attemptId || accepted?.request?.actor.kind !== 'channel'
       || accepted.request.actor.id !== active.actorId || accepted.task.sessionId !== sessionId || !accepted.request.key.startsWith('lark:')) return policy;
     const session = await this.repos.sessions.get(sessionId);
@@ -1011,19 +1012,20 @@ export class LarkGroupManager {
     return { ...policy, authorized: false, approvedAttempt: active.token, approvalCheckUrl: active.url + '/risk/status' };
   }
 
-  private async baseRiskPolicy(sessionId: string, fallback?: ToolRiskPolicy): Promise<{ policy?: ToolRiskPolicy; restricted?: boolean }> {
+  private async baseRiskPolicy(sessionId: string, fallback?: ToolRiskPolicy, actorId?: string): Promise<{ policy?: ToolRiskPolicy; restricted?: boolean }> {
     const run = parse<RunContext>(await this.repos.config.get(runKey(sessionId)));
     if (!run) {
       const decision = await this.authorizeSession(sessionId, 'turn.append');
       return decision && !decision.allowed ? { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: decision.reason } } : { policy: fallback };
     }
-    if (!run.activeOpenId) return { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: '等待当前任务身份验证。' } };
+    const actor = actorId ?? run.activeOpenId;
+    if (!actor) return { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: '等待当前任务身份验证。' } };
     const config = await readLarkConfig(this.repos.config, run.appId);
-    const talk = await this.authorizeSession(sessionId, 'turn.append');
+    const talk = await this.authorizeSession(sessionId, 'turn.append', false, false, { actorId });
     if (!config || talk && !talk.allowed) return { restricted: true, policy: { enabled: true, authorized: false, pattern: '.*', reason: '群访问权限已撤销。' } };
     if (config.riskControlMode !== 'enforced') return {};
-    const allowedByBot = await allowedHighRiskActor(config, run.activeOpenId, id => this.client(config).getUserEmails(id));
-    const decision = await this.authorizeSession(sessionId, 'high_risk.execute');
+    const allowedByBot = await allowedHighRiskActor(config, actor, id => this.client(config).getUserEmails(id));
+    const decision = await this.authorizeSession(sessionId, 'high_risk.execute', false, false, { actorId });
     return { policy: { enabled: true, authorized: allowedByBot && decision?.allowed === true, pattern: config.highRiskPattern, reason: '当前群成员没有高风险操作授权。' } };
   }
 

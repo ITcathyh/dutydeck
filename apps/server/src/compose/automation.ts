@@ -42,10 +42,8 @@ export function composeAutomation({ repos, env, log, lifecycle, channel }: Compo
       return appId ? (await readLarkConfig(repos.config, appId))?.verificationCommand?.trim() || undefined : undefined;
     },
     log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } });
-  const ciWebhook = ciProviders.list().some(({ provider }) => provider.webhook) ? new CiWebhookService({ repositories: repos, runtime, providers: ciProviders, onEvent: async (providerId, event) => {
-      await automation.observeCiEvent(providerId, event);
-      return pullRequests.onWebhookEvent(providerId, event);
-    },
+  const ciWebhook = ciProviders.list().some(({ provider }) => provider.webhook) ? new CiWebhookService({ repositories: repos, runtime, providers: ciProviders, onEvent: (providerId, event) => pullRequests.onWebhookEvent(providerId, event),
+    observeWaits: (providerId, event, receivedAt): Promise<void> => automation.observeCiEvent(providerId, event, receivedAt),
     prepareDelivery: automationIntegration.prepareDelivery, notify: notifyCi, log: { warn: (...args: unknown[]) => log.warn(...args as [unknown, string]) } }) : undefined;
   const automation = new SessionAutomationService({ repositories: repos, runtime, ...automationIntegration, ciProviders, pullRequests, ...(ciWebhook ? { ciWebhook } : {}),
     waitSources: { ...automationIntegration.waitSources,

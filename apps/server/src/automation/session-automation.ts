@@ -83,6 +83,11 @@ export class SessionAutomationService {
     return this.scheduler.store.sourceSessionId(sessionId);
   }
 
+  /** 计划的执行会话来自哪个会话、用谁的身份执行；不是计划的执行会话返回 undefined。 */
+  executionSource(sessionId: string): Promise<{ sessionId: string; actorId?: string } | undefined> {
+    return this.scheduler.store.executionSource(sessionId);
+  }
+
   /**
    * 计划每次在新会话执行、结果回原话题；这里补上两处衔接，只在这个会话还没用过这份结果时给：
    * 计划的新会话第一轮带上一次的结果摘要；原话题的会话在那次运行之后第一次接到消息时带最近一次的结果，用户多半是在跟进它。

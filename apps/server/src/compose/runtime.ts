@@ -168,8 +168,8 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     roleBoundary: async session => { const boundary = await roleBoundaries.forSession(session); return boundary && roleBoundaryPrompt(boundary); }
   };
   const baseRiskPolicy: (sessionId: string, fallback?: ToolRiskPolicy) => Promise<ToolRiskPolicy | undefined> = async (sessionId, fallback) => {
-    const scheduleSource = await ports.schedules().automation.sourceSessionId(sessionId);
-    if (scheduleSource) return groupManager.riskPolicy(scheduleSource, fallback);
+    const scheduled = await ports.schedules().automation.executionSource(sessionId);
+    if (scheduled) return groupManager.riskPolicy(scheduled.sessionId, fallback, undefined, runtime.getActiveTaskContext(sessionId)?.actorId ?? scheduled.actorId);
     const background = await ports.collaboration().riskPolicy(sessionId, fallback);
     if (background) return background.policy;
     const binding = await ports.workItems().parentForSession(sessionId) ?? await ports.delegations().parentForSession(sessionId);

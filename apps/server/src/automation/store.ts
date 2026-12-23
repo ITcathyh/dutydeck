@@ -124,6 +124,8 @@ export interface SessionAutomationServiceOptions {
   authorize?: (sessionId: string, actorId?: string) => AuthorizationResult | Promise<AuthorizationResult>;
   /** 归本群的计划：只看这个人此刻能不能在计划所在的群里操作，不看来源任务是谁发起的。 */
   authorizeGroup?: (sessionId: string, actorId?: string) => AuthorizationResult | Promise<AuthorizationResult>;
+  /** 这个人此刻能不能查看某个会话里的任务，与查看任务详情同一口径；没有注入时按 authorize 判断。平台暂时查不到时抛错。 */
+  canViewTask?: (sessionId: string, actorId?: string) => Promise<boolean>;
   /** 事件条件需要访问外部平台的补查。 */
   waitSources?: AutomationWaitSources;
   prepareDelivery?: (sessionId: string, automationId: string) => Promise<void>;
@@ -766,11 +768,14 @@ export class AutomationStore {
     return true;
   }
 
-  async sourceSessionId(sessionId: string): Promise<string | undefined> {
+  async sourceSessionId(sessionId: string): Promise<string | undefined> { return (await this.executionSource(sessionId))?.sessionId; }
+
+  /** 计划的执行会话来自哪个会话、用谁的身份执行。 */
+  async executionSource(sessionId: string): Promise<{ sessionId: string; actorId?: string } | undefined> {
     const session = await this.automation.options.runtime.getSession(sessionId);
     if (session?.source !== 'schedule' || !session.sourceId) return undefined;
     const record = await this.getRecord(scheduleKey(session.sourceId), readStoredSessionSchedule);
-    return record && await this.ownsExecutionSession(record.value, session) ? record.value.sessionId : undefined;
+    return record && await this.ownsExecutionSession(record.value, session) ? { sessionId: record.value.sessionId, actorId: record.value.actorId } : undefined;
   }
 
   /**
@@ -988,7 +993,9 @@ export class AutomationStore {
     const group = ownership?.value.scope === 'group';
     // 归群计划改了执行内容要重新确认：先停下，由点「确认启用」的人承担执行身份。
     const enabled = group && executionChanged ? input.enabled === true : input.enabled;
-    const confirmed = group && enabled ? this.automation.ownership.confirm(ownership.value, actorId) : undefined;
+    const contentChanged = Object.keys(input).some(key => !['name', 'expectedRevision', 'enabled'].includes(key));
+    const revised = group && contentChanged ? this.automation.ownership.revise(ownership.value) : undefined;
+    const owned = group && enabled ? this.automation.ownership.confirm(revised ?? ownership.value, actorId) : revised;
     const wait = await this.automation.waits.read(id);
     const candidate = {
       ...stored.value,
@@ -1019,12 +1026,13 @@ export class AutomationStore {
     const companions: Companion[] = [];
     if (wait) {
       this.automation.waits.assertDefinition(schedule, Boolean(input.precondition));
+      if (schedule.enabled && executionChanged) await this.automation.waits.assertReadable(schedule, wait.value, schedule.actorId);
       if (reenabled) {
         await this.automation.waits.assertCapacity(sessionId, id);
         companions.push({ key: waitKey(id), expected: wait.raw, value: JSON.stringify(this.automation.waits.activate(wait.value)) });
       }
     }
-    const changed = this.automation.ownership.change(id, ownership, confirmed, actorId, reenabled ? '启用' : stored.value.enabled && input.enabled === false && Object.keys(input).length === 2 ? '停用' : '修改');
+    const changed = this.automation.ownership.change(id, ownership, owned, actorId, reenabled ? '启用' : stored.value.enabled && input.enabled === false && Object.keys(input).length === 2 ? '停用' : '修改');
     if (changed) companions.push(changed);
     if (confirmation) {
       if (Object.keys(input).length !== 2) throw new RuntimeError('SESSION_AUTOMATION_STORAGE_UNAVAILABLE', 'Schedule confirmation requires atomic storage', 503);

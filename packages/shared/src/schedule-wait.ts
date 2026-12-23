@@ -8,6 +8,9 @@ export const SCHEDULE_WAIT_MAX_PER_SESSION = 10;
 export const SCHEDULE_WAIT_MAX_FIRES_PER_HOUR = 12;
 export const SCHEDULE_WAIT_MAX_SECONDS = 30 * 24 * 60 * 60;
 export const SCHEDULE_WAIT_DEFAULT_REPEAT_FIRES = 10;
+const MAX_FIRES = 50;
+/** 一次触发最多交给 Agent 的事件数；多出来的留在队列里，等下一次触发。 */
+export const SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE = 20;
 
 const timestamp = z.string().datetime({ offset: true });
 const messageId = z.string().regex(/^om_[A-Za-z0-9_-]+$/);
@@ -20,7 +23,7 @@ const waitOptions = {
   onTimeout: z.enum(['wake', 'notify']).default('wake'),
   /** 缺省触发一次即结束。 */
   repeat: z.boolean().default(false),
-  maxFires: z.number().int().min(1).max(50).optional()
+  maxFires: z.number().int().min(1).max(MAX_FIRES).optional()
 };
 const ciResult = z.enum(['any', 'success', 'failed']);
 const pullRequestState = z.enum(['any', 'merged', 'closed']);
@@ -68,8 +71,8 @@ export const scheduleWaitRecordSchema = z.object({
   armedAt: timestamp, activatedAt: timestamp.optional(),
   /** 设等待的人：确认启用之前他自己在话题里说的话（改主意、补充要求）不算等到。 */
   requestedBy: z.string().optional(),
-  queued: z.array(scheduleWaitEventSchema).max(20), handled: z.array(z.string()).max(200),
-  fires: z.array(z.object({ occurrenceId: z.string(), at: timestamp, events: z.array(scheduleWaitEventSchema).max(20), chain: z.array(z.string()).max(20) }).strict()).max(20),
+  queued: z.array(scheduleWaitEventSchema).max(MAX_FIRES * SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE), handled: z.array(z.string()).max(200),
+  fires: z.array(z.object({ occurrenceId: z.string(), at: timestamp, events: z.array(scheduleWaitEventSchema).max(SCHEDULE_WAIT_MAX_EVENTS_PER_FIRE), chain: z.array(z.string()).max(20) }).strict()).max(20),
   fireCount: z.number().int().nonnegative(),
   timedOutAt: timestamp.optional(),
   checkedAt: timestamp.optional(), nextCheckAt: timestamp.optional(),
@@ -156,6 +159,8 @@ export type ScheduleTransfer = z.infer<typeof transferSchema>;
 export const scheduleOwnershipRecordSchema = z.object({
   version: z.literal(1), scheduleId: z.string().min(1), scope: z.enum(['personal', 'group']),
   responsibleId: openId.optional(), acceptedAt: timestamp.optional(), identityRule: z.enum(scheduleIdentityRules).default('confirmer'),
+  /** 归群计划当前的执行内容版本，以及亲自确认过这一版的人；内容一改版本加一、确认清空。只有确认过这一版的人才能承担执行身份。 */
+  content: z.object({ version: z.number().int().positive(), confirmedBy: z.array(z.string().min(1)).max(100) }).strict().default({ version: 1, confirmedBy: [] }),
   transfer: transferSchema.optional(),
   lastChange: z.object({ actorId: z.string().min(1), at: timestamp, action: z.string().max(100) }).strict().optional(),
   /** 换执行身份必须告诉群里：没发出去就留着重试。 */
@@ -171,6 +176,8 @@ export interface PublicScheduleOwnership {
   identityRule?: ScheduleIdentityRule;
   /** 归群计划当前用谁的身份执行。 */
   runsAs?: string;
+  /** 当前执行人是否亲自确认过现在的内容；没有就不能执行，手动也不行。 */
+  confirmed?: boolean;
   transfer?: { id: string; to: 'group' | 'personal'; targetId: string; identityRule: ScheduleIdentityRule; waitingFor: string[]; expiresAt: string };
   lastChange?: { actorId: string; at: string; action: string };
 }

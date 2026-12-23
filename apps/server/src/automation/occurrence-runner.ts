@@ -6,6 +6,7 @@ import {
   LEGACY_GITHUB_PROVIDER_ID,
   parseLarkSourceId,
   readStoredSessionSchedule,
+  renderScheduleMentions,
   runSessionScheduleInputSchema,
   RuntimeError,
   scheduleTriggerSchema,
@@ -212,12 +213,12 @@ export class OccurrenceRunner {
     if (stored.value.mode !== 'independent' && stored.value.mode !== 'fresh' && !isSessionRunnable(session)) throw new RuntimeError('SESSION_NOT_ACTIVE', 'Session is not active', 409);
     if (await this.automation.hasPendingOccurrence(stored.value)) throw new RuntimeError('SESSION_AUTOMATION_SCHEDULE_BUSY', 'This schedule already has unfinished work', 409);
     // 专用执行会话的任务只接受计划冻结的 actor（账本按计划核对），手动执行也以它的身份运行。
-    // 归群计划同理：谁点运行都用确认过的执行身份，那人失去权限时先由负责人接手。
+    // 归群计划同理：谁点运行都用亲自确认过现在内容的执行身份，那人失去权限时先由负责人接手；没人确认过就不执行。
     const group = await this.automation.ownership.isGroup(id);
     if (group) {
       const ensured = await this.automation.ownership.ensureIdentity(stored);
-      if (!ensured) throw new RuntimeError('SESSION_AUTOMATION_FORBIDDEN', '这个计划的执行人和负责人都没有本群的操作权限，已停用', 403);
-      stored = ensured;
+      if (ensured.refused) throw new RuntimeError(ensured.refused.code, renderScheduleMentions(ensured.refused.reason), ensured.refused.status);
+      stored = ensured.stored;
     }
     const actor = resolveAutomationActor(session, group || stored.value.mode === 'independent' || stored.value.mode === 'fresh' ? stored.value.actorId : actorId);
     if (!actor) throw new RuntimeError('SESSION_AUTOMATION_FORBIDDEN', 'Schedule actor domain cannot be verified', 403);
@@ -295,7 +296,7 @@ export class OccurrenceRunner {
         if (!started) {
           // 这一轮已按原执行人受理，不能中途换人；归群计划只换掉之后的执行身份，继续排下一次。
           if (await this.automation.ownership.isGroup(schedule.value.id)) {
-            if (await this.automation.ownership.ensureIdentity(schedule)) await this.recordOutcome(occurrence, { key: 'identity:replaced', kind: 'environment', reason: '开始前执行人失去了本群的操作权限，这一次没有执行，之后改由负责人执行' });
+            if (!(await this.automation.ownership.ensureIdentity(schedule)).refused) await this.recordOutcome(occurrence, { key: 'identity:replaced', kind: 'environment', reason: '开始前执行人失去了本群的操作权限，这一次没有执行，之后改由负责人执行' });
           } else await this.automation.disableSchedule(schedule);
           await this.finishOccurrence(occurrenceStored, { conditionStatus: 'error', runStatus: 'error', error: errorMessage(error) });
         }
@@ -462,11 +463,11 @@ export class OccurrenceRunner {
       const group = live && await this.automation.ownership.isGroup(scheduleStored.value.id);
       if (group && occurrence.triggerSource !== 'manual') {
         const ensured = await this.automation.ownership.ensureIdentity(scheduleStored);
-        if (!ensured) {
-          await this.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: '执行人和负责人都没有本群的操作权限' });
+        if (ensured.refused) {
+          await this.finishOccurrence(stored, { conditionStatus: 'error', runStatus: 'error', error: renderScheduleMentions(ensured.refused.reason) });
           return;
         }
-        scheduleStored = ensured;
+        scheduleStored = ensured.stored;
       }
       // 归群计划的执行人不一定能接着别人的任务说话：不能时改用新会话，结果仍回原话题。
       const separate = group && !await this.automation.store.requireAuthorized(scheduleStored.value.sessionId, scheduleStored.value.actorId).then(() => true, () => false);
@@ -482,6 +483,13 @@ export class OccurrenceRunner {
     if (!scheduleStored || !scheduleTriggerSchema.safeParse(scheduleStored.value.trigger).success || scheduleStored.value.generation !== occurrence.generation || scheduleStored.value.deletedAt || !scheduleStored.value.enabled && occurrence.triggerSource !== 'manual'
       || scheduleStored.value.mode === 'fresh' && occurrence.executionSessionId !== scheduleStored.value.executionSessionId) {
       await this.finishOccurrence({ raw: stored.raw, value: occurrence }, { conditionStatus: 'invalidated', runStatus: 'invalidated', error: 'Schedule generation changed before dispatch' });
+      return;
+    }
+    // 等待的提示词带着目标的标题和输出：确定由谁执行之后、拼提示词之前，按此刻的权限再核一次。
+    const unreadable = await this.automation.waits.unreadable(scheduleStored.value, occurrenceActorId(scheduleStored.value, occurrence));
+    if (unreadable) {
+      await this.automation.disableSchedule(scheduleStored, unreadable);
+      await this.finishOccurrence({ raw: stored.raw, value: occurrence }, { conditionStatus: 'error', runStatus: 'error', error: renderScheduleMentions(unreadable) });
       return;
     }
     // 前置命令在开执行会话、启动工作项模板之前判定；没通过就不唤醒 Agent。

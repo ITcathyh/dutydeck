@@ -34,6 +34,9 @@ export async function isGroupSchedule(store: Pick<ConfigRepository, 'get'>, sche
   try { return scheduleOwnershipRecordSchema.parse(JSON.parse(raw)).scope === 'group'; } catch { return false; }
 }
 
+/** 归群计划这次能不能执行：可以就带上（可能已换成负责人的）计划，不行就说明原因。 */
+export type EnsuredIdentity = { stored: Stored<SessionSchedule>; refused?: undefined } | { refused: { code: string; status: number; reason: string } };
+
 type Dependencies = Pick<AutomationScheduler, 'clock' | 'disableSchedule' | 'options' | 'store' | 'warn'>;
 
 export class AutomationOwnership {
@@ -48,10 +51,15 @@ export class AutomationOwnership {
   publicOwnership(schedule: SessionSchedule, record: ScheduleOwnershipRecord): PublicScheduleOwnership {
     const transfer = record.transfer && record.transfer.expiresAt > iso(this.automation.clock()) && record.transfer.generation === schedule.generation ? record.transfer : undefined;
     return { scope: record.scope,
-      ...(record.scope === 'group' ? { ...(record.responsibleId ? { responsibleId: record.responsibleId } : {}), accepted: Boolean(record.acceptedAt), identityRule: record.identityRule, ...(schedule.actorId ? { runsAs: schedule.actorId } : {}) } : {}),
+      ...(record.scope === 'group' ? { ...(record.responsibleId ? { responsibleId: record.responsibleId } : {}), accepted: Boolean(record.acceptedAt), identityRule: record.identityRule, ...(schedule.actorId ? { runsAs: schedule.actorId } : {}), confirmed: this.confirmedBy(record, schedule.actorId) } : {}),
       ...(transfer ? { transfer: { id: transfer.id, to: transfer.to, targetId: transfer.targetId, identityRule: transfer.identityRule, waitingFor: transfer.parties.filter(item => !item.approvedAt).map(item => item.actorId), expiresAt: transfer.expiresAt } } : {}),
       ...(record.lastChange ? { lastChange: record.lastChange } : {}) };
   }
+
+  private confirmedBy(record: ScheduleOwnershipRecord, actorId: string | undefined) { return Boolean(actorId) && record.content.confirmedBy.includes(actorId!); }
+
+  /** 执行内容改了：之前的确认都不再算数。 */
+  revise(record: ScheduleOwnershipRecord): ScheduleOwnershipRecord { return { ...record, content: { version: record.content.version + 1, confirmedBy: [] } }; }
 
   private async allowed(schedule: Pick<SessionSchedule, 'sessionId'>, actorId: string | undefined, group: boolean) {
     try { await (group ? this.store.requireGroupAuthorized(schedule.sessionId, actorId) : this.store.requireAuthorized(schedule.sessionId, actorId)); return true; }
@@ -82,7 +90,7 @@ export class AutomationOwnership {
       throw new RuntimeError('SCHEDULE_OWNERSHIP_RESPONSIBLE_REQUIRED', '这个计划需要负责人本人确认后才能启用', 403);
     }
     const responsible = !record.responsibleId || record.responsibleId === actorId;
-    return { ...record, responsibleId: record.responsibleId ?? actorId, ...(responsible ? { acceptedAt: record.acceptedAt ?? iso(this.automation.clock()) } : {}) };
+    return { ...record, responsibleId: record.responsibleId ?? actorId, content: { ...record.content, confirmedBy: [...new Set([...record.content.confirmedBy, actorId])].slice(-100) }, ...(responsible ? { acceptedAt: record.acceptedAt ?? iso(this.automation.clock()) } : {}) };
   }
 
   /** 修改计划时一并写入的归属记录；没有归属记录且没有操作人的旧路径不写。 */
@@ -94,28 +102,30 @@ export class AutomationOwnership {
   }
 
   /**
-   * 到点执行之前核对执行身份。个人计划原样返回，沿用原来的检查；归群计划的执行人失去权限时换成亲自确认过的负责人并在群里说明，
-   * 负责人也不行就停用并说明。绝不用失效的身份，也不会换成没有确认过的人。
+   * 执行之前（到点、等到事件或手动）核对执行身份。个人计划原样返回，沿用原来的检查；归群计划的执行人要有本群权限并亲自确认过现在的内容，
+   * 失去权限时换成同样确认过现在内容的负责人并在群里说明。都不满足就停用，请负责人核对后重新启用。
    */
-  async ensureIdentity(stored: Stored<SessionSchedule>): Promise<Stored<SessionSchedule> | undefined> {
+  async ensureIdentity(stored: Stored<SessionSchedule>): Promise<EnsuredIdentity> {
     const ownership = await this.read(stored.value.id);
-    if (ownership?.value.scope !== 'group') return stored;
+    if (ownership?.value.scope !== 'group') return { stored };
     const { value: record } = ownership;
     const schedule = stored.value;
-    if (await this.allowed(schedule, schedule.actorId, true)) return stored;
+    const refuse = async (code: string, status: number, reason: string): Promise<EnsuredIdentity> => { await this.automation.disableSchedule(stored, reason); return { refused: { code, status, reason } }; };
+    if (await this.allowed(schedule, schedule.actorId, true)) return this.confirmedBy(record, schedule.actorId) ? { stored }
+      : refuse('SCHEDULE_CONTENT_UNCONFIRMED', 409, `现在的内容还没有本群成员确认。请本群有权限的成员核对后发送 /schedule enable ${schedule.id} 确认启用`);
     const responsible = record.acceptedAt ? record.responsibleId : undefined;
     if (!responsible || responsible === schedule.actorId || !await this.allowed(schedule, responsible, true)) {
       const who = record.responsibleId ? `负责人 ${scheduleMention(record.responsibleId)} ${record.acceptedAt ? '也已经没有本群的操作权限' : '还没有亲自确认接手'}` : '还没有负责人';
-      await this.automation.disableSchedule(stored, `执行人 ${schedule.actorId ? scheduleMention(schedule.actorId) : ''} 已经没有本群的操作权限，${who}。本群有权限的成员可以指定新的负责人后重新启用`);
-      return undefined;
+      return refuse('SESSION_AUTOMATION_FORBIDDEN', 403, `执行人 ${schedule.actorId ? scheduleMention(schedule.actorId) : ''} 已经没有本群的操作权限，${who}。本群有权限的成员可以指定新的负责人后重新启用`);
     }
+    if (!this.confirmedBy(record, responsible)) return refuse('SCHEDULE_CONTENT_UNCONFIRMED', 409, `执行人 ${schedule.actorId ? scheduleMention(schedule.actorId) : ''} 已经没有本群的操作权限，负责人 ${scheduleMention(responsible)} 还没有确认过现在的内容。请负责人核对后发送 /schedule enable ${schedule.id} 确认启用，之后用负责人的身份执行`);
     const now = iso(this.automation.clock());
     const next = sessionScheduleSchema.parse({ ...schedule, actorId: responsible, revision: schedule.revision + 1, updatedAt: now });
     const updated = scheduleOwnershipRecordSchema.parse({ ...record, transfer: undefined, lastChange: { actorId: responsible, at: now, action: '接手执行' },
       notice: { id: makeId('takeover'), attempts: 0, text: `『${schedule.name}』的执行人 ${scheduleMention(schedule.actorId ?? '')} 已经没有本群的操作权限，从这次起改由负责人 ${scheduleMention(responsible)} 的身份执行。` } });
-    if (!await this.commit(stored, next, ownership, updated)) return undefined;
+    if (!await this.commit(stored, next, ownership, updated)) return { refused: { code: 'SESSION_AUTOMATION_REVISION_CONFLICT', status: 409, reason: '计划刚刚被改过，请重试' } };
     this.automation.warn({ scheduleId: schedule.id }, '归群计划的执行人失去权限，已由负责人接手');
-    return { raw: JSON.stringify(next), value: next };
+    return { stored: { raw: JSON.stringify(next), value: next } };
   }
 
   private async commit(stored: Stored<SessionSchedule>, next: SessionSchedule, ownership: Stored<ScheduleOwnershipRecord> | undefined, record: ScheduleOwnershipRecord) {
@@ -204,6 +214,8 @@ export class AutomationOwnership {
     const next = sessionScheduleSchema.parse({ ...schedule, actorId: executor, revision: schedule.revision + 1, generation: schedule.generation + (executor === schedule.actorId ? 0 : 1), updatedAt: now });
     const record = scheduleOwnershipRecordSchema.parse({ ...ownership.value, scope: transfer.to, transfer: undefined, notice: undefined,
       responsibleId: transfer.to === 'group' ? transfer.targetId : undefined, acceptedAt: transfer.to === 'group' ? now : undefined, identityRule: transfer.identityRule,
+      // 双方在转移卡上确认的就是现在的内容；发起之后内容变过的转移已经作废。
+      content: { ...ownership.value.content, confirmedBy: transfer.to === 'group' ? [...new Set([...group ? ownership.value.content.confirmedBy : [], ...parties.map(item => item.actorId)])].slice(-100) : [] },
       lastChange: { actorId, at: now, action: transfer.to === 'personal' ? '转回个人' : group ? '更换负责人' : '转给本群' } });
     if (!await this.commit(stored, next, ownership, record)) throw new RuntimeError('SESSION_AUTOMATION_REVISION_CONFLICT', '计划刚刚被改过，请重试', 409);
     return 'done';

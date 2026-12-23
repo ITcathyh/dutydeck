@@ -85,6 +85,8 @@ const subscriptionSchema = z.object({
   updatedAt: timestamp
 }).strict();
 export type CiWebhookSubscription = z.infer<typeof subscriptionSchema>;
+/** 待接纳目标里代表「事件条件的等待」的那一项，不是订阅编号。 */
+const WAITS_TARGET = 'schedule_waits';
 type Admission = { eventKey: string; subscriptionId: string };
 type Stored = { key: string; raw: string; value: CiWebhookSubscription };
 
@@ -128,6 +130,8 @@ export interface CiWebhookServiceOptions {
   log?: { warn: (...args: any[]) => void };
   /** 通过校验、去重后的每个事件也交给 `/pr` 跟进：PR 合并或关闭时停止，流水线有结果时马上看一次。 */
   onEvent?: (providerId: string, event: CiEvent) => Promise<void>;
+  /** 把事件交给「等到了再继续」。与订阅一样先随事件落盘再交，没交成（含服务退出）时由重投或下一轮 tick 补交；对方按事件去重。 */
+  observeWaits?: (providerId: string, event: CiEvent, receivedAt: number) => Promise<void>;
 }
 
 const text = (value: unknown, max = 500): string | undefined => typeof value === 'string' && value.trim() ? value.trim().slice(0, max)
@@ -436,8 +440,10 @@ export class CiWebhookService {
     const now = this.clock().getTime();
     const events = this.options.repositories.ciWebhook;
     const targets = (await this.list()).filter(item => this.matches(item.value, event, provider.id)).map(item => item.value.id);
-    const accepted = events.acceptEvent({ eventKey, providerId: provider.id, payloadJson: JSON.stringify(event), targets, now, expiresAt: now + webhookEventTtlMs });
+    const accepted = events.acceptEvent({ eventKey, providerId: provider.id, payloadJson: JSON.stringify(event), targets: this.options.observeWaits ? [WAITS_TARGET, ...targets] : targets, now, expiresAt: now + webhookEventTtlMs });
     if (accepted === 'conflict') return reject(409, 'WEBHOOK_EVENT_CONFLICT', '同一事件标识对应不同内容');
+    const pending = events.listPendingEvents().find(item => item.eventKey === eventKey);
+    if (pending?.targets.includes(WAITS_TARGET)) await this.handOffToWaits(structuredClone(event), pending);
     if (accepted === 'duplicate') return { statusCode: 200, body: { accepted: false, duplicate: true } };
     await this.options.onEvent?.(provider.id, structuredClone(event)).catch(error => this.options.log?.warn({ error }, 'PR 跟进处理 webhook 事件失败'));
     let matched = 0;
@@ -446,6 +452,13 @@ export class CiWebhookService {
       catch (error) { this.options.log?.warn({ error, eventKey, subscriptionId }, 'CI 事件已接纳，等待恢复处理'); }
     }
     return { statusCode: 202, body: { accepted: true, matched } };
+  }
+
+  private async handOffToWaits(event: CiEvent, { eventKey, providerId, receivedAt }: { eventKey: string; providerId: string; receivedAt: number }) {
+    try {
+      await this.options.observeWaits?.(providerId, event, receivedAt);
+      await this.skipTarget({ eventKey, subscriptionId: WAITS_TARGET });
+    } catch (error) { this.options.log?.warn({ error, eventKey }, 'CI 事件没能交给等待，稍后重试'); }
   }
 
   private matches(value: CiWebhookSubscription, event: CiEvent, providerId: string) {
@@ -667,6 +680,7 @@ export class CiWebhookService {
     for (const event of this.options.repositories.ciWebhook.listPendingEvents()) {
       for (const subscriptionId of event.targets) {
         if (this.closed) return;
+        if (subscriptionId === WAITS_TARGET) { await this.handOffToWaits(JSON.parse(event.payloadJson) as CiEvent, event); continue; }
         try { await this.handleEvent(JSON.parse(event.payloadJson) as CiEvent, event.eventKey, event.providerId, subscriptionId, { eventKey: event.eventKey, subscriptionId }); }
         catch (error) { this.options.log?.warn({ error, eventKey: event.eventKey, subscriptionId }, 'CI 待接纳事件恢复失败'); }
       }

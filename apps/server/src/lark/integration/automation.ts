@@ -93,10 +93,27 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const decision = await groups.authorize(config.appId, chatId, owner ? undefined : actorId, 'turn.append', undefined, { installationOwner: owner, propagateRefreshErrors: true });
     if (decision) return decision.allowed;
     if (owner) return true;
-    if (!await groups.isMember(config, chatId, actorId)) return false;
+    return await groups.isMember(config, chatId, actorId) && listed(config, actorId);
+  };
+  const listed = async (config: StoredLarkConfig, actorId: string) => {
     if (!(config.allowedUsers?.length || config.allowedEmails?.length)) return true;
     if (config.allowedUsers?.some(user => user.openId === actorId)) return true;
     return Boolean(config.allowedEmails?.length) && (await client(config).getUserEmails(actorId)).some(email => config.allowedEmails.includes(email));
+  };
+  /**
+   * 能不能查看这个会话里的任务。群里的任务与「查看任务详情」同一口径：本群成员能看，不要求能接着它说话；
+   * 私聊只看能不能用机器人，内容只留在原私聊由等待那边保证。平台暂时查不到时抛错，不当作没有权限。
+   */
+  const canViewTask = async (sessionId: string, actorId?: string) => {
+    const session = await runtime.getSession(sessionId);
+    const { appId, chatId, chatType } = parseLarkSourceId(session?.source === 'lark' ? session.sourceId : undefined);
+    if (!actorId || !appId || !chatId || chatType !== 'group') return authorize(sessionId, actorId);
+    const config = await readLarkConfig(repos.config, appId);
+    if (!config || !config.listening || !larkExecutionConfirmed(config)) return false;
+    const owner = actorId === installationOwnerTaskActor;
+    const decision = await groups.authorize(appId, chatId, owner ? undefined : actorId, 'task.view_result', sessionId, { installationOwner: owner, propagateRefreshErrors: true });
+    if (decision) return decision.allowed;
+    return owner || await groups.isMember(config, chatId, actorId) && (config.allowedBots?.some(bot => bot.openId === actorId) || await listed(config, actorId));
   };
   const authorizeRun = async (schedule: Pick<SessionSchedule, 'id' | 'sessionId'>, actorId?: string, context?: AutomationDeliveryContext) =>
     await isGroupSchedule(repos.config, schedule.id) ? authorizeGroup(schedule.sessionId, actorId) : authorize(schedule.sessionId, actorId, context);
@@ -218,12 +235,15 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       }
       return { messages: messages.reverse(), complete: false };
     },
-    async larkTask(sessionId, taskGuid) {
+    async larkTask(sessionId, taskGuid, actorId) {
       const { appId } = parseLarkSourceId((await runtime.getSession(sessionId))?.sourceId);
       const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
       if (!config) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '只有飞书会话能等飞书任务', 400);
-      const task = (await client(config).callOpenApi(`/open-apis/task/v2/tasks/${encodeURIComponent(taskGuid)}?user_id_type=open_id`))?.data?.task;
+      const task = (await client(config).callOpenApi(`/open-apis/task/v2/tasks/${encodeURIComponent(taskGuid)}?user_id_type=open_id`, { method: 'GET' }))?.data?.task;
       if (!task) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '读不到这条飞书任务，请确认机器人能看到它', 404);
+      // 机器人看得到不等于设等待的人看得到：以接口返回的创建人、负责人和关注人为准。
+      const people: Array<{ id?: string; type?: string } | undefined> = [task.creator, ...Array.isArray(task.members) ? task.members : []];
+      if (!actorId || !people.some(person => person?.id === actorId && person.type !== 'app')) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_FORBIDDEN', '只有这条飞书任务的创建人、负责人或关注人能等它完成', 403);
       const completed = Number(task.completed_at);
       return { ...(task.summary ? { title: String(task.summary) } : {}), ...(completed > 0 ? { completedAt: new Date(completed).toISOString() } : {}) };
     }
@@ -524,5 +544,5 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     }, options.log, repos.config);
     return sent.messageId;
   };
-  return { authorize, authorizeActor, authorizeGroup, authorizeMember, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
+  return { authorize, authorizeActor, authorizeGroup, authorizeMember, canViewTask, waitSources, sendScheduleTransfer, previewAuthorize: (sessionId: string, actorId?: string) => authorize(sessionId, actorId, undefined, true), prepareDelivery, prepareTaskDelivery, prepareMessageDelivery, sendScheduleRequest, deliver, notify, onScheduleDisabled, onScheduleOverdue, onScheduleProblem, reconcileDisabledNotification };
 }

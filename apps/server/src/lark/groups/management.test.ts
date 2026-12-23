@@ -930,6 +930,25 @@ describe('live group configuration', () => {
     expect((await manager.riskPolicy(session.id))?.authorized).toBe(true);
   });
 
+  it('judges a scheduled run by the person it runs as, without touching the topic identity', async () => {
+    const first = await save();
+    const bob = (await manager.members('cli_one', 'oc_one')).members[1]!;
+    await manager.save('cli_one', 'oc_one', { expectedRevision: first.binding!.revision, patch: { accessOverride: { mode: 'all_chat_members', principalIds: [] } }, roleChanges: [{ kind: 'create', principalId: bob.principalId, role: 'can_operate', operateScope: 'group_runs', actionGates: { terminalWrite: false, highRisk: true, groupToolsSend: false } }] });
+    await saveLarkConfig(repos.config, repos.agents, { originalAppId: 'cli_one', riskControlMode: 'enforced', highRiskPattern: 'rm' });
+    const config = await manager.resolved((await readLarkConfig(repos.config, 'cli_one'))!, 'oc_one');
+    const session: Session = { id: 'schedule-origin', agentId: 'agent_one', cwd: dir, state: 'idle', runId: 'run', createdAt: time.toISOString(), updatedAt: time.toISOString() };
+    await manager.recordRun(session, config, event, 'thread:om_root');
+    await manager.beginTurn(session.id, 'ou_bob');
+    expect(await manager.riskPolicy(session.id, undefined, undefined, 'ou_alice')).toMatchObject({ enabled: true, authorized: false, pattern: 'rm' });
+    expect(await manager.riskPolicy(session.id, undefined, undefined, 'ou_bob')).toMatchObject({ enabled: true, authorized: true });
+    // 原话题最后操作的人离群，不影响仍有权限的执行人；执行人自己离群才全部拦下。
+    await manager.beginTurn(session.id, 'ou_alice');
+    members = ['ou_bob'];
+    expect(await manager.riskPolicy(session.id, undefined, undefined, 'ou_bob')).toMatchObject({ authorized: true, pattern: 'rm' });
+    expect(await manager.riskPolicy(session.id, undefined, undefined, 'ou_alice')).toMatchObject({ authorized: false, pattern: '.*' });
+    expect(JSON.parse((await repos.config.get(`lark.run-context.${session.id}`))!).activeOpenId).toBe('ou_alice');
+  });
+
   it('never grants a running legacy Agent the identity of a newly recorded queued sender', async () => {
     const session: Session = { id: 'activation-tools', agentId: 'agent_one', cwd: dir, source: 'lark', sourceId: 'cli_one:oc_one:group:chat:oc_one', state: 'thinking', runId: 'run', createdAt: time.toISOString(), updatedAt: time.toISOString() };
     await repos.sessions.save(session);
