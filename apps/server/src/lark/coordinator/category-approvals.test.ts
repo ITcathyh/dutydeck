@@ -338,6 +338,63 @@ describe('people who add to the turn', () => {
     expect((await h.record())!.status).toBe('expired'); expect(h.resume).not.toHaveBeenCalled();
   });
 
+  describe('when the only approver who got a card adds to the turn', () => {
+    const only = (changes: Parameters<typeof rule>[0] = {}) => rule({ onTimeout: 'approve', approvers: { users: [{ openId: 'ou_first', name: 'First' }] }, ...changes });
+
+    it.each<[string, Parameters<typeof rule>[0], boolean]>([
+      ['nobody else is on the list', {}, false], ['nobody else is on the list, after a restart', {}, true],
+      ['somebody else is on the list but never got a card', { approvers: { users: [{ openId: 'ou_first', name: 'First' }, { openId: 'ou_third', name: 'Third' }] } }, false]
+    ])('rejects at the deadline and tells the requester when %s', async (_name, later, restart) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const h = await fixture([only()]);
+      await h.operate(); await h.interject('ou_first'); h.config.approvalRules = [only(later)];
+      if (restart) h.restart();
+      vi.setSystemTime(Date.now() + 31 * 60_000); await h.reconcile(); await h.reconcile();
+      expect(await h.record()).toMatchObject({ status: 'expired' }); expect((await h.record())!.decision).toBeUndefined();
+      expect(h.resume).not.toHaveBeenCalled();
+      expect(h.service.replyText.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining('到期没有人确认，已拒绝')]);
+    });
+
+    it.each(['approve', 'reject'])('voids the card when they click %s, so the requester can ask again instead of waiting', async decision => {
+      const h = await fixture([only()]);
+      await h.operate(); await h.interject('ou_first');
+      expect(await h.click('ou_first', decision)).toEqual({ type: 'warning', content: expect.stringContaining('不再按这张卡确认') });
+      expect(await h.record()).toMatchObject({ status: 'superseded' }); expect((await h.record())!.decision).toBeUndefined();
+      expect(h.service.replyText).toHaveBeenCalledOnce(); expect(h.resume).not.toHaveBeenCalled();
+      // 新的一轮里他没有补充过要求，可以确认。
+      expect(await h.operate(undefined, { taskId: 'task_next' })).toMatchObject({ reason: expect.stringContaining('已请 First 确认') });
+    });
+
+    it('still releases at the deadline when they may approve their own request, or another approver got a card', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      for (const current of [only({ allowSelfApproval: true }), rule({ onTimeout: 'approve' })]) {
+        const h = await fixture([current]);
+        await h.operate(); await h.interject('ou_first');
+        vi.setSystemTime(Date.now() + 31 * 60_000); await h.reconcile(); await h.reconcile();
+        expect(await h.record()).toMatchObject({ status: 'approved' }); expect(h.resume).toHaveBeenCalledOnce();
+        expect(await h.operate(undefined, { taskId: await h.start() })).toEqual({ decision: 'allow' });
+      }
+    });
+
+    it('does not use an automatic release once nobody who got a card is an approver any more', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const h = await fixture([only()]);
+      await h.operate(); vi.setSystemTime(Date.now() + 31 * 60_000); await h.reconcile(); await h.reconcile();
+      const taskId = await h.start(); h.config.approvalRules = [only({ approvers: { users: [{ openId: 'ou_third', name: 'Third' }] } })];
+      expect(await h.operate(undefined, { taskId })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 Third 确认') });
+    });
+  });
+
+  it.each([['released', false], ['released, with a rule that rejects', true]])('is never %s when the service stopped before any card went out', async (_name, rejects) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const h = await fixture([rule({ onTimeout: rejects ? 'reject' : 'approve' })]);
+    h.service.callOpenApi.mockImplementationOnce(() => new Promise(() => {}));
+    void h.operate(); await vi.waitFor(() => expect(h.service.callOpenApi).toHaveBeenCalled());
+    h.restart(); vi.setSystemTime(Date.now() + 31 * 60_000); await h.reconcile(); await h.reconcile();
+    expect(await h.record()).toMatchObject({ status: 'expired' }); expect(h.resume).not.toHaveBeenCalled();
+    expect(h.service.replyText).toHaveBeenCalledOnce();
+  });
+
   it('follows a continuation back to the original task, and still releases what was approved', async () => {
     const h = await fixture();
     await h.interject('ou_second');
@@ -394,6 +451,7 @@ describe('rules that change while an operation waits', () => {
     await h.operate();
     h.config.approvalRules = [stricter(), rule()];
     expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 Second 确认') });
+    await h.reconcile();
     expect(titles(h).map(([, title]) => title)).toEqual(['确认规则或确认人已变化，这次确认已作废', '确认规则或确认人已变化，这次确认已作废']);
     expect(h.service.replyText).not.toHaveBeenCalled();
     expect(await h.click('ou_second')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准') });
@@ -468,7 +526,7 @@ describe('rules that change while an operation waits', () => {
       await h.operate(); h.config.approvalRules = [replaced()];
       if (restart) { h.restart(); await h.reconcile(); }
       expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 New 确认') });
-      expect(sent(h)).toEqual(['ou_first', 'ou_second', 'ou_new']);
+      expect(sent(h)).toEqual(['ou_first', 'ou_second', 'ou_new']); await h.reconcile();
       expect(titles(h)).toEqual([['om_card_ou_first', '确认规则或确认人已变化，这次确认已作废'], ['om_card_ou_second', '确认规则或确认人已变化，这次确认已作废']]);
       expect(await h.click('ou_first')).toMatchObject({ type: 'warning' }); expect(await h.record()).toMatchObject({ status: 'pending' });
       expect(await h.click('ou_new')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准 · New') });
@@ -499,13 +557,42 @@ describe('rules that change while an operation waits', () => {
       expect(await h.record()).toMatchObject({ status: 'expired' }); expect(h.resume).not.toHaveBeenCalled();
     });
 
+    it.each([['before the new request is saved', 'lookup'], ['before the new card goes out', 'send']])('loses neither the request nor the card when the service stops %s', async (_name, at) => {
+      const h = await fixture();
+      await h.operate(); h.config.approvalRules = [replaced()];
+      const before = h.service.callOpenApi.mock.calls.length, never = () => new Promise<never>(() => {});
+      const lookup = vi.spyOn(h.service, 'getMessageLink');
+      if (at === 'lookup') lookup.mockImplementationOnce(never); else h.service.callOpenApi.mockImplementationOnce(never);
+      void h.operate(); await vi.waitFor(() => expect(at === 'lookup' ? lookup.mock.calls.length : h.service.callOpenApi.mock.calls.length - before).toBe(1));
+      h.restart(); await h.reconcile();
+      if (at === 'lookup') {
+        // 新申请还没保存：旧申请照旧等着，再申请一次就换成新的。
+        expect(await h.record()).toMatchObject({ status: 'pending', recipients: [{ openId: 'ou_first' }, { openId: 'ou_second' }] });
+        expect(await h.operate()).toMatchObject({ reason: expect.stringContaining('已请 New 确认') });
+      }
+      expect(await h.record()).toMatchObject({ status: 'pending', recipients: [{ openId: 'ou_new', cardId: 'om_card_ou_new' }] });
+      await h.reconcile(); expect(titles(h).map(([card]) => card)).toEqual(['om_card_ou_first', 'om_card_ou_second']);
+    });
+
+    it('tells the requester when the service stopped before the new card and nobody can be reached afterwards', async () => {
+      const h = await fixture();
+      h.service.callOpenApi.mockImplementationOnce(() => new Promise(() => {}));
+      void h.operate(); await vi.waitFor(() => expect(h.service.callOpenApi).toHaveBeenCalled());
+      h.restart(); h.service.callOpenApi.mockRejectedValue(new Error('recipient unavailable'));
+      await h.reconcile(); await h.reconcile();
+      expect(await h.record()).toMatchObject({ status: 'undeliverable' });
+      expect(h.service.replyText.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining('确认卡没能发给任何确认人')]);
+    });
+
     it('says so when nobody is left to decide, and asks again once somebody is', async () => {
       const h = await fixture();
       await h.operate(); h.config.approvalRules = [rule({ approvers: { users: [{ openId: 'ou_requester', name: 'Requester' }] } })];
       expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('没有可以确认的人') });
-      expect(titles(h)).toHaveLength(2);
+      // 没有新的人可以问，旧申请先留着，等管理员改好名单。
+      expect(await h.record()).toMatchObject({ status: 'pending' });
       h.config.approvalRules = [replaced()];
       expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 New 确认') });
+      await h.reconcile(); expect(titles(h)).toHaveLength(2);
     });
   });
 
@@ -528,6 +615,22 @@ describe('rules that change while an operation waits', () => {
       expect(await h.record()).toMatchObject({ status: 'pending', category: { ruleId: 'delete-strict' } });
       expect(await h.click('ou_second')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准') });
       expect(h.resume).toHaveBeenCalledOnce();
+    });
+
+    it('never holds up the use of an approval while cards are being updated slowly', async () => {
+      const h = await fixture();
+      await h.operate(); h.config.approvalRules = [stricter(), rule()]; failUpdates(h, new Error('network down')); await h.operate();
+      const slow: Array<() => void> = [];
+      h.service.callOpenApi.mockImplementation(async (_path, init) => { if (init.method === 'PATCH') await new Promise<void>(done => { slow.push(done); }); return { data: { message_id: 'om_card_' + init.body.receive_id } }; });
+      // 旧卡还没更新完，新卡就被批准并用掉；新卡自己的更新同样不占着。
+      const reconciling = h.reconcile(); await vi.waitFor(() => expect(slow).toHaveLength(1));
+      const clicked = h.click('ou_second'); await vi.waitFor(() => expect(h.resume).toHaveBeenCalledOnce());
+      expect(await h.operate(undefined, { taskId: await h.start() })).toEqual({ decision: 'allow' });
+      const finished = Promise.all([reconciling, clicked]); let done = false; void finished.then(() => { done = true; });
+      while (!done) { slow.splice(0).forEach(release => release()); await new Promise(resolve => setImmediate(resolve)); }
+      for (let index = 0; index < 2; index++) { const round = h.reconcile(); let over = false; void round.then(() => { over = true; }); while (!over) { slow.splice(0).forEach(release => release()); await new Promise(resolve => setImmediate(resolve)); } }
+      expect(await h.record()).toMatchObject({ status: 'started', recipients: [{ rendered: 'started' }] });
+      expect((await h.record())!.category!.consumed).toBeDefined();
     });
 
     it('updates them later once updating works again, without touching the new request', async () => {

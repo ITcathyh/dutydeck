@@ -331,7 +331,6 @@ it('writes as the person who confirmed, within that scope and time only', async 
   h.advance(3 * day); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_DELEGATION_EXPIRED');
   expect((await h.service.delegations.confirm(scope(), person('bob'))).id).toBe(item.id); expect(await h.service.delegations.list()).toHaveLength(1);
   expect(await code(h.act('alice', 'create', 'tbl_a'))).not.toBe('CREDENTIAL_DELEGATION_EXPIRED');
-  await h.authorize('alice');
   await expect(h.service.delegations.confirm(scope({ resources: ['tbl_a', 'tbl_z'] }), person('alice'))).rejects.toMatchObject({ code: 'CREDENTIAL_DELEGATION_CONFLICT' });
 });
 
@@ -579,6 +578,22 @@ it.each<[string, (h: Awaited<ReturnType<typeof harness>>, id: string) => Promise
   await h.authorize('carol'); await h.service.delegations.confirm(scope(), person('carol')); h.issue.mockClear();
   expect((await h.act('alice', 'create', 'tbl_a')).info).toMatchObject({ actingAs: { openId: 'ou_carol' } });
   expect(h.issue.mock.calls.every(([input]) => (input as { requester?: { openId: string } }).requester?.openId === 'ou_carol')).toBe(true);
+});
+
+it('neither lists nor reminds about a delegation for a system the administrator replaced', async () => {
+  const h = await harness({}, { policy: delegated }); h.turnFor('alice'); h.turnFor('bob');
+  await h.authorize('bob'); await h.service.delegations.confirm(scope(), person('bob'));
+  const listed = async () => (await h.service.overview()).delegations.map(item => item.openId);
+  const resources = async () => (await h.service.list('t', 'alice')).providers[0]!.delegatedResources;
+  expect(await listed()).toEqual(['ou_bob']); expect(await resources()).toEqual(['tbl_a']);
+  h.saved.config = { endpoint: 'https://b.example' }; h.saved.revision++;
+  expect(await listed()).toEqual([]); expect(await resources()).toEqual([]); expect((await h.service.list('t', 'bob')).myDelegations).toBeUndefined();
+  await h.authorize('carol'); await h.service.delegations.confirm(scope(), person('carol'));
+  expect(await listed()).toEqual(['ou_carol']);
+  h.advance(28 * 24 * 60 * 60_000); await h.service.remindExpiring();
+  expect(h.notify.mock.calls.map(call => call[0])).toEqual([person('carol')]);
+  // 提供方停用时读不到配置，管理员仍看得到、撤得掉。
+  h.disable(); expect(await listed()).toContain('ou_carol');
 });
 
 it('keeps a delegation when the person signs in again with the same account', async () => {
