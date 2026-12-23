@@ -341,7 +341,7 @@ export interface FollowupItem {
   closedAt?: string;
   /** 每次修改都会变的版本；不给时宿主按内容比较。 */
   version?: string;
-  /** 这条待办对应哪些反复出现的信号。 */
+  /** 这条待办对应哪些反复出现的信号。新增时给的 signalKey 要能从这里读回来，宿主只靠它判断这类信号立过项没有。 */
   signalKeys?: string[];
   /** 关闭时的结论。 */
   conclusion?: string;
@@ -363,7 +363,7 @@ export type FollowupChange = {
   /** 点的人要自己负责（认领）：负责人写不进去时按失败处理，不要新增或修改。 */
   ownerRequired?: true;
 } & (
-  /** dedupeKey 对同一次点击保持不变，外部系统支持时用来防止重复新增。 */
+  /** dedupeKey 对同一次点击保持不变，外部系统支持时用来防止重复新增。提供 signals 的来源必须存下 signalKey；存不下就按失败处理，不要新增。 */
   | { kind: 'create'; dedupeKey: string; title: string; description: string; owner?: FollowupPerson; dueDate?: string; priority?: string; signalKey?: string }
   /** expectedVersion 是刚刚重新读到的版本；note 要追加到说明或评论里，不要覆盖原有内容。 */
   | { kind: 'update'; id: string; expectedVersion?: string; status?: FollowupItem['status']; owner?: FollowupPerson; dueDate?: string; priority?: string; note: string }
@@ -383,7 +383,7 @@ export interface FollowupProvider {
   /** 给人看的名字，例如「团队待办表」。 */
   displayName: string;
   /**
-   * 全部未完成的待办，以及 closedSince 以来关闭的待办。没读全时 complete 给 false：宿主不会据此判断「没有对应的待办」。
+   * 全部未完成的待办、closedSince 以来关闭的待办，以及带 signalKeys 的全部待办（不管关闭多久，否则同一类信号会重复立项）。没读全时 complete 给 false：宿主不会据此判断「没有对应的待办」。
    * priorities 从高到低列出优先级的全部取值；没有这个字段的系统不要给。
    */
   list(input: FollowupCallContext & { closedSince: string }): Promise<{ items: FollowupItem[]; complete: boolean; priorities?: string[] }>;
@@ -396,11 +396,6 @@ export interface FollowupProvider {
    * 只影响展示或程序位置的配置不要算进去。不实现时，配置有任何改动都算变了。
    */
   target?(config: Readonly<Record<string, unknown>>): string;
-  /**
-   * 可选：待办存在哪份数据里（例如哪张表），不含字段对应和读取身份。几个群用同一份数据时，宿主据此认出别的群已经为某类信号立过项。
-   * 不实现时，配置完全相同才算同一份。
-   */
-  dataset?(config: Readonly<Record<string, unknown>>): string;
   /** 可选：没有时只提醒，不提供写入按钮。 */
   write?: {
     /** 同一个插件里声明了 operations 的凭据提供方 id；它的 resolveCommand 要能解析下面给出的命令。 */

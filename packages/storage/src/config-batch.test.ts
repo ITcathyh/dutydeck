@@ -107,11 +107,11 @@ it('protects recovered findings referenced by a pending notification and rejects
   expect(await config.get(notificationKey)).toBe(JSON.stringify({ ...notification, status: 'completed' }));
 });
 
-it('removes follow-up reminders, cards and asked candidates, but never the patrol or its links', async () => {
+it('removes follow-up reminders, cards and asked candidates, but never the patrol', async () => {
   const repos = createRepositories(':memory:'); const { config } = repos;
   try {
     for (const key of ['followup.cli_a.track.oc_a.hash', 'followup.cli_a.card.one', 'followup.cli_a.asked.one']) { await config.set(key, '{}'); expect(await config.remove!(key, '{}')).toBe(true); expect(await config.get(key)).toBeUndefined(); }
-    for (const key of ['followup.cli_a.patrol.oc_a', 'followup.cli_a.link.oc_a.hash']) { await config.set(key, '{}'); await expect(config.remove!(key, '{}')).rejects.toMatchObject({ code: 'CONFIG_DELETE_NOT_SUPPORTED' }); }
+    await config.set('followup.cli_a.patrol.oc_a', '{}'); await expect(config.remove!('followup.cli_a.patrol.oc_a', '{}')).rejects.toMatchObject({ code: 'CONFIG_DELETE_NOT_SUPPORTED' });
   } finally { repos.close(); }
 });
 

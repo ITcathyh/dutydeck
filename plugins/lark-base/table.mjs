@@ -88,7 +88,7 @@ function toItem(row, mapped, config, people) {
   if (priority && !listed && status === 'open') throw new BaseError(`优先级「${priority.slice(0, 40)}」没有写进配置 priorities。`);
   const url = webUrl.exec(words(cell('url')).join(' '))?.[0] ?? (config.tableUrl ? `${config.tableUrl}?table=${config.todo.table}&record=${id}` : undefined);
   const openId = person?.id && people.get(person.id);
-  const signalKeys = [...new Set(words(cell('signalKeys')).flatMap(value => mapped.signalKeys.type === 'select' ? [value] : value.split(/[\n,，;；]/)).map(value => value.trim().slice(0, keyLength)).filter(Boolean))].slice(0, 100);
+  const signalKeys = [...new Set(words(cell('signalKeys')).flatMap(value => mapped.signalKeys.type === 'select' ? [value] : [value, ...value.split(/[\n,，;；]/)]).map(value => value.trim().slice(0, keyLength)).filter(Boolean))].slice(0, 100);
   return Object.fromEntries(Object.entries({
     id, title: words(cell('title')).join('、').slice(0, 500) || '（没有标题）', status, url,
     owner: person?.id ? { id: person.id, ...(person.name ? { name: person.name } : {}), ...(openId ? { openId } : {}) } : undefined,
@@ -115,9 +115,9 @@ const ownerIds = (rows, mapped) => mapped.owner ? rows.flatMap(row => (row[mappe
 export async function listTodos(lark, config, closedSince) {
   const connection = reader(config), mapped = mapFields(config, await lark.fields(connection, config.todo));
   const { rows, complete } = await readAll(lark, connection, config.todo, Object.values(mapped), { fields: projection(mapped) }, maxTodoRows);
-  // 关闭时间不知道就看更新时间；都没有时留着，由宿主判断。
+  // 关闭时间不知道就看更新时间；都没有时留着，由宿主判断。对应过信号的一直留着，再出现时才认得出立过项。
   const recent = rows.filter(row => {
-    if (statusOf(row[mapped.status.name], config) === 'open') return true;
+    if (statusOf(row[mapped.status.name], config) === 'open' || mapped.signalKeys && words(row[mapped.signalKeys.name]).length) return true;
     const at = (mapped.closed && row[mapped.closed.name]) ?? (mapped.updated && row[mapped.updated.name]);
     return !at || isPast(at, closedSince);
   });
@@ -228,7 +228,7 @@ export async function applyChange(lark, config, writer, change, now = new Date()
 
   if (change.kind === 'create') {
     put('title', plain(change.title));
-    if (change.signalKey) { if (mapped.signalKeys) put('signalKeys', choice(mapped.signalKeys, [change.signalKey])); else warnings.push('没有配置 signal_keys_field，信号没有写进表格'); }
+    if (change.signalKey) put('signalKeys', choice(mapped.signalKeys, [change.signalKey]));
     const text = [plain(change.description), ...lines].filter(Boolean).join('\n');
     if (text) put('description', text);
     const { id, warnings: more } = written(await lark.upsert(writer, config.todo, undefined, body));

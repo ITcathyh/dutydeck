@@ -25,13 +25,13 @@ const scope = { appId: 'cli_a', chatId: 'oc_team' }, day = 86_400_000;
 const rules = (changes: object) => approvalRulesSchema.parse([{ id: 'change', category: { id: 'change', name: '改待办' }, approvers: { users: [{ openId: 'ou_first', name: 'First' }] }, ...changes }]);
 const updateRule = rules({ category: { id: 'update', name: '改待办' } });
 
-async function harness(bot: Record<string, unknown> = {}) {
+async function harness(bot: Record<string, unknown> = {}, operations: Record<string, string> = { create: 'bot', update: 'bot' }) {
   const dir = await mkdtemp(join(tmpdir(), 'dutydeck-host-boundary-')); cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'todos.json');
   await writeFile(file, JSON.stringify({ priorities: ['P0', 'P1'], items: [{ id: 'todo_1', title: '补上重试', status: 'open', owner: { id: 'alice' }, dueDate: '2099-01-01', priority: 'P1', updatedAt: new Date(Date.now() - 60 * day).toISOString() }], signals: [] }));
   const store = new PluginStore(join(dir, 'data')); await store.install(resolve(import.meta.dirname, '../../../../examples/plugins/team-todos'), { yes: true });
   const host = await PluginHost.load({ dataDir: store.dataDir }); cleanups.push(() => host.dispose());
-  await host.bindings.save({ plugin: 'team-todos', botAppId: scope.appId, chatId: scope.chatId, enabled: true, config: { file }, secrets: {}, skills: [], credentials: { todos: { operations: { create: 'bot', update: 'bot' } } }, expectedRevision: 0 } as never, host.active.find(item => item.entry.name === 'team-todos')!.plugin.manifest);
+  await host.bindings.save({ plugin: 'team-todos', botAppId: scope.appId, chatId: scope.chatId, enabled: true, config: { file }, secrets: {}, skills: [], credentials: { todos: { operations } }, expectedRevision: 0 } as never, host.active.find(item => item.entry.name === 'team-todos')!.plugin.manifest);
   const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
   const configure = (changes: Record<string, unknown>) => repos.config.set(larkBotsConfigKey, JSON.stringify([{ appId: scope.appId, appSecret: 'fixture', listening: true, defaultAgentId: 'agent', ...changes }]));
   await configure(bot);
@@ -48,7 +48,7 @@ async function harness(bot: Record<string, unknown> = {}) {
     const toast = await followup({ followups: patrols, reconcileConfig: { appId: scope.appId } } as never, { workflow: { dutydeck_followup: action, card: card.id, ...(entry ? { entry } : {}) }, operatorOpenId: by, context: { messageId: cards.get(card.id)!.messageId } } as never);
     await patrols.idle(); return toast;
   };
-  return { repos, configure, roleBoundaries, riskRequest, sources, cards, clock, patrols, click, read: async () => JSON.parse(await readFile(file, 'utf8')).items as Array<Record<string, unknown>>, uses: () => recentCredentialUses(repos.config),
+  return { repos, configure, roleBoundaries, riskRequest, credentials, file, sources, cards, clock, patrols, click, read: async () => JSON.parse(await readFile(file, 'utf8')).items as Array<Record<string, unknown>>, uses: () => recentCredentialUses(repos.config),
     /** 保存巡检、点「开始」，走到给负责人的私信卡。 */
     async directCard() {
       const { revision } = await patrols.view(scope);
@@ -111,4 +111,13 @@ it.each([['巡检所属的群', 'oc_team'], ['点按钮的群', 'oc_side']])('�
 it('Agent 那一轮的会话查不到时按拒绝处理，不当作没有约束', async () => {
   const h = await harness();
   await expect(sessionBoundary({ roleBoundaries: h.roleBoundaries, sessions: h.repos.sessions, execution: h.repos.execution, riskRequest: h.riskRequest }, { sessionId: 'ses_gone', taskId: 't', attemptId: 'a' })).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND' });
+});
+
+it('新增用机器人、修改用请求人：跨群新增的回执丢了，原事项完成后再点同一张卡也不会新增第二条', async () => {
+  const h = await harness({}, { create: 'bot', update: 'requester' }); await h.directCard(); const { patrols } = h, run = h.credentials.runForOperator.bind(h.credentials);
+  vi.spyOn(h.credentials, 'runForOperator').mockImplementation(async input => ({ ...await run(input), exitCode: 124, timedOut: true }));
+  await patrols.propose({ ...scope, chatId: 'oc_side' }, [{ title: '补监控' }], { sessionId: 's1', taskId: 't1' }); const card = [...h.cards.values()].at(-1)!; expect(card).toMatchObject({ kind: 'closing' });
+  const { content } = (await h.click(card, 'record', 'ou_alice', '1'))!; expect(content).toContain('已提交'); expect(content).not.toContain('授权');
+  const data = JSON.parse(await readFile(h.file, 'utf8')); expect(data.items).toHaveLength(2); Object.assign(data.items[1], { status: 'done', closedAt: new Date().toISOString() }); await writeFile(h.file, JSON.stringify(data));
+  await h.click(card, 'record', 'ou_alice', '1'); expect(await h.read()).toHaveLength(2);
 });

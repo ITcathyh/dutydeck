@@ -36,7 +36,7 @@
     "closed_field": { "type": "string", "description": "关闭时间字段，日期类型。" },
     "url_field": { "type": "string", "description": "链接字段。不填时用 table_url 拼出记录地址。" },
     "requester_field": { "type": "string", "description": "提出人字段，人员类型。没有这个字段时不填，提出人会写进说明。" },
-    "signal_keys_field": { "type": "string", "description": "待办表里记录「对应哪些信号」的字段，文本或多选。用来判断反复出现的信号有没有待办。" },
+    "signal_keys_field": { "type": "string", "description": "待办表里记录「对应哪些信号」的字段，文本或多选。填了 signal_table_id 就必须填，用来判断反复出现的信号有没有待办。" },
     "signal_table_id": { "type": "string", "description": "反复出现的信号所在的数据表 ID，可以和 table_id 相同。不填就不统计信号。" },
     "signal_base_token": { "type": "string", "description": "信号所在多维表格的 token。和 base_token 相同时不填。" },
     "signal_group_field": { "type": "string", "description": "信号表里用来分组计数的字段，例如报警名称。" },

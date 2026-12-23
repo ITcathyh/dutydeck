@@ -382,15 +382,15 @@ The [todo patrol](lark.md#followup-patrol) can read todos from an external syste
 
 | Member | Required | Purpose |
 |---|---|---|
-| `list` | Yes | All open todos and the recently closed ones, and whether the list is complete |
+| `list` | Yes | All open todos, the recently closed ones and every todo that has `signalKeys`, and whether the list is complete |
 | `get` | Yes | Reads one todo again before a write; `undefined` when it no longer exists |
 | `signals` | No | Recently recurring signals: count, number of days, last time |
 | `target` | No | Derives from the binding configuration which data is read and written. When the result changes, the patrol returns to preview and old cards stop working; without it, any configuration change counts |
-| `dataset` | No | Derives from the binding configuration where the todos are stored, such as which table, leaving out field mapping and reading identity. Groups that share the data use it to recognise todos created for a signal by another group; without it, only identical configurations count as the same data |
 | `write` | No | Turns one addition or change into a command; without it the patrol only reminds. The optional `notice` takes one sentence for the person who clicked from the command result: why nothing was written, or what was left out. Implement `title` when a title is stored differently from what was given: it returns the stored form, which the host uses to recognise the same todo |
 
 - **Throw when a read fails and return `complete: false` when it is partial.** An empty list means there are no todos. One read may take up to 30 seconds. Error content is hidden from users by default; for problems an administrator must fix, set `userMessage` on the thrown error and it appears in the patrol status. Keep credentials out of it.
 - **Give an owner's id in your system as `id`.** Administrators use it in the people mapping. Use the name only when the system has no ids; `name` is for display and never identifies anyone.
+- **If you provide `signals`, store `signalKey` when adding a todo and return it in `signalKeys`**, however long ago the todo was closed. The host keeps no such record itself, so a key that cannot be read back leads to a second todo. When it cannot be stored, fail and add nothing.
 - **Leave out fields you do not know.** If any item has a malformed time, date, status or priority, the host drops the whole read instead of reminding people from bad data.
 - **There is no separate write channel.** `write.credentialProvider` names a [credential provider](#credential-providers) of the same plugin that declares `operations`. Its `resolveCommand` parses the command from `write.command`, and the host runs it with the identity the administrator chose and records it. Only operations of kind `write` run; deletes and schema changes are always refused.
 - **Pass `expectedVersion` on** if the system supports conditional writes, so two people editing at once cannot overwrite each other.

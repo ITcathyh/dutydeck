@@ -24,7 +24,7 @@ if (flag('version')) { console.log(`lark-cli version ${state.version ?? '1.0.98'
 const fault = state.faults?.[command]?.shift();
 if (fault !== undefined) save();
 if (fault?.error) fail(fault.error);
-if (fault?.garbage) { console.log('<html>'); process.exit(0); }
+if (fault?.garbage && !fault.applied) { console.log('<html>'); process.exit(0); }
 if (fault?.hang && !fault.applied) await new Promise(resolve => setTimeout(resolve, 120_000));
 
 if (domain === 'auth') print({ appId: state.apps[app].id, brand: 'feishu', identities: { bot: { status: 'ready', available: true }, user: { status: 'ready', available: true } } });
@@ -82,6 +82,7 @@ if (command === '+record-upsert') {
     else record[target.id] = value;
   }
   save();
+  if (fault?.garbage) { console.log('<html>'); process.exit(0); }
   if (fault?.hang) await new Promise(resolve => setTimeout(resolve, 120_000));
   ok({ record: { record_id: id, fields: {}, ...(ignored.length ? { ignored_fields: ignored } : {}) }, [flag('record-id') ? 'updated' : 'created']: true });
 }

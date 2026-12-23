@@ -39,6 +39,7 @@ export function plainText(value: string, limit = 120): string {
 }
 /** 卡片和新待办用的标题；同名比较也按它，两边截法一致。 */
 export const shortTitle = (value: string) => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, 200).join('');
+export const normalized = (title: string) => shortTitle(title).replace(/\s+/g, '').toLowerCase();
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const url = z.string().max(2000).regex(/^https?:\/\/[^\s<>()[\]]+$/);
@@ -91,7 +92,8 @@ export function evaluateFollowups(data: FollowupSourceData, settings: Pick<Follo
   // 没读全时，「没有对应的待办」不成立，这两类都不判断。
   if (data.complete) for (const signal of data.signals) {
     const linked = data.items.filter(item => item.signalKeys?.includes(signal.key));
-    if (linked.some(item => item.status === 'open')) continue;
+    // 标题相同的也算已经有了，和新增前查重的规则一致。
+    if (linked.some(item => item.status === 'open') || data.items.some(item => item.status === 'open' && normalized(item.title) === normalized(signal.title))) continue;
     // 关闭时间不知道就用更新时间：它不会早于关闭时间，只会少报，不会误报。
     const closed = linked.filter(item => item.closedAt ?? item.updatedAt).sort((a, b) => Date.parse(b.closedAt ?? b.updatedAt!) - Date.parse(a.closedAt ?? a.updatedAt!))[0];
     if (linked.length) {

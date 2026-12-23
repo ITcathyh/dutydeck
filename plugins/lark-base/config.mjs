@@ -48,6 +48,7 @@ export function parseConfig(raw) {
   if (!signalTable && (group || time || title || text('signal_base_token'))) throw invalid('signal_table_id', '填了其他 signal_ 开头的配置，就要写明信号在哪张数据表。');
   if (signalTable && !group) throw invalid('signal_group_field', '填了 signal_table_id，就要写明按哪个字段分组计数。');
   if (signalTable && !time) throw invalid('signal_time_field', '填了 signal_table_id，就要写明发生时间在哪个字段。');
+  if (signalTable && !fields.signalKeys) throw invalid('signal_keys_field', '填了 signal_table_id，就要写明待办表里哪个字段记录对应的信号，否则同一类信号会重复立项。');
 
   const tableUrl = text('table_url');
   if (tableUrl && !/^https:\/\/[^\s<>()[\]?#]+$/.test(tableUrl)) throw invalid('table_url', '要写 https 开头的地址，并去掉 ? 和后面的部分。');

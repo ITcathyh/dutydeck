@@ -19,7 +19,7 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
   const clock = { now: new Date(2026, 5, 10, 9, 0).getTime() };
   const ago = (days: number) => new Date(clock.now - days * day).toISOString();
   const data = { items: [] as FollowupItem[], signals: [] as FollowupSignal[], complete: true, writable: true, recordsRequester: false, readError: undefined as Error | undefined, writeError: undefined as Error | undefined, gate: undefined as Promise<void> | undefined,
-    target: 't1' as string | undefined, denied: undefined as Error | undefined, checkError: undefined as Error | undefined, storedTitle: undefined as ((title: string) => string) | undefined, personal: false, unavailable: false, perChat: false, warning: undefined as string | undefined, reads: 0 };
+    target: 't1' as string | undefined, denied: undefined as Error | undefined, checkError: undefined as Error | undefined, storedTitle: undefined as ((title: string) => string) | undefined, personal: false, unavailable: false, perChat: false, perColumn: false, warning: undefined as string | undefined, reads: 0 };
   const writes: Array<{ change: FollowupChange; writer: FollowupWriter }> = [];
   let version = 1, created = 0;
   const bump = () => String(++version);
@@ -29,14 +29,14 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
     get recordsRequester() { return data.recordsRequester; }, get target() { return data.target; },
     read: async () => { data.reads++; if (data.readError) throw data.readError; return { items: structuredClone(data.items), complete: data.complete, priorities: ['P0', 'P1', 'P2'], signals: structuredClone(data.signals) }; },
     get: async id => { if (data.readError) throw data.readError; return structuredClone(data.items.find(candidate => candidate.id === id)); },
-    check: async () => { if (data.checkError) throw data.checkError; },
+    check: async () => { if (data.checkError) throw data.checkError; return { personal: data.personal }; },
     write: async (change, writer) => {
       if (data.checkError) throw data.checkError;
       await data.gate; if (data.denied) throw data.denied; await writer.assertCurrent();
       if (data.writeError) throw data.writeError;
       writes.push({ change, writer });
       if (change.kind === 'create') {
-        const id = `new${++created}`; data.items.push(item(id, { title: change.title, owner: change.owner, dueDate: change.dueDate, updatedAt: ago(0) }));
+        const id = `new${++created}`; data.items.push(item(id, { title: change.title, owner: change.owner, dueDate: change.dueDate, updatedAt: ago(0), ...(change.signalKey ? { signalKeys: [change.signalKey] } : {}) }));
         return { id, url: `https://todo.example/${id}`, ...(data.warning ? { warning: data.warning } : {}) };
       }
       const { kind: _kind, id, expectedVersion: _expected, note: _note, requestedBy: _by, ownerRequired: _owner, ...patch } = change;
@@ -44,6 +44,11 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
       return data.warning ? { warning: data.warning } : {};
     }
   };
+  /** 每个群的信号记在待办表里各自的一列。 */
+  const column = (chatId: string): Partial<FollowupSource> => ({
+    read: async (...args) => { const read = await source.read(...args); return { ...read, items: read.items.map(({ signalKeys, ...rest }) => { const own = (signalKeys ?? []).flatMap(key => key.startsWith(`${chatId}:`) ? [key.slice(chatId.length + 1)] : []); return own.length ? { ...rest, signalKeys: own } : rest; }) }; },
+    write: (change, writer) => source.write(change.kind === 'create' && change.signalKey ? { ...change, signalKey: `${chatId}:${change.signalKey}` } : change, writer)
+  });
   const messages: Sent[] = [], updates: FollowupCard[] = [], texts: Array<{ to: unknown; text: string }> = [];
   const world = { external: new Set<string>(), closed: new Set<string>(), muted: new Set<string>(), members: new Set([admin, alice, bob]), quiet: undefined as number | undefined, gate: { state: 'ok' } as Awaited<ReturnType<FollowupChannel['gate']>>, send: undefined as ((card: FollowupCard) => void) | undefined, lookupFails: false, unknown: new Set<string>() };
   const channel: FollowupChannel = {
@@ -57,7 +62,7 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
     text: async (_app, to, text) => { texts.push({ to, text }); }
   };
   const store = new FollowupStore(repos.config), warn = vi.fn();
-  const create = () => new FollowupPatrols({ store, sources: { list: () => [source.option], resolve: (id, place) => { if (id !== 'team-todos/todos' || data.unavailable) throw new RuntimeError('FOLLOWUP_SOURCE_UNAVAILABLE', '来源不可用。', 409); return { ...source, option: source.option, recordsRequester: data.recordsRequester, target: data.perChat ? `${data.target} ${place.chatId}` : data.target, dataset: data.target, personal: data.personal, ...(data.storedTitle ? { storedTitle: data.storedTitle } : {}) }; } }, channel, log: { warn }, now: () => clock.now, replyWithinMs: options.replyWithinMs ?? 2_000 });
+  const create = () => new FollowupPatrols({ store, sources: { list: () => [source.option], resolve: (id, place) => { if (id !== 'team-todos/todos' || data.unavailable) throw new RuntimeError('FOLLOWUP_SOURCE_UNAVAILABLE', '来源不可用。', 409); return { ...source, option: source.option, recordsRequester: data.recordsRequester, target: data.perChat ? `${data.target} ${place.chatId}` : data.target, ...(data.storedTitle ? { storedTitle: data.storedTitle } : {}), ...(data.perColumn ? column(place.chatId) : {}) }; } }, channel, log: { warn }, now: () => clock.now, replyWithinMs: options.replyWithinMs ?? 2_000 });
   const harness = {
     service: create(), store, channel, clock, ago, data, item, writes, messages, updates, texts, world, warn, repos,
     restart() { harness.service = create(); },
@@ -426,10 +431,10 @@ describe('负责人和收件人', () => {
 });
 
 describe('来源换了表', () => {
-  it('轮询时发现就回到预览，旧预览和旧卡都不能用；旧表的提醒和关联不带过来', async () => {
-    const h = setup(); h.data.items = [h.item('a')]; await h.live(); const direct = h.messages.find(card => card.kind === 'direct')!; await h.store.link(scope, 'queue', 'a', 't1'); h.clear();
+  it('轮询时发现就回到预览，旧预览和旧卡都不能用；旧表的提醒不带过来', async () => {
+    const h = setup(); h.data.items = [h.item('a')]; await h.live(); const direct = h.messages.find(card => card.kind === 'direct')!; h.clear();
     h.data.target = 't2'; await h.tick();
-    expect(h.kinds()).toEqual(['preview']); expect(await h.service.view(scope)).toMatchObject({ state: 'preview' }); expect((await h.store.tracks(scope, 't2')).size + (await h.store.links(scope.appId, 't2')).length).toBe(0);
+    expect(h.kinds()).toEqual(['preview']); expect(await h.service.view(scope)).toMatchObject({ state: 'preview' }); expect((await h.store.tracks(scope, 't2')).size).toBe(0);
     h.messages.push(direct); expect(await h.click(direct, 'done', alice, '1')).toMatchObject({ type: 'warning' }); expect(h.writes).toEqual([]);
     const preview = h.messages[0]!; h.data.target = 't3';
     expect(await h.click(preview, 'start', admin)).toMatchObject({ type: 'warning', content: expect.stringContaining('配置改过') });
@@ -648,7 +653,7 @@ describe('负责人变了的旧卡', () => {
 
 describe('同一件事只新增一次', () => {
   const signal = (h: ReturnType<typeof setup>, title: string) => ({ key: 'queue', title, count: 5, days: 3, lastAt: h.ago(1) });
-  it('同一类问题在两次汇总里标题不同：按记下的关联认出来', async () => {
+  it('同一类问题在两次汇总里标题不同：按来源里记的信号认出来', async () => {
     const h = setup(); h.data.signals = [signal(h, '队列积压')]; await h.live(); const first = h.messages.at(-1)!;
     h.data.signals = [signal(h, '队列积压（华东）'), { ...signal(h, '磁盘满'), key: 'disk', count: 4 }]; await h.week(2); const second = h.messages.at(-1)!; expect(second.id).not.toBe(first.id); expect(second).toMatchObject({ kind: 'group', entries: [{ id: '1', title: '队列积压（华东）' }, {}] });
     await h.click(first, 'claim', bob, '1'); expect((await h.click(second, 'claim', alice, '1')).content).toContain('没有重复新增'); expect(h.writes).toHaveLength(1);
@@ -665,6 +670,14 @@ describe('同一件事只新增一次', () => {
     expect((await h.click(first, 'claim', alice, '1')).content).toContain('那条待办已关闭，没有重复新增'); expect(h.writes).toHaveLength(1);
     h.clear(); await h.week(3); expect(JSON.stringify(h.messages)).not.toContain('reopen');
     h.data.signals = [{ ...signal(h, '积压 30 条'), lastAt: h.ago(0) }]; await h.week(4); expect(h.messages.find(card => card.kind === 'direct')).toMatchObject({ to: { openId: bob }, entries: [{ kind: 'reopen' }] });
+  });
+  it('两张信号表用了同样的分组值：各记一列时互不影响，记在同一列时按同一类处理', async () => {
+    for (const perColumn of [true, false]) {
+      const h = setup(), other = { ...scope, chatId: 'oc_other' }; h.data.perChat = true; h.data.perColumn = perColumn; h.data.signals = [signal(h, '订单接口超时')]; await h.live(); await h.click(h.messages.at(-1)!, 'claim', bob, '1');
+      h.clock.now += day; Object.assign(h.data.items[0]!, { status: 'done', closedAt: h.ago(0), version: 'closed' }); h.clock.now += day; h.data.signals = [{ ...signal(h, '视频转码失败'), lastAt: h.ago(0) }]; h.clear();
+      await h.service.save(other, h.settings, 0); await h.service.idle(); await h.click(h.messages.at(-1)!, 'start', admin); const entries = h.messages.flatMap(card => card.entries);
+      expect(entries).toMatchObject(perColumn ? [{ kind: 'signal', title: '视频转码失败' }] : [{ kind: 'reopen', title: '订单接口超时' }]);
+    }
   });
   it('标题写进来源后会变样：按写进去之后的样子比较', async () => {
     const h = setup(); h.data.storedTitle = title => title.replaceAll('<', '＜'); await h.live(); h.clear(); const title = '补监控 <at user_id=x>';
