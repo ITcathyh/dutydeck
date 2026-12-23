@@ -1,3 +1,4 @@
+import { callbackValueOf } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { TestLarkCoordinator } from './test-fixture.js';
 import { TurnRecoveryDecisions, turnDecisionKey } from './recovery-decision.js';
@@ -66,17 +67,6 @@ const message = (messageId: string, text: string): LarkMessageEvent => ({
   mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }]
 });
 
-const callbackValueOf = (card: any, elementId: string) => {
-  const found: any[] = [];
-  const visit = (node: any) => {
-    if (Array.isArray(node)) return node.forEach(visit);
-    if (!node || typeof node !== 'object') return;
-    if (node.element_id === elementId && node.tag === 'button') found.push(node);
-    Object.values(node).forEach(visit);
-  };
-  visit(buildLarkCard(card));
-  return found[0]?.behaviors?.find((behavior: any) => behavior.type === 'callback')?.value;
-};
 const buttonTexts = (card: any) => [...JSON.stringify(buildLarkCard(card)).matchAll(/"tag":"plain_text","content":"([^"]+)"/g)].map(match => match[1]);
 /** 改版前过程卡上「在原对话继续」「重新执行」「放弃」的回调值（第一条消息第 1 轮）：卡面后来改成只读，之前发出的卡照样能点。 */
 const oldHeldCard = {

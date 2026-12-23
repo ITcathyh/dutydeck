@@ -5,6 +5,7 @@
 // 不会产生任何验证记录。此前这件事在飞书侧一个字都没有。
 //
 // 最容易写错的一点是 stale：代码在验证之后变过的记录必须显示为已过期，绝不能显示成验证通过。
+import { callbackValues } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../../tests/support/wait-for-defaults.js';
@@ -262,15 +263,6 @@ async function harness(options: { verificationCommand?: string; verifications?: 
   return { repos, runtime, config, coordinator, createCoordinator, service, cards, log, getVerifications, runVerification, resultCard };
 }
 
-const callbackValues = (node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
-  if (Array.isArray(node)) node.forEach(item => callbackValues(item, out));
-  else if (node && typeof node === 'object') {
-    const item = node as Record<string, any>;
-    for (const behavior of item.behaviors ?? []) if (behavior?.type === 'callback' && behavior.value) out.push(behavior.value);
-    Object.values(item).forEach(value => { if (value && typeof value === 'object') callbackValues(value, out); });
-  }
-  return out;
-};
 const verificationLine = (card: any) =>
   (card.elements as any[]).find(element => element.element_id === LARK_VERIFICATION_ELEMENT_ID);
 

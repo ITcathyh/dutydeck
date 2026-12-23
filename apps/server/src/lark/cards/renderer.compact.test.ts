@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@dutydeck/shared';
+import { components } from '../../../../../tests/support/lark-card.js';
 import { busyProgressSummary } from './tool-presentation.js';
 import { renderLarkCardElements, renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, renderLarkTrace } from './renderer.js';
 import { buildLarkCard } from './layout.js';
@@ -42,12 +43,6 @@ const multiStageEvents: AgentEvent[] = [
 ];
 
 const compactConfig = { traceLimit: 10, compactTrace: true } as const;
-
-const components = (value: any): any[] => {
-  if (Array.isArray(value)) return value.flatMap(components);
-  if (!value || typeof value !== 'object') return [];
-  return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-};
 
 describe('compactTrace 精简过程卡', () => {
   beforeEach(() => {

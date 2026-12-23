@@ -1,5 +1,6 @@
 // 「查看改动」在飞书里的两头：结果卡上的改动摘要行，和分享链接上提交的行评论变成原话题里的确认卡。
 // 真实 DutydeckRuntime + SQLite + 真实 git 仓库，飞书接口用替身。
+import { findElement } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
@@ -102,15 +103,6 @@ async function harness() {
   }, { timeout: 10_000 });
   return { repos, config, service, cards, prompts, coordinator, confirmations, persisted, result };
 }
-
-const findElement = (node: unknown, id: string): Record<string, any> | undefined => {
-  if (Array.isArray(node)) { for (const item of node) { const found = findElement(item, id); if (found) return found; } return undefined; }
-  if (!node || typeof node !== 'object') return undefined;
-  const record = node as Record<string, any>;
-  if (record.element_id === id) return record;
-  for (const value of Object.values(record)) { const found = findElement(value, id); if (found) return found; }
-  return undefined;
-};
 
 describe('飞书里的「查看改动」', () => {
   it('结果卡在 git 状态行之前加一行改动摘要和查看改动链接；没有改动时不显示', () => {

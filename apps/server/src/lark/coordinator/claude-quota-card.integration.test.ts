@@ -1,3 +1,4 @@
+import { components } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { TestLarkCoordinator } from './test-fixture.js';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -19,11 +20,6 @@ import { buildLarkCard } from '../cards/layout.js';
  * 停旧会话没成时的说明只出现在本轮结果卡，重试后的新一轮不再带它，也不写进入站记录。
  */
 
-const components = (value: any): any[] => {
-  if (Array.isArray(value)) return value.flatMap(components);
-  if (!value || typeof value !== 'object') return [];
-  return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-};
 const hasRetryButton = (input: any) => components(buildLarkCard(input)).some(el => el.tag === 'button' && el.element_id === 'retry');
 const limitError = (text: string) => claudeApiError({ type: 'assistant', uuid: randomUUID(), isApiErrorMessage: true, error: 'rate_limit', apiErrorStatus: 429,
   message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }] } })!.data;

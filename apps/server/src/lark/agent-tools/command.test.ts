@@ -1,3 +1,4 @@
+import { findElement } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { createAutomationIntegration } from '../integration/automation.js';
@@ -114,15 +115,6 @@ async function harness(workflow: Record<string, unknown> = {}, holdFirst = false
   };
   return { release, steers, repos, runtime, participation, config, service, cards, prompts, coordinator, result, turn, repliesTo, sent, current };
 }
-
-const findElement = (node: unknown, id: string): Record<string, any> | undefined => {
-  if (Array.isArray(node)) { for (const item of node) { const found = findElement(item, id); if (found) return found; } return undefined; }
-  if (!node || typeof node !== 'object') return undefined;
-  const record = node as Record<string, any>;
-  if (record.element_id === id) return record;
-  for (const value of Object.values(record)) { const found = findElement(value, id); if (found) return found; }
-  return undefined;
-};
 
 describe('Agent 代发飞书命令', () => {
   it('分出哪些直接执行、哪些先确认、哪些只能由用户做', () => {

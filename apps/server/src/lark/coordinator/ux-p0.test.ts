@@ -1,3 +1,4 @@
+import { callbackValues } from '../../../../../tests/support/lark-card.js';
 import { TestLarkCoordinator } from './test-fixture.js';
 // P0 飞书命令 UX 优化的协调器级端到端回归（S2/S3/S4/S6/S8/P0-1/P0-4/P0-6/P0-7）。
 //
@@ -217,17 +218,6 @@ async function harness(
 }
 
 type H = Awaited<ReturnType<typeof harness>>;
-
-/** 深度收集卡片内所有 callback 按钮的 value。 */
-function callbackValues(node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] {
-  if (Array.isArray(node)) for (const item of node) callbackValues(item, out);
-  else if (node && typeof node === 'object') {
-    const record = node as Record<string, any>;
-    for (const behavior of record.behaviors ?? []) if (behavior?.type === 'callback' && behavior.value) out.push(behavior.value);
-    for (const value of Object.values(record)) if (value && typeof value === 'object') callbackValues(value, out);
-  }
-  return out;
-}
 
 const cardUpdates = (h: H, predicate: (input: any) => boolean) =>
   h.service.update.mock.calls.map(([input]) => input).filter(predicate);

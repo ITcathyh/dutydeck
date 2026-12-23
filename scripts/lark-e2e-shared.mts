@@ -204,3 +204,34 @@ export function installTermination(
     dispose() { clearTimeout(timer); if (hardExitTimer) clearTimeout(hardExitTimer); },
   };
 }
+
+export async function runLarkScenario({ scenario, timeoutMs, artifactDir, runTest, doCleanup, writeResultFile }: {
+  scenario: string;
+  timeoutMs: number;
+  artifactDir: string;
+  runTest(checkAborted: () => void): Promise<void>;
+  doCleanup: ReturnType<typeof createCleanup>;
+  writeResultFile(passed: boolean, error?: Error): Promise<void>;
+}) {
+  const termination = installTermination(scenario, timeoutMs, async error => {
+    const cleanupFailure = await doCleanup(true);
+    await writeResultFile(false, error);
+    return { cleanupFailed: Boolean(cleanupFailure) };
+  });
+
+  try {
+    await runTest(termination.checkAborted);
+    termination.checkAborted();
+    const cleanupFailure = await doCleanup(false);
+    if (cleanupFailure) throw new Error(`Cleanup failed after run: ${cleanupFailure.message}`);
+    termination.dispose();
+    await writeResultFile(true);
+    console.log(`RESULT ${resolve(artifactDir, 'result.json')}`);
+  } catch (error: any) {
+    const finalError = termination.error ?? error;
+    console.error(`${scenario} failure:`, finalError);
+    await doCleanup(true);
+    await writeResultFile(false, finalError);
+    process.exit(1);
+  }
+}

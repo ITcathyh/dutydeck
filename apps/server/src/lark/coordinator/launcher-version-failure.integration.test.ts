@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initGitWorkspace } from '../../../../../tests/support/git-workspace.js';
+import { components } from '../../../../../tests/support/lark-card.js';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import type { AgentConfig, DriverContext, DriverFactory } from '@dutydeck/shared';
@@ -24,11 +25,6 @@ import { buildLarkCard } from '../cards/layout.js';
 
 const LAUNCHER_ERROR = 'ACP_LAUNCHER_VERSION_CHANGED: 旧会话启动器版本变化，无法自动核验；原会话记录已保留，发 /new 开新会话后重试。';
 
-const components = (value: any): any[] => {
-  if (Array.isArray(value)) return value.flatMap(components);
-  if (!value || typeof value !== 'object') return [];
-  return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-};
 const hasRetryButton = (input: any) => components(buildLarkCard(input)).some(el => el.tag === 'button' && el.element_id === 'retry');
 
 /** 受控 ACP driver：在提交前的 prepareTurn 抛出调用方指定的错误。 */

@@ -1,3 +1,4 @@
+import { findElement } from '../../../../../tests/support/lark-card.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 // 结果卡续问行的端到端回归：真实 DutydeckRuntime + SQLite，飞书接口用替身。
 //
@@ -111,17 +112,6 @@ async function harness(options: { fail?: boolean; automation?: boolean; config?:
   return { repos, runtime, config, service, cards, prompts, automation, log, persisted, result, run, card, click, restart, get coordinator() { return coordinator; } };
 }
 
-const findElement = (node: unknown, id: string): Record<string, any> | undefined => {
-  if (Array.isArray(node)) {
-    for (const item of node) { const found = findElement(item, id); if (found) return found; }
-    return undefined;
-  }
-  if (!node || typeof node !== 'object') return undefined;
-  const record = node as Record<string, any>;
-  if (record.element_id === id) return record;
-  for (const value of Object.values(record)) { const found = findElement(value, id); if (found) return found; }
-  return undefined;
-};
 const buttonsOf = (node: unknown, out: Record<string, any>[] = []): Record<string, any>[] => {
   if (Array.isArray(node)) node.forEach(item => buttonsOf(item, out));
   else if (node && typeof node === 'object') {

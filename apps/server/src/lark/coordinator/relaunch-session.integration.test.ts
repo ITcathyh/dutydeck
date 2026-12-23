@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initGitWorkspace } from '../../../../../tests/support/git-workspace.js';
+import { callbackValueOf } from '../../../../../tests/support/lark-card.js';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { PtyCliDriver } from '@dutydeck/pty-driver';
@@ -65,17 +66,6 @@ const message = (messageId: string, text: string, { sender = 'ou_alice', thread 
   mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }]
 });
 
-const callbackValueOf = (card: any, elementId: string) => {
-  const found: any[] = [];
-  const visit = (node: any) => {
-    if (Array.isArray(node)) return node.forEach(visit);
-    if (!node || typeof node !== 'object') return;
-    if (node.element_id === elementId && node.tag === 'button') found.push(node);
-    Object.values(node).forEach(visit);
-  };
-  visit(buildLarkCard(card));
-  return found[0]?.behaviors?.find((behavior: any) => behavior.type === 'callback')?.value;
-};
 const callbackButtonCount = (card: any) => (JSON.stringify(buildLarkCard(card)).match(/"type":"callback"/g) ?? []).length;
 
 /** web: 配置 Web 地址并要求登录，页脚「查看详情」渲染成登录回调按钮。 */

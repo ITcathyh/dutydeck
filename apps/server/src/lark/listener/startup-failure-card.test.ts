@@ -1,3 +1,4 @@
+import { components } from '../../../../../tests/support/lark-card.js';
 import { createTestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../../tests/support/wait-for-defaults.js';
@@ -9,12 +10,6 @@ import { RuntimeError, type Session } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { buildLarkCard } from '../cards/layout.js';
 import type { LarkMessageEvent } from './listener.js';
-
-const components = (value: any): any[] => {
-  if (Array.isArray(value)) return value.flatMap(components);
-  if (!value || typeof value !== 'object') return [];
-  return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-};
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

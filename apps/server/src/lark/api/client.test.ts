@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { components } from '../../../../../tests/support/lark-card.js';
 import { boundLarkCardElements, buildLarkCard, larkCardSafeLimits, larkCardSnapshotLimits } from '../cards/layout.js';
 import { createLarkCardService, larkIdentityPermissionHelp, LarkServiceError } from './client.js';
 import { larkCardStates } from './types.js';
@@ -139,11 +140,6 @@ describe('Lark card service', () => {
     expect(JSON.stringify(bounded)).toContain('dutydeck_snapshot_omission');
     expect(bounded.length).toBeLessThan(elements.length);
   });
-  const components = (value: any): any[] => {
-    if (Array.isArray(value)) return value.flatMap(components);
-    if (!value || typeof value !== 'object') return [];
-    return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-  };
   const byId = (card: any, elementId: string) => components(card).find(element => element.element_id === elementId);
   it.each([undefined, 'process', 'result'] as const)('keeps a bottom-left project badge on %s cards in every state', cardKind => {
     for (const state of larkCardStates) {

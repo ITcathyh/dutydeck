@@ -20,7 +20,7 @@ import {
   ArtifactLogger,
   captureBrowserArtifacts,
   createCleanup,
-  installTermination,
+  runLarkScenario,
 } from './lark-e2e-shared.mts';
 
 const startTime = Date.now();
@@ -52,14 +52,6 @@ const doCleanup = createCleanup(async (isFailure, step) => {
   await step('rm(directory)', () => directory && rm(directory, { recursive: true, force: true }), 5_000);
 }, logger);
 
-const termination = installTermination(scenarioName, 180_000, async err => {
-  const cleanupFailure = await doCleanup(true);
-  await writeResultFile(false, err);
-  return { cleanupFailed: Boolean(cleanupFailure) };
-});
-
-const checkAborted = () => termination.checkAborted();
-
 async function writeResultFile(passedFlag: boolean, err?: Error) {
   const resultPayload = {
     scenario: scenarioName,
@@ -78,7 +70,7 @@ async function writeResultFile(passedFlag: boolean, err?: Error) {
   await writeFile(resolve(artifactDir, 'result.json'), JSON.stringify(resultPayload, null, 2) + '\n', 'utf8').catch(() => {});
 }
 
-async function runTest() {
+async function runTest(checkAborted: () => void) {
   directory = await mkdtemp(join(tmpdir(), 'dutydeck-create-bot-e2e-'));
   const workspacesRoot = join(directory, 'workspaces-root');
   await mkdir(workspacesRoot, { recursive: true });
@@ -283,20 +275,4 @@ async function runTest() {
   };
 }
 
-try {
-  await runTest();
-  termination.checkAborted();
-  const cleanupFailure = await doCleanup(false);
-  if (cleanupFailure) {
-    throw new Error(`Cleanup failed after run: ${cleanupFailure.message}`);
-  }
-  termination.dispose();
-  await writeResultFile(true);
-  console.log(`RESULT ${resolve(artifactDir, 'result.json')}`);
-} catch (error: any) {
-  const finalError = termination.error ?? error;
-  console.error(`${scenarioName} failure:`, finalError);
-  await doCleanup(true);
-  await writeResultFile(false, finalError);
-  process.exit(1);
-}
+await runLarkScenario({ scenario: scenarioName, timeoutMs: 180_000, artifactDir, runTest, doCleanup, writeResultFile });

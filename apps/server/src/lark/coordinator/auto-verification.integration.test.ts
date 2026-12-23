@@ -9,6 +9,7 @@
 // 7) 待收尾记录每个机器人一行，任务的验证收尾后移除，不随任务数增长；
 // 8) 旧结果卡的记忆删除回调触发重绘后：验证状态行与「运行验证」按钮仍按当前记录显示。
 // 9) 管理群里自动验证带上发起人身份、手动「运行验证」带上点击人身份，都过得了执行授权。
+import { callbackValues } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { deliverableStatuses, externalGroup, externalGroups } from './colleague-input.test-helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -179,16 +180,6 @@ async function harness(options: { adhdMode?: boolean; verificationCommand?: stri
     get memoryStore() { return current.memoryStore; }
   };
 }
-
-const callbackValues = (node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
-  if (Array.isArray(node)) node.forEach(item => callbackValues(item, out));
-  else if (node && typeof node === 'object') {
-    const item = node as Record<string, any>;
-    for (const behavior of item.behaviors ?? []) if (behavior?.type === 'callback' && behavior.value) out.push(behavior.value);
-    Object.values(item).forEach(value => { if (value && typeof value === 'object') callbackValues(value, out); });
-  }
-  return out;
-};
 
 describe('改了代码就自动验证', () => {
   it('本轮改了代码：轮次结束后自动执行验证命令，结果卡标题栏写运行完成，验证状态单独一行', async () => {

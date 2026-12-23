@@ -1,3 +1,4 @@
+import { callbackValues } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 import type { ReplyPolish } from './reply-polish.js';
@@ -147,16 +148,6 @@ async function harness(options: { polish?: ReplyPolish; verificationCommand?: st
     release, mapping, session, capabilities, tools, token, active, turn, sendFinal, authorize };
 
 }
-
-const callbackValues = (node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
-  if (Array.isArray(node)) node.forEach(item => callbackValues(item, out));
-  else if (node && typeof node === 'object') {
-    const item = node as Record<string, any>;
-    for (const behavior of item.behaviors ?? []) if (behavior?.type === 'callback' && behavior.value) out.push(behavior.value);
-    Object.values(item).forEach(value => { if (value && typeof value === 'object') callbackValues(value, out); });
-  }
-  return out;
-};
 
 const resultSends = (h: Awaited<ReturnType<typeof harness>>) => [...h.service.send.mock.calls, ...h.service.reply.mock.calls].map(([input]) => input).filter(input => input.cardKind === 'result');
 

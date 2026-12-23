@@ -14,7 +14,7 @@ import { readLarkConfig, saveLarkConfig } from '../apps/server/src/bots/config.j
 import { type LarkMessageEvent, type PersistedLarkCardTask } from '../apps/server/src/lark/listener/listener.js';
 import { LarkMessageCoordinator } from '../apps/server/src/lark/coordinator/coordinator.js';
 import { buildLarkCard } from '../apps/server/src/lark/cards/layout.js';
-import { ArtifactLogger, captureBrowserArtifacts, createCleanup, getGitMetadata, installTermination, resolveArtifactDir } from './lark-e2e-shared.mts';
+import { ArtifactLogger, captureBrowserArtifacts, createCleanup, getGitMetadata, resolveArtifactDir, runLarkScenario } from './lark-e2e-shared.mts';
 
 const scenario = 'e2e-lark-detail-login';
 const startTime = Date.now();
@@ -52,13 +52,7 @@ async function writeResultFile(passedFlag: boolean, err?: Error) {
   }, null, 2) + '\n', 'utf8').catch(() => {});
 }
 
-const termination = installTermination(scenario, 150_000, async err => {
-  const cleanupFailure = await doCleanup(true);
-  await writeResultFile(false, err);
-  return { cleanupFailed: Boolean(cleanupFailure) };
-});
-
-async function runTest() {
+async function runTest(checkAborted: () => void) {
   directory = await mkdtemp(join(tmpdir(), 'dutydeck-detail-login-e2e-'));
   const workspace = join(directory, 'project');
   await mkdir(workspace, { recursive: true });
@@ -124,7 +118,7 @@ async function runTest() {
   const deadline = Date.now() + 30_000;
   let mapping: { sessionId: string; extra: PersistedLarkCardTask } | undefined;
   while (Date.now() < deadline) {
-    termination.checkAborted();
+    checkAborted();
     const [row] = await repos.channelMappings.list('lark-card:cli_detail');
     const extra = row?.extra ? JSON.parse(row.extra) as PersistedLarkCardTask : undefined;
     if (row && extra?.final_delivery_state === 'delivered') { mapping = { sessionId: row.sessionId, extra }; break; }
@@ -192,18 +186,4 @@ async function runTest() {
   assert.equal(failures.length, 0, `unexpected warnings: ${JSON.stringify(failures)}`);
 }
 
-try {
-  await runTest();
-  termination.checkAborted();
-  const cleanupFailure = await doCleanup(false);
-  if (cleanupFailure) throw new Error(`Cleanup failed after run: ${cleanupFailure.message}`);
-  termination.dispose();
-  await writeResultFile(true);
-  console.log(`RESULT ${resolve(artifactDir, 'result.json')}`);
-} catch (error: any) {
-  const finalError = termination.error ?? error;
-  console.error(`${scenario} failure:`, finalError);
-  await doCleanup(true);
-  await writeResultFile(false, finalError);
-  process.exit(1);
-}
+await runLarkScenario({ scenario, timeoutMs: 150_000, artifactDir, runTest, doCleanup, writeResultFile });

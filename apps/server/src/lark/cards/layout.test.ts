@@ -7,6 +7,7 @@ import {
   renderLarkRecordExport,
   renderLarkResultElements
 } from './renderer.js';
+import { components } from '../../../../../tests/support/lark-card.js';
 import { boundLarkCardElements, buildLarkCard, larkCardFinalOutputText, larkCardSnapshotLimits, larkCardSafeLimits, splitLongResult } from './layout.js';
 
 const t = (seconds: number) => new Date(1725753600000 + seconds * 1000).toISOString();
@@ -21,12 +22,6 @@ const makeEvent = (sequence: number, type: AgentEvent['type'], data: any, timest
 });
 
 const config = { traceLimit: 20, hideTraceOnComplete: true };
-
-const components = (value: any): any[] => {
-  if (Array.isArray(value)) return value.flatMap(components);
-  if (!value || typeof value !== 'object') return [];
-  return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-};
 
 const byId = (card: any, elementId: string) => components(card).find(el => el.element_id === elementId);
 

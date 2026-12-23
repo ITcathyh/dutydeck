@@ -9,24 +9,13 @@ import {
   captureBrowserArtifacts,
   closeToasts,
   createCleanup,
-  installTermination,
+  runLarkScenario,
 } from './lark-e2e-shared.mts';
 
 const apiOnly = process.argv.includes('--api-only');
 const startTime = Date.now();
 const results: string[] = [];
 const passed = (message: string) => { results.push(message); console.log(`PASS ${message}`); };
-
-const waitFor = async (label: string, predicate: () => Promise<unknown>, timeout = 30_000) => {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    checkAborted();
-    const value = await predicate();
-    if (value) return value;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  throw new Error(`Timed out: ${label}`);
-};
 
 const groupPath = (app: string, chat: string) => `/api/lark/bots/${app}/groups/${chat}`;
 
@@ -41,14 +30,6 @@ const doCleanup = createCleanup(async (isFailure, step) => {
   await step('browser.close', () => browser?.close(), 5_000);
   await step('harness.close', () => harness?.close());
 }, logger);
-
-const termination = installTermination('e2e-lark-management', 180_000, async err => {
-  const cleanupFailure = await doCleanup(true);
-  await writeResultFile(false, err);
-  return { cleanupFailed: Boolean(cleanupFailure) };
-});
-
-const checkAborted = () => termination.checkAborted();
 
 const transportState = createSyntheticTransportState();
 let harness: Awaited<ReturnType<typeof createLarkManagementHarness>> | undefined;
@@ -78,7 +59,18 @@ async function writeResultFile(passedFlag: boolean, err?: Error) {
   await writeFile(resolve(artifactDir, 'result.json'), JSON.stringify(resultPayload, null, 2) + '\n', 'utf8').catch(() => {});
 }
 
-async function runTest() {
+async function runTest(checkAborted: () => void) {
+  const waitFor = async (label: string, predicate: () => Promise<unknown>, timeout = 30_000) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      checkAborted();
+      const value = await predicate();
+      if (value) return value;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error(`Timed out: ${label}`);
+  };
+
   harness = await createLarkManagementHarness(apiOnly ? undefined : resolve('apps/web/dist'), undefined, transportState);
   checkAborted();
 
@@ -443,20 +435,4 @@ async function runTest() {
   observedProcesses = (await harness.observations().catch(() => [])).map(({ agent, pid, cwd, model, turn }) => ({ agent, pid, cwd, model, turn }));
 }
 
-try {
-  await runTest();
-  termination.checkAborted();
-  const cleanupFailure = await doCleanup(false);
-  if (cleanupFailure) {
-    throw new Error(`Cleanup failed after run: ${cleanupFailure.message}`);
-  }
-  termination.dispose();
-  await writeResultFile(true);
-  console.log(`RESULT ${resolve(artifactDir, 'result.json')}`);
-} catch (error: any) {
-  const finalError = termination.error ?? error;
-  console.error('e2e-lark-management failure:', finalError);
-  await doCleanup(true);
-  await writeResultFile(false, finalError);
-  process.exit(1);
-}
+await runLarkScenario({ scenario: 'e2e-lark-management', timeoutMs: 180_000, artifactDir, runTest, doCleanup, writeResultFile });

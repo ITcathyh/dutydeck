@@ -1,3 +1,4 @@
+import { callbackValueOf } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -60,17 +61,6 @@ const message = (messageId: string, text: string): LarkMessageEvent => ({
   mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }]
 });
 
-const callbackValueOf = (card: any, elementId: string) => {
-  const found: any[] = [];
-  const visit = (node: any) => {
-    if (Array.isArray(node)) return node.forEach(visit);
-    if (!node || typeof node !== 'object') return;
-    if (node.element_id === elementId && node.tag === 'button') found.push(node);
-    Object.values(node).forEach(visit);
-  };
-  visit(buildLarkCard(card));
-  return found[0]?.behaviors?.find((behavior: any) => behavior.type === 'callback')?.value;
-};
 const callbackButtonCount = (card: any) => (JSON.stringify(buildLarkCard(card)).match(/"type":"callback"/g) ?? []).length;
 /** 已发出提醒卡时过程卡只读、指向提醒卡，按钮只在提醒卡上。 */
 const expectPointsToNotice = (card: any, notice: any) => {

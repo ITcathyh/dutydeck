@@ -2,6 +2,7 @@
 //
 // 协调器部分用真实 DutydeckRuntime + SQLite 卡片账本，飞书 service 为内存 mock，不触网、不发真实消息。
 import '../../../../../tests/support/wait-for-defaults.js';
+import { components } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -30,11 +31,6 @@ import { buildLarkCard } from './layout.js';
 import { LarkServiceError } from '../api/client.js';
 import { setLarkSessionShareSigner } from './detail-link.js';
 
-const components = (value: any): any[] => {
-  if (Array.isArray(value)) return value.flatMap(components);
-  if (!value || typeof value !== 'object') return [];
-  return [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)];
-};
 const detailButtons = (card: unknown) => components(card).filter(element => element.tag === 'button' && element.element_id === 'detail');
 const callbackValue = (button: any) => button.behaviors.find((behavior: any) => behavior.type === 'callback').value;
 const openUrls = (card: unknown) => components(card).flatMap(element => (element.behaviors ?? [])

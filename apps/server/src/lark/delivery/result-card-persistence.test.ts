@@ -1,3 +1,4 @@
+import { callbackValues } from '../../../../../tests/support/lark-card.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 // 结果卡持久化与验收刷新的两条回归。
 //
@@ -117,16 +118,6 @@ async function harness(options: { verificationCommand?: string; verifications?: 
   }, { timeout: 10_000 });
   return { repos, runtime, config, coordinator, createCoordinator, service, cards, log, channel, persisted, patchPersisted, resultCard, runVerification };
 }
-
-const callbackValues = (node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
-  if (Array.isArray(node)) node.forEach(item => callbackValues(item, out));
-  else if (node && typeof node === 'object') {
-    const item = node as Record<string, any>;
-    for (const behavior of item.behaviors ?? []) if (behavior?.type === 'callback' && behavior.value) out.push(behavior.value);
-    Object.values(item).forEach(value => { if (value && typeof value === 'object') callbackValues(value, out); });
-  }
-  return out;
-};
 
 /** 线上遗留的验收记录：现版本不再新建，但已经发出去的卡片必须继续可验收。 */
 async function seedResultInteraction(h: Awaited<ReturnType<typeof harness>>) {

@@ -1,3 +1,4 @@
+import { components } from '../../../../../tests/support/lark-card.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { TestLarkCoordinator } from './test-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,8 +33,6 @@ const claudeError = (text: string, error = 'rate_limit') => claudeApiError({ typ
 const crashed = 'server exploded';
 const failure = (reply: string) => reply === crashed ? { message: crashed } : reply.startsWith('billing') ? claudeError(reply, 'billing_error') : claudeError(reply);
 
-const components = (value: any): any[] => Array.isArray(value) ? value.flatMap(components)
-  : value && typeof value === 'object' ? [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)] : [];
 const buttons = (input: any) => components(buildLarkCard(input)).filter(el => el.tag === 'button').map(el => el.element_id as string);
 const shown = (input: any) => JSON.stringify(buildLarkCard(input));
 
