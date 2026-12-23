@@ -82,6 +82,30 @@ describe('session-fixed prompt segments', () => {
     }
   });
 
+  it('separates what the user asked from host text and from material written by others', async () => {
+    const parts: PromptPart[] = [
+      { kind: 'dynamic_context', trustScope: 'host', content: '机器人身份' },
+      { kind: 'reference', trustScope: 'reference:lark:oc_1', content: '群里的话', prefix: '\n\n' },
+      { kind: 'user_request', trustScope: 'user_request', content: '/compact 是什么意思', prefix: '\n\n[用户请求]\n', suffix: '\n\n参考材料\n' },
+      { kind: 'reference', trustScope: 'untrusted:scenario:pack', content: '引用正文' }
+    ];
+    const agentPrompt = parts.map(part => `${part.prefix ?? ''}${part.content}${part.suffix ?? ''}`).join('');
+    const result = await createSessionPrompt(sources)(session, agentPrompt, { agentPrompt, promptParts: parts }, active);
+    if (typeof result === 'string') throw new Error('expected an assembled prompt');
+    expect(result.segments!.map(segment => segment.text).join('')).toBe(result.prompt);
+    expect(result.segments!.filter(segment => segment.role === 'request').map(segment => segment.text)).toEqual(['/compact 是什么意思']);
+    const data = result.segments!.filter(segment => segment.role === 'data').map(segment => segment.text);
+    expect(data).toEqual(expect.arrayContaining(['\n\n群里的话', '引用正文']));
+    expect(data).not.toContain('机器人身份');
+  });
+
+  it('treats a handed-over work step as the request', async () => {
+    const parts: PromptPart[] = [{ kind: 'collaboration_artifact', trustScope: 'host:work_handoff', content: '完成第二步' }];
+    const result = await createSessionPrompt(sources)(session, '完成第二步', { agentPrompt: '完成第二步', promptParts: parts }, active);
+    if (typeof result === 'string') throw new Error('expected an assembled prompt');
+    expect(result.segments!.filter(segment => segment.role === 'request').map(segment => segment.text)).toEqual(['完成第二步']);
+  });
+
   it('does not slice a prompt whose repeated material was replaced by references', async () => {
     const body = '共享资料正文'.repeat(20);
     const reference = (index: number): PromptPart => ({ kind: 'reference', sourceId: 'doc:1', version: '1', trustScope: 'reference:doc', complete: true, content: body, ...(index ? { prefix: '\n\n' } : {}) });

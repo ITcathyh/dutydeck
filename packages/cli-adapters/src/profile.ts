@@ -24,14 +24,25 @@ type Lookup = { resolve(context: SessionIdLookupContext): string | undefined };
 /** 进程启动时作为系统提示交付的固定块，只记摘要和字符数。 */
 export type LaunchSystemPrompt = ReadonlyArray<{ kind: string; digest: string; chars: number }>;
 
+/** 已写好、等 CLI 提交对应正文时取走的附带材料。 */
+export interface StagedPromptContext {
+  /** 每一段都还在；最后一次 Enter 前核对。 */
+  intact(): boolean;
+  /** 删掉还没取走的部分。 */
+  release(): void;
+}
+
 export interface TerminalLaunchSettings {
   args(userArgs: string[], generated: string[], cwd: string, env: Record<string, string>): string[];
   /** 把系统提示写进会话私有目录（0600），返回文件路径；会话清理时一并删除。 */
   writeSystemPrompt(content: string): string;
   recordLaunch(args: string[], cwd: string, failureBlock: boolean, systemPrompt?: LaunchSystemPrompt): void;
-  launchGuardWiring(): Readonly<{ planGuard: boolean; secretGuard: boolean; failureBlock: boolean; systemPrompt?: LaunchSystemPrompt }> | undefined;
+  launchGuardWiring(): Readonly<{ planGuard: boolean; secretGuard: boolean; failureBlock: boolean; systemPrompt?: LaunchSystemPrompt; promptContext?: string }> | undefined;
   setPlanGuard(active: boolean): void;
   planGuardCommand(): string;
+  promptContextCommands(): { ready: string; submit: string[] };
+  promptContextState(): 'unwired' | 'wired' | 'ready';
+  stagePromptContext(prompt: string, parts: readonly string[], ttlMs?: number): StagedPromptContext | undefined;
   cleanup(): void;
 }
 

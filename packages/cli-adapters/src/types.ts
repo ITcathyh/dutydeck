@@ -33,6 +33,11 @@ export interface AdapterSessionContext {
    * 没有 active 元数据时直接放行；先出计划的第一阶段驱动写入元数据和脚本，写操作就被拦下。
    */
   planGuardCommand?: string;
+  /**
+   * 附带材料的 hook 命令（只有 Claude 家族终端由驱动给出）：ready 挂 SessionStart，submit 每条各挂一个 UserPromptSubmit。
+   * 适配器确认本机 CLI 能在 hook 失败时拦下消息才挂；没挂上时驱动照旧键入全部内容。
+   */
+  promptContextCommands?: { ready: string; submit: string[] };
 }
 
 /** 后端写接口的最小表面（PtyBackend/TmuxBackend 都满足） */
@@ -53,6 +58,8 @@ export interface PtyLike {
   submitInput?(): void | boolean | Promise<void | boolean>;
   /** 后端最近一次输出屏幕数据的时间（Date.now() 毫秒）。写入用户消息前据此等屏幕静止、写入后确认回显。 */
   lastOutputAt?(): number;
+  /** 写入器报告花在核对输入框上的时间（毫秒），只用于日志。 */
+  noteCheck?(ms: number): void;
   /** 同一 CLI 进程的各次写入共用的身份。driver 每次提交都新建 PtyLike 包装，适配器按进程记状态（如首写）时用它，不要用包装对象本身。 */
   readonly processKey?: object;
 }
@@ -89,6 +96,11 @@ export interface CliAdapter {
   buildArgs(ctx: AdapterSessionContext): string[];
   /** 把 prompt 写进后端（paste+Enter / 分块 stdin / runner 帧，因 CLI 而异） */
   writeInput(backend: PtyLike, prompt: string): void | Promise<void>;
+  /**
+   * 清空停在输入框里、只含 prompt 自己内容的草稿。只有核实过是自己的、并看到输入框已空才返回 true；
+   * 只在最后一次提交按键确定没发出，或 CLI 确认消息没有执行时调用。busy 判断画面是否在执行。
+   */
+  discardDraft?(backend: PtyLike, prompt: string, busy: (screen: string) => boolean): Promise<boolean>;
   /** 首轮输入前处理 CLI 自己的、可安全识别的启动交互。 */
   prepareInput?(backend: PtyLike, ctx: AdapterSessionContext): void | Promise<void>;
   /**

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DriverRecoveryError, PromptNotWrittenError } from '@dutydeck/shared';
-import { chunkTextByUtf8Bytes, ownedClaudeComposer, ownedClaudeComposerWithWrap, writeClaudeFamilyInput } from './claude-family.js';
+import { chunkTextByUtf8Bytes, discardClaudeDraft, ownedClaudeComposer, ownedClaudeComposerWithWrap, ownsClaudeDraft, writeClaudeFamilyInput } from './claude-family.js';
 import { createCodexAdapter } from './codex.js';
 import { INPUT_ECHO_SETTLE_MS, INPUT_ECHO_TIMEOUT_MS, INPUT_QUIET_MS, INPUT_QUIET_TIMEOUT_MS } from './input-settle.js';
 import type { PtyLike } from '../types.js';
@@ -881,5 +881,105 @@ describe('Claude composer ownership around the first terminal write', () => {
     };
     await finish(writeClaudeFamilyInput(backend, 'first\n\nsecond'));
     expect(backend.writes).toEqual(['first', '\\', 'Enter', '\\', 'Enter', 'second', 'Enter']);
+  });
+
+  // Seen below the mode footer of 2.1.357; the first one used to stop every message half-typed.
+  const trailingNotices = [
+    "You've used 88% of your weekly limit · resets 8am (Asia/Singapore)",
+    "tmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking",
+  ];
+  const cursorBackend = (below: string) => {
+    const backend = new ComposerBackend();
+    let draft = '';
+    backend.onWrite = data => { draft = data === 'Enter' ? '' : draft + data; };
+    backend.readScreen = (onCursor?: (row: number) => void) => { onCursor?.(1); return box(draft, ['[model] │ workspace', 'Context 0%']).replace('? for shortcuts', '⏵⏵ bypass permissions on (shift+tab to cycle)') + `\n${below}`; };
+    return backend;
+  };
+  it.each(trailingNotices)('keeps typing when a notice appears below the mode footer: %s', async notice => {
+    const backend = cursorBackend(notice);
+    await finish(writeClaudeFamilyInput(backend, 'first'));
+    expect(backend.writes).toEqual(['first', 'Enter']);
+  });
+  it.each(['Removed 1 invisible character · review and press Enter to send', 'Continue? (y/N)', '❯ 1. Yes', '/clear    Clear conversation'])(
+    'does not mistake a question below the mode footer for a notice: %s', async line => {
+      const backend = cursorBackend(line);
+      const outcome = writeClaudeFamilyInput(backend, 'first').catch(error => error);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await outcome).toBeInstanceOf(PromptNotWrittenError);
+      expect(backend.writes).toEqual([]);
+    });
+
+  it('counts the time spent checking the composer towards the pause between writes', async () => {
+    const backend = new ComposerBackend();
+    const at: number[] = [];
+    let draft = '', checked = 0;
+    backend.onWrite = data => { at.push(Date.now()); draft += data; };
+    backend.readScreen = (async () => { await new Promise(resolve => setTimeout(resolve, 25)); return box(draft); }) as never;
+    Object.assign(backend, { noteCheck: (ms: number) => { checked += ms; } });
+    await finish(writeClaudeFamilyInput(backend, 'warm up'));
+    draft = ''; at.length = 0; checked = 0;
+    await finish(writeClaudeFamilyInput(backend, 'x'.repeat(96 * 3)));
+    expect(at.slice(1, 3).map((time, index) => time - at[index]!)).toEqual([30, 30]);
+    expect(checked).toBe(4 * 25);
+  });
+
+  it('waits for Claude to finish redrawing an enlarged screen before calling the composer occupied', async () => {
+    const backend = new ComposerBackend('──────────\n──────────\n❯');
+    Object.assign(backend, { beginExpandedInput: async () => async () => {} });
+    let draft = '';
+    backend.onWrite = data => { draft += data; backend.screen = box(draft); };
+    setTimeout(() => { backend.screen = box(); }, 900);
+    await finish(writeClaudeFamilyInput(backend, 'first'));
+    expect(backend.writes).toEqual(['first', 'Enter']);
+  });
+
+  describe('clearing its own draft', () => {
+    const prompt = '[用户请求]\n看一下 @docs/a.md\n\tif (a\\b) 结束';
+    const idle = () => false;
+    const cleared = (backend: ComposerBackend, after: string) => { backend.onWrite = data => { if (data === 'C-c') backend.screen = after; }; };
+
+    it.each([
+      ['a prefix', '[用户请求]\n  看一下 @doc', true],
+      ['a draft whose tab and backslash Claude swallowed', '[用户请求]\n  看一下 @docs/a.md\n  if (ab) 结束', true],
+      ['a draft with characters missing', '[用户请求]\n  看一下 @docs/a.md\n  if (a 结束', true],
+      ['a draft someone added to', '[用户请求]\n  看一下 @docs/a.md 等等', false],
+      ['only the tail, because the head was already submitted', '  if (a\\b) 结束', false],
+      ['a paste summary', '[Pasted text #1 +3 lines]', false],
+      ['nothing', '', false],
+    ])('recognises %s', (_name, draft, owned) => {
+      expect(ownsClaudeDraft(box(draft), prompt)).toBe(owned);
+      // A completion list can replace everything below the box.
+      expect(ownsClaudeDraft(box(draft).replace('? for shortcuts', '+ docs/a.md\n+ docs/b.md'), prompt)).toBe(owned);
+    });
+
+    it('presses Ctrl-C once and waits until the exit hint is gone', async () => {
+      const backend = new ComposerBackend(box('[用户请求]'));
+      cleared(backend, box().replace('? for shortcuts', 'ctrl+c again to exit'));
+      setTimeout(() => { backend.screen = box(); }, 1_200);
+      const done = discardClaudeDraft(backend, prompt, idle);
+      const start = Date.now();
+      let finishedAt = 0;
+      void done.then(() => { finishedAt = Date.now(); });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await done).toBe(true);
+      expect(finishedAt - start).toBeGreaterThanOrEqual(1_200);
+      expect(backend.writes).toEqual(['C-c']);
+    });
+
+    it('leaves the terminal alone when Claude is busy or the draft is not ours', async () => {
+      const busy = new ComposerBackend(box('[用户请求]'));
+      expect(await discardClaudeDraft(busy, prompt, () => true)).toBe(false);
+      const human = new ComposerBackend(box('手写的草稿'));
+      expect(await discardClaudeDraft(human, prompt, idle)).toBe(false);
+      expect([...busy.writes, ...human.writes]).toEqual([]);
+    });
+
+    it('reports failure without pressing again when the composer does not empty', async () => {
+      const backend = new ComposerBackend(box('[用户请求]'));
+      const done = discardClaudeDraft(backend, prompt, idle);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await done).toBe(false);
+      expect(backend.writes).toEqual(['C-c']);
+    });
   });
 });
