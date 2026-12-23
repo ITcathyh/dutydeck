@@ -102,6 +102,7 @@ async function restoreMissingRetryOutput(input: Parameters<typeof performLarkCar
   const { runtime_task_id: taskId, retry_attempt_id: attemptId, final_elements: previous, final_card_input: card, final_message_id: messageId } = saved;
   if (!taskId || !attemptId || !messageId || saved.app_id !== config.appId || card?.cardKind !== 'result'
     || card.taskId !== externalId || card.sessionId !== sessionId || saved.final_attachment_message_id
+    || saved.retry_output_withheld === attemptId
     || !previous?.some(item => item.element_id === 'result_missing') || previous.some(item => item.element_id === 'final_output')) return;
   const current = async () => {
     const task = await readLarkRuntimeTask(runtime, sessionId, taskId);
@@ -113,24 +114,35 @@ async function restoreMissingRetryOutput(input: Parameters<typeof performLarkCar
   const output = renderLarkResultElements(events, { state: 'completed', chatType: saved.chat_type }).find(item => item.element_id === 'final_output');
   if (!output || !await current()) return;
   const elements = previous.map(item => item.element_id === 'result_missing' ? output : item);
+  const save = async (patch: Partial<PersistedLarkCardTask>) => {
+    const extra = JSON.stringify({ ...saved, ...patch });
+    if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, extra)) throw new LarkServiceError('LARK_WRITE_OBSOLETE', '重跑结果卡的记录已更新。', 409);
+    mapping.extra = extra;
+    Object.assign(saved, patch);
+  };
   const beforeSend = async () => {
     const latest = await cardMappings.get(mapping.channel, externalId);
     if (!latest || latest.extra !== mapping.extra || latest.sessionId !== sessionId || !await current()
       || input.skipTask?.(externalId, sessionId, saved.turn ?? 0)) {
       throw new LarkServiceError('LARK_WRITE_OBSOLETE', '重跑结果已不属于这张卡。', 409);
     }
+    if (await input.externalDenied?.(saved)) throw externalResultWithheld();
   };
   try {
+    if (await input.externalDenied?.(saved)) throw externalResultWithheld();
     await input.service.update({ ...card, state: 'completed', messageId, beforeSend, elements });
   } catch (error) {
+    // 群不许响应：正文不进群，记下这次重跑已处理。之后放行也不补，与普通结果一致。
+    if (isExternalResultWithheld(error)) {
+      await save({ retry_output_withheld: attemptId });
+      input.log.info({ messageId, sessionId, externalId }, '群现在是外部群，重跑结果没有补到群里的卡上');
+      return;
+    }
     if (!isLarkMessageUnupdatable(error) && !deterministicDeliveryFailure(error)) throw error;
     input.log.warn({ error, messageId }, '重跑结果卡无法原地补齐，保留原卡');
     return;
   }
-  const extra = JSON.stringify({ ...saved, final_elements: elements });
-  if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, extra)) throw new LarkServiceError('LARK_WRITE_OBSOLETE', '重跑结果卡的记录已更新。', 409);
-  mapping.extra = extra;
-  saved.final_elements = elements;
+  await save({ final_elements: elements });
 }
 
 export async function performLarkCardReconcile(input: {

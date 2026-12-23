@@ -28,6 +28,7 @@ import type {
   LarkAutoApprovalSource
 } from './types.js';
 import { LarkServiceError, type LarkCardService } from '../api/client.js';
+import { isLarkDeterministicFailure, larkFailureKind } from '../api/gate.js';
 import { randomUUID, createHash } from 'node:crypto';
 import type { ListenerLog, LarkMessageEvent } from '../listener/listener.js';
 import { LarkUrgentManager, type LarkUrgentCheckResult } from './urgent.js';
@@ -1049,6 +1050,12 @@ export class LarkWorkflowInteractions {
       // The waiter remains valid when delivery fails. A later task heartbeat
       // retries the same provider UUID; one in-flight delivery owns this boot.
       this.retryAfter.set(record.id, Date.now() + 5_000);
+      // 熔断中请求根本没有发出：撤回“已开始投递”，之后（含重启后）用同一个幂等键再发。
+      // 其余失败可能已经送达，或者重试也不会成功，标记保留，不再发第二张。
+      if (record.relayDeliveryStartedAt && larkFailureKind(error) === 'not_sent' && !isLarkDeterministicFailure(error)) {
+        await this.annotate(record, { relayDeliveryStartedAt: undefined })
+          .catch(saveError => this.log?.warn({ error: saveError, requestId: record.id }, '提问没有发出，但未能登记为可重试'));
+      }
       throw error;
     } finally {
       this.delivering.delete(record.id);
