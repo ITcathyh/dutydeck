@@ -99,3 +99,10 @@ it('原记录已换成别的会话时说明原因，不说更早内容在原终�
   expect(await screen.findByText('原会话的记录文件已换成别的会话，为避免串看，这里不展示。')).toBeTruthy();
   expect(screen.queryByText('更早的内容在原终端会话里。')).toBeNull();
 });
+
+it('记录里夹着别的会话的内容时说明已略过', async () => {
+  vi.spyOn(api, 'importedHistory').mockResolvedValue({ client: 'claude', complete: true, messages: [{ role: 'user', text: '给接口补上分页' }], mixed: true });
+  render(<QueryClientProvider client={new QueryClient()}><ImportedHistoryPanel sessionId="ses_import_a"/></QueryClientProvider>);
+  expect(await screen.findByText('这份记录里夹着别的会话的内容，已略过。')).toBeTruthy();
+  expect(screen.getByText('给接口补上分页')).toBeTruthy();
+});

@@ -194,9 +194,11 @@ export interface UsageLedgerRepository {
   /** 同一 attempt 只记一条；已记过返回 false。 */
   append(entry: UsageLedgerEntry): Promise<boolean>;
   hasAttempt(attemptId: string): Promise<boolean>;
-  /** 按 taskId 幂等、按 Bot/月原子认领；失败返回 false。 */
-  claimBackgroundTask(appId: string, month: string, taskId: string, limit: number): Promise<boolean>;
-  backgroundTaskCounts(month: string): Promise<UsageBackgroundUsage[]>;
+  /** 按 taskId 幂等、按 Bot/月原子认领；失败返回 false。计次口径：已接受的任务，加上刚认领、还在接收中的。 */
+  claimBackgroundTask(appId: string, month: string, taskId: string, limit: number, now?: Date): Promise<boolean>;
+  backgroundTaskCounts(month: string, now?: Date): Promise<UsageBackgroundUsage[]>;
+  /** 退还这个任务占用的普通次数和自动任务次数；任务已被接收时什么都不做。 */
+  releaseTask(taskId: string): Promise<void>;
   hasUsageRef(sessionId: string, usageRef: string): Promise<boolean>;
   /** 上一次记下的会话累计成本；账本里没有时取事件表里其他轮次最后一次上报的累计成本。 */
   lastCumulativeCost(sessionId: string, excludeAttemptId?: string): Promise<number | undefined>;

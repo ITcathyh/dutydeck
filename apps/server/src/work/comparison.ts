@@ -18,13 +18,17 @@ const limits = { timeout: SNAPSHOT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 };
 async function git(location: string[], args: string[], env: Record<string, string> = {}): Promise<string> {
   return (await runSafeGit(location, args, { env: safeGitEnvironment(process.env, env), ...limits })).stdout;
 }
+/** 分支名和目录名本身可以以空白（如全角空格）结尾，只去掉 Git 在末尾加的换行。 */
+const withoutNewline = (output: string) => output.replace(/\n$/, '');
+const topLevel = async (cwd: string) => withoutNewline(await git(['-C', cwd], ['rev-parse', '--show-toplevel']));
 const head = async (cwd: string) => (await git(['-C', cwd], ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
 
-/** HEAD 指向的分支引用；游离状态为空串。 */
-const headRef = async (cwd: string) => (await git(['-C', cwd], ['symbolic-ref', '--quiet', 'HEAD']).catch(error => {
-  if (error.code === 1) return '';
-  throw error;
-})).trim();
+/** HEAD 指向的分支引用，逐字节比较，所以按单字节解码；游离状态为空串。 */
+const headRef = async (cwd: string) => {
+  const { stdout } = await runSafeGit(['-C', cwd], ['symbolic-ref', '--quiet', 'HEAD'], { env: safeGitEnvironment(process.env), ...limits, encoding: 'buffer' })
+    .catch(error => { if (error.code === 1) return { stdout: Buffer.alloc(0) }; throw error; });
+  return withoutNewline(stdout.toString('latin1'));
+};
 
 export function comparisonPlan(agentIds: string[]): WorkPlan {
   return {
@@ -41,7 +45,7 @@ export function comparisonPlan(agentIds: string[]): WorkPlan {
 /** 发起时的起点；源目录必须在一个有提交的 git 仓库里。 */
 export async function readCompareBaseline(cwd: string): Promise<{ baselineCommit: string; uncommittedFiles: number; ref: string }> {
   try {
-    const top = (await git(['-C', cwd], ['rev-parse', '--show-toplevel'])).trim();
+    const top = await topLevel(cwd);
     const baselineCommit = await head(top);
     const config = await safeGitConfigFor(['-C', top], { env: safeGitEnvironment(process.env) });
     const { stdout } = await runSafeGit(['-C', top], [...config, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.', ':(exclude,glob)**/.dutydeck/**'], { env: safeGitEnvironment(process.env), timeout: SNAPSHOT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
@@ -97,7 +101,7 @@ export async function applyCompareChange(sourceCwd: string, baseline: { commit: 
   if (change) {
     throw new RuntimeError('COMPARE_SOURCE_CHANGED', `源目录在对比开始后发生了变化（${change}），没有应用任何改动；请改用保留分支，再自行合并`, 409);
   }
-  const top = (await git(['-C', sourceCwd], ['rev-parse', '--show-toplevel'])).trim();
+  const top = await topLevel(sourceCwd);
   // 补丁按原始字节传递：非 UTF-8 的文本文件经过解码再编码会被改坏。
   const { stdout: patch } = await runSafeGit(['-C', top], ['diff', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', baseline.commit, commit],
     { env: safeGitEnvironment(process.env), ...limits, encoding: 'buffer' });

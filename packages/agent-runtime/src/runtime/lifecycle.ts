@@ -1,4 +1,4 @@
-import { RuntimeError, makeId, now, type AgentConfig, type AgentDriver, type BoundExecutionRepository, type CommitResult, type ExecutionActor, type RepositoryBundle, type Session, type SessionFence, type WorkspaceResponse } from '@dutydeck/shared';
+import { errorMessage, RuntimeError, makeId, now, type AgentConfig, type AgentDriver, type BoundExecutionRepository, type CommitResult, type ExecutionActor, type RepositoryBundle, type Session, type SessionFence, type WorkspaceResponse } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '../index.js';
 import type { DriverConfigurationLedger, LocalDriverLedger } from '../ledger.js';
 import { owner, type Owner, type RevocationReason, type RuntimeSessionMutations } from '../ownership.js';
@@ -14,7 +14,7 @@ interface SessionLifecycleDependencies {
   registry: Pick<DriverRegistry, 'supports'>;
   repos: Pick<RepositoryBundle, 'agents' | 'sessions' | 'execution'>;
   options: Pick<RuntimeHost, 'policy'>;
-  supervisor: Pick<DriverSupervisor, 'assertReplaceable' | 'reconnect' | 'discardUnacquiredStart' | 'driverOperation' | 'loadStopBlock' | 'revokeSession'>;
+  supervisor: Pick<DriverSupervisor, 'drivers' | 'assertReplaceable' | 'reconnect' | 'discardUnacquiredStart' | 'driverOperation' | 'loadStopBlock' | 'revokeSession'>;
   scheduler: Pick<Scheduler, 'projectQueue' | 'unblockQueue' | 'scheduleQueue' | 'queuedTasks'>;
   runner: Pick<TurnRunner, 'changeDriverConfiguration'>;
   recovery: Pick<RecoveryService, 'persistTerminalReceipt' | 'requireRecoveryOwner'>;
@@ -37,7 +37,7 @@ interface SessionLifecycleDependencies {
   fence(session: Session): SessionFence;
   wake<T extends CommitResult>(result: T): T;
   clearSessionTaskReports(sessionId: string): Promise<void>;
-  resourceBlockers(id: string): unknown[];
+  resourceBlockers(id: string, reuseOwned?: boolean): Array<{ resourceId?: string }>;
   recoveryInFlight(id: string): boolean;
   prepareWorkspace(sessionId: string, sourceCwd: string, workspaceMode: WorkspaceResponse['mode']): Promise<WorkspaceResponse>;
   finalizeWorkspace(session: Session): Promise<Session>;
@@ -47,7 +47,23 @@ interface SessionLifecycleDependencies {
 
 /** 会话的暂停、恢复、停止、归档与重启；生命周期令牌留在 DutydeckRuntime 上。 */
 export class SessionLifecycle {
+  /** 恢复时没能确认终端是否还在的驱动：原样留着，再次恢复时用它重新核对，不另起一个。 */
+  private readonly unverified = new WeakSet<AgentDriver>();
   constructor(private readonly mutations: RuntimeSessionMutations, private readonly deps: SessionLifecycleDependencies) {}
+
+  /** 会话上只剩这个待核对的驱动时交给恢复流程继续用；同时点两次恢复只有一次能拿到，没核对出结果再放回来。 */
+  private async takeUnverified(id: string): Promise<AgentDriver | undefined> {
+    const driver = this.deps.supervisor.drivers.get(id);
+    if (!driver || !this.unverified.delete(driver)) return undefined;
+    try {
+      await this.deps.supervisor.loadStopBlock(id);
+      this.deps.supervisor.assertReplaceable(id);
+      const own = this.deps.localResources.get(driver)!;
+      if (this.deps.resourceBlockers(id).every(({ resourceId }) => resourceId === own.resourceId || resourceId === own.operationId)) return driver;
+    } catch (error) { this.unverified.add(driver); throw error; }
+    this.unverified.add(driver);
+    return undefined;
+  }
 
   async pause(id: string, actorId?: string) {
     return this.deps.scoped(id, async () => {
@@ -71,17 +87,23 @@ export class SessionLifecycle {
       if (!agent || !this.deps.agentForSessionProtocol(agent, session).capabilities.resume) throw new RuntimeError('UNSUPPORTED_CAPABILITY', 'Agent does not support resume', 422);
       await this.mutations.wait(() => this.deps.configurations.assertClear(id));
       const { state, error: stateError } = session;
-      await this.deps.saveState(session, 'starting');
-      const driver = await this.deps.supervisor.reconnect(session, false);
+      const unverified = await this.takeUnverified(id);
+      // 终端存活未知时账本不允许改成「启动中」，核对出结果之前保持原状态。
+      if (!unverified) await this.deps.saveState(session, 'starting');
+      const driver = unverified ?? await this.deps.supervisor.reconnect(session, false);
       const owned=this.deps.localResources.get(driver),token=this.mutations.current();
       await this.deps.supervisor.driverOperation(driver, async () => {
         const operation=owned?.controlled?.beginResume(()=>this.mutations.valid(token));
         try { await driver.resume(operation); }
         finally { if(operation)owned!.controlled!.endPreparation(operation); }
       }).catch(async error => {
-        await this.deps.supervisor.discardUnacquiredStart(id, driver);
-        // 恢复没做成就回到原来的状态，不停在「启动中」；期间已记为失败或停止的不改。
-        if (this.mutations.valid() && (await this.deps.repos.sessions.get(id))?.state === 'starting') await this.deps.saveState(session, state, stateError ?? undefined);
+        const released = await this.deps.supervisor.discardUnacquiredStart(id, driver);
+        if (!this.mutations.valid()) throw error;
+        // 终端是否还在没核对出来：不停止也不释放它，记为失败并写明原因，可以再次恢复。
+        const pending = !released && this.deps.resourceBlockers(id, true).length > 0;
+        if (pending) this.unverified.add(driver);
+        // 其余情况回到原来的状态，不停在「启动中」；期间已记为失败或停止的不改。
+        if ((await this.deps.repos.sessions.get(id))?.state === 'starting') await (pending ? this.deps.saveState(session, 'failed', errorMessage(error)) : this.deps.saveState(session, state, stateError ?? undefined));
         throw error;
       });
       this.deps.localResources.ready(driver);

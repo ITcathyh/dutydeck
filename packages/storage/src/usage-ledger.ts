@@ -156,6 +156,9 @@ const countedAdmission = `CASE
   WHEN t.status = 'cancelled' THEN EXISTS (SELECT 1 FROM task_attempts x WHERE x.task_id = t.id AND x.submission_state <> 'not_submitted')
     OR EXISTS (SELECT 1 FROM task_steering_operations s WHERE s.task_id = t.id AND s.state <> 'not_delivered')
   ELSE 1 END`;
+/** 自动任务次数：被接收的任务都算，取消也不退；没有任务记录的同样只算刚占用的。 */
+const countedAutomatic = 'usage_background_admissions a LEFT JOIN tasks t ON t.id = a.task_id';
+const automaticCounts = '(t.id IS NOT NULL OR a.admitted_at > @inFlightSince)';
 
 /** 不计入月度上限的记录，见 codexTerminalUsageRefPrefix。上限判定、提醒与 /status 都经 totals({ capCounted: true }) 共用这一条件。 */
 const capExcluded = `instr(usage_ref, '${codexTerminalUsageRefPrefix}') = 1`;
@@ -227,12 +230,13 @@ export function createUsageLedgerRepository(sqlite: Database.Database): UsageLed
   const countTasks = (filter: UsageTaskCountFilter, now: Date) => (cachedStatement(sqlite, `SELECT COUNT(DISTINCT a.slot) AS count FROM usage_task_admissions a LEFT JOIN tasks t ON t.id = a.task_id
     WHERE a.app_id = @appId AND a.month = @month AND (@chatId IS NULL OR a.chat_id = @chatId) AND (@actorId IS NULL OR a.actor_id = @actorId) AND ${countedAdmission}`)
     .get({ appId: filter.appId, month: filter.month, chatId: filter.chatId ?? null, actorId: filter.actorId ?? null, inFlightSince: inFlightSince(now) }) as { count: number }).count;
-  /** 只在事务里调用。 */
-  const claimAutomatic = (appId: string, month: string, taskId: string, limit: number): boolean => {
-    if (cachedStatement(sqlite, 'SELECT 1 FROM usage_background_admissions WHERE app_id = ? AND task_id = ?').get(appId, taskId)) return true;
-    const { count } = cachedStatement(sqlite, 'SELECT COUNT(*) AS count FROM usage_background_admissions WHERE app_id = ? AND month = ?').get(appId, month) as { count: number };
+  /** 只在事务里调用。仍在计次的直接通过；过期的旧占用要重新核对上限。 */
+  const claimAutomatic = (appId: string, month: string, taskId: string, limit: number, now: Date): boolean => {
+    const since = inFlightSince(now);
+    if (cachedStatement(sqlite, `SELECT 1 FROM ${countedAutomatic} WHERE a.app_id = @appId AND a.task_id = @taskId AND ${automaticCounts}`).get({ appId, taskId, inFlightSince: since })) return true;
+    const { count } = cachedStatement(sqlite, `SELECT COUNT(*) AS count FROM ${countedAutomatic} WHERE a.app_id = @appId AND a.month = @month AND ${automaticCounts}`).get({ appId, month, inFlightSince: since }) as { count: number };
     if (count >= limit) return false;
-    cachedStatement(sqlite, 'INSERT INTO usage_background_admissions (app_id, month, task_id, admitted_at) VALUES (?, ?, ?, ?)').run(appId, month, taskId, new Date().toISOString());
+    cachedStatement(sqlite, 'INSERT OR REPLACE INTO usage_background_admissions (app_id, month, task_id, admitted_at) VALUES (?, ?, ?, ?)').run(appId, month, taskId, now.toISOString());
     return true;
   };
   return {
@@ -247,12 +251,20 @@ export function createUsageLedgerRepository(sqlite: Database.Database): UsageLed
         costEstimated: entry.costEstimated ? 1 : 0, dataStatus: entry.dataStatus, cumulativeCostUsd: nullable(entry.cumulativeCostUsd), usageRef: nullable(entry.usageRef)
       }).changes === 1;
     },
-    async claimBackgroundTask(appId, month, taskId, limit): Promise<boolean> {
+    async claimBackgroundTask(appId, month, taskId, limit, now = new Date()): Promise<boolean> {
       if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('Invalid automatic task limit');
-      return sqlite.transaction(() => claimAutomatic(appId, month, taskId, limit)).immediate();
+      return sqlite.transaction(() => claimAutomatic(appId, month, taskId, limit, now)).immediate();
     },
-    async backgroundTaskCounts(month) {
-      return (cachedStatement(sqlite, 'SELECT app_id AS appId, COUNT(*) AS tasks FROM usage_background_admissions WHERE month = ? GROUP BY app_id ORDER BY app_id').all(month)) as Array<{ appId: string; tasks: number }>;
+    async backgroundTaskCounts(month, now = new Date()) {
+      return cachedStatement(sqlite, `SELECT a.app_id AS appId, COUNT(*) AS tasks FROM ${countedAutomatic} WHERE a.month = @month AND ${automaticCounts} GROUP BY a.app_id ORDER BY a.app_id`)
+        .all({ month, inFlightSince: inFlightSince(now) }) as Array<{ appId: string; tasks: number }>;
+    },
+    async releaseTask(taskId) {
+      sqlite.transaction(() => {
+        for (const table of ['usage_task_admissions', 'usage_background_admissions']) {
+          cachedStatement(sqlite, `DELETE FROM ${table} WHERE task_id = @taskId AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = @taskId)`).run({ taskId });
+        }
+      }).immediate();
     },
     async hasAttempt(attemptId: string): Promise<boolean> {
       return Boolean(cachedStatement(sqlite, 'SELECT 1 FROM usage_ledger WHERE attempt_id = ?').get(attemptId));
@@ -379,7 +391,7 @@ export function createUsageLedgerRepository(sqlite: Database.Database): UsageLed
             if (used >= limit) return { claimed: false, scope, used };
           }
         }
-        if (automaticLimit !== undefined && !claimAutomatic(appId, month, taskId, automaticLimit)) return { claimed: false, scope: 'automatic' };
+        if (automaticLimit !== undefined && !claimAutomatic(appId, month, taskId, automaticLimit, now)) return { claimed: false, scope: 'automatic' };
         cachedStatement(sqlite, `INSERT OR REPLACE INTO usage_task_admissions (app_id, task_id, slot, month, chat_id, actor_id, admitted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
           .run(appId, taskId, slot, month, chatId ?? '', actorId ?? '', now.toISOString());
         return { claimed: true };

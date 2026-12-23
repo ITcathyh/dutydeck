@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +10,7 @@ import { DutydeckRuntime } from '@dutydeck/runtime';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { readTurnDiffRecord } from '../tasks/turn-diff.js';
 import { UsageLedger } from '../usage/ledger.js';
+import { readCompareBaseline } from './comparison.js';
 import { WorkItemService } from './work-items.js';
 
 const run = promisify(execFile);
@@ -37,15 +38,18 @@ async function fixture() {
   const agents = ['alpha', 'beta'].map(id => agentConfigSchema.parse({ id, name: id, command: 'fake', protocol: 'acp', cwd: source, permissionMode: 'ask' }));
   const calls: Call[] = []; const stopped: string[] = [];
   let commandAllowed = true; let botCommand: string | undefined;
+  let readings = false;
+  const preparing: { sessionId?: string; gate?: Promise<void> } = {};
   let service: WorkItemService; let runtime: DutydeckRuntime;
-  const ledger = new UsageLedger({ repositories: repos });
+  const ledger = new UsageLedger({ repositories: repos, parentOf: session => service.parentForSession(session.id) });
   const makeRuntime = () => new DutydeckRuntime(repos, {
     admitTask: (session, request) => ledger.admit(session, request),
     providers: defaultDriverProviders(), workspaceRoot: join(directory, 'workspaces'), cleanupIntervalMs: 0,
     probe: (() => ({ available: true, protocol: 'acp', acp: true, jsonl: false, pipe: false, pty: false })) as any,
     authorizeExecution: async (id, actor) => { await service.authorizeExecution(id, actor); },
     authorizeControl: async (id, actor) => { await service.authorizeControl(id, actor); },
-    authorizeTask: (session, task, phase) => service.authorizeTask(session, task, phase),
+    authorizeTask: async (session, task, phase) => { if (session.id === preparing.sessionId) await preparing.gate; await service.authorizeTask(session, task, phase); },
+    recordUsage: async (session, attempt, data) => { if (readings) await ledger.record(session, attempt, data); },
     driverFactory: (_agent, _protocol, onEvent, _onExit, sessionId) => {
       let current: (() => void) | undefined;
       return {
@@ -57,6 +61,7 @@ async function fixture() {
           calls.push({ sessionId, prompt, finish(text, outcome = 'completed') {
             if (outcome === 'failed') onEvent({ type: 'error', data: { message: 'Synthetic failure' } });
             onEvent({ type: 'text', data: { text } });
+            if (readings) onEvent({ type: 'status', data: { state: 'turn_usage', usageRef: `turn_${calls.length}_${sessionId}`, breakdown: { inputTokens: 10, outputTokens: 5 } } });
             onEvent({ type: 'completed', data: { stopReason: outcome === 'cancelled' ? 'cancelled' : 'end_turn' } });
             current = undefined; resolve();
           } });
@@ -75,6 +80,9 @@ async function fixture() {
   const f = {
     directory, source, git, repos, ledger, parent, calls, stopped, get,
     get service() { return service; }, get runtime() { return runtime; },
+    /** 让来源会话的任务停在提交给 Agent 之前。 */
+    holdParent() { let release!: () => void; preparing.sessionId = parent.id; preparing.gate = new Promise(resolve => { release = resolve; }); return release; },
+    reportUsage() { readings = true; },
     denyCommand() { commandAllowed = false; }, botCommand(command: string) { botCommand = command; },
     async reboot() { await service.close(); await runtime.shutdown(); runtime = makeRuntime(); service = makeService(); await runtime.initialize(agents); },
     create: (agentIds = ['alpha', 'beta'], verificationCommand?: string, key = 'request-1') =>
@@ -211,7 +219,7 @@ describe('multiple independent attempts', () => {
     const item = await f.start(['alpha', 'beta', 'alpha']);
     await f.work(item.id, 1, { 'partial.txt': 'x\n' }, 'failed');
     await f.work(item.id, 2, {}, 'cancelled');
-    await f.service.tick(); await f.service.tick();
+    await f.call(item.id, 3);
     // 一份失败、一份未知都不连带停掉第三份。
     const running = await f.get(item.id);
     expect(running.status).toBe('running');
@@ -350,6 +358,25 @@ describe('multiple independent attempts', () => {
     await expect(f.service.chooseComparison(f.parent.id, preview.id, { ...input, expectedRevision: waiting.revision, mode: 'branch' }, 'ou_owner')).resolves.toMatchObject({ status: 'completed' });
   });
 
+  it('tells apart branches whose names differ only in a trailing wide space', async () => {
+    const f = await fixture();
+    await f.git('switch', '-c', 'topic');
+    const item = await f.start();
+    await f.git('switch', '-c', 'topic\u3000');
+    await f.work(item.id, 1, { 'feature.txt': 'ok\n' });
+    await f.work(item.id, 2, {});
+    const ready = await f.until(item.id, 'waiting');
+    await expect(f.service.chooseComparison(f.parent.id, item.id, { expectedRevision: ready.revision, stepId: 'attempt_1', mode: 'apply' }, 'ou_owner')).rejects.toMatchObject({ code: 'COMPARE_SOURCE_CHANGED', message: expect.stringContaining('当前分支变了') });
+    expect(await exists(join(f.source, 'feature.txt'))).toBe(false);
+  });
+
+  it('reads the baseline of a repository whose directory name ends in a wide space', async () => {
+    const f = await fixture(), renamed = `${f.source}\u3000`;
+    await rename(f.source, renamed);
+    cleanup.push(() => rename(renamed, f.source));
+    await expect(readCompareBaseline(renamed)).resolves.toMatchObject({ uncommittedFiles: 0, ref: expect.stringMatching(/^refs\/heads\//) });
+  });
+
   it('applies a picked change from a detached HEAD that did not move', async () => {
     const f = await fixture();
     await f.git('switch', '--detach');
@@ -403,6 +430,39 @@ describe('multiple independent attempts', () => {
     await eventually(async () => f.repos.execution.getTaskExecution(root.id)!.task.status === 'completed');
     await f.confirm(item);
     expect((await f.ledger.summary()).caps[0]!.used.tasks).toBe(1);
+  });
+
+  it('takes its own slot when the task it was started from never reached the agent', async () => {
+    const f = await fixture();
+    await f.ledger.setCap({ scope: 'bot', appId: 'cli_app', monthlyTasks: 1 });
+    const release = f.holdParent();
+    const root = await f.runtime.dispatch(f.parent.id, 'look around first', 'queue', 'look around first', undefined, 'ou_owner', 'root');
+    await eventually(async () => Boolean(f.runtime.getActiveTaskContext(f.parent.id)?.taskId));
+    const item = await f.create();
+    const interrupted = f.runtime.interrupt(f.parent.id, root.id, 'ou_owner', 'stop-root');
+    release();
+    await interrupted;
+    await eventually(async () => f.repos.execution.getTaskExecution(root.id)!.task.status === 'cancelled');
+    const used = async () => (await f.ledger.summary()).caps[0]!.used.tasks;
+    expect(await used()).toBe(0);
+    await f.confirm(item);
+    expect(await used()).toBe(1);
+    await expect(f.confirm(await f.create(['alpha', 'beta'], undefined, 'request-2'))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
+  });
+
+  it('books tokens to the person who started the comparison, not to whoever owns the running task', async () => {
+    const f = await fixture();
+    f.reportUsage();
+    await f.runtime.dispatch(f.parent.id, 'someone else is busy', 'queue', 'someone else is busy', undefined, 'ou_member', 'root');
+    await eventually(async () => f.calls.length === 1);
+    const item = await f.create();
+    f.calls[0]!.finish('done');
+    await f.confirm(item);
+    await f.work(item.id, 1, { 'feature.txt': 'ok\n' });
+    await f.work(item.id, 2, { 'feature.txt': 'ok too\n' });
+    await f.until(item.id, 'waiting');
+    const tokens = Object.fromEntries((await f.repos.usage.summarize('actorId', { appId: 'cli_app' })).map(row => [row.actorId, row.inputTokens]));
+    expect(tokens).toEqual({ ou_member: 10, ou_owner: 20 });
   });
 
   it('refuses to apply when the source moved on before the comparison was confirmed', async () => {

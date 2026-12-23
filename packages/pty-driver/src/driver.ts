@@ -85,6 +85,8 @@ export class PtyCliDriver implements AgentDriver {
 
   private started = false;
   private backendAcquisitionPossible = false;
+  /** The last terminal probe gave no answer, so a surviving terminal may still belong to this session. */
+  private terminalProbeInconclusive = false;
   private stopped = false;
   private stopping?: Promise<void>;
   private wiringGeneration = 0;
@@ -368,13 +370,22 @@ export class PtyCliDriver implements AgentDriver {
 
   /** 导入的会话每次重新启动客户端前：原终端必须已退出，原会话记录必须还在。接回自己的终端不经过这里。 */
   private async assertImportedLaunch(imported: NonNullable<PtyCliDriverOptions['imported']>): Promise<void> {
-    await imported.beforeLaunch();
-    if (!this.resumableNativeSession()) {
+    // 会话可能已在终端里切换过，占用检查要针对这次实际续接的那个。
+    const nativeSessionId = this.resumableNativeSession();
+    if (!nativeSessionId) {
       throw new RuntimeError('NATIVE_SESSION_MISSING', '导入的原会话记录已不存在，或已无法确认，没有启动 Agent，以免丢掉之前的上下文。', 409);
     }
+    await imported.beforeLaunch(nativeSessionId);
   }
 
-  canDiscardUnacquiredStart(): boolean { return !this.backendAcquisitionPossible; }
+  canDiscardUnacquiredStart(): boolean { return !this.backendAcquisitionPossible && !this.terminalProbeInconclusive; }
+
+  private async canAttach(backend: PersistentSessionBackend, purpose: 'start' | 'resume', check?: () => void): Promise<boolean> {
+    this.terminalProbeInconclusive = true;
+    const attachable = await backend.canAttach(purpose, check);
+    this.terminalProbeInconclusive = false;
+    return attachable;
+  }
 
   async start(): Promise<void> {
     if (this.stopped) throw new Error('Driver stopped');
@@ -388,11 +399,7 @@ export class PtyCliDriver implements AgentDriver {
     // backend therefore has to attach here when its owned pane survived the
     // daemon, otherwise spawn() would collide with the live session.
     const persistent = this.persistentBackend();
-    if (persistent && await persistent.canAttach('start', check).catch(error => {
-      // An inconclusive probe can conceal a surviving terminal.
-      this.backendAcquisitionPossible = true;
-      throw error;
-    })) {
+    if (persistent && await this.canAttach(persistent, 'start', check)) {
       await this.reattach(persistent, false);
       await this.markReattached();
       return;
@@ -1325,11 +1332,7 @@ export class PtyCliDriver implements AgentDriver {
     this.assertPermissionModeSupported();
     this.assertNoActiveTurn();
     const persistent = this.persistentBackend();
-    if (persistent && await persistent.canAttach('resume').catch(error => {
-      // An inconclusive probe can conceal a surviving terminal.
-      this.backendAcquisitionPossible = true;
-      throw error;
-    })) {
+    if (persistent && await this.canAttach(persistent, 'resume')) {
       await this.transcript?.flush();
       if (this.superseded(backend, generation)) return;
       this.assertNoActiveTurn();

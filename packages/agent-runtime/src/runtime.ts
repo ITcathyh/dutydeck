@@ -492,7 +492,7 @@ export class DutydeckRuntime {
       fence: session => this.fence(session),
       wake: result => this.wake(result),
       clearSessionTaskReports: id => this.clearSessionTaskReports(id),
-      resourceBlockers: id => this.resourceBlockers(id),
+      resourceBlockers: (...args) => this.resourceBlockers(...args),
       recoveryInFlight: id => this.recoveryInFlight(id),
       prepareWorkspace: (...args) => this.prepareWorkspace(...args),
       finalizeWorkspace: session => this.finalizeWorkspace(session),
@@ -1485,7 +1485,7 @@ export class DutydeckRuntime {
     canonicalExecutionJson(request); taskRequestV1Schema.parse(request);
     const { sessionId: id, prompt, mode } = request;
     const actorId = request.actor.kind === 'unspecified' ? undefined : request.actor.id;
-    const { agentPrompt = prompt, riskPolicy, idleCompactHours, promptParts } = material;
+    const { agentPrompt = prompt } = material;
     const stored = await this.repos.sessions.get(id);
     this.assertReady();
     if (!stored) throw new RuntimeError('SESSION_NOT_FOUND', 'Session is missing', 404);
@@ -1508,26 +1508,9 @@ export class DutydeckRuntime {
       const stopBlock = this.gate.stops.recheckingReason(id);
       if (stopBlock) throw new RuntimeError('DRIVER_STOP_UNVERIFIED', `这个会话的 Agent 进程还没确认已经退出，暂时不能接新消息。后台会定时复核，确认退出后自动恢复，之后重新发送即可。（${stopBlock}）`, 409);
       await this.authorize(id, actorId);
-      await this.mutations.wait(() => this.options.policy.admit?.(session, request) ?? Promise.resolve());
-      const agent = await this.mutations.wait(() => this.repos.agents.get(session.agentId));
-      if (!agent) throw new RuntimeError('AGENT_NOT_FOUND', 'Agent is missing', 404);
-      const executionOptions: ExecutionOptions = executionOptionsOf({ permissionMode: request.options.permissionMode ?? session.permissionMode ?? agent.permissionMode,
-        model: request.options.model ?? session.model ?? agent.model, reasoningEffort: request.options.reasoningEffort ?? session.reasoningEffort ?? agent.reasoningEffort });
-      if (request.actor.kind === 'unspecified' && executionOptions.permissionMode === 'full-trust' && session.permissionMode !== 'full-trust') throw new RuntimeError('ACTOR_REQUIRED', 'An unspecified actor cannot enable full trust', 403);
-      const payload = request.sourcePayload as { promptPolicyVersion?: unknown; promptParts?: unknown };
-      const inherited = payload?.promptPolicyVersion;
-      if (inherited !== undefined && inherited !== 'legacy-v1' && inherited !== 'optimized-v1') throw new RuntimeError('PROMPT_POLICY_INVALID', 'Unsupported inherited prompt policy', 409);
-      const sources = promptParts ?? (Array.isArray(payload?.promptParts) ? payload.promptParts as PromptPart[] : undefined);
-      const prepared = await this.mutations.wait(() => this.options.prompts.atAccept(session, request,
-        { agentPrompt, inheritedVersion: inherited, promptParts: sources }, () => this.mutations.check()));
-      const context: TaskExecutionContext = { ...this.executionContext(prepared.agentPrompt, riskPolicy, actorId, prepared.skillDeliveries, idleCompactHours), promptPolicyVersion: prepared.version,
-        ...(prepared.promptParts ? { promptParts: prepared.promptParts } : {}), ...(prepared.promptDiagnostics ? { promptDiagnostics: { ...prepared.promptDiagnostics, ...(prepared.diagnosticReason ? { fallbackReason: prepared.diagnosticReason } : {}) } }
-          : prepared.diagnosticReason ? { promptDiagnostics: { templateVersion: prepared.version, beforeChars: prepared.agentPrompt.length, afterChars: prepared.agentPrompt.length, deduplicatedParts: 0, fallbackReason: prepared.diagnosticReason, parts: [] } } : {}) };
-      const content = { version: 2 as const, prompt, executionContext: context, contentSources: [], executionOptions };
-      const accepted = await this.mutations.write(id, async () => {
-        const committed = this.wake(this.bound().acceptTask(this.fence(session), request, { ...content, digest: digest(content) }, mode === 'interrupt' ? 'front' : 'back'));
-        if (committed.task) this.scheduler.rememberQueued(committed.task);
-        return committed;
+      const accepted = await this.acceptRequest(session, request, { ...material, agentPrompt }).catch(async error => {
+        await this.options.policy.release?.(request);
+        throw error;
       });
       if (!accepted.task) throw new RuntimeError('TASK_ACCEPTANCE_MISSING', 'The committed task is missing', 500);
       if (!accepted.replayed) await this.clearSessionTaskReports(id);
@@ -1539,6 +1522,32 @@ export class DutydeckRuntime {
       finally { this.scheduler.scheduleQueue(id); }
       return { ...this.publicTask(accepted.task), replayed: accepted.replayed, queuedAhead: Math.max(0, (this.scheduler.projected(id)?.length ?? 1) - 1) };
     }));
+  }
+  /** 准入、拼装提示词并写入账本；中途失败由调用方退还准入时的占用。 */
+  private async acceptRequest(session: Session, request: TaskRequestV1, { agentPrompt, riskPolicy, idleCompactHours, promptParts }: TaskRequestMaterial & { agentPrompt: string }) {
+    const { sessionId: id, prompt, mode } = request;
+    const actorId = request.actor.kind === 'unspecified' ? undefined : request.actor.id;
+    await this.mutations.wait(() => this.options.policy.admit?.(session, request) ?? Promise.resolve());
+    const agent = await this.mutations.wait(() => this.repos.agents.get(session.agentId));
+    if (!agent) throw new RuntimeError('AGENT_NOT_FOUND', 'Agent is missing', 404);
+    const executionOptions: ExecutionOptions = executionOptionsOf({ permissionMode: request.options.permissionMode ?? session.permissionMode ?? agent.permissionMode,
+      model: request.options.model ?? session.model ?? agent.model, reasoningEffort: request.options.reasoningEffort ?? session.reasoningEffort ?? agent.reasoningEffort });
+    if (request.actor.kind === 'unspecified' && executionOptions.permissionMode === 'full-trust' && session.permissionMode !== 'full-trust') throw new RuntimeError('ACTOR_REQUIRED', 'An unspecified actor cannot enable full trust', 403);
+    const payload = request.sourcePayload as { promptPolicyVersion?: unknown; promptParts?: unknown };
+    const inherited = payload?.promptPolicyVersion;
+    if (inherited !== undefined && inherited !== 'legacy-v1' && inherited !== 'optimized-v1') throw new RuntimeError('PROMPT_POLICY_INVALID', 'Unsupported inherited prompt policy', 409);
+    const sources = promptParts ?? (Array.isArray(payload?.promptParts) ? payload.promptParts as PromptPart[] : undefined);
+    const prepared = await this.mutations.wait(() => this.options.prompts.atAccept(session, request,
+      { agentPrompt, inheritedVersion: inherited, promptParts: sources }, () => this.mutations.check()));
+    const context: TaskExecutionContext = { ...this.executionContext(prepared.agentPrompt, riskPolicy, actorId, prepared.skillDeliveries, idleCompactHours), promptPolicyVersion: prepared.version,
+      ...(prepared.promptParts ? { promptParts: prepared.promptParts } : {}), ...(prepared.promptDiagnostics ? { promptDiagnostics: { ...prepared.promptDiagnostics, ...(prepared.diagnosticReason ? { fallbackReason: prepared.diagnosticReason } : {}) } }
+        : prepared.diagnosticReason ? { promptDiagnostics: { templateVersion: prepared.version, beforeChars: prepared.agentPrompt.length, afterChars: prepared.agentPrompt.length, deduplicatedParts: 0, fallbackReason: prepared.diagnosticReason, parts: [] } } : {}) };
+    const content = { version: 2 as const, prompt, executionContext: context, contentSources: [], executionOptions };
+    return await this.mutations.write(id, async () => {
+      const committed = this.wake(this.bound().acceptTask(this.fence(session), request, { ...content, digest: digest(content) }, mode === 'interrupt' ? 'front' : 'back'));
+      if (committed.task) this.scheduler.rememberQueued(committed.task);
+      return committed;
+    });
   }
   private async interruptOwnedAttempt(ref: AttemptRef & SessionFence, operationId: string) {
     const token = this.mutations.attempts.get(ref.sessionId);

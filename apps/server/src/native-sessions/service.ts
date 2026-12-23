@@ -184,22 +184,22 @@ export class NativeSessionImports {
     return binding?.client === 'claude' ? claudeImportObservation(binding.nativeSessionId, binding.cwd, { CLAUDE_CONFIG_DIR: binding.dataRoot }) : undefined;
   }
 
-  /** 终端驱动的续接设置；latest 是驱动已切换到的原生会话，没有切换时为空。 */
-  driverOptions(sessionId: string, latest?: string): PtyCliDriverOptions['imported'] {
+  /** 终端驱动的续接设置。 */
+  driverOptions(sessionId: string): PtyCliDriverOptions['imported'] {
     const binding = this.binding(sessionId);
     if (!binding) return undefined;
-    const introduced = this.deps.repos.execution.getSessionExecutions(sessionId)
+    const introduced = () => this.deps.repos.execution.getSessionExecutions(sessionId)
       .some(({ attempts }) => attempts.some(attempt => attempt.submissionState === 'acknowledged' || attempt.outcome === 'completed'));
-    return { nativeSessionId: binding.nativeSessionId, introduced, pinPermissionMode: binding.pinPermissionMode,
-      // 导入后用户可能又回到原终端继续，所以每次启动前都重新核对。
-      beforeLaunch: async () => {
-        if (latest && latest.toLowerCase() !== binding.nativeSessionId) return;
-        const terminal = await this.observe(binding, binding.dataRoot);
+    return { nativeSessionId: binding.nativeSessionId, introduced: introduced(), pinPermissionMode: binding.pinPermissionMode,
+      // 用户可能又在别的终端里继续这个会话，所以每次启动前都重新核对；在终端里切换过会话时，核对的是切换后的那个。
+      beforeLaunch: async resuming => {
+        const nativeSessionId = resuming.toLowerCase();
+        const terminal = await this.observe({ client: binding.client, nativeSessionId, cwd: binding.cwd }, binding.dataRoot);
         if (terminal.state === 'running') throw runningError(binding.client, terminal.pid);
-        if (terminal.state === 'unknown' && !introduced && !this.binding(sessionId)?.exitConfirmed) {
+        if (terminal.state === 'unknown' && nativeSessionId === binding.nativeSessionId && !introduced() && !this.binding(sessionId)?.exitConfirmed) {
           throw new RuntimeError('NATIVE_SESSION_UNVERIFIED', `无法确认原终端里的 ${clientName[binding.client]} 是否已退出，消息没有发给 Agent。请先在原终端退出它，再执行 dutydeck session import ${binding.nativeSessionId} --confirm-exited，然后重发。`, 409);
         }
-        if (binding.client === 'codex' && !findRolloutBySessionId(codexSessionsRoot({ CODEX_HOME: binding.dataRoot }), binding.nativeSessionId)) {
+        if (binding.client === 'codex' && !findRolloutBySessionId(codexSessionsRoot({ CODEX_HOME: binding.dataRoot }), nativeSessionId)) {
           throw new RuntimeError('NATIVE_SESSION_MISSING', '导入的原会话记录已不存在，没有启动 Agent。', 409);
         }
       } };
@@ -209,9 +209,9 @@ export class NativeSessionImports {
   async history(sessionId: string): Promise<ImportedSessionHistory> {
     const binding = this.binding(sessionId);
     if (!binding) throw new RuntimeError('NATIVE_SESSION_NOT_IMPORTED', '这个会话不是从终端导入的。', 404);
-    const tail = await sessionTail(binding, HISTORY_BYTES).catch(() => ({ entries: [], partial: true }));
+    const tail = await sessionTail(binding, HISTORY_BYTES).catch(() => ({ entries: [], partial: true, mixed: false }));
     if (tail === 'mismatch') return { client: binding.client, messages: [], complete: false, mismatch: true };
-    const { entries, partial } = tail;
+    const { entries, partial, mixed } = tail;
     const messages: ImportedSessionHistory['messages'] = [];
     let complete = !partial;
     const add = (role: 'user' | 'assistant', text: string) => {
@@ -229,7 +229,7 @@ export class NativeSessionImports {
       for (const event of events ?? []) if (event.type === 'text' && typeof event.data?.text === 'string') add('assistant', event.data.text);
     }
     if (messages.length > HISTORY_MESSAGES) complete = false;
-    return { client: binding.client, messages: messages.slice(-HISTORY_MESSAGES), complete };
+    return { client: binding.client, messages: messages.slice(-HISTORY_MESSAGES), complete, ...(mixed ? { mixed: true } : {}) };
   }
 }
 

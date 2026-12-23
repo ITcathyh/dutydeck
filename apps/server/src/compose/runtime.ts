@@ -63,7 +63,7 @@ export function nativeResume(repos: ComposeContext['repos'], nativeSessions: Nat
   const observed = claudeResumeSource(repos, sessionId);
   return {
     claudeResumeSource: observed && !('emptyInitialLaunch' in observed) ? observed : nativeSessions.claudeSource(sessionId) ?? observed,
-    imported: nativeSessions.driverOptions(sessionId, observed?.nativeSessionId ?? undefined),
+    imported: nativeSessions.driverOptions(sessionId),
   };
 }
 
@@ -212,6 +212,7 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
         await usageLedger.admit(session, request);
         await pluginWiring?.hooks.taskReceived(session, request);
       },
+      release: request => usageLedger.release(request),
       reviewPermission: pluginWiring?.reviewPermission,
       authorize: async request => {
         if (request.phase === 'start') {

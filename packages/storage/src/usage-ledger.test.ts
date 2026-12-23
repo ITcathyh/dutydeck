@@ -341,7 +341,7 @@ describe('usage caps and task slots', () => {
       const now = new Date('2026-09-25T08:00:00Z');
       const claim = (taskId: string, tasks: number, automatic: number) =>
         repos.usage.claimTask({ appId: 'cli_a', month: '2026-09', taskId, slot: taskId, chatId: 'oc_1', actorId: 'ou_1' }, [{ scope: 'bot', limit: tasks }], now, automatic);
-      const counts = async () => [await repos.usage.taskCount({ appId: 'cli_a', month: '2026-09' }, now), (await repos.usage.backgroundTaskCounts('2026-09'))[0]?.tasks ?? 0];
+      const counts = async () => [await repos.usage.taskCount({ appId: 'cli_a', month: '2026-09' }, now), (await repos.usage.backgroundTaskCounts('2026-09', now))[0]?.tasks ?? 0];
       expect(await claim('t1', 1, 0)).toEqual({ claimed: false, scope: 'automatic' });
       expect(await counts()).toEqual([0, 0]);
       expect(await claim('t1', 1, 1)).toEqual({ claimed: true });
@@ -349,6 +349,9 @@ describe('usage caps and task slots', () => {
       expect(await counts()).toEqual([1, 1]);
       expect(await claim('t2', 1, 9)).toEqual({ claimed: false, scope: 'bot', used: 1 });
       expect(await counts()).toEqual([1, 1]);
+      await repos.usage.releaseTask('t1');
+      expect(await counts()).toEqual([0, 0]);
+      expect(await claim('t2', 1, 1)).toEqual({ claimed: true });
     } finally { repos.close(); }
   });
 

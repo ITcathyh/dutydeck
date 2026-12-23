@@ -9,6 +9,7 @@ import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
 import { createDutydeckPersistentBackend, createPtyCliProvider, PtyCliDriver } from '@dutydeck/pty-driver';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { agentConfigSchema, isImportedSessionId } from '@dutydeck/shared';
+import { TmuxBackend } from '@dutydeck/session-backends';
 import { childProcessIdentity, createRepositories, observeProcess } from '@dutydeck/storage';
 import { nativeResume } from '../compose/runtime.js';
 import { defaultDriverProviders } from '../driver-providers.js';
@@ -37,11 +38,12 @@ beforeEach(() => {
 function killTestTmux() {
   try { execFileSync('tmux', ['-S', join(root, `tmux-${process.getuid!()}`, 'default'), 'kill-server'], { stdio: 'ignore' }); } catch { /* 没有留下终端 */ }
 }
+const tmux = (...args: string[]) => execFileSync('tmux', ['-S', join(root, `tmux-${process.getuid!()}`, 'default'), ...args], { encoding: 'utf8' });
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
   killTestTmux();
   vi.unstubAllEnvs(); vi.restoreAllMocks();
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 const claudeRoot = () => join(root, '.claude'), codexRoot = () => join(root, '.codex');
@@ -236,6 +238,32 @@ describe('导入', () => {
     writeFileSync(path, original);
     expect((await native.history(session.id)).messages).toHaveLength(2);
   });
+
+  it('Claude 记录里夹着别的会话的消息时略过它们并标明', async () => {
+    const said = (sessionId: string | undefined, role: 'user' | 'assistant', text: string) => ({ type: role, ...(sessionId ? { sessionId } : {}), cwd: work, entrypoint: 'cli', message: { role, content: [{ type: 'text', text }] } });
+    const { native } = await open(); const path = writeClaude();
+    appendFileSync(path, jsonl([said(uuid(9), 'user', '别的会话里的话'), said(uuid(9), 'assistant', '别的会话里的回答'), said(undefined, 'user', '没有编号的话'), said(CLAUDE_ID, 'assistant', '接着做')]));
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    const history = await native.history(session.id);
+    expect(history.messages.map(message => message.text)).toEqual(['把登录页改成两栏', '原终端里的回答', '没有编号的话', '接着做']);
+    expect(history.mixed).toBe(true);
+  });
+
+  it('Codex 记录中途换成别的会话后略过那一段；开头带着上级会话说明的分叉照常展示', async () => {
+    const meta = (id: string) => ({ type: 'session_meta', payload: { id, cwd: work, source: 'cli' } });
+    const said = (text: string) => ({ type: 'event_msg', payload: { type: 'user_message', message: text } });
+    const records = (path: string) => readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const { native } = await open(); const forked = writeCodex(), mixed = writeCodex(uuid(7));
+    const [forkedHead, ...inherited] = records(forked);
+    writeFileSync(forked, jsonl([forkedHead, meta(uuid(8)), ...inherited, meta(uuid(8)), said('分叉前的话')]));
+    writeFileSync(mixed, jsonl([...records(mixed), meta(uuid(9)), said('别的会话里的话'), meta(uuid(7)), said('接着做')]));
+    const read = async (nativeSessionId: string) => {
+      const history = await native.history((await native.import({ nativeSessionId })).session.id);
+      return [history.messages.map(message => message.text), history.mixed];
+    };
+    expect(await read(CODEX_ID)).toEqual([['给接口补上分页', '原终端里的回答', '分叉前的话'], undefined]);
+    expect(await read(uuid(7))).toEqual([['给接口补上分页', '原终端里的回答', '接着做'], true]);
+  });
 });
 
 describe.skipIf(process.platform !== 'linux')('续接', () => {
@@ -344,6 +372,35 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
   }, 40_000);
 
+  it('在终端里切换过会话之后，按实际要续接的那个会话核对原终端', async () => {
+    const other = uuid(9);
+    writeClaude(); writeClaude(other, { text: '另一个会话' });
+    const { native, repos, runtime, close } = await open();
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    expect((await runtime.send(session.id, '第一次')).status).toBe('completed');
+    tmux('send-keys', '-t', tmux('list-panes', '-a', '-F', '#{pane_id}').trim(), `/resume ${other}`, 'Enter');
+    await expect.poll(() => repos.insight.listSources(session.id).at(-1)?.nativeSessionId, { timeout: 10_000 }).toBe(other);
+    // 自己的终端还在时直接接回，不受别处进程影响。
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', other] })];
+    await runtime.resume(session.id);
+    expect(launches('claude')).toHaveLength(1);
+    killTestTmux();
+    await expect.poll(async () => (await runtime.getSession(session.id))?.state, { timeout: 5_000 }).not.toBe('running');
+    await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
+    expect(launches('claude')).toHaveLength(1);
+    // 只有导入时的那个会话被占用时，不影响续接切换后的会话。
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
+    await runtime.resume(session.id);
+    expect(launches('claude').at(-1)!.args).toEqual(expect.arrayContaining(['--resume', other]));
+    expect((await runtime.send(session.id, '再继续')).status).toBe('completed');
+    // 服务重启后重新连接也按切换后的会话核对。
+    await close(); killTestTmux();
+    const second = await open();
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', other] })];
+    expect((await second.runtime.send(session.id, '重启后继续')).status).toBe('failed');
+    expect(launches('claude')).toHaveLength(2);
+  }, 60_000);
+
   it('原会话文件没了就拒绝，不改起空白会话', async () => {
     const path = writeClaude(), { native, runtime } = await open();
     const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
@@ -352,4 +409,69 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect((await runtime.send(session.id, '继续')).status).toBe('failed');
     expect(launches('claude')).toEqual([]);
   }, 20_000);
+});
+
+describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不在', () => {
+  const blur = () => vi.spyOn(TmuxBackend, 'probeSession').mockResolvedValue('unknown');
+  const terminals = () => tmux('list-panes', '-a', '-F', '#{pane_id} #{pane_pid}');
+  /** 留下一个账本里没有记录、但其实还开着的终端。 */
+  const leaveTerminal = async (id: string) => {
+    const backend = createDutydeckPersistentBackend(id);
+    await backend.spawn(process.execPath, [fixtures.claude, '--resume', CLAUDE_ID], { cwd: work, cols: 120, rows: 30, env: { ...process.env, CLAUDE_CONFIG_DIR: claudeRoot() } as Record<string, string> });
+    await expect.poll(() => launches('claude').length).toBe(1);
+    await backend.persistent!.detach();
+    return terminals();
+  };
+  const imported = async () => {
+    writeClaude();
+    const opened = await open();
+    return { ...opened, id: (await opened.native.import({ nativeSessionId: CLAUDE_ID })).session.id };
+  };
+
+  it('每次都返回最初的探测错误，不动可能还在的终端；看清后再次恢复直接接回', async () => {
+    const { runtime, id } = await imported();
+    const pane = await leaveTerminal(id);
+    const probe = blur();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(runtime.resume(id)).rejects.toThrow('Cannot determine whether persistent tmux session');
+      expect(await runtime.getSession(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('Cannot determine') });
+    }
+    // 同时点两次也只核对一次，另一次不会另起终端。
+    expect((await Promise.allSettled([runtime.resume(id), runtime.resume(id)])).map(result => result.status)).toEqual(['rejected', 'rejected']);
+    await runtime.cleanupIdleDrivers(Date.now() + 24 * 60 * 60_000);
+    expect(terminals()).toBe(pane);
+    probe.mockRestore();
+    await runtime.resume(id);
+    expect((await runtime.getSession(id))!.state).toBe('idle');
+    expect((await runtime.send(id, '第一次')).status).toBe('completed');
+    expect(launches('claude')).toHaveLength(1);
+    expect(terminals()).toBe(pane);
+  }, 60_000);
+
+  it('服务重启也不动可能还在的终端', async () => {
+    const { runtime, id, close } = await imported();
+    const pane = await leaveTerminal(id);
+    const probe = blur();
+    await expect(runtime.resume(id)).rejects.toThrow('Cannot determine');
+    await close();
+    probe.mockRestore();
+    expect(terminals()).toBe(pane);
+    await open();
+    expect(terminals()).toBe(pane);
+    expect(launches('claude')).toHaveLength(1);
+  }, 60_000);
+
+  it('之后确认终端已经没了：原终端还开着时照常拒绝，退出后拉起新的', async () => {
+    const { runtime, id } = await imported();
+    const probe = blur();
+    await expect(runtime.resume(id)).rejects.toThrow('Cannot determine');
+    probe.mockRestore();
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
+    await expect(runtime.resume(id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
+    expect(launches('claude')).toEqual([]);
+    snapshot.processes = [];
+    await runtime.resume(id);
+    expect(launches('claude')).toHaveLength(1);
+    expect((await runtime.send(id, '第一次')).status).toBe('completed');
+  }, 60_000);
 });

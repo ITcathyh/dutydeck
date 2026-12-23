@@ -23,6 +23,7 @@ import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { setTopicMute } from '../session/topic-mute.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
+import { personalCapNotice, UsageLedger } from '../../usage/ledger.js';
 import { createNodeChatChannel } from './node-tasks.js';
 
 const appId = 'cli_node', log = { info: () => {}, warn: () => {}, error: () => {} };
@@ -430,6 +431,17 @@ describe('谁能用、在哪里能用', () => {
     w.usage.refusal.mockResolvedValue('本月用量已满。');
     await w.say('om_1', '/node laptop --cwd app -- 任务');
     expect(w.lastReply()).toContain('本月用量已满');
+    expect(laptop.tasks).toEqual([]);
+  });
+
+  it.each([['p2p', '你在本机器人本月任务次数已达上限 1 次'], ['group', personalCapNotice]] as const)('个人次数用满后在 %s 里派活：私聊直接说明用量，群里只说达到个人上限', async (chatType, expected) => {
+    const w = await world({ chatType }), laptop = await w.join('laptop');
+    const ledger = new UsageLedger({ repositories: w.repos, notify: async () => {} });
+    await ledger.setCap({ scope: 'user', appId, actorId: 'ou_admin', monthlyTasks: 1 });
+    await ledger.admitWorkItem({ id: 'ses_1', source: 'lark', sourceId: `${appId}:oc_any:p2p` } as any, 'used', { kind: 'channel', appId, id: 'ou_admin' });
+    w.usage.refusal.mockImplementation((...args: any[]) => (ledger.refusal as any)(...args));
+    await w.say('om_1', '/node laptop --cwd app -- 任务');
+    expect(w.lastReply()).toContain(expected);
     expect(laptop.tasks).toEqual([]);
   });
 

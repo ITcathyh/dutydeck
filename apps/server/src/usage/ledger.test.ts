@@ -286,6 +286,19 @@ describe('usage ledger', () => {
     h.repos.close();
   });
 
+  it('books a work-item step to the person who started it when the running task belongs to someone else', async () => {
+    const step = session('ses_work_2', 'work_item', 'work_2:step_1:1');
+    const requests = { root_task: request({ key: 'lark:cli_a:om_9:1', actor: { kind: 'channel', id: 'ou_9', appId: 'cli_a' } }), step_task: request({ namespace: 'work_item', key: 'work_2:step_1:1', actor: { kind: 'channel', id: 'ou_2', appId: 'cli_a' } }) };
+    const h = harness({ requests, parentOf: async () => ({ parentSessionId: group.id, parentTaskId: 'root_task' }), isProactive: async () => true });
+    await h.repos.sessions.save(group);
+    await h.repos.sessions.save(step);
+    await h.ledger.record(step, { taskId: 'step_task', attemptId: 's1' }, { state: 'turn_usage', usageRef: 'r1', breakdown: { inputTokens: 10 }, cost: { amount: 0.5, currency: 'USD' } });
+    const [entry] = await h.repos.usage.listEntries({});
+    expect(entry).toMatchObject({ appId: 'cli_a', chatId: 'oc_1', actorId: 'ou_2', category: 'explicit', origin: 'work_item', rootSessionId: group.id });
+    expect(entry!.rootTaskId).toBeUndefined();
+    h.repos.close();
+  });
+
   it('rejects new tasks once a group or bot cap is used up, but never sub-steps', async () => {
     const h = harness({ requests: { t: request({ actor: { kind: 'channel', id: 'ou_1', appId: 'cli_a' } }) } });
     await h.repos.sessions.save(group);

@@ -416,10 +416,11 @@ export class WorkItemService {
     });
   }
 
-  /** 从本人正在执行的任务里发起的对比，次数已经算在那个任务上；其余按工作项占用一次，几份尝试共用。 */
+  /** 从本人已经提交给 Agent 的任务里发起的对比，次数已经算在那个任务上且不会再退；其余按工作项占用一次，几份尝试共用。 */
   private async admitComparison(record: StoredWork) {
-    const root = record.parentTaskId ? this.repos.execution.getAcceptedTask(record.parentTaskId)?.request?.actor : undefined;
-    if (root && canonicalExecutionJson(root) === canonicalExecutionJson(record.actor)) return;
+    const rootActor = record.parentTaskId ? this.repos.execution.getAcceptedTask(record.parentTaskId)?.request?.actor : undefined;
+    const submitted = rootActor && this.repos.execution.getTaskExecution(record.parentTaskId!)?.attempts.some(attempt => attempt.submissionState !== 'not_submitted');
+    if (submitted && canonicalExecutionJson(rootActor) === canonicalExecutionJson(record.actor)) return;
     const parent = await this.repos.sessions.get(record.item.parentSessionId);
     await this.options.admitWork?.(parent!, record.item.id, record.actor!);
   }

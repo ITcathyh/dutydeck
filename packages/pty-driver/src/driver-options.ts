@@ -40,8 +40,8 @@ export interface ImportedNativeSession {
   introduced: boolean;
   /** Do not let the CLI fall back to the permission mode the original terminal used. */
   pinPermissionMode: boolean;
-  /** Runs right before a cold launch; throws when the original terminal may still be writing. */
-  beforeLaunch(): Promise<void>;
+  /** Runs right before a cold launch with the native session it will resume; throws when another terminal may still be writing it. */
+  beforeLaunch(nativeSessionId: string): Promise<void>;
 }
 
 export interface PtyCliDriverTimings extends IdleTimings {
