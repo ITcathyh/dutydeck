@@ -7,7 +7,7 @@ import { approvalRulesSchema, roleProfileSchema, RuntimeError, type CredentialPr
 import { matchOperationRules, possibleOperationRules, roleBoundaryReason } from '@dutydeck/shared/role-boundary';
 import { createRepositories } from '@dutydeck/storage';
 import { redactTraceText } from '../platform/secret-redaction.js';
-import { CredentialGrants, credentialGrantId } from './credential-grants.js';
+import { credentialConfigDigest, CredentialGrants, credentialGrantId } from './credential-grants.js';
 import type { CredentialAuthority } from './credential-identity.js';
 import { CredentialProviderRegistry } from './credential-registry.js';
 import { PluginCredentialService, type HostedCredentialResult, type IssuedCredential } from './credential-service.js';
@@ -26,14 +26,14 @@ async function harness(provider: Partial<CredentialProvider> = {}, options: { id
   let serial = 0;
   const release = vi.fn(async () => undefined), revokeAuthorization = vi.fn(async () => undefined);
   const issue = vi.fn(async (input: any) => ({ status: 'issued' as const, env: { DOCS_TOKEN: input.identity !== 'requester' ? `token-${input.identity}-shared` : `token-${input.grant.owner}-${++serial}-value` }, expiresAt: later() }));
-  registry.add([{ id: 'docs/api', plugin: 'docs', scope: 'global', declaration: { displayName: '文档系统', description: '示例', identity: options.identity ?? 'read_bot_write_requester', env: ['DOCS_TOKEN', 'DOCS_URL'],
+  registry.add([{ id: 'docs/api', plugin: 'docs', scope: 'global', declaration: { displayName: '文档系统', description: '示例', identity: options.identity ?? 'read_bot_write_requester', identityConfig: 'identity_mode', env: ['DOCS_TOKEN', 'DOCS_URL'],
       operations: { read: { label: '读取', kind: 'read' }, create: { label: '新增', kind: 'write' }, update: { label: '修改', kind: 'write' }, delete: { label: '删除', kind: 'restricted' } } },
     provider: { id: 'api', resolveCommand: async ({ args }: any) => args[0] === 'docs' ? { operation: args[1], resources: args[2].split('+'), command: [process.execPath, '-e', args[3] ?? 'console.log(process.env.DOCS_TOKEN)'] } : undefined, issue, release, revokeAuthorization, beginAuthorization: async () => ({ url: 'https://docs.example' }), completeAuthorization: async () => ({ grant: {} }), ...provider } as CredentialProvider }]);
   let enabled = true;
   let now = Date.now(), access = true;
   const barred = new Set<string>(), openTasks = new Set<string>();
-  const saved = { botAppId: 'cli_app', revision: 1, credentials: options.policy ? { api: options.policy } : undefined };
-  const binding = { plugin: 'docs', bindingId: 'binding-1', get revision() { return saved.revision; }, config: {}, getSecret: async () => undefined } as any;
+  const saved = { botAppId: 'cli_app', revision: 1, config: { endpoint: 'https://a.example', client_id: 'one' } as Record<string, unknown>, credentials: options.policy ? { api: options.policy } : undefined };
+  const binding = { plugin: 'docs', bindingId: 'binding-1', get revision() { return saved.revision; }, get config() { return saved.config; }, getSecret: async () => undefined } as any;
   const invalidTurns = new Set<string>();
   const authorities: Record<string, Omit<CredentialAuthority, 'assertCurrent'>> = {};
   const turnFor = (name: string, requester = true, chatType: 'group' | 'p2p' = 'group') => {
@@ -57,11 +57,12 @@ async function harness(provider: Partial<CredentialProvider> = {}, options: { id
   const service = new PluginCredentialService({ boundary: readBoundary, host: { credentialProviders: registry, resolveBinding: async () => enabled ? { ...binding } : undefined, bindings: { get: () => saved } } as any,
     config: repos.config, turns, grants, notify, log: { warn: (...args) => { warnings.push(args); } }, timeoutMs: options.timeoutMs ?? 5_000, commandTimeoutMs: options.commandTimeoutMs, now: () => now++, canUseBot: async (_target, openId) => access && !barred.has(openId), taskOpen: taskId => openTasks.has(taskId), useLimit: 3, personName: async ({ openId }) => openId === 'ou_alice' ? 'Alice' : undefined,
     identity: { redirectUri: async () => { if (options.webUrl === false) throw new Error('no web url'); return 'https://desk.example/api/credential-authorizations/login/callback'; } } as any });
-  const authorize = (name: string) => grants.save({ provider: 'docs/api', displayName: '文档系统', bindingId: 'binding-1' }, person(name), { owner: name, refresh: `refresh-${name}-secret` });
+  const configDigest = () => credentialConfigDigest({ identityConfig: 'identity_mode' }, saved);
+  const authorize = (name: string, account?: string) => grants.save({ provider: 'docs/api', displayName: '文档系统', bindingId: 'binding-1', configDigest: configDigest(), ...(account ? { account } : {}) }, person(name), { owner: name, refresh: `refresh-${name}-secret` });
   const run = async (name: string, access: 'read' | 'write' = 'write') => await service.issue('t', name, { provider: 'docs/api', access }) as IssuedCredential;
   /** 由宿主执行：操作、资源（多个用 + 连接）、可选的脚本。 */
   const act = async (name: string, ...args: string[]) => (await service.issue('t', name, { provider: 'docs/api', access: 'read', hosted: true, command: ['docs', ...args] }) as HostedCredentialResult).hosted;
-  return { approve, readBoundary, repos, grants, service, issue, release, revokeAuthorization, notify, warnings, turnFor, invalidTurns, barred, openTasks, authorities, saved, act, setAccess: (value: boolean) => { access = value; }, advance: (ms: number) => { now += ms; }, authorize, run, disable: () => { enabled = false; },
+  return { approve, readBoundary, boundary, configDigest, repos, grants, service, issue, release, revokeAuthorization, notify, warnings, turnFor, invalidTurns, barred, openTasks, authorities, saved, act, setAccess: (value: boolean) => { access = value; }, advance: (ms: number) => { now += ms; }, authorize, run, disable: () => { enabled = false; },
     finish: (name: string, id: string, code = 0) => service.finish('t', name, id, code), uses: () => recentCredentialUses(repos.config) };
 }
 
@@ -216,7 +217,7 @@ it('refuses a disabled or unknown system before asking the provider', async () =
 
 it('shows people only their own authorization, and the external account only in private chat', async () => {
   const h = await harness(); h.turnFor('alice'); h.turnFor('bob');
-  await h.grants.save({ provider: 'docs/api', displayName: '文档系统', bindingId: 'binding-1', account: 'alice@docs.example' }, person('alice'), { owner: 'alice' });
+  await h.grants.save({ provider: 'docs/api', displayName: '文档系统', bindingId: 'binding-1', configDigest: h.configDigest(), account: 'alice@docs.example' }, person('alice'), { owner: 'alice' });
   expect((await h.service.list('t', 'alice')).providers).toEqual([expect.objectContaining({ id: 'docs/api', read: 'bot', write: 'requester', authorized: true })]);
   expect(JSON.stringify(await h.service.list('t', 'alice'))).not.toContain('alice@');
   expect((await h.service.list('t', 'bob')).providers[0]!.authorized).toBe(false);
@@ -424,9 +425,9 @@ it('asks for confirmation after resolving the operation and before obtaining a c
   const command = String.raw`docs delete tbl_a+tbl_b 'it'\''s'`;
   expect(h.approve.mock.calls).toEqual([[{ kind: 'tool', name: 'credential:docs/api/delete', category: 'delete', cwd: '', text: `credential run docs/api --hosted -- ${command}`,
     external: { systemId: 'docs/api', system: '文档系统', operation: { id: 'delete', label: '删除' }, resources: ['tbl_a', 'tbl_b'], identity: { kind: 'owner', openId: 'ou_owner', label: '机器主人（ou_owner）' },
-      command, declared: ['read', 'create', 'update', 'delete'] } }]]);
+      command, declared: ['read', 'create', 'update', 'delete'] }, target: { bindingId: 'binding-1', bindingRevision: 1, resources: ['tbl_a', 'tbl_b'] } }, expect.any(String)]]);
   expect((await h.uses())[0]).toMatchObject({ result: 'refused', code: 'CREDENTIAL_APPROVAL_REQUIRED', operation: { id: 'delete' } });
-  h.approve.mockResolvedValueOnce(undefined);
+  h.approve.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined); // 签发前后各核对一次
   expect(await h.act('alice', 'delete', 'tbl_a')).toMatchObject({ exitCode: 0 });
   // 没有命中规则的操作不多一步：不问确认人，照常写成功。
   h.approve.mockClear();
@@ -488,7 +489,7 @@ it('judges a command the Agent runs itself by its resolved operation, then by co
   // Agent 自称只读不算数；没有报出命令时不发凭据。
   await expect(run(['sh', '-c', 'x'], 'read')).rejects.toMatchObject({ code: 'CREDENTIAL_APPROVAL_REQUIRED' });
   await expect(run([])).rejects.toMatchObject({ code: 'CREDENTIAL_COMMAND_UNRECOGNIZED' });
-  h.approve.mockResolvedValueOnce(undefined);
+  h.approve.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined); // 签发前后各核对一次
   expect(await run(['docs', 'delete', 'tbl_a'])).toMatchObject({ env: { DOCS_TOKEN: expect.any(String) } });
 });
 
@@ -509,4 +510,85 @@ it('refuses external systems and operations the role profile does not list, befo
   await expect(both.act('alice', 'create', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED', message: expect.stringContaining('本群') });
   both.readBoundary.mockRejectedValueOnce(new RuntimeError('ROLE_PROFILE_MISSING', '绑定的权限档案「p」不存在，已停止执行。', 409));
   await expect(both.act('alice', 'read', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_BOUNDARY_DENIED', message: expect.stringContaining('已停止执行') });
+});
+
+it('never sends an authorization to a system the administrator switched to afterwards', async () => {
+  const h = await harness(); h.turnFor('alice'); const first = await h.authorize('alice');
+  // 只改用谁的身份、谁能用和资源范围，不用重新授权。
+  h.saved.config = { ...h.saved.config, identity_mode: 'requester' }; h.saved.revision++;
+  expect((await h.run('alice')).env.DOCS_TOKEN).toMatch(/^token-alice-/);
+  h.issue.mockClear();
+  h.saved.config = { ...h.saved.config, endpoint: 'https://b.example' }; h.saved.revision++;
+  expect((await h.service.list('t', 'alice')).providers[0]!.authorized).toBe(false);
+  await expect(h.run('alice')).rejects.toMatchObject({ code: 'CREDENTIAL_AUTHORIZATION_REQUIRED' });
+  expect(h.notify).toHaveBeenCalledTimes(1);
+  expect((await h.grants.get(first.id))!.status).toBe('revoked'); expect(await h.grants.load(first.id)).toBeUndefined();
+  // 用之前先撤销也一样：旧令牌只在本地删除。
+  await h.authorize('alice'); h.saved.config = { ...h.saved.config, client_id: 'two' }; h.saved.revision++;
+  expect(await h.service.revokeById(first.id)).toEqual({ revoked: 1 });
+  expect(await h.grants.load(first.id)).toBeUndefined();
+  expect(h.issue).not.toHaveBeenCalled(); expect(h.revokeAuthorization).not.toHaveBeenCalled();
+  // 按新配置重新授权后照常使用，撤销时通知的也是签发它的系统。
+  await h.authorize('alice'); await h.run('alice'); await h.service.revokeById(first.id);
+  expect(h.revokeAuthorization).toHaveBeenCalledOnce();
+});
+
+it('asks for the login before the approver when the system was switched, and keeps an authorization issued for the newer configuration', async () => {
+  const h = await harness({}, { policy: { operations: { delete: 'requester' } }, boundary: { rules: [deleteRule] } }); h.turnFor('alice'); const { id } = await h.authorize('alice');
+  h.saved.config = { endpoint: 'https://b.example' }; h.saved.revision++;
+  await expect(h.act('alice', 'delete', 'tbl_a')).rejects.toMatchObject({ code: 'CREDENTIAL_AUTHORIZATION_REQUIRED' });
+  expect(h.approve).not.toHaveBeenCalled();
+  // 这一轮手里还是旧配置时，本人刚按新配置授权过：拒绝这一次，但不删新授权。
+  await h.authorize('alice');
+  const load = h.grants.load.bind(h.grants);
+  vi.spyOn(h.grants, 'load').mockImplementationOnce(async grantId => { h.saved.config = { endpoint: 'https://c.example' }; h.saved.revision++; await h.authorize('alice'); return load(grantId); });
+  await h.service.issue('t', 'alice', { provider: 'docs/api', access: 'read', hosted: true, command: ['docs', 'delete', 'tbl_a'] }).catch(() => undefined);
+  expect((await h.grants.get(id))!.status).toBe('active');
+});
+
+it.each<[string, (h: Awaited<ReturnType<typeof harness>>, id: string) => Promise<unknown>]>([
+  ['an administrator withdraws it', async (h, id) => { expect(await h.service.revokeById(id)).toEqual({ revoked: 1, delegationsRevoked: 1 }); }],
+  ['the external system no longer accepts it', async h => { h.issue.mockResolvedValueOnce({ status: 'authorization_required' } as never); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_IDENTITY_LOGIN_EXPIRED'); }],
+  ['the external system changed', async h => { h.saved.config = { endpoint: 'https://b.example' }; h.saved.revision++; expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_IDENTITY_LOGIN_EXPIRED'); }],
+  ['the person signs in with another account', async h => { await h.authorize('bob', 'second@docs.example'); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_IDENTITY_LOGIN_EXPIRED'); }]
+])('stops writing as somebody once their authorization ends because %s, also after they sign in again', async (_name, end) => {
+  const h = await harness({}, { policy: { operations: { create: 'delegate', update: 'owner' }, owner: preset().owner } }); h.turnFor('alice');
+  const { id } = await h.authorize('bob', 'first@docs.example'); await h.service.delegations.confirm(scope(), person('bob'));
+  expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('ok');
+  await end(h, id); await h.authorize('bob', 'second@docs.example'); h.issue.mockClear();
+  expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_DELEGATION_REQUIRED');
+  expect(h.issue).not.toHaveBeenCalled(); expect(await h.service.delegations.list()).toEqual([]);
+  // 机器主人的预设不靠个人授权，照常写入，不需要确认。
+  expect((await h.act('alice', 'update', 'tbl_a')).info).toMatchObject({ identity: 'owner' });
+  await h.service.delegations.confirm(scope(), person('bob')); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('ok');
+});
+
+it('keeps a delegation when the person signs in again with the same account', async () => {
+  const h = await harness({}, { policy: delegated }); h.turnFor('alice'); await h.authorize('bob', 'bob@docs.example'); await h.service.delegations.confirm(scope(), person('bob'));
+  await h.authorize('bob', 'bob@docs.example');
+  expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('ok');
+  // 没有给出账号名就认不出是不是同一个账号，按换了处理。
+  await h.authorize('bob'); expect(await code(h.act('alice', 'create', 'tbl_a'))).not.toBe('ok');
+});
+
+it.each<[string, 'hosted' | 'agent']>([['run by the host', 'hosted'], ['handed to the Agent', 'agent']])('checks the profile and rules again after the provider answered, for a command %s', async (_name, kind) => {
+  for (const [tighten, expected] of [
+    [(h: any) => { h.boundary.profiles = [roleProfileSchema.parse({ id: 'p', name: '只读', namedTools: ['credential:docs/api/read'] })]; }, 'CREDENTIAL_BOUNDARY_DENIED'],
+    [(h: any) => { h.boundary.rules = approvalRulesSchema.parse([deleteRule]); }, 'CREDENTIAL_APPROVAL_REQUIRED']] as const) {
+    let answer!: () => void; const waiting = new Promise<void>(done => { answer = done; });
+    const issue = vi.fn(async () => { await waiting; return { status: 'issued' as const, env: { DOCS_TOKEN: 'token-owner-late' } }; });
+    const h = await harness({ issue }, { identity: 'bot', ...(kind === 'hosted' ? { policy: guarded } : {}), boundary: {} }); h.turnFor('alice');
+    const pending = code(h.service.issue('t', 'alice', { provider: 'docs/api', access: 'write', command: ['docs', 'delete', 'tbl_a'], ...(kind === 'hosted' ? { hosted: true } : {}) }));
+    await vi.waitFor(() => expect(issue).toHaveBeenCalled());
+    tighten(h); answer();
+    expect(await pending).toBe(expected);
+    expect(h.release).toHaveBeenCalledOnce(); expect((await h.uses())[0]).toMatchObject({ result: 'refused', code: expected });
+  }
+});
+
+it('rechecks one approved execution under the same number, and a new one under another', async () => {
+  const h = await harness({}, { policy: guarded, boundary: { rules: [deleteRule] } }); h.turnFor('alice'); h.approve.mockResolvedValue(undefined);
+  for (let index = 0; index < 2; index++) expect(await h.act('alice', 'delete', 'tbl_a')).toMatchObject({ exitCode: 0 });
+  const numbers = h.approve.mock.calls.map(call => (call as unknown[])[1]);
+  expect(numbers).toHaveLength(4); expect(numbers[0]).toBe(numbers[1]); expect(numbers[2]).toBe(numbers[3]); expect(numbers[0]).not.toBe(numbers[2]);
 });

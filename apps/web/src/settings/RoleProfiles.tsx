@@ -36,7 +36,7 @@ export function RoleProfiles() {
       roleProfilesApi.save({ ...rest, commands: linesOf(commands), writableDirs: linesOf(writableDirs), namedTools: linesOf(namedTools) }, revision),
     onSuccess: () => { setDraft(undefined); return refresh(); }
   });
-  const remove = useMutation({ mutationFn: roleProfilesApi.remove, onSuccess: refresh });
+  const remove = useMutation({ mutationFn: roleProfilesApi.remove, onSettled: refresh });
   const [showAgents, setShowAgents] = useState(false);
   const agents = useQuery({ ...roleProfileAgentsQuery(), enabled: showAgents });
   const patch = (next: Partial<Draft>) => setDraft(current => current && { ...current, ...next });
@@ -64,7 +64,7 @@ export function RoleProfiles() {
             <p className="text-caption text-subtle">{used.length ? `正在使用：${used.join('，')}` : '还没有机器人或群使用'}</p>
           </div>
           <Button variant="secondary" aria-label={`编辑 ${row.name}`} onClick={() => edit(row)}>编辑</Button>
-          <Button variant="secondary" aria-label={`删除 ${row.name}`} title={used.length ? '先解除绑定才能删除' : undefined} disabled={used.length > 0 || remove.isPending} loading={remove.isPending && remove.variables === row.id} onClick={() => remove.mutate(row.id)}>删除</Button>
+          <Button variant="secondary" aria-label={`删除 ${row.name}`} title={used.length ? '先解除绑定才能删除' : undefined} disabled={used.length > 0 || remove.isPending} loading={remove.isPending && remove.variables?.id === row.id} onClick={() => remove.mutate(row)}>删除</Button>
         </li>;
       })}</ul>}
     {remove.error && <div className="mt-2"><Banner tone="danger">{remove.error.message}</Banner></div>}

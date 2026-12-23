@@ -3,19 +3,19 @@ import { z } from 'zod';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { backgroundSource, parseLarkSourceId, roleProfileSchema, RuntimeError, toolCategoryLabels, type AgentConfig, type AgentEnforcementReport, type AgentRepository, type ApprovalRule, type ConfigRepository, type LarkHookStatus, type OperationContent, type RoleBoundary, type RoleBoundarySummary, type RoleEnforcementMode, type RoleProfile, type Session, type SessionRepository, type StoredLarkConfig, type StoredRoleProfile, type ToolRiskPolicy } from '@dutydeck/shared';
 import { commandPatternError } from '@dutydeck/shared/role-boundary';
-import { readLarkConfig, readLarkConfigs } from '../bots/config.js';
+import { larkBotsConfigKey, readLarkConfig, readLarkConfigs, roleProfileKeyPrefix as profilePrefix } from '../bots/config.js';
 import { agentEnforcement, missingEnforcement } from './agent-enforcement.js';
 
-const profilePrefix = 'role.profile.';
 const groupPrefix = 'role.boundary.group.';
 const groupKey = (appId: string, chatId: string) => `${groupPrefix}${appId}.${chatId}`;
 /** 会话启动时就受约束的标记：策略文件丢失时 Hook 据此拒绝，而不是当作没有约束。 */
 export const roleBoundaryEnvKey = 'dutydeck_role_boundary';
 
-/** 一次操作的内容摘要：确认只对这份内容有效。命令不计工具名，同一条命令换个执行工具仍是同一件事；外部系统的操作还要算上资源和身份。 */
-export const operationDigest = ({ kind, name, text, cwd, external }: OperationContent) => createHash('sha256')
+/** 一次操作的内容摘要：确认只对这份内容有效。命令不计工具名，同一条命令换个执行工具仍是同一件事；由宿主执行的操作还要算上绑定、资源和身份。 */
+export const operationDigest = ({ kind, name, text, cwd, external, target }: OperationContent) => createHash('sha256')
   .update(JSON.stringify([kind, kind === 'tool' ? name : '', text, cwd,
-    ...(external ? [[external.systemId, external.operation?.id ?? '', [...external.resources].sort(), external.identity.kind, external.identity.openId ?? '']] : [])])).digest('hex');
+    ...(external ? [[external.systemId, external.operation?.id ?? '', [...external.resources].sort(), external.identity.kind, external.identity.openId ?? '']] : []),
+    ...(target ? [[target.bindingId, target.bindingRevision, [...target.resources].sort()]] : [])])).digest('hex');
 
 interface Scope { appId: string; chatId?: string }
 export interface EffectiveBoundary { profiles: RoleProfile[]; rules: ApprovalRule[]; mode: RoleEnforcementMode }
@@ -68,21 +68,35 @@ export class RoleBoundaries {
     const bots = (await readLarkConfigs(this.deps.store, { includeUnavailable: true, readOnly: true })).filter(bot => bot.roleProfileId === id).map(bot => ({ appId: bot.appId, name: bot.displayName ?? bot.name ?? bot.appId }));
     return { bots, groups: (await this.groups()).filter(group => group.profileId === id) };
   }
-  async remove(id: string) {
+  /** 版本、机器人和群的引用与删除在同一事务里核对，不会删掉别人刚改过或刚绑上的档案。 */
+  async remove(id: string, expectedRevision: number): Promise<void> {
     const raw = await this.deps.store.get(profilePrefix + id);
     if (!raw) throw new RuntimeError('ROLE_PROFILE_NOT_FOUND', '这份权限档案不存在或已删除。', 404);
+    if ((JSON.parse(raw) as StoredRoleProfile).revision !== expectedRevision) throw new RuntimeError('ROLE_PROFILE_CHANGED', '这份权限档案已被别人改过，没有删除。请刷新后再决定。', 409);
+    const savedBots = await this.deps.store.get(larkBotsConfigKey);
     const { bots, groups } = await this.usage(id);
     if (bots.length || groups.length) throw new RuntimeError('ROLE_PROFILE_IN_USE', `还有 ${[...(bots.length ? [`机器人 ${bots.map(bot => bot.name).join('、')}`] : []), ...(groups.length ? [`${groups.length} 个群`] : [])].join('和')}在用这份权限档案，请先解除绑定。`, 409);
-    await this.deps.store.set(profilePrefix + id, '');
+    let bound = false;
+    const removed = await this.deps.store.compareAndSetBatch!([{ key: profilePrefix + id, expected: raw }, { key: larkBotsConfigKey, expected: savedBots }], [{ key: profilePrefix + id, value: '' }], ({ config }) => {
+      bound = config.list(groupPrefix).some(row => row.value && (JSON.parse(row.value) as { profileId: string }).profileId === id);
+      if (bound) throw new Error('ROLE_PROFILE_IN_USE');
+    }).catch(error => { if (bound) return false; throw error; });
+    // 核对期间有人改了档案、机器人或群绑定：按最新内容重新判断，由上面的检查给出原因。
+    if (!removed) return this.remove(id, expectedRevision);
   }
   async groups(appId?: string): Promise<Array<{ appId: string; chatId: string; profileId: string }>> {
     return (await this.rows(groupPrefix + (appId ? `${appId}.` : ''))).map(row => JSON.parse(row.value));
   }
-  async bindGroup(appId: string, chatId: string, profileId: string | null) {
-    if (!profileId) { await this.deps.store.set(groupKey(appId, chatId), ''); return; }
-    if (!await readLarkConfig(this.deps.store, appId, { readOnly: true })) throw new RuntimeError('LARK_BOT_NOT_FOUND', `没有 App ID 为 ${appId} 的机器人。`, 404);
-    if (!await this.get(profileId)) throw this.missing(profileId);
-    await this.deps.store.set(groupKey(appId, chatId), JSON.stringify({ appId, chatId, profileId }));
+  /** expectedProfileId：页面上看到的当前绑定，没有绑定是 null；不传时按当前绑定覆盖（命令行）。 */
+  async bindGroup(appId: string, chatId: string, profileId: string | null, expectedProfileId?: string | null): Promise<void> {
+    const key = groupKey(appId, chatId), raw = await this.deps.store.get(key);
+    if (expectedProfileId !== undefined && expectedProfileId !== (raw ? (JSON.parse(raw) as { profileId: string }).profileId : null)) throw new RuntimeError('ROLE_PROFILE_BINDING_CHANGED', '这个群的权限档案刚被别人改过，没有保存。请刷新后再选。', 409);
+    if (profileId && !await readLarkConfig(this.deps.store, appId, { readOnly: true })) throw new RuntimeError('LARK_BOT_NOT_FOUND', `没有 App ID 为 ${appId} 的机器人。`, 404);
+    const profile = profileId ? await this.deps.store.get(profilePrefix + profileId) : undefined;
+    if (profileId && !profile) throw this.missing(profileId);
+    // 档案和群里原来的绑定都没变才写入；变了就按最新内容重新判断。
+    if (!await this.deps.store.compareAndSetBatch!([{ key, expected: raw }, ...(profileId ? [{ key: profilePrefix + profileId, expected: profile }] : [])],
+      [{ key, value: profileId ? JSON.stringify({ appId, chatId, profileId }) : '' }])) return this.bindGroup(appId, chatId, profileId, expectedProfileId);
   }
   private missing(id: string) { return new RuntimeError('ROLE_PROFILE_MISSING', `绑定的权限档案「${id}」不存在，已停止执行。请让管理员重新选择权限档案。`, 409); }
 
@@ -200,7 +214,9 @@ export interface RoleBoundaryRouteOptions {
   onChanged(): Promise<void>;
 }
 const saveBody = z.object({ profile: z.unknown(), expectedRevision: z.number().int().min(0).optional() }).strict();
-const groupBody = z.object({ profileId: z.string().trim().min(1).max(64).nullable() }).strict();
+const profileReference = z.string().trim().min(1).max(64).nullable();
+const groupBody = z.object({ profileId: profileReference, expectedProfileId: profileReference.optional() }).strict();
+const removeQuery = z.object({ expectedRevision: z.coerce.number().int().min(1) }).strict();
 
 /** Web 设置与 `dutydeck settings role-profiles` 共用。 */
 export function registerRoleBoundaryRoutes(app: FastifyInstance, options: RoleBoundaryRouteOptions) {
@@ -220,12 +236,13 @@ export function registerRoleBoundaryRoutes(app: FastifyInstance, options: RoleBo
   });
   app.delete<{ Params: { id: string } }>('/api/role-profiles/:id', async request => {
     await authorize(request);
-    await service.remove(request.params.id);
+    await service.remove(request.params.id, removeQuery.parse(request.query).expectedRevision);
     return { removed: request.params.id };
   });
   app.put<{ Params: { appId: string; chatId: string } }>('/api/role-profiles/groups/:appId/:chatId', async request => {
     await authorize(request);
-    await service.bindGroup(request.params.appId, request.params.chatId, groupBody.parse(request.body).profileId);
+    const { profileId, expectedProfileId } = groupBody.parse(request.body);
+    await service.bindGroup(request.params.appId, request.params.chatId, profileId, expectedProfileId);
     await options.onChanged();
     return { groups: await service.groups(request.params.appId) };
   });

@@ -394,6 +394,7 @@ export function createWp1aRepositories(sqlite: Database.Database, transaction = 
     // Legacy callers can retain this handle. Each call still takes the same guarded transaction.
     config: {
       get: key => transaction(tx => tx.config.get(key)),
+      list: prefix => transaction(tx => tx.config.list(prefix)),
       set: (key, value) => transaction(tx => tx.config.set(key, value))
     },
     groupBindings: { get: getBinding, getByNaturalKey: getBindingByNaturalKey, create: createBinding, update: updateBinding },

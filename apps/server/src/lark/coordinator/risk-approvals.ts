@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { RuntimeError, serialByKey, type ApprovalRule, type ApproverRole, type ConfigRepository, type ChannelMappingRepository, type ExternalOperation } from '@dutydeck/shared';
+import { RuntimeError, serialByKey, type ApprovalRule, type ApproverRole, type ConfigRepository, type ChannelMappingRepository, type ExternalOperation, type OperationContent } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/shared/execution';
 import { matchOperationRules, possibleOperationRules } from '@dutydeck/shared/role-boundary';
 import { hasRiskDenial, secretGuardFinding } from '@dutydeck/shared/secret-guard';
@@ -26,12 +26,16 @@ const maxOperationLength = 3_000;
 const continuationWindowMs = 60 * 60_000;
 const approverRoleLabels: Record<ApproverRole, string> = { bot_admin: '机器人管理员', group_operator: '能处理本群任务的成员', group_high_risk: '有本群高危授权的成员' };
 
-type Status = 'pending' | 'approved' | 'rejected' | 'expired' | 'ended' | 'started' | 'undeliverable';
+type Status = 'pending' | 'approved' | 'rejected' | 'expired' | 'ended' | 'started' | 'undeliverable'
+  /** 确认规则改了，这条确认不再算数。 */
+  | 'superseded';
 interface Recipient { openId: string; name: string; uuid: string; cardId?: string; attempted?: boolean; rendered?: string }
 /** 按类别确认的那一次操作。command 保存完整内容，digest 认定是不是同一件事。 */
 export interface CategoryApproval {
   ruleId: string; name: string; digest: string; kind: 'command' | 'tool'; tool: string; cwd: string; onTimeout: ApprovalRule['onTimeout'];
   external?: ExternalOperation;
+  /** 插件声明的类别和宿主解析出的资源：前者用来按当前规则重新匹配，后者写在卡上。 */
+  declared?: string; resources?: string[];
   /** 申请时已经中途插话补充的人：写在卡上。能不能批准按点击那一刻的名单算。 */
   contributors?: Array<{ openId: string; name: string }>;
   /** 判断不出属于哪一类，按可能涉及的规则处理。 */
@@ -45,7 +49,7 @@ export interface RiskApproval extends Omit<LarkRiskRequest, 'turnToken' | 'opera
   status: Status; createdAt: number; expiresAt: number; recipients: Recipient[]; continuationTaskId: string;
   runId?: string; startedAttempt?: string;
   rejectionNoticeFailures?: number; rejectionNoticeAbandoned?: boolean;
-  decision?: { actor: string; name: string; at: number; approved: boolean }; waiting?: boolean; notified?: boolean;
+  decision?: { actor: string; name: string; at: number; approved: boolean; /** 做决定那一刻中途补充过的人。 */ contributors?: string[] }; waiting?: boolean; notified?: boolean;
 }
 export const riskApprovalKey = (appId: string, taskId: string) => `lark.risk-approval.${appId}.${taskId}`;
 export const riskMessageId = (id: string) => 'risk_approval_' + id;
@@ -63,14 +67,24 @@ export async function riskOriginalSession(r: RiskApproval, config: StoredLarkCon
     ?? await findLarkThreadContinuation(runtime, config, r.event, r.scopeId, mappings);
   return current?.id === r.sessionId && current.runId === r.runId && !current.archivedAt && !['stopped', 'failed'].includes(current.state);
 }
-/** 拒绝，以及类别确认到期，要在原话题里告诉发起人一次。 */
-const needsNotice = (r: RiskApproval) => (r.status === 'rejected' || r.status === 'expired' && r.category !== undefined) && !r.notified && !r.rejectionNoticeAbandoned;
+/** 当前规则里管这次操作的那一条。没有命中但判断不出类别时，取可能涉及的那条，known 为假。 */
+function currentRule(config: StoredLarkConfig, operation: OperationContent) {
+  const [known] = matchOperationRules(config.approvalRules, operation);
+  return { rule: known ?? possibleOperationRules(config.approvalRules, operation)[0], known: Boolean(known) };
+}
+const recordedOperation = ({ category, command }: RiskApproval): OperationContent => {
+  const { kind, tool, cwd, declared, external } = category!;
+  return { kind, name: tool, text: command, cwd, ...(declared ? { category: declared } : {}), ...(external ? { external } : {}) };
+};
+/** 拒绝，以及类别确认到期或因规则变化作废，要在原话题里告诉发起人一次。 */
+const needsNotice = (r: RiskApproval) => (r.status === 'rejected' || r.status === 'superseded' || r.status === 'expired' && r.category !== undefined) && !r.notified && !r.rejectionNoticeAbandoned;
 const unavailable = () => new RuntimeError('RISK_APPROVER_UNREACHABLE', '没有可送达的管理员', 409);
 function label(r: RiskApproval) {
   switch (r.status) {
     case 'approved': case 'started': return `已批准 · ${r.decision!.name} · ${larkCardDateTime(r.decision!.at)}`;
     case 'rejected': return `已拒绝 · ${r.decision!.name}`;
     case 'expired': return r.category && !r.decision ? '到期没有人确认，已拒绝' : '已过期，请重新发起';
+    case 'superseded': return '确认规则已变化，这次确认已作废';
     case 'ended': return '原会话已结束，请重新发起';
     default: return r.category ? `「${r.category.name}」待确认` : '高危操作待批准';
   }
@@ -85,7 +99,7 @@ function card(r: RiskApproval) {
       plain('操作类别：' + r.category.name), ...(r.summary ? [plain('Agent 的说明：' + r.summary)] : []),
       ...(external ? [...(uncertain ? [plain('没能判断这次操作属于哪一类，所以按这条规则请你确认，请看完整命令。')] : []),
         plain('外部系统：' + external.system), plain('操作：' + (external.operation?.label ?? '没能判断')), plain('资源：' + (external.resources.join('、') || '没能判断')), plain('使用的身份：' + external.identity.label)]
-        : r.category.kind === 'tool' ? [plain('工具：' + r.category.tool)] : []),
+        : r.category.kind === 'tool' ? [plain('工具：' + r.category.tool), ...(r.category.resources?.length ? [plain('资源：' + r.category.resources.join('、'))] : [])] : []),
       ...(r.category.cwd ? [plain('执行目录：' + r.category.cwd)] : []),
       { tag: 'markdown', content: `${external || r.category.kind === 'command' ? '命令' : '参数'}：\n\n` + textFence(r.command) });
     if (r.status === 'pending') {
@@ -131,6 +145,16 @@ export class LarkRiskApprovals {
     const rule = config.approvalRules?.find(item => item.id === r.category!.ruleId);
     return Boolean(rule && (await categoryApprovers(this.host.groupManager, rule, config, r.event, r.actorId, ...contributors)).has(id));
   }
+  /** 已经批准的这一条按当前规则还算不算数：管它的规则没换，批准人仍符合要求；到期自动放行的，规则仍要允许自动放行。 */
+  private async stillApproved(r: RiskApproval, config: StoredLarkConfig) {
+    const { actor, contributors = [] } = r.decision!;
+    if (!actor) return this.autoReleases(r, config);
+    return currentRule(config, recordedOperation(r)).rule?.id === r.category!.ruleId && await this.mayDecide(r, config, actor, contributors);
+  }
+  private autoReleases(r: RiskApproval, config: StoredLarkConfig) {
+    const { rule, known } = currentRule(config, recordedOperation(r));
+    return known && rule!.id === r.category!.ruleId && rule!.onTimeout === 'approve';
+  }
   private displayName(id: string) {
     return this.host.service.getContactUser(id, 'open_id').then(user => user?.name || id, () => id);
   }
@@ -141,7 +165,7 @@ export class LarkRiskApprovals {
   async operate({ turnToken: _turnToken, operation, ...input }: LarkRiskRequest & { operation: NonNullable<LarkRiskRequest['operation']> }, config: StoredLarkConfig, event: LarkMessageEvent, scopeId: string) {
     const { sessionId, taskId, actorId } = input;
     const deny = (reason: string) => ({ decision: 'deny' as const, reason });
-    const [known] = matchOperationRules(config.approvalRules, operation), rule = known ?? possibleOperationRules(config.approvalRules, operation)[0];
+    const { rule, known } = currentRule(config, operation);
     const { external } = operation;
     if (!rule) return { decision: 'unmatched' as const };
     const session = await this.host.runtime.getSession(sessionId);
@@ -155,9 +179,16 @@ export class LarkRiskApprovals {
       const released = await serialByKey(this.locks, continuationOf, async () => {
         const r = await readRiskApproval(this.store, config.appId, continuationOf);
         if (r?.category?.digest !== digest || !r.decision?.approved || !['approved', 'started'].includes(r.status) || r.continuationTaskId !== taskId || r.sessionId !== sessionId) return false;
+        const valid = await this.stillApproved(r, config);
         // 同一次工具调用可能触发多个 Hook，凭调用编号认作一次；换了编号就是第二次执行。
-        if (r.category.consumed) return Boolean(operation.useId && r.category.consumed.useId === operation.useId && r.startedAttempt === operation.attemptId);
+        if (r.category.consumed) return Boolean(valid && operation.useId && r.category.consumed.useId === operation.useId && r.startedAttempt === operation.attemptId);
         const old = JSON.stringify(r);
+        if (!valid) {
+          // 批准之后规则改了：这次批准作废，下面马上按新规则重新申请，不用另外通知发起人。
+          r.status = 'superseded'; r.waiting = false; r.notified = true;
+          await this.save(r, old);
+          return false;
+        }
         r.category.consumed = { ...(operation.useId ? { useId: operation.useId } : {}), at: Date.now() };
         r.status = 'started'; r.waiting = false; if (operation.attemptId) r.startedAttempt = operation.attemptId;
         await this.save(r, old);
@@ -171,13 +202,15 @@ export class LarkRiskApprovals {
     if (redactTraceText(operation.text) !== operation.text) return deny('内容里含有凭据，不能发给别人确认。没有执行；请改成不带凭据的写法。');
     if (operation.text.length > maxOperationLength) return deny(`内容超过 ${maxOperationLength} 个字符，确认人看不全。没有执行；请拆小${external ? '后分几次执行' : '，或写成脚本后再执行'}。`);
     return serialByKey(this.locks, taskId, async () => {
-      const raw = await this.store.get(riskApprovalKey(config.appId, taskId));
+      let raw = await this.store.get(riskApprovalKey(config.appId, taskId));
       const previous = raw ? JSON.parse(raw) as RiskApproval : undefined;
       const same = previous?.category?.digest === digest;
+      if (previous?.status === 'pending' && same && previous.category!.ruleId !== rule.id) { previous.status = 'superseded'; previous.notified = true; await this.save(previous, raw); }
       if (previous?.status === 'approved' && same) return deny('已经批准，本轮结束后会由 Dutydeck 自动继续。请结束本轮，不要重试。');
       if (previous?.status === 'rejected' && same) return deny(`${previous.decision!.name} 拒绝了这次操作。没有执行，不要重试或换写法。`);
       if (previous && ['pending', 'approved', 'started'].includes(previous.status) && !same) return deny('本轮已有一条操作在等确认，处理完才能申请下一条。没有执行；请告诉用户并结束本轮。');
       if (previous && !(same && previous.status === 'pending') && await this.advance(previous, config)) return deny('上一条确认还在收尾，请稍后再试这一条。没有执行。');
+      raw = await this.store.get(riskApprovalKey(config.appId, taskId));
       let r = same && previous!.status === 'pending' ? previous! : undefined;
       if (!r) {
         const names = await categoryApprovers(this.host.groupManager, rule, config, event, actorId, ...contributors.openIds);
@@ -188,6 +221,7 @@ export class LarkRiskApprovals {
           category: { ruleId: rule.id, name: rule.category.name, digest, kind: operation.kind, tool: operation.name, cwd: operation.cwd,
             // 连类别都没判断出来的操作不能到期自动放行。
             onTimeout: known ? rule.onTimeout : 'reject', ...(external ? { external } : {}),
+            ...(operation.category ? { declared: operation.category } : {}), ...(operation.target?.resources.length ? { resources: operation.target.resources } : {}),
             ...(contributors.openIds.length ? { contributors: await Promise.all(contributors.openIds.map(async openId => ({ openId, name: await this.displayName(openId) }))) } : {}), ...(known ? {} : { uncertain: true }) },
           continuationTaskId: executionTaskId('runtime', sessionId, `lark:${config.appId}:${messageId}:1`),
           requester: await this.displayName(actorId),
@@ -269,14 +303,22 @@ export class LarkRiskApprovals {
     return serialByKey(this.locks, id, async () => {
       const r = await readRiskApproval(this.store, config.appId, id);
       const forSession = decision === 'approve_session';
+      let contributors: string[] = [];
       if (r?.category) {
         const warn = (content: string) => ({ type: 'warning', content });
         const recipient = r.recipients.find(user => user.openId === operator);
         if (!operator || !recipient) return warn(`这次操作只能由 ${r.recipients.map(user => user.name).join('、')} 确认，你的点击没有生效。`);
         if (!recipient.cardId || recipient.cardId !== source?.messageId) return warn('请在机器人私聊发给你的那张确认卡上操作，这次点击没有生效。');
         if (!['approve', 'approve_session', 'reject'].includes(String(decision)) || forSession && r.category.external) return warn('无法识别的操作，没有生效。');
+        if (r.status === 'pending' && Date.now() < r.expiresAt && currentRule(config, recordedOperation(r)).rule?.id !== r.category.ruleId) {
+          const old = JSON.stringify(r);
+          r.status = 'superseded'; await this.save(r, old);
+          await this.advance(r, config);
+          return warn('管理员改了确认规则，这次操作不再按这张卡确认，点击没有生效。已通知发起人重新申请。');
+        }
         // 发卡之后还可能有人插话，按点击这一刻的名单核对。
         const { openIds, unverified } = await turnContributors(this.host, r);
+        contributors = openIds;
         if (!await this.mayDecide(r, config, operator, openIds)) return warn(openIds.includes(operator) ? '你中途补充过这次任务的要求，不能确认自己提出的操作，点击没有生效。请由其他确认人处理。' : '你现在不是这类操作的确认人，点击没有生效。');
         if (unverified && decision !== 'reject') return warn('这次任务中途并入了核实不了是谁发出的消息，不能批准，点击没有生效。可以拒绝，再请发起人重新发一条消息。');
       } else if (!r || !operator || !['approve','reject'].includes(String(decision))
@@ -289,7 +331,7 @@ export class LarkRiskApprovals {
         if (Date.now() >= r.expiresAt) r.status = 'expired';
         else if (!current) r.status = 'ended';
         else {
-          r.decision = { actor: operator, name, at: Date.now(), approved: decision === 'approve' || forSession };
+          r.decision = { actor: operator, name, at: Date.now(), approved: decision === 'approve' || forSession, ...(contributors.length ? { contributors } : {}) };
           r.status = r.decision.approved ? 'approved' : 'rejected';
           if (r.category && r.decision.approved) r.expiresAt = Math.max(r.expiresAt, Date.now() + continuationWindowMs);
         }
@@ -313,7 +355,7 @@ export class LarkRiskApprovals {
       const task = this.host.runtime.getAcceptedTask?.(r.continuationTaskId)?.task;
       if (r.status === 'pending' && r.recipients.every(user => user.attempted && !user.cardId)) r.status = 'undeliverable';
       else if (Date.now() >= r.expiresAt) {
-        if (r.status === 'pending' && r.category?.onTimeout === 'approve' && config.approvalRules?.some(rule => rule.id === r.category!.ruleId && rule.onTimeout === 'approve') && !(await turnContributors(this.host, r)).unverified && await this.validSession(r, config)) {
+        if (r.status === 'pending' && r.category?.onTimeout === 'approve' && this.autoReleases(r, config) && !(await turnContributors(this.host, r)).unverified && await this.validSession(r, config)) {
           r.decision = { actor: '', name: '到期自动放行', at: Date.now(), approved: true };
           r.status = 'approved'; r.expiresAt = Date.now() + continuationWindowMs;
           this.host.log.info({ appId: r.appId, taskId: r.taskId, category: r.category.name }, '类别操作到期无人处理，按规则自动放行');
@@ -336,6 +378,7 @@ export class LarkRiskApprovals {
         await this.host.service.replyText({ messageId: larkMessageAnchor(r.event), replyInThread: Boolean(r.event.threadId),
           text: `<at user_id="${r.actorId}"></at> ${!r.category ? `管理员拒绝了本次高危操作：${escapeCardInline(r.summary)}`
             : r.status === 'rejected' ? `${escapeCardInline(r.decision!.name)} 拒绝了这次「${r.category.name}」操作，没有执行。`
+            : r.status === 'superseded' ? `管理员改了确认规则，这次「${r.category.name}」操作原来的确认作废，没有执行。需要继续时回复一句话，机器人会按新规则重新申请。`
             : r.decision ? `这次「${r.category.name}」操作已批准，但会话一直没有空下来，批准已过期，没有执行。` : `这次「${r.category.name}」操作到期没有人确认，已拒绝，没有执行。`}`, idempotencyKey: `risk-rejected-${r.taskId}${r.category ? `-${r.createdAt}` : ''}` });
         r.notified = true;
       } catch (error) {

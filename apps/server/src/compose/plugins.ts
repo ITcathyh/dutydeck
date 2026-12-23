@@ -59,7 +59,7 @@ export function composePluginResults({ repos, config, options, log, env, channel
   const boundaryDeps: HostBoundaryDeps = { roleBoundaries, sessions: repos.sessions, execution: repos.execution, riskRequest: (appId, request) => agentTools.commands.riskRequest(appId, request) };
   const toolBoundary: PluginToolBoundary = { check: async (identity, call, turn) => {
     const boundary = await sessionBoundary(boundaryDeps, { ...identity, turn });
-    const operation: OperationContent = { kind: 'tool', name: call.tool, text: call.input, cwd: '', ...(call.category ? { category: call.category } : {}) };
+    const operation: OperationContent = { kind: 'tool', name: call.tool, text: call.input, cwd: '', target: call.target, ...(call.category ? { category: call.category } : {}) };
     return boundary && (boundary.denied(operation) ?? await boundary.approve(operation, call.callId, call.description));
   } };
   const businessTools = pluginHost ? new PluginBusinessToolService(pluginHost, businessToolGrants, new PluginToolLedger(repos.config), new TaskPluginToolIdentity(repos, relayCapabilities, capabilities, runtime), 30_000, pluginWiring?.hooks, toolBoundary) : undefined;

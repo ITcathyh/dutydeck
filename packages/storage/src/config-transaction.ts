@@ -13,6 +13,7 @@ export function createConfigTransaction(db: Database.Database): RepositoryBundle
     try {
       const result = work({ config: {
         get(key) { check(); return reader.get(key); },
+        list(prefix) { check(); return reader.list(prefix); },
         set(key, value) {
           check();
           assertRepositoryConfigWrite(db, key, value);

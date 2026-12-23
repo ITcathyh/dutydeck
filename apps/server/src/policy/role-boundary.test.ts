@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { approvalRulesSchema, toolCategories, type AgentConfig, type LarkHookStatus, type RoleProfileInput, type Session } from '@dutydeck/shared';
 import Fastify from 'fastify';
-import { larkBotsConfigKey } from '../bots/config.js';
+import { larkBotsConfigKey, readLarkConfig, saveLarkConfig } from '../bots/config.js';
 import { agentEnforcement, missingEnforcement, requiredEnforcement } from './agent-enforcement.js';
 import { inheritedRiskPolicy } from './high-risk.js';
 import { registerRoleBoundaryRoutes, RoleBoundaries, roleBoundaryEnvKey, roleBoundaryPrompt } from './role-boundary.js';
@@ -82,10 +82,10 @@ it('stops instead of running unrestricted when the bound profile is missing, and
   await expect(h.service.attach(session, undefined)).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
   await expect(h.service.assertEnforceable(session)).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
   await h.service.save(reader); await h.bots({ roleProfileId: 'reader' });
-  await expect(h.service.remove('reader')).rejects.toMatchObject({ code: 'ROLE_PROFILE_IN_USE' });
-  await h.bots({}); await h.service.remove('reader');
+  await expect(h.service.remove('reader', 1)).rejects.toMatchObject({ code: 'ROLE_PROFILE_IN_USE' });
+  await h.bots({}); await h.service.remove('reader', 1);
   expect(await h.service.list()).toEqual([]);
-  await expect(h.service.remove('reader')).rejects.toMatchObject({ code: 'ROLE_PROFILE_NOT_FOUND' });
+  await expect(h.service.remove('reader', 1)).rejects.toMatchObject({ code: 'ROLE_PROFILE_NOT_FOUND' });
 });
 
 it('rejects unusable commands and concurrent edits', async () => {
@@ -169,6 +169,75 @@ it('serves the management API to the installation administrator only', async () 
   expect((await app.inject({ method: 'POST', url: '/api/role-profiles', payload: { profile: reader, expectedRevision: 0 } })).statusCode).toBe(409);
   expect((await app.inject({ method: 'PUT', url: group, payload: { profileId: 'reader' } })).json()).toEqual({ groups: [{ appId: 'cli_example', chatId: 'oc_group', profileId: 'reader' }] });
   expect((await app.inject('/api/role-profiles')).json()).toMatchObject({ profiles: [{ id: 'reader', usage: { bots: [], groups: [{ chatId: 'oc_group' }] } }], groups: [{ chatId: 'oc_group' }] });
+  // 页面上看到的内容过期时不删、不改绑，也不当成改过。
+  expect((await app.inject({ method: 'DELETE', url: '/api/role-profiles/reader' })).statusCode).not.toBe(200);
+  expect((await app.inject({ method: 'DELETE', url: '/api/role-profiles/reader?expectedRevision=7' })).json().error.code).toBe('ROLE_PROFILE_CHANGED');
+  expect((await app.inject({ method: 'PUT', url: group, payload: { profileId: null, expectedProfileId: null } })).json().error.code).toBe('ROLE_PROFILE_BINDING_CHANGED');
   expect((await app.inject('/api/role-profiles/agents')).json().agents.map((item: { agentId: string; enforceable: string[] }) => [item.agentId, item.enforceable.length])).toEqual([['claude-code', 6], ['codex', 3], ['cursor', 0]]);
   expect(onChanged).toHaveBeenCalledTimes(2);
+});
+
+/** 让 key 的下一次读取之后、调用方继续之前，先发生另一处改动。 */
+function interleave(h: Awaited<ReturnType<typeof fixture>>, key: string, change: () => Promise<unknown>) {
+  const get = h.repos.config.get.bind(h.repos.config);
+  let pending = true;
+  vi.spyOn(h.repos.config, 'get').mockImplementation(async name => { const value = await get(name); if (pending && name === key) { pending = false; await change(); } return value; });
+}
+/** 所有检查都做完、即将写入时，先发生另一处改动。 */
+function beforeCommit(h: Awaited<ReturnType<typeof fixture>>, change: () => Promise<unknown>) {
+  const commit = h.repos.config.compareAndSetBatch!.bind(h.repos.config);
+  let pending = true;
+  vi.spyOn(h.repos.config, 'compareAndSetBatch' as never).mockImplementation((async (...args: Parameters<typeof commit>) => { if (pending) { pending = false; await change(); } return commit(...args); }) as never);
+}
+
+it('deletes only the version that was seen', async () => {
+  const h = await fixture();
+  const seen = await h.service.save(reader, 0); await h.service.save({ ...reader, name: '改过' }, seen.revision);
+  await expect(h.service.remove('reader', seen.revision)).rejects.toMatchObject({ code: 'ROLE_PROFILE_CHANGED' });
+  expect(await h.service.get('reader')).toMatchObject({ name: '改过', revision: 2 });
+  // 检查通过之后才被改掉，也不删。
+  beforeCommit(h, () => h.service.save(reader, 2));
+  await expect(h.service.remove('reader', 2)).rejects.toMatchObject({ code: 'ROLE_PROFILE_CHANGED' });
+  expect(await h.service.get('reader')).toMatchObject({ revision: 3 });
+});
+
+it('never leaves a bot or a group bound to a profile deleted at the same moment', async () => {
+  const group = await fixture(); await group.service.save(reader);
+  // 删除已经查过没人用，随后群里绑上了它。
+  beforeCommit(group, () => group.service.bindGroup('cli_example', 'oc_group', 'reader'));
+  await expect(group.service.remove('reader', 1)).rejects.toMatchObject({ code: 'ROLE_PROFILE_IN_USE' });
+  expect(await group.service.get('reader')).toBeDefined();
+
+  const late = await fixture(); await late.service.save(reader);
+  // 绑定已经看到档案存在，随后档案被删掉。
+  interleave(late, 'role.profile.reader', () => late.service.remove('reader', 1));
+  await expect(late.service.bindGroup('cli_example', 'oc_group', 'reader')).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
+  expect(await late.service.groups()).toEqual([]);
+
+  const bind = (h: Awaited<ReturnType<typeof fixture>>) => saveLarkConfig(h.repos.config, undefined, { originalAppId: 'cli_example', roleProfileId: 'reader' });
+  const bot = await fixture(); await bot.service.save(reader);
+  beforeCommit(bot, () => bind(bot));
+  await expect(bot.service.remove('reader', 1)).rejects.toMatchObject({ code: 'ROLE_PROFILE_IN_USE' });
+
+  const saving = await fixture(); await saving.service.save(reader);
+  interleave(saving, 'role.profile.reader', () => saving.service.remove('reader', 1));
+  await expect(bind(saving)).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
+  expect((await readLarkConfig(saving.repos.config, 'cli_example'))!.roleProfileId).toBeUndefined();
+});
+
+it('still saves other settings of a bot whose profile is already gone', async () => {
+  const h = await fixture(); await h.bots({ roleProfileId: 'gone' });
+  await saveLarkConfig(h.repos.config, undefined, { originalAppId: 'cli_example', groupToolsAllowSend: false });
+  await saveLarkConfig(h.repos.config, undefined, { originalAppId: 'cli_example', roleProfileId: '' });
+  expect((await readLarkConfig(h.repos.config, 'cli_example'))!.roleProfileId).toBeUndefined();
+});
+
+it('refuses a group binding made from an outdated page and accepts the current one', async () => {
+  const h = await fixture(); await h.service.save(reader); await h.service.save({ id: 'quiet', name: '本群' });
+  await h.service.bindGroup('cli_example', 'oc_group', 'reader', null);
+  for (const next of ['quiet', null]) await expect(h.service.bindGroup('cli_example', 'oc_group', next, null)).rejects.toMatchObject({ code: 'ROLE_PROFILE_BINDING_CHANGED' });
+  interleave(h, 'role.boundary.group.cli_example.oc_group', () => h.service.bindGroup('cli_example', 'oc_group', 'quiet'));
+  await expect(h.service.bindGroup('cli_example', 'oc_group', null, 'reader')).rejects.toMatchObject({ code: 'ROLE_PROFILE_BINDING_CHANGED' });
+  await h.service.bindGroup('cli_example', 'oc_group', null, 'quiet');
+  expect(await h.service.groups()).toEqual([]);
 });

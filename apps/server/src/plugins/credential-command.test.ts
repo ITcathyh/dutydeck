@@ -56,6 +56,9 @@ it.each<[string, string[]]>([
   ['a prototype key', create(...target, '--data', '{"__proto__":{"table":"tbl_b"}}')],
   ['a payload file', create(...target, '--data', '@/tmp/data.json')],
   ['a payload from standard input', create(...target, '--data', '-')],
+  ['a number too long to keep exactly', create(...target, '--data', '{"id":9007199254740993}')],
+  ['a negative number too long to keep exactly', create(...target, '--data', '{"id":-9007199254740993}')],
+  ['a number that is not finite', create(...target, '--data', '{"amount":1e400}')],
   ['an empty payload', create(...target, '--data', '{}')],
   ['an inherited command name', ['docs', 'constructor', '', ...target]],
   ['nothing', []]
@@ -64,4 +67,9 @@ it.each<[string, string[]]>([
 it('settles duplicate JSON keys before the command runs', () => {
   const { command } = resolveDocsCommand(create(...target, '--data', '{"title":"a","title":"b"}'));
   expect(command[3]).toBe('{"table":"tbl_a","data":{"title":"b"}}');
+});
+
+it('passes on ordinary numbers and long ids written as strings unchanged', () => {
+  const data = { count: 9007199254740991, price: -12.5, id: '9007199254740993', done: false, note: null };
+  expect(JSON.parse(resolveDocsCommand(create(...target, '--data', JSON.stringify(data))).command[3]).data).toEqual(data);
 });

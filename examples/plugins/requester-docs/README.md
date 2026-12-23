@@ -33,6 +33,8 @@ dutydeck settings plugin-binding set requester-docs --app <appId> \
 
 The plugin reads the owner's existing login file (`{ "access_token" }`) for each command. Dutydeck neither copies nor stores it, and no Web address or redirect URL is needed for this mode.
 
+Numbers in `--data` must survive JSON exactly: integers beyond 2^53 - 1 and values such as `1e400` are refused, because they would be written differently from what was confirmed. Send long ids as strings.
+
 An Agent then uses `credential run requester-docs/docs --hosted -- docs records create --table tbl_shared --data '{"title":"..."}'`.
 
 ## Permissions
