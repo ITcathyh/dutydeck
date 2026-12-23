@@ -678,7 +678,7 @@ export class LarkMemoryPipeline {
         const index = renderMemoryIndex(entries, state);
         const fullPrompt = kind === 'extraction'
           ? buildExtractionPrompt(JSON.stringify(entries), materials, { shared, ignoreRules })
-          : buildConsolidationPrompt(entries, renderMemoryIndexMetadata(entries, state), [], new Date(now));
+          : buildConsolidationPrompt(entries, renderMemoryIndexMetadata(entries, state, index), [], new Date(now));
         const policy = await readTokenEfficiencyPolicy(this.options.policyConfig);
         const profile = policy.memoryProfiles.find(item => item.agentId === agentId && item.model === sessionInput.model && item.protocol === sessionInput.protocol && item.reasoningEffort === sessionInput.reasoningEffort);
         const resolvedConfiguration = Boolean(sessionInput.model?.trim() && sessionInput.reasoningEffort?.trim());

@@ -17,6 +17,7 @@ import { larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../..
 import type { LarkMessageResource } from '../inbox/message-content.js';
 import { LarkServiceError } from '../api/client.js';
 import { type LarkCardElement } from '../cards/renderer-errors.js';
+import { larkChatUrl } from '../cards/detail-link.js';
 import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
 import { claimLarkTaskDispatches, releaseLarkTaskClaim } from '../inbox/task-agent.js';
 import { findLarkThreadContinuation, larkSourceId, parsePrompt, resolveLarkScopeId } from '../session/resolver.js';
@@ -35,17 +36,6 @@ const expiredAskPrompt = (error: unknown, answer: string) =>
 
 // Task and matter titles can come from the original group prompt. Only the custom session name is safe to copy into a DM.
 const privateGroupTaskTitle = (session: Session) => session.name || '群任务';
-
-function dashboardChatUrl(config: StoredLarkConfig, chatId: string, threadId?: string) {
-  const host = config.brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn';
-  const url = new URL(`https://${host}/client/${threadId ? 'thread' : 'chat'}/open`);
-  if (threadId) {
-    for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, chatId);
-    for (const key of ['open_thread_id', 'openthreadid']) url.searchParams.set(key, threadId);
-    url.searchParams.set('thread_position', '-1');
-  } else url.searchParams.set('openChatId', chatId);
-  return url.toString();
-}
 
 /** 只有本人直接发的消息才可能是在回答提问。 */
 const mayAnswerAsk = (event: LarkMessageEvent): event is LarkMessageEvent & { senderOpenId: string } => Boolean(event.senderOpenId) && event.senderType === 'user'
@@ -247,7 +237,7 @@ export class LarkWorkflowRoutes {
         }
       } catch { /* Fall back to the request's authorized chat or topic. */ }
     }
-    return { url: dashboardChatUrl(config, chatId, fallbackThreadId), linkLabel: fallbackThreadId ? '回原话题' : chatType === 'group' ? '打开原群' : '回原私聊' };
+    return { url: larkChatUrl(chatId, fallbackThreadId, config.brand), linkLabel: fallbackThreadId ? '回原话题' : chatType === 'group' ? '打开原群' : '回原私聊' };
   }
 
   /**
@@ -307,7 +297,7 @@ export class LarkWorkflowRoutes {
         continuations ??= await readDeferredQuestionContinuations(this.state.workflowOptions.store, config.appId);
       }
       const questionStatus = question && deferredQuestionStatus(question, continuations?.get(question.id));
-      const url = dashboardChatUrl(config, saved.chat_id, saved.thread_id);
+      const url = larkChatUrl(saved.chat_id, saved.thread_id, config.brand);
       const privateGroupSummary = event.chatType !== 'group' && saved.chat_type === 'group';
       // 行内操作只认本进程内存里的活任务：重启后 tasks Map 为空，渲染不出按钮
       // （actionTaskId 缺省），避免发出主控无法定位的死按钮；slash 命令仍是兜底入口。

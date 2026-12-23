@@ -35,6 +35,19 @@ export interface LarkMemoryEntry {
   deletedBy?: string;
 }
 
+export function groupMemoryByTopic(entries: LarkMemoryEntry[]): Map<string, LarkMemoryEntry[]> {
+  const groups = new Map<string, LarkMemoryEntry[]>();
+  for (const entry of entries) {
+    let group = groups.get(entry.topic);
+    if (!group) {
+      group = [];
+      groups.set(entry.topic, group);
+    }
+    group.push(entry);
+  }
+  return groups;
+}
+
 export interface StoredLarkMemory {
   v: 1;
   entries: LarkMemoryEntry[];

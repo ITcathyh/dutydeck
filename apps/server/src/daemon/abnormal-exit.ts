@@ -292,7 +292,33 @@ function appendUncleanExit(document: AbnormalExitDocument, previous: ServeRunLif
 
 function normalizeBootId(value: string): string { return value.replaceAll('-', ''); }
 interface ServeRunTransition { lifecycle: ServeRunLifecycle; previousRun?: ServeRunLifecycle; previousRuns?: ServeRunLifecycle[] }
-function transition(lifecycle: ServeRunLifecycle, previousRuns: ServeRunLifecycle[]): ServeRunTransition {
+
+function recordServeLifecycle(
+  databaseUrl: string | undefined, lifecycle: ServeRunLifecycle, now: Date, isProcessAlive = pidAlive
+): ServeRunTransition {
+  const starting = lifecycle.phase === 'starting';
+  const previousRuns: ServeRunLifecycle[] = [];
+  updateDocument(databaseUrl, document => {
+    const candidates = allLifecycles(document)
+      .filter(run => lifecycleBelongsTo(run, databaseUrl) && (starting || run.runId !== lifecycle.runId));
+    const alive = new Map<string, boolean>();
+    const isAlive = (run: ServeRunLifecycle) => {
+      if (!alive.has(run.runId)) alive.set(run.runId, Boolean((!run.boot || !lifecycle.boot || normalizeBootId(run.boot) === normalizeBootId(lifecycle.boot))
+        && isProcessAlive(run.pid)));
+      return alive.get(run.runId)!;
+    };
+    const current = starting ? asLifecycle(document.lifecycle) : undefined;
+    const preserveLiveCurrent = current && lifecycleBelongsTo(current, databaseUrl) && !hasCleanExit(document, current) && isAlive(current);
+    for (const previous of candidates) {
+      if (hasCleanExit(document, previous) || isAlive(previous)) continue;
+      const bounded = fixJournalWindow(document, previous, now);
+      previousRuns.push(bounded);
+      appendUncleanExit(document, bounded, now, lifecycle.version);
+    }
+    storeLifecycle(document, lifecycle);
+    // starting 时保留存活代的单数展示；取得数据库所有权后，由 running 代接管展示。
+    if (!preserveLiveCurrent) document.lifecycle = lifecycle;
+  });
   return {
     lifecycle,
     ...(previousRuns.length ? { previousRun: previousRuns.at(-1)!, previousRuns } : {})
@@ -310,28 +336,7 @@ export function beginServeRun(databaseUrl: string | undefined, input: {
     ...(usableDatabase(databaseUrl) ? { database: canonical(databaseUrl) } : {}),
     ...(input.unit ? { unit: input.unit } : {}), ...(boot ? { boot } : {})
   };
-  const previousRuns: ServeRunLifecycle[] = [];
-  updateDocument(databaseUrl, document => {
-    const candidates = allLifecycles(document).filter(run => lifecycleBelongsTo(run, databaseUrl));
-    const alive = new Map<string, boolean>();
-    const isAlive = (run: ServeRunLifecycle) => {
-      if (!alive.has(run.runId)) alive.set(run.runId, Boolean((!run.boot || !lifecycle.boot || normalizeBootId(run.boot) === normalizeBootId(lifecycle.boot))
-        && (dependencies.isProcessAlive ?? pidAlive)(run.pid)));
-      return alive.get(run.runId)!;
-    };
-    const current = asLifecycle(document.lifecycle);
-    const preserveLiveCurrent = current && lifecycleBelongsTo(current, databaseUrl) && !hasCleanExit(document, current) && isAlive(current);
-    for (const previous of candidates) {
-      if (hasCleanExit(document, previous) || isAlive(previous)) continue;
-      const bounded = fixJournalWindow(document, previous, now);
-      previousRuns.push(bounded);
-      appendUncleanExit(document, bounded, now, input.version);
-    }
-    storeLifecycle(document, lifecycle);
-    // 存活代仍占据单数展示；B 可新增 starting，但不抹掉数组里的 A。
-    if (!preserveLiveCurrent) document.lifecycle = lifecycle;
-  });
-  return transition(lifecycle, previousRuns);
+  return recordServeLifecycle(databaseUrl, lifecycle, now, dependencies.isProcessAlive);
 }
 
 export function markServeRunning(databaseUrl: string | undefined, lifecycle: ServeRunLifecycle, dependencies: {
@@ -341,27 +346,7 @@ export function markServeRunning(databaseUrl: string | undefined, lifecycle: Ser
     ...lifecycle, phase: 'running',
     ...(usableDatabase(databaseUrl) ? { database: canonical(databaseUrl) } : {})
   };
-  const previousRuns: ServeRunLifecycle[] = [];
-  const now = dependencies.now ?? new Date();
-  updateDocument(databaseUrl, document => {
-    const candidates = allLifecycles(document).filter(run => lifecycleBelongsTo(run, databaseUrl) && run.runId !== running.runId);
-    const alive = new Map<string, boolean>();
-    const isAlive = (run: ServeRunLifecycle) => {
-      if (!alive.has(run.runId)) alive.set(run.runId, Boolean((!run.boot || !running.boot || normalizeBootId(run.boot) === normalizeBootId(running.boot))
-        && (dependencies.isProcessAlive ?? pidAlive)(run.pid)));
-      return alive.get(run.runId)!;
-    };
-    // startLocalServer 成功已经证明 B 取得数据库所有权；旧代是否存活只决定能否补记异常，不否决本次发布。
-    for (const previous of candidates) {
-      if (hasCleanExit(document, previous) || isAlive(previous)) continue;
-      const bounded = fixJournalWindow(document, previous, now);
-      previousRuns.push(bounded);
-      appendUncleanExit(document, bounded, now, running.version);
-    }
-    storeLifecycle(document, running);
-    document.lifecycle = running;
-  });
-  return transition(running, previousRuns);
+  return recordServeLifecycle(databaseUrl, running, dependencies.now ?? new Date(), dependencies.isProcessAlive);
 }
 
 /** 迟到旧代只写自己的 cleanExits；只有当前代才更新单数 clean-exit 展示。返回 owned clean marker 是否真正持久化。 */

@@ -45,16 +45,11 @@ const METRIC_KEYS = Object.keys(fileMetricsSchema.shape) as (keyof FileMetrics)[
 const NON_ADDABLE_DURATION_KEYS = new Set<keyof FileMetrics>([
   'elapsedDurationMs', 'activeDurationMs', 'idleDurationMs'
 ]);
-const SUM_DURATION_KEYS = new Set<keyof FileMetrics>(['pairedToolDurationMs']);
 /** 峰值是 max 观测语义，跨来源绝不相加。 */
 const MAX_METRIC_KEYS = new Set<keyof FileMetrics>(['peakContext']);
 /** 容量是元数据：多源值一致才可保留，不同模型/范围不可比时为 unknown。 */
 const CONTEXT_WINDOW_KEY = 'contextWindow' as const;
 const RATE_KEY = 'toolFailureRate' as const;
-/** 可安全相加的计数类指标（Token、轮次、调用数等）。 */
-const SUM_COUNT_KEYS = new Set<keyof FileMetrics>(METRIC_KEYS.filter(k =>
-  !NON_ADDABLE_DURATION_KEYS.has(k) && !SUM_DURATION_KEYS.has(k)
-  && !MAX_METRIC_KEYS.has(k) && k !== CONTEXT_WINDOW_KEY && k !== RATE_KEY));
 const MAX_KEY_EVIDENCE_PER_KIND = 10;
 
 /** 单会话摘要无法构造：T4c 据此返回 host-only 详情，不得虚构来源。 */
@@ -81,11 +76,11 @@ export class InsightSummaryCursorError extends Error {
 // 安全数值
 // ---------------------------------------------------------------------------
 
-/** 非负安全整数加法：溢出返回 null，绝不产生 Infinity/精度损失。 */
-function safeAdd(a: number, b: number): number | null {
+/** 计数须保持非负安全整数，可加时长允许有限的非负小数。溢出返回 null。 */
+function safeAdd(a: number, b: number, allowFractional = false): number | null {
   if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) return null;
   const sum = a + b;
-  if (!Number.isSafeInteger(sum) || sum < a) return null;
+  if (sum < a || !(allowFractional ? Number.isFinite(sum) : Number.isSafeInteger(sum))) return null;
   return sum;
 }
 
@@ -131,48 +126,21 @@ function unavailableCombined(
   return { value: null, quality, status: 'unavailable', ...counts, reasonCodes };
 }
 
-/** 合计可加计数指标。只采用 available/partial 且 value 非 null 的观察；
- * 无可用观察 → null（不补零）；安全整数溢出 → null + AGGREGATE_OVERFLOW。 */
-function combineCountMetrics(parts: CountMetric[]): { metric: CountMetric; overflow: boolean } {
+/** 只合计 available/partial 且 value 非 null 的观察。返回 null 表示合计溢出。 */
+function combineSumMetrics(parts: Metric[], allowFractional: boolean): Metric | null {
   const counts = combinedCounts(parts);
   const reasons = unionReasons(parts);
   const usable = usableParts(parts);
   if (usable.length === 0) {
-    return { metric: unavailableCombined(counts, reasons.length ? reasons : ['NO_INCLUDED_OBSERVATIONS']), overflow: false };
+    return unavailableCombined(counts, reasons.length ? reasons : ['NO_INCLUDED_OBSERVATIONS']);
   }
   let total = 0;
   for (const part of usable) {
-    const next = safeAdd(total, part.value as number);
-    if (next === null) return { metric: unavailableCombined(counts, withReason(reasons, 'AGGREGATE_OVERFLOW')), overflow: true };
+    const next = safeAdd(total, part.value as number, allowFractional);
+    if (next === null) return null;
     total = next;
   }
-  return {
-    metric: { value: total, quality: mergeQuality(usable), status: usableStatus(usable), ...counts, reasonCodes: reasons },
-    overflow: false
-  };
-}
-
-/** 合计可证明独立的连续时长（paired tool）。必须为有限非负数；仅在非 finite / 无效时标 overflow。 */
-function combineAddableDuration(parts: ContinuousMetric[]): { metric: ContinuousMetric; overflow: boolean } {
-  const counts = combinedCounts(parts);
-  const reasons = unionReasons(parts);
-  const usable = usableParts(parts);
-  if (usable.length === 0) {
-    return { metric: unavailableCombined(counts, reasons.length ? reasons : ['NO_INCLUDED_OBSERVATIONS']), overflow: false };
-  }
-  let total = 0;
-  for (const part of usable) {
-    const val = part.value as number;
-    const next = total + val;
-    if (!Number.isFinite(val) || val < 0 || !Number.isFinite(next) || next < total) {
-      return { metric: unavailableCombined(counts, withReason(reasons, 'AGGREGATE_OVERFLOW')), overflow: true };
-    }
-    total = next;
-  }
-  return {
-    metric: { value: total, quality: mergeQuality(usable), status: usableStatus(usable), ...counts, reasonCodes: reasons },
-    overflow: false
-  };
+  return { value: total, quality: mergeQuality(usable), status: usableStatus(usable), ...counts, reasonCodes: reasons };
 }
 
 /** 峰值跨来源取最大观测，不相加。 */
@@ -308,20 +276,24 @@ function pickKeyEvidence(trace: TraceEvent[]): SessionInsightSummary['keyEvidenc
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
     return values.length ? Math.max(...values) : null;
   };
-  const tokenEvents = trace.filter(e => tokenMagnitude(e) !== null);
-  const top = (events: TraceEvent[], score: (e: TraceEvent) => number): string[] =>
-    events
-      .map(event => ({ event, score: score(event) }))
+  const top = (events: TraceEvent[], score: (e: TraceEvent) => number | null): string[] => {
+    const scored: { eventId: string; score: number }[] = [];
+    for (const event of events) {
+      const value = score(event);
+      if (value !== null) scored.push({ eventId: event.eventId, score: value });
+    }
+    return scored
       .sort((a, b) => {
         const diff = b.score - a.score;
-        return diff !== 0 ? diff : a.event.eventId.localeCompare(b.event.eventId);
+        return diff !== 0 ? diff : a.eventId.localeCompare(b.eventId);
       })
       .slice(0, MAX_KEY_EVIDENCE_PER_KIND)
-      .map(({ event }) => event.eventId);
+      .map(({ eventId }) => eventId);
+  };
   return {
     failures: top(failures, () => 0),
     slowCalls: top(toolEvents, e => e.durationMs?.value ?? -1),
-    highTokenDeltas: top(tokenEvents, e => tokenMagnitude(e) ?? -1)
+    highTokenDeltas: top(trace, tokenMagnitude)
   };
 }
 
@@ -795,18 +767,20 @@ export function buildSessionInsightSummaryResponse(options: BuildSummaryOptions)
         if (verdict.included) included.push(p);
         else reasonCounts.set(verdict.reason!, (reasonCounts.get(verdict.reason!) ?? 0) + 1);
       }
+      const excludeIncluded = (reason: string) => {
+        for (const p of included) {
+          recordVerdict(p.candidate.sessionId, metricKey, { included: false, reason });
+        }
+        reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + included.length);
+        included.length = 0;
+      };
       // 不同原生流的 elapsed/active/idle 可能重叠：只有多于一个源可提供值时才不可加；
       // 仅一个源有值、其余未知时仍保留单源观察，不把未知当等待时间。
       if (NON_ADDABLE_DURATION_KEYS.has(metricKey) && included.length > 1) {
-        for (const p of included) {
-          recordVerdict(p.candidate.sessionId, metricKey, { included: false, reason: R.durationNotAddable });
-          reasonCounts.set(R.durationNotAddable, (reasonCounts.get(R.durationNotAddable) ?? 0) + 1);
-        }
-        included.length = 0;
+        excludeIncluded(R.durationNotAddable);
       }
 
       let combined: Metric | null = null;
-      let overflow = false;
       if (!versionMixed && included.length > 0) {
         if (metricKey === RATE_KEY) {
           combined = combineFailureRate(included.map(p => p.primary!.metrics));
@@ -817,31 +791,15 @@ export function buildSessionInsightSummaryResponse(options: BuildSummaryOptions)
         } else if (metricKey === CONTEXT_WINDOW_KEY) {
           combined = combineContextWindow(included.map(p => p.primary!.metrics[metricKey] as CountMetric));
           if (combined.reasonCodes.includes('CONTEXT_WINDOW_INCOMPATIBLE')) {
-            for (const p of included) {
-              recordVerdict(p.candidate.sessionId, metricKey, { included: false, reason: R.contextWindowIncompatible });
-              reasonCounts.set(R.contextWindowIncompatible, (reasonCounts.get(R.contextWindowIncompatible) ?? 0) + 1);
-            }
-            included.length = 0;
+            excludeIncluded(R.contextWindowIncompatible);
           }
-        } else if (SUM_COUNT_KEYS.has(metricKey)) {
-          const result = combineCountMetrics(included.map(p => p.primary!.metrics[metricKey] as CountMetric));
-          combined = result.metric;
-          overflow = result.overflow;
-        } else if (SUM_DURATION_KEYS.has(metricKey)) {
-          const result = combineAddableDuration(included.map(p => p.primary!.metrics[metricKey] as ContinuousMetric));
-          combined = result.metric;
-          overflow = result.overflow;
+        } else {
+          combined = combineSumMetrics(included.map(p => p.primary!.metrics[metricKey]), metricKey === 'pairedToolDurationMs');
+          if (!combined) {
+            excludeIncluded(R.overflow);
+            combined = unavailableMetric('AGGREGATE_OVERFLOW');
+          }
         }
-      }
-
-      if (overflow) {
-        // 安全整数溢出：把合计成员改判 excluded，组指标保持 null + 明确原因码。
-        for (const p of included) {
-          recordVerdict(p.candidate.sessionId, metricKey, { included: false, reason: R.overflow });
-          reasonCounts.set(R.overflow, (reasonCounts.get(R.overflow) ?? 0) + 1);
-        }
-        included.length = 0;
-        combined = unavailableMetric('AGGREGATE_OVERFLOW');
       }
 
       // 有成员被排除（未分析/该指标未知/冲突等）时，合计只是已知子集：available 降 partial。

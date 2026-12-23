@@ -39,6 +39,7 @@ import {
   type LarkMemoryBatchStep,
   type LarkMemoryBatchResult,
   larkMemoryFingerprint,
+  groupMemoryByTopic,
   larkMemoryLimits,
   larkMemoryIgnoreKey,
   type LarkMemoryState,
@@ -152,16 +153,7 @@ export class LarkMemoryStore {
 
   /** 按主题组织有效记忆：主题按首次出现顺序，组内按创建时间升序。 */
   async byTopic(scope: LarkMemoryScope): Promise<Map<string, LarkMemoryEntry[]>> {
-    const live = await this.list(scope);
-    const map = new Map<string, LarkMemoryEntry[]>();
-    for (const entry of live) {
-      let group = map.get(entry.topic);
-      if (!group) {
-        group = [];
-        map.set(entry.topic, group);
-      }
-      group.push(entry);
-    }
+    const map = groupMemoryByTopic(await this.list(scope));
     for (const group of map.values()) {
       group.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     }

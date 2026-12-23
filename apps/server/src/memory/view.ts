@@ -7,7 +7,7 @@
 export { stableMemoryCommand } from '../agent-host/stable-command.js';
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LarkMemoryError, larkMemoryLimits, type LarkMemoryEntry, type LarkMemorySource, type LarkMemoryState } from './model.js';
+import { groupMemoryByTopic, LarkMemoryError, larkMemoryLimits, type LarkMemoryEntry, type LarkMemorySource, type LarkMemoryState } from './model.js';
 import { formatTime } from './labels.js';
 import type { LarkMemoryScope } from './scope.js';
 import type { LarkMemoryStore } from './store.js';
@@ -99,15 +99,7 @@ export function renderMemoryIndex(
   const lastConsolidation = state.lastConsolidationAt ? formatTime(state.lastConsolidationAt) : '尚未整理';
 
   // 1. 按主题分组（主题按首次出现顺序）
-  const topicMap = new Map<string, LarkMemoryEntry[]>();
-  for (const entry of entries) {
-    let group = topicMap.get(entry.topic);
-    if (!group) {
-      group = [];
-      topicMap.set(entry.topic, group);
-    }
-    group.push(entry);
-  }
+  const topicMap = groupMemoryByTopic(entries);
 
   const relevance = options?.query !== undefined;
 
@@ -228,9 +220,22 @@ export function renderMemoryIndex(
 }
 
 /** Complete index structure, referencing the entries supplied once in the job prompt. */
-export function renderMemoryIndexMetadata(entries: LarkMemoryEntry[], state: LarkMemoryState): string {
-  const index = renderMemoryIndex(entries, state);
-  return JSON.stringify({ ids: index.ids, topics: [...new Set(entries.map(entry => entry.topic))].map(topic => ({ topic, ids: entries.filter(entry => entry.topic === topic && index.ids.includes(entry.id)).sort((a,b) => a.createdAt.localeCompare(b.createdAt)).map(entry => entry.id), total: entries.filter(entry => entry.topic === topic).length })), omitted: index.omitted, overBudget: index.overBudget, budget: larkMemoryLimits.indexChars, lastConsolidationAt: state.lastConsolidationAt });
+export function renderMemoryIndexMetadata(
+  entries: LarkMemoryEntry[],
+  state: LarkMemoryState,
+  index: ReturnType<typeof renderMemoryIndex>
+): string {
+  const selectedIds = new Set(index.ids);
+  const topics = [...groupMemoryByTopic(entries)].map(([topic, group]) => ({
+    topic,
+    ids: group.filter(entry => selectedIds.has(entry.id))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(entry => entry.id),
+    total: group.length
+  }));
+  return JSON.stringify({
+    ids: index.ids, topics, omitted: index.omitted, overBudget: index.overBudget,
+    budget: larkMemoryLimits.indexChars, lastConsolidationAt: state.lastConsolidationAt
+  });
 }
 
 /** 旧结果卡「本轮记忆」区的 element_id 前缀。 */
@@ -393,15 +398,7 @@ export class LarkMemoryProjection {
       await atomicWrite(join(dir, 'ledger.jsonl'), renderLedgerJsonl(allEntries));
 
       // 3. 写各有效主题的 markdown
-      const topicGroups = new Map<string, LarkMemoryEntry[]>();
-      for (const entry of liveEntries) {
-        let group = topicGroups.get(entry.topic);
-        if (!group) {
-          group = [];
-          topicGroups.set(entry.topic, group);
-        }
-        group.push(entry);
-      }
+      const topicGroups = groupMemoryByTopic(liveEntries);
 
       for (const [topic, topicEntries] of topicGroups.entries()) {
         await atomicWrite(join(topicsDir, `${topic}.md`), renderTopicFile(topic, topicEntries));

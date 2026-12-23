@@ -5,6 +5,7 @@ import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.
 import { parseCardFields } from '../coordinator/persisted-card-task.js';
 import type { LarkRoutesOptions } from '../listener/routes.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
+import { larkChatUrl } from '../cards/detail-link.js';
 
 type SourceOptions = Pick<LarkRoutesOptions, 'cardMappings' | 'config' | 'service' | 'env' | 'fetcher'>;
 
@@ -19,9 +20,7 @@ export function createLarkSessionSourceResolver(options: SourceOptions) {
     if (cached && cached.until > Date.now()) return cached.value;
     const resolve = async () => {
       const bot = await readLarkConfig(options.config, appId).catch(() => undefined);
-      const host = bot?.brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn';
-      const chatUrl = new URL(`https://${host}/client/chat/open`);
-      chatUrl.searchParams.set('openChatId', chatId);
+      const chatUrl = larkChatUrl(chatId, undefined, bot?.brand);
       const rows = await options.cardMappings?.list(`lark-card:${appId}`).catch(() => []) ?? [];
       let origin: { mapping: typeof rows[number]; saved: NonNullable<ReturnType<typeof parseCardFields>> } | undefined;
       for (const mapping of rows.filter(row => row.sessionId === session.id && row.channel === `lark-card:${appId}`)
@@ -40,17 +39,13 @@ export function createLarkSessionSourceResolver(options: SourceOptions) {
       const actorType = actor && actor === storedActor && saved?.sender_type
         ? isBotSenderType(saved.sender_type) ? 'bot' as const : saved.sender_type === 'user' ? 'user' as const : undefined : undefined;
       const context: SessionSourceContext = {
-        channel: 'lark', chat: { id: chatId, name: chatType === 'p2p' ? '私聊' : chatId, type: chatType, url: chatUrl.toString() },
+        channel: 'lark', chat: { id: chatId, name: chatType === 'p2p' ? '私聊' : chatId, type: chatType, url: chatUrl },
         ...(actor ? { initiator: { id: actor, name: actor, ...(actorType ? { type: actorType } : {}) } } : {}),
         originAvailable: Boolean(origin)
       };
-      const topic = (threadId: string) => {
-        const url = new URL(`https://${host}/client/thread/open`);
-        for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, chatId);
-        for (const key of ['open_thread_id', 'openthreadid']) url.searchParams.set(key, threadId);
-        url.searchParams.set('thread_position', '-1');
-        return { id: threadId, title: '打开来源话题', url: url.toString() };
-      };
+      const topic = (threadId: string) => ({
+        id: threadId, title: '打开来源话题', url: larkChatUrl(chatId, threadId, bot?.brand)
+      });
       const threadId = saved?.thread_id?.trim() || (scope[0] === 'thread' && scope[1]?.startsWith('omt_') ? scope[1] : undefined);
       if (threadId) context.topic = topic(threadId);
       const signal = AbortSignal.timeout(2_000);

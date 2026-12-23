@@ -13,7 +13,8 @@ import type { RegisteredScenarioPack } from '../../plugins/scenario-registry.js'
 import type { LarkCardService } from '../api/client.js';
 import { larkConclusionHeadline } from '../cards/status.js';
 import type { LarkGroupManager } from '../groups/management.js';
-import { larkTopicUrl, sameScenarioKey, type LarkScenarioRecall } from '../scenarios/recall.js';
+import { larkChatUrl } from '../cards/detail-link.js';
+import { sameScenarioKey, type LarkScenarioRecall } from '../scenarios/recall.js';
 import { sanitizeCardText } from '../scenarios/template.js';
 import { conclusionKey, conclusionOf } from './record.js';
 
@@ -228,7 +229,7 @@ export class LarkConclusions {
       // 有人看不到原话题时，只说日期和群名。
       const readable = this.readable(viewer, source);
       const requester = readable && hit.requesterId ? members!.get(hit.requesterId) : undefined;
-      const url = readable && hit.threadId ? larkTopicUrl(hit.chatId, hit.threadId, config.brand) : undefined;
+      const url = readable && hit.threadId ? larkChatUrl(hit.chatId, hit.threadId, config.brand) : undefined;
       return { chatId: hit.chatId, group: sanitizeCardText(name), date: day.format(hit.startedAt), title: hit.title, summary: hit.summary, ...(requester ? { requester: sanitizeCardText(requester) } : {}), ...(url ? { url } : {}) };
     });
   }

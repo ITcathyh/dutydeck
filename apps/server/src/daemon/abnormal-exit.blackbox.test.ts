@@ -26,6 +26,26 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 });
 const listTree = (dir: string): string[] => existsSync(dir) ? readdirSync(dir, { recursive: true }).map(String) : [];
 
+async function launchService(root: string, scratch: string, database: string) {
+  const child = spawn(process.execPath, [cli, '--local-only', '--port', String(await freePort()), '--no-lark-listen'], {
+    cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { HOME: root, PATH: process.env.PATH, DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: scratch, DUTYDECK_AGENTS_JSON: '[]', DUTYDECK_DISABLE_LARK_LISTENER: 'true' }
+  });
+  children.add(child);
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  let stdout = '', stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`service did not become ready: ${stderr}`)), 60_000);
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+      if (stdout.includes('listening on')) { clearTimeout(timer); resolve(); }
+    });
+    void exited.then(exit => { clearTimeout(timer); reject(new Error(`service exited before ready ${JSON.stringify(exit)}: ${stderr}`)); });
+  });
+  return { child, exited };
+}
+
 it('a foreground instance without DUTYDECK_DAEMON_DIR records a failed start only beside its own database', async () => {
   const port = String(await freePort());
   const root = mkdtempSync(join(tmpdir(), 'dutydeck-abnormal-exit-cli-')); roots.push(root);
@@ -77,29 +97,10 @@ it('a foreground SIGKILL is recorded by the next generation without journal acce
   const root = mkdtempSync(join(tmpdir(), 'dutydeck-abnormal-exit-sigkill-')); roots.push(root);
   const scratch = join(root, 'scratch'); mkdirSync(join(scratch, 'data'), { recursive: true });
   const database = join(scratch, 'data', 'dutydeck.db');
-  const launch = async () => {
-    const child = spawn(process.execPath, [cli, '--local-only', '--port', String(await freePort()), '--no-lark-listen'], {
-      cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { HOME: root, PATH: process.env.PATH, DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: scratch, DUTYDECK_AGENTS_JSON: '[]', DUTYDECK_DISABLE_LARK_LISTENER: 'true' }
-    });
-    children.add(child);
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
-    let stdout = '', stderr = '';
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`service did not become ready: ${stderr}`)), 60_000);
-      child.stdout.on('data', chunk => {
-        stdout += chunk;
-        if (stdout.includes('listening on')) { clearTimeout(timer); resolve(); }
-      });
-      void exited.then(exit => { clearTimeout(timer); reject(new Error(`service exited before ready ${JSON.stringify(exit)}: ${stderr}`)); });
-    });
-    return { child, exited };
-  };
-  const first = await launch();
+  const first = await launchService(root, scratch, database);
   first.child.kill('SIGKILL');
   expect(await first.exited).toEqual({ code: null, signal: 'SIGKILL' });
-  const second = await launch();
+  const second = await launchService(root, scratch, database);
   try {
     const record = JSON.parse(readFileSync(join(scratch, 'data', 'last-abnormal-exit.json'), 'utf8'));
     expect(record).toMatchObject({ kind: 'fatal', exitCode: 1, database, runId: expect.any(String), pid: first.child.pid });
@@ -115,26 +116,7 @@ it('a clean foreground stop does not create an abnormal record on the next start
   const root = mkdtempSync(join(tmpdir(), 'dutydeck-clean-exit-cli-')); roots.push(root);
   const scratch = join(root, 'scratch'); mkdirSync(join(scratch, 'data'), { recursive: true });
   const database = join(scratch, 'data', 'dutydeck.db');
-  const launch = async () => {
-    const child = spawn(process.execPath, [cli, '--local-only', '--port', String(await freePort()), '--no-lark-listen'], {
-      cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { HOME: root, PATH: process.env.PATH, DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: scratch, DUTYDECK_AGENTS_JSON: '[]', DUTYDECK_DISABLE_LARK_LISTENER: 'true' }
-    });
-    children.add(child);
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
-    let stdout = '', stderr = '';
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`service did not become ready: ${stderr}`)), 60_000);
-      child.stdout.on('data', chunk => {
-        stdout += chunk;
-        if (stdout.includes('listening on')) { clearTimeout(timer); resolve(); }
-      });
-      void exited.then(exit => { clearTimeout(timer); reject(new Error(`service exited before ready ${JSON.stringify(exit)}: ${stderr}`)); });
-    });
-    return { child, exited };
-  };
-  const first = await launch();
+  const first = await launchService(root, scratch, database);
   const firstRunId = JSON.parse(readFileSync(join(scratch, 'data', 'last-abnormal-exit.json'), 'utf8')).lifecycle.runId;
   first.child.kill('SIGTERM');
   expect(await first.exited).toEqual({ code: 0, signal: null });
@@ -142,7 +124,7 @@ it('a clean foreground stop does not create an abnormal record on the next start
   expect(stopped['clean-exit']).toMatchObject({ runId: firstRunId, reason: 'stopped', signal: 'SIGTERM' });
   expect(stopped.kind).toBeUndefined();
 
-  const second = await launch();
+  const second = await launchService(root, scratch, database);
   const restarted = JSON.parse(readFileSync(join(scratch, 'data', 'last-abnormal-exit.json'), 'utf8'));
   expect(restarted.kind).toBeUndefined();
   expect(restarted.history).toBeUndefined();

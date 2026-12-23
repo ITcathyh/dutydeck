@@ -272,14 +272,16 @@ describe('buildSessionInsightSummary — primary projection (design 6.1/6.2)', (
     const tokens = traceEvent('tok-1', 'agent_message', {
       tokens: { inputUncached: 5000, output: 100 }
     });
-    const primary = fileResult({ sourceKey: 'main', trace: [slow, fail, tokens] });
+    const zeroB = traceEvent('tok-zero-b', 'agent_message', { tokens: { output: 0 } });
+    const zeroA = traceEvent('tok-zero-a', 'agent_message', { tokens: { output: 0 } });
+    const primary = fileResult({ sourceKey: 'main', trace: [slow, zeroB, fail, tokens, zeroA] });
     const summary = buildSessionInsightSummary({
       sessionId: 's1', snapshotId: 'snap1', createdAt: '2026-10-03T10:10:00Z',
       primarySourceKey: 'main', result: analyzeResult([primary])
     });
     expect(summary.keyEvidenceEventIds.failures).toEqual(['fail-1']);
     expect(summary.keyEvidenceEventIds.slowCalls).toEqual(['slow-1']);
-    expect(summary.keyEvidenceEventIds.highTokenDeltas).toEqual(['tok-1']);
+    expect(summary.keyEvidenceEventIds.highTokenDeltas).toEqual(['tok-1', 'tok-zero-a', 'tok-zero-b']);
     expect(Object.isFrozen(summary)).toBe(true);
   });
 });

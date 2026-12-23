@@ -12,6 +12,7 @@ import {
   renderLedgerJsonl,
   renderLarkMemoryInjection,
   renderMemoryIndex,
+  renderMemoryIndexMetadata,
   stableMemoryCommand,
   renderTopicFile
 } from './view.js';
@@ -37,6 +38,26 @@ const entry = (
   content,
   source,
   createdAt: `2026-09-${String(day).padStart(2, '0')}T08:00:00.000Z`
+});
+
+it('serializes the supplied memory index with all topics and preserves both ID orders', () => {
+  const entries = [
+    entry('mem_a2', 'topic-a', '更新的 A', 'user', 18),
+    entry('mem_c', 'topic-c', '不相关的 C', 'agent', 20),
+    entry('mem_a1', 'topic-a', '更早的 A', 'user', 17),
+    entry('mem_b', 'topic-b', 'B', 'user', 19)
+  ];
+  const index = renderMemoryIndex(entries, dummyState, { query: 'release' });
+
+  expect(renderMemoryIndexMetadata(entries, dummyState, index)).toBe(JSON.stringify({
+    ids: ['mem_b', 'mem_a2', 'mem_a1'],
+    topics: [
+      { topic: 'topic-a', ids: ['mem_a1', 'mem_a2'], total: 2 },
+      { topic: 'topic-c', ids: [], total: 1 },
+      { topic: 'topic-b', ids: ['mem_b'], total: 1 }
+    ],
+    omitted: 1, overBudget: false, budget: 3000, lastConsolidationAt: dummyState.lastConsolidationAt
+  }));
 });
 
 describe('renderMemoryIndex', () => {

@@ -382,20 +382,9 @@ export async function bindLarkApp(options: LarkBindOptions): Promise<LarkBindRes
   }
 
   // 身份确认必须在第一个写操作之前：配错企业不是能干净回滚的事。
-  const confirmed = await confirmIdentity({
+  let confirmed = await confirmIdentity({
     session, appId, ui, prompter, assumeYes, json,
   });
-  if (confirmed === 'declined') {
-    return {
-      ...skipped(
-        appId,
-        `已取消，未做任何配置。换账号后重跑：${resumeCommand(appId, true)}`,
-        [`未确认登录账号所属企业，未对 ${appId} 做任何配置。${NOTHING_CREATED}`],
-      ),
-      account: displayAccount(session),
-      sessionSource: session.source,
-    };
-  }
   if (confirmed === 'relogin') {
     // 交互下只给一次重新登录的机会：再失败就让用户自己决定。
     try {
@@ -405,20 +394,20 @@ export async function bindLarkApp(options: LarkBindOptions): Promise<LarkBindRes
     } catch (error) {
       return connectFailure(appId, error, warnings);
     }
-    const again = await confirmIdentity({
+    confirmed = await confirmIdentity({
       session, appId, ui, prompter, assumeYes, json, allowRelogin: false,
     });
-    if (again !== 'accepted') {
-      return {
-        ...skipped(
-          appId,
-          `已取消，未做任何配置。换账号后重跑：${resumeCommand(appId, true)}`,
-          [`未确认登录账号所属企业，未对 ${appId} 做任何配置。${NOTHING_CREATED}`],
-        ),
-        account: displayAccount(session),
-        sessionSource: session.source,
-      };
-    }
+  }
+  if (confirmed !== 'accepted') {
+    return {
+      ...skipped(
+        appId,
+        `已取消，未做任何配置。换账号后重跑：${resumeCommand(appId, true)}`,
+        [`未确认登录账号所属企业，未对 ${appId} 做任何配置。${NOTHING_CREATED}`],
+      ),
+      account: displayAccount(session),
+      sessionSource: session.source,
+    };
   }
 
   // 不可逆动作的显式确认。--yes 是唯一的放行方式（prompter.confirm 内部保证）。

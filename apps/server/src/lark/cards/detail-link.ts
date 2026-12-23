@@ -34,3 +34,14 @@ export function larkTurnDiffUrl(webBaseUrl: string, sessionId: string, taskId: s
   const path = `${webBaseUrl}/diff/${encodeURIComponent(sessionId)}/${encodeURIComponent(taskId)}`;
   return signTurnDiffToken ? `${path}#${signTurnDiffToken(sessionId, taskId)}` : path;
 }
+
+export function larkChatUrl(chatId: string, threadId?: string, brand?: 'feishu' | 'lark'): string {
+  const host = brand === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn';
+  const url = new URL(`https://${host}/client/${threadId ? 'thread' : 'chat'}/open`);
+  if (threadId) {
+    for (const key of ['open_chat_id', 'openchatid']) url.searchParams.set(key, chatId);
+    for (const key of ['open_thread_id', 'openthreadid']) url.searchParams.set(key, threadId);
+    url.searchParams.set('thread_position', '-1');
+  } else url.searchParams.set('openChatId', chatId);
+  return url.toString();
+}

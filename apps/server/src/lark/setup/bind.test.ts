@@ -504,6 +504,26 @@ describe('bindLarkApp', () => {
     expect(result.outcome).toBe('ready');
   });
 
+  it('重登后再次拒绝时返回新账号，并停止配置', async () => {
+    const prompter = fakePrompter([false, true, false]);
+    const relogged = connected({ source: 'qr_login' });
+    const connect = vi.fn<(options: ConnectOpenPlatformSessionOptions) => Promise<ConnectedOpenPlatformSession>>()
+      .mockResolvedValueOnce(connected())
+      .mockResolvedValueOnce({ ...relogged, owner: { ...relogged.owner, userName: '李四', tenantName: '另一家示例公司' } });
+    const { promise, configure } = run({ prompter, connect });
+
+    expect(await promise).toMatchObject({
+      outcome: 'skipped',
+      account: { userName: '李四', tenantName: '另一家示例公司' },
+      sessionSource: 'qr_login',
+      next: expect.stringContaining('--force-login')
+    });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect.mock.calls[1]?.[0]).toMatchObject({ forceLogin: true });
+    expect(prompter.questions).toHaveLength(3);
+    expect(configure).not.toHaveBeenCalled();
+  });
+
   it('拒绝不可逆的发布确认时停在 configure 之前', async () => {
     // 身份确认通过，发布确认拒绝。
     const { promise, configure } = run({ prompter: fakePrompter([true, false]) });
