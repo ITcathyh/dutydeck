@@ -97,6 +97,8 @@ const launches = (client: 'claude' | 'codex'): Array<{ args: string[] }> => {
   const path = join(client === 'claude' ? claudeRoot() : codexRoot(), 'launches.jsonl');
   return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
 };
+const waitForLaunchCount = (client: 'claude' | 'codex', count: number) =>
+  expect.poll(() => launches(client).length).toBe(count);
 
 describe('列出本机终端会话', () => {
   it('给出 Agent、目录、时间和截断的首句，跳过 Dutydeck 自己的、非交互的和损坏的文件', async () => {
@@ -318,7 +320,7 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect((await runtime.send(session.id, '第二次')).status).toBe('failed');
     expect((await native.import({ nativeSessionId: CLAUDE_ID, confirmExited: true })).created).toBe(false);
     expect((await runtime.send(session.id, '第三次')).status).toBe('completed');
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
   }, 40_000);
 
   it.each([
@@ -333,12 +335,13 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect(launches(client)).toEqual([]);
     snapshot.processes = [];
     await runtime.resume(session.id);
-    expect(launches(client)).toHaveLength(1);
+    await waitForLaunchCount(client, 1);
     // 已有自己的终端在跑时，恢复是接回它，不看原终端的状态，也不另起客户端。
     snapshot.processes = [nativeProcess({ client, args: [client, 'resume', id] })];
     await runtime.resume(session.id);
     expect(launches(client)).toHaveLength(1);
     expect((await runtime.send(session.id, '继续')).status).toBe('completed');
+    expect(launches(client)).toHaveLength(1);
   }, 40_000);
 
   it('恢复被拒之后直接发消息：原终端还开着时仍拒绝，退出后照常执行', async () => {
@@ -351,7 +354,7 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect(launches('claude')).toEqual([]);
     snapshot.processes = [];
     expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
   }, 40_000);
 
   it('自己的终端已经退出、原终端又打开时恢复被拒，会话状态不变，退出后能恢复并继续', async () => {
@@ -365,10 +368,10 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
     await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
     expect((await runtime.getSession(session.id))!.state).toBe(before);
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
     snapshot.processes = [];
     await runtime.resume(session.id);
-    await expect.poll(() => launches('claude').length).toBe(2);
+    await waitForLaunchCount('claude', 2);
     expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
   }, 40_000);
 
@@ -383,14 +386,15 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     // 自己的终端还在时直接接回，不受别处进程影响。
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', other] })];
     await runtime.resume(session.id);
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
     killTestTmux();
     await expect.poll(async () => (await runtime.getSession(session.id))?.state, { timeout: 5_000 }).not.toBe('running');
     await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
     // 只有导入时的那个会话被占用时，不影响续接切换后的会话。
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
     await runtime.resume(session.id);
+    await waitForLaunchCount('claude', 2);
     expect(launches('claude').at(-1)!.args).toEqual(expect.arrayContaining(['--resume', other]));
     expect((await runtime.send(session.id, '再继续')).status).toBe('completed');
     // 服务重启后重新连接也按切换后的会话核对。
@@ -398,7 +402,7 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     const second = await open();
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', other] })];
     expect((await second.runtime.send(session.id, '重启后继续')).status).toBe('failed');
-    await expect.poll(() => launches('claude').length).toBe(2);
+    await waitForLaunchCount('claude', 2);
   }, 60_000);
 
   it('原会话文件没了就拒绝，不改起空白会话', async () => {
@@ -418,7 +422,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
   const leaveTerminal = async (id: string) => {
     const backend = createDutydeckPersistentBackend(id);
     await backend.spawn(process.execPath, [fixtures.claude, '--resume', CLAUDE_ID], { cwd: work, cols: 120, rows: 30, env: { ...process.env, CLAUDE_CONFIG_DIR: claudeRoot() } as Record<string, string> });
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
     await backend.persistent!.detach();
     return terminals();
   };
@@ -446,7 +450,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     const resumed = (await runtime.getSession(id))!;
     expect([resumed.state, resumed.error ?? undefined]).toEqual(['idle', undefined]);
     expect((await runtime.send(id, '第一次')).status).toBe('completed');
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
     expect(terminals()).toBe(pane);
   }, 60_000);
 
@@ -460,7 +464,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     expect(terminals()).toBe(pane);
     await open();
     expect(terminals()).toBe(pane);
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
   }, 60_000);
 
   it('之后确认终端已经没了：原终端还开着时照常拒绝，退出后拉起新的', async () => {
@@ -473,7 +477,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     expect(launches('claude')).toEqual([]);
     snapshot.processes = [];
     await runtime.resume(id);
-    await expect.poll(() => launches('claude').length).toBe(1);
+    await waitForLaunchCount('claude', 1);
     expect((await runtime.send(id, '第一次')).status).toBe('completed');
   }, 60_000);
 });
