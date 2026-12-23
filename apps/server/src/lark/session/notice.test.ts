@@ -5,6 +5,8 @@ import type { SessionNotice } from '@dutydeck/runtime';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError } from '../api/client.js';
 import { deliverLarkSessionNotice } from './notice.js';
+import { deliverableStatuses, externalGroup, externalGroups } from '../coordinator/colleague-input.test-helpers.js';
+import { withholdLarkNotice } from '../groups/external-withhold.js';
 import { larkUnknownTaskNoticeKey, larkUnknownTaskNoticeRecordKey } from '../coordinator/task-recovery.js';
 
 const cleanups: Array<() => void> = [];
@@ -16,11 +18,13 @@ const config: StoredLarkConfig = { appId: 'app', appSecret: 'fixture', workspace
 async function fixture() {
   const repos = createRepositories(':memory:'); cleanups.push(() => repos.close());
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
-  const client = { sendText: vi.fn(async () => ({ messageId: 'om_sent' })), replyText: vi.fn(async () => ({ messageId: 'om_reply' })) };
+  const client = { sendText: vi.fn(async () => ({ messageId: 'om_sent' })), replyText: vi.fn(async () => ({ messageId: 'om_reply' })),
+    callOpenApi: vi.fn(async (_path: string, _init: { method: string; body: Record<string, string> }): Promise<any> => ({ data: { message_id: 'om_dm' } })) };
+  const { status, groupManager } = externalGroups();
   const card = (id: string, sessionId: string, extra: Record<string, unknown>, createdAt: string) => repos.channelMappings.save({ id, channel: 'lark-card:app', externalId: `om_${id}`, sessionId, createdAt,
     extra: JSON.stringify({ app_id: 'app', chat_id: 'oc_chat', chat_type: 'group', turn: 1, state: 'completed', ...extra }) });
   const log = { warn: vi.fn() };
-  return { repos, client, card, log, deliver: (session: Session, notice: SessionNotice) => deliverLarkSessionNotice(repos, () => client, session, notice, log) };
+  return { repos, client, card, log, status, deliver: (session: Session, notice: SessionNotice) => deliverLarkSessionNotice(repos, () => client as any, session, notice, log, groupManager) };
 }
 const session = (input: Partial<Session>): Session => ({ id: 'ses_one', agentId: 'fixture', state: 'idle', cwd: '/tmp', runId: 'run', createdAt: '', updatedAt: '', ...input } as Session);
 // 与 lark/api/client.ts request() 抛出的真实形态一致：业务码和上游 HTTP 状态都在 details 里。
@@ -123,5 +127,36 @@ describe('runtime session notices in Lark', () => {
     expect(writes.map(write => write.path)).toEqual(['/open-apis/im/v1/messages/om_withdrawn/reply', '/open-apis/im/v1/messages']);
     expect(writes[1]!.body).toMatchObject({ receive_id: 'oc_chat', msg_type: 'text', uuid: writes[0]!.body.uuid });
     expect(h.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds notices from a denied external group and tells the requester or schedule owner once', async () => {
+    const h = await fixture(), lark = session({ source: 'lark', sourceId: 'app:oc_chat:group:thread:om_root' });
+    await h.card('own', lark.id, { runtime_task_id: 'task_unknown', reply_message_id: 'om_own_request', sender_open_id: 'ou_alice', sender_type: 'user' }, '2026-09-01T00:00:00.000Z');
+    h.status.mockResolvedValue(externalGroup);
+    for (let i = 0; i < 2; i++) await h.deliver(lark, notice({}));
+    await h.repos.config.set('automation.delivery-target.schedule-1', JSON.stringify({ appId: 'app', chatId: 'oc_report', replyMessageId: 'om_schedule' }));
+    await h.repos.config.set('session_automation/schedule/schedule-1', JSON.stringify({ id: 'schedule-1', actorId: 'ou_bob' }));
+    await h.deliver(session({ id: 'ses_schedule', source: 'schedule', sourceId: 'schedule-1' }), notice({ id: 'notice_3', kind: 'queue_expired' }));
+    expect(h.client.sendText).not.toHaveBeenCalled(); expect(h.client.replyText).not.toHaveBeenCalled();
+    expect(h.client.callOpenApi.mock.calls.map(([, init]) => init.body.receive_id)).toEqual(['ou_alice', 'ou_bob']);
+    expect(h.client.callOpenApi.mock.calls[0]![1].body.content).toContain('https://dutydeck.example/sessions/ses_one');
+  });
+
+  it('does not tell the requester again when reconciliation already withheld the same unknown result', async () => {
+    const h = await fixture(), lark = session({ source: 'lark', sourceId: 'app:oc_chat:group:thread:om_root' });
+    await h.card('own', lark.id, { runtime_task_id: 'task_unknown', reply_message_id: 'om_own_request', sender_open_id: 'ou_alice', sender_type: 'user' }, '2026-09-01T00:00:00.000Z');
+    h.status.mockResolvedValue(externalGroup);
+    await withholdLarkNotice({ store: h.repos.config, groups: { externalStatus: h.status } as any, client: () => h.client as any }, { appId: 'app', chatId: 'oc_chat', openId: 'ou_alice' },
+      larkUnknownTaskNoticeKey('app', lark.id, 'task_unknown', 'attempt_one'), '结果未知');
+    await h.deliver(lark, notice({ attemptId: 'attempt_one' }));
+    expect(h.client.callOpenApi).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(deliverableStatuses)('%s: still posts the notice to the group', async (_name, answer) => {
+    const h = await fixture(), lark = session({ source: 'lark', sourceId: 'app:oc_chat:group:thread:om_root' });
+    h.status.mockImplementation(answer);
+    await h.deliver(lark, notice({}));
+    expect(h.client.sendText).toHaveBeenCalledTimes(1);
+    expect(h.client.callOpenApi).not.toHaveBeenCalled();
   });
 });

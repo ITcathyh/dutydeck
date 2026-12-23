@@ -131,6 +131,9 @@ export async function describeLarkTaskRecovery(runtime: RecoveryQueries, session
   return { status, blocked, stalled, label, relaunch, continueInPlace, markdown: `**${label}**\n\n${detail}\n\n${action}` };
 }
 
+/** 恢复提醒没有发进外部群时私信发起人的说明。 */
+export const larkRecoveryWithheldText = (taskName: string, label: string) => `任务「${taskName}」现在是「${label}」，不会自动执行，需要你处理。`;
+
 /** One durable exception notice per accepted task/turn, updated independently of business-final delivery. */
 export async function notifyLarkTaskRecovery(input: {
   runtime: RecoveryQueries; status: string;
@@ -140,6 +143,9 @@ export async function notifyLarkTaskRecovery(input: {
   create?: boolean;
   interrupted?: LarkHeldCause;
   beforeSend?: LarkWriteGuard;
+  /** 群此刻是不许响应的外部群：不发；还没送达过的由 notifyWithheld 私信发起人，暂时发不出去时抛错。已送达的只在不再受阻时收敛。 */
+  externalDenied?: () => Promise<boolean>;
+  notifyWithheld?: (key: string, label: string) => Promise<unknown>;
   /** @ 发起人的标签随首次发送冻结；状态更新仍使用原标签。 */
   mention?: string;
 }) {
@@ -160,8 +166,13 @@ export async function notifyLarkTaskRecovery(input: {
     };
     const recovery = await currentRecovery();
     let created = false;
+    if (!saved && !recovery.blocked) return;
+    if (await input.externalDenied?.()) {
+      const delivered = Boolean(await store.get(`lark.delivery.${key}.summary`));
+      if (recovery.blocked && !delivered) await input.notifyWithheld?.(key, recovery.label);
+      if (recovery.blocked || !delivered) return;
+    }
     if (!saved) {
-      if (!recovery.blocked) return;
       await input.beforeSend?.();
       // Freeze the first payload for an ambiguous send retry under the same UUID.
       const record = JSON.stringify({ target: input.target, markdown: recovery.markdown, label: recovery.label, ...(input.mention ? { mention: input.mention } : {}) });

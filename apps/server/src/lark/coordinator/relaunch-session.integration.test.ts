@@ -1,5 +1,6 @@
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { readTaskReport, writeTaskReport } from '@dutydeck/shared';
+import { deliverableStatuses, externalGroup, externalGroups } from './colleague-input.test-helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -49,6 +50,7 @@ function cardService(prefix: string) {
     deleteReaction: vi.fn(async () => {}),
     reply: vi.fn(deliver),
     send: vi.fn(deliver),
+    callOpenApi: vi.fn(async (_path: string, _init: { method: string; body: Record<string, string> }) => ({ data: { message_id: 'om_dm' } })),
     update: vi.fn(async (input: any) => ({ messageId: input.messageId })),
     getUserEmails: vi.fn(async () => ['alice@example.com']),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_alice', memberType: 'user', name: 'Alice' }, { memberId: 'ou_bob', memberType: 'user', name: 'Bob' }], hasMore: false })),
@@ -77,7 +79,7 @@ const callbackValueOf = (card: any, elementId: string) => {
 const callbackButtonCount = (card: any) => (JSON.stringify(buildLarkCard(card)).match(/"type":"callback"/g) ?? []).length;
 
 /** web: 配置 Web 地址并要求登录，页脚「查看详情」渲染成登录回调按钮。 */
-async function blockedTopic({ thread = true, web = false, gitWorkspace = false } = {}) {
+async function blockedTopic({ thread = true, web = false, gitWorkspace = false, groupManager = undefined as any } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-lark-relaunch-'));
   cleanups.push(async () => { await rm(directory, { recursive: true, force: true }); });
   const cwd = gitWorkspace ? join(directory, 'repo') : directory;
@@ -143,7 +145,7 @@ async function blockedTopic({ thread = true, web = false, gitWorkspace = false }
   const start = async (prefix: string) => {
     const service = cardService(prefix);
     const coordinator = new LarkMessageCoordinator(liveRuntime as any, service as any, silentLog(), Math.random, 'ou_bot',
-      undefined, liveRepos.channelMappings, undefined, undefined, undefined, { store: liveRepos.config, ...(web ? { loginLinks } : {}) });
+      undefined, liveRepos.channelMappings, undefined, undefined, groupManager, { store: liveRepos.config, ...(web ? { loginLinks } : {}) });
     coordinators.push(coordinator);
     await coordinator.initializeWorkflows(config);
     await coordinator.reconcile(config);
@@ -506,5 +508,57 @@ describe('卡住的任务在飞书里转到新会话（真实 Runtime + SQLite�
     expect(h.submissions.filter(item => item.sessionId === fresh.id)).toHaveLength(0);
     expect((await h.tasks(fresh.id))[0]!.status).toBe('queued');
     expect((await h.tasks(fresh.id)).map(task => task.prompt)).toEqual(['看不懂']);
+  });
+});
+
+describe('群变成不许响应的外部群后重启', () => {
+  const told = (service: { callOpenApi: ReturnType<typeof vi.fn> }): string[] => service.callOpenApi.mock.calls.map(([, init]: any) => init.body.content);
+  const groupWrites = (service: any) => [service.reply, service.send, service.update].reduce((sum, write) => sum + write.mock.calls.length, 0);
+
+  it('排队受阻和结果未知的说明不发进群、不改群里的卡，各私信发起人一次；再次重启不重复', async () => {
+    const { status, groupManager } = externalGroups();
+    status.mockResolvedValue(externalGroup);
+    const h = await blockedTopic({ groupManager });
+    const { coordinator, service } = await h.start('p2');
+    await coordinator.reconcile(h.config);
+    expect(groupWrites(service)).toBe(0);
+    expect(told(service).filter(text => text.includes('任务「看不懂」现在是「排队受阻」'))).toHaveLength(1);
+    expect(told(service).filter(text => text.includes('任务「详细排查下报警」结果未知'))).toHaveLength(1);
+    expect(told(service)).toHaveLength(2);
+    const next = await h.start('p3');
+    expect(groupWrites(next.service)).toBe(0);
+    expect(told(next.service)).toEqual([]);
+  });
+
+  it.each(deliverableStatuses)('%s：群里的排队卡照常更新，不私信', async (_name, answer) => {
+    const { status, groupManager } = externalGroups();
+    status.mockImplementation(answer);
+    const h = await blockedTopic({ groupManager });
+    const { service } = await h.start('p2');
+    const cardId = (await h.mapping('om_queued')).saved.card_message_id!;
+    await until(() => h.lastUpdate(service, cardId)?.statusLabel === '排队受阻');
+    expect(told(service)).toEqual([]);
+  });
+
+  it.each([['外部群', true], ['身份未知', false]])('转到新会话途中失败，群此时是%s', async (_name, denied) => {
+    const { status, groupManager } = externalGroups();
+    const h = await blockedTopic({ gitWorkspace: true, groupManager });
+    const { coordinator, service } = await h.start('p2');
+    const run = await h.relaunchButton(service, 'om_queued', 'run_in_new_session');
+    const write = h.repos.config.compareAndSet!.bind(h.repos.config);
+    let failed = false;
+    vi.spyOn(h.repos.config, 'compareAndSet').mockImplementation(async (key, expected, value) => {
+      if (!failed && key === 'lark.inbox.app.om_queued' && JSON.parse(value).state === 'received') {
+        failed = true; status.mockResolvedValue(denied ? externalGroup : { state: 'unknown', denied: false }); throw new Error('injected inbox storage failure');
+      }
+      return write(key, expected, value);
+    });
+    expect(await coordinator.handleAction(run.value, 'ou_alice', run.context)).toMatchObject({ type: 'success' });
+    const posted = () => JSON.stringify(service.reply.mock.calls).includes('未能在新会话中执行');
+    const toldFailure = () => told(service).filter(text => text.includes('任务「看不懂」没能在新会话中执行')).length;
+    await until(() => denied ? toldFailure() === 1 : posted());
+    expect(posted()).toBe(!denied);
+    expect(toldFailure()).toBe(denied ? 1 : 0);
+    expect(told(service).join()).not.toContain('injected inbox storage failure');
   });
 });

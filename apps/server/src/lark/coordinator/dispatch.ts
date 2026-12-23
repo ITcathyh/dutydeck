@@ -1,3 +1,4 @@
+import { externalGroupDeniedReason } from '../../bots/group-facts.js';
 import { isTopicMuted } from '../session/topic-mute.js';
 import { readQueueSummary } from './queue-summary.js';
 import type { CoordinatorState } from './state.js';
@@ -65,7 +66,7 @@ export interface DispatchDependencies {
   core: Pick<CoordinatorParts['core'],
     | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
     | 'currentAccess' | 'externalGroupDenied' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
-    | 'notifyResultWithheld' | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
+    | 'notifyResultWithheld' | 'withholdNotice' | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
@@ -294,6 +295,16 @@ export class LarkCoordinatorDispatch {
     const supersededOrCancelled = async (session?: Session) =>
       await this.acceptedTurns.supersededTurn(task, session) || await cancelledBeforeCard();
     if (await cancelledBeforeCard()) return;
+    // 排队期间群变成不许响应的外部群：不执行，也不在群里说明，私信发起人。已经在执行的接着跑，由终态收口。
+    if (!resumeTask && !launcherRecovery && await this.parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType)) {
+      task.state = 'failed'; task.retryable = false;
+      await this.failPendingInbox(task, externalGroupDeniedReason);
+      await this.parts.core.withholdNotice({ appId: config.appId, chatId: event.chatId, chatType: event.chatType, openId: event.senderOpenId, senderType: event.senderType },
+        `not_run:${event.messageId}:${currentTurn}`, `任务「${this.parts.core.taskTitle(task)}」没有执行，需要的话请在别的群或私聊里重新发送。`)
+        .catch(error => this.state.log.warn({ error, taskId: task.id }, '私信「任务没有执行」失败'));
+      await this.parts.core.clearAcknowledgementReaction(task);
+      return;
+    }
     const beforeTurnSend = () => {
       if (turnObsolete()) throw new LarkServiceError('LARK_WRITE_OBSOLETE', '飞书写入已失去当前轮次归属。', 409);
     };
@@ -659,6 +670,8 @@ export class LarkCoordinatorDispatch {
       // 首卡没送达时 Agent 还没接到任务：打上标记，入站侧保留入站记录，稍后重试整条处理。
       if (silentProgress) {
         this.state.log.info({ taskId: task.id, chatId: event.chatId }, '中间进展静默：本轮不发执行过程卡');
+      } else if (await this.parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType)) {
+        this.state.log.info({ taskId: task.id, chatId: event.chatId }, '群现在是外部群，本轮不发执行过程卡');
       } else if (task.cardMessageId) {
         const outcome = await this.processCard(task, initialElements).update({ ...cardContext, cardKind: 'process', messageId: task.cardMessageId, permissionMode: larkPermissionMode(config), state: initialState, statusLabel: initialState === 'queued' ? '已接收' : undefined, taskId: task.id, taskName: taskTitle, markdown: initialMarkdown, sessionId: task.sessionId, turn: currentTurn, ...(task.inbox ? { idempotencyKey: `task_${event.messageId}_${currentTurn}`.slice(0, 50) } : {}), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}), ...(this.state.workflowOptions.loginLinks ? { detailLogin: true } : {}) });
         if (!outcome.delivered) {
@@ -999,7 +1012,8 @@ export class LarkCoordinatorDispatch {
         // 此时 runtimeTaskId 已就位，取消排队才真正可执行，因此这一版卡片开始提供
         // 「取消」。首张「已接收」卡片刻意不提供（runtimeTaskId 尚未分配，点了必失败）。
         try {
-          if (!task.cardMessageId || silentProgress || task.progressFrozen) await update('queued');
+          // 外部群不许响应时也走 update：它不改群里的卡，受阻时私信发起人。
+          if (!task.cardMessageId || silentProgress || task.progressFrozen || await this.parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType)) await update('queued');
           else {
             const summary = await readQueueSummary(this.state.runtime, session.id,
               item => this.parts.core.taskDisplayPrompt(config, event.chatId, session.id, item)).catch(() => undefined);

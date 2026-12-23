@@ -1,3 +1,4 @@
+import type { LarkNoticePlace } from '../groups/external-withhold.js';
 import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
 import { fromRecord, mergeRestoredRecord, saveTurnRecord, turnRecordSchema, type TurnRecordWrite } from './turn-record.js';
@@ -60,9 +61,9 @@ type LarkResultActionTarget = {
 
 interface CardDependencies {
   core: Pick<CoordinatorParts['core'],
-    | 'authorizeInteraction' | 'confirmationAvailable' | 'inbox' | 'interactionContext' | 'isOperatorAllowed'
+    | 'authorizeInteraction' | 'confirmationAvailable' | 'externalGroupDenied' | 'inbox' | 'interactionContext' | 'isOperatorAllowed'
     | 'isStaticOperatorAllowed' | 'pins' | 'requireExecution' | 'resolveSessionAgentName' | 'taskTitle'
-    | 'workflowObserveOptions' | 'workflows'>;
+    | 'withholdNotice' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'handle'>;
   reconcile: Pick<CoordinatorParts['reconcile'], 'quotaResume'>;
 }
@@ -763,6 +764,10 @@ export class LarkCoordinatorCards {
     return { element: renderLarkVerificationElement({ command, latest, canRun, ...(auto ? { auto } : {}) }), canRun, capabilities: { canVerify: canRun } };
   }
 
+  noticePlace({ config, event, sessionId }: LarkTask): LarkNoticePlace {
+    return { appId: config.appId, chatId: event.chatId, chatType: event.chatType, openId: event.senderOpenId, senderType: event.senderType, ...(sessionId ? { sessionId } : {}) };
+  }
+
   /** 换掉结果卡上的一条说明并按最新登记重画按钮，其余内容和按钮照原样保留。没有结果卡或结果是纯文本时不动。 */
   async refreshResultNote(task: LarkTask, config: StoredLarkConfig, note: LarkCardElement) {
     if (!task.finalCardInput || !task.finalMessageId || !task.finalElements) return;
@@ -777,6 +782,8 @@ export class LarkCoordinatorCards {
   /** 验证跑完后原样重绘同一张结果卡，只整行替换验证状态，不改写已交付的结论。 */
   async refreshResultVerification(task: LarkTask, config: StoredLarkConfig) {
     if (!task.finalCardInput || !task.finalMessageId || !task.finalElements) return;
+    // 送达之后群才变成不许响应的外部群：不再往卡上写新的验证结论，网页里能看到。
+    if (await this.parts.core.externalGroupDenied(config.appId, task.event.chatId, task.event.chatType)) return;
     const verification = await this.verificationView(task, config, String(task.finalCardInput.state) as LarkCardActionState);
     const elements = [
       ...task.finalElements.filter(item => !isLarkTurnMemoryElement(item) && item.element_id !== LARK_VERIFICATION_ELEMENT_ID),
@@ -968,6 +975,7 @@ export class LarkCoordinatorCards {
   private async submitVerificationRepair(task: LarkTask, record: VerificationResponse, round: number): Promise<boolean> {
     const requester = task.event.senderOpenId;
     if (typeof this.state.service.replyText !== 'function' || !requester || !larkScopeContinuesFor(task.scopeId, requester)) return false;
+    if (await this.parts.core.withholdNotice(this.noticePlace(task), `verify_fix:${task.id}:${task.turn}:${record.id}`, `任务「${this.parts.core.taskTitle(task)}」的自动验证没有通过，也没有自动返修。`)) return false;
     const notice = larkVerificationRepairNotice(round);
     const echo = await this.state.service.replyText({ messageId: task.finalMessageId ?? larkMessageAnchor(task.event), ...(task.event.threadId ? { replyInThread: true } : {}),
       text: notice, idempotencyKey: `verify_fix_${resultActionDigest(task.id, task.turn, record.id)}` });

@@ -1,3 +1,4 @@
+import type { StoredLarkConfig } from '../bots/config.js';
 import { MattersService } from '../work/matters.js';
 import { ProjectMemoryService } from '../memory/project-memory.js';
 import { prepareBoundTaskPrompt } from '../plugins/bound-skills.js';
@@ -112,7 +113,8 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
   deps: RuntimeDependencies, ports: RuntimePorts) {
   const { pluginHost, pluginWiring, groupManager, workbenchHttp, capabilities, relayCapabilities, herdr,
     agentTools, agentModelSettings, isAutomatedTask, drivers: { terminalSettings, ptyProvider, bindSystemPrompt } } = deps;
-  const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice, workItemRiskPolicy, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook } = channel;
+  const { readLarkConfigs, readLarkConfig, createLarkCardService, withClaudeAutoMemoryMarker, deliverLarkSessionNotice, workItemRiskPolicy, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook, withholdLarkNotice } = channel;
+  const withholdDeps = { store: repos.config, groups: groupManager, client: (bot: StoredLarkConfig) => createLarkCardService(env, workbenchHttp.fetch, bot), log: { warn: (details: unknown, message: string) => log.warn(details, message) } };
   // 用量账本：runtime 每轮交来读数、派发新任务前查月度上限。子步骤的根任务取自下方的工作项与 Leader 委托。
   const usageLedger = new UsageLedger({
     repositories: repos,
@@ -125,12 +127,13 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
     sourceSession: session => ports.schedules().automation.sourceSessionId(session.id),
     isProactive: async (appId, chatId, messageId) => (await repos.collaboration.listActions({ appId, chatId }, COLLABORATION_LIST_LIMIT))
       .some(action => action.kind === 'participation.dispatch' && action.payload.messageId === messageId),
-    notify: async (target, text, idempotencyKey) => {
+    notify: async (target, text, idempotencyKey, actorId) => {
       const bot = (await readLarkConfigs(repos.config)).find(entry => entry.appId === target.appId);
       if (!bot?.appSecret) throw new Error('机器人凭证缺失，无法发送用量提醒');
       const service = createLarkCardService(env, workbenchHttp.fetch, bot);
-      if ('chatId' in target) await service.sendText({ chatId: target.chatId, text, idempotencyKey });
-      else await service.sendDirectText({ openId: target.openId, text, idempotencyKey });
+      if ('chatId' in target) {
+        if (!await withholdLarkNotice(withholdDeps, { ...target, openId: actorId }, `usage:${idempotencyKey}`, text)) await service.sendText({ chatId: target.chatId, text, idempotencyKey });
+      } else await service.sendDirectText({ openId: target.openId, text, idempotencyKey });
     },
     log: { warn: (details, message) => log.warn(details, message) }
   });
@@ -190,7 +193,7 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
       case 'task.accepted': return matters.accepted(event.session, event.task);
       case 'turn.started': return observeTurn(event.session, event.taskId, 'start');
       case 'usage.reading': return usageLedger.record(event.session, event.attempt, event.reading);
-      case 'notice': return deliverLarkSessionNotice(repos, bot => createLarkCardService(env, workbenchHttp.fetch, bot), event.session, event.notice, log);
+      case 'notice': return deliverLarkSessionNotice(repos, bot => createLarkCardService(env, workbenchHttp.fetch, bot), event.session, event.notice, log, groupManager);
     }
   });
   if (pluginWiring) events.subscribe('plugin', pluginWiring.onRuntimeEvent);

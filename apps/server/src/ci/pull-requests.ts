@@ -148,7 +148,7 @@ export interface PullRequestServiceOptions {
   runtime: Pick<DutydeckRuntime, 'getSession' | 'dispatch' | 'getVerifications'> & Partial<Pick<DutydeckRuntime, 'runVerification'>>;
   providers: CiProviderRegistry;
   prepareDelivery?: (sessionId: string, id: string) => Promise<void>;
-  notify?: (sessionId: string, id: string, notice: CiNotice) => Promise<string | undefined>;
+  notify?: (sessionId: string, id: string, notice: CiNotice, actorId?: string) => Promise<string | undefined>;
   /** 读跟进任务的最终输出（评审意见的逐条结论在里面）；默认读原任务及其安全自动容量重试的结算结果。 */
   readTaskOutput?: (sessionId: string, taskId: string) => string | undefined;
   /** 会话所属机器人配置的验证命令；取不到时修复轮照旧直接推送，通知里写明未配置验证。 */
@@ -336,7 +336,7 @@ export class PullRequestService {
 
   private async notice(value: PullRequestRecord, notice: CiNotice) {
     if (!this.options.notify) return undefined;
-    try { return await this.options.notify(value.sessionId, value.id, notice); }
+    try { return await this.options.notify(value.sessionId, value.id, notice, value.actorId); }
     catch (error) { this.options.log?.warn({ error, pullRequestId: value.id }, 'PR 通知发送失败'); return undefined; }
   }
 

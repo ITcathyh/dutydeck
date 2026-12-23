@@ -66,7 +66,7 @@ export interface LeaderDelegationOptions {
   /** 在接待本轮仍活动时固定原话题，规划完成后才创建的目标沿用它交付。 */
   prepareDelivery: (parentSessionId: string, workId: string, key: string) => Promise<void>;
   /** 向固定的原话题回一条文字。 */
-  notice: (workId: string, text: string, key: string) => Promise<void>;
+  notice: (workId: string, text: string, key: string, actorId?: string) => Promise<void>;
   timeoutMs?: number;
   /** 查找 Leader 指引时的宿主用户目录，测试用。 */
   homeDirectory?: string;
@@ -309,7 +309,7 @@ export class LeaderDelegationService {
   private async flush(record: Delegation) {
     if (!record.notice || this.closed) return;
     try {
-      if (Date.now() - Date.parse(record.updatedAt) <= NOTICE_RETRY_MS) await this.options.notice(record.workId, record.notice.text, `${record.id}:${record.notice.kind}`);
+      if (Date.now() - Date.parse(record.updatedAt) <= NOTICE_RETRY_MS) await this.options.notice(record.workId, record.notice.text, `${record.id}:${record.notice.kind}`, record.actorId);
       else this.options.log?.warn({ delegationId: record.id }, 'Leader 模式通知一小时内未送达，已放弃');
       await this.update(record, { notice: undefined });
     } catch (error) {

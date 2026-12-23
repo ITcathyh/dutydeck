@@ -14,6 +14,8 @@ export interface GroupParticipationOptions {
   polishReply?: ReplyPolish;
   authorize(scope: CollaborationScope, actorId: string | undefined, action: 'observe' | 'update' | 'deliver', followup?: CollaborationFollowup): Promise<boolean>;
   readConfig(appId: string, chatId?: string, readOnly?: boolean): Promise<StoredLarkConfig | undefined>;
+  /** 群此刻是不许响应的外部群；查不到时返回 false。 */
+  externalDenied?(scope: CollaborationScope): Promise<boolean>;
   readPreviewSettings?(scope: CollaborationScope): Promise<CollaborationSettings>;
   authorizePreviewObservation?(scope: CollaborationScope, settings: CollaborationSettings): Promise<boolean>;
   /** 规则层要读父消息和群成员，确认卡要发卡和刷新；缺这些能力时对应规则不触发、确认卡不可用。 */

@@ -6,7 +6,7 @@ import type { CoordinatorState } from './state.js';
 import type { planTerminalDelivery } from './terminal-plan.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import type { OnlineProcessCard, CardUpdateOutcome } from '../cards/online-process-card.js';
-import { describeLarkTaskRecovery, larkStallNote, notifyLarkTaskRecovery } from './task-recovery.js';
+import { describeLarkTaskRecovery, larkRecoveryWithheldText, larkStallNote, notifyLarkTaskRecovery } from './task-recovery.js';
 import type { LarkScenarioRecallLine } from '../scenarios/recall.js';
 import type { Session } from '@dutydeck/shared';
 import { deferredConfirmationId } from '@dutydeck/shared';
@@ -76,8 +76,8 @@ export async function updateTurnCard(
   // still report queued, but must never repaint an executing card backwards.
   if (state === 'queued' && task.state === 'running') return Promise.resolve({ delivered: false } as CardUpdateOutcome);
   const terminal = state === 'completed' || state === 'failed' || state === 'interrupted' || state === 'cancelled';
-  // 执行期间群变成不许响应的外部群：不再把过程刷进群里，等终态帧收口。
-  if (!terminal && await parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType, true)) return { delivered: false };
+  // 执行期间群变成不许响应的外部群：不再把过程刷进群里，等终态帧收口；排队受阻仍要私信告诉发起人。
+  const withheldFrame = !terminal && await parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType, true);
   // 排队卡的重绘与首张排队卡同一口径：前面还有几条排队；紧排在执行中那一轮后面时给插队按钮或审批说明。
   const queueTasks = state === 'queued' && task.sessionId && coordinator.runtime.getTasks ? await coordinator.runtime.getTasks(task.sessionId).catch(() => undefined) : undefined;
   const queuedAhead = queueTasks && queuedAheadOf(queueTasks, task.runtimeTaskId);
@@ -90,7 +90,7 @@ export async function updateTurnCard(
     const noticeTaskId = task.runtimeTaskId;
     const recoveryMention = larkNotice('task_recovery_notice', config, event).mention;
     // 带按钮的结果未知提醒仍归原链路；已发出的恢复提醒在任何状态都原地收敛。
-    const create = (!task.cardMessageId || silentProgress || task.progressFrozen)
+    const create = (!task.cardMessageId || silentProgress || task.progressFrozen || withheldFrame)
       && state !== 'reconcile_required';
     try {
       return await notifyLarkTaskRecovery({
@@ -102,6 +102,9 @@ export async function updateTurnCard(
             throw new LarkServiceError('LARK_WRITE_OBSOLETE', '恢复提醒已失去当前轮次归属。', 409);
           }
         },
+        externalDenied: () => parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType),
+        notifyWithheld: (key, label) => parts.core.withholdNotice({ appId: config.appId, chatId: event.chatId, chatType: event.chatType, openId: event.senderOpenId, senderType: event.senderType, sessionId: session.id },
+          key, larkRecoveryWithheldText(taskTitle, label)),
         ...(recoveryMention ? { mention: recoveryMention } : {}),
         target: { chatId: event.chatId, ...(event.chatType === 'group'
           ? { replyMessageId: larkMessageAnchor(event), replyInThread: Boolean(event.threadId?.trim()) } : {}) }
@@ -112,6 +115,7 @@ export async function updateTurnCard(
     }
   };
   await notifyRecovery();
+  if (withheldFrame) return { delivered: false };
   // The notice uses the latest recovery state even when this queued frame cannot repaint the process card.
   if (state === 'queued' && recovery && recovery.status !== 'queued') return { delivered: false };
   if (!task.cardMessageId || terminalPlan?.closeProcess === false || (!terminal && (silentProgress || task.progressFrozen))) {

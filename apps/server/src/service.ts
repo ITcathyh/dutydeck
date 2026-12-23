@@ -34,6 +34,7 @@ import { isAutomatedRequest } from './agent-host/automated-request.js';
 import { renderMemoryIndex } from './memory/view.js';
 import type { CollaborationExtensions } from './collaboration/extensions.js';
 import { LarkGroupManager } from './lark/groups/management.js';
+import { externalGroupDenied, withholdLarkNotice } from './lark/groups/external-withhold.js';
 import { backfillBotPromptVersions, readLarkConfig, readLarkConfigs } from './bots/config.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { loadConfigWithDiagnosticsAsync, resolveDatabaseUrl, type AppConfig } from '@dutydeck/config';
@@ -81,7 +82,8 @@ const channel = {
   createAutomationIntegration, createCollaborationIntegration, createFollowupChannel, createNodeChatChannel, pruneLarkResourceDirectories,
   readLarkResourceReferences, collectWatchScopes, resolveWatchReceiver,
   setLarkPluginCommands, authorizeWorkItemAgent, authorizeWorkItemInteraction,
-  workItemRiskPolicy, leaderOriginMessage, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook
+  workItemRiskPolicy, leaderOriginMessage, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook,
+  externalGroupDenied, withholdLarkNotice
 };
 export type ChannelBindings = typeof channel;
 
@@ -200,7 +202,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const nativeSessions = new NativeSessionImports({ repos, env, start: (input, id) => runtime.startImportedSession(input, id), rename: (id, name) => runtime.setSessionName(id, name) });
     const drivers = composeDrivers(context, herdr, nativeSessions);
     const { terminalSettings, ptyProvider } = drivers;
-    const pluginWiring = composePlugins(context, pluginHost, workbenchHttp, { runtime: () => runtime, workItems: () => workItems });
+    const pluginWiring = composePlugins(context, pluginHost, workbenchHttp, groupManager, { runtime: () => runtime, workItems: () => workItems });
     const execution = composeRuntime(context, {
       drivers, pluginHost, pluginWiring, groupManager, workbenchHttp, capabilities, relayCapabilities, herdr,
       agentTools, agentModelSettings, isAutomatedTask,

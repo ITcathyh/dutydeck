@@ -9,6 +9,8 @@ import { LarkGroupManager } from '../groups/management.js';
 import { larkBotsConfigKey } from '../../bots/config.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import type { CoordinatorState } from './state.js';
+import { withholdLarkNotice } from '../groups/external-withhold.js';
+import { deliverableStatuses, externalGroup, externalGroups } from './colleague-input.test-helpers.js';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); for (const close of cleanup.splice(0)) await close(); });
@@ -38,11 +40,14 @@ async function fixture() {
   const gate = vi.fn(async (_app: string, _chat: string, _actor: string, _action: string, _session: string, _options: { taskRequesterOpenId?: string }) => ({ allowed: true }));
   const log = { info: vi.fn(), warn: vi.fn() };
   const resume = vi.fn(async () => {});
+  const { status, groupManager: groups } = externalGroups();
+  await repos.config.set(larkBotsConfigKey, JSON.stringify([{ ...config, appSecret: 'fixture', workspace: cwd, allowedUsers: [], allowedEmails: [] }]));
   const coordinator = () => new LarkRiskApprovals({ workflowOptions: { store: repos.config }, runtime, service, groupManager: { authorize: gate },
-    cardMappings: repos.channelMappings, log } as unknown as CoordinatorState, resume);
+    cardMappings: repos.channelMappings, log } as unknown as CoordinatorState, resume,
+    (place, key, text) => withholdLarkNotice({ store: repos.config, groups, client: () => service as any, log }, place, key, text));
   let approvals = coordinator();
   cleanup.push(async () => { repos.close(); await rm(cwd, { recursive: true, force: true }); });
-  return { config, request, event, session, runtime, service, gate, log, resume, get repos() { return repos; },
+  return { status, config, request, event, session, runtime, service, gate, log, resume, get repos() { return repos; },
     create: (changes = {}) => approvals.request({ ...request, ...changes }, config, event, scopeId),
     click: (id = 'ou_first', decision = 'approve', taskId = request.taskId) => approvals.decide(config, taskId, decision, id, { messageId: 'om_card_' + id }),
     record: () => readRiskApproval(repos.config, appId, request.taskId), reconcile: () => approvals.reconcile(config),
@@ -364,4 +369,41 @@ it.each([
   expect((await group.riskPolicy(h.session.id, base, active))?.approvedAttempt).toBeUndefined();
   if (dimension === 'none (control)') expect(await ctx.record()).toMatchObject({ status: 'expired' });
   else expect(await ctx.record()).toEqual(before);
+});
+
+it('withholds the rejection notice from a denied external group and tells the requester once without the command', async () => {
+  const h = await fixture();
+  await h.create();
+  h.status.mockResolvedValue(externalGroup);
+  const cards = h.service.callOpenApi.mock.calls.filter(([, init]) => init.method === 'POST').length;
+  await h.click('ou_first', 'reject');
+  const told = () => h.service.callOpenApi.mock.calls.filter(([, init]) => init.method === 'POST').slice(cards).map(([, init]) => init.body);
+  await vi.waitFor(() => expect(told()).toHaveLength(1));
+  await h.reconcile(); h.restart(); await h.reconcile();
+  expect(h.service.replyText).not.toHaveBeenCalled();
+  expect(told()).toHaveLength(1);
+  expect(told()[0]).toMatchObject({ receive_id: 'ou_requester', content: expect.stringContaining('管理员拒绝了本次高危操作') });
+  expect(told()[0]!.content).not.toMatch(/publish|Publish/);
+});
+
+it('retries a withheld rejection notice that could not be delivered yet, and still never posts it to the group', async () => {
+  const h = await fixture();
+  await h.create();
+  h.status.mockResolvedValue(externalGroup);
+  h.service.callOpenApi.mockImplementation(async (_path, init) => { if (init.body.receive_id === 'ou_requester') throw new Error('network down'); return { data: { message_id: undefined } }; });
+  await h.click('ou_first', 'reject');
+  for (let i = 0; i < 8; i++) await h.reconcile();
+  const attempts = h.service.callOpenApi.mock.calls.filter(([, init]) => init.body.receive_id === 'ou_requester').length;
+  expect(attempts).toBeGreaterThan(1);
+  expect(attempts).toBeLessThanOrEqual(5);
+  expect(h.service.replyText).not.toHaveBeenCalled();
+});
+
+it.each(deliverableStatuses)('%s: posts the rejection notice to the group as usual', async (_name, status) => {
+  const h = await fixture();
+  await h.create();
+  h.status.mockImplementation(status);
+  await h.click('ou_first', 'reject');
+  await vi.waitFor(() => expect(h.service.replyText).toHaveBeenCalledTimes(1));
+  expect(h.service.replyText.mock.calls[0]![0].text).toBe('<at user_id="ou_requester"></at> 管理员拒绝了本次高危操作：Publish the reviewed changes');
 });

@@ -22,7 +22,7 @@ export interface ReconcileDependencies {
     | 'restoredCardTask' | 'resultActionCapabilities' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
     | 'applyReminderSettings' | 'authorizeFinalRelay' | 'currentAccess' | 'externalGroupDenied' | 'foreignActionConfirmed' | 'inbox'
-    | 'isDeferredTask' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed' | 'isStaticOperatorAllowed' | 'notifyResultWithheld' | 'pins' | 'requesterOnlyReason'
+    | 'isDeferredTask' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed' | 'isStaticOperatorAllowed' | 'notifyResultWithheld' | 'withholdNotice' | 'pins' | 'requesterOnlyReason'
     | 'boundaryElements' | 'requireExecution' | 'resolveSessionAgentName' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvals' | 'handle' | 'recoverAcceptedCards' | 'scheduleTaskAgentPoll'>;
   routing: Pick<CoordinatorParts['routing'], 'findScopeSession' | 'sessionFor'>;

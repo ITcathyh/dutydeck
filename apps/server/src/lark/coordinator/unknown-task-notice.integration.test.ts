@@ -14,6 +14,7 @@ import { createLarkCardService, LarkServiceError } from '../api/client.js';
 import { LarkContextBootstrap } from '../context/context-bootstrap.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import { resolveUnknownTask } from '../../tasks/resolution.js';
+import { deliverableStatuses, externalGroup, externalGroups, internalGroup } from './colleague-input.test-helpers.js';
 
 /**
  * 结果未知的一轮：提醒卡（真实 Runtime + SQLite，按守护进程重启的顺序关停再打开）。
@@ -46,6 +47,7 @@ function cardService(prefix: string) {
     getUserEmails: vi.fn(async () => ['alice@example.com']),
     listChatMembers: vi.fn(async () => ({ items: [], hasMore: false })),
     listChatMessages: vi.fn(async () => ({ items: [], hasMore: false })),
+    callOpenApi: vi.fn(async (_path: string, _init: { method: string; body: Record<string, string> }) => ({ data: { message_id: 'om_dm' } })),
     urgentApp: vi.fn(async () => ({ invalidUserIdList: [] as string[] }))
   };
 }
@@ -69,7 +71,7 @@ const buttonsOf = (card: any) => {
 const valueOf = (card: any, elementId: string) => buttonsOf(card).find(button => button.element_id === elementId)?.behaviors?.find((item: any) => item.type === 'callback')?.value;
 const isNotice = (input: any) => input?.elements?.some((element: any) => element.element_id === 'unknown_task_notice');
 
-async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { earlierCompleted?: LarkMessageEvent } = {}) {
+async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { earlierCompleted?: LarkMessageEvent; groupManager?: any; beforeNotice?: () => void; untilNotice?: (daemon: { service: ReturnType<typeof cardService> }) => boolean } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-unknown-'));
   const path = join(cwd, 'state.db');
   const agent: AgentConfig = { id: 'unknown-fixture', name: 'Fixture', command: 'unused', args: [], protocol: 'acp', cwd, env: {},
@@ -109,7 +111,7 @@ async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { ea
     await runtime.initialize([agent]);
     const service = cardService(`p${++boots}`);
     const coordinator = new LarkMessageCoordinator(runtime, service as any, silentLog(), Math.random, 'ou_bot',
-      undefined, repos.channelMappings, undefined, undefined, undefined, { store: repos.config });
+      undefined, repos.channelMappings, undefined, undefined, options.groupManager, { store: repos.config });
     await coordinator.initializeWorkflows(config);
     return { repos, runtime, coordinator, service };
   };
@@ -156,7 +158,12 @@ async function unknownTopic(patch: Partial<StoredLarkConfig> = {}, options: { ea
     return Boolean(row?.extra && JSON.parse(row.extra).runtime_task_id);
   });
   agentState.hang = false;
+  options.beforeNotice?.();
   await restart();
+  if (options.untilNotice) {
+    await until(() => options.untilNotice!(current()));
+    return { config, prompts, current, mapping, restart, notices, status, lastUpdate } as any;
+  }
   await until(() => notices().length === 1);
   const notice = notices()[0];
   const noticeId = (await current().service.reply.mock.results.find((_result, index) => isNotice(current().service.reply.mock.calls[index]![0]))!.value).messageId as string;
@@ -455,5 +462,34 @@ describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
     expect(await h.current().coordinator.handleAction(valueOf(h.notice, 'resolve_failed'), 'ou_alice', h.context)).toMatchObject({ type: 'warning', content: expect.stringContaining('已经处理过') });
     expect(await h.status()).toBe('completed');
     expect(h.prompts).toHaveLength(2);
+  });
+});
+
+describe('群变成不许响应的外部群后的结果未知提醒', () => {
+  const told = (h: any): string[] => h.current().service.callOpenApi.mock.calls.map(([, init]: any) => init.body);
+  it('不发提醒卡、不改过程卡，私信发起人一次；重启不重复；放行后补发到群里', async () => {
+    const { status, groupManager } = externalGroups();
+    const h = await unknownTopic({}, { groupManager, beforeNotice: () => status.mockResolvedValue(externalGroup), untilNotice: ({ service }) => service.callOpenApi.mock.calls.length > 0 });
+    await h.current().coordinator.reconcile(h.config);
+    expect(told(h)).toHaveLength(1);
+    expect(told(h)[0]).toMatchObject({ receive_id: 'ou_alice', content: expect.stringContaining('结果未知，不会自动重做') });
+    expect(told(h)[0]).toMatchObject({ content: expect.stringContaining('https://deck.example/sessions/') });
+    expect(JSON.stringify(told(h))).not.toContain('git push');
+    const { service } = h.current();
+    expect([service.reply, service.send, service.update].map(write => write.mock.calls.length)).toEqual([0, 0, 0]);
+    await h.restart();
+    expect(told(h)).toEqual([]);
+    expect(h.notices()).toEqual([]);
+    status.mockResolvedValue(internalGroup);
+    await h.current().coordinator.reconcile(h.config);
+    await until(() => h.notices().length === 1);
+    expect(told(h)).toEqual([]);
+  });
+
+  it.each(deliverableStatuses)('%s：提醒卡照常发进群里，不私信', async (_name, answer) => {
+    const { status, groupManager } = externalGroups();
+    const h = await unknownTopic({}, { groupManager, beforeNotice: () => status.mockImplementation(answer) });
+    expect(h.notices()).toHaveLength(1);
+    expect(told(h)).toEqual([]);
   });
 });

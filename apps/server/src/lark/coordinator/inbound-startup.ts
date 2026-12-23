@@ -46,7 +46,7 @@ export class LarkInboundStartup {
         content: JSON.stringify({ text: prompt }), messageType: 'text', parentId: undefined, authorization: { strength: 'explicit', via: 'answer_reply' } };
       await parts.core.inbox.seed(record.appId, event, { prompt, scopeId: record.scopeId, resources: [] }, { sessionId: record.sessionId, workflowRequestId: record.taskId });
       void this.calls.handle(event, config, true, true).catch(error => state.log.warn({ error, taskId: record.taskId }, '高危审批续跑投递待对账'));
-    });
+    }, (...args) => parts.core.withholdNotice(...args));
   }
 
   readonly approvals: LarkRiskApprovals;

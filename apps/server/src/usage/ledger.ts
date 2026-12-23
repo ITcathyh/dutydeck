@@ -308,7 +308,8 @@ export interface UsageLedgerOptions {
   sourceSession?: (session: Session) => Promise<string | undefined>;
   /** 群参与判定为 act 后代为派发的消息。 */
   isProactive?: (appId: string, chatId: string, messageId: string) => Promise<boolean>;
-  notify?: (target: UsageNoticeTarget, text: string, idempotencyKey: string) => Promise<void>;
+  /** actorId 是触发这条提醒的飞书用户；群里不能发时改为私信给他。 */
+  notify?: (target: UsageNoticeTarget, text: string, idempotencyKey: string, actorId?: string) => Promise<void>;
   log?: { warn(object: unknown, message: string): void };
   now?: () => Date;
 }
@@ -519,11 +520,11 @@ export class UsageLedger {
   private async explain(cap: UsageCap, exhausted: UsageCapMetric[], chatId: string | undefined, reason: string, request: RefusedRequest | undefined, everyTime: boolean): Promise<boolean> {
     const target = noticeTarget(cap, chatId);
     if (!target || !this.options.notify) return false;
-    const month = monthKey(this.now());
+    const month = monthKey(this.now()), actorId = request?.actor.kind === 'channel' ? request.actor.id : undefined;
     const claimed: UsageCapMetric[] = [];
     for (const metric of exhausted) if (await this.repos.usage.claimAlert(cap, month, metric, usedUpThreshold)) claimed.push(metric);
     if (claimed.length) {
-      try { await this.options.notify(target, `用量提醒：${reason}`, alertKey(cap, month, claimed[0]!, usedUpThreshold)); }
+      try { await this.options.notify(target, `用量提醒：${reason}`, alertKey(cap, month, claimed[0]!, usedUpThreshold), actorId); }
       catch (error) {
         for (const metric of claimed) await this.repos.usage.releaseAlert(cap, month, metric, usedUpThreshold);
         throw error;
@@ -532,7 +533,7 @@ export class UsageLedger {
     }
     const scheduled = request?.namespace === 'schedule' || request?.namespace === 'automation';
     if (!request || !scheduled && !everyTime) return false;
-    await this.options.notify(target, `${scheduled ? '定时任务本次未执行' : '本次任务没有执行'}：${reason}`, `usage_blocked_${digestKey([cap.scope, request.key])}`);
+    await this.options.notify(target, `${scheduled ? '定时任务本次未执行' : '本次任务没有执行'}：${reason}`, `usage_blocked_${digestKey([cap.scope, request.key])}`, actorId);
     return true;
   }
 
@@ -559,7 +560,7 @@ export class UsageLedger {
         if (!claimed.length) continue;
         const note = metric === 'cost' ? unknownUsageNote(usage) : metric === 'tokens' ? unknownTokenNote(usage) : '';
         const text = `用量提醒：${capLabel(cap.scope)}本月${name}已用 ${format(value)}，达到月度上限 ${format(limit)} 的 ${percent(value, limit)}%。用满上限后新任务会被拒绝，正在执行的任务不受影响。${note}`;
-        try { await this.options.notify(target, text, alertKey(cap, month, metric, claimed.at(-1)!)); }
+        try { await this.options.notify(target, text, alertKey(cap, month, metric, claimed.at(-1)!), origin.actorId); }
         catch (error) {
           for (const threshold of claimed) await this.repos.usage.releaseAlert(cap, month, metric, threshold);
           throw error;

@@ -7,6 +7,7 @@ import { pageLarkTaskDashboard } from '../workflow/task-dashboard.js';
 import { describeScheduleTrigger, RuntimeError } from '@dutydeck/shared';
 import { visibleSchedules } from '../cards/schedule-command.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
+import { externalGroupDeniedReason } from '../../bots/group-facts.js';
 import { larkCommandEcho, parseSlashCommand, routeLarkCommand } from '../commands/commands.js';
 import { buildRepairConfirmCard } from './repair.js';
 import { larkGroupKey, larkSessionConfigKey } from '../session/resolver.js';
@@ -100,6 +101,8 @@ export class LarkAgentCommands {
         effect: confirm ? '在本轮请求消息下发确认卡；发起人或有权限的人点「确认」后，以点击人的身份执行，和他在原话题自己发这条命令一样。'
           : card ? '执行后在本轮请求消息下发这张确认卡；用户在卡上确认后才真正执行。' : '以本轮发起人的身份立即执行，结果卡发在本轮请求消息下。' };
     }
+    // 这一轮执行期间群变成不许响应的外部群：不在群里发回执和确认卡，也不执行。
+    if (await this.parts.core.externalGroupDenied(config.appId, place.chatId, place.chatType)) throw new RuntimeError('AGENT_COMMAND_REJECTED', `${externalGroupDeniedReason}命令没有执行。`, 403);
     if (!confirm) {
       // 回执挂在请求消息下；去重键按命令区分，同一轮代发 /help 1 和 /help 2 各回一张卡。
       const replyKey = createHash('sha256').update(`${requested.messageId}\n${parsed.raw}`).digest('hex').slice(0, 24);

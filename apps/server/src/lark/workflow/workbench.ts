@@ -1,3 +1,4 @@
+import { withholdLarkNotice, type ExternalWithholdDeps } from '../groups/external-withhold.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { sha256Hex as digest } from '../../platform/hash.js';
 import { oneLine } from '../../platform/text.js';
@@ -419,6 +420,7 @@ export class LarkWorkbench {
     private readonly work: () => WorkItemService, private readonly interactions: () => WorkItemInteractions,
     private readonly authorize: (sessionId: string, actorId?: string) => Promise<boolean>,
     private readonly options: { env?: NodeJS.ProcessEnv; authorizeAgent?: (sessionId: string, actorId: string, agentId: string) => Promise<boolean>; client?: (config: StoredLarkConfig) => LarkCardService;
+      groups?: ExternalWithholdDeps['groups'];
       leaderDecisions?: (workId: string) => LeaderDecisions | undefined; log: { warn: (...args: any[]) => void } }) {}
 
   /** 只读：「待处理」汇总读工作项与步骤请求，沿用工作项自己的读权限与身份。 */
@@ -605,12 +607,14 @@ export class LarkWorkbench {
   }
 
   /** Leader 模式的文字进展，回复到该目标固定的原话题；目标未固定交付位置时不发。 */
-  async notice(workId: string, text: string, key: string) {
+  async notice(workId: string, text: string, key: string, actorId?: string) {
     const encoded = await this.repos.config.get(`workbench.target.${workId}`);
     if (!encoded) return;
     const target = JSON.parse(encoded) as Target;
     const config = await readLarkConfig(this.repos.config, target.appId);
     if (!config) return;
+    if (await withholdLarkNotice({ store: this.repos.config, groups: this.options.groups, client: bot => this.client(bot), log: this.options.log },
+      { appId: target.appId, chatId: target.chatId, openId: actorId }, `leader:${key}`, '你交给 Leader 的任务需要你处理：规划失败，或需要补充信息。')) return;
     await this.client(config).replyText({ messageId: target.replyMessageId, replyInThread: target.replyInThread, text, idempotencyKey: `dlg_${digest(key).slice(0, 40)}` });
   }
 

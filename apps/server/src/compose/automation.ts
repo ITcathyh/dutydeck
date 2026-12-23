@@ -28,10 +28,10 @@ export function composeAutomation({ repos, env, log, lifecycle, channel }: Compo
   const ciProviders = pluginHost?.ciProviders ?? new CiProviderRegistry();
   // 插件 notify hook 拒绝时不发这条 CI 通知。
   const notifyCi: typeof automationIntegration.notify = pluginWiring?.hooks.has('notify')
-    ? async (sessionId, sourceId, notice) => {
+    ? async (sessionId, sourceId, notice, actorId) => {
       const session = await runtime.getSession(sessionId);
       if (session && !await pluginWiring.hooks.notify(sessionHookContext(session), 'ci_notice', { title: notice.title, text: notice.markdown, failed: notice.failed === true })) return undefined;
-      return automationIntegration.notify(sessionId, sourceId, notice);
+      return automationIntegration.notify(sessionId, sourceId, notice, actorId);
     }
     : automationIntegration.notify;
   const pullRequests = new PullRequestService({ repositories: repos, runtime, providers: ciProviders, prepareDelivery: automationIntegration.prepareDelivery, notify: notifyCi,
