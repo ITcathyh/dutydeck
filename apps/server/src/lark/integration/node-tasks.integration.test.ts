@@ -619,7 +619,7 @@ describe('断线、重启和移除', () => {
     expect(w.only().state).toBe('queued');
     w.main.chat.start();
     await wait(() => expect(w.card()).toContain('早就完成了。'));
-    expect(laptop.tasks.map(task => task.prompt)).toEqual(['任务', '另一项']);
+    await wait(() => expect(laptop.tasks.map(task => task.prompt)).toEqual(['任务', '另一项']));
   });
 
   it('机器被移除：还没发出的算取消，已经在执行的结果未知', async () => {
