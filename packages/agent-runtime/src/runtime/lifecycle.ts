@@ -112,6 +112,8 @@ export class SessionLifecycle {
       this.deps.flushInsightSources(driver);
       const target=owned?.options;
       if(owned?.controlled&&target&&this.deps.registry.supports(driver, 'nativeConfiguration')){owned.options={permissionMode:target.permissionMode,...driver.nativeConfiguration()};await this.deps.runner.changeDriverConfiguration(session,driver,()=>target,undefined,true);}
+      // 上一次恢复失败的原因到此作废，否则会话一直被当成待恢复。
+      if (session.error) { delete session.error; await this.deps.patchSession(id, { state: 'idle', error: undefined }); }
       await this.deps.saveState(session, 'idle');
       await this.deps.scheduler.projectQueue(id); this.deps.scheduler.unblockQueue(id); this.deps.scheduler.scheduleQueue(id);
       return this.deps.withSessionMetadata(session);

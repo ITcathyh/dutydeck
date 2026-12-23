@@ -441,8 +441,10 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     await runtime.cleanupIdleDrivers(Date.now() + 24 * 60 * 60_000);
     expect(terminals()).toBe(pane);
     probe.mockRestore();
-    await runtime.resume(id);
-    expect((await runtime.getSession(id))!.state).toBe('idle');
+    // 恢复成功后不再带着上次的失败原因，否则工作台一直把它列为待恢复。
+    expect((await runtime.resume(id)).error ?? undefined).toBeUndefined();
+    const resumed = (await runtime.getSession(id))!;
+    expect([resumed.state, resumed.error ?? undefined]).toEqual(['idle', undefined]);
     expect((await runtime.send(id, '第一次')).status).toBe('completed');
     expect(launches('claude')).toHaveLength(1);
     expect(terminals()).toBe(pane);
