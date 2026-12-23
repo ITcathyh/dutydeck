@@ -225,6 +225,9 @@ export class LarkTurnRelaunch {
         if (!cancelled) await this.setRelaunchPending(claim, false).catch(() => undefined);
         await this.decisions.compareAndSet(claimKey, JSON.stringify(claim), JSON.stringify({ ...claim, phase: 'failed' })).catch(() => undefined);
         const reason = error instanceof Error ? error.message : String(error);
+        if (await this.parts.core.withholdNotice({ appId: claim.appId, chatId: event.chatId, chatType: event.chatType, openId: saved.sender_open_id, senderType: saved.sender_type, sessionId: claim.sessionId },
+          `relaunch:${claim.id}`, `任务「${saved.task_name}」${claim.redispatch ? '在服务重启后重投没有成功，执行结果仍未知' : '没能在新会话中执行'}。`)
+          .catch(noticeError => { this.state.log.warn({ error: noticeError, taskId: claim.taskId }, '私信转到新会话失败的回执没有发出'); return true; })) return;
         await sendTaskCard(this.state.service, event, {
           state: 'failed', readOnly: true, retryable: false, taskId: claim.taskId, taskName: claim.redispatch ? '重投没有成功' : '未能在新会话中执行',
           markdown: claim.redispatch

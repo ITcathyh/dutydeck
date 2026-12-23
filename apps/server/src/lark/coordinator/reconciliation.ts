@@ -1,4 +1,5 @@
 import type { CoordinatorState } from './state.js';
+import { larkRecoveryWithheldText } from './task-recovery.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { turnDecisionKey, TurnRecoveryDecisions } from './recovery-decision.js';
 import { recordEvent } from './turn-record.js';
@@ -124,6 +125,8 @@ export class LarkCardReconciliation {
         }
       },
       externalDenied: saved => this.parts.core.externalGroupDenied(saved.app_id, saved.chat_id, saved.chat_type),
+      notifyRecoveryWithheld: (saved, sessionId, key, label) => this.parts.core.withholdNotice({ appId: saved.app_id, chatId: saved.chat_id, chatType: saved.chat_type, openId: saved.sender_open_id, senderType: saved.sender_type, sessionId },
+        key, larkRecoveryWithheldText(saved.task_name, label)),
       notifyWithheld: (mapping, saved, key) => this.parts.core.notifyResultWithheld(saved, mapping.externalId, mapping.sessionId, key),
       resultElements: (mapping, saved, cardId, created) => this.reconciledResult(mapping, saved, cardId, created),
       terminalDecoration: async (mapping, saved, effective, resultEvents) => {

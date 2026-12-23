@@ -11,6 +11,7 @@ import type { StoredLarkConfig } from '../../bots/config.js';
 import { categoryApprovers, turnContributors } from './category-approvers.js';
 import type { CoordinatorState } from './state.js';
 import type { ButtonSource } from '../handlers/button-context.js';
+import type { LarkNoticePlace } from '../groups/external-withhold.js';
 import type { LarkRuntime } from '../listener/runtime.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { larkCardDateTime } from '../cards/status.js';
@@ -123,7 +124,9 @@ function card(r: RiskApproval) {
 
 export class LarkRiskApprovals {
   private readonly locks = new Map<string, Promise<unknown>>();
-  constructor(private readonly host: CoordinatorState, private readonly resume: (r: RiskApproval, config: StoredLarkConfig) => Promise<void>) {}
+  constructor(private readonly host: CoordinatorState, private readonly resume: (r: RiskApproval, config: StoredLarkConfig) => Promise<void>,
+    /** 见 core.withholdNotice：外部群不许响应时私信发起人并返回 true。 */
+    private readonly withhold?: (place: LarkNoticePlace, key: string, text: string) => Promise<boolean>) {}
   /** 「本会话允许相同操作」：会话 → 内容摘要 → 批准人。只放在内存里，服务重启后失效。 */
   private readonly grants = new Map<string, Map<string, string>>();
   private get store() { return this.host.workflowOptions.store; }
@@ -375,11 +378,14 @@ export class LarkRiskApprovals {
     }
     if (needsNotice(r)) {
       try {
-        await this.host.service.replyText({ messageId: larkMessageAnchor(r.event), replyInThread: Boolean(r.event.threadId),
-          text: `<at user_id="${r.actorId}"></at> ${!r.category ? `管理员拒绝了本次高危操作：${escapeCardInline(r.summary)}`
+        const outcome = !r.category ? '管理员拒绝了本次高危操作'
             : r.status === 'rejected' ? `${escapeCardInline(r.decision!.name)} 拒绝了这次「${r.category.name}」操作，没有执行。`
             : r.status === 'superseded' ? `管理员改了确认规则，这次「${r.category.name}」操作原来的确认作废，没有执行。需要继续时回复一句话，机器人会按新规则重新申请。`
-            : r.decision ? `这次「${r.category.name}」操作已批准，但会话一直没有空下来，批准已过期，没有执行。` : `这次「${r.category.name}」操作到期没有人确认，已拒绝，没有执行。`}`, idempotencyKey: `risk-rejected-${r.taskId}${r.category ? `-${r.createdAt}` : ''}` });
+            : r.decision ? `这次「${r.category.name}」操作已批准，但会话一直没有空下来，批准已过期，没有执行。` : `这次「${r.category.name}」操作到期没有人确认，已拒绝，没有执行。`;
+        // 私信里不带 Agent 写的说明，里面可能有命令内容。
+        const place = { appId: r.appId, chatId: r.event.chatId, chatType: r.event.chatType, openId: r.actorId, senderType: r.event.senderType, sessionId: r.sessionId };
+        if (!await this.withhold?.(place, `risk:${r.taskId}:${r.createdAt}:${r.status}`, r.category ? outcome : `${outcome}，没有执行。`)) await this.host.service.replyText({ messageId: larkMessageAnchor(r.event), replyInThread: Boolean(r.event.threadId),
+          text: `<at user_id="${r.actorId}"></at> ${outcome}${r.category ? '' : `：${escapeCardInline(r.summary)}`}`, idempotencyKey: `risk-rejected-${r.taskId}${r.category ? `-${r.createdAt}` : ''}` });
         r.notified = true;
       } catch (error) {
         r.rejectionNoticeFailures = (r.rejectionNoticeFailures ?? 0) + 1;

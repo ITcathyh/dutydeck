@@ -26,7 +26,7 @@ interface ConfirmationContext {
 }
 
 export function createParticipationConfirmations(options: GroupParticipationOptions, context: ConfirmationContext): LarkConfirmCards {
-  const cards = new LarkConfirmCards({ repository: options.repository, readConfig: options.readConfig, now: options.now, log: options.log,
+  const cards = new LarkConfirmCards({ repository: options.repository, readConfig: options.readConfig, now: options.now, log: options.log, externalDenied: options.externalDenied,
     serviceFor: config => {
       const service = options.serviceFor(config);
       if (!service.reply || !service.update) throw new RuntimeError('LARK_CARD_UNAVAILABLE', '当前连接不能发送卡片', 503);

@@ -12,6 +12,7 @@ import { BACKGROUND_FOLLOWUP, type AgentConfig, type DriverContext, type DriverF
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
+import { deliverableStatuses, externalGroup, externalGroups } from './colleague-input.test-helpers.js';
 import { cancelQuotaResume, readQuotaResume, writeQuotaResume } from '../../tasks/quota-resume.js';
 
 /**
@@ -87,7 +88,7 @@ const cleanups: Array<() => Promise<void>> = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: start }); });
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 
-async function setup(replies: Array<string | undefined>, overrides: Partial<StoredLarkConfig> = {}) {
+async function setup(replies: Array<string | undefined>, overrides: Partial<StoredLarkConfig> = {}, groupManager?: any) {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-quota-resume-card-'));
   const config: StoredLarkConfig = {
     appId: 'app', appSecret: 'fixture', name: 'Dutydeck', workspace: cwd, defaultAgentId: 'primary',
@@ -106,6 +107,7 @@ async function setup(replies: Array<string | undefined>, overrides: Partial<Stor
     addReaction: vi.fn(async () => ({ reactionId: 'r1' })), deleteReaction: vi.fn(async () => {}),
     reply: vi.fn(async (input: any) => { issued.push(input); return { messageId: `om_reply_${issued.length}` }; }),
     send: vi.fn(async (input: any) => { issued.push(input); return { messageId: `om_send_${issued.length}` }; }),
+    callOpenApi: vi.fn(async (_path: string, _init: { method: string; body: Record<string, string> }) => ({ data: { message_id: 'om_dm' } })),
     replyText: vi.fn(async (_input: any) => ({ messageId: `om_echo_${++echoes}` })), update: vi.fn(async (input: any) => ({ messageId: input.messageId })),
     getUserEmails: vi.fn(async () => ['alice@example.com']),
     listChatMembers: vi.fn(async () => ({ items: [{ memberId: 'ou_alice' }, { memberId: 'ou_bob' }], hasMore: false })),
@@ -120,7 +122,7 @@ async function setup(replies: Array<string | undefined>, overrides: Partial<Stor
   await runtime.initialize([agent, { ...agent, id: 'spare', name: 'Spare' }]);
   const open = async () => {
     const next = new TestLarkCoordinator(runtime, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-      () => 0, 'ou_bot', undefined, repos.channelMappings, undefined, undefined, undefined, { store: repos.config,
+      () => 0, 'ou_bot', undefined, repos.channelMappings, undefined, undefined, groupManager, { store: repos.config,
         accountQuotas: { forSession: async () => ({ client: 'claude', agents: [], windows: { fiveHour: { usedPercent: 100, resetsAt: (start + 3 * hour) / 1000, observedAt: new Date(start).toISOString() } } }) } });
     cleanups.push(async () => { next.stop(); });
     await next.initializeWorkflows(config);
@@ -160,8 +162,8 @@ async function setup(replies: Array<string | undefined>, overrides: Partial<Stor
 type Harness = Awaited<ReturnType<typeof setup>>;
 
 /** 跑一条额度失败的任务并点「额度恢复后自动继续」。 */
-async function scheduled(replies: Array<string | undefined> = [subscription, undefined], overrides: Partial<StoredLarkConfig> = {}) {
-  const h = await setup(replies, overrides);
+async function scheduled(replies: Array<string | undefined> = [subscription, undefined], overrides: Partial<StoredLarkConfig> = {}, groupManager?: any) {
+  const h = await setup(replies, overrides, groupManager);
   await h.coordinator.handle(message('om_task'), h.config);
   await h.result('om_task');
   expect(await h.click('quota_resume', 'om_task')).toMatchObject({ type: 'success' });
@@ -564,5 +566,27 @@ describe('登记只归自己那一轮', () => {
       expect(await h.record()).toMatchObject({ status: 'offered', attemptId: (await task()).currentAttemptId });
       expect(await h.click('quota_resume', 'om_task')).toMatchObject({ type: 'success' });
     } else expect(await readQuotaResume(h.repos.config, session)).toBeUndefined();
+  });
+});
+
+describe('等待额度恢复期间群变成不许响应的外部群', () => {
+  it.each([['外部群', async () => externalGroup, true], ...deliverableStatuses.map(([name, answer]) => [name, answer, false] as const)] as const)('自动继续取消，群此时是%s', async (_name, answer, denied) => {
+    const { status, groupManager } = externalGroups();
+    const h = await scheduled([subscription, undefined], {}, groupManager);
+    await h.until(async () => shown(await h.card('om_task')).includes('已安排自动继续'));
+    const updates = h.service.update.mock.calls.length;
+    status.mockImplementation(answer);
+    await cancelQuotaResume(h.repos.config, h.sent[0]!.sessionId, '会话已停止');
+    await h.reconcileAt(start + minute);
+    await h.reconcileAt(start + 2 * minute);
+    const told = h.service.callOpenApi.mock.calls.map(([, init]) => init.body);
+    if (denied) {
+      expect(h.service.update.mock.calls.length).toBe(updates);
+      expect(told).toEqual([expect.objectContaining({ receive_id: 'ou_alice', content: expect.stringContaining('自动继续已取消') })]);
+    } else {
+      await cancelled(h, '会话已停止');
+      expect(told).toEqual([]);
+    }
+    expect(h.sent).toHaveLength(1);
   });
 });

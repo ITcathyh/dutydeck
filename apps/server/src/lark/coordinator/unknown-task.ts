@@ -53,6 +53,10 @@ export class LarkUnknownTaskRecovery {
     if (existing?.closed) return;
     const sent = existing?.messageId;
     if (!sent && await this.calls.staleTurn(mapping.sessionId, runtimeTask)) return;
+    // 群变成不许响应的外部群：不发也不更新提醒卡，没发过的私信发起人。这里不建提醒记录，重新允许后由对账补发到群里。
+    const place = { appId: config.appId, chatId: saved.chat_id, chatType: saved.chat_type, openId: saved.sender_open_id, senderType: saved.sender_type, sessionId: mapping.sessionId };
+    if (sent ? await this.parts.core.externalGroupDenied(place.appId, place.chatId, place.chatType)
+      : await this.parts.core.withholdNotice(place, larkUnknownTaskNoticeKey(config.appId, mapping.sessionId, runtimeTask.id, facts.target), `任务「${saved.task_name}」结果未知，不会自动重做，需要你核对后处理。`)) return sent;
     // Record which execution owns the notice before its first send. Even if the
     // process-card update fails or the agent recovers on its own, reconciliation can close it.
     if (saved.unknown_notice_target !== facts.target) {

@@ -22,6 +22,19 @@ export const message = (id: string, text: string, senderOpenId = 'ou_alice', pat
 });
 export const atBot = { mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }] };
 
+export const internalGroup = { state: 'internal', denied: false };
+export const externalGroup = { state: 'external', denied: true };
+/** 只管外部群状态的群管理替身：用例改 status，或让查询失败。 */
+export function externalGroups() {
+  const status = vi.fn(async (..._args: any[]): Promise<{ state: string; denied: boolean }> => internalGroup);
+  return { status, groupManager: { externalStatus: status, resolved: async (value: unknown) => value, ownsTopic: async () => false, hasActiveSession: async () => false,
+    notePrivateSender: async () => {}, authorize: async () => ({ allowed: true }), recordRun: async () => {} } as any };
+}
+/** 照常发进群里的两种情况：身份未知、查询失败。 */
+export const deliverableStatuses: Array<[string, () => Promise<{ state: string; denied: boolean }>]> = [
+  ['内部群', async () => internalGroup], ['身份未知', async () => ({ state: 'unknown', denied: false })], ['查询失败', async () => { throw new Error('platform down'); }]
+];
+
 export async function colleagueHarness(options: { config?: Partial<StoredLarkConfig>; steer?: AgentDriver['steer']; onSend?: (emit: (event: any) => void) => void; groupManager?: any } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-colleague-input-'));
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });

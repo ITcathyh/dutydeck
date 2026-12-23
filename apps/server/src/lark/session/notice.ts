@@ -6,6 +6,8 @@ import { larkUnknownTaskNoticeKey, larkUnknownTaskNoticeRecordKey } from '../coo
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import type { LarkCardService } from '../api/client.js';
+import { withholdLarkNotice, type ExternalWithholdDeps, type LarkNoticePlace } from '../groups/external-withhold.js';
+import { scheduleKey } from '../../automation/store.js';
 import { replyTextOrSend, type DeliveryLog, type DeliveryTarget } from '../delivery/result-delivery.js';
 
 type Target = DeliveryTarget & { appId: string };
@@ -16,14 +18,19 @@ type Target = DeliveryTarget & { appId: string };
  * 回复目标已撤回等平台明确不能回复时，飞书会话改为在原会话里新发；定时任务会话与同一计划的其他投递一致，不改发。
  */
 export async function deliverLarkSessionNotice(repos: Pick<RepositoryBundle, 'config' | 'channelMappings'>,
-  client: (config: StoredLarkConfig) => Pick<LarkCardService, 'sendText' | 'replyText'>, session: Session, notice: SessionNotice, log?: DeliveryLog) {
-  const target = await noticeTarget(repos, session, notice);
-  if (!target) return;
+  client: (config: StoredLarkConfig) => Pick<LarkCardService, 'sendText' | 'replyText' | 'callOpenApi'>, session: Session, notice: SessionNotice, log?: DeliveryLog, groups?: ExternalWithholdDeps['groups']) {
+  const found = await noticeTarget(repos, session, notice);
+  if (!found) return;
+  const { target, requester } = found;
   // 已有 master 的结果未知提醒（含发送结果待确认的意图）继续沿用，避免另发一条同类消息。
   if (notice.kind === 'unknown_task_overdue' && notice.attemptId
     && await repos.config.get(larkUnknownTaskNoticeRecordKey(larkUnknownTaskNoticeKey(target.appId, session.id, notice.taskId, notice.attemptId)))) return;
   const config = await readLarkConfig(repos.config, target.appId);
   if (!config?.listening) return;
+  // 和对账发的结果未知提醒用同一个 key：两条路径只私信一次。
+  const unknownKey = notice.kind === 'unknown_task_overdue' && notice.attemptId ? larkUnknownTaskNoticeKey(target.appId, session.id, notice.taskId, notice.attemptId) : undefined;
+  if (await withholdLarkNotice({ store: repos.config, groups, client, log }, { ...requester, appId: target.appId, chatId: target.chatId, sessionId: notice.sessionIds[0] ?? session.id },
+    unknownKey ?? `session_notice:${notice.id}`, `你在群里的一个会话有提醒：${notice.message}`)) return;
   const base = config.webBaseUrl?.replace(/\/$/, '');
   const links = base ? notice.sessionIds.flatMap(id => safeLarkWebUrl(`${base}/sessions/${encodeURIComponent(id)}`) ?? []) : [];
   const text = links.length ? `${notice.message}\n\nWeb 处理入口：${links.join(' ')}` : notice.message;
@@ -31,11 +38,16 @@ export async function deliverLarkSessionNotice(repos: Pick<RepositoryBundle, 'co
   await replyTextOrSend(client(config), target, { text, idempotencyKey }, log, '回复会话提醒失败，回退为会话内发送', repos.config);
 }
 
-async function noticeTarget(repos: Pick<RepositoryBundle, 'config' | 'channelMappings'>, session: Session, notice: SessionNotice): Promise<Target | undefined> {
+async function noticeTarget(repos: Pick<RepositoryBundle, 'config' | 'channelMappings'>, session: Session, notice: SessionNotice): Promise<{ target: Target; requester: Pick<LarkNoticePlace, 'openId' | 'senderType' | 'chatType'> } | undefined> {
   if (session.source === 'schedule') {
     const raw = session.sourceId ? await repos.config.get(`automation.delivery-target.${session.sourceId}`) : undefined;
     // 定时投递一律不回退（见 automation-integration），提醒也一样：回复目标不可用时照旧抛出。
-    try { const target = raw ? JSON.parse(raw) as Target : undefined; return target?.appId && target.chatId ? { ...target, allowReplyFallback: false } : undefined; }
+    try {
+      const target = raw ? JSON.parse(raw) as Target : undefined;
+      if (!target?.appId || !target.chatId) return undefined;
+      const schedule = JSON.parse(await repos.config.get(scheduleKey(session.sourceId!)) ?? 'null') as { actorId?: string } | null;
+      return { target: { ...target, allowReplyFallback: false }, requester: { openId: schedule?.actorId } };
+    }
     catch { return undefined; }
   }
   if (session.source !== 'lark') return undefined;
@@ -52,5 +64,6 @@ async function noticeTarget(repos: Pick<RepositoryBundle, 'config' | 'channelMap
   const anchor = own ?? cards[0];
   // 私聊的卡片记录不写 reply_message_id，记录的 externalId 就是那条请求消息。
   const replyMessageId = anchor && (anchor.saved.reply_message_id ?? anchor.mapping.externalId);
-  return { appId, chatId, ...(anchor && processReplyCandidate(anchor.saved, appId)), ...(replyMessageId?.startsWith('om_') ? { replyMessageId, ...(anchor!.saved.reply_in_thread === true ? { replyInThread: true } : {}) } : {}) };
+  const target = { appId, chatId, ...(anchor && processReplyCandidate(anchor.saved, appId)), ...(replyMessageId?.startsWith('om_') ? { replyMessageId, ...(anchor!.saved.reply_in_thread === true ? { replyInThread: true } : {}) } : {}) };
+  return { target, requester: { openId: anchor?.saved.sender_open_id, senderType: anchor?.saved.sender_type, chatType: anchor?.saved.chat_type } };
 }

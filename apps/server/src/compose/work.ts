@@ -23,7 +23,7 @@ export function composeWork({ repos, config, env, log, lifecycle, channel }: Com
   const { LarkWorkbench, authorizeWorkItemAgent, authorizeWorkItemInteraction, leaderOriginMessage } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
   const authorizeWorkAgent = (sessionId: string, actorId: string, agentId: string) => authorizeWorkItemAgent(repos, groupManager, automationIntegration.authorize, sessionId, actorId, agentId);
-  const workbench = new LarkWorkbench(repos, runtime, () => workItems, () => workInteractions, automationIntegration.authorize, { env, authorizeAgent: authorizeWorkAgent,
+  const workbench = new LarkWorkbench(repos, runtime, () => workItems, () => workInteractions, automationIntegration.authorize, { env, authorizeAgent: authorizeWorkAgent, groups: groupManager,
     leaderDecisions: workId => leaderMode.decisions(workId), log: { warn: (...args: any[]) => log.warn(...args as [unknown, string]) } });
   lifecycle.register('workbench', () => workbench.close());
   const workItems: WorkItemService = new WorkItemService({ repositories: repos, runtime, authorize: automationIntegration.authorize, authorizeAgent: authorizeWorkAgent,
@@ -41,7 +41,7 @@ export function composeWork({ repos, config, env, log, lifecycle, channel }: Com
     admitWork: (parent, workId, actor) => usageLedger.admitWorkItem(parent, workId, actor) });
   lifecycle.register('workItems', () => workItems.close());
   const delegations = new LeaderDelegationService({ repositories: repos, runtime, work: workItems, authorizeAgent: authorizeWorkAgent, leaderMessage: leaderOriginMessage,
-    prepareDelivery: (sessionId, id, key) => workbench.prepareDelivery(sessionId, id, key), notice: (workId, text, key) => workbench.notice(workId, text, key),
+    prepareDelivery: (sessionId, id, key) => workbench.prepareDelivery(sessionId, id, key), notice: (...args) => workbench.notice(...args),
     log: { warn: (details, message) => log.warn(details, message) } });
   lifecycle.register('delegations', () => delegations.close());
   const relayBroker = new RelayAskBroker({

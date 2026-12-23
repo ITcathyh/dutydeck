@@ -1805,6 +1805,13 @@ describe('结果投递失败的对账', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([[true, 0], [false, 1]])('结果早已送达、过程卡还没收尾：外部群不许响应=%s 时改群里的过程卡 %i 次', async (denied, updates) => {
+    const h = setup(async () => ({ messageId: 'om_final' }), { state: 'completed', final_delivery_state: 'delivered', final_message_id: 'om_final', progress_frozen: false, card_message_id: 'om_process' });
+    h.service.update.mockResolvedValue({ messageId: 'om_process' });
+    for (let round = 0; round < 2; round++) expect(await performLarkCardReconcile({ ...h.input, externalDenied: async () => denied })).toBe(0);
+    expect(h.service.update).toHaveBeenCalledTimes(updates);
+  });
+
   it('不是被拒的外部群时照常补发，只发一次', async () => {
     const h = setup(async () => ({ messageId: 'om_final' }));
     const input = { ...h.input, externalDenied: async () => false, notifyWithheld: vi.fn(async () => {}) };

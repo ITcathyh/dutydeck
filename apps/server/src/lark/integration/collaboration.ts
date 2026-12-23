@@ -20,6 +20,7 @@ import { participationUsage } from '../../usage/ledger.js';
 import { LarkTeamContextReader } from '../participation/team-context.js';
 import { larkExecutionConfirmed, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkGroupManager } from '../groups/management.js';
+import { externalGroupDenied } from '../groups/external-withhold.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
 import { updateGroupOptions } from '../groups/management.js';
 import { groupFieldLooksUnset } from '../../bots/group-rules.js';
@@ -180,7 +181,7 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     inboxStore: repos.config,
     polishReply: options.polishReply,
     withDelivery: (scope, actionId, send) => deliveries.run(scope, actionId, send),
-    repository: roleParticipationRepo, decider, readConfig, serviceFor: client, readMemory: options.readMemory, usageRefusal: options.usageRefusal, log: options.log, scenarios: options.scenarios, conclusions,
+    repository: roleParticipationRepo, decider, readConfig, externalDenied: scope => externalGroupDenied({ store: stored.config, groups, log: options.log }, scope), serviceFor: client, readMemory: options.readMemory, usageRefusal: options.usageRefusal, log: options.log, scenarios: options.scenarios, conclusions,
     readPreviewSettings: async scope => roleParticipationSettings(await effectiveSettings(await stored.collaboration.getSettings(scope), true)),
     authorizePreviewObservation: (scope, settings) => scopeGrant(scope, 'observe', () => settings, true),
     readTeamContext: (scope, query) => teamContext.read(scope, query),

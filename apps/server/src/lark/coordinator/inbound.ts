@@ -66,10 +66,10 @@ export interface IntakeDependencies {
   core: Pick<CoordinatorParts['core'],
     | 'applyReminderSettings' | 'authorizeInteraction' | 'beginAcknowledgementReaction' | 'botTaskAllowed'
     | 'clearAcknowledgementReaction' | 'confirmationInputAllowed' | 'currentAccess' | 'foreignActionConfirmed'
-    | 'inbox' | 'isDeferredTask' | 'isGrantOperatorAllowed' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed'
+    | 'externalGroupDenied' | 'inbox' | 'isDeferredTask' | 'isGrantOperatorAllowed' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed'
     | 'isRepairOperatorAllowed' | 'isStaticOperatorAllowed' | 'isTaskOperatorAllowed' | 'isTrustedBot'
     | 'larkTaskOrigin' | 'memory' | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution'
-    | 'taskDisplayPrompt' | 'taskTitle' | 'workflows'>;
+    | 'taskDisplayPrompt' | 'taskTitle' | 'withholdNotice' | 'workflows'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'cardTaskFor' | 'closeUnresolvedTurn' | 'continueInPlaceAction' | 'decisions' | 'interruptedTurnAction'
     | 'quotaResume' | 'recoverAutoVerifications' | 'relaunchCardAction' | 'restoreQueuedCardAction' | 'restoreVerifyCardAction'

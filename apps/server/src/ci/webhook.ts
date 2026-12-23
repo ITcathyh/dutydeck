@@ -123,7 +123,7 @@ export interface CiWebhookServiceOptions {
   runtime: Pick<DutydeckRuntime, 'getSession' | 'dispatch'>;
   providers: CiProviderRegistry;
   prepareDelivery?: (sessionId: string, id: string) => Promise<void>;
-  notify?: (sessionId: string, id: string, notice: CiNotice) => Promise<string | undefined>;
+  notify?: (sessionId: string, id: string, notice: CiNotice, actorId?: string) => Promise<string | undefined>;
   clock?: () => Date;
   log?: { warn: (...args: any[]) => void };
   /** 通过校验、去重后的每个事件也交给 `/pr` 跟进：PR 合并或关闭时停止，流水线有结果时马上看一次。 */
@@ -293,7 +293,7 @@ export class CiWebhookService {
 
   private async notice(value: CiWebhookSubscription, notice: CiNotice) {
     if (!this.options.notify) return undefined;
-    try { return await this.options.notify(value.sessionId, value.id, notice); }
+    try { return await this.options.notify(value.sessionId, value.id, notice, value.actorId); }
     catch (error) { this.options.log?.warn({ error, subscriptionId: value.id }, 'CI 通知发送失败'); return undefined; }
   }
 

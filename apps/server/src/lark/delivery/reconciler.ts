@@ -154,6 +154,8 @@ export async function performLarkCardReconcile(input: {
   terminalDecoration?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, config: StoredLarkConfig, events: AgentEvent[]) => Promise<{ elements: Array<Record<string, any>>; cardInput: LarkCardInput }>;
   /** 群此刻明确是外部群、且不许在里面响应：结果不发进群里。查不清时返回 false，照常补发。 */
   externalDenied?: (saved: PersistedLarkCardTask) => Promise<boolean>;
+  /** 恢复提醒因外部群没有发出时私信发起人一次；key 标识这条提醒。 */
+  notifyRecoveryWithheld?: (saved: PersistedLarkCardTask, sessionId: string, key: string, label: string) => Promise<unknown>;
   /** 结果没发进外部群时私信任务发起人；暂时发不出去才抛错，按投递退避重试。 */
   notifyWithheld?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, key: string) => Promise<void>;
   /** 按记录所属会话解析生效配置（群级呈现覆盖）。缺省时全部按 Bot 级配置补发。 */
@@ -252,6 +254,7 @@ export async function performLarkCardReconcile(input: {
         await notifyLarkTaskRecovery({ runtime, status: persisted.state, create: false,
           service, store: input.deliveryStore, log, appId: persisted.app_id, sessionId: mapping.sessionId,
           taskId: persisted.runtime_task_id, turn: persisted.turn, beforeSend: beforeProcessSend,
+          externalDenied: async () => await input.externalDenied?.(persisted) ?? false,
           target: { chatId: persisted.chat_id } });
       } catch (error) {
         unresolved++;
@@ -299,6 +302,7 @@ export async function performLarkCardReconcile(input: {
         if (!savedPlan.closeProcess && !previous.some(element => element.element_id === 'agent_handoffs')) continue;
         const legacyElements = withAgentHandoffs(previous, { agentHandoffs: await handoffs() }, true);
         if (!savedPlan.closeProcess && previous === legacyElements) continue;
+        if (await input.externalDenied?.(persisted)) continue;
         // A late return must not add the peer's wait time to the original run.
         const duration = persisted.final_card_input?.elapsedSeconds;
         const elapsedSeconds = !savedPlan.closeProcess && typeof duration === 'number' ? duration
@@ -409,10 +413,14 @@ export async function performLarkCardReconcile(input: {
             runtime, status: runtimeTask.status, ...(hold ? { interrupted: hold } : {}), beforeSend: beforeProcessSend,
             service, store: input.deliveryStore, log, appId: persisted.app_id,
             sessionId: mapping.sessionId, taskId: runtimeTask.id, turn: persisted.turn,
+            externalDenied: async () => await input.externalDenied?.(persisted) ?? false,
+            notifyWithheld: async (key, label) => input.notifyRecoveryWithheld?.(persisted, mapping.sessionId, key, label),
             ...(recoveryMention ? { mention: recoveryMention } : {}),
             target
           });
         };
+        // 群变成不许响应的外部群：不改群里的过程卡，也不记成已画到位，重新允许后再补。
+        if (await input.externalDenied?.(persisted)) { await notifyRecovery(); continue; }
         if (effective.silentProgress || persisted.progress_frozen || !persisted.card_message_id) {
           if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, state,
             runtime_task_id: runtimeTask.id, recovery_read_only: true, recovery_status_key: statusKey }))) retryLater();

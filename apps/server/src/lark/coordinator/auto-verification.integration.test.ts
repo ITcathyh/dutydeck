@@ -10,6 +10,7 @@
 // 8) 旧结果卡的记忆删除回调触发重绘后：验证状态行与「运行验证」按钮仍按当前记录显示。
 // 9) 管理群里自动验证带上发起人身份、手动「运行验证」带上点击人身份，都过得了执行授权。
 import { defaultDriverProviders } from '../../driver-providers.js';
+import { deliverableStatuses, externalGroup, externalGroups } from './colleague-input.test-helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../../tests/support/wait-for-defaults.js';
 import { execFileSync } from 'node:child_process';
@@ -46,7 +47,7 @@ const event = (id: string, text = '改一下登录逻辑'): LarkMessageEvent => 
  * memory：开启会话记忆，结果卡带「本轮记忆」区。
  * managed：群绑定为管理群，执行授权走真实的 LarkGroupManager.prepareTurn（与 service.ts 的接线一致）。
  */
-async function harness(options: { adhdMode?: boolean; verificationCommand?: string; files?: Record<string, string>; edit?: (repo: string, round: number, prompt: string) => void; unpushed?: boolean; memory?: boolean; managed?: boolean }) {
+async function harness(options: { adhdMode?: boolean; verificationCommand?: string; files?: Record<string, string>; edit?: (repo: string, round: number, prompt: string) => void; unpushed?: boolean; memory?: boolean; managed?: boolean; groupManager?: any }) {
   const root = await mkdtemp(join(tmpdir(), 'dutydeck-lark-autoverify-'));
   // 状态库放在仓库外面：它一直在写，放在仓库里会让验证期间的代码指纹对不上。
   const repo = join(root, 'repo');
@@ -89,6 +90,7 @@ async function harness(options: { adhdMode?: boolean; verificationCommand?: stri
       echoes.push(id);
       return { messageId: id };
     }),
+    callOpenApi: vi.fn(async (_path: string, _init: { method: string; body: Record<string, string> }) => ({ data: { message_id: 'om_dm' } })),
     uploadFile: vi.fn(async () => 'file_1'), replyFile: vi.fn(createCard), sendFile: vi.fn(createCard),
     update: vi.fn(async (input: any) => { cards.set(input.messageId, input); return { messageId: input.messageId }; }),
     addReaction: vi.fn(async (messageId: string, emojiType = 'OK') => ({ messageId, reactionId: `r_${messageId}_${emojiType}` })),
@@ -139,7 +141,7 @@ async function harness(options: { adhdMode?: boolean; verificationCommand?: stri
       }
     }
     const coordinator = new LarkMessageCoordinator(runtime, service as any, log, Math.random, 'ou_bot',
-      undefined, repos.channelMappings, async () => 'group', undefined, groups, { store: repos.config, ...(memory ? { memory } : {}) });
+      undefined, repos.channelMappings, async () => 'group', undefined, groups ?? options.groupManager, { store: repos.config, ...(memory ? { memory } : {}) });
     await coordinator.initializeWorkflows(config);
     // 与服务关闭同一组动作：停飞书监听、停运行时（会打断执行中的验证）、关库。
     const close = async () => { coordinator.stop(); await runtime.shutdown(); repos.close(); };
@@ -485,4 +487,35 @@ describe('ADHD 结果卡验证状态', () => {
     expect(recovered.card.adhdMode).toBe(true);
     expect(JSON.stringify(buildLarkCard(recovered.card))).not.toContain('result_follow_up_row');
   }, 30_000);
+});
+
+describe('验证期间群变成不许响应的外部群', () => {
+  const failing = { verificationCommand: 'echo "still broken"; exit 1', edit: (repo: string, round: number) => writeFileSync(join(repo, 'work.txt'), `round ${round}\n`) };
+  it('不在群里发返修说明、不改结果卡、不返修，私信发起人一次', async () => {
+    const { status, groupManager } = externalGroups();
+    const h = await harness({ ...failing, verificationCommand: 'sleep 2; echo "still broken"; exit 1', groupManager });
+    await h.coordinator.handle(event('om_1'), h.config);
+    await h.settledLine('om_1', '验证执行中');
+    status.mockResolvedValue(externalGroup);
+    const updates = h.service.update.mock.calls.length;
+    await vi.waitFor(() => expect(h.service.callOpenApi).toHaveBeenCalledTimes(1), { timeout: 15_000 });
+    await h.drained();
+    expect(h.service.callOpenApi.mock.calls[0]![1].body).toMatchObject({ receive_id: 'ou_alice', content: expect.stringContaining('自动验证没有通过，也没有自动返修') });
+    expect(h.service.callOpenApi.mock.calls[0]![1].body.content).not.toContain('still broken');
+    expect(h.service.replyText).not.toHaveBeenCalled();
+    expect(h.service.update.mock.calls.length).toBe(updates);
+    expect(h.prompts).toHaveLength(1);
+  }, 30_000);
+
+  it.each(deliverableStatuses.slice(0, 2))('%s：返修说明照常发进群里', async (_name, answer) => {
+    const { status, groupManager } = externalGroups();
+    status.mockImplementation(answer);
+    const h = await harness({ ...failing, groupManager });
+    await h.coordinator.handle(event('om_1'), h.config);
+    await vi.waitFor(() => expect(h.service.replyText).toHaveBeenCalled(), { timeout: 15_000 });
+    expect(h.service.callOpenApi).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(3), { timeout: 20_000 });
+    await h.settledLine(h.echoes[1]!, '已自动返修 2 轮仍未通过');
+    await h.drained();
+  }, 45_000);
 });

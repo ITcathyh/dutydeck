@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalExecutionJson, installationOwnerTaskActor, type AttemptResultV1, type RepositoryBundle, type TaskRequestV1, writeTaskReport } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { createAutomationIntegration } from './automation.js';
+import { deliverableStatuses, externalGroup, internalGroup } from '../coordinator/colleague-input.test-helpers.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
 import { runAgentScheduleRequest } from '../agent-tools/schedule-request.js';
 import { SessionAutomationService } from '../../automation/session-automation.js';
@@ -21,8 +22,10 @@ async function fixture() {
   let bot = { appId: 'cli_a', appSecret: 'secret-canary', listening: true, fullTrustConfirmed: true, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }], allowedEmails: [] };
   const setBot = async (patch: object) => { bot = { ...bot, ...patch }; await repos.config.set('lark.bots', JSON.stringify([bot])); };
   await setBot({});
-  const groups = { authorize: vi.fn(async () => undefined), beginTurn: vi.fn() };
+  const externalStatus = vi.fn(async (..._args: any[]) => internalGroup);
+  const groups = { authorize: vi.fn(async () => undefined), beginTurn: vi.fn(), externalStatus };
   const client = {
+    callOpenApi: vi.fn(async (_path: string, _init: { method: string; body: Record<string, string> }) => ({ data: { message_id: 'om_dm' } })),
     getUserEmails: vi.fn(async () => []),
     getMessageLink: vi.fn(async (id: string) => `https://example.test/messages/${id}`),
     reply: vi.fn<(...args: Parameters<LarkCardService['reply']>) => ReturnType<LarkCardService['reply']>>(async () => ({ messageId: 'om_result' })),
@@ -98,7 +101,7 @@ async function fixture() {
     }));
     return result;
   };
-  return { repos, session, setBot, groups, client, runtime, settleTask, ...integration };
+  return { repos, session, setBot, groups, externalStatus, client, runtime, settleTask, ...integration };
 }
 
 describe('automation service integration', () => {
@@ -308,6 +311,24 @@ describe('automation service integration', () => {
       await mute(f, 'om_sched_thread');
       await f.onScheduleDisabled!({ id: 'automation1', sessionId: 's1', name: '巡检', generation: 2, actorId: 'ou_alice' } as any, '连续 3 次没做成');
       expect(f.client.reply).toHaveBeenCalledTimes(2);
+    });
+
+    it('群变成不许响应的外部群：CI 通知不发进群，私信订阅人一次，不带正文', async () => {
+      const f = await fixture();
+      await target(f, 'ci_1');
+      f.externalStatus.mockResolvedValue(externalGroup);
+      for (let i = 0; i < 2; i++) expect(await f.notify('s1', 'ci_1', { key: 'a', title: 'CI 失败', markdown: '失败输出原文', failed: true }, 'ou_alice')).toBeUndefined();
+      expect(f.client.reply).not.toHaveBeenCalled(); expect(f.client.send).not.toHaveBeenCalled();
+      expect(f.client.callOpenApi.mock.calls.map(([, init]) => init.body)).toEqual([expect.objectContaining({ receive_id: 'ou_alice', content: expect.stringContaining('「CI 失败」有新进展') })]);
+      expect(f.client.callOpenApi.mock.calls[0]![1].body.content).not.toContain('失败输出原文');
+    });
+
+    it.each(deliverableStatuses)('%s：CI 通知照常发进群里', async (_name, answer) => {
+      const f = await fixture();
+      await target(f, 'ci_1');
+      f.externalStatus.mockImplementation(answer);
+      expect(await f.notify('s1', 'ci_1', { key: 'a', title: 'CI 失败', markdown: '失败', failed: true }, 'ou_alice')).toBe('om_result');
+      expect(f.client.callOpenApi).not.toHaveBeenCalled();
     });
 
     it('CI 通知只发失败的和带按钮的', async () => {

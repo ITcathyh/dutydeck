@@ -276,7 +276,8 @@ export class LarkSuggestions {
         for (const item of record.items) if (transcribing(item)) void this.transcribe(config, record, item);
         for (const run of record.runs) if (!run.submitted) await this.submit(config, record, run);
         record = await this.noteEnded(config, record);
-        await this.render(config, record);
+        // 群变成不许响应的外部群后不再发卡、改卡；重新允许后由对账补上。
+        if (!await this.parts.core.externalGroupDenied(config.appId, record.chatId)) await this.render(config, record);
         record = await readSuggestions(this.store, config.appId, id);
         if (record?.ended?.notice === 'due') await this.notifyEnded(config, record);
         await mutateSuggestions(this.store, config.appId, id, current => current && current.status === 'open' && current.ended?.notice === 'done' && current.renderedRevision === current.revision && current.runs.every(run => run.submitted) && !current.items.some(transcribing)
@@ -334,7 +335,8 @@ export class LarkSuggestions {
     const event = this.eventAt(record, record.requester);
     if (pending && !larkRecoveryNoticeExpired(Date.parse(record.ended!.at)) && !await isTopicMuted(this.store, record.appId, event)) {
       const { mention } = larkNotice('ask_card', await this.resolved(config, record.chatId), event);
-      await sendTaskCard(this.state.service, event, { state: 'running', statusLabel: '等待采纳', awaitingHuman: true, readOnly: true, retryable: false, taskId: record.id, taskName: '还有建议没处理',
+      if (!await this.parts.core.withholdNotice({ appId: record.appId, chatId: record.chatId, openId: record.requester, sessionId: record.sessionId }, `suggest:${record.id}`,
+        `你的一个任务已经结束，还有 ${pending} 条同事的建议没处理；群重新允许响应后才能在建议卡上采纳。`)) await sendTaskCard(this.state.service, event, { state: 'running', statusLabel: '等待采纳', awaitingHuman: true, readOnly: true, retryable: false, taskId: record.id, taskName: '还有建议没处理',
         markdown: `${mention ? `${mention}\n\n` : ''}**任务已经结束，还有 ${pending} 条同事的建议没处理。**\n\n在上面的建议卡上点「采纳」，会作为下一轮请求执行；不处理就不会执行。`,
         idempotencyKey: `suggest_end_${record.id}`.slice(0, 50) }, this.state.log);
     }

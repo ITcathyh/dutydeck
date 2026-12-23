@@ -28,14 +28,21 @@ import type { composeAuth } from './auth.js';
 
 export function composePlugins({ repos, config, log, env, lifecycle, channel }: ComposeContext,
   pluginHost: PluginHost | undefined, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
-  ports: Pick<PluginWiringDeps, 'runtime' | 'workItems'>) {
-  const { readLarkConfigs, createLarkCardService, setLarkPluginCommands } = channel;
+  groupManager: LarkGroupManager, ports: Pick<PluginWiringDeps, 'runtime' | 'workItems'>) {
+  const { readLarkConfigs, createLarkCardService, setLarkPluginCommands, externalGroupDenied } = channel;
   const pluginWiring = pluginHost ? wirePlugins(pluginHost, {
     runtime: ports.runtime,
     repositories: repos,
     readBot: async appId => (await readLarkConfigs(repos.config)).find(bot => bot.appId === appId),
     fallbackAgentId: () => config.agents[0]?.id,
-    sendText: (bot, input) => createLarkCardService(env, workbenchHttp.fetch, bot as StoredLarkConfig).sendText(input),
+    sendText: async (bot, input) => {
+      // 触发器没有飞书发起人可私信：群不许响应时只记日志，结果留在网页会话里。
+      if (await externalGroupDenied({ store: repos.config, groups: groupManager, log: { warn: (details, message) => log.warn(details, message) } }, { appId: bot.appId, chatId: input.chatId })) {
+        log.warn({ appId: bot.appId, chatId: input.chatId }, '群现在是外部群，插件触发器结果没有发到群里');
+        return;
+      }
+      return createLarkCardService(env, workbenchHttp.fetch, bot as StoredLarkConfig).sendText(input);
+    },
     workItems: ports.workItems,
     log: { warn: (details, message) => log.warn(details, message) },
     registerChatCommands: setLarkPluginCommands

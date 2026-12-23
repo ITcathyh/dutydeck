@@ -12,12 +12,12 @@ import type { LarkLaunchOptions } from '../session/new-session.js';
 import { LarkMemoryStore } from '../../memory/store.js';
 import { deferredConfirmationId, parseLarkSourceId } from '@dutydeck/shared';
 import { larkSessionDetailUrl } from '../cards/detail-link.js';
-import { sendLarkPrivateText } from '../delivery/private-text.js';
+import { externalGroupDenied, tellLarkRequester, withholdLarkNotice, type LarkNoticePlace } from '../groups/external-withhold.js';
 import type { ApprovalRule, PolicyAction } from '@dutydeck/shared';
 import { defaultHighRiskPattern, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { allowedHighRiskActor } from '../../policy/high-risk.js';
 import { LarkServiceError, type LarkCardService } from '../api/client.js';
-import { isLarkDeterministicFailure, isLarkReplyTargetUnavailable } from '../api/gate.js';
+import { isLarkReplyTargetUnavailable } from '../api/gate.js';
 import type { LarkHeldCause, LarkRedispatchInfo } from './turn-redispatch.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
@@ -183,19 +183,17 @@ export class LarkCoordinatorCore {
     };
   }
 
-  /**
-   * 这个群此刻明确是外部群、且当前设置不许在里面响应。任务开始后群才变成外部群、或管理员收回放行时，据此不再把内容发进群。
-   * 私聊、身份未知、查询失败都返回 false：结果必须照常送达，不能因为查不到就丢。
-   */
-  async externalGroupDenied(appId: string, chatId: string, chatType = 'group', readOnly = false): Promise<boolean> {
-    if (chatType === 'p2p' || !this.state.groupManager) return false;
-    try {
-      const config = await readLarkConfig(this.state.workflowOptions.store, appId);
-      return Boolean(config && (await this.state.groupManager.externalStatus(config, chatId, { readOnly })).denied);
-    } catch (error) {
-      this.state.log.warn({ error, chatId }, '核对群是不是外部群失败，按可以发送处理');
-      return false;
-    }
+  /** 见 groups/external-withhold.ts；身份未知、查询失败都返回 false。 */
+  externalGroupDenied(appId: string, chatId: string, chatType = 'group', readOnly = false): Promise<boolean> {
+    return externalGroupDenied(this.withholdDeps, { appId, chatId, chatType }, readOnly);
+  }
+
+  /** 服务主动要发进群里的一条提醒：外部群不许响应时改为私信发起人一次并返回 true。 */
+  withholdNotice(place: LarkNoticePlace, key: string, text: string): Promise<boolean> {
+    return withholdLarkNotice(this.withholdDeps, place, key, text);
+  }
+  private get withholdDeps() {
+    return { store: this.state.workflowOptions.store, groups: this.state.groupManager, client: () => this.state.service, log: this.state.log };
   }
 
   /**
@@ -220,13 +218,8 @@ export class LarkCoordinatorCore {
     return true;
   }
 
-  private async tellRequester(requester: { openId?: string; senderType?: string }, idempotencyKey: string, text: string) {
-    if (!requester.openId || isBotSenderType(requester.senderType)) return;
-    try { await sendLarkPrivateText(this.state.service, requester.openId, text, idempotencyKey); }
-    catch (error) {
-      if (!isLarkDeterministicFailure(error)) throw error;
-      this.state.log.warn({ error, openId: requester.openId }, '内容没有发进外部群，私信发起人也被飞书拒绝');
-    }
+  private tellRequester(requester: { openId?: string; senderType?: string }, idempotencyKey: string, text: string) {
+    return tellLarkRequester(this.state.service, requester, idempotencyKey, text, this.state.log);
   }
 
   async authorizeFinalRelay(scope: import('../delivery/explicit-final.js').ExplicitFinalScope, actorId: string) {

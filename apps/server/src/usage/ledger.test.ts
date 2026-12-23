@@ -323,7 +323,7 @@ describe('usage ledger', () => {
     expect(h.notify).toHaveBeenCalledTimes(1);
     await spend('a3', 8.1);
     expect(h.notify).toHaveBeenCalledTimes(2);
-    expect(h.notify.mock.calls[1]).toEqual([{ appId: 'cli_a', chatId: 'oc_1' }, expect.stringContaining('本群本月成本已用 $8.10，达到月度上限 $10.00 的 81%'), expect.stringMatching(/^usage_alert_/)]);
+    expect(h.notify.mock.calls[1]).toEqual([{ appId: 'cli_a', chatId: 'oc_1' }, expect.stringContaining('本群本月成本已用 $8.10，达到月度上限 $10.00 的 81%'), expect.stringMatching(/^usage_alert_/), 'ou_1']);
     await spend('a4', 9);
     expect(h.notify).toHaveBeenCalledTimes(2);
     await spend('a5', 9.6);
@@ -364,7 +364,7 @@ describe('usage ledger', () => {
     await settle();
     expect(h.notify).toHaveBeenCalledTimes(2);
     expect(h.notify.mock.calls[1]).toEqual([{ appId: 'cli_a', chatId: 'oc_1' },
-      '用量提醒：本群本月成本已达上限 $1.00（已用 $1.20），新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。', expect.stringMatching(/^usage_alert_/)]);
+      '用量提醒：本群本月成本已达上限 $1.00（已用 $1.20），新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。', expect.stringMatching(/^usage_alert_/), 'ou_1']);
 
     // Bot 上限发到被拒的群；群记忆池不是群，被拒时不占用这一次通知。
     await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 1 });
@@ -408,7 +408,7 @@ describe('usage ledger', () => {
     await expect(h.ledger.admit(group, request({ key: 'lark:cli_a:om_2:1', actor }))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
     await settle();
     expect(h.notify.mock.calls.map(call => call[1].split('：')[0])).toEqual(['用量提醒', '定时任务本次未执行', '定时任务本次未执行']);
-    expect(h.notify.mock.calls[1]).toEqual([{ appId: 'cli_a', chatId: 'oc_1' }, expect.stringContaining('定时任务本次未执行：本群本月成本已达上限 $1.00（已用 $1.00）'), expect.stringMatching(/^usage_blocked_/)]);
+    expect(h.notify.mock.calls[1]).toEqual([{ appId: 'cli_a', chatId: 'oc_1' }, expect.stringContaining('定时任务本次未执行：本群本月成本已达上限 $1.00（已用 $1.00）'), expect.stringMatching(/^usage_blocked_/), 'ou_1']);
     // 同一次运行重试时幂等键不变，飞书按键去重。
     await expect(h.ledger.admit(group, run('session-automation:schedule:occ_2'))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
     await settle();

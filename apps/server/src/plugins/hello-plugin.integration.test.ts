@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import type { AgentConfig } from '@dutydeck/shared';
 import { loadOrCreateAuthToken } from '../auth/auth.js';
+import { chatFactsKey } from '../bots/group-facts.js';
 import { startLocalServer, type LocalServer } from '../service.js';
+import { UsageLedger } from '../usage/ledger.js';
 import { PluginStore } from './store.js';
 
 const examplePlugin = resolve(import.meta.dirname, '../../../../examples/plugins/hello');
@@ -44,7 +46,7 @@ async function fakeLark() {
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, messages };
 }
 
-async function start(dir: string, extraEnv: Record<string, string> = {}) {
+async function start(dir: string, extraEnv: Record<string, string> = {}, prepare?: (repos: ReturnType<typeof createRepositories>) => Promise<unknown>) {
   const database = join(dir, 'data', 'dutydeck.db');
   const promptLog = join(dir, 'prompts.jsonl');
   const agent: AgentConfig = {
@@ -54,6 +56,7 @@ async function start(dir: string, extraEnv: Record<string, string> = {}) {
   const seed = createRepositories(database, { newDatabaseAuthority: 'ledger_v1' });
   const { token } = await loadOrCreateAuthToken(seed.config);
   await seed.config.set('lark.bots', JSON.stringify([{ appId: 'cli_hello', appSecret: 'synthetic', listening: false, workspace: dir, defaultAgentId: 'fake-agent', allowedUsers: [], allowedEmails: [] }]));
+  await prepare?.(seed);
   seed.close();
   const port = await freePort();
   const server: LocalServer = await startLocalServer({
@@ -123,5 +126,51 @@ describe('hello example plugin end to end', () => {
     expect((await fetch(`${base}/api/sessions/${session.id}/send`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: '/greet 小明' }) })).status).toBe(202);
     await vi.waitFor(async () => expect((await prompts()).some(text => text.endsWith('/greet 小明'))).toBe(true), { timeout: 15_000, interval: 50 });
     expect(existsSync(join(dir, 'data', 'plugins'))).toBe(false);
+  }, 60_000);
+});
+
+describe('服务装配：群明确是不许响应的外部群时，触发器结果和用量提醒不发进群', () => {
+  const facts = (external: boolean | undefined) => async (repos: ReturnType<typeof createRepositories>) => {
+    if (external !== undefined) await repos.config.set(chatFactsKey('cli_hello', 'oc_hello'), JSON.stringify({ external, observedAt: new Date().toISOString() }));
+  };
+  const sentTo = (lark: Awaited<ReturnType<typeof fakeLark>>, id: string) => lark.messages.filter(message => message.body.receive_id === id).map(message => String(message.body.content));
+
+  it.each([['外部群', true, 0], ['内部群', false, 1], ['身份未知', undefined, 1]] as const)('%s：触发器结果', async (_name, external, posted) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dutydeck-hello-external-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const store = new PluginStore(join(dir, 'data'));
+    await store.install(examplePlugin, { yes: true });
+    await store.setConfig('hello', 'bot_app_id', Buffer.from('cli_hello'));
+    await store.setConfig('hello', 'chat_id', Buffer.from('oc_hello'));
+    const { token } = await store.ensureTriggerToken('hello', 'ping');
+    const lark = await fakeLark();
+    const { base, server } = await start(dir, { LARK_OPEN_API_BASE_URL: lark.url }, facts(external));
+    const response = await fetch(`${base}/api/plugins/hello/triggers/ping`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dutydeck-token': token }, body: JSON.stringify({ id: 'evt-1', message: 'ping' }) });
+    const { sessionId, taskId } = await response.json() as { sessionId: string; taskId: string };
+    await vi.waitFor(async () => expect((await server.runtime.getTasks(sessionId)).find(task => task.id === taskId)?.status).toBe('completed'), { timeout: 15_000, interval: 50 });
+    if (posted) await vi.waitFor(() => expect(sentTo(lark, 'oc_hello')).toHaveLength(1), { timeout: 10_000, interval: 50 });
+    else await new Promise(done => setTimeout(done, 1_000));
+    expect(sentTo(lark, 'oc_hello')).toHaveLength(posted);
+  }, 60_000);
+
+  it.each([['外部群', true], ['内部群', false], ['身份未知', undefined]] as const)('%s：群用量上限的提醒', async (_name, external) => {
+    const dir = await mkdtemp(join(tmpdir(), 'dutydeck-usage-external-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const lark = await fakeLark();
+    // 取服务装配好的那本账，直接触发它的提醒出口。
+    let ledger: any;
+    const admit = vi.spyOn(UsageLedger.prototype, 'admit').mockImplementation(async function (this: UsageLedger) { ledger = this; });
+    cleanups.push(() => admit.mockRestore());
+    const { server } = await start(dir, { LARK_OPEN_API_BASE_URL: lark.url }, facts(external));
+    const web = await server.runtime.start({ agentId: 'fake-agent' });
+    await server.runtime.dispatch(web.id, 'one', 'queue');
+    for (let i = 0; i < 2; i++) await ledger.options.notify({ appId: 'cli_hello', chatId: 'oc_hello' }, '用量提醒：本群本月成本已用满。', 'usage_alert_1', 'ou_alice');
+    if (external) {
+      expect(sentTo(lark, 'oc_hello')).toEqual([]);
+      expect(sentTo(lark, 'ou_alice')).toEqual([expect.stringContaining('用量提醒')]);
+    } else {
+      expect(sentTo(lark, 'oc_hello')).toHaveLength(2);
+      expect(sentTo(lark, 'ou_alice')).toEqual([]);
+    }
   }, 60_000);
 });

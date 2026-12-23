@@ -57,6 +57,43 @@ describe('durable task recovery notices', () => {
     } finally { repos.close(); await rm(directory, { recursive: true, force: true }); }
   });
 
+  it('withholds a recovery notice from a denied external group, tells once per notice key, and posts it after re-allow', async () => {
+    const repos = createRepositories(':memory:');
+    const service = { reply: vi.fn(), send: vi.fn(async () => ({ messageId: 'om_notice', elements: [] })), update: vi.fn(async () => ({ messageId: 'om_notice' })) } as any;
+    const runtime = recoveryRuntime('queued', 'PREVIOUS_RESULT_UNKNOWN');
+    const notifyWithheld = vi.fn(async (_key: string, _label: string) => {});
+    const externalDenied = vi.fn(async () => true);
+    const input = { runtime, status: 'queued', service, store: repos.config, log: { warn: vi.fn() }, appId: 'app', sessionId: 'session', taskId: 'task', turn: 1, target: { chatId: 'chat' }, externalDenied, notifyWithheld };
+    try {
+      await notifyLarkTaskRecovery(input);
+      expect(notifyWithheld).toHaveBeenCalledWith(expect.stringMatching(/^recovery_/), '排队受阻');
+      expect([service.reply, service.send, service.update].every((write: any) => !write.mock.calls.length)).toBe(true);
+      externalDenied.mockResolvedValue(false);
+      await notifyLarkTaskRecovery(input);
+      expect(service.send).toHaveBeenCalledTimes(1);
+    } finally { repos.close(); }
+  });
+
+  it('keeps a delivered recovery notice unchanged while denied and only lets it converge once unblocked', async () => {
+    const repos = createRepositories(':memory:');
+    const service = { reply: vi.fn(), send: vi.fn(async () => ({ messageId: 'om_notice', elements: [] })), update: vi.fn(async () => ({ messageId: 'om_notice' })) } as any;
+    const runtime = recoveryRuntime('queued', 'PREVIOUS_RESULT_UNKNOWN');
+    const notifyWithheld = vi.fn(async () => {});
+    const input = { runtime, status: 'queued', service, store: repos.config, log: { warn: vi.fn() }, appId: 'app', sessionId: 'session', taskId: 'task', turn: 1, target: { chatId: 'chat' }, notifyWithheld };
+    try {
+      await notifyLarkTaskRecovery(input);
+      const denied = { ...input, externalDenied: async () => true };
+      runtime.getTaskRecovery.mockResolvedValue({ status: 'queued', blockers: [{ code: 'DRIVER_STOP_BLOCKED' }] });
+      await notifyLarkTaskRecovery(denied);
+      expect(service.update).not.toHaveBeenCalled();
+      runtime.getTaskRecovery.mockResolvedValue({ status: 'running', blockers: [] });
+      await notifyLarkTaskRecovery(denied);
+      expect(service.update).toHaveBeenCalledTimes(1);
+      expect(service.send).toHaveBeenCalledTimes(1);
+      expect(notifyWithheld).not.toHaveBeenCalled();
+    } finally { repos.close(); }
+  });
+
   it('does not mark an invalid provider receipt as delivered, or fall back to another destination', async () => {
     const repos = createRepositories(':memory:');
     try {

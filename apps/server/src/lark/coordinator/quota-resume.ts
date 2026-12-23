@@ -146,6 +146,12 @@ export class LarkQuotaResume {
     try {
       const card = await this.cardOf(record);
       if (!card) return;
+      const { saved } = card;
+      const ended = record.status === 'cancelled' || record.status === 'stopped';
+      const place = { appId: record.appId, chatId: saved.chat_id, chatType: saved.chat_type, openId: record.requester, sessionId: record.sessionId };
+      // 群变成不许响应的外部群后不再改群里的卡；自动继续停掉了要让发起人知道。
+      if (ended ? await this.parts.core.withholdNotice(place, `quota:${record.id}`, `任务「${saved.task_name}」的自动继续已取消：${record.note}。`)
+        : await this.parts.core.externalGroupDenied(place.appId, place.chatId, place.chatType)) return;
       const live = this.state.tasks.get(record.cardTaskId);
       await this.parts.cards.refreshResultNote(live?.turn === record.turn && live.finalMessageId ? live : this.parts.cards.restoredCardTask(config, card.mapping, card.saved), config, this.note(record));
     } catch (error) { this.state.log.warn({ error, sessionId: record.sessionId }, '自动继续的状态未能更新到结果卡'); }

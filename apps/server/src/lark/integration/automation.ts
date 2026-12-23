@@ -1,3 +1,4 @@
+import { withholdLarkNotice } from '../groups/external-withhold.js';
 import type { LarkScheduleMessageOrigin } from '../agent-tools/schedule-request.js';
 import { createHash } from 'node:crypto';
 import {
@@ -493,7 +494,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     return Boolean(await readConfirmedLarkResult(client(notice.config), notice.target, notice.input, options.log, repos.config));
   };
   /** CI webhook 通知：发到订阅时冻结的回报位置，非飞书会话不发；返回卡片消息 ID，按钮回调据此核对来源。 */
-  const notify = async (sessionId: string, sourceId: string, notice: CiNotice) => {
+  const notify = async (sessionId: string, sourceId: string, notice: CiNotice, actorId?: string) => {
     const session = await runtime.getSession(sessionId);
     if (!session || session.source !== 'lark') return undefined;
     const { appId, chatId } = parseLarkSourceId(session.sourceId);
@@ -502,6 +503,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (!target || !config || target.appId !== appId || target.chatId !== chatId) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', '自动任务缺少接收时保存的回报位置', 409);
     // 静音的话题里只发失败的、或带按钮等人处理的通知。
     if (!notice.failed && !notice.action && !notice.actions?.length && await targetTopicMuted(session, target)) return undefined;
+    if (await withholdLarkNotice({ store: repos.config, groups, client, log: options.log }, { appId: target.appId, chatId: target.chatId, openId: actorId, sessionId }, `ci:${notice.key}`, `「${notice.title}」有新进展。`)) return undefined;
     const elements: Array<Record<string, unknown>> = [
       { tag: 'markdown', element_id: 'ci_notice', content: notice.markdown },
       ...(notice.output ? renderLarkResultTextElements(notice.output) : []),
