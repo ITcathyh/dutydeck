@@ -18,6 +18,7 @@ import { larkCardChannel } from './core.js';
 import { larkTurnRequest, larkTurnRequestKey } from './turn-request.js';
 import type { IntakeDependencies } from './inbound.js';
 import type { LarkCoordinatorInbound } from './inbound.js';
+import type { LarkMessageChanges } from './message-changes.js';
 import type { LarkAgentCommands } from './agent-commands.js';
 import type { LarkWorkflowRoutes } from './workflow-route.js';
 
@@ -33,6 +34,7 @@ export class LarkInboundStartup {
       & Pick<LarkAgentCommands, 'agentCommandOrigin' | 'registerAgentCommandConfirm' | 'registerAgentSettingsConfirm'>
       & Pick<LarkWorkflowRoutes, 'workflowReply'>
       & {
+        changes: LarkMessageChanges;
         registerReactionTaskConfirm: (appId: string) => void;
         pruneIgnoredInbox: (appId: string) => Promise<void>;
         scheduleIgnoredPrune: (appId: string) => void;
@@ -119,6 +121,7 @@ export class LarkInboundStartup {
       try {
         const mapping = await this.state.cardMappings.get(larkCardChannel(config.appId), id);
         if (await this.recoverAcceptedCard(config, record, mapping) === false) held.add(id);
+        if (!only) await this.calls.changes.recover(config, record);
       } catch (error) {
         held.add(id);
         this.state.log.warn({ error, messageId: id }, '接回飞书任务卡失败，稍后重试');
@@ -178,12 +181,13 @@ export class LarkInboundStartup {
     const task: LarkTask = Object.assign(restored ?? { id, config: effective, resources: [], events: [], sessionId, startedAt: Date.parse(runtimeTask.createdAt) }, {
       event: { ...event, replyMessageId: saved?.anchor_message_id ? restored?.event.replyMessageId : event.replyMessageId },
       prompt, group, inbox: adopted, state: 'queued' as const, turn: turn - 1, scopeId, epoch: group.epoch ?? 0,
+      ...(record.changeNote ? { changeNote: record.changeNote } : {}),
       ...(record.lineage?.review ? { launchOptions: record.request?.launchOptions } : {}),
       retryMaterialPrompt: restored?.retryMaterialPrompt ?? record.request?.materialPrompt, cardMessageId: restored?.cardMessageId ?? record.cardId,
       runtimeTaskId: taskId, fallbackNote: restored?.fallbackNote ?? record.fallbackNote, resumeTask: runtimeTask, restoring: true });
     this.state.tasks.set(id, task);
     this.state.handledMessages.add(id);
-    group.tail = group.tail.then(() => this.parts.runner.runTurn(task)).catch(error => {
+    task.run = group.tail = group.tail.then(() => this.parts.runner.runTurn(task)).catch(error => {
       if (this.state.tasks.get(id) === task) this.state.tasks.delete(id);
       this.state.log.warn({ error, taskId }, '恢复飞书任务交互失败');
       this.parts.reconcile.scheduleReconcile();
@@ -200,19 +204,20 @@ export class LarkInboundStartup {
    *   只说结果未知，不说没有执行。旧消息（larkRecoveryNoticeExpired）不回。
    * - 平台明确拒绝（机器人不在群里、群已解散、没有权限）：标 failed 并写原因，重试也不会成功。
    * - 网络、5xx、超时这类瞬时失败：交还记录，退避后在后台重试，不丢；过了年龄上限按上一条收口。
+   * retrying：排队中的请求换成修改后的内容时传入原任务，不按年龄判过期。返回 false 表示已交给后台重试。
    */
-  async recoverInbound(record: LarkInboxRecord, config: StoredLarkConfig) {
-    if (this.state.stopped) return;
+  async recoverInbound(record: LarkInboxRecord, config: StoredLarkConfig, retrying?: LarkTask): Promise<boolean> {
+    if (this.state.stopped) return true;
     const messageId = record.event.messageId;
     const receivedAt = record.state === 'unrouted' ? Date.parse(record.receivedAt ?? '') : Number(record.event.createTime) || Date.parse(record.receivedAt ?? '');
-    if (Date.now() - receivedAt > larkRedispatchMaxAgeMs) {
+    if (!retrying && Date.now() - receivedAt > larkRedispatchMaxAgeMs) {
       this.inboundRecoveryRetries.delete(messageId);
       const hours = larkRedispatchMaxAgeMs / 3_600_000;
       try {
         if (record.state === 'unrouted') {
           await this.parts.core.inbox.update(record, { state: 'ignored', reason: 'backlog_expired' });
           this.calls.scheduleIgnoredPrune(config.appId);
-          return;
+          return true;
         }
         const accepted = await this.inboundTurnAccepted(record, config);
         if (accepted !== true) {
@@ -226,34 +231,35 @@ export class LarkInboundStartup {
               : `服务重启后，这条请求已超过 ${hours} 小时没有执行，不会再自动执行。如仍需要，请重新发送。`,
               { failed: true, taskName: unknown ? '请求结果未知' : '请求未执行' });
           }
-          return;
+          return true;
         }
       } catch (error) {
         this.state.log.warn({ error, messageId }, '过期的入站记录收尾失败');
-        return;
+        return true;
       }
     }
     try {
+      if (record.edit && record.state === 'received') record = await this.calls.changes.recoverPending(config, record, await this.inboundTurnAccepted(record, config));
       if (record.state === 'unrouted') await this.calls.routeCaptured(record, config);
       // The review seed is a bot-created topic with no @ mention. The durable
       // confirmation wakes it again, while dispatch still rechecks consent.
-      else await this.calls.handle(record.event, config, true, Boolean(record.lineage?.review));
+      else await this.calls.handle(record.event, config, true, Boolean(record.lineage?.review), retrying);
       this.inboundRecoveryRetries.delete(messageId);
-      return;
+      return true;
     } catch (error) {
       try {
         // 失败可能发生在路由或认领前后：仅交还库中仍待处理的 unrouted/received。
         const current = await this.parts.core.inbox.reload(record);
-        if (current?.state !== 'received' && current?.state !== 'unrouted') return;
+        if (current?.state !== 'received' && current?.state !== 'unrouted') return true;
         const reason = error instanceof Error ? error.message : String(error);
         if (isLarkDeterministicFailure(error)) {
           this.inboundRecoveryRetries.delete(messageId);
           await this.parts.core.inbox.update(current, { state: 'failed', error: reason });
           this.state.log.warn({ error, messageId }, '重启恢复的入站消息被飞书明确拒绝，已标记失败');
-          return;
+          return true;
         }
         const released = await this.parts.core.inbox.release(current);
-        if (!released) return;
+        if (!released) return true;
         const attempt = (this.inboundRecoveryRetries.get(messageId) ?? 0) + 1;
         this.inboundRecoveryRetries.set(messageId, attempt);
         const delayMs = larkInboundRecoveryDelayMs(attempt);
@@ -272,8 +278,10 @@ export class LarkInboundStartup {
         timer.unref?.();
         this.state.turnCleanups.add(cancel);
         this.state.log.warn({ error, messageId, attempt, retryInMs: delayMs }, '重启恢复入站消息暂时失败，稍后重试');
+        return false;
       } catch (settleError) {
         this.state.log.error({ error: settleError, cause: error, messageId }, '重启恢复入站消息失败后收口出错');
+        return true;
       }
     }
   }

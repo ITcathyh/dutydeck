@@ -159,10 +159,21 @@ export class LarkSuggestions {
     const card = (await this.parts.core.inbox.lookup(config.appId, messageId))?.suggestion?.card;
     if (!card) return false;
     const item = (await readSuggestions(this.store, config.appId, card))?.items.find(old => old.id === messageId);
+    // 由提出人单独执行的那条是普通请求，交给调用方按排队中的修改处理。
+    if (item?.state === 'separate') return false;
     if (item?.state !== 'pending') return true;
     await this.refresh(config, card, item, await this.readOriginal(config, messageId, 5_000));
     await this.advance(config, card);
     return true;
+  }
+
+  /** 撤回事件：还没处理的那一条标成已撤回，不能再采纳。已经采纳的是发起人自己的请求，不受影响。 */
+  async recalled(config: StoredLarkConfig, messageId: string) {
+    const card = (await this.parts.core.inbox.lookup(config.appId, messageId))?.suggestion?.card;
+    const item = card && (await readSuggestions(this.store, config.appId, card))?.items.find(old => old.id === messageId);
+    if (!card || !item || item.state !== 'pending') return;
+    await this.refresh(config, card, item, 'recalled');
+    await this.advance(config, card);
   }
 
   private async refresh(config: StoredLarkConfig, id: string, shown: SuggestionItem, now: Original | 'recalled') {

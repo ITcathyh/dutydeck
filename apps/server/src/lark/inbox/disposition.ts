@@ -12,7 +12,7 @@ export const dispositionReasons = {
   participation_observe_only: '观察模式只记录判断', participation_stale: '配置、授权或上下文已变化', participation_reply_budget: '主动发言次数已用完', participation_duplicate: '已有相同内容的回复，避免重复投递', participation_replied: '已由群参与直接回复',
   participation_failed: '群参与判断失败，保持静默', participation_budget: '群参与判断预算已用完', participation_usage_cap: '用量上限已用完',
   identity_failed: '无法确认发送人身份', context_failed: '上下文读取失败', plan_unsupported: 'Agent 不支持先出计划',
-  execution_denied: '机器人没有执行权限', duplicate_delivery: '重复投递，沿用首次处理',
+  execution_denied: '机器人没有执行权限', duplicate_delivery: '重复投递，沿用首次处理', message_recalled: '原消息已撤回，没有执行',
   input_rejected: '输入确认未通过', parsing_failed: '消息解析失败', processing_failed: '请求处理失败',
   workflow_handled: '已作为工作流交互处理', busy_supplement: '作为当前任务的补充处理', colleague_suggestion: '已列为建议，等本轮发起人采纳', topic_muted: '本话题已静音，没有 @ 的消息不处理', command_handled: '已作为命令处理'
 } as const;

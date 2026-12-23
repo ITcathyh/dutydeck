@@ -526,11 +526,15 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           validateActor(request, s, input);
           const cancelled = cancelCapacityRetries(f, 'new_input_superseded_capacity_retry');
           const time = timestamp();
+          const replaced = typeof position === 'object' ? task(position.inPlaceOf) : undefined;
+          const inPlace = replaced?.sessionId === f.sessionId && replaced.status === 'cancelled'
+            && (!replaced.currentAttemptId || attempt(replaced.currentAttemptId)?.submissionState === 'not_submitted') ? replaced : undefined;
+          const createdAt = inPlace?.createdAt ?? time;
           const taskId = executionTaskId(request.namespace, request.sessionId, request.key);
           const exclusive = request.mode === 'interrupt' && cached("SELECT 1 FROM tasks WHERE session_id=? AND status='running' AND json_extract(execution_context,'$.riskPolicy.approvalRequestId') IS NOT NULL LIMIT 1").get(f.sessionId);
           if (exclusive) position = 'back';
-          const t: ExecutionTask = { id: taskId, sessionId: f.sessionId, prompt: input.prompt, executionContext: input.executionContext, status: 'queued', revision: 1, digestVersion: 'v1', queuePosition: nextPosition(f.sessionId, position), createdAt: time, updatedAt: time };
-          cached('INSERT INTO tasks (id,session_id,prompt,status,execution_context,queue_position,revision,digest_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(t.id,t.sessionId,t.prompt,t.status,json(t.executionContext),t.queuePosition!,t.revision,t.digestVersion,time,time);
+          const t: ExecutionTask = { id: taskId, sessionId: f.sessionId, prompt: input.prompt, executionContext: input.executionContext, status: 'queued', revision: 1, digestVersion: 'v1', queuePosition: inPlace?.queuePosition ?? nextPosition(f.sessionId, typeof position === 'object' ? 'back' : position), createdAt, updatedAt: time };
+          cached('INSERT INTO tasks (id,session_id,prompt,status,execution_context,queue_position,revision,digest_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(t.id,t.sessionId,t.prompt,t.status,json(t.executionContext),t.queuePosition!,t.revision,t.digestVersion,createdAt,time);
           cached('INSERT INTO task_requests VALUES (?,?,?,?,?,?,?)').run(t.id,request.namespace,request.sessionId,request.key,hash(stable(request)),json(request),json(input));
           const events = [append(f, { id: `accepted:${t.id}`, type: 'task', data: { task: { id: t.id, status: t.status } } })];
           // Accepted task events have no Attempt but retain the Task identity.

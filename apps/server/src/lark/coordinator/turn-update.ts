@@ -150,6 +150,8 @@ export async function updateTurnCard(
     if (task.replayedNote && !recovery?.blocked) frameNotes.push({ tag: 'markdown', element_id: 'recovery_note', content: replayedRecoveryNote(), text_size: 'notation', margin: '0px' });
     if (task.redispatch) frameNotes.push({ tag: 'markdown', element_id: 'redispatch_note', content: larkRedispatchCardNote(task.redispatch), text_size: 'notation', margin: '0px' });
     // /steer 的降级说明也要跟着心跳走：这一轮没排队直接开跑时没有排队卡，注记只能挂在这里。
+    if (task.changeNote) frameNotes.push({ tag: 'markdown', element_id: 'change_note', content: task.changeNote, text_size: 'notation', margin: '0px' });
+    if (task.recallNote && state === 'running') frameNotes.push({ tag: 'markdown', element_id: 'recall_note', content: task.recallNote, text_size: 'notation', margin: '0px' });
     if (task.steerNote) frameNotes.push({ tag: 'markdown', element_id: 'steer_note', content: task.steerNote, text_size: 'notation', margin: '0px' });
     if (task.sessionId && (typeof coordinator.runtime.getQueuedTaskPrompts === 'function' || typeof coordinator.runtime.getTasks === 'function')) {
       try {
@@ -174,6 +176,8 @@ export async function updateTurnCard(
           && element.element_id !== 'recovery_note'
           && element.element_id !== 'redispatch_note'
           && element.element_id !== 'steer_note'
+          && element.element_id !== 'change_note'
+          && element.element_id !== 'recall_note'
           && element.element_id !== QUEUE_SUMMARY_ELEMENT_ID),
         ...frameNotes
       ];

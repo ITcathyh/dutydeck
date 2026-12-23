@@ -34,6 +34,8 @@ export interface TaskRequestMaterial {
   riskPolicy?: ToolRiskPolicy;
   idleCompactHours?: number;
   promptParts?: PromptPart[];
+  /** 接替同一会话里一条已取消、从未执行的任务，沿用它的队列位置（例如排队中的消息被改过）。 */
+  inPlaceOf?: string;
 }
 
 /** segments, when present, slice prompt exactly; drivers may leave out fixed segments their live process already has. */

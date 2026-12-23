@@ -81,6 +81,7 @@ describe('buildRepairConfirmCard', () => {
     const text = JSON.stringify(card);
     expect(text).toContain('im.message.receive_v1');
     expect(text).toContain('im.chat.member.bot.added_v1');
+    expect(text).toContain('im.message.recalled_v1');
     expect(text).toContain('不可撤销');
     expect(text).toContain('审核');
     expect(text).toContain(appId);

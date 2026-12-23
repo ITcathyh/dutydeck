@@ -79,6 +79,15 @@ export class LarkConfirmCards {
       && action.status === 'intent' && action.receipt === parentId);
   }
 
+  /** 来源消息被撤回：收回这条消息下还没点的确认卡。只写说明，不再带原文摘录。 */
+  async withdrawSource(scope: CollaborationScope, messageId: string, kinds: string[], note: string): Promise<void> {
+    for (const action of await this.options.repository.listActions(scope)) {
+      if (action.status !== 'intent' || !kinds.some(kind => action.kind === actionKind(kind))) continue;
+      const record = recordOf(action);
+      if (record.replyTo.messageId === messageId) await this.finish(action, record, 'suppressed', '已失效', note);
+    }
+  }
+
   /** 发确认卡；同一条消息重复投递时返回已有的确认单，不再发第二张。发卡失败、或群不许响应时返回 undefined。 */
   async request(input: LarkConfirmRequest): Promise<LarkConfirmRecord | undefined> {
     if (!this.handlers.has(input.kind)) throw new Error(`Unknown confirmation kind: ${input.kind}`);

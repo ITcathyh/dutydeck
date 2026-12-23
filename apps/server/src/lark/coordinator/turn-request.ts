@@ -22,3 +22,6 @@ export function larkTurnRequest(sessionId: string, appId: string, event: LarkMes
 
 /** 还没提交就被 /cancel（或「停」）取消的请求，入站记录上写的原因。 */
 export const larkCancelledBeforeSubmit = '请求在执行前被 /cancel 取消';
+/** 原消息在执行前被撤回：入站记录上写的原因，和原卡改成的说明。 */
+export const larkRecalledBeforeRun = '原消息已撤回，没有执行';
+export const larkRecalledCardNote = '**原消息已撤回，这条没有执行。**';

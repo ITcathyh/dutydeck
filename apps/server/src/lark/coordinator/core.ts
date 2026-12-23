@@ -676,5 +676,6 @@ export class LarkCoordinatorCore {
     this.state.groups.clear();
     this.state.tasks.clear();
     this.state.handledMessages.clear();
+    this.state.recalledMessages.clear();
   }
 }

@@ -67,6 +67,17 @@ export interface LarkInboxRecord {
   mergeFrom?: { messageId: string; sessionId: string; taskId: string; ownPrompt: string };
   /** 这条排队消息被并进了哪条消息（取消它之前写下）：恢复时据此确认它是被这次合并取消的。 */
   mergedInto?: string;
+  /** 收到原消息撤回事件的时间。 */
+  recalledAt?: string;
+  /**
+   * 排队期间原消息被修改（或并入它的消息有变化），新内容已记下、还没换上：先记再取消旧的一次，中途退出时重启后接着换。
+   * event、prompt、resources 是这条消息自己的新内容；都没有时只按现有的合并关系重算原文。
+   */
+  edit?: { event?: LarkMessageEvent; prompt?: string; resources?: LarkMessageResource[]; note: string };
+  /** 关于原消息被修改或撤回的说明，写在这条的排队卡和过程卡上。 */
+  changeNote?: string;
+  /** 这一轮接替的那次已取消的执行：沿用它的队列位置，并从它读上下文之前的位置重新读。 */
+  replaces?: { taskId: string; context?: { before?: string } };
   /** 已忽略的其他机器人消息过了收养宽限后不留正文（event.content 置空），去向页只用这段摘要。 */
   snippet?: string;
   /** 本版本起被忽略的其他机器人消息：到这个时间清理把正文换成 snippet。之前就存在的记录没有这个字段，原样保留到过期。 */
@@ -84,8 +95,9 @@ export const LARK_IGNORED_BOT_BODY_GRACE_MS = 3_600_000;
  */
 export const LARK_IGNORED_RETENTION_LIMIT = 60_000;
 export const LARK_IGNORED_RETENTION_MS = 30 * 86_400_000;
-// 清空后重写字段会改变落库键顺序；只比较执行值，数组顺序仍有意义。
-const executionRecord = ({ reason: _reason, detail: _detail, disposition: _disposition, duplicateCount: _duplicates, ...rest }: LarkInboxRecord) => stableStringify(rest);
+// 清空后重写字段会改变落库键顺序；只比较执行值，数组顺序仍有意义。撤回和修改的登记来自外部事件，不能让持有认领的一方对不上。
+const executionRecord = ({ reason: _reason, detail: _detail, disposition: _disposition, duplicateCount: _duplicates,
+  recalledAt: _recalled, edit: _edit, changeNote: _note, ...rest }: LarkInboxRecord) => stableStringify(rest);
 const prefix = (appId: string) => `lark.inbox.${appId}.`;
 
 async function readInboxRecord(store: ConfigRepository, appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
@@ -162,6 +174,18 @@ export class LarkTaskInbox {
   }
   async lookup(appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
     return readInboxRecord(this.store, appId, messageId);
+  }
+  /** 登记原消息的撤回或修改：不需要认领，按最新值改。change 返回 undefined 时不写，返回库里现有的记录。 */
+  async revise(appId: string, messageId: string, change: (latest: LarkInboxRecord) => LarkInboxRecord | undefined): Promise<LarkInboxRecord | undefined> {
+    const key = prefix(appId) + messageId;
+    for (;;) {
+      const raw = await this.store.get(key);
+      if (!raw) return undefined;
+      const latest = JSON.parse(raw) as LarkInboxRecord;
+      const next = change(latest);
+      if (!next) return latest;
+      if (await this.store.compareAndSet!(key, raw, JSON.stringify(next))) return next;
+    }
   }
   private async mutateClaim(record: LarkInboxRecord, change: (latest: LarkInboxRecord) => LarkInboxRecord): Promise<LarkInboxRecord | undefined> {
     const key = prefix(record.appId) + record.event.messageId;
@@ -265,7 +289,7 @@ export class LarkTaskInbox {
     if (!next) throw new Error('Lark inbox claim was lost');
     Object.assign(record, next);
   }
-  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'voiceAskChoices' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'reason' | 'detail' | 'disposition'>>) {
+  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'voiceAskChoices' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'replaces' | 'reason' | 'detail' | 'disposition'>>) {
     // 同一认领的准备和 /new 可并发更新；串行合并字段，同时保留跨进程 CAS。
     const operation = (this.updates.get(record) ?? Promise.resolve()).then(async () => {
       const next = await this.mutateClaim(record, latest => {

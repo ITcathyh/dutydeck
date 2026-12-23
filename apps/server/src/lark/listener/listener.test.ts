@@ -1951,7 +1951,9 @@ describe('Lark message coordinator', () => {
     };
     const coordinator = createTestLarkCoordinator(config, runtime as any, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, () => 0, 'ou_bot');
     const message = (messageId: string, text: string) => ({ messageId, chatId: 'oc_group', chatType: 'group', messageType: 'text', content: JSON.stringify({ text: `@bot ${text}` }), mentions: [{ key: '@bot', name: 'Dutydeck', openId: 'ou_bot' }] });
+    // 真实入口 receive 按群逐条受理；这里直接调 handle，要等第一条派发后再发第二条，否则第二条可能先开跑。
     coordinator.handle(message('om_first', '第一条'), config);
+    await vi.waitFor(() => expect(runtime.dispatch).toHaveBeenCalledTimes(1));
     coordinator.handle(message('om_second', '第二条'), config);
     await vi.waitFor(() => expect(runtime.dispatch).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(service.update).toHaveBeenCalledWith(expect.objectContaining({ markdown: expect.stringContaining('正在排队，前面还有 1 个任务…') })));

@@ -1520,11 +1520,11 @@ export class DutydeckRuntime {
       this.scheduler.unblockQueue(id);
       try { await this.scheduler.projectQueue(id); await this.scheduler.applyQueueActions(session); }
       finally { this.scheduler.scheduleQueue(id); }
-      return { ...this.publicTask(accepted.task), replayed: accepted.replayed, queuedAhead: Math.max(0, (this.scheduler.projected(id)?.length ?? 1) - 1) };
+      return { ...this.publicTask(accepted.task), replayed: accepted.replayed, queuedAhead: Math.max(0, material.inPlaceOf ? this.scheduler.projected(id)?.findIndex(task => task.id === accepted.task!.id) ?? 0 : (this.scheduler.projected(id)?.length ?? 1) - 1) };
     }));
   }
   /** 准入、拼装提示词并写入账本；中途失败由调用方退还准入时的占用。 */
-  private async acceptRequest(session: Session, request: TaskRequestV1, { agentPrompt, riskPolicy, idleCompactHours, promptParts }: TaskRequestMaterial & { agentPrompt: string }) {
+  private async acceptRequest(session: Session, request: TaskRequestV1, { agentPrompt, riskPolicy, idleCompactHours, promptParts, inPlaceOf }: TaskRequestMaterial & { agentPrompt: string }) {
     const { sessionId: id, prompt, mode } = request;
     const actorId = request.actor.kind === 'unspecified' ? undefined : request.actor.id;
     await this.mutations.wait(() => this.options.policy.admit?.(session, request) ?? Promise.resolve());
@@ -1544,7 +1544,7 @@ export class DutydeckRuntime {
         : prepared.diagnosticReason ? { promptDiagnostics: { templateVersion: prepared.version, beforeChars: prepared.agentPrompt.length, afterChars: prepared.agentPrompt.length, deduplicatedParts: 0, fallbackReason: prepared.diagnosticReason, parts: [] } } : {}) };
     const content = { version: 2 as const, prompt, executionContext: context, contentSources: [], executionOptions };
     return await this.mutations.write(id, async () => {
-      const committed = this.wake(this.bound().acceptTask(this.fence(session), request, { ...content, digest: digest(content) }, mode === 'interrupt' ? 'front' : 'back'));
+      const committed = this.wake(this.bound().acceptTask(this.fence(session), request, { ...content, digest: digest(content) }, mode === 'interrupt' ? 'front' : inPlaceOf ? { inPlaceOf } : 'back'));
       if (committed.task) this.scheduler.rememberQueued(committed.task);
       return committed;
     });
