@@ -335,6 +335,45 @@ describe('usage caps and task slots', () => {
     } finally { repos.close(); }
   });
 
+  it('claims the task and the automatic allowance together, and leaves neither behind when one of them is used up', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const now = new Date('2026-09-25T08:00:00Z');
+      const claim = (taskId: string, tasks: number, automatic: number) =>
+        repos.usage.claimTask({ appId: 'cli_a', month: '2026-09', taskId, slot: taskId, chatId: 'oc_1', actorId: 'ou_1' }, [{ scope: 'bot', limit: tasks }], now, automatic);
+      const counts = async () => [await repos.usage.taskCount({ appId: 'cli_a', month: '2026-09' }, now), (await repos.usage.backgroundTaskCounts('2026-09'))[0]?.tasks ?? 0];
+      expect(await claim('t1', 1, 0)).toEqual({ claimed: false, scope: 'automatic' });
+      expect(await counts()).toEqual([0, 0]);
+      expect(await claim('t1', 1, 1)).toEqual({ claimed: true });
+      expect(await claim('t1', 1, 1)).toEqual({ claimed: true });
+      expect(await counts()).toEqual([1, 1]);
+      expect(await claim('t2', 1, 9)).toEqual({ claimed: false, scope: 'bot', used: 1 });
+      expect(await counts()).toEqual([1, 1]);
+    } finally { repos.close(); }
+  });
+
+  it('counts a claimed work item for as long as it exists, and returns the slot only when it was cancelled before any attempt was submitted', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dutydeck-usage-work-'));
+    const path = join(directory, 'state.db');
+    const repos = createRepositories(path);
+    const db = new Database(path);
+    db.pragma('foreign_keys = OFF');
+    try {
+      const now = new Date('2026-09-25T08:00:00Z'), later = new Date(now.getTime() + 3 * 60_000);
+      const count = (at = later) => repos.usage.taskCount({ appId: 'cli_a', month: '2026-09' }, at);
+      const work = (status: string) => repos.config.set('work_item:work_1', JSON.stringify({ item: { id: 'work_1', parentSessionId: 'ses_parent', status, steps: [{ id: 'attempt_1', status: 'running', attempts: [{ id: 'a1', sessionId: 'ses_child' }] }] } }));
+      await repos.usage.claimTask({ appId: 'cli_a', month: '2026-09', taskId: 'work_1', slot: 'work_1' }, [], now);
+      // 占用之后没能开始执行（进程退出），过了接收时间就不算。
+      await work('awaiting_confirmation');
+      expect([await count(now), await count()]).toEqual([1, 0]);
+      for (const status of ['running', 'waiting', 'completed', 'failed', 'blocked']) { await work(status); expect([status, await count()]).toEqual([status, 1]); }
+      await work('cancelled');
+      expect(await count()).toBe(0);
+      db.prepare("INSERT INTO task_attempts (id, task_id, session_id, run_id, number, revision, state, submission_state, json) VALUES ('att', 't', 'ses_child', 'r', 1, 1, 'settled', 'acknowledged', '{}')").run();
+      expect(await count()).toBe(1);
+    } finally { db.close(); repos.close(); rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it('claims task slots atomically across scopes, once per task, and only returns slots that never reached the agent', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'dutydeck-usage-tasks-'));
     const path = join(directory, 'state.db');

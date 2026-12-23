@@ -366,6 +366,14 @@ export class PtyCliDriver implements AgentDriver {
     }
   }
 
+  /** 导入的会话每次重新启动客户端前：原终端必须已退出，原会话记录必须还在。接回自己的终端不经过这里。 */
+  private async assertImportedLaunch(imported: NonNullable<PtyCliDriverOptions['imported']>): Promise<void> {
+    await imported.beforeLaunch();
+    if (!this.resumableNativeSession()) {
+      throw new RuntimeError('NATIVE_SESSION_MISSING', '导入的原会话记录已不存在，或已无法确认，没有启动 Agent，以免丢掉之前的上下文。', 409);
+    }
+  }
+
   canDiscardUnacquiredStart(): boolean { return !this.backendAcquisitionPossible; }
 
   async start(): Promise<void> {
@@ -390,13 +398,10 @@ export class PtyCliDriver implements AgentDriver {
       return;
     }
     if (this.imported) {
-      await this.imported.beforeLaunch();
+      await this.assertImportedLaunch(this.imported);
       check();
     }
     const nativeSessionId = persistent || this.imported ? this.resumableNativeSession() : undefined;
-    if (this.imported && !nativeSessionId) {
-      throw new RuntimeError('NATIVE_SESSION_MISSING', '导入的原会话记录已不存在，或已无法确认，没有启动 Agent，以免丢掉之前的上下文。', 409);
-    }
     if (persistent && this.claudeResumeSource && !nativeSessionId && !this.canStartEmptyClaudeSession()) {
       throw new DriverRecoveryError('The current Claude session has no verified resumable conversation; refusing to resume an older context');
     }
@@ -1320,7 +1325,11 @@ export class PtyCliDriver implements AgentDriver {
     this.assertPermissionModeSupported();
     this.assertNoActiveTurn();
     const persistent = this.persistentBackend();
-    if (persistent && await persistent.canAttach('resume')) {
+    if (persistent && await persistent.canAttach('resume').catch(error => {
+      // An inconclusive probe can conceal a surviving terminal.
+      this.backendAcquisitionPossible = true;
+      throw error;
+    })) {
       await this.transcript?.flush();
       if (this.superseded(backend, generation)) return;
       this.assertNoActiveTurn();
@@ -1330,6 +1339,10 @@ export class PtyCliDriver implements AgentDriver {
     }
     // 路径 2：适配器支持 CLI 级 resume → kill 旧后端，带 resume 参数重 spawn。
     if (!this.adapter.buildResumeCommand) return;   // 无 resume 能力 → no-op
+    if (this.imported) {
+      await this.assertImportedLaunch(this.imported);
+      if (this.superseded(backend, generation)) return;
+    }
     await this.prepareLaunch();
     if (this.superseded(backend, generation)) return;
     const plan = this.planResume();

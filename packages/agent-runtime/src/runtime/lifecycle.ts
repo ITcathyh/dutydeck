@@ -14,7 +14,7 @@ interface SessionLifecycleDependencies {
   registry: Pick<DriverRegistry, 'supports'>;
   repos: Pick<RepositoryBundle, 'agents' | 'sessions' | 'execution'>;
   options: Pick<RuntimeHost, 'policy'>;
-  supervisor: Pick<DriverSupervisor, 'assertReplaceable' | 'reconnect' | 'driverOperation' | 'loadStopBlock' | 'revokeSession'>;
+  supervisor: Pick<DriverSupervisor, 'assertReplaceable' | 'reconnect' | 'discardUnacquiredStart' | 'driverOperation' | 'loadStopBlock' | 'revokeSession'>;
   scheduler: Pick<Scheduler, 'projectQueue' | 'unblockQueue' | 'scheduleQueue' | 'queuedTasks'>;
   runner: Pick<TurnRunner, 'changeDriverConfiguration'>;
   recovery: Pick<RecoveryService, 'persistTerminalReceipt' | 'requireRecoveryOwner'>;
@@ -70,6 +70,7 @@ export class SessionLifecycle {
       const agent = await this.mutations.wait(() => this.deps.repos.agents.get(session.agentId));
       if (!agent || !this.deps.agentForSessionProtocol(agent, session).capabilities.resume) throw new RuntimeError('UNSUPPORTED_CAPABILITY', 'Agent does not support resume', 422);
       await this.mutations.wait(() => this.deps.configurations.assertClear(id));
+      const { state, error: stateError } = session;
       await this.deps.saveState(session, 'starting');
       const driver = await this.deps.supervisor.reconnect(session, false);
       const owned=this.deps.localResources.get(driver),token=this.mutations.current();
@@ -77,6 +78,11 @@ export class SessionLifecycle {
         const operation=owned?.controlled?.beginResume(()=>this.mutations.valid(token));
         try { await driver.resume(operation); }
         finally { if(operation)owned!.controlled!.endPreparation(operation); }
+      }).catch(async error => {
+        await this.deps.supervisor.discardUnacquiredStart(id, driver);
+        // 恢复没做成就回到原来的状态，不停在「启动中」；期间已记为失败或停止的不改。
+        if (this.mutations.valid() && (await this.deps.repos.sessions.get(id))?.state === 'starting') await this.deps.saveState(session, state, stateError ?? undefined);
+        throw error;
       });
       this.deps.localResources.ready(driver);
       await this.deps.recovery.persistTerminalReceipt(session, driver);

@@ -984,6 +984,14 @@ describe('settings CLI requests', () => {
     await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a' })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
     await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a', tasks: '1.5' })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a', chatId: 'oc_1', userId: 'ou_1', tasks: '1' })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_CONFLICT' });
+    // 脚本没取到 ID 时传来的是空串：拒绝，不能退回去改整个机器人的上限。
+    const sent = fetcher.mock.calls.length;
+    for (const target of [{ userId: '' }, { userId: '  ' }, { chatId: '' }]) {
+      await expect(run(fetcher, 'usage-remove-cap', { appId: 'cli_a', ...target })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+      await expect(run(fetcher, 'usage-set-cap', { appId: 'cli_a', tasks: '1', ...target })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+    }
+    await expect(run(fetcher, 'usage-remove-cap', { appId: 'cli_a', chatId: 'oc_1', userId: '' })).rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_CONFLICT' });
+    expect(fetcher.mock.calls).toHaveLength(sent);
   });
 
   it('lists workspace approval rules, optionally for one workspace, and revokes one by id', async () => {

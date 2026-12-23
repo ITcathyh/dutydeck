@@ -56,6 +56,16 @@ describe('daemon-side git in an agent-writable repository', () => {
     await expect(runSafeGit(['-C', cwd], ['rev-parse', '--verify', 'missing^{commit}'], { env })).rejects.toMatchObject({ code: 128, stderr: expect.stringContaining('fatal') });
   });
 
+  it('returns the exact bytes git printed when asked for a buffer', async () => {
+    const { cwd } = await armedRepository();
+    const env = { PATH: process.env.PATH, HOME: process.env.HOME };
+    const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    await writeFile(join(cwd, 'latin1.txt'), bytes);
+    const hash = (await runSafeGit(['-C', cwd], ['hash-object', '-w', '--no-filters', 'latin1.txt'], { env })).stdout.trim();
+    const { stdout } = await runSafeGit(['-C', cwd], ['cat-file', 'blob', hash], { env, encoding: 'buffer' });
+    expect(Buffer.compare(stdout, bytes)).toBe(0);
+  });
+
   it('keeps program keys only from system, global and command scope, and disables filters only the repository defines', () => {
     const listing = [
       'global', 'filter.lfs.clean\ngit-lfs clean -- %f',

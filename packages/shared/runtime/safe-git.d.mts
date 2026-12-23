@@ -8,8 +8,6 @@ export function safeGitConfigFor(
   location: readonly string[],
   options: { env: Record<string, string | undefined>; timeout?: number }
 ): Promise<string[]>;
-export function runSafeGit(
-  location: readonly string[],
-  args: readonly string[],
-  options: { env: Record<string, string | undefined>; timeout?: number; maxBuffer?: number; configFor?: readonly string[] }
-): Promise<{ stdout: string; stderr: string }>;
+interface RunSafeGitOptions { env: Record<string, string | undefined>; timeout?: number; maxBuffer?: number; configFor?: readonly string[] }
+export function runSafeGit(location: readonly string[], args: readonly string[], options: RunSafeGitOptions & { encoding: 'buffer' }): Promise<{ stdout: Buffer; stderr: Buffer }>;
+export function runSafeGit(location: readonly string[], args: readonly string[], options: RunSafeGitOptions): Promise<{ stdout: string; stderr: string }>;

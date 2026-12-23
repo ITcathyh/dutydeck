@@ -1,7 +1,7 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCliAdapter } from '@dutydeck/cli-adapters';
@@ -219,6 +219,23 @@ describe('导入', () => {
     expect((await runtime.getEvents(session.id)).filter(event => event.type !== 'status')).toEqual([]);
     await expect(native.history('ses_00000000-0000-4000-8000-000000000000')).rejects.toMatchObject({ code: 'NATIVE_SESSION_NOT_IMPORTED' });
   });
+
+  it.each([
+    { client: 'claude' as const, id: CLAUDE_ID, write: writeClaude },
+    { client: 'codex' as const, id: CODEX_ID, write: writeCodex },
+  ])('$client：原记录换成别的会话后不展示它的内容，换回来照常展示', async ({ client, id, write }) => {
+    const { native } = await open(); const path = write();
+    const { session } = await native.import({ nativeSessionId: id });
+    const original = readFileSync(path), other = write(uuid(9), { text: '别的会话里的话'.repeat(20) });
+    renameSync(other, path);
+    expect(await native.history(session.id)).toEqual({ client, messages: [], complete: false, mismatch: true });
+    // 中间目录被换成指向别处的符号链接，也按打开的文件本身核对。
+    const directory = dirname(path), elsewhere = `${directory}-elsewhere`;
+    renameSync(directory, elsewhere); symlinkSync(elsewhere, directory);
+    expect(await native.history(session.id)).toMatchObject({ messages: [], mismatch: true });
+    writeFileSync(path, original);
+    expect((await native.history(session.id)).messages).toHaveLength(2);
+  });
 });
 
 describe.skipIf(process.platform !== 'linux')('续接', () => {
@@ -276,10 +293,62 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect(launches('claude')).toHaveLength(1);
   }, 40_000);
 
+  it.each([
+    { client: 'claude' as const, id: CLAUDE_ID, write: () => writeClaude() },
+    { client: 'codex' as const, id: CODEX_ID, write: () => writeCodex() },
+  ])('$client：导入后用户又回到原终端，恢复会话同样拒绝，退出后能恢复并继续', async ({ client, id, write }) => {
+    write();
+    const { native, runtime } = await open();
+    const { session } = await native.import({ nativeSessionId: id });
+    snapshot.processes = [nativeProcess({ client, args: [client, 'resume', id] })];
+    await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
+    expect(launches(client)).toEqual([]);
+    snapshot.processes = [];
+    await runtime.resume(session.id);
+    expect(launches(client)).toHaveLength(1);
+    // 已有自己的终端在跑时，恢复是接回它，不看原终端的状态，也不另起客户端。
+    snapshot.processes = [nativeProcess({ client, args: [client, 'resume', id] })];
+    await runtime.resume(session.id);
+    expect(launches(client)).toHaveLength(1);
+    expect((await runtime.send(session.id, '继续')).status).toBe('completed');
+  }, 40_000);
+
+  it('恢复被拒之后直接发消息：原终端还开着时仍拒绝，退出后照常执行', async () => {
+    writeClaude();
+    const { native, runtime } = await open();
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
+    await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
+    expect((await runtime.send(session.id, '第一次')).status).toBe('failed');
+    expect(launches('claude')).toEqual([]);
+    snapshot.processes = [];
+    expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
+    expect(launches('claude')).toHaveLength(1);
+  }, 40_000);
+
+  it('自己的终端已经退出、原终端又打开时恢复被拒，会话状态不变，退出后能恢复并继续', async () => {
+    writeClaude();
+    const { native, runtime } = await open();
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    expect((await runtime.send(session.id, '第一次')).status).toBe('completed');
+    killTestTmux();
+    await expect.poll(async () => (await runtime.getSession(session.id))?.state, { timeout: 5_000 }).not.toBe('running');
+    const before = (await runtime.getSession(session.id))!.state;
+    snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
+    await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
+    expect((await runtime.getSession(session.id))!.state).toBe(before);
+    expect(launches('claude')).toHaveLength(1);
+    snapshot.processes = [];
+    await runtime.resume(session.id);
+    expect(launches('claude')).toHaveLength(2);
+    expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
+  }, 40_000);
+
   it('原会话文件没了就拒绝，不改起空白会话', async () => {
     const path = writeClaude(), { native, runtime } = await open();
     const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
     rmSync(path);
+    await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_MISSING' });
     expect((await runtime.send(session.id, '继续')).status).toBe('failed');
     expect(launches('claude')).toEqual([]);
   }, 20_000);

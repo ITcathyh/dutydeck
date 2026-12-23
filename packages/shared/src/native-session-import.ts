@@ -41,4 +41,6 @@ export interface ImportedSessionHistory {
   messages: Array<{ role: 'user' | 'assistant'; text: string }>;
   /** false 表示更早或过长的内容没有列出，仍在原终端会话里。 */
   complete: boolean;
+  /** 原路径上的文件已经不是导入的那个会话，不展示任何内容。 */
+  mismatch?: true;
 }

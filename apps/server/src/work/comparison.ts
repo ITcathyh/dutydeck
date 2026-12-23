@@ -14,11 +14,17 @@ const TRADEOFF_LIMIT = 600;
 const FILE_LIST_LIMIT = 50;
 
 const identity = { GIT_AUTHOR_NAME: 'Dutydeck', GIT_AUTHOR_EMAIL: 'dutydeck@localhost', GIT_COMMITTER_NAME: 'Dutydeck', GIT_COMMITTER_EMAIL: 'dutydeck@localhost' };
+const limits = { timeout: SNAPSHOT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 };
 async function git(location: string[], args: string[], env: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await runSafeGit(location, args, { env: safeGitEnvironment(process.env, env), timeout: SNAPSHOT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
-  return stdout;
+  return (await runSafeGit(location, args, { env: safeGitEnvironment(process.env, env), ...limits })).stdout;
 }
 const head = async (cwd: string) => (await git(['-C', cwd], ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+
+/** HEAD 指向的分支引用；游离状态为空串。 */
+const headRef = async (cwd: string) => (await git(['-C', cwd], ['symbolic-ref', '--quiet', 'HEAD']).catch(error => {
+  if (error.code === 1) return '';
+  throw error;
+})).trim();
 
 export function comparisonPlan(agentIds: string[]): WorkPlan {
   return {
@@ -33,22 +39,23 @@ export function comparisonPlan(agentIds: string[]): WorkPlan {
 }
 
 /** 发起时的起点；源目录必须在一个有提交的 git 仓库里。 */
-export async function readCompareBaseline(cwd: string): Promise<{ baselineCommit: string; uncommittedFiles: number }> {
+export async function readCompareBaseline(cwd: string): Promise<{ baselineCommit: string; uncommittedFiles: number; ref: string }> {
   try {
     const top = (await git(['-C', cwd], ['rev-parse', '--show-toplevel'])).trim();
     const baselineCommit = await head(top);
     const config = await safeGitConfigFor(['-C', top], { env: safeGitEnvironment(process.env) });
     const { stdout } = await runSafeGit(['-C', top], [...config, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.', ':(exclude,glob)**/.dutydeck/**'], { env: safeGitEnvironment(process.env), timeout: SNAPSHOT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
-    return { baselineCommit, uncommittedFiles: stdout.split('\0').filter(Boolean).length };
+    return { baselineCommit, uncommittedFiles: stdout.split('\0').filter(Boolean).length, ref: await headRef(top) };
   } catch {
     throw new RuntimeError('COMPARE_REQUIRES_GIT', '多份对比需要当前目录在一个已经有提交的 Git 仓库里', 409);
   }
 }
 
-/** 源目录的当前状态（提交 + 含未提交内容的快照树）。拿不到快照时没有 tree，之后不能应用。 */
-export async function readSourceState(cwd: string): Promise<{ head: string; tree?: string }> {
+export interface CompareSourceState { ref: string; head: string; tree?: string }
+/** 源目录的当前状态（分支 + 提交 + 含未提交内容的快照树）。拿不到快照时没有 tree，之后不能应用。 */
+export async function readSourceState(cwd: string): Promise<CompareSourceState> {
   const snapshot = await snapshotWorkingTree(cwd, SNAPSHOT_TIMEOUT_MS);
-  return { head: await head(cwd), ...(snapshot ? { tree: snapshot.tree } : {}) };
+  return { ref: await headRef(cwd), head: await head(cwd), ...(snapshot ? { tree: snapshot.tree } : {}) };
 }
 
 export interface CapturedAttempt {
@@ -80,16 +87,20 @@ export async function createCompareBranch(sourceCwd: string, branch: string, com
 }
 
 /** 把尝试相对起点的改动应用到源目录的工作区（不暂存、不提交）。源目录和开始时不一致，或补丁套不上，都原样不动。 */
-export async function applyCompareChange(sourceCwd: string, baselineCommit: string, commit: string, expected: { head: string; tree?: string }): Promise<void> {
-  if (!expected.tree) throw new RuntimeError('COMPARE_SOURCE_UNKNOWN', '开始对比时没能记录源目录的状态，不能确认它是否变过；请改用保留分支', 409);
+export async function applyCompareChange(sourceCwd: string, baseline: { commit: string; ref: string | undefined }, commit: string, expected: CompareSourceState | undefined): Promise<void> {
+  if (!expected?.tree) throw new RuntimeError('COMPARE_SOURCE_UNKNOWN', '开始对比时没能记录源目录的状态，不能确认它是否变过；请改用保留分支', 409);
   const current = await readSourceState(sourceCwd);
-  // 确认前源目录已经有新提交时，记录下的状态和现在一致，但和各份的起点不一致，同样不应用。
-  const moved = current.head !== baselineCommit || current.head !== expected.head;
-  if (moved || current.tree !== expected.tree) {
-    throw new RuntimeError('COMPARE_SOURCE_CHANGED', `源目录在对比开始后发生了变化（${moved ? '当前提交变了' : '文件内容变了'}），没有应用任何改动；请改用保留分支，再自行合并`, 409);
+  // 确认前源目录已经切了分支或有新提交时，确认时记录的状态和现在一致，但和发起时的起点不一致，同样不应用。
+  const change = current.ref !== baseline.ref || current.ref !== expected.ref ? '当前分支变了'
+    : current.head !== baseline.commit || current.head !== expected.head ? '当前提交变了'
+    : current.tree !== expected.tree ? '文件内容变了' : undefined;
+  if (change) {
+    throw new RuntimeError('COMPARE_SOURCE_CHANGED', `源目录在对比开始后发生了变化（${change}），没有应用任何改动；请改用保留分支，再自行合并`, 409);
   }
   const top = (await git(['-C', sourceCwd], ['rev-parse', '--show-toplevel'])).trim();
-  const patch = await git(['-C', top], ['diff', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', baselineCommit, commit]);
+  // 补丁按原始字节传递：非 UTF-8 的文本文件经过解码再编码会被改坏。
+  const { stdout: patch } = await runSafeGit(['-C', top], ['diff', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', baseline.commit, commit],
+    { env: safeGitEnvironment(process.env), ...limits, encoding: 'buffer' });
   const config = await safeGitConfigFor(['-C', top], { env: safeGitEnvironment(process.env) });
   await new Promise<void>((resolve, reject) => {
     const child = spawn('git', ['-C', top, ...config, 'apply', '--whitespace=nowarn'], { env: safeGitEnvironment(process.env), stdio: ['pipe', 'ignore', 'pipe'] });

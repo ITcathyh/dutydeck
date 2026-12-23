@@ -354,8 +354,11 @@ async function setGroup(request: Request, input: SettingsCliInput) {
 
 function capTarget(input: SettingsCliInput): Record<string, string> {
   const appId = required(input.appId, '--app');
-  if (input.chatId && input.userId) throw new SettingsCliError('SETTINGS_ARGUMENT_CONFLICT', '--chat and --user cannot be used together');
-  return input.userId ? { scope: 'user', appId, actorId: input.userId } : input.chatId ? { scope: 'group', appId, chatId: input.chatId } : { scope: 'bot', appId };
+  if (input.chatId !== undefined && input.userId !== undefined) throw new SettingsCliError('SETTINGS_ARGUMENT_CONFLICT', '--chat and --user cannot be used together');
+  // 给了参数但值为空（脚本没取到 ID）时报错，不能当成没给而改到整个机器人。
+  if (input.userId !== undefined) return { scope: 'user', appId, actorId: required(input.userId, '--user') };
+  if (input.chatId !== undefined) return { scope: 'group', appId, chatId: required(input.chatId, '--chat') };
+  return { scope: 'bot', appId };
 }
 
 /** 没给的指标保持原值，`none` 清除这一项。 */
