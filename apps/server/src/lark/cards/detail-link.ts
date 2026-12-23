@@ -45,3 +45,10 @@ export function larkChatUrl(chatId: string, threadId?: string, brand?: 'feishu' 
   } else url.searchParams.set('openChatId', chatId);
   return url.toString();
 }
+
+/** 打开会话并定位到某一条消息。 */
+export function larkMessageUrl(chatId: string, messageId: string, brand?: 'feishu' | 'lark'): string {
+  const url = new URL(larkChatUrl(chatId, undefined, brand));
+  url.searchParams.set('messageId', messageId);
+  return url.toString();
+}

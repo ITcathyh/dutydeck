@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { RelayCliError, RelayHttpClient, relayDiffSummary, relayMessageMaxLength, relayAskDefaultTimeoutMs, relayAskExitCodes, type RelayClientOptions } from '@dutydeck/relay';
+import { RelayCliError, RelayHttpClient, relayDiffSummary, relayMessageMaxLength, relayAskDefaultTimeoutMs, relayAskExitCodes, type RelayAskQuestion, type RelayClientOptions } from '@dutydeck/relay';
 
 import { readScopedTextFile } from '../workspace/artifact-snapshots.js';
 import { redactCredentialText, taskReportInputSchema } from '@dutydeck/shared';
@@ -19,6 +19,8 @@ export interface RelaySessionCliOptions {
   supersedes?: string;
   questionBody?: string;
   multiple?: boolean;
+  /** 一次问多题（Claude 原生提问）；与 choices 互斥。 */
+  questions?: RelayAskQuestion[];
 }
 
 /** 会话 id 由服务端从 token 反解；CLI 只需把 token 带上，路径里的 id 用占位符。 */
@@ -41,6 +43,7 @@ export interface RelayAskResult {
   requestId?: string;
   continuation?: string;
   answer?: string;
+  answers?: string[];
   askId?: string;
   reason?: string;
 }
@@ -96,6 +99,7 @@ export async function runSessionAsk(
     // RelayAskBroker owns choice shape, length, and duplicate-value validation.
     ...(cliOptions.choices === undefined ? {} : { choices }),
     ...(cliOptions.multiple ? { multiple: true } : {}),
+    ...(cliOptions.questions ? { questions: cliOptions.questions } : {}),
     ...(timeoutMs === undefined ? {} : { timeoutMs })
   }, (timeoutMs ?? relayAskDefaultTimeoutMs) + askResponseMarginMs);
   return { ...payload, requestId } as unknown as RelayAskResult;

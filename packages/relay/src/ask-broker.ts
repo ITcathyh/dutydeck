@@ -1,7 +1,7 @@
 import { relayDiffSummary } from './ask-diff.js';
 import { randomUUID } from 'node:crypto';
 import { DurableRelayAsks, relayAskId, type RelayContinuationChecker, type RelayAskLifecycleWatcher } from './durable-asks.js';
-import { RelayError, type RelayAskChoice, type RelayAskRecord, type RelayAskStore, type RelayEventPublisher } from './types.js';
+import { RelayError, type RelayAskChoice, type RelayAskQuestion, type RelayAskRecord, type RelayAskStore, type RelayEventPublisher } from './types.js';
 
 export const relayAskDefaultTimeoutMs = 300_000;
 export const relayAskMinTimeoutMs = 1_000;
@@ -11,10 +11,21 @@ export const relayAskDurableMaxTimeoutMs = 86_400_000;
 export const relayAskMaxChoices = 50;
 export const relayAskChoiceMaxLength = 200;
 const relayAskChoiceDescriptionMaxLength = 1_000;
+/** 一次最多问几题，与 Claude 原生提问的上限一致。 */
+export const relayAskMaxQuestions = 4;
+
+/** 一次问多题时的可读全文：时间线、没有表单的入口和放不下表单的卡都用它。 */
+export const relayAskGroupText = (questions: RelayAskQuestion[]) => [`请一起回答下面 ${questions.length} 个问题：`,
+  ...questions.map((item, index) => [`${index + 1}. ${item.question}${item.multiple ? '（可多选）' : ''}`,
+    ...item.choices.map(choice => `   - ${choice.label}${choice.description ? `：${choice.description}` : ''}`)].join('\n'))].join('\n\n');
+
+/** 逐题作答的可读全文。 */
+export const relayAskGroupAnswerText = (questions: RelayAskQuestion[], answers: string[]) =>
+  questions.map((item, index) => `${index + 1}. ${item.question}\n回答：${answers[index]}`).join('\n\n');
 
 export type RelayAskOutcome =
   | { status: 'deferred'; askId: string; reason: string }
-  | { status: 'answered'; answer: string; askId: string }
+  | { status: 'answered'; answer: string; answers?: string[]; askId: string }
   | { status: 'expired'; askId: string }
   | { status: 'cancelled'; askId: string; reason: string };
 
@@ -60,7 +71,23 @@ function normalizeChoices(input: unknown): RelayAskChoice[] | undefined {
   return choices;
 }
 
-export interface RelayDeferredAsk { sessionId: string; question: string; choices: RelayAskChoice[]; multiple?: boolean }
+/** 校验一次问多题；题目不能重复，否则按题目回填的答案会对错题。 */
+function normalizeQuestions(input: unknown): RelayAskQuestion[] | undefined {
+  if (input === undefined) return undefined;
+  const invalid = (message: string) => new RelayError('RELAY_INVALID_QUESTIONS', message, 400);
+  if (!Array.isArray(input) || input.length < 2 || input.length > relayAskMaxQuestions) throw invalid(`一次提问必须是 2-${relayAskMaxQuestions} 题。`);
+  const questions = input.map((item): RelayAskQuestion => {
+    const question = typeof item?.question === 'string' ? item.question.trim() : '';
+    const choices = normalizeChoices(item?.choices);
+    if (!question || !choices) throw invalid('每一题都要有题目和选项。');
+    return { question, choices, ...(item.multiple === true ? { multiple: true } : {}) };
+  });
+  if (new Set(questions.map(item => item.question)).size !== questions.length) throw invalid('题目不能重复。');
+  return questions;
+}
+
+/** questions 存在时是一次问多题，choices 为空。 */
+export interface RelayDeferredAsk { sessionId: string; question: string; choices: RelayAskChoice[]; multiple?: boolean; questions?: RelayAskQuestion[] }
 export type RelayDeferredHandler = (input: RelayDeferredAsk, context: RelayAskContext) => Promise<Extract<RelayAskOutcome, { status: 'deferred' }> | undefined>;
 
 export interface RelayAskContext {
@@ -134,7 +161,7 @@ export class RelayAskBroker {
     }
   }
 
-  register(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }, context: RelayAskContext = {}): Promise<RelayAskOutcome> {
+  register(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean; questions?: RelayAskQuestion[] }, context: RelayAskContext = {}): Promise<RelayAskOutcome> {
     const guard = this.durable.checkContinuation.capture?.(input.sessionId);
     // Register the cancellation fence before readiness or the first storage await.
     let prepared!: () => void;
@@ -152,7 +179,7 @@ export class RelayAskBroker {
       ? { status: 'cancelled', askId: outcome.askId, reason: '原执行轮已结束或无法核实。' } : outcome);
   }
 
-  private async registerAsk(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }, context: RelayAskContext, registration: AskRegistration): Promise<RelayAskOutcome> {
+  private async registerAsk(input: { sessionId: string; requestId?: string; question: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean; questions?: RelayAskQuestion[] }, context: RelayAskContext, registration: AskRegistration): Promise<RelayAskOutcome> {
     await this.ready;
     if (this.closed) throw new RelayError('RELAY_CLOSED', 'Dutydeck 提问通道已关闭。', 409);
     const question = input.question.trim();
@@ -164,6 +191,8 @@ export class RelayAskBroker {
     // multiple 只在 choices 存在时成立，避免「多选但没有选项」的自相矛盾记录。
     const choices = normalizeChoices(input.choices);
     const multiple = choices !== undefined && input.multiple === true;
+    const questions = normalizeQuestions(input.questions);
+    if (questions && (choices || input.diff !== undefined)) throw new RelayError('RELAY_INVALID_QUESTIONS', '一次问多题时，选项写在各题里，不能附差异。', 400);
     const existingDurable = input.requestId !== undefined && await this.durable.has(relayAskId(input.sessionId, input.requestId));
     if (input.supersedes !== undefined) {
       relayAskId(input.sessionId, input.supersedes);
@@ -173,14 +202,14 @@ export class RelayAskBroker {
       relayDiffSummary(input.diff);
       if (!input.requestId || !choices) throw new RelayError('RELAY_INVALID_DIFF', '差异提问需要 requestId 和选项。', 400);
     }
-    if (choices && input.diff === undefined && !registration.reason && !existingDurable) {
+    if ((choices || questions) && input.diff === undefined && !registration.reason && !existingDurable) {
       for (const handler of this.deferredHandlers) {
-        const deferred = await handler({ sessionId: input.sessionId, question: input.questionBody ?? question, choices, ...(multiple ? { multiple } : {}) }, context);
+        const deferred = await handler({ sessionId: input.sessionId, question: input.questionBody ?? question, choices: choices ?? [], ...(multiple ? { multiple } : {}), ...(questions ? { questions } : {}) }, context);
         if (deferred) return deferred;
       }
     }
     if (input.requestId !== undefined) {
-      return this.durable.register({ ...input, question, timeoutMs, choices, multiple }, context, registration.prepared, () => registration.durableCancellationReason);
+      return this.durable.register({ ...input, question, timeoutMs, choices, multiple, questions }, context, registration.prepared, () => registration.durableCancellationReason);
     }
     const record: RelayAskRecord = {
       id: 'ask_' + randomUUID(), sessionId: input.sessionId, question, status: 'pending',
@@ -188,7 +217,8 @@ export class RelayAskBroker {
       ...(context.attemptId ? { attemptId: context.attemptId } : {}),
       createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
       ...(choices ? { choices } : {}),
-      ...(multiple ? { multiple: true } : {})
+      ...(multiple ? { multiple: true } : {}),
+      ...(questions ? { questions } : {})
     };
     if (this.store && !await this.store.compareAndSet(undefined, record)) throw new RelayError('RELAY_ASK_CONFLICT', '无法登记提问。', 409);
     let resolve!: PendingAsk['resolve'];
@@ -211,7 +241,8 @@ export class RelayAskBroker {
           this.publisher.publish(input.sessionId, {
             kind: 'ask', text: question, askId: record.id,
             ...(record.choices ? { choices: record.choices } : {}),
-            ...(record.multiple ? { multiple: true } : {})
+            ...(record.multiple ? { multiple: true } : {}),
+            ...(record.questions ? { questions: record.questions } : {})
           }),
           ask.outcome.then(() => undefined)
         ]);
@@ -224,7 +255,7 @@ export class RelayAskBroker {
     return outcome;
   }
 
-  async answer(askId: string, answer: string, options: { sessionId?: string; beforeClaim?: () => Promise<void>; handledBy?: string; diffDigest?: string } = {}): Promise<RelayAskRecord> {
+  async answer(askId: string, answer: string, options: { sessionId?: string; beforeClaim?: () => Promise<void>; handledBy?: string; diffDigest?: string; answers?: string[] } = {}): Promise<RelayAskRecord> {
     await this.ready;
     // A live question is read and claimed without another await after this
     // policy check. Readiness may have waited while permission was revoked.
@@ -260,7 +291,7 @@ export class RelayAskBroker {
         this.publisher.publish(ask.record.sessionId, { kind: 'answer', text, askId, ...(options.handledBy ? { handledBy: options.handledBy } : {}) }),
         ask.outcome.then(() => { throw new RelayError('RELAY_ASK_SETTLED', '提问已结束，答案未继续提交。', 409); })
       ]);
-      await this.finish(ask, { status: 'answered', answer: text, askId });
+      await this.finish(ask, { status: 'answered', answer: text, ...(options.answers ? { answers: options.answers } : {}), askId });
       const result = ask.record;
       if (result.status !== 'answered') throw new RelayError('RELAY_ASK_SETTLED', '提问已结束，答案未继续提交。', 409);
       return result;
@@ -338,12 +369,12 @@ export class RelayAskBroker {
     const previous = ask.record;
     const proposed: RelayAskRecord = {
       ...previous, status: outcome.status,
-      ...(outcome.status === 'answered' ? { answer: outcome.answer } : {}),
+      ...(outcome.status === 'answered' ? { answer: outcome.answer, ...(outcome.answers ? { answers: outcome.answers } : {}) } : {}),
       ...(outcome.status === 'cancelled' ? { reason: outcome.reason } : {})
     };
     const settle = (committed: RelayAskRecord) => {
       const committedOutcome: RelayAskOutcome = committed.status === 'answered'
-        ? { status: 'answered', askId: committed.id, answer: committed.answer! }
+        ? { status: 'answered', askId: committed.id, answer: committed.answer!, ...(committed.answers ? { answers: committed.answers } : {}) }
         : committed.status === 'expired' ? { status: 'expired', askId: committed.id }
         : { status: 'cancelled', askId: committed.id, reason: committed.reason ?? '提问已结束' };
       ask.record = committed;

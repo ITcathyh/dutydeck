@@ -1,6 +1,6 @@
 import type { TraceEntry, TraceGroup } from './renderer-errors.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
-import { truncate, redactTraceValue, truncateTrace } from './trace-redact.js';
+import { truncate, redactTraceValue, truncateTrace, redactToolText } from './trace-redact.js';
 import type { AgentEvent } from '@dutydeck/shared';
 import { compactTraceEntries } from './trace-compact.js';
 import { escapeCardInline } from '../../bots/card/card-elements.js';
@@ -188,7 +188,7 @@ const presentTool = (entry: TraceEntry) => {
   const shortPath = path && path === filePath
     ? path.split('/').filter(Boolean).slice(-2).join('/') || path
     : path;
-  const fullDetail = redactTraceText(command ?? url ?? shortPath ?? (/^(?:tool|tool call)$/i.test(name) ? '' : name));
+  const fullDetail = redactToolText(command ?? url ?? shortPath ?? (/^(?:tool|tool call)$/i.test(name) ? '' : name));
   const detail = truncateInline(stripEnvAssignments(fullDetail));
   // 标题已经完整展示了唯一的输入字段时，展开区里的「输入」只是把同一条内容再用
   // JSON 包一层：三行括号讲一件标题上已经写着的事。只有输入里还有标题没覆盖的字段，
@@ -203,9 +203,9 @@ const presentTool = (entry: TraceEntry) => {
   const soleEntry = inputEntries.length === 1 ? inputEntries[0]! : undefined;
   const titleCoversInput = Boolean(fullDetail) && fullDetail === detail && (
     typeof data.input === 'string'
-      ? redactTraceText(data.input.trim()) === fullDetail
+      ? redactToolText(data.input.trim()) === fullDetail
       : Boolean(soleEntry) && selfEvidentInputKeys.has(soleEntry![0])
-        && typeof soleEntry![1] === 'string' && redactTraceText((soleEntry![1] as string).trim()) === fullDetail
+        && typeof soleEntry![1] === 'string' && redactToolText((soleEntry![1] as string).trim()) === fullDetail
   );
   // 判定必须落在 fullDetail 实际取到的那个值上，不能各查各的：firstValue 先扫顶层再递归，
   // `{cwd:'/srv/repo', args:{file_path:'a.ts'}}` 会让 path 取到 cwd、而独立查一次

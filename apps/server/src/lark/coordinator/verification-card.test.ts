@@ -267,12 +267,12 @@ const verificationLine = (card: any) =>
   (card.elements as any[]).find(element => element.element_id === LARK_VERIFICATION_ELEMENT_ID);
 
 describe('coordinator 把验证状态带上结果卡', () => {
-  it('没配验证命令时结果卡明说未验证且没有运行按钮', async () => {
+  it('没配验证命令、本轮也没改代码时，结果卡不提验证，也没有运行按钮', async () => {
     const h = await harness();
     await h.coordinator.handle(event('om_1'), h.config);
     const card = await h.resultCard();
-    expect(verificationLine(card).content).toContain('未配置验证命令');
-    expect(JSON.stringify(buildLarkCard(card))).toContain('平台验证');
+    expect(verificationLine(card)).toBeUndefined();
+    expect(JSON.stringify(buildLarkCard(card))).not.toMatch(/平台验证|未验证/);
     expect(callbackValues(buildLarkCard(card)).map(value => value.action)).not.toContain('verify');
     expect(h.getVerifications).not.toHaveBeenCalled();
   });

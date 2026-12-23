@@ -16,6 +16,7 @@
 export {
   RelayError,
   type RelayAskChoice,
+  type RelayAskQuestion,
   type RelayAskRecord,
   type RelayAskStatus,
   type RelayAskStore,
@@ -45,6 +46,9 @@ export {
   relayAskDurableMaxTimeoutMs,
   relayAskMinTimeoutMs,
   relayAskMaxChoices,
+  relayAskMaxQuestions,
+  relayAskGroupText,
+  relayAskGroupAnswerText,
   relayAskChoiceMaxLength,
   type RelayAskContext,
   type RelayDeferredAsk,

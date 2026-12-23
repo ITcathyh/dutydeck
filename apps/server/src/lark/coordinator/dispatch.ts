@@ -29,7 +29,7 @@ import { boundLarkCardElements, larkLongTurnNoteId } from '../cards/layout.js';
 import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
 import { boundLarkTaskEvents, isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
-import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
+import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts, isLarkRetryFutileMessage, larkNotDelivered, larkStartFailureReason } from '../cards/alerts.js';
 import { renderLarkProcessElements } from '../cards/renderer.js';
 import { larkRedispatchCardNote } from './turn-redispatch.js';
 import { replayedRecoveryNote } from './recovery-notes.js';
@@ -70,7 +70,7 @@ export interface DispatchDependencies {
     | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
-    | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile' | 'suggestions'>;
+    | 'blockingTurn' | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile' | 'suggestions'>;
   routing: Pick<CoordinatorParts['routing'],
     | 'forkReviewPlan' | 'newSessionHandoff' | 'retireScopeSession' | 'sessionFor' | 'validateNewSession'>;
 }
@@ -497,7 +497,7 @@ export class LarkCoordinatorDispatch {
       if (knownReason) {
         task.retryable = false;
         await this.failPendingInbox(task, knownReason);
-        const markdown = withGroupMention(`**${knownReason}**\n\n请联系部署者在 Web 上修改配置。`);
+        const markdown = withGroupMention(`**${knownReason}**\n\n这条消息没有执行。请联系部署者在 Web 上修改配置。`);
         const card = await sendTaskCard(this.state.service, event, { ...cardContext, state: 'failed', retryable: false, turn: currentTurn, taskId: task.id, taskName: taskTitle, markdown, idempotencyKey: `fail_cfg_${event.messageId}_${currentTurn}`.slice(0, 50), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }, this.state.log);
         task.cardMessageId = card.messageId;
         await clearAcknowledgement();
@@ -506,10 +506,12 @@ export class LarkCoordinatorDispatch {
       const rawMessage = error instanceof Error ? error.message : String(error);
       await this.failPendingInbox(task, rawMessage);
       this.state.log.warn({ error, messageId: event.messageId }, 'Agent 启动失败');
-      const detail = event.chatType === 'group' ? '请在有权访问的 Dutydeck Web 中查看启动诊断。'
-        : `错误详情：\n${redactTraceText(rawMessage).slice(0, 500)}`;
+      const known = larkStartFailureReason(rawMessage);
+      if (isLarkRetryFutileMessage(rawMessage)) task.retryable = false;
+      const detail = known ?? (event.chatType === 'group' ? '这条消息没有执行，可以直接重试；还是不行，请联系管理员。'
+        : `这条消息没有执行，可以直接重试。错误详情：\n${redactTraceText(rawMessage).slice(0, 500)}`);
       const markdown = withGroupMention(`**Agent 启动失败**\n\n${detail}`);
-      const card = await sendTaskCard(this.state.service, event, { ...cardContext, state: 'failed', turn: currentTurn, taskId: task.id, taskName: taskTitle, markdown, idempotencyKey: `fail_start_${event.messageId}_${currentTurn}`.slice(0, 50), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }, this.state.log);
+      const card = await sendTaskCard(this.state.service, event, { ...cardContext, state: 'failed', ...(task.retryable === false ? { retryable: false } : {}), turn: currentTurn, taskId: task.id, taskName: taskTitle, markdown, idempotencyKey: `fail_start_${event.messageId}_${currentTurn}`.slice(0, 50), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}) }, this.state.log);
       task.cardMessageId = card.messageId;
       await clearAcknowledgement();
       return;
@@ -563,7 +565,7 @@ export class LarkCoordinatorDispatch {
       task.state = 'failed'; task.retryable = false; task.startedAt = Date.now();
       await this.failPendingInbox(task, unavailable.reason);
       const diagnostic = event.chatType === 'group'
-        ? { reason: 'Agent 登录或凭据不可用', remedy: '请在有权访问的 Dutydeck Web 查看启动诊断' }
+        ? { reason: 'Agent 的登录失效了，这条消息没有执行', remedy: '请联系管理员重新登录' }
         : task.fallbackNote ? { ...unavailable, reason: `${unavailable.reason}。${task.fallbackNote}` } : unavailable;
       await this.state.service.replyText({ beforeSend: beforeTurnSend, messageId: larkMessageAnchor(event), ...(event.threadId?.trim() ? { replyInThread: true } : {}),
         text: larkAgentUnavailableText(config.name?.trim() || 'Dutydeck', diagnostic), idempotencyKey: `unavailable_${event.messageId}_${currentTurn}`.slice(0, 50) });
@@ -1005,7 +1007,7 @@ export class LarkCoordinatorDispatch {
       if (runtimeTask.status === 'queued' && task.state === 'queued' && !task.steered) {
         const recovery = await describeLarkTaskRecovery(this.state.runtime, session.id, runtimeTask.id, 'queued', runtimeTask.queuedAhead,
           { relaunch: await this.parts.reconcile.relaunchReady(config.appId, task.id, 'queued', task.turn), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
-            continueInPlace: this.parts.reconcile.continuableScope(task) });
+            continueInPlace: this.parts.reconcile.continuableScope(task), blockingTurn: this.parts.reconcile.blockingTurn(config, session.id) });
         const turnOptions = await this.queuedTurns.queuedTurnOptions(task, recovery, await this.state.runtime.getTasks?.(session.id).catch(() => undefined), runtimeTask.queuedAhead)
           .catch(error => { this.state.log.warn({ error, runtimeTaskId }, '读取排队卡的插队与审批信息失败，本次按普通排队卡呈现'); return undefined; });
         const queueMarkdown = withCardNotes(turnOptions?.approval?.markdown ?? recovery.markdown, recovery.blocked);
@@ -1056,7 +1058,7 @@ export class LarkCoordinatorDispatch {
       this.state.log.warn({ error, messageId: event.messageId }, 'Agent 接收任务失败');
       const usageRefusal = error instanceof RuntimeError && ['USAGE_CAP_EXCEEDED', 'USAGE_BACKGROUND_CAP_EXCEEDED'].includes(error.code);
       const message = event.chatType !== 'group' || usageRefusal ? (error instanceof Error ? error.message : String(error))
-        : 'Agent 未能接收任务。请在有权访问的 Dutydeck Web 中查看诊断。';
+        : larkNotDelivered;
       task.events.push({ id: `lark-error-${event.messageId}`, sessionId: session.id, sequence: Number.MAX_SAFE_INTEGER, type: 'error', timestamp: new Date().toISOString(), data: { message, ...(error instanceof RuntimeError ? { code: error.code } : {}) } });
       task.state = 'failed';
       await deliverTerminal('failed', false);

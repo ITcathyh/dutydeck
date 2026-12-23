@@ -1,3 +1,4 @@
+import { relayAskMaxQuestions } from '@dutydeck/relay';
 import type { CallbackHandler } from './button-context.js';
 
 export const confirm: CallbackHandler = async (ctx, { workflow, operatorOpenId, context }) => {
@@ -12,7 +13,7 @@ export const queuedApproval: CallbackHandler = async () => ({ type: 'warning', c
 export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorOpenId, context, key }) => {
   if (!context?.messageId || !context.chatId || !ctx.reconcileConfig) return { type: 'error', content: '卡片身份不完整或已失效。' };
   const action = workflow[key] as string;
-  if (!['approve', 'reject', 'accept', 'changes', 'answer', 'allow_session', 'allow_workspace', 'plan_approve', 'plan_revise', 'plan_cancel'].includes(action)) return { type: 'error', content: '无法识别任务操作。' };
+  if (!['approve', 'reject', 'accept', 'changes', 'answer', 'reissue', 'allow_session', 'allow_workspace', 'plan_approve', 'plan_revise', 'plan_cancel'].includes(action)) return { type: 'error', content: '无法识别任务操作。' };
   if (context.actionTag === 'overflow') return { type: 'error', content: '该菜单不支持此操作，请回原请求处理。' };
   try {
     const requestId = String(workflow.request_id ?? '');
@@ -20,7 +21,7 @@ export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorO
     if (!record?.cardId || record.cardId !== context.messageId) {
       return { type: 'error', content: '请回原请求卡片处理。' };
     }
-    let answer: { answer?: string; reason?: string; selected?: string[]; other?: string } = {};
+    let answer: { answer?: string; reason?: string; selected?: string[]; other?: string; group?: Array<{ selected: string[]; other: string }> } = {};
     if (action === 'reject') {
       // 「拒绝并说明」表单的输入在 form_value.reason；普通「拒绝」按钮没有 form_value。
       const formReason = (workflow.form_value as { reason?: unknown } | undefined)?.reason;
@@ -31,7 +32,14 @@ export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorO
       answer = { answer: typeof formAnswer === 'string' ? formAnswer : '' };
     }
     if (action === 'answer') {
-      if (workflow.multiple === true) {
+      if (workflow.group === true) {
+        // 一次问多题：第 i 题的选项在 a_i（单选是字符串，多选是数组），文字在 o_i；没填的由 respond 指出是第几题。
+        const form = (workflow.form_value ?? {}) as Record<string, unknown>;
+        answer = { group: Array.from({ length: relayAskMaxQuestions }, (_, index) => {
+          const raw = form[`a_${index}`], other = form[`o_${index}`];
+          return { selected: (Array.isArray(raw) ? raw : [raw]).filter((value): value is string => typeof value === 'string' && value !== ''), other: typeof other === 'string' ? other : '' };
+        }) };
+      } else if (workflow.multiple === true) {
         // 多选值由平台放在 form_value.answer（string[]）；容忍单值形态，过滤去重在 respond 内。
         const formValue = workflow.form_value as { answer?: unknown; other?: unknown } | undefined;
         const raw = formValue?.answer;
@@ -50,7 +58,7 @@ export const workflowAction: CallbackHandler = async (ctx, { workflow, operatorO
       }
     }
     const content = await ctx.workflows.respond({ appId: ctx.reconcileConfig.appId, chatId: context.chatId, deferClose: true,
-      actorId: operatorOpenId, requestId, action: action as 'answer' | 'approve' | 'reject' | 'accept' | 'changes' | 'allow_session' | 'allow_workspace' | 'plan_approve' | 'plan_revise' | 'plan_cancel',
+      actorId: operatorOpenId, requestId, action: action as 'answer' | 'reissue' | 'approve' | 'reject' | 'accept' | 'changes' | 'allow_session' | 'allow_workspace' | 'plan_approve' | 'plan_revise' | 'plan_cancel',
       cardId: context.messageId, generation: String(workflow.generation ?? ''), callback: true,
       ...answer });
     if (action === 'accept' || action === 'changes') await ctx.refreshResultFeedback(ctx.reconcileConfig, requestId).catch(error => ctx.log.warn({ error }, '验收已记录，卡片刷新失败'));

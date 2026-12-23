@@ -1296,7 +1296,7 @@ describe('performLarkCardReconcile 遵守群级呈现开关', () => {
     const result = h.service.send.mock.calls[0]![0] as LarkCardInput;
     expect(JSON.stringify(buildLarkCard(process))).toContain('原因见下条');
     const serialized = JSON.stringify(buildLarkCard(result));
-    expect(serialized).toContain('EACCES');
+    expect(serialized).toContain(chatType === 'p2p' ? 'EACCES' : '没有权限访问需要的文件或目录');
     if (chatType === 'p2p') {
       expect(process.elements).toEqual(expect.arrayContaining([expect.objectContaining({ content: diagnostic })]));
       expect(serialized).toContain(diagnostic);
@@ -1318,7 +1318,7 @@ describe('performLarkCardReconcile 遵守群级呈现开关', () => {
     expect(h.service.send).not.toHaveBeenCalled();
     const patch = h.service.update.mock.calls[0]?.[0] as LarkCardInput;
     expect(patch.elements).toEqual([
-      expect.objectContaining({ element_id: 'execution_alert_0', content: '执行所需的文件或目录权限不足（EACCES）。' }),
+      expect.objectContaining({ element_id: 'execution_alert_0', content: 'Agent 没有权限访问需要的文件或目录，这次没有做完。请联系管理员检查权限，然后重试。' }),
       expect.objectContaining({ element_id: 'trace_summary', content: '已检查配置' })
     ]);
     expect(JSON.stringify(buildLarkCard(patch))).not.toMatch(/\/synthetic\/|svc-owner/);

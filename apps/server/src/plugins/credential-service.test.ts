@@ -271,7 +271,7 @@ it('opens scheduled and bot-started turns only when allowed, never turns that fa
   const h = await harness({}, { policy: preset({ allowAutomated: true }) }); h.turnFor('unverified', false); h.turnFor('schedule', false); h.authorities.schedule!.automated = true;
   expect(await code(h.act('unverified', 'create', 'tbl_a'))).toBe('CREDENTIAL_REQUESTER_REQUIRED');
   expect((await h.act('schedule', 'create', 'tbl_a')).info).toMatchObject({ requester: '自动触发，没有请求人', actingAs: { openId: 'ou_owner' } });
-  expect(credentialUseSummary(await h.uses())).toContain('应 自动触发的任务 的要求，用 ou_owner 的身份');
+  expect(credentialUseSummary(await h.uses())).toContain('任务自动触发，用 ou_owner 的身份访问');
   h.saved.credentials!.api.owner.allowAutomated = false; expect(await code(h.act('schedule', 'create', 'tbl_a'))).toBe('CREDENTIAL_REQUESTER_REQUIRED');
 });
 

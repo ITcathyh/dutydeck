@@ -2,7 +2,14 @@ import type { LarkInteraction } from './types.js';
 import type { LarkCardElement } from '../cards/renderer-errors.js';
 import { renderQuestionMarkdown } from '../cards/ask-markdown.js';
 import { permissionRejectReasonMaxLength, permissionRejectReasonHint, freeTextInputMaxLength } from '@dutydeck/shared';
-import type { RelayAskChoice } from '@dutydeck/relay';
+import type { RelayAskChoice, RelayAskQuestion } from '@dutydeck/relay';
+
+const recommendedSuffix = /\s*(?:（\s*推荐\s*）|\(\s*推荐\s*\)|[（(]\s*recommended\s*[)）])\s*$/iu;
+/** 选项名去掉 Agent 写在末尾的「（推荐）」「(Recommended)」；去掉后什么都不剩时保留原文。 */
+export const askChoiceName = (label: string) => label.replace(recommendedSuffix, '').trim() || label;
+export const isRecommendedChoice = (label: string) => askChoiceName(label) !== label && recommendedSuffix.test(label);
+/** 卡上显示的选项名；提交给 Agent 的值仍是原文。 */
+export const askChoiceText = (label: string) => isRecommendedChoice(label) ? `${askChoiceName(label)} · 推荐` : label;
 
 /**
  * 询问（ask）问题正文保留 Markdown 网页链接，改用 markdown 元素；
@@ -55,7 +62,7 @@ export const otherAnswerForm = (record: LarkInteraction): LarkCardElement => ({
 });
 
 export const askChoiceLabels = (choices: RelayAskChoice[]) => choices.map((choice, index) =>
-  `${index + 1}. ${choice.label}${choice.description ? `\n   ${choice.description}` : ''}`);
+  `${index + 1}. ${askChoiceText(choice.label)}${choice.description ? `\n   ${choice.description}` : ''}`);
 
 export const askFullText = (question: string, labels: string[]) => [question, ...(labels.length ? ['可选项：', ...labels] : [])].join('\n\n');
 export const askFullTextNotice = '以下是节选；完整问题和全部选项已提供为本话题的全文附件，请阅读后回答。';
@@ -63,8 +70,8 @@ export const askFullTextNotice = '以下是节选；完整问题和全部选项�
 export const singleChoiceElements = (record: LarkInteraction, choices: RelayAskChoice[]): LarkCardElement[] =>
   choices.flatMap((choice, index): LarkCardElement[] => [
     {
-      tag: 'button', element_id: `workflow_answer_choice_${index}`, type: record.adhdMode === true && choices.length === 1 ? 'primary' : 'default',
-      text: { tag: 'plain_text', content: choice.label },
+      tag: 'button', element_id: `workflow_answer_choice_${index}`, type: record.adhdMode === true && choices.length === 1 || isRecommendedChoice(choice.label) ? 'primary' : 'default',
+      text: { tag: 'plain_text', content: askChoiceText(choice.label) },
       behaviors: [{ type: 'callback', value: {
         dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot,
         answer: choice.value ?? choice.label
@@ -85,13 +92,37 @@ export const multipleChoiceForm = (record: LarkInteraction, choices: RelayAskCho
     { tag: 'multi_select_static', element_id: 'workflow_answer_select', name: 'answer', behaviors: [],
       placeholder: { tag: 'plain_text', content: '选择一个或多个选项' },
       options: choices.map(choice => ({
-        text: { tag: 'plain_text', content: choice.label }, value: choice.value ?? choice.label,
+        text: { tag: 'plain_text', content: askChoiceText(choice.label) }, value: choice.value ?? choice.label,
         ...(choice.description ? { description: { tag: 'plain_text', content: choice.description } } : {})
       })) },
     ...(withOther ? [otherAnswerInput] : []),
     { tag: 'button', element_id: 'workflow_answer_submit', type: 'primary',
       text: { tag: 'plain_text', content: '提交选择' }, form_action_type: 'submit',
       behaviors: [{ type: 'callback', value: { dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot, multiple: true } }] }
+  ]
+});
+
+/**
+ * 一次问多题：一张表单列出全部题目，填完一次提交。第 i 题的选项在 form_value.a_i，「其他」文字在 form_value.o_i。
+ * 单选下拉在手机上不显示选项说明，有说明时另列在题目下面。
+ */
+export const groupAnswerForm = (record: LarkInteraction, questions: RelayAskQuestion[], withOther: boolean): LarkCardElement => ({
+  tag: 'form', element_id: 'workflow_group_form', name: `workflow_ask_${record.id}`,
+  direction: 'vertical', vertical_spacing: '8px', margin: '0px',
+  elements: [
+    ...questions.flatMap((item, index): LarkCardElement[] => [
+      questionElement('ask', `**${index + 1}.** ${item.question}`),
+      ...(!item.multiple && item.choices.some(choice => choice.description) ? [{ tag: 'div', text: { tag: 'plain_text',
+        content: item.choices.map(choice => `${askChoiceText(choice.label)}${choice.description ? `：${choice.description}` : ''}`).join('\n') } }] : []),
+      { tag: item.multiple ? 'multi_select_static' : 'select_static', element_id: `workflow_group_select_${index}`, name: `a_${index}`, behaviors: [],
+        placeholder: { tag: 'plain_text', content: item.multiple ? '选择一个或多个选项' : '选择一项' },
+        options: item.choices.map(choice => ({ text: { tag: 'plain_text', content: askChoiceText(choice.label) }, value: choice.value ?? choice.label,
+          ...(item.multiple && choice.description ? { description: { tag: 'plain_text', content: choice.description } } : {}) })) },
+      ...(withOther ? [{ ...otherAnswerInput, element_id: `workflow_group_other_${index}`, name: `o_${index}` }] : [])
+    ]),
+    { tag: 'button', element_id: 'workflow_group_submit', type: 'primary',
+      text: { tag: 'plain_text', content: '提交全部回答' }, form_action_type: 'submit',
+      behaviors: [{ type: 'callback', value: { dutydeck_workflow: 'answer', request_id: record.id, generation: record.boot, group: true } }] }
   ]
 });
 

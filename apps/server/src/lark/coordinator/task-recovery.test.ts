@@ -94,6 +94,21 @@ describe('durable task recovery notices', () => {
     } finally { repos.close(); }
   });
 
+  it('leaves a result-unknown turn to its actionable card, but still notifies when that card is impossible', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const service = { reply: vi.fn(async () => ({ messageId: 'om_notice' })), send: vi.fn(), update: vi.fn() } as any;
+      const input = (actionable: boolean) => ({ runtime: { ...recoveryRuntime(), inspectUnknownTask: vi.fn(async () => ({ actionable, target: 'attempt:1' })) } as any,
+        status: 'running', leaveUnknownToCard: true, service, store: repos.config, log: { warn: vi.fn() }, appId: 'app', sessionId: 'session', taskId: 'task',
+        target: { chatId: 'chat', replyMessageId: 'om_original' } });
+      expect(await notifyLarkTaskRecovery(input(true))).toEqual({ leftToCard: true });
+      expect(service.reply).not.toHaveBeenCalled();
+      expect(await repos.config.list('lark.recovery.')).toHaveLength(0);
+      expect(await notifyLarkTaskRecovery(input(false))).toEqual({ messageId: 'om_notice' });
+      expect(service.reply).toHaveBeenCalledOnce();
+    } finally { repos.close(); }
+  });
+
   it('does not mark an invalid provider receipt as delivered, or fall back to another destination', async () => {
     const repos = createRepositories(':memory:');
     try {
@@ -256,7 +271,7 @@ describe('durable task recovery notices', () => {
     expect(plain.relaunch).toBe(false);
     expect(plain.markdown).not.toContain('在新会话中');
     expect(plain.markdown).not.toContain('Web');
-    expect(plain.markdown).toContain('原任务已保留，管理员可以用 `dutydeck recovery` 命令核对。');
+    expect(plain.markdown).toContain('原任务已保留，可以请管理员核对。');
     runtime.getTaskRecovery.mockResolvedValue({ status: 'reconcile_required', blockers: [{ code: 'DRIVER_RESOURCE_UNSAFE' }] });
     const review = await describeLarkTaskRecovery(runtime, 'session', 'task', 'reconcile_required', undefined, { relaunch: true });
     expect(review).toMatchObject({ blocked: true, label: '需要核对', relaunch: true });

@@ -1,20 +1,20 @@
-import { relayMessageMaxLength, RelayError, type RelayAskChoice, type RelayEventPublisher } from './types.js';
+import { relayMessageMaxLength, RelayError, type RelayAskChoice, type RelayAskQuestion, type RelayEventPublisher } from './types.js';
 import { RelayAskBroker, type RelayAskContext, type RelayAskOutcome } from './ask-broker.js';
 import { RelayCapabilityRegistry, relayBearerToken } from './capability.js';
 
 export { relayMessageMaxLength };
 
 export interface RelaySendInput { text?: string }
-export interface RelayAskInput { requestId?: string; question?: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean }
+export interface RelayAskInput { requestId?: string; question?: string; questionBody?: string; diff?: string; supersedes?: string; timeoutMs?: number; choices?: RelayAskChoice[]; multiple?: boolean; questions?: RelayAskQuestion[] }
 export interface RelayAnswerInput { answer?: string; handledBy?: string }
 
 function requireAskInput(input: unknown): asserts input is RelayAskInput {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RelayError('RELAY_INVALID_ASK', '提问请求必须是对象。', 400);
   }
-  const fields = ['requestId', 'question', 'questionBody', 'diff', 'supersedes', 'timeoutMs', 'choices', 'multiple'];
+  const fields = ['requestId', 'question', 'questionBody', 'diff', 'supersedes', 'timeoutMs', 'choices', 'multiple', 'questions'];
   if (Object.keys(input).some(key => !fields.includes(key))) {
-    throw new RelayError('RELAY_INVALID_ASK', '提问请求仅支持 requestId、question、questionBody、diff、supersedes、timeoutMs、choices、multiple。', 400);
+    throw new RelayError('RELAY_INVALID_ASK', '提问请求仅支持 requestId、question、questionBody、diff、supersedes、timeoutMs、choices、multiple、questions。', 400);
   }
   const record = input as Record<string, unknown>;
   if (record.question !== undefined && typeof record.question !== 'string') {
@@ -70,7 +70,8 @@ export class RelayService {
       ...(input.questionBody === undefined ? {} : { questionBody: requireText(input.questionBody, 'RELAY_QUESTION_REQUIRED', '问题正文') }),
       // 不能用 truthy：choices:null 必须进 broker 的校验抛 400，而不是被静默当成普通提问登记。
       ...(input.choices !== undefined ? { choices: input.choices } : {}),
-      ...(input.multiple === true ? { multiple: true } : {})
+      ...(input.multiple === true ? { multiple: true } : {}),
+      ...(input.questions !== undefined ? { questions: input.questions } : {})
     }, context);
   }
 

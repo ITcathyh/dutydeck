@@ -84,7 +84,7 @@ describe('Agent text cannot forge Lark card tags', () => {
     const approval = event('permission_request', { title: '允许检查用户请求的文件？', status: 'pending' });
     const answer = event('text', { role: 'assistant', text: `用户请求的文件是 ${path}` });
     const group = renderLarkResultElements([approval, failure, answer], { state: 'completed', chatType: 'group' });
-    expect(group.find(el => el.element_id === 'execution_alert_0')?.content).toContain('EACCES');
+    expect(group.find(el => el.element_id === 'execution_alert_0')?.content).toContain('没有权限访问需要的文件或目录');
     expect(group.find(el => el.element_id === 'execution_alert_0')?.content).not.toContain('svc-owner');
     expect(group.find(el => el.element_id === 'final_output')?.content).toContain(path);
     expect(group.some(el => String(el.content).includes('允许检查用户请求的文件'))).toBe(true);
@@ -101,7 +101,7 @@ describe('Agent text cannot forge Lark card tags', () => {
     '上下文读取超时或失败，Agent 尚未执行。请稍后重新发送请求。'
   ])('shows a complete pre-dispatch notice and hides appended diagnostics (%s)', notice => {
     const diagnostic = `${notice} open /synthetic/svc-owner/project/config`;
-    const fallback = 'Agent 执行未完全成功，请在有权访问的 Dutydeck Web 查看诊断。';
+    const fallback = '这次没有做完，可能已经做了一部分。可以重试，也可以先问它做到了哪一步。还是不行，请联系管理员。';
     const result = (message: string) => renderLarkResultElements([event('error', { message })], { state: 'failed', chatType: 'group' });
     const cached = (content: string) => larkGroupCachedErrorAlerts([{ tag: 'markdown', element_id: 'execution_alert_0', content }])?.[0]?.content;
     expect(result(notice)[0]?.content).toBe(notice);

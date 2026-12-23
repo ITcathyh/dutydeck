@@ -32,7 +32,7 @@ const event = (messageId: string, text = '把发布会事项记到待办 A', act
   senderType: 'user', messageType: 'text', content: JSON.stringify({ text: `@_user_1 ${text}` }),
   mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot', mentionedType: 'bot' }]
 });
-async function harness(options: { deliveryFailures?: number; threaded?: boolean; chatType?: string; continuation?: 'ask' | 'permission'; native?: boolean; legacy?: boolean; beforeMarkerCrash?: boolean; question?: string } = {}) {
+async function harness(options: { deliveryFailures?: number; threaded?: boolean; chatType?: string; continuation?: 'ask' | 'permission'; native?: boolean; legacy?: boolean; beforeMarkerCrash?: boolean; question?: string; questions?: Array<{ question: string; choices: Array<{ label: string; value?: string }>; multiple?: boolean }> } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-durable-confirmation-'));
   let repos = createRepositories(join(cwd, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
   const sends: string[] = [];
@@ -116,7 +116,7 @@ async function harness(options: { deliveryFailures?: number; threaded?: boolean;
     result = { status: 'deferred', askId: /^deferred:([^ ]+)/.exec(output.stopReason)![1]! };
   } else {
     const response = await app?.inject({ method: 'POST', url: '/api/relay/sessions/self/ask', headers,
-      payload: { question: options.question ?? '确认写入 A？', choices: [{ label: '确认写入', value: 'write' }, { label: '取消', value: 'cancel' }] } });
+      payload: options.questions ? { question: '两个问题', questions: options.questions } : { question: options.question ?? '确认写入 A？', choices: [{ label: '确认写入', value: 'write' }, { label: '取消', value: 'cancel' }] } });
     if (options.beforeMarkerCrash) {
       expect(response!.statusCode).toBe(500);
       const registered = (await interactions()).find(item => item.durable)!;
@@ -489,7 +489,8 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     expect(closes()).toHaveLength(1);
     expect(closes()[0]).toMatchObject({ statusLabel: '已过期', readOnly: true, elements: [
       { tag: 'markdown', content: '确认写入 A？' },
-      { tag: 'markdown', content: expect.stringContaining('在原对话 @机器人发一条新消息') }
+      { tag: 'markdown', content: expect.stringContaining('在原对话 @机器人发一条新消息') },
+      { tag: 'button', text: { content: '重新发起' } }
     ] });
     await h.coordinator.reconcile(h.config);
     expect(closes()).toHaveLength(1);
@@ -555,12 +556,98 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
   it('rejects a click that arrives after the deadline but before reconcile', async () => {
     const h = await harness();
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(h.record.expiresAt!) + 1);
-    const guidance = expect.objectContaining({ type: 'error', content: expect.stringContaining('已过期。此卡没有触发续跑。') });
+    const guidance = expect.objectContaining({ type: 'error', content: expect.stringContaining('已过期，没有执行。') });
     expect(await h.click()).toEqual(guidance);
     expect((await h.interactions())[0]).toMatchObject({ state: 'expired', timedOutAt: expect.any(String) });
     expect(await h.click()).toEqual(guidance);
     expect(await h.repos.config.list!(`lark.inbox.${h.config.appId}.confirmation_`)).toEqual([]);
     expect(h.sends).toHaveLength(1);
+  });
+  it('一次确认几件事：一张卡列出全部题目，选完一起提交后另起一轮，每题的选择都交给 Agent', async () => {
+    const h = await harness({ questions: [{ question: '写入 A？', choices: [{ label: '写入（推荐）', value: 'write' }, { label: '取消' }] }, { question: '写完通知谁？', choices: [{ label: '开发' }, { label: '测试' }], multiple: true }] });
+    const card = h.service.reply.mock.calls.map(([input]) => input).find(input => input.taskId === h.record.id)!;
+    const form = card.elements.find((element: any) => element.tag === 'form');
+    expect(JSON.stringify(form)).toContain('写入 · 推荐');
+    expect(form.elements.some((element: any) => element.tag === 'input')).toBe(false);
+    const value = form.elements.find((element: any) => element.tag === 'button').behaviors[0].value;
+    const submit = (form_value: Record<string, unknown>) => h.coordinator.handleAction({ ...value, form_value }, 'ou_alice', { messageId: h.record.cardId!, chatId: 'oc_group' });
+    expect(await submit({ a_1: ['开发'] })).toMatchObject({ type: 'error', content: '第 1 题还没有回答，请填完再提交。' });
+    expect((await h.interactions())[0]!.state).toBe('pending');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 5 });
+    expect(await submit({ a_0: 'write', a_1: ['开发', '测试'] })).toMatchObject({ type: 'success' });
+    await h.waitConfirmed();
+    await vi.waitFor(() => expect(h.sends).toHaveLength(2));
+    expect(h.sends[1]).toContain('1. 写入 A？\n回答：write');
+    expect(h.sends[1]).toContain('2. 写完通知谁？\n回答：开发、测试');
+    const closed = h.service.update.mock.calls.map(([input]) => input).filter(input => input.taskId === h.record.id).at(-1);
+    expect(displayedText(buildLarkCard(closed).body)).toContain('回答：开发、测试');
+    expect(displayedText(buildLarkCard(closed).body)).toMatch(/回答：写入\n/);
+  });
+
+  describe('过期的确认卡重新发起', () => {
+    const expired = async () => {
+      const h = await harness();
+      const at = Date.parse(h.record.expiresAt!) + 1;
+      vi.spyOn(Date, 'now').mockImplementation(() => at);
+      await h.coordinator.reconcile(h.config);
+      const reissue = (actor = 'ou_alice', record = h.record) => {
+        if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 5 });
+        return h.coordinator.handleAction({ dutydeck_workflow: 'reissue', request_id: record.id, generation: record.boot }, actor, { messageId: record.cardId!, chatId: 'oc_group' });
+      };
+      const fresh = async () => (await h.interactions()).find(item => item.id !== h.record.id);
+      const lastCard = () => h.service.update.mock.calls.map(([input]) => input).filter(input => input.taskId === h.record.id).at(-1);
+      return { h, reissue, fresh, lastCard };
+    };
+
+    it('保留原问题和一个按钮；点击只出一张同样内容的新卡，不执行；在新卡上选了才执行', async () => {
+      const { h, reissue, fresh, lastCard } = await expired();
+      const old = displayedText(buildLarkCard(lastCard()).body);
+      expect(old).toContain('确认写入 A？');
+      expect(old).toContain('重新发起');
+      const toasts = await Promise.all([reissue(), reissue()]);
+      expect(toasts.every(toast => (toast as { type: string }).type === 'success')).toBe(true);
+      await vi.waitFor(async () => expect((await fresh())?.cardId).toBeTruthy());
+      const next = (await fresh())!;
+      expect(await h.interactions()).toHaveLength(2);
+      expect(next).toMatchObject({ state: 'pending', question: h.record.question, durable: { choices: h.record.durable!.choices, snapshot: h.record.durable!.snapshot } });
+      expect(next.durable).not.toHaveProperty('answer');
+      expect(Date.parse(next.expiresAt!) - Date.now()).toBe(24 * 60 * 60_000);
+      expect(h.sends).toHaveLength(1);
+      expect(await h.dashboardTask()).toMatchObject({ status: 'awaiting_answer' });
+      expect(await h.webTask()).toMatchObject({ deferredQuestionStatus: 'awaiting_answer' });
+      await h.elapseCloseDelay();
+      await vi.waitFor(() => expect(displayedText(buildLarkCard(lastCard()).body)).toContain('已经重新发起'));
+      expect(JSON.stringify(lastCard())).not.toContain('workflow_reissue');
+      expect(await reissue()).toMatchObject({ content: expect.stringContaining('已经重新发起过') });
+      await h.restart();
+      expect(await reissue()).toMatchObject({ content: expect.stringContaining('已经重新发起过') });
+      expect(await h.interactions()).toHaveLength(2);
+
+      expect(await h.coordinator.handleAction({ dutydeck_workflow: 'answer', request_id: next.id, generation: next.boot, answer: 'write' }, 'ou_alice',
+        { messageId: next.cardId!, chatId: 'oc_group' })).toMatchObject({ type: 'success' });
+      await vi.waitFor(() => expect(h.sends).toHaveLength(2));
+      expect(h.sends[1]).toContain('确认写入（write）');
+    });
+
+    it('没有权限的人点不了，按钮留着；发起人已经退群时也不能重新发起', async () => {
+      const { h, reissue, fresh } = await expired();
+      expect(await reissue('ou_bob')).toMatchObject({ type: 'error', content: expect.stringContaining('无权') });
+      expect(await fresh()).toBeUndefined();
+      h.service.listChatMembers.mockResolvedValue({ items: [{ memberId: 'ou_bob' }, { memberId: 'ou_eve' }], hasMore: false });
+      expect(await reissue()).toMatchObject({ type: 'error' });
+      expect(await fresh()).toBeUndefined();
+      expect((await h.interactions())[0]!.reissuedAs).toBeUndefined();
+    });
+
+    it('升级前已经过期的旧卡没有按钮，也不接受重新发起', async () => {
+      const { h, reissue, fresh } = await expired();
+      const key = `lark.interaction.${h.config.appId}.${h.record.id}`;
+      const legacy = JSON.parse((await h.repos.config.get(key))!) as LarkInteraction;
+      delete legacy.reissuable;
+      await h.repos.config.set(key, JSON.stringify(legacy));
+      expect(await reissue()).toMatchObject({ type: 'error' });
+      expect(await fresh()).toBeUndefined();
+    });
   });
   it.each(['pending', 'ended'] as const)('settles a %s legacy confirmation without expiresAt on the first pass after restart, from local state', async state => {
     const h = await harness();
@@ -578,7 +665,8 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     const closes = h.service.update.mock.calls.map(([input]) => input).filter(input => input.taskId === h.record.id);
     if (state === 'pending') {
       expect(record).toMatchObject({ state: 'expired', timedOutAt: expect.any(String), cardClosedAt: expect.any(String) });
-      expect(closes.map(input => input.elements.at(-1).content)).toEqual([expect.stringContaining('已过期。此卡没有触发续跑。')]);
+      expect(closes.map(input => input.elements.at(-2).content)).toEqual([expect.stringContaining('已过期，没有执行。')]);
+      expect(closes[0].elements.at(-1)).toMatchObject({ tag: 'button', text: { content: '重新发起' } });
     } else {
       expect(record).toMatchObject({ state: 'expired', closeMessage: '已结束，未执行' });
       expect(record.timedOutAt).toBeUndefined();

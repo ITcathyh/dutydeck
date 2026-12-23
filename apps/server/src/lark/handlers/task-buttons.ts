@@ -1,6 +1,7 @@
 import { clearTaskReportSafely, deferredConfirmationId, errorMessage } from '@dutydeck/shared';
 import { saveLarkConfig } from '../../bots/config.js';
 import { isLarkCardActionAvailable } from '../../bots/card/card-actions.js';
+import { larkRetryFailed } from '../cards/alerts.js';
 import type { TaskButtonHandler } from './button-context.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 
@@ -199,7 +200,7 @@ const retry: TaskButtonHandler = async (ctx, input) => {
     // 过程更新或结果发送把旧消息 ID 写进新一轮。
     task.group.tail = task.group.tail.then(() => ctx.runTurn(task)).catch(error => {
       ctx.log.error({ error, chatId: task.event.chatId, messageId: task.event.messageId }, '重试飞书任务失败');
-      ctx.pushTaskError(task, task.event.chatType === 'group' ? '重试任务失败，请在有权访问的 Dutydeck Web 中查看诊断。' : `重试任务失败：${errorMessage(error)}`);
+      ctx.pushTaskError(task, task.event.chatType === 'group' ? larkRetryFailed : `重试任务失败：${errorMessage(error)}`);
       task.state = 'failed';
       task.requestUpdate?.('failed', false).catch(() => undefined);
     });

@@ -16,6 +16,8 @@ export function taskWaiting(permissions: PermissionRequestData[], asks: RelayAsk
       detail: permissionDetails(p.operation),
       options: [...(canApproveOperation(p.operation) ? [{ id: 'allow', label: '允许', kind: 'allow' }] : []), { id: 'deny', label: '拒绝', kind: 'deny' }], free_text: false })),
     ...asks.filter(a => a.status === 'pending').map(a => ({ id: a.id, kind: 'question', prompt: a.question.slice(0, 500),
+      // 一次问多题：没有逐题的选项，全文放在 detail，用一段话一起回答。
+      ...(a.questions ? { detail: a.question } : {}),
       ...(a.diff ? { options: [], free_text: false, detail: '请在飞书原提问卡查看改动后作答。' } : {
         options: (a.choices ?? []).map(c => ({ id: c.value ?? c.label, label: c.label, kind: 'answer', ...(c.description ? { description: c.description } : {}) })), free_text: true }) }))
   ];

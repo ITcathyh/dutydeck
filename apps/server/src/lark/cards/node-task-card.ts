@@ -12,6 +12,7 @@ import type { LarkCardInput, LarkCardState } from '../api/types.js';
 import { safeLarkWebUrl } from '../../bots/card/card-actions.js';
 import { renderQuestionMarkdown } from './ask-markdown.js';
 import { larkCardResultMarkdown } from './layout.js';
+import { askChoiceText } from '../workflow/ask-cards.js';
 import { agentMarkdownBody } from './trace-redact.js';
 
 type Element = Record<string, any>;
@@ -84,7 +85,7 @@ function waitElements(task: NodeChatTask, view: NodeChatView): Element[] {
     : wait.multiple ? `这个问题可以选多项，${link}` : wait.choices.length > maxChoices ? `选项较多，${link}` : undefined;
   return [markdownElement('node_wait', `**在等你回答**\n${renderQuestionMarkdown(takeCodePoints(question, maxQuestion))}${long ? '…' : ''}`),
     ...(reason ? [markdownElement('node_wait_reason', grey(reason))]
-      : wait.choices.map((choice, index) => button(`node_choice_${index}`, safeLabel(shownText(choice.label, task), 200), value(task, 'answer', { wait_id: wait.id, choice: String(index) })))), ...more];
+      : wait.choices.map((choice, index) => button(`node_choice_${index}`, safeLabel(shownText(askChoiceText(choice.label), task), 200), value(task, 'answer', { wait_id: wait.id, choice: String(index) })))), ...more];
 }
 
 function permissionElements(task: NodeChatTask, wait: Extract<NodeWait, { kind: 'permission' }>, allowed: boolean): Element[] {

@@ -10,8 +10,13 @@ import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import type { LarkUrgentManager } from '../workflow/urgent.js';
 import type { LarkQueries, LarkRecovery } from '../listener/runtime.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
+import { escapeCardInline } from '../../bots/card/card-elements.js';
+import { larkCommandEcho } from '../commands/commands.js';
 
 type RecoveryQueries = Pick<LarkQueries, 'getTask' | 'getTasks' | 'getTurnStall' | 'isQueueHeld'> & Pick<LarkRecovery, 'getTaskRecovery' | 'getTaskManualRetry'>;
+
+/** 挡住排队消息的那一条：标题，和处理它的卡片链接。 */
+export type LarkBlockingTurn = { title: string; url?: string };
 
 const explanations: Record<string, string> = {
   DRIVER_RESOURCE_UNSAFE: '上一轮的 Agent 还没确认停下',
@@ -56,7 +61,7 @@ export const larkAgentUnavailableText = (botName: string, unavailable: { reason:
 
 /** 恢复说明的收尾：原任务留在哪、谁去核对。卡上有 Web 详情入口时才指向 Web。 */
 export const larkRecoveryRetainedNote = (webBaseUrl?: string) =>
-  webBaseUrl ? '原任务已保留，可在 Web 详情里核对。' : '原任务已保留，管理员可以用 `dutydeck recovery` 命令核对。';
+  webBaseUrl ? '原任务已保留，可在 Web 详情里核对。' : '原任务已保留，可以请管理员核对。';
 
 /** 执行卡上的「可能卡住」注记，分钟数随心跳更新。 */
 export const larkStallNote = (stall: { silentMs: number; queued: number; cpu: 'inactive' | 'unknown' }) =>
@@ -71,10 +76,12 @@ export const larkStallNote = (stall: { silentMs: number; queued: number; cpu: 'i
  * options.webBaseUrl 同理：只有卡上带详情链接时才传，否则正文不指向 Web。
  * options.interrupted：服务重启切断、停下等人选的一轮（见 coordinator.redispatchInterruptedTurn），显示为「结果未知」；
  * buttons 是卡上有没有「重新执行」「放弃」；noticeBelow 是按钮改在下方的结果未知提醒卡上，正文指向它。
+ * options.blockingTurn 按 runtime 任务找出挡在前面、结果未知的那一条，正文写明在等它并链接到它的卡片。
  * 排在一轮可能卡住的任务后面（stalled）只是提示：不算受阻、不发恢复提醒，但同样给转到新会话的按钮——它从未执行，换过去不会重复任何操作。
  */
 export async function describeLarkTaskRecovery(runtime: RecoveryQueries, sessionId: string, taskId: string, status: string, queuedAhead?: number,
-  options: { relaunch?: boolean; webBaseUrl?: string; interrupted?: LarkHeldCause & { buttons?: boolean; noticeBelow?: boolean }; continueInPlace?: boolean } = {}) {
+  options: { relaunch?: boolean; webBaseUrl?: string; interrupted?: LarkHeldCause & { buttons?: boolean; noticeBelow?: boolean }; continueInPlace?: boolean;
+    blockingTurn?: (taskId: string) => Promise<LarkBlockingTurn | undefined> } = {}) {
   const recovery = await runtime.getTaskRecovery?.(sessionId, taskId);
   status = recovery?.status ?? status;
   // 已开始或结束的任务不再用排队门禁解释；底层资源仍由 runtime 负责核对。
@@ -117,9 +124,13 @@ export async function describeLarkTaskRecovery(runtime: RecoveryQueries, session
     : `可以点「${larkRelaunchLabels.rerun_in_new_session}」在新会话里重新执行原请求。原执行结果未确认，重新执行可能把已经做过的操作再做一次。`;
   // 升级排空期间新消息照常入队、暂不开始：写明会自动执行，免得成员以为卡住了反复重发。
   const held = status === 'queued' && runtime.isQueueHeld?.() === true;
-  const workspaceHint = workspaceBlocked ? '换新会话也不能绕过这个等待。先等待占用任务结束；若其结果未知或停止未确认，请从原任务卡的详情或由管理员使用 `dutydeck recovery` 核对，确认后此请求会继续排队执行。' : '';
+  const workspaceHint = workspaceBlocked ? '换新会话也不能绕过这个等待。先等待占用任务结束；如果不确定它有没有做完，请从原任务卡的详情核对，或者请管理员核对，确认后此请求会继续排队执行。' : '';
+  const waitingFor = status === 'queued' && previousUnknown && recovery?.activeTaskId
+    ? await options.blockingTurn?.(recovery.activeTaskId).catch(() => undefined) : undefined;
+  if (waitingFor) reasons.splice(reasons.indexOf(explanations.PREVIOUS_RESULT_UNKNOWN!), 1, `正在等「${escapeCardInline(larkCommandEcho(waitingFor.title, 60))}」这一条，它还不确定是否做完`);
+  const waitingHint = waitingFor ? `请先${waitingFor.url ? `到[它的卡片](${waitingFor.url})上` : ''}选择怎么处理那一条，选好后这条会接着执行。` : '';
   const detail = blocked
-    ? `${reasons.join('；') || '这一轮还不确定是否做完'}，为避免重复执行，不会自动开始。${workspaceHint}${relaunchHint}${continueHint}${larkRecoveryRetainedNote(options.webBaseUrl)}`
+    ? `${reasons.join('；') || '这一轮还不确定是否做完'}，为避免重复执行，不会自动开始。${waitingHint}${workspaceHint}${relaunchHint}${continueHint}${larkRecoveryRetainedNote(options.webBaseUrl)}`
     : stalled ? `前面正在执行的那一轮长时间没有新的输出${stall.cpu === 'inactive' ? '，进程也没有在占用 CPU' : ''}，可能卡住了；Dutydeck 不会自动中断它。${relaunchHint}也可以在正在执行的那张卡上点「中断」。`
     : resolvedUnknown ? '这一轮已按不确定是否做完处理，不会自动重做；可以直接发新消息继续。'
     : held ? '服务正在升级，完成后会自动执行，无需重发。'
@@ -136,11 +147,14 @@ export const larkRecoveryWithheldText = (taskName: string, label: string) => `�
 
 /** One durable exception notice per accepted task/turn, updated independently of business-final delivery. */
 export async function notifyLarkTaskRecovery(input: {
-  runtime: RecoveryQueries; status: string;
+  runtime: RecoveryQueries & Pick<LarkRecovery, 'inspectUnknownTask'>; status: string;
   service: LarkCardService; store?: ConfigRepository; log: { warn: (...args: any[]) => void };
   appId: string; sessionId: string; taskId: string; turn?: number; target: DeliveryTarget;
   /** 只收敛已有提醒，不为可正常更新的过程卡另发消息。 */
   create?: boolean;
+  /** 此刻已是结果未知、能发带按钮的「结果未知」卡：不新建这条提醒，返回 leftToCard 由对账去发那张卡。 */
+  leaveUnknownToCard?: boolean;
+  blockingTurn?: (taskId: string) => Promise<LarkBlockingTurn | undefined>;
   interrupted?: LarkHeldCause;
   beforeSend?: LarkWriteGuard;
   /** 群此刻是不许响应的外部群：不发；还没送达过的由 notifyWithheld 私信发起人，暂时发不出去时抛错。已送达的只在不再受阻时收敛。 */
@@ -162,11 +176,13 @@ export async function notifyLarkTaskRecovery(input: {
     const currentRecovery = async () => {
       const task = await readLarkRuntimeTask(input.runtime, input.sessionId, input.taskId);
       return describeLarkTaskRecovery(input.runtime, input.sessionId, input.taskId, task?.status ?? input.status, undefined,
-        input.interrupted ? { interrupted: input.interrupted } : {});
+        { ...(input.interrupted ? { interrupted: input.interrupted } : {}), ...(input.blockingTurn ? { blockingTurn: input.blockingTurn } : {}) });
     };
     const recovery = await currentRecovery();
     let created = false;
     if (!saved && !recovery.blocked) return;
+    if (!saved && input.leaveUnknownToCard && recovery.status === 'reconcile_required'
+      && (await input.runtime.inspectUnknownTask?.(input.sessionId, input.taskId))?.actionable) return { leftToCard: true as const };
     if (await input.externalDenied?.()) {
       const delivered = Boolean(await store.get(`lark.delivery.${key}.summary`));
       if (recovery.blocked && !delivered) await input.notifyWithheld?.(key, recovery.label);

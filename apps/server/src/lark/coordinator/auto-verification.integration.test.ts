@@ -341,7 +341,10 @@ describe('没配验证命令时推断候选命令', () => {
     const h = await harness({
       files: { 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) },
       // Agent 在工作区里改了 package.json：推断只读基准，不受它影响。
-      edit: repo => writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'true', typecheck: 'true' } }))
+      edit: (repo, round) => {
+        writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'true', typecheck: 'true' } }));
+        if (round >= 2) writeFileSync(join(repo, 'second.txt'), 'second round\n');
+      }
     });
     await h.coordinator.handle(event('om_1'), h.config);
     const first = await h.verificationLine('om_1');
@@ -358,6 +361,11 @@ describe('没配验证命令时推断候选命令', () => {
     await h.resultCard('om_2');
     expect(await h.verificationLine('om_2')).toContain('未配置验证命令');
     expect(callbackValues(buildLarkCard((await h.resultCard('om_2')).card)).map(value => value.action)).not.toContain('use_verification_command');
+
+    // 第三轮没改代码：不提验证。重绘第二轮的卡，如实的那一行还在。
+    await h.coordinator.handle(event('om_3', '解释一下'), h.config);
+    await h.resultCard('om_3');
+    expect((await h.persisted('om_3')).final_elements!.some(item => item.element_id === LARK_VERIFICATION_ELEMENT_ID)).toBe(false);
 
     const saved = (await h.resultCard('om_1')).saved;
     const response = await h.coordinator.handleAction(use, 'ou_alice', { messageId: saved.final_message_id, chatId: saved.chat_id });

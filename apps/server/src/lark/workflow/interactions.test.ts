@@ -1605,7 +1605,7 @@ describe('过期审批跟随权威恢复状态', () => {
       await persistInteraction(repositories.config, record);
       const workflow = new LarkWorkflowInteractions(repositories.config, runtime, service, undefined, async () => true);
       await workflow.initialize('app_one');
-      expect(JSON.stringify(vi.mocked(service.update).mock.calls)).toContain('原任务已保留，管理员可以用 `dutydeck recovery` 命令核对');
+      expect(JSON.stringify(vi.mocked(service.update).mock.calls)).toContain('原任务已保留，可以请管理员核对');
       expect(JSON.stringify(vi.mocked(service.update).mock.calls)).not.toContain('重新提问');
       // 审批卡上没有转到新会话的按钮，正文也不提。
       expect(JSON.stringify(vi.mocked(service.update).mock.calls)).not.toContain('在新会话中');

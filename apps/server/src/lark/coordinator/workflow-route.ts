@@ -273,7 +273,7 @@ export class LarkWorkflowRoutes {
     const entries: LarkTaskDashboardEntry[] = [];
     const sessions = new Map<string, { session: Session; url: string }>();
     const interactions = await this.parts.core.workflows.list(config.appId);
-    const deferred = new Map(interactions.filter(item => item.kind === 'ask' && item.durable).map(item => [item.taskId, item]));
+    const deferred = new Map(interactions.filter(item => item.kind === 'ask' && item.durable && !item.reissuedAs).map(item => [item.taskId, item]));
     let continuations: Awaited<ReturnType<typeof readDeferredQuestionContinuations>> | undefined;
     // Agent 显示名只查一次；查不到名字就退化成 agentId，绝不留空让读者猜是谁在跑。
     const agentNames = new Map((await this.state.runtime.listAgents?.().catch(() => []) ?? []).map(agent => [agent.id, agent.name] as const));
@@ -457,7 +457,7 @@ export class LarkWorkflowRoutes {
         reply = prompt;
       }
       const scopeId = await resolveLarkScopeId(event, config, this.state.chatModeResolver);
-      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, reply));
+      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, reply, event.chatType === 'p2p'));
     } catch (error) { if (durable) throw error; return false; }
   }
 

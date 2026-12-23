@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
-import { RelayAskBroker, type RelayAskChoice } from '@dutydeck/relay';
+import { RelayAskBroker, relayAskGroupText, type RelayAskChoice, type RelayAskOutcome, type RelayAskQuestion } from '@dutydeck/relay';
 import { permissionOperation, type AgentConfig, type AgentEvent, type PermissionRequestData } from '@dutydeck/shared';
 import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator } from '../coordinator/coordinator.js';
@@ -28,12 +28,13 @@ const event = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}):
   senderOpenId: 'ou_alice', senderType: 'user', messageType: 'text', content: JSON.stringify({ text }),
   mentions: [{ key: '@_user_1', name: 'Dock', openId: 'ou_bot' }], ...patch
 });
-async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; askDiff?: string; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
+async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options: { participation?: LarkGroupParticipation; participationMode?: 'observe' | 'selective' | 'off'; mentionPolicy?: StoredLarkConfig['mentionPolicy']; managedGroup?: boolean; answerChunks?: string[]; traceEvents?: Array<Pick<AgentEvent, 'type' | 'data'>>; askTimeoutMs?: number; askRequestIds?: boolean; askDiff?: string; afterAsk?: Promise<void>; askChoices?: RelayAskChoice[]; askMultiple?: boolean; askQuestions?: RelayAskQuestion[]; permissionOperation?: PermissionRequestData['operation']; compactGate?: Promise<void> } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-workflows-'));
   // 每用例独立内存库（独立连接即独立库），省掉文件库迁移复制与删目录开销；重启用例只重建 coordinator、复用同一 repos。
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   let broker!: RelayAskBroker;
   let askRequests = 0;
+  const outcomes: RelayAskOutcome[] = [];
   let release: (() => void) | undefined;
   const send = vi.fn(); const resolvePermission = vi.fn(); const resolveReasons: string[] = []; const compact = vi.fn();
   const runtime = new DutydeckRuntime(repos, {
@@ -64,7 +65,8 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
             try { send(prompt); } catch (error) { emit({ type: 'error', data: { message: String(error) } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } }); return; }
             currentCancelled = false;
             if (kind === 'ask') {
-              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: '选择哪一种实现？', ...(options.askDiff ? { diff: options.askDiff } : {}), timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
+              const result = await broker.register({ sessionId: sessionId!, ...(options.askRequestIds ? { requestId: `req_${++askRequests}` } : {}), question: options.askQuestions ? relayAskGroupText(options.askQuestions) : '选择哪一种实现？', ...(options.askQuestions ? { questions: options.askQuestions } : {}), ...(options.askDiff ? { diff: options.askDiff } : {}), timeoutMs: options.askTimeoutMs, ...(options.askChoices ? { choices: options.askChoices, ...(options.askMultiple ? { multiple: true } : {}) } : {}) });
+              outcomes.push(result);
               if (result.status === 'answered') {
                 emit({ type: 'text', data: { text: `已收到：${result.answer}` } });
               }
@@ -170,7 +172,7 @@ async function harness(kind: 'normal' | 'ask' | 'permission' = 'normal', options
       return mapping.externalId === 'om_task' && saved.state === 'completed' && saved.final_delivery_state === 'delivered';
     })).toBe(true));
   };
-  return { repos, runtime, broker, config, coordinator, createCoordinator, participation, groupManager, service, cards, files, log, send, compact, resolvePermission, resolveReasons, interactions, completed };
+  return { repos, runtime, broker, config, coordinator, createCoordinator, participation, groupManager, service, cards, files, log, send, compact, resolvePermission, resolveReasons, interactions, completed, outcomes };
 }
 
 async function seedLegacyResult(h: Awaited<ReturnType<typeof harness>>) {
@@ -1018,6 +1020,110 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     expect(await click(legacy, legacyAsk, { ...legacyValue, form_value: { answer: ['plan_a', 'plan_b'] } })).toMatchObject({ type: 'success' });
     expect(legacy.broker.get(legacyAsk.nativeId)).toMatchObject({ status: 'answered', answer: 'plan_a、plan_b' });
     await legacy.completed();
+  });
+
+  describe('一次问多题', () => {
+    const questions: RelayAskQuestion[] = [
+      { question: '发布到哪里？', choices: [{ label: '测试环境（推荐）', description: '先观察一天' }, { label: '生产环境' }] },
+      { question: '通知哪些人？', choices: [{ label: '开发' }, { label: '测试' }], multiple: true }
+    ];
+    const open = async (options: NonNullable<Parameters<typeof harness>[1]> = {}, patch: Partial<LarkMessageEvent> = {}) => {
+      const h = await harness('ask', { askQuestions: questions, askRequestIds: true, ...options });
+      const bots = JSON.parse((await h.repos.config.get(larkBotsConfigKey))!) as StoredLarkConfig[];
+      await h.repos.config.set(larkBotsConfigKey, JSON.stringify(bots.map(bot => ({ ...bot, structuredAskCards: true }))));
+      await h.coordinator.handle(event('om_task', '准备发布', patch), h.config);
+      await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
+      const ask = (await h.interactions()).find(item => item.kind === 'ask')!;
+      const form = h.cards.get(ask.cardId!).elements.find((element: any) => element.tag === 'form');
+      const value = form.elements.find((element: any) => element.tag === 'button').behaviors[0].value;
+      const submit = (form_value: Record<string, unknown>, actor = 'ou_alice', coordinator = h.coordinator) =>
+        coordinator.handleAction({ ...value, form_value }, actor, { messageId: ask.cardId, chatId: ask.event.chatId });
+      return { h, ask, form, submit };
+    };
+
+    it('只发一张卡，列出全部题目并标出推荐；漏答时指出是第几题，填完一次提交，Agent 拿到每题的原文答案', async () => {
+      const { h, ask, form, submit } = await open();
+      expect((await h.interactions()).filter(item => item.kind === 'ask')).toHaveLength(1);
+      const text = JSON.stringify(form);
+      for (const phrase of ['发布到哪里？', '通知哪些人？', '测试环境 · 推荐：先观察一天', '提交全部回答']) expect(text).toContain(phrase);
+      expect(form.elements.filter((element: any) => /select/.test(element.tag)).map((element: any) => element.tag)).toEqual(['select_static', 'multi_select_static']);
+      expect(form.elements.find((element: any) => element.name === 'a_0').options[0]).toMatchObject({ text: { content: '测试环境 · 推荐' }, value: '测试环境（推荐）' });
+
+      expect(await submit({ a_0: '测试环境（推荐）' })).toMatchObject({ type: 'error', content: '第 2 题还没有回答，请填完再提交。' });
+      expect(await submit({ a_0: '不存在', a_1: ['开发'] })).toMatchObject({ type: 'error' });
+      expect(await submit({ a_0: '测试环境（推荐）', a_1: ['开发'] }, 'ou_bob')).toMatchObject({ type: 'error' });
+      expect(h.broker.get(ask.nativeId)?.status).toBe('pending');
+      expect(await submit({ a_0: '测试环境（推荐）', a_1: ['开发', '测试'], o_1: '还有运维' })).toMatchObject({ type: 'success' });
+      await h.completed();
+      expect(h.outcomes).toEqual([expect.objectContaining({ status: 'answered', answers: ['测试环境（推荐）', '所选项：开发、测试\n补充文字：还有运维'] })]);
+      expect(h.send).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(JSON.stringify(h.cards.get(ask.cardId!).elements)).toContain('已回答'));
+      expect(h.cards.get(ask.cardId!).elements.some((element: any) => element.tag === 'form')).toBe(false);
+      expect(JSON.stringify(h.cards.get(ask.cardId!).elements)).toContain('通知哪些人？');
+    });
+
+    it('引用卡片或 @ 机器人说的一段话整体作为这组问题的回复；群里没 @ 的话不算', async () => {
+      const quoted = await open();
+      await quoted.h.coordinator.handle(event('om_chat', '我觉得先别动生产', { mentions: [] }), quoted.h.config);
+      expect(quoted.h.broker.get(quoted.ask.nativeId)?.status).toBe('pending');
+      expect(quoted.h.send).toHaveBeenCalledOnce();
+      await quoted.h.coordinator.handle(event('om_quote', '测试环境，只通知开发', { parentId: quoted.ask.cardId, mentions: [] }), quoted.h.config);
+      await quoted.h.completed();
+      expect(quoted.h.outcomes).toEqual([{ status: 'answered', askId: quoted.ask.nativeId, answer: '测试环境，只通知开发' }]);
+
+      const mentioned = await open();
+      await mentioned.h.coordinator.handle(event('om_mention', '@_user_1 都听你的'), mentioned.h.config);
+      await mentioned.h.completed();
+      expect(mentioned.h.outcomes).toEqual([expect.objectContaining({ answer: '都听你的' })]);
+      expect(mentioned.h.send).toHaveBeenCalledOnce();
+    });
+
+    it('私聊里直接打字也算这组问题的回复', async () => {
+      const dm = { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined, rootId: undefined, mentions: [] } as Partial<LarkMessageEvent>;
+      const { h, ask } = await open({}, dm);
+      await h.coordinator.handle(event('om_reply', '测试环境，通知测试', dm), h.config);
+      expect(h.broker.get(ask.nativeId)).toMatchObject({ status: 'answered', answer: '测试环境，通知测试' });
+    });
+
+    it('机器人服务重启后原卡仍可填写提交，不重复发卡', async () => {
+      const { h, ask, submit } = await open();
+      h.coordinator.stop();
+      const restored = h.createCoordinator();
+      cleanups.push(async () => { restored.stop(); });
+      await restored.initializeWorkflows(h.config);
+      await restored.startReconciliation(h.config);
+      expect(await submit({ a_0: '生产环境', a_1: ['开发'] }, 'ou_alice', restored)).toMatchObject({ type: 'success' });
+      expect(h.broker.get(ask.nativeId)).toMatchObject({ status: 'answered', answers: ['生产环境', '开发'] });
+      expect((await h.interactions()).filter(item => item.kind === 'ask')).toHaveLength(1);
+    });
+
+    it('过期或任务取消后表单收起，迟到的提交不生效', async () => {
+      const expired = await open({ askTimeoutMs: 1_000 });
+      await vi.waitFor(() => expect(expired.h.outcomes).toEqual([expect.objectContaining({ status: 'expired' })]), { timeout: 5_000 });
+      expect(await expired.submit({ a_0: '生产环境', a_1: ['开发'] })).toMatchObject({ type: 'error' });
+      const cancelled = await open();
+      cancelled.h.broker.cancelSession(cancelled.ask.sessionId, '任务已结束');
+      await cancelled.h.broker.flush();
+      await cancelled.h.coordinator.reconcile(cancelled.h.config);
+      await vi.waitFor(() => expect(cancelled.h.cards.get(cancelled.ask.cardId!).elements.some((element: any) => element.tag === 'form')).toBe(false));
+      expect(await cancelled.submit({ a_0: '生产环境', a_1: ['开发'] })).toMatchObject({ type: 'error' });
+      expect(cancelled.h.broker.get(cancelled.ask.nativeId)?.answer).toBeUndefined();
+    });
+
+    it('放不进一张卡时附上全文，请用户引用卡片用文字回答', async () => {
+      const h = await harness('ask', { askRequestIds: true, askQuestions: [{ question: '很长的背景'.repeat(2_500), choices: [{ label: '可以' }] }, questions[1]!] });
+      const bots = JSON.parse((await h.repos.config.get(larkBotsConfigKey))!) as StoredLarkConfig[];
+      await h.repos.config.set(larkBotsConfigKey, JSON.stringify(bots.map(bot => ({ ...bot, structuredAskCards: true }))));
+      await h.coordinator.handle(event('om_task', '准备发布'), h.config);
+      await vi.waitFor(async () => expect((await h.interactions()).find(item => item.kind === 'ask')?.cardId).toBeTruthy());
+      const ask = (await h.interactions()).find(item => item.kind === 'ask')!;
+      const card = h.cards.get(ask.cardId!);
+      expect(card.elements.some((element: any) => element.tag === 'form')).toBe(false);
+      expect(JSON.stringify(card.elements)).toContain('请引用本卡片回复你的答案。');
+      expect(Buffer.from([...h.files.values()][0]!).toString()).toContain('通知哪些人？');
+      await h.coordinator.handle(event('om_quote', '可以，通知开发', { parentId: ask.cardId, mentions: [] }), h.config);
+      expect(h.broker.get(ask.nativeId)).toMatchObject({ status: 'answered', answer: '可以，通知开发' });
+    });
   });
 
   it('echoes a redacted free-text answer in the private-chat receipt', async () => {

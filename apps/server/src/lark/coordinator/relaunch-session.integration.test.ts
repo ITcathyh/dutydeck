@@ -425,7 +425,7 @@ describe('卡住的任务在飞书里转到新会话（真实 Runtime + SQLite�
     await until(() => JSON.stringify(service.reply.mock.calls).includes('/new'));
     const replies = JSON.stringify(service.reply.mock.calls);
     expect(replies).toContain('/new 已受理');
-    expect(replies).toContain('原任务已保留，管理员可以用 `dutydeck recovery` 命令核对');
+    expect(replies).toContain('原任务已保留，可以请管理员核对');
     expect(replies).not.toContain('请联系管理员');
     // 旧会话没去停：阻塞、待核对的任务与它后面的排队请求都原样留给管理员。
     expect(stop).not.toHaveBeenCalled();

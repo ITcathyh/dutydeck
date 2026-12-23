@@ -57,7 +57,7 @@ const larkSessionShareElements = (url: string): LarkCardElement[] => [
 const larkExecutionIdentityLine = () =>
   `**执行身份**：\`${larkCommandEcho(larkExecutionIdentity(), 128)}\`（部署这台 Dutydeck 的系统账号）。任务以它运行，能用到它的文件、凭据与网络；独立工作目录只隔离可写目录，不隔离这些。`;
 
-const groupExecutionBoundary = 'Agent 使用部署环境的访问权限。独立工作区只隔离工作目录。完整环境和诊断请在有权访问的 Dutydeck Web 详情中查看。';
+const groupExecutionBoundary = 'Agent 使用部署环境的访问权限。独立工作区只隔离工作目录。需要了解详细环境，请联系管理员。';
 
 function groupWorkspaceStatus(config: StoredLarkConfig, session?: Session) {
   const directory = session?.workspaceSourceCwd ?? session?.cwd ?? config.workspace;
@@ -479,7 +479,7 @@ export class LarkChatCommands {
     if (!reliability.getAgentAvailability) return undefined;
     let mark = reliability.getAgentAvailability(agentId);
     if (mark && Date.now() - Date.parse(mark.at) > 5 * 60_000 && reliability.checkAgentAvailability) mark = await reliability.checkAgentAvailability(agentId).catch(() => mark);
-    return larkAgentAvailabilityLine(group && mark ? { at: mark.at, reason: '请在有权访问的 Dutydeck Web 查看原因' } : mark);
+    return larkAgentAvailabilityLine(group && mark ? { at: mark.at, reason: '请联系管理员处理' } : mark);
   }
 
   async describeChatStatus(config: StoredLarkConfig, sessionId: string | undefined, latestTask: LarkTask | undefined, chatId: string, chatType: string): Promise<string> {
@@ -577,7 +577,7 @@ export class LarkChatCommands {
       const issues = larkResultDeliveryIssues((await this.state.cardMappings.list(larkCardChannel(config.appId))).filter(mapping => mapping.sessionId === sessionId));
       for (const issue of issues.slice(0, 3)) {
         const task = group ? '有一轮任务' : `「${larkCommandEcho(issue.taskName, 80)}」`;
-        const reason = group ? '详情请在有权访问的 Dutydeck Web 中查看。' : `原因：${larkCommandEcho(issue.error ?? '未记录', 200)}`;
+        const reason = group ? '需要这份结果的话，请联系管理员在 Web 上查看，或者重新发一次请求。' : `原因：${larkCommandEcho(issue.error ?? '未记录', 200)}`;
         lines.push(issue.state === 'failed'
           ? `**结果未送达**：${task}的结果没有确认送达飞书，不会再自动重发。${reason}`
           : `**结果投递重试中**：${task}的结果第 ${issue.attempts} 次发送失败，稍后自动重发。${reason}`);
