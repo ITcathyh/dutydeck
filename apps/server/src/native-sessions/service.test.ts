@@ -318,7 +318,7 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect((await runtime.send(session.id, '第二次')).status).toBe('failed');
     expect((await native.import({ nativeSessionId: CLAUDE_ID, confirmExited: true })).created).toBe(false);
     expect((await runtime.send(session.id, '第三次')).status).toBe('completed');
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
   }, 40_000);
 
   it.each([
@@ -351,7 +351,7 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     expect(launches('claude')).toEqual([]);
     snapshot.processes = [];
     expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
   }, 40_000);
 
   it('自己的终端已经退出、原终端又打开时恢复被拒，会话状态不变，退出后能恢复并继续', async () => {
@@ -365,10 +365,10 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
     await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
     expect((await runtime.getSession(session.id))!.state).toBe(before);
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
     snapshot.processes = [];
     await runtime.resume(session.id);
-    expect(launches('claude')).toHaveLength(2);
+    await expect.poll(() => launches('claude').length).toBe(2);
     expect((await runtime.send(session.id, '第二次')).status).toBe('completed');
   }, 40_000);
 
@@ -383,11 +383,11 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     // 自己的终端还在时直接接回，不受别处进程影响。
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', other] })];
     await runtime.resume(session.id);
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
     killTestTmux();
     await expect.poll(async () => (await runtime.getSession(session.id))?.state, { timeout: 5_000 }).not.toBe('running');
     await expect(runtime.resume(session.id)).rejects.toMatchObject({ code: 'NATIVE_SESSION_RUNNING' });
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
     // 只有导入时的那个会话被占用时，不影响续接切换后的会话。
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', CLAUDE_ID] })];
     await runtime.resume(session.id);
@@ -398,7 +398,7 @@ describe.skipIf(process.platform !== 'linux')('续接', () => {
     const second = await open();
     snapshot.processes = [nativeProcess({ args: ['claude', '--resume', other] })];
     expect((await second.runtime.send(session.id, '重启后继续')).status).toBe('failed');
-    expect(launches('claude')).toHaveLength(2);
+    await expect.poll(() => launches('claude').length).toBe(2);
   }, 60_000);
 
   it('原会话文件没了就拒绝，不改起空白会话', async () => {
@@ -446,7 +446,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     const resumed = (await runtime.getSession(id))!;
     expect([resumed.state, resumed.error ?? undefined]).toEqual(['idle', undefined]);
     expect((await runtime.send(id, '第一次')).status).toBe('completed');
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
     expect(terminals()).toBe(pane);
   }, 60_000);
 
@@ -460,7 +460,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     expect(terminals()).toBe(pane);
     await open();
     expect(terminals()).toBe(pane);
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
   }, 60_000);
 
   it('之后确认终端已经没了：原终端还开着时照常拒绝，退出后拉起新的', async () => {
@@ -473,7 +473,7 @@ describe.skipIf(process.platform !== 'linux')('恢复时看不清终端还在不
     expect(launches('claude')).toEqual([]);
     snapshot.processes = [];
     await runtime.resume(id);
-    expect(launches('claude')).toHaveLength(1);
+    await expect.poll(() => launches('claude').length).toBe(1);
     expect((await runtime.send(id, '第一次')).status).toBe('completed');
   }, 60_000);
 });

@@ -89,18 +89,24 @@ export function evaluateFollowups(data: FollowupSourceData, settings: Pick<Follo
       ...(staleForDays === undefined ? {} : { staleForDays }), ...(overdueDays === undefined ? {} : { overdueDays }),
       suggested: { ...(missing.includes('dueDate') || overdueDays !== undefined ? { dueDate: suggestDate(now, urgent ? 7 : 14) } : {}), ...(priority ? { priority } : {}) } });
   }
+  // 两边都可能有几千条，先建索引，不逐对比较。
+  const bySignal = new Map<string, FollowupItem[]>(), openTitles = new Set<string>();
+  for (const item of data.items) {
+    if (item.status === 'open') openTitles.add(normalized(item.title));
+    for (const key of item.signalKeys ?? []) { const linked = bySignal.get(key); if (linked) linked.push(item); else bySignal.set(key, [item]); }
+  }
   // 没读全时，「没有对应的待办」不成立，这两类都不判断。
   if (data.complete) for (const signal of data.signals) {
-    const linked = data.items.filter(item => item.signalKeys?.includes(signal.key));
-    // 标题相同的也算已经有了，和新增前查重的规则一致。
-    if (linked.some(item => item.status === 'open') || data.items.some(item => item.status === 'open' && normalized(item.title) === normalized(signal.title))) continue;
+    const linked = bySignal.get(signal.key) ?? [];
+    if (linked.some(item => item.status === 'open')) continue;
     // 关闭时间不知道就用更新时间：它不会早于关闭时间，只会少报，不会误报。
     const closed = linked.filter(item => item.closedAt ?? item.updatedAt).sort((a, b) => Date.parse(b.closedAt ?? b.updatedAt!) - Date.parse(a.closedAt ?? a.updatedAt!))[0];
     if (linked.length) {
       if (!on('reopened') || !closed || Date.parse(signal.lastAt) <= Date.parse(closed.closedAt ?? closed.updatedAt!)) continue;
       const conclusion = closed.conclusion ?? signal.conclusion;
       findings.push({ key: `item:${closed.id}`, kind: 'reopen', title: shortTitle(closed.title), ...(closed.url ? { url: closed.url } : {}), item: closed, signal, missing: [], suggested: { dueDate: suggestDate(now, 7) }, ...(conclusion ? { conclusion } : {}) });
-    } else if (on('recurring') && signal.count >= settings.signalCount && signal.days >= settings.signalDays) {
+    // 没有对应的待办、但有标题相同且进行中的，也算已经有了，和新增前查重的规则一致。
+    } else if (on('recurring') && signal.count >= settings.signalCount && signal.days >= settings.signalDays && !openTitles.has(normalized(signal.title))) {
       findings.push({ key: `signal:${signal.key}`, kind: 'signal', title: shortTitle(signal.title), ...(signal.url ? { url: signal.url } : {}), signal, missing: [],
         suggested: { dueDate: suggestDate(now, 7), ...(data.priorities ? { priority: middle } : {}) }, ...(signal.conclusion ? { conclusion: signal.conclusion } : {}) });
     }

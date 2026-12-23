@@ -4,6 +4,7 @@ import { ciStatus, ciProviders, TEST_CI_REMOTE } from '../ci/provider.test-helpe
 import { CiProviderRegistry } from '../ci/providers.js';
 import { CiWebhookService } from '../ci/webhook.js';
 import { cleanup, cleanups, waitFixture } from './waits.test-helpers.js';
+import { waitKey, type AutomationWaits } from './waits.js';
 
 afterEach(cleanup);
 
@@ -734,6 +735,58 @@ describe('timeouts, limits and definition', () => {
     f.settle(f.dispatched.at(-1)!.id);
     await f.tick();
     expect((await f.view(wait.id)).wait).toMatchObject({ state: 'fired', fireCount: 1 });
+  });
+
+  it('fires again when a pull request or Lark task is reopened and finished once more', async () => {
+    for (const kind of ['pull_request', 'lark_task'] as const) {
+      let finished = false;
+      const providers = ciProviders();
+      Object.assign(providers.list()[0]!.provider, { getPullRequest: async () => ({ state: finished ? 'closed' : 'open' }) });
+      const f = await waitFixture({ providers, extra: { waitSources: { larkTask: async () => ({ title: '评审方案', ...(finished ? { completedAt: new Date(f.now.value).toISOString() } : {}) }) } } });
+      await f.git();
+      const wait = await f.arm(kind === 'pull_request' ? { kind, pullRequest: '12' } : { kind, taskGuid: 'guid-0000-1111' });
+      finished = true;
+      await f.advance(2);
+      expect(f.dispatched).toHaveLength(1);
+      f.settle(f.dispatched[0]!.id);
+      await f.tick();
+      const update = async (patch: Record<string, unknown>) => f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, ...patch }, 'ou_alice');
+      const later = { trigger: { kind: 'at', localDateTime: '2026-09-12T20:00:00' } };
+      // 还是完成状态：重新启用、或不停用直接改，都明确拒绝，不再执行一遍。
+      await expect(update(later)).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_ALREADY_MET' });
+      await update({ ...later, enabled: false });
+      await expect(f.enable(wait.id)).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_ALREADY_MET' });
+      // 重新打开后可以启用，再次完成时触发一次。
+      finished = false;
+      await f.enable(wait.id);
+      await f.advance(2);
+      expect(f.dispatched).toHaveLength(1);
+      finished = true;
+      await f.advance(2);
+      await f.restart();
+      await f.advance(2);
+      expect(f.dispatched).toHaveLength(2);
+    }
+  });
+
+  it('refuses to extend a wait that ends while the change is being saved', async () => {
+    const f = await waitFixture();
+    const wait = await f.arm({ kind: 'reply' });
+    const { revision } = await f.view(wait.id);
+    const { waits } = (f.service as unknown as { scheduler: { waits: AutomationWaits } }).scheduler, read = waits.read.bind(waits);
+    // 读到「还在等」之后、保存之前，另一次扫描刚写完超时标记，还没开始唤醒，计划本身没有变。
+    vi.spyOn(waits, 'read').mockImplementationOnce(async id => {
+      const found = await read(id);
+      await f.repositories.config.set(waitKey(id), JSON.stringify({ ...found!.value, timedOutAt: new Date(f.now.value).toISOString() }));
+      return found;
+    });
+    const extend = async () => f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: revision, trigger: { kind: 'at', localDateTime: '2026-09-12T20:00:00' } }, 'ou_alice');
+    await expect(extend()).rejects.toMatchObject({ statusCode: 409 });
+    // 再改一次，按已经结束的等待处理：从现在重新等。
+    await extend();
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting' });
+    await f.observe(f.message());
+    expect(f.dispatched).toHaveLength(1);
   });
 
   it('starts waiting again when an ended wait is changed without being switched off', async () => {

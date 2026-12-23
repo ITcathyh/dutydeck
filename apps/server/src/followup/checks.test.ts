@@ -31,6 +31,15 @@ describe('待办检查', () => {
     // 没有记信号、但标题相同的，进行中算已经有了，关闭后不算。
     expect(evaluate({ items: [item({ title: signal().title })], signals: [signal()] })).toEqual([]); expect(evaluate({ items: [item({ title: signal().title, status: 'done', closedAt: ago(5) })], signals: [signal()] })).toMatchObject([{ kind: 'signal' }]);
   });
+  it('先按信号编号找：别的进行中待办标题相同，不影响已关闭的那条建议重新打开', () => {
+    const closed = item({ status: 'done', closedAt: ago(5), signalKeys: ['queue'] }), other = item({ id: 'b', title: signal().title, signalKeys: ['orders'] });
+    expect(evaluate({ items: [closed, other], signals: [signal()] })).toMatchObject([{ kind: 'reopen', key: 'item:a' }]);
+  });
+  it('待办和信号都到上限时，每个标题只整理一次', () => {
+    const reads = { count: 0 }, counted = <T extends { title: string }>(value: T, title: string): T => Object.defineProperty({ ...value }, 'title', { enumerable: true, get: () => { reads.count++; return title; } });
+    const items = Array.from({ length: 5_000 }, (_, index) => counted(item({ id: `i${index}` }), `待办 ${index}`)), signals = Array.from({ length: 2_000 }, (_, index) => counted(signal({ key: `s${index}` }), `信号 ${index}`));
+    expect(evaluate({ items, signals })).toHaveLength(2_000); expect(reads.count).toBeLessThan(20_000);
+  });
   it('关闭之后又出现才建议重新打开，带上原来的结论；关闭之前的不算', () => {
     const closed = item({ status: 'done', closedAt: ago(5), signalKeys: ['queue'], conclusion: '加了限流' });
     expect(evaluate({ items: [closed], signals: [signal({ count: 1, days: 1 })] })).toMatchObject([{ kind: 'reopen', key: 'item:a', conclusion: '加了限流' }]);

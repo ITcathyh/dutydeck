@@ -1038,10 +1038,13 @@ export class AutomationStore {
       if (schedule.enabled && executionChanged) await this.automation.waits.assertReadable(schedule, wait.value, schedule.actorId);
       if (reenabled) {
         await this.automation.waits.assertCapacity(sessionId, id);
+        await this.automation.waits.assertRearmable(schedule, wait.value);
         companions.push({ key: waitKey(id), expected: wait.raw, value: JSON.stringify(this.automation.waits.activate(wait.value)) });
       } else {
         const revisedWait = contentChanged ? this.automation.waits.revise(schedule, wait.value) : undefined;
-        if (revisedWait) companions.push({ key: waitKey(id), expected: wait.raw, value: JSON.stringify(revisedWait) });
+        if (revisedWait && schedule.enabled) await this.automation.waits.assertRearmable(schedule, wait.value);
+        // 等待记录不用改时也核对它没变过：保存期间刚被写成超时或等到，要按新的状态重新来。
+        if (contentChanged) companions.push({ key: waitKey(id), expected: wait.raw, value: revisedWait ? JSON.stringify(revisedWait) : wait.raw });
       }
     }
     const changed = this.automation.ownership.change(id, ownership, owned, actorId, reenabled ? '启用' : stored.value.enabled && input.enabled === false && Object.keys(input).length === 2 ? '停用' : '修改');

@@ -118,4 +118,3 @@ export async function waitFixture(options: { status?: StatusMock; providers?: Re
   return { repositories, session, main, now, members, deniedSessions, archived, notices, dispatched, humanTask, settle, restart, advance, create, enable, arm, view, message, observe, git, tick: () => state.service.tick(),
     get service() { return state.service; } };
 }
-

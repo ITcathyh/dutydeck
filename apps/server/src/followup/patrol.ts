@@ -692,10 +692,10 @@ export class FollowupPatrols {
         personal = (await source.check?.(change))?.personal ?? false;
         const { items, complete } = await source.read(now, { signalDays: settings.signalWindowDays, closedDays }), refused = await check();
         if (refused) return back(`${refused.message}没有写入。`);
-        const same = (title: string) => normalized(source.storedTitle?.(title) ?? title);
+        const stored = (title: string) => normalized(source.storedTitle?.(title) ?? title), wanted = stored(entry.title);
         // 这类信号立过项就不再新增，关闭了也一样：要不要重新打开由巡检按关闭之后有没有再出现来判断。
         const raised = items.filter(item => entry.signalKey && item.signalKeys?.includes(entry.signalKey));
-        existing = raised.find(item => item.status === 'open') ?? items.find(item => item.status === 'open' && same(item.title) === same(entry.title)) ?? raised[0];
+        existing = raised.find(item => item.status === 'open') ?? raised[0] ?? items.find(item => item.status === 'open' && stored(item.title) === wanted);
         if (!complete && (foreign || !existing)) return back('这次没有读全来源里的待办，不能确认有没有同样的一条，没有新增。请到原系统里确认，需要时直接在那里添加。');
         if (existing && !foreign) {
           const note = existing.status === 'open' ? '已经有一条同样的待办，没有重复新增。' : '这类问题已经立过项，那条待办已关闭，没有重复新增。需要时请到原系统重新打开。';

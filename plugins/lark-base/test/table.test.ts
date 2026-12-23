@@ -61,9 +61,15 @@ describe('读取待办', () => {
     const { get, list } = await setup();
     expect(await get('recOpen1')).toEqual((await list()).items[0]); expect(await get('recGone1')).toBeUndefined();
   });
-  it('对应过信号的待办关闭再久也返回；分组值里带逗号时整格也算一个', async () => {
-    const { change, list } = await setup(); await change(state => { const rows = state.tables[`${base}/${table}`]!.records; rows.recOld01!.fldKeys = '磁盘满，只读'; rows.recOld02 = { ...rows.recOld01, fldKeys: undefined }; });
-    const { items } = await list(); expect(items.map((item: { id: string }) => item.id)).toEqual(['recOpen1', 'recDone1', 'recOld01']); expect(items[2]).toMatchObject({ status: 'done', signalKeys: ['磁盘满，只读', '磁盘满', '只读'] });
+  it('对应过信号的待办关闭再久也返回；一行是一个编号，编号里的逗号不拆开', async () => {
+    const { change, list } = await setup(); await change(state => { const rows = state.tables[`${base}/${table}`]!.records; rows.recOld01!.fldKeys = '磁盘满，只读\n队列积压,重试'; rows.recOld02 = { ...rows.recOld01, fldKeys: undefined }; });
+    const { items } = await list(); expect(items.map((item: { id: string }) => item.id)).toEqual(['recOpen1', 'recDone1', 'recOld01']); expect(items[2]).toMatchObject({ status: 'done', signalKeys: ['磁盘满，只读', '队列积压,重试'] });
+  });
+  it('分组值里有换行时按空格算：统计出来的编号和写进表格再读回来的一致', async () => {
+    const { change, use, list, followup } = await setup(); await change(state => { for (const rows of Object.values(state.tables)) for (const row of Object.values(rows.records)) if (row.fldName === '队列积压') row.fldName = '队列\n积压'; });
+    const [found] = await use((lark, config) => countSignals(lark, config, ago(14))); expect(found!.key).toBe('队列 积压');
+    expect(followup({ kind: 'create', dedupeKey: 'k', title: '队列告警', description: '', signalKey: found!.key })).toMatchObject({ code: 0 });
+    expect((await list()).items).toContainEqual(expect.objectContaining({ title: '队列告警', signalKeys: ['队列 积压'] }));
   });
   it('统计近期反复出现的信号；没有配置时没有信号', async () => {
     const { use, calls } = await setup(), since = ago(14);

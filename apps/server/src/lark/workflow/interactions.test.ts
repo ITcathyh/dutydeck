@@ -2991,8 +2991,8 @@ describe('持久提问发卡失败后能不能再发', () => {
       const observe = () => workflow!.observe(context(), agentEvent('text', { relay: 'ask', askId: id }));
       const first = observe().catch(error => error);
       await vi.waitFor(() => expect(sends).toHaveLength(1));
-      for (let i = 0; i < 8; i++) await client.getChatPreflightInfo('oc_other').catch(() => undefined);
-      expect((await client.getChatPreflightInfo('oc_other').catch(error => error)).code).toBe('LARK_CIRCUIT_OPEN');
+      for (let i = 0; i < 8; i++) await client.listChatMembers({ chatId: 'oc_other' }).catch(() => undefined);
+      expect((await client.listChatMembers({ chatId: 'oc_other' }).catch(error => error)).code).toBe('LARK_CIRCUIT_OPEN');
       expect((await first).code).toBe('LARK_OPENAPI_ERROR');
       expect((await workflow.list('app_one'))[0]).toMatchObject({ relayDeliveryStartedAt: expect.any(String) });
       const later = Date.now() + 60_000;

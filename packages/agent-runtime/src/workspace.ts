@@ -34,13 +34,15 @@ export async function isNonGitWorkspace(cwd: string): Promise<boolean> {
   return gitRaw(cwd, ['rev-parse', '--show-toplevel'], 15_000, true).then(root => !root, () => false);
 }
 
-/** The directory belongs to a Git repository whose current commit does not contain it, so a new worktree would not either. */
-export async function isUncommittedDirectory(cwd: string): Promise<boolean> {
-  try {
-    const path = (await gitRaw(cwd, ['rev-parse', '--show-prefix'])).replace(/\/?\n$/, '');
-    // Lists a directory or a submodule, checked out or not. Any other Git error stays on the normal preparation path.
-    return path !== '' && !await gitRaw(cwd, ['ls-tree', '-d', '--full-tree', 'HEAD', '--', path]);
-  } catch { return false; }
+/** What a new worktree needs from this Git repository but its current commit lacks: any commit at all, or the selected directory. */
+export async function uncommittedWorkspacePart(cwd: string): Promise<'repository' | 'directory' | undefined> {
+  // Any other Git error stays on the normal preparation path.
+  const prefix = await gitRaw(cwd, ['rev-parse', '--show-prefix']).catch(() => undefined);
+  if (prefix === undefined) return undefined;
+  if (!await gitRaw(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).catch(() => undefined)) return 'repository';
+  const path = prefix.replace(/\/?\n$/, '');
+  // Lists a directory or a submodule, checked out or not.
+  return path !== '' && await gitRaw(cwd, ['ls-tree', '-d', '--full-tree', 'HEAD', '--', `:(literal)${path}`]).catch(() => undefined) === '' ? 'directory' : undefined;
 }
 
 async function canonical(path: string): Promise<string> {

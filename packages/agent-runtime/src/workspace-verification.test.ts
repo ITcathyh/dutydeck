@@ -200,14 +200,10 @@ describe('managed Session workspaces', () => {
     expect(session).toMatchObject({ workspaceMode: 'worktree', workspaceSourceCwd: join(source, 'nested') });
     expect(session.cwd).not.toBe(join(source, 'nested'));
 
-    const emptyRepo = temporary('dutydeck-git-without-commit-');
-    git(emptyRepo, 'init', '-q');
     const brokenRepo = temporary('dutydeck-broken-gitdir-');
     writeFileSync(join(brokenRepo, '.git'), 'gitdir: ./missing-git-dir\n');
-    for (const cwd of [emptyRepo, brokenRepo]) {
-      await expect(runtime.start({ ...input, cwd })).rejects.toMatchObject({ code: 'WORKSPACE_PREPARATION_FAILED' });
-      expect((await runtime.listSessions()).find(item => item.workspaceSourceCwd === cwd)).toMatchObject({ state: 'failed', workspaceMode: 'worktree' });
-    }
+    await expect(runtime.start({ ...input, cwd: brokenRepo })).rejects.toMatchObject({ code: 'WORKSPACE_PREPARATION_FAILED' });
+    expect((await runtime.listSessions()).find(item => item.workspaceSourceCwd === brokenRepo)).toMatchObject({ state: 'failed', workspaceMode: 'worktree' });
   });
 
   it.each([true, undefined])('refuses a subdirectory missing from the starting commit without blocking its repository (fallback: %s)', async fallbackToShared => {
@@ -227,6 +223,25 @@ describe('managed Session workspaces', () => {
     const nested = await runtime.start({ ...input, cwd: join(source, 'nested') });
     expect(nested).toMatchObject({ workspaceMode: 'worktree', state: 'idle' });
     expect(sent).toEqual(['work in the same repository']);
+  });
+
+  it('refuses a repository without any commit without blocking it, and treats special directory names literally', async () => {
+    const { runtime } = open(':memory:', { workspaceRoot: temporary('dutydeck-workspaces-') });
+    await runtime.initialize([agent]);
+    const input = { agentId: agent.id, workspaceMode: 'worktree', fallbackToShared: true } as const;
+    const empty = temporary('dutydeck-git-');
+    git(empty, 'init', '-q');
+    mkdirSync(join(empty, 'app'));
+    for (const cwd of [empty, join(empty, 'app')]) {
+      await expect(runtime.start({ ...input, cwd })).rejects.toMatchObject({ code: 'WORKSPACE_PREPARATION_FAILED', statusCode: 422, message: expect.stringContaining('还没有任何提交') });
+    }
+    const source = repository(true), lookalike = join(source, ':nested');
+    mkdirSync(lookalike);
+    await expect(runtime.start({ ...input, cwd: lookalike })).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining('还没有提交到 Git') });
+    expect(await runtime.listSessions()).toEqual([]);
+
+    const shared = await runtime.start({ agentId: agent.id, cwd: empty });
+    expect(await runtime.send(shared.id, 'work after the failed attempts')).toMatchObject({ status: 'completed' });
   });
 
   it('still opens a worktree in a submodule directory that has not been checked out', async () => {

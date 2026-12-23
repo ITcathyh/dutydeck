@@ -26,6 +26,8 @@ const webUrl = /https?:\/\/[^\s<>()[\]]+/;
 const find = (schema, ref) => schema.find(field => field.id === ref) ?? schema.find(field => field.name === ref);
 const optionNames = field => Array.isArray(field.options) ? field.options.map(option => option?.name) : undefined;
 /** 单元格里的文字：单选和多选是名称数组，其余是字符串。 */
+/** 信号编号里的换行换成空格：文本字段用换行分隔多个编号。 */
+const keyOf = value => value.replace(/\s*[\r\n]+\s*/g, ' ').trim().slice(0, keyLength).trim();
 const words = value => (Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean);
 const isPast = (value, since) => Date.parse(value) >= Date.parse(since);
 /** 新写入的文字里不允许出现 @ 人的标记：编号属于别的应用时会指错人。 */
@@ -88,7 +90,7 @@ function toItem(row, mapped, config, people) {
   if (priority && !listed && status === 'open') throw new BaseError(`优先级「${priority.slice(0, 40)}」没有写进配置 priorities。`);
   const url = webUrl.exec(words(cell('url')).join(' '))?.[0] ?? (config.tableUrl ? `${config.tableUrl}?table=${config.todo.table}&record=${id}` : undefined);
   const openId = person?.id && people.get(person.id);
-  const signalKeys = [...new Set(words(cell('signalKeys')).flatMap(value => mapped.signalKeys.type === 'select' ? [value] : [value, ...value.split(/[\n,，;；]/)]).map(value => value.trim().slice(0, keyLength)).filter(Boolean))].slice(0, 100);
+  const signalKeys = [...new Set(words(cell('signalKeys')).flatMap(value => mapped.signalKeys.type === 'select' ? [value] : value.split(/[\r\n]+/)).map(keyOf).filter(Boolean))].slice(0, 100);
   return Object.fromEntries(Object.entries({
     id, title: words(cell('title')).join('、').slice(0, 500) || '（没有标题）', status, url,
     owner: person?.id ? { id: person.id, ...(person.name ? { name: person.name } : {}), ...(openId ? { openId } : {}) } : undefined,
@@ -122,7 +124,8 @@ export async function listTodos(lark, config, closedSince) {
     return !at || isPast(at, closedSince);
   });
   const people = await lark.translate(connection, config.connections.bot, ownerIds(recent, mapped));
-  const items = recent.flatMap(row => toItem(row, mapped, config, people) ?? []);
+  // 超出条数时先留进行中的。
+  const items = recent.flatMap(row => toItem(row, mapped, config, people) ?? []).sort((a, b) => Number(a.status !== 'open') - Number(b.status !== 'open'));
   return { items: items.slice(0, maxItems), complete: complete && items.length <= maxItems, ...(mapped.priority ? { priorities: config.priorities } : {}) };
 }
 
@@ -158,7 +161,7 @@ export async function countSignals(lark, config, since) {
   for (const row of rows) {
     const at = row[time.name];
     if (!at || !isPast(at, since)) continue;
-    for (const key of words(row[group.name]).map(value => value.slice(0, keyLength))) {
+    for (const key of words(row[group.name]).map(keyOf)) {
       const entry = groups.get(key) ?? { key, title: key, count: 0, dates: new Set(), lastAt: at };
       entry.count++; entry.dates.add(at.slice(0, 10));
       if (Date.parse(at) >= Date.parse(entry.lastAt)) { entry.lastAt = at; entry.title = (title && words(row[title.name]).join('、').slice(0, 500)) || key; }
