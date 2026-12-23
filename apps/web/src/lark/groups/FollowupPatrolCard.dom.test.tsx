@@ -28,9 +28,9 @@ describe('待办巡检设置', () => {
   });
   it('显示状态和最近一次结果；修改时间、检查项、阈值和人员对应一起保存', async () => {
     const { save } = mount(view()); expect(await screen.findByText(/已私信 2 位负责人/)).toBeTruthy(); expect(screen.queryByRole('button', { name: '重新预览' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '修改' })); expect(screen.getByText('管理员还没有写明写入用谁的身份。')).toBeTruthy(); await screen.findByText('alice → 示例成员');
+    fireEvent.click(screen.getByRole('button', { name: '修改' })); expect(screen.getByText('管理员还没有写明写入用谁的身份。')).toBeTruthy(); await screen.findByText('alice → 示例成员'); expect(screen.getByText(/要填来源里的编号/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('每周几汇总'), { target: { value: '5' } }); fireEvent.change(screen.getByLabelText('几点'), { target: { value: '09:30' } }); fireEvent.change(screen.getByLabelText('多少天没更新算停滞'), { target: { value: '21' } }); fireEvent.click(screen.getByLabelText('反复出现却没有待办'));
-    fireEvent.change(screen.getByLabelText('来源里的名字或编号'), { target: { value: 'admin' } }); fireEvent.change(screen.getByLabelText('对应的群成员'), { target: { value: 'ou_admin' } }); fireEvent.click(screen.getByRole('button', { name: '添加' })); fireEvent.click(screen.getByRole('button', { name: '删除 alice 的对应' }));
+    fireEvent.change(screen.getByLabelText('来源里的编号'), { target: { value: 'admin' } }); fireEvent.change(screen.getByLabelText('对应的群成员'), { target: { value: 'ou_admin' } }); fireEvent.click(screen.getByRole('button', { name: '添加' })); fireEvent.click(screen.getByRole('button', { name: '删除 alice 的对应' }));
     fireEvent.click(screen.getByRole('button', { name: '保存巡检' }));
     await waitFor(() => expect(save).toHaveBeenCalledWith('cli_a', 'oc_a', { expectedRevision: 3, settings: { ...settings, weekday: 5, time: '09:30', staleDays: 21, checks: ['stale', 'incomplete', 'reopened', 'closing'], owners: { admin: 'ou_admin' } } }));
   });

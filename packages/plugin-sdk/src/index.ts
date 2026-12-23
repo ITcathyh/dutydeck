@@ -321,7 +321,7 @@ export interface CredentialProvider {
   release?(input: CredentialCallContext & { env: Readonly<Record<string, string>> }): Promise<void>;
 }
 
-/** 外部系统里的人。openId 是对方在当前飞书应用下的 open_id，不知道就不给；管理员也可以在巡检设置里按 id 或名字对应。 */
+/** 外部系统里的人。openId 是对方在当前飞书应用下的 open_id，不知道就不给；管理员也可以在巡检设置里按 id 对应。id 是对方在外部系统里的编号，系统没有编号时才填名字；名字可能重名，宿主不用 name 认人。 */
 export interface FollowupPerson { id: string; name?: string; openId?: string }
 /**
  * 外部系统里的一条待办。时间用 ISO 8601，日期用 YYYY-MM-DD；没有的字段不要给，也不要填猜测值。
@@ -396,6 +396,11 @@ export interface FollowupProvider {
    * 只影响展示或程序位置的配置不要算进去。不实现时，配置有任何改动都算变了。
    */
   target?(config: Readonly<Record<string, unknown>>): string;
+  /**
+   * 可选：待办存在哪份数据里（例如哪张表），不含字段对应和读取身份。几个群用同一份数据时，宿主据此认出别的群已经为某类信号立过项。
+   * 不实现时，配置完全相同才算同一份。
+   */
+  dataset?(config: Readonly<Record<string, unknown>>): string;
   /** 可选：没有时只提醒，不提供写入按钮。 */
   write?: {
     /** 同一个插件里声明了 operations 的凭据提供方 id；它的 resolveCommand 要能解析下面给出的命令。 */

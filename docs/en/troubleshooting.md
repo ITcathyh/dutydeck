@@ -156,6 +156,6 @@ If a voice message in a group gets no reaction at all, check the wake rules in [
 **The todo patrol did nothing at its scheduled time.** <a id="followup-patrol"></a> Check the state and last result on the patrol card in group management, or run `dutydeck settings followup show <group id>`.
 - In preview: the responsible person has not clicked 「开始发到群里」 on the private card yet. If it never arrived, that person sends the bot a direct message first, then use 「重新预览」 (new preview).
 - No change: nothing new since last time, so nothing is sent again.
-- Quiet hours, paused notifications, an external group or a used-up cap: it continues by itself afterwards.
+- Quiet hours, paused notifications, an external group or a used-up cap: it continues by itself afterwards. A run already being sent is dropped after a day instead of delivering old content later; the next one starts from current data.
 - The source could not be read: check that the plugin is enabled, its binding is complete and the external system is reachable. Nobody was reminded from that run.
 - Paused: the responsible person left the group or lost permission. Choose another one and save.

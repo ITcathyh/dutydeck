@@ -25,8 +25,6 @@ export interface FollowupEntry {
   /** 为什么提醒，每行一句。 */
   reasons: string[];
   itemId?: string; version?: string; signalKey?: string;
-  /** 发卡时负责人在来源里的编号；换了人之后，不能只凭重名认成同一个人。 */
-  ownerId?: string;
   missing: FollowupMissing[];
   dueDate?: string;
   suggested: { dueDate?: string; priority?: string };
@@ -36,6 +34,8 @@ export interface FollowupEntry {
   state: 'open' | 'writing' | 'done' | 'muted' | 'skipped' | 'gone' | 'unknown';
   /** 处理结果，或上一次没写成的原因。 */
   note?: string;
+  /** 别的群提交的，确定没有写进去。对方看不出来；这张卡失效之后可以重新提交。 */
+  unwritten?: boolean;
 }
 export interface FollowupCard {
   version: 1; id: string;
@@ -80,13 +80,13 @@ export interface FollowupPatrol {
   /** 等着马上跑一次：保存后的预览，或刚点了开始。 */
   pending?: { kind: 'preview' | 'start'; id: string };
   /** 已经定下要发什么、正在逐张发送；重启后从这里接着发，不重新计算。 */
-  run?: { id: string; /** 刚点了开始：不受两次汇总的最短间隔限制。 */ start?: boolean; period?: string; generation: number; directs: string[]; group?: Pick<FollowupCard, 'title' | 'lead' | 'entries' | 'writable' | 'priorities'> & { print: unknown; silent: FollowupListed[]; undelivered: FollowupListed[]; mutedCount: number }; preview?: { card: string; print: string } };
+  run?: { id: string; /** 什么时候定下的；超过一天没发完就作废，不发旧内容。 */ at: string; /** 刚点了开始：不受两次汇总的最短间隔限制。 */ start?: boolean; period?: string; generation: number; directs: string[]; group?: Pick<FollowupCard, 'title' | 'lead' | 'entries' | 'writable' | 'priorities'> & { print: unknown; silent: FollowupListed[]; undelivered: FollowupListed[]; mutedCount: number }; preview?: { card: string; print: string } };
   retry?: { count: number; at: string };
   failureNoticed?: boolean;
   previewPrint?: string; groupPrint?: string; groupSentAt?: string;
   lastRun?: FollowupRunSummary;
-  /** 别的群提交、没有顺利写进来的后续。原因不告诉对方，只给本群的管理员看。 */
-  submissions?: Array<{ at: string; title: string; by: string; reason: string }>;
+  /** 别的群提交、没有顺利写进来的后续。原因不告诉对方，私信给巡检负责人，也显示在巡检状态里。id 是哪张卡的哪一条，同一条只私信一次。 */
+  submissions?: Array<{ id: string; at: string; title: string; by: string; reason: string; sendingAt?: string; sent?: boolean }>;
 }
 
 const parse = <T>(raw: string | undefined): T | undefined => raw ? JSON.parse(raw) as T : undefined;
@@ -122,9 +122,9 @@ export class FollowupStore {
   /** 清掉旧数据留下的提醒记录；它们已经不起作用，中途退出也没关系。 */
   async dropOldTracks(scope: CollaborationScope, target: string | undefined) { for (const row of await this.rows<FollowupTrack>(`${scoped('track', scope)}.`)) if (row.value.target !== target) await this.config.remove?.(row.key, row.raw); }
 
-  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。只对记下时的那份数据有效：换了表之后编号可能相同；几个群用同一份数据时互相认得。 */
-  async links(appId: string, target: string | undefined) { return (await this.rows<{ signalKey: string; itemId: string; target?: string }>(`${prefix}${appId}.link.`)).filter(row => row.value.target === target).map(({ value }) => [value.signalKey, value.itemId] as const); }
-  link(scope: CollaborationScope, signalKey: string, itemId: string, target: string | undefined) { return this.config.set(`${scoped('link', scope)}.${jsonSha256([target ?? null, signalKey]).slice(0, 40)}`, JSON.stringify({ signalKey, itemId, target })); }
+  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。dataset 是待办存在哪份数据里：换了表就不算数，几个群用同一张表时互相认得。 */
+  async links(appId: string, dataset: string | undefined) { return (await this.rows<{ signalKey: string; itemId: string; dataset?: string }>(`${prefix}${appId}.link.`)).filter(row => row.value.dataset === dataset).map(({ value }) => [value.signalKey, value.itemId] as const); }
+  link(scope: CollaborationScope, signalKey: string, itemId: string, dataset: string | undefined) { return this.config.set(`${scoped('link', scope)}.${jsonSha256([dataset ?? null, signalKey]).slice(0, 40)}`, JSON.stringify({ signalKey, itemId, dataset })); }
 
   private cardKey(appId: string, id: string) { return `${prefix}${appId}.card.${id}`; }
   card(appId: string, id: string) { return this.config.get(this.cardKey(appId, id)).then(raw => parse<FollowupCard>(raw)); }

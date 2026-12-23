@@ -75,6 +75,8 @@ dutydeck settings followup preview <chatId> --app <appId>
 
 状态里出现没有配置的取值时，这次巡检作废并指出是哪个值，不会猜它算不算完成。状态为空按未完成处理。
 
+巡检里对不上飞书账号的负责人，在「人员对应」里按预览列出的编号填写，那是读取身份看到的 open_id。表格里的人员都有编号，按名字填不起作用。
+
 ## Agent 怎么用
 
 Agent 运行 `credential run lark-base/base --hosted -- base help` 查看全部写法，例如：

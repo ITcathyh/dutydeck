@@ -28,6 +28,8 @@ export interface FollowupSource {
   option: FollowupSourceOption;
   /** 读写的是哪份数据：绑定编号加上影响读写的配置。配置有误、算不出来时没有。 */
   target?: string;
+  /** 待办存在哪份数据里，不分是哪个群的绑定；几个群用同一份数据时，据此互相认得已经立过项的信号。 */
+  dataset?: string;
   recordsRequester: boolean;
   /** 写入可能要用点按钮的人自己的授权：没授权时先私信本人，授权后要再点一次。 */
   personal?: boolean;
@@ -53,7 +55,7 @@ const localPriorities = ['高', '中', '低'];
 const dueAt = (date: string) => new Date(`${date}T23:59:00`).toISOString();
 const progressLimit = 8000;
 /** 给人看的插件说明：压成一行，去掉会被当成链接、标签或格式的字符。配置项的名字带下划线，要原样留着。 */
-const shown = (text: string) => text.replace(/\s+/gu, ' ').replace(/[<>[\]()*~`]/gu, '').trim().slice(0, 200);
+export const shown = (text: string) => text.replace(/\s+/gu, ' ').replace(/[<>[\]()*~`]/gu, '').trim().slice(0, 200);
 const sorted = (value: Record<string, unknown>) => Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1);
 
 function localItem(row: CollaborationFollowup): FollowupItem {
@@ -70,7 +72,7 @@ export class FollowupSources {
   private local(scope: CollaborationScope): FollowupSource {
     const { collaboration } = this.options;
     return {
-      option: { id: localFollowupSource, name: '本群的跟进事项', writable: true, signals: false }, target: localFollowupSource, recordsRequester: false,
+      option: { id: localFollowupSource, name: '本群的跟进事项', writable: true, signals: false }, target: localFollowupSource, dataset: `${localFollowupSource} ${scope.chatId}`, recordsRequester: false,
       read: async now => parseSourceData({ items: (await collaboration.listFollowups(scope)).map(localItem), complete: true, priorities: localPriorities }, undefined, now),
       get: async id => { const row = await collaboration.getFollowup(scope, id); return row && localItem(row); },
       write: async (change, { operator, assertCurrent }) => {
@@ -110,23 +112,27 @@ export class FollowupSources {
     throw new RuntimeError('FOLLOWUP_SOURCE_FAILED', result.status === 'timeout' ? `「${entry.provider.displayName}」没有在限定时间内返回。` : `读取「${entry.provider.displayName}」失败${reason ? `：${reason}` : '。'}`, 502);
   }
 
-  private target({ provider }: RegisteredFollowupProvider, binding: PluginBinding | undefined): string | undefined {
-    if (!binding) return undefined;
-    try { return jsonSha256([binding.id, provider.target ? provider.target(binding.config) : [sorted(binding.config), sorted(binding.secrets)]]); } catch { return undefined; }
+  /** 配置决定读写什么、怎么读；dataset 只看待办存在哪里，插件没有说明时和前者一样。 */
+  private identity({ id, provider }: RegisteredFollowupProvider, binding: PluginBinding | undefined): { target?: string; dataset?: string } {
+    if (!binding) return {};
+    try {
+      const config = provider.target ? provider.target(binding.config) : [sorted(binding.config), sorted(binding.secrets)];
+      return { target: jsonSha256([binding.id, config]), dataset: jsonSha256([id, provider.dataset ? provider.dataset(binding.config) : config]) };
+    } catch { return {}; }
   }
 
   private plugin(entry: RegisteredFollowupProvider, scope: CollaborationScope): FollowupSource {
     const { provider } = entry, target = { botAppId: scope.appId, chatId: scope.chatId };
     const name = provider.displayName;
     const selected = this.options.host!.bindings.select(entry.plugin, target), policy = provider.write && selected?.credentials?.[provider.write.credentialProvider];
-    const expected = this.target(entry, selected);
+    const { target: expected, dataset } = this.identity(entry, selected);
     const unchanged = (context: PluginBindingContext) => { const now = this.options.host!.bindings.select(entry.plugin, target); return now?.id === context.bindingId && now.revision === context.revision ? now : undefined; };
     /** 交给插件的这份配置，必须就是算出 target 的那一份：等待期间换了表再换回来，也不会把另一张表的内容当成这张的。 */
     const binding = async () => {
       const context = await this.options.host!.resolveBinding(entry.plugin, target).catch(() => undefined);
       if (!context) throw new RuntimeError('FOLLOWUP_SOURCE_DISABLED', `「${name}」在本群没有启用，或配置不完整。`, 409);
       const used = unchanged(context);
-      if (!used || this.target(entry, used) !== expected) throw new RuntimeError('FOLLOWUP_SOURCE_CHANGED', `「${name}」的配置刚刚改过。`, 409);
+      if (!used || this.identity(entry, used).target !== expected) throw new RuntimeError('FOLLOWUP_SOURCE_CHANGED', `「${name}」的配置刚刚改过。`, 409);
       return context;
     };
     const build = async (change: FollowupChange) => {
@@ -148,7 +154,7 @@ export class FollowupSources {
       }
     };
     return {
-      target: expected, personal: Object.values(policy?.operations ?? {}).includes('requester'),
+      target: expected, dataset, personal: Object.values(policy?.operations ?? {}).includes('requester'),
       ...(provider.write?.title ? { storedTitle: (title: string) => { try { return String(provider.write!.title!(title)); } catch { return title; } } } : {}),
       check: async change => { await build(change); },
       option: { id: entry.id, name, writable: Boolean(policy), signals: Boolean(provider.signals),

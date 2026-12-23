@@ -1,5 +1,5 @@
 import { checkCommand, resolveBaseCommand } from './command.mjs';
-import { BaseError, connectionFor, parseConfig, targetOf } from './config.mjs';
+import { BaseError, connectionFor, parseConfig, resourceOf, targetOf } from './config.mjs';
 import { withLark } from './lark.mjs';
 import { countSignals, getTodo, listTodos, plain } from './table.mjs';
 
@@ -34,6 +34,7 @@ export default function register(api) {
     get: input => reading(input, (lark, config) => getTodo(lark, config, input.id)),
     signals: input => reading(input, async (lark, config) => ({ signals: await countSignals(lark, config, input.since) })),
     target: targetOf,
+    dataset: config => resourceOf(parseConfig(config).todo),
     // 不声明 recordsRequester：有没有「提出人」字段由每份配置决定，宿主统一写进说明。
     write: {
       credentialProvider: 'base',
