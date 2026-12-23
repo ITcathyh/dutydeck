@@ -19,7 +19,7 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
   const clock = { now: new Date(2026, 5, 10, 9, 0).getTime() };
   const ago = (days: number) => new Date(clock.now - days * day).toISOString();
   const data = { items: [] as FollowupItem[], signals: [] as FollowupSignal[], complete: true, writable: true, recordsRequester: false, readError: undefined as Error | undefined, writeError: undefined as Error | undefined, gate: undefined as Promise<void> | undefined,
-    target: 't1' as string | undefined, denied: undefined as Error | undefined, checkError: undefined as Error | undefined, storedTitle: undefined as ((title: string) => string) | undefined, personal: false, warning: undefined as string | undefined, reads: 0 };
+    target: 't1' as string | undefined, denied: undefined as Error | undefined, checkError: undefined as Error | undefined, storedTitle: undefined as ((title: string) => string) | undefined, personal: false, unavailable: false, perChat: false, warning: undefined as string | undefined, reads: 0 };
   const writes: Array<{ change: FollowupChange; writer: FollowupWriter }> = [];
   let version = 1, created = 0;
   const bump = () => String(++version);
@@ -57,7 +57,7 @@ function setup(options: { settings?: Partial<FollowupPatrolSettingsInput>; reply
     text: async (_app, to, text) => { texts.push({ to, text }); }
   };
   const store = new FollowupStore(repos.config), warn = vi.fn();
-  const create = () => new FollowupPatrols({ store, sources: { list: () => [source.option], resolve: id => { if (id !== 'team-todos/todos') throw new RuntimeError('FOLLOWUP_SOURCE_UNAVAILABLE', '来源不可用。', 409); return { ...source, option: source.option, recordsRequester: data.recordsRequester, target: data.target, personal: data.personal, ...(data.storedTitle ? { storedTitle: data.storedTitle } : {}) }; } }, channel, log: { warn }, now: () => clock.now, replyWithinMs: options.replyWithinMs ?? 2_000 });
+  const create = () => new FollowupPatrols({ store, sources: { list: () => [source.option], resolve: (id, place) => { if (id !== 'team-todos/todos' || data.unavailable) throw new RuntimeError('FOLLOWUP_SOURCE_UNAVAILABLE', '来源不可用。', 409); return { ...source, option: source.option, recordsRequester: data.recordsRequester, target: data.perChat ? `${data.target} ${place.chatId}` : data.target, dataset: data.target, personal: data.personal, ...(data.storedTitle ? { storedTitle: data.storedTitle } : {}) }; } }, channel, log: { warn }, now: () => clock.now, replyWithinMs: options.replyWithinMs ?? 2_000 });
   const harness = {
     service: create(), store, channel, clock, ago, data, item, writes, messages, updates, texts, world, warn, repos,
     restart() { harness.service = create(); },
@@ -403,11 +403,13 @@ describe('负责人和收件人', () => {
     h.data.items[0]!.owner = { id: 'nobody' }; expect(await h.click(direct, 'done', alice, '1')).toMatchObject({ type: 'warning' }); expect((await h.card(direct.id)).entries[0]!.state).toBe('open');
     h.data.items[0]!.owner = { id: 'alice' }; expect(await h.click(direct, 'done', alice, '1')).toMatchObject({ type: 'success' });
   });
-  it('来源给出账号时不看重名的对应；编号对应的是另一个人时谁也不私信，请管理员核对', async () => {
+  it('来源给出账号时以账号为准；名字只在来源没有编号时用；编号对应的是另一个人时谁也不私信，请管理员核对', async () => {
     const h = setup({ settings: { owners: { 张伟: alice, u_9: alice } } });
-    h.data.items = [h.item('same', { owner: { id: 'u_2', name: '张伟', openId: bob } }), h.item('clash', { owner: { id: 'u_9', openId: bob } }), h.item('named', { owner: { id: 'u_3', name: '张伟' } })]; await h.live();
+    h.data.items = [h.item('same', { owner: { id: 'u_2', name: '张伟', openId: bob } }), h.item('clash', { owner: { id: 'u_9', openId: bob } }), h.item('numbered', { owner: { id: 'u_3', name: '张伟' } }), h.item('named', { owner: { id: '张伟', name: '张伟' } })]; await h.save();
+    // 开始之前，预览就写明对不上的是谁、该填哪个编号。
+    expect(h.messages[0]!.tail.join()).toMatch(/待办 numbered.*填的是名字，对它不起作用.*`u_3`/); await h.click(h.messages[0]!, 'start', admin);
     const directs = h.messages.filter(card => card.kind === 'direct'); expect(directs.map(card => [card.to, card.entries.map(entry => entry.key)])).toEqual(expect.arrayContaining([[{ openId: bob }, ['item:same']], [{ openId: alice }, ['item:named']]])); expect(directs).toHaveLength(2);
-    expect(h.messages.at(-1)!.tail.join()).toMatch(/待办 clash.*不是同一个人/);
+    expect(h.messages.at(-1)!.tail.join()).toMatch(/待办 clash.*不是同一个人.*`u_9`/);
   });
   it('发到一半重启后，已经退群的人不再收到；查不到时留着下次再发', async () => {
     const h = setup(); h.data.items = [h.item('a'), h.item('c', { owner: { id: 'bob' } })]; await h.live(); h.clear();
@@ -561,6 +563,14 @@ describe('等待期间情况变了', () => {
     await expect(h.service.propose(incident, [{ title: '补监控' }], origin)).rejects.toMatchObject({ code: 'FOLLOWUP_CARD_FAILED' });
     await h.service.idle(); expect(h.kinds()).not.toContain('closing');
   });
+  it('准备收尾卡、或写入排队时别的群也开始了巡检：不知道该记到哪边，不发也不写', async () => {
+    const h = setup({ replyWithinMs: 10 }), third = { ...scope, chatId: 'oc_third' }; await h.live(); h.clear();
+    const startThird = async () => { await h.service.save(third, h.settings, (await h.service.view(third)).revision); await h.store.changePatrol(third, current => ({ ...current!, stage: 'live' })); };
+    await h.service.propose(incident, [{ title: '补监控' }], origin); await queued(h, h.messages[0]!, 'record', bob, startThird); expect(h.writes).toEqual([]);
+    await h.service.save(third, { ...h.settings, enabled: false }, (await h.service.view(third)).revision); h.clear(); const { chatName } = h.channel;
+    h.channel.chatName = async place => { h.channel.chatName = chatName; await startThird(); return chatName(place); };
+    await expect(h.service.propose(incident, [{ title: '写复盘' }], origin)).rejects.toMatchObject({ code: 'FOLLOWUP_CARD_FAILED' }); await h.service.idle(); expect(h.kinds()).not.toContain('closing');
+  });
   it('准备收尾卡时来源换了表：不发旧表的卡；重新开始后同一件事还能再提', async () => {
     const h = setup(); await h.live(); h.clear(); const { personName } = h.channel;
     h.channel.personName = async (...args) => { h.data.target = 't2'; return personName(...args); };
@@ -609,15 +619,21 @@ describe('跨群看不出对方有没有同样的待办', () => {
 
 describe('负责人变了的旧卡', () => {
   it('转给同名同事、对方没有可靠账号时，原负责人连点两次也不能改；编号没变时照常', async () => {
-    const h = setup({ settings: { owners: { 张伟: alice } } }); h.data.items = [h.item('a', { owner: { id: 'u_1', name: '张伟' } }), h.item('b', { owner: { id: 'u_1', name: '张伟' } })]; await h.live();
+    const h = setup({ settings: { owners: { u_1: alice, 张伟: alice } } }); h.data.items = [h.item('a', { owner: { id: 'u_1', name: '张伟' } }), h.item('b', { owner: { id: 'u_1', name: '张伟' } })]; await h.live();
     const direct = h.messages.find(card => card.kind === 'direct')!, id = (key: string) => direct.entries.find(entry => entry.key === `item:${key}`)!.id;
     h.data.items = [h.item('a', { title: '新内容', owner: { id: 'u_2', name: '张伟' } }), h.item('b', { owner: { id: 'u_1', name: '张伟' } })];
     for (let time = 0; time < 2; time++) expect(await h.click(direct, 'done', alice, id('a'))).toMatchObject({ type: 'warning' });
     expect(h.writes).toEqual([]); expect(JSON.stringify(await h.card(direct.id))).not.toContain('新内容');
     await h.click(direct, 'done', alice, id('b')); expect(await h.click(direct, 'done', alice, id('b'))).toMatchObject({ type: 'success' }); expect(h.writes).toMatchObject([{ change: { id: 'b' } }]);
   });
+  it('转给同名同事之后，下一轮和重启后都不再私信原负责人，只在汇总里请管理员填编号', async () => {
+    const h = setup({ settings: { owners: { 张伟: alice, u_1: alice } } }); h.data.items = [h.item('a', { dueDate: undefined, owner: { id: 'u_1', name: '张伟' } })]; await h.live(); expect(h.kinds()).toContain('direct'); h.clear();
+    h.data.items = [h.item('a', { title: '乙的新内容', dueDate: undefined, owner: { id: 'u_2', name: '张伟' } }), h.item('known', { owner: { id: 'u_1', name: '张伟', openId: alice }, updatedAt: h.ago(0) })];
+    h.restart(); await h.week(1); await h.week(2);
+    expect(h.kinds()).not.toContain('direct'); expect(h.messages.at(-1)!.tail.join()).toMatch(/乙的新内容.*改填来源里的编号 `u_2`/); expect(h.writes).toEqual([]);
+  });
   it('编号换了，但来源给出的账号就是本人：刷新后可以继续', async () => {
-    const h = setup({ settings: { owners: { 张伟: alice } } }); h.data.items = [h.item('a', { owner: { id: 'u_1', name: '张伟' } })]; await h.live(); const direct = h.messages.find(card => card.kind === 'direct')!;
+    const h = setup({ settings: { owners: { u_1: alice } } }); h.data.items = [h.item('a', { owner: { id: 'u_1', name: '张伟' } })]; await h.live(); const direct = h.messages.find(card => card.kind === 'direct')!;
     h.data.items = [h.item('a', { owner: { id: 'u_9', name: '张伟', openId: alice } })];
     await h.click(direct, 'done', alice, '1'); expect(await h.click(direct, 'done', alice, '1')).toMatchObject({ type: 'success' }); expect(h.writes).toHaveLength(1);
   });
@@ -637,10 +653,18 @@ describe('同一件事只新增一次', () => {
     h.data.signals = [signal(h, '队列积压（华东）'), { ...signal(h, '磁盘满'), key: 'disk', count: 4 }]; await h.week(2); const second = h.messages.at(-1)!; expect(second.id).not.toBe(first.id); expect(second).toMatchObject({ kind: 'group', entries: [{ id: '1', title: '队列积压（华东）' }, {}] });
     await h.click(first, 'claim', bob, '1'); expect((await h.click(second, 'claim', alice, '1')).content).toContain('没有重复新增'); expect(h.writes).toHaveLength(1);
   });
-  it('两个群用同一份来源时，另一个群立过项的也认得', async () => {
-    const h = setup(), other = { ...scope, chatId: 'oc_other' }; h.data.signals = [signal(h, '队列积压')]; await h.live(); const first = h.messages.at(-1)!;
+  it('两个群各自绑定同一张表时，另一个群立过项的也认得', async () => {
+    const h = setup(), other = { ...scope, chatId: 'oc_other' }; h.data.perChat = true; h.data.signals = [signal(h, '队列积压')]; await h.live(); const first = h.messages.at(-1)!;
     h.data.signals = [signal(h, '队列积压（华东）')]; await h.service.save(other, h.settings, 0); await h.service.idle(); await h.click(h.messages.at(-1)!, 'start', admin); const second = h.messages.at(-1)!; expect(second).toMatchObject({ kind: 'group', to: { chatId: 'oc_other' } });
     await h.click(first, 'claim', bob, '1'); expect((await h.click(second, 'claim', alice, '1')).content).toContain('没有重复新增'); expect(h.writes).toHaveLength(1);
+  });
+  it('立过项的待办已经关闭：旧的立项卡不再新增；关闭之后又出现才由巡检请人重新打开', async () => {
+    const h = setup(); h.data.signals = [signal(h, '积压 10 条')]; await h.live(); const first = h.messages.at(-1)!;
+    h.data.signals = [signal(h, '积压 20 条'), { ...signal(h, '磁盘满'), key: 'disk', count: 4 }]; await h.week(2); const second = h.messages.at(-1)!;
+    await h.click(second, 'claim', bob, '1'); h.clock.now += day; Object.assign(h.data.items[0]!, { status: 'done', closedAt: h.ago(0), version: 'closed' }); h.restart();
+    expect((await h.click(first, 'claim', alice, '1')).content).toContain('那条待办已关闭，没有重复新增'); expect(h.writes).toHaveLength(1);
+    h.clear(); await h.week(3); expect(JSON.stringify(h.messages)).not.toContain('reopen');
+    h.data.signals = [{ ...signal(h, '积压 30 条'), lastAt: h.ago(0) }]; await h.week(4); expect(h.messages.find(card => card.kind === 'direct')).toMatchObject({ to: { openId: bob }, entries: [{ kind: 'reopen' }] });
   });
   it('标题写进来源后会变样：按写进去之后的样子比较', async () => {
     const h = setup(); h.data.storedTitle = title => title.replaceAll('<', '＜'); await h.live(); h.clear(); const title = '补监控 <at user_id=x>';
@@ -673,5 +697,66 @@ describe('中途退出和换表之后', () => {
     const h = setup(); h.data.items = [h.item('a')]; h.data.items[0]!.version = 'same'; await h.live(); await h.click(h.messages.find(card => card.kind === 'direct')!, 'mute', alice, '1'); h.clear();
     h.data.target = 't2'; const crash = hang(h, 'changePatrol', patrol => patrol.target === 't2'); void h.service.tick(); await crash.stopped; crash.restore();
     h.restart(); await h.tick(); await h.click(h.messages.at(-1)!, 'start', admin); expect(h.messages.filter(card => card.kind === 'direct')).toMatchObject([{ to: { openId: alice }, entries: [{ key: 'item:a' }] }]);
+  });
+});
+
+describe('别的群提交的后续没写进来', () => {
+  const incident = { appId: scope.appId, chatId: 'oc_incident' }, origin = { sessionId: 's1', taskId: 't1', replyTo: 'om_topic' };
+  const limited = new RuntimeError('FOLLOWUP_WRITE_FAILED', '「团队待办」没有接受这次修改：请求太频繁。', 502);
+  const told = (h: ReturnType<typeof setup>) => h.texts.map(item => item.text);
+  it('逐条私信巡检负责人，写明标题、谁提交的和原因；重启和反复轮询不重发，超过五条也不漏', async () => {
+    const h = setup(); await h.live(); h.clear(); h.data.writeError = limited; const titles = Array.from({ length: 6 }, (_, index) => `后续 ${index + 1}`);
+    await h.service.propose(incident, titles.map(title => ({ title })), origin); for (const index of titles.keys()) await h.click(h.messages[0]!, 'record', bob, String(index + 1));
+    await h.tick(); h.restart(); await h.tick(); expect(h.texts.map(item => item.to)).toEqual(titles.map(() => ({ openId: admin })));
+    for (const [index, title] of titles.entries()) expect(told(h)[index]).toMatch(new RegExp(`「${title}」，Bob .*请求太频繁`));
+    expect((await h.service.view(scope)).message).toContain('有 6 条没有顺利写进来');
+  });
+  it('免打扰时先不发，结束后补上；发送结果不明时接着发到成功为止；写成了和已有同样的不打扰', async () => {
+    const h = setup(); await h.live(); h.clear(); h.data.items = [h.item('x', { title: '已有的' })]; h.world.quiet = h.clock.now + day;
+    await h.service.propose(incident, [{ title: '失败的' }, { title: '已有的' }, { title: '写成的' }], origin); const card = h.messages[0]!;
+    h.data.writeError = limited; await h.click(card, 'record', bob, '1'); h.data.writeError = undefined; await h.click(card, 'record', bob, '2'); await h.click(card, 'record', bob, '3'); expect(h.texts).toEqual([]);
+    await h.save({ staleDays: 20 }); h.world.quiet = undefined; const { text } = h.channel; h.channel.text = async () => { throw new Error('超时'); }; await h.tick(); h.channel.text = text; h.clock.now += 60_000; await h.tick(); await h.tick();
+    expect(told(h)).toEqual([expect.stringContaining('「失败的」')]);
+  });
+  it('等点的人本人授权时不打扰负责人', async () => {
+    const h = setup(); h.data.personal = true; await h.live(); h.clear(); h.data.denied = new RuntimeError('CREDENTIAL_AUTHORIZATION_REQUIRED', '需要本人授权。', 403);
+    await h.service.propose(incident, [{ title: '补监控' }], origin); await h.click(h.messages[0]!, 'record', bob, '1'); expect(h.texts).toEqual([]);
+    h.data.denied = undefined; await h.click(h.messages[0]!, 'record', bob, '1'); expect(h.writes).toHaveLength(1);
+  });
+  it('确定没写进去的，换表或重新预览之后可以重新提交；写成的和结果未知的不再问', async () => {
+    for (const change of ['target', 'settings'] as const) {
+      const h = setup(); await h.live(); h.clear(); const items = ['失败的', '写成的', '未知的'].map(title => ({ title }));
+      await h.service.propose(incident, items, origin); const card = h.messages[0]!;
+      h.data.writeError = limited; await h.click(card, 'record', bob, '1'); h.data.writeError = undefined; await h.click(card, 'record', bob, '2'); h.data.writeError = new FollowupUnknownResult('写入结果未知。'); await h.click(card, 'record', bob, '3'); h.data.writeError = undefined;
+      expect(await h.service.propose(incident, items, { ...origin, taskId: 't2' })).not.toHaveProperty('asked');
+      if (change === 'target') { h.data.target = 't2'; h.data.items = []; await h.tick(); } else await h.save({ owners: { alice } });
+      await h.click(h.messages.at(-1)!, 'start', admin); h.clear();
+      expect(await h.service.propose(incident, items, { ...origin, taskId: 't3' })).toMatchObject({ asked: 1 }); expect(h.messages[0]!.entries).toMatchObject([{ title: '失败的' }]);
+      await h.click(h.messages[0]!, 'record', bob, '1'); expect(h.writes.at(-1)).toMatchObject({ change: { title: '失败的' } });
+    }
+  });
+});
+
+describe('拖了一天还没发完', () => {
+  const group = (h: ReturnType<typeof setup>) => h.messages.filter(card => card.kind === 'group');
+  it.each([
+    ['来源不可用', (h: ReturnType<typeof setup>, on: boolean) => { h.data.unavailable = on; }],
+    ['通知被暂停', (h: ReturnType<typeof setup>, on: boolean) => { h.world.gate = on ? { state: 'blocked', message: '本群暂停了主动通知。' } : { state: 'ok' }; }]
+  ])('%s：这次作废，恢复后按最新内容重新生成，不发旧汇总；已经私信过的不重发', async (_name, block) => {
+    const h = setup(); h.data.items = [h.item('a', { updatedAt: h.ago(1) })]; await h.live(); h.clear();
+    h.data.items = [h.item('a'), h.item('old', { title: '旧内容', owner: undefined })]; h.world.send = card => { if (card.kind === 'direct') block(h, true); };
+    await h.week(1); expect(h.kinds()).toEqual(['direct']); h.world.send = undefined; h.clock.now += 2 * 60 * 60_000; await h.tick(); expect((await h.service.view(scope)).lastRun).not.toMatchObject({ message: expect.stringContaining('作废') });
+    h.clock.now += day; h.restart(); await h.tick(); expect((await h.service.view(scope)).lastRun).toMatchObject({ outcome: 'failed', message: expect.stringContaining('已经作废') });
+    h.data.items = [h.data.items[0]!, h.item('new', { title: '新内容', owner: undefined })]; block(h, false); await h.tick(); expect(group(h)).toEqual([]);
+    h.clear(); await h.week(2); expect(group(h)).toMatchObject([{ entries: [{ title: '新内容' }] }]); expect(h.kinds()).toEqual(['direct', 'group']);
+  });
+  it('一天之内恢复的接着发完，不重新生成', async () => {
+    const h = setup(); await h.live(); h.clear(); h.data.items = [h.item('a'), h.item('b', { owner: undefined })]; h.world.send = card => { if (card.kind === 'direct') h.data.unavailable = true; };
+    await h.week(1); h.world.send = undefined; h.clock.now += 20 * 60 * 60_000; await h.tick(); h.data.unavailable = false; await h.tick(); expect(h.kinds()).toEqual(['direct', 'group']);
+  });
+  it('预览没发出去的，换成最新内容重新私信', async () => {
+    const h = setup(); h.data.items = [h.item('a', { title: '旧内容' })]; h.world.send = () => { h.world.gate = { state: 'blocked', message: '本群暂停了主动通知。' }; throw new Error('断线'); };
+    await h.save(); expect(h.messages).toEqual([]); h.world.send = undefined; h.data.items = [h.item('a', { title: '新内容' })]; h.clock.now += day + 60_000; await h.tick(); h.world.gate = { state: 'ok' }; await h.tick();
+    expect(h.kinds()).toEqual(['preview']); expect(h.messages[0]!.tail.join()).toContain('新内容');
   });
 });

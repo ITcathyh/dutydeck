@@ -118,11 +118,11 @@ function OwnerMap({ owners, members, onChange }: { owners: Record<string, string
   const add = () => { onChange({ ...owners, [name.trim()]: openId! }); setName(''); setOpenId(undefined); };
   return <div className="space-y-2">
     <p className="text-caption font-medium text-secondary">人员对应</p>
-    <p className="text-caption text-subtle">来源里的负责人对不上飞书账号时，在这里指明是谁。对不上的事项只列在汇总里，不会私信。</p>
+    <p className="text-caption text-subtle">来源里的负责人对不上飞书账号时，在这里指明是谁。要填来源里的编号，预览和群汇总会列出对不上的编号；来源没有编号时才填名字。对不上的事项只列在汇总里，不会私信。</p>
     {Object.entries(owners).map(([key, value]) => <div key={key} className="flex items-center gap-2 text-caption"><span className="min-w-0 flex-1 truncate">{key} → {members.find(member => member.openId === value)?.name ?? value}</span>
       <IconButton label={`删除 ${key} 的对应`} onClick={() => onChange(Object.fromEntries(Object.entries(owners).filter(([item]) => item !== key)))}><Trash2 size={14} /></IconButton></div>)}
     <div className="flex flex-wrap items-center gap-2">
-      <Input className="min-w-0 flex-1" aria-label="来源里的名字或编号" placeholder="来源里的名字或编号" value={name} onChange={event => setName(event.target.value)} />
+      <Input className="min-w-0 flex-1" aria-label="来源里的编号" placeholder="来源里的编号" value={name} onChange={event => setName(event.target.value)} />
       <div className="min-w-0 flex-1"><MemberSelect label="对应的群成员" members={members} value={openId} onChange={member => setOpenId(member.openId)} /></div>
       <Button variant="secondary" size="sm" disabled={!name.trim() || !openId} onClick={add}>添加</Button>
     </div>

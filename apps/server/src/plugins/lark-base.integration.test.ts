@@ -38,7 +38,7 @@ async function setup() {
   const service = new PluginCredentialService({ host, config: repos.config, turns: { resolve: async () => ({ turn, requester: { appId: scope.appId, openId: 'ou_bot_alice' }, assertCurrent: async () => undefined }) } as never, grants: new CredentialGrants(repos.config, undefined as never), identity: undefined as never, notify, log, canUseBot: async () => true, personName: async () => 'Alice', taskOpen: () => false });
   const sources = new FollowupSources({ host, credentials: service, collaboration: repos.collaboration, log });
   const agent = async (...command: string[]) => (await service.issue('t', undefined, { provider: 'lark-base/base', access: 'read', hosted: true, command: ['base', ...command] }) as { hosted: { exitCode: number; stdout: string; stderr: string; timedOut?: boolean; info: Record<string, unknown> } }).hosted;
-  return { fake, bind, notify, agent, uses: () => recentCredentialUses(repos.config), source: () => sources.resolve('lark-base/todos', scope) };
+  return { fake, bind, notify, agent, sources, uses: () => recentCredentialUses(repos.config), source: () => sources.resolve('lark-base/todos', scope) };
 }
 
 it('巡检：机器人应用读取，机器主人写入；撞上别人修改不覆盖，没有答复按结果未知', async () => {
@@ -79,6 +79,13 @@ it('说明字段没有配置时，不读表就能发现；比较标题用写进�
   await bind({ config: { ...fake.config, description_field: undefined } }); const before = (await fake.calls()).length;
   for (const work of [() => source().check!(create), () => source().write(create, writer)]) await expect(work()).rejects.toMatchObject({ code: 'FOLLOWUP_CHANGE_UNSUPPORTED', message: expect.stringContaining('description_field') });
   expect(await fake.calls()).toHaveLength(before);
+});
+
+it('两个群绑定同一张表时，身份和字段对应不同也算同一份数据；换了表不算', async () => {
+  const { fake, bind, sources } = await setup(), at = (chatId: string) => sources.resolve('lark-base/todos', { ...scope, chatId });
+  await bind({ chatId: 'oc_other', expectedRevision: 0, config: { ...fake.config, read_as: 'owner', priority_field: undefined, priorities: undefined } });
+  expect(at('oc_other').dataset).toBe(at(scope.chatId).dataset); expect(at('oc_other').dataset).toBeTruthy(); expect(at('oc_other').target).not.toBe(at(scope.chatId).target);
+  await bind({ config: { ...fake.config, table_id: signalTable } }); expect(at('oc_other').dataset).not.toBe(at(scope.chatId).dataset);
 });
 
 it('检查命令要读信号表时，信号表也要在代写范围里', async () => {

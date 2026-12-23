@@ -31,7 +31,7 @@ export const followupPatrolSettingsSchema = z.object({
   signalDays: z.number().int().min(1).max(90).default(2),
   /** 同一条私信提醒连续几次没有回应后，不再单独私信。 */
   ignoreLimit: z.number().int().min(1).max(10).default(3),
-  /** 外部系统里的负责人编号或名字对应到飞书 open_id。 */
+  /** 外部系统里的负责人编号对应到飞书 open_id；系统没有编号时用名字。 */
   owners: z.record(z.string().trim().min(1).max(200), openId).refine(value => Object.keys(value).length <= 500, '最多对应 500 个人').default({})
 }).strict().refine(value => value.signalDays <= value.signalWindowDays, { path: ['signalDays'], message: '出现天数不能多于查看的天数' });
 export type FollowupPatrolSettings = z.infer<typeof followupPatrolSettingsSchema>;
