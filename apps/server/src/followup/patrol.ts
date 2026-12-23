@@ -7,7 +7,7 @@ import {
   type CollaborationScope, type FollowupCandidate, type FollowupChange, type FollowupItem, type FollowupPatrolSettings, type FollowupPatrolSettingsInput, type FollowupPatrolView, type FollowupPerson, type FollowupRunSummary
 } from '@dutydeck/shared';
 import { jsonSha256 } from '../platform/hash.js';
-import { evaluateFollowups, isDate, itemVersion, localDate, plainText, scheduledAt, shortTitle, type FollowupFinding, type FollowupSourceData } from './checks.js';
+import { evaluateFollowups, isDate, itemVersion, localDate, normalized, plainText, scheduledAt, shortTitle, type FollowupFinding, type FollowupSourceData } from './checks.js';
 import { FollowupUnknownResult, shown, unknownResult, type FollowupSource, type FollowupSources, type FollowupWriteResult } from './sources.js';
 import type { FollowupCard, FollowupEntry, FollowupListed, FollowupPatrol, FollowupStore, FollowupTrack } from './store.js';
 
@@ -70,7 +70,6 @@ const scopeKey = (scope: CollaborationScope) => `${scope.appId} ${scope.chatId}`
 /** 一次核对没有通过。retry 是一时的（暂时查不到、免打扰时段），稍后可能就行；其余不会自己变好。 */
 interface Refusal { reason: 'waiting' | 'unsure' | 'person' | 'patrol' | 'target' | 'source'; retry: boolean; message: string }
 const submissionDays = 14;
-const normalized = (title: string) => shortTitle(title).replace(/\s+/g, '').toLowerCase();
 const messageOf = (error: unknown) => error instanceof RuntimeError ? error.message : '服务暂时不可用。';
 
 export class FollowupPatrols {
@@ -239,11 +238,6 @@ export class FollowupPatrols {
     // 读到的是 source.target 那份数据；和巡检记录的不一致，或读的途中又换了表，就整次丢弃，下次轮询先重新预览。
     if (source.target !== patrol.target || this.targetOf(patrol) !== patrol.target) return this.note(patrol, 'running', '待办来源的配置刚刚改过，稍后重新核对。');
     await this.store.dropOldTracks(scope, patrol.target);
-    const links = await this.store.links(scope.appId, source.dataset);
-    for (const [signalKey, itemId] of links) {
-      const item = data.items.find(candidate => candidate.id === itemId);
-      if (item && !item.signalKeys?.includes(signalKey)) item.signalKeys = [...item.signalKeys ?? [], signalKey];
-    }
     const findings = evaluateFollowups(data, patrol.settings, now);
     for (const finding of findings) if (finding.signal && !finding.conclusion) {
       const conclusion = await this.options.findConclusion?.(scope, finding.signal).catch(() => undefined);
@@ -675,7 +669,7 @@ export class FollowupPatrols {
       const name = await this.channel.personName(scope.appId, openId).catch(() => undefined), external = Object.entries(settings.owners).find(([, value]) => value === openId)?.[0];
       return { operator: { id: external ?? openId, openId, ...(name ? { name } : {}) }, who: name ?? openId };
     };
-    let source: FollowupSource, change: FollowupChange, person: Awaited<ReturnType<typeof identify>>, existing: FollowupItem | undefined;
+    let source: FollowupSource, change: FollowupChange, person: Awaited<ReturnType<typeof identify>>, existing: FollowupItem | undefined, personal = false;
     try {
       source = this.options.sources.resolve(settings.source, scope);
       if (source.target !== card.target) return back('待办来源的配置刚刚改过，没有写入。');
@@ -695,16 +689,15 @@ export class FollowupPatrols {
         person = await identify();
         change = this.change(source, settings, entry, undefined, input, person, `followup_${card.id}_${entry.id}`);
         // 配置不全先说，不等查完有没有同样的：否则从报不报错就能看出另一个群有没有这条。
-        await source.check?.(change);
+        personal = (await source.check?.(change))?.personal ?? false;
         const { items, complete } = await source.read(now, { signalDays: settings.signalWindowDays, closedDays }), refused = await check();
         if (refused) return back(`${refused.message}没有写入。`);
-        const linked = (entry.signalKey ? await this.store.links(scope.appId, source.dataset) : []).flatMap(([key, itemId]) => key === entry.signalKey ? [itemId] : []), same = (title: string) => normalized(source.storedTitle?.(title) ?? title);
+        const same = (title: string) => normalized(source.storedTitle?.(title) ?? title);
         // 这类信号立过项就不再新增，关闭了也一样：要不要重新打开由巡检按关闭之后有没有再出现来判断。
-        const raised = items.filter(item => entry.signalKey && item.signalKeys?.includes(entry.signalKey) || linked.includes(item.id));
+        const raised = items.filter(item => entry.signalKey && item.signalKeys?.includes(entry.signalKey));
         existing = raised.find(item => item.status === 'open') ?? items.find(item => item.status === 'open' && same(item.title) === same(entry.title)) ?? raised[0];
         if (!complete && (foreign || !existing)) return back('这次没有读全来源里的待办，不能确认有没有同样的一条，没有新增。请到原系统里确认，需要时直接在那里添加。');
         if (existing && !foreign) {
-          if (entry.signalKey) await this.store.link(scope, entry.signalKey, existing.id, source.dataset);
           const note = existing.status === 'open' ? '已经有一条同样的待办，没有重复新增。' : '这类问题已经立过项，那条待办已关闭，没有重复新增。需要时请到原系统重新打开。';
           await this.settle(card, entry.id, { state: 'done', note, ...(existing.url ? { url: existing.url } : {}) });
           return { type: 'info', content: note };
@@ -720,8 +713,8 @@ export class FollowupPatrols {
         await this.store.changePatrol(scope, current => !current || current.submissions?.some(item => item.id === id) ? undefined : { ...current, submissions: [...current.submissions ?? [], { id, at: this.iso(), title: entry.title, by: plainText(who, 40), reason: reason.slice(0, 300) }].slice(-50) });
         this.detach(this.tellSubmissions(scope));
       }
-      const note = `已提交（${plainText(who, 40)}），结果由那个群的待办巡检负责人查看。${source.personal ? '如果收到授权私信，授权后请再点一次。' : ''}`;
-      await this.settle(card, entry.id, { state: source.personal ? 'open' : 'done', note, ...(unwritten ? { unwritten } : {}) });
+      const note = `已提交（${plainText(who, 40)}），结果由那个群的待办巡检负责人查看。${personal ? '如果收到授权私信，授权后请再点一次。' : ''}`;
+      await this.settle(card, entry.id, { state: personal ? 'open' : 'done', note, ...(unwritten ? { unwritten } : {}) });
       return { type: 'info', content: note };
     };
     let result: FollowupWriteResult, refused: Refusal | undefined;
@@ -752,11 +745,7 @@ export class FollowupPatrols {
       throw error;
     }
     if (foreign) return submitted(result.warning && `已写入，但${result.warning}`);
-    const linked = result.id ?? entry.itemId;
-    if (entry.signalKey && linked) await this.store.link(scope, entry.signalKey, linked, source.dataset);
-    // 新增成功却拿不到编号：没法对应回这类信号，先不再提醒，免得重复立项。
-    if (entry.kind === 'signal' && !linked) await this.store.setTrack(scope, card.target, { key: entry.key, unanswered: 0, muted: true });
-    else await this.store.removeTrack(scope, card.target, entry.key);
+    await this.store.removeTrack(scope, card.target, entry.key);
     const done = { keep: '已更新', done: '已标记完成', drop: '已标记不做', claim: entry.kind === 'signal' ? '已立项' : '已认领', reopen: '已重新打开', record: '已记下' }[action as 'keep' | 'done' | 'drop' | 'claim' | 'reopen' | 'record'];
     const warning = result.warning ?? '', text = `${done}${change.dueDate ? `，预计 ${change.dueDate} 完成` : ''}（${plainText(who, 40)}）。${warning}`;
     await this.settle(card, entry.id, { state: 'done', note: text, ...(result.url ? { url: result.url } : {}) });

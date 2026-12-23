@@ -122,10 +122,6 @@ export class FollowupStore {
   /** 清掉旧数据留下的提醒记录；它们已经不起作用，中途退出也没关系。 */
   async dropOldTracks(scope: CollaborationScope, target: string | undefined) { for (const row of await this.rows<FollowupTrack>(`${scoped('track', scope)}.`)) if (row.value.target !== target) await this.config.remove?.(row.key, row.raw); }
 
-  /** 从信号认领出来的待办；外部系统不返回对应关系时靠它认。dataset 是待办存在哪份数据里：换了表就不算数，几个群用同一张表时互相认得。 */
-  async links(appId: string, dataset: string | undefined) { return (await this.rows<{ signalKey: string; itemId: string; dataset?: string }>(`${prefix}${appId}.link.`)).filter(row => row.value.dataset === dataset).map(({ value }) => [value.signalKey, value.itemId] as const); }
-  link(scope: CollaborationScope, signalKey: string, itemId: string, dataset: string | undefined) { return this.config.set(`${scoped('link', scope)}.${jsonSha256([dataset ?? null, signalKey]).slice(0, 40)}`, JSON.stringify({ signalKey, itemId, dataset })); }
-
   private cardKey(appId: string, id: string) { return `${prefix}${appId}.card.${id}`; }
   card(appId: string, id: string) { return this.config.get(this.cardKey(appId, id)).then(raw => parse<FollowupCard>(raw)); }
   async cards(appId: string) { return (await this.rows<FollowupCard>(`${prefix}${appId}.card.`)).map(row => row.value); }

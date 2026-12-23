@@ -35,7 +35,8 @@ export default function register(api) {
     displayName: '示例团队待办',
     async list({ binding, closedSince }) {
       const { items, priorities } = await readTodos(fileOf(binding));
-      const recent = items.filter(item => item.status === 'open' || !item.closedAt || Date.parse(item.closedAt) >= Date.parse(closedSince));
+      // Items raised for a signal are always returned, however old, so the same signal is never raised twice.
+      const recent = items.filter(item => item.status === 'open' || item.signalKeys?.length || !item.closedAt || Date.parse(item.closedAt) >= Date.parse(closedSince));
       return { items: recent.map(toFollowup), complete: true, ...(priorities ? { priorities } : {}) };
     },
     async get({ binding, id }) {

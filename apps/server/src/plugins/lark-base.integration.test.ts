@@ -75,17 +75,21 @@ it('认领时负责人填不上，卡片能看到原因；新增时没写上的�
 
 it('说明字段没有配置时，不读表就能发现；比较标题用写进表格之后的样子', async () => {
   const { fake, bind, source } = await setup(), create = { kind: 'create' as const, dedupeKey: 'k', title: '补监控 <at user_id=x>', description: '', requestedBy: alice };
-  const { id } = await source().write(create, writer); expect((await source().get(id!, Date.now()))!.title).toBe(source().storedTitle!(create.title)); await expect(source().check!(create)).resolves.toBeUndefined();
+  const { id } = await source().write(create, writer); expect((await source().get(id!, Date.now()))!.title).toBe(source().storedTitle!(create.title)); await expect(source().check!(create)).resolves.toEqual({ personal: false });
   await bind({ config: { ...fake.config, description_field: undefined } }); const before = (await fake.calls()).length;
   for (const work of [() => source().check!(create), () => source().write(create, writer)]) await expect(work()).rejects.toMatchObject({ code: 'FOLLOWUP_CHANGE_UNSUPPORTED', message: expect.stringContaining('description_field') });
   expect(await fake.calls()).toHaveLength(before);
 });
 
-it('两个群绑定同一张表时，身份和字段对应不同也算同一份数据；换了表不算', async () => {
-  const { fake, bind, sources } = await setup(), at = (chatId: string) => sources.resolve('lark-base/todos', { ...scope, chatId });
-  await bind({ chatId: 'oc_other', expectedRevision: 0, config: { ...fake.config, read_as: 'owner', priority_field: undefined, priorities: undefined } });
-  expect(at('oc_other').dataset).toBe(at(scope.chatId).dataset); expect(at('oc_other').dataset).toBeTruthy(); expect(at('oc_other').target).not.toBe(at(scope.chatId).target);
-  await bind({ config: { ...fake.config, table_id: signalTable } }); expect(at('oc_other').dataset).not.toBe(at(scope.chatId).dataset);
+it('两个机器人用同一张表：信号记在表里，写入回执丢了、换个机器人也认得；没写明记在哪一列就不统计也不新增', async () => {
+  const { fake, bind, sources } = await setup(), other = { appId: 'cli_other', chatId: 'oc_other' }, at = (place: typeof scope) => sources.resolve('lark-base/todos', place);
+  const create = { kind: 'create' as const, dedupeKey: 'k', title: '磁盘 10 条', description: '', signalKey: '磁盘满，只读', requestedBy: alice };
+  await bind({ botAppId: other.appId, chatId: other.chatId, expectedRevision: 0 }); await fake.change(state => { state.faults = { '+record-upsert': [{ garbage: true, applied: true }] }; });
+  await expect(at(scope).write(create, writer)).rejects.toBeInstanceOf(FollowupUnknownResult);
+  expect((await at(other).read(Date.now(), window)).items).toContainEqual(expect.objectContaining({ title: '磁盘 10 条', signalKeys: expect.arrayContaining(['磁盘满，只读']) }));
+  const before = (await fake.calls('+record-upsert')).length, config = { ...fake.config, signal_keys_field: undefined }; await bind({ config }); await bind({ botAppId: other.appId, chatId: other.chatId, expectedRevision: 1, config });
+  for (const place of [scope, other]) { await expect(at(place).read(Date.now(), window)).rejects.toMatchObject({ message: expect.stringContaining('signal_keys_field') }); await expect(at(place).write(create, writer)).rejects.toMatchObject({ message: expect.stringContaining('signal_keys_field') }); }
+  expect(await fake.calls('+record-upsert')).toHaveLength(before);
 });
 
 it('检查命令要读信号表时，信号表也要在代写范围里', async () => {

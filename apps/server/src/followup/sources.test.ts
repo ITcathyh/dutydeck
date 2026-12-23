@@ -12,6 +12,7 @@ import { recentCredentialUses } from '../plugins/credential-uses.js';
 import { checkFollowupProviders } from '../plugins/followup-providers.js';
 import { PluginHost } from '../plugins/host.js';
 import { PluginStore } from '../plugins/store.js';
+import { evaluateFollowups } from './checks.js';
 import { FollowupSources, type FollowupWriter } from './sources.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -96,11 +97,14 @@ describe('示例插件：本地文件里的团队待办', () => {
     await bind({ credentials: { todos: { operations: { create: 'bot' } } } }); expect(target()).toBe(before);
     await bind({ config: { file: `${file}.other` } }); expect(target()).not.toBe(before);
   });
-  it('两个群各自绑定同一份数据：卡片各管各的，立项记录互相认得；换了文件就不认', async () => {
-    const { sources, bind, file } = await setup(), other = { ...scope, chatId: 'oc_other' }, at = (place: typeof scope) => { const { target, dataset } = sources.resolve('team-todos/todos', place); return { target, dataset }; };
-    await bind({ chatId: other.chatId, expectedRevision: 0 }); expect(at(other).target).not.toBe(at(scope).target); expect(at(other).dataset).toBe(at(scope).dataset); expect(at(scope).dataset).toBeTruthy();
-    await bind({ config: { file: `${file}.other` } }); expect(at(other).dataset).not.toBe(at(scope).dataset);
-    expect(sources.resolve('local', other).dataset).not.toBe(sources.resolve('local', scope).dataset);
+  it('对应过信号的待办关闭再久也读得到；没有对应过的只读近期关闭的', async () => {
+    const { sources, read, file } = await setup(), source = sources.resolve('team-todos/todos', scope), data = await read(); data.items[1].closedAt = ago(200); await writeFile(file, JSON.stringify(data));
+    const { items, signals } = await source.read(Date.now(), window); expect(items.map(item => item.id)).toEqual(['todo_1', 'todo_2']);
+    expect(evaluateFollowups({ items, signals, complete: true }, { checks: ['recurring', 'reopened'], staleDays: 14, signalCount: 1, signalDays: 1 }, Date.now())).toMatchObject([{ kind: 'reopen', item: { id: 'todo_2' } }]);
+  });
+  it('要不要本人授权只看新增用谁的身份，不看修改', async () => {
+    const change: FollowupChange = { kind: 'create', dedupeKey: 'k1', title: '补监控', description: '', requestedBy };
+    for (const [create, update, personal] of [['bot', 'requester', false], ['requester', 'bot', true]] as const) expect(await (await setup({ todos: { operations: { create, update } } })).sources.resolve('team-todos/todos', scope).check!(change)).toEqual({ personal });
   });
   it('读取途中换了表又换回来：不把另一份数据的内容当成这一份的', async () => {
     const { sources, bind, file, host } = await setup(), source = sources.resolve('team-todos/todos', scope), other = `${file}.other`; await writeFile(other, JSON.stringify({ items: [{ id: 'todo_1', title: '另一份里的', status: 'open' }] }));
@@ -158,7 +162,7 @@ describe('提供方不守规矩', () => {
   it('注册时核对形状：写入必须指向同一插件里声明了操作类别的凭据提供方', () => {
     const manifest = { credentialProviders: { ok: { operations: {} }, bare: {} } } as never, write = { credentialProvider: 'ok', command: () => [], created: () => undefined };
     expect(checkFollowupProviders('p', 'global', manifest, [provider({ write })])).toMatchObject([{ id: 'p/x' }]);
-    for (const bad of [provider({ id: '../x' }), provider({ displayName: ' ' }), provider({ get: undefined as never }), provider({ target: 'x' as never }), provider({ dataset: 'x' as never }), provider({ write: { ...write, notice: 'x' as never } }), provider({ write: { ...write, title: 'x' as never } }), provider({ write: { ...write, credentialProvider: 'bare' } }), provider({ write: { ...write, credentialProvider: 'missing' } }), undefined as never]) expect(() => checkFollowupProviders('p', 'global', manifest, [bad])).toThrow('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
+    for (const bad of [provider({ id: '../x' }), provider({ displayName: ' ' }), provider({ get: undefined as never }), provider({ target: 'x' as never }), provider({ write: { ...write, notice: 'x' as never } }), provider({ write: { ...write, title: 'x' as never } }), provider({ write: { ...write, credentialProvider: 'bare' } }), provider({ write: { ...write, credentialProvider: 'missing' } }), undefined as never]) expect(() => checkFollowupProviders('p', 'global', manifest, [bad])).toThrow('PLUGIN_FOLLOWUP_PROVIDER_INVALID');
     expect(() => checkFollowupProviders('p', 'global', manifest, [provider(), provider()])).toThrow();
   });
 });

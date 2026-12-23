@@ -29,7 +29,7 @@ Without `credentials` the patrol only reminds people and shows no buttons that w
 
 ## What to keep when you adapt it
 
-- `list` returns every open item and the ones closed since `closedSince`. If you could not read all of them, return `complete: false`; throw when the read failed. Never return an empty list for a failure.
+- `list` returns every open item, the ones closed since `closedSince`, and every item with `signalKeys` however old it is. An added item keeps its `signalKey` in `signalKeys`; the host relies on that alone to avoid raising a signal twice. If you could not read all of them, return `complete: false`; throw when the read failed. Never return an empty list for a failure.
 - Leave out what the source does not know. A made-up date or owner turns into a wrong reminder.
 - `write.command` only describes the change. The host runs it through `resolveCommand`, with the identity the administrator chose, and records it. There is no delete.
 - A claim arrives with `ownerRequired: true`: if your system cannot store that owner, fail and write nothing. This example always can, so it drops the flag.

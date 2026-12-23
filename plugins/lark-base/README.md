@@ -67,7 +67,7 @@ dutydeck settings followup preview <chatId> --app <appId>
 | `requester_field` | 否 | 提出人，人员。填不填，提出人都会写进说明 |
 | `signal_table_id`、`signal_group_field`、`signal_time_field` | 否 | 反复出现的信号：在这张表里按分组字段计数。可以和待办是同一张表。不填就没有信号 |
 | `signal_base_token`、`signal_title_field` | 否 | 信号表在另一份多维表格里时填 token；给人看的标题字段 |
-| `signal_keys_field` | 否 | 待办表里记录对应信号的字段，内容和信号的分组值一致，多个用逗号或换行分隔。不填时，只认得从巡检卡片上立项的对应关系 |
+| `signal_keys_field` | 填了 `signal_table_id` 时必填 | 待办表里记录对应信号的字段，文本或多选，内容和信号的分组值一致，文本里多个用逗号或换行分隔。从巡检卡片立项时自动填写；用多选时，选项要先在表格里建好，否则不会新增。这类信号立过项没有，只看这一列。两张信号表共用一列时，同样的分组值会当成同一类；要分开就各用一列 |
 | `read_as` | 否 | 巡检读取用 `bot`（默认）还是 `owner` |
 | `bot_config_dir`、`bot_profile` | 见说明 | 机器人应用的 lark-cli 配置目录或 profile。`read_as` 为 `bot` 时至少填一个。不填时人员字段只有名字，也不能写入 |
 | `owner_config_dir`、`owner_profile` | 否 | 机器主人的 lark-cli 配置目录或 profile，不填用默认的 |

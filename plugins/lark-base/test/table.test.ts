@@ -61,6 +61,10 @@ describe('读取待办', () => {
     const { get, list } = await setup();
     expect(await get('recOpen1')).toEqual((await list()).items[0]); expect(await get('recGone1')).toBeUndefined();
   });
+  it('对应过信号的待办关闭再久也返回；分组值里带逗号时整格也算一个', async () => {
+    const { change, list } = await setup(); await change(state => { const rows = state.tables[`${base}/${table}`]!.records; rows.recOld01!.fldKeys = '磁盘满，只读'; rows.recOld02 = { ...rows.recOld01, fldKeys: undefined }; });
+    const { items } = await list(); expect(items.map((item: { id: string }) => item.id)).toEqual(['recOpen1', 'recDone1', 'recOld01']); expect(items[2]).toMatchObject({ status: 'done', signalKeys: ['磁盘满，只读', '磁盘满', '只读'] });
+  });
   it('统计近期反复出现的信号；没有配置时没有信号', async () => {
     const { use, calls } = await setup(), since = ago(14);
     expect(await use((lark, config) => countSignals(lark, config, since))).toMatchObject([{ key: '队列积压', title: '队列积压', count: 2, days: 2 }]);
@@ -78,7 +82,7 @@ describe('读取待办', () => {
 describe('配置有误时指出是哪一项', () => {
   it.each([
     [{ base_token: 'https://example.invalid/base/x' }, 'base_token'], [{ table_id: 'vewX' }, 'table_id'], [{ done_values: [] }, 'done_values'], [{ done_values: ['已完成', '进行中'] }, '进行中'],
-    [{ priorities: undefined }, 'priorities'], [{ priority_field: undefined }, 'priority_field'], [{ signal_time_field: undefined }, 'signal_time_field'], [{ signal_table_id: undefined }, 'signal_table_id'],
+    [{ priorities: undefined }, 'priorities'], [{ priority_field: undefined }, 'priority_field'], [{ signal_time_field: undefined }, 'signal_time_field'], [{ signal_table_id: undefined }, 'signal_table_id'], [{ signal_keys_field: undefined }, 'signal_keys_field'],
     [{ bot_config_dir: undefined }, 'bot_config_dir'], [{ owner_config_dir: 'relative/dir' }, 'owner_config_dir'], [{ table_url: 'https://example.invalid/base/x?table=1' }, 'table_url'], [{ read_as: 'someone' }, 'read_as']
   ])('%j', async (settings, expected) => { const { raw } = await setup({}, settings); expect(() => parseConfig(raw)).toThrow(expected); });
   it.each([

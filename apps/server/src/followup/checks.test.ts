@@ -28,6 +28,8 @@ describe('待办检查', () => {
     expect(evaluate({ signals: [signal({ conclusion: '限额太低' })] })).toMatchObject([{ key: 'signal:queue', kind: 'signal', conclusion: '限额太低' }]);
     expect(evaluate({ signals: [signal({ count: 2 }), signal({ key: 'b', days: 1 })] })).toEqual([]);
     expect(evaluate({ items: [item({ signalKeys: ['queue'] })], signals: [signal()] })).toEqual([]);
+    // 没有记信号、但标题相同的，进行中算已经有了，关闭后不算。
+    expect(evaluate({ items: [item({ title: signal().title })], signals: [signal()] })).toEqual([]); expect(evaluate({ items: [item({ title: signal().title, status: 'done', closedAt: ago(5) })], signals: [signal()] })).toMatchObject([{ kind: 'signal' }]);
   });
   it('关闭之后又出现才建议重新打开，带上原来的结论；关闭之前的不算', () => {
     const closed = item({ status: 'done', closedAt: ago(5), signalKeys: ['queue'], conclusion: '加了限流' });
