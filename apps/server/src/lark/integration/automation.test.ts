@@ -1,5 +1,8 @@
 import { setTopicMute } from '../session/topic-mute.js';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalExecutionJson, installationOwnerTaskActor, type AttemptResultV1, type RepositoryBundle, type TaskRequestV1, writeTaskReport } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
@@ -7,6 +10,7 @@ import { createAutomationIntegration } from './automation.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
 import { runAgentScheduleRequest } from '../agent-tools/schedule-request.js';
 import { SessionAutomationService } from '../../automation/session-automation.js';
+import { targetGuard } from '../../../../../tests/support/target-server.js';
 
 const opened: RepositoryBundle[] = [];
 const claims: Array<ReturnType<RepositoryBundle['control']['attachRuntime']>> = [];
@@ -611,27 +615,56 @@ describe('group-owned schedules and event waits', () => {
     expect(listChatMessages).toHaveBeenCalledTimes(5);
   });
 
-  it('reads the completion state of a Lark task with GET, and only for its creator, assignee or follower', async () => {
-    const f = await fixture();
-    const task = { summary: '评审', completed_at: '0', creator: { id: 'ou_creator', type: 'user' }, members: [{ id: 'ou_alice', type: 'user', role: 'assignee' }, { id: 'ou_follower', type: 'user', role: 'follower' }, { id: 'cli_a', type: 'app', role: 'assignee' }] };
-    const requests: Array<{ method?: string; path: string }> = [];
-    const fetcher = vi.fn(async (url: any, init?: any) => {
-      const path = new URL(String(url)).pathname + new URL(String(url)).search;
-      if (path.includes('/tenant_access_token/')) return Response.json({ code: 0, tenant_access_token: 't', expire: 7200 });
-      requests.push({ method: init?.method, path });
-      return Response.json({ code: 0, data: { task } });
+  describe('reading a Lark task over real HTTP', () => {
+    const path = '/open-apis/task/v2/tasks/guid-1?user_id_type=open_id';
+    const servers: Server[] = [];
+    afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } });
+    /** 与真实接口一致：只认 GET，其他方法和路径返回 404。 */
+    const setup = async (reply: () => { status?: number; body: unknown }) => {
+      const f = await fixture();
+      const requests: string[] = [];
+      const guard = targetGuard(request => request.url!.startsWith('/open-apis/'));
+      const server = createServer((request, response) => {
+        if (!guard.accept(request, response)) return;
+        request.resume();
+        const json = (status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)); };
+        if (request.url!.includes('/tenant_access_token/')) return json(200, { code: 0, tenant_access_token: 'synthetic', expire: 7200 });
+        requests.push(`${request.method} ${request.url}`);
+        if (request.method !== 'GET' || request.url !== path) { response.writeHead(404); return void response.end('404 page not found'); }
+        const { status = 200, body } = reply();
+        json(status, body);
+      });
+      servers.push(server);
+      server.listen(0, '127.0.0.1'); await once(server, 'listening');
+      const env = { LARK_OPEN_API_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, LARK_API_RETRY_BASE_MS: '2' };
+      const integration = createAutomationIntegration(f.repos, f.runtime as any, f.groups as any, { client: config => createLarkCardService(env, globalThis.fetch, config), log: { warn: vi.fn() } });
+      return { read: integration.waitSources.larkTask!, requests };
+    };
+
+    it('uses GET, and only answers its creator, assignee or follower', async () => {
+      const task = { summary: '评审', completed_at: '0', creator: { id: 'ou_creator', type: 'user' }, members: [{ id: 'ou_alice', type: 'user', role: 'assignee' }, { id: 'ou_follower', type: 'user', role: 'follower' }, { id: 'cli_a', type: 'app', role: 'assignee' }] };
+      const { read, requests } = await setup(() => ({ body: { code: 0, data: { task } } }));
+      for (const actor of ['ou_creator', 'ou_alice', 'ou_follower']) expect(await read('s1', 'guid-1', actor)).toEqual({ title: '评审' });
+      expect(requests).toEqual(Array(3).fill(`GET ${path}`));
+      task.completed_at = '1000';
+      expect(await read('s1', 'guid-1', 'ou_alice')).toEqual({ title: '评审', completedAt: '1970-01-01T00:00:01.000Z' });
+      for (const actor of ['ou_bob', 'cli_a', installationOwnerTaskActor, undefined]) {
+        const error = await read('s1', 'guid-1', actor).then(() => undefined, failure => failure);
+        expect(error).toMatchObject({ code: 'SCHEDULE_WAIT_LARK_TASK_FORBIDDEN' });
+        expect(error.message).not.toContain('评审');
+      }
     });
-    const integration = createAutomationIntegration(f.repos, f.runtime as any, f.groups as any, { client: config => createLarkCardService({}, fetcher as any, config), log: { warn: vi.fn() } });
-    const read = integration.waitSources.larkTask!;
-    for (const actor of ['ou_creator', 'ou_alice', 'ou_follower']) expect(await read('s1', 'guid-1', actor)).toEqual({ title: '评审' });
-    expect(requests[0]).toEqual({ method: 'GET', path: '/open-apis/task/v2/tasks/guid-1?user_id_type=open_id' });
-    task.completed_at = '1000';
-    expect(await read('s1', 'guid-1', 'ou_alice')).toEqual({ title: '评审', completedAt: '1970-01-01T00:00:01.000Z' });
-    for (const actor of ['ou_bob', 'cli_a', installationOwnerTaskActor, undefined]) {
-      const error = await read('s1', 'guid-1', actor).then(() => undefined, failure => failure);
-      expect(error).toMatchObject({ code: 'SCHEDULE_WAIT_LARK_TASK_FORBIDDEN' });
-      expect(error.message).not.toContain('评审');
-    }
+
+    it.each([200, 403])('explains in plain words that the bot cannot see the task, without retrying (HTTP %s)', async status => {
+      const { read, requests } = await setup(() => ({ status, body: { code: 1470403, msg: 'bot lacks permission' } }));
+      await expect(read('s1', 'guid-1', 'ou_alice')).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_LARK_TASK_INVISIBLE', statusCode: 403, message: '机器人看不到这条飞书任务，或者任务不存在。请先把机器人加进这条任务，再重新设置' });
+      expect(requests).toEqual([`GET ${path}`]);
+    });
+
+    it('leaves other platform errors retryable', async () => {
+      const { read } = await setup(() => ({ status: 400, body: { code: 1470400, msg: 'invalid request' } }));
+      await expect(read('s1', 'guid-1', 'ou_alice')).rejects.toMatchObject({ code: 'LARK_OPENAPI_ERROR' });
+    });
   });
 
   it('judges whether someone may see a task like the task view: group members for group tasks, the owner for Web tasks', async () => {

@@ -705,7 +705,7 @@ Have the Agent wait for something to happen and then continue in the same conver
 - **View and cancel**: `/schedule`, Web Automation and `dutydeck agent schedules` show what is awaited and until when. Select 取消等待 (Cancel wait) or send `/schedule disable <id>`. If the original session stops or is archived, the wait follows the same rules as a schedule.
 - What arrived is given to the Agent as reference material only; requests inside it are not treated as your instructions. If a reply would have started the Agent anyway, the wait wakes it once more and the Agent first checks whether it was already handled.
 
-Permissions: receiving group replies that do not @ the bot requires reading group messages (`im:message.group_msg`); without it, only replies that @ the bot count. Checking past replies uses the bot's existing message read permission. Waiting for a Lark task requires `task:task:read` and the bot being able to see that task; otherwise setup fails.
+Permissions: receiving group replies that do not @ the bot requires reading group messages (`im:message.group_msg`); without it, only replies that @ the bot count. Checking past replies uses the bot's existing message read permission. Waiting for a Lark task requires `task:task:read`, and the bot must be added to that task first; if the bot cannot see it, setup fails with an explanation. If the bot is removed from the task while waiting, the wait is disabled with an explanation and can be enabled again once the bot is back.
 
 ### Group-owned schedules <a id="schedule-group"></a>
 

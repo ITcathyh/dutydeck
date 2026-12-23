@@ -55,7 +55,7 @@ export interface AutomationInboundMessage {
 /** 需要访问外部平台的补查，由集成层注入；没有注入的来源不能补查。 */
 export interface AutomationWaitSources {
   replies?(source: Reply, sinceMs: number): Promise<{ messages: AutomationInboundMessage[]; complete: boolean }>;
-  /** 只有这条任务的创建人、负责人或关注人能读，其他人抛 SCHEDULE_WAIT_LARK_TASK_FORBIDDEN。 */
+  /** 只有这条任务的创建人、负责人或关注人能读，其他人抛 SCHEDULE_WAIT_LARK_TASK_FORBIDDEN；机器人看不到任务时抛 SCHEDULE_WAIT_LARK_TASK_INVISIBLE。 */
   larkTask?(sessionId: string, taskGuid: string, actorId?: string): Promise<{ title?: string; completedAt?: string }>;
   /** 子任务会话所属的上级会话：按上级会话判断能不能看。 */
   parentSession?(sessionId: string): Promise<string | undefined>;
@@ -377,8 +377,11 @@ export class AutomationWaits {
         : { checkedAt: iso(now), checkError: undefined, uncheckedSince: undefined }) };
       return (await this.enqueue(stored.value, events, ignored, patch))?.value;
     } catch (error) {
-      if (error instanceof RuntimeError && error.code === 'SCHEDULE_WAIT_LARK_TASK_FORBIDDEN') {
-        await this.automation.disableSchedule(stored, '设等待的人已经不是这条飞书任务的创建人、负责人或关注人');
+      const lost = !(error instanceof RuntimeError) ? undefined
+        : error.code === 'SCHEDULE_WAIT_LARK_TASK_FORBIDDEN' ? '设等待的人已经不是这条飞书任务的创建人、负责人或关注人'
+        : error.code === 'SCHEDULE_WAIT_LARK_TASK_INVISIBLE' ? '机器人已经看不到要等的飞书任务，或者任务已被删除。请先把机器人加进这条任务，再重新启用' : undefined;
+      if (lost) {
+        await this.automation.disableSchedule(stored, lost);
         return undefined;
       }
       this.automation.warn({ scheduleId: record.scheduleId, kind: record.source.kind }, '等待的事件这次没查成');

@@ -1,3 +1,4 @@
+import { RuntimeError } from '@dutydeck/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ciStatus, ciProviders, TEST_CI_REMOTE } from '../ci/provider.test-helpers.js';
 import { CiProviderRegistry } from '../ci/providers.js';
@@ -364,6 +365,18 @@ describe('waiting for CI, pull requests and Lark tasks', () => {
     await f.advance(2);
     expect(f.dispatched).toHaveLength(1);
     await expect(f.create({ kind: 'pull_request', pullRequest: '#12' })).rejects.toMatchObject({ code: 'SCHEDULE_WAIT_ALREADY_MET' });
+  });
+
+  it.each([['SCHEDULE_WAIT_LARK_TASK_INVISIBLE', '把机器人加进这条任务'], ['SCHEDULE_WAIT_LARK_TASK_FORBIDDEN', '已经不是这条飞书任务的']])('stops asking about a Lark task once %s, and says why', async (code, reason) => {
+    const larkTask = vi.fn(async (): Promise<{ title?: string; completedAt?: string }> => ({ title: '评审方案' }));
+    const f = await waitFixture({ extra: { waitSources: { larkTask } } });
+    const wait = await f.arm({ kind: 'lark_task', taskGuid: 'guid-0000-1111' });
+    larkTask.mockClear();
+    larkTask.mockRejectedValue(new RuntimeError(code, '看不到', 403));
+    await f.advance(10);
+    expect(larkTask).toHaveBeenCalledTimes(1);
+    expect(f.dispatched).toHaveLength(0);
+    expect(await f.view(wait.id)).toMatchObject({ enabled: false, disabledReason: expect.stringContaining(reason) });
   });
 
   it('fires when the Lark task is completed and keeps trying after a failed read', async () => {

@@ -18,6 +18,7 @@ import {
 } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { larkExecutionConfirmed, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
+import { LarkServiceError } from '../../bots/errors.js';
 import type { LarkGroupManager } from '../groups/management.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
@@ -239,7 +240,11 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
       const { appId } = parseLarkSourceId((await runtime.getSession(sessionId))?.sourceId);
       const config = appId ? await readLarkConfig(repos.config, appId) : undefined;
       if (!config) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '只有飞书会话能等飞书任务', 400);
-      const task = (await client(config).callOpenApi(`/open-apis/task/v2/tasks/${encodeURIComponent(taskGuid)}?user_id_type=open_id`, { method: 'GET' }))?.data?.task;
+      const task = (await client(config).callOpenApi(`/open-apis/task/v2/tasks/${encodeURIComponent(taskGuid)}?user_id_type=open_id`, { method: 'GET' }).catch(error => {
+        // 飞书对“机器人没有权限”和“任务不存在”都返回 1470403；重查不会变好，要先有人把机器人加进任务。
+        if (error instanceof LarkServiceError && error.upstreamCode === 1470403) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_INVISIBLE', '机器人看不到这条飞书任务，或者任务不存在。请先把机器人加进这条任务，再重新设置', 403);
+        throw error;
+      }))?.data?.task;
       if (!task) throw new RuntimeError('SCHEDULE_WAIT_LARK_TASK_UNAVAILABLE', '读不到这条飞书任务，请确认机器人能看到它', 404);
       // 机器人看得到不等于设等待的人看得到：以接口返回的创建人、负责人和关注人为准。
       const people: Array<{ id?: string; type?: string } | undefined> = [task.creator, ...Array.isArray(task.members) ? task.members : []];
