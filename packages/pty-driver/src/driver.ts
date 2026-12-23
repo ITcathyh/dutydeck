@@ -2635,8 +2635,8 @@ export class PtyCliDriver implements AgentDriver {
     return readSubmissionScreen(this.submissionScreenHost, target, requireInputCursor, allowCompactHiddenCursor, onCursor);
   }
 
-  private beginExpandedSubmissionInput(target: SessionBackend & Partial<PtyLike>, requestedColumns: number): Promise<() => Promise<void>> {
-    return beginExpandedSubmissionInput(this.submissionScreenHost, target, requestedColumns);
+  private beginExpandedSubmissionInput(target: SessionBackend & Partial<PtyLike>, requestedColumns: number, requestedRows: number): Promise<() => Promise<void>> {
+    return beginExpandedSubmissionInput(this.submissionScreenHost, target, requestedColumns, requestedRows);
   }
 
   /** Wrap the intentionally-small adapter PTY surface per submission. The
@@ -2716,7 +2716,7 @@ export class PtyCliDriver implements AgentDriver {
       }),
     };
     if (terminalScreens[target.kind].paneGeometry && target.getPaneSize) {
-      proxy.beginExpandedInput = columns => guarded(() => this.beginExpandedSubmissionInput(target, columns));
+      proxy.beginExpandedInput = (columns, rows) => guarded(() => this.beginExpandedSubmissionInput(target, columns, rows));
     }
     if (target.sendText) proxy.sendText = text => guarded(() => target.sendText!(text), owner === 'maintenance' ? 'text' : undefined, true);
     if (target.sendSpecialKeys) proxy.sendSpecialKeys = (...keys) => guarded(() => target.sendSpecialKeys!(...keys), owner === 'maintenance' ? keys.includes('Enter') ? 'enter' : 'text' : undefined, true);

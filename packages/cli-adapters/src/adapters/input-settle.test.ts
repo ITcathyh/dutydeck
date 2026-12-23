@@ -485,8 +485,8 @@ describe('Claude composer ownership around the first terminal write', () => {
   it('restores the viewport after an unconfirmed write without retrying it', async () => {
     const backend = new ComposerBackend();
     let begins = 0, restores = 0;
-    const requested: number[] = [];
-    Object.assign(backend, { beginExpandedInput: async (columns: number) => { begins++; requested.push(columns); return async () => { restores++; }; } });
+    const requested: number[][] = [];
+    Object.assign(backend, { beginExpandedInput: async (...size: number[]) => { begins++; requested.push(size); return async () => { restores++; }; } });
     backend.onWrite = () => { backend.onWrite = undefined; backend.screen = box('foreign'); };
     const pending = writeClaudeFamilyInput(backend, 'business body');
     const outcome = pending.then(() => undefined, error => error);
@@ -494,8 +494,8 @@ describe('Claude composer ownership around the first terminal write', () => {
     expect(await outcome).toMatchObject({ name: 'DriverRecoveryError', code: 'DRIVER_INPUT_UNCONFIRMED' });
     // 复核失败后自愈逻辑再申请一次扩展视口；两次申请都对称归还，写入本身不重试。
     expect({ begins, restores }).toEqual({ begins: 2, restores: 2 });
-    // 两次都按最长一行申请宽度，而不是整段草稿的字节数。
-    expect(requested).toEqual([19, 19]);
+    // 两次都按最长一行申请宽度，而不是整段草稿的字节数；高度按行数的两倍留足。
+    expect(requested).toEqual([[19, 22], [19, 22]]);
     expect(backend.writes).toEqual(['business body']);
   });
 
@@ -726,19 +726,19 @@ describe('Claude composer ownership around the first terminal write', () => {
   });
 
   it.each([
-    ['one', 'curl a \\\n  -H b'], ['several', 'a \\\\\\\nb'], ['a line of its own', 'a\n\\\nb']
+    ['one', 'curl a \\\n  -H b'], ['several', 'a \\\\\\\nb'], ['a line of its own', 'a\n\\\nb'], ['the end of the message', 'see\nC:\\work\\']
   ])('keeps the backslash that ends a pasted line apart from its own line-break marker: %s', async (_name, prompt) => {
     // Claude 按回车时吃掉光标前的一个反斜杠并换行，正文自己的反斜杠留在画面上。
     const backend = bare();
-    let draft = '';
+    let draft = '', submitted: string | undefined;
     backend.onWrite = data => {
       if (data !== '\r') draft += data;
       else if (draft.endsWith('\\')) draft = `${draft.slice(0, -1)}\n`;
+      else submitted = draft.trimEnd();
       backend.screen = box(draft);
     };
     await finish(writeClaudeFamilyInput(backend, prompt));
-    expect(draft).toBe(prompt);
-    expect(backend.writes.at(-1)).toBe('\r');
+    expect(submitted).toBe(prompt);
   });
 
   it('still refuses to submit when a pasted line lost its own backslash', async () => {

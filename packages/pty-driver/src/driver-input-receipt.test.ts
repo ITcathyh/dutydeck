@@ -325,7 +325,7 @@ it('strips terminal control characters so an embedded paste-end marker cannot su
   const { pending } = await arm('说明\x1b[201~\r\n!touch /tmp/pwned\x9b\x7f\tend');
   expect(prompts[0]).not.toContain('\x1b[201~');
   expect(prompts[0]).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
-  expect(prompts[0]!.endsWith('说明[201~\n!touch /tmp/pwned\tend')).toBe(true);
+  expect(prompts[0]!.endsWith('说明[201~\n!touch /tmp/pwned    end')).toBe(true);
   receipt(prompts[0]!); answer(); output(screen(finalScreen));
   await vi.advanceTimersByTimeAsync(1_000); await pending;
   expect(events.filter(event => event.type === 'completed')).toHaveLength(1);
@@ -365,8 +365,16 @@ it('removes the Claude 2.1.295 invisible codepoint classes and normalizes its ex
 });
 
 it('drops blanks before line breaks and at the end that pasted text often carries, then submits and matches the receipt', async () => {
-  const { pending } = await arm('先看这条  \n再看这条\t\n\n  保留行首和行内  空格 \n');
+  const { pending } = await arm('先看这条  \n再看这条\t\u3000\n\n  保留行首和行内  空格 \n');
   expect(prompts[0]!.endsWith('\n先看这条\n再看这条\n\n  保留行首和行内  空格')).toBe(true);
+  receipt(prompts[0]!); answer(); output(screen(finalScreen));
+  await vi.advanceTimersByTimeAsync(1_000); await pending;
+  expect(phases()).toEqual(['pending', 'confirmed']);
+});
+
+it('sends spaces for the tabs in pasted code and tables, which Claude would swallow as key presses', async () => {
+  const { pending } = await arm('func main() {\n\treturn\n}\nname\tvalue\t\nx\t1');
+  expect(prompts[0]!.endsWith('\nfunc main() {\n    return\n}\nname    value\nx    1')).toBe(true);
   receipt(prompts[0]!); answer(); output(screen(finalScreen));
   await vi.advanceTimersByTimeAsync(1_000); await pending;
   expect(phases()).toEqual(['pending', 'confirmed']);

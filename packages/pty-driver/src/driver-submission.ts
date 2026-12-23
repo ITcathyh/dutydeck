@@ -52,7 +52,7 @@ export async function readSubmissionScreen(host: SubmissionScreenHost, target: S
   return '';
 }
 
-export async function beginExpandedSubmissionInput(host: SubmissionScreenHost, target: SessionBackend & Partial<PtyLike>, requestedColumns: number): Promise<() => Promise<void>> {
+export async function beginExpandedSubmissionInput(host: SubmissionScreenHost, target: SessionBackend & Partial<PtyLike>, requestedColumns: number, requestedRows: number): Promise<() => Promise<void>> {
   const snapshot = host.snapshot, generation = host.wiringGeneration;
   const current = () => host.backend === target && host.snapshot === snapshot && host.wiringGeneration === generation;
   const size = await target.getPaneSize?.();
@@ -66,7 +66,8 @@ export async function beginExpandedSubmissionInput(host: SubmissionScreenHost, t
   // input check cannot tell that wrap from a typed newline. 4096 columns keep
   // long pasted lines whole while bounding the snapshot's per-row memory.
   const cols = Math.max(size.cols, Math.min(requestedColumns, 4096));
-  const rows = Math.max(size.rows, 200);
+  // The CLI's input box fills at most half of the rows, so a long draft needs a taller screen; the cell budget bounds snapshot memory.
+  const rows = Math.max(size.rows, 200, Math.min(requestedRows, 4096, Math.floor(4_000_000 / cols)));
   if (rows === size.rows && cols === size.cols) return async () => {};
 
   // resize 是 best-effort 的 tmux 调用：启动突发或 tmux 忙时可能静默失败，

@@ -200,7 +200,7 @@ describe('terminal initial screen', () => {
     const snapshot = (driver as any).snapshot;
     const originalResize = vi.spyOn(snapshot, 'resize');
     try {
-      const expanding = (driver as any).beginExpandedSubmissionInput(target, 300);
+      const expanding = (driver as any).beginExpandedSubmissionInput(target, 300, 22);
       await vi.advanceTimersByTimeAsync(100);
       const restore = await expanding;
       expect(target.resize).toHaveBeenCalledWith(300, 200);
@@ -237,7 +237,7 @@ describe('terminal initial screen', () => {
     const snapshot = (driver as any).snapshot;
     const snapshotResize = vi.spyOn(snapshot, 'resize');
     try {
-      const expanding = (driver as any).beginExpandedSubmissionInput(target, 300);
+      const expanding = (driver as any).beginExpandedSubmissionInput(target, 300, 22);
       await vi.advanceTimersByTimeAsync(2_000);
       const restore = await expanding;
       expect(target.resize).toHaveBeenCalledWith(300, 200);
@@ -253,7 +253,7 @@ describe('terminal initial screen', () => {
     }
   });
 
-  it('widens the viewport to the longest requested line, up to 4096 columns', async () => {
+  it('sizes the viewport to the longest line and the line count, within a cell budget', async () => {
     const { driver, backend } = fixture();
     await driver.start();
     vi.useFakeTimers();
@@ -263,11 +263,11 @@ describe('terminal initial screen', () => {
     target.resize = vi.fn(async (cols: number, rows: number) => { paneSize = { cols, rows }; });
     try {
       // 1576 is a real Lark first-turn prompt line; the old 1024 cap forced the CLI to word-wrap it.
-      for (const [requested, expected] of [[1576, 1576], [9000, 4096]] as const) {
-        const expanding = (driver as any).beginExpandedSubmissionInput(target, requested);
+      for (const [requested, expected] of [[[1576, 22], [1576, 200]], [[9000, 22], [4096, 200]], [[300, 540], [300, 540]], [[300, 9000], [300, 4096]], [[9000, 9000], [4096, 976]]] as const) {
+        const expanding = (driver as any).beginExpandedSubmissionInput(target, ...requested);
         await vi.advanceTimersByTimeAsync(100);
         const restore = await expanding;
-        expect(target.resize).toHaveBeenLastCalledWith(expected, 200);
+        expect(target.resize).toHaveBeenLastCalledWith(...expected);
         const restoring = restore();
         await vi.advanceTimersByTimeAsync(100);
         await restoring;
@@ -288,7 +288,7 @@ describe('terminal initial screen', () => {
     const snapshot = (driver as any).snapshot;
     const snapshotResize = vi.spyOn(snapshot, 'resize');
     try {
-      const expanding = (driver as any).beginExpandedSubmissionInput(target, 300);
+      const expanding = (driver as any).beginExpandedSubmissionInput(target, 300, 22);
       await vi.advanceTimersByTimeAsync(2_000);
       const restore = await expanding;
       expect((target.resize as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(3);

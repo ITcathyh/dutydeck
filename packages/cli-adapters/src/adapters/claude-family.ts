@@ -86,21 +86,26 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
   // After a soft newline Claude pads the previous row to the terminal width.
   // trailing whitespace on that row cannot be distinguished from the padding
   // in a fresh final read, so reject it before the first business byte.
-  if (/[ \t]\n/.test(prompt)) {
+  if (/[^\S\n]\n/.test(prompt)) {
     throw new PromptNotWrittenError('Claude 硬换行前的尾随空白无法在最终输入视图中完整核对；本条消息没有写入。');
   }
+  // 末尾的反斜杠会让提交用的 Enter 变成换行；补一个空格隔开，Claude 记录消息时会去掉它。
+  if (prompt.endsWith('\\')) prompt += ' ';
   // Claude wraps at word boundaries and can hide the space at a visual line break.
   // Leave room for the full logical line and the native composer margins.
-  const columns = prompt.split('\n').reduce((max, line) => Math.max(max, Buffer.byteLength(line) + 6), 0);
-  const restoreViewport = await backend.beginExpandedInput?.(columns);
+  const lines = prompt.split('\n');
+  const columns = lines.reduce((max, line) => Math.max(max, Buffer.byteLength(line) + 6), 0);
+  // The composer shows at most half of the screen's rows; anything above that scrolls out of the check.
+  const expand = () => backend.beginExpandedInput?.(columns, lines.length * 2 + 20);
+  const restoreViewport = await expand();
   try {
-    await writeClaudeFamilyInputBody(backend, prompt, columns);
+    await writeClaudeFamilyInputBody(backend, prompt, expand);
   } finally {
     await restoreViewport?.();
   }
 }
 
-async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, columns: number): Promise<void> {
+async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, expand: () => Promise<() => Promise<void>> | undefined): Promise<void> {
   const processKey = backend.processKey ?? backend;
   const isFirstWrite = !firstWriteSeen.has(processKey);
   if (isFirstWrite) await delay(200);
@@ -144,7 +149,7 @@ async function writeClaudeFamilyInputBody(backend: PtyLike, prompt: string, colu
     if (!owned && backend.beginExpandedInput) {
       // 长草稿可能把输入框起始行滚出当前视口，而写入前的视口扩展可能未生效：
       // 重新申请一次扩展让 TUI 重排，再给一轮复核窗口，仍不匹配才按结果未知挂起。
-      const restore = await backend.beginExpandedInput(columns);
+      const restore = await expand();
       try {
         const reflowDeadline = Date.now() + 1000;
         while (!owned && Date.now() < reflowDeadline) {

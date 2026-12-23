@@ -41,7 +41,7 @@ export interface PtyLike {
   /** 当前终端屏幕。能核实输入光标时，回调给出本次返回文本中从 0 起算的行号。 */
   readScreen?(onCursor?: (row: number) => void): string | Promise<string>;
   /** Reserve a bounded input viewport before the first byte; returns the restore hook. */
-  beginExpandedInput?(columns: number): Promise<() => Promise<void>>;
+  beginExpandedInput?(columns: number, rows: number): Promise<() => Promise<void>>;
   sendText?(text: string): void | boolean | Promise<void | boolean>;
   sendSpecialKeys?(...keys: string[]): void | boolean | Promise<void | boolean>;
   pasteText?(text: string): void | boolean | Promise<void | boolean>;

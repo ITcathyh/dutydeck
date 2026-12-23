@@ -60,11 +60,12 @@ export const claudeInputExtensions = {
 
 export const claudeExtensions: CliExtensions = {
   ...claudeInputExtensions,
-  // 换行前的空格写进终端后和补齐的空白分不清，无法核对；粘贴的内容常带，去掉不影响意思。
-  // Claude 记录消息时会去掉末尾空白，不先去掉就等不到回执；original 为空时传入的是路由前缀，要留着结尾的换行。
+  // 粘贴的代码和表格常带这些空白，不处理会让会话卡住：Claude 把 Tab 当成按键吃掉，换成空格；
+  // 换行前的空格和终端补齐的空白分不清，无法核对；末尾空白不会写进 Claude 的记录，等不到回执。
+  // original 为空时传入的是路由前缀，要留着结尾的换行。
   cleanPrompt(text, original) {
-    const cleaned = claudeInputExtensions.cleanPrompt(text, original).replace(/(?<![ \t])[ \t]+\n/g, '\n');
-    return original ? cleaned.trimEnd() : cleaned;
+    const cleaned = claudeInputExtensions.cleanPrompt(text, original).replace(/\t/g, '    ').replace(/(?<![^\S\n])[^\S\n]+\n/g, '\n');
+    return original ? claudeInputExtensions.cleanPrompt(cleaned.trimEnd(), original) : cleaned;
   },
   permissions: { secretGuardActive },
   compact: { statusBlocks, ownsComposer: ownedClaudeComposer, ownsMenu: ownedClaudeCompactMenu },
