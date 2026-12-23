@@ -181,7 +181,7 @@ export interface UsageCapUsage { costUsd: number; tokens: number; tasks: number;
 export interface UsageCapStatus extends UsageCap { used: UsageCapUsage; warnings: string[] }
 /** token 上限的口径：输入（不含缓存命中）+ 缓存写入 + 输出；缓存读取不计。 */
 export const usageCapTokens = (totals: Pick<UsageTotals, 'inputTokens' | 'cacheWriteTokens' | 'outputTokens'>) => totals.inputTokens + totals.cacheWriteTokens + totals.outputTokens;
-/** 一个已派发的根任务占用的次数名额。slot 相同的任务只计一次（同一条飞书消息的自动换会话、兜底重试等）。 */
+/** 一个已派发的根任务占用的次数名额。slot 相同的任务只计一次（同一条飞书消息的自动换会话、兜底重试等）。独立发起的多份对比没有根任务，taskId 是工作项编号。 */
 export interface UsageTaskClaim { appId: string; month: string; taskId: string; slot: string; chatId?: string; actorId?: string }
 export interface UsageTaskCountFilter { appId: string; month: string; chatId?: string; actorId?: string }
 
@@ -215,10 +215,11 @@ export interface UsageLedgerRepository {
   /**
    * 原子占用一次根任务名额：limits 里任一范围已满就不占用并返回那个范围；slot 已占过的直接通过。
    * 不设上限时也照常记录，月中新设次数上限时能算上本月已派发的任务。
+   * 给了 automaticLimit 时在同一事务里再占一次自动任务名额，两边都有余量才一起占用。
    */
-  claimTask(claim: UsageTaskClaim, limits: Array<{ scope: UsageCapScope; limit: number }>, now: Date): Promise<{ claimed: true } | { claimed: false; scope: UsageCapScope; used: number }>;
+  claimTask(claim: UsageTaskClaim, limits: Array<{ scope: UsageCapScope; limit: number }>, now: Date, automaticLimit?: number): Promise<{ claimed: true } | { claimed: false; scope: UsageCapScope; used: number } | { claimed: false; scope: 'automatic' }>;
   hasTaskSlot(appId: string, month: string, slot: string, now: Date): Promise<boolean>;
-  /** 计次口径（按 slot 去重）：已接受的任务（从未提交给执行端就取消的退还），加上刚占用、还在接收中的。 */
+  /** 计次口径（按 slot 去重）：已接受的任务和已开始的工作项（从未提交给执行端就取消的退还），加上刚占用、还在接收中的。 */
   taskCount(filter: UsageTaskCountFilter, now: Date): Promise<number>;
   /** 每个上限、每个月、每个指标、每个阈值只认领成功一次；发送失败时 release 让下一次重试。 */
   claimAlert(target: UsageCapTarget, month: string, metric: UsageCapMetric, threshold: number): Promise<boolean>;

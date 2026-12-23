@@ -8,7 +8,7 @@ import { importedSessionIdPrefix, isImportedSessionId, RuntimeError, type AgentC
   type NativeSessionImportResult, type NativeSessionList, type NativeSessionSummary, type RepositoryBundle, type Session, type StartSessionInput } from '@dutydeck/shared';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 import { z } from 'zod';
-import { describeNativeSession, isNativeScaffolding, nativeSessionFiles, nativeSessionIdPattern, tailRecords, type NativeSessionFile, type NativeSessionHead } from './discovery.js';
+import { describeNativeSession, isNativeScaffolding, nativeSessionFiles, nativeSessionIdPattern, sessionTail, tailRecords, type NativeSessionFile, type NativeSessionHead } from './discovery.js';
 import { claudeProcessRecords, observeTerminal, scanNativeProcesses, type NativeSessionTarget, type ProcessSnapshot, type TerminalObservation } from './processes.js';
 
 const bindingPrefix = 'native_session_import:';
@@ -209,7 +209,9 @@ export class NativeSessionImports {
   async history(sessionId: string): Promise<ImportedSessionHistory> {
     const binding = this.binding(sessionId);
     if (!binding) throw new RuntimeError('NATIVE_SESSION_NOT_IMPORTED', '这个会话不是从终端导入的。', 404);
-    const { entries, partial } = await tailRecords(binding.path, binding.size, HISTORY_BYTES).catch(() => ({ entries: [], partial: true }));
+    const tail = await sessionTail(binding, HISTORY_BYTES).catch(() => ({ entries: [], partial: true }));
+    if (tail === 'mismatch') return { client: binding.client, messages: [], complete: false, mismatch: true };
+    const { entries, partial } = tail;
     const messages: ImportedSessionHistory['messages'] = [];
     let complete = !partial;
     const add = (role: 'user' | 'assistant', text: string) => {

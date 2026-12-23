@@ -225,7 +225,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
       mandateCards: { callback: (...args) => collaboration.mandateCards.callback(...args) },
     });
     const { automationIntegration } = schedules;
-    const work = composeWork(context, runtime, groupManager, workbenchHttp, automationIntegration);
+    const work = composeWork(context, runtime, groupManager, workbenchHttp, automationIntegration, usageLedger);
     const { workItems, delegations, relayBroker, relayContinuation } = work;
     lifecycle.assembledCore();
     const groups = composeCollaboration(context, runtime, groupManager, workbenchHttp, usageLedger, polishReply, scenarios);

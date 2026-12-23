@@ -103,16 +103,18 @@ describe('飞书里的月度成本上限', () => {
 });
 
 describe('飞书里的个人用量上限', () => {
-  it('个人次数用满后在本人那条消息下说明，通知只私信本人，群里别人照常使用', async () => {
+  it('个人次数用满后群里只说没有执行，用量数字只私信本人，群里别人照常使用', async () => {
     const notify = vi.fn(async (_target: unknown, _text: string, _key: string) => {});
     const h = await harness(notify);
     await h.ledger.setCap({ scope: 'user', appId: 'cli_cmd', actorId: 'ou_alice', monthlyTasks: 1 });
     await h.coordinator.handle(event('om_1', '第一件事'), h.config);
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
     await h.coordinator.handle(event('om_2', '第二件事'), h.config);
-    await vi.waitFor(() => expect(h.cards.some(card => h.text(card).includes('你在本机器人本月任务次数已达上限 1 次（已用 1 次）'))).toBe(true));
+    await vi.waitFor(() => expect(h.cards.some(card => h.text(card).includes('本次任务没有执行，原因已私信给你。'))).toBe(true));
+    expect(h.cards.filter(card => /已达上限|已用|你在本机器人/.test(h.text(card)))).toEqual([]);
     expect(h.prompts).toHaveLength(1);
     await vi.waitFor(() => expect(notify.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(notify.mock.calls.some(call => call[1].includes('你在本机器人本月任务次数已达上限 1 次（已用 1 次）'))).toBe(true);
     for (const call of notify.mock.calls) expect(call[0]).toEqual({ appId: 'cli_cmd', openId: 'ou_alice' });
     await h.coordinator.handle({ ...event('om_3', '我的事'), senderOpenId: 'ou_bob' }, h.config);
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2));

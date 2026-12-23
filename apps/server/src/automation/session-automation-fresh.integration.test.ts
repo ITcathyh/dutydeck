@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentConfigSchema, type Session, type TaskRequestV1 } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
+import { UsageLedger } from '../usage/ledger.js';
 import { SessionAutomationService, type SessionAutomationServiceOptions } from './session-automation.js';
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -44,8 +45,12 @@ async function fixture(origin: 'lark' | 'web' = 'lark', sourceId = 'cli_app:oc_o
   const clock = { value: new Date('2026-09-12T00:00:30.000Z') };
   const allowed = { value: true };
   let service!: SessionAutomationService;
+  // 与 compose/runtime.ts 相同的接线：计划单独开的会话按来源会话归属。
+  const usage = new UsageLedger({ repositories: repos, sourceSession: session => service.sourceSessionId(session.id) });
   const runtime = new DutydeckRuntime(repos, {
     providers: defaultDriverProviders(),
+    admitTask: (session, request) => usage.admit(session, request),
+    recordUsage: (session, attempt, reading) => usage.record(session, attempt, reading),
     matterTracking: new MattersService(repos),
     workspaceRoot: join(directory, 'workspaces'), cleanupIntervalMs: 0,
     probe: () => ({ available: true, protocol: 'jsonl', pause: false, resume: true }),
@@ -92,8 +97,24 @@ async function fixture(origin: 'lark' | 'web' = 'lark', sourceId = 'cli_app:oc_o
     return { created, firstSession, running, queued, release: () => writeFile(join(gate, 'release'), '1') };
   }
 
-  return { repos, runtime, allowed, owner, entered: () => existsSync(join(gate, 'entered')), hold: () => rm(join(gate, 'release'), { force: true }), release: () => writeFile(join(gate, 'release'), '1'), get service() { return service; }, parent, setClock: (date: Date) => { clock.value = date; }, sent, occurrences, taskStatus, retainFirstSessionWithUserWork };
+  return { repos, runtime, usage, allowed, owner, entered: () => existsSync(join(gate, 'entered')), hold: () => rm(join(gate, 'release'), { force: true }), release: () => writeFile(join(gate, 'release'), '1'), get service() { return service; }, parent, setClock: (date: Date) => { clock.value = date; }, sent, occurrences, taskStatus, retainFirstSessionWithUserWork };
 }
+
+describe('monthly caps on schedules that open a new session', () => {
+  it('books the run in the source group and refuses the next one once the group cap is used up', async () => {
+    const f = await fixture('lark', 'cli_app:oc_owner:group:thread:om_root');
+    await f.usage.setCap({ scope: 'group', appId: 'cli_app', chatId: 'oc_owner', monthlyTasks: 1 });
+    const created = await f.service.createSchedule(f.parent.id, scheduleInput, f.owner);
+    await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: 1, enabled: true }, f.owner);
+    f.setClock(new Date('2026-09-12T00:01:30.000Z'));
+    await vi.waitFor(async () => { await f.service.tick(); expect((await f.occurrences())[0]?.runStatus).toBe('completed'); }, { timeout: 10_000, interval: 20 });
+    expect((await f.usage.summary()).caps[0]!.used.tasks).toBe(1);
+    await vi.waitFor(async () => expect((await f.repos.usage.totals({ appId: 'cli_app', chatId: 'oc_owner', actorId: f.owner })).entries).toBe(1));
+    f.setClock(new Date('2026-09-12T00:02:30.000Z'));
+    await vi.waitFor(async () => { await f.service.tick(); expect((await f.occurrences())[1]?.error).toContain('本群本月任务次数已达上限 1 次'); }, { timeout: 10_000, interval: 20 });
+    expect(await f.sent()).toHaveLength(1);
+  }, 30_000);
+});
 
 describe('fresh schedule sessions kept for unfinished user work (real runtime and SQLite)', () => {
   it('runs the queued user turn in the previous session after the next occurrence switched sessions', async () => {

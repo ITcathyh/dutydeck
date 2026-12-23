@@ -814,10 +814,16 @@ describe('token, task and personal caps', () => {
     await h.ledger.setCap({ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyTasks: 3 });
     await h.ledger.admit(group, ask('om_1'));
     const mine = `你在本机器人本月任务次数已达上限 1 次（已用 1 次），${tail}`;
-    await expect(h.ledger.admit(group, ask('om_2'))).rejects.toMatchObject({ message: mine });
-    expect(larkGroupErrorReason({ message: mine })).toBe(mine);
+    const inGroup = '本次任务没有执行，原因已私信给你。';
+    await expect(h.ledger.admit(group, ask('om_2'))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED', message: inGroup });
+    expect(larkGroupErrorReason({ message: inGroup })).toBe(inGroup);
+    // 带数字的个人说明即使传到群卡片，也不原样显示。
+    expect(larkGroupErrorReason({ message: mine })).not.toContain('已用');
+    // 之后每次被拒都把详情私信给本人，群里说的「已私信」始终成立。
+    await expect(h.ledger.admit(group, ask('om_2b'))).rejects.toMatchObject({ message: inGroup });
+    expect(h.notify.mock.calls.map(call => call[1]).filter(text => text.includes(mine))).toEqual([`用量提醒：${mine}`, `本次任务没有执行：${mine}`]);
     // 定时任务按创建人归属。
-    await expect(h.ledger.admit(group, request({ namespace: 'schedule', key: 'session-automation:schedule:occ_1', actor: person('ou_1') }))).rejects.toMatchObject({ message: mine });
+    await expect(h.ledger.admit(group, request({ namespace: 'schedule', key: 'session-automation:schedule:occ_1', actor: person('ou_1') }))).rejects.toMatchObject({ message: inGroup });
     await settle();
     // 提醒、用满通知、定时任务未执行都只私信本人。
     expect(h.notify.mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -827,8 +833,62 @@ describe('token, task and personal caps', () => {
     await h.ledger.admit(group, request({ key: 'lark:cli_a:om_4:1' }));
     expect(await h.ledger.refusal('cli_a', 'oc_1')).toContain('本群本月任务次数已达上限 3 次');
     // 个人和群同时用满时先报个人。
-    await expect(h.ledger.admit(group, ask('om_5'))).rejects.toMatchObject({ message: mine });
+    await expect(h.ledger.admit(group, ask('om_5'))).rejects.toMatchObject({ message: inGroup });
     await expect(h.ledger.admit(group, ask('om_6', 'ou_2'))).rejects.toMatchObject({ message: expect.stringContaining('本群本月任务次数已达上限 3 次') });
+    h.repos.close();
+  });
+
+  it('says so in the group when the private explanation could not be delivered, and does not message people about refused internal runs', async () => {
+    const h = harness({ requests });
+    await h.ledger.setCap({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyCostUsd: 1 });
+    await h.repos.usage.append({ id: 'usage_1', recordedAt: '2026-09-24T00:00:00.000Z', appId: 'cli_a', chatId: 'oc_9', actorId: 'ou_1', sessionId: 's', taskId: 't', attemptId: 'a', category: 'explicit', origin: 'lark_group', agentId: 'claude', costUsd: 2, costEstimated: false, dataStatus: 'reported' });
+    h.notify.mockRejectedValueOnce(new Error('not reachable'));
+    const undelivered = '本次任务没有执行。原因需要私信给你，但私信没有发出去；请私聊本机器人再发一次任务查看。';
+    await expect(h.ledger.admit(group, ask('om_1'))).rejects.toMatchObject({ message: undelivered });
+    expect(larkGroupErrorReason({ message: undelivered })).toBe(undelivered);
+    await expect(h.ledger.admit(group, ask('om_2'))).rejects.toMatchObject({ message: '本次任务没有执行，原因已私信给你。' });
+    const sent = h.notify.mock.calls.length;
+    await expect(h.ledger.admit(session('ses_judge', 'lark-decision', 'cli_a:oc_1:decision'), request({ key: 'judge', actor: person('ou_1') }))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED', message: expect.not.stringContaining('$') });
+    await settle();
+    expect(h.notify).toHaveBeenCalledTimes(sent);
+    h.repos.close();
+  });
+
+  it('gives a comparison with no root task one slot, keyed by the work item, after checking every cap', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 1 });
+    const compare = (id: string, actor = person('ou_1')) => h.ledger.admitWorkItem(group, id, actor);
+    await compare('work_1');
+    await expect(compare('work_1')).resolves.toBeUndefined();
+    await expect(compare('work_2')).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED', message: expect.stringContaining('本机器人本月任务次数已达上限 1 次（已用 1 次）') });
+    await expect(h.ledger.admit(group, ask('om_1'))).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
+    await h.ledger.setCap({ scope: 'user', appId: 'cli_a', actorId: 'ou_1', monthlyTasks: 1 });
+    await expect(compare('work_3')).rejects.toMatchObject({ message: '本次任务没有执行，原因已私信给你。' });
+    // 不属于任何机器人的会话不受上限约束。
+    await expect(h.ledger.admitWorkItem(session('ses_web', undefined), 'work_4', { kind: 'installation_owner', id: 'installation_owner' })).resolves.toBeUndefined();
+    h.repos.close();
+  });
+
+  it('does not spend a task slot on an automatic run refused by the automatic allowance, and alerts only for accepted runs', async () => {
+    const h = harness({ requests, backgroundLimits: { bots: { cli_a: 0 } } });
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 1 });
+    await expect(h.ledger.admit(group, request({ namespace: 'schedule', key: 'session-automation:schedule:occ_1', actor: person('ou_1') }))).rejects.toMatchObject({ code: 'USAGE_BACKGROUND_CAP_EXCEEDED' });
+    await settle();
+    expect(h.notify).not.toHaveBeenCalled();
+    await expect(h.ledger.admit(group, ask('om_1'))).resolves.toBeUndefined();
+    h.repos.close();
+  });
+
+  it('checks and books a scheduled run in its own session against the chat the schedule belongs to', async () => {
+    const run = request({ namespace: 'schedule', key: 'session-automation:schedule:occ_1', sessionId: 'ses_fresh', actor: person('ou_1') });
+    const h = harness({ requests: { scheduled: run }, sourceSession: async item => item.id === 'ses_fresh' ? group.id : undefined });
+    const fresh = session('ses_fresh', 'schedule', 'schedule_1');
+    await h.repos.sessions.save(group); await h.repos.sessions.save(fresh);
+    await h.ledger.record(fresh, { attemptId: 'a1', taskId: 'scheduled' } as any, { usageRef: 'r1', breakdown: { inputTokens: 10 }, cost: { amount: 2, currency: 'USD' } });
+    expect(await h.repos.usage.totals({ appId: 'cli_a', chatId: 'oc_1', actorId: 'ou_1' })).toMatchObject({ entries: 1, costUsd: 2 });
+    await h.ledger.setCap({ scope: 'group', appId: 'cli_a', chatId: 'oc_1', monthlyCostUsd: 1 });
+    await expect(h.ledger.admit(fresh, run)).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED', message: expect.stringContaining('本群本月成本已达上限 $1.00（已用 $2.00）') });
     h.repos.close();
   });
 

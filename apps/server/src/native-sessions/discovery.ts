@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, stat, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { claudeProjectDirCandidates, codexSessionsRoot } from '@dutydeck/cli-adapters/paths';
 import { claudeInputText, codexInputText, lastCodexSessionMarker } from '@dutydeck/pty-driver';
@@ -54,29 +54,39 @@ export async function nativeSessionFiles(client: NativeSessionClient, dataRoot: 
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-/** 从头逐块读出完整的 JSONL 记录；调用方找到需要的内容就停，读入量不随文件大小增长。 */
-async function* headRecords(path: string): AsyncGenerator<any> {
+async function withFile<T>(path: string, read: (handle: FileHandle) => Promise<T>): Promise<T> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    let pending = Buffer.alloc(0);
-    for (let position = 0; position < HEAD_LIMIT;) {
-      const chunk = Buffer.allocUnsafe(HEAD_CHUNK);
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
-      if (!bytesRead) break;
-      position += bytesRead;
-      pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
-      let start = 0;
-      for (let end = pending.indexOf(10); end >= 0; end = pending.indexOf(10, start)) {
-        const line = pending.toString('utf8', start, end);
-        start = end + 1;
-        let entry: unknown;
-        try { entry = JSON.parse(line); } catch { continue; }
-        if (entry && typeof entry === 'object') yield entry;
-      }
-      pending = pending.subarray(start);
-    }
-  } finally { await handle.close(); }
+  try { return await read(handle); } finally { await handle.close(); }
 }
+
+/** 从头逐块读出完整的 JSONL 记录；调用方找到需要的内容就停，读入量不随文件大小增长。 */
+async function* headRecords(handle: FileHandle): AsyncGenerator<any> {
+  let pending = Buffer.alloc(0);
+  for (let position = 0; position < HEAD_LIMIT;) {
+    const chunk = Buffer.allocUnsafe(HEAD_CHUNK);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+    if (!bytesRead) break;
+    position += bytesRead;
+    pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+    let start = 0;
+    for (let end = pending.indexOf(10); end >= 0; end = pending.indexOf(10, start)) {
+      const line = pending.toString('utf8', start, end);
+      start = end + 1;
+      let entry: unknown;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry && typeof entry === 'object') yield entry;
+    }
+    pending = pending.subarray(start);
+  }
+}
+
+/** Codex 会话记录第一条写明的会话编号。 */
+const codexSessionId = (entry: any): string | undefined => {
+  const id = entry.type === 'session_meta' ? entry.payload?.id ?? entry.payload?.session_id : undefined;
+  return typeof id === 'string' ? id.toLowerCase() : undefined;
+};
+const claudeSessionId = (entry: any): string | undefined =>
+  (entry.type === 'user' || entry.type === 'assistant') && typeof entry.sessionId === 'string' ? entry.sessionId.toLowerCase() : undefined;
 
 /** CLI 自己以用户身份写入的说明和斜杠命令记录，不是用户说的话。 */
 export const isNativeScaffolding = (text: string) =>
@@ -88,13 +98,13 @@ function titleOf(text: string): string | undefined {
   return characters.length > TITLE_LENGTH ? `${characters.slice(0, TITLE_LENGTH).join('')}…` : characters.join('');
 }
 
-async function describeClaude(file: NativeSessionFile): Promise<NativeSessionDescription> {
+async function describeClaude(file: NativeSessionFile, handle: FileHandle): Promise<NativeSessionDescription> {
   let parsed = false, conversation = false, cwd: string | undefined, title: string | undefined, dutydeckSessionId: string | undefined;
-  for await (const entry of headRecords(file.path)) {
+  for await (const entry of headRecords(handle)) {
     parsed = true;
     if (entry.type !== 'user' && entry.type !== 'assistant') continue;
     if (entry.isSidechain === true || entry.entrypoint !== undefined && entry.entrypoint !== 'cli') return 'ignored';
-    if (typeof entry.sessionId !== 'string' || entry.sessionId.toLowerCase() !== file.nativeSessionId) continue;
+    if (claudeSessionId(entry) !== file.nativeSessionId) continue;
     conversation = true;
     if (typeof entry.cwd === 'string') cwd ??= entry.cwd;
     const text = claudeInputText(entry);
@@ -111,13 +121,12 @@ async function describeClaude(file: NativeSessionFile): Promise<NativeSessionDes
   return { cwd, title, dutydeckSessionId };
 }
 
-async function describeCodex(file: NativeSessionFile): Promise<NativeSessionDescription> {
+async function describeCodex(file: NativeSessionFile, handle: FileHandle): Promise<NativeSessionDescription> {
   let cwd: string | undefined, fallback: string | undefined, input = false;
-  for await (const entry of headRecords(file.path)) {
+  for await (const entry of headRecords(handle)) {
     const payload = entry.payload;
     if (cwd === undefined) {
-      const id = payload?.id ?? payload?.session_id;
-      if (entry.type !== 'session_meta' || typeof payload?.cwd !== 'string' || typeof id !== 'string' || id.toLowerCase() !== file.nativeSessionId) return 'unreadable';
+      if (codexSessionId(entry) !== file.nativeSessionId || typeof payload?.cwd !== 'string') return 'unreadable';
       // exec、IDE 和子 Agent 的会话不是用户在终端里开的。
       if (payload.source !== undefined && payload.source !== 'cli') return 'ignored';
       cwd = payload.cwd as string;
@@ -140,20 +149,33 @@ async function describeCodex(file: NativeSessionFile): Promise<NativeSessionDesc
 }
 
 export async function describeNativeSession(file: NativeSessionFile): Promise<NativeSessionDescription> {
-  try { return await (file.client === 'claude' ? describeClaude(file) : describeCodex(file)); }
+  try { return await withFile(file.path, handle => file.client === 'claude' ? describeClaude(file, handle) : describeCodex(file, handle)); }
   catch { return 'unreadable'; }
 }
 
+interface Tail { entries: any[]; partial: boolean }
+async function tailOf(handle: FileHandle, end: number, bytes: number): Promise<Tail> {
+  const start = Math.max(0, end - bytes);
+  const buffer = Buffer.alloc(end - start);
+  const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+  const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
+  if (start) lines.shift();
+  const entries = lines.flatMap(line => { try { const entry = JSON.parse(line); return entry && typeof entry === 'object' ? [entry] : []; } catch { return []; } });
+  return { entries, partial: start > 0 };
+}
+
 /** 读取文件 end 之前最多 bytes 字节里的完整记录；partial 表示前面还有内容没读。 */
-export async function tailRecords(path: string, end: number, bytes: number): Promise<{ entries: any[]; partial: boolean }> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const start = Math.max(0, end - bytes);
-    const buffer = Buffer.alloc(end - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
-    if (start) lines.shift();
-    const entries = lines.flatMap(line => { try { const entry = JSON.parse(line); return entry && typeof entry === 'object' ? [entry] : []; } catch { return []; } });
-    return { entries, partial: start > 0 };
-  } finally { await handle.close(); }
+export function tailRecords(path: string, end: number, bytes: number): Promise<Tail> {
+  return withFile(path, handle => tailOf(handle, end, bytes));
+}
+
+/** 同上，但先在同一个已打开的文件上核对会话编号：路径上的文件可能已换成别的会话。 */
+export function sessionTail(file: Pick<NativeSessionFile, 'client' | 'path' | 'nativeSessionId' | 'size'>, bytes: number): Promise<Tail | 'mismatch'> {
+  return withFile(file.path, async handle => {
+    for await (const entry of headRecords(handle)) {
+      if (file.client === 'codex') return codexSessionId(entry) === file.nativeSessionId ? tailOf(handle, file.size, bytes) : 'mismatch';
+      if (claudeSessionId(entry) === file.nativeSessionId) return tailOf(handle, file.size, bytes);
+    }
+    return 'mismatch';
+  });
 }

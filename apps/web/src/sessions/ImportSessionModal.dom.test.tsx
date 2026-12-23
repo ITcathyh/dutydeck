@@ -92,3 +92,10 @@ it('导入前的对话单独展示并说明更早内容在哪；普通会话不�
   expect(await screen.findByText('导入前的对话（最近 2 条）')).toBeTruthy();
   expect(screen.getByText('更早的内容在原终端会话里。')).toBeTruthy(); expect(screen.getByText('Codex')).toBeTruthy(); expect(screen.getByText('好的')).toBeTruthy();
 });
+
+it('原记录已换成别的会话时说明原因，不说更早内容在原终端', async () => {
+  vi.spyOn(api, 'importedHistory').mockResolvedValue({ client: 'claude', complete: false, messages: [], mismatch: true });
+  render(<QueryClientProvider client={new QueryClient()}><ImportedHistoryPanel sessionId="ses_import_a"/></QueryClientProvider>);
+  expect(await screen.findByText('原会话的记录文件已换成别的会话，为避免串看，这里不展示。')).toBeTruthy();
+  expect(screen.queryByText('更早的内容在原终端会话里。')).toBeNull();
+});

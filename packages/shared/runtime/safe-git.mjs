@@ -75,9 +75,10 @@ const runFile = promisify(execFile);
 /**
  * `git <location> <pinned config> <args>`. `configFor` is the location whose config to list with safeGitConfigFor
  * (git reading or writing work tree content, or a remote); without it only SAFE_GIT_CONFIG applies.
- * The caller picks the environment. Rejects with execFile's error, which carries `code`, `stdout` and `stderr`.
+ * The caller picks the environment. `encoding: 'buffer'` returns the raw bytes, for output that carries file content.
+ * Rejects with execFile's error, which carries `code`, `stdout` and `stderr`.
  */
-export async function runSafeGit(location, args, { env, timeout, maxBuffer = 4 * 1024 * 1024, configFor }) {
+export async function runSafeGit(location, args, { env, timeout, maxBuffer = 4 * 1024 * 1024, configFor, encoding = 'utf8' }) {
   const config = configFor ? await safeGitConfigFor(configFor, { env, timeout }) : SAFE_GIT_CONFIG;
-  return runFile('git', [...location, ...config, ...args], { encoding: 'utf8', env, timeout, maxBuffer });
+  return runFile('git', [...location, ...config, ...args], { encoding, env, timeout, maxBuffer });
 }

@@ -8,7 +8,7 @@ import { executionTaskId } from '@dutydeck/storage/helpers';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { observeAdmittedTask, readWorkAttemptResult } from '../tasks/results.js';
 import { writeTurnDiffRecord } from '../tasks/turn-diff.js';
-import { applyCompareChange, captureAttempt, compareBranch, compareRef, comparisonPlan, createCompareBranch, dropCompareRefs, extractTradeoffs, readCompareBaseline, readSourceState, recommendComparison, selectableResult } from './comparison.js';
+import { applyCompareChange, type CompareSourceState, captureAttempt, compareBranch, compareRef, comparisonPlan, createCompareBranch, dropCompareRefs, extractTradeoffs, readCompareBaseline, readSourceState, recommendComparison, selectableResult } from './comparison.js';
 
 const PREFIX = 'work_item:';
 const TEMPLATES = 'work_template:';
@@ -103,14 +103,16 @@ interface StoredWork {
   /** 创建时是否要求人工确认；Agent 修订这类目标时同样需要确认。旧记录缺省时按父会话重新判定。 */
   confirmationRequired?: boolean;
   /** 多份对比确认执行时源目录的状态，应用选中改动前核对。 */
-  compareSource?: { head: string; tree?: string };
+  compareSource?: CompareSourceState;
+  /** 多份对比发起时源目录所在的分支引用，游离状态为空串。 */
+  compareRef?: string;
   /** 验证命令是发起人临时写的（不是机器人配置里的），执行前要再核对一次发起人的终端权限。 */
   compareCommandByUser?: boolean;
 }
 interface ComparisonDraft {
   /** 进幂等摘要的部分；起点提交不进，重投同一请求时源目录可能已经往前走了。 */
   command?: string;
-  build(): Promise<WorkComparison>;
+  build(): Promise<{ compare: WorkComparison; ref: string }>;
 }
 interface PlannedRevision { plan: WorkPlan; impact: WorkRevisionImpact; agents: Record<string, FrozenAgent>; reasons: string[]; unconfirmed: boolean }
 interface StoredTemplate { template: WorkTemplate; actorId: string }
@@ -131,6 +133,8 @@ export interface WorkItemServiceOptions {
   defaultVerificationCommand?: (parent: Session) => Promise<string | undefined>;
   /** 发起人能否让服务端执行一条自己写的命令；缺省只有安装者可以。 */
   authorizeCommand?: (parentSessionId: string, actorId: string) => Promise<boolean>;
+  /** 没有根任务的多份对比开始执行前核对并占用用量额度；用满时抛错，目标留在待确认。 */
+  admitWork?: (parent: Session, workId: string, actor: ExecutionActor) => Promise<void>;
   /** 发起人回答了等待步骤。 */
   answered?: (workId: string, entry: { kind: 'wait'; question: string; answer: string; actorId?: string }) => Promise<void>;
   log?: LoopTimingLog;
@@ -309,7 +313,8 @@ export class WorkItemService {
       ...(verificationCommand ? { command: verificationCommand } : {}),
       build: async () => {
         const command = verificationCommand ?? (await this.options.defaultVerificationCommand?.(parent))?.trim();
-        return { ...await readCompareBaseline(parent.cwd), ...(command ? { verificationCommand: command } : {}), results: {} };
+        const { ref, ...baseline } = await readCompareBaseline(parent.cwd);
+        return { ref, compare: { ...baseline, ...(command ? { verificationCommand: command } : {}), results: {} } };
       }
     };
     return this.admit(parentSessionId, { goal, plan: comparisonPlan(agentIds), idempotencyKey }, actorId, true, undefined, undefined, draft);
@@ -343,11 +348,12 @@ export class WorkItemService {
       }
       const taskId = parentTaskId === null ? undefined : parentTaskId ?? this.options.runtime.getActiveTaskContext(parentSessionId)?.taskId;
       const parentTask = taskId ? (await this.repos.tasks.listBySession(parentSessionId)).find(task => task.id === taskId) : undefined;
+      const draft = await comparison?.build();
       const timestamp = time();
       const item: WorkItem = { id, parentSessionId, title: input.plan.title, goal: input.goal, revision: 1, status: gated ? 'awaiting_confirmation' : 'running', plan: input.plan, steps: input.plan.steps.map(step => ({ id: step.id, status: 'pending', attempts: [] })), createdAt: timestamp, updatedAt: timestamp, delivery: { status: this.options.deliver ? 'pending' : 'not_requested', attempts: 0 },
         planVersion: 1, planHistory: [{ version: 1, plan: input.plan, createdAt: timestamp, source: 'create' }],
-        ...(comparison ? { compare: await comparison.build() } : {}) };
-      const record: StoredWork = { item, actorId: actorId!, actor, inputHash, confirmationRequired: gated, parentFingerprint: this.parentFingerprint(parent), cwd: parent.cwd, agents, stoppedAttempts: [], riskPolicy: inheritedRiskPolicy(parentTask?.executionContext?.riskPolicy), promptPolicyVersion: parentTask?.executionContext?.promptPolicyVersion ?? 'legacy-v1', ...(taskId ? { parentTaskId: taskId } : {}), ...(comparison?.command ? { compareCommandByUser: true } : {}) };
+        ...(draft ? { compare: draft.compare } : {}) };
+      const record: StoredWork = { item, actorId: actorId!, actor, inputHash, confirmationRequired: gated, parentFingerprint: this.parentFingerprint(parent), cwd: parent.cwd, agents, stoppedAttempts: [], riskPolicy: inheritedRiskPolicy(parentTask?.executionContext?.riskPolicy), promptPolicyVersion: parentTask?.executionContext?.promptPolicyVersion ?? 'legacy-v1', ...(taskId ? { parentTaskId: taskId } : {}), ...(comparison?.command ? { compareCommandByUser: true } : {}), ...(draft ? { compareRef: draft.ref } : {}) };
       await this.options.prepareDelivery?.(parentSessionId, id, input.idempotencyKey);
       await this.access(parentSessionId, actorId);
       if (admissionChecks) {
@@ -401,10 +407,21 @@ export class WorkItemService {
         return this.view(state.value);
       }
       await this.assertExecution(state.value);
-      if (state.value.item.compare) state.value.compareSource = await readSourceState(state.value.cwd);
+      if (state.value.item.compare) {
+        state.value.compareSource = await readSourceState(state.value.cwd);
+        await this.admitComparison(state.value);
+      }
       state.value.item.status = 'running';
       await this.write(state); return this.view(state.value);
     });
+  }
+
+  /** 从本人正在执行的任务里发起的对比，次数已经算在那个任务上；其余按工作项占用一次，几份尝试共用。 */
+  private async admitComparison(record: StoredWork) {
+    const root = record.parentTaskId ? this.repos.execution.getAcceptedTask(record.parentTaskId)?.request?.actor : undefined;
+    if (root && canonicalExecutionJson(root) === canonicalExecutionJson(record.actor)) return;
+    const parent = await this.repos.sessions.get(record.item.parentSessionId);
+    await this.options.admitWork?.(parent!, record.item.id, record.actor!);
   }
 
   async cancel(parentSessionId: string, id: string, expectedRevision: number, actorId?: string): Promise<WorkItem> {
@@ -1332,7 +1349,7 @@ export class WorkItemService {
         if (!this.options.runtime.canPrepareWorkItemWorkspace(state.value.cwd)) throw new RuntimeError('COMPARE_SOURCE_BUSY', '源目录里还有任务在执行，等它结束后再应用', 409);
         compare.choice = { stepId, mode, applied: false };
         await this.write(state);
-        try { await applyCompareChange(state.value.cwd, compare.baselineCommit, result!.commit!, state.value.compareSource ?? { head: compare.baselineCommit }); }
+        try { await applyCompareChange(state.value.cwd, { commit: compare.baselineCommit, ref: state.value.compareRef }, result!.commit!, state.value.compareSource); }
         catch (error) { delete compare.choice; await this.write(state); throw error; }
       }
       compare.choice = { stepId, mode, ...(branch ? { branch } : {}), applied: true };

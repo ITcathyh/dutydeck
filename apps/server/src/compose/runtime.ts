@@ -122,6 +122,7 @@ export function composeRuntime({ config, repos, env, log, options, channel, life
       const binding = session.source === 'work_item' ? await ports.workItems().parentForSession(session.id) : await ports.delegations().parentForSession(session.id);
       return binding ? { parentSessionId: binding.parentSessionId, ...(binding.parentTaskId ? { parentTaskId: binding.parentTaskId } : {}) } : undefined;
     },
+    sourceSession: session => ports.schedules().automation.sourceSessionId(session.id),
     isProactive: async (appId, chatId, messageId) => (await repos.collaboration.listActions({ appId, chatId }, COLLABORATION_LIST_LIMIT))
       .some(action => action.kind === 'participation.dispatch' && action.payload.messageId === messageId),
     notify: async (target, text, idempotencyKey) => {

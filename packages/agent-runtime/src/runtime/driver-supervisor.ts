@@ -203,18 +203,7 @@ export class DriverSupervisor {
       this.mutations.check(); this.touch(session.id); return driver;
     } catch (error) {
       if (!startBegan) this.deps.localResources.settled(driver);
-      if (startRejected && this.mutations.valid() && this.drivers.get(session.id) === driver && !this.driverOperations.has(driver)
-        && !this.stopRuns.has(session.id) && !this.driverStops.has(driver) && !this.stops.driver(session.id)
-        && this.finishUnacquiredStart(session.id, driver)) {
-        this.nextSessionGeneration(session.id);
-        this.deps.unsubscribeInsightSources(driver);
-        this.deps.localResources.retire(driver);
-        this.deps.releaseSteeringDriver(driver);
-        this.connectedDrivers.delete(session.id);
-        try { await driver.stop({ unacquiredStart: true }); } catch (failure) { this.deps.warnCaught('reconnect.disposeUnacquiredStart', session.id, failure); }
-        this.deps.wakeResourceQueues();
-        throw deferredFirstStart ? firstStartError(error) : error;
-      }
+      if (startRejected && await this.discardUnacquiredStart(session.id, driver)) throw deferredFirstStart ? firstStartError(error) : error;
       if (this.mutations.valid()) {
         const reason = 'Driver startup is unresolved; original resource cleanup must finish before replacement';
         this.stops.setDriver(session.id, { driver, reason }); await this.retainStopBlock(session.id, reason);
@@ -228,6 +217,20 @@ export class DriverSupervisor {
       });
       throw deferredFirstStart && startRejected && !revoked ? firstStartError(error) : error;
     }
+  }
+  /** 启动或恢复在拉起客户端之前就被拒绝：收掉这个驱动，下一条消息重新拉起。可能已有进程时返回 false，不动它。 */
+  async discardUnacquiredStart(id: string, driver: AgentDriver): Promise<boolean> {
+    if (!this.mutations.valid() || this.drivers.get(id) !== driver || this.driverOperations.has(driver)
+      || this.stopRuns.has(id) || this.driverStops.has(driver) || this.stops.driver(id)
+      || !this.finishUnacquiredStart(id, driver)) return false;
+    this.nextSessionGeneration(id);
+    this.deps.unsubscribeInsightSources(driver);
+    this.deps.localResources.retire(driver);
+    this.deps.releaseSteeringDriver(driver);
+    this.connectedDrivers.delete(id);
+    try { await driver.stop({ unacquiredStart: true }); } catch (failure) { this.deps.warnCaught('reconnect.disposeUnacquiredStart', id, failure); }
+    this.deps.wakeResourceQueues();
+    return true;
   }
   private finishUnacquiredStart(id: string, driver: AgentDriver): boolean {
     try {

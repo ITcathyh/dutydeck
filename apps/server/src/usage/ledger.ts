@@ -279,6 +279,13 @@ export function capRefusal(cap: UsageCap, usage: UsageCapUsage, exhausted: Usage
   return `${capLabel(cap.scope)}本月${items.join('，')}，新任务不再执行，正在执行的任务不受影响。安装管理员可在 Dutydeck Web 的「用量与成本」里调高上限，否则下月 1 日起重新计算。${capNotes(cap, usage)}`;
 }
 
+/** 个人上限的数字包含本人在别的聊天里的用量，群里只说没有执行，详情私信本人。 */
+export const personalCapNotice = '本次任务没有执行，原因已私信给你。';
+export const personalCapUndelivered = '本次任务没有执行。原因需要私信给你，但私信没有发出去；请私聊本机器人再发一次任务查看。';
+/** 拒绝说明给谁看：本人的私聊；群或别的能被他人看到的地方；不对外展示的内部任务。 */
+type RefusalAudience = 'private' | 'shared' | 'internal';
+type RefusedRequest = Pick<TaskRequestV1, 'namespace' | 'key' | 'actor'>;
+
 /** 设置上限的请求：没给的指标保持原值，null 清除。 */
 export interface UsageCapInput extends UsageCapTarget { monthlyCostUsd?: number | null; monthlyTokens?: number | null; monthlyTasks?: number | null }
 export type UsageNoticeTarget = { appId: string; chatId: string } | { appId: string; openId: string };
@@ -297,6 +304,8 @@ export interface UsageLedgerOptions {
   backgroundLimits?: UsageBackgroundLimits;
   /** 编排子步骤、Leader 规划会话的发起方。 */
   parentOf?: (session: Session) => Promise<UsageParent | undefined>;
+  /** 定时计划单独开的执行会话对应的来源会话；用量和上限按来源会话的聊天算。 */
+  sourceSession?: (session: Session) => Promise<string | undefined>;
   /** 群参与判定为 act 后代为派发的消息。 */
   isProactive?: (appId: string, chatId: string, messageId: string) => Promise<boolean>;
   notify?: (target: UsageNoticeTarget, text: string, idempotencyKey: string) => Promise<void>;
@@ -326,6 +335,15 @@ export class UsageLedger {
   private get repos() { return this.options.repositories; }
   private now() { return this.options.now?.() ?? new Date(); }
 
+  private async scopeOf(session: Session): Promise<ReturnType<typeof usageScopeOf>> {
+    if (session.source !== 'schedule') return usageScopeOf(session);
+    const sourceId = await this.options.sourceSession?.(session).catch(error => {
+      this.options.log?.warn({ error, sessionId: session.id }, '读不到定时计划的来源会话，这次用量没有归到群');
+      return undefined;
+    });
+    return usageScopeOf(sourceId && await this.repos.sessions.get(sourceId) || session);
+  }
+
   private async attribute(session: Session, taskId: string | undefined, depth = 0): Promise<Attribution> {
     const request = taskId ? this.repos.execution.getAcceptedTask(taskId)?.request : undefined;
     const actorId = request && request.actor.kind !== 'unspecified' ? request.actor.id : undefined;
@@ -338,7 +356,7 @@ export class UsageLedger {
           rootTaskId: root.rootTaskId ?? parent.parentTaskId, rootSessionId: root.rootSessionId ?? parentSession.id };
       }
     }
-    const scope = usageScopeOf(session);
+    const scope = await this.scopeOf(session);
     const appId = scope.appId ?? (request?.actor.kind === 'channel' ? request.actor.appId : undefined);
     let proactive = false;
     if (session.source === 'lark' && scope.chatType === 'group' && scope.appId && request?.key.startsWith('lark:') && this.options.isProactive) {
@@ -403,7 +421,7 @@ export class UsageLedger {
   /** runtime 的 admitTask 钩子：任一范围的上限用满时拒绝新任务。子步骤属于已派发的根任务，不在这里拦也不计次。 */
   async admit(session: Session, request: TaskRequestV1): Promise<void> {
     if (request.namespace === 'work_item' || session.source === 'work_item' || session.source === backgroundSource.leader) return;
-    const scope = usageScopeOf(session);
+    const scope = await this.scopeOf(session);
     const appId = scope.appId ?? (request.actor.kind === 'channel' ? request.actor.appId : undefined);
     if (!appId) return;
     // 判定、记忆提取等内部任务受金额与 token 上限约束，但不占任务次数。
@@ -411,30 +429,45 @@ export class UsageLedger {
     const taskId = executionTaskId(request.namespace, request.sessionId, request.key);
     // 飞书任务的幂等键是 lark:<appId>:<messageId>:<turn>：同一条消息的自动换会话、兜底与重试只计一次。
     const slot = request.key.startsWith('lark:') ? request.key.slice(0, request.key.lastIndexOf(':')) : taskId;
-    const held = countsTask && await this.repos.usage.hasTaskSlot(appId, monthKey(this.now()), slot, this.now());
-    const reason = await this.refusal(appId, scope.chatId, request, countsTask && !held);
-    if (reason) throw new RuntimeError('USAGE_CAP_EXCEEDED', reason, 429);
-    if (countsTask) await this.claimTask(appId, scope.chatId, { taskId, slot }, request);
-    const limit = this.options.backgroundLimits?.bots?.[appId] ?? this.options.backgroundLimits?.defaultMonthlyTasks;
-    if (limit === undefined) return;
-    let proactive = false;
-    if (session.source === 'lark' && scope.chatType === 'group' && request.key.startsWith('lark:')) {
-      proactive = await this.options.isProactive?.(appId, scope.chatId!, request.key.split(':').slice(2, -1).join(':')) ?? false;
+    let automaticLimit = this.options.backgroundLimits?.bots?.[appId] ?? this.options.backgroundLimits?.defaultMonthlyTasks;
+    if (automaticLimit !== undefined) {
+      let proactive = false;
+      if (session.source === 'lark' && scope.chatType === 'group' && request.key.startsWith('lark:')) {
+        proactive = await this.options.isProactive?.(appId, scope.chatId!, request.key.split(':').slice(2, -1).join(':')) ?? false;
+      }
+      if (classifyUsage(session, request, proactive).category === 'explicit') automaticLimit = undefined;
     }
-    if (classifyUsage(session, request, proactive).category === 'explicit') return;
-    if (!await this.repos.usage.claimBackgroundTask(appId, monthKey(this.now()), taskId, limit)) {
-      throw new RuntimeError('USAGE_BACKGROUND_CAP_EXCEEDED', this.automaticCapMessage(limit), 429);
-    }
+    // 群里主动介入的回复会把拒绝说明原样发出来，按群里可见处理。
+    const audience = scope.chatType === 'p2p' ? 'private' : countsTask || session.source === backgroundSource.response ? 'shared' : 'internal';
+    await this.reserve(appId, scope.chatId, { taskId, slot }, request, { countsTask, audience, automaticLimit });
   }
 
-  /** 次数名额在一个事务里核对并占用，并发派发也超不过上限。 */
-  private async claimTask(appId: string, chatId: string | undefined, ids: { taskId: string; slot: string }, request: TaskRequestV1) {
+  /** 没有根任务的工作项（独立发起的多份对比）开始执行前：按工作项编号占用一次，各份共用。 */
+  async admitWorkItem(session: Session, workId: string, actor: TaskRequestV1['actor']): Promise<void> {
+    const scope = await this.scopeOf(session);
+    if (!scope.appId) return;
+    await this.reserve(scope.appId, scope.chatId, { taskId: workId, slot: workId }, { namespace: 'work_item', key: workId, actor },
+      { countsTask: true, audience: scope.chatType === 'p2p' ? 'private' : 'shared' });
+  }
+
+  private async reserve(appId: string, chatId: string | undefined, ids: { taskId: string; slot: string }, request: RefusedRequest,
+    { countsTask, audience, automaticLimit }: { countsTask: boolean; audience: RefusalAudience; automaticLimit?: number }) {
+    const held = countsTask && await this.repos.usage.hasTaskSlot(appId, monthKey(this.now()), ids.slot, this.now());
+    const reason = await this.refusal(appId, chatId, request, countsTask && !held, audience);
+    if (reason) throw new RuntimeError('USAGE_CAP_EXCEEDED', reason, 429);
+    if (countsTask) await this.claimTask(appId, chatId, ids, request, audience, automaticLimit);
+    else if (automaticLimit !== undefined && !await this.repos.usage.claimBackgroundTask(appId, monthKey(this.now()), ids.taskId, automaticLimit)) throw this.automaticCapError(automaticLimit);
+  }
+
+  /** 次数名额（自动任务连同自动任务名额）在一个事务里核对并占用，并发派发也超不过上限，被拒时两边都不占。 */
+  private async claimTask(appId: string, chatId: string | undefined, ids: { taskId: string; slot: string }, request: RefusedRequest, audience: RefusalAudience, automaticLimit: number | undefined) {
     const actorId = request.actor.kind === 'channel' ? request.actor.id : undefined;
     const caps = (await this.capsFor(appId, chatId, actorId)).filter(cap => cap.monthlyTasks !== undefined);
-    const claim = await this.repos.usage.claimTask({ appId, month: monthKey(this.now()), ...ids, chatId, actorId }, caps.map(cap => ({ scope: cap.scope, limit: cap.monthlyTasks! })), this.now());
+    const claim = await this.repos.usage.claimTask({ appId, month: monthKey(this.now()), ...ids, chatId, actorId }, caps.map(cap => ({ scope: cap.scope, limit: cap.monthlyTasks! })), this.now(), automaticLimit);
     if (!claim.claimed) {
+      if (claim.scope === 'automatic') throw this.automaticCapError(automaticLimit!);
       const cap = caps.find(item => item.scope === claim.scope)!;
-      throw new RuntimeError('USAGE_CAP_EXCEEDED', this.refuse(cap, { ...await this.used(cap), tasks: claim.used }, ['tasks'], chatId, request), 429);
+      throw new RuntimeError('USAGE_CAP_EXCEEDED', await this.refuse(cap, { ...await this.used(cap), tasks: claim.used }, ['tasks'], chatId, audience, request), 429);
     }
     if (caps.length) this.alertLater({ appId, chatId, actorId }, ['tasks']);
   }
@@ -447,6 +480,7 @@ export class UsageLedger {
     return used >= limit ? this.automaticCapMessage(limit) : undefined;
   }
 
+  private automaticCapError(limit: number) { return new RuntimeError('USAGE_BACKGROUND_CAP_EXCEEDED', this.automaticCapMessage(limit), 429); }
   private automaticCapMessage(limit: number) {
     return `本机器人本月自动任务已达 ${limit} 次上限，新的后台、主动介入和定时任务暂停。显式请求与在途任务不受影响；安装管理员可调整自动任务月度次数配置。`;
   }
@@ -455,7 +489,7 @@ export class UsageLedger {
    * 本月已用满时返回拒绝说明，没用满返回空；依次查个人、群、机器人上限。没有请求人的调用（群参与判定前）只受群和机器人上限约束。
    * countsTask 为 false 的内部任务不看次数。
    */
-  async refusal(appId: string, chatId?: string, request?: Pick<TaskRequestV1, 'namespace' | 'key' | 'actor'>, countsTask = true): Promise<string | undefined> {
+  async refusal(appId: string, chatId?: string, request?: RefusedRequest, countsTask = true, audience: RefusalAudience = 'shared'): Promise<string | undefined> {
     const actorId = request?.actor.kind === 'channel' ? request.actor.id : undefined;
     for (const cap of await this.capsFor(appId, chatId, actorId)) {
       const usage = await this.used(cap);
@@ -463,24 +497,28 @@ export class UsageLedger {
         const limit = metrics[metric].limit(cap);
         return limit !== undefined && metrics[metric].used(usage) >= limit && (metric !== 'tasks' || countsTask);
       });
-      if (exhausted.length) return this.refuse(cap, usage, exhausted, chatId, request);
+      if (exhausted.length) return this.refuse(cap, usage, exhausted, chatId, audience, request);
     }
     return undefined;
   }
 
-  private refuse(cap: UsageCap, usage: UsageCapUsage, exhausted: UsageCapMetric[], chatId: string | undefined, request?: Pick<TaskRequestV1, 'namespace' | 'key'>) {
+  private async refuse(cap: UsageCap, usage: UsageCapUsage, exhausted: UsageCapMetric[], chatId: string | undefined, audience: RefusalAudience, request?: RefusedRequest) {
     const reason = capRefusal(cap, usage, exhausted);
-    void this.explain(cap, exhausted, chatId, reason, request).catch(error => this.options.log?.warn({ error, appId: cap.appId }, '用量上限说明发送失败'));
-    return reason;
+    const personal = cap.scope === 'user' && audience !== 'private';
+    const explained = this.explain(cap, exhausted, chatId, reason, request, personal && audience === 'shared')
+      .catch(error => { this.options.log?.warn({ error, appId: cap.appId }, '用量上限说明发送失败'); return false; });
+    if (!personal) return reason;
+    return audience === 'internal' || await explained ? personalCapNotice : personalCapUndelivered;
   }
 
   /**
-   * 通知发往哪里见 noticeTarget。每个上限的每个指标每月第一次拒绝时发一条「已用满」通知；
-   * 之后定时任务（schedule / automation）每次被拒再说一次本次未执行，因为它本该回报结果，其余请求由各自的入口说明。
+   * 通知发往哪里见 noticeTarget，返回是否已发出。每个上限的每个指标每月第一次拒绝时发一条「已用满」通知；
+   * 之后定时任务（schedule / automation）每次被拒再说一次本次未执行，因为它本该回报结果；
+   * everyTime 是个人上限在群里拒绝时，群里不带原因，所以每次都私信。其余请求由各自的入口说明。
    */
-  private async explain(cap: UsageCap, exhausted: UsageCapMetric[], chatId: string | undefined, reason: string, request?: Pick<TaskRequestV1, 'namespace' | 'key'>) {
+  private async explain(cap: UsageCap, exhausted: UsageCapMetric[], chatId: string | undefined, reason: string, request: RefusedRequest | undefined, everyTime: boolean): Promise<boolean> {
     const target = noticeTarget(cap, chatId);
-    if (!target || !this.options.notify) return;
+    if (!target || !this.options.notify) return false;
     const month = monthKey(this.now());
     const claimed: UsageCapMetric[] = [];
     for (const metric of exhausted) if (await this.repos.usage.claimAlert(cap, month, metric, usedUpThreshold)) claimed.push(metric);
@@ -490,11 +528,12 @@ export class UsageLedger {
         for (const metric of claimed) await this.repos.usage.releaseAlert(cap, month, metric, usedUpThreshold);
         throw error;
       }
-      return;
+      return true;
     }
-    if (request?.namespace === 'schedule' || request?.namespace === 'automation') {
-      await this.options.notify(target, `定时任务本次未执行：${reason}`, `usage_blocked_${digestKey([cap.scope, request.key])}`);
-    }
+    const scheduled = request?.namespace === 'schedule' || request?.namespace === 'automation';
+    if (!request || !scheduled && !everyTime) return false;
+    await this.options.notify(target, `${scheduled ? '定时任务本次未执行' : '本次任务没有执行'}：${reason}`, `usage_blocked_${digestKey([cap.scope, request.key])}`);
+    return true;
   }
 
   private alertLater(origin: { appId: string; chatId?: string; actorId?: string }, changed: UsageCapMetric[]) {

@@ -9,6 +9,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { readTurnDiffRecord } from '../tasks/turn-diff.js';
+import { UsageLedger } from '../usage/ledger.js';
 import { WorkItemService } from './work-items.js';
 
 const run = promisify(execFile);
@@ -37,7 +38,9 @@ async function fixture() {
   const calls: Call[] = []; const stopped: string[] = [];
   let commandAllowed = true; let botCommand: string | undefined;
   let service: WorkItemService; let runtime: DutydeckRuntime;
+  const ledger = new UsageLedger({ repositories: repos });
   const makeRuntime = () => new DutydeckRuntime(repos, {
+    admitTask: (session, request) => ledger.admit(session, request),
     providers: defaultDriverProviders(), workspaceRoot: join(directory, 'workspaces'), cleanupIntervalMs: 0,
     probe: (() => ({ available: true, protocol: 'acp', acp: true, jsonl: false, pipe: false, pty: false })) as any,
     authorizeExecution: async (id, actor) => { await service.authorizeExecution(id, actor); },
@@ -63,13 +66,14 @@ async function fixture() {
   });
   const makeService = () => new WorkItemService({ repositories: repos, runtime,
     authorize: async (_id, actor) => ['ou_owner', 'ou_member', 'installation_owner'].includes(actor!),
-    authorizeCommand: async () => commandAllowed, defaultVerificationCommand: async () => botCommand });
+    authorizeCommand: async () => commandAllowed, defaultVerificationCommand: async () => botCommand,
+    admitWork: (session, workId, actor) => ledger.admitWorkItem(session, workId, actor) });
   runtime = makeRuntime(); service = makeService(); await runtime.initialize(agents);
   const parent = await runtime.start({ agentId: 'alpha', cwd: source, source: 'lark', sourceId: 'cli_app:ou_owner:root_message', permissionMode: 'ask' });
   cleanup.push(async () => { await service.close(); await runtime.shutdown(); await repos.close(); await rm(directory, { recursive: true, force: true }); });
   const get = (id: string) => service.get(parent.id, id, 'ou_owner');
   const f = {
-    directory, source, git, repos, parent, calls, stopped, get,
+    directory, source, git, repos, ledger, parent, calls, stopped, get,
     get service() { return service; }, get runtime() { return runtime; },
     denyCommand() { commandAllowed = false; }, botCommand(command: string) { botCommand = command; },
     async reboot() { await service.close(); await runtime.shutdown(); runtime = makeRuntime(); service = makeService(); await runtime.initialize(agents); },
@@ -93,7 +97,7 @@ async function fixture() {
       });
       return found!;
     },
-    async work(id: string, number: number, files: Record<string, string>, outcome: 'completed' | 'failed' | 'cancelled' = 'completed') {
+    async work(id: string, number: number, files: Record<string, string | Buffer>, outcome: 'completed' | 'failed' | 'cancelled' = 'completed') {
       const call = await f.call(id, number);
       const cwd = (await repos.sessions.get(call.sessionId))!.cwd;
       for (const [name, content] of Object.entries(files)) await writeFile(join(cwd, name), content);
@@ -328,6 +332,77 @@ describe('multiple independent attempts', () => {
     expect(await f.git('show', `${branch}:seed.txt`)).toBe('changed by attempt');
     expect(await f.git('rev-parse', `${branch}^`)).toBe(ready.compare!.baselineCommit);
     expect(await readFile(join(f.source, 'seed.txt'), 'utf8')).toBe(before);
+  });
+
+  it.each(['after it started', 'before it was confirmed'] as const)('refuses to apply when the source switched to another branch on the same commit %s', async when => {
+    const f = await fixture();
+    const preview = await f.create();
+    if (when === 'before it was confirmed') await f.git('switch', '-c', 'other');
+    await f.confirm(preview);
+    await f.work(preview.id, 1, { 'feature.txt': 'ok\n' });
+    await f.work(preview.id, 2, {});
+    const ready = await f.until(preview.id, 'waiting');
+    if (when === 'after it started') await f.git('switch', '-c', 'other');
+    const input = { expectedRevision: ready.revision, stepId: 'attempt_1', mode: 'apply' as const };
+    await expect(f.service.chooseComparison(f.parent.id, preview.id, input, 'ou_owner')).rejects.toMatchObject({ code: 'COMPARE_SOURCE_CHANGED', message: expect.stringContaining('当前分支变了') });
+    expect(await exists(join(f.source, 'feature.txt'))).toBe(false);
+    const waiting = await f.get(preview.id);
+    await expect(f.service.chooseComparison(f.parent.id, preview.id, { ...input, expectedRevision: waiting.revision, mode: 'branch' }, 'ou_owner')).resolves.toMatchObject({ status: 'completed' });
+  });
+
+  it('applies a picked change from a detached HEAD that did not move', async () => {
+    const f = await fixture();
+    await f.git('switch', '--detach');
+    const item = await f.start();
+    await f.work(item.id, 1, { 'feature.txt': 'ok\n' });
+    await f.work(item.id, 2, {});
+    const ready = await f.until(item.id, 'waiting');
+    await f.service.chooseComparison(f.parent.id, item.id, { expectedRevision: ready.revision, stepId: 'attempt_1', mode: 'apply' }, 'ou_owner');
+    expect(await readFile(join(f.source, 'feature.txt'), 'utf8')).toBe('ok\n');
+  });
+
+  it('applies text that is not UTF-8 byte for byte', async () => {
+    const f = await fixture();
+    const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    await writeFile(join(f.source, 'old.txt'), latin1);
+    await f.git('add', '.'); await f.git('commit', '-m', 'latin1');
+    const changed = Buffer.concat([latin1, Buffer.from([0xfc, 0x62, 0x65, 0x72, 0x0a])]);
+    const item = await f.start();
+    await f.work(item.id, 1, { 'new.txt': latin1, 'old.txt': changed });
+    await f.work(item.id, 2, {});
+    const ready = await f.until(item.id, 'waiting');
+    await f.service.chooseComparison(f.parent.id, item.id, { expectedRevision: ready.revision, stepId: 'attempt_1', mode: 'apply' }, 'ou_owner');
+    expect((await readFile(join(f.source, 'new.txt'))).toString('hex')).toBe(latin1.toString('hex'));
+    expect((await readFile(join(f.source, 'old.txt'))).toString('hex')).toBe(changed.toString('hex'));
+  });
+
+  it('takes one monthly slot for the whole comparison when it is confirmed, and does not start once the cap is used up', async () => {
+    const f = await fixture();
+    await f.ledger.setCap({ scope: 'bot', appId: 'cli_app', monthlyTasks: 1 });
+    const used = async () => (await f.ledger.summary()).caps[0]!.used.tasks;
+    const [first, second] = [await f.create(), await f.create(['alpha', 'beta'], undefined, 'request-2')];
+    expect(await used()).toBe(0);
+    await f.confirm(first);
+    expect(await used()).toBe(1);
+    await expect(f.confirm(second)).rejects.toMatchObject({ code: 'USAGE_CAP_EXCEEDED' });
+    expect(await f.get(second.id)).toMatchObject({ status: 'awaiting_confirmation', revision: second.revision });
+    await f.work(first.id, 1, { 'feature.txt': 'ok\n' });
+    await f.work(first.id, 2, { 'feature.txt': 'ok too\n' });
+    await f.until(first.id, 'waiting');
+    expect(await used()).toBe(1);
+    expect(f.calls).toHaveLength(2);
+  });
+
+  it('shares the slot of the running task the comparison was started from', async () => {
+    const f = await fixture();
+    await f.ledger.setCap({ scope: 'bot', appId: 'cli_app', monthlyTasks: 1 });
+    const root = await f.runtime.dispatch(f.parent.id, 'look around first', 'queue', 'look around first', undefined, 'ou_owner', 'root');
+    await eventually(async () => f.calls.length === 1);
+    const item = await f.create();
+    f.calls[0]!.finish('done');
+    await eventually(async () => f.repos.execution.getTaskExecution(root.id)!.task.status === 'completed');
+    await f.confirm(item);
+    expect((await f.ledger.summary()).caps[0]!.used.tasks).toBe(1);
   });
 
   it('refuses to apply when the source moved on before the comparison was confirmed', async () => {
