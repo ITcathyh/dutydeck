@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { TerminalScreen } from '@dutydeck/shared';
+import { PromptNotWrittenError, type TerminalScreen } from '@dutydeck/shared';
 import { TerminalSnapshot } from './terminal-snapshot.js';
 import type { SessionBackend } from '@dutydeck/session-backends';
 import { PtyCliDriver } from './driver.js';
@@ -263,7 +263,7 @@ describe('terminal initial screen', () => {
     target.resize = vi.fn(async (cols: number, rows: number) => { paneSize = { cols, rows }; });
     try {
       // 1576 is a real Lark first-turn prompt line; the old 1024 cap forced the CLI to word-wrap it.
-      for (const [requested, expected] of [[[1576, 22], [1576, 200]], [[9000, 22], [4096, 200]], [[300, 540], [300, 540]], [[300, 9000], [300, 4096]], [[9000, 9000], [4096, 976]]] as const) {
+      for (const [requested, expected] of [[[1576, 22], [1576, 200]], [[9000, 22], [4096, 200]], [[300, 540], [300, 540]], [[2406, 1220], [2406, 1220]]] as const) {
         const expanding = (driver as any).beginExpandedSubmissionInput(target, ...requested);
         await vi.advanceTimersByTimeAsync(100);
         const restore = await expanding;
@@ -273,6 +273,12 @@ describe('terminal initial screen', () => {
         await restoring;
         expect(paneSize).toEqual({ cols: 120, rows: 200 });
       }
+      // 放不下完整草稿就无法核对，要在写入第一个字之前拒绝，也不动窗格。
+      vi.mocked(target.resize).mockClear();
+      for (const size of [[300, 9000], [9000, 977]]) {
+        await expect((driver as any).beginExpandedSubmissionInput(target, ...size)).rejects.toBeInstanceOf(PromptNotWrittenError);
+      }
+      expect(target.resize).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

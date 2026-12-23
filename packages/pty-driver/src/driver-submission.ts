@@ -1,5 +1,5 @@
 /** 提交输入前读取终端屏幕、临时放大窗格。驱动字段只经 SubmissionScreenHost 读取，不写回。 */
-import { sleep, warnCaught, type DiagnosticLog } from '@dutydeck/shared';
+import { PromptNotWrittenError, sleep, warnCaught, type DiagnosticLog } from '@dutydeck/shared';
 import type { PtyLike, getCliProfile } from '@dutydeck/cli-adapters';
 import { terminalScreens, type SessionBackend } from '@dutydeck/session-backends';
 import { TerminalSnapshot } from './terminal-snapshot.js';
@@ -68,6 +68,7 @@ export async function beginExpandedSubmissionInput(host: SubmissionScreenHost, t
   const cols = Math.max(size.cols, Math.min(requestedColumns, 4096));
   // The CLI's input box fills at most half of the rows, so a long draft needs a taller screen; the cell budget bounds snapshot memory.
   const rows = Math.max(size.rows, 200, Math.min(requestedRows, 4096, Math.floor(4_000_000 / cols)));
+  if (rows < requestedRows) throw new PromptNotWrittenError('这条消息太长，终端输入框放不下，没有写入。请拆成几条，或把内容作为文件发送。');
   if (rows === size.rows && cols === size.cols) return async () => {};
 
   // resize 是 best-effort 的 tmux 调用：启动突发或 tmux 忙时可能静默失败，

@@ -94,7 +94,8 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
   // Claude wraps at word boundaries and can hide the space at a visual line break.
   // Leave room for the full logical line and the native composer margins.
   const lines = prompt.split('\n');
-  const columns = lines.reduce((max, line) => Math.max(max, Buffer.byteLength(line) + 6), 0);
+  // 非 ASCII 字符按两列算，是显示宽度的上限。
+  const columns = lines.reduce((max, line) => Math.max(max, line.length + (line.match(/[^\x00-\x7f]/g)?.length ?? 0) + 6), 0);
   // The composer shows at most half of the screen's rows; anything above that scrolls out of the check.
   const expand = () => backend.beginExpandedInput?.(columns, lines.length * 2 + 20);
   const restoreViewport = await expand();
