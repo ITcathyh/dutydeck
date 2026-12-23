@@ -391,6 +391,27 @@ describe('waiting for CI, pull requests and Lark tasks', () => {
     expect((await f.view(wait.id)).wait).toMatchObject({ state: 'timed_out' });
   });
 
+  it('skips an unrelated plan whose record cannot be read and says so in the log', async () => {
+    const f = await pushFixture();
+    const other = await f.arm({ kind: 'reply' }, { ownership: { scope: 'group' } });
+    const shared = await f.arm({ kind: 'reply', onTimeout: 'notify' }, { ownership: { scope: 'group' } }, f.session('ses_topic', 'cli_app:oc_chat:group:thread:om_topic').id);
+    const wait = await f.arm({ kind: 'ci', result: 'failed', onTimeout: 'notify' });
+    await f.repositories.config.set(`session_automation/schedule/${other.id}`, '{"broken":true}');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    cleanups.push(() => warn.mockRestore());
+    await f.push({ state: 'success' });
+    expect(f.repositories.ciWebhook.listPendingEvents()).toEqual([]);
+    await f.service.observeMessage(f.message());
+    expect(warn).toHaveBeenCalledWith('SESSION_AUTOMATION_RECORD_INVALID', `session_automation/schedule/${other.id}`);
+    await expect(f.create({ kind: 'reply' })).resolves.toMatchObject({ wait: { state: 'draft' } });
+    expect((await f.service.listGroupSchedules(f.main.id, 'ou_bob')).map(item => item.id)).toEqual([shared.id]);
+    f.now.value = new Date('2026-09-12T08:01:00.000Z');
+    await f.push({ state: 'failed', occurredAt: Date.parse('2026-09-12T07:59:00.000Z') });
+    await f.tick();
+    expect(f.dispatched).toMatchObject([{ prompt: expect.stringContaining('CI 失败') }]);
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'fired' });
+  });
+
   it.each(['notify', 'wake'] as const)('does not lose a result that is recorded at the very moment the wait is being closed (%s)', async onTimeout => {
     const f = await pushFixture();
     const wait = await f.arm({ kind: 'ci', result: 'success', onTimeout });
@@ -673,6 +694,73 @@ describe('timeouts, limits and definition', () => {
     expect(f.dispatched).toHaveLength(0);
     await f.observe(f.message({ text: '重新等到' }));
     expect(f.dispatched[0]!.prompt).toContain('重新等到');
+  });
+
+  it('waits for a new confirmation after a repeating wait that already fired is changed, then counts afresh', async () => {
+    const f = await waitFixture();
+    const wait = await f.arm({ kind: 'reply', repeat: true, maxFires: 3 }, { ownership: { scope: 'group' } });
+    await f.observe(f.message({ text: '第一条' }));
+    f.settle(f.dispatched[0]!.id);
+    await f.tick();
+    for (const change of [{ prompt: '改过的要求' }, { trigger: { kind: 'at' as const, localDateTime: '2026-09-12T20:00:00' } }]) {
+      await f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, enabled: false, ...change }, 'ou_bob');
+      expect(await f.view(wait.id)).toMatchObject({ enabled: false, ownership: { confirmed: false }, wait: { state: 'stopped' } });
+    }
+    f.now.value = new Date('2026-09-12T00:10:00.000Z');
+    await f.enable(wait.id);
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting', fireCount: 0, until: '2026-09-12T12:00:00.000Z' });
+    const reply = f.message({ text: '第二条' });
+    await f.observe(reply); await f.observe(reply);
+    expect(f.dispatched).toHaveLength(2);
+    expect(f.dispatched[1]!.prompt).toContain('改过的要求');
+  });
+
+  it.each(['fired', 'timed_out'] as const)('keeps a wait that is %s ended until its content is changed', async state => {
+    const f = await waitFixture();
+    const wait = await f.arm({ kind: 'reply', onTimeout: 'notify' });
+    if (state === 'fired') { await f.observe(f.message()); f.settle(f.dispatched[0]!.id); await f.tick(); }
+    else await f.advance(8 * 60 + 1);
+    const update = async (patch: Record<string, unknown>) => f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, enabled: false, ...patch }, 'ou_alice');
+    expect((await f.view(wait.id)).wait).toMatchObject({ state });
+    // 点旧卡上的「取消等待」或改名字，都不会让它重新需要启用。
+    expect((await update({})).wait).toMatchObject({ state });
+    expect((await update({ name: '换个名字' })).wait).toMatchObject({ state });
+    expect((await update({ trigger: { kind: 'at', localDateTime: '2026-09-12T20:00:00' } })).wait).toMatchObject({ state: 'stopped' });
+    const before = f.dispatched.length;
+    await f.enable(wait.id);
+    await f.observe(f.message({ text: '重新等到' }));
+    await f.observe(f.message({ text: '多余的一条' }));
+    expect(f.dispatched).toHaveLength(before + 1);
+    f.settle(f.dispatched.at(-1)!.id);
+    await f.tick();
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'fired', fireCount: 1 });
+  });
+
+  it('starts waiting again when an ended wait is changed without being switched off', async () => {
+    const f = await waitFixture();
+    const wait = await f.arm({ kind: 'reply' });
+    await f.observe(f.message());
+    f.settle(f.dispatched[0]!.id);
+    await f.tick();
+    await f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, trigger: { kind: 'at', localDateTime: '2026-09-12T20:00:00' } }, 'ou_alice');
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting', fireCount: 0 });
+    await f.observe(f.message({ text: '重新等到' }));
+    expect(f.dispatched).toHaveLength(2);
+  });
+
+  it('does not mark a wait as timed out when its limit was extended during the last check', async () => {
+    let extend: (() => Promise<unknown>) | undefined;
+    const f = await waitFixture({ extra: { waitSources: { replies: async () => { const run = extend; extend = undefined; await run?.(); return { messages: [], complete: true }; } } as never } });
+    const wait = await f.arm({ kind: 'reply' });
+    f.now.value = new Date('2026-09-12T08:01:00.000Z');
+    extend = async () => f.service.updateSchedule(f.main.id, wait.id, { expectedRevision: (await f.view(wait.id)).revision, trigger: { kind: 'at', localDateTime: '2026-09-12T20:00:00' } }, 'ou_alice');
+    await f.tick();
+    expect(extend).toBeUndefined();
+    expect((await f.view(wait.id)).wait).toMatchObject({ state: 'waiting', until: '2026-09-12T12:00:00.000Z' });
+    expect(f.dispatched).toHaveLength(0);
+    f.now.value = new Date('2026-09-12T09:00:00.000Z');
+    await f.observe(f.message({ text: '延长之后的回复' }));
+    expect(f.dispatched).toMatchObject([{ prompt: expect.stringContaining('延长之后的回复') }]);
   });
 
   it('rejects settings that would let a wait end silently', async () => {

@@ -427,6 +427,15 @@ export class AutomationStore {
     catch { this.invalidRecord(key, raw); throw new RuntimeError('SESSION_AUTOMATION_RECORD_INVALID', 'Stored session automation record is invalid', 500); }
   }
 
+  /** 逐条看许多计划时用：读不懂的那条跳过（getRecord 已记日志），不影响其他计划。 */
+  async readableSchedule(id: string): Promise<SessionSchedule | undefined> {
+    try { return (await this.getRecord(scheduleKey(id), readStoredSessionSchedule))?.value; }
+    catch (error) {
+      if (error instanceof RuntimeError && error.code === 'SESSION_AUTOMATION_RECORD_INVALID') return undefined;
+      throw error;
+    }
+  }
+
   async replace(key: string, raw: string, value: unknown) {
     return this.requireStore().compareAndSet(key, raw, JSON.stringify(value));
   }
@@ -551,7 +560,7 @@ export class AutomationStore {
     const sessions = new Set<string>();
     for (const { value } of await this.automation.ownership.list()) {
       if (value.scope !== 'group') continue;
-      const schedule = (await this.getRecord(scheduleKey(value.scheduleId), readStoredSessionSchedule))?.value;
+      const schedule = await this.readableSchedule(value.scheduleId);
       const source = schedule && parseLarkSourceId((await this.automation.options.runtime.getSession(schedule.sessionId))?.sourceId);
       if (source && source.appId === origin.appId && source.chatId === origin.chatId) sessions.add(schedule.sessionId);
     }
@@ -1030,6 +1039,9 @@ export class AutomationStore {
       if (reenabled) {
         await this.automation.waits.assertCapacity(sessionId, id);
         companions.push({ key: waitKey(id), expected: wait.raw, value: JSON.stringify(this.automation.waits.activate(wait.value)) });
+      } else {
+        const revisedWait = contentChanged ? this.automation.waits.revise(schedule, wait.value) : undefined;
+        if (revisedWait) companions.push({ key: waitKey(id), expected: wait.raw, value: JSON.stringify(revisedWait) });
       }
     }
     const changed = this.automation.ownership.change(id, ownership, owned, actorId, reenabled ? '启用' : stored.value.enabled && input.enabled === false && Object.keys(input).length === 2 ? '停用' : '修改');
