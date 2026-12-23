@@ -59,6 +59,8 @@ export interface OperationContent {
   /** 插件工具自己声明的类别 id；外部系统是操作编号。 */
   category?: string;
   external?: ExternalOperation;
+  /** 由宿主执行时解析出的目标。进入内容摘要：绑定改过或换了资源，都要重新确认。 */
+  target?: { bindingId: string; bindingRevision: number; resources: string[] };
 }
 
 /** 确认人可以按群里的角色指定：机器人管理员、能处理本群或全部任务的成员、有本群高危授权的成员。 */

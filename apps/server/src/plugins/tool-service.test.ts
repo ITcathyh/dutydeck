@@ -246,7 +246,7 @@ describe('role boundary around plugin tools', () => {
       await expect(service.call(tool, { ticket: 'T-1' }, `call-${tool.length}`, undefined, 'turn')).rejects.toMatchObject({ code: 'PLUGIN_TOOL_BOUNDARY_DENIED', message: '不在权限档案里', statusCode: 403 });
     }
     expect(h.execute).not.toHaveBeenCalled(); expect(lookup).not.toHaveBeenCalled();
-    expect(check).toHaveBeenNthCalledWith(1, alice, { tool: 'records/purge', description: 'Close', input: '{"ticket":"T-1"}', callId: 'call-13', category: 'delete-records' }, 'turn');
+    expect(check).toHaveBeenNthCalledWith(1, alice, { tool: 'records/purge', description: 'Close', input: '{"ticket":"T-1"}', callId: 'call-13', category: 'delete-records', target: { bindingId: 'binding', bindingRevision: 1, resources: ['ticket:T-1'] } }, 'turn');
     expect(check.mock.calls[1]![1]).not.toHaveProperty('category');
     expect(await service.call('tickets/close', { ticket: 'T-1' }, 'call')).toMatchObject({ status: 'succeeded' });
   });
@@ -263,6 +263,21 @@ describe('role boundary around plugin tools', () => {
     approved = false;
     expect(await service.call('tickets/close', { ticket: 'T-1' }, 'call')).toEqual(receipt);
     expect(h.execute).toHaveBeenCalledOnce(); expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('turns one approval into one real query, however often the same call id is repeated', async () => {
+    const h = await harness();
+    const lookup = vi.fn(async () => ({ found: lookup.mock.calls.length }));
+    h.registry.register('lookup', 'bot:app', '1.0', 'query', { name: 'find', description: 'Find', version: '1', inputSchema: schema, resource: input => `ticket:${(input as any).ticket}`, execute: lookup });
+    await h.grants.set({ ...h.grant, id: 'find', toolId: 'lookup/find', effects: ['read'] });
+    // 和确认服务一样：一次批准认第一个执行编号，同一编号可以重复核对，换了编号就是第二次。
+    let released: string | undefined;
+    const check = vi.fn(async (_identity: unknown, call: { callId: string }) => (released ??= call.callId) === call.callId ? undefined : '等人确认');
+    const service = new PluginBusinessToolService(h.host, h.grants, h.ledger, h.authorities, 25, undefined, { check });
+    const results = await Promise.allSettled([1, 2, 3].map(() => service.call('lookup/find', { ticket: 'T-1' }, 'call')));
+    expect(results.filter(item => item.status === 'fulfilled')).toEqual([{ status: 'fulfilled', value: { output: { found: 1 } } }]);
+    await expect(service.call('lookup/find', { ticket: 'T-1' }, released!)).rejects.toMatchObject({ code: 'PLUGIN_TOOL_BOUNDARY_DENIED' });
+    expect(lookup).toHaveBeenCalledOnce();
   });
 
   it('rejects a malformed operation category when the tool registers', async () => {

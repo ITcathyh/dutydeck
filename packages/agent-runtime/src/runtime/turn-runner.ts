@@ -254,7 +254,11 @@ export class TurnRunner {
             attached = true;
             for (const event of buffered.splice(0)) emit(event);
           });
-          if (task.executionContext?.riskPolicy?.approvalRequestId) await this.applyRiskPolicy(session, driver, task.executionContext.riskPolicy);
+          // 接管前生成的策略还没有活动轮次，不含本轮的确认通道；登记后重算一次。普通轮次重算失败时沿用接管前那份，它只会更严。
+          await this.applyRiskPolicy(session, driver, task.executionContext?.riskPolicy).catch(error => {
+            if (task.executionContext?.riskPolicy?.approvalRequestId) throw error;
+            this.deps.warnCaught('recoverPersistentTurn.riskPolicy', session.id, error);
+          });
           notifyAttached();
         }));
         if (!attached) return;

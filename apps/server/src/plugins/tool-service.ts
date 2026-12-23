@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { digest } from '@dutydeck/runtime/digest';
-import { canonicalExecutionJson, RuntimeError, withTimeout, type JsonValue, type PluginToolAction, type PluginToolBinding, type PluginToolIdentity } from '@dutydeck/shared';
+import { canonicalExecutionJson, RuntimeError, withTimeout, type JsonValue, type OperationContent, type PluginToolAction, type PluginToolBinding, type PluginToolIdentity } from '@dutydeck/shared';
 import { PluginBusinessToolRegistry, validateToolInput, type BusinessToolEntry } from './business-tools.js';
 import { PluginToolGrants } from './tool-grants.js';
 import { PluginToolLedger } from './tool-ledger.js';
@@ -12,7 +12,7 @@ export interface PluginToolAuthority { identity: PluginToolIdentity; assertCurre
 export interface PluginToolAuthorityResolver { resolve(token?: string, turn?: string): Promise<PluginToolAuthority> }
 /** 权限档案与类别确认：返回拒绝原因，允许时返回空。callId 相同视为同一次调用。 */
 export interface PluginToolBoundary {
-  check(identity: PluginToolIdentity, call: { tool: string; description: string; input: string; callId: string; category?: string }, turn?: string): Promise<string | undefined>;
+  check(identity: PluginToolIdentity, call: { tool: string; description: string; input: string; callId: string; category?: string; target: NonNullable<OperationContent['target']> }, turn?: string): Promise<string | undefined>;
 }
 export interface PluginToolHost {
   businessTools: PluginBusinessToolRegistry;
@@ -136,7 +136,9 @@ export class PluginBusinessToolService {
       throw new RuntimeError('PLUGIN_TOOL_DENIED', 'Plugin hook denied this tool call', 403);
     }
     const assertBoundary = async () => {
-      const reason = await this.boundary?.check(authority.identity, { tool: id, description: entry.tool.description, input: encoded, callId, ...(entry.tool.operationCategory ? { category: entry.tool.operationCategory } : {}) }, turn);
+      const reason = await this.boundary?.check(authority.identity, { tool: id, description: entry.tool.description, input: encoded,
+        // 写入靠账本保证同一个编号只执行一次；查询每次都会重新访问外部系统，编号由宿主给，一次批准只换一次查询。
+        callId: entry.kind === 'query' ? randomUUID() : callId, target: { bindingId: binding.bindingId, bindingRevision: binding.revision, resources: [resource] }, ...(entry.tool.operationCategory ? { category: entry.tool.operationCategory } : {}) }, turn);
       if (!reason) return;
       await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'denied' }, binding.revision);
       throw new RuntimeError('PLUGIN_TOOL_BOUNDARY_DENIED', reason, 403);

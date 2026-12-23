@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { RuntimeError, type CredentialRequester, type JsonValue, type PluginBindingContext, type PluginBindingScope } from '@dutydeck/shared';
 import type { PluginResultIdentity } from '../lark/delivery/plugin-result-identity.js';
 import { credentialDelegationLines, type CredentialDelegations, type CredentialDelegationScope } from './credential-delegations.js';
-import type { CredentialGrants } from './credential-grants.js';
+import { credentialConfigDigest, type CredentialGrants } from './credential-grants.js';
 import type { RegisteredCredentialProvider } from './credential-registry.js';
 
 export const credentialAuthorizationTtlMs = 30 * 60_000;
@@ -20,6 +20,8 @@ interface PendingAuthorization {
 }
 interface PendingState {
   kind: 'login' | 'provider'; token: string; nonceHash: string; expiresAt: number; pending?: JsonValue;
+  /** 去外部系统授权时的绑定配置；回跳时变了就不再继续，授权码不会发给另一个系统。 */
+  configDigest?: string;
 }
 export interface CredentialAuthorizationDeps {
   grants: CredentialGrants;
@@ -118,12 +120,13 @@ export class CredentialAuthorizations {
     const person = await this.deps.identity.exchange(requester.appId, redirect, code).catch(() => { throw invalid('飞书登录没有完成，请重新打开私信里的链接。'); });
     if (person.tenant !== requester.appId || person.subject !== requester.openId) throw invalid('当前登录的飞书账号不是发起请求的人，不能替对方授权。');
     const binding = await this.deps.binding(entry, item.bindingId, item.scope);
-    if (item.delegation && (await this.deps.grants.get(item.grantId))?.status === 'active') {
+    const configDigest = credentialConfigDigest(entry.declaration, binding), grant = await this.deps.grants.get(item.grantId);
+    if (item.delegation && grant?.status === 'active' && grant.configDigest === configDigest) {
       await this.confirmDelegation(item);
       return { confirmed: entry.declaration.displayName };
     }
     const redirectUri = redirect.slice(0, -credentialLoginCallbackPath.length) + providerCallbackPath;
-    const next = this.issueState({ kind: 'provider', token: login.token, nonceHash: login.nonceHash });
+    const next = this.issueState({ kind: 'provider', token: login.token, nonceHash: login.nonceHash, configDigest });
     const begun = await this.deps.call(entry, 'beginAuthorization', signal => entry.provider.beginAuthorization!({ binding, signal, requester, redirectUri, state: next }));
     let url: URL;
     try { url = new URL(begun.url); } catch { throw invalid('外部系统的授权地址无效，请联系管理员检查插件。'); }
@@ -145,18 +148,24 @@ export class CredentialAuthorizations {
     const { state, ...rest } = params;
     const { state: saved, item } = this.takeState('provider', state, nonce);
     const { requester, entry } = item;
-    const binding = await this.deps.binding(entry, item.bindingId, item.scope);
+    const unchanged = async () => {
+      const current = await this.deps.binding(entry, item.bindingId, item.scope);
+      if (credentialConfigDigest(entry.declaration, current) !== saved.configDigest) throw invalid('管理员刚刚修改了这个外部系统的配置，授权没有保存。请回到原来的话题，让机器人重新执行一次。');
+      return current;
+    };
+    const binding = await unchanged();
     const redirectUri = (await this.deps.identity.redirectUri(requester.appId)).slice(0, -credentialLoginCallbackPath.length) + providerCallbackPath;
     const done = await this.deps.call(entry, 'completeAuthorization', async signal => {
       const result = await entry.provider.completeAuthorization!({ binding, signal, requester, redirectUri, params: Object.freeze(rest), ...(saved.pending === undefined ? {} : { pending: saved.pending }) });
       if (result?.grant === undefined || result.grant === null || JSON.stringify(result.grant).length > 32_000 || result.account !== undefined && typeof result.account !== 'string') throw new Error();
       return result;
     });
-    await this.deps.binding(entry, item.bindingId, item.scope);
+    await unchanged();
     // 等待外部系统期间链接可能已被撤销或用掉。
     if (!this.pending.delete(credentialHash(item.token))) throw invalid();
     const account = done.account?.replace(/\s+/g, ' ').trim().slice(0, 100);
-    await this.deps.grants.save({ provider: entry.id, displayName: entry.declaration.displayName, bindingId: item.bindingId, ...(account ? { account } : {}) }, requester, done.grant);
+    const grant = await this.deps.grants.save({ provider: entry.id, displayName: entry.declaration.displayName, bindingId: item.bindingId, configDigest: saved.configDigest!, ...(account ? { account } : {}) }, requester, done.grant);
+    await this.deps.delegations.endWith(grant, grant.version);
     if (item.delegation) await this.deps.delegations.confirm(item.delegation, requester);
     return { displayName: entry.declaration.displayName, delegated: Boolean(item.delegation) };
   }

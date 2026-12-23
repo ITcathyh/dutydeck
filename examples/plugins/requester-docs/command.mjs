@@ -13,12 +13,16 @@ const patterns = { table: /^tbl_[a-z0-9]{1,40}$/, record: /^rec_[a-z0-9]{1,40}$/
 /** Field names that name a resource. Refused so that a payload can never point somewhere else. */
 const targeting = /^(?:table|base|app|doc|record|resource|parent|target|link)s?(?:_?(?:id|token|url|ref))?$/i;
 
+/** Whether a value reaches the docs system exactly as written. Rounding a long id or number would write something nobody confirmed; send those as strings. */
+const exact = item => item === null || typeof item === 'string' || typeof item === 'boolean'
+  || typeof item === 'number' && Number.isFinite(item) && (!Number.isInteger(item) || Number.isSafeInteger(item));
+
 /** A flat object of plain values, or undefined. */
 function fields(text) {
   let value;
   try { value = JSON.parse(text); } catch { return undefined; }
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) return undefined;
-  const plain = Object.entries(value).every(([key, item]) => !targeting.test(key.trim()) && key !== '__proto__' && (item === null || ['string', 'number', 'boolean'].includes(typeof item)));
+  const plain = Object.entries(value).every(([key, item]) => !targeting.test(key.trim()) && key !== '__proto__' && exact(item));
   return plain ? value : undefined;
 }
 

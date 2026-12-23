@@ -16,6 +16,9 @@ import { isReceiptReactionEmoji } from './reaction-records.js';
 import { isLarkGroupMemoryScope } from '../memory/scope.js';
 import { larkMemoryEnabled } from '../memory/model.js';
 
+/** 权限档案在配置存储里的键前缀；键后面是档案编号，已删除的留空值。 */
+export const roleProfileKeyPrefix = 'role.profile.';
+
 /** 职责边界的三项设置合并后的取值；保存前的检查和保存用同一份。 */
 export function roleBoundarySettings(input: Pick<SaveLarkConfigInput, 'roleProfileId' | 'roleProfileEnforcement' | 'approvalRules'>, current?: Pick<StoredLarkConfig, 'roleProfileId' | 'roleProfileEnforcement' | 'approvalRules'>) {
   const mode = input.roleProfileEnforcement ?? current?.roleProfileEnforcement ?? 'strict';
@@ -708,11 +711,16 @@ async function mutateLarkConfigs(repository: ConfigRepository | undefined, work:
       if (value === undefined && origin.source !== 'backfill') return result;
       const prior = await readLarkConfigs({ databasePath: repository.databasePath, get: async key => key === larkBotsConfigKey ? before : key === larkCredentialsConfigKey ? legacyBefore : repository.get(key), set: async () => {} }, { readOnly: true, includeUnavailable: true });
       const versions = await preparePromptVersions(repository, prior, result, origin);
+      // 新绑定的权限档案要和保存在同一事务里核对：检查之后它可能刚被删除，绑上去机器人就不能执行任务了。
+      const bound = new Set(result.filter(bot => bot.roleProfileId && prior.find(item => item.appId === bot.appId)?.roleProfileId !== bot.roleProfileId).map(bot => bot.roleProfileId!));
+      const profiles = await Promise.all([...bound].map(async id => ({ id, key: roleProfileKeyPrefix + id, expected: await repository.get(roleProfileKeyPrefix + id) })));
+      const missing = profiles.find(profile => !profile.expected);
+      if (missing) throw new LarkServiceError('ROLE_PROFILE_MISSING', `权限档案「${missing.id}」不存在或刚被删除，没有保存。请刷新后重新选择。`, 409);
       if (origin.source === 'backfill' && !versions.length) return result;
       const writes = origin.source === 'backfill' ? versions : [{ key: larkBotsConfigKey, value: value! }, ...versions];
       if (repository.compareAndSetBatch) {
         const saved = result.find(bot => bot.appId === origin.appId);
-        if (!await repository.compareAndSetBatch([{ key: larkBotsConfigKey, expected: before }, { key: larkCredentialsConfigKey, expected: legacyBefore }, ...versions.map(item => ({ key: item.key, expected: undefined }))],
+        if (!await repository.compareAndSetBatch([{ key: larkBotsConfigKey, expected: before }, { key: larkCredentialsConfigKey, expected: legacyBefore }, ...versions.map(item => ({ key: item.key, expected: undefined })), ...profiles.map(({ key, expected }) => ({ key, expected }))],
           writes, saved ? tx => refreshBotProjection(tx, saved) : undefined)) continue;
       } else if (repository.compareAndSet) {
         if (versions.length) throw new LarkServiceError('PROMPT_VERSION_STORAGE_UNAVAILABLE', '提示词保存需要支持原子写入的存储。', 503);

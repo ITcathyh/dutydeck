@@ -6,7 +6,7 @@ import { runGuardedCommand } from '../platform/guarded-command.js';
 import { rememberTemporarySecrets } from '../platform/secret-redaction.js';
 import { CredentialAuthorizations, type CredentialAuthorizationDeps } from './credential-authorization.js';
 import { CredentialDelegations, type CredentialDelegationScope } from './credential-delegations.js';
-import { credentialGrantId, type CredentialGrantRecord, type CredentialGrants, } from './credential-grants.js';
+import { credentialConfigDigest, credentialGrantId, type CredentialGrantRecord, type CredentialGrants, type LoadedCredentialGrant } from './credential-grants.js';
 import type { CredentialAuthority, CredentialTurn, CredentialTurns } from './credential-identity.js';
 import { credentialIdentityFor, credentialIdentityMode, type RegisteredCredentialProvider } from './credential-registry.js';
 import { credentialUseId, pruneCredentialUses, recentCredentialUses, saveCredentialUse, type CredentialUse } from './credential-uses.js';
@@ -20,7 +20,7 @@ const own = (value: unknown): value is Record<string, unknown> => Boolean(value)
 
 interface LiveUse { use: CredentialUse; entry: RegisteredCredentialProvider; binding: PluginBindingContext; env: Record<string, string>; grantId?: string; delegationId?: string; controller: AbortController }
 /** 这一次用谁的凭据。 */
-type CredentialSource = { identity: 'bot' | 'owner' } | { identity: 'requester'; person: CredentialRequester; grantId: string };
+type CredentialSource = { identity: 'bot' | 'owner' } | { identity: 'requester'; person: CredentialRequester; grantId: string; /** 代写时，本人确认那一刻的授权版本。 */ grantVersion?: string };
 interface CredentialPlan {
   source: CredentialSource; access: 'read' | 'write';
   /** 外部系统说凭据失效时怎么办；总是抛错。 */
@@ -30,6 +30,8 @@ interface CredentialPlan {
   /** 有值时由宿主执行，凭据不交给 Agent 的进程。 */
   command?: string[];
   delegationId?: string;
+  /** 不由宿主执行时，提供方对命令的解析；签发前后两次核对权限用同一个结果。 */
+  resolved?: Promise<CredentialResolvedCommand | undefined>;
   /** 登录失效提醒的编号；重新可用后清掉，下次失效才会再提醒。 */
   noticeId?: string;
 }
@@ -39,8 +41,8 @@ export interface CredentialBoundary {
   denied(operation: OperationContent): string | undefined;
   /** 这次操作要不要指定的人确认。 */
   needsApproval(operation: OperationContent): boolean;
-  /** 已经批准过这一次就放行，否则发确认卡并返回原因。 */
-  approve(operation: OperationContent): Promise<string | undefined>;
+  /** 已经批准过这一次就放行，否则发确认卡并返回原因。useId 相同视为同一次执行，再问一次就是按当前规则复核。 */
+  approve(operation: OperationContent, useId: string): Promise<string | undefined>;
 }
 /** 单个参数写成 shell 能原样读回的样子，给确认人看，也用来匹配按命令写的规则。 */
 const shellWord = (value: string) => /^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
@@ -84,7 +86,7 @@ export class PluginCredentialService {
   private readonly now: () => number;
   constructor(private readonly deps: CredentialServiceDeps) {
     this.now = deps.now ?? Date.now;
-    this.delegations = new CredentialDelegations(deps.config, this.now);
+    this.delegations = new CredentialDelegations(deps.config, deps.grants, this.now);
     this.authorizations = new CredentialAuthorizations({ grants: deps.grants, delegations: this.delegations, identity: deps.identity, notify: deps.notify, now: this.now,
       binding: (entry, bindingId, scope) => this.currentBinding(entry, scope, bindingId), call: (entry, stage, work) => this.call(entry, stage, work) });
   }
@@ -157,15 +159,24 @@ export class PluginCredentialService {
       plan = policy ? await this.planOperation(entry, binding, policy, authority, input.command ?? [], use, kinds)
         : this.planIdentity(entry, binding, authority, use.identity = credentialIdentityFor(credentialIdentityMode(entry, binding), input.access), input.access);
       const { source } = plan, grantId = 'grantId' in source ? source.grantId : undefined;
-      await this.checkBoundary(entry, binding, plan, authority, presented, input, use);
+      const checkBoundary = () => this.checkBoundary(entry, binding, plan, authority, presented, input, use);
+      await checkBoundary();
       const work = () => this.obtain(entry, binding, plan);
       issued = await (grantId ? serialByKey(this.locks, grantId, work) : work());
       live = { use, entry, binding, env: issued.env, controller: new AbortController(), ...(grantId ? { grantId } : {}), ...(plan.delegationId ? { delegationId: plan.delegationId } : {}) };
       if (plan.noticeId && await this.deps.config.get(noticePrefix + plan.noticeId)) await this.deps.config.set(noticePrefix + plan.noticeId, '');
       await saveCredentialUse(this.deps.config, use);
-      if ((await this.currentBinding(entry, this.scope(turn), binding.bindingId)).revision !== binding.revision) throw new RuntimeError('CREDENTIAL_PROVIDER_DISABLED', `「${entry.declaration.displayName}」的配置刚刚变化，请重新执行。`, 409);
-      if (grantId && (await this.deps.grants.get(grantId))?.status !== 'active') throw new RuntimeError('CREDENTIAL_REVOKED', '本人授权刚刚被撤销。', 403);
-      await plan.assertCurrent?.();
+      const { grantVersion } = issued;
+      const assertUnchanged = async () => {
+        if ((await this.currentBinding(entry, this.scope(turn), binding.bindingId)).revision !== binding.revision) throw new RuntimeError('CREDENTIAL_PROVIDER_DISABLED', `「${entry.declaration.displayName}」的配置刚刚变化，请重新执行。`, 409);
+        const grant = grantId ? await this.deps.grants.get(grantId) : undefined;
+        if (grantId && (grant?.status !== 'active' || grant.version !== grantVersion)) throw new RuntimeError('CREDENTIAL_REVOKED', '本人授权刚刚被撤销或更新。', 403);
+        await plan.assertCurrent?.();
+      };
+      // 等外部系统答复期间，权限档案或确认规则可能收紧了。核对它们可能要等一会儿，所以前后各确认一次配置和授权。
+      await assertUnchanged();
+      await checkBoundary();
+      await assertUnchanged();
       await authority.assertCurrent();
       rememberTemporarySecrets(Object.values(issued.env), Math.min(issued.expiresAt ?? this.now() + maxLifetimeMs, this.now() + maxLifetimeMs));
       this.live.set(use.id, live);
@@ -211,20 +222,21 @@ export class PluginCredentialService {
     if (!args.length) throw new RuntimeError('CREDENTIAL_COMMAND_UNRECOGNIZED', '没有写明要执行的命令，没有执行。', 400);
     // 不由宿主执行的命令也尽量解析出操作和资源；解析不了就按判断不出类别处理。
     const resolved = plan.command ? { operation: use.operation!.id, resources: use.resources! } : operations && entry.provider.resolveCommand
-      ? await this.call(entry, 'resolveCommand', async signal => this.validCommand(operations, await entry.provider.resolveCommand!({ binding, signal, args: Object.freeze([...args]) }))).catch(() => undefined) : undefined;
+      ? await (plan.resolved ??= this.call(entry, 'resolveCommand', async signal => this.validCommand(operations, await entry.provider.resolveCommand!({ binding, signal, args: Object.freeze([...args]) }))).catch(() => undefined)) : undefined;
     const name = externalOperationName(entry.id, resolved?.operation);
     const command = args.map(shellWord).join(' ');
     const external = { systemId: entry.id, system: displayName, ...(resolved ? { operation: { id: resolved.operation, label: operations![resolved.operation]!.label } } : {}), resources: resolved?.resources ?? [],
       identity: { kind: use.identity!, label: '' }, command, declared: Object.keys(operations ?? {}) };
+    const target = { bindingId: binding.bindingId, bindingRevision: binding.revision, resources: external.resources };
     const operation: OperationContent = { kind: 'tool', name, text: `credential run ${entry.id}${plan.command ? ' --hosted' : input.access === 'write' ? ' --write' : ''} -- ${command}`, cwd: plan.command ? '' : input.cwd ?? '',
-      ...(resolved ? { category: resolved.operation } : {}), external };
+      ...(resolved ? { category: resolved.operation } : {}), external, target };
     const denied = boundary.denied(operation);
     if (denied) throw new RuntimeError('CREDENTIAL_BOUNDARY_DENIED', denied, 403);
     if (!boundary.needsApproval(operation)) return;
     // 本人还没授权时先请本人授权，不让确认人批准一件做不成的事。
-    if ('grantId' in plan.source && (await this.deps.grants.get(plan.source.grantId))?.status !== 'active') await plan.missing();
+    if ('grantId' in plan.source && !await this.usableGrant(entry, binding, plan.source)) await plan.missing();
     await authority.assertCurrent();
-    const reason = await boundary.approve({ ...operation, external: { ...external, identity: await this.describeIdentity(use, authority) } });
+    const reason = await boundary.approve({ ...operation, external: { ...external, identity: await this.describeIdentity(use, authority) } }, use.id);
     if (reason) throw new RuntimeError('CREDENTIAL_APPROVAL_REQUIRED', reason, 403);
   }
   private async describeIdentity(use: CredentialUse, { requester }: CredentialAuthority): Promise<NonNullable<OperationContent['external']>['identity']> {
@@ -275,7 +287,7 @@ export class PluginCredentialService {
     use.actingAs = { openId: person.openId, ...(name ? { name } : {}) };
     const noticeId = delegation ? `delegation.${delegation.id}` : `owner.${binding.bindingId}.${entry.provider.id}`;
     return { access: use.access, command: resolved.command, noticeId, missing: () => this.reportLostLogin(entry, noticeId, person, Boolean(delegation)),
-      source: delegation ? { identity: 'requester', person, grantId: credentialGrantId(entry.id, binding.bindingId, person) } : { identity: 'owner' },
+      source: delegation ? { identity: 'requester', person, grantId: credentialGrantId(entry.id, binding.bindingId, person), grantVersion: delegation.grantVersion } : { identity: 'owner' },
       ...(delegation ? { delegationId: delegation.id, assertCurrent: async () => {
         const latest = await this.delegations.get(delegation.id);
         if (latest?.status !== 'active' || latest.createdAt !== delegation.createdAt || this.delegations.expired(latest)) throw new RuntimeError('CREDENTIAL_REVOKED', '代写授权刚刚被撤销或修改，没有执行。', 403);
@@ -333,14 +345,29 @@ export class PluginCredentialService {
     return name;
   }
 
+  /** 这份个人授权此刻能用时返回它。没有了、签发后外部系统换了，或代写确认之后本人换了授权，都算不能用，由它派生的代写一并停用。 */
+  private async usableGrant(entry: RegisteredCredentialProvider, binding: PluginBindingContext, { person, grantId, grantVersion }: CredentialSource & { identity: 'requester' }): Promise<LoadedCredentialGrant | undefined> {
+    const loaded = await this.deps.grants.load(grantId), owner = { provider: entry.id, bindingId: binding.bindingId, ...person };
+    if (!loaded) { await this.delegations.endWith(owner); return undefined; }
+    const { version, configDigest } = loaded.record;
+    if (configDigest !== credentialConfigDigest(entry.declaration, binding)) {
+      // 先确认手里的配置是最新的，免得误删刚按新配置签发的授权。旧授权只在本地删除，不发给新地址。
+      this.policy(entry, binding);
+      await this.deps.grants.revoke(grantId); await this.delegations.endWith(owner);
+      return undefined;
+    }
+    if (grantVersion !== undefined && grantVersion !== version) { await this.delegations.endWith(owner, version); return undefined; }
+    return loaded;
+  }
+
   private async obtain(entry: RegisteredCredentialProvider, binding: PluginBindingContext, { source, access, missing, command }: CredentialPlan) {
     const personal = source.identity === 'requester';
-    const loaded = personal ? await this.deps.grants.load(source.grantId) : undefined;
+    const loaded = personal ? await this.usableGrant(entry, binding, source) : undefined;
     if (personal && !loaded) return missing();
     const result = await this.call(entry, 'issue', async signal => this.validIssue(entry, source.identity,
       await entry.provider.issue({ binding, signal, access, ...(personal ? { identity: 'requester' as const, requester: source.person, grant: loaded!.grant } : { identity: source.identity }) })));
     if (result === 'authorization_required') {
-      if (personal) await this.deps.grants.revoke(source.grantId);
+      if (personal) { await this.deps.grants.revoke(source.grantId); await this.delegations.endWith(loaded!.record); }
       return missing();
     }
     if (personal && loaded) {
@@ -356,7 +383,7 @@ export class PluginCredentialService {
       // 刷新令牌可能已在外部系统轮换，先存下再做其余检查，否则这份授权会丢。
       if (result.grant !== undefined && !this.deps.grants.rotate(loaded, result.grant)) throw new RuntimeError('CREDENTIAL_REVOKED', '本人授权刚刚被撤销或更新，请重新执行。', 409);
     }
-    return result;
+    return { ...result, ...(loaded ? { grantVersion: loaded.record.version } : {}) };
   }
 
   private async requireAuthorization(entry: RegisteredCredentialProvider, binding: PluginBindingContext, authority: CredentialAuthority, grantId: string): Promise<never> {
@@ -424,7 +451,7 @@ export class PluginCredentialService {
       if (!binding) continue;
       const policy = this.policy(entry, binding);
       const mode = credentialIdentityMode(entry, binding);
-      const record = grants.find(item => item.id === (requester && credentialGrantId(entry.id, binding.bindingId, requester)));
+      const record = grants.find(item => item.id === (requester && credentialGrantId(entry.id, binding.bindingId, requester)) && item.configDigest === credentialConfigDigest(entry.declaration, binding));
       const personal = policy ? Object.values(policy.operations).some(identity => identity === 'requester' || identity === 'delegate') : mode !== 'bot';
       providers.push({ id: entry.id, name: entry.declaration.displayName, description: entry.declaration.description,
         ...(policy ? { hosted: true, operations: Object.entries(policy.operations).map(([id, identity]) => ({ id, label: entry.declaration.operations?.[id]?.label ?? id, identity })),
@@ -495,29 +522,34 @@ export class PluginCredentialService {
     if (!requester) throw new RuntimeError('CREDENTIAL_REQUESTER_REQUIRED', `只能撤销请求人自己的授权。${refusal}`, 403);
     this.authorizations.cancel(provider, requester);
     const records = (await this.deps.grants.active()).filter(record => record.provider === provider && record.appId === requester.appId && record.openId === requester.openId);
-    for (const record of records) await this.revoke(record);
+    let ended = 0;
     // 自己的授权没了，以自己名义的代写也一并停止。
+    for (const record of records) ended += await this.revoke(record);
     const delegated = (await this.delegations.list()).filter(item => item.provider === provider && item.appId === requester.appId && item.openId === requester.openId);
     for (const item of delegated) await this.revokeDelegation(item.id);
-    return { revoked: records.length, ...(delegated.length ? { delegationsRevoked: delegated.length } : {}) };
+    ended += delegated.length;
+    return { revoked: records.length, ...(ended ? { delegationsRevoked: ended } : {}) };
   }
   async revokeById(id: string) {
     const record = await this.deps.grants.get(id);
     if (!record && await this.delegations.get(id)) return { revoked: await this.revokeDelegation(id) ? 1 : 0 };
     if (!record) throw new RuntimeError('CREDENTIAL_GRANT_NOT_FOUND', '没有这份授权。', 404);
     this.authorizations.cancel(record.provider, record);
-    await this.revoke(record);
-    return { revoked: record.status === 'active' ? 1 : 0 };
+    const ended = await this.revoke(record);
+    return { revoked: record.status === 'active' ? 1 : 0, ...(ended ? { delegationsRevoked: ended } : {}) };
   }
-  private async revoke(record: CredentialGrantRecord) {
-    const loaded = await this.deps.grants.revoke(record.id);
+  /** 返回一并停用的代写份数。 */
+  private async revoke(record: CredentialGrantRecord): Promise<number> {
+    const loaded = await this.deps.grants.revoke(record.id), ended = await this.delegations.endWith(record);
     await Promise.all([...this.live.values()].filter(live => live.grantId === record.id).map(live => this.settle(live, { result: 'unreported' })));
     const saved = this.deps.host.bindings.get(record.bindingId);
     const entry = this.deps.host.credentialProviders.list().find(item => item.id === record.provider);
-    if (!loaded || !saved || !entry?.provider.revokeAuthorization) return;
+    if (!loaded || !saved || !entry?.provider.revokeAuthorization) return ended;
     const requester: CredentialRequester = { appId: record.appId, openId: record.openId };
     const binding = await this.currentBinding(entry, { botAppId: saved.botAppId, chatId: saved.chatId, cwd: saved.workspaceRoot }, record.bindingId).catch(() => undefined);
-    if (binding) await this.call(entry, 'revokeAuthorization', signal => entry.provider.revokeAuthorization!({ binding, signal, requester, grant: loaded.grant })).catch(() => undefined);
+    // 只通知当初签发它的外部系统；管理员换过地址后，旧令牌不发给新地址。
+    if (binding && record.configDigest === credentialConfigDigest(entry.declaration, binding)) await this.call(entry, 'revokeAuthorization', signal => entry.provider.revokeAuthorization!({ binding, signal, requester, grant: loaded.grant })).catch(() => undefined);
+    return ended;
   }
 
   async overview() {

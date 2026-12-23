@@ -1007,6 +1007,24 @@ describe('settings CLI requests', () => {
     await expect(run(fetcher, 'approval-rule-remove')).rejects.toBeInstanceOf(SettingsCliError);
   });
 
+  it('refuses to loosen the boundary from inside an Agent session, and leaves other bot settings alone', async () => {
+    const bot = { appId: 'cli_a', revision: 1 };
+    const fetcher = vi.fn(async (_url: URL | RequestInfo, _init?: RequestInit) => json({ profiles: [{ id: 'reader', revision: 1 }], groups: [], bots: [bot] }));
+    const writes = () => fetcher.mock.calls.filter(([, init]) => init?.method !== 'GET');
+    for (const name of ['dutydeck_session_id', 'dutydeck_group_tools_token']) {
+      vi.stubEnv(name, 'session');
+      for (const [action, input] of [
+        ['role-profile-set', { profileId: 'reader', pairs: ['tools=read,execute'] }], ['role-profile-remove', { profileId: 'reader' }],
+        ['role-profile-bind-group', { appId: 'cli_a', chatId: 'oc_1', profileId: 'none' }],
+        ...['approvalRules=', 'roleProfileId=', 'roleProfileEnforcement=prompt'].map(pair => ['bot-set', { appId: 'cli_a', pairs: ['permissionMode=ask', pair] }])
+      ] as Array<[SettingsAction, SettingsCliInput]>) await expect(run(fetcher, action, input), JSON.stringify(input)).rejects.toMatchObject({ code: 'SETTINGS_OWNER_REQUIRED' });
+      expect(writes()).toEqual([]);
+      await run(fetcher, 'role-profile-list'); await run(fetcher, 'role-profile-agents');
+      await run(fetcher, 'bot-set', { appId: 'cli_a', pairs: ['permissionMode=ask'] });
+      expect(writes()).toHaveLength(1); fetcher.mockClear(); vi.stubEnv(name, '');
+    }
+  });
+
   it('creates and changes role profiles without dropping what was not mentioned', async () => {
     const stored = { id: 'reader', name: 'Reader', tools: { read: true, edit: false, execute: false, network: false, subagent: false }, namedTools: ['mcp__records__get'], commands: [], writableDirs: [], revision: 3, updatedAt: '2026-01-01T00:00:00.000Z', usage: { bots: [], groups: [] } };
     const fetcher = vi.fn(async (_url: URL | RequestInfo, _init?: RequestInit) => json({ profiles: [stored], groups: [] }));
@@ -1020,7 +1038,8 @@ describe('settings CLI requests', () => {
     await run(fetcher, 'role-profile-bind-group', { appId: 'cli_a', chatId: 'oc_1', profileId: 'none' });
     expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/groups/cli_a/oc_1'), expect.objectContaining({ method: 'PUT', body: '{"profileId":null}' }));
     await run(fetcher, 'role-profile-remove', { profileId: 'reader' });
-    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/reader'), expect.objectContaining({ method: 'DELETE' }));
+    expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/reader?expectedRevision=3'), expect.objectContaining({ method: 'DELETE' }));
+    await expect(run(fetcher, 'role-profile-remove', { profileId: 'gone' })).rejects.toMatchObject({ code: 'ROLE_PROFILE_NOT_FOUND' });
     await run(fetcher, 'role-profile-agents', { workspace: '/repo' });
     expect(fetcher).toHaveBeenLastCalledWith(new URL('http://127.0.0.1:4310/api/role-profiles/agents?workspace=%2Frepo'), expect.objectContaining({ method: 'GET' }));
   });

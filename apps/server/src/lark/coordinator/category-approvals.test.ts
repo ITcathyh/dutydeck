@@ -367,3 +367,107 @@ describe('people who add to the turn', () => {
     expect(await blind.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('无法核实') });
   });
 });
+
+describe('rules that change while an operation waits', () => {
+  const stricter = () => rule({ id: 'delete-strict', category: { id: 'delete-strict', name: '严格删除' }, approvers: { users: [{ openId: 'ou_second', name: 'Second' }] } });
+  const titles = (h: Awaited<ReturnType<typeof fixture>>) => h.service.callOpenApi.mock.calls.filter(([, init]) => init.method === 'PATCH').map(([path, init]) => [path.split('/').at(-1), JSON.parse(init.body.content!).header.title.content]);
+
+  it.each(['approve', 'approve_session', 'reject'])('voids an old card on %s once another rule covers the operation, and tells the requester once', async decision => {
+    const h = await fixture();
+    await h.operate();
+    h.config.approvalRules = [stricter(), rule()];
+    expect(await h.click('ou_first', decision)).toEqual({ type: 'warning', content: expect.stringContaining('不再按这张卡确认') });
+    expect(await h.record()).toMatchObject({ status: 'superseded' }); expect((await h.record())!.decision).toBeUndefined();
+    await h.reconcile(); await h.click('ou_first', decision);
+    expect(titles(h)).toEqual([['om_card_ou_first', '确认规则已变化，这次确认已作废'], ['om_card_ou_second', '确认规则已变化，这次确认已作废']]);
+    expect(h.service.replyText.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining('管理员改了确认规则')]);
+    expect(h.resume).not.toHaveBeenCalled();
+    // 重新执行就按新规则申请。
+    expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 Second 确认') });
+    expect(await h.record()).toMatchObject({ status: 'pending', category: { ruleId: 'delete-strict' } });
+  });
+
+  it('asks the right person straight away when the Agent repeats the operation under the new rule', async () => {
+    const h = await fixture();
+    await h.operate();
+    h.config.approvalRules = [stricter(), rule()];
+    expect(await h.operate()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 Second 确认') });
+    expect(titles(h).map(([, title]) => title)).toEqual(['确认规则已变化，这次确认已作废', '确认规则已变化，这次确认已作废']);
+    expect(h.service.replyText).not.toHaveBeenCalled();
+    expect(await h.click('ou_second')).toMatchObject({ type: 'info', content: expect.stringContaining('已批准') });
+  });
+
+  it('does not release by timeout under a rule that no longer covers the operation or no longer allows it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    for (const next of [[stricter(), rule({ onTimeout: 'approve' })], [rule()], []]) {
+      const h = await fixture([rule({ onTimeout: 'approve' })]);
+      await h.operate(); h.config.approvalRules = next;
+      vi.setSystemTime(Date.now() + 31 * 60_000); await h.reconcile();
+      expect((await h.record())!.status).toBe('expired'); expect(h.resume).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each<[string, () => ApprovalRule[], string]>([
+    ['another rule comes first', () => [stricter(), rule()], 'Second'],
+    ['the approver was removed', () => [rule({ approvers: { users: [{ openId: 'ou_second', name: 'Second' }] } })], 'Second']
+  ])('does not use an approval in the continuation when %s, and asks again there', async (_name, next, asked) => {
+    const h = await fixture();
+    await h.operate(); await h.click('ou_first'); const taskId = await h.start();
+    h.config.approvalRules = next();
+    expect(await h.operate(undefined, { taskId })).toMatchObject({ decision: 'deny', reason: expect.stringContaining(`已请 ${asked} 确认`) });
+    expect(await h.record()).toMatchObject({ status: 'superseded' }); expect((await h.record())!.category!.consumed).toBeUndefined();
+    expect(await h.record(taskId)).toMatchObject({ status: 'pending' });
+    // 规则改回去也不会让作废的批准复活。
+    h.config.approvalRules = [rule()];
+    expect(await h.operate(undefined, { taskId })).toMatchObject({ decision: 'deny' });
+    await h.reconcile(); expect(h.service.replyText).not.toHaveBeenCalled();
+  });
+
+  it('keeps an approval through changes that do not affect who decides this operation', async () => {
+    const h = await fixture();
+    await h.interject('ou_other');
+    await h.operate(); await h.click('ou_first');
+    h.config.approvalRules = [rule({ timeoutMinutes: 5, approvers: { users: [{ openId: 'ou_first', name: 'Renamed' }] } }), rule({ id: 'other', category: { id: 'other', name: '发布' }, commands: ['deployctl publish'] })];
+    const taskId = await h.start();
+    // 批准之后才插话，不影响已经做出的决定。
+    await h.interject('ou_first', taskId);
+    expect(await h.operate(undefined, { taskId })).toEqual({ decision: 'allow' });
+  });
+
+  it('stops trusting an automatic release, and a self approval, once the rule no longer allows them', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const auto = await fixture([rule({ onTimeout: 'approve' })]);
+    await auto.operate(); vi.setSystemTime(Date.now() + 31 * 60_000); await auto.reconcile(); await auto.reconcile();
+    expect(auto.resume).toHaveBeenCalledOnce();
+    let taskId = await auto.start(); auto.config.approvalRules = [rule()];
+    expect(await auto.operate(undefined, { taskId })).toMatchObject({ decision: 'deny' });
+
+    const self = await fixture([rule({ allowSelfApproval: true })]);
+    await self.interject('ou_second'); await self.operate(); await self.click('ou_second');
+    taskId = await self.start(); self.config.approvalRules = [rule()];
+    expect(await self.operate(undefined, { taskId })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 First 确认') });
+  });
+
+  it('refuses a repeated check of a released call once the rule changed in between', async () => {
+    const h = await fixture();
+    await h.operate(); await h.click('ou_first'); const taskId = await h.start();
+    expect(await h.operate(undefined, { taskId })).toEqual({ decision: 'allow' });
+    expect(await h.operate(undefined, { taskId })).toEqual({ decision: 'allow' });
+    h.config.approvalRules = [stricter(), rule()];
+    expect(await h.operate(undefined, { taskId })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('已请 Second 确认') });
+  });
+});
+
+it.each<[string, Record<string, unknown>]>([['binding', { bindingId: 'binding-b' }], ['configuration', { bindingRevision: 2 }], ['resource', { resources: ['tbl_b'] }]])('asks again when the %s behind an approved plugin tool or external operation changed', async (_name, change) => {
+  const target = { bindingId: 'binding-a', bindingRevision: 1, resources: ['tbl_a'] };
+  for (const extra of [{ name: 'records.delete' }, { name: 'credential:sample/docs/delete-records', external: external() }]) {
+    const h = await fixture();
+    const call = (taskId: string, next: typeof target) => h.request({ taskId, command: '{"id":42}', summary: '', operation: { kind: 'tool', text: '{"id":42}', cwd: '', category: 'delete-records', useId: 'use-1', attemptId: 'attempt-1', target: next, ...extra } });
+    await call('task_example', target);
+    expect(JSON.stringify(h.lastCard())).toContain(extra.external ? '资源：tbl_shared' : '资源：tbl_a');
+    await h.click('ou_first'); const taskId = await h.start();
+    expect(await call(taskId, { ...target, ...change })).toMatchObject({ decision: 'deny' });
+    expect((await h.record())!.category!.consumed).toBeUndefined();
+    expect(await call(taskId, target)).toEqual({ decision: 'allow' });
+  }
+});
