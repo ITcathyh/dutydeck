@@ -46,8 +46,7 @@ export const claudeInputExtensions = {
   settings: (sessionId: string) => new ClaudeSettings(sessionId),
   spawnEnv: (env: Record<string, string>) => ({ ...claudeChildEnvDefaults, ...claudeAutoMemoryOffDefaults(env), ...env }),
   cleanPrompt(text: string, original: string) {
-    // 换行前的空格写进终端后和补齐的空白分不清，无法核对；粘贴的内容常带，去掉不影响意思。
-    const cleaned = claudeSafePrompt(text).replace(/(?<![ \t])[ \t]+\n/g, '\n');
+    const cleaned = claudeSafePrompt(text);
     if (original.length && !cleaned.length) throw new PromptNotWrittenError('Claude 输入在清理不可见字符后为空；没有写入终端，也没有创建回执等待。');
     return cleaned;
   },
@@ -61,6 +60,12 @@ export const claudeInputExtensions = {
 
 export const claudeExtensions: CliExtensions = {
   ...claudeInputExtensions,
+  // 换行前的空格写进终端后和补齐的空白分不清，无法核对；粘贴的内容常带，去掉不影响意思。
+  // Claude 记录消息时会去掉末尾空白，不先去掉就等不到回执；original 为空时传入的是路由前缀，要留着结尾的换行。
+  cleanPrompt(text, original) {
+    const cleaned = claudeInputExtensions.cleanPrompt(text, original).replace(/(?<![ \t])[ \t]+\n/g, '\n');
+    return original ? cleaned.trimEnd() : cleaned;
+  },
   permissions: { secretGuardActive },
   compact: { statusBlocks, ownsComposer: ownedClaudeComposer, ownsMenu: ownedClaudeCompactMenu },
   nativeSession: {

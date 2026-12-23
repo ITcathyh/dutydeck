@@ -726,6 +726,28 @@ describe('Claude composer ownership around the first terminal write', () => {
   });
 
   it.each([
+    ['one', 'curl a \\\n  -H b'], ['several', 'a \\\\\\\nb'], ['a line of its own', 'a\n\\\nb']
+  ])('keeps the backslash that ends a pasted line apart from its own line-break marker: %s', async (_name, prompt) => {
+    // Claude 按回车时吃掉光标前的一个反斜杠并换行，正文自己的反斜杠留在画面上。
+    const backend = bare();
+    let draft = '';
+    backend.onWrite = data => {
+      if (data !== '\r') draft += data;
+      else if (draft.endsWith('\\')) draft = `${draft.slice(0, -1)}\n`;
+      backend.screen = box(draft);
+    };
+    await finish(writeClaudeFamilyInput(backend, prompt));
+    expect(draft).toBe(prompt);
+    expect(backend.writes.at(-1)).toBe('\r');
+  });
+
+  it('still refuses to submit when a pasted line lost its own backslash', async () => {
+    expect(ownedClaudeComposer(box('a \nb'), 'a \\\\\nb', true)).toBe(false);
+    expect(ownedClaudeComposer(box('a \\\nb'), 'a \\\\\nb', true)).toBe(true);
+    expect(ownedClaudeComposer(box('a \\\\\nb'), 'a \\\\\nb', true)).toBe(true);
+  });
+
+  it.each([
     ['empty', 'business body', box()],
     ['strict prefix', 'business body', box('business')],
     ['semantic whitespace removed', 'business body', box('businessbody')],

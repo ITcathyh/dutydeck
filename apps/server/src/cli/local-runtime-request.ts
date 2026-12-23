@@ -65,21 +65,22 @@ export async function executeLocalRuntimeRequest(
     ...(token ? { authorization: `Bearer ${token}` } : {})
   };
   const signal = AbortSignal.timeout(15_000);
+  const unanswered = (error: unknown) => signal.aborted && method !== 'GET'
+    ? createError(errorSpec.requestFailed, 'The runtime did not answer within 15 seconds. The change may already have taken effect: read the current state before trying again')
+    : error;
   const response = await (dependencies.fetcher ?? fetch)(new URL(endpoint, url.origin), {
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     redirect: 'error',
     signal
-  }).catch(error => {
-    if (!signal.aborted || method === 'GET') throw error;
-    throw createError(errorSpec.requestFailed, 'The runtime did not answer within 15 seconds. The change may already have taken effect: read the current state before trying again');
-  });
+  }).catch(error => { throw unanswered(error); });
 
   let result: any;
   try {
     result = await response.json();
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw unanswered(error);
     result = null;
   }
 

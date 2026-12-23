@@ -86,7 +86,7 @@ export async function writeClaudeFamilyInput(backend: PtyLike, prompt: string): 
   // After a soft newline Claude pads the previous row to the terminal width.
   // trailing whitespace on that row cannot be distinguished from the padding
   // in a fresh final read, so reject it before the first business byte.
-  if (/[ \t]+\n/.test(prompt)) {
+  if (/[ \t]\n/.test(prompt)) {
     throw new PromptNotWrittenError('Claude 硬换行前的尾随空白无法在最终输入视图中完整核对；本条消息没有写入。');
   }
   // Claude wraps at word boundaries and can hide the space at a visual line break.
@@ -280,6 +280,8 @@ function emptyMinimalComposer(lines: string[]): boolean {
 }
 
 const canonical = (text: string) => text.replace(/\\(?=\n)/g, '');
+// expected 每行末尾恰好多一个换行用的反斜杠；画面上它通常已被 Claude 吃掉，剩下的反斜杠属于正文，不能再去一次。
+const drawn = (text: string) => [text, canonical(text)];
 
 function ownedMinimalComposer(lines: string[], expected: string, final: boolean, rows = lines): boolean {
   const minimal = minimalComposer(lines);
@@ -296,8 +298,8 @@ function ownedMinimalComposer(lines: string[], expected: string, final: boolean,
     actual = [observed, ...trailing].join('');
   }
   if (!final && actual === ' ') actual = '';
-  const actualText = canonical(actual), expectedText = canonical(expected);
-  return actualText === expectedText || !final && expectedText.startsWith(actualText);
+  const expectedText = canonical(expected);
+  return drawn(actual).some(text => text === expectedText || !final && expectedText.startsWith(text));
 }
 
 function ownedComposerAtBottom(lines: string[], expected: string, final: boolean, rows = lines, wrapWidths?: number[], cursorRow?: number): boolean {
@@ -317,15 +319,15 @@ function ownedComposerAtBottom(lines: string[], expected: string, final: boolean
     // Only the soft-newline marker is presentation syntax. Spaces, tabs and
     // hard newlines are semantic and must survive the comparison unchanged.
     if (!final && observed === ' ') observed = '';
-    const actualText = canonical(observed), expectedText = canonical(expected);
-    const matches = (actual: string) => actual === expectedText || !final && (expectedText.startsWith(actual)
+    const expectedText = canonical(expected);
+    const matches = (shown: string) => drawn(shown).some(actual => actual === expectedText || !final && (expectedText.startsWith(actual)
       // A soft Enter can return before Claude paints the next blank row.
       // Only this writer's exact trailing marker may stand for that pending
       // newline during an intermediate read; final Enter never accepts it.
-      || expected.endsWith('\\\n') && actual === canonical(expected.slice(0, -1)));
+      || expected.endsWith('\\\n') && actual === canonical(expected.slice(0, -1))));
     // Intermediate reads may lag a chunk. The final Enter requires the
     // complete owned draft: never an empty/prefix/suffix/paste-summary guess.
-    if (!(wrapWidths && nativeContinuationIndent && draft.length > 1) && matches(actualText)) return true;
+    if (!(wrapWidths && nativeContinuationIndent && draft.length > 1) && matches(observed)) return true;
     if (wrapWidths && nativeContinuationIndent && draft.length > 1) {
       const widths = wrapWidths.slice(top + 1, bottom);
       const wrapColumn = (wrapWidths[top] ?? 0) - 2;
@@ -333,7 +335,7 @@ function ownedComposerAtBottom(lines: string[], expected: string, final: boolean
       for (let index = 1; index < draft.length; index++) {
         wrapped += (widths[index - 1]! >= wrapColumn ? '' : '\n') + draft[index];
       }
-      if (matches(canonical(wrapped))) return true;
+      if (matches(wrapped)) return true;
     }
   }
   return false;

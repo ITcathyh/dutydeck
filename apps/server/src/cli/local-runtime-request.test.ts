@@ -17,6 +17,13 @@ it('says a change may already have taken effect when the runtime does not answer
   await expect(request('GET', unanswered)).rejects.toMatchObject({ name: 'TimeoutError' });
 });
 
+it('does not report success when the answer stops arriving halfway', async () => {
+  const controller = new AbortController();
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  const half = async () => ({ ok: true, status: 200, json: async () => { controller.abort(new DOMException('timeout', 'TimeoutError')); controller.signal.throwIfAborted(); } }) as unknown as Response;
+  await expect(request('PUT', half)).rejects.toMatchObject({ code: 'failed', message: expect.stringContaining('may already have taken effect') });
+});
+
 it('keeps the original error when the request fails for another reason', async () => {
   const refused = new TypeError('fetch failed');
   await expect(request('PUT', async () => { throw refused; })).rejects.toBe(refused);
