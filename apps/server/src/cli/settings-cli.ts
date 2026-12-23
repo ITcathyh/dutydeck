@@ -98,6 +98,12 @@ export const botFields = botSettingCliFields satisfies Record<BotField, FieldKin
 // 服务端在两个步骤都校验最终应用下的身份，stage 只选择设置流程。
 const larkStageFields = ['brand', 'allowedUserNames', 'allowedBotNames', 'allowedUsers', 'allowedEmails', 'allowedBots'];
 
+/** 机器人设置里约束 Agent 自己的几项。 */
+const boundaryFields = ['roleProfileId', 'roleProfileEnforcement', 'approvalRules'];
+const assertOwnerTerminal = (what: string) => {
+  if (insideAgentSession()) throw new SettingsCliError('SETTINGS_OWNER_REQUIRED', `${what}只能由安装管理员在宿主机终端或 Web 修改，Agent 会话里不能改。`);
+};
+
 // 群设置分四处保存：群绑定、群协作、接话分工、外部群与规则选择；一条 set 命令按键分发。
 const bindingFields = {
   state: ['staged', 'disabled', 'needs_review', 'archived'], oncall: 'boolean',
@@ -393,7 +399,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       const current = input.workspaceRoot ? list.selected : list.bindings.find(binding => binding.plugin === plugin && binding.botAppId === input.appId && binding.chatId === input.chatId && binding.workspaceRoot === undefined);
       const credentials = 'credentials' in values ? values.credentials ?? undefined : current?.credentials;
       // 用谁的身份访问外部系统只能由安装管理员决定。
-      if ((credentials || current?.credentials) && insideAgentSession()) throw new SettingsCliError('SETTINGS_OWNER_REQUIRED', '外部系统身份和代写范围只能由安装管理员在宿主机终端或 Web 修改，Agent 会话里不能改。');
+      if (credentials || current?.credentials) assertOwnerTerminal('外部系统身份和代写范围');
       return request('PUT', '/api/plugin-bindings', { plugin, botAppId: input.appId, chatId: input.chatId, workspaceRoot: current?.workspaceRoot ?? input.workspaceRoot, enabled: current?.enabled ?? true, config: current?.config ?? {}, secrets: current?.secrets ?? {}, skills: current?.skills ?? [], ...values, credentials, expectedRevision: expectedRevision(input) ?? current?.revision ?? 0 });
     }
     case 'instances': return request('GET', '/api/instances');
@@ -486,6 +492,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       const appId = required(input.appId, 'App ID');
       if (!input.pairs?.length && !input.appSecret) throw new SettingsCliError('SETTINGS_ARGUMENT_REQUIRED', 'Pass at least one key=value or --app-secret-fd');
       const fields = parsePairs((input.pairs ?? []).map(pair => pair === 'cardLinks=' || pair === 'approvalRules=' ? `${pair}[]` : pair), botFields, 'dutydeck settings bot set --help');
+      if (boundaryFields.some(key => key in fields)) assertOwnerTerminal('权限档案和确认规则');
       const larkStage = input.appSecret !== undefined || larkStageFields.some(key => key in fields);
       if (larkStage) larkStageOnly(fields, 'a brand, App Secret or member list change');
       const bot = await findBot(request, appId);
@@ -501,7 +508,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
     case 'bot-admin-list': return request('GET', botAdminsPath(input));
     case 'bot-admin-add':
     case 'bot-admin-remove': {
-      if (insideAgentSession()) throw new SettingsCliError('SETTINGS_OWNER_REQUIRED', '机器人管理员只能由安装管理员在宿主机终端或 Web 修改，Agent 会话里不能改。');
+      assertOwnerTerminal('机器人管理员');
       const user = required(input.user, action === 'bot-admin-add' ? 'open_id or email' : 'open_id');
       if (action === 'bot-admin-add') return request('POST', botAdminsPath(input), { user, ...(input.highRisk ? { highRisk: true } : {}) });
       const { admins } = await request('GET', botAdminsPath(input)) as BotAdminList;
@@ -566,6 +573,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
     case 'approval-rule-remove': return request('DELETE', `/api/workspace-approval-rules/${path(required(input.ruleId, 'Rule ID'))}`);
     case 'role-profile-list': return request('GET', '/api/role-profiles');
     case 'role-profile-set': {
+      assertOwnerTerminal('权限档案');
       const id = required(input.profileId, 'Profile ID');
       const { tools, ...fields } = parsePairs(input.pairs ?? [], roleProfileFields, 'dutydeck settings role-profiles set --help') as { tools?: string[] } & Record<string, unknown>;
       const unknown = tools?.filter(tool => !(profileTools as readonly string[]).includes(tool)) ?? [];
@@ -576,8 +584,16 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       return request('POST', '/api/role-profiles', { expectedRevision: revision, profile: { name: id, ...current, ...fields, id,
         ...(tools ? { tools: Object.fromEntries(profileTools.map(tool => [tool, tools.includes(tool)])) } : {}) } });
     }
-    case 'role-profile-remove': return request('DELETE', `/api/role-profiles/${path(required(input.profileId, 'Profile ID'))}`);
+    case 'role-profile-remove': {
+      assertOwnerTerminal('权限档案');
+      const id = required(input.profileId, 'Profile ID');
+      const { profiles } = await request('GET', '/api/role-profiles') as { profiles: StoredRoleProfile[] };
+      const existing = profiles.find(profile => profile.id === id);
+      if (!existing) throw new SettingsCliError('ROLE_PROFILE_NOT_FOUND', `没有编号为 ${id} 的权限档案。`);
+      return request('DELETE', `/api/role-profiles/${path(id)}?expectedRevision=${existing.revision}`);
+    }
     case 'role-profile-bind-group': {
+      assertOwnerTerminal('群的权限档案');
       const profileId = required(input.profileId, 'Profile ID');
       return request('PUT', `/api/role-profiles/groups/${path(required(input.appId, 'App ID'))}/${path(required(input.chatId, 'Chat ID'))}`, { profileId: profileId === 'none' ? null : profileId });
     }

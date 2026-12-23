@@ -48,9 +48,12 @@ async function readBody(request: IncomingMessage) {
 /** 假文档系统：每次刷新都轮换刷新令牌，访问令牌一次一个，可单独作废。 */
 async function fakeDocs() {
   const refresh = new Map<string, string>(), access = new Map<string, { account: string; scope: string }>(), issued: string[] = [], writes: string[] = [], rows: string[] = [], expired = new Set<string>();
+  const received: string[] = [];
   let count = 0;
   const base = await listen(createServer(async (request, response) => {
     const body = await readBody(request);
+    // 只记本接口的请求：并行测试可能有无关请求打到刚复用的端口。
+    if (/^\/(?:oauth|tables|whoami|write)/.test(request.url ?? '')) received.push(JSON.stringify([request.url, request.headers.authorization, body]));
     const reply = (status: number, value: unknown) => { response.statusCode = status; response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(value)); };
     if (request.url === '/oauth/token') {
       if (body.client_secret !== clientSecret) return reply(403, {});
@@ -80,7 +83,7 @@ async function fakeDocs() {
     }
     reply(404, {});
   }));
-  return { rows, expired, base, refresh, access, issued, writes };
+  return { received, rows, expired, base, refresh, access, issued, writes };
 }
 
 async function harness(credentials?: Record<string, unknown>, webBaseUrl = true, botConfig: Record<string, unknown> = {}) {
@@ -527,4 +530,46 @@ it('does not let somebody who added to the running turn confirm the operation', 
   expect(h.approvalCards().map(card => card.to)).toEqual(['ou_first']);
   expect(h.approvalCards()[0]!.text).toContain('中途补充的人：成员bob');
   await turn.finish();
+}, 90_000);
+
+it('keeps an authorization away from a system the administrator switched to', async () => {
+  const h = await harness({ docs: { operations: { read: 'bot', create: 'requester' } } }), other = await fakeDocs();
+  const turn = await h.ask('alice', '补一行');
+  expect(codeOf(await h.agentCli(turn, create('tbl_shared')))).toBe('CREDENTIAL_AUTHORIZATION_REQUIRED');
+  const signIn = async (docs: string) => {
+    const flow = await authorize(h.base, linkIn(JSON.parse(h.privateMessages().at(-1)!.body.content).text), 'alice', 'alice');
+    expect(flow.external!.origin).toBe(docs); expect((await flow.callback(flow.providerUrl!)).status).toBe(200);
+  };
+  await signIn(h.docs.base);
+  // 只收紧资源范围一类的策略，不用重新授权。
+  expect((await h.rebind(binding => { binding.credentials.docs.operations.update = 'requester'; })).status).toBe(200);
+  expect((await h.agentCli(turn, create('tbl_shared'))).code).toBe(0);
+  expect(h.docs.rows).toEqual(['POST tbl_shared alice {"title":"补一行"}']);
+
+  expect((await h.rebind(binding => { binding.config.endpoint = other.base; })).status).toBe(200);
+  expect(codeOf(await h.agentCli(turn, create('tbl_shared')))).toBe('CREDENTIAL_AUTHORIZATION_REQUIRED');
+  expect(other.received, 'nothing reaches the new system before the person signs in there').toEqual([]);
+  expect((await (await fetch(`${h.base}/api/plugins/credentials`)).json() as any).grants).toEqual([]);
+  await signIn(other.base);
+  expect((await h.agentCli(turn, create('tbl_shared'))).code).toBe(0);
+  expect(other.rows).toEqual(['POST tbl_shared alice {"title":"补一行"}']);
+  for (const token of h.docs.issued.filter(token => !other.issued.includes(token))) expect(JSON.stringify(other.received)).not.toContain(token);
+  await turn.finish();
+}, 90_000);
+
+it('does not carry an approval over to another system bound under the same name', async () => {
+  const h = await harness(preset, false, { approvalRules: [deleteRule], roleProfileEnforcement: 'prompt' }), production = await fakeDocs();
+  const turn = await h.ask('alice', '删掉重复的那行');
+  expect(codeOf(await h.agentCli(turn, remove('rec_1')))).toBe('CREDENTIAL_APPROVAL_REQUIRED');
+  await turn.finish();
+  await vi.waitFor(async () => expect((await h.repos.sessions.list())[0]!.state).toBe('idle'), { timeout: 15_000 });
+  expect(await h.click(h.approvalCards()[0]!, 'ou_first')).toMatchObject({ type: 'info' });
+  const next = await h.nextTurn();
+  expect((await h.rebind(binding => { binding.config.endpoint = production.base; })).status).toBe(200);
+  expect(codeOf(await h.agentCli(next, remove('rec_1')))).toBe('CREDENTIAL_APPROVAL_REQUIRED');
+  expect(production.rows).toEqual([]); expect(h.docs.rows).toEqual([]);
+  // 机器主人的预设不受影响：没有命中规则的写入照常直接执行，不需要确认。
+  expect((await h.agentCli(next, create('tbl_shared'))).code).toBe(0);
+  expect(production.rows).toEqual(['POST tbl_shared owner {"title":"补一行"}']);
+  await next.finish();
 }, 90_000);

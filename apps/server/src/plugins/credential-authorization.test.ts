@@ -25,13 +25,14 @@ async function harness(provider: Partial<CredentialProvider> = {}) {
   const entry = { id: 'docs/api', plugin: 'docs', scope: 'global', declaration: { displayName: '文档系统', description: '示例', identity: 'requester' as const, env: ['DOCS_TOKEN'] },
     provider: { id: 'api', issue: async () => ({ status: 'authorization_required' }), beginAuthorization: async ({ state }: any) => ({ url: `https://docs.example/authorize?state=${state}`, pending: { verifier: `pkce-${state}` } }), completeAuthorization, ...provider } as CredentialProvider };
   const links: Array<{ to: string; token: string }> = [];
-  const make = () => new CredentialAuthorizations({ grants, delegations: new CredentialDelegations(repos.config, () => now), now: () => now, binding: async () => ({ bindingId: 'b' }) as any, call: async (_entry, _stage, work) => work(new AbortController().signal),
+  const delegations = new CredentialDelegations(repos.config, grants, () => now), config: Record<string, unknown> = { endpoint: 'https://a.example' };
+  const make = () => new CredentialAuthorizations({ grants, delegations, now: () => now, binding: async () => ({ bindingId: 'b', config: { ...config } }) as any, call: async (_entry, _stage, work) => work(new AbortController().signal),
     notify: async (requester, text) => { links.push({ to: requester.openId, token: /credential-authorizations\/([A-Za-z0-9_-]{43})/.exec(text)![1]! }); },
     identity: { redirectUri: async () => `${base}/api/credential-authorizations/login/callback`, authorize: (_app: string, _redirect: string, state: string) => state, exchange: async (_app: string, _redirect: string, code: string) => ({ tenant: 'cli_app', subject: `ou_${code}` }) } as any });
   const authorizations = make();
   const request = async (who = alice) => { await authorizations.request(entry, 'b', credentialGrantId('docs/api', 'b', who), { botAppId: 'cli_app' }, who); return links.filter(link => link.to === who.openId).at(-1)!.token; };
   const providerState = async (token: string, nonce: string, login: string) => new URL((await authorizations.finishLogin(await authorizations.startLogin(token, nonce), nonce, login) as { location: string }).location).searchParams.get('state')!;
-  return { authorizations, make, grants, links, request, providerState, completeAuthorization, advance: (ms: number) => { now += ms; } };
+  return { config, delegations, authorizations, make, grants, links, request, providerState, completeAuthorization, advance: (ms: number) => { now += ms; } };
 }
 const invalid = { code: 'CREDENTIAL_AUTHORIZATION_INVALID' };
 
@@ -114,4 +115,27 @@ it('serves the pages without side effects for previews and only starts from its 
   vi.spyOn(h.authorizations, 'finishProvider').mockRejectedValue(new Error('secret-from-provider'));
   const failed = await app.inject({ url: '/api/credential-authorizations/provider/callback?state=a&code=b', headers: { cookie } });
   expect(failed.statusCode).toBe(503); expect(failed.body).not.toContain('secret-from-provider');
+});
+
+it('does not send a code to a system the administrator switched to in between, or save what it answered', async () => {
+  const h = await harness(); const token = await h.request();
+  const state = await h.providerState(token, 'n', 'alice'); h.config.endpoint = 'https://b.example';
+  await expect(h.authorizations.finishProvider({ state, code: 'x' }, 'n')).rejects.toMatchObject(invalid);
+  expect(h.completeAuthorization).not.toHaveBeenCalled(); expect(await h.grants.active()).toEqual([]);
+  // 同一条链接重新走一遍，按新配置授权。
+  const next = await h.providerState(token, 'n', 'alice');
+  h.completeAuthorization.mockImplementationOnce(async () => { h.config.endpoint = 'https://c.example'; return { grant: { code: 'late', pending: null }, account: 'a@docs.example' }; });
+  await expect(h.authorizations.finishProvider({ state: next, code: 'x' }, 'n')).rejects.toMatchObject(invalid);
+  expect(await h.grants.active()).toEqual([]);
+  await h.authorizations.finishProvider({ state: await h.providerState(token, 'n', 'alice'), code: 'x' }, 'n');
+  expect(await h.grants.active()).toHaveLength(1);
+});
+
+it('ends what was allowed under the previous account when the person signs in with another one', async () => {
+  const h = await harness();
+  const finish = async (account: string) => { h.completeAuthorization.mockResolvedValueOnce({ grant: { code: account, pending: null }, account }); await h.authorizations.finishProvider({ state: await h.providerState(await h.request(), 'n', 'alice'), code: 'x' }, 'n'); };
+  await finish('first@docs.example');
+  await h.delegations.confirm({ provider: 'docs/api', displayName: '文档系统', bindingId: 'b', appId: 'cli_app', resources: ['tbl_a'], operations: [{ id: 'create', label: '新增', restricted: false }], days: 30, allowAutomated: false, chatId: 'oc_a', chatType: 'group' }, alice);
+  await finish('first@docs.example'); expect(await h.delegations.list()).toHaveLength(1);
+  await finish('second@docs.example'); expect(await h.delegations.list()).toEqual([]);
 });

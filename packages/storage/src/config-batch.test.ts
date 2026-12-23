@@ -114,3 +114,11 @@ it('removes follow-up reminders, cards and asked candidates, but never the patro
     for (const key of ['followup.cli_a.patrol.oc_a', 'followup.cli_a.link.oc_a.hash']) { await config.set(key, '{}'); await expect(config.remove!(key, '{}')).rejects.toMatchObject({ code: 'CONFIG_DELETE_NOT_SUPPORTED' }); }
   } finally { repos.close(); }
 });
+
+it('lets the final check read other rows inside the same transaction and rolls everything back when it refuses', async () => {
+  const config = setup(); await config.set('role.profile.reader', 'kept'); await config.set('role.boundary.group.cli_a.oc_1', 'reader');
+  await expect(config.compareAndSetBatch!([{ key: 'role.profile.reader', expected: 'kept' }], [{ key: 'role.profile.reader', value: '' }], tx => {
+    if (tx.config.list('role.boundary.group.').some(row => row.value === 'reader')) throw new Error('in use');
+  })).rejects.toThrow('in use');
+  expect(await config.get('role.profile.reader')).toBe('kept');
+});

@@ -58,6 +58,21 @@ describe('RoleProfiles', () => {
     expect(screen.getByRole('form', { name: '编辑 只读' })).toBeTruthy();
   });
 
+  it('deletes the version on screen, and reloads with the reason when it was changed meanwhile', async () => {
+    let revision = 3; const deleted: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'DELETE') return respond(200, { profiles: [{ ...profile, revision, usage: { bots: [], groups: [] } }], groups: [] });
+      deleted.push(url); if (deleted.length > 1) return respond(200, { removed: 'readonly' });
+      revision = 4; return respond(409, { error: { code: 'ROLE_PROFILE_CHANGED', message: '这份权限档案已被别人改过，没有删除。请刷新后再决定。' } });
+    }));
+    show(<RoleProfiles/>);
+    await user.click(await screen.findByRole('button', { name: '删除 只读' }));
+    expect(await screen.findByText('这份权限档案已被别人改过，没有删除。请刷新后再决定。')).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole('button', { name: '删除 只读' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: '删除 只读' }));
+    await waitFor(() => expect(deleted).toEqual(['/api/role-profiles/readonly?expectedRevision=3', '/api/role-profiles/readonly?expectedRevision=4']));
+  });
+
   it('explains that only the installation owner can manage profiles', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => respond(403, { error: { code: 'ROLE_PROFILES_OWNER_REQUIRED', message: 'no' } })));
     show(<RoleProfiles/>);
@@ -72,8 +87,8 @@ describe('GroupRoleProfile', () => {
     const puts: any[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
-        const { profileId } = JSON.parse(String(init.body));
-        puts.push([url, profileId]);
+        const { profileId, expectedProfileId } = JSON.parse(String(init.body));
+        puts.push([url, profileId, expectedProfileId]);
         groups = profileId ? [{ appId: 'cli_a', chatId: 'oc_1', profileId }] : [];
         return respond(200, { groups });
       }
@@ -86,7 +101,7 @@ describe('GroupRoleProfile', () => {
     await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>('本群的权限档案').value).toBe('readonly'));
     await waitFor(() => expect(select.disabled).toBe(false));
     await user.selectOptions(select, '');
-    await waitFor(() => expect(puts).toEqual([['/api/role-profiles/groups/cli_a/oc_1', 'readonly'], ['/api/role-profiles/groups/cli_a/oc_1', null]]));
+    await waitFor(() => expect(puts).toEqual([['/api/role-profiles/groups/cli_a/oc_1', 'readonly', null], ['/api/role-profiles/groups/cli_a/oc_1', null, 'readonly']]));
   });
 });
 

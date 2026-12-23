@@ -95,6 +95,8 @@ it('round-trips, clears and validates the role boundary settings', async () => {
   const store = repository({});
   const patch = (values: Record<string, unknown>) => saveLarkConfig(store, undefined, { originalAppId: bot.appId, ...values });
   const rule = { id: 'publish', category: { id: 'publish', name: '发布' }, commands: ['npm publish'], approvers: { roles: ['bot_admin'] } };
+  await expect(patch({ roleProfileId: 'reviewer' })).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
+  await store.set('role.profile.reviewer', '{}');
   await patch({ roleProfileId: ' reviewer ', roleProfileEnforcement: 'prompt', approvalRules: [rule] });
   const saved = (await readLarkConfig(store, bot.appId))!;
   expect(saved).toMatchObject({ roleProfileId: 'reviewer', roleProfileEnforcement: 'prompt', approvalRules: [{ ...rule, tools: [], approvers: { users: [], roles: ['bot_admin'] }, allowSelfApproval: false, timeoutMinutes: 60, onTimeout: 'reject' }] });

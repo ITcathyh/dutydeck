@@ -688,7 +688,7 @@ export interface RoleAssignmentRepository {
 }
 
 export interface GroupPolicyTransactionContext {
-  config: { get(key: string): string | undefined; set(key: string, value: string): void };
+  config: { get(key: string): string | undefined; list(prefix: string): Array<{ key: string; value: string }>; set(key: string, value: string): void };
   groupBindings: { get(id: string): GroupBinding | undefined; getByNaturalKey(channelBotId: string, externalChatId: string): GroupBinding | undefined; create(input: CreateGroupBindingInput): GroupBinding; update(id: string, input: UpdateGroupBindingInput): GroupBinding };
   channelBotPolicies: { get(id: string): ChannelBotGroupPolicy | undefined; getByChannelBot(channelBotId: string): ChannelBotGroupPolicy | undefined; create(input: CreateChannelBotGroupPolicyInput): ChannelBotGroupPolicy; update(id: string, input: UpdateChannelBotGroupPolicyInput): ChannelBotGroupPolicy };
   remoteChatFacts: { get(id: string): RemoteChatFact | undefined; getByNaturalKey(channelBotId: string, externalChatId: string): RemoteChatFact | undefined; getCurrentByNaturalKey(channelBotId: string, externalChatId: string, now?: string): RemoteChatFact | undefined; create(input: CreateRemoteChatFactInput): RemoteChatFact; update(id: string, input: UpdateRemoteChatFactInput): RemoteChatFact; upsert(input: UpsertRemoteChatFactInput): RemoteChatFact; invalidate(id: string, input: InvalidateRemoteFactInput): RemoteChatFact };

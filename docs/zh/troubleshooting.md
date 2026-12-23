@@ -203,6 +203,7 @@ SIGKILL 无法执行进程内退出处理，所以下一代先根据上一代缺
 - **`ROLE_BOUNDARY_UNENFORCEABLE`**：机器人绑定了权限档案或确认规则，但这个 Agent 拦不住其中要求拦的工具，所以没有启动。换成 Claude Code，或按提示为 Codex 安装并信任拦截 Hook。也可以把「Agent 做不到拦截时」改成仍然启动，此时限制只写在提示词里。各 Agent 的情况见[各 Agent 能拦下什么](agents.md#role-enforcement)。
 - **`ROLE_PROFILE_MISSING`**：绑定的档案找不到，任务停止执行，不会当作没有限制。在机器人设置或群聊管理里重新选择档案。
 - **`ROLE_PROFILE_IN_USE`**：还有机器人或群在用这份档案，先解除绑定再删除。
+- **`ROLE_PROFILE_CHANGED`、`ROLE_PROFILE_BINDING_CHANGED`**：你看到的档案或群绑定已被别人改过，没有保存或删除。刷新后按最新内容再操作。
 
 ### Q29: 给机器人发语音，提示没能处理？
 

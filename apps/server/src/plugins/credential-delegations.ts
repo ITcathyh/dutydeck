@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { RuntimeError, type ConfigRepository, type CredentialRequester } from '@dutydeck/shared';
+import { credentialGrantId, type CredentialGrantRecord, type CredentialGrants } from './credential-grants.js';
 
 const prefix = 'plugin.credentials.delegation.';
 const dayMs = 24 * 60 * 60_000;
@@ -18,6 +19,8 @@ export interface CredentialDelegationScope {
 }
 export interface CredentialDelegation extends CredentialDelegationScope {
   id: string; openId: string; status: 'active' | 'revoked'; createdAt: string; expiresAt: string; reminded?: boolean;
+  /** 确认时本人那份个人授权的版本；那份授权没了或换了账号，代写也就停了。 */
+  grantVersion: string;
 }
 type Target = Pick<CredentialDelegation, 'bindingId' | 'provider'>;
 
@@ -34,7 +37,7 @@ export const credentialDelegationLines = (scope: CredentialDelegationScope): str
 
 /** 个人代写授权：只能由凭据所有者本人确认产生，管理员只能撤销。 */
 export class CredentialDelegations {
-  constructor(private readonly config: ConfigRepository, private readonly now: () => number) {}
+  constructor(private readonly config: ConfigRepository, private readonly grants: Pick<CredentialGrants, 'get'>, private readonly now: () => number) {}
 
   async list(): Promise<CredentialDelegation[]> {
     return (await this.config.list?.(prefix) ?? []).map(row => JSON.parse(row.value) as CredentialDelegation).filter(item => item.status === 'active');
@@ -55,15 +58,23 @@ export class CredentialDelegations {
   /** 同一个人对同样资源再次确认就是续期或改范围，覆盖原来那份。 */
   async confirm(scope: CredentialDelegationScope, requester: CredentialRequester): Promise<CredentialDelegation> {
     await this.assertFree(scope, requester.openId);
+    const grant = await this.grants.get(credentialGrantId(scope.provider, scope.bindingId, requester));
+    if (grant?.status !== 'active') throw new RuntimeError('CREDENTIAL_REVOKED', '本人对这个外部系统的授权刚刚失效，请重新发起代写授权。', 403);
     const id = createHash('sha256').update(JSON.stringify([scope.provider, scope.bindingId, requester.appId, requester.openId, [...scope.resources].sort()])).digest('hex').slice(0, 40);
     const now = this.now();
-    return this.save({ ...scope, id, openId: requester.openId, status: 'active', createdAt: new Date(now).toISOString(), expiresAt: new Date(now + scope.days * dayMs).toISOString() });
+    return this.save({ ...scope, id, openId: requester.openId, status: 'active', grantVersion: grant.version, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + scope.days * dayMs).toISOString() });
   }
   async revoke(id: string): Promise<boolean> {
     const item = await this.get(id);
     if (item?.status !== 'active') return false;
     await this.save({ ...item, status: 'revoked' });
     return true;
+  }
+  /** 个人授权撤销、失效或换了账号后，停掉由它派生的代写；keep 是仍然有效的那一版。机器主人的预设不在这里，不受影响。 */
+  async endWith({ provider, bindingId, appId, openId }: Pick<CredentialGrantRecord, 'provider' | 'bindingId' | 'appId' | 'openId'>, keep?: string): Promise<number> {
+    const ended = (await this.list()).filter(item => item.provider === provider && item.bindingId === bindingId && item.appId === appId && item.openId === openId && item.grantVersion !== keep);
+    for (const item of ended) await this.revoke(item.id);
+    return ended.length;
   }
   /** 一次执行的全部资源必须落在同一个人的同一份授权里。只剩过期的那份时也返回，由调用方说明已到期。 */
   async find(target: Target, operation: string, resources: string[]): Promise<CredentialDelegation | undefined> {

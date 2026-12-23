@@ -64,6 +64,8 @@ A permission profile states which tools a bot can use, which commands it can run
 2. Select it under 职责边界与确认人 (Boundaries and approvers) in the bot settings, or run `dutydeck settings bot set cli_xxx roleProfileId=reviewer`. Several bots can share a profile. Changes apply to running sessions immediately.
 3. To be stricter in one group, select a second profile for that group in group management, or run `dutydeck settings role-profiles bind-group oc_xxx <profile-id> --app cli_xxx`. An operation needs permission from both profiles, so a group can narrow access but never widen it.
 
+Only the installation administrator can change or delete profiles, bind them to bots or groups, and change the approval rules below, in a host terminal or on the Web. Running these commands inside an Agent session is refused. This check only looks at environment variables: it stops mistakes, not deliberate bypassing.
+
 | Content | Meaning |
 |---|---|
 | Tools (`tools`) | `read` files and search, `edit` files, `execute` commands, `network` access, `subagent` use |
@@ -133,6 +135,8 @@ A matching operation does not run yet. The bot sends each approver a private car
 For external systems reached through a [credential provider](plugins.md#credential-approvals), the card shows the system, operation, resources, identity and full command instead, and only a single run can be approved.
 
 People who add to a running turn, like the requester, cannot approve the operation they asked for by default. This includes people who join after the card was sent: the list is checked again at the moment of the click. A turn that continues after an approval keeps the list of the original task. If a message whose sender cannot be verified joins after the card was sent, the operation can only be rejected, and it is not released automatically at the deadline.
+
+If an administrator changes the rules while an operation waits, the latest rules apply. When another rule now covers the operation, the old card becomes void and the bot says so in the original topic; reply there and it asks again under the new rule. An approval that has not been used yet also becomes void when the rule changed or the person who approved is no longer an approver, and the new request is sent automatically.
 
 Only the Lark account that clicks the card counts. Anyone who is not an approver sees a message and nothing changes. Afterwards the card shows who approved or rejected. Pending requests and decisions survive a service restart.
 
@@ -230,7 +234,7 @@ When urgent reminders are enabled, concurrent checks within one bot share the sa
 After an administrator connects a [credential provider](plugins.md#credential-providers), the bot reaches that system with the bot account or with your own authorization, depending on configuration. For example, with "bot account for reads, the requester for writes":
 
 1. You ask the bot to change a document but have never authorized it. The command does not run. The bot sends you an authorization link in a direct message, and the topic only says that you have been messaged. The link is valid for 30 minutes; triggering it again before you finish does not send another.
-2. Open the link, log in to Lark to confirm it is you, then authorize in the external system. The link is useless to anyone else.
+2. Open the link, log in to Lark to confirm it is you, then authorize in the external system. The link is useless to anyone else. If an administrator later changes that system's address or client, you authorize again; the old authorization is not sent to the new address.
 3. Reply "continue" in the original topic. Earlier commands are not replayed; the bot first checks how far it got.
 4. Tasks you start later use your authorization directly. The result card shows a line naming the system and whose identity was used, for example 「外部系统身份：文档系统用请求人本人（含写入）」.
 
@@ -250,7 +254,7 @@ Queued messages are separate: each turn uses the authorization of the person who
 Some systems cannot give the bot account permission for now. The administrator can choose whose identity each operation uses:
 
 - **Machine owner preset**: the administrator lists the writable resources and operations in advance. You simply ask; you do not authorize anything and nobody receives a confirmation, unless the administrator has also [named approvers](#category-approvals) for that kind of operation. Other resources are refused, and so are deletion and structure changes unless listed separately.
-- **Personal delegation**: tell the bot, for example, "let everyone add and change rows in that table as me for 30 days". It sends you a private link. The page states the bot, system, resources, operations, validity and who can trigger it, and nothing takes effect until you log in and confirm. Neither an administrator nor anyone else can confirm for you. Validity is 1 to 90 days, 30 by default. You are reminded once before it ends, after which it stops. Ask the bot to withdraw it at any time, effective immediately. High-risk operations such as deletion must be requested explicitly and are listed separately on the page.
+- **Personal delegation**: tell the bot, for example, "let everyone add and change rows in that table as me for 30 days". It sends you a private link. The page states the bot, system, resources, operations, validity and who can trigger it, and nothing takes effect until you log in and confirm. Neither an administrator nor anyone else can confirm for you. Validity is 1 to 90 days, 30 by default. You are reminded once before it ends, after which it stops. Ask the bot to withdraw it at any time, effective immediately. It also stops when your authorization for that system is revoked or no longer valid, or when you sign in with another external account; you then have to confirm again. High-risk operations such as deletion must be requested explicitly and are listed separately on the page.
 
 The result card then names both people, for example 「外部系统身份：应 甲 的要求，用 乙 的身份访问文档系统（新增）」 (at A's request, with B's identity). The external system records B.
 

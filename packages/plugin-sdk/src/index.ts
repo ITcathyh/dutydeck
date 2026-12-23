@@ -313,7 +313,7 @@ export interface CredentialProvider {
   )): Promise<CredentialIssueResult>;
   /** 返回外部系统的授权页地址；必须原样带上 state，并让它回跳到 redirectUri。pending 只在宿主内存里保存到回跳。 */
   beginAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; redirectUri: string; state: string }): Promise<{ url: string; pending?: JsonValue }>;
-  /** 用回跳参数换取授权内容。account 是外部系统里的账号名，只给本人和安装管理员看。 */
+  /** 用回跳参数换取授权内容。account 是外部系统里的账号名，只给本人和安装管理员看；要能区分不同账号，名字变了或没给，本人确认过的代写授权就要重新确认。 */
   completeAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; redirectUri: string; params: Readonly<Record<string, string>>; pending?: JsonValue }): Promise<{ grant: JsonValue; account?: string }>;
   /** 用户撤销授权后通知外部系统；宿主已先删除本地保存的授权。 */
   revokeAuthorization?(input: CredentialCallContext & { requester: CredentialRequester; grant: JsonValue }): Promise<void>;

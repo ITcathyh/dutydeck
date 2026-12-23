@@ -1,5 +1,4 @@
 // 由宿主执行的操作（插件工具、外部系统）不依赖 Agent 的 Hook：权限档案和类别确认在这里硬性检查。没有约束时返回 undefined。
-import { randomUUID } from 'node:crypto';
 import { RuntimeError, type ApprovalRule, type OperationContent, type RepositoryBundle, type RoleProfile } from '@dutydeck/shared';
 import { matchOperationRules, possibleOperationRules, roleBoundaryReason } from '@dutydeck/shared/role-boundary';
 import { isAutomatedRequest } from '../agent-host/automated-request.js';
@@ -79,6 +78,5 @@ async function operatorBoundary({ roleBoundaries }: HostBoundaryDeps, appId: str
 export async function credentialBoundary(deps: HostBoundaryDeps, turn: CredentialTurn, presented: string | undefined): Promise<CredentialBoundary | undefined> {
   if (turn.bindingChatId !== undefined) return operatorBoundary(deps, turn.botAppId, [turn.chatType === 'group' ? turn.chatId : undefined, turn.bindingChatId]);
   const boundary = await sessionBoundary(deps, { ...turn, turn: presented });
-  // 每次执行都是新的一次，批准不能在同一轮里重复使用。
-  return boundary && { ...boundary, approve: operation => boundary.approve(operation, randomUUID()) };
+  return boundary;
 }

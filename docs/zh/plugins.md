@@ -157,7 +157,7 @@ curl -X POST http://127.0.0.1:4310/api/plugins/hello/triggers/ping \
 
 可信 provider 用公开 `@dutydeck/plugin-sdk` 的 `api.registerQuery` / `api.registerAction` 注册工具。必须声明可序列化的 JSON Schema、兼容版本和资源选择器；输入只支持 object、array、string、number、integer、boolean 及 SDK 列出的边界字段，object 必须关闭额外字段。查询返回模型可见 JSON；动作返回短回执。私有文件继续走下节受控结果接口。
 
-工具可以用 `operationCategory` 声明自己属于哪一类操作，例如 `operationCategory: 'delete-records'`（小写字母、数字和连字符，字母开头）。管理员为这个编号设置了[确认规则](lark.md#category-approvals)时，每次执行前都要由指定的人确认，并且只放行确认过的那份输入。没有对应规则时，这个声明不起作用。机器人绑定了[权限档案](lark.md#role-profiles)时，还要把 `插件/工具` 写进档案的 `namedTools`，否则返回 `PLUGIN_TOOL_BOUNDARY_DENIED`。
+工具可以用 `operationCategory` 声明自己属于哪一类操作，例如 `operationCategory: 'delete-records'`（小写字母、数字和连字符，字母开头）。管理员为这个编号设置了[确认规则](lark.md#category-approvals)时，每次执行前都要由指定的人确认，并且只放行确认过的那份输入；换了资源或管理员改过插件绑定，要重新确认。查询也一样，一次批准只换一次查询，用同一个 `--call-id` 重试也要再确认。没有对应规则时，这个声明不起作用。机器人绑定了[权限档案](lark.md#role-profiles)时，还要把 `插件/工具` 写进档案的 `namedTools`，否则返回 `PLUGIN_TOOL_BOUNDARY_DENIED`。
 
 安装和启用插件后，还要配置 Bot/群或精确工作区绑定，并由安装管理员单独授予工具权限。绑定业务配置不能扩大授权。授权按 `toolId`、`bindingId`、可信 actor、读写效果、资源及 invoke/reconcile 操作匹配，默认拒绝；资源 `*` 显式允许该工具的所有资源。示例授权：
 
@@ -284,6 +284,8 @@ dutydeck settings bot set <appId> leaderSkill=leader-guide/leader
 
 - `issue` 返回这一次的凭据。用请求人身份时必须带 `expiresAt`，最长 24 小时；每个凭据值至少 8 个字符，否则没法可靠地从输出里抹掉。外部系统不再认这份授权时返回 `authorization_required`，宿主会删掉它并重新请本人授权。
 - 读写分开时，`access: 'read'` 必须给**只读**凭据。宿主不检查命令内容，Agent 漏写 `--write` 时，只有外部系统的权限能拦住写入。
+- 外部系统的地址、租户和客户端编号要放在 `bindingConfig` 的普通配置项里，不要放进 `secret` 类型。宿主靠它们认定授权是发给谁的：管理员改了这些配置，旧授权不会再交给提供方，只在本地删除，请求人要重新授权。只改用谁的身份、代写范围、谁能用，或换一份密钥，不需要重新授权。
+- `completeAuthorization` 返回的 `account` 要能区分不同账号。本人重新登录后账号名没变，已确认的代写授权继续有效；变了或没给，就要重新确认。
 - 每次只会拿到当前请求人的授权内容，由宿主保存在密钥目录。自己不要缓存；一定要缓存时按请求人区分。宿主发现同一份凭据给了两个人时会拒绝。
 - 每次调用最多 20 秒，超时后 `signal` 会中止，请传给 `fetch`。刷新令牌在超时后才换好的，新令牌会丢，用户需要重新授权。
 - 抛出的错误内容不会给 Agent 或用户看，日志里只记提供方和失败的步骤。
@@ -325,7 +327,7 @@ Web「插件与技能」的绑定表单里有相同的设置。这项配置归�
 
 本机登录失效时，操作会被拒绝，机器主人收到一条私信，恢复之前不会重复提醒。
 
-其他人的身份不能由管理员代开。把操作设为 `delegate` 后，由本人在飞书里提出，并在私信链接里确认，见[飞书指南](lark.md#credential-delegation)。同一资源的同一类操作只能有一个授权人。
+其他人的身份不能由管理员代开。把操作设为 `delegate` 后，由本人在飞书里提出，并在私信链接里确认，见[飞书指南](lark.md#credential-delegation)。同一资源的同一类操作只能有一个授权人。代写依附于本人确认时的那份授权：本人或管理员撤销它、外部系统不再认它，或本人换了外部账号，代写随即停用，重新登录后也要再确认一次。`owner` 预设用的是机器主人在本机的登录，不受这些影响。
 
 写了 `credentials` 的系统由宿主解析并执行命令，凭据不会交给 Agent 的进程。Agent 用 `credential run <外部系统> --hosted -- <命令>`，宿主只接受提供方认得的命令。标准输入、本地文件和 Agent 的环境变量都不会带过去；单条命令最长 60 秒，每路输出最多 1 MiB。
 
@@ -351,7 +353,9 @@ Web「插件与技能」的绑定表单里有相同的设置。这项配置归�
 
 - **权限档案**：把 `credential:<外部系统>/<操作>` 写进档案的 `namedTools`，例如 `credential:requester-docs/docs/create`；`credential:requester-docs/docs/*` 放开整个系统。没写的直接拒绝，返回 `CREDENTIAL_BOUNDARY_DENIED`。由 Agent 自己执行命令（不带 `--hosted`）时，档案里还要有 `dutydeck:credential.run` 和那条命令。
 - **确认规则**：规则的类别编号等于操作编号，`tools` 里写了上面的名字，或 `commands` 命中 `--` 后面的命令，都算命中。这次先不执行，返回 `CREDENTIAL_APPROVAL_REQUIRED`，确认卡私聊发给确认人，写明外部系统、操作、资源、用谁的身份、发起人和完整命令。
-- 批准只放行一次。系统、操作、资源、身份或命令有任何一项变化，都要重新确认。等待期间预设被停用、授权被撤销的，批准后也不会执行。取凭据失败时这次批准已经用掉，要再确认一次。
+- 批准只放行一次。系统、操作、资源、身份或命令有任何一项变化，或管理员改过这份插件绑定，都要重新确认。
+- 取到凭据之后、执行之前，会按最新的权限档案和确认规则再核对一次。期间收紧的，这次不执行，凭据作废。
+- 等待期间预设被停用、授权被撤销的，批准后也不会执行。取凭据失败时这次批准已经用掉，要再确认一次。
 - `--hosted` 只免去逐项审批模式下的工具审批，不免去这里的确认。
 - 不带 `--hosted` 时，宿主会先请提供方解析命令。解析不出是哪类操作，又没有命中 `commands` 时，只要机器人写了确认规则，就按需要确认处理，只读命令也一样。确认卡会写明没能判断；这种情况到期没人处理一律拒绝。给提供方声明 `operations` 并实现 `resolveCommand` 可以减少这类确认。
 - 不带 `--hosted` 时，确认的是 Agent 报给宿主的命令，凭据随后会进入它的进程。这能防误操作，拦不住存心谎报命令的 Agent。删除、改结构这类重要操作请写 `credentials` 规则，由宿主执行。

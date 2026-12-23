@@ -1,9 +1,9 @@
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../tests/support/wait-for-defaults.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { createRepositories } from '@dutydeck/storage';
 import { type AgentConfig, type AgentDriver, type DriverFactory, type NormalizedDriverEvent } from '@dutydeck/shared';
@@ -370,6 +370,43 @@ describe('persistent task recovery across a reopened database', () => {
     backend.publish('live answer');
     backend.complete();
     await vi.waitFor(() => expect(second.runtime.getRunningTaskCount()).toBe(0));
+  });
+
+  it('hands the adopted turn a risk policy computed for that turn, so its first guarded operation can be confirmed', async () => {
+    const file = database(), backend = persistentTurn(true), policies: unknown[] = [];
+    const factory: DriverFactory = (...args) => ({ ...backend.factory(...args), setRiskPolicy: policy => { policies.push(policy); } });
+    // 和服务端一样：确认通道只发给活动轮次。
+    const gated = (current: () => ReturnType<typeof open>, fail: { next: boolean }) => async (id: string) => {
+      const active = current().runtime.getActiveTaskContext(id);
+      if (active?.attemptId && fail.next) throw new Error('policy unavailable');
+      return { enabled: false, authorized: true, pattern: '', boundary: { profiles: [], rules: [], mode: 'strict' as const, ...(active?.attemptId ? { gate: { url: 'http://127.0.0.1/risk/operations', turn: `${active.taskId}:${active.attemptId}` } } : {}) } };
+    };
+    const fail = { next: false };
+    const first = open(file, factory, { executionPolicy: { authorize: async () => undefined, riskPolicy: gated(() => first, fail) } });
+    await first.runtime.initialize([agent]);
+    const session = await first.runtime.start({ agentId: agent.id, cwd: dirname(file) });
+    const task = await first.runtime.dispatch(session.id, 'first');
+    await vi.waitFor(() => expect(backend.prompts).toEqual(['first']));
+    const { attemptId } = first.repos.execution.getTaskExecution(task.id)!.currentAttempt!;
+    const expected = { boundary: { gate: { turn: `${task.id}:${attemptId}` } } };
+    expect(policies.at(-1)).toMatchObject(expected);
+    await close(first); policies.length = 0;
+
+    const second = open(file, factory, { executionPolicy: { authorize: async () => undefined, riskPolicy: gated(() => second, fail) } });
+    await second.runtime.initialize([agent]);
+    expect(second.runtime.getRunningTaskCount()).toBe(1);
+    expect(policies.at(-1)).toMatchObject(expected);
+    expect(JSON.parse(readFileSync(join(session.cwd, '.dutydeck', 'security', 'sessions', `${session.id}.json`), 'utf8'))).toMatchObject(expected);
+    await close(second);
+
+    // 这一步失败时沿用接管前那份更严的策略，不把正在执行的一轮变成结果未知。
+    fail.next = true;
+    const third = open(file, factory, { executionPolicy: { authorize: async () => undefined, riskPolicy: gated(() => third, fail) } });
+    await third.runtime.initialize([agent]);
+    expect(third.runtime.getRunningTaskCount()).toBe(1);
+    backend.publish('answer'); backend.complete();
+    await vi.waitFor(async () => expect((await third.runtime.getTasks(session.id))[0]?.status).toBe('completed'));
+    expect(backend.prompts).toEqual(['first']);
   });
 
   it.each([false, true])('requires the verified-attachment handshake (rejected: %s)', async rejected => {
