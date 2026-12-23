@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { backgroundSource, parseLarkSourceId, roleProfileSchema, RuntimeError, toolCategoryLabels, type AgentConfig, type AgentEnforcementReport, type AgentRepository, type ApprovalRule, type ConfigRepository, type LarkHookStatus, type OperationContent, type RoleBoundary, type RoleBoundarySummary, type RoleEnforcementMode, type RoleProfile, type Session, type SessionRepository, type StoredLarkConfig, type StoredRoleProfile, type ToolRiskPolicy } from '@dutydeck/shared';
 import { commandPatternError } from '@dutydeck/shared/role-boundary';
-import { larkBotsConfigKey, readLarkConfig, readLarkConfigs, roleProfileKeyPrefix as profilePrefix } from '../bots/config.js';
+import { larkBotsConfigKey, parseRoleProfile, readLarkConfig, readLarkConfigs, roleProfileKeyPrefix as profilePrefix, type DeletedRoleProfile } from '../bots/config.js';
 import { agentEnforcement, missingEnforcement } from './agent-enforcement.js';
 
 const groupPrefix = 'role.boundary.group.';
@@ -40,14 +40,13 @@ export class RoleBoundaries {
   private readonly ready = new Map<string, number>();
   constructor(private readonly deps: RoleBoundaryDependencies) {}
 
-  /** 配置存储没有删除操作，删掉的记录留空值。 */
+  /** 配置存储没有删除操作：解除的群绑定留空值，删掉的档案只留版本号。 */
   private async rows(prefix: string) { return (await this.deps.store.list!(prefix)).filter(row => row.value); }
   async list(): Promise<StoredRoleProfile[]> {
-    return (await this.rows(profilePrefix)).map(row => JSON.parse(row.value) as StoredRoleProfile).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    return (await this.rows(profilePrefix)).flatMap(row => parseRoleProfile(row.value) ?? []).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
   }
   async get(id: string): Promise<StoredRoleProfile | undefined> {
-    const raw = await this.deps.store.get(profilePrefix + id);
-    return raw ? JSON.parse(raw) as StoredRoleProfile : undefined;
+    return parseRoleProfile(await this.deps.store.get(profilePrefix + id));
   }
   /** expectedRevision：0 表示新建；不传时按当前版本覆盖（命令行）。 */
   async save(input: unknown, expectedRevision?: number): Promise<StoredRoleProfile> {
@@ -58,9 +57,9 @@ export class RoleBoundaries {
       if (problem) throw invalid(`命令「${pattern}」不能加入名单：${problem}`);
     }
     const key = profilePrefix + parsed.data.id, raw = await this.deps.store.get(key);
-    const current = raw ? JSON.parse(raw) as StoredRoleProfile : undefined;
+    const current = parseRoleProfile(raw), used = raw ? (JSON.parse(raw) as { revision: number }).revision : 0;
     if (expectedRevision !== undefined && expectedRevision !== (current?.revision ?? 0)) throw new RuntimeError('ROLE_PROFILE_CHANGED', current ? '这份权限档案已被别人改过，请刷新后再改。' : '这份权限档案已被删除，请刷新。', 409);
-    const next: StoredRoleProfile = { ...parsed.data, revision: (current?.revision ?? 0) + 1, updatedAt: new Date().toISOString() };
+    const next: StoredRoleProfile = { ...parsed.data, revision: used + 1, updatedAt: new Date().toISOString() };
     if (!await this.deps.store.compareAndSet!(key, raw, JSON.stringify(next))) throw new RuntimeError('ROLE_PROFILE_CHANGED', '这份权限档案刚被别人改过，请刷新后再改。', 409);
     return next;
   }
@@ -70,14 +69,14 @@ export class RoleBoundaries {
   }
   /** 版本、机器人和群的引用与删除在同一事务里核对，不会删掉别人刚改过或刚绑上的档案。 */
   async remove(id: string, expectedRevision: number): Promise<void> {
-    const raw = await this.deps.store.get(profilePrefix + id);
-    if (!raw) throw new RuntimeError('ROLE_PROFILE_NOT_FOUND', '这份权限档案不存在或已删除。', 404);
-    if ((JSON.parse(raw) as StoredRoleProfile).revision !== expectedRevision) throw new RuntimeError('ROLE_PROFILE_CHANGED', '这份权限档案已被别人改过，没有删除。请刷新后再决定。', 409);
+    const raw = await this.deps.store.get(profilePrefix + id), current = parseRoleProfile(raw);
+    if (!current) throw new RuntimeError('ROLE_PROFILE_NOT_FOUND', '这份权限档案不存在或已删除。', 404);
+    if (current.revision !== expectedRevision) throw new RuntimeError('ROLE_PROFILE_CHANGED', '这份权限档案已被别人改过，没有删除。请刷新后再决定。', 409);
     const savedBots = await this.deps.store.get(larkBotsConfigKey);
     const { bots, groups } = await this.usage(id);
     if (bots.length || groups.length) throw new RuntimeError('ROLE_PROFILE_IN_USE', `还有 ${[...(bots.length ? [`机器人 ${bots.map(bot => bot.name).join('、')}`] : []), ...(groups.length ? [`${groups.length} 个群`] : [])].join('和')}在用这份权限档案，请先解除绑定。`, 409);
     let bound = false;
-    const removed = await this.deps.store.compareAndSetBatch!([{ key: profilePrefix + id, expected: raw }, { key: larkBotsConfigKey, expected: savedBots }], [{ key: profilePrefix + id, value: '' }], ({ config }) => {
+    const removed = await this.deps.store.compareAndSetBatch!([{ key: profilePrefix + id, expected: raw }, { key: larkBotsConfigKey, expected: savedBots }], [{ key: profilePrefix + id, value: JSON.stringify({ deleted: true, revision: current.revision } satisfies DeletedRoleProfile) }], ({ config }) => {
       bound = config.list(groupPrefix).some(row => row.value && (JSON.parse(row.value) as { profileId: string }).profileId === id);
       if (bound) throw new Error('ROLE_PROFILE_IN_USE');
     }).catch(error => { if (bound) return false; throw error; });
@@ -93,7 +92,7 @@ export class RoleBoundaries {
     if (expectedProfileId !== undefined && expectedProfileId !== (raw ? (JSON.parse(raw) as { profileId: string }).profileId : null)) throw new RuntimeError('ROLE_PROFILE_BINDING_CHANGED', '这个群的权限档案刚被别人改过，没有保存。请刷新后再选。', 409);
     if (profileId && !await readLarkConfig(this.deps.store, appId, { readOnly: true })) throw new RuntimeError('LARK_BOT_NOT_FOUND', `没有 App ID 为 ${appId} 的机器人。`, 404);
     const profile = profileId ? await this.deps.store.get(profilePrefix + profileId) : undefined;
-    if (profileId && !profile) throw this.missing(profileId);
+    if (profileId && !parseRoleProfile(profile)) throw this.missing(profileId);
     // 档案和群里原来的绑定都没变才写入；变了就按最新内容重新判断。
     if (!await this.deps.store.compareAndSetBatch!([{ key, expected: raw }, ...(profileId ? [{ key: profilePrefix + profileId, expected: profile }] : [])],
       [{ key, value: profileId ? JSON.stringify({ appId, chatId, profileId }) : '' }])) return this.bindGroup(appId, chatId, profileId, expectedProfileId);

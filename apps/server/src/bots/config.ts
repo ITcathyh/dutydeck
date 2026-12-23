@@ -6,7 +6,7 @@ import { parseCardLinks, readCardLinks } from './card-links.js';
 import { preparePromptVersions, type PromptSaveOrigin } from './prompt-versions.js';
 import { parseLarkEventHandlers, validateLarkEventConfiguration } from './event-handlers.js';
 import { parseCardActionForwarding } from './card-action-forwarding.js';
-import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, approvalRulesSchema, collaborationParticipationModes, colleagueInputModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, roleEnforcementModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig } from '@dutydeck/shared';
+import { botSettingDescriptors, NEW_BOT_MENTION_POLICY, agentWeightsSchema, approvalRulesSchema, collaborationParticipationModes, colleagueInputModes, externalGroupAccessModes, larkGroupRulesSchema, mentionPolicies, resolveParticipation, riskControlModes, roleEnforcementModes, supportsRemoteApproval, validateHighRiskPattern, type AgentRepository, type CardActionForwarding, type ConfigRepository, type LarkAllowedUser, type LarkClaudeAutoMemory, type LarkEventHandler, type PublicLarkConfig, type PublicLarkConfigCollection, type RiskControlMode, type SaveLarkConfigInput, type StoredLarkConfig, type StoredRoleProfile } from '@dutydeck/shared';
 import { operationPatternError } from '@dutydeck/shared/role-boundary';
 import { isAbsolute } from 'node:path';
 import { hostname, userInfo } from 'node:os';
@@ -16,8 +16,15 @@ import { isReceiptReactionEmoji } from './reaction-records.js';
 import { isLarkGroupMemoryScope } from '../memory/scope.js';
 import { larkMemoryEnabled } from '../memory/model.js';
 
-/** 权限档案在配置存储里的键前缀；键后面是档案编号，已删除的留空值。 */
+/** 权限档案在配置存储里的键前缀；键后面是档案编号。 */
 export const roleProfileKeyPrefix = 'role.profile.';
+/** 删除后只留下版本号，同编号重建时接着往上数，旧页面看到的版本不会再对上。 */
+export interface DeletedRoleProfile { deleted: true; revision: number }
+/** 读出一份权限档案；没有或已删除时为空。 */
+export function parseRoleProfile(raw: string | undefined): StoredRoleProfile | undefined {
+  const value = raw ? JSON.parse(raw) as StoredRoleProfile | DeletedRoleProfile : undefined;
+  return value && !('deleted' in value) ? value : undefined;
+}
 
 /** 职责边界的三项设置合并后的取值；保存前的检查和保存用同一份。 */
 export function roleBoundarySettings(input: Pick<SaveLarkConfigInput, 'roleProfileId' | 'roleProfileEnforcement' | 'approvalRules'>, current?: Pick<StoredLarkConfig, 'roleProfileId' | 'roleProfileEnforcement' | 'approvalRules'>) {
@@ -714,7 +721,7 @@ async function mutateLarkConfigs(repository: ConfigRepository | undefined, work:
       // 新绑定的权限档案要和保存在同一事务里核对：检查之后它可能刚被删除，绑上去机器人就不能执行任务了。
       const bound = new Set(result.filter(bot => bot.roleProfileId && prior.find(item => item.appId === bot.appId)?.roleProfileId !== bot.roleProfileId).map(bot => bot.roleProfileId!));
       const profiles = await Promise.all([...bound].map(async id => ({ id, key: roleProfileKeyPrefix + id, expected: await repository.get(roleProfileKeyPrefix + id) })));
-      const missing = profiles.find(profile => !profile.expected);
+      const missing = profiles.find(profile => !parseRoleProfile(profile.expected));
       if (missing) throw new LarkServiceError('ROLE_PROFILE_MISSING', `权限档案「${missing.id}」不存在或刚被删除，没有保存。请刷新后重新选择。`, 409);
       if (origin.source === 'backfill' && !versions.length) return result;
       const writes = origin.source === 'backfill' ? versions : [{ key: larkBotsConfigKey, value: value! }, ...versions];

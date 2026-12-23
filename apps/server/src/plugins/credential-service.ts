@@ -269,7 +269,7 @@ export class PluginCredentialService {
     if (requester) { const name = await this.personName(requester); if (name) use.requesterName = name; }
     if (identity === 'bot' || identity === 'requester') return { ...this.planIdentity(entry, binding, authority, identity, use.access), command: resolved.command };
 
-    const delegation = identity === 'delegate' ? await this.delegations.find({ bindingId: binding.bindingId, provider: entry.id }, resolved.operation, resolved.resources) : undefined;
+    const delegation = identity === 'delegate' ? await this.delegations.find({ bindingId: binding.bindingId, provider: entry.id, configDigest: credentialConfigDigest(entry.declaration, binding) }, resolved.operation, resolved.resources) : undefined;
     if (identity === 'delegate' && !delegation) throw new RuntimeError('CREDENTIAL_DELEGATION_REQUIRED', `「${displayName}」的 ${resolved.resources.join('、')} 没有人授权代写「${label}」，没有执行。需要有权限的人本人让机器人发起授权。`, 403);
     const range = delegation ?? policy.owner!, person: CredentialRequester = { appId: turn.botAppId, openId: range.openId };
     if (!delegation && !policy.owner!.enabled) throw new RuntimeError('CREDENTIAL_DELEGATION_DISABLED', `机器主人已停用对「${displayName}」的代写，没有执行。`, 403);
@@ -490,7 +490,7 @@ export class PluginCredentialService {
     const scope: CredentialDelegationScope = { provider: entry.id, displayName, bindingId: binding.bindingId, appId: turn.botAppId, resources: [...new Set(input.resources)],
       operations: chosen.map(id => ({ id, label: declared[id]!.label, restricted: declared[id]!.kind === 'restricted' })), days: input.days,
       ...(chats ? { chats: [...new Set(chats)] } : {}), allowAutomated: input.allowAutomated, chatId: turn.chatId, chatType: turn.chatType };
-    await this.delegations.assertFree(scope, requester.openId);
+    await this.delegations.assertFree(scope, requester.openId, credentialConfigDigest(entry.declaration, binding));
     await authority.assertCurrent();
     await this.authorizations.request(entry, binding.bindingId, credentialGrantId(entry.id, binding.bindingId, requester), this.scope(turn), requester, scope);
     return { sent: true, message: '已私信本人确认，确认后才生效。' };

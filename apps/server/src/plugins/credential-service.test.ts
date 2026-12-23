@@ -331,6 +331,7 @@ it('writes as the person who confirmed, within that scope and time only', async 
   h.advance(3 * day); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_DELEGATION_EXPIRED');
   expect((await h.service.delegations.confirm(scope(), person('bob'))).id).toBe(item.id); expect(await h.service.delegations.list()).toHaveLength(1);
   expect(await code(h.act('alice', 'create', 'tbl_a'))).not.toBe('CREDENTIAL_DELEGATION_EXPIRED');
+  await h.authorize('alice');
   await expect(h.service.delegations.confirm(scope({ resources: ['tbl_a', 'tbl_z'] }), person('alice'))).rejects.toMatchObject({ code: 'CREDENTIAL_DELEGATION_CONFLICT' });
 });
 
@@ -550,7 +551,7 @@ it.each<[string, (h: Awaited<ReturnType<typeof harness>>, id: string) => Promise
   ['an administrator withdraws it', async (h, id) => { expect(await h.service.revokeById(id)).toEqual({ revoked: 1, delegationsRevoked: 1 }); }],
   ['the external system no longer accepts it', async h => { h.issue.mockResolvedValueOnce({ status: 'authorization_required' } as never); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_IDENTITY_LOGIN_EXPIRED'); }],
   ['the external system changed', async h => { h.saved.config = { endpoint: 'https://b.example' }; h.saved.revision++; expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_IDENTITY_LOGIN_EXPIRED'); }],
-  ['the person signs in with another account', async h => { await h.authorize('bob', 'second@docs.example'); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_IDENTITY_LOGIN_EXPIRED'); }]
+  ['the person signs in with another account', async h => { await h.authorize('bob', 'second@docs.example'); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('CREDENTIAL_DELEGATION_REQUIRED'); }]
 ])('stops writing as somebody once their authorization ends because %s, also after they sign in again', async (_name, end) => {
   const h = await harness({}, { policy: { operations: { create: 'delegate', update: 'owner' }, owner: preset().owner } }); h.turnFor('alice');
   const { id } = await h.authorize('bob', 'first@docs.example'); await h.service.delegations.confirm(scope(), person('bob'));
@@ -561,6 +562,23 @@ it.each<[string, (h: Awaited<ReturnType<typeof harness>>, id: string) => Promise
   // 机器主人的预设不靠个人授权，照常写入，不需要确认。
   expect((await h.act('alice', 'update', 'tbl_a')).info).toMatchObject({ identity: 'owner' });
   await h.service.delegations.confirm(scope(), person('bob')); expect(await code(h.act('alice', 'create', 'tbl_a'))).toBe('ok');
+});
+
+it.each<[string, (h: Awaited<ReturnType<typeof harness>>, id: string) => Promise<unknown>]>([
+  ['withdrawn', (h, id) => h.grants.revoke(id)],
+  ['replaced by another account', h => h.authorize('bob', 'second@docs.example')],
+  ['issued for a system the administrator replaced', async h => { h.saved.config = { endpoint: 'https://b.example' }; h.saved.revision++; }]
+])('lets somebody else take over a resource when the service stopped right after the authorization behind the old one was %s', async (_name, end) => {
+  const h = await harness({}, { policy: delegated }); h.turnFor('alice'); h.turnFor('carol');
+  const { id } = await h.authorize('bob', 'first@docs.example'); await h.service.delegations.confirm(scope(), person('bob'));
+  await h.authorize('carol'); const taken = () => code(h.service.requestDelegation('t', 'carol', { provider: 'docs/api', resources: ['tbl_a'], days: 30, allowAutomated: false }));
+  expect(await taken()).toBe('CREDENTIAL_DELEGATION_CONFLICT');
+  // 只有授权本身落了库，还没来得及停用由它派生的代写。
+  await end(h, id);
+  expect(await taken()).toBe('ok');
+  await h.authorize('carol'); await h.service.delegations.confirm(scope(), person('carol')); h.issue.mockClear();
+  expect((await h.act('alice', 'create', 'tbl_a')).info).toMatchObject({ actingAs: { openId: 'ou_carol' } });
+  expect(h.issue.mock.calls.every(([input]) => (input as { requester?: { openId: string } }).requester?.openId === 'ou_carol')).toBe(true);
 });
 
 it('keeps a delegation when the person signs in again with the same account', async () => {
