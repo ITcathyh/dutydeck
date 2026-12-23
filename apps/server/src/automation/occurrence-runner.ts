@@ -45,6 +45,7 @@ import {
   OCCURRENCE_PREFIX,
   occurrenceActorId,
   occurrenceKey,
+  openRunStatuses,
   plus,
   publicOccurrence,
   resolveAutomationActor,
@@ -165,17 +166,21 @@ export class OccurrenceRunner {
     }
     const context = schedule.executionContext;
     const fresh = schedule.mode === 'fresh';
-    const session = await this.automation.options.runtime.startScheduleSession({
-      agentId: context.agentId, cwd: fresh ? context.cwd : context.sourceCwd ?? context.cwd,
-      model: context.model, codexProfile: context.codexProfile, reasoningEffort: context.reasoningEffort,
-      permissionMode: context.permissionMode, source: 'schedule', sourceId: schedule.id, workspaceMode: fresh ? 'shared' : 'worktree'
-    }, schedule.executionSessionId, async () => {
+    // 运行时会把准备工作区、启动 Agent 期间的拒绝包成普通启动失败；留住原来的错误，权限被撤销才能立即停用。
+    let refused: unknown;
+    const admit = async () => {
       await this.automation.store.requireScheduleAuthorized(schedule, schedule.actorId);
       const current = await this.automation.store.getRecord(scheduleKey(schedule.id), readStoredSessionSchedule);
       if (!current || current.value.executionSessionId !== schedule.executionSessionId || current.value.deletedAt) {
         throw new RuntimeError('INDEPENDENT_SCHEDULE_REVOKED', 'Independent schedule changed before workspace creation', 403);
       }
-    });
+    };
+    const session = await this.automation.options.runtime.startScheduleSession({
+      agentId: context.agentId, cwd: fresh ? context.cwd : context.sourceCwd ?? context.cwd,
+      model: context.model, codexProfile: context.codexProfile, reasoningEffort: context.reasoningEffort,
+      permissionMode: context.permissionMode, source: 'schedule', sourceId: schedule.id, workspaceMode: fresh ? 'shared' : 'worktree'
+    }, schedule.executionSessionId, () => admit().catch(error => { refused = error; throw error; }))
+      .catch(error => { throw refused ?? error; });
     await new MattersService(this.automation.options.repositories).session(session.id, { sourceSessionId: schedule.sessionId, relation: 'schedule_run', title: schedule.prompt });
     this.automation.watchSession(session.id);
     if (fresh) return session;
@@ -899,6 +904,24 @@ export class OccurrenceRunner {
     if (!environmentUnavailable && SESSION_UNAVAILABLE_CODES.has(code) && !occurrence.id.startsWith(RETRY_OCCURRENCE_PREFIX) && schedule.mode !== 'independent'
       && schedule.enabled && !schedule.deletedAt && schedule.generation === occurrence.generation && await this.retryInFreshSession(stored, occurrence)) return;
     await this.recordOutcome(occurrence, { key: `error:${code}`, kind: environmentUnavailable ? 'environment' : 'error', reason: errorReasons[code] ?? (occurrence.error ?? code).slice(0, 160) });
+  }
+
+  /**
+   * 一次性计划唯一的触发已经结束、却没走到提交（提交时会顺手停用）：同样改成停用，不留下「启用但不会再执行」的计划。
+   * 没做成的说明由 followUpOccurrence 记下、sendRunNotice 发出，这里不再发停用告知。
+   * 「等到了再继续」有自己的结束状态，结束后不停用也能直接改内容重新等，不在这里收尾。
+   */
+  async closeOneOff(scheduleId: string) {
+    const stored = await this.automation.store.getRecord(scheduleKey(scheduleId), readStoredSessionSchedule);
+    const pending = stored?.value.pendingOccurrence;
+    if (!stored || !pending || stored.value.trigger.kind !== 'at' || !stored.value.enabled || stored.value.deletedAt || stored.value.nextDueAt
+      || pending.generation !== stored.value.generation || await this.automation.waits.read(scheduleId)) return;
+    const occurrence = await this.automation.store.getRecord(occurrenceKey(pending.id), value => sessionScheduleOccurrenceSchema.parse(value));
+    if (!occurrence || openRunStatuses.has(occurrence.value.runStatus)) return;
+    // 出错还没处理完（换新会话重跑一次，或记一次没做成）时先不收尾。
+    const streak = await this.automation.store.readStreak(scheduleId);
+    if (streak?.value.triggerError?.occurrenceId === pending.id && streak.value.occurrenceId !== pending.id) return;
+    await this.automation.store.replace(scheduleKey(scheduleId), stored.raw, sessionScheduleSchema.parse({ ...stored.value, enabled: false }));
   }
 
   /** 记下这次触发出错的错误码，供 followUpOccurrence 判断重跑和是否同因；同一计划只留最近一次。 */

@@ -141,3 +141,34 @@ it('does not take text a person added under the draft for a footer', async () =>
   await expect(createCodexAdapter().writeInput(backend, 'my message')).rejects.toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
   expect(submitInput).not.toHaveBeenCalled();
 });
+
+// 旧版没有横线：正文末行与状态栏里的一段逐字相同（这里是工作目录）时，那一行仍是正文。
+const unboxed = (body: string) => `OpenAI Codex (v0.150.0)\n\n› ${body}\n\n  gpt-5 default · /fixture/repo\n`;
+const sameAsFooter = '只检查这个目录\n/fixture/repo';
+
+it('submits a multi-line message whose last line equals a footer segment', async () => {
+  let screen = unboxed('Ask Codex to do anything');
+  const submitInput = vi.fn();
+  const backend = terminal(() => screen, { submitInput, pasteText: text => { screen = unboxed(text.replaceAll('\n', '\n  ')); } });
+  await createCodexAdapter().writeInput(backend, sameAsFooter);
+  expect(submitInput).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['the last line never arrived', '只检查这个目录'],
+  ['someone typed after it', '只检查这个目录\n  /fixture/repo\n  /fixture/repo'],
+])('does not submit such a message when %s', async (_label, body) => {
+  let screen = unboxed('Ask Codex to do anything');
+  const submitInput = vi.fn();
+  const backend = terminal(() => screen, { submitInput, pasteText: () => { screen = unboxed(body); } });
+  await expect(createCodexAdapter().writeInput(backend, sameAsFooter)).rejects.toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
+  expect(submitInput).not.toHaveBeenCalled();
+});
+
+it('does not take the footer itself for the missing end of the message', async () => {
+  let screen = unboxed('Ask Codex to do anything');
+  const submitInput = vi.fn();
+  const backend = terminal(() => screen, { submitInput, pasteText: () => { screen = unboxed('看这一行'); } });
+  await expect(createCodexAdapter().writeInput(backend, '看这一行\n\ngpt-5 default · /fixture/repo')).rejects.toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' });
+  expect(submitInput).not.toHaveBeenCalled();
+});

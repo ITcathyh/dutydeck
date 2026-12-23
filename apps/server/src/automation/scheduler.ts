@@ -245,6 +245,7 @@ export class AutomationScheduler {
       if (waits.has(item.value.id)) await this.isolate(() => this.waits.advance(item.value.id));
       await this.isolate(() => this.planSchedule(item.value, timing));
       await this.isolate(() => this.occurrences.followUpOccurrence(item.value.id));
+      await this.isolate(() => this.occurrences.closeOneOff(item.value.id));
       await this.isolate(() => this.delivery.remindOverdue(item.value));
       await this.isolate(() => this.delivery.sendRunNotice(item.value));
       const notice = notices.get(item.value.id);

@@ -322,7 +322,8 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
           // that failure on this input until its complete turn boundary.
           // Legacy dialects retain their existing last-text compatibility.
           if (!this.inputUuid || this.inputEntries.has(entry.uuid)) {
-            this.turnError = !this.durationMarkerSeen && this.lastActivity === 'text' ? undefined : apiError;
+            // An answer Claude gave up on at the output limit always follows text and is never complete.
+            this.turnError = !this.durationMarkerSeen && this.lastActivity === 'text' && entry.error !== 'max_output_tokens' ? undefined : apiError;
             this.inputError = this.inputUuid ? this.turnError : undefined;
           }
           return undefined;

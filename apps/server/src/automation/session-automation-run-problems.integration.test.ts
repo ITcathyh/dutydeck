@@ -42,6 +42,8 @@ async function fixture(origin: 'lark' | 'web' = 'lark') {
   const clock = { value: new Date('2026-09-12T00:00:30.000Z') };
   /** 下一轮计划任务提交前写入的收尾报告（模拟 Agent 调 session report）。 */
   const report: { value?: { status: 'blocked'; summary: string } | { status: 'waiting'; question: string } } = {};
+  /** 计划执行人此刻有没有权限；默认一直有。 */
+  const access: { check?: () => Promise<boolean> } = {};
   let service!: SessionAutomationService;
   const runtime = new DutydeckRuntime(repos, {
     providers: defaultDriverProviders(),
@@ -63,7 +65,7 @@ async function fixture(origin: 'lark' | 'web' = 'lark') {
   const onScheduleProblem = vi.fn(async (_schedule: unknown, notice: { occurrenceId: string; text: string; messageId?: string }) => ({ messageId: notice.messageId ?? 'om_notice' }));
   const onScheduleDisabled = vi.fn(async () => {});
   const warn = vi.fn();
-  service = new SessionAutomationService({ repositories: repos, runtime, authorize: async () => true, clock: () => new Date(clock.value),
+  service = new SessionAutomationService({ repositories: repos, runtime, authorize: async () => await access.check?.() ?? true, clock: () => new Date(clock.value),
     deliver, onScheduleProblem, onScheduleDisabled, log: { warn } });
   await runtime.initialize([agent]);
   const owner = origin === 'lark' ? 'ou_owner' : 'installation_owner';
@@ -95,7 +97,7 @@ async function fixture(origin: 'lark' | 'web' = 'lark') {
     }, { timeout: 10_000, interval: 5 });
     await service.tick();
   };
-  return { repos, runtime, service, parent, owner, report, deliver, onScheduleProblem, onScheduleDisabled, warn, sent, occurrences, schedule, enabled, runMinute,
+  return { repos, runtime, service, parent, owner, report, access, deliver, onScheduleProblem, onScheduleDisabled, warn, sent, occurrences, schedule, enabled, runMinute,
     setClock: (date: Date) => { clock.value = date; } };
 }
 
@@ -286,6 +288,47 @@ describe('a run that could not start', () => {
     vi.spyOn(f.runtime, 'startScheduleSession').mockRejectedValue(new RuntimeError('INDEPENDENT_SCHEDULE_REVOKED', 'Independent schedule changed before workspace creation', 403));
     await f.runMinute(1, 1);
     expect(await f.schedule(created.id)).toMatchObject({ enabled: false });
+    expect(f.onScheduleProblem).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it.each(['preparing the workspace', 'starting the Agent'])('disables at once when the permission is revoked while %s', async stage => {
+    const f = await fixture();
+    const created = await f.service.createSchedule(f.parent.id, { ...scheduleInput, mode: 'fresh' }, f.owner);
+    await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: created.revision, enabled: true }, f.owner);
+    // 执行会话已经登记（或 Agent 已经在启动）之后权限才被撤销：运行时会把这次拒绝包成普通的启动失败。
+    f.access.check = async () => !(await f.repos.sessions.list()).some(session => session.source === 'schedule' && (stage === 'preparing the workspace' || session.state === 'starting'));
+    await f.runMinute(1, 1);
+    expect((await f.repos.sessions.list()).find(session => session.source === 'schedule')).toMatchObject({ state: 'failed' });
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: false, disabledReason: expect.any(String) });
+    await vi.waitFor(async () => { await f.service.tick(); expect(f.onScheduleDisabled).toHaveBeenCalledOnce(); });
+    expect(f.onScheduleProblem).not.toHaveBeenCalled();
+    expect(await f.sent()).toEqual([]);
+  }, 30_000);
+
+  it('closes a one-off schedule whose only run timed out while starting, and says so once', async () => {
+    const f = await fixture();
+    const created = await f.service.createSchedule(f.parent.id, { ...scheduleInput, mode: 'fresh', trigger: { kind: 'at', localDateTime: '2026-09-12T00:01:00' } }, f.owner);
+    await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: created.revision, enabled: true }, f.owner);
+    vi.spyOn(f.runtime, 'startScheduleSession').mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    await f.runMinute(1, 1);
+    await vi.waitFor(async () => { await f.service.tick(); expect(f.onScheduleProblem).toHaveBeenCalledOnce(); });
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: false });
+    expect(f.onScheduleProblem.mock.calls[0]![1].text).toBe('定时计划『Daily rebase』这次没跑起来：启动时等待超时，没能开始执行。这是一次性计划，不会自动再跑。');
+    await f.runMinute(2, 1);
+    expect(await f.occurrences()).toHaveLength(1);
+    expect(f.onScheduleProblem).toHaveBeenCalledOnce();
+    expect(f.onScheduleDisabled).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('still reruns a one-off schedule once in a fresh session before closing it', async () => {
+    const f = await fixture();
+    const created = await f.service.createSchedule(f.parent.id, { ...scheduleInput, trigger: { kind: 'at', localDateTime: '2026-09-12T00:01:00' } }, f.owner);
+    await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: created.revision, enabled: true }, f.owner);
+    vi.spyOn(f.runtime, 'dispatchRequest').mockRejectedValueOnce(new RuntimeError('SESSION_STOPPING', 'Session is stopping', 409));
+    await f.runMinute(1, 2);
+    expect((await f.occurrences()).map(item => item.runStatus)).toEqual(['error', 'completed']);
+    expect(await f.schedule(created.id)).toMatchObject({ enabled: false });
+    expect(await f.sent()).toEqual([scheduleInput.prompt]);
     expect(f.onScheduleProblem).not.toHaveBeenCalled();
   }, 30_000);
 });

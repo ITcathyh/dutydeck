@@ -285,8 +285,10 @@ export class AutomationRecovery {
           problem = { key: `report:${report.status}`, kind: 'result', reason: report.status === 'waiting' ? `等你决定：${report.question}` : `受阻：${report.summary}` };
         }
       } else if (runStatus === 'failed') problem = { key: 'result:failed', kind: 'result', reason: '执行失败' };
+      // 恢复出来的历史结果补发一次结果卡。
+      const redeliver = recoverLegacyCapacity && working.value.delivery.status === 'not_requested' && Boolean(this.automation.options.deliver);
       // 结果卡会说明第一次没做成；这次不发卡（例如结果未知后由人确认失败）时，改由 sendRunNotice 说一句。
-      if (problem && working.value.delivery.status === 'not_requested') problem.kind = 'error';
+      if (problem && working.value.delivery.status === 'not_requested' && !redeliver) problem.kind = 'error';
       const streak = runStatus !== 'interrupted' && value.triggerSource !== 'manual' ? await this.automation.occurrences.recordOutcome(value, problem) : undefined;
       const settled = sessionScheduleOccurrenceV2Schema.parse({
         ...working.value,
@@ -299,7 +301,7 @@ export class AutomationRecovery {
         // 来源恢复时死 owner 租约必须清除，否则交付租约领取会被未过期租约挡住。
         leaseOwner: undefined,
         leaseExpiresAt: undefined,
-        ...(recoverLegacyCapacity && working.value.delivery.status === 'not_requested' && this.automation.options.deliver
+        ...(redeliver
           ? { delivery: { status: 'pending', attempts: working.value.delivery.attempts, updatedAt: iso(this.automation.clock()) } } : {}),
         ...(result.outcome === 'cancelled' ? { delivery: this.automation.delivery.undelivered(working.value.delivery) } : {}),
         // 同因第 2 次起不再另发结果卡，由 sendRunNotice 改上一条。

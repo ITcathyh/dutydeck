@@ -419,7 +419,7 @@ export async function listTurnDiffRecords(store: ConfigRepository, sessionId: st
 
 /**
  * 接到 runtime 的 observeTurn：start 记开始时的树，end 记结束时的树和改动摘要。
- * 写记录失败与快照失败同样只是没有改动摘要；end 没有对应的 start（重启后接上的一轮）时什么也不记。
+ * 写记录失败与快照失败同样只是没有改动摘要；end 没有对应的 start（重启后接上的一轮、开始快照没拍成）时什么也不记。
  */
 export function createTurnDiffObserver(store: ConfigRepository, options: { timeoutMs?: number; now?: () => Date; limits?: typeof TURN_SNAPSHOT_UNTRACKED_LIMITS;
   log?: { warn(details: Record<string, unknown>, message: string): void } } = {}) {
@@ -430,6 +430,8 @@ export function createTurnDiffObserver(store: ConfigRepository, options: { timeo
     const snapshotOptions = { ...(options.limits ? { limits: options.limits } : {}),
       onSkip: (skip: SnapshotSkip) => options.log?.warn({ sessionId: session.id, taskId, phase, cwd: session.cwd, reason: skip.message }, '这一轮没有记录改动范围') };
     if (phase === 'start') {
+      // 同一任务重试：先作废上一次的记录。这次快照没拍成时，结束时不能从上一次的起点算，那会把上次执行和用户自己的修改算进来。
+      if (await store.get(key)) await store.set(key, '');
       const snapshot = await snapshotWorkingTree(session.cwd, options.timeoutMs, snapshotOptions);
       if (!snapshot) return;
       const record: TurnDiffRecord = { version: 1, sessionId: session.id, taskId, gitDir: snapshot.gitDir, before: snapshot.tree, startedAt: now() };

@@ -238,6 +238,13 @@ function codexComposer(rows: string[], busyPattern?: RegExp, expectedDraft?: str
     || (CODEX_PROMPT.test(line) && CODEX_MENU_OPTION.test(line.replace(CODEX_PROMPT, ''))
         && CODEX_MENU_OPTION.test(prefix[index + 1] ?? '')))) return undefined;
 
+  // 没有横线时，正文末尾几行可能恰好和状态栏的某一段相同（例如工作目录），上面从底部往上数会把它们数进状态栏；
+  // 逐行往下放宽，只认与本次正文逐字相同、并且下面空一行后仍有状态栏的位置。
+  if (!boxed && expectedDraft !== undefined && !codexDraftMatches(rows.slice(prompt, draftEnd), expectedDraft)) {
+    const bodyEnd = lines.findIndex((line, index) => index > draftEnd && !line && lines.slice(index).some(Boolean)
+      && codexDraftMatches(rows.slice(prompt, index), expectedDraft));
+    if (bodyEnd >= 0) draftEnd = bodyEnd;
+  }
   const footer = readFooter(rows.slice(boxed ? rule + 1 : draftEnd), 'Codex', busyPattern);
   if (!footer) return undefined;
   // Footer and banner checks identify the legacy unboxed composer. A lone

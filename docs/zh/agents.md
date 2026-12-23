@@ -166,7 +166,7 @@ Claude Code / Seed / Relay / Genius 的终端默认带 `CLAUDE_CODE_DISABLE_MCP_
 
 不要在 Agent env 或 `~/.claude/settings.json` 的 `env` 里打开 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`：Claude 恢复会话时会自己重跑被中断的那一轮，绕过 Dutydeck「结果未知不自动重发」。
 
-`CLAUDE_CODE_MAX_OUTPUT_TOKENS` 限制 Claude Code 大多数请求的单次输出 token 上限。当前官方[环境变量参考](https://code.claude.com/docs/en/env-vars)写明：已识别模型的默认值与上限随模型而异，设置值超过模型上限时 Claude Code 会把它压到该上限；对 Claude Code 无法识别的模型 ID，默认是 32000、上限是 128000。这些数值随版本和模型变化，下面的 `64000` 只是占位示例，配置前以所用版本的官方文档为准。不同版本对「`max_tokens` 撞限后是否自动重试」的行为也有变化：2.1.329 曾移除 2.1.326 引入的撞限自动重试（同条说明建议网关模型输出更小时改用本变量），2.1.330 已回退这一移除；如果依赖撞限后的自动续跑，以所用版本的 [CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) 为准，不要按某个旧版本的行为预设。
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` 限制 Claude Code 大多数请求的单次输出 token 上限。当前官方[环境变量参考](https://code.claude.com/docs/en/env-vars)写明：已识别模型的默认值与上限随模型而异，设置值超过模型上限时 Claude Code 会把它压到该上限；对 Claude Code 无法识别的模型 ID，默认是 32000、上限是 128000。这些数值随版本和模型变化，下面的 `64000` 只是占位示例，配置前以所用版本的官方文档为准。不同版本对「`max_tokens` 撞限后是否自动重试」的行为也有变化：2.1.329 曾移除 2.1.326 引入的撞限自动重试（同条说明建议网关模型输出更小时改用本变量），2.1.330 已回退这一移除；如果依赖撞限后的自动续跑，以所用版本的 [CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) 为准，不要按某个旧版本的行为预设。终端会话里，Claude 自动续写几次后仍撞上限时，这一轮按失败结算，并提示内容不完整、可以回复「继续」接着写。
 
 在 Dutydeck 里，这个变量要配在 Agent 对象的 `env` 中，随 `DUTYDECK_AGENTS_JSON` 的 Agent 配置分发；只在 Dutydeck 服务进程的 shell 环境（daemon 或 systemd 的环境配置）里设置，不会传到终端 Agent。终端（PTY）路径启动 Agent 时使用清洗后的子进程环境：清洗会删除服务继承环境里所有 `ANTHROPIC_*` 与 `CLAUDE_*` 变量，然后再合并该 Agent 配置的 `env`。于是服务进程继承的 `CLAUDE_CODE_MAX_OUTPUT_TOKENS` 会被剥掉，写在 Agent `env` 里的值才存活并传给 Claude。把下面的对象作为 `DUTYDECK_AGENTS_JSON` 数组中的一个 Claude Agent，或把其中的 `env` 并入已有的 Claude Agent 对象：
 

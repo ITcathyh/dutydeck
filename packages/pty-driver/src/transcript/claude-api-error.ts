@@ -76,6 +76,9 @@ function apiErrorHint(kind: string, status: unknown, text: string, raw: string):
     case 'model_not_found':
     case 'invalid_request':
       return { code, retryable: false, hint: CONFIG_HINT };
+    case 'max_output_tokens':
+      return { code, retryable: false,
+        hint: 'Claude 的回答超过了单次输出上限，自动续写几次后仍没写完，内容不完整。请回复「继续」让它接着写，或把任务拆小。' };
     default:
       // unknown / overloaded / server_error, and enum values newer than this
       // list. An unattributed 4xx other than 429 is still the request's fault.
