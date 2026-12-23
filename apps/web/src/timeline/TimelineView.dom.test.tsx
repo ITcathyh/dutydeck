@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { api, type HistoryTurnPlace, type HistoryTurnSummary, type Task } from '../api';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
-import { buildTimeline, buildTimelineSections, hasAnswerSince, type TimelineEvent, type TimelineSection } from './timeline';
+import { buildTimeline, buildTimelineSections, timelineAnswerState, type TimelineEvent, type TimelineSection } from './timeline';
 import { TimelineView } from './TimelineView';
 import { ShareContext } from './ShareTurn';
 import { getTimelineReadingState } from './timeline-reading-state';
@@ -275,10 +275,9 @@ it('keeps the running turn in progress when a background-task result arrives mid
     { id: 'f', sequence: 3, type: 'text', timestamp: '', data: { text: '后台任务结果', origin: BACKGROUND_FOLLOWUP } }
   ]);
   const timelineSections = buildTimelineSections(timeline, [{ id: 'task-1', sessionId: 's1', prompt: '检查一下', status: 'running', createdAt: '', updatedAt: '' }]);
-  const awaitingAnswer = !hasAnswerSince(timeline, 0);
-  const hasOngoingActivity = timelineSections.some(section => section.kind === 'activity' && section.isLatestTurn && awaitingAnswer);
-  expect(awaitingAnswer).toBe(true);
-  render(<TimelineView activeSessionId="mid-turn" eventsLoading={false} timeline={timeline} timelineSections={timelineSections} awaitingAnswer={awaitingAnswer} hasOngoingActivity={hasOngoingActivity} latestUserIndex={0} activeOutputLabel="Claude"/>);
+  const answerState = timelineAnswerState(timeline, timelineSections, true);
+  expect(answerState.awaitingAnswer).toBe(true);
+  render(<TimelineView activeSessionId="mid-turn" eventsLoading={false} timeline={timeline} timelineSections={timelineSections} {...answerState} activeOutputLabel="Claude"/>);
   expect(screen.getByRole('article', { name: '后台任务结果' })).toBeTruthy();
   expect(screen.getByLabelText('Claude 执行过程').textContent).toContain('执行中');
 });

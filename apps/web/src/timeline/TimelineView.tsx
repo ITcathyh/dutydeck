@@ -18,7 +18,7 @@ import { buildTimelineSections, createTimelineProjector } from './timeline';
 import { useTimelineDisclosure } from './timeline-disclosure';
 import { MarkdownContent } from './MarkdownContent';
 import { ShareTurn, type EarlierTurns } from './ShareTurn';
-import { liveTurnFacts, turnMomentWidth, type MomentWidth } from './share-view';
+import { liveTurnSections, turnMomentWidth, type MomentWidth } from './share-view';
 
 export type TimelineViewProps = {
   fullWidth?: boolean;
@@ -130,7 +130,7 @@ function widestTurnMoment(turns: TimelineTurn[], count: number, width: MomentWid
   if (width === 'year') return width;
   for (let index = 0; index < count; index++) {
     const turn = turns[index]!;
-    const next = turnMomentWidth(turn.summary?.timestamp ?? liveTurnFacts(turn.sections, false).startedAt);
+    const next = turnMomentWidth(turn.summary?.timestamp ?? liveTurnSections(turn.sections).startedAt);
     if (next === 'year') return next;
     if (next === 'day') width = next;
   }
@@ -189,13 +189,12 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
       if (section.kind === 'event' && section.event.data.role === 'user' && !section.event.data.steering) appendTurn(index);
     }
     if (start < timelineSections.length) appendTurn(timelineSections.length);
-    const eventIds = (sections: TimelineSection[]) => sections.flatMap(section => section.kind === 'event' ? [section.event.id] : section.groups.flatMap(group => group.events.map(event => event.id)));
     if (previousFirst.current && result[0]?.id !== previousFirst.current.id) {
       // Only a prepended boundary fragment can change its first event id.
       // The id set is built here, not on every live append to the first turn.
-      const previousEvents = new Set(eventIds(previousFirst.current.sections));
+      const previousEvents = new Set(eventsInSections(previousFirst.current.sections).map(event => event.id));
       for (const turn of result) {
-        if (eventIds(turn.sections).some(id => previousEvents.has(id))) {
+        if (eventsInSections(turn.sections).some(event => previousEvents.has(event.id))) {
           turnAliases.current.set(turn.id, previousFirst.current.id); break;
         }
       }
@@ -363,7 +362,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
   }, [readingScopeKey, timelineScroll.isFollowing, isVisible]);
   // 分享页：最新一轮以外的轮次都是「更早轮次」，在同一个容器里按时间排列；收起时那一行写最近一轮的时间。
   const earlierLast = share ? liveTurns.at(-2) ?? summaryTurns.at(liveTurns.length === 1 ? -1 : -2) : undefined;
-  const earlierLastAt = useMemo(() => earlierLast && (earlierLast.summary?.timestamp ?? liveTurnFacts(earlierLast.sections, false).startedAt), [earlierLast]);
+  const earlierLastAt = useMemo(() => earlierLast && (earlierLast.summary?.timestamp ?? liveTurnSections(earlierLast.sections).startedAt), [earlierLast]);
   const earlierCount = share ? Math.max(0, turnCount - 1) : 0;
   const earlierSummaryCount = Math.min(summaryTurns.length, earlierCount);
   // Historical timestamps use the browser's calendar. Invalidate the width
@@ -515,10 +514,13 @@ function PendingHistoryTurn({ sessionId, places, index, activeOutputLabel, reque
 }
 
 type HistorySource = { eventId?: string; sequence: number; requestId?: number };
+function eventsInSections(sections: TimelineSection[]) {
+  return sections.flatMap(section => section.kind === 'event' ? [section.event] : section.groups.flatMap(group => group.events));
+}
 function containsSource(row: TimelineTurn, sequence: number) {
   if (row.summary) return sequence >= row.summary.firstSequence && sequence <= row.summary.lastSequence;
   if (row.place) return sequence >= row.place[1] && sequence <= row.place[2];
-  const sequences = row.sections.flatMap(section => section.kind === 'event' ? [section.event.sequence] : section.groups.flatMap(group => group.events.map(event => event.sequence))).filter(sequence => sequence > 0);
+  const sequences = eventsInSections(row.sections).map(event => event.sequence).filter(sequence => sequence > 0);
   const range = sequences.reduce((range, value) => ({ first: Math.min(range.first, value), last: Math.max(range.last, value) }), { first: Infinity, last: -Infinity });
   return sequence >= range.first && sequence <= range.last;
 }
@@ -527,7 +529,7 @@ function findSourceElement(id: string) {
 }
 function revealSource(sections: TimelineSection[], source: HistorySource, canonical: DockEvent[], choices?: Map<string, boolean>) {
   const original = canonical.find(event => event.sequence === source.sequence);
-  const all = sections.flatMap(section => section.kind === 'event' ? [section.event] : section.groups.flatMap(group => group.events));
+  const all = eventsInSections(sections);
   const target = all.find(event => event.id === source.eventId)
     ?? (original?.type === 'tool_result' && original.data.id ? all.find(event => (event.type === 'tool_call' || event.type === 'tool_result') && event.data.id === original.data.id) : undefined)
     ?? all.filter(event => event.sequence >= source.sequence).sort((left, right) => left.sequence - right.sequence)[0];

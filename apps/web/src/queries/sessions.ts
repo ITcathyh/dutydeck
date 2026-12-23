@@ -1,4 +1,4 @@
-import type { WorkAttempt } from '@dutydeck/shared';
+import { isTerminalTaskStatus, type WorkAttempt } from '@dutydeck/shared';
 import { queryOptions } from '@tanstack/react-query';
 import { api } from '../api';
 import { queryKeys } from './keys';
@@ -30,8 +30,6 @@ export const sessionQuery = (instance: string | null | undefined, sessionId?: st
   retry: false
 });
 
-export const finishedTaskStatuses = ['completed', 'failed', 'interrupted', 'cancelled'];
-
 export const tasksQuery = (sessionId: string | undefined, { attempts, instance }: { attempts?: WorkAttempt[]; instance?: string | null } = {}) => queryOptions({
   queryKey: instance === undefined ? queryKeys.tasks(sessionId) : queryKeys.instanceTasks(instance, sessionId),
   queryFn: () => api.tasks(sessionId!),
@@ -39,8 +37,8 @@ export const tasksQuery = (sessionId: string | undefined, { attempts, instance }
   refetchInterval: query => {
     if (query.state.status === 'error') return false;
     if (query.state.data?.some(task => task.deferredQuestionStatus === 'awaiting_answer' || task.deferredQuestionStatus === 'answer_received')) return 30_000;
-    return attempts?.some(attempt => attempt.sessionId === sessionId && finishedTaskStatuses.includes(attempt.status)
-      && !finishedTaskStatuses.includes(query.state.data?.find(task => task.id === attempt.taskId)?.status ?? '')) ? 5_000 : false;
+    return attempts?.some(attempt => attempt.sessionId === sessionId && isTerminalTaskStatus(attempt.status)
+      && !isTerminalTaskStatus(query.state.data?.find(task => task.id === attempt.taskId)?.status)) ? 5_000 : false;
   }
 });
 

@@ -202,13 +202,19 @@ export function pendingPermissionId(timeline: TimelineEvent[]) {
   return undefined;
 }
 
-/** 最新用户消息之后是否已有本轮回答；后台任务结果是独立的运行级事件，不算回答。 */
-export function hasAnswerSince(timeline: TimelineEvent[], latestUserIndex: number) {
-  for (let index = timeline.length - 1; index > latestUserIndex; index--) {
-    const event = timeline[index]!;
-    if (event.type === 'text' && event.data.role !== 'user' && !isBackgroundFollowup(event)) return true;
+/** 插话也算最新用户消息，后台任务结果不算本轮回答。 */
+export function timelineAnswerState(timeline: TimelineEvent[], sections: TimelineSection[], busy: boolean) {
+  let hasAnswer = false;
+  let latestUserIndex = timeline.length - 1;
+  for (; latestUserIndex >= 0; latestUserIndex--) {
+    const event = timeline[latestUserIndex]!;
+    if (event.type !== 'text') continue;
+    if (event.data.role === 'user') break;
+    if (busy && !hasAnswer && !isBackgroundFollowup(event)) hasAnswer = true;
   }
-  return false;
+  const awaitingAnswer = busy && latestUserIndex >= 0 && !hasAnswer;
+  const hasOngoingActivity = awaitingAnswer && sections.some(section => section.kind === 'activity' && section.isLatestTurn);
+  return { latestUserIndex, awaitingAnswer, hasOngoingActivity };
 }
 
 export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] = [], latestTurn = true): TimelineSection[] {

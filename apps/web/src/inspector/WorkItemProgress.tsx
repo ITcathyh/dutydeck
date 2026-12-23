@@ -1,7 +1,7 @@
-import { finishedTaskStatuses, tasksQuery } from '../queries';
+import { tasksQuery } from '../queries';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import type { WorkAttempt, WorkItem } from '@dutydeck/shared';
+import { isTerminalTaskStatus, type WorkAttempt, type WorkItem } from '@dutydeck/shared';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { type Agent, type Session, type Task } from '../api';
 import { sessionPath } from '../lib/app-route';
@@ -16,10 +16,10 @@ import { useWorkItems, useWorkItemRequests, workItemStatusLabel, workStatusLabel
  * 任务记录读不到时退回尝试自己的时间戳。执行端已接收的尝试算运行中，准备中、需要处理的尝试没有可信耗时。
  */
 function attemptDuration(attempt: WorkAttempt | undefined, now: number, tasks: ReadonlyMap<string, Task>) {
-  if (!attempt || attempt.status !== 'accepted' && !finishedTaskStatuses.includes(attempt.status)) return;
+  if (!attempt || attempt.status !== 'accepted' && !isTerminalTaskStatus(attempt.status)) return;
   const running = attempt.status === 'accepted';
   const task = attempt.taskId ? tasks.get(attempt.taskId) : undefined;
-  const fromTask = Boolean(task && task.status !== 'queued' && (running || finishedTaskStatuses.includes(task.status)));
+  const fromTask = Boolean(task && task.status !== 'queued' && (running || isTerminalTaskStatus(task.status)));
   const elapsed = fromTask
     ? elapsedMilliseconds(task!.createdAt, running ? undefined : task!.updatedAt, now)
     : elapsedMilliseconds(attempt.createdAt, running ? undefined : attempt.updatedAt, now);

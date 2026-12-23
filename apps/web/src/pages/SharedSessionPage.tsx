@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Link2Off, MessageSquareText, UserRound, Users } from 'lucide-react';
 import { ApiError, type DockEvent, type Session } from '../api';
-import { createTimelineProjector, hasAnswerSince, type TimelineSection } from '../timeline/timeline';
+import { createTimelineProjector, timelineAnswerState, type TimelineSection } from '../timeline/timeline';
 import { useEventHistory } from '../stream/useEventHistory';
 import { sessionDisplayName } from '../sessions/run-summary';
 import { sessionErrorSummary } from '../sessions/workspace-model';
@@ -44,13 +44,9 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
   const historyTurns = events.data?.outline?.turns;
   const visibleTasks = useMemo(() => { const summarized = new Set(historyTurns?.map(turn => turn.taskId)); return tasks.data?.filter(task => !summarized.has(task.id)); }, [tasks.data, historyTurns]);
   const { timeline, timelineSections } = useMemo(() => projectTimeline(eventList, visibleTasks, events.data?.hasOlder, eventDelta), [projectTimeline, eventList, visibleTasks, events.data?.hasOlder]);
-  const latestUserIndex = useMemo(() => {
-    for (let index = timeline.length - 1; index >= 0; index--) if (timeline[index].type === 'text' && timeline[index].data.role === 'user') return index;
-    return -1;
-  }, [timeline]);
-  const awaitingAnswer = busyStates.has(session?.state ?? '') && latestUserIndex >= 0 && !hasAnswerSince(timeline, latestUserIndex);
-  const hasOngoingActivity = timelineSections.some(section => section.kind === 'activity' && section.isLatestTurn && awaitingAnswer);
-  const running = Boolean(session && !session.archivedAt && busyStates.has(session.state));
+  const busy = busyStates.has(session?.state ?? '');
+  const { latestUserIndex, awaitingAnswer, hasOngoingActivity } = useMemo(() => timelineAnswerState(timeline, timelineSections, busy), [timeline, timelineSections, busy]);
+  const running = Boolean(session && !session.archivedAt && busy);
 
   // 页头、侧栏和细条描述的是最新一轮：实时记录里有就取最后一轮，否则取最后一条历史摘要。
   const latestLive = useMemo(() => latestLiveTurn(timelineSections), [timelineSections]);
@@ -218,12 +214,13 @@ function SourceRow({ href, title, icon, name, note }: { href?: string; title?: s
 }
 
 function StatusPill({ status, running, startedAt, compact = false }: { status: ShareStatus; running: boolean; startedAt?: string; compact?: boolean }) {
-  const now = useNow(running);
-  const elapsed = running ? formatElapsed(elapsedMilliseconds(startedAt, undefined, now)) : undefined;
+  const showElapsed = running && !compact;
+  const now = useNow(showElapsed);
+  const elapsed = showElapsed ? formatElapsed(elapsedMilliseconds(startedAt, undefined, now)) : undefined;
   return <span data-tone={status.tone} className={compact ? 'share-status share-status-compact' : 'share-status'}>
     <span className="share-dot" aria-hidden="true"/>
     <span className="share-status-label">{status.label}</span>
-    {elapsed && !compact && <span className="share-status-elapsed">{elapsed}</span>}
+    {elapsed && <span className="share-status-elapsed">{elapsed}</span>}
   </span>;
 }
 

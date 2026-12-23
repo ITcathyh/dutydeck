@@ -1,7 +1,7 @@
 import type { DockEvent, Task } from '../api';
 import { describe, expect, it } from 'vitest';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
-import { buildTimeline, buildTimelineSections, createTimelineProjector, hasAnswerSince, pendingPermissionId, toolDisplayName } from './timeline';
+import { buildTimeline, buildTimelineSections, createTimelineProjector, pendingPermissionId, timelineAnswerState, toolDisplayName } from './timeline';
 import { createEventWindow, mergeReconciledEvents } from '../stream/event-history';
 
 const event = (sequence: number, type: string, data: any) => ({ id: `e${sequence}`, sequence, type, timestamp: '', data });
@@ -140,9 +140,28 @@ describe('conversation timeline', () => {
       event(2, 'tool_call', { id: 't1', name: 'Bash', status: 'running' }),
       event(3, 'text', { text: '后台任务结果', origin: BACKGROUND_FOLLOWUP })
     ]);
-    expect(hasAnswerSince(running, 0)).toBe(false);
-    const answered = buildTimeline([...running.map(item => ({ ...item })), event(4, 'text', { text: '本轮回答', role: 'assistant' })]);
-    expect(hasAnswerSince(answered, 0)).toBe(true);
+    const sections = buildTimelineSections(running);
+    expect(timelineAnswerState(running, sections, true)).toEqual({ latestUserIndex: 0, awaitingAnswer: true, hasOngoingActivity: true });
+    expect(timelineAnswerState(running, sections, false)).toEqual({ latestUserIndex: 0, awaitingAnswer: false, hasOngoingActivity: false });
+    const answered = buildTimeline([...running, event(4, 'text', { text: '本轮回答', role: 'assistant' })]);
+    expect(timelineAnswerState(answered, buildTimelineSections(answered), true)).toEqual({ latestUserIndex: 0, awaitingAnswer: false, hasOngoingActivity: false });
+  });
+
+  it('uses the latest steering message and only counts activity from the latest turn', () => {
+    const steering = { outcome: 'injected', target: { taskId: 'task-1', attemptId: 'a1' } };
+    const timeline = buildTimeline([
+      event(1, 'text', { text: '检查一下', role: 'user' }),
+      event(2, 'text', { text: '已经查了一部分', role: 'assistant' }),
+      event(3, 'tool_call', { id: 't1', name: 'Bash', status: 'running' }),
+      event(4, 'text', { text: '也看看日志', role: 'user', steering })
+    ]);
+    expect(timelineAnswerState(timeline, buildTimelineSections(timeline), true)).toEqual({ latestUserIndex: 3, awaitingAnswer: true, hasOngoingActivity: true });
+    expect(timelineAnswerState(timeline, buildTimelineSections(timeline, [], false), true)).toEqual({ latestUserIndex: 3, awaitingAnswer: true, hasOngoingActivity: false });
+  });
+
+  it('does not show a turn as awaiting an answer when the visible timeline has no user message', () => {
+    const timeline = buildTimeline([event(1, 'tool_call', { id: 't1', name: 'Bash', status: 'running' })]);
+    expect(timelineAnswerState(timeline, buildTimelineSections(timeline), true)).toEqual({ latestUserIndex: -1, awaitingAnswer: false, hasOngoingActivity: false });
   });
 
   it('marks only the newest turn activity as current', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
-import { conclusionPlainText, finalSection, displayCommand, displayWidth, formatTurnSpan, isIndexColumn, isSequenceColumn, liveTurnFacts, nowrapColumns, rhythmBarHeight, rhythmBucketCount, rhythmBuckets, rhythmLiveSpan, shareableEvents, shareNowLine, shareStatus, summaryTurnFacts, turnMomentWidth } from './share-view';
+import { conclusionPlainText, finalSection, displayCommand, displayWidth, formatTurnSpan, isIndexColumn, isSequenceColumn, liveTurnFacts, liveTurnSections, nowrapColumns, rhythmBarHeight, rhythmBucketCount, rhythmBuckets, rhythmLiveSpan, shareableEvents, shareNowLine, shareStatus, summaryTurnFacts, turnMomentWidth } from './share-view';
 import { buildTimeline, buildTimelineSections, type TimelineEvent } from './timeline';
 import type { DockEvent, HistoryTurnSummary, Task } from '../api';
 
@@ -150,6 +150,25 @@ describe('一轮的事实', () => {
     const legacy = summaryTurnFacts(summary, task);
     expect(legacy).toMatchObject({ startedAt: task.createdAt, endedAt: task.updatedAt, toolCount: 75 });
     expect(legacy.spans).toBeUndefined();
+  });
+
+  it('uses the prompt, then activity, then final output for the live turn start time', () => {
+    const events: DockEvent[] = [
+      { id: 'p', sequence: 1, type: 'text', timestamp: local(14, 0), data: { role: 'user', text: '问' } },
+      { id: 'c', sequence: 2, type: 'tool_call', timestamp: local(14, 1), data: { id: 'tool', status: 'completed' } },
+      { id: 's', sequence: 3, type: 'text', timestamp: local(14, 2), data: { role: 'user', text: '插话', steering: { target: { taskId: 't' } } } },
+      { id: 'f', sequence: 4, type: 'text', timestamp: local(14, 3), data: { text: '答' } }
+    ];
+    for (const [input, startedAt] of [
+      [events, local(14, 0)],
+      [events.slice(1), local(14, 2)],
+      [events.slice(2), local(14, 3)],
+      [[], undefined]
+    ] satisfies [DockEvent[], string | undefined][]) {
+      const sections = buildTimelineSections(buildTimeline(input), [], false);
+      expect(liveTurnSections(sections).startedAt).toBe(startedAt);
+      expect(liveTurnFacts(sections, false).startedAt).toBe(startedAt);
+    }
   });
 
   it('实时轮次用已加载的工具事件计算节律，执行中的调用没有终点，最近一次调用做字幕', () => {

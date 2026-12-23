@@ -73,10 +73,16 @@ export function recordSections(sections: TimelineSection[]) {
   return sections.filter(section => section !== final && !isPrompt(section) && !(section.kind === 'event' && isBackgroundFollowup(section.event)));
 }
 
-export function liveTurnFacts(sections: TimelineSection[], running: boolean): TurnFacts {
+export function liveTurnSections(sections: TimelineSection[]) {
   const prompt = sections.find(isPrompt);
-  const final = finalSection(sections);
   const activity = sections.find((section): section is Extract<TimelineSection, { kind: 'activity' }> => section.kind === 'activity');
+  const final = finalSection(sections);
+  const startedAt = (prompt?.kind === 'event' ? prompt.event.timestamp : undefined) ?? activity?.startedAt ?? final?.event.timestamp;
+  return { prompt, activity, final, startedAt };
+}
+
+export function liveTurnFacts(sections: TimelineSection[], running: boolean): TurnFacts {
+  const { prompt, activity, final, startedAt } = liveTurnSections(sections);
   const questionStatus = sections.find(section => section.deferredQuestionStatus)?.deferredQuestionStatus;
   const tools = activity?.groups.flatMap(group => group.events.filter(isTool)) ?? [];
   const spans = tools.flatMap((tool): ToolSpan[] => {
@@ -90,7 +96,7 @@ export function liveTurnFacts(sections: TimelineSection[], running: boolean): Tu
     prompt: prompt?.kind === 'event' ? prompt.event.data.text : undefined,
     output: final?.event.data,
     status: running ? 'running' : questionStatus ?? activity?.taskStatus ?? (final ? 'completed' : 'incomplete'),
-    startedAt: (prompt?.kind === 'event' ? prompt.event.timestamp : undefined) ?? activity?.startedAt ?? final?.event.timestamp,
+    startedAt,
     endedAt: running ? undefined : activity?.completedAt ?? final?.event.timestamp,
     toolCount: tools.length,
     spans,
