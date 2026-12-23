@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
@@ -154,6 +154,24 @@ it('joins a second machine, runs a task there, survives a lost connection and en
   await wait(async () => expect(await dispatch('dispatch-running')).toMatchObject({ taskStatus: 'completed' }));
   await wait(async () => expect(await dispatch('dispatch-later')).toMatchObject({ state: 'accepted', taskStatus: 'completed' }));
   expect(remote.prompts()).toHaveLength(3);
+
+  // 所选子目录还没提交：Web 直接创建和派活都被拒绝，不留会话，同一仓库的普通任务照常执行。
+  const repository = join(remote.code, 'repository'), scratch = join(repository, 'scratch');
+  mkdirSync(scratch, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', ['-C', repository, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args]);
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'baseline');
+  const sessions = `/api/instances/${id}/sessions`;
+  const before = (await remote.api('GET', '/api/sessions')).json.length;
+  const rejected = await main.api('POST', sessions, { agentId: 'remote-agent', cwd: scratch, workspaceMode: 'worktree', fallbackToShared: true });
+  expect(rejected).toMatchObject({ status: 422, json: { error: { message: expect.stringContaining('还没有提交到 Git') } } });
+  const uncommitted = await main.run(['node', 'dispatch', id, '--agent', 'remote-agent', '--cwd', scratch, '--workspace', 'worktree', '--prompt', 'edit files', '--key', 'dispatch-uncommitted', ...main.target]);
+  expect(uncommitted.json.dispatch).toMatchObject({ state: 'failed', error: expect.stringContaining('还没有提交到 Git') });
+  expect((await remote.api('GET', '/api/sessions')).json).toHaveLength(before);
+  const ordinary = (await main.api('POST', sessions, { agentId: 'remote-agent', cwd: repository, workspaceMode: 'shared' })).json;
+  expect((await main.api('POST', `${sessions}/${ordinary.id}/send`, { prompt: 'ordinary work', mode: 'queue', idempotencyKey: 'ordinary-work' })).status).toBe(202);
+  await wait(async () => expect((await main.api('GET', `${sessions}/${ordinary.id}/tasks`)).json).toMatchObject([{ status: 'completed' }]));
+  expect(remote.prompts()).toHaveLength(4);
 
   // 吊销：立即断开，凭据不能再用
   expect((await main.run(['node', 'revoke', id, ...main.target])).json).toMatchObject({ ok: true, removed: true });

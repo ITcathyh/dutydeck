@@ -4,7 +4,7 @@ import { RuntimeError, errorMessage, makeId, now, sessionConfigOf, workspaceMode
 import { commandExists } from '@dutydeck/shared/execution';
 import { eventJson } from '../ledger.js';
 import { owner, RevokedOperation, type Owner, type RuntimeSessionMutations } from '../ownership.js';
-import { isNonGitWorkspace, type WorkspaceManager } from '../workspace.js';
+import { isNonGitWorkspace, isUncommittedDirectory, type WorkspaceManager } from '../workspace.js';
 import type { DriverRegistry } from './driver-registry.js';
 import type { DriverSupervisor } from './driver-supervisor.js';
 import type { RuntimeHost } from './host-ports.js';
@@ -257,6 +257,10 @@ export class SessionStarter {
     const requestedMode = input.workspaceMode ?? 'shared';
     const workspaceMode = !owned && requestedMode === 'worktree' && input.fallbackToShared === true && await isNonGitWorkspace(sourceCwd)
       ? 'shared' : requestedMode;
+    // A failed preparation keeps its record and blocks every session in the repository.
+    if (!owned && workspaceMode === 'worktree' && await isUncommittedDirectory(sourceCwd)) {
+      throw new RuntimeError('WORKSPACE_PREPARATION_FAILED', `任务没有创建：「${sourceCwd}」还没有提交到 Git，独立工作目录（worktree）里不会有它。请先提交这个目录，或选择直接使用所选目录。`, 422);
+    }
     const terminalBackend = capabilities.persistentTerminal ? await this.deps.options.launch.terminalBackend?.() ?? 'tmux' : undefined;
     const session: Session = { terminalBackend, id: owned?.id ?? makeId('ses'), agentId: agent.id, state: 'created', cwd: sourceCwd, workspaceMode, model: initialConfigured.model, codexProfile: initialConfigured.codexProfile, reasoningEffort: initialConfigured.reasoningEffort, permissionMode: initialConfigured.permissionMode, source: input.source, sourceId: input.sourceId, protocol: capability.protocol, runId: makeId('run'), createdAt: now(), updatedAt: now(), systemPrompt: agent.systemPrompt };
     return this.deps.scoped(session.id, async () => {

@@ -210,6 +210,35 @@ describe('managed Session workspaces', () => {
     }
   });
 
+  it.each([true, undefined])('refuses a subdirectory missing from the starting commit without blocking its repository (fallback: %s)', async fallbackToShared => {
+    const sent: string[] = [];
+    const { runtime } = open(':memory:', { workspaceRoot: temporary('dutydeck-workspaces-') }, sent);
+    await runtime.initialize([agent]);
+    const source = repository(true), scratch = join(source, 'scratch');
+    mkdirSync(scratch);
+    writeFileSync(join(scratch, 'draft.txt'), 'not committed\n');
+    const input = { agentId: agent.id, workspaceMode: 'worktree', ...(fallbackToShared ? { fallbackToShared } : {}) } as const;
+
+    await expect(runtime.start({ ...input, cwd: scratch })).rejects.toMatchObject({ code: 'WORKSPACE_PREPARATION_FAILED', statusCode: 422, message: expect.stringContaining('还没有提交到 Git') });
+    expect(await runtime.listSessions()).toEqual([]);
+
+    const root = await runtime.start({ agentId: agent.id, cwd: source });
+    expect(await runtime.send(root.id, 'work in the same repository')).toMatchObject({ status: 'completed' });
+    const nested = await runtime.start({ ...input, cwd: join(source, 'nested') });
+    expect(nested).toMatchObject({ workspaceMode: 'worktree', state: 'idle' });
+    expect(sent).toEqual(['work in the same repository']);
+  });
+
+  it('still opens a worktree in a submodule directory that has not been checked out', async () => {
+    const { runtime } = open(':memory:', { workspaceRoot: temporary('dutydeck-workspaces-') });
+    await runtime.initialize([agent]);
+    const source = repository(), library = join(source, 'library');
+    git(source, 'update-index', '--add', '--cacheinfo', `160000,${git(source, 'rev-parse', 'HEAD')},library`);
+    git(source, 'commit', '-qm', 'add submodule entry');
+    mkdirSync(library);
+    expect(await runtime.start({ agentId: agent.id, cwd: library, workspaceMode: 'worktree' })).toMatchObject({ workspaceMode: 'worktree', workspaceSourceCwd: library, state: 'idle' });
+  });
+
   it('rejects reopen when a persisted worktree branch identity changed and retains the worktree', async () => {
     const source = repository();
     const database = join(temporary('dutydeck-db-'), 'runtime.db');
