@@ -193,4 +193,6 @@ export interface LarkMemoryStoreOptions {
   now?: () => Date;
   newId?: () => string;
   onChange?: (scope: LarkMemoryScope) => unknown;
+  /** 群的内外部记录过期时向飞书重新核实一次，最多等几秒；没过期时马上返回。不给就只看本地记录。 */
+  refreshGroup?: (appId: string, chatId: string) => Promise<unknown>;
 }

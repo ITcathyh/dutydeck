@@ -8,6 +8,7 @@ import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
 import { serialByKey, type ConfigRepository, type ChannelMapping } from '@dutydeck/shared';
 import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import { parseCardFields, requestMessageId } from '../coordinator/persisted-card-task.js';
+import { checkedConclusionReferences } from '../conclusions/references.js';
 import { isLarkFinalContentAuditRejected, recordLarkResultAuditRejection, prepareLarkResult, readConfirmedLarkResult, sendLarkResult, sendLarkDeliveryText, type DeliveryTarget } from './result-delivery.js';
 import { LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from '../api/client.js';
 import type { LarkAgentSessionBinding } from '../agent-tools/tools.js';
@@ -319,9 +320,11 @@ export async function completeExplicitFinal(store: ConfigRepository | undefined,
     ...decoration.filter(item => !['group_mention', 'task_report'].includes(String(item.element_id)))];
   const prepared = await prepareLarkResult(service, targetFor(context.scope), { ...input, beforeSend,
     elements, ...(receipt.needs_you_mentions?.length ? { needsYouMentions: receipt.needs_you_mentions } : {}), ...(receipt.card_body ? { cardBody: { ...receipt.card_body, elements } } : {}), idempotencyKey: receipt.provider_uuid }, log, store, beforeSend);
+  const { cardBody } = prepared.input, checked = await checkedConclusionReferences(prepared.input.elements);
+  const card = { ...prepared.input, elements: checked, ...(cardBody ? { cardBody: { ...cardBody, elements: cardBody.elements === prepared.input.elements ? checked : await checkedConclusionReferences(cardBody.elements) } } : {}) };
   // Transient failures retry the same card. A permanently unavailable card gets
   // only a platform-status receipt; the already delivered answer is never copied.
-  try { await service.update({ ...prepared.input, beforeSend, messageId: receipt.message_id! }); }
+  try { await service.update({ ...card, beforeSend, messageId: receipt.message_id! }); }
   catch (error) {
     if (!isLarkMessageUnupdatable(error)) throw error;
     const status = await sendLarkResult(service, targetFor(context.scope), { ...input,
@@ -332,6 +335,6 @@ export async function completeExplicitFinal(store: ConfigRepository | undefined,
     }, log, store, beforeSend);
     return { ...status, attachmentMessageId: receipt.attachment_message_id ?? prepared.attachmentMessageId };
   }
-  return { messageId: receipt.message_id!, elements: prepared.input.elements,
+  return { messageId: receipt.message_id!, elements: card.elements,
     attachmentMessageId: prepared.attachmentMessageId ?? receipt.attachment_message_id };
 }

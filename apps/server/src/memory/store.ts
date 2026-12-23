@@ -7,7 +7,8 @@
  * groupMemoryScope=per-group 时每个群各自一个池（池标识 `group_<chatId>`）；切换范围不迁移也不删除任何池，
  * 切回 shared 继续用原来的 `groups` 池。
  * 已确认是外部群的群不看这个设置，固定用本群自己的池（见 scopeFor）；它以前记进群池的内容留在群池，不删除也不复制。
- * 还没确认内外部的群照常用群池，免得来回换池像是丢了记忆，但只看得到本群记下的条目，确认是内部群后恢复。
+ * 此刻确认不了是内部群的（从没读到过，或上次核实已过期、重新核实又没成）照常用群池，免得来回换池像是丢了记忆，
+ * 但只看得到本群记下的条目，确认是内部群后恢复。
  *
  * 存储是 `configs` KV 里每个池一条 JSON（`lark.memory.<appId>.<pool>`），
  * 用 compareAndSet 做并发写入；删除只打墓碑不物理移除，保留「谁在何时删了什么」的账本，
@@ -19,7 +20,7 @@
  */
 
 import { type LarkGroupMemoryScope, type LarkMemoryScope, isLarkGroupMemoryPool, isLarkGroupChatMemoryPool, larkMemoryScope } from './scope.js';
-import { chatFactsKey, parseChatFacts, readChatFacts } from '../bots/group-facts.js';
+import { chatFactsKey, confirmedInternal, parseChatFacts, readChatFacts } from '../bots/group-facts.js';
 import {
   type ConfigRepository,
   type MemoryJobVersion,
@@ -81,6 +82,7 @@ export class LarkMemoryStore {
   private readonly now: () => Date;
   private readonly newId: () => string;
   private readonly onChange?: (scope: LarkMemoryScope) => unknown;
+  private readonly refreshGroup?: LarkMemoryStoreOptions['refreshGroup'];
   /** 每个群的旧账本迁移只跑一次；key 为 appId + chatId。 */
   private readonly migrations = new Map<string, Promise<void>>();
 
@@ -91,6 +93,7 @@ export class LarkMemoryStore {
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? (() => `mem_${randomBytes(4).toString('hex')}`);
     this.onChange = options.onChange;
+    this.refreshGroup = options.refreshGroup;
   }
 
   /** 本地是否已确认这个群是外部群；还没读到标记时为 false。 */
@@ -100,11 +103,16 @@ export class LarkMemoryStore {
 
   /** 这次访问该用哪个池、能看到哪些条目。外部群标记随时会变，每次访问都现取，不要缓存结果。 */
   async scopeFor(appId: string, chatId: string, chatType: string, groupScope?: LarkGroupMemoryScope): Promise<LarkMemoryScope> {
-    return this.limitUnconfirmed(await this.isolateExternal(larkMemoryScope(appId, chatId, chatType, groupScope)));
+    return this.limitUnconfirmed(larkMemoryScope(appId, chatId, chatType, groupScope));
   }
 
+  /** 群共享池先核实本群：外部群换成本群的池，此刻确认不了是内部群的只看本群条目。 */
   private async limitUnconfirmed(scope: LarkMemoryScope): Promise<LarkMemoryScope> {
-    return isLarkGroupMemoryPool(scope) && (await readChatFacts(this.configs, scope.appId, scope.chatId))?.external !== false ? { ...scope, ownOnly: true } : scope;
+    if (!isLarkGroupMemoryPool(scope)) return scope;
+    await this.refreshGroup?.(scope.appId, scope.chatId).catch(() => undefined);
+    const facts = await readChatFacts(this.configs, scope.appId, scope.chatId);
+    if (facts?.external) return this.isolateExternal(scope);
+    return confirmedInternal(facts, this.now()) ? scope : { ...scope, ownOnly: true };
   }
 
   /** 已确认的外部群不能用群共享池，换成本群自己的池；其余原样返回。 */
@@ -500,7 +508,7 @@ export class LarkMemoryStore {
     const views: LarkMemoryTurnView[] = [];
     for (const record of records) {
       const scope = await this.limitUnconfirmed({ appId: record.appId, chatId: record.chatId, pool: record.pool });
-      if ((await this.isolateExternal(scope)).pool !== scope.pool) continue;
+      if (scope.pool !== record.pool) continue;
       const cacheKey = JSON.stringify(scope);
       const entries = ledgers.get(cacheKey) ?? (await this.listAll(scope)).filter(entry => visibleIn(scope, entry));
       ledgers.set(cacheKey, entries);

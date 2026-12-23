@@ -33,7 +33,7 @@ const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 
 
 export interface LarkConclusionsOptions {
   repos: Pick<RepositoryBundle, 'conclusions'> & { config: ConfigRepository };
-  groups: Pick<LarkGroupManager, 'noteBotAdded'>;
+  groups: Pick<LarkGroupManager, 'noteBotAdded' | 'identityUnavailable'>;
   client(config: StoredLarkConfig): Pick<LarkCardService, 'checkBotInChat' | 'getChatPreflightInfo' | 'listChatMembers'>;
   /** 作用域适用于这个机器人的场景包。 */
   packs?(config: StoredLarkConfig): readonly RegisteredScenarioPack[];
@@ -130,6 +130,8 @@ export class LarkConclusions {
   /** 查到过的来源群此刻还能不能提；link 表示还能不能附原话题链接。不能提或核对不了时返回 undefined。 */
   async recheck(appId: string, viewer: ConclusionViewer, chatId: string): Promise<{ link: boolean } | undefined> {
     if (viewer.group && chatId === viewer.chatId) return { link: true };
+    // 发卡前刚查过这个群、没查成的，再查一次也只是让结果卡多等。
+    if (viewer.group && await this.options.groups.identityUnavailable(appId, viewer.chatId)) return undefined;
     const config = await readLarkConfig(this.options.repos.config, appId, { readOnly: true });
     if (!config) return undefined;
     const [outside, source] = await Promise.all([this.canLookOutside(config, viewer),
@@ -180,7 +182,7 @@ export class LarkConclusions {
   private async members(config: StoredLarkConfig, chatId: string): Promise<Map<string, string>> {
     const found = new Map<string, string>(), tokens = new Set<string>();
     for (let pageToken: string | undefined; ;) {
-      const page = await this.options.client(config).listChatMembers({ chatId, memberTypes: ['user'], pageSize: 100, ...(pageToken ? { pageToken } : {}) });
+      const page = await this.options.client(config).listChatMembers({ chatId, memberTypes: ['user'], pageSize: 100, ...(pageToken ? { pageToken } : {}) }, { sharedCircuit: false });
       for (const item of page.items) if (item.memberType === 'user') found.set(item.openId ?? item.memberId, item.name);
       if (!page.hasMore || !page.pageToken || tokens.has(page.pageToken)) return found;
       pageToken = page.pageToken; tokens.add(pageToken);

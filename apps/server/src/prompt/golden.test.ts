@@ -71,7 +71,7 @@ beforeEach(async () => {
   repos = createRepositories(database, { newDatabaseAuthority: 'ledger_v1' });
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config, richBot]));
   // 已确认的内部群：共享记忆的范围说明只在这时出现。
-  await repos.config.set(chatFactsKey(richBot.appId, 'oc_group'), JSON.stringify({ external: false, observedAt: '2025-01-01T00:00:00.000Z' }));
+  await repos.config.set(chatFactsKey(richBot.appId, 'oc_group'), JSON.stringify({ external: false, observedAt: new Date().toISOString() }));
   await repos.config.set(larkMemoryKey(larkMemoryScope(richBot.appId, 'oc_group', 'group')), JSON.stringify({ v: 1, entries: [{ ...fact, chatId: 'oc_group' }] }));
   vi.spyOn(TurnTokens.prototype, 'finalTurnToken').mockReturnValue('fixture-turn');
   vi.spyOn(HerdrSessions.prototype, 'prompt').mockImplementation(command => command ? 'Herdr (dutydeck)' : 'Herdr (default)');

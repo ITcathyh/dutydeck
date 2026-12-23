@@ -13,7 +13,16 @@ export interface LarkChatFacts {
   /** 从没读到过、最近一次核对也失败；不挡下一次核对，留给体检提示。 */
   unread?: true;
   observedAt: string;
+  /** external 是更早一次读到的（这次没给标记）时，记那一次的时间；缺省就是 observedAt。 */
+  externalAt?: string;
 }
+
+/** 群身份核验结果的有效期；过期后下次用到时重新核验。 */
+export const groupFactTtlMs = 60 * 60_000;
+/** external 这个标记是什么时候从平台读到的。 */
+export const externalReadAt = (facts: LarkChatFacts) => Date.parse(facts.externalAt ?? facts.observedAt);
+/** 有效期内核实过是内部群。给看其他群的内容前用它判断；能不能响应、发不发消息不看有效期，见 groupExternalStatus。 */
+export const confirmedInternal = (facts: LarkChatFacts | undefined, now: Date) => facts?.external === false && !facts.p2p && externalReadAt(facts) > now.getTime() - groupFactTtlMs;
 
 export const allChatFactsPrefix = 'lark.chat-facts.';
 export const chatFactsPrefix = (appId: string) => `${allChatFactsPrefix}${appId}.`;

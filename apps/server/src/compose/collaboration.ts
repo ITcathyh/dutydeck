@@ -19,7 +19,11 @@ export function composeCollaboration({ config, env, options, log, lifecycle, rep
     ? join(tmpdir(), 'dutydeck-memory')
     : join(dirname(resolve(config.databaseUrl)), 'memory');
   const memoryStore: InstanceType<typeof LarkMemoryStore> = new LarkMemoryStore(repos.config, {
-    onChange: scope => memoryProjection.write(scope)
+    onChange: scope => memoryProjection.write(scope),
+    refreshGroup: async (appId, chatId) => {
+      const bot = (await readLarkConfigs(repos.config)).find(entry => entry.appId === appId);
+      if (bot) await groupManager.externalStatus(bot, chatId);
+    }
   });
   const memoryProjection: InstanceType<typeof LarkMemoryProjection> = new LarkMemoryProjection(
     memoryStore,

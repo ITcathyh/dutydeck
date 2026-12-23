@@ -24,7 +24,7 @@ import { externalGroupDenied } from '../groups/external-withhold.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService } from '../api/client.js';
 import { updateGroupOptions } from '../groups/management.js';
 import { groupFieldLooksUnset } from '../../bots/group-rules.js';
-import { readChatFacts } from '../../bots/group-facts.js';
+import { confirmedInternal, readChatFacts } from '../../bots/group-facts.js';
 import { LarkConclusions } from '../conclusions/service.js';
 import { LarkGroupRuleScenarios } from '../groups/rule-scenarios.js';
 import { MandateCards } from './mandate-cards.js';
@@ -92,9 +92,9 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     },
     snapshot: async (scope, limit) => {
       const snapshot = await stored.collaboration.snapshot(scope, limit);
-      // 上下文里存的群记忆是上次判定时读的，可能是各群共用的那份；没确认是内部群时换成现在能读的。
+      // 上下文里存的群记忆是上次判定时读的，可能是各群共用的那份；不在有效期内确认是内部群时换成现在能读的。
       const index = snapshot.observations.findIndex(item => item.source === 'lark.memory');
-      if (index >= 0 && (await readChatFacts(stored.config, scope.appId, scope.chatId))?.external !== false) {
+      if (index >= 0 && !confirmedInternal(await readChatFacts(stored.config, scope.appId, scope.chatId), new Date())) {
         const text = await options.readMemory?.(scope).catch(() => '');
         snapshot.observations.splice(index, 1, ...(text ? [{ ...snapshot.observations[index]!, text: text.slice(0, 16000) }] : []));
       }

@@ -55,7 +55,7 @@ async function harness() {
     allowedUsers: [], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'dangerous', riskControlMode: 'off' };
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
   // 已确认是内部群：没确认时只看得到本群的条目，见「还没确认内外部的群」。
-  for (const appId of ['cli_memory', 'cli_bot_a', 'cli_bot_b']) for (const chatId of ['oc_group', 'oc_group_b', 'oc_other_group']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
+  for (const appId of ['cli_memory', 'cli_bot_a', 'cli_bot_b']) for (const chatId of ['oc_group', 'oc_group_b', 'oc_other_group']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: new Date().toISOString() }));
   let nextCard = 0;
   const cards: Array<Record<string, unknown>> = [];
   const createCard = async (input: Record<string, unknown>) => { cards.push(input); return { messageId: `om_card_${++nextCard}` }; };
@@ -489,5 +489,48 @@ describe('Lark chat memory through the coordinator', () => {
     await h.waitPrompts(3);
     expect(h.prompts[2].split('排查问题时先给一句话结论。')).toHaveLength(2);
     expect(h.prompts[2]).toContain('- [来自 bdev-flash · 提取] 排查问题时先给一句话结论。');
+  });
+});
+
+describe('本群身份过期后读共享记忆', () => {
+  const stale = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const open = async (refreshed?: Record<string, unknown>) => {
+    const repos = createRepositories(':memory:');
+    cleanups.push(async () => { repos.close(); });
+    const facts = (value: Record<string, unknown>) => repos.config.set(chatFactsKey('cli_memory', 'oc_group'), JSON.stringify(value));
+    await facts({ external: false, observedAt: stale });
+    const refreshGroup = vi.fn(async () => { if (!refreshed) throw new Error('读不到群信息'); await facts({ observedAt: new Date().toISOString(), ...refreshed }); });
+    const store = new LarkMemoryStore(repos.config, { refreshGroup });
+    const pool = larkMemoryScope('cli_memory', 'oc_group', 'group');
+    await store.add(pool, { content: '本群的约定', source: 'user', chatId: 'oc_group' });
+    const other = await store.add(pool, { content: '别的群的约定', source: 'user', chatId: 'oc_other_group' });
+    await store.recordTurn(pool, { sessionId: 'ses_1', taskId: 'task_1', injected: [other.id] });
+    const scope = () => store.scopeFor('cli_memory', 'oc_group', 'group');
+    return { store, other, scope, refreshGroup, seen: async () => (await store.list(await scope())).map(entry => entry.content) };
+  };
+
+  it('重新核实不了：只看得到、删得掉本群的，旧卡片上也不再列别的群的；池不变', async () => {
+    const h = await open();
+    expect(await h.seen()).toEqual(['本群的约定']);
+    expect(await h.store.remove(await h.scope(), h.other.id)).toBeUndefined();
+    expect((await h.store.turns('ses_1'))[0]!.injected).toEqual([]);
+    expect(await h.scope()).toMatchObject({ pool: 'groups', ownOnly: true });
+    expect((await h.store.listAll(await h.scope())).filter(entry => !entry.deletedAt)).toHaveLength(2);
+  });
+
+  it('核实仍是内部群：先核实再读，照常完整可见', async () => {
+    const h = await open({ external: false });
+    expect(await h.seen()).toEqual(['本群的约定', '别的群的约定']);
+    expect(h.refreshGroup).toHaveBeenCalledWith('cli_memory', 'oc_group');
+    expect((await h.store.turns('ses_1'))[0]!.injected.map(entry => entry.content)).toEqual(['别的群的约定']);
+    expect(await h.store.remove(await h.scope(), h.other.id)).toMatchObject({ id: h.other.id });
+  });
+
+  it('核实时平台没给外部标记，不算核实过；核实出是外部群就换成本群自己的池', async () => {
+    expect(await (await open({ external: false, externalAt: stale })).seen()).toEqual(['本群的约定']);
+    const external = await open({ external: true });
+    expect(await external.scope()).toMatchObject({ pool: 'group_oc_group' });
+    expect(await external.seen()).toEqual([]);
+    expect(await external.store.turns('ses_1')).toEqual([]);
   });
 });

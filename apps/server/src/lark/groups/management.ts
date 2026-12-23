@@ -15,7 +15,7 @@ import {
   type GroupPolicyTransactionContext, type PolicyDecision, type PresentationSettings, type RepositoryBundle, type RemoteChatFact, type RemoteIdentityFact, type RoleAssignment, type SecretRefMetadata, type Session, type ToolRiskPolicy
 } from '@dutydeck/shared';
 import { botPolicyFields, ownerKey, principalId, refreshBotProjection, type LiveOwner } from '../../bots/projection.js';
-import { chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, foreignUserKey, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
+import { externalReadAt, groupFactTtlMs, chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, foreignUserKey, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
 import { applyGroupRule, colleagueInputStatus, conclusionSharing, matchGroupRule } from '../../bots/group-rules.js';
 import { defaultLarkTraceLimit, larkExecutionConfirmed, readLarkConfig, readLarkConfigs, readTransactionBot, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService, type LarkChat } from '../api/client.js';
@@ -29,14 +29,14 @@ export type { ManagedGroupBot, ManagedGroup } from '@dutydeck/shared';
 interface RunContext { activeOpenId?: string; appId: string; chatId: string; bindingId: string; principalId: string; openId: string; sourceId: string; revision: number; agentId: string; cwd: string; model?: string; reasoningEffort?: string }
 const runKey = (sessionId: string) => `lark.run-context.${sessionId}`;
 const fingerprint = (config: StoredLarkConfig) => hash(`${config.brand ?? 'feishu'}\0${config.appId}\0${config.appSecret}`);
-/** 群身份核验结果的有效期；过期后下次用到时重新核验。 */
-const groupFactTtlMs = 60 * 60_000;
 const groupSyncBatch = 200;
 /** 读到的群信息；undefined 表示机器人已不在群里。 */
 type ObservedChat = Pick<LarkChat, 'chatMode' | 'external'> & { name?: string } | undefined;
+/** 一次读取：读到的内容和开始读的时间，两样始终放在一起，不能拿一次读取的时间配另一次的内容。 */
+interface ChatRead { chat: ObservedChat; at: Date }
 /** 同时逐个核验的群数上限。再多就合并成一次全量列表，免得挤占应用的调用频率、让消息等到超时。 */
 const singleChatChecks = 4;
-/** 核对群名和外部标记最多让消息等这么久；没等到就用已知的，核对在后台继续。 */
+/** 核对群名和外部标记最多让消息等这么久；没等到就用已知的，核对在后台继续，它结束之前不再为它等第二次。 */
 const chatFactsWaitMs = 5_000;
 /** 核对失败后这段时间内不再试，免得没权限的应用每条消息都多一次失败的查询。 */
 const chatFactsRetryMs = 5 * 60_000;
@@ -78,10 +78,10 @@ export class LarkGroupManager {
    * 单群核验和全量列表的读取会重叠，谁更新无法从时间判断，靠下面两项发现：
    * 全量列表读取期间单独核验过的群及结论；全量列表落库的次数，单群核验前后不一致就说明期间落过库。
    */
-  private readonly checkedWhileListing = new Map<string, Map<string, ObservedChat>>();
+  private readonly checkedWhileListing = new Map<string, Map<string, ChatRead>>();
   private readonly listings = new Map<string, number>();
   private readonly preparingParticipation = new Map<string, Promise<void>>();
-  private readonly readingFacts = new Map<string, Promise<void>>();
+  private readonly readingFacts = new Map<string, { waited: Promise<void>; overdue?: true }>();
   private readonly factFailures = new Map<string, number>();
   /** 机器人管理员名单的查看与增删。 */
   readonly admins: BotAdmins;
@@ -182,20 +182,28 @@ export class LarkGroupManager {
     const { appId } = config;
     const key = chatFactsKey(appId, chatId);
     const known = await readChatFacts(this.repos.config, appId, chatId);
-    const current = (facts: LarkChatFacts | undefined) => facts?.p2p || facts && !facts.unread && Date.parse(facts.observedAt) > this.now().getTime() - groupFactTtlMs;
-    if (readOnly || current(known) || !chatId.startsWith('oc_') || (this.factFailures.get(key) ?? -Infinity) > this.now().getTime() - chatFactsRetryMs) return known;
-    let pending = this.readingFacts.get(key);
-    if (!pending) {
-      pending = this.readChatFactsOnce(config, chatId).then(async () => {
-        if (!current(await readChatFacts(this.repos.config, appId, chatId))) this.factFailures.set(key, this.now().getTime());
+    if (readOnly || this.currentFacts(known) || !chatId.startsWith('oc_') || this.factsBackingOff(key)) return known;
+    let reading = this.readingFacts.get(key);
+    if (!reading) {
+      const pending = this.readChatFactsOnce(config, chatId).then(async () => {
+        if (!this.currentFacts(await readChatFacts(this.repos.config, appId, chatId))) this.factFailures.set(key, this.now().getTime());
       }).catch(async () => {
         this.factFailures.set(key, this.now().getTime());
         if (!known) await this.repos.config.compareAndSet?.(key, undefined, JSON.stringify({ unread: true, observedAt: this.now().toISOString() } satisfies LarkChatFacts));
       }).finally(() => this.readingFacts.delete(key));
-      this.readingFacts.set(key, pending);
+      const started: { waited: Promise<void>; overdue?: true } = { waited: withTimeout(pending, chatFactsWaitMs).catch(() => { started.overdue = true; }) };
+      this.readingFacts.set(key, reading = started);
     }
-    await withTimeout(pending, waitMs, () => new Error('chat facts timeout')).catch(() => undefined);
+    // 所有等待者共用这一次等待：等超时之后，查询真正结束之前，后面的检查马上拿到本地已有的状态。
+    await (waitMs < chatFactsWaitMs ? withTimeout(reading.waited, waitMs).catch(() => undefined) : reading.waited);
     return readChatFacts(this.repos.config, appId, chatId);
+  }
+  private currentFacts(facts: LarkChatFacts | undefined) { return facts?.p2p || facts && !facts.unread && Date.parse(facts.observedAt) > this.now().getTime() - groupFactTtlMs; }
+  private factsBackingOff(key: string) { return (this.factFailures.get(key) ?? -Infinity) > this.now().getTime() - chatFactsRetryMs; }
+  /** 这个群的身份刚查过、没查成：等超时了还没返回，或者失败后还在退避。这期间不值得为它另等一次。 */
+  async identityUnavailable(appId: string, chatId: string): Promise<boolean> {
+    const key = chatFactsKey(appId, chatId);
+    return Boolean(this.readingFacts.get(key)?.overdue) || this.factsBackingOff(key) && !this.currentFacts(await readChatFacts(this.repos.config, appId, chatId));
   }
   private async readChatFactsOnce(config: StoredLarkConfig, chatId: string) {
     const owner = await this.owner(config.appId);
@@ -205,14 +213,16 @@ export class LarkGroupManager {
   }
   /**
    * 把一次观测并进已有记录。at 是开始读平台的时间：读取期间可能已经有更新的结论（例如有别的租户的人发言），
-   * 已有记录更新时以它为准，这次只补它没有的。平台没给外部标记时保留上次的，不把已知的外部群改回未知。
+   * 已有记录更新时以它为准，这次只补它没有的。平台没给外部标记时保留上次的，不把已知的外部群改回未知，也不把它的读取时间改新。
    */
   private observedFacts(chat: NonNullable<ObservedChat>, before: LarkChatFacts | undefined, at: Date): LarkChatFacts {
     if (chat.chatMode === 'p2p') return { p2p: true, observedAt: at.toISOString() };
     const newer = before && !before.unread && Date.parse(before.observedAt) > at.getTime();
     if (newer && before.p2p) return before;
-    const name = newer ? before.name ?? chat.name : chat.name ?? before?.name, external = newer ? before.external ?? chat.external : chat.external ?? before?.external;
-    return { ...(name ? { name } : {}), ...(external === undefined ? {} : { external }), observedAt: newer ? before.observedAt : at.toISOString() };
+    const name = newer ? before.name ?? chat.name : chat.name ?? before?.name, observedAt = newer ? before.observedAt : at.toISOString();
+    const kept = before?.external !== undefined && (chat.external === undefined || externalReadAt(before) > at.getTime());
+    const external = kept ? before.external : chat.external, externalAt = kept ? before.externalAt ?? before.observedAt : at.toISOString();
+    return { ...(name ? { name } : {}), ...(external === undefined ? {} : { external, ...(externalAt === observedAt ? {} : { externalAt }) }), observedAt };
   }
   private async recordFacts(appId: string, chatId: string, chat: NonNullable<ObservedChat>, at: Date): Promise<LarkChatFacts> {
     const key = chatFactsKey(appId, chatId);
@@ -430,7 +440,7 @@ export class LarkGroupManager {
   private async syncFacts(appId: string) {
     const existing = this.synchronizing.get(appId);
     if (existing) return existing;
-    const checked = new Map<string, ObservedChat>();
+    const checked = new Map<string, ChatRead>();
     this.checkedWhileListing.set(appId, checked);
     const pending = this.syncOnce(appId, checked);
     this.synchronizing.set(appId, pending);
@@ -474,14 +484,16 @@ export class LarkGroupManager {
       checkedAt: now.toISOString(), expiresAt: new Date(now.getTime() + groupFactTtlMs).toISOString() });
   }
 
-  /** 已不在群里时只更新已有记录，从没见过的群不建记录。readAt 是开始读这个群的时间。 */
-  private saveChat(tx: GroupPolicyTransactionContext, appId: string, identity: RemoteIdentityFact, chatId: string, chat: ObservedChat, now: Date, readAt: Date) {
+  /** 已不在群里时只更新已有记录，从没见过的群不建记录。reads 是对这个群的几次读取，结论一致；各按自己的时间并进记录，其余以最新一次为准。 */
+  private saveChat(tx: GroupPolicyTransactionContext, appId: string, identity: RemoteIdentityFact, chatId: string, reads: ChatRead[], now: Date) {
+    reads = [...reads].sort((a, b) => a.at.getTime() - b.at.getTime());
+    const chat = reads.at(-1)?.chat;
     const before = tx.remoteChatFacts.getByNaturalKey(identity.channelBotId, chatId);
     if (!chat && before?.membershipState !== 'member') return;
     const at = now.toISOString();
     if (chat) {
       const key = chatFactsKey(appId, chatId);
-      tx.config.set(key, JSON.stringify(this.observedFacts(chat, parseChatFacts(tx.config.get(key)), readAt)));
+      tx.config.set(key, JSON.stringify(reads.reduce((facts, read) => this.observedFacts(read.chat!, facts, read.at), parseChatFacts(tx.config.get(key)))));
     }
     const fact = tx.remoteChatFacts.upsert({ id: before?.id ?? `live_chat_${hash(`${appId}\0${chatId}`)}`, expectedRevision: before?.revision ?? 0, channelBotId: identity.channelBotId, externalChatId: chatId,
       membershipState: chat ? 'member' : 'not_member', chatType: chat ? chat.chatMode === 'topic' ? 'topic_group' : 'group' : before!.chatType,
@@ -527,8 +539,9 @@ export class LarkGroupManager {
     };
     const listings = this.listings.get(appId);
     let overlapped = false;
-    const readAt = this.now();
+    const at = this.now();
     const [remote, chat] = await Promise.all([known ? undefined : this.readIdentity(client, appId), readChat()]);
+    const read: ChatRead = { chat, at };
     await this.commitFacts(config, (tx, secret) => {
       overlapped = this.listings.get(appId) !== listings;
       if (overlapped) return;
@@ -541,18 +554,18 @@ export class LarkGroupManager {
         this.syncedAt.delete(appId);
       }
       if (!identity) throw new RuntimeError('LARK_IDENTITY_UNVERIFIED', '群身份在核验期间过期，请重试。', 409);
-      this.checkedWhileListing.get(appId)?.set(chatId, chat);
-      this.saveChat(tx, appId, identity, chatId, chat, now, readAt);
+      this.checkedWhileListing.get(appId)?.set(chatId, read);
+      this.saveChat(tx, appId, identity, chatId, [read], now);
     });
     if (overlapped) return this.refreshChatOnce(appId, chatId);
-    this.syncInBackground(appId, chatId, chat);
+    this.syncInBackground(appId, chatId, read);
   }
-  private syncInBackground(appId: string, chatId: string, chat: ObservedChat) {
+  private syncInBackground(appId: string, chatId: string, read: ChatRead) {
     if (this.now().getTime() - (this.syncedAt.get(appId) ?? -Infinity) < groupFactTtlMs) return;
     const sync = () => {
       const pending = this.syncFacts(appId);
       // 刚核验完的这个群也要参与比对：列表不一定带群状态，不能把已解散的群又认成正常。
-      this.checkedWhileListing.get(appId)?.set(chatId, chat);
+      this.checkedWhileListing.get(appId)?.set(chatId, read);
       return pending;
     };
     // 读列表期间换了凭据，那份列表作废，用新凭据再读一次。
@@ -560,20 +573,20 @@ export class LarkGroupManager {
       .catch((error: unknown) => this.options.onBackgroundSyncError?.(error, appId));
   }
 
-  private async syncOnce(appId: string, checked: ReadonlyMap<string, ObservedChat>) {
+  private async syncOnce(appId: string, checked: ReadonlyMap<string, ChatRead>) {
     const startedAt = this.now().getTime();
     const config = await this.config(appId);
     const owner = await this.ensureOwner(config);
     const client = this.client(config);
     const remote = await this.readIdentity(client, appId);
-    const chats = new Map<string, LarkChat>(), readAt = new Map<string, Date>();
+    const chats = new Map<string, ChatRead>();
     let pageToken: string | undefined;
     const seen = new Set<string>();
     do {
       if (seen.size >= 100) throw new RuntimeError('LARK_PAGINATION_LIMIT', '群列表分页过多，无法安全完成群同步。', 502);
       const at = this.now();
       const page = await client.listChats(pageToken, 'ByCreateTimeAsc');
-      for (const chat of page.items) { chats.set(chat.chatId, chat); readAt.set(chat.chatId, at); }
+      for (const chat of page.items) chats.set(chat.chatId, { chat, at });
       if (!page.hasMore) break;
       if (!page.pageToken || seen.has(page.pageToken)) throw new RuntimeError('LARK_PAGINATION_INCOMPLETE', '群列表分页不完整，请重新同步。', 502);
       pageToken = page.pageToken; seen.add(pageToken);
@@ -596,9 +609,8 @@ export class LarkGroupManager {
           this.listings.set(appId, (this.listings.get(appId) ?? 0) + 1);
         }
         for (const chatId of batch) {
-          const listed = chats.get(chatId);
-          const chat = checked.has(chatId) ? checked.get(chatId) : listed;
-          if (Boolean(chat) === Boolean(listed)) { this.saveChat(tx, appId, identity, chatId, chat, now, readAt.get(chatId) ?? now); continue; }
+          const listed = chats.get(chatId), single = checked.get(chatId);
+          if (!single || Boolean(single.chat) === Boolean(listed)) { this.saveChat(tx, appId, identity, chatId, [...listed ? [listed] : [], ...single ? [single] : []], now); continue; }
           // 和期间单独核验的结论相反：两边都不采信，作废已有记录，下次用到时重新核验。
           const fact = tx.remoteChatFacts.getByNaturalKey(owner.channelBotId, chatId);
           if (fact && !fact.invalidatedAt) tx.remoteChatFacts.invalidate(fact.id, { expectedRevision: fact.revision, invalidatedAt: now.toISOString(), errorCode: 'REMOTE_CHAT_DISPUTED' });
@@ -798,7 +810,7 @@ export class LarkGroupManager {
     let detail = await this.detail(config, owner, chatId);
     if (detail.binding && detail.validity !== 'valid' && detail.binding.state === 'staged') {
       try { await this.refreshChat(config.appId, chatId); detail = await this.detail(config, (await this.owner(config.appId))!, chatId); }
-      catch (error) { if (propagateRefreshErrors) throw error; return { ...detail, applied: false, error: '无法重新验证群身份，请检查连接并同步群聊。' }; }
+      catch (error) { this.factFailures.set(chatFactsKey(config.appId, chatId), this.now().getTime()); if (propagateRefreshErrors) throw error; return { ...detail, applied: false, error: '无法重新验证群身份，请检查连接并同步群聊。' }; }
     }
     return detail;
   }

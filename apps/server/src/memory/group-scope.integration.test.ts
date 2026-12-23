@@ -53,7 +53,7 @@ async function harness() {
     allowedUsers: [], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'dangerous', riskControlMode: 'off' };
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
   // 已确认是内部群：没确认时只看得到本群的条目，见「还没确认内外部的群」。
-  for (const appId of ['cli_memory']) for (const chatId of ['oc_a', 'oc_b']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
+  for (const appId of ['cli_memory']) for (const chatId of ['oc_a', 'oc_b']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: new Date().toISOString() }));
   let nextCard = 0;
   const cards: Array<Record<string, unknown>> = [];
   const createCard = async (input: Record<string, unknown>) => { cards.push(input); return { messageId: `om_card_${++nextCard}` }; };
@@ -205,7 +205,7 @@ describe('Lark group memory scope through the coordinator', () => {
   });
 
   const markExternal = (h: Awaited<ReturnType<typeof harness>>, chatId: string, external = true) =>
-    h.repos.config.set(chatFactsKey('cli_memory', chatId), JSON.stringify({ external, observedAt: '2026-01-01T00:00:00.000Z' }));
+    h.repos.config.set(chatFactsKey('cli_memory', chatId), JSON.stringify({ external, observedAt: new Date().toISOString() }));
   const contents = async (h: Awaited<ReturnType<typeof harness>>, groupScope?: 'per-group', chatId = 'oc_a') =>
     (await h.memoryStore.list(larkMemoryScope('cli_memory', chatId, 'group', groupScope))).map(entry => entry.content);
 
@@ -266,7 +266,7 @@ describe('Lark group memory scope through the coordinator', () => {
     };
     const empty = await next('om_b_empty', '/memory');
     expect(empty).toContain('本群还没有保存的记忆');
-    expect(empty).toContain('还没确认本群是不是外部群');
+    expect(empty).toContain('现在确认不了本群是不是外部群');
     expect(await next('om_b_forget', `/forget ${foreignId}`)).toContain('/forget 未执行');
     expect(await next('om_b_add', '/remember 本群的发布窗口')).toContain('已保存为群共享记忆');
     const listed = await next('om_b_list', '/memory');
