@@ -23,22 +23,39 @@ export async function recordConclusionReferences(store: ConfigRepository, taskId
 
 export const conclusionCitation = ({ date, group, url }: Pick<Recorded, 'date' | 'group' | 'url'>) => `${date}「${group}」${url ? ` [原话题](${url})` : ''}`;
 
+/** 还没核对的引用行，以及发送前怎么核对它。 */
+const unchecked = new WeakMap<LarkCardElement, () => Promise<LarkCardElement[]>>();
+const referenceLine = (citations: string[]): LarkCardElement[] => {
+  const shown = [...new Set(citations)];
+  return !shown.length ? [] : [{ tag: 'markdown', element_id: 'conclusion_refs', text_size: 'notation',
+    content: `📎 本轮查到的历史结论：${shown.slice(0, shownLimit).join('；')}${shown.length > shownLimit ? ` 等 ${shown.length} 条` : ''}` }];
+};
+
 /**
- * 结果卡上的一行，每次发卡和补发都向 conclusions 重新核对：来源群关了共享、变成外部群或核对不了的整条去掉。
- * 这一轮没用到历史结论时为空，读取失败不影响交付结果。
+ * 结果卡上的一行，这时只按记录占位，不能直接发出去：润色、传附件可能要几分钟，期间来源群会关共享。
+ * 所有结果卡都在 {@link checkedConclusionReferences} 核对过才发。这一轮没用到历史结论时为空，读取失败不影响交付结果。
  */
 export async function conclusionReferenceElements(store: ConfigRepository, conclusions: Pick<LarkConclusions, 'recheck'> | undefined,
   place: { appId: string; chatId: string; group: boolean }, taskId?: string): Promise<LarkCardElement[]> {
-  const recorded = taskId ? parse(await store.get(key(taskId)).catch(() => undefined)) : [];
-  const { appId, ...viewer } = place, sources = new Map<string, ReturnType<LarkConclusions['recheck']>>();
-  const citations = await Promise.all(recorded.map(async ({ chatId, requester, url, ...item }) => {
-    const id = JSON.stringify([chatId, requester]);
-    if (!sources.has(id)) sources.set(id, conclusions?.recheck(appId, { ...viewer, ...(requester ? { requester } : {}) }, chatId).catch(() => undefined) ?? Promise.resolve(undefined));
-    const source = await sources.get(id);
-    return source ? [conclusionCitation({ ...item, ...(source.link && url ? { url } : {}) })] : [];
-  }));
-  const shown = [...new Set(citations.flat())];
-  if (!shown.length) return [];
-  return [{ tag: 'markdown', element_id: 'conclusion_refs', text_size: 'notation',
-    content: `📎 本轮查到的历史结论：${shown.slice(0, shownLimit).join('；')}${shown.length > shownLimit ? ` 等 ${shown.length} 条` : ''}` }];
+  let left = taskId && conclusions ? parse(await store.get(key(taskId)).catch(() => undefined)) : [];
+  const { appId, ...viewer } = place, line = referenceLine(left.map(conclusionCitation));
+  for (const element of line) unchecked.set(element, async () => {
+    const sources = new Map<string, ReturnType<LarkConclusions['recheck']>>();
+    const checked = await Promise.all(left.map(async item => {
+      const { chatId, requester, url, ...rest } = item, id = JSON.stringify([chatId, requester]);
+      if (!sources.has(id)) sources.set(id, conclusions!.recheck(appId, { ...viewer, ...(requester ? { requester } : {}) }, chatId).catch(() => undefined));
+      const source = await sources.get(id);
+      return source ? [{ item, citation: conclusionCitation({ ...rest, ...(source.link && url ? { url } : {}) }) }] : [];
+    }));
+    // 同一次投递改用附件重发时只核对剩下的：去掉过的不再出现，也不为查不到的再等一次。
+    left = checked.flat().map(({ item }) => item);
+    return referenceLine(checked.flat().map(({ citation }) => citation));
+  });
+  return line;
+}
+
+/** 卡片首次实际发出前调用，在上传附件等准备都做完之后：来源群关了共享、变成外部群或核对不了的引用整条去掉。 */
+export async function checkedConclusionReferences<T extends LarkCardElement>(elements: T[]): Promise<T[]> {
+  if (!elements.some(element => unchecked.has(element))) return elements;
+  return (await Promise.all(elements.map(async element => await unchecked.get(element)?.() as T[] | undefined ?? [element]))).flat();
 }

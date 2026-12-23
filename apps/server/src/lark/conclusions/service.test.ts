@@ -9,9 +9,12 @@ import { registerLarkAgentToolRoutes } from '../../agent-host/routes.js';
 import { registerLarkAgentToolTurnGuard } from '../../agent-host/turn-authority.js';
 import { LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../agent-tools/tools.js';
 import { LarkGroupManager } from '../groups/management.js';
+import { externalGroupDenied } from '../groups/external-withhold.js';
+import { completeExplicitFinal, sendExplicitFinal } from '../delivery/explicit-final.js';
+import { sendLarkResult } from '../delivery/result-delivery.js';
 import { sha256Hex } from '../../platform/hash.js';
 import type { RegisteredScenarioPack } from '../../plugins/scenario-registry.js';
-import { conclusionReferenceElements, recordConclusionReferences } from './references.js';
+import { checkedConclusionReferences, conclusionReferenceElements, recordConclusionReferences } from './references.js';
 import { LarkConclusions } from './service.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -32,9 +35,10 @@ async function setup() {
   const saveBots = (groupRules?: LarkGroupRule[], patch: object = {}) => repos.config.set(larkBotsConfigKey, JSON.stringify(bots.map(bot => ({ ...bot, ...(groupRules ? { groupRules } : {}), ...patch }))));
   await saveBots();
   const calls: string[] = [];
+  let hanging = false;
   const client = () => ({
     checkBotInChat: async (chatId: string) => { calls.push(`bot:${chatId}`); return Boolean(chats[chatId]) && chats[chatId]!.bot !== false; },
-    getChatPreflightInfo: async (chatId: string) => { const chat = chats[chatId]!; return { chatMode: 'group', chatStatus: chat.status ?? 'normal', name: chat.name, ...(chat.external === undefined ? {} : { external: chat.external }) }; },
+    getChatPreflightInfo: async (chatId: string) => { if (hanging) return new Promise<never>(() => {}); const chat = chats[chatId]!; return { chatMode: 'group', chatStatus: chat.status ?? 'normal', name: chat.name, ...(chat.external === undefined ? {} : { external: chat.external }) }; },
     listChatMembers: async ({ chatId, pageToken }: { chatId: string; pageToken?: string }) => {
       calls.push(`members:${chatId}`);
       const chat = chats[chatId]!; if (chat.failMembers) throw new Error('没有权限');
@@ -63,7 +67,7 @@ async function setup() {
   const share = (chatId: string, value: 'allow' | 'deny' | 'inherit') => groups.updateOptions('cli_a', chatId, { shareConclusions: value });
   cleanups.push(async () => { await conclusions.close(); repos.close(); });
   await conclude('oc_pay', 'om_pay', '支付超时的原因是下游连接池打满，扩容后恢复。');
-  return { repos, chats, groups, conclusions, conclude, inGroup, inPrivate, share, saveBots, addSession, warnings, calls };
+  return { repos, chats, groups, conclusions, conclude, inGroup, inPrivate, share, saveBots, addSession, warnings, calls, hang: () => { hanging = true; } };
 }
 const names = (items: Array<{ group: string }>) => items.map(item => item.group);
 
@@ -303,7 +307,7 @@ describe('Agent 命令 history recall', () => {
       citation: '2026-12-15「支付值班群」' })]);
     await recall('支付 超时');
     const place = { appId: 'cli_a', chatId: 'oc_new', group: true };
-    const shown = (taskId = 'task_ask') => conclusionReferenceElements(h.repos.config, h.conclusions, place, taskId);
+    const shown = async (taskId = 'task_ask') => checkedConclusionReferences(await conclusionReferenceElements(h.repos.config, h.conclusions, place, taskId));
     expect(await shown()).toEqual([expect.objectContaining({ element_id: 'conclusion_refs', content: '📎 本轮查到的历史结论：2026-12-15「支付值班群」' })]);
     expect(await shown('task_other')).toEqual([]);
     // 发卡和补发都重新核对：关了共享、来源群变成外部群、核对不了的整条去掉。
@@ -321,7 +325,7 @@ describe('Agent 命令 history recall', () => {
     const h = await setup();
     const [found] = await h.inPrivate('ou_alice');
     await recordConclusionReferences(h.repos.config, 'task_ref', [found!], 'ou_alice');
-    const shown = async (place: { chatId: string; group: boolean }) => (await conclusionReferenceElements(h.repos.config, h.conclusions, { appId: 'cli_a', ...place }, 'task_ref')).map(item => String(item.content)).join();
+    const shown = async (place: { chatId: string; group: boolean }) => (await checkedConclusionReferences(await conclusionReferenceElements(h.repos.config, h.conclusions, { appId: 'cli_a', ...place }, 'task_ref'))).map(item => String(item.content)).join();
     const dm = { chatId: 'oc_dm', group: false };
     expect(await shown(dm)).toMatch(/「支付值班群」 \[原话题\]\(https:/);
     expect(await shown({ chatId: 'oc_pay', group: true })).toContain('[原话题](');
@@ -333,6 +337,48 @@ describe('Agent 命令 history recall', () => {
     expect(await shown(dm)).toBe('📎 本轮查到的历史结论：2026-12-15「支付值班群」');
     await h.share('oc_pay', 'deny');
     expect(await shown(dm)).toBe('');
+  });
+
+  it('Agent 已自己发出最终答复时，补上引用行之前同样核对', async () => {
+    const h = await setup();
+    await h.share('oc_pay', 'allow'); await h.share('oc_ops', 'allow');
+    await recordConclusionReferences(h.repos.config, 'task_final', ['oc_pay', 'oc_ops'].map(chatId => ({ chatId, group: h.chats[chatId]!.name, date: '2026-12-15', title: '', summary: '' })));
+    const context = { taskName: '任务', scope: { app_id: 'cli_a', chat_id: 'oc_new', chat_type: 'group' as const, session_id: 'ses_1', runtime_task_id: 'task_final', attempt_id: 'attempt_1', turn: 1, origin_message_id: 'om_ask', reply_message_id: 'om_ask', reply_in_thread: false } };
+    const service = { reply: vi.fn(async () => ({ messageId: 'om_final' })), send: vi.fn(), update: vi.fn(async (_input: { elements: Array<{ content?: string }> }) => ({ messageId: 'om_final' })) };
+    await sendExplicitFinal(h.repos.config, service as any, context, '已处理完');
+    const decoration = await conclusionReferenceElements(h.repos.config, h.conclusions, { appId: 'cli_a', chatId: 'oc_new', group: true }, 'task_final');
+    await h.share('oc_pay', 'deny');
+    const receipt = await completeExplicitFinal(h.repos.config, service as any, context, { state: 'completed' }, decoration);
+    for (const elements of [service.update.mock.calls[0]![0].elements, receipt!.elements]) {
+      expect(JSON.stringify(elements)).toContain('本轮查到的历史结论：2026-12-15「运维群」'); expect(JSON.stringify(elements)).not.toContain('支付值班群');
+    }
+  });
+
+  it('群身份查询一直不返回时，一次投递里总共只等一次：引用行去掉，结果照常发出', async () => {
+    const h = await setup();
+    await h.share('oc_pay', 'allow');
+    await recordConclusionReferences(h.repos.config, 'task_slow', [{ chatId: 'oc_pay', group: '支付值班群', date: '2026-12-15', title: '', summary: '' }]);
+    // 提问的群身份记录过期，之后所有群信息查询都不返回。
+    await h.repos.config.set(chatFactsKey('cli_a', 'oc_new'), JSON.stringify({ name: '新项目群', external: false, observedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }));
+    h.hang();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const began = Date.now(), denied = () => externalGroupDenied({ store: h.repos.config, groups: h.groups }, { appId: 'cli_a', chatId: 'oc_new' });
+      const sent: Array<{ at: number; elements: unknown }> = [];
+      const service = { send: async (input: { elements: unknown }) => { sent.push({ at: Date.now() - began, elements: input.elements }); return { messageId: 'om_result' }; } };
+      const deliver = (async () => {
+        const withheld = await denied();
+        const references = await conclusionReferenceElements(h.repos.config, h.conclusions, { appId: 'cli_a', chatId: 'oc_new', group: true }, 'task_slow');
+        const guard = async () => { if (withheld || await denied()) throw new Error('不该拦下'); };
+        await guard();
+        await sendLarkResult(service as any, { chatId: 'oc_new' }, { state: 'completed', elements: [{ tag: 'markdown', element_id: 'final_output', content: '结果' }, ...references], idempotencyKey: 'result_slow' }, { warn: () => {} }, h.repos.config, guard);
+      })();
+      for (let second = 0; second < 60 && !sent.length; second++) await vi.advanceTimersByTimeAsync(1_000);
+      await deliver;
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.at).toBeLessThanOrEqual(5_000);
+      expect(JSON.stringify(sent[0]!.elements)).toContain('结果'); expect(JSON.stringify(sent[0]!.elements)).not.toContain('支付值班群');
+    } finally { vi.useRealTimers(); }
   });
 
   it('因权限没返回时和真的没有时，回复完全一样', async () => {

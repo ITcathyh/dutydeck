@@ -70,7 +70,7 @@ export interface LarkGateOptions {
   onFailure?: (error: unknown) => void;
   /** Local checks are outside the transport catch: they neither retry nor affect the circuit. */
   beforeAttempt?: () => void | Promise<void>;
-  /** 单条装饰性查询可豁免共享熔断检查与计数；限流、重试和退避保持不变。 */
+  /** 失败了也不影响发消息的查询（人名、群身份等）豁免共享熔断：不计数，也不被挡。限流、重试和退避保持不变。 */
   sharedCircuit?: false;
 }
 

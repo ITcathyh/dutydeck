@@ -24,8 +24,8 @@ export function memoryContributor({ task, config, event, session, materialPrompt
       const peerResults = await withLarkContextReadTimeout(Promise.all(peerBots.map(async peerBot => {
         try {
           // 对端的群共享池里也有它在别的群记下的条目，下面只取本群的。只读：不替对端触发旧账本迁移。
-          // 本机器人已确认是外部群时，对端还没读到标记也不读它的群共享池。
-          const peerList = await memoryStore.peek(await memoryStore.scopeFor(peerBot.appId, chatId, 'group', external ? 'per-group' : peerBot.groupMemoryScope));
+          // 本机器人已确认是外部群时，对端还没读到标记也不读它的群共享池。只取本群的，用不着替对端核实本群是不是内部群。
+          const peerList = await memoryStore.peek(await memoryStore.isolateExternal(larkMemoryScope(peerBot.appId, chatId, 'group', external ? 'per-group' : peerBot.groupMemoryScope)));
           const botName = peerBot.name?.trim() || peerBot.displayName?.trim() || peerBot.appId;
           return { botName, peerList };
         } catch {

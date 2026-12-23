@@ -260,7 +260,7 @@ export class LarkCardService {
   async listChats(pageToken?: string, sortType: LarkChatSortType = 'ByActiveTimeDesc'): Promise<LarkChatsResult> {
     const query = new URLSearchParams({ user_id_type: 'open_id', page_size: '100', sort_type: sortType });
     if (pageToken) query.set('page_token', pageToken);
-    const payload = await this.request(`/open-apis/im/v1/chats?${query}`, { method: 'GET' });
+    const payload = await this.identityProbe(`/open-apis/im/v1/chats?${query}`);
     const items = (Array.isArray(payload.data?.items) ? payload.data.items : []).flatMap((item: any): LarkChat[] => {
       const chatId = String(item.chat_id ?? '').trim();
       if (!chatId.startsWith('oc_')) return [];
@@ -284,7 +284,7 @@ export class LarkCardService {
     return { items, hasMore: payload.data?.has_more === true, ...(nextPageToken ? { pageToken: nextPageToken } : {}) };
   }
 
-  async listChatMembers(input: LarkChatMembersInput): Promise<LarkChatMembersResult> {
+  async listChatMembers(input: LarkChatMembersInput, options: { sharedCircuit?: false } = {}): Promise<LarkChatMembersResult> {
     const chatId = required(input.chatId, 'chatId');
     if (!chatId.startsWith('oc_')) throw new LarkServiceError('INVALID_CHAT_ID', 'chatId must start with oc_', 400);
     const pageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)));
@@ -292,7 +292,7 @@ export class LarkCardService {
     if (memberTypes.some(type => type !== 'user' && type !== 'bot')) throw new LarkServiceError('INVALID_MEMBER_TYPE', 'memberTypes must contain only user or bot', 400);
     const query = new URLSearchParams({ member_id_type: 'open_id', member_types: memberTypes.join(','), page_size: String(pageSize) });
     if (input.pageToken) query.set('page_token', input.pageToken);
-    const payload = await this.request(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/list?${query}`, { method: 'GET' });
+    const payload = await this.request(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/list?${query}`, { method: 'GET', ...options });
     const users = Array.isArray(payload.data?.users) ? payload.data.users.map((item: any) => ({ ...item, member_type: 'user' })) : [];
     const bots = Array.isArray(payload.data?.bots) ? payload.data.bots.map((item: any) => ({ ...item, member_type: 'bot' })) : [];
     const rawItems = users.length || bots.length ? [...users, ...bots] : Array.isArray(payload.data?.items) ? payload.data.items : [];
@@ -822,8 +822,11 @@ export class LarkCardService {
     return required(payload.bot?.open_id, 'bot.open_id');
   }
 
+  /** 核验群身份和机器人自己身份的查询：失败不能触发熔断，把同一个应用的消息发送一起停掉。 */
+  private identityProbe(path: string) { return this.request(path, { method: 'GET', sharedCircuit: false }); }
+
   async getBotInfo(): Promise<LarkBotInfo> {
-    const payload = await this.request('/open-apis/bot/v3/info', { method: 'GET' });
+    const payload = await this.identityProbe('/open-apis/bot/v3/info');
     return {
       appName: required(payload.bot?.app_name, 'bot.app_name'),
       openId: required(payload.bot?.open_id, 'bot.open_id'),
@@ -840,7 +843,7 @@ export class LarkCardService {
    */
   async checkApplicationIdentity(expectedAppId: string): Promise<LarkApplicationIdentityCheck> {
     const appId = required(expectedAppId, 'expectedAppId');
-    const payload = await this.request(`/open-apis/application/v6/applications/${encodeURIComponent(appId)}?lang=en_us`, { method: 'GET' });
+    const payload = await this.identityProbe(`/open-apis/application/v6/applications/${encodeURIComponent(appId)}?lang=en_us`);
     const application = payload.data?.app ?? payload.data?.application ?? payload.data ?? {};
     const reportedAppId = String(application.app_id ?? application.appId ?? '').trim() || undefined;
     const tenantKey = String(application.tenant_key ?? application.tenantKey ?? '').trim() || undefined;
@@ -897,7 +900,7 @@ export class LarkCardService {
   async getChatPreflightInfo(chatIdInput: string): Promise<LarkChatPreflightInfo> {
     const chatId = required(chatIdInput, 'chatId');
     if (!chatId.startsWith('oc_')) throw new LarkServiceError('INVALID_CHAT_ID', 'chatId must start with oc_', 400);
-    const payload = await this.request(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}?user_id_type=open_id`, { method: 'GET' });
+    const payload = await this.identityProbe(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}?user_id_type=open_id`);
     const chat = payload.data ?? {};
     const chatMode = String(chat.chat_mode ?? '').trim() || undefined;
     const chatStatus = String(chat.chat_status ?? '').trim() || undefined;
@@ -910,7 +913,7 @@ export class LarkCardService {
   async checkBotInChat(chatIdInput: string): Promise<boolean> {
     const chatId = required(chatIdInput, 'chatId');
     if (!chatId.startsWith('oc_')) throw new LarkServiceError('INVALID_CHAT_ID', 'chatId must start with oc_', 400);
-    const payload = await this.request(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/is_in_chat`, { method: 'GET' });
+    const payload = await this.identityProbe(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/is_in_chat`);
     if (typeof payload.data?.is_in_chat !== 'boolean') throw new LarkServiceError('INVALID_LARK_RESPONSE', 'Lark membership response did not include is_in_chat', 502);
     return payload.data.is_in_chat;
   }

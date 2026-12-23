@@ -92,7 +92,7 @@ async function harness(options: { now?: () => Date; timeoutMs?: number; agentMod
     allowedUsers: [], allowedEmails: [], allowedBots: [], peerBotsAllowed: false, highRiskAllowedUsers: [], highRiskAllowedEmails: [], highRiskPattern: 'dangerous', riskControlMode: 'off' };
   await repos.config.set(larkBotsConfigKey, JSON.stringify([config]));
   // 已确认是内部群：没确认时只看得到本群的条目，见「还没确认内外部的群」。
-  for (const appId of ['cli_memory']) for (const chatId of ['oc_group', 'oc_group_b']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
+  for (const appId of ['cli_memory']) for (const chatId of ['oc_group', 'oc_group_b']) await repos.config.set(chatFactsKey(appId, chatId), JSON.stringify({ external: false, observedAt: new Date().toISOString() }));
 
   const cards: Array<Record<string, unknown>> = [];
   let nextCard = 0;

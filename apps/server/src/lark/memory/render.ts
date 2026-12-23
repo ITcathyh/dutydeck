@@ -6,7 +6,7 @@ import type { LarkMemoryEntry, LarkMemorySource, LarkMemoryState, LarkMemoryStat
 // ---------------------------------------------------------------------------
 
 const maxListedContentChars = 200;
-const ownOnlyNote = '还没确认本群是不是外部群，暂时只显示本群记下的内容。';
+const ownOnlyNote = '现在确认不了本群是不是外部群，暂时只显示本群记下的内容。';
 
 const clip = (text: string, limit: number) => {
   const flat = text.replace(/\s*\n\s*/g, ' ');

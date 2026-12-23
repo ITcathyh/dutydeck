@@ -9,6 +9,7 @@ import { buildLarkCard, larkCardFinalOutputText, larkCardNeedsYou, larkCardShown
 import { LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from '../api/client.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { larkTaskAgentGuid } from '../inbox/task-agent.js';
+import { checkedConclusionReferences } from '../conclusions/references.js';
 import { planTaskOf } from '../../tasks/plan-mode.js';
 import { takeCodePoints } from '../../bots/card/card-elements.js';
 
@@ -509,8 +510,8 @@ async function sendPreparedLarkResult(
   service: LarkCardService, target: DeliveryTarget, prepared: Awaited<ReturnType<typeof prepareLarkResult>>,
   log: DeliveryLog, route: ReturnType<typeof resultRoute>, store?: ConfigRepository, beforeSend?: LarkWriteGuard, options: DeliveryConcurrencyOptions = {}
 ): Promise<{ messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string }> {
-  const { input: resultInput, attachmentMessageId } = prepared;
-  const elements = resultInput.elements;
+  const { attachmentMessageId } = prepared;
+  const elements = await checkedConclusionReferences(prepared.input.elements), resultInput = { ...prepared.input, elements };
   const sent = await delivered(store, `lark.delivery.${resultInput.idempotencyKey}.summary`, () => route(async messageId => {
     if (typeof service.reply !== 'function') throw new Error('Result delivery requires reply support');
     await beforeSend?.();

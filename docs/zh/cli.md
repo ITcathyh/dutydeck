@@ -482,7 +482,7 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `groupToolsAllowSend` | 群工具可以发消息；要先开 `groupToolsEnabled` | `false` |
 | `memoryEnabled` | 会话记忆；`false` 时不注入记忆，相关命令和工具不可用 | `defaultGroupParticipation` 为 `selective` / `eager` 时开启，否则关闭 |
 | `memoryAutoExtract` | 后台自动提取和整理记忆；`false` 时只能用 `/memory consolidate` 手动触发 | `true` |
-| `groupMemoryScope` | 群聊记忆范围：`shared` 各群共用一个池，`per-group` 每群一个池；切换不迁移数据。外部群固定用本群的池；还没确认内外部的群只看得到本群记下的 | `shared` |
+| `groupMemoryScope` | 群聊记忆范围：`shared` 各群共用一个池，`per-group` 每群一个池；切换不迁移数据。外部群固定用本群的池；暂时确认不了是内部群的只看得到本群记下的 | `shared` |
 | `claudeAutoMemory` | 群聊里 Claude 自带的 auto memory：`inherit` 沿用 Claude 自己的设置，`off` 在开着会话记忆的机器人的群聊 Claude 家族会话里关闭（见 [features.md](features.md)） | `inherit` |
 | `memoryAgentId` | 跑记忆提取和整理的 Agent | 沿用 `defaultAgentId` |
 | `memoryModel` | 跑记忆提取和整理的模型 | 沿用 `defaultModel` |

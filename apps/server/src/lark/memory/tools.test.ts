@@ -41,7 +41,7 @@ async function setup(options: { actorId?: string; memoryEnabled?: boolean | null
     ...(options.memoryEnabled === null ? {} : { memoryEnabled: options.memoryEnabled ?? true }),
     ...(options.groupMemoryScope ? { groupMemoryScope: options.groupMemoryScope } : {})
   }]));
-  for (const chatId of ['oc_group', 'oc_group_b', 'oc_group_2']) await repos.config.set(chatFactsKey('cli_bot', chatId), JSON.stringify({ external: false, observedAt: '2026-01-01T00:00:00.000Z' }));
+  for (const chatId of ['oc_group', 'oc_group_b', 'oc_group_2']) await repos.config.set(chatFactsKey('cli_bot', chatId), JSON.stringify({ external: false, observedAt: new Date().toISOString() }));
   const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
   const tools = new LarkAgentToolsService(capabilities, repos.config, {});
   const store = new LarkMemoryStore(repos.config);

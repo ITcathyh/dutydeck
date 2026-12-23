@@ -15,8 +15,10 @@ import { LarkAgentToolCapabilityRegistry, LarkAgentToolsService } from '../agent
 import { LarkLongConnectionListenerPool } from '../listener/listener.js';
 import { deleteLarkConfig, readLarkConfigs, readLarkConfig, saveLarkConfig } from '../../bots/config.js';
 import { resolveLarkSession } from '../session/resolver.js';
-import { LarkServiceError } from '../api/client.js';
-import { chatFactsKey } from '../../bots/group-facts.js';
+import { createLarkCardService, LarkServiceError } from '../api/client.js';
+import { chatFactsKey, confirmedInternal } from '../../bots/group-facts.js';
+import { externalGroupDenied } from './external-withhold.js';
+import { __testOnly_resetLarkGate } from '../api/gate.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 
 describe('live group configuration', () => {
@@ -535,6 +537,92 @@ describe('live group configuration', () => {
     listChats.mockResolvedValueOnce({ items: [{ chatId: 'oc_one', name: '改过的名字', external: false }], hasMore: false });
     await manager.sync('cli_one');
     expect(await facts()).toMatchObject({ external: false, name: '改过的名字' });
+  });
+
+  it.each([['明确是外部群', { external: true }], ['没给外部标记', {}]] as const)('单群核验读到内部群后，后台列表同步途中别的租户的人发言，列表%s：仍是外部群', async (_name, listed) => {
+    await save();
+    const config = (await readLarkConfig(repos.config, 'cli_one'))!, client = (manager as any).client.bind(manager);
+    const facts = async () => JSON.parse((await repos.config.get(chatFactsKey('cli_one', 'oc_one')))!);
+    time = new Date(time.getTime() + 3_600_001);
+    chatInfo.mockResolvedValue({ name: '项目群', chatStatus: 'normal', external: false });
+    // 第一次读身份是单群核验，第二次是它带起的后台列表同步：停在读列表之前。
+    let identities = 0, release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(manager as any, 'client').mockImplementation((bot: any) => ({ ...client(bot), getBotInfo: async () => { if (++identities > 1) await held; return { appName: bot.appId, openId: `ou_bot_${bot.appId}` }; } }));
+    listChats.mockResolvedValue({ items: [{ chatId: 'oc_one', name: '项目群', ...listed }, { chatId: 'oc_two', name: '值班群', external: false }], hasMore: false });
+    expect((await manager.externalStatus(config, 'oc_one')).state).toBe('internal');
+    await vi.waitFor(() => expect(identities).toBe(2));
+    time = new Date(time.getTime() + 1_000);
+    expect((await manager.externalStatus(config, 'oc_one', { actor: { senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' }, readOnly: true })).denied).toBe(true);
+    time = new Date(time.getTime() + 1_000);
+    release(); await manager.sync('cli_one');
+    expect(await facts()).toMatchObject({ external: true });
+    expect((await manager.externalStatus(config, 'oc_one', { readOnly: true })).denied).toBe(true);
+  });
+
+  it('平台这次没给外部标记时沿用原来的结论，但不算重新核实过', async () => {
+    const config = (await readLarkConfig(repos.config, 'cli_one'))!, first = time;
+    const facts = async () => JSON.parse((await repos.config.get(chatFactsKey('cli_one', 'oc_one')))!);
+    expect(confirmedInternal(await facts(), time)).toBe(true);
+    time = new Date(time.getTime() + 3_600_001);
+    expect((await manager.externalStatus(config, 'oc_one')).state).toBe('internal');
+    expect(await facts()).toEqual({ name: '项目群', external: false, externalAt: first.toISOString(), observedAt: time.toISOString() });
+    expect(confirmedInternal(await facts(), time)).toBe(false);
+    chatInfo.mockResolvedValue({ name: '项目群', external: false });
+    time = new Date(time.getTime() + 3_600_001);
+    await manager.externalStatus(config, 'oc_one');
+    expect(confirmedInternal(await facts(), time)).toBe(true);
+  });
+
+  it('多个群的身份查询连续失败后，另一个内部群的消息仍然发得出去', async () => {
+    __testOnly_resetLarkGate();
+    const env = { LARK_API_RETRY_BASE_MS: '1', LARK_API_RETRY_MAX_MS: '1', LARK_API_QPS: '1000', LARK_API_BURST: '1000' };
+    const hits: string[] = [];
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const { pathname } = new URL(String(url));
+      if (pathname.includes('tenant_access_token')) return Response.json({ code: 0, tenant_access_token: 'synthetic', expire: 7200 });
+      hits.push(pathname);
+      return pathname === '/open-apis/im/v1/messages' ? Response.json({ code: 0, data: { message_id: 'om_sent' } }) : Response.json({ msg: 'unavailable' }, { status: 503 });
+    }) as unknown as typeof globalThis.fetch;
+    const config = (await readLarkConfig(repos.config, 'cli_one'))!;
+    const groups = new LarkGroupManager(repos, { env, fetcher });
+    try {
+      // 五个没绑定的群查群详情，再加上全量列表和绑定过的群要用的身份查询，全部失败。
+      const chats = ['oc_a', 'oc_b', 'oc_c', 'oc_d', 'oc_e'];
+      expect(await Promise.all(chats.map(chatId => externalGroupDenied({ store: repos.config, groups }, { appId: 'cli_one', chatId })))).toEqual(chats.map(() => false));
+      for (let round = 0; round < 5; round++) await expect(groups.sync('cli_one')).rejects.toThrow();
+      expect(hits.filter(path => path.startsWith('/open-apis/im/v1/chats/'))).toHaveLength(20);
+      const sender = createLarkCardService(env, fetcher, config);
+      expect(await sender.sendText({ chatId: 'oc_two', text: '提问', idempotencyKey: 'ask_1' })).toMatchObject({ messageId: 'om_sent' });
+      expect(hits.filter(path => path === '/open-apis/im/v1/messages')).toHaveLength(1);
+      // 失败退避照旧：五分钟内不再查。
+      await externalGroupDenied({ store: repos.config, groups }, { appId: 'cli_one', chatId: 'oc_a' });
+      expect(hits.filter(path => path.startsWith('/open-apis/im/v1/chats/'))).toHaveLength(20);
+    } finally { __testOnly_resetLarkGate(); }
+  });
+
+  it('群身份查询一直不返回时，几次检查总共只等一次；它结束后按失败退避，到点再查', async () => {
+    const config = (await readLarkConfig(repos.config, 'cli_one'))!;
+    let fail!: (error: Error) => void;
+    chatInfo.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const began = Date.now(), waited: number[] = [];
+      const checks = (async () => {
+        for (let index = 0; index < 4; index++) { expect((await manager.externalStatus(config, 'oc_slow')).denied).toBe(false); waited.push(Date.now() - began); }
+      })();
+      await vi.advanceTimersByTimeAsync(30_000); await checks;
+      expect(waited).toEqual([5_000, 5_000, 5_000, 5_000]);
+      expect(chatInfo).toHaveBeenCalledTimes(1);
+      expect(await manager.identityUnavailable('cli_one', 'oc_slow')).toBe(true);
+      fail(new Error('超时')); await vi.advanceTimersByTimeAsync(0);
+      await manager.externalStatus(config, 'oc_slow');
+      expect(chatInfo).toHaveBeenCalledTimes(1);
+      time = new Date(time.getTime() + 5 * 60_000 + 1);
+      chatInfo.mockResolvedValue({ name: '慢群', external: false });
+      expect((await manager.externalStatus(config, 'oc_slow')).state).toBe('internal');
+      expect(await manager.identityUnavailable('cli_one', 'oc_slow')).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 
   it('跨群读消息要求群列表这次明确返回内部群，本地记的内部群不算，本地记的外部群照样否决', async () => {
