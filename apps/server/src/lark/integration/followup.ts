@@ -1,7 +1,7 @@
 // 待办巡检接到飞书：发卡、改卡、核对人在不在群里、现在能不能对外发。
 import type { RepositoryBundle, StoredLarkConfig, CollaborationScope } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';
-import { externalGroupDeniedReason } from '../../bots/group-facts.js';
+import { confirmedInternal, externalGroupDeniedReason, readChatFacts } from '../../bots/group-facts.js';
 import { larkExecutionConfirmed, readLarkConfig, readLarkConfigs } from '../../bots/config.js';
 import { larkQuietHoursEndAt } from '../../bots/notify-tier.js';
 import { FollowupSendError, type FollowupChannel } from '../../followup/patrol.js';
@@ -59,7 +59,10 @@ export function createFollowupChannel(options: FollowupChannelOptions): Followup
     quietUntil: async (appId, now) => larkQuietHoursEndAt((await readLarkConfig(repos.config, appId))?.notifyQuietHours, now),
     authorized,
     open: async scope => !await externalDenied(await bot(scope.appId), scope.chatId),
-    internal: async scope => (await groups.externalStatus(await bot(scope.appId), scope.chatId)).state === 'internal',
+    internal: async scope => {
+      await groups.externalStatus(await bot(scope.appId), scope.chatId);
+      return confirmedInternal(await readChatFacts(repos.config, scope.appId, scope.chatId), new Date());
+    },
     topicMuted: async (scope, topicId) => Boolean(await readTopicMute(repos.config, scope.appId, scope.chatId, [topicId])),
     chatName: async scope => (await client(await bot(scope.appId)).getChatPreflightInfo(scope.chatId)).name,
     personName: async (appId, openId) => (await client(await bot(appId)).getContactUser(openId, 'open_id', { sharedCircuit: false }))?.name,

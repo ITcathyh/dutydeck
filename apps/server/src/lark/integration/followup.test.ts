@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import type { FollowupCard, FollowupEntry } from '../../followup/store.js';
 import { LarkServiceError } from '../../bots/errors.js';
+import { chatFactsKey } from '../../bots/group-facts.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { followupCardInput } from '../cards/followup-card.js';
 import { resolveCallback } from '../handlers/callbacks.js';
@@ -35,9 +36,13 @@ describe('能不能对外发', () => {
     state.denied = true; expect(await channel.gate(scope, 'ou_admin')).toMatchObject({ state: 'blocked', message: expect.stringContaining('外部群') });
     expect(await channel.authorized(scope, 'ou_alice')).toBe(false); expect(await channel.gate({ ...scope, appId: 'cli_off' }, 'ou_admin')).toMatchObject({ state: 'blocked' });
   });
-  it('只有确认是内部群才算内部群', async () => {
-    const { channel, state } = await setup(); expect(await channel.internal(scope)).toBe(true);
-    for (const external of ['external', 'unknown']) { state.external = external; expect(await channel.internal(scope)).toBe(false); }
+  it('只有一小时内核实过是内部群才算内部群', async () => {
+    const { channel, repos } = await setup(); expect(await channel.internal(scope)).toBe(false);
+    const read = (minutes: number, external: boolean) => repos.config.set(chatFactsKey(scope.appId, scope.chatId), JSON.stringify({ external, observedAt: new Date(Date.now() - minutes * 60_000).toISOString() }));
+    await read(5, true); expect(await channel.internal(scope)).toBe(false);
+    await read(5, false); expect(await channel.internal(scope)).toBe(true);
+    // 上次核实已经过期，这次又没能重新核实。
+    await read(120, false); expect(await channel.internal(scope)).toBe(false);
   });
   it('机器人停止监听或群不允许使用时，不能再写入和发送', async () => {
     const { channel, state } = await setup(); expect(await channel.open(scope)).toBe(true); state.external = 'unknown'; expect(await channel.open(scope)).toBe(true);

@@ -174,7 +174,7 @@ describe('card forwarding via the SDK dispatcher and real HTTP', () => {
     };
     const result = await h.invoke(flatEvent);
     expect(result).toMatchObject({ toast: { type: 'success', content: '内置动作已执行。' } });
-    expect(h.handleAction).toHaveBeenCalledExactlyOnceWith(flatValue, 'ou_operator', { messageId: 'om_flat', chatId: 'oc_flat' });
+    expect(h.handleAction).toHaveBeenCalledExactlyOnceWith(flatValue, 'ou_operator', { messageId: 'om_flat', chatId: 'oc_flat', receivedAt: expect.any(Number) });
     // 内置标记命中后 pipeline 直接 continue，扁平回调不得被转发到外部接收方。
     expect(requests).toHaveLength(0);
   });
