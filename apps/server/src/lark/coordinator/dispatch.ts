@@ -64,8 +64,8 @@ export interface DispatchDependencies {
     | 'settlePendingVerification' | 'sharedWorkspaceFingerprint' | 'unpinTaskCard' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
     | 'authorizeFinalRelay' | 'botTaskAllowed' | 'clearAcknowledgementReaction' | 'confirmationInputAllowed'
-    | 'currentAccess' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
-    | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
+    | 'currentAccess' | 'externalGroupDenied' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
+    | 'notifyResultWithheld' | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
   reconcile: Pick<CoordinatorParts['reconcile'],

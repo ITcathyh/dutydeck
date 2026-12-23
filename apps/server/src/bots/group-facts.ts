@@ -1,6 +1,7 @@
 // 一个群的名字和是否外部群，以及这个群单独的设置。都存在 config KV：没同步过、没有群绑定的群也要能判断，
 // 重启后不丢。写入方是群同步与单群核验（lark/groups/management.ts）、机器人入群事件和外部发送人的消息。
 
+import { LarkServiceError } from './errors.js';
 import { larkGroupOptionsSchema, type ConfigRepository, type GroupExternalStatus, type LarkGroupOptions, type StoredLarkConfig } from '@dutydeck/shared';
 
 export interface LarkChatFacts {
@@ -35,6 +36,11 @@ export const readChatFacts = async (repository: Pick<ConfigRepository, 'get'>, a
 export const readGroupOptions = async (repository: Pick<ConfigRepository, 'get'>, appId: string, chatId: string) => parseGroupOptions(await repository.get(groupOptionsKey(appId, chatId)));
 
 export const externalGroupDeniedReason = '本机器人不在外部群服务，请联系管理员开启。';
+/** 任务开始后群才变成外部群、或放行被收回：结果和过程不再发进群里。 */
+export const externalResultWithheldReason = '群里有其他租户的成员，按当前设置结果没有发到群里';
+const externalResultWithheldCode = 'LARK_RESULT_WITHHELD';
+export const externalResultWithheld = () => new LarkServiceError(externalResultWithheldCode, externalResultWithheldReason, 403);
+export const isExternalResultWithheld = (error: unknown) => error instanceof LarkServiceError && error.code === externalResultWithheldCode;
 
 /**
  * 是不是外部群、此刻要不要因此不响应。

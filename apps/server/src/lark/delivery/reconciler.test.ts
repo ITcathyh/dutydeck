@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { externalResultWithheldReason } from '../../bots/group-facts.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1768,6 +1769,48 @@ describe('结果投递失败的对账', () => {
     expect(h.persisted().state).toBe('completed');
     expect(larkResultDeliveryIssues(h.cardMappings.mappings)).toEqual([expect.objectContaining({
       sessionId: 'ses-r', taskName: 'Task msg-r', state: 'failed', error: expect.stringContaining('230002') })]);
+  });
+
+  it('群已是不许响应的外部群：不发结果，私信一次后收口；过程卡收尾也不带正文', async () => {
+    const h = setup(async () => ({ messageId: 'om_final' }), { progress_frozen: false, card_message_id: 'om_process' });
+    h.service.update.mockResolvedValue({ messageId: 'om_process' });
+    const notifyWithheld = vi.fn(async () => {});
+    const input = { ...h.input, externalDenied: async () => true, notifyWithheld };
+    for (let round = 0; round < 3; round++) expect(await performLarkCardReconcile(input)).toBe(0);
+    expect(h.service.send).not.toHaveBeenCalled();
+    expect(notifyWithheld).toHaveBeenCalledOnce();
+    expect(h.persisted()).toMatchObject({ state: 'completed', final_delivery_state: 'failed', final_delivery_error: externalResultWithheldReason });
+    expect(JSON.stringify(h.service.update.mock.calls)).not.toContain('结论正文');
+  });
+
+  it('私信暂时发不出去时按投递退避重试，一小时后停止，始终不改发进群里', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const h = setup(async () => ({ messageId: 'om_final' }));
+      const notifyWithheld = vi.fn(async () => { throw unavailable(); });
+      const input = { ...h.input, externalDenied: async () => true, notifyWithheld };
+      expect(await performLarkCardReconcile(input)).toBe(1);
+      expect(h.persisted()).toMatchObject({ final_delivery_attempts: 1, final_delivery_error: expect.stringContaining('503') });
+      // 退避期内不再试。
+      expect(await performLarkCardReconcile(input)).toBe(1);
+      expect(notifyWithheld).toHaveBeenCalledOnce();
+      vi.setSystemTime(h.persisted().final_delivery_retry_at! + 1);
+      expect(await performLarkCardReconcile(input)).toBe(1);
+      expect(notifyWithheld).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + 61 * 60_000);
+      expect(await performLarkCardReconcile(input)).toBe(0);
+      expect(h.persisted()).toMatchObject({ final_delivery_state: 'failed' });
+      expect(await performLarkCardReconcile(input)).toBe(0);
+      expect(h.service.send).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('不是被拒的外部群时照常补发，只发一次', async () => {
+    const h = setup(async () => ({ messageId: 'om_final' }));
+    const input = { ...h.input, externalDenied: async () => false, notifyWithheld: vi.fn(async () => {}) };
+    for (let round = 0; round < 2; round++) expect(await performLarkCardReconcile(input)).toBe(0);
+    expect(h.service.send).toHaveBeenCalledOnce();
+    expect(input.notifyWithheld).not.toHaveBeenCalled();
   });
 
   it('backs a transient failure off per mapping, then clears the retry state once delivered', async () => {

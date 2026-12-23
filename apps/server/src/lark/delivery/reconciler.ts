@@ -9,8 +9,9 @@ import { closeLarkUnknownTaskNotice, describeLarkTaskRecovery, notifyLarkTaskRec
 import { readTaskReportSafely } from '@dutydeck/shared';
 import { taskReportCardElements } from '../cards/task-report-card.js';
 import { deferredConfirmationId } from '@dutydeck/shared';
-import type { ChannelMapping, ChannelMappingRepository, ConfigRepository, TaskRecord } from '@dutydeck/shared';
+import type { AgentEvent, ChannelMapping, ChannelMappingRepository, ConfigRepository, TaskRecord } from '@dutydeck/shared';
 import { defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
+import { externalResultWithheld, isExternalResultWithheld } from '../../bots/group-facts.js';
 import { boundLarkCardElements } from '../cards/layout.js';
 import { type LarkCardInput, type LarkCardService, type LarkWriteGuard, LarkServiceError } from '../api/client.js';
 import { LARK_LAUNCHER_RECOVERY_NOTE, larkGroupCachedErrorAlerts } from '../cards/alerts.js';
@@ -149,7 +150,12 @@ export async function performLarkCardReconcile(input: {
    * （插话、显式回传的轮次没有）和群 @ 开关，计划轮的计划记录还没建时据此补建。
    */
   resultElements?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, cardId: string, created?: { finalOutput?: string; groupMention: boolean }) => Promise<Array<Record<string, any>>>;
-  terminalDecoration?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, config: StoredLarkConfig) => Promise<{ elements: Array<Record<string, any>>; cardInput: LarkCardInput }>;
+  /** events 是正文用的同一份事件：后台重跑过的任务只含当前这次执行，不能再按任务编号整段重读。 */
+  terminalDecoration?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, config: StoredLarkConfig, events: AgentEvent[]) => Promise<{ elements: Array<Record<string, any>>; cardInput: LarkCardInput }>;
+  /** 群此刻明确是外部群、且不许在里面响应：结果不发进群里。查不清时返回 false，照常补发。 */
+  externalDenied?: (saved: PersistedLarkCardTask) => Promise<boolean>;
+  /** 结果没发进外部群时私信任务发起人；暂时发不出去才抛错，按投递退避重试。 */
+  notifyWithheld?: (mapping: ChannelMapping, saved: PersistedLarkCardTask, key: string) => Promise<void>;
   /** 按记录所属会话解析生效配置（群级呈现覆盖）。缺省时全部按 Bot 级配置补发。 */
   resolveConfig?: (saved: PersistedLarkCardTask) => Promise<StoredLarkConfig>;
   /** 卡住的任务能否在卡上给「在新会话中执行」按钮，与 coordinator 回调端同一个判定（按 message_id 读映射与入站记录）。缺省不给。 */
@@ -228,6 +234,7 @@ export async function performLarkCardReconcile(input: {
         if (persisted.final_delivery_first_failed_at !== undefined && Date.now() - persisted.final_delivery_first_failed_at > larkResultRetryWindowMs) {
           throw new LarkServiceError('LARK_RESULT_RETRY_EXPIRED', larkResultRetryExpiredReason, 409);
         }
+        if (await input.externalDenied?.(persisted)) throw externalResultWithheld();
       };
       // 独立提醒不依赖过程卡或结果投递状态；静默轮次、已交付结果和旧提醒都要收敛。
       if (persisted.runtime_task_id) try {
@@ -483,10 +490,12 @@ export async function performLarkCardReconcile(input: {
         if (input.skipTask?.(mapping.externalId, mapping.sessionId, persisted.turn ?? 0)) return;
         const finalContext = explicitFinalContext(mapping, persisted, runtimeTask.currentAttemptId);
         const explicit = await hasExplicitFinal(input.deliveryStore, finalContext, state);
-        const plan = planTerminalDelivery(persisted, mapping.externalId, effective, { state, agentName, now: Date.now(), explicit,
+        const withheld = await input.externalDenied?.(persisted) ?? false;
+        const plan = planTerminalDelivery(persisted, mapping.externalId, effective, { state, withheld, agentName, now: Date.now(), explicit,
           quiet: Boolean(quietNote), hasReport: reportElements.length > 0, steered: Boolean(steered),
           interruptedByUser: Boolean(runtimeTask.interruptedByActor), resultDue, receiptOnly });
         let updated = !plan.closeProcess;
+        const processElements = plan.processElements ?? currentElements;
         let deliveredElements = previousElements;
         const updateProcessCard = (messageId: string, elements: Array<Record<string, any>>) => service.update({
           beforeSend: beforeProcessSend,
@@ -508,9 +517,9 @@ export async function performLarkCardReconcile(input: {
         });
         for (let attempt = 1; !updated && cardMessageId && attempt <= 3; attempt++) {
           try {
-            await updateProcessCard(cardMessageId, currentElements);
+            await updateProcessCard(cardMessageId, processElements);
             updated = true;
-            deliveredElements = currentElements;
+            deliveredElements = processElements;
             break;
           } catch (error) {
             lastError = error;
@@ -524,7 +533,7 @@ export async function performLarkCardReconcile(input: {
         }
         // 内容被拒绝只允许原地降级，不允许因此另发一条消息。
         if (!updated && cardMessageId && contentRejected && previousElements?.length) {
-          const patchedElements = patchRejectedCardDelta(previousElements, currentElements);
+          const patchedElements = patchRejectedCardDelta(previousElements, processElements);
           try {
             await updateProcessCard(cardMessageId, patchedElements);
             updated = true;
@@ -553,6 +562,7 @@ export async function performLarkCardReconcile(input: {
         try {
           // 完成时只贴表情：重启补发同样不发结果卡，只补那一枚表情。
           // 失败/中断/取消照旧补发结果卡——重启不是把失败藏起来的理由。
+          if (plan.kind === 'withheld') throw externalResultWithheld();
           if (plan.kind === 'reaction') {
             reactionDelivered = await deliverLarkStatusReaction(
               service, plan.reaction!, log, input.deliveryStore);
@@ -562,7 +572,7 @@ export async function performLarkCardReconcile(input: {
             // 群里关掉 @ 时本元素不存在。
             // 发起人是机器人时同样不 @ 回去：刷屏事故里最容易触发的恰好是重启对账这条路。
             const mention = plan.mention;
-            const decoration = !receiptOnly ? await input.terminalDecoration?.(mapping, { ...persisted, runtime_task_id: runtimeTask.id, state }, effective) : undefined;
+            const decoration = !receiptOnly ? await input.terminalDecoration?.(mapping, { ...persisted, runtime_task_id: runtimeTask.id, state }, effective, events) : undefined;
             const resultBody = explicit ? [] : steered ? [{ tag: 'markdown', element_id: 'steer_note', content: steeringOutcomeText(steered) }] : renderLarkResultElements(verifiedOutput ? [verifiedOutput] : events, plan.resultOptions);
             const prose = resultBody.find(element => element.element_id === 'final_output');
             if (plan.polish
@@ -641,8 +651,17 @@ export async function performLarkCardReconcile(input: {
         } catch (error) {
           if (error instanceof LarkServiceError && error.code === 'LARK_WRITE_OBSOLETE') { unresolved++; return; }
           deliveryError = error;
-          log.warn({ error, messageId: persisted.card_message_id, sessionId: mapping.sessionId, externalId: mapping.externalId },
-            deterministicDeliveryFailure(error) ? '执行结果被飞书明确拒收，停止自动重发' : '执行结果交付待下次对账重试');
+          if (isExternalResultWithheld(error)) try {
+            // Agent 早先已自己发出最终答复的，按已送达记；否则私信发起人后按投递失败收口，不再补发。
+            const published = await readConfirmedExplicitFinal(input.deliveryStore, service, finalContext);
+            if (published) {
+              finalMessageId = published.messageId;
+              finalAttachmentMessageId = published.attachmentMessageId;
+              finalElements = published.elements;
+            } else await input.notifyWithheld?.(mapping, persisted, plan.key);
+          } catch (noticeError) { deliveryError = noticeError; }
+          log.warn({ error: deliveryError, messageId: persisted.card_message_id, sessionId: mapping.sessionId, externalId: mapping.externalId },
+            isExternalResultWithheld(deliveryError) ? '群现在是外部群，结果没有发到群里' : deterministicDeliveryFailure(deliveryError) ? '执行结果被飞书明确拒收，停止自动重发' : '执行结果交付待下次对账重试');
         }
         // 投递失败只记在投递字段上，不改任务结果。确定性失败写失败终态、不再重试；瞬时失败按这条映射退避。
         const deliveryFailed = !finalMessageId && !reactionDelivered && (retryExpired

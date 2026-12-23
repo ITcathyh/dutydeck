@@ -356,7 +356,9 @@ const larkCardActionDefinitions: readonly LarkCardActionDefinition[] = [
     icon: 'time_outlined',
     states: ['failed'],
     capable: capabilities => capabilities.quotaResume === 'offered' || capabilities.quotaResume === 'offered_throttle',
-    primary: true
+    primary: true,
+    // 对账补发的失败结果卡是只读的；卡上写着点这个按钮，按钮就得在。
+    readOnlyReceipt: true
   },
   {
     action: 'quota_resume_cancel',
@@ -366,7 +368,9 @@ const larkCardActionDefinitions: readonly LarkCardActionDefinition[] = [
     icon: 'close-small_outlined',
     states: ['failed'],
     capable: capabilities => capabilities.quotaResume === 'scheduled',
-    primary: true
+    primary: true,
+    // 对账补发的失败结果卡是只读的；卡上写着点这个按钮，按钮就得在。
+    readOnlyReceipt: true
   },
   {
     action: 'replay_turn',

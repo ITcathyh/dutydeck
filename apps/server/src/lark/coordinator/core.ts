@@ -11,11 +11,13 @@ import { LarkTaskInbox, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import type { LarkLaunchOptions } from '../session/new-session.js';
 import { LarkMemoryStore } from '../../memory/store.js';
 import { deferredConfirmationId, parseLarkSourceId } from '@dutydeck/shared';
+import { larkSessionDetailUrl } from '../cards/detail-link.js';
+import { sendLarkPrivateText } from '../delivery/private-text.js';
 import type { ApprovalRule, PolicyAction } from '@dutydeck/shared';
 import { defaultHighRiskPattern, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { allowedHighRiskActor } from '../../policy/high-risk.js';
 import { LarkServiceError, type LarkCardService } from '../api/client.js';
-import { isLarkReplyTargetUnavailable } from '../api/gate.js';
+import { isLarkDeterministicFailure, isLarkReplyTargetUnavailable } from '../api/gate.js';
 import type { LarkHeldCause, LarkRedispatchInfo } from './turn-redispatch.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
@@ -28,6 +30,8 @@ import { escapeLarkPromptEcho } from './queue-summary.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkTask } from './coordinator.js';
 import { parseCardTask } from './persisted-card-task.js';
+import type { PersistedLarkCardTask } from './turn-record.js';
+import { jsonSha256 } from '../../platform/hash.js';
 import { larkTaskAgentAllowlistConfigured } from '../inbox/task-agent.js';
 import { loadLarkTaskEvents } from '../cards/task-events.js';
 import { ACKNOWLEDGEMENT_REACTION_EMOJI } from '../../bots/reaction-records.js';
@@ -135,6 +139,7 @@ export class LarkCoordinatorCore {
       (record, actor, action) => this.authorizeInteraction(record, actor, action),
       { log: this.state.log, deferredCloseMs: workflowOptions.deferredCloseMs, approverCandidates: record => this.approverCandidates(record),
         onPlanDecision: record => this.parts.cards.submitPlanDecision(record),
+        withhold: record => this.withholdInteraction(record),
         onConfirmation: record => this.parts.cards.submitConfirmation(record), confirmationAvailable: (record, checkAccess) => this.confirmationAvailable(record, checkAccess),
         ...(workflowOptions.workspaceApprovals ? { workspaceApprovals: workflowOptions.workspaceApprovals, authorizeWorkspaceRule: (record, actor) => this.authorizeWorkspaceRule(record, actor) } : {}) });
     const unregister = workflowOptions.broker?.addDeferredHandler((input, context) => this.deferConfirmation(input, context));
@@ -176,6 +181,52 @@ export class LarkCoordinatorCore {
             ...(source.by === 'workspace_rule' ? { workspaceRule: source.rule } : { sessionAllowed: true }) } });
       }
     };
+  }
+
+  /**
+   * 这个群此刻明确是外部群、且当前设置不许在里面响应。任务开始后群才变成外部群、或管理员收回放行时，据此不再把内容发进群。
+   * 私聊、身份未知、查询失败都返回 false：结果必须照常送达，不能因为查不到就丢。
+   */
+  async externalGroupDenied(appId: string, chatId: string, chatType = 'group', readOnly = false): Promise<boolean> {
+    if (chatType === 'p2p' || !this.state.groupManager) return false;
+    try {
+      const config = await readLarkConfig(this.state.workflowOptions.store, appId);
+      return Boolean(config && (await this.state.groupManager.externalStatus(config, chatId, { readOnly })).denied);
+    } catch (error) {
+      this.state.log.warn({ error, chatId }, '核对群是不是外部群失败，按可以发送处理');
+      return false;
+    }
+  }
+
+  /**
+   * 结果没有发进外部群，私信任务发起人一次。平台明确拒绝（例如对方没和机器人私聊过）时只记日志；
+   * 暂时发不出去时抛出，由调用方按原来的投递退避重试，幂等键不变。
+   */
+  async notifyResultWithheld(saved: Pick<PersistedLarkCardTask, 'app_id' | 'chat_id' | 'sender_open_id' | 'sender_type' | 'task_name'>, messageId: string, sessionId: string | undefined, key: string) {
+    const base = (await readLarkConfig(this.state.workflowOptions.store, saved.app_id))?.webBaseUrl?.replace(/\/$/, '');
+    // 免登录的只读链接只给确认是本租户的人；分不清时给要登录的页面。
+    const origin = (await this.inbox.lookup(saved.app_id, messageId))?.event;
+    const home = Boolean(origin?.tenantKey) && origin?.senderTenantKey === origin?.tenantKey && origin?.senderOpenId === saved.sender_open_id;
+    const url = base && sessionId ? home ? larkSessionDetailUrl(base, sessionId) : `${base}/sessions/${encodeURIComponent(sessionId)}` : undefined;
+    await this.tellRequester({ openId: saved.sender_open_id, senderType: saved.sender_type }, `withheld_${jsonSha256(key).slice(0, 40)}`,
+      `任务「${saved.task_name}」已经结束，结果没有发到群里：那个群现在有其他租户的成员，按当前设置机器人不在外部群里响应。\n\n${url ? `在这里查看结果：${url}` : '请联系机器人管理员在网页控制台查看结果。'}`);
+  }
+
+  /** 审批卡、提问卡同理：群里已经没有人能点，发进去只会把命令和问题给外部成员看。返回 true 表示这张卡不发。 */
+  private async withholdInteraction(record: LarkInteraction): Promise<boolean> {
+    if (!await this.externalGroupDenied(record.appId, record.event.chatId, record.event.chatType)) return false;
+    if (!record.withheldAt) await this.tellRequester({ openId: record.event.senderOpenId, senderType: record.event.senderType }, `withheld_${record.id}`,
+      `任务「${record.taskName ?? '未命名任务'}」在等${record.kind === 'ask' ? '你回答一个问题' : '审批'}，但没有发到群里：那个群现在有其他租户的成员，按当前设置机器人不在外部群里响应。\n\n要继续这个任务，请联系机器人管理员放开那个群，放开后会自动发到群里；不处理的话，它会一直等到超时。`);
+    return true;
+  }
+
+  private async tellRequester(requester: { openId?: string; senderType?: string }, idempotencyKey: string, text: string) {
+    if (!requester.openId || isBotSenderType(requester.senderType)) return;
+    try { await sendLarkPrivateText(this.state.service, requester.openId, text, idempotencyKey); }
+    catch (error) {
+      if (!isLarkDeterministicFailure(error)) throw error;
+      this.state.log.warn({ error, openId: requester.openId }, '内容没有发进外部群，私信发起人也被飞书拒绝');
+    }
   }
 
   async authorizeFinalRelay(scope: import('../delivery/explicit-final.js').ExplicitFinalScope, actorId: string) {

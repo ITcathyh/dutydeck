@@ -21,8 +21,8 @@ export interface ReconcileDependencies {
     | 'capabilitiesForTask' | 'continuesSession' | 'mutatePendingVerifications' | 'refreshResultFeedback' | 'refreshResultNote' | 'refreshResultVerification'
     | 'restoredCardTask' | 'resultActionCapabilities' | 'verificationView'>;
   core: Pick<CoordinatorParts['core'],
-    | 'applyReminderSettings' | 'authorizeFinalRelay' | 'currentAccess' | 'foreignActionConfirmed' | 'inbox'
-    | 'isDeferredTask' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed' | 'isStaticOperatorAllowed' | 'pins' | 'requesterOnlyReason'
+    | 'applyReminderSettings' | 'authorizeFinalRelay' | 'currentAccess' | 'externalGroupDenied' | 'foreignActionConfirmed' | 'inbox'
+    | 'isDeferredTask' | 'isInterruptOperatorAllowed' | 'isOperatorAllowed' | 'isStaticOperatorAllowed' | 'notifyResultWithheld' | 'pins' | 'requesterOnlyReason'
     | 'boundaryElements' | 'requireExecution' | 'resolveSessionAgentName' | 'workflows'>;
   intake: Pick<CoordinatorParts['intake'], 'approvals' | 'handle' | 'recoverAcceptedCards' | 'scheduleTaskAgentPoll'>;
   routing: Pick<CoordinatorParts['routing'], 'findScopeSession' | 'sessionFor'>;
@@ -46,7 +46,6 @@ export class LarkCoordinatorRecovery {
       redispatchInterruptedTurn: (...args) => this.continuation.redispatchInterruptedTurn(...args),
       staleTurn: (...args) => this.continuation.staleTurn(...args),
       notifyUnknownTask: (...args) => this.unknownTask.notifyUnknownTask(...args),
-      runtimeTaskEvents: (...args) => this.continuation.runtimeTaskEvents(...args),
       continueCause: (...args) => this.continuation.continueCause(...args),
       performReconcile: (...args) => this.performReconcile(...args),
       quotaResume: () => this.quotaResume,

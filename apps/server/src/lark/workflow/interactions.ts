@@ -95,6 +95,8 @@ const matchChoice = (choices: RelayAskChoice[], text: string, visibleOnly = fals
   const choice = choices.find((item, index) => [item.label, item.value ?? item.label, String(index + 1)].some(candidate => candidate.trim().toLowerCase() === reply));
   return choice ? choice.value ?? choice.label : undefined;
 };
+/** 这句话对不对得上某个选项。 */
+export const matchesAskChoice = (choices: RelayAskChoice[], text: string) => matchChoice(choices, text) !== undefined;
 const answerOutcome = (record: LarkInteraction) => record.adhdMode === true && record.answerLabel
   ? `已${escapeLarkPromptEcho(record.answerLabel).replace(/[\\\[\]*_~\x60|]/g, '\\$&').replace(/[\r\n]+/g, ' ')}` : '已回答';
 const mentions = (openIds: string[]) => openIds.map(renderGroupMention).filter(Boolean).join(' ');
@@ -187,6 +189,7 @@ export class LarkWorkflowInteractions {
   private readonly workspaceApprovals?: LarkWorkspaceApprovals;
   private readonly authorizeWorkspaceRule?: (record: LarkInteraction, actor: string) => Promise<boolean>;
   private readonly onConfirmation?: (record: LarkInteraction) => Promise<void>;
+  private readonly withhold?: LarkWorkflowInteractionsOptions['withhold'];
   private readonly confirmationAvailable?: (record: LarkInteraction, checkAccess?: boolean) => Promise<boolean>;
   private readonly confirming = new Set<string>();
   private readonly onPlanDecision?: (record: LarkInteraction) => Promise<void>;
@@ -207,6 +210,7 @@ export class LarkWorkflowInteractions {
     this.authorizeWorkspaceRule = options?.authorizeWorkspaceRule;
     this.onPlanDecision = options?.onPlanDecision;
     this.onConfirmation = options?.onConfirmation;
+    this.withhold = options?.withhold;
     this.confirmationAvailable = options?.confirmationAvailable;
     this.log = options?.log;
     this.deferredCloseMs = options?.deferredCloseMs ?? 1_000;
@@ -740,6 +744,17 @@ export class LarkWorkflowInteractions {
       .sort((left, right) => Date.parse(left.expiresAt!) - Date.parse(right.expiresAt!))[0];
     return { expiresAt: earlier?.expiresAt ?? new Date(Date.now() + larkPermissionTimeoutMs).toISOString(), ...(earlier?.remindedAt ? { remindedAt: earlier.remindedAt } : {}) };
   }
+  /** 这张卡此刻不能发进群里。私信暂时发不出去时卡同样不发，稍后随心跳或对账重试。 */
+  private async withheld(record: LarkInteraction): Promise<boolean> {
+    try {
+      if (!await this.withhold?.(record)) return false;
+      if (!record.withheldAt) await this.annotate(record, { withheldAt: new Date().toISOString() });
+    } catch (error) {
+      this.retryAfter.set(record.id, Date.now() + 5_000);
+      this.log?.warn({ error, requestId: record.id }, '外部群里的卡没有发出，私信发起人暂时失败，稍后重试');
+    }
+    return true;
+  }
   private async bindCard(record: LarkInteraction, cardId: string) {
     const now = new Date().toISOString();
     const next = { ...record, cardId, cardCreatedAt: record.cardCreatedAt ?? now, updatedAt: now };
@@ -845,6 +860,7 @@ export class LarkWorkflowInteractions {
     let record = created.record;
     if (record.state !== 'pending' || record.cardId || record.relayDeliveryStartedAt || this.delivering.has(record.id) || (this.retryAfter.get(record.id) ?? 0) > Date.now()) return;
     this.delivering.add(record.id);
+    if (await this.withheld(record)) { this.delivering.delete(record.id); return; }
     const approvers = kind === 'permission' ? await this.approvers(record).catch(() => []) : [];
     const requesterApproves = Boolean(context.event.senderOpenId) && approvers[0] === context.event.senderOpenId;
     const mentionKey = `${context.appId}:${context.taskId}`;
@@ -1177,6 +1193,7 @@ export class LarkWorkflowInteractions {
     if (record.cardId || this.delivering.has(record.id) || this.closed || (record.deliveryRetryAt ?? 0) > Date.now()) return;
     this.delivering.add(record.id);
     try {
+      if (await this.withheld(record)) return;
       const attempts = (record.deliveryAttempts ?? 0) + 1;
       record = await this.annotate(record, { deliveryAttempts: attempts, deliveryRetryAt: Date.now() + 5_000 * 2 ** (attempts - 1) });
       const elements = record.askPendingElements ?? await this.degradeConfirmation(record);
@@ -1335,11 +1352,12 @@ export class LarkWorkflowInteractions {
     }
     return pending;
   }
+  askChoices(record: LarkInteraction): RelayAskChoice[] { return this.broker?.get(record.nativeId)?.choices ?? []; }
   /** 不引用卡片的直接回复算不算这条提问的回答：带选项的只认对得上某个选项的文字，自由作答照旧都算。 */
   acceptsReply(record: LarkInteraction, text: string) {
     if (record.diffDigest) return false;
-    const choices = this.broker?.get(record.nativeId)?.choices ?? [];
-    return !choices.length || matchChoice(choices, text) !== undefined;
+    const choices = this.askChoices(record);
+    return !choices.length || matchesAskChoice(choices, text);
   }
   /** 过期的提问：已收成 expired，或仍记为 pending 但执行端已不再等这条回答。 */
   private async askExpired(record: LarkInteraction) {

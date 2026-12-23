@@ -59,11 +59,14 @@ export async function openQuotaResumes(store: ConfigRepository): Promise<StoredQ
   return rows.map(row => ({ raw: row.value, record: JSON.parse(row.value) as QuotaResumeRecord })).filter(row => open.includes(row.record.status));
 }
 
-/** 取消已排期的续跑；已经在提交、已取消或没有排期时返回 false。原卡由飞书侧对账重绘。 */
-export async function cancelQuotaResume(store: ConfigRepository, sessionId: string, note: string): Promise<boolean> {
+/**
+ * 取消已排期的续跑；已经在提交、已取消或没有排期时返回 false。原卡由飞书侧对账重绘。
+ * id 是核对权限时读到的那条登记：核对期间会话已换成别的任务的登记时不动它，返回 false。
+ */
+export async function cancelQuotaResume(store: ConfigRepository, sessionId: string, note: string, id?: string): Promise<boolean> {
   for (;;) {
     const current = await readQuotaResume(store, sessionId);
-    if (current?.record.status !== 'waiting') return false;
+    if (current?.record.status !== 'waiting' || id !== undefined && current.record.id !== id) return false;
     if (await writeQuotaResume(store, current.raw, { ...current.record, status: 'cancelling', note })) return true;
   }
 }

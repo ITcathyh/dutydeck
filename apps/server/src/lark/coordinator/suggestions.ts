@@ -9,7 +9,7 @@ import { LarkServiceError, type LarkChatMessage } from '../api/client.js';
 import { adoptedPrompt, suggestionElements, type SuggestionAction } from '../cards/suggestion-card.js';
 import type { ButtonResult, ButtonSource } from '../handlers/button-context.js';
 import { messageBodyDigest, unwrapEditedTextContent } from '../inbox/edited-message.js';
-import type { LarkInboxRecord } from '../inbox/task-inbox.js';
+import type { LarkInboxRecord, LarkSuggestionTarget } from '../inbox/task-inbox.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { larkMemberName } from '../session/member-name.js';
@@ -68,26 +68,39 @@ export class LarkSuggestions {
       || !input.prompt.trim() && ['text', 'post', 'rich_text'].includes(event.messageType)) return 'separate';
 
     // 先标记再读原消息：从这里起，别的轮次收集话题上下文时就不再带上这条。
-    await this.parts.core.inbox.update(inbox, { suggestion: { card: suggestionId(config.appId, sessionId, running.id, 1) } });
+    // 去向一并落库：写进建议卡之前重启的话，由 resume 接着列，不会当成普通请求执行。
+    const target: LarkSuggestionTarget = { sessionId, taskId: running.id, requester, scopeId, ...(input.addressed ? { addressed: true } : {}) };
+    await this.parts.core.inbox.update(inbox, { suggestion: { card: suggestionId(config.appId, sessionId, running.id, 1), target } });
+    await this.list(event, config, inbox, target);
+    return 'offered';
+  }
+
+  /** 重启恢复：上次已决定列为建议、还没写进建议卡的消息接着列。那一轮任务可能已经结束，由后续处理提醒发起人。 */
+  async resume(config: StoredLarkConfig, inbox: LarkInboxRecord) {
+    await this.list(inbox.event, config, inbox, inbox.suggestion!.target!);
+  }
+
+  private async list(event: LarkMessageEvent, config: StoredLarkConfig, inbox: LarkInboxRecord, target: LarkSuggestionTarget) {
+    const { addressed, ...base } = target;
+    const senderOpenId = event.senderOpenId!;
     const original = await this.readOriginal(config, event.messageId, 5_000).catch(async error => {
       this.state.log.warn({ error, messageId: event.messageId }, '读取建议的原消息失败，先按收到的内容显示，采纳时再核对');
       return this.describe(config, { messageType: event.messageType, content: event.content, digest: bodyDigest({ messageType: event.messageType, rawContent: event.content }), mentions: event.mentions });
     });
     if (original === 'recalled') {
       await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'colleague_suggestion', detail: '原消息已撤回' });
-      return 'offered';
+      return;
     }
-    const name = original.name ?? await larkMemberName(this.state.service, config, event.chatId, event.senderOpenId);
+    const name = original.name ?? await larkMemberName(this.state.service, config, event.chatId, senderOpenId);
     // 开了语音转文字的语音先占一个位置，转好后换成文字；没开时按附件处理。
     if (config.voiceTranscription === true && event.messageType === 'audio') original.blocked = 'transcribing';
     const link = original.blocked ? await this.state.service.getMessageLink(event.messageId).catch(() => undefined) : undefined;
-    const item: SuggestionItem = { id: event.messageId, senderOpenId: event.senderOpenId, ...(name ? { name } : {}), text: original.text, digest: original.digest,
-      ...(input.addressed ? { addressed: true } : {}), ...(original.blocked ? { blocked: original.blocked } : {}), ...(link ? { link } : {}), ...(original.blocked === 'transcribing' ? { voice: event.content } : {}), state: 'pending' };
-    const record = await this.append(config, { chatId: event.chatId, sessionId, taskId: running.id, requester, scopeId,
+    const item: SuggestionItem = { id: event.messageId, senderOpenId, ...(name ? { name } : {}), text: original.text, digest: original.digest,
+      ...(addressed ? { addressed } : {}), ...(original.blocked ? { blocked: original.blocked } : {}), ...(link ? { link } : {}), ...(original.blocked === 'transcribing' ? { voice: event.content } : {}), state: 'pending' };
+    const record = await this.append(config, { chatId: event.chatId, ...base,
       place: { messageId: event.messageId, ...(event.threadId ? { threadId: event.threadId } : {}), ...(event.rootId ? { rootId: event.rootId } : {}) } }, item);
     await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'colleague_suggestion', suggestion: { card: record.id } });
     await this.advance(config, record.id);
-    return 'offered';
   }
 
   private async append(config: StoredLarkConfig, base: Pick<SuggestionRecord, 'chatId' | 'sessionId' | 'taskId' | 'requester' | 'scopeId' | 'place'>, item: SuggestionItem): Promise<SuggestionRecord> {

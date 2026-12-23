@@ -500,6 +500,52 @@ describe('任务结束与重启', () => {
     expect(await h.tasks()).toHaveLength(2);
   });
 
+  it.each([['任务还在执行', false], ['任务已经结束', true]])('标成建议、还没写进卡片就退出（%s）：重启后仍列为建议，不当成新任务执行', async (_name, ended) => {
+    const h = await start();
+    const inboxStore = h.coordinator().parts.core.inbox;
+    const update = inboxStore.update.bind(inboxStore);
+    // 停在刚写下标记之后，相当于进程在这里退出。
+    const marked = new Promise<void>(resolve => vi.spyOn(inboxStore, 'update').mockImplementation(async (record, patch) => {
+      await update(record, patch);
+      if (patch.suggestion) { resolve(); await new Promise(() => {}); }
+    }));
+    void h.say(message('om_b', '把超时改成 5 秒', 'ou_bob', atBot));
+    await marked;
+    expect(await h.inbox('om_b')).toMatchObject({ state: 'received' });
+    h.coordinator().stop();
+    if (ended) {
+      await h.finish(0);
+      await vi.waitFor(async () => expect((await h.task('修改接口'))?.status).toBe('completed'));
+    }
+    await h.restart();
+    await vi.waitFor(async () => expect(await h.inbox('om_b')).toMatchObject({ state: 'accepted', reason: 'colleague_suggestion' }));
+    expect(h.textOf(h.suggestionCards().at(-1))).toContain('把超时改成 5 秒');
+    if (ended) await vi.waitFor(() => expect(h.cards.filter(card => card.taskName === '还有建议没处理')).toHaveLength(1));
+    expect(await h.tasks()).toHaveLength(1);
+    // 提出人 @ 过机器人，「单独执行」照样在；发起人也照样能采纳。
+    expect(h.buttons(h.suggestionCards().at(-1)).map(item => item.label)).toEqual(expect.arrayContaining(['采纳', '忽略']));
+    expect((await h.suggestions())[0]!.items).toEqual([expect.objectContaining({ id: 'om_b', state: 'pending', addressed: true })]);
+    expect(await h.click(button(h, '采纳'), 'ou_alice')).toMatchObject({ type: 'success' });
+    await vi.waitFor(async () => expect(await h.tasks()).toHaveLength(2));
+  });
+
+  it('已经写进卡片、还没标成已受理就退出：重启后不重复列', async () => {
+    const h = await start();
+    const inboxStore = h.coordinator().parts.core.inbox;
+    const update = inboxStore.update.bind(inboxStore);
+    const interrupted = vi.fn();
+    vi.spyOn(inboxStore, 'update').mockImplementation(async (record, patch) => {
+      if (patch.reason === 'colleague_suggestion') { interrupted(); await new Promise(() => {}); }
+      await update(record, patch);
+    });
+    void h.say(message('om_b', '把超时改成 5 秒', 'ou_bob'));
+    await vi.waitFor(() => expect(interrupted).toHaveBeenCalled());
+    await h.restart();
+    await vi.waitFor(async () => expect(await h.inbox('om_b')).toMatchObject({ state: 'accepted' }));
+    expect((await h.suggestions())[0]!.items).toHaveLength(1);
+    expect(await h.tasks()).toHaveLength(1);
+  });
+
   it('建议卡被撤回后重发一张，旧卡失效', async () => {
     const h = await start();
     await h.say(message('om_b', '把超时改成 5 秒', 'ou_bob'));

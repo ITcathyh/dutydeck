@@ -16,7 +16,7 @@ import { cancelQuotaResume, readQuotaResume, writeQuotaResume } from '../../task
 
 /**
  * 额度失败后到点接着跑：真实 Runtime + SQLite + 受控 ACP driver，只有时钟是假的（Date），对账由用例主动推进。
- * driver 按脚本回复：字符串是额度报错，undefined 是正常完成，'lost' 是提交后断线（结果未知）。
+ * driver 按脚本回复：字符串是额度报错，undefined 是正常完成，'lost' 是提交后断线（结果未知），后面可以跟断线前的报错。
  */
 
 const start = Date.parse('2026-03-02T12:00:00Z');
@@ -28,6 +28,8 @@ const lost = 'lost';
 const partial = 'API Error: 429 Rate limited after partial output';
 const claudeError = (text: string, error = 'rate_limit') => claudeApiError({ type: 'assistant', uuid: randomUUID(), isApiErrorMessage: true, error, apiErrorStatus: 429,
   message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }] } })!.data;
+const crashed = 'server exploded';
+const failure = (reply: string) => reply === crashed ? { message: crashed } : reply.startsWith('billing') ? claudeError(reply, 'billing_error') : claudeError(reply);
 
 const components = (value: any): any[] => Array.isArray(value) ? value.flatMap(components)
   : value && typeof value === 'object' ? [...(typeof value.tag === 'string' ? [value] : []), ...Object.values(value).flatMap(components)] : [];
@@ -53,10 +55,13 @@ function quotaFactory(replies: Array<string | undefined>, sent: Array<{ sessionI
         const prompt = typeof input === 'string' ? input : input.prompt;
         sent.push({ sessionId, prompt, at: Date.now() });
         const reply = replies.shift();
-        if (reply === lost) throw new Error('connection lost after submission');
+        if (reply?.startsWith(lost)) {
+          if (reply !== lost) emit({ type: 'error', data: failure(reply.slice(lost.length)) });
+          throw new Error('connection lost after submission');
+        }
         if (typeof input !== 'string') input.onAccepted({ submissionId: input.submissionId, kind: 'provider_accepted', provider: 'acp', receiptRef: `prompt-result:${input.submissionId}`, digest: input.inputDigest });
         if (reply?.startsWith(partial)) emit({ type: 'text', data: { text: '已经改了一半' } });
-        if (reply) emit({ type: 'error', data: reply.startsWith('billing') ? claudeError(reply, 'billing_error') : claudeError(reply) });
+        if (reply) emit({ type: 'error', data: failure(reply) });
         else emit({ type: 'text', data: { text: '请求已完成' } });
         emit({ type: 'completed', data: { stopReason: 'end_turn' } });
       },
@@ -480,4 +485,84 @@ it('提交中的续跑不能再取消，登记不会被改坏', async () => {
   await writeQuotaResume(h.repos.config, current.raw, { ...current.record, status: 'submitting' });
   expect(await cancelQuotaResume(h.repos.config, h.sent[0]!.sessionId, 'x')).toBe(false);
   expect(await h.record()).toMatchObject({ status: 'submitting' });
+});
+
+describe('登记只归自己那一轮', () => {
+  /** 甲的任务已排期；乙随后的任务也撞上额度并排了自己的期。 */
+  async function twoRounds() {
+    const h = await setup([subscription, subscription, undefined], { quotaAutoResume: true });
+    await h.coordinator.handle(message('om_task'), h.config);
+    await h.result('om_task');
+    const first = await h.record();
+    const second = async () => {
+      vi.setSystemTime(start + minute);
+      await h.coordinator.handle(message('om_bob', '看看日志', { senderOpenId: 'ou_bob' }), h.config);
+      await h.result('om_bob');
+      const record = await h.record();
+      expect(record).toMatchObject({ status: 'waiting' });
+      expect(record.id).not.toBe(first.id);
+      return record;
+    };
+    return { h, first, second };
+  }
+
+  it('核对取消权限期间换成了别人的排期：不取消别人的', async () => {
+    const { h, second } = await twoRounds();
+    const core = h.coordinator.parts.core;
+    const allowed = core.isInterruptOperatorAllowed.bind(core);
+    let other: Awaited<ReturnType<typeof second>> | undefined;
+    vi.spyOn(core, 'isInterruptOperatorAllowed').mockImplementationOnce(async (...args) => {
+      const result = await allowed(...args);
+      other = await second();
+      return result;
+    });
+    await h.click('quota_resume_cancel', 'om_task');
+    expect(other).toBeDefined();
+    expect(await h.record()).toMatchObject({ id: other!.id, status: 'waiting' });
+  });
+
+  it('按编号取消：编号对不上时不动现有排期', async () => {
+    const h = await scheduled();
+    const session = h.sent[0]!.sessionId;
+    const { id } = await h.record();
+    expect(await cancelQuotaResume(h.repos.config, session, 'x', 'other')).toBe(false);
+    expect(await h.record()).toMatchObject({ status: 'waiting' });
+    expect(await cancelQuotaResume(h.repos.config, session, 'x', id)).toBe(true);
+  });
+
+  it('旧任务的结果卡晚于新任务才补发：不覆盖新任务的排期，并写明没有安排', async () => {
+    const { h, second } = await twoRounds();
+    const task = (h.coordinator.parts.core as any).state.tasks.get('om_task')!;
+    const other = await second();
+    const elements = await h.coordinator.parts.reconcile.quotaResume.resultElements(task, h.config, task.events);
+    expect(JSON.stringify(elements)).toContain('没有安排自动继续');
+    expect(await h.record()).toEqual(other);
+  });
+
+  it.each([
+    ['第一次撞额度、重跑后是别的错误', lost + subscription, crashed, false],
+    ['第一次是别的错误、重跑后撞额度', lost + crashed, subscription, true]
+  ])('同一个任务在后台重跑过，%s：只按最近这次执行判断', async (_name, first, latest, offered) => {
+    const h = await setup([first, latest]);
+    await h.coordinator.handle(message('om_task'), h.config);
+    const session = await vi.waitFor(() => h.sent[0]!.sessionId);
+    const task = async () => (await h.runtime.getTasks(session))[0]!;
+    await h.until(async () => (await task()).status === 'reconcile_required');
+    h.coordinator.stop();
+    const owner = { kind: 'installation_owner', id: 'installation_owner' } as const;
+    const { runId, tasks, resourceChecks } = await h.runtime.inspectExecutionRecovery(session, owner);
+    const { attemptId, revision } = tasks[0]!.attempt!;
+    await h.runtime.confirmExecutionRecovery(session, { runId, taskId: (await task()).id, attemptId, expectedRevision: revision, resourceChecks, evidenceRefs: ['operator:reviewed'],
+      decisionId: 'retry', action: 'retry', allowDuplicateEffects: true }, owner);
+    await h.until(async () => (await task()).status === 'failed');
+    await h.restart();
+    await h.reconcileAt(start + minute);
+    const card = await h.result('om_task');
+    expect(card.state).toBe('failed');
+    expect(buttons(card).includes('quota_resume_schedule')).toBe(offered);
+    if (offered) {
+      expect(await h.record()).toMatchObject({ status: 'offered', attemptId: (await task()).currentAttemptId });
+      expect(await h.click('quota_resume', 'om_task')).toMatchObject({ type: 'success' });
+    } else expect(await readQuotaResume(h.repos.config, session)).toBeUndefined();
+  });
 });

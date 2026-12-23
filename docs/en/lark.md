@@ -276,7 +276,7 @@ How it behaves:
 - The allowlist, group permissions, external groups, group @ rules and usage caps apply as for text messages; audio is downloaded and recognized only after they pass. A voice message cannot carry an @, so in groups it is handled only where the existing rules already wake the bot without one (replying to the bot, continuing a topic the bot took, group participation deciding to act).
 - The progress card shows the recognized text ("语音内容：…") so you can spot mistakes; the request sent to the Agent starts with "（语音转写）".
 - The text is only an ordinary request: saying `/stop`, "停", "确认", "同意" or "批准" runs no command and counts as neither an approval nor an answer. A voice reply to a result card continues that work and cannot accept it.
-- Voice cannot answer a question or confirm anything. When you reply to a question, plan or confirmation card, or a question is waiting and typed text would be taken as its answer, the bot downloads and recognizes nothing, starts no task and only asks you to type or use the card. A question with options needs recognition first: saying one of the options gets the same message, anything else runs as a new request.
+- Voice cannot answer a question or confirm anything. When you reply to a question, plan or confirmation card, or a question is waiting and typed text would be taken as its answer, the bot downloads and recognizes nothing, starts no task and only asks you to type or use the card. A question with options needs recognition first: saying one of the options gets the same message, anything else runs as a new request. If the service restarts during recognition, the questions waiting when the message arrived still decide this.
 - One message is limited to 60 seconds. If it is too long, `ffmpeg` is missing, the scope is missing, recognition fails or nothing is heard, no Agent is started and the bot explains why under the message.
 - Redelivery and restart recovery do not recognize the same message again. The recognized text is kept with the intake record; audio is written to a temporary file only for conversion, deleted right after, and sent to no service other than Lark.
 
@@ -463,7 +463,7 @@ Once enabled:
 - If the suggestion mentioned the bot, its author can choose “作为新任务单独执行” (Run as a separate task). It queues under the author's own identity and leaves the current task alone.
 - Adoption applies only to the text shown on the card. If the original message was edited or recalled, the old button does nothing and the card is updated. Messages over 1,500 characters show only the beginning, and messages with images or files show only their text. Both link to the original and cannot be adopted with one click; the requester can restate them instead.
 - With [voice messages to text](#voice) enabled, a voice message is transcribed before it is listed and can be adopted like text. If transcription fails or is off, it is treated as an attachment.
-- When the task ends with suggestions left, the bot tells the requester how many. Adopting one afterwards runs it as the next turn; nothing runs on its own.
+- When the task ends with suggestions left, the bot tells the requester how many. Adopting one afterwards runs it as the next turn; nothing runs on its own. A service restart does not affect suggestions still waiting, even if the task ended during the restart.
 - Slash commands, answers to questions, approvals and “停” (stop) follow the existing rules and never become suggestions. “How far along is it?” does become one, so use `/status` for progress.
 - Unchanged cases: people who may not use the bot are refused as before. Tasks started from Web, a schedule or another bot have nobody to adopt suggestions, so the existing rules apply. Messages that arrive while a task is still being prepared queue as usual.
 
@@ -501,7 +501,8 @@ Muting affects only that topic. It never expires and survives restarts and `/new
 
 - Administrators can allow all external groups in the bot settings, or allow or block a single group in group management. Nothing said in the group can enable it.
 - When a group becomes external, the bot stops within an hour, or immediately once someone from another tenant sends a message or clicks a button.
-- If the bot cannot tell whether a group is external (usually because the app lacks permission to read group information), people from its own tenant keep working, people from other tenants are refused, and `/status` and `dutydeck doctor` report it.
+- If a group becomes external, or an administrator withdraws permission, while a task is running, the task still finishes, but its progress, result, question cards and approval cards are no longer posted there. The bot tells the requester in a private message and links to the Web page (without a configured Web address, it asks them to contact an administrator). The result is not posted to the group later; questions and approvals are posted automatically once the group is allowed again, and otherwise wait until they time out.
+- If the bot cannot tell whether a group is external (usually because the app lacks permission to read group information), people from its own tenant keep working and results are still posted, people from other tenants are refused, and `/status` and `dutydeck doctor` report it.
 
 ### Look up past conclusions, including other groups <a id="past-conclusions"></a>
 
