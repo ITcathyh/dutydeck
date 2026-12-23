@@ -201,6 +201,23 @@ it('deletes only the version that was seen', async () => {
   expect(await h.service.get('reader')).toMatchObject({ revision: 3 });
 });
 
+it('never matches a page opened before a profile was deleted and created again under the same id', async () => {
+  const h = await fixture(); const old = await h.service.save(reader, 0);
+  await h.service.remove('reader', old.revision);
+  expect(await h.service.get('reader')).toBeUndefined(); expect(await h.service.list()).toEqual([]);
+  await expect(h.service.save({ ...reader, name: '旧页面' }, old.revision)).rejects.toMatchObject({ code: 'ROLE_PROFILE_CHANGED' });
+  await expect(h.service.remove('reader', old.revision)).rejects.toMatchObject({ code: 'ROLE_PROFILE_NOT_FOUND' });
+  await expect(h.service.bindGroup('cli_example', 'oc_group', 'reader')).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
+  await expect(saveLarkConfig(h.repos.config, undefined, { originalAppId: 'cli_example', roleProfileId: 'reader' })).rejects.toMatchObject({ code: 'ROLE_PROFILE_MISSING' });
+  for (let round = 0; round < 2; round++) {
+    const rebuilt = await h.service.save({ ...reader, name: '重建' }, 0);
+    expect(rebuilt.revision).toBeGreaterThan(old.revision + round);
+    for (const act of [() => h.service.remove('reader', old.revision), () => h.service.save({ ...reader, name: '旧页面' }, old.revision)]) await expect(act()).rejects.toMatchObject({ code: 'ROLE_PROFILE_CHANGED' });
+    expect(await h.service.get('reader')).toEqual(rebuilt);
+    await h.service.remove('reader', rebuilt.revision);
+  }
+});
+
 it('never leaves a bot or a group bound to a profile deleted at the same moment', async () => {
   const group = await fixture(); await group.service.save(reader);
   // 删除已经查过没人用，随后群里绑上了它。

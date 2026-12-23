@@ -22,7 +22,8 @@ export interface CredentialDelegation extends CredentialDelegationScope {
   /** 确认时本人那份个人授权的版本；那份授权没了或换了账号，代写也就停了。 */
   grantVersion: string;
 }
-type Target = Pick<CredentialDelegation, 'bindingId' | 'provider'>;
+/** configDigest 是外部系统此刻的配置：地址或客户端换过后，按旧配置授权的代写用不了，也不占资源。 */
+type Target = Pick<CredentialDelegation, 'bindingId' | 'provider'> & Pick<CredentialGrantRecord, 'configDigest'>;
 
 export const credentialDelegationLines = (scope: CredentialDelegationScope): string[] => {
   const restricted = scope.operations.filter(item => item.restricted), usual = scope.operations.filter(item => !item.restricted);
@@ -39,9 +40,19 @@ export const credentialDelegationLines = (scope: CredentialDelegationScope): str
 export class CredentialDelegations {
   constructor(private readonly config: ConfigRepository, private readonly grants: Pick<CredentialGrants, 'get'>, private readonly now: () => number) {}
 
-  async list(): Promise<CredentialDelegation[]> {
+  /** 记录上没有停用的全部许可，其中可能有本人授权已经没了、还没来得及停用的。 */
+  private async stored(): Promise<CredentialDelegation[]> {
     return (await this.config.list?.(prefix) ?? []).map(row => JSON.parse(row.value) as CredentialDelegation).filter(item => item.status === 'active');
   }
+  /**
+   * 仍然有效的许可和它依附的个人授权。每次都按本人授权的现状判断，不只看许可自己的状态：
+   * 两份记录分开保存，中途退出时授权已经撤销而许可还没停用，也不能算数。
+   */
+  private async backed(): Promise<Array<{ item: CredentialDelegation; grant: CredentialGrantRecord }>> {
+    const items = await Promise.all((await this.stored()).map(async item => ({ item, grant: await this.grants.get(credentialGrantId(item.provider, item.bindingId, { appId: item.appId, openId: item.openId })) })));
+    return items.filter((entry): entry is { item: CredentialDelegation; grant: CredentialGrantRecord } => entry.grant?.status === 'active' && entry.grant.version === entry.item.grantVersion);
+  }
+  async list(): Promise<CredentialDelegation[]> { return (await this.backed()).map(({ item }) => item); }
   async get(id: string): Promise<CredentialDelegation | undefined> {
     const raw = await this.config.get(prefix + id);
     return raw ? JSON.parse(raw) as CredentialDelegation : undefined;
@@ -50,16 +61,16 @@ export class CredentialDelegations {
   expired(item: CredentialDelegation) { return Date.parse(item.expiresAt) <= this.now(); }
 
   /** 同一资源的同一类操作只能有一个授权人，执行时就不需要在几个人之间挑。 */
-  async assertFree(scope: CredentialDelegationScope, openId: string): Promise<void> {
-    const taken = (await this.list()).some(item => item.openId !== openId && !this.expired(item) && item.bindingId === scope.bindingId && item.provider === scope.provider
+  async assertFree(scope: CredentialDelegationScope, openId: string, configDigest: string): Promise<void> {
+    const taken = (await this.backed()).some(({ item, grant }) => item.openId !== openId && !this.expired(item) && grant.configDigest === configDigest && item.bindingId === scope.bindingId && item.provider === scope.provider
       && item.resources.some(resource => scope.resources.includes(resource)) && item.operations.some(operation => scope.operations.some(own => own.id === operation.id)));
     if (taken) throw new RuntimeError('CREDENTIAL_DELEGATION_CONFLICT', '其中有资源已经由另一个人授权了同类操作。请先让对方或管理员撤销。', 409);
   }
   /** 同一个人对同样资源再次确认就是续期或改范围，覆盖原来那份。 */
   async confirm(scope: CredentialDelegationScope, requester: CredentialRequester): Promise<CredentialDelegation> {
-    await this.assertFree(scope, requester.openId);
     const grant = await this.grants.get(credentialGrantId(scope.provider, scope.bindingId, requester));
     if (grant?.status !== 'active') throw new RuntimeError('CREDENTIAL_REVOKED', '本人对这个外部系统的授权刚刚失效，请重新发起代写授权。', 403);
+    await this.assertFree(scope, requester.openId, grant.configDigest);
     const id = createHash('sha256').update(JSON.stringify([scope.provider, scope.bindingId, requester.appId, requester.openId, [...scope.resources].sort()])).digest('hex').slice(0, 40);
     const now = this.now();
     return this.save({ ...scope, id, openId: requester.openId, status: 'active', grantVersion: grant.version, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + scope.days * dayMs).toISOString() });
@@ -72,18 +83,18 @@ export class CredentialDelegations {
   }
   /** 个人授权撤销、失效或换了账号后，停掉由它派生的代写；keep 是仍然有效的那一版。机器主人的预设不在这里，不受影响。 */
   async endWith({ provider, bindingId, appId, openId }: Pick<CredentialGrantRecord, 'provider' | 'bindingId' | 'appId' | 'openId'>, keep?: string): Promise<number> {
-    const ended = (await this.list()).filter(item => item.provider === provider && item.bindingId === bindingId && item.appId === appId && item.openId === openId && item.grantVersion !== keep);
+    const ended = (await this.stored()).filter(item => item.provider === provider && item.bindingId === bindingId && item.appId === appId && item.openId === openId && item.grantVersion !== keep);
     for (const item of ended) await this.revoke(item.id);
     return ended.length;
   }
-  /** 一次执行的全部资源必须落在同一个人的同一份授权里。只剩过期的那份时也返回，由调用方说明已到期。 */
+  /** 一次执行的全部资源必须落在同一个人的同一份授权里。只剩过期的，或按旧配置授权的那份时也返回，由调用方说明原因。 */
   async find(target: Target, operation: string, resources: string[]): Promise<CredentialDelegation | undefined> {
-    const matching = (await this.list()).filter(item => item.bindingId === target.bindingId && item.provider === target.provider
+    const matching = (await this.backed()).filter(({ item }) => item.bindingId === target.bindingId && item.provider === target.provider
       && item.operations.some(own => own.id === operation) && resources.every(resource => item.resources.includes(resource)));
-    const usable = matching.filter(item => !this.expired(item));
+    const usable = matching.filter(({ item, grant }) => !this.expired(item) && grant.configDigest === target.configDigest);
     // 同一个人的多份授权可能重叠，取最晚到期的一份；不同的人不会重叠，见 assertFree。
-    if (new Set(usable.map(item => item.openId)).size > 1) throw new RuntimeError('CREDENTIAL_DELEGATION_CONFLICT', '同一资源有多个授权人，无法确定用谁的身份。请管理员撤销多余的授权。', 409);
-    return (usable.length ? usable : matching).sort((a, b) => b.expiresAt.localeCompare(a.expiresAt) || a.id.localeCompare(b.id))[0];
+    if (new Set(usable.map(({ item }) => item.openId)).size > 1) throw new RuntimeError('CREDENTIAL_DELEGATION_CONFLICT', '同一资源有多个授权人，无法确定用谁的身份。请管理员撤销多余的授权。', 409);
+    return (usable.length ? usable : matching).map(({ item }) => item).sort((a, b) => b.expiresAt.localeCompare(a.expiresAt) || a.id.localeCompare(b.id))[0];
   }
   /** 快到期、还没提醒过的授权；短期授权在剩余四分之一时间时提醒。 */
   async expiring(): Promise<CredentialDelegation[]> {
