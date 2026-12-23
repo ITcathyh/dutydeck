@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NodeDispatch, NodeSummary } from '@dutydeck/shared';
 import type { Agent } from '../api';
 import { setInstance } from '../lib/instance';
+import { newSessionDrafts, nodeDispatchDrafts } from '../sessions/new-session-drafts';
 import { NewSessionModal } from '../sessions/NewSessionModal';
 import { effectiveStatus } from '../sessions/status';
 import { dispatchStatusText } from './node-display';
@@ -26,7 +27,7 @@ beforeEach(() => {
     return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
   }));
 });
-afterEach(() => { cleanup(); setInstance(undefined); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); newSessionDrafts.clear(); nodeDispatchDrafts?.clear(); setInstance(undefined); vi.unstubAllGlobals(); });
 
 const wrap = (child: React.ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{child}</QueryClientProvider>);
 const agents = [{ id: 'codex', name: 'Codex', protocol: 'acp', permissionMode: 'ask' }] as Agent[];
@@ -123,6 +124,55 @@ it('keeps the same dispatch id when retrying after a lost response, and a new on
   const ids = calls.filter(call => call.method === 'POST').map(call => call.body.id);
   expect(ids[0]).toBe(ids[1]);
   expect(ids[2]).not.toBe(ids[1]);
+});
+
+it('keeps the id of an unconfirmed task when the dialog is closed and opened again, until the task is changed or answered', async () => {
+  let attempt = 0;
+  reply = (method, url) => {
+    if (method !== 'POST' || !url.endsWith('/dispatches')) return undefined;
+    if (++attempt <= 3) throw new TypeError('network lost');
+    return { status: 202, body: dispatch({ state: 'delivering', sessionId: undefined }) };
+  };
+  const ids = () => calls.filter(call => call.method === 'POST').map(call => call.body.id);
+  const submit = async (goal: string | undefined, directory?: string) => {
+    openModal();
+    if (goal !== undefined) fireEvent.change(screen.getByLabelText('任务目标'), { target: { value: goal } });
+    await chooseMachine(/笔记本/);
+    if (directory) fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: directory } });
+    const before = ids().length;
+    fireEvent.click(screen.getByRole('button', { name: '创建并执行' }));
+    await waitFor(() => expect(ids()).toHaveLength(before + 1));
+    if (attempt <= 3) await screen.findByText('network lost');
+    cleanup();
+  };
+  await submit('修复测试', '/home/me/code/app');
+  // 重新打开时，上次填的目录还在，内容相同就沿用编号。
+  await submit(undefined);
+  expect(calls.filter(call => call.method === 'POST')[1]!.body).toMatchObject({ prompt: '修复测试', cwd: '/home/me/code/app' });
+  expect(ids()[1]).toBe(ids()[0]);
+  await submit('换个任务');
+  expect(ids()[2]).not.toBe(ids()[0]);
+  await submit(undefined);
+  expect(ids()[3]).toBe(ids()[2]);
+  await waitFor(() => expect(nodeDispatchDrafts.size).toBe(0));
+  await submit('换个任务');
+  expect(ids()[4]).not.toBe(ids()[3]);
+});
+
+it('starts a new task when the unconfirmed one turns out to have been cancelled', async () => {
+  let attempt = 0;
+  reply = (method, url) => method === 'POST' && url.endsWith('/dispatches') ? { status: 202, body: dispatch({ state: ++attempt === 1 ? 'cancelled' : 'delivering', sessionId: undefined, taskStatus: undefined }) } : undefined;
+  const { onClose } = openModal();
+  fireEvent.change(screen.getByLabelText('任务目标'), { target: { value: '修复测试' } });
+  await chooseMachine(/笔记本/);
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: '创建并执行' }));
+  submit();
+  await screen.findByText(/已经取消/);
+  expect(onClose).not.toHaveBeenCalled();
+  submit();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  const ids = calls.filter(call => call.method === 'POST').map(call => call.body.id);
+  expect(ids[1]).not.toBe(ids[0]);
 });
 
 it('explains why a read-only machine cannot take tasks', async () => {

@@ -57,11 +57,12 @@ After identifying an unregistered foreground service, `dutydeck update` refuses 
 - **Always offline**: check that Dutydeck is running there, that it can open the main service's https address, and that the reverse proxy allows WebSocket (path `/api/node-link/connect`). It retries automatically, at most about one minute apart.
 - **The join code is invalid**: a code is valid for 10 minutes and works once. Issue a new one on the main service and copy it completely.
 - **The main service's identity does not match**: the service that answered is not the one that issued the code, or the main service has a different database. Check the address. If the main service really was rebuilt, run `dutydeck node leave` on the machine and join again.
-- **The credential is already used with another database**: `node-link.json` was copied to another machine, or this machine's database changed. Each machine joins separately: run `leave`, `revoke` the old entry on the main service, then join with a new code.
+- **The credential is already used with another database**: `<database file name>.node-link.json` was copied to another machine, or this machine's database changed. Each machine joins separately: run `leave`, `revoke` the old entry on the main service, then join with a new code.
 - **The machine does not allow an action**: that machine decides. Run `dutydeck node permissions --allow <capabilities>` or `--allow-dir <directory>` on it; both options replace the previous value.
 - **A version is too old**: upgrade the side named in the message; the machine then connects by itself.
 - **“机器离线，状态未知”** (machine offline, state unknown): the task may still be running there. Do not dispatch it again. Wait for the machine to reconnect, or check on the machine itself.
-- **The credential file is too permissive**: run `chmod 600` on `node-link.json` as the message says.
+- **The credential file is too permissive**: run `chmod 600` on `<database file name>.node-link.json` as the message says.
+- **The instance cannot be verified** (`NODE_INSTANCE_UNVERIFIED`): the service at `--url` did not answer, or it does not use the database given by `--database`. The credential was not changed. Check both options; if the service is not running, drop `--url` and give only `--database`.
 
 **Claude Code / CCFlash finished, but the Lark card reports missing tool results?** Older versions could interpret historical API request snapshots in CLI logs as current tool calls. After upgrading, these snapshots neither enter the execution timeline nor acknowledge the current prompt. Actual tool calls without results still cause a failure status.
 

@@ -347,7 +347,7 @@ dutydeck node leave                       # disconnect and delete the local cred
 - Settings, secrets, bots, deployment, share links, usage summaries and schedule management are not available to the main service. Use the machine itself for those.
 - If the main service is compromised, the attacker gets exactly what you allowed in the table above. Stay read-only or list only dedicated directories if that is not acceptable.
 
-**Credential.** The code is only exchanged for a credential. The credential is a private key generated on this machine and stored in `node-link.json` next to the database (mode 0600). It is never sent to the main service and is not part of database backups. Both sides verify each other on every connection. The credential is bound to this machine's database and does not work when copied elsewhere.
+**Credential.** The code is only exchanged for a credential. The credential is a private key generated on this machine and stored next to the database in `<database file name>.node-link.json`, for example `dutydeck.db.node-link.json` (mode 0600). It is never sent to the main service and is not part of database backups. Both sides verify each other on every connection. The credential is bound to this machine's database and does not work when copied elsewhere. With several instances on one machine, use `--database` to name the one to change. When `join`, `permissions` or `leave` also gets `--url`, the command first verifies that the service at that address uses this very database; if it cannot, it reports an error and changes nothing.
 
 **Plain http.** Unless the main service is on the same host, its address must start with `https://`. Add `--insecure-http` only on a network you trust: anyone who can see the traffic can read the task content and may be able to alter it.
 
@@ -364,8 +364,9 @@ dutydeck node revoke node-1a2b3c4d                   # disconnect now and invali
 
 - **When a machine is offline**, no task is created and the command says so. Only `--wait-online` queues the task until the machine reconnects, for at most 30 days and 50 tasks per machine. A task is never moved to another machine.
 - **When the connection drops**, running tasks show "机器离线，状态未知" (machine offline, state unknown). They are not marked failed and are not run again. The task keeps running on that machine, and the main service updates from its records after it reconnects.
-- **The dispatch id** makes a task run at most once. If a command reports that no answer arrived, retry with the `--key` it prints.
-- **Revoking a machine** does not stop its running tasks or delete its records. Tasks already sent without a result show "结果未知" (result unknown) on the main service.
+- **The workspace** is the chosen directory itself by default. `--workspace worktree` always means an isolated working directory: if one cannot be created, for example because the directory is not a Git repository, the task does not run and the reason is reported. It never falls back to the original directory. `workspaceMode` in the result is the mode actually used.
+- **The dispatch id** makes a task run at most once. If a command reports that no complete answer arrived, retry with the `--key` it prints. The full dispatch record is kept for 30 days after the task ends; after that only the id, a digest of the content and the outcome remain, and submitting the old id still returns the original task's result. Reusing an id with different content is refused.
+- **Revoking a machine** does not stop its running tasks or delete its records. Tasks already sent without a result show "结果未知" (result unknown) on the main service. The same is shown when that machine can no longer find the task, for example because its session was cleaned up.
 - **Dispatching from Lark**: bot administrators can use `/node` in a topic to pick a machine, dispatch, approve, stop and continue; see the [Lark guide](lark.md#node-tasks). Joined machines do not need an upgrade.
 
 ## Bot setting keys

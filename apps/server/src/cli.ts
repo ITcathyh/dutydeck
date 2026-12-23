@@ -563,7 +563,7 @@ async function main() {
       if (action === 'join') output(await runNodeJoin(args[0]!, input, { database: resolveCliDatabase(input.database),
         readCode: async () => (await readSecretValue({ valueFd: input.codeFd }, { prompt: '加入口令（输入不回显）：' })).toString('utf8') }));
       else if (action === 'permissions') output(await runNodePermissions(input, resolveCliDatabase(input.database)));
-      else if (action === 'leave') output(runNodeLeave(resolveCliDatabase(input.database)));
+      else if (action === 'leave') output(await runNodeLeave(input, resolveCliDatabase(input.database)));
       else if (action === 'status') output(await runNodeStatus(input, resolveCliDatabase(input.database)));
       else {
         let prompt = input.stdin ? '' : input.prompt;

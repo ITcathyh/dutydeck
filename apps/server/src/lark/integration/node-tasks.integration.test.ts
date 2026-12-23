@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
+import { executionTaskId } from '@dutydeck/storage/helpers';
 import { agentConfigSchema, permissionOperation, type NodeCapability, type PolicyAction, type StoredLarkConfig, type TaskStatus } from '@dutydeck/shared';
 import { larkBotsConfigKey } from '../../bots/config.js';
 import { NodeChatTasks, type NodeChatTask } from '../../nodes/chat-tasks.js';
@@ -13,7 +14,7 @@ import { NodeDispatchQueue } from '../../nodes/dispatches.js';
 import { NodeGate } from '../../nodes/gate.js';
 import { NodeHub } from '../../nodes/hub.js';
 import { NodeLink } from '../../nodes/link.js';
-import { nodeLinkFile, writeNodeLink } from '../../nodes/link-file.js';
+import { nodeLinkFile, readNodeLink, writeNodeLink } from '../../nodes/link-file.js';
 import { createKeyPair, dispatchRequestSchema, nodeProtocol, parseJoinCode } from '../../nodes/protocol.js';
 import { NodeRegistry } from '../../nodes/registry.js';
 import { LarkServiceError } from '../api/client.js';
@@ -100,7 +101,7 @@ async function remoteService() {
   });
 }
 
-interface Options { chatType?: 'group' | 'p2p'; external?: boolean; managed?: { role?: boolean; highRisk?: boolean }; bot?: Partial<StoredLarkConfig>; noticeDelayMs?: number }
+interface Options { chatType?: 'group' | 'p2p'; external?: boolean; managed?: { role?: boolean; highRisk?: boolean }; bot?: Partial<StoredLarkConfig>; noticeDelayMs?: number; offlineGraceMs?: number }
 async function world(options: Options = {}) {
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' });
   cleanups.push(() => repos.close());
@@ -140,7 +141,7 @@ async function world(options: Options = {}) {
     main.hub = new NodeHub(registry, log, { syncIntervalMs: 40, syncTimeoutMs: 1_500, dispatchTimeoutMs: 3_000 });
     main.dispatches = await NodeDispatchQueue.load(repos.config, registry, main.hub, log);
     main.chat = await NodeChatTasks.load({ config: repos.config, registry, hub: main.hub, dispatches: main.dispatches, log,
-      channel: createNodeChatChannel({ repositories: repos, groups, client: () => service as any, usage }), timing: { tickMs: 30, offlineGraceMs: 60, replyWithinMs: 1_000, retryMinMs: 20, retryMaxMs: 100, noticeDelayMs: options.noticeDelayMs ?? 60 } });
+      channel: createNodeChatChannel({ repositories: repos, groups, client: () => service as any, usage }), timing: { tickMs: 30, offlineGraceMs: options.offlineGraceMs ?? 60, replyWithinMs: 1_000, retryMinMs: 20, retryMaxMs: 100, noticeDelayMs: options.noticeDelayMs ?? 60 } });
     main.coordinator = new TestLarkCoordinator(runtime as any, service as any, log as any, Math.random, 'ou_bot', undefined, repos.channelMappings, async () => 'topic', undefined, groups, { store: repos.config, nodeTasks: main.chat } as any);
     await main.coordinator.initializeWorkflows(config);
   };
@@ -159,14 +160,14 @@ async function world(options: Options = {}) {
     const file = nodeLinkFile(join(directory, 'dutydeck.db')), values = new Map<string, string>();
     writeNodeLink(file, { version: 1, url, nodeId: node.id, name, privateKey: keys.privateKey, mainPublicKey: registry.identity.publicKey, allowInsecure: false, directories: [code], allow });
     const link: NodeLink = new NodeLink({ file, installationId: `installation-${name}-00000000`, log, timing: { fileCheckMs: 30, retryMinMs: 20, retryMaxMs: 60, silenceMs: 3_000 } }, () => gate);
-    const gate = new NodeGate({ policy: () => link.policy(), version, config: { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } }, localUrl: () => service_.url, localToken: async () => null,
+    const gate = new NodeGate({ policy: () => link.policy(), linkId: () => link.id(), version, config: { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } }, localUrl: () => service_.url, localToken: async () => null,
       sessions: { getSession: async id => service_.sessions.find(item => item.id === id), listSessions: async () => service_.sessions } });
     link.start();
     cleanups.push(() => link.stop());
     const online = () => wait(() => expect(main.hub.summaries().find(item => item.id === node.id)).toMatchObject({ online: true, info: { version } }));
     await online();
     const cut = async () => { link.stop(); await wait(() => expect(main.hub.isOnline(node.id)).toBe(false)); };
-    return Object.assign(service_, { id: node.id, link, cut, restore: async () => { link.start(); await online(); } });
+    return Object.assign(service_, { id: node.id, link, file, cut, restore: async () => { link.start(); await online(); } });
   };
   const chatType = options.chatType ?? 'group', chatId = chatType === 'group' ? 'oc_team' : 'oc_direct';
   const say = async (messageId: string, text: string, patch: Partial<LarkMessageEvent> = {}) => {
@@ -192,6 +193,16 @@ async function world(options: Options = {}) {
   return { repos, config, service, groups, usage, registry, main, runtime, boot, halt, join: join_, say, tasks, only, card, values, click, replies, lastReply, cards, chatId };
 }
 type World = Awaited<ReturnType<typeof world>>;
+/** 停下主服务，把库里的任务记录改成很久以前的样子再启动。 */
+const reboot = async (w: World, change: (task: any) => void) => {
+  await w.halt();
+  const stored = JSON.parse((await w.repos.config.get('nodes.chat_tasks'))!);
+  stored.tasks.forEach(change);
+  await w.repos.config.set('nodes.chat_tasks', JSON.stringify(stored));
+  await w.boot();
+  w.main.chat.start();
+};
+const ago = (hours: number) => new Date(Date.now() - hours * 60 * 60_000).toISOString();
 const taskCards = (w: World) => [...w.service.reply.mock.calls, ...w.service.send.mock.calls].filter(([input]) => String(input.idempotencyKey).startsWith('chat-'));
 /** 另发的提醒，每次发送尝试算一条。 */
 const notices = (w: World) => [...w.service.replyText.mock.calls, ...w.service.sendText.mock.calls].map(([input]) => input).filter(input => String(input.idempotencyKey).startsWith('chat-'));
@@ -289,6 +300,68 @@ describe('选机器派活', () => {
     await running(w);
     expect(laptop.tasks.map(task => task.prompt)).toEqual(['第二项']);
     expect(new Set(w.service.reply.mock.calls.filter(([input]) => input.idempotencyKey === w.tasks().at(-1)!.id).map(([input]) => input.idempotencyKey)).size).toBe(1);
+  });
+});
+
+describe('卡片上的表单', () => {
+  it('还停在上一台机器的表单不能把任务派给后来选的机器；提交后卡片补上最新选项', async () => {
+    const w = await world(), laptop = await w.join('laptop'), desktop = await w.join('desktop');
+    await w.say('om_1', '/node -- 修复失败的测试');
+    await w.click('pick', { node: laptop.id });
+    const old = await wait(() => { const value = w.values().find(item => item.dutydeck_node === 'submit'); expect(value).toBeDefined(); return value; });
+    const task = w.only(), source = { messageId: task.card.messageId!, chatId: w.chatId }, update = w.service.update.getMockImplementation()!;
+    // 另一位管理员改选了 desktop，但卡片没更新成功，大家看到的还是 laptop 的表单。
+    w.service.update.mockImplementation(async () => { throw new Error('timeout'); });
+    await w.main.coordinator.handleAction({ dutydeck_node: 'pick', task: task.id, node: desktop.id }, 'ou_admin', source);
+    const submit = () => w.main.coordinator.handleAction({ ...old, form_value: { directory: '1', agent: '0' } }, 'ou_admin', source);
+    expect(await submit()).toMatchObject({ type: 'warning', content: expect.stringContaining('没有派活') });
+    w.service.update.mockImplementation(update);
+    await wait(() => expect(w.card()).toContain('desktop'));
+    // 又选回同一台机器：选项可能已经变了，旧表单同样不算数。
+    await w.main.coordinator.handleAction({ dutydeck_node: 'pick', task: task.id, node: laptop.id }, 'ou_admin', source);
+    expect(await submit()).toMatchObject({ type: 'warning' });
+    expect(w.only().state).toBe('choosing');
+    await wait(() => expect(w.values().find(item => item.dutydeck_node === 'submit')?.node).toBe(laptop.id));
+    expect(await w.click('submit', { form_value: { directory: '1', agent: '0' } })).toMatchObject({ type: 'success' });
+    await running(w);
+    expect(desktop.tasks).toEqual([]);
+    expect(laptop.tasks).toHaveLength(1);
+  });
+
+  it('更新失败的表单会自己补上，不用等人再点一次', async () => {
+    const w = await world(), laptop = await w.join('laptop'), update = w.service.update.getMockImplementation()!;
+    await w.say('om_1', '/node -- 任务');
+    let failures = 0;
+    w.service.update.mockImplementation(async input => { if (++failures < 3) throw new Error('timeout'); return update(input); });
+    await w.click('pick', { node: laptop.id });
+    await wait(() => expect(w.values().some(value => value.dutydeck_node === 'submit')).toBe(true));
+  });
+
+  it('选了离线的机器就能直接排队；它上线后表单跟着更新', async () => {
+    const w = await world({ offlineGraceMs: 60_000 }), laptop = await w.join('laptop');
+    await laptop.cut();
+    await w.say('om_1', '/node -- 任务');
+    await w.click('pick', { node: laptop.id });
+    await wait(() => expect(w.card()).toContain('等它上线后开始'));
+    await laptop.restore();
+    await wait(() => expect(w.card()).toContain('派过去'));
+    await laptop.cut();
+    // 刚断开时先不动表单，免得清掉正在填的内容；这时提交会说明原因，并换成能排队的表单。
+    expect(await w.click('submit', { form_value: { directory: '0', agent: '0' } })).toMatchObject({ type: 'warning', content: expect.stringContaining('刚刚断开') });
+    await wait(() => expect(w.card()).toContain('等它上线后开始'));
+    expect(await w.click('submit', { form_value: { directory: '0', agent: '0' } })).toMatchObject({ type: 'success' });
+    await laptop.restore();
+    await running(w);
+    expect(laptop.tasks).toHaveLength(1);
+  });
+
+  it('目录太长时说明没有派活，不会一直重试', async () => {
+    const w = await world(), laptop = await w.join('laptop');
+    await w.say('om_1', `/node laptop --cwd /${'a'.repeat(4096)} -- 任务`);
+    await wait(() => expect(w.card()).toContain('没有派成'));
+    expect(w.card()).toContain('工作目录');
+    expect(w.main.dispatches.list()).toEqual([]);
+    expect(laptop.tasks).toEqual([]);
   });
 });
 
@@ -564,6 +637,67 @@ describe('在话题里继续', () => {
     expect(laptop.tasks).toHaveLength(2);
   });
 
+  it('断线前可能已经收下的续话，重新核对时被拒绝也不说成没有派：找得到就接着更新，找不到就是结果未知', async () => {
+    for (const received of [true, false]) {
+      const { w, laptop } = await start();
+      laptop.finish('第一轮完成。');
+      await wait(() => expect(w.card()).toContain('第一轮完成。'));
+      laptop.fail = (_method, url) => url.endsWith('/send') ? 'drop' : undefined;
+      await w.say('om_2', '/node continue 再补一个测试');
+      await wait(() => expect(laptop.tasks).toHaveLength(2));
+      await laptop.cut();
+      expect(w.tasks().at(-1)).toMatchObject({ state: 'delivering' });
+      // 真实服务按会话和幂等键算出任务编号。
+      const taskId = executionTaskId('runtime', 'ses_1', w.tasks().at(-1)!.id);
+      if (received) laptop.tasks[1]!.id = taskId; else laptop.tasks.pop();
+      laptop.fail = undefined;
+      writeNodeLink(laptop.file, { ...readNodeLink(laptop.file)!, allow: [] });
+      await laptop.restore();
+      if (received) {
+        await wait(() => expect(w.tasks().at(-1)).toMatchObject({ state: 'accepted', taskId, taskStatus: 'running' }));
+        laptop.finish('测试补好了。');
+        await wait(() => expect(w.card()).toContain('测试补好了。'));
+      } else {
+        await wait(() => expect(w.card()).toContain('结果未知'));
+        await wait(() => expect(notices(w).at(-1)?.text).toContain('结果未知，需要核对'));
+        expect(w.card()).not.toContain('没有派成');
+      }
+      expect(notices(w).map(notice => notice.text).join()).not.toContain('没有派出去');
+      expect(laptop.tasks).toHaveLength(received ? 2 : 1);
+    }
+  });
+
+  it('第一次发送就被明确拒绝的，仍然说明没有派成', async () => {
+    const { w, laptop } = await start();
+    laptop.finish('第一轮完成。');
+    await wait(() => expect(w.card()).toContain('第一轮完成。'));
+    laptop.sessions.splice(0);
+    await w.say('om_2', '/node continue 再补一个测试');
+    await wait(() => expect(w.card()).toContain('没有派成'));
+  });
+
+  it('回复的任务卡已经清理，或还没有选好机器时，说明不能继续，不改发给话题里的另一个会话', async () => {
+    const { w, laptop } = await start(), desktop = await w.join('desktop');
+    const first = w.only().card.messageId!;
+    laptop.finish('第一项完成。');
+    await wait(() => expect(w.card()).toContain('第一项完成。'));
+    await reboot(w, task => { task.updatedAt = ago(8 * 24); });
+    await wait(() => expect(w.main.hub.isOnline(desktop.id)).toBe(true));
+    await w.say('om_2', '/node desktop --cwd app -- 第二项');
+    await running(w);
+    expect(w.tasks()).toHaveLength(1);
+    await w.say('om_3', '/node continue 继续修改', { parentId: first });
+    expect(w.lastReply()).toContain('已经清理');
+    await w.say('om_4', '/node');
+    const draft = w.tasks().find(task => task.state === 'choosing')!;
+    await w.say('om_5', '/node continue 继续修改', { parentId: draft.card.messageId! });
+    expect(w.lastReply()).toContain('未执行');
+    expect([laptop.tasks.length, desktop.tasks.length]).toEqual([1, 1]);
+    // 没有指明卡片时照旧接着话题里剩下的那一项。
+    await w.say('om_6', '/node continue 继续修改');
+    await wait(() => expect(desktop.tasks).toHaveLength(2));
+  });
+
   it('话题里没有远端任务，或有几个会话分不清时，说明原因，不猜', async () => {
     const { w, laptop } = await start();
     await w.say('om_2', '/node continue 接着做', { threadId: 'omt_else', rootId: 'om_else' });
@@ -683,6 +817,20 @@ describe('另发提醒', () => {
     expect(notices(w)).toEqual([]);
     await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision + 1, notificationsPaused: false } as any, 'installation_owner');
     await wait(() => expect(notices(w)).toHaveLength(1));
+  });
+
+  it('暂停超过一天再恢复，完成提醒仍然补发一次', async () => {
+    const { w, laptop } = await start(), scope = { appId, chatId: w.chatId }, settings = await w.repos.collaboration.getSettings(scope);
+    await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision, notificationsPaused: true } as any, 'installation_owner');
+    laptop.finish('完成。');
+    await wait(() => expect(w.card()).toContain('已完成'));
+    await reboot(w, task => { task.updatedAt = task.notice.at = ago(25); });
+    await quiet();
+    expect(notices(w)).toEqual([]);
+    await w.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision + 1, notificationsPaused: false } as any, 'installation_owner');
+    await wait(() => expect(notices(w)).toHaveLength(1));
+    await quiet();
+    expect(notices(w)).toHaveLength(1);
   });
 
   it('静音的话题里成功结束不发，等审批和失败照发', async () => {

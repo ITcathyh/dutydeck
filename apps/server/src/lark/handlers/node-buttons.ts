@@ -10,5 +10,5 @@ export const nodeTask: CallbackHandler = async (ctx, { workflow, operatorOpenId,
   if (typeof action !== 'string' || !actions.has(action) || typeof task !== 'string' || !ctx.nodeTasks || !ctx.reconcileConfig) return { type: 'error', content: '这张卡片已失效。' };
   const form = form_value && typeof form_value === 'object' ? form_value as Record<string, unknown> : {};
   return ctx.nodeTasks.act(ctx.reconcileConfig.appId, { action: action as NodeChatAction['action'], taskId: task, nodeId: text(workflow.node), waitId: text(workflow.wait_id), choice: index(workflow.choice),
-    directory: index(form.directory), agent: index(form.agent), prompt: text(form.prompt), waitForNode: workflow.wait === '1' }, operatorOpenId, context);
+    directory: index(form.directory), agent: index(form.agent), prompt: text(form.prompt), formVersion: Number(workflow.form ?? NaN), waitForNode: workflow.wait === '1' }, operatorOpenId, context);
 };

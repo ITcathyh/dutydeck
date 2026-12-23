@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { z } from 'zod';
-import { nodeCapabilities, nodeDispatchInputSchema, nodeInfoSchema, taskStatuses } from '@dutydeck/shared';
+import { nodeCapabilities, nodeDispatchInputSchema, nodeInfoSchema, taskStatuses, workspaceModes } from '@dutydeck/shared';
 
 /** 本版本能说的协议范围；双方取都支持的最高版本，没有交集就拒绝并提示升级哪一边。 */
 export const nodeProtocol = { min: 1, max: 1 } as const;
@@ -9,6 +9,8 @@ export const NODE_JOIN_PATH = '/api/node-link/join';
 /** 主服务自己调用的接口。转发给浏览器的请求总是落在 /api/ 下，碰不到它们。 */
 export const NODE_SYNC_PATH = '/node/v1/sync';
 export const NODE_DISPATCH_PATH = '/node/v1/dispatch';
+/** 这套数据库作为远端机器时的安装编号，存在配置里。 */
+export const INSTALLATION_KEY = 'nodes.link.installation_id';
 
 export type ProtocolRange = { min: number; max: number };
 export const protocolRangeSchema = z.object({ min: z.number().int().min(1).max(1_000), max: z.number().int().min(1).max(1_000) });
@@ -77,19 +79,22 @@ export const mainHandshakeMessageSchema = z.discriminatedUnion('type', [
 export const HANDSHAKE_TIMEOUT_MS = 10_000;
 export const HANDSHAKE_MAX_BYTES = 4_096;
 
-export const syncRequestSchema = z.object({ dispatches: z.array(z.string().max(64)).max(200) }).strict();
+/** 一次心跳最多核对这么多项。 */
+export const MAX_SYNC_DISPATCHES = 200;
+export const syncRequestSchema = z.object({ dispatches: z.array(z.string().max(64)).max(MAX_SYNC_DISPATCHES) }).strict();
 export const dispatchOutcomeSchema = z.object({
   id: z.string().max(64),
   state: z.enum(['accepted', 'failed']),
   sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional(),
   taskId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional(),
   taskStatus: z.enum(taskStatuses).optional(),
+  workspaceMode: z.enum(workspaceModes).optional(),
   error: z.string().max(2_000).optional()
 });
 export type DispatchOutcome = z.infer<typeof dispatchOutcomeSchema>;
-export const syncResponseSchema = z.object({ info: nodeInfoSchema, dispatches: z.array(dispatchOutcomeSchema).max(200) });
+export const syncResponseSchema = z.object({ info: nodeInfoSchema, dispatches: z.array(dispatchOutcomeSchema).max(MAX_SYNC_DISPATCHES) });
 export const dispatchRequestSchema = z.object({ createdAt: z.string().datetime(), input: nodeDispatchInputSchema }).strict();
-/** 两边都只保留 30 天内的派活记录；更早的编号查不到执行记录，不能再当作新任务执行。 */
+/** 主服务保留完整派活记录的时间，也是任务最多等多久；之后只留编号、内容摘要和去向，旧编号不会再当作新任务执行。 */
 export const DISPATCH_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 export const nodeCapabilitySchema = z.enum(nodeCapabilities);

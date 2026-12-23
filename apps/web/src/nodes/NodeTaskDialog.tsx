@@ -1,10 +1,11 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import type { NodeDispatch, NodeSummary, PermissionMode } from '@dutydeck/shared';
 import { nodesApi } from '../api';
 import { requestId } from '../lib/request-id';
 import { queryKeys } from '../queries';
+import { nodeDispatchDrafts } from '../sessions/new-session-drafts';
 import { permissionLabels } from '../sessions/status';
 import { supportedPermissionModes } from '../sessions/useNewSession';
 import { Banner, Button, Dialog, Field, IconButton, Input, Select, Textarea } from '../ui/primitives';
@@ -28,28 +29,31 @@ export function NodeTaskDialog({ node, goal, onGoalChange, machineSelect, onClos
   const agents = (info?.agents ?? []).filter(agent => agent.protocol !== 'pty');
   const canCreate = Boolean(info?.allow.includes('tasks')) && agents.length > 0;
   const canTrust = Boolean(info?.allow.includes('approvals'));
-  const [agentId, setAgentId] = useState('');
-  const [cwd, setCwd] = useState('');
-  const [chosenMode, setChosenMode] = useState<PermissionMode | ''>('');
+  // 上次提交没收到确认：目标没变时恢复当时的选择，再次提交仍是同一项任务。
+  const [unconfirmed] = useState(() => { const draft = nodeDispatchDrafts.get(node.id); return draft?.prompt === goal.trim() ? draft : undefined; });
+  const [agentId, setAgentId] = useState(unconfirmed?.agentId ?? '');
+  const [cwd, setCwd] = useState(unconfirmed?.cwd ?? '');
+  const [chosenMode, setChosenMode] = useState<PermissionMode | ''>(unconfirmed?.permissionMode ?? '');
   const [waitForNode, setWaitForNode] = useState(false);
   const agent = agents.find(item => item.id === agentId) ?? agents[0];
   const modes = supportedPermissionModes(agent).filter(mode => mode !== 'full-trust' || canTrust);
   const permissionMode = chosenMode && modes.includes(chosenMode) ? chosenMode : agent && modes.includes(agent.permissionMode) ? agent.permissionMode : 'ask';
-  // 同一份内容重试时沿用编号，那台机器只会执行一次；改了内容才算新任务。
-  const operation = useRef<{ content: string; id: string } | undefined>(undefined);
 
   const submit = useMutation({
     retry: false,
     mutationFn: async () => {
       const input = { agentId: agent!.id, prompt: goal.trim(), ...(cwd.trim() ? { cwd: cwd.trim() } : {}), permissionMode };
-      const content = JSON.stringify([node.id, input]);
-      if (operation.current?.content !== content) operation.current = { content, id: requestId() };
-      const dispatch = await nodesApi.dispatch(node.id, { id: operation.current.id, ...input }, waitForNode);
-      if (dispatch.state === 'failed') { operation.current = undefined; throw new Error(dispatch.error); }
+      // 同一份内容重试时沿用编号，那台机器只会执行一次；改了内容才算新任务。
+      const { id: previousId, ...previous } = nodeDispatchDrafts.get(node.id) ?? {};
+      const id = previousId && JSON.stringify(previous) === JSON.stringify(input) ? previousId : requestId();
+      nodeDispatchDrafts.set(node.id, { id, ...input });
+      const dispatch = await nodesApi.dispatch(node.id, { id, ...input }, waitForNode);
+      nodeDispatchDrafts.delete(node.id);
+      if (dispatch.state === 'failed') throw new Error(dispatch.error);
+      if (dispatch.state === 'cancelled') throw new Error('上次提交的这项任务已经取消，没有执行。再次提交会重新派活。');
       return dispatch;
     },
     onSuccess: dispatch => {
-      operation.current = undefined;
       onGoalChange('');
       if (dispatch.state === 'queued') toastStore.push({ kind: 'info', title: `任务已排队，「${node.name}」上线后自动开始` });
       else if (dispatch.state === 'delivering') toastStore.push({ kind: 'info', title: `任务已发给「${node.name}」，正在等它确认` });

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -19,6 +19,15 @@ it('stores the credential beside the database, readable only by its owner', () =
   expect(readNodeLink(file)).toEqual(saved);
   chmodSync(file, 0o644);
   expect(() => readNodeLink(file)).toThrow('chmod 600');
+});
+
+it('gives each database in a directory its own credential, however the database is reached', () => {
+  const first = join(root, 'a.db'), second = join(root, 'b.db'), alias = join(root, 'alias.db');
+  writeFileSync(second, '');
+  symlinkSync(second, alias);
+  writeNodeLink(nodeLinkFile(first), config());
+  expect(readNodeLink(nodeLinkFile(second))).toBeUndefined();
+  expect(nodeLinkFile(alias)).toBe(nodeLinkFile(second));
 });
 
 it('refuses a credential file that is a symbolic link', () => {
