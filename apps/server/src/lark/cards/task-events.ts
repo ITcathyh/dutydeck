@@ -97,7 +97,7 @@ export const steeringOutcomeText = (outcome: string, permissionStatus: SteeringP
   : ({
     injected: '已把这条内容送进正在执行的这一轮。Agent 是否采纳，请看这一轮的后续回复。',
     startedNewTurn: 'Agent 已用这条内容另起了一轮；那一轮不在 Dutydeck 的执行记录里，结果不会回到这张卡片。',
-    promptRequired: '正在执行的那一轮此刻接不了插话（还没交给 Agent，或已经结束）。',
+    promptRequired: '正在执行的那一轮此刻接不了插话（还没交给 Agent、正等着你确认，或已经结束）。',
     unsupported: '当前 Agent 不支持插话。',
     incompatible: '这条内容的执行设置（权限模式、模型或高危操作策略）与正在执行的那一轮不同，不能插话。'
   } as Record<string, string>)[outcome] ?? 'Agent 没有接受插话。';

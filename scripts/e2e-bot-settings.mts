@@ -134,7 +134,7 @@ async function configurationMatrix() {
     permissionMode: { value: 'approve-reads' }, fullTrustConfirmed: { value: true }, roleTitle: { value: ' 值班 ', expected: '值班' }, roleScope: { value: ' 配置验收 ', expected: '配置验收' }, preInjectPrompt: { value: ' 先核对证据 ', expected: '先核对证据' }, verificationCommand: { value: ' node --version ', expected: 'node --version' }, listening: { value: true },
     mentionPolicy: { value: 'always' }, defaultGroupParticipation: { value: 'observe' }, externalGroupAccess: { value: 'allow' }, colleagueInput: { value: 'adopt' }, groupRules: { value: [{ id: 'duty', name: '值班群', match: ' 值班-* ', participation: 'selective', instructions: '先给结论', colleagueInput: 'adopt', shareConclusions: 'allow' }], expected: [{ id: 'duty', name: '值班群', match: '值班-*', enabled: true, participation: 'selective', instructions: '先给结论', colleagueInput: 'adopt', shareConclusions: 'allow' }] },
     p2pMode: { value: 'thread' }, groupReplyMode: { value: 'chat-topic' }, idleCompactEnabled: { value: false }, idleCompactHours: { value: 48 }, groupToolsEnabled: { value: true }, groupToolsAllowSend: { value: true },
-    memoryEnabled: { value: true }, memoryAutoExtract: { value: false }, groupMemoryScope: { value: 'per-group' }, claudeAutoMemory: { value: 'off' }, memoryAgentId: { value: 'agent_two' }, memoryModel: { value: 'review-model' }, busyTriage: { value: true }, botLoopGuard: { value: true }, decisionAgentId: { value: 'agent_two' }, decisionModel: { value: 'review-model' }, responseAgentId: { value: 'agent_one' }, responseModel: { value: 'project-model' },
+    memoryEnabled: { value: true }, memoryAutoExtract: { value: false }, groupMemoryScope: { value: 'per-group' }, claudeAutoMemory: { value: 'off' }, memoryAgentId: { value: 'agent_two' }, memoryModel: { value: 'review-model' }, busyTriage: { value: true }, steerOwnMessages: { value: true }, botLoopGuard: { value: true }, decisionAgentId: { value: 'agent_two' }, decisionModel: { value: 'review-model' }, responseAgentId: { value: 'agent_one' }, responseModel: { value: 'project-model' },
     replyPolishAgentId: { value: 'agent_two' }, replyPolishModel: { value: 'review-model' }, replyPolishEnabled: { value: true }, replyPolishTimeoutMs: { value: 120000 },
     leaderAgentId: { value: 'agent_two' }, workerAgentIds: { value: ['agent_one'] }, executionMode: { value: 'layered' }, leaderSkill: { value: ' leader-guide ', expected: 'leader-guide' },
     structuredAskCards: { value: false }, groupCardMention: { value: false }, pushIntervalMs: { value: 1700 }, traceLimit: { value: 17 }, hideTraceOnComplete: { value: false }, compactTrace: { value: false }, resultCardImages: { value: false }, showAgentName: { value: true }, completionReactionOnly: { value: true }, silentProgress: { value: true }, adhdMode: { value: true }, quotaAutoResume: { value: true }, voiceTranscription: { value: true },
@@ -267,7 +267,7 @@ async function adminChecks() {
 async function browserChecks() {
   const { chromium, expect } = await import('@playwright/test');
   // Start the UI with ordinary defaults; all preceding matrix assertions remain recorded.
-  await set({ permissionMode: 'ask', defaultAgentId: 'codex', listening: false, riskControlMode: 'off', memoryEnabled: false, adhdMode: false, quotaAutoResume: false, busyTriage: false });
+  await set({ permissionMode: 'ask', defaultAgentId: 'codex', listening: false, riskControlMode: 'off', memoryEnabled: false, adhdMode: false, quotaAutoResume: false, busyTriage: false, steerOwnMessages: false });
   browser = await chromium.launch({ headless: true });
   context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   if (process.env.CI) await context.tracing.start({ screenshots: true, snapshots: true });
@@ -296,6 +296,7 @@ async function browserChecks() {
   await page.getByRole('checkbox', { name: 'ADHD 友好输出', exact: true }).check();
   await page.getByRole('checkbox', { name: '额度恢复后总是自动继续', exact: true }).check();
   await page.getByRole('checkbox', { name: '忙时先判断', exact: true }).check();
+  await page.getByRole('checkbox', { name: '执行中自己再发的话直接送进当前任务', exact: true }).check();
   await page.getByRole('checkbox', { name: '启用会话记忆', exact: true }).check();
   await page.getByLabel('群记忆范围', { exact: true }).selectOption('shared');
   await page.getByLabel('Claude 自带记忆（群聊）', { exact: true }).selectOption('inherit');
@@ -317,7 +318,7 @@ async function browserChecks() {
   await expect(page.getByLabel('触发表情', { exact: true })).toHaveValue('FISTBUMP');
   await saveToApi();
   const saved = await bot();
-  const expected = { roleTitle: '浏览器角色', roleScope: '浏览器负责范围', preInjectPrompt: '浏览器证据要求', workspace: harness!.workspaces[0], fallbackAgentId: 'codex-acp', fallbackModel: 'gpt-6.1-sol', p2pMode: 'chat', reactionTriggerEmoji: 'FISTBUMP', adhdMode: true, quotaAutoResume: true, busyTriage: true, idleCompactEnabled: true, idleCompactHours: 72, memoryEnabled: true, groupMemoryScope: 'shared', claudeAutoMemory: 'inherit', memoryAgentId: 'agent_two', memoryModel: 'review-model' };
+  const expected = { roleTitle: '浏览器角色', roleScope: '浏览器负责范围', preInjectPrompt: '浏览器证据要求', workspace: harness!.workspaces[0], fallbackAgentId: 'codex-acp', fallbackModel: 'gpt-6.1-sol', p2pMode: 'chat', reactionTriggerEmoji: 'FISTBUMP', adhdMode: true, quotaAutoResume: true, busyTriage: true, steerOwnMessages: true, idleCompactEnabled: true, idleCompactHours: 72, memoryEnabled: true, groupMemoryScope: 'shared', claudeAutoMemory: 'inherit', memoryAgentId: 'agent_two', memoryModel: 'review-model' };
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map(key => [key, saved[key]])), expected);
   assert.equal(saved.externalGroupAccess, 'allow');
   assert.equal(saved.colleagueInput, 'direct');

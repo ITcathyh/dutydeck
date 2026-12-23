@@ -121,7 +121,7 @@ export class LarkSuggestions {
   }
 
   /** 这一轮的真人发起人；机器人发起的，或查不到的，返回 undefined。 */
-  private async requesterOf(config: StoredLarkConfig, chatId: string, sessionId: string, taskId: string): Promise<string | undefined> {
+  async requesterOf(config: StoredLarkConfig, chatId: string, sessionId: string, taskId: string): Promise<string | undefined> {
     const live = [...this.state.tasks.values()].find(task => task.runtimeTaskId === taskId && task.sessionId === sessionId && task.config.appId === config.appId && task.event.chatId === chatId);
     if (live) return isBotSenderType(live.event.senderType) ? undefined : live.event.senderOpenId;
     const { saved } = await this.calls.cardTaskFor(config.appId, sessionId, taskId);

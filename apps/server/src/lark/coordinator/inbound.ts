@@ -19,6 +19,7 @@ import { larkScenarioAdoptionOf } from '../scenarios/legacy.js';
 import { isBotSenderType, renderGroupMention } from '../../bots/card-mentions.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageResource } from '../inbox/message-content.js';
+import { isStopRequest } from './queued-turns.js';
 import { LarkServiceError } from '../api/client.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';
 import { busyProgressSummary } from '../cards/tool-presentation.js';
@@ -731,10 +732,10 @@ export class LarkCoordinatorInbound {
       const colleague = inbox.request || commandRoute || voiceAnswers || larkTaskAgentGuid(event.messageId) ? undefined
         : await this.parts.reconcile.suggestions.offer(event, config, { prompt, group, scopeId, inbox, addressed: mentionsBot });
       if (colleague === 'offered') { await clearAcknowledgement(); return; }
-      const busy = !colleague && !hasMaterial && !voice && config.busyTriage === true && !(group.sessionId && this.state.runtime.isRiskContinuation?.(group.sessionId)) && !recovering && !inbox?.request && !commandRoute && !control
+      const busy = !colleague && !hasMaterial && !voice && (config.busyTriage === true || config.steerOwnMessages === true) && !(group.sessionId && this.state.runtime.isRiskContinuation?.(group.sessionId)) && !recovering && !inbox?.request && !commandRoute && !control
         && !prompt.trimStart().startsWith('/') && event.senderType === 'user' && event.senderOpenId
         && !quotedWorkflow && !scenario && !event.scenario && !larkTaskAgentGuid(event.messageId)
-        ? await this.routeBusyMessage(event, config, prompt, group, scopeId).catch(error => {
+        ? await this.routeBusyMessage(event, config, prompt, resources, group, scopeId).catch(error => {
           this.state.log.warn({ error, messageId: event.messageId }, '忙时判断失败，按普通消息排队');
           return undefined;
         }) : undefined;
@@ -784,18 +785,23 @@ export class LarkCoordinatorInbound {
   }
 
   /** 只接已授权的真人普通消息；任何判定或校验失败都保留原来的排队路径。 */
-  private async routeBusyMessage(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, group: LarkGroup, scopeId: string): Promise<'handled' | { taskId: string; attemptId?: string } | undefined> {
+  private async routeBusyMessage(event: LarkMessageEvent, config: StoredLarkConfig, prompt: string, resources: LarkMessageResource[], group: LarkGroup, scopeId: string): Promise<'handled' | { taskId: string; attemptId?: string } | undefined> {
     const sessionId = group.sessionId;
     const participation = this.state.workflowOptions.participation;
-    if (!sessionId || !participation || !event.senderOpenId || !this.state.runtime.getTasks) return;
+    if (!sessionId || !event.senderOpenId || !this.state.runtime.getTasks) return;
     if (!config.managedGroup && !await this.parts.core.isStaticOperatorAllowed(config, event.senderOpenId, event.chatId)) return;
-    if (event.parentId && await participation.confirmations?.isPendingReply(config.appId, event.chatId, event.parentId)) return;
+    if (event.parentId && await participation?.confirmations?.isPendingReply(config.appId, event.chatId, event.parentId)) return;
     const running = (await this.state.runtime.getTasks(sessionId)).find(task => task.status === 'running');
     if (!running) return;
     const epoch = group.epoch;
-    const decision = await participation.triageBusy(config, event, prompt, running.prompt);
+    // 发起人自己的普通文字不问模型。Agent 不能插话、像在叫停、带附件或没有文字时，不算在内。
+    const own = config.steerOwnMessages === true && ['text', 'post', 'rich_text'].includes(event.messageType) && !resources.length
+      && Boolean(prompt.trim()) && !isStopRequest(prompt) && this.state.runtime.supportsSteering?.(sessionId) !== false
+      && await this.parts.reconcile.suggestions.requesterOf(config, event.chatId, sessionId, running.id) === event.senderOpenId;
+    if (!own && (config.busyTriage !== true || !participation)) return;
+    const decision = own ? { kind: 'supplement' as const } : await participation!.triageBusy(config, event, prompt, running.prompt);
     const current = await readLarkConfig(this.state.workflowOptions.store, config.appId);
-    if (!current?.listening || current.busyTriage !== true) return;
+    if (!current?.listening || (own ? current.steerOwnMessages : current.busyTriage) !== true) return;
     config = event.chatType === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(current, event.chatId) : current;
     const access = event.chatType === 'group' ? await this.state.groupManager?.authorize(config.appId, event.chatId, event.senderOpenId, 'task.create') : undefined;
     if (access ? !access.allowed : !await this.parts.core.isStaticOperatorAllowed(config, event.senderOpenId, event.chatId)) return;

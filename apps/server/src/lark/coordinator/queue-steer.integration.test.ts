@@ -1408,3 +1408,107 @@ it('私聊中的卡片标题不能停止任务、回答待答或批准操作，�
   expect(h.runtime.getPendingPermissions(session)).toHaveLength(1);
   expect((await h.runtimeTask('继续运行'))?.status).toBe('running');
 });
+
+describe('执行中发起人自己再发的话直接送进当前这一轮', () => {
+  const direct = { steerOwnMessages: true };
+  const injected = () => vi.fn(async (_prompt: string) => 'injected' as const);
+  async function start(options: Parameters<typeof harness>[0] = {}) {
+    const steer = options.steer ?? injected();
+    const h = await harness({ ...options, steer, configPatch: { ...direct, ...options.configPatch } });
+    await h.dispatch('om_1', '第一件事');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    const triageBusy = vi.fn(async () => ({ kind: 'queue' as const }));
+    const participation = { guardBotTurn: vi.fn(), handle: vi.fn(), noteHumanMessage: vi.fn(), taskContext: vi.fn(async () => undefined), instructions: vi.fn(async () => ''), triageBusy };
+    return { ...h, steer: steer as ReturnType<typeof injected>, triageBusy, withParticipation: () => Object.assign(h.coordinator.parts.state.workflowOptions, { participation }) };
+  }
+
+  it('不调用模型就送进去，卡片写明已送达，不另起一轮', async () => {
+    const h = await start();
+    await h.dispatch('om_2', '顺便看下日志');
+    await vi.waitFor(async () => expect((await h.runtimeTask('顺便看下日志'))?.status).toBe('completed'));
+    expect(h.steer).toHaveBeenCalledTimes(1);
+    expect(h.steer.mock.calls[0]![0]).toContain('顺便看下日志');
+    await h.waitCard('om_2', injectedNote);
+    expect(h.prompts).toHaveLength(1);
+  });
+
+  it('忙时先判断也开着时，自己的话不再经过模型，别人的话仍由它判断', async () => {
+    const h = await start({ configPatch: { busyTriage: true } });
+    h.withParticipation();
+    await h.dispatch('om_2', '顺便看下日志');
+    await vi.waitFor(() => expect(h.steer).toHaveBeenCalledTimes(1));
+    expect(h.triageBusy).not.toHaveBeenCalled();
+    await h.dispatch('om_3', '再看下监控', 'ou_bob');
+    expect(h.triageBusy).toHaveBeenCalledTimes(1);
+    expect(h.steer).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有打开时照常排队', async () => {
+    const h = await start({ configPatch: { steerOwnMessages: false } });
+    await h.dispatch('om_2', '顺便看下日志');
+    await h.waitCard('om_2', '不会传给它');
+    expect(h.steer).not.toHaveBeenCalled();
+  });
+
+  it('别人的话、带附件的、未知斜杠命令和叫停类的话照常排队', async () => {
+    const h = await start();
+    await h.dispatch('om_bob', '再看下监控', 'ou_bob');
+    await h.dispatch('om_slash', '/unknown 看下日志');
+    await h.dispatch('om_stop', '先停一下！别改数据库了');
+    await h.coordinator.handle(event('om_image', '', { messageType: 'image', content: JSON.stringify({ image_key: 'img_x' }) }), h.config);
+    await h.coordinator.handle(event('om_post', '', { messageType: 'post',
+      content: JSON.stringify({ content: [[{ tag: 'at', user_id: 'ou_bot' }, { tag: 'text', text: '按图改' }], [{ tag: 'img', image_key: 'img_y' }]] }) }), h.config);
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(await h.sessionId())).filter(item => item.status === 'queued')).toHaveLength(5));
+    expect(h.steer).not.toHaveBeenCalled();
+    expect((await h.runtimeTask('第一件事'))?.status).toBe('running');
+  });
+
+  it('停止控制短语仍然停止当前这一轮，不会被送进去', async () => {
+    const h = await start();
+    await h.coordinator.handle(event('om_stop', '停'), h.config);
+    await vi.waitFor(async () => expect((await h.runtimeTask('第一件事'))?.status).not.toBe('running'));
+    expect(h.steer).not.toHaveBeenCalled();
+  });
+
+  it('这一刻送不进去时留在队里，不中断当前这一轮', async () => {
+    const h = await start({ steer: vi.fn(async () => 'promptRequired' as const) });
+    await h.dispatch('om_2', '顺便看下日志');
+    await h.waitCard('om_2', '仍在排队');
+    expect((await h.runtimeTask('顺便看下日志'))?.status).toBe('queued');
+    expect((await h.runtimeTask('第一件事'))?.status).toBe('running');
+    expect(h.steerQueued).not.toHaveBeenCalled();
+    h.release();
+    await vi.waitFor(() => expect(h.prompts.filter(prompt => prompt.includes('顺便看下日志'))).toHaveLength(1));
+  });
+
+  it('当前 Agent 不支持插话时和没打开一样：连发的消息仍合并成一条排队', async () => {
+    const h = await harness({ configPatch: direct });
+    await h.dispatch('om_1', '第一件事');
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+    await h.dispatch('om_2', '第二件事');
+    await h.waitCard('om_2', '不会传给它');
+    await h.dispatch('om_3', '第三件事');
+    const queued = (await h.runtime.getTasks(await h.sessionId())).filter(item => item.status === 'queued');
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.prompt).toContain('第二件事');
+    expect(queued[0]!.prompt).toContain('第三件事');
+  });
+
+  it('连发两条时按先后送进去，后一条不会因为前一条还没有回执而退回排队', async () => {
+    let settle!: () => void;
+    const first = new Promise<void>(resolve => { settle = resolve; });
+    const steer = vi.fn(async (prompt: string) => { if (prompt.includes('看下日志')) await first; return 'injected' as const; });
+    const h = await start({ steer });
+    const one = h.dispatch('om_2', '看下日志');
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
+    const two = h.dispatch('om_3', '也看下监控');
+    await vi.waitFor(async () => expect(await h.inboxRecord('om_3')).toMatchObject({ state: 'received' }));
+    expect(steer).toHaveBeenCalledTimes(1);
+    settle();
+    await Promise.all([one, two]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
+    expect(steer.mock.calls[1]![0]).toContain('也看下监控');
+    await vi.waitFor(async () => expect((await h.runtimeTask('也看下监控'))?.status).toBe('completed'));
+    expect(h.prompts).toHaveLength(1);
+  });
+});

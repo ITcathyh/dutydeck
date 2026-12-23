@@ -34,7 +34,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { claudeProjectDir, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { JsonlTailer, type TranscriptCursor, type TranscriptEventSource, type TranscriptPosition, type TranscriptCompactionObservation } from './tail.js';
-import { claudeInputText } from './input-receipt.js';
+import { claudeInputText, claudePastedText, normalizeInputText } from './input-receipt.js';
 import { ClaudeSubagentReader } from './claude-subagents.js';
 import { ClaudeBackgroundTasks } from './claude-background.js';
 import { ClaudeSessionTranscriptLocator, resolveClaudeTranscriptPath } from './claude-locator.js';
@@ -135,6 +135,11 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
   private recoveredInput = false;
   private readonly terminalUuids = new Set<string>();
   private restoringTurn = false;
+  /** Human messages Claude queued while the bound input was running and has not used yet. */
+  private readonly queuedInputs: string[] = [];
+  /** The latest message this driver typed into the bound turn. It outlives its wait: Claude can still run it afterwards. */
+  private steering: { text: string; queued: boolean; finish(error?: Error): void } | undefined;
+  private inputContinued?: (steered?: string) => void;
   private receiptEntry: unknown;
   /** Usage of the API messages seen since the last takeTurnUsage(), by message.id (insertion order = transcript order). */
   private readonly pendingUsage = new Map<string, ClaudeMessageUsage>();
@@ -252,7 +257,15 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         if (this.restoringTurn && nativeInput && !notification) {
           this.bindInput(entry); this.restoringTurn = false; this.recoveredInput = true;
         } else if (nativeInput && !notification && entry !== this.receiptEntry) {
-          this.terminalScope = false; this.turnTerminal = false; this.recoveredInput = false;
+          // Claude's own "[Request interrupted by user]" record closes the scope before the queue runs, so an open scope is not required.
+          const steered = this.steering?.text;
+          if (this.takeContinuation(entry)) {
+            const recovered = this.recoveredInput;
+            this.bindInput(entry); this.recoveredInput = recovered;
+            this.inputContinued?.(this.steering ? undefined : steered);
+          } else {
+            this.terminalScope = false; this.turnTerminal = false; this.recoveredInput = false;
+          }
         }
         // A newer human input closes this receipt's output scope. The driver
         // may still be draining its previous screen; never attach the new
@@ -325,7 +338,10 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         }
         return backgroundEvent ? [...events ?? [], backgroundEvent] : events;
       },
-      observeEntry: (entry, baseline, position) => { this.observeCompaction(entry, baseline, position); },
+      observeEntry: (entry, baseline, position) => {
+        if (!baseline) this.observeQueuedInput(entry);
+        this.observeCompaction(entry, baseline, position);
+      },
       inputText: claudeInputText,
       onInputReceipt: entry => {
         this.bindInput(entry);
@@ -337,6 +353,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         this.terminalPosition = undefined; this.recoveredInput = false;
         this.inputUuid = undefined; this.inputEntries.clear(); this.receiptEntry = undefined; this.restoringTurn = false;
         this.scheduledEntries.clear();
+        this.resetSteering();
         this.resetCompactionEvidence();
       },
     });
@@ -500,6 +517,74 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
       && !alreadyHasBoundary && this.compactionRecordInGeneration(wait, position, native, Date.parse(entry.timestamp));
   }
 
+  trackSteering(text: string, signal: AbortSignal): { readonly queued: boolean; readonly joined: Promise<void> } {
+    this.steering?.finish(new Error('Superseded by a newer steered message'));
+    const steering = { text: normalizeInputText(text), queued: false, finish: (_error?: Error) => {} };
+    this.steering = steering;
+    const joined = new Promise<void>((resolve, reject) => {
+      const abort = () => steering.finish(signal.reason instanceof Error ? signal.reason : new Error('Steering cancelled'));
+      steering.finish = error => { signal.removeEventListener('abort', abort); if (error) reject(error); else resolve(); };
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+    });
+    return { get queued() { return steering.queued; }, joined };
+  }
+  hasQueuedInput(): boolean { return this.queuedInputs.length > 0; }
+  onInputContinued(cb: (steered?: string) => void): void { this.inputContinued = cb; }
+  isBackgroundShell(id: string): boolean { return this.backgroundTasks.isShell(id); }
+
+  /**
+   * Claude Code (2.1.295–2.1.357) records a message typed during a turn as `queue-operation/enqueue`, then either
+   * `remove` with `absorbed_mid_turn` plus a `queued_command` attachment, or a content-free `dequeue` followed by an
+   * ordinary user record that starts its own native turn. Background notices and scheduled prompts share the queue.
+   */
+  private observeQueuedInput(entry: any): void {
+    if (entry?.isSidechain === true) return;
+    const queued = entry?.type === 'attachment' && entry.attachment?.type === 'queued_command' && entry.attachment.commandMode === 'prompt';
+    // A prompt Claude queued for itself ends as a user record of its own origin, never as this turn's input.
+    const ownPrompt = entry?.type === 'user' && typeof entry.turnOrigin === 'string' && entry.turnOrigin !== 'human';
+    const raw = entry?.type === 'queue-operation' ? entry.content : queued ? entry.attachment.prompt : ownPrompt ? entry.message?.content : undefined;
+    if (typeof raw !== 'string' || raw.trimStart().startsWith('<task-notification>')) return;
+    const text = normalizeInputText(claudePastedText(raw));
+    if (entry.operation === 'enqueue') {
+      if (!this.terminalScope) return;
+      this.queuedInputs.push(text);
+      if (this.steering?.text === text) this.steering.queued = true;
+      return;
+    }
+    this.takeQueued(text);
+    if (this.steering?.text !== text || ownPrompt) return;
+    if (queued || entry.reason === 'absorbed_mid_turn') this.joinSteering();
+    // Taken back into the composer: no longer Claude's, and no evidence of what happened to it.
+    else this.steering.queued = false;
+  }
+
+  private takeQueued(text: string): boolean {
+    const index = this.queuedInputs.indexOf(text);
+    if (index >= 0) this.queuedInputs.splice(index, 1);
+    return index >= 0;
+  }
+
+  /** A new native input continues the bound one only when Claude queued it during this turn, or this driver typed it. */
+  private takeContinuation(entry: any): boolean {
+    const text = normalizeInputText(claudeInputText(entry)!);
+    const steered = this.steering?.text === text;
+    const queued = this.takeQueued(text);
+    if (steered) this.joinSteering();
+    return queued || steered;
+  }
+
+  private joinSteering(): void {
+    this.steering?.finish();
+    this.steering = undefined;
+  }
+
+  private resetSteering(): void {
+    this.queuedInputs.length = 0;
+    this.steering?.finish(new Error('Transcript stopped before the steered message was used'));
+    this.steering = undefined;
+  }
+
   private resetCompactionEvidence(): void {
     this.retiredCompactions.clear();
     this.compactionInputUuids.clear();
@@ -615,6 +700,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
   checkpoint(): TranscriptCursor { return this.tailer.checkpoint(); }
   restore(cursor: TranscriptCursor): void {
     this.tailer.restore(cursor);
+    this.resetSteering();
     this.restored = true;
     this.terminalScope = false; this.turnTerminal = false; this.terminalUuids.clear(); this.restoringTurn = true;
   }
@@ -623,7 +709,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
   onProgress(cb: () => void): void { this.tailer.onProgress(cb); }
   waitForInput(prompt: string, signal: AbortSignal): Promise<void> {
     this.terminalScope = false; this.turnTerminal = false; this.terminalUuids.clear(); this.restoringTurn = false;
-    this.receiptEntry = undefined;
+    this.receiptEntry = undefined; this.resetSteering();
     this.inputUuid = undefined; this.inputEntries.clear(); this.inputError = undefined;
     this.awaitingInput = true;
     this.locator?.wake();

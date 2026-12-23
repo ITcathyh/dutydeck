@@ -23,7 +23,7 @@ const queueCancelKey = (sessionId: string, taskId: string) => JSON.stringify([cu
 
 // 只有明确未投递的指令继续排队；结果未知时由人在执行记录下方选择重新执行、标为已完成或标为失败。
 const steeringSkipped: Record<string, string> = {
-  promptRequired: '正在执行的那一轮此刻接不了插话（还没交给 Agent，或已经结束）。', unsupported: '当前 Agent 不支持插话。',
+  promptRequired: '正在执行的那一轮此刻接不了插话（还没交给 Agent、正等着你确认，或已经结束）。', unsupported: '当前 Agent 不支持插话。',
   incompatible: '这条指令的执行设置与正在执行的这一轮不同。'
 };
 const steeringToast = ({ outcome, error }: SteeringResult, task: Task) => {

@@ -429,6 +429,17 @@ describe('settings CLI against the real bot routes', () => {
     await expect(run('bot-set', { appId: 'cli_a', pairs: ['busyTriage=maybe'] })).rejects.toThrow();
   });
 
+  it('defaults steering own messages off and saves typed on/off values through the bot route', async () => {
+    const { repos, run } = await botRuntime();
+    expect((await run('bot-show', { appId: 'cli_a' })).bot).toMatchObject({ steerOwnMessages: false });
+    expect((await run('bot-set', { appId: 'cli_a', pairs: ['steerOwnMessages=true'] })).bot).toMatchObject({ steerOwnMessages: true });
+    expect(await readLarkConfig(repos.config, 'cli_a')).toMatchObject({ steerOwnMessages: true });
+    await run('bot-set', { appId: 'cli_a', pairs: ['preInjectPrompt=keep steering setting'] });
+    expect(await readLarkConfig(repos.config, 'cli_a')).toMatchObject({ steerOwnMessages: true });
+    expect((await run('bot-set', { appId: 'cli_a', pairs: ['steerOwnMessages=false'] })).bot).toMatchObject({ steerOwnMessages: false });
+    await expect(run('bot-set', { appId: 'cli_a', pairs: ['steerOwnMessages=maybe'] })).rejects.toThrow();
+  });
+
   it('defaults bot loop guard off and saves typed values through the bot route', async () => {
     const { repos, run } = await botRuntime();
     expect((await run('bot-show', { appId: 'cli_a' })).bot).toMatchObject({ botLoopGuard: false });

@@ -44,6 +44,10 @@ export interface CliExtensions {
   cleanPrompt?(text: string, original: string): string;
   heldInputMessage?(screen: string): string | undefined;
   strictCursor?: boolean;
+  /** The composer shows exactly this draft, or a leading part of it; measures visual wraps, unlike compact.ownsComposer. */
+  ownsDraft?(screen: string, draft: string): Promise<boolean>;
+  /** Terminal size that shows this draft without visual wraps. */
+  draftViewport?(draft: string): { columns: number; rows: number };
   permissions?: { secretGuardActive(context: { root: string; sessionId: string }): boolean };
   compact?: {
     ownsMenu(screen: string): boolean;

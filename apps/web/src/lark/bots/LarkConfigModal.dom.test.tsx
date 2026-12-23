@@ -1400,6 +1400,18 @@ it('saves busy triage from the bot setup panel', async () => {
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ busyTriage: true })));
 });
 
+it('saves steering own messages from the bot setup panel', async () => {
+  const user = userEvent.setup();
+  const save = vi.spyOn(api, 'saveLarkConfig').mockResolvedValue(collection({ defaultAgentId: 'codex', setupComplete: true }));
+  renderModal(collection({ fullTrustConfirmed: true, defaultAgentId: 'codex' }));
+  await user.click(await screen.findByRole('button', { name: /选择 Agent 并启用/ }));
+  const toggle = screen.getByRole('switch', { name: '执行中自己再发的话直接送进当前任务' }) as HTMLButtonElement;
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  await user.click(toggle);
+  await user.click(screen.getByRole('button', { name: '完成配置' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ steerOwnMessages: true })));
+});
+
 describe('Lark Agent routing weights', () => {
   it('can clear weights for an Agent that is no longer installed', async () => {
     const user = userEvent.setup();

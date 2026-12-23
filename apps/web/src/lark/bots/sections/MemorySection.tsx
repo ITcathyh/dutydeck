@@ -29,6 +29,8 @@ export function MemorySection({ currentDraft, updateCurrentDraft, agents, active
         </label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={currentDraft.busyTriage} onChange={e => updateCurrentDraft({ busyTriage: e.target.checked })}/>忙时先判断</label>
         <p className="text-xs text-muted">执行中先用群判定模型分辨进度、补充与控制操作；默认关闭。</p>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={currentDraft.steerOwnMessages} onChange={e => updateCurrentDraft({ steerOwnMessages: e.target.checked })}/>执行中自己再发的话直接送进当前任务</label>
+        <p className="text-xs text-muted">任务执行中，发起人自己再发的普通文字直接送进当前这一轮，不经过模型判断；送不进去时照常排队。默认关闭。</p>
         <label className="flex items-center gap-2"><input type="checkbox" checked={currentDraft.botLoopGuard} onChange={e => updateCurrentDraft({ botLoopGuard: e.target.checked })}/>机器人互聊门禁</label>
         <p className="text-xs text-muted">同一话题连续 3 轮由机器人触发后，等真人发言才继续响应；默认关闭。</p>
         <OptionalModelOverrides key={activeAppId} initiallyExpanded={Boolean(currentDraft.decisionAgentId || currentDraft.decisionModel || currentDraft.responseAgentId || currentDraft.responseModel || activeBot.decisionAgentId || activeBot.decisionModel || activeBot.responseAgentId || activeBot.responseModel)}>

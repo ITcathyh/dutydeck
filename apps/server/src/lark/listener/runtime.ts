@@ -20,6 +20,8 @@ export interface LarkExecution {
   /** 把排队中的一轮提到队首（会中断当前正在执行的那一轮）。/queue top 与 /steer 的唯一原语。 */
   steerQueued?: import('@dutydeck/runtime').DutydeckRuntime['steerQueued'];
   /** ACP 插话结果包含持久任务状态；reconcile_required 表示投递未知，不能自动重发。 */
+  /** 当前执行进程能不能接收插话。 */
+  supportsSteering?(id: string): boolean;
   injectQueued?(id: string, taskId: string, actorId?: string, operationId?: string, expectedTarget?: { taskId: string; attemptId?: string }): Promise<{ task: TaskRecord; outcome: string; error?: string; target?: { taskId: string; attemptId: string } }>;
   runVerification?(id: string, input: VerificationCommandInput, actorId?: string): Promise<VerificationResponse>;
   subscribe(sessionId: string, listener: (event: AgentEvent) => void): () => void;

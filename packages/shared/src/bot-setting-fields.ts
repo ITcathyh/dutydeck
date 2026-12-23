@@ -72,6 +72,7 @@ const settings = {
   memoryAgentId: strictText,
   memoryModel: strictText,
   busyTriage: off,
+  steerOwnMessages: off,
   botLoopGuard: { ...off, legacyOptional: true },
   decisionAgentId: strictText,
   decisionModel: strictText,

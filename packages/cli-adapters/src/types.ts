@@ -62,6 +62,8 @@ export interface CliAdapterCapabilities {
   programStatus?: boolean;
   /** Native user records can prove that terminal input was accepted. */
   nativeInputReceipt?: boolean;
+  /** Input typed while a turn runs is merged into it, and the native transcript records whether it was. */
+  midTurnInput?: boolean;
   /** 支持 --resume 类会话恢复 */
   resume?: boolean;
   /** 首轮 prompt 走 CLI 参数而非 stdin */

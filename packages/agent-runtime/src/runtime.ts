@@ -1598,6 +1598,8 @@ export class DutydeckRuntime {
     });
   }
   steerQueued(id: string, taskId: string, actorId?: string, expectedRevision?: number, operationId = makeId('promote'), expectedTarget?: AttemptRef | null) { return this.steering.steerQueued(id, taskId, actorId, expectedRevision, operationId, expectedTarget); }
+  /** 会话当前的执行进程能不能接收插话；不能时消息只能排队。 */
+  supportsSteering(id: string) { return this.registry.supports(this.supervisor.drivers.get(id), 'steer'); }
   /** 插话：先持久记录投递意图；没有明确回执时禁止普通队列重发。 */
   injectQueued(id: string, taskId: string, actorId?: string, operationId = makeId('steering'), expectedTarget?: { taskId: string; attemptId?: string }): Promise<SteeringResult> { return this.steering.injectQueued(id, taskId, actorId, operationId, expectedTarget); }
   /** Persist the confirmation handoff before returning it; ACK later cancels only this original turn. */

@@ -30,9 +30,13 @@ export function claudeInputText(entry: any): string | undefined {
   if (entry?.isMeta === true || typeof entry?.sourceToolUseID === 'string') return undefined;
   if (entry?.isSidechain === true || (entry?.message?.role ?? entry?.type) !== 'user') return undefined;
   const text = contentText(entry.message?.content);
-  // Claude 2.1.287 persists bracketed paste in this exact envelope. Remove
-  // only the paired outer tags; every character of the submitted body counts.
-  return text?.replace(/^\n\n<pasted_content id="([\w-]+)">\n([\s\S]*)\n<\/pasted_content id="\1">\n$/, '$2');
+  return text === undefined ? undefined : claudePastedText(text);
+}
+
+/** Claude 2.1.287 persists bracketed paste in this exact envelope. Remove
+ * only the paired outer tags; every character of the submitted body counts. */
+export function claudePastedText(text: string): string {
+  return text.replace(/^\n\n<pasted_content id="([\w-]+)">\n([\s\S]*)\n<\/pasted_content id="\1">\n$/, '$2');
 }
 
 export function codexInputText(entry: any): string | undefined {

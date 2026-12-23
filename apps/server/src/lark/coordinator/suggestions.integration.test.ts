@@ -176,6 +176,16 @@ describe('发起人采纳后才进入任务', () => {
     await h.say(message('om_a2', '再加个测试', 'ou_alice'));
     expect(triageBusy).toHaveBeenCalledTimes(1);
   });
+
+  it('打开「自己的话直接送进当前任务」后，同事的话仍先列为建议', async () => {
+    const inject = steer();
+    const h = await start({ steer: inject, config: { steerOwnMessages: true } });
+    await h.say(message('om_b', '把超时改成 5 秒', 'ou_bob'));
+    expect((await h.suggestions())[0]!.items).toHaveLength(1);
+    expect(inject).not.toHaveBeenCalled();
+    await h.say(message('om_a2', '再加个测试', 'ou_alice'));
+    await vi.waitFor(() => expect(inject).toHaveBeenCalledTimes(1));
+  });
 });
 
 describe('绑定当时显示的原文', () => {

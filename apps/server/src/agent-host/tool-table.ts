@@ -344,7 +344,7 @@ export const toolTable: readonly AgentTool[] = [
     usage: 'set <key=value...>',
     description: 'Propose bot settings; only a bot admin can confirm',
     examples: ['settings set defaultAgentId=codex', 'settings set notifyQuietHours=22:00-08:00 busyTriage=true'],
-    help: 'Keys: defaultAgentId, defaultModel, defaultReasoningEffort, p2pMode, groupReplyMode, notifyQuietHours, notifyMentionAction, notifyMentionDone, busyTriage, botLoopGuard. Booleans: true/false; use an empty value to clear model, effort or quiet hours.' },
+    help: 'Keys: defaultAgentId, defaultModel, defaultReasoningEffort, p2pMode, groupReplyMode, notifyQuietHours, notifyMentionAction, notifyMentionDone, busyTriage, steerOwnMessages, botLoopGuard. Booleans: true/false; use an empty value to clear model, effort or quiet hours.' },
   { name: 'group.self', risk: 'read', need: toolNeeds.groupRead, method: 'GET', path: '/self',
     serve: (service, token) => service.self(token),
     description: 'Show the current bot and scoped chat',
