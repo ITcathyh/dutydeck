@@ -819,3 +819,13 @@ it.each(rawFailures)('计划停用、逾期、没做成和 CI、PR 通知里的�
     }
   }
 });
+
+it('计划连续等人决定时，第二次的说明照原样写出问题，但遮住凭据', async () => {
+  const f = await fixture();
+  const schedule: any = { id: 'sch_ask', sessionId: 's1', name: '每日部署', timezone: 'Asia/Shanghai', actorId: 'ou_alice' };
+  await f.repos.config.set('automation.delivery-target.sch_ask', JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_original', replyInThread: true }));
+  await f.onScheduleProblem(schedule, { occurrenceId: 'o2', text: '定时计划『每日部署』已连续 2 次没做成：等你决定：是否启用 FEATURE_FLAG？构建见 https://ci.example.test/build?token=DEMO_PLACEHOLDER 。' });
+  const sent = JSON.stringify([...f.client.reply.mock.calls, ...f.client.send.mock.calls]);
+  expect(sent).toContain('是否启用 FEATURE_FLAG？');
+  expect(sent).not.toContain('DEMO_PLACEHOLDER');
+});

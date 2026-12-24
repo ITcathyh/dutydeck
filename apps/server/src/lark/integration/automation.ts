@@ -1,5 +1,6 @@
 import { larkFailureText } from '../cards/group-failure.js';
 import { groupSafeText } from '../../platform/group-reason.js';
+import { redactTraceText } from '../../platform/secret-redaction.js';
 import { withholdLarkNotice } from '../groups/external-withhold.js';
 import type { LarkScheduleMessageOrigin } from '../agent-tools/schedule-request.js';
 import { createHash } from 'node:crypto';
@@ -513,7 +514,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const card = {
       state: 'failed' as const, readOnly: true, retryable: false, taskName: schedule.name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_problem_notice', content: scheduleNoticeText(chatTypeOf(session) === 'p2p' ? notice.text : groupSafeText(notice.text, notice.reason ? [{ text: notice.reason, group: '执行时出了问题，原因请联系管理员查看' }] : [])) }]
+      elements: [{ tag: 'markdown', element_id: 'schedule_problem_notice', content: scheduleNoticeText(redactTraceText(chatTypeOf(session) === 'p2p' ? notice.text : groupSafeText(notice.text, notice.reason ? [{ text: notice.reason, group: '执行时出了问题，原因请联系管理员查看' }] : []))) }]
     };
     const sender = client(config);
     if (notice.messageId) {
