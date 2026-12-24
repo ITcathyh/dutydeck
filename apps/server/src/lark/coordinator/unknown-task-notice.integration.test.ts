@@ -312,6 +312,59 @@ describe('结果未知提醒卡（真实 Runtime + SQLite）', () => {
     expect(JSON.stringify(recovery[0])).not.toContain('dutydeck recovery');
   });
 
+  it('按钮卡被拒收并改发文字提醒后，后续对账和重启都不再补发按钮卡，也不反复改写提醒', async () => {
+    let rejectCard = true;
+    const h = await unknownTopic({ silentProgress: true }, {
+      reject: input => rejectCard && isNotice(input) ? new LarkServiceError('LARK_OPENAPI_ERROR', 'invalid card', 502, { upstreamCode: 230099, upstreamHttpStatus: 400 }) : undefined,
+      untilNotice: ({ service }) => service.reply.mock.calls.some(([input]) => isRecoveryNotice(input))
+    });
+    rejectCard = false;
+    const attempts = h.notices().length;
+    await h.current().coordinator.reconcile(h.config);
+    await h.current().coordinator.reconcile(h.config);
+    const { service } = h.current();
+    expect(h.notices()).toHaveLength(attempts);
+    expect(service.reply.mock.calls.filter(([input]: any) => isRecoveryNotice(input))).toHaveLength(1);
+    expect(service.update).not.toHaveBeenCalled();
+    await h.restart();
+    await h.current().coordinator.reconcile(h.config);
+    expect(h.notices()).toHaveLength(0);
+    expect(h.current().service.reply.mock.calls.filter(([input]: any) => isRecoveryNotice(input))).toHaveLength(0);
+    expect(await h.status()).toBe('reconcile_required');
+  });
+
+  it('按钮卡被拒收、文字提醒也没发成功：继续重试文字提醒，直到发出一条', async () => {
+    let textFailures = 2, cardRejections = 1;
+    const h = await unknownTopic({ silentProgress: true }, {
+      reject: input => isNotice(input) && cardRejections-- > 0 ? new LarkServiceError('LARK_OPENAPI_ERROR', 'invalid card', 502, { upstreamCode: 230099, upstreamHttpStatus: 400 })
+        : isRecoveryNotice(input) && textFailures-- > 0 ? new LarkServiceError('LARK_NETWORK_ERROR', 'timeout', 504) : undefined,
+      untilNotice: ({ service }) => service.reply.mock.calls.some(([input]) => isRecoveryNotice(input))
+    });
+    const { coordinator, service } = h.current();
+    const delivered = (match: (input: any) => boolean) => Promise.all(service.reply.mock.calls.map(async ([input], index) =>
+      match(input) && await Promise.resolve(service.reply.mock.results[index]!.value).then(() => true, () => false))).then(items => items.filter(Boolean).length);
+    for (let i = 0; i < 6 && !await delivered(isRecoveryNotice); i++) await coordinator.reconcile(h.config);
+    await coordinator.reconcile(h.config);
+    expect(textFailures).toBeLessThan(1);
+    expect(await delivered(isRecoveryNotice)).toBe(1);
+    expect(await delivered(isNotice)).toBe(0);
+  });
+
+  it('不显示过程卡时，排队提醒一直带着处理链接；状态没变，服务重启和反复对账都不改写', async () => {
+    const h = await unknownTopic({ silentProgress: true });
+    const { coordinator, service } = h.current();
+    await coordinator.handle({ ...message('om_followup', '后续问题'), senderOpenId: 'ou_bob' }, h.config);
+    await until(() => service.reply.mock.calls.some(([input]) => isRecoveryNotice(input)));
+    const index = service.reply.mock.calls.findIndex(([input]) => isRecoveryNotice(input));
+    const noticeId = (await service.reply.mock.results[index]!.value).messageId;
+    expect(JSON.stringify(service.reply.mock.calls[index]![0].elements)).toMatch(/请先到\[它的卡片\]\(https:/);
+    await h.restart();
+    for (let i = 0; i < 3; i++) await h.current().coordinator.reconcile(h.config);
+    expect(h.current().service.update.mock.calls.map(([input]) => input as any).filter(input => input.messageId === noticeId)
+      .map(input => JSON.stringify(input.elements).includes('它的卡片'))).toEqual([]);
+    expect(h.current().service.reply.mock.calls.filter(([input]) => isRecoveryNotice(input))).toHaveLength(0);
+  });
+
   it('提醒被撤回后保留回执，原过程卡恢复操作入口，重启也不重发', async () => {
     const h = await unknownTopic();
     const { saved } = await h.mapping();

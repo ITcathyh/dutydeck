@@ -26,6 +26,7 @@ import { isBackgroundFollowup, RuntimeError, supportsRemoteApproval } from '@dut
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { defaultHighRiskPattern, defaultLarkIdleCompactHours, defaultLarkTraceLimit, larkPermissionMode, type StoredLarkConfig } from '../../bots/config.js';
 import { boundLarkCardElements, larkLongTurnNoteId } from '../cards/layout.js';
+import { larkFailureText } from '../cards/group-failure.js';
 import { larkIdentityPermissionHelp, LarkServiceError } from '../api/client.js';
 import { boundLarkTaskEvents, isLarkBackgroundSnapshot, loadLarkTaskEvents, steeringOutcomeText, type SteeringPermissionStatus } from '../cards/task-events.js';
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
@@ -427,7 +428,7 @@ export class LarkCoordinatorDispatch {
       try {
         botAllowed = await this.parts.core.botTaskAllowed(config, event);
       } catch (error) {
-        await failBeforeRun('Agent 协作身份校验失败', withGroupMention(`**无法验证发起交接的 Agent。**\n\n${error instanceof Error ? error.message : String(error)}`), `fail_peer_${event.messageId}_${currentTurn}`, 'identity_failed');
+        await failBeforeRun('Agent 协作身份校验失败', withGroupMention(`**无法验证发起交接的 Agent。**\n\n${larkFailureText(event.chatType, error, '这条消息没有执行。请稍后重新发送；还是不行，请联系管理员。')}`), `fail_peer_${event.messageId}_${currentTurn}`, 'identity_failed');
         return;
       }
     } else if ((!allowedUsers.length && allowedEmails.length) || (riskControlEnabled && !highRiskAllowedUsers.length && highRiskAllowedEmails.length)) {
@@ -435,7 +436,7 @@ export class LarkCoordinatorDispatch {
         if (!event.senderOpenId) throw new Error('消息事件未包含发送人 open_id');
         if (!(await lookupEmails(event.senderOpenId)).length) throw new LarkServiceError('LARK_SENDER_EMAIL_EMPTY', '飞书没有返回当前发送人的邮箱字段', 409);
       } catch (error) {
-        await failBeforeRun('身份解析权限缺失', withGroupMention(larkIdentityPermissionHelp(error, config.appId)), `fail_id_${event.messageId}_${currentTurn}`, 'identity_failed');
+        await failBeforeRun('身份解析权限缺失', withGroupMention(larkIdentityPermissionHelp(error, config.appId, event.chatType)), `fail_id_${event.messageId}_${currentTurn}`, 'identity_failed');
         return;
       }
     }

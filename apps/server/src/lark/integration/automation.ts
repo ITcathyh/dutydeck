@@ -1,3 +1,5 @@
+import { larkFailureText } from '../cards/group-failure.js';
+import { groupSafeText } from '../../platform/group-reason.js';
 import { withholdLarkNotice } from '../groups/external-withhold.js';
 import type { LarkScheduleMessageOrigin } from '../agent-tools/schedule-request.js';
 import { createHash } from 'node:crypto';
@@ -463,6 +465,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (!target || !config || target.appId !== appId || target.chatId !== chatId) throw new RuntimeError('AUTOMATION_DESTINATION_MISSING', missing, 409);
     return { session, config, target };
   };
+  const sessionInactive = 'Session is no longer active';
+  const chatTypeOf = (session: Pick<Session, 'sourceId'>) => parseLarkSourceId(session.sourceId).chatType;
   const disabledNotice = async (schedule: SessionSchedule) => {
     const destination = await scheduleNoticeTarget(schedule, '停用告知缺少冻结回报位置');
     if (!destination) return;
@@ -472,7 +476,8 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     return { config, target, input: {
       state: 'failed' as const, readOnly: true, retryable: false, taskName: name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_disabled_notice', content: scheduleNoticeText(`${wait ? '等待' : '定时计划'}『${name}』已停用：${schedule.disabledReason ?? 'Session is no longer active'}`) }],
+      elements: [{ tag: 'markdown', element_id: 'schedule_disabled_notice', content: scheduleNoticeText(`${wait ? '等待' : '定时计划'}『${name}』已停用：${larkFailureText(chatTypeOf(session), schedule.disabledReason ?? sessionInactive,
+        (schedule.disabledReason ?? sessionInactive) === sessionInactive ? '原来的会话已经结束' : '计划不能继续执行，请联系管理员查看')}`) }],
       idempotencyKey: `schedule_disabled_${createHash('sha256').update(`${schedule.id}_${schedule.disabledAt ?? schedule.generation}`).digest('hex').slice(0, 40)}`
     } };
   };
@@ -495,12 +500,12 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     await sendLarkResult(client(config), { ...target, allowReplyFallback: false }, {
       state: 'failed', readOnly: true, retryable: false, taskName: schedule.name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_overdue_notice', content: `定时计划『${schedule.name}』${scheduledAt} 的那次触发${notice.blocked ? '没跑成' : '超过一个周期还没结束'}：${notice.reason}。\n\n它结束或被处理之前，这个计划不会再生成新的触发。` }],
+      elements: [{ tag: 'markdown', element_id: 'schedule_overdue_notice', content: `定时计划『${schedule.name}』${scheduledAt} 的那次触发${notice.blocked ? '没跑成' : '超过一个周期还没结束'}：${larkFailureText(chatTypeOf(session), notice.reason, '还没开始，原因请联系管理员查看')}。\n\n它结束或被处理之前，这个计划不会再生成新的触发。` }],
       idempotencyKey: `schedule_overdue_${createHash('sha256').update(notice.occurrenceId).digest('hex').slice(0, 40)}`
     }, options.log, repos.config);
   };
   /** 计划这次没做成：有上一条就改成最新说明，改不了（或没有）再回一条短的；返回之后要改的那条消息。 */
-  const onScheduleProblem = async (schedule: SessionSchedule, notice: { occurrenceId: string; text: string; messageId?: string }) => {
+  const onScheduleProblem = async (schedule: SessionSchedule, notice: { occurrenceId: string; text: string; reason?: string; messageId?: string }) => {
     const destination = await scheduleNoticeTarget(schedule, '没做成提醒缺少冻结回报位置');
     if (!destination) return 'not_requested' as const;
     const { session, config, target } = destination;
@@ -508,7 +513,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     const card = {
       state: 'failed' as const, readOnly: true, retryable: false, taskName: schedule.name,
       taskId: schedule.id, sessionId: schedule.sessionId, workspace: session.cwd, webBaseUrl: config.webBaseUrl,
-      elements: [{ tag: 'markdown', element_id: 'schedule_problem_notice', content: scheduleNoticeText(notice.text) }]
+      elements: [{ tag: 'markdown', element_id: 'schedule_problem_notice', content: scheduleNoticeText(chatTypeOf(session) === 'p2p' ? notice.text : groupSafeText(notice.text, notice.reason ? [{ text: notice.reason, group: '执行时出了问题，原因请联系管理员查看' }] : [])) }]
     };
     const sender = client(config);
     if (notice.messageId) {
@@ -537,7 +542,7 @@ export function createAutomationIntegration(repos: RepositoryBundle, runtime: Du
     if (!notice.failed && !notice.action && !notice.actions?.length && await targetTopicMuted(session, target)) return undefined;
     if (await withholdLarkNotice({ store: repos.config, groups, client, log: options.log }, { appId: target.appId, chatId: target.chatId, openId: actorId, sessionId }, `ci:${notice.key}`, `「${notice.title}」有新进展。`)) return undefined;
     const elements: Array<Record<string, unknown>> = [
-      { tag: 'markdown', element_id: 'ci_notice', content: notice.markdown },
+      { tag: 'markdown', element_id: 'ci_notice', content: chatTypeOf(session) === 'p2p' ? notice.markdown : groupSafeText(notice.markdown, notice.raw) },
       ...(notice.output ? renderLarkResultTextElements(notice.output) : []),
       ...(notice.action ? [{ tag: 'button', element_id: 'ci_fix', text: { tag: 'plain_text', content: notice.action.label }, type: 'primary',
         behaviors: [{ type: 'callback', value: notice.action.value }], margin: '0px' }] : []),

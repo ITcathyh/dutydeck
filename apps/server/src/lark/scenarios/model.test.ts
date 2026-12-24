@@ -1,4 +1,5 @@
 // model 模式场景包在群参与里的链路（场景包设计 2.3 H1–H5、H7–H9）：用 stub 判定器和假的上下文来源，不调真模型。
+import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -402,4 +403,14 @@ it('skips human FAQ history when the bot is denied group observation', async () 
   expect(authorize).toHaveBeenCalledWith(scope, undefined, 'observe');
   expect(h.decide).not.toHaveBeenCalled();
   expect(h.context).not.toHaveBeenCalled();
+});
+
+it('取材料时的原始报错不进群：「为什么没回」只说读取出了问题', async () => {
+  const h = await harness({ context: (async () => { throw new Error(rawFailure); }) as ScenarioProvider['context'] });
+  await h.enableFaq();
+  await h.handle(message('om_1', '订单服务 5xx 怎么排查'));
+  await h.participation.flush(scope);
+  await h.handle(message('om_why', '@_user_1 为什么没回', { mentions: [{ key: '@_user_1', name: 'Bot', openId: 'ou_bot' }] }), true);
+  expect(JSON.stringify(h.service.replyText.mock.calls)).toContain('没取到材料：读取时出了问题，请联系管理员查看。');
+  expect(leakedRaw(h.service.replyText.mock.calls)).toEqual([]);
 });

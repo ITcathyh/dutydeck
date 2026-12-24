@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailures } from '../../platform/group-reason.test-helpers.js';
 import { components } from '../../../../../tests/support/lark-card.js';
 import { createTestLarkCoordinator } from '../coordinator/test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -222,4 +223,15 @@ describe('F1-5: 启动失败卡展示与重试按钮', () => {
       turn: '1'
     });
   });
+});
+
+it.each(rawFailures)('启动失败的原始报错不进群，私聊照样给详情：%s', async raw => {
+  for (const chatType of ['group', 'p2p'] as const) {
+    const h = await harness({ startError: new Error(raw) });
+    await h.coordinator.handle({ ...groupMessage(`om_raw_${chatType}`, '启动任务'), ...(chatType === 'p2p' ? { chatType, chatId: 'oc_direct', mentions: [] } : {}) }, h.config);
+    await vi.waitFor(() => expect(h.service.reply.mock.calls.length + h.service.send.mock.calls.length).toBeGreaterThan(0));
+    const sent = [...h.service.reply.mock.calls, ...h.service.send.mock.calls];
+    expect(JSON.stringify(sent)).toContain('Agent 启动失败');
+    expect(leakedRaw(sent)).toEqual(chatType === 'group' ? [] : expect.arrayContaining(['/srv/private']));
+  }
 });

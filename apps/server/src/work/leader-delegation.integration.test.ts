@@ -1,10 +1,11 @@
+import { leakedRaw, rawFailure } from '../platform/group-reason.test-helpers.js';
 import { defaultDriverProviders } from '../driver-providers.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../../tests/support/wait-for-defaults.js';
-import { agentConfigSchema, installationOwnerTaskActor, workPlanConfirmationRequired, type AgentConfig, type AgentDriver } from '@dutydeck/shared';
+import { RuntimeError, agentConfigSchema, installationOwnerTaskActor, workPlanConfirmationRequired, type AgentConfig, type AgentDriver } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type RuntimeOptions } from '@dutydeck/runtime';
 import { RelayAskBroker, RelayCapabilityRegistry } from '@dutydeck/relay';
@@ -137,7 +138,7 @@ async function fixture(executionMode: StoredLarkConfig['executionMode'] = 'layer
   const leaderModeOptions = { repositories: repos, runtime, work: () => work, interactions: () => interactions, broker, authorizeAgent, authorizeInteraction, leaderMessage: leaderOriginMessage, workspaceRoot: join(directory, 'leader-scratch'), homeDirectory: home, log,
     ...(options.arbitrationTimeoutMs ? { timeoutMs: options.arbitrationTimeoutMs } : {}) };
   leaderMode = new LeaderModeService(leaderModeOptions);
-  const delegationOptions = { repositories: repos, runtime, work, authorizeAgent, leaderMessage: leaderOriginMessage, prepareDelivery: (sid: string, id: string, key: string) => workbench.prepareDelivery(sid, id, key), notice: (id: string, text: string, key: string) => workbench.notice(id, text, key), log, homeDirectory: home,
+  const delegationOptions = { repositories: repos, runtime, work, authorizeAgent, leaderMessage: leaderOriginMessage, prepareDelivery: (sid: string, id: string, key: string) => workbench.prepareDelivery(sid, id, key), notice: (...args: Parameters<LarkWorkbench['notice']>) => workbench.notice(...args), log, homeDirectory: home,
     ...(options.planningTimeoutMs ? { timeoutMs: options.planningTimeoutMs } : {}) };
   const delegations = new LeaderDelegationService(delegationOptions);
   const agents = ['pmo', 'leader', 'worker'].map(id => agentConfigSchema.parse({ id, name: id, command: 'fixture', protocol: 'acp', permissionMode: 'ask', cwd: directory, ...(id === 'leader' ? options.leaderAgent : {}) }));
@@ -909,4 +910,18 @@ describe('Leader 模式：接待交接、Leader 规划、Worker 执行、Leader 
     await vi.waitFor(async () => expect(await f.record(saved.id)).toMatchObject({ status: 'started' }));
     expect(await f.record(saved.id)).not.toHaveProperty('error');
   });
+});
+
+it('Leader 没能启动：群里只说运行出错，私聊给原文', async () => {
+  for (const chatType of ['group', 'p2p'] as const) {
+    const f = await fixture('layered');
+    const turn = await f.pmoTurn(`om_raw_${chatType}`, '修复登录', chatType);
+    const delegated = await turn.run('delegate', { goal: '修复登录', idempotencyKey: 'raw' }) as { id: string };
+    vi.spyOn(f.runtime, 'start').mockRejectedValue(new RuntimeError('AGENT_START_FAILED', rawFailure, 502));
+    await turn.finish();
+    f.openLeader();
+    await vi.waitFor(async () => expect(await f.record(delegated.id)).toMatchObject({ status: 'failed' }));
+    await vi.waitFor(() => expect(JSON.stringify(f.replyText.mock.calls)).toContain('Leader 规划失败'));
+    expect(leakedRaw(f.replyText.mock.calls)).toEqual(chatType === 'group' ? [] : expect.arrayContaining(['/srv/private']));
+  }
 });

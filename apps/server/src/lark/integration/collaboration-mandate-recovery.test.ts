@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,4 +174,13 @@ describe('定时委托确认的真实持久化恢复', () => {
     expect(await h.repos.collaboration.listMandates(scope)).toHaveLength(1);
     expect((await h.repos.collaboration.getAction(scope, pending.confirmationId))?.status).toBe('succeeded');
   });
+});
+
+it('确认后没建成：群里的卡片不带原始报错', async () => {
+  const h = await harness();
+  const pending = await h.cards.request(scope, 'ou_alice', createBody('raw-failure'), {}) as { confirmationId: string };
+  vi.spyOn(h.service, 'createMandate').mockRejectedValue(new Error(rawFailure));
+  await expect(h.click('confirm', pending.confirmationId)).rejects.toThrow();
+  expect(JSON.stringify(h.client.update.mock.calls)).toContain('失败：请稍后重新发起');
+  expect(leakedRaw(h.client.update.mock.calls)).toEqual([]);
 });

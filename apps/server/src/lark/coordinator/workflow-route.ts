@@ -25,7 +25,10 @@ import type { LarkMessageEvent } from '../listener/listener.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { parseCardTask } from './persisted-card-task.js';
 import { larkCardChannel, sendTaskCard } from './core.js';
+import { larkFailureText } from '../cards/group-failure.js';
 import { planReplyAction } from './plan-flow.js';
+import { larkControlPhrase } from './chat-commands.js';
+import { isStopRequest } from './queued-turns.js';
 import type { LarkBotResponseGate, LarkCommandReceipts, IntakeDependencies } from './inbound.js';
 import type { LarkCoordinatorInbound } from './inbound.js';
 
@@ -42,6 +45,10 @@ const mayAnswerAsk = (event: LarkMessageEvent): event is LarkMessageEvent & { se
   // Ordinary topic replies point at the topic root. A different parent
   // is an explicit quote and must retain its existing routing semantics.
   && !(event.parentId && (!event.threadId || event.parentId !== event.rootId));
+
+/** 叫停、继续、重来、取消、批准、拒绝这类整句的话：不算对一组问题的统一回复，照原来的规则处理。 */
+const isControlReply = (text: string) => larkControlPhrase(text) !== undefined || isStopRequest(text)
+  || planReplyAction(text.replace(/[\s\p{P}]+$/u, '')) !== 'plan_revise' || /^\s*(?:拒绝|不同意)[\s\p{P}]*$/u.test(text);
 
 export class LarkWorkflowRoutes {
   constructor(
@@ -357,6 +364,8 @@ export class LarkWorkflowRoutes {
     try {
       const command = parsed && resolveLarkCommand(parsed)?.workflow;
       const input = { event, config, prompt, scope, quoted, parsed, receipts };
+      // 引用一次问多题的卡片说「停一下」：是要停下任务，不是回答。
+      if (quoted?.kind === 'ask' && !parsed && larkControlPhrase(prompt) === 'stop' && this.parts.core.workflows.asksGroup(quoted)) return false;
       const deps = this.workflowDependencies(this.parts.core.workflows);
       if (parsed?.name === 'tasks' && command) return await command(deps, input);
       // 引用计划卡回复：「批准」「取消」按按钮处理，其余文字是修改意见。斜杠命令照常走命令路由。
@@ -387,7 +396,7 @@ export class LarkWorkflowRoutes {
       }
       return await (command ?? answerWorkflow)(deps, input);
     } catch (error) {
-      await this.workflowReply(event, config, error instanceof Error ? error.message : String(error), { failed: true });
+      await this.workflowReply(event, config, larkFailureText(event.chatType, error, '这次操作没有完成，请稍后再试；还是不行，请联系管理员。'), { failed: true });
     }
     return true;
   }
@@ -457,8 +466,15 @@ export class LarkWorkflowRoutes {
         reply = prompt;
       }
       const scopeId = await resolveLarkScopeId(event, config, this.state.chatModeResolver);
-      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, reply, event.chatType === 'p2p'));
+      return (await this.pendingAskCandidates(event, config, scopeId)).some(record => this.parts.core.workflows.acceptsReply(record, reply, this.addressesAsk(event, reply)));
     } catch (error) { if (durable) throw error; return false; }
+  }
+
+  /** 这句话能不能算作对一组问题的统一回复：是在对机器人说（私聊或 @ 了它），而且不是控制语。 */
+  addressesAsk(event: LarkMessageEvent, text: string) {
+    const { botOpenId } = this.state;
+    const addressed = event.chatType === 'p2p' || event.mentions.some(mention => botOpenId ? mention.openId === botOpenId : mention.mentionedType === 'bot');
+    return addressed && !isControlReply(text);
   }
 
   /** 打字回复时可能收下这条语音的提问；内容要识别后才知道，由调用方用 acceptsReply 判定。 */
@@ -474,7 +490,7 @@ export class LarkWorkflowRoutes {
       // Recovery must not reinterpret an old message as a reply to a new ask.
       if (recovering) return false;
       // 带选项的提问只认对得上某个选项的回复，其余文字按普通消息处理。
-      const candidates = (await this.pendingAskCandidates(event, config, scope.id)).filter(record => this.parts.core.workflows.acceptsReply(record, prompt));
+      const candidates = (await this.pendingAskCandidates(event, config, scope.id)).filter(record => this.parts.core.workflows.acceptsReply(record, prompt, this.addressesAsk(event, prompt)));
       if (!candidates.length) return false;
       if (candidates.length > 1) {
         if (inbox) await this.parts.core.inbox.update(inbox, { state: 'command' });
@@ -492,7 +508,7 @@ export class LarkWorkflowRoutes {
     } catch (error) {
       const handover = expiredAskPrompt(error, prompt);
       if (handover) { scope.prompt = handover; return false; }
-      await this.workflowReply(event, config, error instanceof Error ? error.message : String(error), { failed: true });
+      await this.workflowReply(event, config, larkFailureText(event.chatType, error, '这次操作没有完成，请稍后再试；还是不行，请联系管理员。'), { failed: true });
     }
     return true;
   }

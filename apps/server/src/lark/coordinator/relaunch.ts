@@ -1,3 +1,4 @@
+import { larkFailureText } from '../cards/group-failure.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask } from '../listener/runtime.js';
 import { turnDecisionKey, TurnRecoveryDecisions, type TurnDecisionKey } from './recovery-decision.js';
@@ -224,7 +225,7 @@ export class LarkTurnRelaunch {
         // 原排队请求已取消时留着转交标记：对账不会把旧卡改成「已取消」，旧卡上的按钮再点一次就接着做完。
         if (!cancelled) await this.setRelaunchPending(claim, false).catch(() => undefined);
         await this.decisions.compareAndSet(claimKey, JSON.stringify(claim), JSON.stringify({ ...claim, phase: 'failed' })).catch(() => undefined);
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = larkFailureText(event.chatType, error, '新会话没有启动成功。');
         if (await this.parts.core.withholdNotice({ appId: claim.appId, chatId: event.chatId, chatType: event.chatType, openId: saved.sender_open_id, senderType: saved.sender_type, sessionId: claim.sessionId },
           `relaunch:${claim.id}`, `任务「${saved.task_name}」${claim.redispatch ? '在服务重启后重投没有成功，执行结果仍未知' : '没能在新会话中执行'}。`)
           .catch(noticeError => { this.state.log.warn({ error: noticeError, taskId: claim.taskId }, '私信转到新会话失败的回执没有发出'); return true; })) return;

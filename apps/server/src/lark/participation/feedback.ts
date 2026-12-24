@@ -1,3 +1,4 @@
+import { groupSafeReason } from '../../platform/group-reason.js';
 import { BOT_LOOP_DEPTH_LIMIT, DECISION_BUDGET_GATE, DECISION_WINDOW_LIMIT, USAGE_CAP_GATE } from '@dutydeck/shared';
 import { INTRUSIVE_FEEDBACK_PREFIX, MISSED_FEEDBACK_PREFIX, deciderMetaOf, isDecisionGate, participationLevelBehaviors, participationLevelLabels, participationLevelPhrases } from '@dutydeck/shared';
 import { scenarioRecordOf } from '@dutydeck/shared';
@@ -121,7 +122,7 @@ export class ParticipationFeedback {
         : meta?.rule === 'topic_of_other' ? '要我接这个话题，在话题里 @我；我接手后，话题里的追问不用再 @。'
         : ['mentions_other', 'reply_to_other', 'calls_other'].includes(meta?.rule ?? '') ? '' : hint;
       const scenario = snapshotScenario(silent);
-      const abstained = scenario?.status === 'abstained' ? `${scenario.title}没取到材料：${(scenario.reason ?? '原因未知').slice(0, 200)}。` : '';
+      const abstained = scenario?.status === 'abstained' ? `${scenario.title}没取到材料：${groupSafeReason(scenario.reason ?? '原因未知', '读取时出了问题，请联系管理员查看').slice(0, 200)}。` : '';
       return `${clock(silent.createdAt)} 那条「${snippet(trigger?.text)}」我没接：${why}。${abstained}${ruleHint}`;
     }
     // 场景包跳过的来源消息不是这个人的消息，附在说明后面。
@@ -158,7 +159,7 @@ export class ParticipationFeedback {
   /** 一条场景记录的说明，用包的 explain 文案；包已不可用或没写时用核心的说法。 */
   private explainScenarioRecord(record: CollaborationDecision, kind: 'acted' | 'skipped' | 'note'): string {
     const pack = this.calls.scenarios.pack(scenarioRecordOf(record)!.packId);
-    return renderScenarioTemplate(pack?.explain?.[kind] ?? defaultExplain[kind], { time: templateText(clock(record.createdAt)), reason: templateText(record.reason), snippet: templateText(snippet(decisionTrigger(record)?.text)) });
+    return renderScenarioTemplate(pack?.explain?.[kind] ?? defaultExplain[kind], { time: templateText(clock(record.createdAt)), reason: templateText(groupSafeReason(record.reason, '处理时出了问题，请联系管理员查看原因')), snippet: templateText(snippet(decisionTrigger(record)?.text)) });
   }
 
   /** 判为不接后 10 分钟内同一个人又 @ 了机器人：记一笔漏接，回放评测时这条判定应当接话。规则层判的不记。 */

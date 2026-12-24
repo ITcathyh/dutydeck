@@ -5,6 +5,7 @@ import { storedButtons } from '../handlers/stored-buttons.js';
 import { taskButtons } from '../handlers/task-buttons.js';
 import { resolveCallback } from '../handlers/callbacks.js';
 import { turnDecisionKey } from './recovery-decision.js';
+import { larkFailureText } from '../cards/group-failure.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { createHash } from 'node:crypto';
 import { describeLarkTaskRecovery, larkContinuePrompt } from './task-recovery.js';
@@ -432,7 +433,7 @@ export class LarkChatCommands {
       this.state.log.warn({ error, command: route.command, messageId: event.messageId }, '执行飞书聊天命令失败');
       const detail = route.command === 'status' && event.chatType === 'group' ? '暂时无法读取任务状态。'
         : route.command === 'retry' && event.chatType === 'group' ? '暂时无法恢复本轮的原始请求。'
-        : error instanceof Error ? error.message : String(error);
+        : larkFailureText(event.chatType, error, '执行时出了问题，请联系管理员查看原因。');
       await replyCard(`/${route.command} 执行失败`, `**命令未能完成。**\n\n${detail}\n\n可稍后重试，或前往 Dutydeck Web 处理。`, { failed: true });
     }
     return 'handled';
@@ -514,7 +515,7 @@ export class LarkChatCommands {
       lines.push(`**配置的 Agent**：${larkCommandEcho(configuredAgent, 64)}（下一个新会话生效）`);
     }
     const boundary = session ? await this.state.workflowOptions.roleBoundaries?.summary(session).then(roleBoundaryStatusLine,
-      error => `**职责边界**：${larkCommandEcho(error instanceof Error ? error.message : String(error), 160)}`) : undefined;
+      error => `**职责边界**：${larkCommandEcho(larkFailureText(group ? 'group' : 'p2p', error, '暂时读取不到。'), 160)}`) : undefined;
     if (boundary) lines.push(boundary);
     if (group) lines.push(groupWorkspaceStatus(config, session), groupExecutionBoundary);
     else {

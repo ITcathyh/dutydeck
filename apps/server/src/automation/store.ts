@@ -136,7 +136,7 @@ export interface SessionAutomationServiceOptions {
   /** 在计划的回报位置提醒一次某次触发卡住了；返回 `not_requested` 表示没有回报位置，不再重试。 */
   onScheduleOverdue?: (schedule: SessionSchedule, notice: ScheduleOverdueNotice) => Promise<void | 'not_requested'>;
   /** 在计划的回报位置说一句这次没做成；给了 messageId 时先改那条消息，改不了再回一条短的。返回实际那条消息的编号。 */
-  onScheduleProblem?: (schedule: SessionSchedule, notice: { occurrenceId: string; text: string; messageId?: string }) => Promise<void | 'not_requested' | { messageId?: string }>;
+  onScheduleProblem?: (schedule: SessionSchedule, notice: { occurrenceId: string; text: string; /** text 里没做成的原因，可能带原始报错 */ reason?: string; messageId?: string }) => Promise<void | 'not_requested' | { messageId?: string }>;
   log?: { warn: (details: Record<string, unknown>, message: string) => void };
   /** 已加载插件注册的 CI 提供方；没有 CI 插件时为空，CI 等待与「出现新的失败构建」不可用。 */
   ciProviders?: CiProviderRegistry;

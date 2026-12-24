@@ -37,6 +37,7 @@ describe('失败原因', () => {
     [{ message: 'provider failed /srv/secret', code: 'ACP_PROVIDER_TERMINAL_ERROR', detailCode: 'usage_limit_exceeded' }, '额度用完了，或者请求太频繁'],
     [{ message: 'provider failed /srv/secret', code: 'ACP_PROVIDER_TERMINAL_ERROR', detailCode: 'auth_required' }, '登录失效'],
     [{ message: '连续 10 分钟无进展 /srv/secret', code: 'AGENT_IDLE_TIMEOUT', timeoutMinutes: 10 }, '10 分钟没有任何输出，已停止。前面的步骤可能已经做过'],
+    [{ message: 'Claude response exceeded the output token maximum at /srv/secret', code: 'claude_api_max_output_tokens' }, '回答太长，没有写完，内容不完整。回复「继续」可以接着写。'],
     [{ message: 'something new at /srv/secret' }, '这次没有做完，可能已经做了一部分']
   ])('群里按错误类别给固定文案，不透传原文 %j', (data, expected) => {
     const text = shown(data, 'group');
@@ -45,7 +46,7 @@ describe('失败原因', () => {
   });
 
   it('旧卡重写时不会把已经写好的说明再改成兜底文案', () => {
-    for (const data of [{ code: 'PROMPT_NOT_WRITTEN' }, { code: 'AGENT_IDLE_TIMEOUT', timeoutMinutes: 10 }, { code: 'START_FAILED' }, { code: 'EACCES' }, {}]) {
+    for (const data of [{ code: 'PROMPT_NOT_WRITTEN' }, { code: 'claude_api_max_output_tokens' }, { code: 'AGENT_IDLE_TIMEOUT', timeoutMinutes: 10 }, { code: 'START_FAILED' }, { code: 'EACCES' }, {}]) {
       const content = larkGroupErrorReason(data);
       expect(larkGroupCachedErrorAlerts([{ tag: 'markdown', element_id: 'execution_alert_0', content }])?.[0]?.content).toBe(content);
     }
@@ -58,7 +59,8 @@ describe('重试按钮', () => {
     [{ message: 'Codex 启动尚未就绪，请打开终端检查启动状态后再发送任务。' }, false],
     [{ message: 'Claude 未产生模型回复，请重试此任务。', code: 'provider_no_model_reply' }, false],
     [{ message: 'The current Claude session has no verified resumable conversation; refusing to resume an older context' }, true],
-    [{ message: '这条消息太长，终端输入框放不下，没有写入。请拆成几条，或把内容作为文件发送。' }, true]
+    [{ message: '这条消息太长，终端输入框放不下，没有写入。请拆成几条，或把内容作为文件发送。' }, true],
+    [{ message: '回答超过长度上限，没有写完。', code: 'claude_api_max_output_tokens' }, true]
   ])('文案说可以重试就给按钮，说要换对话或改消息就不给 %j', (data, futile) => {
     expect(isLarkRetryFutile(failure(data))).toBe(futile);
     expect(larkGroupErrorReason(data).includes('重试')).toBe(!futile);

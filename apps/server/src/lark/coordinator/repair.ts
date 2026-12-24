@@ -236,7 +236,7 @@ export async function runOpenPlatformRepair(
       || ['publish_failed', 'publish_verification_read_failed', 'publish_verification_failed', 'publish_verification_pending'].includes(code);
     const reason = code === 'repair_failed'
       ? '修复流程发生未预期错误。'
-      : error instanceof Error ? error.message : '修复流程失败。';
+      : error instanceof LarkOpenPlatformConfigurationError ? error.message : '修复流程失败。';
     if (code === 'publish_pending_review') {
       const versionId = [...steps].reverse().find(step => step.detail?.versionId)?.detail?.versionId;
       return { status: 'pending_review', appId, ...(versionId ? { versionId } : {}), steps };

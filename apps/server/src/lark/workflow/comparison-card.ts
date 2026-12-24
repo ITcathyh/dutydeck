@@ -1,4 +1,5 @@
 // `/work compare` 的参数解析和多份对比在工作项卡片上的那几段内容。
+import { larkFailureText } from '../cards/group-failure.js';
 import { RuntimeError, type WorkComparisonResult, type WorkItem } from '@dutydeck/shared';
 import { neutralizeCardTags, textFence } from '../../bots/card/card-elements.js';
 import { oneLine } from '../../platform/text.js';
@@ -83,7 +84,7 @@ export function comparisonPreviewElements(item: WorkItem, agentLabel: (agentId?:
 }
 
 /** 执行中和出结果之后：每份一段，之后是推荐、选择按钮和清理结果。 */
-export function comparisonResultElements(item: WorkItem, agentLabel: (agentId?: string) => string, action: Action, webBaseUrl?: string): Array<Record<string, unknown>> {
+export function comparisonResultElements(item: WorkItem, agentLabel: (agentId?: string) => string, action: Action, webBaseUrl?: string, privateChat = false): Array<Record<string, unknown>> {
   const compare = item.compare!;
   const elements: Array<Record<string, unknown>> = [];
   const recommendation = compare.recommendation;
@@ -98,7 +99,7 @@ export function comparisonResultElements(item: WorkItem, agentLabel: (agentId?: 
       result.summary ? `改动：${result.summary.files} 个文件 +${result.summary.additions} −${result.summary.deletions}${files ? `：${files}${(result.files?.length ?? 0) > 8 ? ' 等' : ''}` : ''}${link}` : '改动：没有记录',
       `耗时：${formatComparisonDuration(result.durationMs)} · 用量：${formatComparisonUsage(result.usage)}`,
       ...result.tradeoffs ? [`取舍说明：${neutralizeCardTags(result.tradeoffs)}`] : [],
-      ...result.note ? [`说明：${neutralizeCardTags(oneLine(result.note, 300))}`] : []
+      ...result.note ? [`说明：${neutralizeCardTags(oneLine(larkFailureText(privateChat ? 'p2p' : 'group', result.note, '这一项没有核对完，原因请联系管理员在 Web 上查看。'), 300))}`] : []
     ].join('\n') });
   });
   if (recommendation) elements.push({ tag: 'markdown', content: recommendation.stepId
@@ -115,7 +116,7 @@ export function comparisonResultElements(item: WorkItem, agentLabel: (agentId?: 
     elements.push({ tag: 'markdown', content: `文字命令：\`/work choose ${item.id} 编号 branch\` 或 \`apply\`。应用前会核对源目录，和开始时不一致或有冲突就不改任何文件。` });
   }
   if (compare.cleanup) elements.push({ tag: 'markdown', content: ['**清理结果**', ...compare.cleanup.map(entry =>
-    `- ${item.plan.steps.find(step => step.id === entry.stepId)?.title ?? entry.stepId}：${entry.removed ? '已删除工作目录' : `保留（${neutralizeCardTags(oneLine(entry.reason ?? '', 200))}）\`${neutralizeCardTags(entry.path ?? '')}\``}`)].join('\n') });
+    `- ${item.plan.steps.find(step => step.id === entry.stepId)?.title ?? entry.stepId}：${entry.removed ? '已删除工作目录' : `保留（${neutralizeCardTags(oneLine(larkFailureText(privateChat ? 'p2p' : 'group', entry.reason ?? '', '没能删除，请联系管理员'), 200))}）${privateChat ? `\`${neutralizeCardTags(entry.path ?? '')}\`` : ''}`}`)].join('\n') });
   if (['completed', 'cancelled', 'failed'].includes(item.status)) elements.push(
     { tag: 'markdown', content: '没选中的工作目录默认保留。点清理只删除没有任何未提交内容的目录，有改动的会保留并说明原因。' },
     action('cleanup', '清理未选中的工作目录'));

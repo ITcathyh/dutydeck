@@ -1,3 +1,4 @@
+import type { RawReason } from '../platform/group-reason.js';
 import { createHash } from 'node:crypto';
 import { makeId, isTerminalTaskStatus, RuntimeError, type CiFailureLog, type CiWebhookEvent, type CiWebhookRequest, type CiWebhookVerification, type RepositoryBundle, type TaskRecord } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/storage/helpers';
@@ -111,6 +112,8 @@ export interface CiNotice {
   key: string;
   title: string;
   markdown: string;
+  /** markdown 里可能带原始报错的片段，发到群里时换掉。 */
+  raw?: RawReason[];
   failed?: boolean;
   output?: string;
   action?: { label: string; value: Record<string, unknown> };
@@ -220,6 +223,9 @@ function failureSummary(failures: CiFailureLog[]) {
   if (!failures.length) return '事件没有附带失败任务明细。';
   return failures.map(failure => `- ${[failure.job ?? '未命名任务', failure.stage && `阶段 ${failure.stage}`, failure.reason && `原因 ${failure.reason}`].filter(Boolean).join('，')}`).join('\n');
 }
+/** CI 平台给的失败原因和停下的原因都可能是原始报错。 */
+const failureRaw = (value: CiWebhookSubscription, reason?: string): RawReason[] => [...(reason ? [{ text: reason, group: '自动修复已停止，原因请联系管理员查看。' }] : []),
+  ...(value.failure?.summary.match(/原因 .+$/gm) ?? []).map(text => ({ text, group: '原因见流水线' }))];
 function failureEvidence(failures: CiFailureLog[]) {
   if (!failures.length) return '事件没有附带失败任务明细和日志。';
   return failures.map((failure, index) => [
@@ -352,7 +358,7 @@ export class CiWebhookService {
 
   private async stop(stored: Stored, reason: string) {
     const saved = await this.save(stored, { ...stored.value, status: 'stopped', task: undefined, pendingFailureAction: undefined, reason });
-    if (saved) await this.notice(saved.value, { key: `${saved.value.id}:stopped:${saved.value.revision}`, title: 'CI 修复已停止', markdown: this.failureMarkdown(saved.value, reason), failed: true });
+    if (saved) await this.notice(saved.value, { key: `${saved.value.id}:stopped:${saved.value.revision}`, title: 'CI 修复已停止', markdown: this.failureMarkdown(saved.value, reason), raw: failureRaw(saved.value, reason), failed: true });
     return reason;
   }
 
@@ -588,6 +594,7 @@ export class CiWebhookService {
     const cardMessageId = await this.notice(value, {
       key: `${value.id}:failure:${eventKey}`, title: 'CI 失败', failed: true,
       markdown: this.failureMarkdown(value, `${spaced(this.label(value))}失败。点下方按钮交给 Agent 按规则修复：最多 ${ciFixLimits.rounds} 轮；同一错误出现 ${ciFixLimits.sameError} 次、每轮改动超过 ${ciFixLimits.files} 个文件或 ${ciFixLimits.lines} 行、head SHA 变化时会停下。`),
+      raw: failureRaw(value),
       action: { label: '交给 Agent 修', value: { dutydeck_ci_fix: value.id, failure: eventKey } }
     });
     if (!cardMessageId) return;
@@ -622,7 +629,7 @@ export class CiWebhookService {
     if (!saved) return false;
     await this.dispatch(saved);
     // 按钮回调有 3 秒时限，开始通知不阻塞回执。
-    if (kind === 'fix') void this.notice(saved.value, { key: `${value.id}:fix:${round}`, title: `CI 修复第 ${round} 轮`, markdown: this.failureMarkdown(saved.value, `${spaced(this.label(value))}失败，已交给 Agent 修复（第 ${round}/${ciFixLimits.rounds} 轮）。`) });
+    if (kind === 'fix') void this.notice(saved.value, { key: `${value.id}:fix:${round}`, title: `CI 修复第 ${round} 轮`, markdown: this.failureMarkdown(saved.value, `${spaced(this.label(value))}失败，已交给 Agent 修复（第 ${round}/${ciFixLimits.rounds} 轮）。`), raw: failureRaw(saved.value) });
     return true;
   }
 
@@ -758,7 +765,7 @@ export class CiWebhookService {
     const saved = await this.save(stored, checked.headSha
       ? { ...value, status: 'waiting', headSha: checked.headSha, failure: undefined, task: undefined, pendingPipelines: value.pendingPipelines?.filter(entry => entry.event.headSha === checked.headSha), reason: checked.message }
       : { ...value, status: 'stopped', task: undefined, pendingFailureAction: undefined, pendingPipelines: undefined, reason: checked.message });
-    if (saved) await this.notice(saved.value, { key: `${value.id}:settle:${task.id}`, title: `CI 修复第 ${current.round} 轮结果`, markdown: checked.message, failed: !checked.headSha, output });
+    if (saved) await this.notice(saved.value, { key: `${value.id}:settle:${task.id}`, title: `CI 修复第 ${current.round} 轮结果`, markdown: checked.message, raw: [{ text: checked.message, group: `第 ${current.round} 轮的修复没能核对，已停止。请联系管理员查看。` }], failed: !checked.headSha, output });
     const pending = saved?.value.pendingPipelines?.[0];
     if (pending) await this.handleEvent({ ...pending.event }, pending.key, providerOf(value), value.id);
   }

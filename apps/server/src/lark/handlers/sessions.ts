@@ -1,3 +1,4 @@
+import { larkFailureText } from '../cards/group-failure.js';
 import { larkRecoveryRetainedNote } from '../coordinator/task-recovery.js';
 import { larkResumeUnavailable } from '../session/branches.js';
 import { prepareLarkFork, type ForkContext, type LarkForkReview } from '../session/fork.js';
@@ -33,15 +34,15 @@ async function larkSessionConfigProbe(agent: LarkProbeAgent | undefined, session
 }
 
 /** 运行时拒绝切换的已知原因翻成人话；返回 undefined 表示不是已知原因，交给通用失败回执。 */
-function larkSessionConfigFailure(error: unknown, input: { command: string; label: string; flag: string; agent: string }): string | undefined {
+function larkSessionConfigFailure(error: unknown, input: { command: string; label: string; flag: string; agent: string; chatType: string }): string | undefined {
   if (!(error instanceof RuntimeError)) return undefined;
-  const { command, label, flag, agent } = input;
+  const { command, label, flag, agent, chatType } = input;
   switch (error.code) {
     case 'TURN_IN_PROGRESS': return `**当前有一轮正在执行，${label}没有改动。**\n\n等本轮结束后再发送 \`${command} ...\`；要立刻停下可发 \`/cancel\`。`;
     case 'DRIVER_CONFIGURATION_BUSY': return `**上一次配置变更还没完成，${label}没有改动。**\n\n稍后再试。`;
     case 'MODEL_SWITCH_UNSUPPORTED': case 'REASONING_SWITCH_UNSUPPORTED': case 'TASK_OPTIONS_UNSUPPORTED':
       return `**${larkCommandEcho(agent, 64)} 不支持在会话中切换${label}，${label}没有改动。**\n\n要换${label}，用 \`/new ${flag} -- 任务\` 开新会话。`;
-    case 'MODEL_SWITCH_FAILED': case 'REASONING_SWITCH_FAILED': return `**切换${label}失败。**\n\n${larkCommandEcho(error.message, 200)}\n\n发送 \`${command}\` 查看当前值。`;
+    case 'MODEL_SWITCH_FAILED': case 'REASONING_SWITCH_FAILED': return `**切换${label}失败。**\n\n${larkCommandEcho(larkFailureText(chatType, error, 'Agent 没有接受这次切换。'), 200)}\n\n发送 \`${command}\` 查看当前值。`;
     default: return undefined;
   }
 }
@@ -84,7 +85,7 @@ async function executeSessionConfigCommand(ctx: CommandContext,
   try { await ctx.requireExecution('session', 'run.change_model'); }
   catch (error) {
     if (!(error instanceof LarkServiceError)) throw error;
-    await fail(`**当前没有切换${label}的权限。**\n\n${larkCommandEcho(error.message, 200)}`); return;
+    await fail(`**当前没有切换${label}的权限。**\n\n${larkCommandEcho(larkFailureText(event.chatType, error, '请联系管理员。'), 200)}`); return;
   }
   if (config.managedGroup) {
     const decision = await ctx.groupManager?.authorize(config.appId, event.chatId, event.senderOpenId, 'run.change_model');
@@ -97,13 +98,13 @@ async function executeSessionConfigCommand(ctx: CommandContext,
   const available = probe.result;
   try {
     await validateLarkLaunchOptions(model ? { model: requested } : { reasoningEffort: requested }, probe.agent!, config.workspaceAliases, async () => available);
-  } catch (error) { await fail(`**${larkCommandEcho(error instanceof Error ? error.message : String(error), 200)}**\n\n发送 \`${command}\` 查看可选项。`); return; }
+  } catch (error) { await fail(`**${larkCommandEcho(larkFailureText(event.chatType, error, `没有切换${label}，这个值现在不能用。`), 200)}**\n\n发送 \`${command}\` 查看可选项。`); return; }
   if (requested === (model ? session.model : session.reasoningEffort)) { await reply(`${command} 无需切换`, `**当前${label}已经是 \`${larkCommandEcho(requested, 64)}\`。**`); return; }
   let updated: Session;
   try {
     updated = await (model ? ctx.runtime.setModel!(session.id, requested) : ctx.runtime.setReasoningEffort!(session.id, requested));
   } catch (error) {
-    const text = larkSessionConfigFailure(error, { command, label, flag, agent: agent.name ?? session.agentId });
+    const text = larkSessionConfigFailure(error, { command, label, flag, agent: agent.name ?? session.agentId, chatType: event.chatType });
     if (!text) throw error;
     await fail(text); return;
   }

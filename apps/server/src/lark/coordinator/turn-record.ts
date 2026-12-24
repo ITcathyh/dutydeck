@@ -36,6 +36,8 @@ export const turnRecordSchema = z.object({
   recovery_read_only: z.boolean().optional(),
   recovery_status_key: z.string().optional(),
   unknown_notice_target: z.string().optional(),
+  /** 按钮卡被飞书明确拒收、已改用文字提醒的那次执行。 */
+  unknown_notice_rejected: z.string().optional(),
   relaunch_pending: z.boolean().optional(),
   chat_type: z.string().optional(),
   retry_attempt_id: z.string().optional(),

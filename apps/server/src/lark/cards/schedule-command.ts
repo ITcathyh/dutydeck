@@ -1,3 +1,4 @@
+import { larkFailureText } from './group-failure.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import type { ConfigRepository, PublicSessionSchedule } from '@dutydeck/shared';
 import { RuntimeError, describeScheduleTrigger, installationOwnerTaskActor, renderScheduleMentions } from '@dutydeck/shared';
@@ -27,13 +28,13 @@ const namesFrom = (config: Pick<StoredLarkConfig, 'allowedUsers'>, viewer?: stri
   id === installationOwnerTaskActor ? 'Web 管理员' : id === viewer ? '你' : config.allowedUsers?.find(user => user.openId === id)?.name || `成员 ${id}`;
 
 /** 等什么、等到什么时候、没等到怎么办；确认卡与列表共用。 */
-function waitLines(schedule: PublicSessionSchedule, person: (id: string) => string) {
+function waitLines(schedule: PublicSessionSchedule, person: (id: string) => string, chatType?: string) {
   const { wait } = schedule;
   if (!wait) return [];
   return [`**等什么**：${renderScheduleMentions(escapeCardInline(wait.description), person)}`,
     `**最多等到**：${cardTime(wait.until, schedule.timezone)}（没等到就${wait.onTimeout === 'wake' ? '唤醒一次并说明没等到' : '只在这里说一声，不启动任务'}）`,
     ...(wait.repeat ? [`**持续等待**：每次等到都触发，最多 ${wait.maxFires} 次${wait.fireCount ? `，已触发 ${wait.fireCount} 次` : ''}`] : []),
-    ...(wait.checkError ? [`**注意**：最近一次没查成（${escapeCardInline(wait.checkError)}），会继续重试`] : [])];
+    ...(wait.checkError ? [`**注意**：最近一次没查成（${escapeCardInline(larkFailureText(chatType, wait.checkError, '原因请联系管理员查看'))}），会继续重试`] : [])];
 }
 
 function groupLines(schedule: PublicSessionSchedule, person: (id: string) => string) {
@@ -169,10 +170,10 @@ export async function executeScheduleCommand(automation: SessionAutomationServic
     return items.map(item => {
       const { wait, ownership } = item;
       const change = ownership?.lastChange;
-      return [`**${wait ? waitStates[wait.state] : item.enabled ? '已启用' : '已停用'} · ${item.name}**`, item.prompt, ...(wait ? waitLines(item, person) : [`下一次：${item.nextDueAt ?? '停用中'}`]),
+      return [`**${wait ? waitStates[wait.state] : item.enabled ? '已启用' : '已停用'} · ${item.name}**`, item.prompt, ...(wait ? waitLines(item, person, event.chatType) : [`下一次：${item.nextDueAt ?? '停用中'}`]),
         ...(ownership?.scope === 'group' ? [`归属：本群 · 负责人：${ownership.responsibleId ? person(ownership.responsibleId) : '待定'} · 执行身份：${ownership.runsAs ? person(ownership.runsAs) : '待定'}`] : []),
         ...(change ? [`最后修改：${person(change.actorId)}（${change.action}，${cardTime(change.at, item.timezone)}）`] : []),
-        ...(item.disabledReason && (wait || ownership?.scope === 'group') ? [`停用原因：${renderScheduleMentions(item.disabledReason, person)}`] : []),
+        ...(item.disabledReason && (wait || ownership?.scope === 'group') ? [`停用原因：${renderScheduleMentions(larkFailureText(event.chatType, item.disabledReason, '计划不能继续执行，请联系管理员查看。'), person)}`] : []),
         ...(wait && ['fired', 'timed_out'].includes(wait.state) ? [] : [`${wait && item.enabled ? '取消等待：' : ''}\`/schedule ${item.enabled ? 'disable' : 'enable'} ${item.id}\``])].join('\n');
     }).join('\n\n') || '此话题暂无计划。\n\n`/schedule every 分钟 指令` 创建停用的计划；核对回执后用 `/schedule enable 编号` 启用。';
   }

@@ -1,3 +1,4 @@
+import { larkFailureText } from './group-failure.js';
 import type { VerificationStatus, VerificationResponse } from '@dutydeck/shared';
 import { type LarkAutoVerificationNote, maxLarkVerificationRepairRounds } from '../coordinator/auto-verification.js';
 import type { LarkCardElement } from './renderer-errors.js';
@@ -56,10 +57,16 @@ export function renderLarkVerificationElement(input: {
   suggestion?: string;
   /** 本轮结束后自动验证的进展；coordinator 只在它对应的正是 latest 这条记录时传入。 */
   auto?: LarkAutoVerificationNote;
+  chatType?: string;
 }): LarkCardElement | undefined {
   const command = input.command?.trim();
   const suggestion = input.suggestion?.trim();
   let content: string;
+  // 群里只放写好的中文说明，原始报错留给私聊和 Web。
+  const failure = (error: string | undefined, lead: string) => {
+    const text = error && larkFailureText(input.chatType, error, '');
+    return text ? lead + truncateTrace(text, 200) : '';
+  };
   if (!command) {
     if (!suggestion) content = "<text_tag color='grey'>未验证</text_tag>　本轮改了代码，但机器人未配置验证命令，改动没有自动检查过。";
     else content = `<text_tag color='grey'>未验证</text_tag>　这个机器人还没有配置验证命令。按基准分支上的项目文件推断可以用 \`${truncateTrace(suggestion, 120)}\`，点「使用这个验证命令」保存后，改了代码会自动验证。`;
@@ -75,7 +82,7 @@ export function renderLarkVerificationElement(input: {
     } else if (auto?.phase === 'interrupted') {
       content = `<text_tag color='orange'>验证被中断</text_tag>　${label} 还没执行完就被服务重启或会话停止打断，这次没有结论。${run}`;
     } else if (!record && auto?.phase === 'infrastructure') {
-      content = `<text_tag color='red'>验证未通过</text_tag>　${label} 没能执行${auto.error ? `：${truncateTrace(auto.error, 200)}` : ''}。${autoNote}${run}`;
+      content = `<text_tag color='red'>验证未通过</text_tag>　${label} 没能执行${failure(auto.error, '：')}。${autoNote}${run}`;
     } else if (!record) {
       content = `<text_tag color='grey'>未验证</text_tag>　平台没有执行过 ${label}；Agent 自述测试通过不产生验证记录。${autoNote}${run}`;
     } else {
@@ -89,7 +96,7 @@ export function renderLarkVerificationElement(input: {
         const fingerprint = record.afterFingerprint ? `代码指纹 ${record.afterFingerprint.slice(0, 12)}` : '代码指纹缺失';
         content = `<text_tag color='green'>验证通过</text_tag>　${label} ${exit}　${fingerprint}　${time}`;
       } else {
-        content = `<text_tag color='red'>验证未通过</text_tag>　${label} ${outcome}　${exit}　${time}${record.error ? `　${truncateTrace(record.error, 200)}` : ''}${autoNote ? `　${autoNote}` : ''}${run ? `　${run}` : ''}`;
+        content = `<text_tag color='red'>验证未通过</text_tag>　${label} ${outcome}　${exit}　${time}${failure(record.error, '　')}${autoNote ? `　${autoNote}` : ''}${run ? `　${run}` : ''}`;
       }
     }
   }

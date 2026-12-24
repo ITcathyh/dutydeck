@@ -1,3 +1,4 @@
+import { larkFailureText } from '../cards/group-failure.js';
 import { withholdLarkNotice, type ExternalWithholdDeps } from '../groups/external-withhold.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { sha256Hex as digest } from '../../platform/hash.js';
@@ -284,6 +285,7 @@ const workPermissionDetails = (request: WorkItemRequest, privateChat = false) =>
   return permissionDetails(operation);
 };
 export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [], options: WorkItemElementOptions = {}) {
+  const reason = (text: string, fallback: string) => larkFailureText(options.privateChat ? 'p2p' : 'group', text, fallback);
   const action = (operation: string, label: string, extra = {}) => ({
     tag: 'button', text: { tag: 'plain_text', content: label }, type: ['show', 'confirm'].includes(operation) ? 'primary' : 'default',
     behaviors: [{ type: 'callback', value: { dutydeck_work_item: operation, work_id: item.id, parent_session_id: item.parentSessionId, revision: item.revision, ...extra } }]
@@ -359,7 +361,7 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
   for (const step of item.steps) {
     const definition = item.plan.steps.find(value => value.id === step.id)!;
     const attempt = step.attempts.at(-1);
-    elements.push({ tag: 'markdown', content: `**${labels[step.status]} · ${neutralizeCardTags(definition.title)}**${agentLine(definition.agentId)}\n${neutralizeCardTags(attempt?.error?.slice(0, 1200) ?? '')}${step.status === 'waiting' ? `\n${neutralizeCardTags(definition.instruction)}\n\n回复：\`/work answer ${item.id} ${step.id} 你的回答\`` : ''}` });
+    elements.push({ tag: 'markdown', content: `**${labels[step.status]} · ${neutralizeCardTags(definition.title)}**${agentLine(definition.agentId)}\n${neutralizeCardTags(attempt?.error ? reason(attempt.error, '这一步没有做完，原因请联系管理员在 Web 上查看。').slice(0, 1200) : '')}${step.status === 'waiting' ? `\n${neutralizeCardTags(definition.instruction)}\n\n回复：\`/work answer ${item.id} ${step.id} 你的回答\`` : ''}` });
     if (step.status === 'running') elements.push({ tag: 'markdown', content: `如 CLI 等待终端确认：\`/work terminal ${item.id} ${step.id}\`` });
     if (step.status === 'waiting') elements.push(
       answerForm('work_answer', `${item.id}_${step.id}`, '输入回答内容', `提交回答：${definition.title}`,
@@ -376,7 +378,7 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
   for (const request of requests) {
     const leader = request.leader;
     // Leader 模式里交给用户的请求：附上 Leader 写的问题、建议、不回复时会怎样，没能代判时写原因。
-    const note = leader ? [...leader.reason ? [`说明：${leader.reason}`] : [], ...leader.problem ? [`问题：${leader.problem}`] : [],
+    const note = leader ? [...leader.reason ? [`说明：${reason(leader.reason, 'Leader 没能代判，请你来定。')}`] : [], ...leader.problem ? [`问题：${leader.problem}`] : [],
       ...leader.suggestion ? [`建议：${leader.suggestion}`] : [], ...leader.ifNoReply ? [`不回复时：${leader.ifNoReply}`] : []] : [];
     elements.push({ tag: 'markdown', content: `**${request.kind === 'permission' ? '工具授权' : 'Agent 提问'} · ${request.stepId}**\n${neutralizeCardTags(request.text.slice(0, 4000))}${note.length ? `\n\n${neutralizeCardTags(note.join('\n').slice(0, 3000))}` : ''}` });
     const extra = { step_id: request.stepId, request_id: request.requestId, task_id: request.taskId, request_kind: request.kind };
@@ -391,8 +393,8 @@ export function workItemElements(item: WorkItem, requests: WorkItemRequest[] = [
         { dutydeck_work_item: 'respond', work_id: item.id, parent_session_id: item.parentSessionId, revision: item.revision, ...extra }));
     }
   }
-  if (compare) elements.push(...comparisonResultElements(item, agentLabel, action, options.webBaseUrl));
-  if (item.error) elements.push({ tag: 'markdown', content: neutralizeCardTags(item.error.slice(0, 2000)) });
+  if (compare) elements.push(...comparisonResultElements(item, agentLabel, action, options.webBaseUrl, options.privateChat));
+  if (item.error) elements.push({ tag: 'markdown', content: neutralizeCardTags(reason(item.error, '这个目标没有做完，原因请联系管理员在 Web 上查看。').slice(0, 2000)) });
   if (item.output) elements.push({ tag: 'markdown', element_id: 'final_output', content: neutralizeCardTags(item.output.text) });
   elements.push(action('show', '刷新目标'));
   if (['running', 'waiting', 'failed', 'blocked'].includes(item.status)) elements.push(action('cancel', '停止全部步骤'));
@@ -515,7 +517,7 @@ export class LarkWorkbench {
   }
 
   private async cardInput(item: WorkItem, config: StoredLarkConfig, requests: WorkItemRequest[], chatId?: string) {
-    const privateChat = requests.some(request => request.kind === 'permission') && await this.isPrivateChat(item, config.appId, chatId);
+    const privateChat = await this.isPrivateChat(item, config.appId, chatId);
     return {
       state: this.cardState(item),
       // 待确认不是「执行中」：换标题、去掉转圈图标、转成停下来等人的色带，卡头别和卡身说反话。
@@ -607,7 +609,7 @@ export class LarkWorkbench {
   }
 
   /** Leader 模式的文字进展，回复到该目标固定的原话题；目标未固定交付位置时不发。 */
-  async notice(workId: string, text: string, key: string, actorId?: string) {
+  async notice(workId: string, text: string, key: string, actorId?: string, group?: { sessionId: string; text: string }) {
     const encoded = await this.repos.config.get(`workbench.target.${workId}`);
     if (!encoded) return;
     const target = JSON.parse(encoded) as Target;
@@ -615,7 +617,8 @@ export class LarkWorkbench {
     if (!config) return;
     if (await withholdLarkNotice({ store: this.repos.config, groups: this.options.groups, client: bot => this.client(bot), log: this.options.log },
       { appId: target.appId, chatId: target.chatId, openId: actorId }, `leader:${key}`, '你交给 Leader 的任务需要你处理：规划失败，或需要补充信息。')) return;
-    await this.client(config).replyText({ messageId: target.replyMessageId, replyInThread: target.replyInThread, text, idempotencyKey: `dlg_${digest(key).slice(0, 40)}` });
+    const shown = group && parseLarkSourceId((await this.runtime.getSession(group.sessionId))?.sourceId).chatType !== 'p2p' ? group.text : text;
+    await this.client(config).replyText({ messageId: target.replyMessageId, replyInThread: target.replyInThread, text: shown, idempotencyKey: `dlg_${digest(key).slice(0, 40)}` });
   }
 
   /**

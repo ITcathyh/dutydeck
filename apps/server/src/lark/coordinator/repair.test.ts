@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   LarkOpenPlatformConfigurationError,
@@ -213,6 +214,13 @@ describe('runOpenPlatformRepair', () => {
     const text = JSON.stringify(result) + JSON.stringify(renderRepairResultCard(result));
     expect(text).not.toContain('LEAK');
     expect(text).not.toContain('cookie');
+  });
+
+  it('系统报错自带错误码（如找不到程序）也不回显原文', async () => {
+    const configure = vi.fn(async () => { throw Object.assign(new Error(rawFailure), { code: 'ENOENT' }); });
+    const result = await runOpenPlatformRepair({ connectClient: async () => ({ client: mockClient }), configure }, { appId, confirmed: true });
+    expect(result.status).toBe('failed');
+    expect(leakedRaw(renderRepairResultCard(result))).toEqual([]);
   });
 
   it('建立开发者会话失败时给出重新扫码建议，不触碰 configurator', async () => {

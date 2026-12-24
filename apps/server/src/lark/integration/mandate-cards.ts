@@ -1,3 +1,4 @@
+import { larkFailureText } from '../cards/group-failure.js';
 import { jsonSha256 as hash } from '../../platform/hash.js';
 import { RuntimeError, describeScheduleTrigger, serialByKey, type BeginActionInput, type CollaborationMandate, type CollaborationScope, type ConfigRepository, type ScheduleDelivery } from '@dutydeck/shared';
 import { scheduleMatchesMandate, type CollaborationService } from '../../collaboration/service.js';
@@ -180,7 +181,7 @@ export class MandateCards {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       await this.repo.updateAction(scope, ref, { expectedRevision: record.revision, status: 'failed', error: reason.slice(0, 500) }).catch(() => undefined);
-      await render('failed', `${verb}失败`, `${verb}失败：${oneLine(reason, 200)}`);
+      await render('failed', `${verb}失败`, `${verb}失败：${oneLine(larkFailureText('group', reason, '请稍后重新发起；还是不行，请联系管理员。'), 200)}`);
       throw error;
     }
     await this.repo.updateAction(scope, ref, { expectedRevision: record.revision, status: 'succeeded' }).catch(error => this.warn(error, `定时任务已${verb}，确认记录未能收尾`));
