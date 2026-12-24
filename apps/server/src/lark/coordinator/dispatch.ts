@@ -69,7 +69,7 @@ export interface DispatchDependencies {
     | 'currentAccess' | 'externalGroupDenied' | 'inbox' | 'interactionContext' | 'isInterruptOperatorAllowed' | 'isTaskOperatorAllowed' | 'larkTaskOrigin' | 'prepareConfirmationTitle'
     | 'notifyResultWithheld' | 'withholdNotice' | 'pushTaskError' | 'requesterOnlyReason' | 'requireExecution' | 'resolveAgentName' | 'resolveSessionAgentName'
     | 'boundaryElements' | 'taskDisplayPrompt' | 'taskTitle' | 'workflowObserveOptions' | 'workflows'>;
-  intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries'>;
+  intake: Pick<CoordinatorParts['intake'], 'approvalBlock' | 'cancelUndeliveredRetries' | 'changes'>;
   reconcile: Pick<CoordinatorParts['reconcile'],
     | 'blockingTurn' | 'continuableScope' | 'continueCause' | 'quotaResume' | 'relaunchReady' | 'scheduleReconcile' | 'suggestions'>;
   routing: Pick<CoordinatorParts['routing'],
@@ -167,20 +167,12 @@ export class LarkCoordinatorDispatch {
     return this.queuedTurns.absorbQueuedTask(task, markdown, statusLabel, actorId);
   }
 
-  cancelQueuedInPlace(task: LarkTask, actorId?: string): Promise<boolean> {
-    return this.queuedTurns.cancelQueuedInPlace(task, actorId);
-  }
-
   rewriteAbsorbedCard(task: LarkTask, markdown: string, statusLabel: string) {
     return this.queuedTurns.rewriteAbsorbedCard(task, markdown, statusLabel);
   }
 
-  /**
-   * 提交前因原消息变化而停下的一轮。edited 静默停下，入站记录和卡留给换上的新内容；
-   * recalled 按没有执行收口：已有的卡原位改成说明，不另发结果卡。
-   */
-  private async closeWithdrawnTurn(task: LarkTask) {
-    if (task.withdrawn === 'edited') return;
+  /** 原消息已撤回、没有执行的一轮：已有的卡原位改成说明，不另发结果卡。 */
+  async closeWithdrawnTurn(task: LarkTask) {
     task.state = 'cancelled'; task.retryable = false;
     if (task.inbox?.state === 'received') await this.parts.core.inbox.update(task.inbox, { state: 'failed', reason: 'message_recalled', error: larkRecalledBeforeRun });
     task.sessionId ??= task.inbox?.sessionId;
@@ -191,7 +183,7 @@ export class LarkCoordinatorDispatch {
     task.progressFrozen = true;
     await this.queuedTurns.rewriteAbsorbedCard(task, larkRecalledCardNote, '已撤回');
     await this.parts.core.clearAcknowledgementReaction(task);
-    this.state.log.info({ taskId: task.id, chatId: task.event.chatId }, '原消息在提交前已撤回，不再派发');
+    this.state.log.info({ taskId: task.id, chatId: task.event.chatId }, '原消息已撤回，这一轮没有执行');
   }
 
   resumeMergedInbox(inbox: LarkInboxRecord): Promise<string | undefined> {
@@ -648,9 +640,7 @@ export class LarkCoordinatorDispatch {
       const contextKey = `lark.context.${config.appId}.${session.id}`;
       let snapshot = task.inbox?.materials;
       if (!snapshot) {
-        // 接替的那次没有执行过，它读到的上下文也没有交给 Agent：从它读之前的位置重新读。
-        const replaced = task.inbox?.replaces?.context;
-        const raw = replaced ? replaced.before : await this.state.workflowOptions.store.get(contextKey);
+        const raw = await this.state.workflowOptions.store.get(contextKey);
         const previous = raw ? JSON.parse(raw) : {};
         if (task.retryMaterialPrompt) snapshot = { prompt: task.retryMaterialPrompt, ...previous, contextBefore: raw };
         else {
@@ -824,7 +814,7 @@ export class LarkCoordinatorDispatch {
     if (turnObsolete() || await closePreparedTurn()) return;
     await contributors.preparePrompt();
     const resultImages = planTask === undefined && await this.state.workflowOptions.resultImages?.permitted(config, session, session.permissionMode, () => riskPolicy);
-    const { agentPrompt, promptParts } = await composeLarkDispatchPrompt({
+    let { agentPrompt, promptParts }: { agentPrompt: string; promptParts?: PromptPart[] } = await composeLarkDispatchPrompt({
       session, config, event, ...contributors.prompt,
       silentProgress, ...(resultImages ? { resultImages } : {}), approvedContinuation: Boolean(continuation), highRiskPattern: riskControlEnabled && !highRiskAuthorized && !continuation ? highRiskPattern : undefined,
       redispatch: task.redispatch, plan: planTask !== undefined, materialPrompt, materialParts
@@ -868,6 +858,7 @@ export class LarkCoordinatorDispatch {
       if (task.turn === currentTurn) task.requestUpdate = undefined;
     };
     this.state.turnCleanups.add(cleanup);
+    task.detach = cleanup;
     const finish = (state: 'completed' | 'failed' | 'interrupted' | 'cancelled', attemptId?: string) => {
       if (settling || settled) return;
       settling = true;
@@ -899,6 +890,8 @@ export class LarkCoordinatorDispatch {
         active = false;
         task.state = resolvedState;
         if (runtimeTaskId) await this.parts.core.workflows.expireTask(config.appId, runtimeTaskId);
+        // 撤回的请求轮到时由账本取消：卡片按撤回收口，不发「已取消」结果卡。
+        if (resolvedState === 'cancelled' && task.withdrawn) { cleanup(); this.parts.intake.changes.settleLater(task); return; }
         await contributors.planDelivery(resolvedState);
         await deliverTerminal(resolvedState, resolvedState === 'completed').finally(cleanup);
         contributors.afterDelivery(resolvedState, runtimeTaskId);
@@ -935,9 +928,10 @@ export class LarkCoordinatorDispatch {
             task.events = task.events.filter(event => !isLarkBackgroundSnapshot(event) || event.attemptId === activeAttemptId);
           }
           active = true;
+          task.dispatched = undefined;
           frame.heartbeatActive = true;
           // runtime 每次修订运行中的任务都会再发一次 running，最后一次紧挨着完成；只在出队时起算用时。
-          if (!resumeTask && task.state === 'queued') task.startedAt = Date.now();
+          if ((!resumeTask || task.replaced) && task.state === 'queued') task.startedAt = Date.now();
           task.state = 'running';
           void update('running').finally(scheduleHeartbeat);
         } else if (record.status === 'reconcile_required' || record.status === 'legacy_unresolved') {
@@ -950,6 +944,11 @@ export class LarkCoordinatorDispatch {
             .then(() => { if (!turnObsolete()) return this.parts.cards.saveCardTask(task, record.status); })
             .catch(error => this.state.log.warn({ error, taskId: task.id, status: record.status }, '更新需要核对状态卡片失败'))
             .finally(() => this.parts.reconcile.scheduleReconcile());
+        } else if (record.status === 'queued' && task.state === 'reconcile_required') {
+          // 插话没送进去，退回排队。
+          task.state = 'queued';
+          void update('queued').then(() => { if (!turnObsolete()) return this.parts.cards.saveCardTask(task, task.state); })
+            .catch(error => this.state.log.warn({ error, taskId: task.id }, '插话退回排队后更新卡片失败'));
         } else if (record.status === 'completed' || record.status === 'failed' || record.status === 'interrupted' || record.status === 'cancelled') {
           const steering = (agentEvent.data as any)?.steering;
           if (record.status === 'completed' && steering?.outcome && task.steered !== steering.outcome) { task.steered = String(steering.outcome); task.steerNote = `${task.busySupplement ? '按补充当前任务处理。' : ''}${steeringOutcomeText(task.steered)}`; }
@@ -1004,21 +1003,31 @@ export class LarkCoordinatorDispatch {
         cleanup(); return;
       }
       if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
-      task.submissionStarted = true;
       const idleCompactHours = config.idleCompactEnabled !== false ? config.idleCompactHours ?? defaultLarkIdleCompactHours : undefined;
+      // 并入的前一条在准备期间撤回了就去掉它的内容。核对途中又有撤回时再核对一次，最后一次核对和提交之间没有等待。
+      if (!previous && request && task.inbox?.mergeFrom) for (let seen = -1; seen !== this.state.recalledMessages.size;) {
+        seen = this.state.recalledMessages.size;
+        const trimmed: { agentPrompt: string; promptParts?: PromptPart[] } | undefined = await this.parts.intake.changes.trimBeforeSubmit(task, { agentPrompt, promptParts });
+        if (!trimmed) continue;
+        ({ agentPrompt, promptParts } = trimmed);
+        prompt = task.prompt;
+      }
+      if (turnObsolete()) { cleanup(); return; }
+      if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
+      task.submissionStarted = true;
+      if (!previous) task.dispatched = { agentPrompt, riskPolicy, idleCompactHours, promptParts };
       // Keep the known acceptance even if refreshing its status after subscribing fails.
       if (previous) runtimeTaskId = previous.id;
       const runtimeTask = previous
         ? { ...(this.state.runtime.getAcceptedTask(previous.id)?.task ?? previous), replayed: true, queuedAhead: 0 }
-        : request ? await this.state.runtime.dispatchRequest(request, { agentPrompt, riskPolicy, idleCompactHours, promptParts,
-          ...(task.inbox?.replaces ? { inPlaceOf: task.inbox.replaces.taskId } : {}) })
+        : request ? await this.state.runtime.dispatchRequest({ ...request, prompt }, { agentPrompt, riskPolicy, idleCompactHours, promptParts })
         : await this.state.runtime.dispatch(session.id, prompt, 'queue', agentPrompt, riskPolicy,
           config.managedGroup ? event.senderOpenId : undefined, undefined, undefined, undefined, idleCompactHours, promptParts,
           planTask !== undefined ? 'deny-all' : undefined);
       runtimeTaskId = runtimeTask.id;
       await contributors.accepted(runtimeTask);
       // S8：恢复接上的任务只置位一次；之后排队 PATCH 与每一帧非终态心跳都带重启注记。
-      if (runtimeTask.replayed) task.replayedNote = true;
+      if (runtimeTask.replayed && !task.replaced) task.replayedNote = true;
       // Evidence belongs to this accepted runtime task even if the visible turn has changed.
       if (event.authorization) await recordTaskAuthorization(this.state.workflowOptions.store, {
         schemaVersion: 1, taskId: runtimeTask.id, sessionId: session.id, ...event.authorization,
@@ -1046,7 +1055,7 @@ export class LarkCoordinatorDispatch {
       const contextCommitted = await (contextCommit?.() ?? Promise.resolve()).then(() => true, error => {
         this.state.log.warn({ error, runtimeTaskId }, '任务已接收，材料水位待重启对账'); return false;
       });
-      if (task.inbox && contextCommitted) await this.parts.core.inbox.update(task.inbox, { state: 'accepted', taskId: runtimeTask.id, replaces: undefined }).catch(error => this.state.log.error({ error, runtimeTaskId }, '任务已接收，入站记录待重启对账'));
+      if (task.inbox && contextCommitted) await this.parts.core.inbox.update(task.inbox, { state: 'accepted', taskId: runtimeTask.id }).catch(error => this.state.log.error({ error, runtimeTaskId }, '任务已接收，入站记录待重启对账'));
       if (task.turn !== currentTurn) return;
       // 先提交 queued UI，再消费订阅期间缓存的 running 事件，杜绝 running→queued 闪回。
       if (runtimeTask.status === 'queued' && task.state === 'queued' && !task.steered) {

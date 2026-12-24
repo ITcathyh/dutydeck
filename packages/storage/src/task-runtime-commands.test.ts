@@ -64,26 +64,55 @@ describe('Runtime ledger commands', () => {
     expect(x.acceptTask(f, request('v2', { model: 'A' }), input({ ...options, model: 'later-default' }), 'back').accepted.input).toEqual(first.accepted.input);
   });
 
-  it('accepts a replacement in the queue place of a cancelled task and falls back to the end for anything else', () => {
+  it('cancels a queued task and accepts its replacement in the same place as one commit', () => {
     const { x, db } = open();
-    const cancel = (task: any) => x.cancelQueued(f, task.id, task.revision, { decisionId: `cancel_${task.id}`, actor: { kind: 'installation_owner', id: 'installation_owner' }, action: 'cancel', evidenceRefs: ['test'], resourceChecks: [] });
     const [first, second, third] = ['first', 'second', 'third'].map((key, index) => {
       const task = queued(x, key);
       db.prepare('UPDATE tasks SET created_at=? WHERE id=?').run(`2026-01-01T00:00:0${index}.000Z`, task.id);
       return task;
     });
-    // Still queued: the request joins the end instead of sharing a place.
-    const early = x.acceptTask(f, request('early'), input(), { inPlaceOf: second.id }).task;
-    cancel(second);
-    const replacement = x.acceptTask(f, request('second-edited'), input(), { inPlaceOf: second.id }).task;
-    expect(replacement).toMatchObject({ status: 'queued', queuePosition: second.queuePosition, createdAt: '2026-01-01T00:00:01.000Z' });
-    const unknown = x.acceptTask(f, request('unknown'), input(), { inPlaceOf: 'task_missing' }).task;
-    const order = () => db.prepare("SELECT id FROM tasks WHERE status='queued' ORDER BY queue_position,created_at,rowid").all().map((row: any) => row.id);
-    expect(order()).toEqual([first.id, replacement.id, third.id, early.id, unknown.id]);
-    // Claimed but never submitted still counts as never executed.
+    const status = (id: string) => (db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as any).status;
+    const replacement = x.acceptTask(f, request('second-edited'), input(), { inPlaceOf: second.id, expectedRevision: second.revision });
+    expect(replacement.task).toMatchObject({ status: 'queued', queuePosition: second.queuePosition, createdAt: '2026-01-01T00:00:01.000Z' });
+    expect(replacement.events.map((event: any) => event.data.task)).toEqual([{ id: second.id, status: 'cancelled' }, { id: replacement.task.id, status: 'queued' }]);
+    expect(status(second.id)).toBe('cancelled');
+    expect(x.acceptTask(f, request('second-edited'), input(), { inPlaceOf: second.id, expectedRevision: second.revision }).replayed).toBe(true);
+    const order = db.prepare("SELECT id FROM tasks WHERE status='queued' ORDER BY queue_position,created_at,rowid").all().map((row: any) => row.id);
+    expect(order).toEqual([first.id, replacement.task.id, third.id]);
+  });
+
+  it('changes nothing when the task to replace moved on, already started or cannot be written', () => {
+    const { x, db } = open();
+    const [first, second] = ['first', 'second'].map(key => queued(x, key));
+    const unchanged = (work: () => unknown, error: RegExp) => { const before = snapshot(db); expect(work).toThrow(error); expect(snapshot(db)).toBe(before); };
+    unchanged(() => x.acceptTask(f, request('stale'), input(), { inPlaceOf: second.id, expectedRevision: second.revision + 1 }), /TASK_REVISION_CONFLICT/);
+    unchanged(() => x.acceptTask(f, request('missing'), input(), { inPlaceOf: 'task_missing', expectedRevision: 1 }), /TASK_NOT_REPLACEABLE/);
+    trigger(db, 'task_requests');
+    unchanged(() => x.acceptTask(f, request('broken'), input(), { inPlaceOf: second.id, expectedRevision: second.revision }), /injected write/);
+    db.exec('DROP TRIGGER fail_write');
+    const claimed = x.claimNext(f);
+    expect(claimed.task.id).toBe(first.id);
+    unchanged(() => x.acceptTask(f, request('started'), input(), { inPlaceOf: first.id, expectedRevision: claimed.task.revision }), /TASK_NOT_REPLACEABLE/);
+  });
+
+  it('checks the start block of a request whenever a task is claimed or steered', () => {
+    const { x, repos, db } = open();
+    const block = (key: string, value: string) => repos.config.set(shared.runtimeStateKeys.startBlock.key('runtime', key), value);
+    const [withdrawn, held, last] = ['withdrawn', 'held', 'last'].map(key => queued(x, key));
+    void block('withdrawn', 'withdrawn'); void block('held', 'held');
+    const cancelled = x.claimNext(f);
+    expect(cancelled).toMatchObject({ task: { id: withdrawn.id, status: 'cancelled' } });
+    expect(cancelled.attempt).toBeUndefined();
+    expect(() => x.claimNext(f)).toThrow(/TASK_START_HELD/);
+    expect((db.prepare("SELECT id FROM tasks WHERE status='queued' ORDER BY queue_position").all() as any[]).map(row => row.id)).toEqual([held.id, last.id]);
+    void block('held', '');
     const a = x.claimNext(f).attempt;
-    x.settleAttempt({ ...f, taskId: first.id, attemptId: a.attemptId, expectedRevision: a.revision }, 'settled', { kind: 'not_submitted', outcome: 'cancelled', reason: 'test' });
-    expect(x.acceptTask(f, request('first-edited'), input(), { inPlaceOf: first.id }).task.queuePosition).toBe(first.queuePosition);
+    expect(a.taskId).toBe(held.id);
+    // Recorded after the task was claimed: the running attempt is not touched.
+    void block('held', 'withdrawn');
+    x.markSubmissionPending(af(a), { submissionId: 'submit', inputDigest: hash('final'), resourceRefs: [], authorizationRefs: [] });
+    void block('last', 'withdrawn');
+    expect(() => x.beginQueuedSteering(f, last.id, last.revision, { operationId: 'steer', actor: { kind: 'unspecified' }, target: { taskId: held.id, attemptId: a.attemptId } })).toThrow(/TASK_START_HELD/);
   });
 
   it('preserves historical V1 JSON and digest, replays it, and blocks a new submission or retry without options', () => {

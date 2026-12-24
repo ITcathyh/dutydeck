@@ -40,7 +40,7 @@ const entries = [
     runtimeStateKeys.driverStopBlock.prefix, runtimeStateKeys.nativeContext.prefix, runtimeStateKeys.legacyRetirement.prefix
   ], { ownerInKey: true }),
   ...keys('agent-runtime', 'session', [runtimeStateKeys.ptyRetirement.prefix, runtimeStateKeys.verification.prefix], { ownerInKey: 'session-and-id' }),
-  ...keys('agent-runtime', 'session', [runtimeStateKeys.idleTerminal.prefix, runtimeStateKeys.notice.prefix]),
+  ...keys('agent-runtime', 'session', [runtimeStateKeys.idleTerminal.prefix, runtimeStateKeys.notice.prefix, runtimeStateKeys.startBlock.prefix]),
   ...keys('session-name', 'session', ['session_name:'], { ownerInKey: true }),
   ...keys('quota-resume', 'session', ['quota_resume.'], { ownerInKey: true }),
   ...keys('quota-resume', 'instance', ['quota_resume_slot.']),

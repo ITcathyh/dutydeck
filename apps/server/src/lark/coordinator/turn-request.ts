@@ -1,4 +1,4 @@
-import { type TaskRequestV1 } from '@dutydeck/shared';
+import { runtimeStateKeys, type TaskRequestV1 } from '@dutydeck/shared';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkInboxRecord } from '../inbox/task-inbox.js';
 import { planTaskOf } from '../../tasks/plan-mode.js';
@@ -7,6 +7,9 @@ import { planTaskOf } from '../../tasks/plan-mode.js';
 
 /** 入站消息某一轮派发给 runtime 的幂等键；重放同一轮必须用同一个键。 */
 export const larkTurnRequestKey = (appId: string, messageId: string, turn: number) => `lark:${appId}:${messageId}:${turn}`;
+
+/** 这一轮能不能开始的标记：执行账本取下一条任务时检查，提交之前也能先写下。 */
+export const larkStartBlockKey = (appId: string, messageId: string, turn: number) => runtimeStateKeys.startBlock.key('runtime', larkTurnRequestKey(appId, messageId, turn));
 
 export function larkTurnRequest(sessionId: string, appId: string, event: LarkMessageEvent, turn: number, prompt: string, inbox?: LarkInboxRecord): TaskRequestV1 {
   const review = inbox?.lineage?.review;

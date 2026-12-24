@@ -7,6 +7,7 @@ import type { LarkContextCursor } from '../context/task-context.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import type { LarkRedispatchInfo } from '../coordinator/turn-redispatch.js';
 import type { RelayAskChoice } from '@dutydeck/relay';
+import { larkStartBlockKey } from '../coordinator/turn-request.js';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 
 export const larkTurnIdentityError = '这条消息的执行记录对不上，系统没有自动重发。请在网页控制台核对这一轮。';
@@ -69,15 +70,15 @@ export interface LarkInboxRecord {
   mergedInto?: string;
   /** 收到原消息撤回事件的时间。 */
   recalledAt?: string;
+  /** 处理到原消息的哪一版修改（飞书给出的更新时间，毫秒）；更早的一版晚到时忽略。 */
+  editedAt?: string;
   /**
-   * 排队期间原消息被修改（或并入它的消息有变化），新内容已记下、还没换上：先记再取消旧的一次，中途退出时重启后接着换。
-   * event、prompt、resources 是这条消息自己的新内容；都没有时只按现有的合并关系重算原文。
+   * 正在把排队中的这一条换成 turn 这一轮：先记下再请账本换。中途退出时，账本里有没有这一轮就是换没换成的依据。
+   * event 只在原消息被修改时有；并入它的消息撤回时只有重算后的 prompt。
    */
-  edit?: { event?: LarkMessageEvent; prompt?: string; resources?: LarkMessageResource[]; note: string };
+  edit?: { turn: number; prompt: string; event?: LarkMessageEvent; note: string };
   /** 关于原消息被修改或撤回的说明，写在这条的排队卡和过程卡上。 */
   changeNote?: string;
-  /** 这一轮接替的那次已取消的执行：沿用它的队列位置，并从它读上下文之前的位置重新读。 */
-  replaces?: { taskId: string; context?: { before?: string } };
   /** 已忽略的其他机器人消息过了收养宽限后不留正文（event.content 置空），去向页只用这段摘要。 */
   snippet?: string;
   /** 本版本起被忽略的其他机器人消息：到这个时间清理把正文换成 snippet。之前就存在的记录没有这个字段，原样保留到过期。 */
@@ -97,7 +98,10 @@ export const LARK_IGNORED_RETENTION_LIMIT = 60_000;
 export const LARK_IGNORED_RETENTION_MS = 30 * 86_400_000;
 // 清空后重写字段会改变落库键顺序；只比较执行值，数组顺序仍有意义。撤回和修改的登记来自外部事件，不能让持有认领的一方对不上。
 const executionRecord = ({ reason: _reason, detail: _detail, disposition: _disposition, duplicateCount: _duplicates,
-  recalledAt: _recalled, edit: _edit, changeNote: _note, ...rest }: LarkInboxRecord) => stableStringify(rest);
+  recalledAt: _recalled, editedAt: _edited, edit: _edit, changeNote: _note, ...rest }: LarkInboxRecord) => stableStringify(rest);
+/** 请求的执行人不是发消息的人：由别人确认、采纳或重新执行。原作者撤回时不影响它。 */
+export const startedByAnother = (record: LarkInboxRecord) =>
+  record.originalEvent !== undefined && record.originalEvent.senderOpenId !== record.event.senderOpenId;
 const prefix = (appId: string) => `lark.inbox.${appId}.`;
 
 async function readInboxRecord(store: ConfigRepository, appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
@@ -187,6 +191,40 @@ export class LarkTaskInbox {
       if (await this.store.compareAndSet!(key, raw, JSON.stringify(next))) return next;
     }
   }
+  /** 承载这条内容的下一条消息；两边的记录对得上才算并入。 */
+  async successorOf(record: LarkInboxRecord) {
+    const next = record.mergedInto ? await this.lookup(record.appId, record.mergedInto) : undefined;
+    return next?.mergeFrom?.messageId === record.event.messageId ? next : undefined;
+  }
+  /**
+   * 登记原消息已撤回，并在同一次提交里写下「禁止开始」，执行账本据此不再开始它，重启后也一样。
+   * 已并入别的消息时，承载它的那条先暂缓，等去掉它的内容再放行。别人发起的不登记。返回库里现有的记录，没有返回 undefined。
+   */
+  async recall(appId: string, messageId: string, liveTurn?: number): Promise<LarkInboxRecord | undefined> {
+    const key = prefix(appId) + messageId;
+    for (;;) {
+      const raw = await this.store.get(key);
+      if (!raw) return undefined;
+      const record = JSON.parse(raw) as LarkInboxRecord;
+      if (record.recalledAt || startedByAnother(record)) return record;
+      const checks = [{ key, expected: raw as string | undefined }], writes = [{ key, value: JSON.stringify({ ...record, recalledAt: new Date().toISOString() }) }];
+      const turns = (item: LarkInboxRecord, live?: number) => new Set([item.turn ?? 1, item.edit?.turn, live].filter((turn): turn is number => Boolean(turn)));
+      let owner = record;
+      for (let next = await this.successorOf(owner); next; next = await this.successorOf(owner)) owner = next;
+      if (owner === record) for (const turn of turns(record, liveTurn)) writes.push({ key: larkStartBlockKey(appId, messageId, turn), value: 'withdrawn' });
+      else if (!owner.recalledAt) {
+        const ownerKey = prefix(appId) + owner.event.messageId;
+        checks.push({ key: ownerKey, expected: await this.store.get(ownerKey) });
+        for (const turn of turns(owner)) writes.push({ key: larkStartBlockKey(appId, owner.event.messageId, turn), value: 'held' });
+      }
+      if (await this.store.compareAndSetBatch!(checks, writes)) return JSON.parse(writes[0]!.value) as LarkInboxRecord;
+    }
+  }
+  /** 暂缓的这一条可以开始了；已经撤回的不放行。 */
+  async releaseStart(appId: string, messageId: string) {
+    const key = larkStartBlockKey(appId, messageId, (await this.lookup(appId, messageId))?.turn ?? 1);
+    if (await this.store.get(key) === 'held') await this.store.compareAndSet!(key, 'held', '');
+  }
   private async mutateClaim(record: LarkInboxRecord, change: (latest: LarkInboxRecord) => LarkInboxRecord): Promise<LarkInboxRecord | undefined> {
     const key = prefix(record.appId) + record.event.messageId;
     for (;;) {
@@ -226,6 +264,7 @@ export class LarkTaskInbox {
       if (adoption?.confirmedInputDigest && (!old || larkConfirmationInputDigest(old.event) !== adoption.confirmedInputDigest)) {
         throw new RuntimeError('LARK_CONFIRMATION_INPUT_CHANGED', '原消息已修改，请重新确认', 409);
       }
+      if (adoption?.confirmedInputDigest && old?.recalledAt) throw new RuntimeError('LARK_CONFIRMATION_INPUT_CHANGED', '原消息已撤回，没有执行。', 409);
       if (old && old.state !== 'unrouted' && !(allowIgnored && old.state === 'ignored') && (old.state !== 'received' || old.boot === this.boot)) return undefined;
       // 正文已换成摘要的已忽略记录没有可回放的原文，不再收养。
       if (old?.sideQuestion || old?.snippet !== undefined) return undefined;
@@ -289,7 +328,7 @@ export class LarkTaskInbox {
     if (!next) throw new Error('Lark inbox claim was lost');
     Object.assign(record, next);
   }
-  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'voiceAskChoices' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'replaces' | 'reason' | 'detail' | 'disposition'>>) {
+  async update(record: LarkInboxRecord, patch: Partial<Pick<LarkInboxRecord, 'state' | 'sideQuestion' | 'suggestion' | 'voiceAskChoices' | 'sessionId' | 'cardId' | 'taskId' | 'error' | 'turn' | 'request' | 'materials' | 'resourceDirectories' | 'event' | 'workflowRequestId' | 'lineage' | 'fallbackNote' | 'fallbackFromSessionId' | 'quotaSwitch' | 'redispatch' | 'mergeFrom' | 'mergedInto' | 'originalEvent' | 'recalledAt' | 'reason' | 'detail' | 'disposition'>>) {
     // 同一认领的准备和 /new 可并发更新；串行合并字段，同时保留跨进程 CAS。
     const operation = (this.updates.get(record) ?? Promise.resolve()).then(async () => {
       const next = await this.mutateClaim(record, latest => {

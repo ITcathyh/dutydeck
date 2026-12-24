@@ -73,13 +73,13 @@ describe('registered im.message.updated_v1 handler', () => {
       senderOpenId: 'ou_original', senderType: 'user', content: '{"text":"@_user_1 authoritative"}',
       threadId: 'omt_thread', rootId: 'om_root', parentId: 'om_parent',
       mentions: [{ key: '@_user_1', name: 'Dutydeck', openId: 'ou_bot' }]
-    }), latest);
+    }), latest, { mentioned: true });
   });
 
   it('带上原作者的租户和安装机器人的租户，不用通知里的发送人', async () => {
     const h = await harness([detail({ sender: { id: 'ou_original', id_type: 'open_id', sender_type: 'user', tenant_key: 'tenant_other' } })]);
     await h.update({ ...notification, tenant_key: 'tenant_home', sender: { ...notification.sender, tenant_key: 'tenant_forged' } });
-    expect(h.handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ senderOpenId: 'ou_original', senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' }), expect.anything());
+    expect(h.handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ senderOpenId: 'ou_original', senderTenantKey: 'tenant_other', tenantKey: 'tenant_home' }), expect.anything(), { mentioned: true });
   });
 
   it.each([
@@ -123,11 +123,11 @@ describe('registered im.message.updated_v1 handler', () => {
 });
 
 it.each(['group', 'p2p'] as const)('请求还没开始执行时，%s 里没 @ 的修改也交给协调器', async mode => {
-  const h = await harness([detail({ mentions: [], body: { content: '{"text":"新内容"}' } })], mode);
-  const awaits = vi.spyOn(LarkMessageCoordinator.prototype, 'awaitsEdit').mockReturnValue(true);
+  const h = await harness([detail({ mentions: [], update_time: '1700000000001', body: { content: '{"text":"新内容"}' } })], mode);
+  const awaits = vi.spyOn(LarkMessageCoordinator.prototype, 'awaitsEdit').mockResolvedValue(true);
   await h.update(notification);
-  expect(awaits).toHaveBeenCalledWith('om_edit');
-  expect(h.handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: 'om_edit', senderOpenId: 'ou_original', content: '{"text":"新内容"}', mentions: [] }), expect.anything());
+  expect(awaits).toHaveBeenCalledWith('om_edit', config.appId);
+  expect(h.handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: 'om_edit', senderOpenId: 'ou_original', content: '{"text":"新内容"}', mentions: [] }), expect.anything(), { version: '1700000000001', mentioned: false });
 });
 
 it('撤回事件只把平台给的消息和会话编号交给协调器；谁撤回的不影响；缺编号时忽略', async () => {

@@ -50,7 +50,7 @@ export class Scheduler {
   readonly resourceQueueBlocked = new Set<string>();
   private resourceQueueRevision = 0;
   private resourceQueueRetryPending = false;
-  private readonly capacityTimers = new Map<string, { taskId: string; timer: ReturnType<typeof setTimeout> }>();
+  private readonly capacityTimers = new Map<string, { taskId: string; timer: ReturnType<typeof setTimeout>; held?: true }>();
   /** Hold or release claiming of queued Tasks. Admission is unchanged; release reschedules every projected queue. */
   setQueueHeld(held: boolean) {
     if (this.queueHeld === held) return;
@@ -190,7 +190,7 @@ export class Scheduler {
           if (this.deps.supervisor.retiringDrivers.has(id)) throw new RuntimeError('WORKSPACE_RESOURCE_BLOCKED', 'The original idle driver is still closing', 409);
           const cleared = next?.executionContext?.riskPolicy?.approvalRequestId && this.riskBackgroundCleared(id) ? next.id : undefined;
           claimed = this.wakeOptional(this.deps.bound().claimNext(this.deps.fence(session), this.idleResourceChecks(), cleared, ordinaryWhileWaiting));
-          if (claimed?.task && claimed.attempt) {
+          if (claimed?.task?.status === 'running' && claimed.attempt) {
             token = this.mutations.turnOwner(id);
             this.mutations.attemptRefs.set(token, { sessionId: id, runId: claimed.attempt.runId, taskId: claimed.task.id, attemptId: claimed.attempt.attemptId });
             this.mutations.attempts.set(id, token); this.deps.activeTasks.set(id, claimed.task);
@@ -204,6 +204,16 @@ export class Scheduler {
           }, 1000);
           timer.unref();
           this.capacityTimers.set(id, { taskId: next.id, timer });
+          return;
+        }
+        if (error instanceof RuntimeError && error.code === 'TASK_START_HELD' && next) {
+          // Whoever holds the request replaces or releases it; until then the queue waits instead of draining in a loop.
+          const timer = setTimeout(() => {
+            this.capacityTimers.delete(id);
+            this.mutations.run(undefined, () => this.scheduleQueue(id));
+          }, 1000);
+          timer.unref();
+          this.capacityTimers.set(id, { taskId: next.id, timer, held: true });
           return;
         }
         if (error instanceof RuntimeError && error.code === 'WORK_ITEM_CAPACITY_BLOCKED') {
@@ -221,6 +231,8 @@ export class Scheduler {
         this.queueBlocked.add(id); return;
       }
       this.deps.notices.clearWorkspaceBlock(id);
+      // The ledger cancelled a withdrawn request instead of claiming it.
+      if (claimed?.task?.status === 'cancelled') { await this.projectQueue(id); continue; }
       if (!claimed?.task || !claimed.attempt || !token) { this.queues.delete(id); return; }
       admissionRechecked = false;
       // No await separates claiming the durable activity slot from registering its local owner.
@@ -297,6 +309,7 @@ export class Scheduler {
   unblockQueue(id: string) { this.queueBlocked.delete(id); }
   capacityWaiting(id: string) {
       const delayed = this.capacityTimers.get(id);
+      if (delayed?.held) return true;
       const current = delayed && this.deps.repos.execution.getTaskExecution(delayed.taskId);
       return current?.task.status === 'queued' && !!current.currentAttempt?.automaticRetry && Date.parse(current.currentAttempt.automaticRetry.dueAt) > Date.now();
   }

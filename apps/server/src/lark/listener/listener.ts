@@ -534,7 +534,7 @@ export class LarkLongConnectionListener implements LarkListener {
             editedEvent = await buildEditedMessageEvent({
               eventMessageId, detail, botOpenId, appId: config.appId,
               // 请求还没开始执行：去掉 @、私聊或话题续聊里没 @ 的修改也要让它知道。
-              requireMention: !coordinator.awaitsEdit(eventMessageId),
+              requireMention: !await coordinator.awaitsEdit(eventMessageId, config.appId),
               resolveChatType: chatModeResolver,
               ...(typeof event.tenant_key === 'string' && event.tenant_key ? { tenantKey: event.tenant_key } : {})
             });
@@ -547,7 +547,9 @@ export class LarkLongConnectionListener implements LarkListener {
             this.log.info({ messageId: eventMessageId }, '编辑消息不满足触发条件（已删除/非人类/未显式@本bot等），忽略');
             return;
           }
-          await coordinator.handleEdited(editedEvent, this.config ?? config).catch(error => {
+          await coordinator.handleEdited(editedEvent, this.config ?? config, {
+            ...(detail.updateTime ? { version: detail.updateTime } : {}), mentioned: editedEvent.mentions.some(mention => mention.openId === botOpenId)
+          }).catch(error => {
             this.log.error({ error, messageId: eventMessageId, chatId: editedEvent!.chatId }, '处理飞书消息编辑事件失败');
           });
         })();

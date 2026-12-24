@@ -65,10 +65,16 @@ export type LarkTask = {
   cancelRequested?: boolean;
   /** 重启恢复重放的一轮：重启前可能已经提交过，不能按「还没提交」取消。 */
   recovered?: boolean;
-  /** 提交前因原消息变化而收口：recalled 不再执行；edited 静默停下，由 LarkMessageChanges 换上新内容重跑。 */
-  withdrawn?: 'recalled' | 'edited';
-  /** 这一轮从排进会话到派发收尾的整个过程。 */
+  /** 原消息已撤回：没有开始的按撤回收口，不走普通取消。 */
+  withdrawn?: 'recalled';
+  /** 这一轮从排进会话到派发收尾的整个过程；收尾后清空。 */
   run?: Promise<void>;
+  /** 这一轮实际提交的内容，排队期间改原消息时在它上面换；开始执行后清空，重启后没有。 */
+  dispatched?: Pick<import('@dutydeck/runtime').TaskRequestMaterial, 'promptParts' | 'riskPolicy' | 'idleCompactHours'> & { agentPrompt: string };
+  /** 不再听这一轮 runtime 任务的事件。 */
+  detach?: () => void;
+  /** 接上的是排队中换过内容的一轮，不是服务重启。 */
+  replaced?: boolean;
   /** 原消息被修改的说明，排队卡和过程卡都带。 */
   changeNote?: string;
   /** 已经开始执行后原消息被撤回的说明，只写在过程卡上。 */
@@ -209,8 +215,8 @@ export class LarkMessageCoordinator {
     return this.components.intake.receive(event, config, trustedReplyMessageId);
   }
 
-  handleEdited(event: LarkMessageEvent, config: StoredLarkConfig) {
-    return this.components.intake.handleEdited(event, config);
+  handleEdited(event: LarkMessageEvent, config: StoredLarkConfig, change?: { version?: string; mentioned?: boolean }) {
+    return this.components.intake.handleEdited(event, config, change);
   }
 
   /** 原消息被撤回（本人、群主或管理员）。只认平台事件里的编号，查不到入站记录就不处理。 */
@@ -219,8 +225,8 @@ export class LarkMessageCoordinator {
   }
 
   /** 这条消息的请求还没开始执行：没有 @ 的修改也要交给 handleEdited。 */
-  awaitsEdit(messageId: string) {
-    return this.components.intake.changes.awaitsEdit(messageId);
+  awaitsEdit(messageId: string, appId: string) {
+    return this.components.intake.changes.awaitsEdit(messageId, appId);
   }
 
   handleReaction(messageId: string, emoji: string, actor: string, config: StoredLarkConfig) {
