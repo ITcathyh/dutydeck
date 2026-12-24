@@ -82,6 +82,7 @@ export interface CommandServices extends SharedHandlerServices {
 
 export interface ButtonServices extends SharedHandlerServices {
   followups: Pick<FollowupPatrols, 'act'> | undefined;
+  teamMemory: import('../integration/team-memory.js').LarkTeamMemory | undefined;
   forkCommandServices(): CommandServices;
   forkReviewPlan: import('../coordinator/routing.js').LarkSessionRouting['forkReviewPlan'];
   capabilitiesForTask(task: LarkTask): LarkCardCapabilities;

@@ -50,6 +50,7 @@ dutydeck start && dutydeck doctor
 | 🛂 | [**职责边界与确认人**](docs/zh/lark.md#role-profiles) | 限定机器人能用的工具和目录；发布、删除这类操作由指定的人确认 |
 | 📌 | [**待办巡检**](docs/zh/lark.md#followup-patrol) | 每周找出停滞、缺信息、反复出现却没人管的事，点一下写回待办表 |
 | 🔎 | [**查以前的结论**](docs/zh/lark.md#past-conclusions) | 同样的问题以前怎么处理的，直接附上来；其他群的要对方群同意共享 |
+| 📒 | [**团队记忆**](docs/zh/lark.md#team-memory) | 群里随口说的例外和变化自动记下来，别的群问到时带上谁在哪天说的；默认关闭 |
 | 🤝 | [**同事的建议先采纳**](docs/zh/lark.md#colleague-input) | 可选：别人在你的任务里插话，先列成建议，你采纳后才生效；话题可以[静音](docs/zh/lark.md#topic-mute) |
 | 🎙️ | [**语音派活**](docs/zh/lark.md#voice) | 可选：给机器人发语音，转成文字后照常执行 |
 

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { integer, sqliteTable, text, uniqueIndex, index, primaryKey } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, text, unique, uniqueIndex, index, primaryKey } from 'drizzle-orm/sqlite-core';
 import { larkInteractionTaskIndex, larkPendingAskIndex } from './config-query.js';
 import { retainedTerminalEvents, statusEvents } from './event-indexes.js';
 import { openTasksIndex } from './task-execution-migration.js';
@@ -71,3 +71,25 @@ export const larkConclusionKeys = sqliteTable('lark_conclusion_keys', {
   packId: text('pack_id').notNull(), matchKey: text('match_key').notNull(), fieldsJson: text('fields_json').notNull()
 }, table => [primaryKey({ columns: [table.conclusionId, table.packId] }), index('lark_conclusion_keys_match').on(table.packId, table.matchKey)]);
 export const larkConclusionQueue = sqliteTable('lark_conclusion_queue', { seq: integer('seq').primaryKey({ autoIncrement: true }), mappingId: text('mapping_id').notNull().unique() });
+// 团队记忆；全文索引 team_memory_fts 是虚拟表，只在迁移里建，读写都在 team-memory.ts。
+export const teamMemoryMessages = sqliteTable('team_memory_messages', {
+  id: integer('id').primaryKey(), appId: text('app_id').notNull(), chatId: text('chat_id').notNull(), messageId: text('message_id').notNull(), senderId: text('sender_id'), text: text('text').notNull(), topic: text('topic').notNull(), threadId: text('thread_id'),
+  sentAt: integer('sent_at').notNull(), queuedAt: integer('queued_at').notNull(), state: text('state', { enum: ['pending', 'processed', 'recalled', 'dropped'] }).notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0), failingSince: integer('failing_since'), failedAt: integer('failed_at')
+}, table => [unique().on(table.appId, table.messageId), index('team_memory_messages_chat').on(table.appId, table.chatId, table.state, table.sentAt)]);
+export const teamMemoryItems = sqliteTable('team_memory_items', {
+  id: integer('id').primaryKey(), appId: text('app_id').notNull(), number: integer('number').notNull(), kind: text('kind', { enum: ['fact', 'change', 'rule'] }).notNull(), status: text('status', { enum: ['active', 'pending', 'disputed', 'ended', 'removed'] }).notNull(),
+  content: text('content').notNull(), contentKey: text('content_key').notNull(), untilDate: text('until_date'), untilText: text('until_text'), firstSeenAt: integer('first_seen_at').notNull(), lastSeenAt: integer('last_seen_at').notNull(),
+  replaces: integer('replaces'), replacedBy: integer('replaced_by'), confirmedBy: text('confirmed_by'), confirmedName: text('confirmed_name'), confirmedAt: integer('confirmed_at'),
+  closedBy: text('closed_by'), closedName: text('closed_name'), closedAt: integer('closed_at'), closeReason: text('close_reason'), closeNote: text('close_note'), revision: integer('revision').notNull().default(1), createdAt: integer('created_at').notNull()
+}, table => [unique().on(table.appId, table.number), index('team_memory_items_status').on(table.appId, table.status, table.lastSeenAt), index('team_memory_items_key').on(table.appId, table.contentKey)]);
+export const teamMemorySources = sqliteTable('team_memory_sources', {
+  itemId: integer('item_id').notNull().references(() => teamMemoryItems.id, { onDelete: 'cascade' }), appId: text('app_id').notNull(), messageId: text('message_id').notNull(), chatId: text('chat_id').notNull(), chatName: text('chat_name'),
+  senderId: text('sender_id'), senderName: text('sender_name'), quote: text('quote').notNull(), sentAt: integer('sent_at').notNull(), question: integer('question').notNull().default(0)
+}, table => [primaryKey({ columns: [table.itemId, table.messageId] }), index('team_memory_sources_message').on(table.appId, table.messageId)]);
+export const teamMemoryConflicts = sqliteTable('team_memory_conflicts', {
+  itemId: integer('item_id').notNull().references(() => teamMemoryItems.id, { onDelete: 'cascade' }), otherId: integer('other_id').notNull().references(() => teamMemoryItems.id, { onDelete: 'cascade' }), appId: text('app_id').notNull()
+}, table => [primaryKey({ columns: [table.itemId, table.otherId] })]);
+export const teamMemoryRuns = sqliteTable('team_memory_runs', { appId: text('app_id').primaryKey(), organizedThrough: integer('organized_through'), lastRunAt: integer('last_run_at'), lastError: text('last_error'), lastErrorAt: integer('last_error_at') });
+export const teamMemoryFailures = sqliteTable('team_memory_failures', { id: integer('id').primaryKey(), appId: text('app_id').notNull(), at: integer('at').notNull(), messages: integer('messages').notNull(), chats: integer('chats').notNull(), error: text('error').notNull() });
+export const teamMemoryDigests = sqliteTable('team_memory_digests', { id: text('id').primaryKey(), appId: text('app_id').notNull(), week: text('week').notNull(), valueJson: text('value_json').notNull(), createdAt: integer('created_at').notNull() });

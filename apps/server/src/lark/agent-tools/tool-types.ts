@@ -69,6 +69,8 @@ export interface LarkAgentToolsOptions {
   history?: TaskResultRepositories & { sessions: Pick<SessionRepository, 'list'>; tasks: Pick<TaskRepository, 'listBySession'>; channelMappings: Pick<ChannelMappingRepository, 'list'> };
   /** history recall；群协作集成尚未就绪时返回 undefined。 */
   conclusions?: () => Pick<import('../conclusions/service.js').LarkConclusions, 'search'> | undefined;
+  /** team-memory；团队记忆尚未就绪时返回 undefined。 */
+  teamMemory?: () => import('./team-memory.js').AgentTeamMemory | undefined;
   /** group team-search；群协作集成尚未就绪时返回 undefined。 */
   teamSearch?: () => { reader: Pick<LarkTeamContextReader, 'read' | 'authorize' | 'scorer'>; available(scope: CollaborationScope): Promise<boolean> } | undefined;
   /** 本群有没有已开始的待办巡检，可以接收话题收尾时没记录的后续。 */

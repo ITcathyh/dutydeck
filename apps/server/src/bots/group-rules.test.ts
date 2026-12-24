@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collaborationSettingsSchema, type CollaborationSettings, type LarkGroupRule } from '@dutydeck/shared';
 import { groupExternalStatus, type LarkChatFacts } from './group-facts.js';
-import { applyGroupRule, colleagueInputStatus, conclusionSharing, matchGroupRule } from './group-rules.js';
+import { applyGroupRule, colleagueInputStatus, conclusionSharing, matchGroupRule, teamMemoryStatus } from './group-rules.js';
 
 const rule = (patch: Partial<LarkGroupRule> = {}): LarkGroupRule => ({ id: 'duty', name: '值班', match: '值班-*', enabled: true, ...patch });
 const facts = (patch: Partial<LarkChatFacts> = {}): LarkChatFacts => ({ name: '值班-支付', external: false, observedAt: '2026-12-01T00:00:00.000Z', ...patch });
@@ -68,6 +68,24 @@ describe('逐项取值：本群自己设的 > 规则 > 机器人默认', () => {
   it('规则没给的项和没命中规则时原样返回', () => {
     expect(applyGroupRule(raw(), rule(), {}, false).settings).toEqual(raw());
     expect(applyGroupRule(raw(), undefined, { ruleChoices: { instructions: 'rule' } }, false).settings).toEqual(raw());
+  });
+});
+
+describe('团队记忆在本群开没开', () => {
+  const on = rule({ teamMemory: 'on' }), off = rule({ teamMemory: 'off' }), bot = { teamMemoryEnabled: true };
+  it.each([
+    ['机器人没开', {}, undefined, {}, facts(), false, 'bot'],
+    ['机器人开了，群里什么都不用设', bot, undefined, {}, facts(), true, 'bot'],
+    ['规则关掉一批群', bot, off, {}, facts(), false, 'rule'],
+    ['规则单独打开一批群', {}, on, {}, facts(), true, 'rule'],
+    ['本群自己设的优先于规则', bot, off, { teamMemory: 'on' as const }, facts(), true, 'group'],
+    ['本群关掉优先于规则和机器人', bot, on, { teamMemory: 'off' as const }, facts(), false, 'group'],
+    ['选了总是用规则', bot, off, { teamMemory: 'on' as const, ruleChoices: { teamMemory: 'rule' as const } }, facts(), false, 'rule'],
+    ['外部群怎么设都不开', bot, on, { teamMemory: 'on' as const }, facts({ external: true }), false, 'group'],
+    ['没确认内外部的不算开', bot, undefined, {}, facts({ external: undefined }), false, 'bot'],
+    ['私聊不算', bot, undefined, {}, facts({ p2p: true }), false, 'bot']
+  ])('%s', (_name, config, matched, options, known, expected, source) => {
+    expect(teamMemoryStatus(config, matched, options, known)).toMatchObject({ on: expected, source });
   });
 });
 

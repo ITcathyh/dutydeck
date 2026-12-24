@@ -16,7 +16,7 @@ import {
 } from '@dutydeck/shared';
 import { botPolicyFields, ownerKey, principalId, refreshBotProjection, type LiveOwner } from '../../bots/projection.js';
 import { externalReadAt, groupFactTtlMs, chatFactsKey, chatFactsPrefix, externalGroupDeniedReason, foreignUserKey, groupExternalStatus, groupOptionsKey, groupOptionsPrefix, parseChatFacts, parseGroupOptions, readChatFacts, readGroupOptions, type LarkChatFacts } from '../../bots/group-facts.js';
-import { applyGroupRule, colleagueInputStatus, conclusionSharing, matchGroupRule } from '../../bots/group-rules.js';
+import { applyGroupRule, colleagueInputStatus, conclusionSharing, matchGroupRule, teamMemoryStatus } from '../../bots/group-rules.js';
 import { defaultLarkTraceLimit, larkExecutionConfirmed, readLarkConfig, readLarkConfigs, readTransactionBot, type StoredLarkConfig } from '../../bots/config.js';
 import { createLarkCardService, LarkServiceError, type LarkCardService, type LarkChat } from '../api/client.js';
 import { isLarkPermissionError } from '../agent-tools/history-permission.js';
@@ -338,14 +338,15 @@ export class LarkGroupManager {
     if (!parsed.success) throw new RuntimeError('INVALID_GROUP_OPTIONS', `群设置无效：${parsed.error.issues.map(issue => `${issue.path.join('.')} ${issue.message}`.trim()).join('；')}`, 400);
     await this.config(appId);
     const next = await updateGroupOptions(this.repos.config, appId, chatId, current => {
-      const { externalAccess, colleagueInput, ruleChoices, shareConclusions } = parsed.data;
+      const { externalAccess, colleagueInput, ruleChoices, shareConclusions, teamMemory } = parsed.data;
       const share = shareConclusions === undefined ? current.shareConclusions : shareConclusions === 'inherit' ? undefined : shareConclusions;
+      const memory = teamMemory === undefined ? current.teamMemory : teamMemory === 'inherit' ? undefined : teamMemory;
       const colleague = colleagueInput === undefined ? current.colleagueInput : colleagueInput === 'inherit' ? undefined : colleagueInput;
       // 本群明确设过（或改回继承）之后，之前对这一项选的用不用规则作废，和其他几项一致。
-      const kept = Object.fromEntries(Object.entries(current.ruleChoices ?? {}).filter(([field]) => !(field === 'shareConclusions' && shareConclusions !== undefined || field === 'colleagueInput' && colleagueInput !== undefined)));
+      const kept = Object.fromEntries(Object.entries(current.ruleChoices ?? {}).filter(([field]) => !(field === 'shareConclusions' && shareConclusions !== undefined || field === 'teamMemory' && teamMemory !== undefined || field === 'colleagueInput' && colleagueInput !== undefined)));
       const choices = Object.fromEntries(Object.entries({ ...kept, ...ruleChoices }).filter(([, choice]) => choice !== 'auto')) as LarkGroupOptions['ruleChoices'];
       const access = externalAccess === undefined ? current.externalAccess : externalAccess === 'inherit' ? undefined : externalAccess;
-      return { ...(access ? { externalAccess: access } : {}), ...(colleague ? { colleagueInput: colleague } : {}), ...(share ? { shareConclusions: share } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
+      return { ...(access ? { externalAccess: access } : {}), ...(colleague ? { colleagueInput: colleague } : {}), ...(share ? { shareConclusions: share } : {}), ...(memory ? { teamMemory: memory } : {}), ...(Object.keys(choices!).length ? { ruleChoices: choices } : {}) };
     });
     await this.options.onPolicyChanged?.();
     return next;
@@ -423,7 +424,7 @@ export class LarkGroupManager {
         const known = chatFacts.get(chatId);
         const { rule, reason } = matchGroupRule(config, known);
         group.bots.push({ ...await this.detail(config, owner, chatId, { identity, roles, bot, fact, binding: bindings.get(chatId) }),
-          external: groupExternalStatus(config, known, groupOptions.get(chatId) ?? {}), conclusions: conclusionSharing(rule, groupOptions.get(chatId) ?? {}, known),
+          external: groupExternalStatus(config, known, groupOptions.get(chatId) ?? {}), conclusions: conclusionSharing(rule, groupOptions.get(chatId) ?? {}, known), teamMemory: teamMemoryStatus(config, rule, groupOptions.get(chatId) ?? {}, known),
           colleagueInput: colleagueInputStatus(config, rule, groupOptions.get(chatId) ?? {}),
           ...(config.groupRules?.length ? { rule: { ...(known?.name ? { chatName: known.name } : {}), ...(rule ? { rule: { id: rule.id, name: rule.name } } : { reason }), fields: [] } } : {}) });
         groups.set(key, group);

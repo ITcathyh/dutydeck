@@ -576,6 +576,51 @@ When you mention the bot and quote an alert card that this group has not handled
 - Groups that do not share are left out of the result. Naming one in the search does not reveal that it exists.
 - Access is checked again before the material reaches the Agent or an answer is sent. If sharing was turned off meanwhile, everything read this time is discarded.
 
+### Team memory: keep what the team says in groups <a id="team-memory"></a>
+
+Remarks such as "this alert is normal during the load test" or "the gateway writes to both sides until Wednesday" are useful in other groups later. With team memory on, people chat as usual and the bot turns statements worth keeping into items once a day. When someone mentions the bot in any covered group, related items reach the Agent with their number, speaker and date.
+
+**Off by default, turned on once per bot.** Check 「启用团队记忆」 (Enable team memory) under **Bot management** in the web console and save, or run `dutydeck settings bot set <App ID> teamMemoryEnabled=true`. From then on, what members say in the internal groups the bot is in, including groups created later, is organized into items and can be quoted in the bot's other covered groups. Let group members know before turning it on.
+
+- Text messages from people are collected, with or without mentioning the bot. Bot messages, `/` commands, messages that seem to contain passwords or tokens, and private chats are not.
+- To leave a group out, run `dutydeck settings group set <chat-id> teamMemory=off`; `on` turns on a single group and `inherit` follows the bot again. A group name rule can set `teamMemory` for many groups. The group's own value comes first, then the name rule, then the bot. On the web, pick 「团队记忆」 (Team memory) in a group's settings on the group page or in a group name rule on the bot page.
+- External groups are never collected and cannot read items. Messages of a new group are organized only after it is confirmed to be internal; if that fails for 7 days they are dropped and the loss is recorded.
+- After a group is turned off, statements from it disappear from other groups at once; an item left with only questions from other groups is no longer quoted either. Its waiting messages are deleted at the next run. A group going quiet, being disbanded or losing the bot does not affect items already kept.
+
+**There are three kinds of items:**
+
+| Kind | Example | When it stops being used |
+|---|---|---|
+| 事实 (fact) | What a service depends on | Marked 「可能过时」 (may be outdated) after 90 days without a mention; never deleted automatically |
+| 临时变化 (temporary change) | Load test, migration, temporary scale-out | After its end date, or after 14 days without a mention when no date was given |
+| 团队约定 (team rule) | A way of handling things everyone should follow | Quoted only after an administrator confirms it |
+
+Who owns a service or who is on call is not taken from chat. When two statements contradict each other, both are marked as conflicting and quoted together until an administrator picks one.
+
+**Correcting an item.** Tell the bot in the group "#12 is wrong, they were split". It stops using the item and records who said so and why. Recalling a message removes its quote from the item, and removes the item when it has no other source or only questions are left. Items are statements by colleagues, not verified facts; evidence takes precedence.
+
+**When messages are organized.** Once a day at midnight in the server's time zone, for everything received before it. No model runs in between. If the service was down at midnight, it catches up after starting. Failures are retried a few times the same night and then the next night; after 7 days of failures the messages are dropped and the loss is recorded. When you cannot wait, run `dutydeck team-memory organize --app <App ID>`.
+
+`teamMemoryAgentId` and `teamMemoryModel` choose the Agent and model; unset, they follow the memory Agent and then the default one. Group chat is untrusted, so the Agent must run with every tool disabled. Today only terminal Agents of the Claude Code family can do that (not ACP ones); with any other Agent, `team-memory status` says why it cannot be used and messages keep waiting.
+
+**Bot administrators get a private card on Monday morning** listing rules to confirm and conflicts, with buttons to accept, reject or pick one. Nothing is sent when nothing is waiting. [Bot administrators](#bot-admins) can also query items in a private chat with the bot; other people cannot. The installation administrator can handle items on the web or the command line at any time.
+
+On the web, **Bot management → 「团队记忆内容」** (Team memory items) lists rules to confirm and conflicts first. You can accept, reject, end or delete an item, keep one side of a conflict or drop them all, and read each item's quotes and source groups. Above the list are the number of waiting messages, the last and next run, recent failures, 「立即整理」 (Organize now) and backfill (count first, queue after you confirm). The person shown on an item is the one who most recently made that statement; to read what each person said, expand 「原话」 (Quotes) on the web or run `dutydeck team-memory show <number> --app <App ID>`. The block starts collapsed when the bot has team memory off. Only the newest 200 waiting items are listed; type `#number` in the search box to find an older one. If the other side of a conflict cannot be read, the page says why and you cannot keep or drop anything in that group until a retry succeeds. From the command line:
+
+```bash
+dutydeck team-memory status --app cli_xxx                    # which Agent, how many messages wait, next run, recent failures
+dutydeck team-memory organize --app cli_xxx                  # organize now, in the background
+dutydeck team-memory backfill --app cli_xxx --days 7 --dry-run  # count what the last 7 days would add; omit --dry-run to queue it
+dutydeck team-memory list --app cli_xxx --status pending,disputed
+dutydeck team-memory show 12 --app cli_xxx                   # quotes and source groups
+dutydeck team-memory confirm 12 --app cli_xxx                # accept a rule, keep this side of a conflict, or restore an item; also reject, drop (every side of a conflict), end, delete
+```
+
+- Backfilled messages also wait for midnight; run `organize` afterwards to see results right away. Only messages the bot received and still has in its inbox records can be backfilled.
+- Like other background jobs, the organizing conversation stays on this machine and contains the original messages. Recalling a message or deleting an item does not clear it.
+- An edited message is organized as first received. A message recalled while the service is down is handled only when Lark delivers the event again.
+- Plugins can add guidance on what matters in your business, or skip messages; see [Team memory providers](plugins.md#team-memory-providers).
+
 ### Assign a task with a reaction
 
 Search for “触发表情” (Trigger emoji) in the bot settings on the web. Pick a common emoji or enter a Lark emoji code such as `THUMBSUP` (👍). You can also run `dutydeck settings bot set <App ID> reactionTriggerEmoji=THUMBSUP`. The setting is off by default. Clear the field or run `dutydeck settings bot set <App ID> reactionTriggerEmoji=` to stop new triggers. The bot's acknowledgement, completion, failure and acceptance emoji are reserved.

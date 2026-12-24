@@ -13,6 +13,7 @@ import { createCollaborationDutySchema, createCollaborationSchema } from './coll
 import { pruneScheduleEntityVersions } from './schedule-foundation.js'
 import { createCiWebhookAdmissionSchema, createCiWebhookSchema } from './ci-webhook.js'
 import { createConclusionSchema } from './conclusions.js'
+import { createTeamMemorySchema } from './team-memory.js'
 import { createUsageLedgerSchema, migrateUsageCapMetrics, migrateUsagePricing } from './usage-ledger.js'
 import { createSessionInsightSchema } from './session-insight-migration.js'
 import { migrateLegacyDutyScenarios } from './scenario-legacy.js'
@@ -695,7 +696,8 @@ export const migrations: Migration[] = [
   // 用量上限增加 token、任务次数与个人范围。旧代码读不了只设次数或 token 的行，不能声明兼容旧读者。
   { version: 57, name: 'usage_cap_metrics', up: migrateUsageCapMetrics },
   // 只新增旧代码不读写的表；旧代码写映射、删任务或会话时由触发器登记和清理，换回新代码后补上。
-  { version: 58, name: 'lark_conclusions', compatibleReaderVersion: 57, up: createConclusionSchema }
+  { version: 58, name: 'lark_conclusions', compatibleReaderVersion: 57, up: createConclusionSchema },
+  { version: 59, name: 'team_memory', compatibleReaderVersion: 58, up: createTeamMemorySchema }
 ]
 
 export const latestSchemaVersion = migrations.at(-1)!.version

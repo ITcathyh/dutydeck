@@ -1,4 +1,4 @@
-import type { GroupConclusionSharingStatus, GroupExternalStatus, GroupRuleStatus, GroupScopeStatus } from './group-rules.js';
+import type { GroupConclusionSharingStatus, GroupExternalStatus, GroupRuleStatus, GroupScopeStatus, GroupTeamMemoryStatus } from './group-rules.js';
 import { z } from 'zod';
 
 export const timestampSchema = z.string().datetime();
@@ -706,6 +706,7 @@ export interface ManagedGroupBot {
   /** 旧服务端不返回。 */
   external?: GroupExternalStatus;
   conclusions?: GroupConclusionSharingStatus;
+  teamMemory?: GroupTeamMemoryStatus;
   rule?: GroupRuleStatus;
   colleagueInput?: GroupScopeStatus['colleagueInput'];
 }

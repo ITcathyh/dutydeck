@@ -28,6 +28,7 @@ import type { composeRuntime } from './runtime.js';
 import type { composeWork } from './work.js';
 import type { composePluginResults } from './plugins.js';
 import type { composeFollowup } from './followup.js';
+import type { composeTeamMemory } from './team-memory.js';
 import type { composeAutomation } from './automation.js';
 import type { composeCollaboration } from './collaboration.js';
 import type { LarkGroupManager } from '../lark/groups/management.js';
@@ -44,6 +45,7 @@ interface HttpDependencies {
   groups: ReturnType<typeof composeCollaboration>;
   pluginResults: ReturnType<typeof composePluginResults>;
   followups: ReturnType<typeof composeFollowup>;
+  teamMemory: ReturnType<typeof composeTeamMemory>;
   pluginHost?: PluginHost;
   pluginWiring?: ReturnType<typeof wirePlugins>;
   insightService?: SessionInsightService;
@@ -69,7 +71,7 @@ interface HttpDependencies {
 
 export async function composeHttp(context: ComposeContext, deps: HttpDependencies) {
   const { config, env, repos, options, log, channel, lifecycle } = context;
-  const { auth, execution, groups, work, schedules, pluginResults, followups, pluginHost, pluginWiring, groupManager,
+  const { auth, execution, groups, work, schedules, pluginResults, followups, teamMemory, pluginHost, pluginWiring, groupManager,
     resourceRoot, webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools,
     workbenchHttp, memoryPipeline, polishReply, resultImages, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe } = deps;
   const { runtime, roleBoundaries, refreshRoleBoundaries, workspaceApprovals, sessionAgentConfig, projectMemory, usageLedger } = execution;
@@ -161,6 +163,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
       fetcher: workbenchHttp.fetch,
       participation: collaboration.participation,
       followups: followups.patrols,
+      teamMemory,
       nodeTasks: nodes.chat,
       polishReply,
       resultImages,
@@ -236,6 +239,7 @@ export async function composeHttp(context: ComposeContext, deps: HttpDependencie
     },
     ...(businessTools ? { pluginBusinessTools: { service: businessTools, grants: businessToolGrants, origin: new URL(localLoopbackUrl(config.host, config.port)).origin, authorize: authorizeInstallationManagement } } : {}),
     followups: { service: followups.patrols, authorize: authorizeInstallationManagement },
+    teamMemory: { memory: teamMemory.memory, organizer: teamMemory.organizer, authorize: authorizeInstallationManagement },
     pluginCredentials: { service: credentials, authorize: authorizeInstallationManagement, log: { warn: (details, message) => log.warn(details, message) } },
     pluginResults: { service: pluginResultService, viewer: { repository: repos.pluginResults, identity: pluginResultIdentity, authorize: async delivery => { if (!pluginResultRegistry.get(`${delivery.plugin}/${delivery.tool}`, { botAppId: delivery.requester.tenant, cwd: String(delivery.target.cwd ?? '') })) throw new PluginResultError('RESULT_TOOL_UNAVAILABLE'); await pluginResultAdapter.assertDeliveryAuthorized(delivery); } } },
     workItems: { service: workItems, interactions: workInteractions, authorize: authorizeOwnerSession },

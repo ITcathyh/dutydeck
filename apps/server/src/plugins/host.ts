@@ -4,10 +4,11 @@ import { errorMessage, RuntimeError, withTimeout, type PluginBinding, type Plugi
 import { PluginResultToolRegistry } from './result-tools.js';
 import { checkCredentialProviders, CredentialProviderRegistry } from './credential-registry.js';
 import { checkFollowupProviders, type RegisteredFollowupProvider } from './followup-providers.js';
+import { checkTeamMemoryProviders, type RegisteredTeamMemoryProvider } from './team-memory-providers.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { pluginHookEvents, scenarioProviderIdPattern, scenarioProviderRefs, type AgentConfig, type CiProvider, type CredentialProvider, type FollowupProvider, type PluginApi, type PluginHookEvent, type PluginTrigger, type PluginWebSlotDeclaration, type PluginWebSlotKind, type ScenarioProvider } from '@dutydeck/shared';
+import { pluginHookEvents, scenarioProviderIdPattern, scenarioProviderRefs, type AgentConfig, type CiProvider, type CredentialProvider, type FollowupProvider, type PluginApi, type PluginHookEvent, type PluginTrigger, type PluginWebSlotDeclaration, type PluginWebSlotKind, type ScenarioProvider, type TeamMemoryProvider } from '@dutydeck/shared';
 import { CiProviderRegistry } from '../ci/providers.js';
 import { LocalFilePluginSecretResolver } from '@dutydeck/secret-provider';
 import { prepareSkillPrompt } from '../prompt/skill-delivery.js';
@@ -83,6 +84,8 @@ export class PluginHost {
   readonly credentialProviders = new CredentialProviderRegistry();
   /** 团队待办的外部来源，键是 `<插件>/<提供方>`。 */
   readonly followupProviders = new Map<string, RegisteredFollowupProvider>();
+  /** 团队记忆的业务补充，键同上。 */
+  readonly teamMemoryProviders = new Map<string, RegisteredTeamMemoryProvider>();
   readonly services: PluginServiceSupervisor;
   /** 场景注册表总是存在，只有内置包时也一样。 */
   readonly scenarios = new ScenarioRegistry();
@@ -233,6 +236,7 @@ export class PluginHost {
         commands: host.commands.commands.map(command => command.qualifiedName),
         tools: host.businessTools.listForPlugin(plugin.manifest.name).map(tool => tool.id),
         scenarios: host.scenarios.list().map(item => item.pack.id),
+        teamMemory: [...host.teamMemoryProviders.values()].map(item => item.provider.id),
         slots: host.slotsForPlugin(plugin.manifest.name).map(slot => `${slot.slot}:${slot.id}`),
         hooks: plugin.capabilities.filter(capability => capability.startsWith('hooks:'))
       }
@@ -300,6 +304,7 @@ export class PluginHost {
         const providers: CiProvider[] = [];
         const credentialProviders: CredentialProvider[] = [];
         const followupProviders: FollowupProvider[] = [];
+        const teamMemoryProviders: TeamMemoryProvider[] = [];
         const scenarioProviders = new Map<string, ScenarioProvider>();
         if (plugin.providersEntry) {
           providerCodeEvaluated = true;
@@ -316,6 +321,7 @@ export class PluginHost {
             registerCiProvider: provider => { if (registering) providers.push(provider); },
             registerCredentialProvider: provider => { if (registering) credentialProviders.push(provider); },
             registerFollowupProvider: provider => { if (registering) followupProviders.push(provider); },
+            registerTeamMemoryProvider: provider => { if (registering) teamMemoryProviders.push(provider); },
             registerHookHandler: (event: PluginHookEvent, handler, options) => {
               if (!registering) return;
               if (!pluginHookEvents.includes(event)) throw new Error(`未知的 hook 事件：${event}`);
@@ -357,12 +363,14 @@ export class PluginHost {
         for (const tool of resultTools) checkedResults.register(entry.name, entry.scope, tool);
         const checkedCredentials = checkCredentialProviders(entry.name, entry.scope, plugin.manifest, credentialProviders);
         const checkedFollowups = checkFollowupProviders(entry.name, entry.scope, plugin.manifest, followupProviders);
+        const checkedTeamMemory = checkTeamMemoryProviders(entry.name, entry.scope, teamMemoryProviders);
         const scenarios = this.resolveScenarios(entry.name, entry.scope, builtin, plugin, scenarioProviders, reservedScenarioIds);
         for (const provider of providers) this.ciProviders.register(entry.name, provider);
         for (const tool of resultTools) this.resultTools.register(entry.name, entry.scope, tool);
         for (const { kind, tool } of businessTools) this.businessTools.register(entry.name, entry.scope, plugin.manifest.version ?? 'unversioned', kind, tool);
         this.credentialProviders.add(checkedCredentials);
         for (const provider of checkedFollowups) this.followupProviders.set(provider.id, provider);
+        for (const provider of checkedTeamMemory) this.teamMemoryProviders.set(provider.id, provider);
         this.scenarios.add(scenarios);
         const slots = this.resolveSlots(entry.name, plugin, businessTools);
         registrations.push(...pluginRegistrations);
@@ -373,7 +381,7 @@ export class PluginHost {
           // 校验和自检只登记服务：服务进程自成进程组，校验 worker 退出时回收不到它。
           if (plugin.service.spec.mode === 'auto' && !validation) await this.services.start(entry.name);
         }
-        if (!builtin || plugin.commands.length || plugin.agents.length || plugin.skillsDir || plugin.triggers.size || pluginRegistrations.length || providers.length || resultTools.length || businessTools.length || checkedCredentials.length || checkedFollowups.length || plugin.service || slots.length) this.needsWiring = true;
+        if (!builtin || plugin.commands.length || plugin.agents.length || plugin.skillsDir || plugin.triggers.size || pluginRegistrations.length || providers.length || resultTools.length || businessTools.length || checkedCredentials.length || checkedFollowups.length || checkedTeamMemory.length || plugin.service || slots.length) this.needsWiring = true;
       } catch (error) {
         // Provider exceptions may include installation secrets or other private input.
         // Keep the package and registration stage, never its arbitrary error text.

@@ -65,6 +65,8 @@ export class LarkMessageChanges {
   async recalled({ messageId, chatId }: { messageId: string; chatId?: string }, config: StoredLarkConfig) {
     this.state.recalledMessages.add(messageId);
     if (this.state.recalledMessages.size > 5_000) this.state.recalledMessages.delete(this.state.recalledMessages.values().next().value!);
+    try { this.state.workflowOptions.teamMemory?.memory.recall(config.appId, messageId); }
+    catch (error) { this.state.log.error({ error, messageId }, '从团队记忆删除已撤回的原话失败'); }
     const task = this.taskOf(messageId);
     const own = task?.id === messageId ? task : undefined;
     if (own && !(own.inbox && startedByAnother(own.inbox))) this.withdraw(own);

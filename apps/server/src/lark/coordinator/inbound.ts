@@ -30,6 +30,7 @@ import { parseSlashCommand, resolveLarkCommand } from '../commands/commands.js';
 import { resolveLarkPluginQuery } from '../commands/plugin-commands.js';
 import { clipCodePoints, escapeLarkPromptEcho } from './queue-summary.js';
 import { messageBodyDigest, unwrapEditedTextContent } from '../inbox/edited-message.js';
+import { teamMemoryMessage } from '../integration/team-memory.js';
 import { inboundMessage } from '../inbox/inbound-message.js';
 import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.js';
 import { larkNotice } from '../../bots/notify-tier.js';
@@ -244,7 +245,7 @@ export class LarkCoordinatorInbound {
     const record = await this.parts.core.inbox.capture(config.appId, event, trustedReplyMessageId);
     if (!record) return;
     // 不论这条消息会不会触发任务，都让正在等回复的计划看一眼。先于消息到达的撤回除外。
-    if (!this.changes.isRecalled(event)) void this.observeReply(event, config);
+    if (!this.changes.isRecalled(event)) { void this.observeReply(event, config); void this.collectTeamMemory(event, config); }
     void this.enqueueInbound(record.event.chatId, async () => { await this.recoverInbound(record, config); })
       .catch(error => this.state.log.error({ error, messageId: event.messageId }, '处理已接收的飞书消息失败'));
   }
@@ -256,6 +257,16 @@ export class LarkCoordinatorInbound {
       if (await this.externalDenied(config, event)) return;
       await automation.observeMessage(await inboundMessage(config.appId, event, this.state.botOpenId));
     } catch (error) { this.state.log.warn({ error, messageId: event.messageId }, '登记等待的回复失败，稍后补查'); }
+  }
+
+  /** 没 @ 机器人的也收；要不要、能不能收由团队记忆自己判断，失败不影响这条消息的处理。 */
+  private async collectTeamMemory(event: LarkMessageEvent, config: StoredLarkConfig) {
+    const { teamMemory } = this.state.workflowOptions;
+    if (!teamMemory) return;
+    try {
+      const message = await teamMemoryMessage(event, this.state.botOpenId);
+      if (message) await teamMemory.memory.collect(config, message);
+    } catch (error) { this.state.log.warn({ error, messageId: event.messageId }, '团队记忆没有收下这条消息'); }
   }
 
   private enqueueInbound(chatId: string, operation: () => Promise<void>) {

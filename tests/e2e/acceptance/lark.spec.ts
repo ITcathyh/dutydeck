@@ -46,4 +46,10 @@ test.describe('synthetic lark extended suite', () => {
       scriptName: 'e2e-lark-detail-login.mts',
     });
   });
+
+  test('e2e-team-memory: the switch, a confirmed rule and a resolved conflict survive a reload', async ({ runLarkScenario }) => {
+    await runLarkScenario({
+      scriptName: 'e2e-team-memory.mts',
+    });
+  });
 });

@@ -3,6 +3,7 @@ import { gitStatusContributor } from './git-status.js';
 import { turnDiffContributor } from './turn-diff.js';
 import { groupContextContributor } from './group-context.js';
 import { memoryContributor } from './memory.js';
+import { teamMemoryContributor } from './team-memory.js';
 import { scenarioContributor } from './scenario.js';
 import { versionsContributor } from './prompt-versions.js';
 import type { TerminalState } from '../../coordinator/terminal-plan.js';
@@ -17,6 +18,7 @@ export function createTurnContributors(context: TurnContext) {
   const group = groupContextContributor(context, prompt, review);
   const materialContext = review ? { ...context, options: { store: context.options.store } } : context;
   const memory = memoryContributor(materialContext, prompt);
+  const teamMemory = teamMemoryContributor(materialContext, prompt);
   const scenario = scenarioContributor(materialContext, prompt);
   const versions = versionsContributor(context, prompt);
   const verification = verificationContributor(context);
@@ -30,6 +32,7 @@ export function createTurnContributors(context: TurnContext) {
     readContext: group.readContext,
     async preparePrompt() {
       await memory.preparePrompt();
+      await teamMemory.preparePrompt();
       await scenario.preparePrompt();
       await versions.preparePrompt();
     },

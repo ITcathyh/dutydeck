@@ -95,7 +95,7 @@ main().catch(error => {
   let operation;
   if (!isHelp && argv[0] === 'agent') {
     const segments = argv.slice(1).filter(part => !part.startsWith('-') && !part.includes('='));
-    const groups = new Set(['session', 'schedule', 'queue', 'ci', 'access', 'pr', 'group', 'history', 'memory', 'work', 'collaborate']);
+    const groups = new Set(['session', 'schedule', 'queue', 'ci', 'access', 'pr', 'group', 'history', 'memory', 'team-memory', 'work', 'collaborate']);
     if (segments.length === 1) operation = segments[0];
     else if (segments.length >= 2) operation = groups.has(segments[0]) ? `${segments[0]}.${segments[1]}` : segments[0];
   }

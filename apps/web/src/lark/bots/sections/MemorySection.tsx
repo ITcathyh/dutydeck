@@ -1,9 +1,11 @@
 import type { useBotQueries } from '../useBotQueries';
+import { teamMemoryNotice } from '@dutydeck/shared';
 import { formatMemoryTime } from '../bot-draft';
 import { OptionalModelOverrides } from '../../../agents/OptionalModelOverrides';
 import type { Agent, LarkBotConfig } from '../../../api';
 import type { BotDraft } from '../../draft-store';
-import { Field, Input, Select } from '../../../ui/primitives';
+import { Banner, Field, Input, Select } from '../../../ui/primitives';
+import { botDetailFields } from '../../../settings/settings-search';
 
 export function MemorySection({ currentDraft, updateCurrentDraft, agents, activeBot, activeAppId, queries }: {
   currentDraft: BotDraft;
@@ -13,7 +15,9 @@ export function MemorySection({ currentDraft, updateCurrentDraft, agents, active
   activeAppId: string | undefined;
   queries: ReturnType<typeof useBotQueries>;
 }) {
-  const { memoryStatusQuery } = queries;
+  const { memoryStatusQuery, teamStatusQuery } = queries;
+  const organizer = teamStatusQuery.data?.organizer;
+  const organizerChanged = currentDraft.teamMemoryAgentId !== (activeBot.teamMemoryAgentId ?? '');
   return (
     <>
       <div className="space-y-3 border-t border-subtle pt-4">
@@ -156,6 +160,36 @@ export function MemorySection({ currentDraft, updateCurrentDraft, agents, active
           </div>
         )}
         <p className="text-caption text-subtle">{currentDraft.groupMemoryScope === 'per-group' ? '各群记忆互不可见，私聊各自独立' : '各群共享同一份记忆，私聊各自独立'}；仅作为参考内容注入，不授予操作权限。</p>
+      </div>
+      <div id={botDetailFields.teamMemoryEnabled.anchor} tabIndex={-1} className="space-y-3 border-t border-subtle pt-4">
+        <h4 className="text-caption font-semibold text-primary">团队记忆</h4>
+        <label className="flex items-center gap-2 text-caption">
+          <input
+            type="checkbox"
+            checked={currentDraft.teamMemoryEnabled}
+            onChange={e => updateCurrentDraft({ teamMemoryEnabled: e.target.checked })}
+            className="rounded border-default text-action focus:ring-action"
+          />
+          <span>启用团队记忆</span>
+        </label>
+        <p className="text-caption text-secondary">{teamMemoryNotice}单个群或群名规则可以另外设置开或关。</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="团队记忆 Agent" hint="用来整理群聊内容。留空沿用记忆 Agent，再回落默认 Agent。">
+            <Select aria-label="团队记忆 Agent" value={currentDraft.teamMemoryAgentId} onChange={e => updateCurrentDraft({ teamMemoryAgentId: e.target.value })}>
+              <option value="">沿用记忆或默认 Agent</option>
+              {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="团队记忆模型" hint="留空沿用记忆模型，再回落默认模型。">
+            <Input aria-label="团队记忆模型" value={currentDraft.teamMemoryModel} onChange={e => updateCurrentDraft({ teamMemoryModel: e.target.value })} placeholder="沿用记忆或默认模型"/>
+          </Field>
+        </div>
+        {organizer && !organizer.ready && (
+          <Banner tone="warning">
+            {organizer.reason}
+            {organizerChanged && <span className="block">这是按已保存的设置检查的，保存后会重新检查。</span>}
+          </Banner>
+        )}
       </div>
     </>
   );

@@ -6,6 +6,7 @@ import { settingsRequests } from './settings';
 import { workspaceRequests } from './workspaces';
 import { inboxRequests } from './inbox';
 import { memoryRequests } from './memory';
+import { teamMemoryRequests } from './team-memory';
 import { larkRequests } from './lark';
 import { usageRequests } from './usage';
 import { pluginRequests } from './plugins';
@@ -20,6 +21,7 @@ export const api = {
   ...workspaceRequests,
   ...inboxRequests,
   ...memoryRequests,
+  ...teamMemoryRequests,
   ...larkRequests,
   ...usageRequests,
   ...pluginRequests,

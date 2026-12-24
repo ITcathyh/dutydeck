@@ -3,13 +3,13 @@ import { ShutdownPhases } from '../daemon/shutdown-phases.js';
 
 // Groups run in order. Within a group all stops begin before waiting for any one.
 const stopOrder = [
-  ['insight'], ['historyRetention'], ['watch'], ['pluginResults', 'followup'],
+  ['insight'], ['historyRetention'], ['watch'], ['pluginResults', 'followup', 'teamMemory'],
   ['workbench', 'workbenchHttp', 'workItems', 'delegations', 'leaderMode', 'automation', 'ciWebhook', 'pullRequests'],
   ['relayClose'], ['collaboration', 'relayFlush', 'http', 'runtime'],
   ['capabilities', 'pluginCredentials'], ['database'], ['pluginDispose'],
 ] as const;
 type Phase = typeof stopOrder[number][number];
-const startOrder = ['watch', 'pluginResults', 'historyRetention', 'workItems', 'delegations', 'automation', 'collaboration', 'followup'] as const satisfies readonly Phase[];
+const startOrder = ['watch', 'pluginResults', 'historyRetention', 'workItems', 'delegations', 'automation', 'collaboration', 'followup', 'teamMemory'] as const satisfies readonly Phase[];
 type Operation = () => unknown;
 
 export class ServerLifecycle {

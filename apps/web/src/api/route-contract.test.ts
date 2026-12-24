@@ -110,7 +110,7 @@ beforeAll(async () => {
     automation: { service: {} }, workItems: { interactions: {} }, turnDiffs: {},
     memoryTools: {}, memoryManagement: {}, projectMemory: {}, usage: {}, workspaceApprovals: {}, roleBoundaries: {},
     nodes: { hub: { summaries: () => [], close() {} }, link: { stop() {} } },
-    collaboration: { service: { repositories: {} }, previewScenario: async () => ({}) }, followups: {},
+    collaboration: { service: { repositories: {} }, previewScenario: async () => ({}) }, followups: {}, teamMemory: {},
   } as unknown as Parameters<typeof buildApp>[1]);
   await app.ready();
 });

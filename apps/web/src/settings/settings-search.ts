@@ -101,6 +101,7 @@ export const botDetailFields = {
   externalGroupAccess: { label: '外部群里是否响应', anchor: 'bot-external-groups', keywords: '其他租户 跨公司 外部人员' },
   colleagueInput: { label: '任务执行中同事的话', anchor: 'bot-colleague-input', keywords: '建议 采纳 插话 补充' },
   groupRules: { label: '群名规则', anchor: 'bot-group-rules', keywords: '批量 群配置 通配' },
+  teamMemoryEnabled: { label: '团队记忆', anchor: 'bot-team-memory', keywords: '群聊整理 知识 引用' },
   botAdmins: { label: '机器人管理员', anchor: 'bot-admins', keywords: '权限 所有者 打断 审批 派活 owner admin' },
   idleCompactEnabled: { label: '空闲后自动压缩上下文', anchor: 'bot-idle-compact' },
   idleCompactHours: { label: '空闲时长（小时）', anchor: 'bot-idle-hours' },

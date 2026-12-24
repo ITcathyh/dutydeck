@@ -6,7 +6,7 @@ const agentFields = [
   'defaultAgentId', 'fallbackAgentId', 'fallbackModel', 'defaultModel', 'defaultReasoningEffort', 'preInjectPrompt',
   'replyPolishEnabled', 'replyPolishAgentId', 'replyPolishModel', 'reactionTriggerEmoji', 'listening',
   'groupToolsEnabled', 'groupToolsAllowSend', 'memoryEnabled', 'memoryAutoExtract', 'groupMemoryScope', 'claudeAutoMemory',
-  'memoryAgentId', 'memoryModel', 'decisionAgentId', 'decisionModel', 'busyTriage', 'steerOwnMessages', 'botLoopGuard',
+  'memoryAgentId', 'memoryModel', 'teamMemoryEnabled', 'teamMemoryAgentId', 'teamMemoryModel', 'decisionAgentId', 'decisionModel', 'busyTriage', 'steerOwnMessages', 'botLoopGuard',
   'responseAgentId', 'responseModel', 'riskControlMode'
 ] as const satisfies readonly BotSettingKey[];
 type AgentField = typeof agentFields[number];

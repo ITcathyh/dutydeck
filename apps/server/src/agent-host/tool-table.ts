@@ -18,6 +18,8 @@ export const toolNeeds = {
   groupDiscover: { ...channelTurn, groupTools: 'discover' },
   groupSend: { ...channelTurn, groupTools: 'send' },
   memory: { ...channelTurn, memory: true },
+  /** 群里看本群开没开团队记忆，私聊看是不是机器人管理员，由 team-memory/service.ts 判断。 */
+  teamMemory: { ...channelTurn },
   work: { ...channelTurn, actor: 'active', groupTools: 'read' },
   collaboration: { ...channelTurn, actor: 'active', groupTools: 'read', chat: 'group' },
   humanRequest: { ...channelTurn, actor: 'human-requester' },
@@ -144,6 +146,7 @@ export const toolGroups: Record<string, [string, string?]> = {
   'group': ['Read and send messages in the current Lark chat', groupToolsHelp(true, 'dutydeck agent')],
   'history': ['Review earlier tasks of this chat and past conclusions of groups that share theirs'],
   'memory': ['Read and maintain the long-term memory of this chat', memoryToolsHelp('dutydeck agent')],
+  'team-memory': ['Look up what colleagues said in groups that turned team memory on, and retire what a user says is wrong'],
   'work': ['Arrange multi-Agent goals, waits and reusable workflows', `${workbenchHelp('dutydeck agent work')}\n${layeredWorkbenchHelp('dutydeck agent work')}`],
   'collaborate': ['Group follow-ups and ongoing mandates', collaborationHelp('dutydeck agent collaborate')],
 };
@@ -462,6 +465,26 @@ export const toolTable: readonly AgentTool[] = [
       .option('--offset <units>', 'UTF-16 offset', integer(0))
       .option('--length <units>', 'Page length in UTF-16 units (1-8000)', integer(1, 8_000))
       .option('--cursor <cursor>', 'Continue a page; exclusive with field/offset/length') },
+  { name: 'team-memory.search', risk: 'read', need: toolNeeds.teamMemory, method: 'GET', path: '/team-memory',
+    query: ([text], o) => ({ query: text, limit: o.limit }),
+    serve: (service, token, { query }) => untrusted('dutydeck:team-memory', service.teamMemorySearch(token, { query: query.query, limit: numberFrom(query.limit) })),
+    description: 'Search facts, temporary changes and team rules collected from group chats; in a private chat only bot admins may',
+    examples: ["team-memory search '订单服务 扩容'"],
+    configure: command => command.argument('<query>', 'Keywords, space separated')
+      .option('--limit <count>', 'Maximum items (1-20)', integer(1, 20), 8) },
+  { name: 'team-memory.show', risk: 'read', need: toolNeeds.teamMemory, method: 'GET', path: '/team-memory/:number',
+    serve: (service, token, { params }) => untrusted('dutydeck:team-memory', service.teamMemoryShow(token, { number: params.number })),
+    description: 'Show one item with the original words, speaker and time',
+    examples: ['team-memory show 12'],
+    configure: command => command.argument('<number>', 'Item number, e.g. 12') },
+  { name: 'team-memory.dispute', risk: 'write', need: toolNeeds.teamMemory, method: 'POST', path: '/team-memory/:number/dispute',
+    body: (_args, o) => ({ reason: o.reason }),
+    serve: (service, token, { params, body }) => service.teamMemoryDispute(token, { number: params.number, reason: body?.reason }),
+    description: 'Retire an item right away; only when the user explicitly says it is wrong or outdated',
+    examples: ["team-memory dispute 12 --reason '用户说已经迁走了'"],
+    help: '只有用户明确指出某条不对或过期时才用，不要凭自己的判断停用。会记录是谁提的；停用后机器人管理员可以恢复。',
+    configure: command => command.argument('<number>', 'Item number, e.g. 12')
+      .requiredOption('--reason <text>', 'What the user said is wrong') },
   { name: 'history.recall', risk: 'read', need: toolNeeds.groupRead, method: 'GET', path: '/history-recall',
     query: ([text], o) => ({ query: text, limit: o.limit }),
     serve: (service, token, { query }) => untrusted('dutydeck:past-conclusions', service.recall(token, { query: query.query, limit: numberFrom(query.limit) })),

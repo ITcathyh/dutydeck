@@ -66,13 +66,13 @@ export function conclusionTokens(text: string): string[] {
 }
 /** 一条结论写进全文索引的两列；索引不存原文，重建时也用它。 */
 export const conclusionIndexColumns = ({ title, summary }: { title: string; summary: string }): [string, string] => [conclusionTokens(title).join(' '), conclusionTokens(summary).join(' ')];
-function queryTokens(query: string): Array<{ text: string; prefix: boolean }> {
+export function queryTokens(query: string, limit = 64): Array<{ text: string; prefix: boolean }> {
   const tokens = runs(query).flatMap(run => {
     const chars = [...run];
     if (!cjk.test(run)) return [{ text: run, prefix: chars.length > 2 }];
     return chars.length === 1 ? [{ text: run, prefix: true }] : pairs(chars).map(text => ({ text, prefix: false }));
   });
-  return [...new Map(tokens.map(token => [token.text, token])).values()].slice(0, 64);
+  return [...new Map(tokens.map(token => [token.text, token])).values()].slice(0, limit);
 }
 
 type Row = { appId: string; chatId: string; sessionId: string; messageId: string; taskId: string | null; threadId: string | null; requesterId: string | null; startedAt: number; title: string; summary: string };

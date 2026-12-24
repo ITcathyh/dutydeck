@@ -593,6 +593,19 @@ describe('settings CLI against the real bot routes', () => {
     expect(fieldsHelp(botFields)).toContain('claudeAutoMemory=<inherit|off>');
   });
 
+  it('团队记忆：开关只认布尔值；单独指定的 Agent 和模型能清除，清除后存储里没有这两个键', async () => {
+    const { repos, run } = await botRuntime(), set = (...pairs: string[]) => run('bot-set', { appId: 'cli_a', pairs });
+    expect((await run('bot-show', { appId: 'cli_a' })).bot).toMatchObject({ teamMemoryEnabled: false });
+    const agentId = JSON.parse((await repos.config.get(larkBotsConfigKey))!)[0].defaultAgentId as string;
+    await set('teamMemoryEnabled=true', `teamMemoryAgentId=${agentId}`, 'teamMemoryModel=small'); await set('preInjectPrompt=别的设置');
+    expect(await readLarkConfig(repos.config, 'cli_a')).toMatchObject({ teamMemoryEnabled: true, teamMemoryAgentId: agentId, teamMemoryModel: 'small' });
+    await expect(set('teamMemoryEnabled=maybe')).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
+    await set('teamMemoryAgentId=', 'teamMemoryModel=');
+    const [stored] = JSON.parse((await repos.config.get(larkBotsConfigKey))!), { bot } = await run('bot-show', { appId: 'cli_a' });
+    for (const value of [stored, bot]) for (const key of ['teamMemoryAgentId', 'teamMemoryModel']) expect(value).not.toHaveProperty(key);
+    expect(stored).toMatchObject({ teamMemoryEnabled: true });
+  });
+
   it('reads, writes, partially preserves, and clears roleTitle and roleScope', async () => {
     const { repos, run } = await botRuntime();
     // 写入 roleTitle 和 roleScope
@@ -764,6 +777,10 @@ describe('settings CLI 外部群与群名规则', () => {
     await run('group-set', { pairs: ['shareConclusions=allow'] }); await run('group-set', { pairs: ['shareConclusions=messages'] }); await run('group-set', { pairs: ['shareConclusions=inherit'] });
     expect(requests.filter(item => item.method !== 'GET').map(item => item.body)).toEqual([{ shareConclusions: 'allow' }, { shareConclusions: 'messages' }, { shareConclusions: 'inherit' }]);
     await expect(run('group-set', { pairs: ['shareConclusions=yes'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
+    requests.length = 0;
+    for (const value of ['on', 'off', 'inherit']) await run('group-set', { pairs: [`teamMemory=${value}`] });
+    expect(requests.filter(item => item.method !== 'GET').map(item => item.body)).toEqual([{ teamMemory: 'on' }, { teamMemory: 'off' }, { teamMemory: 'inherit' }]);
+    for (const value of ['yes', 'true', 'ON', '']) await expect(run('group-set', { pairs: [`teamMemory=${value}`] }), value).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     await expect(run('group-set', { pairs: ['externalAccess=ask'] })).rejects.toMatchObject({ code: 'SETTINGS_VALUE_INVALID' });
     for (const value of ['adopt', 'inherit']) {
       await run('group-set', { pairs: [`colleagueInput=${value}`] });

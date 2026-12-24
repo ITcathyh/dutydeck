@@ -3,7 +3,7 @@
 
 import {
   collaborationSettingsSchema, type groupRuleSettingFields, matchesGroupName, participationLevelFields,
-  type CollaborationSettings, type ColleagueInputMode, type GroupConclusionSharingStatus, type GroupRuleField, type GroupRuleFieldStatus, type GroupScopeStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
+  type CollaborationSettings, type ColleagueInputMode, type GroupConclusionSharingStatus, type GroupRuleField, type GroupRuleFieldStatus, type GroupScopeStatus, type GroupTeamMemoryStatus, type LarkGroupOptions, type LarkGroupRule, type StoredLarkConfig
 } from '@dutydeck/shared';
 import { sha256Hex } from '../platform/hash.js';
 import type { LarkChatFacts } from './group-facts.js';
@@ -55,6 +55,14 @@ export function conclusionSharing(rule: LarkGroupRule | undefined, options: Lark
   return { shared: internal && (value === 'allow' || value === 'messages'), messages: internal && value === 'messages', source, ...(options.shareConclusions ? { override: options.shareConclusions } : {}) };
 }
 
+const teamMemoryField = (rule: LarkGroupRule | undefined, options: LarkGroupOptions) => ruleFieldStatus('teamMemory', rule?.teamMemory !== undefined, options.teamMemory !== undefined, options);
+/** 团队记忆在本群开没开：本群自己设的 > 规则 > 机器人开关。外部群和还没确认内外部的群无论怎么设都不开。 */
+export function teamMemoryStatus(config: Pick<StoredLarkConfig, 'teamMemoryEnabled'>, rule: LarkGroupRule | undefined, options: LarkGroupOptions, facts: LarkChatFacts | undefined): GroupTeamMemoryStatus {
+  const { source } = teamMemoryField(rule, options);
+  const enabled = source === 'bot' ? config.teamMemoryEnabled === true : (source === 'rule' ? rule!.teamMemory : options.teamMemory) === 'on';
+  return { on: enabled && facts?.external === false && !facts.p2p, source, ...(options.teamMemory ? { override: options.teamMemory } : {}) };
+}
+
 export interface AppliedGroupRule {
   settings: CollaborationSettings;
   /** 规则给出参与强度时的唤醒方式，优先于机器人默认。 */
@@ -74,6 +82,7 @@ export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule |
   const proactive = ruleFieldStatus('maxProactivePerHour', rule?.maxProactivePerHour !== undefined, !groupFieldLooksUnset('maxProactivePerHour', raw), options);
   const decisions = ruleFieldStatus('maxDecisionsPerHour', rule?.maxDecisionsPerHour !== undefined, !groupFieldLooksUnset('maxDecisionsPerHour', raw), options);
   const colleague = colleagueInputField(rule, options);
+  const teamMemory = teamMemoryField(rule, options);
   const levelFields = level.source === 'rule' ? participationLevelFields(rule!.participation!) : undefined;
   return {
     settings: {
@@ -86,8 +95,8 @@ export function applyGroupRule(raw: CollaborationSettings, rule: LarkGroupRule |
     },
     ...(levelFields ? { mentionPolicy: levelFields.mentionPolicy } : {}),
     ...(colleague.value ? { colleagueInput: colleague.value } : {}),
-    // 这一项只在规则或本群给过值时列出。
-    fields: [level, instructions, proactive, decisions, ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options), ...(colleague.status.inRule || colleague.value ? [colleague.status] : [])]
+    // 后两项只在规则或本群给过值时列出。
+    fields: [level, instructions, proactive, decisions, ruleFieldStatus('shareConclusions', rule?.shareConclusions !== undefined, options.shareConclusions !== undefined, options), ...(colleague.status.inRule || colleague.value ? [colleague.status] : []), ...(teamMemory.inRule || options.teamMemory ? [teamMemory] : [])]
   };
 }
 

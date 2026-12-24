@@ -52,6 +52,7 @@ export interface LarkRoutesOptions {
   renameBotModelSettings?: (oldAppId: string, newAppId: string) => Promise<void>;
   participation?: LarkGroupParticipation;
   followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
+  teamMemory?: import('../integration/team-memory.js').LarkTeamMemory;
   nodeTasks?: import('../../nodes/chat-tasks.js').NodeChatTasks;
   usage?: import('../../usage/ledger.js').UsageLedger;
   workbench?: import('../workflow/workbench.js').LarkWorkbench;

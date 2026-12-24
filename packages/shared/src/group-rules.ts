@@ -14,6 +14,10 @@ export type ColleagueInputMode = (typeof colleagueInputModes)[number];
 export const conclusionSharingModes = ['deny', 'allow', 'messages'] as const;
 export type ConclusionSharing = (typeof conclusionSharingModes)[number];
 
+/** 团队记忆在本群的例外，缺省跟随机器人的 teamMemoryEnabled。外部群无论怎么设都不收集也不能读。 */
+export const teamMemoryModes = ['off', 'on'] as const;
+export type TeamMemoryMode = (typeof teamMemoryModes)[number];
+
 export const maxGroupRules = 50;
 
 /**
@@ -34,6 +38,7 @@ export const larkGroupRuleSchema = z.object({
   maxDecisionsPerHour: z.number().int().min(0).max(500).optional(),
   colleagueInput: z.enum(colleagueInputModes).optional(),
   shareConclusions: z.enum(conclusionSharingModes).optional(),
+  teamMemory: z.enum(teamMemoryModes).optional(),
   scenarios: z.record(z.string().max(64).regex(scenarioPackIdPattern), z.object({ enabled: z.boolean(), params: z.record(z.unknown()).default({}) }).strict()).optional()
 }).strict();
 export type LarkGroupRule = z.infer<typeof larkGroupRuleSchema>;
@@ -65,11 +70,11 @@ export function matchesGroupName(pattern: string, name: string): boolean {
 
 /** 规则能给出、本群的值存在群参与设置里的几项。 */
 export const groupRuleSettingFields = ['participation', 'instructions', 'maxProactivePerHour', 'maxDecisionsPerHour'] as const;
-/** 规则能给出的几项；colleagueInput、shareConclusions 的本群值存在 LarkGroupOptions，场景包按包单独算，写成 scenario:<包 id>。 */
-export const groupRuleFields = [...groupRuleSettingFields, 'colleagueInput', 'shareConclusions'] as const;
+/** 规则能给出的几项；colleagueInput、shareConclusions、teamMemory 的本群值存在 LarkGroupOptions，场景包按包单独算，写成 scenario:<包 id>。 */
+export const groupRuleFields = [...groupRuleSettingFields, 'colleagueInput', 'shareConclusions', 'teamMemory'] as const;
 export type GroupRuleField = (typeof groupRuleFields)[number] | `scenario:${string}`;
 export const groupRuleFieldLabels: Record<(typeof groupRuleFields)[number], string> = {
-  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话', shareConclusions: '向其他群共享本群内容'
+  participation: '接话方式', instructions: '群指令', maxProactivePerHour: '每小时主动发言上限', maxDecisionsPerHour: '每小时判定上限', colleagueInput: '任务执行中同事的话', shareConclusions: '向其他群共享本群内容', teamMemory: '团队记忆'
 };
 const groupRuleFieldSchema = z.string().refine((key): key is GroupRuleField => Object.hasOwn(groupRuleFieldLabels, key)
   || key.startsWith('scenario:') && key.length <= 73 && scenarioPackIdPattern.test(key.slice('scenario:'.length)), '没有这一项规则设置');
@@ -83,15 +88,17 @@ export const larkGroupOptionsSchema = z.object({
   externalAccess: z.enum(externalGroupAccessModes).optional(),
   colleagueInput: z.enum(colleagueInputModes).optional(),
   shareConclusions: z.enum(conclusionSharingModes).optional(),
+  teamMemory: z.enum(teamMemoryModes).optional(),
   ruleChoices: z.record(groupRuleFieldSchema, z.enum(groupRuleChoices)).optional()
 }).strict();
 export type LarkGroupOptions = z.infer<typeof larkGroupOptionsSchema>;
 
-/** 保存请求：externalAccess、colleagueInput 传 inherit 恢复机器人设置（或规则），shareConclusions 传 inherit 改回跟随规则、没有规则时不共享；ruleChoices 传 auto 清掉那一项的选择。 */
+/** 保存请求：externalAccess、colleagueInput 传 inherit 恢复机器人设置（或规则），shareConclusions 传 inherit 改回跟随规则、没有规则时不共享；teamMemory 传 inherit 改回跟随规则、没有规则时跟随机器人；ruleChoices 传 auto 清掉那一项的选择。 */
 export const updateLarkGroupOptionsSchema = z.object({
   externalAccess: z.enum(['inherit', ...externalGroupAccessModes]).optional(),
   colleagueInput: z.enum(['inherit', ...colleagueInputModes]).optional(),
   shareConclusions: z.enum(['inherit', ...conclusionSharingModes]).optional(),
+  teamMemory: z.enum(['inherit', ...teamMemoryModes]).optional(),
   ruleChoices: z.record(groupRuleFieldSchema, z.enum(['auto', ...groupRuleChoices])).optional()
 }).strict().refine(input => Object.values(input).some(value => value !== undefined), { message: '至少改一项' });
 export type UpdateLarkGroupOptions = z.infer<typeof updateLarkGroupOptionsSchema>;
@@ -124,6 +131,15 @@ export interface GroupConclusionSharingStatus {
   messages: boolean;
   /** 本群单独的设置，没有时跟随规则。 */
   override?: ConclusionSharing;
+  source: GroupRuleValueSource;
+}
+
+/** 本群此刻收不收集、能不能读团队记忆。 */
+export interface GroupTeamMemoryStatus {
+  /** 设置是开的，而且本地记录是内部群。 */
+  on: boolean;
+  /** 本群单独的设置，没有时跟随规则，再跟随机器人。 */
+  override?: TeamMemoryMode;
   source: GroupRuleValueSource;
 }
 

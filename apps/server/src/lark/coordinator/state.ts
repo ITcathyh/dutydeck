@@ -60,6 +60,7 @@ export class CoordinatorState {
       resultImages?: import('../delivery/result-images.js').LarkResultImageUploads;
       participation?: LarkGroupParticipation;
       followups?: Pick<import('../../followup/patrol.js').FollowupPatrols, 'act'>;
+      teamMemory?: import('../integration/team-memory.js').LarkTeamMemory;
       nodeTasks?: import('../../nodes/chat-tasks.js').NodeChatTasks;
       scheduleRequests?: import('../agent-tools/schedule-request.js').LarkScheduleRequests;
       saveBotConfig?(input: import('../../bots/config.js').SaveLarkConfigInput): Promise<unknown>;

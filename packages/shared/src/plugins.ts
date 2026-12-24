@@ -1,5 +1,5 @@
 import type {
-  PluginHookInput, PluginHookOutput, CiProvider, CredentialProvider, FollowupProvider
+  PluginHookInput, PluginHookOutput, CiProvider, CredentialProvider, FollowupProvider, TeamMemoryProvider
 } from '@dutydeck/plugin-sdk';
 import type { PluginQuery, PluginAction } from './plugin-tools.js';
 import type { PluginResultTool } from './plugin-results.js';
@@ -38,6 +38,8 @@ export type {
   FollowupChange,
   FollowupCallContext,
   FollowupProvider,
+  TeamMemoryCandidate,
+  TeamMemoryProvider,
   PluginToolManual,
   PluginToolManuals,
   PluginPermissionEffect,
@@ -258,6 +260,8 @@ export interface PluginApi {
   registerCredentialProvider(provider: CredentialProvider): void;
   /** 团队待办的外部来源。 */
   registerFollowupProvider(provider: FollowupProvider): void;
+  /** 团队记忆的业务补充。 */
+  registerTeamMemoryProvider(provider: TeamMemoryProvider): void;
 }
 
 const untrustedValueLimit = 20_000;

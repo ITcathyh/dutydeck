@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { colleagueInputModes, groupRuleFieldLabels, type ColleagueInputMode, type ConclusionSharing, type GroupRuleField, type GroupRuleFieldStatus, type UpdateLarkGroupOptions } from '@dutydeck/shared';
+import { colleagueInputModes, groupRuleFieldLabels, type ColleagueInputMode, type ConclusionSharing, type TeamMemoryMode, type GroupRuleField, type GroupRuleFieldStatus, type UpdateLarkGroupOptions } from '@dutydeck/shared';
 import { api, type CollaborationScenario, type LarkBotConfig, type ManagedGroupBot } from '../../api';
 import { errorMessage } from '../../lib/errors';
 import { collaborationQuery, queryKeys } from '../../queries';
@@ -9,6 +9,7 @@ import { colleagueInputLabels } from '../bots/sections/GroupRulesSection';
 
 const externalText = { internal: '内部群', external: '外部群', unknown: '还没确认是不是外部群' } as const;
 const sourceText = { group: '本群自己设的', rule: '来自规则', bot: '机器人默认' } as const;
+const memorySourceText = { group: '本群自己设的', rule: '群名规则', bot: '机器人设置' } as const;
 const fieldLabel = (field: GroupRuleField, scenarios: CollaborationScenario[]) => field.startsWith('scenario:')
   ? scenarios.find(item => `scenario:${item.id}` === field)?.title ?? field.slice('scenario:'.length)
   : groupRuleFieldLabels[field as keyof typeof groupRuleFieldLabels];
@@ -28,7 +29,7 @@ function ColleagueInput({ status, disabled, onChoose }: { status: NonNullable<Ma
 /** 本群是不是外部群、命中哪条群名规则、每一项的值取自哪里。这里的选择立即生效，不经过页面底部的保存。 */
 export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGroupBot; chatId: string; botConfig: LarkBotConfig | undefined }) {
   const queryClient = useQueryClient();
-  const { appId, external, conclusions } = entry;
+  const { appId, external, conclusions, teamMemory } = entry;
   const overview = useQuery(collaborationQuery(appId, chatId));
   const update = useMutation({
     mutationFn: (body: UpdateLarkGroupOptions) => api.updateGroupOptions(appId, chatId, body),
@@ -36,18 +37,23 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
     onError: error => toastStore.push({ kind: 'error', key: `scope-${appId}-${chatId}`, title: '没有改成', description: errorMessage(error) }),
     onSettled: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.managementGroups() }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.collaboration(appId, chatId) })
+      queryClient.invalidateQueries({ queryKey: queryKeys.collaboration(appId, chatId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.teamMemory(appId) })
     ])
   });
   const rule = overview.data?.groupStatus?.rule ?? entry.rule;
   // 旧服务端不返回这几项；内部群又没有规则时没有需要说明的。
   const colleagueInput = overview.data?.groupStatus?.colleagueInput ?? entry.colleagueInput;
   const colleague = colleagueInput && <ColleagueInput status={colleagueInput} disabled={update.isPending} onChoose={value => update.mutate({ colleagueInput: value })} />;
-  if (!external || external.state === 'internal' && !external.override && !rule && !conclusions) return colleague ?? null;
+  if (!external || external.state === 'internal' && !external.override && !rule && !conclusions && !teamMemory) return colleague ?? null;
   const scenarios = overview.data?.scenarios ?? [];
   const choose = (field: GroupRuleField, choice: string) => update.mutate({ ruleChoices: { [field]: choice as 'auto' | 'own' | 'rule' } });
-  const shown = (rule?.fields ?? []).filter(item => item.field !== 'shareConclusions' && (item.inRule || item.source === 'group'));
+  const shown = (rule?.fields ?? []).filter(item => item.field !== 'shareConclusions' && item.field !== 'teamMemory' && (item.inRule || item.source === 'group'));
   const fromRule = conclusions?.source === 'rule';
+  // 旧的“用不用规则”选择会盖过下拉框里的值：单独列出来，改选任意一项都会清掉它。
+  const memoryChoice = teamMemory && (teamMemory.override
+    ? teamMemory.source === 'rule' && '按群名规则（本群选过）'
+    : rule?.fields.find(item => item.field === 'teamMemory')?.choice === 'own' && '不用群名规则（本群选过）');
   return (<>
     {colleague}
     <Card padding="md" className="space-y-4">
@@ -72,6 +78,18 @@ export function GroupScopeCard({ entry, chatId, botConfig }: { entry: ManagedGro
           <option value="deny">不共享</option>
           <option value="allow">只共享结论</option>
           <option value="messages">共享结论和近期消息</option>
+        </Select>
+      </Field>}
+      {teamMemory && <Field label="团队记忆" hint={`开启后，本群成员说的内容会被整理，并能在同一机器人其他生效的群里被引用（写明说话人和日期）。${external.state === 'internal'
+        ? `现在${teamMemory.on ? '开启' : '关闭'}，取值来自${memorySourceText[teamMemory.source]}。`
+        : external.state === 'external'
+          ? '本群是外部群，不会收集，也读不到。'
+          : '本群还没确认是不是外部群：团队记忆开着时，消息先存下来等核实，确认是内部群后才整理，一直确认不了的会丢弃。'}`}>
+        <Select value={memoryChoice ? 'choice' : teamMemory.override ?? 'inherit'} disabled={update.isPending} onChange={event => update.mutate({ teamMemory: event.target.value as 'inherit' | TeamMemoryMode })}>
+          {memoryChoice && <option value="choice" disabled>{memoryChoice}</option>}
+          <option value="inherit">跟随规则或机器人设置</option>
+          <option value="on">开</option>
+          <option value="off">关</option>
         </Select>
       </Field>}
       {rule && <div className="space-y-2">

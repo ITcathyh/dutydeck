@@ -2,6 +2,7 @@ import { composeHttp } from './compose/http.js';
 import { composeMaintenance } from './compose/maintenance.js';
 import { composeCollaboration } from './compose/collaboration.js';
 import { composeFollowup } from './compose/followup.js';
+import { composeTeamMemory } from './compose/team-memory.js';
 import { composeWork } from './compose/work.js';
 import { composeAutomation } from './compose/automation.js';
 import { composeDrivers, composeRuntime } from './compose/runtime.js';
@@ -64,6 +65,7 @@ import { loadDaemonPlugins } from './plugins/service-wiring.js';
 import { createAutomationIntegration } from './lark/integration/automation.js';
 import { createCollaborationIntegration } from './lark/integration/collaboration.js';
 import { createFollowupChannel } from './lark/integration/followup.js';
+import { createTeamMemoryChannel } from './lark/integration/team-memory.js';
 import { createNodeChatChannel } from './lark/integration/node-tasks.js';
 import { collectWatchScopes, resolveWatchReceiver } from './lark/delivery/watch-signals.js';
 import { setLarkPluginCommands } from './lark/commands/plugin-commands.js';
@@ -80,7 +82,7 @@ const channel = {
   larkMemoryEnabled, renderMemoryIndex, LarkMemoryStore,
   LarkMemoryProjection, LarkMemoryPipeline, larkAgentSessionBinding,
   larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError,
-  createAutomationIntegration, createCollaborationIntegration, createFollowupChannel, createNodeChatChannel, pruneLarkResourceDirectories,
+  createAutomationIntegration, createCollaborationIntegration, createFollowupChannel, createTeamMemoryChannel, createNodeChatChannel, pruneLarkResourceDirectories,
   readLarkResourceReferences, collectWatchScopes, resolveWatchReceiver,
   setLarkPluginCommands, authorizeWorkItemAgent, authorizeWorkItemInteraction,
   workItemRiskPolicy, leaderOriginMessage, larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook,
@@ -202,6 +204,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
         teamSearch: () => collaboration.teamSearch,
         canProposeFollowups: scope => followups.patrols.canPropose(scope),
         conclusions: () => collaboration.conclusions,
+        teamMemory: () => teamMemory,
       });
     const nativeSessions = new NativeSessionImports({ repos, env, start: (input, id) => runtime.startImportedSession(input, id), rename: (id, name) => runtime.setSessionName(id, name) });
     const drivers = composeDrivers(context, herdr, nativeSessions);
@@ -238,6 +241,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const groups = composeCollaboration(context, runtime, groupManager, workbenchHttp, usageLedger, polishReply, scenarios);
     const { collaboration } = groups;
     const followups = composeFollowup(context, { pluginHost, credentials: pluginResults.credentials, groupManager, usageLedger, workbenchHttp, conclusions: collaboration.conclusions, authorizeMember: automationIntegration.authorizeMember });
+    const teamMemory = composeTeamMemory(context, { runtime, pluginHost, groupManager, usageLedger, workbenchHttp });
     startupPhase('integrations');
     await relayBroker.initialize();
     startupPhase('relay');
@@ -253,7 +257,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const memoryPipeline = await groups.recoverMemory();
     const resourceRoot = larkResourceRoot(config.databaseUrl);
     const app = await composeHttp(context, {
-      auth, execution, groups, work, schedules, pluginResults, followups, pluginHost, pluginWiring, groupManager, resourceRoot,
+      auth, execution, groups, work, schedules, pluginResults, followups, teamMemory, pluginHost, pluginWiring, groupManager, resourceRoot,
       webRoot, version, insightService, nativeSessions, terminalSettings, agentModelSettings, herdr, relayCapabilities, agentTools, workbenchHttp,
       memoryPipeline, polishReply, resultImages, isAutomatedTask, workspaceOrganizationService, inspectSecretRef, identityPreflightProbe,
     });
@@ -269,7 +273,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     startupPhase('listen');
     log.info({ startupMs: { ...startupMs, total: Math.round(process.uptime() * 1000) } }, '启动各阶段耗时');
     const maintenanceStarts = composeMaintenance(context, workbenchHttp, ptyProvider, resourceRoot);
-    lifecycle.startBackground({ ...maintenanceStarts, ...pluginResults.start, ...work.start, ...schedules.start, ...groups.start, ...followups.start });
+    lifecycle.startBackground({ ...maintenanceStarts, ...pluginResults.start, ...work.start, ...schedules.start, ...groups.start, ...followups.start, ...teamMemory.start });
     return { config, runtime, close: lifecycle.close, shutdownPhases: lifecycle.phases };
   } catch (error) {
     try { await lifecycle.close(); } catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Dutydeck startup and cleanup failed'); }

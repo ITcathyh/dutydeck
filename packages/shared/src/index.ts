@@ -74,6 +74,7 @@ export * from './scenarios.js';
 export * from './group-rules.js';
 export * from './followup-patrol.js';
 export * from './conclusions.js';
+export * from './team-memory.js';
 
 export * from './plugin-tools.js';
 export * from './action-transition.js';

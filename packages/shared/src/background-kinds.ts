@@ -6,6 +6,8 @@ interface BackgroundKind {
   injectHost: boolean;
   botScoped: boolean;
   managesQueueExpiry?: boolean;
+  /** 读的是不可信输入：启动时关掉全部工具，关不掉的 Agent 不能用，见 noToolsUnsupportedReason。 */
+  noTools?: boolean;
 }
 
 // Persisted source values are also used when creating or resuming a particular kind.
@@ -14,6 +16,7 @@ export const backgroundSource = {
   decision: 'lark-decision',
   response: 'lark-response',
   replyPolish: 'lark-reply-polish',
+  teamMemory: 'lark-team-memory',
   leader: 'lark-leader'
 } as const;
 
@@ -22,6 +25,7 @@ export const backgroundKinds = {
   [backgroundSource.decision]: { usageOrigin: 'decision', userSettingsOnly: true, hookMode: 'deny-only', hidden: false, injectHost: true, botScoped: true },
   [backgroundSource.response]: { usageOrigin: 'response', userSettingsOnly: true, hookMode: 'deny-only', hidden: false, injectHost: true, botScoped: true },
   [backgroundSource.replyPolish]: { usageOrigin: 'reply_polish', userSettingsOnly: false, hookMode: 'deny-only', hidden: true, injectHost: false, botScoped: true },
+  [backgroundSource.teamMemory]: { usageOrigin: 'team_memory', userSettingsOnly: true, hookMode: 'deny-only', hidden: true, injectHost: false, botScoped: true, noTools: true },
   [backgroundSource.leader]: { usageOrigin: 'leader', userSettingsOnly: false, hookMode: 'normal', hidden: false, injectHost: true, botScoped: false }
 } as const satisfies Record<string, BackgroundKind>;
 

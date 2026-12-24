@@ -202,7 +202,7 @@ export function usageScopeOf(session: Pick<Session, 'source' | 'sourceId'>): { a
   if (!appId || !chatId) return {};
   if (session.source === 'lark') return { appId, chatId, chatType: kind };
   if (session.source === backgroundSource.replyPolish) return { appId, chatId };
-  if (session.source === backgroundSource.decision || session.source === backgroundSource.response) return { appId, chatId, chatType: 'group' };
+  if ([backgroundSource.decision, backgroundSource.response, backgroundSource.teamMemory].some(source => source === session.source)) return { appId, chatId, chatType: 'group' };
   // 记忆会话按池划分：群聊共用 groups 池，按群独立的池归到那个群，私聊一人一池（池名即会话 id）。
   if (session.source === backgroundSource.memory) {
     if (chatId === 'groups') return { appId };
@@ -489,6 +489,11 @@ export class UsageLedger {
     if (limit === undefined) return undefined;
     const used = (await this.repos.usage.backgroundTaskCounts(monthKey(this.now()), this.now())).find(row => row.appId === appId)?.tasks ?? 0;
     return used >= limit ? this.automaticCapMessage(limit) : undefined;
+  }
+
+  /** 派发后台任务之前的只读检查，口径和 admit 一致：不看普通任务次数。 */
+  async backgroundRefusal(appId: string): Promise<string | undefined> {
+    return await this.refusal(appId, undefined, undefined, false, 'internal') ?? await this.automaticRefusal(appId);
   }
 
   private automaticCapError(limit: number) { return new RuntimeError('USAGE_BACKGROUND_CAP_EXCEEDED', this.automaticCapMessage(limit), 429); }

@@ -48,6 +48,7 @@ export interface TurnContext {
     store: ConfigRepository;
     participation?: LarkGroupParticipation;
     memory?: { store: LarkMemoryStore; pipeline?: LarkMemoryPipeline };
+    teamMemory?: Pick<import('../../integration/team-memory.js').LarkTeamMemory, 'memory'>;
   };
   verification: TurnVerification;
   cardMappings: ChannelMappingRepository;
@@ -55,7 +56,7 @@ export interface TurnContext {
   log: ListenerLog;
 }
 
-export type TurnPrompt = Pick<Parameters<typeof composeLarkDispatchPrompt>[0], 'groupContext' | 'groupInstructions' | 'memoryBlock' | 'scenarioRecall' | 'scenarioExecution' | 'scenarioAdoption'> & {
+export type TurnPrompt = Pick<Parameters<typeof composeLarkDispatchPrompt>[0], 'groupContext' | 'groupInstructions' | 'memoryBlock' | 'teamMemory' | 'scenarioRecall' | 'scenarioExecution' | 'scenarioAdoption'> & {
   groupInstructionsRevision?: number;
 };
 

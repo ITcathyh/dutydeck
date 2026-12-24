@@ -83,6 +83,7 @@ export function useBotSave({ activeBot, activeAppId, currentDraft, leaderError }
       void qc.invalidateQueries({ queryKey: queryKeys.larkConfig() });
       void qc.invalidateQueries({ queryKey: queryKeys.groupRules(appId) });
       void qc.invalidateQueries({ queryKey: queryKeys.managementGroups() });
+      void qc.invalidateQueries({ queryKey: queryKeys.teamMemory(appId) });
       toastStore.push({
         kind: 'success',
         key: `save-bot-${appId}`,

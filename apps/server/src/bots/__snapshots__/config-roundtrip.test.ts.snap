@@ -246,6 +246,7 @@ exports[`preserves the stored, published and patched scalar settings through a d
   "silentProgress": false,
   "steerOwnMessages": false,
   "structuredAskCards": true,
+  "teamMemoryEnabled": false,
   "traceLimit": 50,
   "urgentEnabled": false,
   "voiceTranscription": false,

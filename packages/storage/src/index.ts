@@ -1,6 +1,7 @@
 import { createMatterRepository } from './matters.js';
 import { cachedStatement } from './statement-cache.js';
 import { createConclusionRepository } from './conclusions.js';
+import { createTeamMemoryRepository } from './team-memory.js';
 import { createWorkspaceApprovalRuleRepository } from './workspace-approval-rules.js';
 export { assertDatabaseNotQuarantined, restoreQuarantinePath } from './database-control.js';
 export { backupSqlite, withOfflineDatabase, BACKUP_SCHEMA_VERSION } from './offline-backup.js';
@@ -598,6 +599,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     ciWebhook,
     usage,
     conclusions: createConclusionRepository(sqlite),
+    teamMemory: createTeamMemoryRepository(sqlite),
     retention: createRetentionRepository(sqlite, () => execution.authority()),
     close() {
       control.assertClosable();

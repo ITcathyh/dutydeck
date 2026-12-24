@@ -387,6 +387,12 @@ describe('Claude family background job settings', () => {
   it.each([undefined, 'lark', 'schedule', 'lark-leader'])('keeps project settings for %s sessions', source => {
     expect(sources(createClaudeFamilyAdapter('claude-code'), source ? { dutydeck_session_source: source } : undefined)).toBeUndefined();
   });
+  it.each(['claude-code', 'seed', 'relay'])('turns every tool off only for the job that reads untrusted group chat (%s)', id => {
+    const args = (source: string) => createClaudeFamilyAdapter(id).buildArgs({ sessionId: 'ses_1', cwd, env: { dutydeck_session_source: source } });
+    const job = args('lark-team-memory');
+    expect(job[job.indexOf('--tools') + 1]).toBe(''); expect(job).toContain('--strict-mcp-config');
+    for (const source of ['lark', 'lark-memory', 'lark-decision']) { expect(args(source)).not.toContain('--tools'); expect(args(source)).not.toContain('--strict-mcp-config'); }
+  });
   it('does not pass the flag to Seed or Relay', () => {
     for (const id of ['seed', 'relay']) expect(sources(createClaudeFamilyAdapter(id), { dutydeck_session_source: 'lark-memory' })).toBeUndefined();
   });

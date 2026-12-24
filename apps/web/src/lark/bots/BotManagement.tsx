@@ -15,6 +15,7 @@ import { useBotHook } from './useBotHook';
 import { DefaultsSection } from './sections/DefaultsSection';
 import { LeaderSection } from './sections/LeaderSection';
 import { MemorySection } from './sections/MemorySection';
+import { TeamMemorySection } from './sections/TeamMemorySection';
 import { RoleSection } from './sections/RoleSection';
 import { GroupRulesSection } from './sections/GroupRulesSection';
 import { BotAdminsSection } from './sections/BotAdminsSection';
@@ -189,6 +190,9 @@ export function BotManagement({
               <LeaderSection currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} agents={agents} activeBot={activeBot} activeAppId={activeAppId} view={view} queries={queries} />
               <MemorySection currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} agents={agents} activeBot={activeBot} activeAppId={activeAppId} queries={queries} />
             </Card>
+
+            {/* 区块：团队记忆（独立操作，不进草稿） */}
+            <TeamMemorySection key={`team-memory-${activeBot.appId}`} activeBot={activeBot} />
 
             {/* 区块：角色 */}
             <RoleSection currentDraft={currentDraft} updateCurrentDraft={updateCurrentDraft} />

@@ -455,6 +455,21 @@ describe('scenario packs: trust boundary, builtin plugins and wiring', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('recognizes a team memory provider in strict validation and self-test, and refuses an invalid one', async () => {
+    // 每种写法换一个目录：同一路径的模块只会加载一次。
+    let count = 0, root = '';
+    const write = (provider: string) => writePlugin(root = join(temp, `team-notes-${++count}`), { '.dutydeck-plugin/plugin.json': JSON.stringify({ name: 'team-notes', version: '1.0.0', description: '示例', providers: 'index.mjs' }),
+      'index.mjs': `export function register(api) { api.registerTeamMemoryProvider(${provider}); }` });
+    const test = () => PluginHost.testPlugin({ root, dataDir: join(temp, 'team-memory-test'), strict: true });
+    await write("{ id: 'main', displayName: '支付业务', guidance: '记维护窗口', accept: message => message.text !== '不看', chatName: name => name.trim() }");
+    const ui = { status: vi.fn(), keyValues: vi.fn(), hint: vi.fn() };
+    expect(await runPluginCli('validate', [root], { strict: true }, { ui: ui as never }), JSON.stringify(ui.hint.mock.calls)).toEqual({ ok: true });
+    expect(await test()).toMatchObject({ ok: true, diagnostics: [], summary: { teamMemory: ['main'] } });
+    for (const broken of ["{ id: 'main', displayName: '支付业务' }", "{ id: 'a b', displayName: '支付业务', guidance: '' }", "{ id: 'main', displayName: '支付业务', guidance: '长'.repeat(2001) }", "{ id: 'main', displayName: '支付业务', guidance: '', accept: true }", "{ id: 'main', displayName: '支付业务', guidance: '', chatName: '支付' }"]) {
+      await write(broken); expect(await test(), broken).toMatchObject({ ok: false, summary: { teamMemory: [] } });
+    }
+  });
+
   it('keeps prompt expansion checks and rejects an unregistered query with redacted diagnostics', async () => {
     const root = join(temp, 'self-test');
     await writePlugin(root, {

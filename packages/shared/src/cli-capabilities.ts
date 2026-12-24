@@ -24,3 +24,15 @@ export const supportsCodexProfiles = (agent: { id: string; protocol?: string }) 
 /** 终端模式下能原生复制会话（fork）的适配器；调用方另外核对会话确实是 pty-cli。 */
 export const supportsNativeFork = (agent: { id: string; adapterId?: string }) =>
   ['claude-code', 'codex'].includes(agent.adapterId ?? agent.id);
+
+/** 会重新放出工具的启动参数：写在 Agent 自己的参数里时，后加的 `--tools ""` 盖不住。 */
+const toolGrantingArgs = ['--tools', '--mcp-config', '--agents', '--plugin-dir'];
+/**
+ * 能不能在启动时关掉全部工具：只有 Claude 家族终端有这样的参数。不能时返回给人看的原因。
+ * 适配器据后台会话来源加参数，见 claude-family 的 buildArgs。
+ */
+export function noToolsUnsupportedReason(agent: { id: string; name: string; protocol?: string; adapterId?: string; args?: readonly string[] }): string | undefined {
+  if (agent.protocol !== 'pty-cli' || !isClaudeFamilyCli(agent.adapterId ?? agent.id)) return `「${agent.name}」没有关闭全部工具的启动方式。请改用终端模式的 Claude Code 类 Agent。`;
+  const granting = agent.args?.find(arg => toolGrantingArgs.some(flag => arg === flag || arg.startsWith(`${flag}=`)));
+  return granting && `「${agent.name}」的启动参数里有 ${granting.split('=')[0]}，会重新打开工具。请去掉它，或换一个 Agent。`;
+}

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs, parseEnv } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundSource, runtimeStateKeys } from '@dutydeck/shared';
-import { assertConfigWrite, conclusionIndexColumns, configKeyDefinition, observeProcess } from '@dutydeck/storage/helpers';
+import { assertConfigWrite, conclusionIndexColumns, configKeyDefinition, observeProcess, teamMemoryIndexColumn } from '@dutydeck/storage/helpers';
 
 type Row = Record<string, any>;
 type Peer = { id: string; name: string; url: string };
@@ -16,11 +16,12 @@ const MARKER = 'dutydeck.bot_process_migration';
 const sharedTables = new Set(['schema_migrations', 'agent_configs', 'machines', 'projects', 'execution_authority', 'configuration_authority']);
 const sessionTables = new Set(['sessions', 'tasks', 'events', 'tool_calls', 'permission_requests', 'errors', 'channel_mappings', 'task_requests', 'task_attempts', 'task_queue_actions', 'driver_resources', 'recovery_decisions']);
 const botTables = new Set(['channel_bot_policies', 'group_bindings', 'remote_chat_facts', 'remote_identity_facts', 'role_assignments', 'full_trust_confirmations', 'configuration_changes', 'configuration_versions']);
-const appTables = new Set(['collaboration_scopes', 'collaboration_settings', 'collaboration_observations', 'collaboration_bootstraps', 'collaboration_decisions', 'collaboration_feedbacks', 'usage_ledger', 'usage_background_admissions', 'usage_task_admissions']);
+const appTables = new Set(['collaboration_scopes', 'collaboration_settings', 'collaboration_observations', 'collaboration_bootstraps', 'collaboration_decisions', 'collaboration_feedbacks', 'usage_ledger', 'usage_background_admissions', 'usage_task_admissions',
+  'team_memory_messages', 'team_memory_items', 'team_memory_sources', 'team_memory_conflicts', 'team_memory_runs', 'team_memory_failures', 'team_memory_digests']);
 const entityTables: Record<string, string> = { channel_bot: 'channel_bots', secret_ref: 'secret_refs', channel_bot_policy: 'channel_bot_policies', group_binding: 'group_bindings', remote_chat_fact: 'remote_chat_facts', remote_identity_fact: 'remote_identity_facts', role_assignment: 'role_assignments' };
-// The conclusion index is derived: each shard rebuilds it from its own rows, so its internal tables are never copied.
-const conclusionIndex = 'lark_conclusions_fts';
-const conclusionIndexTables = new Set(['data', 'idx', 'docsize', 'config'].map(name => `${conclusionIndex}_${name}`));
+// Full-text indexes are derived: each shard rebuilds them from its own rows, so their internal tables are never copied.
+const conclusionIndex = 'lark_conclusions_fts', teamMemoryIndex = 'team_memory_fts';
+const indexTables = new Set([conclusionIndex, teamMemoryIndex].flatMap(index => ['data', 'idx', 'docsize', 'config'].map(name => `${index}_${name}`)));
 const q = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const parse = (value: string): any => { try { return JSON.parse(value); } catch { return undefined; } };
 const rows = (db: DatabaseSync, table: string): Row[] => db.prepare(`SELECT * FROM ${q(table)}`).all();
@@ -28,8 +29,8 @@ const entity = (file: string) => { const s = statSync(file); if (!s.isFile() || 
 const fail = (message: string): never => { throw new Error(message); };
 
 export function inspect(db: DatabaseSync, database: string) {
-  const schema = db.prepare("SELECT name, type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid").all().filter(r => !conclusionIndexTables.has(r.name as string)) as Row[];
-  const tables = schema.filter(r => r.type === 'table' && r.name !== conclusionIndex).map(r => r.name as string);
+  const schema = db.prepare("SELECT name, type, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid").all().filter(r => !indexTables.has(r.name as string)) as Row[];
+  const tables = schema.filter(r => r.type === 'table' && r.name !== conclusionIndex && r.name !== teamMemoryIndex).map(r => r.name as string);
   for (const table of ['sessions', 'configs', 'channel_bots', 'dutydeck_control', 'dutydeck_access']) if (!tables.includes(table)) fail(`REQUIRED_TABLE_MISSING:${table}`);
   const config = new Map(rows(db, 'configs').map(r => [r.key, r.value as string]));
   const blockers: string[] = [];
@@ -63,7 +64,7 @@ export function inspect(db: DatabaseSync, database: string) {
     const s = sessionById.get(id);
     if (!s || resolving.has(id)) return undefined;
     resolving.add(id);
-    let owner = s.source == null && s.source_id == null ? 'web' : ['lark', backgroundSource.memory].includes(s.source) ? s.source_id?.split(':')[0] : undefined;
+    let owner = s.source == null && s.source_id == null ? 'web' : ['lark', backgroundSource.memory, backgroundSource.teamMemory].includes(s.source) ? s.source_id?.split(':')[0] : undefined;
     if (s.source === 'schedule' && typeof s.source_id === 'string') {
       const schedule = parse(config.get(`session_automation/schedule/${s.source_id}`) ?? '');
       // A dedicated execution session belongs to its frozen origin, never the Web fallback.
@@ -413,6 +414,10 @@ export function split(options: Options) {
         if (plan.schema.some(s => s.name === conclusionIndex)) {
           const insert = target.prepare(`INSERT INTO ${q(conclusionIndex)}(rowid,title,summary) VALUES (?,?,?)`);
           for (const r of rows(target, 'lark_conclusions')) insert.run(r.id, ...conclusionIndexColumns({ title: r.title, summary: r.summary }));
+        }
+        if (plan.schema.some(s => s.name === teamMemoryIndex)) {
+          const insert = target.prepare(`INSERT INTO ${q(teamMemoryIndex)}(rowid,content) VALUES (?,?)`);
+          for (const r of rows(target, 'team_memory_items')) if (r.content) insert.run(r.id, teamMemoryIndexColumn(r.content));
         }
         for (const s of plan.schema.filter(s => s.type !== 'table')) target.exec(s.sql);
         target.prepare('INSERT INTO dutydeck_control VALUES (1,0,1,\'idle\',NULL,NULL,NULL,0,?)').run(entity(file));

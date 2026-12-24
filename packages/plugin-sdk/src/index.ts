@@ -63,6 +63,8 @@ export interface PluginApi {
   registerCredentialProvider(provider: CredentialProvider): void;
   /** 团队待办的外部来源；只在启用了绑定的机器人或群里可选。 */
   registerFollowupProvider(provider: FollowupProvider): void;
+  /** 告诉团队记忆本业务里什么该记、哪些消息不用看；只对启用了绑定的机器人或群起作用。 */
+  registerTeamMemoryProvider(provider: TeamMemoryProvider): void;
   /** context.signal 在 handler 超过 timeout 时 abort；宿主不再等待结果，handler 应据此停止后台工作。 */
   registerHookHandler(event: PluginHookEvent, handler: (input: PluginHookInput, context: { signal: AbortSignal }) => PluginHookOutput | void | Promise<PluginHookOutput | void>, options?: { timeout?: number; matcher?: string }): void;
 }
@@ -411,6 +413,29 @@ export interface FollowupProvider {
     /** 外部系统有专门的「提出人」字段、且 command 会填写时给 true；否则宿主把提出人写进说明文字。 */
     recordsRequester?: boolean;
   };
+}
+
+/** 群里的一条消息，交给 accept 判断要不要进团队记忆的整理。 */
+export interface TeamMemoryCandidate {
+  chatId: string;
+  messageId: string;
+  text: string;
+  rootId?: string;
+  threadId?: string;
+  /** 发送时间，ISO 格式。 */
+  sentAt: string;
+}
+/** 团队记忆的业务补充。收集、整理、复核和存储都由宿主完成。 */
+export interface TeamMemoryProvider {
+  id: string;
+  /** 给人看的名字，例如「支付业务」。 */
+  displayName: string;
+  /** 本业务里什么该记、什么不该记，最多 2000 字；只放进整理用的提示词。 */
+  guidance: string;
+  /** 可选：返回 false 的消息不进整理。抛错或超过 2 秒按接受处理。 */
+  accept?(message: TeamMemoryCandidate): boolean | Promise<boolean>;
+  /** 可选：返回交给模型看的群名，用来去掉群名里会被误认成业务对象的标签；其他地方显示的仍是原群名。同步返回；抛错、返回空的或不是字符串时用原名。 */
+  chatName?(name: string): string;
 }
 
 export interface PluginResultTool {

@@ -818,6 +818,9 @@ export function createClaudeFamilyAdapter(id: string): CliAdapter {
       if (id === 'claude-code' && backgroundKindFor(env?.dutydeck_session_source)?.userSettingsOnly) {
         args.push('--setting-sources', 'user');
       }
+      // 读不可信输入的后台会话一个工具都不给：启动脚本自带跳过权限确认的参数时，这是唯一的边界。
+      // 三个 CLI 都加：不认识这两个参数的版本会直接启动失败，不会带着工具跑起来。
+      if (backgroundKindFor(env?.dutydeck_session_source)?.noTools) args.push('--tools', '', '--strict-mcp-config');
       // PlanMode 的审批 TUI 在 IM 场景无法驱动，直接禁掉。
       args.push('--disallowed-tools', 'EnterPlanMode,ExitPlanMode');
       return args;

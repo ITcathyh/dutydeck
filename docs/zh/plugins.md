@@ -44,7 +44,7 @@ my-plugin/
 | skills | 作为一个 skills 根目录加载 | 否 |
 | triggers | 外部系统通过 HTTP 触发一次任务（见下） | 否 |
 | hooks | 在任务生命周期的几个点执行你的命令（见下） | **是**（按事件分别确认，如 `hooks:task.received`） |
-| providers | 入口模块导出 `register(api)`，注册 CI 提供方、场景包 provider、[外部凭据提供方](#credential-providers)、[团队待办来源](#followup-providers)或进程内 hook；模块加载和注册合计最多等 15 秒，超时跳过这个插件，忽略后续注册 | **是** |
+| providers | 入口模块导出 `register(api)`，注册 CI 提供方、场景包 provider、[外部凭据提供方](#credential-providers)、[团队待办来源](#followup-providers)、[团队记忆来源](#team-memory-providers)或进程内 hook；模块加载和注册合计最多等 15 秒，超时跳过这个插件，忽略后续注册 | **是** |
 | service | 以独立进程运行包内服务；`manual` 按需启动，`auto` 随 Host 启动，停止与重启按请求顺序处理 | **是** |
 | scenarios | 场景包：群里出现某类消息时按包里写好的规则处理（见[怎么写场景包](#scenario-packs)）。包本身是 JSON，不执行代码；它引用的 provider 随 providers 一起确认 | 否 |
 
@@ -430,6 +430,37 @@ dutydeck settings followup set oc_a --app cli_bot source=lark-base/todos respons
 - 飞书的 open_id 按应用区分。插件会在机器人应用和表格所用身份之间换算，换不出来就不填人员字段，并在说明里写清楚是谁；认领时换不出来则不写入，卡片写明原因。
 
 全部配置项、`lark-cli` 的准备方法和限制见 [lark-base 说明](../../plugins/lark-base/README.md)。
+
+## 团队记忆来源 <a id="team-memory-providers"></a>
+
+[团队记忆](lark.md#team-memory)怎么收集、整理、复核和存储都由宿主负责。插件可以告诉它本业务里什么值得记，并挑掉不用看的消息：
+
+```js
+export function register(api) {
+  api.registerTeamMemoryProvider({
+    id: 'payments',
+    displayName: '支付业务',
+    guidance: '记：渠道的维护窗口、已知会误报的场景。不记：单笔订单的排查过程。',
+    accept: message => !message.text.startsWith('【自动播报】'),
+    chatName: name => name.replace(/^【[^】]*】/, '')
+  });
+}
+```
+
+| 成员 | 必需 | 作用 |
+|---|---|---|
+| `id` | 是 | 字母、数字、`-`、`_`，同一个插件里不能重复 |
+| `displayName` | 是 | 给管理员看的名字 |
+| `guidance` | 是 | 补充说明，最多 2000 字；只放进整理用的提示词，不改变条目类型和输出格式 |
+| `accept` | 否 | 返回 `false` 的消息不整理，原文随即清掉。整理前、确认是内部群之后才调用，回填的消息也一样。可以是异步的，最多等 2 秒；抛错、超时或返回别的都按接受处理，管理员在 `dutydeck team-memory status` 里能看到最近一次失败 |
+| `chatName` | 否 | 收到原群名，返回交给模型看的群名，用来去掉群名里会被误认成业务对象的标签（例如统一加的前缀）。只影响整理用的提示词，来源、网页、卡片和命令行仍显示原群名。同步返回；抛错、返回空的或不是字符串时用原群名，失败同样在 `status` 里看到 |
+
+- `accept` 只拿到 `chatId`、`messageId`、`text`、`rootId`、`threadId` 和 `sentAt`（ISO 时间），没有发送人。
+- 按[安装范围](#作用域)生效，不需要绑定：`global` 对所有机器人、`bot:<App ID>` 对这个机器人，打开了团队记忆的内部群都用上，包括以后新建的；`workspace:` 范围的不生效。来源读不到绑定里的配置，要配置就用安装时的 `api.config`。
+- 某个群或整个机器人不想用它时，停用对应的[插件绑定](#插件绑定技能与作者-sdk)。群的绑定优先于机器人的；没有绑定的要先建一条才能停用。
+- 插件没有加载成功时，整理照常进行，只是没有它的说明和过滤；没有绑定的插件加载失败也不影响会话接收任务。`dutydeck doctor` 会指出没加载成功的插件，原因见服务日志。
+- 插件不能打开团队记忆，也不能放行外部群或关掉的群。
+- 注册内容不合格时插件加载失败，报 `PLUGIN_TEAM_MEMORY_PROVIDER_INVALID`；`dutydeck plugin test <目录>` 会真正执行注册，在结果的 `teamMemory` 里列出识别到的来源。
 
 ## 插件服务
 

@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { api, collaborationApi, type LarkAppCreationJob } from '../api';
+import { api, collaborationApi, type LarkAppCreationJob, type TeamMemoryFilters } from '../api';
 import { queryKeys } from './keys';
 
 export const larkConfigQuery = () => queryOptions({
@@ -109,6 +109,26 @@ export const larkMemoryStatusQuery = (appId?: string) => queryOptions({
   queryFn: () => api.larkMemoryStatus(appId!),
   staleTime: 30_000,
   refetchInterval: query => query.state.data?.groups?.running ? 10_000 : false
+});
+
+export const teamMemoryStatusQuery = (appId: string | undefined) => queryOptions({
+  queryKey: queryKeys.teamMemoryStatus(appId),
+  queryFn: () => api.teamMemoryStatus(appId!),
+  staleTime: 15_000,
+  retry: false
+});
+
+export const teamMemoryListQuery = (appId: string, filters: TeamMemoryFilters) => queryOptions({
+  queryKey: [...queryKeys.teamMemoryList(appId), filters],
+  queryFn: () => api.teamMemory(appId, filters),
+  retry: false
+});
+
+/** 列表里没带出来的单条；挂在列表的键下面，跟着列表一起重读。 */
+export const teamMemoryItemQuery = (appId: string, number: number) => queryOptions({
+  queryKey: [...queryKeys.teamMemoryList(appId), 'item', number],
+  queryFn: () => api.teamMemoryItem(appId, number),
+  retry: false
 });
 
 export const appCreationFinished = (job?: LarkAppCreationJob) => Boolean(job && ['completed', 'pending_review', 'failed', 'cancelled'].includes(job.status));

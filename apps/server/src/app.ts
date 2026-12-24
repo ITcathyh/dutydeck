@@ -7,6 +7,7 @@ import { registerConfigurationExplanationRoutes, type ConfigurationExplanationOp
 import { registerArtifactSnapshotRoutes, type ArtifactSnapshotRouteOptions } from './workspace/artifact-snapshot-routes.js';
 import { registerPluginBusinessToolRoutes, type PluginBusinessToolRoutes } from './plugins/tool-routes.js';
 import { registerFollowupRoutes, type FollowupRoutesOptions } from './followup/routes.js';
+import { registerTeamMemoryRoutes, type TeamMemoryRoutesOptions } from './team-memory/routes.js';
 import { registerPluginCredentialRoutes, type PluginCredentialRoutes } from './plugins/credential-routes.js';
 import { registerPluginBindingRoutes, type PluginBindingRoutes } from './plugins/binding-routes.js';
 import { registerPluginResultRoutes, type PluginResultRoutes } from './plugins/result-routes.js';
@@ -195,6 +196,7 @@ export interface BuildAppOptions {
   pluginBusinessTools?: PluginBusinessToolRoutes;
   pluginCredentials?: PluginCredentialRoutes;
   followups?: FollowupRoutesOptions;
+  teamMemory?: TeamMemoryRoutesOptions;
   configurationExplanation?: ConfigurationExplanationOptions;
   agentModelSettings?: AgentModelSettings;
   /** 会话实际启动用的 Agent 配置（机器人级模型设置、父会话继承），切换模型前按它探测可选值。 */
@@ -351,6 +353,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   if (options.pluginResults) registerPluginResultRoutes(app, options.pluginResults);
   if (options.pluginCredentials) registerPluginCredentialRoutes(app, options.pluginCredentials);
   if (options.followups) registerFollowupRoutes(app, options.followups);
+  if (options.teamMemory) registerTeamMemoryRoutes(app, options.teamMemory);
   if (options.pluginBusinessTools) registerPluginBusinessToolRoutes(app, options.pluginBusinessTools);
   registerRecoveryRoutes(app, runtime, options.recovery);
   registerWorkspaceGroupRoutes(app, options.workspaceGroups);

@@ -317,6 +317,7 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 | 机器人设置 | `dutydeck settings bot list / show / set / add / remove / install-hook`；[机器人管理员](lark.md#bot-admins) `bot admin list / add / remove` |
 | 群聊协作策略 | `dutydeck settings group list / show / set / members / sync`；群名规则 `group rules / rule-preview / rule-confirm` |
 | 待办巡检 | `dutydeck settings followup show / set / preview <群 ID>` |
+| [团队记忆](lark.md#team-memory)条目 | `dutydeck team-memory status / list / show / confirm / reject / drop / end / delete / organize / backfill --app <App ID>` |
 | 实验草稿 Bot 与 SecretRef 引用 | `dutydeck settings channel-bot list / show / set` |
 | 实验草稿群绑定策略 | `dutydeck settings group-binding list / show / add / set` |
 | 月度用量上限 | `dutydeck settings usage show / set-cap / remove-cap` |
@@ -346,6 +347,7 @@ dutydeck settings bot set cli_xxx externalGroupAccess=allow   # 允许在所有�
 dutydeck settings group set oc_xxx externalAccess=allow       # 只放开这一个外部群；inherit 恢复机器人设置
 dutydeck settings group set oc_xxx colleagueInput=adopt       # 本群里同事的话由任务发起人采纳后才进入任务；inherit 恢复规则或机器人设置
 dutydeck settings group set oc_xxx shareConclusions=allow     # 向其他群只共享结论；messages 再加上近期消息，deny 不共享，inherit 跟随群名规则
+dutydeck settings group set oc_xxx teamMemory=off            # 这个群不参与团队记忆；on 单独打开，inherit 跟随群名规则和机器人
 dutydeck settings group rule-preview cli_xxx '值班-*'          # 看一个群名匹配现在会命中哪些群
 dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"值班群","match":"值班-*","participation":"selective","instructions":"先给结论"}]'
 dutydeck settings group rules cli_xxx                         # 规则、负责人确认进度、每条规则正在管哪些群
@@ -360,9 +362,9 @@ dutydeck settings followup preview oc_xxx                     # 重新发一次�
 
 群里的场景包用 `scenarios={"<包 id>":{"enabled":true|false,"params":{...}}}` 改，`params` 只写要改的键，`{"<包 id>":null}` 删掉这个包的绑定；`group show` 列出本群可用的包、参数和当前绑定。`direct` 模式的包（如告警初筛）要先在群里点确认卡开启过一次，之后才能用命令行或 Web 改。旧的 `alarm=<JSON>`（平铺的告警订阅）作为弃用别名保留一个版本，会转成 `scenarios.alarm`，输出里带弃用提示。
 
-`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`（`direct` / `adopt`）、`shareConclusions`（`deny` / `allow` / `messages`，见[查以前的结论](lark.md#past-conclusions)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
+`groupRules` 整份替换，按数组顺序取第一条命中的，`null` 清空。每条的键：`id`（字母、数字、`-`、`_`，保存后不要改）、`name`、`match`、`enabled`、`owner`（`{"openId":"ou_...","name":"..."}`）、`participation`（`mention` / `topic` / `selective` / `eager`）、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`（`direct` / `adopt`）、`shareConclusions`（`deny` / `allow` / `messages`，见[查以前的结论](lark.md#past-conclusions)）、`teamMemory`（`on` / `off`，见[团队记忆](lark.md#team-memory)）、`scenarios`（`{"<包 id>":{"enabled":true,"params":{...}}}`）；写名单、权限或其他键会被拒绝。开了场景包必须写 `owner`，保存后机器人私聊对方发确认卡，没收到或过期时用 `group rule-confirm <App ID> <规则 id>` 重发。
 
-单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`、`shareConclusions` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
+单个群用 `group set <群 ID> 'ruleChoices={"<项>":"own|rule|auto"}'` 决定一项用不用规则：`own` 不用规则，`rule` 总是用规则，`auto` 恢复默认（本群设过就用本群的，没设过用规则）。项有 `participation`、`instructions`、`maxProactivePerHour`、`maxDecisionsPerHour`、`colleagueInput`、`shareConclusions`、`teamMemory` 和 `scenario:<包 id>`。`group show` 的 `groupStatus` 写明是不是外部群、命中哪条规则、每一项的值来自本群、规则还是机器人。规则怎么生效见[群名规则与外部群](lark.md#group-rules)。
 
 `group preview <群 ID> <场景包 ID>` 用最近的群消息预演场景。省略 `--params` 时沿用已保存的参数和默认值，传入时只需写要覆盖的键。有多个机器人时用 `--app <App ID>` 指定，`--limit` 默认 50，最多 200。输出包含条数和逐条原因，场景设置及运行额度不变。读不到历史时输出权限提示。
 
@@ -488,6 +490,9 @@ dutydeck settings bot set cli_xxx cardActionForwarding=null 'eventHandlers=[{"id
 | `claudeAutoMemory` | 群聊里 Claude 自带的 auto memory：`inherit` 沿用 Claude 自己的设置，`off` 在开着会话记忆的机器人的群聊 Claude 家族会话里关闭（见 [features.md](features.md)） | `inherit` |
 | `memoryAgentId` | 跑记忆提取和整理的 Agent | 沿用 `defaultAgentId` |
 | `memoryModel` | 跑记忆提取和整理的模型 | 沿用 `defaultModel` |
+| `teamMemoryEnabled` | [团队记忆](lark.md#team-memory)：机器人所在的内部群（含以后新建的）里，成员说的话每天被整理成条目，并能在同一机器人其他生效的群里被引用 | `false` |
+| `teamMemoryAgentId` | 整理团队记忆的 Agent，必须能关掉全部工具（目前是终端模式的 Claude Code 类） | 沿用 `memoryAgentId`，再回落 `defaultAgentId` |
+| `teamMemoryModel` | 整理团队记忆的模型 | 沿用 `memoryModel`，再回落 `defaultModel` |
 | `busyTriage` | 忙时先判断：执行中问进度由宿主直接回复，补充当前任务会尝试插话；关闭时照常排队 | `false` |
 | `steerOwnMessages` | 执行中自己再发的话直接送进当前任务：任务发起人再发的普通文字不经过模型判断，直接送进当前这一轮；送不进去时照常排队 | `false` |
 | `reactionTriggerEmoji` | 飞书触发表情类型，例如 `THUMBSUP`。留空关闭，不可使用机器人回执表情。 | 未设置 |

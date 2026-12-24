@@ -32,6 +32,7 @@ export type {
   MemoryWrite,
   ProjectMemorySummary
 } from './api/memory';
+export type { TeamMemoryFilters, TeamMemoryItemAction } from './api/team-memory';
 export type {
   BotPromptHistory,
   GroupMember,

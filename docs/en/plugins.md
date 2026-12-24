@@ -44,7 +44,7 @@ Paths must stay inside the plugin directory. An explicitly declared path that do
 | skills | Loaded as one skills root | No |
 | triggers | An external system starts one task over HTTP (see below) | No |
 | hooks | Runs your commands at task lifecycle points (see below) | **Yes**, separately by event, such as `hooks:task.received` |
-| providers | The entry module exports `register(api)` to register CI providers, scenario providers, [credential providers](#credential-providers), [team todo sources](#followup-providers) or in-process hooks. Module loading and registration share a 15-second deadline; a timeout skips that plugin and ignores later registrations | **Yes** |
+| providers | The entry module exports `register(api)` to register CI providers, scenario providers, [credential providers](#credential-providers), [team todo sources](#followup-providers), [team memory providers](#team-memory-providers) or in-process hooks. Module loading and registration share a 15-second deadline; a timeout skips that plugin and ignores later registrations | **Yes** |
 | service | Runs a package service in a standalone process; `manual` starts on demand and `auto` starts with the Host, with ordered stop and restart handling | **Yes** |
 | scenarios | Scenario packs handle kinds of group messages according to declarative rules (see [Writing a scenario pack](#scenario-packs)). A pack is JSON and executes no code; any provider it references is confirmed with `providers` | No |
 
@@ -430,6 +430,37 @@ The binding form on the Web plugins page accepts the same settings; separate mul
 - Lark open_ids differ per app. The plugin translates them between the bot app and the identity used for the table. When it cannot, it leaves the person field empty and names the person in the description; a claim is refused instead, and the card says why.
 
 See the [lark-base README](../../plugins/lark-base/README.md) (Chinese) for every setting, how to prepare `lark-cli`, and the limits.
+
+## Team memory providers <a id="team-memory-providers"></a>
+
+The host does all the collecting, organizing, reviewing and storing for [team memory](lark.md#team-memory). A plugin can say what matters in its business and skip messages that need no look:
+
+```js
+export function register(api) {
+  api.registerTeamMemoryProvider({
+    id: 'payments',
+    displayName: 'Payments',
+    guidance: 'Keep: channel maintenance windows, known false alarms. Skip: investigation of single orders.',
+    accept: message => !message.text.startsWith('[broadcast]'),
+    chatName: name => name.replace(/^\[[^\]]*\]\s*/, '')
+  });
+}
+```
+
+| Member | Required | Purpose |
+|---|---|---|
+| `id` | Yes | Letters, digits, `-`, `_`; unique within the plugin |
+| `displayName` | Yes | Name shown to administrators |
+| `guidance` | Yes | Extra guidance, up to 2000 characters. It only goes into the organizing prompt and does not change item kinds or the output format |
+| `accept` | No | Messages for which it returns `false` are not organized and their text is cleared. It is called right before organizing, once the group is confirmed to be internal, for backfilled messages too. It may be asynchronous and has 2 seconds; an exception, a timeout or any other value counts as accepted, and `dutydeck team-memory status` shows the latest failure |
+| `chatName` | No | Receives the group name and returns the one the model sees, so that labels in it (a common prefix, for example) are not mistaken for business objects. It only affects the organizing prompts; sources, the web console, cards and the command line keep the original name. It is synchronous; when it throws or returns an empty or non-string value the original name is used, and the failure shows in `status` as well |
+
+- `accept` receives only `chatId`, `messageId`, `text`, `rootId`, `threadId` and `sentAt` (ISO time), not the sender.
+- It follows the plugin's [install scope](#scopes) and needs no binding: `global` covers every bot and `bot:<App ID>` that bot, in all internal groups with team memory on, including groups created later. A `workspace:` scope does not apply. The provider cannot read binding configuration; use the install-level `api.config` instead.
+- To leave out a group or a whole bot, disable the matching [plugin binding](#package-bindings-skills-and-author-sdk). A group's binding comes before the bot's; where there is none, create one first and then disable it.
+- When the plugin fails to load, organizing goes on without its guidance and filter, and a plugin without bindings does not stop sessions from accepting tasks. `dutydeck doctor` points out plugins that did not load; the reason is in the service log.
+- A plugin cannot turn team memory on, nor let in external groups or groups that are turned off.
+- An invalid registration fails plugin loading with `PLUGIN_TEAM_MEMORY_PROVIDER_INVALID`. `dutydeck plugin test <directory>` runs the registration and lists the recognized providers under `teamMemory`.
 
 ## Plugin services
 

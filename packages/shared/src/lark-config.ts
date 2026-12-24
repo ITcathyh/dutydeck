@@ -124,6 +124,11 @@ export interface StoredLarkConfig {
   memoryAgentId?: string;
   /** 跑提取与整理的模型；缺省沿用 defaultModel。 */
   memoryModel?: string;
+  /** 团队记忆：在本机器人所在的全部内部群收集和引用，含以后新建的群；群名规则和单群设置可以做例外。缺省关闭。 */
+  teamMemoryEnabled?: boolean;
+  /** 整理团队记忆的 Agent 和模型；缺省沿用 memory，再回落 default。只能用支持关闭全部工具的 Agent。 */
+  teamMemoryAgentId?: string;
+  teamMemoryModel?: string;
   /** 群判定独立选型；缺省沿用 memory，再回落 default。 */
   decisionAgentId?: string;
   decisionModel?: string;
@@ -308,6 +313,9 @@ export interface PublicLarkConfig {
   claudeAutoMemory: LarkClaudeAutoMemory;
   memoryAgentId?: string;
   memoryModel?: string;
+  teamMemoryEnabled?: boolean;
+  teamMemoryAgentId?: string;
+  teamMemoryModel?: string;
   decisionAgentId?: string;
   decisionModel?: string;
   busyTriage?: boolean;

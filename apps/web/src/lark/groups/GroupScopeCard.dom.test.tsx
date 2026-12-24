@@ -87,4 +87,40 @@ describe('群聊页的外部群与规则来源', () => {
     mount({ external: internal }, { external: internal, rule: { reason: '群名没有命中任何规则。', fields: [] } });
     expect(await screen.findByText(/没有套用群名规则。群名没有命中任何规则。/)).toBeTruthy();
   });
+
+  it('团队记忆可以单独开、关或改回跟随，并写明现在的值取自哪里', async () => {
+    const { update } = mount({ external: internal, teamMemory: { on: true, source: 'rule' } });
+    const select = screen.getByLabelText<HTMLSelectElement>('团队记忆');
+    expect(select.value).toBe('inherit');
+    expect(screen.getByText(/能在同一机器人其他生效的群里被引用.*现在开启，取值来自群名规则/)).toBeTruthy();
+    fireEvent.change(select, { target: { value: 'off' } });
+    await waitFor(() => expect(update).toHaveBeenCalledWith('cli_a', 'oc_a', { teamMemory: 'off' }));
+    cleanup();
+    const own = mount({ external: internal, teamMemory: { on: false, override: 'off', source: 'group' } });
+    expect(screen.getByText(/现在关闭，取值来自本群自己设的/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('团队记忆'), { target: { value: 'inherit' } });
+    await waitFor(() => expect(own.update).toHaveBeenCalledWith('cli_a', 'oc_a', { teamMemory: 'inherit' }));
+    cleanup();
+    mount({ external: { state: 'external', denied: true }, teamMemory: { on: false, source: 'bot' } });
+    expect(screen.getByText(/本群是外部群，不会收集，也读不到/)).toBeTruthy();
+    cleanup();
+    mount({ external: { state: 'unknown', denied: false }, teamMemory: { on: false, source: 'bot' } });
+    expect(screen.getByText(/消息先存下来等核实，确认是内部群后才整理，一直确认不了的会丢弃/)).toBeTruthy();
+    expect(screen.queryByText(/不会收集/)).toBeNull();
+  });
+
+  it('旧的“用不用规则”选择盖过本群的值时如实显示，改选任意一项就清掉', async () => {
+    const forced = mount({ external: internal, teamMemory: { on: true, override: 'off', source: 'rule' } });
+    const select = screen.getByLabelText<HTMLSelectElement>('团队记忆');
+    expect(select.selectedOptions[0]!.textContent).toBe('按群名规则（本群选过）');
+    fireEvent.change(select, { target: { value: 'off' } });
+    await waitFor(() => expect(forced.update).toHaveBeenCalledWith('cli_a', 'oc_a', { teamMemory: 'off' }));
+    cleanup();
+    const own = mount({ external: internal, teamMemory: { on: false, source: 'bot' } }, { external: internal, rule: { rule: { id: 'duty', name: '值班群' }, fields: [
+      { field: 'teamMemory', source: 'bot', inRule: true, choice: 'own' }
+    ] } });
+    await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>('团队记忆').selectedOptions[0]!.textContent).toBe('不用群名规则（本群选过）'));
+    fireEvent.change(screen.getByLabelText('团队记忆'), { target: { value: 'inherit' } });
+    await waitFor(() => expect(own.update).toHaveBeenCalledWith('cli_a', 'oc_a', { teamMemory: 'inherit' }));
+  });
 });

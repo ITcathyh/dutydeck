@@ -116,9 +116,9 @@ export class RoleBoundaries {
     return { profiles, rules, mode: config?.roleProfileEnforcement ?? 'strict' };
   }
 
-  /** 会话属于哪个机器人的哪个群；子会话往上找到发起它的会话。记忆整理和回复润色不替用户办事，不受约束。 */
+  /** 会话属于哪个机器人的哪个群；子会话往上找到发起它的会话。记忆整理、团队记忆整理和回复润色不替用户办事，不受约束。 */
   async scopeOf(session: Pick<Session, 'id' | 'source' | 'sourceId'>, depth = 0): Promise<Scope | undefined> {
-    if (session.source === backgroundSource.memory || session.source === backgroundSource.replyPolish) return undefined;
+    if (session.source === backgroundSource.memory || session.source === backgroundSource.replyPolish || session.source === backgroundSource.teamMemory) return undefined;
     const { appId, chatId, chatType } = parseLarkSourceId(session.sourceId);
     if (appId?.startsWith('cli_') && chatId) return { appId, ...(chatType === 'p2p' ? {} : { chatId }) };
     const origin = depth < 5 ? await this.deps.originOf(session.id) : undefined;

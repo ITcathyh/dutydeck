@@ -852,7 +852,7 @@ export function checkLarkMemory(observation: LarkMemoryObservation, now: Date): 
 
 // ─── 7c. usage.unpriced ─────────────────────────────────────────────────────
 
-const botModelKeys = ['defaultModel', 'fallbackModel', 'memoryModel', 'decisionModel', 'responseModel'] as const;
+const botModelKeys = ['defaultModel', 'fallbackModel', 'memoryModel', 'teamMemoryModel', 'decisionModel', 'responseModel'] as const;
 
 /**
  * 价格表覆盖不到的型号。用量上限按花费累计，没有单价的型号花费算不出来，上限对它们不起作用。

@@ -66,6 +66,8 @@ export interface AlarmHarnessOptions {
   extraChats?: string[];
   /** 其他群的历史结论：用这份飞书群目录现查群状态和成员。 */
   conclusionClient?: LarkConclusionsOptions['client'];
+  /** 接上团队记忆；用这份仓储、群管理和内存飞书组装。 */
+  teamMemory?: (deps: { repos: ReturnType<typeof createRepositories>; groups: LarkGroupManager; client: () => any }) => import('../integration/team-memory.js').LarkTeamMemory;
 }
 
 const defaultAnswer = () => '**判断**：待确认，样例数据不足以判断。\n\n证据：没查到。';
@@ -251,7 +253,7 @@ export async function createAlarmHarness(options: AlarmHarnessOptions = {}) {
 
   const log = { info: () => {}, warn: () => {}, error: () => {} };
   const coordinator = new LarkMessageCoordinator(runtime, service as any, log, Math.random, SCENARIO_BOT.openId, undefined, repos.channelMappings,
-    async () => 'group', undefined, groupManager, { store: repos.config, broker, participation });
+    async () => 'group', undefined, groupManager, { store: repos.config, broker, participation, ...(options.teamMemory ? { teamMemory: options.teamMemory({ repos, groups: groupManager, client: () => service }) } : {}) });
   await coordinator.initializeWorkflows(config);
   // 与 listener.ts 的接线相同，另外记下派发事件和派发时判定记录的状态；failNextDispatch() 让下一次派发抛错。
   participation.setDispatcher(config.appId, async (event, current) => {

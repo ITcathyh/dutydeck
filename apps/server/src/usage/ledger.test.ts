@@ -883,6 +883,22 @@ describe('token, task and personal caps', () => {
     h.repos.close();
   });
 
+  it('lets background work start after the task count is used up, but not after the cost cap or the automatic allowance is used up', async () => {
+    const h = harness({ requests });
+    await h.repos.sessions.save(group);
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 1 });
+    await h.ledger.admit(group, ask('om_1'));
+    expect(await h.ledger.refusal('cli_a')).toContain('任务次数');
+    expect(await h.ledger.backgroundRefusal('cli_a')).toBeUndefined();
+    await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyCostUsd: 1 });
+    vi.spyOn(h.repos.usage, 'totals').mockImplementation(async () => ({ entries: 1, tokenEntries: 1, costUsd: 1, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }) as never);
+    expect(await h.ledger.backgroundRefusal('cli_a')).toContain('上限');
+    h.repos.close();
+    const limited = harness({ requests, backgroundLimits: { bots: { cli_a: 0 } } });
+    expect(await limited.ledger.backgroundRefusal('cli_a')).toContain('自动任务');
+    limited.repos.close();
+  });
+
   it('does not spend a task slot on an automatic run refused by the automatic allowance, and alerts only for accepted runs', async () => {
     const h = harness({ requests, backgroundLimits: { bots: { cli_a: 0 } } });
     await h.ledger.setCap({ scope: 'bot', appId: 'cli_a', monthlyTasks: 1 });

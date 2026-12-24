@@ -644,6 +644,31 @@ it('moves each bot past conclusions, their index and pending cards only into its
   use(join(f.output, 'web', 'dutydeck.db'), db => { for (const table of ['lark_conclusions', 'lark_conclusion_keys', 'lark_conclusion_queue', 'lark_conclusions_fts_docsize']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n, table).toBe(0); });
 });
 
+it('moves each bot team memory and rebuilds its index only in its own partition', async () => {
+  const f = await fixture(false, ['cli_aaa', 'cli_bbb'].map(appId => [`ses_tm_${appId}`, 'lark-team-memory', `${appId}:team-memory`] as const)), bots = [{ appId: 'cli_aaa', text: '支付服务依赖连接池 alphaonly', waiting: '等着整理 alphawaiting' }, { appId: 'cli_bbb', text: '登录服务依赖证书 bravoonly', waiting: '等着整理 bravowaiting' }];
+  const source = createRepositories(f.database);
+  try {
+    for (const { appId, text, waiting } of bots) {
+      source.teamMemory.enqueue([text, waiting].map((value, index) => ({ appId, chatId: `oc_${appId}`, messageId: `om_${appId}_${index}`, text: value, topic: 'om_t', sentAt: index })), 1);
+      source.teamMemory.commit({ appId, messageIds: [`om_${appId}_0`], operations: [{ op: 'new', kind: 'fact', content: text, sources: [`om_${appId}_0`] }], names: {}, chatNames: {}, now: 1 });
+    }
+  } finally { source.close(); }
+  expect(split(f).blockers).toEqual([]);
+  split({ ...f, apply: true });
+  for (const bot of bots) {
+    const other = bots.find(item => item !== bot)!, file = join(f.output, bot.appId, 'dutydeck.db'), bytes = readFileSync(file);
+    for (const leaked of [other.text, other.waiting, ...other.text.match(/[a-z]+only/g)!]) expect(bytes.includes(leaked), leaked).toBe(false);
+    const repos = createRepositories(file);
+    try {
+      expect(repos.teamMemory.search(bot.appId, bot.text, 5)).toMatchObject([{ item: { number: 1, content: bot.text, sources: [{ quote: bot.text }] } }]);
+      expect(await repos.sessions.get(`ses_tm_${bot.appId}`)).toBeTruthy(); expect(await repos.sessions.get(`ses_tm_${other.appId}`)).toBeUndefined();
+      expect(repos.teamMemory.chats(bot.appId)).toMatchObject([{ pending: 1 }]); expect(repos.teamMemory.chats(other.appId)).toEqual([]);
+    } finally { repos.close(); }
+  }
+  const web = readFileSync(join(f.output, 'web', 'dutydeck.db'));
+  for (const { text, waiting } of bots) for (const leaked of [text, waiting]) expect(web.includes(leaked)).toBe(false);
+});
+
 it('leaves out conclusions whose card is gone and blocks one that points at another bot', async () => {
   const f = await fixture(false); await conclusions(f);
   use(f.database, db => db.exec("DELETE FROM channel_mappings WHERE id='card_done_a'"));

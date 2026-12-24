@@ -50,6 +50,7 @@ Once `doctor` passes, open `http://127.0.0.1:4310`. Prerequisites and other inst
 | 🛂 | [**Boundaries and approvers**](docs/en/lark.md#role-profiles) | Limit a bot's tools and directories; releases, deletions and similar operations need a named person's approval |
 | 📌 | [**Todo patrol**](docs/en/lark.md#followup-patrol) | Every week it finds todos that stalled, lack information or keep recurring with nobody on them; one click writes back |
 | 🔎 | [**Past conclusions**](docs/en/lark.md#past-conclusions) | Shows how the same problem was handled before; other groups' conclusions appear only if those groups share them |
+| 📒 | [**Team memory**](docs/en/lark.md#team-memory) | Exceptions and changes mentioned in a group are kept, and quoted with speaker and date when another group asks; off by default |
 | 🤝 | [**Adopt colleagues' suggestions**](docs/en/lark.md#colleague-input) | Optional: what others say during your task is listed as a suggestion until you adopt it; topics can be [muted](docs/en/lark.md#topic-mute) |
 | 🎙️ | [**Dispatch by voice**](docs/en/lark.md#voice) | Optional: send the bot a voice message; it is transcribed and handled like text |
 

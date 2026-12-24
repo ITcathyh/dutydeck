@@ -3,6 +3,7 @@ import { runTaskCli, taskError, TaskCliError } from './tasks/cli.js';
 import { runLarkDisposition } from './cli/lark-disposition-cli.js';
 import { createBackup, inspectBackup, restoreBackup } from './cli/backup.js';
 import { runMemoryManagementCli } from './memory/management-cli.js';
+import { runTeamMemoryCli } from './team-memory/cli.js';
 import { runTerminalSettingsCli, TerminalSettingsCliError } from './terminal/settings-cli.js';
 import { runHerdrCli } from './terminal/herdr-cli.js';
 import { RecoveryCliError, runRecoveryCli } from './tasks/recovery-cli.js';
@@ -542,6 +543,7 @@ async function main() {
     groupTeamSearch: async query => { output(await runGroupTeamSearch(query, { turn: program.opts().agentTurn })); },
     historyList: async options => { output(await runHistoryList(options, { turn: program.opts().agentTurn })); },
     historyShow: async (taskId, options) => { output(await runHistoryShow(taskId, { turn: program.opts().agentTurn }, options)); },
+    teamMemory: async (operation, number, input) => { output(await runTeamMemoryCli(operation, number, input) as object); },
     memoryManagement: async (operation, id, input) => { output(await runMemoryManagementCli(operation, id, input)); },
     memoryList: async options => { output(await runMemoryList({ ...options, turn: program.opts().agentTurn })); },
     memoryShow: async topic => { output(await runMemoryShow(topic, { turn: program.opts().agentTurn })); },

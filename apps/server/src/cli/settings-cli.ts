@@ -1,7 +1,7 @@
 import type { SavePluginBinding } from '@dutydeck/shared';
 import { insideAgentSession } from './agent-session.js';
 import type { AgentModelSettingsPatch } from '../models/agent-model-settings.js';
-import { type BotAdminList, botSettingCliFields, type ScalarSettingCliKind, colleagueInputModes, conclusionSharingModes, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type RoleProfile, type StoredRoleProfile, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput, type FollowupPatrolSettings, type FollowupPatrolView } from '@dutydeck/shared';
+import { type BotAdminList, botSettingCliFields, type ScalarSettingCliKind, colleagueInputModes, conclusionSharingModes, teamMemoryModes, externalGroupAccessModes, type GroupRulesOverview, type LarkGroupRule, type GroupScopeStatus, type UpdateLarkGroupOptions, collaborationParticipationModes, isRecord, supportsCodexProfiles, type RoleProfile, type StoredRoleProfile, type GroupBinding, type UpdateGroupBindingInput, type PublicChannelBotFoundation, type UpdateChannelBotInput, type UpdateCollaborationSettingsInput, type FollowupPatrolSettings, type FollowupPatrolView } from '@dutydeck/shared';
 import type { CollaborationRouteOptions } from '../collaboration/routes.js';
 import type { GroupConfigPatch, ManagedGroup, ManagedGroupBot } from '../lark/groups/management.js';
 import type { SaveLarkConfigRequest } from '../lark/listener/routes.js';
@@ -122,7 +122,7 @@ const collaborationFields = {
 type DutyPatch = Parameters<NonNullable<CollaborationRouteOptions['updateDuty']>>[1];
 // scenarios 的参数由服务端按场景包声明校验，这里只保证顶层键齐全。
 const dutyFields = { responder: ['self', 'null'], scenarios: 'json' } satisfies Record<Exclude<keyof DutyPatch, 'expectedRevision'>, FieldKind>;
-const optionFields = { externalAccess: ['inherit', ...externalGroupAccessModes], colleagueInput: ['inherit', ...colleagueInputModes], shareConclusions: ['inherit', ...conclusionSharingModes], ruleChoices: 'json' } satisfies Record<keyof UpdateLarkGroupOptions, FieldKind>;
+const optionFields = { externalAccess: ['inherit', ...externalGroupAccessModes], colleagueInput: ['inherit', ...colleagueInputModes], shareConclusions: ['inherit', ...conclusionSharingModes], teamMemory: ['inherit', ...teamMemoryModes], ruleChoices: 'json' } satisfies Record<keyof UpdateLarkGroupOptions, FieldKind>;
 export const groupFields = { ...bindingFields, roleChanges: 'json', ...collaborationFields, ...dutyFields, ...optionFields } satisfies Record<string, FieldKind>;
 /** 待办巡检；responsible 直接写 open_id。 */
 export const followupFields = { enabled: 'boolean', source: 'string', responsible: 'string', weekday: 'integer', time: 'string', checks: 'list', staleDays: 'integer', signalWindowDays: 'integer', signalCount: 'integer', signalDays: 'integer', ignoreLimit: 'integer', owners: 'json' } satisfies Record<keyof FollowupPatrolSettings, FieldKind>;

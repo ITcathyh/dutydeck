@@ -54,6 +54,10 @@ it.each(['local', 'open', 'token'] as const)('real %s service refuses task ident
   const added = await request(`/api/project-memory/${projectId}/entries`, 'POST', owner, { content: 'Project fact', expectedFingerprint: project.fingerprint }); expect(added.status).toBe(200);
   const entryId = (await added.json()).entry.id;
   expect((await request(`/api/sessions/${session.id}/project-memory`, 'PUT', owner, { projectId })).status).toBe(200);
+  const teamMemory = `/api/lark/bots/${scope.appId}/team-memory`;
+  repos.teamMemory.enqueue([{ appId: scope.appId, chatId: 'oc_auth', messageId: 'om_1', text: '订单服务依赖库存服务', topic: 'om_1', sentAt: 1 }], 1);
+  repos.teamMemory.commit({ appId: scope.appId, messageIds: ['om_1'], operations: [{ op: 'new', kind: 'fact', content: '订单服务依赖库存服务', sources: ['om_1'] }], names: {}, chatNames: {}, now: 1 });
+  expect((await (await request(teamMemory)).json()).total).toBe(1);
   const store = new LarkMemoryStore(repos.config); const memory = await store.add(scope, { content: '群记忆', source: 'user' });
   expect((await request(`/api/sessions/${lark.id}/memory-pool`)).status).toBe(200);
   expect((await request('/api/project-memory', 'GET', { authorization: `Bearer ${browserSession}` })).status).toBe(200);
@@ -79,6 +83,8 @@ it.each(['local', 'open', 'token'] as const)('real %s service refuses task ident
     { path: `/api/sessions/${session.id}/project-memory` }, { path: `/api/sessions/${session.id}/project-memory`, method: 'PUT', body: { projectId: null } },
     { path: `/api/sessions/${lark.id}/memory-pool` }, { path: `/api/sessions/${lark.id}/memory-pool/${memory.id}`, method: 'PATCH', body: { content: 'Forbidden', expectedFingerprint: 'stale' } },
     { path: `/api/sessions/${lark.id}/memory-pool/${memory.id}`, method: 'DELETE' },
+    { path: teamMemory }, { path: `${teamMemory}-status` }, { path: `${teamMemory}/1` }, { path: `${teamMemory}/1/confirm`, method: 'POST' }, { path: `${teamMemory}/1`, method: 'DELETE' },
+    { path: `${teamMemory}/organize`, method: 'POST' }, { path: `${teamMemory}/backfill`, method: 'POST', body: { days: 1 } },
   ];
   const before = await repos.config.get(PROJECT_MEMORY_KEY);
   for (const credential of credentials) for (const operation of operations) {
@@ -88,6 +94,7 @@ it.each(['local', 'open', 'token'] as const)('real %s service refuses task ident
   }
   expect(await repos.config.get(PROJECT_MEMORY_KEY)).toBe(before);
   expect((await store.list(scope)).map(entry => entry.id)).toEqual([memory.id]);
+  expect(repos.teamMemory.get(scope.appId, 1)).toMatchObject({ status: 'active', revision: 1 });
   expect((await request(`/api/sessions/${session.id}/project-memory`)).status).toBe(200);
   expect((await request(`/api/sessions/${lark.id}/memory-pool`)).status).toBe(200);
 }, 30_000);

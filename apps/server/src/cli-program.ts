@@ -1,5 +1,6 @@
 import type { TaskCliInput } from './tasks/cli.js';
 import type { MemoryManagementCliInput } from './memory/management-cli.js';
+import type { TeamMemoryCliInput, TeamMemoryOperationName } from './team-memory/cli.js';
 import { registerBusinessToolCli } from './plugins/tool-cli.js';
 import { registerCredentialGrantCli } from './plugins/credential-cli.js';
 import { registerPluginResultCli } from './plugins/result-cli.js';
@@ -282,6 +283,7 @@ export interface CliHandlers extends SessionRelayCliHandlers {
   groupTeamSearch?(query: string): void | Promise<void>;
   historyList?(options: AgentGroupCliOptions): void | Promise<void>;
   historyShow?(taskId: string, options?: HistoryShowCliOptions): void | Promise<void>;
+  teamMemory?(operation: TeamMemoryOperationName, number: string | undefined, input: TeamMemoryCliInput): void | Promise<void>;
   memoryManagement?(operation: string, id: string | undefined, input: MemoryManagementCliInput): void | Promise<void>;
   memoryList?(options?: { topic?: string }): void | Promise<void>;
   memoryShow?(topic: string): void | Promise<void>;
@@ -618,6 +620,32 @@ Examples:
       .action((operation, id, options, command) => handlers.memoryManagement?.(operation, id, { ...options, ...localRuntimeOptionsFrom(options, command) }));
   });
 
+  const teamMemory = program.command('team-memory').description('Installation admin: review what the bot collected from group chats').addHelpText('after', `
+Turn it on once per bot with \`settings bot set <app-id> teamMemoryEnabled=true\`: every internal group the bot is in,
+including new ones, is covered. \`settings group set <chat-id> teamMemory=off|on|inherit\` makes an exception.
+Messages are organized once a day at midnight (server time zone); \`organize\` does it now.
+Every command prints one JSON line.`);
+  const teamMemoryCommand = (name: TeamMemoryOperationName, description: string, configure: (command: Command) => Command = command => command) => {
+    const numbered = !['list', 'status', 'organize', 'backfill'].includes(name);
+    const command = configure(teamMemory.command(name).description(description)).requiredOption('--app <app-id>', 'Bot App ID')
+      .option('--url <url>', 'Exact local runtime URL (requires --database)').option('--database <path>', 'Exact runtime database identity');
+    if (numbered) command.argument('<number>', 'Item number, e.g. 12').action((number, options, self) => handlers.teamMemory?.(name, number, { ...options, ...localRuntimeOptionsFrom(options, self) }));
+    else command.action((options, self) => handlers.teamMemory?.(name, undefined, { ...options, ...localRuntimeOptionsFrom(options, self) }));
+  };
+  const change = (command: Command) => command.option('--expected-revision <n>', 'Refuse when the item changed since it was read').option('--note <text>', 'Reason, kept with the item');
+  teamMemoryCommand('list', 'List items, newest first', command => command.option('--status <list>', 'Comma separated: active, pending, disputed, ended, removed').addOption(new Option('--kind <kind>', 'Only this kind').choices(['fact', 'change', 'rule']))
+    .option('--query <text>', 'Text in the item, or #number').option('--limit <n>', 'Up to 200, default 50').option('--offset <n>', 'Skip this many'));
+  teamMemoryCommand('show', 'Show one item with its sources');
+  teamMemoryCommand('confirm', 'Put a team rule into effect, keep this side of a conflict, or restore a closed item', change);
+  teamMemoryCommand('reject', 'Do not use this item', change);
+  teamMemoryCommand('drop', 'Reject every side of a conflict', change);
+  teamMemoryCommand('end', 'Mark a temporary change or an outdated item as over', change);
+  teamMemoryCommand('delete', 'Delete an item and erase its text and quotes', change);
+  teamMemoryCommand('status', 'Show the organizing Agent, waiting messages, recent failures and plugin sources');
+  teamMemoryCommand('organize', 'Organize the waiting messages now instead of at midnight; runs in the background, follow it with status');
+  teamMemoryCommand('backfill', 'Queue recent group messages the bot already received; repeated runs do not queue a message twice', command => command.requiredOption('--days <n>', 'How many days back (1-90)')
+    .option('--chat <chat-id>', 'Only this group').option('--dry-run', 'Only count, queue nothing'));
+
   // 通用回传通道：任何来源的会话内 CLI 都能使用，不限飞书。
   // 与 `dutydeck group send` 分层并存——group 面向飞书群里的其他人/机器人，
   // session 面向「发起本会话的用户」，落点是会话事件流（Web 时间线 / 卡片）。
@@ -867,7 +895,12 @@ messages and follow-ups; deny (the default) shares nothing, and external groups 
 inherit follows the name rule. ruleChoices takes
 {"<item>":"own|rule|auto"}: own ignores the name rule, rule ignores the group's own value, auto uses the
 group's value when it has one. Items: participation, instructions, maxProactivePerHour, maxDecisionsPerHour,
-colleagueInput, shareConclusions, scenario:<pack id>. colleagueInput overrides the bot's colleagueInput for this group: direct
+colleagueInput, shareConclusions, teamMemory, scenario:<pack id>. teamMemory makes an exception
+for this group: the bot's teamMemoryEnabled already covers every internal group it is in, including new ones.
+on collects what members say into team memory, and other groups of the same bot where it is in effect can
+quote it with speaker and date; off neither collects nor reads and hides what came from this group; inherit
+follows the name rule, then the bot. See \`team-memory --help\`.
+colleagueInput overrides the bot's colleagueInput for this group: direct
 handles messages from other people as before while a task runs, adopt turns them into suggestions that only
 enter the task after its requester adopts them; inherit restores the rule or bot setting.
 alarm=<JSON> (the old flat alarm subscription) still works for one release and is converted to scenarios.alarm.`)

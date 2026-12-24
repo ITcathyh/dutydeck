@@ -70,6 +70,18 @@ describe('机器人页的外部群与群名规则', () => {
     expect(view.draft().groupRules[0]!.maxProactivePerHour).toBeUndefined();
   });
 
+  it('规则可以把团队记忆设成开或关，也能改回不设置', () => {
+    const view = mount(bot({ groupRules: [duty] }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const select = screen.getByLabelText<HTMLSelectElement>('团队记忆');
+    expect([...select.options].map(option => option.textContent)).toEqual(['不设置', '开', '关']);
+    fireEvent.change(select, { target: { value: 'off' } });
+    expect(view.draft().groupRules[0]!.teamMemory).toBe('off');
+    expect(hasDraftChanges(bot({ groupRules: [duty] }), view.draft())).toBe(true);
+    fireEvent.change(select, { target: { value: '' } });
+    expect(view.draft().groupRules[0]!.teamMemory).toBeUndefined();
+  });
+
   it('规则可以给出共享哪些内容，三档都能选，也能改回不设置', async () => {
     const view = mount(bot({ groupRules: [duty] }));
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));

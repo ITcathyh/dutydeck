@@ -189,6 +189,13 @@ function RuleEditor({ appId, rule, scenarios, members, onChange }: {
           <option value="messages">共享结论和近期消息</option>
         </Select>
       </Field>
+      <Field label="团队记忆" hint="开启后，这些群里成员说的内容会被整理，并能在同一机器人其他生效的群里被引用。不设置时跟随机器人设置；单个群可以在群聊页另设。外部群不会收集。">
+        <Select value={rule.teamMemory ?? ''} onChange={event => onChange({ teamMemory: (event.target.value || undefined) as LarkGroupRule['teamMemory'] })}>
+          <option value="">不设置</option>
+          <option value="on">开</option>
+          <option value="off">关</option>
+        </Select>
+      </Field>
       {(scenarios.length > 0 || missing.length > 0) && <fieldset className="space-y-3 border-t border-subtle pt-3">
         <legend className="sr-only">场景包</legend>
         <p className="text-caption text-subtle">场景包会自动起任务，以负责人的名义执行。保存后机器人私聊负责人，对方点了确认才生效；匹配、场景或参数改动后要重新确认。</p>
