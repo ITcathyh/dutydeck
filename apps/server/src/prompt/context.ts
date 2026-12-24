@@ -20,8 +20,8 @@ export function sessionFixedKind(part: Pick<PromptPart, 'sourceId'>): string | u
   if (!part.sourceId) return undefined;
   return sessionFixedSources[part.sourceId] ?? /^lark:[^:]*:[^:]*:fixed:([a-z_]+)$/.exec(part.sourceId)?.[1];
 }
-/** 他人写的资料：群消息、引用、记忆、执行结果、场景原文。其余来源是宿主、管理者或 Skill 的说明。 */
-const isDataPart = (part: PromptPart) => part.kind === 'reference' || part.kind === 'memory' || /^(?:reference|untrusted|memory|automation):/.test(part.trustScope);
+/** 他人写的资料：群消息、引用、记忆、执行结果、场景原文、插件提供的内容。其余来源是宿主、管理者或 Skill 的说明。 */
+const isDataPart = (part: PromptPart) => part.kind === 'reference' || part.kind === 'memory' || part.trustScope === 'plugin_hook' || /^(?:reference|untrusted|memory|automation|plugin):/.test(part.trustScope);
 /** 本轮要做的事：用户原话，或主控派来的步骤说明。 */
 const isRequestPart = (part: PromptPart) => part.kind === 'user_request' || part.trustScope === 'host:work_handoff';
 /** 每段就是一个提示来源渲染出的原文（含它的分隔符），拼起来等于整条提示；请求前后的分隔文字单独成段，不算用户原话。 */

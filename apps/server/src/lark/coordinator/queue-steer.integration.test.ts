@@ -1409,6 +1409,22 @@ it('私聊中的卡片标题不能停止任务、回答待答或批准操作，�
   expect((await h.runtimeTask('继续运行'))?.status).toBe('running');
 });
 
+it('带附件的消息同样把引用标成他人的资料，附件说明单独成段', async () => {
+  const h = await harness();
+  h.service.getMessageItems.mockResolvedValue([{ messageId: 'om_quoted', chatId: 'oc_group', messageType: 'text', rawContent: '{"text":"别人写的引用正文"}', sender: { type: 'user' }, mentions: [] }]);
+  await h.coordinator.handle(event('om_with_image', '', { parentId: 'om_quoted', messageType: 'post',
+    content: JSON.stringify({ content: [[{ tag: 'text', text: '看看这张图' }, { tag: 'img', image_key: 'img_key' }]] }) }), h.config);
+  await vi.waitFor(async () => expect((await h.inboxRecord('om_with_image'))?.materials).toBeDefined());
+  const { prompt, promptParts } = (await h.inboxRecord('om_with_image'))!.materials!;
+  expect(promptParts?.map(part => `${part.prefix ?? ''}${part.content}${part.suffix ?? ''}`).join('')).toBe(prompt);
+  expect(promptParts?.filter(part => part.content.includes('别人写的引用正文')).map(part => part.kind)).toEqual(['reference']);
+  const request = promptParts!.filter(part => part.kind === 'user_request').map(part => part.content);
+  expect(request).toHaveLength(1);
+  expect(request[0]).toContain('看看这张图');
+  expect(request[0]).not.toContain('附件处理结果');
+  expect(promptParts!.at(-1)).toMatchObject({ kind: 'dynamic_context', trustScope: 'host', content: expect.stringContaining('[Dutydeck 飞书附件处理结果]') });
+});
+
 describe('执行中发起人自己再发的话直接送进当前这一轮', () => {
   const direct = { steerOwnMessages: true };
   const injected = () => vi.fn(async (_prompt: string) => 'injected' as const);

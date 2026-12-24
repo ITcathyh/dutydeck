@@ -26,11 +26,18 @@ export type LaunchSystemPrompt = ReadonlyArray<{ kind: string; digest: string; c
 
 /** 已写好、等 CLI 提交对应正文时取走的附带材料。 */
 export interface StagedPromptContext {
-  /** 每一段都还在；最后一次 Enter 前核对。 */
+  /** 磁盘上恰好是本次的各段，不多不少；最后一次 Enter 前核对。 */
   intact(): boolean;
-  /** 删掉还没取走的部分。 */
+  /** 最后一次 Enter 前记下「这一轮带着这些材料提交了」，重启后据此核对有没有送到。 */
+  submitted(turnId: string): void;
+  /** 删掉还没取走的部分。只在材料已经送到、或能确定消息没有提交时调用。 */
   release(): void;
+  /** 说不准有没有提交：文件留到过期，Claude 仍能取到；同一条正文再发时由新材料整个换掉。 */
+  abandon(): void;
 }
+
+/** 已按下最后一次 Enter、还没确认送到的材料，只有摘要。 */
+export interface SubmittedPromptContext { turnId: string; key: string; parts: readonly string[] }
 
 export interface TerminalLaunchSettings {
   args(userArgs: string[], generated: string[], cwd: string, env: Record<string, string>): string[];
@@ -43,6 +50,11 @@ export interface TerminalLaunchSettings {
   promptContextCommands(): { ready: string; submit: string[] };
   promptContextState(): 'unwired' | 'wired' | 'ready';
   stagePromptContext(prompt: string, parts: readonly string[], ttlMs?: number): StagedPromptContext | undefined;
+  submittedPromptContext(): SubmittedPromptContext | undefined;
+  /** 这一轮不会再接回；没取走的材料还留着。 */
+  forgetSubmittedPromptContext(): void;
+  /** 删掉全部材料和提交记录。只在 Claude 已经处理完带材料的消息、或终端已经不在时调用。 */
+  discardPromptContext(): void;
   cleanup(): void;
 }
 

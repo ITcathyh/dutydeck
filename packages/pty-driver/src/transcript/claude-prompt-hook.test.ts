@@ -1,6 +1,10 @@
-import { expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import { promptContextKey } from '@dutydeck/cli-adapters/claude-terminal';
+import { promptContextHeading } from '../prompt-context.js';
 import { ClaudePromptHooks } from './claude-prompt-hook.js';
 
+const digest = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const user = (text: string) => ({ type: 'user', message: { role: 'user', content: text }, uuid: 'u1' });
 const attachment = (...content: string[]) => ({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'UserPromptSubmit', hookName: 'UserPromptSubmit', content } });
 const assistant = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } };
@@ -18,7 +22,9 @@ function watch(context: string[], prompt = '查一下') {
 it('confirms delivery only after the prompt and every exact part were recorded', async () => {
   const { see } = watch(['一', '二']);
   expect(await see(attachment('二'), user('查一下 '))).toBeUndefined();
-  expect(await see(attachment('一'))).toEqual({ state: 'delivered' });
+  // Parts of another message could still follow within the same few milliseconds.
+  expect(await see(attachment('一'))).toBeUndefined();
+  expect(await see({ type: 'api-request', querySource: 'repl_main_thread' })).toEqual({ state: 'delivered' });
 });
 
 it('reports missing when Claude answers without a part, or got only a preview of it', async () => {
@@ -26,6 +32,36 @@ it('reports missing when Claude answers without a part, or got only a preview of
   expect(await see(user('查一下'), attachment('Output too large. Preview: 完整'))).toBeUndefined();
   expect(await see({ type: 'api-request', querySource: 'generate_session_title' })).toBeUndefined();
   expect(await see(assistant)).toEqual({ state: 'missing' });
+});
+
+it('does not call it delivered when material of another message came along, before or after its own', async () => {
+  const own = `${promptContextHeading}aaa，第 1/1 部分。\n一`, stale = `${promptContextHeading}bbb，第 2/2 部分。\n旧`;
+  expect(await watch([own]).see(attachment(stale), user('查一下'), attachment(own), assistant)).toEqual({ state: 'mixed' });
+  const late = watch([own]);
+  expect(await late.see(user('查一下'), attachment(own))).toBeUndefined();
+  expect(await late.see(attachment(stale))).toEqual({ state: 'mixed' });
+});
+
+it('leaves context added by the user\'s own hooks alone', async () => {
+  const own = `${promptContextHeading}aaa，第 1/1 部分。\n一`;
+  expect(await watch([own]).see(user('查一下'), attachment('今天是周四'), attachment(own), assistant)).toEqual({ state: 'delivered' });
+});
+
+it('confirms delivery shortly after the last part when Claude records nothing else', async () => {
+  vi.useFakeTimers();
+  try {
+    const { see } = watch(['一']);
+    expect(await see(user('查一下'), attachment('一'))).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await see()).toEqual({ state: 'delivered' });
+  } finally { vi.useRealTimers(); }
+});
+
+it('recognises a submission recorded by an earlier service from its digests', async () => {
+  const hooks = new ClaudePromptHooks();
+  const outcome = hooks.wait({ turnId: 't', key: promptContextKey('查一下'), parts: [digest('一')] }, new AbortController().signal);
+  for (const entry of [user('别的'), assistant, user('查一下 '), attachment('一'), assistant]) hooks.observe(entry, false);
+  expect(await outcome).toEqual({ state: 'delivered' });
 });
 
 it('reports a prompt stopped by a hook', async () => {

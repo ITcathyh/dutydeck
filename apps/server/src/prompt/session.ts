@@ -25,9 +25,12 @@ interface SessionPromptSources {
 function pluginTools(session: Session, sources: SessionPromptSources, active?: ActiveTaskContext): PromptContributor {
   return { stage: 'capability', order: 20, sessions: 'host-enabled', contribute: () => {
     const resultTools = sources.plugins?.resultTools.list({ botAppId: session.sourceId?.split(':')[0], cwd: session.cwd }) ?? [];
-    const resultPrompt = session.source === 'lark' && active?.actorId && active.attemptId && !sources.isAutomatedTask(active.taskId) && resultTools.length ? `受控插件结果工具：只返回回执，正文仅原请求者登录下载。调用 dutydeck plugin-tool call <工具> --json '<参数>' --call-id <稳定调用ID> --turn ${sources.tokens.finalTurnToken(session.id, active.taskId, active.attemptId)}；重试保持 call-id。可用工具：${resultTools.map(t => `${t.id}：${t.description}`).join('；')}\n\n` : '';
+    const resultPrompt = session.source === 'lark' && active?.actorId && active.attemptId && !sources.isAutomatedTask(active.taskId) && resultTools.length ? `受控插件结果工具：只返回回执，正文仅原请求者登录下载。调用 dutydeck plugin-tool call <工具> --json '<参数>' --call-id <稳定调用ID> --turn ${sources.tokens.finalTurnToken(session.id, active.taskId, active.attemptId)}；重试保持 call-id。可用工具：` : '';
     const business = sources.plugins?.businessTools.list({ botAppId: session.sourceId?.split(':')[0], cwd: session.workspaceSourceCwd ?? session.cwd }).length && active?.attemptId && !sources.isAutomatedTask(active.taskId);
-    const parts: PromptPart[] = resultPrompt ? [{ kind: 'dynamic_context', trustScope: 'host:current_authority', content: resultPrompt }] : [];
+    const parts: PromptPart[] = resultPrompt ? [
+      { kind: 'dynamic_context', trustScope: 'host:current_authority', content: resultPrompt },
+      { kind: 'dynamic_context', trustScope: 'plugin:description', suffix: '\n\n', content: resultTools.map(t => `${t.id}：${t.description}`).join('；') }
+    ] : [];
     // One command per line: the full command prefix is long, and a single
     // paragraph repeating it is wider than the terminal can show unwrapped.
     // Only the first line carries this turn's credential; the guide after it stays fixed for the session.
@@ -43,10 +46,15 @@ function pluginTools(session: Session, sources: SessionPromptSources, active?: A
       ].join('\n') });
     const [botAppId, chatId] = session.source === 'lark' ? session.sourceId?.split(':') ?? [] : [];
     const systems = botAppId && active?.attemptId ? sources.plugins?.availableCredentialProviders?.({ botAppId, chatId, cwd: session.workspaceSourceCwd ?? session.cwd }) ?? [] : [];
-    if (systems.length) parts.push({ kind: 'dynamic_context', sourceId: 'dutydeck:credentials', trustScope: 'host:current_authority', suffix: '\n\n', content: [
-      '外部系统身份：访问下列系统时用 dutydeck agent credential run <外部系统> [--write] -- <命令>，由宿主按本轮请求人决定身份；不要使用本机已有的登录，会改动数据时必须加 --write。先看 credential --help。',
-      ...systems.map(({ id, declaration, hosted }) => `- ${id}：${declaration.displayName}。${declaration.description}${hosted ? `这个系统由宿主执行，写成 credential run ${id} --hosted -- <命令>。` : ''}`)
-    ].join('\n') });
+    if (systems.length) parts.push({ kind: 'dynamic_context', sourceId: 'dutydeck:credentials', trustScope: 'host:current_authority', content:
+      '外部系统身份：访问下列系统时用 dutydeck agent credential run <外部系统> [--write] -- <命令>，由宿主按本轮请求人决定身份；不要使用本机已有的登录，会改动数据时必须加 --write。先看 credential --help。'
+    }, ...systems.flatMap(({ id, declaration, hosted }, index): PromptPart[] => {
+      const end = index === systems.length - 1 ? '\n\n' : '';
+      return [
+        { kind: 'dynamic_context', trustScope: 'plugin:description', prefix: '\n', content: `- ${id}：${declaration.displayName}。${declaration.description}`, suffix: hosted ? '' : end },
+        ...(hosted ? [{ kind: 'dynamic_context' as const, trustScope: 'host:current_authority', content: `这个系统由宿主执行，写成 credential run ${id} --hosted -- <命令>。`, suffix: end }] : [])
+      ];
+    }));
     return parts;
   } };
 }

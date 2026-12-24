@@ -4,6 +4,7 @@ import type { StoredLarkConfig } from '../bots/config.js';
 import type { LarkMessageEvent } from '../lark/listener/listener.js';
 import { composeLarkDispatchPrompt } from '../lark/context/prompt-contributors.js';
 import { larkToolPromptParts } from '../lark/agent-tools/prompt-contributors.js';
+import { directScenarioPrompt } from '../lark/scenarios/direct.js';
 import { sessionFixedKind } from './context.js';
 import { createSessionPrompt, createSessionSystemPrompt } from './session.js';
 
@@ -97,6 +98,35 @@ describe('session-fixed prompt segments', () => {
     const data = result.segments!.filter(segment => segment.role === 'data').map(segment => segment.text);
     expect(data).toEqual(expect.arrayContaining(['\n\n群里的话', '引用正文']));
     expect(data).not.toContain('机器人身份');
+  });
+
+  it('marks every source written by others as data, and nothing written by the host', async () => {
+    const others = (name: string) => `他人内容<${name}>`;
+    const scenarioAdoption = { mode: 'direct', instruction: '按场景处理', packId: 'alerts', sourceAppId: 'cli_alert' } as never;
+    const materialPrompt = directScenarioPrompt(scenarioAdoption, others('场景原文'));
+    const reference: PromptPart = { kind: 'reference', trustScope: 'reference:lark:oc_group', content: others('引用'), prefix: '【引用消息】\n' };
+    const lark = await composeLarkDispatchPrompt({ session, config, event, groupInstructions: '只在工作时间回复。', silentProgress: true, highRiskPattern: 'rm\\s+-rf', plan: true,
+      groupContext: { text: others('群消息'), promptParts: [{ kind: 'reference', trustScope: 'reference:lark:oc_group', content: others('群消息') }] },
+      memoryBlock: others('会话记忆'),
+      scenarioRecall: { packId: 'alerts', prompt: '上一轮结论如下', conclusion: others('上一轮结论'), line: '' },
+      scenarioExecution: { packId: 'alerts', version: '1', instruction: '核对告警', observations: [{ eventId: 'evt_1', text: others('场景材料') }] } as never,
+      materialPrompt: `${materialPrompt}\n\n参考材料\n【引用消息】\n${others('引用')}`,
+      materialParts: [{ kind: 'user_request', trustScope: 'user_request', content: materialPrompt, suffix: '\n\n参考材料\n' }, reference], scenarioAdoption });
+    const all = { ...sources,
+      plugins: {
+        resultTools: { list: () => [{ id: 'report', description: others('插件结果工具') }, { id: 'export', description: others('插件导出工具') }] }, businessTools: { list: () => [{ id: 'search' }] },
+        availableCredentialProviders: () => [{ id: 'crm', declaration: { displayName: others('插件系统名'), description: others('插件系统说明') }, hosted: true }]
+      } as never,
+      projectMemory: { prompt: async () => others('项目记忆') }, scheduleResult: async () => others('自动化结果'), roleBoundary: async () => '权限档案说明' };
+    const result = await createSessionPrompt(all)(session, lark.agentPrompt, { agentPrompt: lark.agentPrompt, promptParts: lark.promptParts }, active);
+    if (typeof result === 'string') throw new Error('expected an assembled prompt');
+    expect(result.segments!.map(segment => segment.text).join('')).toBe(result.prompt);
+    const written = (text: string) => [...text.matchAll(/他人内容<(.+?)>/g)].map(match => match[1]);
+    const data = result.segments!.filter(segment => segment.role === 'data');
+    expect(data.flatMap(segment => written(segment.text)).sort()).toEqual(['群消息', '会话记忆', '上一轮结论', '场景材料', '场景原文', '引用', '插件结果工具', '插件导出工具', '插件系统名', '插件系统说明', '项目记忆', '自动化结果'].sort());
+    const rest = result.segments!.filter(segment => segment.role !== 'data').map(segment => segment.text).join('');
+    expect(written(rest)).toEqual([]);
+    for (const host of ['权限档案说明', '[Dutydeck 安全策略', '只在工作时间回复。', '先读手册再回答。', '上一轮结论如下', '核对告警', '按场景处理', '外部系统身份：', '受控插件结果工具：', '--hosted']) expect(rest).toContain(host);
   });
 
   it('treats a handed-over work step as the request', async () => {

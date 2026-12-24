@@ -48,5 +48,5 @@ export { createGeniusAdapter } from './adapters/genius.js';
 export { createCodexAppAdapter } from './adapters/codex-app.js';
 export { createCodemAdapter } from './adapters/codem.js';
 export type * from './native-profile.js';
-export type { CliProfile, CliExtensions, TerminalLaunchSettings, LaunchSystemPrompt, StagedPromptContext, NativeSessionResolver, PtyAgentContribution } from './profile.js';
+export type { CliProfile, CliExtensions, TerminalLaunchSettings, LaunchSystemPrompt, StagedPromptContext, SubmittedPromptContext, NativeSessionResolver, PtyAgentContribution } from './profile.js';
 export { getCliProfile, nativeProfiles, PTY_AGENT_CONTRIBUTIONS } from './factory.js';
