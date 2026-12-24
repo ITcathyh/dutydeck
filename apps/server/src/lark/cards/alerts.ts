@@ -58,6 +58,11 @@ const larkGroupErrorReasons = new Map([
   ['claude_api_server_error', modelUnavailable]
 ]);
 
+// 模型写出的坏工具名留在对话历史里，模型服务会拒绝之后带着这段历史的每次请求：下一轮（含重试）由 resolveLarkSession 换新会话。
+const brokenToolHistory = /^API Error: 400 The tool call history in this request could not be encoded/;
+export const isLarkToolHistoryBroken = (events: AgentEvent[]) => events.some(event => event.type === 'error'
+  && brokenToolHistory.test(String((event.data as { message?: unknown } | undefined)?.message ?? '').trim()));
+
 /** 按原文认出的失败。原文写给开发机前的人看（打开终端、处理草稿），群聊和私聊都换成手机上能照做的说法。 */
 const larkKnownFailures: ReadonlyArray<[RegExp, string]> = [
   [/^Claude 启动停在“.*”确认框/u, 'Agent 启动时停在一个需要人工确认的页面，这条消息没有执行。请联系管理员处理后再重试。'],
@@ -69,6 +74,7 @@ const larkKnownFailures: ReadonlyArray<[RegExp, string]> = [
   [/(?:没有|尚?未)写入/u, larkNotDelivered],
   [/refusing to (?:resume an older context|reuse its id for a fresh launch)$/, '找不到原来的对话，这条消息没有执行。发送 /new 开一个新对话，再发一次；之前聊过的内容不会带过去。'],
   [/^Claude 未产生模型回复/u, larkGroupErrorReasons.get('provider_no_model_reply')!],
+  [brokenToolHistory, '模型写坏了一次工具调用，原来的对话接不下去了。这次没有做完，可能已经做了一部分。可以重试，会自动开一个新对话；之前聊过的内容不会带过去。'],
   [/^取消排队任务失败/u, '没能取消这条排队的消息，它可能已经开始执行。发送 /status 可以查看现在的状态。'],
   [/^中断任务失败/u, '没能停下这次任务，它可能还在执行。请稍后再点一次「中断」；还是不行，请联系管理员。'],
   [/^The operation was aborted due to timeout$/, `等待超时，这次没有做完，可能已经做了一部分。${askOrRetry}`]

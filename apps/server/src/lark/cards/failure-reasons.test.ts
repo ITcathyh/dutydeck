@@ -21,7 +21,8 @@ describe('失败原因', () => {
     ['正在压缩', { message: '上下文压缩还没结束，或无法确认终端已恢复，本条消息没有写入。请稍后重发；一直这样请发 /new 开新会话。' }, 'Agent 还在整理前面的对话，这条消息没有执行。请稍后重试；一直这样，发送 /new 开一个新对话再发。'],
     ['安全检查没接好', { message: '当前终端没有完整的凭据守卫接线。请重开会话后再发，本轮消息尚未写入。' }, '这个对话的安全检查没有准备好，这条消息没有执行。发送 /new 开一个新对话，再发一次。'],
     ['取消没成功', { message: '取消排队任务失败：TASK_NOT_QUEUED' }, '没能取消这条排队的消息，它可能已经开始执行。发送 /status 可以查看现在的状态。'],
-    ['中断没成功', { message: '中断任务失败：DRIVER_STOP_UNVERIFIED' }, '没能停下这次任务，它可能还在执行。请稍后再点一次「中断」；还是不行，请联系管理员。']
+    ['中断没成功', { message: '中断任务失败：DRIVER_STOP_UNVERIFIED' }, '没能停下这次任务，它可能还在执行。请稍后再点一次「中断」；还是不行，请联系管理员。'],
+    ['工具调用写坏了', { message: 'API Error: 400 The tool call history in this request could not be encoded for this model. Check the function names and JSON arguments of earlier assistant tool calls.', code: 'CLI_PROGRAM_STATUS_ERROR' }, '模型写坏了一次工具调用，原来的对话接不下去了。这次没有做完，可能已经做了一部分。可以重试，会自动开一个新对话；之前聊过的内容不会带过去。']
   ])('%s：群聊和私聊都说清有没有执行、下一步做什么', (_name, data, expected) => {
     expect(shown(data, 'group')).toBe(expected);
     expect(shown(data, 'p2p')).toBe(expected);
@@ -60,7 +61,8 @@ describe('重试按钮', () => {
     [{ message: 'Claude 未产生模型回复，请重试此任务。', code: 'provider_no_model_reply' }, false],
     [{ message: 'The current Claude session has no verified resumable conversation; refusing to resume an older context' }, true],
     [{ message: '这条消息太长，终端输入框放不下，没有写入。请拆成几条，或把内容作为文件发送。' }, true],
-    [{ message: '回答超过长度上限，没有写完。', code: 'claude_api_max_output_tokens' }, true]
+    [{ message: '回答超过长度上限，没有写完。', code: 'claude_api_max_output_tokens' }, true],
+    [{ message: 'API Error: 400 The tool call history in this request could not be encoded for this model. Check the function names and JSON arguments of earlier assistant tool calls.', code: 'CLI_PROGRAM_STATUS_ERROR' }, false]
   ])('文案说可以重试就给按钮，说要换对话或改消息就不给 %j', (data, futile) => {
     expect(isLarkRetryFutile(failure(data))).toBe(futile);
     expect(larkGroupErrorReason(data).includes('重试')).toBe(!futile);

@@ -22,6 +22,8 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 const ASK = '请先问我';
+const BREAK = '写坏工具调用';
+const brokenHistory = 'API Error: 400 The tool call history in this request could not be encoded for this model. Check the function names and JSON arguments of earlier assistant tool calls.';
 
 /** 顶层消息：没有 thread_id / root_id，普通群按发送人分作用域。 */
 const top = (id: string, text: string, patch: Partial<LarkMessageEvent> = {}): LarkMessageEvent => ({
@@ -39,6 +41,8 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; parti
   let broker!: RelayAskBroker;
   const exits = new Map<string, (code: number | null) => void>();
   const send = vi.fn((_sessionId: string, _prompt: string) => {});
+  // 第一个写坏工具调用的会话：坏记录留在历史里，之后在这个会话里的每次请求都会被模型服务拒绝。
+  let brokenSession: string | undefined;
   const runtime = new DutydeckRuntime(repos, {
     providers: defaultDriverProviders(),
     probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
@@ -48,6 +52,12 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; parti
         start: async () => {}, resume: async () => {}, stop: async () => {}, isStopped: async () => true, interrupt: async () => {},
         send: async prompt => {
           send(sessionId!, prompt);
+          if (prompt.includes(BREAK)) brokenSession ??= sessionId;
+          if (sessionId === brokenSession) {
+            emit({ type: 'error', data: { message: brokenHistory, code: 'CLI_PROGRAM_STATUS_ERROR' } });
+            emit({ type: 'completed', data: { outcome: 'failed' } });
+            return;
+          }
           if (prompt.includes(ASK)) {
             const result = await broker.register({ sessionId: sessionId!, question: '选择哪一种实现？' });
             if (result.status === 'answered') emit({ type: 'text', data: { text: `已收到：${result.answer}` } });
@@ -273,6 +283,36 @@ describe('意外新建会话的首卡注记', () => {
     await h.delivered('om_again');
     expect(await h.sessionOf('om_again')).toBe(await h.sessionOf('om_continue'));
     expect(h.firstCard('om_again')).not.toContain('已开新会话');
+  });
+
+  // 重启后旧卡的「重试」按钮一律失效并提示发 /retry，所以按钮只测不重启。
+  it.each([
+    ['点「重试」', false], ['发 /retry', false], ['发 /retry', true], ['直接再发一条', false], ['直接再发一条', true]
+  ] as const)('工具调用记录损坏后%s，换到新会话执行成功（重启：%s）', async (how, restart) => {
+    const h = await harness();
+    await h.coordinator.handle(top('om_task', `${BREAK}：看看今天的报警`), h.config);
+    await h.delivered('om_task');
+    const original = await h.sessionOf('om_task');
+    expect((await h.runtime.getTasks(original)).map(task => task.status)).toEqual(['failed']);
+    const failed = h.service.reply.mock.calls.map(([input]) => input as any).find(input => input.taskId === 'om_task' && input.cardKind === 'result');
+    expect(failed).toMatchObject({ state: 'failed', capabilities: { canRetry: true } });
+
+    const coordinator = restart ? await h.createCoordinator() : h.coordinator;
+    const next = how === '点「重试」' ? 'om_task' : 'om_next';
+    if (how === '点「重试」') {
+      const saved = JSON.parse((await h.repos.channelMappings.get(`lark-card:${h.config.appId}`, 'om_task'))!.extra!);
+      await expect(coordinator.handleAction({ action: 'retry', task_id: 'om_task', turn: '1' }, 'ou_alice', { messageId: saved.final_message_id, chatId: 'oc_group' }))
+        .resolves.toMatchObject({ type: 'success' });
+    } else await coordinator.handle(top('om_next', how === '发 /retry' ? '/retry' : '再看一次'), h.config);
+
+    await vi.waitFor(async () => expect(await h.sessionOf(next)).not.toBe(original));
+    const fresh = await h.sessionOf(next);
+    await vi.waitFor(async () => expect((await h.runtime.getTasks(fresh)).map(task => task.status)).toEqual(['completed']));
+    expect(h.send.mock.calls.map(([id]) => id)).toEqual([original, fresh]);
+    expect(h.send.mock.lastCall![1]).toContain(how === '直接再发一条' ? '再看一次' : '看看今天的报警');
+    expect((await h.runtime.getSession(original))?.state).toBe('stopped');
+    expect(h.service.reply.mock.calls.map(([input]) => input as any).some(input => input.cardKind === 'process'
+      && input.markdown?.includes('已开新会话（原对话的工具调用记录损坏，之前聊过的内容没有带过来）。'))).toBe(true);
   });
 
   it('管理员改了机器人配置后新建会话，首卡写明原因', async () => {

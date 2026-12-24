@@ -37,7 +37,7 @@ import { replayedRecoveryNote } from './recovery-notes.js';
 import { protocolModeNote } from '../cards/protocol-hints.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import { larkTurnIdentityError, markLarkFirstCardUndelivered, type LarkInboxRecord } from '../inbox/task-inbox.js';
-import { larkSourceId, materializeLarkResources, takeLarkNewSessionNote } from '../session/resolver.js';
+import { larkSessionHistoryBroken, larkSourceId, materializeLarkResources, takeLarkNewSessionNote } from '../session/resolver.js';
 import { larkVoiceNote, larkVoiceResource, transcribeLarkVoice } from './voice.js';
 import { larkForkReviewExpired } from '../session/fork.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -268,7 +268,9 @@ export class LarkCoordinatorDispatch {
     // 先递增 turn，再清理关联，防止旧轮在途请求覆盖新轮消息归属。
     if (currentTurn > 1 && !restoring) {
       if (!launcherRecovery) task.launcherRecoveryNote = undefined;
-      if (task.inbox && !task.quotaSwitch) await this.parts.core.inbox.update(task.inbox, { state: launcherRecovery && !task.fallbackAttempted ? 'failed' : 'received', turn: currentTurn, cardId: launcherRecovery ? task.cardMessageId : undefined, taskId: undefined, materials: undefined, ...(launcherRecovery ? { sessionId: undefined } : {}) });
+      // 重试默认留在原会话；原会话的历史已损坏时解除绑定，由 sessionFor 换新会话。
+      const rebind = launcherRecovery || Boolean(task.inbox?.sessionId && await larkSessionHistoryBroken(this.state.runtime, task.inbox.sessionId));
+      if (task.inbox && !task.quotaSwitch) await this.parts.core.inbox.update(task.inbox, { state: launcherRecovery && !task.fallbackAttempted ? 'failed' : 'received', turn: currentTurn, cardId: launcherRecovery ? task.cardMessageId : undefined, taskId: undefined, materials: undefined, ...(rebind ? { sessionId: undefined } : {}) });
       if (!launcherRecovery) task.cardMessageId = undefined;
       task.finalMessageId = undefined;
       task.finalAttachmentMessageId = undefined;

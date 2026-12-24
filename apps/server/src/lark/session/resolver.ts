@@ -17,6 +17,8 @@ import { ResourceRangeError } from '../api/resource-range-download.js';
 import { detectImageFormat, gifSequenceHint } from '../api/image-format.js';
 import { LarkServiceError, type LarkCardService } from '../api/client.js';
 import type { LarkChatMode } from '../inbox/chat-mode.js';
+import { isLarkToolHistoryBroken } from '../cards/alerts.js';
+import { loadLarkTaskEvents } from '../cards/task-events.js';
 import type { LarkGroup } from '../coordinator/coordinator.js';
 import { parseCardFields } from '../coordinator/persisted-card-task.js';
 import type { ListenerLog, LarkMessageEvent, LarkRuntime } from '../listener/listener.js';
@@ -434,6 +436,12 @@ export function selectLarkAgent(config: StoredLarkConfig, random = Math.random):
   return rows[rows.length - 1]!.agentId;
 }
 
+/** 最近一轮因写坏的工具调用被模型服务拒绝：带着这段历史，这个会话之后的每次请求都会同样失败。 */
+export async function larkSessionHistoryBroken(runtime: Pick<LarkRuntime, 'getTasks' | 'getRecentEvents'>, sessionId: string): Promise<boolean> {
+  const last = (await runtime.getTasks?.(sessionId))?.at(-1);
+  return last?.status === 'failed' && isLarkToolHistoryBroken(await loadLarkTaskEvents(runtime, sessionId, last.id, 500));
+}
+
 export async function resolveLarkSession(
   runtime: LarkRuntime,
   log: ListenerLog,
@@ -496,8 +504,11 @@ export async function resolveLarkSession(
   let replacedSessionId: string | undefined;
   if (group.sessionId && !group.retiredSessionIds?.has(group.sessionId)) {
     const existing = await runtime.getSession(group.sessionId);
-    const reusable = existing && !['failed', 'stopped'].includes(existing.state);
-    if (existing && !reusable) { replacedReason = endedSessionReason(existing); replacedSessionId = existing.id; }
+    const alive = existing && !['failed', 'stopped'].includes(existing.state);
+    const broken = alive && await larkSessionHistoryBroken(runtime, existing.id);
+    const reusable = alive && !broken;
+    if (existing && !reusable) { replacedReason = broken ? brokenHistoryReason : endedSessionReason(existing); replacedSessionId = existing.id; }
+    if (broken) await stopForConfiguration(existing);
     if (reusable && (config.managedGroup || group.sessionConfigKey === configKey)) {
       if (await compatible(existing) && launchCompatible(existing) && (!launchOptions || matchesRequest(existing))) {
         await saveLaunchBinding(existing);
@@ -530,17 +541,18 @@ export async function resolveLarkSession(
       // 此时并发到达的消息会把用户刚要求结束的上下文重新绑回来。
       && !group.retiredSessionIds?.has(item.id));
     if (existing) {
-      if (await compatible(existing) && launchCompatible(existing)) {
+      const broken = await larkSessionHistoryBroken(runtime, existing.id);
+      if (!broken && await compatible(existing) && launchCompatible(existing)) {
         await saveLaunchBinding(existing);
         group.sessionId = existing.id;
         group.sessionConfigKey = configKey;
         log.info({ sessionId: existing.id, appId: config.appId, chatId }, '复用已持久化的飞书 Session');
         return existing;
       }
-      log.info({ sessionId: existing.id, appId: config.appId, chatId }, '持久化飞书 Session 的权限姿态不匹配，停止旧 Session 并创建新运行');
+      log.info({ sessionId: existing.id, appId: config.appId, chatId }, broken ? '持久化飞书 Session 的工具调用记录损坏，停止旧 Session 并创建新运行' : '持久化飞书 Session 的权限姿态不匹配，停止旧 Session 并创建新运行');
       await stopForConfiguration(existing);
       replacedSessionId = existing.id;
-      replacedReason = configChangedReason;
+      replacedReason = broken ? brokenHistoryReason : configChangedReason;
     }
     // 重启后没有内存绑定：看本 scope 最近一条会话为什么没被选中。还活着却没选中，只能是配置对不上了。
     const previous = [...sessions].reverse().find(item => item.source === 'lark' && item.sourceId === sourceId && !item.archivedAt);
@@ -621,6 +633,7 @@ export async function resolveLarkSession(
 }
 
 const configChangedReason = '机器人配置已变更';
+const brokenHistoryReason = '原对话的工具调用记录损坏，之前聊过的内容没有带过来';
 const endedSessionReason = (session: Session) => session.state === 'failed' ? '原会话已异常结束' : '原会话已被停止';
 const newSessionNotes = new WeakMap<Session, string>();
 

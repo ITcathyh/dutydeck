@@ -66,6 +66,42 @@ describe('resolveLarkSession 意外新建会话的首卡注记', () => {
     expect(takeLarkNewSessionNote(fresh)).toBe('已开新会话（机器人配置已变更）。');
   });
 
+  describe('上一轮的工具调用记录损坏', () => {
+    const broken = 'API Error: 400 The tool call history in this request could not be encoded for this model.';
+    const resolveAfter = async (bound: boolean, statuses: string[], message: string) => {
+      const { runtime, fresh } = runtimeWith([session()]);
+      const last = `task_${statuses.length}`;
+      Object.assign(runtime, {
+        getTasks: vi.fn(async () => statuses.map((status, index) => ({ id: `task_${index + 1}`, status }))),
+        getRecentEvents: vi.fn(async () => [
+          { type: 'text', data: { role: 'user', taskId: last } }, { type: 'error', data: { message, code: 'CLI_PROGRAM_STATUS_ERROR' } }
+        ])
+      });
+      const group: LarkGroup = { tail: Promise.resolve(), ...(bound ? { sessionId: 'ses_old', sessionConfigKey: larkSessionConfigKey(config) } : {}) };
+      const resolved = await resolveLarkSession(runtime as any, log, group, config, 'oc_group', 'group', 'user:ou_alice', createTestLarkStorage().cardMappings);
+      return { runtime, fresh, resolved };
+    };
+
+    it.each([['进程内绑定', true], ['重启后', false]] as const)('%s：停掉原会话，换新并写明原因', async (_name, bound) => {
+      const { runtime, fresh, resolved } = await resolveAfter(bound, ['completed', 'failed'], broken);
+      expect(resolved).toBe(fresh);
+      expect(runtime.stop).toHaveBeenCalledWith('ses_old');
+      expect(takeLarkNewSessionNote(fresh)).toBe('已开新会话（原对话的工具调用记录损坏，之前聊过的内容没有带过来）。');
+    });
+
+    it.each([
+      ['别的错误', ['failed'], 'API Error: 503 upstream'],
+      ['之后又成功过', ['failed', 'completed'], broken],
+      ['后面还有任务在排队', ['failed', 'queued'], broken]
+    ] as const)('%s：继续用原会话', async (_name, statuses, message) => {
+      for (const bound of [true, false]) {
+        const { runtime, resolved } = await resolveAfter(bound, [...statuses], message);
+        expect(resolved.id).toBe('ses_old');
+        expect(runtime.stop).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   it.each([
     ['/new 结束的会话', { retiredSessionIds: new Set(['ses_old']) }, undefined],
     ['/new 带首轮参数', {}, { model: 'gpt-5.5' }],
