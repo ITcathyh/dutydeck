@@ -1,3 +1,4 @@
+import './transform-cache.js';
 import { accessSync, constants, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,11 @@ import { inheritedServiceKeys } from '@dutydeck/shared/child-environment';
 const serviceKeys = new Set([...inheritedServiceKeys, 'DUTYDECK_DATABASE_URL', 'DUTYDECK_SUPERVISOR', 'DUTYDECK_SYSTEMD_UNIT']);
 for (const key of Object.keys(process.env)) {
   if (serviceKeys.has(key) || key.startsWith('DUTYDECK_DAEMON_RESTART_') || key.startsWith('GIT_')) delete process.env[key];
+}
+
+// Keep pristine SQLite images across file-level module resets, never across watch edits.
+if (process.env.VITEST_MODE === 'RUN') {
+  (globalThis as { __dutydeckTestImages?: Map<string, Buffer> }).__dutydeckTestImages ??= new Map();
 }
 
 // Native imports and process state outlive the per-file Vitest module registry.

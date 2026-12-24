@@ -54,13 +54,26 @@ it('the template only replaces migrations on an empty database and keeps file da
     process.env[FRESH_SCHEMA_TEMPLATE_ENV] = '1';
     const file = join(directory, 'state.db');
     for (let open = 0; open < 2; open++) {
-      const repos = createRepositories(file, { newDatabaseAuthority: 'ledger_v1' });
+      const repos = createRepositories(file, { newDatabaseAuthority: open ? 'legacy' : 'ledger_v1' });
       try {
+        expect(await repos.config.get('session_name:probe')).toBe(open ? '0' : undefined);
         await repos.config.set('session_name:probe', String(open));
         expect(repos.execution.authority()).toBe('ledger_v1');
         expect(await repos.config.get('session_name:probe')).toBe(String(open));
       } finally { repos.close(); }
     }
+    const other = createRepositories(join(directory, 'other.db'), { newDatabaseAuthority: 'ledger_v1' });
+    try {
+      expect(other.execution.authority()).toBe('ledger_v1');
+      expect(await other.config.get('session_name:probe')).toBeUndefined();
+    } finally { other.close(); }
+    expect(() => createRepositories(join(directory, 'never.db'), { upgrade: 'never' })).toThrow('DATABASE_UPGRADE_REQUIRED');
+    const observed: number[] = [];
+    const observedFile = createRepositories(join(directory, 'observed.db'), { onMigrated: ms => observed.push(ms) });
+    try {
+      expect(observed).toHaveLength(1);
+      expect(observedFile.execution.authority()).toBe('legacy');
+    } finally { observedFile.close(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 

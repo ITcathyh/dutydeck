@@ -10,6 +10,9 @@ import { createRepositories } from './index.js';
 import { openDatabaseControl } from './database-control.js';
 import { lazyBundleForTest } from '../../../tests/support/bundle-for-test.js';
 
+// These cases observe the bootstrap transaction, including injected failures.
+vi.stubEnv('DUTYDECK_TEST_FRESH_SCHEMA_TEMPLATE', undefined);
+
 // The SIGKILL child runs the bootstrap fixture as a bundle: the tsx loader cold start is avoided and
 // workspace packages resolve to their sources instead of unbuilt dist entries in a fresh worktree.
 const bootstrapChild = lazyBundleForTest('database-bootstrap-child', fileURLToPath(new URL('../tests/database-bootstrap-child.mts', import.meta.url)));

@@ -1,5 +1,6 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../../../tests/support/wait-for-defaults.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,13 +22,15 @@ async function httpFixture(owned = false, status: 'pending' | 'answered' = 'answ
   const repos = createRepositories(join(dir, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
   const agent = agentConfigSchema.parse({ id: 'fixture', name: 'fixture', command: process.execPath, cwd: dir, protocol: 'acp' });
   let finish: (() => void) | undefined;
+  let sent!: () => void;
+  const sending = new Promise<void>(resolve => { sent = resolve; });
   let exit = (_code: number) => {};
   const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), cleanupIntervalMs: 0,
     probe: () => ({ protocol: 'acp', available: true, pause: false, resume: false }),
     driverFactory: (_agent, _protocol, emit, onExit) => {
       exit = onExit;
       const stop = async () => { emit({ type: 'completed', data: { stopReason: 'cancelled' } }); finish?.(); };
-      return { start: async () => {}, send: async () => { emit({ type: 'text', data: { text: 'waiting' } }); await new Promise<void>(resolve => { finish = resolve; }); }, stop, interrupt: stop, resume: async () => {}, isStopped: async () => true };
+      return { start: async () => {}, send: async () => { emit({ type: 'text', data: { text: 'waiting' } }); await new Promise<void>(resolve => { finish = resolve; sent(); }); }, stop, interrupt: stop, resume: async () => {}, isStopped: async () => true };
     } });
   await runtime.initialize([agent]);
   let member = true;
@@ -52,7 +55,9 @@ async function httpFixture(owned = false, status: 'pending' | 'answered' = 'answ
   await manager.beginTurn(session.id, 'alice');
   if (owned) {
     await runtime.dispatch(session.id, 'original', 'queue', 'original', undefined, 'alice');
-    await vi.waitFor(() => expect(runtime.getActiveTaskContext(session.id)?.attemptId).toBeDefined());
+    // The attempt exists before the driver can be interrupted. Wait for the actual send.
+    await sending;
+    expect(runtime.getActiveTaskContext(session.id)?.attemptId).toBeDefined();
   }
   const store = createRelayAskStore(repos.config), id = relayAskId(session.id, 'saved');
   await store.compareAndSet(undefined, { id, version: 1, mode: 'return-answer', requestId: 'saved', sessionId: session.id, question: 'Continue?',

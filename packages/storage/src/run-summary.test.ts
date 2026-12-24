@@ -135,12 +135,14 @@ describe('listRunSummaries: latest final answer', () => {
 });
 
 describe('listRunSummaries: answer cache', () => {
-  it('keeps serving every answer in the current result from the cache, however many sessions there are', async () => {
+  it('keeps serving every answer in the current result from the cache, however many sessions there are', async ({ onTestFinished }) => {
     const directory = mkdtempSync(join(tmpdir(), 'run-summary-'));
+    // afterEach still needs the database to release its access registration.
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const file = join(directory, 'state.db');
+    repos = createRepositories(file);
+    const sql = new Database(file);
     try {
-      const file = join(directory, 'state.db');
-      repos = createRepositories(file);
-      const sql = new Database(file);
       const insertTask = sql.prepare("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES (?,?,'p','completed',?,?)");
       const insertEvent = sql.prepare('INSERT INTO events (id,session_id,sequence,type,timestamp,data,task_id) VALUES (?,?,?,?,?,?,?)');
       sql.transaction(() => {
@@ -156,8 +158,7 @@ describe('listRunSummaries: answer cache', () => {
       // 已结算的答复不会变；这里改写正文只为看出第二次有没有重新读事件。
       sql.prepare("UPDATE events SET data=? WHERE type='text'").run('{"text":"重新读到的答复。"}');
       expect(await lines()).toEqual(new Set(['第一次读到的答复。']));
-      sql.close();
-    } finally { rmSync(directory, { recursive: true, force: true }); }
+    } finally { sql.close(); }
   }, 60_000);
 });
 

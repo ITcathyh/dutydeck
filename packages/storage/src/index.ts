@@ -19,7 +19,7 @@ export { memoryJobVersionDigest } from './memory-jobs.js';
 import Database from 'better-sqlite3';
 import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { AgentEvent, BotProjectionTransaction, ChannelMapping, RepositoryBundle, RepositoryOpenOptions, Session, TaskConversationEvent, TaskRecord } from '@dutydeck/shared';
 import { agentConfigs, channelMappings, errors, events, machines, permissionRequests, projects, sessions, tasks } from './schema.js';
@@ -86,12 +86,18 @@ function prepareDatabaseDirectory(filename: string): void {
   if (!existed || basename(directory) === '.dutydeck') chmodSync(directory, PRIVATE_DIRECTORY_MODE);
 }
 
-function prepareDatabaseFile(filename: string): void {
+function prepareDatabaseFile(filename: string, templateKey?: RepositoryOpenOptions['newDatabaseAuthority']): void {
   if (!supportsPosixModes()) return;
   if (!existsSync(filename)) {
+    // Seed from a memory bootstrap only. Disk images would also copy the
+    // original file's identity and access records. A memory open skips this step.
+    if (templateKey && !emptyTestDatabases.has(templateKey)) {
+      createRepositories(':memory:', { newDatabaseAuthority: templateKey }).close();
+    }
+    const image = templateKey && emptyTestDatabases.get(templateKey);
     try {
-      const descriptor = openSync(filename, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, PRIVATE_FILE_MODE);
-      closeSync(descriptor);
+      if (image) writeFileSync(filename, image, { flag: 'wx', mode: PRIVATE_FILE_MODE });
+      else closeSync(openSync(filename, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, PRIVATE_FILE_MODE));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
@@ -173,18 +179,18 @@ function decodeTask(row: TaskRowLike): TaskRecord {
 
 // The first test database of each authority runs the normal bootstrap. SQLite copies
 // the serialized empty database on open, so subsequent fixtures never share writes.
-const emptyTestDatabases = new Map<string, Buffer>();
+const emptyTestDatabases = (globalThis as { __dutydeckTestImages?: Map<string, Buffer> }).__dutydeckTestImages ?? new Map<string, Buffer>();
 
 export function createRepositories(filename: string, options: RepositoryOpenOptions = {}): RepositoryBundle {
+  const templateKey = process.env[FRESH_SCHEMA_TEMPLATE_ENV] === '1'
+    && options.upgrade !== 'never' && !options.onMigrated ? options.newDatabaseAuthority ?? 'legacy' : undefined;
   if (filename !== ':memory:') {
     prepareDatabaseDirectory(filename);
-    prepareDatabaseFile(filename);
+    prepareDatabaseFile(filename, templateKey);
     filename = canonicalDatabase(filename);
     restrictDatabaseFiles(filename);
   }
-  const templateKey = filename === ':memory:' && process.env[FRESH_SCHEMA_TEMPLATE_ENV] === '1'
-    && options.upgrade !== 'never' && !options.onMigrated ? options.newDatabaseAuthority ?? 'legacy' : undefined;
-  const image = templateKey && emptyTestDatabases.get(templateKey);
+  const image = filename === ':memory:' && templateKey ? emptyTestDatabases.get(templateKey) : undefined;
   const control = openDatabaseControl(filename, options);
   let sqlite: Database.Database;
   try { sqlite = new Database(image ?? filename, { timeout: options.busyTimeoutMs ?? 5_000 }); } catch (error) { control.close(); throw error; }
@@ -208,7 +214,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         }
       });
       control.finishUpgrade();
-      if (templateKey) emptyTestDatabases.set(templateKey, sqlite.serialize());
+      if (filename === ':memory:' && templateKey) emptyTestDatabases.set(templateKey, sqlite.serialize());
       options.onMigrated?.(performance.now() - started);
     }
     if (filename !== ':memory:') restrictDatabaseFiles(filename);
