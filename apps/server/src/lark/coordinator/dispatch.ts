@@ -667,7 +667,11 @@ export class LarkCoordinatorDispatch {
             }
           } catch (error) { await failContextRead(error, session); return; }
           if (turnObsolete() || await supersededOrCancelled(session)) return;
-          snapshot = { prompt: materialPrompt, ...(materialPrompt === context.agentPrompt ? { promptParts: context.promptParts } : {}), cursor: context.cursor, readMessageIds: context.readMessageIds, contextBefore: raw };
+          // 附件说明接在原文后面，作为宿主文字单独成段；引用仍各自标着资料。
+          const attachments = materialPrompt.startsWith(context.agentPrompt) ? materialPrompt.slice(context.agentPrompt.length) : undefined;
+          const promptParts: PromptPart[] | undefined = attachments ? [...context.promptParts, { kind: 'dynamic_context', trustScope: 'host', content: attachments }]
+            : attachments === '' ? context.promptParts : undefined;
+          snapshot = { prompt: materialPrompt, ...(promptParts ? { promptParts } : {}), cursor: context.cursor, readMessageIds: context.readMessageIds, contextBefore: raw };
         }
         if (task.inbox) await this.parts.core.inbox.update(task.inbox, { sessionId: session.id, materials: snapshot });
       }

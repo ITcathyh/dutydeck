@@ -23,6 +23,7 @@ function comparableBody(prompt: string): string {
   return prompt.replace(/^\s*<pasted_content id="([\w-]+)">\n([\s\S]*)\n<\/pasted_content id="\1">\s*$/, '$2').replace(/\s+/g, '');
 }
 export const promptContextKey = (prompt: string): string => createHash('sha256').update(comparableBody(prompt), 'utf8').digest('hex');
+export const promptContextDigest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 /** 写进会话私有目录的 hook 脚本：`node prompt-context.mjs <段号>`，stdin 是 Claude 的 hook 输入。 */
 export function promptContextScript(): string {

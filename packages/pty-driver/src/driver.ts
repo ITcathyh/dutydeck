@@ -40,7 +40,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { claudeDataDir } from '@dutydeck/cli-adapters/paths';
 import { createHash, randomUUID } from 'node:crypto';
 import { promptContextScriptFile } from '@dutydeck/cli-adapters/claude-terminal';
-import type { TerminalLaunchSettings, LaunchSystemPrompt, NativeSessionResolver, PromptHookOutcome, StagedPromptContext } from '@dutydeck/cli-adapters';
+import type { TerminalLaunchSettings, LaunchSystemPrompt, NativeSessionResolver, PromptHookOutcome, StagedPromptContext, SubmittedPromptContext } from '@dutydeck/cli-adapters';
 export { claudeSafePrompt } from '@dutydeck/cli-adapters/claude-terminal';
 import { TranscriptSourceTracker, freezeTranscriptSource, verifyLaunchedTranscriptAsync } from './transcript-source.js';
 import type { PtyCliDriverOptions, PtyCliDriverTimings } from './driver-options.js';
@@ -202,6 +202,8 @@ export class PtyCliDriver implements AgentDriver {
   steer?: AgentDriver['steer'];
   /** 这个进程的提交钩子出过错：之后的消息都改为全部键入。 */
   private promptContextFailed = false;
+  /** 接回的轮次在重启前没来得及确认材料送到：核对完之前这一轮不能结束。 */
+  private verifyingContext: { submitted: SubmittedPromptContext; controller: AbortController; outcome?: Promise<PromptHookOutcome> } | undefined;
   /** Maintenance is deliberately not a business turn. Its object identity is
    * the ownership fence across async flushes, cancellation and reconnects. */
   private maintenanceActive: {
@@ -784,9 +786,12 @@ export class PtyCliDriver implements AgentDriver {
         // backend may synchronously emit a completion marker from write().
         submission.businessInputStarted = true;
         submission.beforeFinalEnter = staged && (() => {
-          if (staged!.intact()) return;
-          contextUnavailable = true;
-          throw new DriverRecoveryError('随消息附带的材料文件不见了，提交前已停下', 'DRIVER_INPUT_UNCONFIRMED');
+          if (!staged!.intact()) {
+            contextUnavailable = true;
+            throw new DriverRecoveryError('随消息附带的材料文件对不上，提交前已停下', 'DRIVER_INPUT_UNCONFIRMED');
+          }
+          // 记不下来只影响重启后的核对，不拦消息。
+          try { if (this.preparedTurnId) staged!.submitted(this.preparedTurnId); } catch (error) { this.warnCaught('submit.contextRecord', error); }
         });
         submission.terminalWrites = submission.writeMs = submission.checkMs = 0;
         const writeStartedAt = Date.now();
@@ -854,25 +859,27 @@ export class PtyCliDriver implements AgentDriver {
           throw new PromptNotWrittenError(ours ? '附带材料没能送达，Claude 没有执行这条消息；输入框没能自动清空，请在终端里清空后重发。'
             : `Claude 的 UserPromptSubmit 钩子拦下了这条消息，没有执行。${cleared ? '' : '草稿还留在终端输入框里，重发前请先清空。'}`);
         }
-        if (staged && outcome?.state === 'missing') {
-          // Claude 已经在缺材料的情况下开始执行：停下它，按结果未知交给人核对，这个进程之后不再用钩子送材料。
+        if (staged && (outcome?.state === 'missing' || outcome?.state === 'mixed')) {
+          // Claude 已经带着不对的材料开始执行：停下它，按结果未知交给人核对，这个进程之后不再用钩子送材料。
           this.promptContextFailed = true;
           staged.release(); staged = undefined;
           await inputBackend.interrupt();
-          throw new DriverRecoveryError('Claude 收到了消息，但没有收到随消息附带的材料，已请求中断；这一轮的结果未知', 'DRIVER_INPUT_UNCONFIRMED');
+          throw this.wrongContext(outcome.state);
         }
         this.emitEvent({ type: 'status', data: { state: 'input_receipt', phase: 'confirmed' } });
         this.turnInputConfirmed = true;
         this.completeInputError();
         break;
       }
-      staged?.release(); staged = undefined;
+      // 轮次标记写好之前保留提交记录：这中间服务退出，重启后还能靠它认出这一轮。
+      // Claude 按顺序处理输入，这一条送到了，之前被打断或没有结果的消息就不会再来取材料，一起清掉。
+      const delivered = () => { if (staged) this.claudeSettings?.discardPromptContext(); staged = undefined; };
       const persistent = this.persistentBackend();
       if (isFirstPrompt && persistent) {
         this.submissionMetadata = this.submissionMetadata.then(() => persistent.setMetadata('first_prompt_sent', 'true')).catch(error => this.warnCaught('submit.firstPromptMetadata', error));
         await Promise.race([this.submissionMetadata, writeCancelled, completion]);
         check();
-        if (!this.turnActive) { this.firstPromptSent = true; return completion!; }
+        if (!this.turnActive) { delivered(); this.firstPromptSent = true; return completion!; }
       }
       if (this.preparedTurnId && persistent) {
         const turnId = this.preparedTurnId;
@@ -882,15 +889,19 @@ export class PtyCliDriver implements AgentDriver {
         });
         await Promise.race([this.submissionMetadata, writeCancelled, completion]);
         check();
-        if (!this.turnActive) { this.firstPromptSent = true; return completion!; }
+        if (!this.turnActive) { delivered(); this.firstPromptSent = true; return completion!; }
       }
+      delivered();
       this.firstPromptSent = true;
     } catch (caught) {
       const err = submission.businessInputStarted && submission.terminalWriteAttempted && caught instanceof PromptNotWrittenError
         ? new DriverRecoveryError('Claude 输入框在首个业务字节写入后无法复核；提交结果未知，原进程已保留，未自动重发', 'DRIVER_INPUT_UNCONFIRMED')
         : caught;
-      // 结果未知时草稿可能还停在输入框里：材料留到过期，有人在终端按下 Enter 时仍会附上。
-      if (!(err instanceof DriverRecoveryError)) staged?.release();
+      // 只在什么都没键入、或草稿已确认清空时删材料。其余情况 Claude 可能已经收到消息、正要取材料（服务退出、打断都会走到这里），
+      // 草稿也可能还停在输入框里等人按 Enter：文件留到过期或终端结束。
+      if (submission.terminalWriteAttempted) staged?.abandon(); else staged?.release();
+      // 只有服务退出时这一轮才留给重启后接回；其他情况已经有了结论。
+      if (!(err instanceof DriverDetachedError)) this.claudeSettings?.forgetSubmittedPromptContext();
       const codexPasteUnknown = this.adapter.id === 'codex' && submission.terminalWriteAttempted
         && err instanceof DriverRecoveryError && err.code === 'DRIVER_INPUT_UNCONFIRMED';
       if ((receiptPending || codexPasteUnknown) && this.wiringGeneration === generation && this.activeSubmission === submission) {
@@ -1481,6 +1492,42 @@ export class PtyCliDriver implements AgentDriver {
     } finally { submission.discarding = false; }
   }
 
+  private wrongContext(state: 'missing' | 'mixed'): DriverRecoveryError {
+    return new DriverRecoveryError(state === 'missing' ? 'Claude 收到了消息，但没有收到随消息附带的材料，已请求中断；这一轮的结果未知'
+      : 'Claude 收到的附带材料里混进了别的消息的材料，已请求中断；这一轮的结果未知', 'DRIVER_INPUT_UNCONFIRMED');
+  }
+
+  /** 接回的轮次在重启前已按下 Enter、没来得及确认材料：按会话记录补上确认，不对时与正常发送同样处理。 */
+  private async verifyRecoveredContext(turnId: string): Promise<void> {
+    const verifying = this.verifyingContext!, backend = this.backend;
+    const timer = setTimeout(() => verifying.controller.abort(new DriverRecoveryError('重启后 90 秒内没有看到 Claude 收到这条消息；这一轮的结果未知，原进程已保留', 'DRIVER_INPUT_UNCONFIRMED')), 90_000);
+    timer.unref();
+    try {
+      const outcome = await (verifying.outcome ?? Promise.reject(new DriverRecoveryError('Native input receipt is unavailable; original process preserved', 'DRIVER_INPUT_UNCONFIRMED')));
+      if (outcome.state === 'missing' || outcome.state === 'mixed') {
+        this.promptContextFailed = true;
+        // 已经答完的不用再停，空输入框里的 Ctrl-C 只会留下退出提示。
+        if (!this.transcript?.hasTurnTerminal?.()) await backend.interrupt();
+        throw this.wrongContext(outcome.state);
+      }
+      if (outcome.state === 'blocked') throw new DriverRecoveryError('Claude 的 UserPromptSubmit 钩子拦下了这条消息，没有执行；草稿还留在终端输入框里，重发前请先清空。', 'DRIVER_INPUT_UNCONFIRMED');
+      await backend.persistent?.setMetadata('first_prompt_sent', 'true');
+      await backend.persistent?.setMetadata('turn_id', turnId);
+      if (this.verifyingContext !== verifying) return;
+      this.claudeSettings?.discardPromptContext();
+      this.firstPromptSent = this.inputPrepared = this.turnInputConfirmed = true;
+      this.verifyingContext = undefined;
+      this.emitEvent({ type: 'status', data: { state: 'input_receipt', phase: 'confirmed' } });
+      if (!this.completeInputError()) this.redriveCompletion();
+    } catch (error) {
+      // 打断、停止和进程退出各自收尾；这里只结束仍归本次核对的轮次。
+      if (this.verifyingContext !== verifying) return;
+      this.claudeSettings?.forgetSubmittedPromptContext();
+      this.clearTurnDeadline();
+      this.failTurn(error instanceof Error ? error : new Error(String(error)));
+    } finally { clearTimeout(timer); }
+  }
+
   private recordPrompt(prompt: string, stage: 'pty_routing' | 'pty_input', systemPrompt?: PromptAssemblyData['systemPrompt'], hookContext?: PromptAssemblyData['hookContext'], mode: PromptAssemblyData['mode'] = 'send') {
     const data: PromptAssemblyData = {
       state: 'prompt_assembly', version: 1, stage,
@@ -1541,9 +1588,12 @@ export class PtyCliDriver implements AgentDriver {
     let turnId: string | undefined;
     try { turnId = await this.persistentBackend()!.getMetadata('turn_id'); }
     catch (error) { throw this.rejectRecovery(String(error)); }
-    if (turnId !== state.turnId) {
+    // 轮次标记在确认送到之后才写；服务在那之前退出时，按下 Enter 前留下的提交记录同样能认出这一轮。
+    const submitted = turnId === state.turnId ? undefined : this.claudeSettings?.submittedPromptContext();
+    if (turnId !== state.turnId && submitted?.turnId !== state.turnId) {
       throw this.rejectRecovery('Original tmux turn id does not match');
     }
+    this.verifyingContext = submitted && { submitted, controller: new AbortController() };
 
     this.turnActive = true;
     this.turnHasOutput = false;
@@ -1575,7 +1625,9 @@ export class PtyCliDriver implements AgentDriver {
       (await this.markReattached());
       await onAttached?.();
       this.startTurnDeadline();
+      if (this.verifyingContext) void this.verifyRecoveredContext(state.turnId);
     } catch (err) {
+      this.endContextCheck(err instanceof Error ? err : new Error(String(err)));
       // A stopped/replaced attachment no longer owns the driver's waiters or
       // wiring. In particular, never detach a newer backend from this catch.
       if (attachedBackend && this.superseded(attachedBackend, generation)) {
@@ -1666,6 +1718,8 @@ export class PtyCliDriver implements AgentDriver {
     }
     // A steered message Claude already took is stopped with the turn it belongs to, not abandoned here.
     this.cancelActiveSubmission(interruptError, false);
+    // 用户打断的这一轮不再接回；材料留着，Claude 可能正要取。
+    this.claudeSettings?.forgetSubmittedPromptContext();
     await this.submissionMetadata;
     if (this.superseded(backend, generation) || (this.turnReject && this.turnReject !== turn)) return;
     if (this.persistentBackend()) {
@@ -1999,7 +2053,12 @@ export class PtyCliDriver implements AgentDriver {
       if (!alreadyStopped) this.stoppedCallback?.();
       return;
     }
-    if (this.detachedForShutdown || alreadyStopped && await this.isStopped()) return;
+    if (this.detachedForShutdown) return;
+    if (alreadyStopped && await this.isStopped()) {
+      // 上次停止时还没能确认退出，会话私有文件留到了现在。
+      this.claudeSettings?.cleanup();
+      return;
+    }
     this.rejectHookPermissions('会话已停止，这次操作没有执行。');
     if (this.backend instanceof PtyBackend) this.stoppedPid ??= this.backend.getPid() ?? undefined;
     const tmuxBackend = this.persistentBackend();
@@ -2014,6 +2073,7 @@ export class PtyCliDriver implements AgentDriver {
     }
     this.cancelActiveSubmission(stopReason);
     await this.submissionMetadata;
+    if (!preservePersistentSession && !this.recoveryRejected) this.claudeSettings?.forgetSubmittedPromptContext();
     if (!preservePersistentSession && !this.recoveryRejected && tmuxBackend) {
       try { await tmuxBackend.setMetadata('turn_id', 'stopped'); } catch (error) { this.warnCaught('stop.turnMetadata', error); }
     }
@@ -2259,7 +2319,7 @@ export class PtyCliDriver implements AgentDriver {
         if (backend !== this.backend || this.stopped || !this.turnActive || this.turnResolve !== resolve) return;
         if (!this.idleDetector?.programStatusAllowsIdle()) return;
         // A message can enter the turn while the checks above are awaiting.
-        if (this.steering || this.activeSubmission || this.withdrawingInput || this.holdForQueuedInput()) {
+        if (this.steering || this.activeSubmission || this.verifyingContext || this.withdrawingInput || this.holdForQueuedInput()) {
           this.idleDetector.reset();
           this.idleDetector.seedReadyEvidence();
           return;
@@ -2426,6 +2486,13 @@ export class PtyCliDriver implements AgentDriver {
       sessionId: this.sessionId,
     });
     if (restoreTranscript) this.transcript?.restore(restoreTranscript);
+    if (restoreTranscript && this.verifyingContext) {
+      // Armed before the first read: Claude may have recorded everything while no driver was attached.
+      const { submitted, controller } = this.verifyingContext;
+      this.verifyingContext.outcome = this.transcript?.waitForPromptHooks?.(submitted, controller.signal);
+      // best-effort: observe rejection until verifyRecoveredContext consumes it.
+      void this.verifyingContext.outcome?.catch(() => {});
+    }
 
     const programStatusParser = this.usesProgramStatus ? new ProgramStatusFramingStream() : undefined;
     backend.onData(data => {
@@ -2610,7 +2677,7 @@ export class PtyCliDriver implements AgentDriver {
   }
 
   private completeInputError(): boolean {
-    if (!this.idleDetector?.programStatusAllowsIdle() || this.steering || this.transcript?.hasQueuedInput?.()) return false;
+    if (!this.idleDetector?.programStatusAllowsIdle() || this.steering || this.verifyingContext || this.transcript?.hasQueuedInput?.()) return false;
     if (!this.turnActive || !(this.turnInputConfirmed || this.transcript?.hasRecoveredInput?.()) || this.interruptPending) return false;
     const error = this.transcript?.takeInputError?.();
     const cancelled = this.transcript?.takeInputCancellation?.() ?? false;
@@ -3108,7 +3175,14 @@ export class PtyCliDriver implements AgentDriver {
     return this.stopped || this.backend !== backend || this.wiringGeneration !== generation;
   }
 
+  private endContextCheck(error: Error): void {
+    const verifying = this.verifyingContext;
+    this.verifyingContext = undefined;
+    verifying?.controller.abort(error);
+  }
+
   private failTurn(error: Error): void {
+    this.endContextCheck(error);
     this.turnActive = false;
     this.turnReject?.(error);
     this.turnResolve = null;
@@ -3117,6 +3191,7 @@ export class PtyCliDriver implements AgentDriver {
 
   private cancelActiveSubmission(error: Error, abandonSteering = true): void {
     if (abandonSteering) this.steering?.abort(error);
+    this.endContextCheck(error);
     if (this.activeSubmission) {
       this.cancelSubmission(this.activeSubmission, error);
       this.activeSubmission = undefined;

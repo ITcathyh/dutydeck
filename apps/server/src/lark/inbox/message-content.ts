@@ -127,7 +127,7 @@ export function supplementCardLink(raw: string, alternate: string) {
 }
 
 function resourceLabel(type: LarkResourceType, fileName?: string) {
-  if (fileName?.trim()) return `${type === 'image' ? '图片' : '文件'}「${fileName.trim()}」`;
+  if (fileName?.trim()) return `${type === 'image' ? '图片' : '文件'}「${fileName.trim().replace(/\s+/g, ' ')}」`;
   return type === 'image' ? '图片' : '文件';
 }
 

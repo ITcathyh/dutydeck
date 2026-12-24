@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginHookHandler, PublicTaskRecord, Session, TaskRequestV1 } from '@dutydeck/shared';
 import { PluginHookBus, type HookRegistration } from './hooks.js';
+import { promptSegments } from '../prompt/context.js';
 import { createTriggerDispatcher, PLUGIN_TRIGGER_SOURCE, PluginRuntimeHooks, sessionHookContext, triggerResultText } from './integration.js';
 
 const session = { id: 's1', cwd: '/repo', source: 'lark', sourceId: 'cli_a:oc_b:group' } as Session;
@@ -27,6 +28,7 @@ describe('PluginRuntimeHooks', () => {
     expect(prepared.agentPrompt).toBe('new prompt\n\noncall: alice');
     expect(prepared.promptParts?.map(part => part.content).join('')).toBe(prepared.agentPrompt);
     expect(prepared.promptDiagnostics?.fallbackReason).toBeUndefined();
+    expect(promptSegments(prepared.promptParts!)).toEqual([{ text: 'new prompt', role: 'request' }, { text: '\n\noncall: alice', role: 'data' }]);
   });
 
   it('maps permission and notify decisions', async () => {

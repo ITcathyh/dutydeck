@@ -721,7 +721,7 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
     this.locator?.wake();
     return this.tailer.waitForInput(prompt, signal);
   }
-  waitForPromptHooks(submission: { prompt: string; context: readonly string[] }, signal: AbortSignal) { return this.promptHooks.wait(submission, signal); }
+  waitForPromptHooks(submission: Parameters<ClaudePromptHooks['wait']>[0], signal: AbortSignal) { return this.promptHooks.wait(submission, signal); }
   submittedInputs(): number { return this.inputCount; }
   backgroundWorkCleared(): boolean { return this.tailer.hasCompleteHistory() && !this.nativeScheduleSeen && this.backgroundCountValid && this.backgroundReported && this.pendingBackgroundWork() === 0 && this.backgroundTasks.cleared(); }
   pendingBackgroundWork(): number { return Math.max(this.backgroundWork, this.backgroundReported ? this.backgroundTasks.snapshot().count : 0); }

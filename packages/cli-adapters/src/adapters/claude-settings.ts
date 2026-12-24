@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { shellQuote as quote } from '@dutydeck/shared';
 import { secretGuardToolMatcher } from '@dutydeck/shared/secret-guard';
 import { claudePlanGuardMatcher } from './claude-family.js';
 import { planGuardScript } from './plan-guard.js';
-import { promptContextHooks, promptContextKey, promptContextScript, promptContextScriptFile, promptContextTtlMs } from './prompt-context.js';
-import type { LaunchSystemPrompt, StagedPromptContext } from '../profile.js';
+import { promptContextDigest, promptContextHooks, promptContextKey, promptContextScript, promptContextScriptFile, promptContextTtlMs } from './prompt-context.js';
+import type { LaunchSystemPrompt, StagedPromptContext, SubmittedPromptContext } from '../profile.js';
 
 const planGuardFile = 'plan-guard.mjs';
 const planGuardActiveFile = 'plan-guard-active';
@@ -80,6 +80,8 @@ function hasGuardHook(settings: Record<string, unknown>, expectedMatcher: string
 }
 
 const promptContextFlag = (part: number) => `prompt-context-${part}`;
+const promptContextMaterialFile = /^prompt-context-([0-9a-f]{64})-(\d+)\.json$/;
+const promptContextSubmittedFile = 'prompt-context-submitted.json';
 /** v1 是正文匹配方式的版本：以后改了匹配方式就换一个，接管旧进程时照旧键入全部内容。 */
 const promptContextReadyFile = /prompt-context-v1-[0-9a-f-]{36}\.ready/;
 
@@ -102,8 +104,8 @@ export class ClaudeSettings {
   private readonly directory: string;
   private readonly files = new Set<string>();
   private launchGuard?: LaunchGuardWiring;
-  /** 待取走的附带材料：正文摘要到段数。 */
-  private readonly staged = new Map<string, number>();
+  /** 本实例正在送的附带材料：正文摘要到这一次的标识。 */
+  private readonly staged = new Map<string, symbol>();
 
   constructor(sessionId: string, private readonly enabled = true) {
     const key = createHash('sha256').update(sessionId).digest('hex');
@@ -111,13 +113,15 @@ export class ClaudeSettings {
     if (this.enabled) {
       try {
         this.assertPrivateDirectory();
+        let expired = false;
         for (const file of readdirSync(this.directory)) {
           if (file === launchGuardFile) continue;
           const path = join(this.directory, file);
           // 上次服务中途退出时没送出的附带材料，过期就清掉；没过期的留给仍停在输入框里的那条消息。
-          if (/^prompt-context-[0-9a-f]{64}-\d+\.json$/.test(file) && lstatSync(path).mtimeMs < Date.now() - promptContextTtlMs) rmSync(path, { force: true });
+          if (promptContextMaterialFile.test(file) && lstatSync(path).mtimeMs < Date.now() - promptContextTtlMs) { rmSync(path, { force: true }); expired = true; }
           this.files.add(path);
         }
+        if (expired) this.syncPromptContextFlags();
         const launch = this.readLaunchGuard();
         if (launch.state === 'valid') this.launchGuard = launch.wiring;
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -220,31 +224,85 @@ export class ClaudeSettings {
 
   /** 把随 prompt 送达的各段材料写好，等 Claude 提交这条正文时取走。正文或段数用不了时返回 undefined。 */
   stagePromptContext(prompt: string, parts: readonly string[], ttlMs = promptContextTtlMs): StagedPromptContext | undefined {
-    const key = promptContextKey(prompt);
+    const key = promptContextKey(prompt), attempt = Symbol(key);
     if (!parts.length || parts.length > promptContextHooks || this.staged.has(key)) return undefined;
     this.ensurePrivateDirectory();
-    const paths = parts.map((_, index) => join(this.directory, `prompt-context-${key}-${index + 1}.json`));
+    const current = () => this.staged.get(key) === attempt;
     const release = () => {
-      if (!this.staged.delete(key)) return;
-      for (const path of paths) { rmSync(path, { force: true }); this.files.delete(path); }
-      for (let part = 1; part <= promptContextHooks; part++) {
-        if ([...this.staged.values()].some(count => count >= part)) continue;
-        const flag = join(this.directory, promptContextFlag(part));
-        rmSync(flag, { force: true }); this.files.delete(flag);
-      }
+      if (!current()) return;
+      this.staged.delete(key);
+      this.removePromptContext(key);
     };
-    this.staged.set(key, parts.length);
+    this.staged.set(key, attempt);
     try {
+      // 服务异常退出会留下同一条正文的旧材料，段数可能更多：先整个清掉，新旧才不会混着送出去。
+      this.removePromptContext(key);
       parts.forEach((text, index) => {
-        rmSync(paths[index]!, { force: true });
-        writeFileSync(paths[index]!, JSON.stringify({ expiresAt: Date.now() + ttlMs, text }), { mode: 0o600, flag: 'wx' });
-        this.files.add(paths[index]!);
-        const flag = join(this.directory, promptContextFlag(index + 1));
-        writeFileSync(flag, '', { mode: 0o600 });
-        this.files.add(flag);
+        const path = join(this.directory, `prompt-context-${key}-${index + 1}.json`);
+        writeFileSync(path, JSON.stringify({ expiresAt: Date.now() + ttlMs, text }), { mode: 0o600, flag: 'wx' });
+        this.files.add(path);
       });
+      this.syncPromptContextFlags();
     } catch (error) { release(); throw error; }
-    return { intact: () => parts.every((_, index) => existsSync(paths[index]!) && existsSync(join(this.directory, promptContextFlag(index + 1)))), release };
+    return {
+      intact: () => {
+        const files = this.promptContextMaterial().filter(file => file.key === key);
+        return current() && files.length === parts.length && files.every(file => file.part <= parts.length && existsSync(join(this.directory, promptContextFlag(file.part))));
+      },
+      submitted: turnId => {
+        const path = join(this.directory, promptContextSubmittedFile);
+        writeFileSync(path, JSON.stringify({ turnId, key, parts: parts.map(promptContextDigest) } satisfies SubmittedPromptContext), { mode: 0o600 });
+        this.files.add(path);
+      },
+      release,
+      abandon: () => { if (current()) this.staged.delete(key); },
+    };
+  }
+
+  submittedPromptContext(): SubmittedPromptContext | undefined {
+    try {
+      const value: unknown = JSON.parse(readFileSync(join(this.directory, promptContextSubmittedFile), 'utf8'));
+      return object(value) && typeof value.turnId === 'string' && typeof value.key === 'string' && Array.isArray(value.parts) && value.parts.every(part => typeof part === 'string')
+        ? { turnId: value.turnId, key: value.key, parts: value.parts } : undefined;
+    } catch { return undefined; }
+  }
+
+  forgetSubmittedPromptContext(): void { rmSync(join(this.directory, promptContextSubmittedFile), { force: true }); }
+
+  discardPromptContext(): void {
+    this.staged.clear();
+    this.removePromptContext();
+  }
+
+  private promptContextMaterial(): Array<{ path: string; key: string; part: number }> {
+    let names: string[];
+    try { names = readdirSync(this.directory); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+    return names.flatMap(name => {
+      const match = promptContextMaterialFile.exec(name);
+      return match ? [{ path: join(this.directory, name), key: match[1]!, part: Number(match[2]) }] : [];
+    });
+  }
+
+  /** 删掉一条正文（不给 key 时是全部）的材料和提交记录。 */
+  private removePromptContext(key?: string): void {
+    for (const file of this.promptContextMaterial()) {
+      if (key !== undefined && file.key !== key) continue;
+      rmSync(file.path, { force: true });
+      this.files.delete(file.path);
+    }
+    if (key === undefined || this.submittedPromptContext()?.key === key) rmSync(join(this.directory, promptContextSubmittedFile), { force: true });
+    this.syncPromptContextFlags();
+  }
+
+  /** 启用标记跟着磁盘上的材料走，不只看本实例写的：重启前留给旧草稿的材料也要能被取走。 */
+  private syncPromptContextFlags(): void {
+    const needed = new Set(this.promptContextMaterial().map(file => file.part));
+    for (let part = 1; part <= promptContextHooks; part++) {
+      const flag = join(this.directory, promptContextFlag(part));
+      if (needed.has(part)) { writeFileSync(flag, '', { mode: 0o600 }); this.files.add(flag); }
+      else { rmSync(flag, { force: true }); this.files.delete(flag); }
+    }
   }
 
   writeSystemPrompt(content: string): string {
@@ -272,6 +330,8 @@ export class ClaudeSettings {
     };
     this.ensurePrivateDirectory();
     writeFileSync(join(this.directory, launchGuardFile), JSON.stringify(this.launchGuard), { mode: 0o600 });
+    // 上一个进程已经不在，留给它的材料不会再有人取。
+    this.discardPromptContext();
   }
 
   /** 接管只认上次真实启动记录；缺失或损坏记录不能由历史 settings 证明存活进程的实参。 */
@@ -304,9 +364,12 @@ export class ClaudeSettings {
     if (!this.enabled) return;
     // An old process can exit after a replacement has spawned. Only remove
     // files this driver created or adopted, never the replacement's settings.
-    for (const path of this.files) rmSync(path, { force: true });
-    this.files.clear();
     const recorded = this.readLaunchGuard();
+    // 材料、标记和 hook 脚本的文件名各进程共用：换过进程后它们属于新进程。
+    const replaced = recorded.state === 'valid' && recorded.wiring.id !== this.launchGuard?.id;
+    for (const path of this.files) if (!replaced || !/^prompt-context[-.](?!v1-)/.test(basename(path))) rmSync(path, { force: true });
+    this.files.clear();
+    this.staged.clear();
     if (this.launchGuard && recorded.state === 'valid' && recorded.wiring.id === this.launchGuard.id) {
       rmSync(join(this.directory, launchGuardFile), { force: true });
     }

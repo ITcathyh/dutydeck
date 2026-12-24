@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ClaudeSettings } from './claude-settings.js';
-import { promptContextHooks, promptContextTtlMs } from './prompt-context.js';
+import { promptContextHooks, promptContextKey, promptContextTtlMs } from './prompt-context.js';
 
 let sessionId: string, settings: ClaudeSettings, commands: { ready: string; submit: string[] }, directory: string;
 const launchArgs = (submit = commands.submit, onFailure: string | null = 'block') => ['--settings', JSON.stringify({ hooks: {
@@ -85,6 +85,69 @@ it('releases only its own files, and skips the script entirely when nothing is s
   for (const result of submit('随便')) expect(result.status).toBe(0);
 });
 
+it('never mixes parts an earlier service left behind into the same prompt sent again', () => {
+  settings.stagePromptContext('继续', ['旧的第一段', '旧的第二段', '旧的第三段']);
+  const restarted = new ClaudeSettings(sessionId);
+  const staged = restarted.stagePromptContext('继续', ['新的一段'])!;
+  expect(staged.intact()).toBe(true);
+  expect(attached('继续')).toEqual(['新的一段']);
+});
+
+it('keeps material left for a draft readable while a restarted service sends other messages', () => {
+  settings.stagePromptContext('留下的草稿', ['a', 'b']);
+  const restarted = new ClaudeSettings(sessionId);
+  restarted.stagePromptContext('下一条', ['c'])!.release();
+  expect(attached('留下的草稿')).toEqual(['a', 'b']);
+});
+
+it('replaces abandoned material when the same prompt is sent again', () => {
+  const first = settings.stagePromptContext('继续', ['旧一', '旧二'])!;
+  first.abandon();
+  const second = settings.stagePromptContext('继续', ['新一'])!;
+  first.release();
+  expect(second.intact()).toBe(true);
+  expect(attached('继续')).toEqual(['新一']);
+});
+
+it('notices material that appeared next to its own before the message is submitted', () => {
+  const staged = settings.stagePromptContext('继续', ['一'])!;
+  const own = readdirSync(directory).find(name => /^prompt-context-[0-9a-f]{64}-1\.json$/.test(name))!;
+  writeFileSync(join(directory, own.replace('-1.json', '-2.json')), JSON.stringify({ expiresAt: Date.now() + 60_000, text: '别的' }));
+  expect(staged.intact()).toBe(false);
+});
+
+it('remembers across a restart which material went out with a submitted message', () => {
+  const staged = settings.stagePromptContext('继续', ['一', '二'])!;
+  expect(settings.submittedPromptContext()).toBeUndefined();
+  staged.submitted('turn-1');
+  const record = new ClaudeSettings(sessionId).submittedPromptContext()!;
+  expect(record).toMatchObject({ turnId: 'turn-1', key: promptContextKey('继续') });
+  expect(record.parts).toHaveLength(2);
+  expect(JSON.stringify(record)).not.toMatch(/一|二|继续/);
+  staged.release();
+  expect(new ClaudeSettings(sessionId).submittedPromptContext()).toBeUndefined();
+});
+
+it('drops everything meant for the previous process once a new one was launched', () => {
+  settings.stagePromptContext('没送出的', ['材料'])!.submitted('turn-1');
+  settings.recordLaunch(launchArgs(), directory, true);
+  expect(settings.submittedPromptContext()).toBeUndefined();
+  expect(readdirSync(directory).filter(name => /^prompt-context-(?:[0-9a-f]{64}-)?\d/.test(name))).toEqual([]);
+});
+
+it('does not take material away from a replacement process when an old one is cleaned up late', () => {
+  settings.recordLaunch(launchArgs(), directory, true);
+  settings.stagePromptContext('继续', ['旧'])!.abandon();
+  const replacement = new ClaudeSettings(sessionId);
+  commands = replacement.promptContextCommands();
+  replacement.recordLaunch(launchArgs(), directory, true);
+  const staged = replacement.stagePromptContext('继续', ['新'])!;
+  settings.cleanup();
+  expect(staged.intact()).toBe(true);
+  expect(attached('继续')).toEqual(['新']);
+  replacement.cleanup();
+});
+
 it('refuses more parts than there are hooks', () => {
   expect(settings.stagePromptContext('太多', Array.from({ length: promptContextHooks + 1 }, () => 'x'))).toBeUndefined();
   expect(readdirSync(directory).filter(file => file.endsWith('.json'))).toEqual([]);
@@ -118,6 +181,7 @@ it('drops material a stopped service left behind once it expired', () => {
   utimesSync(file, old, old);
   new ClaudeSettings(sessionId);
   expect(existsSync(file)).toBe(false);
+  expect(existsSync(join(directory, 'prompt-context-1'))).toBe(false);
 });
 
 it('removes the script, the ready mark and undelivered material when the session is cleaned up', () => {

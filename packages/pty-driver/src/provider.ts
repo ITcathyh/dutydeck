@@ -1,5 +1,6 @@
 import { createCliAdapter } from '@dutydeck/cli-adapters';
-import { RuntimeError, supportsNativeFork, supportsRemoteApproval, type DriverProvider } from '@dutydeck/shared';
+import { ClaudeLaunchSettings } from '@dutydeck/cli-adapters/claude-terminal';
+import { RuntimeError, supportsNativeFork, supportsRemoteApproval, type DriverProvider, type PtyRetirementControl, type Session } from '@dutydeck/shared';
 import { childProcessIdentity, observeProcess } from '@dutydeck/shared/execution';
 import type { HerdrBackend } from '@dutydeck/session-backends';
 import { createPtyCliDriver, type PtyCliDriverOptions } from './driver.js';
@@ -15,12 +16,32 @@ export interface PtyProviderOptions {
   systemPrompt?(sessionId: string): ReturnType<NonNullable<PtyCliDriverOptions['systemPrompt']>>;
 }
 
+/** 服务退出时留给终端的附带材料，在没有驱动的情况下回收终端时一起删；终端还可能在跑就保留。 */
+function discardMaterialWithTerminal(control: PtyRetirementControl): PtyRetirementControl {
+  const discard = (session: Session) => {
+    try { new ClaudeLaunchSettings(session.id).discardPromptContext(); } catch { /* best-effort: the material also expires by itself. */ }
+  };
+  return {
+    ...control,
+    async stop(session, snapshot, beforeKill) {
+      const stopped = await control.stop(session, snapshot, beforeKill);
+      if (await control.verify(session, stopped)) discard(session);
+      return stopped;
+    },
+    captureAbsence: control.captureAbsence && (async session => {
+      const absence = await control.captureAbsence!(session);
+      if (absence !== undefined) discard(session);
+      return absence;
+    }),
+  };
+}
+
 export function createPtyCliProvider(options?: PtyProviderOptions): DriverProvider {
   const processProbe = { identify: childProcessIdentity, observe: observeProcess };
   return {
     protocol: 'pty-cli',
     resourceProtocol: 'local',
-    retirement: options && createPtyRetirementControl(processProbe, session => options.herdrBackend(session.id)),
+    retirement: options && discardMaterialWithTerminal(createPtyRetirementControl(processProbe, session => options.herdrBackend(session.id))),
     capabilities(agent) {
       const adapterId = agent?.adapterId ?? agent?.id;
       const remoteApproval = !!agent && supportsRemoteApproval({ ...agent, protocol: 'pty-cli' });
