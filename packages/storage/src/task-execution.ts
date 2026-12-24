@@ -1213,9 +1213,9 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           const stored=configReader.get(runtimeStateKeys.idleTerminal.key(f.sessionId));
           if (stored===undefined || stored!==receipt) fail('IDLE_TERMINAL_RECEIPT_CHANGED');
           const proof=JSON.parse(receipt), r=resource(resourceId), parent=r?.parentResourceId && resource(r.parentResourceId);
-          if (s.protocol!=='pty-cli' || s.terminalBackend!=='tmux' || s.permissionMode!=='full-trust' || s.archivedAt
+          if (s.protocol!=='pty-cli' || s.terminalBackend!=='tmux' || s.archivedAt
             || !['idle','completed','interrupted'].includes(s.state) || proof.runId!==f.runId || proof.resourceId!==resourceId
-            || proof.options?.permissionMode!=='full-trust' || proof.identity?.kind!=='tmux' || proof.identity?.reason!=='unconfirmed_claude_source'
+            || !proof.options?.permissionMode || proof.options.permissionMode==='deny-all' || s.permissionMode && s.permissionMode!==proof.options.permissionMode || proof.identity?.kind!=='tmux'
             || !r || r.sessionId!==f.sessionId || r.runId!==f.runId || r.kind!=='local_only' || r.stage!=='created'
             || r.revision!==expectedRevision || !r.identity || r.identity.identityId!==proof.identityId || observation.identityId!==r.identity.identityId
             || r.observations.at(-1)?.state==='gone' || observation.state!=='live' || observation.evidenceRef!==`idle-terminal:${hash(receipt)}`

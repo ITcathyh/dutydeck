@@ -110,8 +110,10 @@ export class RecoveryService {
     const resource = record && this.deps.repos.execution.getResources(session.id).find(row => row.resourceId === record.resourceId);
     if (identity === undefined || !record?.creationSettled || record.controlled || resource?.stage !== 'created'
       || resource.identity?.identityId !== record.identityId) return;
-    await this.deps.repos.config.set(runtimeStateKeys.idleTerminal.key(session.id), canonicalExecutionJson({ runId: session.runId,
-      resourceId: resource.resourceId, identityId: record.identityId, options: record.options, identity }));
+    const key = runtimeStateKeys.idleTerminal.key(session.id);
+    const receipt = canonicalExecutionJson({ runId: session.runId,
+      resourceId: resource.resourceId, identityId: record.identityId, options: record.options, identity });
+    if (await this.deps.repos.config.get(key) !== receipt) await this.deps.repos.config.set(key, receipt);
   }
   private async restoreIdlePersistentTerminal(session: Session): Promise<boolean> {
     if (!['herdr', 'tmux'].includes(session.terminalBackend ?? '') || !this.deps.registry.capabilities(session.protocol)?.persistentTerminal || session.archivedAt
@@ -149,7 +151,7 @@ export class RecoveryService {
         if (!current || current.revision !== resource.revision || current.identity?.identityId !== receipt.identityId) throw new RuntimeError('RESOURCE_IDENTITY_CONFLICT', 'Original idle terminal resource changed', 409);
         const observation = { observationId: makeId('observation'), identityId: current.identity?.identityId,
           state: 'live' as const, observedAt: now(), evidenceRef: `idle-terminal:${digest(receipt)}` };
-        if (session.terminalBackend === 'tmux' && (this.deps.registry.method(driver, 'isIdle')?.() !== true || this.deps.registry.method(driver, 'hasBackgroundWork')?.() !== false || this.deps.humanWaits.pendingPermissionCount(session.id))) {
+        if (session.terminalBackend === 'tmux' && (!this.deps.registry.adoptable(driver!) || this.deps.registry.method(driver, 'hasBackgroundWork')?.() !== false || this.deps.humanWaits.pendingPermissionCount(session.id))) {
           throw new RuntimeError('IDLE_TERMINAL_ADOPTION_UNSAFE', 'Original tmux terminal is no longer idle', 409);
         }
         const observed = session.terminalBackend === 'tmux'

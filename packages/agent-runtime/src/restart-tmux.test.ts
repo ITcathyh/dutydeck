@@ -133,6 +133,30 @@ tmuxDescribe('restart with a live fixture CLI in isolated tmux', () => {
     expect(h.prompts).toEqual(['long original input', 'queued second', 'queued third']);
   });
 
+  it.each(['full-trust', 'ask'] as const)('takes back the idle terminal of a CLI without an idle-screen rule (%s)', async permissionMode => {
+    const h = await fixture(permissionMode), pid = h.pid();
+    h.complete();
+    await vi.waitFor(() => expect(h.repos.execution.getTaskExecution(h.task.id)?.task.status).toBe('completed'), { timeout: 10_000 });
+    // 服务被强杀时来不及做任何收尾，终端原样留着；这里只断开连接、不补记身份来模拟。
+    const driver = h.drivers[0]!, detach = driver.prepareForDaemonShutdown.bind(driver);
+    driver.prepareForDaemonShutdown = () => detach(true);
+    driver.persistentTerminalIdentity = async () => undefined;
+    await h.close();
+    const restored = await h.open();
+    const next = await restored.runtime.dispatch(h.session.id, 'next input');
+    await vi.waitFor(() => expect(h.prompts).toEqual(['long original input', 'next input']), { timeout: 10_000 });
+    if (permissionMode === 'ask') {
+      const asked = restored.runtime.requestDriverPermission(h.session.id, { title: 'Run tests', operation: { source: 'claude_permission_hook', kind: 'execute', command: 'pnpm test', commandExact: true, disclosure: 'complete', cwd: h.session.cwd } });
+      await vi.waitFor(() => expect(restored.runtime.getPendingPermissions(h.session.id)).toHaveLength(1));
+      await restored.runtime.resolvePermission(h.session.id, restored.runtime.getPendingPermissions(h.session.id)[0]!.id, true);
+      expect(await asked!.decision).toMatchObject({ approved: true });
+    }
+    h.complete(2);
+    await vi.waitFor(() => expect(restored.repos.execution.getTaskExecution(next.id)?.task.status).toBe('completed'), { timeout: 10_000 });
+    expect(h.pid()).toBe(pid);
+    expect(h.prompts).toEqual(['long original input', 'next input']);
+  });
+
   it('rebuilds after a recovered turn settles and its idle CLI naturally exits', async () => {
     const h = await fixture();
     const original = h.repos.execution.getTaskExecution(h.task.id)!.currentAttempt!;

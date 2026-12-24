@@ -165,6 +165,7 @@ export class TurnRunner {
       await submission.send(run, compact, receipt => {
         this.deps.wake(this.deps.bound().markSubmitted(this.deps.attemptFence(ref), receipt));
       });
+      await this.rememberTerminal(session, driver);
       const result = await this.settlement.driverResult(ref, submissionId, { capacityRetry: 'if_safe', observeEnd });
       if (result.status === 'completed') this.deps.agentUnavailable.delete(session.agentId);
     } catch (error) {
@@ -187,6 +188,8 @@ export class TurnRunner {
         }, 'Agent task execution failed');
         // 驱动确认 prompt 没写入（PROMPT_NOT_WRITTEN）时，记过的提交意图不算提交：同样按未提交、可重试结算。
         const notWritten = failureCode === PROMPT_NOT_WRITTEN;
+        const survivor = this.deps.supervisor.drivers.get(id);
+        if (settledSession && survivor) await this.rememberTerminal(settledSession, survivor);
         if (unsubmitted && unsubmitted.state !== 'settled' && (unsubmitted.submissionState === 'not_submitted' || notWritten && unsubmitted.submissionState === 'intent_recorded') && !isTaskFenceRevocation(error)) {
           await this.deps.emit(id, 'error', { message: errorMessage(error), ...(failureCode === 'START_FAILED' || notWritten ? { code: failureCode } : {}) }).catch(failure => this.deps.warnCaught('executeTask.publishFailure', id, failure));
         }
@@ -207,6 +210,13 @@ export class TurnRunner {
     }
     if (ended) await this.deps.options.events.publish({ type: 'turn.ended', session: ended, taskId: task.id }).catch(() => {});
     return this.settlement.taskResult(task, settledSession);
+  }
+  /**
+   * 这一轮里终端进程可能重启过；记下现在的身份，服务被强杀后才认得出它。
+   * 在结算之前写：结算后再等一次写入，会让紧接着的停服误以为这一轮还没结束。
+   */
+  private async rememberTerminal(session: Session, driver: AgentDriver) {
+    await this.deps.persistTerminalReceipt(session, driver).catch(error => this.deps.warnCaught('rememberTerminal', session.id, error));
   }
   async runRecoveredTurn({ session, task, attempt, submission, recovery, resource, agent, options }: RecoveredTurn): Promise<boolean> {
     const lifecycle = this.mutations.owners.lifecycle(session.id), token = this.mutations.turnOwner(session.id);
@@ -264,6 +274,7 @@ export class TurnRunner {
         if (!attached) return;
         // recover 采纳提交后（资源 live、driver 已入 this.deps.supervisor.drivers）flush 启动期 pending 观察。
         this.deps.flushInsightSources(driver);
+        await this.rememberTerminal(session, driver);
         await this.settlement.driverResult(ref, submission.submissionId, { capacityRetry: 'disabled_after_recovery' });
         settledHere = true;
       } catch (error) {

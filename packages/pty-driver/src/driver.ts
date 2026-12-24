@@ -2264,14 +2264,22 @@ export class PtyCliDriver implements AgentDriver {
     };
   }
 
+  /**
+   * 终端和进程的身份，供服务重启后认出原来的空闲终端。只要终端活着就记：被 kill -9 时没有机会补记，
+   * 是否空闲由重启后的驱动按当时的画面重新核对（见 adoptableTerminal）。
+   */
   async persistentTerminalIdentity(): Promise<unknown> {
-    return this.backend.persistent?.adoptionIdentity(!this.claudeSourceConfirmed && !!this.claudeResumeSource
-      && this.safeIdleTmuxReceipt(), this.processProbe, this.backendPid?.pid);
+    const identity = await this.backend.persistent?.adoptionIdentity(this.processProbe, this.backendPid?.pid);
+    // 旧版本只接回带这个标记的 tmux 终端；部署失败切回旧代码时照旧可用。
+    return identity && this.backend.kind === 'tmux' && !this.claudeSourceConfirmed && this.claudeResumeSource && this.spawnPermissionMode === 'full-trust' && this.adoptableTerminal()
+      ? { ...identity as object, reason: 'unconfirmed_claude_source' } : identity;
   }
 
-  private safeIdleTmuxReceipt(): boolean {
-    return this.spawnPermissionMode === 'full-trust' && !this.planGuardActive && this.isIdle()
-      && !this.hasBackgroundWork() && !this.hookPermissions.size && !this.humanWaits.size && !this.awaitingAnswer?.();
+  /** 没有空闲画面判据的 CLI 只要求看不出在忙，写入前仍会核对输入框。 */
+  private adoptableTerminal(): boolean {
+    const { state, evidence } = this.quiescence();
+    return (state === 'idle' || evidence === 'no_idle_screen_matcher') && !this.planGuardActive
+      && !this.hookPermissions.size && !this.humanWaits.size && !this.awaitingAnswer?.();
   }
 
   async attachTerminal(identity?: unknown): Promise<boolean> {
@@ -2284,7 +2292,7 @@ export class PtyCliDriver implements AgentDriver {
       await this.reattach(original, false);
       if (identity !== undefined) {
         if (!original.assertOwnedIdentity) await this.transcript?.flush();
-        await this.backend.persistent!.verifyAdoption(identity, () => this.safeIdleTmuxReceipt(), this.processProbe, this.backendPid?.pid);
+        await this.backend.persistent!.verifyAdoption(identity, () => this.adoptableTerminal(), this.processProbe, this.backendPid?.pid);
       }
       (await this.markReattached());
       this.recoveryRejected = false;

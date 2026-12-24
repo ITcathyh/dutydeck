@@ -83,7 +83,8 @@ export interface PersistentSessionBackend extends SessionBackend {
   stopAttached(probe?: ProcessProbe): Promise<void>;
   attachedExitVerified(probe: ProcessProbe | undefined, pid: number | undefined, preserve: boolean): Promise<boolean>;
   idleProcessesVerified?(identity: string, probe: ProcessProbe): boolean;
-  adoptionIdentity(allowIdle: boolean, probe?: ProcessProbe, pid?: number): Promise<unknown>;
+  /** Identity of the live terminal and its process, recorded so that a later daemon can prove it is the same one. */
+  adoptionIdentity(probe?: ProcessProbe, pid?: number): Promise<unknown>;
   verifyAdoption(snapshot: unknown, idle: () => boolean, probe?: ProcessProbe, pid?: number): Promise<void>;
   captureIdentity(probe?: ProcessProbe): Promise<unknown>;
   captureAbsence(probe?: ProcessProbe): Promise<unknown>;

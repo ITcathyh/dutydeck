@@ -33,6 +33,13 @@ it('adopts only the exact idle receipt under the current claim, keeping creation
     await repos.artifacts.savePermission(f.sessionId, { id: 'pending', title: 'Pending approval', status: 'pending' });
     expect(() => x.adoptIdleTmux(f, r.resourceId, r.revision, receipt, observation)).toThrow(); unchanged();
     await repos.artifacts.savePermission(f.sessionId, { id: 'pending', title: 'Pending approval', status: 'denied' });
+    // 凭据里的权限模式必须就是这个会话的；计划阶段（deny-all）启动的终端不接。
+    for (const permissionMode of ['ask', 'deny-all', undefined]) {
+      const other = canonicalExecutionJson({ ...JSON.parse(receipt), options: { ...(permissionMode ? { permissionMode } : {}) } });
+      await repos.config.set(`runtime_idle_terminal:${f.sessionId}`, other);
+      expect(() => x.adoptIdleTmux(f, r.resourceId, r.revision, other, { ...observation, evidenceRef: 'idle-terminal:' + createHash('sha256').update(other).digest('hex') })).toThrow(); unchanged();
+    }
+    await repos.config.set(`runtime_idle_terminal:${f.sessionId}`, receipt);
     const adopted = x.adoptIdleTmux(f, r.resourceId, r.revision, receipt, observation);
     expect(adopted.controller).toEqual(r.controller);
     expect(adopted.holder?.instanceId).toBe('second');

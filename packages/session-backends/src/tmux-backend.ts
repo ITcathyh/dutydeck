@@ -179,11 +179,11 @@ export class TmuxBackend implements PersistentSessionBackend {
   idleProcessesVerified(identity: string, probe: ProcessProbe) {
     return !!this.liveIdentity && this.liveIdentity.identities.every(item => processIdentityKey(item) === identity || probe.observe(item) === 'dead');
   }
-  async adoptionIdentity(allowIdle: boolean, probe?: ProcessProbe, pid?: number) {
-    if (!allowIdle || !this.liveIdentity || !probe || !pid) return undefined;
+  async adoptionIdentity(probe?: ProcessProbe, pid?: number) {
+    if (!this.liveIdentity || !probe || !pid) return undefined;
     const process = probe.identify(pid);
     if (probe.observe(process) !== 'alive') return undefined;
-    return { kind: 'tmux', reason: 'unconfirmed_claude_source', tmux: this.liveIdentity, process };
+    return { kind: 'tmux', tmux: this.liveIdentity, process };
   }
   async verifyAdoption(snapshot: unknown, idle: () => boolean, probe?: ProcessProbe, pid?: number) {
     const expected = snapshot as { kind?: string; tmux?: OwnedTmuxIdentity; process?: ReturnType<ProcessProbe['identify']> };
