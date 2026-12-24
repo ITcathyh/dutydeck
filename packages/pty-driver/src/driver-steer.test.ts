@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,8 @@ const border = '─'.repeat(100);
 const frame = (state: string, id?: string) => `\x1b]7501;state=${state}${id ? `:id=${id}` : ''}:app=claude-code\x07`;
 let cwd: string, transcript: string, driver: PtyCliDriver, events: NormalizedDriverEvent[];
 let output: (data: string) => void, exit: (code: number) => void;
-let draft: string, dialog: string | undefined, writes: string[], interrupts: number;
+let draft: string, dialog: string | undefined, writes: string[], interrupts: number, deleted: boolean;
+let padded: boolean;
 let onSubmit: (text: string) => void, onKey: (key: string) => void, onInterrupt: () => void;
 
 const append = (...entries: object[]) => appendFileSync(transcript, entries.map(entry => JSON.stringify({ timestamp: new Date().toISOString(), ...entry }) + '\n').join(''));
@@ -24,10 +26,12 @@ const duration = (uuid: string, parentUuid: string) => ({ type: 'system', subtyp
 const enqueue = (text: string) => ({ type: 'queue-operation', operation: 'enqueue', content: text });
 const absorb = (text: string) => ({ type: 'queue-operation', operation: 'remove', content: text, reason: 'absorbed_mid_turn' });
 const dequeue = { type: 'queue-operation', operation: 'dequeue' };
-const render = () => dialog ?? ['● working', '', border, ...`❯\u00a0${draft}`.split('\n').map((row, index) => index ? `  ${row}` : row), border, '  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt'].join('\n');
+const render = () => dialog ?? ['● working', '', border, ...`❯\u00a0${draft}`.split('\n').map((row, index) => index ? `  ${row}` : row), border, `  [Model] │ project${deleted ? '      ctrl+y to paste deleted text' : ''}`, '  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt'].join('\n');
 
 const completed = () => events.filter(event => event.type === 'completed').map(event => event.data.stopReason);
 const texts = () => events.filter(event => event.type === 'text').map(event => event.data.text);
+const unused = () => events.filter(event => event.data?.state === 'steering_unused').map(event => event.data.sha256);
+const sha = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 /** 轮询间隔 300ms，留足两次。 */
 const poll = () => wait(700);
@@ -38,12 +42,18 @@ async function setup(id = 'claude-code', permissionMode: 'ask' | 'full-trust' = 
     interrupt() { interrupts++; onInterrupt(); },
     captureCurrentScreen(_scrollback, onCursor) {
       const screen = render();
-      if (dialog === undefined) onCursor?.(screen.split('\n').length - 3);
+      if (dialog === undefined) onCursor?.(screen.split('\n').length - 4);
+      // tmux keeps the blanks Claude painted behind the draft; only the capture that reads the cursor can tell them from typed spaces.
+      return padded ? screen.replace(`❯\u00a0${draft}`, `❯\u00a0${draft}${' '.repeat(28)}`) : screen;
+    },
+    captureInputSubmissionScreen(onCursor) {
+      const screen = render();
+      if (dialog === undefined) onCursor?.(screen.split('\n').length - 4);
       return screen;
     },
     write(data: string) {
       writes.push(data);
-      if (data === '\x15') { draft = draft.endsWith('\n') ? draft.slice(0, -1) : draft.slice(0, draft.lastIndexOf('\n') + 1); return true; }
+      if (data === '\x15') { deleted = draft !== ''; onKey(data); draft = draft.endsWith('\n') ? draft.slice(0, -1) : draft.slice(0, draft.lastIndexOf('\n') + 1); return true; }
       if (data === '\r') {
         if (draft.endsWith('\\')) draft = draft.slice(0, -1) + '\n';
         else { const text = draft; draft = ''; onSubmit(text); }
@@ -81,7 +91,7 @@ beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), 'dd-steer-'));
   const project = join(cwd, 'projects', realpathSync(cwd).replace(/[^A-Za-z0-9-]/g, '-')); mkdirSync(project, { recursive: true });
   transcript = join(project, `${pinnedSessionUuid('ses_steer')}.jsonl`); writeFileSync(transcript, '');
-  events = []; draft = ''; dialog = undefined; writes = []; interrupts = 0; onSubmit = () => {}; onKey = () => {}; onInterrupt = () => {};
+  events = []; draft = ''; deleted = false; padded = false; dialog = undefined; writes = []; interrupts = 0; onSubmit = () => {}; onKey = () => {}; onInterrupt = () => {};
 });
 afterEach(async () => { await driver?.stop(); vi.useRealTimers(); vi.restoreAllMocks(); rmSync(cwd, { recursive: true, force: true }); });
 
@@ -204,12 +214,56 @@ describe('uncertain delivery', () => {
     append(answer('final', 'input', 'done'), duration('end', 'final')); output(frame('done')); await wait(3_000);
     expect(completed()).toEqual([]);
     await wait(5_000); await pending; expect(completed()).toEqual(['end_turn']);
+    expect(unused()).toEqual([sha('extra rule')]);
+    expect(events.findIndex(event => event.data?.state === 'steering_unused')).toBeLessThan(events.findIndex(event => event.type === 'completed'));
+  });
+  it('says that a message handed back to the composer after delivery was never run', async () => {
+    await setup(); const { pending } = await running();
+    const result = steer(); await wait(9_000); expect(result.outcome).toBe('injected');
+    append({ type: 'queue-operation', operation: 'remove', content: 'extra rule' }); await poll(); expect(unused()).toEqual([]);
+    await finishTurn([answer('final', 'input', 'done'), duration('end', 'final')]); await pending;
+    expect(completed()).toEqual(['end_turn']); expect(unused()).toEqual([sha('extra rule')]);
+  });
+  it('says nothing about messages Claude used or somebody else typed', async () => {
+    await setup(); const { pending } = await running();
+    steer(); await wait(2_000); append(absorb('extra rule'), enqueue('typed by hand'), { type: 'queue-operation', operation: 'remove', content: 'typed by hand' }); await poll();
+    await finishTurn([answer('final', 'input', 'done'), duration('end', 'final')]); await pending; expect(unused()).toEqual([]);
   });
   it('erases its own unsent draft when a dialog opens while typing, so the message stays deliverable', async () => {
     await setup('claude-code', 'ask'); await running();
     onKey = () => { onKey = () => {}; driver.requestPermission!({ toolName: 'Bash' } as never); };
-    const result = steer('first line\nsecond line'); await wait(6_000);
+    const result = steer('first line\nsecond line'); await wait(9_000);
     expect(result.outcome).toBe('promptRequired'); expect(draft).toBe(''); expect(writes).not.toContain('\r');
+  });
+  it('recognizes its own draft although the terminal pads the composer row with blanks', async () => {
+    await setup('claude-code', 'ask'); await running(); padded = true;
+    onKey = () => { onKey = () => {}; driver.requestPermission!({ toolName: 'Bash' } as never); };
+    const result = steer('first line\nsecond line'); await wait(9_000);
+    expect(result.outcome).toBe('promptRequired'); expect(draft).toBe('');
+  });
+  it('reports a message Claude already took as delivered even though somebody else pressed Enter', async () => {
+    await setup(); const { pending } = await running();
+    // Somebody attached to the terminal submits the finished draft before this driver's own Enter.
+    onKey = () => { onKey = () => {}; const text = draft; draft = ''; append(enqueue(text), absorb(text)); };
+    const result = steer(); await wait(8_000);
+    expect(result).toEqual({ outcome: 'injected' }); expect(writes).not.toContain('\r');
+    await finishTurn([answer('final', 'input', 'done'), duration('end', 'final')]); await pending;
+    expect(completed()).toEqual(['end_turn']);
+  });
+  it.each([
+    ['nothing at all', undefined],
+    ['only its first part', 'first'],
+  ])('does not take an empty composer for an unsent message when Claude recorded %s', async (_, recorded) => {
+    await setup(); await running();
+    onKey = () => { onKey = () => {}; draft = ''; if (recorded) append(enqueue(recorded)); };
+    const result = steer('first line\nsecond line'); await wait(20_000);
+    expect(result.error).toMatchObject({ code: 'DRIVER_INPUT_UNCONFIRMED' }); expect(writes).not.toContain('\r');
+  });
+  it('does not call a draft unsent when it was submitted right before the delete key', async () => {
+    await setup('claude-code', 'ask'); await running();
+    onKey = data => { if (data === '\x15') { append(enqueue(draft)); draft = ''; deleted = false; } else { driver.requestPermission!({ toolName: 'Bash' } as never); } };
+    const result = steer(); await wait(20_000);
+    expect(result.outcome).not.toBe('promptRequired');
   });
   it('reports unknown when the half-typed draft is no longer its own', async () => {
     await setup(); await running();
@@ -232,13 +286,21 @@ describe('interruption and lifecycle', () => {
     output(frame('idle')); await wait(3_000); await pending;
     expect(completed()).toEqual(['cancelled']); expect(result.outcome).toBe('injected'); expect(draft).toBe('');
   });
-  it('leaves a hand-typed message in the composer when it is stopped', async () => {
+  it('stops only its own turn when a hand-typed message is waiting', async () => {
     await setup(); const { pending } = await running();
-    onInterrupt = () => { if (interrupts === 2) draft = 'typed by hand'; };
     append(enqueue('typed by hand')); await poll(); await driver.interrupt();
-    append(dequeue, user('second', 'typed by hand', 'input')); output(frame('working')); await poll();
-    expect(interrupts).toBe(2); output(frame('idle')); await wait(6_000); await pending;
-    expect(draft).toBe('typed by hand'); expect(completed()).toEqual(['cancelled']);
+    append(dequeue, { type: 'user', uuid: 'stopped', parentUuid: 'input', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }, user('second', 'typed by hand', 'stopped')); output(frame('working')); await poll();
+    append(answer('second-answer', 'second', 'not ours')); output(frame('done')); await wait(6_000); await pending;
+    expect(interrupts).toBe(1); expect(completed()).toEqual(['cancelled']); expect(texts()).toEqual([]);
+  });
+  it('withdraws a message already reported as delivered when the turn is stopped', async () => {
+    await setup(); const { pending } = await running();
+    const result = steer(); await wait(9_000); expect(result.outcome).toBe('injected');
+    onInterrupt = () => { if (interrupts === 2) draft = 'extra rule'; };
+    await driver.interrupt();
+    append(dequeue, user('second', 'extra rule', 'input')); output(frame('working')); await poll();
+    output(frame('idle')); await wait(6_000); await pending;
+    expect(interrupts).toBe(2); expect(draft).toBe(''); expect(completed()).toEqual(['cancelled']);
   });
   it('stops typing on interrupt and leaves no draft behind', async () => {
     await setup(); const { pending } = await running();
@@ -255,13 +317,25 @@ describe('interruption and lifecycle', () => {
     await expect(pending).rejects.toThrow(); await wait(10);
     expect(result.error).toBeInstanceOf(Error);
   });
-  it('keeps following a message typed by hand in the terminal', async () => {
+  it('leaves a message typed by hand in the terminal, its answer and its usage out of the turn', async () => {
     await setup(); const { pending } = await running();
-    append(enqueue('typed by hand'), answer('first', 'input', 'first answer'), duration('first-end', 'first')); output(frame('done')); await wait(1_000);
-    expect(completed()).toEqual([]);
-    append(dequeue, user('second', 'typed by hand', 'first-end')); output(frame('working')); await poll();
-    await finishTurn([answer('second-answer', 'second', 'second answer'), duration('end', 'second-answer')]); await pending;
-    expect(completed()).toEqual(['end_turn']); expect(texts()).toEqual(['first answer', 'second answer']);
+    append(enqueue('typed by hand'), answer('first', 'input', 'first answer'), dequeue, duration('first-end', 'first'), user('second', 'typed by hand', 'first-end')); output(frame('working')); await poll();
+    expect(await driver.steer!('extra rule')).toBe('promptRequired');
+    await finishTurn([answer('second-answer', 'second', 'not ours'), duration('end', 'second-answer')]); await wait(3_000); await pending;
+    expect(completed()).toEqual(['end_turn']); expect(texts()).toEqual(['first answer']);
+    expect(events.find(event => event.data?.state === 'turn_usage')?.data.breakdown).toMatchObject({ outputTokens: 2 });
+  });
+  it.each(['after', 'before'])('does not take the same words typed by hand for its own message when it never typed any, run %s it gave up', async when => {
+    await setup(); const { pending } = await running();
+    // While Claude holds a queued message its composer shows a hint, so this driver keeps waiting without typing.
+    draft = 'Press up to edit queued messages';
+    const result = steer(); await wait(300); append(enqueue('extra rule')); await poll();
+    const runs = () => append(answer('first', 'input', 'first answer'), dequeue, duration('first-end', 'first'), user('second', 'extra rule', 'first-end'));
+    if (when === 'before') runs();
+    await wait(6_000); expect(result.outcome).toBe('promptRequired'); expect(writes).toEqual([]);
+    if (when === 'after') runs();
+    await finishTurn([answer('second-answer', 'second', 'not ours'), duration('end', 'second-answer')]); await wait(3_000); await pending;
+    expect(completed()).toEqual(['end_turn']); expect(texts()).toEqual(['first answer']); expect(unused()).toEqual([]);
   });
 });
 

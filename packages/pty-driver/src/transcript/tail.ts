@@ -22,7 +22,7 @@ import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { normalizeInputText } from './input-receipt.js';
 
 import type { TranscriptCursor, TranscriptEventSource, TranscriptPosition } from '@dutydeck/cli-adapters';
-export type { TranscriptCursor, TranscriptEventSource, TranscriptPosition, TranscriptCompactionObservation } from '@dutydeck/cli-adapters';
+export type { TrackedSteering, TranscriptCursor, TranscriptEventSource, TranscriptPosition, TranscriptCompactionObservation } from '@dutydeck/cli-adapters';
 
 /** Loose shape of a parsed JSONL entry — mappers narrow per CLI schema. */
 export type TranscriptEntry = any;
@@ -263,7 +263,7 @@ export class JsonlTailer implements TranscriptEventSource {
   private async tick(resolvedPath: string | undefined, waterline: number | undefined, generation: number, previousSize?: number): Promise<void> {
     try {
       if (!this.currentPath) {
-        const path = (this.followSegments || this.followGenerations) && this.restoreCursor?.path && this.validateRestorePath?.(this.restoreCursor.path)
+        let path = (this.followSegments || this.followGenerations) && this.restoreCursor?.path && this.validateRestorePath?.(this.restoreCursor.path)
           ? this.restoreCursor.path : resolvedPath;
         if (!path) {
           if (this.restoreCursor?.path) {
@@ -272,6 +272,7 @@ export class JsonlTailer implements TranscriptEventSource {
           this.pendingBirth = true;
           return;
         }
+        if (this.restoreCursor?.path && this.sameFile(path, this.restoreCursor.path)) path = this.restoreCursor.path;
         if (this.restoreCursor?.path && path !== this.restoreCursor.path) {
           throw new TranscriptRestoreError(`Transcript restore rejected: cursor path ${this.restoreCursor.path} differs from resolved path ${path}`);
         }
@@ -337,7 +338,8 @@ export class JsonlTailer implements TranscriptEventSource {
       }
       if (this.watchForSwitch) {
         const path = resolvedPath;
-        if (path && path !== this.currentPath) {
+        // One file can be reached under two names (a home directory behind a symlink); only another file is a switch.
+        if (path && !this.sameFile(path, this.currentPath)) {
           if (this.followGenerations) {
             // A generation can replace an already-unlinked old file, or copy
             // its unfinished UTF-8 suffix as a complete new record. Drain all
@@ -532,6 +534,14 @@ export class JsonlTailer implements TranscriptEventSource {
         .digest('hex');
       for (const cb of this.callbacks) cb({ ...ev, sourceId } as NormalizedDriverEvent);
     }
+  }
+
+  private sameFile(path: string, other: string): boolean {
+    if (path === other) return true;
+    try {
+      const a = statSync(path), b = statSync(other);
+      return a.dev === b.dev && a.ino === b.ino;
+    } catch { return false; }
   }
 
   private fileSize(path: string): number | undefined {

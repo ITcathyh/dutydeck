@@ -210,6 +210,16 @@ export class EventIngest {
     if (event.type !== 'permission_request' && event.type !== 'tool_call' && event.type !== 'tool_result') return data;
     return { ...data, id: this.scopedId(scope, String(data.id)), ...(data.toolCallId ? { toolCallId: this.scopedId(scope, String(data.toolCallId)) } : {}) };
   }
+  /** 驱动只知道送进去的正文摘要；按账本里的插话记录找回是哪条消息，让发起人知道要重发什么。 */
+  private async unusedSteeringNotice(session: Session, scope: SessionFence | undefined, sha256: string) {
+    const start = scope && isAttemptRef(scope) ? this.deps.repos.execution.getAttemptEvents(scope.attemptId, { limit: 1 })[0]?.sequence : undefined;
+    const taskId = start === undefined ? undefined : (await this.deps.repos.events.list(session.id, start)).reverse()
+      .map(item => item.data as { state?: string; mode?: string; sha256?: string; inputTaskId?: string } | undefined)
+      .find(data => data?.state === 'prompt_assembly' && data.mode === 'steer' && data.inputTaskId && data.sha256?.startsWith(sha256))?.inputTaskId;
+    const text = (taskId && this.deps.repos.execution.getTaskExecution(taskId)?.task.prompt || '').replace(/\s+/g, ' ').trim();
+    const chars = Array.from(text);
+    return { state: 'notice', kind: 'steering_unused', message: `插话没有执行，请重发${text ? `：「${chars.length > 80 ? `${chars.slice(0, 80).join('')}…` : text}」` : '。'}` };
+  }
   async consume(session: Session, event: NormalizedDriverEvent, eventId: string, hostDecision?: 'allow' | 'deny') {
     const scope = this.deps.currentRef(session.id);
     if (event.type === 'status' && event.data?.state === 'prompt_assembly') {
@@ -228,6 +238,7 @@ export class EventIngest {
     }
     let data = this.driverEventData(scope, event);
     if (event.type === 'permission_request') data = this.deps.humanWaits.annotate(session.id, data);
+    if (event.type === 'status' && data?.state === 'steering_unused') data = await this.unusedSteeringNotice(session, scope, String(data.sha256));
     let tools: AttemptTools | undefined;
     if ((event.type === 'tool_call' || event.type === 'tool_result') && scope && isAttemptRef(scope)) {
       tools = this.attemptTools.get(scope.attemptId);

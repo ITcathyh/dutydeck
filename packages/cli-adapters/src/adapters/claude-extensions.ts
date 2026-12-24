@@ -68,6 +68,8 @@ export const claudeExtensions: CliExtensions = {
     return original ? claudeInputExtensions.cleanPrompt(cleaned.trimEnd(), original) : cleaned;
   },
   draftViewport: claudeDraftViewport,
+  // 2.1.357 只在 Ctrl-U、Ctrl-K 删掉文字后显示，提交消息不会。
+  draftDeleted: screen => /\bctrl\+y to paste deleted text\b/i.test(screen),
   ownsDraft: (screen, draft) => ownedClaudeComposerWithWrap(screen, draft, false),
   permissions: { secretGuardActive },
   compact: { statusBlocks, ownsComposer: ownedClaudeComposer, ownsMenu: ownedClaudeCompactMenu },

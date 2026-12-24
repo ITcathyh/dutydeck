@@ -84,6 +84,7 @@ const OWNER_OPTION = '@dutydeck_owner_id';
 const METADATA_OPTIONS = {
   first_prompt_sent: '@dutydeck_first_prompt_sent',
   turn_id: '@dutydeck_turn_id',
+  steered_inputs: '@dutydeck_steered_inputs',
 } as const;
 
 export type TmuxDutydeckMetadataKey = keyof typeof METADATA_OPTIONS;

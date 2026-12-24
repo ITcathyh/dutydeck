@@ -18,7 +18,7 @@ type Pane = { pane_id: string; terminal_id: string };
 interface State {
   launch_id: string; owner: string; name: string; socket: string; dev: string; ino: string;
   server: PhysicalProcessIdentity; pane: Pane | null; launching?: boolean; close_intent?: boolean; root: PhysicalProcessIdentity;
-  process_session?: number; process_cgroup: string; identities: PhysicalProcessIdentity[]; closed?: boolean; first_prompt_sent?: string; turn_id?: string;
+  process_session?: number; process_cgroup: string; identities: PhysicalProcessIdentity[]; closed?: boolean; first_prompt_sent?: string; turn_id?: string; steered_inputs?: string;
 }
 export interface HerdrBackendOptions {
   binary: string; stateFile: string; ownerId: string; processProbe: ProcessProbe;
@@ -435,8 +435,8 @@ export class HerdrBackend implements PersistentSessionBackend {
     this.executionTimer = timer; timer.unref();
   }
   async assertOwnedIdentity(raw: unknown): Promise<void> { this.validateIdentity(raw); (await this.checked()); }
-  async getDutydeckMetadata(key: 'first_prompt_sent' | 'turn_id'): Promise<string | undefined> { (await this.checked()); return this.state![key]; }
-  async setDutydeckMetadata(key: 'first_prompt_sent' | 'turn_id', value: string): Promise<void> { (await this.checked()); this.state![key] = value; this.persist(); }
+  async getDutydeckMetadata(key: TerminalMetadataKey): Promise<string | undefined> { (await this.checked()); return this.state![key]; }
+  async setDutydeckMetadata(key: TerminalMetadataKey, value: string): Promise<void> { (await this.checked()); this.state![key] = value; this.persist(); }
   async write(data: string): Promise<boolean> {
     const generation = this.inputGeneration;
     const state = (await this.checked());

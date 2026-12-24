@@ -66,7 +66,7 @@ export interface SessionBackend {
 /** Tri-state tmux session probe (command failure ≠ session missing). */
 export type SessionProbe = 'exists' | 'missing' | 'unknown';
 
-export type TerminalMetadataKey = 'first_prompt_sent' | 'turn_id';
+export type TerminalMetadataKey = 'first_prompt_sent' | 'turn_id' | 'steered_inputs';
 export interface PersistentSessionBackend extends SessionBackend {
   readonly ownerId?: string;
   readonly initialScreen?: { data: string; cols: number; rows: number };
