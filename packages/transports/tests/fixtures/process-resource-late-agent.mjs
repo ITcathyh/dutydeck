@@ -1,4 +1,4 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import readline from 'node:readline';
 
 const emit = o => process.stdout.write(JSON.stringify(o) + '\n');
@@ -34,3 +34,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 });
 
 process.stdin.resume();
+if (process.env.PROCESS_RESOURCE_READY_FILE) {
+  writeFileSync(process.env.PROCESS_RESOURCE_READY_FILE, String(process.pid));
+}

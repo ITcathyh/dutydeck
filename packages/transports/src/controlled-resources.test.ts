@@ -557,6 +557,7 @@ describe('controlled resources and fixed submission protocol', () => {
 
     const promptLog = join(dir, 'prompts.jsonl');
     const lateLog = join(dir, 'late.log');
+    const readyFile = join(dir, 'agent.ready');
 
     const agent = agentConfigSchema.parse({
       id: 'controlled-late-timeout',
@@ -567,6 +568,7 @@ describe('controlled resources and fixed submission protocol', () => {
       cwd: dir,
       env: {
         PROCESS_RESOURCE_PROMPT_LOG: promptLog,
+        PROCESS_RESOURCE_READY_FILE: readyFile,
         LATE_EVENT_LOG: lateLog
       },
       timeout: 0.08, // 80ms 真实产品计时器
@@ -594,7 +596,9 @@ describe('controlled resources and fixed submission protocol', () => {
     expect(old).toBeDefined();
     const oldChild = old.child as ChildProcess;
 
-    // 触发真实 80ms 超时（不要用主动 interrupt 替代）
+    // 子进程冷启动可能超过 80ms，先等它开始读请求，再测真实的任务超时。
+    await vi.waitFor(() => expect(existsSync(readyFile)).toBe(true), { interval: 5, timeout: 3_000 });
+
     const first = await runtime.send(session.id, 'first-timeout');
     expect(first.status).toBe('reconcile_required');
 
