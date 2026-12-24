@@ -87,7 +87,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
     repos, config, service, log, sent, updates, prompts,
     get runtime() { return runtime; },
     get coordinator() { return coordinator; },
-    finish: () => gates.shift()?.(),
+    finish: () => gates.shift()!(),
     finishAll: () => { open = true; for (const done of gates.splice(0)) done(); },
     textOf: (card: any) => `${card?.markdown ?? ''}${JSON.stringify(card?.elements ?? [])}`,
     cardsOf: (id: string) => [...sent, ...updates].filter(card => card.taskId === id),
@@ -284,6 +284,8 @@ describe('撤回已经开始执行的消息', () => {
     const h = await harness({ steer: async () => 'injected' });
     await h.accepted('om_1', '第一件事');
     await vi.waitFor(() => expect(h.live('om_1')?.state).toBe('running'));
+    // 过程卡先显示 running，驱动收到第一条消息后才能插话。
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
     await h.accepted('om_2', '/steer 补充一点');
     await vi.waitFor(() => expect(h.live('om_2')?.steered).toBe('injected'));
     await h.recall('om_2');
@@ -332,6 +334,7 @@ describe('撤回已并入下一条的消息', () => {
   });
   it('合并的那条已经开始执行：不中断，在它的过程卡上说明', async () => {
     const h = await merged();
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
     h.finish();
     await vi.waitFor(() => expect(h.live('om_2')?.state).toBe('running'));
     await h.recall('om_1');
