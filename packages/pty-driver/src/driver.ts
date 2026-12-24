@@ -1043,6 +1043,8 @@ export class PtyCliDriver implements AgentDriver {
       }
       if (!tracked || !writeFailed || erased && !tracked.received && !this.stopped) {
         if (tracked) { tracked.forget(); this.steeredInputs.pop(); await this.saveSteeredInputs().catch(saveError => this.warnCaught('steer.metadata', saveError)); }
+        // The completion check below ignores the turn while a submission is open, and its done signal may already be spent.
+        if (this.activeSubmission === submission) this.activeSubmission = undefined;
         this.endSteering(controller);
         return 'promptRequired';
       }
@@ -2346,7 +2348,7 @@ export class PtyCliDriver implements AgentDriver {
       completing = true;
       void (async () => {
         if (!this.turnActive || this.stopped || !this.idleDetector?.programStatusAllowsIdle()) return;
-        if (this.awaitingRecoveryTranscript) return;
+        if (this.awaitingRecoveryTranscript && !this.interruptPending) return;
         // Streaming can pause with an old prompt still on screen. Only the
         // current footer counts; earlier busy text may remain in the answer.
         const footer = this.snapshot?.lastLine() ?? '';

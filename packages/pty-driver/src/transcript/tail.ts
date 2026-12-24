@@ -219,7 +219,7 @@ export class JsonlTailer implements TranscriptEventSource {
     }
     if (cursor.path) {
       const path = this.resolvePath();
-      if (path !== cursor.path && !this.validateRestorePath?.(cursor.path)) {
+      if (!(path && this.sameFile(path, cursor.path)) && !this.validateRestorePath?.(cursor.path)) {
         throw new TranscriptRestoreError(`Transcript restore rejected: cursor path ${cursor.path} differs from resolved path ${path ?? 'undefined'}`);
       }
       const size = this.fileSize(cursor.path);

@@ -107,8 +107,8 @@ const cutOff = (count: number) => Array.from({ length: count }, (_, index) => [
     message: { id: `cut-message-${index}`, role: 'assistant', stop_reason: 'max_tokens', content: [{ type: 'text', text: `PART_${index}` }] } },
   { type: 'user', uuid: `resume-${index}`, parentUuid: `cut-${index}`, isMeta: true, message: { role: 'user', content: 'Output token limit hit. Resume directly.' } },
 ]).flat();
-it('reports an error when Claude gives up on an answer that keeps hitting the output limit', async () => {
-  const h = await fixture('');
+it.each([['no earlier turn', ''], ['an earlier completed turn', line(duration('historical'))]])('reports an error when Claude gives up on an answer that keeps hitting the output limit after %s', async (_, history) => {
+  const h = await fixture(history);
   h.append(...cutOff(4).slice(0, -1), { type: 'assistant', uuid: 'gave-up', parentUuid: 'cut-3', isApiErrorMessage: true, error: 'max_output_tokens', apiError: 'max_output_tokens',
     message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: response exceeded the output token maximum.' }] } });
   h.output(frame('done')); await vi.advanceTimersByTimeAsync(3_000); await h.pending;

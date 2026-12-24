@@ -177,3 +177,12 @@ it('keeps the bound turn when the same transcript is later found under its real 
   appendFileSync(alias, line(answer('final', 'input', 'done')) + line(duration('end', 'final'))); await source.flush();
   expect(texts).toEqual(['done']); expect(source.hasTurnTerminal()).toBe(true);
 });
+it('restores a cursor saved under a symlinked home when the restarted service resolves the real path', async () => {
+  directory = mkdtempSync(join(tmpdir(), 'dd-claude-steering-')); mkdirSync(join(directory, 'real')); symlinkSync(join(directory, 'real'), join(directory, 'link'));
+  const alias = join(directory, 'link', 'session.jsonl'), history = line(user('old', 'earlier'));
+  writeFileSync(alias, history + line(user('input', 'original')) + line(answer('final', 'input', 'done')) + line(duration('end', 'final')));
+  source = new ClaudeTranscriptTailer({ cwd: directory, transcriptPath: realpathSync(alias) });
+  const texts: string[] = []; source.onEvent(event => { if (event.type === 'text') texts.push(event.data.text); });
+  source.restore({ path: alias, offset: Buffer.byteLength(history) }); source.start(); await source.flush();
+  expect(texts).toEqual(['done']); expect(source.hasTurnTerminal()).toBe(true);
+});
