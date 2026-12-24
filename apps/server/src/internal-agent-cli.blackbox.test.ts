@@ -10,17 +10,15 @@ import { internalAgentRoute } from './agent-host/internal-agent-route.js';
 
 let fullCli: string;
 let internalCli: string;
-const cleanups: Array<() => Promise<void>> = [];
+let cleanup: (() => Promise<void>) | undefined;
 beforeAll(async () => {
-  const [full, internal] = await Promise.all([
-    bundleCliForTest('full-cli-parity'),
-    bundleCliForTest('internal-agent-cli-parity', join(process.cwd(), 'apps/server/src/internal-agent-cli.ts'))
-  ]);
-  fullCli = full.path;
-  internalCli = internal.path;
-  cleanups.push(full.cleanup, internal.cleanup);
+  // The two entry points are built together, including in a focused test run.
+  const bundle = await bundleCliForTest('cli-parity');
+  fullCli = bundle.path;
+  internalCli = join(dirname(fullCli), 'internal-agent-cli.js');
+  cleanup = bundle.cleanup;
 });
-afterAll(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterAll(() => cleanup?.());
 
 interface RecordedRequest {
   method?: string;

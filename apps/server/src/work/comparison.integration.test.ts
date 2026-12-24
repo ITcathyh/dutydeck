@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { agentConfigSchema, type AgentDriver, type WorkItem } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
@@ -24,16 +24,25 @@ const exists = (path: string) => stat(path).then(() => true, () => false);
 
 interface Call { sessionId: string; prompt: string; finish(text: string, outcome?: 'completed' | 'failed' | 'cancelled'): void }
 
+const gitAt = (source: string) => async (...args: string[]) =>
+  (await run('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args])).stdout.trim();
+let seed: string;
+beforeAll(async () => {
+  seed = await mkdtemp(join(tmpdir(), 'dutydeck-compare-seed-'));
+  const git = gitAt(seed);
+  await git('init');
+  await writeFile(join(seed, 'seed.txt'), 'baseline\n');
+  await writeFile(join(seed, '.gitignore'), '*.local\n');
+  await git('add', '.');
+  await git('commit', '-m', 'fixture');
+});
+afterAll(async () => { if (seed) await rm(seed, { recursive: true, force: true }); });
+
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-compare-'));
   const source = join(directory, 'repo');
-  await mkdir(source);
-  const git = async (...args: string[]) => (await run('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args])).stdout.trim();
-  await git('init');
-  await writeFile(join(source, 'seed.txt'), 'baseline\n');
-  await writeFile(join(source, '.gitignore'), '*.local\n');
-  await git('add', '.');
-  await git('commit', '-m', 'fixture');
+  await cp(seed, source, { recursive: true });
+  const git = gitAt(source);
   const repos = createRepositories(join(directory, 'test.db'), { newDatabaseAuthority: 'ledger_v1' });
   const agents = ['alpha', 'beta'].map(id => agentConfigSchema.parse({ id, name: id, command: 'fake', protocol: 'acp', cwd: source, permissionMode: 'ask' }));
   const calls: Call[] = []; const stopped: string[] = [];
