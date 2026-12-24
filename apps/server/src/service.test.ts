@@ -767,6 +767,9 @@ describe('production PTY backend injection', () => {
       // The CLI accepted the turn, but its history is no longer available for
       // native resume. Shutdown must preserve that unverified original pane.
       rmSync(transcript);
+      // A draft somebody left in the composer keeps the restarted service from taking the terminal back.
+      spawnSync('tmux', ['send-keys', '-t', backend.sessionName, '-l', 'half-typed']);
+      await vi.waitFor(() => expect(spawnSync('tmux', ['capture-pane', '-p', '-t', backend.sessionName], { encoding: 'utf8' }).stdout).toContain('half-typed'));
       await first.close();
       expect(spawnSync('tmux', ['has-session', '-t', backend.sessionName]).status).toBe(0);
 

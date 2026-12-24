@@ -49,10 +49,6 @@ export class DriverRegistry {
     const quiescence = this.method(driver, 'quiescence');
     return quiescence ? quiescence().state === 'idle' : this.method(driver, 'isIdle')?.() === true;
   }
-  /** 重启后能否接回：确认空闲；没有空闲画面判据的 CLI 只要求看不出在忙，写入前驱动仍会核对输入框。 */
-  adoptable(driver: AgentDriver): boolean {
-    return this.foregroundIdle(driver) || this.method(driver, 'quiescence')?.().evidence === 'no_idle_screen_matcher';
-  }
   create(agent: AgentConfig, session: Session, onEvent: DriverCreateInput['onEvent'], onExit: DriverCreateInput['onExit'], context: DriverCreateInput['context']) {
     const provider = this.for(session.protocol);
     if (!provider) throw new RuntimeError('DRIVER_UNAVAILABLE', `No driver provider for ${session.protocol}`, 503);

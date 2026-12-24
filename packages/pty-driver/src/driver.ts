@@ -2275,10 +2275,9 @@ export class PtyCliDriver implements AgentDriver {
       ? { ...identity as object, reason: 'unconfirmed_claude_source' } : identity;
   }
 
-  /** 没有空闲画面判据的 CLI 只要求看不出在忙，写入前仍会核对输入框。 */
+  /** 要从画面上确认输入框是空的；没有这种判据的 CLI 不接，否则人没发出的草稿会和下一条消息一起提交。 */
   private adoptableTerminal(): boolean {
-    const { state, evidence } = this.quiescence();
-    return (state === 'idle' || evidence === 'no_idle_screen_matcher') && !this.planGuardActive
+    return this.isIdle() && !this.planGuardActive && !this.hasBackgroundWork()
       && !this.hookPermissions.size && !this.humanWaits.size && !this.awaitingAnswer?.();
   }
 

@@ -151,7 +151,7 @@ export class RecoveryService {
         if (!current || current.revision !== resource.revision || current.identity?.identityId !== receipt.identityId) throw new RuntimeError('RESOURCE_IDENTITY_CONFLICT', 'Original idle terminal resource changed', 409);
         const observation = { observationId: makeId('observation'), identityId: current.identity?.identityId,
           state: 'live' as const, observedAt: now(), evidenceRef: `idle-terminal:${digest(receipt)}` };
-        if (session.terminalBackend === 'tmux' && (!this.deps.registry.adoptable(driver!) || this.deps.registry.method(driver, 'hasBackgroundWork')?.() !== false || this.deps.humanWaits.pendingPermissionCount(session.id))) {
+        if (session.terminalBackend === 'tmux' && (this.deps.registry.method(driver, 'isIdle')?.() !== true || this.deps.registry.method(driver, 'hasBackgroundWork')?.() !== false || this.deps.humanWaits.pendingPermissionCount(session.id))) {
           throw new RuntimeError('IDLE_TERMINAL_ADOPTION_UNSAFE', 'Original tmux terminal is no longer idle', 409);
         }
         const observed = session.terminalBackend === 'tmux'
