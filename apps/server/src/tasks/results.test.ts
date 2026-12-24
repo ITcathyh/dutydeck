@@ -228,6 +228,7 @@ describe('readAttemptResult against the real execution ledger', () => {
     expect(events.filter(e => (e.data as any).recovery)).toHaveLength(1);
     expect(settled.attempt?.settlement).toMatchObject({ kind: 'manual', verifiedOutput: { digest: utf8Digest('verified complete answer') } });
     expect(readAttemptResult({ execution: repos.execution }, 'session', a.taskId, a.attemptId)).toMatchObject({ status: 'settled', result: { output: { text: 'verified complete answer', digest: utf8Digest('verified complete answer') } } });
+    expect((await repos.tasks.listRunSummaries!())[0]?.answerLine).toBe('verified complete answer');
     sql.prepare("UPDATE events SET data=? WHERE id=?").run(JSON.stringify({ role: 'assistant', text: 'tampered' }), events.find(e => (e.data as any).recovery)!.id);
     expect(() => readAttemptResult({ execution: repos.execution }, 'session', a.taskId, a.attemptId)).toThrow(/Verified recovery output/);
     sql.close();

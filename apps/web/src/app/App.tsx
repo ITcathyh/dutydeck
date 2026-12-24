@@ -44,7 +44,7 @@ import { commandsFromEvent, createComposerEventProjector, currentContextStats } 
 import { useEventHistory, useRawHistoryView } from '../stream/useEventHistory';
 import { LazyTimelineView as TimelineView } from '../timeline/timeline-view-loader';
 import { HISTORY_TURN_PAGE_SIZE } from '../stream/event-history';
-import { summaryFromTasks } from '../sessions/run-summary';
+import { mergeLocalSummary, summaryFromTasks } from '../sessions/run-summary';
 import { observeResults } from '../sessions/unread-results';
 import { nextActionForState, sessionWorkspaceName, type WorkbenchView } from '../sessions/workspace-model';
 import { useAppLocation } from './app-location';
@@ -313,7 +313,7 @@ export default function App() {
     const next = Object.fromEntries(summaries.data.map(summary => [summary.sessionId, summary]));
     const summary = activeSessionId ? summaryFromTasks(activeSessionId, tasks.data) : undefined;
     // 本地任务只推得出概况；摘录、结果序号等沿用服务端那一行。
-    if (summary) next[summary.sessionId] = { ...next[summary.sessionId], ...summary };
+    if (summary) next[summary.sessionId] = mergeLocalSummary(next[summary.sessionId], summary, tasks.data);
     setRunSummaries(next);
     // 这里只响应摘要列表刷新；任务更新由下方 effect 合并，保留其他会话的本地摘要。
   }, [summaries.data]);
@@ -321,7 +321,11 @@ export default function App() {
   useEffect(() => {
     if (!activeSessionId) return;
     const summary = summaryFromTasks(activeSessionId, tasks.data);
-    if (summary) setRunSummaries(current => current[activeSessionId]?.taskId === summary.taskId && current[activeSessionId]?.status === summary.status && current[activeSessionId]?.queuedCount === summary.queuedCount && current[activeSessionId]?.updatedAt === summary.updatedAt ? current : { ...current, [activeSessionId]: { ...current[activeSessionId], ...summary } });
+    if (summary) setRunSummaries(current => {
+      const previous = current[activeSessionId];
+      const merged = mergeLocalSummary(previous, summary, tasks.data);
+      return previous?.taskId === merged.taskId && previous.status === merged.status && previous.queuedCount === merged.queuedCount && previous.updatedAt === merged.updatedAt && previous.answerExcerpt === merged.answerExcerpt ? current : { ...current, [activeSessionId]: merged };
+    });
   }, [activeSessionId, tasks.data]);
 
   const mainQueryFailures: MainQueryFailure[] = [

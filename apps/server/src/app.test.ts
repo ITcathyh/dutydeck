@@ -341,7 +341,7 @@ describe('HTTP API boundary', () => {
     const row = { sessionId: 's1', taskId: 't1', prompt: 'goal', status: 'completed', queuedCount: 0, updatedAt: '1' };
     const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123';
     const rows = [
-      { ...row, answerLine: `**已修复**，密钥是 ${secret}。` },
+      { ...row, answerLine: `已修复，密钥是 ${secret}。` },
       { ...row, sessionId: 'hidden', answerLine: '不可见会话的结论。', questionLine: '不可见的提问？' }
     ];
     const runtime = { listRunSummaries: vi.fn(async () => rows), getTasks: vi.fn(), listSessions: vi.fn() };

@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentEvent, TaskRecord } from '@dutydeck/shared';
 import { createRepositories } from './index.js';
@@ -94,6 +98,34 @@ describe('listRunSummaries: latest final answer', () => {
     expect(value.result?.sequence).toBe(receipt);
   });
 
+  it('takes only what the model said after a retryable error in the same turn', async () => {
+    setup(); await task('t1', 'completed', 0);
+    await event('text', { role: 'user', text: 'one' }, 't1');
+    await text('初步判定这次发布已经失败。', 't1');
+    await event('error', { message: 'overloaded', retryable: true }, 't1');
+    await text('重试后已发布成功。', 't1'); await done('t1');
+    expect((await summary()).answerLine).toBe('重试后已发布成功。');
+  });
+
+  it.each(['发布已经成功。', `发布已经成功。\n${'长输出 '.repeat(12_000)}`])('shows only the operator confirmation for a manually completed turn, not the unconfirmed text before the disconnect (%#)', async unconfirmed => {
+    setup(); await task('t1', 'completed', 0);
+    await event('text', { role: 'user', text: 'one' }, 't1');
+    await text(unconfirmed, 't1');
+    await text('操作人人工标为已完成。执行结果没有经系统确认。', 't1', { role: 'assistant', recovery: { decisionId: 'd1' } });
+    await done('t1');
+    expect((await summary()).answerLine).toBe('操作人人工标为已完成。执行结果没有经系统确认。');
+  });
+
+  it('counts an image-only answer as a new result without an excerpt', async () => {
+    setup(); await task('t1', 'completed', 0);
+    await event('text', { role: 'user', text: 'one' }, 't1');
+    await text('', 't1', { parts: [{ type: 'image', uri: 'file:///tmp/chart.png', mimeType: 'image/png' }] });
+    const receipt = await done('t1');
+    const value = await summary();
+    expect(value.result).toEqual({ taskId: 't1', sequence: receipt, at: at(receipt) });
+    expect(value.answerLine).toBeUndefined();
+  });
+
   it('redacts credentials before picking the line', async () => {
     setup(); await task('t1', 'completed', 0);
     await event('text', { role: 'user', text: 'one' }, 't1');
@@ -102,15 +134,54 @@ describe('listRunSummaries: latest final answer', () => {
   });
 });
 
+describe('listRunSummaries: answer cache', () => {
+  it('keeps serving every answer in the current result from the cache, however many sessions there are', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'run-summary-'));
+    try {
+      const file = join(directory, 'state.db');
+      repos = createRepositories(file);
+      const sql = new Database(file);
+      const insertTask = sql.prepare("INSERT INTO tasks (id,session_id,prompt,status,created_at,updated_at) VALUES (?,?,'p','completed',?,?)");
+      const insertEvent = sql.prepare('INSERT INTO events (id,session_id,sequence,type,timestamp,data,task_id) VALUES (?,?,?,?,?,?,?)');
+      sql.transaction(() => {
+        for (let index = 0; index < 20_001; index++) {
+          const session = `s${index}`, id = `t${index}`;
+          insertTask.run(id, session, at(0), at(0));
+          insertEvent.run(`a${index}`, session, 1, 'text', at(1), '{"text":"第一次读到的答复。"}', id);
+          insertEvent.run(`c${index}`, session, 2, 'completed', at(2), '{"outcome":"completed"}', id);
+        }
+      })();
+      const lines = async () => new Set((await repos.tasks.listRunSummaries!()).map(item => item.answerLine));
+      expect(await lines()).toEqual(new Set(['第一次读到的答复。']));
+      // 已结算的答复不会变；这里改写正文只为看出第二次有没有重新读事件。
+      sql.prepare("UPDATE events SET data=? WHERE type='text'").run('{"text":"重新读到的答复。"}');
+      expect(await lines()).toEqual(new Set(['第一次读到的答复。']));
+      sql.close();
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 60_000);
+});
+
 describe('listRunSummaries: pending Lark confirmation', () => {
   const ask = (id: string, overrides: object = {}) => JSON.stringify({ id, appId: 'cli_x', sessionId: 's', taskId: 't1', kind: 'ask', state: 'pending', question: '## 请选择\n\n要发布到哪个环境？', durable: { choices: [] }, expiresAt: new Date(Date.now() + 60_000).toISOString(), updatedAt: at(1), ...overrides });
 
-  it('carries the question of a confirmation that is still waiting', async () => {
+  it('carries the question of a confirmation that is still waiting, also when the first turn stopped there', async () => {
     setup(); await task('t1', 'cancelled', 0);
+    expect(await summary()).toBeUndefined();
     await repos.config.set('lark.interaction.cli_x.a', ask('a'));
-    expect((await summary())?.questionLine ?? '').toBe('');
+    expect(await summary()).toMatchObject({ taskId: 't1', prompt: 'prompt t1', status: 'cancelled', queuedCount: 0, questionLine: '要发布到哪个环境？' });
     await task('t0', 'completed', 0);
-    expect((await summary()).questionLine).toBe('要发布到哪个环境？');
+    expect(await summary()).toMatchObject({ taskId: 't0', status: 'completed', questionLine: '要发布到哪个环境？' });
+  });
+
+  it('expires a confirmation without a deadline 24 hours after its card was sent', async () => {
+    setup(); await task('t1', 'completed', 0);
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const legacy = (id: string, question: string, sent: string) => ask(id, { question, expiresAt: undefined, cardCreatedAt: sent, updatedAt: hoursAgo(0) });
+    await repos.config.set('lark.interaction.cli_x.old', legacy('old', '两天前的问题？', hoursAgo(48)));
+    await repos.config.set('lark.interaction.cli_x.live', ask('live', { question: '现在的问题？', cardCreatedAt: hoursAgo(1) }));
+    expect((await summary()).questionLine).toBe('现在的问题？');
+    await repos.config.set('lark.interaction.cli_x.recent', legacy('recent', '几小时前的旧记录？', hoursAgo(23)));
+    expect((await summary()).questionLine).toBe('几小时前的旧记录？');
   });
 
   it('skips expired, answered and non-persisted asks and keeps the oldest of several', async () => {

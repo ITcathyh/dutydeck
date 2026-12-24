@@ -1,6 +1,6 @@
 import { larkCommandEcho } from '../commands/commands.js';
 import { formatUnknownTaskTime as deadlineText } from '../../tasks/resolution.js';
-import { canApproveOperation, type PermissionRequestData, permissionDisplayText, freeTextInputMaxBytes } from '@dutydeck/shared';
+import { canApproveOperation, type PermissionRequestData, permissionDisplayText, freeTextInputMaxBytes, larkConfirmationTimeoutMs } from '@dutydeck/shared';
 import { testRegexWithTimeout } from '@dutydeck/acp-client/regex-timeout';
 import { createHash } from 'node:crypto';
 import type { LarkInteraction } from './types.js';
@@ -10,7 +10,7 @@ import { escapeLarkPromptEcho } from '../coordinator/queue-summary.js';
  * 权限卡审批硬上限：任务一直等审批，超过这个时长仍无人处理才自动拒绝。
  * 用户离开几个小时回来仍能批准；上限只防一张没人点的卡无限期堵住同一会话后面的任务。
  */
-export const larkPermissionTimeoutMs = 24 * 60 * 60_000;
+export const larkPermissionTimeoutMs = larkConfirmationTimeoutMs;
 /** 审批发出后无人处理满这个时长，在原话题提醒一次；任务继续等待。 */
 export const larkPermissionReminderAfterMs = 30 * 60_000;
 export const timeoutHours = larkPermissionTimeoutMs / 3_600_000;

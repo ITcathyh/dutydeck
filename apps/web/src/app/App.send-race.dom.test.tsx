@@ -404,3 +404,54 @@ it.each([
   await waitFor(() => expect(sentBody).toMatchObject({ mode }));
   localStorage.removeItem('dutydeck.send-default');
 });
+
+it.each(['the retry button after another tab changes the default', 'a plain send after a reload with a changed default'] as const)('replays an unknown submission with its original mode and key through %s', async route => {
+  unrelatedApi();
+  ControlledEventSource.instances = [];
+  vi.stubGlobal('EventSource', ControlledEventSource);
+  window.history.replaceState(null, '', '/sessions/s1');
+  const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
+  const sendBodies: Array<Record<string, unknown>> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input, 'http://localhost');
+    if (url.pathname === '/api/sessions') return response([session]);
+    if (url.pathname === '/api/sessions/summaries' || url.pathname === '/api/sessions/s1/tasks' || url.pathname === '/api/sessions/s1/events') return response([]);
+    if (url.pathname === '/api/sessions/s1/send') {
+      sendBodies.push(JSON.parse(String(init?.body)));
+      if (sendBodies.length === 1) throw new TypeError('response lost');
+      return response({ accepted: true, task: queued }, 202);
+    }
+    throw new Error(`Unexpected fetch ${input}`);
+  }));
+  const mount = () => {
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
+    return screen.findByRole('textbox', { name: '消息' });
+  };
+  const input = await mount();
+  await waitFor(() => expect(client!.isFetching()).toBe(0));
+  fireEvent.change(input, { target: { value: 'run this exactly once' } });
+  await userEvent.click(screen.getByRole('button', { name: '加入队列' }));
+  await screen.findByRole('button', { name: '重试' });
+
+  const changeDefault = () => act(() => {
+    localStorage.setItem('dutydeck.send-default', 'steer');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'dutydeck.send-default' }));
+  });
+  try {
+    if (route.startsWith('a plain send')) {
+      cleanup();
+      client!.clear();
+      changeDefault();
+      await mount();
+      await userEvent.click(await screen.findByRole('button', { name: '立即插话' }));
+    } else {
+      changeDefault();
+      await screen.findByRole('button', { name: '立即插话' });
+      await userEvent.click(screen.getByRole('button', { name: '重试' }));
+    }
+    await waitFor(() => expect(sendBodies).toHaveLength(2));
+    expect(sendBodies[0]).toEqual({ prompt: 'run this exactly once', mode: 'queue', idempotencyKey: expect.any(String) });
+    expect(sendBodies[1]).toEqual(sendBodies[0]);
+  } finally { localStorage.removeItem('dutydeck.send-default'); }
+});
