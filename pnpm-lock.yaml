@@ -38,6 +38,9 @@ importers:
       '@types/node':
         specifier: 22.15.30
         version: 22.15.30
+      '@vitest/spy':
+        specifier: 3.2.4
+        version: 3.2.4
       esbuild:
         specifier: 0.25.12
         version: 0.25.12

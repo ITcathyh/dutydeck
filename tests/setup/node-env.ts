@@ -2,6 +2,7 @@ import { accessSync, constants, mkdtempSync, rmSync, statfsSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, vi } from 'vitest';
+import { mocks } from '@vitest/spy';
 import { inheritedServiceKeys } from '@dutydeck/shared/child-environment';
 
 // Tests may run inside an agent spawned by a live daemon, or in a shell carrying a unit's variables. Daemon commands
@@ -16,6 +17,7 @@ for (const key of Object.keys(process.env)) {
 // Native imports and process state outlive the per-file Vitest module registry.
 const env = { ...process.env };
 const exitCode = process.exitCode;
+const timers = { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, Date };
 // Vitest 3 installs this guard only when creating the executor and removes it
 // after each file. A CLI parser must not terminate a reused worker on bad input.
 process.exit = (code = process.exitCode ?? 0) => {
@@ -54,9 +56,14 @@ afterAll(async () => {
   // Resolve pending vi.doMock calls in the file that registered them.
   await import('node:os');
   process.exitCode = exitCode;
+  // Vitest 3 restores every spy ever created in the process, including those
+  // installed on fake timers. Drop the finished file's registry after restoring it.
+  vi.restoreAllMocks();
+  mocks.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  Object.assign(globalThis, timers);
   for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
   Object.assign(process.env, env);
   rmSync(socketRoot, { recursive: true, force: true, maxRetries: 3 });
