@@ -283,7 +283,7 @@ export class LarkChatCommands {
     const boundSessionId = group.sessionId && !group.retiredSessionIds?.has(group.sessionId) ? group.sessionId : undefined;
     const sessionId = boundSessionId ?? (await this.parts.routing.findScopeSession(config, event, scopeId, group).catch(() => undefined))?.id;
     // 首轮还没建出会话时，准备中的请求只能靠「停」叫住：有这样的请求就按 /cancel 处理，不把「停」建成一条新请求。
-    if (kind === 'stop' && (sessionId || [...this.state.tasks.values()].some(task => task.group === group && (!task.cancelRequested || task.withdrawn === 'edited') && (task.quotaSwitch || this.parts.runner.preparingTurn(task))))) {
+    if (kind === 'stop' && (sessionId || [...this.state.tasks.values()].some(task => task.group === group && !task.cancelRequested && (task.quotaSwitch || this.parts.runner.preparingTurn(task))))) {
       return await this.routeChatCommand(event, config, '/cancel', group, scopeId, acknowledgement, undefined, allowBotResponse) === 'handled' ? 'handled' : undefined;
     }
     if (!sessionId || !this.state.runtime.getTasks) return undefined;

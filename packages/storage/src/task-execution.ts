@@ -503,6 +503,19 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
         const { t } = currentAttempt({ ...f, taskId: a.taskId, attemptId: a.attemptId, expectedRevision: a.revision }, a.controller, true);
         return settle({ ...f, taskId: t.id, attemptId: a.attemptId, expectedRevision: a.revision }, t, a, `capacity_cancel:${a.attemptId}`, { kind: 'not_submitted', outcome: 'cancelled', reason });
       });
+      const neverSubmitted = (taskId: string) => taskAttempts(taskId).every(a => a.submissionState === 'not_submitted');
+      const cancelUnsubmitted = (f: SessionFence, t: ExecutionTask, a: TaskAttempt | undefined, decision: RecoveryDecisionInput) => {
+        recordDecision(f, a, decision, decision.decisionId);
+        if (a) return settle({ ...f, taskId: t.id, attemptId: a.attemptId, expectedRevision: a.revision }, t, a, `cancel:${decision.decisionId}`, { kind: 'not_submitted', outcome: 'cancelled', reason: decision.evidenceRefs.join(',') });
+        t.status = 'cancelled'; t.revision++; t.updatedAt = timestamp(); saveTask(t);
+        return result(f, t, undefined, [append(f, { id: `cancel:${decision.decisionId}`, type: 'task', data: { task: { id: t.id, status: t.status } } })]);
+      };
+      const ownerCancel = (decisionId: string, reason: string): RecoveryDecisionInput => ({ decisionId, actor: { kind: 'installation_owner', id: 'installation_owner' }, action: 'cancel', evidenceRefs: [reason], resourceChecks: [] });
+      /** A block recorded against the request. A task that already reached the agent is past it. */
+      const startBlock = (taskId: string) => {
+        const request = getAcceptedTask(taskId)?.request;
+        return request && neverSubmitted(taskId) ? configReader.get(runtimeStateKeys.startBlock.key(request.namespace, request.key)) : undefined;
+      };
       const bound: BoundExecutionRepository = {
         lookupAccepted(request) { return write(() => lookup(request)); },
         acceptTask(rawFence, rawRequest, rawInput, position) { return write(() => {
@@ -524,16 +537,22 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           const { digest, ...content } = input;
           if (digest !== hash(stable(content))) fail('TASK_INPUT_DIGEST_CONFLICT');
           validateActor(request, s, input);
-          const cancelled = cancelCapacityRetries(f, 'new_input_superseded_capacity_retry');
+          const inPlace = typeof position === 'object' ? task(position.inPlaceOf) : undefined;
+          const cancelled: CommitResult[] = [];
+          if (typeof position === 'object') {
+            if (!inPlace || inPlace.sessionId !== f.sessionId || !['queued', 'cancelled'].includes(inPlace.status) || !neverSubmitted(inPlace.id)) fail('TASK_NOT_REPLACEABLE');
+            if (inPlace.revision !== position.expectedRevision) fail('TASK_REVISION_CONFLICT');
+            if (inPlace.status === 'queued') {
+              const old = queuedTask(f, inPlace.id, position.expectedRevision);
+              cancelled.push(cancelUnsubmitted(f, old.t, old.a, ownerCancel(`replaced:${inPlace.id}`, 'runtime:queue-replaced')));
+            }
+          } else cancelled.push(...cancelCapacityRetries(f, 'new_input_superseded_capacity_retry'));
           const time = timestamp();
-          const replaced = typeof position === 'object' ? task(position.inPlaceOf) : undefined;
-          const inPlace = replaced?.sessionId === f.sessionId && replaced.status === 'cancelled'
-            && (!replaced.currentAttemptId || attempt(replaced.currentAttemptId)?.submissionState === 'not_submitted') ? replaced : undefined;
           const createdAt = inPlace?.createdAt ?? time;
           const taskId = executionTaskId(request.namespace, request.sessionId, request.key);
           const exclusive = request.mode === 'interrupt' && cached("SELECT 1 FROM tasks WHERE session_id=? AND status='running' AND json_extract(execution_context,'$.riskPolicy.approvalRequestId') IS NOT NULL LIMIT 1").get(f.sessionId);
           if (exclusive) position = 'back';
-          const t: ExecutionTask = { id: taskId, sessionId: f.sessionId, prompt: input.prompt, executionContext: input.executionContext, status: 'queued', revision: 1, digestVersion: 'v1', queuePosition: inPlace?.queuePosition ?? nextPosition(f.sessionId, typeof position === 'object' ? 'back' : position), createdAt, updatedAt: time };
+          const t: ExecutionTask = { id: taskId, sessionId: f.sessionId, prompt: input.prompt, executionContext: input.executionContext, status: 'queued', revision: 1, digestVersion: 'v1', queuePosition: inPlace?.queuePosition ?? nextPosition(f.sessionId, position === 'front' ? 'front' : 'back'), createdAt, updatedAt: time };
           cached('INSERT INTO tasks (id,session_id,prompt,status,execution_context,queue_position,revision,digest_version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(t.id,t.sessionId,t.prompt,t.status,json(t.executionContext),t.queuePosition!,t.revision,t.digestVersion,createdAt,time);
           cached('INSERT INTO task_requests VALUES (?,?,?,?,?,?,?)').run(t.id,request.namespace,request.sessionId,request.key,hash(stable(request)),json(request),json(input));
           const events = [append(f, { id: `accepted:${t.id}`, type: 'task', data: { task: { id: t.id, status: t.status } } })];
@@ -566,6 +585,9 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
             if (!ordinary || ordinary.id !== ordinaryWhileWaiting) fail('RISK_APPROVAL_WAITING');
             t = task(ordinary.id)!;
           }
+          const blocked = startBlock(t.id);
+          if (blocked === 'withdrawn') return cancelUnsubmitted(f, t, t.currentAttemptId ? attempt(t.currentAttemptId) : undefined, ownerCancel(`withdrawn:${t.id}`, 'runtime:request-withdrawn'));
+          if (blocked === 'held') fail('TASK_START_HELD');
           parse(checksSchema,idleResources);
           const admission = workspaceBlockers(f.sessionId,ordinaryTask(t.id),idleResources,owner,true);
           if (admission.length) workspaceBlocked(f.sessionId, admission);
@@ -616,6 +638,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
             if (steeringBlockers(f.sessionId).length) fail('STEERING_DELIVERY_UNKNOWN');
             const {t,a} = queuedTask(f,taskId,expectedTaskRevision);
             if(a) fail('STEERING_TASK_HAS_ATTEMPT');
+            if(startBlock(t.id)) fail('TASK_START_HELD');
             if(getAcceptedTask(taskId)?.request?.namespace!==steerableTaskNamespace) fail('STEERING_TASK_OWNED');
             parse(checksSchema,idleResources);
             const admission=workspaceBlockers(f.sessionId,ordinaryTask(t.id),idleResources,owner,true);
@@ -783,11 +806,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
           validateManagementActor(f,taskId,decision.actor);
           return command(`decision:${decision.decisionId}`,{...f,taskId,decision},() => {
             const {t,a}=queuedTask(f,taskId,expectedTaskRevision);
-            recordDecision(f,a,decision,decision.decisionId);
-            if(a) return settle({...f,taskId,attemptId:a.attemptId,expectedRevision:a.revision},t,a,`cancel:${decision.decisionId}`,{kind:'not_submitted',outcome:'cancelled',reason:decision.evidenceRefs.join(',')});
-            t.status='cancelled';t.revision++;t.updatedAt=timestamp();saveTask(t);
-            const event=append(f,{id:`cancel:${decision.decisionId}`,type:'task',data:{task:{id:t.id,status:t.status}}});
-            return result(f,t,undefined,[event]);
+            return cancelUnsubmitted(f,t,a,decision);
           });
         }); },
         markReconcileRequired(f, rawReason) { return write(owner => {

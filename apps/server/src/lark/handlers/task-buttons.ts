@@ -183,7 +183,9 @@ const retry: TaskButtonHandler = async (ctx, input) => {
     const previousState = task.state;
     task.state = 'queued';
     try {
-      if (task.inbox) await ctx.inbox.update(task.inbox, { event: retryEvent, state: 'received', turn: task.turn + 1, cardId: undefined, taskId: undefined, materials: undefined,
+      if (task.inbox) await ctx.inbox.update(task.inbox, { event: retryEvent, state: 'received', turn: task.turn + 1, cardId: undefined, taskId: undefined, materials: undefined, recalledAt: undefined,
+        // 换了人重新执行时留下原作者，之后原作者撤回不影响这一轮。
+        ...(task.inbox.event.senderOpenId === operatorOpenId ? {} : { originalEvent: task.inbox.originalEvent ?? task.inbox.event }),
         ...(task.inbox.request ? { request: { ...task.inbox.request, materialPrompt: task.retryMaterialPrompt ?? task.prompt } } : {}) });
     } catch (error) {
       if (!actionStale()) task.state = previousState;

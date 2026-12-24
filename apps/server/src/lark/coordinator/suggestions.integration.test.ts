@@ -450,18 +450,19 @@ describe('作为新任务单独执行', () => {
 });
 
 describe('单独执行的请求随原消息变化', () => {
-  it('还在排队时，原消息修改就换成新内容，撤回就不执行', async () => {
+  it('还在排队时，原消息修改不生效并在卡上说明，撤回就不执行', async () => {
     const h = await start();
     const original = message('om_b', '@_user_1 查一下另一个报错', 'ou_bob', atBot);
     await h.say(original);
     await h.click(button(h, '作为新任务'), 'ou_bob');
     await vi.waitFor(async () => expect((await h.task('查一下另一个报错'))?.status).toBe('queued'));
-    await vi.waitFor(() => expect(h.coordinator().awaitsEdit('om_b')).toBe(true));
-    await h.coordinator().handleEdited({ ...original, content: JSON.stringify({ text: '@_user_1 查一下登录报错' }) }, h.config);
-    await vi.waitFor(async () => expect((await h.task('查一下登录报错'))?.status).toBe('queued'));
-    expect((await h.task('查一下另一个报错'))?.status).toBe('cancelled');
+    await vi.waitFor(async () => expect(await h.coordinator().awaitsEdit('om_b', h.config.appId)).toBe(true));
+    await h.coordinator().handleEdited({ ...original, content: JSON.stringify({ text: '@_user_1 查一下登录报错' }) }, h.config, { version: String(Date.now()), mentioned: true });
+    await vi.waitFor(() => expect([...h.coordinator().parts.state.tasks.values()].find(task => task.event.replyMessageId === 'om_b')?.changeNote).toContain('修改没有生效'));
+    expect(await h.task('查一下登录报错')).toBeUndefined();
+    expect((await h.task('查一下另一个报错'))?.status).toBe('queued');
     await h.coordinator().recalled({ messageId: 'om_b', chatId: 'oc_group' }, h.config);
-    await vi.waitFor(async () => expect((await h.task('查一下登录报错'))?.status).toBe('cancelled'));
+    await vi.waitFor(async () => expect((await h.task('查一下另一个报错'))?.status).toBe('cancelled'));
     expect(h.prompts).toHaveLength(1);
   });
 });

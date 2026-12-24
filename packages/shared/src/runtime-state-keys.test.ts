@@ -21,7 +21,8 @@ it.each([
   [keys.notice, 'stop_unverified', 'session', 'runtime_notice:stop_unverified:session'],
   [keys.notice, 'stop_unverifiable', 'session', 'runtime_notice:stop_unverifiable:session'],
   [keys.notice, 'unknown_task_abandoned', 'attempt', 'runtime_notice:unknown_task_abandoned:attempt'],
-  [keys.notice, 'unknown_task_overdue', 'attempt', 'runtime_notice:unknown_task_overdue:attempt']
+  [keys.notice, 'unknown_task_overdue', 'attempt', 'runtime_notice:unknown_task_overdue:attempt'],
+  [keys.startBlock, 'runtime', 'request', 'runtime_start_block:runtime:request']
 ] as const)('preserves compound key %#', (entry, first, second, expected) => {
   expect(entry.key(first, second)).toBe(expected);
   expect(entry.parse(expected)).toEqual([first, second]);

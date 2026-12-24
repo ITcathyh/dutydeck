@@ -57,12 +57,10 @@ export class LarkAcceptedTurns {
    * 不会漏掉，也不会取消已经开始提交的一轮。入站记录写不进时只记日志，派发前的检查点照样按登记收口。
    */
   async cancelPreparingTurns(group: LarkGroup, senderOpenId: string | undefined) {
-    const preparing = senderOpenId ? [...this.state.tasks.values()].filter(task => task.group === group && (!task.cancelRequested || task.withdrawn === 'edited')
+    const preparing = senderOpenId ? [...this.state.tasks.values()].filter(task => task.group === group && !task.cancelRequested
       && this.preparingTurn(task) && task.event.senderOpenId === senderOpenId) : [];
     for (const task of preparing) {
       task.cancelRequested = true;
-      // 正在换成修改后的内容时又取消：以取消为准。
-      task.withdrawn = undefined;
       task.contextReadAbort?.abort(new DOMException('Lark turn was cancelled', 'AbortError'));
     }
     for (const task of preparing) {
