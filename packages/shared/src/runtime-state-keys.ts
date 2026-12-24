@@ -67,9 +67,9 @@ export const runtimeStateKeys = {
   },
   notice: { ...pair('runtime_notice:', z.string()), read: (raw: string) => raw },
   /**
-   * Whether an accepted request may start, keyed by its request namespace and key so it can be recorded before acceptance.
-   * withdrawn: the ledger cancels the task instead of claiming it. held: it stays queued until its content is replaced or released.
+   * When a request was withdrawn. It must not start: the ledger cancels its task instead of claiming it.
+   * Keyed by request namespace and key so it can be recorded before acceptance.
    */
-  startBlock: { ...pair('runtime_start_block:', z.enum(['withdrawn', 'held', ''])), read: (raw: string) => raw },
+  startBlock: { ...pair('runtime_start_block:', z.string().datetime()), read: (raw: string) => raw },
   legacyRetirement: single('legacy_retirement:', taskExecutionSchemas.legacyRetirementReceiptSchema)
 } as const;

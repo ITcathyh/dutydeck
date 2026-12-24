@@ -66,16 +66,10 @@ export type LarkTask = {
   /** 重启恢复重放的一轮：重启前可能已经提交过，不能按「还没提交」取消。 */
   recovered?: boolean;
   /** 原消息已撤回：没有开始的按撤回收口，不走普通取消。 */
-  withdrawn?: 'recalled';
+  withdrawn?: true;
   /** 这一轮从排进会话到派发收尾的整个过程；收尾后清空。 */
   run?: Promise<void>;
-  /** 这一轮实际提交的内容，排队期间改原消息时在它上面换；开始执行后清空，重启后没有。 */
-  dispatched?: Pick<import('@dutydeck/runtime').TaskRequestMaterial, 'promptParts' | 'riskPolicy' | 'idleCompactHours'> & { agentPrompt: string };
-  /** 不再听这一轮 runtime 任务的事件。 */
-  detach?: () => void;
-  /** 接上的是排队中换过内容的一轮，不是服务重启。 */
-  replaced?: boolean;
-  /** 原消息被修改的说明，排队卡和过程卡都带。 */
+  /** 原消息被修改、但修改没有生效的说明，排队卡和过程卡都带。 */
   changeNote?: string;
   /** 已经开始执行后原消息被撤回的说明，只写在过程卡上。 */
   recallNote?: string;
@@ -215,8 +209,9 @@ export class LarkMessageCoordinator {
     return this.components.intake.receive(event, config, trustedReplyMessageId);
   }
 
-  handleEdited(event: LarkMessageEvent, config: StoredLarkConfig, change?: { version?: string; mentioned?: boolean }) {
-    return this.components.intake.handleEdited(event, config, change);
+  /** mentioned 为 false 表示这次修改没有 @ 机器人。 */
+  handleEdited(event: LarkMessageEvent, config: StoredLarkConfig, mentioned?: boolean) {
+    return this.components.intake.handleEdited(event, config, mentioned);
   }
 
   /** 原消息被撤回（本人、群主或管理员）。只认平台事件里的编号，查不到入站记录就不处理。 */

@@ -163,8 +163,10 @@ If a voice message in a group gets no reaction at all, check the wake rules in [
 **A message was recalled or edited, but the task still ran with the old content?**<a id="recall-edit"></a>
 - The task had already started: recalls and edits do not interrupt it, and a recall is noted on the progress card. Press 「中断」 (interrupt) or reply 「停」 (stop).
 - It was recalled before it started and the card did not change: the app is most likely not subscribed to recall events. Ask an admin to run `/repair` with the bot and wait for the new version to be approved, or check for `im.message.recalled_v1` under Event Subscriptions in the Lark developer console. When a group hides history from new members, Lark does not report recalls of messages the bot cannot see.
-- The card says 「修改没有生效」 (the edit did not take effect): only a plain text message that is already queued and not merged with another one can be edited. Recall the message and send a new one.
-- The card says 「撤回没有生效」 (the recall did not take effect): the message was merged with a neighbouring one and could not be removed separately. Press 「取消」 (cancel) if you do not want it to run.
+- It was recalled while the service was down: a task whose turn comes right after the restart may start before the original message is checked.
+- The card says 「修改没有生效」 (the edit did not take effect): editing a message does not change what runs. Recall it and send a new one; if the task has already started, press 「中断」 first.
+
+**Only one message was recalled, but the others did not run either?** Once several messages in a row are merged into one turn, recalling any of them stops the whole turn. Send the rest again if you still need it.
 
 **The todo patrol did nothing at its scheduled time.** <a id="followup-patrol"></a> Check the state and last result on the patrol card in group management, or run `dutydeck settings followup show <group id>`.
 - In preview: the responsible person has not clicked 「开始发到群里」 on the private card yet. If it never arrived, that person sends the bot a direct message first, then use 「重新预览」 (new preview).

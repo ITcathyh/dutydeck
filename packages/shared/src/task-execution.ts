@@ -218,14 +218,9 @@ export interface ExecutionEventInput { id: string; type: AgentEvent['type']; dat
 export interface TaskExecutionProjection { task: ExecutionTask; currentAttempt?: TaskAttempt; attempts: TaskAttempt[]; blockers: ExecutionBlocker[]; steering?: SteeringOperation }
 /** Ephemeral adapter proof; the repository validates its current controller and resource evidence. */
 export interface TaskExecutionReadContext { claim: RuntimeControlClaim; idleResources: ResourceCheckRef[] }
-/**
- * inPlaceOf：接替同一会话里一条从未提交过的任务，沿用它的队列位置和入队时间。它还在排队就在同一事务里取消；
- * 已经开始、已经结束或修订号对不上时整个受理失败，两条都不变。
- */
-export type QueuePlacement = 'front' | 'back' | { inPlaceOf: string; expectedRevision: number };
 export interface BoundExecutionRepository {
   lookupAccepted(request: TaskRequestV1): AcceptedTask | undefined;
-  acceptTask(f: SessionFence, request: TaskRequestV1, input: AcceptedTaskInputV2, position: QueuePlacement): CommitResult;
+  acceptTask(f: SessionFence, request: TaskRequestV1, input: AcceptedTaskInputV2, position: 'front' | 'back'): CommitResult;
   /** Preparation hint only; claimNext remains the atomic execution authority. */
   canPrepareWorkspace(cwd: string, idleResources?: ResourceCheckRef[]): boolean;
   claimNext(f: SessionFence, idleResources?: ResourceCheckRef[], clearedApprovalTaskId?: string, ordinaryWhileWaiting?: string): CommitResult | undefined;
@@ -438,7 +433,7 @@ export const taskExecutionSchemas = {
   driverResult: z.object({ kind:z.literal('driver_result'), submissionId:id, outcome:z.enum(['completed','failed','interrupted','cancelled']), outputDigest:executionDigestSchema, stopReason:id, complete:z.literal(true) }).strict(),
   notSubmitted: z.object({ kind:z.literal('not_submitted'), outcome:z.enum(['failed','cancelled']), reason:id, submissionId:id.optional() }).strict(),
   manual: z.object({ kind:z.literal('manual'), outcome:z.enum(['completed','failed','interrupted','cancelled','unknown']), decision:decisionSchema, verifiedOutput:z.object({eventId:id,digest:executionDigestSchema}).strict().optional() }).strict(),
-  position: z.union([z.enum(['front','back']), z.object({ inPlaceOf: id, expectedRevision: z.number().int().positive().safe() }).strict()]),
+  position: z.enum(['front','back']),
   queueOperation: z.object({ operationId:id, actor:executionActorSchema, interrupt:z.boolean(), expectedTarget:z.object({ taskId:id, attemptId:id }).strict().nullable().optional() }).strict(),
   steeringOperation: z.object({ operationId:id, actor:executionActorSchema, target:z.object({ taskId:id, attemptId:id }).strict() }).strict(),
   queueEvidence: z.object({ evidenceId:id, state:z.enum(['applied','blocked','obsolete']), reason:id, resourceChecks:resourceChecksSchema }).strict(),

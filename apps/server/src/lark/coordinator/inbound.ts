@@ -99,8 +99,7 @@ export class LarkCoordinatorInbound {
         const pending = this.undeliveredPending.get(id);
         if (pending) { pending.cancel(); this.undeliveredRetries.delete(`${id}:${pending.task.turn}`); }
         return Boolean(pending);
-      },
-      attach: (...args) => this.startup.attachReplacement(...args)
+      }
     });
     this.startup = new LarkInboundStartup(state, parts, {
       changes: this.changes,
@@ -263,13 +262,13 @@ export class LarkCoordinatorInbound {
     return serialByKey(this.intakeTails, chatId, () => new Promise<void>(resolve => setImmediate(resolve)).then(operation));
   }
 
-  /** change.mentioned 为 false：这次修改没有 @ 机器人，只有原来的请求还没开始时才听，不当成补 @。 */
-  handleEdited(event: LarkMessageEvent, config: StoredLarkConfig, change: { version?: string; mentioned?: boolean } = {}) {
+  /** mentioned 为 false：这次修改没有 @ 机器人，只有原来的请求还没开始时才听，不当成补 @。 */
+  handleEdited(event: LarkMessageEvent, config: StoredLarkConfig, mentioned = true) {
     return this.enqueueInbound(event.chatId, async () => {
       // 外部群不更新已发出的建议卡，交给下面和普通消息一样拒绝并说明。
       if (!await this.externalDenied(config, event) && (await this.parts.reconcile.suggestions.edited(config, event.messageId)
-        || await this.changes.edited(event, config, change))) return;
-      if (change.mentioned === false) return;
+        || await this.changes.edited(event, config, mentioned))) return;
+      if (!mentioned) return;
       await this.parts.core.inbox.reopenIgnored(config.appId, event);
       const record = await this.parts.core.inbox.capture(config.appId, event);
       if (record) { await this.recoverInbound(record, config); return; }
@@ -782,13 +781,14 @@ export class LarkCoordinatorInbound {
         return;
       }
       // 受理途中原消息被撤回：确定没提交过的到此为止，不发卡；可能提交过的带着标记交给派发核对。
-      const recalled = this.changes.isRecalled(event, await this.parts.core.inbox.reload(inbox) ?? inbox);
+      const latest = await this.parts.core.inbox.reload(inbox) ?? inbox;
+      const recalled = this.changes.isRecalled(event, latest) || Boolean(await this.parts.core.inbox.withdrawnAt(latest));
       if (recalled && !inbox.sessionId) {
         await this.parts.core.inbox.update(inbox, { state: 'failed', reason: 'message_recalled', error: larkRecalledBeforeRun });
         return;
       }
       // 空 @ 消息（仅 @ 机器人无文字）仍需创建任务，由 runTurn 拉取聊天记录做兜底意图判断。
-      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ?? inbox.supplement ? { busySupplement: busy ?? inbox.supplement } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), ...(recalled ? { withdrawn: 'recalled' as const } : {}), ...(inbox.changeNote ? { changeNote: inbox.changeNote } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement, ...(voiceAnswers ? { voiceAnswers } : {}) };
+      const task: LarkTask = { ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.lineage ? { matterLineage: commandRoute.lineage } : {}), id: event.messageId, group, event, prompt, resources, inbox, retryMaterialPrompt, launchOptions, ...(inbox?.cardId ? { cardMessageId: inbox.cardId } : {}), ...(inbox?.redispatch ? { redispatch: inbox.redispatch } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.suggestion ? { commandSuggestion: commandRoute.suggestion } : {}), ...(commandRoute && typeof commandRoute !== 'string' && commandRoute.steer ? { steer: commandRoute.steer } : {}), config, ...(busy ?? inbox.supplement ? { busySupplement: busy ?? inbox.supplement } : {}), state: 'queued', events: [], restoring: recovering, ...(recovering ? { recovered: true } : {}), ...(recalled ? { withdrawn: true as const } : {}), ...(inbox.changeNote ? { changeNote: inbox.changeNote } : {}), turn: (inbox?.turn ?? 1) - 1, scopeId, epoch: commandEpoch ?? retrying?.epoch ?? group.epoch ?? 0, acknowledgement, ...(voiceAnswers ? { voiceAnswers } : {}) };
       const finishHandoff = recovering ? this.parts.runner.restoreQuotaHandoff(task) : undefined;
       this.state.tasks.set(task.id, task);
       handedOff = true;

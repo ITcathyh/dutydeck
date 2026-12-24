@@ -246,7 +246,7 @@ export class LarkQueuedTurns {
   }
 
   /** absorbQueuedTask 的前半：只取消，卡片留给 rewriteAbsorbedCard。取消成功返回 true。 */
-  async cancelQueuedInPlace(task: LarkTask, actorId?: string): Promise<boolean> {
+  private async cancelQueuedInPlace(task: LarkTask, actorId?: string): Promise<boolean> {
     if (task.state !== 'queued' || !task.sessionId || !task.runtimeTaskId || !this.state.runtime.cancelQueued) return false;
     const turn = task.turn;
     const previous = { finalMessageId: task.finalMessageId, finalDeliveryState: task.finalDeliveryState, finalDeliveredTurn: task.finalDeliveredTurn };
@@ -302,7 +302,7 @@ export class LarkQueuedTurns {
     const sessionId = previous?.sessionId;
     if (sessionId && this.state.runtime.isRiskContinuation?.(sessionId) || task.id.startsWith('risk_approval_') || previous?.id.startsWith('risk_approval_')) return;
     if (!previous || !sessionId || !previous.runtimeTaskId || previous.state !== 'queued' || previous.turn !== 1 || previous.steer || previous.busySupplement || task.busySupplement || previous.promoted
-      || previous.withdrawn || this.state.recalledMessages.has(previous.id) || previous.redispatch || previous.epoch !== task.epoch || !task.event.senderOpenId || previous.event.senderOpenId !== task.event.senderOpenId
+      || previous.withdrawn || this.state.recalledMessages.has(previous.id) || task.withdrawn || previous.redispatch || previous.epoch !== task.epoch || !task.event.senderOpenId || previous.event.senderOpenId !== task.event.senderOpenId
       || task.group.sessionId !== sessionId || task.group.retiredSessionIds?.has(sessionId) || task.launchOptions || task.redispatch
       || !this.state.runtime.getTasks || !this.state.runtime.cancelQueued) return;
     // 两条都得是人发的普通文字：命令、附件和机器人消息各自成一轮。
@@ -327,12 +327,19 @@ export class LarkQueuedTurns {
         await this.parts.core.inbox.update(task.inbox, { request: { ...original, prompt: merged },
           mergeFrom: { messageId: previous.id, sessionId, taskId: previous.runtimeTaskId, ownPrompt: task.prompt } });
       } catch (error) { this.state.log.warn({ error, taskId: task.id }, '合并前写入入站记录失败，不合并'); return; }
-      if (!await this.markMergedInto(task.config.appId, previous.id, task.id, previous.inbox)) { await restore(); return; }
+      if (!await this.markMergedInto(task.config.appId, previous.id, task.id, previous.inbox) || await this.withdrawnBeforeMerge(task.inbox, previous.id)) { await restore(); return; }
     }
     // 没合并成：入站记录恢复成这条自己的原文。
     if (!await this.absorbQueuedTask(previous, mergedCardNote, '已并入下一条', task.event.senderOpenId)) { await restore(); return; }
     task.prompt = merged;
     this.state.log.info({ taskId: task.id, mergedTaskId: previous.id }, '同一发起人连发的排队消息已合并');
+  }
+
+  /** 前一条在标记合并之前就撤回了：它的内容不能并进来。标记之后才撤回的会同时登记到 into 名下，由整轮不执行收口。 */
+  private async withdrawnBeforeMerge(into: LarkInboxRecord, previousId: string) {
+    const { inbox } = this.parts.core;
+    const previous = await inbox.lookup(into.appId, previousId);
+    return Boolean(previous && await inbox.withdrawnAt(previous) && !await inbox.withdrawnAt(into));
   }
 
   /** 取消前一条之前，在它的入站记录上写明并进了哪条消息。读不到或写不上时返回 false，调用方不合并。 */
@@ -364,14 +371,14 @@ export class LarkQueuedTurns {
       const previous = await readLarkRuntimeTask(this.state.runtime, intent.sessionId, intent.taskId);
       if (previous?.status === 'queued') {
         const live = [...this.state.tasks.values()].find(item => item.runtimeTaskId === intent.taskId && item.state === 'queued');
-        merged = await this.markMergedInto(inbox.appId, intent.messageId, inbox.event.messageId, live?.inbox) && (live
+        merged = await this.markMergedInto(inbox.appId, intent.messageId, inbox.event.messageId, live?.inbox) && !await this.withdrawnBeforeMerge(inbox, intent.messageId) && (live
           ? await this.absorbQueuedTask(live, mergedCardNote, '已并入下一条', inbox.event.senderOpenId)
           : Boolean(this.state.runtime.cancelQueued) && await this.state.runtime.cancelQueued!(intent.sessionId, intent.taskId, inbox.event.senderOpenId).then(() => true, error => {
             this.state.log.info({ error, runtimeTaskId: intent.taskId }, '恢复合并时前一条未能取消，这条按自己的原文执行'); return false;
           }));
       } else if (previous?.status === 'cancelled') {
         const raw = await this.state.workflowOptions.store.get(`lark.inbox.${inbox.appId}.${intent.messageId}`);
-        merged = Boolean(raw && (JSON.parse(raw) as LarkInboxRecord).mergedInto === inbox.event.messageId);
+        merged = Boolean(raw && (JSON.parse(raw) as LarkInboxRecord).mergedInto === inbox.event.messageId) && !await this.withdrawnBeforeMerge(inbox, intent.messageId);
       } else merged = false;
     } catch (error) {
       this.state.log.warn({ error, messageId: inbox.event.messageId }, '恢复合并时读取前一条的状态失败，保留合并意图并等待下次核验');

@@ -547,9 +547,7 @@ export class LarkLongConnectionListener implements LarkListener {
             this.log.info({ messageId: eventMessageId }, '编辑消息不满足触发条件（已删除/非人类/未显式@本bot等），忽略');
             return;
           }
-          await coordinator.handleEdited(editedEvent, this.config ?? config, {
-            ...(detail.updateTime ? { version: detail.updateTime } : {}), mentioned: editedEvent.mentions.some(mention => mention.openId === botOpenId)
-          }).catch(error => {
+          await coordinator.handleEdited(editedEvent, this.config ?? config, editedEvent.mentions.some(mention => mention.openId === botOpenId)).catch(error => {
             this.log.error({ error, messageId: eventMessageId, chatId: editedEvent!.chatId }, '处理飞书消息编辑事件失败');
           });
         })();

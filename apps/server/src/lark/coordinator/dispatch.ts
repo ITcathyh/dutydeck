@@ -46,7 +46,7 @@ import { isLarkWorkflowEvent } from '../workflow/interactions.js';
 import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
 import { planTaskOf, planUnsupportedReason } from '../../tasks/plan-mode.js';
 import { type LarkCommandPrompt, larkHumanTaskAllowed, sendTaskCard } from './core.js';
-import { larkTurnRequest, larkCancelledBeforeSubmit, larkRecalledBeforeRun, larkRecalledCardNote } from './turn-request.js';
+import { larkTurnRequest, larkCancelledBeforeSubmit, larkMergedRecalledCardNote, larkRecalledBeforeRun, larkRecalledCardNote } from './turn-request.js';
 import { LarkQueuedTurns } from './queued-turns.js';
 import { LarkAcceptedTurns } from './accepted-turn.js';
 import { LarkDispatchFallback } from './dispatch-fallback.js';
@@ -172,7 +172,7 @@ export class LarkCoordinatorDispatch {
   }
 
   /** 原消息已撤回、没有执行的一轮：已有的卡原位改成说明，不另发结果卡。 */
-  async closeWithdrawnTurn(task: LarkTask) {
+  async closeWithdrawnTurn(task: LarkTask, record = task.inbox) {
     task.state = 'cancelled'; task.retryable = false;
     if (task.inbox?.state === 'received') await this.parts.core.inbox.update(task.inbox, { state: 'failed', reason: 'message_recalled', error: larkRecalledBeforeRun });
     task.sessionId ??= task.inbox?.sessionId;
@@ -181,7 +181,7 @@ export class LarkCoordinatorDispatch {
     if (task.cardMessageId) { task.finalMessageId = task.cardMessageId; task.finalDeliveryState = 'delivered'; }
     else task.finalDeliveryState = 'reaction';
     task.progressFrozen = true;
-    await this.queuedTurns.rewriteAbsorbedCard(task, larkRecalledCardNote, '已撤回');
+    await this.queuedTurns.rewriteAbsorbedCard(task, record?.mergeFrom ? larkMergedRecalledCardNote : larkRecalledCardNote, '已撤回');
     await this.parts.core.clearAcknowledgementReaction(task);
     this.state.log.info({ taskId: task.id, chatId: task.event.chatId }, '原消息已撤回，这一轮没有执行');
   }
@@ -580,7 +580,7 @@ export class LarkCoordinatorDispatch {
     // 账本里没有这一轮：重启前确实没有提交过，从这里起可以按「还没提交」取消或撤回。
     if (request && !previous) {
       task.recovered = undefined;
-      if (task.withdrawn === 'recalled') task.cancelRequested = true;
+      if (task.withdrawn) task.cancelRequested = true;
       if (await cancelledBeforeCard()) return;
     }
     if (review && !previous && task.inbox?.sessionId && !await verifyReview(session)) return;
@@ -814,7 +814,7 @@ export class LarkCoordinatorDispatch {
     if (turnObsolete() || await closePreparedTurn()) return;
     await contributors.preparePrompt();
     const resultImages = planTask === undefined && await this.state.workflowOptions.resultImages?.permitted(config, session, session.permissionMode, () => riskPolicy);
-    let { agentPrompt, promptParts }: { agentPrompt: string; promptParts?: PromptPart[] } = await composeLarkDispatchPrompt({
+    const { agentPrompt, promptParts } = await composeLarkDispatchPrompt({
       session, config, event, ...contributors.prompt,
       silentProgress, ...(resultImages ? { resultImages } : {}), approvedContinuation: Boolean(continuation), highRiskPattern: riskControlEnabled && !highRiskAuthorized && !continuation ? highRiskPattern : undefined,
       redispatch: task.redispatch, plan: planTask !== undefined, materialPrompt, materialParts
@@ -858,7 +858,6 @@ export class LarkCoordinatorDispatch {
       if (task.turn === currentTurn) task.requestUpdate = undefined;
     };
     this.state.turnCleanups.add(cleanup);
-    task.detach = cleanup;
     const finish = (state: 'completed' | 'failed' | 'interrupted' | 'cancelled', attemptId?: string) => {
       if (settling || settled) return;
       settling = true;
@@ -871,7 +870,7 @@ export class LarkCoordinatorDispatch {
             const recentLimit = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500);
             const persistedEvents = await loadLarkTaskEvents(this.state.runtime, session.id, runtimeTaskId, recentLimit, retry && (attemptId ?? retry.attemptId));
             // 读事件期间用户可能已经重试；旧轮次不得改写新一轮的事件缓冲。
-            if (turnObsolete()) return cleanup();
+            if (turnObsolete()) return;
             // 自动批准（本会话允许、工作区规则）的标注只在内存里，重读的执行记录里没有，接回去。
             task.events = [...persistedEvents, ...task.events.filter(item => item.id.startsWith(larkAutoApprovalEventPrefix))];
           } catch (error) {
@@ -879,10 +878,10 @@ export class LarkCoordinatorDispatch {
           }
         }
         // 若轮次已变（用户点击了重试并启动了新一轮），本轮终态回调不得覆盖新状态。
-        if (turnObsolete()) return cleanup();
+        if (turnObsolete()) return;
         const recoveredOutput = state === 'completed' && runtimeTaskId
           ? await verifiedLarkRecoveryOutput(this.state.runtime, session.id, runtimeTaskId, task.events) : undefined;
-        if (turnObsolete()) return cleanup();
+        if (turnObsolete()) return;
         delivery.verifiedOutput = recoveredOutput;
         const resolvedState = state === 'completed' && !delivery.verifiedOutput && hasUnresolvedToolCalls(task.events) ? 'failed' : state;
         if (resolvedState !== state) this.state.log.warn({ taskId: task.id, runtimeTaskId }, '任务已结束但仍有工具未返回结果，按失败终态处理');
@@ -891,7 +890,9 @@ export class LarkCoordinatorDispatch {
         task.state = resolvedState;
         if (runtimeTaskId) await this.parts.core.workflows.expireTask(config.appId, runtimeTaskId);
         // 撤回的请求轮到时由账本取消：卡片按撤回收口，不发「已取消」结果卡。
-        if (resolvedState === 'cancelled' && task.withdrawn) { cleanup(); this.parts.intake.changes.settleLater(task); return; }
+        if (resolvedState === 'cancelled' && (task.withdrawn || task.inbox && await this.parts.core.inbox.withdrawnAt(task.inbox))) {
+          task.withdrawn = true; cleanup(); this.parts.intake.changes.settleLater(task); return;
+        }
         await contributors.planDelivery(resolvedState);
         await deliverTerminal(resolvedState, resolvedState === 'completed').finally(cleanup);
         contributors.afterDelivery(resolvedState, runtimeTaskId);
@@ -901,8 +902,7 @@ export class LarkCoordinatorDispatch {
     const receive = (agentEvent: AgentEvent) => {
       // 旧订阅可能在重试之后才送来事件（unsubscribe 发生在 cleanup，而 cleanup 排在
       // 终态交付之后）。这些事件属于上一轮，既不能推进新一轮状态，也不能混进它的缓冲。
-      if (turnObsolete()) { if (!settling) cleanup(); return; }
-      if (!runtimeTaskId) return;
+      if (turnObsolete() || !runtimeTaskId) return;
       if (agentEvent.taskId && agentEvent.taskId !== runtimeTaskId) return;
       if (agentEvent.type === 'task') {
         const record = (agentEvent.data as any)?.task;
@@ -928,10 +928,9 @@ export class LarkCoordinatorDispatch {
             task.events = task.events.filter(event => !isLarkBackgroundSnapshot(event) || event.attemptId === activeAttemptId);
           }
           active = true;
-          task.dispatched = undefined;
           frame.heartbeatActive = true;
           // runtime 每次修订运行中的任务都会再发一次 running，最后一次紧挨着完成；只在出队时起算用时。
-          if ((!resumeTask || task.replaced) && task.state === 'queued') task.startedAt = Date.now();
+          if (!resumeTask && task.state === 'queued') task.startedAt = Date.now();
           task.state = 'running';
           void update('running').finally(scheduleHeartbeat);
         } else if (record.status === 'reconcile_required' || record.status === 'legacy_unresolved') {
@@ -1003,31 +1002,20 @@ export class LarkCoordinatorDispatch {
         cleanup(); return;
       }
       if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
-      const idleCompactHours = config.idleCompactEnabled !== false ? config.idleCompactHours ?? defaultLarkIdleCompactHours : undefined;
-      // 并入的前一条在准备期间撤回了就去掉它的内容。核对途中又有撤回时再核对一次，最后一次核对和提交之间没有等待。
-      if (!previous && request && task.inbox?.mergeFrom) for (let seen = -1; seen !== this.state.recalledMessages.size;) {
-        seen = this.state.recalledMessages.size;
-        const trimmed: { agentPrompt: string; promptParts?: PromptPart[] } | undefined = await this.parts.intake.changes.trimBeforeSubmit(task, { agentPrompt, promptParts });
-        if (!trimmed) continue;
-        ({ agentPrompt, promptParts } = trimmed);
-        prompt = task.prompt;
-      }
-      if (turnObsolete()) { cleanup(); return; }
-      if (task.epoch !== (group.epoch ?? 0) || task.cancelRequested) { await closePreparedTurn(); cleanup(); return; }
       task.submissionStarted = true;
-      if (!previous) task.dispatched = { agentPrompt, riskPolicy, idleCompactHours, promptParts };
+      const idleCompactHours = config.idleCompactEnabled !== false ? config.idleCompactHours ?? defaultLarkIdleCompactHours : undefined;
       // Keep the known acceptance even if refreshing its status after subscribing fails.
       if (previous) runtimeTaskId = previous.id;
       const runtimeTask = previous
         ? { ...(this.state.runtime.getAcceptedTask(previous.id)?.task ?? previous), replayed: true, queuedAhead: 0 }
-        : request ? await this.state.runtime.dispatchRequest({ ...request, prompt }, { agentPrompt, riskPolicy, idleCompactHours, promptParts })
+        : request ? await this.state.runtime.dispatchRequest(request, { agentPrompt, riskPolicy, idleCompactHours, promptParts })
         : await this.state.runtime.dispatch(session.id, prompt, 'queue', agentPrompt, riskPolicy,
           config.managedGroup ? event.senderOpenId : undefined, undefined, undefined, undefined, idleCompactHours, promptParts,
           planTask !== undefined ? 'deny-all' : undefined);
       runtimeTaskId = runtimeTask.id;
       await contributors.accepted(runtimeTask);
       // S8：恢复接上的任务只置位一次；之后排队 PATCH 与每一帧非终态心跳都带重启注记。
-      if (runtimeTask.replayed && !task.replaced) task.replayedNote = true;
+      if (runtimeTask.replayed) task.replayedNote = true;
       // Evidence belongs to this accepted runtime task even if the visible turn has changed.
       if (event.authorization) await recordTaskAuthorization(this.state.workflowOptions.store, {
         schemaVersion: 1, taskId: runtimeTask.id, sessionId: session.id, ...event.authorization,
