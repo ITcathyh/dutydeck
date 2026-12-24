@@ -85,7 +85,14 @@ it('a crash after the service is up records a redacted fatal exit beside the dat
   // 服务打印监听地址后抛一个未捕获异常，模拟运行中崩溃。
   const preload = join(root, 'crash-after-listen.mjs');
   writeFileSync(preload, `const write = process.stdout.write.bind(process.stdout);
-process.stdout.write = (chunk, ...rest) => { const result = write(chunk, ...rest); if (String(chunk).includes('listening on')) setImmediate(() => { throw new Error('synthetic crash password=hunter2-secret'); }); return result; };
+process.stdout.write = (chunk, ...rest) => {
+  const result = write(chunk, ...rest);
+  if (String(chunk).includes('listening on')) {
+    if (!process.listenerCount('SIGINT') || !process.listenerCount('SIGTERM')) throw new Error('ready before stop handlers');
+    setImmediate(() => { throw new Error('synthetic crash password=hunter2-secret'); });
+  }
+  return result;
+};
 `);
   const result = spawnSync(process.execPath, ['--import', preload, cli, '--local-only', '--port', String(await freePort()), '--no-lark-listen'], {
     cwd: scratch, encoding: 'utf8', timeout: 90_000,

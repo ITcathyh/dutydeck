@@ -117,12 +117,9 @@ async function serve(options: CliOptions, onReady?: () => void) {
   const running = markServeRunning(databaseUrl, serveRun);
   serveRun = running.lifecycle;
   for (const previousRun of running.previousRuns ?? (running.previousRun ? [running.previousRun] : [])) void enrichAbnormalExitFromJournal(databaseUrl, previousRun);
-  process.off('SIGINT', startupSignal); process.off('SIGTERM', startupSignal);
   const address = service.config.host === '0.0.0.0'
     ? `http://127.0.0.1:${service.config.port} (LAN access enabled; other devices can use this computer's LAN IP)`
     : `http://${service.config.host.includes(':') ? `[${service.config.host}]` : service.config.host}:${service.config.port}`;
-  process.stdout.write(`Dutydeck UI and API listening on ${address}\n`);
-  onReady?.();
   let closing = false;
   const shutdown = async (signal: NodeJS.Signals) => {
     if (closing) {
@@ -150,7 +147,10 @@ async function serve(options: CliOptions, onReady?: () => void) {
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  // Install stop handlers before this async read; otherwise an early SIGTERM kills the process without a clean exit.
+  process.off('SIGINT', startupSignal); process.off('SIGTERM', startupSignal);
+  // Callers can send a stop signal as soon as either readiness notification is visible.
+  process.stdout.write(`Dutydeck UI and API listening on ${address}\n`);
+  onReady?.();
   await maybePrintFirstRunGuidance({
     address,
     databaseUrl: service.config.databaseUrl,
