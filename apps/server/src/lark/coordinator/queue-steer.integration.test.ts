@@ -42,6 +42,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
   const gate = new Promise<void>(done => { release = done; });
   const prompts: string[] = [];
   let reportProgress: (text: string) => void;
+  let emitStatus: (data: Record<string, unknown>) => void;
   const resolvePermission = vi.fn();
   const runtime = new DutydeckRuntime(repos, {
     providers: defaultDriverProviders(),
@@ -50,6 +51,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
       // 每一轮一个序号：被中断的那一轮不能再替后面的轮次报完成。中断时立刻结束这一轮的 send。
       let current = 0;
       reportProgress = text => emit({ type: 'text', data: { text } });
+      emitStatus = data => emit({ type: 'status', data });
       let approval: (() => void) | undefined;
       let abort: (() => void) | undefined;
       let stopped = false;
@@ -167,7 +169,7 @@ async function harness(options: { configPatch?: Partial<StoredLarkConfig>; steer
     const raw = await repos.config.get(`lark.inbox.${config.appId}.${id}`);
     return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
   };
-  return { repos, runtime, config, coordinator, service, cards, prompts, reportProgress: (text: string) => reportProgress(text), steerQueued, resolvePermission, markdownOf, receiptNamed, latestCard, buttonsOf, waitCard,
+  return { repos, runtime, config, coordinator, service, cards, prompts, reportProgress: (text: string) => reportProgress(text), emitStatus: (data: Record<string, unknown>) => emitStatus(data), steerQueued, resolvePermission, markdownOf, receiptNamed, latestCard, buttonsOf, waitCard,
     dispatch, sessionId, runtimeTask, interactions, task, inboxRecord, restart, release: () => release?.() };
 }
 
@@ -1486,6 +1488,78 @@ describe('执行中发起人自己再发的话直接送进当前这一轮', () =
     expect(h.steer).not.toHaveBeenCalled();
   });
 
+  describe('只认当前这一轮的发起人本人，送进去之前再核一次权限', () => {
+    const people: Partial<StoredLarkConfig> = { ...named, allowedBots: [{ openId: 'ou_helper', name: 'Helper' }] };
+    const until = () => { let done!: () => void; const wait = new Promise<void>(resolve => { done = resolve; }); cleanups.push(done); return { wait, done }; };
+
+    it.each([
+      ['同事的普通文字', 'ou_bob', 'user'], ['机器人转述的消息', 'ou_helper', 'app'],
+    ])('%s照常排队，不送进去', async (_, sender, senderType) => {
+      const h = await start({ configPatch: people });
+      await h.dispatch('om_2', '顺便看下日志', sender, { senderType });
+      await h.waitCard('om_2', '不会传给它');
+      expect(h.steer).not.toHaveBeenCalled(); expect((await h.runtimeTask('顺便看下日志'))?.status).toBe('queued');
+    });
+
+    it.each([['它自己', 'ou_helper', 'app'], ['真人', 'ou_alice', 'user']])('别的机器人发起的一轮：%s再发照常排队，不送进去', async (_, sender, senderType) => {
+      const steer = injected();
+      const h = await harness({ steer, configPatch: { ...direct, ...people } });
+      await h.dispatch('om_1', '巡检一遍', 'ou_helper', { senderType: 'app' });
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+      await h.dispatch('om_2', '再补一项', sender, { senderType });
+      await h.waitCard('om_2', '不会传给它');
+      expect(steer).not.toHaveBeenCalled(); expect((await h.runtimeTask('再补一项'))?.status).toBe('queued');
+    });
+
+    it('定时任务发起的一轮没有真人发起人：建计划的人再发也照常排队', async () => {
+      const first = until(), scheduled = until();
+      const h = await start({ configPatch: people, hold: prompt => prompt.includes('定时巡检') ? scheduled.wait : first.wait });
+      first.done();
+      await vi.waitFor(async () => expect((await h.runtimeTask('第一件事'))?.status).toBe('completed'));
+      await h.runtime.dispatch(await h.sessionId(), '定时巡检', 'queue', undefined, undefined, 'ou_alice', 'schedule:1');
+      await vi.waitFor(async () => expect((await h.runtimeTask('定时巡检'))?.status).toBe('running'));
+      await h.dispatch('om_2', '顺便看下日志');
+      await h.waitCard('om_2', '不会传给它');
+      expect(h.steer).not.toHaveBeenCalled();
+    });
+
+    /** 判断通过之后、送进终端之前停一下，好在这段时间里改权限或换轮次。 */
+    const beforeDelivery = (h: Awaited<ReturnType<typeof start>>, change: () => Promise<unknown>) => {
+      const runner = h.coordinator.parts.runner, original = runner.steerQueuedTurn.bind(runner);
+      return vi.spyOn(runner, 'steerQueuedTurn').mockImplementationOnce(async (...args) => { await change(); return original(...args); });
+    };
+
+    it.each(['移出名单', '关闭监听'])('等待期间发起人被撤权（%s）：不送进去，留在队里并写明原因', async how => {
+      const h = await start({ configPatch: people });
+      const delivery = beforeDelivery(h, () => h.repos.config.set(larkBotsConfigKey, JSON.stringify([how === '关闭监听' ? { ...h.config, listening: false } : { ...h.config, allowedUsers: [{ openId: 'ou_bob', name: 'Bob' }] }])));
+      await h.dispatch('om_2', '顺便看下日志');
+      await vi.waitFor(() => expect(delivery).toHaveBeenCalled());
+      expect(await delivery.mock.results[0]!.value).toMatchObject({ denied: true });
+      expect(h.steer).not.toHaveBeenCalled(); expect((await h.runtimeTask('第一件事'))?.status).toBe('running');
+    });
+
+    it('等待期间换成别人发起的一轮：不送进那一轮', async () => {
+      const first = until(), second = until();
+      const h = await start({ configPatch: people, hold: prompt => prompt.includes('别人的事') ? second.wait : first.wait });
+      await h.dispatch('om_bob', '别人的事', 'ou_bob');
+      const delivery = beforeDelivery(h, async () => { first.done(); await vi.waitFor(async () => expect((await h.runtimeTask('别人的事'))?.status).toBe('running')); });
+      await h.dispatch('om_2', '顺便看下日志');
+      await vi.waitFor(() => expect(delivery).toHaveBeenCalled());
+      expect(await delivery.mock.results[0]!.value).toMatchObject({ note: expect.stringContaining('已经变化') });
+      expect(h.steer).not.toHaveBeenCalled(); expect((await h.runtimeTask('顺便看下日志'))?.status).toBe('queued');
+    });
+
+    it('忙时先判断也开着、模型把同事的话判为补充：同事不能中断这一轮，也就不能送进去', async () => {
+      const h = await start({ configPatch: { ...people, busyTriage: true } });
+      h.withParticipation();
+      h.triageBusy.mockResolvedValue({ kind: 'supplement' } as never);
+      await h.dispatch('om_2', '顺便看下日志', 'ou_bob');
+      await h.waitCard('om_2', '仍在排队');
+      expect(h.triageBusy).toHaveBeenCalledTimes(1);
+      expect(h.steer).not.toHaveBeenCalled(); expect((await h.runtimeTask('顺便看下日志'))?.status).toBe('queued');
+    });
+  });
+
   it('这一刻送不进去时留在队里，不中断当前这一轮', async () => {
     const h = await start({ steer: vi.fn(async () => 'promptRequired' as const) });
     await h.dispatch('om_2', '顺便看下日志');
@@ -1495,6 +1569,42 @@ describe('执行中发起人自己再发的话直接送进当前这一轮', () =
     expect(h.steerQueued).not.toHaveBeenCalled();
     h.release();
     await vi.waitFor(() => expect(h.prompts.filter(prompt => prompt.includes('顺便看下日志'))).toHaveLength(1));
+  });
+
+  it('送进去后 Agent 始终没有执行：这一轮的过程卡和时间线都写明要重发哪一条，不自动重发', async () => {
+    const h = await start();
+    await h.dispatch('om_2', '顺便看下日志');
+    await vi.waitFor(() => expect(h.steer).toHaveBeenCalledTimes(1));
+    await vi.waitFor(async () => expect((await h.runtimeTask('顺便看下日志'))?.status).toBe('completed'));
+    const { createHash } = await import('node:crypto');
+    h.emitStatus({ state: 'steering_unused', sha256: createHash('sha256').update(h.steer.mock.calls[0]![0]).digest('hex').slice(0, 16) });
+    await h.waitCard('om_1', '插话没有执行，请重发：「顺便看下日志」');
+    h.release();
+    await vi.waitFor(async () => expect((await h.runtimeTask('第一件事'))?.status).toBe('completed'));
+    await vi.waitFor(() => {
+      const receipt = h.cards.filter(card => card.taskId === 'om_1' && card.cardKind === 'process' && card.state === 'completed').at(-1);
+      expect(receipt).toBeDefined();
+      const body = (buildLarkCard(receipt) as any).body.elements as Array<Record<string, unknown>>;
+      expect(body.some(element => String(element.content ?? '').includes('插话没有执行，请重发：「顺便看下日志」'))).toBe(true);
+    }, { timeout: 6_000 });
+    const notices = (await h.runtime.getEvents(await h.sessionId())).filter(item => (item.data as any)?.state === 'notice');
+    expect(notices.map(item => (item.data as any).message)).toEqual(['插话没有执行，请重发：「顺便看下日志」']);
+    expect(notices[0]!.taskId).toBe((await h.runtimeTask('第一件事'))!.id);
+    expect(h.prompts).toHaveLength(1); expect(h.steer).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['取消', '暂停一下', '中断当前任务', '停止当前任务！', '先暂停', '取消吧', '终止本轮', '取消，改成先看日志', '暂停一下，先别动数据库'])('「%s」是在叫停：照常排队并把中断按钮排在最前，不当插话', async text => {
+    const h = await start();
+    await h.dispatch('om_mixed', text);
+    const card = await h.waitCard('om_mixed', '不会传给它');
+    expect(h.buttonsOf(card)[0]).toBe(promoteLabel);
+    expect(h.steer).not.toHaveBeenCalled(); expect((await h.runtimeTask('第一件事'))?.status).toBe('running');
+  });
+
+  it.each(['取消订单接口也要加鉴权', '取消订单接口', '暂停按钮的颜色改成灰色', '中断重连', '不要取消', '取消任务列表的缓存'])('「%s」是普通要求，照常送进去', async text => {
+    const h = await start();
+    await h.dispatch('om_plain', text);
+    await vi.waitFor(() => expect(h.steer).toHaveBeenCalledTimes(1));
   });
 
   it('当前 Agent 不支持插话时和没打开一样：连发的消息仍合并成一条排队', async () => {

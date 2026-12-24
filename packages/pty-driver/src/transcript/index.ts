@@ -28,7 +28,7 @@ import { CodexTranscriptTailer } from './codex.js';
 import { TraexTranscriptTailer } from './traex.js';
 import { GrokTranscriptTailer } from './grok.js';
 
-export type { TranscriptCursor, TranscriptEventSource, TranscriptPosition } from './tail.js';
+export type { TrackedSteering, TranscriptCursor, TranscriptEventSource, TranscriptPosition } from './tail.js';
 export { JsonlTailer, type JsonlTailerOptions, type TranscriptEntry } from './tail.js';
 export {
   ClaudeTranscriptTailer,

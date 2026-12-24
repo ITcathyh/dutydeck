@@ -69,6 +69,8 @@ export interface CliExtensions {
   strictCursor?: boolean;
   /** The composer shows exactly this draft, or a leading part of it; measures visual wraps, unlike compact.ownsComposer. */
   ownsDraft?(screen: string, draft: string): Promise<boolean>;
+  /** The CLI confirms on screen that text was just deleted from its composer. */
+  draftDeleted?(screen: string): boolean;
   /** Terminal size that shows this draft without visual wraps. */
   draftViewport?(draft: string): { columns: number; rows: number };
   permissions?: { secretGuardActive(context: { root: string; sessionId: string }): boolean };

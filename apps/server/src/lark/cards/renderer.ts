@@ -13,6 +13,7 @@ import {
   receiptNarration,
   unresolvedFailureCount
 } from './alerts.js';
+import { escapeCardInline } from '../../bots/card/card-elements.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import { truncateTrace, agentMarkdownBody, fenced, redactTraceValue } from './trace-redact.js';
 import {
@@ -93,6 +94,9 @@ export function renderLarkCardElements(
   const capacityRetry = [...events].reverse().find(event => event.type === 'status' && (event.data as any)?.state === 'capacity_retry')?.data as Record<string, any> | undefined;
   if (!completed && capacityRetry) elements.push({ tag: 'markdown', element_id: 'capacity_retry', content: `Codex 当前模型容量已满，等待第 ${capacityRetry.ordinal} 次自动续跑（最多 2 次）。新的输入或停止会取消续跑。`, text_size: 'notation', margin: '4px 0px' });
   elements.push(...backgroundWorkElements(events, completed));
+  if (view !== 'result') elements.push(...events.filter(event => event.type === 'status' && (event.data as any)?.state === 'notice' && (event.data as any).kind === 'steering_unused')
+    .map((event, index): LarkCardElement => ({ tag: 'markdown', element_id: `steering_unused_${index}`, content: escapeCardInline(redactTraceText(String((event.data as any).message))), text_size: 'normal', margin: '4px 0px',
+      icon: { tag: 'standard_icon', token: 'warning_outlined', color: 'orange' } })));
 
   elements.push(...permissionEntries.map(permissionAlert));
   elements.push(...errorEntries.map((entry, index) => errorAlert(entry, index, resultOptions.chatType)));

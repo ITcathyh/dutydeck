@@ -22,8 +22,13 @@ import type { LarkCoordinatorDispatch } from './dispatch.js';
 
 /** 去掉首尾空白与标点：「先停一下！」「可以。」这类短句按字面判断，不看标点。 */
 const trimPunctuation = (text: string) => text.replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '');
-/** 叫停类的话：排队卡把「中断当前这一轮，先做这条」排到最前。只调按钮顺序，不自动中断。 */
-export const isStopRequest = (text: string) => /^(?:停|先停|停下|别做了|算了|不用了|stop)/i.test(trimPunctuation(text));
+/** 整句只有停止动作，后面至多指明是当前任务：「取消」「暂停一下」「中断当前任务」。带了别的对象（「取消订单接口」）就是普通要求。 */
+const stopPhrase = /^(?:请|麻烦|先)*(?:停(?:止|掉|下来?)?|暂停|取消|中断|中止|终止|cancel)(?:一下)?(?:(?:当前|正在执行的|这个|这|本)*(?:任务|一?轮))?吧?$/i;
+/** 叫停类的话，包括「取消，改成先看日志」这种开头先叫停的：排队卡把「中断当前这一轮，先做这条」排到最前，也不当插话自动送进去。不自动中断。 */
+export const isStopRequest = (text: string) => {
+  const trimmed = trimPunctuation(text);
+  return /^(?:停|先停|停下|别做了|算了|不用了|stop)/i.test(trimmed) || stopPhrase.test(trimmed.split(/[\p{P}\n]/u)[0]!.replace(/\s/g, ''));
+};
 
 /** 排在这条前面的排队项数（runtime.getTasks 按收到顺序，与 /queue 编号同源）；列表里找不到这条时不作数。 */
 export const queuedAheadOf = (tasks: TaskRecord[], taskId?: string) => {

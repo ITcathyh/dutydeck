@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
@@ -18,7 +18,7 @@ const attachment = (uuid: string, parentUuid: string, prompt: string) => ({ type
   attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' }, humanTurn: true } });
 const paste = (text: string) => `\n\n<pasted_content id="a1">\n${text}\n</pasted_content id="a1">\n`;
 
-async function harness(restoreFrom?: unknown[]) {
+async function harness(restoreFrom?: unknown[], steered: string[] = []) {
   directory = mkdtempSync(join(tmpdir(), 'dd-claude-steering-'));
   const path = join(directory, 'session.jsonl');
   writeFileSync(path, (restoreFrom ?? []).map(line).join(''));
@@ -26,7 +26,7 @@ async function harness(restoreFrom?: unknown[]) {
   const events: NormalizedDriverEvent[] = []; source.onEvent(event => events.push(event));
   const continued = vi.fn(); source.onInputContinued(continued);
   const append = async (...entries: unknown[]) => { appendFileSync(path, entries.map(line).join('')); await source.flush(); };
-  if (restoreFrom) source.restore({ path, offset: 0 });
+  if (restoreFrom) source.restore({ path, offset: 0 }, steered);
   source.start(); await source.flush();
   if (!restoreFrom) {
     const receipt = source.waitForInput('original', new AbortController().signal);
@@ -81,14 +81,72 @@ it('does not claim delivery when the message is taken back out of the queue', as
   expect(steer.tracked.queued).toBe(false); expect(source.hasQueuedInput()).toBe(false); expect(await steer.outcome()).toBe('pending');
   steer.controller.abort(new Error('gave up')); expect(await steer.outcome()).toBe('gave up');
 });
-it('follows a message the user queued in the terminal, live and from a recovery cursor', async () => {
-  const records = [queue('enqueue', 'typed by hand'), answer('first', 'input', 'first answer'), queue('dequeue'),
-    user('second', 'typed by hand', { parentUuid: 'first', promptSource: 'queued' }), answer('second-answer', 'second', 'second answer'), duration('end', 'second-answer')];
-  const live = await harness(); await live.append(...records);
-  expect(live.texts()).toEqual(['first answer', 'second answer']); expect(source.hasTurnTerminal()).toBe(true);
+const handTyped = [queue('enqueue', 'typed by hand'), answer('first', 'input', 'first answer'), queue('dequeue'), duration('first-end', 'first'),
+  user('second', 'typed by hand', { parentUuid: 'first-end', promptSource: 'queued', turnOrigin: 'human' }),
+  { ...answer('second-answer', 'second', 'second answer'), message: { ...answer('x', 'x', 'second answer').message, id: 'msg-second', usage: { input_tokens: 5, output_tokens: 7 } } }, duration('end', 'second-answer')];
+it('keeps the answer, usage and end marker of a message typed by hand out of the turn', async () => {
+  const h = await harness(); await h.append(...handTyped);
+  expect(h.texts()).toEqual(['first answer']); expect(source.hasQueuedInput()).toBe(false); expect(h.continued).not.toHaveBeenCalled();
+  expect(source.hasTurnTerminal()).toBe(false); expect(source.takeTurnUsage()).toBeUndefined(); expect(source.hasOpenInput()).toBe(false);
+});
+it('keeps following its own message when a hand-typed one waited in the same queue', async () => {
+  const h = await harness(); track('extra rule');
+  await h.append(queue('enqueue', 'typed by hand'), queue('enqueue', 'extra rule'), answer('first', 'input', 'first answer'), queue('dequeue'), duration('first-end', 'first'),
+    user('hand', 'typed by hand', { parentUuid: 'first-end', promptSource: 'queued' }), answer('hand-answer', 'hand', 'not ours'), duration('hand-end', 'hand-answer'));
+  expect(source.hasQueuedInput()).toBe(true);
+  await h.append(queue('dequeue'), user('second', 'extra rule', { parentUuid: 'hand-end', promptSource: 'queued' }), answer('second-answer', 'second', 'second answer'), duration('end', 'second-answer'));
+  expect(h.texts()).toEqual(['first answer', 'second answer']); expect(source.hasTurnTerminal()).toBe(true);
+});
+it.each([['before', ['typed by hand', 'extra rule']], ['after', ['extra rule', 'typed by hand']]])('keeps the shared answer when Claude ran a hand-typed message %s its own in one native turn', async (_, order) => {
+  const h = await harness(); track('extra rule');
+  await h.append(...order.map(text => queue('enqueue', text)), answer('first', 'input', 'first answer'), queue('dequeue'), queue('dequeue'), duration('first-end', 'first'),
+    user('u1', order[0]!, { parentUuid: 'first-end', promptSource: 'queued' }), { type: 'attachment', uuid: 'between', parentUuid: 'u1', attachment: { type: 'date' } },
+    user('u2', order[1]!, { parentUuid: 'between', promptSource: 'queued' }), answer('shared', 'u2', 'answer to both'), duration('end', 'shared'));
+  expect(h.texts()).toEqual(['first answer', 'answer to both']); expect(source.hasTurnTerminal()).toBe(true);
+});
+it.each([
+  ['paired records', [absorbed('same'), attachment('q1', 'input', 'same')]],
+  ['attachment first', [attachment('q1', 'input', 'same'), absorbed('same')]],
+  ['a remove without a reason', [queue('remove', 'same'), attachment('q1', 'input', 'same')]],
+])('uses up one of two identical messages when Claude absorbed one: %s', async (_, records) => {
+  const h = await harness(); const one = track('same'); await h.append(queue('enqueue', 'same'));
+  one.controller.signal.throwIfAborted(); source.trackSteering('same', new AbortController().signal).joined.catch(() => {});
+  await h.append(queue('enqueue', 'same'), ...records);
+  expect(source.hasQueuedInput()).toBe(true);
+  await h.append(answer('first', 'q1', 'first answer'), queue('dequeue'), duration('first-end', 'first'), user('second', 'same', { parentUuid: 'first-end', promptSource: 'queued' }), answer('second-answer', 'second', 'second answer'), duration('end', 'second-answer'));
+  expect(h.texts()).toEqual(['first answer', 'second answer']); expect(source.hasQueuedInput()).toBe(false); expect(source.unusedSteering()).toEqual([]);
+});
+it('pairs the records in the order Claude 2.1.357 writes them when it absorbs two identical messages at once', async () => {
+  const h = await harness(); track('same'); await h.append(queue('enqueue', 'same')); track('same'); await h.append(queue('enqueue', 'same'));
+  await h.append(absorbed('same'), absorbed('same'), attachment('q1', 'input', 'same'), attachment('q2', 'q1', 'same'), answer('final', 'q2', 'done'), duration('end', 'final'));
+  expect(source.hasQueuedInput()).toBe(false); expect(source.unusedSteering()).toEqual([]); expect(source.hasTurnTerminal()).toBe(true);
+});
+it('names its own messages Claude queued but never used', async () => {
+  const h = await harness(); const back = track('taken back'); await h.append(queue('enqueue', 'taken back'), queue('remove', 'taken back'));
+  const stuck = track('stuck'); await h.append(queue('enqueue', 'stuck'), queue('enqueue', 'typed by hand'), queue('remove', 'typed by hand'));
+  expect(source.unusedSteering()).toEqual([back.tracked.digest, stuck.tracked.digest]);
+});
+it('recognizes its own message after a restart, with and without a queue record', async () => {
+  const live = await harness(); const digest = track('extra rule').tracked.digest; expect(live.texts()).toEqual([]);
+  for (const queued of [true, false]) {
+    source.stop(); rmSync(directory, { recursive: true, force: true });
+    const h = await harness([user('input', 'original'), ...(queued ? [queue('enqueue', 'extra rule')] : []), answer('first', 'input', 'first answer'), duration('first-end', 'first'),
+      ...(queued ? [queue('dequeue')] : []), user('second', 'extra rule', { parentUuid: 'first-end' }), answer('second-answer', 'second', 'second answer'), duration('end', 'second-answer')], [digest]);
+    expect(h.texts()).toEqual(['first answer', 'second answer']);
+    expect(source.hasRecoveredInput()).toBe(true); expect(source.hasTurnTerminal()).toBe(true); expect(source.steeringLost()).toBe(false);
+  }
+});
+it('says so when a restart cannot tell its own message from the input that replaced the turn', async () => {
+  await harness([user('input', 'original'), answer('first', 'input', 'first answer'), duration('first-end', 'first'), user('second', 'rewritten by Claude', { parentUuid: 'first-end' })], ['0123456789abcdef']);
+  expect(source.steeringLost()).toBe(true);
   source.stop(); rmSync(directory, { recursive: true, force: true });
-  await harness([user('input', 'original'), ...records]);
-  expect(source.hasRecoveredInput()).toBe(true); expect(source.hasTurnTerminal()).toBe(true);
+  await harness([user('input', 'original'), ...handTyped]);
+  expect(source.steeringLost()).toBe(false);
+});
+it('counts any human input received while a message is being typed', async () => {
+  const h = await harness(); const steer = track('extra rule'); expect(steer.tracked.received).toBe(false);
+  await h.append(queue('enqueue', '<task-notification>\ndone</task-notification>')); expect(steer.tracked.received).toBe(false);
+  await h.append(queue('enqueue', 'extra')); expect(steer.tracked.received).toBe(true); expect(steer.tracked.queued).toBe(false);
 });
 it('still closes the turn on an input that was neither queued nor steered', async () => {
   const h = await harness(); await h.append(user('foreign', 'something else'), answer('foreign-answer', 'foreign', 'not ours'));
@@ -102,4 +160,20 @@ it('releases a scheduled prompt that waited in the same queue', async () => {
 it('ends an outstanding wait when the transcript stops', async () => {
   await harness(); const steer = track('extra rule'); source.stop();
   expect(await steer.outcome()).toMatch(/stopped/);
+});
+
+it('keeps the bound turn when the same transcript is later found under its real path', async () => {
+  // A home directory behind a symlink: the pinned path is read first, the verified process path follows a moment later.
+  directory = mkdtempSync(join(tmpdir(), 'dd-claude-steering-')); mkdirSync(join(directory, 'real')); symlinkSync(join(directory, 'real'), join(directory, 'link'));
+  const alias = join(directory, 'link', 'session.jsonl'); writeFileSync(alias, '');
+  let native: any;
+  source = new ClaudeTranscriptTailer({ cwd: directory, nativeSessionPath: alias, nativeSession: () => native });
+  const texts: string[] = []; source.onEvent(event => { if (event.type === 'text') texts.push(event.data.text); });
+  source.start(); await source.flush();
+  const receipt = source.waitForInput('original', new AbortController().signal);
+  appendFileSync(alias, line(user('input', 'original'))); await source.flush(); await receipt;
+  native = { nativeSessionId: 'session', path: realpathSync(alias), resumable: true }; await source.flush();
+  expect(source.hasOpenInput()).toBe(true);
+  appendFileSync(alias, line(answer('final', 'input', 'done')) + line(duration('end', 'final'))); await source.flush();
+  expect(texts).toEqual(['done']); expect(source.hasTurnTerminal()).toBe(true);
 });

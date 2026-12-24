@@ -71,6 +71,13 @@ export interface TranscriptCompactionObservation {
   submitted?(): boolean;
 }
 
+/** `queued`: the CLI holds the exact text in its own queue. `joined`: it became part of this turn; rejects only on abort/stop.
+ * `received`: the CLI recorded some human input since arming, whatever its text. `forget`: it was provably never sent. */
+export interface TrackedSteering {
+  readonly digest: string; readonly queued: boolean; readonly received: boolean; readonly joined: Promise<void>;
+  forget(): void;
+}
+
 /** delivered: the prompt was accepted with exactly its context texts; blocked: a hook stopped it and it never ran;
  * missing: it ran without some of them; mixed: it ran with Dutydeck material of another message. */
 export type PromptHookOutcome = { state: 'delivered' } | { state: 'missing' } | { state: 'mixed' } | { state: 'blocked'; reason: string };
@@ -81,21 +88,26 @@ export interface TranscriptEventSource {
   stop(): void;
   flush(): Promise<void>;
   checkpoint(): TranscriptCursor;
-  restore(cursor: TranscriptCursor): void;
+  /** `steered`: digests of the messages typed into this turn after the cursor, in order. */
+  restore(cursor: TranscriptCursor, steered?: readonly string[]): void;
   onEvent(cb: (e: NormalizedDriverEvent) => void): void;
   /** New complete records, including held errors that publish no event. */
   onProgress?(cb: () => void): void;
   /** Arm after flush(), before writing. Only a new authorized user record in
    * this session can confirm input; abort/stop never converts unknown into accepted. */
   waitForInput?(prompt: string, signal: AbortSignal): Promise<void>;
-  /** Follow one message typed while the bound turn runs. Arm after flush(), before writing. `queued`: Claude
-   * holds the exact text in its own queue; `joined`: it became part of this turn. Rejects only on abort/stop. */
-  trackSteering?(text: string, signal: AbortSignal): { readonly queued: boolean; readonly joined: Promise<void> };
-  /** Human input the CLI queued during this turn and has not used yet; it will still run after the turn's end marker. */
+  /** Follow one message this driver types into the running turn. Arm after flush(), before writing. */
+  trackSteering?(text: string, signal: AbortSignal): TrackedSteering;
+  /** The bound input still owns the CLI's output; false once somebody else's input has replaced it. */
+  hasOpenInput?(): boolean;
+  /** A steered message waits in the CLI's queue; it will still run after the turn's end marker. */
   hasQueuedInput?(): boolean;
-  /** Queued or steered input started a new native turn that this turn now continues on. `steered` is its text when
-   * trackSteering() armed it, and undefined for input somebody typed in the terminal. */
-  onInputContinued?(cb: (steered?: string) => void): void;
+  /** Digests of steered messages the CLI queued but has not used, including those taken back out of its queue. */
+  unusedSteering?(): string[];
+  /** Other input replaced the bound one while a steered message was still unaccounted for: it may be that message, rewritten. */
+  steeringLost?(): boolean;
+  /** A steered message started a new native turn that this turn now continues on. */
+  onInputContinued?(cb: (text: string) => void): void;
   /** Whether this native task id is a shell command the session runs in the background. */
   isBackgroundShell?(id: string): boolean;
   /** Arm together with waitForInput: how the CLI's own prompt hooks treated this submission. Only Claude records it. */
