@@ -32,14 +32,14 @@ export async function bundleForTest(label: string, entry: string): Promise<{ pat
   const cli = Object.entries(cliEntries).find(([, path]) => path === entry)?.[0];
   // A full run owns both entry points until the last worker exits.
   const shared = process.env.DUTYDECK_TEST_CLI_DIR;
-  if (cli && shared) return { path: join(shared, cli + '.mjs'), cleanup: async () => {} };
+  if (cli && shared) return { path: join(shared, cli + '.js'), cleanup: async () => {} };
   const directory = await mkdtemp(join(packageRoot(entry), `.test-${label}-`));
-  const path = join(directory, cli ? cli + '.mjs' : 'bundle.mjs');
+  const path = join(directory, cli ? cli + '.js' : 'bundle.mjs');
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {
     await build({
       ...(cli ? {
-        entryPoints: cliEntries, outdir: directory, outExtension: { '.js': '.mjs' },
+        entryPoints: cliEntries, outdir: directory,
         splitting: true, minify: true, keepNames: true
       } : { entryPoints: [entry], outfile: path }),
       bundle: true, format: 'esm', platform: 'node', target: 'node22',
