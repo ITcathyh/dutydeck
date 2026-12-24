@@ -202,8 +202,11 @@ export class JsonlTailer implements TranscriptEventSource {
   }
 
   captureWatermark(): TranscriptPosition | undefined {
-    const path = this.currentPath && !this.watchForSwitch ? this.currentPath : this.resolvePath(this.currentPath);
+    const followed = this.currentPath ?? this.restoreCursor?.path;
+    let path = this.currentPath && !this.watchForSwitch ? this.currentPath : this.resolvePath(this.currentPath);
     if (!path) return undefined;
+    // Positions are compared by path: name the followed file as its records do, also when a symlink resolves it differently.
+    if (followed && this.sameFile(path, followed)) path = followed;
     try {
       const { size, dev, ino } = statSync(path);
       return { path, offset: size, dev, ino, epoch: this.fileEpoch };

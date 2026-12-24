@@ -398,6 +398,19 @@ describe('撤回不影响别人发起的任务', () => {
     h.finishAll();
     await vi.waitFor(async () => expect(await h.statusOf('帮忙看下这个')).toEqual(['completed']));
   });
+  it('自己的消息和采纳来的同事消息合并后，撤回自己那条，整轮不执行', async () => {
+    const h = await harness();
+    await h.accepted('om_1', '第一件事');
+    await h.accepted('om_3', '我的要求', bob);
+    await h.coordinator.adopt(await ignored(h), h.config);
+    await vi.waitFor(async () => expect(await h.queue()).toEqual(['我的要求\n\n帮忙看下这个']));
+    await h.recall('om_3');
+    await h.settle();
+    expect(await h.queue()).toEqual([]);
+    h.finishAll();
+    await h.settle();
+    expect(await h.statusOf('我的要求\n\n帮忙看下这个')).toEqual(['cancelled']);
+  });
   it('确认之前就撤回：点确认不再执行', async () => {
     const h = await harness();
     const confirmed = await ignored(h);

@@ -198,7 +198,8 @@ export class LarkTaskInbox {
       for (const item of await this.mergeChain(record)) {
         const id = item.event.messageId;
         checks.push({ key: prefix(appId) + id, expected: JSON.stringify(item) });
-        if (!startedByAnother(item)) for (const turn of new Set([item.turn ?? 1, liveTurn(id) || 1])) writes.push({ key: larkStartBlockKey(appId, id, turn), value: recalled.recalledAt });
+        // 合并按发起人判断，这里也一样：采纳来的同事的话由撤回的人发起，照样停；别人重新执行的不停。
+        if (item.event.senderOpenId === record.event.senderOpenId) for (const turn of new Set([item.turn ?? 1, liveTurn(id) || 1])) writes.push({ key: larkStartBlockKey(appId, id, turn), value: recalled.recalledAt });
       }
       writes.push({ key: prefix(appId) + messageId, value: JSON.stringify(recalled) });
       if (await this.store.compareAndSetBatch!(checks, writes)) return recalled;

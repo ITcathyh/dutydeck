@@ -183,6 +183,9 @@ it('restores a cursor saved under a symlinked home when the restarted service re
   writeFileSync(alias, history + line(user('input', 'original')) + line(answer('final', 'input', 'done')) + line(duration('end', 'final')));
   source = new ClaudeTranscriptTailer({ cwd: directory, transcriptPath: realpathSync(alias) });
   const texts: string[] = []; source.onEvent(event => { if (event.type === 'text') texts.push(event.data.text); });
-  source.restore({ path: alias, offset: Buffer.byteLength(history) }); source.start(); await source.flush();
+  source.restore({ path: alias, offset: Buffer.byteLength(history) });
+  // The driver takes this position when the terminal says it is working, before and after the first read.
+  const attached = source.captureWatermark()!; source.start(); await source.flush();
   expect(texts).toEqual(['done']); expect(source.hasTurnTerminal()).toBe(true);
+  expect(source.hasTurnTerminalAfter({ ...attached, offset: 0 })).toBe(true);
 });
