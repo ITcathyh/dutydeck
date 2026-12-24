@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { createServer, type IncomingMessage } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { Command } from 'commander';
@@ -149,7 +149,11 @@ async function harness(credentials?: Record<string, unknown>, webBaseUrl = true,
   };
   /** 像 Agent 的 shell 一样，用这一轮的凭证执行 dutydeck agent 命令。 */
   const agentCli = async (turn: { turn: string; env: Record<string, string> }, args: string[], extraEnv: Record<string, string> = {}) => {
-    const child = spawn(process.execPath, [await cli.path(), 'agent', '--turn', turn.turn, ...args], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, ...turn.env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const entry = await cli.path();
+    const child = spawn(process.execPath, [entry, 'agent', '--turn', turn.turn, ...args], {
+      cwd: dir, env: { PATH: process.env.PATH, HOME: dir, NODE_COMPILE_CACHE: join(dirname(entry), 'compile-cache'), ...turn.env, ...extraEnv },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
     let stdout = '', stderr = ''; child.stdout.on('data', chunk => { stdout += String(chunk); }); child.stderr.on('data', chunk => { stderr += String(chunk); });
     const [code] = await once(child, 'close') as [number];
     return { code, stdout, stderr };
