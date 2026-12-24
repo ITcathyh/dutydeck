@@ -45,7 +45,6 @@ import { requestSignal, type LifecycleFetch } from '../../platform/workbench-fet
 import { resolveLarkGateConfig, executeWithLarkGate, LarkCircuitOpenError } from './gate.js';
 import { readFile, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { required, receiveIdType, loadLarkBotConfig } from './env-config.js';
-import { larkCardRequestBody, publishedProgress } from '../cards/layout.js';
 import {
   readResourceError,
   validateResourceRange,
@@ -126,6 +125,8 @@ function larkMessageUuid(key: string = randomUUID()): string {
 
 /** 单应用上限 100 条，翻页轮数按此封顶即可覆盖全量。 */
 const MAX_SLASH_COMMAND_PAGES = 10;
+/** 排版要用 Markdown 解析库，命令行启动时也会加载本文件，所以发卡片时才加载。 */
+const cardLayout = () => import('../cards/layout.js');
 export { LarkServiceError };
 
 export const larkIdentityPermissionHelp = (error?: unknown, appId?: string, chatType?: string) => {
@@ -209,6 +210,7 @@ export class LarkCardService {
       const receiveId = required(chatId ?? input.receiveId ?? this.config.defaultReceiveId, 'chatId, receiveId, LARK_CHAT_ID, or LARK_RECEIVE_ID');
       const resolvedReceiveIdType = receiveIdType(chatId ? 'chat_id' : input.receiveIdType ?? this.config.defaultReceiveIdType);
       const cardInput = await this.cardInput(input);
+      const { larkCardRequestBody } = await cardLayout();
       const fields = {
         receive_id: receiveId, msg_type: 'interactive', uuid
       };
@@ -227,6 +229,7 @@ export class LarkCardService {
     return this.withRequestBudget(async () => {
       const messageId = required(input.messageId, 'messageId');
       const cardInput = await this.cardInput(input);
+      const { larkCardRequestBody } = await cardLayout();
       // messageId 必须是 om_* 消息 ID；话题回复通过 reply_in_thread 显式声明，不能把 omt_* thread_id 当成 messageId。
       // 话题根锚点：飞书 im.v1.message.reply 只接受 path 的 message_id + reply_in_thread 布尔，没有独立的
       // root 锚点参数——话题锚定由 path 的 message_id 决定。replyInThread=true 且带 replyRootId（话题根
@@ -249,6 +252,7 @@ export class LarkCardService {
     return this.withRequestBudget(async () => {
       const messageId = required(input.messageId, 'messageId');
       const cardInput = await this.cardInput(input);
+      const { larkCardRequestBody, publishedProgress } = await cardLayout();
       const body = larkCardRequestBody({ ...cardInput, taskId: input.taskId ?? messageId, agentName: input.agentName ?? this.config.defaultAgentName, showAgentName: input.showAgentName ?? this.config.resolveShowAgentName?.() ?? this.config.showAgentName }, {});
       const payload = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`, {
         beforeSend: input.beforeSend, method: 'PATCH', body
