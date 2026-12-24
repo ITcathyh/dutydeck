@@ -101,7 +101,12 @@ describe.skipIf(process.platform !== 'linux')('Claude native process integration
       expect(messages).toHaveLength(1);
       expect(messages[0].message.content).toMatch(/after$/);
       expect(claudeResumeSource(repos, session.id)).not.toHaveProperty('emptyInitialLaunch');
-    } finally { await runtime.shutdown(); repos.close(); rmSync(cwd, { recursive: true, force: true }); vi.unstubAllEnvs(); }
+    } finally {
+      await runtime.shutdown(); repos.close();
+      // Shutdown leaves resumable sessions alive. Close only this fixture's private server.
+      try { execFileSync('tmux', ['-S', join(cwd, `tmux-${process.getuid!()}`, 'default'), 'kill-server'], { stdio: 'ignore' }); } catch { /* private server already stopped */ }
+      rmSync(cwd, { recursive: true, force: true }); vi.unstubAllEnvs();
+    }
   }, 30_000);
 
   it('an active native rotation rejects the old attempt, never resends, and the next input belongs to the new session', async () => {

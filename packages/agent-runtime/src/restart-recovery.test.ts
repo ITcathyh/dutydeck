@@ -248,7 +248,7 @@ describe('persistent task recovery across a reopened database', () => {
     await vi.waitFor(() => expect(backend.prompts).toEqual(['original prompt']));
     await close(first);
     const orphanRows = () => {
-      const db = new (createRequire(import.meta.url)('better-sqlite3'))(file, { readonly: true });
+      const db = new (createRequire(new URL('../../storage/package.json', import.meta.url))('better-sqlite3'))(file, { readonly: true });
       try {
         return { commands: db.prepare("SELECT COUNT(*) FROM task_execution_commands WHERE id LIKE 'orphaned:%'").pluck().get(),
           events: db.prepare("SELECT COUNT(*) FROM events WHERE id LIKE 'orphaned:%'").pluck().get(),

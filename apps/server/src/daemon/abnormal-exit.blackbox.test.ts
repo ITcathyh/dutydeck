@@ -13,10 +13,15 @@ beforeAll(async () => { ({ path: cli, cleanup: cleanupCli } = await bundleCliFor
 afterAll(async () => { await cleanupCli?.(); });
 const roots: string[] = [];
 const children = new Set<ChildProcess>();
-afterEach(() => {
-  for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+afterEach(async () => {
+  await Promise.all([...children].map(async child => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    child.kill('SIGKILL');
+    await closed;
+  }));
   children.clear();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
 const freePort = () => new Promise<number>((resolve, reject) => {
@@ -32,7 +37,7 @@ async function launchService(root: string, scratch: string, database: string) {
     env: { HOME: root, PATH: process.env.PATH, DUTYDECK_DATABASE_URL: database, DUTYDECK_DEFAULT_CWD: scratch, DUTYDECK_AGENTS_JSON: '[]', DUTYDECK_DISABLE_LARK_LISTENER: 'true' }
   });
   children.add(child);
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
   let stdout = '', stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   await new Promise<void>((resolve, reject) => {
@@ -169,7 +174,7 @@ process.on = function (event, listener) {
     }
   });
   children.add(child);
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });

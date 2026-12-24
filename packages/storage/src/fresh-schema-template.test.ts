@@ -63,3 +63,20 @@ it('the template only replaces migrations on an empty database and keeps file da
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+it('copies fresh memory databases without sharing writes or bypassing explicit upgrade behavior', async () => {
+  process.env[FRESH_SCHEMA_TEMPLATE_ENV] = '1';
+  for (const authority of ['legacy', 'ledger_v1', 'legacy', 'ledger_v1'] as const) {
+    const repos = createRepositories(':memory:', { newDatabaseAuthority: authority });
+    try {
+      expect(repos.execution.authority()).toBe(authority);
+      expect(await repos.config.get('session_name:probe')).toBeUndefined();
+      await repos.config.set('session_name:probe', authority);
+      expect(await repos.config.get('session_name:probe')).toBe(authority);
+    } finally { repos.close(); }
+  }
+  expect(() => createRepositories(':memory:', { upgrade: 'never' })).toThrow('DATABASE_UPGRADE_REQUIRED');
+  const migrations: number[] = [];
+  const repos = createRepositories(':memory:', { onMigrated: ms => migrations.push(ms) });
+  try { expect(migrations).toHaveLength(1); } finally { repos.close(); }
+});

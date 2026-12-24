@@ -16,7 +16,7 @@
     "build": "node scripts/build-workspace.mjs",
     "build:if-changed": "node scripts/build-workspace.mjs --if-changed",
     "typecheck": "node scripts/build-workspace.mjs --typecheck",
-    "test": "vitest run",
+    "test": "node scripts/test.mjs",
     "test:watch": "vitest",
     "benchmark": "pnpm --filter @dutydeck/web build && node --expose-gc --import tsx scripts/benchmark-history.mts && node --expose-gc --import tsx scripts/benchmark-browser.mts",
     "smoke": "node scripts/e2e-smoke.mjs",
