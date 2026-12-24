@@ -13,7 +13,7 @@ const unsafe = [
 export const groupSafeReason = (reason: string, fallback: string) =>
   /\p{Script=Han}/u.test(reason) && redactTraceText(reason) === reason && !unsafe.some(pattern => pattern.test(reason)) ? reason : fallback;
 
-/** 一段说明里夹着的原始报错，以及它在群里换成的说法。 */
-export type RawReason = { text: string; group: string };
+/** 一段说明里夹着的原始报错，以及它在群里换成的说法。always：命令输出这类内容，看着像中文说明也不进群。 */
+export type RawReason = { text: string; group: string; always?: boolean };
 export const groupSafeText = (text: string, raw: RawReason[] = []) =>
-  raw.reduce((result, item) => item.text ? result.split(item.text).join(groupSafeReason(item.text, item.group)) : result, text);
+  raw.reduce((result, item) => item.text ? result.split(item.text).join(item.always ? item.group : groupSafeReason(item.text, item.group)) : result, text);

@@ -810,7 +810,7 @@ describe('CI admitted-event recovery across SQLite reopen', () => {
 it('流水线给的失败原因是原始报错时，通知标出哪一段发到群里要换掉', async () => {
   for (const autoFix of [true, false]) {
     const f = await fixture({ autoFix });
-    await f.post(f.pipeline(await f.repo.head(), 'failed', [{ job: 'unit', stage: 'test', reason: rawFailure, log: 'boom' }]));
+    await f.post(f.pipeline(await f.repo.head(), 'failed', [{ job: 'unit', stage: 'test', reason: `配置有误\n${rawFailure}`, log: 'boom' }]));
     await vi.waitFor(() => expect(f.notices.length).toBeGreaterThan(0));
     expect(f.notices.some(notice => notice.markdown.includes(rawFailure))).toBe(true);
     for (const notice of f.notices) expect(leakedRaw(groupSafeText(notice.markdown, notice.raw))).toEqual([]);
