@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCliAdapter, pinnedSessionUuid } from '@dutydeck/cli-adapters';
@@ -128,8 +128,10 @@ describe('OSC lost-edge recovery with real Claude transcript and approval hooks'
     await vi.advanceTimersByTimeAsync(3_000); await tick();
     expect(completed()).toHaveLength(1); await pending;
   });
-  async function recoverWithBacklog(busy: string, history: unknown[]) {
+  async function recoverWithBacklog(busy: string, history: unknown[], earlier: unknown[] = []) {
     await driver.stop(); events = []; input = 1;
+    for (const entry of earlier) append(entry);
+    const offset = statSync(path).size;
     for (const entry of history) append(entry);
     vi.spyOn(TmuxBackend, 'probeSession').mockResolvedValue('exists');
     vi.spyOn(TmuxBackend, 'sessionOwner').mockResolvedValue('dutydeck:ses_osc-recovery');
@@ -145,7 +147,7 @@ describe('OSC lost-edge recovery with real Claude transcript and approval hooks'
       sessionId: 'ses_osc-recovery', onEvent: e => events.push(e), onExit() {},
     });
     const attached = vi.fn(async () => {});
-    const pending = driver.recover({ kind: 'pty-jsonl-v1', turnId: 'recovered-turn', transcript: { path, offset: 0 } }, attached);
+    const pending = driver.recover({ kind: 'pty-jsonl-v1', turnId: 'recovered-turn', transcript: { path, offset } }, attached);
     void pending.catch(() => {});
     await tick(); await vi.advanceTimersByTimeAsync(350); await tick();
     expect(attached).toHaveBeenCalledOnce();
@@ -158,6 +160,24 @@ describe('OSC lost-edge recovery with real Claude transcript and approval hooks'
     await vi.advanceTimersByTimeAsync(3_000); await tick();
     expect(completed()).toHaveLength(1); await pending;
     expect(events.some(e => e.type === 'status' && e.data.state === 'program_status_fallback')).toBe(true);
+  });
+  it('reports an answer that kept hitting the output limit after a restart, in a session with earlier completed turns', async () => {
+    const { pending } = await recoverWithBacklog('working', [{ type: 'user', uuid: 'input-1', message: { role: 'user', content: 'Recovered task' } }],
+      [{ type: 'system', subtype: 'turn_duration', uuid: 'historical', parentUuid: 'old' }]);
+    append({ type: 'assistant', uuid: 'cut', parentUuid: 'input-1', message: { role: 'assistant', stop_reason: 'max_tokens', content: [{ type: 'text', text: 'partial' }] } });
+    append({ type: 'assistant', uuid: 'gave-up', parentUuid: 'cut', isApiErrorMessage: true, error: 'max_output_tokens',
+      message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'output limit' }] } });
+    output(repaint(idleScreen)); output(frame('done')); await vi.advanceTimersByTimeAsync(3_000); await tick();
+    expect(completed()).toHaveLength(1); await pending;
+    expect(events.filter(e => e.type === 'error').map(e => e.data.code)).toEqual(['claude_api_max_output_tokens']);
+  });
+  it('cancels a recovered turn that is interrupted before its first output', async () => {
+    const { pending } = await recoverWithBacklog('working', [{ type: 'user', uuid: 'input-1', message: { role: 'user', content: 'Recovered task' } }]);
+    const interrupt = vi.spyOn(TmuxBackend.prototype, 'interrupt').mockResolvedValue(undefined);
+    await driver.interrupt(); expect(interrupt).toHaveBeenCalledOnce();
+    append({ type: 'user', uuid: 'stopped', parentUuid: 'input-1', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+    output(repaint(idleScreen)); output(frame('idle')); await vi.advanceTimersByTimeAsync(3_000); await tick();
+    expect(completed().map(e => e.data.stopReason)).toEqual(['cancelled']); await pending;
   });
   it.each(['no-input', 'sidechain', 'foreign'] as const)('does not restore input proof from %s transcript records', async kind => {
     const history: unknown[] = kind === 'no-input' ? [] : [{ type: 'user', uuid: 'input-1', isSidechain: kind === 'sidechain', message: { role: 'user', content: 'Recovered task' } }];

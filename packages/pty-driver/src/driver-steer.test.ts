@@ -241,6 +241,14 @@ describe('uncertain delivery', () => {
     const result = steer('first line\nsecond line'); await wait(9_000);
     expect(result.outcome).toBe('promptRequired'); expect(draft).toBe('');
   });
+  it('still ends the turn that finished while it was checking whether a failed message had been taken', async () => {
+    await setup(); const { pending } = await running();
+    onKey = () => { onKey = () => {}; throw new Error('the terminal write failed'); };
+    let settled = false; void pending.then(() => { settled = true; });
+    const result = steer('first line\nsecond line'); await wait(1_000); expect(draft).toBe('');
+    append(answer('final', 'input', 'done'), duration('end', 'final')); output(frame('done')); await wait(5_000);
+    expect(result.outcome).toBe('promptRequired'); expect(settled).toBe(true); expect(completed()).toEqual(['end_turn']);
+  });
   it('reports a message Claude already took as delivered even though somebody else pressed Enter', async () => {
     await setup(); const { pending } = await running();
     // Somebody attached to the terminal submits the finished draft before this driver's own Enter.
