@@ -607,7 +607,8 @@ export class PullRequestService {
   private async fail(id: string, reason: string, from: RecordStatus[]) {
     const saved = await this.update(id, value => from.includes(value.status) ? { ...value, status: value.status === 'pushing' ? 'failed' : 'stopped', task: undefined, reason } : undefined);
     if (saved && saved.value.reason === reason) {
-      await this.notice(saved.value, { key: `${id}:${saved.value.status}:${saved.value.revision}`, title: saved.value.status === 'failed' ? '开 PR 失败' : `${this.label(saved.value)} 已停止自动跟进`, markdown: this.summary(saved.value, reason), failed: true });
+      await this.notice(saved.value, { key: `${id}:${saved.value.status}:${saved.value.revision}`, title: saved.value.status === 'failed' ? '开 PR 失败' : `${this.label(saved.value)} 已停止自动跟进`, markdown: this.summary(saved.value, reason),
+        raw: [{ text: reason, group: saved.value.status === 'failed' ? '没有开成，原因请联系管理员查看。' : '自动跟进已停止，原因请联系管理员查看。' }], failed: true });
     }
   }
 
@@ -1145,6 +1146,7 @@ export class PullRequestService {
       key: `${id}:verify-failed:${task.id}`, title: `${this.label(saved.value)} 推送前验证没通过`, failed: true,
       markdown: [this.summary(saved.value, saved.value.reason ?? reason), '', `- 验证命令：\`${commandLabel(verify.command)}\``, `- 结果：${result}`,
         ...(failure.output ? ['', `输出（末尾 ${VERIFY_OUTPUT_BYTES / 1024} KB 以内，已脱敏）：`, codeBlock(failure.output)] : [])].join('\n'),
+      raw: [...(failure.output ? [{ text: codeBlock(failure.output), group: '输出不发到群里，请管理员在 Web 上查看。' }] : []), { text: result, group: '没能通过' }],
       actions: [
         { label: '仍然推送', value: { dutydeck_pr: id, op: 'force_push' } },
         { label: '停止跟进', value: { dutydeck_pr: id, op: 'stop' }, type: 'default' }

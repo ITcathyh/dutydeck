@@ -6,6 +6,7 @@
 //
 // 复用方式：按种类注册一个 handler（谁能确认、确认后做什么），再用 request 发卡。
 
+import { larkFailureText } from './group-failure.js';
 import { jsonSha256 as digest } from '../../platform/hash.js';
 import type { CollaborationAction, CollaborationRepository, CollaborationScope, ScenarioPreview } from '@dutydeck/shared';
 import { buildLarkConfirmElements, larkDirectConfirmPrefix, parseLarkConfirmValue, type LarkCardElement } from '../../bots/card/card-actions.js';
@@ -155,7 +156,7 @@ export class LarkConfirmCards {
       return { type: 'success', content: result };
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 500) : '未知错误';
-      await this.finish(claimed, record, 'failed', '没有改成', `${record.summary}\n\n没有改成：${message}`, message);
+      await this.finish(claimed, record, 'failed', '没有改成', `${record.summary}\n\n没有改成：${larkFailureText(record.scope.chatId.startsWith('direct:') ? 'p2p' : 'group', message, '执行时出了问题，请联系管理员查看原因。')}`, message);
       return { type: 'error', content: `没有改成：${message}` };
     }
   }

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { groupSafeReason } from '../platform/group-reason.js';
 import { sha256Hex as hash } from '../platform/hash.js';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -52,7 +53,7 @@ interface Delegation {
   /** 规划结果先落盘再建目标，重启后不重复规划。 */
   plan?: WorkPlan; question?: string; error?: string;
   /** 待送达的原话题通知，与状态同一次写入，送达后清除。 */
-  notice?: { kind: 'needs_context' | 'failed'; text: string };
+  notice?: { kind: 'needs_context' | 'failed'; text: string; groupText?: string };
   createdAt: string; updatedAt: string;
 }
 
@@ -66,7 +67,8 @@ export interface LeaderDelegationOptions {
   /** 在接待本轮仍活动时固定原话题，规划完成后才创建的目标沿用它交付。 */
   prepareDelivery: (parentSessionId: string, workId: string, key: string) => Promise<void>;
   /** 向固定的原话题回一条文字。 */
-  notice: (workId: string, text: string, key: string, actorId?: string) => Promise<void>;
+  /** group：发到群里时改用的说法，不带原始报错。 */
+  notice: (workId: string, text: string, key: string, actorId?: string, group?: { sessionId: string; text: string }) => Promise<void>;
   timeoutMs?: number;
   /** 查找 Leader 指引时的宿主用户目录，测试用。 */
   homeDirectory?: string;
@@ -300,8 +302,10 @@ export class LeaderDelegationService {
   }
 
   /** message 记进 error；notice 是话题里给用户看的话，默认带上 message。 */
-  private async fail(record: Delegation, message: string, notice = `Leader 规划失败：${message}\n可以让我直接处理，或补充信息后再交给 Leader。`) {
-    record = await this.update(record, { status: 'failed', error: message, notice: { kind: 'failed', text: notice } });
+  private async fail(record: Delegation, message: string, plain?: string) {
+    const notice = plain ?? `Leader 规划失败：${message}\n可以让我直接处理，或补充信息后再交给 Leader。`;
+    const groupText = plain ?? `Leader 规划失败：${groupSafeReason(message, '运行出错')}\n可以让我直接处理，或补充信息后再交给 Leader。`;
+    record = await this.update(record, { status: 'failed', error: message, notice: { kind: 'failed', text: notice, ...(groupText !== notice ? { groupText } : {}) } });
     await this.flush(record);
   }
 
@@ -309,7 +313,8 @@ export class LeaderDelegationService {
   private async flush(record: Delegation) {
     if (!record.notice || this.closed) return;
     try {
-      if (Date.now() - Date.parse(record.updatedAt) <= NOTICE_RETRY_MS) await this.options.notice(record.workId, record.notice.text, `${record.id}:${record.notice.kind}`, record.actorId);
+      if (Date.now() - Date.parse(record.updatedAt) <= NOTICE_RETRY_MS) await this.options.notice(record.workId, record.notice.text, `${record.id}:${record.notice.kind}`, record.actorId,
+        record.notice.groupText ? { sessionId: record.parentSessionId, text: record.notice.groupText } : undefined);
       else this.options.log?.warn({ delegationId: record.id }, 'Leader 模式通知一小时内未送达，已放弃');
       await this.update(record, { notice: undefined });
     } catch (error) {

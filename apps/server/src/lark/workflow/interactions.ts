@@ -1431,12 +1431,14 @@ export class LarkWorkflowInteractions {
     return pending;
   }
   private askQuestions(record: LarkInteraction) { return this.broker?.get(record.nativeId)?.questions; }
+  /** 这条提问是不是一次问多题。 */
+  asksGroup(record: LarkInteraction) { return Boolean(this.askQuestions(record)); }
   askChoices(record: LarkInteraction): RelayAskChoice[] { return this.broker?.get(record.nativeId)?.choices ?? []; }
   /**
    * 不引用卡片的直接回复算不算这条提问的回答：带选项的只认对得上某个选项的文字，自由作答照旧都算。
-   * 一次问多题的，私聊或 @ 机器人说的话整段算作统一回复；群里没 @ 的话（addressed=false）可能是同事间的讨论，不算。
+   * 一次问多题的，只有 addressed 为真（见 LarkWorkflowRoutes.addressesAsk）时整段算作统一回复：群里没 @ 的话可能是同事间的讨论，「停一下」这类控制语也不算。
    */
-  acceptsReply(record: LarkInteraction, text: string, addressed = true) {
+  acceptsReply(record: LarkInteraction, text: string, addressed: boolean) {
     if (record.diffDigest) return false;
     if (this.askQuestions(record)) return addressed;
     const choices = this.askChoices(record);

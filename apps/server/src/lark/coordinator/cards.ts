@@ -764,7 +764,7 @@ export class LarkCoordinatorCards {
       ...(task.retryable !== undefined ? { retryable: task.retryable } : {}),
       capabilities: { ...this.capabilitiesForTask(task), canVerify: capable }
     });
-    return { element: renderLarkVerificationElement({ command, latest, canRun, ...(auto ? { auto } : {}) }), canRun, capabilities: { canVerify: canRun } };
+    return { element: renderLarkVerificationElement({ command, chatType: task.event.chatType, latest, canRun, ...(auto ? { auto } : {}) }), canRun, capabilities: { canVerify: canRun } };
   }
 
   noticePlace({ config, event, sessionId }: LarkTask): LarkNoticePlace {

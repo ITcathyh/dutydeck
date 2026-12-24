@@ -128,8 +128,9 @@ function larkMessageUuid(key: string = randomUUID()): string {
 const MAX_SLASH_COMMAND_PAGES = 10;
 export { LarkServiceError };
 
-export const larkIdentityPermissionHelp = (error?: unknown, appId?: string) => {
-  const detail = error instanceof Error ? `\n\n飞书返回：${error.message}` : '';
+export const larkIdentityPermissionHelp = (error?: unknown, appId?: string, chatType?: string) => {
+  // 飞书的原始返回只在私聊里给。
+  const detail = error instanceof Error && chatType !== 'group' ? `\n\n飞书返回：${error.message}` : '';
   const consoleUrl = error instanceof LarkServiceError && typeof error.details?.consoleUrl === 'string'
     ? `\n\n[前往飞书开放平台处理权限](${error.details.consoleUrl})`
     : '';

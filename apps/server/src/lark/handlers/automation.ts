@@ -1,3 +1,4 @@
+import { larkFailureText } from '../cards/group-failure.js';
 import { createHash } from 'node:crypto';
 import { executeScheduleCommand, proposeScheduleTransfer, scheduleConfirmationKey, scheduleRequestCard, type LarkScheduleTarget } from '../cards/schedule-command.js';
 import { buildPullRequestConfirmCard, buildPullRequestFollowCard } from '../cards/pull-request-card.js';
@@ -116,8 +117,8 @@ export const handleCi: ChatCommandHandler = async (ctx) => {
     const labels: Record<string, string> = { waiting: '等待中', dispatching: '提交中', accepted: '续作已接收', completed: '续作已结束', cancelled: '已取消', expired: '已过期', stale_head: '提交已变化', session_inactive: '会话已结束', revoked: '权限已撤销', error: '查询失败' };
     const webhookLabels: Record<string, string> = { waiting: '等待中', failed: '失败待修复', running: '处理中', passed: '已通过', stopped: '已停止', closed: '合并请求已结束', cancelled: '已取消', expired: '已过期' };
     const webhookLines = (await ciWebhook?.listBySession(sessionId) ?? []).slice(-10)
-      .map(item => `${webhookLabels[item.status] ?? item.status} · ${item.repository} · ${item.branch} · ${item.headSha.slice(0, 12)} · 已修复 ${item.rounds}/3 轮\n${item.reason ?? ''}\n/ci cancel ${item.id}`);
-    await replyCard('CI 等待记录', [...items.subscriptions.slice(0, 10).map(item => `${labels[item.status] ?? item.status} · ${item.repository.slug} · ${item.headSha.slice(0, 12)}\n${item.error ?? ''}\n/ci cancel ${item.id}`), ...webhookLines].join('\n\n') || '尚无等待记录。发送 /ci wait [工作流文件名或 ID] 等待当前提交。');
+      .map(item => `${webhookLabels[item.status] ?? item.status} · ${item.repository} · ${item.branch} · ${item.headSha.slice(0, 12)} · 已修复 ${item.rounds}/3 轮\n${item.reason ? larkFailureText(event.chatType, item.reason, '原因请联系管理员在 Web 上查看。') : ''}\n/ci cancel ${item.id}`);
+    await replyCard('CI 等待记录', [...items.subscriptions.slice(0, 10).map(item => `${labels[item.status] ?? item.status} · ${item.repository.slug} · ${item.headSha.slice(0, 12)}\n${item.error ? larkFailureText(event.chatType, item.error, '原因请联系管理员在 Web 上查看。') : ''}\n/ci cancel ${item.id}`), ...webhookLines].join('\n\n') || '尚无等待记录。发送 /ci wait [工作流文件名或 ID] 等待当前提交。');
   } else throw new Error('用法：/ci、/ci wait [工作流文件名或 ID]、/ci fix、/ci cancel 等待编号');
   return 'handled';
 };

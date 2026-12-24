@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { readTaskReport, writeTaskReport } from '@dutydeck/shared';
 import { deliverableStatuses, externalGroup, externalGroups } from './colleague-input.test-helpers.js';
@@ -471,13 +472,15 @@ describe('卡住的任务在飞书里转到新会话（真实 Runtime + SQLite�
     const write = h.repos.config.compareAndSet!.bind(h.repos.config);
     let failed = false;
     vi.spyOn(h.repos.config, 'compareAndSet').mockImplementation(async (key, expected, value) => {
-      if (!failed && key === 'lark.inbox.app.om_queued' && JSON.parse(value).state === 'received') { failed = true; throw new Error('injected inbox storage failure'); }
+      if (!failed && key === 'lark.inbox.app.om_queued' && JSON.parse(value).state === 'received') { failed = true; throw new Error(rawFailure); }
       return write(key, expected, value);
     });
     expect(await coordinator.handleAction(run.value, 'ou_alice', run.context)).toMatchObject({ type: 'success' });
     await until(() => JSON.stringify(service.reply.mock.calls).includes('未能在新会话中执行'));
     const notice = service.reply.mock.calls.map(([input]) => input as any).find(input => input.taskName === '未能在新会话中执行');
     expect(notice.markdown).toContain('原排队请求已取消，但新会话没有开始执行');
+    expect(notice.markdown).toContain('新会话没有启动成功。');
+    expect(leakedRaw(service.reply.mock.calls)).toEqual([]);
     expect(notice.markdown).toContain('可以稍后在原任务卡上再点一次「在新会话中执行」');
     expect((await h.tasks(h.oldSessionId)).map(task => task.status)).toEqual(['reconcile_required', 'cancelled']);
     expect(JSON.parse((await h.claims()).find(row => row.key.endsWith('.om_queued.1'))!.value).phase).toBe('failed');

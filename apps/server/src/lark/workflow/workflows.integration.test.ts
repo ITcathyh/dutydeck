@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { installLarkHook } from '../security/hooks.js';
 import { executionTaskId } from '@dutydeck/storage/helpers';
@@ -1083,6 +1084,54 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
       const { h, ask } = await open({}, dm);
       await h.coordinator.handle(event('om_reply', '测试环境，通知测试', dm), h.config);
       expect(h.broker.get(ask.nativeId)).toMatchObject({ status: 'answered', answer: '测试环境，通知测试' });
+    });
+
+    it('等待回答时说「停一下」按停止处理，不会被当成整组答案；引用提问卡说也一样', async () => {
+      const dm = { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined, rootId: undefined, mentions: [] } as Partial<LarkMessageEvent>;
+      for (const quote of [false, true]) {
+        const { h, ask } = await open({}, dm);
+        await h.coordinator.handle(event('om_stop', '停一下', { ...dm, ...(quote ? { parentId: ask.cardId } : {}) }), h.config);
+        expect([...h.cards.values()].find(card => card.taskId === 'om_stop')?.taskName).toBe('/cancel 已受理');
+        expect(h.broker.get(ask.nativeId)?.answer).toBeUndefined();
+        expect(await h.runtime.getTasks(ask.sessionId)).toEqual([expect.objectContaining({ interruptedByActor: 'ou_alice' })]);
+        // 线上任务停下时 Agent 进程和它的提问请求一起结束；夹具里手动结束这条提问。
+        h.broker.cancelSession(ask.sessionId, '任务已结束');
+        await vi.waitFor(() => expect(h.outcomes).toEqual([expect.objectContaining({ status: 'cancelled' })]));
+        expect(h.send).toHaveBeenCalledOnce();
+      }
+    });
+
+    it.each(['取消', '批准', '拒绝', '先停一下！别改数据库了', '/status', '/queue'])('等待回答时说「%s」不算整组答案，提问继续等', async text => {
+      const dm = { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined, rootId: undefined, mentions: [] } as Partial<LarkMessageEvent>;
+      const { h, ask, submit } = await open({}, dm);
+      await h.coordinator.handle(event('om_word', text, dm), h.config);
+      expect(h.broker.get(ask.nativeId)?.status).toBe('pending');
+      expect(await submit({ a_0: '生产环境', a_1: ['开发'] })).toMatchObject({ type: 'success' });
+      expect(h.broker.get(ask.nativeId)).toMatchObject({ status: 'answered', answers: ['生产环境', '开发'] });
+    });
+
+    it('回答没有送到时，群里的回执不带原始报错，私聊给原文', async () => {
+      const dm = { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined, rootId: undefined, mentions: [] } as Partial<LarkMessageEvent>;
+      for (const place of [{}, dm]) for (const quote of [true, false]) {
+        const { h, ask } = await open({}, place);
+        vi.spyOn((h.coordinator as any).components.core.workflows, 'respond').mockRejectedValue(new Error(rawFailure));
+        const before = h.cards.size;
+        await h.coordinator.handle(event('om_raw', '测试环境，只通知开发', { ...place, ...(quote ? { parentId: ask.cardId } : {}) }), h.config);
+        expect(h.cards.size).toBeGreaterThan(before);
+        expect(leakedRaw([...h.cards.values()])).toEqual(place === dm ? expect.arrayContaining(['/srv/private']) : []);
+      }
+    });
+
+    it('免 @ 的群里，发起人没 @ 也没引用提问卡的话不算回答；@ 了或引用了才算', async () => {
+      const { h, ask } = await open({ mentionPolicy: 'never' });
+      await h.coordinator.handle(event('om_lunch', '同事们午饭在哪吃', { mentions: [] }), h.config);
+      expect(h.broker.get(ask.nativeId)?.status).toBe('pending');
+      await h.coordinator.handle(event('om_mention', '@_user_1 测试环境，只通知开发'), h.config);
+      expect(h.broker.get(ask.nativeId)).toMatchObject({ status: 'answered', answer: '测试环境，只通知开发' });
+
+      const quoted = await open({ mentionPolicy: 'never' });
+      await quoted.h.coordinator.handle(event('om_quote', '都用推荐的', { parentId: quoted.ask.cardId, mentions: [] }), quoted.h.config);
+      expect(quoted.h.broker.get(quoted.ask.nativeId)).toMatchObject({ status: 'answered', answer: '都用推荐的' });
     });
 
     it('机器人服务重启后原卡仍可填写提交，不重复发卡', async () => {

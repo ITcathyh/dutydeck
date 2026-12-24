@@ -1,5 +1,6 @@
 import { RuntimeError } from '@dutydeck/shared';
 import { parseNodeCommand } from '../../nodes/chat-command.js';
+import { larkFailureText } from '../cards/group-failure.js';
 import { larkCommandEcho } from '../commands/commands.js';
 import type { ChatCommandHandler } from './command-context.js';
 
@@ -19,7 +20,7 @@ export const handleNode: ChatCommandHandler = async ctx => {
     if (command.kind === 'continue') await tasks.continue({ ...request, prompt: command.prompt, waitForNode: command.waitForNode, quoted: [event.parentId, event.rootId].filter((id): id is string => Boolean(id)) });
     else await tasks.open({ ...request, ...command });
   } catch (error) {
-    if (error instanceof RuntimeError) return refuse(error.message);
+    if (error instanceof RuntimeError) return refuse(larkFailureText(event.chatType, error, '没有派出去，请稍后再试；还是不行，请联系管理员。'));
     throw error;
   }
   return 'handled';

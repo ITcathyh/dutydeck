@@ -1,5 +1,6 @@
 // 派给其他机器的任务卡：选机器、填表、进度、等待处理和结果都画在同一张卡上。
 // 那台机器返回的文字都是不可信内容：先脱敏、缩短路径，再按纯文本或受限 Markdown 展示。按钮只带编号，做什么以记录为准。
+import { larkFailureText } from './group-failure.js';
 import { permissionDisplayText, type NodeAgent, type NodeSummary } from '@dutydeck/shared';
 import { plainText } from '../../followup/checks.js';
 import type { NodeChatNotice } from '../../nodes/chat-notices.js';
@@ -146,8 +147,8 @@ export function nodeTaskCardInput(view: NodeChatView, webBaseUrl: string | undef
   const lead = [...(facts.length ? [facts.join('　')] : []), ...(task.title ? [`**${task.kind === 'continue' ? '继续交代' : '任务'}**：${remoteText(task.title, task, 200)}`] : [])];
   if (lead.length) elements.push(markdownElement('node_lead', lead.join('\n')));
   if (status.text) elements.push(markdownElement('node_status', status.text));
-  if (task.error) elements.push(markdownElement('node_error', remoteText(task.error, task, 600)));
-  if (task.note) elements.push(markdownElement('node_note', `<font color='orange'>${remoteText(task.note, task, 300)}</font>`));
+  if (task.error) elements.push(markdownElement('node_error', remoteText(larkFailureText(task.place.chatType, task.error, '那台机器没有做完这个任务，原因请打开会话查看，或联系管理员。'), task, 600)));
+  if (task.note) elements.push(markdownElement('node_note', `<font color='orange'>${remoteText(larkFailureText(task.place.chatType, task.note, '刚才的操作没有完成，请稍后重试；还是不行，请联系管理员。'), task, 300)}</font>`));
   if (task.state === 'choosing') elements.push(...(task.options ? formElements(task, online) : machineElements(task, view.machines)));
   else if (status.human) elements.push(...waitElements(task, view));
   if (task.resultState === 'pending') elements.push(markdownElement('node_result', grey('回答还没有取回，取到后更新在这里。')));

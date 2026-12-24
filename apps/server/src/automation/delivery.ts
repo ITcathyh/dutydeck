@@ -172,7 +172,7 @@ export class AutomationDelivery {
     if (!schedule) return;
     let sent: Awaited<ReturnType<NonNullable<SessionAutomationServiceOptions['onScheduleProblem']>>>;
     try {
-      sent = await this.automation.options.onScheduleProblem(schedule.value, { occurrenceId: notice.occurrenceId, text: this.problemText(schedule.value, stored.value),
+      sent = await this.automation.options.onScheduleProblem(schedule.value, { occurrenceId: notice.occurrenceId, text: this.problemText(schedule.value, stored.value), ...(stored.value.reason ? { reason: stored.value.reason } : {}),
         ...(stored.value.messageId ? { messageId: stored.value.messageId } : {}) });
     } catch (error) {
       this.automation.warn({ scheduleId: snapshot.id, occurrenceId: notice.occurrenceId, attempts, code: error instanceof RuntimeError ? error.code : 'UNEXPECTED_ERROR' }, '定时计划没做成的说明发送失败');

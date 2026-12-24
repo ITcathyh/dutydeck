@@ -253,6 +253,11 @@ export async function performLarkCardReconcile(input: {
         }
         if (await input.externalDenied?.(persisted)) throw externalResultWithheld();
       };
+      const noticeRejectedEarlier = async () => {
+        if (!persisted.unknown_notice_rejected || !persisted.runtime_task_id) return false;
+        const facts = await runtime.inspectUnknownTask?.(mapping.sessionId, persisted.runtime_task_id);
+        return facts?.actionable === true && facts.target === persisted.unknown_notice_rejected;
+      };
       // 独立提醒不依赖过程卡或结果投递状态；静默轮次、已交付结果和旧提醒都要收敛。
       if (persisted.runtime_task_id) try {
         if (persisted.app_id === config.appId) {
@@ -266,7 +271,9 @@ export async function performLarkCardReconcile(input: {
             await closeLarkUnknownTaskNotice({ ...notice, target: original.unknown_notice_target });
           }
         }
-        await notifyLarkTaskRecovery({ runtime, status: persisted.state, create: false,
+        const blockingTurn = input.blockingTurn?.(mapping.sessionId);
+        // 已改用文字提醒的结果未知一轮由下面带着停下原因更新，这里不重复改写。
+        if (!await noticeRejectedEarlier()) await notifyLarkTaskRecovery({ runtime, status: persisted.state, create: false, ...(blockingTurn ? { blockingTurn } : {}),
           service, store: input.deliveryStore, log, appId: persisted.app_id, sessionId: mapping.sessionId,
           taskId: persisted.runtime_task_id, turn: persisted.turn, beforeSend: beforeProcessSend,
           externalDenied: async () => await input.externalDenied?.(persisted) ?? false,
@@ -395,12 +402,12 @@ export async function performLarkCardReconcile(input: {
         if (interrupted?.kind === 'handled') continue;
         const hold = interrupted?.kind === 'hold' ? interrupted : undefined;
         const unknownNotice = runtimeTask.status === 'reconcile_required' && Boolean(input.unknownTaskNotice);
-        // 带按钮的提醒卡被飞书明确拒收：没有过程卡时改发一条文字提醒，不让人漏掉。
-        let noticeRejected = false;
-        const noticeId = unknownNotice ? await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective, beforeProcessSend)
-          .catch(error => { noticeRejected = deterministicDeliveryFailure(error); retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); return undefined; }) : undefined;
         // 没有过程卡可画时按钮无处可放，说明里也不提。
         const cardless = Boolean(effective.silentProgress || persisted.progress_frozen || !persisted.card_message_id);
+        // 带按钮的提醒卡被飞书明确拒收：没有过程卡时改发一条文字提醒，不让人漏掉。记下来，之后只重试和更新文字提醒，不再补发按钮卡。
+        let noticeRejected = unknownNotice && cardless && await noticeRejectedEarlier();
+        const noticeId = unknownNotice && !noticeRejected ? await input.unknownTaskNotice!(mapping, persisted, runtimeTask, effective, beforeProcessSend)
+          .catch(error => { noticeRejected = deterministicDeliveryFailure(error) && !(error instanceof LarkServiceError && error.code === 'LARK_WRITE_OBSOLETE'); retryLater(); log.warn({ error, sessionId: mapping.sessionId, externalId: mapping.externalId }, '结果未知提醒卡发送失败，下次对账重试'); return undefined; }) : undefined;
         // 停下等人选的一轮已有提醒卡：按钮只留在提醒卡上，过程卡只读、指向它；提醒卡没发出去时过程卡照旧给按钮。
         const noticeBelow = Boolean(hold && noticeId && !cardless);
         const blockingTurn = input.blockingTurn?.(mapping.sessionId);
@@ -442,7 +449,12 @@ export async function performLarkCardReconcile(input: {
         if (await input.externalDenied?.(persisted)) { await notifyRecovery(); continue; }
         if (effective.silentProgress || persisted.progress_frozen || !persisted.card_message_id) {
           if (!await cardMappings.compareAndSetExtra(mapping.id, mapping.extra, JSON.stringify({ ...persisted, state,
-            runtime_task_id: runtimeTask.id, recovery_read_only: true, recovery_status_key: statusKey }))) retryLater();
+            runtime_task_id: runtimeTask.id, recovery_read_only: true, recovery_status_key: statusKey,
+            ...(noticeRejected ? { unknown_notice_rejected: persisted.unknown_notice_target } : {}) }))) {
+            retryLater();
+            // 没记下「已改用文字提醒」就先不发，否则下一轮会再补一张按钮卡。
+            if (noticeRejected) continue;
+          }
           await notifyRecovery();
           continue;
         }

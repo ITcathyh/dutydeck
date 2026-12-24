@@ -279,6 +279,22 @@ describe('飞书语音消息转文字', () => {
     await expectHintOnly(h, 'om_group_answer');
   });
 
+  it('一次问多题在等时，免 @ 的群里说的语音不算在回答：照常识别执行；私聊里仍提示打字', async () => {
+    const group = await setup({ config: { mentionPolicy: 'never' } });
+    const topic = { chatType: 'group' as const, chatId: 'oc_group', threadId: 'omt_topic', rootId: 'om_root' };
+    waiting(group.coordinator, topic);
+    vi.spyOn(group.broker, 'get').mockReturnValue({ questions: [{ question: 'A', choices: [{ label: '1' }] }, { question: 'B', choices: [{ label: '2' }] }] } as any);
+    await group.coordinator.handle(voice('om_group_voice', { ...topic, parentId: 'om_root' }), group.config);
+    await vi.waitFor(() => expect(group.prompts).toHaveLength(1));
+    expect(group.cardText()).not.toContain(hint);
+
+    const dm = await setup();
+    waiting(dm.coordinator);
+    vi.spyOn(dm.broker, 'get').mockReturnValue({ questions: [{ question: 'A', choices: [{ label: '1' }] }, { question: 'B', choices: [{ label: '2' }] }] } as any);
+    await dm.coordinator.handle(voice('om_dm_voice'), dm.config);
+    await expectHintOnly(dm, 'om_dm_voice');
+  });
+
   it('别人在等回答的提问不影响：照常识别执行', async () => {
     const h = await setup();
     waiting(h.coordinator, { senderOpenId: 'ou_other' });

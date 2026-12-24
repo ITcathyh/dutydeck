@@ -19,6 +19,7 @@ import { larkScenarioAdoptionOf } from '../scenarios/legacy.js';
 import { isBotSenderType, renderGroupMention } from '../../bots/card-mentions.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageResource } from '../inbox/message-content.js';
+import { larkFailureText } from '../cards/group-failure.js';
 import { isStopRequest } from './queued-turns.js';
 import { LarkServiceError } from '../api/client.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';
@@ -175,7 +176,7 @@ export class LarkCoordinatorInbound {
     }
     await sendTaskCard(this.state.service, event, {
       state: 'failed', readOnly: true, retryable: false, taskId: event.messageId, taskName: '请求未执行',
-      markdown: `**请求未执行，Agent 尚未启动。**\n\n${reason}\n\n请联系此机器人的管理员检查群配置、运行权限和你的访问授权，确认生效后重新发送。`,
+      markdown: `**请求未执行，Agent 尚未启动。**\n\n${larkFailureText(event.chatType, reason, '机器人现在不能在这里执行任务。')}\n\n请联系此机器人的管理员检查群配置、运行权限和你的访问授权，确认生效后重新发送。`,
       idempotencyKey: `input_denied_${event.messageId}`.slice(0, 50)
     }, this.state.log).catch(error => this.state.log.warn({ error, messageId: event.messageId }, '发送未执行回执失败'));
     if (inbox) await this.parts.core.inbox.update(inbox, { state: 'failed', error: reason });
@@ -612,7 +613,7 @@ export class LarkCoordinatorInbound {
         await sendTaskCard(this.state.service, event, {
           state: 'failed', retryable: false, readOnly: true,
           taskId: event.messageId, taskName: '消息接收失败',
-          markdown: `${parseFailMention ? `${parseFailMention}\n\n` : ''}**消息未能解析，Agent 尚未执行。**\n\n${error instanceof Error ? error.message : String(error)}\n\n请检查消息内容或附件后重新发送。`,
+          markdown: `${parseFailMention ? `${parseFailMention}\n\n` : ''}**消息未能解析，Agent 尚未执行。**\n\n${larkFailureText(event.chatType, error, '没能读懂这条消息的内容。')}\n\n请检查消息内容或附件后重新发送。`,
           idempotencyKey: `parse_failed_${event.messageId}`.slice(0, 50),
           ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {})
         }, this.state.log).catch(cardError => this.state.log.error({ error: cardError, messageId: event.messageId }, '发送飞书解析失败回执失败'));
@@ -652,7 +653,7 @@ export class LarkCoordinatorInbound {
         // 恢复时只看收到这条语音之前就发出的提问，不拿旧语音对后来的提问。
         const asks = card || exclusive || askChoices ? [] : (await this.workflow.voiceAskCandidates(event, config, scopeId))
           .filter(record => !record.diffDigest && (!recovering || Date.parse(record.cardCreatedAt ?? '') <= Date.parse(inbox.receivedAt ?? '')));
-        if (card || asks.some(record => this.parts.core.workflows.acceptsReply(record, ''))) {
+        if (card || asks.some(record => this.parts.core.workflows.acceptsReply(record, '', this.workflow.addressesAsk(event, '')))) {
           if (allowBotResponse && !await allowBotResponse()) return;
           // 先记为已处理：重投和重启恢复都不会再提示，也不会转去识别执行。
           if (inbox) await this.parts.core.inbox.update(inbox, { state: 'accepted', reason: 'workflow_handled' });

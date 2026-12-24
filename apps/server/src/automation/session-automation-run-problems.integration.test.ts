@@ -239,7 +239,7 @@ describe('schedule trigger errors', () => {
     vi.spyOn(f.runtime, 'dispatchRequest').mockRejectedValue(new RuntimeError('USAGE_CAP_REACHED', '本月用量已达上限', 429));
     await f.runMinute(1, 1);
     await vi.waitFor(async () => { await f.service.tick(); expect(f.onScheduleProblem).toHaveBeenCalledTimes(1); });
-    expect(f.onScheduleProblem.mock.calls[0]![1]).toEqual({ occurrenceId: (await f.occurrences())[0].id, text: '定时计划『Daily rebase』这次没跑起来：本月用量已达上限。下次 2026/9/12 00:02:00 再跑。' });
+    expect(f.onScheduleProblem.mock.calls[0]![1]).toEqual({ occurrenceId: (await f.occurrences())[0].id, reason: '本月用量已达上限', text: '定时计划『Daily rebase』这次没跑起来：本月用量已达上限。下次 2026/9/12 00:02:00 再跑。' });
     expect(f.warn).toHaveBeenCalledWith(expect.objectContaining({ scheduleId: created.id, code: 'USAGE_CAP_REACHED' }), expect.any(String));
     await f.runMinute(2, 2);
     await vi.waitFor(async () => { await f.service.tick(); expect(f.onScheduleProblem).toHaveBeenCalledTimes(2); });

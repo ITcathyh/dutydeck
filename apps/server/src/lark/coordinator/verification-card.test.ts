@@ -100,7 +100,7 @@ describe('验证状态行渲染', () => {
     const tool = renderLarkVerificationElement({ command: 'pnpm test', latest: record({ status: 'failed', exitCode: 127 }), auto: { phase: 'infrastructure' } })!;
     expect(tool.content).toContain('验证未通过');
     expect(tool.content).toContain('没有发回 Agent 返修');
-    const notStarted = renderLarkVerificationElement({ command: 'pnpm test', auto: { phase: 'infrastructure', error: 'Verification process recovery currently requires Linux' } })!;
+    const notStarted = renderLarkVerificationElement({ command: 'pnpm test', chatType: 'p2p', auto: { phase: 'infrastructure', error: 'Verification process recovery currently requires Linux' } })!;
     expect(notStarted.content).toContain('验证未通过');
     expect(notStarted.content).toContain('没能执行');
     expect(notStarted.content).toContain('requires Linux');

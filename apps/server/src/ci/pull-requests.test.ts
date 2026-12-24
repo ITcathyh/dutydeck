@@ -1,3 +1,5 @@
+import { leakedRaw, rawFailure } from '../platform/group-reason.test-helpers.js';
+import { groupSafeText } from '../platform/group-reason.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
@@ -1468,6 +1470,18 @@ describe('PR 跟进：修复轮推送前验证', () => {
     expect(f.runtime.runVerification).toHaveBeenCalledOnce();
   });
 
+  it('推送前验证的输出和报错：通知标出哪一段发到群里要换掉', async () => {
+    const g = await fixture({ verificationCommand: 'pnpm test' });
+    g.state.verify = async (sessionId, command) => verificationRecord(sessionId, command, 'failed', { exitCode: 1, output: rawFailure, error: rawFailure });
+    await fixRound(g);
+    await settleAgain(g);
+    const card = g.notices.at(-1)!;
+    expect(card.title).toContain('推送前验证没通过');
+    expect(leakedRaw(card.markdown)).toContain('/srv/private');
+    expect(leakedRaw(groupSafeText(card.markdown, card.raw))).toEqual([]);
+    expect(groupSafeText(card.markdown, card.raw)).toContain('输出不发到群里，请管理员在 Web 上查看。');
+  });
+
   it('验证失败后选停止跟进：不推送，改动留在工作区，之后不再跟进', async () => {
     const f = await fixture({ verificationCommand: 'pnpm test' });
     f.state.verify = async (sessionId, command) => verificationRecord(sessionId, command, 'timed_out');
@@ -1854,4 +1868,13 @@ describe('PR 跟进：修复轮推送前验证', () => {
     await settleAgain(f);
     expect(await f.remoteGit('rev-parse', pr.branch)).toBe((await f.service.get(pr.id))!.headSha);
   });
+});
+
+it('开 PR 失败：通知标出哪一段发到群里要换掉', async () => {
+  const f = await fixture();
+  vi.mocked(f.provider.createPullRequest!).mockRejectedValue(new Error(rawFailure));
+  await f.open().catch(() => undefined);
+  await vi.waitFor(() => expect(f.notices.at(-1)?.title).toBe('开 PR 失败'));
+  expect(leakedRaw(f.notices.at(-1)!.markdown)).toContain('/srv/private');
+  expect(leakedRaw(groupSafeText(f.notices.at(-1)!.markdown, f.notices.at(-1)!.raw))).toEqual([]);
 });

@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailures } from '../../platform/group-reason.test-helpers.js';
 import { setTopicMute } from '../session/topic-mute.js';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -278,7 +279,7 @@ describe('automation service integration', () => {
     const sent = f.client.reply.mock.calls[0]![0] as any;
     expect(sent.messageId).toBe('om_target_thread');
     expect(sent.taskName).toBe('每日数据巡检');
-    expect(JSON.stringify(sent.elements)).toContain('定时计划『每日数据巡检』已停用：Session is no longer active');
+    expect(JSON.stringify(sent.elements)).toContain('定时计划『每日数据巡检』已停用：原来的会话已经结束');
   });
 
   it('sets result card taskName to schedule name and adds disable button for schedule deliveries', async () => {
@@ -781,4 +782,26 @@ describe('group-owned schedules and event waits', () => {
     expect(content).toContain('还没有亲自确认');
     expect(content).not.toContain('**什么时候**');
   });
+});
+
+it.each(rawFailures)('计划停用、逾期、没做成和 CI、PR 通知里的原始报错不进群，私聊照原文：%s', async raw => {
+  for (const chatType of ['group', 'p2p']) {
+    const f = await fixture();
+    f.session.sourceId = `cli_a:oc_chat:${chatType}:thread:om_root`;
+    const schedule: any = { id: 'sch_raw', sessionId: 's1', name: '每日部署', timezone: 'Asia/Shanghai', actorId: 'ou_alice', disabledAt: '2026-12-24T00:00:00.000Z', disabledReason: raw };
+    for (const id of ['sch_raw', 'pr1']) await f.repos.config.set(`automation.delivery-target.${id}`, JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_original', replyInThread: true }));
+    const sends: Array<[string, () => Promise<unknown>]> = [
+      ['已停用', () => f.onScheduleDisabled(schedule, raw)],
+      ['超过一个周期还没结束', () => f.onScheduleOverdue(schedule, { occurrenceId: 'o1', scheduledForUtc: '2026-12-24T00:00:00.000Z', reason: raw })],
+      ['这次没跑起来', () => f.onScheduleProblem(schedule, { occurrenceId: 'o2', text: `定时计划『每日部署』这次没跑起来：${raw}。下次再跑。`, reason: raw })],
+      ['开 PR 失败', () => f.notify('s1', 'pr1', { key: 'k1', title: '开 PR 失败', markdown: `开 PR 失败：${raw}`, raw: [{ text: raw, group: '没有开成，原因请联系管理员查看。' }], failed: true })]
+    ];
+    for (const [says, send] of sends) {
+      f.client.reply.mockClear(); f.client.send.mockClear();
+      await send();
+      const sent = [...f.client.reply.mock.calls, ...f.client.send.mock.calls];
+      expect(JSON.stringify(sent)).toContain(says);
+      expect(leakedRaw(sent)).toEqual(chatType === 'group' ? [] : expect.arrayContaining(['/srv/private']));
+    }
+  }
 });

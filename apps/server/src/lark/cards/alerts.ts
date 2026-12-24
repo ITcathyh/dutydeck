@@ -53,6 +53,7 @@ const larkGroupErrorReasons = new Map([
   ['claude_context_too_long', '这个对话太长，模型读不下了，重试也没有用。发送 /new --handoff 开一个新对话，会带上前面的要点。'],
   ['claude_api_model_not_found', 'Claude 不支持现在选的模型，这次没有执行。请换一个模型，或联系管理员修改配置。'],
   ['claude_api_invalid_request', 'Claude 没有接受这次请求，重试也没有用。请联系管理员检查 Agent 配置。'],
+  ['claude_api_max_output_tokens', '回答太长，没有写完，内容不完整。回复「继续」可以接着写。'],
   ['claude_api_overloaded', '模型服务现在太忙，这次没有做完。请稍后重试。'],
   ['claude_api_server_error', modelUnavailable]
 ]);
@@ -72,12 +73,12 @@ const larkKnownFailures: ReadonlyArray<[RegExp, string]> = [
   [/^中断任务失败/u, '没能停下这次任务，它可能还在执行。请稍后再点一次「中断」；还是不行，请联系管理员。'],
   [/^The operation was aborted due to timeout$/, `等待超时，这次没有做完，可能已经做了一部分。${askOrRetry}`]
 ];
-/** 在原对话里原样重试一定还会失败的原因，卡上不给「重试」：文案已经写了该换新对话或改消息。 */
+/** 在原对话里原样重试还会失败的原因，卡上不给「重试」：文案已经写了该换新对话、改消息或回复「继续」。 */
 const larkFutileRetry = [/^这条消息太长，终端输入框放不下/u, /^当前终端.*凭据守卫/u, /refusing to (?:resume an older context|reuse its id for a fresh launch)$/];
 export function isLarkRetryFutile(events: AgentEvent[]): boolean {
   if (isLarkLauncherVersionChanged(events)) return true;
   const last = [...events].reverse().find(event => event.type === 'error')?.data as { code?: unknown; message?: unknown } | undefined;
-  return last?.code === 'claude_context_too_long' || last?.code === 'claude_api_invalid_request' || isLarkRetryFutileMessage(String(last?.message ?? ''));
+  return ['claude_context_too_long', 'claude_api_invalid_request', 'claude_api_max_output_tokens'].includes(String(last?.code)) || isLarkRetryFutileMessage(String(last?.message ?? ''));
 }
 export const isLarkRetryFutileMessage = (message: string) => larkFutileRetry.some(pattern => pattern.test(message.trim()));
 /** 启动失败的原文里认得出的原因；认不出返回 undefined。 */

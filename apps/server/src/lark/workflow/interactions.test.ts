@@ -2371,16 +2371,16 @@ describe('文字回复作答', () => {
         return { waiting, record: (await workflow.list('app_one')).find(item => item.nativeId === askId)! };
       };
       const choice = await register('om_choice', [{ label: '跑测试', value: 'run_tests' }, { label: '直接合并', value: 'merge' }]);
-      expect(workflow.acceptsReply(choice.record, '先停一下')).toBe(false);
-      expect(workflow.acceptsReply(choice.record, '  直接合并 ')).toBe(true);
-      expect(workflow.acceptsReply(choice.record, 'RUN_TESTS')).toBe(true);
-      expect(workflow.acceptsReply(choice.record, '2')).toBe(true);
-      expect(workflow.acceptsReply(choice.record, '3')).toBe(false);
+      expect(workflow.acceptsReply(choice.record, '先停一下', true)).toBe(false);
+      expect(workflow.acceptsReply(choice.record, '  直接合并 ', true)).toBe(true);
+      expect(workflow.acceptsReply(choice.record, 'RUN_TESTS', true)).toBe(true);
+      expect(workflow.acceptsReply(choice.record, '2', true)).toBe(true);
+      expect(workflow.acceptsReply(choice.record, '3', true)).toBe(false);
       await expect(workflow.respond(responseInput(choice.record, { chatId: 'oc_dm', answer: ' 2 ', callback: false }))).resolves.toBe('回答已送达原任务。');
       await expect(choice.waiting).resolves.toMatchObject({ status: 'answered', answer: 'merge' });
 
       const free = await register('om_free');
-      expect(workflow.acceptsReply(free.record, '先停一下')).toBe(true);
+      expect(workflow.acceptsReply(free.record, '先停一下', true)).toBe(true);
       const receipt = await workflow.respond(responseInput(free.record, { chatId: 'oc_dm', answer: `用 token=abc123 继续 ${'很长'.repeat(200)}`, callback: false }));
       expect(receipt).toMatch(/^回答已送达原任务：用 token=\[REDACTED\] 继续 [很长]+…$/);
       expect(receipt.length).toBeLessThan(230);
@@ -3068,7 +3068,7 @@ describe('diff questions', () => {
       expect(JSON.stringify(details)).toContain('notes.md');
       expect(JSON.stringify(details)).toContain('+1 −1');
       expect(JSON.stringify(h.publisher.publish.mock.calls)).not.toContain('notes.md');
-      expect(h.workflow.acceptsReply(record, '更新')).toBe(false);
+      expect(h.workflow.acceptsReply(record, '更新', true)).toBe(false);
       await expect(h.broker.answer(h.ask.id, 'apply')).rejects.toMatchObject({ code: 'RELAY_DIFF_REVIEW_REQUIRED' });
       for (const patch of [{ callback: false, cardId: undefined }, { cardId: 'forward' }, { answer: 'invalid' }, { other: 'apply' }])
         await expect(h.workflow.respond(responseInput(record, { answer: 'apply', ...patch }))).rejects.toBeTruthy();

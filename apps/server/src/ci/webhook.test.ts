@@ -1,3 +1,5 @@
+import { leakedRaw, rawFailure } from '../platform/group-reason.test-helpers.js';
+import { groupSafeText } from '../platform/group-reason.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -803,4 +805,14 @@ describe('CI admitted-event recovery across SQLite reopen', () => {
     expect(f.dispatches).toHaveLength(1);
     expect(await f.post({ ...event, status: 'failed' })).toMatchObject({ statusCode: 409, body: { error: { code: 'WEBHOOK_EVENT_CONFLICT' } } });
   });
+});
+
+it('流水线给的失败原因是原始报错时，通知标出哪一段发到群里要换掉', async () => {
+  for (const autoFix of [true, false]) {
+    const f = await fixture({ autoFix });
+    await f.post(f.pipeline(await f.repo.head(), 'failed', [{ job: 'unit', stage: 'test', reason: rawFailure, log: 'boom' }]));
+    await vi.waitFor(() => expect(f.notices.length).toBeGreaterThan(0));
+    expect(f.notices.some(notice => notice.markdown.includes(rawFailure))).toBe(true);
+    for (const notice of f.notices) expect(leakedRaw(groupSafeText(notice.markdown, notice.raw))).toEqual([]);
+  }
 });

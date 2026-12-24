@@ -1,4 +1,5 @@
 // 从飞书把任务派给其他机器：真实的协调器、群管理、派活队列、隧道和远端放行，只有飞书客户端和远端机器本机的服务是桩。
+import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { executionTaskId } from '@dutydeck/storage/helpers';
-import { agentConfigSchema, permissionOperation, type NodeCapability, type PolicyAction, type StoredLarkConfig, type TaskStatus } from '@dutydeck/shared';
+import { agentConfigSchema, permissionOperation, RuntimeError, type NodeCapability, type PolicyAction, type StoredLarkConfig, type TaskStatus } from '@dutydeck/shared';
 import { larkBotsConfigKey } from '../../bots/config.js';
 import { NodeChatTasks, type NodeChatTask } from '../../nodes/chat-tasks.js';
 import { NodeDispatchQueue } from '../../nodes/dispatches.js';
@@ -1116,4 +1117,15 @@ it('按钮触发的核对使用对应的权限动作', async () => {
   const task = w.only();
   for (const action of ['submit', 'stop', 'approve', 'reject', 'answer'] as const) await w.main.chat.act(appId, { action, taskId: task.id }, 'ou_admin', { messageId: task.card.messageId });
   expect(actions).toEqual(['task.create', 'run.interrupt', 'high_risk.execute', 'run.interrupt', 'turn.append']);
+});
+
+it('/node 没派出去的原始报错不进群，私聊照原文', async () => {
+  for (const chatType of ['group', 'p2p'] as const) {
+    const w = await world({ chatType });
+    vi.spyOn(w.main.chat, 'open').mockRejectedValue(new RuntimeError('NODE_FAILED', rawFailure, 502));
+    await w.say('om_node_raw', '/node');
+    const sent = [...w.service.reply.mock.calls, ...w.service.send.mock.calls];
+    expect(JSON.stringify(sent)).toContain('/node 未执行');
+    expect(leakedRaw(sent)).toEqual(chatType === 'group' ? [] : expect.arrayContaining(['/srv/private']));
+  }
 });

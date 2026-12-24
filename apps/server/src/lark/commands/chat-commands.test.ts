@@ -1,3 +1,4 @@
+import { leakedRaw, rawFailures } from '../../platform/group-reason.test-helpers.js';
 import { defaultDriverProviders } from '../../driver-providers.js';
 import { runtimeComponents } from '../../../../../packages/agent-runtime/test-support/components.js';
 import { TestLarkCoordinator } from '../coordinator/test-fixture.js';
@@ -1713,5 +1714,63 @@ describe('/fork list 列出分身', () => {
     const text = h.markdownOf(h.lastReceipt());
     expect(text).not.toContain(own.id);
     expect(text).toContain('没有你可查看的分身');
+  });
+});
+
+describe('命令和入站失败时，原始报错只在私聊里给', () => {
+  const direct: Partial<LarkMessageEvent> = { chatType: 'p2p', chatId: 'oc_dm', threadId: undefined, rootId: undefined, mentions: [] };
+  const all = (h: Awaited<ReturnType<typeof harness>>) => [...h.cards, ...h.service.sendText.mock.calls];
+  const expectOnlyPrivate = (sent: unknown, chatType: string) => {
+    expect(leakedRaw(sent)).toEqual(chatType === 'group' ? [] : expect.arrayContaining(['/srv/private']));
+  };
+
+  it.each(['group', 'p2p'])('命令执行失败、/status 的职责边界、切换模型失败（%s）', async chatType => {
+    const place = chatType === 'p2p' ? direct : {};
+    for (const raw of rawFailures) {
+      const h = await harness({ answer: true, switching: { model: true, effort: true } });
+      h.release();
+      await h.coordinator.handle(event('om_first', '原始任务', place), h.config);
+      await vi.waitFor(async () => expect((await h.runtime.getTasks(await h.sessionId())).at(-1)?.status).toBe('completed'));
+
+      vi.spyOn(h.runtime, 'setModel').mockRejectedValue(new RuntimeError('MODEL_SWITCH_FAILED', raw, 502));
+      await h.coordinator.handle(event('om_model', '/model model-b', place), h.config);
+      expectOnlyPrivate(h.markdownOf(h.receiptNamed('/model 未执行')), chatType);
+      expect(h.markdownOf(h.receiptNamed('/model 未执行'))).toContain('切换模型失败');
+
+      (h.coordinator.parts.state.workflowOptions as any).roleBoundaries = { summary: async () => { throw new Error(raw); } };
+      await h.coordinator.handle(event('om_status', '/status', place), h.config);
+      const status = h.markdownOf(h.lastReceipt());
+      expect(status).toContain('职责边界');
+      expectOnlyPrivate(status, chatType);
+
+      vi.spyOn(h.runtime, 'getTasks').mockRejectedValue(new Error(raw));
+      await h.coordinator.handle(event('om_queue', '/queue', place), h.config);
+      expectOnlyPrivate(h.markdownOf(h.receiptNamed('/queue 执行失败')), chatType);
+      if (chatType === 'group') expect(leakedRaw(all(h))).toEqual([]);
+    }
+  });
+
+  it.each(['group', 'p2p'])('消息没能解析（%s）', async chatType => {
+    for (const raw of rawFailures) {
+      const h = await harness();
+      // 解析时读到的提及数据坏了，报错里带着原始内容。
+      const broken = Object.defineProperty({ key: '@_user_1', openId: 'ou_bot' }, 'name', { get() { throw new Error(raw); } });
+      const mentions = [broken as LarkMessageEvent['mentions'][number]];
+      await h.coordinator.handle(event('om_parse', '看一下', { ...(chatType === 'p2p' ? direct : {}), mentions }), h.config);
+      const card = h.cards.find(item => item.taskName === '消息接收失败');
+      expect(card?.markdown).toContain('消息未能解析');
+      expectOnlyPrivate(card, chatType);
+    }
+  });
+
+  it('群配置读不出来时的未执行回执', async () => {
+    for (const raw of rawFailures) {
+      const h = await harness({ managedGroup: true });
+      vi.spyOn(h.groupManager!, 'resolved').mockRejectedValue(new Error(raw));
+      await h.coordinator.handle(event('om_denied', '@_user_1 看一下'), h.config);
+      const card = h.cards.find(item => item.taskName === '请求未执行');
+      expect(card?.markdown).toContain('机器人现在不能在这里执行任务。');
+      expect(leakedRaw(all(h))).toEqual([]);
+    }
   });
 });
