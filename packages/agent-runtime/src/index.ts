@@ -34,11 +34,6 @@ export interface TaskRequestMaterial {
   riskPolicy?: ToolRiskPolicy;
   idleCompactHours?: number;
   promptParts?: PromptPart[];
-  /**
-   * 接替同一会话里一条从未提交过的任务，沿用它的队列位置：取消旧的和受理新的在同一事务里，旧的已经开始或修订号变了就整个失败。
-   * context 给出时原样采用，不再走准入和提示词准备：内容只能来自已经受理过的那一条（例如去掉其中被撤回的部分）。
-   */
-  inPlaceOf?: { taskId: string; expectedRevision: number; context?: TaskExecutionContext };
 }
 
 /** segments, when present, slice prompt exactly; drivers may leave out fixed segments their live process already has. */

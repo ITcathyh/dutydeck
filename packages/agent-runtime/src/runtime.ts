@@ -1518,17 +1518,16 @@ export class DutydeckRuntime {
       this.verificationDeferredTasks.get(id)?.add(accepted.task.id);
       if (!accepted.replayed && accepted.task.id !== executionTaskId(request.namespace, id, request.key)) throw new RuntimeError('TASK_ID_MISMATCH', 'Accepted task identity differs from its request', 500);
       this.scheduler.unblockQueue(id);
-      if (material.inPlaceOf) this.scheduler.cancelCapacityTimer(id);
       try { await this.scheduler.projectQueue(id); await this.scheduler.applyQueueActions(session); }
       finally { this.scheduler.scheduleQueue(id); }
-      return { ...this.publicTask(accepted.task), replayed: accepted.replayed, queuedAhead: Math.max(0, material.inPlaceOf ? this.scheduler.projected(id)?.findIndex(task => task.id === accepted.task!.id) ?? 0 : (this.scheduler.projected(id)?.length ?? 1) - 1) };
+      return { ...this.publicTask(accepted.task), replayed: accepted.replayed, queuedAhead: Math.max(0, (this.scheduler.projected(id)?.length ?? 1) - 1) };
     }));
   }
   /** 准入、拼装提示词并写入账本；中途失败由调用方退还准入时的占用。 */
-  private async acceptRequest(session: Session, request: TaskRequestV1, { agentPrompt, riskPolicy, idleCompactHours, promptParts, inPlaceOf }: TaskRequestMaterial & { agentPrompt: string }) {
+  private async acceptRequest(session: Session, request: TaskRequestV1, { agentPrompt, riskPolicy, idleCompactHours, promptParts }: TaskRequestMaterial & { agentPrompt: string }) {
     const { sessionId: id, prompt, mode } = request;
     const actorId = request.actor.kind === 'unspecified' ? undefined : request.actor.id;
-    if (!inPlaceOf?.context) await this.mutations.wait(() => this.options.policy.admit?.(session, request) ?? Promise.resolve());
+    await this.mutations.wait(() => this.options.policy.admit?.(session, request) ?? Promise.resolve());
     const agent = await this.mutations.wait(() => this.repos.agents.get(session.agentId));
     if (!agent) throw new RuntimeError('AGENT_NOT_FOUND', 'Agent is missing', 404);
     const executionOptions: ExecutionOptions = executionOptionsOf({ permissionMode: request.options.permissionMode ?? session.permissionMode ?? agent.permissionMode,
@@ -1538,14 +1537,14 @@ export class DutydeckRuntime {
     const inherited = payload?.promptPolicyVersion;
     if (inherited !== undefined && inherited !== 'legacy-v1' && inherited !== 'optimized-v1') throw new RuntimeError('PROMPT_POLICY_INVALID', 'Unsupported inherited prompt policy', 409);
     const sources = promptParts ?? (Array.isArray(payload?.promptParts) ? payload.promptParts as PromptPart[] : undefined);
-    const prepare = () => this.options.prompts.atAccept(session, request, { agentPrompt, inheritedVersion: inherited, promptParts: sources }, () => this.mutations.check());
-    const prepared = inPlaceOf?.context ? undefined : await this.mutations.wait(prepare);
-    const context: TaskExecutionContext = !prepared ? inPlaceOf!.context! : { ...this.executionContext(prepared.agentPrompt, riskPolicy, actorId, prepared.skillDeliveries, idleCompactHours), promptPolicyVersion: prepared.version,
+    const prepared = await this.mutations.wait(() => this.options.prompts.atAccept(session, request,
+      { agentPrompt, inheritedVersion: inherited, promptParts: sources }, () => this.mutations.check()));
+    const context: TaskExecutionContext = { ...this.executionContext(prepared.agentPrompt, riskPolicy, actorId, prepared.skillDeliveries, idleCompactHours), promptPolicyVersion: prepared.version,
       ...(prepared.promptParts ? { promptParts: prepared.promptParts } : {}), ...(prepared.promptDiagnostics ? { promptDiagnostics: { ...prepared.promptDiagnostics, ...(prepared.diagnosticReason ? { fallbackReason: prepared.diagnosticReason } : {}) } }
         : prepared.diagnosticReason ? { promptDiagnostics: { templateVersion: prepared.version, beforeChars: prepared.agentPrompt.length, afterChars: prepared.agentPrompt.length, deduplicatedParts: 0, fallbackReason: prepared.diagnosticReason, parts: [] } } : {}) };
     const content = { version: 2 as const, prompt, executionContext: context, contentSources: [], executionOptions };
     return await this.mutations.write(id, async () => {
-      const committed = this.wake(this.bound().acceptTask(this.fence(session), request, { ...content, digest: digest(content) }, mode === 'interrupt' ? 'front' : inPlaceOf ? { inPlaceOf: inPlaceOf.taskId, expectedRevision: inPlaceOf.expectedRevision } : 'back'));
+      const committed = this.wake(this.bound().acceptTask(this.fence(session), request, { ...content, digest: digest(content) }, mode === 'interrupt' ? 'front' : 'back'));
       if (committed.task) this.scheduler.rememberQueued(committed.task);
       return committed;
     });

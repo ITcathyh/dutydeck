@@ -5,14 +5,14 @@ import { fromRecord } from './turn-record.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import type { LarkInboxRecord } from '../inbox/task-inbox.js';
 import { larkTurnIdentityError } from '../inbox/task-inbox.js';
-import { parseLarkSourceId, type ChannelMapping, type TaskRecord } from '@dutydeck/shared';
+import { parseLarkSourceId, type ChannelMapping } from '@dutydeck/shared';
 import { type StoredLarkConfig } from '../../bots/config.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';
 import { larkRecoveryNoticeExpired, larkRedispatchMaxAgeMs } from './turn-redispatch.js';
 import { terminalTaskStates } from '../cards/task-events.js';
 import { larkGroupKey } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import type { LarkTask, PersistedLarkCardTask } from './coordinator.js';
+import type { LarkTask } from './coordinator.js';
 import { parseOptionalCardTask } from './persisted-card-task.js';
 import { larkCardChannel } from './core.js';
 import { larkTurnRequest, larkTurnRequestKey } from './turn-request.js';
@@ -116,8 +116,6 @@ export class LarkInboundStartup {
       const pending = await inbox.recoverable(config.appId);
       for (const record of pending) await this.recoverInbound(record, config);
       const accepted = await inbox.cardRecoveryRecords(config.appId);
-      for (const record of accepted) if (record.edit) await this.calls.changes.recoverReplacement(config, record)
-        .catch(error => this.state.log.warn({ error, messageId: record.event.messageId }, '重启后核对排队内容的更换失败'));
       await this.recoverAcceptedCards(config);
       for (const { recalledAt, event: { messageId } } of [...pending, ...accepted]) if (recalledAt || this.state.tasks.has(messageId)) await this.calls.changes.recover(config, messageId)
         .catch(error => this.state.log.warn({ error, messageId }, '重启后处理原消息的变化失败'));
@@ -192,60 +190,23 @@ export class LarkInboundStartup {
     const effective = event.chatType === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(config, event.chatId) : config;
     const adopted = await this.parts.core.inbox.adoptAccepted(record);
     if (!adopted || this.state.stopped || this.state.tasks.has(id)) return;
-    const task = this.restoredTask(adopted, runtimeTask, effective, saved, { scopeId, prompt, turn: turn - 1 });
-    trackLarkRun(task, () => this.parts.runner.runTurn(task).catch(error => this.attachFailed(task, error)));
-  }
-
-  /**
-   * 排队中换过内容的一轮（或没换成、要接着跟踪的原来那轮）：沿用原来的卡接上账本里的任务。
-   * live 是它在内存里的任务；没有时（重启后）按入站记录和卡片映射重建。
-   */
-  async attachReplacement(record: LarkInboxRecord, runtimeTask: TaskRecord, config: StoredLarkConfig, live?: LarkTask) {
-    const { scopeId, prompt } = record.request!, turn = record.turn ?? 1;
-    let task = live;
-    if (!task) {
-      const adopted = await this.parts.core.inbox.adoptAccepted(record);
-      if (!adopted || this.state.stopped) return;
-      const mapping = await this.state.cardMappings.get(larkCardChannel(config.appId), record.event.messageId);
-      const effective = record.event.chatType === 'group' && this.state.groupManager ? await this.state.groupManager.resolved(config, record.event.chatId) : config;
-      task = this.restoredTask(adopted, runtimeTask, effective, parseOptionalCardTask(mapping?.extra), { scopeId, prompt, turn });
-    } else Object.assign(task, { event: { ...record.event, replyMessageId: task.event.replyMessageId }, inbox: record, prompt, runtimeTaskId: runtimeTask.id, turn, state: 'queued' });
-    // 旧的一轮留下的交付和收口状态不带进来；卡片沿用。
-    Object.assign(task, { retryMaterialPrompt: record.materials?.prompt ?? prompt, changeNote: record.changeNote, replaced: true, submissionStarted: false,
-      cancelRequested: undefined, withdrawn: record.recalledAt ? 'recalled' : undefined, recovered: undefined, recallNote: undefined, finalMessageId: undefined, finalAttachmentMessageId: undefined,
-      finalDeliveredTurn: undefined, finalDeliveryState: undefined, finalDeliveryError: undefined, finalDeliveryFirstFailedAt: undefined, finalElements: undefined,
-      finalCardInput: undefined, lastSuccessfulElements: undefined, progressFrozen: task.progressUnupdatable } satisfies Partial<LarkTask>);
-    await this.parts.cards.saveCardTask(task, 'queued');
-    const attached = task;
-    trackLarkRun(attached, async () => {
-      if (attached.turn !== turn || attached.runtimeTaskId !== runtimeTask.id) return;
-      Object.assign(attached, { turn: turn - 1, resumeTask: runtimeTask, restoring: true });
-      await this.parts.runner.runTurn(attached).catch(error => this.attachFailed(attached, error));
-    });
-  }
-
-  private attachFailed(task: LarkTask, error: unknown) {
-    if (this.state.tasks.get(task.id) === task) this.state.tasks.delete(task.id);
-    this.state.log.warn({ error, taskId: task.runtimeTaskId }, '恢复飞书任务交互失败');
-    this.parts.reconcile.scheduleReconcile();
-  }
-
-  private restoredTask(record: LarkInboxRecord, runtimeTask: TaskRecord, effective: StoredLarkConfig, saved: PersistedLarkCardTask | undefined,
-    { scopeId, prompt, turn }: { scopeId: string; prompt: string; turn: number }): LarkTask {
-    const { event } = record, id = event.messageId, sessionId = record.sessionId!;
-    const key = larkGroupKey(event, scopeId, effective.appId);
+    const key = larkGroupKey(event, scopeId, config.appId);
     const group = this.state.groupFor(key);
     const restored = saved && fromRecord(saved, { externalId: id, sessionId }, effective);
     const task: LarkTask = Object.assign(restored ?? { id, config: effective, resources: [], events: [], sessionId, startedAt: Date.parse(runtimeTask.createdAt) }, {
       event: { ...event, replyMessageId: saved?.anchor_message_id ? restored?.event.replyMessageId : event.replyMessageId },
-      prompt, group, inbox: record, state: 'queued' as const, turn, scopeId, epoch: group.epoch ?? 0,
+      prompt, group, inbox: adopted, state: 'queued' as const, turn: turn - 1, scopeId, epoch: group.epoch ?? 0,
       ...(record.changeNote ? { changeNote: record.changeNote } : {}),
       ...(record.lineage?.review ? { launchOptions: record.request?.launchOptions } : {}),
       retryMaterialPrompt: restored?.retryMaterialPrompt ?? record.request?.materialPrompt, cardMessageId: restored?.cardMessageId ?? record.cardId,
-      runtimeTaskId: runtimeTask.id, fallbackNote: restored?.fallbackNote ?? record.fallbackNote, resumeTask: runtimeTask, restoring: true });
+      runtimeTaskId: taskId, fallbackNote: restored?.fallbackNote ?? record.fallbackNote, resumeTask: runtimeTask, restoring: true });
     this.state.tasks.set(id, task);
     this.state.handledMessages.add(id);
-    return task;
+    trackLarkRun(task, () => this.parts.runner.runTurn(task).catch(error => {
+      if (this.state.tasks.get(id) === task) this.state.tasks.delete(id);
+      this.state.log.warn({ error, taskId }, '恢复飞书任务交互失败');
+      this.parts.reconcile.scheduleReconcile();
+    }));
   }
 
   /** 启动恢复里瞬时失败、正在等待重试的入站消息，按消息记已重试次数。 */

@@ -39,19 +39,17 @@ This applies to the final prose of successful ordinary tasks, early plain-text f
 
 **Claude background work.** When the card has verified information for this turn, it shows background work that is running, failed, complete or awaiting confirmation. Expand “后台任务详情” (Background work details) to see the status of subagents, background commands or monitors. Counts that apply to the whole session are labeled as such. After the main turn ends, the timestamp shows when the status was last known. A delivery receipt confirms whether the result was sent.
 
-<a id="recall-edit"></a>**Recalling or editing a message you just sent.** Recall a message whose request has not started and it will not run. Edit a plain text message that is already queued and the new content runs instead.
+<a id="recall-edit"></a>**Recalling or editing a message you just sent.** Recall a message whose request has not started and it will not run. Editing a message does not change what runs; to change the content, recall the message and send a new one.
 
 | What you do | Not started yet | Already running |
 |---|---|---|
 | Recall (by you, the group owner or an administrator) | It does not run. The task card changes in place to 「原消息已撤回，这条没有执行」 (recalled, not run), with no separate result card. A service restart does not start it again | It keeps running. The progress card says the original message was recalled; press 「中断」 (interrupt) or reply 「停」 (stop) to end it |
-| Edit (by the author) | A queued plain text message gets the new content in the same queue position, and the card says so. Anything else stays as it was, and the card says 「修改没有生效」 (the edit did not take effect) with the reason; send a new message instead | Nothing changes and no reminder is sent |
+| Edit (by the author) | The content from before the edit still runs, and the task card says the edit did not take effect | Nothing changes and no reminder is sent |
 
-- An edit does not take effect, and the earlier content still runs, when the task is still being prepared (the card does not show it as queued yet), was merged with a neighbouring message, was handled as a message steered into the running turn, was queued across a service restart, or has images or files. The same applies when the edit turns the message into a slash command or a control phrase such as 「停」 or 「继续」, removes the mention of the bot, mentions only someone else, or clears the text. Messages that were commands, `/plan` requests, voice messages or requests started from a confirmation or suggestion card cannot be changed by editing either.
-- After several edits, the last one recorded by Lark counts. Your permissions are checked again when the content is replaced. If you no longer have access, neither version runs and the card gives the reason.
-- When several messages in a row were merged into one turn, recalling one removes only its content and the rest still runs. If it cannot be removed separately, the merged content runs and the card says 「撤回没有生效」 (the recall did not take effect).
+- When several messages in a row were merged into one turn that has not started, recalling any of them stops the whole turn. The card says so; send the rest again if you still need it.
 - A task started from your message by someone else, by confirming, adopting or pressing 「重新执行」 (run again), belongs to that person, and recalling your message does not affect it. Recalling a command that already took effect does not undo it.
 - A message already steered into the running turn cannot be taken back; that turn's progress card says so. Colleague suggestions waiting for approval and reaction confirmation cards become invalid when the source message is recalled.
-- With progress cards turned off, recalls and edits still work, but there is no card in the chat to say so.
+- With progress cards turned off, recalls still work, but there is no card in the chat to say so.
 - For recalls made while the service was down, Dutydeck checks the original message once during the restart for requests that have not started. A task that starts before the check is not interrupted, and a message that cannot be read runs as usual.
 - Recalls need the `im.message.recalled_v1` event. New apps subscribe automatically. For an existing app, an admin runs `/repair` with the bot and waits for the new version to take effect; the existing scopes are enough. Without the subscription, recalled messages still run, as before.
 

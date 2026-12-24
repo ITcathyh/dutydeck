@@ -50,7 +50,7 @@ export class Scheduler {
   readonly resourceQueueBlocked = new Set<string>();
   private resourceQueueRevision = 0;
   private resourceQueueRetryPending = false;
-  private readonly capacityTimers = new Map<string, { taskId: string; timer: ReturnType<typeof setTimeout>; held?: true }>();
+  private readonly capacityTimers = new Map<string, { taskId: string; timer: ReturnType<typeof setTimeout> }>();
   /** Hold or release claiming of queued Tasks. Admission is unchanged; release reschedules every projected queue. */
   setQueueHeld(held: boolean) {
     if (this.queueHeld === held) return;
@@ -206,16 +206,6 @@ export class Scheduler {
           this.capacityTimers.set(id, { taskId: next.id, timer });
           return;
         }
-        if (error instanceof RuntimeError && error.code === 'TASK_START_HELD' && next) {
-          // Whoever holds the request replaces or releases it; until then the queue waits instead of draining in a loop.
-          const timer = setTimeout(() => {
-            this.capacityTimers.delete(id);
-            this.mutations.run(undefined, () => this.scheduleQueue(id));
-          }, 1000);
-          timer.unref();
-          this.capacityTimers.set(id, { taskId: next.id, timer, held: true });
-          return;
-        }
         if (error instanceof RuntimeError && error.code === 'WORK_ITEM_CAPACITY_BLOCKED') {
           // A release may race the rejected claim's promise continuation. Recheck that wake once.
           this.blockOnResources(id, resourceRevision);
@@ -309,7 +299,6 @@ export class Scheduler {
   unblockQueue(id: string) { this.queueBlocked.delete(id); }
   capacityWaiting(id: string) {
       const delayed = this.capacityTimers.get(id);
-      if (delayed?.held) return true;
       const current = delayed && this.deps.repos.execution.getTaskExecution(delayed.taskId);
       return current?.task.status === 'queued' && !!current.currentAttempt?.automaticRetry && Date.parse(current.currentAttempt.automaticRetry.dueAt) > Date.now();
   }

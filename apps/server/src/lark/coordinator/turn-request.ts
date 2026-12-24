@@ -8,7 +8,7 @@ import { planTaskOf } from '../../tasks/plan-mode.js';
 /** 入站消息某一轮派发给 runtime 的幂等键；重放同一轮必须用同一个键。 */
 export const larkTurnRequestKey = (appId: string, messageId: string, turn: number) => `lark:${appId}:${messageId}:${turn}`;
 
-/** 这一轮能不能开始的标记：执行账本取下一条任务时检查，提交之前也能先写下。 */
+/** 这一轮禁止开始的标记，值是登记撤回的时间：执行账本取下一条任务时检查，提交之前也能先写下。 */
 export const larkStartBlockKey = (appId: string, messageId: string, turn: number) => runtimeStateKeys.startBlock.key('runtime', larkTurnRequestKey(appId, messageId, turn));
 
 export function larkTurnRequest(sessionId: string, appId: string, event: LarkMessageEvent, turn: number, prompt: string, inbox?: LarkInboxRecord): TaskRequestV1 {
@@ -28,3 +28,4 @@ export const larkCancelledBeforeSubmit = '请求在执行前被 /cancel 取消';
 /** 原消息在执行前被撤回：入站记录上写的原因，和原卡改成的说明。 */
 export const larkRecalledBeforeRun = '原消息已撤回，没有执行';
 export const larkRecalledCardNote = '**原消息已撤回，这条没有执行。**';
+export const larkMergedRecalledCardNote = '**合并在一起的一条消息已撤回，这一轮没有执行。**\n\n其余内容如仍需要，请重新发送。';

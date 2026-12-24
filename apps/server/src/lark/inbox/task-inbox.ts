@@ -70,14 +70,7 @@ export interface LarkInboxRecord {
   mergedInto?: string;
   /** 收到原消息撤回事件的时间。 */
   recalledAt?: string;
-  /** 处理到原消息的哪一版修改（飞书给出的更新时间，毫秒）；更早的一版晚到时忽略。 */
-  editedAt?: string;
-  /**
-   * 正在把排队中的这一条换成 turn 这一轮：先记下再请账本换。中途退出时，账本里有没有这一轮就是换没换成的依据。
-   * event 只在原消息被修改时有；并入它的消息撤回时只有重算后的 prompt。
-   */
-  edit?: { turn: number; prompt: string; event?: LarkMessageEvent; note: string };
-  /** 关于原消息被修改或撤回的说明，写在这条的排队卡和过程卡上。 */
+  /** 原消息被修改、但修改没有生效的说明，写在这条的排队卡和过程卡上。 */
   changeNote?: string;
   /** 已忽略的其他机器人消息过了收养宽限后不留正文（event.content 置空），去向页只用这段摘要。 */
   snippet?: string;
@@ -98,7 +91,7 @@ export const LARK_IGNORED_RETENTION_LIMIT = 60_000;
 export const LARK_IGNORED_RETENTION_MS = 30 * 86_400_000;
 // 清空后重写字段会改变落库键顺序；只比较执行值，数组顺序仍有意义。撤回和修改的登记来自外部事件，不能让持有认领的一方对不上。
 const executionRecord = ({ reason: _reason, detail: _detail, disposition: _disposition, duplicateCount: _duplicates,
-  recalledAt: _recalled, editedAt: _edited, edit: _edit, changeNote: _note, ...rest }: LarkInboxRecord) => stableStringify(rest);
+  recalledAt: _recalled, changeNote: _note, ...rest }: LarkInboxRecord) => stableStringify(rest);
 /** 请求的执行人不是发消息的人：由别人确认、采纳或重新执行。原作者撤回时不影响它。 */
 export const startedByAnother = (record: LarkInboxRecord) =>
   record.originalEvent !== undefined && record.originalEvent.senderOpenId !== record.event.senderOpenId;
@@ -179,51 +172,41 @@ export class LarkTaskInbox {
   async lookup(appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
     return readInboxRecord(this.store, appId, messageId);
   }
-  /** 登记原消息的撤回或修改：不需要认领，按最新值改。change 返回 undefined 时不写，返回库里现有的记录。 */
-  async revise(appId: string, messageId: string, change: (latest: LarkInboxRecord) => LarkInboxRecord | undefined): Promise<LarkInboxRecord | undefined> {
+  /** 登记原消息变化的结果：不需要认领，按最新值改。 */
+  async revise(appId: string, messageId: string, change: (latest: LarkInboxRecord) => LarkInboxRecord) {
     const key = prefix(appId) + messageId;
     for (;;) {
       const raw = await this.store.get(key);
-      if (!raw) return undefined;
-      const latest = JSON.parse(raw) as LarkInboxRecord;
-      const next = change(latest);
-      if (!next) return latest;
-      if (await this.store.compareAndSet!(key, raw, JSON.stringify(next))) return next;
+      if (!raw || await this.store.compareAndSet!(key, raw, JSON.stringify(change(JSON.parse(raw) as LarkInboxRecord)))) return;
     }
   }
-  /** 承载这条内容的下一条消息；两边的记录对得上才算并入。 */
-  async successorOf(record: LarkInboxRecord) {
+  /** 从这条顺着合并关系到此刻真正承载它内容的那条消息；没合并过就只有它自己。两边的记录对得上才算并入。 */
+  private async mergeChain(record: LarkInboxRecord): Promise<LarkInboxRecord[]> {
     const next = record.mergedInto ? await this.lookup(record.appId, record.mergedInto) : undefined;
-    return next?.mergeFrom?.messageId === record.event.messageId ? next : undefined;
+    return next?.mergeFrom?.messageId === record.event.messageId ? [record, ...await this.mergeChain(next)] : [record];
   }
+  async carrierOf(record: LarkInboxRecord) { return (await this.mergeChain(record)).at(-1)!; }
   /**
-   * 登记原消息已撤回，并在同一次提交里写下「禁止开始」，执行账本据此不再开始它，重启后也一样。
-   * 已并入别的消息时，承载它的那条先暂缓，等去掉它的内容再放行。别人发起的不登记。返回库里现有的记录，没有返回 undefined。
+   * 登记原消息已撤回，并在同一次提交里给带着它内容的每一轮写下「禁止开始」，执行账本据此不再开始它们，重启后也一样。
+   * 由别人发起的不受影响。liveTurn 给出内存里进行到第几轮。返回库里现有的记录，没有返回 undefined。
    */
-  async recall(appId: string, messageId: string, liveTurn?: number): Promise<LarkInboxRecord | undefined> {
-    const key = prefix(appId) + messageId;
+  async recall(appId: string, messageId: string, liveTurn: (messageId: string) => number | undefined): Promise<LarkInboxRecord | undefined> {
     for (;;) {
-      const raw = await this.store.get(key);
-      if (!raw) return undefined;
-      const record = JSON.parse(raw) as LarkInboxRecord;
-      if (record.recalledAt || startedByAnother(record)) return record;
-      const checks = [{ key, expected: raw as string | undefined }], writes = [{ key, value: JSON.stringify({ ...record, recalledAt: new Date().toISOString() }) }];
-      const turns = (item: LarkInboxRecord, live?: number) => new Set([item.turn ?? 1, item.edit?.turn, live].filter((turn): turn is number => Boolean(turn)));
-      let owner = record;
-      for (let next = await this.successorOf(owner); next; next = await this.successorOf(owner)) owner = next;
-      if (owner === record) for (const turn of turns(record, liveTurn)) writes.push({ key: larkStartBlockKey(appId, messageId, turn), value: 'withdrawn' });
-      else if (!owner.recalledAt) {
-        const ownerKey = prefix(appId) + owner.event.messageId;
-        checks.push({ key: ownerKey, expected: await this.store.get(ownerKey) });
-        for (const turn of turns(owner)) writes.push({ key: larkStartBlockKey(appId, owner.event.messageId, turn), value: 'held' });
+      const record = await this.lookup(appId, messageId);
+      if (!record || record.recalledAt || startedByAnother(record)) return record;
+      const recalled = { ...record, recalledAt: new Date().toISOString() }, checks = [], writes = [];
+      for (const item of await this.mergeChain(record)) {
+        const id = item.event.messageId;
+        checks.push({ key: prefix(appId) + id, expected: JSON.stringify(item) });
+        if (!startedByAnother(item)) for (const turn of new Set([item.turn ?? 1, liveTurn(id) || 1])) writes.push({ key: larkStartBlockKey(appId, id, turn), value: recalled.recalledAt });
       }
-      if (await this.store.compareAndSetBatch!(checks, writes)) return JSON.parse(writes[0]!.value) as LarkInboxRecord;
+      writes.push({ key: prefix(appId) + messageId, value: JSON.stringify(recalled) });
+      if (await this.store.compareAndSetBatch!(checks, writes)) return recalled;
     }
   }
-  /** 暂缓的这一条可以开始了；已经撤回的不放行。 */
-  async releaseStart(appId: string, messageId: string) {
-    const key = larkStartBlockKey(appId, messageId, (await this.lookup(appId, messageId))?.turn ?? 1);
-    if (await this.store.get(key) === 'held') await this.store.compareAndSet!(key, 'held', '');
+  /** 这条此刻的一轮因撤回禁止开始的时间；没有返回 undefined。 */
+  withdrawnAt(record: LarkInboxRecord) {
+    return this.store.get(larkStartBlockKey(record.appId, record.event.messageId, record.turn ?? 1));
   }
   private async mutateClaim(record: LarkInboxRecord, change: (latest: LarkInboxRecord) => LarkInboxRecord): Promise<LarkInboxRecord | undefined> {
     const key = prefix(record.appId) + record.event.messageId;
