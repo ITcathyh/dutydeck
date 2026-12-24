@@ -1481,6 +1481,16 @@ describe('PR 跟进：修复轮推送前验证', () => {
     expect(leakedRaw(groupSafeText(card.markdown, card.raw))).toEqual([]);
     expect(groupSafeText(card.markdown, card.raw)).toContain('输出不发到群里，请管理员在 Web 上查看。');
   });
+  it('推送前验证的输出全是中文时，同样不发到群里', async () => {
+    const g = await fixture({ verificationCommand: 'pnpm test' });
+    g.state.verify = async (sessionId, command) => verificationRecord(sessionId, command, 'failed', { exitCode: 1, output: '校验失败，客户编号甲乙丙' });
+    await fixRound(g);
+    await settleAgain(g);
+    const card = g.notices.at(-1)!;
+    expect(card.markdown).toContain('客户编号甲乙丙');
+    expect(groupSafeText(card.markdown, card.raw)).not.toContain('客户编号甲乙丙');
+  });
+
 
   it('验证失败后选停止跟进：不推送，改动留在工作区，之后不再跟进', async () => {
     const f = await fixture({ verificationCommand: 'pnpm test' });

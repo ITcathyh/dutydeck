@@ -1146,7 +1146,7 @@ export class PullRequestService {
       key: `${id}:verify-failed:${task.id}`, title: `${this.label(saved.value)} 推送前验证没通过`, failed: true,
       markdown: [this.summary(saved.value, saved.value.reason ?? reason), '', `- 验证命令：\`${commandLabel(verify.command)}\``, `- 结果：${result}`,
         ...(failure.output ? ['', `输出（末尾 ${VERIFY_OUTPUT_BYTES / 1024} KB 以内，已脱敏）：`, codeBlock(failure.output)] : [])].join('\n'),
-      raw: [...(failure.output ? [{ text: codeBlock(failure.output), group: '输出不发到群里，请管理员在 Web 上查看。' }] : []), { text: result, group: '没能通过' }],
+      raw: [...(failure.output ? [{ text: codeBlock(failure.output), group: '输出不发到群里，请管理员在 Web 上查看。', always: true }] : []), { text: result, group: '没能通过' }],
       actions: [
         { label: '仍然推送', value: { dutydeck_pr: id, op: 'force_push' } },
         { label: '停止跟进', value: { dutydeck_pr: id, op: 'stop' }, type: 'default' }

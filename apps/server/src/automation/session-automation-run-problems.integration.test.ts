@@ -357,6 +357,18 @@ describe('agent-reported outcomes', () => {
     expect(await f.schedule(created.id)).toMatchObject({ enabled: false, disabledReason: '连续 3 次没做成（受阻：rebase 冲突 3 个文件）' });
   }, 40_000);
 
+  it('sends the question of a repeated waiting run as written, not as a raw failure', async () => {
+    const f = await fixture();
+    await f.enabled();
+    f.report.value = { status: 'waiting', question: '是否启用 FEATURE_FLAG？' };
+    await f.runMinute(1, 1);
+    await f.runMinute(2, 2);
+    await vi.waitFor(async () => { await f.service.tick(); expect(f.onScheduleProblem).toHaveBeenCalledTimes(1); });
+    const notice = f.onScheduleProblem.mock.calls[0]![1];
+    expect(notice.text).toContain('是否启用 FEATURE_FLAG？');
+    expect(notice).not.toHaveProperty('reason');
+  }, 40_000);
+
   it('starts over when the reason changes or a run succeeds', async () => {
     const f = await fixture();
     await f.enabled();

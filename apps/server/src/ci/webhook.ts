@@ -160,7 +160,8 @@ function normalizeFailures(value: unknown): CiFailureLog[] {
   return value.filter(item => item && typeof item === 'object').slice(0, MAX_FAILURES).map((item: CiFailureLog) => ({
     job: text(item.job, 200),
     stage: text(item.stage, 200),
-    reason: text(item.reason, 300),
+    // 收成一行：发到群里时按行替换原因，多出来的行会漏过去。
+    reason: text(item.reason, 300)?.replace(/\s+/g, ' '),
     log: typeof item.log === 'string' && item.log.trim() ? item.log.slice(-LOG_TAIL_CHARS) : undefined
   }));
 }
