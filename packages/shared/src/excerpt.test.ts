@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { excerptText, meaningfulLine } from './excerpt.js';
+import { clipExcerpt, redactedExcerptLine } from './excerpt.js';
 
-const excerpt = (text: string) => excerptText(meaningfulLine(text) ?? '');
+const excerpt = (text: string) => clipExcerpt(redactedExcerptLine(text) ?? '');
 
-describe('meaningfulLine + excerptText', () => {
+describe('redactedExcerptLine + clipExcerpt', () => {
   it('skips a leading code block, including its blank and pipe lines', () => {
     expect(excerpt('```ts\nconst a = 1;\n\n| not a table |\n```\n\n登录超时已经修复，重试三次后放弃。\n')).toBe('登录超时已经修复，重试三次后放弃。');
     expect(excerpt('~~~\n```\nstill code\n~~~\nDone, the retry limit is now three.')).toBe('Done, the retry limit is now three.');
@@ -30,14 +30,14 @@ describe('meaningfulLine + excerptText', () => {
   });
 
   it('truncates by characters without splitting surrogate pairs', () => {
-    const result = excerptText('😀'.repeat(200), 10);
+    const result = clipExcerpt('😀'.repeat(200), 10);
     expect(Array.from(result)).toHaveLength(10);
     expect(result).toBe(`${'😀'.repeat(9)}…`);
   });
 
   it('returns nothing when there is no prose', () => {
-    expect(meaningfulLine('```\nonly code\n```')).toBeUndefined();
-    expect(meaningfulLine('## 标题\n\n---\n| a |\n|---|\n')).toBeUndefined();
-    expect(meaningfulLine('   \n')).toBeUndefined();
+    expect(redactedExcerptLine('```\nonly code\n```')).toBeUndefined();
+    expect(redactedExcerptLine('## 标题\n\n---\n| a |\n|---|\n')).toBeUndefined();
+    expect(redactedExcerptLine('   \n')).toBeUndefined();
   });
 });

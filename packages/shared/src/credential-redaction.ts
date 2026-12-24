@@ -12,9 +12,18 @@ const tokenFormats = [
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g
 ];
 
+const privateKey = /-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----[\s\S]*?(?:-----END(?: [A-Z0-9]+)* PRIVATE KEY-----|$)/g;
+
+/** 只抹按自身格式就能认出的值（私钥和常见令牌），不看字段名，不会改动周围的 Markdown。 */
+export function redactCredentialValues(value: string, placeholder = '[REDACTED]', privateKeyPlaceholder = '[REDACTED_PRIVATE_KEY]'): string {
+  let text = value.replace(privateKey, () => privateKeyPlaceholder);
+  for (const pattern of tokenFormats) text = text.replace(pattern, () => placeholder);
+  return text;
+}
+
 export function redactCredentialText(value: string, placeholder = '[REDACTED]', privateKeyPlaceholder = '[REDACTED_PRIVATE_KEY]'): string {
   let text = value
-    .replace(/-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----[\s\S]*?(?:-----END(?: [A-Z0-9]+)* PRIVATE KEY-----|$)/g, () => privateKeyPlaceholder)
+    .replace(privateKey, () => privateKeyPlaceholder)
     // Userinfo ends at the last @ in the authority, including passwords with @.
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi, (_match, scheme: string) => `${scheme}${placeholder}@`)
     // Consume JSON string escapes and JSON-escaped command quotes before matching bare assignments.

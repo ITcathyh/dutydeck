@@ -2332,4 +2332,36 @@ describe('App 未读结果与标签页标题', () => {
     await waitFor(() => expect(within(navigation).getAllByText('有未看的结果')).toHaveLength(1));
     expect(within(navigation).getByRole('button', { name: /第二个任务/ }).textContent).toContain('有未看的结果');
   });
+
+  it('只有图片的答复显示出来后同样算看过', async () => {
+    window.localStorage.setItem('dutydeck:view:v1:@local:seen-results', JSON.stringify({ since: '2026-08-01T00:00:00Z', seen: { s1: 1 } }));
+    const task = { id: 'task-s1', sessionId: 's1', prompt: '第一个任务', status: 'completed', createdAt: '2026-08-30T00:00:00Z', updatedAt: '2026-08-30T00:00:05Z' };
+    mockAppApi({ sessions: [session('s1', 'completed')], summaries: [{ ...summary('s1', '第一个任务'), result: { taskId: task.id, sequence: 5, at: task.updatedAt } }], events: [
+      { id: 'u', sequence: 1, type: 'text', timestamp: '2026-08-30T00:00:01Z', taskId: task.id, data: { role: 'user', text: task.prompt } },
+      { id: 'a', sequence: 2, type: 'text', timestamp: '2026-08-30T00:00:02Z', taskId: task.id, data: { text: '', parts: [{ type: 'image', uri: 'https://example.invalid/chart.png', mimeType: 'image/png' }] } }
+    ] });
+    vi.mocked(api.tasks).mockImplementation(async () => [task]);
+    renderApp();
+    const navigation = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
+    await waitFor(() => expect(within(navigation).getAllByText('有未看的结果')).toHaveLength(1));
+    await user.click(within(navigation).getByRole('button', { name: /第一个任务/ }));
+    await screen.findByRole('article', { name: 'Codex 最终输出' });
+    await waitFor(() => expect(within(navigation).queryByText('有未看的结果')).toBeNull());
+  });
+
+  it.each([['failed', {}], ['interrupted', {}], ['running', {}], ['completed', {}], ['cancelled', { deferredQuestionStatus: 'closed' as const }]])('本地看到新一轮 %s 后，立即撤下上一轮的结论', async (status, extra) => {
+    const first = { id: 'task-s1', sessionId: 's1', prompt: '第一个任务', status: 'completed', createdAt: '2026-08-30T00:00:00Z', updatedAt: '2026-08-30T00:00:05Z' };
+    const next = { ...first, id: 'task-next', prompt: '下一轮', status, createdAt: '2026-08-30T00:01:00Z', updatedAt: '2026-08-30T00:01:00Z', ...extra };
+    mockAppApi({ sessions: [session('s1', 'idle')], summaries: [{ ...summary('s1', '第一个任务'), result: { taskId: first.id, sequence: 5, at: first.updatedAt }, answerExcerpt: '上一轮全部通过。' }] });
+    vi.mocked(api.tasks).mockImplementation(async () => [first, next]);
+    renderApp();
+    const navigation = await screen.findByRole('complementary', { name: 'Dutydeck 工作台导航' });
+    await waitFor(() => expect(document.body.textContent).toContain('上一轮全部通过。'));
+    await user.click(within(navigation).getByRole('button', { name: /第一个任务/ }));
+    await waitFor(() => expect(vi.mocked(api.tasks).mock.calls.some(([id]) => id === 's1')).toBe(true));
+    await act(async () => {});
+    await user.click(screen.getByRole('button', { name: /^返回(总览|任务)/ }));
+    await screen.findAllByText('第一个任务');
+    expect(document.body.textContent).not.toContain('上一轮全部通过。');
+  });
 });

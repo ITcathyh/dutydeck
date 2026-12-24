@@ -216,9 +216,9 @@ export function useSessionActions(activeSessionId: string | undefined, {
     const draftKey = composerDraft.key!;
     const submittedDraft = composerDraft.draft;
     const skillRequests = composerReferences.filter(reference => reference.kind === 'skill').map(reference => reference.value);
-    const snapshot = JSON.stringify({ message, skillRequests, mode: sendMode, planFirst });
-    const previous = sendOperationStore.get(draftKey, snapshot);
-    const retry = planFirst ? undefined : previous;
+    // 结果未知的同一份内容只能按原来的方式和幂等键重发：发送方式不参与匹配，否则默认方式一变就会再执行一次。
+    const snapshot = JSON.stringify({ message, skillRequests, planFirst });
+    const retry = planFirst ? undefined : sendOperationStore.get(draftKey, snapshot);
     // interrupt 被接受后页面可能已经空闲；同一未知响应的重试仍须沿用最初的实际 mode。
     const mode = retry?.mode ?? (busyStates.has(active?.state ?? '') ? sendMode : 'queue');
     const idempotencyKey = !planFirst && mode !== 'steer' ? retry?.key ?? requestId() : undefined;

@@ -181,6 +181,8 @@ export interface TaskRecord {
   queuePosition?: number;
 }
 export type DeferredQuestionStatus = 'awaiting_answer' | 'answer_received' | 'continued' | 'expired' | 'closed';
+/** 飞书持久确认没人点的时限；升级前登记的记录没有截止时间，按发卡时间加上它推算。 */
+export const larkConfirmationTimeoutMs = 24 * 60 * 60_000;
 export const deferredQuestionLabels: Record<DeferredQuestionStatus, string> = {
   awaiting_answer: '待答复',
   answer_received: '已收到答复',
@@ -206,7 +208,7 @@ export interface RunSummary {
   /** 正在等用户回答的提问的第一句。 */
   questionExcerpt?: string;
 }
-/** 存储层给出的原始行：尚未按服务端凭据脱敏，只在服务端内部使用，接口返回前换成摘录。 */
+/** 存储层挑出的正文行：已去 Markdown 标记并按通用规则脱敏，还没按服务端持有的凭据脱敏；只在服务端内部使用，接口返回前换成摘录。 */
 export interface RunSummaryRecord extends RunSummary { answerLine?: string; questionLine?: string }
 
 export interface EventWindowOptions {

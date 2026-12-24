@@ -29,10 +29,13 @@ export function rememberTemporarySecrets(values: string[], expiresAt: number) {
   for (const value of values) temporarySecrets.set(value.trim(), expiresAt);
 }
 
+/** 当前登记着的全部凭据原值。 */
+export const knownSecretValues = () => [...knownSecrets, ...temporarySecrets.keys()];
+
 export const sensitiveTraceKey = /(?:authorization|api[_-]?key|access[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)$/i;
 export const redactTraceText = (value: string, placeholder = '[REDACTED]') => {
   let text = value;
-  for (const secret of [...knownSecrets, ...temporarySecrets.keys()]) if (text.includes(secret)) text = text.split(secret).join(placeholder);
+  for (const secret of knownSecretValues()) if (text.includes(secret)) text = text.split(secret).join(placeholder);
   // 群协作令牌（agent-tools.ts tokenFor）：HMAC-SHA256 的 base64url 正好 43 位，按格式抹掉；左侧不设边界，紧贴其他字符时也抹。
   // 放在通用规则之后：HS256 JWT 的签名段也是 43 位，先抹令牌会截断 JWT，使 header、payload 漏抹。
   return redactCredentialText(text, placeholder).replace(/v1\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, () => placeholder);
