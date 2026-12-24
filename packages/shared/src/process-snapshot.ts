@@ -1,5 +1,4 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
 import { parseProcStat, procStatExited } from './proc-stat.js';
 
 /**
@@ -72,12 +71,6 @@ export function processTreePids(table: ProcessTable, roots: number[], { allRoots
 export async function processGroupAlive(pgid: number): Promise<boolean> {
   try { process.kill(-pgid, 0); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; }
-  const entries = (await readdir('/proc')).filter(entry => /^\d+$/.test(entry));
-  const live = await Promise.all(entries.map(async pid => {
-    try {
-      const stat = parseProcStat(await readFile(`/proc/${pid}/stat`, 'utf8'));
-      return stat.pgid === pgid && !procStatExited(stat);
-    } catch (error) { if (vanished(error)) return false; throw error; }
-  }));
-  return live.some(Boolean);
+  // One synchronous pass: thousands of queued asynchronous reads take about ten times as long.
+  return [...scanProcesses({ strict: true }).values()].some(stat => stat.pgid === pgid && !stat.zombie);
 }

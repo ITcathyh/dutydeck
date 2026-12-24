@@ -4,12 +4,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { processGroupAlive } from './process-snapshot.js';
 
 const fsFailure = vi.hoisted(() => ({ code: undefined as string | undefined }));
-vi.mock('node:fs/promises', async importOriginal => {
-  const original = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...original, readdir: (async (...args: Parameters<typeof original.readdir>) => {
+vi.mock('node:fs', async importOriginal => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  return { ...original, readdirSync: ((...args: Parameters<typeof original.readdirSync>) => {
     if (fsFailure.code) throw Object.assign(new Error(fsFailure.code), { code: fsFailure.code });
-    return original.readdir(...args);
-  }) as typeof original.readdir };
+    return original.readdirSync(...args);
+  }) as typeof original.readdirSync };
 });
 afterEach(() => { fsFailure.code = undefined; });
 
