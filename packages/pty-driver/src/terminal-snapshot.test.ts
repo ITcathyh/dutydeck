@@ -5,9 +5,18 @@
  * Run: pnpm vitest run packages/pty-driver/src/terminal-snapshot.test.ts
  */
 import { describe, it, expect, vi } from 'vitest';
-import { createRequire } from 'node:module';
 import type { TerminalScreen } from '@dutydeck/shared';
 import { TerminalSnapshot } from './terminal-snapshot.js';
+
+// Start cold before importing the subject, even when a previous file used the dependency.
+const { require, headless, serialize } = vi.hoisted(() => {
+  const require = process.getBuiltinModule('module').createRequire(import.meta.url);
+  const headless = require.resolve('@xterm/headless');
+  delete require.cache[headless];
+  const serialize = require.resolve('@xterm/addon-serialize');
+  delete require.cache[serialize];
+  return { require, headless, serialize };
+});
 
 type SnapshotInternals = {
   serializer: { serialize(): string };
@@ -74,8 +83,6 @@ async function flush(): Promise<void> {
 
 describe('TerminalSnapshot', () => {
   it('loads xterm and the serializer only when the first snapshot is constructed', () => {
-    const require = createRequire(import.meta.url);
-    const headless = require.resolve('@xterm/headless'), serialize = require.resolve('@xterm/addon-serialize');
     expect(require.cache[headless]).toBeUndefined();
     expect(require.cache[serialize]).toBeUndefined();
     const snap = new TerminalSnapshot();

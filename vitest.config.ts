@@ -26,12 +26,22 @@ export default defineConfig({
     // The forks pool queues every node-environment file before any jsdom file, so in one pool the web tests only started
     // after the node tests and their slowest files ran alone at the end. The web project uses the threads pool instead
     // (see apps/web/vitest.config.ts); pools run side by side, and this small cap keeps it from competing with node.
-    poolOptions: { threads: { maxThreads: 3, minThreads: 1 } },
+    // Reuse the OS processes. The node project's isolate flag still resets Vitest's module and mock registries per file.
+    poolOptions: {
+      forks: {
+        isolate: false,
+        // Node 22's async_hooks backend walks every previously enabled AsyncLocalStorage on each promise.
+        // A long-lived worker runs hundreds of independent runtimes. Newer Node uses context frames by default.
+        execArgv: process.allowedNodeEnvironmentFlags.has('--experimental-async-context-frame') ? ['--experimental-async-context-frame'] : []
+      },
+      threads: { maxThreads: 3, minThreads: 1 }
+    },
     projects: [
       {
         resolve: { alias },
         test: {
           name: 'node',
+          poolOptions: { forks: { isolate: true } },
           environment: 'node',
           // 路由契约要构造 Fastify 实例，只在这里运行。
           include: ['packages/**/*.test.ts', 'apps/server/**/*.test.ts', 'apps/web/src/api/route-contract.test.ts', 'plugins/**/*.test.ts', 'builtin-plugins/**/*.test.ts', 'tests/**/*.test.ts'],

@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { discoverSkills, isPathInside, skillFrontmatter } from './skill-catalog.js';
+
+// Start cold before importing the subject, even when a previous file used the dependency.
+const { require, modulePath } = vi.hoisted(() => {
+  const require = process.getBuiltinModule('module').createRequire(import.meta.url);
+  const modulePath = require.resolve('yaml');
+  delete require.cache[modulePath];
+  return { require, modulePath };
+});
 
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
@@ -30,7 +37,6 @@ describe('skill-catalog', () => {
 
   describe('lazy YAML loading', () => {
     it('does not load YAML without non-empty frontmatter, then parses on first use', () => {
-      const require = createRequire(import.meta.url), modulePath = require.resolve('yaml');
       expect(require.cache[modulePath]).toBeUndefined();
       expect(skillFrontmatter('# plain markdown')).toEqual({});
       expect(skillFrontmatter('---\n\n---\nbody')).toEqual({});

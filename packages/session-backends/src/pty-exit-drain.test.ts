@@ -1,12 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { PtyBackend } from './pty-backend.js';
 import { spawnPty } from './spawn-pty.js';
+
+// Start cold before importing the subject, even when a previous file used the dependency.
+const { require, modulePath } = vi.hoisted(() => {
+  const require = process.getBuiltinModule('module').createRequire(import.meta.url);
+  const modulePath = require.resolve('node-pty');
+  delete require.cache[modulePath];
+  return { require, modulePath };
+});
 
 const command = 'i=0; while [ "$i" -lt 256 ]; do printf "%062d\\n" "$i"; i=$((i+1)); done; printf "尾部TAIL"';
 const expected = Array.from({ length: 256 }, (_, i) => String(i).padStart(62, '0') + '\r\n').join('') + '尾部TAIL';
@@ -16,7 +23,6 @@ function stall(pid: number) {
 }
 describe.skipIf(process.platform === 'win32')('PTY exit drain', () => {
   it('loads node-pty only when the first terminal is spawned', () => {
-    const require = createRequire(import.meta.url), modulePath = require.resolve('node-pty');
     expect(require.cache[modulePath]).toBeUndefined();
     const terminal = spawnPty('/bin/sh', ['-c', 'exit 0'], {});
     expect(require.cache[modulePath]).toBeDefined();

@@ -25,7 +25,7 @@ import type { AgentEvent, BotProjectionTransaction, ChannelMapping, RepositoryBu
 import { agentConfigs, channelMappings, errors, events, machines, permissionRequests, projects, sessions, tasks } from './schema.js';
 import { deferredConfirmationId, RuntimeError, watchFindingSchema } from '@dutydeck/shared';
 import { createTaskExecutionRepository } from './task-execution.js';
-import { needsMigration, runMigrations, withMigrationTransaction } from './migrations.js';
+import { FRESH_SCHEMA_TEMPLATE_ENV, needsMigration, runMigrations, withMigrationTransaction } from './migrations.js';
 import { listRecentIgnoredLarkInbox, pruneIgnoredLarkInbox } from './lark-inbox.js';
 import { createFoundationRepositories } from './foundation.js';
 import { createWp1aRepositories } from './group-policy.js';
@@ -171,6 +171,10 @@ function decodeTask(row: TaskRowLike): TaskRecord {
   };
 }
 
+// The first test database of each authority runs the normal bootstrap. SQLite copies
+// the serialized empty database on open, so subsequent fixtures never share writes.
+const emptyTestDatabases = new Map<string, Buffer>();
+
 export function createRepositories(filename: string, options: RepositoryOpenOptions = {}): RepositoryBundle {
   if (filename !== ':memory:') {
     prepareDatabaseDirectory(filename);
@@ -178,9 +182,12 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     filename = canonicalDatabase(filename);
     restrictDatabaseFiles(filename);
   }
+  const templateKey = filename === ':memory:' && process.env[FRESH_SCHEMA_TEMPLATE_ENV] === '1'
+    && options.upgrade !== 'never' && !options.onMigrated ? options.newDatabaseAuthority ?? 'legacy' : undefined;
+  const image = templateKey && emptyTestDatabases.get(templateKey);
   const control = openDatabaseControl(filename, options);
   let sqlite: Database.Database;
-  try { sqlite = new Database(filename, { timeout: options.busyTimeoutMs ?? 5_000 }); } catch (error) { control.close(); throw error; }
+  try { sqlite = new Database(image ?? filename, { timeout: options.busyTimeoutMs ?? 5_000 }); } catch (error) { control.close(); throw error; }
   try {
     sqlite.pragma('foreign_keys = ON');
     const migrate = needsMigration(sqlite) || control.needsRecovery();
@@ -201,6 +208,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         }
       });
       control.finishUpgrade();
+      if (templateKey) emptyTestDatabases.set(templateKey, sqlite.serialize());
       options.onMigrated?.(performance.now() - started);
     }
     if (filename !== ':memory:') restrictDatabaseFiles(filename);
