@@ -1,5 +1,6 @@
 // 从飞书把任务派给其他机器：真实的协调器、群管理、派活队列、隧道和远端放行，只有飞书客户端和远端机器本机的服务是桩。
 import { leakedRaw, rawFailure } from '../../platform/group-reason.test-helpers.js';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -42,10 +43,12 @@ afterEach(async () => {
 const wait = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 8_000, interval: 20 });
 
 /** 远端机器本机的服务：按 Dutydeck 接口的形状回答，内容由用例控制。 */
-async function remoteService() {
+async function remoteService(token: string) {
   const state = { sessions: [] as any[], tasks: [] as Array<{ id: string; sessionId: string; key: string; prompt: string; status: TaskStatus }>, events: [] as any[], asks: [] as any[], calls: [] as Array<{ method: string; url: string; body: any }>,
     fail: undefined as undefined | ((method: string, url: string) => 'drop' | undefined) };
   const server: Server = createServer(async (request, response) => {
+    // 端口可能刚被别的测试释放。只有本节点发出的请求才属于这次协议检查。
+    if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
     let body = '';
     for await (const chunk of request) body += chunk;
     const url = request.url!, method = request.method!, input = body ? JSON.parse(body) : undefined;
@@ -157,12 +160,13 @@ async function world(options: Options = {}) {
   const url = `http://127.0.0.1:${(upgrades.address() as AddressInfo).port}`;
 
   const join_ = async (name: string, allow: NodeCapability[] = ['tasks', 'approvals'], version = '1.0.0') => {
-    const service_ = await remoteService(), keys = createKeyPair(), directory = mkdtempSync(join(root, 'node-'));
+    const token = randomUUID();
+    const service_ = await remoteService(token), keys = createKeyPair(), directory = mkdtempSync(join(root, 'node-'));
     const node = await registry.redeem({ secret: parseJoinCode((await registry.createJoinCode(name)).code)!.secret, publicKey: keys.publicKey, name }, () => false);
     const file = nodeLinkFile(join(directory, 'dutydeck.db')), values = new Map<string, string>();
     writeNodeLink(file, { version: 1, url, nodeId: node.id, name, privateKey: keys.privateKey, mainPublicKey: registry.identity.publicKey, allowInsecure: false, directories: [code], allow });
     const link: NodeLink = new NodeLink({ file, installationId: `installation-${name}-00000000`, log, timing: { fileCheckMs: 30, retryMinMs: 20, retryMaxMs: 60, silenceMs: 3_000 } }, () => gate);
-    const gate = new NodeGate({ policy: () => link.policy(), linkId: () => link.id(), version, config: { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } }, localUrl: () => service_.url, localToken: async () => null,
+    const gate = new NodeGate({ policy: () => link.policy(), linkId: () => link.id(), version, config: { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } }, localUrl: () => service_.url, localToken: async () => token,
       sessions: { getSession: async id => service_.sessions.find(item => item.id === id), listSessions: async () => service_.sessions } });
     link.start();
     cleanups.push(() => link.stop());
@@ -1094,6 +1098,7 @@ describe('那台机器返回的内容不可信', () => {
 
 it('新旧版本都能用：派活协议没有新增字段，只访问旧版本已经开放的接口；旧版本忽略停止时的任务编号', async () => {
   const w = await world(), old = await w.join('old', ['tasks', 'approvals'], '0.1.0');
+  expect((await fetch(old.url)).status).toBe(401);
   const sent: unknown[] = [], dispatch = w.main.hub.dispatch.bind(w.main.hub);
   vi.spyOn(w.main.hub, 'dispatch').mockImplementation(async (nodeId, body) => { sent.push(body); return dispatch(nodeId, body); });
   await w.say('om_1', '/node old --cwd app -- 任务');
