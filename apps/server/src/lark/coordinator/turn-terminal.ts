@@ -24,7 +24,7 @@ import { LarkServiceError } from '../api/client.js';
 import { steeringOutcomeText } from '../cards/task-events.js';
 import { isLarkLauncherVersionChanged, isLarkRetryFutile } from '../cards/alerts.js';
 import { larkAgentResultImages, larkCancellationStatusLabel, renderLarkResultElements } from '../cards/renderer.js';
-import { deliverLarkStatusReaction, isLarkFinalContentAuditRejected, larkResultPresentation, sendLarkResult } from '../delivery/result-delivery.js';
+import { deliverLarkStatusReaction, isLarkFinalContentAuditRejected, larkAgentImagesOnCard, larkResultPresentation, sendLarkResult } from '../delivery/result-delivery.js';
 import type { LarkTaskState, LarkTask } from './coordinator.js';
 import type { LarkDispatchFallback } from './dispatch-fallback.js';
 
@@ -159,7 +159,8 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
     const resultActions = planTask === undefined ? await parts.cards.resultActionCapabilities(task, config, state) : {};
     const continueCause = await parts.reconcile.continueCause(config.appId, task.id, currentTurn, task.scopeId, state, task.events);
     const answer = delivery.verifiedOutput ? [delivery.verifiedOutput] : task.events;
-    const images = await coordinator.workflowOptions.resultImages?.forTask(coordinator.service, config, task.sessionId, task.runtimeTaskId, explicit || task.steered ? [] : larkAgentResultImages(answer));
+    const agentImages = explicit || task.steered ? [] : larkAgentResultImages(answer);
+    const images = await coordinator.workflowOptions.resultImages?.forTask(coordinator.service, config, task.sessionId, task.runtimeTaskId, agentImages);
     const resultElements = await contributors.resultElements(state, cardAdditions, cardContext.workspace);
     const elements = [
       ...reportElements,
@@ -167,7 +168,7 @@ export function deliverTurnTerminal(input: TurnTerminalInput, state: TerminalSta
       ...(continueCause?.settled ? [{ tag: 'markdown', element_id: 'recovery_note', content: larkQuietSettledNote(continueCause) }] : []),
       ...(explicit ? [] : task.steered ? [{ tag: 'markdown', element_id: 'steer_note', content: task.steerNote ?? steeringOutcomeText(task.steered) }] : renderLarkResultElements(delivery.verifiedOutput ? [delivery.verifiedOutput]
         // A stopped session cannot continue: this card drops the 「继续」 advice; the stored event is unchanged.
-        : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, { ...plan.resultOptions, agentImagesOnCard: Boolean(images) })),
+        : task.quotaSessionStopped ? task.events.map(item => item.type === 'error' ? { ...item, data: claudeUsageLimitWithoutContinue(item.data) } : item) : task.events, { ...plan.resultOptions, agentImagesOnCard: await larkAgentImagesOnCard(coordinator.workflowOptions.store, plan.key, agentImages, images) })),
       ...quotaElements,
       ...(context ? await parts.core.workflows.result(context, '') : []),
       ...await credentialUseCardElements(coordinator.workflowOptions.store, task.runtimeTaskId),

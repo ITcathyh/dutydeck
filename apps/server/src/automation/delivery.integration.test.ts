@@ -1,7 +1,7 @@
 import { defaultDriverProviders } from '../driver-providers.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,6 +10,9 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { createAutomationIntegration } from '../lark/integration/automation.js';
+import { pngImage } from '../lark/delivery/image.test-helpers.js';
+import { LarkResultImageUploads } from '../lark/delivery/result-images.js';
+import { LarkGroupManager } from '../lark/groups/management.js';
 import { SessionAutomationService } from './session-automation.js';
 import { __testOnly_resetLarkGate } from '../lark/api/gate.js';
 import { targetGuard } from '../../../../tests/support/target-server.js';
@@ -18,10 +21,10 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); __testOnly_resetLarkGate(); });
 const json = (response: ServerResponse, body: unknown) => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)); };
 
-async function fixture() {
+async function fixture(options: { agent?: Partial<AgentConfig>; bot?: Record<string, unknown> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'dutydeck-auto-http-'));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  const provider = { uploads: 0, files: [] as string[], summaries: [] as string[], mode: 'ok' as 'ok' | 'fail_summary' | 'hold_summary', held: [] as ServerResponse[], disconnected: 0,
+  const provider = { uploads: 0, images: 0, bodies: [] as string[], files: [] as string[], summaries: [] as string[], mode: 'ok' as 'ok' | 'fail_summary' | 'hold_summary', held: [] as ServerResponse[], disconnected: 0,
     afterFile: undefined as (() => Promise<void>) | undefined };
   const guard = targetGuard(request => request.url!.startsWith('/open-apis/'));
   const server = createServer(async (request, response) => {
@@ -31,6 +34,7 @@ async function fixture() {
     const path = request.url!;
     if (path.includes('/auth/')) { json(response, { code: 0, tenant_access_token: 'synthetic', expire: 3600 }); return; }
     if (path === '/open-apis/im/v1/files') { provider.uploads++; json(response, { code: 0, data: { file_key: `file_${provider.uploads}` } }); return; }
+    if (path === '/open-apis/im/v1/images') { provider.images++; json(response, { code: 0, data: { image_key: `img_v3_${provider.images}` } }); return; }
     // 并行测试会复用刚释放的端口：只把发消息的请求计入，请求体解析不了就断开这条连接。
     if (request.method !== 'POST' || !/^\/open-apis\/im\/v1\/messages(\?|\/[^/]+\/reply)/.test(path)) { response.writeHead(404).end(); return; }
     let body: { msg_type?: string; uuid: string };
@@ -40,7 +44,7 @@ async function fixture() {
       await provider.afterFile?.();
       json(response, { code: 0, data: { message_id: `om_file_${provider.files.length}` } }); return;
     }
-    provider.summaries.push(body.uuid);
+    provider.summaries.push(body.uuid); provider.bodies.push(Buffer.concat(chunks).toString());
     if (provider.mode === 'hold_summary') {
       provider.held.push(response);
       response.on('close', () => { if (!response.writableEnded) provider.disconnected++; });
@@ -53,10 +57,10 @@ async function fixture() {
   cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
   const env = { LARK_OPEN_API_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, LARK_API_QPS: '1000', LARK_API_BURST: '1000',
     LARK_API_RETRY_MAX_ATTEMPTS: '0', LARK_API_REQUEST_TIMEOUT_MS: '10000' };
-  const bot = { appId: 'cli_http', appSecret: 'synthetic', listening: true, fullTrustConfirmed: true, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }], allowedEmails: [] };
+  const bot = { appId: 'cli_http', appSecret: 'synthetic', listening: true, fullTrustConfirmed: true, allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }], allowedEmails: [], ...options.bot };
   const now = { value: new Date('2026-09-12T00:00:00.000Z') };
   const state = { output: 'answer', sends: 0 };
-  const agent: AgentConfig = { id: 'mock', name: 'Mock', command: process.execPath, args: [], protocol: 'acp', cwd: directory, env: {}, permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false };
+  const agent: AgentConfig = { id: 'mock', name: 'Mock', command: process.execPath, args: [], protocol: 'acp', cwd: directory, env: {}, permissionMode: 'ask', timeout: 10, capabilities: { pause: false, resume: true }, builtin: false, ...options.agent };
   let active: Awaited<ReturnType<typeof open>>;
   async function open() {
     const repos = createRepositories(join(directory, 'state.db'), { newDatabaseAuthority: 'ledger_v1' });
@@ -69,7 +73,9 @@ async function fixture() {
       }, stop: async () => {}, interrupt: async () => {}, resume: async () => {}, isStopped: async () => true }) });
     await runtime.initialize([agent]);
     await repos.config.set('lark.bots', JSON.stringify([bot]));
-    const integration = createAutomationIntegration(repos, runtime, { authorize: async () => undefined } as any, { env, log: { warn: () => {} } });
+    const log = { warn: () => {} };
+    const resultImages = new LarkResultImageUploads({ runtime, groups: new LarkGroupManager(repos, { env }), scheduleSource: id => automation.executionSource(id), boundaryOf: async () => undefined, privatePaths: [], log });
+    const integration = createAutomationIntegration(repos, runtime, { authorize: async () => undefined } as any, { env, resultImages, log });
     automation = new SessionAutomationService({ repositories: repos, runtime, ...integration, clock: () => new Date(now.value) });
     return { repos, runtime, automation, integration, close: async () => { await automation.close(); await runtime.shutdown(); repos.close(); } };
   }
@@ -92,7 +98,7 @@ async function fixture() {
     return occurrence.id;
   };
   const delivery = async (id: string) => JSON.parse((await active.repos.config.get(`session_automation/occurrence/${id}`))!).delivery;
-  return { provider, now, state, session, bot, schedule, delivery, get current() { return active; }, restart: async () => { await active.close(); active = await open(); } };
+  return { directory, provider, now, state, session, bot, schedule, delivery, get current() { return active; }, restart: async () => { await active.close(); active = await open(); } };
 }
 
 it('uses real HTTP and reopened SQLite to resume only missing result segments with separate occurrence receipts', async () => {
@@ -119,6 +125,19 @@ it('uses real HTTP and reopened SQLite to resume only missing result segments wi
   await vi.waitFor(async () => expect(await h.delivery(second)).toMatchObject({ status: 'delivered' }));
   expect(h.provider.uploads).toBe(2); expect(h.provider.files).toHaveLength(2); expect(new Set(h.provider.files).size).toBe(2);
   expect(new Set(h.provider.summaries).size).toBe(2); expect(h.state.sends).toBe(2);
+});
+
+it.each([
+  ['执行人没有高危权限、规则拦下发文件', [{ openId: 'ou_bob', name: 'Bob' }], 0], ['执行人有高危权限', [{ openId: 'ou_alice', name: 'Alice' }], 1]
+] as const)('定时任务的结果卡按执行人现算高危规则决定带不带图：%s', async (_name, highRiskAllowedUsers, uploads) => {
+  const h = await fixture({ agent: { permissionMode: 'full-trust' },
+    bot: { resultCardImages: true, riskControlMode: 'enforced', highRiskPattern: 'send-file', highRiskAllowedUsers, highRiskAllowedEmails: [] } });
+  await writeFile(join(h.directory, 'board.png'), pngImage('board'));
+  const id = await h.schedule('巡检完成\n\n![大盘](./board.png)');
+  await vi.waitFor(async () => expect(await h.delivery(id)).toMatchObject({ status: 'delivered' }));
+  expect(h.provider.images).toBe(uploads);
+  expect(h.provider.bodies.at(-1)!.includes('img_v3_1')).toBe(uploads === 1);
+  expect(h.provider.bodies.at(-1)).toContain('大盘');
 });
 
 it('cancels pending HTTP on concurrent close, persists retryable delivery, and resumes after reopening', async () => {

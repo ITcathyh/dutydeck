@@ -182,7 +182,7 @@ export async function readConfirmedExplicitFinal(store: ConfigRepository | undef
   if (record.delivery_mode === 'reply-agent' || record.relay?.status === 'pending') return;
   const receipt = await readConfirmedLarkResult(service, targetFor(record.scope), finalInput(record), log, store);
   if (receipt) await saveRecord(store, { ...record, status: 'delivered',
-    message_id: receipt.messageId, elements: receipt.elements, attachment_message_id: receipt.attachmentMessageId });
+    message_id: receipt.messageId, elements: receipt.elements, attachment_message_id: receipt.attachmentMessageId, presentation: larkResultPresentation(receipt) });
   return receipt;
 }
 async function deliverPublication(store: ConfigRepository, service: LarkCardService, record: FinalRecord, beforeSend?: LarkWriteGuard, images?: LarkResultImageUpload) {

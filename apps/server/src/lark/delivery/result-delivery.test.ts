@@ -193,7 +193,7 @@ describe('separate process and complete result messages', () => {
     expect(service.uploadFile).not.toHaveBeenCalled();
     const card = buildLarkCard(service.send.mock.calls[0]![0]);
     expect(tableCount(card)).toBe(kept);
-    for (let n = kept + 1; n <= total; n++) expect(JSON.stringify(card)).toContain(`- **第 ${n} 项**；值：${n}`);
+    for (let n = kept + 1; n <= total; n++) expect(JSON.stringify(card)).toContain(`- 项：**第 ${n} 项**；值：${n}`);
     expect(JSON.stringify(card)).not.toContain('正文开头节选（非完整结论）');
     // 落库的仍是原始 Markdown。
     expect(result.elements.find(item => item.element_id === 'final_output')?.content).toBe(text);

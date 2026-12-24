@@ -134,6 +134,20 @@ describe('automation service integration', () => {
     expect(JSON.stringify(buildLarkCard(f.client.reply.mock.calls[0]![0]))).toContain('![大盘](img_v3_board)');
   });
 
+  it.each([['before', 0], ['after', 1]] as const)('sends no scheduled result when the group stops allowing responses %s the image upload', async (_when, uploads) => {
+    const f = await fixture();
+    const result = f.settleTask('completed', '巡检完成\n\n![大盘](./board.png)');
+    await f.repos.config.set('automation.delivery-target.automation1', JSON.stringify({ appId: 'cli_a', chatId: 'oc_chat', replyMessageId: 'om_original', replyInThread: true }));
+    const deny = () => { f.externalStatus.mockResolvedValue(externalGroup); f.groups.authorize.mockResolvedValue({ allowed: false } as any); };
+    const upload = vi.fn(async () => { deny(); return { keys: { './board.png': 'img_v3_board' }, agent: [], missing: 0 }; });
+    const forTask = vi.fn(async () => { if (!uploads) deny(); return () => async (guard?: () => Promise<void>) => { await guard?.(); return upload(); }; });
+    const integration = createAutomationIntegration(f.repos, f.runtime as any, f.groups as any, { client: () => f.client as any, resultImages: { forTask }, log: { warn: vi.fn() } });
+    await expect(integration.deliver('s1', result, 'occ1', 'automation1')).rejects.toThrow();
+    expect(forTask).toHaveBeenCalledOnce();
+    expect(upload).toHaveBeenCalledTimes(uploads);
+    expect(f.client.reply).not.toHaveBeenCalled(); expect(f.client.send).not.toHaveBeenCalled();
+  });
+
   it('delivers an audited manual successor while preserving the first admission', async () => {
     const f = await fixture();
     const result = f.settleTask('completed', 'manual retry output', 'occ1', 'automation1', 'manual');

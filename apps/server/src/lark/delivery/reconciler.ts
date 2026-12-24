@@ -19,7 +19,7 @@ import { eventsForRuntimeTask, larkTaskSteering, loadLarkTaskEvents, loadLarkTas
 import { hasUnresolvedToolCalls } from '../cards/tool-presentation.js';
 import { isLarkCardContentRejected, isLarkMessageRateLimit, isLarkMessageUnupdatable, larkRateLimitBackoffMs, patchRejectedCardDelta } from '../cards/renderer-errors.js';
 import { larkAgentResultImages, larkCancellationStatusLabel, renderLarkProcessElements, renderLarkResultElements } from '../cards/renderer.js';
-import { deliverLarkStatusReaction, larkResultPresentation, readConfirmedLarkResult, sendLarkResult } from './result-delivery.js';
+import { deliverLarkStatusReaction, larkAgentImagesOnCard, larkResultPresentation, readConfirmedLarkResult, sendLarkResult } from './result-delivery.js';
 import { RECOVERY_TRACKING_NOTE } from '../coordinator/recovery-notes.js';
 import { isLarkDeterministicFailure } from '../api/gate.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
@@ -601,8 +601,9 @@ export async function performLarkCardReconcile(input: {
             const mention = plan.mention;
             const decoration = !receiptOnly ? await input.terminalDecoration?.(mapping, { ...persisted, runtime_task_id: runtimeTask.id, state }, effective, events) : undefined;
             const answer = verifiedOutput ? [verifiedOutput] : events;
-            const images = await input.resultImages?.forTask(service, effective, mapping.sessionId, runtimeTask.id, explicit || steered ? [] : larkAgentResultImages(answer));
-            const resultBody = explicit ? [] : steered ? [{ tag: 'markdown', element_id: 'steer_note', content: steeringOutcomeText(steered) }] : renderLarkResultElements(answer, { ...plan.resultOptions, agentImagesOnCard: Boolean(images) });
+            const agentImages = explicit || steered ? [] : larkAgentResultImages(answer);
+            const images = await input.resultImages?.forTask(service, effective, mapping.sessionId, runtimeTask.id, agentImages);
+            const resultBody = explicit ? [] : steered ? [{ tag: 'markdown', element_id: 'steer_note', content: steeringOutcomeText(steered) }] : renderLarkResultElements(answer, { ...plan.resultOptions, agentImagesOnCard: await larkAgentImagesOnCard(input.deliveryStore, plan.key, agentImages, images) });
             const prose = resultBody.find(element => element.element_id === 'final_output');
             if (plan.polish
               && typeof prose?.content === 'string' && input.polishReply) {

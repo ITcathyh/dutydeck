@@ -229,6 +229,21 @@ describe('artifact delivery', () => {
     } finally { await rm(outside, { recursive: true, force: true }); }
   });
 
+  it('rejects an image replaced after the path check, by a symlink or a hard link to an outside file', async () => {
+    // 硬链接要在同一个文件系统上，所以两个目录都放在系统临时目录；没给会话编号时临时目录不在可发范围内。
+    const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-artifact-')); const outside = await mkdtemp(join(tmpdir(), 'dutydeck-artifact-sibling-'));
+    try {
+      await writeFile(join(outside, 'secret.png'), 'outside');
+      for (const [replace, code] of [[symlink, 'ARTIFACT_OPEN_FAILED'], [link, 'ARTIFACT_NOT_REGULAR_FILE']] as const) {
+        const cwdImage = join(cwd, 'shot.png');
+        await rm(cwdImage, { force: true }); await writeFile(cwdImage, 'inside');
+        fsHook.beforeOpen = async () => { await rm(cwdImage); await replace(join(outside, 'secret.png'), cwdImage); };
+        try { await expect(readArtifact(cwd, 'shot.png', true)).rejects.toMatchObject({ code }); }
+        finally { fsHook.beforeOpen = undefined; }
+      }
+    } finally { await Promise.all([cwd, outside].map(dir => rm(dir, { recursive: true, force: true }))); }
+  });
+
   it('uses a persisted upload key after send failure and never sends a duplicate success', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-artifact-')); await writeFile(join(cwd, 'report.txt'), 'hello'); await writeFile(join(cwd, 'other.txt'), 'other'); const config = configs();
     const client = { uploadFile: vi.fn(async () => 'file_key'), uploadImage: vi.fn(), sendImage: vi.fn(), sendFile: vi.fn().mockRejectedValueOnce(new Error('send failed')).mockResolvedValue({ messageId: 'om_done', chatId: 'oc_group' }) };

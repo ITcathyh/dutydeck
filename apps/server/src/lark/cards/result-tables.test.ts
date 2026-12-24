@@ -46,6 +46,27 @@ describe('结果卡上的长表格', () => {
     expect(Object.values(component.rows[0])).toEqual(['`a | b0`', '**重要** [链接](https://example.com/0)']);
   });
 
+  const sixRows = (headers: string[]) => [`| ${headers.join(' | ')} |`, `|${' --- |'.repeat(headers.length)}`, ...Array.from({ length: 6 }, () => `|${' x |'.repeat(headers.length)}`)].join('\n');
+  it('表头只去掉真正的 Markdown 标记，普通的星号、下划线、尖括号等照原样显示', () => {
+    const cases: Array<[string, string]> = [
+      ['2*3', '2*3'], ['23', '23'], ['2*3*4', '2*3*4'], ['单价*数量*折扣', '单价*数量*折扣'], ['必填 *', '必填 *'], ['COUNT(*)', 'COUNT(*)'], ['2**3**2', '2**3**2'],
+      ['user_id', 'user_id'], ['_id', '_id'], ['__init__', '__init__'], ['_raw_', '_raw_'], ['p<0.05 且 >0', 'p<0.05 且 >0'], ['List<T>', 'List<T>'], ['a~b~c', 'a~b~c'],
+      ['`a*b_c`', 'a*b_c'], ['2\\*3', '2*3'], ['4&#42;5', '4*5'], ['a &lt; b', 'a < b'], ['# 序号', '# 序号'], ['1. 名称', '1. 名称'], ['- 备注', '- 备注'], ['a \\| b', 'a | b'],
+      ['**说明**', '说明'], ['*斜体*', '斜体'], ['~~旧值~~', '旧值'], ['含**重点**字', '含重点字'], ['**`cmd`**', 'cmd'], ['[文档](https://example.com/a_b)', '文档'], ['__加粗__', '加粗']
+    ];
+    for (let at = 0; at < cases.length; at += 10) {
+      const group = cases.slice(at, at + 10);
+      const [component] = tables(body(sixRows(group.map(([source]) => source))));
+      expect(component.columns.map((column: any) => column.display_name)).toEqual(group.map(([, shown]) => shown));
+    }
+  });
+
+  it('不同的列名去掉标记后会重名、或变成空白时，保持 Markdown 表格；本来就同名的不受影响', () => {
+    for (const headers of [['**耗时**', '耗时'], ['`a`', 'a'], ['[值](https://example.com/1)', '[值](https://example.com/2)'], ['名称', '![](img_v3_x)']])
+      expect(tables(body(sixRows(headers))), headers.join()).toEqual([]);
+    expect(tables(body(sixRows(['值', '值', ''])))[0].columns.map((column: any) => column.display_name)).toEqual(['值', '值', '']);
+  });
+
   it('列数对不齐、超过 50 列或缩进在列表里的表格保持 Markdown', () => {
     const uneven = `${table(6)}\n| 只有一格 |`;
     const wide = [Array.from({ length: 51 }, (_, i) => `| c${i} `).join('') + '|', '| --- '.repeat(51) + '|', ...Array.from({ length: 6 }, () => '| x '.repeat(51) + '|')].join('\n');
@@ -81,10 +102,33 @@ describe('结果卡上的长表格', () => {
     expect(service.uploadFile).not.toHaveBeenCalled();
     expect(markdownTables(card.body.elements)).toBe(4);
     const text = JSON.stringify(card);
-    expect(text).toContain('- **第5组1**；值：1');
-    expect(text).toContain('- **第6组2**；值：2');
+    expect(text).toContain('- 第5组：**第5组1**；值：1');
+    expect(text).toContain('- 第6组：**第6组2**；值：2');
     expect(text).toContain('结尾');
     expect(result.elements.find(item => item.element_id === 'final_output')?.content).toBe(content);
+  });
+
+  it('改成列表后每一列都带列名，第一列的含义和单位不丢', async () => {
+    const extra = ['| 耗时（秒） | 数量 |', '| --- | --- |', '| 6 | 12 |', '|  | 3 |'].join('\n');
+    const blankHead = ['|  | 数量 |', '| --- | --- |', '| 甲组 | 5 |'].join('\n');
+    const content = ['结论', ...Array.from({ length: 4 }, (_, index) => table(2, `第${index + 1}组`)), extra, blankHead].join('\n\n');
+    const text = JSON.stringify((await deliver(content)).card);
+    expect(text).toContain('- 耗时（秒）：**6**；数量：12');
+    expect(text).toContain('- 数量：3');
+    expect(text).toContain('- **甲组**；数量：5');
+  });
+
+  it('改成列表后各格的星号、反引号和下划线仍是普通字符，不会跨格配成斜体或代码', async () => {
+    const rows = ['| 尺寸 | 数量* | 说明 |', '| --- | --- | --- |', '| 2*3 | 4*5 | _x |', '| `a*b` | **重点** | y_ |', '| 一个 ` 反引号 | 又一个 ` | snake_case https://example.com/_a*b |'].join('\n');
+    const content = ['结论', ...Array.from({ length: 4 }, (_, index) => table(2, `第${index + 1}组`)), rows].join('\n\n');
+    const { card } = await deliver(content);
+    const list = all(card.body.elements).map(item => item.content).find(value => String(value).includes('尺寸：'))!;
+    const lines = list.split('\n').filter((line: string) => line.includes('尺寸：'));
+    expect(lines).toEqual([
+      '- 尺寸：**2&#42;3**；数量&#42;：4&#42;5；说明：&#95;x',
+      '- 尺寸：`a*b`；数量&#42;：**重点**；说明：y&#95;',
+      '- 尺寸：**一个 &#96; 反引号**；数量&#42;：又一个 &#96;；说明：snake_case https://example.com/_a*b'
+    ]);
   });
 
   it('表格组件和 Markdown 表格合计不超过 5 个', async () => {
@@ -92,7 +136,7 @@ describe('结果卡上的长表格', () => {
     const { service, card } = await deliver(content);
     expect(service.uploadFile).not.toHaveBeenCalled();
     expect(all(card.body.elements).filter(item => item.tag === 'table').length + markdownTables(card.body.elements)).toBe(5);
-    expect(JSON.stringify(card)).toContain('**己1**');
+    expect(JSON.stringify(card)).toContain('- 己：**己1**；值：1');
   });
 
   it('组件放不进预算时退回 Markdown 表格；Markdown 也放不下才走附件', async () => {

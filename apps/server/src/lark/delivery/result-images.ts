@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import type { Session, StoredLarkConfig, ToolRiskPolicy } from '@dutydeck/shared';
+import { installationOwnerTaskActor, type Session, type StoredLarkConfig, type ToolRiskPolicy } from '@dutydeck/shared';
 import { testRegexWithTimeout } from '@dutydeck/shared/execution';
 import { matchesToolName, matchOperationRules } from '@dutydeck/shared/role-boundary';
 import type { EffectiveBoundary } from '../../policy/role-boundary.js';
 import type { LarkCardService, LarkWriteGuard } from '../api/client.js';
-import { detectImageFormat } from '../api/image-format.js';
+import { imageContent } from '../api/image-format.js';
 import type { LarkResultImages } from '../api/types.js';
 import { larkResultLocalImages } from '../cards/layout.js';
+import type { LarkGroupManager } from '../groups/management.js';
 import type { LarkQueries } from '../listener/runtime.js';
 import { artifactImageLimit, readArtifact } from './artifact-delivery.js';
 import type { LarkResultImageUpload } from './result-delivery.js';
@@ -25,6 +26,10 @@ interface Dependencies {
   runtime: Pick<LarkQueries, 'getSession' | 'getAcceptedTask'>;
   /** 会话受到的职责边界；没有边界时返回 undefined。 */
   boundaryOf(session: Session): Promise<EffectiveBoundary | undefined>;
+  /** 受理时没记下高危规则的任务（定时、CI 续作、网页发起）按执行人现算，与执行时的拦截同一口径。 */
+  groups: Pick<LarkGroupManager, 'riskPolicy'>;
+  /** 定时计划单独开的会话：返回原话题的会话和计划的执行人，规则按原话题所在的群算。 */
+  scheduleSource(sessionId: string): Promise<{ sessionId: string; actorId?: string } | undefined>;
   privatePaths: readonly string[];
   log: { warn(...args: any[]): void };
   limits?: typeof resultImageLimits;
@@ -41,9 +46,11 @@ export class LarkResultImageUploads {
    * ask、approve-reads 下它每次都要审批（见 agent-command-approval.ts），只有完全信任放行；
    * 高危规则、权限档案和按类别确认的规则也按同一条命令判断，判断不了就不传。
    */
-  async permitted(config: Pick<StoredLarkConfig, 'resultCardImages'>, session: Session, permissionMode: string | undefined, riskPolicy?: ToolRiskPolicy): Promise<boolean> {
+  async permitted(config: Pick<StoredLarkConfig, 'resultCardImages'>, session: Session, permissionMode: string | undefined,
+    resolveRisk: () => Promise<ToolRiskPolicy | undefined> | ToolRiskPolicy | undefined): Promise<boolean> {
     if (config.resultCardImages !== true || !session.cwd || permissionMode !== 'full-trust' || (session.permissionMode ?? permissionMode) !== 'full-trust') return false;
     try {
+      const riskPolicy = await resolveRisk();
       if (riskPolicy?.enabled && !riskPolicy.authorized && await testRegexWithTimeout(riskPolicy.pattern, sendFileCommand)) return false;
       const boundary = await this.deps.boundaryOf(session);
       return !boundary || boundary.profiles.every(profile => profile.namedTools.some(pattern => matchesToolName(pattern, sendFileTool)))
@@ -60,8 +67,14 @@ export class LarkResultImageUploads {
     agentImages: readonly AgentResultImage[] = []): Promise<LarkResultImageUpload | undefined> {
     if (config.resultCardImages !== true || !sessionId || !taskId || !service.uploadImage) return;
     const session = await this.deps.runtime.getSession(sessionId);
-    const input = this.deps.runtime.getAcceptedTask?.(taskId)?.input;
-    if (!session || input?.version !== 2 || !await this.permitted(config, session, input.executionOptions.permissionMode, input.executionContext.riskPolicy)) return;
+    const accepted = this.deps.runtime.getAcceptedTask?.(taskId), input = accepted?.input, actor = accepted?.request?.actor;
+    if (!session || input?.version !== 2) return;
+    const actorId = actor?.kind === 'installation_owner' ? installationOwnerTaskActor : actor?.kind === 'channel' ? actor.id : undefined;
+    if (!await this.permitted(config, session, input.executionOptions.permissionMode, async () => {
+      if (input.executionContext.riskPolicy) return input.executionContext.riskPolicy;
+      const scheduled = await this.deps.scheduleSource(session.id);
+      return this.deps.groups.riskPolicy(scheduled?.sessionId ?? session.id, undefined, undefined, actorId ?? scheduled?.actorId);
+    })) return;
     return (content, key) => {
       const targets = larkResultLocalImages(content);
       return targets.length || agentImages.length ? beforeSend => this.upload(service as Pick<LarkCardService, 'uploadImage'>, session, targets, agentImages, key, beforeSend) : undefined;
@@ -75,10 +88,12 @@ export class LarkResultImageUploads {
     const accepted = new Map<string, { data: Uint8Array; filename: string; uploaded?: string }>();
     let bytes = 0;
     /** 同一份内容只占一个名额、只传一次；放不下时返回 undefined。 */
-    const accept = (data: Uint8Array, filename: string) => {
+    const accept = (source: Uint8Array, filename: string) => {
+      const data = source.length <= artifactImageLimit ? imageContent(source) : undefined;
+      if (!data) return;
       const digest = createHash('sha256').update(data).digest('hex');
       if (accepted.has(digest)) return digest;
-      if (!detectImageFormat(data) || data.length > artifactImageLimit || accepted.size >= limits.count || bytes + data.length > limits.totalBytes) return;
+      if (accepted.size >= limits.count || bytes + data.length > limits.totalBytes) return;
       accepted.set(digest, { data, filename });
       bytes += data.length;
       return digest;

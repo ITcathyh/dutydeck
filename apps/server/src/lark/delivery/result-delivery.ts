@@ -5,7 +5,7 @@ import { COMPLETION_REACTION_EMOJI, FAILURE_REACTION_EMOJI, reactionDedupeKey, t
 import { resultRoute, type DeliveryTarget } from './result-route.js';
 import { larkFailureKind } from '../api/gate.js';
 import { isLarkMessageUnupdatable } from '../cards/renderer-errors.js';
-import { buildLarkCard, larkCardFinalOutputText, larkCardHasRichResult, larkCardNeedsYou, larkCardShownResult } from '../cards/layout.js';
+import { buildLarkCard, larkCardFinalOutputText, larkCardHasRichResult, larkCardNeedsYou, larkCardShownResult, larkResultLocalImages } from '../cards/layout.js';
 import { larkCardTableLimits, markdownTables } from '../cards/result-tables.js';
 import { LarkServiceError, type LarkCardInput, type LarkCardService, type LarkWriteGuard } from '../api/client.js';
 import type { LarkResultImages } from '../api/types.js';
@@ -354,24 +354,53 @@ type ResultInput = LarkCardInput & { elements: Array<Record<string, any>>; idemp
 export type LarkResultImageUpload = (content: string, key: string) => ((beforeSend?: LarkWriteGuard) => Promise<LarkResultImages>) | undefined;
 const validImages = (value: LarkResultImages) => Boolean(value?.keys && typeof value.keys === 'object' && Array.isArray(value.agent) && Number.isInteger(value.missing));
 
+const resultImagesKey = (key: string) => `lark.delivery.${key}.images`;
+/** 首次投递时定下的图片：null 是当时就定为不显示图片，undefined 是还没定过。 */
+async function decidedResultImages(store: ConfigRepository | undefined, key: string): Promise<LarkResultImages | null | undefined> {
+  try {
+    const saved = JSON.parse(await store?.get(resultImagesKey(key)) ?? '') as LarkResultImages | null;
+    return saved === null || validImages(saved) ? saved : undefined;
+  } catch { return undefined; }
+}
+/** 定为不显示图片；别处已经先定了的不覆盖。 */
+const decideNoResultImages = async (store: ConfigRepository | undefined, key: string) => {
+  if (store?.compareAndSet) await store.compareAndSet(resultImagesKey(key), undefined, 'null');
+  else await store?.set(resultImagesKey(key), 'null');
+};
 /**
- * 补上这份结果已经定下来的卡面写法。图片编号在第一次投递前冻结，重试、重启补发读同一份：
- * 不重复上传，同一个 UUID 的内容也不会前后不一。
+ * Agent 返回的图片在不在卡上决定正文要不要写「未随卡投递」：首次投递定过的沿用，没定过的看这次能不能上传，
+ * 不能上传就此定下，之后的补发不会再带上图片。
+ */
+export async function larkAgentImagesOnCard(store: ConfigRepository | undefined, key: string, agentImages: readonly unknown[], images: LarkResultImageUpload | undefined) {
+  if (!agentImages.length) return false;
+  const decided = await decidedResultImages(store, key);
+  if (decided !== undefined) return decided !== null;
+  if (!images) await decideNoResultImages(store, key);
+  return Boolean(images);
+}
+
+/**
+ * 补上这份结果已经定下来的卡面写法。第一次投递前定下图片编号，或定为不显示图片；重试、重启补发读同一份：
+ * 中途改设置、换文件都不会重复上传，同一个 UUID 的内容也不会前后不一。
  */
 export async function withResultPresentation<T extends ResultInput>(input: T, store?: ConfigRepository, images?: LarkResultImageUpload, beforeSend?: LarkWriteGuard): Promise<T> {
   const output = input.elements.find(element => element.element_id === 'final_output')?.content;
   if (input.cardBody || typeof output !== 'string') return input;
-  const key = `lark.delivery.${input.idempotencyKey}.images`;
-  const upload = input.resultImages ? undefined : images?.(output, input.idempotencyKey);
-  const resultImages = input.resultImages ?? (upload ? await delivered(store, key, () => upload(beforeSend), validImages) : await savedResultImages(store, key));
+  const key = input.idempotencyKey;
+  let resultImages = input.resultImages ?? await decidedResultImages(store, key);
+  if (resultImages === undefined) {
+    const upload = images?.(output, key);
+    if (upload) resultImages = await delivered<LarkResultImages | null>(store, resultImagesKey(key), () => upload(beforeSend), value => value === null || validImages(value));
+    else if (larkResultLocalImages(output).length) await decideNoResultImages(store, key);
+  }
+  return withDecidedPresentation({ ...input, ...(resultImages ? { resultImages } : {}) }, store);
+}
+/** 只读已经定下来的写法，不替还没投递过的结果做决定。 */
+async function withDecidedPresentation<T extends ResultInput>(input: T, store?: ConfigRepository): Promise<T> {
+  if (input.cardBody) return input;
+  const resultImages = input.resultImages ?? await decidedResultImages(store, input.idempotencyKey);
   const plainResult = input.plainResult || Boolean(await store?.get(plainMarkKey(input.idempotencyKey)));
   return { ...input, ...(resultImages ? { resultImages } : {}), ...(plainResult ? { plainResult } : {}) };
-}
-async function savedResultImages(store: ConfigRepository | undefined, key: string) {
-  try {
-    const saved = JSON.parse(await store?.get(key) ?? 'null') as LarkResultImages | null;
-    return saved && validImages(saved) ? saved : undefined;
-  } catch { return undefined; }
 }
 
 /** forceAttachment：整卡已被平台拒收，这次直接走「节选 + 附件」，节选卡换一个 UUID（内容不同）。 */
@@ -518,10 +547,10 @@ export async function readConfirmedLarkResult(
   service: LarkCardService, target: DeliveryTarget,
   input: LarkCardInput & { elements: Array<Record<string, any>>; idempotencyKey: string },
   log: DeliveryLog, store?: ConfigRepository
-): Promise<{ messageId: string; elements: Array<Record<string, any>>; attachmentMessageId?: string } | undefined> {
+): Promise<SentLarkResult | undefined> {
   if (!store || await store.get(`lark.delivery.${input.idempotencyKey}.audit_rejected`)) return;
   const missing = () => { throw new LarkServiceError('LARK_RESULT_RECEIPT_MISSING', '完整结果尚无已确认回执。', 409); };
-  input = await withResultPresentation(input, store);
+  input = await withDecidedPresentation(input, store);
   for (const fallback of [false, true]) {
     const key = sentResultKey(input, fallback ? downgradedResultKey(input.idempotencyKey) : input.idempotencyKey);
     if (!await store.get(`lark.delivery.${key}.summary`)) continue;
@@ -535,7 +564,7 @@ export async function readConfirmedLarkResult(
           : result.elements.find(item => item.element_id === 'final_output')?.content === output)
         && (!prepared.attachmentMessageId || result.elements.some(item => item.element_id === 'result_attachment')));
       // Return what was actually confirmed, not new decorations or a regenerated attachment filename.
-      return { ...sent, ...(prepared.attachmentMessageId ? { attachmentMessageId: prepared.attachmentMessageId } : {}) };
+      return { ...sent, ...larkResultPresentation(input), ...(prepared.attachmentMessageId ? { attachmentMessageId: prepared.attachmentMessageId } : {}) };
     } catch (error) {
       if (!(error instanceof SyntaxError) && !(error instanceof LarkServiceError && error.code === 'LARK_RESULT_RECEIPT_MISSING')) throw error;
     }

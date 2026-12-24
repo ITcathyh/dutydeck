@@ -87,7 +87,7 @@ const cleanups: Array<() => Promise<void>> = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: start }); });
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 
-async function setup(replies: Array<string | undefined>, overrides: Partial<StoredLarkConfig> = {}, groupManager?: any) {
+async function setup(replies: Array<string | undefined>, overrides: Partial<StoredLarkConfig> = {}, groupManager?: any, resultImages?: any) {
   const cwd = await mkdtemp(join(tmpdir(), 'dd-quota-resume-card-'));
   const config: StoredLarkConfig = {
     appId: 'app', appSecret: 'fixture', name: 'Dutydeck', workspace: cwd, defaultAgentId: 'primary',
@@ -121,7 +121,7 @@ async function setup(replies: Array<string | undefined>, overrides: Partial<Stor
   await runtime.initialize([agent, { ...agent, id: 'spare', name: 'Spare' }]);
   const open = async () => {
     const next = new TestLarkCoordinator(runtime, service as any, { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-      () => 0, 'ou_bot', undefined, repos.channelMappings, undefined, undefined, groupManager, { store: repos.config,
+      () => 0, 'ou_bot', undefined, repos.channelMappings, undefined, undefined, groupManager, { store: repos.config, resultImages,
         accountQuotas: { forSession: async () => ({ client: 'claude', agents: [], windows: { fiveHour: { usedPercent: 100, resetsAt: (start + 3 * hour) / 1000, observedAt: new Date(start).toISOString() } } }) } });
     cleanups.push(async () => { next.stop(); });
     await next.initializeWorkflows(config);
@@ -216,6 +216,19 @@ describe('三种失败的分流', () => {
     expect(buttons(original)).not.toContain('quota_resume_cancel');
     await h.reconcileAt(due + hour);
     expect(h.sent).toHaveLength(2);
+  });
+
+  it('自动继续的那一轮也按自己的任务判断能不能带图，不沿用失败那一轮的', async () => {
+    const resultImages = { permitted: vi.fn(async () => false), forTask: vi.fn(async (..._args: any[]) => undefined) };
+    const h = await setup([subscription, undefined], { quotaAutoResume: true }, undefined, resultImages);
+    await h.coordinator.handle(message('om_task'), h.config);
+    await h.result('om_task');
+    await h.until(async () => (await h.record()).status === 'waiting');
+    await h.reconcileAt(await dueAt(h));
+    await h.result('om_echo_1');
+    const [failed, resumed] = [(await h.saved('om_task')).runtime_task_id, (await h.saved('om_echo_1')).runtime_task_id];
+    expect(resumed).not.toBe(failed);
+    expect(resultImages.forTask.mock.calls.map(call => call[3])).toEqual([failed, resumed]);
   });
 
   it('机器人设置为总是自动继续时，失败后直接排期', async () => {

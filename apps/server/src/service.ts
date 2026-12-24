@@ -191,7 +191,8 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const isAutomatedTask = (taskId: string) => isAutomatedRequest(repos.execution.getAcceptedTask(taskId)?.request);
     const polishReply: ReplyPolish = (...args) => replyPolisher.polish(...args);
     const resultImages = new LarkResultImageUploads({ privatePaths: instancePrivatePaths(config.databaseUrl), log: { warn: (details, message) => log.warn(details, message) },
-      runtime: { getSession: id => runtime.getSession(id), getAcceptedTask: id => runtime.getAcceptedTask(id) }, boundaryOf: session => execution.roleBoundaries.forSession(session) });
+      runtime: { getSession: id => runtime.getSession(id), getAcceptedTask: id => runtime.getAcceptedTask(id) }, boundaryOf: session => execution.roleBoundaries.forSession(session),
+      groups: groupManager, scheduleSource: id => schedules.automation.executionSource(id) });
     const agentTools = composeAgentTools(context, capabilities, groupManager, legacyExecutionPolicy, isAutomatedTask,
       { ChannelTools: LarkAgentToolsService, privatePaths: instancePrivatePaths, resolveFinal: resolveExplicitFinalContext }, {
         polishReply, resultImages, activeTask: id => runtime.getActiveTaskContext(id),
