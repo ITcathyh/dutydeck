@@ -13,6 +13,18 @@ it('issues a short turn token and still verifies the full-length one a running t
   }
 });
 
+it('keeps the --turn value distinct from CLI flags and accepts the original value after restart', () => {
+  const tokens = new TurnTokens('synthetic-compatibility');
+  const previous = '-oRwsY8fXcDKBOzlAHXGeA';
+  const current = tokens.workbenchTurnToken('ses_A', 'task_B', 'attempt_210');
+  expect(current).not.toMatch(/^-/);
+  for (const token of [current, previous]) {
+    expect(() => tokens.assertWorkbenchTurn('ses_A', 'task_B', 'attempt_210', token)).not.toThrow();
+    expect(() => tokens.assertFinalTurn('ses_A', 'task_B', 'attempt_210', token)).not.toThrow();
+    expect(() => tokens.assertFinalTurn('ses_A', 'task_B', 'attempt_211', token)).toThrow();
+  }
+});
+
 it('tells the Agent that a miscopied token has not expired and must be copied again', () => {
   const tokens = new TurnTokens('synthetic-compatibility');
   const current = tokens.finalTurnToken('ses_A', 'task_B', 'attempt_C');

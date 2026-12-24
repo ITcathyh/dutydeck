@@ -22,19 +22,23 @@ export class AgentGroupToolError extends Error {
 export class TurnTokens {
   constructor(protected readonly signingSecret = randomBytes(32).toString('base64url')) {}
 
-  private turnDigest(sessionId: string, taskId: string, attemptId: string) {
-    return createHmac('sha256', this.signingSecret).update(`dutydeck-final-turn-v1\0${sessionId}\0${taskId}\0${attemptId}`).digest();
+  private turnTokens(sessionId: string, taskId: string, attemptId: string) {
+    const digest = createHmac('sha256', this.signingSecret).update(`dutydeck-final-turn-v1\0${sessionId}\0${taskId}\0${attemptId}`).digest();
+    // 模型要逐字抄写，只取 128 位。以 - 开头时加前缀，避免命令审批把 --turn 的值当成选项。
+    const short = digest.subarray(0, 16).toString('base64url');
+    // 升级时仍在执行的轮次可能持有原短凭证或完整凭证。
+    const tokens = [short, digest.toString('base64url')];
+    if (short.startsWith('-')) tokens.unshift(`t${short}`);
+    return tokens;
   }
 
-  /** 模型要逐字抄写它，所以只取 128 位，抄错的机会更少。 */
   finalTurnToken(sessionId: string, taskId: string, attemptId: string) {
-    return this.turnDigest(sessionId, taskId, attemptId).subarray(0, 16).toString('base64url');
+    return this.turnTokens(sessionId, taskId, attemptId)[0]!;
   }
 
   private matchesTurn(sessionId: string, taskId: string, attemptId: string, presented?: string) {
     const actual = Buffer.from(typeof presented === 'string' ? presented : '');
-    // 升级时仍在执行的一轮，提示词里还是原来的完整长度。
-    return [this.finalTurnToken(sessionId, taskId, attemptId), this.turnDigest(sessionId, taskId, attemptId).toString('base64url')]
+    return this.turnTokens(sessionId, taskId, attemptId)
       .some(token => actual.length === token.length && timingSafeEqual(actual, Buffer.from(token)));
   }
 
