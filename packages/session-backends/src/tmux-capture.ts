@@ -143,7 +143,7 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
     // Claude 2.1.337 draws its next-prompt suggestion in faint text to the right
     // of the cursor. A draft with the cursor moved to its start still has normal text.
     if (nativeCursor?.column !== 2 || nativeCursor.physicalRow !== capturedRow
-      || !/^(?:\x1b\[39m)?❯ (?:\x1b\[2m[^\x00-\x1f\x7f]+| *)$/u.test(ansiRow)
+      || !/^(?:\x1b\[39m)?❯ (?:\x1b\[2m[^\x00-\x1f\x7f]+(?:\x1b\[0m(?:\x1b\[[34]9m)* *)?| *)$/u.test(ansiRow)
       || stripVTControlCharacters(ansiRow) !== capturedRow
       || !matchingClaudeComposerBorders(fullRows[cursorRow - 1]?.trimEnd(), fullRows[cursorRow + 1]?.trimEnd())) return fullCapture;
     beforeCursor = '❯ ';

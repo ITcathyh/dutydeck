@@ -309,8 +309,8 @@ const emptyComposerLine = (lines: string[], index: number) => lines[index] === '
  * 右侧可能并排「Not logged in · Run /login」「new task? /clear to save …」；粘贴后还可能出现瞬时的 paste again to expand。
  */
 const MODE_FOOTER_RE = /^(?:(?:⏵⏵|⏸) [a-z ]+ on\b|\? for shortcuts\b|paste again to expand\b)/;
-/** 模式栏下面可能再叠几行通知：更新成功或失败、用量快到上限（2.1.357）、刚删掉输入框内容后的找回提示。 */
-const BELOW_FOOTER_RE = /^(?:✔ .*|✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai\/claude-code|You've used \d+% of your .+ limit\b.*|Ctrl\+Y to paste deleted text)$/;
+/** 模式栏下面可能再叠几行通知：更新成功或失败、用量快到上限（2.1.357）、claude.ai 连接器停用（2.1.358）、刚删掉输入框内容后的找回提示。 */
+const BELOW_FOOTER_RE = /^(?:✔ .*|✘ Auto-update failed · Try claude doctor or npm i -g @anthropic-ai\/claude-code|You've used \d+% of your .+ limit\b.*|⚠ claude\.ai connectors are disabled\b.*|Ctrl\+Y to paste deleted text)$/;
 export function claudeModeFooterIndex(lines: string[]): number {
   const last = lines.at(-1) ?? '';
   // 没有光标证据的画面只认已知页脚，包括替换模式栏的更新通知。

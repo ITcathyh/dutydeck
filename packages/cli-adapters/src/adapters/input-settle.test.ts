@@ -676,6 +676,17 @@ describe('Claude composer ownership around the first terminal write', () => {
     if (text.endsWith('claude-code')) expect(ownedClaudeComposer(box('first') + notice + ' Extra text', 'first')).toBe(false);
   });
 
+  // 2.1.358 shows this while an API key overrides a claude.ai login; the cursor may be hidden, so only the footer locates the box.
+  it('starts writing without a cursor when the claude.ai connectors notice is below the mode footer', async () => {
+    const backend = new ComposerBackend();
+    const notice = '\n  ⚠ claude.ai connectors are disabled because ANTHROPIC_API_KEY or another auth source is set and takes precedence ov…';
+    let draft = '';
+    backend.screen = box('') + notice;
+    backend.onWrite = data => { draft += data === 'Enter' ? '' : data; backend.screen = box(draft) + notice; };
+    await finish(writeClaudeFamilyInput(backend, 'first'));
+    expect(backend.writes).toEqual(['first', 'Enter']);
+  });
+
   it('accepts the native non-breaking prompt separator without trimming the draft', async () => {
     const prompt = '  business body ';
     const backend = new ComposerBackend();

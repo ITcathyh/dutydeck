@@ -104,6 +104,17 @@ describe('tmux submission cursor capture', () => {
     await expect(backend.captureInputSubmissionScreen()).resolves.toBeNull();
   });
 
+  // Claude 2.1.358 repaints the suggestion over a longer row: style resets and padding follow the faint text.
+  it('recognizes a suggestion followed by style resets and padding', () => {
+    const padded = row + '     ';
+    const capture = full.replace(row, padded);
+    const clean = (ansiRow: string, physicalRow: string, plain = capture) =>
+      cleanTmuxSubmissionCapture(partial(ansiRow), plain, false, { column: 2, physicalRow });
+    expect(clean(dimRow + '\x1b[0m\x1b[39m\x1b[49m     ', padded)).toBe(full.replace(row, '❯ '));
+    const typed = full.replace(row, row + '外');
+    expect(clean(dimRow + '\x1b[0m\x1b[39m\x1b[49m外', row + '外', typed)).toBe(typed);
+  });
+
   it('removes a suggestion inside a titled box only when the borders have equal cell widths', () => {
     const cursor = { column: 2, physicalRow: row };
     const titled = '─'.repeat(33) + ' 会话 ─';
