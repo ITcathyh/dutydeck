@@ -78,6 +78,21 @@ describe('读取待办', () => {
     const without = await setup({}, { signal_table_id: undefined, signal_group_field: undefined, signal_time_field: undefined });
     expect(await without.use((lark, config) => countSignals(lark, config, since))).toEqual([]); expect(await without.calls()).toEqual([]);
   });
+  it('信号统计包含时间下限，按原日期计天数，同一时刻取后到的标题', async () => {
+    const since = '2026-02-01T23:30:00Z', latest = '2026-02-02T00:45:00+01:00';
+    const { change, use } = await setup({ pageSize: 2 }, { signal_title_field: '标题' });
+    await change(state => {
+      const signals = state.tables[`${base}/${signalTable}`]!;
+      signals.fields.push({ id: 'fldTitle', name: '标题', type: 'text' });
+      signals.records = Object.fromEntries([
+        ['2026-02-01T23:45:00Z', '先到'], [latest, '后到'], [since, '时间下限'],
+        ['2026-02-01T23:29:59Z', '早于下限'], ['invalid', '无效时间']
+      ].map(([fldAt, fldTitle], index) => [`recSig${index}`, { fldName: '队列积压', fldAt, fldTitle }]));
+    });
+    expect(await use((lark, config) => countSignals(lark, config, since))).toEqual([
+      { key: '队列积压', title: '后到', count: 3, days: 2, lastAt: latest }
+    ]);
+  });
   it('超时会停下来，临时目录随之删除', async () => {
     const { use, calls } = await setup({ faults: { '+record-list': [{ hang: true }] } });
     await expect(use((lark, config) => listTodos(lark, config, ago(90)), { deadlineMs: 3_000 })).rejects.toThrow('限定时间');

@@ -565,6 +565,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       if (session) sessions.push(session);
     }
     if (!sessions.length) throw new RuntimeError('MATTER_NOT_FOUND', '事项不存在。', 404);
+    const visibleIds = new Set(sessions.map(session => session.id));
     const schedules = new Map<string, import('@dutydeck/shared').PublicSessionSchedule>();
     for (const session of sessions) {
       if (!options.automation?.authorize) continue;
@@ -572,17 +573,18 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       if (access !== true && !(typeof access === 'object' && access.allowed)) continue;
       const actorId = typeof access === 'object' && 'actorId' in access ? access.actorId : undefined;
       for (const schedule of (await options.automation.service.listBySession(session.id, actorId)).schedules) {
-        if (sessions.some(item => item.id === schedule.sessionId)) schedules.set(schedule.id, schedule);
+        if (visibleIds.has(schedule.sessionId)) schedules.set(schedule.id, schedule);
       }
     }
     const origin = links.find(link => link.kind === 'session' && link.relation === 'origin');
-    const originVisible = !origin || sessions.some(session => session.id === origin.refId);
+    const originVisible = !origin || visibleIds.has(origin.refId);
     const originUrl = originVisible && matter.originChatId && matter.originMessageId
       ? `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(matter.originChatId)}&messageId=${encodeURIComponent(matter.originMessageId)}` : undefined;
     const superseded = links.filter(link => link.kind === 'reply_target' && link.refId.startsWith('session:')).map(link => link.refId.slice(8));
+    const reports = await sessionTaskReports([...visibleIds]);
     const current = [];
     for (const session of sessions) {
-      const taskReport = await runtime.getSessionTaskReport?.(session.id);
+      const taskReport = reports.get(session.id);
       if (!isSupersededMatterSession(session, superseded, undefined, taskReport) || (await runtime.getTasks?.(session.id) ?? []).some(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status))) current.push({ ...session, taskReport });
     }
     return { id: matter.id, title: originVisible ? matter.title : '事项', status: matterStatusForSessions(current.length ? current : sessions), sessions, schedules: [...schedules.values()], ...(originUrl ? { originUrl } : {}) };

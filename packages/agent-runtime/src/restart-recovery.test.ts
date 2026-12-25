@@ -128,6 +128,30 @@ async function close(handle: ReturnType<typeof open>) {
 }
 
 describe('persistent task recovery across a reopened database', () => {
+  it('leaves ambiguous legacy turns blocked with one unresolved-task query', async () => {
+    const file = database(), backend = persistentTurn(true);
+    const sessionId = 'ses_legacy_ambiguous', taskIds = ['task_legacy_a', 'task_legacy_b', 'task_legacy_c'];
+    const timestamp = new Date().toISOString();
+    const legacy = createRepositories(file);
+    try {
+      await legacy.sessions.save({ id: sessionId, agentId: agent.id, state: 'running_tool', cwd: dirname(file),
+        permissionMode: 'full-trust', protocol: 'pty-cli', runId: 'run_old', createdAt: timestamp, updatedAt: timestamp });
+      for (const id of taskIds) {
+        await legacy.tasks.save({ id, sessionId, status: 'running', prompt: 'legacy input', createdAt: timestamp, updatedAt: timestamp });
+      }
+      legacy.execution.upgradeLegacy();
+    } finally { legacy.close(); }
+
+    const { runtime, repos } = open(file, backend.factory);
+    const unresolved = vi.spyOn(repos.execution, 'getUnresolvedTasks');
+    await runtime.initialize([agent]);
+    expect(unresolved.mock.calls).toEqual([[sessionId]]);
+    expect((await runtime.getTasks(sessionId)).map(task => ({ id: task.id, status: task.status })))
+      .toEqual(taskIds.map(id => ({ id, status: 'reconcile_required' })));
+    for (const id of taskIds) expect(repos.execution.getTaskExecution(id)?.currentAttempt?.state).toBe('legacy_unresolved');
+    expect(backend.drivers).toHaveLength(0);
+  });
+
   it.each([false, true])('settles the same native capacity result with the original retry policy (recovered: %s)', async recovered => {
     const file = database(), backend = persistentTurn(true), onTaskSettled = vi.fn();
     const observeTurn = vi.fn<NonNullable<import('./index.js').RuntimeOptions['observeTurn']>>(async () => {});

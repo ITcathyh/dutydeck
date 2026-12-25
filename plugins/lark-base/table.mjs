@@ -154,21 +154,24 @@ export async function countSignals(lark, config, since) {
   const group = field('signal_group_field', signals.group, textLike, '文本或单选'), time = field('signal_time_field', signals.time, times, '日期或创建时间');
   const title = signals.title && field('signal_title_field', signals.title, textLike, '文本');
   // 筛选按表格自己的时区算日期，多取一天，准确的边界在下面判断。
-  const from = new Date(Date.parse(since) - 86_400_000).toISOString().slice(0, 10);
+  const sinceMs = Date.parse(since);
+  const from = new Date(sinceMs - 86_400_000).toISOString().slice(0, 10);
   const { rows, complete } = await readAll(lark, connection, signals, schema, { fields: [...new Set([group.id, time.id, ...(title ? [title.id] : [])])], filter: { logic: 'and', conditions: [[time.name, '>', `ExactDate(${from})`]] } }, maxSignalRows);
   if (!complete) throw new BaseError(`信号表近期的记录超过 ${maxSignalRows} 条，没有统计。请换一张记录更少的表。`);
   const groups = new Map();
   for (const row of rows) {
     const at = row[time.name];
-    if (!at || !isPast(at, since)) continue;
+    if (!at) continue;
+    const atMs = Date.parse(at);
+    if (Number.isNaN(atMs) || atMs < sinceMs) continue;
     for (const key of words(row[group.name]).map(keyOf)) {
-      const entry = groups.get(key) ?? { key, title: key, count: 0, dates: new Set(), lastAt: at };
+      const entry = groups.get(key) ?? { key, title: key, count: 0, dates: new Set(), lastAt: at, lastAtMs: atMs };
       entry.count++; entry.dates.add(at.slice(0, 10));
-      if (Date.parse(at) >= Date.parse(entry.lastAt)) { entry.lastAt = at; entry.title = (title && words(row[title.name]).join('、').slice(0, 500)) || key; }
+      if (atMs >= entry.lastAtMs) { entry.lastAtMs = atMs; entry.lastAt = at; entry.title = (title && words(row[title.name]).join('、').slice(0, 500)) || key; }
       groups.set(key, entry);
     }
   }
-  return [...groups.values()].sort((a, b) => b.count - a.count).slice(0, maxSignals).map(({ dates, ...entry }) => ({ ...entry, days: dates.size }));
+  return [...groups.values()].sort((a, b) => b.count - a.count).slice(0, maxSignals).map(({ dates, lastAtMs, ...entry }) => ({ ...entry, days: dates.size }));
 }
 
 /** 只写表里已有的选项：写不存在的选项会给字段新增选项，等于改了表结构。 */

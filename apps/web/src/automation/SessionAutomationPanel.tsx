@@ -1,8 +1,8 @@
 import { formatLocalDateTime, formatZhDateTime24h } from '../lib/format-time';
 import { automationQuery, ciProvidersQuery, queryKeys, workTemplatesQuery } from '../queries';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { previewSessionSchedule, renderScheduleMentions, resolveScheduleDeadline, SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS, SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS, type AutomationDeliveryTarget, type PublicSchedulePrecondition, type CreateSessionScheduleInput, type UpdateSessionScheduleInput, type PublicSessionSchedule as SessionSchedule } from '@dutydeck/shared';
+import { previewSessionSchedule, renderScheduleMentions, resolveScheduleDeadline, SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS, SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS, type AutomationDeliveryTarget, type PublicSchedulePrecondition, type CreateSessionScheduleInput, type UpdateSessionScheduleInput, type PublicSessionSchedule as SessionSchedule, type PublicSessionScheduleOccurrence } from '@dutydeck/shared';
 import { api, ApiError, type Session } from '../api';
 import { requestId } from '../lib/request-id';
 import { PlanHistory, automationTime } from './AutomationHistory';
@@ -119,6 +119,24 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
   const [deleting, setDeleting] = useState<SessionSchedule>();
   const runRequests = useRef(new Map<string, { expectedRevision: number; idempotencyKey: string }>());
   const data = records.isError ? undefined : records.data;
+  const { schedulesWithLatest, deletedScheduleSessions } = useMemo(() => {
+    const latestBySchedule = new Map<string, PublicSessionScheduleOccurrence>();
+    const deletedScheduleSessions = new Map<string, string>();
+    const scheduleIds = new Set(data?.schedules.map(item => item.id));
+    for (const occurrence of data?.occurrences ?? []) {
+      const { scheduleId } = occurrence;
+      if (!scheduleIds.has(scheduleId)) {
+        if (!deletedScheduleSessions.has(scheduleId)) deletedScheduleSessions.set(scheduleId, occurrence.sessionId);
+        continue;
+      }
+      const latest = latestBySchedule.get(scheduleId);
+      if (!latest || occurrence.scheduledForUtc.localeCompare(latest.scheduledForUtc) > 0) latestBySchedule.set(scheduleId, occurrence);
+    }
+    return {
+      schedulesWithLatest: data?.schedules.map(item => ({ item, latest: latestBySchedule.get(item.id) })) ?? [],
+      deletedScheduleSessions: [...deletedScheduleSessions]
+    };
+  }, [data]);
   const enablingTarget = enabling ? data?.deliveryTargets?.[enabling.id] : undefined;
   const readOnly = !data || isSessionActionDisabled(session);
   const canManageSchedule = (item: SessionSchedule) => !readOnly || item.mode === 'independent' || Boolean(item.executionContext);
@@ -252,7 +270,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
         <div className="flex gap-2"><Button type="submit" variant="primary" loading={save.isPending}>保存计划</Button>{editing && <Button onClick={() => setEditing(undefined)}>取消编辑</Button>}</div>
       </form>
     </details>}
-    {data?.schedules.map(item => <div key={item.id} className="rounded-lg border border-default p-3 text-caption">
+    {data && schedulesWithLatest.map(({ item, latest }) => <div key={item.id} className="rounded-lg border border-default p-3 text-caption">
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>{item.name} · {scheduleStateLabel(item, data.runStates?.[item.id])}</strong>{data && <div className="flex flex-wrap gap-2">{canManageSchedule(item) && <><Button disabled={run.isPending || item.ownership?.confirmed === false} onClick={() => run.mutate(item)}>立即执行</Button>{!item.wait && <Button onClick={() => edit(item)}>编辑</Button>}</>}{!waitEnded(item) && <Button disabled={toggle.isPending || (!item.enabled && (!canManageSchedule(item) || item.ownership?.scope === 'group'))} onClick={() => { toggle.reset(); if (item.enabled) toggle.mutate(item); else setEnabling(item); }}>{item.enabled ? item.wait ? '取消等待' : '停用' : '启用'}</Button>}<Button variant="danger" onClick={() => { remove.reset(); setDeleting(item); }}>删除</Button></div>}</div>
       <details className="mt-2"><summary className="cursor-pointer">执行指令与上下文</summary><p className="whitespace-pre-wrap break-words text-body text-secondary">{item.prompt}</p><p className="break-all text-subtle">{item.mode === 'independent' ? `独立计划 · 仅显式指令 · ${item.executionContext?.agentId ?? session.agentId} · ${item.executionContext?.cwd ?? '目录待核实'} · 协调范围：当前实例数据库` : item.mode === 'fresh' ? `每次新会话 · 不带聊天历史 · ${item.executionContext?.agentId ?? session.agentId} · ${item.executionContext?.cwd ?? session.cwd}` : `沿用任务上下文 · ${session.cwd}`}</p></details>
       <p className="mt-2 break-words text-secondary">{scheduleRule(item)}</p>
@@ -265,11 +283,11 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
       {item.disabledReason && <p className="text-warning">停用原因：{disabledReasonText(item.disabledReason)} · {automationTime(item.disabledAt, item.timezone)}</p>}
       {item.disableNotification && <p className="text-caption text-secondary">停用告知：{({ not_requested: '无需对外告知', pending: '等待发送', sending: '发送中', delivered: '已确认发送', error: '未发送成功，等待重试', unknown: '发送结果未知，等待核对' })[item.disableNotification.status]}{item.disableNotification.error ? ` · ${item.disableNotification.error}` : ''}</p>}
       <p className="break-all text-secondary">投递位置：{scheduleDelivery(data.deliveryTargets?.[item.id], session)}</p>
-      <p className="mt-1 text-secondary">最近结果：{(() => { const latest = data.occurrences.filter(occurrence => occurrence.scheduleId === item.id).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc))[0]; return latest ? `${occurrenceRunLabel(latest)} · ${formatZhDateTime24h(latest.scheduledForUtc, item.timezone)} · ${item.timezone}` : '尚无触发记录'; })()}</p>
+      <p className="mt-1 text-secondary">最近结果：{latest ? `${occurrenceRunLabel(latest)} · ${formatZhDateTime24h(latest.scheduledForUtc, item.timezone)} · ${item.timezone}` : '尚无触发记录'}</p>
       <PlanHistory sessionId={item.sessionId} scheduleId={item.id} timezone={item.timezone}/>
       {item.trigger.kind === 'at' && !item.wait && <p className="text-subtle">一次计划仅自动触发一次；是否执行成功请查看触发记录。</p>}
     </div>)}
-    {data && [...new Set(data.occurrences.filter(item => !data.schedules.some(schedule => schedule.id === item.scheduleId)).map(item => item.scheduleId))].map(id => <PlanHistory key={id} sessionId={data.occurrences.find(occurrence => occurrence.scheduleId === id)?.sessionId ?? session.id} scheduleId={id} timezone="UTC" label={`历史计划 ${id} 的运行记录（UTC）`}/>)}
+    {deletedScheduleSessions.map(([id, sessionId]) => <PlanHistory key={id} sessionId={sessionId ?? session.id} scheduleId={id} timezone="UTC" label={`历史计划 ${id} 的运行记录（UTC）`}/>)}
     <Dialog open={Boolean(data) && Boolean(enabling) && (!readOnly || Boolean(enabling && canManageSchedule(enabling)))} onClose={() => setEnabling(undefined)} label="确认启用计划" size="md" role="alertdialog" closeOnEscape={!toggle.isPending} closeOnScrim={!toggle.isPending}>
       <Dialog.Header><h3 className="text-title font-semibold">确认启用计划</h3></Dialog.Header>
       {enabling && <Dialog.Body className="space-y-3">

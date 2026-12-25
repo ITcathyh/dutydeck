@@ -130,8 +130,9 @@ export class PluginHost {
 
   /** 当前机器人和群里已启用绑定的外部凭据提供方。 */
   availableCredentialProviders(context: PluginBindingScope) {
+    let bindings: PluginBinding[] | undefined;
     return this.credentialProviders.list(context).flatMap(entry => {
-      const binding = this.bindings.select(entry.plugin, context);
+      const binding = this.bindings.select(entry.plugin, context, () => bindings ??= this.bindings.list());
       return binding?.enabled ? [{ ...entry, hosted: Object.hasOwn(binding.credentials ?? {}, entry.provider.id) }] : [];
     });
   }

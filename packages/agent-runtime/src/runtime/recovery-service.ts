@@ -181,11 +181,9 @@ export class RecoveryService {
     }
   }
 
-  private async recoverPersistentTurn(session: Session, task: TaskRecord): Promise<boolean> {
-    const attempt = this.deps.repos.execution.getTaskExecution(task.id)?.currentAttempt;
-    const submission = attempt?.submission, recovery = submission?.recovery;
-    if (!this.deps.registry.capabilities(session.protocol)?.persistentTerminal || !attempt || !submission || !recovery || task.interruptedByActor
-      || !['active', 'reconcile_required'].includes(attempt.state)
+  private async recoverPersistentTurn(session: Session, task: TaskRecord, attempt: TaskAttempt): Promise<boolean> {
+    const submission = attempt.submission, recovery = submission?.recovery;
+    if (!submission || !recovery || task.interruptedByActor
       || attempt.reconcileReason && !isRestartInterruptionReason(attempt.reconcileReason.code)
       || this.deps.gate.stops.block(session.id) || this.deps.drivers.has(session.id)
       || this.deps.bound().getPendingQueueActions(this.deps.fence(session)).some(action => action.target?.attemptId === attempt.attemptId)) return false;
@@ -242,21 +240,32 @@ export class RecoveryService {
       if (error instanceof RuntimeError && ['DRIVER_CONFIGURATION_BUSY', 'DRIVER_CONFIGURATION_UNKNOWN'].includes(error.code)) return;
       throw error;
     }
-    if (!blockedVerifications.has(session.id)) {
+    // Keep the original task order while refreshing candidates after recovery yields.
+    const unresolvedIds = () => new Set(this.deps.repos.execution.getUnresolvedTasks(session.id).map(task => task.id));
+    if (!blockedVerifications.has(session.id) && this.deps.registry.capabilities(session.protocol)?.persistentTerminal) {
+      let unresolved = unresolvedIds();
       for (const task of tasks) {
-        try { if (await this.recoverPersistentTurn(session, task)) return; }
-        catch (error) {
+        if (!unresolved.has(task.id)) continue;
+        try {
+          const attempt = this.deps.repos.execution.getTaskExecution(task.id)?.currentAttempt;
+          if (!attempt || !['active', 'reconcile_required'].includes(attempt.state)) continue;
+          if (await this.recoverPersistentTurn(session, task, attempt)) return;
+        } catch (error) {
           this.mutations.check();
           await this.deps.emit(session.id, 'error', { code: 'PTY_RECOVERY_DEFERRED', taskId: task.id,
             message: 'Original turn recovery is blocked; the submitted task remains unresolved',
             ...(error instanceof RuntimeError ? { reason: error.code } : {}) });
         }
+        unresolved = unresolvedIds();
       }
     }
     const restoredTerminal = !blockedVerifications.has(session.id) && await this.restoreIdlePersistentTerminal(session);
     // Unverified local_only and legacy resources remain blocked.
     if (this.deps.resourceBlockers(session.id, restoredTerminal).length || blockedVerifications.has(session.id)) return;
+    const unresolved = unresolvedIds();
+    if (!unresolved.size) return true;
     for (const task of tasks) {
+      if (!unresolved.has(task.id)) continue;
       const attempt = this.deps.repos.execution.getTaskExecution(task.id)?.currentAttempt;
       if (attempt?.state === 'preparing' && attempt.submissionState === 'not_submitted') {
         const safeResources: ResourceCheckRef[] = this.deps.repos.execution.getResources(session.id)

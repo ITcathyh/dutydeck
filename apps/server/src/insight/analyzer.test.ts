@@ -301,6 +301,23 @@ describe('TypeScript session insight analyzer', () => {
     expect(content.subarray(event.byteOffset).toString()).toContain('"message":"answer"');
     expect(event.lineNumber).toBe(5);
   });
+  it('parses a UTF-8 character split across chunks and preserves offsets after a multi-chunk oversized line', async () => {
+    const chunkBytes = 64 * 1024;
+    const head = JSON.stringify(meta) + '\n';
+    const message = '跨块回复';
+    const reply = { type: 'event_msg', timestamp: at(1), payload: { type: 'agent_message', message } };
+    const encoded = JSON.stringify(reply);
+    const line = ' '.repeat(chunkBytes - 1 - Buffer.byteLength(head + encoded.slice(0, encoded.indexOf(message)))) + encoded;
+    const oversized = 'x'.repeat(2 * chunkBytes);
+    const file = await synthetic([meta, line, '', oversized, { ...reply, payload: { ...reply.payload, message: '后续回复' } }]);
+    const req = request([file]); req.limits.maxLineBytes = chunkBytes;
+    const result = (await analyzeSessionInsightFiles(req)).files[0]!;
+    expect(result.coverage).toMatchObject({ rawLines: 3, parsedLines: 3, errorLines: 0, ignoredLines: 1 });
+    expect(result.trace.filter(event => event.kind === 'agent_message')).toMatchObject([
+      { lineNumber: 2, byteOffset: Buffer.byteLength(head), outputExcerpt: message },
+      { lineNumber: 5, byteOffset: Buffer.byteLength(head + line + '\n\n' + oversized + '\n'), outputExcerpt: '后续回复' }
+    ]);
+  });
   it('caps UTF-8 excerpts by bytes while preserving complete code points', async () => {
     const content = Array.from({ length: 1_000 }, (_, index) => `中🚀 excerpt ${index}`).join(' ');
     const result = await analyze(await synthetic([meta, { type: 'event_msg', timestamp: at(1), payload: { type: 'agent_message', message: content } }]));

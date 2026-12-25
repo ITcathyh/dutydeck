@@ -1551,7 +1551,7 @@ export class DutydeckRuntime {
   }
   private async interruptOwnedAttempt(ref: AttemptRef & SessionFence, operationId: string) {
     const token = this.mutations.attempts.get(ref.sessionId);
-    const current = this.repos.execution.getTaskExecution(ref.taskId)?.attempts.find(attempt => attempt.attemptId === ref.attemptId);
+    const current = this.repos.execution.getAttempt(ref);
     if (!current || current.state === 'settled' || !token || this.mutations.attemptRefs.get(token)?.attemptId !== ref.attemptId) return;
     const driver = this.supervisor.drivers.get(ref.sessionId);
     if (current.submissionState !== 'not_submitted') {
@@ -1559,7 +1559,7 @@ export class DutydeckRuntime {
       return;
     }
     await this.mutations.write(ref.sessionId, async () => {
-      const latest = this.repos.execution.getTaskExecution(ref.taskId)?.attempts.find(attempt => attempt.attemptId === ref.attemptId);
+      const latest = this.repos.execution.getAttempt(ref);
       if (!latest || latest.state === 'settled') return;
       if (latest.submissionState !== 'not_submitted') return;
       token.revoke({ code: 'interrupted_before_submission', by: 'DutydeckRuntime.interruptOwnedAttempt' });
@@ -1613,7 +1613,7 @@ export class DutydeckRuntime {
       await this.mutations.write(id, async () => this.wake(this.bound().recordInterruptIntent(this.attemptFence(ref), { operationId, actor: this.actor(session, actorId) })));
       if (this.mutations.attempts.get(id) === token) await this.interruptOwnedAttempt(ref, operationId);
       await clearTaskReportSafely(this.repos.config, ref.taskId);
-      const attempt = this.repos.execution.getTaskExecution(ref.taskId)?.attempts.find(attempt => attempt.attemptId === ref.attemptId);
+      const attempt = this.repos.execution.getAttempt(ref);
       return { interrupted: true, state: attempt?.state === 'settled' && attempt.outcome !== 'unknown' ? 'interrupted' as const : 'interrupting' as const };
     });
   }

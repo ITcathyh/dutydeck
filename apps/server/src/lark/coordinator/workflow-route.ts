@@ -280,7 +280,15 @@ export class LarkWorkflowRoutes {
     const entries: LarkTaskDashboardEntry[] = [];
     const sessions = new Map<string, { session: Session; url: string }>();
     const interactions = await this.parts.core.workflows.list(config.appId);
-    const deferred = new Map(interactions.filter(item => item.kind === 'ask' && item.durable && !item.reissuedAs).map(item => [item.taskId, item]));
+    const interactionsByTask = new Map<string, { pending?: LarkInteraction; result?: LarkInteraction; deferred?: LarkInteraction }>();
+    const boot = this.parts.core.workflows.boot;
+    for (const item of interactions) {
+      let records = interactionsByTask.get(item.taskId);
+      if (!records) { records = {}; interactionsByTask.set(item.taskId, records); }
+      if (item.kind === 'result') records.result ??= item;
+      else if (item.state === 'pending' && item.boot === boot) records.pending ??= item;
+      if (item.kind === 'ask' && item.durable && !item.reissuedAs) records.deferred = item;
+    }
     let continuations: Awaited<ReturnType<typeof readDeferredQuestionContinuations>> | undefined;
     // Agent 显示名只查一次；查不到名字就退化成 agentId，绝不留空让读者猜是谁在跑。
     const agentNames = new Map((await this.state.runtime.listAgents?.().catch(() => []) ?? []).map(agent => [agent.id, agent.name] as const));
@@ -295,10 +303,7 @@ export class LarkWorkflowRoutes {
       const session = await this.state.runtime.getSession(mapping.sessionId);
       const task = await readLarkRuntimeTask(this.state.runtime, mapping.sessionId, saved.runtime_task_id);
       if (!session || !task) continue;
-      const taskReport = await this.state.runtime.getSessionTaskReport?.(mapping.sessionId);
-      const pending = interactions.find(item => item.taskId === task.id && item.state === 'pending' && item.kind !== 'result' && item.boot === this.parts.core.workflows.boot);
-      const result = interactions.find(item => item.taskId === task.id && item.kind === 'result');
-      const candidate = deferred.get(task.id);
+      const { pending, result, deferred: candidate } = interactionsByTask.get(task.id) ?? {};
       const question = task.status === 'cancelled' && candidate?.sessionId === mapping.sessionId && candidate.turn === (saved.turn ?? 1) ? candidate : undefined;
       if (question?.state === 'answered' || question?.state === 'resolving') {
         continuations ??= await readDeferredQuestionContinuations(this.state.workflowOptions.store, config.appId);
@@ -306,6 +311,7 @@ export class LarkWorkflowRoutes {
       const questionStatus = question && deferredQuestionStatus(question, continuations?.get(question.id));
       const url = larkChatUrl(saved.chat_id, saved.thread_id, config.brand);
       const privateGroupSummary = event.chatType !== 'group' && saved.chat_type === 'group';
+      const taskReport = questionStatus || privateGroupSummary ? undefined : await this.state.runtime.getSessionTaskReport?.(mapping.sessionId);
       // 行内操作只认本进程内存里的活任务：重启后 tasks Map 为空，渲染不出按钮
       // （actionTaskId 缺省），避免发出主控无法定位的死按钮；slash 命令仍是兜底入口。
       const liveTask = this.state.tasks.get(mapping.externalId);
@@ -315,7 +321,7 @@ export class LarkWorkflowRoutes {
       const matter = this.state.runtime.getMatter?.(session.id);
       const title = privateGroupSummary ? privateGroupTaskTitle(session) : session.name ? `${session.name} · ${saved.task_name}` : saved.task_name;
       sessions.set(session.id, { session, url });
-      entries.push({ ...(!questionStatus && !privateGroupSummary && taskReport?.taskId === task.id ? { taskReport } : {}),
+      entries.push({ ...(taskReport?.taskId === task.id ? { taskReport } : {}),
         ...(matter ? { matter: { id: matter.id, sessionId: session.id, ...(!privateGroupSummary ? { title: matter.title, ...(session.name ? { sessionName: session.name } : {}) } : {}), superseded: matter.supersededSessionIds?.includes(session.id) } } : {}),
         taskId: task.id, title, workspace: session.cwd, agent: agentNames.get(session.agentId) ?? session.agentId, status: questionStatus ?? (pending && task.status === 'running'
         ? pending.kind === 'ask' ? 'waiting_for_answer' : 'waiting_for_permission' : task.status),

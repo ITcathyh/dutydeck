@@ -30,7 +30,7 @@ it('keeps per-session, old-cache and current eviction order, exact statistics an
   const h = harness();
   // The older cache-hit current must survive the per-session stage even though both old caches are newer.
   h.add('a-current', 'a', '0', 10, true);
-  h.add('a-drop', 'a', '1', 20);
+  h.add('a-drop', 'a', '4', 20);
   h.add('a-keep', 'a', '4', 30);
   h.add('b-old', 'b', '2', 40);
   h.add('b-current', 'b', '3', 50, true);

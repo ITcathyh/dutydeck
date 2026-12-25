@@ -4,9 +4,9 @@ import type { WorkspaceOrganization } from '@dutydeck/shared';
 import type { Agent, LarkBotConfig, RunSummary, Session } from '../api';
 import type { PrimaryNav } from '../lib/app-route';
 import { useMediaQuery } from '../ui/useMediaQuery';
-import { groupSessionsByWorkspace, needsAttention, sessionMatchesView, type WorkbenchView, type WorkspaceGroup } from './workspace-model';
+import { groupSessionsByWorkspace, sessionMatchesView, workbenchTaskSection, type WorkbenchView, type WorkspaceGroup } from './workspace-model';
 import { formatLarkNavSummary } from '../lark/lark-status';
-import { busyStates, createTaskAffordance } from './status';
+import { createTaskAffordance } from './status';
 import { DutydeckIcon } from '../ui/DutydeckIcon';
 import { IconButton, Skeleton } from '../ui/primitives';
 import { RemoteAccessLogout } from '../app/AuthGate';
@@ -68,23 +68,16 @@ export function SessionList({ open, collapsed = false, onToggleCollapsed, onClos
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const pinRank = (session: Session) => session.archivedAt || !pinned.has(session.id) ? 1 : 0;
   const togglePin = useCallback((id: string) => setPinnedIds(current => current.includes(id) ? current.filter(pinnedId => pinnedId !== id) : [...current, id]), [setPinnedIds]);
-  const liveSessions = useMemo(() => {
-    return sessions
-      .filter(session => !session.archivedAt && (
-        busyStates.has(session.state) ||
-        session.state === 'waiting_for_permission' ||
-        session.state === 'waiting_for_answer' ||
-        (summaries[session.id]?.queuedCount ?? 0) > 0 ||
-        needsAttention(session, summaries[session.id])
-      ))
-      .sort((a, b) => {
-        const aAtt = needsAttention(a, summaries[a.id]) ? 0 : 1;
-        const bAtt = needsAttention(b, summaries[b.id]) ? 0 : 1;
-        if (aAtt !== bAtt) return aAtt - bAtt;
-        return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
-      });
-  }, [sessions, summaries]);
-  const liveSessionIds = new Set(liveSessions.map(session => session.id));
+  const { liveSessions, liveSessionIds } = useMemo(() => {
+    const liveSessions = sessions.flatMap(session => {
+      const section = workbenchTaskSection(session, summaries[session.id]);
+      return section === 'attention' || section === 'active' ? [{ session, section }] : [];
+    }).sort((a, b) => Number(pinned.has(b.session.id)) - Number(pinned.has(a.session.id))
+      || Number(b.section === 'attention') - Number(a.section === 'attention')
+      || (b.session.updatedAt || b.session.createdAt).localeCompare(a.session.updatedAt || a.session.createdAt)
+    ).map(({ session }) => session);
+    return { liveSessions, liveSessionIds: new Set(liveSessions.map(session => session.id)) };
+  }, [sessions, summaries, pinned]);
 
   const workspaces = useMemo(() => {
     const groups = groupSessionsByWorkspace(sessions, view, summaries, organization);
@@ -159,7 +152,7 @@ export function SessionList({ open, collapsed = false, onToggleCollapsed, onClos
             <span className="ml-auto font-mono text-meta">{liveSessions.length}</span>
           </div>
           <div className="space-y-0.5">
-            {[...liveSessions].sort((a, b) => pinRank(a) - pinRank(b)).map(session => sessionRow(session, `live-${session.id}`))}
+            {liveSessions.map(session => sessionRow(session, `live-${session.id}`))}
           </div>
         </section>}
         <div className="flex items-center px-1.5 pb-2 text-caption font-semibold text-sidebar-text-muted"><FolderKanban size={13} className="mr-2"/>项目<span className="ml-auto font-mono text-meta">{workspaces.length}</span>{onManageWorkspaces && <span className="ml-1 -mr-2"><IconButton label="整理分组" size="sm" onClick={onManageWorkspaces}><SlidersHorizontal size={13}/></IconButton></span>}</div>{sessionsLoading

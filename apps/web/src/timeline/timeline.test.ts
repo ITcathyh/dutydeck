@@ -14,6 +14,12 @@ describe('conversation timeline', () => {
     expect(pendingPermissionId(waiting)).toBe('perm_b');
   });
 
+  it('replaces permissions at their first position using the original ID type', () => {
+    const ids = [1, '1', undefined, NaN, 1, null, undefined, NaN];
+    const timeline = buildTimeline(ids.map((id, index) => event(index + 1, 'permission_request', index === 2 ? {} : { id })));
+    expect(timeline.map(item => item.id)).toEqual(['e5', 'e2', 'e7', 'e4', 'e6', 'e8']);
+  });
+
   it('joins streamed token deltas into one Markdown message', () => {
     const timeline = buildTimeline([event(1, 'thinking', { text: 'Con' }), event(2, 'status', { state: 'thinking' }), event(3, 'thinking', { text: 'sidering' }), event(4, 'text', { text: '你' }), event(5, 'text', { text: '好' })]);
     expect(timeline).toHaveLength(2);

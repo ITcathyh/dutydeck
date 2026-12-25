@@ -91,6 +91,8 @@ export function buildTimeline(events: DockEvent[] = [], tasks: Task[] = []): Tim
 
 /** Copy on write keeps every previously returned event and section immutable. */
 function appendTimeline(timeline: TimelineEvent[], source: DockEvent[], toolIndexes: Map<string, number>, seenWarnings: Set<string>) {
+  // 增量追加排除了权限事件。只有从空时间线构建时才会写这个索引。
+  let permissionIndexes: Map<unknown, number> | undefined;
   for (let event of source) {
     if (event.type === 'status' && isChildDiagnostic(event.data)) event = { ...event, type: 'tool_result' };
     if (isInvisible(event)) continue;
@@ -137,9 +139,11 @@ function appendTimeline(timeline: TimelineEvent[], source: DockEvent[], toolInde
       if (toolId) toolIndexes.set(toolId, timeline.length);
     }
 
-    if (current.type === 'permission_request') {
-      const existing = timeline.findIndex(item => item.type === 'permission_request' && item.data.id === current.data.id);
-      if (existing >= 0) { timeline[existing] = current; continue; }
+    if (current.type === 'permission_request' && !Number.isNaN(current.data.id)) {
+      permissionIndexes ??= new Map();
+      const existing = permissionIndexes.get(current.data.id);
+      if (existing !== undefined) { timeline[existing] = current; continue; }
+      permissionIndexes.set(current.data.id, timeline.length);
     }
     timeline.push(current);
   }

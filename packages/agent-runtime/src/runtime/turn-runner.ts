@@ -179,7 +179,7 @@ export class TurnRunner {
         await observeEnd();
         await (exitDrain ?? this.deps.events.settleExitedDriver(id, this.deps.supervisor.drivers.get(id)));
         // 提交前失败时 Agent 没产生任何事件，原因只记在结算上；先补一条错误事件，结果卡和 Web 才写得出为什么失败。
-        const unsubmitted = this.deps.repos.execution.getTaskExecution(task.id)?.attempts.find(item => item.attemptId === ref.attemptId);
+        const unsubmitted = this.deps.repos.execution.getAttempt(ref);
         const failureCode = (error as { code?: unknown } | undefined)?.code;
         this.deps.options.log?.warn({ sessionId: id, taskId: task.id, attemptId: ref.attemptId,
           submissionState: unsubmitted?.submissionState, error: redactCredentialText(errorMessage(error)),
@@ -194,7 +194,7 @@ export class TurnRunner {
           await this.deps.emit(id, 'error', { message: errorMessage(error), ...(failureCode === 'START_FAILED' || notWritten ? { code: failureCode } : {}) }).catch(failure => this.deps.warnCaught('executeTask.publishFailure', id, failure));
         }
         await this.mutations.write(id, async () => {
-          const attempt = this.deps.repos.execution.getTaskExecution(task.id)?.attempts.find(item => item.attemptId === ref.attemptId);
+          const attempt = this.deps.repos.execution.getAttempt(ref);
           if (!attempt || attempt.state === 'settled') return;
           if (attempt.submissionState === 'not_submitted') this.deps.wake(this.deps.bound().settleAttempt(this.deps.attemptFence(ref), `preparation:${ref.attemptId}`, { kind: 'not_submitted', outcome: isTaskFenceRevocation(error) ? 'cancelled' : 'failed', reason: errorMessage(error) }));
           else if (notWritten && attempt.submissionState === 'intent_recorded' && attempt.submission) this.deps.wake(this.deps.bound().settleAttempt(this.deps.attemptFence(ref), `preparation:${ref.attemptId}`, { kind: 'not_submitted', outcome: 'failed', reason: errorMessage(error), submissionId: attempt.submission.submissionId }));

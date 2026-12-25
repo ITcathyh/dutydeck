@@ -42,11 +42,8 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
   const enforceRetention = (maxPayloadBytes: number): { pruned: number; freed: number; retained: number; total: number } => {
     let pruned = 0;
     let freed = 0;
-    const tombstone = (snapshotId: string): number => {
-      const row = db
-        .prepare('SELECT payload_bytes FROM insight_snapshots WHERE snapshot_id = ? AND tombstoned = 0')
-        .get(snapshotId) as { payload_bytes: number } | undefined;
-      if (!row) return 0;
+    type Candidate = Pick<SnapshotRow, 'snapshot_id' | 'payload_bytes'>;
+    const tombstone = ({ snapshot_id: snapshotId, payload_bytes: payloadBytes }: Candidate): void => {
       // 与指针清空原子完成；事件随快照淘汰物理删除。
       cachedStatement(db, 'DELETE FROM insight_events WHERE snapshot_id = ?').run(snapshotId);
       cachedStatement(db, `UPDATE insight_snapshots
@@ -58,18 +55,16 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
         snapshotId
       );
       pruned += 1;
-      freed += row.payload_bytes;
-      return row.payload_bytes;
+      freed += payloadBytes;
     };
 
     // 第一阶段：每 session 保留当前指针快照 + 最近 1 份旧快照。当前指针无条件保留：
     // cache hit 复用时指针可能指向 createdAt 较早的快照，不能仅按时间排名。
     const perSessionCandidates = db
       .prepare(
-        `SELECT s.snapshot_id
-           FROM insight_snapshots s
-           JOIN (
-             SELECT snapshot_id, session_id, created_at,
+        `SELECT snapshot_id, payload_bytes
+           FROM (
+             SELECT snapshot_id, payload_bytes,
                     ROW_NUMBER() OVER (
                       PARTITION BY session_id ORDER BY created_at DESC, snapshot_id DESC
                     ) AS position
@@ -78,11 +73,11 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
                AND snapshot_id NOT IN (
                  SELECT current_snapshot_id FROM insight_refresh WHERE current_snapshot_id IS NOT NULL
                )
-           ) ranked ON ranked.snapshot_id = s.snapshot_id
-          WHERE s.tombstoned = 0 AND ranked.position > ?`
+           ) ranked
+          WHERE ranked.position > ?`
       )
-      .all(SESSION_INSIGHT_LIMITS.maxRetainedSnapshotsPerSession - 1) as Array<{ snapshot_id: string }>;
-    for (const candidate of perSessionCandidates) tombstone(candidate.snapshot_id);
+      .all(SESSION_INSIGHT_LIMITS.maxRetainedSnapshotsPerSession - 1) as Candidate[];
+    for (const candidate of perSessionCandidates) tombstone(candidate);
 
     // 第二阶段：全局逻辑 payload 上限。先淘汰非当前指针的最久发布缓存；
     // 若仅各 session 的 current 总和仍超预算，则继续按最久发布淘汰其它 session 的 current——
@@ -96,7 +91,7 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
     const evictOldest = (excludeCurrent: boolean): void => {
       const rows = db
         .prepare(
-          `SELECT snapshot_id FROM insight_snapshots
+          `SELECT snapshot_id, payload_bytes FROM insight_snapshots
             WHERE tombstoned = 0
               ${excludeCurrent
                 ? `AND snapshot_id NOT IN (
@@ -105,10 +100,11 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
                 : ''}
             ORDER BY created_at ASC, snapshot_id ASC`
         )
-        .all() as Array<{ snapshot_id: string }>;
+        .all() as Candidate[];
       for (const candidate of rows) {
         if (total <= maxPayloadBytes) break;
-        total -= tombstone(candidate.snapshot_id);
+        tombstone(candidate);
+        total -= candidate.payload_bytes;
       }
     };
 

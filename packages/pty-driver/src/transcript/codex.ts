@@ -26,7 +26,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { codexRateLimits, contextUsage, type NormalizedDriverEvent, type SessionUsageSnapshot } from '@dutydeck/shared';
 import { codexHistoryPath, codexSessionsRoot, type CliPathEnv } from '@dutydeck/cli-adapters/paths';
 import { requireNodeSqlite, type NodeSqliteDatabase } from '../node-sqlite.js';
-import { readFirstLine, walkFiles } from '@dutydeck/cli-adapters/native-files';
+import { listFiles, readFirstLine, walkFiles } from '@dutydeck/cli-adapters/native-files';
 import { resolveCliSessionId } from '../session-id/index.js';
 import { CodexSessionIdLocator } from '../session-id/codex.js';
 import { JsonlTailer, type TranscriptCursor, type TranscriptEventSource } from './tail.js';
@@ -88,8 +88,8 @@ function insideRoot(root: string, path: string): boolean {
 const verifiedRollouts = new Map<string, { root: string; sid: string; requireMeta: boolean; dev: number; ino: number }>();
 const MAX_VERIFIED_ROLLOUTS = 512;
 const fileIdentity = (path: string) => { try { const st = statSync(path); return st.isFile() ? st : undefined; } catch { return undefined; } };
-function matchesRollout(root: string, path: string, sid: string, requireMeta = false): boolean {
-  const cached = verifiedRollouts.get(path), before = fileIdentity(path);
+function matchesRollout(root: string, path: string, sid: string, requireMeta = false, before = fileIdentity(path)): boolean {
+  const cached = verifiedRollouts.get(path);
   if (cached && cached.root === root && cached.sid === sid && (cached.requireMeta || !requireMeta)
     && before && before.dev === cached.dev && before.ino === cached.ino) return true;
   if (!before || !verifyRollout(root, path, sid, requireMeta)) return false;
@@ -134,21 +134,30 @@ export function findRolloutBySessionId(
   if (!existsSync(sessionsRoot)) return undefined;
   const indexed = indexedRollout(sessionsRoot, cliSessionId);
   if (indexed) return indexed;
-  const candidates = walkFiles(sessionsRoot, {
+  const { paths } = listFiles(sessionsRoot, {
     maxDepth: SESSION_SCAN_MAX_DEPTH,
     accept: name => name.startsWith('rollout-') && name.endsWith('.jsonl'),
-  }).sort((a, b) => basename(b.path).localeCompare(basename(a.path)));
+  });
   // Bound expensive head reads, but do not let unrelated sessions crowd out
   // this session's named generations before applying the candidate limit.
-  const named = candidates.filter(candidate => candidate.path.endsWith(`-${cliSessionId}.jsonl`)
-    || CODEX_GENERATION_RE.exec(basename(candidate.path))?.[1]?.toLowerCase() === cliSessionId.toLowerCase());
-  for (const candidate of named.slice(0, maxCandidates)) {
-    if (matchesRollout(sessionsRoot, candidate.path, cliSessionId, requireMeta)) return candidate.path;
-  }
-  for (const candidate of candidates.slice(0, maxCandidates)) {
-    if (matchesRollout(sessionsRoot, candidate.path, cliSessionId, true)) return candidate.path;
-  }
-  return undefined;
+  const newestFirst = (a: string, b: string) => basename(b).localeCompare(basename(a));
+  const sid = cliSessionId.toLowerCase();
+  const named = paths.filter(path => path.endsWith(`-${cliSessionId}.jsonl`)
+    || CODEX_GENERATION_RE.exec(basename(path))?.[1]?.toLowerCase() === sid);
+  const find = (ordered: string[], strict: boolean) => {
+    const limit = Math.trunc(maxCandidates) || 0;
+    // Keep slice's end-relative behavior for negative limits.
+    const candidates = limit < 0 ? ordered.filter(fileIdentity).slice(0, limit) : ordered;
+    let remaining = limit < 0 ? candidates.length : limit;
+    for (const path of candidates) {
+      if (remaining === 0) break;
+      const identity = fileIdentity(path);
+      if (!identity) continue;
+      remaining--;
+      if (matchesRollout(sessionsRoot, path, cliSessionId, strict, identity)) return path;
+    }
+  };
+  return find(named.sort(newestFirst), requireMeta) ?? find(paths.sort(newestFirst), true);
 }
 
 /**

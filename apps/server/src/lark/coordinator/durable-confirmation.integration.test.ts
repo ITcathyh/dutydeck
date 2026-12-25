@@ -503,6 +503,14 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     const key = `lark.interaction.${h.config.appId}.${h.record.id}`;
     const question = h.service.reply.mock.calls.find(([input]) => input.taskId === h.record.id)![0];
     expect(displayedText(question.elements)).toContain('已核对目标表，尚无同名事项。');
+    const readReport = vi.spyOn(h.runtime, 'getSessionTaskReport');
+    vi.spyOn(h.coordinator.parts.core.workflows, 'list').mockResolvedValueOnce([
+      h.record,
+      { ...h.record, id: 'later_question', state: 'expired', timedOutAt: h.record.updatedAt },
+      { ...h.record, id: 'reissued_question', reissuedAs: 'another_question' }
+    ]);
+    expect(await h.dashboardTask()).toMatchObject({ status: 'expired' });
+    expect(readReport).not.toHaveBeenCalled();
     const rows = [
       [{}, 'awaiting_answer'],
       [{ expiresAt: new Date(Date.now() - 60_000).toISOString() }, 'expired']
@@ -510,6 +518,7 @@ describe('ADHD durable confirmation — actual Runtime and SQLite', () => {
     for (const [patch, expected] of rows) {
       await h.repos.config.set(key, JSON.stringify({ ...h.record, ...patch }));
       expect(await h.dashboardTask()).toMatchObject({ status: expected });
+      expect(readReport).not.toHaveBeenCalled();
       expect(await h.webTask()).toMatchObject({ status: 'cancelled', deferredQuestionStatus: expected });
       expect(await h.webTask()).not.toHaveProperty('question');
     }

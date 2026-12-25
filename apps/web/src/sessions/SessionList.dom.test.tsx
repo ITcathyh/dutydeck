@@ -64,6 +64,17 @@ describe('SessionList 会话置顶', () => {
     expect(order(view.container)).toEqual(['旧任务', '新任务', '中间任务']);
   });
 
+  it('进行中列表跨筛选显示，置顶后仍按待处理和更新时间排序', async () => {
+    const live = rows.map((row, index) => ({ ...row, state: index === 2 ? 'thinking' : 'waiting_for_answer' }));
+    render(<SessionList {...baseProps} open view="archived" sessions={live}/>);
+    const section = screen.getByRole('region', { name: '进行中任务' });
+    expect(order(section)).toEqual(['中间任务', '旧任务', '新任务']);
+    await togglePin(section, '新任务', '置顶');
+    expect(order(section)).toEqual(['新任务', '中间任务', '旧任务']);
+    await togglePin(section, '旧任务', '置顶');
+    expect(order(section)).toEqual(['旧任务', '新任务', '中间任务']);
+  });
+
   it('keeps ordering and row status current when a session snapshot changes', () => {
     const view = render(<SessionList {...baseProps} open sessions={rows}/>);
     expect(order(view.container)).toEqual(['新任务', '中间任务', '旧任务']);

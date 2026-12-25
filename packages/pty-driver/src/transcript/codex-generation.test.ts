@@ -1,10 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { CodexTranscriptTailer, findRolloutBySessionId } from './codex.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, statSync: vi.fn(fs.statSync) };
+});
 
 const sid = '11111111-1111-4111-8111-111111111111', gen = '22222222-2222-4222-8222-222222222222', foreign = '99999999-9999-4999-8999-999999999999';
 const line = (entry: unknown) => JSON.stringify(entry) + '\n';
@@ -36,6 +41,34 @@ it('selects verified same-session generations by filename creation order rather 
   const h = fixture(), old = h.segment('20'), next = h.segment('21', `_${gen}`);
   utimesSync(old, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
   expect(findRolloutBySessionId(h.root, sid)).toBe(next);
+});
+it.each(['filename', 'header'])('skips vanished and non-file candidates before counting the %s search limit', async kind => {
+  const { statSync: realStat } = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const h = fixture();
+  const candidate = (day: string) => {
+    const path = h.segment(day);
+    if (kind === 'filename') return path;
+    const legacy = path.replace(`${sid}.jsonl`, 'legacy.jsonl');
+    renameSync(path, legacy);
+    return legacy;
+  };
+  const valid = candidate('20'), nonFile = candidate('21'), vanished = candidate('22');
+  const unrelated = join(h.root, `rollout-2026-10-23T10-00-00-${foreign}.jsonl`);
+  if (kind === 'filename') writeFileSync(unrelated, line({ type: 'session_meta', payload: { id: foreign } }));
+  const stat = vi.mocked(statSync);
+  stat.mockClear();
+  stat.mockImplementation((path, options) => {
+    if (path === vanished) rmSync(vanished, { force: true });
+    if (path === nonFile) {
+      rmSync(nonFile, { force: true });
+      mkdirSync(nonFile, { recursive: true });
+    }
+    return realStat(path, options);
+  });
+  try {
+    expect(findRolloutBySessionId(h.root, sid, 1)).toBe(valid);
+    if (kind === 'filename') expect(stat).not.toHaveBeenCalledWith(unrelated);
+  } finally { stat.mockRestore(); }
 });
 it.each(['foreign', 'partial', 'oversized'] as const)('refuses a %s generation header', kind => {
   const h = fixture(), old = h.segment('20'), next = h.segment('21', `_${gen}`, kind === 'foreign' ? foreign : sid);

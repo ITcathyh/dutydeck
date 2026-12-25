@@ -155,10 +155,16 @@ describe('PluginHost', () => {
     expect(host.credentialProviders.list().map(item => item.id).sort()).toEqual(['bot-only/docs', 'good/docs']);
     expect(host.diagnostics.map(item => item.plugin).sort()).toEqual(['missing', 'no-consent', 'twice', 'undeclared']);
     const context = { botAppId: 'cli_app', chatId: 'oc_chat', cwd: temp };
+    const readBindings = vi.spyOn(host.bindings, 'list');
+    expect(host.availableCredentialProviders({})).toEqual([]);
+    expect(readBindings).not.toHaveBeenCalled();
     expect(host.availableCredentialProviders(context)).toEqual([]);
+    expect(readBindings).toHaveBeenCalledOnce();
     const manifest = host.active.find(item => item.entry.name === 'good')!.plugin.manifest;
     host.bindings.save({ plugin: 'good', botAppId: 'cli_app', enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0 }, manifest);
+    readBindings.mockClear();
     expect(host.availableCredentialProviders(context).map(item => item.id)).toEqual(['good/docs']);
+    expect(readBindings).toHaveBeenCalledOnce();
     expect(host.availableCredentialProviders({ ...context, botAppId: 'cli_other' })).toEqual([]);
   });
 

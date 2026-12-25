@@ -4,6 +4,7 @@ import { matterRelations, readSessionTaskReport, writeTaskReport, type Session, 
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { MattersService } from './matters.js';
 import { buildApp } from '../app.js';
+import type { SessionAutomationService } from '../automation/session-automation.js';
 
 const session = (id: string, state = 'idle'): Session => ({ id, state: state as Session['state'], agentId: 'a', cwd: '/tmp', runId: id, createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' });
 afterEach(() => vi.restoreAllMocks());
@@ -52,15 +53,24 @@ describe('matter tracking', () => {
     await service.session('visible', { sourceSessionId: 'hidden', relation: 'handoff' });
     const id = service.summary('visible')!.id;
     const listBySessions = vi.spyOn(repos.matters!, 'listBySessions');
-    const runtime = { listSessions: async () => all, getSession: async (id: string) => all.find(session => session.id === id) } as any;
-    const app = await buildApp(runtime, { matters: repos.matters, executionPolicy: { authorize: async (_request, sessionId) => ({ allowed: sessionId === 'visible' } as any) } });
+    const getSessionTaskReports = vi.fn(async () => new Map());
+    const runtime = { listSessions: async () => all, getSession: async (id: string) => all.find(session => session.id === id), getSessionTaskReports } as any;
+    const schedules = [{ id: 'hidden_schedule', sessionId: 'hidden' }, { id: 'visible_schedule', sessionId: 'visible' }];
+    const listBySession = vi.fn(async () => ({ schedules }));
+    const app = await buildApp(runtime, { matters: repos.matters,
+      executionPolicy: { authorize: async (_request, sessionId) => ({ allowed: sessionId === 'visible' } as any) },
+      automation: { service: { listBySession } as unknown as SessionAutomationService, authorize: async () => true } });
     try {
       const list = (await app.inject('/api/sessions')).json();
       expect(list).toHaveLength(1); expect(list[0].matter).toMatchObject({ title: '事项', sessionIds: ['visible'], status: 'done' });
       expect(listBySessions).toHaveBeenCalledExactlyOnceWith(['visible']);
+      getSessionTaskReports.mockClear();
       const detail = (await app.inject(`/api/matters/${id}`)).json();
       expect(detail.sessions.map((session: Session) => session.id)).toEqual(['visible']);
-      expect(detail).toMatchObject({ title: '事项', status: 'done', schedules: [] }); expect(detail.originUrl).toBeUndefined();
+      expect(detail).toMatchObject({ title: '事项', status: 'done' }); expect(detail.originUrl).toBeUndefined();
+      expect(detail.schedules).toEqual([schedules[1]]);
+      expect(listBySession).toHaveBeenCalledExactlyOnceWith('visible', undefined);
+      expect(getSessionTaskReports).toHaveBeenCalledExactlyOnceWith(['visible']);
       all[1]!.state = 'thinking';
       expect((await app.inject(`/api/matters/${id}`)).json().status).toBe('open');
       expect((await app.inject('/api/matters/unknown')).statusCode).toBe(404);
@@ -149,7 +159,8 @@ it('keeps the complete sessions response with batch reports from latest task ref
   const report = { schemaVersion: 1, taskId: latest.id, sessionId: latest.sessionId, status: 'waiting', question: '今天发布吗？', reportedAt: '2026-11-01T00:01:00.000Z' } as const;
   await writeTaskReport(repos.config, report);
   const listLatest = vi.spyOn(repos.tasks, 'listLatestPerSession');
-  const runtime = Object.assign(Object.create(DutydeckRuntime.prototype), { repos, options: {}, listSessions: async () => sessions });
+  const runtime = Object.assign(Object.create(DutydeckRuntime.prototype), { repos, options: {}, listSessions: async () => sessions,
+    getSession: async (id: string) => sessions.find(item => item.id === id) });
   const app = await buildApp(runtime as any, { matters: repos.matters });
   try {
     const response = await app.inject('/api/sessions');
@@ -158,6 +169,11 @@ it('keeps the complete sessions response with batch reports from latest task ref
     expect(response.json()).toEqual([{ ...sessions[0], matter: {
       id: service.summary('source')!.id, title: 'pending matter', status: 'open', sessionIds: ['source'], supersededSessionIds: []
     } }]);
+    listLatest.mockClear();
+    const detail = await app.inject(`/api/matters/${service.summary('source')!.id}`);
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toMatchObject({ status: 'open', sessions, schedules: [] });
+    expect(listLatest).toHaveBeenCalledExactlyOnceWith(['source']);
     await writeTaskReport(repos.config, { ...report, clearedAt: report.reportedAt });
     const updated = await app.inject({ url: '/api/sessions', headers: { 'if-none-match': String(response.headers.etag) } });
     expect(updated.statusCode).toBe(200);

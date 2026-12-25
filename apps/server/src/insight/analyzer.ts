@@ -374,8 +374,13 @@ async function readSnapshot(input: AnalyzeFileInput, maxLine: number, consume?: 
         const segment = chunk.subarray(start, cursor);
         length += segment.length;
         if (length > maxLine) tooLong = true;
-        if (!tooLong) parts.push(Buffer.from(segment));
-        consume(tooLong ? null : Buffer.concat(parts), lineNumber++, offset, false);
+        // Consumers parse synchronously before the next read can overwrite the chunk.
+        let line: Buffer = segment;
+        if (!tooLong && parts.length) {
+          parts.push(segment);
+          line = Buffer.concat(parts, length);
+        }
+        consume(tooLong ? null : line, lineNumber++, offset, false);
         offset += length + 1; length = 0; tooLong = false; parts = []; start = cursor + 1;
       }
       if (start < bytesRead) {

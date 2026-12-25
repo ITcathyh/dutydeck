@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 vi.mock('node:fs', async importOriginal => { const original = await importOriginal<typeof import('node:fs')>(); return { ...original, createReadStream: vi.fn(original.createReadStream) }; });
-import { walkFiles, readFirstLine } from '@dutydeck/cli-adapters/native-files';
-vi.mock('@dutydeck/cli-adapters/native-files', async importOriginal => { const original = await importOriginal<typeof import('@dutydeck/cli-adapters/native-files')>(); return { ...original, walkFiles: vi.fn(original.walkFiles), readFirstLine: vi.fn(original.readFirstLine) }; });
+import { listFiles, readFirstLine } from '@dutydeck/cli-adapters/native-files';
+vi.mock('@dutydeck/cli-adapters/native-files', async importOriginal => { const original = await importOriginal<typeof import('@dutydeck/cli-adapters/native-files')>(); return { ...original, listFiles: vi.fn(original.listFiles), readFirstLine: vi.fn(original.readFirstLine) }; });
 import { mapCodexEntry, readCodexSessionUsage } from './codex.js';
 const sid = '11111111-1111-4111-8111-111111111111';
 const generation = '22222222-2222-4222-8222-222222222222';
@@ -34,11 +34,11 @@ it.each(['generation', 'native index'] as const)('refreshes usage after a %s swi
     await writeFile(old, record(sid, 10));
     if (kind === 'native index') index(old);
     expect((await readCodexSessionUsage(sid, { CODEX_HOME: cwd }, cwd))?.context?.used).toBe(10);
-    const walks = vi.mocked(walkFiles).mock.calls.length;
+    const walks = vi.mocked(listFiles).mock.calls.length;
     await writeFile(next, record(sid, 30));
     if (kind === 'native index') index(next);
     expect((await readCodexSessionUsage(sid, { CODEX_HOME: cwd }, cwd))?.context?.used).toBe(10);
-    expect(vi.mocked(walkFiles).mock.calls.length).toBe(walks);
+    expect(vi.mocked(listFiles).mock.calls.length).toBe(walks);
     clock.mockReturnValue(originalNow + 1_001);
     expect((await readCodexSessionUsage(sid, { CODEX_HOME: cwd }, cwd))?.context?.used).toBe(30);
     expect(fs.existsSync(old)).toBe(true);
@@ -83,12 +83,12 @@ it('reads only appended bytes after the first poll and retains a partial JSONL l
     for (let i = 0; i < 65; i++) await writeFile(join(dir, `rollout-new-other-${i}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id: `other-${i}`, cwd } }) + '\n');
     expect((await readCodexSessionUsage('native-id', env, cwd))?.context?.used).toBe(10);
     const calls = vi.mocked(fs.createReadStream).mock.calls.length;
-    const walks = vi.mocked(walkFiles).mock.calls.length;
+    const walks = vi.mocked(listFiles).mock.calls.length;
     const heads = vi.mocked(readFirstLine).mock.calls.length;
     expect(heads).toBe(1); // Verify only the named file, without reading unrelated rollout heads.
     expect((await readCodexSessionUsage('native-id', env, cwd))?.context?.used).toBe(10);
     expect(vi.mocked(fs.createReadStream).mock.calls.length).toBe(calls);
-    expect(vi.mocked(walkFiles).mock.calls.length).toBe(walks);
+    expect(vi.mocked(listFiles).mock.calls.length).toBe(walks);
     expect(vi.mocked(readFirstLine).mock.calls.length).toBe(heads);
     const next = usage(20);
     await appendFile(path, next.slice(0, 30));
@@ -96,12 +96,12 @@ it('reads only appended bytes after the first poll and retains a partial JSONL l
     expect(vi.mocked(fs.createReadStream).mock.calls.at(-1)?.[1]).toMatchObject({ start: Buffer.byteLength(head) });
     await appendFile(path, next.slice(30) + '\n');
     expect((await readCodexSessionUsage('native-id', env, cwd))?.context?.used).toBe(20);
-    expect(vi.mocked(walkFiles).mock.calls.length).toBe(walks);
+    expect(vi.mocked(listFiles).mock.calls.length).toBe(walks);
     expect(vi.mocked(readFirstLine).mock.calls.length).toBe(heads);
     await rm(path);
     await writeFile(join(dir, 'rollout-renamed-native-id.jsonl'), JSON.stringify({ type: 'session_meta', payload: { id: 'native-id', cwd } }) + '\n' + usage(30) + '\n');
     expect((await readCodexSessionUsage('native-id', env, cwd))?.context?.used).toBe(30);
-    expect(vi.mocked(walkFiles).mock.calls.length).toBeGreaterThan(walks);
+    expect(vi.mocked(listFiles).mock.calls.length).toBeGreaterThan(walks);
     expect(await readCodexSessionUsage('native-id', env, 'other-cwd')).toBeUndefined();
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

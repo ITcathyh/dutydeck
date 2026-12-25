@@ -17,7 +17,7 @@ import Database from 'better-sqlite3';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { RelayAskBroker } from '@dutydeck/relay';
-import { permissionOperation, type AgentConfig } from '@dutydeck/shared';
+import { permissionOperation, writeTaskReport, type AgentConfig } from '@dutydeck/shared';
 import { readTaskAuthorization } from '../../tasks/authorization.js';
 import { MattersService } from '../../work/matters.js';
 import { queryDispositions } from '../inbox/disposition.js';
@@ -437,6 +437,25 @@ describe('P0-1 他人操作二次确认 / overflow 门 / 行内审批反伪造',
       await h.waitDelivered(index + 1);
     }
   });
+
+  it('/tasks 取首条本进程待处理请求和首条验收记录', async () => {
+    const h = await harness('permission');
+    await h.coordinator.handle(event('om_pending_priority', '需要审批的任务'), h.config);
+    const request = await vi.waitFor(async () => {
+      const record = (await h.interactions()).find(item => item.kind === 'permission' && item.cardId);
+      if (!record) throw new Error('已发送的审批卡尚未准备好');
+      return record;
+    });
+    vi.spyOn(h.coordinator.parts.core.workflows, 'list').mockResolvedValueOnce([
+      { ...request, id: 'old_ask', kind: 'ask', boot: 'old_boot' },
+      { ...request, id: 'first_result', kind: 'result' },
+      request,
+      { ...request, id: 'later_ask', kind: 'ask' },
+      { ...request, id: 'later_result', kind: 'result', state: 'accepted' }
+    ]);
+    const [row] = await h.coordinator.parts.intake.taskDashboardEntries(event('om_dashboard_priority', '/tasks'), h.config);
+    expect(row).toMatchObject({ taskId: request.taskId, status: 'waiting_for_permission', pendingApproval: { commandSummary: request.question }, feedback: 'pending' });
+  });
 });
 
 describe('私聊 /tasks', () => {
@@ -454,10 +473,14 @@ describe('私聊 /tasks', () => {
     };
 
     const unnamedSession = await submit(group, 1);
-    await h.runtime.setSessionName(await submit(named, 2), '发布排查');
+    const namedSession = await submit(named, 2);
+    await h.runtime.setSessionName(namedSession, '发布排查');
     for (let index = 0; index < 9; index++) {
       await submit(event(`om_dm_task_${index}`, `私聊原任务 ${index}`, dm), index + 3);
     }
+    const [groupTask] = await h.runtime.getTasks(unnamedSession);
+    await writeTaskReport(h.repos.config, { schemaVersion: 1, sessionId: unnamedSession, taskId: groupTask!.id, status: 'blocked', summary: '群内报告示例', reportedAt: new Date().toISOString() });
+    const readReport = vi.spyOn(h.runtime, 'getSessionTaskReport');
 
     const dashboard = event('om_dm_all', '/tasks', dm);
     await h.coordinator.handle(dashboard, h.config);
@@ -480,6 +503,10 @@ describe('私聊 /tasks', () => {
     expect(currentText()).toContain('群任务\\n');
     expect(currentText()).toContain(`open_thread_id=${group.threadId}`);
     expect(currentText()).not.toContain(command);
+    expect(currentText()).not.toContain('群内报告示例');
+    expect(readReport).toHaveBeenCalled();
+    expect(readReport).not.toHaveBeenCalledWith(unnamedSession);
+    expect(readReport).not.toHaveBeenCalledWith(namedSession);
 
     await h.runtime.setSessionName(unnamedSession, '构建排查');
     expect(await clickPageTwo()).toMatchObject({ type: 'success' });
@@ -492,6 +519,7 @@ describe('私聊 /tasks', () => {
     const originalGroup = [...h.cards.values()].find(card => card.taskId === 'om_original_group_tasks');
     const originalText = JSON.stringify(buildLarkCard(originalGroup));
     expect(originalText).toContain(`构建排查 · ${command}`);
+    expect(originalText).toContain('群内报告示例');
     expect(originalText).not.toContain(code);
   });
 

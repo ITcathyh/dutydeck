@@ -245,6 +245,28 @@ describe('session automation schedules', () => {
 });
 
 describe('occurrence result wording', () => {
+  it('uses the first result at the latest time and keeps deleted plans in first-seen order and session', async () => {
+    const read = mount([schedule]);
+    await screen.findByText('巡检 · 已停用');
+    const latest = { ...completedOccurrence(), id: 'latest', scheduledForUtc: '2026-09-13T00:00:00Z' };
+    const deleted = { ...latest, id: 'deleted-z', scheduleId: 'z', sessionId: 'first-owner' };
+    read.mockResolvedValue({ schedules: [schedule], subscriptions: [], occurrences: [
+      completedOccurrence('old-work-item'),
+      deleted,
+      latest,
+      { ...latest, id: 'latest-tie', runStatus: 'failed' },
+      { ...deleted, id: 'deleted-a', scheduleId: 'a' },
+      { ...deleted, id: 'deleted-z-again', sessionId: 'later-owner' }
+    ] });
+    await clients[0]!.invalidateQueries({ queryKey: ['automation', null, session.id] });
+
+    expect(await screen.findByText(/最近结果：本轮已结束/)).toBeTruthy();
+    const histories = screen.getAllByText(/^历史计划 .* 的运行记录（UTC）$/);
+    expect(histories.map(item => item.textContent)).toEqual(['历史计划 z 的运行记录（UTC）', '历史计划 a 的运行记录（UTC）']);
+    await userEvent.click(histories[0]!);
+    await waitFor(() => expect(api.automationHistory).toHaveBeenCalledWith('first-owner', 'z', 0));
+  });
+
   it('labels an ordinary completed occurrence as an ended round in recent results and history', async () => {
     const read = mount([schedule]);
     await screen.findByText('巡检 · 已停用');
