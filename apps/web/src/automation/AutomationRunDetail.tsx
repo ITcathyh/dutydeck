@@ -38,7 +38,7 @@ export function AutomationRunDetail({ sessionId, scheduleId, occurrenceId }: { s
     {occurrence.runStatus === 'completed' && !occurrence.workItemId && <p className="text-caption text-secondary">是否达成目标需核对本次结果。</p>}
     {occurrence.blockReason && <Banner tone="warning">本轮等待核对或恢复：{blockLabels[occurrence.blockReason] ?? occurrence.blockReason}。结果未知不能视为未执行，也不会自动重发。</Banner>}
     {occurrence.misfire && <p className="text-caption text-secondary">错过时点的持久处理决定：{({ lateness_window_expired: '超过补跑有效期，跳过不执行', missed_time_skipped: '错过时点，跳过不执行', missed_times_coalesced: '错过的多个时点合并补一次' } as Record<string, string>)[occurrence.misfire.reason] ?? (occurrence.misfire.policy === 'skip' ? '跳过，不补执行' : '合并补一次')} · 覆盖 {automationTime(occurrence.misfire.from, timezone)} 至 {automationTime(occurrence.misfire.to, timezone)}</p>}
-    {occurrence.error && <p className="text-danger">{occurrence.error}</p>}
+    {occurrence.error && occurrence.error !== executionLabel && <p className="text-danger">{occurrence.error}</p>}
     <dl className="grid gap-2 text-caption sm:grid-cols-2">
       {([['原定时点', times.scheduledForUtc], ['发现到期', times.discoveredAt], ['进入队列', times.acceptedAt], ['开始执行', times.startedAt], ['账本结算', times.settledAt], ['投递状态更新时间', times.deliveryUpdatedAt]] as const).map(([label, time]) => <div key={label}><dt className="text-subtle">{label}</dt><dd>{automationTime(time, timezone)}</dd></div>)}
     </dl>

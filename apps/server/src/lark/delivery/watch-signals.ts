@@ -8,6 +8,8 @@ import { runtimeStateKeys, readTaskReportSafely, taskReportAttentionText, botApp
 import { larkResultDeliveryIssues } from './reconciler.js';
 import { larkListenerStatusKey, type LarkListenerStatus } from '../../bots/listener-status.js';
 import { type StoredLarkConfig } from '../../bots/config.js';
+import { ownerKey, principalId, type LiveOwner } from '../../bots/projection.js';
+import { activeAdminRoles } from '../groups/bot-admins.js';
 import { larkMemoryEnabled } from '../../memory/model.js';
 import type { LarkMemoryState } from '../../memory/model.js';
 import { checkLarkMemory } from '../../doctor/checks.js';
@@ -56,10 +58,11 @@ const sessionLocation = (session: Session, bot?: StoredLarkConfig) => {
 };
 
 /**
- * 巡检私信的接收人：允许名单第一人 → 创建这个应用的人。只认能管这个机器人的依据；群授权登记的成员（被拒也会登记）不算，
+ * 巡检私信的接收人：允许名单第一人 → 创建这个应用的人 → 机器人管理员。群授权登记的成员（被拒也会登记）不算，
  * 否则摘要里其他群的链接和会话编号会发给无关的人。发送前用同一个函数复核，接收人变了就不发旧批次。
  */
-export async function resolveWatchReceiver(config: ConfigRepository, bot: StoredLarkConfig): Promise<WatchReceiver | undefined> {
+export async function resolveWatchReceiver(repos: RepositoryBundle, bot: StoredLarkConfig, now = new Date()): Promise<WatchReceiver | undefined> {
+  const { config } = repos;
   const listed = bot.allowedUsers.find(user => /^(ou_|on_)/.test(user.openId))?.openId;
   if (listed) return { id: listed, type: listed.startsWith('on_') ? 'union_id' : 'open_id' };
   for (const row of await config.list?.('lark.app_creation.') ?? []) {
@@ -67,6 +70,15 @@ export async function resolveWatchReceiver(config: ConfigRepository, bot: Stored
     if (job?.appId !== bot.appId || !job.id || row.key !== `lark.app_creation.${job.id}`) continue;
     const userId = decode<{ userId?: string }>(await config.get(`lark.app_creation_owner.${job.id}`))?.userId;
     if (userId) return { id: userId, type: 'user_id' };
+  }
+  const owner = decode<LiveOwner>(await config.get(ownerKey(bot.appId)));
+  if (!owner?.channelBotId) return undefined;
+  const channel = await repos.channelBots.get(owner.channelBotId);
+  if (channel?.externalAppId !== bot.appId || channel.state === 'disabled') return undefined;
+  for (const role of await activeAdminRoles(repos, owner.channelBotId, now)) {
+    const person = decode<{ appId?: string; openId?: string }>(await config.get('lark.principal.' + role.principalId));
+    if (person?.appId === bot.appId && typeof person.openId === 'string' && /^ou_\S+$/.test(person.openId)
+      && principalId(bot.appId, person.openId) === role.principalId) return { id: person.openId, type: 'open_id', countsOnly: true };
   }
   return undefined;
 }
@@ -81,8 +93,8 @@ export async function collectWatchScopes(repos: RepositoryBundle, bots: StoredLa
   const at = now.toISOString();
   const selected = options.appId ? bots.filter(bot => bot.appId === options.appId) : bots;
   const scopes: WatchScope[] = await Promise.all(selected.map(async bot => {
-    const receiver = await resolveWatchReceiver(repos.config, bot);
-    return { appId: bot.appId, signals: [], ...(receiver ? { ownerId: receiver.id, ownerIdType: receiver.type } : {}),
+    const receiver = await resolveWatchReceiver(repos, bot, now);
+    return { appId: bot.appId, signals: [], ...(receiver ? { ownerId: receiver.id, ownerIdType: receiver.type, countsOnly: receiver.countsOnly } : {}),
       notify: !options.listeningDisabled && bot.listening };
   }));
   // Unscoped instances also check Web/CLI sessions when bots share the database.
@@ -247,11 +259,21 @@ export async function collectWatchScopes(repos: RepositoryBundle, bots: StoredLa
       const parsed = sessionScheduleOccurrenceSchema.safeParse(occurrence);
       if (parsed.success) {
         const occurrence = parsed.data;
-        if (!['pending', 'blocked', 'accepted'].includes(occurrence.runStatus) || occurrence.taskStartedAt) continue;
-        if (occurrence.taskId) {
-          const currentTask = await repos.tasks.get?.(occurrence.taskId);
-          if (currentTask && currentTask.status !== 'queued') continue;
+        if (!['pending', 'blocked', 'accepted'].includes(occurrence.runStatus)) continue;
+        const taskId = occurrence.taskId ?? (occurrence.schemaVersion === 2 ? occurrence.admission?.taskId : undefined);
+        const currentTask = taskId ? await repos.tasks.get?.(taskId) : undefined;
+        // 重试已排队时，触发记录可能还写着 blocked。只在任务仍等人核对或已找不到时，从下一次计划时间算逾期。
+        if (occurrence.runStatus === 'blocked') {
+          const needsReview = !currentTask || currentTask.status === 'legacy_unresolved'
+            || currentTask.status === 'reconcile_required' && !unknownSettled(currentTask.id);
+          if (!needsReview) continue;
+          if (due && now.getTime() - Date.parse(due) > WATCH_SCHEDULE_OVERDUE_MS) {
+            add(scope, { kind: 'schedule_overdue', objectId: schedule.id, title: '定时计划被上一次触发占住',
+              since: time(due, at), location: locationOf(session) });
+            continue;
+          }
         }
+        if (occurrence.taskStartedAt || currentTask && currentTask.status !== 'queued') continue;
       }
       due = schedule.pendingOccurrence.scheduledForUtc;
     }

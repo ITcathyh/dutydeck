@@ -30,8 +30,8 @@ export function composeMaintenance({ repos, env, log, channel, lifecycle }: Comp
         const currentBot = async () => {
           const bots = await readLarkConfigs(repos.config, { readOnly: true });
           const bot = bots.find(bot => bot.appId === input.appId);
-          const receiver = bot ? await resolveWatchReceiver(repos.config, bot) : undefined;
-          if (!bot?.listening || receiver?.id !== input.ownerId || receiver.type !== receiveIdType) throw new Error('巡检机器人或接收人已变更');
+          const receiver = bot ? await resolveWatchReceiver(repos, bot) : undefined;
+          if (!bot?.listening || receiver?.id !== input.ownerId || receiver.type !== receiveIdType || receiver.countsOnly !== input.countsOnly) throw new Error('巡检机器人或接收人已变更');
           return bot;
         };
         const bot = await currentBot();

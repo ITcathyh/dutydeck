@@ -90,9 +90,12 @@ function resolveResultAttempt(execution: AttemptResultRepositories['execution'],
   return attempt;
 }
 
-function readResult(repositories: AttemptResultRepositories, sessionId: string, taskId: string, attemptId: string, retryInput?: RetryEvidence, projection = taskState(repositories.execution, taskId)): AttemptResultRead {
+function readResult(repositories: AttemptResultRepositories, sessionId: string, taskId: string, attemptId: string, retryInput?: RetryEvidence): AttemptResultRead {
   const execution = repositories.execution;
-  const attempt = resolveResultAttempt(execution, projection, sessionId, taskId, attemptId, retryInput);
+  return readResolvedResult(execution, taskId, resolveResultAttempt(execution, taskState(execution, taskId), sessionId, taskId, attemptId, retryInput));
+}
+
+function readResolvedResult(execution: AttemptResultRepositories['execution'], taskId: string, attempt: TaskAttempt | undefined): AttemptResultRead {
   if (!attempt) return { status: 'blocked', reason: 'admission_conflict' };
 
   if (attempt.state === 'preparing' || attempt.state === 'active' || attempt.state === 'suspended') return { status: 'pending' };
@@ -131,7 +134,7 @@ type AdmittedTaskObservation =
   | { status: 'contradiction'; reason: 'missing_first_attempt'; taskStatus: TaskStatus }
   | { status: 'in_progress'; firstAttemptId: string }
   | { status: 'result'; firstAttemptId: string; result: AttemptResultV1 }
-  | { status: 'result_blocked'; firstAttemptId: string; reason: BlockedAttemptResult['reason'] }
+  | { status: 'result_blocked'; firstAttemptId: string; reason: BlockedAttemptResult['reason']; resolvedUnknown?: true }
   | { status: 'result_error'; firstAttemptId: string; error: unknown };
 
 /** Observe the frozen admission and its verified result in the same ledger snapshot. */
@@ -168,7 +171,12 @@ export function observeAdmittedTask(execution: TaskResultRepositories['execution
     if (firstAttemptId && firstAttemptId !== first.attemptId) return { status: 'contradiction', reason: 'first_attempt_changed' };
     const pinned = first.attemptId;
     try {
-      const read = readResult({ execution }, sessionId, taskId, pinned, execution, state);
+      const attempt = resolveResultAttempt(execution, state, sessionId, taskId, pinned, execution);
+      // 只认从原始执行核对到的最后一次尝试。已结案仍没有可交付的结果，但不再等人处理。
+      if (attempt?.state === 'settled' && attempt.outcome === 'unknown' && attempt.settlementId && attempt.attemptId === state.task.currentAttemptId) {
+        return { status: 'result_blocked', firstAttemptId: pinned, reason: 'reconcile_required', resolvedUnknown: true };
+      }
+      const read = readResolvedResult(execution, taskId, attempt);
       if (read.status === 'pending') return { status: 'in_progress', firstAttemptId: pinned };
       if (read.status === 'blocked') return { status: 'result_blocked', firstAttemptId: pinned, reason: read.reason };
       return { status: 'result', firstAttemptId: pinned, result: read.result };

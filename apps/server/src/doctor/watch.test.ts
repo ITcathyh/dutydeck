@@ -51,9 +51,11 @@ describe('watch findings and notifications', () => {
   it('aggregates blocked queues, unknown results and schedules into one message with counts and links', async () => {
     const h = fixture();
     h.scope.signals = ['queue_blocked','result_unknown','schedule_overdue'].flatMap(kind => ['one','two'].map(id => ({ ...signal(id,kind), title: kind })));
+    h.scope.signals.push({ ...signal('blocked', 'schedule_overdue'), title: '定时计划被上一次触发占住' });
     await h.watch.run(); expect(h.send).toHaveBeenCalledTimes(1);
     const text = h.send.mock.calls[0]?.[0].text;
-    expect(text.split('\n')).toHaveLength(4);
+    expect(text.split('\n')).toHaveLength(5);
+    expect(text).toContain('定时计划被上一次触发占住 1 项');
     for (const kind of ['queue_blocked','result_unknown','schedule_overdue']) expect(text).toContain(kind + ' 2 项');
     expect(text).toContain('https://example.test/session/1');
   });
@@ -69,6 +71,7 @@ describe('watch findings and notifications', () => {
     expect(h.warn).toHaveBeenCalledTimes(1);
     expect(h.warn.mock.calls[0]?.[0]).toMatchObject({ appId: 'cli_test', code: 'WATCH_RECEIVER_MISSING' });
     expect(checkWatchFindings(Object.fromEntries(h.rows)).detail).toContain('巡检无人接收');
+    expect(checkWatchFindings(Object.fromEntries(h.rows)).detail).toContain('添加机器人管理员');
     h.setNow('2026-11-02T01:59:00.000Z'); await h.watch.run(); expect(h.warn).toHaveBeenCalledTimes(1);
     h.setNow('2026-11-02T02:00:00.000Z'); await h.watch.run(); expect(h.warn).toHaveBeenCalledTimes(2);
     h.scope.ownerId = '6796811306012770306'; h.scope.ownerIdType = 'user_id'; await h.watch.run();

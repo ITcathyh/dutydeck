@@ -20,7 +20,7 @@ export function AutomationHistory({ sessionId, scheduleId, timezone }: { session
       {history.data.occurrences.map(item => <div key={item.id} className="border-t border-default py-2 text-caption">
         <a className="text-link underline" href={automationRunPath(sessionId, scheduleId, item.id)}>查看本次运行 · {automationTime(item.scheduledForUtc, timezone)}</a>
         <p>{occurrenceRunLabel(item)} · {item.delivery.status === 'delivered' ? '已确认投递' : '投递状态见详情'}</p>
-        {item.error && <p className="text-danger">{item.error}</p>}
+        {item.error && item.error !== occurrenceRunLabel(item) && <p className="text-danger">{item.error}</p>}
       </div>)}
       {history.data.total > 20 && <div className="flex flex-wrap items-center gap-2">
         <Button disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 20))}>较新记录</Button>

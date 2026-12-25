@@ -199,8 +199,11 @@ describe('readAttemptResult against the real execution ledger', () => {
     capacityRetry(repos, x, path, first);
     const second = x.claimNext(fence)!.attempt!;
     x.settleAttempt(af(second), 'unknown-auto', { kind: 'manual', outcome: 'unknown', decision: { decisionId: 'unknown-auto', actor: ownerActor, action: 'confirm_result', evidenceRefs: ['operator'], resourceChecks: [] } });
+    const observe = () => observeAdmittedTask(repos.execution, fence.sessionId, first.taskId, first.attemptId, { kind: 'request', request: request() });
+    expect(observe()).toEqual({ status: 'result_blocked', firstAttemptId: first.attemptId, reason: 'reconcile_required', resolvedUnknown: true });
     x.retryAttempt(af(current(repos, first.taskId)), { decisionId: 'human-retry', actor: ownerActor, action: 'retry', allowDuplicateEffects: true, resourceChecks: [], evidenceRefs: ['operator'] }, []);
     const third = x.claimNext(fence)!.attempt!;
+    expect(observe()).toEqual({ status: 'in_progress', firstAttemptId: first.attemptId });
     textEvents(x, third, ['unrelated replacement']);
     settleDriver(repos, x, third.taskId, utf8Digest('unrelated replacement'));
     expect(readWorkAttemptResult({ execution: repos.execution }, 'session', first.taskId, first.attemptId)).toMatchObject({ status: 'settled', result: { attemptId: third.attemptId, output: { text: 'unrelated replacement' } } });

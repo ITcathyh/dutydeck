@@ -53,8 +53,8 @@ const notificationSchema = z.object({
 }).strict();
 export type WatchFinding = z.infer<typeof watchFindingSchema>;
 export type WatchSignal = Pick<WatchFinding, 'kind' | 'objectId' | 'title' | 'since' | 'location'>;
-export type WatchReceiver = { id: string; type: (typeof receiverTypes)[number] };
-export type WatchScope = { appId: string; signals: WatchSignal[]; ownerId?: string; ownerIdType?: WatchReceiver['type']; notify: boolean };
+export type WatchReceiver = { id: string; type: (typeof receiverTypes)[number]; countsOnly?: boolean };
+export type WatchScope = { appId: string; signals: WatchSignal[]; ownerId?: string; ownerIdType?: WatchReceiver['type']; countsOnly?: boolean; notify: boolean };
 /** 没记类型的旧记录按前缀推断，与改动前的发送方式一致。 */
 export const watchReceiverType = (id: string, type?: WatchReceiver['type']) => type ?? (id.startsWith('on_') ? 'union_id' : 'open_id');
 export const watchFingerprint = (kind: string, objectId: string) =>
@@ -68,15 +68,17 @@ export function readWatchFindings(rows: Array<{ key: string; value: string }>): 
   });
 }
 
-export function watchSummary(findings: WatchFinding[]): string {
+export function watchSummary(findings: WatchFinding[], countsOnly = false): string {
   const lines: string[] = [];
   const grouped = new Map<string, WatchFinding[]>();
   for (const finding of findings) {
-    if (['queue_blocked', 'result_unknown', 'schedule_overdue', 'schedule_error', 'schedule_never_enabled', 'session_stop_blocked', 'terminal_missing',
+    if (countsOnly || ['queue_blocked', 'result_unknown', 'schedule_overdue', 'schedule_error', 'schedule_never_enabled', 'session_stop_blocked', 'terminal_missing',
       'task_report_waiting', 'task_report_blocked', 'inbox_backlog'].includes(finding.kind)) {
-      const group = grouped.get(finding.kind) ?? []; group.push(finding); grouped.set(finding.kind, group);
+      const key = countsOnly || finding.kind === 'schedule_overdue' ? finding.title : finding.kind;
+      const group = grouped.get(key) ?? []; group.push(finding); grouped.set(key, group);
     } else lines.push(`${finding.title}；自 ${finding.since}；${finding.location}`);
   }
+  if (countsOnly) return [...grouped].map(([title, group]) => `${title} ${group.length} 项`).join('\n') + '\n请用 dutydeck doctor 查看问题位置。';
   for (const group of grouped.values()) lines.push(`${group[0]!.title} ${group.length} 项；自 ${group.map(f => f.since).sort()[0]}；${[...new Set(group.map(f => f.location))].join('、')}`);
   return `巡检发现 ${findings.length} 个新问题。\n${lines.join('\n')}`;
 }
@@ -87,7 +89,7 @@ export class DutydeckWatch {
   constructor(private readonly options: {
     store: ConfigRepository;
     collect(): Promise<WatchScope[]>;
-    send(input: { appId: string; ownerId: string; ownerIdType?: WatchReceiver['type']; text: string; idempotencyKey: string }): Promise<unknown>;
+    send(input: { appId: string; ownerId: string; ownerIdType?: WatchReceiver['type']; countsOnly?: boolean; text: string; idempotencyKey: string }): Promise<unknown>;
     warn(details: unknown, message: string): void;
     now?: () => Date;
   }) {}
@@ -187,11 +189,13 @@ export class DutydeckWatch {
           return;
         }
         if (live.length) {
+          // 同一个人从允许名单移除后，补发旧批次也不能把位置发给管理员。
+          const text = scope.countsOnly && notification === oldNotification ? watchSummary(live, true) : notification.text;
           hadEarlierAttempt = Boolean(notification.attemptedAt);
           notification = { ...notification, attemptedAt: notification.attemptedAt ?? at };
           await this.options.store.set(notificationKey, JSON.stringify(notification));
           await this.options.send({ appId: scope.appId, ownerId: notification.ownerId, ...(notification.ownerIdType ? { ownerIdType: notification.ownerIdType } : {}),
-            text: notification.text, idempotencyKey: notification.idempotencyKey });
+            countsOnly: scope.countsOnly, text, idempotencyKey: notification.idempotencyKey });
           await clearRejected();
           for (const finding of live) {
             const notified = { ...finding, notifiedAt: at };
@@ -237,7 +241,7 @@ export class DutydeckWatch {
         const idempotencyKey = 'watch_' + createHash('sha256')
           .update(JSON.stringify([scope.appId, scope.ownerId, unsent.map(f => [f.fingerprint, f.episode, f.firstSeenAt]).sort()])).digest('hex').slice(0, 40);
         const notification = notificationSchema.parse({ schemaVersion: 1, idempotencyKey,
-          ownerId: scope.ownerId, ...(scope.ownerIdType ? { ownerIdType: scope.ownerIdType } : {}), text: watchSummary(unsent), status: 'pending',
+          ownerId: scope.ownerId, ...(scope.ownerIdType ? { ownerIdType: scope.ownerIdType } : {}), text: watchSummary(unsent, scope.countsOnly), status: 'pending',
           members: unsent.map(f => ({ fingerprint: f.fingerprint, episode: f.episode })) });
         await this.options.store.set(notificationKey, JSON.stringify(notification));
         await deliver(notification);
@@ -282,7 +286,7 @@ export function startDutydeckWatch(watch: { run(): Promise<boolean | void> }, wa
 
 export function watchDeliveryWarning(appId: string, unreachable?: string | null, rejected?: string | null): string | undefined {
   if (readUnreachable(unreachable)) {
-    return `巡检无人接收：${appId} 没有可私信的接收人。请核对应用创建记录或当前应用的允许名单。${watchAllowlistRemedy}`;
+    return `巡检无人接收：${appId} 没有可私信的接收人。请核对应用创建记录或当前应用的允许名单，也可以添加机器人管理员。${watchAllowlistRemedy}`;
   }
   const value = readRejected(rejected);
   if (!value) return undefined;

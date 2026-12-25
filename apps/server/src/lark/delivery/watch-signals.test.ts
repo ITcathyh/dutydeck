@@ -111,7 +111,21 @@ describe('watch existing health signals', () => {
     expect((await h.collect())[0]?.signals[0]?.kind).toBe('schedule_overdue');
     h.tasks[0]={...h.tasks[0]!,status:'running'};
     expect((await h.collect())[0]?.signals).toEqual([]);
+    h.values.set('session_automation/occurrence/occ', JSON.stringify({ ...occurrence, schemaVersion: 2, taskId: undefined,
+      runStatus: 'blocked', taskStartedAt: ago(60_000), admission: { version: 1, kind: 'legacy_partial', taskIdVersion: 'legacy', taskId: occurrence.taskId } }));
+    expect((await h.collect())[0]?.signals).toEqual([]);
+    h.tasks.pop();
+    const held = [expect.objectContaining({ kind: 'schedule_overdue', title: '定时计划被上一次触发占住' })];
+    expect((await h.collect())[0]?.signals).toEqual(held);
+    h.tasks.push(task(occurrence.taskId, 'legacy_unresolved', 60_000));
+    expect((await h.collect())[0]?.signals).toEqual(held);
+    h.tasks[0]={...h.tasks[0]!,status:'reconcile_required'};
+    expect((await h.collect())[0]?.signals).toEqual(held);
+    h.attempts.set(occurrence.taskId, 'settled');
+    expect((await h.collect())[0]?.signals).toEqual([]);
+    h.attempts.set(occurrence.taskId, 'suspended');
     h.tasks[0]={...h.tasks[0]!,status:'queued'};
+    expect((await h.collect())[0]?.signals).toEqual([]);
     h.values.set('session_automation/occurrence/occ',JSON.stringify({...occurrence,taskStartedAt:ago(60_000)}));
     expect((await h.collect())[0]?.signals).toEqual([]);
   });
@@ -394,22 +408,22 @@ describe('watch accuracy, receivers and runtime signals', () => {
     expect((await h.collect())[0]?.signals.map(signal => signal.objectId)).toEqual(['human']);
   });
 
-  it('falls back from the allowlist only to the app creator, never to a registered group member', async () => {
+  it('falls back from the allowlist to the app creator, never to a registered group member', async () => {
     const h = fixture();
     const open = { ...bot, allowedUsers: [] };
-    expect(await resolveWatchReceiver(h.repos.config, open)).toBeUndefined();
+    expect(await resolveWatchReceiver(h.repos, open)).toBeUndefined();
     // 群授权会先登记发请求的人再判定（被拒也登记），登记不代表能管这个机器人。
     h.values.set('lark.principal.p_member', JSON.stringify({ appId: bot.appId, openId: 'ou_denied_member', name: 'ou_denied_member' }));
-    expect(await resolveWatchReceiver(h.repos.config, open)).toBeUndefined();
+    expect(await resolveWatchReceiver(h.repos, open)).toBeUndefined();
     expect((await h.collect([open]))[0]?.ownerId).toBeUndefined();
     h.values.set('lark.app_creation.job_other', JSON.stringify({ id: 'job_other', appId: 'cli_other', status: 'completed' }));
     h.values.set('lark.app_creation_owner.job_other', JSON.stringify({ userId: 'u_other', tenantId: '1' }));
     h.values.set('lark.app_creation.mismatched_key', JSON.stringify({ id: 'job_other', appId: bot.appId, status: 'completed' }));
-    expect(await resolveWatchReceiver(h.repos.config, open)).toBeUndefined();
+    expect(await resolveWatchReceiver(h.repos, open)).toBeUndefined();
     h.values.set('lark.app_creation.job', JSON.stringify({ id: 'job', appId: bot.appId, status: 'completed' }));
-    h.values.set('lark.app_creation_owner.job', JSON.stringify({ userId: '6796811306012770306', tenantId: '1' }));
-    expect(await resolveWatchReceiver(h.repos.config, open)).toEqual({ id: '6796811306012770306', type: 'user_id' });
-    expect((await h.collect([open]))[0]).toMatchObject({ ownerId: '6796811306012770306', ownerIdType: 'user_id' });
+    h.values.set('lark.app_creation_owner.job', JSON.stringify({ userId: 'creator_user_id', tenantId: '1' }));
+    expect(await resolveWatchReceiver(h.repos, open)).toEqual({ id: 'creator_user_id', type: 'user_id' });
+    expect((await h.collect([open]))[0]).toMatchObject({ ownerId: 'creator_user_id', ownerIdType: 'user_id' });
     expect((await h.collect())[0]).toMatchObject({ ownerId: 'ou_owner', ownerIdType: 'open_id' });
     expect(h.mutations).not.toHaveBeenCalled();
   });

@@ -92,6 +92,14 @@ describe('one automation run', () => {
     expect(replay).not.toHaveBeenCalled();
   });
 
+  it('按结果未知结案的运行保留原结论，不再要求核对', async () => {
+    mount({ ...detail, occurrence: { ...detail.occurrence, result: undefined, runStatus: 'interrupted', error: '结果未知（已结案）',
+      delivery: { status: 'not_requested', attempts: 0, updatedAt: time } } });
+    expect(await screen.findByText(/结果未知（已结案） · 条件：已满足/)).toBeTruthy();
+    expect(screen.queryByText(/等待核对|重新执行|已完成 · 条件/)).toBeNull();
+    expect(api.tasks).not.toHaveBeenCalled();
+  });
+
   it('shows audited manual successors without rewriting the original unknown execution', async () => {
     mount({ ...detail, occurrence: { ...detail.occurrence, result: { ...detail.occurrence.result!, attemptId: 'successor' } }, attempts: [
       { taskId: 't', attemptId: 'attempt-original', number: 1, state: 'settled', outcome: 'unknown', createdAt: time, updatedAt: time, decision: { decisionId: 'decision-1', actor: { kind: 'installation_owner', id: 'installation_owner' }, action: 'retry', evidenceRefs: ['inspected-original-output'] } },

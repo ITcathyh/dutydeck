@@ -61,6 +61,7 @@ interface BoundRuntime extends SessionAutomationRuntime {
   settleTask(taskId: string, outcome?: 'completed' | 'failed' | 'interrupted', text?: string): void;
   /** 首次领取前经账本取消一个仍 queued（无 Attempt）的任务。 */
   cancelQueuedTask(taskId: string): void;
+  markUnknown(taskId: string): () => void;
   /** number=1 以 unknown 结算后 retry，number=2 成功；用于验证来源仍固定 number=1。 */
   settleAttempt1UnknownThenAttempt2Completes(taskId: string, text?: string, retry?: boolean): void;
 }
@@ -127,7 +128,16 @@ function ledgerRuntime(repos: Repos, harnessSession: HarnessSession, options: { 
         { decisionId: `cancel:${taskId}`, actor: { kind: 'channel', id: 'ou_owner', appId: 'cli_app' }, action: 'cancel', evidenceRefs: ['test'], resourceChecks: [] }
       );
     },
-    /** 把 number=1 Attempt 以 driver_result unknown 结算（reconcile_required），再经 retry 让 number=2 成功。 */
+    markUnknown(taskId) {
+      const x = bound(repos);
+      const scope = { sessionId: harnessSession.id, runId: harnessSession.runId };
+      const attempt = x.claimNext(scope)!.attempt!;
+      const fence = () => ({ ...scope, taskId, attemptId: attempt.attemptId, expectedRevision: repos.execution.getTaskExecutionState(taskId)!.currentAttempt!.revision });
+      x.markSubmissionPending(fence(), { submissionId: `sub:${taskId}`, inputDigest: repos.execution.getAcceptedTask(taskId)!.input!.digest, resourceRefs: [], authorizationRefs: [] });
+      x.markReconcileRequired(fence(), { reasonId: 'unknown', code: 'DRIVER_RESULT_UNKNOWN', evidenceRefs: [] });
+      return () => x.confirmAttemptRecovery(fence(), 'recovery:confirm', { kind: 'manual', outcome: 'unknown',
+        decision: { decisionId: 'confirm', actor: { kind: 'installation_owner', id: 'installation_owner' }, action: 'confirm_result', evidenceRefs: ['operator'], resourceChecks: [] } });
+    },
     settleAttempt1UnknownThenAttempt2Completes(taskId: string, text = 'second attempt result', retry = true) {
       const x = bound(repos);
       const runId = harnessSession.runId;
@@ -631,7 +641,7 @@ describe('SessionAutomationService schedules', () => {
     const [task] = await h.repositories.tasks.listBySession(h.session.id);
     expect((await h.service.listBySession(h.session.id)).occurrences[0]).toMatchObject({ runStatus: 'accepted', taskId: task!.id });
 
-    h.settleAttempt1UnknownThenAttempt2Completes(task!.id, undefined, false);
+    h.markUnknown(task!.id);
     await h.service.tick();
     expect((await h.service.listBySession(h.session.id)).occurrences[0]).toMatchObject({ runStatus: 'blocked', blockReason: 'reconcile_required', taskId: task!.id });
     await h.service.tick();
@@ -1422,7 +1432,7 @@ describe('manual schedule execution and deletion', () => {
     const h = await fixture();
     const created = await h.service.createSchedule(h.session.id, scheduleInput, 'ou_owner');
     const first = await h.service.runSchedule(h.session.id, created.id, { expectedRevision: 1, idempotencyKey: 'first' }, 'ou_owner');
-    h.settleAttempt1UnknownThenAttempt2Completes(first.taskId!, undefined, false);
+    h.markUnknown(first.taskId!);
     await h.service.tick();
     await expect(h.service.runSchedule(h.session.id, created.id, { expectedRevision: 1, idempotencyKey: 'replacement' }, 'ou_owner')).rejects.toMatchObject({ code: 'SESSION_AUTOMATION_SCHEDULE_BUSY' });
     expect(h.dispatches).toHaveLength(1);
@@ -1456,6 +1466,26 @@ describe('manual schedule execution and deletion', () => {
     expect(records.schedules).toEqual([]);
     expect(records.occurrences[0]).toMatchObject({ runStatus: 'completed', resultBoundary: 'verified' });
     expect(h.dispatches).toHaveLength(1);
+  });
+
+  it('一次性计划在首次对账前已经按结果未知结案，不再执行或投递', async () => {
+    const deliver = vi.fn(async () => {});
+    const h = await fixture({ deliver });
+    const created = await h.service.createSchedule(h.session.id, { ...scheduleInput, trigger: { kind: 'at', localDateTime: '2026-09-12T08:01' } }, 'ou_owner');
+    await h.service.updateSchedule(h.session.id, created.id, { expectedRevision: 1, enabled: true }, 'ou_owner');
+    h.now.value = new Date('2026-09-12T00:01:01Z');
+    await h.service.tick();
+    const task = h.dispatches[0]!;
+    await h.service.authorizeTask(task, 'submit');
+    h.settleAttempt1UnknownThenAttempt2Completes(task.id, undefined, false);
+    await h.service.tick();
+    await h.service.tick();
+    expect(await h.service.getScheduleHistory(h.session.id, created.id)).toMatchObject([
+      { runStatus: 'interrupted', error: '结果未知（已结案）', taskId: task.id, delivery: { status: 'not_requested', attempts: 0 } }
+    ]);
+    expect((await h.service.getScheduleDefinition(h.session.id, created.id)).enabled).toBe(false);
+    expect(h.dispatches).toHaveLength(1);
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it('requires authorization for new actions and refuses dispatch after shutdown', async () => {
@@ -1952,7 +1982,7 @@ it.each([
   expect((await h.service.getScheduleHistory(h.session.id, created.id))[0]!.runStatus).toBe(test.within ? 'accepted' : 'skipped');
   if (test.within) {
     const occurrence = (await h.service.getScheduleHistory(h.session.id, created.id))[0]!;
-    h.settleAttempt1UnknownThenAttempt2Completes(occurrence.taskId!, undefined, false);
+    h.markUnknown(occurrence.taskId!);
     await h.service.tick();
     h.now.value = new Date('2026-09-16T00:00:00.000Z');
     await h.service.tick();
@@ -2436,6 +2466,39 @@ describe('overdue schedule reminders', () => {
     return h.service.updateSchedule(h.session.id, created.id, { expectedRevision: 1, enabled: true }, 'ou_owner');
   }
 
+  it('结果未知结案后重启，旧版能读原记录，错过的时点按设置跳过', async () => {
+    const h = await fixture();
+    const input = { ...scheduleInput, misfirePolicy: 'skip' };
+    const plan = await enable(h, input);
+    at(h, '00:01:01');
+    await h.service.tick();
+    const [task] = h.dispatches;
+    await h.service.authorizeTask(task!, 'submit');
+    const close = h.markUnknown(task!.id);
+    await h.service.tick();
+    const [before] = await h.service.getScheduleHistory(h.session.id, plan.id);
+    expect(before).toMatchObject({ runStatus: 'blocked', blockReason: 'reconcile_required', taskId: task!.id });
+    await h.service.close();
+    close();
+    claims.get(h.repositories)!.release();
+    claims.delete(h.repositories);
+    h.repositories.close();
+    const next = await fixture({ database: h.database, clock: new Date('2026-09-14T00:01:30Z') });
+    await next.service.tick();
+    const raw = JSON.parse((await next.repositories.config.get(`session_automation/occurrence/${before!.id}`))!);
+    expect(sessionScheduleOccurrenceSchema.parse(raw)).toMatchObject({ runStatus: 'interrupted', error: '结果未知（已结案）',
+      taskId: task!.id, runtimeAttemptId: before!.runtimeAttemptId, delivery: { status: 'not_requested' } });
+    expect(raw.result).toBeUndefined();
+    expect(raw.blockReason).toBeUndefined();
+    expect((await next.service.getScheduleHistory(h.session.id, plan.id)).map(item => item.runStatus)).toEqual(['skipped', 'interrupted']);
+    expect(next.dispatches).toHaveLength(0);
+    next.now.value = new Date('2026-09-14T00:02:01Z');
+    await next.service.tick();
+    expect(next.dispatches).toHaveLength(1);
+    expect(next.dispatches[0]!.id).not.toBe(task!.id);
+    expect((await next.service.listSchedules({}, async () => true)).items[0]).toMatchObject({ health: 'queued', blocker: { taskId: next.dispatches[0]!.id } });
+  });
+
   it('reminds once, with the reason, when a run is still queued after one period, and not again after a restart', async () => {
     const onScheduleOverdue = vi.fn(async () => {});
     const h = await fixture({ onScheduleOverdue });
@@ -2473,7 +2536,7 @@ describe('overdue schedule reminders', () => {
     at(h, '00:30:01');
     await h.service.tick();
     const [task] = await h.repositories.tasks.listBySession(h.session.id);
-    h.settleAttempt1UnknownThenAttempt2Completes(task!.id, 'unused', false);
+    h.markUnknown(task!.id);
     at(h, '01:00:02');
     await h.service.tick();
     expect(onScheduleOverdue).toHaveBeenCalledTimes(1);
@@ -2498,7 +2561,7 @@ describe('overdue schedule reminders', () => {
     await enable(h, { ...scheduleInput, name: 'Weekly', trigger: { kind: 'interval' as const, everySeconds: 604_800, anchorAt: '2026-09-05T00:10:00.000Z' } });
     at(h, '00:10:01');
     await h.service.tick();
-    h.settleAttempt1UnknownThenAttempt2Completes((await h.repositories.tasks.listBySession(h.session.id))[0]!.id, 'unused', false);
+    h.markUnknown((await h.repositories.tasks.listBySession(h.session.id))[0]!.id);
     at(h, '00:12:00');
     await h.service.tick();
     at(h, '00:21:00');
@@ -2512,15 +2575,20 @@ describe('overdue schedule reminders', () => {
 
     const onceNotice = vi.fn(async () => {});
     const once = await fixture({ onScheduleOverdue: onceNotice });
-    await enable(once, { ...scheduleInput, name: 'Once', trigger: { kind: 'at' as any, localDateTime: '2026-09-12T08:01' } as any });
+    const plan = await enable(once, { ...scheduleInput, name: 'Once', trigger: { kind: 'at' as any, localDateTime: '2026-09-12T08:01' } as any });
     at(once, '00:01:01');
     await once.service.tick();
-    once.settleAttempt1UnknownThenAttempt2Completes((await once.repositories.tasks.listBySession(once.session.id))[0]!.id, 'unused', false);
+    const close = once.markUnknown(once.dispatches[0]!.id);
     at(once, '00:02:00');
     await once.service.tick();
     at(once, '00:12:01');
     await once.service.tick();
     expect(onceNotice).toHaveBeenCalledTimes(1);
+    close();
+    await once.service.tick();
+    expect((await once.service.getScheduleDefinition(once.session.id, plan.id)).enabled).toBe(false);
+    expect((await once.service.getScheduleHistory(once.session.id, plan.id))[0]).toMatchObject({ runStatus: 'interrupted', error: '结果未知（已结案）' });
+    expect(once.dispatches).toHaveLength(1);
   });
 
   it('never reminds sooner than ten minutes for short periods, and skips one-off and disabled schedules', async () => {

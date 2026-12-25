@@ -88,6 +88,9 @@ export const CLAIM_TTL_MS = 30_000;
 
 /** 未决/阻塞来源持续挡下一次触发；其余 runStatus 为终态。 */
 export const openRunStatuses = new Set(['pending', 'accepted', 'blocked']);
+export const closedUnknownResult = '结果未知（已结案）';
+const closedUnknown = (item: SessionScheduleOccurrence) => item.runStatus === 'interrupted' && item.error === closedUnknownResult;
+const failedRun = (item: SessionScheduleOccurrence) => ['failed', 'interrupted', 'error'].includes(item.runStatus) && !closedUnknown(item);
 /** CI 定义本身没有代际字段；binding 中的 generation 仅用于严格记录结构，取固定值。 */
 export const CI_BINDING_GENERATION = 1;
 
@@ -587,7 +590,7 @@ export class AutomationStore {
       if (status && activeWorkItemStatuses.has(status)) return 'running';
       if (status === 'failed') return 'failed';
     }
-    return latest && ['failed', 'interrupted', 'error'].includes(latest.runStatus) ? 'failed' : 'waiting';
+    return latest && failedRun(latest) ? 'failed' : 'waiting';
   }
 
   private async assertMatterScheduleAvailable(sessionId: string, input: CreateSessionScheduleInput, actorId?: string) {
@@ -802,10 +805,11 @@ export class AutomationStore {
     const [latest] = (await this.listRecords(OCCURRENCE_PREFIX, value => migrateOccurrence(sessionScheduleOccurrenceSchema.parse(value)), undefined, { field: 'scheduleId', values: scheduleIds }))
       .map(item => item.value)
       // 计划会话认上一次在哪跑的都行（含改成新会话之前在来源会话里跑的）；原话题会话只认在别的会话里跑的，自己跑过的已在上下文里。
-      .filter(item => scheduleIds.includes(item.scheduleId) && item.result && ['completed', 'failed'].includes(item.runStatus)
+      .filter(item => scheduleIds.includes(item.scheduleId) && (closedUnknown(item) || item.result && ['completed', 'failed'].includes(item.runStatus))
         && (session.source === 'schedule' ? (item.executionSessionId ?? item.sessionId) !== session.id : Boolean(item.executionSessionId) && item.executionSessionId !== session.id))
       .sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.updatedAt.localeCompare(a.updatedAt));
-    if (!latest) return undefined;
+    // 上一次按结果未知结案时，不能把更早的输出当成上一次的结果。
+    if (!latest?.result) return undefined;
     const settled = (await this.automation.options.repositories.tasks.listBySession(session.id)).filter(task => isTerminalTaskStatus(task.status));
     if (session.source === 'schedule' ? settled.length : settled.some(task => task.createdAt > latest.updatedAt)) return undefined;
     const schedule = await this.getRecord(scheduleKey(latest.scheduleId), readStoredSessionSchedule);
@@ -876,11 +880,13 @@ export class AutomationStore {
         : projection?.task.status === 'running' ? 'running'
         : open ? 'queued'
         : latest?.delivery.status === 'pending' || latest?.delivery.status === 'error' && latest.delivery.attempts < NOTICE_MAX_ATTEMPTS ? 'delivery'
-        : latest && (['failed', 'interrupted', 'error'].includes(latest.runStatus) || latest.delivery.status === 'error') ? 'error' : 'ready';
+        : latest && (failedRun(latest) || latest.delivery.status === 'error') ? 'error' : 'ready';
       let blocker: AutomationScheduleSummary['blocker'];
       if (open) {
         if (!sessionTasks.has(executionSessionId)) sessionTasks.set(executionSessionId, await this.automation.options.repositories.tasks.listBySession(executionSessionId));
-        const blockingTask = sessionTasks.get(executionSessionId)!.find(item => ['running', 'reconcile_required', 'legacy_unresolved'].includes(item.status));
+        const blockingTask = sessionTasks.get(executionSessionId)!.find(item =>
+          item.status === 'running' || item.status === 'legacy_unresolved'
+          || item.status === 'reconcile_required' && this.execution.getTaskExecutionState(item.id)?.currentAttempt?.state !== 'settled');
         const blockedBy = projection?.blockers.find(item => item.taskId && item.taskId !== taskId || item.code.startsWith('WORKSPACE_'));
         const blockingSessionId = blockedBy?.sessionId ?? executionSessionId;
         const actualId = blockedBy?.taskId ?? blockingTask?.id ?? taskId;

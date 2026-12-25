@@ -21,6 +21,7 @@ import {
   CI_PREFIX,
   ciKey,
   ciRequestKey,
+  closedUnknownResult,
   errorMessage,
   iso,
   legacyAdmission,
@@ -41,6 +42,7 @@ interface ReconcileOutcome {
   status: 'pending' | 'cancelled' | 'settled' | 'blocked';
   result?: AttemptResultV1;
   reason?: AutomationBlockReason;
+  resolvedUnknown?: boolean;
   message?: string;
 }
 
@@ -81,7 +83,7 @@ export class AutomationRecovery {
     if (read.status === 'legacy_input_unverifiable') return { status: 'blocked', reason: 'legacy_input_unresolved', message: 'Accepted task input options cannot be verified (INPUT_OPTIONS_UNVERIFIABLE)' };
     if (read.status === 'in_progress') return { status: 'pending' };
     if (read.status === 'result_error') return { status: 'blocked', reason: 'reconcile_required', message: errorMessage(read.error) };
-    if (read.status === 'result_blocked') return { status: 'blocked', reason: read.reason, message: read.reason };
+    if (read.status === 'result_blocked') return { status: 'blocked', reason: read.reason, message: read.reason, resolvedUnknown: read.resolvedUnknown };
     return { status: 'settled', result: read.result };
   }
 
@@ -249,6 +251,15 @@ export class AutomationRecovery {
     const outcome = this.reconcileAdmission(value.executionSessionId ?? value.sessionId, value);
     if (outcome.status === 'pending') return;
     if (outcome.status === 'blocked') {
+      if (outcome.resolvedUnknown && !recoverLegacyCapacity) {
+        // 旧版也能读这个终态。结果仍然未知，打断连续失败，不发结果卡。
+        if (value.triggerSource !== 'manual') await this.automation.occurrences.recordOutcome(value);
+        await this.automation.occurrences.finishOccurrence(working, {
+          runStatus: 'interrupted', taskId: fixedAdmission.taskId, blockReason: undefined, error: closedUnknownResult,
+          delivery: this.automation.delivery.undelivered(value.delivery)
+        });
+        return;
+      }
       if (working.value.runStatus !== 'blocked') {
         await this.automation.occurrences.finishOccurrence(working, {
           runStatus: 'blocked',

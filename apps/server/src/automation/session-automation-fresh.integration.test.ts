@@ -1,12 +1,12 @@
 import { defaultDriverProviders } from '../driver-providers.js';
-import { collectWatchScopes } from '../lark/delivery/watch-signals.js';
+import { collectWatchScopes, WATCH_SCHEDULE_OVERDUE_MS } from '../lark/delivery/watch-signals.js';
 import { MattersService } from '../work/matters.js';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentConfigSchema, type Session, type TaskRequestV1 } from '@dutydeck/shared';
+import { agentConfigSchema, RuntimeError, type Session, type TaskRequestV1 } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { UsageLedger } from '../usage/ledger.js';
@@ -291,6 +291,52 @@ it('watch reads a real stopped-origin fallback and its actual running execution 
   await vi.waitFor(async () => { await f.service.tick(); expect((await f.occurrences())[0]?.runStatus).toBe('completed'); }, { timeout: 10_000, interval: 20 });
 }, 20_000);
 
+
+it('新会话重跑受阻时巡检报逾期，到期结案后只补一次，保留旧会话的后台任务', async () => {
+  const f = await fixture('web');
+  const created = await f.service.createSchedule(f.parent.id, { ...scheduleInput, mode: 'session' }, f.owner);
+  await f.service.updateSchedule(f.parent.id, created.id, { expectedRevision: 1, enabled: true }, f.owner);
+  vi.spyOn(f.runtime, 'dispatchRequest').mockRejectedValueOnce(new RuntimeError('SESSION_STOPPING', '会话正在停止', 409));
+  await f.hold();
+  f.setClock(new Date('2026-09-12T00:01:00Z'));
+  await f.service.tick();
+  await vi.waitFor(() => expect(f.entered()).toBe(true), { timeout: 10_000 });
+  const retry = (await f.occurrences()).find(item => item.id.startsWith('occ_retry_'));
+  expect(retry).toMatchObject({ runStatus: 'accepted', taskStartedAt: expect.any(String) });
+  const nextDueAt = '2026-09-12T00:02:00.000Z';
+  const overdue = async (ms: number) => (await collectWatchScopes(f.repos, [], { now: new Date(Date.parse(nextDueAt) + ms) }))
+    .flatMap(scope => scope.signals).filter(signal => signal.kind === 'schedule_overdue');
+  expect(await overdue(WATCH_SCHEDULE_OVERDUE_MS + 1)).toEqual([]);
+  await f.runtime.stop(retry.executionSessionId);
+  await f.service.tick();
+  expect((await f.occurrences()).find(item => item.id === retry.id)).toMatchObject({ runStatus: 'blocked', blockReason: 'reconcile_required' });
+  expect(await overdue(WATCH_SCHEDULE_OVERDUE_MS)).toEqual([]);
+  expect(await overdue(WATCH_SCHEDULE_OVERDUE_MS + 1)).toEqual([
+    expect.objectContaining({ objectId: created.id, title: expect.stringContaining('上一次触发'), since: nextDueAt })
+  ]);
+  f.setClock(new Date('2026-09-20T00:01:30Z'));
+  await f.service.tick();
+  expect(await f.sent()).toHaveLength(1);
+  const attempt = () => f.repos.execution.getTaskExecutionState(retry.taskId)!.currentAttempt!;
+  await f.runtime.cleanupIdleDrivers(Date.parse(attempt().createdAt) + 8 * 86400_000);
+  expect(attempt()).toMatchObject({ state: 'settled', outcome: 'unknown', settlementId: expect.stringMatching(/^recovery:unknown_task_expired:/) });
+  await f.release();
+  await f.runtime.resume(retry.executionSessionId);
+  const driver = f.runtime.getDriver(retry.executionSessionId)!;
+  driver.hasBackgroundWork = () => true;
+  expect(f.runtime.getRunningTaskCount()).toBe(1);
+  await f.service.tick();
+  const history = await f.occurrences();
+  expect(history).toHaveLength(3);
+  expect(history.find(item => item.id === retry.id)).toMatchObject({ runStatus: 'interrupted', error: '结果未知（已结案）', taskId: retry.taskId, runtimeAttemptId: attempt().attemptId });
+  expect(history[2]).toMatchObject({ scheduledForUtc: nextDueAt, misfire: { reason: 'missed_times_coalesced' }, sessionId: f.parent.id });
+  expect(history[2].executionSessionId).toBeUndefined();
+  expect((await f.repos.sessions.get(retry.executionSessionId))?.archivedAt).toBeFalsy();
+  expect(f.runtime.getDriver(retry.executionSessionId)).toBe(driver);
+  await vi.waitFor(async () => { await f.service.tick(); expect((await f.occurrences())[2].runStatus).toBe('completed'); }, { timeout: 10_000 });
+  expect(await f.sent()).toHaveLength(2);
+  expect(await f.service.getScheduleDefinition(f.parent.id, created.id, f.owner)).toMatchObject({ mode: 'session', nextDueAt: '2026-09-20T00:02:00.000Z' });
+}, 30_000);
 
 it.each(['find', 'links'] as const)('keeps runnable and stopped-origin schedules dispatching when matters.%s fails', async method => {
   for (const stopped of [false, true]) {
