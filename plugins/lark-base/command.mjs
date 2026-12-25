@@ -16,7 +16,9 @@ export const help = `用法（都要通过 credential run lark-base/base --hoste
   base field-update --field <字段> --data <JSON>   默认不开放
   base field-delete --field <字段>            默认不开放
 <表> 写成 <base token>/<table id>，不写就是配置里的待办表；只能用管理员配置过的表，信号表只能读取。
---filter 例：{"logic":"and","conditions":[["状态","intersects",["进行中"]]]}；--sort 例：[{"field":"截止日期","desc":true}]。
+--filter 例：{"logic":"and","conditions":[["状态","intersects",["进行中"]]]}；logic 也可以是 "or"。过滤在表格服务端做，按关键词找或查重不用翻全表。
+  条件写法：文本包含 ["标题","intersects","超时"]，为空 ["状态","empty"]，早于某天 ["截止日期","<","ExactDate(2026-03-24 00:00:00)"]。
+--sort 例：[{"field":"截止日期","desc":true}]。
 --data 是「字段名: 值」：文本写字符串，单选和多选写 ["选项"]，日期写 "2026-03-24 10:00"，人员写 [{"id":"ou_..."}]（本机器人看到的 open_id），清空写 null。
 结果未知时退出码是 124，先到表格里核对，不要直接重试。`;
 

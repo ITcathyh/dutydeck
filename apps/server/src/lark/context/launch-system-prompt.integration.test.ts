@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { PtyCliDriver } from '@dutydeck/pty-driver';
+import type { PluginManifest } from '@dutydeck/shared';
 import { startLocalServer } from '../../service.js';
+import { PluginBindings } from '../../plugins/bindings.js';
 import { PluginStore } from '../../plugins/store.js';
 
 const tmuxIt = spawnSync('tmux', ['-V']).status === 0 ? it : it.skip;
@@ -162,6 +164,7 @@ tmuxIt('launches Claude once for each fresh chat session and still uses the conf
   writeFileSync(join(plugin, '.dutydeck-plugin/plugin.json'), JSON.stringify({ name: 'prompt-fixture', providers: 'index.mjs' }));
   writeFileSync(join(plugin, 'index.mjs'), "export default api => api.registerQuery({name:'read',description:'Read',version:'1',inputSchema:{type:'object',properties:{},additionalProperties:false},resource:()=>'*',execute:async()=>null});");
   await new PluginStore(root).install(plugin, { yes: true });
+  new PluginBindings(root, () => undefined).save({ plugin: 'prompt-fixture', botAppId: appId, enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0 }, { name: 'prompt-fixture' } as PluginManifest);
 
   const database = join(root, 'dutydeck.db');
   const repos = createRepositories(database, { newDatabaseAuthority: 'ledger_v1' });

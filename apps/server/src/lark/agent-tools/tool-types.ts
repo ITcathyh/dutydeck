@@ -72,7 +72,7 @@ export interface LarkAgentToolsOptions {
   /** team-memory；团队记忆尚未就绪时返回 undefined。 */
   teamMemory?: () => import('./team-memory.js').AgentTeamMemory | undefined;
   /** group team-search；群协作集成尚未就绪时返回 undefined。 */
-  teamSearch?: () => { reader: Pick<LarkTeamContextReader, 'read' | 'authorize' | 'scorer'>; available(scope: CollaborationScope): Promise<boolean> } | undefined;
+  teamSearch?: () => { reader: Pick<LarkTeamContextReader, 'read' | 'authorize' | 'scorer'>; available(scope: CollaborationScope, readOnly?: boolean): Promise<boolean> } | undefined;
   /** 本群有没有已开始的待办巡检，可以接收话题收尾时没记录的后续。 */
   canProposeFollowups?(scope: CollaborationScope): Promise<boolean>;
   /** Stored Lark sessions are explicitly legacy_unmanaged during WP1b. */

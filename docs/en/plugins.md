@@ -169,6 +169,8 @@ dutydeck tool-grant revoke ticket-close --database /path/to/dutydeck.db
 
 Lark actors use `{"kind":"channel","appId":"cli_xxx","id":"ou_xxx"}`. Web tasks use the authenticated installation owner. The host derives actor/session/task/attempt from persisted tasks; request arguments and MCP `_meta` cannot override them. `cwd` is the actual worktree, while `workspaceRoot` selects the original project's binding. Web identities have no synthetic chatId.
 
+The host tells the Agent how to list and call business tools only when the current bot and group (or the workspace, for Web sessions) has an enabled binding that provides them. Without one, the prompt does not mention them.
+
 ```bash
 # Within the active task, reuse the host's complete command prefix and TURN
 dutydeck tool list --turn "$TURN"

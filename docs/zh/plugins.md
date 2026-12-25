@@ -169,6 +169,8 @@ dutydeck tool-grant revoke ticket-close --database /path/to/dutydeck.db
 
 飞书 actor 使用 `{"kind":"channel","appId":"cli_xxx","id":"ou_xxx"}`。Web 当前任务使用已认证的安装者；宿主从持久化任务取得 actor/session/task/attempt，不接受调用参数或 MCP `_meta` 覆盖。`cwd` 是实际工作目录，`workspaceRoot` 是绑定选择使用的原项目目录；Web 不伪造 chatId。
 
+当前机器人和群（Web 会话按工作区）有启用绑定的业务工具时，宿主才会在每轮提示里告诉 Agent 怎样查目录和调用；没有绑定时不提示。
+
 ```bash
 # 当前任务内，沿用宿主给出的完整命令前缀与 TURN
 dutydeck tool list --turn "$TURN"

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
-import type { Session } from '@dutydeck/shared';
+import type { PluginManifest, Session } from '@dutydeck/shared';
+import { PluginBindings } from './bindings.js';
 import { PluginStore } from './store.js';
 import { startLocalServer } from '../service.js';
 
@@ -23,8 +24,16 @@ it('advertises a single full list and optional direct discovery with the current
     const options = runtimeInputs(service.runtime).options;
     const active = { taskId: 'task', attemptId: 'attempt', actorId: 'installation_owner' };
     const reentry = vi.spyOn(service.runtime, 'getActiveTaskContext');
+    const read = async (session: Session) => {
+      const result = await options.promptAssembler!.atExecute(session, 'request', undefined, active);
+      return typeof result === 'string' ? result : result.prompt;
+    };
     const session = { id: 'fixture', agentId: 'fake', cwd: root, state: 'idle', runId: 'r', createdAt: '', updatedAt: '', source: 'web' } as Session;
-    const result = await options.promptAssembler!.atExecute(session, 'request', undefined, active); const prompt = typeof result === 'string' ? result : result.prompt;
+    // Without an enabled binding `tool list` returns nothing, so the prompt must not send the agent there.
+    expect(await read(session)).not.toContain('业务工具：');
+    const bindings = new PluginBindings(root, () => undefined);
+    bindings.save({ plugin: 'prompt-fixture', workspaceRoot: root, enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0 }, { name: 'prompt-fixture' } as PluginManifest);
+    const prompt = await read(session);
     expect(reentry).not.toHaveBeenCalled();
     expect(prompt).toMatch(/tool list --turn \S+/);
     expect(prompt).toContain('tool list --summary --turn <本轮凭证>');

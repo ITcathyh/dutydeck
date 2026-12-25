@@ -20,8 +20,8 @@ export const larkCommandPrompt = (command: string, delivery: string, turn?: stri
 ${delivery}`;
 
 /** 群工具的能力行，只列本轮确实可用的入口；消息范围、cursor、幂等键、交接格式等细节在 dutydeck agent group --help 里。 */
-export const larkGroupToolsPrompt = (allowSend: boolean, access = { read: true, discover: true }) => [
-  ...(access.read ? ['读取消息/任务历史：group messages/message、history list/show；回答以前讨论过的结论先查历史，查不到或结果标 truncated 时不等于不存在。以前处理过的同类问题（含其他群愿意共享的结论）：history recall。跨群资料：group team-search。'] : []),
+export const larkGroupToolsPrompt = (allowSend: boolean, access: { read: boolean; discover: boolean; teamSearch?: boolean } = { read: true, discover: true, teamSearch: true }) => [
+  ...(access.read ? [`读取消息/任务历史：group messages/message、history list/show；回答以前讨论过的结论先查历史，查不到或结果标 truncated 时不等于不存在。以前处理过的同类问题（含其他群愿意共享的结论）：history recall。${access.teamSearch ? '跨群资料：group team-search。' : ''}`] : []),
   ...(access.discover ? ['发现成员/机器人：group peers/members/bots。'] : []),
   ...(allowSend ? ['发送独立消息/文件：group send/send-file。交付文件用 send-file；要接在某条消息下用 --reply-to <om_* message_id> --in-thread。'] : [])
 ].map((line, index) => index ? line : `[Dutydeck 飞书会话工具] ${line}`);
@@ -36,6 +36,8 @@ interface ToolPromptContext {
   teamMemory: boolean;
   read: boolean;
   discover: boolean;
+  /** 本群开启了群参与，能检索其他群。 */
+  teamSearch?: boolean;
   send: boolean;
   finalDelivery: boolean;
   handoff: boolean;
@@ -49,7 +51,7 @@ interface ToolPromptContext {
 }
 
 export async function larkToolPromptParts(session: Session, context: ToolPromptContext) {
-  const { config, collaborationSession, memory, teamMemory, read, discover, send, work, collaboration, schedule, commands } = context;
+  const { config, collaborationSession, memory, teamMemory, read, discover, teamSearch, send, work, collaboration, schedule, commands } = context;
   const workbench = config.executionMode === 'layered' && !collaborationSession ? layeredWorkbenchPrompt : workbenchAgentPrompt;
   const groupTools = read || discover || send;
   const rules = [
@@ -76,7 +78,7 @@ export async function larkToolPromptParts(session: Session, context: ToolPromptC
     entry(10, larkCommandPrompt(stableMemoryCommand(context.command), deliveryPrompt({ background: collaborationSession, reactionOnly: config.completionReactionOnly }), context.turn)),
     entry(20, memory ? larkMemoryToolsPrompt('dutydeck agent') : undefined, true),
     entry(25, teamMemory ? teamMemoryPrompt : undefined, true),
-    entry(30, larkGroupToolsPrompt(send, { read, discover }).join('\n- '), true),
+    entry(30, larkGroupToolsPrompt(send, { read, discover, teamSearch }).join('\n- '), true),
     entry(40, context.finalDelivery ? '主动最终交付（一般用不到）：group send \'<完整答复>\' --final，默认发布；--card-file <JSON文件> 可用静态 Card 2.0 body（content 写可检索摘要），--delivery publish|reply-agent|both 选择发布、仅向原交接机器人回传、或两者都做。绑定本轮与原消息，不加 --to 或自定义幂等键；重试保留全部内容与模式。进展和交接不加 --final。' : undefined, true),
     entry(50, context.handoff ? '单次 Agent 交接：group handoff <机器人名称/appId/openId> \'<目标、代码版本、工作区、读写边界和验收>\'；收到交接后用 group reply-agent \'<交付结果>\' 回传一次；多轮审查返修用 work。' : undefined, true),
     entry(60, work ? workbench('dutydeck agent work', workPlanConfirmationRequired(session)) : undefined, true),

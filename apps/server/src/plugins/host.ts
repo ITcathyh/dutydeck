@@ -122,6 +122,12 @@ export class PluginHost {
     } }) : undefined;
   }
 
+  /** 当前范围里已启用绑定的业务工具；没有绑定的工具查目录也看不到，不必提示。 */
+  availableBusinessTools(context: PluginBindingScope) {
+    let bindings: PluginBinding[] | undefined;
+    return this.businessTools.list(context).filter(([, entry]) => this.bindings.select(entry.plugin, context, () => bindings ??= this.bindings.list())?.enabled);
+  }
+
   /** 当前机器人和群里已启用绑定的外部凭据提供方。 */
   availableCredentialProviders(context: PluginBindingScope) {
     return this.credentialProviders.list(context).flatMap(entry => {

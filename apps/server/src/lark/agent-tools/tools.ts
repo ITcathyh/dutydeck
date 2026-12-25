@@ -254,6 +254,7 @@ export class LarkAgentToolsService {
       collaboration = binding.chatType === 'group' && !collaborationSession && (await this.options.previewCollaboration?.(binding, task.actorId).catch(() => false) ?? false);
     }
     const closing = collaboration && (await this.options.canProposeFollowups?.({ appId: binding.appId, chatId: binding.chatId }).catch(() => false) ?? false);
+    const teamSearch = read && binding.chatType === 'group' && (await this.options.teamSearch?.()?.available({ appId: binding.appId, chatId: binding.chatId }, true).catch(() => false) ?? false);
     const teamMemory = !collaborationSession && (await this.options.teamMemory?.()?.memory.available(base, { chatId: binding.chatId, group: binding.chatType === 'group', ...(task?.actorId ? { requester: task.actorId } : {}) }, true).catch(() => false) ?? false);
     const requested = !collaborationSession && task?.actorId && !this.options.automatedTask?.(task.taskId);
     const schedule = Boolean(requested && !collaboration && this.options.scheduleRequests);
@@ -262,7 +263,7 @@ export class LarkAgentToolsService {
     const stopSelf = Boolean(task?.actorId && this.options.automatedTask?.(task.taskId) && this.options.scheduleRequests);
     const turn = task?.attemptId ? this.capabilities.finalTurnToken(session.id, task.taskId, task.attemptId) : undefined;
     return larkToolPromptParts(session, {
-      command: this.options.groupToolsCommand ?? 'dutydeck', turn, config, collaborationSession, memory, teamMemory, read, discover, send,
+      command: this.options.groupToolsCommand ?? 'dutydeck', turn, config, collaborationSession, memory, teamMemory, read, discover, teamSearch, send,
       finalDelivery, handoff: finalDelivery && binding.chatType === 'group', work, collaboration, closing, schedule, commands, stopSelf
     });
   }

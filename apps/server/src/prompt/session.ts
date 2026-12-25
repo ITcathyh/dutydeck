@@ -11,7 +11,7 @@ import { composePromptParts, renderPromptParts, type PromptContributor } from '.
 
 interface SessionPromptSources {
   channelTools(session: Session, active?: ActiveTaskContext): PromptContributor;
-  plugins?: Pick<PluginHost, 'resultTools' | 'businessTools'> & Partial<Pick<PluginHost, 'availableCredentialProviders'>>;
+  plugins?: Pick<PluginHost, 'resultTools' | 'availableBusinessTools'> & Partial<Pick<PluginHost, 'availableCredentialProviders'>>;
   tokens: Pick<TurnTokens, 'finalTurnToken' | 'workbenchTurnToken'>;
   isAutomatedTask(taskId: string): boolean;
   command: string;
@@ -26,7 +26,9 @@ function pluginTools(session: Session, sources: SessionPromptSources, active?: A
   return { stage: 'capability', order: 20, sessions: 'host-enabled', contribute: () => {
     const resultTools = sources.plugins?.resultTools.list({ botAppId: session.sourceId?.split(':')[0], cwd: session.cwd }) ?? [];
     const resultPrompt = session.source === 'lark' && active?.actorId && active.attemptId && !sources.isAutomatedTask(active.taskId) && resultTools.length ? `受控插件结果工具：只返回回执，正文仅原请求者登录下载。调用 dutydeck plugin-tool call <工具> --json '<参数>' --call-id <稳定调用ID> --turn ${sources.tokens.finalTurnToken(session.id, active.taskId, active.attemptId)}；重试保持 call-id。可用工具：` : '';
-    const business = sources.plugins?.businessTools.list({ botAppId: session.sourceId?.split(':')[0], cwd: session.workspaceSourceCwd ?? session.cwd }).length && active?.attemptId && !sources.isAutomatedTask(active.taskId);
+    const [botAppId, chatId] = session.source === 'lark' ? session.sourceId?.split(':') ?? [] : [];
+    const bindingScope = { botAppId, chatId, cwd: session.workspaceSourceCwd ?? session.cwd };
+    const business = sources.plugins?.availableBusinessTools(bindingScope).length && active?.attemptId && !sources.isAutomatedTask(active.taskId);
     const parts: PromptPart[] = resultPrompt ? [
       { kind: 'dynamic_context', trustScope: 'host:current_authority', content: resultPrompt },
       { kind: 'dynamic_context', trustScope: 'plugin:description', suffix: '\n\n', content: resultTools.map(t => `${t.id}：${t.description}`).join('；') }
@@ -44,8 +46,7 @@ function pluginTools(session: Session, sources: SessionPromptSources, active?: A
         `- 按返回 schema 调用 ${sources.command} tool call <工具> --json '<参数>' --call-id <稳定ID> --turn <本轮凭证>。同次重试保留 call-id；unknown 仅用 tool reconcile 核对，不新建写操作。`,
         '- MCP tools 端点为 /api/plugin-tools/mcp，使用会话 relay Bearer 与 x-dutydeck-tool-turn；身份由宿主决定。',
       ].join('\n') });
-    const [botAppId, chatId] = session.source === 'lark' ? session.sourceId?.split(':') ?? [] : [];
-    const systems = botAppId && active?.attemptId ? sources.plugins?.availableCredentialProviders?.({ botAppId, chatId, cwd: session.workspaceSourceCwd ?? session.cwd }) ?? [] : [];
+    const systems = botAppId && active?.attemptId ? sources.plugins?.availableCredentialProviders?.(bindingScope) ?? [] : [];
     if (systems.length) parts.push({ kind: 'dynamic_context', sourceId: 'dutydeck:credentials', trustScope: 'host:current_authority', content:
       '外部系统身份：访问下列系统时用 dutydeck agent credential run <外部系统> [--write] -- <命令>，由宿主按本轮请求人决定身份；不要使用本机已有的登录，会改动数据时必须加 --write。先看 credential --help。'
     }, ...systems.flatMap(({ id, declaration, hosted }, index): PromptPart[] => {

@@ -56,6 +56,7 @@ it('tells the Agent when to use history and team-search', () => {
   const prompt = larkGroupToolsPrompt(false).join('\n');
   expect(prompt).toContain('group messages/message、history list/show');
   expect(prompt).toContain('跨群资料：group team-search');
+  expect(larkGroupToolsPrompt(false, { read: true, discover: true }).join('\n')).not.toContain('team-search');
   expect(prompt).toContain('回答以前讨论过的结论先查历史');
   expect(prompt).toContain('查不到或结果标 truncated 时不等于不存在');
   expect(prompt).not.toContain('group send');

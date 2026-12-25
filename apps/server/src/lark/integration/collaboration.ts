@@ -385,8 +385,9 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     }
   });
   return { service, scheduler, background, participation, extensions, evaluation, authorize, prepareSettings, riskPolicy, mandateCards,
-    // 执行 Agent 按需检索跨群资料：本群要开启群参与，来源群要共享近期消息（由 reader 核对）。
-    teamSearch: { reader: teamContext, available: (scope: CollaborationScope) => scopeGrant(scope, 'observe') },
+    // 执行 Agent 按需检索跨群资料：本群要开启群参与，来源群要共享近期消息（由 reader 核对）。readOnly 供拼提示词时预览，不写任何配置。
+    teamSearch: { reader: teamContext, available: (scope: CollaborationScope, readOnly = false) =>
+      scopeGrant(scope, 'observe', readOnly ? async () => effectiveSettings(await stored.collaboration.getSettings(scope), true) : undefined, readOnly) },
     conclusions,
     onChange,
     async prune() {

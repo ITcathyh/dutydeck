@@ -22,7 +22,7 @@ const sources = {
   channelTools: (current: Session, turn?: { attemptId?: string }) => ({ stage: 'capability' as const, order: 10, sessions: 'host-enabled' as const,
     contribute: () => larkToolPromptParts(current, { command, turn: turn?.attemptId && token(turn.attemptId), config, collaborationSession: false, memory: false,
       read: true, discover: true, send: true, finalDelivery: true, handoff: true, work: false, collaboration: false, schedule: true, commands: true, stopSelf: false }) }),
-  plugins: { resultTools: { list: () => [] }, businessTools: { list: () => [{ id: 'search' }] } } as never,
+  plugins: { resultTools: { list: () => [] }, availableBusinessTools: () => [{ id: 'search' }] } as never,
   tokens: { finalTurnToken: (_s: string, _t: string, attemptId: string) => token(attemptId), workbenchTurnToken: (_s: string, _t: string, attemptId: string) => token(attemptId) },
   isAutomatedTask: () => false, command,
   projectMemory: { prompt: async () => '[项目记忆] 本周发布冻结。' },
@@ -83,6 +83,16 @@ describe('session-fixed prompt segments', () => {
     }
   });
 
+  it('mentions business tools only where one is bound', async () => {
+    const lark = await composeLarkDispatchPrompt({ session, config, event, groupInstructions: '', silentProgress: true, plan: false, materialPrompt: '你好' });
+    const seen: unknown[] = [];
+    const unbound = { ...sources, plugins: { resultTools: { list: () => [] }, availableBusinessTools: (scope: unknown) => { seen.push(scope); return []; } } as never };
+    const result = await createSessionPrompt(unbound)(session, lark.agentPrompt, { agentPrompt: lark.agentPrompt, promptParts: lark.promptParts }, active);
+    if (typeof result === 'string') throw new Error('expected an assembled prompt');
+    expect(result.prompt).not.toContain('tool list');
+    expect(seen).toEqual([{ botAppId: 'cli_fixture', chatId: 'oc_group', cwd: '/srv/workspace' }]);
+  });
+
   it('separates what the user asked from host text and from material written by others', async () => {
     const parts: PromptPart[] = [
       { kind: 'dynamic_context', trustScope: 'host', content: '机器人身份' },
@@ -114,7 +124,7 @@ describe('session-fixed prompt segments', () => {
       materialParts: [{ kind: 'user_request', trustScope: 'user_request', content: materialPrompt, suffix: '\n\n参考材料\n' }, reference], scenarioAdoption });
     const all = { ...sources,
       plugins: {
-        resultTools: { list: () => [{ id: 'report', description: others('插件结果工具') }, { id: 'export', description: others('插件导出工具') }] }, businessTools: { list: () => [{ id: 'search' }] },
+        resultTools: { list: () => [{ id: 'report', description: others('插件结果工具') }, { id: 'export', description: others('插件导出工具') }] }, availableBusinessTools: () => [{ id: 'search' }],
         availableCredentialProviders: () => [{ id: 'crm', declaration: { displayName: others('插件系统名'), description: others('插件系统说明') }, hosted: true }]
       } as never,
       projectMemory: { prompt: async () => others('项目记忆') }, scheduleResult: async () => others('自动化结果'), roleBoundary: async () => '权限档案说明' };

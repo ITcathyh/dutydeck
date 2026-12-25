@@ -511,16 +511,27 @@ async function teamSearchFixture(options: { configurePersonal?: boolean; sharing
   const session = await f.runtime.start({ agentId: 'agent', source: 'lark', sourceId: `${scope.appId}:${scope.chatId}:group:user:ou_alice` });
   const capabilities = new LarkAgentToolCapabilityRegistry(f.repos.sessions, 'http://localhost', 'secret');
   // 模拟群成员 ou_alice 触发的这一轮：工具调用按其身份走真实的群访问策略。
-  const tools = new LarkAgentToolsService(capabilities, f.repos.config, { teamSearch: () => f.collaboration.teamSearch, groupManager: f.groups, authorizeTool: async () => ({ actorId: 'ou_alice' }) });
+  const tools = new LarkAgentToolsService(capabilities, f.repos.config, { teamSearch: () => f.collaboration.teamSearch, groupManager: f.groups, authorizeTool: async () => ({ actorId: 'ou_alice' }), previewTool: async () => ({ actorId: 'ou_alice' }) });
   const token = capabilities.environmentFor(session).dutydeck_group_tools_token;
-  return { f, personal, tools, token, share, onRead(change: () => Promise<unknown>) { duringRead = change; } };
+  return { f, session, personal, tools, token, share, onRead(change: () => Promise<unknown>) { duringRead = change; } };
 }
 
 it('serves group team-search from the real reader only while this group has participation on', async () => {
-  const { f, personal, tools, token } = await teamSearchFixture();
+  const { f, session, personal, tools, token } = await teamSearchFixture();
+  const offPrompt = await tools.promptForSession(session, '请求');
+  expect(offPrompt).toContain('读取消息/任务历史：');
+  expect(offPrompt).not.toContain('group team-search');
   await expect(tools.teamSearch(token, { query: '容量扫描' })).rejects.toMatchObject({ code: 'GROUP_TEAM_SEARCH_UNAVAILABLE', statusCode: 403 });
   expect(f.client.listChatMessages).not.toHaveBeenCalledWith(expect.objectContaining({ chatId: personal.chatId }));
   await saveLarkConfig(f.repos.config, f.repos.agents, { originalAppId: scope.appId, defaultGroupParticipation: 'selective' });
+  // Building the prompt only previews availability: no group binding, and no migration of an old config.
+  const bind = vi.spyOn(f.groups, 'ensureParticipationGroup');
+  const { riskControlMode: _mode, ...legacy } = JSON.parse((await f.repos.config.get('lark.bots'))!)[0];
+  const saved = JSON.stringify([{ ...legacy, gateEnabled: true }]);
+  await f.repos.config.set('lark.bots', saved);
+  expect(await tools.promptForSession(session, '请求')).toContain('跨群资料：group team-search');
+  expect(bind).not.toHaveBeenCalled();
+  expect(await f.repos.config.get('lark.bots')).toBe(saved);
   const result = await tools.teamSearch(token, { query: '容量扫描' });
   expect(result.sources).toEqual([expect.objectContaining({ name: '个人待办', chatId: personal.chatId, entries: [expect.stringContaining('ou_alice(human): 推进容量扫描，监控 MySQL 和 Redis 水位')] })]);
   expect(JSON.stringify(result)).not.toContain('午饭');
