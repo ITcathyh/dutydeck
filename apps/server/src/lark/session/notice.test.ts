@@ -60,6 +60,16 @@ describe('runtime session notices in Lark', () => {
     expect(h.client.sendText).not.toHaveBeenCalled();
   });
 
+  it('keeps the original reply target when simultaneous cards have equal sort keys', async () => {
+    const h = await fixture(), lark = session({ source: 'lark', sourceId: 'app:oc_chat:group:thread:om_root' });
+    await h.card('first', lark.id, {}, '2026-10-01T00:00:00.000Z');
+    await h.card('other', lark.id, {}, '2026-10-01T00:00:00.000Z');
+    const rows = (await h.repos.channelMappings.list('lark-card:app')).map(card => ({ ...card, id: 'duplicate' }));
+    vi.spyOn(h.repos.channelMappings, 'list').mockImplementation(async (_, id) => id ? [...rows].reverse() : rows);
+    await h.deliver(lark, notice({}));
+    expect(h.client.replyText).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'om_first' }));
+  });
+
   it('leaves a blocked task with its own card to that card, and posts schedule notices to the schedule report target', async () => {
     const h = await fixture(), lark = session({ source: 'lark', sourceId: 'app:oc_chat:group:thread:om_root' });
     await h.card('own', lark.id, { runtime_task_id: 'task_blocked', reply_message_id: 'om_request' }, '2026-09-01T00:00:00.000Z');

@@ -293,6 +293,25 @@ describe('HTTP API boundary', () => {
     expect((await app.inject({ method: 'POST', url: '/api/sessions/s1/send', payload: { prompt: 'also check logs', mode: 'steer' } })).json()).toMatchObject({ task: { id: 't2', status: 'running' }, steering: { outcome: 'moved' } });
   });
 
+  it('checks only live task states for strict steering and reloads the exact receipt on delivery errors', async () => {
+    const queued = { id: 't2', sessionId: 's1', prompt: 'check', status: 'queued' };
+    const moved = { ...queued, status: 'running', currentAttemptId: 'a2' };
+    const runtime = {
+      getDriver: () => ({ steer: vi.fn() }), getTasks: vi.fn(), getTask: vi.fn(async () => moved),
+      getQueueTaskStates: vi.fn(async () => [{ id: 't1', status: 'running' }]),
+      dispatch: vi.fn(async () => queued), injectQueued: vi.fn(async () => { throw new RuntimeError('QUEUED_TASK_NOT_FOUND', 'Task moved', 404); })
+    };
+    const app = await buildApp(runtime as any); apps.push(app);
+    const request = { method: 'POST' as const, url: '/api/sessions/s1/send', payload: { prompt: 'check', mode: 'steer', strictSteer: true } };
+    runtime.getQueueTaskStates.mockResolvedValueOnce([{ id: 't1', status: 'queued' }]);
+    expect((await app.inject(request)).statusCode).toBe(400);
+    expect(runtime.dispatch).not.toHaveBeenCalled();
+    expect((await app.inject(request)).json()).toEqual({ accepted: true, task: moved, steering: { outcome: 'moved' } });
+    expect(runtime.getQueueTaskStates).toHaveBeenCalledWith('s1');
+    expect(runtime.getTask).toHaveBeenCalledExactlyOnceWith('s1', 't2');
+    expect(runtime.getTasks).not.toHaveBeenCalled();
+  });
+
   it('reports the persisted unknown steering state after a send exception instead of the queued acceptance snapshot', async () => {
     const task = { id: 't2', sessionId: 's1', prompt: 'also check logs', status: 'queued', createdAt: '', updatedAt: '' };
     const runtime: any = { dispatch: vi.fn(async () => task), injectQueued: vi.fn(async () => { throw new Error('acknowledgement unavailable'); }), getTasks: vi.fn(async () => [{ ...task, status: 'reconcile_required' }]) };
@@ -801,6 +820,48 @@ describe('HTTP API boundary', () => {
     }
   });
 
+  it('revalidates task JSON after authorization and deferred confirmation lookup, excluding share links', async () => {
+    const task = { id: 't1', sessionId: 's1', status: 'cancelled', prompt: '请确认'.repeat(3000) };
+    const record = { appId: 'app', sessionId: 's1', taskId: 't1', kind: 'ask', durable: {}, state: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const repos = createRepositories(':memory:'); repositories.push(repos);
+    const save = () => repos.config.set('lark.interaction.app.question', JSON.stringify(record));
+    await save();
+    let allowed = true;
+    const runtime = { getTasks: vi.fn(async () => [task]), getSession: async () => ({ source: 'lark', sourceId: 'app:chat:group' }) };
+    const app = await buildApp(runtime as any, {
+      lark: { config: repos.config }, auth: { mode: 'open', localOnly: false, getToken: async () => undefined, getShareSecret: async () => 'secret' },
+      executionPolicy: { authorize: async (_request, _id, _boundary, action) => ({ allowed, action, code: 'denied', reason: 'denied', source: 'owner' }) }
+    });
+    apps.push(app);
+    const url = '/api/sessions/s1/tasks';
+    const first = await app.inject({ url, headers: { 'accept-encoding': 'gzip' } });
+    expect(first.headers.etag).toMatch(/^W\//);
+    expect(JSON.parse(gunzipSync(first.rawPayload).toString())).toEqual([{ ...task, deferredQuestionStatus: 'awaiting_answer' }]);
+    const headers = { 'accept-encoding': 'gzip', 'if-none-match': String(first.headers.etag) };
+    vi.mocked(gzip).mockClear();
+    const unchanged = await app.inject({ url, headers });
+    expect(unchanged.statusCode).toBe(304);
+    expect(unchanged.rawPayload).toHaveLength(0);
+    expect(gzip).not.toHaveBeenCalled();
+    expect(unchanged.headers).toMatchObject({ etag: first.headers.etag, 'cache-control': 'private, no-cache', vary: 'Cookie, Authorization, Accept-Encoding' });
+    const shared = await app.inject({ url: url + '?share=' + signSessionShareToken('secret', 's1'), headers });
+    expect(shared.statusCode).toBe(200);
+    expect(shared.headers.etag).toBeUndefined();
+    expect(shared.headers.vary).toBe('Accept-Encoding');
+    expect(shared.rawPayload).toEqual(first.rawPayload);
+    record.expiresAt = new Date(0).toISOString();
+    await save();
+    const changed = await app.inject({ url, headers });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.headers.etag).not.toBe(first.headers.etag);
+    expect(JSON.parse(gunzipSync(changed.rawPayload).toString())).toEqual([{ ...task, deferredQuestionStatus: 'expired' }]);
+    allowed = false;
+    const denied = await app.inject({ url, headers: { 'if-none-match': String(changed.headers.etag) } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.headers.etag).toBeUndefined();
+    expect(runtime.getTasks).toHaveBeenCalledTimes(4);
+  });
+
   it('compresses large history and task responses without changing JSON, HEAD or encoding preferences', async () => {
     const rows = Array.from({ length: 200 }, (_, i) => ({ sequence: i + 1, type: 'text', data: { text: '完整回复\n'.repeat(80) } }));
     const app = await buildApp({
@@ -821,7 +882,7 @@ describe('HTTP API boundary', () => {
       expect(zipped.headers['content-type']).toBe(plain.headers['content-type']);
       expect(gunzipSync(zipped.rawPayload).equals(plain.rawPayload)).toBe(true);
       expect(zipped.rawPayload.length).toBeLessThan(plain.rawPayload.length);
-      expect(plain.headers.vary).toBe('Accept-Encoding');
+      expect(plain.headers.vary).toBe(suffix === 'tasks' ? 'Cookie, Authorization, Accept-Encoding' : 'Accept-Encoding');
       expect(zipped.headers.vary).toBe(plain.headers.vary);
       const head = await app.inject({ method: 'HEAD', url, headers });
       expect(head.statusCode).toBe(200);

@@ -378,6 +378,40 @@ describe('incremental turn projection', () => {
     expect(labels()).toEqual(['先查看目录', '再运行 pnpm test', '看结果']);
   });
 
+  it.each(['text', 'thinking'])('reuses settled groups for %s continuations and updates earlier tools in mixed frames', type => {
+    const project = createTimelineProjector();
+    const tasks: Task[] = [{ id: 't', sessionId: 's', prompt: 'run', status: 'running', createdAt: '', updatedAt: '' }];
+    let window = createEventWindow([
+      event(1, 'text', { role: 'user', text: 'run', taskId: 't' }),
+      event(2, 'text', { text: 'check files' }),
+      event(3, 'tool_call', { id: 'read', name: 'Read', status: 'running' }),
+      event(4, 'text', { text: 'result' }),
+      { ...event(5, type, { text: 'A' }), timestamp: '005' }
+    ]);
+    const initial = project(window.events, tasks);
+    const snapshot = JSON.stringify(initial);
+    const first = initial.timelineSections.find(section => section.kind === 'activity')!.groups[0];
+    window = mergeReconciledEvents(window, [
+      { ...event(6, 'status', { state: 'thinking' }), timestamp: '006' },
+      { ...event(7, type, { text: 'B', parts: [{ type: 'text', text: 'B' }] }), timestamp: '007' }
+    ]);
+    const continued = project(window.events, tasks, false, window);
+    const activity = continued.timelineSections.find(section => section.kind === 'activity')!;
+    expect(continued).toStrictEqual(createTimelineProjector()(window.events, tasks));
+    expect(activity.groups[0]).toBe(first);
+    expect(activity.completedAt).toBe('007');
+    expect(JSON.stringify(initial)).toBe(snapshot);
+
+    window = mergeReconciledEvents(window, [
+      { ...event(8, 'tool_result', { id: 'read', status: 'completed', output: 'done' }), timestamp: '008' },
+      { ...event(9, type, { text: 'C' }), timestamp: '009' }
+    ]);
+    const mixed = project(window.events, tasks, false, window);
+    expect(mixed).toStrictEqual(createTimelineProjector()(window.events, tasks));
+    expect(mixed.timelineSections.find(section => section.kind === 'activity')!.groups[0]).not.toBe(first);
+    expect(JSON.stringify(initial)).toBe(snapshot);
+  });
+
   it('keeps long activity labels identical around incomplete Markdown and list boundaries', () => {
     const originalPreview = (text: string) => {
       const plain = text.replace(/\[([^\]]+)]\([^)]+\)/g, '$1').replace(/<[^>]+>/g, '')

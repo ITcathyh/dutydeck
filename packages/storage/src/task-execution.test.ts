@@ -49,6 +49,22 @@ describe('task execution ledger',()=>{
     expect(x.claimNext(f, [], undefined, first.id)?.task?.id).toBe(first.id);
     expect(repos.execution.getTaskExecutionState(approved.id)?.attempts).toHaveLength(0);
   });
+  it('reads one resource within the requested session and revalidates changed stored data',()=>{
+    const path=disk(),{x,repos}=ready(path);
+    const row=x.beforeCreate(f,{resourceId:'owned',kind:'operation'});
+    expect(repos.execution.getResource('another',row.resourceId)).toBeUndefined();
+    const copy=repos.execution.getResource('s',row.resourceId)!;
+    copy.revision=999;
+    expect(repos.execution.getResource('s',row.resourceId)).toEqual(row);
+    const sql=new Database(path);
+    try {
+      const write=sql.prepare('UPDATE driver_resources SET json=? WHERE id=?');
+      write.run(JSON.stringify({...row,sessionId:'another'}),row.resourceId);
+      expect(()=>repos.execution.getResource('s',row.resourceId)).toThrow('RESOURCE_SCOPE_CONFLICT');
+      write.run(JSON.stringify({...row,revision:0}),row.resourceId);
+      expect(()=>repos.execution.getResource('s',row.resourceId)).toThrow('EXECUTION_INVALID_INPUT');
+    } finally {sql.close();}
+  });
   it('fully revalidates persisted safe resource history, including nonfinite JSON, native identity and provenance', () => {
     const path=disk(),{x,repos}=ready(path),task=accepted(x).task!;
     const history={sessionId:'history',runId:'history-run'};

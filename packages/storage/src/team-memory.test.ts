@@ -245,7 +245,7 @@ describe('v59 升级', () => {
     expect([raw.pragma('foreign_key_check'), raw.pragma('integrity_check', { simple: true })]).toEqual([[], 'ok']);
     expect(raw.prepare("SELECT value FROM configs WHERE key='kept'").pluck().get()).toBe('1');
     // 换回上一个版本时，它按这一列判断自己读不读得了。
-    expect(raw.prepare('SELECT version,compatible_reader_version AS reader FROM schema_migrations ORDER BY version DESC LIMIT 1').get()).toEqual({ version: 59, reader: 58 });
+    expect(raw.prepare('SELECT version,compatible_reader_version AS reader FROM schema_migrations WHERE version=59').get()).toEqual({ version: 59, reader: 58 });
     raw.close();
     const repos = createRepositories(file); databases.push(repos);
     expect(repos.teamMemory.enqueue([{ appId, chatId: 'oc_a', messageId: 'om_1', text: '你好', topic: 'om_1', sentAt: start }], start)).toBe(1);

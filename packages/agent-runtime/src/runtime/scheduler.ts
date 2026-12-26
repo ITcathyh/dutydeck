@@ -114,8 +114,9 @@ export class Scheduler {
           || this.deps.repos.execution.getSessionExecutions(id).some(value => value.steering
             || value.task.status === 'reconcile_required' || value.attempts.some(attempt => attempt.submissionState !== 'not_submitted'))) continue;
       }
-      const reusable = this.deps.localResources.reusableIds(id);
-      for (const r of this.deps.repos.execution.getResources(id)) {
+      const resources = this.deps.repos.execution.getResources(id);
+      const reusable = this.deps.localResources.reusableIds(id, resources);
+      for (const r of resources) {
         const last = r.observations.at(-1);
         if (reusable.has(r.resourceId) && last?.state === 'live') checks.push({resourceId:r.resourceId,expectedRevision:r.revision,observationId:last.observationId});
       }

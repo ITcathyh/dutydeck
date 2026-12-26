@@ -54,6 +54,28 @@ describe('session source', () => {
     expect(f.client.getMessage).toHaveBeenCalledOnce();
   });
 
+  it('requests only this session and still ignores unrelated cards from older repositories', async () => {
+    const f = fixture();
+    await f.mapping('om_other', { thread_id: 'omt_other' }, '2026-09-01T00:00:00Z', 'ses_other');
+    await f.mapping('om_first');
+    const all = await f.repos.channelMappings.list('lark-card:cli_test');
+    const list = vi.spyOn(f.repos.channelMappings, 'list').mockResolvedValue(all);
+    expect((await f.resolve(session))?.topic?.id).toBe('omt_origin');
+    expect(list).toHaveBeenCalledWith('lark-card:cli_test', session.id);
+    expect(f.client.getMessage).toHaveBeenCalledWith('om_first');
+  });
+
+  it('preserves channel order for simultaneous origins whose distinct IDs collate equally', async () => {
+    const f = fixture();
+    await f.mapping('om_first');
+    await f.mapping('om_other', { thread_id: 'omt_other' });
+    const [first, other] = await f.repos.channelMappings.list('lark-card:cli_test');
+    const rows = [{ ...first!, id: 'é' }, { ...other!, id: 'e\u0301' }];
+    vi.spyOn(f.repos.channelMappings, 'list').mockImplementation(async (_, id) => id ? [...rows].reverse() : rows);
+    expect((await f.resolve(session))?.topic?.id).toBe('omt_origin');
+    expect(f.client.getMessage).toHaveBeenCalledWith('om_first');
+  });
+
   it('recovers the original topic from the origin message, never from a user scope or an unrelated chat', async () => {
     const f = fixture();
     await f.mapping('om_first', { thread_id: undefined, root_message_id: 'omt_legacy_bad_root' });

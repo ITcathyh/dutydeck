@@ -22,6 +22,10 @@ export function taskWaiting(permissions: PermissionRequestData[], asks: RelayAsk
         options: (a.choices ?? []).map(c => ({ id: c.value ?? c.label, label: c.label, kind: 'answer', ...(c.description ? { description: c.description } : {}) })), free_text: true }) }))
   ];
 }
+/** Receipt order and original prompts, without loading private execution inputs. */
+export function taskRows(runtime: DutydeckRuntime, sessionId: string) {
+  return runtime.getInboxTasks?.(sessionId) ?? runtime.getTasks?.(sessionId);
+}
 export function taskStatus(session: Session, tasks: PublicTaskRecord[], waiting: unknown[]): string {
   if (waiting.length) return 'waiting';
   if (session.archivedAt || session.state === 'stopped') return 'stopped';
@@ -144,7 +148,7 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const candidates = (await mapLimit(recent ? visible : visible.slice(0, limit), 4, async session => {
       const [records, permissions] = await Promise.all([
-        runtime.getTasks(session.id),
+        taskRows(runtime, session.id),
         runtime.getPendingPermissions(session.id)
       ]);
       const waiting = taskWaiting(permissions, options.broker?.listPending(session.id) ?? []);
@@ -155,7 +159,9 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
         if (status !== 'done' || (records.length > 0 && records.at(-1)?.status !== 'completed')
           || !z.string().datetime({ offset: true }).safeParse(updatedAt).success || !Number.isFinite(completedAt) || completedAt > now || completedAt < now - 24 * 60 * 60 * 1000) return undefined;
       }
-      return { session, records, waiting, status, updatedAt };
+      const title = session.name || records[0]?.prompt.slice(0, 80) || session.id;
+      const mutable = !session.archivedAt && session.source !== 'work_item' && session.state !== 'stopped' && !records.some(t => ['reconcile_required', 'legacy_unresolved'].includes(t.status));
+      return { session, title, mutable, latestTaskId: records.at(-1)?.id, waiting, status, updatedAt };
     })).filter(candidate => candidate !== undefined);
     if (recent) candidates.sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done') || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.updatedAt.localeCompare(a.updatedAt));
     const selected = candidates.slice(0, limit);
@@ -167,22 +173,21 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
     const verificationsBySession = new Map(verificationEntries);
     const tasks = [];
     const archivable = [];
-    for (const { session, records, waiting, status, updatedAt } of selected) {
+    for (const { session, title, mutable, latestTaskId, waiting, status, updatedAt } of selected) {
       const agent = agents.find(a => a.id === session.agentId);
       const family = agent ? inferAcpInsightClient(agent) : undefined;
       const source = sources.get(session.id);
       const origin = source?.topic ?? source?.chat;
       const verifications = verificationsBySession.get(session.id) ?? [];
-      const verification = verifications.find(v => !v.taskId || v.taskId === records.at(-1)?.id);
+      const verification = verifications.find(v => !v.taskId || v.taskId === latestTaskId);
       const actions = [];
-      const mutable = !session.archivedAt && session.source !== 'work_item' && session.state !== 'stopped' && !records.some(t => ['reconcile_required', 'legacy_unresolved'].includes(t.status));
       if (mutable && await options.can(request, session.id, 'session', 'turn.append')) actions.push('send');
       const canInterrupt = (recent && session.source !== 'work_item' || mutable && ['running', 'waiting', 'queued'].includes(status)) && await options.can(request, session.id, 'session', 'run.interrupt');
       if (mutable && ['running', 'waiting', 'queued'].includes(status) && canInterrupt) actions.push('interrupt');
       if (recent && session.source !== 'work_item' && canInterrupt) archivable.push(session.id);
       if (waiting.some(w => w.kind === 'approval') && runtime.getDriver(session.id)?.resolvePermission && await options.can(request, session.id, 'high_risk', 'high_risk.execute')
         || waiting.some(w => w.kind === 'question' && (w.free_text || w.options.length)) && await options.can(request, session.id, 'session', 'turn.append')) actions.push('decide');
-      tasks.push({ id: session.id, title: session.name || records[0]?.prompt.slice(0, 80) || session.id, status, updated_at: updatedAt,
+      tasks.push({ id: session.id, title, status, updated_at: updatedAt,
         agent: family === 'claude' || family === 'codex' ? family : 'other', agent_label: agent?.name ?? session.agentId, cwd: session.cwd,
         origin: { kind: source ? 'lark' : ['lark', 'web', 'schedule', 'trigger'].includes(session.source ?? '') ? session.source : 'other', label: source?.topic?.title ?? source?.chat.name ?? session.source ?? 'other', ...(origin?.url ? { url: origin.url } : {}) },
         waiting, verification: { state: verification && !verification.stale && ['passed', 'failed'].includes(verification.status) ? verification.status : 'none', summary: verification ? `${verification.command}: ${verification.status}${verification.stale ? ' (stale)' : ''}`.slice(0, 200) : '' }, actions });
@@ -194,7 +199,7 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
     await options.authorize(request, request.params.id, 'session', 'task.view_result');
     if (!await runtime.getSession(request.params.id)) throw new RuntimeError('not_found', 'Task not found', 404);
     const events = runtime.getTaskConversationEvents ? runtime.getTaskConversationEvents(request.params.id) : runtime.getEvents(request.params.id);
-    return taskConversation(await events, await runtime.getTasks(request.params.id), limit);
+    return taskConversation(await events, await taskRows(runtime, request.params.id), limit);
   });
   app.get<{ Params: { id: string; waitingId: string } }>('/api/sessions/:id/waiting/:waitingId', async request => {
     const { id, waitingId } = request.params;

@@ -5,6 +5,7 @@ import { withLarkContextReadTimeout } from '../agent-tools/context-read-timeout.
 import { parseCardFields } from '../coordinator/persisted-card-task.js';
 import type { LarkRoutesOptions } from '../listener/routes.js';
 import { createLarkCardService, type LarkCardService } from '../api/client.js';
+import { listSessionCards } from './card-mappings.js';
 import { larkChatUrl } from '../cards/detail-link.js';
 
 type SourceOptions = Pick<LarkRoutesOptions, 'cardMappings' | 'config' | 'service' | 'env' | 'fetcher'>;
@@ -21,10 +22,11 @@ export function createLarkSessionSourceResolver(options: SourceOptions) {
     const resolve = async () => {
       const bot = await readLarkConfig(options.config, appId).catch(() => undefined);
       const chatUrl = larkChatUrl(chatId, undefined, bot?.brand);
-      const rows = await options.cardMappings?.list(`lark-card:${appId}`).catch(() => []) ?? [];
+      const channel = `lark-card:${appId}`;
+      const rows = options.cardMappings ? await listSessionCards(options.cardMappings, channel, session.id, 'oldest').catch(() => []) : [];
       let origin: { mapping: typeof rows[number]; saved: NonNullable<ReturnType<typeof parseCardFields>> } | undefined;
-      for (const mapping of rows.filter(row => row.sessionId === session.id && row.channel === `lark-card:${appId}`)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))) {
+      for (const mapping of rows) {
+        if (mapping.channel !== channel) continue;
         try {
           const saved = parseCardFields(mapping.extra);
           if (saved?.app_id && saved.app_id !== appId || saved?.chat_id && saved.chat_id !== chatId) continue;

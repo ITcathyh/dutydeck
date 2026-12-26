@@ -2,6 +2,7 @@ import type { TraceEntry, LarkCardElement, TraceGroup } from './renderer-errors.
 import { toolIcon, toolKindLabel } from './tool-kind.js';
 import {
   toolPresentation,
+  toolPanelDetails,
   mergeTerminalFrames,
   stripTerminalChrome,
   truncateInline,
@@ -125,13 +126,14 @@ const toolPanel = (entry: TraceEntry, index: string | number, margin = '0px 0px 
   // titleCoversInput 的前提是「标题上写的就是那个唯一的输入字段」。description 占了标题
   // 时这个前提不成立，必须把输入放出来——否则 `{command:'pnpm install'}` 配一句「安装依赖」
   // 会让命令既不在标题也不在展开区，上面那句「命令就在展开区的输入里」会落空。
-  const showInput = Boolean(tool.input) && !['{}', '[]'].includes(tool.input)
-    && (!tool.titleCoversInput || Boolean(description));
+  const { input, output, titleCoversInput } = toolPanelDetails(entry, tool);
+  const showInput = Boolean(input) && !['{}', '[]'].includes(input)
+    && (!titleCoversInput || Boolean(description));
   const parts: Array<{ label: string; text: string }> = [];
   // 标题被截断且没有输入区兜底时，展开区必须还能拿到完整命令。
   if (tool.fullDetail && tool.fullDetail !== tool.detail && !showInput) parts.push({ label: '完整内容', text: tool.fullDetail });
-  if (showInput) parts.push({ label: '输入', text: tool.input });
-  if (tool.output) parts.push({ label: '结果', text: tool.output });
+  if (showInput) parts.push({ label: '输入', text: input });
+  if (output) parts.push({ label: '结果', text: output });
   // 只有一段内容时省掉标签：面板标题已经说明这是哪个工具，一个「结果」字样只多占一行。
   const sections = parts.map(part => {
     const fenced = textFence(part.text);

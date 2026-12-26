@@ -1,6 +1,6 @@
 import { registerNodeRoutes, type NodeRouteOptions } from './nodes/routes.js';
 import { NODE_JOIN_PATH } from './nodes/protocol.js';
-import { registerTaskRoutes, taskClient, auditTaskClient } from './tasks/routes.js';
+import { registerTaskRoutes, taskClient, auditTaskClient, taskRows } from './tasks/routes.js';
 import { matterStatusForSessions, isSupersededMatterSession, cleanPermissionRejectReason, freeTextInputMaxBytes, freeTextInputViolation, permissionRejectReasonMaxLength } from '@dutydeck/shared';
 import { appLoggerOptions, createAppLogger } from './platform/app-logger.js';
 import { registerConfigurationExplanationRoutes, type ConfigurationExplanationOptions } from './prompt/configuration-explanation.js';
@@ -549,7 +549,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       const superseded = new Set<string>();
       for (const link of links.filter(link => link.kind === 'reply_target' && link.refId.startsWith('session:'))) {
         const sourceId = link.refId.slice(8);
-        if (ids.has(sourceId) && !(await runtime.getTasks?.(sourceId) ?? []).some(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status))) superseded.add(sourceId);
+        if (ids.has(sourceId) && !(await taskRows(runtime, sourceId) ?? []).some(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status))) superseded.add(sourceId);
       }
       const current = reportedSessions.filter(session => !isSupersededMatterSession(session, superseded.has(session.id) ? [session.id] : [], undefined, session.taskReport));
       projections.set(id, { id, title: !origin || ids.has(origin.refId) ? matter.title : '事项', status: matterStatusForSessions(current.length ? current : reportedSessions), superseded });
@@ -592,7 +592,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     const current = [];
     for (const session of sessions) {
       const taskReport = reports.get(session.id);
-      if (!isSupersededMatterSession(session, superseded, undefined, taskReport) || (await runtime.getTasks?.(session.id) ?? []).some(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status))) current.push({ ...session, taskReport });
+      if (!isSupersededMatterSession(session, superseded, undefined, taskReport) || (await taskRows(runtime, session.id) ?? []).some(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status))) current.push({ ...session, taskReport });
     }
     return { id: matter.id, title: originVisible ? matter.title : '事项', status: matterStatusForSessions(current.length ? current : sessions), sessions, schedules: [...schedules.values()], ...(originUrl ? { originUrl } : {}) };
   });
@@ -620,7 +620,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       let first: any;
       let latest: any;
       let queuedCount = 0;
-      for (const task of await runtime.getTasks(session.id)) {
+      for (const task of await taskRows(runtime, session.id)) {
         if (typeof task.prompt !== 'string' || !task.prompt.trim() || task.status === 'cancelled') continue;
         if (!first || task.createdAt.localeCompare(first.createdAt) < 0) first = task;
         const taskUpdatedAt = task.updatedAt || task.createdAt;
@@ -697,7 +697,12 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     const skillRequests = request.body.skillRequests;
     if (skillRequests !== undefined && (!Array.isArray(skillRequests) || skillRequests.length > 16 || skillRequests.some(path => typeof path !== 'string' || !path.trim() || path.length > 4096))) throw new RuntimeError('INVALID_SKILL_REQUESTS', '请选择目录中的 Skill，最多 16 项', 400);
     const decision = await requireSessionExecution(request, request.params.id, 'session', 'turn.append');
-    if (requested === 'steer' && request.body.strictSteer && (!runtime.getDriver(request.params.id)?.steer || !(await runtime.getTasks(request.params.id)).some(task => task.status === 'running'))) throw new RuntimeError('invalid_argument', 'Steering requires a running turn that supports it', 400);
+    if (requested === 'steer' && request.body.strictSteer) {
+      const id = request.params.id;
+      if (!runtime.getDriver(id)?.steer || !(await (runtime.getQueueTaskStates?.(id) ?? runtime.getTasks(id))).some(task => task.status === 'running')) {
+        throw new RuntimeError('invalid_argument', 'Steering requires a running turn that supports it', 400);
+      }
+    }
     await auditTaskClient(runtime, request.params.id, 'send', client);
     // 插件斜杠命令在这里换成模板展开后的 prompt；时间线仍显示用户输入的原文。
     const pluginPrompt = options.plugins && prompt.startsWith('/')
@@ -712,7 +717,8 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
       try { steering = await runtime.injectQueued(request.params.id, task.id, decision?.source === 'owner' ? installationOwnerTaskActor : undefined); }
       catch (error) {
         // 持久投递意图可能已写入；异常后不能再用派发时的 queued 快照。
-        const currentTask = (await runtime.getTasks(request.params.id)).find(item => item.id === task.id);
+        const currentTask = runtime.getTask ? await runtime.getTask(request.params.id, task.id)
+          : (await runtime.getTasks(request.params.id)).find(item => item.id === task.id);
         if (!currentTask) throw error;
         steering = error instanceof RuntimeError && error.code === 'QUEUED_TASK_NOT_FOUND'
           ? { task: currentTask, outcome: 'moved' }
@@ -843,24 +849,26 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
   app.get<{ Params: { id: string } }>('/api/sessions/:id/task-authorizations', async request => {
     const sessionId = request.params.id;
     await requireSessionExecution(request, sessionId, 'session', 'task.view_result');
-    const records = await Promise.all((await runtime.getTasks(sessionId)).map(task => readTaskAuthorization(options.lark?.config, task.id, sessionId)));
+    const records = await Promise.all((await taskRows(runtime, sessionId)).map(task => readTaskAuthorization(options.lark?.config, task.id, sessionId)));
     return records.filter(record => record !== undefined);
   });
-  app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', listResponse, async request => {
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', listResponse, async (request, reply) => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
     const tasks = await runtime.getTasks(request.params.id);
+    const respond = (rows: typeof tasks) => Object.prototype.hasOwnProperty.call(request.query, SHARE_TOKEN_QUERY_KEY)
+      ? rows : sendRevalidatedJson(request, reply, rows);
     const store = options.lark?.config;
-    if (!store?.listByJsonField) return tasks;
+    if (!store?.listByJsonField) return respond(tasks);
     const candidates = tasks.filter(task => task.status === 'cancelled').map(task => task.id);
-    if (!candidates.length) return tasks;
+    if (!candidates.length) return respond(tasks);
     const session = await runtime.getSession(request.params.id);
     const appId = session && botAppIdOfSession(session);
-    if (!appId) return tasks;
+    if (!appId) return respond(tasks);
     const states = await readDeferredQuestionStatuses(store, appId, request.params.id, candidates);
-    return tasks.map(task => {
+    return respond(tasks.map(task => {
       const deferredQuestionStatus = states.get(task.id);
       return deferredQuestionStatus ? { ...task, deferredQuestionStatus } : task;
-    });
+    }));
   });
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>('/api/sessions/:id/stream', async (request, reply) => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');

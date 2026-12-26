@@ -20,7 +20,9 @@ export const events = sqliteTable('events', { id: text('id').primaryKey(), sessi
 export const toolCalls = sqliteTable('tool_calls', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), data: text('data').notNull(), ...timestamps });
 export const permissionRequests = sqliteTable('permission_requests', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), status: text('status').notNull(), data: text('data').notNull(), ...timestamps });
 export const errors = sqliteTable('errors', { id: text('id').primaryKey(), sessionId: text('session_id').notNull(), message: text('message').notNull(), details: text('details'), createdAt: text('created_at').notNull() });
-export const channelMappings = sqliteTable('channel_mappings', { id: text('id').primaryKey(), channel: text('channel').notNull(), externalId: text('external_id').notNull(), sessionId: text('session_id').notNull(), extra: text('extra'), createdAt: text('created_at').notNull() });
+export const channelMappings = sqliteTable('channel_mappings', { id: text('id').primaryKey(), channel: text('channel').notNull(), externalId: text('external_id').notNull(), sessionId: text('session_id').notNull(), extra: text('extra'), createdAt: text('created_at').notNull() }, table => [
+  index('channel_mappings_session_channel_external').on(table.sessionId, table.channel, table.externalId).where(sql`${table.sessionId} IS NOT NULL`)
+]);
 export const schemaMigrations = sqliteTable('schema_migrations', { version: integer('version').primaryKey(), appliedAt: text('applied_at').notNull(), name: text('name'), compatibleReaderVersion: integer('compatible_reader_version') });
 export const configs = sqliteTable('configs', { key: text('key').primaryKey(), value: text('value').notNull() }, table => [
   index(larkInteractionTaskIndex.name).on(sql.raw(larkInteractionTaskIndex.field)).where(sql.raw(larkInteractionTaskIndex.where)),

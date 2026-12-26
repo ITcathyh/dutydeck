@@ -187,8 +187,12 @@ function linkedNames(modules: string): string[] {
   return names;
 }
 
+// 仅对已核对过运行入口的依赖跳过包根的测试、文档和示例目录。
+const packagesWithDevAssets = new Set(['fastify', 'fast-json-stringify', 'pino', 'find-my-way', 'fast-uri', 'avvio', 'thread-stream', 'qs']);
+
 /** 只裁运行时用不到的包内资产；relativePath 是包根以下、统一使用 `/` 的相对路径。 */
 export function keepProductionDependencyAsset(packageName: string, relativePath: string, platform = process.platform, arch = process.arch): boolean {
+  if (packagesWithDevAssets.has(packageName) && /^(?:test|docs|examples|benchmarks?)(?:\/|$)/.test(relativePath)) return false;
   if (/\.d\.[cm]?ts(?:\.map)?$/.test(relativePath)) return false;
   if (packageName === '@larksuiteoapi/node-sdk' && /^(?:es|types)(?:\/|$)/.test(relativePath)) return false;
   // 部署使用已编译的 SQLite 原生模块，此文件只在检出目录编译时使用。

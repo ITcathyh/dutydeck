@@ -97,7 +97,8 @@ export interface ConfigRepository {
 
 export interface ChannelMappingRepository {
   get(channel: string, externalId: string): Promise<ChannelMapping | undefined>;
-  list(channel: string): Promise<ChannelMapping[]>;
+  /** SQLite returns a session's mappings by externalId. Unscoped reads retain their existing database order. */
+  list(channel: string, sessionId?: string): Promise<ChannelMapping[]>;
   /** Stop at the first matching request in a chat and time window. The caller validates the stored mapping. */
   someLarkRequestCandidate?(input: { channel: string; chatId: string; senderOpenId: string; startedAt: number; windowMs: number },
     matches: (mapping: Pick<ChannelMapping, 'externalId' | 'extra'>) => boolean): Promise<boolean>;

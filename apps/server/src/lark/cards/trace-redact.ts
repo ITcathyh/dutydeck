@@ -1,5 +1,5 @@
 import { repairCardStrongPunctuation } from './strong-punctuation.js';
-import { neutralizeCardTags, textFence } from '../../bots/card/card-elements.js';
+import { neutralizeCardTags, takeCodePoints, textFence } from '../../bots/card/card-elements.js';
 import { redactTraceText, sensitiveTraceKey } from '../../platform/secret-redaction.js';
 
 /** Agent 产出的卡片 markdown 正文：中和飞书标签，并修复标点紧贴 `**` 导致的粗体失效。 */
@@ -11,10 +11,8 @@ export const fenced = (value: unknown) => {
 
 export const truncate = (value: unknown, limit: number) => {
   const text = (typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '').trim();
-  if (text.length <= limit) return text;
-  const characters = Array.from(text);
-  if (characters.length <= limit) return text;
-  return `${characters.slice(0, limit).join('').trimEnd()}\n…（内容过长，已截断）`;
+  const prefix = takeCodePoints(text, limit);
+  return prefix === text ? text : `${prefix.trimEnd()}\n…（内容过长，已截断）`;
 };
 
 /** 工具步骤里的命令：脱敏，再去掉只对 Agent 有用的本轮参数（脱敏后是 `agent --turn [REDACTED]`）。 */

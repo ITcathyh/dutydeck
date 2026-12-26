@@ -3,14 +3,14 @@ import { redactTraceText } from '../../platform/secret-redaction.js';
 import { truncate, redactTraceValue, truncateTrace, redactToolText } from './trace-redact.js';
 import type { AgentEvent } from '@dutydeck/shared';
 import { compactTraceEntries } from './trace-compact.js';
-import { escapeCardInline } from '../../bots/card/card-elements.js';
+import { escapeCardInline, takeCodePoints } from '../../bots/card/card-elements.js';
 import type { TraceToolKind } from './tool-kind.js';
 
 export type { TraceToolKind } from './tool-kind.js';
 
 // 值自己就能说清自己是什么的字段。命令、路径、URL 裸着放也不会被读错，
 // 其余字段名必须留着：`{cwd:'/srv/repo'}` 去掉 cwd 之后就成了「执行了 /srv/repo」，
-// 与事实相反。toolPresentation 判断标题是否已覆盖输入时用的也是这一份。
+// 与事实相反。toolPanelDetails 判断标题是否已覆盖输入时用的也是这一份。
 const selfEvidentInputKeys = new Set(['command', 'cmd', 'path', 'file_path', 'url', 'href']);
 
 // JSON.stringify 把值里的换行写成字面 `\n`：一段 20 行的 python heredoc 会挤成一行带
@@ -30,8 +30,9 @@ const readableInput = (value: unknown): string => {
 };
 
 export const truncateInline = (value: string, limit = 64) => {
-  const chars = Array.from(value.replace(/\s+/g, ' ').trim());
-  return chars.length <= limit ? chars.join('') : `${chars.slice(0, Math.max(1, limit - 1)).join('').trimEnd()}…`;
+  const text = value.replace(/\s+/g, ' ').trim();
+  const prefix = takeCodePoints(text, limit);
+  return prefix === text ? text : `${takeCodePoints(prefix, Math.max(1, limit - 1)).trimEnd()}…`;
 };
 // CLI 命令常以一串环境变量赋值开头（`FOO=1 BAR=2 真正的命令 …`）。标题只有 64 个字符，
 // 两三个 NO_UPDATE_NOTIFIER 之类的开关就能把它占满：真实会话里三条不同的 lark-cli 调用
@@ -133,16 +134,20 @@ const firstValue = (value: unknown, keys: string[]): string | undefined => {
 // 不必为每一步跑整套脱敏正则；toolPresentation 也用这一份，两处判断不会分叉。
 const toolStatus = (entry: TraceEntry) => {
   const data = entry.data;
-  const normalized = (String(data.name ?? data.title ?? '').trim() || '工具').toLowerCase();
-  const command = typeof data.input === 'string' ? data.input.trim() : firstValue(data.input, ['command', 'cmd']);
   const status = String(data.status ?? (entry.type === 'tool_result' ? 'completed' : 'running')).toLowerCase();
   // grep / rg / find / test 这类命令「没有匹配」时以非零码退出，那是答案不是故障：
   // 命令属于这一类、输出里又没有报错字样时，不按失败算。
-  const outputText = data.output === undefined ? '' : typeof data.output === 'string' ? data.output : JSON.stringify(data.output);
-  const noMatchExit = /^(?:sudo\s+)?(?:grep|egrep|fgrep|rg|find|test|\[|diff|cmp)(?:\s|$)/.test(stripEnvAssignments(command ?? '').trim())
-    || /^(?:grep|glob|search)$/.test(normalized);
-  const benignNonZeroExit = /fail|error/.test(status) && noMatchExit
-    && !/(?:error|fatal|denied|no such file|not found|cannot|can't|invalid|unrecognized|usage:|timed? ?out)/i.test(outputText);
+  let benignNonZeroExit = false;
+  if (/fail|error/.test(status)) {
+    const normalized = (String(data.name ?? data.title ?? '').trim() || '工具').toLowerCase();
+    const command = typeof data.input === 'string' ? data.input.trim() : firstValue(data.input, ['command', 'cmd']);
+    const noMatchExit = /^(?:sudo\s+)?(?:grep|egrep|fgrep|rg|find|test|\[|diff|cmp)(?:\s|$)/.test(stripEnvAssignments(command ?? '').trim())
+      || /^(?:grep|glob|search)$/.test(normalized);
+    if (noMatchExit) {
+      const outputText = data.output === undefined ? '' : typeof data.output === 'string' ? data.output : JSON.stringify(data.output);
+      benignNonZeroExit = !/(?:error|fatal|denied|no such file|not found|cannot|can't|invalid|unrecognized|usage:|timed? ?out)/i.test(outputText);
+    }
+  }
   const failed = /fail|error|reject|cancel/.test(status) && !benignNonZeroExit;
   const running = /running|pending|started|in_progress/.test(status);
   return { failed, running };
@@ -190,6 +195,32 @@ const presentTool = (entry: TraceEntry) => {
     : path;
   const fullDetail = redactToolText(command ?? url ?? shortPath ?? (/^(?:tool|tool call)$/i.test(name) ? '' : name));
   const detail = truncateInline(stripEnvAssignments(fullDetail));
+  // 判定必须落在 fullDetail 实际取到的那个值上，不能各查各的：firstValue 先扫顶层再递归，
+  // `{cwd:'/srv/repo', args:{file_path:'a.ts'}}` 会让 path 取到 cwd、而独立查一次
+  // ['path','file_path'] 递归到 a.ts 判成 true，标题就退化成一个裸的 /srv/repo。
+  const selfEvidentDetail = Boolean(command || url || (path && path === filePath));
+  const { failed, running } = toolStatus(entry);
+  // 步骤标题只用人话：英文的工具描述（"Search for … in home directory"）不进标题，
+  // 中文描述保留——它比「分类 + 命令」更能说清这一步在做什么。
+  const readableDescription = description && /[\u4e00-\u9fff]/.test(description) ? description : undefined;
+  return {
+    kind,
+    action: redactTraceText(action),
+    description: readableDescription ? redactTraceText(readableDescription) : undefined,
+    detail,
+    statusLabel: failed ? '失败' : running ? '执行中' : '已完成',
+    statusColor: failed ? 'yellow' : running ? 'orange' : 'green',
+    // 普通的工具失败不用醒目颜色：任务真的失败时有红色标题栏，步骤级的失败只是过程。
+    indicatorColor: failed ? 'grey' : running ? 'trace_running' : 'trace_success',
+    elapsed: traceElapsed(data.startedAt ?? entry.timestamp, running ? undefined : data.completedAt ?? entry.timestamp),
+    selfEvidentDetail,
+    fullDetail
+  };
+};
+
+// 计数、状态和精简卡只需要步骤摘要。只有展开面板才需要遍历、脱敏和截断整份输入输出。
+export const toolPanelDetails = (entry: TraceEntry, { fullDetail, detail }: ToolPresentation) => {
+  const data = entry.data;
   // 标题已经完整展示了唯一的输入字段时，展开区里的「输入」只是把同一条内容再用
   // JSON 包一层：三行括号讲一件标题上已经写着的事。只有输入里还有标题没覆盖的字段，
   // 或标题被截断（fullDetail !== detail）时，展开才有内容可看。
@@ -207,26 +238,7 @@ const presentTool = (entry: TraceEntry) => {
       : Boolean(soleEntry) && selfEvidentInputKeys.has(soleEntry![0])
         && typeof soleEntry![1] === 'string' && redactToolText((soleEntry![1] as string).trim()) === fullDetail
   );
-  // 判定必须落在 fullDetail 实际取到的那个值上，不能各查各的：firstValue 先扫顶层再递归，
-  // `{cwd:'/srv/repo', args:{file_path:'a.ts'}}` 会让 path 取到 cwd、而独立查一次
-  // ['path','file_path'] 递归到 a.ts 判成 true，标题就退化成一个裸的 /srv/repo。
-  const selfEvidentDetail = Boolean(command || url || (path && path === firstValue(data.input, ['path', 'file_path'])));
-  const { failed, running } = toolStatus(entry);
-  // 步骤标题只用人话：英文的工具描述（"Search for … in home directory"）不进标题，
-  // 中文描述保留——它比「分类 + 命令」更能说清这一步在做什么。
-  const readableDescription = description && /[\u4e00-\u9fff]/.test(description) ? description : undefined;
   return {
-    kind,
-    action: redactTraceText(action),
-    description: readableDescription ? redactTraceText(readableDescription) : undefined,
-    detail,
-    statusLabel: failed ? '失败' : running ? '执行中' : '已完成',
-    statusColor: failed ? 'yellow' : running ? 'orange' : 'green',
-    // 普通的工具失败不用醒目颜色：任务真的失败时有红色标题栏，步骤级的失败只是过程。
-    indicatorColor: failed ? 'grey' : running ? 'trace_running' : 'trace_success',
-    elapsed: traceElapsed(data.startedAt ?? entry.timestamp, running ? undefined : data.completedAt ?? entry.timestamp),
-    selfEvidentDetail,
-    fullDetail,
     titleCoversInput,
     // 顺序不能反：redactTraceValue 里那条「字段名命中就整值替换」的规则（sensitiveTraceKey）
     // 只在对象形态下生效。先拍成文本再脱敏的话，它就退化成纯文本正则——而文本正则的值形状

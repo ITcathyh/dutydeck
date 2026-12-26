@@ -1,12 +1,52 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_FOLLOWUP } from '@dutydeck/shared';
-import { conclusionPlainText, finalSection, displayCommand, displayWidth, formatTurnSpan, isIndexColumn, isSequenceColumn, liveTurnFacts, liveTurnSections, nowrapColumns, rhythmBarHeight, rhythmBucketCount, rhythmBuckets, rhythmLiveSpan, shareableEvents, shareNowLine, shareStatus, summaryTurnFacts, turnMomentWidth } from './share-view';
+import { createShareableEventProjector, conclusionPlainText, finalSection, displayCommand, displayWidth, formatTurnSpan, isIndexColumn, isSequenceColumn, liveTurnFacts, liveTurnSections, nowrapColumns, rhythmBarHeight, rhythmBucketCount, rhythmBuckets, rhythmLiveSpan, shareableEvents, shareNowLine, shareStatus, summaryTurnFacts, turnMomentWidth } from './share-view';
+import { createEventWindow, mergeReconciledEvents } from '../stream/event-history';
 import { buildTimeline, buildTimelineSections, type TimelineEvent } from './timeline';
 import type { DockEvent, HistoryTurnSummary, Task } from '../api';
 
 const local = (hour: number, minute: number, day = 4) => new Date(2026, 10, day, hour, minute).toISOString();
 
 describe('分享页状态', () => {
+  it('追加只过滤新记录，回放、补页或跳过一帧时重新核对整段记录', () => {
+    const project = createShareableEventProjector();
+    let reads = 0;
+    const make = (sequence: number, hidden = false): DockEvent => ({
+      id: String(sequence), type: 'text', timestamp: '', sequence,
+      get data() { reads++; return { text: String(sequence), origin: hidden ? BACKGROUND_FOLLOWUP : undefined }; }
+    });
+    let window = createEventWindow([make(2), make(3)]);
+    const first = project(window);
+    expect(first.events).toBe(window.events);
+    reads = 0;
+    window = mergeReconciledEvents(window, [make(4, true)]);
+    expect(project(window).events).toBe(first.events);
+    window = mergeReconciledEvents(window, [make(5), make(6, true)]);
+    const next = project(window);
+    expect(reads).toBe(3);
+    expect(next.previousEvents).toBe(first.events);
+    expect(next.changes?.map(event => event.sequence)).toEqual([5]);
+    expect(next.events).toEqual(shareableEvents(window.events));
+    for (const changes of [[make(2, true), make(7)], [make(1), make(4)], [make(8)]]) {
+      window = mergeReconciledEvents(window, changes);
+      if (changes.length === 1) window = mergeReconciledEvents(window, [make(9)]);
+      expect(project(window)).toEqual({ events: shareableEvents(window.events) });
+    }
+    expect(project().events).toEqual([]);
+  });
+
+  it('跳过一次实时更新后，已被摘要收起的前缀不会通过旧增量重新出现', () => {
+    const project = createShareableEventProjector();
+    const make = (sequence: number): DockEvent => ({ id: String(sequence), sequence, type: 'text', timestamp: '', data: { text: String(sequence) } });
+    const initial = createEventWindow([make(1)]);
+    project(initial);
+    const skipped = mergeReconciledEvents(initial, [make(2)]);
+    const trimmed = { ...skipped, events: [] };
+    expect(project(trimmed)).toEqual({ events: [] });
+    const next = mergeReconciledEvents(trimmed, [make(3)]);
+    expect(project(next).events).toEqual([make(3)]);
+  });
+
   it('不出现工作台用语：空闲按最近一轮的结局显示，归档优先', () => {
     expect(shareStatus({ state: 'idle' }, 'completed')).toEqual({ label: '已完成', tone: 'done' });
     expect(shareStatus({ state: 'idle' }, 'failed')).toEqual({ label: '失败', tone: 'failed' });
@@ -168,6 +208,29 @@ describe('一轮的事实', () => {
       const sections = buildTimelineSections(buildTimeline(input), [], false);
       expect(liveTurnSections(sections).startedAt).toBe(startedAt);
       expect(liveTurnFacts(sections, false).startedAt).toBe(startedAt);
+    }
+  });
+
+  it('复用工具时间，保留乱序、同一时刻和无效时间的统计规则，结束时补齐未完成的终点', () => {
+    const start = '2026-11-04T06:37:05.000Z', later = '2026-11-04T06:38:00.000Z';
+    const first = Date.parse(start), second = Date.parse(later);
+    const events = [later, '!', start, later].map((timestamp, index) => ({
+      id: String(index), sequence: index + 1, type: 'tool_call', timestamp, data: { id: String(index) }
+    }));
+    const sections = buildTimelineSections(events);
+    const parse = vi.spyOn(Date, 'parse');
+    try {
+      const running = liveTurnFacts(sections, true);
+      expect(running.toolCount).toBe(4);
+      expect(running.lastTool?.id).toBe('3');
+      expect(running.spans).toEqual([[first, undefined], [second, undefined], [second, undefined]]);
+      parse.mockClear();
+      const stopped = liveTurnFacts(sections, false);
+      expect(stopped.spans).toEqual([[first, first], [second, second], [second, second]]);
+      expect(parse).not.toHaveBeenCalledWith(start);
+      expect(parse).not.toHaveBeenCalledWith(later);
+    } finally {
+      parse.mockRestore();
     }
   });
 

@@ -24,6 +24,9 @@ describe('storage windows and task recovery context', () => {
 
     const capped = await repos.events.listWindow('ses_history', { afterSequence: 250, beforeSequence: 1_400, limit: 50_000 });
     expect(capped).toHaveLength(EVENT_WINDOW_MAX_LIMIT);
+    const replay = await repos.events.list('ses_history', 250);
+    expect(replay).toHaveLength(1_250);
+    expect(replay.slice(0, EVENT_WINDOW_MAX_LIMIT)).toStrictEqual(capped);
     expect(capped[0]?.sequence).toBe(251);
     expect(capped.at(-1)?.sequence).toBe(1_250);
 
@@ -54,6 +57,9 @@ describe('storage windows and task recovery context', () => {
       finally { writer.close(); }
 
       const full = await repos.events.list(sessionId);
+      expect(full[0]).toStrictEqual({ ...event(1), type: 'tool_result', data: { nested: ['结果'] }, raw: 'native output',
+        taskId: 'task', attemptId: 'attempt', settlementId: 'settlement' });
+      expect(full[1]).toStrictEqual({ ...event(3), data: null, raw: null, taskId: null, attemptId: null, settlementId: null });
       for (const afterSequence of [undefined, 1]) for (const beforeSequence of [undefined, 8]) {
         const candidates = full.filter(row => (afterSequence === undefined || row.sequence > afterSequence)
           && (beforeSequence === undefined || row.sequence < beforeSequence));
@@ -109,15 +115,32 @@ describe('storage windows and task recovery context', () => {
   });
 });
 
-it('decodes currentAttemptId from both Drizzle rows and raw SQLite retry rows', async () => {
+it('reads identical session fields by ID and in creation order without sharing mutable rows', async () => {
+  const repos = createRepositories(':memory:');
+  try {
+    const base = { id: 'later', agentId: 'agent', state: 'idle' as const, cwd: '/tmp', runId: 'run', createdAt: '2', updatedAt: '2' };
+    const full = { ...base, id: 'earlier', createdAt: '1', model: 'model', reasoningEffort: 'low', systemPrompt: 'prompt',
+      permissionMode: 'ask' as const, source: 'lark', sourceId: 'source', archivedAt: '2', protocol: 'pty-cli' as const, terminalBackend: 'tmux' as const, error: 'message' };
+    await repos.sessions.save(base);
+    await repos.sessions.save(full);
+    const rows = await repos.sessions.list();
+    expect(rows).toStrictEqual([full, { ...base, model: null, reasoningEffort: null, systemPrompt: null, permissionMode: 'ask',
+      source: null, sourceId: null, archivedAt: null, protocol: null, terminalBackend: null, error: null }]);
+    rows[0]!.model = 'edited';
+    expect(await repos.sessions.get(full.id)).toStrictEqual(full);
+    expect(await repos.sessions.get('missing')).toBeUndefined();
+  } finally { repos.close(); }
+});
+
+it('decodes currentAttemptId from single, historical and retry task reads', async () => {
   const repos = createRepositories(':memory:');
   try {
     const task: TaskRecord = { id: 'task_attempt', sessionId: 'ses_attempt', prompt: 'task', status: 'queued',
-      currentAttemptId: 'attempt_current', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      currentAttemptId: 'attempt_current', queuePosition: 0, interruptedByActor: 'actor', executionContext: { agentPrompt: 'queued' }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await repos.tasks.save(task);
-    expect(await repos.tasks.get!(task.id)).toMatchObject({ currentAttemptId: 'attempt_current' });
-    expect((await repos.tasks.listBySession(task.sessionId))[0]).toMatchObject({ currentAttemptId: 'attempt_current' });
-    expect((await repos.tasks.enqueue!(task, 'back')).task).toMatchObject({ currentAttemptId: 'attempt_current' });
+    expect(await repos.tasks.get!(task.id)).toStrictEqual(task);
+    expect((await repos.tasks.listBySession(task.sessionId))[0]).toStrictEqual(task);
+    expect((await repos.tasks.enqueue!(task, 'back')).task).toStrictEqual(task);
     await repos.tasks.save({ ...task, id: 'legacy', currentAttemptId: undefined });
     expect(await repos.tasks.get!('legacy')).not.toHaveProperty('currentAttemptId');
   } finally { repos.close(); }

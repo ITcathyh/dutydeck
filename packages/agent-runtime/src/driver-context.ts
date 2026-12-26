@@ -6,7 +6,7 @@ import { digest } from './ledger.js';
 import type { RevocationReason } from './ownership.js';
 
 type Permit = OperationPermit | ChildPermit;
-interface Entry { resourceId: string; operation: boolean; scope: ResourceOperationScope; child?: ChildProcess; exited: boolean; valid?: () => boolean; tail?: Promise<void>; finishTail?: () => void; finished?: boolean; exit?: Promise<void>; }
+interface Entry { resourceId: string; operation: boolean; scope: ResourceOperationScope; child?: ChildProcess; exited: boolean; valid?: () => boolean; tail?: Promise<void>; finishTail?: () => void; exit?: Promise<void>; }
 
 /** One instance owns all callbacks, even after its execution owner is revoked. */
 export class ControlledDriverResources {
@@ -14,6 +14,11 @@ export class ControlledDriverResources {
   readonly rootOperation: OperationPermit;
   readonly context: DriverContext;
   private readonly permits = new Map<Permit, Entry>();
+  // Closed operations still need durable stop checks, but their callbacks can retain an entire turn.
+  private readonly finishedOperationIds: string[] = [];
+  // Keep creation order for cleanup and submission. A released child has durable exit evidence.
+  private readonly children = new Map<string, ChildPermit | undefined>();
+  private finishedPermits = new WeakMap<Permit, Entry>();
   private revokedBy?: RevocationReason;
   private startupSettled = false;
   private nativeRef?: NativeContextRef;
@@ -38,23 +43,23 @@ export class ControlledDriverResources {
         const entry=this.entry(selected,true);this.assertEntry(entry);return this.operation(entry.scope,selected,entry.valid);
       },
       beginCleanup: (resourceIds?:string[]) => {
-        const targets=resourceIds ?? [...this.permits.values()].filter(e=>!e.operation).map(e=>e.resourceId);
+        const targets=resourceIds ?? [...this.children.keys()];
         if (!targets.length) targets.push(this.entry(this.rootOperation,true).resourceId);
         return this.operation({kind:'cleanup',resourceIds:targets});
       },
       beforeCreate:(parent:OperationPermit,kind:'process')=>{
         const entry=this.entry(parent,true);this.assertEntry(entry);
         const row=this.execution().beforeCreate(this.fence,{resourceId:makeId('resource'),parentResourceId:entry.resourceId,kind});
-        const permit=Object.freeze({}) as ChildPermit;this.permits.set(permit,{resourceId:row.resourceId,operation:false,scope:entry.scope,exited:false,valid:entry.valid});return permit;
+        const permit=Object.freeze({}) as ChildPermit;this.children.set(row.resourceId,permit);this.permits.set(permit,{resourceId:row.resourceId,operation:false,scope:entry.scope,exited:false,valid:entry.valid});return permit;
       },
-      assertCreation:(permit:ChildPermit)=>{const entry=this.entry(permit,false);this.assertEntry(entry);const row=this.row(entry);if(row.stage!=='pending'||row.identity||entry.child)throw new RuntimeError('RESOURCE_CREATION_FINISHED','Child permit has already been consumed',409);},
+      assertCreation:(permit:ChildPermit)=>{const entry=this.entry(permit,false);this.assertEntry(entry);const row=this.row(entry,this.snapshot());if(row.stage!=='pending'||row.identity||entry.child||entry.exited)throw new RuntimeError('RESOURCE_CREATION_FINISHED','Child permit has already been consumed',409);},
       spawned:(permit:ChildPermit,child:ChildProcess)=>this.capture(permit,child),
       creationFinished:(permit:Permit,result:'created'|'not_created'|'unknown')=>this.finish(permit,result)
     };
     this.context=Object.freeze({...fence,protocol:'controlled-v1' as const,driverInstanceId:this.driverInstanceId,executionDomain,mode:original?'attach' as const:'create' as const,rootOperation:this.rootOperation,resources,
       assertSubmission:(input:DriverSubmission)=>{
         const entry=this.entry(input.operation,true);this.assertScope(entry.scope);
-        if(entry.scope.kind!=='submission'||entry.scope.taskId!==input.taskId||entry.scope.attemptId!==input.attemptId||entry.scope.submissionId!==input.submissionId||this.row(entry).stage!=='pending')throw new RuntimeError('SUBMISSION_SCOPE_CONFLICT','Original submission permit is not active',409);
+        if(entry.scope.kind!=='submission'||entry.scope.taskId!==input.taskId||entry.scope.attemptId!==input.attemptId||entry.scope.submissionId!==input.submissionId||this.row(entry,this.snapshot()).stage!=='pending')throw new RuntimeError('SUBMISSION_SCOPE_CONFLICT','Original submission permit is not active',409);
         if(input.inputDigest!==digest({prompt:input.prompt,executionOptions:input.executionOptions}))throw new RuntimeError('SUBMISSION_DIGEST_CONFLICT','Frozen prompt/options changed',409);
         this.execution().assertDriverSubmission(this.fence,{taskId:input.taskId,attemptId:input.attemptId,submissionId:input.submissionId,driverInstanceId:this.driverInstanceId,inputDigest:input.inputDigest});
         const stored=this.repository.getTaskExecution(input.taskId)?.currentAttempt?.submission;
@@ -84,13 +89,17 @@ export class ControlledDriverResources {
       }}});
   }
   private entry(permit:Permit,operation?:boolean):Entry {
-    const entry=this.permits.get(permit);
+    const entry=this.permits.get(permit) ?? this.finishedPermits.get(permit);
     if (!entry || operation!==undefined&&entry.operation!==operation) throw new RuntimeError('RESOURCE_PERMIT_INVALID','Permit belongs to another driver or resource kind',409);
     return entry;
   }
-  private row(entry:Entry):DriverResource {
-    const r=this.repository.getResources(this.fence.sessionId).find(r=>r.resourceId===entry.resourceId);
-    if (!r) throw new RuntimeError('DRIVER_RESOURCE_MISSING','Original resource record is missing',409);return r;
+  private row({ resourceId }: Pick<Entry, 'resourceId'>, snapshot?: ReadonlyMap<string, DriverResource>): DriverResource {
+    const row = snapshot ? snapshot.get(resourceId) : this.repository.getResource(this.fence.sessionId, resourceId);
+    if (!row) throw new RuntimeError('DRIVER_RESOURCE_MISSING','Original resource record is missing',409);
+    return row;
+  }
+  private snapshot(resources = this.repository.getResources(this.fence.sessionId)) {
+    return new Map(resources.map(row => [row.resourceId, row]));
   }
   private assertScope(scope:ResourceOperationScope) {
     if (scope.kind!=='cleanup'&&(this.revokedBy||!this.valid()||!this.startupSettled&&!this.startupValid())) throw new RuntimeError('RESOURCE_OWNER_REVOKED','Original driver owner was revoked',409);
@@ -104,11 +113,11 @@ export class ControlledDriverResources {
     const r=this.execution().beforeControlledOperation(this.fence,{resourceId:makeId('operation'),driverInstanceId:this.driverInstanceId,scope,...(parent?{parentResourceId:this.entry(parent,true).resourceId}:{})});
     let finishTail!:()=>void;
     const tail=new Promise<void>(resolve=>{finishTail=resolve;});
-    const permit=Object.freeze({}) as OperationPermit;this.permits.set(permit,{resourceId:r.resourceId,operation:true,scope,exited:false,valid,tail,finishTail,finished:false});return permit;
+    const permit=Object.freeze({}) as OperationPermit;this.permits.set(permit,{resourceId:r.resourceId,operation:true,scope,exited:false,valid,tail,finishTail});return permit;
   }
   private capture(permit:ChildPermit,child:ChildProcess) {
     const entry=this.entry(permit,false);
-    if(entry.child)throw new RuntimeError('RESOURCE_PERMIT_CONSUMED','A child permit cannot bind twice',409);
+    if(entry.child||entry.exited)throw new RuntimeError('RESOURCE_PERMIT_CONSUMED','A child permit cannot bind twice',409);
     entry.child=child;
     let finishExit!:()=>void;entry.exit=new Promise<void>(resolve=>{finishExit=resolve;});
     const exited=()=>{entry.exited=true;finishExit();try{this.exited(permit);}catch{/* Keep durable pending evidence if the claim or write is unavailable. */}};
@@ -135,20 +144,45 @@ export class ControlledDriverResources {
       this.execution().creationFinished(this.fence,r.resourceId,r.revision,result);
     } finally {
       // The callback proves its local tail ended even if the durable write fails.
-      if(entry.operation){entry.finished=true;entry.finishTail?.();}
+      if (entry.operation && this.permits.delete(permit)) {
+        this.finishedOperationIds.push(entry.resourceId);
+        this.finishedPermits.set(permit, entry);
+        entry.finishTail?.();
+        entry.finishTail = undefined;
+        entry.tail = undefined;
+      }
     }
   }
   private exited(permit:ChildPermit) {
     const entry=this.entry(permit,false);if(entry.child&&!entry.exited&&entry.child.exitCode===null&&entry.child.signalCode===null)throw new RuntimeError('RESOURCE_EXIT_UNPROVEN','The original child has not exited',409);
-    let r=this.row(entry);
-    if(r.stage==='pending') { this.finish(permit,r.identity?'created':'unknown');r=this.row(entry); }
-    if(r.observations.at(-1)?.state==='gone')return;
-    this.execution().observed(this.fence,r.resourceId,r.revision,{observationId:makeId('observation'),...(r.identity?{identityId:r.identity.identityId}:{}),state:'gone',evidenceRef:'original-child-exit',observedAt:now()});
+    this.recordExit(this.row(entry));
+    // Once the write is confirmed, retain the consumed permit only while its caller still holds it.
+    entry.child = undefined;
+    entry.exit = undefined;
+    entry.exited = true;
+    this.children.set(entry.resourceId, undefined);
+    this.permits.delete(permit);
+    this.finishedPermits.set(permit, entry);
+  }
+  private recordExit(row: DriverResource) {
+    if (row.stage === 'pending') {
+      this.execution().creationFinished(this.fence, row.resourceId, row.revision, row.identity ? 'created' : 'unknown');
+      row = this.row(row);
+    }
+    if (row.observations.at(-1)?.state === 'gone') return;
+    this.execution().observed(this.fence,row.resourceId,row.revision,{observationId:makeId('observation'),...(row.identity?{identityId:row.identity.identityId}:{}),state:'gone',evidenceRef:'original-child-exit',observedAt:now()});
   }
   ready(){this.finish(this.rootOperation,'created');this.startupSettled=true;}
   revoke(reason:RevocationReason){this.revokedBy??=reason;}
-  refs(){return [...this.permits.values()].filter(e=>!e.operation).map(e=>this.row(e)).filter(r=>r.stage==='created'&&r.identity&&r.observations.at(-1)?.state==='live').map(r=>({resourceId:r.resourceId,identityId:r.identity!.identityId}));}
-  reusableIds(){return new Set(this.refs().map(ref=>ref.resourceId));}
+  refs(resources?: DriverResource[]) {
+    const children = [...this.children.keys()];
+    if (!children.length) return [];
+    const snapshot = this.snapshot(resources);
+    return children.map(resourceId => this.row({ resourceId }, snapshot))
+      .filter(r => r.stage === 'created' && r.identity && r.observations.at(-1)?.state === 'live')
+      .map(r => ({resourceId:r.resourceId,identityId:r.identity!.identityId}));
+  }
+  reusableIds(resources?: DriverResource[]){return new Set(this.refs(resources).map(ref=>ref.resourceId));}
   private prepare(input:DriverSubmissionInput):Omit<DriverSubmission,'operation'|'onAccepted'> {
     if(this.nativeCreation&&(!this.nativeRef||!this.nativeProof))throw new RuntimeError('NATIVE_CONTEXT_PROOF_REQUIRED','Strict native context preparation has not completed',409);
     const refs=this.refs().map(ref=>Object.freeze(ref));Object.freeze(refs);
@@ -181,7 +215,7 @@ export class ControlledDriverResources {
     // Nested operations can still be unwinding. Their explicit finish callbacks,
     // rather than the failed outer factory, prove those continuations ended.
     while(true){
-      const tails=[...this.permits.values()].filter(entry=>entry.operation&&!entry.finished);
+      const tails=[...this.permits.values()].filter(entry=>entry.operation);
       if(!tails.length)break;
       await Promise.all(tails.map(entry=>entry.tail));
     }
@@ -195,13 +229,28 @@ export class ControlledDriverResources {
     if(failures.length)throw new AggregateError(failures,'Failed factory resource cleanup could not be fully persisted');
   }
   stopped(){
-    for(const [permit,entry]of this.permits)if(!entry.operation&&entry.child&&(entry.child.exitCode!==null||entry.child.signalCode!==null))this.exited(permit as ChildPermit);
-    const pending=[...this.permits.values()].filter(e=>this.row(e).stage==='pending');
-    if(pending.length)throw new RuntimeError('DRIVER_CREATION_PENDING','Original creation tails are still pending',409);
+    let snapshot = this.snapshot();
+    for (const [resourceId, permit] of this.children) {
+      const child = permit && this.entry(permit, false).child;
+      if (permit && (!child || child.exitCode === null && child.signalCode === null)) continue;
+      const row = this.row({ resourceId }, snapshot);
+      if (!permit && row.stage !== 'pending' && row.observations.at(-1)?.state === 'gone') continue;
+      if (permit) this.exited(permit);
+      else this.recordExit(row);
+      snapshot = this.snapshot();
+    }
+    // Check every original id, including locally finished callbacks whose writes may have failed.
+    const ids = [...this.finishedOperationIds, ...this.children.keys()];
+    for (const entry of this.permits.values()) if (entry.operation) ids.push(entry.resourceId);
+    const pending = ids.map(resourceId => this.row({ resourceId }, snapshot)).some(row => row.stage === 'pending');
+    if (pending) throw new RuntimeError('DRIVER_CREATION_PENDING','Original creation tails are still pending',409);
   }
   /** Release in-memory permit/child references after durable stop evidence exists. */
   dispose(){
     this.permits.clear();
+    this.children.clear();
+    this.finishedPermits = new WeakMap();
+    this.finishedOperationIds.length = 0;
     this.nativeRef = undefined;
     this.nativeProof = undefined;
     this.nativeCreation = undefined;

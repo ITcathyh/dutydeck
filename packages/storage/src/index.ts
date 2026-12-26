@@ -18,7 +18,7 @@ import { createConfigTransaction } from './config-transaction.js';
 export { assertBotProcessStartup, botProcessKey, botProcessMigrationKey, type BotProcessBinding } from './bot-process.js';
 export { memoryJobVersionDigest } from './memory-jobs.js';
 import Database from 'better-sqlite3';
-import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
@@ -56,6 +56,8 @@ export { latestSchemaVersion, readerVersions } from './migrations.js';
 export const EVENT_WINDOW_DEFAULT_LIMIT = 200;
 export const EVENT_WINDOW_MAX_LIMIT = 1_000;
 export const PRE_V10_BACKUP_SUFFIX = '.pre-v10.bak';
+// Session columns are plain text. Let SQLite return the schema's property names directly.
+const sessionFields = Object.entries(getTableColumns(sessions)).map(([name, column]) => `"${column.name}" AS "${name}"`).join(',');
 const latestUsageQueries = Object.values(usageFields).map(bit =>
   `SELECT id,session_id AS sessionId,sequence,type,timestamp,data,raw,task_id AS taskId,
     attempt_id AS attemptId,settlement_id AS settlementId FROM events
@@ -146,7 +148,10 @@ function decodeEventWindowRow([id, sessionId, sequence, type, timestamp, data, r
   return { id, sessionId, sequence, type, timestamp, data: JSON.parse(data), raw, taskId, attemptId, settlementId } as AgentEvent;
 }
 
-type TaskRowLike = typeof tasks.$inferSelect | {
+type ConversationRow = [id: string, sessionId: string, sequence: number, type: string, timestamp: string, data: string,
+  taskId: string | null, attemptId: string | null, settlementId: string | null, previousTask: string | null];
+
+type TaskRowLike = {
   id: string;
   session_id: string;
   prompt: string;
@@ -160,25 +165,17 @@ type TaskRowLike = typeof tasks.$inferSelect | {
 };
 
 function decodeTask(row: TaskRowLike): TaskRecord {
-  const sessionId = 'sessionId' in row ? row.sessionId : row.session_id;
-  const executionContextRaw = 'executionContext' in row ? row.executionContext : row.execution_context;
-  const interruptedByActor = 'interruptedByActor' in row ? row.interruptedByActor : row.interrupted_by_actor;
-  const queuePosition = 'queuePosition' in row ? row.queuePosition : row.queue_position;
-  const currentAttemptId = 'currentAttemptId' in row ? row.currentAttemptId : row.current_attempt_id;
-  const createdAt = 'createdAt' in row ? row.createdAt : row.created_at;
-  const updatedAt = 'updatedAt' in row ? row.updatedAt : row.updated_at;
-
   return {
     id: row.id,
-    sessionId,
+    sessionId: row.session_id,
     prompt: row.prompt,
     status: row.status,
-    executionContext: executionContextRaw ? JSON.parse(executionContextRaw) : undefined,
-    ...(interruptedByActor ? { interruptedByActor } : {}),
-    ...(currentAttemptId ? { currentAttemptId } : {}),
-    ...(queuePosition !== null && queuePosition !== undefined ? { queuePosition } : {}),
-    createdAt,
-    updatedAt
+    executionContext: row.execution_context ? JSON.parse(row.execution_context) : undefined,
+    ...(row.interrupted_by_actor ? { interruptedByActor: row.interrupted_by_actor } : {}),
+    ...(row.current_attempt_id ? { currentAttemptId: row.current_attempt_id } : {}),
+    ...(row.queue_position != null ? { queuePosition: row.queue_position } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
   };
 }
 
@@ -255,15 +252,16 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
   const insight = createSessionInsightRepository(sqlite, control);
   // Per-event reads: build and prepare each query once, on first use, instead of on every call.
   const once = <T>(build: () => T) => { let prepared: T | undefined; return () => (prepared ??= build()); };
-  const sessionById = once(() => db.select().from(sessions).where(eq(sessions.id, sql.placeholder('id'))).prepare());
+  const sessionById = once(() => sqlite.prepare<[string], Session>(`SELECT ${sessionFields} FROM sessions WHERE id=?`));
+  const sessionsByCreation = once(() => sqlite.prepare<[], Session>(`SELECT ${sessionFields} FROM sessions ORDER BY created_at`));
   const agentById = once(() => db.select().from(agentConfigs).where(eq(agentConfigs.id, sql.placeholder('id'))).prepare());
-  const taskById = once(() => db.select().from(tasks).where(eq(tasks.id, sql.placeholder('id'))).prepare());
-  const tasksBySession = once(() => db.select().from(tasks).where(eq(tasks.sessionId, sql.placeholder('sessionId'))).orderBy(asc(tasks.createdAt)).prepare());
+  const mappingsBySession = once(() => db.select().from(channelMappings).where(and(eq(channelMappings.channel, sql.placeholder('channel')),
+    eq(channelMappings.sessionId, sql.placeholder('sessionId')))).orderBy(asc(channelMappings.externalId)).prepare());
   const upsertToolCall = () => cachedStatement(sqlite, 'INSERT INTO tool_calls (id,session_id,data,created_at,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at');
   const sessionHighWaterMark = () => cachedStatement(sqlite, 'SELECT COALESCE(MAX(sequence),0) AS sequence FROM events WHERE session_id=?');
   const insertEvent = once(() => db.insert(events).values({ id: sql.placeholder('id'), sessionId: sql.placeholder('sessionId'), sequence: sql.placeholder('sequence'), type: sql.placeholder('type'),
     timestamp: sql.placeholder('timestamp'), data: sql.placeholder('data'), raw: sql.placeholder('raw'), taskId: sql.placeholder('taskId'), attemptId: sql.placeholder('attemptId'), settlementId: sql.placeholder('settlementId') }).prepare());
-  const eventsAfter = once(() => db.select().from(events).where(and(eq(events.sessionId, sql.placeholder('sessionId')), gt(events.sequence, sql.placeholder('afterSequence')))).orderBy(asc(events.sequence)).prepare());
+  const eventsAfter = once(() => buildEventWindow(true, false, false));
   const deferredConfirmation = once(() => db.select().from(events).where(and(eq(events.sessionId, sql.placeholder('sessionId')), eq(events.taskId, sql.placeholder('taskId')),
     eq(events.type, 'status'), sql`${events.id} = ('deferred:' || ${events.attemptId})`)).orderBy(asc(events.sequence)).limit(1).prepare());
   const latestPermissionRequest = once(() => db.select().from(events).where(and(eq(events.sessionId, sql.placeholder('sessionId')), eq(events.taskId, sql.placeholder('taskId')),
@@ -293,12 +291,12 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       async delete(id) { db.delete(agentConfigs).where(eq(agentConfigs.id, id)).run(); }
     },
     sessions: {
-      async list() { return db.select().from(sessions).orderBy(asc(sessions.createdAt)).all() as Session[]; },
-      async get(id) { return sessionById().get({ id }) as Session | undefined; },
+      async list() { return sessionsByCreation().all(); },
+      async get(id) { return sessionById().get(id); },
       async save(s) {
         sqlite.transaction(() => {
           if (execution.authority() === 'ledger_v1') {
-            const current = db.select().from(sessions).where(eq(sessions.id, s.id)).get();
+            const current = sessionById().get(s.id);
             if (!current) throw new RuntimeError('EXECUTION_LEDGER_REQUIRED', 'Session creation requires a bound ledger command', 409);
             for (const key of ['state', 'runId', 'archivedAt', 'error', 'agentId', 'cwd', 'source', 'sourceId', 'protocol', 'terminalBackend', 'createdAt'] as const) {
               if ((current[key] ?? null) !== (s[key] ?? null)) throw new RuntimeError('EXECUTION_LEDGER_REQUIRED', `Session ${key} requires a bound ledger command`, 409);
@@ -311,7 +309,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     tasks: {
       async listRunSummaries() { return readRunSummaries(); },
       async get(id) {
-        const row = taskById().get({ id });
+        const row = cachedStatement(sqlite, 'SELECT * FROM tasks WHERE id = ?').get(id) as TaskRowLike | undefined;
         return row ? decodeTask(row) : undefined;
       },
       async create(task) {
@@ -323,7 +321,9 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         legacyWrite(() => db.insert(tasks).values(row).onConflictDoUpdate({ target: tasks.id, set: row }).run());
       },
       async listBySession(sessionId) {
-        return tasksBySession().all({ sessionId }).map(decodeTask);
+        const rows = cachedStatement(sqlite, `SELECT id,session_id,prompt,status,execution_context,interrupted_by_actor,
+          current_attempt_id,queue_position,created_at,updated_at FROM tasks WHERE session_id=? ORDER BY created_at`).iterate(sessionId);
+        return Array.from(rows as Iterable<TaskRowLike>, decodeTask);
       },
       async getPreviousTaskActivity(sessionId, taskId) {
         const timestamps = cachedStatement(sqlite, `SELECT updated_at FROM tasks
@@ -431,8 +431,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
           if (!row) {
             return undefined;
           }
-          const rowSessionId = 'sessionId' in row ? row.sessionId : row.session_id;
-          if (rowSessionId !== sessionId || row.status !== 'queued') {
+          if (row.session_id !== sessionId || row.status !== 'queued') {
             return undefined;
           }
 
@@ -469,18 +468,21 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
       // Columns the event omits are written as NULL, as the unprepared insert did.
       async append(e) { legacyWrite(() => insertEvent().run({ id: e.id, sessionId: e.sessionId, sequence: e.sequence, type: e.type, timestamp: e.timestamp, data: JSON.stringify(e.data),
         raw: e.raw ?? null, taskId: e.taskId ?? null, attemptId: e.attemptId ?? null, settlementId: e.settlementId ?? null })); },
-      async list(sessionId, afterSequence = 0) { return eventsAfter().all({ sessionId, afterSequence }).map(decodeEvent); },
+      async list(sessionId, afterSequence = 0) {
+        // An unbounded replay should not hold every serialized payload alongside the decoded events.
+        return Array.from(eventsAfter().iterate({ sessionId, afterSequence, limit: -1 }), decodeEventWindowRow);
+      },
       async listTaskConversation(sessionId) {
-        const rows = cachedStatement(sqlite, `SELECT e.id,e.session_id AS sessionId,e.sequence,e.type,e.timestamp,e.data,
-          e.task_id AS taskId,e.attempt_id AS attemptId,e.settlement_id AS settlementId,
+        const rows = cachedStatement(sqlite, `SELECT e.id,e.session_id,e.sequence,e.type,e.timestamp,e.data,
+          e.task_id,e.attempt_id,e.settlement_id,
           CASE WHEN e.type='text' THEN (
             SELECT json_array(p.task_id) FROM events p INDEXED BY events_session_seq
             WHERE p.session_id=e.session_id AND p.sequence>0 AND p.sequence<e.sequence ORDER BY p.sequence DESC LIMIT 1
           ) END AS previous_task
-          FROM events e INDEXED BY events_session_seq_type WHERE e.session_id=? AND e.sequence>0 AND e.type IN ('task','text','completed','tool_call','tool_result') ORDER BY e.sequence`).all(sessionId) as Array<Record<string, any> & { previous_task: string | null }>;
-        return rows.map(({ previous_task, ...row }) => ({
-          ...row, data: JSON.parse(row.data),
-          ...(row.type === 'text' ? { previousTaskId: previous_task === null ? undefined : (JSON.parse(previous_task) as [string | null])[0] } : {})
+          FROM events e INDEXED BY events_session_seq_type WHERE e.session_id=? AND e.sequence>0 AND e.type IN ('task','text','completed','tool_call','tool_result') ORDER BY e.sequence`).raw().iterate(sessionId) as Iterable<ConversationRow>;
+        return Array.from(rows, ([id, sessionId, sequence, type, timestamp, data, taskId, attemptId, settlementId, previousTask]) => ({
+          id, sessionId, sequence, type, timestamp, data: JSON.parse(data), taskId, attemptId, settlementId,
+          ...(type === 'text' ? { previousTaskId: previousTask === null ? undefined : (JSON.parse(previousTask) as [string | null])[0] } : {})
         })) as TaskConversationEvent[];
       },
       async getDeferredConfirmationId(sessionId, taskId) {
@@ -591,7 +593,10 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
     },
     channelMappings: {
       async get(channel, externalId) { return db.select().from(channelMappings).where(and(eq(channelMappings.channel, channel), eq(channelMappings.externalId, externalId))).get(); },
-      async list(channel) { return db.select().from(channelMappings).where(eq(channelMappings.channel, channel)).all(); },
+      async list(channel, sessionId) {
+        if (sessionId !== undefined) return mappingsBySession().all({ channel, sessionId });
+        return db.select().from(channelMappings).where(eq(channelMappings.channel, channel)).all();
+      },
       async someLarkRequestCandidate({ channel, chatId, senderOpenId, startedAt, windowMs }, matches) {
         // Keep the channel index and stop at the first match. A value SQLite
         // cannot decode still reaches the caller's existing parser.

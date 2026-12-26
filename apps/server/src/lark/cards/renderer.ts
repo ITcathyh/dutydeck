@@ -82,14 +82,6 @@ export function renderLarkCardElements(
   // 任务已经答完：中途报过、可重试且已恢复的错只留在过程里，不再压在结论上面。
   const recovered = view === 'result' && resultOptions.state === 'completed';
   const errorEntries = activityEntries.filter(entry => entry.type === 'error' && !(recovered && entry.data?.retryable === true));
-  const traceEntries = activityEntries.filter(entry => entry.type !== 'permission_request' && entry.type !== 'error');
-  // 先全量分组，再只展示最近五组有效活动。traceLimit 控制上游取样/对账规模，
-  // 不控制卡片视觉密度；否则默认 50 会把运行态重新变成日志墙。
-  // 若在 entry 级别切片，滑动窗口可能切断 group 边界，导致 group 数量随新事件到来而跳变。
-  // 按 group 级别裁剪后，卡片始终保留最近且完整的阶段。
-  const allGroups = completed ? traceGroups(traceEntries).flatMap(splitGroupByToolKind) : traceGroups(traceEntries);
-  const groups = allGroups.slice(-visibleTraceGroupLimit);
-  const omittedGroupCount = allGroups.length - groups.length;
   const elements: LarkCardElement[] = [];
   const capacityRetry = [...events].reverse().find(event => event.type === 'status' && (event.data as any)?.state === 'capacity_retry')?.data as Record<string, any> | undefined;
   if (!completed && capacityRetry) elements.push({ tag: 'markdown', element_id: 'capacity_retry', content: `Codex 当前模型容量已满，等待第 ${capacityRetry.ordinal} 次自动续跑（最多 2 次）。新的输入或停止会取消续跑。`, text_size: 'notation', margin: '4px 0px' });
@@ -117,6 +109,13 @@ export function renderLarkCardElements(
 
   // 最后一个没有恢复的失败步骤（同一阶段里之后有同类调用成功的，不算）。
   const showUnresolvedFailure = view === 'result' ? resultOptions.state === 'failed' : completed;
+  if (view === 'result' && !showUnresolvedFailure) return elements;
+  const traceEntries = activityEntries.filter(entry => entry.type !== 'permission_request' && entry.type !== 'error');
+  // 先全量分组，再只展示最近五组有效活动。traceLimit 控制上游取样/对账规模，
+  // 不控制卡片视觉密度；否则默认 50 会把运行态重新变成日志墙。
+  // 若在 entry 级别切片，滑动窗口可能切断 group 边界，导致 group 数量随新事件到来而跳变。
+  // 按 group 级别裁剪后，卡片始终保留最近且完整的阶段。
+  const allGroups = completed ? traceGroups(traceEntries).flatMap(splitGroupByToolKind) : traceGroups(traceEntries);
   const lastUnresolvedFailure = showUnresolvedFailure ? (() => {
     for (let groupIndex = allGroups.length - 1; groupIndex >= 0; groupIndex--) {
       const group = allGroups[groupIndex]!;
@@ -146,6 +145,8 @@ export function renderLarkCardElements(
   }
   if (lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
 
+  const groups = allGroups.slice(-visibleTraceGroupLimit);
+  const omittedGroupCount = allGroups.length - groups.length;
   if (groups.length) {
     if (completed) {
       if (omittedGroupCount) elements.push(traceOmissionElement(omittedGroupCount, '0px 0px 4px 0px'));

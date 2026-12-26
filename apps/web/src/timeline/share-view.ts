@@ -1,5 +1,6 @@
 import { deferredQuestionLabels, isBackgroundFollowup } from '@dutydeck/shared';
-import type { HistoryTurnSummary, Session, Task } from '../api';
+import type { DockEvent, HistoryTurnSummary, Session, Task } from '../api';
+import type { EventWindow } from '../stream/event-history';
 import { isChildDiagnostic, startsTimelineTurn, toolCommand, toolDescription, type TimelineEvent, type TimelineSection } from './timeline';
 import { toolActionLabel, toolPresentation } from './tool-presentation';
 
@@ -67,6 +68,31 @@ export function shareableEvents<T extends { data?: unknown }>(events: T[]) {
   return events.filter(event => !isBackgroundFollowup(event));
 }
 
+/** Only pure appends can reuse the filtered prefix. Replays may turn an
+ * existing visible event into a hidden one, even when the rest is new. */
+export function createShareableEventProjector() {
+  let previous: DockEvent[] | undefined;
+  let result: EventWindow = { events: [] };
+  return (window?: EventWindow): EventWindow => {
+    const events = window?.events;
+    if (events === previous) return result;
+    if (previous && window?.previousEvents === previous && window.changes?.length
+      && window.events.length === previous.length + window.changes.length
+      && window.changes[0]!.sequence > (previous.at(-1)?.sequence ?? -Infinity)) {
+      const previousEvents = result.events;
+      const changes = shareableEvents(window.changes);
+      const visible = previousEvents.length + changes.length === window.events.length
+        ? window.events : changes.length ? previousEvents.concat(changes) : previousEvents;
+      result = { events: visible, previousEvents, changes };
+    } else {
+      const visible = events ? shareableEvents(events) : [];
+      result = { events: visible.length === events?.length ? events : visible };
+    }
+    previous = events;
+    return result;
+  };
+}
+
 /** 一轮的展开记录：提问已在英雄区或引语里，最终输出在结论卡里，这里不再重复。 */
 export function recordSections(sections: TimelineSection[]) {
   const final = finalSection(sections);
@@ -81,24 +107,44 @@ export function liveTurnSections(sections: TimelineSection[]) {
   return { prompt, activity, final, startedAt };
 }
 
+// Both the header and the card read these times on each streaming frame.
+// Only UTC event times are independent of the browser's current time zone.
+const toolTimes = new WeakMap<TimelineEvent, ToolSpan>();
+function toolSpan(tool: TimelineEvent, startedAt: string): ToolSpan {
+  const cached = toolTimes.get(tool);
+  if (cached) return cached;
+  const completedAt = tool.data.completedAt;
+  const start = Date.parse(startedAt);
+  const end = typeof completedAt === 'string' ? Date.parse(completedAt) : NaN;
+  const span: ToolSpan = [start, Number.isFinite(end) ? end : undefined];
+  if (startedAt.endsWith('Z') && (typeof completedAt !== 'string' || completedAt.endsWith('Z'))) toolTimes.set(tool, span);
+  return span;
+}
+
 export function liveTurnFacts(sections: TimelineSection[], running: boolean): TurnFacts {
   const { prompt, activity, final, startedAt } = liveTurnSections(sections);
   const questionStatus = sections.find(section => section.deferredQuestionStatus)?.deferredQuestionStatus;
-  const tools = activity?.groups.flatMap(group => group.events.filter(isTool)) ?? [];
-  const spans = tools.flatMap((tool): ToolSpan[] => {
-    const start = Date.parse(String(tool.data.startedAt ?? tool.timestamp));
-    if (!Number.isFinite(start)) return [];
-    const end = typeof tool.data.completedAt === 'string' ? Date.parse(tool.data.completedAt) : undefined;
-    return [[start, end !== undefined && Number.isFinite(end) ? end : running ? undefined : start]];
-  }).sort((left, right) => left[0] - right[0]);
-  const lastTool = tools.reduce<TimelineEvent | undefined>((latest, tool) => !latest || String(tool.data.startedAt ?? tool.timestamp) >= String(latest.data.startedAt ?? latest.timestamp) ? tool : latest, undefined);
+  let toolCount = 0, latest = '', sorted = true;
+  let lastTool: TimelineEvent | undefined;
+  const spans: ToolSpan[] = [];
+  for (const group of activity?.groups ?? []) for (const tool of group.events) {
+    if (!isTool(tool)) continue;
+    toolCount++;
+    const at = String(tool.data.startedAt ?? tool.timestamp);
+    if (at >= latest) { latest = at; lastTool = tool; }
+    const [start, end] = toolSpan(tool, at);
+    if (!Number.isFinite(start)) continue;
+    if (spans.length && spans[spans.length - 1]![0] > start) sorted = false;
+    spans.push([start, end ?? (running ? undefined : start)]);
+  }
+  if (!sorted) spans.sort((left, right) => left[0] - right[0]);
   return {
     prompt: prompt?.kind === 'event' ? prompt.event.data.text : undefined,
     output: final?.event.data,
     status: running ? 'running' : questionStatus ?? activity?.taskStatus ?? (final ? 'completed' : 'incomplete'),
     startedAt,
     endedAt: running ? undefined : activity?.completedAt ?? final?.event.timestamp,
-    toolCount: tools.length,
+    toolCount,
     spans,
     lastTool,
     record: recordSections(sections)

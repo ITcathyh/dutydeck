@@ -8,6 +8,7 @@ import type { PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import type { LarkCardService } from '../api/client.js';
 import { withholdLarkNotice, type ExternalWithholdDeps, type LarkNoticePlace } from '../groups/external-withhold.js';
 import { scheduleKey } from '../../automation/store.js';
+import { listSessionCards } from './card-mappings.js';
 import { replyTextOrSend, type DeliveryLog, type DeliveryTarget } from '../delivery/result-delivery.js';
 
 type Target = DeliveryTarget & { appId: string };
@@ -57,8 +58,7 @@ async function noticeTarget(repos: Pick<RepositoryBundle, 'config' | 'channelMap
   if (session.source !== 'lark') return undefined;
   const { appId, chatId } = parseLarkSourceId(session.sourceId);
   if (!appId || !chatId) return undefined;
-  const cards = (await repos.channelMappings.list(`lark-card:${appId}`)).filter(mapping => mapping.sessionId === session.id)
-    .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id))
+  const cards = (await listSessionCards(repos.channelMappings, `lark-card:${appId}`, session.id, 'newest'))
     .flatMap(mapping => {
       try { const saved = JSON.parse(mapping.extra ?? 'null') as PersistedLarkCardTask | null; return saved?.chat_id === chatId ? [{ mapping, saved }] : []; }
       catch { return []; }

@@ -47,6 +47,12 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
     return value;
   };
   const resourceById = cached('SELECT json FROM driver_resources WHERE id=?');
+  const scopedResource = cached('SELECT json FROM driver_resources WHERE id=? AND session_id=?');
+  const getResource = (sessionId: string, resourceId: string) => {
+    const value = readResource(scopedResource.get(resourceId, sessionId));
+    if (value && (value.sessionId !== sessionId || value.resourceId !== resourceId)) fail('RESOURCE_SCOPE_CONFLICT');
+    return value;
+  };
   const resourcesBySession = cached('SELECT json FROM driver_resources WHERE session_id=? ORDER BY rowid');
   const resource = (resourceId: string) => readResource(resourceById.get(resourceId));
   const resources = (sessionId: string, stored?: unknown[]) => (stored ?? resourcesBySession.all(sessionId)).map(row => readResource(row)!);
@@ -291,7 +297,7 @@ export function createExecutionBlockers(ctx: ExecutionRepositoryContext) {
     if (new Set(occupied.map(row => row.id)).size >= 6 || binding && new Set(occupied.filter(row => row.config_key === binding.config_key).map(row => row.id)).size >= 3) fail('WORK_ITEM_CAPACITY_BLOCKED');
   };
   return {
-    resource, resources, assertChecks, steeringBlockers, unresolvedUnknownTask, resourceSafe, externalBlockers, blockers,
+    resource, getResource, resources, assertChecks, steeringBlockers, unresolvedUnknownTask, resourceSafe, externalBlockers, blockers,
     workspaceIdentity, readRetirementReceipt, ordinaryTask, workspaceBlockers, assertWorkItemCapacity
   };
 }

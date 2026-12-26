@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@dutydeck/shared';
 import { components } from '../../../../../tests/support/lark-card.js';
-import { busyProgressSummary } from './tool-presentation.js';
+import { busyProgressSummary, hasUnresolvedToolCalls } from './tool-presentation.js';
 import { renderLarkCardElements, renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements, renderLarkTrace } from './renderer.js';
 import { buildLarkCard } from './layout.js';
 
@@ -86,6 +86,37 @@ describe('compactTrace 精简过程卡', () => {
     expect(steps).toContain("<text_tag color='neutral'>失败 1</text_tag>");
     // 终端回显不渲染为独立条目，也不计入步骤数。
     expect(serialized).not.toContain('终端输出');
+  });
+
+  it('精简卡和忙碌摘要不遍历成功工具的输出，展开面板仍展示脱敏后的结果', () => {
+    const readOutput = vi.fn(() => 'visible line');
+    const output = { get stdout() { return readOutput(); }, password: 'fixture value' };
+    const events = [event(1, 'tool_result', t1, { id: 'a', name: 'Bash', input: { command: 'pnpm build' }, output })];
+    expect(hasUnresolvedToolCalls(events)).toBe(false);
+    expect(busyProgressSummary(events).latest).toContain('pnpm build');
+    expect(JSON.stringify(renderLarkProcessElements(events, compactConfig))).toContain('pnpm build');
+    expect(JSON.stringify(renderLarkProcessElements(events, compactConfig, true))).toContain('pnpm build');
+    expect(readOutput).not.toHaveBeenCalled();
+
+    const full = JSON.stringify(renderLarkProcessElements(events, { compactTrace: false }));
+    expect(full).toContain('visible line');
+    expect(full).toContain('[REDACTED]');
+    expect(full).not.toContain('fixture value');
+  });
+
+  it('成功的结果卡不分析步骤，失败的结果卡仍区分搜索无匹配与执行出错', () => {
+    const readError = vi.fn(() => 'ERROR: permission denied');
+    const events = [
+      event(1, 'tool_result', t1, { id: 'a', name: 'Bash', input: { command: 'rg first' }, status: 'failed', output: { get stderr() { return readError(); } } }),
+      event(2, 'tool_result', t2, { id: 'b', name: 'Bash', input: { command: 'rg second' }, status: 'failed', output: { stderr: '' } }),
+      event(3, 'text', t3, { role: 'assistant', text: '已检查。' })
+    ];
+    expect(JSON.stringify(renderLarkResultElements(events, { state: 'completed' }))).toContain('已检查。');
+    expect(readError).not.toHaveBeenCalled();
+
+    const failure = renderLarkResultElements(events, { state: 'failed' }).find(item => item.element_id === 'failure_step');
+    expect(JSON.stringify(failure)).toContain('rg first');
+    expect(JSON.stringify(failure)).toContain('permission denied');
   });
 
   it('运行态没有旁白时：标题跟着最新一步走，不再另起「正在」一行', () => {
@@ -239,6 +270,8 @@ it('returns busy progress that is safe to embed in card markdown', () => {
 
   const emoji = '😀'.repeat(150);
   expect(busyProgressSummary([event(1, 'text', t0, { role: 'assistant', text: emoji })]).phase).toBe(emoji);
+  const prefix = '😀'.repeat(198);
+  expect(busyProgressSummary([event(1, 'text', t0, { text: `${prefix}   继续` })]).phase).toBe(`${prefix}…`);
 });
 
 it('skips terminal screens whose content the ledger has already dropped', () => {

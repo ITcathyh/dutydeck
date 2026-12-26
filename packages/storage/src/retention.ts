@@ -10,8 +10,7 @@ import { cachedStatement } from './statement-cache.js';
 
 /**
  * 终端整屏快照（driver 每 200ms 一帧，`screen: true`）每轮只留最近这么多帧的内容。
- * 帧至少间隔 200ms，50 帧覆盖最后 10 秒以上的屏幕变化，够卡片和 Web 拼出收尾时的滚屏；
- * 单帧实测不超过 2KB，每轮正文最多约 100KB。
+ * 帧至少间隔 200ms，50 帧覆盖最后 10 秒以上的屏幕变化，够卡片和 Web 拼出收尾时的滚屏。
  */
 export const TERMINAL_SCREENS_TO_KEEP = 50;
 /** 终端逐帧、会话状态快照和工具调用镜像保留 30 天：一个月内的排障和回看不受影响；更早的每轮只留最后一屏。 */
@@ -38,9 +37,11 @@ function compactTerminalFrame(db: Database.Database, id: string, bytes: number):
 
 /** 新帧写入后清空本轮倒数第 TERMINAL_SCREENS_TO_KEEP+1 帧；每帧只移出一帧，与写入同一事务。 */
 export function compactTerminalScreens(db: Database.Database, attemptId: string): void {
+  // 先只读 events_attempt_sequence 索引。整轮事件还没超过保留帧数时，子查询返回 NULL，跳过整屏 JSON 解析。
   const evicted = cachedStatement(db, `SELECT id, CASE WHEN data<>? THEN octet_length(data) END AS bytes
-    FROM events WHERE attempt_id=? AND type='raw_terminal' AND ${isScreen('data')}
-    ORDER BY sequence DESC LIMIT 1 OFFSET ?`).get(COMPACTED_TERMINAL_SCREEN, attemptId, TERMINAL_SCREENS_TO_KEEP) as { id: string; bytes: number | null } | undefined;
+    FROM events WHERE attempt_id=(SELECT attempt_id FROM events WHERE attempt_id=? LIMIT 1 OFFSET ${TERMINAL_SCREENS_TO_KEEP})
+      AND type='raw_terminal' AND ${isScreen('data')}
+    ORDER BY sequence DESC LIMIT 1 OFFSET ${TERMINAL_SCREENS_TO_KEEP}`).get(COMPACTED_TERMINAL_SCREEN, attemptId) as { id: string; bytes: number | null } | undefined;
   if (evicted?.bytes != null) compactTerminalFrame(db, evicted.id, evicted.bytes);
 }
 

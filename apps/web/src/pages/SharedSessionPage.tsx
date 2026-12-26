@@ -2,7 +2,7 @@ import { sharedSessionsQuery, tasksQuery } from '../queries';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Link2Off, MessageSquareText, UserRound, Users } from 'lucide-react';
-import { ApiError, type DockEvent, type Session } from '../api';
+import { ApiError, type Session, type Task } from '../api';
 import { createTimelineProjector, startsTimelineTurn, timelineAnswerState, type TimelineSection } from '../timeline/timeline';
 import { useEventHistory } from '../stream/useEventHistory';
 import { sessionDisplayName } from '../sessions/run-summary';
@@ -12,7 +12,7 @@ import { useTheme } from '../lib/useTheme';
 import { copyToClipboard } from '../lib/clipboard';
 import { push as pushToast } from '../ui/useToasts';
 import { elapsedMilliseconds, formatElapsed } from '../timeline/tool-presentation';
-import { conclusionPlainText, finalSection, formatTurnSpan, liveTurnFacts, shareableEvents, shareStatus, summaryTurnFacts, type ShareStatus, type TurnFacts } from '../timeline/share-view';
+import { conclusionPlainText, finalSection, formatTurnSpan, liveTurnFacts, createShareableEventProjector, shareStatus, summaryTurnFacts, type ShareStatus, type TurnFacts } from '../timeline/share-view';
 import { busyStates } from '../sessions/status';
 import { DutydeckIcon } from '../ui/DutydeckIcon';
 import { Banner, Card, EmptyState, Spinner } from '../ui/primitives';
@@ -38,8 +38,9 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
   const tasks = useQuery({ ...tasksQuery(sessionId), enabled: Boolean(session) });
   const streamStatus = useSessionStream(session ? sessionId : undefined, session?.runId, events.isSuccess);
   // 后台任务结束后的回答不属于任何一轮：投影前就去掉，否则只有它一条实时事件时会被当成「最新一轮」，盖掉历史结论和状态。
-  const eventList = useMemo(() => shareableList(events.data?.events ?? noEvents), [events.data?.events]);
-  const eventDelta = useMemo(() => events.data && { previousEvents: events.data.previousEvents && shareableList(events.data.previousEvents), changes: events.data.changes && shareableEvents(events.data.changes) }, [events.data]);
+  const projectShareable = useMemo(() => createShareableEventProjector(), [sessionId]);
+  const eventDelta = useMemo(() => projectShareable(events.data), [projectShareable, events.data]);
+  const eventList = eventDelta.events;
   const projectTimeline = useMemo(() => createTimelineProjector(), [sessionId]);
   const historyTurns = events.data?.outline?.turns;
   const visibleTasks = useMemo(() => { const summarized = new Set(historyTurns?.map(turn => turn.taskId)); return tasks.data?.filter(task => !summarized.has(task.id)); }, [tasks.data, historyTurns]);
@@ -82,7 +83,14 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
     setCollapsed(Boolean(hero) && top > hero!.offsetTop + hero!.offsetHeight - 40);
   }, []);
 
-  const firstPrompt = [...(tasks.data ?? [])].sort((left, right) => left.createdAt.localeCompare(right.createdAt)).find(task => task.prompt?.trim())?.prompt.trim();
+  const { firstPrompt, queued } = useMemo(() => {
+    let first: Task | undefined, queued = 0;
+    for (const task of tasks.data ?? []) {
+      if (task.status === 'queued') queued++;
+      if ((!first || task.createdAt.localeCompare(first.createdAt) < 0) && task.prompt?.trim()) first = task;
+    }
+    return { firstPrompt: first?.prompt.trim(), queued };
+  }, [tasks.data]);
   const title = session ? sessionDisplayName(session, firstPrompt, '任务详情') : '';
   const status = useMemo(() => session ? shareStatus(session, latest?.status) : { label: '', tone: 'neutral' as const }, [session, latest?.status]);
   // 会话状态本身说明不了结局（空闲、已停止等）时，等最新一轮读完再显示状态，避免先闪一下「待开始」。
@@ -104,7 +112,6 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
     </main>;
   }
 
-  const queued = tasks.data?.filter(task => task.status === 'queued').length ?? 0;
   const output = latest?.output?.text?.trim();
   const source = session.sourceContext;
   // 连接正常时不显示同步状态；只有重连或补记录失败时才提示。
@@ -169,15 +176,6 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
       renderProgress={emptyState => emptyState ? errorSummary ? <ShareFailureCard reason={errorSummary}/> : <p className="py-10 text-center text-caption text-subtle">这个任务还没有执行记录。</p> : null}/>
     <ToastViewport/>
   </div></ShareContext.Provider>;
-}
-
-const noEvents: DockEvent[] = [];
-// 同一份原始事件数组只过滤一次并复用结果：投影器靠 previousEvents 与上一次输入是同一个数组来走增量路径。
-const shareableCache = new WeakMap<DockEvent[], DockEvent[]>();
-function shareableList(events: DockEvent[]) {
-  let filtered = shareableCache.get(events);
-  if (!filtered) { filtered = shareableEvents(events); shareableCache.set(events, filtered); }
-  return filtered;
 }
 
 /** 最后一轮的实时记录：从最后一条（非插话的）提问开始。 */

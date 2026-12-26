@@ -67,7 +67,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
   const attempts = (sessionId: string) => cached('SELECT json FROM task_attempts WHERE session_id=? ORDER BY number,id').all(sessionId).map(row => rowJson<TaskAttempt>(row)!);
   const ctx: ExecutionRepositoryContext = { db, control, cached, authority, requireLedger, session, task, attempt };
   const {
-    resource, resources, assertChecks, steeringBlockers, unresolvedUnknownTask, resourceSafe, externalBlockers, blockers,
+    resource, getResource, resources, assertChecks, steeringBlockers, unresolvedUnknownTask, resourceSafe, externalBlockers, blockers,
     workspaceIdentity, readRetirementReceipt, ordinaryTask, workspaceBlockers, assertWorkItemCapacity
   } = createExecutionBlockers(ctx);
   const steeringOperation = (operationId: string) => rowJson<SteeringOperation>(cached('SELECT json FROM task_steering_operations WHERE id=?').get(operationId));
@@ -323,7 +323,7 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
       const row = cached('SELECT run_id,state,archived_at FROM sessions WHERE id=?').get(sessionId) as { run_id: string; state: Session['state']; archived_at: string | null } | undefined;
       return row && { sessionId, runId: row.run_id, state: row.state, ...(row.archived_at ? { archivedAt: row.archived_at } : {}) };
     },
-    getResources: resources,
+    getResource, getResources: resources,
     getRecoveryDecision(decisionId) {
       id.parse(decisionId);
       const content = rowJson<{sessionId:string;runId:string;attemptId:string|null;evidence:unknown}>(cached('SELECT json FROM recovery_decisions WHERE id=?').get(decisionId));

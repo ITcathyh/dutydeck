@@ -1,6 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import { createRepositories } from './index.js';
 
+it('lists only the requested session by external ID, keeping the unscoped read intact', async () => {
+  const repos = createRepositories(':memory:');
+  try {
+    const channel = 'lark-card:cli_app';
+    for (const [externalId, sessionId, storedChannel, extra] of [
+      ['om_z', 'ses_1', channel, null],
+      ['om_b', 'ses_2', channel, '{}'],
+      ['om_a', 'ses_1', channel, '{broken'],
+      ['om_empty', '', channel, '{}'],
+      ['om_other', 'ses_1', 'lark-card:cli_other', '{}']
+    ] as const) {
+      await repos.channelMappings.save({ id: externalId, externalId, sessionId, channel: storedChannel, extra, createdAt: '2026-01-01T00:00:00Z' });
+    }
+    const all = await repos.channelMappings.list(channel);
+    expect(all.map(row => row.externalId)).toEqual(['om_a', 'om_b', 'om_empty', 'om_z']);
+    for (const sessionId of ['ses_1', 'ses_2', '', 'missing']) {
+      expect(await repos.channelMappings.list(channel, sessionId)).toEqual(all.filter(row => row.sessionId === sessionId));
+    }
+  } finally { repos.close(); }
+});
+
 describe('ChannelMappingRepository.compareAndSetExtra', () => {
   it('匹配成功：changes===1，返回 true 并更新 extra，其他列保持不变', async () => {
     const repos = createRepositories(':memory:');

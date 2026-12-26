@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { ConfigRepository } from '@dutydeck/shared';
+import { configPrefixScope } from './config-reader.js';
 import { cachedStatement } from './statement-cache.js';
 import { LARK_INBOX_REASON, LARK_INBOX_SCOPE, LARK_INBOX_STATE } from './lark-inbox-schema.js';
 
@@ -50,6 +51,7 @@ function prefixScope(prefix: string): { scope: string; params: unknown[] } {
   // Per-bot queries keep the literal GLOB so SQLite can use the partial indexes.
   const scoped = prefix.startsWith('lark.inbox.') ? `${LARK_INBOX_SCOPE} AND `
     : prefix.startsWith(larkInteractionPrefix) ? `${larkInteractionScope} AND ` : '';
+  if (!scoped) return configPrefixScope(prefix);
   return { scope: `${scoped}substr(key,1,length(?))=?`, params: [prefix, prefix] };
 }
 

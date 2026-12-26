@@ -1,6 +1,9 @@
 import { buildTimeline, buildTimelineSections } from '../../../web/src/timeline/timeline.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
+import { createRepositories } from '@dutydeck/storage';
+import { DutydeckRuntime } from '@dutydeck/runtime';
+import { defaultDriverProviders } from '../driver-providers.js';
 import Fastify from 'fastify';
 import { registerTaskRoutes, auditTaskClient, taskClient, taskConversation, taskLimit, taskStatus, taskWaiting } from './routes.js';
 import type { AgentEvent, Session } from '@dutydeck/shared';
@@ -95,6 +98,34 @@ describe('open task projections', () => {
     expect(taskConversation(events, [], 40).items.map(({ role, text }) => [role, text])).toEqual([
       ['user', 'prompt'], ['user', 'relay answer'], ['assistant', ''], ['assistant', '\0suffix'], ['assistant', 'discarded prompt'], ['assistant', 'audited']
     ]);
+  });
+
+  it('keeps list and detail bytes with tied receipts, original prompts and fresh status without reading execution inputs', async () => {
+    const repos = createRepositories(':memory:');
+    try {
+      const first = { ...task, id: 'z', prompt: '原始问题🙂', executionContext: { agentPrompt: 'private expanded prompt' } };
+      const last = { ...task, id: 'a', prompt: 'second', status: 'running' };
+      await repos.tasks.save(first);
+      await repos.tasks.save(last);
+      const reader = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), cleanupIntervalMs: 0 });
+      const full = vi.spyOn(reader, 'getTasks');
+      const runtimeRows = { ...runtime(), getTasks: reader.getTasks.bind(reader), getInboxTasks: reader.getInboxTasks.bind(reader) };
+      const current = await buildApp(runtimeRows as any);
+      const fallback = await buildApp({ ...runtimeRows, getInboxTasks: undefined } as any);
+      apps.push(current, fallback);
+      for (const url of ['/api/tasks', '/api/tasks?recent=true', '/api/tasks/s', '/api/sessions/summaries', '/api/sessions/s/task-authorizations']) {
+        const expected = await fallback.inject(url);
+        expect(expected.statusCode).toBe(200);
+        full.mockClear();
+        const result = await current.inject(url);
+        expect(result.body).toBe(expected.body);
+        expect(result.body).not.toContain('private expanded prompt');
+        expect(full).not.toHaveBeenCalled();
+      }
+      expect((await current.inject('/api/tasks')).json().tasks[0]).toMatchObject({ title: first.prompt, status: 'running', actions: ['send', 'interrupt'] });
+      await repos.tasks.save({ ...first, status: 'legacy_unresolved' });
+      expect((await current.inject('/api/tasks')).json().tasks[0]).toMatchObject({ status: 'unknown', actions: [] });
+    } finally { repos.close(); }
   });
 
   it('uses the existing visibility filter and action policy', async () => {

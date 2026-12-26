@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalExecutionJson, type AcceptedTaskInput, type RepositoryBundle, type RuntimeControlClaim, type TaskAttempt, type TaskRequestV1 } from '@dutydeck/shared';
 import { createRepositories } from './index.js';
-import { COMPACTED_TERMINAL_SCREEN, ENTITY_VERSIONS_TO_KEEP, TERMINAL_SCREENS_TO_KEEP } from './retention.js';
+import { COMPACTED_TERMINAL_SCREEN, compactTerminalScreens, ENTITY_VERSIONS_TO_KEEP, TERMINAL_SCREENS_TO_KEEP } from './retention.js';
 
 const dirs: string[] = [];
 const opened: Array<{ repos: RepositoryBundle; claim: RuntimeControlClaim; sql: Database.Database }> = [];
@@ -76,6 +76,32 @@ describe('terminal screen window', () => {
     expect(JSON.parse(data(sql, 'answer'))).toEqual({ text: 'done' });
     expect(frameRows.all().slice(0, 10)).toEqual(originalRows.map(row => ({ ...row, data: COMPACTED_TERMINAL_SCREEN })));
     expect(contiguous(await sequences(repos, 's'))).toBe(true);
+  });
+
+  it('skips JSON checks until the attempt has enough events, even with gaps in sequence numbers', () => {
+    const { sql } = ready();
+    const insert = sql.prepare("INSERT INTO events (id,session_id,sequence,type,timestamp,data,attempt_id) VALUES (?,'s',?,'raw_terminal',?,?,'a')");
+    const frame = JSON.stringify({ text: 'x'.repeat(8192), screen: true });
+    for (let i = 0; i < TERMINAL_SCREENS_TO_KEEP; i++) insert.run(`screen-${i}`, 100 + i * 2, ago(0), frame);
+
+    let checks = 0;
+    sql.function('json_valid', { deterministic: true }, (value: string) => {
+      checks++;
+      try { JSON.parse(value); return 1; } catch { return 0; }
+    });
+    compactTerminalScreens(sql, 'a');
+    expect(checks).toBe(0);
+
+    insert.run('broken', 101, ago(0), '{"text":,"screen":true}');
+    compactTerminalScreens(sql, 'a');
+    expect(checks).toBeGreaterThan(0);
+    expect(data(sql, 'screen-0')).toBe(frame);
+
+    insert.run('next', 1000, ago(0), frame);
+    compactTerminalScreens(sql, 'a');
+    expect(data(sql, 'screen-0')).toBe(COMPACTED_TERMINAL_SCREEN);
+    expect(data(sql, 'screen-1')).toBe(frame);
+    expect(data(sql, 'broken')).toBe('{"text":,"screen":true}');
   });
 
   it('counts screens per attempt', () => {

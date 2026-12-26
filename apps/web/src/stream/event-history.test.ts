@@ -154,6 +154,19 @@ describe('projected event history', () => {
     expect(newestSequence(window)).toBe(1_207);
   });
 
+  it.each([1, 2, 3])('drops stale live deltas when an empty refresh summarizes the first %i events', liveAfter => {
+    const initial = createEventWindow([event(1), event(2)]);
+    const live = mergeLiveEvent(initial, event(3));
+    const events = live.events.filter(item => item.sequence > liveAfter);
+    const refreshed = mergeReconciledEvents({ ...live, events }, []);
+    expect(refreshed.events).toBe(events);
+    expect(refreshed.previousEvents).toBeUndefined();
+    expect(refreshed.changes).toBeUndefined();
+    expect(live.previousEvents).toBe(initial.events);
+    expect(live.changes).toEqual([event(3)]);
+    expect(mergeLiveEvent(refreshed, event(4)).previousEvents).toBe(events);
+  });
+
   it('preserves the old window and its unchanged records when a page replaces and inserts events', () => {
     const first = event(1), before = event(3), between = event(6), after = event(9), last = event(12);
     const current = { ...createEventWindow([first, before, event(5), between, after, last], true), highWaterMark: 15 };

@@ -78,6 +78,20 @@ describe('SharedSessionPage', () => {
     expect(screen.queryByLabelText('会话来源')).toBeNull();
   });
 
+  it('标题使用创建时间最早的非空任务，同一时间保持原顺序，刷新任务后同步变化', async () => {
+    vi.spyOn(api, 'session').mockResolvedValue(session);
+    vi.spyOn(api, 'events').mockResolvedValue([]);
+    const task = (id: string, createdAt: string, prompt: string) => ({ ...tasks[0]!, id, createdAt, prompt });
+    const list = [{ ...task('later', '003', '稍后任务'), status: 'queued' }, task('blank', '001', '  '), task('first', '002', '  最初目标  '), task('tie', '002', '同一时刻')];
+    vi.spyOn(api, 'tasks').mockResolvedValue(list);
+    const { client } = renderPage();
+    expect(await screen.findByRole('heading', { name: '最初目标' })).toBeTruthy();
+    expect(screen.getAllByText('待执行指令 1 条').length).toBeGreaterThan(0);
+    act(() => client.setQueryData(['tasks', session.id], [task('earlier', '000', '补回的目标'), ...list.slice(1)]));
+    expect(await screen.findByRole('heading', { name: '补回的目标' })).toBeTruthy();
+    expect(screen.queryByText('待执行指令 1 条')).toBeNull();
+  });
+
   it('显示来源话题、群聊和最初发起人，来源链接只跳回飞书', async () => {
     vi.spyOn(api, 'session').mockResolvedValue({ ...session, sourceContext: {
       channel: 'lark', originAvailable: true,

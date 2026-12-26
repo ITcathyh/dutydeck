@@ -697,7 +697,12 @@ export const migrations: Migration[] = [
   { version: 57, name: 'usage_cap_metrics', up: migrateUsageCapMetrics },
   // 只新增旧代码不读写的表；旧代码写映射、删任务或会话时由触发器登记和清理，换回新代码后补上。
   { version: 58, name: 'lark_conclusions', compatibleReaderVersion: 57, up: createConclusionSchema },
-  { version: 59, name: 'team_memory', compatibleReaderVersion: 58, up: createTeamMemorySchema }
+  { version: 59, name: 'team_memory', compatibleReaderVersion: 58, up: createTeamMemorySchema },
+  { version: 60, name: 'channel_mappings_by_session', compatibleReaderVersion: 59, up(db) {
+    // Only session-constrained queries can use this index. Channel-only reads rely on their existing order for ties.
+    if (tableExistsForMigration(db, 'channel_mappings')) db.exec(`CREATE INDEX channel_mappings_session_channel_external
+      ON channel_mappings(session_id,channel,external_id) WHERE session_id IS NOT NULL`);
+  } }
 ]
 
 export const latestSchemaVersion = migrations.at(-1)!.version

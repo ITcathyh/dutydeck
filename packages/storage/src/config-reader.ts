@@ -9,22 +9,25 @@ export function createConfigReader(sqlite: Database.Database): ConfigReader {
       if (options?.ignoreAsciiCase) {
         return cachedStatement(sqlite, 'SELECT key, value FROM configs WHERE substr(key,1,length(?)) = ? COLLATE NOCASE ORDER BY key').all(prefix, prefix) as Array<{ key: string; value: string }>;
       }
-      const characters = Array.from(prefix);
-      // SQLite length/substr stop at NUL; keep their existing edge-case semantics.
-      if (!prefix || prefix.includes('\0') || characters.some(character => /^[\ud800-\udfff]$/.test(character))) {
-        return cachedStatement(sqlite, 'SELECT key, value FROM configs WHERE substr(key, 1, length(?)) = ? ORDER BY key').all(prefix, prefix) as Array<{ key: string; value: string }>;
-      }
-      let upper: string | undefined;
-      for (let index = characters.length - 1; index >= 0; index--) {
-        const code = characters[index]!.codePointAt(0)!;
-        if (code === 0x10ffff) continue;
-        // UTF-8 BINARY order follows scalar values; skip the surrogate range.
-        upper = characters.slice(0, index).join('') + String.fromCodePoint(code === 0xd7ff ? 0xe000 : code + 1);
-        break;
-      }
-      return (upper === undefined
-        ? cachedStatement(sqlite, 'SELECT key, value FROM configs WHERE key >= ? COLLATE BINARY AND substr(key, 1, length(?)) = ? ORDER BY key').all(prefix, prefix, prefix)
-        : cachedStatement(sqlite, 'SELECT key, value FROM configs WHERE key >= ? COLLATE BINARY AND key < ? COLLATE BINARY AND substr(key, 1, length(?)) = ? ORDER BY key').all(prefix, upper, prefix, prefix)) as Array<{ key: string; value: string }>;
+      const { scope, params } = configPrefixScope(prefix);
+      return cachedStatement(sqlite, `SELECT key, value FROM configs WHERE ${scope} ORDER BY key`).all(...params) as Array<{ key: string; value: string }>;
     }
   };
+}
+
+export function configPrefixScope(prefix: string) {
+  const match = 'substr(key, 1, length(?)) = ?';
+  const characters = Array.from(prefix);
+  // SQLite length/substr stop at NUL; keep their existing edge-case semantics.
+  if (!prefix || prefix.includes('\0') || characters.some(character => /^[\ud800-\udfff]$/.test(character))) {
+    return { scope: match, params: [prefix, prefix] };
+  }
+  for (let index = characters.length - 1; index >= 0; index--) {
+    const code = characters[index]!.codePointAt(0)!;
+    if (code === 0x10ffff) continue;
+    // UTF-8 BINARY order follows scalar values; skip the surrogate range.
+    const upper = characters.slice(0, index).join('') + String.fromCodePoint(code === 0xd7ff ? 0xe000 : code + 1);
+    return { scope: `key >= ? COLLATE BINARY AND key < ? COLLATE BINARY AND ${match}`, params: [prefix, upper, prefix, prefix] };
+  }
+  return { scope: `key >= ? COLLATE BINARY AND ${match}`, params: [prefix, prefix, prefix] };
 }

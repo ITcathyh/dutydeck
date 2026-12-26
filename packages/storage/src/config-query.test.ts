@@ -110,3 +110,28 @@ it('upgrades legacy Lark interaction reads and tracks pending asks across connec
     } finally { db.close(); reader.close(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+it('uses key ranges for JSON filters and projections without a dedicated index', async () => {
+  const repos = createRepositories(':memory:');
+  const prefix = 'artifact.snapshot.';
+  const value = JSON.stringify({ sessionId: 's' });
+  try {
+    await repos.config.set(prefix + 'one', value);
+    await repos.config.set(prefix + 'two', '{broken');
+    await repos.config.set('session_name:other', value);
+    const prepare = vi.spyOn(Database.prototype, 'prepare');
+    try {
+      expect(await repos.config.listByJsonField!(prefix, { field: 'sessionId', values: ['s'] })).toEqual([{ key: prefix + 'one', value }]);
+      expect(await repos.config.listJsonFields!(prefix, ['sessionId'])).toStrictEqual([
+        { key: prefix + 'one', fields: { sessionId: 's' } }, { key: prefix + 'two', fields: undefined }
+      ]);
+      const db = prepare.mock.contexts[0] as Database.Database;
+      const queries = prepare.mock.calls.map(([query]) => query);
+      expect(queries).toHaveLength(2);
+      for (const query of queries) {
+        const plan = db.prepare('EXPLAIN QUERY PLAN ' + query).all(...Array(query.split('?').length - 1).fill(''));
+        expect(JSON.stringify(plan)).toMatch(/SEARCH configs USING INDEX .*key>\? AND key<\?/);
+      }
+    } finally { prepare.mockRestore(); }
+  } finally { repos.close(); }
+});

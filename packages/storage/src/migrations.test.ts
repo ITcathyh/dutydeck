@@ -1265,6 +1265,43 @@ it('indexes pending task statuses when upgrading v55 without altering task rows 
   } finally { db.close(); }
 });
 
+it('upgrades v59 without changing channel-only reads, including analyzed databases', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'channel-mapping-index-')); temporaryDirectories.push(dir);
+  const file = join(dir, 'test.db');
+  const db = new Database(file);
+  try {
+    db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, name TEXT, compatible_reader_version INTEGER)');
+    withMigrationTransaction(db, () => {
+      for (const m of migrations.filter(item => item.version <= 59)) {
+        m.up(db);
+        db.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?, ?)').run(m.version, 'old', m.name, m.compatibleReaderVersion ?? m.version);
+      }
+      const save = db.prepare('INSERT INTO channel_mappings(id,channel,external_id,session_id,created_at) VALUES(?,?,?,?,?)');
+      for (let i = 1000; i > 0; i--) {
+        const id = 'om_' + String(i).padStart(4, '0');
+        save.run(id, i % 2 ? 'other' : 'cards', id, i === 1000 || i === 2 ? 'target' : id, '2026-01-01');
+      }
+    });
+    db.exec('ANALYZE channel_mappings');
+    const channelRows = () => db.prepare("SELECT * FROM channel_mappings WHERE channel='cards'").all();
+    const before = channelRows();
+    createRepositories(file).close();
+    const repos = createRepositories(file, { onMigrated: () => { throw Error('unexpected migration'); } });
+    try {
+      expect((await repos.channelMappings.list('cards', 'target')).map(row => row.id)).toEqual(['om_0002', 'om_1000']);
+      expect((await repos.channelMappings.list('cards')).map(row => row.id)).toEqual(before.map(row => (row as { id: string }).id));
+    } finally { repos.close(); }
+    expect(channelRows()).toEqual(before);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
+    expect(db.prepare('SELECT compatible_reader_version FROM schema_migrations WHERE version=60').pluck().get()).toBe(59);
+    const index = 'channel_mappings_session_channel_external';
+    expect(db.prepare("EXPLAIN QUERY PLAN SELECT * FROM channel_mappings WHERE session_id=? AND channel=? ORDER BY external_id").get('target', 'cards'))
+      .toMatchObject({ detail: expect.stringContaining(index) });
+    expect(() => db.prepare(`SELECT * FROM channel_mappings INDEXED BY ${index} WHERE channel=?`)).toThrow('no query solution');
+  } finally { db.close(); }
+});
+
 it('opens and inspects a compatible future schema without repairing or downgrading it', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'future-schema-')); temporaryDirectories.push(dir);
   const file = join(dir, 'test.db');

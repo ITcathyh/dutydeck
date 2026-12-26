@@ -45,7 +45,9 @@ export function mergeLiveEvent(current: EventWindow | undefined, event: DockEven
 /** One copy for an entire page/frame, preserving unchanged event references. */
 export function mergeReconciledEvents(current: EventWindow | undefined, incoming: DockEvent[]): EventWindow {
   if (!current) return createEventWindow(incoming);
-  if (!incoming.length) return current;
+  // An outline refresh may already have removed a summarized prefix. Never
+  // describe that snapshot with a delta from the preceding live frame.
+  if (!incoming.length) return current.previousEvents ? { ...current, previousEvents: undefined, changes: undefined } : current;
   const page = orderEvents(incoming, true);
   const events = mergeOrderedEvents(current.events, page);
   return { ...current, events, previousEvents: current.events, changes: page };

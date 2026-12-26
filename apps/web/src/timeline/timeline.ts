@@ -228,6 +228,34 @@ export function timelineAnswerState(timeline: TimelineEvent[], sections: Timelin
   return { latestUserIndex, awaitingAnswer, hasOngoingActivity };
 }
 
+function activityGroup(events: TimelineEvent[]): TimelineActivityGroup {
+  const last = events.at(-1)!;
+  return {
+    id: `group-${events[0]!.id}`, label: activityLabel(events), events,
+    startedAt: events[0]!.timestamp,
+    completedAt: typeof last.data.completedAt === 'string' ? last.data.completedAt : last.timestamp
+  };
+}
+
+/** A continuation changes only the last activity's text and times. A tool result
+ * in the same frame can replace any earlier group, so rebuild in that case. */
+function continuedActivity(sections: TimelineSection[], before: TimelineEvent[], after: TimelineEvent[], changes: DockEvent[]) {
+  const first = sections[0], activity = sections.at(-1);
+  if (first?.kind !== 'event' || !startsTimelineTurn(first.event) || activity?.kind !== 'activity'
+    || before.length !== after.length || !changes.every(event => event.type === 'text' || event.type === 'thinking' || isInvisible(event))) return;
+  const group = activity.groups.at(-1)!;
+  if (group.events.at(-1) !== before.at(-1)) return;
+  const events = group.events.slice();
+  events[events.length - 1] = after.at(-1)!;
+  const updated = activityGroup(events);
+  const groups = activity.groups.slice();
+  groups[groups.length - 1] = updated;
+  const next = sections.slice();
+  const { completedAt, ...rest } = activity;
+  next[next.length - 1] = { ...rest, groups, ...(updated.completedAt ? { completedAt: updated.completedAt } : {}) };
+  return next;
+}
+
 export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] = [], latestTurn = true): TimelineSection[] {
   if (!timeline.length) return [];
   const turns: TimelineEvent[][] = [];
@@ -265,11 +293,7 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
     let pendingThinking: TimelineEvent[] = [];
     const flushActivity = () => {
       const events = currentEvents;
-      if (events.length) pieces.push({ kind: 'group', group: {
-        id: `group-${events[0]!.id}`, label: activityLabel(events), events,
-        startedAt: events[0]!.timestamp,
-        completedAt: typeof events.at(-1)?.data.completedAt === 'string' ? events.at(-1)!.data.completedAt : events.at(-1)?.timestamp
-      } });
+      if (events.length) pieces.push({ kind: 'group', group: activityGroup(events) });
       currentEvents = [];
     };
     const appendPendingThinking = () => {
@@ -387,8 +411,12 @@ export function createTimelineProjector() {
             (event.type === 'tool_call' || event.type === 'tool_result') && typeof event.data.id === 'string' && event.data.id ? [[event.data.id, offset] as const] : []));
           appendTimeline(timeline, additions[index]!, toolIndexes, new Set());
         } else timeline = buildTimeline(source);
-        const sections = timeline === previous.timeline && task === previous.task && latest === previous.latest
-          ? previous.sections : buildTimelineSections(timeline, task ? [task] : [], latest);
+        let sections: TimelineSection[] | undefined;
+        if (index === 0 && latest && task === previous.task) {
+          if (timeline === previous.timeline) sections = previous.sections;
+          else if (!task || !isTerminalTaskStatus(task.status)) sections = continuedActivity(previous.sections, previous.timeline, timeline, additions[index]!);
+        }
+        sections ??= buildTimelineSections(timeline, task ? [task] : [], latest);
         unchanged &&= sections === previous.sections;
         const entry = { source, task, latest, timeline, toolIndexes, sections };
         entries.push(entry); cache.set(source[0]!.id, entry);

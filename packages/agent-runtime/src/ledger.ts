@@ -78,8 +78,8 @@ export class LocalDriverLedger {
     this.records.set(driver, record);
   }
   get(driver: AgentDriver) { return this.records.get(driver); }
-  private row(record: OwnedDriver, id: string): DriverResource {
-    const row = this.repository.getResources(record.fence.sessionId).find(resource => resource.resourceId === id);
+  private row(record: OwnedDriver, id: string, resources = this.repository.getResources(record.fence.sessionId)): DriverResource {
+    const row = resources.find(resource => resource.resourceId === id);
     if (!row) throw new RuntimeError('DRIVER_RESOURCE_MISSING', 'The driver resource ledger is missing', 409);
     return row;
   }
@@ -166,12 +166,12 @@ export class LocalDriverLedger {
     if (record.controlled) return record.controlled.refs();
     return [{ resourceId: record.resourceId, identityId: record.identityId }];
   }
-  reusableIds(sessionId: string): Set<string> {
+  reusableIds(sessionId: string, resources?: DriverResource[]): Set<string> {
     const ids = new Set<string>();
     for (const record of this.records.values()) {
       if (record.fence.sessionId !== sessionId || !record.creationSettled) continue;
-      if (record.controlled) {for(const id of record.controlled.reusableIds())ids.add(id);continue;}
-      const child = this.row(record, record.resourceId);
+      if (record.controlled) {for(const id of record.controlled.reusableIds(resources))ids.add(id);continue;}
+      const child = this.row(record, record.resourceId, resources);
       if (child.stage === 'created' && child.observations.at(-1)?.state === 'live') ids.add(child.resourceId);
     }
     return ids;

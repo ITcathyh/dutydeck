@@ -375,6 +375,8 @@ export interface ExecutionRepository {
   /** 一次执行的工具调用与结果事件（按序号），按 attempt 索引读，不解析其他事件。 */
   getAttemptToolEvents(sessionId: string, attemptId: string): AgentEvent[];
   getSessionResourceBlockers(sessionId: string): ExecutionBlocker[];
+  /** Validate a single known resource. Admission and recovery must still check the full session. */
+  getResource(sessionId: string, resourceId: string): DriverResource | undefined;
   getResources(sessionId: string): DriverResource[];
   getNativeContext(sessionId: string): { selection: NativeContextSelection; resource: DriverResource } | undefined;
 }
