@@ -153,3 +153,48 @@ it('presets the machine owner scope per operation and keeps high-risk operations
   fireEvent.change(screen.getByLabelText('新增用谁的身份'), { target: { value: '' } });
   expect(screen.queryByLabelText('可代写的资源')).toBeNull();
 });
+
+it('按已保存的绑定和工具授权内群真人，列明覆盖范围、资源和操作，可立即撤销', async () => {
+  const binding = { id: 'default', plugin: 'sample', botAppId: 'cli_bot', revision: 1, enabled: true, config: {}, secrets: {}, skills: [] };
+  vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({
+    bindings: [binding, { ...binding, id: 'group', chatId: 'oc_one' }, { ...binding, id: 'off', chatId: 'oc_off', enabled: false }],
+    diagnostics: [], packages: [{ name: 'sample', scope: 'global', apiVersion: 1, configSchema: {}, requiredSkills: [], legacyGlobal: [],
+      tools: [{ id: 'sample/get', effect: 'read' }, { id: 'sample/close', effect: 'write' }] }]
+  });
+  const grant = { id: 'new', actor: { kind: 'lark_group_members' as const, appId: 'cli_bot' }, bindingId: 'default', toolId: 'sample/get',
+    resources: ['T1'], effects: ['read' as const], operations: ['invoke' as const], enabled: true };
+  const list = vi.spyOn(pluginBindingsApi, 'toolGrants').mockResolvedValue([{ ...grant, actor: { ...grant.actor, appId: 'cli_other' } }]);
+  const save = vi.spyOn(pluginBindingsApi, 'grantTool').mockImplementation(async input => { list.mockResolvedValue([input]); return input; });
+  const revoke = vi.spyOn(pluginBindingsApi, 'revokeTool').mockImplementation(async () => {
+    const revoked = { ...grant, enabled: false };
+    list.mockResolvedValue([revoked]); return revoked;
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><PluginBindingsPanel/></QueryClientProvider>);
+  const scope = await screen.findByLabelText('授权绑定');
+  expect(scope.textContent).toContain('cli_bot');
+  expect(scope.textContent).toContain('oc_one');
+  expect(scope.textContent).not.toContain('oc_off');
+  expect(await screen.findByText(/cli_other.*未匹配绑定/)).toBeTruthy();
+  fireEvent.change(scope, { target: { value: 'default' } });
+  expect(screen.getByText(/所有使用默认绑定的内部群/)).toBeTruthy();
+  expect(screen.getByText(/停用该群的插件绑定/)).toBeTruthy();
+  expect(screen.getByText(/重启.*重投原消息.*原发起人/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('授权工具'), { target: { value: 'sample/get' } });
+  fireEvent.change(screen.getByLabelText('授权资源'), { target: { value: 'T1' } });
+  fireEvent.click(screen.getByRole('button', { name: '授权给群内真人成员' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ ...grant, id: expect.any(String) }));
+  expect(await screen.findByText(/sample\/get.*只读.*调用.*T1/)).toBeTruthy();
+  expect(screen.getByText(/阻止后续调用.*已提交的写入仍可能完成/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '撤销授权' }));
+  await waitFor(() => expect(revoke).toHaveBeenCalledWith(save.mock.calls[0]![0].id));
+  expect(await screen.findByText(/已撤销/)).toBeTruthy();
+  fireEvent.change(scope, { target: { value: 'group' } });
+  fireEvent.change(screen.getByLabelText('授权工具'), { target: { value: 'sample/close' } });
+  fireEvent.change(screen.getByLabelText('授权操作'), { target: { value: 'reconcile' } });
+  fireEvent.change(screen.getByLabelText('授权资源'), { target: { value: 'T2' } });
+  fireEvent.click(screen.getByRole('button', { name: '授权给群内真人成员' }));
+  await waitFor(() => expect(save).toHaveBeenLastCalledWith({ ...grant, id: expect.any(String), bindingId: 'group', toolId: 'sample/close',
+    resources: ['T2'], effects: ['write'], operations: ['reconcile'] }));
+  expect(await screen.findByText(/cli_bot.*oc_one.*真人成员/)).toBeTruthy();
+});

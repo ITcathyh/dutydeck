@@ -7,6 +7,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
+import { RelayCapabilityRegistry } from '@dutydeck/relay';
+import { TurnAuthority } from '../../agent-host/turn-authority.js';
+import { TaskPluginToolIdentity } from '../../plugins/tool-identity.js';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import type { AgentConfig, DriverFactory, NormalizedDriverEvent } from '@dutydeck/shared';
 import { childEnvironment } from '../../../../../packages/shared/runtime/child-environment.mjs';
@@ -73,12 +76,12 @@ const expectPointsToNotice = (card: any, notice: any) => {
 const heldAction = (action: 'continue_in_place' | 'replay_turn' | 'abandon_turn', turn = 1) => ({ action, task_id: 'om_first', turn: String(turn) });
 
 /** tools：第一轮在挂起前记下的工具调用；protocol / adapterId：终端模式的 Agent 与它的适配器；execute：每次真实 send 执行的本地命令。 */
-async function interruptedTopic({ tools = [] as NormalizedDriverEvent[], protocol = 'acp' as 'acp' | 'pty-cli', adapterId = undefined as string | undefined, execute = undefined as (() => void) | undefined } = {}) {
+async function interruptedTopic({ appId = 'app', tools = [] as NormalizedDriverEvent[], protocol = 'acp' as 'acp' | 'pty-cli', adapterId = undefined as string | undefined, execute = undefined as (() => void) | undefined } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-lark-redispatch-'));
   const path = join(cwd, 'state.db');
   const agent: AgentConfig = { id: 'redispatch-fixture', name: 'Fixture', command: 'unused', args: [], protocol, ...(adapterId ? { adapterId } : {}), cwd, env: {},
     permissionMode: 'full-trust', timeout: 60, capabilities: { pause: false, resume: true }, builtin: false };
-  const config: StoredLarkConfig = { appId: 'app', appSecret: 'fixture', workspace: cwd, defaultAgentId: agent.id,
+  const config: StoredLarkConfig = { appId, appSecret: 'fixture', workspace: cwd, defaultAgentId: agent.id,
     fullTrustConfirmed: true, listening: true, preInjectPrompt: '', structuredAskCards: false, groupCardMention: false,
     groupToolsEnabled: false, groupToolsAllowSend: false, pushIntervalMs: 60_000, hideTraceOnComplete: false,
     allowedUsers: [{ openId: 'ou_alice', name: 'Alice' }, { openId: 'ou_bob', name: 'Bob' }], allowedEmails: [], allowedBots: [], peerBotsAllowed: false,
@@ -127,15 +130,15 @@ async function interruptedTopic({ tools = [] as NormalizedDriverEvent[], protoco
   };
   cleanups.push(async () => { await shutdown(); await rm(cwd, { recursive: true, force: true }); });
   const current = () => daemon!;
-  const inbox = async (id = 'om_first') => JSON.parse(await current().repos.config.get(`lark.inbox.app.${id}`) ?? '{}');
+  const inbox = async (id = 'om_first') => JSON.parse(await current().repos.config.get(`lark.inbox.${appId}.${id}`) ?? '{}');
   const mapping = async (id = 'om_first') => {
-    const row = await current().repos.channelMappings.get('lark-card:app', id);
+    const row = await current().repos.channelMappings.get(`lark-card:${appId}`, id);
     return { sessionId: row!.sessionId, saved: JSON.parse(row!.extra!) as PersistedLarkCardTask };
   };
   /** 等这一轮被 runtime 接收：入站记录已受理、卡片映射已记下 runtime 任务。 */
   const accepted = (turn: number) => until(async () => {
     const record = await inbox();
-    const row = await current().repos.channelMappings.get('lark-card:app', 'om_first');
+    const row = await current().repos.channelMappings.get(`lark-card:${appId}`, 'om_first');
     const saved = row?.extra ? JSON.parse(row.extra) as PersistedLarkCardTask : undefined;
     return record.state === 'accepted' && record.turn === turn && saved?.turn === turn && Boolean(saved.runtime_task_id);
   });
@@ -191,6 +194,26 @@ async function interruptedTopic({ tools = [] as NormalizedDriverEvent[], protoco
 }
 
 describe('服务重启切断的一轮自动重投（真实 Runtime + SQLite）', () => {
+  it('插件工具在重启重投后仍能取得原话题根消息', async () => {
+    const h = await interruptedTopic({ appId: 'cli_app' });
+    const root = async () => {
+      const { repos, runtime } = h.current();
+      const { sessionId } = await h.mapping();
+      const active = runtime.getActiveTaskContext(sessionId)!;
+      const relay = new RelayCapabilityRegistry(repos.sessions, 'http://localhost', 'test-relay');
+      const turns = new TurnAuthority(repos.sessions, 'http://localhost', 'test-turn');
+      try {
+        const auth = new TaskPluginToolIdentity(repos, relay, turns, runtime);
+        const turn = turns.workbenchTurnToken(sessionId, active.taskId, active.attemptId!);
+        return (await auth.resolve(relay.tokenFor(sessionId), turn)).identity.rootMessageId;
+      } finally { turns.close(); }
+    };
+    const before = await root();
+    await h.restart();
+    await h.accepted(2);
+    expect([before, await root()]).toEqual(['om_root', 'om_root']);
+  });
+
   it('安全的一轮在原会话自动重投一次：prompt 前附说明，旧一轮结果未知、不标失败，重复对账与再次重启都不再重投', async () => {
     const h = await interruptedTopic();
     const { sessionId, saved: before } = await h.mapping();

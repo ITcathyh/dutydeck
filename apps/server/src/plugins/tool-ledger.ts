@@ -1,4 +1,8 @@
 import { actionTransition, canonicalExecutionJson, pluginToolActionPrefix, RuntimeError, type ConfigRepository, type PluginToolAction } from '@dutydeck/shared';
+import { digest } from '@dutydeck/runtime/digest';
+
+export const pluginToolActionId = (tool: string, { sessionId, taskId }: PluginToolAction['original'], callId: string) =>
+  `pt_${digest({ tool, sessionId, taskId, callId })}`;
 
 /** Durable CAS records use a channel-neutral scope; no synthetic IM chat IDs. */
 export class PluginToolLedger {

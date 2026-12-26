@@ -53,7 +53,7 @@ const entries = [
   ...keys('collaboration', 'bot', ['collaboration.mandate-card.'], { ownerInKey: true }),
   ...keys('followup', 'bot', ['followup.'], { ownerInKey: true, deletion: 'followup-record', retention: 'cards: 90 days; reminders: until handled' }),
   ...keys('token-efficiency', 'global', ['token_efficiency']),
-  ...keys('plugins', 'instance', ['plugin.tools.grant.', 'plugin.tools.action.', 'plugin.credentials.grant.', 'plugin.credentials.delegation.', 'plugin.credentials.notice.']),
+  ...keys('plugins', 'instance', ['plugin.tools.grant.', 'plugin.tools.group-grant.', 'plugin.tools.action.', 'plugin.credentials.grant.', 'plugin.credentials.delegation.', 'plugin.credentials.notice.']),
   ...keys('plugins', 'instance', ['plugin.credentials.use.'], { deletion: 'finished-credential-use', retention: 'latest 5000 finished' }),
   ...keys('lark/prompt-versions', 'bot', ['bot_prompt_version/'], { ownerInKey: true }),
   ...keys('lark/prompt-versions', 'bot', ['bot_prompt_version/pending/'], { ownerInKey: true, deletion: 'pending-prompt' }),

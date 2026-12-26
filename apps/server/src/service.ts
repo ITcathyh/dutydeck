@@ -72,13 +72,14 @@ import { setLarkPluginCommands } from './lark/commands/plugin-commands.js';
 import { authorizeWorkItemAgent, authorizeWorkItemInteraction, workItemRiskPolicy } from './lark/integration/work-item-policy.js';
 import { larkHookStatus, processGuardedAgent, upgradeInstalledLarkHook } from './lark/security/hooks.js';
 import { leaderOriginMessage } from './lark/integration/leader-origin.js';
+import { isGroupToolMember } from './lark/integration/group-tool-grant.js';
 import type { ShutdownPhases } from './daemon/shutdown-phases.js';
 import type { FastifyBaseLogger } from 'fastify';
 
 const channel = {
   readLarkConfigs, readLarkConfig, createLarkCardService,
   withClaudeAutoMemoryMarker, deliverLarkSessionNotice, LarkPluginResultIdentity,
-  LarkPluginResultAdapter, larkRequestAuthor, sendLarkPrivateText, LarkWorkbench,
+  LarkPluginResultAdapter, larkRequestAuthor, isGroupToolMember, sendLarkPrivateText, LarkWorkbench,
   larkMemoryEnabled, renderMemoryIndex, LarkMemoryStore,
   LarkMemoryProjection, LarkMemoryPipeline, larkAgentSessionBinding,
   larkResultDeliveryIssues, requestLarkTurnDiffReview, LarkServiceError,

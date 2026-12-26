@@ -14,13 +14,13 @@ const bundledCli = lazyBundleForTest('tool-identity', fileURLToPath(new URL('../
 afterAll(() => bundledCli.cleanup());
 const cleanup: Array<() => unknown | Promise<unknown>> = [];
 afterEach(async () => { for (const work of cleanup.splice(0).reverse()) await work(); });
-async function harness(channel: 'web' | 'lark') {
+async function harness(channel: 'web' | 'lark', scope = 'user:ou_alice') {
   const repos = createRepositories(':memory:', { newDatabaseAuthority: 'ledger_v1' }); cleanup.push(() => repos.close());
   let release!: () => void; const gate = new Promise<void>(r => { release = r; });
   const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }), driverFactory: (_config, _protocol, emit) => ({ start: async () => {}, resume: async () => {}, stop: async () => { release(); }, interrupt: async () => { release(); }, send: async () => { await gate; emit({ type: 'text', data: { text: 'done' } }); emit({ type: 'completed', data: { stopReason: 'end_turn' } }); } } satisfies AgentDriver) });
   const agent: AgentConfig = { id: 'fake', name: 'Fake', command: 'node', args: [], protocol: 'acp', cwd: '/tmp', env: {}, permissionMode: 'ask', timeout: 60, capabilities: { pause: false, resume: true }, builtin: false };
   await runtime.initialize([agent]); cleanup.push(async () => { release(); await runtime.shutdown(); });
-  const session = await runtime.start({ agentId: 'fake', source: channel, ...(channel === 'lark' ? { sourceId: 'cli_app:oc_chat:group:user:ou_alice' } : {}) });
+  const session = await runtime.start({ agentId: 'fake', source: channel, ...(channel === 'lark' ? { sourceId: `cli_app:oc_chat:group:${scope}` } : {}) });
   if (channel === 'web') {
     const app = await buildApp(runtime, { executionPolicy: { authorize: async (_request, _sessionId, _boundary, action) => ({ allowed: true, action, source: 'owner' }) } }); cleanup.push(() => app.close());
     const result = await app.inject({ method: 'POST', url: `/api/sessions/${session.id}/send`, payload: { prompt: 'query ticket' } }); expect(result.statusCode).toBe(202);
@@ -37,12 +37,17 @@ it.each(['web', 'lark'] as const)('uses persisted %s actor and rejects stale/mis
   const authority = await h.identity.resolve(h.token, h.turn);
   expect(authority.identity.actor).toEqual(channel === 'web' ? { kind: 'installation_owner', id: installationOwnerTaskActor } : { kind: 'channel', appId: 'cli_app', id: 'ou_alice' });
   expect(authority.identity.channel).toBe(channel);
+  expect(authority.identity).not.toHaveProperty('rootMessageId');
   if (channel === 'web') expect(authority.identity.chatId).toBeUndefined();
   await authority.assertCurrent();
   await expect(h.identity.resolve(undefined, h.turn)).rejects.toMatchObject({ code: 'PLUGIN_TOOL_UNAUTHORIZED' });
   await expect(h.identity.resolve(h.token, 'wrong')).rejects.toMatchObject({ code: 'PLUGIN_TOOL_TURN_EXPIRED' });
   h.release(); await vi.waitFor(() => expect(h.repos.execution.getAcceptedTask(h.active.taskId)?.task.status).toBe('completed'));
   await expect(authority.assertCurrent()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_TURN_EXPIRED' });
+});
+it('does not use a native thread ID as a root message ID', async () => {
+  const h = await harness('lark', 'thread:omt_topic');
+  expect((await h.identity.resolve(h.token, h.turn)).identity).not.toHaveProperty('rootMessageId');
 });
 it.each(['unspecified', 'automated', 'owner-in-channel', 'other-app'] as const)('rejects persisted invalid actor: %s', async scenario => {
   const h = await harness('lark'); const original = h.repos.execution.getAcceptedTask(h.active.taskId)!;

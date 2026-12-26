@@ -19,7 +19,7 @@ function pluginManagementDetails(host: PluginHost, { entry, plugin }: ActivePlug
     permissions: pluginPermissionFootprint(plugin.manifest, tools),
     slots: host.slotsForPlugin(entry.name)
   };
-  return { details, hasCiProviders };
+  return { details, hasCiProviders, tools };
 }
 
 export function registerPluginBindingRoutes(app: FastifyInstance, options?: PluginBindingRoutes) {
@@ -38,9 +38,10 @@ export function registerPluginBindingRoutes(app: FastifyInstance, options?: Plug
       bindings: host.bindings.list(),
       packages: host.active.map(active => {
         const { entry, plugin } = active;
-        const { details, hasCiProviders } = pluginManagementDetails(host, active);
+        const { details, hasCiProviders, tools } = pluginManagementDetails(host, active);
         return {
           name: entry.name, version: plugin.manifest.version, scope: entry.scope,
+          tools: tools.map(({ id, effect }) => ({ id, effect })),
           apiVersion: plugin.manifest.apiVersion ?? 'legacy', configSchema: plugin.manifest.bindingConfig ?? {}, requiredSkills: plugin.manifest.requiredSkills ?? [],
           ...(plugin.manifest.credentialProviders ? { credentialProviders: plugin.manifest.credentialProviders } : {}),
           legacyGlobal: [...(plugin.agents.length ? ['agents'] : []), ...(hasCiProviders ? ['ci'] : [])],

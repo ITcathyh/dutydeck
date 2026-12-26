@@ -90,6 +90,8 @@ export interface PluginToolIdentity {
   sessionId: string; taskId: string; attemptId: string; runId: string;
   actor: { kind: 'installation_owner'; id: 'installation_owner' } | { kind: 'channel'; id: string; appId: string };
   channel: 'web' | 'lark'; botAppId?: string; chatId?: string; cwd: string; workspaceRoot: string;
+  /** Root message ID of the Lark topic bound to this session, when known. */
+  rootMessageId?: string;
 }
 /** Authenticated inbound message; never a fabricated task or session. */
 export interface PluginCommandIdentity {

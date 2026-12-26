@@ -1,9 +1,12 @@
-import type { PluginBinding, PluginBindingScope, PluginConfigSchema, SavePluginBinding } from '@dutydeck/shared';
+import type { PluginBinding, PluginBindingScope, PluginConfigSchema, PluginToolGrant, SavePluginBinding } from '@dutydeck/shared';
 import { json, send } from './client';
 
 export interface CredentialProviderView { displayName: string; description: string; operations?: Record<string, { label: string; kind: 'read' | 'write' | 'restricted' }> }
 export const pluginBindingsApi = {
-  list: () => json<{ bindings: PluginBinding[]; packages: Array<{ name: string; version?: string; scope: string; apiVersion: number | string; configSchema: PluginConfigSchema; requiredSkills: string[]; credentialProviders?: Record<string, CredentialProviderView>; legacyGlobal: string[]; capabilities?: string[]; permissions?: { secrets: string[]; network: string[]; filesystem: string[]; effects: string[] }; slots?: Array<{ id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> }>; service?: { mode: string; status: { status: string } } }>; diagnostics: Array<{ plugin: string; message: string }> }>('/api/plugin-bindings'),
+  list: () => json<{ bindings: PluginBinding[]; packages: Array<{ name: string; version?: string; scope: string; apiVersion: number | string; configSchema: PluginConfigSchema; requiredSkills: string[]; tools?: Array<{ id: string; effect: 'read' | 'write' }>; credentialProviders?: Record<string, CredentialProviderView>; legacyGlobal: string[]; capabilities?: string[]; permissions?: { secrets: string[]; network: string[]; filesystem: string[]; effects: string[] }; slots?: Array<{ id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> }>; service?: { mode: string; status: { status: string } } }>; diagnostics: Array<{ plugin: string; message: string }> }>('/api/plugin-bindings'),
+  toolGrants: () => json<PluginToolGrant[]>('/api/plugins/tool-grants'),
+  grantTool: (body: PluginToolGrant) => send<PluginToolGrant>('PUT', '/api/plugins/tool-grants', body),
+  revokeTool: (id: string) => json<PluginToolGrant>(`/api/plugins/tool-grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   save: (body: SavePluginBinding) => send<{ binding: PluginBinding }>('PUT', '/api/plugin-bindings', body),
   explain: (body: PluginBindingScope & { plugin: string }) => send<Record<string, unknown>>('POST', '/api/plugin-bindings/explain', body),
   slot: (plugin: string, slot: string) => json<{ plugin: string; slot: string; declarations: Array<{ id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> }> }>(`/api/plugins/${encodeURIComponent(plugin)}/slots/${encodeURIComponent(slot)}`)

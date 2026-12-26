@@ -196,13 +196,15 @@ export class LarkRiskApprovals {
     const contributors = await turnContributors(this.host, { appId: config.appId, sessionId, taskId });
     const digest = operationDigest(operation);
     const granted = this.grants.get(sessionId)?.get(digest);
-    if (granted && !contributors.unverified && (await categoryApprovers(this.host.groupManager, rule, config, event, actorId, ...contributors.openIds)).has(granted)) return { decision: 'allow' as const };
+    const sessionAllowed = granted && !contributors.unverified && (await categoryApprovers(this.host.groupManager, rule, config, event, actorId, ...contributors.openIds)).has(granted);
+    // 插件工具续跑需要记录获批的那一次调用，即使同时批准了会话内的相同操作。
+    if (sessionAllowed && !operation.target) return { decision: 'allow' as const };
     const continuationOf = continuedApproval(config.appId, this.host.runtime.getAcceptedTask?.(taskId)?.request?.key);
     if (continuationOf) {
       const released = await serialByKey(this.locks, continuationOf, async () => {
         const r = await readRiskApproval(this.store, config.appId, continuationOf);
         if (r?.category?.digest !== digest || !r.decision?.approved || !['approved', 'started'].includes(r.status) || r.continuationTaskId !== taskId || r.sessionId !== sessionId) return false;
-        const valid = await this.stillApproved(r, config);
+        const valid = sessionAllowed || await this.stillApproved(r, config);
         // 同一次工具调用可能触发多个 Hook，凭调用编号认作一次；换了编号就是第二次执行。
         if (r.category.consumed) return Boolean(valid && operation.useId && r.category.consumed.useId === operation.useId && r.startedAttempt === operation.attemptId);
         const old = JSON.stringify(r);
@@ -220,6 +222,7 @@ export class LarkRiskApprovals {
       });
       if (released) return { decision: 'allow' as const };
     }
+    if (sessionAllowed) return { decision: 'allow' as const };
     // 发起人不能批准自己提出的操作，所以每个补充的人都要认得出来。
     if (contributors.unverified) return deny('这一轮并入的插话里，有人无法核实是真人本人发出的，不能申请确认。没有执行；请告诉用户，由需要操作的人单独发一条新消息。');
     if (redactTraceText(operation.text) !== operation.text) return deny('内容里含有凭据，不能发给别人确认。没有执行；请改成不带凭据的写法。');

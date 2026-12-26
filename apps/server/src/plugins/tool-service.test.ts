@@ -113,6 +113,23 @@ describe('public business tools', () => {
     expect(await h.service.reconcile(action.actionId)).toMatchObject({ status: 'succeeded' });
     expect(h.reconcile).toHaveBeenCalledWith(expect.objectContaining({ identity: bob, original: expect.objectContaining({ original: alice }) }));
   });
+  it('reconciles and retrieves a receipt saved before the identity included a topic root', async () => {
+    const h = await harness();
+    h.execute.mockRejectedValueOnce(new Error('response lost'));
+    const call = () => h.service.call('tickets/close', { ticket: 'T-1' }, 'legacy');
+    const original = await call();
+    if (!('actionId' in original)) throw new Error('Missing action ID');
+    expect(original.status).toBe('unknown');
+    const current = { ...alice, rootMessageId: 'om_root' };
+    h.setIdentity(current);
+    expect(await call()).toEqual(original);
+    const confirmed = await h.service.reconcile(original.actionId);
+    expect(confirmed).toMatchObject({ status: 'succeeded', receipt: 'confirmed' });
+    expect(h.reconcile).toHaveBeenCalledWith(expect.objectContaining({ identity: current, original: expect.objectContaining({ original: alice }) }));
+    expect(await call()).toEqual(confirmed);
+    expect((await h.ledger.get(original.actionId))!.original).not.toHaveProperty('rootMessageId');
+    expect(h.execute).toHaveBeenCalledOnce();
+  });
   it('reconciles a crashed unsent intent without executing it', async () => {
     const h = await harness();
     const pending = await h.ledger.begin({ id: 'pt_unsent', plugin: 'tickets', tool: 'close', handlerVersion: '1', bindingId: 'binding', bindingRevision: 1, scopeKey: 'lark:app:chat', original: alice, input: { ticket: 'T-1' }, inputDigest: 'digest', resource: 'ticket:T-1' });
@@ -284,4 +301,56 @@ describe('role boundary around plugin tools', () => {
     const h = await harness();
     expect(() => h.registry.register('bad', 'global', '1', 'action', { ...h.definition, operationCategory: 'Delete Records' })).toThrow('PLUGIN_TOOL_INVALID');
   });
+});
+
+it('keeps the legacy list personal and replaces a grant by ID across both scopes', async () => {
+  const h = await harness();
+  const grants = new PluginToolGrants(h.repos.config, async () => true);
+  const member = { ...h.grant, id: 'members', actor: { kind: 'lark_group_members', appId: 'app' } };
+  const oldList = async () => (await h.repos.config.list!('plugin.tools.grant.')).map(row => JSON.parse(row.value));
+  const bob = { ...alice, actor: { kind: 'channel' as const, appId: 'app', id: 'bob' } };
+  const allowed = () => grants.permits(bob, member.toolId, member.bindingId, 'write', 'invoke', 'ticket:T-1');
+  await grants.set(member);
+  expect(await oldList()).toEqual([{ ...h.grant, enabled: true }]);
+  expect(await grants.list()).toHaveLength(2);
+  expect(await allowed()).toBe(true);
+  await grants.revoke(member.id);
+  expect(await allowed()).toBe(false);
+  expect(await oldList()).toEqual([{ ...h.grant, enabled: true }]);
+  await grants.set({ ...member, id: h.grant.id });
+  expect(await oldList()).toEqual([{ ...h.grant, enabled: false }]);
+  expect(await allowed()).toBe(true);
+  await grants.set(h.grant);
+  expect(await allowed()).toBe(false);
+  await grants.revoke(h.grant.id);
+  expect(await grants.list()).toEqual(expect.arrayContaining([{ ...h.grant, enabled: false }, { ...member, enabled: false }]));
+  expect(await grants.list()).toHaveLength(2);
+});
+
+it('matches member grants only for the verified app, tool, binding, effect, operation and resource', async () => {
+  const h = await harness();
+  const verify = vi.fn(async () => true);
+  const grants = new PluginToolGrants(h.repos.config, verify);
+  const grant = { ...h.grant, actor: { kind: 'lark_group_members', appId: 'app' }, operations: ['invoke'] };
+  for (const actor of [{ kind: 'lark_group_members' }, { ...grant.actor, id: '*' }, { ...grant.actor, appId: '' }]) {
+    await expect(grants.set({ ...grant, actor })).rejects.toThrow();
+  }
+  await grants.set(grant);
+  const allows = (identity: PluginToolIdentity) => grants.permits(identity, grant.toolId, grant.bindingId, 'write', 'invoke', 'ticket:T-1');
+  expect(await allows(alice)).toBe(true);
+  expect(await allows({ ...alice, actor: { kind: 'channel', id: 'bob', appId: 'app' } })).toBe(true);
+  expect(await allows({ ...alice, channel: 'web', actor: { kind: 'installation_owner', id: 'installation_owner' } })).toBe(false);
+  expect(await allows({ ...alice, botAppId: 'other', actor: { kind: 'channel', appId: 'other', id: 'alice' } })).toBe(false);
+  expect(await allows({ ...alice, chatId: undefined })).toBe(false);
+  for (const [tool, binding, effect, operation, resource] of [
+    ['tickets/get', 'binding', 'write', 'invoke', 'ticket:T-1'], ['tickets/close', 'other', 'write', 'invoke', 'ticket:T-1'],
+    ['tickets/close', 'binding', 'read', 'invoke', 'ticket:T-1'], ['tickets/close', 'binding', 'write', 'reconcile', 'ticket:T-1'],
+    ['tickets/close', 'binding', 'write', 'invoke', 'ticket:T-2']
+  ] as const) expect(await grants.permits(alice, tool, binding, effect, operation, resource)).toBe(false);
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(await h.grants.permits(alice, grant.toolId, grant.bindingId, 'write', 'invoke')).toBe(false);
+  verify.mockResolvedValue(false);
+  expect(await allows(alice)).toBe(false);
+  await grants.set({ ...h.grant, id: 'person' });
+  expect(await allows(alice)).toBe(true);
 });

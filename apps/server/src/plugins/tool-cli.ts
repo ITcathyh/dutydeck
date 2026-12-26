@@ -23,7 +23,8 @@ export function registerBusinessToolCli(program: Command) {
     const result = await executeLocalRuntimeRequest({ method, endpoint: path, url: options.url, database: options.database, errorSpec: { databaseRequired: 'PLUGIN_TOOL_DATABASE_REQUIRED', daemonUnavailable: 'PLUGIN_TOOL_DAEMON_UNAVAILABLE', localRuntimeRequired: 'PLUGIN_TOOL_LOCAL_RUNTIME_REQUIRED', requestFailed: 'PLUGIN_TOOL_REQUEST_FAILED' }, createError: (code, message) => new Error(`${code}: ${message}`), ...(body === undefined ? {} : { body }) });
     process.stdout.write(JSON.stringify(result) + '\n');
   };
-  target(grants.command('list')).action(options => manage('GET', '/api/plugins/tool-grants', options));
-  target(grants.command('set').requiredOption('--json <grant>', 'Grant JSON: id, toolId, bindingId, actor, effects, resources, operations')).action(options => manage('PUT', '/api/plugins/tool-grants', options, JSON.parse(options.json)));
-  target(grants.command('revoke <id>')).action((id, options) => manage('DELETE', `/api/plugins/tool-grants/${encodeURIComponent(id)}`, options));
+  const members = 'Actor {"kind":"lark_group_members","appId":"cli_xxx"} covers human requesters in internal groups using this binding. A group’s plugin binding overrides the bot default even when disabled. After a restart, the host redelivers the original message and checks the original requester.';
+  target(grants.command('list').description(`List grants. ${members}`)).action((_, command: Command) => manage('GET', '/api/plugins/tool-grants', command.optsWithGlobals()));
+  target(grants.command('set').description(`Save one grant. ${members}`).requiredOption('--json <grant>', 'Grant JSON: id, toolId, bindingId, actor, effects, resources, operations')).action((options, command: Command) => manage('PUT', '/api/plugins/tool-grants', command.optsWithGlobals(), JSON.parse(options.json)));
+  target(grants.command('revoke <id>').description('Revocation blocks future calls, but submitted writes may still complete.')).action((id, _, command: Command) => manage('DELETE', `/api/plugins/tool-grants/${encodeURIComponent(id)}`, command.optsWithGlobals()));
 }

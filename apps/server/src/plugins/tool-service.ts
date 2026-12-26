@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { digest } from '@dutydeck/runtime/digest';
 import { canonicalExecutionJson, RuntimeError, withTimeout, type JsonValue, type OperationContent, type PluginToolAction, type PluginToolBinding, type PluginToolIdentity } from '@dutydeck/shared';
 import { PluginBusinessToolRegistry, validateToolInput, type BusinessToolEntry } from './business-tools.js';
-import { PluginToolGrants } from './tool-grants.js';
-import { PluginToolLedger } from './tool-ledger.js';
+import { PluginToolGrants, type ToolInvocation } from './tool-grants.js';
+import { pluginToolActionId, PluginToolLedger } from './tool-ledger.js';
 import type { PluginToolManuals } from '@dutydeck/shared';
 import { readPluginManual } from './tool-manuals.js';
 import type { PluginRuntimeHooks } from './integration.js';
@@ -47,7 +47,7 @@ export class PluginBusinessToolService {
         if (error instanceof RuntimeError && ['PLUGIN_UNAVAILABLE', 'PLUGIN_DISABLED', 'PLUGIN_BINDING_DISABLED', 'PLUGIN_TOOL_BINDING_REQUIRED'].includes(error.code)) continue;
         throw error;
       }
-      if (binding && await this.grants.permits(authority.identity, id, binding.bindingId, entry.effect, 'invoke')) {
+      if (binding && await this.grants.permits(authority.identity, id, binding.bindingId, entry.effect, 'invoke', undefined, false, binding.revision)) {
         visible.push({ id, entry, binding });
         tools.push({ id, description: entry.tool.description, inputSchema: entry.tool.inputSchema, effect: entry.effect, version: entry.tool.version });
         snapshot.push({ id, version: entry.tool.version, packageVersion: entry.packageVersion, effect: entry.effect, bindingId: binding.bindingId, bindingRevision: binding.revision });
@@ -67,7 +67,7 @@ export class PluginBusinessToolService {
     await authority.assertCurrent();
     const current = await this.select(id, authority);
     if (current.entry !== entry || current.binding.bindingId !== binding.bindingId || current.binding.revision !== binding.revision) throw new RuntimeError('PLUGIN_TOOL_BINDING_CHANGED', 'Tool or binding changed; repeat discovery', 409);
-    if (!await this.grants.permits(authority.identity, id, binding.bindingId, entry.effect, 'invoke')) throw new RuntimeError('PLUGIN_TOOL_FORBIDDEN', 'Tool is not authorized', 403);
+    if (!await this.grants.permits(authority.identity, id, binding.bindingId, entry.effect, 'invoke', undefined, false, binding.revision)) throw new RuntimeError('PLUGIN_TOOL_FORBIDDEN', 'Tool is not authorized', 403);
     await authority.assertCurrent();
   }
   async describe(id: string, token?: string, turn?: string) {
@@ -105,11 +105,11 @@ export class PluginBusinessToolService {
     if (!binding) throw new RuntimeError('PLUGIN_TOOL_BINDING_REQUIRED', 'This tool requires an enabled binding', 403);
     return { entry, binding };
   }
-  private async guard(authority: PluginToolAuthority, id: string, entry: BusinessToolEntry, binding: PluginToolBinding, resource: string, operation: 'invoke' | 'reconcile') {
+  private async guard(authority: PluginToolAuthority, id: string, entry: BusinessToolEntry, binding: PluginToolBinding, resource: string, operation: 'invoke' | 'reconcile', call?: ToolInvocation) {
     await authority.assertCurrent();
+    await this.grants.assert(authority.identity, id, binding.bindingId, entry.effect, operation, resource, false, binding.revision, call);
     const current = await this.select(id, authority);
     if (current.entry !== entry || current.binding.bindingId !== binding.bindingId || current.binding.revision !== binding.revision) throw new RuntimeError('PLUGIN_TOOL_BINDING_CHANGED', 'Binding changed; start a new invocation', 409);
-    await this.grants.assert(authority.identity, id, binding.bindingId, entry.effect, operation, resource);
     await authority.assertCurrent();
   }
   private async bounded<T>(work: (signal: AbortSignal) => Promise<T>, onUnderlyingSettled?: () => void) {
@@ -130,21 +130,24 @@ export class PluginBusinessToolService {
     let resource: string;
     try { resource = entry.tool.resource(frozenInput, binding); } catch { throw new RuntimeError('PLUGIN_TOOL_INVALID_RESOURCE', 'Tool resource could not be resolved', 400); }
     if (typeof resource !== 'string' || !resource || resource.length > 1000) throw new RuntimeError('PLUGIN_TOOL_INVALID_RESOURCE', 'Invalid resource', 400);
-    await this.guard(authority, id, entry, binding, resource, 'invoke');
+    // 查询重试是新的调用，写入重试沿用同一账本编号。授权复核和审批必须认同一次调用。
+    const call: ToolInvocation = { input: encoded, callId: entry.kind === 'query' ? randomUUID() : callId };
+    const guard = () => this.guard(authority, id, entry, binding, resource, 'invoke', call);
+    await guard();
     if (await this.runtimeHooks?.toolBeforeCall(authority.identity, { tool: id, input: frozenInput, resource, effect: entry.effect }, binding.revision) === 'deny') {
       await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'denied' }, binding.revision);
       throw new RuntimeError('PLUGIN_TOOL_DENIED', 'Plugin hook denied this tool call', 403);
     }
     const assertBoundary = async () => {
       const reason = await this.boundary?.check(authority.identity, { tool: id, description: entry.tool.description, input: encoded,
-        // 写入靠账本保证同一个编号只执行一次；查询每次都会重新访问外部系统，编号由宿主给，一次批准只换一次查询。
-        callId: entry.kind === 'query' ? randomUUID() : callId, target: { bindingId: binding.bindingId, bindingRevision: binding.revision, resources: [resource] }, ...(entry.tool.operationCategory ? { category: entry.tool.operationCategory } : {}) }, turn);
-      if (!reason) return;
+        callId: call.callId, target: { bindingId: binding.bindingId, bindingRevision: binding.revision, resources: [resource] }, ...(entry.tool.operationCategory ? { category: entry.tool.operationCategory } : {}) }, turn);
+      if (!reason) { call.afterApproval = true; return; }
       await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'denied' }, binding.revision);
       throw new RuntimeError('PLUGIN_TOOL_BOUNDARY_DENIED', reason, 403);
     };
     if (entry.kind === 'query') {
       await assertBoundary();
+      await guard();
       let output: JsonValue;
       try {
         const result = await this.bounded(signal => entry.tool.execute(frozenInput, { identity: pluginIdentity(authority.identity), binding, signal }));
@@ -155,11 +158,11 @@ export class PluginBusinessToolService {
         await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'failed' }, binding.revision);
         throw new RuntimeError('PLUGIN_TOOL_QUERY_FAILED', 'Query failed or exceeded its output/time budget', 502);
       }
-      await this.guard(authority, id, entry, binding, resource, 'invoke');
+      await guard();
       await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: 'succeeded' }, binding.revision);
       return { output };
     }
-    const actionId = `pt_${digest({ tool: id, sessionId: authority.identity.sessionId, taskId: authority.identity.taskId, callId })}`;
+    const actionId = pluginToolActionId(id, authority.identity, callId);
     const begun = await this.ledger.begin({ id: actionId, plugin: entry.plugin, tool: entry.tool.name, handlerVersion: entry.tool.version, bindingId: binding.bindingId, bindingRevision: binding.revision, scopeKey: scopeKey(authority.identity), original: authority.identity, input: frozenInput, inputDigest: digest(frozenInput), resource });
     let action = begun.action;
     if (!begun.created) {
@@ -168,7 +171,7 @@ export class PluginBusinessToolService {
     }
     // 放在账本之后：已执行过的调用重取回执不再要求确认；没获准的停在 intent，没有对外发送。
     await assertBoundary();
-    await this.guard(authority, id, entry, binding, resource, 'invoke');
+    await guard();
     const claimed = await this.ledger.claimExecution(action, this.executionOwner);
     // A failed CAS means another caller won the durable sender lease (or the
     // action changed while this call was reading it).  The fallback snapshot
@@ -196,7 +199,7 @@ export class PluginBusinessToolService {
       await underlyingSettled;
       await this.ledger.releaseExecution(actionId, this.executionOwner).catch(() => false);
       // An operation may have completed while authority was revoked; do not expose its receipt then.
-      await this.guard(authority, id, entry, binding, resource, 'invoke');
+      await guard();
       await this.toolCompleted(authority.identity, { kind: 'tool', tool: id, status: action.status, actionId: action.id }, binding.revision);
       return receipt(action);
     } finally { /* Keep inFlight until the underlying executor settles, including after timeout. */ }
@@ -211,8 +214,12 @@ export class PluginBusinessToolService {
     const id = `${action.plugin}/${action.tool}`;
     const { entry, binding } = await this.select(id, authority);
     this.compatible(action, entry, binding);
-    await this.guard(authority, id, entry, binding, action.resource, 'reconcile');
-    await this.grants.assert(action.original, id, action.bindingId, entry.effect, 'invoke', action.resource);
+    const verify = async () => {
+      await this.grants.assert(action.original, id, action.bindingId, entry.effect, 'invoke', action.resource, false, action.bindingRevision,
+        { input: canonicalExecutionJson(action.input), actionId: action.id, afterApproval: true });
+      await this.guard(authority, id, entry, binding, action.resource, 'reconcile');
+    };
+    await verify();
     if (this.inFlight.has(actionId) || this.reconcileInFlight.has(actionId) || action.executionLease && action.executionLease.expiresAt > Date.now()) throw new RuntimeError('PLUGIN_TOOL_ACTION_BUSY', 'Operation is still executing', 409);
     // No executor can have started before the durable sending transition. CAS prevents a concurrent sender from being suppressed.
     if (action.status === 'intent') return receipt(await this.ledger.transition(action, 'suppressed', undefined, 'PLUGIN_TOOL_NOT_SENT'));
@@ -226,8 +233,7 @@ export class PluginBusinessToolService {
       outcome = await this.bounded(signal => entry.tool.reconcile!({ identity: pluginIdentity(authority.identity), binding, signal, actionId, original: freezeJson(structuredClone(action)) }), () => this.reconcileInFlight.delete(actionId));
       if (!['succeeded', 'failed', 'unknown'].includes(outcome?.status) || (outcome.receipt !== undefined && (typeof outcome.receipt !== 'string' || outcome.receipt.length > 4000))) throw new Error();
     } catch { return receipt(claimed); }
-    await this.guard(authority, id, entry, binding, action.resource, 'reconcile');
-    await this.grants.assert(action.original, id, action.bindingId, entry.effect, 'invoke', action.resource);
+    await verify();
     return receipt(await this.ledger.transition(claimed, outcome.status, outcome.receipt, outcome.status === 'unknown' ? undefined : null, { clearLeases: true }));
   }
 }

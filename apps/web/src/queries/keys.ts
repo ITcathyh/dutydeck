@@ -31,6 +31,7 @@ export const queryKeys = {
   schedules: () => ['schedule-foundation-list'] as const,
   projectMemories: () => ['projectMemories'] as const,
   pluginBindings: () => ['plugin-bindings'] as const,
+  pluginToolGrants: () => ['plugin-tool-grants'] as const,
   usageAccounts: () => ['usage-accounts'] as const,
   credentialGrants: () => ['credential-grants'] as const,
   usageSummary: () => ['usage-summary'] as const,

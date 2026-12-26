@@ -22,7 +22,10 @@ export class TaskPluginToolIdentity implements PluginToolAuthorityResolver {
       if (lark && actor.kind !== 'channel') throw new RuntimeError('PLUGIN_TOOL_REQUESTER_REQUIRED', 'Channel task must have a channel actor', 403);
       if (actor.kind === 'channel' && (!lark || actor.appId !== lark.appId || actor.id !== active.actorId)) throw new RuntimeError('PLUGIN_TOOL_REQUESTER_REQUIRED', 'Channel identity does not match the task', 403);
       if (!lark && actor.kind !== 'installation_owner') throw new RuntimeError('PLUGIN_TOOL_REQUESTER_REQUIRED', 'Web task must have an authenticated installation owner', 403);
-      return { sessionId, runId: session.runId, taskId: active.taskId, attemptId: active.attemptId, actor, channel: lark ? 'lark' : 'web', ...(lark ? { botAppId: lark.appId, chatId: lark.chatId } : {}), cwd: session.cwd, workspaceRoot: session.workspaceSourceCwd ?? session.cwd };
+      return { sessionId, runId: session.runId, taskId: active.taskId, attemptId: active.attemptId, actor, channel: lark ? 'lark' : 'web',
+        ...(lark ? { botAppId: lark.appId, chatId: lark.chatId } : {}),
+        ...(lark?.threadRootMessageId ? { rootMessageId: lark.threadRootMessageId } : {}),
+        cwd: session.cwd, workspaceRoot: session.workspaceSourceCwd ?? session.cwd };
     };
     const identity = await read();
     const snapshot = canonicalExecutionJson(identity);

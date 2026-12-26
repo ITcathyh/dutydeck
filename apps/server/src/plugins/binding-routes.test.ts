@@ -56,7 +56,7 @@ it('shares plugin details across management routes while preserving each respons
       builtin: false
     }],
     bindings: { list: () => [] },
-    businessTools: { listForPlugin: () => [{ kind: 'action', effect: 'write' }] },
+    businessTools: { listForPlugin: () => [{ id: 'sample/close', kind: 'action', effect: 'write' }] },
     resultTools: { listForPlugin: () => [{ id: 'sample/result' }] },
     ciProviders: { list: providers },
     slotsForPlugin: () => slots,
@@ -79,7 +79,7 @@ it('shares plugin details across management routes while preserving each respons
   try {
     expect(await get('/api/plugin-bindings')).toEqual({
       bindings: [],
-      packages: [{ ...listed, apiVersion: 'legacy', configSchema, requiredSkills: [], legacyGlobal: ['ci'] }],
+      packages: [{ ...listed, apiVersion: 'legacy', configSchema, requiredSkills: [], legacyGlobal: ['ci'], tools: [{ id: 'sample/close', effect: 'write' }] }],
       diagnostics
     });
     expect(providers).toHaveBeenCalledTimes(1);

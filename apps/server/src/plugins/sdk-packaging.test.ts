@@ -13,7 +13,9 @@ it('installs the public SDK tarball outside the workspace and compiles every pro
     const tsTar = pack(dirname(await realpath(resolve(import.meta.dirname, '../../../../node_modules/typescript/package.json'))));
     await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
     execFileSync('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', sdkTar, tsTar], { cwd: root, stdio: 'pipe' });
-    await writeFile(join(root, 'index.ts'), `import { definePlugin, PLUGIN_API_VERSION, type PluginBindingContext, type PluginToolManuals } from '@dutydeck/plugin-sdk';
+    await writeFile(join(root, 'index.ts'), `import { definePlugin, PLUGIN_API_VERSION, type PluginBindingContext, type PluginToolManuals, type PluginToolIdentity } from '@dutydeck/plugin-sdk';
+const oldIdentity: Pick<PluginToolIdentity, 'rootMessageId'> = {};
+const root: string | undefined = oldIdentity.rootMessageId;
 const manuals: PluginToolManuals = {read:{guide:{description:'Optional guide',path:'manuals/guide.md',maxBytes:1024}}};
 void manuals;
 const resource = (_input: unknown, binding: PluginBindingContext) => String(binding.config.project);

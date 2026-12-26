@@ -1159,6 +1159,7 @@ describe('plugin bindings management parity', () => {
     const store = new PluginStore(join(directory, 'data')); await store.install(source, { yes: true });
     store.secretProvider(true)!.writeExclusive('plugin.sample.one', Buffer.from('synthetic-value'));
     const host = await PluginHost.load({ dataDir: store.dataDir }); cleanups.push(setPluginSkillRoots(scope => host.skillEntries(scope)));
+    host.businessTools.register('sample', 'global', '1', 'query', { name: 'get', description: 'Get', version: '1', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, resource: () => 'T1', execute: async () => null });
     let allowed = true;
     const { createPluginManagementAuthorizer } = await import('../plugins/management-auth.js');
     let authMode: 'local' | 'token' = 'local';
@@ -1169,6 +1170,7 @@ describe('plugin bindings management parity', () => {
     expect(await run('plugin-binding-set', { pairs: ['config={"count":3}', 'secrets={"token":"plugin.sample.one"}'] })).toMatchObject({ binding: { revision: 1, config: { count: 3 } } });
     expect(await run('plugin-binding-explain')).toMatchObject({ binding: { revision: 1, config: { count: 3 }, secretKeys: ['token'] }, skills: [{ ref: 'sample/answer' }] });
     expect(JSON.stringify(await run('plugin-binding-list'))).not.toContain('synthetic-value');
+    expect(await run('plugin-binding-list')).toMatchObject({ packages: expect.arrayContaining([expect.objectContaining({ name: 'sample', tools: [{ id: 'sample/get', effect: 'read' }] })]) });
     await expect(run('plugin-binding-set', { pairs: ['config={"count":null}'] })).rejects.toMatchObject({ code: 'PLUGIN_BINDING_INVALID' });
     await expect(run('plugin-binding-set', { pairs: ['skills=["sample/missing"]'] })).rejects.toMatchObject({ code: 'SKILL_NOT_FOUND' });
     await run('plugin-binding-set', { pairs: ['enabled=false'] });

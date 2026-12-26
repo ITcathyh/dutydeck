@@ -84,6 +84,11 @@ export const pluginBindingsQuery = () => queryOptions({
   queryFn: pluginBindingsApi.list
 });
 
+export const pluginToolGrantsQuery = () => queryOptions({
+  queryKey: queryKeys.pluginToolGrants(),
+  queryFn: pluginBindingsApi.toolGrants
+});
+
 export const credentialGrantsQuery = () => queryOptions({
   queryKey: queryKeys.credentialGrants(),
   queryFn: credentialGrantsApi.overview

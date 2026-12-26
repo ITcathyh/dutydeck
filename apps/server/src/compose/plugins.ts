@@ -62,7 +62,7 @@ export function composePluginResults({ repos, config, options, log, env, channel
   const { roleBoundaries, agentTools, pluginHost, pluginWiring, runtime, relayCapabilities, capabilities, groupManager, workbenchHttp, legacyExecutionPolicy, secrets, canUseBot } = deps;
   const { LarkPluginResultIdentity, LarkPluginResultAdapter, readLarkConfigs, createLarkCardService, larkRequestAuthor, sendLarkPrivateText } = channel;
   const loopLog = { warn: (details: Record<string, unknown>, message: string) => log.warn(details, message) };
-  const businessToolGrants = new PluginToolGrants(repos.config);
+  const businessToolGrants = new PluginToolGrants(repos.config, (identity, use) => channel.isGroupToolMember(repos, groupManager, identity, use));
   const boundaryDeps: HostBoundaryDeps = { roleBoundaries, sessions: repos.sessions, execution: repos.execution, riskRequest: (appId, request) => agentTools.commands.riskRequest(appId, request) };
   const toolBoundary: PluginToolBoundary = { check: async (identity, call, turn) => {
     const boundary = await sessionBoundary(boundaryDeps, { ...identity, turn });
