@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import { createRepositories } from '@dutydeck/storage';
 import { BACKGROUND_FOLLOWUP, type AgentEvent } from '@dutydeck/shared';
-import { boundLarkTaskEvents, eventsForRuntimeTask, loadLarkTaskEvents, steeringOutcomeText } from './task-events.js';
+import { boundLarkTaskEvents, eventsForRuntimeTask, loadLarkTaskEvents, loadLarkTaskWindow, steeringOutcomeText } from './task-events.js';
 import { renderLarkProcessElements, renderLarkRecordExport, renderLarkResultElements } from './renderer.js';
 
 const at = '2026-10-08T07:44:07.000Z';
@@ -191,6 +192,32 @@ it('排队中就被取消的轮次没有自己的事件，结果卡不拿上一�
   expect(scoped).toEqual([]);
   expect(JSON.stringify(renderLarkResultElements(scoped))).not.toContain('上一轮的答案');
   expect(JSON.stringify(renderLarkProcessElements(scoped, { compactTrace: false, traceLimit: 20 }))).not.toContain('ls');
+});
+
+it('本地一次读完与旧适配器相同的整段窗口，按未过滤的行数扩展并只匹配当前执行', async () => {
+  const repos = createRepositories(':memory:');
+  try {
+    for (let n = 1; n <= 12; n++) {
+      const prompt = n === 6 || n === 11;
+      await repos.events.append({
+        id: n === 9 ? 'accepted:other' : `e${n}`, sessionId: 's', sequence: n * 10, timestamp: at,
+        type: prompt ? 'text' : 'status', data: prompt ? { role: 'user', taskId: 't' } : { n },
+        attemptId: n === 11 ? 'old' : 'new', taskId: 't', raw: `raw-${n}`, settlementId: `settled-${n}`
+      });
+    }
+    const all = await repos.events.list('s');
+    const legacy = { getRecentEvents: async (_id: string, limit: number) => all.slice(-limit) };
+    const local = { getRecentEvents: vi.fn(repos.events.listRecent) };
+    for (const [id, attempt, initial, expected] of [
+      ['t', undefined, 2, 2], ['t', 'new', 2, 8], ['other', 'new', 2, 4], ['absent', undefined, 12, 12]
+    ] as const) {
+      local.getRecentEvents.mockClear();
+      const rows = await loadLarkTaskWindow(local, 's', id, initial, attempt);
+      expect(local.getRecentEvents).toHaveBeenCalledOnce();
+      expect(rows).toStrictEqual(all.slice(-expected).filter(event => !attempt || event.attemptId === attempt));
+      expect(rows).toStrictEqual(await loadLarkTaskWindow(legacy, 's', id, initial, attempt));
+    }
+  } finally { repos.close(); }
 });
 
 it('长回答把用户原话挤出最近窗口时继续往前取，不把回答结束后的「运行中」当成这一轮的起点', async () => {

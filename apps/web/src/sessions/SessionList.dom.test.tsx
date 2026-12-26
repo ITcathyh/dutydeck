@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceOrganization } from '@dutydeck/shared';
@@ -8,6 +8,7 @@ import { SessionList, type SessionListProps } from './SessionList';
 import { EXPERIMENTAL_STORAGE_KEY, writeExperimental } from '../settings/experimental';
 import { setInstance } from '../lib/instance';
 import { viewPreferenceKey } from '../lib/view-preferences';
+import { observeResults, reportResultShown, resetUnreadResults } from './unread-results';
 
 const baseProps: SessionListProps = { open: false, onClose: () => {}, sessions: [], summaries: {}, sessionsLoading: false, agents: [], larkBots: [], view: 'all', onSelect: () => {}, onNewSession: () => {}, onOpenControlCenter: () => {}, onOpenLarkSetup: () => {}, onOpenGroups: () => {}, onOpenSchedules: () => {} };
 const originalMatchMedia = window.matchMedia;
@@ -85,6 +86,20 @@ describe('SessionList 会话置顶', () => {
     const live = screen.getByRole('region', { name: '进行中任务' });
     expect(within(live).getByRole('button', { name: /旧任务.*等你回答/ })).toBeTruthy();
   });
+});
+
+it('clears unread markers when the answer is shown without a new session snapshot', () => {
+  const session: Session = { id: 'read', agentId: 'codex', state: 'idle', cwd: '/repo/solo', runId: 'run', createdAt: '', updatedAt: '' };
+  const summary: RunSummary = { sessionId: session.id, taskId: 'answer', prompt: '任务结果', status: 'completed', queuedCount: 0, updatedAt: '', result: { taskId: 'answer', sequence: 2, at: '2026-10-23' } };
+  observeResults([{ ...summary, result: { taskId: 'older', sequence: 1, at: '2026-10-22' } }]);
+  observeResults([summary]);
+  const view = render(<SessionList {...baseProps} open sessions={[session]} summaries={{ read: summary }}/>);
+  expect(screen.getByTestId('unread-dot')).toBeTruthy();
+  act(() => reportResultShown('answer'));
+  expect(screen.queryByTestId('unread-dot')).toBeNull();
+  view.unmount();
+  resetUnreadResults();
+  localStorage.removeItem(viewPreferenceKey('seen-results'));
 });
 
 describe('SessionList mobile accessibility', () => {

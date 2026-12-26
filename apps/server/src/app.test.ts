@@ -376,7 +376,7 @@ describe('HTTP API boundary', () => {
     expect(cached.statusCode).toBe(304);
     expect(cached.body).toBe('');
     for (const response of [first, cached]) {
-      expect(response.headers).toMatchObject({ 'cache-control': 'private, no-cache', vary: 'Cookie, Authorization', etag: first.headers.etag });
+      expect(response.headers).toMatchObject({ 'cache-control': 'private, no-cache', vary: 'Cookie, Authorization, Accept-Encoding', etag: first.headers.etag });
     }
 
     session.name = 'Renamed';
@@ -760,16 +760,58 @@ describe('HTTP API boundary', () => {
     expect((await app.inject({ method: 'GET', url: '/api/sessions/s1/events?limit=20&direction=sideways' })).statusCode).toBe(400);
   });
 
-  it('compresses large history responses without changing JSON, HEAD or encoding preferences', async () => {
+  it('revalidates compressed session lists after filtering without recompressing unchanged JSON', async () => {
+    const text = '多行内容\n'.repeat(1500);
+    const sessions = [{ id: 's1', name: text }, { id: 'hidden', name: 'private' }];
+    const summaries = sessions.map(({ id, name }) => ({ sessionId: id, taskId: 't1', prompt: name }));
+    let allowed = true;
+    const app = await buildApp({ listSessions: async () => sessions, listRunSummaries: async () => summaries } as any, {
+      executionPolicy: { authorize: async (_request, id, _boundary, action) => ({ allowed: allowed && id === 's1', action, source: 'owner', code: 'test', reason: '' }) }
+    });
+    apps.push(app);
+    const headers = { 'accept-encoding': 'gzip' };
+    for (const [url, row] of [['/api/sessions', sessions[0]], ['/api/sessions/summaries', summaries[0]]] as const) {
+      allowed = true;
+      const plain = await app.inject({ url });
+      expect(plain.json()).toEqual([row]);
+      const zipped = await app.inject({ url, headers });
+      expect(zipped.headers['content-encoding']).toBe('gzip');
+      expect(gunzipSync(zipped.rawPayload).equals(plain.rawPayload)).toBe(true);
+      expect(zipped.headers.etag).toBe(`W/${plain.headers.etag}`);
+      const head = await app.inject({ method: 'HEAD', url, headers });
+      expect(head.rawPayload).toHaveLength(0);
+      for (const name of ['content-type', 'content-length', 'content-encoding', 'etag', 'vary']) expect(head.headers[name]).toBe(zipped.headers[name]);
+
+      const conditional = { ...headers, 'if-none-match': String(zipped.headers.etag) };
+      vi.mocked(gzip).mockClear();
+      const cached = await app.inject({ url, headers: conditional });
+      expect(cached.statusCode).toBe(304);
+      expect(cached.rawPayload).toHaveLength(0);
+      expect(gzip).not.toHaveBeenCalled();
+      for (const response of [plain, zipped, cached]) {
+        expect(response.headers).toMatchObject({ 'cache-control': 'private, no-cache', vary: 'Cookie, Authorization, Accept-Encoding' });
+      }
+      expect(cached.headers.etag).toBe(zipped.headers.etag);
+
+      allowed = false;
+      const revoked = await app.inject({ url, headers: conditional });
+      expect(revoked.statusCode).toBe(200);
+      expect(revoked.json()).toEqual([]);
+      expect(revoked.headers.etag).not.toBe(zipped.headers.etag);
+    }
+  });
+
+  it('compresses large history and task responses without changing JSON, HEAD or encoding preferences', async () => {
     const rows = Array.from({ length: 200 }, (_, i) => ({ sequence: i + 1, type: 'text', data: { text: '完整回复\n'.repeat(80) } }));
     const app = await buildApp({
       getEventWindow: async () => rows,
       getHistoryOutline: async () => ({ highWaterMark: 200, turns: rows }),
-      getHistoryTurns: async () => rows
+      getHistoryTurns: async () => rows,
+      getTasks: async () => rows
     } as any);
     apps.push(app);
     const headers = { 'accept-encoding': 'gzip' };
-    for (const suffix of ['events?limit=200', 'history?tail=200', 'history/turns?from=1&through=200']) {
+    for (const suffix of ['events?limit=200', 'history?tail=200', 'history/turns?from=1&through=200', 'tasks']) {
       const url = `/api/sessions/s1/${suffix}`;
       const plain = await app.inject({ url });
       const zipped = await app.inject({ url, headers });
@@ -865,6 +907,48 @@ describe('HTTP API boundary', () => {
     expect(plain.headers['content-encoding']).toBeUndefined();
     expect(plain.rawPayload.length).toBe(maxBytes + 1);
     expect(plain.body === JSON.stringify([over])).toBe(true);
+  });
+
+  it('reserves two history compressions when session lists arrive first and caps lists at one', async () => {
+    const app = await buildApp({
+      listSessions: async () => [], listRunSummaries: async () => [], getTasks: async () => [],
+      getEventWindow: async () => [], getHistoryOutline: async () => [], getHistoryTurns: async () => []
+    } as any);
+    apps.push(app);
+    const get = (url: string) => app.inject({ url, headers: { 'accept-encoding': 'gzip, identity;q=0' } });
+    const compress = vi.mocked(gzip).mockClear();
+    const callbacks: Array<() => void> = [];
+    const hold = (...[payload, options, callback]: Parameters<typeof gzip>) => {
+      callbacks.push(() => callback(null, gzipSync(payload, options)));
+    };
+    compress.mockImplementationOnce(hold);
+    const occupied = [get('/api/sessions')];
+    try {
+      await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+      const summaries = await get('/api/sessions/summaries');
+      expect(summaries.statusCode).toBe(200);
+      expect(summaries.headers['content-encoding']).toBeUndefined();
+      expect(summaries.body).toBe('[]');
+
+      compress.mockImplementationOnce(hold).mockImplementationOnce(hold);
+      occupied.push(get('/api/sessions/s1/events'), get('/api/sessions/s1/history'));
+      await vi.waitFor(() => expect(callbacks).toHaveLength(3));
+      for (const [url, body] of [['/api/sessions/s1/tasks', '[]'], ['/api/sessions/s1/history/turns?from=1&through=1', '{"turns":[]}']]) {
+        const overflow = await get(url);
+        expect(overflow.statusCode).toBe(200);
+        expect(overflow.headers['content-encoding']).toBeUndefined();
+        expect(overflow.body).toBe(body);
+      }
+      expect(compress).toHaveBeenCalledTimes(3);
+    } finally {
+      for (const resume of callbacks) resume();
+    }
+    for (const response of await Promise.all(occupied)) {
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-encoding']).toBe('gzip');
+      expect(gunzipSync(response.rawPayload).toString()).toBe('[]');
+    }
+    expect((await get('/api/sessions/s1/tasks')).headers['content-encoding']).toBe('gzip');
   });
 
   it('returns the original history while both compression slots are busy or when gzip fails', async () => {

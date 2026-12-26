@@ -21,6 +21,7 @@ import { isLarkToolHistoryBroken } from '../cards/alerts.js';
 import { loadLarkTaskEvents } from '../cards/task-events.js';
 import type { LarkGroup } from '../coordinator/coordinator.js';
 import { parseCardFields } from '../coordinator/persisted-card-task.js';
+import type { LarkQueries } from '../listener/runtime.js';
 import type { ListenerLog, LarkMessageEvent, LarkRuntime } from '../listener/listener.js';
 
 // 会话路由与资源物化辅助（从 listener.ts 拆分）。Third-party attribution: see THIRD_PARTY_NOTICES.md.
@@ -437,8 +438,8 @@ export function selectLarkAgent(config: StoredLarkConfig, random = Math.random):
 }
 
 /** 最近一轮因写坏的工具调用被模型服务拒绝：带着这段历史，这个会话之后的每次请求都会同样失败。 */
-export async function larkSessionHistoryBroken(runtime: Pick<LarkRuntime, 'getTasks' | 'getRecentEvents'>, sessionId: string): Promise<boolean> {
-  const last = (await runtime.getTasks?.(sessionId))?.at(-1);
+export async function larkSessionHistoryBroken(runtime: Pick<LarkQueries, 'getLatestTask' | 'getTasks' | 'getRecentEvents'>, sessionId: string): Promise<boolean> {
+  const last = runtime.getLatestTask ? await runtime.getLatestTask(sessionId) : (await runtime.getTasks?.(sessionId))?.at(-1);
   return last?.status === 'failed' && isLarkToolHistoryBroken(await loadLarkTaskEvents(runtime, sessionId, last.id, 500));
 }
 

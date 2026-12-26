@@ -62,6 +62,17 @@ describe('storage windows and task recovery context', () => {
           expect(page).toStrictEqual(direction === 'forward' ? candidates.slice(0, 2) : candidates.slice(-2));
         }
       }
+      expect(await repos.events.listRecent(sessionId, 10)).toStrictEqual(full);
+      expect(await repos.events.listRecent(sessionId, 2)).toStrictEqual(full.slice(-2));
+      expect(await repos.events.listRecent(sessionId, 0)).toEqual([]);
+      const scanned: number[] = [];
+      const recent = await repos.events.listRecent(sessionId, 2, {
+        maxLimit: 5, until(row) { scanned.push(row.sequence); return row.sequence === 4; }
+      });
+      expect(scanned).toEqual([8, 5, 4]);
+      expect(recent).toStrictEqual(full.slice(-4));
+      expect(await repos.events.listRecent(sessionId, 2, { maxLimit: 3, until: () => false })).toStrictEqual(full.slice(-3));
+      expect(await repos.events.listRecent(sessionId, 2, { maxLimit: 8, until: () => false })).toStrictEqual(full);
       const first = await repos.events.listWindow(sessionId);
       const second = await repos.events.listWindow(sessionId);
       expect(first).toStrictEqual(full);

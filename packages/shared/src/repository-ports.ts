@@ -14,6 +14,8 @@ export interface SessionRepository {
   save(session: Session): Promise<void>;
 }
 
+export type QueueTaskState = Pick<TaskRecord, 'id' | 'status' | 'currentAttemptId'>;
+
 export interface TaskRepository {
   listRunSummaries?(): Promise<RunSummaryRecord[]>;
   save(task: TaskRecord): Promise<void>;
@@ -30,8 +32,16 @@ export interface TaskRepository {
   enqueue?(task: TaskRecord, position: 'front' | 'back'): Promise<{ task: TaskRecord; created: boolean }>;
   promoteQueued?(sessionId: string, taskId: string): Promise<TaskRecord | undefined>;
   listQueued?(sessionId: string): Promise<TaskRecord[]>;
+  /** Queued and running tasks in receipt order, including the requested task even if it just finished. */
+  listQueueTaskStates?(sessionId: string, taskId?: string): Promise<QueueTaskState[]>;
   /** Queued prompts in receipt order, including storage insertion order for equal creation times. */
   listQueuedPrompts?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'prompt'> & { firstQueuedAt?: string }>>;
+}
+
+export interface RecentEventExpansion {
+  /** Read successively doubled windows up to maxLimit, keeping the whole window containing the first match. */
+  maxLimit: number;
+  until(event: AgentEvent): boolean;
 }
 
 export interface EventRepository {
@@ -43,7 +53,7 @@ export interface EventRepository {
   list(sessionId: string, afterSequence?: number): Promise<AgentEvent[]>;
   /** Only the external task-detail conversation projection; unrelated event consumers keep list/listWindow. */
   listTaskConversation?(sessionId: string): Promise<TaskConversationEvent[]>;
-  listRecent(sessionId: string, limit: number): Promise<AgentEvent[]>;
+  listRecent(sessionId: string, limit: number, expand?: RecentEventExpansion): Promise<AgentEvent[]>;
   hasPermissionRequest(sessionId: string, nativeId: string): Promise<boolean>;
   getLatestPermissionRequest(sessionId: string, taskId: string, nativeId: string): Promise<AgentEvent | undefined>;
   getDeferredConfirmationId(sessionId: string, taskId: string): Promise<string | undefined>;

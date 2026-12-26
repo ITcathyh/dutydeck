@@ -13,6 +13,7 @@ import type { TimelineViewProps } from '../timeline/TimelineView';
 import { useDockStore } from '../sessions/store';
 import { resetComposerDrafts } from '../composer/composer-draft';
 import * as sessionStatus from '../sessions/status';
+import * as workspaceModel from '../sessions/workspace-model';
 
 const timelineRenders = vi.hoisted(() => [] as TimelineViewProps[]);
 vi.mock('../composer/composer-utils', async importOriginal => {
@@ -129,12 +130,14 @@ it('memoizes event derivations across input and inspection while refreshing live
   await screen.findByRole('textbox', { name: '消息' });
   await waitFor(() => expect(client.isFetching()).toBe(0));
   const sidebarStatus = vi.spyOn(sessionStatus, 'sidebarStatusVisual');
+  const sidebarFilter = vi.spyOn(workspaceModel, 'sessionMatchesView');
   const count = () => [vi.mocked(composerUtils.currentContextStats).mock.calls.length, vi.mocked(composerUtils.commandsFromEvent).mock.calls.length];
   const beforeInput = count();
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '/before' } });
   expect(await screen.findByRole('button', { name: /\/before.*initial command/ })).toBeTruthy();
   expect(count()).toEqual(beforeInput);
   expect(sidebarStatus).not.toHaveBeenCalled();
+  expect(sidebarFilter).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: 'draft remains' } });
   await userEvent.click(screen.getByRole('button', { name: '查看验证证据' }));
   const inspector = await screen.findByRole('dialog', { name: '结果检视' });
@@ -150,6 +153,7 @@ it('memoizes event derivations across input and inspection while refreshing live
   });
   await waitFor(() => expect(contextMeter()).toBe('10'));
   expect(sidebarStatus).not.toHaveBeenCalled();
+  expect(sidebarFilter).not.toHaveBeenCalled();
   expect(within(inspector).getByText('已压缩 500 token')).toBeTruthy();
   const afterEvents = count();
   expect(afterEvents).toEqual(beforeInput.map(value => value + 1));
@@ -174,6 +178,7 @@ it('memoizes event derivations across input and inspection while refreshing live
     window.dispatchEvent(new PopStateEvent('popstate'));
   });
   await waitFor(() => expect(timelineRenders.at(-1)!.activeSessionId).toBe('s2'));
+  expect(sidebarFilter).toHaveBeenCalledWith(expect.objectContaining({ id: 's2' }), 'all', expect.anything());
   await waitFor(() => expect(client.isFetching()).toBe(0));
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '/second' } });
   expect(await screen.findByRole('button', { name: /\/second.*second session command/ })).toBeTruthy();

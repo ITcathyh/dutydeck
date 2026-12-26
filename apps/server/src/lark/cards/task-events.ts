@@ -1,4 +1,5 @@
 import { terminalTaskStatuses, type AgentEvent, isBackgroundFollowup } from '@dutydeck/shared';
+import type { LarkQueries } from '../listener/runtime.js';
 
 // 任务终态集合：reconcile 与 trace 渲染共用（runtime task 状态机的终态判定）。
 export const terminalTaskStates = new Set<string>(terminalTaskStatuses);
@@ -50,7 +51,7 @@ export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
 }
 
 export async function loadLarkTaskEvents(
-  runtime: { getEvents?(id: string): Promise<AgentEvent[]>; getRecentEvents?(id: string, limit: number): Promise<AgentEvent[]> },
+  runtime: Pick<LarkQueries, 'getEvents' | 'getRecentEvents'>,
   sessionId: string, taskId: string, limit: number, attemptId?: string
 ) {
   return eventsForRuntimeTask(await loadLarkTaskWindow(runtime, sessionId, taskId, limit, attemptId), taskId);
@@ -60,7 +61,7 @@ const larkTaskWindowMaxEvents = 20_000;
 
 /** 含这一轮起止边界事件的窗口：插话结果就记在边界事件上。 */
 export async function loadLarkTaskWindow(
-  runtime: { getEvents?(id: string): Promise<AgentEvent[]>; getRecentEvents?(id: string, limit: number): Promise<AgentEvent[]> },
+  runtime: Pick<LarkQueries, 'getEvents' | 'getRecentEvents'>,
   sessionId: string, taskId: string, limit: number, attemptId?: string
 ) {
   // 后台重跑沿用 taskId。先限定执行，再找原话和终态，避免读到第一次中断的那一轮。
@@ -72,11 +73,19 @@ export async function loadLarkTaskWindow(
   // a task that failed before its prompt was written.
   // A task with neither boundary in the session (legacy data) would otherwise read
   // the whole session on every lookup; past the cap a very long task loses its start.
+  const accepted = `accepted:${taskId}`;
+  const boundary = (event: AgentEvent) => (!attemptId || event.attemptId === attemptId) && (event.id === accepted
+    || (event.type === 'text' && (event.data as any)?.role === 'user' && (event.data as any)?.taskId === taskId));
+  // Local reads check the boundary while scanning, even when the entire history
+  // is exactly 'limit' rows. Older and remote adapters ignore this option.
+  let scanned = false;
+  const expand = {
+    maxLimit: larkTaskWindowMaxEvents,
+    until(event: AgentEvent) { scanned = true; return boundary(event); }
+  };
   for (;;) {
-    const window = await runtime.getRecentEvents(sessionId, limit);
-    const events = scoped(window);
-    if (window.length < limit || limit >= larkTaskWindowMaxEvents || events.some(event => event.id === `accepted:${taskId}`
-      || (event.type === 'text' && (event.data as any)?.role === 'user' && (event.data as any)?.taskId === taskId))) return events;
+    const window = await runtime.getRecentEvents(sessionId, limit, expand);
+    if (scanned || window.length < limit || limit >= larkTaskWindowMaxEvents || window.some(boundary)) return scoped(window);
     limit = Math.min(limit * 2, larkTaskWindowMaxEvents);
   }
 }

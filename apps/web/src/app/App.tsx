@@ -71,6 +71,7 @@ const GroupManagement = lazy(() => import('../lark/groups/GroupManagement').then
 const SessionChangesPanel = lazy(() => import('../inspector/SessionChangesPanel').then(module => ({ default: module.SessionChangesPanel })));
 
 const noEvents: DockEvent[] = [];
+const emptyList: never[] = [];
 
 type DetailTab = 'timeline' | 'changes' | 'terminal';
 
@@ -128,6 +129,7 @@ export default function App() {
   const inspectorOpener = useRef<HTMLElement | null>(null);
   const mobileNavigationOpen = mobile && sidebarOpen;
   const closeSidebar = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
+  const manageWorkspaces = useCallback(() => { captureDialogOpener(); setSidebarOpen(false); setWorkspaceGroupsOpen(true); }, [setSidebarOpen]);
   const openMobileNavigation = () => {
     navigationTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSidebarOpen(true);
@@ -201,6 +203,7 @@ export default function App() {
   // 直接打开链接仍能查看，active 取自 sortedSessions。
   const visibleSessions = useMemo(() => sortedSessions.filter(session => session.source !== 'work_item' && !backgroundKindFor(session.source)?.hidden), [sortedSessions]);
   const active = useMemo(() => sortedSessions.find(session => session.id === activeSessionId), [sortedSessions, activeSessionId]);
+  const sidebarSessions = useMemo(() => active && !visibleSessions.some(session => session.id === active.id) ? [...visibleSessions, active] : visibleSessions, [active, visibleSessions]);
   const handleSelectAttention = useCallback((id: string) => {
     const target = sortedSessions.find(session => session.id === id);
     const terminal = target?.state === 'waiting_for_permission' && agents.data?.find(agent => agent.id === target.agentId)?.protocol === 'pty-cli';
@@ -443,7 +446,7 @@ export default function App() {
     <div className="shrink-0 md:ml-main-inset md:mr-2 md:mt-2 md:overflow-hidden md:rounded-t-lg md:border md:border-b-0 md:border-default"><TopBar align={primaryNav === 'bots' || primaryNav === 'groups' ? 'full' : active && primaryNav === 'tasks' ? 'thread' : 'page'} hidden={mobileNavigationOpen} onOpenNavigation={openMobileNavigation} onGoHome={() => selectSession(undefined)} onOpenSearch={openPalette} onOpenShortcuts={openHelp} themePreference={theme.preference} themeResolved={theme.resolved} onThemeChange={theme.setPreference} instances={peerInstances.data?.instances} instance={currentInstance()} onInstanceChange={id => { if (id !== currentInstance()) window.location.assign(instanceHomePath(id)); }} showCreateTask={!active} onCreateTask={createTask.onClick} createTaskDisabled={createTask.disabled} createTaskLabel={createTask.label}/></div>
     <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {mobileNavigationOpen && <button type="button" aria-label="关闭工作台导航" onClick={() => setSidebarOpen(false)} className="ui-overlay fixed inset-0 z-sticky bg-scrim backdrop-blur-[1px] md:hidden"/>}
-      <SessionList open={sidebarOpen} onClose={closeSidebar} sessions={active && !visibleSessions.some(session => session.id === active.id) ? [...visibleSessions, active] : visibleSessions} summaries={runSummaries} sessionsLoading={sessions.isLoading} agents={agents.data ?? []} agentsLoading={agents.isLoading} larkBots={larkConfig.data?.bots ?? []} larkBotsLoading={larkConfig.isLoading} larkListeningDisabled={larkConfig.data?.listeningDisabled ?? false} larkBotsFailed={larkConfig.isError} activeSessionId={activeSessionId} view="all" collapsed={sidebarCollapsed} onToggleCollapsed={() => setSidebarCollapsed(!sidebarCollapsed)} onSelect={selectSession} onNewSession={openCreateTask} onOpenControlCenter={() => openSettings('agents')} onOpenLarkSetup={() => openLarkSetup()} onOpenGroups={() => openOverlay({ kind: 'groups' })} onOpenSchedules={() => openOverlay({ kind: 'automation' })} onOpenUsage={() => openOverlay({ kind: 'usage' })} inboxCount={inbox.data?.items.length ?? 0} primaryNav={primaryNav} onPrimaryNavChange={setPrimaryNav} authRequired={authStatus.data?.required} organization={workspaceGroups.data?.organization} onManageWorkspaces={() => { captureDialogOpener(); setSidebarOpen(false); setWorkspaceGroupsOpen(true); }}/>
+      <SessionList open={sidebarOpen} onClose={closeSidebar} sessions={sidebarSessions} summaries={runSummaries} sessionsLoading={sessions.isLoading} agents={agents.data ?? emptyList} agentsLoading={agents.isLoading} larkBots={larkConfig.data?.bots ?? emptyList} larkBotsLoading={larkConfig.isLoading} larkListeningDisabled={larkConfig.data?.listeningDisabled ?? false} larkBotsFailed={larkConfig.isError} activeSessionId={activeSessionId} view="all" collapsed={sidebarCollapsed} onToggleCollapsed={() => setSidebarCollapsed(!sidebarCollapsed)} onSelect={selectSession} onNewSession={openCreateTask} onOpenControlCenter={() => openSettings('agents')} onOpenLarkSetup={() => openLarkSetup()} onOpenGroups={() => openOverlay({ kind: 'groups' })} onOpenSchedules={() => openOverlay({ kind: 'automation' })} onOpenUsage={() => openOverlay({ kind: 'usage' })} inboxCount={inbox.data?.items.length ?? 0} primaryNav={primaryNav} onPrimaryNavChange={setPrimaryNav} authRequired={authStatus.data?.required} organization={workspaceGroups.data?.organization} onManageWorkspaces={manageWorkspaces}/>
       {!sidebarCollapsed && <div role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin={208} aria-valuemax={320} aria-valuenow={sidebarWidth} tabIndex={0} onPointerDown={resizeSidebar} onKeyDown={event => {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setSidebarWidth(Math.min(320, Math.max(208, sidebarWidth + (event.key === 'ArrowRight' ? 8 : -8)))); }
         if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); setSidebarWidth(event.key === 'Home' ? 208 : 320); }

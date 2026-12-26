@@ -92,7 +92,7 @@ const webContentSecurityPolicy = "img-src 'self' data: blob:";
 const precompressedEncodings = [{ name: 'br', suffix: '.br' }, { name: 'gzip', suffix: '.gz' }] as const;
 const SESSION_STREAM_ACCESS_RECHECK_MS = 5_000;
 const SESSION_STREAM_CHUNK_CHARS = 16 * 1_024;
-const HISTORY_COMPRESSION_MAX_BYTES = 4 * 1024 * 1024;
+const JSON_COMPRESSION_MAX_BYTES = 4 * 1024 * 1024;
 const gzipJson = promisify(gzip);
 /** Same extensions apps/web/vite-precompress.ts writes .br/.gz copies for; other files are served as is. */
 const PRECOMPRESSED_FILE = /\.(?:css|html|js|json|map|svg)$/;
@@ -117,30 +117,32 @@ function acceptedPrecompressedEncodings(header: string | string[] | undefined) {
     .sort((left, right) => right.weight - left.weight);
 }
 
-function historyResponseCompression() {
+function jsonResponseCompression(maxActive: number) {
   let active = 0;
   return async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
-    if (reply.statusCode !== 200 || typeof payload !== 'string') return payload;
-
+    if (reply.statusCode !== 200 && reply.statusCode !== 304) return payload;
     const vary = reply.getHeader('Vary');
     reply.header('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+    if (reply.statusCode === 304 || typeof payload !== 'string') return payload;
+
     // Keep the original 200 JSON for ranges and when compression would
     // exceed capacity or fail, even if the client excludes identity.
-    if (request.headers.range !== undefined || active >= 2 || payload.length > HISTORY_COMPRESSION_MAX_BYTES) return payload;
+    if (request.headers.range !== undefined || active >= maxActive || payload.length > JSON_COMPRESSION_MAX_BYTES) return payload;
     const weights = encodingWeights(request.headers['accept-encoding']);
     const quality = weights.get('gzip') ?? weights.get('*') ?? 0;
     const identity = weights.get('identity');
     if (quality <= 0 || quality > 1 || quality < (identity ?? 0)) return payload;
     const requiresGzip = (identity ?? weights.get('*')) === 0;
     const size = Buffer.byteLength(payload);
-    if (size > HISTORY_COMPRESSION_MAX_BYTES || (!requiresGzip && size < 16 * 1024)) return payload;
+    if (size > JSON_COMPRESSION_MAX_BYTES || (!requiresGzip && size < 16 * 1024)) return payload;
 
-    // Leave capacity for other libuv work, and fall back to JSON without
-    // queueing requests when two compressions are already in flight.
     active++;
     try {
       const compressed = await gzipJson(payload, { level: 1 });
       if (!requiresGzip && compressed.length >= size) return payload;
+      // The JSON digest validates the decoded content, not the gzip bytes.
+      const etag = reply.getHeader('ETag');
+      if (etag) reply.header('ETag', `W/${etag}`);
       reply.header('Content-Encoding', 'gzip');
       return compressed;
     } catch {
@@ -166,7 +168,8 @@ function sendRevalidatedJson(request: FastifyRequest, reply: FastifyReply, value
   const body = JSON.stringify(value);
   const etag = `"${createHash('sha256').update(body).digest('base64url')}"`;
   reply.header('Cache-Control', 'private, no-cache').header('Vary', 'Cookie, Authorization').header('ETag', etag);
-  if (request.headers['if-none-match'] === etag) return reply.code(304).send();
+  const previous = request.headers['if-none-match'];
+  if (previous === etag || previous === `W/${etag}`) return reply.header('ETag', previous).code(304).send();
   return reply.type('application/json; charset=utf-8').send(body);
 }
 
@@ -515,7 +518,11 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     authorize: requireSessionExecution, source: sessionSource,
     can: async (request, id, boundary, action) => !options.executionPolicy || (await options.executionPolicy.authorize(request, id, boundary, action)).allowed
   });
-  app.get('/api/sessions', async (request, reply) => {
+  // Keep both history slots available during list refreshes and leave one
+  // thread in the default libuv pool for other work.
+  const listResponse = { onSend: jsonResponseCompression(1) };
+  const historyResponse = { onSend: jsonResponseCompression(2) };
+  app.get('/api/sessions', listResponse, async (request, reply) => {
     const sessions = await runtime.listSessions();
     const visible = await filterViewable(request, sessions, session => session.id, sessions);
     const matters = options.matters;
@@ -589,7 +596,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     }
     return { id: matter.id, title: originVisible ? matter.title : '事项', status: matterStatusForSessions(current.length ? current : sessions), sessions, schedules: [...schedules.values()], ...(originUrl ? { originUrl } : {}) };
   });
-  app.get('/api/sessions/summaries', async (request, reply) => {
+  app.get('/api/sessions/summaries', listResponse, async (request, reply) => {
     const respond = async (summaries: unknown[]) => {
       const ids = summaries.map(value => (value as { sessionId: string }).sessionId);
       const reports = await sessionTaskReports(ids);
@@ -810,7 +817,6 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     if (parsed !== undefined && (parsed < 1 || parsed > 1_000)) throw new RuntimeError('INVALID_EVENT_LIMIT', 'limit must be an integer between 1 and 1000', 400);
     return parsed;
   };
-  const historyResponse = { onSend: historyResponseCompression() };
   app.get<{ Params: { id: string }; Querystring: { tail?: string } }>('/api/sessions/:id/history', historyResponse, async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
     const tail = parseEventCursor(request.query.tail, 'tail');
@@ -840,7 +846,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     const records = await Promise.all((await runtime.getTasks(sessionId)).map(task => readTaskAuthorization(options.lark?.config, task.id, sessionId)));
     return records.filter(record => record !== undefined);
   });
-  app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', async request => {
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/tasks', listResponse, async request => {
     await requireSessionExecution(request, request.params.id, 'session', 'task.view_result');
     const tasks = await runtime.getTasks(request.params.id);
     const store = options.lark?.config;

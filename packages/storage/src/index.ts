@@ -142,6 +142,10 @@ function decodeEvent(row: typeof events.$inferSelect): AgentEvent {
 type EventWindowRow = [id: string, sessionId: string, sequence: number, type: string, timestamp: string, data: string,
   raw: string | null, taskId: string | null, attemptId: string | null, settlementId: string | null];
 
+function decodeEventWindowRow([id, sessionId, sequence, type, timestamp, data, raw, taskId, attemptId, settlementId]: EventWindowRow) {
+  return { id, sessionId, sequence, type, timestamp, data: JSON.parse(data), raw, taskId, attemptId, settlementId } as AgentEvent;
+}
+
 type TaskRowLike = typeof tasks.$inferSelect | {
   id: string;
   session_id: string;
@@ -265,7 +269,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
   const latestPermissionRequest = once(() => db.select().from(events).where(and(eq(events.sessionId, sql.placeholder('sessionId')), eq(events.taskId, sql.placeholder('taskId')),
     sql`${events.type} = 'permission_request'`,
     sql`CASE WHEN json_valid(${events.data}) THEN json_extract(${events.data}, '$.id') END = ${sql.placeholder('nativeId')}`)).orderBy(desc(events.sequence)).limit(1).prepare());
-  const recentEvents = once(() => db.select().from(events).where(eq(events.sessionId, sql.placeholder('sessionId'))).orderBy(desc(events.sequence)).limit(sql.placeholder('limit')).prepare());
+  const recentEvents = once(() => buildEventWindow(false, false, true));
   const readRunSummaries = createRunSummaryReader(sqlite);
   const eventWindows = new Map<string, ReturnType<typeof buildEventWindow>>();
   const buildEventWindow = (after: boolean, before: boolean, backward: boolean) => {
@@ -328,6 +332,15 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         // Legacy timestamps may include offsets or other Date.parse-compatible formats.
         for (const updatedAt of timestamps.all(sessionId, taskId) as string[]) latest = Math.max(latest, Date.parse(updatedAt));
         return latest;
+      },
+      async listQueueTaskStates(sessionId, taskId) {
+        // Separate terms let SQLite seek the open-task index for each status and the primary key for the target.
+        const rows = cachedStatement(sqlite, `SELECT id,status,current_attempt_id AS currentAttemptId FROM tasks
+          WHERE (session_id=@sessionId AND status='queued')
+             OR (session_id=@sessionId AND status='running')
+             OR (session_id=@sessionId AND id=@taskId)
+          ORDER BY created_at,rowid`).all({ sessionId, taskId: taskId ?? null }) as Array<{ id: string; status: string; currentAttemptId: string | null }>;
+        return rows.map(({ id, status, currentAttemptId }) => ({ id, status, ...(currentAttemptId ? { currentAttemptId } : {}) }));
       },
       async listQueuedPrompts(sessionId) {
         return cachedStatement(sqlite, `SELECT t.id,t.prompt,CASE
@@ -487,9 +500,22 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         const row = latestPermissionRequest().get({ sessionId, taskId, nativeId });
         return row ? decodeEvent(row) : undefined;
       },
-      async listRecent(sessionId, limit) {
-        const rows = recentEvents().all({ sessionId, limit });
-        return rows.reverse().map(decodeEvent);
+      async listRecent(sessionId, limit, expand) {
+        const query = recentEvents();
+        if (!expand || limit >= expand.maxLimit) return query.all({ sessionId, limit }).reverse().map(decodeEventWindowRow);
+        // Iterate by row count, not sequence distance: retention can leave gaps.
+        const result: AgentEvent[] = [];
+        let matched = false;
+        for (const row of query.iterate({ sessionId, limit: expand.maxLimit })) {
+          const event = decodeEventWindowRow(row);
+          result.push(event);
+          matched ||= expand.until(event);
+          if (result.length === limit) {
+            if (matched) break;
+            limit = Math.min(2 * limit, expand.maxLimit);
+          }
+        }
+        return result.reverse();
       },
       async listLatestUsage(sessionId) {
         return latestUsageQueries.flatMap(query => {
@@ -511,8 +537,7 @@ export function createRepositories(filename: string, options: RepositoryOpenOpti
         if (!query) eventWindows.set(shape, query = buildEventWindow(after, before, backward));
         const rows = query.all({ sessionId, afterSequence: options.afterSequence, beforeSequence: options.beforeSequence, limit });
         if (backward) rows.reverse();
-        return rows.map(([id, sessionId, sequence, type, timestamp, data, raw, taskId, attemptId, settlementId]) =>
-          ({ id, sessionId, sequence, type, timestamp, data: JSON.parse(data), raw, taskId, attemptId, settlementId }) as AgentEvent);
+        return rows.map(decodeEventWindowRow);
       }
     },
     config: {
