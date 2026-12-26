@@ -8,6 +8,7 @@ export const isNearScrollBottom = (metrics: ScrollMetrics, threshold = 64) =>
 export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersion: unknown, activityVersion: unknown, options: { initialFollowing?: boolean; enabled?: boolean } = {}) {
   const { initialFollowing = true, enabled = true } = options;
   const containerRef = useRef<HTMLDivElement>(null);
+  const programmedScrollTop = useRef<number | undefined>(undefined);
   const followingRef = useRef(initialFollowing);
   const [isFollowing, setIsFollowing] = useState(initialFollowing);
 
@@ -17,12 +18,20 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
     setIsFollowing(next);
   };
 
+  const moveToBottom = (container: HTMLElement) => {
+    const previous = container.scrollTop;
+    container.scrollTop = container.scrollHeight;
+    // Content can grow again before the browser delivers this scroll event.
+    if (container.scrollTop !== previous) programmedScrollTop.current = container.scrollTop;
+  };
+
   const followContentResize = () => {
     const container = containerRef.current;
-    if (container && enabled && followingRef.current) container.scrollTop = container.scrollHeight;
+    if (container && enabled && followingRef.current) moveToBottom(container);
   };
 
   useLayoutEffect(() => {
+    programmedScrollTop.current = undefined;
     followingRef.current = initialFollowing;
     setIsFollowing(initialFollowing);
     const frame = requestAnimationFrame(followContentResize);
@@ -51,8 +60,8 @@ export function useTimelineAutoScroll(scopeKey: string | undefined, contentVersi
   const scrollToBottom = () => {
     const container = containerRef.current;
     updateFollowing(true);
-    if (container) container.scrollTop = container.scrollHeight;
+    if (container) moveToBottom(container);
   };
 
-  return { containerRef, isFollowing, onScroll, scrollToBottom, followContentResize, stopFollowing: () => updateFollowing(false) };
+  return { containerRef, programmedScrollTop, isFollowing, onScroll, scrollToBottom, followContentResize, stopFollowing: () => updateFollowing(false) };
 }

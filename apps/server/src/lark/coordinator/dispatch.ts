@@ -47,7 +47,7 @@ import { larkAutoApprovalEventPrefix } from '../workflow/permission-policy.js';
 import { planTaskOf, planUnsupportedReason } from '../../tasks/plan-mode.js';
 import { type LarkCommandPrompt, larkHumanTaskAllowed, sendTaskCard } from './core.js';
 import { larkTurnRequest, larkCancelledBeforeSubmit, larkMergedRecalledCardNote, larkRecalledBeforeRun, larkRecalledCardNote } from './turn-request.js';
-import { LarkQueuedTurns } from './queued-turns.js';
+import { LarkQueuedTurns, readQueueTasks } from './queued-turns.js';
 import { LarkAcceptedTurns } from './accepted-turn.js';
 import { LarkDispatchFallback } from './dispatch-fallback.js';
 import { updateTurnCard, type TurnCardFrame, type TurnCardMetadata } from './turn-update.js';
@@ -867,6 +867,7 @@ export class LarkCoordinatorDispatch {
       void contributors.settling(state);
       frame.heartbeatActive = false;
       void (async () => {
+        let reloaded: { events: AgentEvent[]; count: number } | undefined;
         if (runtimeTaskId) {
           try {
             const recentLimit = Math.max((config.traceLimit ?? defaultLarkTraceLimit) * 30, 500);
@@ -875,6 +876,7 @@ export class LarkCoordinatorDispatch {
             if (turnObsolete()) return;
             // 自动批准（本会话允许、工作区规则）的标注只在内存里，重读的执行记录里没有，接回去。
             task.events = [...persistedEvents, ...task.events.filter(item => item.id.startsWith(larkAutoApprovalEventPrefix))];
+            reloaded = { events: task.events, count: persistedEvents.length };
           } catch (error) {
             this.state.log.warn({ error, taskId: task.id, runtimeTaskId }, '读取任务最终事件失败，使用已接收事件生成终态卡片');
           }
@@ -897,6 +899,14 @@ export class LarkCoordinatorDispatch {
         }
         await contributors.planDelivery(resolvedState);
         await deliverTerminal(resolvedState, resolvedState === 'completed').finally(cleanup);
+        // The receipt and frozen card keep their own content. Release only the
+        // persisted prefix, leaving in-memory approvals and any late additions.
+        if (reloaded?.count && task.events === reloaded.events && resolvedState === 'completed' && !turnObsolete() && task.state === 'completed'
+          && task.sessionId === session.id && task.runtimeTaskId === runtimeTaskId && task.finalDeliveredTurn === currentTurn
+          && (!task.cardMessageId || task.progressFrozen)
+          && (task.finalDeliveryState === 'reaction' || task.finalDeliveryState === 'delivered' && task.finalMessageId)) {
+          task.events = task.events.slice(reloaded.count);
+        }
         contributors.afterDelivery(resolvedState, runtimeTaskId);
         if (runtimeTaskId) await this.parts.reconcile.suggestions.taskEnded(config, runtimeTaskId);
       })().catch(error => this.state.log.error({ error, taskId: task.id, runtimeTaskId }, '生成飞书任务终态失败'));
@@ -1052,7 +1062,7 @@ export class LarkCoordinatorDispatch {
         const recovery = await describeLarkTaskRecovery(this.state.runtime, session.id, runtimeTask.id, 'queued', runtimeTask.queuedAhead,
           { relaunch: await this.parts.reconcile.relaunchReady(config.appId, task.id, 'queued', task.turn), ...(config.webBaseUrl ? { webBaseUrl: config.webBaseUrl } : {}),
             continueInPlace: this.parts.reconcile.continuableScope(task), blockingTurn: this.parts.reconcile.blockingTurn(config, session.id) });
-        const turnOptions = await this.queuedTurns.queuedTurnOptions(task, recovery, await this.state.runtime.getTasks?.(session.id).catch(() => undefined), runtimeTask.queuedAhead)
+        const turnOptions = await this.queuedTurns.queuedTurnOptions(task, recovery, await readQueueTasks(this.state.runtime, session.id, runtimeTask.id), runtimeTask.queuedAhead)
           .catch(error => { this.state.log.warn({ error, runtimeTaskId }, '读取排队卡的插队与审批信息失败，本次按普通排队卡呈现'); return undefined; });
         const queueMarkdown = withCardNotes(turnOptions?.approval?.markdown ?? recovery.markdown, recovery.blocked);
         // 此时 runtimeTaskId 已就位，取消排队才真正可执行，因此这一版卡片开始提供

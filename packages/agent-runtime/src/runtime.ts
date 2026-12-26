@@ -7,7 +7,7 @@ import { SteeringService } from './runtime/steering-service.js';
 import { type SessionKindSpec, clearTaskReportSafely, readSessionTaskReportReference, readSessionTaskReport, SESSION_NAME_CONFIG_PREFIX, taskReportInputSchema, writeTaskReport, type SessionWorkspace, type TaskReport, type TaskReportInput } from '@dutydeck/shared';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { AgentCapabilities, AgentConfig, AttemptActivity, AgentDriver, AgentEvent, EventType, EventWindowOptions, HistoryOutlineQuery, PermissionMode, PermissionRequestData, PromptPart, PublicTaskRecord, RepositoryBundle, RuntimeControlClaim, Session, SkillDeliveryMetadata, StartSessionInput, TaskExecutionContext, TaskRecord, ToolRiskPolicy, VerificationCommandInput, VerificationResponse, WorkspaceCleanupPreview, WorkspaceCleanupResult, WorkspaceResponse } from '@dutydeck/shared';
+import type { AgentCapabilities, AgentConfig, AttemptActivity, AgentDriver, AgentEvent, EventType, EventWindowOptions, HistoryOutlineQuery, PermissionMode, PermissionRequestData, PromptPart, PublicTaskRecord, RecentEventExpansion, RepositoryBundle, RuntimeControlClaim, Session, SkillDeliveryMetadata, StartSessionInput, TaskExecutionContext, TaskRecord, ToolRiskPolicy, VerificationCommandInput, VerificationResponse, WorkspaceCleanupPreview, WorkspaceCleanupResult, WorkspaceResponse } from '@dutydeck/shared';
 import { canonicalExecutionJson, taskRequestV1Schema, makeId, now, errorMessage, isBackgroundFollowup, RuntimeError, sessionNameConfigKey, normalizeSessionName, redactCredentialText } from '@dutydeck/shared';
 import { sleep, warnCaught } from '@dutydeck/shared';
 import { ProcessTreeCpu, commandExists, executionTaskId } from '@dutydeck/shared/execution';
@@ -816,7 +816,7 @@ export class DutydeckRuntime {
   getDeferredConfirmationId(id: string, taskId: string) { return this.humanWaits.getDeferredConfirmationId(id, taskId); }
   hasPermissionRequest(id: string, nativeId: string) { return this.humanWaits.hasPermissionRequest(id, nativeId); }
   getLatestPermissionRequest(id: string, taskId: string, nativeId: string) { return this.humanWaits.getLatestPermissionRequest(id, taskId, nativeId); }
-  getRecentEvents(id: string, limit: number) { return this.repos.events.listRecent(id, limit); }
+  getRecentEvents(id: string, limit: number, expand?: RecentEventExpansion) { return this.repos.events.listRecent(id, limit, expand); }
   getHistoryOutline(id: string, query?: HistoryOutlineQuery) {
     if (!this.repos.events.listHistoryOutline) throw new RuntimeError('HISTORY_OUTLINE_UNSUPPORTED', 'History summaries are unavailable', 501);
     return this.repos.events.listHistoryOutline(id, query);
@@ -831,6 +831,11 @@ export class DutydeckRuntime {
     const task = await this.repos.tasks.get(taskId);
     return task?.sessionId === sessionId ? this.publicListedTask(task) : undefined;
   }
+  async getLatestTask(id: string) {
+    if (!this.repos.tasks.listRecentBySession) return (await this.getTasks(id)).at(-1);
+    const task = (await this.repos.tasks.listRecentBySession(id)).at(-1);
+    return task && this.publicListedTask(task);
+  }
   async getTasks(id: string) {
     return (await this.repos.tasks.listBySession(id)).map(task => this.publicListedTask(task));
   }
@@ -842,6 +847,9 @@ export class DutydeckRuntime {
     return visible;
   }
   getInboxTasks(id: string) { return this.repos.tasks.getInboxTasks?.(id) ?? this.getTasks(id); }
+  getQueueTaskStates(sessionId: string, taskId?: string) {
+    return this.repos.tasks.listQueueTaskStates?.(sessionId, taskId) ?? this.getTasks(sessionId);
+  }
   async getQueuedTaskPrompts(sessionId: string) {
     if (this.repos.tasks.listQueuedPrompts) return this.repos.tasks.listQueuedPrompts(sessionId);
     return (await this.getTasks(sessionId)).filter(task => task.status === 'queued').map(({ id, prompt }) => ({ id, prompt }));

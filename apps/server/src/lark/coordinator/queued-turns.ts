@@ -1,9 +1,9 @@
 import type { CoordinatorState } from './state.js';
-import { readLarkRuntimeTask } from '../listener/runtime.js';
+import { readLarkRuntimeTask, type LarkQueries } from '../listener/runtime.js';
 import { larkCommandCapabilities } from '../commands/commands.js';
 import { OnlineProcessCard } from '../cards/online-process-card.js';
 import { describeLarkTaskRecovery, larkSteeringUnknownNote } from './task-recovery.js';
-import type { TaskRecord } from '@dutydeck/shared';
+import type { QueueTaskState, TaskRecord } from '@dutydeck/shared';
 import { RuntimeError } from '@dutydeck/shared';
 import { isBotSenderType } from '../../bots/card-mentions.js';
 import { larkPermissionMode, readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
@@ -30,8 +30,13 @@ export const isStopRequest = (text: string) => {
   return /^(?:停|先停|停下|别做了|算了|不用了|stop)/i.test(trimmed) || stopPhrase.test(trimmed.split(/[\p{P}\n]/u)[0]!.replace(/\s/g, ''));
 };
 
-/** 排在这条前面的排队项数（runtime.getTasks 按收到顺序，与 /queue 编号同源）；列表里找不到这条时不作数。 */
-export const queuedAheadOf = (tasks: TaskRecord[], taskId?: string) => {
+export function readQueueTasks(runtime: Pick<LarkQueries, 'getQueueTaskStates' | 'getTasks'>, sessionId: string, taskId?: string) {
+  const tasks = runtime.getQueueTaskStates ? runtime.getQueueTaskStates(sessionId, taskId) : runtime.getTasks?.(sessionId);
+  return tasks?.catch(() => undefined);
+}
+
+/** 排在这条前面的排队项数（按收到顺序，与 /queue 编号同源）；列表里找不到这条时不作数。 */
+export const queuedAheadOf = (tasks: QueueTaskState[], taskId?: string) => {
   const index = tasks.findIndex(item => item.id === taskId);
   return index < 0 ? undefined : tasks.slice(0, index).filter(item => item.status === 'queued').length;
 };
@@ -194,7 +199,7 @@ export class LarkQueuedTurns {
    * - 否则紧排在那一轮后面（前面没有别的排队项）：给「中断当前这一轮，先做这条」，Agent 支持插话时再给「插进当前这一轮」。
    * 排队受阻或服务升级排空时两样都不给：插队或批准都不会让它更早开始。那一轮可能卡住时不给「插进当前这一轮」，按钮位让给「在新会话中执行」。
    */
-  async queuedTurnOptions(task: LarkTask, recovery: { blocked: boolean; stalled?: boolean; label: string }, tasks: TaskRecord[] | undefined, queuedAhead: number | undefined) {
+  async queuedTurnOptions(task: LarkTask, recovery: { blocked: boolean; stalled?: boolean; label: string }, tasks: QueueTaskState[] | undefined, queuedAhead: number | undefined) {
     // 派发与重绘之间这条可能已经自己开跑：它不再排队时没有「前一轮」可言。
     const queued = tasks?.find(item => item.id === task.runtimeTaskId)?.status === 'queued';
     const running = tasks?.find(item => item.status === 'running' && item.id !== task.runtimeTaskId);

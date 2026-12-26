@@ -12,7 +12,7 @@ import type { AgentConfig, ChannelMapping, Session } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { LarkMessageCoordinator, type LarkGroup, type PersistedLarkCardTask } from '../coordinator/coordinator.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
-import { findLarkThreadContinuation, larkSessionConfigKey, resolveLarkSession, takeLarkNewSessionNote } from './resolver.js';
+import { findLarkThreadContinuation, larkSessionConfigKey, larkSessionHistoryBroken, resolveLarkSession, takeLarkNewSessionNote } from './resolver.js';
 
 const config: StoredLarkConfig = {
   appId: 'cli_test', appSecret: 'secret', workspace: '/workspace', defaultAgentId: 'codex', fullTrustConfirmed: true, listening: true,
@@ -68,6 +68,30 @@ describe('resolveLarkSession 意外新建会话的首卡注记', () => {
 
   describe('上一轮的工具调用记录损坏', () => {
     const broken = 'API Error: 400 The tool call history in this request could not be encoded for this model.';
+    it('只读取最近的任务，创建时间相同也按入库顺序识别最后一次失败和后续排队任务', async () => {
+      const repos = createRepositories(':memory:');
+      const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders() });
+      const sessionId = 's', at = '2026-01-01T00:00:00.000Z';
+      const save = (id: string, status: 'completed' | 'failed' | 'queued') => repos.tasks.save({
+        id, sessionId, prompt: id, status, createdAt: at, updatedAt: at, executionContext: { agentPrompt: 'private' }
+      });
+      try {
+        const full = vi.spyOn(repos.tasks, 'listBySession');
+        expect(await larkSessionHistoryBroken(runtime, sessionId)).toBe(false);
+        await save('z', 'completed');
+        await save('a', 'failed');
+        await repos.events.append({ id: 'q', sessionId, sequence: 1, timestamp: at, type: 'text', data: { role: 'user', taskId: 'a' } });
+        await repos.events.append({ id: 'err', sessionId, sequence: 2, timestamp: at, type: 'error', data: { message: broken } });
+        expect(await larkSessionHistoryBroken(runtime, sessionId)).toBe(true);
+        expect(await runtime.getLatestTask(sessionId)).not.toHaveProperty('executionContext');
+        await save('b', 'queued');
+        expect(await larkSessionHistoryBroken(runtime, sessionId)).toBe(false);
+        expect(full).not.toHaveBeenCalled();
+        repos.tasks.listRecentBySession = undefined;
+        expect(await runtime.getLatestTask(sessionId)).toStrictEqual((await runtime.getTasks(sessionId)).at(-1));
+      } finally { repos.close(); }
+    });
+
     const resolveAfter = async (bound: boolean, statuses: string[], message: string) => {
       const { runtime, fresh } = runtimeWith([session()]);
       const last = `task_${statuses.length}`;

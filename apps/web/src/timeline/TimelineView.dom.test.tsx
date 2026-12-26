@@ -159,6 +159,35 @@ describe('TimelineView complete history', () => {
     expect(container.scrollTop).toBe(1500);
   });
 
+  it('keeps following when content grows before the automatic scroll event, but stops on a real scroll', () => {
+    const sessionId = 'late-scroll-event';
+    const page = () => <TimelineView activeSessionId={sessionId} eventsLoading={false} timeline={[event]} timelineSections={[...sections]}
+      awaitingAnswer={false} hasOngoingActivity={false} latestUserIndex={-1} activeOutputLabel="Codex"/>;
+    const view = render(page());
+    const container = view.container.querySelector<HTMLElement>('[data-timeline-scroll]')!;
+    let height = 1200, top = 0;
+    Object.defineProperties(container, {
+      clientHeight: { value: 500 }, scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 500); } }
+    });
+
+    view.rerender(page());
+    expect(top).toBe(700);
+    height += 100;
+    fireEvent.scroll(container);
+    expect(getTimelineReadingState(sessionId).following).toBe(true);
+    view.rerender(page());
+    expect(top).toBe(800);
+
+    container.scrollTop -= 320;
+    fireEvent.scroll(container);
+    height += 100;
+    view.rerender(page());
+    expect(top).toBe(480);
+    expect(getTimelineReadingState(sessionId).following).toBe(false);
+    expect(screen.getByRole('button', { name: '回到最新消息' })).toBeTruthy();
+  });
+
   it('does not render twice for a live update inside an unchanged viewport', () => {
     const renderProgress = vi.fn(() => null);
     const props = { activeSessionId: 'unchanged-viewport', eventsLoading: false, awaitingAnswer: false, hasOngoingActivity: false, latestUserIndex: -1, activeOutputLabel: 'Codex', renderProgress };
@@ -219,6 +248,9 @@ it('bounds rendered turns, restores disclosures after scrolling, and resets a ch
   const view = render(<TimelineView key="s1" activeSessionId="s1" {...props}/>);
   const container = view.container.querySelector('[data-timeline-scroll]') as HTMLElement;
   Object.defineProperties(container, { scrollHeight: { configurable: true, value: 18000 }, clientHeight: { value: 600 } });
+  // Even a reduced-motion transition delays the spacer height until the next frame.
+  const spacers = container.querySelectorAll<HTMLElement>(':scope > div > div[aria-hidden="true"]');
+  expect([...spacers].map(spacer => spacer.style.transitionProperty)).toEqual(['none', 'none']);
   container.scrollTop = 0; fireEvent.scroll(container);
   expect(screen.getByText('prompt 0')).toBeTruthy();
   expect(view.container.querySelectorAll('[data-timeline-turn]').length).toBeLessThan(20);

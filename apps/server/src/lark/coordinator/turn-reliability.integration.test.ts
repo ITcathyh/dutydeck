@@ -18,6 +18,7 @@ import { larkAgentAvailabilityLine } from '../commands/commands.js';
 import { larkAgentUnavailableReason } from '../session/agent-fallback.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { buildLarkCard } from '../cards/layout.js';
+import { LarkServiceError } from '../api/client.js';
 import { larkResultKey, larkSilentResultAnchor } from '../delivery/result-delivery.js';
 import { resolveUnknownTask } from '../../tasks/resolution.js';
 
@@ -205,6 +206,51 @@ async function unconfirmedTurn(h: Topic, tools: NormalizedDriverEvent[] = []) {
     && (await h.tasks()).some(task => task.status === 'reconcile_required'));
   await h.coordinator.reconcile(h.config);
 }
+
+describe('终态卡片的事件缓冲', () => {
+  it('投递前保留整轮，送达后只释放重读的事件，审批标记、原卡、账本和重启对账不变', async () => {
+    const h = await topic();
+    const { cards, core, state, reconcile } = h.coordinator.parts;
+    const save = cards.saveCardTask.bind(cards);
+    const ended = vi.spyOn(reconcile.suggestions, 'taskEnded');
+    let beforeDelivery = 0;
+    vi.spyOn(cards, 'saveCardTask').mockImplementation((task, status) => {
+      if (task.finalDeliveryFirstFailedAt && !task.finalDeliveryState) {
+        beforeDelivery = task.events.length;
+        core.workflowObserveOptions(task).onAutoApproved('late', { by: 'session_allow' });
+      }
+      return save(task, status);
+    });
+    h.steps.push({ kind: 'ok', text: '原结果仍在' });
+    await h.send('om_first', '完成任务');
+    await until(() => ended.mock.calls.length > 0);
+    const task = state.tasks.get('om_first')!;
+    expect(beforeDelivery).toBeGreaterThan(0);
+    expect(task.events.map(event => event.data)).toEqual([{ id: 'late', autoApprovedBy: 'session_allow', sessionAllowed: true }]);
+    const { saved, sessionId } = await h.mapping();
+    expect(saved).toMatchObject({ state: 'completed', progress_frozen: true, final_delivery_state: 'delivered', final_message_id: task.finalMessageId });
+    expect(JSON.stringify(saved.final_elements)).toContain('原结果仍在');
+    expect(await h.runtime.getEvents(sessionId)).toContainEqual(expect.objectContaining({ type: 'text', data: expect.objectContaining({ text: '原结果仍在' }) }));
+    await h.restart();
+    expect((await h.mapping()).saved.final_message_id).toBe(saved.final_message_id);
+    expect(h.calls().filter(input => input.cardKind === 'result')).toHaveLength(0);
+  });
+
+  it('结果被拒收时保留原记录', async () => {
+    const h = await topic();
+    const reply = h.service.reply.getMockImplementation()!;
+    h.service.reply.mockImplementation(input => {
+      if (input.cardKind === 'result') throw new LarkServiceError('LARK_OPENAPI_ERROR', 'audit rejected', 502, { upstreamHttpStatus: 400, upstreamCode: 230028 });
+      return reply(input);
+    });
+    const ended = vi.spyOn(h.coordinator.parts.reconcile.suggestions, 'taskEnded');
+    await h.send('om_first', '完成任务');
+    await until(() => ended.mock.calls.length > 0);
+    const task = h.coordinator.parts.state.tasks.get('om_first')!;
+    expect(task.finalDeliveryState).toBe('failed');
+    expect(task.events).toContainEqual(expect.objectContaining({ type: 'text', data: expect.objectContaining({ text: '已完成' }) }));
+  });
+});
 
 describe('结果未知的一轮不锁住话题（A2）', () => {
   it.each(['web', 'lark'])('从 %s 重跑再次结果未知时，只接受当前尝试的处理决定', async channel => {

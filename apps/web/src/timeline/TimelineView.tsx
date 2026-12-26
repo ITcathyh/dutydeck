@@ -156,7 +156,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     anchor.current = reading.anchor;
     setViewport({ top: reading.following ? Infinity : reading.scrollTop, height: 960 });
   }, [reading]);
-  const programmedScrollTop = useRef<number | undefined>(undefined);
+  const { programmedScrollTop } = timelineScroll;
   const turnAliases = useRef(new Map<string, string>());
   const previousFirst = useRef<{ id: string; sections: TimelineSection[] } | undefined>(undefined);
   const previousScope = useRef(readingScopeKey);
@@ -296,7 +296,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     if (!container || !isVisible || eventsLoading) return;
     // A restored event may be in an older page that is still arriving.
     if (!timelineScroll.isFollowing && anchor.current && !restoredRow && hasOlder) return;
-    if (timelineScroll.isFollowing) container.scrollTop = container.scrollHeight;
+    if (timelineScroll.isFollowing) timelineScroll.followContentResize();
     else if (anchor.current) {
       const element = [...container.querySelectorAll<HTMLElement>('[data-timeline-event]')].find(element => element.dataset.timelineEvent === anchor.current!.eventId);
       if (element && anchor.current.screenOffset !== undefined) container.scrollTop += element.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.current.screenOffset;
@@ -305,7 +305,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
         if (row) container.scrollTop = row.top + anchor.current.offset + listOffset();
       }
     }
-    programmedScrollTop.current = timelineScroll.isFollowing ? undefined : container.scrollTop;
+    if (!timelineScroll.isFollowing) programmedScrollTop.current = container.scrollTop;
     // Height corrections and the resulting native scroll events must retain
     // the same event/pixel target until the user scrolls again.
     syncViewport(!anchor.current?.eventId);
@@ -318,7 +318,11 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
     if (!isVisible) return;
     onScrollTop?.(timelineScroll.containerRef.current?.scrollTop ?? 0);
     const scrollTop = timelineScroll.containerRef.current?.scrollTop;
-    if (scrollTop === programmedScrollTop.current) { syncViewport(false); return; }
+    if (scrollTop === programmedScrollTop.current) {
+      if (timelineScroll.isFollowing) programmedScrollTop.current = undefined;
+      syncViewport(timelineScroll.isFollowing);
+      return;
+    }
     programmedScrollTop.current = undefined;
     timelineScroll.onScroll(); syncViewport();
     const container = timelineScroll.containerRef.current;
@@ -386,7 +390,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
       : turnCount
         ? <>
             {turnCount > 1 && !share && <TurnJumper summaryTurns={summaryTurns} liveTurns={liveTurns} onJump={jumpToTurn}/>}
-            <div ref={listStartRef} aria-hidden="true" style={{ height: visible[0]?.top ?? 0 }}/>
+            <div ref={listStartRef} aria-hidden="true" style={{ transitionProperty: 'none', height: visible[0]?.top ?? 0 }}/>
             {visible.map((row, index) => <MeasuredTurn key={row.id} id={row.id} onMeasure={height => {
               if (heights.get(row.id) === height) return;
               heights.set(row.id, height);
@@ -400,7 +404,7 @@ export function TimelineView({ fullWidth = false, variant, header, aside, onScro
               hasOngoingActivity={hasOngoingActivity} timeline={timeline} latestUserIndex={latestUserIndex}
               density={density}
             />}</MeasuredTurn>)}
-            <div aria-hidden="true" style={{ height: Math.max(0, layout.height - ((visible.at(-1)?.top ?? 0) + (visible.at(-1)?.height ?? 0))) }}/>
+            <div aria-hidden="true" style={{ transitionProperty: 'none', height: Math.max(0, layout.height - ((visible.at(-1)?.top ?? 0) + (visible.at(-1)?.height ?? 0))) }}/>
           </>
         : !renderProgress && !hasOlder && <TimelineEmptyState/>}
     {renderProgress && <div ref={progressRef}>{renderProgress(!eventsLoading && !turnCount && !hasOlder ? <TimelineEmptyState/> : null)}</div>}
@@ -467,7 +471,17 @@ function MeasuredTurn({ id, onMeasure, children }: { id: string; onMeasure(heigh
   return <div ref={ref} data-timeline-turn={id} className="[&_.ui-timeline-item]:animate-none" style={{ display: 'flow-root' }}>{children}</div>;
 }
 
-function HistoryTurn({ sessionId, summary, activeOutputLabel, requestedSource }: { sessionId: string; summary: HistoryTurnSummary; activeOutputLabel: string; requestedSource?: HistorySource }) {
+type HistoryTurnProps = { sessionId: string; summary: HistoryTurnSummary; activeOutputLabel: string; requestedSource?: HistorySource };
+
+function HistoryTurn(props: HistoryTurnProps) {
+  // The local date or time zone can change while a completed turn stays on screen.
+  return <section data-history-summary={props.summary.id} className="ui-timeline-time-target relative my-4 border-b border-default pb-4">
+    <HistoryTurnBody {...props}/>
+    <TimelineTimestamp timestamp={props.summary.activity?.endedAt} label="本轮结束时间" tabIndex={0} className="bottom-0 right-0"/>
+  </section>;
+}
+
+const HistoryTurnBody = memo(function HistoryTurnBody({ sessionId, summary, activeOutputLabel, requestedSource }: HistoryTurnProps) {
   const [open, setOpen] = useTimelineDisclosure(`history:${summary.id}`, false);
   const requested = requestedSource && requestedSource.sequence >= summary.firstSequence && requestedSource.sequence <= summary.lastSequence;
   useEffect(() => { if (requested) setOpen(true); }, [requestedSource]);
@@ -489,7 +503,7 @@ function HistoryTurn({ sessionId, summary, activeOutputLabel, requestedSource }:
   const labels: Record<string, string> = { completed: '已完成', failed: '已失败', cancelled: '已取消', interrupted: '已中断', unverified: '结果未确认' };
   // 收起状态下这里就是该轮的最终答复。
   const outputRef = useResultShownRef<HTMLDivElement>(summary.status === 'completed' && summary.output.text ? summary.taskId ?? undefined : undefined);
-  return <section data-history-summary={summary.id} className="ui-timeline-time-target relative my-4 border-b border-default pb-4">
+  return <>
     <div data-timeline-event={summary.id}>
       <div className="mb-2 whitespace-pre-wrap text-body text-primary">{summary.prompt.text || '历史执行记录'}{summary.prompt.truncated && <span className="text-caption text-subtle">（指令已截断，展开读取完整记录）</span>}</div>
       <div className="mb-3 text-meta text-subtle">{questionStatus ? deferredQuestionLabels[questionStatus] : labels[summary.status] ?? summary.status} · {summary.toolCount} 次工具调用 · 事件 {summary.firstSequence}–{summary.lastSequence}{summary.artifactReferences.length > 0 && ` · ${summary.artifactReferences.length} 个产物引用`}{summary.artifactReferencesTruncated && '（引用清单已截断，展开查看全部）'}</div>
@@ -498,9 +512,8 @@ function HistoryTurn({ sessionId, summary, activeOutputLabel, requestedSource }:
     </div>
     <button className="my-2 min-h-10 text-caption text-info" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起完整记录' : '展开完整记录'}</button>
     {open && (detail.isPending ? <p role="status">正在读取完整记录…</p> : detail.isError ? <p role="alert">记录读取失败：{detail.error.message}<button onClick={() => void detail.refetch()} className="ml-2 text-info">重试</button></p> : <TimelineBody key={requested ? requestedSource?.requestId : undefined} timelineSections={timelineSections} timeline={timeline} latestUserIndex={-1} activeOutputLabel={activeOutputLabel} awaitingAnswer={false} hasOngoingActivity={false} showEndTime={!summary.activity?.endedAt}/>)}
-    <TimelineTimestamp timestamp={summary.activity?.endedAt} label="本轮结束时间" tabIndex={0} className="bottom-0 right-0"/>
-  </section>;
-}
+  </>;
+});
 
 /** An earlier turn known only by its place: its page of summaries loads when it scrolls into view. */
 function PendingHistoryTurn({ sessionId, places, index, activeOutputLabel, requestedSource }: { sessionId: string; places: HistoryTurnPlace[]; index: number; activeOutputLabel: string; requestedSource?: HistorySource }) {

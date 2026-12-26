@@ -22,7 +22,7 @@ import { replayedRecoveryNote } from './recovery-notes.js';
 import { larkVoiceNote } from './voice.js';
 import { larkNotice } from '../../bots/notify-tier.js';
 import type { LarkTaskState, LarkTask } from './coordinator.js';
-import { queuedAheadOf, type LarkQueuedTurns } from './queued-turns.js';
+import { queuedAheadOf, readQueueTasks, type LarkQueuedTurns } from './queued-turns.js';
 import type { DispatchDependencies } from './dispatch.js';
 
 export interface TurnCardMetadata {
@@ -79,7 +79,7 @@ export async function updateTurnCard(
   // 执行期间群变成不许响应的外部群：不再把过程刷进群里，等终态帧收口；排队受阻仍要私信告诉发起人。
   const withheldFrame = !terminal && await parts.core.externalGroupDenied(config.appId, event.chatId, event.chatType, true);
   // 排队卡的重绘与首张排队卡同一口径：前面还有几条排队；紧排在执行中那一轮后面时给插队按钮或审批说明。
-  const queueTasks = state === 'queued' && task.sessionId && coordinator.runtime.getTasks ? await coordinator.runtime.getTasks(task.sessionId).catch(() => undefined) : undefined;
+  const queueTasks = state === 'queued' && task.sessionId ? await readQueueTasks(coordinator.runtime, task.sessionId, task.runtimeTaskId) : undefined;
   const queuedAhead = queueTasks && queuedAheadOf(queueTasks, task.runtimeTaskId);
   const blockingTurn = parts.reconcile.blockingTurn(config, session.id);
   const recovery = task.sessionId && task.runtimeTaskId && ['queued', 'reconcile_required', 'legacy_unresolved'].includes(state)

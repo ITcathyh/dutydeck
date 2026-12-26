@@ -64,6 +64,8 @@ export interface LarkQueries {
   getSessionTaskReport?(id: string): Promise<import('@dutydeck/shared').TaskReport | undefined>;
   getTask?(sessionId: string, taskId: string): Promise<TaskRecord | undefined>;
   getTasks?(id: string): Promise<TaskRecord[]>;
+  getLatestTask?(id: string): Promise<TaskRecord | undefined>;
+  getQueueTaskStates?: import('@dutydeck/runtime').DutydeckRuntime['getQueueTaskStates'];
   getQueuedTaskPrompts?(sessionId: string): Promise<Array<Pick<TaskRecord, 'id' | 'prompt'> & { firstQueuedAt?: string }>>;
   getInboxTasks?(id: string): Promise<Array<Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>>>;
   getEvents?(id: string, afterSequence?: number): Promise<AgentEvent[]>;
@@ -72,7 +74,7 @@ export interface LarkQueries {
   /** 某一次执行（attempt）的工具调用与结果事件，按 attempt 索引读。 */
   getAttemptToolEvents?(id: string, attemptId: string): Promise<AgentEvent[]>;
   getDeferredConfirmationId?(id: string, taskId: string): Promise<string | undefined>;
-  getRecentEvents?(id: string, limit: number): Promise<AgentEvent[]>;
+  getRecentEvents?: import('@dutydeck/runtime').DutydeckRuntime['getRecentEvents'];
   /** 平台验证记录，最新在前，含代码指纹与 stale 判定。 */
   getVerifications?(id: string): Promise<VerificationResponse[]>;
   /** 会话工作区记录；worktree 的基准 commit 用来判断本轮有没有改代码、推断验证命令。 */

@@ -14,6 +14,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import { permissionOperation, type AgentConfig } from '@dutydeck/shared';
 import { LarkMessageCoordinator } from './coordinator.js';
+import { queuedAheadOf, readQueueTasks } from './queued-turns.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import { setLarkPluginCommands } from '../commands/plugin-commands.js';
 import { PluginCommandRegistry } from '../../plugins/commands.js';
@@ -180,6 +181,40 @@ const pendingInjectedNote = '已送进正在执行的这一轮；这一轮还有
 const unknownInjectedNote = '已送进正在执行的这一轮；审批状态暂时没读到，Agent 有没有读到以后续回复为准。';
 
 describe('排队卡：紧排在正在执行的那一轮后面', () => {
+  it('同毫秒按收件顺序计算位置，保留刚开跑或结束的目标，并与旧适配器一致', async () => {
+    const repos = createRepositories(':memory:');
+    cleanups.push(() => repos.close());
+    const runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders() });
+    const at = '2026-12-01T00:00:00.000Z';
+    const save = (id: string, status: string, sessionId = 's') => repos.tasks.save({
+      id, sessionId, status, createdAt: at, updatedAt: at, prompt: id, executionContext: { agentPrompt: 'private' },
+      ...(status === 'running' ? { currentAttemptId: 'current' } : {})
+    });
+    await save('old', 'completed');
+    await save('z', 'queued');
+    await save('foreign', 'running', 'elsewhere');
+    await save('target', 'queued');
+    await save('a', 'queued');
+    const legacy = { getTasks: runtime.getTasks.bind(runtime) };
+    for (const status of ['queued', 'running', 'completed']) {
+      await save('target', status);
+      const tasks = await readQueueTasks(runtime, 's', 'target');
+      const full = await readQueueTasks(legacy, 's', 'target');
+      const attempt = full!.find(item => item.id === 'target')!.currentAttemptId;
+      expect(attempt).toBe(status === 'queued' ? undefined : 'current');
+      expect(tasks).toStrictEqual([
+        { id: 'z', status: 'queued' }, { id: 'target', status, ...(attempt ? { currentAttemptId: attempt } : {}) },
+        { id: 'a', status: 'queued' }
+      ]);
+      expect(queuedAheadOf(tasks!, 'target')).toBe(1);
+      expect(queuedAheadOf(full!, 'target')).toBe(1);
+    }
+    const missing = await readQueueTasks(runtime, 's', 'foreign');
+    expect(queuedAheadOf(missing!, 'foreign')).toBeUndefined();
+    repos.tasks.listQueueTaskStates = undefined;
+    expect(queuedAheadOf((await readQueueTasks(runtime, 's', 'target'))!, 'target')).toBe(1);
+  });
+
   it('接受后的排队 PATCH 失败仍保留任务归属，之后正常交付独立结果', async () => {
     const h = await harness();
     await h.dispatch('om_1', '先处理第一件事');
@@ -208,6 +243,7 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
 
   it('写明不会传给正在执行的那一轮，并给出中断与插话两个按钮；排在别的排队项后面不给', async () => {
     const h = await harness();
+    const queue = vi.spyOn(h.runtime, 'getQueueTaskStates');
     await h.dispatch('om_1', '第一件事');
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
     await h.dispatch('om_2', '第二件事', 'ou_bob');
@@ -221,6 +257,12 @@ describe('排队卡：紧排在正在执行的那一轮后面', () => {
     });
     expect(h.markdownOf(third)).not.toContain('不会传给它');
     expect(h.buttonsOf(third)).toEqual(['取消', '刷新']);
+    const task = h.task('om_3');
+    expect(queue).toHaveBeenCalledWith(task.sessionId, task.runtimeTaskId);
+    queue.mockClear();
+    await task.requestUpdate!('queued');
+    expect(queue).toHaveBeenCalledWith(task.sessionId, task.runtimeTaskId);
+    expect(h.buttonsOf(h.latestCard('om_3'))).toEqual(['取消', '刷新']);
     expect(h.steerQueued).not.toHaveBeenCalled();
   });
 
