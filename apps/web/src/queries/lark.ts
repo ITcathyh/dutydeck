@@ -1,3 +1,4 @@
+import { isLarkHookReady } from '@dutydeck/shared';
 import { queryOptions } from '@tanstack/react-query';
 import { api, collaborationApi, type LarkAppCreationJob, type TeamMemoryFilters } from '../api';
 import { queryKeys } from './keys';
@@ -73,7 +74,7 @@ export const hookSummaryQuery = (appId: string | undefined, workspace: string, d
   queryKey: queryKeys.hookSummary(appId, workspace, defaultAgentId, fallbackAgentId, weightIds),
   queryFn: async () => {
     const statuses = await Promise.all(routingAgentIds.map(id => api.larkHookStatus(appId!, id, workspace)));
-    const failed = statuses.find(status => !status.supported || !status.installed || !status.writable || status.nativeReady === false);
+    const failed = statuses.find(status => !isLarkHookReady(status));
     return failed && routingAgentIds.length > 1 ? { ...failed, reason: `${failed.agentId}: ${failed.reason ?? '尚未配置可写 Hook'}` } : failed ?? statuses[0]!;
   }
 });

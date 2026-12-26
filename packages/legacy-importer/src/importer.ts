@@ -806,21 +806,23 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     teamMembers = teamValues.reduce((total, team) => total + (Array.isArray(asObject(team)?.members) ? (asObject(team)!.members as unknown[]).length : 0), 0);
   }
 
+  const readHistoricalArtifact = (path: string, kind: string) => readArtifact(path, {
+    kind,
+    authority: 'historical',
+    sensitivity: 'business',
+    disposition: 'archive_only',
+    blocker_codes: [],
+    archive_eligible: true,
+    excluded_secret: false
+  });
+
   let sessionRecords = 0;
   let activeTopics = 0;
   const dataEntries = await safeDirectoryEntries(dataPath, dataPathRef);
   for (const entry of dataEntries) {
     const path = join(dataPath, entry.name);
     if (entry.kind === 'file' && /^sessions-[A-Za-z0-9_-]+\.json$/.test(entry.name)) {
-      const artifact = await readArtifact(path, {
-        kind: 'legacy_sessions',
-        authority: 'historical',
-        sensitivity: 'business',
-        disposition: 'archive_only',
-        blocker_codes: [],
-        archive_eligible: true,
-        excluded_secret: false
-      });
+      const artifact = await readHistoricalArtifact(path, 'legacy_sessions');
       const value = parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
       const records = Array.isArray(value) ? value : asObject(value) ? Object.values(value as JsonObject) : [];
       sessionRecords += records.length;
@@ -863,15 +865,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       }
       const statePath = join(runPath, 'grill.state.json');
       if (!await pathExists(statePath)) continue;
-      const artifact = await readArtifact(statePath, {
-        kind: 'legacy_workflow_draft',
-        authority: 'historical',
-        sensitivity: 'business',
-        disposition: 'archive_only',
-        blocker_codes: [],
-        archive_eligible: true,
-        excluded_secret: false
-      });
+      const artifact = await readHistoricalArtifact(statePath, 'legacy_workflow_draft');
       parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
       workflowDrafts += 1;
     }
@@ -880,30 +874,14 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
   const usageRoot = env.BOTMUX_USAGE_DIR ? resolve(env.BOTMUX_USAGE_DIR) : join(sourceHome, 'usage');
   if (await pathExists(usageRoot)) {
     for (const file of await recursiveFiles(usageRoot, key, 'usage')) {
-      await readArtifact(file.path, {
-        kind: 'usage_history',
-        authority: 'historical',
-        sensitivity: 'business',
-        disposition: 'archive_only',
-        blocker_codes: [],
-        archive_eligible: true,
-        excluded_secret: false
-      });
+      await readHistoricalArtifact(file.path, 'usage_history');
     }
   }
 
   const attachmentsRoot = join(dataPath, 'attachments');
   if (await pathExists(attachmentsRoot)) {
     for (const file of await recursiveFiles(attachmentsRoot, key, 'attachment')) {
-      await readArtifact(file.path, {
-        kind: 'attachment_history',
-        authority: 'historical',
-        sensitivity: 'business',
-        disposition: 'archive_only',
-        blocker_codes: [],
-        archive_eligible: true,
-        excluded_secret: false
-      });
+      await readHistoricalArtifact(file.path, 'attachment_history');
     }
   }
 

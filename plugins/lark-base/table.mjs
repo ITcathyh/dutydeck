@@ -29,7 +29,6 @@ const optionNames = field => Array.isArray(field.options) ? field.options.map(op
 /** 信号编号里的换行换成空格：文本字段用换行分隔多个编号。 */
 const keyOf = value => value.replace(/\s*[\r\n]+\s*/g, ' ').trim().slice(0, keyLength).trim();
 const words = value => (Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean);
-const isPast = (value, since) => Date.parse(value) >= Date.parse(since);
 /** 新写入的文字里不允许出现 @ 人的标记：编号属于别的应用时会指错人。 */
 export const plain = value => value.replace(/<(?=\s*\/?\s*at[\s>])/gi, '＜');
 
@@ -118,10 +117,11 @@ export async function listTodos(lark, config, closedSince) {
   const connection = reader(config), mapped = mapFields(config, await lark.fields(connection, config.todo));
   const { rows, complete } = await readAll(lark, connection, config.todo, Object.values(mapped), { fields: projection(mapped) }, maxTodoRows);
   // 关闭时间不知道就看更新时间；都没有时留着，由宿主判断。对应过信号的一直留着，再出现时才认得出立过项。
+  const sinceMs = Date.parse(closedSince);
   const recent = rows.filter(row => {
     if (statusOf(row[mapped.status.name], config) === 'open' || mapped.signalKeys && words(row[mapped.signalKeys.name]).length) return true;
     const at = (mapped.closed && row[mapped.closed.name]) ?? (mapped.updated && row[mapped.updated.name]);
-    return !at || isPast(at, closedSince);
+    return !at || Date.parse(at) >= sinceMs;
   });
   const people = await lark.translate(connection, config.connections.bot, ownerIds(recent, mapped));
   // 超出条数时先留进行中的。

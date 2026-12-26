@@ -1,10 +1,8 @@
 import type { CliProfile } from '../profile.js';
 import { opencodeDataRoot } from '../cli-paths.js';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
+import { OPENCODE_SESSION_ID_RE, openCodeResumeCommand } from '../resume-id.js';
 import { submitPrompt } from './input-settle.js';
-
-/** OpenCode 原生会话 id 形态（V2 与 V1 同规则）：`ses_` + 纯字母数字。 */
-const OPENCODE_SESSION_ID_RE = /^ses_[0-9A-Za-z]+$/;
 
 /** 超过该长度（或含换行）的内容走 pasteText，避免 TUI paste 检测折叠。 */
 const OPENCODE_PASTE_THRESHOLD = 150;
@@ -42,14 +40,7 @@ export function createOpenCode2Adapter(): CliAdapter {
       });
     },
 
-    /**
-     * V2 同样自己铸 id，只认原生形态；认不出返回 null → driver 起新会话。
-     * 带无效 id 启动会撞 `Session not found` 并立即退出（见 buildArgs 注释）。
-     */
-    buildResumeCommand(sessionId: string): string[] | null {
-      if (!OPENCODE_SESSION_ID_RE.test(sessionId)) return null;
-      return ['-s', sessionId];
-    },
+    buildResumeCommand: openCodeResumeCommand,
   };
 }
 

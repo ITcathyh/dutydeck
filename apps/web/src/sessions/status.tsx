@@ -43,11 +43,7 @@ export function resolveStatusText(
   if (target.state === 'machine_offline') return MACHINE_OFFLINE_TEXT;
   if (summary?.status === 'reconcile_required') return '等你核对';
   if (summary?.taskReport?.status === 'waiting') return '等你回答';
-  const state = target.state ?? '';
-  if (state === 'waiting_for_permission') return '等你审批';
-  if (state === 'waiting_for_answer') return '等你回答';
-  if (state === 'starting' || state === 'thinking' || state === 'running_tool') return '执行中';
-  return stateLabels[state] ?? '状态待确认';
+  return stateLabels[target.state ?? ''] ?? '状态待确认';
 }
 
 /**

@@ -1,9 +1,11 @@
 import { beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor as waitForImpl, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { waitFor } from '../testing/wait-for';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { permissionOperation } from '@dutydeck/shared';
 import App from './App';
+import { mockAppDefaults } from './mock-app-defaults';
 import { api, type DockEvent, type Session } from '../api';
 import * as composerUtils from '../composer/composer-utils';
 import { mergeReconciledEvents, type EventWindow } from '../stream/event-history';
@@ -25,9 +27,6 @@ vi.mock('../timeline/TimelineView', async importOriginal => {
     return <original.TimelineView {...props}/>;
   } };
 });
-
-// RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局 configure；这里把 waitFor 轮询压到 5ms，语义不变。
-const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 
 let client: QueryClient;
 // main.tsx starts loading the lazy timeline (and its Markdown renderer) at boot
@@ -51,18 +50,8 @@ function mockAppApi(sessions: Session[]) {
   vi.spyOn(api, 'runSummaries').mockResolvedValue(['s1', 's2'].map(id => ({ sessionId: id, taskId: `task-${id}`, prompt: `任务 ${id}`, status: 'running', queuedCount: 0, updatedAt: sessions[0]!.updatedAt })));
   vi.spyOn(api, 'events').mockResolvedValue([]);
   vi.spyOn(api, 'tasks').mockResolvedValue([]);
-  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
-  vi.spyOn(api, 'skills').mockResolvedValue([]);
+  mockAppDefaults(sessions[0]!.createdAt);
   vi.spyOn(api, 'pluginCommands').mockResolvedValue([]);
-  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: false, bots: [], listeningDisabled: false });
-  vi.spyOn(api, 'systemCapabilities').mockResolvedValue({ platform: 'linux', directoryPicker: false, filePicker: false });
-  vi.spyOn(api, 'sessionCapabilities').mockResolvedValue({ observedAt: sessions[0]!.createdAt, protocol: 'acp', structuredApproval: 'available', terminal: 'available', turnRecovery: 'available', verification: 'available', localFileDelivery: 'available' });
-  vi.spyOn(api, 'verifications').mockResolvedValue([]);
-  vi.spyOn(api, 'turnDiffs').mockResolvedValue([]);
-  vi.spyOn(api, 'workItems').mockResolvedValue({ items: [], templates: [] });
-  vi.spyOn(api, 'workItemRequests').mockResolvedValue([]);
-  vi.spyOn(api, 'automation').mockResolvedValue({ schedules: [], subscriptions: [], occurrences: [] });
-  vi.spyOn(api, 'workspaceGroups').mockResolvedValue({ organization: { groups: [], directoryGroups: {}, sessionGroups: {} }, workspaces: [] });
   vi.spyOn(api, 'authStatus').mockResolvedValue({ authenticated: true, required: false });
   vi.spyOn(api, 'instances').mockResolvedValue({ instances: [] });
   vi.spyOn(api, 'sessionUsage').mockResolvedValue({ own: { entries: 0 }, subSteps: { entries: 0 } } as never);

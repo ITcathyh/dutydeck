@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor as waitForImpl } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { waitFor } from '../testing/wait-for';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
+import { mockAppDefaults } from './mock-app-defaults';
 import { api, type DockEvent, type Session, type Task } from '../api';
 import { useDockStore } from '../sessions/store';
 import { resetDrafts } from '../lark/draft-store';
@@ -23,9 +25,6 @@ class ControlledEventSource {
   close() {}
   emit(event: DockEvent) { this.listeners.get(event.type)?.(new MessageEvent(event.type, { data: JSON.stringify(event) })); }
 }
-
-// RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局 configure；这里把 waitFor 轮询压到 5ms，语义不变。
-const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 
 let client: QueryClient | undefined;
 afterEach(() => {
@@ -49,20 +48,10 @@ const response = (data: unknown, status = 200) => new Response(JSON.stringify(da
 function unrelatedApi() {
   vi.spyOn(api, 'authStatus').mockResolvedValue({ authenticated: true, required: false });
   vi.spyOn(api, 'agents').mockResolvedValue([{ id: 'codex', name: 'Codex', protocol: 'acp', permissionMode: 'full-trust' }]);
-  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
-  vi.spyOn(api, 'skills').mockResolvedValue([]);
+  mockAppDefaults(at(0));
   vi.spyOn(api, 'pluginCommands').mockResolvedValue([]);
-  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: false, bots: [], listeningDisabled: false });
-  vi.spyOn(api, 'systemCapabilities').mockResolvedValue({ platform: 'linux', directoryPicker: false, filePicker: false });
-  vi.spyOn(api, 'sessionCapabilities').mockResolvedValue({ observedAt: at(0), protocol: 'acp', structuredApproval: 'available', terminal: 'available', turnRecovery: 'available', verification: 'available', localFileDelivery: 'available' });
-  vi.spyOn(api, 'verifications').mockResolvedValue([]);
-  vi.spyOn(api, 'workItems').mockResolvedValue({ items: [], templates: [] });
-  vi.spyOn(api, 'workItemRequests').mockResolvedValue([]);
-  vi.spyOn(api, 'automation').mockResolvedValue({ schedules: [], subscriptions: [], occurrences: [] });
-  vi.spyOn(api, 'workspaceGroups').mockResolvedValue({ organization: { groups: [], directoryGroups: {}, sessionGroups: {} }, workspaces: [] });
   vi.spyOn(api, 'instances').mockResolvedValue({ instances: [] });
   vi.spyOn(api, 'sessionUsage').mockResolvedValue({ own: { entries: 0 }, subSteps: { entries: 0 } } as never);
-  vi.spyOn(api, 'turnDiffs').mockResolvedValue([]);
 }
 
 it.each(['running', 'completed'] as const)('keeps the %s task from SSE/refetch when the queued acknowledgement arrives late', async status => {

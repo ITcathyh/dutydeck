@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { AdapterSessionContext } from './types.js';
 
 /**
  * Resume-id judgement helper.
@@ -86,6 +87,19 @@ export function nativeResumeCommand(sessionId: string): string[] | null {
 export function usableResumeId(resumeSessionId: string | undefined): string | undefined {
   if (!resumeSessionId) return undefined;
   return isDutydeckSessionId(resumeSessionId) ? undefined : resumeSessionId;
+}
+
+export function appendModelAndResumeArgs(args: string[], { model, resume, resumeSessionId }: AdapterSessionContext): void {
+  const name = model?.trim();
+  if (name) args.push('--model', name);
+  const usable = usableResumeId(resumeSessionId);
+  if (resume && usable) args.push('--resume', usable);
+}
+
+/** OpenCode 1.x 与 2.x 只接受原生的 ses_ 加字母数字，带连字符的 Dutydeck ID 会导致 CLI 立即退出。 */
+export const OPENCODE_SESSION_ID_RE = /^ses_[0-9A-Za-z]+$/;
+export function openCodeResumeCommand(sessionId: string): string[] | null {
+  return OPENCODE_SESSION_ID_RE.test(sessionId) ? ['-s', sessionId] : null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

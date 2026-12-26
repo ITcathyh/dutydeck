@@ -1,6 +1,6 @@
 import { deferredQuestionLabels, isBackgroundFollowup } from '@dutydeck/shared';
 import type { HistoryTurnSummary, Session, Task } from '../api';
-import { isChildDiagnostic, toolCommand, toolDescription, type TimelineEvent, type TimelineSection } from './timeline';
+import { isChildDiagnostic, startsTimelineTurn, toolCommand, toolDescription, type TimelineEvent, type TimelineSection } from './timeline';
 import { toolActionLabel, toolPresentation } from './tool-presentation';
 
 /*
@@ -54,7 +54,7 @@ export type TurnFacts = {
   record: TimelineSection[];
 };
 
-const isPrompt = (section: TimelineSection) => section.kind === 'event' && section.event.type === 'text' && section.event.data.role === 'user' && !section.event.data.steering;
+const isPrompt = (section: TimelineSection) => section.kind === 'event' && startsTimelineTurn(section.event);
 // 子任务的限流、额度诊断在时间线上借用工具行显示，但不是工具调用：不计次数、不进节律、不做字幕。
 const isTool = (event: TimelineEvent) => (event.type === 'tool_call' || event.type === 'tool_result') && !isChildDiagnostic(event.data);
 

@@ -1,7 +1,7 @@
 import type { CliProfile } from '../profile.js';
 import { execFile } from 'node:child_process';
 import type { AdapterSessionContext, CliAdapter, PtyLike } from '../types.js';
-import { nativeResumeCommand, usableResumeId } from '../resume-id.js';
+import { appendModelAndResumeArgs, nativeResumeCommand } from '../resume-id.js';
 import { delay, submitPrompt } from './input-settle.js';
 
 const BRACKETED_PASTE_START = '\x1b[200~';
@@ -40,18 +40,12 @@ export function createKimiAdapter(): CliAdapter {
       if (permissionMode === 'full-trust') await probeKimiAuto(command || 'kimi', env);
     },
 
-    buildArgs({ command, resume, resumeSessionId, model, permissionMode }: AdapterSessionContext): string[] {
+    buildArgs(ctx: AdapterSessionContext): string[] {
       // Kimi Code 的 `--yolo` 只放行普通工具调用，高危操作仍会停下等人；`--auto`（Never Ask）才是免审批。
       // Python 版 kimi-cli 只有 `--yolo`（它在那里就是全部放行），所以只在 prepareLaunch 确认帮助里有 `--auto` 时才用它；
       // 没探测过（调用方没先 prepareLaunch）也按不支持处理。
-      const args: string[] = permissionMode === 'full-trust' ? [kimiAutoSupport.get(command || 'kimi') ? '--auto' : '--yolo'] : [];
-      if (model && model.trim()) {
-        args.push('--model', model.trim());
-      }
-      const usable = usableResumeId(resumeSessionId);
-      if (resume && usable) {
-        args.push('--resume', usable);
-      }
+      const args: string[] = ctx.permissionMode === 'full-trust' ? [kimiAutoSupport.get(ctx.command || 'kimi') ? '--auto' : '--yolo'] : [];
+      appendModelAndResumeArgs(args, ctx);
       // 绝不 --continue：它续接全局最近会话，会串到兄弟会话上下文
       // （同一 Kimi config home 被所有会话共享）。
       return args;

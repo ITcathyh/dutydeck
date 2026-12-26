@@ -7,7 +7,7 @@ import { larkQuietHoursEndAt } from '../../bots/notify-tier.js';
 import { FollowupSendError, type FollowupChannel } from '../../followup/patrol.js';
 import type { FollowupCard } from '../../followup/store.js';
 import type { LarkCardService } from '../api/client.js';
-import { LarkServiceError } from '../../bots/errors.js';
+import { isLarkSendRejected } from '../../bots/errors.js';
 import { buildLarkCard } from '../cards/layout.js';
 import { followupCardInput } from '../cards/followup-card.js';
 import type { LarkGroupManager } from '../groups/management.js';
@@ -23,8 +23,6 @@ export interface FollowupChannelOptions {
   /** 本进程只服务一个机器人时的 App ID。 */
   onlyApp?: string;
 }
-/** 飞书给出业务码就是明确拒收；没有业务码（超时、断线）或服务端出错时可能已经送达。 */
-const definite = (error: unknown) => error instanceof LarkServiceError && (Number.isFinite(error.upstreamCode) && !(Number(error.details?.upstreamHttpStatus) >= 500) || error.code === 'LARK_CARD_BUDGET_EXCEEDED');
 
 export function createFollowupChannel(options: FollowupChannelOptions): FollowupChannel {
   const { repositories: repos, groups, client } = options;
@@ -73,7 +71,7 @@ export function createFollowupChannel(options: FollowupChannelOptions): Followup
           : card.to.replyTo ? await service.reply({ ...input, messageId: card.to.replyTo, replyInThread: true })
           : await service.send({ ...input, chatId: card.to.chatId });
         return { messageId: sent.messageId };
-      } catch (error) { throw new FollowupSendError(error instanceof Error ? error.message : '发送失败', definite(error)); }
+      } catch (error) { throw new FollowupSendError(error instanceof Error ? error.message : '发送失败', isLarkSendRejected(error)); }
     },
     update: async card => { await client(await bot(card.scope.appId)).update({ ...render(card), messageId: card.messageId! }); },
     text: async (appId, to, text, idempotencyKey) => {

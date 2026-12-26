@@ -2,7 +2,7 @@
 // 边界：飞书 transport 与 Agent driver 为进程内合成；Chromium、Fastify HTTP、SQLite、Runtime 与 Web 构建产物都是真实的。
 import { defaultDriverProviders } from '../apps/server/src/driver-providers.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
@@ -14,15 +14,11 @@ import { readLarkConfig, saveLarkConfig } from '../apps/server/src/bots/config.j
 import { type LarkMessageEvent, type PersistedLarkCardTask } from '../apps/server/src/lark/listener/listener.js';
 import { LarkMessageCoordinator } from '../apps/server/src/lark/coordinator/coordinator.js';
 import { buildLarkCard } from '../apps/server/src/lark/cards/layout.js';
-import { ArtifactLogger, captureBrowserArtifacts, createCleanup, getGitMetadata, resolveArtifactDir, runLarkScenario } from './lark-e2e-shared.mts';
+import { captureBrowserArtifacts, createCleanup, createLarkScenarioReport, runLarkScenario } from './lark-e2e-shared.mts';
 
 const scenario = 'e2e-lark-detail-login';
-const startTime = Date.now();
-const results: string[] = [];
-const passed = (message: string) => { results.push(message); console.log(`PASS ${message}`); };
-const artifactDir = await resolveArtifactDir(scenario);
-const logger = new ArtifactLogger(artifactDir);
-const gitMeta = await getGitMetadata();
+const { artifactDir, logger, passed, writeResultFile } = await createLarkScenarioReport(scenario,
+  'synthetic Feishu transport and in-process agent driver; real Chromium/Fastify/SQLite/Runtime/Web build');
 const TOKEN = 'e2e-access-token-0123456789abcdefghijklmnop';
 const REPLY = '详情页应当显示的这一轮回复';
 
@@ -42,15 +38,6 @@ const doCleanup = createCleanup(async (isFailure, step) => {
   await step('repos.close', () => repos?.close());
   await step('rm', () => directory && rm(directory, { recursive: true, force: true }));
 }, logger);
-
-async function writeResultFile(passedFlag: boolean, err?: Error) {
-  await writeFile(resolve(artifactDir, 'result.json'), JSON.stringify({
-    scenario, boundary: 'synthetic_lark', testedAt: new Date().toISOString(), node: process.version,
-    gitCommit: gitMeta.commit, gitDirty: gitMeta.dirty, passed: passedFlag, durationMs: Date.now() - startTime, results,
-    externalBoundaries: 'synthetic Feishu transport and in-process agent driver; real Chromium/Fastify/SQLite/Runtime/Web build',
-    artifactDir, ...(err ? { error: err.stack || err.message } : {})
-  }, null, 2) + '\n', 'utf8').catch(() => {});
-}
 
 async function runTest(checkAborted: () => void) {
   directory = await mkdtemp(join(tmpdir(), 'dutydeck-detail-login-e2e-'));

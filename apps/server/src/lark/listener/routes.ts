@@ -10,7 +10,7 @@ import { registerLarkAppCreationRoutes } from '../open-platform/app-creation-rou
 import type { RelayAskBroker } from '@dutydeck/relay';
 import { registerLarkGroupManagementRoutes, type LarkGroupManager } from '../groups/management.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { type LarkHookDraft, agentWeightsSchema, larkGroupRulesSchema, larkHookDraftSchema, validateHighRiskPattern, type AgentRepository, type ChannelMappingRepository, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
+import { type LarkHookDraft, agentWeightsSchema, isLarkHookReady, larkGroupRulesSchema, larkHookDraftSchema, validateHighRiskPattern, type AgentRepository, type ChannelMappingRepository, type ConfigRepository, type PolicyAction, type PolicyDecision } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { createLarkCardService, LarkServiceError, type LarkBotConfigInput, type LarkCardService, type LarkSendInput, type LarkUpdateInput } from '../api/client.js';
 import { larkConfigurationStatus } from '../api/env-config.js';
@@ -189,12 +189,11 @@ export function createLarkRouteServices(log: FastifyInstance['log'], options: La
     const weightsResult = agentWeightsSchema.safeParse(input.defaultAgentWeights === undefined ? existing?.defaultAgentWeights ?? [] : input.defaultAgentWeights);
     if (!weightsResult.success) throw new LarkServiceError('INVALID_LARK_CONFIG', 'Agent weights must contain distinct Agent IDs and finite positive weights.', 400);
     const fallbackAgentId = input.fallbackAgentId === undefined ? existing?.fallbackAgentId : input.fallbackAgentId.trim();
-    const requestedRiskControlMode = resolveRiskControlModeInput(input, existing?.riskControlMode ?? 'off');
-    if (requestedRiskControlMode === 'enforced') {
+    if (riskControlMode === 'enforced') {
       const agentIds = new Set([input.defaultAgentId?.trim() || existing?.defaultAgentId, ...(fallbackAgentId ? [fallbackAgentId] : []), ...weightsResult.data.map(row => row.agentId)]);
       for (const agentId of agentIds) {
         const hook = await larkHookStatus(agentId, input.workspace === undefined ? existing?.workspace : input.workspace.trim() || undefined, agentId ? await options.agents?.get(agentId) : undefined);
-        if (!hook.supported || !hook.installed || !hook.writable || hook.nativeReady === false) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', `${agentId}: ${hook.reason ?? '请先为当前工作区的默认、兜底和分流 Agent 配置拦截 Hook，再保存强制风控设置。'}`, 409);
+        if (!isLarkHookReady(hook)) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', `${agentId}: ${hook.reason ?? '请先为当前工作区的默认、兜底和分流 Agent 配置拦截 Hook，再保存强制风控设置。'}`, 409);
       }
     }
     // 场景包是否存在、参数对不对要问已加载的插件；结构由 saveLarkConfig 校验。

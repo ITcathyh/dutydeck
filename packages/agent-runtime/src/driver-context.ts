@@ -25,12 +25,12 @@ export class ControlledDriverResources {
     private readonly repository: ExecutionRepository, private readonly valid: () => boolean, private readonly executionDomain: string,
     repairConfiguration = false, private readonly startupValid:()=>boolean = valid) {
     const original = repository.getNativeContext(fence.sessionId);
-    if(original&&taskExecutionSchemas.nativeIdentitySchema.parse(original.resource.identity?.locator).executionDomain!==executionDomain)throw new RuntimeError('NATIVE_CONTEXT_SCOPE_CONFLICT','Original native context belongs to another execution domain',409);
+    const expected=original ? taskExecutionSchemas.nativeIdentitySchema.parse(original.resource.identity?.locator) : undefined;
+    if(expected&&expected.executionDomain!==executionDomain)throw new RuntimeError('NATIVE_CONTEXT_SCOPE_CONFLICT','Original native context belongs to another execution domain',409);
     const scope: ResourceOperationScope = original
       ? {kind:'strict-context-restore',context:original.selection.context,selectionRevision:original.selection.revision,repairConfiguration}
       : {kind:'lifecycle'};
     this.rootOperation=this.operation(scope);
-    const expected=original ? taskExecutionSchemas.nativeIdentitySchema.parse(original.resource.identity?.locator) : undefined;
     const resources = {
       beginOperation: (parent?:OperationPermit) => {
         const selected=parent;
@@ -47,7 +47,7 @@ export class ControlledDriverResources {
         const row=this.execution().beforeCreate(this.fence,{resourceId:makeId('resource'),parentResourceId:entry.resourceId,kind});
         const permit=Object.freeze({}) as ChildPermit;this.permits.set(permit,{resourceId:row.resourceId,operation:false,scope:entry.scope,exited:false,valid:entry.valid});return permit;
       },
-      assertCreation:(permit:ChildPermit)=>{const entry=this.entry(permit,false);this.assertEntry(entry);if(this.row(entry).stage!=='pending'||this.row(entry).identity||entry.child)throw new RuntimeError('RESOURCE_CREATION_FINISHED','Child permit has already been consumed',409);},
+      assertCreation:(permit:ChildPermit)=>{const entry=this.entry(permit,false);this.assertEntry(entry);const row=this.row(entry);if(row.stage!=='pending'||row.identity||entry.child)throw new RuntimeError('RESOURCE_CREATION_FINISHED','Child permit has already been consumed',409);},
       spawned:(permit:ChildPermit,child:ChildProcess)=>this.capture(permit,child),
       creationFinished:(permit:Permit,result:'created'|'not_created'|'unknown')=>this.finish(permit,result)
     };

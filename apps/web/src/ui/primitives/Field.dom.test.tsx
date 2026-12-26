@@ -140,6 +140,14 @@ describe('Field 控件消费 context', () => {
     expect(input.getAttribute('aria-describedby')).toBe('custom-note');
   });
 
+  it('控件显式传入的 false 和空字符串优先于 Field 的默认属性', () => {
+    render(<Field label="任务描述" required error="不能为空"><Textarea required={false} aria-invalid={false} aria-describedby=""/></Field>);
+    const textarea = screen.getByRole('textbox', { name: '任务描述' });
+    expect(textarea.hasAttribute('required')).toBe(false);
+    expect(textarea.getAttribute('aria-invalid')).toBe('false');
+    expect(textarea.getAttribute('aria-describedby')).toBe('');
+  });
+
   it('脱离 Field 单用时不炸，也不生造 aria 属性', () => {
     render(<Input aria-label="裸输入框"/>);
     const input = screen.getByLabelText('裸输入框');

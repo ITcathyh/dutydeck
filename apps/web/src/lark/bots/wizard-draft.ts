@@ -23,8 +23,6 @@ type WorkspaceAliasRow = { alias: string; path: string };
 /** 新建机器人的默认确认方式，与 CLI 和服务端同一口径：能在飞书逐项审批就默认逐项确认，否则默认完全信任并须勾选确认。 */
 export const newBotPermissionMode = (agent?: Agent): 'ask' | 'full-trust' => !agent || agent.remoteApproval === true ? 'ask' : 'full-trust';
 export const minUrgentThresholdSeconds = fields.urgentThresholdMs.min / 1000;
-/** 与服务端 parseLarkQuietHours 同一口径：HH:MM-HH:MM，起止不同。 */
-export const validQuietHours = (value: string) => /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(value) && value.slice(0, 5) !== value.slice(6);
 export const minPinAfterSeconds = fields.pinAfterMs.min / 1000;
 
 /** 编辑行折回后端接受的别名表；同名后写覆盖先写，与服务端归一化口径一致。 */

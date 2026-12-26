@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DockEvent } from '../api';
-import { buildTraceRows, filterTraceRows, groupTraceRows, traceDuration } from './trace-view';
+import { buildTraceRows, filterTraceRows, groupTraceRows, summarizeTraceRows, traceCategories, traceDuration } from './trace-view';
 
 const event = (sequence: number, type: string, data: unknown = {}, extra: Partial<DockEvent> = {}): DockEvent => ({ id: `e${sequence}`, sequence, type, timestamp: `2026-10-28T00:00:${String(sequence).padStart(2, '0')}Z`, data, ...extra });
 
@@ -91,5 +91,26 @@ describe('live trace projection', () => {
     expect(groupTraceRows(filterTraceRows(rows, 'all', '', true), true).map(group => group.id)).toEqual(['input:8', 'unassigned', 'task:b', 'task:a']);
     expect(filterTraceRows(rows, 'user', 'SECOND', false).map(row => row.event.sequence)).toEqual([4]);
     expect(filterTraceRows(rows, 'tool', 'late', false).map(row => row.event.sequence)).toEqual([5]);
+  });
+
+  it('counts a failed tool under tools and errors, and a plain error only once', () => {
+    const rows = buildTraceRows([
+      event(1, 'tool_call', { id: 'x', startedAt: '2026-10-28T00:00:00Z' }),
+      event(2, 'tool_result', { id: 'x', status: 'failed', completedAt: '2026-10-28T00:00:04Z' }),
+      event(3, 'error')
+    ]);
+    const { counts, range, toolCount } = summarizeTraceRows(rows);
+    expect(counts).toMatchObject({ all: 3, tool: 2, error: 2 });
+    for (const kind of traceCategories) expect(counts[kind]).toBe(filterTraceRows(rows, kind, '', false).length);
+    expect(toolCount).toBe(1);
+    expect(range).toEqual([rows[0]!.start, rows[1]!.end]);
+  });
+
+  it('leaves the range unset for empty or untimed histories', () => {
+    expect(summarizeTraceRows([])).toEqual({
+      counts: { all: 0, system: 0, user: 0, assistant: 0, context: 0, tool: 0, error: 0 },
+      range: undefined, toolCount: 0
+    });
+    expect(summarizeTraceRows(buildTraceRows([event(1, 'status', {}, { timestamp: '' })])).range).toBeUndefined();
   });
 });

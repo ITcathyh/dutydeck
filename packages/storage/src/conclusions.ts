@@ -66,13 +66,20 @@ export function conclusionTokens(text: string): string[] {
 }
 /** 一条结论写进全文索引的两列；索引不存原文，重建时也用它。 */
 export const conclusionIndexColumns = ({ title, summary }: { title: string; summary: string }): [string, string] => [conclusionTokens(title).join(' '), conclusionTokens(summary).join(' ')];
-export function queryTokens(query: string, limit = 64): Array<{ text: string; prefix: boolean }> {
+type QueryToken = { text: string; prefix: boolean };
+export function queryTokens(query: string, limit = 64): QueryToken[] {
   const tokens = runs(query).flatMap(run => {
     const chars = [...run];
     if (!cjk.test(run)) return [{ text: run, prefix: chars.length > 2 }];
     return chars.length === 1 ? [{ text: run, prefix: true }] : pairs(chars).map(text => ({ text, prefix: false }));
   });
   return [...new Map(tokens.map(token => [token.text, token])).values()].slice(0, limit);
+}
+
+export const ftsMatch = (tokens: QueryToken[]) => tokens.map(token => `"${token.text}"${token.prefix ? '*' : ''}`).join(' OR ');
+export function matchedQueryTokens(tokens: QueryToken[], content: string) {
+  const words = conclusionTokens(content), exact = new Set(words);
+  return tokens.filter(token => exact.has(token.text) || token.prefix && words.some(word => word.startsWith(token.text)));
 }
 
 type Row = { appId: string; chatId: string; sessionId: string; messageId: string; taskId: string | null; threadId: string | null; requesterId: string | null; startedAt: number; title: string; summary: string };
@@ -126,17 +133,15 @@ export function createConclusionRepository(db: Database.Database): ConclusionRep
     search({ appId, chatIds, query, perChat }) {
       const tokens = queryTokens(query);
       if (!tokens.length || !chatIds.length) return [];
-      const match = tokens.map(token => `"${token.text}"${token.prefix ? '*' : ''}`).join(' OR ');
       const rows = cachedStatement(db, `WITH hits AS MATERIALIZED (SELECT rowid AS id, bm25(lark_conclusions_fts, 3.0, 1.0) AS score FROM lark_conclusions_fts WHERE lark_conclusions_fts MATCH ?),
         visible AS MATERIALIZED (SELECT c.id, h.score, ROW_NUMBER() OVER (PARTITION BY c.chat_id ORDER BY h.score, c.started_at DESC) AS place
           FROM hits h JOIN lark_conclusions c ON c.id=h.id WHERE c.app_id=? AND c.chat_id IN (SELECT value FROM json_each(?)) AND ${present})
         SELECT ${columns} FROM visible v JOIN lark_conclusions c ON c.id=v.id WHERE v.place<=? ORDER BY v.score, c.started_at DESC LIMIT 600`)
-        .all(match, appId, JSON.stringify(chatIds), perChat * 3) as Row[];
+        .all(ftsMatch(tokens), appId, JSON.stringify(chatIds), perChat * 3) as Row[];
       // 只碰巧含一个常用词的不算命中：至少一半的查询词要出现。
       const taken = new Map<string, number>();
       return rows.filter(row => {
-        const words = conclusionTokens(`${row.title}\n${row.summary}`), exact = new Set(words);
-        const found = tokens.filter(token => exact.has(token.text) || token.prefix && words.some(word => word.startsWith(token.text))).length;
+        const found = matchedQueryTokens(tokens, `${row.title}\n${row.summary}`).length;
         const count = taken.get(row.chatId) ?? 0;
         if (found * 2 < tokens.length || count >= perChat) return false;
         taken.set(row.chatId, count + 1);

@@ -205,6 +205,25 @@ export function installTermination(
   };
 }
 
+export async function createLarkScenarioReport(scenario: string, externalBoundaries: string) {
+  const startTime = Date.now();
+  const results: string[] = [];
+  const passed = (message: string) => { results.push(message); console.log(`PASS ${message}`); };
+  const artifactDir = await resolveArtifactDir(scenario);
+  const logger = new ArtifactLogger(artifactDir);
+  const gitMeta = await getGitMetadata();
+
+  async function writeResultFile(passedFlag: boolean, err?: Error) {
+    await writeFile(resolve(artifactDir, 'result.json'), JSON.stringify({
+      scenario, boundary: 'synthetic_lark', testedAt: new Date().toISOString(), node: process.version,
+      gitCommit: gitMeta.commit, gitDirty: gitMeta.dirty, passed: passedFlag, durationMs: Date.now() - startTime, results,
+      externalBoundaries,
+      artifactDir, ...(err ? { error: err.stack || err.message } : {})
+    }, null, 2) + '\n', 'utf8').catch(() => {});
+  }
+  return { artifactDir, logger, passed, writeResultFile };
+}
+
 export async function runLarkScenario({ scenario, timeoutMs, artifactDir, runTest, doCleanup, writeResultFile }: {
   scenario: string;
   timeoutMs: number;

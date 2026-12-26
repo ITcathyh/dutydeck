@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { backgroundKindCases } from '../../../../tests/support/background-kind-cases';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, cleanup, render, screen, waitFor as waitForImpl, within } from '@testing-library/react';
+import { act, fireEvent, cleanup, render, screen, within } from '@testing-library/react';
+import { waitFor } from '../testing/wait-for';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError, api, agentModelSettingsApi, foundationApi, insightApi, scheduleApi, terminalSettingsApi, type Agent, type DockEvent, type RunSummary, type Session } from '../api';
 import type { SessionInsightDetailsResponse } from '@dutydeck/shared';
 import App from './App';
+import { mockAppDefaults } from './mock-app-defaults';
 import { AuthGate } from './AuthGate';
 import { useDockStore } from '../sessions/store';
 import { resetDrafts } from '../lark/draft-store';
@@ -23,10 +25,6 @@ import { resetUnreadResults } from '../sessions/unread-results';
 vi.mock('../stream/useSessionStream', () => ({ useSessionStream: () => ({ transport: 'open', content: 'ready' }) }));
 vi.mock('../terminal/TerminalView', () => ({ TerminalView: ({ sessionId }: { sessionId: string }) => <div>Terminal {sessionId}</div> }));
 
-// 整页 App 测试含懒加载面板/视图：RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局
-// configure（共享高负载下默认 1s 会让 findBy 误判 flaky）；这里把 waitFor 轮询间隔从默认
-// 50ms 压到 5ms，与 tests/support/wait-for-defaults.ts 同口径，条件成立即返回，不改断言。
-const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 // 静态 userEvent.click/keyboard 直调默认 delay:0，每个动作仍等一个 setTimeout(0) 宏任务；
 // 共享一个 delay:null 实例去掉这些空等。各用例内自建的局部 user 同名遮蔽，配置同样是 delay:null。
 const user = userEvent.setup({ delay: null });
@@ -42,25 +40,7 @@ function mockAppApi({ agents = [agent()], sessions = [], summaries = [], events 
   vi.spyOn(api, 'runSummaries').mockResolvedValue(summaries);
   vi.spyOn(api, 'events').mockResolvedValue(events);
   vi.spyOn(api, 'tasks').mockResolvedValue([]);
-  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
-  vi.spyOn(api, 'skills').mockResolvedValue([]);
-  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: false, bots: [], listeningDisabled: false });
-  vi.spyOn(api, 'systemCapabilities').mockResolvedValue({ platform: 'linux', directoryPicker: false, filePicker: false });
-  vi.spyOn(api, 'sessionCapabilities').mockResolvedValue({
-    observedAt: '2026-08-30T00:00:00Z',
-    protocol: 'acp',
-    structuredApproval: 'available',
-    terminal: 'available',
-    turnRecovery: 'available',
-    verification: 'available',
-    localFileDelivery: 'available',
-  });
-  vi.spyOn(api, 'verifications').mockResolvedValue([]);
-  vi.spyOn(api, 'turnDiffs').mockResolvedValue([]);
-  vi.spyOn(api, 'workItems').mockResolvedValue({ items: [], templates: [] });
-  vi.spyOn(api, 'workItemRequests').mockResolvedValue([]);
-  vi.spyOn(api, 'automation').mockResolvedValue({ schedules: [], subscriptions: [], occurrences: [] });
-  vi.spyOn(api, 'workspaceGroups').mockResolvedValue({ organization: { groups: [], directoryGroups: {}, sessionGroups: {} }, workspaces: [] });
+  mockAppDefaults('2026-08-30T00:00:00Z');
   vi.spyOn(api, 'inbox').mockResolvedValue({ generatedAt: '2026-11-05T00:00:00Z', items: [] });
 }
 

@@ -17,6 +17,21 @@ export function createObservationMethods(sqlite: Database.Database): Pick<Collab
           .prepare('SELECT * FROM collaboration_observations WHERE app_id = ? AND chat_id = ? AND source = ? AND event_id = ?')
           .get(scope.appId, scope.chatId, validatedInput.source, validatedInput.eventId) as ObservationRow | undefined;
 
+        const refs = JSON.stringify(validatedInput.refs);
+        const missing = JSON.stringify(validatedInput.missing);
+        const values = [
+          validatedInput.occurredAt,
+          validatedInput.receivedAt,
+          validatedInput.senderId ?? null,
+          validatedInput.senderKind,
+          validatedInput.threadId ?? null,
+          validatedInput.messageId ?? null,
+          validatedInput.text,
+          refs,
+          validatedInput.origin,
+          missing
+        ];
+
         if (existingRow) {
           const existing = rowToObservation(existingRow);
 
@@ -28,9 +43,9 @@ export function createObservationMethods(sqlite: Database.Database): Pick<Collab
             existing.senderKind !== validatedInput.senderKind ||
             (existing.threadId ?? null) !== (validatedInput.threadId ?? null) ||
             (existing.messageId ?? null) !== (validatedInput.messageId ?? null) ||
-            JSON.stringify(existing.refs) !== JSON.stringify(validatedInput.refs) ||
+            JSON.stringify(existing.refs) !== refs ||
             existing.origin !== validatedInput.origin ||
-            JSON.stringify(existing.missing) !== JSON.stringify(validatedInput.missing) ||
+            JSON.stringify(existing.missing) !== missing ||
             existing.occurredAt !== validatedInput.occurredAt;
 
           // History backfill race: an already-live observation must never be touched
@@ -67,16 +82,7 @@ export function createObservationMethods(sqlite: Database.Database): Pick<Collab
             WHERE id = ?
           `).run(
             newSeq,
-            validatedInput.occurredAt,
-            validatedInput.receivedAt,
-            validatedInput.senderId ?? null,
-            validatedInput.senderKind,
-            validatedInput.threadId ?? null,
-            validatedInput.messageId ?? null,
-            validatedInput.text,
-            JSON.stringify(validatedInput.refs),
-            validatedInput.origin,
-            JSON.stringify(validatedInput.missing),
+            ...values,
             newRevision,
             existing.id
           );
@@ -107,16 +113,7 @@ export function createObservationMethods(sqlite: Database.Database): Pick<Collab
           seq,
           validatedInput.source,
           validatedInput.eventId,
-          validatedInput.occurredAt,
-          validatedInput.receivedAt,
-          validatedInput.senderId ?? null,
-          validatedInput.senderKind,
-          validatedInput.threadId ?? null,
-          validatedInput.messageId ?? null,
-          validatedInput.text,
-          JSON.stringify(validatedInput.refs),
-          validatedInput.origin,
-          JSON.stringify(validatedInput.missing),
+          ...values,
           revision
         );
 

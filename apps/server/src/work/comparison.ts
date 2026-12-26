@@ -6,7 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import { runSafeGit, safeGitConfigFor, safeGitEnvironment } from '@dutydeck/shared/safe-git';
-import { RuntimeError, type WorkComparisonResult, type WorkPlan } from '@dutydeck/shared';
+import { isSelectableComparisonResult, RuntimeError, type WorkComparisonResult, type WorkPlan } from '@dutydeck/shared';
 import { readTurnDiff, snapshotWorkingTree } from '../tasks/turn-diff.js';
 
 const SNAPSHOT_TIMEOUT_MS = 30_000;
@@ -137,11 +137,9 @@ export function extractTradeoffs(output: string): string {
   return `（Agent 没有单独写取舍说明，以下是回复末尾）${text.length > 300 ? '…' : ''}${text.slice(-300)}`;
 }
 
-export const selectableResult = (result: WorkComparisonResult | undefined) => Boolean(result && result.outcome === 'completed' && result.commit && result.summary?.files);
-
 /** 先看验证是否通过，再看改动大小。没有任何模型打分参与。 */
 export function recommendComparison(entries: Array<[string, WorkComparisonResult]>, verified: boolean): { stepId?: string; reason: string } {
-  const selectable = entries.filter(([, result]) => selectableResult(result));
+  const selectable = entries.filter(([, result]) => isSelectableComparisonResult(result));
   if (!selectable.length) return { reason: '没有可以选用的尝试（失败、结果未知或没有任何改动）' };
   const candidates = verified ? selectable.filter(([, result]) => result.verification === 'passed') : selectable;
   if (!candidates.length) return { reason: '没有尝试通过验证，不给推荐；仍可以按改动内容自己挑' };

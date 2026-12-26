@@ -61,38 +61,36 @@ export function Field({ label, hint, error, required = false, htmlFor, children 
 /* 输入类控件是契约 §5 白名单第 2 类：可点击边界允许画线。统一 40px 高（契约 §9）。 */
 const controlClass = 'w-full rounded-md border border-default bg-surface px-3 text-body text-primary transition-colors duration-fast ease-out placeholder:text-subtle hover:border-strong focus:border-action focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:bg-muted disabled:text-subtle';
 
-export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+function useFieldAttributes(props: Pick<InputHTMLAttributes<HTMLInputElement>, 'id' | 'aria-describedby' | 'aria-invalid' | 'required'>) {
   const field = useFieldControl();
+  return {
+    id: props.id ?? field?.controlId,
+    'aria-describedby': props['aria-describedby'] ?? field?.describedBy,
+    'aria-invalid': props['aria-invalid'] ?? (field?.invalid || undefined),
+    required: props.required ?? field?.required
+  };
+}
+
+export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   return <input
     {...rest}
-    id={rest.id ?? field?.controlId}
-    aria-describedby={rest['aria-describedby'] ?? field?.describedBy}
-    aria-invalid={rest['aria-invalid'] ?? (field?.invalid || undefined)}
-    required={rest.required ?? field?.required}
+    {...useFieldAttributes(rest)}
     className={cn(controlClass, 'h-10', className)}
   />;
 }
 
 export function Textarea({ className, ...rest }: ComponentPropsWithRef<'textarea'>) {
-  const field = useFieldControl();
   return <textarea
     {...rest}
-    id={rest.id ?? field?.controlId}
-    aria-describedby={rest['aria-describedby'] ?? field?.describedBy}
-    aria-invalid={rest['aria-invalid'] ?? (field?.invalid || undefined)}
-    required={rest.required ?? field?.required}
+    {...useFieldAttributes(rest)}
     className={cn(controlClass, 'min-h-20 py-2.5', className)}
   />;
 }
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
-  const field = useFieldControl();
   return <select
     {...rest}
-    id={rest.id ?? field?.controlId}
-    aria-describedby={rest['aria-describedby'] ?? field?.describedBy}
-    aria-invalid={rest['aria-invalid'] ?? (field?.invalid || undefined)}
-    required={rest.required ?? field?.required}
+    {...useFieldAttributes(rest)}
     className={cn(controlClass, 'h-10', className)}
   >{children}</select>;
 }

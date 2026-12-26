@@ -52,7 +52,7 @@ import type { CiProviderRegistry } from '../ci/providers.js';
 import type { CiWebhookService } from '../ci/webhook.js';
 import type { PullRequestService } from '../ci/pull-requests.js';
 import { createHash } from 'node:crypto';
-import { executionTaskId } from '@dutydeck/storage/helpers';
+import { executionTaskId, freshSessionId } from '@dutydeck/storage/helpers';
 import { MattersService } from '../work/matters.js';
 import { waitKey } from './waits.js';
 import { promisify } from 'node:util';
@@ -199,9 +199,7 @@ function receiptScheduleId(sessionId: string, actorId: string | undefined, key: 
   return `schedule_${createHash('sha256').update(JSON.stringify([sessionId, actorId, key])).digest('hex')}`;
 }
 
-export function freshSessionId(scheduleId: string, occurrence: string) {
-  return `ses_schedule_${createHash('sha256').update(`fresh\0${scheduleId}\0${occurrence}`).digest('hex')}`;
-}
+export { freshSessionId };
 /** 冻结来源会话的执行配置；fresh 沿用来源会话的目录（共享工作区），不另建 worktree。 */
 export function freshExecutionContext(session: Session): NonNullable<SessionSchedule['executionContext']> {
   return { cwd: session.cwd, agentId: session.agentId,
@@ -470,15 +468,9 @@ export class AutomationStore {
       if (!accepted || accepted.task.sessionId !== binding.sessionId) {
         throw new RuntimeError('SESSION_AUTOMATION_TASK_BINDING_CONFLICT', 'Existing legacy task cannot be verified for binding upgrade', 409);
       }
-      if (existing.value.kind === 'schedule' && binding.kind === 'schedule'
-        && existing.value.sessionId === binding.sessionId
-        && existing.value.occurrenceId === binding.occurrenceId) {
-        if (await this.replace(taskBindingKey(taskId), existing.raw, binding)) return;
-        const recheck = await this.getRecord(taskBindingKey(taskId), value => taskBindingSchema.parse(value));
-        if (recheck?.value.schemaVersion === 2 && sameV2Binding(recheck.value, binding)) return;
-      } else if (existing.value.kind === 'ci' && binding.kind === 'ci'
-        && existing.value.sessionId === binding.sessionId
-        && existing.value.subscriptionId === binding.subscriptionId) {
+      const sameSource = existing.value.kind === 'schedule' && binding.kind === 'schedule' && existing.value.occurrenceId === binding.occurrenceId
+        || existing.value.kind === 'ci' && binding.kind === 'ci' && existing.value.subscriptionId === binding.subscriptionId;
+      if (existing.value.sessionId === binding.sessionId && sameSource) {
         if (await this.replace(taskBindingKey(taskId), existing.raw, binding)) return;
         const recheck = await this.getRecord(taskBindingKey(taskId), value => taskBindingSchema.parse(value));
         if (recheck?.value.schemaVersion === 2 && sameV2Binding(recheck.value, binding)) return;

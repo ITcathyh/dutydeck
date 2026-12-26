@@ -9,6 +9,13 @@ export type TimelineSection = (
   | { kind: 'activity'; id: string; groups: TimelineActivityGroup[]; hasAnswer: boolean; taskStatus: string; isLatestTurn: boolean; startedAt: string; completedAt?: string }
 ) & { turnEndedAt?: string; deferredQuestionStatus?: DeferredQuestionStatus };
 
+export const startsTimelineTurn = (event: DockEvent) => event.type === 'text' && event.data.role === 'user' && !event.data.steering;
+
+function turnTaskId(source: DockEvent[], user: DockEvent | undefined) {
+  return user?.data.steering?.target?.taskId ?? user?.data.taskId
+    ?? source.find(event => event.taskId || event.data.taskId)?.taskId ?? source.find(event => event.data.taskId)?.data.taskId;
+}
+
 const isActivity = (event: TimelineEvent) => event.type === 'thinking' || event.type === 'tool_call' || event.type === 'tool_result';
 // 运行时留在会话里的提醒（state=notice）在时间线上显示，其余状态事件不显示。
 const isInvisible = (event: DockEvent) => event.type === 'status' ? !isChildDiagnostic(event.data) && event.data?.state !== 'notice'
@@ -109,7 +116,7 @@ function appendTimeline(timeline: TimelineEvent[], source: DockEvent[], toolInde
     const role = current.data.role ?? 'assistant';
 
     // 插话并入正在执行的那一轮：不切断这一轮里的工具调用，也不和前后的消息拼成一条。
-    if (current.type === 'text' && current.data.role === 'user' && !current.data.steering) toolIndexes.clear();
+    if (startsTimelineTurn(current)) toolIndexes.clear();
 
     // 后台任务结果是整块到达的独立回答（不是流式片段），中间的工具调用又被丢掉了：相邻的两条不拼成一条。
     if ((current.type === 'text' || current.type === 'thinking') && previous?.type === current.type && !isBackgroundFollowup(current) && (previous.data.role ?? 'assistant') === role && !current.data.steering && !previous.data.steering && current.taskId === previous.taskId && current.attemptId === previous.attemptId && current.data.origin === previous.data.origin) {
@@ -226,8 +233,7 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
   const turns: TimelineEvent[][] = [];
   for (const event of timeline) {
     // 插话不另起一轮，留在它并入的那一轮里。
-    const userMessage = event.type === 'text' && event.data.role === 'user' && !event.data.steering;
-    if (userMessage || !turns.length) turns.push([]);
+    if (startsTimelineTurn(event) || !turns.length) turns.push([]);
     turns.at(-1)!.push(event);
   }
 
@@ -235,7 +241,7 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
   return turns.flatMap((turn, turnIndex) => {
     const userMessage = turn.find(event => event.type === 'text' && event.data.role === 'user');
     // 插话并入了正在执行的那一轮，这一段的状态跟着那一轮走。
-    const task = tasksById.get(userMessage?.data.steering?.target?.taskId ?? userMessage?.data.taskId ?? turn.find(event => event.taskId || event.data.taskId)?.taskId ?? turn.find(event => event.data.taskId)?.data.taskId);
+    const task = tasksById.get(turnTaskId(turn, userMessage));
     const terminal = task ? isTerminalTaskStatus(task.status) : turnIndex < turns.length - 1 || !latestTurn;
     const turnEndedAt = terminal && task?.updatedAt;
     const markTurnEnd = (sections: TimelineSection[]) => {
@@ -348,7 +354,7 @@ export function createTimelineProjector() {
   const taskFor = (source: DockEvent[]) => {
     if (!byTask) return;
     const user = source.find(event => event.data.role === 'user');
-    return byTask.get(user?.data.steering?.target?.taskId ?? user?.data.taskId ?? source.find(event => event.taskId || event.data.taskId)?.taskId ?? source.find(event => event.data.taskId)?.data.taskId);
+    return byTask.get(turnTaskId(source, user));
   };
   return (events: DockEvent[], tasks: Task[] = [], hasOlder = false, delta?: { previousEvents?: DockEvent[]; changes?: DockEvent[] }) => {
     const changes = delta?.changes;
@@ -363,7 +369,7 @@ export function createTimelineProjector() {
       const tail = [previous.source];
       const additions: DockEvent[][] = [[]];
       for (const event of changes) {
-        if (event.type === 'text' && event.data.role === 'user' && !event.data.steering) { tail.push([]); additions.push([]); }
+        if (startsTimelineTurn(event)) { tail.push([]); additions.push([]); }
         tail.at(-1)!.push(event); additions.at(-1)!.push(event);
       }
       cache.delete(previous.source[0]!.id);
@@ -401,7 +407,7 @@ export function createTimelineProjector() {
         && event.type !== 'permission_request' && !warningText(event as TimelineEvent))) {
       const turns: DockEvent[][] = [];
       for (const event of [...changes, ...first.source]) {
-        if (!turns.length || (event.type === 'text' && event.data.role === 'user' && !event.data.steering)) turns.push([]);
+        if (!turns.length || startsTimelineTurn(event)) turns.push([]);
         turns.at(-1)!.push(event);
       }
       const prefix = turns.map((source, index) => {
@@ -439,7 +445,7 @@ export function createTimelineProjector() {
       const warning = warningText(event as TimelineEvent)?.toLocaleLowerCase();
       if (warning && warnings.has(warning)) continue;
       if (warning) warnings.add(warning);
-      if (!turns.length || (event.type === 'text' && event.data.role === 'user' && !event.data.steering)) turns.push([]);
+      if (!turns.length || startsTimelineTurn(event)) turns.push([]);
       turns.at(-1)!.push(event);
     }
     const next = new Map<string, Cached>();

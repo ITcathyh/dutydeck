@@ -90,6 +90,20 @@ export function buildTraceRows(events: DockEvent[]): TraceRow[] {
 
 export const matchesTraceCategory = (row: TraceRow, category: TraceCategory) => category === 'all' || (category === 'error' ? row.failed : row.category === category);
 
+export function summarizeTraceRows(rows: TraceRow[]) {
+  const counts: Record<TraceCategory, number> = { all: rows.length, system: 0, user: 0, assistant: 0, context: 0, tool: 0, error: 0 };
+  const tools = new Set<string>();
+  let first = Infinity, last = -Infinity;
+  for (const row of rows) {
+    if (row.category !== 'error') counts[row.category]++;
+    if (matchesTraceCategory(row, 'error')) counts.error++;
+    if (row.toolKey) tools.add(row.toolKey);
+    for (const at of [row.at, row.start, row.end]) if (at !== undefined) { first = Math.min(first, at); last = Math.max(last, at); }
+  }
+  const range: [number, number] | undefined = first === Infinity ? undefined : [first, last];
+  return { counts, range, toolCount: tools.size };
+}
+
 export function filterTraceRows(rows: TraceRow[], category: TraceCategory, query: string, newest: boolean): TraceRow[] {
   const needle = query.trim().toLocaleLowerCase();
   const filtered = rows.filter(row => matchesTraceCategory(row, category)

@@ -52,14 +52,16 @@ export const ToolCard = memo(function ToolCard({ event, ongoing = false, preferD
   && Boolean(next.event.data.completedAt ?? next.event.timestamp));
 
 export function ToolBatch({ description, events, ongoing = false }: { description: string; events: TimelineEvent[]; ongoing?: boolean }) {
-  const [open, setOpen] = useTimelineDisclosure(`batch:${events[0]?.id}`, ongoing && events.some(event => event.data.status !== 'completed' && event.data.status !== 'failed'));
-  const failedCount = events.filter(event => event.data.status === 'failed').length;
-  const completedCount = events.filter(event => event.data.status === 'completed').length;
-  const failed = failedCount > 0;
-  const running = events.some(event => event.data.status !== 'completed' && event.data.status !== 'failed');
+  let failed = false, completed = false, running = false;
+  for (const { data } of events) {
+    if (data.status === 'failed') failed = true;
+    else if (data.status === 'completed') completed = true;
+    else running = true;
+  }
+  const [open, setOpen] = useTimelineDisclosure(`batch:${events[0]?.id}`, ongoing && running);
   const presentation = toolPresentation(events[0]!.data);
   const tone = failed ? 'text-danger' : running ? 'text-info' : 'text-success';
-  const statusLabel = failed && completedCount ? '部分失败' : failed ? '失败' : running ? '执行中' : '已完成';
+  const statusLabel = failed && completed ? '部分失败' : failed ? '失败' : running ? '执行中' : '已完成';
   return <div className="overflow-hidden">
     <button type="button" onClick={() => setOpen(value => !value)} className="flex min-h-10 w-full items-center gap-2 py-1.5 text-left transition-colors">
       <span className={`grid h-5 w-5 shrink-0 place-items-center ${tone}`}><ToolKindIcon kind={presentation.kind} size={13}/></span>

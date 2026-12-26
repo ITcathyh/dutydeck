@@ -31,11 +31,12 @@ export async function registerPluginRoutes(app: FastifyInstance, options: Plugin
       const statusCode = typeof (error as { statusCode?: unknown }).statusCode === 'number' ? (error as { statusCode: number }).statusCode : 500;
       return reply.code(statusCode).send({ error: { code: statusCode === 413 ? 'PLUGIN_TRIGGER_BODY_TOO_LARGE' : 'PLUGIN_TRIGGER_FAILED', message: error.message } });
     });
+    // 请求日志只记路径，不记查询串与请求头。
+    const childLoggerFactory: FastifyInstance['childLoggerFactory'] = (logger, bindings, opts) => logger.child(bindings, { ...opts, serializers: { ...opts.serializers,
+      req: (request: FastifyRequest) => ({ method: request.method, url: request.url.split('?')[0], remoteAddress: request.ip }) } });
     scope.post<{ Params: { plugin: string; id: string } }>('/api/plugins/:plugin/triggers/:id', {
       bodyLimit: TRIGGER_BODY_LIMIT,
-      // 请求日志只记路径，不记查询串与请求头。
-      childLoggerFactory: (logger, bindings, opts) => logger.child(bindings, { ...opts, serializers: { ...opts.serializers,
-        req: (request: FastifyRequest) => ({ method: request.method, url: request.url.split('?')[0], remoteAddress: request.ip }) } })
+      childLoggerFactory
     }, async (request, reply) => {
       const result = await options.triggers.receive({
         plugin: request.params.plugin,
@@ -47,8 +48,7 @@ export async function registerPluginRoutes(app: FastifyInstance, options: Plugin
     });
     scope.post<{ Querystring: { plugin?: string; triggerId?: string; dryRun?: string } }>('/api/plugin-triggers/v1/runs', {
       bodyLimit: TRIGGER_BODY_LIMIT,
-      childLoggerFactory: (logger, bindings, opts) => logger.child(bindings, { ...opts, serializers: { ...opts.serializers,
-        req: (request: FastifyRequest) => ({ method: request.method, url: request.url.split('?')[0], remoteAddress: request.ip }) } })
+      childLoggerFactory
     }, async (request, reply) => {
       const plugin = request.query.plugin;
       const triggerId = request.query.triggerId;

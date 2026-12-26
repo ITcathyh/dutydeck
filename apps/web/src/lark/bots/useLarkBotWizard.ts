@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { agentWeightsSchema, type AgentWeight, describeWebBaseUrlReachability, validateHighRiskPattern } from '@dutydeck/shared';
-import { initialBotStep, initialDraft, minPinAfterSeconds, minUrgentThresholdSeconds, sameStringList, validQuietHours, wizardDraft, workspaceAliasTable, type Draft } from './wizard-draft';
+import { agentWeightsSchema, type AgentWeight, describeWebBaseUrlReachability, isLarkHookReady, parseLarkQuietHours, validateHighRiskPattern } from '@dutydeck/shared';
+import { initialBotStep, initialDraft, minPinAfterSeconds, minUrgentThresholdSeconds, sameStringList, wizardDraft, workspaceAliasTable, type Draft } from './wizard-draft';
 import { agentModelsQuery, hookSummaryQuery, larkConfigQuery, openPlatformJobQuery, queryKeys, systemCapabilitiesQuery } from '../../queries';
 import { saveBodyFromDraft, msFromSeconds } from './bot-settings-form';
 import { botSettingFields, type BotSettingField, focusSettingFieldWhenAvailable } from '../../settings/settings-search';
@@ -40,7 +40,7 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     setDraft(current => ({ ...current, [key]: typeof value === 'function' ? (value as (current: Draft[K]) => Draft[K])(current[key]) : value })), []);
   // 机器人名称只读展示，不计入未保存改动。
   const { name, ...draftValues } = draft;
-  const { appId, appSecret, workspace, webBaseUrl, verificationCommand, notifyQuietHours, urgentThresholdSeconds, urgentMaxPerHourPerChat, pinAfterSeconds, pushIntervalMs, traceLimit, defaultAgentWeights, defaultModel, permissionMode, preInjectPrompt, decisionAgentId, decisionModel, responseAgentId, responseModel, groupMemoryScope, claudeAutoMemory, memoryAgentId, memoryModel, riskControlMode, highRiskPattern, webMobileReachable, structuredAskCards, compactTrace, resultCardImages, showAgentName, groupCardMention, notifyMentionAction, notifyMentionDone, completionReactionOnly, silentProgress, urgentEnabled, pinLongTasks, peerBotsAllowed, listening, groupToolsEnabled, groupToolsAllowSend, busyTriage, steerOwnMessages, botLoopGuard, memoryEnabled, memoryAutoExtract, workspaceAliasRows, restrictUsers, allowedUserNames, allowedBotNames, defaultAgentId, fallbackAgentId, defaultReasoningEffort, highRiskAllowedUserNames, fallbackModel, fullTrustConfirmed } = draftValues;
+  const { appId, appSecret, workspace, webBaseUrl, verificationCommand, notifyQuietHours, urgentThresholdSeconds, urgentMaxPerHourPerChat, pinAfterSeconds, pushIntervalMs, traceLimit, defaultAgentWeights, defaultModel, permissionMode, riskControlMode, highRiskPattern, webMobileReachable, structuredAskCards, compactTrace, resultCardImages, showAgentName, groupCardMention, notifyMentionAction, notifyMentionDone, completionReactionOnly, silentProgress, urgentEnabled, pinLongTasks, peerBotsAllowed, workspaceAliasRows, restrictUsers, allowedUserNames, allowedBotNames, defaultAgentId, fallbackAgentId, defaultReasoningEffort, highRiskAllowedUserNames, fullTrustConfirmed } = draftValues;
   const destination = field && Object.hasOwn(botSettingFields, field) ? botSettingFields[field as BotSettingField] : undefined;
   const [hydratedVersion, setHydratedVersion] = useState(0);
   const [baseline, setBaseline] = useState<string>();
@@ -77,8 +77,9 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
   const [modelSettingsPending, setModelSettingsPending] = useState(false);
   const [modelSettingsSaving, setModelSettingsSaving] = useState(false);
   const handleModelDirtyChange = useCallback((dirty: boolean, saving = false) => { setModelSettingsPending(dirty); setModelSettingsSaving(saving); }, []);
-  const routingAgentIds = [...new Set([defaultAgentId, ...(fallbackAgentId ? [fallbackAgentId] : []), ...defaultAgentWeights.map(row => row.agentId)])];
-  const hookOptions = hookSummaryQuery(current?.appId, workspace, defaultAgentId, fallbackAgentId, defaultAgentWeights.map(row => row.agentId), routingAgentIds);
+  const weightedAgentIds = defaultAgentWeights.map(row => row.agentId);
+  const routingAgentIds = [...new Set([defaultAgentId, ...(fallbackAgentId ? [fallbackAgentId] : []), ...weightedAgentIds])];
+  const hookOptions = hookSummaryQuery(current?.appId, workspace, defaultAgentId, fallbackAgentId, weightedAgentIds, routingAgentIds);
   const hookQueryKey = hookOptions.queryKey;
   const hookStatus = useQuery({ ...hookOptions, enabled: Boolean(current && defaultAgentId && riskControlMode === 'enforced') });
   const agentOptions = useQuery({ ...agentModelsQuery(defaultAgentId, defaultModel || undefined, current?.appId), enabled: Boolean(defaultAgentId) });
@@ -102,7 +103,7 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     mutationFn: (forceLogin: boolean) => api.startLarkOpenPlatformSetup(appId.trim(), forceLogin),
     onSuccess: job => { setOpenPlatformJobId(job.id); qc.setQueryData(queryKeys.openPlatformJob(job.id), job); }
   });
-  const enforcedHookReady = Boolean(hookStatus.data?.supported && hookStatus.data.installed && hookStatus.data.writable && hookStatus.data.nativeReady !== false);
+  const enforcedHookReady = Boolean(hookStatus.data && isLarkHookReady(hookStatus.data));
   const legacyHighRiskNeedsMigration = Boolean(riskControlMode !== 'off' && current?.highRiskAllowedEmails.length && !highRiskAllowedUserNames.length);
   useEffect(() => {
     if (!agentOptions.data || agentOptions.isFetching || !defaultReasoningEffort) return;
@@ -184,7 +185,7 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
   const reminderErrors = [
     urgentThresholdSeconds.trim() && (urgentThresholdMs === undefined || urgentThresholdMs < minUrgentThresholdSeconds * 1000) ? `加急等待时间至少 ${minUrgentThresholdSeconds} 秒，留空表示用默认的 10 分钟。` : '',
     urgentMaxPerHourPerChat.trim() && (urgentQuota === undefined || !Number.isInteger(urgentQuota) || urgentQuota < 1) ? '每群每小时加急次数必须是不小于 1 的整数，留空表示用默认的 3 次。' : '',
-    notifyQuietHours.trim() && !validQuietHours(notifyQuietHours.trim()) ? '免打扰时段格式应为 22:00-08:00（24 小时制，起止不同），留空表示不启用。' : '',
+    notifyQuietHours.trim() && !parseLarkQuietHours(notifyQuietHours) ? '免打扰时段格式应为 22:00-08:00（24 小时制，起止不同），留空表示不启用。' : '',
     pinAfterSeconds.trim() && (pinAfterMs === undefined || pinAfterMs < minPinAfterSeconds * 1000) ? `置顶等待时间至少 ${minPinAfterSeconds} 秒，留空表示用默认的 10 分钟。` : ''
   ].filter(Boolean);
   const canSave = !creationBusy && !configurationBusy && !modelSettingsPending && !missingTarget && (current?.credentialUnavailable
@@ -261,91 +262,35 @@ export function useLarkBotWizard({ agents, target, field, onLeaveGuardChange, on
     creationBusy,
     configurationBusy,
     name,
-    appId,
     setField,
     setOpenPlatformJobId,
-    appSecret,
     showSecret,
     setShowSecret,
     startOpenPlatformSetup,
-    workspace,
     capabilities,
     pickWorkspace,
-    webBaseUrl,
-    webMobileReachable,
     webBaseUrlReachability,
-    workspaceAliasRows,
     invalidWorkspaceAliases,
-    verificationCommand,
-    structuredAskCards,
-    compactTrace,
-    resultCardImages,
-    showAgentName,
-    groupCardMention,
-    notifyMentionAction,
-    notifyMentionDone,
-    notifyQuietHours,
-    completionReactionOnly,
-    urgentEnabled,
-    urgentThresholdSeconds,
-    urgentMaxPerHourPerChat,
-    pinLongTasks,
-    pinAfterSeconds,
     reminderErrors,
     inspect,
-    restrictUsers,
-    allowedUserNames,
-    allowedBotNames,
-    peerBotsAllowed,
-    pushIntervalMs,
-    traceLimit,
-    defaultAgentId,
-    fallbackAgentId,
     permissionFollowsAgent,
-    defaultAgentWeights,
-    fallbackModel,
     claudeModelSettings,
     handleModelDirtyChange,
-    defaultModel,
-    permissionMode,
     remoteApprovalReady,
     selectedAgent,
-    fullTrustConfirmed,
     config,
-    listening,
-    silentProgress,
     agentOptions,
-    defaultReasoningEffort,
     draftRevision,
     dirty,
     modelSettingsPending,
     hydratedSelection,
     qc,
     setReloadVersion,
-    preInjectPrompt,
-    groupToolsEnabled,
-    groupToolsAllowSend,
-    busyTriage,
-    steerOwnMessages,
-    botLoopGuard,
     draftValues,
     setDraft,
     selectedAppId,
-    decisionAgentId,
-    decisionModel,
-    responseAgentId,
-    responseModel,
-    groupMemoryScope,
-    memoryEnabled,
-    memoryAutoExtract,
-    claudeAutoMemory,
-    memoryAgentId,
-    memoryModel,
-    riskControlMode,
     legacyHighRiskNeedsMigration,
-    highRiskAllowedUserNames,
     highRiskPatternValidation,
-    highRiskPattern,
     requestClose,
     dismissible,
     form,

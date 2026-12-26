@@ -248,11 +248,10 @@ function collectOutput(execution: AttemptResultRepositories['execution'], attemp
   let verifiedFound = false;
   const chunks: string[] = [];
   let bytes = 0;
-  let afterSequence = 0;
   let pendingHighSurrogate = '';
   const cursor = { sequence: 0 };
   for (;;) {
-    const page = execution.getAttemptEvents(attempt.attemptId, { afterSequence, beforeSequence: throughSequence + 1, direction: 'forward', limit: EVENT_PAGE_LIMIT });
+    const page = execution.getAttemptEvents(attempt.attemptId, { afterSequence: cursor.sequence, beforeSequence: throughSequence + 1, direction: 'forward', limit: EVENT_PAGE_LIMIT });
     for (const event of page) {
       owned(event, attempt, cursor);
       if (event.sequence > throughSequence) fail('TASK_RESULT_EVENT_ORDER', 'Event page crossed the settlement boundary');
@@ -279,7 +278,6 @@ function collectOutput(execution: AttemptResultRepositories['execution'], attemp
           }
         }
       }
-      afterSequence = event.sequence;
     }
     if (page.length < EVENT_PAGE_LIMIT) break;
   }

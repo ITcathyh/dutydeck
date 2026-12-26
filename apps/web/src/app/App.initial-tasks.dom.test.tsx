@@ -1,8 +1,10 @@
 import { StrictMode } from 'react';
-import { act, cleanup, render, screen, waitFor as waitForImpl } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { waitFor } from '../testing/wait-for';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from './App';
+import { mockAppDefaults } from './mock-app-defaults';
 import { api, type DockEvent, type Session, type Task } from '../api';
 import { useDockStore } from '../sessions/store';
 import { resetComposerDrafts } from '../composer/composer-draft';
@@ -24,9 +26,6 @@ const historical: DockEvent = { id: 'e10', sequence: 10, type: 'text', timestamp
 const taskEvent: DockEvent = { id: 'e11', sequence: 11, type: 'task', timestamp: '2026-10-22T00:00:01Z', data: { task: { id: task.id, status: 'reconcile_required', revision: 2 } } };
 const statusEvent: DockEvent = { id: 'e12', sequence: 12, type: 'status', timestamp: taskEvent.timestamp, data: { state: 'interrupted' } };
 const response = (data: unknown) => ({ ok: true, json: async () => data }) as Response;
-
-// RTL 的 10s 异步超时由 apps/web/vitest.setup.ts 全局 configure；这里把 waitFor 轮询压到 5ms，语义不变。
-const waitFor: typeof waitForImpl = (callback, options) => waitForImpl(callback, { interval: 5, ...options });
 
 vi.mock('../api/skills', async () => { const { api } = await import('../api'); return { fetchSkillCatalog: async (...args: Parameters<typeof api.skills>) => ({ skills: await api.skills(...args), diagnostics: [], partial: false }) }; });
 
@@ -62,20 +61,10 @@ it.each(['completed', 'reconcile_required'])('refreshes the full %s task after i
   vi.spyOn(api, 'runSummaries').mockImplementation(async () => [{ sessionId: 's1', taskId: 't1', prompt: task.prompt, status: currentTasks[0]!.status, queuedCount: 0, updatedAt: currentTasks[0]!.updatedAt }]);
   vi.spyOn(api, 'sessionHistory').mockResolvedValue({ turns: [], highWaterMark: 10, liveAfter: 0 });
   const events = vi.spyOn(api, 'events').mockImplementation((_id, query) => query?.after === 0 ? new Promise(resolve => { releaseHistory = resolve; }) : Promise.resolve([]));
-  vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
-  vi.spyOn(api, 'skills').mockResolvedValue([]);
+  mockAppDefaults(task.createdAt);
   vi.spyOn(api, 'pluginCommands').mockResolvedValue([]);
   vi.spyOn(api, 'instances').mockResolvedValue({ instances: [] });
   vi.spyOn(api, 'sessionUsage').mockResolvedValue({ own: { entries: 0 }, subSteps: { entries: 0 } } as never);
-  vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: false, bots: [], listeningDisabled: false });
-  vi.spyOn(api, 'systemCapabilities').mockResolvedValue({ platform: 'linux', directoryPicker: false, filePicker: false });
-  vi.spyOn(api, 'sessionCapabilities').mockResolvedValue({ observedAt: task.createdAt, protocol: 'acp', structuredApproval: 'available', terminal: 'available', turnRecovery: 'available', verification: 'available', localFileDelivery: 'available' });
-  vi.spyOn(api, 'verifications').mockResolvedValue([]);
-  vi.spyOn(api, 'turnDiffs').mockResolvedValue([]);
-  vi.spyOn(api, 'workItems').mockResolvedValue({ items: [], templates: [] });
-  vi.spyOn(api, 'workItemRequests').mockResolvedValue([]);
-  vi.spyOn(api, 'automation').mockResolvedValue({ schedules: [], subscriptions: [], occurrences: [] });
-  vi.spyOn(api, 'workspaceGroups').mockResolvedValue({ organization: { groups: [], directoryGroups: {}, sessionGroups: {} }, workspaces: [] });
   vi.spyOn(api, 'inbox').mockResolvedValue({ generatedAt: '2026-11-05T00:00:00Z', items: [] });
   const unknown = vi.spyOn(api, 'unknownTasks').mockResolvedValue([{ taskId: task.id, status: 'reconcile_required', actionable: true, kind: 'attempt', target: 'attempt_1', submission: 'intent_recorded', reasonCode: 'RESULT_UNKNOWN', prompt: task.prompt, factLines: ['结果未知，需要人工决定'] }]);
   const client = new QueryClient();

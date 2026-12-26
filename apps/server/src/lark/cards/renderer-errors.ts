@@ -46,12 +46,9 @@ export function patchRejectedCardDelta(previous: LarkCardElement[] = [], current
     && suffix < current.length - prefix
     && same(baseline[baseline.length - 1 - suffix]!, current[current.length - 1 - suffix]!)
   ) suffix++;
-  const previousChangedEnd = baseline.length - suffix;
-  const currentChangedCount = Math.max(1, current.length - prefix - suffix);
   return boundLarkCardElements([
-    ...baseline.slice(0, prefix),
-    ...baseline.slice(prefix, previousChangedEnd),
-    rejectedDeltaElement(currentChangedCount),
+    ...baseline.slice(0, baseline.length - suffix),
+    rejectedDeltaElement(current.length - prefix - suffix),
     ...(suffix ? current.slice(current.length - suffix) : [])
   ]);
 }

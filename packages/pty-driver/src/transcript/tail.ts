@@ -213,6 +213,15 @@ export class JsonlTailer implements TranscriptEventSource {
     } catch { return undefined; }
   }
 
+  private resetPosition(): void {
+    this.currentPath = undefined;
+    this.offset = 0;
+    this.pending = []; this.pendingBytes = 0; this.pendingPosition = undefined;
+    this.pendingStartOffset = 0;
+    this.completedOffset = 0;
+    this.pendingBirth = false;
+  }
+
   restore(cursor: TranscriptCursor): void {
     if (this.timer) throw new Error('Transcript cursor can only be restored before start()');
     if (!cursor || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0
@@ -233,12 +242,7 @@ export class JsonlTailer implements TranscriptEventSource {
         throw new TranscriptRestoreError(`Transcript restore rejected: ${path} is ${size} bytes, before cursor offset ${cursor.offset}`);
       }
     }
-    this.currentPath = undefined;
-    this.offset = 0;
-    this.pending = []; this.pendingBytes = 0; this.pendingPosition = undefined;
-    this.pendingStartOffset = 0;
-    this.completedOffset = 0;
-    this.pendingBirth = false;
+    this.resetPosition();
     this.restoreCursor = { ...cursor };
   }
 
@@ -254,12 +258,7 @@ export class JsonlTailer implements TranscriptEventSource {
       clearInterval(this.timer);
       this.timer = null;
     }
-    this.currentPath = undefined;
-    this.offset = 0;
-    this.pending = []; this.pendingBytes = 0; this.pendingPosition = undefined;
-    this.pendingStartOffset = 0;
-    this.completedOffset = 0;
-    this.pendingBirth = false;
+    this.resetPosition();
     this.restoreCursor = undefined;
   }
 

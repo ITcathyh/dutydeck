@@ -7,17 +7,18 @@ import type { AgentConfig, AgentDriver, NormalizedDriverEvent } from '@dutydeck/
 import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime } from './index.js';
 
+const mock = (persistent: boolean): AgentDriver => {
+  let stopped = false, detached = false;
+  return { start: async () => {}, send: async () => {}, resume: async () => {}, interrupt: async () => {},
+    stop: async () => { stopped = true; }, isStopped: async () => stopped && !detached,
+    prepareForDaemonShutdown: () => { detached = persistent; }, isDetachedForShutdown: () => detached,
+    persistentTerminalIdentity: async () => persistent ? { original: 'immutable-physical-fixture' } : undefined };
+};
+
 it('defers a persisted idle Herdr constructor failure without blocking instance initialization or unrelated sessions', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'dd-idle-receipt-')), path = join(cwd, 'state.db');
   const terminal: AgentConfig = { id: 'terminal', name: 'terminal', command: '/bin/sh', args: [], cwd, env: {}, protocol: 'pty-cli', permissionMode: 'ask', timeout: 30, capabilities: { pause: false, resume: true }, builtin: false };
   const other: AgentConfig = { ...terminal, id: 'other', protocol: 'jsonl' };
-  const mock = (persistent: boolean): AgentDriver => {
-    let stopped = false, detached = false;
-    return { start: async () => {}, send: async () => {}, resume: async () => {}, interrupt: async () => {},
-      stop: async () => { stopped = true; }, isStopped: async () => stopped && !detached,
-      prepareForDaemonShutdown: () => { detached = persistent; }, isDetachedForShutdown: () => detached,
-      persistentTerminalIdentity: async () => persistent ? { original: 'immutable-physical-fixture' } : undefined };
-  };
   let repos = createRepositories(path, { newDatabaseAuthority: 'ledger_v1' });
   let runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), driverIdleTimeoutMs: 0, terminalBackend: async () => 'herdr', driverFactory: agent => mock(agent.id === terminal.id) });
   try {
@@ -45,13 +46,6 @@ it.each(['configure', 'release'] as const)('keeps initialization and other sessi
   const cwd = mkdtempSync(join(tmpdir(), 'dd-idle-isolation-')), path = join(cwd, 'state.db');
   const terminal: AgentConfig = { id: 'terminal', name: 'terminal', command: '/bin/sh', args: [], cwd, env: {}, protocol: 'pty-cli', permissionMode: 'ask', timeout: 30, capabilities: { pause: false, resume: true }, builtin: false };
   const other: AgentConfig = { ...terminal, id: 'other', protocol: 'jsonl' };
-  const mock = (persistent: boolean): AgentDriver => {
-    let stopped = false, detached = false;
-    return { start: async () => {}, send: async () => {}, resume: async () => {}, interrupt: async () => {},
-      stop: async () => { stopped = true; }, isStopped: async () => stopped && !detached,
-      prepareForDaemonShutdown: () => { detached = persistent; }, isDetachedForShutdown: () => detached,
-      persistentTerminalIdentity: async () => persistent ? { original: 'immutable-physical-fixture' } : undefined };
-  };
   let repos = createRepositories(path, { newDatabaseAuthority: 'ledger_v1' });
   let runtime = new DutydeckRuntime(repos, { providers: defaultDriverProviders(), driverIdleTimeoutMs: 0, terminalBackend: async () => 'herdr', driverFactory: agent => mock(agent.id === terminal.id) });
   let lateEmit: ((event: NormalizedDriverEvent) => void) | undefined;

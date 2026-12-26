@@ -5,6 +5,7 @@ const alertWord = /报警|告警|alarm|alert/i;
 const severityWord = /^(?:critical|warning|warn|error|fatal|info)$/i;
 const statusWord = /^(?:已确认|已处理|已关单|已恢复|已解决|已认领|已升级|恢复|resolved|recovered|acked)$/i;
 const dateOrTime = /\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[ T]?\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?/gu;
+const containsDateOrTime = new RegExp(dateOrTime.source, 'u');
 const serviceLine = /^(?:服务|\[psm\]|psm)\s*[:：]\s*(.*)$/is;
 const ruleLine = /^(?:(?:规则|rule)(?:\s*id|_id)?|\[rule\])\s*[:：]\s*(.*)$/isu;
 
@@ -12,7 +13,7 @@ const normalizeTitle = title => title
   // 方括号里是日期、时间、处理状态或级别时整段去掉；「[E2｜CN]」这种级别｜地域只留第一段。
   .replace(/([[【])([^\]】]*)([\]】])/gu, (_whole, open, inner, close) => {
     const head = inner.split(/[｜|]/u)[0].trim();
-    if (!head || severityWord.test(head) || statusWord.test(head) || new RegExp(dateOrTime.source, 'u').test(head)) return '';
+    if (!head || severityWord.test(head) || statusWord.test(head) || containsDateOrTime.test(head)) return '';
     return `${open}${head}${close}`;
   })
   .replace(dateOrTime, '')

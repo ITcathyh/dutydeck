@@ -100,9 +100,8 @@ const groupLabels = ['待处理', '进行中', '最近结果'] as const;
 
 type DashboardGroup = 0 | 1 | 2;
 
-type IndexedEntry = {
+type GroupedEntry = {
   entry: LarkTaskDashboardEntry;
-  index: number;
   group: DashboardGroup;
 };
 
@@ -222,7 +221,7 @@ const rowOverflow = (rowIndex: number, url: string | undefined) => url ? {
   options: [{ text: { tag: 'plain_text', content: '返回原会话' }, value: 'open_chat', multi_url: { url } }]
 } : undefined;
 
-const taskRow = (item: IndexedEntry, rowIndex: number, now: number, sharedWorkspace?: string, sharedAgent?: string) => {
+const taskRow = (item: GroupedEntry, rowIndex: number, now: number, sharedWorkspace?: string, sharedAgent?: string) => {
   const entry = item.entry;
   const title = compactText(entry.title, MAX_TITLE_CHARS, '未命名任务');
   const workspace = workspaceName(entry.workspace);
@@ -429,6 +428,9 @@ export function buildPendingLarkTaskDashboard(
   return { elements: render(pages[currentPage - 1]!, currentPage, totalPages), page: currentPage, totalPages };
 }
 
+const entryGroup = (entry: LarkTaskDashboardEntry): DashboardGroup =>
+  taskReportAttentionText(entry.taskReport) || entry.pendingApproval || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status);
+
 export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkTaskDashboardEntry[] {
   const groups = new Map<string, LarkTaskDashboardEntry[]>();
   for (const entry of entries) {
@@ -436,7 +438,7 @@ export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkT
     const group = groups.get(key);
     if (group) group.push(entry); else groups.set(key, [entry]);
   }
-  const priority = (entry: LarkTaskDashboardEntry) => entry.matter?.superseded && isSupersededMatterSession({ id: entry.matter.sessionId, state: entry.status }, [entry.matter.sessionId], entry.status, entry.taskReport) && !entry.blocked && !entry.pendingApproval ? 9 : taskReportAttentionText(entry.taskReport) || entry.pendingApproval || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status);
+  const priority = (entry: LarkTaskDashboardEntry) => entry.matter?.superseded && isSupersededMatterSession({ id: entry.matter.sessionId, state: entry.status }, [entry.matter.sessionId], entry.status, entry.taskReport) && !entry.blocked && !entry.pendingApproval ? 9 : entryGroup(entry);
   return [...groups.values()].flatMap(group => {
     const count = new Set(group.map(entry => entry.matter?.sessionId)).size;
     if (!group[0]?.matter || count <= 1) return group;
@@ -450,20 +452,21 @@ export function groupLarkTasksByMatter(entries: LarkTaskDashboardEntry[]): LarkT
   });
 }
 
-const orderEntries = (input: LarkTaskDashboardEntry[]) => {
+function dashboardPage(input: LarkTaskDashboardEntry[], page: number) {
   const entries = groupLarkTasksByMatter(input);
-  const indexed = entries.map((entry, index): IndexedEntry => ({ entry, index, group: taskReportAttentionText(entry.taskReport) || entry.pendingApproval || entry.blocked || entry.feedback === 'pending' || entry.feedback === 'needs_changes' ? 0 : groupForStatus(entry.status) }));
-  return ([0, 1, 2] as DashboardGroup[]).flatMap(group => indexed
+  const grouped = entries.map((entry): GroupedEntry => ({ entry, group: entryGroup(entry) }));
+  const ordered = ([0, 1, 2] as DashboardGroup[]).flatMap(group => grouped
     .filter(item => item.group === group)
     .sort((left, right) => timestamp(right.entry.updatedAt) - timestamp(left.entry.updatedAt)));
-};
+  const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
+  const currentPage = Math.min(totalPages, validPage(page));
+  return { ordered, totalPages, currentPage, pageEntries: ordered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE) };
+}
 
 /** 与卡片同一套排序和分页，给 dutydeck agent tasks 返回数据用。 */
 export function pageLarkTaskDashboard(entries: LarkTaskDashboardEntry[], page = 1) {
-  const ordered = orderEntries(entries);
-  const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
-  const currentPage = Math.min(totalPages, validPage(page));
-  return { page: currentPage, totalPages, entries: ordered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map(item => item.entry) };
+  const { totalPages, currentPage, pageEntries } = dashboardPage(entries, page);
+  return { page: currentPage, totalPages, entries: pageEntries.map(item => item.entry) };
 }
 
 export function buildLarkTaskDashboard(
@@ -474,9 +477,7 @@ export function buildLarkTaskDashboard(
   decisions: LarkTaskDashboardDecision[] = [],
   privateChat = false
 ): LarkTaskDashboardResult {
-  const ordered = orderEntries(entries);
-  const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
-  const currentPage = Math.min(totalPages, validPage(page));
+  const { ordered, totalPages, currentPage, pageEntries } = dashboardPage(entries, page);
 
   const tabs = privateChat ? [viewTabs('all')] : [];
   if (!ordered.length && !decisions.length) {
@@ -492,7 +493,6 @@ export function buildLarkTaskDashboard(
     return { elements: [...tabs, ...decisionBlock, markdownElement('task_dashboard_empty', '暂无可查看的任务，可发送目标开始工作。'), navigation(1, 1)], page: 1, totalPages: 1 };
   }
 
-  const pageEntries = ordered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   // 全部任务同在一个工作区时，工作区名从每一行提到表头。
   const workspaces = new Set(ordered.map(item => workspaceName(item.entry.workspace)));
   const sharedWorkspace = workspaces.size === 1 ? [...workspaces][0] : undefined;

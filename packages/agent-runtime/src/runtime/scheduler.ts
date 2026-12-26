@@ -149,6 +149,14 @@ export class Scheduler {
     }
     return closed;
   }
+  private scheduleRetry(id: string, taskId: string, delayMs: number) {
+    const timer = setTimeout(() => {
+      this.capacityTimers.delete(id);
+      this.mutations.run(undefined, () => this.scheduleQueue(id));
+    }, delayMs);
+    timer.unref();
+    this.capacityTimers.set(id, { taskId, timer });
+  }
   async drainQueue(id: string) {
     let admissionRechecked = false;
     while (this.mutations.valid() && !this.deps.shuttingDown() && !this.queueHeld && !this.deps.supervisor.retiringDrivers.has(id) && !this.mutations.attempts.has(id) && !this.deps.verifyingSessions.has(id) && !this.deps.steeringActive(id)) {
@@ -168,11 +176,8 @@ export class Scheduler {
       if (next && this.deps.repos.execution.getAcceptedTask(next.id)?.input?.version !== 2) { this.queueBlocked.add(id); return; }
       const retry = next && this.deps.repos.execution.getTaskExecution(next.id)?.currentAttempt?.automaticRetry;
       if (next && retry && Date.parse(retry.dueAt) > Date.now()) {
-        const timer = setTimeout(() => {
-          this.capacityTimers.delete(id);
-          this.mutations.run(undefined, () => this.scheduleQueue(id));
-        }, Math.min(2_147_483_647, Date.parse(retry.dueAt) - Date.now()));
-        timer.unref(); this.capacityTimers.set(id, { taskId: next.id, timer }); return;
+        this.scheduleRetry(id, next.id, Math.min(2_147_483_647, Date.parse(retry.dueAt) - Date.now()));
+        return;
       }
       let expired = false;
       try { expired = !!next && await this.expireStaleQueued(session, next); }
@@ -198,12 +203,7 @@ export class Scheduler {
         });
       } catch (error) {
         if (error instanceof RuntimeError && error.code === 'RISK_APPROVAL_WAITING' && next) {
-          const timer = setTimeout(() => {
-            this.capacityTimers.delete(id);
-            this.mutations.run(undefined, () => this.scheduleQueue(id));
-          }, 1000);
-          timer.unref();
-          this.capacityTimers.set(id, { taskId: next.id, timer });
+          this.scheduleRetry(id, next.id, 1000);
           return;
         }
         if (error instanceof RuntimeError && error.code === 'WORK_ITEM_CAPACITY_BLOCKED') {

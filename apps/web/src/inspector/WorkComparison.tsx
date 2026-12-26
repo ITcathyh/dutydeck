@@ -1,18 +1,11 @@
-import type { WorkComparisonResult, WorkItem } from '@dutydeck/shared';
+import { comparisonOutcomeLabels, formatComparisonDuration, formatComparisonUsage, isSelectableComparisonResult, type WorkComparisonResult, type WorkItem } from '@dutydeck/shared';
 import type { Agent } from '../api';
 import { turnDiffPath } from '../lib/app-route';
 import { Badge, Button } from '../ui/primitives';
 
-const outcomeLabels = { completed: '已完成', failed: '执行失败', unknown: '结果未知', not_started: '没有开始' } as const;
 const verificationLabels: Record<WorkComparisonResult['verification'], string> = {
   running: '正在验证', passed: '验证通过', failed: '验证未通过', timed_out: '验证超时', unverified: '验证无法确认', unknown: '验证结果未知', not_configured: '没有验证命令', not_run: '没有验证'
 };
-const duration = (milliseconds: number | undefined) => milliseconds === undefined ? '未知'
-  : milliseconds < 60_000 ? `${Math.max(1, Math.round(milliseconds / 1000))} 秒`
-  : `${Math.floor(milliseconds / 60_000)} 分 ${Math.round(milliseconds % 60_000 / 1000)} 秒`;
-const usageText = (usage: WorkComparisonResult['usage']) => usage
-  ? `输入 ${usage.inputTokens.toLocaleString('en-US')} / 输出 ${usage.outputTokens.toLocaleString('en-US')} tokens${usage.costUsd === undefined ? '，费用未知' : `，约 $${usage.costUsd.toFixed(2)}`}`
-  : '未知';
 
 type Props = {
   item: WorkItem; agents: Agent[]; disabled: boolean;
@@ -37,18 +30,18 @@ export function WorkComparisonSection({ item, agents, disabled, onConfirm, onCan
       {item.plan.steps.map((step, index) => {
         const result = compare.results[step.id];
         if (!result) return null;
-        const selectable = result.outcome === 'completed' && Boolean(result.commit) && Boolean(result.summary?.files);
+        const selectable = isSelectableComparisonResult(result);
         return <li key={step.id} aria-label={`尝试 ${index + 1}`} className="space-y-1 rounded-lg border border-default p-3 text-caption">
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-body font-semibold">尝试 {index + 1} · {agentName(step.agentId)}</h4>
             {compare.recommendation?.stepId === step.id && <Badge tone="success">推荐</Badge>}
             {compare.choice?.stepId === step.id && <Badge tone="info">已选定</Badge>}
           </div>
-          <p>执行：{outcomeLabels[result.outcome]} · {verificationLabels[result.verification]}</p>
+          <p>执行：{comparisonOutcomeLabels[result.outcome]} · {verificationLabels[result.verification]}</p>
           <p className="break-all">{result.summary ? `改动：${result.summary.files} 个文件 +${result.summary.additions} −${result.summary.deletions}` : '改动：没有记录'}
             {!!result.files?.length && `（${result.files.slice(0, 8).join('、')}${result.files.length > 8 ? ' 等' : ''}）`}
             {result.diff && <> · <a className="text-link hover:underline" target="_blank" rel="noreferrer" href={turnDiffPath(result.diff.sessionId, result.diff.taskId)}>查看改动</a></>}</p>
-          <p>耗时：{duration(result.durationMs)} · 用量：{usageText(result.usage)}</p>
+          <p>耗时：{formatComparisonDuration(result.durationMs)} · 用量：{formatComparisonUsage(result.usage)}</p>
           {result.tradeoffs && <p className="whitespace-pre-wrap">取舍说明：{result.tradeoffs}</p>}
           {result.note && <p className="whitespace-pre-wrap text-secondary">说明：{result.note}</p>}
           {item.status === 'waiting' && !compare.choice && selectable && <div className="flex flex-wrap gap-2 pt-1">

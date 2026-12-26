@@ -3,12 +3,12 @@ import { join } from 'node:path';
 import { inheritedRiskPolicy } from '../policy/high-risk.js';
 import { promptDigest } from '../prompt/context.js';
 import { sha256Hex as hash } from '../platform/hash.js';
-import { analyzeWorkPlanRevision, canonicalExecutionJson, chooseComparisonSchema, createComparisonSchema, type ChooseComparisonInput, type CreateComparisonInput, type WorkComparison, type WorkComparisonResult, errorMessage as errorText, now as time, canonicalPlanJson, createWorkItemSchema, reviseWorkPlanSchema, workRevisionConfirmationReasons, type ReviseWorkPlanInput, type WorkRevisionImpact, type WorkRevisionPreview, executionActorSchema, installationOwnerTaskActor, parseLarkSourceId, RuntimeError, serialByKey, timeLoop, type LoopTimingLog, taskAdmissionV1Schema, taskRequestV1Schema, workPlanSchema, workReviewVerdictSchema, type CreateWorkItemInput, type ExecutionActor, type PermissionMode, type RepositoryBundle, type Session, type TaskAdmissionV1, type TaskRecord, type TaskRequestV1, type ToolRiskPolicy, type PendingWorkRevision, type WorkItem, type WorkPlan, type WorkStep, type WorkTemplate } from '@dutydeck/shared';
+import { analyzeWorkPlanRevision, canonicalExecutionJson, chooseComparisonSchema, isSelectableComparisonResult, createComparisonSchema, type ChooseComparisonInput, type CreateComparisonInput, type WorkComparison, type WorkComparisonResult, errorMessage as errorText, now as time, canonicalPlanJson, createWorkItemSchema, reviseWorkPlanSchema, workRevisionConfirmationReasons, type ReviseWorkPlanInput, type WorkRevisionImpact, type WorkRevisionPreview, executionActorSchema, installationOwnerTaskActor, parseLarkSourceId, RuntimeError, serialByKey, timeLoop, type LoopTimingLog, taskAdmissionV1Schema, taskRequestV1Schema, workPlanSchema, workReviewVerdictSchema, type CreateWorkItemInput, type ExecutionActor, type PermissionMode, type RepositoryBundle, type Session, type TaskAdmissionV1, type TaskRecord, type TaskRequestV1, type ToolRiskPolicy, type PendingWorkRevision, type WorkItem, type WorkPlan, type WorkStep, type WorkTemplate } from '@dutydeck/shared';
 import { executionTaskId } from '@dutydeck/storage/helpers';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { observeAdmittedTask, readWorkAttemptResult } from '../tasks/results.js';
 import { writeTurnDiffRecord } from '../tasks/turn-diff.js';
-import { applyCompareChange, type CompareSourceState, captureAttempt, compareBranch, compareRef, comparisonPlan, createCompareBranch, dropCompareRefs, extractTradeoffs, readCompareBaseline, readSourceState, recommendComparison, selectableResult } from './comparison.js';
+import { applyCompareChange, type CompareSourceState, captureAttempt, compareBranch, compareRef, comparisonPlan, createCompareBranch, dropCompareRefs, extractTradeoffs, readCompareBaseline, readSourceState, recommendComparison } from './comparison.js';
 
 const PREFIX = 'work_item:';
 const TEMPLATES = 'work_template:';
@@ -856,8 +856,9 @@ export class WorkItemService {
       if (step.status === 'running') await this.observeAttempt(state, step);
       this.reclaim(record, step);
     }
-    if (!compare && record.item.steps.some(step => step.status === 'blocked' || step.status === 'cancelled')) {
-      record.item.status = 'blocked'; record.item.error = record.item.error ?? record.item.steps.find(step => step.status === 'blocked' || step.status === 'cancelled')?.attempts.at(-1)?.error ?? 'An execution requires reconciliation';
+    const blocked = !compare && record.item.steps.find(step => step.status === 'blocked' || step.status === 'cancelled');
+    if (blocked) {
+      record.item.status = 'blocked'; record.item.error = record.item.error ?? blocked.attempts.at(-1)?.error ?? 'An execution requires reconciliation';
       await this.haltBlocked(state); await this.write(state); return record;
     }
     if (!compare && record.item.steps.some(step => step.status === 'failed')) { if (record.item.status !== 'failed') { record.item.status = 'failed'; await this.write(state); } return record; }
@@ -1274,7 +1275,7 @@ export class WorkItemService {
     await this.mutateComparison(id, (compare, item) => {
       const entries = item.steps.map(step => [step.id, compare.results[step.id]!] as [string, WorkComparisonResult]);
       compare.recommendation = recommendComparison(entries, Boolean(compare.verificationCommand));
-      if (entries.some(([, result]) => selectableResult(result))) { item.status = 'waiting'; delete item.error; }
+      if (entries.some(([, result]) => isSelectableComparisonResult(result))) { item.status = 'waiting'; delete item.error; }
       else { item.status = 'failed'; item.error = compare.recommendation.reason; }
     });
   }
@@ -1309,7 +1310,7 @@ export class WorkItemService {
       await writeTurnDiffRecord(this.repos.config, { version: 1, sessionId: session.id, taskId: attempt.taskId, gitDir: captured.gitDir, before: captured.baselineTree, after: captured.tree, summary: captured.summary, startedAt: attempt.createdAt, finishedAt: attempt.updatedAt });
       result.diff = { sessionId: session.id, taskId: attempt.taskId };
     } catch (error) { result.note = `没能记录改动：${errorText(error)}`; }
-    if (compare.verificationCommand && selectableResult(result)) result.verification = 'running';
+    if (compare.verificationCommand && isSelectableComparisonResult(result)) result.verification = 'running';
     return result;
   }
   private async verifyAttempt(record: StoredWork, step: WorkStep): Promise<Pick<WorkComparisonResult, 'verification' | 'note'>> {
@@ -1343,7 +1344,7 @@ export class WorkItemService {
       if (compare.choice) throw new RuntimeError('WORK_ITEM_ALREADY_CHOSEN', compare.choice.applied ? '已经选定过了' : '上一次应用被中断，结果未知。请先检查源目录里的改动，需要时用那份尝试的工作目录手动合并', 409);
       if (item.status !== 'waiting') throw new RuntimeError('WORK_ITEM_NOT_CHOOSABLE', '对比结果还没出齐，或目标已经结束', 409);
       const result = compare.results[stepId];
-      if (!selectableResult(result)) throw new RuntimeError('WORK_ITEM_NOT_CHOOSABLE', '这份尝试不能选：它没有正常完成，或没有任何改动', 409);
+      if (!isSelectableComparisonResult(result)) throw new RuntimeError('WORK_ITEM_NOT_CHOOSABLE', '这份尝试不能选：它没有正常完成，或没有任何改动', 409);
       const branch = mode === 'branch' ? compareBranch(item.id, stepId) : undefined;
       if (branch) await createCompareBranch(state.value.cwd, branch, result!.commit!);
       else {

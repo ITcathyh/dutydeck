@@ -1,6 +1,6 @@
 // `/work compare` 的参数解析和多份对比在工作项卡片上的那几段内容。
 import { larkFailureText } from '../cards/group-failure.js';
-import { RuntimeError, type WorkComparisonResult, type WorkItem } from '@dutydeck/shared';
+import { comparisonOutcomeLabels, formatComparisonDuration, formatComparisonUsage, isSelectableComparisonResult, RuntimeError, type WorkComparisonResult, type WorkItem } from '@dutydeck/shared';
 import { neutralizeCardTags, textFence } from '../../bots/card/card-elements.js';
 import { oneLine } from '../../platform/text.js';
 import { larkTurnDiffUrl } from '../cards/detail-link.js';
@@ -53,14 +53,6 @@ export function parseLarkCompareCommand(input: string, allowedAgents: string[], 
 const verificationLabels: Record<WorkComparisonResult['verification'], string> = {
   running: '正在验证', passed: '通过', failed: '未通过', timed_out: '超时', unverified: '无法确认', unknown: '结果未知', not_configured: '没有验证命令', not_run: '没有运行'
 };
-const outcomeLabels = { completed: '已完成', failed: '执行失败', unknown: '结果未知', not_started: '没有开始' } as const;
-
-export const formatComparisonDuration = (milliseconds: number | undefined) => milliseconds === undefined ? '未知'
-  : milliseconds < 60_000 ? `${Math.max(1, Math.round(milliseconds / 1000))} 秒`
-  : `${Math.floor(milliseconds / 60_000)} 分 ${Math.round(milliseconds % 60_000 / 1000)} 秒`;
-export const formatComparisonUsage = (usage: WorkComparisonResult['usage']) => usage
-  ? `输入 ${usage.inputTokens.toLocaleString('en-US')} / 输出 ${usage.outputTokens.toLocaleString('en-US')} tokens${usage.costUsd === undefined ? '，费用未知' : `，约 $${usage.costUsd.toFixed(2)}`}`
-  : '未知';
 
 type Action = (operation: string, label: string, extra?: Record<string, unknown>) => Record<string, unknown>;
 
@@ -95,7 +87,7 @@ export function comparisonResultElements(item: WorkItem, agentLabel: (agentId?: 
     const link = result.diff && webBaseUrl ? ` · [查看改动](${larkTurnDiffUrl(webBaseUrl, result.diff.sessionId, result.diff.taskId)})` : '';
     elements.push({ tag: 'markdown', content: [
       `**尝试 ${index + 1} · ${neutralizeCardTags(agentLabel(definition.agentId))}${recommendation?.stepId === definition.id ? '（推荐）' : ''}**`,
-      `执行：${outcomeLabels[result.outcome]} · 验证：${verificationLabels[result.verification]}`,
+      `执行：${comparisonOutcomeLabels[result.outcome]} · 验证：${verificationLabels[result.verification]}`,
       result.summary ? `改动：${result.summary.files} 个文件 +${result.summary.additions} −${result.summary.deletions}${files ? `：${files}${(result.files?.length ?? 0) > 8 ? ' 等' : ''}` : ''}${link}` : '改动：没有记录',
       `耗时：${formatComparisonDuration(result.durationMs)} · 用量：${formatComparisonUsage(result.usage)}`,
       ...result.tradeoffs ? [`取舍说明：${neutralizeCardTags(result.tradeoffs)}`] : [],
@@ -108,7 +100,7 @@ export function comparisonResultElements(item: WorkItem, agentLabel: (agentId?: 
   if (item.status === 'waiting' && !compare.choice) {
     item.plan.steps.forEach((definition, index) => {
       const result = compare.results[definition.id];
-      if (result?.outcome !== 'completed' || !result.commit || !result.summary?.files) return;
+      if (!isSelectableComparisonResult(result)) return;
       elements.push(
         action('choose', `尝试 ${index + 1}：保留为分支`, { step_id: definition.id, mode: 'branch' }),
         action('choose', `尝试 ${index + 1}：应用到源目录`, { step_id: definition.id, mode: 'apply' }));

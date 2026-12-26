@@ -1,4 +1,4 @@
-import { agentConfigSchema, errorMessage as describeError, mapLimit, type AgentConfig } from '@dutydeck/shared';
+import { agentConfigSchema, errorMessage as describeError, mapLimit, shellQuote, type AgentConfig } from '@dutydeck/shared';
 import { childEnvironment } from '@dutydeck/shared/child-environment';
 import { listAcpxBuiltinAgents } from '@dutydeck/acp-client';
 import { commandExists } from '@dutydeck/shared/execution';
@@ -278,7 +278,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, ptyContribution
 }
 
 /** 仅含安全字符时原样输出，否则按 sh 单引号转义；区别于 @dutydeck/shared 的 shellQuote（总是加引号）。 */
-export const shellQuoteIfNeeded = (value: string) => /^[\w./@+:=-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+export const shellQuoteIfNeeded = (value: string) => /^[\w./@+:=-]+$/.test(value) ? value : shellQuote(value);
 
 /** 面向用户的说明：哪个 Agent、哪个命令找不到，以及可复制的修法（改用绝对路径）。 */
 export function describeDroppedAgent(agent: DroppedAgent): { detail: string; remedy: string; command: string } {

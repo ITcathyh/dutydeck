@@ -116,15 +116,17 @@ export function workbenchTaskSection(session: Session, summary?: RunSummary): Wo
 }
 
 export function orderSessionsForWorkbench(sessions: Session[], view: WorkbenchView, summaries: Record<string, RunSummary> = {}): Session[] {
-  return sessions
-    .filter(session => sessionMatchesView(session, view, summaries[session.id]))
-    .sort((left, right) => {
-      if (view === 'all') {
-        const priority = taskSectionRank[workbenchTaskSection(left, summaries[left.id])] - taskSectionRank[workbenchTaskSection(right, summaries[right.id])];
-        if (priority) return priority;
-      }
-      return (right.updatedAt || right.createdAt).localeCompare(left.updatedAt || left.createdAt);
-    });
+  return sortMatchingSessions(sessions.filter(session => sessionMatchesView(session, view, summaries[session.id])), view, summaries);
+}
+
+function sortMatchingSessions(sessions: Session[], view: WorkbenchView, summaries: Record<string, RunSummary>): Session[] {
+  return sessions.sort((left, right) => {
+    if (view === 'all') {
+      const priority = taskSectionRank[workbenchTaskSection(left, summaries[left.id])] - taskSectionRank[workbenchTaskSection(right, summaries[right.id])];
+      if (priority) return priority;
+    }
+    return (right.updatedAt || right.createdAt).localeCompare(left.updatedAt || left.createdAt);
+  });
 }
 
 export function formatRelativeTime(value: string, now = Date.now()): string {
@@ -162,11 +164,11 @@ export function groupSessionsByWorkspace(
       continue;
     }
 
-    const sorted = orderSessionsForWorkbench(groupSessions, view, summaries);
     let latest: Session | undefined;
     for (const session of groupSessions) {
       if (!latest || (session.updatedAt || session.createdAt).localeCompare(latest.updatedAt || latest.createdAt) > 0) latest = session;
     }
+    const sorted = sortMatchingSessions(groupSessions, view, summaries);
     groups.push({
       id: groupSummary.id,
       cwd: groupSummary.directories.join('\n'),

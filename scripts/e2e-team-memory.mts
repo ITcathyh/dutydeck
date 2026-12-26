@@ -2,7 +2,7 @@
 // 边界：群消息与整理结果直接写进存储，不调用模型和飞书；Chromium、Fastify HTTP、SQLite、Runtime 与 Web 构建产物都是真实的。
 import { defaultDriverProviders } from '../apps/server/src/driver-providers.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRepositories } from '@dutydeck/storage';
@@ -13,15 +13,11 @@ import { readLarkConfig, saveLarkConfig } from '../apps/server/src/bots/config.j
 import { chatFactsKey } from '../apps/server/src/bots/group-facts.js';
 import { TeamMemoryOrganizer } from '../apps/server/src/team-memory/organizer.js';
 import { TeamMemory, type TeamMemoryChannel } from '../apps/server/src/team-memory/service.js';
-import { ArtifactLogger, captureBrowserArtifacts, createCleanup, getGitMetadata, resolveArtifactDir, runLarkScenario } from './lark-e2e-shared.mts';
+import { captureBrowserArtifacts, createCleanup, createLarkScenarioReport, runLarkScenario } from './lark-e2e-shared.mts';
 
 const scenario = 'e2e-team-memory';
-const startTime = Date.now();
-const results: string[] = [];
-const passed = (message: string) => { results.push(message); console.log(`PASS ${message}`); };
-const artifactDir = await resolveArtifactDir(scenario);
-const logger = new ArtifactLogger(artifactDir);
-const gitMeta = await getGitMetadata();
+const { artifactDir, logger, passed, writeResultFile } = await createLarkScenarioReport(scenario,
+  'seeded team memory items, no model or Feishu calls; real Chromium/Fastify/SQLite/Runtime/Web build');
 
 let directory: string | undefined;
 let repos: ReturnType<typeof createRepositories> | undefined;
@@ -39,15 +35,6 @@ const doCleanup = createCleanup(async (isFailure, step) => {
   await step('repos.close', () => repos?.close());
   await step('rm', () => directory && rm(directory, { recursive: true, force: true }));
 }, logger);
-
-async function writeResultFile(passedFlag: boolean, err?: Error) {
-  await writeFile(resolve(artifactDir, 'result.json'), JSON.stringify({
-    scenario, boundary: 'synthetic_lark', testedAt: new Date().toISOString(), node: process.version,
-    gitCommit: gitMeta.commit, gitDirty: gitMeta.dirty, passed: passedFlag, durationMs: Date.now() - startTime, results,
-    externalBoundaries: 'seeded team memory items, no model or Feishu calls; real Chromium/Fastify/SQLite/Runtime/Web build',
-    artifactDir, ...(err ? { error: err.stack || err.message } : {})
-  }, null, 2) + '\n', 'utf8').catch(() => {});
-}
 
 async function runTest() {
   directory = await mkdtemp(join(tmpdir(), 'dutydeck-team-memory-e2e-'));

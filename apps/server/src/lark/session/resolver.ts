@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
-import { escapeRegExp, supportsRemoteApproval, type ChannelMappingRepository, type Session } from '@dutydeck/shared';
+import { escapeRegExp, isLarkHookReady, supportsRemoteApproval, type ChannelMappingRepository, type Session } from '@dutydeck/shared';
 import { LEGACY_RETIREMENT_NOTICE } from '@dutydeck/storage/helpers';
 import { larkHookStatus, upgradeInstalledLarkHook } from '../security/hooks.js';
 import type { LarkLaunchOptions } from './new-session.js';
@@ -583,7 +583,7 @@ export async function resolveLarkSession(
       // 升级前装的旧版 Hook 在这里换成当前版本；升级失败不挡路，由下面的就绪检查给出原因。
       await upgradeInstalledLarkHook(agentId, launchOptions?.cwd ?? config.workspace, configuredAgent).catch(error => log.warn({ error, agentId }, '升级工作区已安装的拦截 Hook 失败'));
       const hook = await larkHookStatus(agentId, launchOptions?.cwd ?? config.workspace, configuredAgent);
-      if (!hook.supported || !hook.installed || !hook.writable || hook.nativeReady === false) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', hook.reason ?? `Agent ${agentId} 尚未配置可写 Hook。`, 409);
+      if (!isLarkHookReady(hook)) throw new LarkServiceError('RISK_CONTROL_HOOK_NOT_READY', hook.reason ?? `Agent ${agentId} 尚未配置可写 Hook。`, 409);
     }
     const inheritModel = agentId === config.defaultAgentId && !launchOptions?.useAgentDefaults;
     const input = {

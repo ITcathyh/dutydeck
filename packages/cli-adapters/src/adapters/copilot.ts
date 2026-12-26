@@ -1,6 +1,6 @@
 import type { CliProfile } from '../profile.js';
 import type { AdapterSessionContext, CliAdapter } from '../types.js';
-import { nativeResumeCommand, usableResumeId } from '../resume-id.js';
+import { appendModelAndResumeArgs, nativeResumeCommand } from '../resume-id.js';
 import { submitPrompt } from './input-settle.js';
 
 /**
@@ -14,19 +14,13 @@ export function createCopilotAdapter(): CliAdapter {
     id: 'copilot',
     capabilities: { resume: true },
 
-    buildArgs({ resume, resumeSessionId, model, permissionMode }: AdapterSessionContext): string[] {
+    buildArgs(ctx: AdapterSessionContext): string[] {
       // --allow-all-tools 把 Copilot 放到与 cursor --force / claude-code
       // --dangerously-skip-permissions 同级的「不逐工具审批」姿态。没有它，
       // 每次 shell/编辑都会弹回 TUI 等确认，而 IM 用户看不到终端。
       // 只有用户显式选择 full-trust 时才加。
-      const args: string[] = permissionMode === 'full-trust' ? ['--allow-all-tools'] : [];
-      if (model && model.trim()) {
-        args.push('--model', model.trim());
-      }
-      const usable = usableResumeId(resumeSessionId);
-      if (resume && usable) {
-        args.push('--resume', usable);
-      }
+      const args: string[] = ctx.permissionMode === 'full-trust' ? ['--allow-all-tools'] : [];
+      appendModelAndResumeArgs(args, ctx);
       // 无精确 id 时新起干净会话，绝不 `--continue`（= `--resume=-1`）：它续接
       // 全局最近一个会话，而同一 Copilot config home 被本 bot 的所有会话共享，
       // 会把兄弟会话的上下文串进来（话题群的上下文漏进私聊）。丢本会话上下文

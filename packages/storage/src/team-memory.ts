@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { RuntimeError, teamMemoryStatuses, type TeamMemoryActor, type TeamMemoryChatQueue, type TeamMemoryCloseReason, type TeamMemoryDigest, type TeamMemoryFailure, type TeamMemoryItem, type TeamMemoryKind, type TeamMemoryMessage, type TeamMemoryOperation, type TeamMemoryQueueSelect, type TeamMemoryRepository, type TeamMemoryRunState, type TeamMemorySource, type TeamMemoryStatus } from '@dutydeck/shared';
-import { conclusionTokens, queryTokens } from './conclusions.js';
+import { conclusionTokens, ftsMatch, matchedQueryTokens, queryTokens } from './conclusions.js';
 import { cachedStatement } from './statement-cache.js';
 
 /** v59：团队记忆的待整理消息、条目、来源、冲突、全文索引、整理进度、丢弃记录和每周确认卡。旧代码不读写这些表。 */
@@ -349,11 +349,8 @@ export function createTeamMemoryRepository(db: Database.Database): TeamMemoryRep
       const tokens = queryTokens(query, 200);
       if (!tokens.length) return [];
       const rows = sql(`SELECT i.* FROM team_memory_fts f JOIN team_memory_items i ON i.id=f.rowid WHERE team_memory_fts MATCH ? AND i.app_id=? AND i.status IN ${live} ORDER BY bm25(team_memory_fts), i.last_seen_at DESC LIMIT ?`)
-        .all(tokens.map(token => `"${token.text}"${token.prefix ? '*' : ''}`).join(' OR '), appId, limit) as ItemRow[];
-      return rows.map(row => {
-        const words = conclusionTokens(row.content), exact = new Set(words);
-        return { item: item(row), matched: tokens.filter(token => exact.has(token.text) || token.prefix && words.some(word => word.startsWith(token.text))).map(token => token.text) };
-      });
+        .all(ftsMatch(tokens), appId, limit) as ItemRow[];
+      return rows.map(row => ({ item: item(row), matched: matchedQueryTokens(tokens, row.content).map(token => token.text) }));
     },
     expire(appId, { today, staleBefore, now }) {
       const due = `SELECT * FROM team_memory_items WHERE app_id=? AND kind='change' AND status IN ${live} AND (until_date<? OR until_date IS NULL AND last_seen_at<?)`;

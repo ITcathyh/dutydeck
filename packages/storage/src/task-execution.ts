@@ -14,7 +14,7 @@ import { cachedStatement } from './statement-cache.js';
 import type { OpenControl } from './database-control.js';
 import { listConfigByJsonField } from './config-query.js';
 import { currentProcessIdentity, observeProcess } from './process-identity.js';
-import { executionTaskId, LEGACY_RETIREMENT_NOTICE } from './helpers.js';
+import { executionTaskId, freshSessionId, LEGACY_RETIREMENT_NOTICE } from './helpers.js';
 import { resolveExecutionWorkspace } from './execution-workspace.js';
 import { compactTerminalScreens } from './retention.js';
 import { createExecutionBlockers } from './task-execution/blockers.js';
@@ -183,12 +183,12 @@ export function createTaskExecutionRepository(db: Database.Database, control: Op
     }
   };
   const actorId = (actor: TaskRequestV1['actor']) => actor.kind === 'unspecified' ? undefined : actor.id;
-  /** fresh 计划之前触发留下的会话：须有本计划某次触发的记录，且会话编号由该触发编号派生（与计划服务的 freshSessionId 同一算法）。 */
+  /** fresh 计划之前触发留下的会话：须有本计划某次触发的记录，且会话编号由该触发编号派生。 */
   const retainedFreshSession = (s: Session, scheduleId: string, originId: string) => listConfigByJsonField(db, 'session_automation/occurrence/', { field: 'scheduleId', values: [scheduleId], sessionId: originId }).some(row => {
     let occurrence: {id?:unknown;scheduleId?:unknown;sessionId?:unknown;executionSessionId?:unknown};
     try { occurrence = JSON.parse(row.value); } catch { return false; }
     return typeof occurrence?.id === 'string' && occurrence.scheduleId === scheduleId && occurrence.sessionId === originId
-      && occurrence.executionSessionId === s.id && `ses_schedule_${hash(`fresh\0${scheduleId}\0${occurrence.id}`)}` === s.id;
+      && occurrence.executionSessionId === s.id && freshSessionId(scheduleId, occurrence.id) === s.id;
   });
   /** current=false 表示计划已换到新会话、这个旧 fresh 会话因未结束的工作被保留（未归档、计划未删除）。 */
   const scheduleScope = (s: Session): { origin: Session; actorId: string; current: boolean } => {

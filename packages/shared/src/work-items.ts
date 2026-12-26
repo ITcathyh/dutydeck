@@ -104,6 +104,18 @@ export interface WorkComparisonResult {
   tradeoffs?: string;
   note?: string;
 }
+
+export const isSelectableComparisonResult = (result: WorkComparisonResult | undefined) => Boolean(result && result.outcome === 'completed' && result.commit && result.summary?.files);
+
+export const comparisonOutcomeLabels = { completed: '已完成', failed: '执行失败', unknown: '结果未知', not_started: '没有开始' } as const;
+
+export const formatComparisonDuration = (milliseconds: number | undefined) => milliseconds === undefined ? '未知'
+  : milliseconds < 60_000 ? `${Math.max(1, Math.round(milliseconds / 1000))} 秒`
+  : `${Math.floor(milliseconds / 60_000)} 分 ${Math.round(milliseconds % 60_000 / 1000)} 秒`;
+export const formatComparisonUsage = (usage: WorkComparisonResult['usage']) => usage
+  ? `输入 ${usage.inputTokens.toLocaleString('en-US')} / 输出 ${usage.outputTokens.toLocaleString('en-US')} tokens${usage.costUsd === undefined ? '，费用未知' : `，约 $${usage.costUsd.toFixed(2)}`}`
+  : '未知';
+
 export interface WorkComparison {
   baselineCommit: string;
   /** 发起时源目录里未提交的文件数；这些改动不带入任何一份尝试。 */

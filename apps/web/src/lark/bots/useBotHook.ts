@@ -1,3 +1,4 @@
+import { isLarkHookReady } from '@dutydeck/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { hookRoutingQuery } from '../../queries';
 import { api, isApiConflict, type LarkBotConfig, type LarkHookDraft } from '../../api';
@@ -18,7 +19,7 @@ export function useBotHook({ activeBot, activeAppId, currentDraft }: {
   const hookOptions = hookRoutingQuery(activeAppId, currentDraft?.workspace, routingAgentIds);
   const hookQueryKey = hookOptions.queryKey;
   const hookStatus = useQuery({ ...hookOptions, enabled: Boolean(activeAppId && currentDraft?.riskControlMode === 'enforced' && routingAgentIds.length) });
-  const missingHook = hookStatus.data?.find(status => !status.supported || !status.installed || !status.writable || status.nativeReady === false);
+  const missingHook = hookStatus.data?.find(status => !isLarkHookReady(status));
   const installHook = useMutation({
     mutationFn: ({ appId, draft, targets }: { appId: string; draft: BotDraft; targets: LarkHookDraft; queryKey: typeof hookQueryKey }) => api.installLarkHook(appId, draft.highRiskPattern, draft.baseRevision, targets),
     onSuccess: (_result, variables) => {

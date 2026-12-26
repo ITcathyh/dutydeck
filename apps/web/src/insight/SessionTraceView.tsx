@@ -3,7 +3,7 @@ import { Activity, ArrowDownWideNarrow, ChevronDown, ChevronRight, ListTree, Sea
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, DockEvent, Session } from '../api';
 import type { SessionSyncState } from '../stream/useSessionStream';
-import { buildTraceRows, filterTraceRows, groupTraceRows, matchesTraceCategory, TRACE_PAGE_SIZE, traceCategories, traceDuration, traceLabels, type TraceCategory, type TraceRow } from './trace-view';
+import { buildTraceRows, filterTraceRows, groupTraceRows, summarizeTraceRows, TRACE_PAGE_SIZE, traceCategories, traceDuration, traceLabels, type TraceCategory, type TraceRow } from './trace-view';
 import { connectionLabel } from '../sessions/RunHeader';
 import { Banner, Button, Dialog, EmptyState, IconButton, Input, Spinner, StatusBadge } from '../ui/primitives';
 
@@ -82,13 +82,7 @@ export function SessionTraceView({ session, agent, events, loading, error, histo
   const currentPage = Math.min(page, lastPage);
   const visible = filtered.slice(currentPage * TRACE_PAGE_SIZE, (currentPage + 1) * TRACE_PAGE_SIZE);
   const groups = groupTraceRows(visible, grouped);
-  const counts = useMemo(() => Object.fromEntries(traceCategories.map(kind => [kind, rows.filter(row => matchesTraceCategory(row, kind)).length])) as Record<TraceCategory, number>, [rows]);
-  const range = useMemo<[number, number] | undefined>(() => {
-    let first = Infinity, last = -Infinity;
-    for (const row of rows) for (const at of [row.at, row.start, row.end]) if (at !== undefined) { first = Math.min(first, at); last = Math.max(last, at); }
-    return first === Infinity ? undefined : [first, last];
-  }, [rows]);
-  const toolCount = useMemo(() => new Set(rows.flatMap(row => row.toolKey ? [row.toolKey] : [])).size, [rows]);
+  const { counts, range, toolCount } = useMemo(() => summarizeTraceRows(rows), [rows]);
   useEffect(() => { selectedRow.current?.scrollIntoView?.({ block: 'nearest' }); }, [expanded]);
   const goToPage = (next: number) => { setPage(next); setExpanded(undefined); };
   const reset = () => goToPage(0);

@@ -6,7 +6,7 @@ import { jsonSha256 } from '../../platform/hash.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import type { UsageLedger } from '../../usage/ledger.js';
 import { larkExecutionConfirmed, readLarkConfig } from '../../bots/config.js';
-import { LarkServiceError } from '../../bots/errors.js';
+import { isLarkSendRejected } from '../../bots/errors.js';
 import { externalGroupDeniedReason } from '../../bots/group-facts.js';
 import { larkNotice, larkQuietHoursEndAt, type LarkNoticeKind } from '../../bots/notify-tier.js';
 import type { NodeChatNotice } from '../../nodes/chat-notices.js';
@@ -31,8 +31,6 @@ export interface NodeChatChannelOptions {
 }
 
 const adminOnly = '只有机器人管理员能把任务派给其他机器。高危操作名单和发起人权限目前不会带到那台机器上，放开给其他成员等于绕过这个机器人的风险控制。';
-/** 飞书给出业务码就是明确拒收；没有业务码（超时、断线）或服务端出错时可能已经送达。 */
-const definite = (error: unknown) => error instanceof LarkServiceError && (Number.isFinite(error.upstreamCode) && !(Number(error.details?.upstreamHttpStatus) >= 500) || error.code === 'LARK_CARD_BUDGET_EXCEEDED');
 const noticeKinds: Record<NodeChatNotice['kind'], LarkNoticeKind> = { completed: 'result', failed: 'failure_receipt', unsent: 'failure_receipt', unknown: 'unknown_task_notice', waiting: 'permission_card' };
 const resultLimits = [MAX_RESULT_CHARS, 1_500, 400];
 
@@ -85,7 +83,7 @@ export function createNodeChatChannel({ repositories: repos, groups, client, usa
     send: async view => {
       const { task } = view, config = await bot(task.place.appId);
       try { return (await sendTaskCard(client(config), anchor(task.place), { ...input(view, config.webBaseUrl), permissionMode: 'ask', idempotencyKey: task.id })).messageId; }
-      catch (error) { throw new NodeCardError(error instanceof Error ? error.message : '发送失败', definite(error)); }
+      catch (error) { throw new NodeCardError(error instanceof Error ? error.message : '发送失败', isLarkSendRejected(error)); }
     },
     update: async view => {
       const config = await bot(view.task.place.appId);
@@ -110,7 +108,7 @@ export function createNodeChatChannel({ repositories: repos, groups, client, usa
       try {
         // 原消息已撤回时回复不了，改为直接发到群里；其他失败可能已经送达，不换接口。
         return (group ? await service.replyText({ ...larkReplyContext(event), text, idempotencyKey }).catch(error => { if (!isLarkReplyTargetUnavailable(error)) throw error; return post(); }) : await post()).messageId;
-      } catch (error) { throw new NodeCardError(error instanceof Error ? error.message : '发送失败', definite(error)); }
+      } catch (error) { throw new NodeCardError(error instanceof Error ? error.message : '发送失败', isLarkSendRejected(error)); }
     },
     outcome: async (read, sessionId, taskId, status) => {
       const events = await loadLarkTaskEvents({ getRecentEvents: (_id, limit) => read(limit) }, sessionId, taskId, 500);

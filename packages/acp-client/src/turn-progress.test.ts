@@ -2,15 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAcpxTurn } from '../../../tests/support/acpx-turn.js';
 import { AcpxAdapter, normalizeAcpxEvent } from './index.js';
 
 const dirs: string[] = [];
 const cleanup: Array<() => Promise<void>> = [];
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 async function setup() {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-progress-')); dirs.push(cwd);
   const events: any[] = [];
@@ -18,20 +14,7 @@ async function setup() {
   const runtime = (adapter as any).runtime;
   vi.spyOn(runtime, 'ensureSession').mockResolvedValue({ sessionKey: 'fixture' });
   vi.spyOn(runtime, 'close').mockResolvedValue(undefined);
-  const result = deferred<any>();
-  let wake = deferred<void>(); let closed = false;
-  const queue: unknown[] = [];
-  const push = (event: unknown) => { queue.push(event); wake.resolve(); };
-  const finish = (outcome = { status: 'completed', stopReason: 'end_turn' }) => { result.resolve(outcome); closed = true; wake.resolve(); };
-  const turn = {
-    result: result.promise, cancel: vi.fn(async () => undefined),
-    events: { async *[Symbol.asyncIterator]() {
-      while (!closed || queue.length) {
-        if (queue.length) { yield queue.shift(); continue; }
-        await wake.promise; wake = deferred<void>();
-      }
-    } }
-  };
+  const { turn, push, finish } = createAcpxTurn();
   vi.spyOn(runtime, 'startTurn').mockReturnValue(turn);
   await adapter.start();
   vi.useFakeTimers();

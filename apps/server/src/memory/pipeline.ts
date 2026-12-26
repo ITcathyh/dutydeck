@@ -24,6 +24,7 @@ import type { BackgroundRuntime } from '../background/run-once.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { sleep } from '../daemon/time.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { sha256Hex } from '../platform/hash.js';
 import { currentProcessIdentity, observeProcess } from '@dutydeck/storage/helpers';
 import { readTaskAttemptResult, type TaskResultRepositories } from '../tasks/results.js';
 import { backgroundSource, installationOwnerTaskActor, isTerminalTaskStatus, RuntimeError, type AgentCapabilities, type AcceptedTask, type ConfigRepository, type ExecutionRepository, type MemoryJob, type MemoryJobRepository, type StartSessionInput, type TaskRequestV1, type AgentConfig, type AgentEvent, type ExecutionActor, type Session, type TaskRecord, type StoredLarkConfig } from '@dutydeck/shared';
@@ -691,12 +692,13 @@ export class LarkMemoryPipeline {
         const confirmedVersions = await this.options.store.jobVersions(scope);
         if (JSON.stringify(versions) !== JSON.stringify(confirmedVersions)) throw new LarkMemoryError('MEMORY_CONCURRENT_CHANGE', '冻结输入期间记忆或规则已改变。', 409);
         const input = { entries, retiredContents, state, ignoreRules, turns, materials, now, prompt, promptPolicyVersion: policy.mode === 'optimized' ? 'optimized-v1' : 'legacy-v1', actorId, agentDigest: createHash('sha256').update(JSON.stringify(agent)).digest('hex'), verifiedMaxInputChars: isolated ? profile!.maxInputChars : undefined, skip: Boolean(skip) };
-        const inputDigest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+        const serializedInput = JSON.stringify(input);
+        const inputDigest = sha256Hex(serializedInput);
         const id = `memory_${createHash('sha256').update(`${scope.appId}:${scope.pool}:${kind}:${token}`).digest('hex')}`;
         // 兼容模式只续用本进程建的会话：每次部署启动器路径都会变，上一个进程的 ACP 会话再也起不来
         // （ACP_LAUNCHER_VERSION_CHANGED），续用它就每次都失败；部署后第一次作业换新会话。
         const previous = mode === 'compatible' ? sessions.filter(session => Date.parse(session.createdAt) >= this.startedAt && session.agentId === agentId && (session.model ?? undefined) === (model ?? undefined) && session.permissionMode === permissionMode && session.cwd === sessionInput.cwd && (session.reasoningEffort ?? undefined) === sessionInput.reasoningEffort && (session.systemPrompt ?? undefined) === (agent.systemPrompt ?? undefined) && session.protocol === sessionInput.protocol && !session.archivedAt && !['stopped','failed'].includes(session.state)).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0] : undefined;
-        job = { id, scope: { appId: scope.appId, pool: scope.pool }, kind, revision: 0, claimToken: token, mode, compatibilityReason, inputDigest, input: JSON.parse(JSON.stringify(input)), versions, sessionId: previous?.id ?? `ses_memory_${createHash('sha256').update(id).digest('hex')}`, sessionInput, requests: [], state: 'prepared', createdAt: now };
+        job = { id, scope: { appId: scope.appId, pool: scope.pool }, kind, revision: 0, claimToken: token, mode, compatibilityReason, inputDigest, input: JSON.parse(serializedInput), versions, sessionId: previous?.id ?? `ses_memory_${createHash('sha256').update(id).digest('hex')}`, sessionInput, requests: [], state: 'prepared', createdAt: now };
         await jobs.create(job);
         this.options.log.info({ jobId: id, mode, compatibilityReason, inputChars: prompt.length }, '记忆作业输入已冻结');
       }

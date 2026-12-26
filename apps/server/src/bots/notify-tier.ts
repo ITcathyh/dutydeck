@@ -1,6 +1,9 @@
 // 飞书出站消息的提醒分档：每条消息要不要 @ 发起人、能不能加急，都从这里一处决定。
 // 新增一类出站消息，先在 noticeTiers 里定档；调用方只读本函数的结论，不再各自拼开关。
+import { parseLarkQuietHours } from '@dutydeck/shared';
 import { isBotSenderType, isGroupChat, senderGroupMention } from './card-mentions.js';
+
+export { parseLarkQuietHours };
 
 /**
  * action：需要用户动手（审批、提问、结果未知待处理）——@ 发起人，久无人处理可加急。
@@ -44,17 +47,6 @@ export interface LarkNoticeDecision {
   urgent: boolean;
   /** 现在处于免打扰时段且本条可加急时，加急最早可发的时刻（毫秒时间戳，即时段结束）。 */
   urgentNotBefore?: number;
-}
-
-const quietHoursPattern = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/;
-
-/** 解析 HH:MM-HH:MM；起止相同或格式不对返回 undefined。 */
-export function parseLarkQuietHours(value: string | undefined): { start: number; end: number } | undefined {
-  const match = quietHoursPattern.exec(value?.trim() ?? '');
-  if (!match) return undefined;
-  const start = Number(match[1]) * 60 + Number(match[2]);
-  const end = Number(match[3]) * 60 + Number(match[4]);
-  return start === end ? undefined : { start, end };
 }
 
 /** 现在在免打扰时段内时返回时段结束的时刻，否则 undefined；起点含、终点不含。 */

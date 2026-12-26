@@ -44,16 +44,26 @@ export const promptTemplateVersion = (mode: 'legacy' | 'optimized'): 'legacy-v1'
  * Only complete, explicitly versioned snapshots in one trust scope can share a body.
  */
 export function assemblePrompt(parts: PromptPart[], legacyPrompt: string, policyVersion = 'legacy-v1'): { prompt: string; diagnostics: PromptSourceDiagnostics } {
-  const optimized = policyVersion === 'optimized-v1';
+  // A producer error preserves the established input rather than dropping material.
+  const original = parts.map(part => `${part.prefix ?? ''}${part.content}${part.suffix ?? ''}`).join('');
+  const diagnostics: PromptSourceDiagnostics = {
+    templateVersion: policyVersion, beforeChars: legacyPrompt.length, afterChars: legacyPrompt.length, deduplicatedParts: 0,
+    ...(original !== legacyPrompt ? { fallbackReason: 'source_render_mismatch' } : {}),
+    parts: parts.map(part => ({ kind: part.kind, chars: part.content.length, sha256: promptDigest(part.content),
+      ...(part.sourceId ? { sourceIdDigest: promptDigest(part.sourceId) } : {}),
+      ...(part.version ? { versionDigest: promptDigest(part.version) } : {}), complete: part.complete === true }))
+  };
+  if (policyVersion !== 'optimized-v1' || diagnostics.fallbackReason) return { prompt: legacyPrompt, diagnostics };
+
   const groups = new Map<string, number[]>();
   for (const [index, part] of parts.entries()) {
-    const identity = part.sourceId && (part.version || part.digest) && (!part.digest || part.digest === promptDigest(part.content)) && part.complete === true
-      ? JSON.stringify([part.kind, part.sourceId, part.version ?? null, part.digest ?? null, part.trustScope, part.content]) : undefined;
-    if (identity !== undefined) groups.set(identity, [...(groups.get(identity) ?? []), index]);
+    if (!part.sourceId || !(part.version || part.digest) || part.complete !== true || (part.digest && part.digest !== diagnostics.parts[index]!.sha256)) continue;
+    const identity = JSON.stringify([part.kind, part.sourceId, part.version ?? null, part.digest ?? null, part.trustScope, part.content]);
+    const indices = groups.get(identity);
+    if (indices) indices.push(index); else groups.set(identity, [index]);
   }
   const replacements = new Map<number, string>();
-  let deduplicated = 0;
-  if (optimized) for (const indices of groups.values()) {
+  for (const indices of groups.values()) {
     if (indices.length < 2) continue;
     const first = indices[0]!;
     const label = `[同轮材料 ${first + 1}]\n`;
@@ -61,23 +71,12 @@ export function assemblePrompt(parts: PromptPart[], legacyPrompt: string, policy
     // Include the first body's anchor in the savings calculation, even for a single duplicate.
     if (parts[first]!.content.length <= label.length + reference.length) continue;
     replacements.set(first, label + parts[first]!.content);
-    for (const index of indices.slice(1)) { replacements.set(index, reference); deduplicated++; }
+    for (const index of indices.slice(1)) { replacements.set(index, reference); diagnostics.deduplicatedParts++; }
   }
-  const rendered = parts.map((part, index) => `${part.prefix ?? ''}${replacements.get(index) ?? part.content}${part.suffix ?? ''}`);
-  const candidate = rendered.join('');
-  // The parts are allowed to optimize only the exact original representation.
-  // A producer error preserves the established input rather than dropping material.
-  const original = parts.map(part => `${part.prefix ?? ''}${part.content}${part.suffix ?? ''}`).join('');
-  const fallbackReason = original !== legacyPrompt ? 'source_render_mismatch' : undefined;
-  const prompt = optimized && !fallbackReason ? candidate : legacyPrompt;
-  return { prompt, diagnostics: {
-    templateVersion: policyVersion, beforeChars: legacyPrompt.length, afterChars: prompt.length,
-    deduplicatedParts: fallbackReason ? 0 : deduplicated,
-    ...(fallbackReason ? { fallbackReason } : {}),
-    parts: parts.map(part => ({ kind: part.kind, chars: part.content.length, sha256: promptDigest(part.content),
-      ...(part.sourceId ? { sourceIdDigest: promptDigest(part.sourceId) } : {}),
-      ...(part.version ? { versionDigest: promptDigest(part.version) } : {}), complete: part.complete === true }))
-  } };
+  if (!replacements.size) return { prompt: legacyPrompt, diagnostics };
+  const prompt = parts.map((part, index) => `${part.prefix ?? ''}${replacements.get(index) ?? part.content}${part.suffix ?? ''}`).join('');
+  diagnostics.afterChars = prompt.length;
+  return { prompt, diagnostics };
 }
 export function deliveryPrompt(mode: { background?: boolean; reactionOnly?: boolean }): string {
   return mode.background ? '本轮最终内容直接输出，由后台调度器负责投递，不额外群发。'

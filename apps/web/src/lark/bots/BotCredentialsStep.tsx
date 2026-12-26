@@ -8,7 +8,8 @@ import { MemberNameTagInput } from './MemberNameTagInput';
 import { LarkAppCreationPanel } from './LarkAppCreationPanel';
 
 export function BotCredentialsStep({ ctl }: { ctl: LarkBotWizard }) {
-  const { current, creationNeedsSetup, openPlatformJob, onAppCreated, setCreationBusy, creationBusy, configurationBusy, name, appId, setField, setOpenPlatformJobId, appSecret, showSecret, setShowSecret, startOpenPlatformSetup, workspace, capabilities, pickWorkspace, webBaseUrl, webMobileReachable, webBaseUrlReachability, workspaceAliasRows, invalidWorkspaceAliases, verificationCommand, structuredAskCards, compactTrace, resultCardImages, showAgentName, groupCardMention, notifyMentionAction, notifyMentionDone, notifyQuietHours, completionReactionOnly, urgentEnabled, urgentThresholdSeconds, urgentMaxPerHourPerChat, pinLongTasks, pinAfterSeconds, reminderErrors, inspect, restrictUsers, allowedUserNames, allowedBotNames, peerBotsAllowed, pushIntervalMs, traceLimit } = ctl;
+  const { current, creationNeedsSetup, openPlatformJob, onAppCreated, setCreationBusy, creationBusy, configurationBusy, name, setField, setOpenPlatformJobId, showSecret, setShowSecret, startOpenPlatformSetup, capabilities, pickWorkspace, webBaseUrlReachability, invalidWorkspaceAliases, reminderErrors, inspect } = ctl;
+  const { appId, appSecret, workspace, webBaseUrl, webMobileReachable, workspaceAliasRows, verificationCommand, structuredAskCards, compactTrace, resultCardImages, showAgentName, groupCardMention, notifyMentionAction, notifyMentionDone, notifyQuietHours, completionReactionOnly, urgentEnabled, urgentThresholdSeconds, urgentMaxPerHourPerChat, pinLongTasks, pinAfterSeconds, restrictUsers, allowedUserNames, allowedBotNames, peerBotsAllowed, pushIntervalMs, traceLimit } = ctl.draftValues;
   return (
     <>
       {current?.appId === creationNeedsSetup && openPlatformJob.data?.status !== 'completed' && <Banner tone="warning">应用已创建，自动配置尚未完成。请先点击“自动配置”，或到飞书后台核对权限和发布状态。</Banner>}

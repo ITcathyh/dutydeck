@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Link2Off, MessageSquareText, UserRound, Users } from 'lucide-react';
 import { ApiError, type DockEvent, type Session } from '../api';
-import { createTimelineProjector, timelineAnswerState, type TimelineSection } from '../timeline/timeline';
+import { createTimelineProjector, startsTimelineTurn, timelineAnswerState, type TimelineSection } from '../timeline/timeline';
 import { useEventHistory } from '../stream/useEventHistory';
 import { sessionDisplayName } from '../sessions/run-summary';
 import { sessionErrorSummary } from '../sessions/workspace-model';
@@ -185,7 +185,7 @@ function latestLiveTurn(sections: TimelineSection[]) {
   if (!sections.length) return;
   for (let index = sections.length - 1; index > 0; index--) {
     const section = sections[index]!;
-    if (section.kind === 'event' && section.event.type === 'text' && section.event.data.role === 'user' && !section.event.data.steering) return sections.slice(index);
+    if (section.kind === 'event' && startsTimelineTurn(section.event)) return sections.slice(index);
   }
   return sections;
 }

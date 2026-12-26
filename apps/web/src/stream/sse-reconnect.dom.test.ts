@@ -1,43 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SSE_BOOTSTRAP_STALE_MS, SSE_HIDDEN_SUSPEND_MS, SSE_STALE_MS, SessionStream, type MockableEventSource, type StreamStatus } from './sse';
+import { SSE_BOOTSTRAP_STALE_MS, SSE_HIDDEN_SUSPEND_MS, SSE_STALE_MS, SessionStream, type StreamStatus } from './sse';
+import { MockEventSource } from './mock-event-source';
 import type { DockEvent } from '../api';
 
 // 已有的 sse.test.ts 覆盖了退避的基本递增；这里补的是重连**时序**上的边界：
 // 定时器串行性、退避封顶、close 竞态、事件在重连后继续投递。
 // 这些回归的典型症状是「断线后疯狂重连打爆服务端」或「重连后事件丢失」，
 // 单看 nextBackoffDelay 的纯函数测试是发现不了的。
-
-class MockEventSource implements MockableEventSource {
-  static instances: MockEventSource[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  closed = false;
-  private readonly listeners = new Map<string, (message: MessageEvent<string>) => void>();
-
-  constructor(readonly url: string) {
-    MockEventSource.instances.push(this);
-  }
-
-  addEventListener(type: string, listener: (message: MessageEvent<string>) => void): void {
-    this.listeners.set(type, listener);
-  }
-
-  emit(type: string, data: string): void {
-    this.listeners.get(type)?.({ data } as MessageEvent<string>);
-  }
-
-  fail(): void {
-    this.onerror?.(new Event('error'));
-  }
-
-  open(): void {
-    this.onopen?.(new Event('open'));
-  }
-
-  close(): void {
-    this.closed = true;
-  }
-}
 
 const latest = () => MockEventSource.instances.at(-1)!;
 const afterParam = (url: string) => Number(new URL(url, 'http://localhost').searchParams.get('after'));

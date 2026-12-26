@@ -20,3 +20,7 @@ export function memoryJobVersionDigest(value: string | undefined): string {
 }
 
 export const scheduleWriterLeaseKey = (channelBotId: string) => `schedule_writer:${channelBotId}`;
+
+export function freshSessionId(scheduleId: string, occurrence: string) {
+  return `ses_schedule_${createHash('sha256').update(`fresh\0${scheduleId}\0${occurrence}`).digest('hex')}`;
+}

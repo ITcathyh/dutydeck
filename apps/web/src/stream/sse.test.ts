@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DockEvent, Session } from '../api';
-import { Backoff, SessionStream, applyStatusEvent, nextBackoffDelay, type MockableEventSource, type StreamStatus } from './sse';
+import { Backoff, SessionStream, applyStatusEvent, nextBackoffDelay, type StreamStatus } from './sse';
+import { MockEventSource } from './mock-event-source';
 
 const makeEvent = (sequence: number, type = 'text', data: unknown = {}): DockEvent => ({ id: `e${sequence}`, sequence, type, timestamp: '', data });
 const makeSession = (overrides: Partial<Session> = {}): Session => ({ id: 's1', agentId: 'a1', state: 'idle', cwd: '/tmp', runId: 'r1', createdAt: '', updatedAt: '', ...overrides });
@@ -87,31 +88,6 @@ describe('applyStatusEvent', () => {
   });
 });
 
-// 模拟 EventSource（node 环境没有原生实现）；默认工厂走全局 EventSource，用 stubGlobal 注入
-class MockEventSource implements MockableEventSource {
-  static instances: MockEventSource[] = [];
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  closed = false;
-  private readonly listeners = new Map<string, (message: MessageEvent<string>) => void>();
-
-  constructor(readonly url: string) {
-    MockEventSource.instances.push(this);
-  }
-
-  addEventListener(type: string, listener: (message: MessageEvent<string>) => void): void {
-    this.listeners.set(type, listener);
-  }
-
-  emit(type: string, data: string): void {
-    this.listeners.get(type)?.({ data } as MessageEvent<string>);
-  }
-
-  close(): void {
-    this.closed = true;
-  }
-}
-
 describe('SessionStream', () => {
   beforeEach(() => {
     MockEventSource.instances = [];
@@ -141,7 +117,7 @@ describe('SessionStream', () => {
     stream.start();
     expect(MockEventSource.instances).toHaveLength(1);
     expect(MockEventSource.instances[0].url).toBe('/api/sessions/s1/stream?after=7');
-    MockEventSource.instances[0].onopen?.();
+    MockEventSource.instances[0].open();
     expect(statuses).toEqual(['open']);
     MockEventSource.instances[0].emit('text', JSON.stringify(makeEvent(8)));
     expect(events).toEqual([makeEvent(8)]);
@@ -161,7 +137,7 @@ describe('SessionStream', () => {
     const { stream, statuses } = makeStream();
     stream.start();
     const first = MockEventSource.instances[0];
-    first.onerror?.();
+    first.fail();
     expect(first.closed).toBe(true);
     expect(statuses).toEqual(['reconnecting']);
     expect(MockEventSource.instances).toHaveLength(1);
@@ -176,20 +152,20 @@ describe('SessionStream', () => {
   it('连续断线退避递增（1000 → 2000 → 4000），重连成功后 reset', () => {
     const { stream } = makeStream();
     stream.start();
-    MockEventSource.instances[0].onerror?.();
+    MockEventSource.instances[0].fail();
     vi.advanceTimersByTime(1000);
     expect(MockEventSource.instances).toHaveLength(2);
-    MockEventSource.instances[1].onerror?.();
+    MockEventSource.instances[1].fail();
     vi.advanceTimersByTime(1999);
     expect(MockEventSource.instances).toHaveLength(2);
     vi.advanceTimersByTime(1);
     expect(MockEventSource.instances).toHaveLength(3);
-    MockEventSource.instances[2].onerror?.();
+    MockEventSource.instances[2].fail();
     vi.advanceTimersByTime(4000);
     expect(MockEventSource.instances).toHaveLength(4);
     // 重连成功 → 退避归零，下一次断线仍从 1000ms 起
-    MockEventSource.instances[3].onopen?.();
-    MockEventSource.instances[3].onerror?.();
+    MockEventSource.instances[3].open();
+    MockEventSource.instances[3].fail();
     vi.advanceTimersByTime(1000);
     expect(MockEventSource.instances).toHaveLength(5);
     stream.close();
@@ -200,7 +176,7 @@ describe('SessionStream', () => {
     const { stream } = makeStream({ getAfter: () => after });
     stream.start();
     after = 42;
-    MockEventSource.instances[0].onerror?.();
+    MockEventSource.instances[0].fail();
     vi.advanceTimersByTime(1000);
     expect(MockEventSource.instances[1].url).toBe('/api/sessions/s1/stream?after=42');
     stream.close();
@@ -209,7 +185,7 @@ describe('SessionStream', () => {
   it('close 后不再重连', () => {
     const { stream } = makeStream();
     stream.start();
-    MockEventSource.instances[0].onerror?.();
+    MockEventSource.instances[0].fail();
     stream.close();
     vi.advanceTimersByTime(60_000);
     expect(MockEventSource.instances).toHaveLength(1);

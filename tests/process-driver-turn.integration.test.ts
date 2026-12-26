@@ -35,6 +35,16 @@ function createTestRepos(dbPath: string) {
   return repos;
 }
 
+async function startTurnAgent(runtime: DutydeckRuntime, dir: string, id: string, name: string) {
+  await runtime.initialize([{
+    id, name, protocol: 'jsonl', command: process.execPath,
+    args: [resolve('tests/fixtures/process-driver-turn-agent.mjs')],
+    cwd: dir, env: {}, permissionMode: 'deny-all', timeout: 5,
+    capabilities: { pause: false, resume: true }, builtin: false
+  }]);
+  return runtime.start({ agentId: id });
+}
+
 describe('JSONL/Pipe runtime turn integration', () => {
   for (const protocol of ['jsonl', 'pipe'] as const) {
     it(`[${protocol}] isolates a timed-out process while the next queued task is preparing`, async () => {
@@ -169,22 +179,7 @@ describe('JSONL/Pipe runtime turn integration', () => {
     });
     runtimes.push(runtime);
 
-    const agentConfig = {
-      id: 'probe-seq',
-      name: 'ProbeSeq',
-      protocol: 'jsonl' as const,
-      command: process.execPath,
-      args: [resolve('tests/fixtures/process-driver-turn-agent.mjs')],
-      cwd: dir,
-      env: {},
-      permissionMode: 'deny-all' as const,
-      timeout: 5,
-      capabilities: { pause: false, resume: true },
-      builtin: false
-    };
-
-    await runtime.initialize([agentConfig]);
-    const session = await runtime.start({ agentId: agentConfig.id });
+    const session = await startTurnAgent(runtime, dir, 'probe-seq', 'ProbeSeq');
 
     // 第一轮任务
     const t1 = await runtime.send(session.id, 'turn-1');
@@ -220,22 +215,7 @@ describe('JSONL/Pipe runtime turn integration', () => {
     });
     runtimes.push(runtime);
 
-    const agentConfig = {
-      id: 'probe-queue',
-      name: 'ProbeQueue',
-      protocol: 'jsonl' as const,
-      command: process.execPath,
-      args: [resolve('tests/fixtures/process-driver-turn-agent.mjs')],
-      cwd: dir,
-      env: {},
-      permissionMode: 'deny-all' as const,
-      timeout: 5,
-      capabilities: { pause: false, resume: true },
-      builtin: false
-    };
-
-    await runtime.initialize([agentConfig]);
-    const session = await runtime.start({ agentId: agentConfig.id });
+    const session = await startTurnAgent(runtime, dir, 'probe-queue', 'ProbeQueue');
 
     // 通过 durable queue 连续排队三个任务
     const d1 = await runtime.dispatch(session.id, 'queue-1', 'queue');
@@ -278,22 +258,7 @@ describe('JSONL/Pipe runtime turn integration', () => {
     });
     runtimes.push(runtime);
 
-    const agentConfig = {
-      id: 'probe-nonzero',
-      name: 'ProbeNonZero',
-      protocol: 'jsonl' as const,
-      command: process.execPath,
-      args: [resolve('tests/fixtures/process-driver-turn-agent.mjs')],
-      cwd: dir,
-      env: {},
-      permissionMode: 'deny-all' as const,
-      timeout: 5,
-      capabilities: { pause: false, resume: true },
-      builtin: false
-    };
-
-    await runtime.initialize([agentConfig]);
-    const session = await runtime.start({ agentId: agentConfig.id });
+    const session = await startTurnAgent(runtime, dir, 'probe-nonzero', 'ProbeNonZero');
 
     // 第一个任务触发子进程 exit(2) 退出且无 completed
     // 契约规定：已提交但未确认完成的任务进入 reconcile_required，不向 Runtime 发送全局 onExit 导致 Session 变为 failed
@@ -353,22 +318,7 @@ describe('JSONL/Pipe runtime turn integration', () => {
     });
     runtimes.push(runtime);
 
-    const agentConfig = {
-      id: 'probe-unowned',
-      name: 'ProbeUnowned',
-      protocol: 'jsonl' as const,
-      command: process.execPath,
-      args: [resolve('tests/fixtures/process-driver-turn-agent.mjs')],
-      cwd: dir,
-      env: {},
-      permissionMode: 'deny-all' as const,
-      timeout: 5,
-      capabilities: { pause: false, resume: true },
-      builtin: false
-    };
-
-    await runtime.initialize([agentConfig]);
-    const session = await runtime.start({ agentId: agentConfig.id });
+    const session = await startTurnAgent(runtime, dir, 'probe-unowned', 'ProbeUnowned');
 
     // 第一轮任务正常完成
     const t1 = await runtime.send(session.id, 'first-task');

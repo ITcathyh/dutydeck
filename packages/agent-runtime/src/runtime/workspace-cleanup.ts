@@ -63,7 +63,8 @@ export class WorkspaceCleanup {
 
     const runtimeBlockers: WorkspaceCleanupBlocker[] = [];
     await this.deps.supervisor.loadStopBlock(sessionId);
-    if (this.deps.getDriverStopBlock(sessionId)) runtimeBlockers.push({ code: 'DRIVER_STOP_UNVERIFIED', message: this.deps.getDriverStopBlock(sessionId)! });
+    const stopBlock = this.deps.getDriverStopBlock(sessionId);
+    if (stopBlock) runtimeBlockers.push({ code: 'DRIVER_STOP_UNVERIFIED', message: stopBlock });
     const targetRoot = await this.mutations.wait(() => realpath(workspace.repoRoot ?? workspace.cwd).catch(() => workspace.repoRoot ?? workspace.cwd));
 
     for (const [cleaningDir, cleaningSessionId] of this.deps.cleaningDirs) {
@@ -98,7 +99,8 @@ export class WorkspaceCleanup {
           intersectingSessionIds.add(other.id);
           for (const block of this.deps.resourceBlockers(other.id)) runtimeBlockers.push({ code: block.code, message: `相交会话 ${other.id}: ${block.code}` });
           await this.deps.supervisor.loadStopBlock(other.id);
-          if (this.deps.getDriverStopBlock(other.id)) runtimeBlockers.push({ code: 'DRIVER_STOP_UNVERIFIED', message: `相交会话 ${other.id}: ${this.deps.getDriverStopBlock(other.id)}` });
+          const otherStopBlock = this.deps.getDriverStopBlock(other.id);
+          if (otherStopBlock) runtimeBlockers.push({ code: 'DRIVER_STOP_UNVERIFIED', message: `相交会话 ${other.id}: ${otherStopBlock}` });
           if (!other.archivedAt) {
             runtimeBlockers.push({ code: 'ACTIVE_SESSION_CONFLICT', message: `同工作目录存在未归档会话: ${other.id}` });
           }

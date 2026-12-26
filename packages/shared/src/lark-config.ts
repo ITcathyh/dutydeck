@@ -386,6 +386,17 @@ export const botPromptVersionSchema = z.object({
 }).strict();
 export type BotPromptVersion = z.infer<typeof botPromptVersionSchema>;
 
+const quietHoursPattern = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** 解析 HH:MM-HH:MM；起止相同或格式不对返回 undefined。 */
+export function parseLarkQuietHours(value: string | undefined): { start: number; end: number } | undefined {
+  const match = quietHoursPattern.exec(value?.trim() ?? '');
+  if (!match) return undefined;
+  const start = Number(match[1]) * 60 + Number(match[2]);
+  const end = Number(match[3]) * 60 + Number(match[4]);
+  return start === end ? undefined : { start, end };
+}
+
 export interface LarkHookStatus {
   agentId?: string;
   supported: boolean;
@@ -397,6 +408,9 @@ export interface LarkHookStatus {
   reason?: string;
   trustInstructions?: string;
 }
+
+export const isLarkHookReady = (status: LarkHookStatus) =>
+  status.supported && status.installed && status.writable && status.nativeReady !== false;
 
 export const larkHookDraftSchema = z.object({ workspace: z.string().optional(), defaultAgentId: z.string().optional(), fallbackAgentId: z.string().optional(), defaultAgentWeights: agentWeightsSchema.optional() }).strict();
 export type LarkHookDraft = z.infer<typeof larkHookDraftSchema>;

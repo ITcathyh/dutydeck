@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAcpxTurn } from '../../../tests/support/acpx-turn.js';
 import '../../../tests/support/wait-for-defaults.js';
 import { AcpxAdapter } from './index.js';
 import '../../../tests/support/short-acpx-reply-drain.js';
@@ -14,12 +15,7 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks();
   await Promise.all(dirs.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
-/** 与 turn-progress.test.ts 相同的假 turn：事件由测试逐条推入，CPU 采样结果由测试指定。 */
+/** 事件由测试逐条推入，CPU 采样结果由测试指定。 */
 async function setup(timeout: number, cpu: 'active' | 'inactive' | 'unknown', awaitingAnswer?: () => boolean) {
   const cwd = await mkdtemp(join(tmpdir(), 'dutydeck-idle-deferral-')); dirs.push(cwd);
   const adapter = new AcpxAdapter({ id: 'fixture', name: 'Fixture', command: 'unused', args: [], env: {}, cwd, protocol: 'acp', permissionMode: 'ask', timeout, capabilities: { pause: false, resume: true }, builtin: false }, { onEvent() {}, awaitingAnswer });
@@ -27,20 +23,7 @@ async function setup(timeout: number, cpu: 'active' | 'inactive' | 'unknown', aw
   vi.spyOn(runtime, 'ensureSession').mockResolvedValue({ sessionKey: 'fixture' });
   vi.spyOn(runtime, 'close').mockResolvedValue(undefined);
   const sample = vi.spyOn((adapter as any).cpu, 'sample').mockReturnValue(cpu);
-  const result = deferred<any>();
-  let wake = deferred<void>(); let closed = false;
-  const queue: unknown[] = [];
-  const push = (event: unknown) => { queue.push(event); wake.resolve(); };
-  const finish = (outcome = { status: 'completed', stopReason: 'end_turn' }) => { result.resolve(outcome); closed = true; wake.resolve(); };
-  const turn = {
-    result: result.promise, cancel: vi.fn(async () => undefined),
-    events: { async *[Symbol.asyncIterator]() {
-      while (!closed || queue.length) {
-        if (queue.length) { yield queue.shift(); continue; }
-        await wake.promise; wake = deferred<void>();
-      }
-    } }
-  };
+  const { turn, push, finish } = createAcpxTurn();
   vi.spyOn(runtime, 'startTurn').mockReturnValue(turn);
   await adapter.start();
   vi.useFakeTimers();
