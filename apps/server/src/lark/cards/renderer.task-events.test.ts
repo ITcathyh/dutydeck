@@ -178,6 +178,17 @@ it('提交前就失败的轮次只取它自己的事件，不把以前的轮次�
   expect(eventsForRuntimeTask(events, 'task_old').map(event => event.type)).toEqual(['tool_call', 'text']);
 });
 
+it('后台快照按任务起点到首个终态之间最后一次执行筛选，两个边界都参与判断', () => {
+  const start = { ...task('t', 'running'), taskId: 't', attemptId: 'first' };
+  const end = { ...task('t', 'completed'), taskId: 't', attemptId: 'second' };
+  const snapshot = (attemptId: string): AgentEvent => ({
+    id: attemptId, sessionId: 's', taskId: 't', attemptId, sequence: 1, timestamp: at, type: 'status', data: { state: 'background_work' }
+  });
+  const first = snapshot('first'), second = snapshot('second');
+  expect(eventsForRuntimeTask([start, first, second], 't')).toEqual([first]);
+  expect(eventsForRuntimeTask([start, first, second, end, start, first], 't')).toEqual([second]);
+});
+
 it('排队中就被取消的轮次没有自己的事件，结果卡不拿上一轮的答案', () => {
   const events = [
     task('task_old', 'running'),

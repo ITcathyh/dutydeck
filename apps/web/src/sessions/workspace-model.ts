@@ -256,9 +256,12 @@ export function groupSessionsByMatter(sessions: Session[], summaries: Record<str
   }
   const rank: Record<SessionAttention, number> = { decision: 0, recovery: 1, active: 2, continue: 3, completed: 4, archived: 5 };
   const matterSessionRank = (session: Session) => isSupersededMatterSession(session, session.matter?.supersededSessionIds, summaries[session.id]?.status, summaries[session.id]?.taskReport) ? 6 : rank[sessionAttention(session, summaries[session.id])];
+  const compareRepresentatives = (a: Session, b: Session) => matterSessionRank(a) - matterSessionRank(b)
+    || Number(Boolean(taskReportAttentionText(summaries[b.id]?.taskReport))) - Number(Boolean(taskReportAttentionText(summaries[a.id]?.taskReport)))
+    || b.updatedAt.localeCompare(a.updatedAt);
   return [...groups.values()].map(group => {
     if (group.length === 1) return group[0]!;
-    const [representative] = [...group].sort((a, b) => matterSessionRank(a) - matterSessionRank(b) || Number(Boolean(taskReportAttentionText(summaries[b.id]?.taskReport))) - Number(Boolean(taskReportAttentionText(summaries[a.id]?.taskReport))) || b.updatedAt.localeCompare(a.updatedAt));
-    return { ...representative!, name: representative!.matter!.title, matter: { ...representative!.matter!, sessionIds: group.map(session => session.id) } };
+    const representative = group.reduce((best, candidate) => compareRepresentatives(candidate, best) < 0 ? candidate : best);
+    return { ...representative, name: representative.matter!.title, matter: { ...representative.matter!, sessionIds: group.map(session => session.id) } };
   });
 }

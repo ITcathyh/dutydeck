@@ -71,7 +71,8 @@ export class ParticipationReaders {
     const [settings, mandates, decisions] = await Promise.all([repo.getSettings(scope), repo.listMandates(scope), repo.listDecisions(scope, DECISION_WINDOW_LIMIT)]);
     const now = this.calls.now();
     const since = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const today = decisions.filter(item => Date.parse(item.createdAt) >= since.getTime() && !isDecisionGate(item));
+    const decisionsToday = decisions.filter(item => Date.parse(item.createdAt) >= since.getTime());
+    const today = decisionsToday.filter(item => !isDecisionGate(item));
     const rules = today.filter(item => deciderMetaOf(item)?.kind === 'rule').length;
     const models = today.length - rules;
     // 回复次数：真正发出去的文字回复，加上按 @ 交给执行的接话。
@@ -91,7 +92,6 @@ export class ParticipationReaders {
     const scopeLine = level === 'selective' && !config?.roleScope?.trim()
       ? '**负责范围**：未配置。配置后，没 @ 我的消息里属于范围内的事我会判断后接；在 Dutydeck Web「机器人管理」的「负责范围」里填写' : undefined;
     const line = `**参与**：${participationLevelLabels[level]}${settings.participation === 'observe' ? '（只观察）' : ''}；今天判定 ${today.length} 次（规则 ${rules} / 模型 ${models}），回复 ${replies} 次，判定耗时中位 ${median === undefined ? '—' : `${(median / 1000).toFixed(1)} 秒`}，花费 ${cost}`;
-    const decisionsToday = decisions.filter(item => Date.parse(item.createdAt) >= since.getTime());
     return [
       ...(roleLine ? [roleLine] : []),
       [line, ...(active ? [`生效中的持续委托 ${active} 个`] : []), ...(settings.notificationsPaused ? ['主动通知已暂停'] : [])].join(' · '),

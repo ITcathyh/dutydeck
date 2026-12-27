@@ -49,6 +49,19 @@ it('reveals a source in the current canonical suffix as well as historical summa
   await waitFor(() => expect(view.container.querySelector('[data-timeline-event="source-2"]')?.textContent).toContain('complete tool body canary'));
 });
 
+it('reveals the first nearest later event even when display order differs from sequence order', async () => {
+  const timeline = [event(2, 'text', { role: 'user', text: 'question' }), event(10, 'text', { text: 'later' }),
+    event(6, 'text', { text: 'nearest' }), { ...event(6, 'text', { text: 'tie' }), id: 'tie' }];
+  const timelineSections = timeline.map(event => ({ kind: 'event' as const, event, final: false }));
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function () { scrolled.push((this as HTMLElement).dataset.timelineEvent ?? ''); };
+  render(<TimelineView {...props} readingScopeKey="source-order" timeline={timeline} timelineSections={timelineSections}/>);
+  act(() => window.dispatchEvent(new CustomEvent('dutydeck:show-history-turn', { detail: { sequence: 5 } })));
+  await waitFor(() => expect(scrolled.at(-1)).toBe('source-6'));
+  act(() => window.dispatchEvent(new CustomEvent('dutydeck:show-history-turn', { detail: { sequence: 5, eventId: 'tie' } })));
+  await waitFor(() => expect(scrolled.at(-1)).toBe('tie'));
+});
+
 it('keeps an expanded turn intact while live text arrives and updates its local end date across midnight', async () => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 9, 23, 23, 59).getTime());
   const endedAt = new Date(2026, 9, 23, 17, 15).toISOString();

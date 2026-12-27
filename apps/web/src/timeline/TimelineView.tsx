@@ -536,9 +536,14 @@ function eventsInSections(sections: TimelineSection[]) {
 function containsSource(row: TimelineTurn, sequence: number) {
   if (row.summary) return sequence >= row.summary.firstSequence && sequence <= row.summary.lastSequence;
   if (row.place) return sequence >= row.place[1] && sequence <= row.place[2];
-  const sequences = eventsInSections(row.sections).map(event => event.sequence).filter(sequence => sequence > 0);
-  const range = sequences.reduce((range, value) => ({ first: Math.min(range.first, value), last: Math.max(range.last, value) }), { first: Infinity, last: -Infinity });
-  return sequence >= range.first && sequence <= range.last;
+  let first = Infinity, last = -Infinity;
+  for (const event of eventsInSections(row.sections)) {
+    if (event.sequence > 0) {
+      first = Math.min(first, event.sequence);
+      last = Math.max(last, event.sequence);
+    }
+  }
+  return sequence >= first && sequence <= last;
 }
 function findSourceElement(id: string) {
   return [...document.querySelectorAll<HTMLElement>('[data-timeline-event]')].find(element => element.dataset.timelineEvent === id);
@@ -546,9 +551,13 @@ function findSourceElement(id: string) {
 function revealSource(sections: TimelineSection[], source: HistorySource, canonical: DockEvent[], choices?: Map<string, boolean>) {
   const original = canonical.find(event => event.sequence === source.sequence);
   const all = eventsInSections(sections);
-  const target = all.find(event => event.id === source.eventId)
-    ?? (original?.type === 'tool_result' && original.data.id ? all.find(event => (event.type === 'tool_call' || event.type === 'tool_result') && event.data.id === original.data.id) : undefined)
-    ?? all.filter(event => event.sequence >= source.sequence).sort((left, right) => left.sequence - right.sequence)[0];
+  let target = all.find(event => event.id === source.eventId)
+    ?? (original?.type === 'tool_result' && original.data.id ? all.find(event => (event.type === 'tool_call' || event.type === 'tool_result') && event.data.id === original.data.id) : undefined);
+  if (!target) {
+    for (const event of all) {
+      if (event.sequence >= source.sequence && (!target || event.sequence < target.sequence)) target = event;
+    }
+  }
   if (!target) return;
   for (const section of sections) if (section.kind === 'activity') for (const group of section.groups) if (group.events.includes(target)) {
     choices?.set(`activity:${section.groups[0]?.id ?? section.startedAt}:${section.hasAnswer}`, true);

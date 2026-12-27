@@ -21,6 +21,13 @@ describe('unread results', () => {
     expect(isResultUnread('a', undefined)).toBe(false);
   });
 
+  it('uses only the final result per session to establish the baseline', () => {
+    observeResults([row('a', result(20)), row('b', result(9)), row('a', result(5)), row('c', result(3))]);
+    expect(isResultUnread('a', result(6))).toBe(true);
+    expect(isResultUnread('late', result(9))).toBe(false);
+    expect(isResultUnread('late', result(10))).toBe(true);
+  });
+
   it('marks a result read only once it has been displayed, whichever arrives first', () => {
     observeResults([row('a', result(5))]);
     observeResults([row('a', result(12))]);

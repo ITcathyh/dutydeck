@@ -12,6 +12,7 @@
  * Run: npx vitest run packages/pty-driver/src/driver-resume.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { useTestEnvironment } from '../test-support/environment.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -57,32 +58,7 @@ const SESSION_ID = `ses_${randomUUID()}`;
  *  所有断言、生命周期契约不变。 */
 const FIXTURE_TIMINGS = { quiescenceMs: 100, spinnerGuardMs: 100, terminalDrainMs: 300 } as const;
 
-let tempRoots: string[] = [];
-const savedEnv: Record<string, string | undefined> = {};
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `dutydeck-drv-${prefix}-`));
-  tempRoots.push(dir);
-  return dir;
-}
-
-function setEnv(key: string, value: string): void {
-  if (!(key in savedEnv)) savedEnv[key] = process.env[key];
-  process.env[key] = value;
-}
-
-beforeEach(() => {
-  tempRoots = [];
-});
-
-afterEach(() => {
-  for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true });
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  for (const key of Object.keys(savedEnv)) delete savedEnv[key];
-});
+const { makeTempDir, setEnv } = useTestEnvironment('drv');
 
 function agentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {

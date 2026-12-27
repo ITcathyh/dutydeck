@@ -30,11 +30,11 @@
  *
  * Run: npx vitest run packages/pty-driver/src/env-passthrough.test.ts
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, it, expect } from 'vitest';
+import { useTestEnvironment } from '../test-support/environment.js';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfig, NormalizedDriverEvent } from '@dutydeck/shared';
 import { ALL_CLI_IDS, getCliProfile, type CliAdapter, type PtyLike } from '@dutydeck/cli-adapters';
@@ -51,37 +51,7 @@ const claudeAdapters: ReadonlySet<string> = new Set(ALL_CLI_IDS.filter(id => get
 const SESSION_ID = `ses_${randomUUID()}`;
 const SESSION_UUID = SESSION_ID.replace(/^ses_/, '');
 
-let tempRoots: string[] = [];
-const savedEnv: Record<string, string | undefined> = {};
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `dutydeck-env-${prefix}-`));
-  tempRoots.push(dir);
-  return dir;
-}
-
-function setEnv(key: string, value: string): void {
-  if (!(key in savedEnv)) savedEnv[key] = process.env[key];
-  process.env[key] = value;
-}
-
-function unsetEnv(key: string): void {
-  if (!(key in savedEnv)) savedEnv[key] = process.env[key];
-  delete process.env[key];
-}
-
-beforeEach(() => {
-  tempRoots = [];
-});
-
-afterEach(() => {
-  for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true });
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  for (const key of Object.keys(savedEnv)) delete savedEnv[key];
-});
+const { makeTempDir, setEnv } = useTestEnvironment('env');
 
 async function waitForAssert<T>(fn: () => T, timeoutMs = 20_000, intervalMs = 20): Promise<T> {
   const start = Date.now();
@@ -624,7 +594,7 @@ describe('omitting env keeps the previous behaviour', () => {
     const dir = makeTempDir('daemon-claude');
     const cwd = makeTempDir('cwd');
     setEnv('CLAUDE_CONFIG_DIR', dir);
-    unsetEnv('CODEX_HOME');
+    setEnv('CODEX_HOME', undefined);
 
     const projectDir = join(dir, 'projects', cwd.replace(/[^A-Za-z0-9-]/g, '-'));
     mkdirSync(projectDir, { recursive: true });

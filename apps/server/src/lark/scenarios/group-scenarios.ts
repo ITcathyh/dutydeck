@@ -155,11 +155,16 @@ export class LarkScenarios {
       if (scenarioBindingStatus(pack, binding) === 'stale') return [`**${pack.title}**：场景包升级到 v${pack.version}，需要在群里重新确认`];
       const head = `**${pack.title}**：${scenarioSummary(pack, resolveScenarioParams(pack, binding.params).params)}；今天${pack.status.actedLabel}`;
       if (pack.mode === 'model') {
-        const decisions = today.filter(item => !isDecisionGate(item));
-        const used = decisions.filter(item => snapshotScenario(item)?.status === 'used' && snapshotScenario(item)?.packId === pack.id);
-        const acted = used.filter(item => item.action !== 'silent' && item.status === 'sent').length;
-        const skipped = used.filter(item => item.action === 'silent' || ['suppressed', 'failed'].includes(item.status)).length;
-        const abstained = decisions.filter(item => snapshotScenario(item)?.status === 'abstained' && snapshotScenario(item)?.packId === pack.id).length;
+        let acted = 0, skipped = 0, abstained = 0;
+        for (const item of today) {
+          if (isDecisionGate(item)) continue;
+          const scenario = snapshotScenario(item);
+          if (scenario?.packId !== pack.id) continue;
+          if (scenario.status === 'abstained') abstained++;
+          if (scenario.status !== 'used') continue;
+          if (item.action === 'silent' || item.status === 'suppressed' || item.status === 'failed') skipped++;
+          else if (item.status === 'sent') acted++;
+        }
         return [`${head} ${acted} 条，跳过 ${skipped} 条${abstained ? `，取材料失败 ${abstained} 条` : ''}`];
       }
       const records = today.filter(item => scenarioRecordOf(item)?.packId === pack.id);

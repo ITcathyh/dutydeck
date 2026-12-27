@@ -1,5 +1,5 @@
 import type { DriverRegistry } from './driver-registry.js';
-import type { AgentDriver, AttemptRef, BoundExecutionRepository, CommitResult, ExecutionActor, PublicTaskRecord, RepositoryBundle, ResourceCheckRef, Session, SessionFence, TaskAttempt, TaskRecord } from '@dutydeck/shared';
+import type { AgentDriver, AttemptRef, BoundExecutionRepository, CommitResult, ExecutionActor, PublicTaskRecord, RepositoryBundle, ResourceCheckRef, Session, SessionFence, TaskAttempt, TaskExecutionProjection, TaskRecord } from '@dutydeck/shared';
 import { backgroundKindFor, executionActorSchema, RuntimeError } from '@dutydeck/shared';
 import type { RuntimeHost } from './host-ports.js';
 import { digest, LocalDriverLedger } from '../ledger.js';
@@ -175,13 +175,14 @@ export class Scheduler {
       }
       catch (error) { this.deps.warnCaught('drainQueue.readQueuedTasks', id, error); this.queueBlocked.add(id); return; }
       if (next && this.deps.repos.execution.getAcceptedTask(next.id)?.input?.version !== 2) { this.queueBlocked.add(id); return; }
-      const retry = next && this.deps.repos.execution.getTaskExecution(next.id)?.currentAttempt?.automaticRetry;
+      const current = next && this.deps.repos.execution.getTaskExecution(next.id);
+      const retry = current?.currentAttempt?.automaticRetry;
       if (next && retry && Date.parse(retry.dueAt) > Date.now()) {
         this.scheduleRetry(id, next.id, Math.min(2_147_483_647, Date.parse(retry.dueAt) - Date.now()));
         return;
       }
       let expired = false;
-      try { expired = !!next && await this.expireStaleQueued(session, next); }
+      try { expired = !!next && await this.expireStaleQueued(session, next, current); }
       catch (error) {
         // 取消没成功也不能把旧消息交给 Agent。
         this.deps.options.log?.warn({ sessionId: id, taskId: next!.id, error }, 'Expiring a stale queued task failed');
@@ -243,12 +244,11 @@ export class Scheduler {
    * 排头任务从未开始、已排队超过 24 小时，又不是同会话上一条任务刚由 Agent 跑完、按顺序轮到它：多半是被挡了很久的旧消息，
    * 现在执行会出乎发送者意料。以安装所有者身份取消，并提醒需要时重发。
    */
-  private async expireStaleQueued(session: Session, task: TaskRecord) {
+  private async expireStaleQueued(session: Session, task: TaskRecord, current: TaskExecutionProjection | undefined) {
     // 记忆管线管理自己的超时与重试；通用取消会被它当作失败并重新建作业。
     if (backgroundKindFor(session.source)?.managesQueueExpiry) return false;
     const now = Date.now();
     if (now - Date.parse(task.createdAt) <= QUEUED_TASK_EXPIRE_MS) return false;
-    const current = this.deps.repos.execution.getTaskExecution(task.id);
     const attempt = current?.currentAttempt;
     if (!current || attempt && (attempt.submissionState !== 'not_submitted' || attempt.automaticRetry || attempt.manualRetry)) return false;
     const handedOff = (await this.deps.repos.tasks.listBySession(session.id)).some(item => now - Date.parse(item.updatedAt) < QUEUE_HANDOFF_MS

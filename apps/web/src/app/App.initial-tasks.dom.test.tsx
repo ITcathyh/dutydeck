@@ -6,20 +6,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { mockAppDefaults } from './mock-app-defaults';
 import { api, type DockEvent, type Session, type Task } from '../api';
+import { MockEventSource } from '../stream/mock-event-source';
 import { useDockStore } from '../sessions/store';
 import { resetComposerDrafts } from '../composer/composer-draft';
 
-class EventSourceStub {
-  static instances: EventSourceStub[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  listeners = new Map<string, (message: MessageEvent<string>) => void>();
-  closed = false;
-  constructor(readonly url: string) { EventSourceStub.instances.push(this); }
-  addEventListener(type: string, listener: (message: MessageEvent<string>) => void) { this.listeners.set(type, listener); }
-  emit(event: DockEvent) { this.listeners.get(event.type)?.({ data: JSON.stringify(event) } as MessageEvent<string>); }
-  close() { this.closed = true; }
-}
 const task: Task = { id: 't1', sessionId: 's1', prompt: 'verify startup behavior', status: 'running', createdAt: '2026-10-22T00:00:00Z', updatedAt: '2026-10-22T00:00:00Z' };
 const initialSession: Session = { id: 's1', agentId: 'codex', cwd: '/tmp/synthetic', state: 'thinking', runId: 'r1', permissionMode: 'full-trust', createdAt: task.createdAt, updatedAt: task.updatedAt };
 const historical: DockEvent = { id: 'e10', sequence: 10, type: 'text', timestamp: task.createdAt, data: { role: 'user', text: task.prompt } };
@@ -37,11 +27,11 @@ afterEach(() => {
   resetComposerDrafts();
   window.localStorage.clear();
   window.history.replaceState(null, '', '/');
-  EventSourceStub.instances = [];
+  MockEventSource.instances = [];
 });
 
 it.each(['completed', 'reconcile_required'])('refreshes the full %s task after its initial snapshot settles', async status => {
-  vi.stubGlobal('EventSource', EventSourceStub);
+  vi.stubGlobal('EventSource', MockEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   let currentSession = initialSession;
   let currentTasks: Task[] = [task];
@@ -72,24 +62,24 @@ it.each(['completed', 'reconcile_required'])('refreshes the full %s task after i
   try {
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     expect(client.getQueryData(['tasks', 's1'])).toBeUndefined();
-    expect(EventSourceStub.instances).toHaveLength(0);
+    expect(MockEventSource.instances).toHaveLength(0);
     expect(events.mock.calls.some(([, query]) => query?.direction === 'forward' && query.after === 0)).toBe(true);
     await act(async () => releaseHistory([...Array.from({ length: 9 }, (_, index): DockEvent => ({ id: 'prefix-' + index, sequence: index + 1, type: 'status', timestamp: task.createdAt, data: {} })), historical]));
-    await waitFor(() => expect(EventSourceStub.instances).toHaveLength(1));
-    const stream = EventSourceStub.instances[0]!;
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const stream = MockEventSource.instances[0]!;
     expect(stream.url).toContain('after=10');
     await act(async () => { stream.onopen?.(new Event('open')); });
     expect(fetcher).toHaveBeenCalledTimes(1);
     currentSession = { ...initialSession, state: 'interrupted', updatedAt: taskEvent.timestamp };
     currentTasks = [{ ...task, status, updatedAt: taskEvent.timestamp }];
-    act(() => { stream.emit({ ...taskEvent, data: { task: { ...taskEvent.data.task, status } } }); stream.emit(statusEvent); });
+    act(() => { stream.emit(taskEvent.type, { ...taskEvent, data: { task: { ...taskEvent.data.task, status } } }); stream.emit(statusEvent.type, statusEvent); });
     await waitFor(() => expect(client.getQueryData<Session[]>(['sessions'])?.[0]?.state).toBe('interrupted'));
     expect(client.getQueryData(['tasks', 's1'])).toBeUndefined();
     expect(fetcher).toHaveBeenCalledTimes(1);
     await act(async () => releaseTasks(response([task])));
     await waitFor(() => expect(client.getQueryData<Task[]>(['tasks', 's1'])).toEqual(currentTasks));
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(EventSourceStub.instances).toHaveLength(1);
+    expect(MockEventSource.instances).toHaveLength(1);
     if (status === 'reconcile_required') {
       expect(await screen.findByRole('button', { name: '重新执行' })).toBeTruthy();
       expect(screen.getByRole('button', { name: '标为已完成' })).toBeTruthy();

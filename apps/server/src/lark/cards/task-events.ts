@@ -36,15 +36,18 @@ export function eventsForRuntimeTask(events: AgentEvent[], taskId: string) {
   if (start < 0) start = events.findIndex(event => isTaskRunningEvent(event, taskId));
   // 两条边界都没有（排队中就被取消）：这一轮从没开始，窗口里没有属于它的事件。
   if (start < 0) return [];
-  const endOffset = events.slice(start + 1).findIndex(event => {
-    if (event.type !== 'task') return false;
+  let end = events.length, attempt: string | undefined;
+  for (let index = start; index < events.length; index++) {
+    const event = events[index]!;
+    if (event.type !== 'task') continue;
+    if (event.taskId === taskId && event.attemptId) attempt = event.attemptId;
     const task = (event.data as any)?.task;
-    return task?.id === taskId && terminalTaskStates.has(task.status);
-  });
+    if (index > start && task?.id === taskId && terminalTaskStates.has(task.status)) {
+      end = index;
+      break;
+    }
+  }
   // Background follow-ups are run-level: they never count as this turn's progress or result.
-  const end = endOffset < 0 ? events.length : start + 1 + endOffset;
-  const attempt = events.slice(start, endOffset < 0 ? end : end + 1)
-    .reverse().find(event => event.type === 'task' && event.taskId === taskId && event.attemptId)?.attemptId;
   return events.slice(start + 1, end).filter(event => !isBackgroundFollowup(event) && (!isLarkBackgroundSnapshot(event)
     || (!event.taskId || event.taskId === taskId) && (!event.attemptId || !attempt || event.attemptId === attempt)));
 

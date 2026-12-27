@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { roleProfilesApi, agentModelSettingsApi, api, ApiError, type Agent, type LarkBotConfig, type LarkConfig, type ManagedGroup } from '../../api';
+import { renderWithClient } from '../../testing/render-with-client';
 import { resetDrafts, useDraftStore } from '../draft-store';
 import { LarkConfigModal } from './LarkConfigModal';
 import { BotManagement } from './BotManagement';
@@ -71,15 +72,7 @@ const mockGroups: ManagedGroup[] = [
   }
 ];
 
-function renderWithClient(ui: React.ReactElement) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-  });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
-}
-
 // 多数用例共用的标准三查询 mock：单个 mockBot、空群列表、空模型列表。
-// 需要自定义 bot/群的用例仍内联覆盖，或用本文件内的 stubTwoBots / mockQueries。
 function stubStandardQueries(bot: LarkBotConfig = mockBot) {
   vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [bot], listeningDisabled: false });
   vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
@@ -1155,16 +1148,10 @@ describe('idle context compaction configuration', () => {
     return renderWithClient(<BotManagement selectedAppId="cli_test_1" onSelectBot={() => {}} onOpenLarkSetup={() => {}} onSelectGroup={() => {}} agents={mockAgents} />);
   }
 
-  function mockQueries(bot: LarkBotConfig = mockBot) {
-    vi.spyOn(api, 'larkConfig').mockResolvedValue({ configured: true, bots: [bot], listeningDisabled: false });
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: [] });
-    vi.spyOn(api, 'agentModels').mockResolvedValue({ models: [], reasoningEfforts: [] });
-  }
-
   it('defaults on, saves disabled/custom hours, and restores saved settings after reopening', async () => {
     const user = userEvent.setup();
     let savedBot = { ...mockBot };
-    mockQueries();
+    stubStandardQueries();
     vi.mocked(api.larkConfig).mockImplementation(async () => ({ configured: true, bots: [savedBot], listeningDisabled: false }));
     const save = vi.spyOn(api, 'saveLarkConfig').mockImplementation(async input => {
       savedBot = { ...savedBot, revision: savedBot.revision! + 1, idleCompactEnabled: input.idleCompactEnabled, idleCompactHours: input.idleCompactHours };
@@ -1199,7 +1186,7 @@ describe('idle context compaction configuration', () => {
 
   it('keeps invalid hours in the draft across reopening and blocks save until corrected', async () => {
     const user = userEvent.setup();
-    mockQueries();
+    stubStandardQueries();
     const save = vi.spyOn(api, 'saveLarkConfig');
     const view = renderBot();
     const hours = await screen.findByRole('spinbutton', { name: '空闲时长（小时）' });
@@ -1222,7 +1209,7 @@ describe('idle context compaction configuration', () => {
 
   it('retains compaction edits after a revision conflict', async () => {
     const user = userEvent.setup();
-    mockQueries();
+    stubStandardQueries();
     vi.spyOn(api, 'saveLarkConfig').mockRejectedValue(new ApiError('版本冲突', 'LARK_CONFIG_REVISION_CONFLICT', 409));
     renderBot();
     await user.click(await screen.findByRole('checkbox', { name: '空闲后自动压缩上下文' }));

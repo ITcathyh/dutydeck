@@ -86,13 +86,15 @@ export class SessionGate {
   }
 
   stuckWorkspaceBlockers(blockers: ExecutionBlocker[]) {
-    const status = (block: ExecutionBlocker) => block.taskId ? this.taskStatus(block.taskId) : undefined;
-    const busy = new Set(blockers.filter(block => ['running', 'queued'].includes(status(block) ?? '') ||
-      this.facts.attempt_active(block.sessionId)).map(block => block.sessionId));
+    const states = blockers.map(block => ({ block, status: block.taskId ? this.taskStatus(block.taskId) : undefined }));
+    const busy = new Set<string>();
+    for (const { block, status } of states) {
+      if (status === 'running' || status === 'queued' || this.facts.attempt_active(block.sessionId)) busy.add(block.sessionId);
+    }
     const stuck = new Map<string, { block: ExecutionBlocker; unknown: boolean }>();
-    for (const block of blockers) {
+    for (const { block, status } of states) {
       if (busy.has(block.sessionId) || stuck.has(block.sessionId)) continue;
-      const unknown = status(block) === 'reconcile_required';
+      const unknown = status === 'reconcile_required';
       if (!unknown && block.code === 'WORKSPACE_PHYSICAL_RESOURCE_UNSAFE' && this.hasDriver(block.sessionId)
         && this.stops.reason(block.sessionId) === undefined) continue;
       stuck.set(block.sessionId, { block, unknown });

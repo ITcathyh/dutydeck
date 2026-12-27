@@ -4,24 +4,12 @@ import { waitFor } from '../testing/wait-for';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type DockEvent, type Session, type Task } from '../api';
 import { createEventWindow } from './event-history';
-import type { MockableEventSource } from './sse';
+import { MockEventSource } from './mock-event-source';
 import { useSessionStream } from './useSessionStream';
 import { loadSessions, recordSessionStatusUpdates } from '../queries/session-list';
 
 const event = (sequence: number): DockEvent => ({ id: `e${sequence}`, sequence, type: 'text', timestamp: '', data: { text: String(sequence) } });
 const session: Session = { id: 's1', agentId: 'codex', state: 'idle', cwd: '/repo', runId: 'r1', createdAt: '', updatedAt: '' };
-
-class MockEventSource implements MockableEventSource {
-  static instances: MockEventSource[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  private listeners = new Map<string, (message: MessageEvent<string>) => void>();
-  constructor(readonly url: string) { MockEventSource.instances.push(this); }
-  addEventListener(type: string, listener: (message: MessageEvent<string>) => void) { this.listeners.set(type, listener); }
-  emit(type: string, value: DockEvent) { this.listeners.get(type)?.({ data: JSON.stringify(value) } as MessageEvent<string>); }
-  closed = false;
-  close() { this.closed = true; }
-}
 
 beforeEach(() => { MockEventSource.instances = []; vi.stubGlobal('EventSource', MockEventSource); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -326,10 +314,13 @@ it('applies recovered status metadata without regressing a newer live status', a
   const view = render(<QueryClientProvider client={client}><Harness/></QueryClientProvider>);
   try {
     act(() => MockEventSource.instances[0]!.emit('text', event(12)));
-    act(() => MockEventSource.instances[0]!.emit('status', { ...event(13), type: 'status', data: { state: 'completed' } }));
+    act(() => {
+      MockEventSource.instances[0]!.emit('status', { ...event(13), type: 'status', data: { state: 'thinking', reasoningEffort: 'high' } });
+      MockEventSource.instances[0]!.emit('status', { ...event(14), type: 'status', data: { state: 'completed' } });
+    });
     await waitFor(() => expect(client.getQueryData<Session[]>(['sessions'])?.[0]?.state).toBe('completed'));
     await act(async () => recover([earlier, event(12)]));
-    await waitFor(() => expect(client.getQueryData<Session[]>(['sessions'])?.[0]).toMatchObject({ state: 'completed', model: 'new-model' }));
+    await waitFor(() => expect(client.getQueryData<Session[]>(['sessions'])?.[0]).toMatchObject({ state: 'completed', model: 'new-model', reasoningEffort: 'high' }));
     act(() => MockEventSource.instances[0]!.emit('status', earlier));
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(client.getQueryData<Session[]>(['sessions'])?.[0]?.state).toBe('completed');

@@ -201,6 +201,24 @@ describe('H4：取材料失败时包弃权，规则按没有这个包重新求�
 });
 
 describe('H5/H9：回复和执行读冻结内容，投递前再看一次绑定', () => {
+  it('/status 只统计今天命中的场景，未发出的候选回复不算跳过', async () => {
+    const h = await harness();
+    await h.enableFaq();
+    const decision = (await h.ask('om_status', '订单服务 5xx 怎么排查'))!;
+    expect(scenarioOf(decision)?.status).toBe('used');
+    vi.spyOn(h.repository, 'listDecisions').mockResolvedValue([
+      { ...decision, action: 'silent', status: 'sent' },
+      { ...decision, action: 'reply', status: 'candidate' },
+      { ...decision, action: 'reply', status: 'suppressed' },
+      { ...decision, action: 'act', status: 'failed' },
+      { ...decision, action: 'reply', status: 'sent' },
+      { ...decision, action: 'act', status: 'sent', createdAt: '2000-01-01T00:00:00Z' },
+      { ...decision, inputSnapshot: { ...decision.inputSnapshot, gate: 'bot_turn' } },
+      { ...decision, inputSnapshot: { scenario: { packId: 'other', status: 'used' } } }
+    ]);
+    expect(await h.participation.describe(scope)).toContain('今天回答 1 条，跳过 3 条');
+  });
+
   it('判 reply：回复生成拿到的就是判定时冻结的快照，引用场景材料作证据；/status 记回答 1 条', async () => {
     const h = await harness();
     await h.enableFaq();

@@ -5,56 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AutostartCommandOutput } from '../autostart/autostart.js';
 import { daemonRestart, daemonStart, daemonStatus, daemonStop, systemdRestartTarget } from './command.js';
 import { defaultDaemonDir, lastDaemonDirPointerFile, pidAlive, readDaemonStatus, writeLastDaemonDir, writeState, type DaemonState } from './daemon.js';
 import { expectOwnDaemonDir } from './daemon-dir.test-helpers.js';
+import { UNIT, UNIT_EXEC, UNIT_SCRIPT, passingSqlite, systemctl, type World } from './systemctl.test-helpers.js';
 
-const UNIT = 'dutydeck-test.service';
-const UNIT_EXEC = '/opt/node22/bin/node';
-const UNIT_SCRIPT = '/opt/dutydeck/dist/cli.js';
-
-type Verb = 'show' | 'start' | 'stop' | 'restart';
-
-/** 假的 user systemd：记录每次 systemctl 调用，按 world 回答 show，并在 start/stop/restart 时执行注入的副作用。 */
-interface World {
-  loaded?: boolean;
-  subState?: string;
-  mainPid?: number;
-  environment?: string;
-  workingDirectory?: string;
-  fail?: Partial<Record<Verb, AutostartCommandOutput>>;
-  on?: Partial<Record<Exclude<Verb, 'show'>, () => Promise<void>>>;
-}
-
-function systemctl(world: World) {
-  const calls: string[] = [];
-  const run = async (command: string, args: readonly string[]): Promise<AutostartCommandOutput> => {
-    calls.push([command, ...args].join(' '));
-    const verb = args[1] as Verb;
-    const failure = world.fail?.[verb];
-    if (failure) return failure;
-    if (verb === 'show') {
-      return {
-        status: 0,
-        stderr: '',
-        stdout: [
-          `LoadState=${world.loaded === false ? 'not-found' : 'loaded'}`,
-          `SubState=${world.subState ?? 'running'}`,
-          `MainPID=${world.mainPid ?? 0}`,
-          `Environment=${world.environment ?? `PATH=/usr/bin DUTYDECK_SUPERVISOR=systemd DUTYDECK_SYSTEMD_UNIT=${UNIT}`}`,
-          `WorkingDirectory=${world.workingDirectory ?? ''}`,
-          `ExecStart={ path=${UNIT_EXEC} ; argv[]=${UNIT_EXEC} ${UNIT_SCRIPT} start --foreground ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`
-        ].join('\n') + '\n'
-      };
-    }
-    await world.on?.[verb as Exclude<Verb, 'show'>]?.();
-    return { status: 0, stdout: '', stderr: '' };
-  };
-  return { calls, run };
-}
-
-const passingSqlite = (options?: SqliteDriverCheckOptions): SqliteDriverCheck => ({ ok: true, execPath: options?.execPath ?? process.execPath });
 const failingSqlite = (options?: SqliteDriverCheckOptions): SqliteDriverCheck => ({
   ok: false, execPath: options?.execPath ?? '/usr/local/node-v26.5.0/bin/node', nodeVersion: 'v26.5.0', modules: '147',
   error: 'The module better_sqlite3.node was compiled against a different Node.js version using NODE_MODULE_VERSION 127'

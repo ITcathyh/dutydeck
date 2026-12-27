@@ -273,6 +273,19 @@ export function assertAdmissionMatchesAccepted(label: AutomationTaskLabel, admis
   }
 }
 
+const newestOccurrenceFirst = (a: SessionScheduleOccurrence, b: SessionScheduleOccurrence) =>
+  b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.id.localeCompare(a.id);
+
+function groupOccurrencesBySchedule(occurrences: SessionScheduleOccurrence[]) {
+  const histories = new Map<string, SessionScheduleOccurrence[]>();
+  for (const occurrence of occurrences) {
+    const group = histories.get(occurrence.scheduleId);
+    if (group) group.push(occurrence);
+    else histories.set(occurrence.scheduleId, [occurrence]);
+  }
+  return histories;
+}
+
 function publicSchedule(value: SessionSchedule): PublicSessionSchedule {
   const { actorId: _actorId, taskStartOccurrenceId: _taskStartOccurrenceId, stopRequestId: _stopRequestId, pendingOccurrence: _pendingOccurrence, ...record } = value;
   return record;
@@ -501,7 +514,7 @@ export class AutomationStore {
       return { schedules, subscriptions: [], occurrences: [] };
     }
     const sessionIds = await this.matterSessionIds(sessionId, actorId);
-    const [schedules, subscriptions, occurrences] = await Promise.all([
+    const [schedules, subscriptions, occurrenceRecords] = await Promise.all([
       this.listRecords(SCHEDULE_PREFIX, readStoredSessionSchedule, undefined, { field: 'sessionId', values: sessionIds }),
       this.listRecords(CI_PREFIX, value => ciSubscriptionSchema.parse(value), undefined, { field: 'sessionId', values: [sessionId] }),
       this.listRecords(OCCURRENCE_PREFIX, value => sessionScheduleOccurrenceSchema.parse(value), undefined, { field: 'sessionId', values: sessionIds })
@@ -522,9 +535,11 @@ export class AutomationStore {
         : { kind: 'unavailable' };
     }));
     const runStates: NonNullable<SessionAutomationList['runStates']> = {};
+    const occurrences = occurrenceRecords.map(item => item.value);
+    const histories = groupOccurrencesBySchedule(occurrences);
     const publicScheduleIds = new Set(publicSchedules.map(schedule => schedule.id));
     await Promise.all(schedules.map(item => item.value).filter(item => publicScheduleIds.has(item.id)).map(async schedule => {
-      const history = occurrences.map(item => item.value).filter(item => item.scheduleId === schedule.id).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.id.localeCompare(a.id));
+      const history = histories.get(schedule.id)?.sort(newestOccurrenceFirst) ?? [];
       runStates[schedule.id] = await this.runState(schedule, history);
     }));
     const preconditions: NonNullable<SessionAutomationList['preconditions']> = {};
@@ -538,7 +553,7 @@ export class AutomationStore {
       preconditions,
       schedules: publicSchedules,
       subscriptions: subscriptions.map(item => item.value).filter(item => item.sessionId === sessionId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-MAX_RECORDS).map(publicSubscription),
-      occurrences: occurrences.map(item => item.value).filter(item => sessionIds.includes(item.sessionId)).sort((a, b) => a.scheduledForUtc.localeCompare(b.scheduledForUtc)).slice(-MAX_RECORDS).map(publicOccurrence)
+      occurrences: occurrences.filter(item => sessionIds.includes(item.sessionId)).sort((a, b) => a.scheduledForUtc.localeCompare(b.scheduledForUtc)).slice(-MAX_RECORDS).map(publicOccurrence)
     };
   }
 
@@ -573,9 +588,9 @@ export class AutomationStore {
       const unknown = value.taskId && this.execution.getTaskExecutionState(value.taskId)?.attempts.some(attempt => attempt.state === 'reconcile_required' || attempt.state === 'legacy_unresolved');
       return value.runStatus === 'blocked' || unknown || value.taskId && this.automation.options.awaitingHuman?.(value.executionSessionId ?? value.sessionId) ? 'awaiting_human' : 'running';
     }
-    const latest = history[0] && migrateOccurrence(history[0]);
+    const latest = history[0];
     // 被跳过的触发不带工作项；看最近一次真正启动的工作项。
-    const started = history.map(migrateOccurrence).find(item => item.workItemId);
+    const started = history.find((item): item is SessionScheduleOccurrenceV2 => item.schemaVersion === 2 && !!item.workItemId);
     if (started?.workItemId && this.automation.options.workTemplates) {
       const status = await this.automation.options.workTemplates.progress(started.workItemId).catch(() => undefined);
       if (status === 'awaiting_confirmation' || status === 'blocked') return 'awaiting_human';
@@ -821,10 +836,7 @@ export class AutomationStore {
   }
 
   async getScheduleHistory(sessionId: string, id: string, actorId?: string): Promise<PublicSessionScheduleOccurrence[]> {
-    await this.automation.service.getScheduleDefinition(sessionId, id, actorId);
-    const occurrences = await this.listRecords(OCCURRENCE_PREFIX, value => sessionScheduleOccurrenceSchema.parse(value), undefined, { field: 'scheduleId', values: [id], sessionId });
-    return occurrences.map(item => item.value).filter(item => item.sessionId === sessionId && item.scheduleId === id)
-      .sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.id.localeCompare(a.id)).slice(0, MAX_RECORDS).map(publicOccurrence);
+    return (await this.getScheduleHistoryPage(sessionId, id, 0, MAX_RECORDS, actorId)).occurrences;
   }
 
   async listSchedules(query: AutomationScheduleQuery, authorize: (sessionId: string) => Promise<boolean | { actorId?: string }>): Promise<AutomationSchedulePage> {
@@ -850,18 +862,14 @@ export class AutomationStore {
     // Decode each history row once, only after the source session is authorized.
     const occurrences = (await this.listRecords(OCCURRENCE_PREFIX, value => sessionScheduleOccurrenceSchema.parse(value), undefined, { field: 'sessionId', values: [...sessions.keys()] }))
       .map(item => item.value).filter(item => sessions.has(item.sessionId));
-    const histories = new Map<string, SessionScheduleOccurrence[]>();
-    for (const occurrence of occurrences) {
-      const group = histories.get(occurrence.scheduleId) ?? [];
-      group.push(occurrence); histories.set(occurrence.scheduleId, group);
-    }
+    const histories = groupOccurrencesBySchedule(occurrences);
     const sessionTasks = new Map<string, TaskRecord[]>();
     const counts: AutomationSchedulePage['counts'] = { blocked: 0, queued: 0, running: 0, delivery: 0, disabled: 0, ready: 0, error: 0 };
     const items: AutomationScheduleSummary[] = [];
     for (const { value: schedule } of records) {
       const session = sessions.get(schedule.sessionId);
       if (!session || schedule.deletedAt) continue;
-      const history = (histories.get(schedule.id) ?? []).sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.id.localeCompare(a.id));
+      const history = histories.get(schedule.id)?.sort(newestOccurrenceFirst) ?? [];
       const latest = history[0];
       const open = history.find(item => openRunStatuses.has(item.runStatus));
       const executionSessionId = schedule.executionSessionId ?? session.id;
@@ -920,8 +928,8 @@ export class AutomationStore {
     await this.automation.service.getScheduleDefinition(sessionId, id, actorId);
     const records = await this.listRecords(OCCURRENCE_PREFIX, value => sessionScheduleOccurrenceSchema.parse(value), undefined, { field: 'scheduleId', values: [id], sessionId });
     const all = records.map(item => item.value).filter(item => item.sessionId === sessionId && item.scheduleId === id)
-      .sort((a, b) => b.scheduledForUtc.localeCompare(a.scheduledForUtc) || b.id.localeCompare(a.id)).map(publicOccurrence);
-    return { occurrences: all.slice(offset, offset + limit), total: all.length, offset, limit };
+      .sort(newestOccurrenceFirst);
+    return { occurrences: all.slice(offset, offset + limit).map(publicOccurrence), total: all.length, offset, limit };
   }
 
   async getScheduleRun(sessionId: string, scheduleId: string, id: string, actorId?: string): Promise<AutomationRunDetail> {

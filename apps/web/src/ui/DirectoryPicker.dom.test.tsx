@@ -1,8 +1,8 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type SystemDirectoriesResult } from '../api';
+import { renderWithClient } from '../testing/render-with-client';
 import { DirectoryPicker } from './DirectoryPicker';
 
 afterEach(() => vi.restoreAllMocks());
@@ -17,13 +17,6 @@ const mockDirData: SystemDirectoriesResult = {
     { name: 'app-backend', path: '/home/user/projects/app-backend' }
   ]
 };
-
-function renderWithClient(ui: React.ReactElement) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-  });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
-}
 
 describe('DirectoryPicker', () => {
   it('支持直接手动输入路径', async () => {

@@ -105,15 +105,7 @@ function findCrossScopeReason(scope: CollaborationScope, snapshot: Collaboration
 
 export class CollaborationEvaluation {
   private readonly repository: CollaborationRepository;
-  private readonly evaluate: (
-    snapshot: CollaborationSnapshot,
-    policyVersion: string,
-    meta?: CollaborationDeciderMeta
-  ) => Promise<{
-    action: DecisionAction;
-    reason: string;
-    evidenceIds: string[];
-  }>;
+  private readonly evaluate: CollaborationEvaluationOptions['evaluate'];
 
   constructor(options: CollaborationEvaluationOptions) {
     this.repository = options.repository;
@@ -223,7 +215,6 @@ export class CollaborationEvaluation {
         continue;
       }
       const observations = [...snapshot.observations, ...(snapshot.teamContext?.observations ?? []), ...(snapshot.scenario?.status === 'used' ? snapshot.scenario.context?.observations ?? [] : [])];
-      const observationMap = new Map(observations.map(obs => [obs.id, obs]));
 
       // 任一 observation.missing 非空即材料不足（即使本次模型选 silent 或未引用该条）
       const obsWithMissing = observations.find(obs => obs.missing && obs.missing.length > 0);
@@ -240,14 +231,8 @@ export class CollaborationEvaluation {
       }
 
       // 原 decision.evidenceIds 引用材料缺失 → missing
-      let missingOriginalEvidenceId: string | undefined;
-      for (const evId of decision.evidenceIds ?? []) {
-        const obs = observationMap.get(evId);
-        if (!obs || (obs.missing && obs.missing.length > 0)) {
-          missingOriginalEvidenceId = evId;
-          break;
-        }
-      }
+      const observationIds = new Set(observations.map(obs => obs.id));
+      const missingOriginalEvidenceId = (decision.evidenceIds ?? []).find(id => !observationIds.has(id));
       if (missingOriginalEvidenceId) {
         mark(
           {
@@ -339,7 +324,7 @@ export class CollaborationEvaluation {
       }
 
       // 模型引用不存在的证据（幻觉） → failed
-      const hallucinatedEvidenceId = actualOutcome.evidenceIds.find(evId => !observationMap.has(evId));
+      const hallucinatedEvidenceId = actualOutcome.evidenceIds.find(evId => !observationIds.has(evId));
       if (hallucinatedEvidenceId) {
         mark(
           {

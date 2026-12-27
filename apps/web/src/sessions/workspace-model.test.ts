@@ -433,6 +433,12 @@ it('groups matters with an actionable representative, preserves single sessions,
   expect(groupSessionsByMatter([source, child], { source: { sessionId: 'source', taskId: 't', prompt: 'unknown', status: 'reconcile_required', queuedCount: 0, updatedAt: '' } })[0]?.id).toBe('source');
 });
 
+it('keeps the first equally ranked matter representative and the original member order', () => {
+  const matter = { id: 'm', title: 'review', status: 'open' as const, sessionIds: ['done', 'b', 'a'] };
+  const members = matter.sessionIds.map(id => ({ ...session(id, '/repo', id === 'done' ? 'completed' : 'idle', '2026-11-01T00:00:00Z'), matter }));
+  expect(groupSessionsByMatter(members)[0]).toMatchObject({ id: 'b', matter: { sessionIds: ['done', 'b', 'a'] } });
+});
+
 it.each(['waiting', 'blocked'] as const)('retains the matter %s report when a newer sibling fails', status => {
   const matter = { id: 'm', title: 'reported matter', status: 'open' as const, sessionIds: ['source', 'child'] };
   const source = { ...session('source', '/repo', 'completed', '2026-11-01T00:00:00Z'), matter };

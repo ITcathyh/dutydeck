@@ -10,21 +10,17 @@ import { api, type DockEvent, type Session, type Task } from '../api';
 import { useDockStore } from '../sessions/store';
 import { resetDrafts } from '../lark/draft-store';
 import { resetComposerDrafts } from '../composer/composer-draft';
+import { MockEventSource } from '../stream/mock-event-source';
 import type { EventWindow } from '../stream/event-history';
 import { toastStore } from '../ui/useToasts';
 
 // Only transport boundaries and unrelated endpoints are stubbed. App, send/tasks
 // API methods, QueryClient, useSessionStream, SessionStream, and timeline are real.
-class ControlledEventSource {
-  static instances: ControlledEventSource[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  listeners = new Map<string, (message: MessageEvent<string>) => void>();
-  constructor(readonly url: string) { ControlledEventSource.instances.push(this); }
-  addEventListener(type: string, listener: (message: MessageEvent<string>) => void) { this.listeners.set(type, listener); }
-  close() {}
-  emit(event: DockEvent) { this.listeners.get(event.type)?.(new MessageEvent(event.type, { data: JSON.stringify(event) })); }
-}
+beforeEach(() => {
+  MockEventSource.instances = [];
+  vi.stubGlobal('EventSource', MockEventSource);
+  vi.spyOn(api, 'sessionHistory').mockResolvedValue({ turns: [], highWaterMark: 0, liveAfter: 0 });
+});
 
 let client: QueryClient | undefined;
 afterEach(() => {
@@ -56,8 +52,6 @@ function unrelatedApi() {
 
 it.each(['running', 'completed'] as const)('keeps the %s task from SSE/refetch when the queued acknowledgement arrives late', async status => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   let serverSession: Session = { id: 's1', agentId: 'codex', state: 'idle', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   let serverTasks: Task[] = [];
@@ -83,8 +77,8 @@ it.each(['running', 'completed'] as const)('keeps the %s task from SSE/refetch w
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
   await screen.findByRole('textbox', { name: '消息' });
-  await waitFor(() => expect(ControlledEventSource.instances).toHaveLength(1));
-  const stream = ControlledEventSource.instances[0]!;
+  await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+  const stream = MockEventSource.instances[0]!;
   act(() => stream.onopen?.(new Event('open')));
   await waitFor(() => expect(client!.isFetching()).toBe(0));
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: queued.prompt } });
@@ -96,7 +90,7 @@ it.each(['running', 'completed'] as const)('keeps the %s task from SSE/refetch w
   const emit = (type: string, data: unknown) => {
     const event: DockEvent = { id: `event-${++sequence}`, sequence, type, timestamp: at(sequence), taskId: queued.id, data };
     serverEvents.push(event);
-    stream.emit(event);
+    stream.emit(event.type, event);
     return event;
   };
   serverTasks = [{ ...queued, status: 'running', updatedAt: at(2) }];
@@ -142,8 +136,6 @@ it.each(['running', 'completed'] as const)('keeps the %s task from SSE/refetch w
 
 it.each(['queue', 'steer'] as const)('shows a new %s acknowledgement immediately and preserves steering feedback', async mode => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   let sentBody: unknown;
@@ -185,8 +177,6 @@ it.each(['queue', 'steer'] as const)('shows a new %s acknowledgement immediately
 
 it('reuses a UUID for the same unknown queue submission, including a no-op mode selection, and rotates it after acceptance or editing', async () => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   let serverTasks: Task[] = [];
@@ -256,8 +246,6 @@ it('reuses a UUID for the same unknown queue submission, including a no-op mode 
 
 it.each([401, 408])('keeps the same key when a retry after a network failure returns HTTP %d', async status => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'idle', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   const sendBodies: Array<Record<string, unknown>> = [];
@@ -292,8 +280,6 @@ it.each([401, 408])('keeps the same key when a retry after a network failure ret
 
 it('treats a first HTTP 401 as a definite rejection and clears its operation key', async () => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'idle', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   const sendBodies: Array<Record<string, unknown>> = [];
@@ -328,8 +314,6 @@ it('treats a first HTTP 401 as a definite rejection and clears its operation key
 
 it('does not generate a retry key or automatically retry steer after an unknown response', async () => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   const sendBodies: Array<Record<string, unknown>> = [];
@@ -357,8 +341,6 @@ it('does not generate a retry key or automatically retry steer after an unknown 
   expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
 });
 
-beforeEach(() => { vi.spyOn(api, 'sessionHistory').mockResolvedValue({ turns: [], highWaterMark: 0, liveAfter: 0 }); });
-
 vi.mock('../api/skills', async () => { const { api } = await import('../api'); return { fetchSkillCatalog: async (...args: Parameters<typeof api.skills>) => ({ skills: await api.skills(...args), diagnostics: [], partial: false }) }; });
 
 it.each([
@@ -367,8 +349,6 @@ it.each([
 ] as const)('applies the remembered 插话 default for a %s agent', async (protocol, mode, label) => {
   unrelatedApi();
   vi.spyOn(api, 'agents').mockResolvedValue([{ id: 'codex', name: 'Codex', protocol, permissionMode: 'full-trust' }]);
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   localStorage.setItem('dutydeck.send-default', 'steer');
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
@@ -396,8 +376,6 @@ it.each([
 
 it.each(['the retry button after another tab changes the default', 'a plain send after a reload with a changed default'] as const)('replays an unknown submission with its original mode and key through %s', async route => {
   unrelatedApi();
-  ControlledEventSource.instances = [];
-  vi.stubGlobal('EventSource', ControlledEventSource);
   window.history.replaceState(null, '', '/sessions/s1');
   const session: Session = { id: 's1', agentId: 'codex', state: 'thinking', cwd: '/tmp/isolated-workspace', permissionMode: 'full-trust', runId: 'run-s1', createdAt: at(0), updatedAt: at(0) };
   const sendBodies: Array<Record<string, unknown>> = [];

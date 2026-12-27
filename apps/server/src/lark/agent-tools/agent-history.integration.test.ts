@@ -121,6 +121,7 @@ it('preserves saved answer whitespace and reports oversized saved answers as unr
   const task = await exact.run('cli_hist:oc_group:group:user:ou_alice', 'unicode');
   const read = await exact.get(task.session, `/history/${task.taskId}?field=answer`);
   expect(read.json()).toMatchObject({ text: '  🧪\n  ', source: 'attempt', complete: true });
+  expect((await exact.get(task.session, `/history/${task.taskId}`)).json()).toMatchObject({ answer: '🧪' });
   const huge = await harness({ output: 'x'.repeat(600_000) });
   const largeTask = await huge.run('cli_hist:oc_group:group:user:ou_alice', 'oversized');
   const unavailable = await huge.get(largeTask.session, `/history/${largeTask.taskId}?field=answer`);

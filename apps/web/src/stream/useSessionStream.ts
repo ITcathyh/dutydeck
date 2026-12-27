@@ -57,16 +57,15 @@ export function useSessionStream(sessionId: string | undefined, runId: string | 
       if (!batch.length) return;
       const cached = qc.getQueryData<EventWindow>(queryKeys.events(sessionId));
       const cachedEvents = cached?.events ?? [];
-      let statuses = batch.filter(event => event.type === 'status');
+      const statuses = batch.filter(event => event.type === 'status');
       if (statuses.length) {
         const firstStatus = Math.min(...statuses.map(event => event.sequence));
         // A recovered older status may contain metadata absent from later live statuses.
         // The cached window is sorted by sequence, so only its suffix after firstStatus is scanned.
-        const later: import('../api').DockEvent[] = [];
         for (let index = cachedEvents.length - 1; index >= 0 && cachedEvents[index]!.sequence > firstStatus; index--) {
-          if (cachedEvents[index]!.type === 'status') later.push(cachedEvents[index]!);
+          if (cachedEvents[index]!.type === 'status') statuses.push(cachedEvents[index]!);
         }
-        statuses = [...statuses, ...later.reverse()].sort((a, b) => a.sequence - b.sequence);
+        statuses.sort((a, b) => a.sequence - b.sequence);
       }
       const newTask = batch.some(event => event.type === 'task'
         && cachedEvents[eventIndexAtOrAfter(cachedEvents, event.sequence)]?.sequence !== event.sequence);

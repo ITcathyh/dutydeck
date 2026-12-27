@@ -52,9 +52,10 @@ function inChat(session: Pick<Session, 'source' | 'sourceId'>, binding: LarkAgen
  * 任务的最终答复。这一轮用 group send --final 交付过答复时取那条记录（此时助手文本往往只剩一句确认）；
  * 否则取法同记忆提取管线：原任务及其安全自动容量重试正常完成时的助手文本。都读不到时没有回答。
  */
+type HistoryAnswerMode = 'preview' | 'raw';
 type HistoryAnswerRead = { readStatus: 'missing' | 'unsettled' | 'read_error' | 'completed'; source?: 'explicit_final' | 'attempt'; text?: string; error?: string };
 
-async function readHistoryAnswer(repos: TaskResultRepositories, store: ConfigRepository, session: Session, task: TaskRecord, cards: ChannelMapping[] | undefined): Promise<HistoryAnswerRead> {
+async function readHistoryAnswer(repos: TaskResultRepositories, store: ConfigRepository, session: Session, task: TaskRecord, cards: ChannelMapping[] | undefined, mode: HistoryAnswerMode): Promise<HistoryAnswerRead> {
   let source: HistoryAnswerRead['source'];
   try {
     const attemptId = repos.execution.getTaskExecution(task.id)?.attempts.find(item => item.number === 1)?.attemptId;
@@ -64,32 +65,20 @@ async function readHistoryAnswer(repos: TaskResultRepositories, store: ConfigRep
     const binding = larkAgentSessionBinding(session);
     const final = cards && binding ? await resolveExplicitFinalContext(cards, binding, { taskId: task.id, attemptId: resultAttemptId }) : undefined;
     if (final) source = 'explicit_final';
-    const explicit = final ? await readExplicitFinal(store, final, true) : undefined;
+    // 原文按已保存的字符分页，预览沿用宽松读取，空白答复退回执行记录。
+    const saved = final ? await readExplicitFinal(store, final, mode === 'raw') : undefined;
+    const explicit = mode === 'raw' ? saved : saved?.trim() || undefined;
     if (explicit !== undefined) return { readStatus: 'completed', source: 'explicit_final', text: explicit };
     source = 'attempt';
     const read = readTaskAttemptResult(repos, task.sessionId, task.id, attemptId);
     if (read.status !== 'settled') return { readStatus: 'unsettled', source: 'attempt' };
-    if (read.result.outcome !== 'completed' || !read.result.output.text) return { readStatus: 'missing', source: 'attempt' };
-    return { readStatus: 'completed', source: 'attempt', text: read.result.output.text };
+    const output = read.result.outcome === 'completed' ? read.result.output.text : undefined;
+    const text = mode === 'raw' ? output : output?.trim();
+    return text ? { readStatus: 'completed', source: 'attempt', text } : { readStatus: 'missing', source: 'attempt' };
   } catch (error) {
+    if (mode === 'preview') return { readStatus: 'missing' };
     return { readStatus: 'read_error', ...(source ? { source } : {}), error: error && typeof error === 'object' && 'code' in error ? String(error.code) : 'HISTORY_SOURCE_READ_FAILED' };
   }
-}
-
-async function taskAnswer(repos: TaskResultRepositories, store: ConfigRepository, session: Session, task: TaskRecord, cards: ChannelMapping[] | undefined): Promise<string | undefined> {
-  try {
-    const attemptId = repos.execution.getTaskExecution(task.id)?.attempts.find(item => item.number === 1)?.attemptId;
-    if (!attemptId) return undefined;
-    // 与交付时同一套路由：用任务所在会话的绑定从卡片映射还原 scope，只认通过校验的记录。
-    const resultAttemptId = resolveTaskResultAttemptId(repos, task.sessionId, task.id, attemptId);
-    if (!resultAttemptId) return undefined;
-    const binding = larkAgentSessionBinding(session);
-    const final = cards && binding ? await resolveExplicitFinalContext(cards, binding, { taskId: task.id, attemptId: resultAttemptId }) : undefined;
-    const explicit = final ? (await readExplicitFinal(store, final))?.trim() : undefined;
-    if (explicit) return explicit;
-    const read = readTaskAttemptResult(repos, task.sessionId, task.id, attemptId);
-    return read.status === 'settled' && read.result.outcome === 'completed' ? read.result.output.text.trim() || undefined : undefined;
-  } catch { return undefined; }
 }
 
 interface HistoryCursor { version: 1; scope: string; taskId: string; field: 'request' | 'answer'; digest: string; offset: number; length: number }
@@ -436,8 +425,7 @@ async function chatTasks(ctx: AgentToolsReaderContext, context: ToolContext) {
   }
   return {
     tasks: tasks.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id)),
-    answer: (task: TaskRecord) => taskAnswer(repos, ctx.configs, sessions.get(task.sessionId)!, task, cards.get(`${task.sessionId}\0${task.id}`)),
-    readAnswer: (task: TaskRecord) => readHistoryAnswer(repos, ctx.configs, sessions.get(task.sessionId)!, task, cards.get(`${task.sessionId}\0${task.id}`))
+    readAnswer: (task: TaskRecord, mode: HistoryAnswerMode) => readHistoryAnswer(repos, ctx.configs, sessions.get(task.sessionId)!, task, cards.get(`${task.sessionId}\0${task.id}`), mode)
   };
 }
 
@@ -452,7 +440,7 @@ export async function history(ctx: AgentToolsReaderContext, token: string | unde
   const since = bound(input.since, 'since'), until = bound(input.until, 'until');
   if (since !== undefined && until !== undefined && since > until) throw new AgentGroupToolError('HISTORY_INVALID_RANGE', 'since 不能晚于 until。', 400);
   const terms = input.query?.trim().toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-  const { tasks, answer: answerOf } = await chatTasks(ctx, context);
+  const { tasks, readAnswer } = await chatTasks(ctx, context);
   // 正在执行本命令的这一轮总会命中自己的关键词，不列出。
   const current = ctx.options.workbenchTask?.(context.sessionId)?.taskId;
   const items = [];
@@ -463,7 +451,7 @@ export async function history(ctx: AgentToolsReaderContext, token: string | unde
     if (task.id === current || (since !== undefined && at < since) || (until !== undefined && at > until)) continue;
     if (terms.length && scanned >= historyScanLimit) { truncated = true; break; }
     scanned++;
-    const answer = await answerOf(task);
+    const { text: answer } = await readAnswer(task, 'preview');
     if (terms.length) {
       const text = `${task.prompt}\n${answer ?? ''}`.toLowerCase();
       if (!terms.every(term => text.includes(term))) continue;
@@ -482,14 +470,14 @@ export async function historyTask(ctx: AgentToolsReaderContext, token: string | 
   const context = await ctx.context(token, 'group_tools.read');
   const taskId = input.taskId?.trim();
   if (!taskId) throw new AgentGroupToolError('HISTORY_TASK_ID_REQUIRED', 'taskId 不能为空。', 400);
-  const { tasks, answer: answerOf, readAnswer } = await chatTasks(ctx, context);
+  const { tasks, readAnswer } = await chatTasks(ctx, context);
   const task = tasks.find(item => item.id === taskId);
   // 其他聊天的任务与不存在的任务同样返回 404，不泄露存在性。
   if (!task) throw new AgentGroupToolError('HISTORY_TASK_NOT_FOUND', `本聊天没有编号为 ${taskId} 的任务。`, 404);
   if (input.field !== undefined || input.offset !== undefined || input.length !== undefined || input.cursor !== undefined) {
     const scope = JSON.stringify([context.appId, context.chatId, context.chatType]);
     const range = historyRange(input, scope, taskId);
-    const read = range.field === 'request' ? { readStatus: 'completed' as const, source: 'stored_request' as const, text: task.prompt } : await readAnswer(task);
+    const read = range.field === 'request' ? { readStatus: 'completed' as const, source: 'stored_request' as const, text: task.prompt } : await readAnswer(task, 'raw');
     // Recheck authorization after asynchronous source reads; a prior successful page grants no access.
     await ctx.context(token, 'group_tools.read');
     const metadata = { chatId: context.chatId, taskId, field: range.field, unit: 'utf16_code_unit', readStatus: read.readStatus, source: read.source ?? null, originalScope: 'stored', error: 'error' in read ? read.error : null };
@@ -505,7 +493,7 @@ export async function historyTask(ctx: AgentToolsReaderContext, token: string | 
     const nextCursor = end < text.length ? Buffer.from(JSON.stringify({ version: 1, scope, taskId, field: range.field, digest, offset: end, length: range.length } satisfies HistoryCursor)).toString('base64url') : null;
     return { ...metadata, text: text.slice(start, end), digest, totalChars: text.length, start, end, nextCursor, complete: end === text.length };
   }
-  const answer = await answerOf(task);
+  const { text: answer } = await readAnswer(task, 'preview');
   // 回答是整轮助手文本的拼接，结论在末尾：超长时保留末尾。
   const answerClipped = answer !== undefined && answer.length > 8_000;
   return {

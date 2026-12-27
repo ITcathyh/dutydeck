@@ -1723,17 +1723,24 @@ describe('schedule management and recovery contracts', () => {
     const h = await fixture();
     const first = await h.service.createSchedule(h.session.id, scheduleInput, 'ou_owner');
     const second = await h.service.createSchedule(h.session.id, { ...scheduleInput, name: 'Second' }, 'ou_owner');
+    for (const schedule of [first, second]) await h.service.updateSchedule(h.session.id, schedule.id, { expectedRevision: 1, enabled: true }, 'ou_owner');
     const at = h.now.value.toISOString();
     for (const schedule of [first, second]) for (let i = 0; i < 25; i++) {
       const id = schedule.id + '-' + String(i).padStart(2, '0');
+      const failed = schedule === first && i === 24;
       await h.repositories.config.set('session_automation/occurrence/' + id, JSON.stringify({
         schemaVersion: 2, id, revision: 1, scheduleId: schedule.id, sessionId: h.session.id, generation: 1,
-        scheduledForUtc: at, createdAt: at, updatedAt: at, conditionStatus: 'skipped', runStatus: 'skipped',
+        scheduledForUtc: at, createdAt: at, updatedAt: at, conditionStatus: failed ? 'passed' : 'skipped', runStatus: failed ? 'failed' : 'skipped',
         delivery: { status: 'not_requested', attempts: 0, updatedAt: at }
       }));
     }
+    const states = { [first.id]: 'failed', [second.id]: 'waiting' };
+    expect((await h.service.listBySession(h.session.id)).runStates).toEqual(states);
+    const summaries = await h.service.listSchedules({}, async () => true);
+    expect(Object.fromEntries(summaries.items.map(item => [item.schedule.id, item.runState]))).toEqual(states);
     const page1 = await h.service.getScheduleHistoryPage(h.session.id, first.id, 0, 20);
     const page2 = await h.service.getScheduleHistoryPage(h.session.id, first.id, 20, 20);
+    expect(await h.service.getScheduleHistory(h.session.id, first.id)).toEqual([...page1.occurrences, ...page2.occurrences]);
     expect(page1.total).toBe(25); expect(page2.occurrences).toHaveLength(5);
     expect(new Set([...page1.occurrences, ...page2.occurrences].map(item => item.id)).size).toBe(25);
     expect(page1.occurrences[0]?.id).toBe(first.id + '-24');

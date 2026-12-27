@@ -275,8 +275,7 @@ export class PluginStore {
 
   private async switchArtifact(name: string, selection: 'candidate' | 'previous'): Promise<PluginLockEntry> {
     return this.withStoreLock(async () => {
-      const lock = this.readLock(), entry = lock.plugins[name];
-      if (!entry) throw new PluginStoreError('PLUGIN_NOT_INSTALLED', `插件 ${name} 未安装`);
+      const lock = this.readLock(), entry = this.get(name, lock);
       const artifact = entry[selection];
       if (!artifact) throw new PluginStoreError('PLUGIN_VERSION_MISSING', `插件 ${name} 没有${selection === 'candidate' ? '候选' : '上一'}版本`);
       await this.assertSwitchSafe(name);
@@ -388,7 +387,7 @@ export class PluginStore {
       await this.confirmTrust(staged.plugin, [], options);
       return await this.withStoreLock(async () => {
         const lock = this.readLock();
-        if (lock.plugins[name] || existsSync(this.pluginDir(name))) {
+        if (lock.plugins[name] || existsSync(this.artifactDir(name))) {
           throw new PluginStoreError('PLUGIN_ALREADY_INSTALLED', `插件 ${name} 已安装；更新用 dutydeck plugin update ${name}，或先 uninstall`);
         }
         const active = await this.persistArtifact(name, staged);
@@ -421,8 +420,7 @@ export class PluginStore {
       await this.confirmTrust(staged.plugin, [...current.trustedCapabilities, ...(current.candidate?.trustedCapabilities ?? [])], options, reviewChanges, 'update');
       return await this.withStoreLock(async () => {
         const lock = this.readLock();
-        const latest = lock.plugins[name];
-        if (!latest) throw new PluginStoreError('PLUGIN_NOT_INSTALLED', `插件 ${name} 未安装`);
+        const latest = this.get(name, lock);
         if (latest.installedAt !== current.installedAt || JSON.stringify(latest.source) !== JSON.stringify(current.source)) {
           throw new PluginStoreError('PLUGIN_CHANGED', `插件 ${name} 已重新安装，请重试更新`);
         }
@@ -440,13 +438,13 @@ export class PluginStore {
 
   async uninstall(name: string): Promise<void> {
     return this.withStoreLock(async () => {
-      if (!this.readLock().plugins[name] && this.builtinNames().has(name)) throw new PluginStoreError('PLUGIN_BUILTIN', `${name} 是内置插件，随 Dutydeck 发布，不能卸载`);
-      this.get(name);
+      const lock = this.readLock();
+      if (!lock.plugins[name] && this.builtinNames().has(name)) throw new PluginStoreError('PLUGIN_BUILTIN', `${name} 是内置插件，随 Dutydeck 发布，不能卸载`);
+      this.get(name, lock);
       await this.assertSwitchSafe(name);
       await rm(join(this.pluginsDir, '.artifacts', name), { recursive: true, force: true });
       await rm(join(this.pluginsDir, name), { recursive: true, force: true });
       await rm(this.pluginDataDir(name), { recursive: true, force: true });
-      const lock = this.readLock();
       delete lock.plugins[name];
       await this.writeLock(lock);
       clearPluginQuarantine(this.pluginsDir, name);
@@ -466,8 +464,7 @@ export class PluginStore {
   async setEnabled(name: string, enabled: boolean): Promise<PluginLockEntry> {
     return this.withStoreLock(async () => {
       const lock = this.readLock();
-      const entry = lock.plugins[name];
-      if (!entry) throw new PluginStoreError('PLUGIN_NOT_INSTALLED', `插件 ${name} 未安装`);
+      const entry = this.get(name, lock);
       entry.enabled = enabled;
       entry.updatedAt = new Date().toISOString();
       await this.writeLock(lock);
@@ -501,7 +498,6 @@ export class PluginStore {
 
   async ensureTriggerToken(plugin: string, triggerId: string, rotate = false): Promise<{ token: string; created: boolean }> {
     return this.withStoreLock(async () => {
-      this.get(plugin);
       const loaded = await this.loadActiveDirectory(plugin);
       if (!loaded.triggers.has(triggerId)) throw new PluginStoreError('PLUGIN_TRIGGER_NOT_FOUND', `插件 ${plugin} 没有触发器 ${triggerId}`);
       const tokens = await this.readTokens();
@@ -552,7 +548,6 @@ export class PluginStore {
   /** fromArgv：值来自命令行参数。敏感值不接受这种方式（会留在进程列表和 shell 历史里）。 */
   async setConfig(name: string, key: string, value: Buffer, fromArgv = false): Promise<{ sensitive: boolean }> {
     try { return await this.withStoreLock(async () => {
-      this.get(name);
       const declared = (await this.loadActiveDirectory(name)).manifest.userConfig?.[key];
       if (!declared) { value.fill(0); throw new PluginStoreError('PLUGIN_CONFIG_UNKNOWN', `插件 ${name} 没有声明配置项 ${key}`); }
       if (declared.sensitive && fromArgv) { value.fill(0); throw new PluginStoreError('PLUGIN_CONFIG_SENSITIVE', `${key} 是敏感配置，请用 --value-fd 或在终端隐藏输入`); }

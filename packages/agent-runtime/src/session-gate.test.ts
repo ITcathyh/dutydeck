@@ -87,3 +87,17 @@ it('returns concurrent reasons with the original stop evidence and skips unneces
   expect(driver.isIdle).not.toHaveBeenCalled();
   expect(execution.getUnresolvedTasks).not.toHaveBeenCalled();
 });
+
+it('reads each blocker once and suppresses a notice when a later task in the same session is busy', () => {
+  const { r, execution } = fixture();
+  const blockers = [
+    { sessionId: 'busy', taskId: 'first', code: 'WORKSPACE_EXECUTION_BUSY' },
+    { sessionId: 'stuck', taskId: 'second', code: 'WORKSPACE_EXECUTION_BUSY' },
+    { sessionId: 'busy', taskId: 'third', code: 'WORKSPACE_EXECUTION_BUSY' }
+  ];
+  execution.getTaskExecution.mockImplementation((taskId: string) => ({
+    task: { status: taskId === 'third' ? 'queued' : 'reconcile_required' }
+  }));
+  expect([...r.gate.stuckWorkspaceBlockers(blockers)]).toEqual([{ block: blockers[1], unknown: true }]);
+  expect(execution.getTaskExecution.mock.calls).toEqual([['first'], ['second'], ['third']]);
+});

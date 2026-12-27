@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, collaborationApi, type Agent, type LarkBotConfig, type ManagedGroup, type CollaborationOverview } from '../../api';
 import { inheritPresentationOverride, resolveGroupEffectiveConfig, type GroupBinding, type RoleAssignment } from '@dutydeck/shared';
+import { renderWithClient } from '../../testing/render-with-client';
 import { resetDrafts } from '../draft-store';
 import { toastStore } from '../../ui/useToasts';
 import { GroupManagement } from './GroupManagement';
@@ -134,13 +135,6 @@ const mockAgents: Agent[] = [
   { id: 'codex', name: 'Codex', protocol: 'acp', permissionMode: 'ask' },
   { id: 'claude', name: 'Claude Code', protocol: 'pty-cli', permissionMode: 'ask' }
 ];
-
-function renderWithClient(ui: React.ReactElement) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-  });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
-}
 
 function stubBaseQueries() {
   vi.spyOn(api, 'larkConfig').mockResolvedValue({

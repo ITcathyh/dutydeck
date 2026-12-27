@@ -1,3 +1,4 @@
+import type { DockEvent } from '../api';
 import type { MockableEventSource } from './sse';
 
 export class MockEventSource implements MockableEventSource {
@@ -15,8 +16,9 @@ export class MockEventSource implements MockableEventSource {
     this.listeners.set(type, listener);
   }
 
-  emit(type: string, data: string): void {
-    this.listeners.get(type)?.({ data } as MessageEvent<string>);
+  emit(type: string, value: string | DockEvent): void {
+    const data = typeof value === 'string' ? value : JSON.stringify(value);
+    this.listeners.get(type)?.(new MessageEvent(type, { data }));
   }
 
   fail(): void {

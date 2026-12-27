@@ -1,4 +1,3 @@
-import type { SqliteDriverCheck, SqliteDriverCheckOptions } from '@dutydeck/storage';
 import { childProcessIdentity } from '@dutydeck/storage/helpers';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -7,63 +6,11 @@ import { join } from 'node:path';
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AutostartCommandOutput } from '../autostart/autostart.js';
 import { daemonRestart, daemonStart, drainRuntime, systemdServiceControl, waitForRunningTasksDrain } from './command.js';
 import { localLoopbackUrl } from './local-api-url.js';
 import { defaultDaemonDir, pidAlive, readDaemonStatus, writeState, type DaemonState } from './daemon.js';
 import { expectOwnDaemonDir } from './daemon-dir.test-helpers.js';
-
-const UNIT = 'dutydeck-test.service';
-const UNIT_EXEC = '/opt/node22/bin/node';
-const UNIT_SCRIPT = '/opt/dutydeck/dist/cli.js';
-
-type Verb = 'show' | 'start' | 'stop' | 'restart';
-
-interface World {
-  loaded?: boolean;
-  subState?: string;
-  killMode?: string;
-  mainPid?: number;
-  environment?: string;
-  workingDirectory?: string;
-  /** ExecStart 里入口脚本之后的参数，默认 `start --foreground`。 */
-  args?: string;
-  /** TriggeredBy：socket 激活时是配套的 .socket unit。 */
-  triggeredBy?: string;
-  fail?: Partial<Record<Verb, AutostartCommandOutput>>;
-  on?: Partial<Record<Exclude<Verb, 'show'>, () => Promise<void>>>;
-}
-
-function systemctl(world: World) {
-  const calls: string[] = [];
-  const run = async (command: string, args: readonly string[]): Promise<AutostartCommandOutput> => {
-    calls.push([command, ...args].join(' '));
-    const verb = args[1] as Verb;
-    const failure = world.fail?.[verb];
-    if (failure) return failure;
-    if (verb === 'show') {
-      return {
-        status: 0,
-        stderr: '',
-        stdout: [
-          `LoadState=${world.loaded === false ? 'not-found' : 'loaded'}`,
-          `SubState=${world.subState ?? 'running'}`,
-          `MainPID=${world.mainPid ?? 0}`,
-          ...(world.killMode ? [`KillMode=${world.killMode}`] : []),
-          ...(world.triggeredBy ? [`TriggeredBy=${world.triggeredBy}`] : []),
-          `Environment=${world.environment ?? `PATH=/usr/bin DUTYDECK_SUPERVISOR=systemd DUTYDECK_SYSTEMD_UNIT=${UNIT}`}`,
-          `WorkingDirectory=${world.workingDirectory ?? ''}`,
-          `ExecStart={ path=${UNIT_EXEC} ; argv[]=${UNIT_EXEC} ${UNIT_SCRIPT} ${world.args ?? 'start --foreground'} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`
-        ].join('\n') + '\n'
-      };
-    }
-    await world.on?.[verb as Exclude<Verb, 'show'>]?.();
-    return { status: 0, stdout: '', stderr: '' };
-  };
-  return { calls, run };
-}
-
-const passingSqlite = (options?: SqliteDriverCheckOptions): SqliteDriverCheck => ({ ok: true, execPath: options?.execPath ?? process.execPath });
+import { UNIT, passingSqlite, systemctl, type World } from './systemctl.test-helpers.js';
 
 function activityResponse(runningTasks: number) {
   return { ok: true, status: 200, json: async () => ({ runningTasks }) } as unknown as Response;

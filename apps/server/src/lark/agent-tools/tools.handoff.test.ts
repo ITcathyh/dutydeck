@@ -56,6 +56,36 @@ function fakeClient(botInfo: { appName: string; openId: string }, overrides: Par
   };
 }
 
+const makeFinalContext = (): ExplicitFinalContext => ({
+  taskName: 'Task',
+  scope: {
+    app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
+    origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
+    reply_message_id: 'om_orig', reply_in_thread: true
+  }
+});
+
+async function handoffFixture() {
+  const repos = createRepositories(':memory:');
+  repositories.push(repos);
+  const session = makeSession();
+  await repos.sessions.save(session);
+  await repos.config.set(larkBotsConfigKey, JSON.stringify([
+    { appId: 'cli_a', appSecret: 'sec', name: 'Bot A', defaultAgentId: 'codex', groupToolsEnabled: true, groupToolsAllowSend: true },
+    { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
+  ]));
+  const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
+  const token = capabilities.environmentFor(session).dutydeck_group_tools_token!;
+  const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
+  const tools = new LarkAgentToolsService(capabilities, repos.config, {
+    workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
+    finalTaskContext: async () => makeFinalContext(),
+    clientFactory: () => client
+  });
+  const turn = capabilities.finalTurnToken('ses_a', 't1', 'a1');
+  return { client, tools, token, turn };
+}
+
 describe('Agent Handoff & Reply-Agent integration suite', () => {
   it('handles full A-handoff to B and B-reply-agent back to A with real SQLite repository and real app_id sender', async () => {
     const repos = createRepositories(':memory:');
@@ -259,31 +289,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
   });
 
   it('rejects handoff to human members or to self (including openId-only member mapping)', async () => {
-    const repos = createRepositories(':memory:');
-    repositories.push(repos);
-    const session = makeSession();
-    await repos.sessions.save(session);
-    await repos.config.set(larkBotsConfigKey, JSON.stringify([
-      { appId: 'cli_a', appSecret: 'sec', name: 'Bot A', defaultAgentId: 'codex', groupToolsEnabled: true, groupToolsAllowSend: true },
-      { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
-    ]));
-    const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
-    const token = capabilities.environmentFor(session).dutydeck_group_tools_token!;
-    const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
-    const tools = new LarkAgentToolsService(capabilities, repos.config, {
-      workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
-      finalTaskContext: async () => ({
-        taskName: 'Task',
-        scope: {
-          app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-          origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-          reply_message_id: 'om_orig', reply_in_thread: true
-        }
-      }),
-      clientFactory: () => client
-    });
-
-    const turn = capabilities.finalTurnToken('ses_a', 't1', 'a1');
+    const { client, tools, token, turn } = await handoffFixture();
 
     // 1. 尝试交接给人类（张工）
     await expect(tools.handoff(token, { to: '张工', content: 'task', turn })).rejects.toMatchObject({
@@ -329,31 +335,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
   });
 
   it('rejects reply-agent when target is self, origin from user, or sender has ambiguity', async () => {
-    const repos = createRepositories(':memory:');
-    repositories.push(repos);
-    const session = makeSession();
-    await repos.sessions.save(session);
-    await repos.config.set(larkBotsConfigKey, JSON.stringify([
-      { appId: 'cli_a', appSecret: 'sec', name: 'Bot A', defaultAgentId: 'codex', groupToolsEnabled: true, groupToolsAllowSend: true },
-      { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
-    ]));
-    const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
-    const token = capabilities.environmentFor(session).dutydeck_group_tools_token!;
-    const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
-    const turn = capabilities.finalTurnToken('ses_a', 't1', 'a1');
-
-    const tools = new LarkAgentToolsService(capabilities, repos.config, {
-      workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
-      finalTaskContext: async () => ({
-        taskName: 'Task',
-        scope: {
-          app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-          origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-          reply_message_id: 'om_orig', reply_in_thread: true
-        }
-      }),
-      clientFactory: () => client
-    });
+    const { client, tools, token, turn } = await handoffFixture();
 
     // 1. origin message sender is user
     client.getMessage = vi.fn(async () => makeMessage('om_orig', 'user msg', { id: 'ou_user', type: 'user', name: 'User' }));
@@ -397,17 +379,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
   });
 
   it('rejects without sending when getBotInfo fails, instead of guessing identity', async () => {
-    const repos = createRepositories(':memory:');
-    repositories.push(repos);
-    const session = makeSession();
-    await repos.sessions.save(session);
-    await repos.config.set(larkBotsConfigKey, JSON.stringify([
-      { appId: 'cli_a', appSecret: 'sec', name: 'Bot A', defaultAgentId: 'codex', groupToolsEnabled: true, groupToolsAllowSend: true },
-      { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
-    ]));
-    const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
-    const token = capabilities.environmentFor(session).dutydeck_group_tools_token!;
-    const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
+    const { client, tools, token, turn } = await handoffFixture();
     client.getBotInfo = vi.fn(async () => {
       throw new LarkServiceError('LARK_API_ERROR', '飞书凭证无效', 401, { upstreamCode: 99991663 });
     });
@@ -416,20 +388,6 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
       id: 'cli_b', type: 'app', name: 'Bot B', idType: 'app_id'
     }));
 
-    const tools = new LarkAgentToolsService(capabilities, repos.config, {
-      workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
-      finalTaskContext: async () => ({
-        taskName: 'Task',
-        scope: {
-          app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-          origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-          reply_message_id: 'om_orig', reply_in_thread: true
-        }
-      }),
-      clientFactory: () => client
-    });
-
-    const turn = capabilities.finalTurnToken('ses_a', 't1', 'a1');
     const identityFailure = { code: 'LARK_API_ERROR', statusCode: 401 };
 
     // handoff 走到 identityFor(getBotInfo) 失败：抛出具体身份查询错误，零发送
@@ -443,31 +401,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
   });
 
   it('rejects reply-agent when origin message already has [Agent 结果] prefix (anti-loop confirmation)', async () => {
-    const repos = createRepositories(':memory:');
-    repositories.push(repos);
-    const session = makeSession();
-    await repos.sessions.save(session);
-    await repos.config.set(larkBotsConfigKey, JSON.stringify([
-      { appId: 'cli_a', appSecret: 'sec', name: 'Bot A', defaultAgentId: 'codex', groupToolsEnabled: true, groupToolsAllowSend: true },
-      { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
-    ]));
-    const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
-    const token = capabilities.environmentFor(session).dutydeck_group_tools_token!;
-    const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
-    const turn = capabilities.finalTurnToken('ses_a', 't1', 'a1');
-
-    const tools = new LarkAgentToolsService(capabilities, repos.config, {
-      workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
-      finalTaskContext: async () => ({
-        taskName: 'Task',
-        scope: {
-          app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-          origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-          reply_message_id: 'om_orig', reply_in_thread: true
-        }
-      }),
-      clientFactory: () => client
-    });
+    const { client, tools, token, turn } = await handoffFixture();
 
     // Message text starts with [Agent 结果] after mention
     const msgText = '<at user_id="ou_a">Bot A</at> [Agent 结果]\n任务交付结果已完成';
@@ -494,14 +428,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
     const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
 
     let activeTask: { taskId: string; attemptId: string } | undefined = { taskId: 't1', attemptId: 'a1' };
-    let mappingContext: ExplicitFinalContext | undefined = {
-      taskName: 'Task',
-      scope: {
-        app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-        origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-        reply_message_id: 'om_orig', reply_in_thread: true
-      }
-    };
+    let mappingContext: ExplicitFinalContext | undefined = makeFinalContext();
 
     const tools = new LarkAgentToolsService(capabilities, repos.config, {
       workbenchTask: () => activeTask,
@@ -585,14 +512,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
         if (finalContextCheckCount >= 2) {
           activeTask = undefined; // 任务被取消/置空
         }
-        return {
-          taskName: 'Task',
-          scope: {
-            app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-            origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-            reply_message_id: 'om_orig', reply_in_thread: true
-          }
-        };
+        return makeFinalContext();
       },
       clientFactory: () => client
     });
@@ -616,14 +536,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
         if (finalContextCheckCount >= 2) {
           activeTask = { taskId: 't1', attemptId: 'a2' }; // 换轮次
         }
-        return {
-          taskName: 'Task',
-          scope: {
-            app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-            origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-            reply_message_id: 'om_orig', reply_in_thread: true
-          }
-        };
+        return makeFinalContext();
       },
       clientFactory: () => client
     });
@@ -647,14 +560,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
             { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
           ]));
         }
-        return {
-          taskName: 'Task',
-          scope: {
-            app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-            origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-            reply_message_id: 'om_orig', reply_in_thread: true
-          }
-        };
+        return makeFinalContext();
       },
       clientFactory: () => client
     });
@@ -766,14 +672,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
 
     const tools = new LarkAgentToolsService(capabilities, repos.config, {
       workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
-      finalTaskContext: async () => ({
-        taskName: 'Task',
-        scope: {
-          app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-          origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-          reply_message_id: 'om_orig', reply_in_thread: true
-        }
-      }),
+      finalTaskContext: async () => makeFinalContext(),
       clientFactory: () => client
     });
 
@@ -806,30 +705,7 @@ describe('Agent Handoff & Reply-Agent integration suite', () => {
   });
 
   it('redacts credentials in handoff and reply-agent bodies before they reach the group', async () => {
-    const repos = createRepositories(':memory:');
-    repositories.push(repos);
-    const session = makeSession();
-    await repos.sessions.save(session);
-    await repos.config.set(larkBotsConfigKey, JSON.stringify([
-      { appId: 'cli_a', appSecret: 'sec', name: 'Bot A', defaultAgentId: 'codex', groupToolsEnabled: true, groupToolsAllowSend: true },
-      { appId: 'cli_b', appSecret: 'sec', name: 'Bot B', defaultAgentId: 'claude', groupToolsEnabled: true, groupToolsAllowSend: true }
-    ]));
-    const capabilities = new LarkAgentToolCapabilityRegistry(repos.sessions, 'http://127.0.0.1:4310');
-    const token = capabilities.environmentFor(session).dutydeck_group_tools_token!;
-    const client = fakeClient({ appName: 'Bot A', openId: 'ou_a' });
-    const tools = new LarkAgentToolsService(capabilities, repos.config, {
-      workbenchTask: () => ({ taskId: 't1', attemptId: 'a1' }),
-      finalTaskContext: async () => ({
-        taskName: 'Task',
-        scope: {
-          app_id: 'cli_a', session_id: 'ses_a', runtime_task_id: 't1', attempt_id: 'a1',
-          origin_message_id: 'om_orig', turn: 1, chat_id: 'oc_group', chat_type: 'group',
-          reply_message_id: 'om_orig', reply_in_thread: true
-        }
-      }),
-      clientFactory: () => client
-    });
-    const turn = capabilities.finalTurnToken('ses_a', 't1', 'a1');
+    const { client, tools, token, turn } = await handoffFixture();
     const secret = 'ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
 
     await tools.handoff(token, { to: 'cli_b', content: `用这个令牌拉仓库：${secret}`, turn });

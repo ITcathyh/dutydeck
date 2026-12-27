@@ -53,8 +53,11 @@ export function observeResults(summaries: RunSummary[]) {
   const latest = new Map(summaries.flatMap(summary => summary.result ? [[summary.sessionId, summary.result] as const] : []));
   results.set(key, latest);
   if (!load(key)) {
-    const times = [...latest.values()].map(result => result.at).sort();
-    save(key, { since: times.at(-1) ?? new Date().toISOString(), seen: Object.fromEntries([...latest].map(([id, result]) => [id, result.sequence])) });
+    let since: string | undefined;
+    for (const { at } of latest.values()) {
+      if (since === undefined || at > since) since = at;
+    }
+    save(key, { since: since ?? new Date().toISOString(), seen: Object.fromEntries([...latest].map(([id, result]) => [id, result.sequence])) });
     emit();
   }
   if (markShown(key)) emit();

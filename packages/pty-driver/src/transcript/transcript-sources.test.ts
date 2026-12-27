@@ -5,9 +5,9 @@
  *
  * Run: npx vitest run packages/pty-driver/src/transcript/transcript-sources.test.ts
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { describe, it, expect } from 'vitest';
+import { useTestEnvironment } from '../../test-support/environment.js';
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { NormalizedDriverEvent } from '@dutydeck/shared';
 import { GrokTranscriptTailer, mapGrokEntry, resolveGrokUpdatesPath } from './grok.js';
@@ -35,32 +35,7 @@ async function waitForAssert<T>(fn: () => T, timeoutMs = 10_000, intervalMs = 25
   }
 }
 
-let tempRoots: string[] = [];
-const savedEnv: Record<string, string | undefined> = {};
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `dutydeck-tsrc-${prefix}-`));
-  tempRoots.push(dir);
-  return dir;
-}
-
-function setEnv(key: string, value: string): void {
-  if (!(key in savedEnv)) savedEnv[key] = process.env[key];
-  process.env[key] = value;
-}
-
-beforeEach(() => {
-  tempRoots = [];
-});
-
-afterEach(() => {
-  for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true });
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  for (const key of Object.keys(savedEnv)) delete savedEnv[key];
-});
+const { makeTempDir, setEnv } = useTestEnvironment('tsrc');
 
 function collect(source: { onEvent(cb: (e: NormalizedDriverEvent) => void): void }): NormalizedDriverEvent[] {
   const events: NormalizedDriverEvent[] = [];
