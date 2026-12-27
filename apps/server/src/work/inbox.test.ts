@@ -180,7 +180,11 @@ describe('collectInbox', () => {
 
   it('专用投影与完整任务的计划、报告、卡片、reconcile 和标题响应逐项相同', async () => {
     const tasks: Record<string, TaskRecord[]> = {
-      s1: [task('first', 's1', { prompt: '首行🙂\n第二行', createdAt: ago(100) }), task('unknown', 's1', { status: 'reconcile_required', createdAt: ago(90), updatedAt: ago(5), executionContext: { agentPrompt: 'private' } })],
+      s1: [
+        task('unknown', 's1', { status: 'reconcile_required', createdAt: ago(90), updatedAt: ago(5), executionContext: { agentPrompt: 'private' } }),
+        task('first', 's1', { prompt: '首行🙂\n第二行', createdAt: ago(100) }),
+        task('another', 's1', { createdAt: ago(100) })
+      ],
       s2: [task('plan', 's2', { prompt: planPrompt('整理依赖'), createdAt: ago(80), updatedAt: ago(80) })],
       s3: [task('lark-plan', 's3', { prompt: planPrompt('飞书计划'), createdAt: ago(70), updatedAt: ago(70) })]
     };
@@ -188,6 +192,7 @@ describe('collectInbox', () => {
     const card = { kind: 'plan', state: 'pending', sessionId: 's3', taskId: 'lark-plan', updatedAt: ago(60) } as LarkInteraction;
     const full = sources({ store, tasks, larkCards: async () => [card] });
     const listed = [session('s1'), session('s2'), session('s3', { source: 'lark' })], options = { actorFor: () => undefined, now: NOW };
+    Object.freeze(tasks.s1);
     const expected = await collectInbox(full, listed, options);
     const references = Object.fromEntries(Object.entries(tasks).map(([id, records]) => [id, records.map(({ id, sessionId, prompt, status, createdAt, updatedAt }) => ({ id, sessionId, prompt, status, createdAt, updatedAt }))]));
     const getTasks = vi.fn(full.runtime.getTasks), getInboxTasks = vi.fn(async (id: string) => references[id] ?? []);

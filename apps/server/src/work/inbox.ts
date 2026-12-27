@@ -8,6 +8,7 @@ import type { DutydeckRuntime } from '@dutydeck/runtime';
 import type { PullRequestService } from '../ci/pull-requests.js';
 import type { WorkItemRequest } from './work-item-interactions.js';
 import type { LarkInteraction } from '../lark/workflow/types.js';
+import { earliestTask } from '../tasks/earliest-task.js';
 import { planTaskOf } from '../tasks/plan-mode.js';
 import { readPlanState } from '../tasks/plan-routes.js';
 import { oneLine } from '../platform/text.js';
@@ -80,7 +81,7 @@ export async function collectInbox(sources: InboxSources, sessions: Session[], o
       ? latestTaskForPlan(tasks)
       : undefined;
     const workspace = workspaceName(sessionWorkspaceDirectory(session));
-    const sessionTitle = session.name?.trim() || oneLine([...tasks].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.prompt, 60) || workspace;
+    const sessionTitle = session.name?.trim() || oneLine(earliestTask(tasks)?.prompt, 60) || workspace;
     const add = (kind: InboxItemKind, objectId: string, createdAt: string, fields: Pick<InboxItem, 'title' | 'actions'> & Partial<Pick<InboxItem, 'detail' | 'revision' | 'expiresAt' | 'taskId'>>) => {
       if (!want(kind)) return;
       const waitingMs = Math.max(0, now - (Date.parse(createdAt) || now));

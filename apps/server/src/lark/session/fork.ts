@@ -1,6 +1,7 @@
 import type { CommandContext } from '../handlers/command-context.js';
 import type { LarkLaunchOptions } from './new-session.js';
 import type { Session } from '@dutydeck/shared';
+import { earliestTask } from '../../tasks/earliest-task.js';
 import { larkForkWorkspaceMode, larkNativeForkId } from './branches.js';
 
 export type LarkForkReview = { scopeId: string; sourceTaskId: string; actorId: string; agentId: string; revision: string; permissionMode: Session['permissionMode'] };
@@ -15,7 +16,7 @@ export async function readForkSource(ctx: ForkContext) {
   const source = await ctx.runtime.getSession(sessionId);
   if (!source || source.archivedAt || ['stopped', 'failed'].includes(source.state)) throw new Error('源会话已关闭，请先恢复它再开分身。');
   const tasks = await ctx.runtime.getTasks?.(source.id) ?? [];
-  const first = [...tasks].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+  const first = earliestTask(tasks);
   if (!first || !await ctx.isTaskOperatorAllowed(config, event, { id: first.id, sessionId: source.id }, 'task.view_result')) throw new Error('当前账号没有访问源会话的权限。');
   const requester = (await ctx.larkTaskOrigin(config, event.chatId, { id: first.id, sessionId: source.id }))?.requester;
   if (!requester || requester !== event.senderOpenId) throw new Error('分身沿用源会话的请求人，请由源会话的第一条任务发起人开分身；无法核实原请求人时不能开分身。');

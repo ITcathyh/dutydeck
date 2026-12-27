@@ -1,6 +1,7 @@
 import type { CoordinatorState } from './state.js';
 import type { CoordinatorParts } from './parts.js';
 import { parseLarkSourceId, serialByKey, supportsRemoteApproval, type PolicyAction, type Session, type TaskRecord } from '@dutydeck/shared';
+import { earliestTask } from '../../tasks/earliest-task.js';
 import { isRunnable } from '../../ci/common.js';
 import { eventsForRuntimeTask, terminalTaskStates } from '../cards/task-events.js';
 import { renderLarkResultElements } from '../cards/renderer.js';
@@ -236,7 +237,7 @@ export class LarkSessionRouting {
       if (!['stopped', 'failed'].includes(session.state)) continue;
       const tasks = await this.state.runtime.getTasks?.(session.id) ?? [];
       // Empty command-created sessions have no context to restore.
-      const first = [...tasks].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+      const first = earliestTask(tasks);
       const origin = first ? await this.parts.core.larkTaskOrigin(config, event.chatId, { id: first.id, sessionId: session.id }) : undefined;
       if (!first || !origin?.requester || !await this.parts.core.isTaskOperatorAllowed(config, event, { id: first.id, sessionId: session.id }, 'run.resume')) continue;
       const events = await this.state.runtime.getRecentEvents?.(session.id, 500) ?? [];

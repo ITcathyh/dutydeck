@@ -9,6 +9,7 @@ import { larkFailureText } from '../cards/group-failure.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
 import { createHash } from 'node:crypto';
 import { describeLarkTaskRecovery, larkContinuePrompt } from './task-recovery.js';
+import { earliestTask } from '../../tasks/earliest-task.js';
 import { formatUnknownTaskTime as deadlineText } from '../../tasks/resolution.js';
 import { isRunnable } from '../../ci/common.js';
 import { parseLarkSourceId, type Session } from '@dutydeck/shared';
@@ -450,7 +451,7 @@ export class LarkChatCommands {
       const source = parseLarkSourceId(fork?.sourceId);
       if (!fork || fork.source !== 'lark' || source.appId !== config.appId || source.chatId !== event.chatId || source.chatType !== event.chatType) continue;
       const tasks = await this.state.runtime.getTasks?.(id) ?? [];
-      const first = [...tasks].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+      const first = earliestTask(tasks);
       if (!first || !await this.parts.core.isTaskOperatorAllowed(config, event, { id: first.id, sessionId: id }, 'task.view_result')) continue;
       const last = tasks.reduce((latest, task) => (task.updatedAt || task.createdAt) > (latest.updatedAt || latest.createdAt) ? task : latest, first);
       const closed = !isRunnable(fork);
