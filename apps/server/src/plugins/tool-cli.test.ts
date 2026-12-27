@@ -68,11 +68,18 @@ it('explains binding overrides, restart redelivery and revocation in help and bo
   const help = (name: string) => commands.find(cmd => cmd.name() === name)!.helpInformation().replace(/\s+/g, ' ');
   for (const name of ['list', 'set']) {
     expect(help(name)).toContain('lark_group_members');
+    expect(help(name)).toMatch(/human.*allowedBots/);
     expect(help(name)).toMatch(/group.s plugin binding.*disabled/i);
     expect(help(name)).toMatch(/restart.*original message.*original requester/i);
   }
   expect(help('revoke')).toMatch(/blocks future calls.*submitted writes may still complete/i);
   const zh = readFileSync('docs/zh/plugins.md', 'utf8'), en = readFileSync('docs/en/plugins.md', 'utf8');
+  for (const lang of ['zh', 'en']) {
+    const guide = readFileSync(`docs/${lang}/plugins.md`, 'utf8');
+    expect(guide).toContain('id="group-tool-grants"');
+    expect(guide).toContain('allowedBots');
+    for (const page of ['cli', 'lark']) expect(readFileSync(`docs/${lang}/${page}.md`, 'utf8')).toContain('plugins.md#group-tool-grants');
+  }
   expect(zh).toMatch(/停用该群的插件绑定/);
   expect(zh).toMatch(/重启.*重投原消息.*原发起人/);
   expect(zh).toMatch(/阻止后续调用.*已提交的写入仍可能完成/);

@@ -26,7 +26,7 @@ export function GroupToolGrants({ bindings, packages }: Awaited<ReturnType<typeo
   });
   return <Card className="space-y-3 p-3">
     <h3 className="font-semibold">群成员工具授权</h3>
-    <p className="text-caption text-secondary">只允许在内部群明确发起本轮请求的真人成员使用。机器人、自动任务、私聊、外部群和 Web 请求不适用。服务重启后重投原消息时，仍按原发起人判断。高危命令和审批规则照常生效。</p>
+    <p className="text-caption text-secondary">授权给在内部群明确发起本轮请求的真人和白名单机器人。机器人须列入本应用的 allowedBots 并在群里明确 @ 本机器人，仅有同伴关系不够。自动任务、私聊、外部群和 Web 请求不适用。服务重启后重投原消息时，仍按原发起人判断。高危命令和审批规则照常生效。</p>
     {grants.isPending && <Spinner/>}
     {grants.error && <Banner tone="danger">{grants.error.message}</Banner>}
     {grants.data?.some(grant => grant.enabled && grant.actor.kind === 'lark_group_members') &&
@@ -37,7 +37,7 @@ export function GroupToolGrants({ bindings, packages }: Awaited<ReturnType<typeo
       const saved = bindings.find(b => b.id === grant.bindingId && b.botAppId === appId && grant.toolId.startsWith(b.plugin + '/'));
       return <div key={grant.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-2">
         <div className="min-w-0 break-all text-caption">
-          <div>{appId} · {saved ? saved.chatId ?? '使用默认绑定的所有内部群' : '未匹配绑定 ' + grant.bindingId} · 真人成员{saved && !saved.enabled && '（绑定已停用）'}</div>
+          <div>{appId} · {saved ? saved.chatId ?? '使用默认绑定的所有内部群' : '未匹配绑定 ' + grant.bindingId} · 真人和白名单机器人{saved && !saved.enabled && '（绑定已停用）'}</div>
           <div>{grant.toolId} · {grant.effects.map(e => effectLabel[e]).join('、')} · {grant.operations.map(op => operationLabel[op]).join('、')} · {grant.resources.includes('*') ? '所有资源' : grant.resources.join('、')}</div>
           <div className="text-secondary">授权 ID {grant.id}</div>
         </div>
@@ -64,7 +64,7 @@ export function GroupToolGrants({ bindings, packages }: Awaited<ReturnType<typeo
         <option value="invoke">调用</option><option value="reconcile">核对执行结果</option>
       </Select></Field>}
       <Field label="授权资源" hint="填写工具定义的一个资源标识。* 会放开该工具的所有资源。"><Input value={resource} maxLength={1000} onChange={event => setResource(event.target.value)}/></Field>
-      <Button type="submit" disabled={!tool || !resource.trim() || !grants.data || change.isPending}>授权给群内真人成员</Button>
+      <Button type="submit" disabled={!tool || !resource.trim() || !grants.data || change.isPending}>授权给群成员</Button>
     </form>}
     {change.error && <Banner tone="danger">{change.error.message}</Banner>}
   </Card>;

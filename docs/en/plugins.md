@@ -169,7 +169,9 @@ dutydeck tool-grant revoke ticket-close --database /path/to/dutydeck.db
 
 Individual Lark grants use `{"kind":"channel","appId":"cli_xxx","id":"ou_xxx"}`. Web tasks use the authenticated installation owner. The host derives actor/session/task/attempt from persisted tasks; request arguments and MCP `_meta` cannot override them. `cwd` is the actual worktree, while `workspaceRoot` selects the original project's binding. Web identities have no synthetic chatId. The host provides `identity.rootMessageId` only when the Lark session is bound to a topic's root message so the plugin can reply in that topic.
 
-To let group members look up a ticket, the installation owner can select a saved binding, tool and resource in the Web console under Plugins and skills → Group member tool grants, or use the CLI. This example lets human requesters in this app’s internal groups read only `T-1`. It grants no write or reconciliation permission.
+<a id="group-tool-grants"></a>
+
+To let group members look up a ticket, the installation owner can select a saved binding, tool and resource in the Web console under Plugins and skills → Group member tool grants, or use the CLI. This example grants read access to `T-1` only, with no write or reconciliation permission.
 
 ```bash
 dutydeck settings plugin-binding list --database /path/to/dutydeck.db
@@ -179,7 +181,8 @@ dutydeck tool-grant revoke group-ticket-read --database /path/to/dutydeck.db
 ```
 
 - A group binding covers only that group. A bot default binding (no `chatId`) covers all internal groups using it. A group’s plugin binding requires a separate grant and overrides the bot default even when disabled. Resources and plugin code determine data access. A default binding does not automatically filter query results by group.
-- The host checks the current task against the original inbound message for an explicit human request, such as a mention of the bot. Automatic group rules, bot requests, scheduled tasks, DMs, Web tasks, other apps and external groups do not qualify, even if the bot can respond in external groups. Unknown authors and missing or stale internal group evidence are denied.
+- The host checks the requester against the current task and the original inbound message. Human members must make an explicit request in an internal group. Other bots must @mention this bot in the group and have their `open_id` in this app’s current `allowedBots` list. Peer status alone does not qualify. Removing a bot from the list blocks its next call under this grant. Only requests from humans can resume after approval.
+- Automatic group rules, scheduled tasks, DMs, Web tasks, other apps and external groups do not qualify, even if the bot can respond in external groups. Unknown authors and missing or stale internal group evidence are denied.
 - After a restart, the host redelivers the original message and checks the original requester.
 - Authorized tools appear in the requester’s tool list for that turn. Revocation blocks future calls, but submitted writes may still complete. The host rechecks before execution and before returning query results. Independent grants, high-risk command allowlists and approval rules still apply.
 

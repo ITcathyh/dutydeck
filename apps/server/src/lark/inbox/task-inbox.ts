@@ -124,6 +124,7 @@ export async function larkRequestAuthor(store: ConfigRepository, appId: string, 
     || !record.turn || larkTurnRequestKey(appId, messageId, record.turn) !== groupTurn.key)) return undefined;
   const { senderOpenId, senderType } = record.event;
   if (!senderOpenId || original && (original.senderOpenId !== senderOpenId || original.senderType !== senderType)) return undefined;
+  if (groupTurn && isBotSenderType(senderType) && (continues || record.event.authorization?.via !== 'mention')) return undefined;
   return senderType === 'user' ? { openId: senderOpenId, bot: false, ...(continues ? { continues } : {}) } : isBotSenderType(senderType) ? { openId: senderOpenId, bot: true } : undefined;
 }
 

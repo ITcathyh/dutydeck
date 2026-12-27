@@ -10,7 +10,7 @@ import { readRiskApproval } from '../coordinator/risk-approvals.js';
 import type { LarkGroupManager } from '../groups/management.js';
 import { larkRequestAuthor } from '../inbox/task-inbox.js';
 
-/** 群授权只来自本轮真人入站。审批续跑只继承原请求中经确认的那一次调用。 */
+/** 群授权接受真人和本应用白名单内的机器人。审批续跑只继承真人原请求中经确认的那一次调用。 */
 export async function isGroupToolMember(repos: RepositoryBundle, groups: Pick<LarkGroupManager, 'authorize' | 'isMember'>,
   identity: PluginToolIdentity, use: GroupToolUse) {
   const { sessionId, taskId, actor } = identity;
@@ -27,7 +27,11 @@ export async function isGroupToolMember(repos: RepositoryBundle, groups: Pick<La
     }).author(appId, request);
   };
   const author = await authorOf(taskId);
-  if (!author || author.bot) return false;
+  if (!author) return false;
+  if (author.bot) {
+    const config = await readLarkConfig(repos.config, appId, { readOnly: true });
+    if (!config?.allowedBots?.some(bot => bot.openId === author.openId)) return false;
+  }
   if (author.continues) {
     const r = await readRiskApproval(repos.config, appId, author.continues);
     const { call, bindingId, bindingRevision, toolId, resource } = use;

@@ -19,8 +19,8 @@ import { isGroupToolMember } from './group-tool-grant.js';
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-async function start(senderType = 'user', chatType = 'group', approvalRules: ApprovalRule[] = []) {
-  const h = await colleagueHarness({ config: { allowedBots: [{ openId: 'ou_peer', name: 'Peer' }], externalGroupAccess: 'allow', approvalRules } });
+async function start(senderType = 'user', chatType = 'group', approvalRules: ApprovalRule[] = [], allowedBots = [{ openId: 'ou_peer', name: 'Peer' }]) {
+  const h = await colleagueHarness({ config: { allowedBots, externalGroupAccess: 'allow', approvalRules } });
   cleanup.push(h.close);
   const { repos, runtime, config: { appId } } = h;
   const event = message('om_request', 'read ticket', senderType === 'user' ? 'ou_alice' : 'ou_peer', { ...atBot, senderType, chatType });
@@ -242,8 +242,50 @@ it('群成员可发现并执行默认绑定的工具，单群绑定遮住默认�
   expect(execute).toHaveBeenCalledOnce();
 });
 
-it.each([['app', 'group'], ['bot', 'group'], ['user', 'p2p']])('%s 发起的 %s 轮次不获群授权，原按人授权照旧', async (sender, chat) => {
-  const { grants, grant, identity, list, call, execute } = await start(sender, chat);
+it.each(['app', 'bot'])('白名单内的 %s 明确 @ 后可列出并调用，移出名单后同一轮立即失效', async sender => {
+  const { h, grant, list, call, execute } = await start(sender);
+  expect(await list()).toEqual([grant.toolId]);
+  expect(await call()).toEqual({ output: { found: true } });
+  await h.saveConfig({ allowedBots: [] });
+  await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  expect(await list()).toEqual([]);
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('名单为空时，普通机器人和仅凭同伴关系受信的机器人均不能使用群授权', async () => {
+  const { h, list, call, execute } = await start('app', 'group', [], []);
+  expect(await list()).toEqual([]);
+  await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  await h.saveConfig({ groupToolsEnabled: true, peerBotsAllowed: true });
+  Object.assign(h.coordinator().parts.state, { peerBotAuthorized: async () => true });
+  expect(await h.coordinator().trustsBotSender(h.config, 'oc_group', 'ou_peer')).toBe(true);
+  expect(await list()).toEqual([]);
+  await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('查询期间移出机器人白名单，返回结果前复核', async () => {
+  const { h, call, execute } = await start('app');
+  execute.mockImplementationOnce(async () => { await h.saveConfig({ allowedBots: [] }); return { found: true }; });
+  await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('审批续跑的原请求和续跑记录都必须来自真人，白名单机器人不能借用批准', async () => {
+  const { h, identity, invoke, write } = await approved('group');
+  await h.saveConfig({ allowedBots: [{ openId: 'ou_alice', name: 'Peer' }] });
+  for (const id of ['om_request', 'risk_approval_' + identity.taskId]) {
+    const record = (await h.inbox(id))!;
+    const key = 'lark.inbox.' + h.config.appId + '.' + id;
+    await h.repos.config.set(key, JSON.stringify({ ...record, event: { ...record.event, senderType: 'app', authorization: { strength: 'explicit', via: 'mention' } } }));
+    await expect(invoke()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+    await h.repos.config.set(key, JSON.stringify(record));
+  }
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([['app', 'group'], ['bot', 'group'], ['user', 'p2p'], ['app', 'p2p']])('名单外或私聊的 %s 发起的 %s 轮次不获群授权，原按人授权照旧', async (sender, chat) => {
+  const { grants, grant, identity, list, call, execute } = await start(sender, chat, [], chat === 'group' ? [{ openId: 'ou_other', name: 'Peer' }] : undefined);
   expect(await list()).toEqual([]);
   await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
   expect(execute).not.toHaveBeenCalled();
@@ -251,8 +293,8 @@ it.each([['app', 'group'], ['bot', 'group'], ['user', 'p2p']])('%s 发起的 %s 
   expect(await call()).toEqual({ output: { found: true } });
 });
 
-it('即使允许外部群响应，外部群、身份未知或过期的群也不匹配，执行后复核', async () => {
-  const { list, call, facts, execute } = await start();
+it.each(['user', 'app'])('%s 即使允许外部群响应，外部群、身份未知或过期的群也不匹配，执行后复核', async sender => {
+  const { list, call, facts, execute } = await start(sender);
   for (const [external, age] of [[true, 0], [undefined, 0], [false, groupFactTtlMs + 1]] as const) {
     await facts(external, age);
     expect(await list()).toEqual([]);
@@ -276,13 +318,14 @@ it('在审批期间或执行中撤销，分别拦住执行和结果', async () =
   expect(await list()).toEqual([]);
 });
 
-it('只认本轮、同群、同一发送者的原始真人入站，不采信代发、其他来源或不完整的记录', async () => {
-  const { h, list, grant } = await start();
+it.each(['user', 'app'])('%s 只认本轮、同群、同一发送者的原始入站，不采信代发、其他来源或不完整的记录', async sender => {
+  const { h, list, grant } = await start(sender);
   const record = (await h.inbox('om_request'))!;
   const put = (patch: object) => h.repos.config.set('lark.inbox.' + h.config.appId + '.om_request', JSON.stringify({ ...record, ...patch }));
   expect(await list()).toEqual([grant.toolId]);
   for (const patch of [{ taskId: 'other' }, { sessionId: 'other' }, { appId: 'other' }, { receiptOrder: undefined }, { turn: record.turn! + 1 },
-    { originalEvent: { ...record.event, senderType: 'app' } }, { originalEvent: { ...record.event, chatId: 'oc_other' } },
+    { originalEvent: { ...record.event, senderType: sender === 'app' ? 'user' : 'app' } }, { originalEvent: { ...record.event, chatId: 'oc_other' } },
+    ...(sender === 'app' ? [{ event: { ...record.event, authorization: { strength: 'explicit', via: 'topic_followup' } } }] : []),
     ...[{ authorization: { strength: 'inferred', via: 'group_rule' } }, { authorization: undefined },
       { chatType: 'p2p' }, { chatId: 'oc_other' }, { messageId: 'om_other' },
       { senderType: undefined }, { senderOpenId: 'ou_other' }, { scenario: {} }].map(change => ({ event: { ...record.event, ...change } }))]) {
