@@ -279,7 +279,8 @@ export class ReadonlyParticipationDecider implements ParticipationDecider {
     const text = await this.runPrompt(config, snapshot, participationResponsePrompt(snapshot, accepted, triggerId, config), 'response');
     return parseParticipationResponse(text);
   }
-  ask(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], prompt: string): Promise<string> { return this.runPrompt(config, { scope }, prompt, 'decision'); }
+  /** 给场景用的单次提问，没有人在等，时限放宽：终端模式的 Agent 光把长提示词键入完就要几十秒。 */
+  ask(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], prompt: string): Promise<string> { return this.runPrompt(config, { scope }, prompt, 'decision', this.options.timeoutMs ?? 180_000); }
   private async runPrompt(config: StoredLarkConfig, snapshot: Pick<CollaborationSnapshot, 'scope'>, prompt: string, phase: 'decision' | 'response', timeoutMs?: number): Promise<string> {
     const agentId = config[phase === 'decision' ? 'decisionAgentId' : 'responseAgentId'] ?? config.memoryAgentId ?? config.defaultAgentId;
     if (!agentId) throw new RuntimeError('COLLABORATION_DECIDER_UNAVAILABLE', 'No decision Agent configured', 409);

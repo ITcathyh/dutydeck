@@ -22,8 +22,8 @@ export const backgroundSource = {
 
 export const backgroundKinds = {
   [backgroundSource.memory]: { usageOrigin: 'memory', managesQueueExpiry: true, userSettingsOnly: true, hookMode: 'deny-only', hidden: true, injectHost: true, botScoped: true },
-  [backgroundSource.decision]: { usageOrigin: 'decision', userSettingsOnly: true, hookMode: 'deny-only', hidden: false, injectHost: true, botScoped: true, noTools: true },
-  [backgroundSource.response]: { usageOrigin: 'response', userSettingsOnly: true, hookMode: 'deny-only', hidden: false, injectHost: true, botScoped: true, noTools: true },
+  [backgroundSource.decision]: { usageOrigin: 'decision', userSettingsOnly: true, hookMode: 'deny-only', hidden: false, injectHost: false, botScoped: true, noTools: true },
+  [backgroundSource.response]: { usageOrigin: 'response', userSettingsOnly: true, hookMode: 'deny-only', hidden: false, injectHost: false, botScoped: true, noTools: true },
   [backgroundSource.replyPolish]: { usageOrigin: 'reply_polish', userSettingsOnly: false, hookMode: 'deny-only', hidden: true, injectHost: false, botScoped: true },
   [backgroundSource.teamMemory]: { usageOrigin: 'team_memory', userSettingsOnly: true, hookMode: 'deny-only', hidden: true, injectHost: false, botScoped: true, noTools: true },
   [backgroundSource.leader]: { usageOrigin: 'leader', userSettingsOnly: false, hookMode: 'normal', hidden: false, injectHost: true, botScoped: false }

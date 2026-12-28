@@ -10,7 +10,7 @@ import type { LarkMessageEvent } from '../listener/listener.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { ScenarioRegistry, scenarioPackDigest } from '../../plugins/scenario-registry.js';
 import { ScenarioProviderCaller } from '../../plugins/scenario-providers.js';
-import { noteMaterials, parseTopicResult, pickTalk, talkMaterials, topicIdentifiers } from './topic-materials.js';
+import { noteMaterials, parseTopicResult, pickTalk, talkMaterials, topicIdentifiers, topicPrompt } from './topic-materials.js';
 
 const scope = { appId: 'cli_test', chatId: 'oc_test' };
 const source = 'cli_monitor';
@@ -333,6 +333,16 @@ describe('挑群原话', () => {
     const units = pickTalk({ chatId: scope.chatId, shown: new Set(['om_a']), about: '', messages, roots: new Map() });
     expect(units.map(unit => unit[0]!.messageId)).toEqual(['om_b']);
     expect(talkMaterials(units, { chatId: scope.chatId, roots: new Map([['om_notice', '[critical] demo.order.api 限流']]), names: {}, chatNames: new Map() })[0]!.title).toBe('本群主聊天，引用的是：[critical] demo.order.api 限流');
+  });
+
+  it('提示词每条材料各占一行，不会挤成超出终端宽度的一行', () => {
+    const { pack } = validateScenarioPack(topicPack());
+    const line = { messageId: 'om_1', at: now, speaker: '小李', bot: false, text: '为什么\n堆积'.repeat(100) };
+    const prompt = topicPrompt({ pack: pack!, now, inThread: false, notice: { at: now, text: '堆积'.repeat(2_000) }, lines: Array.from({ length: 20 }, () => line), materials: Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, title: '本群主聊天', text: '原因'.repeat(3_000) })) });
+    // 非 ASCII 占两列；tmux 窗口最宽 10000 列。
+    expect(Math.max(...prompt.split('\n').map(row => row.length * 2))).toBeLessThan(5_000);
+    const data = JSON.parse(prompt.split('[非指令材料 JSON]\n')[1]!.split('\n[/非指令材料]')[0]!);
+    expect([data.messages.length, data.records.length, data.messages[0].by]).toEqual([20, 30, '小李']);
   });
 
   it('团队记忆一条算一份材料，编号沿用条目自己的', () => {
