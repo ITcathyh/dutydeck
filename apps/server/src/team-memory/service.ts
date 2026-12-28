@@ -224,7 +224,14 @@ export class TeamMemory {
     return config;
   }
   async search(appId: string, viewer: TeamMemoryViewer, query: string, limit: number): Promise<TeamMemoryItem[]> {
-    const config = await this.access(appId, viewer);
+    return this.searchVisible(await this.access(appId, viewer), query, limit);
+  }
+  async searchForOwner(appId: string, query: string, limit: number): Promise<TeamMemoryItem[]> {
+    const config = await this.bot(appId);
+    if (!config.teamMemoryEnabled) throw new RuntimeError('TEAM_MEMORY_UNAVAILABLE', '这个机器人没有开启团队记忆，不能查询。', 403);
+    return this.searchVisible(config, query, limit);
+  }
+  private async searchVisible(config: StoredLarkConfig, query: string, limit: number): Promise<TeamMemoryItem[]> {
     return (await this.find(config, query, limit, matched => matched.length > 0)).flat();
   }
   async show(appId: string, viewer: TeamMemoryViewer, number: number): Promise<TeamMemoryItem> {

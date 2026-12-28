@@ -317,6 +317,7 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 | 机器人设置 | `dutydeck settings bot list / show / set / add / remove / install-hook`；[机器人管理员](lark.md#bot-admins) `bot admin list / add / remove` |
 | 群聊协作策略 | `dutydeck settings group list / show / set / members / sync`；群名规则 `group rules / rule-preview / rule-confirm` |
 | 待办巡检 | `dutydeck settings followup show / set / preview <群 ID>` |
+| 只读查询[团队记忆](lark.md#team-memory) | `dutydeck team-memory search <query> --app <app-id> [--limit <n>]` |
 | [团队记忆](lark.md#team-memory)条目 | `dutydeck team-memory status / list / show / confirm / reject / drop / end / delete / organize / backfill --app <App ID>` |
 | 实验草稿 Bot 与 SecretRef 引用 | `dutydeck settings channel-bot list / show / set` |
 | 实验草稿群绑定策略 | `dutydeck settings group-binding list / show / add / set` |
@@ -326,6 +327,10 @@ Web 控制台里的机器人设置、群聊策略和用量上限，都可以用�
 | 主终端后端 | `dutydeck settings terminal-backend [tmux\|herdr]` |
 | 工作区分组 | `dutydeck workspace-groups` |
 | 只读配置来源 | `dutydeck settings explain --session <session-id>` |
+
+**在本机只读查询团队记忆。** 在 Dutydeck 会话外运行的本机程序可以用安装管理员的凭据执行 `dutydeck team-memory search "网关 压测" --app cli_xxx`。关键词共 1 到 200 个字，多个词用空格分隔。`--limit` 取 1 到 20，默认 8，互相冲突的说法算一组。会话内请用 `dutydeck agent team-memory search`。
+
+成功时输出一行 JSON，包含 `ok`、`query`、`items` 和使用提醒 `note`。每条结果只有编号 `number`、类型 `kind`、状态 `status` 和带出处的正文 `text`。查询会排除已关闭的群和外部群的来源，不返回原话、`chat_id` 或 `open_id`。没有命中时 `items` 为空数组，机器人未开启团队记忆时命令报错并以非零状态退出。Dutydeck 不知道程序会把结果发到哪里，调用方必须保证结果只在内部使用。
 
 ```bash
 dutydeck settings bot show cli_xxx                           # 查看机器人全部配置

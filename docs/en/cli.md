@@ -95,6 +95,7 @@ dutydeck settings bot set cli_xxx 'groupRules=[{"id":"duty","name":"On-call","ma
 dutydeck settings group rules cli_xxx                        # rules, owner confirmation state and the groups each rule covers
 dutydeck settings followup show oc_xxx                       # todo patrol: settings, state, last run and available sources
 dutydeck team-memory status --app cli_xxx                    # team memory; also list, show, confirm, reject, drop, end, delete, organize, backfill, see lark.md#team-memory
+dutydeck team-memory search "gateway load" --app cli_xxx --limit 8
 dutydeck settings followup set oc_xxx responsible=ou_xxx weekday=1 time=10:00 staleDays=14  # create or change; a new patrol first sends the responsible person a preview
 dutydeck settings followup preview oc_xxx                    # send a new preview; refused once the patrol has started
 dutydeck settings usage set-cap 50 --app cli_xxx       # monthly USD cap
@@ -113,6 +114,10 @@ dutydeck auth password set [--generate]   # browser login password
 dutydeck auth token [--rotate]            # token for CLI/scripts/API
 dutydeck auth share-key rotate
 ```
+
+**Read-only [team memory](lark.md#team-memory) search.** Programs running on the same machine outside a Dutydeck session can run `dutydeck team-memory search <query> --app <app-id> [--limit <n>]` with the installation administrator's credentials. Pass 1–200 characters as a single argument, separating keywords with spaces. The limit is 1–20 and defaults to 8. Conflicting statements count as one group. Inside a session, use `dutydeck agent team-memory search`.
+
+On success the command prints one JSON line with `ok`, `query`, `items` and a usage reminder in `note`. Each item contains only `number`, `kind`, `status` and the attributed summary in `text`. Search excludes sources from disabled and external groups and omits original messages, `chat_id` and `open_id`. No matches yield an empty `items` array. If team memory is off for the bot, the command reports an error and exits with a nonzero status. Dutydeck cannot tell where the program sends results. The caller must keep them internal.
 
 `groupRules` replaces the whole list; the first matching rule in array order applies and `null` clears it. Keys per rule: `id` (letters, digits, `-`, `_`; keep it stable), `name`, `match`, `enabled`, `owner` (`{"openId":"ou_...","name":"..."}`), `participation` (`mention` / `topic` / `selective` / `eager`), `instructions`, `maxProactivePerHour`, `maxDecisionsPerHour`, `colleagueInput` (`direct` / `adopt`), `shareConclusions` (`deny` / `allow` / `messages`, see [Look up past conclusions](lark.md#past-conclusions)), `teamMemory` (`on` / `off`, see [Team memory](lark.md#team-memory)) and `scenarios` (`{"<pack id>":{"enabled":true,"params":{...}}}`). Member lists, permissions and any other key are rejected. A rule that enables a scenario pack needs an `owner`; the bot sends that person a confirmation card in a private chat. Resend a missing or expired card with `group rule-confirm <app-id> <rule-id>`.
 

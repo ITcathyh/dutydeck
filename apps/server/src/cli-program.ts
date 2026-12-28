@@ -620,19 +620,21 @@ Examples:
       .action((operation, id, options, command) => handlers.memoryManagement?.(operation, id, { ...options, ...localRuntimeOptionsFrom(options, command) }));
   });
 
-  const teamMemory = program.command('team-memory').description('Installation admin: review what the bot collected from group chats').addHelpText('after', `
+  const teamMemory = program.command('team-memory').description('Installation admin: search and review what the bot collected from group chats').addHelpText('after', `
 Turn it on once per bot with \`settings bot set <app-id> teamMemoryEnabled=true\`: every internal group the bot is in,
 including new ones, is covered. \`settings group set <chat-id> teamMemory=off|on|inherit\` makes an exception.
 Messages are organized once a day at midnight (server time zone); \`organize\` does it now.
+\`search\` is read-only and meant for programs on this machine outside a Dutydeck session; keep its results internal.
 Every command prints one JSON line.`);
   const teamMemoryCommand = (name: TeamMemoryOperationName, description: string, configure: (command: Command) => Command = command => command) => {
-    const numbered = !['list', 'status', 'organize', 'backfill'].includes(name);
     const command = configure(teamMemory.command(name).description(description)).requiredOption('--app <app-id>', 'Bot App ID')
       .option('--url <url>', 'Exact local runtime URL (requires --database)').option('--database <path>', 'Exact runtime database identity');
-    if (numbered) command.argument('<number>', 'Item number, e.g. 12').action((number, options, self) => handlers.teamMemory?.(name, number, { ...options, ...localRuntimeOptionsFrom(options, self) }));
+    if (name === 'search') command.argument('<query>', 'Keywords separated by spaces, 1 to 200 characters').action((query, options, self) => handlers.teamMemory?.(name, undefined, { ...options, query, ...localRuntimeOptionsFrom(options, self) }));
+    else if (!['list', 'status', 'organize', 'backfill'].includes(name)) command.argument('<number>', 'Item number, e.g. 12').action((number, options, self) => handlers.teamMemory?.(name, number, { ...options, ...localRuntimeOptionsFrom(options, self) }));
     else command.action((options, self) => handlers.teamMemory?.(name, undefined, { ...options, ...localRuntimeOptionsFrom(options, self) }));
   };
   const change = (command: Command) => command.option('--expected-revision <n>', 'Refuse when the item changed since it was read').option('--note <text>', 'Reason, kept with the item');
+  teamMemoryCommand('search', 'Search the items groups may quote; no original messages or IDs', command => command.option('--limit <n>', '1 to 20, default 8'));
   teamMemoryCommand('list', 'List items, newest first', command => command.option('--status <list>', 'Comma separated: active, pending, disputed, ended, removed').addOption(new Option('--kind <kind>', 'Only this kind').choices(['fact', 'change', 'rule']))
     .option('--query <text>', 'Text in the item, or #number').option('--limit <n>', 'Up to 200, default 50').option('--offset <n>', 'Skip this many'));
   teamMemoryCommand('show', 'Show one item with its sources');

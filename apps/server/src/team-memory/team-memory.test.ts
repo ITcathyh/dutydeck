@@ -2,6 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRepositories } from '@dutydeck/storage';
 import { pluginManifestSchema, type StoredLarkConfig, type TeamMemoryOperation, type TeamMemoryProvider } from '@dutydeck/shared';
@@ -12,6 +13,7 @@ import { PluginStore } from '../plugins/store.js';
 import { checkTeamMemoryProviders } from '../plugins/team-memory-providers.js';
 import { TeamMemoryDigests, type TeamMemoryDigestCard } from './digest.js';
 import { TeamMemoryOrganizer } from './organizer.js';
+import { registerTeamMemoryRoutes } from './routes.js';
 import { TeamMemory, type TeamMemoryIncoming } from './service.js';
 
 const appId = 'cli_a', hour = 60 * 60_000, day = 24 * hour, admin = 'ou_admin';
@@ -647,6 +649,33 @@ describe('在群里引用', () => {
     await h.option('oc_a', undefined); expect(await h.inject(question)).toContain('#1');
     await h.repos.config.set(chatFactsKey(appId, 'oc_a'), JSON.stringify({ external: true, observedAt: new Date(h.clock.now).toISOString() }));
     expect(await h.inject(question)).toBeUndefined();
+  });
+
+  it('本机查询只返回可见条目的摘要，隐藏来源后连说话人和冲突编号都不透露', async () => {
+    const h = setup(), app = Fastify();
+    cleanups.push(() => app.close());
+    registerTeamMemoryRoutes(app, { memory: h.memory, organizer: h.organizer, authorize: async () => true });
+    const search = (q: string) => app.inject({ method: 'GET', url: `/api/lark/bots/${appId}/team-memory-search?q=${q}` });
+    await h.learn('这次扩容前记得跑对账，别漏了', { kind: 'rule', content: '扩容前要跑对账' }, { senderId: 'ou_unknown' });
+    await h.learn('扩容前确实要对账', { op: 'same', target: 1, kind: undefined, content: undefined }, { chatId: 'oc_b', senderId: admin });
+    const rule = (await search('对账')).json();
+    expect(rule).toEqual({ query: '对账', note: expect.any(String), items: [
+      { number: 1, kind: '团队约定', status: '待管理员确认', text: '#1【团队约定】扩容前要跑对账（管理员 2026-12-15 说；管理员还没确认）' }
+    ] });
+    await h.learn('导出服务单次最多五万行');
+    await h.learn('导出服务没有上限', { op: 'conflict', target: 2 }, { chatId: 'oc_b' });
+    expect((await search('五万行')).json().items).toMatchObject([{ number: 2, text: expect.stringContaining('另见 #3') }, { number: 3 }]);
+    await h.option('oc_b', 'off');
+    expect((await search('对账')).json().items[0].text).toBe('#1【团队约定】扩容前要跑对账（群成员 2026-12-15 说；管理员还没确认）');
+    expect((await search('导出服务')).json().items).toMatchObject([{ number: 2, text: expect.not.stringContaining('#3') }]);
+    await h.repos.config.set(chatFactsKey(appId, 'oc_a'), JSON.stringify({ external: true, observedAt: new Date(h.clock.now).toISOString() }));
+    expect((await search('对账 导出服务')).json().items).toEqual([]);
+  });
+
+  it('机器人未开启团队记忆时，本机查询报错，即使单个群已开启', async () => {
+    const h = setup({ enabled: false });
+    await h.option('oc_a', 'on');
+    await expect(h.memory.searchForOwner(appId, '对账', 8)).rejects.toMatchObject({ statusCode: 403, code: 'TEAM_MEMORY_UNAVAILABLE', message: expect.stringContaining('没有开启团队记忆') });
   });
 
   it('提问的群一小时内没核实成内部群时不给；重新核实到再给', async () => {

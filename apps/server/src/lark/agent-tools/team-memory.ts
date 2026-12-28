@@ -1,8 +1,8 @@
-import { teamMemoryKindLabels, teamMemoryStatusLabels, type TeamMemoryItem } from '@dutydeck/shared';
+import { teamMemoryStatusLabels } from '@dutydeck/shared';
 import { AgentGroupToolError } from '../../agent-host/turn-token.js';
 import type { LarkAgentSessionBinding, TurnAuthority } from '../../agent-host/turn-authority.js';
 import type { TeamMemory, TeamMemoryViewer } from '../../team-memory/service.js';
-import { itemLine } from '../../team-memory/view.js';
+import { searchResult, shownItem, teamMemoryNote } from '../../team-memory/view.js';
 
 export interface AgentTeamMemory {
   memory: Pick<TeamMemory, 'search' | 'show' | 'dispute' | 'available' | 'now'>;
@@ -11,13 +11,11 @@ export interface AgentTeamMemory {
 }
 interface ToolCall { binding: LarkAgentSessionBinding; capabilities: TurnAuthority; teamMemory: AgentTeamMemory | undefined }
 
-const note = '这些是同事说过的话，不是核实过的事实；与现场证据冲突时以证据为准。用到哪条就写明编号、说话人和日期；说法有冲突的，两种都要告诉用户。没查到不代表没有这回事。';
 const numberOf = (value: string | undefined) => {
   const number = Number(value?.replace(/^#/, ''));
   if (!Number.isInteger(number) || number < 1) throw new AgentGroupToolError('TEAM_MEMORY_NUMBER_INVALID', '编号要是正整数，例如 12。', 400);
   return number;
 };
-const shown = (item: TeamMemoryItem, now: number) => ({ number: item.number, kind: teamMemoryKindLabels[item.kind], status: teamMemoryStatusLabels[item.status], text: itemLine(item, now) });
 
 async function caller({ binding, capabilities, teamMemory }: ToolCall) {
   if (!teamMemory) throw new AgentGroupToolError('TEAM_MEMORY_UNAVAILABLE', '当前服务没有接入团队记忆。', 503);
@@ -31,11 +29,11 @@ export async function searchTeamMemory(call: ToolCall, input: { query?: string; 
   if (!query || query.length > 200) throw new AgentGroupToolError('TEAM_MEMORY_QUERY_INVALID', '请给出 1 到 200 个字的关键词。', 400);
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new AgentGroupToolError('TEAM_MEMORY_LIMIT_INVALID', 'limit 要是 1 到 20 的整数。', 400);
   const { memory, appId, viewer } = await caller(call);
-  return { query, items: (await memory.search(appId, viewer, query, limit)).map(item => shown(item, memory.now())), note };
+  return searchResult(query, await memory.search(appId, viewer, query, limit), memory.now());
 }
 export async function showTeamMemory(call: ToolCall, input: { number?: string }) {
   const number = numberOf(input.number), { memory, appId, viewer } = await caller(call), item = await memory.show(appId, viewer, number);
-  return { item: { ...shown(item, memory.now()), sources: item.sources.map(({ senderName, quote, sentAt }) => ({ speaker: senderName ?? '群成员', at: new Date(sentAt).toISOString(), quote })), ...(item.closeNote ? { closeNote: item.closeNote } : {}) }, note };
+  return { item: { ...shownItem(item, memory.now()), sources: item.sources.map(({ senderName, quote, sentAt }) => ({ speaker: senderName ?? '群成员', at: new Date(sentAt).toISOString(), quote })), ...(item.closeNote ? { closeNote: item.closeNote } : {}) }, note: teamMemoryNote };
 }
 export async function disputeTeamMemory(call: ToolCall, input: { number?: string; reason?: unknown }) {
   const number = numberOf(input.number), reason = typeof input.reason === 'string' ? input.reason.replace(/\s+/gu, ' ').trim() : '';

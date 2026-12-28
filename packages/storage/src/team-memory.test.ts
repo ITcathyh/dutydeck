@@ -81,6 +81,15 @@ describe('待整理的消息', () => {
   });
 });
 
+it('读取旧条目的出处时，不把发送人 ID 当作显示名', () => {
+  const { raw, store, learn, get } = open(), { number, messageId } = learn({ content: '网关扩容前要对账' });
+  raw.prepare('UPDATE team_memory_sources SET sender_name=sender_id WHERE message_id=?').run(messageId);
+  const source = get(number).sources[0]!;
+  expect(source.senderId).toBe('ou_1');
+  expect(source).not.toHaveProperty('senderName');
+  expect(store.search(appId, '网关扩容', 1)[0]!.item.sources).toEqual([source]);
+});
+
 describe('条目之间的关系', () => {
   it('同样的话算又被提到；被人否决过的同一句话不再记回来', () => {
     const { learn, act, get } = open(), { number } = learn({ content: '缓存集群每天凌晨重启。' });

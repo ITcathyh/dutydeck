@@ -599,6 +599,10 @@ Remarks such as "this alert is normal during the load test" or "the gateway writ
 
 Who owns a service or who is on call is not taken from chat. When two statements contradict each other, both are marked as conflicting and quoted together until an administrator picks one.
 
+**Read-only search from a local program.** Programs running on the same machine outside a Dutydeck session can use the installation administrator's credentials to run `dutydeck team-memory search "gateway load" --app cli_xxx`. It searches facts, temporary changes and team rules. It reports an error if team memory is off for the bot. Inside a session, use `dutydeck agent team-memory search` so the bot can check who is asking.
+
+Each item contains only its number, kind, status and a summary with the speaker and date. Search omits original messages, `chat_id` and `open_id`. Unconfirmed rules carry the label 「管理员还没确认」 (awaiting administrator confirmation). Sources from disabled or external groups are hidden. An item with no visible source is omitted, even by number when it conflicts with a visible item. Dutydeck cannot tell where the program sends results. The caller must keep them internal.
+
 **Correcting an item.** Tell the bot in the group "#12 is wrong, they were split". It stops using the item and records who said so and why. Recalling a message removes its quote from the item, and removes the item when it has no other source or only questions are left. Items are statements by colleagues, not verified facts; evidence takes precedence.
 
 **When messages are organized.** Once a day at midnight in the server's time zone, for everything received before it. No model runs in between. If the service was down at midnight, it catches up after starting. Failures are retried a few times the same night and then the next night; after 7 days of failures the messages are dropped and the loss is recorded. When you cannot wait, run `dutydeck team-memory organize --app <App ID>`.

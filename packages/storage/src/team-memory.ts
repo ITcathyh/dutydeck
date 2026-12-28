@@ -123,7 +123,7 @@ export function createTeamMemoryRepository(db: Database.Database): TeamMemoryRep
   const transact = <T>(work: () => T): T => db.transaction(work).immediate();
 
   const sources = (id: number): TeamMemorySource[] => (sql('SELECT chat_id,chat_name,message_id,sender_id,sender_name,quote,sent_at,question FROM team_memory_sources WHERE item_id=? ORDER BY sent_at,message_id').all(id) as Array<{ chat_id: string; chat_name: string | null; message_id: string; sender_id: string | null; sender_name: string | null; quote: string; sent_at: number; question: number }>)
-    .map(row => ({ chatId: row.chat_id, ...(row.chat_name ? { chatName: row.chat_name } : {}), messageId: row.message_id, ...(row.sender_id ? { senderId: row.sender_id } : {}), ...(row.sender_name ? { senderName: row.sender_name } : {}), quote: row.quote, sentAt: row.sent_at, ...(row.question ? { question: true as const } : {}) }));
+    .map(row => ({ chatId: row.chat_id, ...(row.chat_name ? { chatName: row.chat_name } : {}), messageId: row.message_id, ...(row.sender_id ? { senderId: row.sender_id } : {}), ...(row.sender_name && row.sender_name !== row.sender_id ? { senderName: row.sender_name } : {}), quote: row.quote, sentAt: row.sent_at, ...(row.question ? { question: true as const } : {}) }));
   const conflictIds = (id: number) => sql('SELECT other_id FROM team_memory_conflicts WHERE item_id=?').pluck().all(id) as number[];
   const byId = (id: number) => sql('SELECT * FROM team_memory_items WHERE id=?').get(id) as ItemRow;
   const byNumber = (appId: string, number: number) => sql('SELECT * FROM team_memory_items WHERE app_id=? AND number=?').get(appId, number) as ItemRow | undefined;
