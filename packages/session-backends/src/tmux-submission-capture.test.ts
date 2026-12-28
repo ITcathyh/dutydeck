@@ -84,6 +84,12 @@ describe('tmux submission cursor capture', () => {
     expect(cleanTmuxSubmissionCapture(ansi, full.replace('──────────', 'more input'), true, { column: 7, physicalRow: row })).toBeNull();
   });
 
+  // tmux 3.3a 实拍：Claude 按两格画图标，tmux 只算一格，图标后面多一个空格。
+  it.each([['前面⚠️ 后面', 12], ['前面1️⃣ 后面', 12], ['前面🏳️‍🌈 后面', 12], ['后面⚠️', 8]])('图标只占一格时仍能对上光标：%s', (text, column) => {
+    const row = `❯ ${text}   `, full = `${'─'.repeat(20)}\n${row}\n${'─'.repeat(20)}\nfooter\n`;
+    expect(cleanTmuxSubmissionCapture(`${'─'.repeat(20)}\n${row}`, full, true, { column, physicalRow: row })).toBe(full.replace(/ {3}\n/, '\n'));
+  });
+
   const border = '─'.repeat(40);
   const suggestion = '更新测试记录';
   const row = '❯ ' + suggestion;

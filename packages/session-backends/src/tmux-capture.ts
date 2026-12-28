@@ -153,13 +153,15 @@ export function cleanTmuxSubmissionCapture(partialAnsi: string, fullCapture: str
     if (stripVTControlCharacters(ansiRow) !== capturedRow || !capturedRow.endsWith(physicalRow)
       || !/^─{8,} *$/.test(fullRows[cursorRow + 1] ?? '')) return null;
     const text = physicalRow.replace(/ +$/, '');
-    const spaces = column - stringWidth(text);
+    // tmux 3.3 给 ⚠️、1️⃣、🏳️‍🌈 这类带变体选择符的图标只算一格，stringWidth 算两格。
+    const width = stringWidth(text) > column ? stringWidth(text.replace(/.\uFE0F\u20E3?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu, '1')) : stringWidth(text);
+    const spaces = column - width;
     // A fresh Claude continuation has two columns of indent but no painted cells.
     const blankContinuation = physicalRow === '' && column === 2;
     // tmux can omit unpainted trailing spaces even with -N. The visible
     // cursor still measures them; keep the reconstructed text inside the box.
     const paintedPadding = physicalRow.length - text.length;
-    const maxSpaces = paintedPadding || fullRows[cursorRow + 1]!.trimEnd().length - stringWidth(text);
+    const maxSpaces = paintedPadding || fullRows[cursorRow + 1]!.trimEnd().length - width;
     if (!blankContinuation && (spaces < 0 || spaces > maxSpaces)) return null;
     const prefix = capturedRow.slice(0, capturedRow.length - physicalRow.length);
     beforeCursor = prefix + (blankContinuation ? '' : text + ' '.repeat(spaces));

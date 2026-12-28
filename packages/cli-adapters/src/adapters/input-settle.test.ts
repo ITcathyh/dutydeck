@@ -701,6 +701,21 @@ describe('Claude composer ownership around the first terminal write', () => {
     expect(ownedClaudeComposer(box('first\n    second').replace('❯ ', '❯ '), 'first\nsecond', true)).toBe(false);
   });
 
+  // 前一列是键入的内容，后一列是 tmux 3.3a 里实拍到的画面。
+  it.each([
+    ['前面⚠️后面', '前面⚠️ 后面'], ['前面⚠️ 后面', '前面⚠️  后面'], ['前面1️⃣后面', '前面1️⃣ 后面'], ['前面🏳️‍🌈后面', '前面🏳️‍🌈 后面'],
+    ['前面👍🏽后面', '前面👍后面'], ['前面👩🏽‍⚕️ 后面', '前面👩 后面'], ['前面👨‍👩‍👧 后面', '前面👨‍👩‍👧 后面'],
+  ])('认得出终端画法不同的图标：%s', (typed, shown) => {
+    expect(ownedClaudeComposer(box(shown), typed)).toBe(true);
+    expect(ownedClaudeComposer(box(`${shown}多的字`), typed)).toBe(false);
+    expect(ownedClaudeComposer(box(shown.replace('后', '')), typed)).toBe(false);
+  });
+
+  it('没有图标时，数字和符号后面的空格照旧要一致', () => {
+    expect(ownedClaudeComposer(box('第 1  项 #'), '第 1 项 #')).toBe(false);
+    expect(ownedClaudeComposer(box('第 1 项 #'), '第 1 项 #')).toBe(true);
+  });
+
   it('accepts only the intermediate pre-repaint soft-newline row from the recorded first-turn failure', async () => {
     vi.useRealTimers();
     const logical = [

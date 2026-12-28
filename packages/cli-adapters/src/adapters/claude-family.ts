@@ -365,7 +365,10 @@ function emptyMinimalComposer(lines: string[]): boolean {
 
 const canonical = (text: string) => text.replace(/\\(?=\n)/g, '');
 // expected 每行末尾恰好多一个换行用的反斜杠；画面上它通常已被 Claude 吃掉，剩下的反斜杠属于正文，不能再去一次。
-const drawn = (text: string) => [text, canonical(text)];
+const drawn = (text: string) => [text, canonical(text)].map(glyphs);
+// tmux 3.3 给 ⚠️、1️⃣、🏳️‍🌈 这类图标算的格数和 Claude 不同，画面上会在后面多一个空格，或者只剩第一个字符（👩🏽‍⚕️ 只剩 👩）。
+// 两边都只留图标的第一个字符、去掉后面的空格再比。
+const glyphs = (text: string) => text.replace(/(\p{Extended_Pictographic}|[0-9#*](?=\uFE0F))[\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]*)* */gu, '$1');
 
 function ownedMinimalComposer(lines: string[], expected: string, final: boolean, rows = lines): boolean {
   const minimal = minimalComposer(lines);
@@ -382,7 +385,7 @@ function ownedMinimalComposer(lines: string[], expected: string, final: boolean,
     actual = [observed, ...trailing].join('');
   }
   if (!final && actual === ' ') actual = '';
-  const expectedText = canonical(expected);
+  const expectedText = glyphs(canonical(expected));
   return drawn(actual).some(text => text === expectedText || !final && expectedText.startsWith(text));
 }
 
@@ -403,12 +406,12 @@ function ownedComposerAtBottom(lines: string[], expected: string, final: boolean
     // Only the soft-newline marker is presentation syntax. Spaces, tabs and
     // hard newlines are semantic and must survive the comparison unchanged.
     if (!final && observed === ' ') observed = '';
-    const expectedText = canonical(expected);
+    const expectedText = glyphs(canonical(expected));
     const matches = (shown: string) => drawn(shown).some(actual => actual === expectedText || !final && (expectedText.startsWith(actual)
       // A soft Enter can return before Claude paints the next blank row.
       // Only this writer's exact trailing marker may stand for that pending
       // newline during an intermediate read; final Enter never accepts it.
-      || expected.endsWith('\\\n') && actual === canonical(expected.slice(0, -1))));
+      || expected.endsWith('\\\n') && actual === glyphs(canonical(expected.slice(0, -1)))));
     // Intermediate reads may lag a chunk. The final Enter requires the
     // complete owned draft: never an empty/prefix/suffix/paste-summary guess.
     if (!(wrapWidths && nativeContinuationIndent && draft.length > 1) && matches(observed)) return true;
