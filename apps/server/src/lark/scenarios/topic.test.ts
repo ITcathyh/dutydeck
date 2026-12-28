@@ -123,6 +123,13 @@ describe('topic 场景包', () => {
       expect(h.service.replyText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: 'om_1', replyInThread: false }));
     });
 
+    it('来源机器人发完卡片又跟了一句文字，按卡片判断', async () => {
+      const h = await setup();
+      h.thread.push(chat('om_card', '', bySource, now - 40_000, { messageType: 'interactive', rawContent: JSON.stringify({ elements: [[{ tag: 'text', text: '[critical] demo.stock.api 错误率' }]] }) }), chat('om_welcome', '处理群已建立', bySource, now - 39_000));
+      await h.judge('om_1', '这个为什么报错？', main);
+      expect(material(h).notice.text).toContain('demo.stock.api 错误率');
+    });
+
     it('引用了通知就按引用的那条', async () => {
       const h = await setup();
       h.messages.set('om_older', h.thread[0]);

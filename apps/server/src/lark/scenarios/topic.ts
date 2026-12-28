@@ -192,7 +192,7 @@ export class TopicScenarios {
   }
 
   /**
-   * 话题里说的是话题第一条；主聊天里说的是引用的那条，没引用通知就取之前最近的一条。
+   * 话题里说的是话题第一条；主聊天里说的是引用的那条，没引用通知就取之前最近的一张卡片，没有卡片时取最近的一条。
    * 找不到来源机器人的通知、等的时候那句话撤回了，或本机器人在那之后说过话，就不用判。
    */
   private async readTalk(config: StoredLarkConfig, pending: Pending, sources: readonly string[]): Promise<Talk | undefined> {
@@ -203,7 +203,9 @@ export class TopicScenarios {
     const { items } = await service.listChatMessages({ ...(event.threadId ? { threadId: event.threadId } : { chatId: event.chatId }), order: 'desc', pageSize: 50 });
     // 按群列出来的消息带着各个话题里的回复，主聊天只留话题第一条和不在话题里的。
     const recent = event.threadId ? items : items.filter(item => !item.threadId || !item.rootId || item.rootId === item.messageId);
-    const notice = isNotice(root) ? root! : recent.find(item => isNotice(item) && Number(item.createTime) <= Number(event.createTime));
+    const notices = recent.filter(item => isNotice(item) && Number(item.createTime) <= Number(event.createTime));
+    // 来源机器人常在卡片后面跟一句文字（如「处理群已建立」），通知的内容和链接在卡片里。
+    const notice = isNotice(root) ? root : notices.find(item => item.messageType === 'interactive') ?? notices[0];
     if (!notice) return undefined;
     const messages = (await withoutSideMessages(recent.filter(item => !item.deleted && item.messageId !== notice.messageId), config.appId, this.options.inboxStore)).slice(0, topicLines).reverse();
     const own = (item: LarkChatMessage) => item.sender.id === config.appId || Boolean(botOpenId) && item.sender.id === botOpenId;
