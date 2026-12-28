@@ -19,7 +19,7 @@ import type { GroupParticipationOptions } from '../participation/types.js';
 import { isTopicMuted } from '../session/topic-mute.js';
 import type { LarkScenarios } from './group-scenarios.js';
 import { humanScenarioMessage, scenarioContextLimits } from './model.js';
-import { noteMaterials, parseTopicResult, pickTalk, talkMaterials, topicLines, topicPrompt, type TopicLine, type TopicMaterial, type TopicResult } from './topic-materials.js';
+import { noteMaterials, parseTopicResult, pickTalk, talkMaterials, topicPrompt, type TopicLine, type TopicMaterial, type TopicResult } from './topic-materials.js';
 
 /** 群原话的来源：团队记忆。能不能在这个群引用、来源群还算不算数，都由它判断。 */
 export interface TopicTalk {
@@ -207,7 +207,7 @@ export class TopicScenarios {
     // 来源机器人常在卡片后面跟一句文字（如「处理群已建立」），通知的内容和链接在卡片里。
     const notice = isNotice(root) ? root : notices.find(item => item.messageType === 'interactive') ?? notices[0];
     if (!notice) return undefined;
-    const messages = (await withoutSideMessages(recent.filter(item => !item.deleted && item.messageType !== 'system' && item.messageId !== notice.messageId), config.appId, this.options.inboxStore)).slice(0, topicLines).reverse();
+    const messages = (await withoutSideMessages(recent.filter(item => !item.deleted && item.messageType !== 'system' && item.messageId !== notice.messageId), config.appId, this.options.inboxStore)).reverse();
     const own = (item: LarkChatMessage) => item.sender.id === config.appId || Boolean(botOpenId) && item.sender.id === botOpenId;
     const said = Number(event.createTime) || 0;
     if (!messages.some(item => item.messageId === larkMessageAnchor(event)) || messages.some(item => own(item) && Number(item.createTime) > said)) return undefined;
@@ -241,7 +241,8 @@ export class TopicScenarios {
         return text ? [{ id: `p${index + 1}`, title: item.title.slice(0, 200), text, ...(item.url ? { url: item.url } : {}) }] : [];
       });
     };
-    const about = [current.notice.text, ...current.lines.map(line => line.text)].join('\n'), talk = this.options.teamTalk?.();
+    // 从新到旧拼：查团队记忆只用开头一段，要留住刚说的话。
+    const about = [current.notice.text, ...current.lines.map(line => line.text).reverse()].join('\n'), talk = this.options.teamTalk?.();
     const [own, quotes, notes] = await Promise.all([
       provided().catch(error => fail('场景材料', error)),
       talk ? withLarkContextReadTimeout(this.quotes(talk, config, event, about, new Set([current.notice.messageId, ...current.lines.map(line => line.messageId)])), '读取群原话', quotesMs).catch(error => fail('群原话', error)) : [],

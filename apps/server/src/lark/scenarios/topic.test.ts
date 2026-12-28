@@ -130,13 +130,14 @@ describe('topic 场景包', () => {
       expect(material(h).notice.text).toContain('demo.stock.api 错误率');
     });
 
-    it('入群这类系统提示不占对话的条数', async () => {
+    it('读到的对话全给模型，入群这类系统提示除外；查团队记忆时先用刚说的话', async () => {
       const h = await setup();
-      h.thread.push(chat('om_early', '我先看下日志', { id: 'ou_x', type: 'user', name: '小王' }, now - 45_000), ...Array.from({ length: 25 }, (_, i) => chat(`om_sys_${i}`, '入群提示', { id: '', type: '' }, now - 30_000 + i, { messageType: 'system' })));
+      h.thread.push(...Array.from({ length: 40 }, (_, i) => chat(`om_talk_${i}`, `第${i}句${'。'.repeat(200)}`, { id: 'ou_x', type: 'user', name: '小王' }, now - 45_000 + i)), chat('om_join', '入群提示', { id: '', type: '' }, now - 30_000, { messageType: 'system' }));
       await h.judge('om_1', '这个为什么报错？', main);
-      const texts = material(h).messages.map((item: { text: string }) => item.text);
-      expect(texts).toContain('我先看下日志');
+      const texts: string[] = material(h).messages.map((item: { text: string }) => item.text);
+      expect(texts.filter(text => text.startsWith('第'))).toHaveLength(40);
       expect(texts).not.toContain('入群提示');
+      expect(h.talk.inject).toHaveBeenCalledWith(expect.anything(), scope.chatId, expect.stringMatching(/^.{0,4000}这个为什么报错？/s));
     });
 
     it('引用了通知就按引用的那条', async () => {

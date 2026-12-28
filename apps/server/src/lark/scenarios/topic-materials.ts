@@ -11,8 +11,6 @@ export interface TopicMaterial { id: string; title: string; text: string; url?: 
 export interface TopicLine { messageId: string; at: number; speaker: string; bot: boolean; text: string }
 
 const limits = { units: 24, unitMessages: 8, unitChars: 900, messageChars: 300, chars: 9_000, noticeChars: 1_500, recordChars: 2_000 } as const;
-/** 当前讨论给模型看最近这么多句。 */
-export const topicLines = 20;
 /** 出现在这么多处以上的标识符（环境名、公共组件名）指认不出具体对象。 */
 const commonIdentifier = 20;
 
