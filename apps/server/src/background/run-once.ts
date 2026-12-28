@@ -1,10 +1,10 @@
-import { isTerminalTaskStatus, RuntimeError, type AgentEvent, type PermissionMode, type Session } from '@dutydeck/shared';
+import { isTerminalTaskStatus, RuntimeError, type AgentEvent, type PermissionMode, type PromptPart, type Session } from '@dutydeck/shared';
 import { sleep } from '../daemon/time.js';
 import { readAttemptResult, type AttemptResultRepositories } from '../tasks/results.js';
 
 export interface BackgroundRuntime {
   start(input: { agentId: string; cwd?: string; model?: string; permissionMode?: PermissionMode; source?: string; sourceId?: string }): Promise<Session>;
-  dispatch(id: string, prompt: string, mode: 'queue' | 'interrupt', agentPrompt: string): Promise<{ id: string; status: string }>;
+  dispatch(id: string, prompt: string, mode: 'queue' | 'interrupt', agentPrompt: string, riskPolicy?: undefined, actorId?: undefined, idempotencyKey?: undefined, skillRequests?: undefined, supplied?: undefined, idleCompactHours?: undefined, promptParts?: PromptPart[]): Promise<{ id: string; status: string }>;
   subscribe(sessionId: string, listener: (event: AgentEvent) => void): () => void;
   stop?(id: string): Promise<unknown>;
 }
@@ -12,6 +12,8 @@ export interface BackgroundRuntime {
 /** The deadline includes startup, dispatch, result lookup and cleanup. Late startup never dispatches. */
 export async function runReadonlyPrompt(runtime: BackgroundRuntime, repos: AttemptResultRepositories, input: {
   agentId: string; cwd: string; model?: string; permissionMode?: PermissionMode; source: string; sourceId: string; prompt: string; timeoutMs: number;
+  /** prompt 的分段，拼起来与它相同；终端 Agent 据此只键入请求，材料由提交钩子附上。 */
+  promptParts?: PromptPart[];
   signal?: AbortSignal;
   /** Schedulers keep the slot until pending startup/dispatch and resource cleanup really finish. */
   onCleanup?: (cleanup: Promise<void>) => void;
@@ -63,7 +65,7 @@ export async function runReadonlyPrompt(runtime: BackgroundRuntime, repos: Attem
         if (taskId) receive(event); else buffered.push(event);
       });
       signal.throwIfAborted();
-      taskId = (await runtime.dispatch(session.id, input.prompt, 'queue', input.prompt)).id;
+      taskId = (await runtime.dispatch(session.id, input.prompt, 'queue', input.prompt, undefined, undefined, undefined, undefined, undefined, undefined, input.promptParts)).id;
       signal.throwIfAborted();
       buffered.forEach(receive);
       buffered.length = 0;

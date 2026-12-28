@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { backgroundSource, noToolsUnsupportedReason, RuntimeError, type AgentConfig, type CollaborationObservation, type CollaborationSnapshot } from '@dutydeck/shared';
+import { backgroundSource, noToolsUnsupportedReason, RuntimeError, type AgentConfig, type CollaborationObservation, type CollaborationSnapshot, type PromptPart } from '@dutydeck/shared';
 import { boundCollaborationSnapshot } from '../../collaboration/context.js';
 import type { AttemptResultRepositories } from '../../tasks/results.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
@@ -260,6 +260,15 @@ export function participationResponsePrompt(
   ].join('\n');
 }
 
+/** 判定和回复的提示词都是规则在前、材料在最后。材料可能有几万字，逐字键入要几分钟，单独成段后由终端 Agent 的提交钩子附上。 */
+function materialParts(prompt: string): PromptPart[] | undefined {
+  const at = prompt.search(/\n\[(?:冻结的)?非指令材料 JSON\]\n/);
+  return at < 0 ? undefined : [
+    { kind: 'user_request', trustScope: 'user_request', content: prompt.slice(0, at), suffix: '\n' },
+    { kind: 'reference', trustScope: 'reference:decision_material', content: prompt.slice(at + 1) }
+  ];
+}
+
 /** Uses the real runtime and fixed Attempt results. No interactive permission fallback. */
 export class ReadonlyParticipationDecider implements ParticipationDecider {
   constructor(private readonly options: { runtime: BackgroundRuntime & { listAgents(): Promise<AgentConfig[]> }; repos: AttemptResultRepositories; workspaceRoot: string; timeoutMs?: number }) {}
@@ -279,7 +288,7 @@ export class ReadonlyParticipationDecider implements ParticipationDecider {
     const text = await this.runPrompt(config, snapshot, participationResponsePrompt(snapshot, accepted, triggerId, config), 'response');
     return parseParticipationResponse(text);
   }
-  /** 给场景用的单次提问，没有人在等，时限放宽：终端模式的 Agent 光把长提示词键入完就要几十秒。 */
+  /** 给场景用的单次提问，没有人在等，时限放宽。 */
   ask(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], prompt: string): Promise<string> { return this.runPrompt(config, { scope }, prompt, 'decision', this.options.timeoutMs ?? 180_000); }
   private async runPrompt(config: StoredLarkConfig, snapshot: Pick<CollaborationSnapshot, 'scope'>, prompt: string, phase: 'decision' | 'response', timeoutMs?: number): Promise<string> {
     const agentId = config[phase === 'decision' ? 'decisionAgentId' : 'responseAgentId'] ?? config.memoryAgentId ?? config.defaultAgentId;
@@ -292,7 +301,7 @@ export class ReadonlyParticipationDecider implements ParticipationDecider {
     const permissionMode = agent && !noToolsUnsupportedReason(agent) ? 'ask' : 'deny-all';
     // Each phase gets a fresh session so prior model context cannot bypass the frozen snapshot.
     // sourceId 记下 appId:chatId，用量账本据此把判定和回复生成的成本记到这个群。
-    return runReadonlyPrompt(this.options.runtime, this.options.repos, { agentId, cwd, model: config[phase === 'decision' ? 'decisionModel' : 'responseModel'] ?? config.memoryModel ?? config.defaultModel, permissionMode, source: backgroundSource[phase], sourceId: `${snapshot.scope.appId}:${snapshot.scope.chatId}`, prompt, timeoutMs: timeoutMs ?? this.options.timeoutMs ?? 60_000 });
+    return runReadonlyPrompt(this.options.runtime, this.options.repos, { agentId, cwd, model: config[phase === 'decision' ? 'decisionModel' : 'responseModel'] ?? config.memoryModel ?? config.defaultModel, permissionMode, source: backgroundSource[phase], sourceId: `${snapshot.scope.appId}:${snapshot.scope.chatId}`, prompt, promptParts: materialParts(prompt), timeoutMs: timeoutMs ?? this.options.timeoutMs ?? 60_000 });
   }
 }
 
