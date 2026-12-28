@@ -53,6 +53,8 @@ export interface GroupParticipationOptions {
   teamTalk?(): import('../scenarios/topic.js').TopicTalk | undefined;
   /** 安静多久后才判断，测试用。 */
   topicQuietMs?: number;
+  /** 读话题第一条的时限，测试用。 */
+  topicRootMs?: number;
   now?: () => Date;
   debounceMs?: number;
   log?: { warn(details: unknown, message: string): void };

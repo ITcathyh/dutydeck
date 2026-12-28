@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { backgroundSource, RuntimeError, type CollaborationObservation, type CollaborationSnapshot } from '@dutydeck/shared';
+import { backgroundSource, noToolsUnsupportedReason, RuntimeError, type AgentConfig, type CollaborationObservation, type CollaborationSnapshot } from '@dutydeck/shared';
 import { boundCollaborationSnapshot } from '../../collaboration/context.js';
 import type { AttemptResultRepositories } from '../../tasks/results.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
@@ -262,7 +262,7 @@ export function participationResponsePrompt(
 
 /** Uses the real runtime and fixed Attempt results. No interactive permission fallback. */
 export class ReadonlyParticipationDecider implements ParticipationDecider {
-  constructor(private readonly options: { runtime: BackgroundRuntime; repos: AttemptResultRepositories; workspaceRoot: string; timeoutMs?: number }) {}
+  constructor(private readonly options: { runtime: BackgroundRuntime & { listAgents(): Promise<AgentConfig[]> }; repos: AttemptResultRepositories; workspaceRoot: string; timeoutMs?: number }) {}
   async triage(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], message: string, currentTask: string): Promise<BusyTriageResult> {
     return parseBusyTriageResult(await this.runPrompt(config, { scope }, busyTriagePrompt(message, currentTask), 'decision', 15_000));
   }
@@ -286,9 +286,12 @@ export class ReadonlyParticipationDecider implements ParticipationDecider {
     const key = createHash('sha256').update(JSON.stringify(snapshot.scope)).digest('hex');
     const cwd = join(this.options.workspaceRoot, key);
     await mkdir(cwd, { recursive: true });
+    // 终端模式的 Agent 不支持 deny-all；其中 Claude 类启动时已经关掉全部工具，用 ask 启动。
+    const agent = (await this.options.runtime.listAgents()).find(item => item.id === agentId);
+    const permissionMode = agent && !noToolsUnsupportedReason(agent) ? 'ask' : 'deny-all';
     // Each phase gets a fresh session so prior model context cannot bypass the frozen snapshot.
     // sourceId 记下 appId:chatId，用量账本据此把判定和回复生成的成本记到这个群。
-    return runReadonlyPrompt(this.options.runtime, this.options.repos, { agentId, cwd, model: config[phase === 'decision' ? 'decisionModel' : 'responseModel'] ?? config.memoryModel ?? config.defaultModel, source: backgroundSource[phase], sourceId: `${snapshot.scope.appId}:${snapshot.scope.chatId}`, prompt, timeoutMs: timeoutMs ?? this.options.timeoutMs ?? 60_000 });
+    return runReadonlyPrompt(this.options.runtime, this.options.repos, { agentId, cwd, model: config[phase === 'decision' ? 'decisionModel' : 'responseModel'] ?? config.memoryModel ?? config.defaultModel, permissionMode, source: backgroundSource[phase], sourceId: `${snapshot.scope.appId}:${snapshot.scope.chatId}`, prompt, timeoutMs: timeoutMs ?? this.options.timeoutMs ?? 60_000 });
   }
 }
 

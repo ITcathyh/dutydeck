@@ -3,7 +3,7 @@
 //
 // 和参与档位无关：群里关着旁听也生效，开了也只看和这类通知有关的话。选材料和提示词在 topic-materials.ts。
 
-import { DECIDER_META_KEY, errorMessage, mapLimit, scenarioPolicyVersion, scenarioTriggerSources, type CollaborationDeciderMeta, type CollaborationScope, type ScenarioBinding, type TeamMemoryMessage } from '@dutydeck/shared';
+import { DECIDER_META_KEY, errorMessage, mapLimit, scenarioPolicyVersion, scenarioTriggerSources, withTimeout, type CollaborationDeciderMeta, type CollaborationScope, type ScenarioBinding, type TeamMemoryMessage } from '@dutydeck/shared';
 import type { StoredLarkConfig } from '../../bots/config.js';
 import { jsonSha256 as digest } from '../../platform/hash.js';
 import type { RegisteredScenarioPack } from '../../plugins/scenario-registry.js';
@@ -48,7 +48,9 @@ type Slot = { pending: Pending; timer?: NodeJS.Timeout; running?: Promise<void> 
 const quietMs = 45_000;
 /** 更早的消息是重启后补收的，大家多半已经往下说了。 */
 const lateMs = 10 * 60_000;
-const rootReads = { topics: 80, concurrency: 5, cached: 1_000 } as const;
+const rootReads = { topics: 80, concurrency: 10, timeoutMs: 8_000, cached: 1_000 } as const;
+/** 取群原话的总时限。大家已经安静下来，不急这几秒。 */
+const quotesMs = 30_000;
 
 /** 判定记录是 topic 包写的。没人叫机器人，所以不算「没接」，也不拿来标漏接。 */
 export const isTopicRecord = (item: { inputSnapshot: Record<string, unknown> }): boolean => Boolean(item.inputSnapshot.topic);
@@ -240,7 +242,7 @@ export class TopicScenarios {
     const about = [current.notice.text, ...current.lines.map(line => line.text)].join('\n'), talk = this.options.teamTalk?.();
     const [own, quotes, notes] = await Promise.all([
       provided().catch(error => fail('场景材料', error)),
-      talk ? withLarkContextReadTimeout(this.quotes(talk, config, event, about, new Set([current.notice.messageId, ...current.lines.map(line => line.messageId)])), '读取群原话').catch(error => fail('群原话', error)) : [],
+      talk ? withLarkContextReadTimeout(this.quotes(talk, config, event, about, new Set([current.notice.messageId, ...current.lines.map(line => line.messageId)])), '读取群原话', quotesMs).catch(error => fail('群原话', error)) : [],
       talk ? talk.inject(config, scope.chatId, about.slice(0, 4_000)).then(text => text ? noteMaterials(text) : [], error => fail('团队记忆', error)) : []
     ]);
     return { materials: [...own, ...quotes, ...notes], missing };
@@ -250,13 +252,14 @@ export class TopicScenarios {
     const messages = await talk.recent(config, event.chatId);
     const own = (message: TeamMemoryMessage) => message.chatId === event.chatId, topic = event.threadId && event.rootId;
     const topics = [...new Set([...messages].filter(message => message.topic !== message.messageId && message.topic !== topic).sort((a, b) => Number(own(b)) - Number(own(a)) || b.sentAt - a.sentAt).map(message => message.topic))];
-    await mapLimit(topics.slice(0, rootReads.topics).filter(topic => !this.roots.has(topic)), rootReads.concurrency, async topic => {
+    // 刚重启时一次要读几十条：到时间就用已经读到的，剩下的在后台读完，下次用得上。
+    await withTimeout(mapLimit(topics.slice(0, rootReads.topics).filter(topic => !this.roots.has(topic)), rootReads.concurrency, async topic => {
       // 读不到时不影响回复本身，下次再读。
       const root = await this.options.serviceFor(config).getMessage?.(topic).catch(() => undefined);
       if (!root) return;
       this.roots.set(topic, root.deleted ? '' : await messageText(root));
       if (this.roots.size > rootReads.cached) this.roots.delete(this.roots.keys().next().value!);
-    });
+    }), this.options.topicRootMs ?? rootReads.timeoutMs).catch(() => undefined);
     const units = pickTalk({ chatId: event.chatId, ...(topic ? { topic } : {}), shown, about, messages, roots: this.roots });
     return talkMaterials(units, { chatId: event.chatId, roots: this.roots, ...await talk.people(config, units.flat()) });
   }

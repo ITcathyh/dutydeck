@@ -295,6 +295,20 @@ describe('read-only participation decision', () => {
   });
 });
 
+it.each([
+  ['终端模式的 Claude 类：工具在启动时关掉，用 ask', { protocol: 'pty-cli', adapterId: 'claude-code' }, 'ask'],
+  ['启动参数会重新打开工具：不放宽', { protocol: 'pty-cli', adapterId: 'claude-code', args: ['--mcp-config', 'x.json'] }, 'deny-all'],
+  ['ACP：由宿主拒绝全部工具', { protocol: 'acp' }, 'deny-all']
+])('%s', async (_name, patch, permissionMode) => {
+  const start = vi.fn(async () => { throw new Error('stop here'); });
+  const cwd = await mkdtemp(join(tmpdir(), 'participation-mode-'));
+  cleanup.push(() => rm(cwd, { force: true, recursive: true }));
+  const runtime = { start, dispatch: vi.fn(), subscribe: vi.fn(), listAgents: async () => [{ id: 'mock', name: 'Mock', args: [], ...patch }] };
+  const decider = new ReadonlyParticipationDecider({ runtime: runtime as any, repos: {} as any, workspaceRoot: cwd });
+  await expect(decider.ask(config, scope, '判断')).rejects.toThrow('stop here');
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ permissionMode, source: 'lark-decision' }));
+});
+
 describe('participation model routing', () => {
   it.each([
     ['explicit', { decisionAgentId: 'decision', decisionModel: 'fast', responseAgentId: 'response', responseModel: 'quality', memoryAgentId: 'memory', memoryModel: 'memory-model' }, ['decision', 'response'], ['fast', 'quality']],

@@ -229,6 +229,15 @@ describe('topic 场景包', () => {
     expect((await h.decisions())[0]!.inputSnapshot).toMatchObject({ topic: { missing: ['场景材料 history没取到'] } });
   });
 
+  it('话题第一条迟迟读不完，用已经读到的，群原话不丢', async () => {
+    const h = await harness({ context: async () => ({ items: [], missing: [] }), talk: [quote('om_old', 'demo.order.api 上游重试', { topic: 'om_slow', threadId: 'omt_9' })], extra: { topicRootMs: 20 } });
+    const read = h.service.getMessage.getMockImplementation()!;
+    h.service.getMessage.mockImplementation(id => id === 'om_slow' ? new Promise(() => {}) : read(id));
+    h.ask.mockResolvedValue(answer({ sources: ['t1'] }));
+    await h.judge('om_1', '这个为什么堆积？');
+    expect((await h.decisions())[0]).toMatchObject({ status: 'sent', inputSnapshot: { topic: { missing: [], materials: [{ id: 't1', title: '本群的话题' }] } } });
+  });
+
   it.each([['引用了没给过的材料', answer({ sources: ['t9'] })], ['没有出处', answer({ sources: [] })], ['不是 JSON', '我觉得可以说一下']])('模型输出不合规（%s）时不发', async (_name, output) => {
     const h = await harness();
     h.ask.mockResolvedValue(output);
