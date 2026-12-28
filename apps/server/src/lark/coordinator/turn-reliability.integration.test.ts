@@ -37,7 +37,7 @@ const until = async (check: () => boolean | Promise<boolean>) => {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-type Step = { kind: 'ok'; wait?: Promise<void>; text?: string } | { kind: 'unconfirmed'; tools?: NormalizedDriverEvent[] } | { kind: 'idle_timeout'; unconfirmed?: boolean } | { kind: 'login' } | { kind: 'provider'; code: string; activity?: NormalizedDriverEvent[] };
+type Step = { kind: 'ok'; wait?: Promise<void>; text?: string } | { kind: 'unconfirmed'; tools?: NormalizedDriverEvent[] } | { kind: 'idle_timeout'; unconfirmed?: boolean } | { kind: 'login' } | { kind: 'provider'; code: string; detail?: Record<string, unknown>; activity?: NormalizedDriverEvent[] };
 
 function feishu() {
   let issued = 0;
@@ -111,7 +111,7 @@ async function topic(options: { fallback?: boolean; agentStatusCheck?: () => Pro
       }
       if (step.kind === 'provider') {
         for (const event of step.activity ?? []) emit(event);
-        emit({ type: 'error', data: { code: step.code, message: 'Provider unavailable' } });
+        emit({ type: 'error', data: { code: step.code, message: 'Provider unavailable', ...step.detail } });
         emit({ type: 'completed', data: { stopReason: 'end_turn' } });
         return;
       }
@@ -780,6 +780,34 @@ describe('/status 的 Agent 状态行', () => {
 
 
 describe('Bot Agent fallback with real Runtime and SQLite', () => {
+  const timeout = 'stream disconnected before completion: the upstream did not respond in time (timeout) and the upstream attempt budget is exhausted';
+  const terminal = { message: timeout, nativeTerminal: true, nativeTurnId: 'current', retryable: false };
+
+  it.each([
+    { name: '已确认失败且没有执行记录', fallback: true, activity: [], switched: true },
+    { name: '没配置兜底', fallback: false, activity: [], switched: false },
+    { name: '已经调用过工具', fallback: true, activity: [push], switched: false }
+  ])('模型服务重试后仍超时，$name', async ({ fallback, activity, switched }) => {
+    const h = await topic({ fallback });
+    h.steps.push({ kind: 'provider', code: 'native_task_failed', detail: terminal, activity });
+    await h.send('om_first', '执行任务');
+    await until(async () => Boolean(await h.repos.channelMappings.get('lark-card:app', 'om_first')) && Boolean(await h.resultCard()));
+    const { card } = (await h.resultCard())!;
+    expect(h.prompts).toHaveLength(switched ? 2 : 1);
+    expect(card.state).toBe(switched ? 'completed' : 'failed');
+    expect(JSON.stringify(card)).toContain('模型服务响应超时，重试次数已用完');
+    expect(JSON.stringify(card)).not.toContain('stream disconnected');
+    if (switched) expect(JSON.stringify(card)).toContain('兜底 Agent spare');
+    else expect(buttonTexts(card)).toContain('重试');
+  });
+
+  it('仅凭断流、超时字样或缺少本轮回执的报错不切换兜底', () => {
+    for (const detail of [{ message: timeout }, { ...terminal, nativeTurnId: '' }, { ...terminal, nativeTerminal: false },
+      { ...terminal, message: 'stream disconnected before completion: timeout' }, { ...terminal, message: timeout + ' (other error)' }]) {
+      expect(larkAgentUnavailableReason({ code: 'native_task_failed', ...detail })).toBeUndefined();
+    }
+  });
+
   // 这几个代码都只经 larkAgentUnavailableReason 的集合判断进入同一条切换路径：逐个确认分类，端到端只跑两个代表。
   it('classifies every provider code used here as unavailable', () => {
     for (const code of ['AGENT_LOGIN_REQUIRED', 'claude_api_rate_limit', 'claude_api_overloaded', 'usage_limit_exceeded']) expect(larkAgentUnavailableReason({ code, message: 'Provider unavailable' })).toBe('Provider unavailable');

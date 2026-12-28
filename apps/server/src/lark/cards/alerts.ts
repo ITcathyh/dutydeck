@@ -12,6 +12,7 @@ import {
 } from './tool-presentation.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
 import { personalCapNotice, personalCapUndelivered } from '../../usage/ledger.js';
+import { upstreamTimeout } from '../session/agent-fallback.js';
 
 // 旧会话保存的启动命令与当前版本不一致（acp-client 启动器保护）：在旧会话上重试必然再失败，
 // 只能 /new 开新会话。错误码同时作为结果卡「不可重试」与文案改写的唯一依据。
@@ -77,6 +78,7 @@ const larkKnownFailures: ReadonlyArray<[RegExp, string]> = [
   [brokenToolHistory, '模型写坏了一次工具调用，原来的对话接不下去了。这次没有做完，可能已经做了一部分。可以重试，会自动开一个新对话；之前聊过的内容不会带过去。'],
   [/^取消排队任务失败/u, '没能取消这条排队的消息，它可能已经开始执行。发送 /status 可以查看现在的状态。'],
   [/^中断任务失败/u, '没能停下这次任务，它可能还在执行。请稍后再点一次「中断」；还是不行，请联系管理员。'],
+  [upstreamTimeout.pattern, `${upstreamTimeout.reason}。前面的步骤可能已经执行，请先核对进度，再决定是否重试。`],
   [/^The operation was aborted due to timeout$/, `等待超时，这次没有做完，可能已经做了一部分。${askOrRetry}`]
 ];
 /** 在原对话里原样重试还会失败的原因，卡上不给「重试」：文案已经写了该换新对话、改消息或回复「继续」。 */

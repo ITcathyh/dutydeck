@@ -16,6 +16,7 @@ describe('失败原因', () => {
     ['找不到原来的对话', { message: 'The current Claude session has no verified resumable conversation; refusing to resume an older context' }, '找不到原来的对话，这条消息没有执行。发送 /new 开一个新对话，再发一次；之前聊过的内容不会带过去。'],
     ['没有回复', { message: 'Claude 未产生模型回复，请重试此任务。', code: 'provider_no_model_reply' }, 'Agent 没有给出回复，前面的步骤可能已经做过。可以重试，也可以先问它做到了哪一步。'],
     ['等待超时', { message: 'The operation was aborted due to timeout' }, '等待超时，这次没有做完，可能已经做了一部分。可以重试，也可以先问它做到了哪一步。'],
+    ['模型服务重试后仍超时', { code: 'native_task_failed', message: 'stream disconnected before completion: the upstream did not respond in time (timeout) and the upstream attempt budget is exhausted' }, '模型服务响应超时，重试次数已用完。前面的步骤可能已经执行，请先核对进度，再决定是否重试。'],
     ['停在确认页', { message: 'Claude 启动停在“信任目录”确认框，请在终端里选择后再发送任务。' }, 'Agent 启动时停在一个需要人工确认的页面，这条消息没有执行。请联系管理员处理后再重试。'],
     ['消息太长', { message: '这条消息太长，终端输入框放不下，没有写入。请拆成几条，或把内容作为文件发送。' }, '这条消息太长，没有送进 Agent，没有执行。请拆成几条，或把内容存成文件再发。'],
     ['正在压缩', { message: '上下文压缩还没结束，或无法确认终端已恢复，本条消息没有写入。请稍后重发；一直这样请发 /new 开新会话。' }, 'Agent 还在整理前面的对话，这条消息没有执行。请稍后重试；一直这样，发送 /new 开一个新对话再发。'],
