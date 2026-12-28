@@ -130,6 +130,15 @@ describe('topic 场景包', () => {
       expect(material(h).notice.text).toContain('demo.stock.api 错误率');
     });
 
+    it('入群这类系统提示不占对话的条数', async () => {
+      const h = await setup();
+      h.thread.push(chat('om_early', '我先看下日志', { id: 'ou_x', type: 'user', name: '小王' }, now - 45_000), ...Array.from({ length: 25 }, (_, i) => chat(`om_sys_${i}`, '入群提示', { id: '', type: '' }, now - 30_000 + i, { messageType: 'system' })));
+      await h.judge('om_1', '这个为什么报错？', main);
+      const texts = material(h).messages.map((item: { text: string }) => item.text);
+      expect(texts).toContain('我先看下日志');
+      expect(texts).not.toContain('入群提示');
+    });
+
     it('引用了通知就按引用的那条', async () => {
       const h = await setup();
       h.messages.set('om_older', h.thread[0]);

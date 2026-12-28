@@ -207,7 +207,7 @@ export class TopicScenarios {
     // 来源机器人常在卡片后面跟一句文字（如「处理群已建立」），通知的内容和链接在卡片里。
     const notice = isNotice(root) ? root : notices.find(item => item.messageType === 'interactive') ?? notices[0];
     if (!notice) return undefined;
-    const messages = (await withoutSideMessages(recent.filter(item => !item.deleted && item.messageId !== notice.messageId), config.appId, this.options.inboxStore)).slice(0, topicLines).reverse();
+    const messages = (await withoutSideMessages(recent.filter(item => !item.deleted && item.messageType !== 'system' && item.messageId !== notice.messageId), config.appId, this.options.inboxStore)).slice(0, topicLines).reverse();
     const own = (item: LarkChatMessage) => item.sender.id === config.appId || Boolean(botOpenId) && item.sender.id === botOpenId;
     const said = Number(event.createTime) || 0;
     if (!messages.some(item => item.messageId === larkMessageAnchor(event)) || messages.some(item => own(item) && Number(item.createTime) > said)) return undefined;
