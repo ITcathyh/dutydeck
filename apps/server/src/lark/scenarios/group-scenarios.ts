@@ -53,6 +53,11 @@ export class LarkScenarios {
     return this.open(config, duty, 'model');
   }
 
+  /** 本群开着的 topic 包（开启、大版本一致、来源不为空），按包 id 排序。 */
+  topic(config: { appId: string; workspace?: string }, duty: Pick<CollaborationDuty, 'scenarios'>): Array<{ entry: RegisteredScenarioPack; binding: ScenarioBinding }> {
+    return this.open(config, duty, 'topic');
+  }
+
   /**
    * 返回的绑定参数已按当前包的参数 schema 解析（和保存时同一个 resolveScenarioParams）：同一大版本内包新增的参数取包默认值。
    * 存储的值在当前包下不合法时这个包按没开处理，记诊断。
@@ -144,7 +149,7 @@ export class LarkScenarios {
 
   /**
    * /status 里每个有绑定的包一行。today 是今天的判定记录（含场景记录）。
-   * direct 包数场景记录：起了任务的算「<actedLabel>」，其余算跳过。model 包数快照里用到这个包的判定：
+   * direct 包数场景记录：起了任务的算「<actedLabel>」，其余算跳过。model、topic 包数快照里用到这个包的判定：
    * reply 或 act 且已发出的算「<actedLabel>」，silent 或被挡下、失败的算跳过；取材料失败的单独数，没有就不显示。
    */
   statusLines(config: { appId: string; workspace?: string }, duty: Pick<CollaborationDuty, 'scenarios'>, today: readonly CollaborationDecision[]): string[] {
@@ -154,7 +159,7 @@ export class LarkScenarios {
       if (!binding.enabled) return [`**${pack.title}**：已关闭`];
       if (scenarioBindingStatus(pack, binding) === 'stale') return [`**${pack.title}**：场景包升级到 v${pack.version}，需要在群里重新确认`];
       const head = `**${pack.title}**：${scenarioSummary(pack, resolveScenarioParams(pack, binding.params).params)}；今天${pack.status.actedLabel}`;
-      if (pack.mode === 'model') {
+      if (pack.mode !== 'direct') {
         let acted = 0, skipped = 0, abstained = 0;
         for (const item of today) {
           if (isDecisionGate(item)) continue;

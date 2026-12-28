@@ -645,7 +645,7 @@ dutydeck restart
 
 包的 `version` 用 semver。大版本不变时，群里已有的绑定照常生效，包新增的参数按包里的默认值算；大版本变了，已有绑定要在群里重新确认，升级前发出的开启确认卡也失效，要重新说一次。
 
-**两种模式**
+**三种模式**
 
 - `direct`：只由机器人消息触发。命中后不调判定模型，按去重和每小时上限决定起不起任务，起任务时以群里确认过的人的名义走和 @ 机器人相同的路径。下面这些是强制契约，包里省略了只会得到默认值，不会变成不限：
   - 只处理 `trigger.sourceBotsParam` 指定的那个参数里列出的来源机器人（`bot_list`，`role: "source"`），排除本机器人自己；包里别的 `role: "source"` 参数只让这些机器人不算群里会接话的机器人，不触发；
@@ -659,12 +659,19 @@ dutydeck restart
   - 多个 `model` 包命中同一条消息时，按包 id 排序只用第一个。
   - 判定后、发出回复或起任务前，会再查一次本群这个包是否仍开着，关了就不发。
   - 群里开启不需要确认人，可以直接在 Web 或 `scenarios=` 里开；群里的开关说法会发一张确认卡，卡上没有参数要填。
+- `topic`：同事在群里说起来源机器人发的通知时，判断要不要替他们补一句以前的情况。例如上周值班的人查过原因，这周换了人。只回一句话，不起任务：
+  - 只看和 `trigger.sourceBotsParam` 列出的机器人（必填，`bot_list`，`role: "source"`）发的通知有关的话：在通知的话题里说的、在主聊天里引用通知说的都算；在主聊天里直接说的，按最近 50 条消息里离得最近的那条通知判断，是不是真在说它由模型看上下文决定。和群的接话方式无关：群里设为「只在 @ 时」也生效，开了也不会让机器人接别的话。@ 本机器人的消息、它已接手的话题和静音的话题不走这里；多机器人群里只由接话人做。
+  - 同一个话题（或主聊天）安静 45 秒后才判断，期间有人说话就重新计时；判断途中又有人说话，这一次作废。每条通知每个包最多回一次；话题里问的回在话题里，主聊天里问的在主聊天引用回复。
+  - 判断依据有三种：包的 `context` provider 给的材料（`message.rootText` 是那条通知的正文，含链接）、最近 7 天的群原话、[团队记忆](lark.md#team-memory)里的条目。本群的话都会看；其他群的话要和当前的讨论提到同一个服务、接口或队列名。群原话按团队记忆的规则读取，没开团队记忆的群和外部群都不参与，这时只用 provider 的材料。一条材料都没有就不调模型。
+  - `decision.guidance` 说明这类通知有什么背景、什么值得补，`execution.instruction` 说明怎么写。核心的规则始终在前：说话的人已经知道、事情已经了结就不说，每句话都要有出处。模型还要标出引用的内容和大家说的是不是同一件事，只是可能有关的不发，原本要说的话写在判定记录的原因里。引用的那条有链接时附在后面。
+  - 占用本群的每小时判定上限和主动发言上限。群里暂停主动发言时照样判断，要说的话只留在判定记录里，可以先看效果再放开。判定记录只存材料的标题和消息编号，不存原话。
+  - 不能写 `skills`、`correlation`、`dedupe`、`quota`、`trigger.filter`、`topicOwnership` 和 `execution.intro`。开启方式同 `model`。
 
 包里可以写 `topicOwnership: { "sourceTopics": "neutral" }`（目前 `alarm` 用）：多机器人群里，来源机器人发的消息开出的话题不算别的机器人的话题；只有读到别的机器人已在话题里发过言、或者话题读不完、读取失败时才让路。这不保证只有一个机器人接。
 
 **provider 与信任**
 
-包可以引用插件在 `register(api)` 里用 `api.registerScenarioProvider(provider)` 注册的 provider：`match`（补充匹配或给去重键）、`correlationKey`（关联上一轮用的键）、`context`（`model` 模式的上下文）。provider 是插件代码，安装时随 `providers` 一起确认。每次调用都有截止时间（`match` 500 毫秒，一轮关联合计 1 秒，`context` 默认 5 秒、最多 15 秒），超时的结果丢弃。引用的 provider 没注册时整个包跳过。
+包可以引用插件在 `register(api)` 里用 `api.registerScenarioProvider(provider)` 注册的 provider：`match`（补充匹配或给去重键）、`correlationKey`（关联上一轮用的键）、`context`（`model`、`topic` 模式的上下文）。provider 是插件代码，安装时随 `providers` 一起确认。每次调用都有截止时间（`match` 500 毫秒，一轮关联合计 1 秒，`context` 默认 5 秒、最多 15 秒），超时的结果丢弃。引用的 provider 没注册时整个包跳过。
 
 **正则**
 
@@ -676,7 +683,7 @@ dutydeck restart
 
 | 位置 | 可用变量 |
 |---|---|
-| `execution.instruction`、`execution.intro` | `{source}`（来源机器人名字，`model` 模式的 instruction 不能用变量） |
+| `execution.instruction`、`execution.intro` | `{source}`（来源机器人名字，`model`、`topic` 模式的 instruction 不能用变量） |
 | `correlation.prompt` | `{date}` |
 | `correlation.cardLine` | `{date}`、`{headline}`、`{url}` |
 | `confirm.enableSummary`、`disableSummary`、`enabledResult` | `{summary}` 和各参数 |

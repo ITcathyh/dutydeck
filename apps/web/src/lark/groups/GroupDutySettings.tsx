@@ -69,7 +69,7 @@ function ScenarioPreview({ appId, chatId, id, params, draftRevision, savedRevisi
   });
   const result = preview.variables === key ? preview.data : undefined;
   const error = preview.variables === key ? preview.error : null;
-  const hasCandidates = result?.status === 'ok' && (result.mode === 'model' || result.messages.some(item => item.matched && item.reason === 'participation_observes'));
+  const hasCandidates = result?.status === 'ok' && (result.mode !== 'direct' || result.messages.some(item => item.matched && item.reason === 'participation_observes'));
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -86,7 +86,7 @@ function ScenarioPreview({ appId, chatId, id, params, draftRevision, savedRevisi
       {result?.status === 'ok' && (
         <div className="space-y-2 rounded-lg border border-subtle p-3 text-meta" aria-live="polite">
           <p className="font-semibold text-primary">{result.messages.length
-            ? `按最近 ${result.messages.length} 条消息预演：${result.mode === 'model' ? '候选' : hasCandidates ? '符合预演条件' : '会接手'} ${result.matched} 条，${hasCandidates ? '未入选' : '不会接手'} ${result.skipped} 条。`
+            ? `按最近 ${result.messages.length} 条消息预演：${result.mode !== 'direct' ? '候选' : hasCandidates ? '符合预演条件' : '会接手'} ${result.matched} 条，${hasCandidates ? '未入选' : '不会接手'} ${result.skipped} 条。`
             : '群里暂无可预演的历史消息。'}</p>
           <p className="text-subtle">接话人和其他场景按已保存的设置计算。</p>
           {result.note && <p className="text-subtle">{result.note}</p>}
@@ -95,7 +95,7 @@ function ScenarioPreview({ appId, chatId, id, params, draftRevision, savedRevisi
               <div className="text-subtle">
                 <time dateTime={item.at}>{formatLocalDateTime(item.at)}</time>
                 {' · '}{item.senderKind === 'bot' ? '机器人' : item.senderKind === 'human' ? '真人' : '未知发送者'}
-                {' · '}{item.matched ? item.reason === 'participation_observes' || result.mode === 'model' ? '候选' : '会接手' : '跳过'}{' · '}{item.detail}
+                {' · '}{item.matched ? item.reason === 'participation_observes' || result.mode !== 'direct' ? '候选' : '会接手' : '跳过'}{' · '}{item.detail}
               </div>
               <div className="break-words text-primary">{item.excerpt || '（无正文）'}</div>
             </li>)}

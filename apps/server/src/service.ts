@@ -239,7 +239,7 @@ export async function startLocalServer(options: StartLocalServerOptions = {}): P
     const work = composeWork(context, runtime, groupManager, workbenchHttp, automationIntegration, usageLedger);
     const { workItems, delegations, relayBroker, relayContinuation } = work;
     lifecycle.assembledCore();
-    const groups = composeCollaboration(context, runtime, groupManager, workbenchHttp, usageLedger, polishReply, scenarios);
+    const groups = composeCollaboration(context, runtime, groupManager, workbenchHttp, usageLedger, polishReply, scenarios, () => teamMemory.memory);
     const { collaboration } = groups;
     const followups = composeFollowup(context, { pluginHost, credentials: pluginResults.credentials, groupManager, usageLedger, workbenchHttp, conclusions: collaboration.conclusions, authorizeMember: automationIntegration.authorizeMember });
     const teamMemory = composeTeamMemory(context, { runtime, pluginHost, groupManager, usageLedger, workbenchHttp });

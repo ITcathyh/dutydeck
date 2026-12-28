@@ -570,6 +570,21 @@ describe('整理', () => {
 });
 
 describe('在群里引用', () => {
+  it('最近的原话：别的群也能引用；来源群关了、是外部群、话里带凭据的不给，提问的群没生效时一条都不给', async () => {
+    const h = setup(); h.chats.set('oc_off', { name: '不参与', external: false }); h.chats.set('oc_ext', { name: '客户群', external: true });
+    await h.say('订单堆积是上游重试', { senderId: 'ou_2' }); await h.say('本群自己的话', { chatId: 'oc_b' }); await h.say('password=Abcd1234efgh', { chatId: 'oc_a' });
+    await h.say('关掉之前说的', { chatId: 'oc_off' }); await h.option('oc_off', 'off'); await h.say('外部群说的', { chatId: 'oc_ext' });
+    const recent = await h.memory.recent(h.bot, 'oc_b');
+    expect(recent.map(message => message.text)).toEqual(['本群自己的话', '订单堆积是上游重试']);
+    const people = await h.memory.people(h.bot, recent);
+    expect(people.names).toMatchObject({ ou_1: '小林', ou_2: '小周' });
+    expect([...people.chatNames]).toEqual([['oc_b', '支付值班'], ['oc_a', '订单延迟排查']]);
+    expect(await h.memory.recent(h.bot, 'oc_off')).toEqual([]);
+    expect(await h.memory.recent(h.bot, 'oc_ext')).toEqual([]);
+    h.clock.now += 8 * day;
+    expect(await h.memory.recent(h.bot, 'oc_b')).toEqual([]);
+  });
+
   it('别的群问到时带出编号、说话人和日期；不相关的不带；自己没生效的群读不到', async () => {
     const h = setup(); await h.learn('订单服务依赖库存服务');
     expect(await h.inject('订单服务报错了，依赖哪个服务？')).toBe('#1【事实】订单服务依赖库存服务（小林 2026-12-15 说）');

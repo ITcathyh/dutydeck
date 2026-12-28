@@ -20,7 +20,7 @@ export interface GroupParticipationOptions {
   authorizePreviewObservation?(scope: CollaborationScope, settings: CollaborationSettings): Promise<boolean>;
   /** 规则层要读父消息和群成员，确认卡要发卡和刷新；缺这些能力时对应规则不触发、确认卡不可用。 */
   serviceFor(config: StoredLarkConfig): Pick<LarkCardService, 'listChatMessages' | 'sendText' | 'replyText' | 'addReaction' | 'deleteReaction' | 'listOwnReactions'>
-    & Partial<Pick<LarkCardService, 'getMessage' | 'getBotOpenId' | 'listChatMembers' | 'reply' | 'update' | 'send'>>;
+    & Partial<Pick<LarkCardService, 'getMessage' | 'getMessageLink' | 'getBotOpenId' | 'listChatMembers' | 'reply' | 'update' | 'send'>>;
   readMemory?(scope: CollaborationScope): Promise<string>;
   readTeamContext?(scope: CollaborationScope, query: string): Promise<CollaborationTeamContext>;
   authorizeTeamContext?(scope: CollaborationScope, context: CollaborationTeamContext): Promise<boolean>;
@@ -47,6 +47,12 @@ export interface GroupParticipationOptions {
   conclusions?: Pick<import('../conclusions/service.js').LarkConclusions, 'recall' | 'stillVisible' | 'recheck'>;
   /** 已加载的场景包；不给时没有任何场景包。 */
   scenarios?: ScenarioRegistry;
+  /** topic 场景包能不能在这个群看消息、发言。开包就是授权，和参与档位无关；暂停主动发言时不能发。没接线时 topic 包不生效。 */
+  authorizeTopic?(scope: CollaborationScope, action: 'observe' | 'deliver', readOnly?: boolean): Promise<boolean>;
+  /** topic 场景包引用的群原话；没接线时只用包自己的材料。 */
+  teamTalk?(): import('../scenarios/topic.js').TopicTalk | undefined;
+  /** 安静多久后才判断，测试用。 */
+  topicQuietMs?: number;
   now?: () => Date;
   debounceMs?: number;
   log?: { warn(details: unknown, message: string): void };

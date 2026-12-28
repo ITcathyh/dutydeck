@@ -33,6 +33,8 @@ export interface ParticipationDecider {
   triage?(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], message: string, currentTask: string): Promise<BusyTriageResult>;
   decide(config: StoredLarkConfig, snapshot: CollaborationSnapshot, triggerId?: string, facts?: ParticipationFacts): Promise<ParticipationResult>;
   respond(config: StoredLarkConfig, snapshot: CollaborationSnapshot, decision: ParticipationResult, triggerId: string): Promise<string>;
+  /** 用判定模型跑一段宿主写好的提示词（topic 场景包）；没有时 topic 包不判断。 */
+  ask?(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], prompt: string): Promise<string>;
 }
 
 function parseJson(text: string): unknown {
@@ -277,6 +279,7 @@ export class ReadonlyParticipationDecider implements ParticipationDecider {
     const text = await this.runPrompt(config, snapshot, participationResponsePrompt(snapshot, accepted, triggerId, config), 'response');
     return parseParticipationResponse(text);
   }
+  ask(config: StoredLarkConfig, scope: CollaborationSnapshot['scope'], prompt: string): Promise<string> { return this.runPrompt(config, { scope }, prompt, 'decision'); }
   private async runPrompt(config: StoredLarkConfig, snapshot: Pick<CollaborationSnapshot, 'scope'>, prompt: string, phase: 'decision' | 'response', timeoutMs?: number): Promise<string> {
     const agentId = config[phase === 'decision' ? 'decisionAgentId' : 'responseAgentId'] ?? config.memoryAgentId ?? config.defaultAgentId;
     if (!agentId) throw new RuntimeError('COLLABORATION_DECIDER_UNAVAILABLE', 'No decision Agent configured', 409);

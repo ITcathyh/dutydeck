@@ -13,6 +13,7 @@ import { isBotSenderType } from '../../bots/card-mentions.js';
 import { botTurnLimitReason } from './bot-turn-guard.js';
 import { decidableSender, participationRuleReasons, stripMentionPlaceholders, type ParticipationRule } from './rules.js';
 import { renderScenarioTemplate, templateText } from '../scenarios/template.js';
+import { isTopicRecord } from '../scenarios/topic.js';
 import { ACKNOWLEDGEMENT_REACTION_EMOJI } from '../../bots/reaction-records.js';
 import type { GroupParticipationOptions } from './types.js';
 import { HOUR_MS } from './types.js';
@@ -109,7 +110,7 @@ export class ParticipationFeedback {
     const recent = decisions.filter(item => Date.parse(item.createdAt) >= since);
     const level = await this.calls.level(scope, settings);
     const hint = level === 'eager' ? '' : `想让我多接话，可以 @ 我说「${participationLevelPhrases.eager}」。`;
-    const silent = recent.find(item => item.action === 'silent' && !isDecisionGate(item) && decisionTrigger(item)?.senderId === senderId);
+    const silent = recent.find(item => item.action === 'silent' && !isDecisionGate(item) && !isTopicRecord(item) && decisionTrigger(item)?.senderId === senderId);
     if (silent) {
       const trigger = decisionTrigger(silent);
       const meta = deciderMetaOf(silent);
@@ -167,7 +168,7 @@ export class ParticipationFeedback {
     const repo = this.options.repository;
     const sender = event.senderOpenId!;
     const now = this.calls.now().getTime();
-    const candidates = (await repo.listDecisions(scope, 100)).filter(item => item.action === 'silent' && item.status !== 'failed' && !isDecisionGate(item)
+    const candidates = (await repo.listDecisions(scope, 100)).filter(item => item.action === 'silent' && item.status !== 'failed' && !isDecisionGate(item) && !isTopicRecord(item)
       && deciderMetaOf(item)?.kind !== 'rule' && now - Date.parse(item.createdAt) <= MISSED_WINDOW_MS && decisionTrigger(item)?.senderId === sender && decisionTrigger(item)?.messageId !== event.messageId);
     const target = candidates.find(item => event.parentId && decisionTrigger(item)?.messageId === event.parentId) ?? candidates[0];
     if (!target) return;

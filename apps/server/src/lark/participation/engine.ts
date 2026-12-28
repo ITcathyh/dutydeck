@@ -16,6 +16,7 @@ import { responderAnnouncementOf } from './group-responder.js';
 import { LarkScenarios, type ScenarioMatch } from '../scenarios/group-scenarios.js';
 import { runDirectScenario, type LarkScenarioAdoption } from '../scenarios/direct.js';
 import { SCENARIO_REF_PREFIX, freezeScenario, freezeScenarioSkills, humanScenarioMessage, modelScenarioExecution, scenarioContextLimits, type ModelScenarioExecution } from '../scenarios/model.js';
+import { TopicScenarios } from '../scenarios/topic.js';
 import type { ConclusionViewer } from '../conclusions/service.js';
 import type { LarkScenarioRecall } from '../scenarios/recall.js';
 import type { LarkConfirmCards } from '../cards/confirm-cards.js';
@@ -59,6 +60,7 @@ export class LarkGroupParticipation {
   private readonly feedback: ParticipationFeedback;
   private readonly responders: ParticipationResponders;
   private readonly readers: ParticipationReaders;
+  private readonly topics: TopicScenarios;
 
   constructor(private readonly options: GroupParticipationOptions) {
     this.scenarios = new LarkScenarios(options.scenarios, undefined, options.log);
@@ -102,6 +104,14 @@ export class LarkGroupParticipation {
       level: (...args) => this.level(...args),
       memberCounts: (...args) => this.facts.memberCounts(...args),
       scenarios: this.scenarios
+    });
+    this.topics = new TopicScenarios(options, {
+      scenarios: this.scenarios,
+      now: () => this.now(),
+      isClosed: () => this.closed,
+      track: operation => this.track(operation),
+      gate: async (scope, event) => this.decisionGate(scope, { event, observation: { id: event.messageId } }, await options.repository.getSettings(scope)),
+      exhausted: async scope => this.proactiveBudgetExhausted(await options.repository.listActions(scope, COLLABORATION_LIST_LIMIT), (await options.repository.getSettings(scope)).maxProactivePerHour)
     });
   }
 
@@ -291,10 +301,12 @@ export class LarkGroupParticipation {
       if (slot.timer) clearTimeout(slot.timer);
       slot.timer = undefined;
     }
+    this.topics.close(appId);
   }
 
   close(): Promise<void> {
     this.closed = true;
+    this.topics.close();
     for (const appId of new Set([...this.slots.keys()].map(key => (JSON.parse(key) as [string, string])[0]))) this.closeApp(appId);
     const bootstrap = this.bootstrapper.close();
     return Promise.allSettled([bootstrap, ...this.active, ...[...this.slots.values()].flatMap(slot => slot.running ?? [])]).then(() => undefined);
@@ -328,6 +340,10 @@ export class LarkGroupParticipation {
         ? { handled: false, intrusive: false } : await this.corrections(scope, event, config, text, input);
       if (result.handled) return { enabled: true, instructions: '', handled: true };
       intrusive = result.intrusive;
+      // topic 场景包同样与参与模式无关；@ 本机器人的、它已接手的话题照常处理，不另外补充。
+      if (!intrusive && !input.explicit && !input.addressed && !input.ownedTopic && parsedContent?.commandPrefix === undefined) {
+        await this.topics.observe(scope, event, config, text, input.botOpenId).catch(error => this.options.log?.warn({ error, scope, messageId: event.messageId }, '话题场景匹配失败'));
+      }
     } else if (bot && !self) {
       // 场景包和接话人声明同样与参与模式无关：只在 @ 时的群也能开场景包。
       await this.botDuty(scope, event, config, input.botOpenId).catch(error => this.options.log?.warn({ error, scope, messageId: event.messageId }, '处理机器人消息的分工失败'));
@@ -406,6 +422,9 @@ export class LarkGroupParticipation {
       slot.timer.unref();
     }
   }
+
+  /** 不等话题安静，马上判断 topic 场景包正在等的话题。 */
+  flushTopics() { return this.topics.flush(); }
 
   async flush(scope: CollaborationScope) {
     const slot = this.slots.get(keyFor(scope));
@@ -546,7 +565,7 @@ export class LarkGroupParticipation {
   }
 
   /** 成本上限或判定预算用满时留痕并返回 true：这一轮不再判定。 */
-  private async decisionGate(scope: CollaborationScope, pending: Pending, settings: CollaborationSettings): Promise<boolean> {
+  private async decisionGate(scope: CollaborationScope, pending: Pick<Pending, 'event'> & { observation: Pick<CollaborationObservation, 'id'> }, settings: CollaborationSettings): Promise<boolean> {
     const repo = this.options.repository;
     // 成本上限用满后判定也不再跑；群里的说明由用量账本发一次。留痕与预算闸门一样按小时分桶。
     const refusal = await this.options.usageRefusal?.(scope);

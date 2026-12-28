@@ -587,6 +587,7 @@ Remarks such as "this alert is normal during the load test" or "the gateway writ
 - To leave a group out, run `dutydeck settings group set <chat-id> teamMemory=off`; `on` turns on a single group and `inherit` follows the bot again. A group name rule can set `teamMemory` for many groups. The group's own value comes first, then the name rule, then the bot. On the web, pick 「团队记忆」 (Team memory) in a group's settings on the group page or in a group name rule on the bot page.
 - External groups are never collected and cannot read items. Messages of a new group are organized only after it is confirmed to be internal; if that fails for 7 days they are dropped and the loss is recorded.
 - After a group is turned off, statements from it disappear from other groups at once; an item left with only questions from other groups is no longer quoted either. Its waiting messages are deleted at the next run. A group going quiet, being disbanded or losing the bot does not affect items already kept.
+- In groups with a [`topic` scenario pack](plugins.md#scenario-packs), the bot also quotes group messages from the last 7 days directly, saying who said them and when, to tell whoever takes over what happened before. The same limits apply: groups turned off, external groups and recalled messages are never quoted.
 
 **There are three kinds of items:**
 

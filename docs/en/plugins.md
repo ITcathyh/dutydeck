@@ -646,7 +646,7 @@ A pack declares parameters (confirmed when enabled in the group and editable on 
 
 A pack `version` is semver. Within the same major version, existing group bindings keep working and parameters the pack adds take the pack defaults. When the major version changes, existing bindings must be confirmed again in the group, and enable confirmation cards sent before the upgrade no longer work, so say it again.
 
-**Two modes**
+**Three modes**
 
 - `direct`: triggered only by bot messages. A match skips the decision model; dedupe and the hourly cap decide whether to start a task, which runs in the name of the person who confirmed in the group, through the same path as an @ to the bot. These are mandatory contracts; omitting them only selects defaults, never "unlimited":
   - Only source bots listed in the `bot_list` parameter named by `trigger.sourceBotsParam` (`role: "source"`) trigger the pack, never the bot itself. Other `role: "source"` parameters only keep those bots from counting as bots that answer; they do not trigger.
@@ -660,12 +660,19 @@ A pack `version` is semver. Within the same major version, existing group bindin
   - When several `model` packs match one message, only the first by pack id is used.
   - After deciding and before replying or starting the task, the bot checks again that the pack is still on in the group and sends nothing if it was turned off.
   - Enabling needs no requester and can be done directly from the Web or with `scenarios=`. The in-group phrases post a confirmation card with no parameters to fill in.
+- `topic`: when colleagues in a group talk about a notification from a source bot, decide whether to add one sentence about what happened before. For example, last week's on-call found the cause and someone else is on call this week. It only replies and never starts a task:
+  - It only looks at talk about notifications from the bots listed in `trigger.sourceBotsParam` (required, `bot_list`, `role: "source"`): replies in the notification's topic, and messages in the main chat that quote it. Other main-chat messages are matched with the nearest notification among the last 50 messages, and the model decides from the context whether they are really about it. This works regardless of the group's participation level: it works in groups set to answer only when mentioned, and turning it on does not make the bot answer anything else. Messages that @ the bot, topics it has taken over and muted topics are left alone. In multi-bot groups only the responder does this.
+  - It decides after the topic (or the main chat) has been quiet for 45 seconds; a new message restarts the wait, and one that arrives while deciding cancels that decision. Each pack replies at most once per notification, in the topic when the talk is there and as a quoted reply when it is in the main chat.
+  - It works from three kinds of material: what the pack's `context` provider returns (`message.rootText` is the text of that notification, links included), group messages from the last 7 days, and [team memory](lark.md#team-memory) items. All messages from the same group are candidates; messages from other groups must mention the same service, API or queue name as the current discussion. Group messages are read under the team-memory rules, so groups without team memory and external groups take no part, and only the provider's material is used there. With no material at all the model is not called.
+  - `decision.guidance` says what these notifications are and what is worth adding, and `execution.instruction` says how to write it. The core rules always come first: stay silent when the speaker already knows or the matter is settled, and give a source for everything said. The model also labels whether what it quotes is about the same thing as the discussion; anything only possibly related is not sent, and what it would have said is kept in the decision record's reason. If the quoted message has a link, it is appended.
+  - It counts towards the group's hourly decision limit and proactive message limit. While proactive messages are paused it still decides, and what it would have said stays in the decision record, so you can review the results before letting it post. Decision records keep the titles and message ids of the material, not the original words.
+  - `skills`, `correlation`, `dedupe`, `quota`, `trigger.filter`, `topicOwnership` and `execution.intro` are not allowed. Enabling works as in `model`.
 
 A pack may declare `topicOwnership: { "sourceTopics": "neutral" }` (used by `alarm`): in multi-bot groups, a topic opened under a source bot's message does not count as another bot's topic. The bot stays out only when another bot has already posted there or the topic cannot be read completely or fails to load. This does not guarantee that only one bot answers.
 
 **Providers and trust**
 
-A pack can reference providers registered by its plugin in `register(api)` with `api.registerScenarioProvider(provider)`: `match` (extra matching or a dedupe key), `correlationKey` (the key for finding an earlier turn) and `context` (context for `model` mode). Providers are plugin code and are confirmed together with `providers`. Every call has a deadline (`match` 500 ms, 1 second total for one correlation round, `context` 5 seconds by default and at most 15 seconds); late results are discarded. A pack whose provider is not registered is skipped.
+A pack can reference providers registered by its plugin in `register(api)` with `api.registerScenarioProvider(provider)`: `match` (extra matching or a dedupe key), `correlationKey` (the key for finding an earlier turn) and `context` (context for `model` and `topic` modes). Providers are plugin code and are confirmed together with `providers`. Every call has a deadline (`match` 500 ms, 1 second total for one correlation round, `context` 5 seconds by default and at most 15 seconds); late results are discarded. A pack whose provider is not registered is skipped.
 
 **Regular expressions**
 
@@ -677,7 +684,7 @@ Text fields accept `{variable}` and one level of conditionals `{variable?when se
 
 | Position | Available variables |
 |---|---|
-| `execution.instruction`, `execution.intro` | `{source}` (source bot name; a `model` instruction takes none) |
+| `execution.instruction`, `execution.intro` | `{source}` (source bot name; a `model` or `topic` instruction takes none) |
 | `correlation.prompt` | `{date}` |
 | `correlation.cardLine` | `{date}`, `{headline}`, `{url}` |
 | `confirm.enableSummary`, `disableSummary`, `enabledResult` | `{summary}` and parameters |

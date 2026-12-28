@@ -46,6 +46,8 @@ export interface CollaborationIntegrationOptions {
   usageRefusal?(scope: CollaborationScope): Promise<string | undefined>;
   /** 已加载的场景包。 */
   scenarios?: ScenarioRegistry;
+  /** topic 场景包引用的群原话。团队记忆在协作之后组装，用到时再取。 */
+  teamTalk?(): import('../scenarios/topic.js').TopicTalk | undefined;
 }
 export function createCollaborationIntegration(options: CollaborationIntegrationOptions) {
   const { repositories: stored, runtime, groups } = options;
@@ -135,11 +137,12 @@ export function createCollaborationIntegration(options: CollaborationIntegration
   };
   const scheduleAuthorize: CollaborationAuthorization = (scope, actorId, action) => authorize(scope, actorId, action, false, true);
   const previewAuthorize: CollaborationAuthorization = (scope, actorId, action) => authorize(scope, actorId, action, true);
+  /** ambient 为 false 时不看参与档位：topic 场景包单独开启，群里关着旁听也能用。 */
   const scopeGrant = async (scope: CollaborationScope, action: 'observe' | 'deliver',
-    settings: () => CollaborationSettings | Promise<CollaborationSettings> = () => repos.collaboration.getSettings(scope), readOnly = false) => {
+    settings: () => CollaborationSettings | Promise<CollaborationSettings> = () => repos.collaboration.getSettings(scope), readOnly = false, ambient = true) => {
     try {
       const { participation, notificationsPaused } = await settings();
-      if (participation === 'off' || (action === 'deliver' && notificationsPaused)) return false;
+      if (ambient && participation === 'off' || (action === 'deliver' && notificationsPaused)) return false;
       await live(scope, readOnly);
       // The owner enabled participation either for this group or in the Bot defaults.
       return policy(scope, installationOwnerTaskActor, action === 'observe' ? 'group_tools.read' : 'group_tools.send', readOnly);
@@ -184,6 +187,8 @@ export function createCollaborationIntegration(options: CollaborationIntegration
     repository: roleParticipationRepo, decider, readConfig, externalDenied: scope => externalGroupDenied({ store: stored.config, groups, log: options.log }, scope), serviceFor: client, readMemory: options.readMemory, usageRefusal: options.usageRefusal, log: options.log, scenarios: options.scenarios, conclusions,
     readPreviewSettings: async scope => roleParticipationSettings(await effectiveSettings(await stored.collaboration.getSettings(scope), true)),
     authorizePreviewObservation: (scope, settings) => scopeGrant(scope, 'observe', () => settings, true),
+    authorizeTopic: (scope, action, readOnly) => scopeGrant(scope, action, async () => effectiveSettings(await stored.collaboration.getSettings(scope), readOnly), readOnly, false),
+    ...(options.teamTalk ? { teamTalk: options.teamTalk } : {}),
     readTeamContext: (scope, query) => teamContext.read(scope, query),
     authorizeTeamContext: (scope, context) => teamContext.authorize(scope, context),
     groupRules: {

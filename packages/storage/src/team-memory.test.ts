@@ -62,6 +62,14 @@ describe('待整理的消息', () => {
     expect(store.chats(appId, { queuedBefore: start + hour })).toMatchObject([{ pending: 1 }]); expect(store.chats(appId)).toMatchObject([{ pending: 2 }]);
   });
 
+  it('最近的原话：各群的、整理没整理都给，新的在前；太早的、撤回的不给', () => {
+    const { store, say, learn } = open(); say('太早的', 'oc_a', start - day); learn({ content: '整理过的' }, { now: start }); say('还没整理的', 'oc_b', start + 5_000); const gone = say('撤回的', 'oc_b', start + 9_000);
+    store.recall(appId, gone, start + 10_000);
+    expect(store.recent(appId, start, 10).map(message => [message.chatId, message.text])).toEqual([['oc_b', '还没整理的'], ['oc_a', '整理过的']]);
+    expect(store.recent(appId, start, 1)).toHaveLength(1);
+    expect(store.recent('cli_other', start, 10)).toEqual([]);
+  });
+
   it('停用的群：没整理的删掉，留作前文的原文清空；重新开启后还能回填', () => {
     const { store, say, learn, raw } = open();
     learn({ content: '订单服务依赖库存服务' });

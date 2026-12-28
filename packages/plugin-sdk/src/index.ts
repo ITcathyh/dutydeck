@@ -11,6 +11,8 @@ export interface ScenarioMessage {
   messageId: string; chatId: string; threadId?: string; rootId?: string;
   senderKind: 'human' | 'bot'; senderAppId?: string; senderOpenId?: string;
   messageType: string; text: string; mentionsSelf: boolean; mentionsOther: boolean;
+  /** topic 模式才有：大家在说的那条通知（来源机器人发的）的正文，含链接。 */
+  rootText?: string;
 }
 export interface ScenarioContextResult {
   items: Array<{ id: string; title: string; text: string; url?: string }>;

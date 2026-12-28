@@ -98,6 +98,8 @@ export interface TeamMemoryRepository {
   intact(appId: string, messageIds: string[]): string[];
   /** 已经整理过的消息，用作前文：本批话题里的和群里最近的，旧的在前。 */
   context(appId: string, chatId: string, topics: string[], limit: number): TeamMemoryMessage[];
+  /** 各群 since 之后说的、原文还在的消息，不管整理没整理，新的在前。 */
+  recent(appId: string, since: number, limit: number): TeamMemoryMessage[];
   /** 群关掉开关或变成外部群：没整理的不再整理，留作前文的原文也清掉。 */
   discard(appId: string, chatId: string): void;
   /** 原消息撤回：没整理的出队，条目里删掉这条原话；没有其他来源、或只剩提问的条目移除。 */

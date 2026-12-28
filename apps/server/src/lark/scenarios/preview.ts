@@ -1,4 +1,4 @@
-import { SCENARIO_RECORD, scenarioPreviewLimits, type CollaborationDuty, type CollaborationScope,
+import { SCENARIO_RECORD, scenarioPreviewLimits, scenarioTriggerSources, type CollaborationDuty, type CollaborationScope,
   type ScenarioBinding, type ScenarioMessage, type ScenarioPack, type ScenarioPreview, type ScenarioPreviewMessage } from '@dutydeck/shared';
 import { clipCardField } from '../../bots/card/card-elements.js';
 import type { StoredLarkConfig } from '../../bots/config.js';
@@ -75,11 +75,13 @@ export async function previewScenario(input: {
   } catch (error) {
     return { status: 'unavailable', message: scenarioHistoryFailure(error) };
   }
-  const open = pack.mode === 'direct' ? scenarios.direct(config, duty) : scenarios.model(config, duty);
+  const open = scenarios[pack.mode](config, duty);
   const earlier = open.filter(item => item.entry.pack.id < pack.id);
   const window: DirectWindow['records'][number][] = [];
   const messages: ScenarioPreviewMessage[] = [];
   const senderApps = new Map<string, string | undefined>();
+  /** 到这条为止，主聊天里出现过来源机器人的通知。 */
+  let noticed = false;
   const self: { appId: string; openId?: string } = { appId: config.appId };
   try {
     await withLarkContextReadTimeout(async signal => {
@@ -105,7 +107,7 @@ export async function previewScenario(input: {
   }
   const matched = messages.filter(item => item.matched).length;
   return { status: 'ok', mode: pack.mode, limit, matched, skipped: messages.length - matched, messages: messages.reverse(),
-    note: pack.mode === 'model' ? '是否回复由模型逐条判断，预演不调用模型。' : needsPlugin(pack) ? undefined : '去重和每小时上限按本次历史样本计算。' };
+    note: pack.mode !== 'direct' ? '是否回复由模型逐条判断，预演不调用模型。' : needsPlugin(pack) ? undefined : '去重和每小时上限按本次历史样本计算。' };
 
   async function evaluate(item: LarkChatMessage, kind: ScenarioPreviewMessage['senderKind'], text: string, at: string, signal: AbortSignal) {
     const sender = item.sender.id;
@@ -116,10 +118,16 @@ export async function previewScenario(input: {
     const message = humanScenarioMessage(event, text, selfId);
     let source: string | undefined;
     if (sender === self.appId || self.openId && sender === self.openId) return skip('bot_message', '机器人自己的消息不触发场景');
-    if (pack.mode === 'model') {
+    if (pack.mode !== 'direct') {
+      const sources = pack.mode === 'topic' ? scenarioTriggerSources(pack, target.binding).map(source => source.appId) : [];
+      if (sources.includes(sender ?? '') && (!item.threadId || !item.rootId)) noticed = true;
       if (kind !== 'human') return skip('bot_message', '模型场景只看真人消息');
       if (message.mentionsSelf) return skip('not_addressed', '已 @ 本机器人，按普通请求处理');
-      if (!input.modelActive) return skip('not_addressed', '模型场景只在按需或积极参与时生效');
+      if (pack.mode === 'topic') {
+        if (item.rootId && !senderApps.has(item.rootId)) senderApps.set(item.rootId, await readSenderAppId(service, item.rootId, signal).catch(() => undefined));
+        const root = item.rootId && senderApps.get(item.rootId);
+        if (!(root && sources.includes(root)) && (item.threadId || !noticed)) return skip('not_addressed', item.threadId ? '话题不是这个场景的来源机器人开的' : '前面没有来源机器人发的通知');
+      } else if (!input.modelActive) return skip('not_addressed', '模型场景只在按需或积极参与时生效');
       if (!input.canObserve) return skip('access_denied', '机器人无法旁听本群。请在机器人设置中开启「允许它读取群聊内容」，并检查本群的「读取工具 (read)」是否允许。');
     } else {
       if (kind !== 'bot') return skip('not_addressed', '不是这个场景的来源机器人');
@@ -140,7 +148,7 @@ export async function previewScenario(input: {
     let earlierNeedsPlugin = false;
     for (const other of earlier) {
       const candidate = await scenarios.matchRules(other.entry, other.binding, message);
-      if (!candidate.matched || pack.mode === 'model' && 'abstained' in candidate) continue;
+      if (!candidate.matched || pack.mode !== 'direct' && 'abstained' in candidate) continue;
       if (!('abstained' in candidate) && needsPlugin(other.entry.pack)) {
         earlierNeedsPlugin = true;
         continue;
@@ -150,7 +158,7 @@ export async function previewScenario(input: {
     if ('abstained' in match) return skip('participation_failed', pack.mode === 'direct' ? directReason(pack, 'abstained') : '场景规则未能完成匹配');
     const pluginCandidate = needsPlugin(pack) ? '这个场景还要经插件判断，预演不调用插件'
       : earlierNeedsPlugin ? '排在前面的场景还要经插件判断，预演不调用插件' : undefined;
-    if (pack.mode === 'model') return result(true, 'participation_observes', pluginCandidate ?? '通过场景规则，等待模型判断');
+    if (pack.mode !== 'direct') return result(true, 'participation_observes', pluginCandidate ?? '通过场景规则，等待模型判断');
     const decision = decideDirect({ pack, binding: target.binding, self, sender: { appId: source, openId: message.senderOpenId },
       text, responderAppId: duty.responder?.appId, window: { records: window, truncated: false }, now: Date.parse(at) });
     if (!decision.matched) return skip('bot_message', '不是这个场景的来源机器人');

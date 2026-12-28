@@ -4,6 +4,7 @@ import { installationOwnerTaskActor, timeLoop } from '@dutydeck/shared';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createWorkbenchFetch } from '../platform/workbench-fetch.js';
+import type { TeamMemory } from '../team-memory/service.js';
 import { UsageLedger } from '../usage/ledger.js';
 import { loadDaemonPlugins } from '../plugins/service-wiring.js';
 import type { ComposeContext } from './context.js';
@@ -12,7 +13,7 @@ import type { CollaborationScope } from '@dutydeck/shared';
 
 export function composeCollaboration({ config, env, options, log, lifecycle, repos, channel }: ComposeContext,
   runtime: DutydeckRuntime, groupManager: LarkGroupManager, workbenchHttp: ReturnType<typeof createWorkbenchFetch>,
-  usageLedger: UsageLedger, polishReply: ReplyPolish, scenarios: Awaited<ReturnType<typeof loadDaemonPlugins>>['scenarios']) {
+  usageLedger: UsageLedger, polishReply: ReplyPolish, scenarios: Awaited<ReturnType<typeof loadDaemonPlugins>>['scenarios'], teamTalk: () => TeamMemory) {
   const { LarkMemoryStore, LarkMemoryProjection, LarkMemoryPipeline, readLarkConfigs, createLarkCardService,
     larkMemoryEnabled, renderMemoryIndex, createCollaborationIntegration } = channel;
   const memoryRoot = config.databaseUrl === ':memory:'
@@ -44,7 +45,7 @@ export function composeCollaboration({ config, env, options, log, lifecycle, rep
     readMemory,
     usageRefusal: async scope => await usageLedger.refusal(scope.appId, scope.chatId)
       ?? await usageLedger.automaticRefusal(scope.appId),
-    listeningDisabled: env.DUTYDECK_DISABLE_LARK_LISTENER === 'true', scenarios,
+    listeningDisabled: env.DUTYDECK_DISABLE_LARK_LISTENER === 'true', scenarios, teamTalk,
     log: { warn: (details, message) => log.warn(details, message) } });
   lifecycle.register('collaboration', () => collaboration.close(), false);
   const recoverMemory = async () => {

@@ -250,6 +250,9 @@ export function createTeamMemoryRepository(db: Database.Database): TeamMemoryRep
         ORDER BY topic IN (SELECT value FROM json_each(?)) DESC, sent_at DESC LIMIT ?`).all(appId, chatId, JSON.stringify(topics), limit) as MessageRow[];
       return rows.map(message).sort((a, b) => a.sentAt - b.sentAt);
     },
+    recent(appId, since, limit) {
+      return (sql(`SELECT ${messageColumns} FROM team_memory_messages WHERE app_id=? AND sent_at>=? AND text<>'' ORDER BY sent_at DESC LIMIT ?`).all(appId, since, limit) as MessageRow[]).map(message);
+    },
     discard(appId, chatId) {
       transact(() => {
         // 删掉而不是标记：重新开启后还能回填。

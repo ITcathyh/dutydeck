@@ -102,6 +102,21 @@ describe('scenario pack format', () => {
     expect(issueFor({ ...clone(teamFaq), trigger: { ...teamFaq.trigger, filter: { keywordsAnyParam: 'topics' } } }, 'trigger.filter')).toContain('只用于 direct 模式');
   });
 
+  it('topic packs watch topics opened by declared source bots and only reply', () => {
+    const { phrases: _phrases, ...base } = teamFaq;
+    const topic = { ...base, id: 'topic-note', mode: 'topic', params: { sources: { type: 'bot_list', label: '来源', maxItems: 5, role: 'source' } }, trigger: { senderKinds: ['human'], sourceBotsParam: 'sources' },
+      confirm: { ...teamFaq.confirm, enableSummary: '看 {sources}。', disableSummary: '不看了。', enabledResult: '已开启。' }, status: { summary: '看 {sources}', actedLabel: '补充' } };
+    const { pack, issues } = validateScenarioPack(topic);
+    expect(issues).toEqual([]);
+    expect(scenarioBindingStatus(pack!, { enabled: true, params: { sources: [{ appId: 'cli_source' }] }, packVersion: '0.1.0' })).toBe('enabled');
+    expect(scenarioBindingStatus(pack!, { enabled: true, params: { sources: [] }, packVersion: '0.1.0' })).toBe('disabled');
+    expect(fieldsOf({ ...clone(topic), trigger: { senderKinds: ['human'] } })).toContain('trigger.sourceBotsParam');
+    expect(fieldsOf({ ...clone(topic), trigger: { senderKinds: ['bot'], sourceBotsParam: 'sources' } })).toContain('trigger.senderKinds');
+    expect(fieldsOf({ ...clone(topic), decision: undefined })).toContain('decision');
+    expect(fieldsOf({ ...clone(topic), skills: ['demo:sop'], quota: { perHourParam: 'x' } })).toEqual(expect.arrayContaining(['skills', 'quota']));
+    expect(fieldsOf({ ...clone(teamFaq), params: topic.params, trigger: { senderKinds: ['human'], sourceBotsParam: 'sources' } })).toContain('trigger.sourceBotsParam');
+  });
+
   it('checks the type and range of every parameter pointer', () => {
     expect(issueFor({ ...clone(alarm), trigger: { ...alarm.trigger, sourceBotsParam: 'levels' } }, 'trigger.sourceBotsParam')).toContain('bot_list');
     expect(issueFor({ ...clone(alarm), quota: { perHourParam: 'missing' } }, 'quota.perHourParam')).toContain('没有在 params 里声明');

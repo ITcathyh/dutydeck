@@ -36,6 +36,10 @@ const hostVariables = ['source', 'date', 'headline', 'url', 'summary', 'time', '
 export const scenarioOutcomes = ['started', 'filtered', 'duplicate', 'rate_limited', 'not_responder', 'no_requester', 'window_incomplete', 'abstained'] as const;
 export type ScenarioOutcome = (typeof scenarioOutcomes)[number];
 
+/** direct：来源机器人的消息直接起任务；model：真人消息交给参与判定；topic：真人在群里说起来源机器人发的通知时，判断要不要补一句背景。 */
+export const scenarioModes = ['direct', 'model', 'topic'] as const;
+export type ScenarioMode = (typeof scenarioModes)[number];
+
 const text = (max: number) => z.string().min(1).max(max);
 const providerId = z.string().max(64).regex(scenarioProviderIdPattern, '只能用小写字母、数字、- 和 _，以字母开头');
 const paramRef = z.string().regex(paramNamePattern, '参数名必须是小写字母开头的 camelCase');
@@ -80,7 +84,7 @@ const scenarioPackObject = z.object({
   title: text(64),
   noun: text(16),
   description: text(1_000),
-  mode: z.enum(['direct', 'model']),
+  mode: z.enum(scenarioModes),
   params: z.record(paramRef, scenarioParamSchema),
   trigger: z.object({
     senderKinds: z.union([z.tuple([z.literal('bot')]), z.tuple([z.literal('human')])]),
@@ -206,10 +210,10 @@ function literalFields(pack: ScenarioPack): Array<{ path: Array<string | number>
 
 export const scenarioPackSchema = scenarioPackObject.superRefine((pack, context) => {
   const issue = (path: Array<string | number>, message: string) => context.addIssue({ code: 'custom', path, message });
-  const direct = pack.mode === 'direct';
+  const direct = pack.mode === 'direct', topic = pack.mode === 'topic';
   const forbid = (present: unknown, path: Array<string | number>, message: string) => { if (present !== undefined) issue(path, message); };
 
-  if (pack.trigger.senderKinds[0] !== (direct ? 'bot' : 'human')) issue(['trigger', 'senderKinds'], direct ? 'direct 模式只能由机器人消息触发：["bot"]' : 'model 模式只能由真人消息触发：["human"]');
+  if (pack.trigger.senderKinds[0] !== (direct ? 'bot' : 'human')) issue(['trigger', 'senderKinds'], direct ? 'direct 模式只能由机器人消息触发：["bot"]' : `${pack.mode} 模式只能由真人消息触发：["human"]`);
 
   for (const name of Object.keys(pack.params)) if ((hostVariables as readonly string[]).includes(name)) issue(['params', name], `参数名 ${name} 和宿主变量重名`);
   const pointer = (path: Array<string | number>, name: string | undefined, type: ScenarioParam['type'], range?: { min: number; max: number }) => {
@@ -237,9 +241,13 @@ export const scenarioPackSchema = scenarioPackObject.superRefine((pack, context)
     forbid(pack.decision, ['decision'], 'decision 只用于 model 模式');
     forbid(pack.context, ['context'], 'context 只用于 model 模式');
   } else {
-    if (!pack.decision) issue(['decision'], 'model 模式必须写 decision.guidance');
-    forbid(pack.trigger.sourceBotsParam, ['trigger', 'sourceBotsParam'], 'sourceBotsParam 只用于 direct 模式');
-    forbid(pack.trigger.filter, ['trigger', 'filter'], 'trigger.filter 只用于 direct 模式；model 模式用 trigger.match 选消息');
+    if (!pack.decision) issue(['decision'], `${pack.mode} 模式必须写 decision.guidance`);
+    if (topic) {
+      if (!pack.trigger.sourceBotsParam) issue(['trigger', 'sourceBotsParam'], 'topic 模式必须声明来源机器人参数（bot_list，role: source）：只看和它们的通知有关的话');
+      forbid(pack.skills, ['skills'], 'topic 模式只回一句话，不起任务，不能带 skills');
+      forbid(pack.correlation, ['correlation'], 'topic 模式不起任务，不能带 correlation');
+    } else forbid(pack.trigger.sourceBotsParam, ['trigger', 'sourceBotsParam'], 'sourceBotsParam 只用于 direct 和 topic 模式');
+    forbid(pack.trigger.filter, ['trigger', 'filter'], 'trigger.filter 只用于 direct 模式；其他模式用 trigger.match 选消息');
     forbid(pack.execution.intro, ['execution', 'intro'], 'execution.intro 只用于 direct 模式');
     forbid(pack.dedupe, ['dedupe'], 'dedupe 只用于 direct 模式');
     forbid(pack.dedupeWindowHoursParam, ['dedupeWindowHoursParam'], 'dedupeWindowHoursParam 只用于 direct 模式');
@@ -362,11 +370,11 @@ export function scenarioTriggerSources(pack: ScenarioPack, binding: Pick<Scenari
 
 export type ScenarioBindingStatus = 'enabled' | 'disabled' | 'stale';
 
-/** 绑定是否生效：关闭、大版本过期，或 direct 包的来源为空（契约 1：空列表视为没开启）。 */
+/** 绑定是否生效：关闭、大版本过期，或 direct、topic 包的来源为空（契约 1：空列表视为没开启）。 */
 export function scenarioBindingStatus(pack: ScenarioPack, binding: ScenarioBinding): ScenarioBindingStatus {
   if (!binding.enabled) return 'disabled';
   if (scenarioMajorVersion(binding.packVersion) !== scenarioMajorVersion(pack.version)) return 'stale';
-  if (pack.mode === 'direct') {
+  if (pack.mode !== 'model') {
     const sources = binding.params[pack.trigger.sourceBotsParam!];
     if (!Array.isArray(sources) || !sources.length) return 'disabled';
   }
@@ -403,6 +411,8 @@ export interface ScenarioMessage {
   messageId: string; chatId: string; threadId?: string; rootId?: string;
   senderKind: 'human' | 'bot'; senderAppId?: string; senderOpenId?: string;
   messageType: string; text: string; mentionsSelf: boolean; mentionsOther: boolean;
+  /** topic 模式才有：大家在说的那条通知（来源机器人发的）的正文，含链接。 */
+  rootText?: string;
 }
 
 export interface ScenarioMatchResult { matched: boolean; dedupeKey?: string }

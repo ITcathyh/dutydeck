@@ -317,6 +317,18 @@ it('previews model candidates against saved group read policy without refreshing
   expect(await f.repos.collaboration.listDecisions(scope)).toEqual([]);
 });
 
+it('topic packs work in groups with participation off; group read/send policy and paused notifications still apply', async () => {
+  const f = await fixture();
+  const allowed = (action: 'observe' | 'deliver') => (f.collaboration.participation as any).options.authorizeTopic(scope, action);
+  expect((await f.repos.collaboration.getSettings(scope)).participation).toBe('off');
+  expect([await allowed('observe'), await allowed('deliver')]).toEqual([true, true]);
+  const settings = await f.repos.collaboration.getSettings(scope);
+  await f.repos.collaboration.updateSettings(scope, { expectedRevision: settings.revision, notificationsPaused: true }, 'ou_alice');
+  expect([await allowed('observe'), await allowed('deliver')]).toEqual([true, false]);
+  await f.groups.save(scope.appId, scope.chatId, { expectedRevision: f.group.binding!.revision, patch: { groupToolsOverride: { read: 'deny', discover: 'inherit', send: 'inherit' } } });
+  expect(await allowed('observe')).toBe(false);
+});
+
 it('previews work and collaboration independently with real group policy and no side effects', async () => {
   const f = await fixture();
   const session = await f.runtime.start({ agentId: 'agent', source: 'lark', sourceId: `${scope.appId}:${scope.chatId}:group` });

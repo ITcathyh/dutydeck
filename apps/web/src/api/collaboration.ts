@@ -12,6 +12,7 @@ import type {
   CollaborationSnapshot as SharedCollaborationSnapshot,
   GroupScopeStatus,
   ScenarioBinding,
+  ScenarioMode,
   ScenarioParam,
   ScenarioPreview,
   ScenarioPreviewInput,
@@ -33,7 +34,7 @@ export type CollaborationScenario = {
   title: string;
   version: string;
   description: string;
-  mode: 'direct' | 'model';
+  mode: ScenarioMode;
   params: Record<string, ScenarioParam>;
   binding?: ScenarioBinding;
   /** direct 包要有在群里确认过的人才能开启。 */

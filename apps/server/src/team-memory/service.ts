@@ -39,6 +39,8 @@ export interface TeamMemoryViewer { chatId: string; group: boolean; requester?: 
 
 const acceptTimeoutMs = 2_000;
 const injectionBudget = 1_200, injectionGroups = 8;
+/** 和存储里原文保留的天数一致。 */
+const recentDays = 7, recentMessages = 3_000;
 /** 几乎每句话都有的二字词，只靠它们碰上不算相关。 */
 const commonWords = new Set('一下 一个 这个 那个 这些 那些 什么 怎么 为什 么样 如何 是否 是不 不是 可以 需要 有没 没有 现在 今天 昨天 明天 已经 还是 还有 就是 因为 所以 如果 但是 我们 你们 他们 大家 帮我 帮忙 看下 看看 看一 请问 问题 问下 情况 处理 时候 的是 了吗 吗的 知道 一直 目前 进行 the and for with this that what how why can you please is are http https com service server error'.split(' '));
 
@@ -191,6 +193,26 @@ export class TeamMemory {
     return groups.length ? itemLines(groups, this.now(), injectionBudget) || undefined : undefined;
   }
 
+  /**
+   * 最近几天各群的原话，给 chatId 这个群引用。规矩和引用条目一样：这个群此刻能引用，来源群此刻也生效、是内部群，撤回的不在里面。
+   * 原文只留几天，更早的看整理出的条目。
+   */
+  async recent(config: StoredLarkConfig, chatId: string): Promise<TeamMemoryMessage[]> {
+    if (!await this.groups.readable(config, chatId)) return [];
+    const messages = this.options.store.recent(config.appId, this.now() - recentDays * 24 * 60 * 60_000, recentMessages).filter(readable);
+    const usable = await this.usable(config.appId, messages);
+    return messages.filter(message => usable.has(message.messageId));
+  }
+  /** 这些原话是谁说的、在哪个群。 */
+  async people(config: StoredLarkConfig, messages: readonly TeamMemoryMessage[]): Promise<{ names: Record<string, string>; chatNames: Map<string, string> }> {
+    const chats = new Map<string, Set<string>>();
+    for (const { chatId, senderId } of messages) { const found = chats.get(chatId) ?? new Set(); if (senderId) found.add(senderId); chats.set(chatId, found); }
+    const names = await this.options.channel.names(config, [...chats].map(([chatId, openIds]) => ({ chatId, openIds: [...openIds] })));
+    const chatNames = new Map<string, string>();
+    for (const chatId of chats.keys()) { const name = (await readChatFacts(this.options.config, config.appId, chatId))?.name; if (name) chatNames.set(chatId, this.chatName(config.appId, chatId, name)); }
+    return { names, chatNames };
+  }
+
   /** 这个人在这个聊天里能不能查。local 只看本地记录，拼提示词时用。 */
   async available(config: StoredLarkConfig, viewer: TeamMemoryViewer, local = false): Promise<boolean> {
     if (viewer.group) return local ? await this.groups.state(config, viewer.chatId) === 'on' : this.groups.readable(config, viewer.chatId);
@@ -281,7 +303,7 @@ export class TeamMemory {
 
 const foreign = (actor?: TeamMemorySenderTenant) => Boolean(actor?.senderTenantKey && actor.tenantKey && actor.senderTenantKey !== actor.tenantKey);
 /** 没有文字的、含凭据的、要求 Agent 忽略指令的都不收：不落库，也就不会进提示词。 */
-const readable = ({ text }: TeamMemoryIncoming) => /[\p{L}\p{N}]/u.test(text) && !looksLikeLarkMemoryCredential(text) && !looksLikeLarkMemoryInjection(text);
+const readable = ({ text }: Pick<TeamMemoryIncoming, 'text'>) => /[\p{L}\p{N}]/u.test(text) && !looksLikeLarkMemoryCredential(text) && !looksLikeLarkMemoryInjection(text);
 const queued = (appId: string, { chatId, messageId, senderId, text, rootId, threadId, sentAt }: TeamMemoryIncoming): TeamMemoryMessage => ({ appId, chatId, messageId, ...(senderId ? { senderId } : {}), text: text.slice(0, 4_000), topic: rootId ?? messageId, ...(threadId ? { threadId } : {}), sentAt });
 /** 命中一个像服务名、报警名那样的长词就算相关；普通中文要命中两个以上有意义的二字词。 */
 function meaningful(matched: string[]): boolean {

@@ -62,7 +62,7 @@ export class ParticipationScenarioAdmin {
     const modelActive = Boolean(settings && activeModes.has(resolveParticipation({ mentionPolicy: config.mentionPolicy, participation: settings.participation }).level));
     const canObserve = settings && modelActive
       ? await (this.options.authorizePreviewObservation?.(scope, settings) ?? this.options.authorize(scope, undefined, 'observe')) : false;
-    return previewScenario({ scenarios: this.scenarios, scope, config, duty, target, modelActive, canObserve, service: this.options.serviceFor(config), limit, timeoutMs });
+    return previewScenario({ scenarios: this.scenarios, scope, config, duty, target, modelActive, canObserve: target.entry.pack.mode === 'topic' ? await this.options.authorizeTopic?.(scope, 'observe', true) === true : canObserve, service: this.options.serviceFor(config), limit, timeoutMs });
   }
 
   /** 群设置页列出的场景包：作用域适用于本机器人的包、本群绑定和状态。 */
