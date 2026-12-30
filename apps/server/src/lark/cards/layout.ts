@@ -92,30 +92,35 @@ export function publishedProgress(content: string): PublishedProgress {
 // 结果卡的长文只露出开头约 500 字，其余收进折叠面板。只在段落边界（代码块外的空行）切，
 // 表格内部没有空行，因此不会被切开。切出的两段拼起来与原文逐字相等——结果交付靠
 // larkCardFinalOutputText 判断整份结论是否都在卡上，差一个字符就会改发附件。
+// 长度都按卡上看得到的字数算：链接只算文字，网址不算。能收起的不到 400 字时不折叠。
 const foldThreshold = 800;
 
 const foldHeadTarget = 500;
 const foldHeadMax = 1_200;
-const foldMinRest = 200;
+const foldMinRest = 400;
+const visibleText = (text: string) => text.replace(/!?\[([^\]\n]*)\]\(\s*[^)\s]+(?:\s+"[^"\n]*")?\s*\)/g, '$1');
 export const splitLongResult = (text: string): [string, string] | undefined => {
-  if (text.length <= foldThreshold) return undefined;
+  if (visibleText(text).length <= foldThreshold) return undefined;
   let cut: number | undefined;
   let offset = 0;
+  let visible = 0;
   let inFence = false;
-  while (offset < foldHeadMax) {
+  while (visible < foldHeadMax) {
     const newline = text.indexOf('\n', offset);
-    if (newline < 0 || newline >= foldHeadMax) break;
+    if (newline < 0) break;
     const line = text.slice(offset, newline);
+    visible += visibleText(line).length + 1;
+    if (visible > foldHeadMax) break;
     offset = newline + 1;
     if (/^\s*(?:```|~~~)/.test(line)) inFence = !inFence;
-    else if (!inFence && offset >= 150 && !line.trim()) {
+    else if (!inFence && visible >= 150 && !line.trim()) {
       const nextNewline = text.indexOf('\n', offset);
       if (!/\S/.test(text.slice(offset, nextNewline < 0 ? undefined : nextNewline))) continue;
       cut = offset;
-      if (cut >= foldHeadTarget) break;
+      if (visible >= foldHeadTarget) break;
     }
   }
-  if (cut === undefined || text.length - cut < foldMinRest) return undefined;
+  if (cut === undefined || visibleText(text.slice(cut)).length < foldMinRest) return undefined;
   return [text.slice(0, cut), text.slice(cut)];
 };
 // 在组装时折叠，裁剪器仍按原有扁平结构保留最新记录；标题计数对应裁剪后的内容。
@@ -137,7 +142,7 @@ const foldLongResult = (element: Record<string, unknown>, [head = '', rest]: str
   const exposed = { ...element, content: head };
   const shown = tableComponents ? splitTableComponents(exposed) : [exposed];
   if (rest === undefined) return shown;
-  const restChars = countCodePoints(rest.trim());
+  const restChars = countCodePoints(visibleText(rest).trim());
   const approx = (restChars >= 1_000 ? Math.round(restChars / 100) * 100 : Math.max(10, Math.round(restChars / 10) * 10)).toLocaleString('en-US');
   return [
     ...shown,

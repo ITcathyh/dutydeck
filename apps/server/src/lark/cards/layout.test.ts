@@ -1393,7 +1393,7 @@ describe('Lark process/result 双卡布局（cardKind）', () => {
     // 代码块里的空行不是切点：切在代码块中间会让两半都渲染错。
     // 代码块内的空行落在 500 字附近，切点只能落在代码块结束之后。
     const code = Array.from({ length: 30 }, (_, index) => `const a${index} = ${index};\n`).join('\n');
-    const fenced = `${'开头说明。'.repeat(20)}\n\n\`\`\`ts\n${code}\`\`\`\n\n${'结尾说明。'.repeat(60)}`;
+    const fenced = `${'开头说明。'.repeat(20)}\n\n\`\`\`ts\n${code}\`\`\`\n\n${'结尾说明。'.repeat(100)}`;
     const parts = splitLongResult(fenced)!;
     expect(parts[0] + parts[1]).toBe(fenced);
     expect(parts[0].endsWith('```\n\n')).toBe(true);
@@ -1404,6 +1404,25 @@ describe('Lark process/result 双卡布局（cardKind）', () => {
     // 通用卡不折叠结论。
     const plain: any = buildLarkCard({ state: 'completed', elements: [{ tag: 'markdown', element_id: 'final_output', content: text }] });
     expect(byId(plain, 'final_output_more')).toBeUndefined();
+  });
+
+  it('P7c. 折叠按看得到的字数算：链接网址不算，能收起的不到 400 字就不折', () => {
+    const link = `[查看报警](https://example.com/alarm/detail?${'rule_id=0000&'.repeat(30)})`;
+    const item = (index: number) => `${index}. **业务 ${index}**\n   - ${'当前堆积超过阈值，'.repeat(10)}\n   - ${link}`;
+    const list = (count: number) => Array.from({ length: count }, (_, index) => item(index + 1)).join('\n\n');
+    // 两条报警的原文超过 800 字，但大半是网址，卡上只看得到两百来字。
+    expect(list(2).length).toBeGreaterThan(800);
+    expect(splitLongResult(list(2))).toBeUndefined();
+    // 报警多到真的很长时才折叠；露出的条数也不因网址变少，标签上的字数同样不算网址。
+    const [head, rest] = splitLongResult(list(12))!;
+    expect(head + rest).toBe(list(12));
+    expect(head.match(/查看报警/g)).toHaveLength(5);
+    const card: any = buildLarkCard({ cardKind: 'result', state: 'completed', elements: [{ tag: 'markdown', element_id: 'final_output', content: list(12) }] });
+    const label = Number(byId(card, 'final_output_more').header.title.content.match(/约 ([\d,]+) 字/)[1].replace(',', ''));
+    expect(label).toBeLessThan(1_000);
+    const opening = `${'开'.repeat(600)}\n\n`;
+    expect(splitLongResult(opening + '尾'.repeat(399))).toBeUndefined();
+    expect(splitLongResult(opening + '尾'.repeat(400))).toEqual([opening, '尾'.repeat(400)]);
   });
 
   it('folds at the last allowed character and falls back to the earlier paragraph if it is exceeded', () => {

@@ -201,7 +201,7 @@ describe('separate process and complete result messages', () => {
 
   it('keeps five tables on the card when the opening and folded parts each hold at most four', async () => {
     const text = [`开头说明${'。'.repeat(100)}`, table(1), table(2), table(3), `中段说明${'，'.repeat(300)}`,
-      table(4), table(5), `结尾说明${'；'.repeat(300)}`].join('\n\n');
+      table(4), table(5), `结尾说明${'；'.repeat(400)}`].join('\n\n');
     const service = { uploadFile: vi.fn(), sendFile: vi.fn(), send: vi.fn(async (_input: any) => ({ messageId: 'om_result' })) };
     const result = await sendLarkResult(service as any, { chatId: 'oc_group' }, input(text), log);
     expect(result.attachmentMessageId).toBeUndefined();
