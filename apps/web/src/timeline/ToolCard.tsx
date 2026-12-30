@@ -85,11 +85,18 @@ export function ActivityContent({ events, ongoing = false }: { events: TimelineE
 
 export const ActivityGroupPanel = memo(function ActivityGroupPanel({ group, ongoing = false }: { group: TimelineActivityGroup; ongoing?: boolean }) {
   const [open, setOpen] = useTimelineDisclosure(`group:${group.id}`, ongoing);
-  const toolCount = group.events.filter(event => event.type === 'tool_call' || event.type === 'tool_result').length;
-  const thinkingCount = group.events.filter(event => event.type === 'thinking').length;
+  let toolCount = 0;
+  let thinkingCount = 0;
+  let hasFailure = false;
+  for (const event of group.events) {
+    if (event.type === 'thinking') thinkingCount++;
+    if (event.type === 'tool_call' || event.type === 'tool_result') {
+      toolCount++;
+      if (event.data.status === 'failed') hasFailure = true;
+    }
+  }
   const countLabel = [thinkingCount ? `${thinkingCount} 段思考` : '', toolCount ? `${toolCount} 次工具调用` : ''].filter(Boolean).join(' · ');
   const elapsed = formatElapsed(elapsedMilliseconds(group.startedAt, ongoing ? undefined : group.completedAt));
-  const hasFailure = group.events.some(event => (event.type === 'tool_call' || event.type === 'tool_result') && event.data.status === 'failed');
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="reasoning-group group/stage border-b border-default text-body text-subtle last:border-b-0">
     <summary className="flex min-h-10 cursor-pointer select-none items-center gap-2 py-2 text-caption font-medium text-subtle outline-none transition-colors hover:text-primary focus-visible:rounded-md focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-inset">
       <span title={group.label} className="min-w-0 flex-1 truncate text-secondary">{group.label}</span>

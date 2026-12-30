@@ -8,7 +8,7 @@ import { executionTaskId } from '@dutydeck/storage/helpers';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { z } from 'zod';
 import { changeRequestLabel, resolveCiHead, type CiProviderRegistry } from './providers.js';
-import { assertContinuationTask, codeBlock, errorMessage, isRunnable, iso, short, SingleFlight, unboundContinuationSource } from './common.js';
+import { assertContinuationTask, codeBlock, errorMessage, isRunnable, iso, short, SingleFlight, taskStatusLabels, unboundContinuationSource } from './common.js';
 import { sleep } from '../daemon/time.js';
 import { ciFixLimits, failureFingerprint, type CiNotice } from './webhook.js';
 import {
@@ -52,7 +52,6 @@ export const pullRequestLimits = {
   reviewRounds: 5, commentsPerRound: 10
 } as const;
 
-const taskStatusLabels: Record<string, string> = { completed: '已完成', failed: '执行失败', interrupted: '被中断', cancelled: '被取消' };
 const sha = z.string().regex(/^[0-9a-f]{40,64}$/);
 const timestamp = z.string().datetime({ offset: true });
 

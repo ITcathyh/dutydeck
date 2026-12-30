@@ -73,11 +73,19 @@ function GoalProgress({ item, session, agents, onOpen, onSelectSession }: { item
   const expanded = disclosure.status === item.status ? disclosure.expanded : defaultExpanded;
   const stepsId = useId();
   const requests = useWorkItemRequests(session.id, item);
-  const hasRunning = item.steps.some(step => step.status === 'running');
-  const completed = item.steps.filter(step => step.status === 'completed').length;
-  const skipped = item.steps.filter(step => step.status === 'skipped').length;
-  const attention = item.steps.filter(step => ['running', 'waiting', 'failed', 'blocked'].includes(step.status));
-  const needsAction = ['waiting', 'failed', 'blocked'].includes(item.status) || item.steps.some(step => ['waiting', 'failed', 'blocked'].includes(step.status)) || (hasRunning && Boolean(requests.data?.length));
+  const stepTitles = new Map<string, string>();
+  for (const definition of item.plan.steps) if (!stepTitles.has(definition.id)) stepTitles.set(definition.id, definition.title);
+  let hasRunning = false;
+  let completed = 0;
+  let skipped = 0;
+  const attention: typeof item.steps = [];
+  for (const step of item.steps) {
+    if (step.status === 'running') hasRunning = true;
+    if (step.status === 'completed') completed++;
+    if (step.status === 'skipped') skipped++;
+    if (['running', 'waiting', 'failed', 'blocked'].includes(step.status)) attention.push(step);
+  }
+  const needsAction = ['waiting', 'failed', 'blocked'].includes(item.status) || attention.some(step => ['waiting', 'failed', 'blocked'].includes(step.status)) || (hasRunning && Boolean(requests.data?.length));
   const readOnly = isSessionActionDisabled(session);
   const now = useNow(expanded && item.steps.some(step => step.attempts.some(attempt => attempt.status === 'accepted')));
   const attemptTasks = useAttemptTasks(item, expanded);
@@ -91,12 +99,12 @@ function GoalProgress({ item, session, agents, onOpen, onSelectSession }: { item
       <Button size="sm" className="min-h-10" variant="ghost" onClick={onOpen}>{needsAction && !readOnly ? '查看详情 / 处理' : '查看详情'}</Button>
       {item.output && <Button size="sm" className="min-h-10" variant="ghost" onClick={onOpen}>查看成果</Button>}
     </div>
-    {!!attention.length && <p className="mt-2 break-words text-caption text-secondary [overflow-wrap:anywhere]">{attention.map(step => `${workStatusLabels[step.status]}：${item.plan.steps.find(definition => definition.id === step.id)?.title ?? step.id}`).join('；')}</p>}
-    {attention.filter(step => step.status === 'failed' && step.attempts.at(-1)?.error).map(step => <p key={step.id} className="mt-2 whitespace-pre-wrap break-words text-caption text-danger [overflow-wrap:anywhere]">{item.plan.steps.find(definition => definition.id === step.id)?.title ?? step.id}：{step.attempts.at(-1)!.error}</p>)}
+    {!!attention.length && <p className="mt-2 break-words text-caption text-secondary [overflow-wrap:anywhere]">{attention.map(step => `${workStatusLabels[step.status]}：${stepTitles.get(step.id) ?? step.id}`).join('；')}</p>}
+    {attention.filter(step => step.status === 'failed' && step.attempts.at(-1)?.error).map(step => <p key={step.id} className="mt-2 whitespace-pre-wrap break-words text-caption text-danger [overflow-wrap:anywhere]">{stepTitles.get(step.id) ?? step.id}：{step.attempts.at(-1)!.error}</p>)}
     {item.error && <p className="mt-2 whitespace-pre-wrap break-words text-caption text-danger [overflow-wrap:anywhere]">{item.error}</p>}
     {hasRunning && requests.isLoading && <p className="mt-2 text-caption text-subtle">正在检查授权与提问…</p>}
     {hasRunning && requests.isError && <div className="mt-2"><Banner tone="danger" action={{ label: '重试读取执行请求', busy: requests.isFetching, onClick: () => void requests.refetch() }}>执行请求读取失败：{requests.error.message}。{requests.data ? '下方请求为上次读取的数据。' : '待处理事项暂时无法确认。'}</Banner></div>}
-    {hasRunning && requests.data?.map(request => <p key={`${request.stepId}:${request.kind}:${request.requestId}`} className="mt-2 break-words text-caption text-warning [overflow-wrap:anywhere]">{request.kind === 'permission' ? '需要操作授权' : '执行中提问'} · {item.plan.steps.find(step => step.id === request.stepId)?.title ?? request.stepId}：{request.text}</p>)}
+    {hasRunning && requests.data?.map(request => <p key={`${request.stepId}:${request.kind}:${request.requestId}`} className="mt-2 break-words text-caption text-warning [overflow-wrap:anywhere]">{request.kind === 'permission' ? '需要操作授权' : '执行中提问'} · {stepTitles.get(request.stepId) ?? request.stepId}：{request.text}</p>)}
     {item.delivery.status === 'error' && <p className="mt-2 break-words text-caption text-warning [overflow-wrap:anywhere]">成果通知送达失败{item.delivery.error ? `：${item.delivery.error}` : ''}</p>}
     {readOnly && <p className="mt-2 text-caption text-subtle">此会话已结束或归档，目标仅供查看。</p>}
     <div id={stepsId} hidden={!expanded}>
@@ -117,7 +125,7 @@ function GoalProgress({ item, session, agents, onOpen, onSelectSession }: { item
                 </span>
               </summary>
               <div className="space-y-2 pb-3 pl-4 text-caption">
-                <p className="break-words text-subtle [overflow-wrap:anywhere]">依赖：{definition.dependsOn.length ? definition.dependsOn.map(id => item.plan.steps.find(value => value.id === id)?.title ?? id).join('、') : '无'}</p>
+                <p className="break-words text-subtle [overflow-wrap:anywhere]">依赖：{definition.dependsOn.length ? definition.dependsOn.map(id => stepTitles.get(id) ?? id).join('、') : '无'}</p>
                 <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{definition.instruction}</p>
                 {step?.answer !== undefined && <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">已保存回答：{step.answer}</p>}
                 {step?.attempts.map(record => <div key={record.id} className="space-y-1">

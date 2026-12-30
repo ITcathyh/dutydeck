@@ -9,6 +9,7 @@ export const short = (value: string) => value.slice(0, 12);
 export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ').slice(0, 300);
 export const isRunnable = (session: Session | undefined): session is Session => Boolean(session && !session.archivedAt && !['stopped', 'failed'].includes(session.state));
 export const codeBlock = (value: string) => `\`\`\`\n${value.replace(/```/g, "'''")}\n\`\`\``;
+export const taskStatusLabels: Record<string, string> = { completed: '已完成', failed: '执行失败', interrupted: '被中断', cancelled: '被取消' };
 
 type ContinuationTask = { id: string; key: string; prompt: string; actorId?: string };
 type ContinuationRepositories = Pick<RepositoryBundle, 'tasks'> & { execution: Pick<RepositoryBundle['execution'], 'getAcceptedTask'> };

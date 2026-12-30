@@ -1,5 +1,5 @@
-import { formatTime, larkMemoryErrorLabel, memoryErrorText } from '../../memory/labels.js';
-import type { LarkMemoryEntry, LarkMemorySource, LarkMemoryState, LarkMemoryStatus } from '../../memory/model.js';
+import { formatTime, larkMemoryErrorLabel, memoryErrorText, sourceLabels } from '../../memory/labels.js';
+import type { LarkMemoryEntry, LarkMemoryState, LarkMemoryStatus } from '../../memory/model.js';
 
 // ---------------------------------------------------------------------------
 // 聊天命令回执（/memory 列表分页）
@@ -11,13 +11,6 @@ const ownOnlyNote = '现在确认不了本群是不是外部群，暂时只显�
 const clip = (text: string, limit: number) => {
   const flat = text.replace(/\s*\n\s*/g, ' ');
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
-};
-
-const sourceLabels: Record<LarkMemorySource, string> = {
-  user: '用户',
-  agent: 'Agent',
-  extraction: '提取',
-  consolidation: '整理'
 };
 
 const runKindLabels = { extraction: '提取', consolidation: '整理' } as const;

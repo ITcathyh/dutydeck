@@ -115,7 +115,13 @@ export function summarize(runs: ReplayRun[]) {
     const tokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
     for (const attempt of unique.values()) for (const key of metrics) if (nonnegative(attempt.usage?.[key])) tokens[key] += attempt.usage![key];
     const selected = runs.filter(run => run.policy === policy);
-    return [policy, { ...tokens, total: metrics.reduce((sum, key) => sum + tokens[key], 0), uniqueUsageRefs: [...unique.keys()], completed: selected.filter(run => run.result?.status === 'completed').length, qualityPassed: selected.filter(run => run.quality === 'pass').length, runCount: selected.length, usageCoverage: selected.length ? selected.filter(run => run.coverage === 'verified').length / selected.length : 0 }];
+    let completed = 0, qualityPassed = 0, verified = 0;
+    for (const run of selected) {
+      if (run.result?.status === 'completed') completed += 1;
+      if (run.quality === 'pass') qualityPassed += 1;
+      if (run.coverage === 'verified') verified += 1;
+    }
+    return [policy, { ...tokens, total: metrics.reduce((sum, key) => sum + tokens[key], 0), uniqueUsageRefs: [...unique.keys()], completed, qualityPassed, runCount: selected.length, usageCoverage: selected.length ? verified / selected.length : 0 }];
   })) as Record<Policy, { input: number; cacheRead: number; cacheWrite: number; output: number; total: number; uniqueUsageRefs: string[]; completed: number; qualityPassed: number; runCount: number; usageCoverage: number }>;
   const latencyByType = [...new Set(runs.map(run => run.type))].map(type => {
     const latency = (policy: Policy) => p95(runs.filter(run => run.type === type && run.policy === policy).flatMap(run => nonnegative(run.result?.latencyMs) ? [run.result!.latencyMs] : []));

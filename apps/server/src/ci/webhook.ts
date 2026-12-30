@@ -5,7 +5,7 @@ import { executionTaskId } from '@dutydeck/storage/helpers';
 import { z } from 'zod';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { changeRequestLabel, ciProviderLabel, git, resolveCiBranchHead, type CiProviderRegistry } from './providers.js';
-import { assertContinuationTask, codeBlock, errorMessage, eventTime, isRunnable, iso, short, SingleFlight, unboundContinuationSource } from './common.js';
+import { assertContinuationTask, codeBlock, errorMessage, eventTime, isRunnable, iso, short, SingleFlight, taskStatusLabels, unboundContinuationSource } from './common.js';
 import { readTaskOutput } from '../tasks/results.js';
 
 const SUBSCRIPTION_PREFIX = 'ci_webhook/subscription/';
@@ -251,8 +251,6 @@ async function changeSize(cwd: string, base: string, head: string) {
   }
   return { files: rows.length, lines };
 }
-
-const taskStatusLabels: Record<string, string> = { completed: '已完成', failed: '执行失败', interrupted: '被中断', cancelled: '被取消' };
 
 /**
  * webhook 驱动的 CI 续作与修复：`/ci wait`、`/ci fix` 订阅当前分支，提供方的 webhook 事件到达后
