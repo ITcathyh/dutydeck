@@ -186,6 +186,20 @@ dutydeck tool-grant revoke group-ticket-read --database /path/to/dutydeck.db
 - After a restart, the host redelivers the original message and checks the original requester.
 - Authorized tools appear in the requester’s tool list for that turn. Revocation blocks future calls, but submitted writes may still complete. The host rechecks before execution and before returning query results. Independent grants, high-risk command allowlists and approval rules still apply.
 
+<a id="user-tool-grants"></a>
+
+To let colleagues use a tool from a DM without granting access one person at a time, grant access to every human who uses the bot. This grant is configured from the CLI only and applies to both DMs and internal groups:
+
+```bash
+dutydeck tool-grant set --database /path/to/dutydeck.db --json '{"id":"users-ticket-read","toolId":"fake-ticket/get","bindingId":"<binding ID>","actor":{"kind":"lark_users","appId":"cli_xxx"},"effects":["read"],"resources":["ticket:T-1"],"operations":["invoke"]}'
+dutydeck tool-grant revoke users-ticket-read --database /path/to/dutydeck.db
+```
+
+- The requester must be a human who starts the turn themselves in a DM with this bot or in an internal group. Bots (including those in `allowedBots`), scheduled tasks, automatic group rules, Web tasks, other apps and external groups do not qualify. Neither do DM senders already identified as belonging to another tenant.
+- The owner chooses the effects and operations, as with group member grants. The grant also covers the continuation after an approval, limited to the one approved call.
+- DMs use the bot default binding (no `chatId`). A grant on a group’s binding does not apply to DMs.
+- Individual, group member and user grants are independent; any one match is enough. After a rollback to a version without this grant type, it has no effect and the other grants keep working.
+
 The host tells the Agent how to list and call business tools only when the current bot and group (or the workspace, for Web sessions) has an enabled binding that provides them. Without one, the prompt does not mention them.
 
 ```bash

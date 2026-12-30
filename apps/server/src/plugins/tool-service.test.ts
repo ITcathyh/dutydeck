@@ -354,3 +354,70 @@ it('matches member grants only for the verified app, tool, binding, effect, oper
   await grants.set({ ...h.grant, id: 'person' });
   expect(await allows(alice)).toBe(true);
 });
+
+it('stores user grants where older versions never read them, and replaces a grant by ID across all scopes', async () => {
+  const h = await harness();
+  const { config } = h.repos;
+  const grants = new PluginToolGrants(config, async () => true);
+  const read = { ...h.grant, effects: ['read'], operations: ['invoke'] };
+  const users = { ...read, id: 'users', actor: { kind: 'lark_users', appId: 'app' } };
+  const members = { ...read, id: 'members', actor: { kind: 'lark_group_members', appId: 'app' } };
+  // 旧版只读这两个前缀，并用不认识 lark_users 的结构逐条校验。
+  const oldList = async () => (await Promise.all(['plugin.tools.grant.', 'plugin.tools.group-grant.'].map(prefix => config.list!(prefix)))).flat()
+    .filter(row => row.value).map(row => {
+      const grant = JSON.parse(row.value);
+      if (!['installation_owner', 'channel', 'lark_group_members'].includes(grant.actor.kind)) throw new Error('invalid actor');
+      return grant;
+    });
+  const bob = { ...alice, actor: { kind: 'channel' as const, appId: 'app', id: 'bob' } };
+  const allowed = () => grants.permits(bob, read.toolId, read.bindingId, 'read', 'invoke', 'ticket:T-1');
+  await grants.set(members);
+  await grants.set(users);
+  expect(await oldList()).toEqual([{ ...h.grant, enabled: true }, { ...members, enabled: true }]);
+  expect((await grants.list()).map(grant => grant.id).sort()).toEqual([h.grant.id, 'members', 'users'].sort());
+  await grants.revoke('members');
+  expect(await allowed()).toBe(true);
+  await grants.revoke('users');
+  expect(await allowed()).toBe(false);
+
+  await grants.set(members);
+  await grants.set({ ...users, id: 'members' });
+  expect(await oldList()).toEqual([{ ...h.grant, enabled: true }]);
+  expect(await allowed()).toBe(true);
+  await grants.set(members);
+  await grants.revoke('members');
+  expect(await allowed()).toBe(false);
+
+  await grants.set({ ...users, id: h.grant.id });
+  expect(await oldList()).toEqual(expect.arrayContaining([{ ...h.grant, enabled: false }]));
+  expect(await allowed()).toBe(true);
+  // 回退期间旧版写了同号的个人授权，升级回来后以它为准。
+  await config.set('plugin.tools.grant.' + h.grant.id, JSON.stringify({ ...h.grant, enabled: true }));
+  expect(await allowed()).toBe(false);
+  await grants.revoke(h.grant.id);
+  expect(await allowed()).toBe(false);
+});
+
+it('matches user grants only from the verified app in the current Lark task, with the effects the owner granted', async () => {
+  const h = await harness();
+  const verify = vi.fn(async (_identity: PluginToolIdentity, use: { actorKind: string }) => use.actorKind === 'lark_users');
+  const grants = new PluginToolGrants(h.repos.config, verify);
+  const users = { ...h.grant, id: 'users', effects: ['write'], operations: ['invoke'], actor: { kind: 'lark_users', appId: 'app' } };
+  for (const actor of [{ kind: 'lark_users' }, { ...users.actor, id: 'bob' }]) await expect(grants.set({ ...users, actor })).rejects.toThrow();
+  await grants.set(users);
+  const allows = (identity: Parameters<typeof grants.permits>[0], effect: 'read' | 'write' = 'write', operation: 'invoke' | 'reconcile' = 'invoke') =>
+    grants.permits(identity, users.toolId, users.bindingId, effect, operation, 'ticket:T-1');
+  const bob = { ...alice, actor: { kind: 'channel' as const, appId: 'app', id: 'bob' } };
+  const { taskId: _task, ...command } = bob;
+  expect(await allows({ ...bob, channel: 'web', actor: { kind: 'installation_owner', id: 'other' } as never })).toBe(false);
+  expect(await allows({ ...bob, botAppId: 'other', actor: { kind: 'channel', appId: 'other', id: 'bob' } })).toBe(false);
+  expect(await allows(command as never)).toBe(false);
+  expect(await allows(bob, 'read')).toBe(false);
+  expect(await allows(bob, 'write', 'reconcile')).toBe(false);
+  expect(verify).not.toHaveBeenCalled();
+  expect(await allows(bob)).toBe(true);
+  // 群成员授权没通过时，仍看用户授权。
+  await grants.set({ ...users, id: 'members', actor: { kind: 'lark_group_members', appId: 'app' } });
+  expect(await allows(bob)).toBe(true);
+  expect(verify.mock.calls.slice(-2).map(([, use]) => use.actorKind)).toEqual(['lark_group_members', 'lark_users']);
+});

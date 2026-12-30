@@ -11,7 +11,8 @@ export const pluginToolGrantSchema = z.object({
   actor: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('installation_owner'), id: z.literal('installation_owner') }).strict(),
     z.object({ kind: z.literal('channel'), id: z.string().min(1), appId: z.string().min(1) }).strict(),
-    z.object({ kind: z.literal('lark_group_members'), appId: z.string().min(1) }).strict()
+    z.object({ kind: z.literal('lark_group_members'), appId: z.string().min(1) }).strict(),
+    z.object({ kind: z.literal('lark_users'), appId: z.string().min(1) }).strict()
   ]),
   effects: z.array(z.enum(['read', 'write'])).min(1),
   resources: z.array(z.string().min(1).max(1000)).min(1).max(100),

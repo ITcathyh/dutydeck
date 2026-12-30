@@ -186,6 +186,20 @@ dutydeck tool-grant revoke group-ticket-read --database /path/to/dutydeck.db
 - 服务重启后重投原消息时，仍按原发起人判断。
 - 成员在本轮的工具列表中可看到获授权的工具。撤销会阻止后续调用，已提交的写入仍可能完成。执行前和返回查询结果前都会复核。其他独立授权、高危命令名单和审批规则保持不变。
 
+<a id="user-tool-grants"></a>
+
+要让同事私聊机器人也能使用工具，又不想逐人授权，可以授权给所有使用该机器人的真人。这种授权只能用命令行配置，私聊和内部群都适用：
+
+```bash
+dutydeck tool-grant set --database /path/to/dutydeck.db --json '{"id":"users-ticket-read","toolId":"fake-ticket/get","bindingId":"<绑定ID>","actor":{"kind":"lark_users","appId":"cli_xxx"},"effects":["read"],"resources":["ticket:T-1"],"operations":["invoke"]}'
+dutydeck tool-grant revoke users-ticket-read --database /path/to/dutydeck.db
+```
+
+- 发起人须是真人，并在与该机器人的私聊或内部群里自己提出本轮请求。机器人（包括 `allowedBots` 里的）、定时任务、群规则自动触发的任务、Web、其他应用和外部群均不匹配。私聊中已识别出来自其他租户的人也不匹配。
+- 可授予的效果和操作与群成员授权相同，由管理员决定。审批通过后的续跑也适用，只放行获批的那一次调用。
+- 私聊使用机器人默认绑定（不填 `chatId`），绑定到某个群的授权不适用于私聊。
+- 按人、群成员和用户三种授权相互独立，任意一条匹配即可。退回不支持这种授权的旧版本时，它不生效，其他授权照常可用。
+
 当前机器人和群（Web 会话按工作区）有启用绑定的业务工具时，宿主才会在每轮提示里告诉 Agent 怎样查目录和调用；没有绑定时不提示。
 
 ```bash

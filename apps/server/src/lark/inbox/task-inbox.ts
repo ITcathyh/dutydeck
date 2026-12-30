@@ -108,23 +108,23 @@ async function readInboxRecord(store: ConfigRepository, appId: string, messageId
  * 审批通过后的续跑不是谁新发的消息，continues 指出它接着做的那个任务，由调用方回到那里核实。
  */
 export async function larkRequestAuthor(store: ConfigRepository, appId: string, messageId: string,
-  groupTurn?: { sessionId: string; taskId: string; chatId: string; key: string }): Promise<{ openId: string; bot: boolean; continues?: string } | undefined> {
+  turn?: { sessionId: string; taskId: string; chatId: string; chatType: 'group' | 'p2p'; key: string }): Promise<{ openId: string; bot: boolean; continues?: string } | undefined> {
   const record = await readInboxRecord(store, appId, messageId);
   if (!record || record.appId !== appId || record.event.scenario) return undefined;
   const original = record.originalEvent;
   // 与 coordinator/risk-approvals.ts 的 riskMessageId 一致。
   const continues = /^risk_approval_(.+)$/.exec(messageId)?.[1];
   // 平台原消息由 capture 登记接收顺序。宿主代发的续作也可能标为 user 且有真实消息号，不能只认发送人。
-  if (groupTurn && ((continues ? record.workflowRequestId !== continues : !record.receiptOrder || !messageId.startsWith('om_'))
+  if (turn && ((continues ? record.workflowRequestId !== continues : !record.receiptOrder || !messageId.startsWith('om_'))
     || record.event.messageId !== messageId
     || record.event.authorization?.strength !== 'explicit'
-    || original && (original.messageId !== messageId || original.chatType !== 'group' || original.chatId !== groupTurn.chatId)
-    || record.event.chatType !== 'group' || record.event.chatId !== groupTurn.chatId || record.recalledAt
-    || record.state !== 'accepted' || record.sessionId !== groupTurn.sessionId || record.taskId !== groupTurn.taskId
-    || !record.turn || larkTurnRequestKey(appId, messageId, record.turn) !== groupTurn.key)) return undefined;
+    || original && (original.messageId !== messageId || original.chatType !== turn.chatType || original.chatId !== turn.chatId)
+    || record.event.chatType !== turn.chatType || record.event.chatId !== turn.chatId || record.recalledAt
+    || record.state !== 'accepted' || record.sessionId !== turn.sessionId || record.taskId !== turn.taskId
+    || !record.turn || larkTurnRequestKey(appId, messageId, record.turn) !== turn.key)) return undefined;
   const { senderOpenId, senderType } = record.event;
   if (!senderOpenId || original && (original.senderOpenId !== senderOpenId || original.senderType !== senderType)) return undefined;
-  if (groupTurn && isBotSenderType(senderType) && (continues || record.event.authorization?.via !== 'mention')) return undefined;
+  if (turn && isBotSenderType(senderType) && (continues || record.event.authorization?.via !== 'mention')) return undefined;
   return senderType === 'user' ? { openId: senderOpenId, bot: false, ...(continues ? { continues } : {}) } : isBotSenderType(senderType) ? { openId: senderOpenId, bot: true } : undefined;
 }
 

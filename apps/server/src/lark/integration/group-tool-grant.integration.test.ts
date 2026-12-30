@@ -3,7 +3,7 @@ import '../../../../../tests/support/wait-for-defaults.js';
 import { RelayCapabilityRegistry } from '@dutydeck/relay';
 import { approvalRuleSchema, pluginManifestSchema, type ApprovalRule } from '@dutydeck/shared';
 import { TurnAuthority } from '../../agent-host/turn-authority.js';
-import { chatFactsKey, groupFactTtlMs } from '../../bots/group-facts.js';
+import { chatFactsKey, foreignUserKey, groupFactTtlMs } from '../../bots/group-facts.js';
 import { PluginBindings } from '../../plugins/bindings.js';
 import { PluginBusinessToolRegistry } from '../../plugins/business-tools.js';
 import { PluginToolGrants } from '../../plugins/tool-grants.js';
@@ -48,6 +48,8 @@ async function start(senderType = 'user', chatType = 'group', approvalRules: App
   const grants = new PluginToolGrants(repos.config, (actor, use) => isGroupToolMember(repos, groups, actor, use));
   const grant = { id: 'members', toolId: 'tickets/get', bindingId: binding.id, actor: { kind: 'lark_group_members', appId }, effects: ['read'], operations: ['invoke'], resources: ['T1'] };
   await grants.set(grant);
+  /** 把群成员授权换成用户授权。 */
+  const grantUsers = async () => { await grants.revoke(grant.id); await grants.set({ ...grant, id: 'users', actor: { kind: 'lark_users', appId } }); };
   const check = vi.fn(async (): Promise<string | undefined> => undefined);
   const roleBoundaries = new RoleBoundaries({ store: repos.config, sessions: repos.sessions } as never);
   const service = new PluginBusinessToolService({ businessTools: registry, resolveBinding: async (plugin, scope) => bindings.resolve(plugin, scope, manifest) }, grants, new PluginToolLedger(repos.config), auth, 1000, undefined, approvalRules.length ? {
@@ -60,20 +62,20 @@ async function start(senderType = 'user', chatType = 'group', approvalRules: App
       return boundary && (boundary.denied(op) ?? await boundary.approve(op, call.callId, call.description));
     }
   } : { check });
-  return { h, facts, identity, bind, grants, grant, execute, check, registry, groups, credentialsFor, credentials, service, list: async () => (await service.list(...credentials)).tools.map(tool => tool.id), call: () => service.call(grant.toolId, {}, 'call', ...credentials) };
+  return { h, facts, identity, bind, grants, grant, grantUsers, execute, check, registry, groups, credentialsFor, credentials, service, list: async () => (await service.list(...credentials)).tools.map(tool => tool.id), call: () => service.call(grant.toolId, {}, 'call', ...credentials) };
 }
 
-async function approved(mode: 'group' | 'person' | 'query' | 'session' | 'auto') {
+async function approved(mode: 'group' | 'person' | 'query' | 'session' | 'auto' | 'users' | 'users_p2p') {
   const toolId = mode === 'query' ? 'tickets/get' : 'tickets/close';
   const rule = approvalRuleSchema.parse({ id: 'ticket', category: { id: 'ticket', name: '处理工单' }, tools: [toolId], approvers: { users: [{ openId: 'ou_carol', name: 'Carol' }] },
     ...(mode === 'auto' ? { onTimeout: 'approve', timeoutMinutes: 1 } : {}) });
-  const fixture = await start('user', 'group', [rule]);
+  const fixture = await start('user', mode === 'users_p2p' ? 'p2p' : 'group', [rule]);
   const { h, grant, grants, service, identity, registry, credentials, credentialsFor } = fixture;
   const write = vi.fn(async () => ({ receipt: 'closed' }));
   const reconcile = vi.fn(async () => ({ status: 'succeeded' as const, receipt: 'confirmed' }));
   registry.register('tickets', 'global', '1', 'action', { name: 'close', description: 'Close', version: '1',
     inputSchema: { type: 'object', properties: { note: { type: 'string' } }, additionalProperties: false }, resource: () => 'T1', execute: write, reconcile });
-  await grants.set({ ...grant, id: 'write', toolId: 'tickets/close', effects: ['write'], actor: mode === 'person' ? identity.actor : grant.actor });
+  await grants.set({ ...grant, id: 'write', toolId: 'tickets/close', effects: ['write'], actor: mode === 'person' ? identity.actor : mode.startsWith('users') ? { kind: 'lark_users', appId: h.config.appId } : grant.actor });
   await expect(service.call(toolId, {}, 'first', ...credentials)).rejects.toMatchObject({ code: 'PLUGIN_TOOL_BOUNDARY_DENIED' });
   expect(write).not.toHaveBeenCalled();
   expect(fixture.execute).not.toHaveBeenCalled();
@@ -332,4 +334,77 @@ it.each(['user', 'app'])('%s 只认本轮、同群、同一发送者的原始入
     await put(patch);
     expect(await list(), JSON.stringify(patch)).toEqual([]);
   }
+});
+
+it.each(['p2p', 'group'])('用户授权在 %s 放行真人自己的请求，撤销立即失效', async chat => {
+  const { grants, grant, grantUsers, list, call, execute } = await start('user', chat);
+  await grantUsers();
+  expect(await list()).toEqual([grant.toolId]);
+  expect(await call()).toEqual({ output: { found: true } });
+  await grants.revoke('users');
+  expect(await list()).toEqual([]);
+  await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it.each([['app', 'group'], ['bot', 'group'], ['app', 'p2p']])('用户授权不接受机器人：%s 在 %s 发起，即使在白名单内', async (sender, chat) => {
+  const { grantUsers, list, call } = await start(sender, chat);
+  await grantUsers();
+  expect(await list()).toEqual([]);
+  await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+});
+
+it('用户授权不接受外部群、身份未知或过期的群、其他应用，以及私聊中其他租户的人', async () => {
+  const { grantUsers, grants, grant, facts, list, call } = await start();
+  await grantUsers();
+  for (const [external, age] of [[true, 0], [undefined, 0], [false, groupFactTtlMs + 1]] as const) {
+    await facts(external, age);
+    expect(await list()).toEqual([]);
+    await expect(call()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  }
+  await facts(false);
+  expect(await list()).toEqual([grant.toolId]);
+  await grants.set({ ...grant, id: 'users', actor: { kind: 'lark_users', appId: 'cli_other' } });
+  expect(await list()).toEqual([]);
+
+  const dm = await start('user', 'p2p');
+  await dm.grantUsers();
+  expect(await dm.list()).toEqual([grant.toolId]);
+  await dm.h.repos.config.set(foreignUserKey(dm.h.config.appId, 'ou_alice'), new Date().toISOString());
+  expect(await dm.list()).toEqual([]);
+});
+
+it.each(['p2p', 'group'])('用户授权在 %s 只认本人的原始请求，不接受定时任务、群规则触发、代发或对不上的记录', async chat => {
+  const { h, identity, grantUsers, grants, grant, list } = await start('user', chat);
+  await grantUsers();
+  const permits = () => grants.permits(identity, grant.toolId, grant.bindingId, 'read', 'invoke', 'T1');
+  const accepted = h.repos.execution.getAcceptedTask(identity.taskId)!;
+  const read = vi.spyOn(h.repos.execution, 'getAcceptedTask');
+  for (const patch of [{ namespace: 'schedule' }, { namespace: 'automation' }, { key: 'ci-webhook:1' }]) {
+    read.mockReturnValue({ ...accepted, request: { ...accepted.request!, ...patch } });
+    expect(await permits(), JSON.stringify(patch)).toBe(false);
+  }
+  read.mockRestore();
+  const record = (await h.inbox('om_request'))!;
+  const put = (value: object) => h.repos.config.set('lark.inbox.' + h.config.appId + '.om_request', JSON.stringify(value));
+  const otherChat = chat === 'p2p' ? 'group' : 'p2p';
+  for (const patch of [{ taskId: 'other' }, { sessionId: 'other' }, { receiptOrder: undefined }, { recalledAt: new Date().toISOString() },
+    { originalEvent: { ...record.event, senderOpenId: 'ou_other' } }, { originalEvent: { ...record.event, chatType: otherChat } },
+    ...[{ authorization: { strength: 'inferred', via: 'group_rule' } }, { chatType: otherChat }, { chatId: 'oc_other' },
+      { senderOpenId: 'ou_other' }, { scenario: {} }].map(change => ({ event: { ...record.event, ...change } }))]) {
+    await put({ ...record, ...patch });
+    expect(await permits(), JSON.stringify(patch)).toBe(false);
+  }
+  await put(record);
+  expect(await list()).toEqual([grant.toolId]);
+});
+
+it.each(['users', 'users_p2p'] as const)('%s 授权在审批续跑中只放行获批的那一次写入，撤销后不执行', async mode => {
+  const { grants, invoke, write } = await approved(mode);
+  await expect(invoke('changed', { note: 'different' })).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  expect(await invoke()).toMatchObject({ status: 'succeeded' });
+  await expect(invoke('another')).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  await grants.revoke('write');
+  await expect(invoke()).rejects.toMatchObject({ code: 'PLUGIN_TOOL_FORBIDDEN' });
+  expect(write).toHaveBeenCalledOnce();
 });

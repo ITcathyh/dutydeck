@@ -24,7 +24,8 @@ export function registerBusinessToolCli(program: Command) {
     process.stdout.write(JSON.stringify(result) + '\n');
   };
   const members = 'Actor {"kind":"lark_group_members","appId":"cli_xxx"} covers human requesters and bots in this app’s allowedBots list that explicitly @mention the bot in an internal group using this binding. Peer status alone does not qualify. A group’s plugin binding overrides the bot default even when disabled. After a restart, the host redelivers the original message and checks the original requester.';
-  target(grants.command('list').description(`List grants. ${members}`)).action((_, command: Command) => manage('GET', '/api/plugins/tool-grants', command.optsWithGlobals()));
-  target(grants.command('set').description(`Save one grant. ${members}`).requiredOption('--json <grant>', 'Grant JSON: id, toolId, bindingId, actor, effects, resources, operations')).action((options, command: Command) => manage('PUT', '/api/plugins/tool-grants', command.optsWithGlobals(), JSON.parse(options.json)));
+  const users = 'Actor {"kind":"lark_users","appId":"cli_xxx"} covers every human who starts the turn themselves in a DM with the bot or an internal group. It excludes bots and automated tasks.';
+  target(grants.command('list').description(`List grants. ${members} ${users}`)).action((_, command: Command) => manage('GET', '/api/plugins/tool-grants', command.optsWithGlobals()));
+  target(grants.command('set').description(`Save one grant. ${members} ${users}`).requiredOption('--json <grant>', 'Grant JSON: id, toolId, bindingId, actor, effects, resources, operations')).action((options, command: Command) => manage('PUT', '/api/plugins/tool-grants', command.optsWithGlobals(), JSON.parse(options.json)));
   target(grants.command('revoke <id>').description('Revocation blocks future calls, but submitted writes may still complete.')).action((id, _, command: Command) => manage('DELETE', `/api/plugins/tool-grants/${encodeURIComponent(id)}`, command.optsWithGlobals()));
 }

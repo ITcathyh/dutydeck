@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Command } from 'commander';
 import { readFileSync } from 'node:fs';
+import { pluginToolGrantSchema } from '@dutydeck/shared';
 import { createCliProgram } from '../cli-program.js';
 import { registerBusinessToolCli } from './tool-cli.js';
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -71,12 +72,15 @@ it('explains binding overrides, restart redelivery and revocation in help and bo
     expect(help(name)).toMatch(/human.*allowedBots/);
     expect(help(name)).toMatch(/group.s plugin binding.*disabled/i);
     expect(help(name)).toMatch(/restart.*original message.*original requester/i);
+    expect(help(name)).toMatch(/lark_users.*every human.*DM.*excludes bots and automated tasks/);
   }
   expect(help('revoke')).toMatch(/blocks future calls.*submitted writes may still complete/i);
   const zh = readFileSync('docs/zh/plugins.md', 'utf8'), en = readFileSync('docs/en/plugins.md', 'utf8');
   for (const lang of ['zh', 'en']) {
     const guide = readFileSync(`docs/${lang}/plugins.md`, 'utf8');
     expect(guide).toContain('id="group-tool-grants"');
+    const users = JSON.parse(guide.match(/^dutydeck tool-grant set --database \/path\/to\/dutydeck.db --json '(.+lark_users.+)'$/m)![1]!);
+    expect(pluginToolGrantSchema.parse(users)).toEqual({ ...users, enabled: true });
     expect(guide).toContain('allowedBots');
     for (const page of ['cli', 'lark']) expect(readFileSync(`docs/${lang}/${page}.md`, 'utf8')).toContain('plugins.md#group-tool-grants');
   }
