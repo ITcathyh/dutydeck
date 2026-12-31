@@ -1,5 +1,7 @@
 # Botmux 深度炼化到 Dutydeck 的产品研究
 
+完整的执行路线、ROI、架构契约、阶段计划和发布策略见 [`2026-12-31-botmux-complete-delivery-plan.md`](2026-12-31-botmux-complete-delivery-plan.md)。
+
 日期为 2026-12-31。本文在 `docs/research/2026-12-31-botmux-rebase.md` 的复基线结论之上，继续从界面、体验、功能和交互闭环审查 Botmux，并给出 Dutydeck 的落地边界。
 
 ## 结论先行
