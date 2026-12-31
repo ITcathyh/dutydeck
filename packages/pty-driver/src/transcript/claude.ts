@@ -40,12 +40,12 @@ import { ClaudePromptHooks } from './claude-prompt-hook.js';
 import { ClaudeSubagentReader } from './claude-subagents.js';
 import { ClaudeBackgroundTasks } from './claude-background.js';
 import { ClaudeSessionTranscriptLocator, resolveClaudeTranscriptPath } from './claude-locator.js';
-import { backgroundFollowupText, claudePendingBackgroundWork, mapClaudeEntry } from './claude-entry.js';
+import { backgroundFollowupText, claudeEntryHasToolUse, claudePendingBackgroundWork, mapClaudeEntry } from './claude-entry.js';
 import { claudeApiError } from './claude-api-error.js';
 import { REPORTED_USAGE_IDS_MAX, claudeMessageUsage, claudeUsageUnreadable, type ClaudeMessageUsage } from './claude-usage.js';
 
 export { resolveClaudeTranscriptPath } from './claude-locator.js';
-export { mapClaudeEntry, claudePendingBackgroundWork } from './claude-entry.js';
+export { claudeEntryHasToolUse, mapClaudeEntry, claudePendingBackgroundWork } from './claude-entry.js';
 export { claudeApiError, claudeUsageLimitMayContinue, claudeUsageLimitWithoutContinue } from './claude-api-error.js';
 export { claudeMessageUsage } from './claude-usage.js';
 
@@ -302,7 +302,8 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         const terminal = pending === 0 || (entry.type === 'assistant'
           && ((!this.durationMarkerSeen && ['end_turn', 'stop_sequence'].includes(entry.message?.stop_reason))
             // Claude gives up at the output limit without writing a duration marker.
-            || (entry.message?.model === '<synthetic>' && (entry.isApiErrorMessage !== true || entry.error === 'max_output_tokens'))));
+            || (entry.message?.model === '<synthetic>' && !claudeEntryHasToolUse(entry)
+              && (entry.isApiErrorMessage !== true || entry.error === 'max_output_tokens'))));
         const bound = this.terminalScope && entry.isSidechain !== true
           && (this.inputUuid ? this.inputEntries.has(entry.uuid)
             : entry.parentUuid === undefined || this.inputEntries.has(entry.parentUuid));

@@ -133,6 +133,23 @@ describe('ClaudeTranscriptTailer (explicit path)', () => {
       ...entry,
       message: { ...entry.message, model: 'claude-opus-4-8', content: [{ type: 'text', text: 'real answer' }] },
     })).toEqual([{ type: 'text', data: { text: 'real answer' } }]);
+    const syntheticToolUse = {
+      ...entry,
+      message: {
+        ...entry.message,
+        stop_reason: 'tool_use',
+        content: [
+          { type: 'text', text: '先执行检查' },
+          { type: 'tool_use', id: 'toolu_synthetic', name: 'Bash', input: { command: 'true' } },
+        ],
+      },
+    };
+    expect(mapClaudeEntry(syntheticToolUse)).toEqual([
+      { type: 'text', data: { text: '先执行检查' } },
+      { type: 'tool_call', data: { id: 'toolu_synthetic', name: 'Bash', input: { command: 'true' }, status: 'running' } },
+    ]);
+    expect(mapClaudeEntry({ ...syntheticToolUse, isApiErrorMessage: true })).toBeUndefined();
+    expect(mapClaudeEntry({ ...syntheticToolUse, isSidechain: true })).toBeUndefined();
   });
 
   it('flushes complete records once and retains a partial line for the next flush', async () => {

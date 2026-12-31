@@ -53,9 +53,10 @@ const TRAEX_COMPOSER = new RegExp(
 // TraeX 允许 `☢ Full Access (shift+tab to cycle) · ← for agents` 后缀；
 // Codex 允许用空白隔开的 `⚠ N warning(s) · f2 to view`。
 const TRAEX_ACCESS_FOOTER = /(?:\s+☢ Full Access \(shift\+tab to cycle\) · ← for agents)?/;
-// TraeX 0.210.1 renders these controls on their own row below model/path.
-const TRAEX_CONTROLS_FOOTER = /^☢ Full Access \(shift\+tab to cycle\) · (?:\? for shortcuts · )?← for agents$/;
 const CODEX_WARNING_FOOTER = /(?:\s+⚠ \d+ warnings? · f2 to view)?/;
+// TraeX 0.210.1 renders these controls on their own row below model/path.
+// 0.216 appends the same warning suffix used by Codex.
+const TRAEX_CONTROLS_FOOTER = /^☢ Full Access \(shift\+tab to cycle\) · (?:\? for shortcuts · )?← for agents(?:\s+⚠ \d+ warnings? · f2 to view)?$/;
 // Codex 0.169.0 places agent/shortcut controls and warnings on a separate row.
 const CODEX_CONTROLS_FOOTER = new RegExp('^← for agents · \\? for shortcuts' + CODEX_WARNING_FOOTER.source + '$');
 const CODEX_STANDALONE_WARNING = /^⚠ \d+ warnings? · f2 to view$/;
@@ -93,7 +94,7 @@ const CODEX_FAST_PATH_FOOTER = new RegExp(
   CODEX_WARNING_FOOTER.source + '$',
   'i',
 );
-const DECORATION = /^[╰╯│╭╮─\-\s+=]+$|^\?\s+for\s+shortcuts$/i;
+const DECORATION = /^[╰╯│╭╮─\-\s+=]+$|^[▀▄]{3,}$|^\?\s+for\s+shortcuts$/i;
 
 // 信任页识别必须逐行锚定：同一屏里标题行（逐行锚定）和编号菜单行（›/❯ 开头的选项行）都出现，
 // 才算真正的目录信任确认页；只出现其中一种都不算。
@@ -259,6 +260,9 @@ function codexComposer(rows: string[], busyPattern?: RegExp, expectedDraft?: str
   return { prompt: promptRow, footer: footer.lines, unknownFooter: footer.unknown };
 }
 
+const TRAEX_PASTE_EXPAND = /^paste again expand$/i;
+const TRAEX_PASTE_CHIP = /^\[Pasted Content (\d+) chars?\]$/;
+
 function traexComposer(screen: string, rows: string[], busyPattern?: RegExp, expectedDraft?: string): ComposerState | undefined {
   if (isTraexBusyScreen(screen)) return undefined;
   const lines = rows.map(line => line.trim()).filter(Boolean);
@@ -269,18 +273,25 @@ function traexComposer(screen: string, rows: string[], busyPattern?: RegExp, exp
   if (prompt < 0 || /^[›»❯]\s*\d+\./.test(rows[prompt]!)) return undefined;
   let composerEnd = prompt + 1;
   if (expectedDraft !== undefined) {
-    const expectedRows = expectedDraft.split('\n');
-    composerEnd = prompt + expectedRows.length;
-    if (composerEnd > rows.length) return undefined;
-    const actual = rows.slice(prompt, composerEnd)
-      .map((line, index) => index === 0 ? line.replace(/^[›❯] ?/, '') : line.replace(/^  /, ''))
-      .join('\n');
-    // TraeX 0.213.1 displays each input tab as one space; actual stays exact.
-    if (actual !== expectedDraft.replaceAll('\t', ' ')) return undefined;
+    const first = rows[prompt]!.replace(/^[›❯] ?/, '');
+    const chip = TRAEX_PASTE_CHIP.exec(first);
+    if (chip) {
+      if (Array.from(expectedDraft).length !== Number(chip[1])) return undefined;
+    } else {
+      const expectedRows = expectedDraft.split('\n');
+      composerEnd = prompt + expectedRows.length;
+      if (composerEnd > rows.length) return undefined;
+      const actual = rows.slice(prompt, composerEnd)
+        .map((line, index) => index === 0 ? line.replace(/^[›❯] ?/, '') : line.replace(/^  /, ''))
+        .join('\n');
+      // TraeX 0.213.1 displays each input tab as one space; actual stays exact.
+      if (actual !== expectedDraft.replaceAll('\t', ' ')) return undefined;
+    }
   } else if (!TRAEX_COMPOSER.test(rows[prompt]!.trimEnd())) return undefined;
   const footer = rows.slice(composerEnd).map(line => line.trim()).filter(Boolean);
   let unknownFooter: string[] = [], status = footer.some(line => isInitializedFooter(line, 'TraeX'));
-  if (footer.some(line => !isInitializedFooter(line, 'TraeX') && !TRAEX_CONTROLS_FOOTER.test(line) && !DECORATION.test(line))) {
+  if (footer.some(line => !isInitializedFooter(line, 'TraeX') && !TRAEX_CONTROLS_FOOTER.test(line)
+    && !DECORATION.test(line) && !(expectedDraft !== undefined && TRAEX_PASTE_EXPAND.test(line)))) {
     // 不认识的底部文字只在输入框夹在两条等长横线之间时放行。
     const rule = rows[composerEnd]?.trim() ?? '';
     if (rule.length < 8 || !CODEX_RULE.test(rule) || rows[prompt - 1]?.trim() !== rule) return undefined;

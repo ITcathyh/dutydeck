@@ -164,6 +164,34 @@ it('accepts the captured 0.210.1 TraeX controls row while preserving footer and 
   expect(isInputReady(screen.replace('\n❯', '\n❖ Working… (8s • esc to interrupt)\n\n❯'), 'TraeX')).toBe(false);
 });
 
+it('accepts TraeX 0.216 controls warnings and solid half-block separators without weakening startup guards', () => {
+  const base = readFileSync(new URL('./fixtures/traex-startup/0.210.1-footer.txt', import.meta.url), 'utf8');
+  const warning = base.replace('← for agents', '← for agents                               ⚠ 1 warning · f2 to view');
+  expect(isInputReady(warning, 'TraeX', traex.busyPattern)).toBe(true);
+
+  const border = '▄'.repeat(120);
+  const solid = [
+    'TraeX', border, '❯ Implement {feature}', border,
+    'GPT-6-Astra xhigh · /tmp/workspace · Context 100% left',
+    '☢ Full Access (shift+tab to cycle) · ← for agents',
+  ].join('\n');
+  expect(isInputReady(solid, 'TraeX', traex.busyPattern)).toBe(true);
+  expect(isInputReady(solid.replaceAll(border, 'indented draft text'), 'TraeX', traex.busyPattern)).toBe(false);
+  expect(isInputReady(warning + '\npaste again expand', 'TraeX', traex.busyPattern)).toBe(false);
+});
+
+it('accepts a TraeX pasted-content chip only for the matching owned draft', () => {
+  const prompt = 'x'.repeat(2349);
+  const screen = [
+    'TraeX', '❯ [Pasted Content 2349 chars]', 'paste again expand',
+    'GPT-6-Astra xhigh · /tmp/workspace · Context 100% left',
+    '☢ Full Access (shift+tab to cycle) · ← for agents',
+  ].join('\n');
+  expect(isInputReady(screen, 'TraeX', traex.busyPattern, prompt)).toBe(true);
+  expect(isInputReady(screen, 'TraeX', traex.busyPattern, prompt.slice(0, -1))).toBe(false);
+  expect(isInputReady(screen, 'TraeX', traex.busyPattern)).toBe(false);
+});
+
 it('removes only the two native TraeX continuation-indent spaces from an owned draft', () => {
   const border = '─'.repeat(120);
   const screen = [

@@ -11,6 +11,8 @@ const append = async (...entries: unknown[]) => { appendFileSync(file, entries.m
 const user = (uuid: string, parentUuid: string | null, text: string) => ({ type: 'user', uuid, parentUuid, timestamp: new Date().toISOString(), message: { role: 'user', content: text } });
 const placeholder = (uuid: string, parentUuid: string) => ({ type: 'assistant', uuid, parentUuid, isApiErrorMessage: false,
   message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'No response requested.' }] } });
+const syntheticToolUse = (uuid: string, parentUuid: string) => ({ type: 'assistant', uuid, parentUuid, isApiErrorMessage: false,
+  message: { role: 'assistant', model: '<synthetic>', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `${uuid}-tool`, name: 'Bash', input: { command: 'true' } }] } });
 const answer = (uuid: string, parentUuid: string, text: string) => ({ type: 'assistant', uuid, parentUuid, message: { id: uuid, role: 'assistant', model: 'fixture', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
 
 beforeEach(() => {
@@ -38,4 +40,13 @@ it('still reports a placeholder written in reply to the current input', async ()
   await append(user('input', 'interrupted', 'next question')); await receipt;
   await append(placeholder('no-reply', 'input'));
   expect(events.filter(event => event.type === 'error').map(event => event.data.code)).toEqual(['provider_no_model_reply']);
+});
+
+it('keeps a synthetic assistant tool call as normal activity instead of a no-reply failure or terminal', async () => {
+  const receipt = tailer.waitForInput('run a command', new AbortController().signal);
+  await append(user('input', 'interrupted', 'run a command')); await receipt;
+  await append(syntheticToolUse('tool-call', 'input'));
+  expect(events.filter(event => event.type === 'error')).toEqual([]);
+  expect(events.filter(event => event.type === 'tool_call').map(event => event.data.name)).toEqual(['Bash']);
+  expect(tailer.hasTurnTerminal()).toBe(false);
 });

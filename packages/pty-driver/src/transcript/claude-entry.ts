@@ -12,6 +12,12 @@ function stringifyToolResultContent(content: unknown): string {
     .join('\n');
 }
 
+/** Whether an assistant transcript record contains a tool call block. */
+export function claudeEntryHasToolUse(entry: any): boolean {
+  return Array.isArray(entry?.message?.content)
+    && entry.message.content.some((block: any) => block && typeof block === 'object' && block.type === 'tool_use');
+}
+
 /** Map one parsed Claude transcript entry to normalized events. Exported
  *  for direct unit testing. */
 export function mapClaudeEntry(entry: any): NormalizedDriverEvent[] | undefined {
@@ -27,7 +33,7 @@ export function mapClaudeEntry(entry: any): NormalizedDriverEvent[] | undefined 
     // Claude can persist a provider-generated assistant placeholder when no
     // model call happened. Treat the exact provider model sentinel as a
     // retryable terminal failure; its text is not an assistant reply.
-    if (entry.message?.model === '<synthetic>') {
+    if (entry.message?.model === '<synthetic>' && !claudeEntryHasToolUse(entry)) {
       return [{
         type: 'error',
         data: {
