@@ -199,3 +199,36 @@ it('按绑定和工具授权内群真人与白名单机器人，列明覆盖范�
     resources: ['T2'], effects: ['write'], operations: ['reconcile'] }));
   expect(await screen.findByText(/cli_bot.*oc_one.*真人.*白名单机器人/)).toBeTruthy();
 });
+
+it('groups installed plugin metadata, filters attention states, and shows CLI-only installation guidance', async () => {
+  vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({
+    bindings: [],
+    diagnostics: [{ plugin: 'broken', message: '服务启动失败' }],
+    packages: [
+      { name: 'ready', source: 'npm:ready@1.2.0', scope: 'global', version: '1.2.0', apiVersion: 2, requiredSkills: ['ready/answer'], legacyGlobal: [], configSchema: {}, permissions: { effects: ['read'], network: ['api.example'], filesystem: [], secrets: ['TOKEN'] }, credentialProviders: { docs: { displayName: '文档系统', description: '读取文档' } }, service: { mode: 'auto', status: { status: 'running' } } },
+      { name: 'broken', source: { kind: 'git', spec: 'https://example.invalid/plugin.git' }, scope: 'global', version: '0.1.0', apiVersion: 1, requiredSkills: [], legacyGlobal: [], configSchema: {}, service: { mode: 'manual', status: { status: 'failed' } } }
+    ]
+  });
+  mountBindings();
+  expect(await screen.findByText('npm:ready@1.2.0')).toBeTruthy();
+  expect(screen.getAllByText('来源').length).toBe(2);
+  expect(screen.getAllByText('版本 / API').length).toBe(2);
+  expect(screen.getAllByText('凭据').length).toBe(2);
+  expect(screen.getAllByText('技能').length).toBe(2);
+  expect(screen.getAllByText('服务状态').length).toBe(2);
+  expect(screen.getByText('仅支持 CLI 安装，安装后回此处绑定。')).toBeTruthy();
+  expect(screen.getByText('dutydeck plugin install ./my-plugin --yes')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('插件状态筛选'), { target: { value: 'attention' } });
+  expect(screen.queryByText('npm:ready@1.2.0')).toBeNull();
+  expect(screen.getByText(/example\.invalid\/plugin\.git/)).toBeTruthy();
+});
+
+it('shows a visible confirmation after a binding save succeeds', async () => {
+  vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({ bindings: [], diagnostics: [], packages: [{ name: 'sample', scope: 'global', apiVersion: 1, requiredSkills: [], legacyGlobal: [], configSchema: {} }] });
+  vi.spyOn(pluginBindingsApi, 'save').mockImplementation(async input => ({ binding: { ...input, id: 'binding', revision: 1 } }));
+  mountBindings();
+  fireEvent.change(await screen.findByLabelText('插件'), { target: { value: 'sample' } });
+  fireEvent.change(screen.getByLabelText('Bot App ID'), { target: { value: 'bot' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存绑定' }));
+  expect(await screen.findByText('绑定已保存，下一次工具调用会按当前配置重新核对。')).toBeTruthy();
+});

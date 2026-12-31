@@ -2,8 +2,26 @@ import type { PluginBinding, PluginBindingScope, PluginConfigSchema, PluginToolG
 import { json, send } from './client';
 
 export interface CredentialProviderView { displayName: string; description: string; operations?: Record<string, { label: string; kind: 'read' | 'write' | 'restricted' }> }
+export interface PluginPackageView {
+  name: string;
+  version?: string;
+  /** Optional metadata from newer hosts. Older hosts fall back to scope in the UI. */
+  source?: string | { kind?: string; spec?: string };
+  scope: string;
+  apiVersion: number | string;
+  configSchema: PluginConfigSchema;
+  requiredSkills: string[];
+  tools?: Array<{ id: string; effect: 'read' | 'write' }>;
+  credentialProviders?: Record<string, CredentialProviderView>;
+  legacyGlobal: string[];
+  capabilities?: string[];
+  permissions?: { secrets: string[]; network: string[]; filesystem: string[]; effects: string[] };
+  slots?: Array<{ id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> }>;
+  service?: { mode: string; status: { status: string } };
+}
+
 export const pluginBindingsApi = {
-  list: () => json<{ bindings: PluginBinding[]; packages: Array<{ name: string; version?: string; scope: string; apiVersion: number | string; configSchema: PluginConfigSchema; requiredSkills: string[]; tools?: Array<{ id: string; effect: 'read' | 'write' }>; credentialProviders?: Record<string, CredentialProviderView>; legacyGlobal: string[]; capabilities?: string[]; permissions?: { secrets: string[]; network: string[]; filesystem: string[]; effects: string[] }; slots?: Array<{ id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> }>; service?: { mode: string; status: { status: string } } }>; diagnostics: Array<{ plugin: string; message: string }> }>('/api/plugin-bindings'),
+  list: () => json<{ bindings: PluginBinding[]; packages: PluginPackageView[]; diagnostics: Array<{ plugin: string; message: string }> }>('/api/plugin-bindings'),
   toolGrants: () => json<PluginToolGrant[]>('/api/plugins/tool-grants'),
   grantTool: (body: PluginToolGrant) => send<PluginToolGrant>('PUT', '/api/plugins/tool-grants', body),
   revokeTool: (id: string) => json<PluginToolGrant>(`/api/plugins/tool-grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
