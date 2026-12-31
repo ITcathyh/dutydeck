@@ -67,7 +67,7 @@ function bestIndex(term: string, values: string[]): number {
   return best;
 }
 
-function scoreSession(terms: string[], candidates: Record<TaskSearchField, string[]>): { score: number; fields: TaskSearchField[] } | undefined {
+function scoreSession(terms: string[], candidates: TaskSearchCandidates): { score: number; fields: TaskSearchField[] } | undefined {
   const hitFields: Partial<Record<TaskSearchField, true>> = {};
   let score = 0;
   for (const term of terms) {
