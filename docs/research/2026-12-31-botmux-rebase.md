@@ -1,5 +1,7 @@
 # Botmux 复基线与 Dutydeck 炼化报告
 
+本报告的 UI、UX、功能和交互深审见 [`2026-12-31-botmux-deep-integration.md`](2026-12-31-botmux-deep-integration.md)。
+
 日期为 2026-12-31。本文记录 `/data00/home/huangyuhang.edu/ai/botmux` 的复基线动作，以及把上游行为安全地吸收到 Dutydeck 的方案。
 
 ## 结论
