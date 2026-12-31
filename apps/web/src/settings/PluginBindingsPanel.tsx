@@ -1,14 +1,60 @@
 import { pluginBindingsQuery, queryKeys } from '../queries';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PluginBinding, SavePluginBinding } from '@dutydeck/shared';
-import { pluginBindingsApi } from '../api';
+import { pluginBindingsApi, type PluginPackageView } from '../api';
 import { GroupToolGrants } from './GroupToolGrants';
 import { CredentialPolicyFields } from './CredentialPolicyFields';
 import { ConfigurationSources } from './ConfigurationExplanationPanel';
-import { Banner, Button, Card, Field, Input, Select, Spinner } from '../ui/primitives';
+import { Badge, Banner, Button, Card, Field, Input, Select, Spinner } from '../ui/primitives';
 
 const empty = (): SavePluginBinding => ({ plugin: '', botAppId: '', enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0 });
+
+type PluginStatus = 'ready' | 'attention';
+
+function packageStatus(item: PluginPackageView, diagnostics: Array<{ plugin: string; message: string }>): PluginStatus {
+  if (diagnostics.some(diagnostic => diagnostic.plugin === item.name)) return 'attention';
+  const serviceStatus = item.service?.status.status.toLowerCase();
+  if (serviceStatus && ['crashed', 'failed', 'error', 'unavailable', 'blocked'].includes(serviceStatus)) return 'attention';
+  return 'ready';
+}
+
+function sourceLabel(source: PluginPackageView['source'], scope: string) {
+  if (typeof source === 'string' && source) return source;
+  if (source && typeof source === 'object') return [source.kind, source.spec].filter(Boolean).join(' · ');
+  return scope;
+}
+
+function SummaryGroup({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="rounded-md bg-muted p-2"><div className="text-caption font-semibold text-primary">{label}</div><div className="mt-1 text-caption text-secondary">{children}</div></div>;
+}
+
+function PluginPackageSummary({ item, status, diagnostics }: { item: PluginPackageView; status: PluginStatus; diagnostics: Array<{ plugin: string; message: string }> }) {
+  const permissions = item.permissions;
+  const permissionItems = permissions ? [
+    ...permissions.effects,
+    ...permissions.network.map(value => `network:${value}`),
+    ...permissions.filesystem.map(value => `fs:${value}`),
+    ...permissions.secrets.map(value => `secret:${value}`)
+  ] : [];
+  const credentialNames = Object.entries(item.credentialProviders ?? {}).map(([id, provider]) => provider.displayName ? `${provider.displayName} (${id})` : id);
+  const serviceStatus = item.service ? `${item.service.mode} · ${item.service.status.status}` : '未声明服务';
+  const packageDiagnostics = diagnostics.filter(diagnostic => diagnostic.plugin === item.name);
+  return <>
+    <div className="flex flex-wrap items-center gap-2"><strong>{item.name}</strong><Badge tone={status === 'ready' ? 'accent' : 'warning'}>{status === 'ready' ? '正常' : '需注意'}</Badge></div>
+    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+      <SummaryGroup label="来源">{sourceLabel(item.source, item.scope)}</SummaryGroup>
+      <SummaryGroup label="版本 / API">{item.version ?? '未声明版本'} · API {item.apiVersion}</SummaryGroup>
+      <SummaryGroup label="权限">{permissionItems.length ? permissionItems.join('、') : '无额外权限声明'}</SummaryGroup>
+      <SummaryGroup label="凭据">{credentialNames.length ? credentialNames.join('、') : '未声明凭据提供方'}</SummaryGroup>
+      <SummaryGroup label="技能">{item.requiredSkills.length ? item.requiredSkills.join('、') : '未声明必需技能'}</SummaryGroup>
+      <SummaryGroup label="服务状态">{serviceStatus}</SummaryGroup>
+    </div>
+    {packageDiagnostics.length > 0 && <p className="mt-2 text-caption text-danger">{packageDiagnostics.map(diagnostic => diagnostic.message).join('；')}</p>}
+    {item.legacyGlobal.length ? <p className="mt-2 text-caption text-secondary">兼容能力：{item.legacyGlobal.join('、')}</p> : null}
+    {item.capabilities?.length ? <p className="text-caption text-secondary">能力：{item.capabilities.join('、')}</p> : null}
+  </>;
+}
 
 function PluginSlotPreview({ slot }: { slot: { id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> } }) {
   return <section className="mt-3 rounded border border-default p-3" aria-label={`${slot.title}（${slot.slot}）`}>
@@ -39,6 +85,9 @@ export function PluginBindingsPanel() {
   const queryClient = useQueryClient();
   const query = useQuery(pluginBindingsQuery());
   const [draft, setDraft] = useState<SavePluginBinding>(empty);
+  const [statusFilter, setStatusFilter] = useState<'all' | PluginStatus>('all');
+  const [copiedInstallCommand, setCopiedInstallCommand] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [target, setTarget] = useState<'bot' | 'group' | 'workspace'>('bot');
@@ -50,10 +99,13 @@ export function PluginBindingsPanel() {
       if (draftRef.current === submitted) edit(binding);
       else setDraft(current => sameTarget(current, submitted) ? { ...current, expectedRevision: binding.revision } : current);
       await queryClient.invalidateQueries({ queryKey: queryKeys.pluginBindings() });
-    }
+      setSaveSuccess(true);
+    },
+    onError: () => setSaveSuccess(false)
   });
   const preview = useMutation({ mutationFn: () => pluginBindingsApi.explain({ plugin: draft.plugin, botAppId: draft.botAppId, chatId: draft.chatId, cwd: draft.workspaceRoot }) });
   function edit(binding: PluginBinding) {
+    setSaveSuccess(false);
     const { id: _id, revision, ...input } = binding;
     setDraft({ ...input, expectedRevision: revision });
     setTarget(binding.workspaceRoot ? 'workspace' : binding.chatId ? 'group' : 'bot');
@@ -61,15 +113,32 @@ export function PluginBindingsPanel() {
   }
   if (query.isPending) return <Spinner />;
   if (query.error) return <Banner tone="danger">{query.error.message}</Banner>;
+  const diagnostics = query.data?.diagnostics ?? [];
+  const packages = query.data?.packages ?? [];
+  const visiblePackages = packages.filter(item => statusFilter === 'all' || packageStatus(item, diagnostics) === statusFilter);
+  const copyInstallCommand = async () => {
+    const command = 'dutydeck plugin install ./my-plugin --yes';
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(command);
+      setCopiedInstallCommand(true);
+      window.setTimeout(() => setCopiedInstallCommand(false), 2000);
+    } catch {
+      setCopiedInstallCommand(false);
+    }
+  };
   return <div className="space-y-4">
     <h2 className="text-title font-semibold">插件与技能</h2>
     <p className="text-caption text-secondary">同一插件可供多个群或项目使用。群绑定优先于 Bot；Web 任务按原项目目录匹配。凭据只填写已有秘密引用，不填写密钥正文。</p>
-    {!query.data?.packages.length && <Banner tone="info">尚无已激活的插件。安装并激活插件后可配置绑定。</Banner>}
-    {query.data?.packages.map(item => <Card key={item.name} className="p-3"><strong>{item.name}</strong> · {item.version ?? '未声明版本'} · {item.scope}<p className="text-caption">API {item.apiVersion}{item.legacyGlobal.length ? ` · 全局兼容能力：${item.legacyGlobal.join(', ')}` : ''}</p>{item.capabilities?.length ? <p className="text-caption">能力：{item.capabilities.join('、')}</p> : null}{item.permissions && <p className="text-caption">权限足迹：{[...item.permissions.effects, ...item.permissions.network.map(value => `network:${value}`), ...item.permissions.filesystem.map(value => `fs:${value}`)].join('、') || '无'}</p>}{item.slots?.length ? <><p className="text-caption">Web 插槽（受限预览）：{item.slots.map(slot => `${slot.slot}:${slot.id}`).join('、')}</p>{item.slots.map(slot => <PluginSlotPreview key={`${slot.slot}:${slot.id}`} slot={slot}/>)}</> : null}{item.service && <p className="text-caption">服务：{item.service.mode} · {item.service.status.status}</p>}</Card>)}
-    {query.data?.diagnostics.map((item, index) => <Banner key={index} tone="danger">{item.plugin}: {item.message}</Banner>)}
-    <div className="flex flex-wrap gap-2">{query.data?.bindings.map(binding => <Button key={binding.id} onClick={() => edit(binding)}>{binding.plugin} · {binding.chatId ?? binding.botAppId ?? binding.workspaceRoot} · r{binding.revision}{binding.enabled ? '' : '（停用）'}</Button>)}<Button onClick={() => { setDraft(empty()); setTarget('bot'); preview.reset(); }}>新建绑定</Button></div>
+    <Banner tone="info" role="alert"><strong>仅支持 CLI 安装，安装后回此处绑定。</strong><span className="ml-1">Web 设置不会自动安装插件。</span><div className="mt-2 flex flex-wrap items-center gap-2"><code className="rounded border border-default bg-surface px-2 py-1 text-caption">dutydeck plugin install ./my-plugin --yes</code><Button type="button" variant="secondary" onClick={copyInstallCommand}>{copiedInstallCommand ? '已复制安装命令' : '复制安装命令'}</Button></div></Banner>
+    {!packages.length && <Banner tone="info">尚无已激活的插件。使用上面的 CLI 命令安装并激活插件后，回此处配置绑定。</Banner>}
+    {packages.length > 0 && <Field label="已安装插件状态"><Select aria-label="插件状态筛选" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">全部状态（{packages.length}）</option><option value="ready">正常（{packages.filter(item => packageStatus(item, diagnostics) === 'ready').length}）</option><option value="attention">需注意（{packages.filter(item => packageStatus(item, diagnostics) === 'attention').length}）</option></Select></Field>}
+    {packages.length > 0 && visiblePackages.length === 0 && <Banner tone="info">没有符合当前状态筛选的插件。</Banner>}
+    {visiblePackages.map(item => <Card key={item.name} className="p-3"><PluginPackageSummary item={item} status={packageStatus(item, diagnostics)} diagnostics={diagnostics}/>{item.slots?.length ? <><p className="mt-3 text-caption text-secondary">Web 插槽（受限预览）：{item.slots.map(slot => `${slot.slot}:${slot.id}`).join('、')}</p>{item.slots.map(slot => <PluginSlotPreview key={`${slot.slot}:${slot.id}`} slot={slot}/>)}</> : null}</Card>)}
+    {diagnostics.filter(item => !packages.some(pkg => pkg.name === item.plugin)).map((item, index) => <Banner key={index} tone="danger">{item.plugin}: {item.message}</Banner>)}
+    <div className="flex flex-wrap gap-2">{query.data?.bindings.map(binding => <Button key={binding.id} onClick={() => edit(binding)}>{binding.plugin} · {binding.chatId ?? binding.botAppId ?? binding.workspaceRoot} · r{binding.revision}{binding.enabled ? '' : '（停用）'}</Button>)}<Button onClick={() => { setSaveSuccess(false); setDraft(empty()); setTarget('bot'); preview.reset(); }}>新建绑定</Button></div>
     <form className="space-y-3" onSubmit={event => { event.preventDefault(); save.mutate(draft); }}>
-      <Field label="插件"><Select aria-label="插件" value={draft.plugin} onChange={event => { setDraft({ ...empty(), plugin: event.target.value }); setTarget('bot'); }}><option value="">选择插件</option>{draft.plugin && !selected && <option value={draft.plugin}>{draft.plugin}（加载失败或未安装）</option>}{query.data?.packages.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</Select></Field>
+      <Field label="插件"><Select aria-label="插件" value={draft.plugin} onChange={event => { setSaveSuccess(false); setDraft({ ...empty(), plugin: event.target.value }); setTarget('bot'); }}><option value="">选择插件</option>{draft.plugin && !selected && <option value={draft.plugin}>{draft.plugin}（加载失败或未安装）</option>}{query.data?.packages.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</Select></Field>
       <Field label="绑定目标"><Select aria-label="绑定目标" value={target} onChange={event => { const next = event.target.value as typeof target; setTarget(next); setDraft({ ...draft, credentials: next === 'workspace' ? undefined : draft.credentials, botAppId: next === 'workspace' ? undefined : '', chatId: next === 'group' ? '' : undefined, workspaceRoot: next === 'workspace' ? '' : undefined, expectedRevision: 0 }); }}><option value="bot">Bot 默认</option><option value="group">指定群</option><option value="workspace">Web 项目目录</option></Select></Field>
       {target === 'workspace' ? <Field label="原项目绝对目录"><Input required aria-label="原项目绝对目录" value={draft.workspaceRoot ?? ''} onChange={event => setDraft({ ...draft, workspaceRoot: event.target.value, expectedRevision: 0 })}/></Field> : <Field label="Bot App ID"><Input required aria-label="Bot App ID" value={draft.botAppId ?? ''} onChange={event => setDraft({ ...draft, botAppId: event.target.value, expectedRevision: 0 })}/></Field>}
       {target === 'group' && <Field label="群 ID"><Input required aria-label="群 ID" value={draft.chatId ?? ''} onChange={event => setDraft({ ...draft, chatId: event.target.value, expectedRevision: 0 })}/></Field>}
@@ -97,6 +166,7 @@ export function PluginBindingsPanel() {
       }}/>)}
       <Field label="额外必需技能（包名/技能名，以逗号分隔）"><Input aria-label="额外必需技能" value={draft.skills.join(',')} onChange={event => setDraft({ ...draft, skills: event.target.value.split(',').map(value => value.trim()).filter(Boolean) })}/></Field>
       {save.error && <Banner tone="danger">{save.error.message}</Banner>}
+      {saveSuccess && !save.error && <Banner tone="success" role="status">绑定已保存，下一次工具调用会按当前配置重新核对。</Banner>}
       <div className="flex gap-2"><Button type="submit" disabled={(!selected && draft.enabled) || save.isPending}>保存绑定</Button><Button type="button" disabled={!selected || preview.isPending} onClick={() => preview.mutate()}>解释已保存配置</Button></div>
     </form>
     {query.data.bindings.some(binding => binding.botAppId) && <GroupToolGrants {...query.data}/>}
