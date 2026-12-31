@@ -18,6 +18,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { useTestEnvironment } from '../../test-support/environment.js';
+import { buildOpenCodeV1Db } from '../../test-support/opencode.js';
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pinnedSessionUuid } from '@dutydeck/cli-adapters';
@@ -467,42 +468,6 @@ describe('grok session id lookup', () => {
 
 // ─── opencode (real SQLite) ────────────────────────────────────────────────
 
-/** Build a real OpenCode V1-schema database with the given user parts. */
-function buildOpenCodeDb(
-  dbPath: string,
-  rows: Array<{ sessionId: string; messageId: string; text: string; timeCreated: number }>,
-): void {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { DatabaseSync } = require('node:sqlite') as {
-    DatabaseSync: new (path: string) => {
-      exec(sql: string): void;
-      prepare(sql: string): { run(...p: unknown[]): unknown };
-      close(): void;
-    };
-  };
-  const db = new DatabaseSync(dbPath);
-  try {
-    db.exec(`
-      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT,
-        parent_id TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
-      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
-      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
-        data TEXT, time_created INTEGER);
-    `);
-    const insSession = db.prepare('INSERT OR IGNORE INTO session (id, directory, time_created, time_updated) VALUES (?, ?, ?, ?)');
-    const insMessage = db.prepare('INSERT INTO message (id, session_id, data) VALUES (?, ?, ?)');
-    const insPart = db.prepare('INSERT INTO part (id, message_id, session_id, data, time_created) VALUES (?, ?, ?, ?, ?)');
-    for (const row of rows) {
-      insSession.run(row.sessionId, '/repo', row.timeCreated, row.timeCreated);
-      insMessage.run(row.messageId, row.sessionId, JSON.stringify({ role: 'user' }));
-      insPart.run(`prt_${row.messageId}`, row.messageId, row.sessionId,
-        JSON.stringify({ type: 'text', text: row.text }), row.timeCreated);
-    }
-  } finally {
-    db.close();
-  }
-}
-
 describe('opencode session id lookup', () => {
   const ourCliId = 'ses_8f2a1b0c9d';
   const decoyCliId = 'ses_1a2b3c4d5e';
@@ -510,7 +475,7 @@ describe('opencode session id lookup', () => {
   it('finds our session id in the part table, ignoring a concurrent session', () => {
     const dir = makeTempDir('opencode');
     const dbPath = join(dir, 'opencode.db');
-    buildOpenCodeDb(dbPath, [
+    buildOpenCodeV1Db(dbPath, [
       { sessionId: decoyCliId, messageId: 'msg_1', text: firstPrompt(OTHER_SESSION, 'theirs'), timeCreated: 1 },
       { sessionId: ourCliId, messageId: 'msg_2', text: firstPrompt(OUR_SESSION, 'ours'), timeCreated: 2 },
     ]);
@@ -523,7 +488,7 @@ describe('opencode session id lookup', () => {
     const dir = makeTempDir('opencode');
     const dbPath = join(dir, 'opencode.db');
     const resumedId = 'ses_zzzzzzzzzz';
-    buildOpenCodeDb(dbPath, [
+    buildOpenCodeV1Db(dbPath, [
       { sessionId: ourCliId, messageId: 'msg_1', text: firstPrompt(OUR_SESSION, 'first run'), timeCreated: 1 },
       { sessionId: resumedId, messageId: 'msg_2', text: firstPrompt(OUR_SESSION, 'after resume'), timeCreated: 2 },
     ]);
@@ -534,7 +499,7 @@ describe('opencode session id lookup', () => {
   it('returns undefined for an unknown marker and for a missing database', () => {
     const dir = makeTempDir('opencode');
     const dbPath = join(dir, 'opencode.db');
-    buildOpenCodeDb(dbPath, [
+    buildOpenCodeV1Db(dbPath, [
       { sessionId: decoyCliId, messageId: 'msg_1', text: firstPrompt(OTHER_SESSION, 'theirs'), timeCreated: 1 },
     ]);
 
@@ -547,7 +512,7 @@ describe('opencode session id lookup', () => {
     const dataDir = join(xdg, 'opencode');
     mkdirSync(dataDir, { recursive: true });
     setEnv('XDG_DATA_HOME', xdg);
-    buildOpenCodeDb(join(dataDir, 'opencode.db'), [
+    buildOpenCodeV1Db(join(dataDir, 'opencode.db'), [
       { sessionId: ourCliId, messageId: 'msg_1', text: firstPrompt(OUR_SESSION, 'ours'), timeCreated: 1 },
       { sessionId: decoyCliId, messageId: 'msg_2', text: firstPrompt(OTHER_SESSION, `Handoff from ${OUR_SESSION}`), timeCreated: 2 },
     ]);

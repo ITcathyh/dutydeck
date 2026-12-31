@@ -894,8 +894,11 @@ describe('session insight refresh lifecycle and atomic publish', () => {
     // publish with the same cache key also reuses rather than inserting a duplicate row.
     startRefresh(repos, sessionId, 'req-3');
     const duplicate = snapshotRecord(sessionId, sha('same-input'), { snapshotId: 'snap-different-id' });
-    repos.insight.publish({ sessionId, requestId: 'req-3', expectedBindingRevision: 0, snapshot: duplicate, events: [] });
+    repos.insight.publish({ sessionId, requestId: 'req-3', expectedBindingRevision: 0, snapshot: duplicate, events: [traceEvent(0)] });
     expect(repos.insight.getState(sessionId).currentSnapshotId).toBe('snap-cache');
+    expect(repos.insight.getStatus(sessionId)).toMatchObject({ refreshState: 'succeeded', availability: 'complete', currentSnapshotId: 'snap-cache' });
+    expect(repos.insight.listEvents({ snapshotId: 'snap-cache', limit: 1 }).items).toEqual([]);
+    expect(repos.insight.getSnapshot(sessionId, 'snap-different-id')).toBeUndefined();
   });
 });
 

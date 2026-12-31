@@ -48,22 +48,12 @@ function normalizeChoices(input: unknown): RelayAskChoice[] | undefined {
     if (!label || label.length > relayAskChoiceMaxLength) {
       throw invalid(`选项文案长度必须在 1-${relayAskChoiceMaxLength} 字符之间。`);
     }
-    const rawValue = (item as { value?: unknown }).value;
-    let value: string | undefined;
-    if (rawValue !== undefined && rawValue !== null) {
-      const trimmed = String(rawValue).trim();
-      // 显式传空串等价于不传 value，以 label 作为答案文本，避免卡片端出现空值选项。
-      if (trimmed.length > relayAskChoiceMaxLength) throw invalid(`选项值长度必须在 1-${relayAskChoiceMaxLength} 字符之间。`);
-      value = trimmed || undefined;
-    }
-    const rawDescription = (item as { description?: unknown }).description;
-    let description: string | undefined;
-    if (rawDescription !== undefined && rawDescription !== null) {
-      const trimmed = String(rawDescription).trim();
-      if (trimmed.length > relayAskChoiceDescriptionMaxLength) throw invalid(`选项说明长度不能超过 ${relayAskChoiceDescriptionMaxLength} 字符。`);
-      description = trimmed || undefined;
-    }
-    const answer = value ?? label;
+    // 显式传空串等价于不传 value，以 label 作为答案文本，避免卡片端出现空值选项。
+    const value = String((item as { value?: unknown }).value ?? '').trim();
+    if (value.length > relayAskChoiceMaxLength) throw invalid(`选项值长度必须在 1-${relayAskChoiceMaxLength} 字符之间。`);
+    const description = String((item as { description?: unknown }).description ?? '').trim();
+    if (description.length > relayAskChoiceDescriptionMaxLength) throw invalid(`选项说明长度不能超过 ${relayAskChoiceDescriptionMaxLength} 字符。`);
+    const answer = value || label;
     if (answers.has(answer)) throw invalid('选项的 value（未提供 value 时为文案）不能重复。');
     answers.add(answer);
     choices.push({ label, ...(value ? { value } : {}), ...(description ? { description } : {}) });

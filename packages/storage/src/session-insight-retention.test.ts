@@ -26,7 +26,7 @@ function harness() {
   return { db, repo, add, records, sums: () => sumQueries };
 }
 
-it('keeps per-session, old-cache and current eviction order, exact statistics and 410 tombstones with two SUMs', () => {
+it('keeps per-session, old-cache and current eviction order, exact statistics and 410 tombstones with one SUM', () => {
   const h = harness();
   // The older cache-hit current must survive the per-session stage even though both old caches are newer.
   h.add('a-current', 'a', '0', 10, true);
@@ -37,16 +37,26 @@ it('keeps per-session, old-cache and current eviction order, exact statistics an
   h.add('c-current-a', 'c', '5', 60, true);
   h.add('d-current-b', 'd', '5', 70, true);
   expect(h.repo.prune(Infinity)).toEqual({ prunedSnapshotsCount: 1, freedBytes: 20, retainedSnapshotsCount: 6, totalPayloadBytes: 260 });
+  expect(h.sums()).toBe(1);
   expect(h.db.prepare("SELECT snapshot_id FROM insight_snapshots WHERE session_id='a' AND tombstoned=0 ORDER BY snapshot_id").pluck().all()).toEqual(['a-current', 'a-keep']);
   const sumsBeforeGlobal = h.sums();
   expect(h.repo.prune(70)).toEqual({ prunedSnapshotsCount: 5, freedBytes: 190, retainedSnapshotsCount: 1, totalPayloadBytes: 70 });
-  expect(h.sums() - sumsBeforeGlobal).toBe(2);
+  expect(h.sums() - sumsBeforeGlobal).toBe(1);
   expect(h.db.prepare('SELECT snapshot_id FROM insight_snapshots WHERE tombstoned=0').pluck().all()).toEqual(['d-current-b']);
   expect(h.db.prepare('SELECT current_snapshot_id FROM insight_refresh ORDER BY session_id').pluck().all()).toEqual([null, null, null, 'd-current-b']);
   expect(h.db.prepare('SELECT snapshot_id FROM insight_events').pluck().all()).toEqual(['d-current-b']);
   expect(h.db.prepare('SELECT summary_json,manifest_json,host_evidence_json,payload_bytes FROM insight_snapshots WHERE tombstoned=1').all()).toEqual(Array.from({ length: 6 }, () => ({ summary_json: null, manifest_json: null, host_evidence_json: null, payload_bytes: 0 })));
   expect(() => h.repo.getSnapshot('a', 'a-current')).toThrow(expect.objectContaining({ code: 'INSIGHT_SNAPSHOT_GONE', statusCode: 410 }));
   expect(h.repo.prune(70)).toEqual({ prunedSnapshotsCount: 0, freedBytes: 0, retainedSnapshotsCount: 1, totalPayloadBytes: 70 });
+});
+
+it('counts per-session and global evictions once each in a single prune', () => {
+  const h = harness();
+  h.add('older', 'a', '0', 10);
+  h.add('newer', 'a', '1', 20);
+  h.add('current', 'a', '2', 30, true);
+  expect(h.repo.prune(30)).toEqual({ prunedSnapshotsCount: 2, freedBytes: 30, retainedSnapshotsCount: 1, totalPayloadBytes: 30 });
+  expect(h.sums()).toBe(1);
 });
 
 it('rolls back every eviction, event deletion and pointer clear if a later tombstone fails', () => {

@@ -313,7 +313,7 @@ describe('GroupManagement', () => {
     expect(screen.queryByText('暂未发现任何飞书群聊')).toBeNull();
   });
 
-  it('切换目录为本群单独设置后保存，patch 带 workspaceOverride 与 expectedRevision', async () => {
+  async function openGroupEditor() {
     const user = userEvent.setup();
     stubBaseQueries();
     vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: mockGroups });
@@ -330,6 +330,11 @@ describe('GroupManagement', () => {
     );
 
     await waitFor(() => expect(screen.getByText(/正在配置/)).toBeTruthy());
+    return { user, saveSpy };
+  }
+
+  it('切换目录为本群单独设置后保存，patch 带 workspaceOverride 与 expectedRevision', async () => {
+    const { user, saveSpy } = await openGroupEditor();
 
     // 工作目录切成本群单独设置
     const workspaceRadios = screen.getAllByRole('radio', { name: '本群单独设置' });
@@ -356,22 +361,7 @@ describe('GroupManagement', () => {
   });
 
   it('清空模型与继承是不同状态，清空提交 mode:clear', async () => {
-    const user = userEvent.setup();
-    stubBaseQueries();
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: mockGroups });
-    const saveSpy = vi.spyOn(api, 'updateGroupBotBinding').mockResolvedValue(mockGroups[0].bots[0]);
-
-    renderWithClient(
-      <GroupManagement
-        selectedChatId="oc_chat_1"
-        selectedAppId="cli_dev"
-        onSelectGroup={() => {}}
-        onNavigateToBot={() => {}}
-        agents={mockAgents}
-      />
-    );
-
-    await waitFor(() => expect(screen.getByText(/正在配置/)).toBeTruthy());
+    const { user, saveSpy } = await openGroupEditor();
 
     await user.click(screen.getByRole('radio', { name: /使用 Agent 默认/ }));
     await user.click(screen.getByRole('button', { name: '保存配置' }));
@@ -388,22 +378,7 @@ describe('GroupManagement', () => {
   });
 
   it('群级呈现覆盖可在高级区改，并按逐字段结构提交', async () => {
-    const user = userEvent.setup();
-    stubBaseQueries();
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: mockGroups });
-    const saveSpy = vi.spyOn(api, 'updateGroupBotBinding').mockResolvedValue(mockGroups[0].bots[0]);
-
-    renderWithClient(
-      <GroupManagement
-        selectedChatId="oc_chat_1"
-        selectedAppId="cli_dev"
-        onSelectGroup={() => {}}
-        onNavigateToBot={() => {}}
-        agents={mockAgents}
-      />
-    );
-
-    await waitFor(() => expect(screen.getByText(/正在配置/)).toBeTruthy());
+    const { user, saveSpy } = await openGroupEditor();
     await user.click(screen.getByRole('button', { name: /群工具与值班设置/ }));
 
     await user.selectOptions(screen.getByLabelText('完成时只贴表情、不发结果卡'), 'on');
@@ -437,22 +412,7 @@ describe('GroupManagement', () => {
   });
 
   it('呈现数字项填不合法时挡住保存并说明原因，而不是悄悄退回继承', async () => {
-    const user = userEvent.setup();
-    stubBaseQueries();
-    vi.spyOn(api, 'managementGroups').mockResolvedValue({ groups: mockGroups });
-    const saveSpy = vi.spyOn(api, 'updateGroupBotBinding').mockResolvedValue(mockGroups[0].bots[0]);
-
-    renderWithClient(
-      <GroupManagement
-        selectedChatId="oc_chat_1"
-        selectedAppId="cli_dev"
-        onSelectGroup={() => {}}
-        onNavigateToBot={() => {}}
-        agents={mockAgents}
-      />
-    );
-
-    await waitFor(() => expect(screen.getByText(/正在配置/)).toBeTruthy());
+    const { user, saveSpy } = await openGroupEditor();
     await user.click(screen.getByRole('button', { name: /群工具与值班设置/ }));
     await user.selectOptions(screen.getByLabelText('推送间隔'), 'set');
     await user.clear(screen.getByLabelText('本群推送间隔毫秒'));

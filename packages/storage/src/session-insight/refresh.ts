@@ -6,7 +6,7 @@ import { type InsightSnapshots } from './snapshots.js';
 
 export function createInsightRefreshMethods(db: Database.Database, core: InsightCore, snapshots: InsightSnapshots): Pick<SessionInsightRepository, 'getState' | 'getStatus' | 'beginRefresh' | 'markRunning' | 'resolveCacheHit' | 'fail' | 'cancel' | 'markInterrupted'> {
   const { getSessionRunId, ensureRefreshRow } = core;
-  const { enforceRetention, selectActiveSnapshot } = snapshots;
+  const { enforceRetention } = snapshots;
   const toRefreshRecord = (row: RefreshRow): SessionInsightRefreshRecord => ({    sessionId: row.session_id,
     requestId: row.request_id,
     state: row.state,
@@ -50,8 +50,9 @@ export function createInsightRefreshMethods(db: Database.Database, core: Insight
       const state = row?.state ?? 'idle';
       let availability: SessionInsightStatus['availability'] = 'none';
       if (row?.current_snapshot_id) {
-        const snapshotRow = selectActiveSnapshot.get(row.current_snapshot_id) as SnapshotRow | undefined;
-        if (snapshotRow && snapshotRow.manifest_json) {
+        const snapshotRow = cachedStatement(db, 'SELECT manifest_json FROM insight_snapshots WHERE snapshot_id = ? AND tombstoned = 0')
+          .get(row.current_snapshot_id) as Pick<SnapshotRow, 'manifest_json'> | undefined;
+        if (snapshotRow?.manifest_json) {
           const manifest = JSON.parse(snapshotRow.manifest_json) as SessionInsightManifest;
           availability = availabilityFromManifest(manifest);
         }

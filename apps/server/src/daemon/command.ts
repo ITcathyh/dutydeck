@@ -240,8 +240,7 @@ async function holdAndWait(endpoint: RuntimeEndpoint | undefined, timeoutSeconds
   const info = deps.info ?? defaultInfo;
   const action = drainAction(operation);
 
-  const localAddresses = deps.localAddresses ?? (() => Object.values(networkInterfaces()).flatMap(entries => entries?.map(entry => entry.address) ?? []));
-  const parsedUrl = resolveLocalUrl(endpoint?.address, localAddresses);
+  const parsedUrl = healthCheckUrl(endpoint?.address, deps);
   if (!parsedUrl) {
     return { ok: false, runningTasks: 0, error: refuseWithoutStatus(`守护进程监听地址（${endpoint?.address ?? '未记录'}）不可用于本机查询`, operation) };
   }
@@ -1318,8 +1317,7 @@ type ForegroundProbeDeps = Pick<DaemonCommandDeps, 'fetch' | 'requestTimeoutMs' 
  * 不跟随重定向，任何网络、身份、状态或结构错误都只表示“没有识别到”，不改写旧状态。
  */
 export async function probeUnregisteredForeground(address: string, deps: ForegroundProbeDeps = {}): Promise<UnregisteredForeground | undefined> {
-  const localAddresses = deps.localAddresses ?? (() => Object.values(networkInterfaces()).flatMap(entries => entries?.map(entry => entry.address) ?? []));
-  const parsed = resolveLocalUrl(address, localAddresses);
+  const parsed = healthCheckUrl(address, deps);
   if (!parsed) return undefined;
   const fetcher = deps.fetch ?? fetch;
   const requestTimeoutMs = deps.requestTimeoutMs ?? FOREGROUND_PROBE_TIMEOUT_MS;

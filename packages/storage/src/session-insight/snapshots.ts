@@ -7,7 +7,6 @@ import { type SnapshotRow, fail, type InsightCore } from './common.js';
 export interface InsightSnapshots {
   methods: Pick<SessionInsightRepository, 'publish' | 'getSnapshot' | 'isSnapshotTombstoned' | 'findSnapshotByCacheKey' | 'prune'>;
   enforceRetention: (maxPayloadBytes: number) => { pruned: number; freed: number; retained: number; total: number };
-  selectActiveSnapshot: Database.Statement;
 }
 
 export function createInsightSnapshots(db: Database.Database, core: InsightCore): InsightSnapshots {
@@ -34,9 +33,6 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
       createdAt: row.created_at
     });
   };
-
-  const selectActiveSnapshot = cachedStatement(db, 'SELECT * FROM insight_snapshots WHERE snapshot_id = ? AND tombstoned = 0'
-  );
 
   /** 发布事务内的保留策略：每 session 当前 + 最近 1 份旧快照，再按 512MiB 全局淘汰最旧缓存。 */
   const enforceRetention = (maxPayloadBytes: number): { pruned: number; freed: number; retained: number; total: number } => {
@@ -83,10 +79,10 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
     // 若仅各 session 的 current 总和仍超预算，则继续按最久发布淘汰其它 session 的 current——
     // 与清空该 session 指针原子完成，被淘汰的固定 snapshot 请求随后得到 410。
     // 预算是硬上限，不能因为“都是当前”就放任总量超限。
-    let total =
-      (db
-        .prepare('SELECT COALESCE(SUM(payload_bytes), 0) AS total FROM insight_snapshots WHERE tombstoned = 0')
-        .get() as { total: number }).total;
+    let { retained, total } = cachedStatement(db,
+      `SELECT COUNT(*) AS retained, COALESCE(SUM(payload_bytes), 0) AS total
+         FROM insight_snapshots WHERE tombstoned = 0`
+    ).get() as { retained: number; total: number };
 
     const evictOldest = (excludeCurrent: boolean): void => {
       const rows = db
@@ -104,6 +100,7 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
       for (const candidate of rows) {
         if (total <= maxPayloadBytes) break;
         tombstone(candidate);
+        retained -= 1;
         total -= candidate.payload_bytes;
       }
     };
@@ -113,13 +110,7 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
       if (total > maxPayloadBytes) evictOldest(false); // 仍超限则连最旧 current 一起淘汰
     }
 
-    const after = db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(payload_bytes), 0) AS total
-           FROM insight_snapshots WHERE tombstoned = 0`
-      )
-      .get() as { count: number; total: number };
-    return { pruned, freed, retained: after.count, total: after.total };
+    return { pruned, freed, retained, total };
   };
 
   const publishImmediate = db.transaction((params: PublishInsightParams): 'published' | 'binding_changed' => {
@@ -167,59 +158,51 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
     const existing = db
       .prepare('SELECT snapshot_id FROM insight_snapshots WHERE session_id = ? AND cache_key = ? AND tombstoned = 0')
       .get(sessionId, validatedSnapshot.cacheKey) as { snapshot_id: string } | undefined;
-    if (existing) {
-      cachedStatement(db, `UPDATE insight_refresh
-           SET state = 'succeeded', current_snapshot_id = ?, error_code = NULL,
-               finished_at = ?, last_checked_at = ?
-         WHERE session_id = ?`
-      ).run(existing.snapshot_id, finishedAt, finishedAt, sessionId);
-      // 指针移动会改变本 session “当前 + 1 旧”的保留集合，复用路径同样执行保留策略。
-      enforceRetention(SESSION_INSIGHT_LIMITS.maxInstanceDerivedPayloadBytes);
-      return 'published' as const;
+    if (!existing) {
+      cachedStatement(db, `INSERT INTO insight_snapshots
+           (snapshot_id, session_id, cache_key, schema_version, engine_version, parser_version,
+            metric_version, redaction_version, summary_json, manifest_json, host_evidence_json,
+            payload_bytes, tombstoned, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      ).run(
+        validatedSnapshot.snapshotId,
+        sessionId,
+        validatedSnapshot.cacheKey,
+        validatedSnapshot.versions.schemaVersion,
+        validatedSnapshot.versions.engineVersion,
+        validatedSnapshot.versions.parserVersion,
+        validatedSnapshot.versions.metricVersion,
+        validatedSnapshot.versions.redactionVersion,
+        summaryJson,
+        manifestJson,
+        hostEvidenceJson,
+        payloadBytes,
+        validatedSnapshot.createdAt
+      );
+      // 事件与快照在同一事务内插入：中途抛错整体回滚，不留下可读半快照。
+      const insertEvent = cachedStatement(db, `INSERT INTO insight_events
+           (snapshot_id, ordinal, event_id, kind, tool_name, result_status, event_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      storedEvents.forEach((event) => {
+        insertEvent.run(
+          validatedSnapshot.snapshotId,
+          event.ordinal,
+          event.eventId,
+          event.kind,
+          event.toolName ?? null,
+          event.resultStatus ?? null,
+          JSON.stringify(event)
+        );
+      });
     }
 
-    cachedStatement(db, `INSERT INTO insight_snapshots
-         (snapshot_id, session_id, cache_key, schema_version, engine_version, parser_version,
-          metric_version, redaction_version, summary_json, manifest_json, host_evidence_json,
-          payload_bytes, tombstoned, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-    ).run(
-      validatedSnapshot.snapshotId,
-      sessionId,
-      validatedSnapshot.cacheKey,
-      validatedSnapshot.versions.schemaVersion,
-      validatedSnapshot.versions.engineVersion,
-      validatedSnapshot.versions.parserVersion,
-      validatedSnapshot.versions.metricVersion,
-      validatedSnapshot.versions.redactionVersion,
-      summaryJson,
-      manifestJson,
-      hostEvidenceJson,
-      payloadBytes,
-      validatedSnapshot.createdAt
-    );
-    // 事件与快照在同一事务内插入：中途抛错整体回滚，不留下可读半快照。
-    const insertEvent = cachedStatement(db, `INSERT INTO insight_events
-         (snapshot_id, ordinal, event_id, kind, tool_name, result_status, event_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    );
-    storedEvents.forEach((event) => {
-      insertEvent.run(
-        validatedSnapshot.snapshotId,
-        event.ordinal,
-        event.eventId,
-        event.kind,
-        event.toolName ?? null,
-        event.resultStatus ?? null,
-        JSON.stringify(event)
-      );
-    });
-
+    // 复用时也要按移动后的当前指针执行保留策略。
     cachedStatement(db, `UPDATE insight_refresh
          SET state = 'succeeded', current_snapshot_id = ?, error_code = NULL,
              finished_at = ?, last_checked_at = ?
        WHERE session_id = ?`
-    ).run(validatedSnapshot.snapshotId, finishedAt, finishedAt, sessionId);
+    ).run(existing?.snapshot_id ?? validatedSnapshot.snapshotId, finishedAt, finishedAt, sessionId);
 
     enforceRetention(SESSION_INSIGHT_LIMITS.maxInstanceDerivedPayloadBytes);
     return 'published' as const;
@@ -284,5 +267,5 @@ export function createInsightSnapshots(db: Database.Database, core: InsightCore)
     },
   };
 
-  return { methods, enforceRetention, selectActiveSnapshot };
+  return { methods, enforceRetention };
 }

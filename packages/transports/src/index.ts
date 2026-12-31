@@ -360,12 +360,7 @@ export class JsonlTransport implements AgentDriver {
     if (!POSIX) return false;
     // 始终按负 pgid 探整组：leader 已退出（settled）不代表孙代已消失，不能跳过。
     for (const owned of this.owned) {
-      if (owned.pid <= 0) {
-        if (!owned.settled) return false;
-        continue;
-      }
-      try { process.kill(-owned.pid, 0); return false; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false; }
+      if (!this.groupGone(owned)) return false;
     }
     return true;
   }

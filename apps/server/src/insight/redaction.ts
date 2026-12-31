@@ -86,20 +86,6 @@ export function truncateUtf8Bytes(
     end--;
   }
 
-  // end 现在指向一个字符的起始字节；若该字符超出边界则整个舍弃。
-  if (end > 0) {
-    const leadByte = buf.readUInt8(end);
-    let expectedLength = 1;
-    if ((leadByte & 0xe0) === 0xc0) {
-      expectedLength = 2;
-    } else if ((leadByte & 0xf0) === 0xe0) {
-      expectedLength = 3;
-    } else if ((leadByte & 0xf8) === 0xf0) {
-      expectedLength = 4;
-    }
-    if (maxBytes - end >= expectedLength) end += expectedLength;
-  }
-
   return buf.subarray(0, end).toString('utf8');
 }
 

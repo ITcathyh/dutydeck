@@ -235,13 +235,13 @@ async function pathMetadata(path: string, artifactRef: string): Promise<{ size: 
   }
 }
 
-async function recursiveFiles(root: string, key: Uint8Array, kind: string): Promise<Array<{ path: string; ref: string }>> {
-  const output: Array<{ path: string; ref: string }> = [];
+async function recursiveFiles(root: string, key: Uint8Array): Promise<string[]> {
+  const output: string[] = [];
   const visit = async (directory: string): Promise<void> => {
     const directoryRef = opaqueRef('artifact', key, directory);
     for (const entry of await safeDirectoryEntries(directory, directoryRef)) {
       const child = join(directory, entry.name);
-      if (entry.kind === 'file') output.push({ path: child, ref: opaqueRef(kind, key, child) });
+      if (entry.kind === 'file') output.push(child);
       else if (entry.kind === 'directory') await visit(child);
       else throw new LegacyImportError('SOURCE_ARTIFACT_INVALID', 'Botmux archive source contains an unsupported file type', opaqueRef('artifact', key, child));
     }
@@ -403,30 +403,28 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     path: string,
     descriptor: Omit<InternalArtifact, 'artifact_ref' | 'absolute_path' | 'snapshot' | 'size_bytes' | 'source_mode'>,
     options: { secret?: boolean } = {}
-  ): Promise<InternalArtifact> => {
+  ): Promise<{ artifact_ref: string; bytes: Uint8Array }> => {
     const artifactRef = opaqueRef('artifact', key, path);
-    const snapshot = await stableReadFile(path, artifactRef, options);
-    const artifact: InternalArtifact = {
+    const { bytes, size, mode } = await stableReadFile(path, artifactRef, options);
+    artifacts.push({
       artifact_ref: artifactRef,
       absolute_path: path,
-      snapshot,
-      size_bytes: snapshot.size,
-      source_mode: snapshot.mode,
+      size_bytes: size,
+      source_mode: mode,
       ...descriptor
-    };
-    artifacts.push(artifact);
+    });
     if (descriptor.authority === 'authoritative') {
-      integrityParts.push({ artifact_ref: artifactRef, digest: hmacSha256(key, snapshot.bytes) });
+      integrityParts.push({ artifact_ref: artifactRef, digest: hmacSha256(key, bytes) });
     }
     if (descriptor.archive_eligible) {
-      if (archiveFiles.length >= LEGACY_MAX_ARCHIVE_FILES || archiveBytes + snapshot.bytes.byteLength > LEGACY_MAX_ARCHIVE_BYTES) {
+      if (archiveFiles.length >= LEGACY_MAX_ARCHIVE_FILES || archiveBytes + bytes.byteLength > LEGACY_MAX_ARCHIVE_BYTES) {
         throw new LegacyImportError('ARCHIVE_TOO_LARGE', 'Botmux private archive exceeds its size or file-count limit', artifactRef);
       }
-      archiveFiles.push({ artifact_ref: artifactRef, kind: descriptor.kind, bytes: snapshot.bytes });
-      archiveBytes += snapshot.bytes.byteLength;
-      archiveParts.push({ artifact_ref: artifactRef, digest: hmacSha256(key, snapshot.bytes) });
+      archiveFiles.push({ artifact_ref: artifactRef, kind: descriptor.kind, bytes });
+      archiveBytes += bytes.byteLength;
+      archiveParts.push({ artifact_ref: artifactRef, digest: hmacSha256(key, bytes) });
     }
-    return artifact;
+    return { artifact_ref: artifactRef, bytes };
   };
 
   const recordOpaqueArtifact = async (
@@ -453,7 +451,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     archive_eligible: false,
     excluded_secret: true
   }, { secret: true });
-  const registry = parseJson(registryArtifact.snapshot!.bytes, registryArtifact.artifact_ref);
+  const registry = parseJson(registryArtifact.bytes, registryArtifact.artifact_ref);
   if (!Array.isArray(registry)) throw new LegacyImportError('BOT_REGISTRY_INVALID', 'Botmux bot registry must be an array', registryArtifact.artifact_ref);
 
   let backupBots: JsonObject[] = [];
@@ -468,7 +466,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       archive_eligible: true,
       excluded_secret: false
     }, { secret: true });
-    const value = parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
+    const value = parseJson(artifact.bytes, artifact.artifact_ref);
     backupBots = Array.isArray(value) ? value.map(asObject).filter((item): item is JsonObject => Boolean(item)) : [];
   }
 
@@ -659,11 +657,10 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
 
   channelBots.sort((left, right) => left.app_ref.localeCompare(right.app_ref));
 
-  const currentRawAppIds = new Set(appRefByRaw.keys());
   const retiredBots: LegacyRetiredBotPlan[] = [];
   for (const raw of backupBots) {
     const rawAppId = typeof raw.larkAppId === 'string' ? raw.larkAppId.trim() : '';
-    if (!rawAppId || currentRawAppIds.has(rawAppId)) continue;
+    if (!rawAppId || appRefByRaw.has(rawAppId)) continue;
     retiredBots.push({
       app_ref: opaqueRef('app', key, rawAppId),
       source_state: 'retired_or_unknown',
@@ -683,7 +680,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       archive_eligible: false,
       excluded_secret: true
     }, { secret: true });
-    const keys = envKeys(artifact.snapshot!.bytes);
+    const keys = envKeys(artifact.bytes);
     if (keys.some(item => KNOWN_ENV_KEYS.has(item))) {
       addBlocker(blockers, 'legacy_gateway_requires_review', 'artifact', 'Locate and review the external gateway consumer; keep all target group tools disabled.', artifact.artifact_ref);
       for (const bot of channelBots) bot.blocker_codes = uniqueSorted([...bot.blocker_codes, 'legacy_gateway_requires_review']);
@@ -705,13 +702,13 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       archive_eligible: false,
       excluded_secret: true
     }, { secret: true });
-    parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
+    parseJson(artifact.bytes, artifact.artifact_ref);
     addBlocker(blockers, 'global_config_requires_review', 'artifact', 'Add explicit typed handling for every global Botmux setting before future staging.', artifact.artifact_ref);
   }
 
   const schedules: LegacySchedulePlan[] = [];
   const scheduleCanonical: unknown[] = [];
-  const scheduleAppIds = uniqueSorted([...currentRawAppIds, ...backupBots.map(raw => typeof raw.larkAppId === 'string' ? raw.larkAppId : '').filter(Boolean)]);
+  const scheduleAppIds = uniqueSorted([...appRefByRaw.keys(), ...backupBots.map(raw => typeof raw.larkAppId === 'string' ? raw.larkAppId : '').filter(Boolean)]);
   for (const rawAppId of scheduleAppIds) {
     if (!VALID_APP_ID.test(rawAppId)) continue;
     const schedulePath = join(botmuxHome, 'bots', rawAppId, 'schedules.json');
@@ -725,7 +722,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       archive_eligible: false,
       excluded_secret: false
     }, { secret: true });
-    const parsed = parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
+    const parsed = parseJson(artifact.bytes, artifact.artifact_ref);
     const values = Array.isArray(parsed) ? parsed : asObject(parsed) ? Object.values(parsed as JsonObject) : [];
     for (const [index, rawTask] of values.entries()) {
       const task = asObject(rawTask);
@@ -800,7 +797,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       archive_eligible: false,
       excluded_secret: false
     });
-    const value = parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
+    const value = parseJson(artifact.bytes, artifact.artifact_ref);
     const teamValues = Array.isArray(value) ? value : Array.isArray(asObject(value)?.teams) ? asObject(value)!.teams as unknown[] : [];
     teams = teamValues.length;
     teamMembers = teamValues.reduce((total, team) => total + (Array.isArray(asObject(team)?.members) ? (asObject(team)!.members as unknown[]).length : 0), 0);
@@ -823,7 +820,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     const path = join(dataPath, entry.name);
     if (entry.kind === 'file' && /^sessions-[A-Za-z0-9_-]+\.json$/.test(entry.name)) {
       const artifact = await readHistoricalArtifact(path, 'legacy_sessions');
-      const value = parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
+      const value = parseJson(artifact.bytes, artifact.artifact_ref);
       const records = Array.isArray(value) ? value : asObject(value) ? Object.values(value as JsonObject) : [];
       sessionRecords += records.length;
       for (const rawRecord of records) {
@@ -866,22 +863,22 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
       const statePath = join(runPath, 'grill.state.json');
       if (!await pathExists(statePath)) continue;
       const artifact = await readHistoricalArtifact(statePath, 'legacy_workflow_draft');
-      parseJson(artifact.snapshot!.bytes, artifact.artifact_ref);
+      parseJson(artifact.bytes, artifact.artifact_ref);
       workflowDrafts += 1;
     }
   }
 
   const usageRoot = env.BOTMUX_USAGE_DIR ? resolve(env.BOTMUX_USAGE_DIR) : join(sourceHome, 'usage');
   if (await pathExists(usageRoot)) {
-    for (const file of await recursiveFiles(usageRoot, key, 'usage')) {
-      await readHistoricalArtifact(file.path, 'usage_history');
+    for (const path of await recursiveFiles(usageRoot, key)) {
+      await readHistoricalArtifact(path, 'usage_history');
     }
   }
 
   const attachmentsRoot = join(dataPath, 'attachments');
   if (await pathExists(attachmentsRoot)) {
-    for (const file of await recursiveFiles(attachmentsRoot, key, 'attachment')) {
-      await readHistoricalArtifact(file.path, 'attachment_history');
+    for (const path of await recursiveFiles(attachmentsRoot, key)) {
+      await readHistoricalArtifact(path, 'attachment_history');
     }
   }
 

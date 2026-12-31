@@ -315,6 +315,7 @@ describe('Botmux read-only importer', () => {
 
   it('does not mutate the source and writes only encrypted private archive artifacts', async () => {
     const fixture = await createFixture();
+    await privateText(join(fixture.dataDir, 'attachments', 'nested', 'note.txt'), 'fixture attachment');
     const before = await treeDigest(fixture.sourceHome);
     const handle = await planLegacyImport({
       source_home: fixture.sourceHome,
@@ -327,7 +328,10 @@ describe('Botmux read-only importer', () => {
     const manifest = await handle.createPrivateArchive({ destination: archiveDir, encryption_key: archiveKey });
     expect(manifest.source_mutated).toBe(false);
     expect(manifest.live_config_written).toBe(false);
-    expect(manifest.files.length).toBeGreaterThan(0);
+    expect(manifest.excluded_secret_artifacts).toBe(2);
+    expect(manifest.files.map(file => file.kind).sort()).toEqual([
+      'attachment_history', 'bot_registry_backup', 'legacy_sessions', 'legacy_sessions', 'legacy_workflow_draft', 'usage_history'
+    ]);
     expect(await treeDigest(fixture.sourceHome)).toBe(before);
 
     if (process.platform !== 'win32') {

@@ -168,9 +168,10 @@ class FileAnalysis {
   private call(id: string, name: string, input: unknown, at = this.position.at, single = false): void {
     const actualId = id || `anon-${this.position.line}-${this.position.sub}`;
     const existing = this.tools.get(actualId);
-    const event = this.emit('tool_call', { callId: actualId, toolName: name, inputExcerpt: excerpt(input), resultStatus: 'unknown', durationMs: metric(null, 'UNPAIRED_TOOL_CALL') }, { ...this.position, at, sub: this.position.sub++ });
+    const inputExcerpt = excerpt(input);
+    const event = this.emit('tool_call', { callId: actualId, toolName: name, inputExcerpt, resultStatus: 'unknown', durationMs: metric(null, 'UNPAIRED_TOOL_CALL') }, { ...this.position, at, sub: this.position.sub++ });
     if (!existing) {
-      this.tools.set(actualId, { id: actualId, native: !!id, name, start: at, end: null, position: { ...this.position, at }, input: excerpt(input), output: null, status: 'unknown', callEvent: event.eventId, single });
+      this.tools.set(actualId, { id: actualId, native: !!id, name, start: at, end: null, position: { ...this.position, at }, input: inputExcerpt, output: null, status: 'unknown', callEvent: event.eventId, single });
       if (name.toLowerCase() === 'agent' || name.toLowerCase().includes('subagent')) { this.subagents++; this.result.coverage.subagentDiscovery = 'partial'; }
     } else { existing.name ||= name; existing.start ??= at; existing.callEvent ??= event.eventId; }
   }
@@ -180,9 +181,10 @@ class FileAnalysis {
     if (!tool) { tool = { id: actualId, native: !!id, name: '', start: null, end: at, position: { ...this.position }, input: null, output: null, status: 'unknown', single: false }; this.tools.set(actualId, tool); }
     const status = outcome(data, defaultSuccess);
     if (!tool.resultEvent) tool.status = status;
-    tool.end ??= at; tool.output ??= excerpt(content);
+    const outputExcerpt = excerpt(content);
+    tool.end ??= at; tool.output ??= outputExcerpt;
     const duration = tool.start && at && Date.parse(at) > Date.parse(tool.start) && !tool.single ? metric(Date.parse(at) - Date.parse(tool.start), undefined, 'available', 1, 0, 'observed') : metric(null, 'UNPAIRED_TOOL_CALL');
-    const event = this.emit('tool_result', { callId: actualId, toolName: tool.name || null, resultStatus: status, durationMs: duration, outputExcerpt: excerpt(content), errorExcerpt: status === 'failure' ? excerpt(content) : null, evidenceRefs: tool.callEvent ? [tool.callEvent] : [] }, { ...this.position, at, sub: this.position.sub++ });
+    const event = this.emit('tool_result', { callId: actualId, toolName: tool.name || null, resultStatus: status, durationMs: duration, outputExcerpt, errorExcerpt: status === 'failure' ? outputExcerpt : null, evidenceRefs: tool.callEvent ? [tool.callEvent] : [] }, { ...this.position, at, sub: this.position.sub++ });
     tool.resultEvent ??= event.eventId;
   }
   private completed(payload: JsonObject): void {

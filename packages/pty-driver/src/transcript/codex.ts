@@ -288,23 +288,14 @@ export function mapCodexEntry(entry: any): NormalizedDriverEvent[] | undefined {
       }];
     }
 
-    if (p.type === 'local_shell_call') {
+    if (p.type === 'local_shell_call' || p.type === 'web_search_call') {
       const id = typeof p.call_id === 'string' && p.call_id ? p.call_id
         : (typeof p.id === 'string' ? p.id : '');
       if (!id) return undefined;
+      const name = p.type === 'local_shell_call' ? 'shell' : 'web_search';
       return [{
         type: 'tool_call',
-        data: { id, name: 'shell', ...(p.action !== undefined ? { input: p.action } : {}), status: 'running' },
-      }];
-    }
-
-    if (p.type === 'web_search_call') {
-      const id = typeof p.call_id === 'string' && p.call_id ? p.call_id
-        : (typeof p.id === 'string' ? p.id : '');
-      if (!id) return undefined;
-      return [{
-        type: 'tool_call',
-        data: { id, name: 'web_search', ...(p.action !== undefined ? { input: p.action } : {}), status: 'running' },
+        data: { id, name, ...(p.action !== undefined ? { input: p.action } : {}), status: 'running' },
       }];
     }
 

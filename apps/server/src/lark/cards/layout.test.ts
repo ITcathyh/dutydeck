@@ -1733,6 +1733,24 @@ describe('过程卡回执：一句话说做了什么', () => {
     expect(receipt.elements[0].content).toBe("<font color='grey'>运行命令 23 次、搜索 1 次、改文件 1 个、未恢复的失败 2 次</font>");
   });
 
+  it('按阶段判断重试，回执和失败卡显示同一批未恢复步骤中的最后一步', () => {
+    const events = [
+      makeEvent(1, 'text', { text: '检查配置' }),
+      ...bash('a', 'check-config', 'failed', 2),
+      makeEvent(4, 'text', { text: '检查服务' }),
+      ...bash('b', 'check-config', 'completed', 5),
+      ...bash('c', 'check-service', 'failed', 7),
+      ...bash('d', 'check-port', 'failed', 9),
+      ...bash('e', 'check-port', 'completed', 11)
+    ];
+    const { receipt, elements } = receiptOf(events);
+    expect(receipt.header.title.content).toContain('检查配置 · 有 2 步没成功');
+    expect(byId(elements, 'trace_steps').content).toBe('运行命令 5 次、未恢复的失败 2 次');
+    const failure = byId(elements, 'failure_step');
+    expect(JSON.stringify(failure)).toContain('check-service');
+    expect(failure).toEqual(byId(renderLarkResultElements(events, { state: 'failed' }), 'failure_step'));
+  });
+
   it('旁白按约 40 个汉字宽裁剪；没有失败时不带尾巴；只取第一句', () => {
     const long = '先梳理仓库里所有和飞书卡片渲染相关的模块再逐个核对每一处调用方的参数是否一致然后统一修改完毕之后补测试。之后再说别的';
     const { receipt } = receiptOf([

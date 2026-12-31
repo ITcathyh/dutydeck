@@ -282,10 +282,15 @@ export function buildTimelineSections(timeline: TimelineEvent[], tasks: Task[] =
       }
       return sections;
     };
-    const lastActivityIndex = turn.reduce((latest, event, index) => isActivity(event) && !isChildDiagnostic(event.data) ? index : latest, -1);
-    // 后台任务结束后的回答按到达时间留在时间线上，不算这一轮的结论。
-    const lastAssistantTextIndex = turn.reduce((latest, event, index) => event.type === 'text' && event.data.role !== 'user' && !isBackgroundFollowup(event) ? index : latest, -1);
-    const finalIndex = terminal && lastAssistantTextIndex > lastActivityIndex ? lastAssistantTextIndex : -1;
+    // 结论必须在最后一次活动之后。后台回答和子任务诊断都不影响本轮结论。
+    let finalIndex = -1;
+    if (terminal) {
+      for (let index = turn.length - 1; index >= 0; index--) {
+        const event = turn[index]!;
+        if (isActivity(event) && !isChildDiagnostic(event.data)) break;
+        if (assistantDescription(event) && !isBackgroundFollowup(event)) { finalIndex = index; break; }
+      }
+    }
     const hasAnswer = finalIndex >= 0;
     type Piece = { kind: 'event'; event: TimelineEvent; final: boolean } | { kind: 'group'; group: TimelineActivityGroup };
     const pieces: Piece[] = [];

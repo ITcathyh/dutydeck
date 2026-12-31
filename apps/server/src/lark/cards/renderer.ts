@@ -10,8 +10,7 @@ import {
   larkGroupErrorReason,
   contextPressureElement,
   toolCountSummary,
-  receiptNarration,
-  unresolvedFailureCount
+  receiptNarration
 } from './alerts.js';
 import { escapeCardInline } from '../../bots/card/card-elements.js';
 import { redactTraceText } from '../../platform/secret-redaction.js';
@@ -62,29 +61,16 @@ export function renderLarkCardElements(
   const compact = config.compactTrace === true;
   const entries = compactTraceEntries(events);
   const finalMessage = completed ? lastAnswer(entries) : undefined;
-  const idleTimeout = view === 'result' ? larkIdleTimeout(events) : undefined;
-  const preservedMemoryText = completed ? memoryFinalText(events, entries) : undefined;
-  const finalRawText = view === 'result' ? redactTraceText(preservedMemoryText ?? String(finalMessage?.data.text ?? '')).trim() : truncateTrace(preservedMemoryText ?? finalMessage?.data.text, 6_000);
-  const finalParts = Array.isArray(finalMessage?.data.parts) ? finalMessage.data.parts : [];
-  const finalImageCount = imageParts(finalMessage).length;
-  const finalDroppedImageCount = finalParts.filter((part: any) => part?.type === 'unsupported' && part.originalType === 'image' && part.reason === 'content_budget').length;
-  const retainedFinalText = finalImageCount && resultOptions.agentImagesOnCard ? finalRawText || `Agent 返回了 ${finalImageCount} 张图片。`
-    : finalImageCount ? finalRawText ? `${finalRawText}\n\n另有 ${finalImageCount} 个图片结果未随卡投递，请在 Web 工作台查看图片详情或引用。`
-      : `Agent 返回了 ${finalImageCount} 个图片结果；飞书卡片不附带图片，请在 Web 工作台查看图片详情或引用。`
-    : finalRawText;
-  const droppedImageText = finalDroppedImageCount
-    ? retainedFinalText ? `另有 ${finalDroppedImageCount} 个图片结果超过保存上限，图片内容未保留。`
-      : `Agent 返回了 ${finalDroppedImageCount} 个图片结果，但图片超过保存上限，图片内容未保留。`
-    : '';
-  const finalText = [retainedFinalText, droppedImageText].filter(Boolean).join('\n\n');
   const activityEntries = entries.filter(entry => entry !== finalMessage);
   const permissionEntries = activityEntries.filter(entry => entry.type === 'permission_request');
   // 任务已经答完：中途报过、可重试且已恢复的错只留在过程里，不再压在结论上面。
   const recovered = view === 'result' && resultOptions.state === 'completed';
   const errorEntries = activityEntries.filter(entry => entry.type === 'error' && !(recovered && entry.data?.retryable === true));
   const elements: LarkCardElement[] = [];
-  const capacityRetry = [...events].reverse().find(event => event.type === 'status' && (event.data as any)?.state === 'capacity_retry')?.data as Record<string, any> | undefined;
-  if (!completed && capacityRetry) elements.push({ tag: 'markdown', element_id: 'capacity_retry', content: `Codex 当前模型容量已满，等待第 ${capacityRetry.ordinal} 次自动续跑（最多 2 次）。新的输入或停止会取消续跑。`, text_size: 'notation', margin: '4px 0px' });
+  if (!completed) {
+    const capacityRetry = [...events].reverse().find(event => event.type === 'status' && (event.data as any)?.state === 'capacity_retry')?.data as Record<string, any> | undefined;
+    if (capacityRetry) elements.push({ tag: 'markdown', element_id: 'capacity_retry', content: `Codex 当前模型容量已满，等待第 ${capacityRetry.ordinal} 次自动续跑（最多 2 次）。新的输入或停止会取消续跑。`, text_size: 'notation', margin: '4px 0px' });
+  }
   elements.push(...backgroundWorkElements(events, completed));
   if (view !== 'result') elements.push(...events.filter(event => event.type === 'status' && (event.data as any)?.state === 'notice' && (event.data as any).kind === 'steering_unused')
     .map((event, index): LarkCardElement => ({ tag: 'markdown', element_id: `steering_unused_${index}`, content: escapeCardInline(redactTraceText(String((event.data as any).message))), text_size: 'normal', margin: '4px 0px',
@@ -92,58 +78,73 @@ export function renderLarkCardElements(
 
   elements.push(...permissionEntries.map(permissionAlert));
   elements.push(...errorEntries.map((entry, index) => errorAlert(entry, index, resultOptions.chatType)));
-  if (finalText && view !== 'process') {
-    elements.push({ tag: 'markdown', element_id: 'final_output', content: completed ? agentMarkdownBody(finalText) : `**当前进展**\n\n${agentMarkdownBody(finalText)}`, text_align: 'left', text_size: 'normal_v2', margin: '0px' });
-  } else if (completed && view !== 'process' && idleTimeout) {
-    // 一轮因长时间没有输出被停掉：原因写清楚，而不是「结果不完整」。「继续」按钮由 buildLarkCard 按这个 id 补上。
-    const silence = idleTimeout.minutes ? `${idleTimeout.minutes} 分钟` : '很长时间';
-    elements.push({
-      tag: 'markdown', element_id: 'execution_alert_idle_timeout', content: `${resultOptions.agentName?.trim() || 'Agent'} ${silence}没有任何输出，已停止`,
-      text_size: 'normal', margin: '6px 0px 8px 0px', icon: { tag: 'standard_icon', token: 'warning_outlined', color: 'red' }
-    });
-  } else if (completed && view !== 'process' && errorEntries.length === 0) {
-    elements.push({ tag: 'markdown', element_id: 'result_missing', content: "<text_tag color='orange'>结果不完整</text_tag>　Agent 未返回最终输出，可直接要求 Agent 总结本轮结论。", text_size: 'normal', margin: '4px 0px' });
+  if (completed && view !== 'process') {
+    const idleTimeout = view === 'result' ? larkIdleTimeout(events) : undefined;
+    const preservedMemoryText = memoryFinalText(events, entries);
+    const finalRawText = view === 'result' ? redactTraceText(preservedMemoryText ?? String(finalMessage?.data.text ?? '')).trim() : truncateTrace(preservedMemoryText ?? finalMessage?.data.text, 6_000);
+    const finalParts = Array.isArray(finalMessage?.data.parts) ? finalMessage.data.parts : [];
+    const finalImageCount = imageParts(finalMessage).length;
+    const finalDroppedImageCount = finalParts.filter((part: any) => part?.type === 'unsupported' && part.originalType === 'image' && part.reason === 'content_budget').length;
+    const retainedFinalText = finalImageCount && resultOptions.agentImagesOnCard ? finalRawText || `Agent 返回了 ${finalImageCount} 张图片。`
+      : finalImageCount ? finalRawText ? `${finalRawText}\n\n另有 ${finalImageCount} 个图片结果未随卡投递，请在 Web 工作台查看图片详情或引用。`
+        : `Agent 返回了 ${finalImageCount} 个图片结果；飞书卡片不附带图片，请在 Web 工作台查看图片详情或引用。`
+      : finalRawText;
+    const droppedImageText = finalDroppedImageCount
+      ? retainedFinalText ? `另有 ${finalDroppedImageCount} 个图片结果超过保存上限，图片内容未保留。`
+        : `Agent 返回了 ${finalDroppedImageCount} 个图片结果，但图片超过保存上限，图片内容未保留。`
+      : '';
+    const finalText = [retainedFinalText, droppedImageText].filter(Boolean).join('\n\n');
+    if (finalText) {
+      elements.push({ tag: 'markdown', element_id: 'final_output', content: agentMarkdownBody(finalText), text_align: 'left', text_size: 'normal_v2', margin: '0px' });
+    } else if (idleTimeout) {
+      // 一轮因长时间没有输出被停掉：原因写清楚，而不是「结果不完整」。「继续」按钮由 buildLarkCard 按这个 id 补上。
+      const silence = idleTimeout.minutes ? `${idleTimeout.minutes} 分钟` : '很长时间';
+      elements.push({
+        tag: 'markdown', element_id: 'execution_alert_idle_timeout', content: `${resultOptions.agentName?.trim() || 'Agent'} ${silence}没有任何输出，已停止`,
+        text_size: 'normal', margin: '6px 0px 8px 0px', icon: { tag: 'standard_icon', token: 'warning_outlined', color: 'red' }
+      });
+    } else if (errorEntries.length === 0) {
+      elements.push({ tag: 'markdown', element_id: 'result_missing', content: "<text_tag color='orange'>结果不完整</text_tag>　Agent 未返回最终输出，可直接要求 Agent 总结本轮结论。", text_size: 'normal', margin: '4px 0px' });
+    }
+    const contextHint = contextPressureElement(events);
+    if (contextHint) elements.push(contextHint);
   }
-  const contextHint = completed && view !== 'process' ? contextPressureElement(events) : undefined;
-  if (contextHint) elements.push(contextHint);
 
-  // 最后一个没有恢复的失败步骤（同一阶段里之后有同类调用成功的，不算）。
-  const showUnresolvedFailure = view === 'result' ? resultOptions.state === 'failed' : completed;
-  if (view === 'result' && !showUnresolvedFailure) return elements;
+  if (view === 'result' && resultOptions.state !== 'failed') return elements;
   const traceEntries = activityEntries.filter(entry => entry.type !== 'permission_request' && entry.type !== 'error');
   // 先全量分组，再只展示最近五组有效活动。traceLimit 控制上游取样/对账规模，
   // 不控制卡片视觉密度；否则默认 50 会把运行态重新变成日志墙。
   // 若在 entry 级别切片，滑动窗口可能切断 group 边界，导致 group 数量随新事件到来而跳变。
   // 按 group 级别裁剪后，卡片始终保留最近且完整的阶段。
   const allGroups = completed ? traceGroups(traceEntries).flatMap(splitGroupByToolKind) : traceGroups(traceEntries);
-  const lastUnresolvedFailure = showUnresolvedFailure ? (() => {
-    for (let groupIndex = allGroups.length - 1; groupIndex >= 0; groupIndex--) {
-      const group = allGroups[groupIndex]!;
-      const tools = groupToolEntries(group);
-      const flags = unresolvedFailureFlags(tools.map(toolPresentation));
-      const index = flags.lastIndexOf(true);
-      if (index >= 0) return tools[index];
-    }
-    return undefined;
-  })() : undefined;
   if (view === 'result') {
-    if (lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
+    // 失败结果卡只展示最后一个没恢复的步骤，找到就停。
+    for (let groupIndex = allGroups.length - 1; groupIndex >= 0; groupIndex--) {
+      const tools = groupToolEntries(allGroups[groupIndex]!);
+      const index = unresolvedFailureFlags(tools.map(toolPresentation)).lastIndexOf(true);
+      if (index >= 0) {
+        elements.push(failureStepElement(tools[index]!));
+        break;
+      }
+    }
     return elements;
   }
 
-  // 全部阶段的步骤（含卡上省略掉的更早阶段），由 service 放进底部那一行：运行中写总步数，
-  // 结束后写按类别的计数（运行命令 31 次、读文件 12 个），再加上最终没有恢复的失败数。
-  const toolEntries = traceEntries.filter(entry => entry.type === 'tool_call' || entry.type === 'tool_result');
-  if (toolEntries.length) {
-    elements.push({ tag: 'markdown', element_id: 'trace_steps', content: completed ? toolCountSummary(allGroups) : `共 ${toolEntries.length} 步`, text_size: 'notation', margin: '0px' });
+  // 计数包含卡上省略掉的更早阶段；运行中只写总步数。
+  const summary = completed ? toolCountSummary(allGroups) : undefined;
+  const runningSteps = completed ? 0 : traceEntries.filter(entry => entry.type === 'tool_call' || entry.type === 'tool_result').length;
+  if (summary?.text || runningSteps) {
+    elements.push({ tag: 'markdown', element_id: 'trace_steps', content: summary?.text ?? `共 ${runningSteps} 步`, text_size: 'notation', margin: '0px' });
   }
   // 回执收起时的一句话；原来的完整计数 trace_steps 由 service 挪进展开区第一行。
-  const narration = completed && toolEntries.length ? receiptNarration(allGroups) : undefined;
-  if (narration) {
-    const unresolved = unresolvedFailureCount(allGroups);
-    elements.push({ tag: 'markdown', element_id: 'trace_summary', content: unresolved ? `${narration} · 有 ${unresolved} 步没成功` : narration, text_size: 'notation', margin: '0px' });
+  if (summary?.text) {
+    const narration = receiptNarration(allGroups);
+    if (narration) {
+      const content = summary.unresolved ? `${narration} · 有 ${summary.unresolved} 步没成功` : narration;
+      elements.push({ tag: 'markdown', element_id: 'trace_summary', content, text_size: 'notation', margin: '0px' });
+    }
+    if (summary.lastFailure) elements.push(failureStepElement(summary.lastFailure));
   }
-  if (lastUnresolvedFailure) elements.push(failureStepElement(lastUnresolvedFailure));
 
   const groups = allGroups.slice(-visibleTraceGroupLimit);
   const omittedGroupCount = allGroups.length - groups.length;

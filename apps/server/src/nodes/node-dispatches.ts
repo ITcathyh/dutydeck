@@ -1,4 +1,4 @@
-import { isTerminalTaskStatus, type ConfigRepository, type TaskStatus, type WorkspaceMode } from '@dutydeck/shared';
+import { isTerminalTaskStatus, serialByKey, type ConfigRepository, type TaskStatus, type WorkspaceMode } from '@dutydeck/shared';
 import type { z } from 'zod';
 import { dispatchFingerprint } from './dispatches.js';
 import { DISPATCH_RETENTION_MS, type DispatchOutcome, type dispatchRequestSchema } from './protocol.js';
@@ -25,7 +25,7 @@ export class DispatchRefused extends Error {}
  * 每项一条记录，不含任务内容，长期保留。按接入身份分开：改接另一个主服务后，同样的编号是另一项任务。
  */
 export class NodeDispatchLedger {
-  private readonly running = new Map<string, Promise<DispatchOutcome>>();
+  private readonly running = new Map<string, Promise<unknown>>();
   constructor(private readonly config: ConfigRepository, private readonly executor: NodeDispatchExecutor, private readonly link: () => string) {}
 
   private async read(key: string): Promise<LedgerEntry | undefined> {
@@ -53,12 +53,7 @@ export class NodeDispatchLedger {
   dispatch(request: DispatchRequest): Promise<DispatchOutcome> {
     const key = ledgerKey(this.link(), request.input.id);
     // 断线重连后，上一次请求可能还在启动 Agent：并到同一次执行上，再各自核对内容是否一致。
-    const previous = this.running.get(key) ?? Promise.resolve();
-    const run = previous.catch(() => {}).then(() => this.execute(key, request));
-    this.running.set(key, run);
-    const settle = () => { if (this.running.get(key) === run) this.running.delete(key); };
-    run.then(settle, settle);
-    return run;
+    return serialByKey(this.running, key, () => this.execute(key, request));
   }
 
   private async execute(key: string, { createdAt, input }: DispatchRequest): Promise<DispatchOutcome> {

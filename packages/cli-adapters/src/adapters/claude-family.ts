@@ -589,8 +589,7 @@ function trustPageRows(screen: string): string[] | undefined {
 }
 interface TrustPage { repository: boolean; directories: string[]; selection: 'No, exit' | 'Yes, I trust this folder' }
 /** 逐项核对整页。目录后面多一行提醒、换了选项或说明的都不认，留给人看。 */
-function trustPage(screen: string): TrustPage | undefined {
-  const lines = trustPageRows(screen);
+function trustPage(lines: string[] | undefined): TrustPage | undefined {
   const repository = lines?.[0] === 'Trust this repository?';
   if (!lines || !repository && lines[0] !== 'Trust this folder?') return undefined;
   const body = lines.slice(1, -3), [no, yes] = lines.slice(-3, -1);
@@ -665,9 +664,10 @@ export async function prepareClaudeFamilyInput(backend: PtyLike, ctx: AdapterSes
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
     let cursorRow: number | undefined;
     screen = await backend.readScreen(row => { cursorRow = row; });
-    const repositoryTitle = trustPageRows(screen)?.[0]?.match(/^Trust this repository\b.*/)?.[0];
+    const rows = trustPageRows(screen);
+    const repositoryTitle = rows?.[0]?.match(/^Trust this repository\b.*/)?.[0];
     if (repositoryTitle && (ctx.permissionMode !== 'full-trust' || repositoryTitle !== 'Trust this repository?')) throw repositoryTrustError(repositoryTitle, ctx.permissionMode);
-    const page = trustPage(screen);
+    const page = trustPage(rows);
     if (page?.repository) {
       const directories = JSON.stringify(page.directories);
       if (directories !== confirmedDirectories) {

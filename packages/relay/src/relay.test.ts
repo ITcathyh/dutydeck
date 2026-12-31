@@ -419,6 +419,7 @@ describe('relay ask', () => {
     ['label 超长', [{ label: 'x'.repeat(201) }]],
     ['value 超长', [{ label: 'x', value: 'y'.repeat(201) }]],
     ['label 重复', [{ label: 'x' }, { label: 'x' }]],
+    ['空白 value 回退到重复的 label', [{ label: 'x', value: '  ' }, { label: 'y', value: 'x' }]],
     ['value 与另一项 label 相同', [{ label: 'x' }, { label: 'y', value: 'x' }]]
   ])('rejects malformed choices: %s', async (_name, choices) => {
     const { published, publisher } = recordingPublisher();

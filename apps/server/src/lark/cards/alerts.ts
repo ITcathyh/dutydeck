@@ -199,19 +199,27 @@ export const contextPressureElement = (events: AgentEvent[]): LarkCardElement | 
   return { tag: 'markdown', element_id: 'context_hint', content: `${parts.join('，')}，可用 /new --handoff 带交接开新会话。`, text_size: 'notation', margin: '4px 0px 0px 0px' };
 };
 
-export const unresolvedFailureCount = (groups: TraceGroup[]) => groups.reduce(
-  (sum, group) => sum + unresolvedFailureFlags(groupToolEntries(group).map(toolPresentation)).filter(Boolean).length, 0);
-
-// 结束后的步骤计数：按类别从多到少，最多 4 类；最终没有恢复的失败另写一项。
+// 按阶段判断失败是否恢复，计数、回执和最后一步失败共用同一份结果。
 export const toolCountSummary = (groups: TraceGroup[]) => {
   const counts = new Map<TraceToolKind, number>();
-  const unresolved = unresolvedFailureCount(groups);
+  let unresolved = 0;
+  let lastFailure: TraceEntry | undefined;
   for (const group of groups) {
-    for (const tool of groupToolEntries(group).map(toolPresentation)) counts.set(tool.kind, (counts.get(tool.kind) ?? 0) + 1);
+    const entries = groupToolEntries(group);
+    const tools = entries.map(toolPresentation);
+    const failures = unresolvedFailureFlags(tools);
+    tools.forEach(({ kind }, index) => {
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+      if (failures[index]) {
+        unresolved++;
+        lastFailure = entries[index];
+      }
+    });
   }
   const kinds = [...counts].sort((left, right) => right[1] - left[1]).slice(0, 4)
     .map(([kind, count]) => `${toolKindCount[kind][0]} ${count} ${toolKindCount[kind][1]}`);
-  return [...kinds, ...(unresolved ? [`未恢复的失败 ${unresolved} 次`] : [])].join('、');
+  const text = [...kinds, ...(unresolved ? [`未恢复的失败 ${unresolved} 次`] : [])].join('、');
+  return { text, unresolved, lastFailure };
 };
 
 // 收起回执那一行的「做了什么」：Agent 本轮第一句中间旁白（开始动手时说的打算，执行中显示在过程卡上的那类文字；
@@ -251,6 +259,7 @@ export function memoryFinalText(events: AgentEvent[], entries: TraceEntry[]): st
     if (event.type === 'tool_call' && ['Write', 'Edit'].includes(data.name)) calls.set(data.id, data.nativeTurnId);
     if (event.type === 'tool_result' && data.status === 'completed' && calls.get(data.id) === data.nativeTurnId) paired.set(data.id, data.nativeTurnId);
   }
+  if (!paired.size) return undefined;
   const suffix: TraceEntry[] = [];
   let turn: string | undefined, hasMemory = false;
   for (const entry of [...entries].reverse()) {

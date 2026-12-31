@@ -27,10 +27,12 @@ export function AutomationRunDetail({ sessionId, scheduleId, occurrenceId }: { s
   const { schedule, occurrence, input, attempts, times } = detail.data;
   const timezone = schedule.timezone;
   const result = occurrence.result;
-  const latestAttempt = attempts.slice().sort((a, b) => b.number - a.number)[0];
-  const executionLabel = occurrence.runStatus === 'accepted'
-    ? latestAttempt ? latestAttempt.state === 'settled' ? '执行尝试已结束，等待计划结算' : attemptLabels[latestAttempt.state] ?? '执行状态待核实' : '已接收，尚无开始执行记录'
-    : occurrenceRunLabel(occurrence);
+  let executionLabel: string;
+  if (occurrence.runStatus === 'accepted') {
+    const latest = attempts.length ? attempts.reduce((best, attempt) => attempt.number > best.number ? attempt : best) : undefined;
+    executionLabel = !latest ? '已接收，尚无开始执行记录'
+      : latest.state === 'settled' ? '执行尝试已结束，等待计划结算' : attemptLabels[latest.state] ?? '执行状态待核实';
+  } else executionLabel = occurrenceRunLabel(occurrence);
   return <section className="min-w-0 space-y-4" aria-label="单次运行详情">
     <h2 className="text-title font-semibold">{schedule.name} · 单次运行</h2>
     <p className="break-all text-caption text-subtle">运行 {occurrence.id} · 配置版本 {occurrence.generation} · 当前计划版本 {schedule.generation}</p>

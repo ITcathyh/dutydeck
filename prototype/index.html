@@ -834,9 +834,6 @@ export interface HostGovernor {
 
 <script>
 // ==================== 全局状态与场景定义 ====================
-let currentScene = 1;
-let viewMode = 'split'; // 'split' | 'single-v1' | 'single-v2'
-let deviceMode = 'desktop'; // 'desktop' | 'mobile'
 let autoTourTimer = null;
 
 const scenes = {
@@ -1124,7 +1121,6 @@ const scenes = {
 
 // ==================== 交互控制函数 ====================
 function renderScene(sceneNum) {
-  currentScene = sceneNum;
   const s = scenes[sceneNum];
   document.getElementById('stream-v1').innerHTML = s.v1;
   document.getElementById('stream-v2').innerHTML = s.v2;
@@ -1145,23 +1141,14 @@ function switchScene(sceneNum) {
 }
 
 function setViewMode(mode) {
-  viewMode = mode;
   const container = document.getElementById('split-container');
   const podV1 = document.getElementById('pod-v1');
   const podV2 = document.getElementById('pod-v2');
 
   container.className = `split-container ${mode}`;
 
-  if (mode === 'single-v1') {
-    podV1.style.display = 'flex';
-    podV2.style.display = 'none';
-  } else if (mode === 'single-v2') {
-    podV1.style.display = 'none';
-    podV2.style.display = 'flex';
-  } else {
-    podV1.style.display = 'flex';
-    podV2.style.display = 'flex';
-  }
+  podV1.style.display = mode === 'single-v2' ? 'none' : 'flex';
+  podV2.style.display = mode === 'single-v1' ? 'none' : 'flex';
 
   document.getElementById('btn-view-split').classList.toggle('active', mode === 'split');
   document.getElementById('btn-view-v1').classList.toggle('active', mode === 'single-v1');
@@ -1172,18 +1159,9 @@ function toggleDevice() {
   const btn = document.getElementById('btn-device-toggle');
   const podV2 = document.getElementById('pod-v2');
 
-  if (deviceMode === 'desktop') {
-    deviceMode = 'mobile';
-    btn.innerText = '💻 切换设备: 移动端 (iPhone)';
-    btn.classList.add('active');
-    // 给右侧 pod 包装移动端外壳
-    podV2.classList.add('device-mobile-frame');
-  } else {
-    deviceMode = 'desktop';
-    btn.innerText = '📱 切换设备: 桌面端';
-    btn.classList.remove('active');
-    podV2.classList.remove('device-mobile-frame');
-  }
+  const mobile = podV2.classList.toggle('device-mobile-frame');
+  btn.innerText = mobile ? '💻 切换设备: 移动端 (iPhone)' : '📱 切换设备: 桌面端';
+  btn.classList.toggle('active', mobile);
 }
 
 function toggleTheme() {

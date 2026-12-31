@@ -112,6 +112,20 @@ it('keeps the last known state when the machine no longer has the session, inste
   await vi.waitFor(() => expect(main.queue.get('dispatch-1')).toMatchObject({ state: 'unknown', taskStatus: 'running' }));
 });
 
+it('queues concurrent retries under the original link and checks each request after a read failure', async () => {
+  const remote = machine();
+  vi.spyOn(remote.config, 'get').mockRejectedValueOnce(new Error('read failed'));
+  const dispatch = (prompt: string) => remote.ledger.dispatch({ createdAt: new Date().toISOString(), input: input('same', prompt) });
+  const failed = dispatch('first'), retry = dispatch('first'), duplicate = dispatch('first'), conflict = dispatch('different');
+  remote.state.link = 'node-00000002';
+  await expect(failed).rejects.toThrow('read failed');
+  await expect(retry).resolves.toMatchObject({ state: 'accepted', taskId: 't1' });
+  await expect(duplicate).resolves.toMatchObject({ state: 'accepted', taskId: 't1' });
+  await expect(conflict).resolves.toMatchObject({ state: 'failed' });
+  await expect(dispatch('first')).resolves.toMatchObject({ state: 'accepted', taskId: 't2' });
+  expect(remote.state.sessions).toBe(2);
+});
+
 it('does not mistake a task from another main service for one it already ran', async () => {
   const remote = machine(), first = await mainService(remote);
   await first.submit(input('nightly-run'));

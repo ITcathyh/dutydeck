@@ -628,13 +628,27 @@ it('reuses invisible append snapshots and keeps later visible appends equal to c
   }
 });
 
+const childDiagnostic = (state: string) => ({ id: `child_diagnostic_${'a'.repeat(64)}`, state, diagnostic: state, code: state === 'child_quota' ? 'usage_limit_exceeded' : 'rate_limit', activityId: 'activity', parentTurnId: 'parent-turn', childTurnId: 'child-turn', parentThreadId: 'parent-thread', childThreadId: 'child-thread', status: 'failed', output: 'child needs attention' });
+
+it('keeps the terminal answer when a child diagnostic and a background reply follow it', () => {
+  const timeline = buildTimeline([
+    event(1, 'text', { role: 'user', text: 'question' }),
+    event(2, 'text', { role: 'assistant', text: 'answer' }),
+    event(3, 'status', childDiagnostic('child_quota')),
+    event(4, 'text', { origin: BACKGROUND_FOLLOWUP, text: 'background' })
+  ]);
+  expect(timeline[2].type).toBe('tool_result');
+  expect(buildTimelineSections(timeline, [], false).filter(section => section.kind === 'event' && section.final))
+    .toMatchObject([{ event: { data: { text: 'answer' } } }]);
+});
+
 it.each(['child_quota', 'child_rate_limit'])('projects appended %s diagnostics immediately after invisible events', state => {
   const tasks: Task[] = [], project = createTimelineProjector();
   let window = createEventWindow([event(1, 'text', { role: 'user', text: 'question' }), event(2, 'tool_call', { id: 'tool', name: 'Read', status: 'running' })]);
   const initial = project(window.events, tasks, false, window);
   window = mergeReconciledEvents(window, [event(3, 'status', { state: 'running' })]);
   expect(project(window.events, tasks, false, window)).toBe(initial);
-  const diagnostic = { id: `child_diagnostic_${'a'.repeat(64)}`, state, diagnostic: state, code: state === 'child_quota' ? 'usage_limit_exceeded' : 'rate_limit', activityId: 'activity', parentTurnId: 'parent-turn', childTurnId: 'child-turn', parentThreadId: 'parent-thread', childThreadId: 'child-thread', status: 'failed', output: 'child needs attention' };
+  const diagnostic = childDiagnostic(state);
   window = mergeReconciledEvents(window, [event(4, 'status', diagnostic)]);
   const value = project(window.events, tasks, false, window);
   expect(value).not.toBe(initial);

@@ -489,6 +489,19 @@ describe('TypeScript session insight analyzer', () => {
     expect(new Set(result.trace.map(event => event.eventId)).size).toBe(result.trace.length);
   });
 
+  it('keeps the first input and first nonempty output in the summary even when events repeat', async () => {
+    const result = await analyze(await synthetic([
+      meta,
+      { timestamp: at(1), type: 'response_item', payload: { type: 'function_call', call_id: 'call', name: 'exec', arguments: '' } },
+      { timestamp: at(2), type: 'response_item', payload: { type: 'function_call', call_id: 'call', name: 'exec', arguments: 'later' } },
+      { timestamp: at(3), type: 'response_item', payload: { type: 'function_call_output', call_id: 'call', output: ' ' } },
+      { timestamp: at(4), type: 'response_item', payload: { type: 'function_call_output', call_id: 'call', output: 'result' } }
+    ]));
+    expect(result.trace.filter(event => event.kind === 'tool_call').map(event => event.inputExcerpt)).toEqual([null, 'later']);
+    expect(result.trace.filter(event => event.kind === 'tool_result').map(event => event.outputExcerpt)).toEqual([null, 'result']);
+    expect(result.trace.find(event => event.kind === 'tool_summary')).toMatchObject({ inputExcerpt: null, outputExcerpt: 'result' });
+  });
+
   it('keeps each repeated tool result raw evidence while aggregating the first endpoint', async () => {
     const result = await analyze(await synthetic([
       meta,
@@ -500,6 +513,8 @@ describe('TypeScript session insight analyzer', () => {
     expect(events).toHaveLength(2);
     expect(events[0]).toMatchObject({ timestamp: at(2), outputExcerpt: '{"exit_code":1,"text":"first"}', resultStatus: 'failure', durationMs: { value: 1000 } });
     expect(events[1]).toMatchObject({ timestamp: at(3), outputExcerpt: '{"exit_code":0,"text":"second"}', resultStatus: 'success', durationMs: { value: 2000 } });
+    expect(events.map(event => event.errorExcerpt)).toEqual(['{"exit_code":1,"text":"first"}', null]);
+    expect(result.trace.find(event => event.kind === 'tool_summary')).toMatchObject({ inputExcerpt: '{}', outputExcerpt: '{"exit_code":1,"text":"first"}' });
     expect(result.metrics.pairedToolDurationMs.value).toBe(1000);
     expect(result.metrics.toolCalls.value).toBe(1);
     expect(result.metrics.toolFailures.value).toBe(1);

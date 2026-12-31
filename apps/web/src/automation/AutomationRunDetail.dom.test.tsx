@@ -124,6 +124,23 @@ describe('one automation run', () => {
     expect(screen.queryByRole('button', { name: '重新执行' })).toBeNull();
   });
 
+  it('shows acceptance without an execution record', async () => {
+    mount({ ...detail, occurrence: { ...detail.occurrence, runStatus: 'accepted', result: undefined } });
+    await screen.findByText(/已接收，尚无开始执行记录 · 条件：已满足/);
+  });
+
+  it('uses the first highest-numbered attempt without rearranging the list', async () => {
+    const attempt = { taskId: 't', createdAt: time, updatedAt: time };
+    mount({ ...detail, occurrence: { ...detail.occurrence, runStatus: 'accepted', result: undefined }, attempts: [
+      { ...attempt, attemptId: 'original', number: 1, state: 'active' },
+      { ...attempt, attemptId: 'first', number: 3, state: 'settled' },
+      { ...attempt, attemptId: 'second', number: 2, state: 'preparing' },
+      { ...attempt, attemptId: 'other', number: 3, state: 'suspended' }
+    ] });
+    await screen.findByText(/执行尝试已结束，等待计划结算 · 条件：已满足/);
+    expect(screen.getAllByText(/^尝试 [123] · /).map(row => row.textContent?.split(' · ')[1])).toEqual(['original', 'first', 'second', 'other']);
+  });
+
   it('keeps the owning instance in links and cache identity', async () => {
     setInstance('bot');
     const { client } = mount();

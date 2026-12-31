@@ -17,6 +17,14 @@ export const WORKSPACE_ORGANIZATION_CONFIG_KEY = 'workspace_organization:v1';
 /** CAS 竞争时的有限重试次数；超出后明确 409，不覆盖他人写入。 */
 const MAX_CAS_ATTEMPTS = 50;
 
+function groupName(input: unknown): string {
+  try {
+    return normalizeWorkspaceGroupName(String(input ?? ''));
+  } catch (error) {
+    throw new RuntimeError('INVALID_WORKSPACE_GROUP_NAME', (error as Error).message, 400);
+  }
+}
+
 export interface WorkspaceOrganizationListedSession extends WorkspaceOrganizationSession {
   source?: string;
   archivedAt?: string;
@@ -79,7 +87,7 @@ export class WorkspaceOrganizationService {
     const sessions = await this.manageableSessions();
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
       const { raw, organization } = await this.readOrganization();
-      const next = mutate(structuredClone(organization), sessions);
+      const next = mutate(organization, sessions);
       const serialized = JSON.stringify(next);
       if (serialized === (raw ?? JSON.stringify(emptyWorkspaceOrganization()))) {
         return this.snapshot(next, createdGroupId);
@@ -91,12 +99,7 @@ export class WorkspaceOrganizationService {
   }
 
   async createGroup(nameInput: unknown): Promise<WorkspaceOrganizationSnapshot> {
-    let name: string;
-    try {
-      name = normalizeWorkspaceGroupName(String(nameInput ?? ''));
-    } catch (error) {
-      throw new RuntimeError('INVALID_WORKSPACE_GROUP_NAME', (error as Error).message, 400);
-    }
+    const name = groupName(nameInput);
     const groupId = createWorkspaceGroupId();
     return this.mutate(organization => {
       if (organization.groups.some(group => group.name === name)) {
@@ -108,12 +111,7 @@ export class WorkspaceOrganizationService {
   }
 
   async renameGroup(groupId: string, nameInput: unknown): Promise<WorkspaceOrganizationSnapshot> {
-    let name: string;
-    try {
-      name = normalizeWorkspaceGroupName(String(nameInput ?? ''));
-    } catch (error) {
-      throw new RuntimeError('INVALID_WORKSPACE_GROUP_NAME', (error as Error).message, 400);
-    }
+    const name = groupName(nameInput);
     return this.mutate(organization => {
       const group = organization.groups.find(item => item.id === groupId);
       if (!group) throw new RuntimeError('WORKSPACE_GROUP_NOT_FOUND', '分组不存在', 404);

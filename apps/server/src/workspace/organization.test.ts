@@ -91,6 +91,7 @@ describe('WorkspaceOrganizationService', () => {
     await expect(service.createGroup('同名')).rejects.toMatchObject({ statusCode: 409 });
     await expect(service.createGroup('   ')).rejects.toMatchObject({ statusCode: 400 });
     await expect(service.createGroup('x'.repeat(81))).rejects.toMatchObject({ statusCode: 400 });
+    await expect(service.renameGroup('wg_missing', '   ')).rejects.toMatchObject({ code: 'INVALID_WORKSPACE_GROUP_NAME', statusCode: 400 });
     await expect(service.renameGroup('wg_missing', '新名')).rejects.toMatchObject({ statusCode: 404 });
     const groupId = (await service.createGroup('原')).createdGroupId!;
     await expect(service.renameGroup(groupId, '同名')).rejects.toMatchObject({ statusCode: 409 });

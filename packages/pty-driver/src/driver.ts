@@ -1224,7 +1224,7 @@ export class PtyCliDriver implements AgentDriver {
       return new PromptNotWrittenError(maintenancePromptNotWritten);
     };
     const failBeforeWrite = async () => {
-      const recovered = await race(this.waitForMaintenanceRecovery(maintenance, this.timings.maintenanceIdleGraceMs ?? PtyCliDriver.MAINTENANCE_IDLE_GRACE_MS));
+      const recovered = await race(this.waitForMaintenanceRecovery(maintenance));
       if (!recovered) throw unknown();
       return finish('failed');
     };
@@ -1421,14 +1421,14 @@ export class PtyCliDriver implements AgentDriver {
 
   private async recoverCompletedMaintenance(maintenance: NonNullable<PtyCliDriver['maintenanceActive']>): Promise<boolean> {
     if (!await this.settleMaintenanceWrites(maintenance)) return false;
-    return this.waitForMaintenanceRecovery(maintenance, this.timings.maintenanceIdleGraceMs ?? PtyCliDriver.MAINTENANCE_IDLE_GRACE_MS);
+    return this.waitForMaintenanceRecovery(maintenance);
   }
 
-  private async waitForMaintenanceRecovery(maintenance: NonNullable<PtyCliDriver['maintenanceActive']>, graceMs: number, interrupted = false): Promise<boolean> {
+  private async waitForMaintenanceRecovery(maintenance: NonNullable<PtyCliDriver['maintenanceActive']>): Promise<boolean> {
+    const graceMs = this.timings.maintenanceIdleGraceMs ?? PtyCliDriver.MAINTENANCE_IDLE_GRACE_MS;
     const deadline = Date.now() + graceMs;
     for (;;) {
-      const recovered = interrupted ? this.maintenanceInterruptedTerminalRecovered(maintenance) : this.maintenanceTerminalRecovered(maintenance);
-      if (recovered) return true;
+      if (this.maintenanceTerminalRecovered(maintenance)) return true;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
       await Promise.race([new Promise<void>(resolve => { const timer = setTimeout(resolve, Math.min(50, remaining)); timer.unref(); }), this.maintenanceExit]);

@@ -142,6 +142,12 @@ describe('truncateUtf8Bytes 多字节安全边界', () => {
     expect(out3.endsWith(char)).toBe(true);
   });
 
+  it('四字节字符只有完整放得下时才保留', () => {
+    const text = 'a😀b';
+    for (const limit of [1, 2, 3, 4]) expect(truncateUtf8Bytes(text, limit)).toBe('a');
+    expect(truncateUtf8Bytes(text, 5)).toBe('a😀');
+  });
+
   it('对纯多字节长串截断后仍是合法 UTF-8 前缀', () => {
     const text = '中'.repeat(5000);
     const out = truncateUtf8Bytes(text);

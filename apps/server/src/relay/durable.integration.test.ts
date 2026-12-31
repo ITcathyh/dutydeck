@@ -63,9 +63,19 @@ async function fixture(recoverable?: boolean) {
     app = await buildApp(runtime, { relay: { runtime, broker, capabilities, continuation: createRelayContinuationChecker(runtime, async () => allowed) } });
   };
   cleanup.push(async () => { broker.close(); await broker.flush(); await app.close(); await runtime.shutdown(); repos.close(); await rm(directory, { recursive: true, force: true }); });
+  const startTurn = async (prompt: string) => {
+    const expectedSends = [...sends, prompt];
+    await runtime.dispatch(session.id, prompt);
+    return vi.waitFor(() => {
+      const owner = runtime.getActiveTaskContext(session.id);
+      expect(owner?.attemptId).toBeDefined();
+      expect(sends).toEqual(expectedSends);
+      return owner!;
+    });
+  };
   const register = (requestId = 'question', extra: Partial<RelayAskRecord> = {}, context = runtime.getActiveTaskContext(session.id) ?? {}) => broker.register({ sessionId: session.id, requestId, question: 'Proceed?', timeoutMs: 60_000, ...extra }, context);
   const pending = async () => { await vi.waitFor(() => expect(broker.listPending()).toHaveLength(1)); return broker.listPending()[0]!; };
-  return { database, get repos() { return repos; }, get store() { return store; }, get broker() { return broker; }, get runtime() { return runtime; }, get app() { return app; }, session, headers, post, register, pending, reopen, publish, sends, deny: () => { allowed = false; } };
+  return { database, get repos() { return repos; }, get store() { return store; }, get broker() { return broker; }, get runtime() { return runtime; }, get app() { return app; }, session, headers, post, startTurn, register, pending, reopen, publish, sends, deny: () => { allowed = false; } };
 }
 
 it('reopens SQLite with a new Runtime and broker, resumes multiple waiters without republishing or dispatching', async () => {
@@ -157,8 +167,7 @@ it('never extends the original deadline, accepts 24 hours only for persistent re
 
 it.each(['reconcile_required', 'completed', 'replaced', 'revoked'] as const)('preserves history but blocks continuation after owner becomes %s', async state => {
   const f = await fixture();
-  await f.runtime.dispatch(f.session.id, 'original');
-  await vi.waitFor(() => expect(f.runtime.getActiveTaskContext(f.session.id)?.attemptId).toBeDefined());
+  await f.startTurn('original');
   const waiting = f.register(); const record = await f.pending();
   await f.broker.answer(record.id, 'yes'); expect(await waiting).toMatchObject({ status: 'answered' });
   if (state === 'revoked') f.deny();
@@ -208,9 +217,7 @@ it('keeps HMAC exemptions exact and rejects cross-session or access-token querie
 
 it.each([true, false])('reopens the real execution ledger and never resends the original prompt (verified recovery: %s)', async recoverable => {
   const f = await fixture(recoverable);
-  await f.runtime.dispatch(f.session.id, 'original prompt');
-  await vi.waitFor(() => expect(f.sends).toEqual(['original prompt']));
-  const owner = f.runtime.getActiveTaskContext(f.session.id)!;
+  const owner = await f.startTurn('original prompt');
   const waiting = f.register(); const record = await f.pending();
   await f.reopen(); await waiting;
   const result = await f.broker.result(f.session.id, 'question');
@@ -270,13 +277,10 @@ it('does not publish an answer when saving it fails, and retains the original qu
 
 it('keeps a new owner question when an old attempt completion arrives late', async () => {
   const f = await fixture();
-  await f.runtime.dispatch(f.session.id, 'old');
-  await vi.waitFor(() => expect(f.runtime.getActiveTaskContext(f.session.id)?.attemptId).toBeDefined());
-  const old = f.runtime.getActiveTaskContext(f.session.id)!;
+  const old = await f.startTurn('old');
   await f.runtime.interrupt(f.session.id);
   await vi.waitFor(() => expect(f.runtime.getActiveTaskContext(f.session.id)).toBeUndefined());
-  await f.runtime.dispatch(f.session.id, 'new');
-  await vi.waitFor(() => expect(f.runtime.getActiveTaskContext(f.session.id)?.attemptId).toBeDefined());
+  await f.startTurn('new');
   const listeners: Array<Parameters<typeof f.runtime.subscribe>[1]> = [];
   const subscribe = f.runtime.subscribe.bind(f.runtime);
   vi.spyOn(f.runtime, 'subscribe').mockImplementation((id, listener, options) => { listeners.push(listener); return subscribe(id, listener, options); });

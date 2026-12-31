@@ -460,11 +460,6 @@ describe('SessionInsightService cancel', () => {
       sources: [h._matchedSource('k1', p, 'primary')],
       primarySourceKey: 'k1'
     }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
-    }));
     await h.refreshAndWait('loop');
     expect(h.repos.insight.getState('loop').state).toBe('succeeded');
   });
@@ -497,11 +492,6 @@ describe('SessionInsightService cache and binding', () => {
     h.setResolverResult(() => ({
       sources: [h._matchedSource('k1', logPath, 'primary')],
       primarySourceKey: 'k1'
-    }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
     }));
 
     const first = await h.refreshAndWait('s1');
@@ -544,11 +534,6 @@ describe('SessionInsightService cache and binding', () => {
     h.setResolverResult(() => ({
       sources: [h._matchedSource('k1', logPath, 'primary')],
       primarySourceKey: 'k1'
-    }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
     }));
     await h.refreshAndWait('s1');
     const firstSnap = h.repos.insight.getState('s1').currentSnapshotId;
@@ -716,11 +701,6 @@ describe('SessionInsightService cache and binding', () => {
       sources: [h._matchedSource('k1', p, 'primary')],
       primarySourceKey: 'k1'
     }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
-    }));
     await h.refreshAndWait('s1');
     const goodSnap = h.repos.insight.getState('s1').currentSnapshotId;
 
@@ -794,11 +774,6 @@ describe('SessionInsightService read ownership', () => {
     h.setResolverResult(() => ({
       sources: [h._matchedSource('k1', p, 'primary')],
       primarySourceKey: 'k1'
-    }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
     }));
     await h.refreshAndWait('s1');
     const snapshotId = h.repos.insight.getState('s1').currentSnapshotId!;
@@ -929,11 +904,6 @@ describe('SessionInsightService summary catalog', () => {
       sources: [h._matchedSource('k1', p, 'primary')],
       primarySourceKey: 'k1'
     }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
-    }));
     await h.refreshAndWait('s0');
     const after = await h.service.summary({ groupBy: 'workspace', limit: 50 });
     expect(after.candidateSessions).toBe(total);
@@ -966,12 +936,6 @@ describe('SessionInsightService compare and export', () => {
     h.createSession('s3');
     const p1 = h.writeLog('c1.jsonl', '{"line":1}');
     const p2 = h.writeLog('c2.jsonl', '{"line":2}');
-    h.setResolverResult(() => ({ sources: [], primarySourceKey: null }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
-    }));
     h.setResolverResult(() => ({
       sources: [h._matchedSource('k1', p1, 'primary')],
       primarySourceKey: 'k1'
@@ -1268,11 +1232,6 @@ describe('Astra A2 half-line snapshot coverage', () => {
       primarySourceKey: 'k1'
     }));
     // 分析器只收完整 prefix，因此按 ok 返回；宿主必须降级为 partial。
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
-    }));
     await h.refreshAndWait('s1');
 
     const state = h.repos.insight.getState('s1');
@@ -1317,11 +1276,6 @@ describe('Astra A3 discovery-limited cache identity', () => {
       sources: [h._matchedSource('k1', logPath, 'primary')],
       primarySourceKey: 'k1',
       discoveryLimited: limited
-    }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
     }));
 
     // 第一次：未截断 → complete。
@@ -1380,11 +1334,6 @@ describe('Astra A7 republish after tombstone', () => {
     h.setResolverResult(() => ({
       sources: [h._matchedSource('k1', logPath, 'primary')],
       primarySourceKey: 'k1'
-    }));
-    h.setRunner(async ({ request }) => ({
-      schemaVersion: 1, requestId: request.requestId,
-      engineVersion: VERSIONS.engineVersion, parserVersion: VERSIONS.parserVersion, metricVersion: VERSIONS.metricVersion,
-      files: makeFileResult({ request, status: 'ok' }), warnings: []
     }));
 
     await h.refreshAndWait('s1');

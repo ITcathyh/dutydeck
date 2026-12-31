@@ -22,6 +22,17 @@ const wrapperEnd = (id: string) => ({ type: 'response_item', payload: { type: 'c
 const final = (text: string) => ({ type: 'response_item', payload: { type: 'message', role: 'assistant', phase: 'final', content: [{ type: 'output_text', text }] } });
 const complete = (text: string) => ({ type: 'event_msg', payload: { type: 'task_complete', last_agent_message: text } });
 
+it.each([['local_shell_call', 'shell'], ['web_search_call', 'web_search']])('preserves IDs and optional actions for %s', (type, name) => {
+  const call = (fields: object) => mapCodexEntry({ type: 'response_item', payload: { type, ...fields } });
+  expect(call({ call_id: 'call', id: 'item', action: null })).toStrictEqual([
+    { type: 'tool_call', data: { id: 'call', name, input: null, status: 'running' } },
+  ]);
+  expect(call({ call_id: '', id: 'item' })).toStrictEqual([
+    { type: 'tool_call', data: { id: 'item', name, status: 'running' } },
+  ]);
+  expect(call({})).toBeUndefined();
+});
+
 it.each([mapCodexEntry, mapTraexEntry])('projects native commands, changes, MCP and collaboration without completing a turn', mapper => {
   const events = records.flatMap((entry: unknown) => mapper(entry) ?? []);
   expect(events.map((event: NormalizedDriverEvent) => event.type)).toEqual(['tool_call', 'tool_result', 'tool_call', 'tool_result', 'tool_call', 'tool_result', 'tool_call', 'tool_result']);

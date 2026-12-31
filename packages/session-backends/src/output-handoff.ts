@@ -10,10 +10,8 @@ export class OutputHandoff {
     if (!data) return;
     if (this.callbacks.length) { this.deliver(data); return; }
     const bytes = Buffer.byteLength(data);
-    if (this.dropped || this.bytes + bytes > 256 * 1024) {
-      this.dropped = Math.min(Number.MAX_SAFE_INTEGER, this.dropped + this.bytes + bytes);
-      this.pending = ''; this.bytes = 0;
-    } else { this.pending += data; this.bytes += bytes; }
+    if (this.dropped || this.bytes + bytes > 256 * 1024) this.gap(bytes);
+    else { this.pending += data; this.bytes += bytes; }
   }
   gap(bytes: number): void {
     if (this.callbacks.length) {
@@ -27,7 +25,7 @@ export class OutputHandoff {
   onData(callback: (data: string) => void): void {
     this.callbacks.push(callback);
     const pending = this.pending, dropped = this.dropped;
-    this.pending = ''; this.bytes = 0; this.dropped = 0;
+    this.reset(false);
     if (dropped) {
       // Do not replay increments from the obsolete snapshot boundary after gap.
       if (this.gaps.length) for (const gap of this.gaps) gap(dropped);
