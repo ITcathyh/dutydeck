@@ -1237,6 +1237,7 @@ describe('/btw 在原话题只查询已授权事实', () => {
     await h.coordinator.handle(query, h.config);
     await h.coordinator.handle(event('om_queue', '/btw 还有多少'), h.config);
     await h.coordinator.handle(event('om_agree', '/btw 确认执行'), h.config);
+    expect(h.sent.map(input => input.text)).toEqual([expect.stringContaining('[已回答]'), expect.stringContaining('[已回答]'), expect.stringContaining('[已回答]')]);
     expect(h.sent.map(input => input.text)).toEqual([expect.stringContaining('审批'), expect.stringContaining('1 项排队'), expect.stringContaining('这里只能查询')]);
     expect(h.sent[0]).toMatchObject({ messageId: 'om_query', replyInThread: true, retry: false });
     expect(await h.inboxRecord('om_query')).toMatchObject({ event: { content: '' }, sideQuestion: { questionId: 'om_query', replyId: 'om_reply_om_query' } });
@@ -1264,7 +1265,7 @@ describe('/btw 在原话题只查询已授权事实', () => {
     h.reportProgress(phase);
     await vi.waitFor(() => expect(task.events.some(item => item.type === 'text' && (item.data as any).text === phase)).toBe(true));
     await h.coordinator.handle(event('om_unpublished', '/btw 为什么先测登录'), h.config);
-    expect(h.sent.at(-1)?.text).toContain('当前进度没有说明原因');
+    expect(h.sent.at(-1)?.text).toContain('[无可核对事实] 当前进度没有说明原因');
     publish();
     await task.requestUpdate!('running');
     await vi.waitFor(() => expect(task.publishedProgress?.phase).toEqual(phase));

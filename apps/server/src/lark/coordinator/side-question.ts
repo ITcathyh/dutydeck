@@ -2,7 +2,7 @@ import { jsonSha256 } from '../../platform/hash.js';
 import { readLarkConfig, type StoredLarkConfig } from '../../bots/config.js';
 import { clock } from '../context/group-task-context.js';
 import { legacyBtwCommands } from '../commands/plugin-commands.js';
-import { sideReplyPrefix, sideUsage } from '../inbox/side-question.js';
+import { sideQuestionReply, sideQuestionReplyStatus, sideReplyPrefix, sideUsage, type SideQuestionStatus } from '../inbox/side-question.js';
 import { matchesLarkForkTopic, verifiedLarkForkRoot } from '../inbox/task-inbox.js';
 import { findLarkThreadContinuation, larkGroupKey, resolveLarkScopeId } from '../session/resolver.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -126,8 +126,8 @@ export async function answerSideQuestion(state: CoordinatorState, parts: IntakeD
   };
   const reference = { ...record, scopeId, ...(identity && { sessionId: identity.sessionId, taskId: identity.taskId, attemptId: identity.attemptId, turn: identity.turn }) };
   await parts.core.inbox.markSideQuestion(inbox, reference);
-  const reply = (text: string, kind: 'receipt' | 'answer') => state.service.replyText({
-    messageId, replyInThread: Boolean(event.threadId), text: sideReplyPrefix + text,
+  const reply = (status: SideQuestionStatus, text: string, kind: 'receipt' | 'answer' | 'failure') => state.service.replyText({
+    messageId, replyInThread: Boolean(event.threadId), text: sideQuestionReply(status, text),
     idempotencyKey: jsonSha256([appId, chatId, scopeId, identity, messageId, kind]), retry: false, beforeSend
   });
   const getAnswer = async () => {
@@ -156,10 +156,17 @@ export async function answerSideQuestion(state: CoordinatorState, parts: IntakeD
     if (identity && await Promise.race([pending.then(() => false), new Promise<boolean>(done => {
       timer = setTimeout(() => done(true), Math.max(0, 2000 - (Date.now() - started)));
     })])) {
-      receiptId = (await reply('正在核对本轮进度。', 'receipt')).messageId;
+      receiptId = (await reply('querying', '正在核对本轮进度。', 'receipt')).messageId;
       await parts.core.inbox.markSideQuestion(inbox, { ...reference, receiptId });
     }
   } finally { clearTimeout(timer); }
-  const result = await reply(await pending, 'answer');
+  let answer: string;
+  try { answer = await pending; }
+  catch (error) {
+    await reply('failed', '查询失败，未能核对这条旁问。', 'failure').catch(() => undefined);
+    throw error;
+  }
+  const status = sideQuestionReplyStatus(answer) === 'no_facts' ? 'no_facts' : 'answered';
+  const result = await reply(status, answer, 'answer');
   await parts.core.inbox.markSideQuestion(inbox, { ...reference, receiptId, replyId: result.messageId });
 }
