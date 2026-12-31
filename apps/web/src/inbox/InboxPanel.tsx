@@ -8,6 +8,7 @@ import { hasRisk, riskSegments } from '../timeline/permission-risk';
 import { Badge, Banner, Button, Card, Skeleton } from '../ui/primitives';
 import { RiskText } from '../timeline/RiskText';
 import { resolveStatusText } from '../sessions/status';
+import { reportAttentionShown } from '../sessions/unread-results';
 
 type InboxPanelProps = {
   items: InboxItem[];
@@ -151,7 +152,7 @@ export function InboxPanel({ items, loading, failed = false, onRetry, call, onOp
               {actions.map(action => action.type === 'lark_card'
                 ? <span key={action.id} className="text-caption text-subtle">{action.label}</span>
                 : action.type === 'open'
-                  ? <Button key={action.id} size="sm" variant={risky ? 'primary' : 'ghost'} onClick={() => onOpen(item.sessionId)}>{risky ? '核对并决定' : action.label}</Button>
+                  ? <Button key={action.id} size="sm" variant={risky ? 'primary' : 'ghost'} onClick={() => { reportAttentionShown(item.sessionId); onOpen(item.sessionId); }}>{risky ? '核对并决定' : action.label}</Button>
                   : <Fragment key={action.id}>
                     <Button size="sm" variant={toneOf(action)} disabled={busy} onClick={() => void runOne(item, action)}>{action.label}</Button>
                     {action === reasonAction && <Button size="sm" variant="secondary" disabled={busy} aria-expanded={Boolean(reasonOpen)} aria-controls={reasonOpen ? reasonId : undefined} onClick={() => setExplaining(reasonOpen ? undefined : { itemId: item.id, reason: '' })}>{action.label}并说明</Button>}

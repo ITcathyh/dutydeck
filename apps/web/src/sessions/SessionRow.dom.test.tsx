@@ -1,7 +1,8 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, beforeEach } from 'vitest';
 import type { RunSummary, Session } from '../api';
 import { SessionRow, contextBadgePercent } from './SessionRow';
+import { isAttentionUnread, observeAttention, observeResults, resetUnreadResults } from './unread-results';
 
 const makeSession = (state: string, archivedAt?: string): Session => ({
   id: 'session-1',
@@ -171,5 +172,24 @@ describe('SessionRow 未读标记', () => {
     expect(screen.getByRole('button', { name: /有未看的结果/ })).toBeTruthy();
     rerender(<SessionRow session={makeSession('completed')} active={false} onSelect={() => {}}/>);
     expect(screen.queryByText('有未看的结果')).toBeNull();
+  });
+});
+
+
+describe('SessionRow 需要处理标记', () => {
+  beforeEach(() => { localStorage.clear(); resetUnreadResults(); });
+
+  it('显示需要处理点，点击后清除当前状态指纹', async () => {
+    const initial = makeSession('waiting_for_answer');
+    observeResults([]);
+    observeAttention([initial]);
+    const changed = { ...initial, updatedAt: '2026-08-28T00:00:00.000Z' };
+    observeAttention([changed]);
+    const { rerender } = render(<SessionRow session={changed} active={false} needsHandlingUnread={isAttentionUnread(changed.id, changed)} onSelect={() => {}}/>);
+    expect(screen.getByTestId('needs-handling-dot')).toBeTruthy();
+    await screen.getByRole('button').click();
+    expect(isAttentionUnread(changed.id, changed)).toBe(false);
+    rerender(<SessionRow session={changed} active={false} needsHandlingUnread={isAttentionUnread(changed.id, changed)} onSelect={() => {}}/>);
+    expect(screen.queryByTestId('needs-handling-dot')).toBeNull();
   });
 });

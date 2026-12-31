@@ -11,7 +11,7 @@ import { DutydeckIcon } from '../ui/DutydeckIcon';
 import { IconButton, Skeleton } from '../ui/primitives';
 import { RemoteAccessLogout } from '../app/AuthGate';
 import { SessionRow } from './SessionRow';
-import { useUnreadResults } from './unread-results';
+import { observeAttention, useUnreadAttention, useUnreadResults } from './unread-results';
 import { SidebarNav, type SidebarNavGroup } from '../app/SidebarNav';
 import { useExperimental } from '../settings/experimental';
 import { useViewPreference } from '../lib/view-preferences';
@@ -99,7 +99,9 @@ const SessionProjects = memo(function SessionProjects({ sessions, summaries, ses
   const isExpanded = (workspace: WorkspaceGroup) => overrides[workspace.id] ?? autoExpanded(workspace);
   const selectRow = useCallback((id: string) => { onSelect(id); onClose(); }, [onSelect, onClose]);
   const isUnread = useUnreadResults();
-  const sessionRow = (session: Session, key: string) => <SessionRow key={key} session={session} unread={isUnread(session.id, summaries[session.id]?.result)} summary={summaries[session.id]} agent={agents.find(item => item.id === session.agentId)}
+  const isAttentionUnread = useUnreadAttention();
+  useEffect(() => { observeAttention(sessions, summaries); }, [sessions, summaries]);
+  const sessionRow = (session: Session, key: string) => <SessionRow key={key} session={session} unread={isUnread(session.id, summaries[session.id]?.result)} needsHandlingUnread={isAttentionUnread(session.id, session, summaries[session.id])} summary={summaries[session.id]} agent={agents.find(item => item.id === session.agentId)}
     botName={larkBots.find(bot => session.sourceId?.startsWith(`${bot.appId}:`))?.name} active={activeSessionId === session.id} onSelect={selectRow}
     pinned={pinRank(session) === 0} onTogglePin={session.archivedAt || session.source === 'work_item' ? undefined : togglePin}/>;
 

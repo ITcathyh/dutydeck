@@ -308,6 +308,19 @@ describe('CommandPalette 任务行信息与全量性', () => {
     expect(option.textContent).not.toContain('思考中');
   });
 
+  it('关键词检索包含归档状态与最终执行摘要', async () => {
+    const user = userEvent.setup();
+    const archived = session('archived', { state: 'completed', archivedAt: '2026-08-29T00:00:00Z' });
+    const archivedSummary = { ...summary('archived', '旧目标'), answerExcerpt: '迁移已完成并通过验证' };
+    const { rerender } = render(<CommandPalette {...baseProps} sessions={[archived]} summaries={{ archived: archivedSummary }}/>);
+    await user.type(input(), '已归档');
+    expect(screen.getByRole('option', { name: /旧目标/ })).toBeTruthy();
+    await user.clear(input());
+    await user.type(input(), '通过验证');
+    expect(screen.getByRole('option', { name: /旧目标/ }).textContent).toContain('命中 执行摘要');
+    rerender(<CommandPalette {...baseProps} open={false} sessions={[archived]} summaries={{ archived: archivedSummary }}/>);
+  });
+
   it('点击任务行回调 sessionId；每个选项都有至少 40px 触控高度', async () => {
     const user = userEvent.setup();
     const onSelectSession = vi.fn();

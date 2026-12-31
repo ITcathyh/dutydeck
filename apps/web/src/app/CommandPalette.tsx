@@ -39,7 +39,7 @@ type PaletteSection = { id: string; title: string; hint?: string; items: Palette
 
 // 空查询时的「最近更新」预览条数。有明确标题和说明，输入关键词后即展示全部匹配，不做无出口截断。
 const recentPreviewLimit = 5;
-const fieldLabels: Record<TaskSearchField, string> = { goal: '任务目标', workspace: '工作区', agent: 'Agent' };
+const fieldLabels: Record<TaskSearchField, string> = { goal: '任务目标', summary: '执行摘要', workspace: '工作区', agent: 'Agent', status: '状态' };
 
 /** 命令按 label + keywords 做同一套 AND 子串匹配，中文不分词，与任务检索保持一致的手感。 */
 function matchAction(action: CommandAction, terms: string[]): boolean {
@@ -168,7 +168,7 @@ export function CommandPalette({ open, onClose, sessions, summaries, agents, act
           aria-activedescendant={items[activeIndex] ? optionId(activeIndex) : undefined}
           value={query}
           onChange={event => setQuery(event.target.value)}
-          placeholder="搜索任务目标、工作区或 Agent，也可执行命令"
+          placeholder="搜索任务目标、执行摘要、工作区或 Agent，也可执行命令"
           className="min-w-0 flex-1 bg-transparent text-body text-primary outline-none placeholder:text-subtle"
         />
         <span className="hidden shrink-0 sm:inline"><Kbd>Esc</Kbd></span>

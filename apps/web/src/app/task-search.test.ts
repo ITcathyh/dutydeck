@@ -189,4 +189,11 @@ describe('searchTasks 全量性与命中字段', () => {
     const archived = session('1', { archivedAt: '2026-08-29T00:00:00Z' });
     expect(ids(run('dutydeck', [archived]))).toEqual(['1']);
   });
+
+  it('可以按归档状态和最终执行摘要检索', () => {
+    const archived = session('archived', { archivedAt: '2026-08-29T00:00:00Z' });
+    const summaries = { archived: { ...summary('archived', '旧目标'), answerExcerpt: '已完成迁移并通过验证' } };
+    expect(ids(run('已归档', [archived], summaries))).toEqual(['archived']);
+    expect(run('通过验证', [archived], summaries)[0]?.fields).toContain('summary');
+  });
 });
