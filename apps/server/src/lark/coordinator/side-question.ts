@@ -163,7 +163,8 @@ export async function answerSideQuestion(state: CoordinatorState, parts: IntakeD
   let answer: string;
   try { answer = await pending; }
   catch (error) {
-    await reply('failed', '查询失败，未能核对这条旁问。', 'failure').catch(() => undefined);
+    const failed = await reply('failed', '查询失败，未能核对这条旁问。', 'failure').catch(() => undefined);
+    if (failed) await parts.core.inbox.markSideQuestion(inbox, { ...reference, receiptId, replyId: failed.messageId });
     throw error;
   }
   const status = sideQuestionReplyStatus(answer) === 'no_facts' ? 'no_facts' : 'answered';
